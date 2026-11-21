@@ -239,7 +239,7 @@ export interface RaceFinisher {
   weightKg?: number;
 }
 
-export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu';
+export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu' | 'gyeongnam';
 
 export interface CourseSector {
   id: string;
@@ -276,6 +276,13 @@ export interface GeoCoord {
   lon: number;
 }
 
+export interface GpxTrackPoint {
+  lat: number;
+  lon: number;
+  ele: number;
+  cumulativeDistanceMeters: number;
+}
+
 export type RaceClassification = 'stage-race' | 'classic';
 
 export interface CourseRoute {
@@ -306,6 +313,7 @@ export interface CourseRoute {
   raceSeriesName?: string;
   startCoord?: GeoCoord;
   finishCoord?: GeoCoord;
+  gpxTrackPoints?: GpxTrackPoint[];
   gpxProfile?: {
     smoothingWindowMeters: number; // 250m
     sampleStepMeters: number;      // e.g. 25m or 50m
@@ -324,6 +332,7 @@ export interface StageRaceStage {
   name: string;
   subtitle?: string;
   gpxUrl?: string;
+  localGpxPath?: string;
   startLocation?: string;
   finishLocation?: string;
   finishFeature?: string;

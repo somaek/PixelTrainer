@@ -94,6 +94,33 @@ export function compactRouteForStorage(route: CourseRoute): CourseRoute {
     };
   }
 
+  if (route.gpxTrackPoints && route.gpxTrackPoints.length > 1) {
+    const src = route.gpxTrackPoints;
+    const maxPts = 1200;
+    const stride = src.length > maxPts ? Math.ceil(src.length / maxPts) : 1;
+    const compactedTrack = [];
+    for (let i = 0; i < src.length; i += stride) {
+      const pt = src[i];
+      compactedTrack.push({
+        lat: Math.round(pt.lat * 1e6) / 1e6,
+        lon: Math.round(pt.lon * 1e6) / 1e6,
+        ele: Math.round(pt.ele * 10) / 10,
+        cumulativeDistanceMeters: Math.round(pt.cumulativeDistanceMeters * 10) / 10,
+      });
+    }
+    const last = src[src.length - 1];
+    const lastCompacted = compactedTrack[compactedTrack.length - 1];
+    if (lastCompacted && lastCompacted.cumulativeDistanceMeters < last.cumulativeDistanceMeters) {
+      compactedTrack.push({
+        lat: Math.round(last.lat * 1e6) / 1e6,
+        lon: Math.round(last.lon * 1e6) / 1e6,
+        ele: Math.round(last.ele * 10) / 10,
+        cumulativeDistanceMeters: Math.round(last.cumulativeDistanceMeters * 10) / 10,
+      });
+    }
+    compacted.gpxTrackPoints = compactedTrack;
+  }
+
   return compacted;
 }
 
@@ -251,6 +278,7 @@ export function cloneRouteAsEditableCopy(
           points: [...source.gpxProfile.points],
         }
       : undefined,
+    ...(source.gpxTrackPoints ? { gpxTrackPoints: [...source.gpxTrackPoints] } : {}),
   };
 }
 

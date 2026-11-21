@@ -16,6 +16,7 @@ import {
   inferDivisionFromRiderId,
 } from '../game/roster.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
+import type { FitSummaryStats } from '../game/fitRecorder.ts';
 
 interface TitleScreenProps {
   onStartRace: (chosenArchetype: RiderArchetype, playerRiderId?: string) => void;
@@ -272,6 +273,8 @@ interface PauseModalProps {
   onReturnToTitle?: () => void;
   isStageRace?: boolean;
   onSaveAndExitTour?: () => void;
+  fitSummary?: FitSummaryStats;
+  onDownloadFit?: () => string | null;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
@@ -281,7 +284,12 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onReturnToTitle,
   isStageRace = false,
   onSaveAndExitTour,
+  fitSummary,
+  onDownloadFit,
 }) => {
+  const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
+  const hasFitData = (fitSummary?.sampleCount ?? 0) > 0;
+
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/75 flex items-center justify-center p-4">
       <div className="pixel-box max-w-sm w-full p-5 bg-[#fff8e7] text-center">
@@ -303,6 +311,29 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           >
             VIEW LEADERBOARD
           </button>
+          {hasFitData && onDownloadFit && (
+            <button
+              type="button"
+              data-testid="pause-download-fit-btn"
+              onClick={() => {
+                soundManager.playClick();
+                const name = onDownloadFit();
+                if (name) setDownloadedFilename(name);
+              }}
+              className="pixel-btn w-full bg-sky-700 hover:bg-sky-600 text-white py-2.5 cursor-pointer"
+            >
+              ⬇ DOWNLOAD .FIT ({fitSummary!.sampleCount}s · {fitSummary!.lapCount}{' '}
+              {fitSummary!.lapCount === 1 ? 'LAP' : 'LAPS'})
+            </button>
+          )}
+          {downloadedFilename && (
+            <div
+              data-testid="pause-fit-confirmation"
+              className="font-mono text-[10px] text-emerald-800 bg-emerald-100 border border-emerald-500 px-2 py-1 truncate"
+            >
+              ✓ Saved {downloadedFilename}
+            </div>
+          )}
           {isStageRace && onSaveAndExitTour && (
             <button
               onClick={onSaveAndExitTour}
@@ -341,6 +372,8 @@ interface VictoryModalProps {
   stageDistanceKm?: number;
   onClose?: () => void;
   onReturnToTitle?: () => void;
+  fitSummary?: FitSummaryStats;
+  onDownloadFit?: () => string | null;
 }
 
 export const VictoryModal: React.FC<VictoryModalProps> = ({
@@ -353,7 +386,10 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   stageDistanceKm = 48.5,
   onClose,
   onReturnToTitle,
+  fitSummary,
+  onDownloadFit,
 }) => {
+  const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
   // Sort riders: finishers first ordered by rank/time, then remaining riders by distance
   const sortedRiders = React.useMemo(() => {
     if (finishers && finishers.length > 0) {
@@ -522,6 +558,40 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
           </div>
         </div>
 
+        {/* Recorded 1Hz FIT Activity Telemetry Strip */}
+        {(fitSummary?.sampleCount ?? 0) > 0 && (
+          <div
+            data-testid="victory-fit-telemetry"
+            className="pixel-box-sm px-2.5 py-1.5 bg-stone-900 text-amber-100 font-mono text-[10px] flex flex-wrap items-center justify-between gap-2 mb-3 flex-shrink-0 tabular-nums"
+          >
+            <span>
+              AVG <strong className="text-sky-300">{fitSummary!.avgPowerWatts}W</strong>
+            </span>
+            <span>
+              NP <strong className="text-amber-300">{fitSummary!.normalizedPowerWatts}W</strong>
+            </span>
+            <span>
+              WORK <strong className="text-emerald-300">{Math.round(fitSummary!.totalWorkJoules / 1000)} kJ</strong>
+            </span>
+            {fitSummary!.avgHeartRateBpm !== undefined && (
+              <span>
+                AVG HR <strong className="text-rose-300">{fitSummary!.avgHeartRateBpm} bpm</strong>
+              </span>
+            )}
+            <span>
+              ASCENT <strong className="text-stone-200">+{fitSummary!.totalAscentMeters}m</strong>
+            </span>
+            {fitSummary!.trainingStressScore !== undefined && (
+              <span>
+                TSS <strong className="text-amber-300">{fitSummary!.trainingStressScore.toFixed(0)}</strong>
+              </span>
+            )}
+            <span className="text-stone-400">
+              {fitSummary!.lapCount} {fitSummary!.lapCount === 1 ? 'Lap' : 'Laps'} · {fitSummary!.sampleCount}s
+            </span>
+          </div>
+        )}
+
         {/* Full Stage Classification Results List with Time Deltas */}
         <div className="text-left flex-1 min-h-[160px] max-h-[300px] flex flex-col border border-amber-900/60 bg-amber-50 mb-3 overflow-hidden">
           <div className="bg-amber-900 text-amber-100 font-pixel text-[9px] px-2.5 py-1 flex items-center justify-between flex-shrink-0">
@@ -590,13 +660,22 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
           </div>
         </div>
 
+        {downloadedFilename && (
+          <div
+            data-testid="victory-fit-confirmation"
+            className="font-mono text-[10px] text-emerald-900 bg-emerald-100 border border-emerald-600 px-2.5 py-1 mb-2 truncate flex-shrink-0"
+          >
+            ✓ FIT file saved: <b>{downloadedFilename}</b>
+          </div>
+        )}
+
         {/* Modal Action Buttons */}
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
           {onReturnToTitle && (
             <button
               type="button"
               onClick={onReturnToTitle}
-              className="pixel-btn flex-1 bg-stone-200 hover:bg-stone-300 text-stone-900 font-pixel text-xs py-2 uppercase"
+              className="pixel-btn flex-1 bg-stone-200 hover:bg-stone-300 text-stone-900 font-pixel text-xs py-2 uppercase cursor-pointer"
             >
               ← TITLE MENU
             </button>
@@ -605,16 +684,30 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="pixel-btn flex-1 bg-amber-200 hover:bg-amber-300 text-stone-900 font-pixel text-xs py-2 uppercase"
+              className="pixel-btn flex-1 bg-amber-200 hover:bg-amber-300 text-stone-900 font-pixel text-xs py-2 uppercase cursor-pointer"
             >
               WATCH FINISH
+            </button>
+          )}
+          {(fitSummary?.sampleCount ?? 0) > 0 && onDownloadFit && (
+            <button
+              type="button"
+              data-testid="victory-download-fit-btn"
+              onClick={() => {
+                soundManager.playClick();
+                const name = onDownloadFit();
+                if (name) setDownloadedFilename(name);
+              }}
+              className="pixel-btn flex-1 bg-sky-700 hover:bg-sky-600 text-white font-pixel text-xs py-2 uppercase cursor-pointer"
+            >
+              ⬇ DOWNLOAD .FIT
             </button>
           )}
           <button
             data-start="true"
             type="button"
             onClick={onRestartRace}
-            className="pixel-btn flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-pixel text-xs py-2 uppercase tracking-wider"
+            className="pixel-btn flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-pixel text-xs py-2 uppercase tracking-wider cursor-pointer"
           >
             RACE AGAIN
           </button>

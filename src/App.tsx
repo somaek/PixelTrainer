@@ -139,6 +139,18 @@ import {
   analyzeRouteNutrition,
   formatDurationMinutes,
 } from './game/nutrition.ts';
+import {
+  FitRecorder,
+  FitSummaryStats,
+  buildFitFilename,
+  clearFitBackupFromStorage,
+  encodeFitSessionToBytes,
+  loadFitBackupFromStorage,
+  saveFitBackupToStorage,
+  triggerFitFileDownload,
+  computeSummaryFromRecords,
+} from './game/fitRecorder.ts';
+import { resolveRouteGpxTrackPoints } from './game/gpxParser.ts';
 
 type GameState = 'title' | 'playing' | 'paused' | 'gameover';
 type WizardStep = 'none' | 'rider' | 'route' | 'conditions';
@@ -281,6 +293,53 @@ export default function App() {
 
   const powerSamplesRef = useRef<PowerSample[]>([]);
   const [isTrainerSetupOpen, setIsTrainerSetupOpen] = useState<boolean>(false);
+
+  // 1Hz Garmin FIT Activity Recorder + localStorage Backup Recovery
+  const fitRecorderRef = useRef<FitRecorder>(new FitRecorder());
+  const lastFitBackupFlushSecRef = useRef<number>(0);
+  const [fitSummary, setFitSummary] = useState<FitSummaryStats>(() =>
+    fitRecorderRef.current.getSummary()
+  );
+  const [savedFitBackup, setSavedFitBackup] = useState(() => loadFitBackupFromStorage());
+
+  const startFitRecordingForRide = useCallback((route: CourseRoute, riderName: string) => {
+    fitRecorderRef.current.start({
+      routeId: route.id,
+      routeName: route.name,
+      routeTotalDistanceMeters: route.totalDistanceKm * 1000,
+      trackPoints: route.gpxTrackPoints,
+      ftpWatts: userPowerProfileRef.current.userCpWatts,
+      riderName,
+      bleState: bleStateRef.current,
+    });
+    lastFitBackupFlushSecRef.current = 0;
+    setFitSummary(fitRecorderRef.current.getSummary());
+    void resolveRouteGpxTrackPoints(route).then((pts) => {
+      if (pts && pts.length >= 2) {
+        fitRecorderRef.current.setTrackPoints(pts);
+      }
+    });
+  }, []);
+
+  const flushFitBackupToStorage = useCallback(() => {
+    const session = fitRecorderRef.current.getSession();
+    if (session && session.records.length > 0) {
+      if (saveFitBackupToStorage(session)) {
+        setSavedFitBackup(session);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      const session = fitRecorderRef.current.getSession();
+      if (session && session.records.length > 0) {
+        saveFitBackupToStorage(session);
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
 
   // Active Course Route State (persisted in localStorage, defaulting to official GPX courses)
   const [activeRoute, setActiveRouteState] = useState<CourseRoute>(() => {
@@ -603,12 +662,21 @@ export default function App() {
       setSelectedRiderId(player.id);
       resetSmoothedTilt();
       powerSamplesRef.current = [];
+      startFitRecordingForRide(route, player.name);
       setWizardStep('none');
       setBriefingContext(null);
       setGameState('playing');
       soundManager.playAttackChime();
     },
-    [activeRoute, selectedPlayerRiderId, pelotonSize, competitorMakeup, difficulty, tourDivision]
+    [
+      activeRoute,
+      selectedPlayerRiderId,
+      pelotonSize,
+      competitorMakeup,
+      difficulty,
+      tourDivision,
+      startFitRecordingForRide,
+    ]
   );
 
   // Launch a specific stage inside a Stage Race (either fresh or resuming mid-stage)
@@ -707,6 +775,7 @@ export default function App() {
         setSelectedRiderId(player.id);
         resetSmoothedTilt();
         powerSamplesRef.current = [];
+        startFitRecordingForRide(route, player.name);
         setIsStageRaceEditorOpen(false);
         setWizardStep('none');
         setBriefingContext(null);
@@ -810,13 +879,14 @@ export default function App() {
       setSelectedRiderId(player.id);
       resetSmoothedTilt();
       powerSamplesRef.current = [];
+      startFitRecordingForRide(route, player.name);
       setIsStageRaceEditorOpen(false);
       setWizardStep('none');
       setBriefingContext(null);
       setGameState('playing');
       soundManager.playAttackChime();
     },
-    []
+    [startFitRecordingForRide]
   );
 
   const openTourStageBriefing = useCallback(
@@ -1052,8 +1122,10 @@ export default function App() {
     activeTourSaveRef.current = res.saved;
     setActiveTourSave(res.saved);
     setPendingTourStageResult(stageResult);
+    flushFitBackupToStorage();
+    setFitSummary(fitRecorderRef.current.getSummary());
     setGameState('gameover');
-  }, []);
+  }, [flushFitBackupToStorage]);
 
   const handleStartNextTourStage = useCallback(() => {
     const active = activeTourSaveRef.current;
@@ -1142,7 +1214,61 @@ export default function App() {
   }, [editingTourStageId]);
 
   const pauseGame = useCallback(() => {
-    setGameState((prev) => (prev === 'playing' ? 'paused' : 'playing'));
+    setGameState((prev) => {
+      const next = prev === 'playing' ? 'paused' : 'playing';
+      if (next === 'paused') {
+        flushFitBackupToStorage();
+        setFitSummary(fitRecorderRef.current.getSummary());
+      }
+      return next;
+    });
+  }, [flushFitBackupToStorage]);
+
+  const handleTriggerManualLap = useCallback(() => {
+    if (!fitRecorderRef.current.isActive()) return;
+    const player = simRef.current.riders.find((r) => r.isPlayer);
+    if (!player || player.hasFinished) return;
+
+    const lapResult = fitRecorderRef.current.triggerManualLap();
+    if (!lapResult) return;
+
+    soundManager.playClick();
+    setFitSummary(fitRecorderRef.current.getSummary());
+    flushFitBackupToStorage();
+
+    simRef.current.commentary.push({
+      id: `fit-lap-${Date.now()}`,
+      timestampSec: simRef.current.elapsedSeconds,
+      distanceKm: player.distance / 1000,
+      message: `⏱️ FIT Lap ${lapResult.completedLapNumber} split marked at ${(player.distance / 1000).toFixed(2)} km.`,
+      importance: 'normal',
+    });
+    setCommentaryState([...simRef.current.commentary]);
+  }, [flushFitBackupToStorage]);
+
+  const handleDownloadActiveFit = useCallback((): string | null => {
+    const exported = fitRecorderRef.current.exportFitBinary();
+    if (!exported) return null;
+    triggerFitFileDownload(exported.bytes, exported.filename);
+    if (gameState === 'gameover') {
+      clearFitBackupFromStorage();
+      setSavedFitBackup(null);
+    }
+    return exported.filename;
+  }, [gameState]);
+
+  const handleDownloadBackupFit = useCallback((): string | null => {
+    const backup = savedFitBackup || loadFitBackupFromStorage();
+    if (!backup || backup.records.length === 0) return null;
+    const bytes = encodeFitSessionToBytes(backup);
+    const filename = buildFitFilename(backup.routeName, backup.startTimestampMs);
+    triggerFitFileDownload(bytes, filename);
+    return filename;
+  }, [savedFitBackup]);
+
+  const handleDismissBackupFit = useCallback(() => {
+    clearFitBackupFromStorage();
+    setSavedFitBackup(null);
   }, []);
 
   const handleYellToPull = useCallback(() => {
@@ -1236,6 +1362,8 @@ export default function App() {
         handleSetTeamOrder('chase');
       } else if (e.code === 'Digit4' && gameState === 'playing') {
         handleSetTeamOrder('break');
+      } else if (e.code === 'KeyK' && gameState === 'playing') {
+        handleTriggerManualLap();
       } else if (e.code === 'KeyY' && gameState === 'playing') {
         handleYellToPull();
       } else if (e.code === 'KeyL') {
@@ -1262,6 +1390,7 @@ export default function App() {
     startGame,
     pauseGame,
     handleSetTeamOrder,
+    handleTriggerManualLap,
     handleYellToPull,
     handleZoomIn,
     handleZoomOut,
@@ -1666,6 +1795,36 @@ export default function App() {
           const targetLane = rider.pacelineLaneTarget ?? 0;
           const laneDelta = (targetLane - rider.laneOffset) * Math.min(1.0, 3.5 * simDt);
           rider.laneOffset += laneDelta;
+
+          // 1Hz FIT Activity Telemetry Recording (active ride timer while rider has not finished)
+          if (rider.isPlayer && !rider.hasFinished && fitRecorderRef.current.isActive()) {
+            fitRecorderRef.current.syncSensors(bleStateRef.current);
+            const hasConnectedHrm =
+              bleStateRef.current.hrStatus === 'connected' ||
+              (bleStateRef.current.trainerStatus === 'connected' &&
+                bleStateRef.current.heartRateBpm !== null &&
+                bleStateRef.current.heartRateBpm > 0);
+            const recorded = fitRecorderRef.current.stepAndMaybeRecord({
+              elapsedSimSeconds: simRef.current.elapsedSeconds,
+              distanceMeters: rider.distance,
+              speedMps: rider.speed,
+              powerWatts: rider.realTrainerWatts ?? virtualTrainerWattsRef.current,
+              cadenceRpm: rider.cadence,
+              heartRateBpm:
+                hasConnectedHrm && bleStateRef.current.heartRateBpm !== null
+                  ? bleStateRef.current.heartRateBpm
+                  : undefined,
+              fallbackAltitudeMeters: getElevationAtDistance(rider.distance, liveRoute),
+              gradePercent: rider.currentGradient * 100,
+            });
+            if (
+              recorded &&
+              simRef.current.elapsedSeconds - lastFitBackupFlushSecRef.current >= 5
+            ) {
+              lastFitBackupFlushSecRef.current = simRef.current.elapsedSeconds;
+              flushFitBackupToStorage();
+            }
+          }
         }
 
         // 4b. Smooth compression & wheel-spacing regulation (no distance teleports)
@@ -1818,6 +1977,8 @@ export default function App() {
           if (activeTourSaveRef.current) {
             handleFinalizeCurrentTourStage();
           } else {
+            flushFitBackupToStorage();
+            setFitSummary(fitRecorderRef.current.getSummary());
             setGameState('gameover');
           }
         }
@@ -1833,6 +1994,7 @@ export default function App() {
           setCommentaryState([...simRef.current.commentary]);
           setFinishersState([...simRef.current.finishers]);
           setYellCooldownSec(simRef.current.yellCooldownSec);
+          setFitSummary(fitRecorderRef.current.getSummary());
         }
       }
 
@@ -2397,6 +2559,8 @@ export default function App() {
                     onYellAtGroup={handleYellToPull}
                     onChangeVirtualTrainerWatts={handleChangeVirtualTrainerWatts}
                     onOpenTrainerModal={() => setIsTrainerSetupOpen(true)}
+                    fitLapCount={fitSummary.lapCount}
+                    onTriggerLap={handleTriggerManualLap}
                   />
                 </>
               );
@@ -2420,6 +2584,8 @@ export default function App() {
                     if (activeTourSaveRef.current) {
                       handleFinalizeCurrentTourStage();
                     } else {
+                      flushFitBackupToStorage();
+                      setFitSummary(fitRecorderRef.current.getSummary());
                       setGameState('gameover');
                     }
                   }}
@@ -2566,6 +2732,25 @@ export default function App() {
               enabled: !userPowerProfile.enabled,
             })
           }
+          recoverableFitRide={
+            savedFitBackup && savedFitBackup.records.length >= 2
+              ? (() => {
+                  const stats = computeSummaryFromRecords(savedFitBackup.records, {
+                    startDistanceMeters: 0,
+                    ftpWatts: savedFitBackup.ftpWatts,
+                    totalElapsedSecondsOverride: savedFitBackup.totalElapsedSeconds,
+                  });
+                  return {
+                    routeName: savedFitBackup.routeName,
+                    durationSeconds: stats.durationSeconds,
+                    distanceMeters: stats.distanceMeters,
+                    sampleCount: stats.sampleCount,
+                  };
+                })()
+              : null
+          }
+          onDownloadRecoverableFit={handleDownloadBackupFit}
+          onDismissRecoverableFit={handleDismissBackupFit}
         />
       )}
 
@@ -2930,7 +3115,10 @@ export default function App() {
           onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
           isStageRace={Boolean(activeTourSave)}
           onSaveAndExitTour={handleSaveAndExitTour}
+          fitSummary={fitSummary}
+          onDownloadFit={handleDownloadActiveFit}
           onReturnToTitle={() => {
+            flushFitBackupToStorage();
             activeTourSaveRef.current = null;
             setActiveTourSave(null);
             setPendingTourStageResult(null);
@@ -2948,6 +3136,8 @@ export default function App() {
           isFinalTourStage={activeTourSave.currentStageIndex >= activeTourSave.tour.stages.length}
           onStartNextStage={handleStartNextTourStage}
           onSaveAndExitToTitle={handleSaveAndExitTour}
+          fitSummary={fitSummary}
+          onDownloadFit={handleDownloadActiveFit}
           onOpenStageRaceEditor={() => {
             activeTourSaveRef.current = null;
             setActiveTourSave(null);
@@ -2982,6 +3172,8 @@ export default function App() {
           activeRouteName={activeRoute.name}
           stageDistanceKm={activeRoute.totalDistanceKm}
           finishers={finishersState}
+          fitSummary={fitSummary}
+          onDownloadFit={handleDownloadActiveFit}
           onClose={() => setGameState('playing')}
           onReturnToTitle={() => {
             setGameState('title');

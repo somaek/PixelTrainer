@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CourseSector, RouteTheme } from './types.ts';
+import { CourseRoute, CourseSector, GpxTrackPoint, RouteTheme } from './types.ts';
 
 export interface GpxPoint {
   lat: number;
@@ -11,6 +11,7 @@ export interface GpxPoint {
   ele: number;
   time?: string;
   distanceKm: number; // Cumulative distance from start in km
+  cumulativeDistanceMeters?: number; // Exact Haversine cumulative distance from start in meters
 }
 
 export interface GpxWaypoint {
@@ -212,6 +213,7 @@ export function parseGpx(xmlString: string): GpxParsedTrack {
     ele: rawPoints[0].ele,
     time: rawPoints[0].time,
     distanceKm: 0,
+    cumulativeDistanceMeters: 0,
   });
 
   for (let i = 1; i < rawPoints.length; i++) {
@@ -239,6 +241,7 @@ export function parseGpx(xmlString: string): GpxParsedTrack {
       ele: curr.ele,
       time: curr.time,
       distanceKm: Math.round((cumDistanceMeters / 1000) * 1000) / 1000,
+      cumulativeDistanceMeters: Math.round(cumDistanceMeters * 100) / 100,
     });
   }
 
@@ -676,3 +679,160 @@ export function segmentProfileIntoSectors(
 
   return sectors;
 }
+
+/**
+ * Pre-computes cumulative Haversine distances in meters for an array of GPX points.
+ * Uses precomputed `cumulativeDistanceMeters` if already present, or computes from Haversine.
+ */
+export function precomputeGpxTrackPoints(
+  points: Array<{ lat: number; lon: number; ele: number; cumulativeDistanceMeters?: number; distanceKm?: number }>
+): GpxTrackPoint[] {
+  if (!Array.isArray(points) || points.length === 0) return [];
+  const result: GpxTrackPoint[] = [];
+  let cumDist = 0;
+
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (i === 0) {
+      cumDist = typeof pt.cumulativeDistanceMeters === 'number' ? pt.cumulativeDistanceMeters : 0;
+    } else if (typeof pt.cumulativeDistanceMeters === 'number') {
+      cumDist = pt.cumulativeDistanceMeters;
+    } else {
+      const prev = points[i - 1];
+      cumDist += haversineDistanceMeters(prev.lat, prev.lon, pt.lat, pt.lon);
+    }
+    result.push({
+      lat: pt.lat,
+      lon: pt.lon,
+      ele: pt.ele,
+      cumulativeDistanceMeters: Math.round(cumDist * 100) / 100,
+    });
+  }
+  return result;
+}
+
+/**
+ * Linearly interpolates lat, lon, and elevation along GPX trackpoints based on
+ * cumulative rider distance in meters. Wraps via modulo when distance exceeds course length
+ * (looping courses) while preserving the final endpoint at exact course completion.
+ */
+export function getInterpolatedGpxPoint(
+  currentDistanceMeters: number,
+  trackPoints: GpxTrackPoint[] | undefined
+): { lat: number; lon: number; ele: number } | null {
+  if (!trackPoints || trackPoints.length === 0) return null;
+  if (trackPoints.length === 1) {
+    return { lat: trackPoints[0].lat, lon: trackPoints[0].lon, ele: trackPoints[0].ele };
+  }
+
+  const firstDist = trackPoints[0].cumulativeDistanceMeters;
+  const totalCourseDistance = trackPoints[trackPoints.length - 1].cumulativeDistanceMeters;
+
+  if (totalCourseDistance <= firstDist) {
+    return { lat: trackPoints[0].lat, lon: trackPoints[0].lon, ele: trackPoints[0].ele };
+  }
+
+  let targetDist = currentDistanceMeters;
+  if (targetDist <= firstDist) {
+    return { lat: trackPoints[0].lat, lon: trackPoints[0].lon, ele: trackPoints[0].ele };
+  }
+  if (targetDist > totalCourseDistance) {
+    targetDist = targetDist % totalCourseDistance;
+  } else if (targetDist === totalCourseDistance) {
+    const last = trackPoints[trackPoints.length - 1];
+    return { lat: last.lat, lon: last.lon, ele: last.ele };
+  }
+
+  // Binary search for surrounding trackpoints p1 and p2 where p1.dist <= targetDist <= p2.dist
+  let low = 0;
+  let high = trackPoints.length - 1;
+  while (low < high - 1) {
+    const mid = (low + high) >> 1;
+    if (trackPoints[mid].cumulativeDistanceMeters <= targetDist) {
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+
+  const p1 = trackPoints[low];
+  const p2 = trackPoints[high];
+  const span = p2.cumulativeDistanceMeters - p1.cumulativeDistanceMeters;
+  if (span <= 1e-6) {
+    return { lat: p1.lat, lon: p1.lon, ele: p1.ele };
+  }
+
+  const t = Math.max(0, Math.min(1, (targetDist - p1.cumulativeDistanceMeters) / span));
+  return {
+    lat: p1.lat + t * (p2.lat - p1.lat),
+    lon: p1.lon + t * (p2.lon - p1.lon),
+    ele: p1.ele + t * (p2.ele - p1.ele),
+  };
+}
+
+const routeGpxTrackCache = new Map<string, GpxTrackPoint[]>();
+
+function resolveAssetFetchCandidates(gpxUrl: string): string[] {
+  const candidates: string[] = [];
+  const baseUrl =
+    typeof import.meta !== 'undefined' && (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL
+      ? (import.meta as unknown as { env?: { BASE_URL?: string } }).env!.BASE_URL!
+      : '/';
+
+  if (gpxUrl.startsWith('/') && baseUrl && baseUrl !== '/') {
+    const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+    const cleanRel = gpxUrl.replace(/^\/+/, '');
+    candidates.push(`${cleanBase}${cleanRel}`);
+  }
+  candidates.push(gpxUrl);
+  return candidates;
+}
+
+/**
+ * Resolves full GPS trackpoints for any GPX-backed CourseRoute.
+ * Uses attached `route.gpxTrackPoints` if available, or fetches `route.gpxUrl` and caches it.
+ */
+export async function resolveRouteGpxTrackPoints(
+  route: CourseRoute | null | undefined
+): Promise<GpxTrackPoint[] | undefined> {
+  if (!route) return undefined;
+  if (route.gpxTrackPoints && route.gpxTrackPoints.length >= 2) {
+    routeGpxTrackCache.set(route.id, route.gpxTrackPoints);
+    return route.gpxTrackPoints;
+  }
+
+  const cachedById = routeGpxTrackCache.get(route.id);
+  if (cachedById && cachedById.length >= 2) return cachedById;
+
+  if (route.gpxUrl) {
+    const cachedByUrl = routeGpxTrackCache.get(route.gpxUrl);
+    if (cachedByUrl && cachedByUrl.length >= 2) {
+      routeGpxTrackCache.set(route.id, cachedByUrl);
+      return cachedByUrl;
+    }
+
+    if (typeof fetch === 'function') {
+      const candidates = resolveAssetFetchCandidates(route.gpxUrl);
+      for (const candidateUrl of candidates) {
+        try {
+          const res = await fetch(candidateUrl);
+          if (!res.ok) continue;
+          const xml = await res.text();
+          if (!xml || !xml.includes('<')) continue;
+          const parsed = parseGpx(xml);
+          const track = precomputeGpxTrackPoints(parsed.points);
+          if (track.length >= 2) {
+            routeGpxTrackCache.set(route.gpxUrl, track);
+            routeGpxTrackCache.set(route.id, track);
+            return track;
+          }
+        } catch {
+          // Try next URL candidate
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+

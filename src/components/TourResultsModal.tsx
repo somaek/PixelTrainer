@@ -21,6 +21,7 @@ import {
 import { getCountryFlag } from '../game/roster.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import { soundManager } from '../game/audio.ts';
+import type { FitSummaryStats } from '../game/fitRecorder.ts';
 
 interface TourResultsModalProps {
   saveData: StageRaceSaveData;
@@ -29,6 +30,8 @@ interface TourResultsModalProps {
   onStartNextStage: () => void;
   onSaveAndExitToTitle: () => void;
   onOpenStageRaceEditor: () => void;
+  fitSummary?: FitSummaryStats;
+  onDownloadFit?: () => string | null;
 }
 
 type ResultsTab = 'stage' | 'gc' | 'kom' | 'sprint' | 'teams';
@@ -40,8 +43,11 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
   onStartNextStage,
   onSaveAndExitToTitle,
   onOpenStageRaceEditor,
+  fitSummary,
+  onDownloadFit,
 }) => {
   const [activeTab, setActiveTab] = useState<ResultsTab>(isFinalTourStage ? 'gc' : 'stage');
+  const [downloadedFilename, setDownloadedFilename] = useState<string | null>(null);
 
   const statsArray = useMemo(
     () => Object.values(saveData.riderStats),
@@ -459,12 +465,31 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
         {/* Footer Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-amber-950/30 flex-shrink-0">
           <div className="text-[11px] font-mono text-emerald-900 font-semibold">
-            {isFinalTourStage
-              ? '✓ Tour classification archived to browser save.'
-              : '✓ Tour progress auto-saved between stages.'}
+            {downloadedFilename ? (
+              <span>✓ Saved FIT: {downloadedFilename}</span>
+            ) : isFinalTourStage ? (
+              '✓ Tour classification archived to browser save.'
+            ) : (
+              '✓ Tour progress auto-saved between stages.'
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {(fitSummary?.sampleCount ?? 0) > 0 && onDownloadFit && (
+              <button
+                type="button"
+                data-testid="tour-download-fit-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  const name = onDownloadFit();
+                  if (name) setDownloadedFilename(name);
+                }}
+                className="pixel-btn text-xs py-2 px-4 bg-sky-700 hover:bg-sky-600 text-white font-bold cursor-pointer"
+              >
+                ⬇ DOWNLOAD .FIT ({fitSummary!.avgPowerWatts}W avg · {fitSummary!.sampleCount}s)
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {

@@ -44,6 +44,7 @@ function summarizeThemes(route: CourseRoute): string {
     strade: 'Strade',
     coastal: 'Coastal',
     kyushu: 'Kyushu Fall',
+    gyeongnam: 'Gyeongnam Coast',
   };
   const set = new Set<string>();
   for (const s of route.sectors) {

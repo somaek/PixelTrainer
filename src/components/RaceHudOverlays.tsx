@@ -38,6 +38,8 @@ interface RaceHudOverlaysProps {
   onYellAtGroup: () => void;
   onChangeVirtualTrainerWatts: (watts: number) => void;
   onOpenTrainerModal: () => void;
+  fitLapCount?: number;
+  onTriggerLap?: () => void;
 }
 
 const TEAM_ORDER_OPTIONS: Array<{
@@ -90,6 +92,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onYellAtGroup,
   onChangeVirtualTrainerWatts,
   onOpenTrainerModal,
+  fitLapCount = 1,
+  onTriggerLap,
 }) => {
   const ladder = React.useMemo(
     () => buildGroupGapLadder(groups, player.id, 5),
@@ -259,6 +263,17 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {onTriggerLap && (
+              <button
+                type="button"
+                data-testid="hud-lap-button"
+                onClick={onTriggerLap}
+                title="Mark manual FIT Lap split [K]"
+                className="px-1.5 py-1 text-[10px] font-bold border bg-stone-900 hover:bg-sky-950 border-stone-700 hover:border-sky-400 text-sky-300 transition-colors cursor-pointer tabular-nums"
+              >
+                ⏱️ LAP{fitLapCount > 1 ? ` (${fitLapCount})` : ''}
+              </button>
+            )}
             <button
               type="button"
               onClick={onYellAtGroup}

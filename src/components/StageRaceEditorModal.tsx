@@ -691,7 +691,30 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
 
         {/* Main 2-Pane Editor Body */}
         {activeTab === 'stages' ? (
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
+          {tour.id === 'tour-de-gyeongnam-2026' && (
+            <div className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0">
+              <img
+                src="/assets/aistudio/geoje_2_20b86021.jpeg"
+                alt="Tour de Gyeongnam 2026 - South Sea Coast"
+                className="w-full h-24 sm:h-28 object-cover object-[center_60%]"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-2 text-white">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-pixel text-[8.5px] bg-sky-700 text-sky-100 border border-sky-400 px-1.5 py-0.5">
+                    🇰🇷 OFFICIAL 2026 TOUR
+                  </span>
+                  <span className="font-pixel text-[8.5px] text-amber-300">
+                    5 STAGES · SOUTH SEA COASTAL TOUR
+                  </span>
+                </div>
+                <div className="font-mono text-xs font-bold truncate drop-shadow mt-0.5 text-stone-100">
+                  Geoje Island · Tongyeong · Sacheon · Namhae · Changwon
+                </div>
+              </div>
+            </div>
+          )}
+          <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden">
           {/* Left Rail: Stages Roster */}
           <div className="w-full lg:w-72 flex-shrink-0 flex flex-col gap-2 overflow-y-auto pr-1">
             <div className="flex items-center justify-between">
@@ -1485,6 +1508,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               </>
             )}
           </div>
+        </div>
         </div>
         ) : (
         /* TAB 2: MY TEAM & OPPONENTS SELECTION */

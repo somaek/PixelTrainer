@@ -38,6 +38,14 @@ interface TitleHomeScreenProps {
   bleState: BluetoothTelemetryState;
   onOpenTrainerSetup: () => void;
   onToggleTrainerEnabled?: () => void;
+  recoverableFitRide?: {
+    routeName: string;
+    durationSeconds: number;
+    distanceMeters: number;
+    sampleCount: number;
+  } | null;
+  onDownloadRecoverableFit?: () => string | null;
+  onDismissRecoverableFit?: () => void;
 }
 
 export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
@@ -55,7 +63,11 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   userPowerProfile,
   bleState,
   onOpenTrainerSetup,
+  recoverableFitRide,
+  onDownloadRecoverableFit,
+  onDismissRecoverableFit,
 }) => {
+  const [recoveredFilename, setRecoveredFilename] = React.useState<string | null>(null);
   const ratingInfo = calculateRiderRating(selectedPlayerRider);
   const proSprintWatts = calculateSprintPower(
     selectedPlayerRider.criticalPower,
@@ -222,6 +234,60 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           </div>
         )}
 
+        {/* Recovered FIT Activity Backup Banner */}
+        {recoverableFitRide && recoverableFitRide.sampleCount >= 2 && onDownloadRecoverableFit && (
+          <div
+            data-testid="fit-recovery-banner"
+            className="pixel-box-sm px-3 py-2 mb-4 border-2 border-sky-900 bg-sky-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 font-mono text-xs"
+          >
+            <div className="min-w-0">
+              <span className="font-pixel text-[9px] text-sky-950 mr-2">
+                💾 UNSAVED .FIT RIDE FOUND
+              </span>
+              <span className="text-stone-800">
+                <b>{recoverableFitRide.routeName}</b> ·{' '}
+                {(recoverableFitRide.distanceMeters / 1000).toFixed(2)} km ·{' '}
+                {formatTourTime(recoverableFitRide.durationSeconds)} ({recoverableFitRide.sampleCount}s @ 1Hz)
+              </span>
+              {recoveredFilename && (
+                <div
+                  data-testid="recovery-fit-confirmation"
+                  className="text-emerald-800 font-bold text-[10.5px] truncate mt-0.5"
+                >
+                  ✓ Saved {recoveredFilename}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="recovery-download-fit-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  const name = onDownloadRecoverableFit();
+                  if (name) setRecoveredFilename(name);
+                }}
+                className="pixel-btn text-[10px] py-1 px-2.5 bg-sky-700 hover:bg-sky-600 text-white font-bold cursor-pointer"
+              >
+                ⬇ DOWNLOAD .FIT
+              </button>
+              {onDismissRecoverableFit && (
+                <button
+                  type="button"
+                  data-testid="recovery-dismiss-fit-btn"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onDismissRecoverableFit();
+                  }}
+                  className="pixel-btn text-[10px] py-1 px-2 bg-white hover:bg-stone-200 text-stone-700 border border-stone-400 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 4 Main Action Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
           {/* Card 1: SINGLE STAGE RACE */}
@@ -273,7 +339,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 STAGE RACE
               </h2>
               <p className="font-mono text-[11px] text-amber-950/90 leading-snug">
-                Contest the 3-stage Tour de Kyushu or 9-stage TDFF 2026, pick your {tourDivision === 'womens' ? "Women's" : "Men's"} squad, and keep separate Tour saves.
+                Contest the 5-stage Tour de Gyeongnam 2026 🇰🇷, Tour de Kyushu, or 9-stage TDFF, pick your {tourDivision === 'womens' ? "Women's" : "Men's"} squad, and keep separate Tour saves.
               </p>
             </div>
             <div className="mt-4 pt-2.5 border-t border-amber-950/20 flex items-center justify-between font-pixel text-[9.5px] text-amber-950 font-bold">

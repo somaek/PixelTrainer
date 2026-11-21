@@ -13,6 +13,12 @@ import {
 import { resolveCourseFeedStations } from './nutrition.ts';
 import { resolveRouteBanners, KOM_CATEGORY_LABELS } from './stageRace.ts';
 
+const gyeongnamBgImage: HTMLImageElement | null =
+  typeof Image !== 'undefined' ? new Image() : null;
+if (gyeongnamBgImage) {
+  gyeongnamBgImage.src = '/assets/aistudio/geoje_2_20b86021.jpeg';
+}
+
 export interface SceneBlendState {
   fromTheme: RouteTheme;
   toTheme: RouteTheme;
@@ -389,6 +395,7 @@ function getSkyStops(theme: RouteTheme): [string, string, string] {
   if (theme === 'coastal') return ['#0369a1', '#0284c7', '#7dd3fc'];
   if (theme === 'ardennes') return ['#475569', '#64748b', '#94a3b8'];
   if (theme === 'kyushu') return ['#0284c7', '#7dd3fc', '#fde68a'];
+  if (theme === 'gyeongnam') return ['#0284c7', '#38bdf8', '#bae6fd'];
   return ['#60a5fa', '#93c5fd', '#dbeafe'];
 }
 
@@ -417,6 +424,12 @@ function drawSkyPropsForTheme(
     ctx.fillRect(width * 0.80, height * 0.11, 40, 40);
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(width * 0.80 + 5, height * 0.11 + 5, 30, 30);
+  } else if (theme === 'gyeongnam') {
+    // Radiant South Sea coastal sun
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(width * 0.82, height * 0.08, 38, 38);
+    ctx.fillStyle = '#fef9c3';
+    ctx.fillRect(width * 0.82 + 5, height * 0.08 + 5, 28, 28);
   } else {
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(width * 0.82, height * 0.08, 36, 36);
@@ -451,6 +464,13 @@ function drawSkyPropsForTheme(
       ctx.fillRect(width * fx, height * fy, 4, 3);
       ctx.fillRect(width * fx + 2, height * fy + 2, 3, 2);
     }
+  } else if (theme === 'gyeongnam') {
+    drawPixelCloud(ctx, (width * 0.14) % width, height * 0.10, 1.25);
+    drawPixelCloud(ctx, (width * 0.48) % width, height * 0.15, 0.95);
+    drawPixelCloud(ctx, (width * 0.86) % width, height * 0.07, 1.1);
+    drawPixelSeagull(ctx, (width * 0.28) % width, height * 0.12);
+    drawPixelSeagull(ctx, (width * 0.32) % width, height * 0.10);
+    drawPixelSeagull(ctx, (width * 0.68) % width, height * 0.16);
   } else {
     drawPixelCloud(ctx, (width * 0.15) % width, height * 0.12, 1.2);
     drawPixelCloud(ctx, (width * 0.55) % width, height * 0.18, 0.9);
@@ -612,6 +632,70 @@ function drawParallaxMountainsLayer(
       ctx.fillRect(mtnX + 177, baseY - 122, 16, 8);
       ctx.fillRect(mtnX + 183, baseY - 134, 22, 10);
       ctx.fillRect(mtnX + 194, baseY - 144, 18, 8);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'gyeongnam') {
+    // If the authentic pixel art inspiration image is loaded in browser, draw it as the panoramic backdrop
+    if (gyeongnamBgImage && gyeongnamBgImage.complete && gyeongnamBgImage.naturalWidth > 0) {
+      const imgAspect = gyeongnamBgImage.naturalWidth / gyeongnamBgImage.naturalHeight;
+      const targetH = Math.max(height * 0.72, 340);
+      const targetW = targetH * imgAspect;
+      const scrollX = ((cameraDistance * 0.08) % targetW + targetW) % targetW;
+      const drawY = baseY - targetH * 0.60;
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      for (let x = -targetW; x < width + targetW; x += targetW) {
+        ctx.drawImage(gyeongnamBgImage, x - scrollX, drawY, targetW, targetH);
+      }
+      ctx.restore();
+    } else {
+      // Procedural pixel art panorama faithful to Geoje & Gyeongnam South Sea coast
+      const parallaxX = ((cameraDistance * 0.08) % 400 + 400) % 400;
+      for (let x = -400; x < width + 400; x += 400) {
+        const mtnX = x - parallaxX;
+        // Distant slate-blue South Sea mountain ridge
+        ctx.fillStyle = '#64748b';
+        ctx.beginPath();
+        ctx.moveTo(mtnX, baseY);
+        ctx.lineTo(mtnX + 80, baseY - 85);
+        ctx.lineTo(mtnX + 160, baseY - 115);
+        ctx.lineTo(mtnX + 240, baseY - 70);
+        ctx.lineTo(mtnX + 320, baseY - 95);
+        ctx.lineTo(mtnX + 400, baseY);
+        ctx.closePath();
+        ctx.fill();
+
+        // Shaded ridge spurs
+        ctx.fillStyle = '#475569';
+        ctx.beginPath();
+        ctx.moveTo(mtnX + 110, baseY);
+        ctx.lineTo(mtnX + 160, baseY - 115);
+        ctx.lineTo(mtnX + 240, baseY - 70);
+        ctx.lineTo(mtnX + 280, baseY);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Sparkling Blue Ocean Bay with glistening ripples
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(0, baseY - 28, width, 32);
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(0, baseY - 18, width, 8);
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillRect(0, baseY - 12, width, 2);
+
+      // Suspension bridge, rocky sea stacks, and coastal boats
+      for (let x = -400; x < width + 400; x += 400) {
+        const bridgeX = x - parallaxX;
+        drawGeogaSuspensionBridge(ctx, bridgeX + 60, baseY - 10);
+        drawRockySeaStack(ctx, bridgeX + 270, baseY - 24);
+        drawRockySeaStack(ctx, bridgeX + 310, baseY - 22);
+        drawSailboat(ctx, bridgeX + 220, baseY - 22);
+      }
     }
     ctx.restore();
     return;
@@ -792,6 +876,37 @@ function drawParallaxFoothillsLayer(
         drawJapaneseTorii(ctx, hillX + 48, kyushuHillBaseY - 34);
       } else {
         drawJapaneseFarmhouse(ctx, hillX + 44, kyushuHillBaseY - 32);
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'gyeongnam') {
+    const gyeongnamHillBaseY = height * 0.50;
+    for (let x = -280; x < width + 280; x += 140) {
+      const hillX = x - parallaxX;
+      const seed = Math.floor((x + 1400) / 140);
+
+      // Lush rolling South Sea coastal green hills
+      ctx.fillStyle = '#15803d';
+      ctx.beginPath();
+      ctx.ellipse(hillX + 70, gyeongnamHillBaseY + 8, 95, 42, 0, Math.PI, 0);
+      ctx.fill();
+
+      ctx.fillStyle = '#16a34a';
+      ctx.beginPath();
+      ctx.ellipse(hillX + 110, gyeongnamHillBaseY + 12, 75, 34, 0, Math.PI, 0);
+      ctx.fill();
+
+      // Hilltop landmarks from inspiration artwork: Windy Hill Windmill & Hanok Pavilions
+      if (seed % 3 === 0) {
+        drawWindyHillWindmill(ctx, hillX + 50, gyeongnamHillBaseY - 26);
+      } else if (seed % 3 === 1) {
+        drawKoreanHanokPavilion(ctx, hillX + 55, gyeongnamHillBaseY - 22);
+      } else {
+        drawRivieraVilla(ctx, hillX + 45, gyeongnamHillBaseY - 18);
+        drawKoreanRedPine(ctx, hillX + 90, gyeongnamHillBaseY - 36);
       }
     }
     ctx.restore();
@@ -1005,6 +1120,213 @@ function drawJapaneseFarmhouse(ctx: CanvasRenderingContext2D, x: number, y: numb
   ctx.fillRect(x + 5, y, 16, 2);
 }
 
+function drawGeogaSuspensionBridge(ctx: CanvasRenderingContext2D, x: number, baseY: number) {
+  // Roadway span deck
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(x - 20, baseY - 14, 160, 4);
+  ctx.fillStyle = '#64748b';
+  ctx.fillRect(x - 20, baseY - 15, 160, 1);
+
+  // Twin suspension towers (pylons)
+  const towerPositions = [x + 25, x + 105];
+  for (const tx of towerPositions) {
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(tx, baseY - 56, 5, 42);
+    ctx.fillRect(tx + 11, baseY - 56, 5, 42);
+    ctx.fillRect(tx, baseY - 50, 16, 3);
+    ctx.fillRect(tx, baseY - 34, 16, 3);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(tx - 1, baseY - 58, 18, 3);
+  }
+
+  // Catenary cables (main sweeping suspension cable)
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(x - 10, baseY - 14);
+  ctx.quadraticCurveTo(x + 7, baseY - 32, x + 25 + 2, baseY - 56);
+  ctx.quadraticCurveTo(x + 65, baseY - 18, x + 105 + 8, baseY - 56);
+  ctx.quadraticCurveTo(x + 125, baseY - 32, x + 140, baseY - 14);
+  ctx.stroke();
+
+  // Vertical suspender cables
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.6)';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  for (let sx = x + 35; sx <= x + 95; sx += 10) {
+    const norm = (sx - (x + 65)) / 30;
+    const cableY = baseY - 24 - (1 - norm * norm) * 4;
+    ctx.moveTo(sx, cableY);
+    ctx.lineTo(sx, baseY - 14);
+  }
+  ctx.stroke();
+}
+
+function drawRockySeaStack(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  // Craggy sea pillar (Haegeumgang / Sinseondae rock)
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(x + 3, y - 22, 12, 24);
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(x + 5, y - 18, 6, 20);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(x, y - 12, 6, 14);
+  ctx.fillRect(x + 11, y - 10, 6, 12);
+  // Coastal vegetation crown
+  ctx.fillStyle = '#15803d';
+  ctx.fillRect(x + 4, y - 24, 10, 3);
+  // Sea foam
+  ctx.fillStyle = '#e0f2fe';
+  ctx.fillRect(x - 2, y + 1, 20, 2);
+}
+
+function drawWindyHillWindmill(ctx: CanvasRenderingContext2D, x: number, baseY: number) {
+  // Octagonal wooden windmill tower body (inspired by Windy Hill in Geoje)
+  ctx.fillStyle = '#78350f';
+  ctx.beginPath();
+  ctx.moveTo(x + 4, baseY);
+  ctx.lineTo(x + 7, baseY - 32);
+  ctx.lineTo(x + 19, baseY - 32);
+  ctx.lineTo(x + 22, baseY);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#451a03';
+  ctx.beginPath();
+  ctx.moveTo(x + 13, baseY);
+  ctx.lineTo(x + 13, baseY - 32);
+  ctx.lineTo(x + 19, baseY - 32);
+  ctx.lineTo(x + 22, baseY);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#fef08a';
+  ctx.fillRect(x + 9, baseY - 20, 3, 4);
+
+  // Conical dark gray cap
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.moveTo(x + 5, baseY - 32);
+  ctx.lineTo(x + 13, baseY - 40);
+  ctx.lineTo(x + 21, baseY - 32);
+  ctx.closePath();
+  ctx.fill();
+
+  // 4 white cross blades
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x + 13 - 16, baseY - 35 - 16);
+  ctx.lineTo(x + 13 + 16, baseY - 35 + 16);
+  ctx.moveTo(x + 13 - 16, baseY - 35 + 16);
+  ctx.lineTo(x + 13 + 16, baseY - 35 - 16);
+  ctx.stroke();
+
+  ctx.fillStyle = '#b45309';
+  ctx.fillRect(x + 11, baseY - 37, 4, 4);
+}
+
+function drawKoreanHanokPavilion(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  // Raised stone base
+  ctx.fillStyle = '#64748b';
+  ctx.fillRect(x + 2, y + 16, 26, 4);
+  // Reddish-brown timber pillars
+  ctx.fillStyle = '#78350f';
+  ctx.fillRect(x + 5, y + 6, 3, 11);
+  ctx.fillRect(x + 14, y + 6, 3, 11);
+  ctx.fillRect(x + 22, y + 6, 3, 11);
+  // White paper walls
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(x + 8, y + 8, 6, 8);
+  ctx.fillRect(x + 17, y + 8, 5, 8);
+  // Korean curved Giwa tiled roof with upturned eaves
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.moveTo(x - 4, y + 6);
+  ctx.quadraticCurveTo(x + 15, y + 1, x + 34, y + 6);
+  ctx.lineTo(x + 29, y);
+  ctx.quadraticCurveTo(x + 15, y - 3, x + 1, y);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(x + 4, y + 1, 22, 2);
+}
+
+function drawKoreanRedPine(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  // Sinuous twisting red-brown trunk (Sonamu)
+  ctx.fillStyle = '#78350f';
+  ctx.beginPath();
+  ctx.moveTo(x + 8, y + 36);
+  ctx.quadraticCurveTo(x + 4, y + 24, x + 11, y + 14);
+  ctx.lineTo(x + 14, y + 14);
+  ctx.quadraticCurveTo(x + 8, y + 24, x + 12, y + 36);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#9a3412';
+  ctx.fillRect(x + 7, y + 22, 3, 8);
+
+  // Horizontal cloud-like pads of deep dark-green pine needles
+  ctx.fillStyle = '#14532d';
+  ctx.fillRect(x + 2, y + 6, 20, 5);
+  ctx.fillStyle = '#166534';
+  ctx.fillRect(x + 5, y + 3, 14, 4);
+
+  ctx.fillStyle = '#14532d';
+  ctx.fillRect(x + 12, y + 14, 16, 5);
+  ctx.fillStyle = '#166534';
+  ctx.fillRect(x + 14, y + 12, 12, 3);
+
+  ctx.fillStyle = '#14532d';
+  ctx.fillRect(x - 4, y + 18, 14, 4);
+  ctx.fillStyle = '#166534';
+  ctx.fillRect(x - 2, y + 16, 10, 3);
+}
+
+function drawCamelliaBush(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  // Dongbaek flower bush of Geoje & Gyeongnam
+  ctx.fillStyle = '#14532d';
+  ctx.beginPath();
+  ctx.ellipse(x + 10, y + 8, 12, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#166534';
+  ctx.beginPath();
+  ctx.ellipse(x + 9, y + 6, 9, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const blossoms = [
+    [x + 4, y + 4],
+    [x + 12, y + 3],
+    [x + 8, y + 8],
+    [x + 15, y + 7],
+    [x + 5, y + 10],
+  ];
+  for (const [bx, by] of blossoms) {
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(bx, by, 3, 3);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(bx + 1, by + 1, 2, 2);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(bx + 1, by + 1, 1, 1);
+  }
+}
+
+function drawStoneFortressWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  // Ashlar stone masonry fortress ramparts (Sanseong)
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(x, y + 4, 32, 16);
+  ctx.fillStyle = '#64748b';
+  ctx.fillRect(x + 1, y, 8, 5);
+  ctx.fillRect(x + 13, y, 8, 5);
+  ctx.fillRect(x + 25, y, 7, 5);
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(x + 2, y + 6, 12, 4);
+  ctx.fillRect(x + 16, y + 6, 14, 4);
+  ctx.fillRect(x + 4, y + 12, 13, 4);
+  ctx.fillRect(x + 19, y + 12, 11, 4);
+}
+
 /**
  * Traces a smooth C1-continuous quadratic Bezier curve through sample points using midpoints.
  */
@@ -1042,6 +1364,7 @@ function getVergeColor(theme: RouteTheme, roadType: 'tarmac' | 'cobbles' | 'ster
   if (roadType === 'sterrato') return '#78350f';
   if (roadType === 'cobbles') return '#3f6212';
   if (theme === 'kyushu') return '#78691e';
+  if (theme === 'gyeongnam') return '#15803d';
   return theme === 'alpine' ? '#14532d' : '#15803d';
 }
 
@@ -1272,6 +1595,8 @@ function drawUndulatingRoad(
   const dominantTheme = blend.blendT >= 0.5 ? blend.toTheme : blend.fromTheme;
   if (dominantTheme === 'kyushu') {
     drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness);
+  } else if (dominantTheme === 'gyeongnam') {
+    drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness);
   } else {
     drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, dominantTheme);
   }
@@ -1379,6 +1704,50 @@ function drawKyushuRoadsideProps(
   }
 }
 
+function drawGyeongnamRoadsideProps(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  getRoadCenterY: (dist: number) => number,
+  roadThickness: number
+) {
+  const spacingMeters = 12;
+  const startDist =
+    Math.floor((sceneryDistance - (cameraX + 60) / pixelsPerMeter) / spacingMeters) * spacingMeters;
+  const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
+
+  for (let d = startDist; d <= endDist; d += spacingMeters) {
+    const screenX = cameraX + (d - sceneryDistance) * pixelsPerMeter;
+    if (screenX < -32 || screenX > width + 32) continue;
+
+    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    const yCenter = getRoadCenterY(realD);
+    const roadTopY = yCenter - roadThickness / 2;
+    const vergeBackY = roadTopY - 54;
+    const seed = Math.abs(Math.round(d / spacingMeters));
+
+    // Roadside reflector post with ocean-blue top marker
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(screenX, roadTopY - 12, 3, 9);
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(screenX, roadTopY - 10, 3, 3);
+
+    if (seed % 4 === 0) {
+      drawKoreanRedPine(ctx, screenX, vergeBackY);
+    } else if (seed % 4 === 1) {
+      drawCamelliaBush(ctx, screenX, roadTopY - 24);
+    } else if (seed % 4 === 2) {
+      drawStoneFortressWall(ctx, screenX, roadTopY - 26);
+    } else {
+      drawKoreanRedPine(ctx, screenX, vergeBackY + 4);
+      drawCamelliaBush(ctx, screenX + 16, roadTopY - 22);
+    }
+  }
+}
+
 function drawSpectatorsOnVerge(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -1446,6 +1815,14 @@ function drawSpectatorsOnVerge(
       ctx.fillRect(screenX - 12, roadTopY - 32, 9, 6);
       ctx.fillStyle = '#dc2626';
       ctx.fillRect(screenX - 9, roadTopY - 31, 3, 4);
+    } else if (theme === 'gyeongnam') {
+      // Korean Taegeukgi flag (white field with red/blue circle)
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(screenX - 12, roadTopY - 32, 9, 6);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(screenX - 9, roadTopY - 31, 3, 2);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(screenX - 9, roadTopY - 29, 3, 2);
     } else {
       ctx.fillStyle = specSeed % 2 === 0 ? '#facc15' : '#ef4444';
       ctx.fillRect(screenX - 12, roadTopY - 32, 8, 6);
@@ -1514,6 +1891,17 @@ function drawRoadChalkOnSurface(
     } else if (theme === 'kyushu') {
       const idx = Math.abs(Math.round(d / spacingMeters));
       ctx.fillText(idx % 2 === 0 ? 'GANBARE! 🍁' : 'TOUR DE KYUSHU 🇯🇵', chalkX, yCenter - 4);
+    } else if (theme === 'gyeongnam') {
+      const idx = Math.abs(Math.round(d / spacingMeters));
+      const chalkMessages = [
+        '화이팅! 🇰🇷',
+        'TOUR DE GYEONGNAM 🌊',
+        '거제 파이팅! 🚴',
+        '통영 바다 ⚡',
+        '남해 힐클라임! 🏔️',
+        'ALLEZ! VAMOS! ⚡',
+      ];
+      ctx.fillText(chalkMessages[idx % chalkMessages.length], chalkX, yCenter - 4);
     } else {
       ctx.fillText('⚡ ALLEZ! ⚡', chalkX, yCenter - 4);
     }

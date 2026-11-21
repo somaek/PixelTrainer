@@ -15,6 +15,7 @@ import {
 import { DEFAULT_GPX_ROUTES } from '../game/defaultGpxRoutes.ts';
 import {
   parseGpx,
+  precomputeGpxTrackPoints,
   smoothElevationProfile,
   segmentProfileIntoSectors,
   GpxParsedTrack,
@@ -151,6 +152,16 @@ export const THEME_OPTIONS: Array<{
     skyTo: '#fde68a',
     landColor: '#c2410c',
     accentHex: '#ea580c',
+  },
+  {
+    id: 'gyeongnam',
+    label: 'Gyeongnam South Sea (Korea)',
+    shortLabel: 'Gyeongnam',
+    description: 'Azure sea, Geoga suspension bridge, Windy Hill windmill, Hanok roofs, Korean pines & red camellias',
+    skyFrom: '#0284c7',
+    skyTo: '#bae6fd',
+    landColor: '#15803d',
+    accentHex: '#0284c7',
   },
 ];
 
@@ -433,6 +444,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
         theme: defaultTheme,
         ...(parsed.startCoord ? { startCoord: parsed.startCoord } : {}),
         ...(parsed.finishCoord ? { finishCoord: parsed.finishCoord } : {}),
+        gpxTrackPoints: precomputeGpxTrackPoints(parsed.points),
         gpxProfile: {
           smoothingWindowMeters: smoothingWindow,
           sampleStepMeters: 30,

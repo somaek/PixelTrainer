@@ -32,7 +32,12 @@ import {
   randomizeStartingGrid,
 } from './roster.ts';
 import { PRO_ROSTER } from './rosterData.ts';
-import { parseGpx, smoothElevationProfile, segmentProfileIntoSectors } from './gpxParser.ts';
+import {
+  parseGpx,
+  precomputeGpxTrackPoints,
+  smoothElevationProfile,
+  segmentProfileIntoSectors,
+} from './gpxParser.ts';
 import { compactRouteForStorage, StorageLike } from './savedRoutes.ts';
 import { STARTING_GELS } from './nutrition.ts';
 import {
@@ -314,6 +319,9 @@ export function resolveDefaultThemeForRouteContext(hints?: {
   const hay = [hints.id, hints.name, hints.raceSeriesName, hints.gpxUrl]
     .filter(Boolean)
     .join(' ');
+  if (/gyeongnam|geoje|tongyeong|sacheon|namhae|changwon/i.test(hay)) {
+    return 'gyeongnam';
+  }
   if (/kyushu/i.test(hay)) {
     return 'kyushu';
   }
@@ -376,6 +384,90 @@ export function applyUciThreeSecondRule(finishers: RaceFinisher[]): RaceFinisher
     };
   });
 }
+
+export const TOUR_DE_GYEONGNAM_PRESET: StageRaceDefinition = {
+  id: 'tour-de-gyeongnam-2026',
+  name: 'Tour de Gyeongnam 2026',
+  description:
+    '5-stage premier South Korean coastal stage race through Geoje, Tongyeong, Sacheon, Namhae, and Changwon.',
+  stages: [
+    {
+      id: 'gyeongnam-s1',
+      stageNumber: 1,
+      name: 'Stage 1 - Tour de Gyeongnam - Geoje',
+      subtitle: 'Rugged coastal hills & dramatic sea vistas of Geoje Island (35.4 km)',
+      startLocation: 'Geoje',
+      finishLocation: 'Geoje',
+      finishElevationM: 42,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S1%20-%20Geoje.gpx',
+      localGpxPath:
+        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S1 - Geoje.gpx',
+      route: null,
+    },
+    {
+      id: 'gyeongnam-s2',
+      stageNumber: 2,
+      name: 'Stage 2 - Tour de Gyeongnam - Tongyeong',
+      subtitle: 'Rolling maritime peninsula & historic harbor circuit through Tongyeong (38.1 km)',
+      startLocation: 'Tongyeong',
+      finishLocation: 'Tongyeong',
+      finishElevationM: 18,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S2%20-%20Tongyeong.gpx',
+      localGpxPath:
+        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S2 - Tongyeong.gpx',
+      route: null,
+    },
+    {
+      id: 'gyeongnam-s3',
+      stageNumber: 3,
+      name: 'Stage 3 - Tour de Gyeongnam - Sacheon',
+      subtitle: 'Fast coastal plains & crosswind stretches of Sacheon Bay (37.6 km)',
+      startLocation: 'Sacheon',
+      finishLocation: 'Sacheon',
+      finishElevationM: 22,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S3%20-%20Sacheon.gpx',
+      localGpxPath:
+        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S3 - Sacheon.gpx',
+      route: null,
+    },
+    {
+      id: 'gyeongnam-s4',
+      stageNumber: 4,
+      name: 'Stage 4 - Tour de Gyeongnam - Namhae',
+      subtitle: 'Scenic seaside island punchy climbs & steep hairpins of Namhae (30.8 km)',
+      startLocation: 'Namhae',
+      finishLocation: 'Namhae',
+      finishElevationM: 35,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S4%20-%20Namhae.gpx',
+      localGpxPath:
+        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S4 - Namhae.gpx',
+      route: null,
+    },
+    {
+      id: 'gyeongnam-s5',
+      stageNumber: 5,
+      name: 'Stage 5 - Tour de Gyeongnam - Changwon',
+      subtitle: 'High-speed sprinters circuit finale in the provincial capital Changwon (5.0 km)',
+      startLocation: 'Changwon',
+      finishLocation: 'Changwon',
+      finishElevationM: 15,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S5%20-%20Changwon.gpx',
+      localGpxPath:
+        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S5 - Changwon.gpx',
+      route: null,
+    },
+  ],
+};
 
 export const TOUR_DE_KYUSHU_PRESET: StageRaceDefinition = {
   id: 'tour-de-kyushu-2026',
@@ -559,7 +651,17 @@ export const STAGE_RACE_PRESETS: Array<{
   description: string;
   recommendedDivision: TourDivision;
   preset: StageRaceDefinition;
+  coverImage?: string;
 }> = [
+  {
+    id: TOUR_DE_GYEONGNAM_PRESET.id,
+    shortLabel: 'Tour de Gyeongnam (5 Stages)',
+    badgeEmoji: '🇰🇷',
+    description: '5-stage coastal Grand Tour across Geoje, Tongyeong, Sacheon, Namhae & Changwon',
+    recommendedDivision: 'mens',
+    preset: TOUR_DE_GYEONGNAM_PRESET,
+    coverImage: '/assets/aistudio/geoje_2_20b86021.jpeg',
+  },
   {
     id: TOUR_DE_KYUSHU_PRESET.id,
     shortLabel: 'Tour de Kyushu (3 Stages)',
@@ -579,7 +681,7 @@ export const STAGE_RACE_PRESETS: Array<{
 ];
 
 export function getDefaultTourPresetForDivision(division: TourDivision = 'mens'): StageRaceDefinition {
-  const source = division === 'womens' ? TOUR_DE_FRANCE_FEMMES_2026_PRESET : TOUR_DE_KYUSHU_PRESET;
+  const source = division === 'womens' ? TOUR_DE_FRANCE_FEMMES_2026_PRESET : TOUR_DE_GYEONGNAM_PRESET;
   return {
     ...source,
     stages: source.stages.map((s) => ({ ...s })),
@@ -789,7 +891,9 @@ export function buildCourseRouteFromGpxXml(
   });
   const defaultTheme: RouteTheme = contextTheme || detectedSectors[0]?.theme || 'classic';
   const themedSectors =
-    contextTheme === 'kyushu'
+    contextTheme === 'gyeongnam'
+      ? detectedSectors.map((sector) => ({ ...sector, theme: 'gyeongnam' as RouteTheme }))
+      : contextTheme === 'kyushu'
       ? detectedSectors.map((sector) => ({ ...sector, theme: 'kyushu' as RouteTheme }))
       : detectedSectors;
 
@@ -818,6 +922,7 @@ export function buildCourseRouteFromGpxXml(
     ...(fallbackMeta.raceSeriesName ? { raceSeriesName: fallbackMeta.raceSeriesName } : {}),
     ...(parsed.startCoord ? { startCoord: parsed.startCoord } : {}),
     ...(parsed.finishCoord ? { finishCoord: parsed.finishCoord } : {}),
+    gpxTrackPoints: precomputeGpxTrackPoints(parsed.points),
     gpxProfile: {
       smoothingWindowMeters: 250,
       sampleStepMeters: 30,
@@ -839,14 +944,30 @@ export function buildCourseRouteFromGpxXml(
  * preserving preset location/summit metadata or enriching unenriched tracks via OSM.
  */
 export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseRoute> {
-  if (!stage.gpxUrl) {
+  if (!stage.gpxUrl && !stage.localGpxPath) {
     throw new Error(`Stage ${stage.stageNumber} does not specify a GPX URL.`);
   }
-  const res = await fetch(stage.gpxUrl);
-  if (!res.ok) {
-    throw new Error(`Failed to fetch ${stage.name} (HTTP ${res.status}).`);
+
+  let xml = '';
+  if (stage.localGpxPath) {
+    try {
+      const localRes = await fetch(stage.localGpxPath);
+      if (localRes.ok) {
+        xml = await localRes.text();
+      }
+    } catch {
+      // Retain fallback to gpxUrl
+    }
   }
-  const xml = await res.text();
+
+  if (!xml && stage.gpxUrl) {
+    const res = await fetch(stage.gpxUrl);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch ${stage.name} (HTTP ${res.status}).`);
+    }
+    xml = await res.text();
+  }
+
   if (!xml || !xml.trim()) {
     throw new Error(`Downloaded GPX file for ${stage.name} was empty.`);
   }
@@ -904,7 +1025,13 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
     name: stage.name,
     gpxUrl: stage.gpxUrl,
   });
-  if (stageTheme === 'kyushu') {
+  if (stageTheme === 'gyeongnam') {
+    built = {
+      ...built,
+      theme: 'gyeongnam',
+      sectors: built.sectors.map((s) => ({ ...s, theme: 'gyeongnam' })),
+    };
+  } else if (stageTheme === 'kyushu') {
     built = {
       ...built,
       theme: 'kyushu',
