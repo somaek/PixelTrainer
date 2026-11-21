@@ -1,0 +1,690 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { AeroPosture, BluetoothTelemetryState, FtmsSimTelemetry } from './types.ts';
+import { CRR_TARMAC, calculateWindResistanceCoeff } from './physics.ts';
+
+// Standard Bluetooth SIG GATT Service & Characteristic UUIDs
+export const BLE_FTMS_SERVICE = 0x1826; // Fitness Machine Service
+export const BLE_FTMS_INDOOR_BIKE_DATA = 0x2ad2;
+export const BLE_FTMS_CONTROL_POINT = 0x2ad9;
+export const BLE_FTMS_FEATURE = 0x2acc;
+
+export const BLE_CPS_SERVICE = 0x1818; // Cycling Power Service
+export const BLE_CPS_MEASUREMENT = 0x2a63;
+
+export const BLE_HRS_SERVICE = 0x180d; // Heart Rate Service
+export const BLE_HRS_MEASUREMENT = 0x2a37;
+
+export interface ParsedIndoorBikeData {
+  speedKph?: number;
+  cadenceRpm?: number;
+  powerWatts?: number;
+  heartRateBpm?: number;
+}
+
+/**
+ * Parses Bluetooth SIG FTMS Indoor Bike Data (0x2AD2) characteristic payload.
+ * Note FTMS Bit 0 ("More Data"): 0 means Instantaneous Speed IS present, 1 means NOT present.
+ */
+export function parseFtmsIndoorBikeData(dataView: DataView): ParsedIndoorBikeData {
+  if (dataView.byteLength < 2) return {};
+  const flags = dataView.getUint16(0, true);
+  let offset = 2;
+  const result: ParsedIndoorBikeData = {};
+
+  // Bit 0 === 0 => Instantaneous Speed present (uint16, 0.01 km/h)
+  if ((flags & 0x0001) === 0 && offset + 2 <= dataView.byteLength) {
+    result.speedKph = Math.round(dataView.getUint16(offset, true) * 0.01 * 10) / 10;
+    offset += 2;
+  }
+
+  // Bit 1 => Average Speed present (uint16)
+  if ((flags & 0x0002) !== 0 && offset + 2 <= dataView.byteLength) {
+    offset += 2;
+  }
+
+  // Bit 2 => Instantaneous Cadence present (uint16, 0.5 rpm resolution)
+  if ((flags & 0x0004) !== 0 && offset + 2 <= dataView.byteLength) {
+    result.cadenceRpm = Math.round(dataView.getUint16(offset, true) * 0.5);
+    offset += 2;
+  }
+
+  // Bit 3 => Average Cadence present (uint16)
+  if ((flags & 0x0008) !== 0 && offset + 2 <= dataView.byteLength) {
+    offset += 2;
+  }
+
+  // Bit 4 => Total Distance present (uint24 = 3 bytes)
+  if ((flags & 0x0010) !== 0 && offset + 3 <= dataView.byteLength) {
+    offset += 3;
+  }
+
+  // Bit 5 => Resistance Level present (sint16)
+  if ((flags & 0x0020) !== 0 && offset + 2 <= dataView.byteLength) {
+    offset += 2;
+  }
+
+  // Bit 6 => Instantaneous Power present (sint16, 1 W resolution)
+  if ((flags & 0x0040) !== 0 && offset + 2 <= dataView.byteLength) {
+    result.powerWatts = Math.max(0, dataView.getInt16(offset, true));
+    offset += 2;
+  }
+
+  // Bit 7 => Average Power present (sint16)
+  if ((flags & 0x0080) !== 0 && offset + 2 <= dataView.byteLength) {
+    offset += 2;
+  }
+
+  // Bit 8 => Expended Energy present (total uint16 + per hour uint16 + per min uint8 = 5 bytes)
+  if ((flags & 0x0100) !== 0 && offset + 5 <= dataView.byteLength) {
+    offset += 5;
+  }
+
+  // Bit 9 => Heart Rate present (uint8, bpm)
+  if ((flags & 0x0200) !== 0 && offset + 1 <= dataView.byteLength) {
+    const hr = dataView.getUint8(offset);
+    if (hr > 0) result.heartRateBpm = hr;
+    offset += 1;
+  }
+
+  return result;
+}
+
+export interface CrankRevState {
+  revs: number;
+  time1024: number;
+}
+
+export interface ParsedCyclingPower {
+  powerWatts: number;
+  cadenceRpm?: number;
+  nextCrank?: CrankRevState;
+}
+
+/**
+ * Parses Bluetooth SIG Cycling Power Measurement (0x2A63) characteristic payload.
+ */
+export function parseCyclingPowerMeasurement(
+  dataView: DataView,
+  prevCrank?: CrankRevState
+): ParsedCyclingPower {
+  if (dataView.byteLength < 4) {
+    return { powerWatts: 0, nextCrank: prevCrank };
+  }
+  const flags = dataView.getUint16(0, true);
+  const powerWatts = Math.max(0, dataView.getInt16(2, true));
+  let offset = 4;
+
+  // Bit 0 => Pedal Power Balance present (uint8)
+  if ((flags & 0x0001) !== 0) offset += 1;
+  // Bit 2 => Accumulated Torque present (uint16)
+  if ((flags & 0x0004) !== 0) offset += 2;
+  // Bit 4 => Wheel Revolution Data present (uint32 + uint16 = 6 bytes)
+  if ((flags & 0x0010) !== 0) offset += 6;
+
+  // Bit 5 => Crank Revolution Data present (uint16 revs + uint16 last event time 1/1024s)
+  let cadenceRpm: number | undefined;
+  let nextCrank = prevCrank;
+
+  if ((flags & 0x0020) !== 0 && offset + 4 <= dataView.byteLength) {
+    const revs = dataView.getUint16(offset, true);
+    const time1024 = dataView.getUint16(offset + 2, true);
+    nextCrank = { revs, time1024 };
+
+    if (prevCrank) {
+      const deltaRevs = (revs - prevCrank.revs + 65536) % 65536;
+      const deltaTimeTicks = (time1024 - prevCrank.time1024 + 65536) % 65536;
+      if (deltaRevs > 0 && deltaTimeTicks > 0) {
+        const deltaSeconds = deltaTimeTicks / 1024;
+        if (deltaSeconds <= 4.0) {
+          cadenceRpm = Math.min(180, Math.round((deltaRevs / deltaSeconds) * 60));
+        } else {
+          cadenceRpm = 0;
+        }
+      } else if (deltaRevs === 0 && deltaTimeTicks > 2048) {
+        cadenceRpm = 0;
+      }
+    }
+  }
+
+  return {
+    powerWatts,
+    cadenceRpm,
+    nextCrank,
+  };
+}
+
+/**
+ * Parses Bluetooth SIG Heart Rate Measurement (0x2A37) characteristic payload.
+ */
+export function parseHeartRateMeasurement(dataView: DataView): { heartRateBpm: number } {
+  if (dataView.byteLength < 2) return { heartRateBpm: 0 };
+  const flags = dataView.getUint8(0);
+  const isUint16 = (flags & 0x01) !== 0;
+  if (isUint16 && dataView.byteLength >= 3) {
+    return { heartRateBpm: dataView.getUint16(1, true) };
+  }
+  return { heartRateBpm: dataView.getUint8(1) };
+}
+
+/**
+ * Encodes FTMS Control Point opcode 0x11: Set Indoor Bike Simulation Parameters.
+ * - Wind speed: sint16 (0.001 m/s) — defaults to 0 m/s (normal still air)
+ * - Grade: sint16 (0.01 % grade, e.g. +8% -> 800, -5% -> -500)
+ * - Crr: uint8 (0.0001 resolution, e.g. tarmac 0.0045 -> 45, sterrato 0.0070 -> 70, cobbles 0.0095 -> 95)
+ * - Cw: uint8 (0.01 kg/m resolution, dynamically reduced by drafting physics & posture)
+ */
+export function encodeFtmsSimulationParameters(params: {
+  gradeDecimal: number;
+  crr?: number;
+  cwKgPerM?: number;
+  cdaBase?: number;
+  posture?: AeroPosture;
+  altitudeMeters?: number;
+  draftBenefit?: number;
+  windSpeedMps?: number;
+  gradeScalePercent?: number;
+}): Uint8Array {
+  const gradeScale = Math.max(0, Math.min(1, (params.gradeScalePercent ?? 100) / 100));
+  const scaledGradePercent = params.gradeDecimal * 100 * gradeScale;
+  const gradeRaw = Math.max(-4000, Math.min(4000, Math.round(scaledGradePercent * 100)));
+
+  const windRaw = Math.max(-30000, Math.min(30000, Math.round((params.windSpeedMps ?? 0) * 1000)));
+  const crrRaw = Math.max(10, Math.min(255, Math.round((params.crr ?? CRR_TARMAC) * 10000)));
+  const draft = Math.max(0, Math.min(0.5, params.draftBenefit ?? 0));
+
+  const computedCw =
+    params.cwKgPerM !== undefined
+      ? params.cwKgPerM
+      : params.cdaBase !== undefined
+      ? calculateWindResistanceCoeff({
+          cdaBase: params.cdaBase,
+          draftReduction: draft,
+          posture: params.posture ?? 'hoods',
+          altitudeMeters: params.altitudeMeters ?? 150,
+        })
+      : 0.51 * (1 - draft);
+
+  const cwRaw = Math.max(8, Math.min(255, Math.round(computedCw * 100)));
+
+  const buf = new ArrayBuffer(7);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x11);
+  view.setInt16(1, windRaw, true);
+  view.setInt16(3, gradeRaw, true);
+  view.setUint8(5, crrRaw);
+  view.setUint8(6, cwRaw);
+  return new Uint8Array(buf);
+}
+
+/**
+ * Encodes FTMS Control Point opcode 0x05: Set Target Power (ERG mode, sint16 Watts).
+ */
+export function encodeFtmsTargetPower(watts: number): Uint8Array {
+  const clamped = Math.max(0, Math.min(2000, Math.round(watts)));
+  const buf = new ArrayBuffer(3);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x05);
+  view.setInt16(1, clamped, true);
+  return new Uint8Array(buf);
+}
+
+export function isWebBluetoothSupported(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof (navigator as Navigator & { bluetooth?: unknown }).bluetooth !== 'undefined'
+  );
+}
+
+interface BleCharacteristicLike {
+  startNotifications: () => Promise<unknown>;
+  addEventListener: (type: string, listener: (e: Event) => void) => void;
+  writeValueWithResponse?: (value: BufferSource) => Promise<void>;
+  writeValue?: (value: BufferSource) => Promise<void>;
+}
+
+interface BleServiceLike {
+  getCharacteristic: (uuid: number | string) => Promise<BleCharacteristicLike>;
+}
+
+interface BleServerLike {
+  connected: boolean;
+  disconnect: () => void;
+  getPrimaryService: (uuid: number | string) => Promise<BleServiceLike>;
+}
+
+interface BleDeviceLike {
+  name?: string;
+  gatt?: {
+    connect: () => Promise<BleServerLike>;
+    connected: boolean;
+  };
+  addEventListener: (type: string, listener: () => void) => void;
+}
+
+class BluetoothCyclingManager {
+  private state: BluetoothTelemetryState = {
+    supported: isWebBluetoothSupported(),
+    trainerStatus: 'disconnected',
+    trainerName: null,
+    trainerError: null,
+    supportsSimControl: false,
+    hrStatus: 'disconnected',
+    hrName: null,
+    hrError: null,
+    rawPowerWatts: 0,
+    cadenceRpm: null,
+    trainerSpeedKph: null,
+    heartRateBpm: null,
+    lastPowerPacketMs: 0,
+    lastHrPacketMs: 0,
+  };
+
+  private listeners = new Set<(state: BluetoothTelemetryState) => void>();
+  private trainerDevice: BleDeviceLike | null = null;
+  private trainerServer: BleServerLike | null = null;
+  private ftmsControlChar: BleCharacteristicLike | null = null;
+  private hrDevice: BleDeviceLike | null = null;
+  private hrServer: BleServerLike | null = null;
+  private prevCrank: CrankRevState | undefined;
+
+  private controlWriteQueue: Promise<void> = Promise.resolve();
+  private lastSimSentMs = 0;
+  private lastSimUiEmitMs = 0;
+  private lastSentGradeRaw = Number.NaN;
+  private lastSentCrr = Number.NaN;
+  private lastSentCwRaw = Number.NaN;
+
+  public getState(): BluetoothTelemetryState {
+    return { ...this.state, supported: isWebBluetoothSupported() };
+  }
+
+  public subscribe(listener: (state: BluetoothTelemetryState) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(patch: Partial<BluetoothTelemetryState>) {
+    this.state = {
+      ...this.state,
+      ...patch,
+      supported: isWebBluetoothSupported(),
+    };
+    const snapshot = this.getState();
+    this.listeners.forEach((fn) => fn(snapshot));
+  }
+
+  private async writeControlPoint(bytes: Uint8Array): Promise<void> {
+    const ch = this.ftmsControlChar;
+    if (!ch) return;
+    const run = async () => {
+      try {
+        if (ch.writeValueWithResponse) {
+          await ch.writeValueWithResponse(bytes as unknown as BufferSource);
+        } else if (ch.writeValue) {
+          await ch.writeValue(bytes as unknown as BufferSource);
+        }
+      } catch {
+        // Ignore transient GATT contention errors during live rides
+      }
+    };
+    this.controlWriteQueue = this.controlWriteQueue.then(run, run);
+    return this.controlWriteQueue;
+  }
+
+  public async connectTrainer(): Promise<boolean> {
+    if (!isWebBluetoothSupported()) {
+      this.emit({
+        trainerStatus: 'error',
+        trainerError:
+          'Web Bluetooth is unavailable in this browser. Use Chrome, Edge, or Opera over HTTPS/localhost, or use the Virtual Trainer slider.',
+      });
+      return false;
+    }
+
+    this.emit({ trainerStatus: 'connecting', trainerError: null });
+
+    try {
+      const ble = (navigator as unknown as {
+        bluetooth: { requestDevice: (opts: unknown) => Promise<BleDeviceLike> };
+      }).bluetooth;
+
+      const device = await ble.requestDevice({
+        filters: [{ services: [BLE_FTMS_SERVICE] }, { services: [BLE_CPS_SERVICE] }],
+        optionalServices: [BLE_FTMS_SERVICE, BLE_CPS_SERVICE, BLE_HRS_SERVICE],
+      });
+
+      this.trainerDevice = device;
+      this.prevCrank = undefined;
+
+      device.addEventListener('gattserverdisconnected', () => {
+        if (this.trainerDevice === device) {
+          this.ftmsControlChar = null;
+          this.trainerServer = null;
+          this.emit({
+            trainerStatus: 'disconnected',
+            trainerName: null,
+            supportsSimControl: false,
+            rawPowerWatts: 0,
+            cadenceRpm: null,
+            trainerSpeedKph: null,
+          });
+        }
+      });
+
+      if (!device.gatt) {
+        throw new Error('Selected Bluetooth device does not expose a GATT server.');
+      }
+
+      const server = await device.gatt.connect();
+      this.trainerServer = server;
+
+      let subscribedAnyPower = false;
+      let supportsSim = false;
+
+      // 1. Try FTMS (0x1826)
+      try {
+        const ftmsService = await server.getPrimaryService(BLE_FTMS_SERVICE);
+        const indoorBikeChar = await ftmsService.getCharacteristic(BLE_FTMS_INDOOR_BIKE_DATA);
+        await indoorBikeChar.startNotifications();
+        indoorBikeChar.addEventListener('characteristicvaluechanged', (ev: Event) => {
+          const target = ev.target as unknown as { value?: DataView };
+          if (!target?.value) return;
+          const parsed = parseFtmsIndoorBikeData(target.value);
+          const now = Date.now();
+          const patch: Partial<BluetoothTelemetryState> = {
+            lastPowerPacketMs: now,
+          };
+          if (parsed.powerWatts !== undefined) patch.rawPowerWatts = parsed.powerWatts;
+          if (parsed.cadenceRpm !== undefined) patch.cadenceRpm = parsed.cadenceRpm;
+          if (parsed.speedKph !== undefined) patch.trainerSpeedKph = parsed.speedKph;
+          if (parsed.heartRateBpm !== undefined && this.state.hrStatus !== 'connected') {
+            patch.heartRateBpm = parsed.heartRateBpm;
+            patch.lastHrPacketMs = now;
+          }
+          this.emit(patch);
+        });
+        subscribedAnyPower = true;
+
+        // Try FTMS Control Point (0x2AD9) for SIM grade resistance
+        try {
+          const ctrlChar = await ftmsService.getCharacteristic(BLE_FTMS_CONTROL_POINT);
+          this.ftmsControlChar = ctrlChar;
+          try {
+            await ctrlChar.startNotifications();
+          } catch {
+            // Some trainers accept writes without explicit indication subscription
+          }
+          await this.writeControlPoint(new Uint8Array([0x00])); // Request Control
+          await this.writeControlPoint(new Uint8Array([0x07])); // Start or Resume
+          supportsSim = true;
+        } catch {
+          this.ftmsControlChar = null;
+        }
+      } catch {
+        // FTMS not present, fallback to Cycling Power Service below
+      }
+
+      // 2. Fallback or supplement with Cycling Power Service (0x1818) if FTMS wasn't present
+      if (!subscribedAnyPower) {
+        try {
+          const cpsService = await server.getPrimaryService(BLE_CPS_SERVICE);
+          const cpChar = await cpsService.getCharacteristic(BLE_CPS_MEASUREMENT);
+          await cpChar.startNotifications();
+          cpChar.addEventListener('characteristicvaluechanged', (ev: Event) => {
+            const target = ev.target as unknown as { value?: DataView };
+            if (!target?.value) return;
+            const parsed = parseCyclingPowerMeasurement(target.value, this.prevCrank);
+            this.prevCrank = parsed.nextCrank;
+            const now = Date.now();
+            const patch: Partial<BluetoothTelemetryState> = {
+              rawPowerWatts: parsed.powerWatts,
+              lastPowerPacketMs: now,
+            };
+            if (parsed.cadenceRpm !== undefined) {
+              patch.cadenceRpm = parsed.cadenceRpm;
+            }
+            this.emit(patch);
+          });
+          subscribedAnyPower = true;
+        } catch {
+          // Neither FTMS nor CPS worked
+        }
+      }
+
+      if (!subscribedAnyPower) {
+        throw new Error('Device does not expose FTMS Indoor Bike Data or Cycling Power.');
+      }
+
+      this.emit({
+        trainerStatus: 'connected',
+        trainerName: device.name || 'Smart Trainer',
+        trainerError: null,
+        supportsSimControl: supportsSim,
+      });
+      return true;
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Bluetooth pairing cancelled or failed.';
+      const isCancelled = /cancel|chosen|abort/i.test(rawMsg);
+      const isPolicyBlocked = /permissions policy|disallowed|securityerror|cross-origin|iframe/i.test(
+        `${err instanceof Error ? err.name : ''} ${rawMsg}`
+      );
+      const friendlyMsg = isPolicyBlocked
+        ? 'Bluetooth is blocked inside embedded preview iframes. Click "Open in Full Tab" above to pair real BLE hardware, or test scaling with Virtual Pedals.'
+        : rawMsg;
+      this.emit({
+        trainerStatus: isCancelled ? 'disconnected' : 'error',
+        trainerError: isCancelled ? null : friendlyMsg,
+      });
+      return false;
+    }
+  }
+
+  public async connectHeartRateMonitor(): Promise<boolean> {
+    if (!isWebBluetoothSupported()) {
+      this.emit({
+        hrStatus: 'error',
+        hrError:
+          'Web Bluetooth is unavailable in this browser. Use Chrome, Edge, or Opera over HTTPS/localhost.',
+      });
+      return false;
+    }
+
+    this.emit({ hrStatus: 'connecting', hrError: null });
+
+    try {
+      const ble = (navigator as unknown as {
+        bluetooth: { requestDevice: (opts: unknown) => Promise<BleDeviceLike> };
+      }).bluetooth;
+
+      const device = await ble.requestDevice({
+        filters: [{ services: [BLE_HRS_SERVICE] }],
+      });
+
+      this.hrDevice = device;
+
+      device.addEventListener('gattserverdisconnected', () => {
+        if (this.hrDevice === device) {
+          this.hrServer = null;
+          this.emit({
+            hrStatus: 'disconnected',
+            hrName: null,
+            heartRateBpm: null,
+          });
+        }
+      });
+
+      if (!device.gatt) {
+        throw new Error('Selected HR monitor does not expose a GATT server.');
+      }
+
+      const server = await device.gatt.connect();
+      this.hrServer = server;
+      const hrService = await server.getPrimaryService(BLE_HRS_SERVICE);
+      const hrChar = await hrService.getCharacteristic(BLE_HRS_MEASUREMENT);
+      await hrChar.startNotifications();
+      hrChar.addEventListener('characteristicvaluechanged', (ev: Event) => {
+        const target = ev.target as unknown as { value?: DataView };
+        if (!target?.value) return;
+        const parsed = parseHeartRateMeasurement(target.value);
+        if (parsed.heartRateBpm > 0) {
+          this.emit({
+            heartRateBpm: parsed.heartRateBpm,
+            lastHrPacketMs: Date.now(),
+          });
+        }
+      });
+
+      this.emit({
+        hrStatus: 'connected',
+        hrName: device.name || 'BLE Heart Rate Monitor',
+        hrError: null,
+      });
+      return true;
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Heart rate pairing cancelled or failed.';
+      const isCancelled = /cancel|chosen|abort/i.test(rawMsg);
+      const isPolicyBlocked = /permissions policy|disallowed|securityerror|cross-origin|iframe/i.test(
+        `${err instanceof Error ? err.name : ''} ${rawMsg}`
+      );
+      const friendlyMsg = isPolicyBlocked
+        ? 'Bluetooth is blocked inside embedded preview iframes. Open in a full browser tab to pair your BLE Heart Rate Monitor.'
+        : rawMsg;
+      this.emit({
+        hrStatus: isCancelled ? 'disconnected' : 'error',
+        hrError: isCancelled ? null : friendlyMsg,
+      });
+      return false;
+    }
+  }
+
+  public disconnectTrainer() {
+    try {
+      if (this.trainerServer?.connected) {
+        this.trainerServer.disconnect();
+      }
+    } catch {}
+    this.trainerDevice = null;
+    this.trainerServer = null;
+    this.ftmsControlChar = null;
+    this.emit({
+      trainerStatus: 'disconnected',
+      trainerName: null,
+      trainerError: null,
+      supportsSimControl: false,
+      rawPowerWatts: 0,
+      cadenceRpm: null,
+      trainerSpeedKph: null,
+    });
+  }
+
+  public disconnectHeartRateMonitor() {
+    try {
+      if (this.hrServer?.connected) {
+        this.hrServer.disconnect();
+      }
+    } catch {}
+    this.hrDevice = null;
+    this.hrServer = null;
+    this.emit({
+      hrStatus: 'disconnected',
+      hrName: null,
+      hrError: null,
+      heartRateBpm: null,
+    });
+  }
+
+  /**
+   * Computes and sends throttled Indoor Bike Simulation Parameters (FTMS 0x11 SIM Mode)
+   * — Grade/Incline, Drafting-adjusted Wind Resistance (Cw), and Surface Rolling Resistance (Crr) —
+   * to a connected FTMS smart trainer while keeping live SIM telemetry up to date for the HUD.
+   */
+  public sendSimulationUpdate(params: {
+    gradeDecimal: number;
+    crr?: number;
+    cdaBase?: number;
+    posture?: AeroPosture;
+    altitudeMeters?: number;
+    draftBenefit?: number;
+    surface?: 'tarmac' | 'cobbles' | 'sterrato';
+    windSpeedMps?: number;
+    gradeScalePercent?: number;
+  }) {
+    const now = Date.now();
+    const gradeScale = Math.max(0, Math.min(1, (params.gradeScalePercent ?? 100) / 100));
+    const rawGradePercent = Math.round(params.gradeDecimal * 1000) / 10;
+    const scaledGradePercent = Math.round(params.gradeDecimal * 100 * gradeScale * 10) / 10;
+    const crr = params.crr ?? CRR_TARMAC;
+    const draft = Math.max(0, Math.min(0.5, params.draftBenefit ?? 0));
+    const windSpeedMps = params.windSpeedMps ?? 0; // Normal still air baseline
+
+    const cwKgPerM =
+      params.cdaBase !== undefined
+        ? calculateWindResistanceCoeff({
+            cdaBase: params.cdaBase,
+            draftReduction: draft,
+            posture: params.posture ?? 'hoods',
+            altitudeMeters: params.altitudeMeters ?? 150,
+          })
+        : Math.round(0.51 * (1 - draft) * 1000) / 1000;
+
+    const nextSim: FtmsSimTelemetry = {
+      gradePercent: scaledGradePercent,
+      rawGradePercent,
+      crr,
+      cwKgPerM,
+      windSpeedMps,
+      draftPercent: Math.round(draft * 100),
+      surface: params.surface ?? 'tarmac',
+    };
+
+    const prevSim = this.state.simTelemetry;
+    const uiChanged =
+      !prevSim ||
+      Math.abs(prevSim.gradePercent - nextSim.gradePercent) >= 0.1 ||
+      Math.abs(prevSim.crr - nextSim.crr) >= 0.0001 ||
+      Math.abs(prevSim.cwKgPerM - nextSim.cwKgPerM) >= 0.01 ||
+      prevSim.surface !== nextSim.surface ||
+      Math.abs(prevSim.draftPercent - nextSim.draftPercent) >= 2;
+
+    if (uiChanged && now - this.lastSimUiEmitMs >= 200) {
+      this.lastSimUiEmitMs = now;
+      this.emit({ simTelemetry: nextSim });
+    }
+
+    if (this.state.trainerStatus !== 'connected' || !this.state.supportsSimControl) return;
+
+    const gradeRaw = Math.round(scaledGradePercent * 100);
+    const cwRaw = Math.round(cwKgPerM * 100);
+    const gradeChanged = Math.abs(gradeRaw - this.lastSentGradeRaw) >= 20; // >= 0.20% grade change
+    const crrChanged = Math.abs(crr - this.lastSentCrr) >= 0.0002;
+    const cwChanged = Math.abs(cwRaw - this.lastSentCwRaw) >= 2; // >= 0.02 kg/m wind resistance change from drafting
+    const heartbeatDue = now - this.lastSimSentMs >= 2000;
+
+    if (now - this.lastSimSentMs < 450) return;
+    if (!gradeChanged && !crrChanged && !cwChanged && !heartbeatDue) return;
+
+    this.lastSimSentMs = now;
+    this.lastSentGradeRaw = gradeRaw;
+    this.lastSentCrr = crr;
+    this.lastSentCwRaw = cwRaw;
+
+    const payload = encodeFtmsSimulationParameters({
+      gradeDecimal: params.gradeDecimal,
+      crr,
+      cwKgPerM,
+      draftBenefit: draft,
+      windSpeedMps,
+      gradeScalePercent: params.gradeScalePercent,
+    });
+    void this.writeControlPoint(payload);
+  }
+}
+
+export const bluetoothCyclingManager = new BluetoothCyclingManager();

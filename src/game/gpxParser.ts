@@ -1,0 +1,678 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { CourseSector, RouteTheme } from './types.ts';
+
+export interface GpxPoint {
+  lat: number;
+  lon: number;
+  ele: number;
+  time?: string;
+  distanceKm: number; // Cumulative distance from start in km
+}
+
+export interface GpxWaypoint {
+  lat: number;
+  lon: number;
+  name: string;
+  ele?: number;
+  desc?: string;
+}
+
+export interface GpxParsedTrack {
+  name: string;
+  description: string;
+  points: GpxPoint[];
+  waypoints: GpxWaypoint[];
+  totalDistanceKm: number;
+  rawAscentMeters: number;
+  minElevationM: number;
+  maxElevationM: number;
+  startCoord?: { lat: number; lon: number };
+  finishCoord?: { lat: number; lon: number };
+  startElevationM?: number;
+  finishElevationM?: number;
+}
+
+export interface SmoothedPoint {
+  distanceKm: number;
+  rawElevationM: number;
+  smoothedElevationM: number;
+  gradient: number; // Decimal (e.g. 0.075 = 7.5%)
+}
+
+export interface SegmentationOptions {
+  smoothingWindowMeters?: number; // e.g. 200m (default)
+  sampleStepMeters?: number;      // e.g. 50m (default)
+  granularity?: 'fewer' | 'balanced' | 'detailed'; // Sector subdivision density
+  preferredTheme?: RouteTheme;
+  scaleDistanceKm?: number;       // Optional target total distance to scale real long routes to game length
+}
+
+/**
+ * Great-circle distance using Haversine formula (returns meters)
+ */
+export function haversineDistanceMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const R = 6371000; // Earth radius in meters
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+/**
+ * Robust XML regex extractor that works cross-platform in browser and Node.js
+ */
+function extractTagContent(xml: string, tagName: string): string | null {
+  const regex = new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i');
+  const match = xml.match(regex);
+  return match ? match[1].trim() : null;
+}
+
+/**
+ * Parses raw GPX XML string into structured track points and metadata
+ */
+export function parseGpx(xmlString: string): GpxParsedTrack {
+  if (!xmlString || typeof xmlString !== 'string') {
+    throw new Error('Invalid GPX file: Content is empty or not a string.');
+  }
+
+  // Extract name & description
+  const metaBlock = extractTagContent(xmlString, 'metadata') || '';
+  const trkBlock = extractTagContent(xmlString, 'trk') || '';
+
+  const name =
+    extractTagContent(metaBlock, 'name') ||
+    extractTagContent(trkBlock, 'name') ||
+    extractTagContent(xmlString, 'name') ||
+    'Imported GPX Route';
+
+  const description =
+    extractTagContent(metaBlock, 'desc') ||
+    extractTagContent(trkBlock, 'desc') ||
+    extractTagContent(xmlString, 'desc') ||
+    'Imported GPS course profile';
+
+  // Extract waypoints (<wpt lat="..." lon="...">...</wpt>)
+  const waypoints: GpxWaypoint[] = [];
+  const wptRegex = /<wpt[^>]+lat=["']([^"']+)["'][^>]+lon=["']([^"']+)["'][^>]*>([\s\S]*?)<\/wpt>/gi;
+  const wptRegexAlt = /<wpt[^>]+lon=["']([^"']+)["'][^>]+lat=["']([^"']+)["'][^>]*>([\s\S]*?)<\/wpt>/gi;
+
+  let wptMatch: RegExpExecArray | null;
+  while ((wptMatch = wptRegex.exec(xmlString)) !== null) {
+    const lat = parseFloat(wptMatch[1]);
+    const lon = parseFloat(wptMatch[2]);
+    const inner = wptMatch[3];
+    const wptName = extractTagContent(inner, 'name') || 'Waypoint';
+    const eleStr = extractTagContent(inner, 'ele');
+    const ele = eleStr ? parseFloat(eleStr) : undefined;
+    const desc = extractTagContent(inner, 'desc') || undefined;
+    if (!isNaN(lat) && !isNaN(lon)) {
+      waypoints.push({ lat, lon, name: wptName, ele, desc });
+    }
+  }
+
+  if (waypoints.length === 0) {
+    while ((wptMatch = wptRegexAlt.exec(xmlString)) !== null) {
+      const lon = parseFloat(wptMatch[1]);
+      const lat = parseFloat(wptMatch[2]);
+      const inner = wptMatch[3];
+      const wptName = extractTagContent(inner, 'name') || 'Waypoint';
+      const eleStr = extractTagContent(inner, 'ele');
+      const ele = eleStr ? parseFloat(eleStr) : undefined;
+      const desc = extractTagContent(inner, 'desc') || undefined;
+      if (!isNaN(lat) && !isNaN(lon)) {
+        waypoints.push({ lat, lon, name: wptName, ele, desc });
+      }
+    }
+  }
+
+  // Extract track points: <trkpt lat="..." lon="...">...</trkpt> or <rtept lat="..." lon="...">
+  interface RawPoint {
+    lat: number;
+    lon: number;
+    ele: number;
+    time?: string;
+  }
+  const rawPoints: RawPoint[] = [];
+
+  const ptRegex = /<(?:trkpt|rtept)[^>]+lat=["']([^"']+)["'][^>]+lon=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:trkpt|rtept)>/gi;
+  const ptRegexAlt = /<(?:trkpt|rtept)[^>]+lon=["']([^"']+)["'][^>]+lat=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:trkpt|rtept)>/gi;
+
+  let ptMatch: RegExpExecArray | null;
+  let hasUsedAlt = false;
+
+  while ((ptMatch = ptRegex.exec(xmlString)) !== null) {
+    const lat = parseFloat(ptMatch[1]);
+    const lon = parseFloat(ptMatch[2]);
+    const inner = ptMatch[3];
+    const eleStr = extractTagContent(inner, 'ele');
+    const ele = eleStr !== null ? parseFloat(eleStr) : 0;
+    const time = extractTagContent(inner, 'time') || undefined;
+
+    if (!isNaN(lat) && !isNaN(lon)) {
+      rawPoints.push({ lat, lon, ele: isNaN(ele) ? 0 : ele, time });
+    }
+  }
+
+  if (rawPoints.length === 0) {
+    hasUsedAlt = true;
+    while ((ptMatch = ptRegexAlt.exec(xmlString)) !== null) {
+      const lon = parseFloat(ptMatch[1]);
+      const lat = parseFloat(ptMatch[2]);
+      const inner = ptMatch[3];
+      const eleStr = extractTagContent(inner, 'ele');
+      const ele = eleStr !== null ? parseFloat(eleStr) : 0;
+      const time = extractTagContent(inner, 'time') || undefined;
+
+      if (!isNaN(lat) && !isNaN(lon)) {
+        rawPoints.push({ lat, lon, ele: isNaN(ele) ? 0 : ele, time });
+      }
+    }
+  }
+
+  if (rawPoints.length < 2) {
+    throw new Error(
+      `GPX file contains insufficient track points (${rawPoints.length} found). Ensure the file contains valid <trkpt> or <rtept> coordinates.`
+    );
+  }
+
+  // Fill in any zero/missing elevations via forward/backward interpolation
+  let lastValidEle = rawPoints.find((p) => p.ele !== 0)?.ele ?? 150;
+  for (let i = 0; i < rawPoints.length; i++) {
+    if (rawPoints[i].ele === 0 && lastValidEle !== 0) {
+      rawPoints[i].ele = lastValidEle;
+    } else {
+      lastValidEle = rawPoints[i].ele;
+    }
+  }
+
+  // Calculate cumulative distances and filter stationary jitter (distance < 1.0m)
+  const points: GpxPoint[] = [];
+  let cumDistanceMeters = 0;
+  let rawAscentMeters = 0;
+  let minElevationM = rawPoints[0].ele;
+  let maxElevationM = rawPoints[0].ele;
+
+  points.push({
+    lat: rawPoints[0].lat,
+    lon: rawPoints[0].lon,
+    ele: rawPoints[0].ele,
+    time: rawPoints[0].time,
+    distanceKm: 0,
+  });
+
+  for (let i = 1; i < rawPoints.length; i++) {
+    const prev = rawPoints[i - 1];
+    const curr = rawPoints[i];
+    const distM = haversineDistanceMeters(prev.lat, prev.lon, curr.lat, curr.lon);
+
+    // Skip stationary jitter points (< 1.5m) unless it's the last point
+    if (distM < 1.5 && i < rawPoints.length - 1) {
+      continue;
+    }
+
+    cumDistanceMeters += distM;
+    const eleDiff = curr.ele - prev.ele;
+    if (eleDiff > 0) {
+      rawAscentMeters += eleDiff;
+    }
+
+    if (curr.ele < minElevationM) minElevationM = curr.ele;
+    if (curr.ele > maxElevationM) maxElevationM = curr.ele;
+
+    points.push({
+      lat: curr.lat,
+      lon: curr.lon,
+      ele: curr.ele,
+      time: curr.time,
+      distanceKm: Math.round((cumDistanceMeters / 1000) * 1000) / 1000,
+    });
+  }
+
+  const totalDistanceKm = Math.round((cumDistanceMeters / 1000) * 100) / 100;
+
+  const firstPoint = points[0];
+  const lastPoint = points[points.length - 1];
+
+  return {
+    name,
+    description,
+    points,
+    waypoints,
+    totalDistanceKm,
+    rawAscentMeters: Math.round(rawAscentMeters),
+    minElevationM: Math.round(minElevationM),
+    maxElevationM: Math.round(maxElevationM),
+    startCoord: firstPoint ? { lat: firstPoint.lat, lon: firstPoint.lon } : undefined,
+    finishCoord: lastPoint ? { lat: lastPoint.lat, lon: lastPoint.lon } : undefined,
+    startElevationM: firstPoint ? Math.round(firstPoint.ele) : undefined,
+    finishElevationM: lastPoint ? Math.round(lastPoint.ele) : undefined,
+  };
+}
+
+/**
+ * Resamples track points onto uniform distance increments and applies
+ * distance-weighted Gaussian/moving-average smoothing to eliminate GPS jitter
+ * while preserving authentic gradients and total vertical relief.
+ */
+export function smoothElevationProfile(
+  points: GpxPoint[],
+  smoothingWindowMeters = 250,
+  sampleStepMeters = 30
+): SmoothedPoint[] {
+  if (points.length < 2) return [];
+
+  const totalDistKm = points[points.length - 1].distanceKm;
+  const totalDistMeters = totalDistKm * 1000;
+  const numSamples = Math.max(10, Math.floor(totalDistMeters / sampleStepMeters));
+  const stepKm = totalDistKm / numSamples;
+
+  // 1. Resample raw elevation along uniform distance steps
+  const resampled: Array<{ distanceKm: number; rawEle: number }> = [];
+  let ptIdx = 0;
+
+  for (let i = 0; i <= numSamples; i++) {
+    const targetKm = Math.min(totalDistKm, i * stepKm);
+
+    while (ptIdx < points.length - 1 && points[ptIdx + 1].distanceKm < targetKm) {
+      ptIdx++;
+    }
+
+    const p0 = points[ptIdx];
+    const p1 = points[Math.min(points.length - 1, ptIdx + 1)];
+    const segmentSpan = p1.distanceKm - p0.distanceKm;
+
+    let interpEle = p0.ele;
+    if (segmentSpan > 0.00001) {
+      const frac = Math.max(0, Math.min(1, (targetKm - p0.distanceKm) / segmentSpan));
+      interpEle = p0.ele + frac * (p1.ele - p0.ele);
+    }
+
+    resampled.push({
+      distanceKm: targetKm,
+      rawEle: interpEle,
+    });
+  }
+
+  // 2. Outlier filtering: clamp unphysical micro-gradients (> 30% or < -30%)
+  for (let i = 1; i < resampled.length; i++) {
+    const dDistM = (resampled[i].distanceKm - resampled[i - 1].distanceKm) * 1000;
+    if (dDistM > 0) {
+      const dEle = resampled[i].rawEle - resampled[i - 1].rawEle;
+      const slope = dEle / dDistM;
+      if (slope > 0.30) {
+        resampled[i].rawEle = resampled[i - 1].rawEle + dDistM * 0.30;
+      } else if (slope < -0.30) {
+        resampled[i].rawEle = resampled[i - 1].rawEle - dDistM * 0.30;
+      }
+    }
+  }
+
+  // 3. Windowed Gaussian-weighted smoothing over smoothingWindowMeters
+  const halfWindowKm = (smoothingWindowMeters / 2) / 1000;
+  const sigma = halfWindowKm / 2; // ~95% weight within window
+  const smoothed: SmoothedPoint[] = [];
+
+  for (let i = 0; i < resampled.length; i++) {
+    const curKm = resampled[i].distanceKm;
+    let weightSum = 0;
+    let eleSum = 0;
+
+    for (let j = 0; j < resampled.length; j++) {
+      const otherKm = resampled[j].distanceKm;
+      const distDiffKm = Math.abs(curKm - otherKm);
+      if (distDiffKm <= halfWindowKm * 1.5) {
+        // Gaussian kernel
+        const w = Math.exp(-0.5 * Math.pow(distDiffKm / sigma, 2));
+        weightSum += w;
+        eleSum += resampled[j].rawEle * w;
+      }
+    }
+
+    const smoothedEle = weightSum > 0 ? eleSum / weightSum : resampled[i].rawEle;
+    smoothed.push({
+      distanceKm: curKm,
+      rawElevationM: Math.round(resampled[i].rawEle * 10) / 10,
+      smoothedElevationM: Math.round(smoothedEle * 10) / 10,
+      gradient: 0,
+    });
+  }
+
+  // 4. Calculate smoothed point gradients over full smoothingWindowMeters baseline (e.g. 250m)
+  const lookbackM = Math.max(40, Math.round(smoothingWindowMeters / 2)); // e.g. 125m for 250m window
+  for (let i = 0; i < smoothed.length; i++) {
+    const curDistM = smoothed[i].distanceKm * 1000;
+    const minTargetM = Math.max(0, curDistM - lookbackM);
+    const maxTargetM = Math.min(totalDistMeters, curDistM + lookbackM);
+
+    // Find indices closest to lookback targets
+    let idxA = i;
+    while (idxA > 0 && smoothed[idxA].distanceKm * 1000 > minTargetM) idxA--;
+    let idxB = i;
+    while (idxB < smoothed.length - 1 && smoothed[idxB].distanceKm * 1000 < maxTargetM) idxB++;
+
+    const deltaDistM = (smoothed[idxB].distanceKm - smoothed[idxA].distanceKm) * 1000;
+    if (deltaDistM > 5) {
+      const deltaEle = smoothed[idxB].smoothedElevationM - smoothed[idxA].smoothedElevationM;
+      smoothed[i].gradient = Math.round((deltaEle / deltaDistM) * 1000) / 1000;
+    } else {
+      smoothed[i].gradient = 0;
+    }
+  }
+
+  return smoothed;
+}
+
+/**
+ * Classifies a terrain region into tactical cycling categories:
+ * - 'climb': sustained positive gradient (avg >= +2.5% or steep ramps)
+ * - 'descent': sustained negative gradient (avg <= -2.0%)
+ * - 'flat': gentle/valley terrain (-1.5% to +1.5% with low variance)
+ * - 'rolling': undulating terrain with oscillating grades but low net slope
+ */
+export type SegmentType = 'climb' | 'descent' | 'flat' | 'rolling';
+
+interface CandidateSegment {
+  startIndex: number;
+  endIndex: number;
+  startKm: number;
+  endKm: number;
+  type: SegmentType;
+  avgGradient: number;
+  maxGradient: number;
+  elevationVariance: number;
+  ascentMeters: number;
+}
+
+/**
+ * Segments smoothed elevation profile into in-game CourseSectors
+ * that match the game's tactical pacing, pacelines, and visual themes.
+ */
+export function segmentProfileIntoSectors(
+  smoothedPoints: SmoothedPoint[],
+  options: SegmentationOptions = {},
+  waypoints: GpxWaypoint[] = []
+): CourseSector[] {
+  if (smoothedPoints.length < 2) return [];
+
+  const totalDistKm = smoothedPoints[smoothedPoints.length - 1].distanceKm;
+
+  // Configure minimum & maximum sector lengths based on granularity
+  let minSectorKm = 1.2;
+  let maxSectorKm = 7.5;
+  if (options.granularity === 'detailed') {
+    minSectorKm = 0.8;
+    maxSectorKm = 4.5;
+  } else if (options.granularity === 'fewer') {
+    minSectorKm = 2.5;
+    maxSectorKm = 12.0;
+  }
+
+  // 1. Initial micro-classification: classify consecutive windows of ~0.5km - 1.0km
+  const windowPoints = Math.max(3, Math.round(0.6 / (totalDistKm / smoothedPoints.length)));
+  const candidates: CandidateSegment[] = [];
+
+  let curStart = 0;
+  while (curStart < smoothedPoints.length - 1) {
+    let curEnd = Math.min(smoothedPoints.length - 1, curStart + windowPoints);
+    const startKm = smoothedPoints[curStart].distanceKm;
+    let endKm = smoothedPoints[curEnd].distanceKm;
+
+    // Calculate characteristics
+    const dDistM = (endKm - startKm) * 1000;
+    const startEle = smoothedPoints[curStart].smoothedElevationM;
+    const endEle = smoothedPoints[curEnd].smoothedElevationM;
+    const netGrade = dDistM > 0 ? (endEle - startEle) / dDistM : 0;
+
+    // Gradient range and variance within window
+    let maxG = netGrade;
+    let minG = netGrade;
+    let posAscent = 0;
+    let gradeFlips = 0;
+
+    for (let k = curStart; k < curEnd; k++) {
+      const g = smoothedPoints[k].gradient;
+      if (g > maxG) maxG = g;
+      if (g < minG) minG = g;
+      const dEle = smoothedPoints[k + 1].smoothedElevationM - smoothedPoints[k].smoothedElevationM;
+      if (dEle > 0) posAscent += dEle;
+      if (k > curStart && Math.sign(smoothedPoints[k].gradient) !== Math.sign(smoothedPoints[k - 1].gradient)) {
+        gradeFlips++;
+      }
+    }
+
+    let type: SegmentType = 'flat';
+    if (netGrade >= 0.025) {
+      type = 'climb';
+    } else if (netGrade <= -0.02) {
+      type = 'descent';
+    } else if (gradeFlips >= 1 || (maxG - minG) >= 0.025 || posAscent > 20) {
+      type = 'rolling';
+    } else {
+      type = 'flat';
+    }
+
+    candidates.push({
+      startIndex: curStart,
+      endIndex: curEnd,
+      startKm,
+      endKm,
+      type,
+      avgGradient: netGrade,
+      maxGradient: Math.max(Math.abs(maxG), Math.abs(minG)),
+      elevationVariance: maxG - minG,
+      ascentMeters: posAscent,
+    });
+
+    curStart = curEnd;
+  }
+
+  // 2. Merge adjacent candidate blocks with the same or compatible type
+  const merged: CandidateSegment[] = [];
+  if (candidates.length > 0) {
+    let current = { ...candidates[0] };
+
+    for (let i = 1; i < candidates.length; i++) {
+      const next = candidates[i];
+      const combinedSpanKm = next.endKm - current.startKm;
+
+      // Merge if same type and under maxSectorKm
+      const sameType = next.type === current.type;
+      const bothFlatOrRolling = (current.type === 'flat' && next.type === 'rolling') || (current.type === 'rolling' && next.type === 'flat');
+
+      if ((sameType || (bothFlatOrRolling && combinedSpanKm < minSectorKm * 1.5)) && combinedSpanKm <= maxSectorKm) {
+        current.endIndex = next.endIndex;
+        current.endKm = next.endKm;
+        const totalDistM = (current.endKm - current.startKm) * 1000;
+        const startEle = smoothedPoints[current.startIndex].smoothedElevationM;
+        const endEle = smoothedPoints[current.endIndex].smoothedElevationM;
+        current.avgGradient = totalDistM > 0 ? (endEle - startEle) / totalDistM : 0;
+        current.maxGradient = Math.max(current.maxGradient, next.maxGradient);
+        current.ascentMeters += next.ascentMeters;
+        if (next.type === 'rolling') current.type = 'rolling';
+      } else {
+        merged.push(current);
+        current = { ...next };
+      }
+    }
+    merged.push(current);
+  }
+
+  // 3. Enforce minSectorKm by merging tiny segments (< minSectorKm) into their best neighbor
+  const consolidated: CandidateSegment[] = [];
+  for (let i = 0; i < merged.length; i++) {
+    const seg = merged[i];
+    const span = seg.endKm - seg.startKm;
+
+    if (span < minSectorKm && consolidated.length > 0) {
+      // Merge with previous
+      const prev = consolidated[consolidated.length - 1];
+      prev.endIndex = seg.endIndex;
+      prev.endKm = seg.endKm;
+      const totalDistM = (prev.endKm - prev.startKm) * 1000;
+      const startEle = smoothedPoints[prev.startIndex].smoothedElevationM;
+      const endEle = smoothedPoints[prev.endIndex].smoothedElevationM;
+      prev.avgGradient = totalDistM > 0 ? (endEle - startEle) / totalDistM : 0;
+      prev.maxGradient = Math.max(prev.maxGradient, seg.maxGradient);
+      prev.ascentMeters += seg.ascentMeters;
+      // Inherit climb or rolling priority
+      if (seg.type === 'climb' && prev.type === 'flat') prev.type = 'climb';
+      if (seg.type === 'rolling' && prev.type === 'flat') prev.type = 'rolling';
+    } else if (span < minSectorKm && i < merged.length - 1) {
+      // Merge into next
+      const next = merged[i + 1];
+      next.startIndex = seg.startIndex;
+      next.startKm = seg.startKm;
+      const totalDistM = (next.endKm - next.startKm) * 1000;
+      const startEle = smoothedPoints[next.startIndex].smoothedElevationM;
+      const endEle = smoothedPoints[next.endIndex].smoothedElevationM;
+      next.avgGradient = totalDistM > 0 ? (endEle - startEle) / totalDistM : 0;
+      next.maxGradient = Math.max(next.maxGradient, seg.maxGradient);
+      next.ascentMeters += seg.ascentMeters;
+    } else {
+      consolidated.push(seg);
+    }
+  }
+
+  // Ensure at least 1 sector exists
+  if (consolidated.length === 0 && smoothedPoints.length >= 2) {
+    consolidated.push({
+      startIndex: 0,
+      endIndex: smoothedPoints.length - 1,
+      startKm: 0,
+      endKm: totalDistKm,
+      type: 'flat',
+      avgGradient: 0,
+      maxGradient: 0.02,
+      elevationVariance: 0,
+      ascentMeters: 50,
+    });
+  }
+
+  // 4. Convert consolidated segments into game CourseSector objects with rich cycling metadata
+  const maxTrackEle = Math.max(...smoothedPoints.map((p) => p.smoothedElevationM));
+  const defaultTheme: RouteTheme =
+    options.preferredTheme ||
+    (maxTrackEle > 1200 ? 'alpine' : totalDistKm > 50 ? 'classic' : 'ardennes');
+
+  const sectors: CourseSector[] = [];
+
+  for (let i = 0; i < consolidated.length; i++) {
+    const c = consolidated[i];
+    const lenKm = Math.max(0.5, Math.round((c.endKm - c.startKm) * 10) / 10);
+    const startKm = Math.round(c.startKm * 10) / 10;
+    const endKm = Math.round((c.startKm + lenKm) * 10) / 10;
+
+    const startEle = smoothedPoints[c.startIndex].smoothedElevationM;
+    const endEle = smoothedPoints[c.endIndex].smoothedElevationM;
+    const verticalMeters = endEle - startEle;
+    const avgGrade = Math.max(-0.14, Math.min(0.16, Math.round(c.avgGradient * 1000) / 1000));
+    const isLast = i === consolidated.length - 1;
+
+    // Detect if this sector is rolling
+    const isUndulated = c.type === 'rolling' || (c.type === 'flat' && c.ascentMeters > 30);
+    let undulationFreq = 3.0;
+    let undulationAmp = 18.0;
+
+    if (isUndulated) {
+      // Estimate amplitude from vertical ripple relief
+      undulationAmp = Math.max(8.0, Math.min(28.0, Math.round((c.elevationVariance * 400 + 12) * 10) / 10));
+      undulationFreq = Math.max(2.0, Math.min(4.5, Math.round((lenKm > 0 ? (c.ascentMeters / (undulationAmp * 0.5)) / lenKm : 3.0) * 10) / 10));
+    }
+
+    // Climb category determination (Cat 4 -> HC)
+    let category: CourseSector['category'] = undefined;
+    if (isLast && avgGrade >= 0.04) {
+      category = 'sprint';
+    } else if (c.type === 'climb' || avgGrade >= 0.03) {
+      if (verticalMeters >= 700 || (avgGrade >= 0.08 && lenKm >= 6.0)) {
+        category = 'hc';
+      } else if (verticalMeters >= 400 || (avgGrade >= 0.07 && lenKm >= 4.0)) {
+        category = 'cat1';
+      } else if (verticalMeters >= 220 || (avgGrade >= 0.055 && lenKm >= 2.5)) {
+        category = 'cat2';
+      } else if (verticalMeters >= 100 || (avgGrade >= 0.04 && lenKm >= 1.5)) {
+        category = 'cat3';
+      } else if (verticalMeters >= 40 || avgGrade >= 0.03) {
+        category = 'cat4';
+      }
+    } else if (isLast) {
+      category = 'sprint';
+    }
+
+    // Name generation: check if any waypoints are inside or near this segment
+    const nearbyWaypoint = waypoints.find(
+      (w) => w.ele !== undefined && Math.abs(w.ele - endEle) < 30
+    );
+
+    let name = '';
+    if (nearbyWaypoint) {
+      name = nearbyWaypoint.name;
+    } else if (c.type === 'climb') {
+      const catLabel = category ? category.toUpperCase() : 'Climb';
+      name = `${catLabel} Ascent (${(avgGrade * 100).toFixed(1)}%)`;
+    } else if (c.type === 'descent') {
+      name = `Descent (${(avgGrade * 100).toFixed(1)}%)`;
+    } else if (isUndulated) {
+      name = `Rolling Terrain (~${(Math.abs(avgGrade) * 100).toFixed(1)}%)`;
+    } else {
+      name = i === 0 ? 'Start Valley Flat' : isLast ? 'Finishing Straight' : `Flat Transition`;
+    }
+
+    // Sector description
+    let description = '';
+    if (c.type === 'climb') {
+      description = `${lenKm.toFixed(1)}km climb gaining +${Math.round(Math.max(0, verticalMeters))}m at ${(avgGrade * 100).toFixed(1)}% average gradient.`;
+    } else if (c.type === 'descent') {
+      description = `Fast ${lenKm.toFixed(1)}km descent dropping ${Math.round(Math.abs(verticalMeters))}m at ${(avgGrade * 100).toFixed(1)}%. Super-tuck for top speed.`;
+    } else if (isUndulated) {
+      description = `${lenKm.toFixed(1)}km undulating terrain with rolling crests and punchy rhythm.`;
+    } else {
+      description = `${lenKm.toFixed(1)}km steady section at ${(avgGrade * 100).toFixed(1)}% grade.`;
+    }
+
+    sectors.push({
+      id: `gpx-sec-${i + 1}`,
+      name,
+      startKm,
+      endKm,
+      avgGradient: avgGrade,
+      maxGradient: Math.max(Math.abs(avgGrade), Math.round(c.maxGradient * 1000) / 1000),
+      terrainStyle: isUndulated ? 'undulated' : 'steady',
+      undulationFrequency: isUndulated ? undulationFreq : 3.0,
+      undulationAmplitude: isUndulated ? undulationAmp : 18.0,
+      seed: Math.floor(Math.random() * 10000),
+      roadType: 'tarmac',
+      theme: defaultTheme,
+      category,
+      description,
+    });
+  }
+
+  // Adjust contiguous sector start/end km to eliminate rounding gaps
+  for (let i = 0; i < sectors.length; i++) {
+    if (i === 0) {
+      sectors[i].startKm = 0.0;
+    } else {
+      sectors[i].startKm = sectors[i - 1].endKm;
+    }
+    const len = Math.max(0.5, Math.round((consolidated[i].endKm - consolidated[i].startKm) * 10) / 10);
+    sectors[i].endKm = Math.round((sectors[i].startKm + len) * 10) / 10;
+    (sectors[i] as any).lengthKm = len;
+  }
+
+  return sectors;
+}

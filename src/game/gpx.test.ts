@@ -1,0 +1,314 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  parseGpx,
+  haversineDistanceMeters,
+  smoothElevationProfile,
+  segmentProfileIntoSectors,
+} from './gpxParser.ts';
+
+import {
+  SAMPLE_GPX_VENTOUX,
+  SAMPLE_GPX_STELVIO,
+  SAMPLE_GPX_FLANDERS,
+  SAMPLE_GPX_SA_CALOBRA,
+} from './sampleGpx.ts';
+
+import { buildRouteFromSectors, getElevationAtDistance, getGradientAtDistance } from './track.ts';
+
+test('haversineDistanceMeters accurately computes spherical surface distance', () => {
+  // Prato allo Stelvio (46.618, 10.590) to nearby point (46.610, 10.575)
+  const dist = haversineDistanceMeters(46.618, 10.590, 46.610, 10.575);
+  // Approx ~1.4 km
+  assert.ok(dist > 1200 && dist < 1600, `Expected ~1400m, got ${dist}`);
+});
+
+test('parseGpx extracts track points, waypoints, and metadata from valid GPX XML', () => {
+  const parsed = parseGpx(SAMPLE_GPX_VENTOUX);
+  assert.equal(parsed.name, 'Mont Ventoux (Bédoin HC Summit)');
+  assert.ok(parsed.points.length >= 10, 'Should parse all track points');
+  assert.ok(parsed.waypoints.length >= 3, 'Should parse waypoints');
+  assert.ok(parsed.totalDistanceKm > 15, `Expected total distance > 15km, got ${parsed.totalDistanceKm}`);
+  assert.ok(parsed.rawAscentMeters > 1200, `Expected raw ascent > 1200m, got ${parsed.rawAscentMeters}`);
+  assert.equal(parsed.waypoints[0].name, 'Bédoin Start');
+});
+
+test('parseGpx throws descriptive error on empty or invalid XML content', () => {
+  assert.throws(() => parseGpx(''), /empty or not a string/);
+  assert.throws(() => parseGpx('<gpx></gpx>'), /insufficient track points/);
+});
+
+test('smoothElevationProfile resamples and filters noise spikes', () => {
+  // Synthesize noisy GPS data with an artificial +50m spike
+  const noisyPoints = [
+    { lat: 45.0, lon: 6.0, ele: 1000, distanceKm: 0.0 },
+    { lat: 45.005, lon: 6.005, ele: 1025, distanceKm: 0.5 },
+    { lat: 45.010, lon: 6.010, ele: 1050, distanceKm: 1.0 },
+    { lat: 45.011, lon: 6.011, ele: 1120, distanceKm: 1.1 }, // Sudden 70m spike in 100m
+    { lat: 45.015, lon: 6.015, ele: 1075, distanceKm: 1.5 },
+    { lat: 45.020, lon: 6.020, ele: 1100, distanceKm: 2.0 },
+  ];
+
+  const smoothed = smoothElevationProfile(noisyPoints, 200, 50);
+  assert.ok(smoothed.length > 10, 'Should resample into regular increments');
+
+  // Verify spike at 1.1km was filtered/damped
+  const spikePoint = smoothed.find((p) => Math.abs(p.distanceKm - 1.1) < 0.06);
+  assert.ok(spikePoint !== undefined);
+  assert.ok(
+    spikePoint.smoothedElevationM < 1100,
+    `Smoothed elevation ${spikePoint.smoothedElevationM} should damp the 1120m raw spike`
+  );
+
+  // Verify gradients are bounded within realistic road cycling range
+  for (const pt of smoothed) {
+    assert.ok(
+      pt.gradient >= -0.30 && pt.gradient <= 0.30,
+      `Gradient ${pt.gradient} should be within realistic road range`
+    );
+  }
+});
+
+test('segmentProfileIntoSectors segments Mont Ventoux into distinct climb and transition sectors', () => {
+  const parsed = parseGpx(SAMPLE_GPX_VENTOUX);
+  const smoothed = smoothElevationProfile(parsed.points, 200, 50);
+  const sectors = segmentProfileIntoSectors(smoothed, { granularity: 'balanced' }, parsed.waypoints);
+
+  assert.ok(sectors.length >= 2, `Expected at least 2 sectors, got ${sectors.length}`);
+
+  // Total distance should match track distance within 1km
+  const lastSector = sectors[sectors.length - 1];
+  assert.ok(
+    Math.abs(lastSector.endKm - parsed.totalDistanceKm) < 1.5,
+    `Sector end ${lastSector.endKm} should match track distance ${parsed.totalDistanceKm}`
+  );
+
+  // Mont Ventoux is a legendary climb; at least one sector should be categorized as Cat 1 or HC
+  const climbSectors = sectors.filter((s) => s.category === 'hc' || s.category === 'cat1' || s.category === 'cat2');
+  assert.ok(climbSectors.length >= 1, 'Ventoux should have at least one Cat 1/2/HC climb sector');
+
+  // Sector boundaries must be strictly contiguous without gaps
+  for (let i = 1; i < sectors.length; i++) {
+    assert.equal(sectors[i].startKm, sectors[i - 1].endKm, `Sector ${i} start must equal previous sector end`);
+  }
+});
+
+test('segmentProfileIntoSectors detects descents and climbs on Sa Calobra route', () => {
+  const parsed = parseGpx(SAMPLE_GPX_SA_CALOBRA);
+  const smoothed = smoothElevationProfile(parsed.points, 200, 50);
+  const sectors = segmentProfileIntoSectors(smoothed, { granularity: 'balanced' }, parsed.waypoints);
+
+  assert.ok(sectors.length >= 2, `Sa Calobra should yield at least 2 sectors, got ${sectors.length}`);
+
+  const descentSector = sectors.find((s) => s.avgGradient < -0.02);
+  const climbSector = sectors.find((s) => s.avgGradient > 0.03);
+
+  assert.ok(descentSector !== undefined, 'Sa Calobra must contain a descent sector into the port');
+  assert.ok(climbSector !== undefined, 'Sa Calobra must contain a climb sector out of the port');
+});
+
+test('segmentProfileIntoSectors detects rolling Flemish bergs and assigns undulated terrain style', () => {
+  const parsed = parseGpx(SAMPLE_GPX_FLANDERS);
+  const smoothed = smoothElevationProfile(parsed.points, 200, 50);
+  const sectors = segmentProfileIntoSectors(smoothed, { granularity: 'balanced' }, parsed.waypoints);
+
+  assert.ok(sectors.length >= 3, `Flanders should yield at least 3 sectors, got ${sectors.length}`);
+
+  // Should have at least one undulated or punchy sector
+  const rollingOrUndulated = sectors.find((s) => s.terrainStyle === 'undulated');
+  assert.ok(rollingOrUndulated !== undefined, 'Flanders course should feature undulated/rolling terrain sectors');
+});
+
+test('Imported GPX sectors compile into fully functional in-game CourseRoute with continuous elevation spline', () => {
+  const parsed = parseGpx(SAMPLE_GPX_STELVIO);
+  const smoothed = smoothElevationProfile(parsed.points, 200, 50);
+  const sectors = segmentProfileIntoSectors(smoothed, { granularity: 'balanced' }, parsed.waypoints);
+
+  const route = buildRouteFromSectors(
+    'gpx-stelvio-test',
+    parsed.name,
+    parsed.description,
+    sectors
+  );
+
+  assert.equal(route.isCustom, true);
+  assert.ok(route.totalDistanceKm > 15);
+  assert.ok(route.totalAscentMeters > 800);
+
+  // Check elevation sampling at 0m, middle, and end
+  const ele0 = getElevationAtDistance(0, route);
+  const eleMid = getElevationAtDistance((route.totalDistanceKm * 1000) / 2, route);
+  const eleEnd = getElevationAtDistance(route.totalDistanceKm * 1000, route);
+
+  assert.ok(ele0 > 0);
+  assert.ok(eleMid > ele0, 'Mid-mountain elevation should be higher than start on Stelvio');
+  assert.ok(eleEnd > eleMid, 'Summit elevation should be higher than mid-mountain on Stelvio');
+
+  // Verify gradient calculation at mid-mountain
+  const gradeMid = getGradientAtDistance((route.totalDistanceKm * 1000) / 2, route);
+  assert.ok(gradeMid > 0.04, 'Stelvio mid-mountain gradient should be steep (> 4%)');
+});
+
+test('DEFAULT_GPX_ROUTES contains 6 real-world GPX courses with 250m smoothing window', async () => {
+  const { DEFAULT_GPX_ROUTES } = await import('./defaultGpxRoutes.ts');
+  assert.equal(DEFAULT_GPX_ROUTES.length, 6, 'Should contain 6 official GPX courses');
+
+  const arcticS1 = DEFAULT_GPX_ROUTES.find((r) => r.id === 'gpx-arctic-s1');
+  assert.ok(arcticS1, 'Should include Arctic Tour Norway S1');
+  assert.ok(arcticS1.totalDistanceKm > 30, 'Arctic S1 should be ~35.5km');
+  assert.ok(arcticS1.gpxProfile, 'Should attach gpxProfile');
+  assert.equal(arcticS1.gpxProfile?.smoothingWindowMeters, 250, 'Smoothing window must be exactly 250m');
+  assert.ok((arcticS1.gpxProfile?.points?.length || 0) > 500, 'Should have rich sample points');
+});
+
+test('Direct GPX gradient physics uses authentic 250m smoothed GPX elevation instead of coarse sector flat gradient', async () => {
+  const { DEFAULT_GPX_ROUTES } = await import('./defaultGpxRoutes.ts');
+  const arcticS1 = DEFAULT_GPX_ROUTES[0];
+
+  // Sample elevations and gradients at 500m, 5000m, 12000m, 20000m
+  const eleStart = getElevationAtDistance(500, arcticS1);
+  const eleClimb = getElevationAtDistance(12000, arcticS1);
+  assert.ok(typeof eleStart === 'number' && !isNaN(eleStart));
+  assert.ok(typeof eleClimb === 'number' && !isNaN(eleClimb));
+
+  // Compute 250m-smoothed gradient directly
+  const gradeA = getGradientAtDistance(5000, arcticS1);
+  const gradeB = getGradientAtDistance(12000, arcticS1);
+  assert.ok(typeof gradeA === 'number' && !isNaN(gradeA));
+  assert.ok(typeof gradeB === 'number' && !isNaN(gradeB));
+
+  // Verify gradients vary smoothly along the course rather than being locked to a single sector constant
+  const gradeSample1 = getGradientAtDistance(10000, arcticS1);
+  const gradeSample2 = getGradientAtDistance(10250, arcticS1);
+  assert.ok(Math.abs(gradeSample1 - gradeSample2) < 0.05, '250m smoothing prevents sudden jerky gradient jumps');
+});
+
+test('parseGithubTreeToEntries parses main branch tree with root and subfolders cleanly', async () => {
+  const { parseGithubTreeToEntries, extractFolders } = await import('./githubGpxLibrary.ts');
+  const tree = [
+    { path: 'README.md', type: 'blob' },
+    { path: 'gpx/Pro Bike Races/TDF 26/Stage 1.gpx', type: 'blob' },
+    { path: 'gpx/Pro Bike Races/CX Courses/Zonhoven.gpx', type: 'blob' },
+    { path: 'gpx/Pro Bike Races/TDFF26/Etape 4.gpx', type: 'blob' },
+    { path: 'gpx/Pro Bike Races/2026 Classic Var.gpx', type: 'blob' },
+    { path: 'gpx/Pro Bike Races/TDF 26/notes.txt', type: 'blob' },
+  ];
+
+  const entries = parseGithubTreeToEntries(tree);
+  assert.equal(entries.length, 4, 'Should only include .gpx files inside gpx/Pro Bike Races/');
+
+  const folders = extractFolders(entries);
+  assert.deepEqual(folders, ['Pro Bike Races', 'CX Courses', 'TDF 26', 'TDFF26']);
+
+  const varEntry = entries.find((e) => e.name === '2026 Classic Var');
+  assert.ok(varEntry);
+  assert.equal(
+    varEntry.rawUrl,
+    'https://raw.githubusercontent.com/somaek/somaek.github.io/main/gpx/Pro%20Bike%20Races/2026%20Classic%20Var.gpx'
+  );
+});
+
+test('savedRoutes supports multiple saved routes, preserves gpxProfile and per-segment surface/theme, and allows re-editing', async () => {
+  const {
+    buildCustomizedRoute,
+    upsertSavedRoute,
+    loadSavedRoutes,
+    deleteSavedRoute,
+    cloneRouteAsEditableCopy,
+  } = await import('./savedRoutes.ts');
+
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+
+  const parsed = parseGpx(SAMPLE_GPX_FLANDERS);
+  const smoothed = smoothElevationProfile(parsed.points, 250, 30);
+  const sectors = segmentProfileIntoSectors(smoothed, { granularity: 'balanced' }, parsed.waypoints);
+
+  const baseGpxRoute = {
+    id: 'gpx-flanders-base',
+    name: parsed.name,
+    description: parsed.description,
+    totalDistanceKm: parsed.totalDistanceKm,
+    totalAscentMeters: parsed.rawAscentMeters,
+    maxGradient: 0.12,
+    sectors,
+    isCustom: true,
+    gpxProfile: {
+      smoothingWindowMeters: 250,
+      sampleStepMeters: 30,
+      points: smoothed.map((p) => ({
+        distanceKm: p.distanceKm,
+        rawElevationM: p.rawElevationM,
+        smoothedElevationM: p.smoothedElevationM,
+        gradient: p.gradient,
+      })),
+    },
+  };
+
+  // Customize individual segment surface and background imagery
+  const modifiedSectors = baseGpxRoute.sectors.map((s, idx) =>
+    idx === 0
+      ? { ...s, roadType: 'cobbles' as const, theme: 'roubaix' as const, name: 'Bosberg Pavé' }
+      : { ...s, roadType: 'sterrato' as const, theme: 'strade' as const }
+  );
+
+  const custom1 = buildCustomizedRoute(baseGpxRoute, {
+    id: 'saved-1',
+    name: 'Flanders Mixed Surfaces',
+    sectors: modifiedSectors,
+    sourceOrigin: 'github',
+  });
+
+  const save1 = upsertSavedRoute(custom1, mockStorage);
+  assert.equal(save1.error, undefined);
+  assert.equal(save1.routes.length, 1);
+
+  const custom2 = cloneRouteAsEditableCopy(custom1, 'Alpine Variant');
+  const save2 = upsertSavedRoute(
+    buildCustomizedRoute(custom2, {
+      name: 'Flanders Alpine Variant',
+      sectors: custom2.sectors.map((s) => ({ ...s, theme: 'alpine' as const })),
+    }),
+    mockStorage
+  );
+  assert.equal(save2.routes.length, 2, 'Should keep multiple saved routes simultaneously');
+
+  const reloaded = loadSavedRoutes(mockStorage);
+  assert.equal(reloaded.length, 2);
+
+  const found1 = reloaded.find((r) => r.id === 'saved-1');
+  assert.ok(found1);
+  assert.equal(found1.sectors[0].roadType, 'cobbles');
+  assert.equal(found1.sectors[0].theme, 'roubaix');
+  assert.equal(found1.sectors[0].name, 'Bosberg Pavé');
+  if (found1.sectors.length > 1) {
+    assert.equal(found1.sectors[1].roadType, 'sterrato');
+    assert.equal(found1.sectors[1].theme, 'strade');
+  }
+  assert.ok((found1.gpxProfile?.points.length || 0) > 10, 'Authentic gpxProfile points must be preserved');
+
+  // Re-edit saved route in place
+  const updated1 = buildCustomizedRoute(found1, {
+    name: 'Flanders Edited Again',
+    sectors: found1.sectors.map((s, idx) => (idx === 0 ? { ...s, theme: 'coastal' as const } : s)),
+  });
+  const afterUpdate = upsertSavedRoute(updated1, mockStorage);
+  assert.equal(afterUpdate.routes.length, 2, 'Updating existing saved route must not duplicate entries');
+  assert.equal(afterUpdate.savedRoute.sectors[0].theme, 'coastal');
+
+  const afterDelete = deleteSavedRoute('saved-1', mockStorage);
+  assert.equal(afterDelete.length, 1);
+  assert.ok(!afterDelete.some((r) => r.id === 'saved-1'));
+});
+

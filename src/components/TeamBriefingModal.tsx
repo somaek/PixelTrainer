@@ -1,0 +1,1134 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CompetitionTarget,
+  CourseRoute,
+  DomestiqueStageJob,
+  LeaderStageJob,
+  RiderState,
+  StageJob,
+  StageRaceOpponentMode,
+  StageRaceSaveData,
+  StageRaceTeamRole,
+  StageRaceTeamSelection,
+  TourDivision,
+} from '../game/types.ts';
+import {
+  calculateRiderRating,
+  calculateSprintPower,
+  clampTeamRaceCount,
+  demoteLeaderSlotInSelection,
+  getCountryFlag,
+  getEffectiveLeaderCount,
+  getMaxEligibleTeamCount,
+  getRosterForDivision,
+  getTeamCountPresets,
+  getTeamPalette,
+  getTeamRoleForSlot,
+  getWorldTourTeamSummaries,
+  inferCompetitionTargetFromPhenotype,
+  inferDivisionFromRiderId,
+  isLeaderTeamRole,
+  promoteRiderSlotInSelection,
+} from '../game/roster.ts';
+import { getRiderLastName } from '../game/pixelRenderer.ts';
+import {
+  LEADER_STAGE_JOB_OPTIONS,
+  analyzeStageProfile,
+  assignDefaultJobsToSquad,
+  getAvailableDomestiqueStageJobs,
+  getStageJobDescription,
+} from '../game/stageTactics.ts';
+import {
+  KOM_CATEGORY_LABELS,
+  formatTimeGap,
+  getSortedGcStandings,
+  getSortedKomStandings,
+  getSortedSprintStandings,
+  resolveRouteBanners,
+} from '../game/stageRace.ts';
+import {
+  analyzeRouteNutrition,
+  formatDurationMinutes,
+  resolveCourseFeedStations,
+} from '../game/nutrition.ts';
+import { formatStartFinishSummary, formatSummitFinishHighlight } from '../game/gpxLocation.ts';
+import { soundManager } from '../game/audio.ts';
+
+interface TeamBriefingModalProps {
+  isOpen: boolean;
+  mode: 'stage-race' | 'single-team';
+  tourDivision?: TourDivision;
+  route: CourseRoute;
+  stageNumber?: number;
+  totalStages?: number;
+  tourName?: string;
+  tourSaveData?: StageRaceSaveData | null;
+  teamSelection: StageRaceTeamSelection;
+  onChangeTeamSelection: (next: StageRaceTeamSelection) => void;
+  initialJobs?: Record<string, StageJob>;
+  onBack: () => void;
+  onLaunch: (
+    finalSelection: StageRaceTeamSelection,
+    assignedJobs: Record<string, StageJob>
+  ) => void;
+}
+
+interface BriefingSlotRider {
+  id: string;
+  name: string;
+  team: string;
+  nationality: string;
+  phenotype: string;
+  jerseyColor: string;
+  criticalPower: number;
+  weightKg: number;
+  maxSprintPower: number;
+  rating: number;
+  teamRole: StageRaceTeamRole;
+  teamTarget?: CompetitionTarget;
+  bib: number;
+}
+
+const TARGET_OPTIONS: { id: CompetitionTarget; label: string }[] = [
+  { id: 'gc', label: 'GC' },
+  { id: 'kom', label: 'KOM' },
+  { id: 'sprint', label: 'SPR' },
+];
+
+const LEADER_JOB_IDS = new Set<string>(LEADER_STAGE_JOB_OPTIONS.map((o) => o.id));
+
+function toPreviewRiderState(slot: BriefingSlotRider): RiderState {
+  return {
+    id: slot.id,
+    name: slot.name,
+    bib: slot.bib,
+    isPlayer: slot.teamRole === 'leader',
+    isUserTeam: true,
+    team: slot.team,
+    nationality: slot.nationality,
+    phenotype: slot.phenotype,
+    archetype: 'all-rounder',
+    jerseyColor: slot.jerseyColor,
+    accentColor: '#fbbf24',
+    helmetColor: '#1e3a8a',
+    skinTone: '#f1c27d',
+    weightKg: slot.weightKg,
+    bikeWeightKg: 8.0,
+    criticalPower: slot.criticalPower,
+    wPrimeMax: 20000,
+    cdaBase: 0.31,
+    maxSprintPower: slot.maxSprintPower,
+    rating: slot.rating,
+    distance: 0,
+    speed: 0,
+    power: 0,
+    cadence: 90,
+    wPrimeBal: 20000,
+    glycogenPercent: 100,
+    heartRate: 120,
+    posture: 'hoods',
+    controlMode: 'tactical',
+    targetRole: 'draft',
+    targetPower: slot.criticalPower,
+    draftBenefit: 0,
+    currentGradient: 0,
+    isBonked: false,
+    bonkTimer: 0,
+    pullTimer: 0,
+    fatigueIndex: 0,
+    gelsRemaining: 1,
+    gelCooldown: 0,
+    harmony: 100,
+    pedalAngle: 0,
+    laneOffset: 0,
+    statusEmoji: null,
+    statusEmojiTimer: 0,
+    recentSpeech: null,
+    recentSpeechTimer: 0,
+    teamRole: slot.teamRole,
+    teamTarget: slot.teamTarget,
+  };
+}
+
+export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
+  isOpen,
+  mode,
+  tourDivision,
+  route,
+  stageNumber,
+  totalStages,
+  tourName,
+  tourSaveData,
+  teamSelection,
+  onChangeTeamSelection,
+  initialJobs,
+  onBack,
+  onLaunch,
+}) => {
+  const activeDivision: TourDivision =
+    tourDivision ||
+    tourSaveData?.division ||
+    teamSelection.division ||
+    inferDivisionFromRiderId(teamSelection.riderIds[0] || tourSaveData?.playerRiderId);
+
+  const divisionRoster = useMemo(
+    () => getRosterForDivision(activeDivision),
+    [activeDivision]
+  );
+
+  const [teamQuery, setTeamQuery] = useState<string>('');
+  const [jobsByRiderId, setJobsByRiderId] = useState<Record<string, StageJob>>({});
+
+  const allTeamSummaries = useMemo(
+    () => getWorldTourTeamSummaries(5, activeDivision),
+    [activeDivision]
+  );
+  const filteredTeamSummaries = useMemo(() => {
+    const q = teamQuery.trim().toLowerCase();
+    if (!q) return allTeamSummaries;
+    return allTeamSummaries.filter(
+      (t) =>
+        t.teamName.toLowerCase().includes(q) ||
+        t.topRiderNames.some((n) => n.toLowerCase().includes(q))
+    );
+  }, [allTeamSummaries, teamQuery]);
+
+  const activeTeamRoster = useMemo(() => {
+    return divisionRoster
+      .filter((r) => r.team === teamSelection.teamName)
+      .map((pro) => ({
+        pro,
+        rating: calculateRiderRating(pro).rating,
+      }))
+      .sort((a, b) => b.rating - a.rating);
+  }, [divisionRoster, teamSelection.teamName]);
+
+  const effectiveLeaderCount = getEffectiveLeaderCount(teamSelection);
+  const maxTeamCount = Math.max(2, getMaxEligibleTeamCount(activeDivision));
+  const effectiveTeamCount = clampTeamRaceCount(teamSelection.teamCount, activeDivision);
+  const teamCountPresets = useMemo(
+    () => getTeamCountPresets(activeDivision),
+    [activeDivision]
+  );
+
+  // Build ordered 5-rider squad slots (using Tour lockedRoster in stage-race mode, or live selection in single-team mode)
+  const squadSlots = useMemo<BriefingSlotRider[]>(() => {
+    if (mode === 'stage-race' && tourSaveData?.lockedRoster) {
+      const roleOrder: Record<string, number> = {
+        leader: 0,
+        'secondary-leader': 1,
+        'third-leader': 2,
+        domestique: 3,
+      };
+      const userLocked = tourSaveData.lockedRoster
+        .filter((r) => r.isUserTeam)
+        .sort((a, b) => {
+          const ra = roleOrder[a.teamRole || 'domestique'] ?? 3;
+          const rb = roleOrder[b.teamRole || 'domestique'] ?? 3;
+          if (ra !== rb) return ra - rb;
+          return a.bib - b.bib;
+        });
+      if (userLocked.length > 0) {
+        return userLocked.map((r, idx) => {
+          const teamRole: StageRaceTeamRole =
+            r.teamRole || getTeamRoleForSlot(idx, effectiveLeaderCount);
+          return {
+            id: r.id,
+            name: r.name,
+            team: r.team || teamSelection.teamName,
+            nationality: r.nationality || '',
+            phenotype: r.phenotype || 'All-Rounder',
+            jerseyColor: r.jerseyColor,
+            criticalPower: r.criticalPower,
+            weightKg: r.weightKg,
+            maxSprintPower: r.maxSprintPower,
+            rating: r.rating ?? 70,
+            teamRole,
+            teamTarget:
+              teamRole === 'leader'
+                ? r.teamTarget || tourSaveData.teamSelection?.leaderTarget || 'gc'
+                : teamRole === 'secondary-leader'
+                ? r.teamTarget || tourSaveData.teamSelection?.secondaryLeaderTarget || 'kom'
+                : teamRole === 'third-leader'
+                ? r.teamTarget || tourSaveData.teamSelection?.thirdLeaderTarget || 'kom'
+                : undefined,
+            bib: r.bib,
+          };
+        });
+      }
+    }
+
+    const palette = getTeamPalette(teamSelection.teamName, activeDivision);
+
+    const resolved: BriefingSlotRider[] = [];
+    for (let idx = 0; idx < teamSelection.riderIds.length; idx++) {
+      const id = teamSelection.riderIds[idx];
+      const pro = divisionRoster.find((p) => p.id === id);
+      if (!pro) continue;
+      const teamRole: StageRaceTeamRole = getTeamRoleForSlot(idx, effectiveLeaderCount);
+      resolved.push({
+        id: pro.id,
+        name: pro.name,
+        team: pro.team,
+        nationality: pro.nationality,
+        phenotype: pro.phenotype,
+        jerseyColor: palette.jersey,
+        criticalPower: pro.criticalPower,
+        weightKg: pro.weightKg,
+        maxSprintPower: calculateSprintPower(pro.criticalPower, pro.phenotype),
+        rating: calculateRiderRating(pro).rating,
+        teamRole,
+        teamTarget:
+          teamRole === 'leader'
+            ? teamSelection.leaderTarget
+            : teamRole === 'secondary-leader'
+            ? teamSelection.secondaryLeaderTarget
+            : teamRole === 'third-leader'
+            ? teamSelection.thirdLeaderTarget || 'kom'
+            : undefined,
+        bib: idx + 1,
+      });
+    }
+    return resolved;
+  }, [mode, tourSaveData, teamSelection, effectiveLeaderCount, divisionRoster, activeDivision]);
+
+  const previewSquadStates = useMemo(
+    () => squadSlots.map(toPreviewRiderState),
+    [squadSlots]
+  );
+
+  // Build Tour standings summaries when in Stage 2+ of a Stage Race (strictly NO AI jobs shown)
+  const tourStandingsContext = useMemo(() => {
+    if (mode !== 'stage-race' || !tourSaveData || tourSaveData.completedStages.length === 0) {
+      return null;
+    }
+    const statsList = Object.values(tourSaveData.riderStats);
+    const gcList = getSortedGcStandings(statsList);
+    const komList = getSortedKomStandings(statsList);
+    const sprList = getSortedSprintStandings(statsList);
+
+    const gcRankMap = new Map<string, number>();
+    const komRankMap = new Map<string, number>();
+    const sprRankMap = new Map<string, number>();
+    gcList.forEach((s, idx) => gcRankMap.set(s.riderId, idx + 1));
+    komList.forEach((s, idx) => komRankMap.set(s.riderId, idx + 1));
+    sprList.forEach((s, idx) => sprRankMap.set(s.riderId, idx + 1));
+
+    const gcLeaderTime = gcList[0]?.netGcTimeSec ?? 0;
+
+    return {
+      gcLeader: gcList[0],
+      komLeader: komList[0],
+      sprintLeader: sprList[0],
+      gcLeaderTime,
+      gcRankMap,
+      komRankMap,
+      sprRankMap,
+      statsById: tourSaveData.riderStats,
+    };
+  }, [mode, tourSaveData]);
+
+  const tacticalProfile = useMemo(() => analyzeStageProfile(route), [route]);
+  const routeBanners = useMemo(() => resolveRouteBanners(route), [route]);
+  const feedStations = useMemo(() => resolveCourseFeedStations(route), [route]);
+  const nutritionAnalysis = useMemo(() => analyzeRouteNutrition(route), [route]);
+
+  const availableDomJobOptions = useMemo(
+    () => getAvailableDomestiqueStageJobs(squadSlots),
+    [squadSlots]
+  );
+
+  // Keep jobs synced whenever modal opens or squad composition/roles/targets change
+  useEffect(() => {
+    if (!isOpen || previewSquadStates.length === 0) return;
+
+    const defaults = assignDefaultJobsToSquad(
+      previewSquadStates,
+      route,
+      tourSaveData?.riderStats
+    );
+    const validDomIds = new Set<string>(
+      getAvailableDomestiqueStageJobs(previewSquadStates).map((o) => o.id)
+    );
+
+    setJobsByRiderId((prev) => {
+      const next: Record<string, StageJob> = {};
+      for (const r of previewSquadStates) {
+        const isLeader = isLeaderTeamRole(r.teamRole);
+        const validSet = isLeader ? LEADER_JOB_IDS : validDomIds;
+        const seedJob = prev[r.id] || initialJobs?.[r.id];
+        if (seedJob && validSet.has(seedJob)) {
+          next[r.id] = seedJob;
+        } else {
+          next[r.id] = defaults[r.id];
+        }
+      }
+      return next;
+    });
+  }, [isOpen, previewSquadStates, route, tourSaveData?.riderStats, initialJobs]);
+
+  if (!isOpen) return null;
+
+  const activeTeamPalette = getTeamPalette(teamSelection.teamName, activeDivision);
+
+  const handleSelectTeam = (teamName: string) => {
+    soundManager.playClick();
+    const roster = divisionRoster
+      .filter((r) => r.team === teamName)
+      .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+      .sort((a, b) => b.rating - a.rating);
+    const top5 = roster.slice(0, 5).map((item) => item.pro);
+    const t0 = inferCompetitionTargetFromPhenotype(top5[0]?.phenotype);
+    let t1 = inferCompetitionTargetFromPhenotype(top5[1]?.phenotype);
+    if (t0 === 'gc' && t1 === 'gc' && top5[1]) {
+      const lower = top5[1].phenotype.toLowerCase();
+      if (lower.includes('sprinter') || lower.includes('lead-out') || lower.includes('classics')) {
+        t1 = 'sprint';
+      } else if (lower.includes('climber') || lower.includes('breakaway')) {
+        t1 = 'kom';
+      }
+    }
+    let t2 = inferCompetitionTargetFromPhenotype(top5[2]?.phenotype);
+    const used = new Set([t0, t1]);
+    if (used.has(t2)) {
+      t2 = (['kom', 'sprint', 'gc'] as CompetitionTarget[]).find((t) => !used.has(t)) || t2;
+    }
+    setJobsByRiderId({});
+    onChangeTeamSelection({
+      ...teamSelection,
+      division: activeDivision,
+      teamName,
+      riderIds: top5.map((p) => p.id),
+      leaderCount: effectiveLeaderCount,
+      leaderTarget: t0,
+      secondaryLeaderTarget: t1,
+      thirdLeaderTarget: t2,
+    });
+  };
+
+  const handleToggleRosterRider = (riderId: string) => {
+    soundManager.playClick();
+    const current = [...teamSelection.riderIds];
+    const existingIdx = current.indexOf(riderId);
+    if (existingIdx !== -1) {
+      current.splice(existingIdx, 1);
+      onChangeTeamSelection({ ...teamSelection, riderIds: current });
+      return;
+    }
+    if (current.length < 5) {
+      current.push(riderId);
+    } else {
+      current[4] = riderId;
+    }
+    onChangeTeamSelection({ ...teamSelection, riderIds: current });
+  };
+
+  const handlePromoteSlot = (fromIdx: number, toIdx: 0 | 1 | 2) => {
+    soundManager.playClick();
+    onChangeTeamSelection(promoteRiderSlotInSelection(teamSelection, fromIdx, toIdx));
+  };
+
+  const handleDemoteSlot = (slotIdx: 1 | 2) => {
+    soundManager.playClick();
+    onChangeTeamSelection(demoteLeaderSlotInSelection(teamSelection, slotIdx));
+  };
+
+  const handleAutoAssignBestTactics = () => {
+    soundManager.playClick();
+    const defaults = assignDefaultJobsToSquad(
+      previewSquadStates,
+      route,
+      tourSaveData?.riderStats
+    );
+    setJobsByRiderId(defaults);
+  };
+
+  const isSquadReady = squadSlots.length === 5;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+      <div
+        className={`${
+          mode === 'single-team' ? 'max-w-6xl' : 'max-w-4xl'
+        } w-full pixel-box p-4 sm:p-5 bg-[#fff8e7] relative z-10 shadow-2xl my-auto max-h-[95vh] flex flex-col`}
+      >
+        {/* Modal Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-amber-950/30 mb-3 flex-shrink-0">
+          <div className="min-w-0">
+            <div className="font-pixel text-[9.5px] text-amber-800 uppercase tracking-widest">
+              {mode === 'stage-race'
+                ? `★ PRE-STAGE TEAM BRIEFING · STAGE ${stageNumber || 1}/${totalStages || 1} ★`
+                : '★ TEAMS RACE · SQUAD SELECTION & PRE-RACE BRIEFING ★'}
+            </div>
+            <h2 className="font-pixel text-base sm:text-xl text-amber-950 truncate">
+              {mode === 'stage-race' && tourName
+                ? `${tourName} · ${route.name}`
+                : `TEAM BRIEFING · ${route.name}`}
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleAutoAssignBestTactics}
+            className="pixel-btn text-[10px] py-1.5 px-3 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
+            title="Automatically recommend stage jobs based on route profile & standings"
+          >
+            ✨ AUTO-ASSIGN TACTICS
+          </button>
+        </div>
+
+        {/* Main Content Grid */}
+        <div
+          className={`flex-1 min-h-0 flex flex-col ${
+            mode === 'single-team' ? 'lg:flex-row' : ''
+          } gap-3 overflow-y-auto lg:overflow-hidden`}
+        >
+          {/* Left Column (Single Teams Race Only): Pick WorldTour Team, 5 Riders, L1/L2 Targets & Opponent Mode */}
+          {mode === 'single-team' && (
+            <div className="w-full lg:w-[430px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
+              {/* Step 1: Team Picker + Search */}
+              <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-pixel text-[9.5px] text-amber-950 uppercase">
+                    1. WORLDTOUR TEAM ({allTeamSummaries.length})
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-amber-900 truncate">
+                    {teamSelection.teamName}
+                  </span>
+                </div>
+
+                <input
+                  type="text"
+                  value={teamQuery}
+                  onChange={(e) => setTeamQuery(e.target.value)}
+                  placeholder="Search team or star rider..."
+                  className="w-full bg-amber-50/70 border border-amber-900/40 px-2 py-1 text-xs font-mono focus:outline-none focus:border-amber-700"
+                />
+
+                <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                  {filteredTeamSummaries.map((team) => {
+                    const isSelected = team.teamName === teamSelection.teamName;
+                    return (
+                      <button
+                        key={team.teamName}
+                        type="button"
+                        onClick={() => handleSelectTeam(team.teamName)}
+                        className={`w-full text-left p-1.5 border transition-all cursor-pointer flex items-center gap-2 ${
+                          isSelected
+                            ? 'bg-amber-200 border-2 border-amber-950 shadow-[1px_1px_0px_#451a03]'
+                            : 'bg-white hover:bg-amber-50 border-stone-300'
+                        }`}
+                      >
+                        <span
+                          className="w-3.5 h-5 border border-black shrink-0"
+                          style={{
+                            background: `linear-gradient(135deg, ${team.palette.jersey} 65%, ${team.palette.accent} 65%)`,
+                          }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-mono text-[11px] font-bold text-stone-950 truncate">
+                            {team.teamName}
+                          </div>
+                          <div className="font-mono text-[9.5px] text-stone-600 truncate">
+                            {team.topRiderNames.map((n) => getRiderLastName(n)).join(', ')}
+                          </div>
+                        </div>
+                        <span
+                          className="font-mono text-[10.5px] font-bold text-amber-900 tabular-nums shrink-0"
+                          title={`Team Rating (Top 5 Sum): ★${team.top5SumRating.toFixed(1)} · Top 5 Avg: ★${team.top5AvgRating.toFixed(1)}`}
+                        >
+                          ★{team.top5SumRating.toFixed(1)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Step 2: Pick 5 Riders from Selected Team */}
+              <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="w-3 h-3 border border-black shrink-0"
+                      style={{ backgroundColor: activeTeamPalette.jersey }}
+                    />
+                    <span className="font-pixel text-[9.5px] text-amber-950 uppercase truncate">
+                      2. PICK 5 RIDERS ({squadSlots.length}/5)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onChangeTeamSelection({
+                        ...teamSelection,
+                        riderIds: activeTeamRoster.slice(0, 5).map((item) => item.pro.id),
+                      });
+                    }}
+                    className="px-2 py-0.5 bg-amber-200 hover:bg-amber-300 border border-amber-900 text-[9.5px] font-mono font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    ★ Auto Top 5
+                  </button>
+                </div>
+
+                <div className="max-h-44 overflow-y-auto divide-y divide-amber-100 border border-amber-900/30 pr-1">
+                  {activeTeamRoster.map((item) => {
+                    const slotIndex = teamSelection.riderIds.indexOf(item.pro.id);
+                    const isSelected = slotIndex !== -1;
+                    const slotRole = isSelected
+                      ? getTeamRoleForSlot(slotIndex, effectiveLeaderCount)
+                      : undefined;
+                    const slotLabel =
+                      slotRole === 'leader'
+                        ? 'L1'
+                        : slotRole === 'secondary-leader'
+                        ? 'L2'
+                        : slotRole === 'third-leader'
+                        ? 'L3'
+                        : isSelected
+                        ? `DOM ${Math.max(1, slotIndex - effectiveLeaderCount + 1)}`
+                        : '';
+
+                    return (
+                      <button
+                        key={item.pro.id}
+                        type="button"
+                        onClick={() => handleToggleRosterRider(item.pro.id)}
+                        className={`w-full text-left px-2 py-1.5 flex items-center justify-between gap-1.5 font-mono text-[11px] cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-emerald-50 hover:bg-emerald-100/80'
+                            : 'bg-white hover:bg-amber-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-4 h-4 flex items-center justify-center border font-bold text-[9.5px] shrink-0 ${
+                              isSelected
+                                ? 'bg-emerald-600 text-white border-emerald-900'
+                                : 'bg-stone-100 text-stone-400 border-stone-400'
+                            }`}
+                          >
+                            {isSelected ? '✓' : '+'}
+                          </span>
+                          <span className="shrink-0">{getCountryFlag(item.pro.nationality)}</span>
+                          <div className="min-w-0">
+                            <div className="font-bold text-stone-950 truncate">
+                              {item.pro.name}
+                            </div>
+                            <div className="text-[9.5px] text-stone-600 truncate">
+                              {item.pro.phenotype} · CP {item.pro.criticalPower}W
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                          {isSelected && (
+                            <span
+                              className={`text-[9px] font-pixel px-1 py-0.5 border whitespace-nowrap ${
+                                slotRole === 'leader'
+                                  ? 'bg-amber-400 text-stone-950 border-amber-950 font-bold'
+                                  : slotRole === 'secondary-leader'
+                                  ? 'bg-sky-200 text-sky-950 border-sky-700 font-bold'
+                                  : slotRole === 'third-leader'
+                                  ? 'bg-violet-200 text-violet-950 border-violet-800 font-bold'
+                                  : 'bg-stone-200 text-stone-800 border-stone-500'
+                              }`}
+                            >
+                              {slotLabel}
+                            </span>
+                          )}
+                          <span className="font-bold text-amber-900 w-10 text-right">
+                            ★{item.rating.toFixed(1)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Step 3: Team Count & Opponent Selection Mode */}
+              <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-pixel text-[9px] text-amber-950 uppercase">
+                    3. FIELD &amp; OPPONENTS ({effectiveTeamCount} TEAMS · {effectiveTeamCount * 5} RIDERS)
+                  </span>
+                  <div className="flex items-center gap-1 font-mono text-[10px]">
+                    <button
+                      type="button"
+                      disabled={effectiveTeamCount <= 2}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onChangeTeamSelection({
+                          ...teamSelection,
+                          teamCount: Math.max(2, effectiveTeamCount - 1),
+                        });
+                      }}
+                      className="w-5 h-5 font-bold bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border border-amber-950 cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <span className="px-1.5 font-bold text-stone-950 tabular-nums">
+                      {effectiveTeamCount}/{maxTeamCount}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={effectiveTeamCount >= maxTeamCount}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onChangeTeamSelection({
+                          ...teamSelection,
+                          teamCount: Math.min(maxTeamCount, effectiveTeamCount + 1),
+                        });
+                      }}
+                      className="w-5 h-5 font-bold bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border border-amber-950 cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1 font-mono text-[9.5px]">
+                  {teamCountPresets.map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => {
+                        soundManager.playClick();
+                        onChangeTeamSelection({ ...teamSelection, teamCount: cnt });
+                      }}
+                      className={`px-1.5 py-0.5 border font-bold cursor-pointer ${
+                        effectiveTeamCount === cnt
+                          ? 'bg-indigo-700 text-white border-indigo-950'
+                          : 'bg-amber-50 hover:bg-amber-100 text-stone-800 border-amber-900/30'
+                      }`}
+                    >
+                      {cnt}T ({cnt * 5})
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 font-mono">
+                  {(
+                    [
+                      {
+                        id: 'rival-match' as StageRaceOpponentMode,
+                        title: '⚔️ Compete Directly',
+                        desc: `Mirror your 1–3 leaders vs ${effectiveTeamCount - 1} rival squads.`,
+                      },
+                      {
+                        id: 'grand-tour-top5' as StageRaceOpponentMode,
+                        title: '🏆 Grand Tour Top 5',
+                        desc: `Top ${effectiveTeamCount - 1} rival teams with roster-fit leaders.`,
+                      },
+                    ]
+                  ).map((m) => {
+                    const active = teamSelection.opponentMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          onChangeTeamSelection({ ...teamSelection, opponentMode: m.id });
+                        }}
+                        className={`p-1.5 text-left border cursor-pointer transition-all ${
+                          active
+                            ? 'bg-amber-200 border-2 border-amber-950'
+                            : 'bg-stone-50 hover:bg-amber-50 border-stone-300'
+                        }`}
+                      >
+                        <div className="text-[10.5px] font-bold text-stone-950 truncate">
+                          {m.title}
+                        </div>
+                        <div className="text-[9.5px] text-stone-600 leading-tight mt-0.5">
+                          {m.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Right / Main Column: Course Tactical Overview, Tour Standings & 5-Rider Stage Job Assignments */}
+          <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
+            {/* Course / Stage Tactical Overview Strip */}
+            <div className="pixel-box-sm p-2.5 bg-amber-100/90 border border-amber-900/40 font-mono text-xs flex-shrink-0">
+              {(formatStartFinishSummary(route) || formatSummitFinishHighlight(route)) && (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-bold mb-1 pb-1 border-b border-amber-900/20 tabular-nums">
+                  {formatStartFinishSummary(route) && (
+                    <span className="text-amber-950">{formatStartFinishSummary(route)}</span>
+                  )}
+                  {formatSummitFinishHighlight(route) && (
+                    <span className="text-rose-800">▲ {formatSummitFinishHighlight(route)}</span>
+                  )}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                  <span className="font-bold text-stone-950">
+                    📏 {route.totalDistanceKm} km
+                  </span>
+                  <span className="text-stone-700">
+                    ⛰️ +{route.totalAscentMeters}m D+
+                  </span>
+                  <span className="text-stone-700">
+                    ⏱️ Est. {formatDurationMinutes(nutritionAnalysis.expectedMinutes)}
+                  </span>
+                  <span className="text-red-800 font-bold">
+                    🔴 {tacticalProfile.komCount} KOM
+                  </span>
+                  <span className="text-emerald-800 font-bold">
+                    🟢 {tacticalProfile.sprintCount} Sprint
+                  </span>
+                  <span className="text-amber-900 font-bold">
+                    🍌 {feedStations.length} Feed
+                  </span>
+                </div>
+
+                {tacticalProfile.biggestClimbName ? (
+                  <span className="text-[10px] font-bold bg-rose-100 text-rose-950 border border-rose-700 px-2 py-0.5 whitespace-nowrap">
+                    🏔️ Key Climb: {tacticalProfile.biggestClimbName} (
+                    {tacticalProfile.biggestClimbStartKm.toFixed(1)}–
+                    {tacticalProfile.biggestClimbEndKm.toFixed(1)}km)
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-bold bg-emerald-100 text-emerald-950 border border-emerald-700 px-2 py-0.5 whitespace-nowrap">
+                    🏁 Flat / Sprinter-Favored Profile
+                  </span>
+                )}
+              </div>
+
+              {routeBanners.length > 0 && (
+                <div className="mt-1.5 pt-1.5 border-t border-amber-900/20 flex flex-wrap gap-1.5 text-[10px]">
+                  {routeBanners.map((b) => (
+                    <span
+                      key={b.id}
+                      className={`px-1.5 py-0.5 border tabular-nums ${
+                        b.type === 'kom'
+                          ? 'bg-red-50 text-red-900 border-red-300'
+                          : 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                      }`}
+                    >
+                      {b.type === 'kom' ? '🔴' : '🟢'} {b.name}
+                      {b.type === 'kom' && b.category
+                        ? ` (${KOM_CATEGORY_LABELS[b.category]})`
+                        : ''}{' '}
+                      @ {b.distanceKm.toFixed(1)}km
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Stage 2+ Tour Classification Leaders Strip (No AI Stage Jobs Exposed) */}
+            {tourStandingsContext && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[10.5px] flex-shrink-0">
+                <div className="p-2 bg-yellow-100 border border-amber-800">
+                  <div className="font-pixel text-[8px] text-amber-950">🟡 YELLOW JERSEY</div>
+                  <div className="font-bold text-stone-950 truncate mt-0.5">
+                    {tourStandingsContext.gcLeader
+                      ? `${getCountryFlag(tourStandingsContext.gcLeader.nationality)} ${getRiderLastName(
+                          tourStandingsContext.gcLeader.riderName
+                        )}`
+                      : '—'}
+                  </div>
+                </div>
+                <div className="p-2 bg-rose-100 border border-red-800">
+                  <div className="font-pixel text-[8px] text-red-950">🔴 POLKA DOT (KOM)</div>
+                  <div className="font-bold text-stone-950 truncate mt-0.5">
+                    {tourStandingsContext.komLeader
+                      ? `${getCountryFlag(tourStandingsContext.komLeader.nationality)} ${getRiderLastName(
+                          tourStandingsContext.komLeader.riderName
+                        )} (${tourStandingsContext.komLeader.komPoints} pts)`
+                      : '—'}
+                  </div>
+                </div>
+                <div className="p-2 bg-emerald-100 border border-emerald-800">
+                  <div className="font-pixel text-[8px] text-emerald-950">🟢 GREEN JERSEY (SPR)</div>
+                  <div className="font-bold text-stone-950 truncate mt-0.5">
+                    {tourStandingsContext.sprintLeader
+                      ? `${getCountryFlag(tourStandingsContext.sprintLeader.nationality)} ${getRiderLastName(
+                          tourStandingsContext.sprintLeader.riderName
+                        )} (${tourStandingsContext.sprintLeader.sprintPoints} pts)`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 5-Rider Squad Tactical Job Assignments */}
+            <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2 flex-1">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-pixel text-[9.5px] text-amber-950 uppercase">
+                  ASSIGN STAGE JOBS TO YOUR 5 RIDERS ({squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/3 LEADERS)
+                </span>
+                <span className="font-mono text-[10px] text-stone-600">
+                  AI teams secretly assign their own stage tactics
+                </span>
+              </div>
+
+              {squadSlots.length === 0 ? (
+                <div className="py-8 text-center font-mono text-xs text-stone-500">
+                  Select 5 riders from your chosen team to assign stage jobs.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {squadSlots.map((slot, idx) => {
+                    const activeLeaderCount = squadSlots.filter((s) =>
+                      isLeaderTeamRole(s.teamRole)
+                    ).length;
+                    const isL1 = slot.teamRole === 'leader';
+                    const isL2 = slot.teamRole === 'secondary-leader';
+                    const isL3 = slot.teamRole === 'third-leader';
+                    const isLeader = isLeaderTeamRole(slot.teamRole);
+                    const domNumber = Math.max(1, idx - activeLeaderCount + 1);
+                    const jobOptions = isLeader
+                      ? LEADER_STAGE_JOB_OPTIONS
+                      : availableDomJobOptions;
+                    const selectedJob =
+                      jobsByRiderId[slot.id] || jobOptions[0].id;
+
+                    const tourRiderStats = tourStandingsContext?.statsById[slot.id];
+                    const gcPos = tourStandingsContext?.gcRankMap.get(slot.id);
+                    const komPos = tourStandingsContext?.komRankMap.get(slot.id);
+                    const sprPos = tourStandingsContext?.sprRankMap.get(slot.id);
+                    const gcGapSec =
+                      tourRiderStats && tourStandingsContext
+                        ? tourRiderStats.netGcTimeSec - tourStandingsContext.gcLeaderTime
+                        : 0;
+
+                    return (
+                      <div
+                        key={slot.id}
+                        className={`p-2.5 border font-mono ${
+                          isL1
+                            ? 'bg-amber-50/90 border-2 border-amber-900'
+                            : isL2
+                            ? 'bg-sky-50/80 border border-sky-700'
+                            : isL3
+                            ? 'bg-violet-50/80 border border-violet-700'
+                            : 'bg-stone-50 border-stone-300'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          {/* Rider Identity & Role/Target/Standings */}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className="w-3 h-3 border border-black shrink-0"
+                                style={{ backgroundColor: slot.jerseyColor }}
+                              />
+                              <span className="font-pixel text-[8.5px] px-1.5 py-0.5 border border-stone-800 bg-white text-stone-950 shrink-0 whitespace-nowrap">
+                                {isL1
+                                  ? `👑 L1·${(slot.teamTarget || 'gc').toUpperCase()}`
+                                  : isL2
+                                  ? `⭐ L2·${(slot.teamTarget || 'gc').toUpperCase()}`
+                                  : isL3
+                                  ? `🎖️ L3·${(slot.teamTarget || 'kom').toUpperCase()}`
+                                  : `🛡️ DOM ${domNumber}`}
+                              </span>
+                              <span className="shrink-0">{getCountryFlag(slot.nationality)}</span>
+                              <span className="font-bold text-xs text-stone-950 truncate">
+                                {slot.name}
+                              </span>
+                              <span className="text-[10.5px] text-amber-900 font-bold tabular-nums shrink-0">
+                                ★{slot.rating.toFixed(1)}
+                              </span>
+                            </div>
+
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-stone-600 tabular-nums">
+                              <span>{slot.phenotype}</span>
+                              <span>· CP {slot.criticalPower}W</span>
+                              <span>· SP {slot.maxSprintPower}W</span>
+                              {tourRiderStats && gcPos && (
+                                <span className="text-amber-950 font-bold bg-amber-200/80 px-1.5 py-0.2 border border-amber-700">
+                                  GC #{gcPos} ({gcPos === 1 ? 'Leader' : formatTimeGap(gcGapSec)}) ·
+                                  KOM #{komPos} ({tourRiderStats.komPoints}p) · SPR #{sprPos} (
+                                  {tourRiderStats.sprintPoints}p)
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Single-Team inline role promote/demote & L1/L2/L3 target pills */}
+                            {mode === 'single-team' && (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                {isLeader && (
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-[9.5px] text-stone-700 font-bold">
+                                      Target:
+                                    </span>
+                                    {TARGET_OPTIONS.map((opt) => {
+                                      const active = slot.teamTarget === opt.id;
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          onClick={() => {
+                                            soundManager.playClick();
+                                            if (isL1) {
+                                              onChangeTeamSelection({
+                                                ...teamSelection,
+                                                leaderTarget: opt.id,
+                                              });
+                                            } else if (isL2) {
+                                              onChangeTeamSelection({
+                                                ...teamSelection,
+                                                secondaryLeaderTarget: opt.id,
+                                              });
+                                            } else {
+                                              onChangeTeamSelection({
+                                                ...teamSelection,
+                                                thirdLeaderTarget: opt.id,
+                                              });
+                                            }
+                                          }}
+                                          className={`px-1.5 py-0.5 text-[9.5px] font-bold border cursor-pointer ${
+                                            active
+                                              ? opt.id === 'gc'
+                                                ? 'bg-amber-400 text-stone-950 border-amber-950'
+                                                : opt.id === 'kom'
+                                                ? 'bg-rose-600 text-white border-rose-950'
+                                                : 'bg-emerald-600 text-white border-emerald-950'
+                                              : 'bg-white text-stone-700 border-stone-300 hover:bg-amber-50'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {!isL1 && (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePromoteSlot(idx, 0)}
+                                      className="px-1.5 py-0.5 bg-amber-300 hover:bg-amber-400 border border-amber-950 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                    >
+                                      ↑ Make L1
+                                    </button>
+                                    {!isL2 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePromoteSlot(idx, 1)}
+                                        className="px-1.5 py-0.5 bg-sky-200 hover:bg-sky-300 border border-sky-800 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                      >
+                                        ↑ Make L2
+                                      </button>
+                                    )}
+                                    {effectiveLeaderCount >= 2 && !isL3 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePromoteSlot(idx, 2)}
+                                        className="px-1.5 py-0.5 bg-violet-200 hover:bg-violet-300 border border-violet-800 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                      >
+                                        ↑ Make L3
+                                      </button>
+                                    )}
+                                    {(isL2 || isL3) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDemoteSlot(isL2 ? 1 : 2)}
+                                        className="px-1.5 py-0.5 bg-stone-200 hover:bg-stone-300 border border-stone-600 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                        title="Demote Leader back to Domestique"
+                                      >
+                                        ↓ DOM
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Stage Job Selector Dropdown */}
+                          <div className="w-full sm:w-56 shrink-0 flex flex-col gap-1">
+                            <label
+                              htmlFor={`job-select-${slot.id}`}
+                              className="font-pixel text-[8px] text-amber-900 uppercase"
+                            >
+                              STAGE JOB
+                            </label>
+                            <select
+                              id={`job-select-${slot.id}`}
+                              value={selectedJob}
+                              onChange={(e) => {
+                                soundManager.playClick();
+                                const nextJob = e.target.value as LeaderStageJob | DomestiqueStageJob;
+                                setJobsByRiderId((prev) => ({
+                                  ...prev,
+                                  [slot.id]: nextJob,
+                                }));
+                              }}
+                              className="w-full bg-white border-2 border-amber-950 px-2 py-1 text-xs font-bold text-stone-950 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                            >
+                              {jobOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Concise Job Tactical Explanation */}
+                        <div className="mt-1.5 text-[10px] text-stone-700 bg-white/75 border border-stone-200 px-2 py-1">
+                          ▸ {getStageJobDescription(selectedJob)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Footer Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-3 border-t-2 border-amber-950/30 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              soundManager.playClick();
+              onBack();
+            }}
+            className="pixel-btn text-xs py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold cursor-pointer whitespace-nowrap"
+          >
+            ← BACK
+          </button>
+
+          <div className="flex items-center gap-3">
+            {!isSquadReady && (
+              <span className="font-mono text-xs text-rose-700 font-bold">
+                Select {5 - squadSlots.length} more rider{5 - squadSlots.length === 1 ? '' : 's'}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={!isSquadReady}
+              onClick={() => {
+                soundManager.playClick();
+                onLaunch(teamSelection, jobsByRiderId);
+              }}
+              className="pixel-btn text-xs sm:text-sm py-2.5 px-6 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold cursor-pointer shadow-lg whitespace-nowrap"
+            >
+              {mode === 'stage-race'
+                ? `🚩 ROLL OUT STAGE ${stageNumber || 1}!`
+                : '🚩 LAUNCH TEAMS RACE!'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

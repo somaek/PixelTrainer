@@ -1,0 +1,399 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculatePhenotypeBonuses,
+  createRiderStateFromPro,
+} from './roster.ts';
+import { PRO_ROSTER } from './rosterData.ts';
+import {
+  calculateAeroForce,
+  calculateRollingResistanceForce,
+  calculateGravityForce,
+} from './physics.ts';
+import { partitionPelotonGroups } from './drafting.ts';
+import {
+  updateAiRiderDecisions,
+  triggerTacticalAttackResponse,
+} from './ai.ts';
+import { CLASSIC_ROUTE, ALPINE_ROUTE, setActiveRoute } from './track.ts';
+import type { RiderState } from './types.ts';
+
+test('CdA rebalancing: phenotype CdA bonuses scale to 25% capped at 3% and balance Remco vs Tadej', () => {
+  const stackedExtreme = calculatePhenotypeBonuses('GC/Time Trialist/Track/Rouleur/Breakaway');
+  assert.ok(stackedExtreme.cdaReductionPercent <= 3.0, 'Phenotype CdA reduction must never exceed 3.0%');
+  assert.ok(stackedExtreme.cdaMultiplier >= 0.97, 'Phenotype CdA multiplier must be >= 0.97');
+
+  const pogacarDef = PRO_ROSTER.find((r) => r.id === 'pro-tadej-poga-ar')!;
+  const remcoDef = PRO_ROSTER.find((r) => r.id === 'pro-remco-evenepoel')!;
+  assert.ok(pogacarDef && remcoDef);
+
+  const pogacar = createRiderStateFromPro(pogacarDef, true, 1, 0, false);
+  const remco = createRiderStateFromPro(remcoDef, false, 2, 0, true);
+
+  // Tadej (GC/Puncheur/Climber -> 1.25% reduction) vs Remco (GC/TT/Classics -> 2.5% reduction)
+  assert.ok(
+    Math.abs(pogacar.cdaBase - remco.cdaBase) < 0.015,
+    `Effective road-bike CdA gap must be small (<0.015 m^2), got ${Math.abs(pogacar.cdaBase - remco.cdaBase).toFixed(4)}`
+  );
+
+  // At 45 km/h (12.5 m/s) on flat tarmac, both sit near ~87% of their respective CP rather than Remco dominating
+  const vFlat = 12.5;
+  const remcoFlatPower =
+    (calculateAeroForce(remco.cdaBase, 1.225, vFlat, 0) + calculateRollingResistanceForce(remco.weightKg + 7.5, 0.004)) *
+    vFlat;
+  const pogacarFlatPower =
+    (calculateAeroForce(pogacar.cdaBase, 1.225, vFlat, 0) + calculateRollingResistanceForce(pogacar.weightKg + 7.5, 0.004)) *
+    vFlat;
+
+  const remcoCpRatio = remcoFlatPower / remco.criticalPower;
+  const pogacarCpRatio = pogacarFlatPower / pogacar.criticalPower;
+  assert.ok(
+    Math.abs(remcoCpRatio - pogacarCpRatio) < 0.03,
+    `Flat %CP threshold load should stay within 3% (Remco ${(remcoCpRatio * 100).toFixed(1)}%, Tadej ${(pogacarCpRatio * 100).toFixed(1)}%)`
+  );
+
+  // On an 8% climb at 6 m/s (21.6 km/h), Tadej's higher CP + sprint/W' keeps him competitive or faster in relative margin
+  const vClimb = 6.0;
+  const grad = 0.08;
+  const pogacarClimbWatts =
+    (calculateAeroForce(pogacar.cdaBase, 1.225, vClimb, 0) +
+      calculateRollingResistanceForce(pogacar.weightKg + 7.5, 0.004) +
+      calculateGravityForce(pogacar.weightKg + 7.5, grad)) *
+    vClimb;
+  const remcoClimbWatts =
+    (calculateAeroForce(remco.cdaBase, 1.225, vClimb, 0) +
+      calculateRollingResistanceForce(remco.weightKg + 7.5, 0.004) +
+      calculateGravityForce(remco.weightKg + 7.5, grad)) *
+    vClimb;
+
+  assert.ok(
+    pogacar.criticalPower - pogacarClimbWatts >= remco.criticalPower - remcoClimbWatts - 8,
+    'Tadej climbing headroom must not trail Remco artificially due to road-bike CdA inflation'
+  );
+});
+
+test('Early-race conservation: quiet first 25%, contender restraint until past 50%, attacks allowed after 50%', () => {
+  setActiveRoute(CLASSIC_ROUTE); // 48.5 km total
+
+  const baseRider: Partial<RiderState> = {
+    id: 'test-1',
+    name: 'Test Contender',
+    bib: 7,
+    archetype: 'puncheur',
+    phenotype: 'Puncheur',
+    criticalPower: 380,
+    wPrimeMax: 24000,
+    wPrimeBal: 24000,
+    maxSprintPower: 1150,
+    weightKg: 68,
+    speed: 12.0,
+    power: 320,
+    targetRole: 'pull',
+    harmony: 0, // Worst possible harmony to try forcing aggressive attacks
+    isBonked: false,
+    pacelinePhase: 'following',
+  };
+
+  const mate: Partial<RiderState> = {
+    ...baseRider,
+    id: 'test-2',
+    bib: 12,
+    archetype: 'all-rounder',
+    phenotype: 'All-Rounder',
+    harmony: 100,
+    targetRole: 'draft',
+  };
+
+  // Phase 1 (< 25% = 6,000m / 48,500m = 12.4%): Nobody attacks, including Breakaway riders
+  baseRider.distance = 6000;
+  mate.distance = 5998;
+  const earlyBreakaway: Partial<RiderState> = {
+    ...baseRider,
+    id: 'brk-1',
+    phenotype: 'Breakaway',
+    harmony: 70,
+  };
+  const ridersEarly = [baseRider as RiderState, mate as RiderState, earlyBreakaway as RiderState];
+  const groupsEarly = partitionPelotonGroups(ridersEarly);
+  groupsEarly[0].harmony = 0;
+
+  for (let i = 0; i < 150; i++) {
+    baseRider.attackCooldown = 0;
+    earlyBreakaway.attackCooldown = 0;
+    const puncheurDec = updateAiRiderDecisions(baseRider as RiderState, ridersEarly, groupsEarly, 1.0);
+    const brkDec = updateAiRiderDecisions(earlyBreakaway as RiderState, ridersEarly, groupsEarly, 1.0);
+    assert.notEqual(puncheurDec.role, 'attack', 'Contender must not attack in quiet first 25%');
+    assert.notEqual(brkDec.role, 'attack', 'Breakaway must wait past 25% quiet opening');
+  }
+
+  // Phase 2 (25%–50% = 18,000m / 48,500m = 37.1%): Contenders & Team Leaders still wait past 50%,
+  // whereas Breakaway riders have a non-zero opportunistic flyer chance.
+  baseRider.distance = 18000;
+  mate.distance = 17998;
+  earlyBreakaway.distance = 18000;
+  const leaderMid: Partial<RiderState> = {
+    ...baseRider,
+    id: 'ldr-mid',
+    raceMode: 'team',
+    team: 'Team A',
+    teamRole: 'leader',
+    phenotype: 'Climber',
+    archetype: 'climber',
+    currentGradient: 0.08,
+  };
+  const ridersMid = [baseRider as RiderState, mate as RiderState, earlyBreakaway as RiderState, leaderMid as RiderState];
+  const groupsMid = partitionPelotonGroups(ridersMid);
+  groupsMid[0].harmony = 0;
+
+  let brkAttackCount = 0;
+  const brkGroupRiders = [earlyBreakaway as RiderState, mate as RiderState];
+  const brkGroups = partitionPelotonGroups(brkGroupRiders);
+  brkGroups[0].harmony = 85;
+  for (let i = 0; i < 600; i++) {
+    baseRider.attackCooldown = 0;
+    leaderMid.attackCooldown = 0;
+    earlyBreakaway.attackCooldown = 0;
+    const puncheurDec = updateAiRiderDecisions(baseRider as RiderState, ridersMid, groupsMid, 1.0);
+    const leaderDec = updateAiRiderDecisions(leaderMid as RiderState, ridersMid, groupsMid, 1.0);
+    const brkDec = updateAiRiderDecisions(earlyBreakaway as RiderState, brkGroupRiders, brkGroups, 1.0);
+    assert.notEqual(puncheurDec.role, 'attack', 'Contender/harmony attack must hold before 50%');
+    assert.notEqual(leaderDec.role, 'attack', 'Team leader attack must hold before 50%');
+    if (brkDec.role === 'attack') brkAttackCount++;
+  }
+  assert.ok(brkAttackCount > 0, 'Rare breakaway flyer can go between 25% and 50%');
+
+  // Phase 3 (> 50% = 28,000m / 48,500m = 57.7%): Contenders attack when harmony collapses
+  baseRider.distance = 28000;
+  mate.distance = 27998;
+  const ridersLate = [baseRider as RiderState, mate as RiderState];
+  const groupsLate = partitionPelotonGroups(ridersLate);
+  groupsLate[0].harmony = 0;
+  baseRider.attackCooldown = 0;
+  const lateDecision = updateAiRiderDecisions(baseRider as RiderState, ridersLate, groupsLate, 1.0);
+  assert.equal(lateDecision.role, 'attack', 'Contenders should attack cleanly past 50% race midpoint');
+});
+
+test('Team Race coordination: squad sits in when a teammate attacks/chases/leads ahead, bridging only in final 20% or if leader is behind', () => {
+  setActiveRoute(CLASSIC_ROUTE); // 48.5 km
+
+  // Scenario A: Teammate A is attacking at 40% distance while Team Leader and Domestique B are in Group 0
+  const teammateAttacker: Partial<RiderState> = {
+    id: 'team-a1',
+    name: 'Team Attacker',
+    bib: 2,
+    team: 'Team Blue',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    phenotype: 'Breakaway',
+    archetype: 'rouleur',
+    criticalPower: 370,
+    wPrimeMax: 20000,
+    wPrimeBal: 18000,
+    maxSprintPower: 950,
+    weightKg: 70,
+    distance: 19400, // 40% of 48.5 km
+    speed: 12.5,
+    power: 500,
+    targetRole: 'attack',
+    harmony: 80,
+  };
+  const teamLeaderFront: Partial<RiderState> = {
+    ...teammateAttacker,
+    id: 'team-a-ldr',
+    bib: 1,
+    teamRole: 'leader',
+    phenotype: 'GC/Puncheur',
+    archetype: 'puncheur',
+    distance: 19395,
+    targetRole: 'pull',
+  };
+  const teammateDomestique: Partial<RiderState> = {
+    ...teammateAttacker,
+    id: 'team-a2',
+    bib: 3,
+    teamRole: 'domestique',
+    phenotype: 'Rouleur',
+    archetype: 'rouleur',
+    distance: 19394,
+    targetRole: 'pull',
+  };
+  const rivalRider: Partial<RiderState> = {
+    ...teammateAttacker,
+    id: 'rival-1',
+    bib: 11,
+    team: 'Team Red',
+    teamRole: 'leader',
+    isRival: true,
+    rating: 85,
+    distance: 19393,
+    targetRole: 'pull',
+  };
+
+  const ridersA = [
+    teammateAttacker as RiderState,
+    teamLeaderFront as RiderState,
+    teammateDomestique as RiderState,
+    rivalRider as RiderState,
+  ];
+  const groupsA = partitionPelotonGroups(ridersA);
+
+  const domDecisionEarly = updateAiRiderDecisions(teammateDomestique as RiderState, ridersA, groupsA, 1.0);
+  const ldrDecisionEarly = updateAiRiderDecisions(teamLeaderFront as RiderState, ridersA, groupsA, 1.0);
+  assert.equal(domDecisionEarly.role, 'draft', 'Domestique must sit in when a teammate is attacking at 40%');
+  assert.notEqual(ldrDecisionEarly.role, 'attack', 'Team leader must not attack over own teammate at 40%');
+  assert.notEqual(ldrDecisionEarly.role, 'chase', 'Team leader must not chase over own teammate');
+
+  // Scenario B: Teammate A is up front in Group 0; Domestique B is stuck in Group 1 (> 30m behind) at 40%
+  teammateAttacker.targetRole = 'pull';
+  teammateAttacker.distance = 20100;
+  rivalRider.distance = 20098;
+  teamLeaderFront.distance = 20097; // Leader is already safely in Group 0!
+  teammateDomestique.distance = 19950; // Domestique B is in Group 1 behind
+  teammateDomestique.targetRole = 'draft';
+  teammateDomestique.roleCooldown = 0;
+  const partnerInG1: Partial<RiderState> = {
+    ...rivalRider,
+    id: 'rival-g1',
+    bib: 22,
+    distance: 19948,
+    targetRole: 'draft',
+  };
+
+  const ridersB = [
+    teammateAttacker as RiderState,
+    rivalRider as RiderState,
+    teamLeaderFront as RiderState,
+    teammateDomestique as RiderState,
+    partnerInG1 as RiderState,
+  ];
+  const groupsB = partitionPelotonGroups(ridersB);
+  assert.equal(groupsB.length, 2, 'Two distinct groups separated by > 100m');
+
+  const domBehindWait = updateAiRiderDecisions(teammateDomestique as RiderState, ridersB, groupsB, 1.0);
+  assert.equal(domBehindWait.role, 'draft', 'Teammate in trailing group sits in when leader is already up front before final 20%');
+
+  // Triggered attack response at 40% also respects teammate ahead and avoids sending teammate across
+  const rx = triggerTacticalAttackResponse('rival-1', groupsB, ridersB, false, CLASSIC_ROUTE.totalDistanceKm);
+  assert.ok(!rx.reactingRiderIds.includes('team-a2'), 'Must not pull teammate from Group 1 while squad has rider ahead before final 20%');
+
+  // Scenario C: Team Leader drops back to Group 1 with Domestique B -> Domestique actively bridges / pulls harder!
+  teamLeaderFront.distance = 19949;
+  const groupsLeaderBehind = partitionPelotonGroups(ridersB);
+  const domHelpLeader = updateAiRiderDecisions(teammateDomestique as RiderState, ridersB, groupsLeaderBehind, 1.0);
+  assert.equal(domHelpLeader.role, 'pull', 'Domestique works when team leader is also caught behind');
+  assert.ok(domHelpLeader.targetPower >= Math.round(teammateDomestique.criticalPower! * 1.10), 'Domestique pulls hard to bring leader back');
+
+  // Scenario D: Second half (41,000m / 48,500m = 84.5%) with leader in Group 0 (lead group) -> Domestique sits in instead of following into a breakaway
+  teammateAttacker.distance = 41200;
+  teammateAttacker.targetRole = 'pull';
+  rivalRider.distance = 41198;
+  teamLeaderFront.distance = 41197;
+  teamLeaderFront.targetRole = 'pull';
+  teamLeaderFront.wasInGroup1 = true;
+  teamLeaderFront.outsideGroup1Seconds = 0;
+  teammateDomestique.distance = 41050;
+  teammateDomestique.targetRole = 'draft';
+  teammateDomestique.wPrimeBal = 19000;
+  teammateDomestique.chaseCooldown = 0;
+  partnerInG1.distance = 41048;
+  const groupsFinal20G1 = partitionPelotonGroups(ridersB);
+  const domSitInG1 = updateAiRiderDecisions(teammateDomestique as RiderState, ridersB, groupsFinal20G1, 1.0);
+  assert.equal(domSitInG1.role, 'draft', 'In second half when leader is in Group 1, trailing domestique sits in');
+
+  // If leader is in Group 2 (groups[1]) and either was never in Group 1 or >=60s after dropping, trailing domestique bridges up
+  teamLeaderFront.distance = 41120; // Group 2 between front break (41200) and Group 3 tail (41050)
+  teamLeaderFront.wasInGroup1 = false;
+  teammateDomestique.distance = 41050;
+  const groupsLeaderG2 = partitionPelotonGroups(ridersB);
+  assert.ok(groupsLeaderG2.length >= 3, 'Three groups: breakaway ahead, leader in G2, domestique in G3');
+  const domRescueG2 = updateAiRiderDecisions(teammateDomestique as RiderState, ridersB, groupsLeaderG2, 1.0);
+  assert.equal(domRescueG2.role, 'chase', 'Domestique bridges up in second half to help leader in Group 2+');
+});
+
+test('Trailing pursuit: riders and contenders behind with W\' > 65% rotate harder or bridge instead of sitting in and losing time', () => {
+  setActiveRoute(ALPINE_ROUTE);
+
+  const leaderAhead: Partial<RiderState> = {
+    id: 'front-1',
+    name: 'Front Attacker',
+    bib: 2,
+    archetype: 'puncheur',
+    phenotype: 'Puncheur',
+    criticalPower: 380,
+    wPrimeMax: 22000,
+    wPrimeBal: 15000,
+    maxSprintPower: 1100,
+    weightKg: 66,
+    distance: 20500,
+    speed: 12.0,
+    power: 390,
+    targetRole: 'pull',
+    harmony: 100,
+  };
+
+  // Trailing group (60m behind) with Climber + Sprinter both holding 95% W' balance
+  const trailingClimber: Partial<RiderState> = {
+    id: 'trail-climb',
+    name: 'Dropped Climber',
+    bib: 3,
+    archetype: 'climber',
+    phenotype: 'Climber',
+    criticalPower: 370,
+    wPrimeMax: 22000,
+    wPrimeBal: 21000, // 95.5% W' (> 65%)
+    maxSprintPower: 900,
+    weightKg: 62,
+    distance: 20440, // 60m behind (> 25m)
+    currentGradient: 0.0,
+    speed: 11.5,
+    power: 280,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    harmony: 100,
+  };
+
+  const trailingSprinter: Partial<RiderState> = {
+    ...trailingClimber,
+    id: 'trail-sprint',
+    name: 'Dropped Sprinter',
+    bib: 5,
+    archetype: 'sprinter',
+    phenotype: 'Sprinter',
+    weightKg: 74,
+    distance: 20438,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+  };
+
+  const riders = [leaderAhead as RiderState, trailingClimber as RiderState, trailingSprinter as RiderState];
+  const groups = partitionPelotonGroups(riders);
+  assert.equal(groups.length, 2, 'Trailing pack forms Group 1 behind front rider');
+
+  // Even on flat terrain where a climber would normally draft, a trailing contender with >65% W' must rotate hard!
+  const climberDec = updateAiRiderDecisions(trailingClimber as RiderState, riders, groups, 1.0);
+  assert.equal(climberDec.role, 'pull', 'Dropped contender with >65% W\' rotates to bridge instead of sitting in');
+  assert.ok(
+    climberDec.targetPower >= Math.round(trailingClimber.criticalPower! * 1.15),
+    `Expected boosted high-W' pull power (>= ${(trailingClimber.criticalPower! * 1.15).toFixed(0)}W), got ${climberDec.targetPower}W`
+  );
+
+  // If everyone in the trailing group is sitting in (all targetRole === 'draft') and carrying >65% W',
+  // the group does not stall: contender launches an active 'chase' to bridge!
+  trailingClimber.targetRole = 'draft';
+  trailingClimber.chaseCooldown = 0;
+  const stalledDecision = updateAiRiderDecisions(trailingClimber as RiderState, riders, groups, 1.0);
+  assert.equal(stalledDecision.role, 'chase', 'Fresh contender (>65% W\') breaks stall and launches chase if nobody is pulling');
+
+  // Dropped solo rider with >65% W' also commits to 'chase' to bridge back
+  const soloDropped = [leaderAhead as RiderState, { ...trailingClimber, chaseCooldown: 0, targetRole: 'draft' } as RiderState];
+  const soloGroups = partitionPelotonGroups(soloDropped);
+  const soloDec = updateAiRiderDecisions(soloDropped[1], soloDropped, soloGroups, 1.0);
+  assert.equal(soloDec.role, 'chase', 'Dropped solo rider with >65% W\' actively chases back on');
+
+  setActiveRoute(CLASSIC_ROUTE);
+});

@@ -1,0 +1,597 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export type RiderArchetype =
+  | 'climber'
+  | 'rouleur'
+  | 'puncheur'
+  | 'sprinter'
+  | 'all-rounder'
+  | 'wheelsucker';
+
+export type TacticalRole =
+  | 'draft'         // Stay tucked on wheels, follow paceline, save W'
+  | 'pull'          // Take turn at the front of the group, then rotate back
+  | 'chase'         // All-out time-trial effort to bridge across to the group ahead
+  | 'attack'        // Sudden explosive breakaway surge above CP
+  | 'super-tuck'    // Downhill aerodynamic tuck
+  | 'recover'       // Back off to ease heart rate and recover W'
+  | 'auto';         // Balanced AI decision
+
+export type AeroPosture = 'hoods' | 'drops' | 'super-tuck' | 'aero-tuck' | 'standing';
+
+export type DifficultyLevel = 'easy' | 'normal' | 'hard' | 'expert';
+
+export type TeamOrder = 'work' | 'sit-in' | 'chase' | 'break';
+
+export type CompetitionTarget = 'gc' | 'kom' | 'sprint';
+
+export type TourDivision = 'mens' | 'womens';
+
+export type StageRaceTeamRole = 'leader' | 'secondary-leader' | 'third-leader' | 'domestique';
+
+export type StageRaceOpponentMode = 'rival-match' | 'grand-tour-top5';
+
+export type LeaderStageJob =
+  | 'win-stage'
+  | 'protect-gc'
+  | 'gain-gc'
+  | 'earn-sprint-points'
+  | 'protect-sprint'
+  | 'earn-kom-points'
+  | 'protect-kom';
+
+export type DomestiqueStageJob =
+  | 'protect-leader'
+  | 'protect-secondary'
+  | 'protect-third'
+  | 'breakaway'
+  | 'mark-gc'
+  | 'mark-kom'
+  | 'go-for-win';
+
+export type StageJob = LeaderStageJob | DomestiqueStageJob;
+
+export interface StageTacticalProfile {
+  biggestClimbSectorId: string | null;
+  biggestClimbName: string | null;
+  biggestClimbStartKm: number;
+  biggestClimbEndKm: number;
+  lastKomKm: number | null;
+  lastSprintKm: number | null;
+  komCount: number;
+  sprintCount: number;
+  isMountainStage: boolean;
+  isSprintStage: boolean;
+}
+
+export interface StageRaceTeamSelection {
+  division?: TourDivision;
+  teamName: string;
+  riderIds: string[]; // 5 ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
+  leaderCount?: 1 | 2 | 3; // Defaults to 2 for backwards-compatibility
+  teamCount?: number; // Total teams in race (5 riders per team; defaults to 6 = 30 riders)
+  leaderTarget: CompetitionTarget;
+  secondaryLeaderTarget: CompetitionTarget;
+  thirdLeaderTarget?: CompetitionTarget;
+  opponentMode: StageRaceOpponentMode;
+}
+
+export interface DifficultyConfig {
+  level: DifficultyLevel;
+  name: string;
+  badge: string;
+  description: string;
+  aiDrainMultiplier: number; // 1.10 for Easy (+10% AI drain), 1.0 for Normal (parity), 0.90 for Hard (-10% AI drain), 0.80 for Expert (-20% AI drain)
+}
+
+export const DIFFICULTY_PRESETS: Record<DifficultyLevel, DifficultyConfig> = {
+  easy: {
+    level: 'easy',
+    name: 'Easy',
+    badge: 'CASUAL',
+    description: "AI riders drain W' balance and glycogen 10% faster than you. Great for learning drafting, pacing, and basic pacelines.",
+    aiDrainMultiplier: 1.10,
+  },
+  normal: {
+    level: 'normal',
+    name: 'Normal',
+    badge: 'PRO PARITY',
+    description: "Equal physiological drain for both AI and player (1.0x). Fair, authentic tactical racing.",
+    aiDrainMultiplier: 1.0,
+  },
+  hard: {
+    level: 'hard',
+    name: 'Hard',
+    badge: 'CONTENDER',
+    description: "AI riders drain W' balance and glycogen 10% slower than you. Requires tight drafting discipline and tactical timing.",
+    aiDrainMultiplier: 0.90,
+  },
+  expert: {
+    level: 'expert',
+    name: 'Expert',
+    badge: 'LEGEND',
+    description: "AI riders drain W' balance and glycogen 20% slower than you. Ruthless attacks, deep stamina, and ferocious pacing.",
+    aiDrainMultiplier: 0.80,
+  },
+};
+
+export interface RiderState {
+  id: string;
+  name: string;
+  bib: number;
+  isPlayer: boolean;
+  archetype: RiderArchetype;
+  phenotype?: string;    // Real pro phenotype e.g. 'GC/Puncheur', 'Climber', 'Sprinter'
+  team?: string;         // WorldTour team e.g. 'UAE Team Emirates XRG'
+  nationality?: string;  // IOC 3-letter code e.g. 'SLO', 'BEL'
+  jerseyColor: string;
+  accentColor: string;
+  helmetColor: string;
+  skinTone: string;
+
+  // Physiological specifications
+  weightKg: number;      // Body weight (e.g. 68 kg)
+  bikeWeightKg: number;  // Bike + bottles + kit (e.g. 8.2 kg)
+  criticalPower: number; // CP in Watts (aerobic threshold)
+  wPrimeMax: number;     // W' in Joules (anaerobic capacity, e.g. 20000 J)
+  cdaBase: number;       // Base aerodynamic drag area (e.g. 0.31 m^2)
+  maxSprintPower: number;// Peak explosive sprint power (e.g. 950 - 1700 W)
+  glycogenMultiplier?: number;// Phenotype glycogen modifier (e.g. 1.25 for +25%)
+  rating?: number;       // Rider rating from 5-min compound score (scaled by / 45)
+  compoundScore?: number;// 5-min compound score: (5minWatts^2) / weightKg
+  fiveMinutePower?: number;// Maximal 5-min power: CP + (W' / 300)
+  cdaReductionPercent?: number;// Aerodynamic CdA reduction % from phenotype (e.g. 10 for 10% reduction)
+  ratingBonus?: number;  // Phenotype rating boost (e.g. +5.0 for TT, +2.5 for GC/Track)
+  isRival?: boolean;     // True if selected as close-ability rival to player
+
+  // Live race telemetry
+  distance: number;       // In meters along track
+  speed: number;          // In m/s
+  power: number;          // In Watts
+  cadence: number;        // In RPM
+  wPrimeBal: number;      // Current remaining W' in Joules
+  glycogenPercent: number;// 0 - 100%
+  heartRate: number;      // Estimated BPM
+  posture: AeroPosture;
+  controlMode: 'tactical' | 'manual';
+  targetRole: TacticalRole;
+  targetPower: number;    // Desired wattage
+  draftBenefit: number;   // 0.0 - 0.45 (fraction of aero drag reduced)
+  currentGradient: number;// Grade (-0.12 to 0.15)
+  isBonked: boolean;      // True if W' depleted or glycogen empty
+  bonkTimer: number;      // Cooldown timer in seconds when blown up
+
+  // Tactics & pacing plan
+  pullTimer: number;      // Time spent on front of current group
+  fatigueIndex: number;   // Cumulative fatigue multiplier
+  gelsRemaining: number;  // Number of energy gels available (starts at 1, refilled at Feed Stations)
+  gelCooldown: number;    // Seconds until next gel can be taken
+  nextFeedStationIndex?: number; // Index of the next upcoming Feed Station milestone on the course
+  harmony: number;        // 0 - 100 cooperation / group harmony metric
+  attackCooldown?: number;// Cooldown timer in seconds before rider can launch a new attack
+  roleCooldown?: number;  // Cooldown timer in seconds before switching between 'pull' and 'draft'
+  chaseCommitTimer?: number;// Remaining seconds of minimum chase commitment (10s default)
+  chaseCooldown?: number; // Brief cooldown after finishing/aborting a chase to prevent vibrational toggling
+  failedAttackCount?: number; // Number of consecutive failed/caught attacks
+  teamRole?: StageRaceTeamRole; // Role in Team Race / Stage Race mode
+  teamTarget?: CompetitionTarget; // Competition focus ('gc' | 'kom' | 'sprint') for Leaders
+  stageJob?: StageJob; // Assigned stage/race tactical job (hidden on AI teams)
+  gcRank?: number; // 1-based GC standing rank before/during stage
+  komRank?: number; // 1-based KOM standing rank before/during stage
+  sprintRank?: number; // 1-based Sprint standing rank before/during stage
+  isUserTeam?: boolean; // True for all 5 riders on the player's managed squad
+  raceMode?: 'grand-tour' | 'rivals' | 'random' | 'team'; // Active race mode
+  isTeamAttacker?: boolean; // Designated AI domestique who launches 1-2 opportunistic attacks
+  teamAttacksRemaining?: number; // Number of opportunistic attacks remaining
+  followTargetId?: string | null; // Target rider ID to follow (in bunch sprint, chase, or attack bridge)
+  sprintReactionRolled?: boolean; // Whether AI sprinter already rolled 50/50 early sprint response
+  sprintReactionDelay?: number; // Remaining 1-3s reaction delay before launching early sprint
+  attackReactionDelay?: number; // Remaining 1-3s reaction delay before following an attack
+  sprintElapsedSeconds?: number; // Elapsed seconds in current final-1km sprint effort
+  isRecoveringWPrime?: boolean; // True when <20% W' outside final 1.5km until W' recovers to >=30%
+  isPullOrderRecovering?: boolean; // True during Team Order 'Lead Out' when <20% W' until >=30% W'
+  wasInGroup1?: boolean; // True once rider has been positioned in Group 1 during the race
+  outsideGroup1Seconds?: number; // Accumulated seconds spent outside Group 1
+  gcTimeGapSeconds?: number; // Pre-stage GC deficit in seconds relative to race leader
+  manualOrderTimer?: number; // Remaining race-clock seconds holding player order after switch-off (up to 300s)
+  manualOrderArmed?: boolean; // True once player issues an explicit role/power/follow order while controlling rider
+  isTrainerControlled?: boolean; // True when controlled by real/virtual smart trainer power scaling
+  realTrainerWatts?: number; // Unscaled human watts from BLE trainer or virtual trainer input
+  aboveCpKjBurned?: number; // Cumulative real kilojoules expended above user CP during ride
+
+  // Finish line status
+  hasFinished?: boolean;
+  finishTime?: number;     // Elapsed seconds when crossing finish line
+  finishRank?: number;     // 1 to 20 finish placing
+  finishDeltaText?: string;// "+0:04" or "ST"
+
+  // Visual sprite state
+  pedalAngle: number;     // 0 to 2*PI for leg animation
+  laneOffset: number;     // -1.0 to 1.0 (road lateral lane for visual depth)
+  pacelineLaneTarget?: number; // Target lateral lane offset (-0.7 to 0.7)
+  pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
+  rotatingTimer?: number; // Seconds spent rotating off before auto-slotting back in
+  statusEmoji: string | null;
+  statusEmojiTimer: number;
+  recentSpeech: string | null;
+  recentSpeechTimer: number;
+}
+
+export interface RaceFinisher {
+  riderId: string;
+  rank: number;
+  name: string;
+  lastName: string;
+  team: string;
+  nationality: string;
+  jerseyColor: string;
+  finishTimeSec: number;
+  gcFinishTimeSec?: number; // UCI <3s bunch-grouped finish time used for GC accumulation
+  deltaSeconds: number;
+  deltaText: string;
+  isPlayer: boolean;
+  isUserTeam?: boolean;
+  phenotype?: string;
+  criticalPower?: number;
+  weightKg?: number;
+}
+
+export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu';
+
+export interface CourseSector {
+  id: string;
+  name: string;
+  startKm: number;
+  endKm: number;
+  category?: 'cat4' | 'cat3' | 'cat2' | 'cat1' | 'hc' | 'sprint' | 'feedzone';
+  description: string;
+  avgGradient: number;
+  maxGradient: number;
+  terrainStyle?: 'steady' | 'undulated';
+  undulationFrequency?: number; // cycles per km (e.g. 1.5 to 5.0)
+  undulationAmplitude?: number; // vertical relief in meters (+/- 5m to 25m)
+  seed?: number;                // procedural noise seed for unique hill patterns
+  theme?: RouteTheme;           // visual environment override for sector
+  roadType?: 'tarmac' | 'cobbles' | 'sterrato'; // surface physics & visual texture
+  lengthKm?: number;            // sector length in km
+}
+
+export type BannerType = 'kom' | 'sprint';
+export type KomCategory = 'hc' | 'cat1' | 'cat2' | 'cat3' | 'cat4';
+export type FinishPointsType = 'sprint' | 'kom' | 'neither';
+
+export interface CourseBanner {
+  id: string;
+  type: BannerType;
+  distanceKm: number;
+  name: string;
+  category?: KomCategory; // Required when type === 'kom'
+}
+
+export interface GeoCoord {
+  lat: number;
+  lon: number;
+}
+
+export type RaceClassification = 'stage-race' | 'classic';
+
+export interface CourseRoute {
+  id: string;
+  name: string;
+  description: string;
+  totalDistanceKm: number;
+  totalAscentMeters: number;
+  maxGradient: number;
+  sectors: CourseSector[];
+  isCustom?: boolean;
+  sourceOrigin?: 'github' | 'upload' | 'preset' | 'saved';
+  updatedAt?: number;
+  theme?: RouteTheme;           // default route visual environment
+  feedStationsKm?: number[];    // Optional explicit feed station positions in km (sorted ascending)
+  banners?: CourseBanner[];     // Placed KOM & Intermediate Sprint banners
+  finishPointsType?: FinishPointsType; // Points awarded at stage finish ('sprint' | 'kom' | 'neither')
+  finishKomCategory?: KomCategory; // Category used when finishPointsType === 'kom'
+  gpxUrl?: string;
+  isGpxDefault?: boolean;
+  startLocation?: string;
+  finishLocation?: string;
+  finishFeature?: string;       // Named mountain pass or summit at finish (when applicable)
+  finishElevationM?: number;
+  isSummitFinish?: boolean;
+  raceClassification?: RaceClassification;
+  stageNumber?: number;
+  raceSeriesName?: string;
+  startCoord?: GeoCoord;
+  finishCoord?: GeoCoord;
+  gpxProfile?: {
+    smoothingWindowMeters: number; // 250m
+    sampleStepMeters: number;      // e.g. 25m or 50m
+    points: Array<{
+      distanceKm: number;
+      rawElevationM: number;
+      smoothedElevationM: number;
+      gradient: number;
+    }>;
+  };
+}
+
+export interface StageRaceStage {
+  id: string;
+  stageNumber: number;
+  name: string;
+  subtitle?: string;
+  gpxUrl?: string;
+  startLocation?: string;
+  finishLocation?: string;
+  finishFeature?: string;
+  finishElevationM?: number;
+  isSummitFinish?: boolean;
+  route: CourseRoute | null;
+}
+
+export interface StageRaceDefinition {
+  id: string;
+  name: string;
+  description: string;
+  stages: StageRaceStage[];
+}
+
+export interface BannerCrossingRecord {
+  bannerId: string;
+  bannerName: string;
+  bannerType: BannerType;
+  category?: KomCategory;
+  distanceKm: number;
+  riderOrderIds: string[];
+}
+
+export interface TourLockedRiderDef {
+  id: string;
+  proId: string;
+  name: string;
+  bib: number;
+  isPlayer: boolean;
+  archetype: RiderArchetype;
+  phenotype?: string;
+  team?: string;
+  nationality?: string;
+  jerseyColor: string;
+  accentColor: string;
+  helmetColor: string;
+  skinTone: string;
+  weightKg: number;
+  bikeWeightKg: number;
+  criticalPower: number;
+  wPrimeMax: number;
+  cdaBase: number;
+  maxSprintPower: number;
+  glycogenMultiplier?: number;
+  rating?: number;
+  compoundScore?: number;
+  fiveMinutePower?: number;
+  cdaReductionPercent?: number;
+  ratingBonus?: number;
+  isRival?: boolean;
+  isUserTeam?: boolean;
+  teamRole?: StageRaceTeamRole;
+  teamTarget?: CompetitionTarget;
+  isTeamAttacker?: boolean;
+  teamAttacksRemaining?: number;
+}
+
+export interface RiderTourStats {
+  riderId: string;
+  riderName: string;
+  bib: number;
+  team: string;
+  nationality: string;
+  jerseyColor: string;
+  isPlayer: boolean;
+  isUserTeam?: boolean;
+  teamRole?: StageRaceTeamRole;
+  teamTarget?: CompetitionTarget;
+  rating?: number;
+  phenotype?: string;
+  stageTimeSumSec: number;
+  bonusSeconds: number;
+  netGcTimeSec: number;
+  komPoints: number;
+  sprintPoints: number;
+  stageRanks: number[];
+  lastGlycogenPercent: number;
+}
+
+export interface TourStageResult {
+  stageNumber: number;
+  stageName: string;
+  stageDistanceKm: number;
+  winnerId: string;
+  winnerName: string;
+  winnerTeam: string;
+  finishers: RaceFinisher[];
+  bannerCrossings: BannerCrossingRecord[];
+  playerRank: number;
+  playerTimeSec: number;
+  playerDeltaText: string;
+  finishPointsType?: FinishPointsType;
+  finishKomCategory?: KomCategory;
+}
+
+export interface MidStageRiderSnapshot {
+  id: string;
+  distance: number;
+  speed: number;
+  power: number;
+  cadence: number;
+  wPrimeBal: number;
+  glycogenPercent: number;
+  heartRate: number;
+  posture: AeroPosture;
+  controlMode: 'tactical' | 'manual';
+  targetRole: TacticalRole;
+  targetPower: number;
+  draftBenefit: number;
+  currentGradient: number;
+  isBonked: boolean;
+  bonkTimer: number;
+  pullTimer: number;
+  fatigueIndex: number;
+  gelsRemaining: number;
+  gelCooldown: number;
+  nextFeedStationIndex?: number;
+  harmony: number;
+  attackCooldown?: number;
+  roleCooldown?: number;
+  chaseCommitTimer?: number;
+  chaseCooldown?: number;
+  failedAttackCount?: number;
+  teamAttacksRemaining?: number;
+  followTargetId?: string | null;
+  sprintReactionRolled?: boolean;
+  sprintReactionDelay?: number;
+  attackReactionDelay?: number;
+  sprintElapsedSeconds?: number;
+  isRecoveringWPrime?: boolean;
+  isPullOrderRecovering?: boolean;
+  wasInGroup1?: boolean;
+  outsideGroup1Seconds?: number;
+  gcTimeGapSeconds?: number;
+  manualOrderTimer?: number;
+  manualOrderArmed?: boolean;
+  hasFinished?: boolean;
+  finishTime?: number;
+  finishRank?: number;
+  finishDeltaText?: string;
+  pedalAngle: number;
+  laneOffset: number;
+  pacelineLaneTarget?: number;
+  pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
+  rotatingTimer?: number;
+  stageJob?: StageJob;
+  gcRank?: number;
+  komRank?: number;
+  sprintRank?: number;
+}
+
+export interface StageRaceMidStageSnapshot {
+  stageNumber: number;
+  elapsedSeconds: number;
+  winnerFinishTime: number | null;
+  lastKomAnnounced: boolean;
+  lastFinishAnnounced: boolean;
+  allFinishedAnnounced: boolean;
+  activeSectorId: string;
+  tacticalStatusText: string;
+  final600Slowed?: boolean;
+  feedStationsMeters: number[];
+  announcedFeedStations: number[];
+  playerTeamOrder: TeamOrder;
+  yellCooldownSec?: number;
+  finishers: RaceFinisher[];
+  bannerCrossings: BannerCrossingRecord[];
+  commentary: RaceCommentary[];
+  riders: MidStageRiderSnapshot[];
+}
+
+export interface StageRaceSaveData {
+  version: 1;
+  division?: TourDivision;
+  tour: StageRaceDefinition;
+  currentStageIndex: number; // 0-based index of active or next stage
+  phase: 'between-stages' | 'mid-stage' | 'completed';
+  difficulty: DifficultyLevel;
+  playerRiderId: string;
+  focusedRiderId?: string;
+  teamSelection?: StageRaceTeamSelection;
+  pendingStageJobs?: Record<string, StageJob>;
+  lockedRoster: TourLockedRiderDef[];
+  riderStats: Record<string, RiderTourStats>;
+  completedStages: TourStageResult[];
+  midStageSnapshot?: StageRaceMidStageSnapshot;
+  updatedAt: number;
+}
+
+export interface PacingWaypoint {
+  distanceKm: number;
+  targetWatts: number;
+  tacticalIntent: TacticalRole;
+  note: string;
+}
+
+export interface GroupPacelineState {
+  queue: string[];           // Ordered list of rider IDs in rotation
+  activePullerId: string;    // Currently pulling rider
+  phase: 'pulling' | 'rotating-off';
+  phaseTimer: number;        // Elapsed seconds in current phase
+  pullDuration: number;      // 4s (<=4 riders), 6s (5-8 riders), 8s (9+ riders)
+  dropDuration: number;      // 2.0s in Z1
+}
+
+export interface PelotonGroup {
+  id: string;
+  name: string;
+  riderIds: string[];
+  leaderId: string;
+  avgSpeed: number;
+  leadDistance: number;
+  gapToNextAheadMeters: number;
+  gapToNextAheadSeconds: number;
+  pacelineState?: GroupPacelineState;
+  harmony?: number;          // 0 - 100 group cooperation harmony
+  pullerRatio?: number;      // 0.0 - 1.0 fraction of riders taking pulls
+  drainProtectionTimer?: number; // Remaining seconds of drain immunity (e.g. 10s after attack)
+  chatterCooldown?: number;      // Group-wide silence timer (seconds) after a rider speaks
+}
+
+export interface RaceCommentary {
+  id: string;
+  timestampSec: number;
+  distanceKm: number;
+  message: string;
+  importance: 'normal' | 'breakaway' | 'climb' | 'attack' | 'finish' | 'warning';
+}
+
+export interface UserPowerProfile {
+  enabled: boolean;
+  userCpWatts: number;
+  userMaxSprintWatts: number;
+  userWPrimeJoules?: number; // Optional user anaerobic W' in Joules; auto-estimated from CP when omitted
+  trainerDifficultyPercent: number; // 0 - 100% road gradient feel sent to FTMS trainer
+  powerSmoothingSeconds: 1 | 3;
+}
+
+export interface FtmsSimTelemetry {
+  gradePercent: number;
+  rawGradePercent: number;
+  crr: number;
+  cwKgPerM: number;
+  windSpeedMps: number;
+  draftPercent: number;
+  surface: 'tarmac' | 'cobbles' | 'sterrato';
+}
+
+export interface BluetoothTelemetryState {
+  supported: boolean;
+  trainerStatus: 'disconnected' | 'connecting' | 'connected' | 'error';
+  trainerName: string | null;
+  trainerError: string | null;
+  supportsSimControl: boolean;
+  hrStatus: 'disconnected' | 'connecting' | 'connected' | 'error';
+  hrName: string | null;
+  hrError: string | null;
+  rawPowerWatts: number;
+  cadenceRpm: number | null;
+  trainerSpeedKph: number | null;
+  heartRateBpm: number | null;
+  lastPowerPacketMs: number;
+  lastHrPacketMs: number;
+  simTelemetry?: FtmsSimTelemetry;
+}
+
+
+
+
+

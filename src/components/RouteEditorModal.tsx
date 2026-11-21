@@ -1,0 +1,2375 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { CourseRoute, CourseSector, FinishPointsType, KomCategory, RouteTheme } from '../game/types.ts';
+import {
+  FINISH_SPRINT_POINTS,
+  KOM_CATEGORY_LABELS,
+  KOM_POINTS_BY_CATEGORY,
+  inferDefaultFinishPoints,
+  resolveStageFinishPoints,
+} from '../game/stageRace.ts';
+import { DEFAULT_GPX_ROUTES } from '../game/defaultGpxRoutes.ts';
+import {
+  parseGpx,
+  smoothElevationProfile,
+  segmentProfileIntoSectors,
+  GpxParsedTrack,
+  SmoothedPoint,
+} from '../game/gpxParser.ts';
+import { SAMPLE_GPX_ROUTES } from '../game/sampleGpx.ts';
+import {
+  GithubGpxEntry,
+  fetchGithubGpxLibrary,
+  fetchGithubGpxXml,
+} from '../game/githubGpxLibrary.ts';
+import {
+  buildCustomizedRoute,
+  cloneRouteAsEditableCopy,
+  resolveDominantTheme,
+} from '../game/savedRoutes.ts';
+import { generateElevationProfile } from '../game/track.ts';
+import { buildProfileGradientStops } from '../game/gradientColors.ts';
+import {
+  analyzeRouteNutrition,
+  formatDurationMinutes,
+  normalizeFeedStationsKm,
+} from '../game/nutrition.ts';
+import {
+  GpxContextHint,
+  RouteLocationMetadata,
+  applyLocationMetadataToRoute,
+  extractGpxFallbackLocations,
+  formatStandardRaceRouteName,
+  formatStartFinishSummary,
+  formatSummitFinishHighlight,
+  resolveOsmRouteLocations,
+} from '../game/gpxLocation.ts';
+
+function routeToLocationMeta(route: CourseRoute): RouteLocationMetadata | null {
+  if (
+    !route.startLocation &&
+    !route.finishLocation &&
+    !route.isSummitFinish &&
+    !route.raceClassification
+  ) {
+    return null;
+  }
+  return {
+    startLocation: route.startLocation || 'Start',
+    finishLocation: route.finishLocation || 'Finish',
+    ...(route.finishFeature ? { finishFeature: route.finishFeature } : {}),
+    ...(route.finishElevationM !== undefined ? { finishElevationM: route.finishElevationM } : {}),
+    isSummitFinish: Boolean(route.isSummitFinish),
+    raceClassification:
+      route.raceClassification || (route.stageNumber ? 'stage-race' : 'classic'),
+    ...(route.stageNumber !== undefined ? { stageNumber: route.stageNumber } : {}),
+    ...(route.raceSeriesName ? { raceSeriesName: route.raceSeriesName } : {}),
+    source: 'gpx-fallback',
+  };
+}
+
+export const THEME_OPTIONS: Array<{
+  id: RouteTheme;
+  label: string;
+  shortLabel: string;
+  description: string;
+  skyFrom: string;
+  skyTo: string;
+  landColor: string;
+  accentHex: string;
+}> = [
+  {
+    id: 'classic',
+    label: 'Classic Countryside',
+    shortLabel: 'Classic',
+    description: 'Bright sky, green meadows & village cottages',
+    skyFrom: '#60a5fa',
+    skyTo: '#dbeafe',
+    landColor: '#4ade80',
+    accentHex: '#60a5fa',
+  },
+  {
+    id: 'alpine',
+    label: 'Alpine Mountains',
+    shortLabel: 'Alpine',
+    description: 'High-altitude sky, snow peaks & pine forests',
+    skyFrom: '#0284c7',
+    skyTo: '#bae6fd',
+    landColor: '#e2e8f0',
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'ardennes',
+    label: 'Ardennes Forest',
+    shortLabel: 'Ardennes',
+    description: 'Cool overcast sky, deep woods & green hills',
+    skyFrom: '#475569',
+    skyTo: '#94a3b8',
+    landColor: '#15803d',
+    accentHex: '#4ade80',
+  },
+  {
+    id: 'roubaix',
+    label: 'Roubaix Farmland',
+    shortLabel: 'Roubaix',
+    description: 'Bleak slate clouds, brick mills & northern plains',
+    skyFrom: '#334155',
+    skyTo: '#64748b',
+    landColor: '#78716c',
+    accentHex: '#94a3b8',
+  },
+  {
+    id: 'strade',
+    label: 'Tuscan Strade Sunset',
+    shortLabel: 'Strade',
+    description: 'Golden sunset horizon, cypresses & clay hills',
+    skyFrom: '#9a3412',
+    skyTo: '#fed7aa',
+    landColor: '#d97706',
+    accentHex: '#fb923c',
+  },
+  {
+    id: 'coastal',
+    label: 'Riviera Coastline',
+    shortLabel: 'Coastal',
+    description: 'Azure Mediterranean sea, cliffs & palm trees',
+    skyFrom: '#0369a1',
+    skyTo: '#7dd3fc',
+    landColor: '#0ea5e9',
+    accentHex: '#22d3ee',
+  },
+  {
+    id: 'kyushu',
+    label: 'Kyushu Autumn (Japan)',
+    shortLabel: 'Kyushu Fall',
+    description: 'Autumn blue-gold sky, Mt. Aso caldera, crimson maples, golden ginkgo & torii gates',
+    skyFrom: '#0284c7',
+    skyTo: '#fde68a',
+    landColor: '#c2410c',
+    accentHex: '#ea580c',
+  },
+];
+
+export const SURFACE_OPTIONS: Array<{
+  id: 'tarmac' | 'cobbles' | 'sterrato';
+  label: string;
+  crrLabel: string;
+  description: string;
+  stripColor: string;
+}> = [
+  {
+    id: 'tarmac',
+    label: 'Tarmac',
+    crrLabel: 'Crr 0.0045',
+    description: 'Fast smooth paved asphalt road',
+    stripColor: '#78716c',
+  },
+  {
+    id: 'cobbles',
+    label: 'Pavé Cobbles',
+    crrLabel: 'Crr 0.0095',
+    description: 'Heavy granite cobblestones with high rolling drag',
+    stripColor: '#cbd5e1',
+  },
+  {
+    id: 'sterrato',
+    label: 'Sterrato Gravel',
+    crrLabel: 'Crr 0.0070',
+    description: 'White Tuscan unpaved gravel with moderate drag',
+    stripColor: '#d97706',
+  },
+];
+
+function getThemeMeta(theme?: RouteTheme) {
+  return THEME_OPTIONS.find((t) => t.id === theme) || THEME_OPTIONS[0];
+}
+
+function getSurfaceMeta(roadType?: 'tarmac' | 'cobbles' | 'sterrato') {
+  return SURFACE_OPTIONS.find((s) => s.id === roadType) || SURFACE_OPTIONS[0];
+}
+
+interface RouteEditorModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  routeToEdit: CourseRoute | null;
+  savedRoutes: CourseRoute[];
+  onSaveToLibrary: (route: CourseRoute) => { savedRoute: CourseRoute; error?: string };
+  onApplyAndRace: (route: CourseRoute, shouldSaveToLibrary?: boolean) => void;
+}
+
+type SourceTab = 'github' | 'upload' | 'existing';
+type ViewMode = 'source' | 'customize';
+
+export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
+  isOpen,
+  onClose,
+  routeToEdit,
+  savedRoutes,
+  onSaveToLibrary,
+  onApplyAndRace,
+}) => {
+  // Primary mode: selecting a GPX source OR customizing segments of a loaded GPX route
+  const [viewMode, setViewMode] = useState<ViewMode>('source');
+  const [sourceTab, setSourceTab] = useState<SourceTab>('github');
+
+  // GitHub Pro Bike Races state
+  const [ghEntries, setGhEntries] = useState<GithubGpxEntry[]>([]);
+  const [ghFolders, setGhFolders] = useState<string[]>([]);
+  const [ghSelectedFolder, setGhSelectedFolder] = useState<string>('ALL');
+  const [ghSearch, setGhSearch] = useState<string>('');
+  const [ghLoading, setGhLoading] = useState<boolean>(false);
+  const [ghFromCache, setGhFromCache] = useState<boolean>(false);
+  const [ghFetchedAt, setGhFetchedAt] = useState<number | null>(null);
+  const [ghError, setGhError] = useState<string | null>(null);
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+
+  // Local GPX upload / paste state
+  const [isDraggingGpx, setIsDraggingGpx] = useState<boolean>(false);
+  const [showPasteModal, setShowPasteModal] = useState<boolean>(false);
+  const [rawPastedXml, setRawPastedXml] = useState<string>('');
+  const [gpxError, setGpxError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Raw parsed GPX state (populated when loading fresh GPX XML from GitHub / upload / sample)
+  const [gpxParsed, setGpxParsed] = useState<GpxParsedTrack | null>(null);
+  const [gpxSmoothingWindow, setGpxSmoothingWindow] = useState<number>(250);
+  const [gpxGranularity, setGpxGranularity] = useState<'fewer' | 'balanced' | 'detailed'>('balanced');
+
+  // Working Route & Segment Styling State
+  const [workingRoute, setWorkingRoute] = useState<CourseRoute | null>(null);
+  const [stageTitle, setStageTitle] = useState<string>('');
+  const [workingSectors, setWorkingSectors] = useState<CourseSector[]>([]);
+  const [selectedSectorIndex, setSelectedSectorIndex] = useState<number>(0);
+  const [editingSavedId, setEditingSavedId] = useState<string | null>(null);
+  const [sourceOrigin, setSourceOrigin] = useState<CourseRoute['sourceOrigin']>('github');
+  const [hoveredKm, setHoveredKm] = useState<number | null>(null);
+  const [feedStationsKm, setFeedStationsKm] = useState<number[]>([]);
+  const [manualFeedKmInput, setManualFeedKmInput] = useState<string>('');
+  const [profileClickMode, setProfileClickMode] = useState<'segment' | 'feed'>('segment');
+  const [finishPointsType, setFinishPointsType] = useState<FinishPointsType | undefined>(undefined);
+  const [finishKomCategory, setFinishKomCategory] = useState<KomCategory | undefined>(undefined);
+
+  // GPX Location, Summit Finish & Auto-Naming State
+  const [locationMeta, setLocationMeta] = useState<RouteLocationMetadata | null>(null);
+  const [osmResolving, setOsmResolving] = useState<boolean>(false);
+  const userEditedTitleRef = useRef<boolean>(false);
+  const lastContextHintRef = useRef<GpxContextHint | undefined>(undefined);
+  const osmLookupSeqRef = useRef<number>(0);
+
+  // Save feedback
+  const [saveNotice, setSaveNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+
+  const loadGithubIndex = useCallback(async (forceRefresh = false) => {
+    setGhLoading(true);
+    setGhError(null);
+    try {
+      const result = await fetchGithubGpxLibrary(forceRefresh);
+      setGhEntries(result.entries);
+      setGhFolders(result.folders);
+      setGhFromCache(result.fromCache);
+      setGhFetchedAt(result.fetchedAt);
+    } catch (err: any) {
+      setGhError(err?.message || 'Failed to load GitHub Pro Bike Races library.');
+    } finally {
+      setGhLoading(false);
+    }
+  }, []);
+
+  // Hydrate modal cleanly every time it opens
+  useEffect(() => {
+    if (!isOpen) return;
+    setSaveNotice(null);
+    setGpxError(null);
+    setDownloadingPath(null);
+    setHoveredKm(null);
+
+    if (routeToEdit) {
+      const isSaved = Boolean(routeToEdit.isCustom);
+      const hydrated = isSaved
+        ? routeToEdit
+        : cloneRouteAsEditableCopy(routeToEdit, '(Custom)');
+      osmLookupSeqRef.current += 1;
+      userEditedTitleRef.current = true;
+      lastContextHintRef.current = undefined;
+      setOsmResolving(false);
+      setLocationMeta(routeToLocationMeta(hydrated));
+      setWorkingRoute(hydrated);
+      setStageTitle(hydrated.name);
+      setWorkingSectors(
+        hydrated.sectors.map((s) => ({
+          ...s,
+          roadType: s.roadType || 'tarmac',
+          theme: s.theme || hydrated.theme || 'classic',
+        }))
+      );
+      setEditingSavedId(isSaved ? hydrated.id : null);
+      setSourceOrigin(isSaved ? hydrated.sourceOrigin || 'saved' : 'preset');
+      setFeedStationsKm(
+        Array.isArray(hydrated.feedStationsKm) ? [...hydrated.feedStationsKm] : []
+      );
+      setManualFeedKmInput('');
+      setProfileClickMode('segment');
+      setFinishPointsType(hydrated.finishPointsType);
+      setFinishKomCategory(hydrated.finishKomCategory);
+      setGpxParsed(null);
+      setSelectedSectorIndex(0);
+      setViewMode('customize');
+    } else {
+      osmLookupSeqRef.current += 1;
+      userEditedTitleRef.current = false;
+      lastContextHintRef.current = undefined;
+      setOsmResolving(false);
+      setLocationMeta(null);
+      setWorkingRoute(null);
+      setStageTitle('');
+      setWorkingSectors([]);
+      setFeedStationsKm([]);
+      setManualFeedKmInput('');
+      setProfileClickMode('segment');
+      setFinishPointsType(undefined);
+      setFinishKomCategory(undefined);
+      setEditingSavedId(null);
+      setGpxParsed(null);
+      setSelectedSectorIndex(0);
+      setViewMode('source');
+      setSourceTab('github');
+    }
+  }, [isOpen, routeToEdit]);
+
+  // Fetch GitHub library index when modal opens cleanly
+  useEffect(() => {
+    if (isOpen && ghEntries.length === 0 && !ghLoading) {
+      loadGithubIndex(false);
+    }
+  }, [isOpen, ghEntries.length, ghLoading, loadGithubIndex]);
+
+  // Filtered GitHub catalog entries
+  const filteredGhEntries = useMemo(() => {
+    const q = ghSearch.trim().toLowerCase();
+    return ghEntries.filter((entry) => {
+      if (ghSelectedFolder !== 'ALL' && entry.folder !== ghSelectedFolder) return false;
+      if (q) {
+        const hay = `${entry.name} ${entry.folder}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [ghEntries, ghSelectedFolder, ghSearch]);
+
+  // Helper: convert parsed GPX track into editable CourseRoute + sectors
+  const buildFromParsedGpx = useCallback(
+    (
+      parsed: GpxParsedTrack,
+      smoothingWindow: number,
+      granularity: 'fewer' | 'balanced' | 'detailed',
+      origin: CourseRoute['sourceOrigin'],
+      preserveTitle?: string,
+      contextHint?: GpxContextHint,
+      presetMetaOverride?: Partial<RouteLocationMetadata>
+    ): RouteLocationMetadata => {
+      const smoothed = smoothElevationProfile(parsed.points, smoothingWindow, 30);
+      const detectedSectors = segmentProfileIntoSectors(
+        smoothed,
+        {
+          smoothingWindowMeters: smoothingWindow,
+          granularity,
+        },
+        parsed.waypoints || []
+      );
+
+      const totalKm = Math.round(parsed.totalDistanceKm * 100) / 100;
+      let totalAscent = 0;
+      for (let i = 1; i < smoothed.length; i++) {
+        const diff = smoothed[i].smoothedElevationM - smoothed[i - 1].smoothedElevationM;
+        if (diff > 0) totalAscent += diff;
+      }
+      const maxGrad = detectedSectors.reduce(
+        (acc, s) => Math.max(acc, Math.abs(s.maxGradient || s.avgGradient)),
+        0
+      );
+      const defaultTheme = detectedSectors[0]?.theme || 'classic';
+
+      const baseMeta = extractGpxFallbackLocations(parsed, detectedSectors, contextHint);
+      const resolvedMeta: RouteLocationMetadata = presetMetaOverride
+        ? {
+            ...baseMeta,
+            ...presetMetaOverride,
+            startLocation: presetMetaOverride.startLocation || baseMeta.startLocation,
+            finishLocation: presetMetaOverride.finishLocation || baseMeta.finishLocation,
+            isSummitFinish:
+              presetMetaOverride.isSummitFinish !== undefined
+                ? presetMetaOverride.isSummitFinish
+                : baseMeta.isSummitFinish,
+            raceClassification:
+              presetMetaOverride.raceClassification || baseMeta.raceClassification,
+          }
+        : baseMeta;
+
+      const autoFormattedTitle = formatStandardRaceRouteName({
+        raceClassification: resolvedMeta.raceClassification,
+        stageNumber: resolvedMeta.stageNumber,
+        raceSeriesName: resolvedMeta.raceSeriesName,
+        startLocation: resolvedMeta.startLocation,
+        finishLocation: resolvedMeta.finishLocation,
+      });
+      const title = preserveTitle?.trim() || autoFormattedTitle || parsed.name;
+
+      const baseBuilt: CourseRoute = {
+        id: `custom-gpx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name: title,
+        description: parsed.description,
+        totalDistanceKm: totalKm,
+        totalAscentMeters: Math.round(totalAscent || parsed.rawAscentMeters),
+        maxGradient: Math.round(maxGrad * 1000) / 1000,
+        sectors: detectedSectors,
+        isCustom: true,
+        sourceOrigin: origin,
+        theme: defaultTheme,
+        ...(parsed.startCoord ? { startCoord: parsed.startCoord } : {}),
+        ...(parsed.finishCoord ? { finishCoord: parsed.finishCoord } : {}),
+        gpxProfile: {
+          smoothingWindowMeters: smoothingWindow,
+          sampleStepMeters: 30,
+          points: smoothed.map((p) => ({
+            distanceKm: p.distanceKm,
+            rawElevationM: p.rawElevationM,
+            smoothedElevationM: p.smoothedElevationM,
+            gradient: p.gradient,
+          })),
+        },
+      };
+
+      const built = applyLocationMetadataToRoute(baseBuilt, resolvedMeta, {
+        updateName: !preserveTitle?.trim(),
+      });
+
+      setLocationMeta(resolvedMeta);
+      setWorkingRoute(built);
+      setStageTitle(built.name);
+      setWorkingSectors(detectedSectors);
+      setFeedStationsKm([]);
+      setManualFeedKmInput('');
+      setProfileClickMode('segment');
+      setFinishPointsType(undefined);
+      setFinishKomCategory(undefined);
+      setSelectedSectorIndex(0);
+      setEditingSavedId(null);
+      setSourceOrigin(origin);
+      setSaveNotice(null);
+      setViewMode('customize');
+      return resolvedMeta;
+    },
+    []
+  );
+
+  // Re-segment raw GPX track when smoothing or granularity changes
+  const handleReSegmentGpx = (
+    nextSmoothing: number,
+    nextGranularity: 'fewer' | 'balanced' | 'detailed'
+  ) => {
+    setGpxSmoothingWindow(nextSmoothing);
+    setGpxGranularity(nextGranularity);
+    if (gpxParsed) {
+      buildFromParsedGpx(
+        gpxParsed,
+        nextSmoothing,
+        nextGranularity,
+        sourceOrigin,
+        stageTitle,
+        lastContextHintRef.current,
+        locationMeta || undefined
+      );
+    }
+  };
+
+  // Process raw GPX XML string
+  const processGpxString = (
+    xmlString: string,
+    origin: CourseRoute['sourceOrigin'],
+    fallbackTitle?: string,
+    contextHint?: GpxContextHint,
+    presetMetaOverride?: Partial<RouteLocationMetadata>
+  ) => {
+    try {
+      setGpxError(null);
+      const parsed = parseGpx(xmlString);
+      if (fallbackTitle && (!parsed.name || parsed.name === 'Imported GPX Route')) {
+        parsed.name = fallbackTitle;
+      }
+      userEditedTitleRef.current = false;
+      lastContextHintRef.current = contextHint;
+      osmLookupSeqRef.current += 1;
+      const lookupSeq = osmLookupSeqRef.current;
+
+      setGpxParsed(parsed);
+      setGpxSmoothingWindow(250);
+      setGpxGranularity('balanced');
+      const fallbackMeta = buildFromParsedGpx(
+        parsed,
+        250,
+        'balanced',
+        origin,
+        undefined,
+        contextHint,
+        presetMetaOverride
+      );
+
+      if (parsed.startCoord && parsed.finishCoord && !presetMetaOverride) {
+        setOsmResolving(true);
+        void resolveOsmRouteLocations({
+          startCoord: parsed.startCoord,
+          finishCoord: parsed.finishCoord,
+          fallback: fallbackMeta,
+        })
+          .then((osmMeta) => {
+            if (osmLookupSeqRef.current !== lookupSeq) return;
+            setOsmResolving(false);
+            setLocationMeta((prev) => {
+              const merged: RouteLocationMetadata = {
+                ...osmMeta,
+                raceClassification: prev?.raceClassification || osmMeta.raceClassification,
+                stageNumber:
+                  prev?.raceClassification === 'stage-race'
+                    ? prev.stageNumber || osmMeta.stageNumber || 1
+                    : prev?.stageNumber ?? osmMeta.stageNumber,
+                raceSeriesName: prev?.raceSeriesName ?? osmMeta.raceSeriesName,
+              };
+              const shouldAutoUpdateName = !userEditedTitleRef.current;
+              setWorkingRoute((prevRoute) =>
+                prevRoute
+                  ? applyLocationMetadataToRoute(prevRoute, merged, {
+                      updateName: shouldAutoUpdateName,
+                    })
+                  : prevRoute
+              );
+              if (shouldAutoUpdateName) {
+                setStageTitle(
+                  formatStandardRaceRouteName({
+                    raceClassification: merged.raceClassification,
+                    stageNumber: merged.stageNumber,
+                    raceSeriesName: merged.raceSeriesName,
+                    startLocation: merged.startLocation,
+                    finishLocation: merged.finishLocation,
+                  })
+                );
+              }
+              return merged;
+            });
+          })
+          .catch(() => {
+            if (osmLookupSeqRef.current === lookupSeq) {
+              setOsmResolving(false);
+            }
+          });
+      } else {
+        setOsmResolving(false);
+      }
+    } catch (err: any) {
+      setOsmResolving(false);
+      setGpxError(err?.message || 'Failed to parse GPX file. Verify it is valid GPX XML.');
+    }
+  };
+
+  const handleSelectGithubEntry = async (entry: GithubGpxEntry) => {
+    setDownloadingPath(entry.path);
+    setGhError(null);
+    setGpxError(null);
+    try {
+      const xml = await fetchGithubGpxXml(entry);
+      processGpxString(xml, 'github', entry.name, {
+        fileName: entry.name,
+        folder: entry.folder,
+        gpxUrl: entry.rawUrl,
+      });
+    } catch (err: any) {
+      setGhError(err?.message || `Failed to download ${entry.name}.`);
+    } finally {
+      setDownloadingPath(null);
+    }
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const cleanName = file.name.replace(/\.gpx$/i, '');
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = event.target?.result as string;
+      if (content) processGpxString(content, 'upload', cleanName, { fileName: file.name });
+    };
+    reader.onerror = () => setGpxError('Failed to read file from disk.');
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingGpx(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    const cleanName = file.name.replace(/\.gpx$/i, '');
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = event.target?.result as string;
+      if (content) processGpxString(content, 'upload', cleanName, { fileName: file.name });
+    };
+    reader.onerror = () => setGpxError('Failed to read dropped GPX file.');
+    reader.readAsText(file);
+  };
+
+  const handleSelectExistingRoute = (route: CourseRoute) => {
+    const isSaved = Boolean(route.isCustom);
+    const hydrated = isSaved ? route : cloneRouteAsEditableCopy(route, '(Custom)');
+    osmLookupSeqRef.current += 1;
+    userEditedTitleRef.current = true;
+    lastContextHintRef.current = undefined;
+    setOsmResolving(false);
+    setLocationMeta(routeToLocationMeta(hydrated));
+    setWorkingRoute(hydrated);
+    setStageTitle(hydrated.name);
+    setWorkingSectors(
+      hydrated.sectors.map((s) => ({
+        ...s,
+        roadType: s.roadType || 'tarmac',
+        theme: s.theme || hydrated.theme || 'classic',
+      }))
+    );
+    setEditingSavedId(isSaved ? hydrated.id : null);
+    setSourceOrigin(isSaved ? hydrated.sourceOrigin || 'saved' : 'preset');
+    setFeedStationsKm(
+      Array.isArray(hydrated.feedStationsKm) ? [...hydrated.feedStationsKm] : []
+    );
+    setManualFeedKmInput('');
+    setProfileClickMode('segment');
+    setFinishPointsType(hydrated.finishPointsType);
+    setFinishKomCategory(hydrated.finishKomCategory);
+    setGpxParsed(null);
+    setSelectedSectorIndex(0);
+    setSaveNotice(null);
+    setViewMode('customize');
+  };
+
+  // Sector editing helpers
+  const activeSectorIndex = Math.max(
+    0,
+    Math.min(selectedSectorIndex, Math.max(0, workingSectors.length - 1))
+  );
+  const currentSector = workingSectors[activeSectorIndex];
+
+  const handleUpdateSector = (index: number, patch: Partial<CourseSector>) => {
+    setWorkingSectors((prev) => {
+      const next = [...prev];
+      if (!next[index]) return prev;
+      next[index] = { ...next[index], ...patch };
+      return next;
+    });
+    setSaveNotice(null);
+  };
+
+  const handleApplySurfaceToAll = (roadType: 'tarmac' | 'cobbles' | 'sterrato') => {
+    setWorkingSectors((prev) => prev.map((s) => ({ ...s, roadType })));
+    setSaveNotice(null);
+  };
+
+  const handleApplyThemeToAll = (theme: RouteTheme) => {
+    setWorkingSectors((prev) => prev.map((s) => ({ ...s, theme })));
+    setSaveNotice(null);
+  };
+
+  const handleCopyFromPrevious = () => {
+    if (activeSectorIndex <= 0) return;
+    const prevSec = workingSectors[activeSectorIndex - 1];
+    if (!prevSec) return;
+    handleUpdateSector(activeSectorIndex, {
+      roadType: prevSec.roadType || 'tarmac',
+      theme: prevSec.theme || 'classic',
+    });
+  };
+
+  // Live SVG profile preview using the preserved GPX elevation curve
+  const livePreviewRoute: CourseRoute | null = useMemo(() => {
+    if (!workingRoute) return null;
+    return buildCustomizedRoute(workingRoute, {
+      id: editingSavedId || workingRoute.id,
+      name: stageTitle || workingRoute.name,
+      sectors: workingSectors,
+      feedStationsKm,
+      sourceOrigin,
+      finishPointsType,
+      finishKomCategory: finishPointsType === 'kom' ? finishKomCategory : undefined,
+      ...(locationMeta
+        ? {
+            startLocation: locationMeta.startLocation,
+            finishLocation: locationMeta.finishLocation,
+            finishFeature: locationMeta.finishFeature,
+            finishElevationM: locationMeta.finishElevationM,
+            isSummitFinish: locationMeta.isSummitFinish,
+            raceClassification: locationMeta.raceClassification,
+            stageNumber: locationMeta.stageNumber,
+            raceSeriesName: locationMeta.raceSeriesName,
+          }
+        : {}),
+    });
+  }, [
+    workingRoute,
+    editingSavedId,
+    stageTitle,
+    workingSectors,
+    feedStationsKm,
+    sourceOrigin,
+    finishPointsType,
+    finishKomCategory,
+    locationMeta,
+  ]);
+
+  const routeNutrition = useMemo(() => {
+    if (!livePreviewRoute) return null;
+    return analyzeRouteNutrition(livePreviewRoute);
+  }, [livePreviewRoute]);
+
+  const handleAutoAddFeedStations = () => {
+    if (!routeNutrition || !livePreviewRoute) return;
+    setFeedStationsKm(
+      normalizeFeedStationsKm(
+        routeNutrition.recommendedFeedStationsKm,
+        livePreviewRoute.totalDistanceKm
+      )
+    );
+    setSaveNotice(null);
+  };
+
+  const handleAddFeedStationKm = (kmVal: number) => {
+    if (!livePreviewRoute || !Number.isFinite(kmVal)) return;
+    setFeedStationsKm((prev) =>
+      normalizeFeedStationsKm([...prev, kmVal], livePreviewRoute.totalDistanceKm)
+    );
+    setSaveNotice(null);
+  };
+
+  const handleRemoveFeedStationKm = (kmToRemove: number) => {
+    setFeedStationsKm((prev) => prev.filter((k) => Math.abs(k - kmToRemove) > 0.05));
+    setSaveNotice(null);
+  };
+
+  const handleClearFeedStations = () => {
+    setFeedStationsKm([]);
+    setSaveNotice(null);
+  };
+
+  const profilePoints = useMemo(() => {
+    if (!livePreviewRoute) return [];
+    return generateElevationProfile(livePreviewRoute, 180);
+  }, [livePreviewRoute]);
+
+  const svgWidth = 740;
+  const svgHeight = 124;
+  const paddingX = 24;
+  const paddingTop = 18;
+  const paddingBottom = 22;
+
+  const totalKm = livePreviewRoute?.totalDistanceKm || 1;
+  const minEle = useMemo(() => {
+    if (profilePoints.length === 0) return 0;
+    return Math.floor(Math.min(...profilePoints.map((p) => p.elevationM)) / 25) * 25 - 15;
+  }, [profilePoints]);
+
+  const maxEle = useMemo(() => {
+    if (profilePoints.length === 0) return 100;
+    return Math.ceil(Math.max(...profilePoints.map((p) => p.elevationM)) / 25) * 25 + 25;
+  }, [profilePoints]);
+
+  const getSvgX = (km: number) => paddingX + (km / totalKm) * (svgWidth - paddingX * 2);
+  const getSvgY = (eleM: number) => {
+    const range = Math.max(25, maxEle - minEle);
+    const frac = (eleM - minEle) / range;
+    return svgHeight - paddingBottom - frac * (svgHeight - paddingTop - paddingBottom);
+  };
+
+  const linePath = useMemo(() => {
+    if (profilePoints.length === 0) return '';
+    return profilePoints
+      .map(
+        (p, i) =>
+          `${i === 0 ? 'M' : 'L'} ${getSvgX(p.distanceKm).toFixed(1)} ${getSvgY(p.elevationM).toFixed(1)}`
+      )
+      .join(' ');
+  }, [profilePoints, minEle, maxEle, totalKm]);
+
+  const areaPath = useMemo(() => {
+    if (!linePath) return '';
+    const baseLine = svgHeight - paddingBottom;
+    return `${linePath} L ${getSvgX(totalKm)} ${baseLine} L ${getSvgX(0)} ${baseLine} Z`;
+  }, [linePath, totalKm]);
+
+  const profileGradientStops = useMemo(
+    () => buildProfileGradientStops(profilePoints, totalKm),
+    [profilePoints, totalKm]
+  );
+
+  const rawGpxLinePath = useMemo(() => {
+    if (!gpxParsed || !livePreviewRoute?.gpxProfile?.points?.length) return '';
+    const pts = livePreviewRoute.gpxProfile.points;
+    const stride = Math.max(1, Math.floor(pts.length / 180));
+    const sampled = pts.filter((_, i) => i % stride === 0 || i === pts.length - 1);
+    return sampled
+      .map(
+        (p, i) =>
+          `${i === 0 ? 'M' : 'L'} ${getSvgX(p.distanceKm).toFixed(1)} ${getSvgY(p.rawElevationM).toFixed(1)}`
+      )
+      .join(' ');
+  }, [gpxParsed, livePreviewRoute, minEle, maxEle, totalKm]);
+
+  if (!isOpen) return null;
+
+  const commitSave = (asNewCopy = false): CourseRoute | null => {
+    if (!workingRoute) return null;
+    const cleanedTitle = stageTitle.trim();
+    if (!cleanedTitle) {
+      setSaveNotice({ type: 'error', text: 'Enter a stage title before saving.' });
+      return null;
+    }
+
+    const nextId =
+      asNewCopy || !editingSavedId
+        ? `custom-gpx-${Date.now()}-${Math.floor(Math.random() * 1000)}`
+        : editingSavedId;
+
+    const nextName =
+      asNewCopy && cleanedTitle === workingRoute.name
+        ? `${cleanedTitle} (Copy)`
+        : cleanedTitle;
+
+    const built = buildCustomizedRoute(workingRoute, {
+      id: nextId,
+      name: nextName,
+      sectors: workingSectors,
+      feedStationsKm,
+      sourceOrigin,
+      finishPointsType,
+      finishKomCategory: finishPointsType === 'kom' ? finishKomCategory : undefined,
+      ...(locationMeta
+        ? {
+            startLocation: locationMeta.startLocation,
+            finishLocation: locationMeta.finishLocation,
+            finishFeature: locationMeta.finishFeature,
+            finishElevationM: locationMeta.finishElevationM,
+            isSummitFinish: locationMeta.isSummitFinish,
+            raceClassification: locationMeta.raceClassification,
+            stageNumber: locationMeta.stageNumber,
+            raceSeriesName: locationMeta.raceSeriesName,
+          }
+        : {}),
+    });
+
+    const result = onSaveToLibrary(built);
+    if (result.error) {
+      setSaveNotice({ type: 'error', text: result.error });
+      return null;
+    }
+
+    setEditingSavedId(result.savedRoute.id);
+    setWorkingRoute(result.savedRoute);
+    setStageTitle(result.savedRoute.name);
+    setSaveNotice({
+      type: 'success',
+      text: `Saved "${result.savedRoute.name}" to Saved Routes`,
+    });
+    return result.savedRoute;
+  };
+
+  const handleSaveAndRace = () => {
+    const saved = commitSave(false);
+    if (!saved) return;
+    onApplyAndRace(saved, false);
+    onClose();
+  };
+
+  const dominantTheme = resolveDominantTheme(workingSectors, 'classic');
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 overflow-y-auto backdrop-blur-xs font-mono">
+      <div className="pixel-box bg-stone-900 border-2 border-amber-900 text-stone-100 w-full max-w-5xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden">
+        {/* Modal Header */}
+        <div className="bg-amber-950 px-4 py-2.5 border-b-2 border-amber-900 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="text-xl shrink-0">🗺️</span>
+            <div className="min-w-0">
+              <h2 className="font-pixel text-[13px] text-amber-300 tracking-wider truncate">
+                GPX ROUTE STUDIO
+              </h2>
+              <div className="text-[10px] text-amber-200/80 truncate">
+                Load real GPX stages, customize each segment&apos;s road surface &amp; scenery, and save to your library
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {viewMode === 'customize' && (
+              <button
+                type="button"
+                onClick={() => setViewMode('source')}
+                className="pixel-btn text-[10px] px-2.5 py-1.5 bg-stone-900 hover:bg-stone-800 text-amber-200 border border-amber-800 font-bold whitespace-nowrap cursor-pointer"
+              >
+                ← Pick Another GPX
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Route Studio"
+              className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-200 font-bold px-2.5 py-1 text-xs cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        {/* Modal Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {viewMode === 'source' ? (
+            <div className="space-y-4">
+              {/* Source Switcher Tabs */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-stone-950 p-1.5 border border-amber-900/70">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setSourceTab('github')}
+                    className={`pixel-btn px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      sourceTab === 'github'
+                        ? 'bg-amber-500 text-stone-950'
+                        : 'text-amber-200 hover:bg-stone-800'
+                    }`}
+                  >
+                    Pro Bike Races (GitHub)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSourceTab('upload')}
+                    className={`pixel-btn px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      sourceTab === 'upload'
+                        ? 'bg-amber-500 text-stone-950'
+                        : 'text-amber-200 hover:bg-stone-800'
+                    }`}
+                  >
+                    Upload or Paste GPX
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSourceTab('existing')}
+                    className={`pixel-btn px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      sourceTab === 'existing'
+                        ? 'bg-amber-500 text-stone-950'
+                        : 'text-amber-200 hover:bg-stone-800'
+                    }`}
+                  >
+                    Saved &amp; Built-In GPX ({savedRoutes.length + DEFAULT_GPX_ROUTES.length})
+                  </button>
+                </div>
+
+                {workingRoute && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('customize')}
+                    className="pixel-btn px-3 py-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-600 text-white whitespace-nowrap cursor-pointer"
+                  >
+                    Return to Editing Current Stage →
+                  </button>
+                )}
+              </div>
+
+              {/* Error Feedback */}
+              {(ghError || gpxError) && (
+                <div className="bg-red-950/80 border border-red-700 p-2.5 text-xs text-red-200 flex items-center justify-between gap-2">
+                  <span>{ghError || gpxError}</span>
+                  {ghError && (
+                    <button
+                      type="button"
+                      onClick={() => loadGithubIndex(true)}
+                      className="pixel-btn bg-red-800 hover:bg-red-700 text-white px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      Retry Sync
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* TAB A: Live Pro Bike Races GitHub Library */}
+              {sourceTab === 'github' && (
+                <div className="space-y-3">
+                  {/* Search + Sync Toolbar */}
+                  <div className="bg-stone-950 border border-stone-800 p-3 space-y-2.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="font-pixel text-[11px] text-amber-300">
+                          PRO BIKE RACES · GITHUB REPOSITORY (MAIN)
+                        </div>
+                        <div className="text-[10px] text-stone-400 tabular-nums mt-0.5">
+                          {ghLoading
+                            ? 'Fetching repository tree from main...'
+                            : `${ghEntries.length} GPX courses indexed · ${
+                                ghFromCache ? 'Cached locally' : 'Synced live'
+                              }${
+                                ghFetchedAt
+                                  ? ` · ${new Date(ghFetchedAt).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}`
+                                  : ''
+                              }`}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={ghSearch}
+                          onChange={(e) => setGhSearch(e.target.value)}
+                          placeholder="Search race, stage, classic..."
+                          className="w-full sm:w-64 bg-stone-900 border border-stone-700 px-2.5 py-1.5 text-xs text-amber-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={ghLoading}
+                          onClick={() => loadGithubIndex(true)}
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-50 text-amber-300 px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer"
+                        >
+                          {ghLoading ? 'Syncing...' : 'Refresh'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Folder Filter Tabs */}
+                    <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-stone-800/80">
+                      <button
+                        type="button"
+                        onClick={() => setGhSelectedFolder('ALL')}
+                        className={`px-2.5 py-1 text-[11px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                          ghSelectedFolder === 'ALL'
+                            ? 'bg-amber-600 text-stone-950 border-amber-400'
+                            : 'bg-stone-900 text-stone-300 border-stone-800 hover:border-stone-600'
+                        }`}
+                      >
+                        All Folders ({ghEntries.length})
+                      </button>
+                      {ghFolders.map((folder) => {
+                        const count = ghEntries.filter((e) => e.folder === folder).length;
+                        return (
+                          <button
+                            key={folder}
+                            type="button"
+                            onClick={() => setGhSelectedFolder(folder)}
+                            className={`px-2.5 py-1 text-[11px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                              ghSelectedFolder === folder
+                                ? 'bg-amber-600 text-stone-950 border-amber-400'
+                                : 'bg-stone-900 text-stone-300 border-stone-800 hover:border-stone-600'
+                            }`}
+                          >
+                            {folder} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Course Grid */}
+                  {ghLoading && ghEntries.length === 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {Array.from({ length: 9 }).map((_, idx) => (
+                        <div
+                          key={idx}
+                          className="h-16 bg-stone-950 border border-stone-800 animate-pulse p-3"
+                        />
+                      ))}
+                    </div>
+                  ) : filteredGhEntries.length === 0 ? (
+                    <div className="bg-stone-950 border border-stone-800 p-8 text-center text-xs text-stone-400">
+                      No GPX courses match &ldquo;{ghSearch}&rdquo; in {ghSelectedFolder === 'ALL' ? 'any folder' : ghSelectedFolder}.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[48vh] overflow-y-auto pr-1">
+                      {filteredGhEntries.map((entry) => {
+                        const isFetchingFile = downloadingPath === entry.path;
+                        return (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            disabled={Boolean(downloadingPath)}
+                            onClick={() => handleSelectGithubEntry(entry)}
+                            className={`text-left p-2.5 border transition-colors cursor-pointer flex flex-col justify-between gap-1 ${
+                              isFetchingFile
+                                ? 'bg-amber-950/60 border-amber-400 text-amber-100'
+                                : 'bg-stone-950 hover:bg-stone-800/90 border-stone-800 hover:border-amber-600 text-stone-200'
+                            } disabled:opacity-60`}
+                          >
+                            <div className="text-xs font-bold text-amber-200 truncate">
+                              {entry.name}
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[10px] text-stone-400">
+                              <span className="truncate">{entry.folder} · GPX</span>
+                              <span className="text-amber-400 font-bold whitespace-nowrap">
+                                {isFetchingFile ? 'Loading...' : 'Select →'}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB B: Upload / Drop / Paste / Samples */}
+              {sourceTab === 'upload' && (
+                <div className="space-y-4">
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDraggingGpx(true);
+                    }}
+                    onDragLeave={() => setIsDraggingGpx(false)}
+                    onDrop={handleDrop}
+                    className={`border-2 border-dashed p-6 text-center transition-colors ${
+                      isDraggingGpx
+                        ? 'border-amber-400 bg-amber-950/40 text-amber-200'
+                        : 'border-amber-900/80 bg-stone-950 text-stone-300'
+                    }`}
+                  >
+                    <h3 className="font-pixel text-[12px] text-amber-300 mb-1.5">
+                      DROP A GPX FILE OR IMPORT XML
+                    </h3>
+                    <p className="text-xs text-stone-400 max-w-lg mx-auto mb-4">
+                      Import any Strava, Garmin, Komoot, or RideWithGPS track. Elevations are smoothed cleanly (250m window) and auto-split into editable road segments.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <input
+                        type="file"
+                        ref={fileInputRef}
+                        onChange={handleFileUpload}
+                        accept=".gpx,application/gpx+xml,text/xml"
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Browse .GPX File
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowPasteModal((v) => !v)}
+                        className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-200 text-xs px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        {showPasteModal ? 'Hide XML Input' : 'Paste GPX XML'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showPasteModal && (
+                    <div className="bg-stone-950 border border-amber-800 p-3 space-y-2.5">
+                      <div className="text-xs font-bold text-amber-300">
+                        Paste Raw GPX XML Data
+                      </div>
+                      <textarea
+                        rows={6}
+                        value={rawPastedXml}
+                        onChange={(e) => setRawPastedXml(e.target.value)}
+                        placeholder="Paste <?xml version=...><gpx>...</gpx> here"
+                        className="w-full bg-stone-900 border border-stone-700 text-[11px] font-mono p-2.5 text-amber-100 focus:outline-none focus:border-amber-400"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowPasteModal(false)}
+                          className="pixel-btn bg-stone-800 text-stone-300 text-xs px-3 py-1.5 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!rawPastedXml.trim()}
+                          onClick={() => processGpxString(rawPastedXml, 'upload')}
+                          className="pixel-btn bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 text-xs px-4 py-1.5 font-bold cursor-pointer"
+                        >
+                          Parse &amp; Customize Segments
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick Iconic GPX Test Samples */}
+                  <div className="bg-stone-950 border border-stone-800 p-3 space-y-2">
+                    <div className="text-[11px] font-bold text-amber-400">
+                      Quick Built-In GPX Samples (Offline Ready)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
+                      {SAMPLE_GPX_ROUTES.map((sample) => {
+                        const startFinish = formatStartFinishSummary(sample);
+                        const summitText = formatSummitFinishHighlight(sample);
+                        return (
+                          <button
+                            key={sample.id}
+                            type="button"
+                            onClick={() =>
+                              processGpxString(
+                                sample.xml,
+                                'upload',
+                                sample.name,
+                                { fileName: sample.name, classificationHint: 'classic' },
+                                {
+                                  startLocation: sample.startLocation,
+                                  finishLocation: sample.finishLocation,
+                                  ...(sample.finishFeature
+                                    ? { finishFeature: sample.finishFeature }
+                                    : {}),
+                                  ...(sample.finishElevationM !== undefined
+                                    ? { finishElevationM: sample.finishElevationM }
+                                    : {}),
+                                  isSummitFinish: sample.isSummitFinish,
+                                  raceClassification: 'classic',
+                                }
+                              )
+                            }
+                            className="text-left p-2.5 bg-stone-900 hover:bg-stone-800 border border-stone-800 hover:border-amber-600 text-stone-200 transition-colors cursor-pointer"
+                          >
+                            <div className="text-xs font-bold text-amber-300 truncate">
+                              {sample.name}
+                            </div>
+                            {startFinish && (
+                              <div className="text-[10px] font-semibold text-stone-300 mt-0.5 leading-snug">
+                                {startFinish}
+                              </div>
+                            )}
+                            {summitText && (
+                              <div className="text-[10px] font-bold text-rose-400 mt-0.5 leading-snug">
+                                ▲ {summitText}
+                              </div>
+                            )}
+                            <div className="text-[10px] text-stone-400 mt-1 tabular-nums">
+                              {sample.distance} · {sample.ascent} D+
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB C: Reopen Saved Custom Routes & Built-In GPX Stages */}
+              {sourceTab === 'existing' && (
+                <div className="space-y-4">
+                  {savedRoutes.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold text-emerald-400">
+                        Saved Custom Routes ({savedRoutes.length})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {savedRoutes.map((route) => {
+                          const startFinish = formatStartFinishSummary(route);
+                          const summitText = formatSummitFinishHighlight(route);
+                          return (
+                            <button
+                              key={route.id}
+                              type="button"
+                              onClick={() => handleSelectExistingRoute(route)}
+                              className="text-left p-3 bg-stone-950 hover:bg-stone-800 border border-emerald-900/70 hover:border-emerald-500 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-emerald-300 truncate">
+                                  {route.name}
+                                </div>
+                                {(startFinish || summitText) && (
+                                  <div className="text-[10px] mt-0.5 flex flex-wrap items-center gap-x-2 leading-snug">
+                                    {startFinish && (
+                                      <span className="font-semibold text-stone-300">
+                                        {startFinish}
+                                      </span>
+                                    )}
+                                    {summitText && (
+                                      <span className="font-bold text-rose-400">
+                                        ▲ {summitText}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                <div className="text-[10px] text-stone-400 mt-0.5 tabular-nums">
+                                  {route.totalDistanceKm} km · +{route.totalAscentMeters}m D+ · {route.sectors.length} segments
+                                </div>
+                              </div>
+                              <span className="text-[11px] font-bold text-emerald-400 shrink-0">
+                                Edit →
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-amber-400">
+                      Built-In Official GPX Stages ({DEFAULT_GPX_ROUTES.length})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {DEFAULT_GPX_ROUTES.map((route) => {
+                        const startFinish = formatStartFinishSummary(route);
+                        const summitText = formatSummitFinishHighlight(route);
+                        return (
+                          <button
+                            key={route.id}
+                            type="button"
+                            onClick={() => handleSelectExistingRoute(route)}
+                            className="text-left p-3 bg-stone-950 hover:bg-stone-800 border border-stone-800 hover:border-amber-600 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-amber-200 truncate">
+                                {route.name}
+                              </div>
+                              {(startFinish || summitText) && (
+                                <div className="text-[10px] mt-0.5 flex flex-wrap items-center gap-x-2 leading-snug">
+                                  {startFinish && (
+                                    <span className="font-semibold text-stone-300">
+                                      {startFinish}
+                                    </span>
+                                  )}
+                                  {summitText && (
+                                    <span className="font-bold text-rose-400">
+                                      ▲ {summitText}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              <div className="text-[10px] text-stone-400 mt-0.5 tabular-nums">
+                                {route.totalDistanceKm} km · +{route.totalAscentMeters}m D+ · {route.sectors.length} segments
+                              </div>
+                            </div>
+                            <span className="text-[11px] font-bold text-amber-400 shrink-0">
+                              Customize →
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* VIEW MODE 2: GPX SEGMENT CUSTOMIZER */
+            livePreviewRoute && (
+              <div className="space-y-4">
+                {/* Course Title & GPX Detection Tuning Bar */}
+                <div className="bg-stone-950 border border-stone-800 p-3 space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-[10px] text-amber-400 font-bold">
+                          Stage Title
+                        </label>
+                        {locationMeta && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              userEditedTitleRef.current = false;
+                              setStageTitle(
+                                formatStandardRaceRouteName({
+                                  raceClassification: locationMeta.raceClassification,
+                                  stageNumber: locationMeta.stageNumber,
+                                  raceSeriesName: locationMeta.raceSeriesName,
+                                  startLocation: locationMeta.startLocation,
+                                  finishLocation: locationMeta.finishLocation,
+                                })
+                              );
+                              setSaveNotice(null);
+                            }}
+                            className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
+                          >
+                            Auto-Name from Locations
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={stageTitle}
+                        onChange={(e) => {
+                          userEditedTitleRef.current = true;
+                          setStageTitle(e.target.value);
+                          setSaveNotice(null);
+                        }}
+                        placeholder="Enter stage title..."
+                        className="w-full bg-stone-900 border border-stone-700 px-3 py-1.5 text-sm text-amber-100 font-bold focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+
+                    <div className="text-[11px] text-stone-300 tabular-nums shrink-0 pb-1">
+                      <span>{livePreviewRoute.totalDistanceKm} km</span>
+                      <span className="mx-1.5 text-stone-600">·</span>
+                      <span className="text-emerald-400 font-bold">
+                        +{livePreviewRoute.totalAscentMeters}m D+
+                      </span>
+                      <span className="mx-1.5 text-stone-600">·</span>
+                      <span>Max {(livePreviewRoute.maxGradient * 100).toFixed(1)}%</span>
+                      <span className="mx-1.5 text-stone-600">·</span>
+                      <span className="text-amber-300 font-bold">
+                        {workingSectors.length} segments
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Start / Finish Geography, Summit Finish Highlight & Race Classification */}
+                  {(locationMeta || osmResolving) && (
+                    <div className="pt-2 border-t border-stone-800/80 flex flex-wrap items-center justify-between gap-2.5 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                        {formatStartFinishSummary(locationMeta || livePreviewRoute) && (
+                          <span className="font-semibold text-amber-200">
+                            {formatStartFinishSummary(locationMeta || livePreviewRoute)}
+                          </span>
+                        )}
+                        {formatSummitFinishHighlight(locationMeta || livePreviewRoute) && (
+                          <span className="font-bold text-rose-400">
+                            ▲ {formatSummitFinishHighlight(locationMeta || livePreviewRoute)}
+                          </span>
+                        )}
+                        <span className="text-[10px] text-stone-400">
+                          {osmResolving
+                            ? 'Looking up OpenStreetMap places…'
+                            : locationMeta?.source === 'osm'
+                            ? 'OpenStreetMap verified'
+                            : 'GPX location metadata'}
+                        </span>
+                      </div>
+
+                      {locationMeta && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-stone-400 mr-0.5">Format:</span>
+                          {(['classic', 'stage-race'] as const).map((cls) => {
+                            const active = locationMeta.raceClassification === cls;
+                            return (
+                              <button
+                                key={cls}
+                                type="button"
+                                onClick={() => {
+                                  const nextMeta: RouteLocationMetadata = {
+                                    ...locationMeta,
+                                    raceClassification: cls,
+                                    stageNumber:
+                                      cls === 'stage-race' ? locationMeta.stageNumber || 1 : undefined,
+                                    raceSeriesName:
+                                      cls === 'stage-race'
+                                        ? locationMeta.raceSeriesName || 'Stage Race'
+                                        : locationMeta.raceSeriesName,
+                                  };
+                                  setLocationMeta(nextMeta);
+                                  userEditedTitleRef.current = false;
+                                  setStageTitle(formatStandardRaceRouteName(nextMeta));
+                                  setSaveNotice(null);
+                                }}
+                                className={`px-2 py-0.5 text-[10px] font-bold border cursor-pointer ${
+                                  active
+                                    ? 'bg-amber-500 text-stone-950 border-amber-300'
+                                    : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
+                                }`}
+                              >
+                                {cls === 'classic' ? 'Classic' : 'Stage Race'}
+                              </button>
+                            );
+                          })}
+
+                          {locationMeta.raceClassification === 'stage-race' && (
+                            <>
+                              <input
+                                type="number"
+                                min={1}
+                                max={30}
+                                value={locationMeta.stageNumber || 1}
+                                onChange={(e) => {
+                                  const num = Math.max(1, parseInt(e.target.value, 10) || 1);
+                                  const nextMeta: RouteLocationMetadata = {
+                                    ...locationMeta,
+                                    stageNumber: num,
+                                  };
+                                  setLocationMeta(nextMeta);
+                                  if (!userEditedTitleRef.current) {
+                                    setStageTitle(formatStandardRaceRouteName(nextMeta));
+                                  }
+                                  setSaveNotice(null);
+                                }}
+                                title="Stage number"
+                                className="w-12 bg-stone-900 border border-stone-700 px-1.5 py-0.5 text-[10px] text-amber-100 tabular-nums focus:outline-none focus:border-amber-400"
+                              />
+                              <input
+                                type="text"
+                                value={locationMeta.raceSeriesName || ''}
+                                onChange={(e) => {
+                                  const nextMeta: RouteLocationMetadata = {
+                                    ...locationMeta,
+                                    raceSeriesName: e.target.value,
+                                  };
+                                  setLocationMeta(nextMeta);
+                                  if (!userEditedTitleRef.current) {
+                                    setStageTitle(formatStandardRaceRouteName(nextMeta));
+                                  }
+                                  setSaveNotice(null);
+                                }}
+                                placeholder="Race name..."
+                                className="w-32 bg-stone-900 border border-stone-700 px-2 py-0.5 text-[10px] text-amber-100 focus:outline-none focus:border-amber-400"
+                              />
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Finish Line Classification Selector */}
+                  {(() => {
+                    const inferredFin = inferDefaultFinishPoints(livePreviewRoute);
+                    const resolvedFin = resolveStageFinishPoints(livePreviewRoute);
+                    return (
+                      <div className="pt-2.5 border-t border-stone-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-amber-400 font-bold mr-1">
+                            🏁 Finish Line Points:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFinishPointsType(undefined);
+                              setFinishKomCategory(undefined);
+                              setSaveNotice(null);
+                            }}
+                            className={`px-2 py-1 text-[10px] font-bold border cursor-pointer ${
+                              !finishPointsType
+                                ? 'bg-amber-500 text-stone-950 border-amber-300'
+                                : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
+                            }`}
+                          >
+                            Auto (
+                            {inferredFin.finishPointsType === 'kom'
+                              ? `KOM ${KOM_CATEGORY_LABELS[inferredFin.finishKomCategory || 'cat3']}`
+                              : 'Sprint'}
+                            )
+                          </button>
+                          {(
+                            [
+                              { id: 'sprint' as FinishPointsType, label: '🟢 Sprint Pts' },
+                              { id: 'kom' as FinishPointsType, label: '🔴 KOM Pts' },
+                              { id: 'neither' as FinishPointsType, label: '⚪ Neither (GC Only)' },
+                            ]
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                setFinishPointsType(opt.id);
+                                if (opt.id === 'kom') {
+                                  setFinishKomCategory(
+                                    (prev) => prev || inferredFin.finishKomCategory || 'cat2'
+                                  );
+                                } else {
+                                  setFinishKomCategory(undefined);
+                                }
+                                setSaveNotice(null);
+                              }}
+                              className={`px-2 py-1 text-[10px] font-bold border cursor-pointer ${
+                                finishPointsType === opt.id
+                                  ? opt.id === 'kom'
+                                    ? 'bg-red-600 text-white border-red-400'
+                                    : opt.id === 'sprint'
+                                    ? 'bg-emerald-600 text-white border-emerald-400'
+                                    : 'bg-stone-600 text-white border-stone-400'
+                                  : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+
+                          {resolvedFin.finishPointsType === 'kom' && (
+                            <select
+                              value={finishKomCategory || resolvedFin.finishKomCategory || 'cat2'}
+                              onChange={(e) => {
+                                setFinishPointsType('kom');
+                                setFinishKomCategory(e.target.value as KomCategory);
+                                setSaveNotice(null);
+                              }}
+                              className="bg-stone-900 border border-red-600 px-2 py-1 text-[10px] font-bold text-red-300"
+                            >
+                              {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map(
+                                (cat) => (
+                                  <option key={cat} value={cat}>
+                                    {KOM_CATEGORY_LABELS[cat]} (
+                                    {KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
+                                  </option>
+                                )
+                              )}
+                            </select>
+                          )}
+                        </div>
+
+                        <span className="text-[10px] text-stone-400 tabular-nums">
+                          {resolvedFin.finishPointsType === 'sprint'
+                            ? `Finish awards ${FINISH_SPRINT_POINTS[0]}..1 Sprint pts + 10/6/4s`
+                            : resolvedFin.finishPointsType === 'kom'
+                            ? `Finish awards ${KOM_POINTS_BY_CATEGORY[resolvedFin.finishKomCategory || 'cat3'].join('-')} KOM pts + 10/6/4s`
+                            : 'No Finish classification pts · 10/6/4s GC bonus'}
+                        </span>
+                      </div>
+                    );
+                  })()}
+
+                  {/* GPX Smoothing & Segment Granularity (when raw GPX points are active) */}
+                  {gpxParsed && (
+                    <div className="pt-2.5 border-t border-stone-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                      <div>
+                        <div className="flex justify-between text-stone-400 mb-1 tabular-nums">
+                          <span>Altimeter Smoothing Window</span>
+                          <span className="text-amber-300 font-bold">{gpxSmoothingWindow}m</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="100"
+                          max="350"
+                          step="25"
+                          value={gpxSmoothingWindow}
+                          onChange={(e) =>
+                            handleReSegmentGpx(parseInt(e.target.value, 10), gpxGranularity)
+                          }
+                          className="w-full accent-amber-500 cursor-pointer"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="text-stone-400 mb-1">Detected Segment Granularity</div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'fewer', label: 'Fewer (Longer)' },
+                              { id: 'balanced', label: 'Balanced' },
+                              { id: 'detailed', label: 'Detailed' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleReSegmentGpx(gpxSmoothingWindow, opt.id)}
+                              className={`py-1 px-2 text-[10px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                                gpxGranularity === opt.id
+                                  ? 'bg-amber-600 text-stone-950 border-amber-400'
+                                  : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Sticky Interactive Elevation & Surface Map */}
+                <div className="sticky top-0 z-20 bg-stone-950 border-2 border-amber-900/80 p-3 shadow-xl">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-[10px]">
+                    <span className="font-pixel text-amber-300">
+                      {profileClickMode === 'feed'
+                        ? 'ELEVATION PROFILE · CLICK PROFILE TO PLACE A FEED ZONE'
+                        : 'ELEVATION PROFILE · CLICK ANY SEGMENT TO CUSTOMIZE'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3 text-stone-400">
+                      <span className="flex items-center gap-1.5">
+                        <span className="inline-block w-3 h-1.5 bg-[#78716c]" /> Tarmac
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="inline-block w-3 h-1.5 bg-[#cbd5e1]" /> Cobbles
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="inline-block w-3 h-1.5 bg-[#d97706]" /> Sterrato
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="inline-block w-2.5 h-2.5 bg-yellow-400 border border-stone-950" /> Feed Zone
+                      </span>
+                      <span className="text-stone-500">Top bar = Background theme</span>
+                    </div>
+                  </div>
+
+                  {/* SVG Graph */}
+                  <div className="relative bg-stone-900 border border-stone-800 p-1">
+                    <svg
+                      viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+                      className={`w-full h-28 sm:h-32 overflow-visible ${
+                        profileClickMode === 'feed' ? 'cursor-crosshair' : ''
+                      }`}
+                      preserveAspectRatio="none"
+                      onMouseMove={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const relX = ((e.clientX - rect.left) / rect.width) * svgWidth;
+                        const km = Math.max(
+                          0,
+                          Math.min(totalKm, ((relX - paddingX) / (svgWidth - paddingX * 2)) * totalKm)
+                        );
+                        setHoveredKm(Math.round(km * 10) / 10);
+                      }}
+                      onMouseLeave={() => setHoveredKm(null)}
+                      onClick={(e) => {
+                        if (profileClickMode !== 'feed') return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const relX = ((e.clientX - rect.left) / rect.width) * svgWidth;
+                        const km = Math.max(
+                          0,
+                          Math.min(totalKm, ((relX - paddingX) / (svgWidth - paddingX * 2)) * totalKm)
+                        );
+                        handleAddFeedStationKm(km);
+                      }}
+                    >
+                      <defs>
+                        <linearGradient
+                          id="gpxStudioFillGrad"
+                          gradientUnits="userSpaceOnUse"
+                          x1={paddingX}
+                          y1="0"
+                          x2={svgWidth - paddingX}
+                          y2="0"
+                        >
+                          {profileGradientStops.map((stop, idx) => (
+                            <stop
+                              key={`gf-${idx}`}
+                              offset={`${stop.offsetPercent}%`}
+                              stopColor={stop.color}
+                              stopOpacity="0.38"
+                            />
+                          ))}
+                        </linearGradient>
+                        <linearGradient id="gpxStudioFadeGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#0c0a09" stopOpacity="0" />
+                          <stop offset="100%" stopColor="#0c0a09" stopOpacity="0.55" />
+                        </linearGradient>
+                        <linearGradient
+                          id="gpxStudioStrokeGrad"
+                          gradientUnits="userSpaceOnUse"
+                          x1={paddingX}
+                          y1="0"
+                          x2={svgWidth - paddingX}
+                          y2="0"
+                        >
+                          {profileGradientStops.map((stop, idx) => (
+                            <stop
+                              key={`gs-${idx}`}
+                              offset={`${stop.offsetPercent}%`}
+                              stopColor={stop.color}
+                            />
+                          ))}
+                        </linearGradient>
+                      </defs>
+
+                      {/* Raw GPS trace when available */}
+                      {rawGpxLinePath && (
+                        <path
+                          d={rawGpxLinePath}
+                          fill="none"
+                          stroke="#57534e"
+                          strokeWidth="1"
+                          opacity="0.6"
+                        />
+                      )}
+
+                      {/* Smoothed Area & Gradient Spectrum Spline */}
+                      {areaPath && (
+                        <>
+                          <path d={areaPath} fill="url(#gpxStudioFillGrad)" />
+                          <path d={areaPath} fill="url(#gpxStudioFadeGrad)" />
+                        </>
+                      )}
+                      {linePath && (
+                        <path
+                          d={linePath}
+                          fill="none"
+                          stroke="url(#gpxStudioStrokeGrad)"
+                          strokeWidth="2.6"
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                      )}
+
+                      {/* Interactive Segment Bands */}
+                      {workingSectors.map((sec, idx) => {
+                        const x1 = getSvgX(sec.startKm);
+                        const x2 = getSvgX(sec.endKm);
+                        const width = Math.max(3, x2 - x1);
+                        const isSelected = idx === activeSectorIndex;
+                        const themeMeta = getThemeMeta(sec.theme || dominantTheme);
+                        const surfaceMeta = getSurfaceMeta(sec.roadType);
+
+                        return (
+                          <g
+                            key={sec.id || `seg-${idx}`}
+                            onClick={() => {
+                              if (profileClickMode === 'segment') {
+                                setSelectedSectorIndex(idx);
+                              }
+                            }}
+                            className={
+                              profileClickMode === 'feed'
+                                ? 'cursor-crosshair'
+                                : 'cursor-pointer'
+                            }
+                          >
+                            {/* Clickable vertical slice */}
+                            <rect
+                              x={x1}
+                              y={paddingTop}
+                              width={width}
+                              height={svgHeight - paddingTop - paddingBottom}
+                              fill={
+                                isSelected
+                                  ? 'rgba(245, 158, 11, 0.28)'
+                                  : 'rgba(255, 255, 255, 0.02)'
+                              }
+                              stroke={isSelected ? '#fbbf24' : 'transparent'}
+                              strokeWidth={isSelected ? 1.5 : 0}
+                            />
+
+                            {/* Top Theme Scenery Color Strip */}
+                            <rect
+                              x={x1}
+                              y={paddingTop - 4}
+                              width={width}
+                              height={4}
+                              fill={themeMeta.accentHex}
+                              opacity={isSelected ? 1 : 0.72}
+                            />
+
+                            {/* Bottom Road Surface Strip */}
+                            <rect
+                              x={x1}
+                              y={svgHeight - paddingBottom + 2}
+                              width={width}
+                              height={6}
+                              fill={surfaceMeta.stripColor}
+                            />
+
+                            {/* Segment boundary divider */}
+                            {idx > 0 && (
+                              <line
+                                x1={x1}
+                                y1={paddingTop}
+                                x2={x1}
+                                y2={svgHeight - paddingBottom}
+                                stroke={isSelected ? '#fbbf24' : '#44403c'}
+                                strokeWidth={isSelected ? 1.5 : 1}
+                                strokeDasharray={isSelected ? undefined : '2 2'}
+                              />
+                            )}
+
+                            {/* Segment index label */}
+                            <text
+                              x={x1 + 3}
+                              y={paddingTop + 10}
+                              fill={isSelected ? '#fef08a' : '#a8a29e'}
+                              fontSize="8.5"
+                              fontFamily="monospace"
+                              fontWeight={isSelected ? 'bold' : 'normal'}
+                            >
+                              #{idx + 1}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Feed Station Pins */}
+                      {feedStationsKm.map((fsKm, fIdx) => {
+                        const fx = getSvgX(fsKm);
+                        return (
+                          <g key={`studio-fz-${fsKm}-${fIdx}`} pointerEvents="none">
+                            <line
+                              x1={fx}
+                              y1={paddingTop}
+                              x2={fx}
+                              y2={svgHeight - paddingBottom}
+                              stroke="#facc15"
+                              strokeWidth="1.6"
+                              strokeDasharray="3 2"
+                            />
+                            <rect
+                              x={fx - 16}
+                              y={paddingTop - 16}
+                              width="32"
+                              height="12"
+                              rx="2"
+                              fill="#facc15"
+                              stroke="#0f172a"
+                              strokeWidth="1"
+                            />
+                            <text
+                              x={fx}
+                              y={paddingTop - 7}
+                              fill="#0f172a"
+                              fontSize="7.5"
+                              fontWeight="bold"
+                              textAnchor="middle"
+                              fontFamily="monospace"
+                            >
+                              FEED
+                            </text>
+                            <title>{`Feed Zone #${fIdx + 1} at ${fsKm.toFixed(1)} km (+1 Gel)`}</title>
+                          </g>
+                        );
+                      })}
+
+                      {/* Hover Scrubber */}
+                      {hoveredKm !== null && (
+                        <g pointerEvents="none">
+                          <line
+                            x1={getSvgX(hoveredKm)}
+                            y1={paddingTop}
+                            x2={getSvgX(hoveredKm)}
+                            y2={svgHeight - paddingBottom}
+                            stroke={profileClickMode === 'feed' ? '#facc15' : '#ef4444'}
+                            strokeWidth="1.5"
+                          />
+                          <text
+                            x={Math.min(svgWidth - 55, Math.max(8, getSvgX(hoveredKm) - 16))}
+                            y={paddingTop - 7}
+                            fill={profileClickMode === 'feed' ? '#fde047' : '#f87171'}
+                            fontSize="9"
+                            fontWeight="bold"
+                            fontFamily="monospace"
+                          >
+                            {hoveredKm.toFixed(1)} km
+                          </text>
+                        </g>
+                      )}
+                    </svg>
+                  </div>
+
+                  {/* Horizontal Segment Selector Strip */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pt-2.5 pb-0.5">
+                    {workingSectors.map((sec, idx) => {
+                      const isSelected = idx === activeSectorIndex;
+                      const surfaceMeta = getSurfaceMeta(sec.roadType);
+                      const themeMeta = getThemeMeta(sec.theme || dominantTheme);
+
+                      return (
+                        <button
+                          key={sec.id || `btn-${idx}`}
+                          type="button"
+                          onClick={() => setSelectedSectorIndex(idx)}
+                          className={`px-2.5 py-1.5 text-[10px] border whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-amber-500 text-stone-950 border-amber-300 font-bold'
+                              : 'bg-stone-900 hover:bg-stone-800 text-stone-200 border-stone-800'
+                          }`}
+                        >
+                          <span
+                            className="inline-block w-2 h-2 shrink-0 border border-black/30"
+                            style={{ backgroundColor: surfaceMeta.stripColor }}
+                            title={`Surface: ${surfaceMeta.label}`}
+                          />
+                          <span className="tabular-nums">#{idx + 1}</span>
+                          <span className="truncate max-w-[110px]">{sec.name}</span>
+                          <span
+                            className={`tabular-nums ${
+                              isSelected ? 'text-stone-900' : 'text-amber-400'
+                            }`}
+                          >
+                            {(sec.avgGradient * 100).toFixed(1)}%
+                          </span>
+                          <span
+                            className={`text-[9px] ${
+                              isSelected ? 'text-stone-900' : 'text-stone-400'
+                            }`}
+                          >
+                            · {themeMeta.shortLabel}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Course Nutrition & Feed Station Builder */}
+                {routeNutrition && (
+                  <div className="bg-stone-950 border-2 border-yellow-600/70 p-3.5 space-y-3">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="font-pixel text-[11px] text-yellow-400">
+                          FEED ZONES &amp; COURSE GEL ALLOWANCE
+                        </div>
+                        <div className="text-[11px] text-stone-300 tabular-nums">
+                          <span>
+                            Est. Peloton Time:{' '}
+                            <strong className="text-amber-300">
+                              {formatDurationMinutes(routeNutrition.expectedMinutes)}
+                            </strong>{' '}
+                            (~{routeNutrition.estimatedAvgKph.toFixed(1)} km/h)
+                          </span>
+                          <span className="mx-1.5 text-stone-600">·</span>
+                          <span>Start Pocket: 1 Gel</span>
+                          <span className="mx-1.5 text-stone-600">·</span>
+                          <span>
+                            Recommended Feed Stations:{' '}
+                            <strong className="text-yellow-300">
+                              {routeNutrition.recommendedFeedStationsKm.length}
+                            </strong>{' '}
+                            (1 per 45m, evenly spaced)
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProfileClickMode((m) => (m === 'feed' ? 'segment' : 'feed'))
+                          }
+                          className={`pixel-btn px-2.5 py-1.5 text-[10px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                            profileClickMode === 'feed'
+                              ? 'bg-yellow-400 text-stone-950 border-yellow-200'
+                              : 'bg-stone-900 hover:bg-stone-800 text-yellow-300 border-yellow-700'
+                          }`}
+                        >
+                          {profileClickMode === 'feed'
+                            ? '✓ Click Profile to Place (Active)'
+                            : '+ Click Profile to Place'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleAutoAddFeedStations}
+                          className="pixel-btn bg-yellow-400 hover:bg-yellow-300 text-stone-950 px-3 py-1.5 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                        >
+                          Auto-Add Feed Stations ({routeNutrition.recommendedFeedStationsKm.length})
+                        </button>
+
+                        {feedStationsKm.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleClearFeedStations}
+                            className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-300 px-2.5 py-1.5 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                          >
+                            Clear All
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Manual Km Entry & Active Station Chips */}
+                    <div className="pt-2.5 border-t border-stone-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {feedStationsKm.length === 0 ? (
+                          <span className="text-[11px] text-stone-400">
+                            No Feed Stations placed yet (riders carry 1 starting gel).{' '}
+                            {routeNutrition.recommendedFeedStationsKm.length > 0
+                              ? `Click Auto-Add to evenly space ${routeNutrition.recommendedFeedStationsKm.length} across the stage.`
+                              : 'Stage is under 45 minutes — optional manual stations can still be added.'}
+                          </span>
+                        ) : (
+                          feedStationsKm.map((fsKm, idx) => (
+                            <span
+                              key={`chip-${fsKm}-${idx}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-yellow-950/60 border border-yellow-600 text-yellow-200 text-[11px] font-bold tabular-nums"
+                            >
+                              <span>
+                                FEED #{idx + 1}: {fsKm.toFixed(1)} km (+1 Gel)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFeedStationKm(fsKm)}
+                                aria-label={`Remove feed station at ${fsKm} km`}
+                                className="text-yellow-400 hover:text-red-300 font-bold cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </span>
+                          ))
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0.5"
+                          max={Math.max(0.5, totalKm - 0.5)}
+                          value={manualFeedKmInput}
+                          onChange={(e) => setManualFeedKmInput(e.target.value)}
+                          placeholder={`Km (0.5-${Math.max(0.5, totalKm - 0.5).toFixed(1)})`}
+                          className="w-32 bg-stone-900 border border-stone-700 px-2 py-1 text-[11px] text-amber-100 placeholder:text-stone-500 focus:outline-none focus:border-yellow-400 tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = parseFloat(manualFeedKmInput);
+                            if (!isNaN(parsed)) {
+                              handleAddFeedStationKm(parsed);
+                              setManualFeedKmInput('');
+                            }
+                          }}
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 text-yellow-300 border border-yellow-700 px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                        >
+                          + Add Km
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Selected Segment Surface & Background Customizer */}
+                {currentSector && (
+                  <div className="bg-stone-950 border-2 border-amber-800 p-4 space-y-4">
+                    {/* Segment Inspector Header & Telemetry */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-stone-800">
+                      <div className="space-y-0.5">
+                        <div className="font-pixel text-[11px] text-amber-300">
+                          SEGMENT #{activeSectorIndex + 1} OF {workingSectors.length}
+                        </div>
+                        <div className="text-[11px] text-stone-400 tabular-nums">
+                          {currentSector.startKm.toFixed(1)} → {currentSector.endKm.toFixed(1)} km (
+                          {(currentSector.endKm - currentSector.startKm).toFixed(1)} km)
+                          <span className="mx-1.5 text-stone-600">·</span>
+                          Avg {(currentSector.avgGradient * 100).toFixed(1)}%
+                          <span className="mx-1.5 text-stone-600">·</span>
+                          Max {(currentSector.maxGradient * 100).toFixed(1)}%
+                          {currentSector.category && (
+                            <>
+                              <span className="mx-1.5 text-stone-600">·</span>
+                              <span className="text-amber-300 uppercase">
+                                {currentSector.category}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={activeSectorIndex === 0}
+                          onClick={handleCopyFromPrevious}
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-sky-300 px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                          title="Copy surface & background imagery from previous segment"
+                        >
+                          Copy Prev Styling
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeSectorIndex === 0}
+                          onClick={() => setSelectedSectorIndex(activeSectorIndex - 1)}
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-amber-300 px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                        >
+                          ← Prev
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeSectorIndex >= workingSectors.length - 1}
+                          onClick={() => setSelectedSectorIndex(activeSectorIndex + 1)}
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-amber-300 px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                        >
+                          Next →
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Editable Segment Name */}
+                    <div>
+                      <label className="text-[10px] text-amber-400 font-bold block mb-1">
+                        Segment Name
+                      </label>
+                      <input
+                        type="text"
+                        value={currentSector.name}
+                        onChange={(e) =>
+                          handleUpdateSector(activeSectorIndex, { name: e.target.value })
+                        }
+                        className="w-full bg-stone-900 border border-stone-700 px-3 py-1.5 text-xs text-amber-100 font-bold focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+
+                    {/* Road Surface Type Selector */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[10px] text-amber-400 font-bold">
+                          Road Surface Type (Physics Rolling Resistance &amp; Road Texture)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleApplySurfaceToAll(currentSector.roadType || 'tarmac')
+                          }
+                          className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
+                        >
+                          Apply {getSurfaceMeta(currentSector.roadType).label} to All Segments
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {SURFACE_OPTIONS.map((surf) => {
+                          const isActive = (currentSector.roadType || 'tarmac') === surf.id;
+                          return (
+                            <button
+                              key={surf.id}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateSector(activeSectorIndex, { roadType: surf.id })
+                              }
+                              className={`text-left p-2.5 border transition-colors cursor-pointer ${
+                                isActive
+                                  ? 'bg-amber-950/60 border-2 border-amber-400 text-amber-100'
+                                  : 'bg-stone-900 hover:bg-stone-800 border-stone-800 text-stone-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <span className="flex items-center gap-2 text-xs font-bold">
+                                  <span
+                                    className="w-3.5 h-3.5 border border-black/40 shrink-0"
+                                    style={{ backgroundColor: surf.stripColor }}
+                                  />
+                                  <span>{surf.label}</span>
+                                </span>
+                                <span className="text-[10px] font-mono text-amber-400 tabular-nums">
+                                  {surf.crrLabel}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-stone-400 leading-snug">
+                                {surf.description}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Background Imagery Selector */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[10px] text-amber-400 font-bold">
+                          Background Imagery &amp; Scenery
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleApplyThemeToAll(currentSector.theme || dominantTheme)
+                          }
+                          className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
+                        >
+                          Apply {getThemeMeta(currentSector.theme || dominantTheme).shortLabel} to All Segments
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {THEME_OPTIONS.map((opt) => {
+                          const activeTheme = currentSector.theme || dominantTheme;
+                          const isActive = activeTheme === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateSector(activeSectorIndex, { theme: opt.id })
+                              }
+                              className={`text-left p-2.5 border transition-colors cursor-pointer flex items-start gap-2.5 ${
+                                isActive
+                                  ? 'bg-amber-950/60 border-2 border-amber-400 text-amber-100'
+                                  : 'bg-stone-900 hover:bg-stone-800 border-stone-800 text-stone-300'
+                              }`}
+                            >
+                              {/* Mini Parallax Backdrop Swatch */}
+                              <div
+                                className="w-10 h-10 shrink-0 border border-black/50 flex flex-col overflow-hidden"
+                                aria-hidden="true"
+                              >
+                                <div
+                                  className="flex-1"
+                                  style={{
+                                    background: `linear-gradient(to bottom, ${opt.skyFrom}, ${opt.skyTo})`,
+                                  }}
+                                />
+                                <div
+                                  className="h-3.5"
+                                  style={{ backgroundColor: opt.landColor }}
+                                />
+                              </div>
+
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold truncate">{opt.label}</div>
+                                <div className="text-[10px] text-stone-400 leading-snug mt-0.5">
+                                  {opt.description}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          )}
+        </div>
+
+        {/* Modal Footer */}
+        <div className="bg-stone-950 px-4 py-3 border-t border-amber-900/80 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs min-h-[1.25rem]">
+            {saveNotice && (
+              <span
+                className={
+                  saveNotice.type === 'error'
+                    ? 'text-red-400 font-bold'
+                    : 'text-emerald-400 font-bold'
+                }
+              >
+                {saveNotice.text}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs px-3 py-1.5 font-bold whitespace-nowrap cursor-pointer"
+            >
+              Cancel
+            </button>
+
+            {viewMode === 'customize' && workingRoute && (
+              <>
+                {editingSavedId && (
+                  <button
+                    type="button"
+                    onClick={() => commitSave(true)}
+                    className="pixel-btn bg-stone-800 hover:bg-stone-700 text-amber-200 border border-amber-800 text-xs px-3 py-1.5 font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    Save as New Copy
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => commitSave(false)}
+                  className="pixel-btn bg-sky-700 hover:bg-sky-600 text-white text-xs px-3.5 py-1.5 font-bold whitespace-nowrap cursor-pointer"
+                >
+                  Save Route
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAndRace}
+                  className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs px-4 py-1.5 font-bold shadow-md whitespace-nowrap cursor-pointer"
+                >
+                  Save &amp; Select Stage
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --pixel-font: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+    --silkscreen-font: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+  }
+}
+
+@layer components {
+  .font-pixel {
+    font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+    font-weight: 800;
+    letter-spacing: -0.04em;
+  }
+
+  .font-silkscreen {
+    font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+    font-weight: 700;
+  }
+
+  .font-outfit {
+    font-family: 'DejaVu Sans', system-ui, sans-serif;
+  }
+
+  /* tactile pixel borders and shadows */
+  .pixel-box {
+    border: 3px solid #3d2314;
+    box-shadow: 3px 3px 0px #21130a;
+    background-color: #fff9ea;
+  }
+
+  .pixel-box-sm {
+    border: 2px solid #3d2314;
+    box-shadow: 2px 2px 0px #21130a;
+    background-color: #fff9ea;
+  }
+
+  .pixel-box-gold {
+    border: 3px solid #78350f;
+    box-shadow: 3px 3px 0px #451a03;
+    background: linear-gradient(180deg, #fef3c7 0%, #fde68a 100%);
+  }
+
+  .pixel-box-dark {
+    border: 3px solid #1c1917;
+    box-shadow: 3px 3px 0px #0c0a09;
+    background-color: #292524;
+    color: #f5f5f4;
+  }
+
+  .pixel-btn {
+    border: 2px solid #3d2314;
+    box-shadow: 2px 2px 0px #21130a;
+    transition: all 0.05s ease;
+  }
+
+  .pixel-btn:hover:not(:disabled) {
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0px #21130a;
+  }
+
+  .pixel-btn:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 0px 0px 0px #21130a;
+  }
+
+  .pixel-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .pixelated {
+    image-rendering: -moz-crisp-edges;
+    image-rendering: pixelated;
+  }
+}

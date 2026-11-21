@@ -1,0 +1,223 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildProfileGradientStops,
+  getGradientSpectrumColor,
+} from './gradientColors.ts';
+import {
+  buildCourseRouteFromGpxXml,
+  createTourLockedRosterFromTeamSelection,
+  getNextMilestoneInfo,
+  resolveDefaultThemeForRouteContext,
+} from './stageRace.ts';
+import {
+  buildDefaultStageRaceTeamSelection,
+  clampTeamRaceCount,
+  createCustomTeamPeloton,
+  getMaxEligibleTeamCount,
+  getTeamCountPresets,
+} from './roster.ts';
+import { resolveSceneBlend } from './pixelRenderer.ts';
+import { CourseRoute } from './types.ts';
+
+test('gradientColors maps descents->blue, flat->green, moderate->yellow, steep->red along continuous spectrum', () => {
+  assert.equal(getGradientSpectrumColor(-0.12), '#2563eb');
+  assert.equal(getGradientSpectrumColor(-0.08), '#2563eb');
+  assert.equal(getGradientSpectrumColor(-0.025), '#38bdf8');
+  assert.equal(getGradientSpectrumColor(0), '#22c55e');
+  assert.equal(getGradientSpectrumColor(0.025), '#a3e635');
+  assert.equal(getGradientSpectrumColor(0.05), '#facc15');
+  assert.equal(getGradientSpectrumColor(0.075), '#f97316');
+  assert.equal(getGradientSpectrumColor(0.10), '#ef4444');
+  assert.equal(getGradientSpectrumColor(0.18), '#ef4444');
+
+  // Intermediate blends return valid hex and stay distinct between stops
+  const gentleClimb = getGradientSpectrumColor(0.015);
+  assert.match(gentleClimb, /^#[0-9a-f]{6}$/);
+  assert.notEqual(gentleClimb, '#22c55e');
+  assert.notEqual(gentleClimb, '#facc15');
+
+  const stops = buildProfileGradientStops(
+    [
+      { distanceKm: 0, gradient: -0.05 },
+      { distanceKm: 5, gradient: 0 },
+      { distanceKm: 10, gradient: 0.05 },
+      { distanceKm: 15, gradient: 0.11 },
+    ],
+    15
+  );
+  assert.equal(stops.length, 4);
+  assert.equal(stops[0].offsetPercent, 0);
+  assert.equal(stops[3].offsetPercent, 100);
+  assert.equal(stops[1].color, '#22c55e');
+  assert.equal(stops[2].color, '#facc15');
+  assert.equal(stops[3].color, '#ef4444');
+});
+
+test('getNextMilestoneInfo reports max available points for KOM, Sprint, Finish Sprint/KOM, and Finish No Pts', () => {
+  const sprintFinishRoute: CourseRoute = {
+    id: 'r-sprint',
+    name: 'Flat Classic',
+    description: 'Flat route',
+    totalDistanceKm: 100,
+    totalAscentMeters: 300,
+    maxGradient: 0.03,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Flat',
+        description: 'Flat sector',
+        startKm: 0,
+        endKm: 100,
+        avgGradient: 0,
+        maxGradient: 0.03,
+      },
+    ],
+    finishPointsType: 'sprint',
+  };
+  const komFinishRoute: CourseRoute = {
+    ...sprintFinishRoute,
+    id: 'r-kom',
+    finishPointsType: 'kom',
+    finishKomCategory: 'hc',
+  };
+  const noPtsFinishRoute: CourseRoute = {
+    ...sprintFinishRoute,
+    id: 'r-none',
+    finishPointsType: 'neither',
+  };
+
+  const komBannerInfo = getNextMilestoneInfo({
+    nextBanner: { id: 'b1', type: 'kom', name: 'Mt. Aso', distanceKm: 42, category: 'cat1' },
+    route: sprintFinishRoute,
+    playerDistanceMeters: 30_000,
+  });
+  assert.equal(komBannerInfo.maxPoints, 10);
+  assert.equal(komBannerInfo.pointsCategory, 'kom');
+  assert.equal(komBannerInfo.pointsBadgeText, '10 pts KOM');
+  assert.equal(komBannerInfo.remainingMeters, 12_000);
+
+  const sprBannerInfo = getNextMilestoneInfo({
+    nextBanner: { id: 'b2', type: 'sprint', name: 'Kumamoto', distanceKm: 20 },
+    route: sprintFinishRoute,
+    playerDistanceMeters: 15_000,
+  });
+  assert.equal(sprBannerInfo.maxPoints, 10);
+  assert.equal(sprBannerInfo.pointsCategory, 'sprint');
+  assert.equal(sprBannerInfo.pointsBadgeText, '10 pts SPR');
+
+  const finSpr = getNextMilestoneInfo({
+    nextBanner: undefined,
+    route: sprintFinishRoute,
+    playerDistanceMeters: 95_000,
+  });
+  assert.equal(finSpr.pointsBadgeText, '15 pts SPR');
+  assert.equal(finSpr.maxPoints, 15);
+
+  const finKom = getNextMilestoneInfo({
+    nextBanner: undefined,
+    route: komFinishRoute,
+    playerDistanceMeters: 95_000,
+  });
+  assert.equal(finKom.pointsBadgeText, '20 pts KOM');
+  assert.equal(finKom.maxPoints, 20);
+
+  const finNone = getNextMilestoneInfo({
+    nextBanner: undefined,
+    route: noPtsFinishRoute,
+    playerDistanceMeters: 95_000,
+  });
+  assert.equal(finNone.pointsCategory, 'none');
+  assert.equal(finNone.maxPoints, 0);
+  assert.equal(finNone.pointsBadgeText, 'No Pts');
+
+  const finished = getNextMilestoneInfo({
+    nextBanner: undefined,
+    route: sprintFinishRoute,
+    playerDistanceMeters: 100_000,
+    hasFinished: true,
+  });
+  assert.equal(finished.kind, 'finished');
+  assert.equal(finished.pointsBadgeText, '');
+});
+
+test('Team Race and Stage Race support user-selectable team counts (5 riders/team) across Men and Women divisions', () => {
+  const mensMax = getMaxEligibleTeamCount('mens');
+  const womensMax = getMaxEligibleTeamCount('womens');
+  assert.equal(mensMax, 18);
+  assert.equal(womensMax, 26);
+
+  assert.equal(clampTeamRaceCount(undefined, 'mens'), 6);
+  assert.equal(clampTeamRaceCount(1, 'mens'), 2);
+  assert.equal(clampTeamRaceCount(99, 'mens'), 18);
+  assert.equal(clampTeamRaceCount(24, 'womens'), 24);
+  assert.equal(clampTeamRaceCount(99, 'womens'), 26);
+
+  const mensPresets = getTeamCountPresets('mens');
+  assert.deepEqual(mensPresets, [6, 8, 12, 16, 18]);
+  const womensPresets = getTeamCountPresets('womens');
+  assert.deepEqual(womensPresets, [6, 8, 12, 16, 26]);
+
+  // Men's 10 teams = 50 riders (5 per team)
+  const mensSel10 = {
+    ...buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens'),
+    teamCount: 10,
+  };
+  const peloton10 = createCustomTeamPeloton(mensSel10, 'mens');
+  assert.equal(peloton10.length, 50);
+  const byTeam10 = new Map<string, number>();
+  for (const r of peloton10) {
+    byTeam10.set(r.team || '', (byTeam10.get(r.team || '') || 0) + 1);
+  }
+  assert.equal(byTeam10.size, 10);
+  for (const cnt of byTeam10.values()) {
+    assert.equal(cnt, 5);
+  }
+
+  // Stage race locked roster honors teamCount: 12 => 60 riders
+  const mensSel12 = { ...mensSel10, teamCount: 12 };
+  const { lockedRoster } = createTourLockedRosterFromTeamSelection(mensSel12, 'mens');
+  assert.equal(lockedRoster.length, 60);
+
+  // Women's max 26 teams => 130 riders (5 per team)
+  const womensSelMax = {
+    ...buildDefaultStageRaceTeamSelection(undefined, 'womens'),
+    teamCount: 26,
+  };
+  const womensPelotonMax = createCustomTeamPeloton(womensSelMax, 'womens');
+  assert.equal(womensPelotonMax.length, 130);
+});
+
+test('Tour de Kyushu routes resolve kyushu fall theme automatically and feed pixelRenderer blend', () => {
+  assert.equal(
+    resolveDefaultThemeForRouteContext({ id: 'kyushu-s1', name: 'Tour de Kyushu Stage 1' }),
+    'kyushu'
+  );
+  assert.equal(
+    resolveDefaultThemeForRouteContext({ id: 'mont-amateur', name: 'Classic' }),
+    undefined
+  );
+
+  const minimalGpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"><trk><name>Tour de Kyushu Stage 2 Aso</name><trkseg>
+  <trkpt lat="32.880" lon="131.080"><ele>520</ele></trkpt>
+  <trkpt lat="32.890" lon="131.110"><ele>640</ele></trkpt>
+  <trkpt lat="32.905" lon="131.140"><ele>790</ele></trkpt>
+</trkseg></trk></gpx>`;
+
+  const kyushuRoute = buildCourseRouteFromGpxXml(
+    minimalGpx,
+    'Stage 2 - Tour de Kyushu - Minamiaso-Mt. Aso',
+    'kyushu-s2',
+    'https://example.com/Tour_de_Kyushu_2.gpx',
+    { rawName: 'Tour de Kyushu Stage 2', stageNumberHint: 2 }
+  );
+
+  assert.equal(kyushuRoute.theme, 'kyushu');
+  assert.ok(kyushuRoute.sectors.length > 0);
+  assert.ok(kyushuRoute.sectors.every((s) => s.theme === 'kyushu'));
+
+  const blend = resolveSceneBlend(1000, kyushuRoute);
+  assert.equal(blend.fromTheme, 'kyushu');
+  assert.equal(blend.toTheme, 'kyushu');
+});

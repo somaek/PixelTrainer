@@ -1,0 +1,146 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseFtmsIndoorBikeData,
+  parseCyclingPowerMeasurement,
+  parseHeartRateMeasurement,
+  encodeFtmsSimulationParameters,
+  encodeFtmsTargetPower,
+} from './bluetooth.ts';
+import { CRR_COBBLES, CRR_STERRATO, CRR_TARMAC, calculateWindResistanceCoeff } from './physics.ts';
+
+test('parseFtmsIndoorBikeData decodes speed (bit0=0), cadence (bit2=1), power (bit6=1), and HR (bit9=1)', () => {
+  // Flags: bit0=0 (speed present), bit2=1 (0x0004 cadence), bit6=1 (0x0040 power), bit9=1 (0x0200 hr)
+  const flags = 0x0004 | 0x0040 | 0x0200; // 0x0244
+  const buf = new ArrayBuffer(2 + 2 + 2 + 2 + 1);
+  const view = new DataView(buf);
+  view.setUint16(0, flags, true);
+  view.setUint16(2, 3650, true); // 36.50 km/h
+  view.setUint16(4, 184, true); // 92.0 rpm (0.5 rpm res)
+  view.setInt16(6, 320, true); // 320 W
+  view.setUint8(8, 158); // 158 bpm
+
+  const parsed = parseFtmsIndoorBikeData(view);
+  assert.equal(parsed.speedKph, 36.5);
+  assert.equal(parsed.cadenceRpm, 92);
+  assert.equal(parsed.powerWatts, 320);
+  assert.equal(parsed.heartRateBpm, 158);
+});
+
+test('parseFtmsIndoorBikeData decodes payload when bit0=1 (no speed) and distance (bit4=1) is present', () => {
+  // bit0=1 (no speed), bit2=1 (cadence), bit4=1 (3-byte total distance), bit6=1 (power)
+  const flags = 0x0001 | 0x0004 | 0x0010 | 0x0040;
+  const buf = new ArrayBuffer(2 + 2 + 3 + 2);
+  const view = new DataView(buf);
+  view.setUint16(0, flags, true);
+  view.setUint16(2, 170, true); // 85 rpm
+  view.setUint8(4, 100);
+  view.setUint8(5, 0);
+  view.setUint8(6, 0);
+  view.setInt16(7, 425, true); // 425 W
+
+  const parsed = parseFtmsIndoorBikeData(view);
+  assert.equal(parsed.speedKph, undefined);
+  assert.equal(parsed.cadenceRpm, 85);
+  assert.equal(parsed.powerWatts, 425);
+});
+
+test('parseCyclingPowerMeasurement decodes power and crank revolution cadence with 16-bit rollover', () => {
+  // Flags: bit5 (0x0020) crank rev data present
+  const makePacket = (watts: number, revs: number, time1024: number) => {
+    const buf = new ArrayBuffer(8);
+    const v = new DataView(buf);
+    v.setUint16(0, 0x0020, true);
+    v.setInt16(2, watts, true);
+    v.setUint16(4, revs, true);
+    v.setUint16(6, time1024, true);
+    return v;
+  };
+
+  const p1 = parseCyclingPowerMeasurement(makePacket(310, 65534, 65000));
+  assert.equal(p1.powerWatts, 310);
+  assert.equal(p1.cadenceRpm, undefined);
+
+  // 3 revolutions in 2048 ticks (2.0 seconds) => 90 RPM, across uint16 rollover!
+  const p2 = parseCyclingPowerMeasurement(makePacket(325, 1, 1512), p1.nextCrank);
+  assert.equal(p2.powerWatts, 325);
+  assert.equal(p2.cadenceRpm, 90);
+});
+
+test('parseHeartRateMeasurement decodes both 8-bit and 16-bit HR formats', () => {
+  const buf8 = new ArrayBuffer(2);
+  const v8 = new DataView(buf8);
+  v8.setUint8(0, 0x00);
+  v8.setUint8(1, 164);
+  assert.equal(parseHeartRateMeasurement(v8).heartRateBpm, 164);
+
+  const buf16 = new ArrayBuffer(3);
+  const v16 = new DataView(buf16);
+  v16.setUint8(0, 0x01);
+  v16.setUint16(1, 201, true);
+  assert.equal(parseHeartRateMeasurement(v16).heartRateBpm, 201);
+});
+
+test('encodeFtmsSimulationParameters encodes climb & descent grade, surface Crr, still-air wind=0, and dynamic drafting Cw', () => {
+  const bytesClimb = encodeFtmsSimulationParameters({
+    gradeDecimal: 0.08, // +8.0%
+    crr: CRR_COBBLES, // 0.0095 -> 95
+    draftBenefit: 0.3,
+    gradeScalePercent: 50, // 50% difficulty => +4.0% sent (400)
+  });
+  const viewClimb = new DataView(bytesClimb.buffer);
+  assert.equal(viewClimb.getUint8(0), 0x11);
+  assert.equal(viewClimb.getInt16(1, true), 0); // normal still air (0 m/s)
+  assert.equal(viewClimb.getInt16(3, true), 400); // +4.00%
+  assert.equal(viewClimb.getUint8(5), 95); // Cobbles Crr 0.0095
+  assert.equal(viewClimb.getUint8(6), Math.round(0.51 * 0.7 * 100)); // 36
+
+  // Verify realistic physics-derived Cw reduction when drafting behind wheels vs riding solo in the wind
+  const soloBytes = encodeFtmsSimulationParameters({
+    gradeDecimal: -0.045, // -4.5% descent
+    crr: CRR_TARMAC, // 0.0045 -> 45
+    cdaBase: 0.31,
+    posture: 'hoods',
+    altitudeMeters: 150,
+    draftBenefit: 0,
+    gradeScalePercent: 100,
+  });
+  const draftedBytes = encodeFtmsSimulationParameters({
+    gradeDecimal: -0.045,
+    crr: CRR_STERRATO, // 0.0070 -> 70
+    cdaBase: 0.31,
+    posture: 'hoods',
+    altitudeMeters: 150,
+    draftBenefit: 0.4, // 40% peloton draft benefit
+    gradeScalePercent: 100,
+  });
+
+  const soloView = new DataView(soloBytes.buffer);
+  const draftedView = new DataView(draftedBytes.buffer);
+
+  assert.equal(soloView.getInt16(1, true), 0); // still air
+  assert.equal(soloView.getInt16(3, true), -450); // -4.50% descent
+  assert.equal(soloView.getUint8(5), 45); // Tarmac 0.0045
+  assert.equal(draftedView.getUint8(5), 70); // Sterrato 0.0070
+
+  const soloCw = soloView.getUint8(6);
+  const draftedCw = draftedView.getUint8(6);
+  const expectedSoloCw = Math.round(
+    calculateWindResistanceCoeff({ cdaBase: 0.31, draftReduction: 0, posture: 'hoods', altitudeMeters: 150 }) * 100
+  );
+  const expectedDraftCw = Math.round(
+    calculateWindResistanceCoeff({ cdaBase: 0.31, draftReduction: 0.4, posture: 'hoods', altitudeMeters: 150 }) * 100
+  );
+
+  assert.equal(soloCw, expectedSoloCw);
+  assert.equal(draftedCw, expectedDraftCw);
+  assert.ok(draftedCw < soloCw, 'Drafting must dynamically reduce FTMS wind resistance Cw');
+});
+
+test('encodeFtmsTargetPower encodes opcode 0x05 and target wattage', () => {
+  const bytes = encodeFtmsTargetPower(320);
+  const view = new DataView(bytes.buffer);
+  assert.equal(view.getUint8(0), 0x05);
+  assert.equal(view.getInt16(1, true), 320);
+});
+

@@ -1,0 +1,2994 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  BannerCrossingRecord,
+  BluetoothTelemetryState,
+  CourseRoute,
+  DifficultyLevel,
+  PelotonGroup,
+  RaceCommentary,
+  RaceFinisher,
+  RiderArchetype,
+  RiderState,
+  StageJob,
+  StageRaceDefinition,
+  StageRaceSaveData,
+  StageRaceTeamSelection,
+  TeamOrder,
+  TourDivision,
+  TourStageResult,
+  UserPowerProfile,
+} from './game/types.ts';
+import {
+  createInitialRiders,
+  updateAiRiderDecisions,
+  triggerTacticalAttackResponse,
+  tryConsumeAiGel,
+  updateGroup1LeaderTracking,
+} from './game/ai.ts';
+import {
+  stepPhysics,
+  mpsToKph,
+  getCrrForRoadType,
+  getRoadSurfaceLabel,
+} from './game/physics.ts';
+import {
+  updateWPrimeBalance,
+  updateMetabolism,
+  estimateHeartRate,
+  getDifficultyAiDrainMultiplier,
+} from './game/physiology.ts';
+import {
+  calculateRiderDraft,
+  partitionPelotonGroups,
+  updateGroupPacelines,
+  updateTacticalLanes,
+  applyPacelineCollisionAutoBrake,
+  triggerChaseMotivation,
+  triggerYellToPull,
+  YELL_TO_PULL_COOLDOWN_SECONDS,
+} from './game/drafting.ts';
+import { resetRaceCommentCooldowns, setRaceCommentTime } from './game/commentCooldown.ts';
+import {
+  getElevationAtDistance,
+  getGradientAtDistance,
+  getSectorAtDistance,
+  TRACK_TOTAL_DISTANCE_METERS,
+  getActiveRoute,
+  setActiveRoute,
+  CLASSIC_ROUTE,
+} from './game/track.ts';
+import { DEFAULT_GPX_ROUTES } from './game/defaultGpxRoutes.ts';
+import {
+  renderRaceScene,
+  resetSmoothedTilt,
+  getRiderLastName,
+  computeRaceCameraDistance,
+  findClickedUserTeammateAtPoint,
+} from './game/pixelRenderer.ts';
+import { soundManager } from './game/audio.ts';
+import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
+import { RaceHudOverlays } from './components/RaceHudOverlays.tsx';
+import { RiderDrawer } from './components/RiderDrawer.tsx';
+import { PauseModal, VictoryModal } from './components/Modals.tsx';
+import { RouteEditorModal } from './components/RouteEditorModal.tsx';
+import { RiderSelectModal } from './components/RiderSelectModal.tsx';
+import { TitleHomeScreen } from './components/TitleHomeScreen.tsx';
+import { RouteSelectStepModal } from './components/RouteSelectStepModal.tsx';
+import { RaceConditionsModal } from './components/RaceConditionsModal.tsx';
+import { StageRaceEditorModal } from './components/StageRaceEditorModal.tsx';
+import { TourResultsModal } from './components/TourResultsModal.tsx';
+import { TeamControlSidebar } from './components/TeamControlSidebar.tsx';
+import { TeamBriefingModal } from './components/TeamBriefingModal.tsx';
+import { TrainerSetupModal } from './components/TrainerSetupModal.tsx';
+import { bluetoothCyclingManager } from './game/bluetooth.ts';
+import {
+  computeSmoothedPower,
+  loadUserPowerProfile,
+  PowerSample,
+  saveUserPowerProfile,
+  scaleRealWattsToPro,
+} from './game/powerScaling.ts';
+import {
+  buildDefaultStageRaceTeamSelection,
+  clampTeamRaceCount,
+  createCustomTeamPeloton,
+  createConfiguredPeloton,
+  findProRiderById,
+  getDefaultPlayerRiderId,
+  getRosterForDivision,
+  inferDivisionFromRiderId,
+  PelotonMakeup,
+} from './game/roster.ts';
+import {
+  applyStageJobsToPeloton,
+  assignHiddenAiJobsToPeloton,
+} from './game/stageTactics.ts';
+import {
+  KOM_CATEGORY_LABELS,
+  applyUciThreeSecondRule,
+  buildMidStageSnapshot,
+  clearStageRace,
+  createTourLockedRosterFromTeamSelection,
+  evaluateBannerCrossings,
+  finalizeStageForTour,
+  getDefaultTourPresetForDivision,
+  getNextMilestoneInfo,
+  inferTourDivision,
+  instantiateStagePelotonFromRoster,
+  loadStageRace,
+  resolveRouteBanners,
+  resolveStageFinishPoints,
+  restoreMidStageRiders,
+  saveStageRace,
+} from './game/stageRace.ts';
+import {
+  loadSavedRoutes,
+  upsertSavedRoute,
+  deleteSavedRoute,
+  compactRouteForStorage,
+  ACTIVE_ROUTE_STORAGE_KEY,
+} from './game/savedRoutes.ts';
+import {
+  resolveCourseFeedStations,
+  checkRiderFeedStationPickup,
+  analyzeRouteNutrition,
+  formatDurationMinutes,
+} from './game/nutrition.ts';
+
+type GameState = 'title' | 'playing' | 'paused' | 'gameover';
+type WizardStep = 'none' | 'rider' | 'route' | 'conditions';
+type BriefingContext =
+  | {
+      mode: 'single-team';
+      route: CourseRoute;
+      difficulty: DifficultyLevel;
+      source: 'wizard' | 'restart';
+    }
+  | {
+      mode: 'stage-race';
+      saveData: StageRaceSaveData;
+      route: CourseRoute;
+      source: 'new-tour' | 'next-stage' | 'resume-between' | 'restart-stage';
+    };
+
+const TOUR_DIVISION_STORAGE_KEY = 'velopixel_tour_division_v1';
+const PLAYER_RIDER_KEYS: Record<TourDivision, string> = {
+  mens: 'velopixel_player_rider',
+  womens: 'velopixel_womens_player_rider',
+};
+const STAGE_TEAM_KEYS: Record<TourDivision, string> = {
+  mens: 'velopixel_stage_team_v1',
+  womens: 'velopixel_womens_stage_team_v1',
+};
+
+function loadSavedPlayerRiderForDivision(division: TourDivision): string {
+  const roster = getRosterForDivision(division);
+  try {
+    const saved = localStorage.getItem(PLAYER_RIDER_KEYS[division]);
+    if (saved && roster.some((r) => r.id === saved)) return saved;
+  } catch {}
+  return getDefaultPlayerRiderId(division);
+}
+
+function loadSavedTeamSelectionForDivision(
+  division: TourDivision,
+  fallbackRiderId: string
+): StageRaceTeamSelection {
+  const roster = getRosterForDivision(division);
+  const rosterIds = new Set(roster.map((r) => r.id));
+  try {
+    const savedTeam = localStorage.getItem(STAGE_TEAM_KEYS[division]);
+    if (savedTeam) {
+      const parsed = JSON.parse(savedTeam) as StageRaceTeamSelection;
+      if (
+        parsed &&
+        parsed.teamName &&
+        Array.isArray(parsed.riderIds) &&
+        parsed.riderIds.length === 5 &&
+        parsed.riderIds.every((id) => rosterIds.has(id))
+      ) {
+        return {
+          ...parsed,
+          division,
+          teamCount: clampTeamRaceCount(parsed.teamCount, division),
+        };
+      }
+    }
+  } catch {}
+  return buildDefaultStageRaceTeamSelection(fallbackRiderId, division);
+}
+
+export default function App() {
+  const [gameState, setGameState] = useState<GameState>('title');
+  const [tourDivision, setTourDivision] = useState<TourDivision>(() => {
+    try {
+      return localStorage.getItem(TOUR_DIVISION_STORAGE_KEY) === 'womens' ? 'womens' : 'mens';
+    } catch {
+      return 'mens';
+    }
+  });
+  const [wizardStep, setWizardStep] = useState<WizardStep>('none');
+  const [briefingContext, setBriefingContext] = useState<BriefingContext | null>(null);
+  const singleTeamSelectionRef = useRef<StageRaceTeamSelection | null>(null);
+  const singleTeamJobsRef = useRef<Record<string, StageJob>>({});
+  const [isStandaloneRosterOpen, setIsStandaloneRosterOpen] = useState<boolean>(false);
+  const [isStandaloneRouteSelectOpen, setIsStandaloneRouteSelectOpen] = useState<boolean>(false);
+  const [pelotonSize, setPelotonSize] = useState<number>(25);
+  const [competitorMakeup, setCompetitorMakeup] = useState<PelotonMakeup>('team');
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('normal');
+  const [playerTeamOrder, setPlayerTeamOrder] = useState<TeamOrder>('sit-in');
+  const playerTeamOrderRef = useRef<TeamOrder>('sit-in');
+  const handleSetTeamOrder = useCallback((order: TeamOrder) => {
+    soundManager.playClick();
+    setPlayerTeamOrder(order);
+    playerTeamOrderRef.current = order;
+  }, []);
+
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [selectedRiderId, setSelectedRiderId] = useState<string>('player');
+  const [isHoveringCanvasTeammate, setIsHoveringCanvasTeammate] = useState<boolean>(false);
+  const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(false);
+  const [selectedArchetype] = useState<RiderArchetype>('all-rounder');
+
+  // Selected Player Pro Rider from Active Division Roster
+  const [selectedPlayerRiderId, setSelectedPlayerRiderId] = useState<string>(() =>
+    loadSavedPlayerRiderForDivision(tourDivision)
+  );
+
+  const selectedPlayerRider = React.useMemo(() => {
+    return (
+      findProRiderById(selectedPlayerRiderId, tourDivision) ||
+      getRosterForDivision(tourDivision)[0]
+    );
+  }, [selectedPlayerRiderId, tourDivision]);
+
+  // Smart Trainer & Bluetooth HRM State + Refs for 60Hz simulation loop
+  const [userPowerProfile, setUserPowerProfile] = useState<UserPowerProfile>(() =>
+    loadUserPowerProfile()
+  );
+  const userPowerProfileRef = useRef<UserPowerProfile>(userPowerProfile);
+  const handleUpdateUserPowerProfile = useCallback((next: UserPowerProfile) => {
+    const saved = saveUserPowerProfile(next);
+    userPowerProfileRef.current = saved;
+    setUserPowerProfile(saved);
+  }, []);
+
+  const [bleState, setBleState] = useState<BluetoothTelemetryState>(() =>
+    bluetoothCyclingManager.getState()
+  );
+  const bleStateRef = useRef<BluetoothTelemetryState>(bleState);
+  useEffect(() => {
+    return bluetoothCyclingManager.subscribe((nextBle) => {
+      bleStateRef.current = nextBle;
+      setBleState(nextBle);
+    });
+  }, []);
+
+  const [virtualTrainerWatts, setVirtualTrainerWatts] = useState<number>(() =>
+    Math.round(loadUserPowerProfile().userCpWatts * 0.75)
+  );
+  const virtualTrainerWattsRef = useRef<number>(virtualTrainerWatts);
+  const handleChangeVirtualTrainerWatts = useCallback((watts: number) => {
+    const clamped = Math.max(0, Math.min(2500, Math.round(watts)));
+    virtualTrainerWattsRef.current = clamped;
+    setVirtualTrainerWatts(clamped);
+  }, []);
+
+  const powerSamplesRef = useRef<PowerSample[]>([]);
+  const [isTrainerSetupOpen, setIsTrainerSetupOpen] = useState<boolean>(false);
+
+  // Active Course Route State (persisted in localStorage, defaulting to official GPX courses)
+  const [activeRoute, setActiveRouteState] = useState<CourseRoute>(() => {
+    try {
+      const saved = localStorage.getItem(ACTIVE_ROUTE_STORAGE_KEY);
+      if (saved) {
+        const parsed: CourseRoute = JSON.parse(saved);
+        setActiveRoute(parsed);
+        return parsed;
+      }
+    } catch {}
+    const defaultRoute = DEFAULT_GPX_ROUTES[0] || getActiveRoute();
+    setActiveRoute(defaultRoute);
+    return defaultRoute;
+  });
+  const [savedRoutes, setSavedRoutes] = useState<CourseRoute[]>(() => loadSavedRoutes());
+  const [isRouteEditorOpen, setIsRouteEditorOpen] = useState<boolean>(false);
+  const [routeToEditInBuilder, setRouteToEditInBuilder] = useState<CourseRoute | null>(null);
+
+  // Stage Race (Tour) State & Persistence — Independent Saved Slot per Tour Division
+  const [savedToursByDivision, setSavedToursByDivision] = useState<
+    Record<TourDivision, StageRaceSaveData | null>
+  >(() => ({
+    mens: loadStageRace('mens'),
+    womens: loadStageRace('womens'),
+  }));
+  const savedTour = savedToursByDivision[tourDivision];
+  const [activeTourSave, setActiveTourSave] = useState<StageRaceSaveData | null>(null);
+  const activeTourSaveRef = useRef<StageRaceSaveData | null>(null);
+  const [isStageRaceEditorOpen, setIsStageRaceEditorOpen] = useState<boolean>(false);
+  const [editingTourStageId, setEditingTourStageId] = useState<string | null>(null);
+  const [pendingTourStageResult, setPendingTourStageResult] = useState<TourStageResult | null>(null);
+  const [stageRaceTeamSelection, setStageRaceTeamSelection] = useState<StageRaceTeamSelection>(() =>
+    loadSavedTeamSelectionForDivision(tourDivision, selectedPlayerRiderId)
+  );
+  const [tourDraft, setTourDraft] = useState<StageRaceDefinition>(() =>
+    getDefaultTourPresetForDivision(tourDivision)
+  );
+
+  const handleChangeTourDivision = useCallback((nextDivision: TourDivision) => {
+    try {
+      localStorage.setItem(TOUR_DIVISION_STORAGE_KEY, nextDivision);
+    } catch {}
+    setTourDivision(nextDivision);
+    const nextRiderId = loadSavedPlayerRiderForDivision(nextDivision);
+    setSelectedPlayerRiderId(nextRiderId);
+    setStageRaceTeamSelection(loadSavedTeamSelectionForDivision(nextDivision, nextRiderId));
+    singleTeamSelectionRef.current = null;
+    singleTeamJobsRef.current = {};
+    setTourDraft(getDefaultTourPresetForDivision(nextDivision));
+    setSavedToursByDivision({
+      mens: loadStageRace('mens'),
+      womens: loadStageRace('womens'),
+    });
+  }, []);
+
+  // Mutable game simulation state held in ref for decoupled 60fps physics
+  const simRef = useRef<{
+    riders: RiderState[];
+    groups: PelotonGroup[];
+    commentary: RaceCommentary[];
+    elapsedSeconds: number;
+    lastKomAnnounced: boolean;
+    lastFinishAnnounced: boolean;
+    allFinishedAnnounced: boolean;
+    winnerFinishTime: number | null;
+    finishers: RaceFinisher[];
+    bannerCrossings: BannerCrossingRecord[];
+    activeSectorId: string;
+    tacticalStatusText: string;
+    lastHarmonyZeroTime?: number;
+    difficulty?: DifficultyLevel;
+    final600Slowed?: boolean;
+    feedStationsMeters: number[];
+    announcedFeedStations: Set<number>;
+    yellCooldownSec: number;
+  }>({
+    riders: createInitialRiders(),
+    groups: [],
+    difficulty: 'normal',
+    commentary: [
+      {
+        id: 'c-start',
+        timestampSec: 0,
+        distanceKm: 0,
+        message: 'The peloton rolls out on the Mont-Amateur prototype course!',
+        importance: 'normal',
+      },
+    ],
+    elapsedSeconds: 0,
+    lastKomAnnounced: false,
+    lastFinishAnnounced: false,
+    allFinishedAnnounced: false,
+    winnerFinishTime: null,
+    finishers: [],
+    bannerCrossings: [],
+    activeSectorId: 's1',
+    tacticalStatusText: 'Drafting in the peloton',
+    lastHarmonyZeroTime: -999,
+    final600Slowed: false,
+    feedStationsMeters: resolveCourseFeedStations(getActiveRoute()).map((km) => km * 1000),
+    announcedFeedStations: new Set<number>(),
+    yellCooldownSec: 0,
+  });
+
+  // UI state for reactive React rendering (throttled)
+  const [playerState, setPlayerState] = useState<RiderState>(simRef.current.riders[0]);
+  const [allRidersState, setAllRidersState] = useState<RiderState[]>(simRef.current.riders);
+  const [groupsState, setGroupsState] = useState<PelotonGroup[]>([]);
+  const [commentaryState, setCommentaryState] = useState<RaceCommentary[]>(simRef.current.commentary);
+  const [zoom, setZoom] = useState<number>(1.0);
+  const [finishersState, setFinishersState] = useState<RaceFinisher[]>([]);
+  const [yellCooldownSec, setYellCooldownSec] = useState<number>(0);
+  const [showLiveFinishersOverlay, setShowLiveFinishersOverlay] = useState<boolean>(false);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+
+  // Full-width Race Screen (top) vs Elevation Profile (bottom) split percentage
+  const DEFAULT_LEFT_SPLIT = 72;
+
+  const [leftSplit, setLeftSplit] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('velopixel_split_race_v2');
+      if (saved) {
+        const parsed = parseFloat(saved);
+        if (!isNaN(parsed) && parsed >= 45 && parsed <= 85) return parsed;
+      }
+    } catch {}
+    return DEFAULT_LEFT_SPLIT;
+  });
+
+  const [activeDrag, setActiveDrag] = useState<'left' | null>(null);
+
+  const resetSplit = useCallback(() => {
+    soundManager.playClick();
+    setLeftSplit(DEFAULT_LEFT_SPLIT);
+    try {
+      localStorage.removeItem('velopixel_split_race_v2');
+    } catch {}
+  }, []);
+
+  // Global mouse handlers for smooth horizontal splitter dragging
+  useEffect(() => {
+    if (!activeDrag) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (activeDrag === 'left' && mainRef.current) {
+        const rect = mainRef.current.getBoundingClientRect();
+        const percent = ((e.clientY - rect.top) / rect.height) * 100;
+        const clamped = Math.max(45, Math.min(85, percent));
+        setLeftSplit(clamped);
+        try {
+          localStorage.setItem('velopixel_split_race_v2', clamped.toFixed(1));
+        } catch {}
+      }
+    };
+
+    const handleMouseUp = () => {
+      setActiveDrag(null);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [activeDrag]);
+
+  // Sync dataset.state on document.body for ultra mode and testing
+  useEffect(() => {
+    document.body.dataset.state = gameState;
+  }, [gameState]);
+
+  // Check URL params for ?autostart=1
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      startGame('all-rounder');
+    }
+  }, []);
+
+  const startGame = useCallback(
+    (
+      optionsOrArchetype?:
+        | {
+            archetype?: RiderArchetype;
+            playerRiderId?: string;
+            route?: CourseRoute;
+            pelotonSize?: number;
+            makeup?: PelotonMakeup;
+            difficulty?: DifficultyLevel;
+            customTeamSelection?: StageRaceTeamSelection;
+            stageJobs?: Record<string, StageJob>;
+          }
+        | RiderArchetype,
+      playerRiderIdOverride?: string,
+      routeOverride?: CourseRoute
+    ) => {
+      let riderId = selectedPlayerRiderId;
+      let route = activeRoute;
+      let size = pelotonSize;
+      let makeup: PelotonMakeup = competitorMakeup;
+      let diff: DifficultyLevel = difficulty;
+      let customSel: StageRaceTeamSelection | undefined;
+      let stageJobs: Record<string, StageJob> | undefined;
+
+      if (typeof optionsOrArchetype === 'string') {
+        if (playerRiderIdOverride) riderId = playerRiderIdOverride;
+        if (routeOverride) route = routeOverride;
+      } else if (optionsOrArchetype && typeof optionsOrArchetype === 'object') {
+        if (optionsOrArchetype.playerRiderId) riderId = optionsOrArchetype.playerRiderId;
+        if (optionsOrArchetype.route) route = optionsOrArchetype.route;
+        if (typeof optionsOrArchetype.pelotonSize === 'number') size = optionsOrArchetype.pelotonSize;
+        if (optionsOrArchetype.makeup) makeup = optionsOrArchetype.makeup;
+        if (optionsOrArchetype.difficulty) {
+          diff = optionsOrArchetype.difficulty;
+          setDifficulty(diff);
+        }
+        customSel = optionsOrArchetype.customTeamSelection;
+        stageJobs = optionsOrArchetype.stageJobs;
+      }
+
+      if (routeOverride) {
+        route = routeOverride;
+      }
+      setActiveRoute(route);
+      setActiveRouteState(route);
+      setActiveTourSave(null);
+      activeTourSaveRef.current = null;
+      setPendingTourStageResult(null);
+
+      const raceDivision: TourDivision =
+        customSel?.division ||
+        (riderId ? inferDivisionFromRiderId(riderId) : tourDivision);
+      const routeBanners = resolveRouteBanners(route);
+      let initial: RiderState[];
+      if (makeup === 'team') {
+        const resolvedTeamSel =
+          customSel ||
+          singleTeamSelectionRef.current ||
+          buildDefaultStageRaceTeamSelection(riderId, raceDivision);
+        singleTeamSelectionRef.current = resolvedTeamSel;
+        initial = createCustomTeamPeloton(resolvedTeamSel, raceDivision);
+        const jobsToApply = stageJobs || singleTeamJobsRef.current;
+        singleTeamJobsRef.current = jobsToApply;
+        applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
+        setPlayerTeamOrder('sit-in');
+        playerTeamOrderRef.current = 'sit-in';
+      } else {
+        initial = createConfiguredPeloton({
+          playerRiderId: riderId,
+          pelotonSize: size,
+          makeup,
+          division: raceDivision,
+        });
+      }
+
+      const player = initial.find((r) => r.isPlayer) || initial[0];
+
+      const initialGroups = partitionPelotonGroups(initial, []);
+      resetRaceCommentCooldowns(initial, 0);
+      updateGroupPacelines(initialGroups, initial, 0);
+      updateTacticalLanes(initial, initialGroups);
+
+      const feedStationsKm = resolveCourseFeedStations(route);
+      const feedStationsMeters = feedStationsKm.map((km) => km * 1000);
+      const routeNutrition = analyzeRouteNutrition(route);
+      const nutritionNote =
+        feedStationsKm.length > 0
+          ? `1 starting gel + ${feedStationsKm.length} Feed Zone${feedStationsKm.length > 1 ? 's' : ''} (${feedStationsKm.map((k) => `${k.toFixed(1)}km`).join(', ')})`
+          : '1 starting gel (short course — no Feed Zones)';
+
+      simRef.current = {
+        riders: initial,
+        groups: initialGroups,
+        difficulty: diff,
+        commentary: [
+          {
+            id: `c-start-${Date.now()}`,
+            timestampSec: 0,
+            distanceKm: 0,
+            message: `The flag drops! ${initial.length} WorldTour riders including ${player.name} (${player.phenotype}) roll out on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+, est. ${formatDurationMinutes(routeNutrition.expectedMinutes)}) [${diff.toUpperCase()}]. Nutrition: ${nutritionNote}.`,
+            importance: 'normal',
+          },
+        ],
+        elapsedSeconds: 0,
+        lastKomAnnounced: false,
+        lastFinishAnnounced: false,
+        allFinishedAnnounced: false,
+        winnerFinishTime: null,
+        finishers: [],
+        bannerCrossings: [],
+        activeSectorId: route.sectors[0]?.id || 's1',
+        tacticalStatusText: 'Drafting in the peloton',
+        lastHarmonyZeroTime: -999,
+        final600Slowed: false,
+        feedStationsMeters,
+        announcedFeedStations: new Set<number>(),
+        yellCooldownSec: 0,
+      };
+
+      player.isTrainerControlled = true;
+      player.realTrainerWatts =
+        bleStateRef.current.trainerStatus === 'connected'
+          ? bleStateRef.current.rawPowerWatts
+          : virtualTrainerWattsRef.current;
+      player.wPrimeBal = player.wPrimeMax;
+      player.glycogenPercent = 100;
+      player.isBonked = false;
+
+      setPlayerState({ ...player });
+      setAllRidersState([...initial]);
+      setGroupsState(simRef.current.groups);
+      setCommentaryState(simRef.current.commentary);
+      setFinishersState([]);
+      setYellCooldownSec(0);
+      setShowLiveFinishersOverlay(false);
+      setSelectedRiderId(player.id);
+      resetSmoothedTilt();
+      powerSamplesRef.current = [];
+      setWizardStep('none');
+      setBriefingContext(null);
+      setGameState('playing');
+      soundManager.playAttackChime();
+    },
+    [activeRoute, selectedPlayerRiderId, pelotonSize, competitorMakeup, difficulty, tourDivision]
+  );
+
+  // Launch a specific stage inside a Stage Race (either fresh or resuming mid-stage)
+  const launchTourStage = useCallback(
+    (
+      saveData: StageRaceSaveData,
+      useMidStageSnapshot = false,
+      assignedJobsOverride?: Record<string, StageJob>
+    ) => {
+      const stageIdx = Math.min(Math.max(0, saveData.currentStageIndex), saveData.tour.stages.length - 1);
+      const stage = saveData.tour.stages[stageIdx];
+      if (!stage || !stage.route) return;
+
+      const route = stage.route;
+      setActiveRoute(route);
+      setActiveRouteState(route);
+      setCompetitorMakeup('team');
+      setPelotonSize(saveData.lockedRoster.length);
+      setDifficulty(saveData.difficulty);
+      setPendingTourStageResult(null);
+      setShowLiveFinishersOverlay(false);
+
+      const snap = useMidStageSnapshot ? saveData.midStageSnapshot : undefined;
+      if (snap && snap.stageNumber === stage.stageNumber) {
+        activeTourSaveRef.current = saveData;
+        setActiveTourSave(saveData);
+
+        const restoredRiders = restoreMidStageRiders(
+          saveData.lockedRoster,
+          snap.riders,
+          saveData.focusedRiderId
+        );
+        const isFollowUp = saveData.completedStages.length > 0;
+        if (restoredRiders.some((r) => !r.isUserTeam && !r.stageJob)) {
+          assignHiddenAiJobsToPeloton(
+            restoredRiders,
+            route,
+            isFollowUp ? saveData.riderStats : undefined,
+            resolveRouteBanners(route)
+          );
+        }
+        const restoredGroups = partitionPelotonGroups(restoredRiders, []);
+        resetRaceCommentCooldowns(restoredRiders, snap.elapsedSeconds);
+        updateGroupPacelines(restoredGroups, restoredRiders, 0);
+        updateTacticalLanes(restoredRiders, restoredGroups);
+        const player = restoredRiders.find((r) => r.isPlayer) || restoredRiders[0];
+
+        setPlayerTeamOrder(snap.playerTeamOrder);
+        playerTeamOrderRef.current = snap.playerTeamOrder;
+
+        simRef.current = {
+          riders: restoredRiders,
+          groups: restoredGroups,
+          difficulty: saveData.difficulty,
+          commentary: [
+            ...snap.commentary,
+            {
+              id: `c-resume-${Date.now()}`,
+              timestampSec: snap.elapsedSeconds,
+              distanceKm: Math.round((player.distance / 1000) * 10) / 10,
+              message: `Resumed ${saveData.tour.name} · Stage ${stage.stageNumber} (${stage.name}) at ${(player.distance / 1000).toFixed(1)}km.`,
+              importance: 'normal',
+            },
+          ],
+          elapsedSeconds: snap.elapsedSeconds,
+          lastKomAnnounced: snap.lastKomAnnounced,
+          lastFinishAnnounced: snap.lastFinishAnnounced,
+          allFinishedAnnounced: snap.allFinishedAnnounced,
+          winnerFinishTime: snap.winnerFinishTime,
+          finishers: [...snap.finishers],
+          bannerCrossings: snap.bannerCrossings.map((b) => ({ ...b, riderOrderIds: [...b.riderOrderIds] })),
+          activeSectorId: snap.activeSectorId || route.sectors[0]?.id || 's1',
+          tacticalStatusText: snap.tacticalStatusText || 'Drafting in the peloton',
+          lastHarmonyZeroTime: -999,
+          final600Slowed: Boolean(snap.final600Slowed),
+          feedStationsMeters: [...snap.feedStationsMeters],
+          announcedFeedStations: new Set<number>(snap.announcedFeedStations),
+          yellCooldownSec: snap.yellCooldownSec ?? 0,
+        };
+
+        player.isTrainerControlled = true;
+        player.wPrimeBal = player.wPrimeMax;
+        player.realTrainerWatts =
+          bleStateRef.current.trainerStatus === 'connected'
+            ? bleStateRef.current.rawPowerWatts
+            : virtualTrainerWattsRef.current;
+        player.glycogenPercent = 100;
+        player.isBonked = false;
+
+        setPlayerState({ ...player });
+        setAllRidersState([...restoredRiders]);
+        setGroupsState(simRef.current.groups);
+        setCommentaryState([...simRef.current.commentary]);
+        setFinishersState([...simRef.current.finishers]);
+        setYellCooldownSec(simRef.current.yellCooldownSec);
+        setSelectedRiderId(player.id);
+        resetSmoothedTilt();
+        powerSamplesRef.current = [];
+        setIsStageRaceEditorOpen(false);
+        setWizardStep('none');
+        setBriefingContext(null);
+        setGameState('playing');
+        soundManager.playAttackChime();
+        return;
+      }
+
+      const isFollowUpStage = saveData.completedStages.length > 0;
+      const initialRiders = instantiateStagePelotonFromRoster(
+        saveData.lockedRoster,
+        isFollowUpStage ? saveData.riderStats : undefined,
+        saveData.focusedRiderId
+      );
+      const banners = resolveRouteBanners(route);
+      const userJobsToApply = assignedJobsOverride || saveData.pendingStageJobs || {};
+      applyStageJobsToPeloton(
+        initialRiders,
+        userJobsToApply,
+        route,
+        isFollowUpStage ? saveData.riderStats : undefined,
+        banners
+      );
+
+      // Persist chosen stage jobs and mark stage live
+      const saveDivision = inferTourDivision(saveData);
+      const persistedStageSave: StageRaceSaveData = {
+        ...saveData,
+        division: saveDivision,
+        phase: 'mid-stage',
+        pendingStageJobs: userJobsToApply,
+        midStageSnapshot: undefined,
+        updatedAt: Date.now(),
+      };
+      const savedRes = saveStageRace(persistedStageSave, saveDivision);
+      setSavedToursByDivision((prev) => ({ ...prev, [saveDivision]: savedRes.saved }));
+      activeTourSaveRef.current = savedRes.saved;
+      setActiveTourSave(savedRes.saved);
+
+      setPlayerTeamOrder('sit-in');
+      playerTeamOrderRef.current = 'sit-in';
+
+      const player = initialRiders.find((r) => r.isPlayer) || initialRiders[0];
+      const initialGroups = partitionPelotonGroups(initialRiders, []);
+      resetRaceCommentCooldowns(initialRiders, 0);
+      updateGroupPacelines(initialGroups, initialRiders, 0);
+      updateTacticalLanes(initialRiders, initialGroups);
+
+      const feedStationsKm = resolveCourseFeedStations(route);
+      const feedStationsMeters = feedStationsKm.map((km) => km * 1000);
+      player.isTrainerControlled = true;
+      player.realTrainerWatts =
+        bleStateRef.current.trainerStatus === 'connected'
+          ? bleStateRef.current.rawPowerWatts
+          : virtualTrainerWattsRef.current;
+      player.wPrimeBal = player.wPrimeMax;
+      player.glycogenPercent = 100;
+      player.isBonked = false;
+
+      const komCount = banners.filter((b) => b.type === 'kom').length;
+      const sprintCount = banners.filter((b) => b.type === 'sprint').length;
+      const recoveryNote = isFollowUpStage
+        ? ' Overnight AI peloton recovery applied (+75% glycogen deficit replenished).'
+        : '';
+
+      simRef.current = {
+        riders: initialRiders,
+        groups: initialGroups,
+        difficulty: saveData.difficulty,
+        commentary: [
+          {
+            id: `c-stage-start-${Date.now()}`,
+            timestampSec: 0,
+            distanceKm: 0,
+            message: `STAGE ${stage.stageNumber}/${saveData.tour.stages.length} · ${stage.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+) · ${komCount} KOM & ${sprintCount} Sprint banner(s).${recoveryNote}`,
+            importance: 'normal',
+          },
+        ],
+        elapsedSeconds: 0,
+        lastKomAnnounced: false,
+        lastFinishAnnounced: false,
+        allFinishedAnnounced: false,
+        winnerFinishTime: null,
+        finishers: [],
+        bannerCrossings: [],
+        activeSectorId: route.sectors[0]?.id || 's1',
+        tacticalStatusText: 'Smart Trainer SIM Mode Active',
+        lastHarmonyZeroTime: -999,
+        final600Slowed: false,
+        feedStationsMeters,
+        announcedFeedStations: new Set<number>(),
+        yellCooldownSec: 0,
+      };
+
+      setPlayerState({ ...player });
+      setAllRidersState([...initialRiders]);
+      setGroupsState(simRef.current.groups);
+      setCommentaryState(simRef.current.commentary);
+      setFinishersState([]);
+      setYellCooldownSec(0);
+      setSelectedRiderId(player.id);
+      resetSmoothedTilt();
+      powerSamplesRef.current = [];
+      setIsStageRaceEditorOpen(false);
+      setWizardStep('none');
+      setBriefingContext(null);
+      setGameState('playing');
+      soundManager.playAttackChime();
+    },
+    []
+  );
+
+  const openTourStageBriefing = useCallback(
+    (
+      saveData: StageRaceSaveData,
+      source: 'new-tour' | 'next-stage' | 'resume-between' | 'restart-stage'
+    ) => {
+      const stageIdx = Math.min(Math.max(0, saveData.currentStageIndex), saveData.tour.stages.length - 1);
+      const stage = saveData.tour.stages[stageIdx];
+      if (!stage || !stage.route) return;
+      setActiveRoute(stage.route);
+      setActiveRouteState(stage.route);
+      setIsStageRaceEditorOpen(false);
+      setWizardStep('none');
+      setBriefingContext({
+        mode: 'stage-race',
+        saveData,
+        route: stage.route,
+        source,
+      });
+    },
+    []
+  );
+
+  const handleLaunchNewTour = useCallback(
+    (tour: StageRaceDefinition, teamSelectionParam?: StageRaceTeamSelection) => {
+      const chosenSelection: StageRaceTeamSelection = {
+        ...(teamSelectionParam || stageRaceTeamSelection),
+        division: tourDivision,
+      };
+      setStageRaceTeamSelection(chosenSelection);
+      try {
+        localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(chosenSelection));
+      } catch {}
+
+      const readyTour: StageRaceDefinition = {
+        ...tour,
+        stages: tour.stages.map((s, idx) => ({
+          ...s,
+          stageNumber: idx + 1,
+          route: s.route ? compactRouteForStorage(s.route) : null,
+        })),
+      };
+      const { lockedRoster, initialStats } = createTourLockedRosterFromTeamSelection(
+        chosenSelection,
+        tourDivision
+      );
+      const leadDef = lockedRoster.find((r) => r.isPlayer) || lockedRoster[0];
+      const saveData: StageRaceSaveData = {
+        version: 1,
+        division: tourDivision,
+        tour: readyTour,
+        currentStageIndex: 0,
+        phase: 'between-stages',
+        playerRiderId: leadDef?.id || chosenSelection.riderIds[0] || selectedPlayerRiderId,
+        focusedRiderId: leadDef?.id,
+        teamSelection: chosenSelection,
+        difficulty,
+        lockedRoster,
+        riderStats: initialStats,
+        completedStages: [],
+        updatedAt: Date.now(),
+      };
+      const persisted = saveStageRace(saveData, tourDivision);
+      setSavedToursByDivision((prev) => ({ ...prev, [tourDivision]: persisted.saved }));
+      openTourStageBriefing(persisted.saved, 'new-tour');
+    },
+    [stageRaceTeamSelection, selectedPlayerRiderId, difficulty, tourDivision, openTourStageBriefing]
+  );
+
+  const handleFocusRiderCamera = useCallback((riderId: string) => {
+    soundManager.playClick();
+    setSelectedRiderId(riderId);
+  }, []);
+
+  const findCanvasTeammateHit = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      const canvas = canvasRef.current;
+      if (!canvas || gameState === 'title') return null;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+
+      const canvasX = ((e.clientX - rect.left) * canvas.width) / rect.width;
+      const canvasY = ((e.clientY - rect.top) * canvas.height) / rect.height;
+
+      const riders = simRef.current.riders;
+      const activeRider =
+        riders.find((r) => r.id === selectedRiderId) ||
+        riders.find((r) => r.isPlayer) ||
+        riders[0];
+      if (!activeRider) return null;
+
+      const finishMeters = getActiveRoute().totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+      const cameraDistance = computeRaceCameraDistance(activeRider, finishMeters);
+
+      return findClickedUserTeammateAtPoint({
+        x: canvasX,
+        y: canvasY,
+        width: canvas.width,
+        height: canvas.height,
+        cameraDistance,
+        riders,
+        zoom,
+        userTeamName: activeRider.team,
+      });
+    },
+    [gameState, selectedRiderId, zoom]
+  );
+
+  const handleCanvasClick = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      const hit = findCanvasTeammateHit(e);
+      if (hit) {
+        handleFocusRiderCamera(hit.id);
+      }
+    },
+    [findCanvasTeammateHit, handleFocusRiderCamera]
+  );
+
+  const handleCanvasMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      const hit = findCanvasTeammateHit(e);
+      const hoveringSwitchable = Boolean(hit && !hit.isPlayer);
+      setIsHoveringCanvasTeammate((prev) => (prev === hoveringSwitchable ? prev : hoveringSwitchable));
+    },
+    [findCanvasTeammateHit]
+  );
+
+  const handleSaveAndExitTour = useCallback(() => {
+    const active = activeTourSaveRef.current;
+    if (!active) {
+      setGameState('title');
+      setWizardStep('none');
+      return;
+    }
+
+    const stageIdx = Math.min(Math.max(0, active.currentStageIndex), active.tour.stages.length - 1);
+    const currentStage = active.tour.stages[stageIdx];
+    const currentFocusedId = simRef.current.riders.find((r) => r.isPlayer)?.id || active.focusedRiderId;
+
+    let updatedSave: StageRaceSaveData;
+    if (pendingTourStageResult || gameState === 'gameover') {
+      updatedSave = {
+        ...active,
+        focusedRiderId: currentFocusedId,
+        phase: active.currentStageIndex >= active.tour.stages.length ? 'completed' : 'between-stages',
+        midStageSnapshot: undefined,
+        updatedAt: Date.now(),
+      };
+    } else {
+      const midSnapshot = buildMidStageSnapshot({
+        stageNumber: currentStage?.stageNumber || stageIdx + 1,
+        elapsedSeconds: simRef.current.elapsedSeconds,
+        winnerFinishTime: simRef.current.winnerFinishTime,
+        lastKomAnnounced: simRef.current.lastKomAnnounced,
+        lastFinishAnnounced: simRef.current.lastFinishAnnounced,
+        allFinishedAnnounced: simRef.current.allFinishedAnnounced,
+        activeSectorId: simRef.current.activeSectorId,
+        tacticalStatusText: simRef.current.tacticalStatusText,
+        final600Slowed: simRef.current.final600Slowed,
+        feedStationsMeters: simRef.current.feedStationsMeters,
+        announcedFeedStations: simRef.current.announcedFeedStations,
+        playerTeamOrder: playerTeamOrderRef.current,
+        finishers: simRef.current.finishers,
+        bannerCrossings: simRef.current.bannerCrossings,
+        commentary: simRef.current.commentary,
+        riders: simRef.current.riders,
+        yellCooldownSec: simRef.current.yellCooldownSec,
+      });
+      updatedSave = {
+        ...active,
+        focusedRiderId: currentFocusedId,
+        phase: 'mid-stage',
+        midStageSnapshot: midSnapshot,
+        updatedAt: Date.now(),
+      };
+    }
+
+    const saveDivision = inferTourDivision(updatedSave);
+    updatedSave.division = saveDivision;
+    const res = saveStageRace(updatedSave, saveDivision);
+    setSavedToursByDivision((prev) => ({ ...prev, [saveDivision]: res.saved }));
+    activeTourSaveRef.current = null;
+    setActiveTourSave(null);
+    setPendingTourStageResult(null);
+    setWizardStep('none');
+    setGameState('title');
+  }, [gameState, pendingTourStageResult]);
+
+  const handleFinalizeCurrentTourStage = useCallback(() => {
+    const active = activeTourSaveRef.current;
+    if (!active) {
+      setGameState('gameover');
+      return;
+    }
+
+    const stageIdx = Math.min(Math.max(0, active.currentStageIndex), active.tour.stages.length - 1);
+    const stage = active.tour.stages[stageIdx];
+    const stageRoute = stage?.route || getActiveRoute();
+    const stageDistKm = stageRoute.totalDistanceKm;
+    const finishPts = resolveStageFinishPoints(stageRoute);
+
+    const { updatedStats, stageResult } = finalizeStageForTour({
+      stageNumber: stage?.stageNumber || stageIdx + 1,
+      stageName: stage?.name || `Stage ${stageIdx + 1}`,
+      stageDistanceKm: stageDistKm,
+      previousStats: active.riderStats,
+      lockedRoster: active.lockedRoster,
+      riders: simRef.current.riders,
+      finishers: simRef.current.finishers,
+      bannerCrossings: simRef.current.bannerCrossings,
+      finishPointsType: finishPts.finishPointsType,
+      finishKomCategory: finishPts.finishKomCategory,
+    });
+
+    const nextStageIndex = stageIdx + 1;
+    const isFinalTourStage = nextStageIndex >= active.tour.stages.length;
+    const saveDivision = inferTourDivision(active);
+
+    const nextSave: StageRaceSaveData = {
+      ...active,
+      division: saveDivision,
+      currentStageIndex: nextStageIndex,
+      phase: isFinalTourStage ? 'completed' : 'between-stages',
+      riderStats: updatedStats,
+      completedStages: [...active.completedStages, stageResult],
+      midStageSnapshot: undefined,
+      updatedAt: Date.now(),
+    };
+
+    const res = saveStageRace(nextSave, saveDivision);
+    setSavedToursByDivision((prev) => ({ ...prev, [saveDivision]: res.saved }));
+    activeTourSaveRef.current = res.saved;
+    setActiveTourSave(res.saved);
+    setPendingTourStageResult(stageResult);
+    setGameState('gameover');
+  }, []);
+
+  const handleStartNextTourStage = useCallback(() => {
+    const active = activeTourSaveRef.current;
+    if (!active) return;
+    if (active.currentStageIndex >= active.tour.stages.length) {
+      setGameState('title');
+      setWizardStep('none');
+      return;
+    }
+    openTourStageBriefing(active, 'next-stage');
+  }, [openTourStageBriefing]);
+
+  const handleResumeSavedTour = useCallback(() => {
+    const save = savedToursByDivision[tourDivision] || loadStageRace(tourDivision);
+    if (!save || save.phase === 'completed') return;
+    const isMidStage = save.phase === 'mid-stage' && Boolean(save.midStageSnapshot);
+    if (isMidStage) {
+      launchTourStage(save, true);
+    } else {
+      openTourStageBriefing(save, 'resume-between');
+    }
+  }, [savedToursByDivision, tourDivision, launchTourStage, openTourStageBriefing]);
+
+  const handleDiscardSavedTour = useCallback(() => {
+    clearStageRace(tourDivision);
+    setSavedToursByDivision((prev) => ({ ...prev, [tourDivision]: null }));
+  }, [tourDivision]);
+
+  const handleSaveRouteToLibrary = useCallback((route: CourseRoute) => {
+    const res = upsertSavedRoute(route);
+    setSavedRoutes(res.routes);
+    if (!res.error && res.savedRoute.id === activeRoute.id) {
+      setActiveRoute(res.savedRoute);
+      setActiveRouteState(res.savedRoute);
+      try {
+        localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(res.savedRoute));
+      } catch {}
+    }
+    return { savedRoute: res.savedRoute, error: res.error };
+  }, [activeRoute.id]);
+
+  const handleDeleteSavedRoute = useCallback((routeId: string) => {
+    const nextSaved = deleteSavedRoute(routeId);
+    setSavedRoutes(nextSaved);
+    if (activeRoute.id === routeId) {
+      const fallback = nextSaved[0] || DEFAULT_GPX_ROUTES[0] || CLASSIC_ROUTE;
+      setActiveRoute(fallback);
+      setActiveRouteState(fallback);
+      try {
+        localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compactRouteForStorage(fallback)));
+      } catch {}
+    }
+  }, [activeRoute.id]);
+
+  const handleApplyRoute = useCallback((newRoute: CourseRoute, shouldSaveToLibrary = false) => {
+    let resolved = newRoute;
+    if (shouldSaveToLibrary) {
+      const res = upsertSavedRoute(newRoute);
+      setSavedRoutes(res.routes);
+      resolved = res.savedRoute;
+    }
+    const compacted = compactRouteForStorage(resolved);
+
+    // If editing a stage inside the Stage Race Editor, update that stage instead of switching standalone route
+    if (editingTourStageId) {
+      setTourDraft((prev) => ({
+        ...prev,
+        stages: prev.stages.map((s) =>
+          s.id === editingTourStageId ? { ...s, route: compacted } : s
+        ),
+      }));
+      setEditingTourStageId(null);
+      setIsRouteEditorOpen(false);
+      setRouteToEditInBuilder(null);
+      setIsStageRaceEditorOpen(true);
+      return;
+    }
+
+    setActiveRoute(compacted);
+    setActiveRouteState(compacted);
+    try {
+      localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
+    } catch {}
+    setIsRouteEditorOpen(false);
+    setRouteToEditInBuilder(null);
+  }, [editingTourStageId]);
+
+  const pauseGame = useCallback(() => {
+    setGameState((prev) => (prev === 'playing' ? 'paused' : 'playing'));
+  }, []);
+
+  const handleYellToPull = useCallback(() => {
+    if (simRef.current.yellCooldownSec > 0) return;
+    const player = simRef.current.riders.find((r) => r.isPlayer);
+    if (!player || player.hasFinished) return;
+
+    const result = triggerYellToPull(player.id, simRef.current.groups, simRef.current.riders);
+    if (result.eligibleCount === 0) return;
+
+    simRef.current.yellCooldownSec = YELL_TO_PULL_COOLDOWN_SECONDS;
+    setYellCooldownSec(YELL_TO_PULL_COOLDOWN_SECONDS);
+
+    if (result.convertedRiderIds.length > 0) {
+      soundManager.playAttackChime();
+    } else {
+      soundManager.playWarningBeep();
+    }
+
+    simRef.current.commentary.push({
+      id: `yell-${Date.now()}`,
+      timestampSec: simRef.current.elapsedSeconds,
+      distanceKm: player.distance / 1000,
+      message: result.message,
+      importance: result.convertedRiderIds.length > 0 ? 'attack' : 'normal',
+    });
+
+    setPlayerState({ ...player });
+    setAllRidersState([...simRef.current.riders]);
+    setGroupsState([...simRef.current.groups]);
+    setCommentaryState([...simRef.current.commentary]);
+  }, []);
+
+  // Zoom controls helper callbacks
+  const handleZoomIn = useCallback(() => {
+    setZoom((prev) => Math.min(2.5, Math.round((prev + 0.2) * 10) / 10));
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    setZoom((prev) => Math.max(0.4, Math.round((prev - 0.2) * 10) / 10));
+  }, []);
+
+  const handleResetZoom = useCallback(() => {
+    setZoom(1.0);
+  }, []);
+
+  // Canvas Mouse Wheel Zoom Listener
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setZoom((prev) => {
+        const delta = e.deltaY < 0 ? 0.15 : -0.15;
+        const next = Math.max(0.4, Math.min(2.5, prev + delta));
+        return Math.round(next * 100) / 100;
+      });
+    };
+
+    canvas.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      canvas.removeEventListener('wheel', handleWheel);
+    };
+  }, []);
+
+  // Keyboard shortcut listener (1-4 mapped to Team Orders; always 1x real-time simulation)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (gameState === 'title') {
+          startGame(selectedArchetype);
+        } else if (gameState === 'playing' || gameState === 'paused') {
+          pauseGame();
+        }
+      } else if (e.code === 'KeyP' || e.code === 'Escape') {
+        if (gameState === 'playing' || gameState === 'paused') {
+          pauseGame();
+        }
+      } else if (e.code === 'KeyM') {
+        const muted = soundManager.toggleMute();
+        setIsMuted(muted);
+      } else if (e.code === 'Digit1' && gameState === 'playing') {
+        handleSetTeamOrder('work');
+      } else if (e.code === 'Digit2' && gameState === 'playing') {
+        handleSetTeamOrder('sit-in');
+      } else if (e.code === 'Digit3' && gameState === 'playing') {
+        handleSetTeamOrder('chase');
+      } else if (e.code === 'Digit4' && gameState === 'playing') {
+        handleSetTeamOrder('break');
+      } else if (e.code === 'KeyY' && gameState === 'playing') {
+        handleYellToPull();
+      } else if (e.code === 'KeyL') {
+        setIsLeaderboardOpen((prev) => !prev);
+      } else if (e.key === '+' || e.key === '=' || e.code === 'KeyZ') {
+        handleZoomIn();
+      } else if (e.key === '-' || e.key === '_' || e.code === 'KeyX') {
+        handleZoomOut();
+      } else if (e.key === '0') {
+        handleResetZoom();
+      } else if (e.code === 'KeyF' && e.shiftKey) {
+        const liveFinishMeters = getActiveRoute().totalDistanceKm * 1000;
+        simRef.current.riders.forEach((r, idx) => {
+          r.distance = Math.max(0, liveFinishMeters - 150 + (20 - idx) * 3);
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    gameState,
+    selectedArchetype,
+    startGame,
+    pauseGame,
+    handleSetTeamOrder,
+    handleYellToPull,
+    handleZoomIn,
+    handleZoomOut,
+    handleResetZoom,
+  ]);
+
+  // Main 60 Hz Simulation & Canvas Animation Loop
+  useEffect(() => {
+    let animId: number;
+    let lastTime = performance.now();
+    let throttledUiTimer = 0;
+
+    const loop = (currentTime: number) => {
+      const rawDt = (currentTime - lastTime) / 1000;
+      lastTime = currentTime;
+      const dt = Math.min(rawDt, 0.05); // Clamped delta time to avoid tunneling
+
+      if (gameState === 'playing') {
+        const simDt = dt; // Always 1x real-time speed for indoor smart trainer racing
+        simRef.current.elapsedSeconds += simDt;
+        if (simRef.current.yellCooldownSec > 0) {
+          simRef.current.yellCooldownSec = Math.max(0, simRef.current.yellCooldownSec - simDt);
+        }
+
+        const riders = simRef.current.riders;
+        setRaceCommentTime(riders, simRef.current.elapsedSeconds);
+
+        // 1. Calculate drafting benefits and peloton groups
+        for (const rider of riders) {
+          const draftInfo = calculateRiderDraft(rider, riders);
+          rider.draftBenefit = draftInfo.draftBenefit;
+        }
+
+        const groups = partitionPelotonGroups(riders, simRef.current.groups);
+        updateGroup1LeaderTracking(riders, groups, simDt);
+        updateGroupPacelines(groups, riders, simDt, playerTeamOrderRef.current);
+        updateTacticalLanes(riders, groups);
+        simRef.current.groups = groups;
+
+        // Check for collapsed group harmony (<= 5 pts) in multi-rider group and announce commentary alert
+        const activePlayerForHarmony = riders.find((r) => r.isPlayer);
+        const playerGroup = activePlayerForHarmony
+          ? groups.find((g) => g.riderIds.includes(activePlayerForHarmony.id))
+          : undefined;
+        if (playerGroup && playerGroup.riderIds.length > 2 && (playerGroup.harmony ?? 100) <= 5) {
+          if (simRef.current.elapsedSeconds - (simRef.current.lastHarmonyZeroTime ?? -999) > 25.0) {
+            simRef.current.lastHarmonyZeroTime = simRef.current.elapsedSeconds;
+            soundManager.playWarningBeep();
+            simRef.current.commentary.push({
+              id: `harmony-collapse-${Date.now()}`,
+              timestampSec: simRef.current.elapsedSeconds,
+              distanceKm: riders[0].distance / 1000,
+              message: '⚠️ Group harmony has collapsed to 0%! Working riders are furious and looking to attack!',
+              importance: 'warning',
+            });
+          }
+        }
+
+        // 2. Step Smart Trainer player watts & AI rider decisions
+        const liveRoute = getActiveRoute();
+        const routeFinishMeters = liveRoute.totalDistanceKm * 1000;
+        const routeBanners = resolveRouteBanners(liveRoute);
+        const prevDistances: Record<string, number> = {};
+        for (const r of riders) {
+          prevDistances[r.id] = r.distance;
+        }
+
+        for (const rider of riders) {
+          const currentSector = getSectorAtDistance(rider.distance);
+          rider.currentGradient = getGradientAtDistance(rider.distance);
+
+          if (rider.isPlayer) {
+            if (simRef.current.activeSectorId !== currentSector.id) {
+              simRef.current.activeSectorId = currentSector.id;
+            }
+
+            const trainerProfile = userPowerProfileRef.current;
+            const liveBle = bleStateRef.current;
+
+            rider.isTrainerControlled = true;
+            const rawInputWatts =
+              liveBle.trainerStatus === 'connected'
+                ? liveBle.rawPowerWatts
+                : virtualTrainerWattsRef.current;
+
+            const sampleNowMs = performance.now();
+            powerSamplesRef.current.push({ timestampMs: sampleNowMs, watts: rawInputWatts });
+            if (powerSamplesRef.current.length > 240) {
+              const cutoffMs = sampleNowMs - 4500;
+              powerSamplesRef.current = powerSamplesRef.current.filter(
+                (s) => s.timestampMs >= cutoffMs
+              );
+            }
+
+            const smoothedRealWatts =
+              liveBle.trainerStatus === 'connected' && trainerProfile.powerSmoothingSeconds === 3
+                ? computeSmoothedPower(powerSamplesRef.current, sampleNowMs, 3)
+                : Math.max(0, Math.round(rawInputWatts));
+
+            rider.realTrainerWatts = smoothedRealWatts;
+
+            const scaledProWatts = scaleRealWattsToPro(smoothedRealWatts, trainerProfile, {
+              criticalPower: rider.criticalPower,
+              maxSprintPower: rider.maxSprintPower,
+              wPrimeMax: rider.wPrimeMax,
+            });
+
+            rider.targetPower = scaledProWatts;
+            rider.sprintElapsedSeconds = 0;
+
+            if ((rider.attackCooldown ?? 0) > 0) {
+              rider.attackCooldown = Math.max(0, (rider.attackCooldown ?? 0) - simDt);
+            }
+
+            const prevPlayerRole = rider.targetRole;
+            if (scaledProWatts >= rider.criticalPower * 1.28) {
+              rider.targetRole = 'attack';
+              if (prevPlayerRole !== 'attack' && (rider.attackCooldown ?? 0) <= 0) {
+                rider.attackCooldown = 20;
+                const reaction = triggerTacticalAttackResponse(rider.id, groups, riders);
+                triggerChaseMotivation(rider.id, groups, riders);
+                soundManager.playAttackChime();
+                if (reaction.isDangerous) {
+                  const jumpersMsg =
+                    reaction.reactingRiderNames.length > 0
+                      ? ` ${reaction.reactingRiderNames.join(' & ')} jump to follow!`
+                      : '';
+                  simRef.current.commentary.push({
+                    id: `attack-${rider.id}-${Date.now()}`,
+                    timestampSec: simRef.current.elapsedSeconds,
+                    distanceKm: rider.distance / 1000,
+                    message: `⚡ You surged to ${Math.round(scaledProWatts)}W!${jumpersMsg} The peloton organizes the chase!`,
+                    importance: 'attack',
+                  });
+                }
+              }
+            } else if (scaledProWatts >= rider.criticalPower * 0.88) {
+              rider.targetRole = 'pull';
+            } else {
+              rider.targetRole = 'draft';
+            }
+
+            // Posture driven by scaled effort & road gradient
+            if (smoothedRealWatts <= 5 && rider.currentGradient < -0.03) {
+              rider.posture = 'super-tuck';
+            } else if (
+              rider.currentGradient > 0.08 ||
+              scaledProWatts >= rider.maxSprintPower * 0.85
+            ) {
+              rider.posture = 'standing';
+            } else if (scaledProWatts >= rider.criticalPower * 1.15 || rider.speed > 13.0) {
+              rider.posture = 'drops';
+            } else {
+              rider.posture = 'hoods';
+            }
+
+            const powerStep = (scaledProWatts - rider.power) * Math.min(1.0, 10.0 * simDt);
+            rider.power =
+              smoothedRealWatts === 0 && rider.power < 4 ? 0 : Math.max(0, rider.power + powerStep);
+
+            simRef.current.tacticalStatusText = `Smart Trainer: ${smoothedRealWatts}W You → ${Math.round(rider.power)}W Pro`;
+
+            // Send live Indoor Bike Simulation (FTMS 0x11 SIM Mode) parameters:
+            // Grade (%), dynamic drafting Wind Resistance (Cw), and realistic Surface Rolling Resistance (Crr)
+            bluetoothCyclingManager.sendSimulationUpdate({
+              gradeDecimal: rider.currentGradient,
+              crr: getCrrForRoadType(currentSector.roadType),
+              cdaBase: rider.cdaBase,
+              posture: rider.posture,
+              altitudeMeters: getElevationAtDistance(rider.distance, liveRoute),
+              draftBenefit: rider.draftBenefit,
+              surface: currentSector.roadType || 'tarmac',
+              gradeScalePercent: trainerProfile.trainerDifficultyPercent,
+            });
+          } else {
+            rider.isTrainerControlled = false;
+            // AI Rider decisions (both rivals and AI teammates)
+            const prevRole = rider.targetRole;
+            const distToGoAi = Math.max(0, activeRoute.totalDistanceKm * 1000 - rider.distance);
+            if (distToGoAi <= 1200 && rider.targetRole === 'attack') {
+              rider.sprintElapsedSeconds = (rider.sprintElapsedSeconds ?? 0) + simDt;
+            } else {
+              rider.sprintElapsedSeconds = 0;
+            }
+            const aiDecision = updateAiRiderDecisions(
+              rider,
+              riders,
+              groups,
+              simDt,
+              playerTeamOrderRef.current,
+              routeBanners
+            );
+            rider.targetPower = aiDecision.targetPower;
+            rider.posture = aiDecision.posture;
+            rider.targetRole = aiDecision.role;
+
+            if (aiDecision.role === 'attack' && prevRole !== 'attack') {
+              const reaction = triggerTacticalAttackResponse(rider.id, groups, riders);
+              soundManager.playAttackChime();
+              if (reaction.isDangerous) {
+                const jumpersMsg =
+                  reaction.reactingRiderNames.length > 0
+                    ? ` ${reaction.reactingRiderNames.join(' & ')} mark the jump!`
+                    : '';
+                simRef.current.commentary.push({
+                  id: `attack-${rider.id}-${Date.now()}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: rider.distance / 1000,
+                  message: `⚡ ${rider.name} attacked!${jumpersMsg} Chase group rallies!`,
+                  importance: 'attack',
+                });
+              } else {
+                simRef.current.commentary.push({
+                  id: `attack-${rider.id}-${Date.now()}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: rider.distance / 1000,
+                  message: `⚡ ${rider.name} attacked off the front! The pack lets the break go.`,
+                  importance: 'attack',
+                });
+              }
+            }
+
+            if (aiDecision.triggerEmoji) {
+              const isHighPriority =
+                aiDecision.triggerEmoji === '😠' ||
+                aiDecision.triggerEmoji === '😤' ||
+                aiDecision.triggerEmoji === '⚡' ||
+                aiDecision.triggerEmoji === '💧';
+              if (!rider.statusEmoji || rider.statusEmoji === '🚴' || isHighPriority) {
+                rider.statusEmoji = aiDecision.triggerEmoji;
+                rider.statusEmojiTimer = 2.5;
+              }
+            }
+            if (aiDecision.speech) {
+              const isHighPriority =
+                aiDecision.speech.includes('dragging') ||
+                aiDecision.speech.includes('sitting in') ||
+                aiDecision.speech.includes('gone') ||
+                aiDecision.speech.includes('Attacking') ||
+                aiDecision.speech.includes('Breaking');
+              if (!rider.recentSpeech || isHighPriority) {
+                rider.recentSpeech = aiDecision.speech;
+                rider.recentSpeechTimer = 2.5;
+              }
+            }
+
+            const powerDelta = (rider.targetPower - rider.power) * Math.min(1.0, 3.0 * simDt);
+            rider.power += powerDelta;
+          }
+
+          // 3. Update Physiology (AI riders track W' & Glycogen; Player W' & Glycogen are up to human rider)
+          const currentDifficulty = simRef.current.difficulty || difficulty;
+          const aiDrainMultiplier = getDifficultyAiDrainMultiplier(currentDifficulty);
+
+          if (rider.isPlayer) {
+            rider.isBonked = false;
+            rider.bonkTimer = 0;
+            rider.wPrimeBal = rider.wPrimeMax;
+            rider.glycogenPercent = 100;
+            const realW = rider.realTrainerWatts ?? 0;
+            const uCp = userPowerProfileRef.current.userCpWatts;
+            rider.aboveCpKjBurned =
+              (rider.aboveCpKjBurned ?? 0) + (Math.max(0, realW - uCp) * simDt) / 1000;
+          } else {
+            if (rider.isBonked) {
+              rider.bonkTimer -= simDt;
+              rider.power = Math.min(rider.power, rider.criticalPower * 0.65);
+              if (rider.bonkTimer <= 0 && rider.wPrimeBal > rider.wPrimeMax * 0.25) {
+                rider.isBonked = false;
+                rider.statusEmoji = null;
+              }
+            }
+
+            const wResult = updateWPrimeBalance({
+              currentWPrime: rider.wPrimeBal,
+              wPrimeMax: rider.wPrimeMax,
+              criticalPower: rider.criticalPower,
+              powerWatts: rider.power,
+              dtSeconds: simDt,
+              glycogenPercent: rider.glycogenPercent,
+              drainMultiplier: aiDrainMultiplier,
+            });
+
+            rider.wPrimeBal = wResult.newWPrime;
+
+            if (wResult.isDepleted && !rider.isBonked) {
+              rider.isBonked = true;
+              rider.bonkTimer = 20.0;
+              rider.statusEmoji = '💧';
+              rider.statusEmojiTimer = 5.0;
+            }
+
+            const metab = updateMetabolism({
+              powerWatts: rider.power,
+              dtSeconds: simDt,
+              currentGlycogenPercent: rider.glycogenPercent,
+              weightKg: rider.weightKg,
+              glycogenMultiplier: rider.glycogenMultiplier,
+              drainMultiplier: aiDrainMultiplier,
+            });
+            rider.glycogenPercent = metab.nextGlycogenPercent;
+
+            if (rider.gelCooldown > 0) rider.gelCooldown = Math.max(0, rider.gelCooldown - simDt);
+            const distToGoAi = Math.max(0, activeRoute.totalDistanceKm * 1000 - rider.distance);
+            tryConsumeAiGel(rider, distToGoAi);
+          }
+
+          // Heart Rate (use real BLE HRM when connected for the player rider)
+          const liveBleHr = bleStateRef.current.heartRateBpm;
+          if (
+            rider.isPlayer &&
+            liveBleHr !== null &&
+            liveBleHr > 0 &&
+            (bleStateRef.current.hrStatus === 'connected' ||
+              bleStateRef.current.trainerStatus === 'connected')
+          ) {
+            rider.heartRate = liveBleHr;
+          } else {
+            rider.heartRate = estimateHeartRate({
+              powerWatts: rider.power,
+              criticalPower: rider.criticalPower,
+              wPrimePercent: (rider.wPrimeBal / rider.wPrimeMax) * 100,
+              currentHr: rider.heartRate,
+              dtSeconds: simDt,
+            });
+          }
+
+          if (rider.statusEmojiTimer > 0) {
+            rider.statusEmojiTimer -= simDt;
+            if (rider.statusEmojiTimer <= 0) rider.statusEmoji = null;
+          }
+          if (rider.recentSpeechTimer > 0) {
+            rider.recentSpeechTimer -= simDt;
+            if (rider.recentSpeechTimer <= 0) rider.recentSpeech = null;
+          }
+
+          // Group pull timer
+          const myGroup = groups.find((g) => g.riderIds.includes(rider.id));
+          if (myGroup && myGroup.leaderId === rider.id && myGroup.riderIds.length > 1) {
+            rider.pullTimer += simDt;
+          } else {
+            rider.pullTimer = 0;
+          }
+
+          // 4. Step Mechanical Physics (Acceleration, Speed, Distance)
+          const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
+          const roadCrr = getCrrForRoadType(currentSector.roadType);
+          const physStep = stepPhysics({
+            speedMps: rider.speed,
+            powerWatts: rider.power,
+            totalMassKg: rider.weightKg + rider.bikeWeightKg,
+            gradient: rider.currentGradient,
+            cdaBase: rider.cdaBase,
+            draftReduction: rider.draftBenefit,
+            posture: rider.posture,
+            dtSeconds: simDt,
+            isHairpinZone: isHairpin,
+            crr: roadCrr,
+          });
+
+          rider.speed = physStep.nextSpeedMps;
+          rider.distance += physStep.distanceTraveledMeters;
+
+          // Check Feed Zone musette pickup for AI riders (+1 Gel refill per crossed Feed Station)
+          if (!rider.isPlayer && simRef.current.feedStationsMeters.length > 0) {
+            const pickup = checkRiderFeedStationPickup(
+              rider,
+              simRef.current.feedStationsMeters
+            );
+            if (pickup.collectedCount > 0) {
+              const lastKm = pickup.collectedKm[pickup.collectedKm.length - 1];
+              if (!simRef.current.announcedFeedStations.has(lastKm)) {
+                simRef.current.announcedFeedStations.add(lastKm);
+                simRef.current.commentary.push({
+                  id: `fz-ai-${lastKm}-${Date.now()}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: lastKm,
+                  message: `Feed Zone (${lastKm.toFixed(1)}km): ${rider.name} & peloton collect musettes (+1 Gel).`,
+                  importance: 'normal',
+                });
+              }
+            }
+          }
+
+          // Cadence & pedal animation (uses real BLE cadence if available, or 0 rpm when coasting on trainer)
+          if (rider.isPlayer) {
+            const bleCad = bleStateRef.current.cadenceRpm;
+            if (bleStateRef.current.trainerStatus === 'connected' && bleCad !== null) {
+              rider.cadence = bleCad;
+            } else if ((rider.realTrainerWatts ?? 0) <= 2) {
+              rider.cadence = 0;
+            } else {
+              rider.cadence = Math.min(125, Math.max(65, (rider.speed / 10.0) * 90));
+            }
+          } else {
+            rider.cadence = Math.min(125, Math.max(65, (rider.speed / 10.0) * 90));
+          }
+          const pedalRps = rider.cadence / 60;
+          rider.pedalAngle = (rider.pedalAngle + pedalRps * 2 * Math.PI * simDt) % (2 * Math.PI);
+
+          // Smooth lateral steering towards lane target (e.g. 0.70 shoulder on drop-back, -0.65 on attack)
+          const targetLane = rider.pacelineLaneTarget ?? 0;
+          const laneDelta = (targetLane - rider.laneOffset) * Math.min(1.0, 3.5 * simDt);
+          rider.laneOffset += laneDelta;
+        }
+
+        // 4b. Smooth compression & wheel-spacing regulation (no distance teleports)
+        applyPacelineCollisionAutoBrake(riders, simDt);
+
+        // 5. KOM & Intermediate Sprint Banner Crossings + Commentary checks
+        const bannerEvents = evaluateBannerCrossings(
+          routeBanners,
+          prevDistances,
+          riders,
+          simRef.current.bannerCrossings
+        );
+        for (const evt of bannerEvents) {
+          if (evt.firstCrossedByBanner) {
+            if (evt.bannerType === 'kom') {
+              simRef.current.lastKomAnnounced = true;
+              soundManager.playCowBell();
+              const catLabel = KOM_CATEGORY_LABELS[evt.category || 'cat3'];
+              const topSummary = evt.awards
+                .slice(0, 3)
+                .map((a) => `#${a.position} ${getRiderLastName(a.riderName)} (${a.points}pts)`)
+                .join(', ');
+              simRef.current.commentary.push({
+                id: `kom-${evt.bannerId}-${Date.now()}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: evt.distanceKm,
+                message: `🔴 KOM (${catLabel} · ${evt.bannerName}) at ${evt.distanceKm.toFixed(1)}km: ${topSummary || 'Crested!'}`,
+                importance: 'climb',
+              });
+            } else {
+              soundManager.playAttackChime();
+              const topSummary = evt.awards
+                .slice(0, 3)
+                .map(
+                  (a) =>
+                    `#${a.position} ${getRiderLastName(a.riderName)} (${a.points}pts${
+                      a.bonusSeconds > 0 ? `/-${a.bonusSeconds}s` : ''
+                    })`
+                )
+                .join(', ');
+              simRef.current.commentary.push({
+                id: `sprint-${evt.bannerId}-${Date.now()}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: evt.distanceKm,
+                message: `🟢 SPRINT (${evt.bannerName}) at ${evt.distanceKm.toFixed(1)}km: ${topSummary || 'Crossed!'}`,
+                importance: 'attack',
+              });
+            }
+          }
+        }
+
+        // 5b. Finish Line Crossing Evaluation (Riders finish individually; UCI <3s bunch grouping applied)
+        const newlyFinishedInTick: RiderState[] = [];
+        for (const rider of riders) {
+          if (rider.distance >= routeFinishMeters && !rider.hasFinished) {
+            rider.hasFinished = true;
+            rider.finishTime = simRef.current.elapsedSeconds;
+            rider.manualOrderTimer = 0;
+            rider.manualOrderArmed = false;
+            const rank = simRef.current.finishers.length + 1;
+            rider.finishRank = rank;
+
+            let deltaSec = 0;
+            let deltaText = 'Winner';
+            if (simRef.current.winnerFinishTime === null) {
+              simRef.current.winnerFinishTime = rider.finishTime;
+              simRef.current.lastFinishAnnounced = true;
+              soundManager.playVictoryFanfare();
+            } else {
+              deltaSec = rider.finishTime - simRef.current.winnerFinishTime;
+              deltaText = `+${deltaSec.toFixed(1)}`;
+              soundManager.playFinishBell();
+            }
+
+            rider.finishDeltaText = deltaText;
+            simRef.current.finishers.push({
+              rank,
+              riderId: rider.id,
+              name: rider.name,
+              lastName: getRiderLastName(rider.name),
+              team: rider.team || 'WorldTour',
+              nationality: rider.nationality || 'FRA',
+              jerseyColor: rider.jerseyColor,
+              isPlayer: rider.isPlayer,
+              isUserTeam: rider.isUserTeam,
+              finishTimeSec: rider.finishTime,
+              deltaSeconds: deltaSec,
+              deltaText,
+              phenotype: rider.phenotype,
+            });
+            newlyFinishedInTick.push(rider);
+          }
+
+          // Once finished, drop effort to coasting pace
+          if (rider.hasFinished) {
+            rider.targetPower = Math.min(rider.targetPower, 160);
+          }
+        }
+
+        if (newlyFinishedInTick.length > 0) {
+          const uciFinishers = applyUciThreeSecondRule(simRef.current.finishers);
+          simRef.current.finishers = uciFinishers;
+          const uciMap = new Map(uciFinishers.map((f) => [f.riderId, f]));
+          for (const r of riders) {
+            const uciFin = uciMap.get(r.id);
+            if (uciFin) {
+              r.finishDeltaText = uciFin.deltaText;
+            }
+          }
+
+          const currentTour = activeTourSaveRef.current;
+          const activeStageLabel = currentTour
+            ? `Stage ${currentTour.currentStageIndex + 1}`
+            : 'the Stage';
+
+          for (const finRider of newlyFinishedInTick) {
+            const uciFin = uciMap.get(finRider.id);
+            const rank = uciFin?.rank || finRider.finishRank || 1;
+            const gapLabel = uciFin?.deltaText || finRider.finishDeltaText || 'ST';
+            if (rank === 1) {
+              simRef.current.commentary.push({
+                id: `finish-win-${finRider.id}-${Date.now()}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: routeFinishMeters / 1000,
+                message: `🏆 STAGE WINNER! ${finRider.name} powers across the line to win ${activeStageLabel}!`,
+                importance: 'finish',
+              });
+            } else {
+              simRef.current.commentary.push({
+                id: `finish-${finRider.id}-${Date.now()}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: routeFinishMeters / 1000,
+                message: `${rank === 2 ? '🥈' : rank === 3 ? '🥉' : '🏁'} #${rank} ${finRider.name} crosses the line (${gapLabel})`,
+                importance: rank <= 3 ? 'finish' : 'normal',
+              });
+            }
+          }
+        }
+
+        // When all riders finish, announce stage complete and trigger final podium / tour results
+        if (simRef.current.finishers.length >= riders.length && !simRef.current.allFinishedAnnounced) {
+          simRef.current.allFinishedAnnounced = true;
+          simRef.current.commentary.push({
+            id: `all-finished-${Date.now()}`,
+            timestampSec: simRef.current.elapsedSeconds,
+            distanceKm: routeFinishMeters / 1000,
+            message: '🏁 All riders have crossed the finish line! Official stage classification finalized.',
+            importance: 'finish',
+          });
+          if (activeTourSaveRef.current) {
+            handleFinalizeCurrentTourStage();
+          } else {
+            setGameState('gameover');
+          }
+        }
+
+        // 6. Throttled React state updates (every 100ms) to ensure butter-smooth 60fps rendering without lag
+        throttledUiTimer += rawDt;
+        if (throttledUiTimer > 0.1) {
+          throttledUiTimer = 0;
+          const player = riders.find((r) => r.isPlayer);
+          if (player) setPlayerState({ ...player });
+          setAllRidersState([...riders]);
+          setGroupsState([...groups]);
+          setCommentaryState([...simRef.current.commentary]);
+          setFinishersState([...simRef.current.finishers]);
+          setYellCooldownSec(simRef.current.yellCooldownSec);
+        }
+      }
+
+      // 7. Render Canvas Scene every frame
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const activeRider =
+            simRef.current.riders.find((r) => r.id === selectedRiderId) ||
+            simRef.current.riders.find((r) => r.isPlayer) ||
+            simRef.current.riders[0];
+          const finishMeters = getActiveRoute().totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+          const cameraDistance = computeRaceCameraDistance(activeRider, finishMeters);
+
+          renderRaceScene({
+            ctx,
+            width: canvas.width,
+            height: canvas.height,
+            cameraDistance,
+            riders: simRef.current.riders,
+            selectedRiderId,
+            zoom,
+            finishLineDistance: finishMeters,
+            finishers: simRef.current.finishers,
+          });
+        }
+      }
+
+      if (gameState === 'playing') {
+        animId = requestAnimationFrame(loop);
+      }
+    };
+
+    if (gameState === 'playing') {
+      animId = requestAnimationFrame(loop);
+    } else {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const activeRider =
+            simRef.current.riders.find((r) => r.id === selectedRiderId) ||
+            simRef.current.riders.find((r) => r.isPlayer) ||
+            simRef.current.riders[0];
+          if (activeRider) {
+            const finishMeters = getActiveRoute().totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+            renderRaceScene({
+              ctx,
+              width: canvas.width,
+              height: canvas.height,
+              cameraDistance: computeRaceCameraDistance(activeRider, finishMeters),
+              riders: simRef.current.riders,
+              selectedRiderId,
+              zoom,
+              finishLineDistance: finishMeters,
+              finishers: simRef.current.finishers,
+            });
+          }
+        }
+      }
+    }
+    return () => {
+      if (animId) cancelAnimationFrame(animId);
+    };
+  }, [gameState, selectedRiderId, zoom]);
+
+  // Handle Canvas Resize with ResizeObserver for ultra-smooth splitter dragging
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !canvas.parentElement) return;
+
+    const handleResize = () => {
+      if (canvas && canvas.parentElement) {
+        canvas.width = canvas.parentElement.clientWidth;
+        canvas.height = canvas.parentElement.clientHeight;
+        const ctx = canvas.getContext('2d');
+        const activeRider =
+          simRef.current.riders.find((r) => r.id === selectedRiderId) ||
+          simRef.current.riders.find((r) => r.isPlayer) ||
+          simRef.current.riders[0];
+        if (ctx && activeRider) {
+          const finishMeters = getActiveRoute().totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+          renderRaceScene({
+            ctx,
+            width: canvas.width,
+            height: canvas.height,
+            cameraDistance: computeRaceCameraDistance(activeRider, finishMeters),
+            riders: simRef.current.riders,
+            selectedRiderId,
+            zoom,
+            finishLineDistance: finishMeters,
+            finishers: simRef.current.finishers,
+          });
+        }
+      }
+    };
+
+    const ro = new ResizeObserver(() => {
+      handleResize();
+    });
+    ro.observe(canvas.parentElement);
+    handleResize();
+
+    window.addEventListener('resize', handleResize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  const activeSector = getSectorAtDistance(playerState.distance);
+
+  return (
+    <div className="h-screen w-screen bg-[#382315] text-stone-900 flex flex-col p-1.5 sm:p-2 select-none overflow-hidden font-sans">
+      {/* Outer Arcade Cabinet Wrapper */}
+      <div className="w-full h-full max-w-[1800px] mx-auto bg-[#fcf5e5] pixel-box p-1.5 sm:p-2 flex flex-col overflow-hidden gap-1.5">
+        {/* Top Retro Banner / Game Header (flex-shrink-0) */}
+        <header className="flex flex-wrap items-center justify-between gap-1.5 border-b-2 border-amber-950 pb-1.5 bg-amber-100/70 p-1.5 flex-shrink-0">
+          {/* Logo & Subtitle */}
+          <div className="flex items-center gap-2">
+            <span className="text-xl">🚴</span>
+            <div>
+              <div className="font-pixel text-xs sm:text-sm text-amber-950 flex items-center gap-1.5 flex-wrap">
+                VELOPIXEL <span className="text-[9px] bg-amber-800 text-amber-100 px-1 py-0.2">SIM</span>
+                {activeTourSave && (
+                  <span className="text-[9px] bg-amber-400 text-stone-950 border border-amber-950 px-1.5 py-0.2 font-bold">
+                    🏆 STAGE {Math.min(activeTourSave.currentStageIndex + 1, activeTourSave.tour.stages.length)}/{activeTourSave.tour.stages.length} · {activeTourSave.tour.name}
+                  </span>
+                )}
+              </div>
+              <div className="text-[9.5px] font-mono text-stone-600">
+                {activeRoute.name} ({activeRoute.totalDistanceKm}km · {activeRoute.totalAscentMeters}m D+)
+              </div>
+            </div>
+          </div>
+
+          {/* Controls Dock (Always 1x Live Real-Time Speed) */}
+          <div className="flex items-center gap-1.5 flex-wrap font-pixel text-[10px]">
+            {/* Difficulty Badge / In-Race Switcher */}
+            <button
+              onClick={() => {
+                soundManager.playClick();
+                const nextDiff: DifficultyLevel =
+                  difficulty === 'easy'
+                    ? 'normal'
+                    : difficulty === 'normal'
+                    ? 'hard'
+                    : difficulty === 'hard'
+                    ? 'expert'
+                    : 'easy';
+                setDifficulty(nextDiff);
+                if (simRef.current) {
+                  simRef.current.difficulty = nextDiff;
+                }
+              }}
+              className={`pixel-btn px-2 py-0.5 text-[9px] font-pixel border border-amber-950 flex items-center gap-1 cursor-pointer transition-all ${
+                difficulty === 'expert'
+                  ? 'bg-purple-700 hover:bg-purple-600 text-white'
+                  : difficulty === 'hard'
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                  : difficulty === 'normal'
+                  ? 'bg-amber-400 hover:bg-amber-300 text-stone-950'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              }`}
+              title="Click to cycle AI peloton difficulty: Easy (+10% AI drain) -> Normal (1.0x parity) -> Hard (-10% AI drain) -> Expert (-20% AI drain)"
+            >
+              <span>
+                {difficulty === 'expert' ? '👑' : difficulty === 'hard' ? '🔥' : difficulty === 'normal' ? '🚴' : '🌱'}
+              </span>
+              <span>{difficulty.toUpperCase()}</span>
+              <span className="text-[8px] font-mono opacity-85">
+                {difficulty === 'expert'
+                  ? '(-20% AI)'
+                  : difficulty === 'hard'
+                  ? '(-10% AI)'
+                  : difficulty === 'normal'
+                  ? '(1.0x)'
+                  : '(+10% AI)'}
+              </span>
+            </button>
+
+            {/* Route Selector & Builder Button */}
+            <button
+              onClick={() => {
+                soundManager.playClick();
+                setIsStandaloneRouteSelectOpen(true);
+              }}
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[9.5px]"
+              title="View & Build Routes"
+            >
+              🗺️ ROUTES
+            </button>
+
+            {/* Smart Trainer & HRM Setup Button */}
+            <button
+              type="button"
+              data-testid="header-trainer-btn"
+              onClick={() => {
+                soundManager.playClick();
+                setIsTrainerSetupOpen(true);
+              }}
+              className={`pixel-btn px-2 py-0.5 text-[9.5px] font-bold flex items-center gap-1 cursor-pointer ${
+                bleState.trainerStatus === 'connected'
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : 'bg-sky-700 hover:bg-sky-600 text-white'
+              }`}
+              title="Pair Bluetooth Smart Trainer & Heart Rate Monitor and configure CP / Max Sprint scaling & SIM Mode"
+            >
+              <span>📡</span>
+              <span>
+                {bleState.trainerStatus === 'connected' ? 'BLE LIVE' : 'TRAINER & SIM'}
+              </span>
+            </button>
+
+            {/* Rider Selector Button */}
+            <button
+              onClick={() => {
+                soundManager.playClick();
+                setIsStandaloneRosterOpen(true);
+              }}
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[9.5px]"
+              title="Browse 520+ WorldTour Pro Riders & Phenotypes"
+            >
+              🚴 RIDERS
+            </button>
+
+            {/* Leaderboard Button */}
+            <button
+              onClick={() => {
+                soundManager.playClick();
+                setIsLeaderboardOpen(true);
+              }}
+              className="pixel-btn bg-amber-300 hover:bg-amber-400 text-stone-950 px-2 py-0.5 text-[9.5px]"
+            >
+              🏆 STANDINGS [L]
+            </button>
+
+            {/* Pause Button */}
+            <button
+              onClick={() => {
+                soundManager.playClick();
+                pauseGame();
+              }}
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[9.5px]"
+            >
+              {gameState === 'paused' ? '▶ RESUME' : '⏸ PAUSE [P]'}
+            </button>
+
+            {/* Quick Save & Exit Tour Button during active Stage Race */}
+            {activeTourSave && gameState === 'playing' && (
+              <button
+                onClick={() => {
+                  soundManager.playClick();
+                  handleSaveAndExitTour();
+                }}
+                className="pixel-btn bg-emerald-700 hover:bg-emerald-600 text-white px-2 py-0.5 text-[9.5px]"
+                title="Save current stage position, GC/KOM/Sprint points, and return to Title Screen"
+              >
+                💾 SAVE & EXIT
+              </button>
+            )}
+
+            {/* Mute Button */}
+            <button
+              onClick={() => {
+                const muted = soundManager.toggleMute();
+                setIsMuted(muted);
+              }}
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[9.5px]"
+              title="Toggle Audio"
+            >
+              {isMuted ? '🔇' : '🔊'}
+            </button>
+          </div>
+        </header>
+
+        {/* Full-Width Main Area: Race Screen (Top) + Course Elevation Profile (Bottom) */}
+        <main
+          ref={mainRef}
+          className={`flex-1 min-h-0 flex flex-col overflow-hidden relative ${
+            activeDrag ? 'cursor-row-resize select-none' : ''
+          }`}
+        >
+          {/* Full-Width Live Race Screen */}
+          <div
+            data-testid="race-screen-viewport"
+            style={{ height: `${leftSplit}%` }}
+            className="min-h-[220px] relative w-full bg-slate-900 pixel-box overflow-hidden"
+          >
+            <canvas
+              ref={canvasRef}
+              onClick={handleCanvasClick}
+              onMouseMove={handleCanvasMouseMove}
+              onMouseLeave={() => setIsHoveringCanvasTeammate(false)}
+              className={`w-full h-full block pixelated ${isHoveringCanvasTeammate ? 'cursor-pointer' : ''}`}
+            />
+
+            {/* Top HUD Bar: Left (Cam/Zoom) | Center (Live Player Telemetry — No W' or Glycogen) | Right (Sector & Next Milestone) */}
+            {gameState !== 'title' && (() => {
+              const distToGoMeters = Math.max(0, activeRoute.totalDistanceKm * 1000 - playerState.distance);
+              const toGoLabel =
+                distToGoMeters <= 600
+                  ? `${Math.round(distToGoMeters)} m`
+                  : `${(distToGoMeters / 1000).toFixed(1)} km`;
+
+              const sortedStandings = [...allRidersState].sort((a, b) => {
+                if (a.hasFinished && b.hasFinished) {
+                  return (a.finishRank || 999) - (b.finishRank || 999);
+                }
+                if (a.hasFinished) return -1;
+                if (b.hasFinished) return 1;
+                return b.distance - a.distance;
+              });
+              const playerRank = Math.max(1, sortedStandings.findIndex((r) => r.id === playerState.id) + 1);
+              const totalField = allRidersState.length || 1;
+
+              const speedKph = Math.round(mpsToKph(playerState.speed));
+              const proWatts = Math.round(playerState.power);
+              const proWkg = (playerState.power / Math.max(40, playerState.weightKg)).toFixed(1);
+              const realWatts = Math.round(playerState.realTrainerWatts ?? virtualTrainerWatts);
+              const hrBpm = Math.round(playerState.heartRate);
+              const cadRpm = Math.round(playerState.cadence);
+              const draftPct = Math.round((playerState.draftBenefit ?? 0) * 100);
+              const surfaceName = getRoadSurfaceLabel(activeSector.roadType);
+
+              const routeBanners = resolveRouteBanners(activeRoute);
+              const nextBanner = routeBanners.find(
+                (b) => b.distanceKm * 1000 > playerState.distance
+              );
+              const formatBannerDist = (meters: number) =>
+                meters < 1000
+                  ? `${Math.max(0, Math.round(meters))} m`
+                  : `${(meters / 1000).toFixed(1)} km`;
+
+              const milestone = getNextMilestoneInfo({
+                nextBanner,
+                route: activeRoute,
+                playerDistanceMeters: playerState.distance,
+                hasFinished: playerState.hasFinished,
+              });
+
+              const nextLabelType = milestone.labelType;
+              const nextBadgeColor =
+                milestone.kind === 'kom'
+                  ? 'text-rose-400'
+                  : milestone.kind === 'sprint'
+                  ? 'text-emerald-400'
+                  : 'text-amber-300';
+              const nextIcon =
+                milestone.kind === 'kom'
+                  ? '🔴'
+                  : milestone.kind === 'sprint'
+                  ? '🟢'
+                  : '🏁';
+              const nextName = milestone.name;
+              const nextDistText =
+                milestone.kind === 'finished'
+                  ? 'Complete'
+                  : formatBannerDist(milestone.remainingMeters);
+              const nextPointsBadgeClass =
+                milestone.pointsCategory === 'kom'
+                  ? 'bg-rose-950/90 text-rose-200 border-rose-700/80'
+                  : milestone.pointsCategory === 'sprint'
+                  ? 'bg-emerald-950/90 text-emerald-200 border-emerald-700/80'
+                  : 'bg-stone-800/90 text-stone-300 border-stone-600/80';
+
+              return (
+                <div className="absolute top-1.5 inset-x-2 flex items-start justify-between gap-2 pointer-events-none z-10">
+                  {/* Left: Camera Focus & Zoom */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="bg-stone-950/92 text-amber-200 text-[9.5px] font-mono px-2 py-1 border border-stone-700 flex items-center gap-1 max-w-[180px]">
+                      <span className="truncate">
+                        CAM:{' '}
+                        <b className="text-white">
+                          {allRidersState.find((r) => r.id === selectedRiderId)?.name || playerState.name}
+                        </b>
+                      </span>
+                      {selectedRiderId !== playerState.id && (
+                        <span className="text-amber-400 font-bold shrink-0">(Spec)</span>
+                      )}
+                    </div>
+                    <div className="bg-stone-950/92 text-amber-200 text-[9px] font-mono px-1.5 py-0.5 border border-stone-700 flex items-center gap-1 shadow-md pointer-events-auto">
+                      <span className="text-[8px] text-amber-400 font-pixel mr-0.5">ZOOM</span>
+                      <button
+                        onClick={handleZoomOut}
+                        aria-label="Zoom Out"
+                        title="Zoom Out (Mouse Wheel Down, '-' or 'X')"
+                        className="w-5 h-5 flex items-center justify-center bg-stone-800 hover:bg-amber-700 active:bg-amber-600 text-white font-bold border border-stone-600 select-none cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <button
+                        onClick={handleResetZoom}
+                        aria-label="Reset Zoom"
+                        title="Reset Zoom to 100% ('0')"
+                        className="px-1.5 h-5 flex items-center justify-center bg-stone-800 hover:bg-stone-700 active:bg-amber-800 text-amber-300 font-bold border border-stone-600 select-none text-[8.5px] cursor-pointer tabular-nums"
+                      >
+                        {Math.round(zoom * 100)}%
+                      </button>
+                      <button
+                        onClick={handleZoomIn}
+                        aria-label="Zoom In"
+                        title="Zoom In (Mouse Wheel Up, '+' or 'Z')"
+                        className="w-5 h-5 flex items-center justify-center bg-stone-800 hover:bg-amber-700 active:bg-amber-600 text-white font-bold border border-stone-600 select-none cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Center: Live Player Telemetry Bar (Speed, Pro Watts, Real Watts, HR, Cadence, Draft, Grade, To Go, Pos) */}
+                  <div className="min-w-0 flex justify-center shrink">
+                    <div
+                      data-testid="hud-player-telemetry"
+                      className="bg-stone-950/92 text-white font-mono px-2.5 py-1 border-2 border-amber-700/85 flex items-center gap-2 shadow-lg whitespace-nowrap tabular-nums"
+                    >
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[8px] text-amber-400 font-pixel">SPD</span>
+                        <span className="text-xs font-bold text-white">{speedKph}</span>
+                        <span className="text-[8.5px] text-stone-400">km/h</span>
+                      </div>
+                      <span className="text-stone-700">|</span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[8px] text-amber-400 font-pixel">PRO</span>
+                        <span className="text-xs font-bold text-amber-300">{proWatts}W</span>
+                        <span className="text-[8.5px] text-stone-400">({proWkg})</span>
+                      </div>
+                      <span className="text-stone-700">|</span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[8px] text-sky-400 font-pixel">YOU</span>
+                        <span className="text-xs font-bold text-sky-300">{realWatts}W</span>
+                      </div>
+                      <span className="text-stone-700">|</span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[8px] text-rose-400 font-pixel">HR</span>
+                        <span className="text-xs font-bold text-rose-300">{hrBpm}</span>
+                      </div>
+                      <span className="hidden xl:inline text-stone-700">|</span>
+                      <div className="hidden xl:flex items-baseline gap-1">
+                        <span className="text-[8px] text-stone-400 font-pixel">CAD</span>
+                        <span className="text-xs font-bold text-stone-200">{cadRpm}</span>
+                      </div>
+                      <span className="text-stone-700">|</span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[8px] text-emerald-400 font-pixel">DRAFT</span>
+                        <span
+                          className={`text-xs font-bold ${
+                            draftPct > 5 ? 'text-emerald-300' : 'text-stone-400'
+                          }`}
+                        >
+                          -{draftPct}%
+                        </span>
+                      </div>
+                      <span className="text-stone-700">|</span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[8px] text-amber-400 font-pixel">GRADE</span>
+                        <span
+                          className={`text-xs font-bold ${
+                            playerState.currentGradient >= 0.06
+                              ? 'text-rose-400'
+                              : playerState.currentGradient >= 0.02
+                              ? 'text-amber-300'
+                              : playerState.currentGradient <= -0.02
+                              ? 'text-sky-400'
+                              : 'text-emerald-400'
+                          }`}
+                        >
+                          {playerState.currentGradient >= 0 ? '+' : ''}
+                          {(playerState.currentGradient * 100).toFixed(1)}%
+                        </span>
+                        <span className="hidden 2xl:inline text-[8.5px] text-stone-400">
+                          · {surfaceName}
+                        </span>
+                      </div>
+                      <span className="text-stone-700">|</span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[8px] text-amber-400 font-pixel">TO GO</span>
+                        <span className="text-xs font-bold text-white">{toGoLabel}</span>
+                      </div>
+                      <span className="text-stone-700">|</span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-[8px] text-amber-400 font-pixel">POS</span>
+                        <span className="text-xs font-bold text-white">
+                          {playerRank}/{totalField}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Next Banner Countdown */}
+                  <div className="flex items-center gap-1.5 shrink-0 max-w-[260px]">
+                    <div className="bg-stone-950/92 text-stone-200 text-[9.5px] font-mono px-2 py-1 border border-stone-700 flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
+                      <span className="text-stone-400 shrink-0">NEXT:</span>
+                      <span className={`font-bold shrink-0 ${nextBadgeColor}`}>
+                        {nextIcon} {nextLabelType}
+                      </span>
+                      {nextName && (
+                        <span className="text-stone-300 truncate max-w-[68px]" title={nextName}>
+                          {nextName}
+                        </span>
+                      )}
+                      {milestone.pointsBadgeText && (
+                        <span
+                          className={`px-1 py-0 border text-[8px] font-bold shrink-0 tabular-nums ${nextPointsBadgeClass}`}
+                        >
+                          {milestone.pointsBadgeText}
+                        </span>
+                      )}
+                      <span className="text-stone-600 shrink-0">·</span>
+                      <b className="text-white tabular-nums shrink-0">{nextDistText}</b>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Underneath-the-Road Left HUD: Two-Column Squad Teammates Panel (Always Shown in Race) */}
+            {gameState !== 'title' && (() => {
+              const userSquadRiders = allRidersState.filter(
+                (r) =>
+                  r.isUserTeam ||
+                  ((Boolean(activeTourSave) || competitorMakeup === 'team') &&
+                    Boolean(playerState.team) &&
+                    r.team === playerState.team)
+              );
+              const squadList =
+                userSquadRiders.length > 0
+                  ? userSquadRiders
+                  : allRidersState.filter((r) => r.isPlayer);
+              const hasDomestiques = squadList.some(
+                (r) => !r.isPlayer && r.teamRole === 'domestique'
+              );
+              return (
+                <>
+                  <TeamControlSidebar
+                    riders={allRidersState}
+                    teamRiders={squadList}
+                    activeRiderId={selectedRiderId}
+                    fallbackRealWatts={
+                      bleState.trainerStatus === 'connected'
+                        ? bleState.rawPowerWatts
+                        : virtualTrainerWatts
+                    }
+                    onSelectControlRider={handleFocusRiderCamera}
+                  />
+                  <RaceHudOverlays
+                    player={playerState}
+                    focusedRiderId={selectedRiderId}
+                    groups={groupsState}
+                    commentary={commentaryState}
+                    teamOrder={playerTeamOrder}
+                    hasDomestiques={hasDomestiques}
+                    yellCooldownSec={yellCooldownSec}
+                    bleState={bleState}
+                    trainerProfile={userPowerProfile}
+                    virtualTrainerWatts={virtualTrainerWatts}
+                    currentRoadType={activeSector.roadType || 'tarmac'}
+                    altitudeMeters={getElevationAtDistance(playerState.distance, activeRoute)}
+                    onSelectRiderCamera={handleFocusRiderCamera}
+                    onSetTeamOrder={handleSetTeamOrder}
+                    onYellAtGroup={handleYellToPull}
+                    onChangeVirtualTrainerWatts={handleChangeVirtualTrainerWatts}
+                    onOpenTrainerModal={() => setIsTrainerSetupOpen(true)}
+                  />
+                </>
+              );
+            })()}
+
+            {/* Live Finishers Banner & Controls */}
+            {finishersState.length > 0 && (
+              <div className="absolute top-11 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-amber-400 border-2 border-amber-950 px-2 py-0.5 text-stone-950 shadow-md z-20 whitespace-nowrap">
+                <span className="font-pixel text-[9.5px]">🏁</span>
+                <span className="font-mono text-[9.5px] font-bold tabular-nums">
+                  FINISH: {finishersState.length}/{allRidersState.length} OVER LINE
+                </span>
+                <button
+                  onClick={() => setShowLiveFinishersOverlay((prev) => !prev)}
+                  className="pixel-btn bg-stone-950 text-amber-300 hover:text-white px-1.5 py-0.2 text-[8.5px] font-mono cursor-pointer"
+                >
+                  {showLiveFinishersOverlay ? 'HIDE LIST' : 'VIEW LIST'}
+                </button>
+                <button
+                  onClick={() => {
+                    if (activeTourSaveRef.current) {
+                      handleFinalizeCurrentTourStage();
+                    } else {
+                      setGameState('gameover');
+                    }
+                  }}
+                  className="pixel-btn bg-amber-700 hover:bg-amber-800 text-white px-1.5 py-0.2 text-[8.5px] font-mono font-bold cursor-pointer"
+                >
+                  🏆 PODIUM
+                </button>
+              </div>
+            )}
+
+            {/* Slide-out Live Finishers Drawer */}
+            {showLiveFinishersOverlay && finishersState.length > 0 && (
+              <div className="absolute top-19 left-1/2 -translate-x-1/2 w-64 max-h-[65%] bg-stone-950/95 border-2 border-amber-500 p-2 overflow-y-auto text-amber-100 font-mono text-[9.5px] z-30 shadow-lg">
+                <div className="flex items-center justify-between border-b border-amber-800 pb-1 mb-1.5">
+                  <span className="font-pixel text-[9px] text-amber-400">🏁 STAGE FINISHERS</span>
+                  <button
+                    onClick={() => setShowLiveFinishersOverlay(false)}
+                    className="text-stone-400 hover:text-white text-xs px-1 cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  {finishersState.map((f) => (
+                    <div
+                      key={f.riderId}
+                      className={`flex items-center justify-between px-1.5 py-0.5 ${
+                        f.isPlayer
+                          ? 'bg-amber-600/40 text-amber-200 font-bold border border-amber-500'
+                          : 'bg-stone-900/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="w-4 text-center font-bold text-amber-400">
+                          {f.rank === 1 ? '🥇' : f.rank === 2 ? '🥈' : f.rank === 3 ? '🥉' : `${f.rank}.`}
+                        </span>
+                        <span
+                          className="w-2.5 h-2.5 inline-block border border-black/40 flex-shrink-0"
+                          style={{ backgroundColor: f.jerseyColor }}
+                        />
+                        <span className="truncate">{f.lastName || f.name}</span>
+                      </div>
+                      <span className="font-mono text-[9px] text-stone-300 ml-1 flex-shrink-0 tabular-nums">
+                        {f.deltaText}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Resizable Horizontal Divider between Race Screen and Elevation Profile */}
+          <div
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setActiveDrag('left');
+            }}
+            onDoubleClick={() => resetSplit()}
+            title="Drag to resize Race Screen vs Course Elevation Profile · Double-click to reset"
+            className="h-2.5 my-0.5 flex-shrink-0 flex items-center justify-center cursor-row-resize bg-amber-900/20 hover:bg-amber-400 active:bg-amber-500 border-y border-amber-950/40 transition-colors group select-none"
+          >
+            <div className="w-12 h-1 flex items-center justify-center gap-1 opacity-60 group-hover:opacity-100">
+              <span className="w-1.5 h-0.5 bg-amber-950"></span>
+              <span className="w-1.5 h-0.5 bg-amber-950"></span>
+              <span className="w-1.5 h-0.5 bg-amber-950"></span>
+            </div>
+          </div>
+
+          {/* Full-Width Course Elevation Profile */}
+          <div
+            data-testid="elevation-profile-viewport"
+            style={{ height: `calc(${100 - leftSplit}% - 8px)` }}
+            className="min-h-[115px] w-full overflow-hidden"
+          >
+            <InteractiveElevationMap
+              route={activeRoute}
+              playerRider={playerState}
+              allRiders={allRidersState}
+              groups={groupsState}
+              activeSector={activeSector}
+            />
+          </div>
+        </main>
+      </div>
+
+      {/* Roster & Leaderboard Modal */}
+      {(() => {
+        const resolvedFinishPts = resolveStageFinishPoints(activeRoute);
+        return (
+          <RiderDrawer
+            riders={allRidersState}
+            selectedRiderId={selectedRiderId}
+            onSelectRider={(id) => setSelectedRiderId(id)}
+            isOpen={isLeaderboardOpen}
+            onClose={() => setIsLeaderboardOpen(false)}
+            isStageRace={Boolean(activeTourSave)}
+            stageNumber={activeTourSave ? activeTourSave.currentStageIndex + 1 : undefined}
+            totalStages={activeTourSave ? activeTourSave.tour.stages.length : undefined}
+            tourName={activeTourSave?.tour.name}
+            tourStats={activeTourSave?.riderStats}
+            bannerCrossings={simRef.current.bannerCrossings}
+            finishers={finishersState}
+            finishPointsType={resolvedFinishPts.finishPointsType}
+            finishKomCategory={resolvedFinishPts.finishKomCategory}
+          />
+        );
+      })()}
+
+      {/* Arcade Title Home Screen (New Race, Stage Race, Routes, Pro Riders + Resume Saved Tour) */}
+      {gameState === 'title' &&
+        wizardStep === 'none' &&
+        !briefingContext &&
+        !isStageRaceEditorOpen &&
+        !isRouteEditorOpen &&
+        !isStandaloneRosterOpen &&
+        !isStandaloneRouteSelectOpen && (
+        <TitleHomeScreen
+          tourDivision={tourDivision}
+          onChangeTourDivision={handleChangeTourDivision}
+          onStartNewRaceWizard={() => {
+            setWizardStep('rider');
+          }}
+          onOpenStageRaceEditor={() => {
+            setIsStageRaceEditorOpen(true);
+          }}
+          onResumeSavedTour={handleResumeSavedTour}
+          onClearSavedTour={handleDiscardSavedTour}
+          savedTour={savedTour}
+          onOpenRoutes={() => {
+            setIsStandaloneRouteSelectOpen(true);
+          }}
+          onOpenRiders={() => {
+            setIsStandaloneRosterOpen(true);
+          }}
+          selectedPlayerRider={selectedPlayerRider}
+          activeRoute={activeRoute}
+          userPowerProfile={userPowerProfile}
+          bleState={bleState}
+          onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+          onToggleTrainerEnabled={() =>
+            handleUpdateUserPowerProfile({
+              ...userPowerProfile,
+              enabled: !userPowerProfile.enabled,
+            })
+          }
+        />
+      )}
+
+      {/* Stage Race Setup, Team Builder & KOM/Sprint Banner Editor Modal */}
+      <StageRaceEditorModal
+        isOpen={isStageRaceEditorOpen && !isRouteEditorOpen}
+        tourDivision={tourDivision}
+        initialTour={tourDraft}
+        savedRoutes={savedRoutes}
+        teamSelection={stageRaceTeamSelection}
+        onChangeTeamSelection={(nextSel) => {
+          const withDiv = { ...nextSel, division: tourDivision };
+          setStageRaceTeamSelection(withDiv);
+          try {
+            localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(withDiv));
+          } catch {}
+        }}
+        difficulty={difficulty}
+        onChangeDifficulty={setDifficulty}
+        onOpenStageRouteEditor={(stageId, route) => {
+          setEditingTourStageId(stageId);
+          setRouteToEditInBuilder(route);
+          setIsStageRaceEditorOpen(false);
+          setIsRouteEditorOpen(true);
+        }}
+        onUpdateTour={setTourDraft}
+        onLaunchTour={handleLaunchNewTour}
+        onClose={() => setIsStageRaceEditorOpen(false)}
+      />
+
+      {/* New Race Wizard - Step 1: Rider Selection */}
+      {wizardStep === 'rider' && (
+        <RiderSelectModal
+          isOpen={true}
+          tourDivision={tourDivision}
+          isWizard={true}
+          selectedRiderId={selectedPlayerRiderId}
+          onConfirmRider={(id) => {
+            setSelectedPlayerRiderId(id);
+            try {
+              localStorage.setItem(PLAYER_RIDER_KEYS[tourDivision], id);
+            } catch {}
+            setWizardStep('route');
+          }}
+          onClose={() => setWizardStep('route')}
+          onBackToHome={() => setWizardStep('none')}
+          userPowerProfile={userPowerProfile}
+          onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+        />
+      )}
+
+      {/* New Race Wizard - Step 2: Route Selection or Build Route */}
+      {wizardStep === 'route' && (
+        <RouteSelectStepModal
+          isOpen={true}
+          isWizard={true}
+          selectedRoute={activeRoute}
+          savedRoutes={savedRoutes}
+          onSelectRoute={(newRoute) => {
+            const compacted = compactRouteForStorage(newRoute);
+            setActiveRoute(compacted);
+            setActiveRouteState(compacted);
+            try {
+              localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
+            } catch {}
+          }}
+          onOpenRouteBuilder={() => {
+            setRouteToEditInBuilder(null);
+            setIsRouteEditorOpen(true);
+          }}
+          onEditRoute={(route) => {
+            setRouteToEditInBuilder(route);
+            setIsRouteEditorOpen(true);
+          }}
+          onDeleteSavedRoute={handleDeleteSavedRoute}
+          onBack={() => setWizardStep('rider')}
+          onNext={() => setWizardStep('conditions')}
+        />
+      )}
+
+      {/* New Race Wizard - Step 3: Race Conditions */}
+      {wizardStep === 'conditions' && (
+        <RaceConditionsModal
+          isOpen={true}
+          tourDivision={tourDivision}
+          selectedPlayerRider={selectedPlayerRider}
+          activeRoute={activeRoute}
+          pelotonSize={pelotonSize}
+          onChangePelotonSize={setPelotonSize}
+          teamCount={clampTeamRaceCount(stageRaceTeamSelection.teamCount, tourDivision)}
+          onChangeTeamCount={(nextCount) => {
+            const clamped = clampTeamRaceCount(nextCount, tourDivision);
+            setStageRaceTeamSelection((prev) => {
+              const updated: StageRaceTeamSelection = {
+                ...prev,
+                division: tourDivision,
+                teamCount: clamped,
+              };
+              try {
+                localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(updated));
+              } catch {}
+              return updated;
+            });
+          }}
+          makeup={competitorMakeup}
+          onChangeMakeup={setCompetitorMakeup}
+          difficulty={difficulty}
+          onChangeDifficulty={setDifficulty}
+          onBack={() => setWizardStep('route')}
+          userPowerProfile={userPowerProfile}
+          bleState={bleState}
+          onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+          onLaunchRace={() => {
+            if (competitorMakeup === 'team') {
+              // If wizard rider isn't inside current team selection, seed a matching default 5-rider squad
+              if (!stageRaceTeamSelection.riderIds.includes(selectedPlayerRiderId)) {
+                const seeded = buildDefaultStageRaceTeamSelection(
+                  selectedPlayerRiderId,
+                  tourDivision
+                );
+                setStageRaceTeamSelection(seeded);
+              }
+              setWizardStep('none');
+              setBriefingContext({
+                mode: 'single-team',
+                route: activeRoute,
+                difficulty,
+                source: 'wizard',
+              });
+              return;
+            }
+            startGame({
+              playerRiderId: selectedPlayerRiderId,
+              route: activeRoute,
+              pelotonSize,
+              makeup: competitorMakeup,
+              difficulty,
+            });
+          }}
+        />
+      )}
+
+      {/* Pre-Stage / Single-Teams Race Briefing Modal (5-Rider Tactical Jobs & Single-Race Squad Setup) */}
+      {briefingContext && (
+        <TeamBriefingModal
+          isOpen={true}
+          mode={briefingContext.mode}
+          tourDivision={
+            briefingContext.mode === 'stage-race'
+              ? inferTourDivision(briefingContext.saveData)
+              : tourDivision
+          }
+          route={briefingContext.route}
+          stageNumber={
+            briefingContext.mode === 'stage-race'
+              ? Math.min(
+                  briefingContext.saveData.currentStageIndex + 1,
+                  briefingContext.saveData.tour.stages.length
+                )
+              : undefined
+          }
+          totalStages={
+            briefingContext.mode === 'stage-race'
+              ? briefingContext.saveData.tour.stages.length
+              : undefined
+          }
+          tourName={
+            briefingContext.mode === 'stage-race'
+              ? briefingContext.saveData.tour.name
+              : undefined
+          }
+          tourSaveData={
+            briefingContext.mode === 'stage-race' ? briefingContext.saveData : null
+          }
+          teamSelection={
+            briefingContext.mode === 'stage-race' && briefingContext.saveData.teamSelection
+              ? briefingContext.saveData.teamSelection
+              : stageRaceTeamSelection
+          }
+          onChangeTeamSelection={(nextSel) => {
+            const withDiv = { ...nextSel, division: tourDivision };
+            setStageRaceTeamSelection(withDiv);
+            try {
+              localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(withDiv));
+            } catch {}
+          }}
+          initialJobs={
+            briefingContext.mode === 'stage-race'
+              ? briefingContext.saveData.pendingStageJobs
+              : singleTeamJobsRef.current
+          }
+          onBack={() => {
+            const ctx = briefingContext;
+            setBriefingContext(null);
+            if (ctx.mode === 'single-team') {
+              if (ctx.source === 'wizard') {
+                setWizardStep('conditions');
+              }
+            } else {
+              if (ctx.source === 'new-tour') {
+                setIsStageRaceEditorOpen(true);
+              }
+            }
+          }}
+          onLaunch={(finalSelection, assignedJobs) => {
+            const ctx = briefingContext;
+            if (ctx.mode === 'single-team') {
+              const withDiv = { ...finalSelection, division: tourDivision };
+              singleTeamSelectionRef.current = withDiv;
+              singleTeamJobsRef.current = assignedJobs;
+              setStageRaceTeamSelection(withDiv);
+              try {
+                localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(withDiv));
+              } catch {}
+              startGame({
+                playerRiderId: withDiv.riderIds[0] || selectedPlayerRiderId,
+                route: ctx.route,
+                pelotonSize: clampTeamRaceCount(withDiv.teamCount, tourDivision) * 5,
+                makeup: 'team',
+                difficulty: ctx.difficulty,
+                customTeamSelection: withDiv,
+                stageJobs: assignedJobs,
+              });
+            } else {
+              launchTourStage(ctx.saveData, false, assignedJobs);
+            }
+          }}
+        />
+      )}
+
+      {/* Standalone Pro Riders Directory Modal */}
+      <RiderSelectModal
+        isOpen={isStandaloneRosterOpen}
+        tourDivision={tourDivision}
+        isWizard={false}
+        selectedRiderId={selectedPlayerRiderId}
+        onConfirmRider={(id) => {
+          setSelectedPlayerRiderId(id);
+          try {
+            localStorage.setItem(PLAYER_RIDER_KEYS[tourDivision], id);
+          } catch {}
+          setIsStandaloneRosterOpen(false);
+        }}
+        onClose={() => setIsStandaloneRosterOpen(false)}
+        userPowerProfile={userPowerProfile}
+        onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+      />
+
+      {/* Smart Trainer, BLE HRM & Pro Power Curve Scaling Modal */}
+      <TrainerSetupModal
+        isOpen={isTrainerSetupOpen}
+        onClose={() => setIsTrainerSetupOpen(false)}
+        tourDivision={tourDivision}
+        selectedPlayerRider={
+          gameState !== 'title'
+            ? findProRiderById(playerState.id, tourDivision) || {
+                ...selectedPlayerRider,
+                name: playerState.name,
+                team: playerState.team || selectedPlayerRider.team,
+                nationality: playerState.nationality || selectedPlayerRider.nationality,
+                phenotype: playerState.phenotype || selectedPlayerRider.phenotype,
+                criticalPower: playerState.criticalPower,
+                weightKg: playerState.weightKg,
+              }
+            : selectedPlayerRider
+        }
+        profile={userPowerProfile}
+        onChangeProfile={handleUpdateUserPowerProfile}
+        bleState={bleState}
+        onConnectTrainer={() => {
+          void bluetoothCyclingManager.connectTrainer();
+        }}
+        onDisconnectTrainer={() => {
+          bluetoothCyclingManager.disconnectTrainer();
+        }}
+        onConnectHr={() => {
+          void bluetoothCyclingManager.connectHeartRateMonitor();
+        }}
+        onDisconnectHr={() => {
+          bluetoothCyclingManager.disconnectHeartRateMonitor();
+        }}
+        onOpenRiderPicker={
+          gameState === 'title'
+            ? () => {
+                setIsTrainerSetupOpen(false);
+                setIsStandaloneRosterOpen(true);
+              }
+            : undefined
+        }
+        virtualTrainerWatts={virtualTrainerWatts}
+        onChangeVirtualTrainerWatts={handleChangeVirtualTrainerWatts}
+      />
+
+      {/* Standalone Routes Directory & Preview Modal */}
+      <RouteSelectStepModal
+        isOpen={isStandaloneRouteSelectOpen}
+        isWizard={false}
+        selectedRoute={activeRoute}
+        savedRoutes={savedRoutes}
+        onSelectRoute={(newRoute) => {
+          const compacted = compactRouteForStorage(newRoute);
+          setActiveRoute(compacted);
+          setActiveRouteState(compacted);
+          try {
+            localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
+          } catch {}
+          setIsStandaloneRouteSelectOpen(false);
+        }}
+        onOpenRouteBuilder={() => {
+          setRouteToEditInBuilder(null);
+          setIsRouteEditorOpen(true);
+        }}
+        onEditRoute={(route) => {
+          setRouteToEditInBuilder(route);
+          setIsRouteEditorOpen(true);
+        }}
+        onDeleteSavedRoute={handleDeleteSavedRoute}
+        onBack={() => setIsStandaloneRouteSelectOpen(false)}
+        onNext={() => setIsStandaloneRouteSelectOpen(false)}
+      />
+
+      {/* GPX Route Studio & Segment Customizer Modal */}
+      <RouteEditorModal
+        isOpen={isRouteEditorOpen}
+        onClose={() => {
+          setIsRouteEditorOpen(false);
+          setRouteToEditInBuilder(null);
+          if (editingTourStageId) {
+            setEditingTourStageId(null);
+            setIsStageRaceEditorOpen(true);
+          }
+        }}
+        routeToEdit={routeToEditInBuilder}
+        savedRoutes={savedRoutes}
+        onSaveToLibrary={handleSaveRouteToLibrary}
+        onApplyAndRace={handleApplyRoute}
+      />
+
+      {/* Pause Screen Overlay */}
+      {gameState === 'paused' && !briefingContext && (
+        <PauseModal
+          onResume={() => setGameState('playing')}
+          onRestart={() => {
+            if (activeTourSave) {
+              openTourStageBriefing(activeTourSave, 'restart-stage');
+            } else {
+              startGame({
+                playerRiderId: selectedPlayerRiderId,
+                route: activeRoute,
+                pelotonSize,
+                makeup: competitorMakeup,
+                difficulty,
+                customTeamSelection:
+                  competitorMakeup === 'team'
+                    ? singleTeamSelectionRef.current || stageRaceTeamSelection
+                    : undefined,
+                stageJobs:
+                  competitorMakeup === 'team' ? singleTeamJobsRef.current : undefined,
+              });
+            }
+          }}
+          onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+          isStageRace={Boolean(activeTourSave)}
+          onSaveAndExitTour={handleSaveAndExitTour}
+          onReturnToTitle={() => {
+            activeTourSaveRef.current = null;
+            setActiveTourSave(null);
+            setPendingTourStageResult(null);
+            setGameState('title');
+            setWizardStep('none');
+          }}
+        />
+      )}
+
+      {/* Stage Race Results / Final Tour Podium OR Single Race Victory Modal */}
+      {gameState === 'gameover' && !briefingContext && activeTourSave && pendingTourStageResult && (
+        <TourResultsModal
+          saveData={activeTourSave}
+          stageResult={pendingTourStageResult}
+          isFinalTourStage={activeTourSave.currentStageIndex >= activeTourSave.tour.stages.length}
+          onStartNextStage={handleStartNextTourStage}
+          onSaveAndExitToTitle={handleSaveAndExitTour}
+          onOpenStageRaceEditor={() => {
+            activeTourSaveRef.current = null;
+            setActiveTourSave(null);
+            setPendingTourStageResult(null);
+            setGameState('title');
+            setWizardStep('none');
+            setIsStageRaceEditorOpen(true);
+          }}
+        />
+      )}
+
+      {gameState === 'gameover' && !briefingContext && (!activeTourSave || !pendingTourStageResult) && (
+        <VictoryModal
+          player={playerState}
+          allRiders={allRidersState}
+          elapsedSeconds={simRef.current.elapsedSeconds}
+          onRestartRace={() =>
+            startGame({
+              playerRiderId: selectedPlayerRiderId,
+              route: activeRoute,
+              pelotonSize,
+              makeup: competitorMakeup,
+              difficulty,
+              customTeamSelection:
+                competitorMakeup === 'team'
+                  ? singleTeamSelectionRef.current || stageRaceTeamSelection
+                  : undefined,
+              stageJobs:
+                competitorMakeup === 'team' ? singleTeamJobsRef.current : undefined,
+            })
+          }
+          activeRouteName={activeRoute.name}
+          stageDistanceKm={activeRoute.totalDistanceKm}
+          finishers={finishersState}
+          onClose={() => setGameState('playing')}
+          onReturnToTitle={() => {
+            setGameState('title');
+            setWizardStep('none');
+          }}
+        />
+      )}
+    </div>
+  );
+}

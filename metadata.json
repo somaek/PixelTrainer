@@ -1,0 +1,8 @@
+{
+  "name": "Pixel World Tour Trainer",
+  "description": "Pixel art world tour simulator with real performance",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

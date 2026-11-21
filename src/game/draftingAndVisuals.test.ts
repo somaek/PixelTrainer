@@ -1,0 +1,436 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  calculateRiderDraft,
+  updateGroupPacelines,
+  updateTacticalLanes,
+  applyPacelineCollisionAutoBrake,
+  triggerYellToPull,
+  FULL_DRAFT_LATERAL_CONE,
+  MAX_DRAFT_LATERAL_CONE,
+  YELL_TO_PULL_COOLDOWN_SECONDS,
+} from './drafting.ts';
+import {
+  resolveSceneBlend,
+  lerpHexColor,
+  SCENERY_SCROLL_MULTIPLIER,
+  computeSceneryScrollDistance,
+} from './pixelRenderer.ts';
+import { buildMidStageSnapshot, saveStageRace, loadStageRace, createTourLockedRoster, TOUR_DE_KYUSHU_PRESET } from './stageRace.ts';
+import { buildRouteFromSectors } from './track.ts';
+import { StorageLike } from './savedRoutes.ts';
+import { PelotonGroup, RiderState, StageRaceSaveData } from './types.ts';
+
+function makeTestRider(overrides: Partial<RiderState>): RiderState {
+  return {
+    id: 'r1',
+    name: 'Test Rider',
+    bib: 1,
+    isPlayer: false,
+    archetype: 'all-rounder',
+    distance: 1000,
+    speed: 10.0,
+    power: 250,
+    targetPower: 250,
+    criticalPower: 350,
+    wPrimeMax: 20000,
+    wPrimeBal: 20000,
+    glycogenPercent: 100,
+    weightKg: 70,
+    bikeWeightKg: 7.5,
+    cdaBase: 0.30,
+    draftBenefit: 0,
+    currentGradient: 0,
+    heartRate: 150,
+    cadence: 90,
+    posture: 'hoods',
+    targetRole: 'draft',
+    controlMode: 'tactical',
+    laneOffset: 0,
+    jerseyColor: '#e11d48',
+    accentColor: '#ffffff',
+    helmetColor: '#111827',
+    skinTone: '#fed7aa',
+    pedalAngle: 0,
+    isBonked: false,
+    bonkTimer: 0,
+    pullTimer: 0,
+    fatigueIndex: 1,
+    harmony: 100,
+    gelsRemaining: 1,
+    gelCooldown: 0,
+    hasFinished: false,
+    maxSprintPower: 1100,
+    statusEmoji: null,
+    statusEmojiTimer: 0,
+    recentSpeech: null,
+    recentSpeechTimer: 0,
+    ...overrides,
+  };
+}
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+  };
+}
+
+test('manual wattage rider stays in 0.0 draft lane > 2.5m behind, swings to -0.65 within 2.5m, bypasses auto-brake, and returns after clearing', () => {
+  const slowerAhead = makeTestRider({
+    id: 'ai-front',
+    distance: 1004.0,
+    speed: 10.0,
+    power: 220,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+  });
+
+  const playerManual = makeTestRider({
+    id: 'player',
+    isPlayer: true,
+    controlMode: 'manual',
+    targetRole: 'auto',
+    distance: 1000.0, // 4.0m behind -> stays in draft lane (0.0)
+    speed: 11.5,
+    power: 360,
+    targetPower: 360,
+    laneOffset: 0,
+  });
+
+  const group: PelotonGroup = {
+    id: 'g1',
+    name: 'Lead Group',
+    riderIds: ['ai-front', 'player'],
+    leadDistance: 1004,
+    avgSpeed: 10.5,
+    gapToNextAheadSeconds: 0,
+    gapToNextAheadMeters: 0,
+    leaderId: 'ai-front',
+    harmony: 100,
+  };
+
+  // 1. Beyond 2.5m -> holds center draft lane
+  updateTacticalLanes([slowerAhead, playerManual], [group]);
+  assert.equal(playerManual.pacelineLaneTarget, 0.0);
+
+  // 2. Closing within 2.5m (e.g. 2.1m behind) -> swings to upper attack lane (-0.65)
+  playerManual.distance = 1001.9;
+  updateTacticalLanes([slowerAhead, playerManual], [group]);
+  assert.equal(playerManual.pacelineLaneTarget, -0.65);
+
+  // 3. Even inside 1.9m overlap in center-to-attack lane, auto-brake does not chop speed to ai-front's speed
+  playerManual.distance = 1002.6; // 1.4m gap (< MIN_CENTER_DISTANCE 2.05m)
+  playerManual.laneOffset = -0.3;
+  applyPacelineCollisionAutoBrake([slowerAhead, playerManual]);
+  assert.equal(playerManual.speed, 11.5);
+
+  // 4. After overtaking > 2.2m clear ahead, slides smoothly back into center lane (0.0)
+  playerManual.distance = 1006.5; // +2.5m ahead of ai-front (gap = -2.5m < -2.2m)
+  playerManual.laneOffset = -0.65;
+  updateTacticalLanes([slowerAhead, playerManual], [group]);
+  assert.equal(playerManual.pacelineLaneTarget, 0.0);
+});
+
+test('YELL_TO_PULL_COOLDOWN_SECONDS is 45 simulated minutes and triggerYellToPull converts eligible sit-in rivals while respecting Team Race teammates', () => {
+  assert.equal(YELL_TO_PULL_COOLDOWN_SECONDS, 2700);
+
+  const player = makeTestRider({
+    id: 'player',
+    isPlayer: true,
+    team: 'UAE',
+    raceMode: 'team',
+    targetRole: 'pull',
+  });
+  const teammateSitIn = makeTestRider({
+    id: 'teammate',
+    team: 'UAE',
+    raceMode: 'team',
+    targetRole: 'draft',
+  });
+  const rivalSitIn = makeTestRider({
+    id: 'rival-sit',
+    name: 'Jonas Vingegaard',
+    team: 'Visma',
+    raceMode: 'team',
+    targetRole: 'draft',
+  });
+  const rivalPuller = makeTestRider({
+    id: 'rival-pull',
+    name: 'Remco Evenepoel',
+    team: 'Soudal',
+    raceMode: 'team',
+    targetRole: 'pull',
+  });
+
+  const group: PelotonGroup = {
+    id: 'g1',
+    name: 'Main Group',
+    riderIds: ['player', 'teammate', 'rival-sit', 'rival-pull'],
+    leadDistance: 1000,
+    avgSpeed: 11,
+    gapToNextAheadSeconds: 0,
+    gapToNextAheadMeters: 0,
+    leaderId: 'player',
+    harmony: 65,
+  };
+
+  // Roll 0.1 ensures conversion (min probability floor is 0.15)
+  const successRes = triggerYellToPull(
+    'player',
+    [group],
+    [player, teammateSitIn, rivalSitIn, rivalPuller],
+    () => 0.1
+  );
+
+  assert.equal(successRes.eligibleCount, 1); // Only rivalSitIn (teammate follows Team Orders, rivalPuller already pulling)
+  assert.deepEqual(successRes.convertedRiderIds, ['rival-sit']);
+  assert.equal(rivalSitIn.targetRole, 'pull');
+  assert.equal(rivalSitIn.roleCooldown, 45.0);
+  assert.equal(teammateSitIn.targetRole, 'draft');
+  assert.equal(player.recentSpeech, 'Work with me!');
+  assert.equal(group.harmony, 75);
+
+  // Roll 0.99 ensures refusal (max probability cap is 0.65)
+  const reluctantRival = makeTestRider({
+    id: 'rival-2',
+    name: 'Primoz Roglic',
+    team: 'BORA',
+    raceMode: 'team',
+    targetRole: 'recover',
+  });
+  group.riderIds.push('rival-2');
+  const failRes = triggerYellToPull(
+    'player',
+    [group],
+    [player, teammateSitIn, rivalSitIn, rivalPuller, reluctantRival],
+    () => 0.99
+  );
+  assert.equal(failRes.eligibleCount, 1);
+  assert.deepEqual(failRes.convertedRiderIds, []);
+  assert.equal(reluctantRival.targetRole, 'recover');
+});
+
+test('resolveSceneBlend crossfades road surface and scenery gradually across 400m around sector seams', () => {
+  const multiSectorRoute = buildRouteFromSectors('blend-test', 'Blend Test', [
+    {
+      id: 's1',
+      name: 'Coastal Tarmac',
+      lengthKm: 5,
+      avgGradient: 0.0,
+      terrainStyle: 'steady',
+      theme: 'coastal',
+      roadType: 'tarmac',
+    },
+    {
+      id: 's2',
+      name: 'Crete Sterrato',
+      lengthKm: 5,
+      avgGradient: 0.02,
+      terrainStyle: 'rolling',
+      theme: 'strade',
+      roadType: 'sterrato',
+    },
+  ]);
+
+  // Well before transition (at 3.0 km) -> pure coastal tarmac
+  const before = resolveSceneBlend(3000, multiSectorRoute);
+  assert.equal(before.fromTheme, 'coastal');
+  assert.equal(before.fromRoadType, 'tarmac');
+  assert.equal(before.blendT, 0);
+
+  // Start of 400m blend window (5000 - 200 = 4800m) -> blendT = 0
+  const edgeStart = resolveSceneBlend(4800, multiSectorRoute);
+  assert.equal(edgeStart.fromTheme, 'coastal');
+  assert.equal(edgeStart.toTheme, 'strade');
+  assert.equal(edgeStart.blendT, 0);
+
+  // Quarter into transition (4900m) -> strictly between 0 and 0.5
+  const quarter = resolveSceneBlend(4900, multiSectorRoute);
+  assert.ok(quarter.blendT > 0 && quarter.blendT < 0.5);
+
+  // Exact sector seam (5000m) -> exact 0.5 midpoint blend
+  const mid = resolveSceneBlend(5000, multiSectorRoute);
+  assert.equal(mid.fromTheme, 'coastal');
+  assert.equal(mid.toTheme, 'strade');
+  assert.equal(mid.fromRoadType, 'tarmac');
+  assert.equal(mid.toRoadType, 'sterrato');
+  assert.ok(Math.abs(mid.blendT - 0.5) < 1e-6);
+
+  // End of 400m blend window (5000 + 200 = 5200m) -> blendT = 1
+  const edgeEnd = resolveSceneBlend(5200, multiSectorRoute);
+  assert.equal(edgeEnd.blendT, 1);
+
+  // Well after transition (7.0 km) -> pure strade sterrato
+  const after = resolveSceneBlend(7000, multiSectorRoute);
+  assert.equal(after.fromTheme, 'strade');
+  assert.equal(after.fromRoadType, 'sterrato');
+  assert.equal(after.blendT, 0);
+
+  // Hex interpolation sanity check
+  assert.equal(lerpHexColor('#000000', '#ffffff', 0.5), '#808080');
+});
+
+test('buildMidStageSnapshot and saveStageRace preserve yellCooldownSec across mid-stage save/resume', () => {
+  const storage = createMemoryStorage();
+  const { lockedRoster, initialStats } = createTourLockedRoster('pro-tadej-pogacar');
+  const player = makeTestRider({ id: 'player', isPlayer: true, distance: 12345 });
+
+  const snapshot = buildMidStageSnapshot({
+    stageNumber: 1,
+    elapsedSeconds: 1800,
+    winnerFinishTime: null,
+    lastKomAnnounced: false,
+    lastFinishAnnounced: false,
+    allFinishedAnnounced: false,
+    activeSectorId: 's1',
+    tacticalStatusText: 'Pulling in rotation',
+    final600Slowed: false,
+    feedStationsMeters: [25000],
+    announcedFeedStations: new Set<number>(),
+    playerTeamOrder: 'work',
+    finishers: [],
+    bannerCrossings: [],
+    commentary: [],
+    riders: [player],
+    yellCooldownSec: 2145.67,
+  });
+
+  const saveData: StageRaceSaveData = {
+    version: 1,
+    tour: TOUR_DE_KYUSHU_PRESET,
+    currentStageIndex: 0,
+    phase: 'mid-stage',
+    playerRiderId: 'pro-tadej-pogacar',
+    difficulty: 'normal',
+    lockedRoster,
+    riderStats: initialStats,
+    completedStages: [],
+    midStageSnapshot: snapshot,
+    updatedAt: Date.now(),
+  };
+
+  saveStageRace(saveData, storage);
+  const loaded = loadStageRace(storage);
+  assert.ok(loaded?.midStageSnapshot);
+  assert.equal(loaded.midStageSnapshot.yellCooldownSec, 2145.7);
+});
+
+test('wide lateral draft cone keeps rider in full draft when sliding up or back out of the way in a big group', () => {
+  assert.ok(FULL_DRAFT_LATERAL_CONE >= 0.85);
+  assert.ok(MAX_DRAFT_LATERAL_CONE >= 1.5);
+
+  const packAhead = [
+    makeTestRider({ id: 'lead-1', distance: 1002.6, laneOffset: 0.0, targetRole: 'pull' }),
+    makeTestRider({ id: 'lead-2', distance: 1003.2, laneOffset: -0.25, targetRole: 'draft' }),
+    makeTestRider({ id: 'lead-3', distance: 1004.0, laneOffset: 0.55, targetRole: 'draft' }),
+  ];
+
+  // Player slid far up (-0.78) out of the main lane to avoid overlapping wheels
+  const playerSlidUp = makeTestRider({
+    id: 'player-up',
+    isPlayer: true,
+    isTrainerControlled: true,
+    distance: 1000.0, // 2.6m - 4.0m horizontally behind pack
+    laneOffset: -0.78,
+    targetRole: 'pull',
+  });
+  const resUp = calculateRiderDraft(playerSlidUp, [...packAhead, playerSlidUp]);
+  assert.ok(resUp.draftBenefit >= 0.35, `Expected full pack draft when slid up to -0.78, got ${resUp.draftBenefit}`);
+  assert.equal(resUp.nearbyPackCount, 3);
+
+  // Player slid far down (+0.72) out of the main lane
+  const playerSlidDown = makeTestRider({
+    id: 'player-down',
+    isPlayer: true,
+    isTrainerControlled: true,
+    distance: 1000.0,
+    laneOffset: 0.72,
+    targetRole: 'draft',
+  });
+  const resDown = calculateRiderDraft(playerSlidDown, [...packAhead, playerSlidDown]);
+  assert.ok(resDown.draftBenefit >= 0.35, `Expected full pack draft when slid down to +0.72, got ${resDown.draftBenefit}`);
+
+  // Player surging at attack wattage inside the pack still receives draft while behind pack horizontally
+  const playerSurgingInPack = makeTestRider({
+    id: 'player-surge',
+    isPlayer: true,
+    isTrainerControlled: true,
+    distance: 999.2,
+    laneOffset: -0.65,
+    targetRole: 'attack',
+  });
+  const resSurge = calculateRiderDraft(playerSurgingInPack, [...packAhead, playerSurgingInPack]);
+  assert.ok(resSurge.draftBenefit >= 0.30, `Surging trainer player inside pack must still receive draft, got ${resSurge.draftBenefit}`);
+
+  // Extreme opposite road edge behind a single rider (-0.78 vs +0.55 => laneDiff 1.33) still gets generous cone draft
+  const singleOpposite = makeTestRider({ id: 'opp-lead', distance: 1002.4, laneOffset: 0.55, targetRole: 'pull' });
+  const playerOpposite = makeTestRider({
+    id: 'opp-follow',
+    isPlayer: true,
+    isTrainerControlled: true,
+    distance: 1000.0,
+    laneOffset: -0.78,
+    targetRole: 'draft',
+  });
+  const resOpposite = calculateRiderDraft(playerOpposite, [singleOpposite, playerOpposite]);
+  assert.ok(resOpposite.draftBenefit >= 0.22, `Opposite road edge within horizontal draft range should still hit draft (>0.22), got ${resOpposite.draftBenefit}`);
+
+  // Half-wheel echelon staggered 1.4m horizontally behind in another lane gets smooth partial draft, side-by-side (0.4m) gets 0
+  const echelonLead = makeTestRider({ id: 'ech-lead', distance: 1001.4, laneOffset: 0.0, targetRole: 'pull' });
+  const echelonFollow = makeTestRider({ id: 'ech-follow', distance: 1000.0, laneOffset: -0.65, targetRole: 'draft' });
+  const resEchelon = calculateRiderDraft(echelonFollow, [echelonLead, echelonFollow]);
+  assert.ok(resEchelon.draftBenefit >= 0.20, `Half-wheel echelon 1.4m behind in -0.65 lane should receive draft, got ${resEchelon.draftBenefit}`);
+
+  const sideBySide = makeTestRider({ id: 'side', distance: 1001.0, laneOffset: -0.65, targetRole: 'draft' });
+  const resSide = calculateRiderDraft(sideBySide, [echelonLead, sideBySide]);
+  assert.equal(resSide.draftBenefit, 0, 'Side-by-side rider (0.4m gap) receives 0 draft');
+
+  // updateGroupPacelines never forces a trainer-controlled player into rotating-off shoulder drop
+  const trainerFront = makeTestRider({
+    id: 'trainer-front',
+    isPlayer: true,
+    isTrainerControlled: true,
+    distance: 1005.0,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+  });
+  const aiMates = [
+    makeTestRider({ id: 'ai-1', distance: 1002.5, targetRole: 'pull', pacelinePhase: 'following' }),
+    makeTestRider({ id: 'ai-2', distance: 1000.0, targetRole: 'pull', pacelinePhase: 'following' }),
+  ];
+  const group: PelotonGroup = {
+    id: 'g-rot',
+    name: 'Group',
+    riderIds: ['trainer-front', 'ai-1', 'ai-2'],
+    leadDistance: 1005,
+    avgSpeed: 10.5,
+    gapToNextAheadSeconds: 0,
+    gapToNextAheadMeters: 0,
+    leaderId: 'trainer-front',
+    harmony: 100,
+  };
+  updateGroupPacelines([group], [trainerFront, ...aiMates], 65.0);
+  assert.notEqual(trainerFront.pacelinePhase, 'rotating-off', 'Trainer-controlled rider must never be forced into rotating-off by AI paceline');
+});
+
+test('SCENERY_SCROLL_MULTIPLIER scrolls visual scenery at 2x without altering 1x road profile distance', () => {
+  assert.equal(SCENERY_SCROLL_MULTIPLIER, 2.0);
+  assert.equal(computeSceneryScrollDistance(1250), 2500);
+  assert.equal(computeSceneryScrollDistance(0), 0);
+});
