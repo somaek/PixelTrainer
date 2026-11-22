@@ -31,20 +31,46 @@ type ThemeParallaxImages = {
 
 const themeParallaxImages: Partial<Record<RouteTheme, ThemeParallaxImages>> = {};
 
+export function resolveAssetUrl(path: string): string {
+  if (!path) return '';
+  if (/^https?:\/\//i.test(path) || path.startsWith('data:') || path.startsWith('blob:')) {
+    return path;
+  }
+  const baseUrl =
+    typeof import.meta !== 'undefined' && (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL
+      ? (import.meta as unknown as { env?: { BASE_URL?: string } }).env!.BASE_URL!
+      : '/';
+  const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  const cleanRel = path.replace(/^\/+/, '');
+  return `${cleanBase}${cleanRel}`;
+}
+
 function loadThemeImage(src: string): HTMLImageElement | null {
   if (typeof Image === 'undefined') return null;
   const img = new Image();
-  img.src = src;
+  const primaryUrl = resolveAssetUrl(src);
+  img.src = primaryUrl;
+  img.onerror = () => {
+    const fallback = src.startsWith('/') ? src : `/${src}`;
+    if (img.src !== fallback && !img.src.endsWith(fallback)) {
+      img.src = fallback;
+    }
+  };
   return img;
 }
 
-if (typeof Image !== 'undefined') {
+export function reloadThemeBackgroundImages(): void {
+  if (typeof Image === 'undefined') return;
   for (const theme of ALL_ROUTE_THEMES) {
     themeParallaxImages[theme] = {
       far: loadThemeImage(`/assets/backgrounds/${theme}/far.png`),
       mid: loadThemeImage(`/assets/backgrounds/${theme}/mid.png`),
     };
   }
+}
+
+if (typeof Image !== 'undefined') {
+  reloadThemeBackgroundImages();
 }
 
 function isImageReady(img: HTMLImageElement | null | undefined): img is HTMLImageElement {
@@ -58,17 +84,25 @@ function drawTiledParallaxImage(
   height: number,
   cameraDistance: number,
   speedMultiplier: number,
-  anchorBottomRatio: number
+  anchorBottomRatio: number,
+  referenceLayerHeight: number = 220
 ) {
-  const scale = Math.max(0.65, height / 540);
-  const drawW = Math.max(1, Math.round(img.naturalWidth * scale));
-  const drawH = Math.max(1, Math.round(img.naturalHeight * scale));
+  // If the image was created at high-resolution (e.g. > 350px tall, like 3168x1000 or 4k pixel canvases),
+  // scale it down proportionally to match the target reference layer height (220 for mid, 260 for far at 540p)
+  // so it fits the intended vertical horizon band rather than clipping off-screen.
+  const isHighRes = img.naturalHeight > 350;
+  const viewportScale = Math.max(0.65, height / 540);
+  const baseScale = isHighRes ? referenceLayerHeight / img.naturalHeight : 1.0;
+  const effectiveScale = baseScale * viewportScale;
+
+  const drawW = Math.max(1, Math.round(img.naturalWidth * effectiveScale));
+  const drawH = Math.max(1, Math.round(img.naturalHeight * effectiveScale));
   const drawY = Math.round(height * anchorBottomRatio) - drawH;
-  const scrollX = ((cameraDistance * speedMultiplier * scale) % drawW + drawW) % drawW;
+  const scrollX = ((cameraDistance * speedMultiplier * viewportScale) % drawW + drawW) % drawW;
   const startX = Math.floor(-scrollX);
 
   ctx.save();
-  ctx.imageSmoothingEnabled = false;
+  ctx.imageSmoothingEnabled = isHighRes;
   for (let x = startX; x < width; x += drawW) {
     ctx.drawImage(img, x, drawY, drawW, drawH);
   }
@@ -606,7 +640,7 @@ function drawParallaxMountainsLayer(
   if (isImageReady(farImg)) {
     const farSpeed =
       theme === 'roubaix' || theme === 'gyeongnam' ? 0.08 : theme === 'kyushu' ? 0.09 : 0.10;
-    drawTiledParallaxImage(ctx, farImg, width, height, cameraDistance, farSpeed, 0.56);
+    drawTiledParallaxImage(ctx, farImg, width, height, cameraDistance, farSpeed, 0.56, 260);
     ctx.restore();
     return;
   }

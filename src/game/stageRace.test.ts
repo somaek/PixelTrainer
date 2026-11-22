@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  TOUR_DE_GYEONGNAM_PRESET,
   TOUR_DE_KYUSHU_PRESET,
   TOUR_DE_FRANCE_FEMMES_2026_PRESET,
   STAGE_RACE_PRESETS,
@@ -88,9 +89,10 @@ test('TOUR_DE_FRANCE_FEMMES_2026_PRESET contains all 9 official TDFF26 GPX stage
       `https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%20${i + 1}.gpx`
     );
   }
-  assert.equal(STAGE_RACE_PRESETS.length, 2);
-  assert.equal(STAGE_RACE_PRESETS[0].id, TOUR_DE_KYUSHU_PRESET.id);
-  assert.equal(STAGE_RACE_PRESETS[1].id, TOUR_DE_FRANCE_FEMMES_2026_PRESET.id);
+  assert.equal(STAGE_RACE_PRESETS.length, 3);
+  assert.equal(STAGE_RACE_PRESETS[0].id, TOUR_DE_GYEONGNAM_PRESET.id);
+  assert.equal(STAGE_RACE_PRESETS[1].id, TOUR_DE_KYUSHU_PRESET.id);
+  assert.equal(STAGE_RACE_PRESETS[2].id, TOUR_DE_FRANCE_FEMMES_2026_PRESET.id);
 });
 
 test('normalizeRouteBanners clamps bounds, sorts ascending, and deduplicates overlapping banners', () => {

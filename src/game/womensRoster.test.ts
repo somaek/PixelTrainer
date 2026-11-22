@@ -35,6 +35,7 @@ import {
   loadStageRace,
   saveStageRace,
   TOUR_DE_FRANCE_FEMMES_2026_PRESET,
+  TOUR_DE_GYEONGNAM_PRESET,
   TOUR_DE_KYUSHU_PRESET,
 } from './stageRace.ts';
 import { StageRaceSaveData } from './types.ts';
@@ -292,6 +293,6 @@ test('Mens and Womens Stage Race saves are completely isolated in storage', () =
   assert.equal(loadStageRace('mens', storage), null);
   assert.ok(loadStageRace('womens', storage), 'Clearing Mens save must not clear Womens save');
 
-  assert.equal(getDefaultTourPresetForDivision('mens').id, TOUR_DE_KYUSHU_PRESET.id);
+  assert.equal(getDefaultTourPresetForDivision('mens').id, TOUR_DE_GYEONGNAM_PRESET.id);
   assert.equal(getDefaultTourPresetForDivision('womens').id, TOUR_DE_FRANCE_FEMMES_2026_PRESET.id);
 });
