@@ -460,12 +460,12 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
         {/* Modal Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-amber-950/30 mb-3 flex-shrink-0">
           <div className="min-w-0">
-            <div className="font-pixel text-[9.5px] text-amber-800 uppercase tracking-widest">
+            <div className="font-pixel text-[11px] text-amber-800 uppercase tracking-widest">
               {mode === 'stage-race'
                 ? `★ PRE-STAGE TEAM BRIEFING · STAGE ${stageNumber || 1}/${totalStages || 1} ★`
                 : '★ TEAMS RACE · SQUAD SELECTION & PRE-RACE BRIEFING ★'}
             </div>
-            <h2 className="font-pixel text-base sm:text-xl text-amber-950 truncate">
+            <h2 className="font-pixel text-[17px] sm:text-[22px] text-amber-950 truncate">
               {mode === 'stage-race' && tourName
                 ? `${tourName} · ${route.name}`
                 : `TEAM BRIEFING · ${route.name}`}
@@ -475,7 +475,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
           <button
             type="button"
             onClick={handleAutoAssignBestTactics}
-            className="pixel-btn text-[10px] py-1.5 px-3 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
+            className="pixel-btn text-xs py-1.5 px-3 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
             title="Automatically recommend stage jobs based on route profile & standings"
           >
             ✨ AUTO-ASSIGN TACTICS
@@ -490,14 +490,14 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
         >
           {/* Left Column (Single Teams Race Only): Pick WorldTour Team, 5 Riders, L1/L2 Targets & Opponent Mode */}
           {mode === 'single-team' && (
-            <div className="w-full lg:w-[430px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
+            <div className="w-full lg:w-[440px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
               {/* Step 1: Team Picker + Search */}
               <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-pixel text-[9.5px] text-amber-950 uppercase">
+                  <span className="font-pixel text-[11px] text-amber-950 uppercase">
                     1. WORLDTOUR TEAM ({allTeamSummaries.length})
                   </span>
-                  <span className="font-mono text-[10px] font-bold text-amber-900 truncate">
+                  <span className="font-mono text-xs font-bold text-amber-900 truncate">
                     {teamSelection.teamName}
                   </span>
                 </div>
@@ -507,7 +507,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   value={teamQuery}
                   onChange={(e) => setTeamQuery(e.target.value)}
                   placeholder="Search team or star rider..."
-                  className="w-full bg-amber-50/70 border border-amber-900/40 px-2 py-1 text-xs font-mono focus:outline-none focus:border-amber-700"
+                  className="w-full bg-amber-50/70 border border-amber-900/40 px-2 py-1 text-[13px] font-mono focus:outline-none focus:border-amber-700"
                 />
 
                 <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
@@ -531,15 +531,15 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                           }}
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="font-mono text-[11px] font-bold text-stone-950 truncate">
+                          <div className="font-mono text-[13px] font-bold text-stone-950 truncate">
                             {team.teamName}
                           </div>
-                          <div className="font-mono text-[9.5px] text-stone-600 truncate">
+                          <div className="font-mono text-[11px] text-stone-600 truncate">
                             {team.topRiderNames.map((n) => getRiderLastName(n)).join(', ')}
                           </div>
                         </div>
                         <span
-                          className="font-mono text-[10.5px] font-bold text-amber-900 tabular-nums shrink-0"
+                          className="font-mono text-xs font-bold text-amber-900 tabular-nums shrink-0"
                           title={`Team Rating (Top 5 Sum): ★${team.top5SumRating.toFixed(1)} · Top 5 Avg: ★${team.top5AvgRating.toFixed(1)}`}
                         >
                           ★{team.top5SumRating.toFixed(1)}
@@ -558,7 +558,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       className="w-3 h-3 border border-black shrink-0"
                       style={{ backgroundColor: activeTeamPalette.jersey }}
                     />
-                    <span className="font-pixel text-[9.5px] text-amber-950 uppercase truncate">
+                    <span className="font-pixel text-[11px] text-amber-950 uppercase truncate">
                       2. PICK 5 RIDERS ({squadSlots.length}/5)
                     </span>
                   </div>
@@ -571,7 +571,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         riderIds: activeTeamRoster.slice(0, 5).map((item) => item.pro.id),
                       });
                     }}
-                    className="px-2 py-0.5 bg-amber-200 hover:bg-amber-300 border border-amber-900 text-[9.5px] font-mono font-bold cursor-pointer whitespace-nowrap"
+                    className="px-2 py-0.5 bg-amber-200 hover:bg-amber-300 border border-amber-900 text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap"
                   >
                     ★ Auto Top 5
                   </button>
@@ -600,7 +600,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         key={item.pro.id}
                         type="button"
                         onClick={() => handleToggleRosterRider(item.pro.id)}
-                        className={`w-full text-left px-2 py-1.5 flex items-center justify-between gap-1.5 font-mono text-[11px] cursor-pointer transition-colors ${
+                        className={`w-full text-left px-2 py-1.5 flex items-center justify-between gap-1.5 font-mono text-[13px] cursor-pointer transition-colors ${
                           isSelected
                             ? 'bg-emerald-50 hover:bg-emerald-100/80'
                             : 'bg-white hover:bg-amber-50'
@@ -608,7 +608,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
-                            className={`w-4 h-4 flex items-center justify-center border font-bold text-[9.5px] shrink-0 ${
+                            className={`w-4 h-4 flex items-center justify-center border font-bold text-[11px] shrink-0 ${
                               isSelected
                                 ? 'bg-emerald-600 text-white border-emerald-900'
                                 : 'bg-stone-100 text-stone-400 border-stone-400'
@@ -621,7 +621,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                             <div className="font-bold text-stone-950 truncate">
                               {item.pro.name}
                             </div>
-                            <div className="text-[9.5px] text-stone-600 truncate">
+                            <div className="text-[11px] text-stone-600 truncate">
                               {item.pro.phenotype} · CP {item.pro.criticalPower}W
                             </div>
                           </div>
@@ -630,7 +630,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
                           {isSelected && (
                             <span
-                              className={`text-[9px] font-pixel px-1 py-0.5 border whitespace-nowrap ${
+                              className={`text-[11px] font-pixel px-1 py-0.5 border whitespace-nowrap ${
                                 slotRole === 'leader'
                                   ? 'bg-amber-400 text-stone-950 border-amber-950 font-bold'
                                   : slotRole === 'secondary-leader'
@@ -643,7 +643,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                               {slotLabel}
                             </span>
                           )}
-                          <span className="font-bold text-amber-900 w-10 text-right">
+                          <span className="font-bold text-amber-900 w-11 text-right">
                             ★{item.rating.toFixed(1)}
                           </span>
                         </div>
@@ -656,10 +656,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
               {/* Step 3: Team Count & Opponent Selection Mode */}
               <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="font-pixel text-[9px] text-amber-950 uppercase">
+                  <span className="font-pixel text-[11px] text-amber-950 uppercase">
                     3. FIELD &amp; OPPONENTS ({effectiveTeamCount} TEAMS · {effectiveTeamCount * 5} RIDERS)
                   </span>
-                  <div className="flex items-center gap-1 font-mono text-[10px]">
+                  <div className="flex items-center gap-1 font-mono text-xs">
                     <button
                       type="button"
                       disabled={effectiveTeamCount <= 2}
@@ -670,7 +670,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                           teamCount: Math.max(2, effectiveTeamCount - 1),
                         });
                       }}
-                      className="w-5 h-5 font-bold bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border border-amber-950 cursor-pointer"
+                      className="w-6 h-6 font-bold bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border border-amber-950 cursor-pointer"
                     >
                       -
                     </button>
@@ -687,14 +687,14 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                           teamCount: Math.min(maxTeamCount, effectiveTeamCount + 1),
                         });
                       }}
-                      className="w-5 h-5 font-bold bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border border-amber-950 cursor-pointer"
+                      className="w-6 h-6 font-bold bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border border-amber-950 cursor-pointer"
                     >
                       +
                     </button>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-1 font-mono text-[9.5px]">
+                <div className="flex flex-wrap gap-1 font-mono text-[11px]">
                   {teamCountPresets.map((cnt) => (
                     <button
                       key={cnt}
@@ -703,7 +703,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         soundManager.playClick();
                         onChangeTeamSelection({ ...teamSelection, teamCount: cnt });
                       }}
-                      className={`px-1.5 py-0.5 border font-bold cursor-pointer ${
+                      className={`px-1.5 py-0.5 border font-bold cursor-pointer whitespace-nowrap ${
                         effectiveTeamCount === cnt
                           ? 'bg-indigo-700 text-white border-indigo-950'
                           : 'bg-amber-50 hover:bg-amber-100 text-stone-800 border-amber-900/30'
@@ -744,10 +744,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                             : 'bg-stone-50 hover:bg-amber-50 border-stone-300'
                         }`}
                       >
-                        <div className="text-[10.5px] font-bold text-stone-950 truncate">
+                        <div className="text-xs font-bold text-stone-950 truncate">
                           {m.title}
                         </div>
-                        <div className="text-[9.5px] text-stone-600 leading-tight mt-0.5">
+                        <div className="text-[11px] text-stone-600 leading-tight mt-0.5">
                           {m.desc}
                         </div>
                       </button>
@@ -761,9 +761,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
           {/* Right / Main Column: Course Tactical Overview, Tour Standings & 5-Rider Stage Job Assignments */}
           <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
             {/* Course / Stage Tactical Overview Strip */}
-            <div className="pixel-box-sm p-2.5 bg-amber-100/90 border border-amber-900/40 font-mono text-xs flex-shrink-0">
+            <div className="pixel-box-sm p-2.5 bg-amber-100/90 border border-amber-900/40 font-mono text-[13px] flex-shrink-0">
               {(formatStartFinishSummary(route) || formatSummitFinishHighlight(route)) && (
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-bold mb-1 pb-1 border-b border-amber-900/20 tabular-nums">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13px] font-bold mb-1 pb-1 border-b border-amber-900/20 tabular-nums">
                   {formatStartFinishSummary(route) && (
                     <span className="text-amber-950">{formatStartFinishSummary(route)}</span>
                   )}
@@ -773,7 +773,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                 </div>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                <div className="flex flex-wrap items-center gap-2 text-[13px] tabular-nums">
                   <span className="font-bold text-stone-950">
                     📏 {route.totalDistanceKm} km
                   </span>
@@ -795,20 +795,20 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                 </div>
 
                 {tacticalProfile.biggestClimbName ? (
-                  <span className="text-[10px] font-bold bg-rose-100 text-rose-950 border border-rose-700 px-2 py-0.5 whitespace-nowrap">
+                  <span className="text-xs font-bold bg-rose-100 text-rose-950 border border-rose-700 px-2 py-0.5 whitespace-nowrap">
                     🏔️ Key Climb: {tacticalProfile.biggestClimbName} (
                     {tacticalProfile.biggestClimbStartKm.toFixed(1)}–
                     {tacticalProfile.biggestClimbEndKm.toFixed(1)}km)
                   </span>
                 ) : (
-                  <span className="text-[10px] font-bold bg-emerald-100 text-emerald-950 border border-emerald-700 px-2 py-0.5 whitespace-nowrap">
+                  <span className="text-xs font-bold bg-emerald-100 text-emerald-950 border border-emerald-700 px-2 py-0.5 whitespace-nowrap">
                     🏁 Flat / Sprinter-Favored Profile
                   </span>
                 )}
               </div>
 
               {routeBanners.length > 0 && (
-                <div className="mt-1.5 pt-1.5 border-t border-amber-900/20 flex flex-wrap gap-1.5 text-[10px]">
+                <div className="mt-1.5 pt-1.5 border-t border-amber-900/20 flex flex-wrap gap-1.5 text-xs">
                   {routeBanners.map((b) => (
                     <span
                       key={b.id}
@@ -831,9 +831,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
             {/* Stage 2+ Tour Classification Leaders Strip (No AI Stage Jobs Exposed) */}
             {tourStandingsContext && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[10.5px] flex-shrink-0">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-xs flex-shrink-0">
                 <div className="p-2 bg-yellow-100 border border-amber-800">
-                  <div className="font-pixel text-[8px] text-amber-950">🟡 YELLOW JERSEY</div>
+                  <div className="font-pixel text-[10px] text-amber-950">🟡 YELLOW JERSEY</div>
                   <div className="font-bold text-stone-950 truncate mt-0.5">
                     {tourStandingsContext.gcLeader
                       ? `${getCountryFlag(tourStandingsContext.gcLeader.nationality)} ${getRiderLastName(
@@ -843,7 +843,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   </div>
                 </div>
                 <div className="p-2 bg-rose-100 border border-red-800">
-                  <div className="font-pixel text-[8px] text-red-950">🔴 POLKA DOT (KOM)</div>
+                  <div className="font-pixel text-[10px] text-red-950">🔴 POLKA DOT (KOM)</div>
                   <div className="font-bold text-stone-950 truncate mt-0.5">
                     {tourStandingsContext.komLeader
                       ? `${getCountryFlag(tourStandingsContext.komLeader.nationality)} ${getRiderLastName(
@@ -853,7 +853,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   </div>
                 </div>
                 <div className="p-2 bg-emerald-100 border border-emerald-800">
-                  <div className="font-pixel text-[8px] text-emerald-950">🟢 GREEN JERSEY (SPR)</div>
+                  <div className="font-pixel text-[10px] text-emerald-950">🟢 GREEN JERSEY (SPR)</div>
                   <div className="font-bold text-stone-950 truncate mt-0.5">
                     {tourStandingsContext.sprintLeader
                       ? `${getCountryFlag(tourStandingsContext.sprintLeader.nationality)} ${getRiderLastName(
@@ -868,16 +868,16 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
             {/* 5-Rider Squad Tactical Job Assignments */}
             <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2 flex-1">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="font-pixel text-[9.5px] text-amber-950 uppercase">
+                <span className="font-pixel text-[11px] text-amber-950 uppercase">
                   ASSIGN STAGE JOBS TO YOUR 5 RIDERS ({squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/3 LEADERS)
                 </span>
-                <span className="font-mono text-[10px] text-stone-600">
+                <span className="font-mono text-xs text-stone-600">
                   AI teams secretly assign their own stage tactics
                 </span>
               </div>
 
               {squadSlots.length === 0 ? (
-                <div className="py-8 text-center font-mono text-xs text-stone-500">
+                <div className="py-8 text-center font-mono text-[13px] text-stone-500">
                   Select 5 riders from your chosen team to assign stage jobs.
                 </div>
               ) : (
@@ -927,7 +927,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                 className="w-3 h-3 border border-black shrink-0"
                                 style={{ backgroundColor: slot.jerseyColor }}
                               />
-                              <span className="font-pixel text-[8.5px] px-1.5 py-0.5 border border-stone-800 bg-white text-stone-950 shrink-0 whitespace-nowrap">
+                              <span className="font-pixel text-[10.5px] px-1.5 py-0.5 border border-stone-800 bg-white text-stone-950 shrink-0 whitespace-nowrap">
                                 {isL1
                                   ? `👑 L1·${(slot.teamTarget || 'gc').toUpperCase()}`
                                   : isL2
@@ -937,15 +937,15 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                   : `🛡️ DOM ${domNumber}`}
                               </span>
                               <span className="shrink-0">{getCountryFlag(slot.nationality)}</span>
-                              <span className="font-bold text-xs text-stone-950 truncate">
+                              <span className="font-bold text-[13px] text-stone-950 truncate">
                                 {slot.name}
                               </span>
-                              <span className="text-[10.5px] text-amber-900 font-bold tabular-nums shrink-0">
+                              <span className="text-xs text-amber-900 font-bold tabular-nums shrink-0">
                                 ★{slot.rating.toFixed(1)}
                               </span>
                             </div>
 
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-stone-600 tabular-nums">
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-stone-600 tabular-nums">
                               <span>{slot.phenotype}</span>
                               <span>· CP {slot.criticalPower}W</span>
                               <span>· SP {slot.maxSprintPower}W</span>
@@ -963,7 +963,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                                 {isLeader && (
                                   <div className="flex items-center gap-1">
-                                    <span className="text-[9.5px] text-stone-700 font-bold">
+                                    <span className="text-[11px] text-stone-700 font-bold">
                                       Target:
                                     </span>
                                     {TARGET_OPTIONS.map((opt) => {
@@ -991,7 +991,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                               });
                                             }
                                           }}
-                                          className={`px-1.5 py-0.5 text-[9.5px] font-bold border cursor-pointer ${
+                                          className={`px-1.5 py-0.5 text-[11px] font-bold border cursor-pointer ${
                                             active
                                               ? opt.id === 'gc'
                                                 ? 'bg-amber-400 text-stone-950 border-amber-950'
@@ -1013,7 +1013,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handlePromoteSlot(idx, 0)}
-                                      className="px-1.5 py-0.5 bg-amber-300 hover:bg-amber-400 border border-amber-950 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                      className="px-1.5 py-0.5 bg-amber-300 hover:bg-amber-400 border border-amber-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                     >
                                       ↑ Make L1
                                     </button>
@@ -1021,7 +1021,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => handlePromoteSlot(idx, 1)}
-                                        className="px-1.5 py-0.5 bg-sky-200 hover:bg-sky-300 border border-sky-800 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                        className="px-1.5 py-0.5 bg-sky-200 hover:bg-sky-300 border border-sky-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                       >
                                         ↑ Make L2
                                       </button>
@@ -1030,7 +1030,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => handlePromoteSlot(idx, 2)}
-                                        className="px-1.5 py-0.5 bg-violet-200 hover:bg-violet-300 border border-violet-800 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                        className="px-1.5 py-0.5 bg-violet-200 hover:bg-violet-300 border border-violet-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                       >
                                         ↑ Make L3
                                       </button>
@@ -1039,7 +1039,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => handleDemoteSlot(isL2 ? 1 : 2)}
-                                        className="px-1.5 py-0.5 bg-stone-200 hover:bg-stone-300 border border-stone-600 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                        className="px-1.5 py-0.5 bg-stone-200 hover:bg-stone-300 border border-stone-600 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                         title="Demote Leader back to Domestique"
                                       >
                                         ↓ DOM
@@ -1055,7 +1055,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                           <div className="w-full sm:w-56 shrink-0 flex flex-col gap-1">
                             <label
                               htmlFor={`job-select-${slot.id}`}
-                              className="font-pixel text-[8px] text-amber-900 uppercase"
+                              className="font-pixel text-[10px] text-amber-900 uppercase"
                             >
                               STAGE JOB
                             </label>
@@ -1070,7 +1070,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                   [slot.id]: nextJob,
                                 }));
                               }}
-                              className="w-full bg-white border-2 border-amber-950 px-2 py-1 text-xs font-bold text-stone-950 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                              className="w-full bg-white border-2 border-amber-950 px-2 py-1 text-[13px] font-bold text-stone-950 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
                             >
                               {jobOptions.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
@@ -1082,7 +1082,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         </div>
 
                         {/* Concise Job Tactical Explanation */}
-                        <div className="mt-1.5 text-[10px] text-stone-700 bg-white/75 border border-stone-200 px-2 py-1">
+                        <div className="mt-1.5 text-xs text-stone-700 bg-white/75 border border-stone-200 px-2 py-1">
                           ▸ {getStageJobDescription(selectedJob)}
                         </div>
                       </div>
@@ -1102,14 +1102,14 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
               soundManager.playClick();
               onBack();
             }}
-            className="pixel-btn text-xs py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold cursor-pointer whitespace-nowrap"
+            className="pixel-btn text-[13px] py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold cursor-pointer whitespace-nowrap"
           >
             ← BACK
           </button>
 
           <div className="flex items-center gap-3">
             {!isSquadReady && (
-              <span className="font-mono text-xs text-rose-700 font-bold">
+              <span className="font-mono text-[13px] text-rose-700 font-bold">
                 Select {5 - squadSlots.length} more rider{5 - squadSlots.length === 1 ? '' : 's'}
               </span>
             )}
@@ -1120,7 +1120,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                 soundManager.playClick();
                 onLaunch(teamSelection, jobsByRiderId);
               }}
-              className="pixel-btn text-xs sm:text-sm py-2.5 px-6 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold cursor-pointer shadow-lg whitespace-nowrap"
+              className="pixel-btn text-[13px] sm:text-[15px] py-2.5 px-6 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold cursor-pointer shadow-lg whitespace-nowrap"
             >
               {mode === 'stage-race'
                 ? `🚩 ROLL OUT STAGE ${stageNumber || 1}!`

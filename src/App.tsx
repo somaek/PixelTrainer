@@ -2118,22 +2118,22 @@ export default function App() {
           <div className="flex items-center gap-2">
             <span className="text-xl">🚴</span>
             <div>
-              <div className="font-pixel text-xs sm:text-sm text-amber-950 flex items-center gap-1.5 flex-wrap">
-                VELOPIXEL <span className="text-[9px] bg-amber-800 text-amber-100 px-1 py-0.2">SIM</span>
+              <div className="font-pixel text-sm sm:text-base text-amber-950 flex items-center gap-1.5 flex-wrap">
+                VELOPIXEL <span className="text-[11px] bg-amber-800 text-amber-100 px-1.5 py-0.5">SIM</span>
                 {activeTourSave && (
-                  <span className="text-[9px] bg-amber-400 text-stone-950 border border-amber-950 px-1.5 py-0.2 font-bold">
+                  <span className="text-[11px] bg-amber-400 text-stone-950 border border-amber-950 px-1.5 py-0.5 font-bold">
                     🏆 STAGE {Math.min(activeTourSave.currentStageIndex + 1, activeTourSave.tour.stages.length)}/{activeTourSave.tour.stages.length} · {activeTourSave.tour.name}
                   </span>
                 )}
               </div>
-              <div className="text-[9.5px] font-mono text-stone-600">
+              <div className="text-[11px] font-mono text-stone-600">
                 {activeRoute.name} ({activeRoute.totalDistanceKm}km · {activeRoute.totalAscentMeters}m D+)
               </div>
             </div>
           </div>
 
           {/* Controls Dock (Always 1x Live Real-Time Speed) */}
-          <div className="flex items-center gap-1.5 flex-wrap font-pixel text-[10px]">
+          <div className="flex items-center gap-1.5 flex-wrap font-pixel text-xs">
             {/* Difficulty Badge / In-Race Switcher */}
             <button
               onClick={() => {
@@ -2151,7 +2151,7 @@ export default function App() {
                   simRef.current.difficulty = nextDiff;
                 }
               }}
-              className={`pixel-btn px-2 py-0.5 text-[9px] font-pixel border border-amber-950 flex items-center gap-1 cursor-pointer transition-all ${
+              className={`pixel-btn px-2 py-0.5 text-[11px] font-pixel border border-amber-950 flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
                 difficulty === 'expert'
                   ? 'bg-purple-700 hover:bg-purple-600 text-white'
                   : difficulty === 'hard'
@@ -2166,7 +2166,7 @@ export default function App() {
                 {difficulty === 'expert' ? '👑' : difficulty === 'hard' ? '🔥' : difficulty === 'normal' ? '🚴' : '🌱'}
               </span>
               <span>{difficulty.toUpperCase()}</span>
-              <span className="text-[8px] font-mono opacity-85">
+              <span className="text-[10px] font-mono opacity-85">
                 {difficulty === 'expert'
                   ? '(-20% AI)'
                   : difficulty === 'hard'
@@ -2183,7 +2183,7 @@ export default function App() {
                 soundManager.playClick();
                 setIsStandaloneRouteSelectOpen(true);
               }}
-              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[9.5px]"
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
               title="View & Build Routes"
             >
               🗺️ ROUTES
@@ -2197,7 +2197,7 @@ export default function App() {
                 soundManager.playClick();
                 setIsTrainerSetupOpen(true);
               }}
-              className={`pixel-btn px-2 py-0.5 text-[9.5px] font-bold flex items-center gap-1 cursor-pointer ${
+              className={`pixel-btn px-2 py-0.5 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                 bleState.trainerStatus === 'connected'
                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                   : 'bg-sky-700 hover:bg-sky-600 text-white'
@@ -2216,7 +2216,7 @@ export default function App() {
                 soundManager.playClick();
                 setIsStandaloneRosterOpen(true);
               }}
-              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[9.5px]"
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
               title="Browse 520+ WorldTour Pro Riders & Phenotypes"
             >
               🚴 RIDERS
@@ -2228,7 +2228,7 @@ export default function App() {
                 soundManager.playClick();
                 setIsLeaderboardOpen(true);
               }}
-              className="pixel-btn bg-amber-300 hover:bg-amber-400 text-stone-950 px-2 py-0.5 text-[9.5px]"
+              className="pixel-btn bg-amber-300 hover:bg-amber-400 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
             >
               🏆 STANDINGS [L]
             </button>
@@ -2239,7 +2239,7 @@ export default function App() {
                 soundManager.playClick();
                 pauseGame();
               }}
-              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[9.5px]"
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
             >
               {gameState === 'paused' ? '▶ RESUME' : '⏸ PAUSE [P]'}
             </button>
@@ -2251,7 +2251,7 @@ export default function App() {
                   soundManager.playClick();
                   handleSaveAndExitTour();
                 }}
-                className="pixel-btn bg-emerald-700 hover:bg-emerald-600 text-white px-2 py-0.5 text-[9.5px]"
+                className="pixel-btn bg-emerald-700 hover:bg-emerald-600 text-white px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
                 title="Save current stage position, GC/KOM/Sprint points, and return to Title Screen"
               >
                 💾 SAVE & EXIT
@@ -2264,7 +2264,7 @@ export default function App() {
                 const muted = soundManager.toggleMute();
                 setIsMuted(muted);
               }}
-              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[9.5px]"
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
               title="Toggle Audio"
             >
               {isMuted ? '🔇' : '🔊'}
@@ -2293,7 +2293,7 @@ export default function App() {
               className={`w-full h-full block pixelated ${isHoveringCanvasTeammate ? 'cursor-pointer' : ''}`}
             />
 
-            {/* Top HUD Bar: Left (Cam/Zoom) | Center (Live Player Telemetry — No W' or Glycogen) | Right (Sector & Next Milestone) */}
+            {/* Top HUD Bar: Left (Cam/Zoom) | Center (2-Row Live Player Telemetry) | Right (Next Milestone) */}
             {gameState !== 'title' && (() => {
               const distToGoMeters = Math.max(0, activeRoute.totalDistanceKm * 1000 - playerState.distance);
               const toGoLabel =
@@ -2366,7 +2366,7 @@ export default function App() {
                 <div className="absolute top-1.5 inset-x-2 flex items-start justify-between gap-2 pointer-events-none z-10">
                   {/* Left: Camera Focus & Zoom */}
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <div className="bg-stone-950/92 text-amber-200 text-[9.5px] font-mono px-2 py-1 border border-stone-700 flex items-center gap-1 max-w-[180px]">
+                    <div className="bg-stone-950/92 text-amber-200 text-[11px] font-mono px-2 py-1 border border-stone-700 flex items-center gap-1 max-w-[215px]">
                       <span className="truncate">
                         CAM:{' '}
                         <b className="text-white">
@@ -2377,13 +2377,13 @@ export default function App() {
                         <span className="text-amber-400 font-bold shrink-0">(Spec)</span>
                       )}
                     </div>
-                    <div className="bg-stone-950/92 text-amber-200 text-[9px] font-mono px-1.5 py-0.5 border border-stone-700 flex items-center gap-1 shadow-md pointer-events-auto">
-                      <span className="text-[8px] text-amber-400 font-pixel mr-0.5">ZOOM</span>
+                    <div className="bg-stone-950/92 text-amber-200 text-[11px] font-mono px-1.5 py-0.5 border border-stone-700 flex items-center gap-1 shadow-md pointer-events-auto">
+                      <span className="text-[10px] text-amber-400 font-pixel mr-0.5">ZOOM</span>
                       <button
                         onClick={handleZoomOut}
                         aria-label="Zoom Out"
                         title="Zoom Out (Mouse Wheel Down, '-' or 'X')"
-                        className="w-5 h-5 flex items-center justify-center bg-stone-800 hover:bg-amber-700 active:bg-amber-600 text-white font-bold border border-stone-600 select-none cursor-pointer"
+                        className="w-[22px] h-[22px] flex items-center justify-center bg-stone-800 hover:bg-amber-700 active:bg-amber-600 text-white font-bold border border-stone-600 select-none cursor-pointer"
                       >
                         -
                       </button>
@@ -2391,7 +2391,7 @@ export default function App() {
                         onClick={handleResetZoom}
                         aria-label="Reset Zoom"
                         title="Reset Zoom to 100% ('0')"
-                        className="px-1.5 h-5 flex items-center justify-center bg-stone-800 hover:bg-stone-700 active:bg-amber-800 text-amber-300 font-bold border border-stone-600 select-none text-[8.5px] cursor-pointer tabular-nums"
+                        className="px-1.5 h-[22px] flex items-center justify-center bg-stone-800 hover:bg-stone-700 active:bg-amber-800 text-amber-300 font-bold border border-stone-600 select-none text-[10.5px] cursor-pointer tabular-nums"
                       >
                         {Math.round(zoom * 100)}%
                       </button>
@@ -2399,107 +2399,119 @@ export default function App() {
                         onClick={handleZoomIn}
                         aria-label="Zoom In"
                         title="Zoom In (Mouse Wheel Up, '+' or 'Z')"
-                        className="w-5 h-5 flex items-center justify-center bg-stone-800 hover:bg-amber-700 active:bg-amber-600 text-white font-bold border border-stone-600 select-none cursor-pointer"
+                        className="w-[22px] h-[22px] flex items-center justify-center bg-stone-800 hover:bg-amber-700 active:bg-amber-600 text-white font-bold border border-stone-600 select-none cursor-pointer"
                       >
                         +
                       </button>
                     </div>
                   </div>
 
-                  {/* Center: Live Player Telemetry Bar (Speed, Pro Watts, Real Watts, HR, Cadence, Draft, Grade, To Go, Pos) */}
+                  {/* Center: Two-Row Live Player Telemetry Bar */}
                   <div className="min-w-0 flex justify-center shrink">
                     <div
                       data-testid="hud-player-telemetry"
-                      className="bg-stone-950/92 text-white font-mono px-2.5 py-1 border-2 border-amber-700/85 flex items-center gap-2 shadow-lg whitespace-nowrap tabular-nums"
+                      className="bg-stone-950/92 text-white font-mono px-3 py-1 border-2 border-amber-700/85 flex flex-col items-center gap-0.5 shadow-lg whitespace-nowrap tabular-nums"
                     >
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-[8px] text-amber-400 font-pixel">SPD</span>
-                        <span className="text-xs font-bold text-white">{speedKph}</span>
-                        <span className="text-[8.5px] text-stone-400">km/h</span>
+                      {/* Row 1: Rider Output (SPD, PRO, YOU, HR, CAD) */}
+                      <div
+                        data-testid="hud-telemetry-row-1"
+                        className="flex items-center justify-center gap-2 border-b border-stone-800/90 pb-0.5 w-full"
+                      >
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-amber-400 font-pixel">SPD</span>
+                          <span className="text-[13px] font-bold text-white">{speedKph}</span>
+                          <span className="text-[10px] text-stone-400">km/h</span>
+                        </div>
+                        <span className="text-stone-700">|</span>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-amber-400 font-pixel">PRO</span>
+                          <span className="text-[13px] font-bold text-amber-300">{proWatts}W</span>
+                          <span className="text-[10px] text-stone-400">({proWkg})</span>
+                        </div>
+                        <span className="text-stone-700">|</span>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-sky-400 font-pixel">YOU</span>
+                          <span className="text-[13px] font-bold text-sky-300">{realWatts}W</span>
+                        </div>
+                        <span className="text-stone-700">|</span>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-rose-400 font-pixel">HR</span>
+                          <span className="text-[13px] font-bold text-rose-300">{hrBpm}</span>
+                        </div>
+                        <span className="text-stone-700">|</span>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-stone-400 font-pixel">CAD</span>
+                          <span className="text-[13px] font-bold text-stone-200">{cadRpm}</span>
+                        </div>
                       </div>
-                      <span className="text-stone-700">|</span>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-[8px] text-amber-400 font-pixel">PRO</span>
-                        <span className="text-xs font-bold text-amber-300">{proWatts}W</span>
-                        <span className="text-[8.5px] text-stone-400">({proWkg})</span>
-                      </div>
-                      <span className="text-stone-700">|</span>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-[8px] text-sky-400 font-pixel">YOU</span>
-                        <span className="text-xs font-bold text-sky-300">{realWatts}W</span>
-                      </div>
-                      <span className="text-stone-700">|</span>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-[8px] text-rose-400 font-pixel">HR</span>
-                        <span className="text-xs font-bold text-rose-300">{hrBpm}</span>
-                      </div>
-                      <span className="hidden xl:inline text-stone-700">|</span>
-                      <div className="hidden xl:flex items-baseline gap-1">
-                        <span className="text-[8px] text-stone-400 font-pixel">CAD</span>
-                        <span className="text-xs font-bold text-stone-200">{cadRpm}</span>
-                      </div>
-                      <span className="text-stone-700">|</span>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-[8px] text-emerald-400 font-pixel">DRAFT</span>
-                        <span
-                          className={`text-xs font-bold ${
-                            draftPct > 5 ? 'text-emerald-300' : 'text-stone-400'
-                          }`}
-                        >
-                          -{draftPct}%
-                        </span>
-                      </div>
-                      <span className="text-stone-700">|</span>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-[8px] text-amber-400 font-pixel">GRADE</span>
-                        <span
-                          className={`text-xs font-bold ${
-                            playerState.currentGradient >= 0.06
-                              ? 'text-rose-400'
-                              : playerState.currentGradient >= 0.02
-                              ? 'text-amber-300'
-                              : playerState.currentGradient <= -0.02
-                              ? 'text-sky-400'
-                              : 'text-emerald-400'
-                          }`}
-                        >
-                          {playerState.currentGradient >= 0 ? '+' : ''}
-                          {(playerState.currentGradient * 100).toFixed(1)}%
-                        </span>
-                        <span className="hidden 2xl:inline text-[8.5px] text-stone-400">
-                          · {surfaceName}
-                        </span>
-                      </div>
-                      <span className="text-stone-700">|</span>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-[8px] text-amber-400 font-pixel">TO GO</span>
-                        <span className="text-xs font-bold text-white">{toGoLabel}</span>
-                      </div>
-                      <span className="text-stone-700">|</span>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-[8px] text-amber-400 font-pixel">POS</span>
-                        <span className="text-xs font-bold text-white">
-                          {playerRank}/{totalField}
-                        </span>
+
+                      {/* Row 2: Race & Course Info (DRAFT, GRADE, TO GO, POS) */}
+                      <div
+                        data-testid="hud-telemetry-row-2"
+                        className="flex items-center justify-center gap-2 pt-0.5 w-full"
+                      >
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-emerald-400 font-pixel">DRAFT</span>
+                          <span
+                            className={`text-[13px] font-bold ${
+                              draftPct > 5 ? 'text-emerald-300' : 'text-stone-400'
+                            }`}
+                          >
+                            -{draftPct}%
+                          </span>
+                        </div>
+                        <span className="text-stone-700">|</span>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-amber-400 font-pixel">GRADE</span>
+                          <span
+                            className={`text-[13px] font-bold ${
+                              playerState.currentGradient >= 0.06
+                                ? 'text-rose-400'
+                                : playerState.currentGradient >= 0.02
+                                ? 'text-amber-300'
+                                : playerState.currentGradient <= -0.02
+                                ? 'text-sky-400'
+                                : 'text-emerald-400'
+                            }`}
+                          >
+                            {playerState.currentGradient >= 0 ? '+' : ''}
+                            {(playerState.currentGradient * 100).toFixed(1)}%
+                          </span>
+                          <span className="hidden md:inline text-[10px] text-stone-400">
+                            · {surfaceName}
+                          </span>
+                        </div>
+                        <span className="text-stone-700">|</span>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-amber-400 font-pixel">TO GO</span>
+                          <span className="text-[13px] font-bold text-white">{toGoLabel}</span>
+                        </div>
+                        <span className="text-stone-700">|</span>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-[10px] text-amber-400 font-pixel">POS</span>
+                          <span className="text-[13px] font-bold text-white">
+                            {playerRank}/{totalField}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
 
                   {/* Right: Next Banner Countdown */}
-                  <div className="flex items-center gap-1.5 shrink-0 max-w-[260px]">
-                    <div className="bg-stone-950/92 text-stone-200 text-[9.5px] font-mono px-2 py-1 border border-stone-700 flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
+                  <div className="flex items-center gap-1.5 shrink-0 max-w-[310px]">
+                    <div className="bg-stone-950/92 text-stone-200 text-[11px] font-mono px-2.5 py-1 border border-stone-700 flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
                       <span className="text-stone-400 shrink-0">NEXT:</span>
                       <span className={`font-bold shrink-0 ${nextBadgeColor}`}>
                         {nextIcon} {nextLabelType}
                       </span>
                       {nextName && (
-                        <span className="text-stone-300 truncate max-w-[68px]" title={nextName}>
+                        <span className="text-stone-300 truncate max-w-[92px]" title={nextName}>
                           {nextName}
                         </span>
                       )}
                       {milestone.pointsBadgeText && (
                         <span
-                          className={`px-1 py-0 border text-[8px] font-bold shrink-0 tabular-nums ${nextPointsBadgeClass}`}
+                          className={`px-1 py-0 border text-[10px] font-bold shrink-0 tabular-nums ${nextPointsBadgeClass}`}
                         >
                           {milestone.pointsBadgeText}
                         </span>
@@ -2568,14 +2580,14 @@ export default function App() {
 
             {/* Live Finishers Banner & Controls */}
             {finishersState.length > 0 && (
-              <div className="absolute top-11 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-amber-400 border-2 border-amber-950 px-2 py-0.5 text-stone-950 shadow-md z-20 whitespace-nowrap">
-                <span className="font-pixel text-[9.5px]">🏁</span>
-                <span className="font-mono text-[9.5px] font-bold tabular-nums">
+              <div className="absolute top-[4.75rem] left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-amber-400 border-2 border-amber-950 px-2.5 py-0.5 text-stone-950 shadow-md z-20 whitespace-nowrap">
+                <span className="font-pixel text-[11px]">🏁</span>
+                <span className="font-mono text-[11px] font-bold tabular-nums">
                   FINISH: {finishersState.length}/{allRidersState.length} OVER LINE
                 </span>
                 <button
                   onClick={() => setShowLiveFinishersOverlay((prev) => !prev)}
-                  className="pixel-btn bg-stone-950 text-amber-300 hover:text-white px-1.5 py-0.2 text-[8.5px] font-mono cursor-pointer"
+                  className="pixel-btn bg-stone-950 text-amber-300 hover:text-white px-1.5 py-0.5 text-[10px] font-mono cursor-pointer whitespace-nowrap"
                 >
                   {showLiveFinishersOverlay ? 'HIDE LIST' : 'VIEW LIST'}
                 </button>
@@ -2589,7 +2601,7 @@ export default function App() {
                       setGameState('gameover');
                     }
                   }}
-                  className="pixel-btn bg-amber-700 hover:bg-amber-800 text-white px-1.5 py-0.2 text-[8.5px] font-mono font-bold cursor-pointer"
+                  className="pixel-btn bg-amber-700 hover:bg-amber-800 text-white px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
                 >
                   🏆 PODIUM
                 </button>
@@ -2598,12 +2610,12 @@ export default function App() {
 
             {/* Slide-out Live Finishers Drawer */}
             {showLiveFinishersOverlay && finishersState.length > 0 && (
-              <div className="absolute top-19 left-1/2 -translate-x-1/2 w-64 max-h-[65%] bg-stone-950/95 border-2 border-amber-500 p-2 overflow-y-auto text-amber-100 font-mono text-[9.5px] z-30 shadow-lg">
+              <div className="absolute top-[6.75rem] left-1/2 -translate-x-1/2 w-72 max-h-[60%] bg-stone-950/95 border-2 border-amber-500 p-2 overflow-y-auto text-amber-100 font-mono text-[11px] z-30 shadow-lg">
                 <div className="flex items-center justify-between border-b border-amber-800 pb-1 mb-1.5">
-                  <span className="font-pixel text-[9px] text-amber-400">🏁 STAGE FINISHERS</span>
+                  <span className="font-pixel text-[11px] text-amber-400">🏁 STAGE FINISHERS</span>
                   <button
                     onClick={() => setShowLiveFinishersOverlay(false)}
-                    className="text-stone-400 hover:text-white text-xs px-1 cursor-pointer"
+                    className="text-stone-400 hover:text-white text-sm px-1 cursor-pointer"
                   >
                     ✕
                   </button>
@@ -2628,7 +2640,7 @@ export default function App() {
                         />
                         <span className="truncate">{f.lastName || f.name}</span>
                       </div>
-                      <span className="font-mono text-[9px] text-stone-300 ml-1 flex-shrink-0 tabular-nums">
+                      <span className="font-mono text-[11px] text-stone-300 ml-1 flex-shrink-0 tabular-nums">
                         {f.deltaText}
                       </span>
                     </div>

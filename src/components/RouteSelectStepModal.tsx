@@ -132,10 +132,10 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
         {/* Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b-2 border-amber-950/30 mb-4">
           <div>
-            <div className="font-pixel text-[10px] text-amber-800 uppercase tracking-widest">
+            <div className="font-pixel text-xs text-amber-800 uppercase tracking-widest">
               {isWizard ? '★ NEW RACE WIZARD · STEP 2 OF 3 ★' : 'STAGE DIRECTORY & GPX STUDIO'}
             </div>
-            <h2 className="font-pixel text-lg sm:text-xl text-amber-950">
+            <h2 className="font-pixel text-[19px] sm:text-[22px] text-amber-950">
               {isWizard ? 'SELECT OR CUSTOMIZE A ROUTE' : 'SELECT ACTIVE ROUTE'}
             </h2>
           </div>
@@ -146,7 +146,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
               soundManager.playClick();
               onOpenRouteBuilder();
             }}
-            className="pixel-btn text-xs py-2 px-3.5 bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold flex items-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+            className="pixel-btn text-[13px] py-2 px-3.5 bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold flex items-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
           >
             <span>🗺️</span>
             <span>GPX ROUTE BUILDER &amp; GITHUB</span>
@@ -167,7 +167,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`px-3 py-1.5 text-xs font-mono font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 text-[13px] font-mono font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                 filter === tab.id
                   ? 'bg-amber-950 text-amber-100 border-amber-950'
                   : 'bg-white text-stone-700 border-stone-400 hover:border-amber-900'
@@ -181,7 +181,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
         {/* Grouped Route Cards */}
         <div className="space-y-5 mb-5 max-h-[54vh] overflow-y-auto pr-1">
           {sections.length === 0 ? (
-            <div className="bg-white border-2 border-stone-300 p-8 text-center font-mono text-xs text-stone-600 space-y-3">
+            <div className="bg-white border-2 border-stone-300 p-8 text-center font-mono text-sm text-stone-600 space-y-3">
               <div>No saved custom routes yet.</div>
               <button
                 type="button"
@@ -189,7 +189,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                   soundManager.playClick();
                   onOpenRouteBuilder();
                 }}
-                className="pixel-btn text-xs py-1.5 px-3 bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold cursor-pointer"
+                className="pixel-btn text-[13px] py-1.5 px-3 bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold cursor-pointer"
               >
                 Import from GitHub or GPX File
               </button>
@@ -197,7 +197,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
           ) : (
             sections.map((section) => (
               <div key={section.id} className="space-y-2.5">
-                <div className="font-pixel text-[10px] text-amber-900 uppercase tracking-wider border-b border-amber-900/20 pb-1">
+                <div className="font-pixel text-xs text-amber-900 uppercase tracking-wider border-b border-amber-900/20 pb-1">
                   {section.title}
                 </div>
 
@@ -224,18 +224,18 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                       >
                         <div>
                           <div className="flex items-start justify-between gap-2 mb-1">
-                            <span className="font-pixel text-sm text-stone-900 leading-tight">
+                            <span className="font-pixel text-[15px] text-stone-900 leading-tight">
                               {route.name}
                             </span>
                             {isSelected && (
-                              <span className="text-[9px] font-pixel px-1.5 py-0.5 bg-emerald-700 text-white shrink-0">
+                              <span className="text-[11px] font-pixel px-1.5 py-0.5 bg-emerald-700 text-white shrink-0">
                                 ACTIVE ✓
                               </span>
                             )}
                           </div>
 
                           {(startFinish || summitHighlight) && (
-                            <div className="font-mono text-[10.5px] font-bold mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                            <div className="font-mono text-xs font-bold mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
                               {startFinish && (
                                 <span className="text-amber-950">{startFinish}</span>
                               )}
@@ -246,7 +246,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                           )}
 
                           {/* Clean Unboxed Metadata */}
-                          <div className="font-mono text-[10px] text-stone-600 mb-2 tabular-nums">
+                          <div className="font-mono text-xs text-stone-600 mb-2 tabular-nums">
                             <span>{route.isCustom ? 'Saved GPX' : route.isGpxDefault ? 'Official GPX · 250m' : 'Arcade Course'}</span>
                             <span className="mx-1.5 text-stone-400">·</span>
                             <span>{route.sectors.length} segments</span>
@@ -264,12 +264,12 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                             )}
                           </div>
 
-                          <p className="font-mono text-[11px] text-stone-600 leading-snug line-clamp-2 mb-3">
+                          <p className="font-mono text-[13px] text-stone-600 leading-snug line-clamp-2 mb-3">
                             {route.description}
                           </p>
                         </div>
 
-                        <div className="pt-2 border-t border-amber-900/20 flex items-center justify-between gap-2 font-mono text-xs">
+                        <div className="pt-2 border-t border-amber-900/20 flex items-center justify-between gap-2 font-mono text-[13px]">
                           <div className="flex items-center gap-3 tabular-nums">
                             <span className="font-bold text-amber-950">
                               {route.totalDistanceKm} km
@@ -292,7 +292,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                                     soundManager.playClick();
                                     onEditRoute(route);
                                   }}
-                                  className="px-2 py-1 text-[10px] font-bold bg-amber-100 hover:bg-amber-300 text-amber-950 border border-amber-800/50 whitespace-nowrap cursor-pointer"
+                                  className="px-2 py-1 text-xs font-bold bg-amber-100 hover:bg-amber-300 text-amber-950 border border-amber-800/50 whitespace-nowrap cursor-pointer"
                                 >
                                   {route.isCustom ? 'Edit Segments' : 'Customize Copy'}
                                 </button>
@@ -305,7 +305,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                                     soundManager.playClick();
                                     onDeleteSavedRoute(route.id);
                                   }}
-                                  className="px-2 py-1 text-[10px] font-bold bg-red-50 hover:bg-red-100 text-red-800 border border-red-300 whitespace-nowrap cursor-pointer"
+                                  className="px-2 py-1 text-xs font-bold bg-red-50 hover:bg-red-100 text-red-800 border border-red-300 whitespace-nowrap cursor-pointer"
                                   title="Delete saved route"
                                 >
                                   Delete
@@ -324,9 +324,9 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
         </div>
 
         {/* Selected Route Highlights Strip */}
-        <div className="pixel-box-sm p-3 bg-amber-100/90 border-2 border-amber-900/30 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-mono mb-4 tabular-nums">
+        <div className="pixel-box-sm p-3 bg-amber-100/90 border-2 border-amber-900/30 flex flex-col sm:flex-row items-center justify-between gap-2 text-[13px] font-mono mb-4 tabular-nums">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-pixel text-[10px] text-amber-900">SELECTED STAGE:</span>
+            <span className="font-pixel text-xs text-amber-900">SELECTED STAGE:</span>
             <span className="font-bold text-stone-900">{selectedRoute.name}</span>
             {formatStartFinishSummary(selectedRoute) && (
               <span className="text-amber-950 font-semibold">
@@ -342,7 +342,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
               ({selectedRoute.totalDistanceKm} km · +{selectedRoute.totalAscentMeters}m · {selectedRoute.sectors.length} segments)
             </span>
           </div>
-          <span className="text-[11px] text-emerald-800 font-semibold whitespace-nowrap">
+          <span className="text-[13px] text-emerald-800 font-semibold whitespace-nowrap">
             {selectedRoute.isCustom ? 'Saved Custom Route' : 'Official Preset Course'}
           </span>
         </div>
@@ -355,7 +355,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
               soundManager.playClick();
               onBack();
             }}
-            className="pixel-btn text-xs py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="pixel-btn text-sm py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <span>←</span>
             <span>{isWizard ? 'BACK TO RIDER' : 'CLOSE'}</span>
@@ -368,7 +368,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                 soundManager.playClick();
                 onNext();
               }}
-              className="pixel-btn text-xs py-2 px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 cursor-pointer shadow-md whitespace-nowrap"
+              className="pixel-btn text-sm py-2 px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 cursor-pointer shadow-md whitespace-nowrap"
             >
               <span>CONTINUE TO RACE CONDITIONS</span>
               <span>→</span>

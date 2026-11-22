@@ -81,7 +81,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
     <div
       data-testid="hud-teammates-grid"
       aria-label="Squad Teammates Panel"
-      className="absolute bottom-2 left-2.5 z-20 w-[350px] sm:w-[430px] lg:w-[495px] bg-stone-950/92 border-2 border-stone-700 px-2.5 py-1.5 text-amber-50 font-mono shadow-lg select-none"
+      className="absolute bottom-2 left-2.5 z-20 w-[375px] sm:w-[468px] lg:w-[535px] bg-stone-950/92 border-2 border-stone-700 px-2.5 py-1.5 text-amber-50 font-mono shadow-lg select-none"
     >
       <div className="flex items-center justify-between border-b border-stone-800 pb-1 mb-1.5">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -89,11 +89,11 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
             className="w-2.5 h-2.5 border border-white/70 shrink-0"
             style={{ backgroundColor: orderedSquad[0]?.jerseyColor || '#f59e0b' }}
           />
-          <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 truncate">
+          <span className="text-xs font-bold uppercase tracking-wider text-amber-400 truncate">
             Squad · {teamTitle}
           </span>
         </div>
-        <span className="text-[9px] text-stone-400 shrink-0">
+        <span className="text-[11px] text-stone-400 shrink-0">
           {orderedSquad.length} {orderedSquad.length === 1 ? 'RIDER' : 'RIDERS'}
         </span>
       </div>
@@ -141,18 +141,18 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                     style={{ backgroundColor: r.jerseyColor }}
                   />
                   <span
-                    className={`text-[10.5px] font-bold truncate ${
+                    className={`text-xs font-bold truncate ${
                       isPlayerRider ? 'text-amber-200' : 'text-stone-100'
                     }`}
                   >
                     {surname}
                   </span>
-                  <span className="text-[8.5px] text-stone-400 shrink-0">{roleText}</span>
+                  <span className="text-[10px] text-stone-400 shrink-0">{roleText}</span>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0 tabular-nums">
                   <span
-                    className={`text-[10px] font-bold ${
+                    className={`text-xs font-bold ${
                       rank === 1
                         ? 'text-amber-300'
                         : rank <= 5
@@ -163,11 +163,11 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                     #{rank}
                   </span>
                   {isPlayerRider ? (
-                    <span className="text-[8px] bg-amber-400 text-stone-950 px-1 font-bold uppercase">
+                    <span className="text-[10px] bg-amber-400 text-stone-950 px-1 font-bold uppercase">
                       YOU
                     </span>
                   ) : (
-                    <span className="text-[8px] text-stone-400 uppercase">
+                    <span className="text-[10px] text-stone-400 uppercase">
                       {r.hasFinished
                         ? 'FIN'
                         : jobTag
@@ -182,7 +182,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
               {/* Row 2: Player shows Trainer Watts (no W'/Glycogen); AI teammates show W' & Glycogen */}
               {isPlayerRider ? (
-                <div className="flex items-center justify-between gap-1 text-[9px] text-amber-100/95 tabular-nums">
+                <div className="flex items-center justify-between gap-1 text-[11px] text-amber-100/95 tabular-nums">
                   <span>
                     You <strong className="text-sky-300">{Math.round(r.realTrainerWatts ?? fallbackRealWatts)}W</strong> →{' '}
                     <strong className="text-amber-300">{Math.round(r.power)}W</strong>
@@ -190,7 +190,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   <span className="text-stone-300">{Math.round(r.speed * 3.6)} km/h</span>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-1.5 items-center text-[8.5px] tabular-nums">
+                <div className="grid grid-cols-2 gap-1.5 items-center text-[10px] tabular-nums">
                   <div className="flex items-center gap-1 min-w-0">
                     <span className="text-stone-400 shrink-0">W&apos;</span>
                     <div className="flex-1 h-1.5 bg-stone-800 border border-stone-700 overflow-hidden">
@@ -205,7 +205,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                         style={{ width: `${wPct}%` }}
                       />
                     </div>
-                    <span className="w-6 text-right text-stone-200 font-bold shrink-0">
+                    <span className="w-7 text-right text-stone-200 font-bold shrink-0">
                       {wPct}%
                     </span>
                   </div>
@@ -224,7 +224,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                         style={{ width: `${gPct}%` }}
                       />
                     </div>
-                    <span className="w-6 text-right text-stone-200 font-bold shrink-0">
+                    <span className="w-7 text-right text-stone-200 font-bold shrink-0">
                       {gPct}%
                     </span>
                   </div>
@@ -235,7 +235,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         })}
 
         {orderedSquad.length === 1 && (
-          <div className="px-2 py-1 border border-stone-800 bg-stone-900/50 text-[9px] text-stone-500 flex items-center">
+          <div className="px-2 py-1 border border-stone-800 bg-stone-900/50 text-[11px] text-stone-500 flex items-center">
             Solo entry · Pick Team / Stage mode for 4 AI teammates
           </div>
         )}

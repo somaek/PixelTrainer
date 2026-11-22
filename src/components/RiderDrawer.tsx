@@ -93,16 +93,16 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between border-b-2 border-amber-900 pb-2 mb-2.5 flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <span className="font-pixel text-sm text-amber-950">
+            <span className="font-pixel text-[15px] text-amber-950">
               {isStageRace
                 ? `🏆 ${tourName || 'STAGE RACE'} · STAGE ${stageNumber || 1}/${totalStages || 1} STANDINGS`
                 : '🏆 WORLDTOUR LEADERBOARD & PELOTON ROSTER'}
             </span>
-            <span className="text-xs font-mono text-stone-600">({riders.length} Riders)</span>
+            <span className="text-[13px] font-mono text-stone-600">({riders.length} Riders)</span>
           </div>
           <button
             onClick={onClose}
-            className="pixel-btn bg-amber-200 hover:bg-amber-300 font-pixel text-xs px-2 py-1 text-stone-900"
+            className="pixel-btn bg-amber-200 hover:bg-amber-300 font-pixel text-[13px] px-2.5 py-1 text-stone-900 whitespace-nowrap"
           >
             ✕ CLOSE
           </button>
@@ -120,7 +120,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`pixel-btn px-2.5 py-1 font-pixel text-[9.5px] border ${
+                className={`pixel-btn px-2.5 py-1 font-pixel text-[11px] border whitespace-nowrap ${
                   currentTab === tab.id
                     ? tab.id === 'gc'
                       ? 'bg-amber-400 text-stone-950 border-amber-950 font-bold'
@@ -139,11 +139,11 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
         )}
 
         {/* Table */}
-        <div className="overflow-y-auto flex-1 font-mono text-xs border border-amber-900 bg-amber-100/60">
+        <div className="overflow-y-auto flex-1 font-mono text-[13px] border border-amber-900 bg-amber-100/60">
           {currentTab === 'stage' && (
             <table className="w-full border-collapse">
               <thead>
-                <tr className="bg-amber-900 text-amber-100 text-left text-[10px] font-pixel">
+                <tr className="bg-amber-900 text-amber-100 text-left text-xs font-pixel">
                   <th className="p-1.5">POS</th>
                   <th className="p-1.5">RIDER & TEAM</th>
                   <th className="p-1.5 text-center">RATING</th>
@@ -185,60 +185,60 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                       </td>
                       <td className="p-1.5">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs">{getCountryFlag(r.nationality || '')}</span>
+                          <span className="text-[13px]">{getCountryFlag(r.nationality || '')}</span>
                           <span
                             className="inline-block w-3 h-3 rounded-none border border-black shadow-xs flex-shrink-0"
                             style={{ backgroundColor: r.jerseyColor }}
                           />
-                          <span className={`truncate max-w-[140px] ${r.isPlayer ? 'text-blue-900 font-black' : r.isUserTeam ? 'text-sky-900 font-bold' : 'text-stone-900'}`}>
+                          <span className={`truncate max-w-[145px] ${r.isPlayer ? 'text-blue-900 font-black' : r.isUserTeam ? 'text-sky-900 font-bold' : 'text-stone-900'}`}>
                             {r.name}
                           </span>
                           {r.isPlayer && (
-                            <span className="text-[8.5px] bg-blue-600 text-white px-1 py-0.2 font-pixel">
+                            <span className="text-[10px] bg-blue-600 text-white px-1 py-0.2 font-pixel">
                               CTRL
                             </span>
                           )}
                           {!r.isPlayer && r.isUserTeam && (
-                            <span className="text-[8px] bg-sky-700 text-white px-1 py-0.2 font-pixel">
+                            <span className="text-[10px] bg-sky-700 text-white px-1 py-0.2 font-pixel">
                               SQUAD
                             </span>
                           )}
                           {r.isRival && (
-                            <span className="text-[8px] bg-amber-800 text-amber-100 px-1 py-0.2 font-pixel border border-amber-950" title="Ability-Matched Rival">
+                            <span className="text-[10px] bg-amber-800 text-amber-100 px-1 py-0.2 font-pixel border border-amber-950" title="Ability-Matched Rival">
                               ⚔️ RIVAL
                             </span>
                           )}
                         </div>
                         {r.team && (
-                          <div className="text-[9px] text-stone-500 truncate max-w-[180px] pl-4">
+                          <div className="text-[11px] text-stone-500 truncate max-w-[180px] pl-4">
                             {r.team}
                           </div>
                         )}
                       </td>
                       <td className="p-1.5 text-center">
                         {r.isPlayer ? (
-                          <span className="text-[9.5px] bg-blue-600 text-white px-1.5 py-0.5 font-pixel shadow-xs">
+                          <span className="text-[11px] bg-blue-600 text-white px-1.5 py-0.5 font-pixel shadow-xs">
                             ⭐ {r.rating ? r.rating.toFixed(1) : ''}
                           </span>
                         ) : r.isRival ? (
                           <span
-                            className="text-[9px] bg-amber-800 text-amber-100 border border-amber-950 px-1 py-0.2 font-pixel inline-flex items-center gap-0.5 font-bold shadow-xs"
+                            className="text-[11px] bg-amber-800 text-amber-100 border border-amber-950 px-1 py-0.2 font-pixel inline-flex items-center gap-0.5 font-bold shadow-xs"
                             title="Matched Ability Rival"
                           >
                             ⚔️ {r.rating ? r.rating.toFixed(1) : ''}
                           </span>
                         ) : (
-                          <span className="text-[9px] bg-stone-200 text-stone-800 border border-stone-400 px-1 py-0.2 font-mono">
+                          <span className="text-[11px] bg-stone-200 text-stone-800 border border-stone-400 px-1 py-0.2 font-mono">
                             ★ {r.rating ? r.rating.toFixed(1) : ''}
                           </span>
                         )}
                       </td>
-                      <td className="p-1.5 text-stone-800 text-[10.5px]">
-                        <span className="bg-amber-200/80 border border-amber-800/40 px-1 py-0.2 text-[9px] font-semibold">
+                      <td className="p-1.5 text-stone-800 text-xs">
+                        <span className="bg-amber-200/80 border border-amber-800/40 px-1 py-0.2 text-[11px] font-semibold">
                           {r.phenotype || r.archetype}
                         </span>
                       </td>
-                      <td className="p-1.5 text-[10.5px] text-stone-800">
+                      <td className="p-1.5 text-xs text-stone-800">
                         <b>{r.criticalPower}W</b> · <span className="text-emerald-800 font-bold">{r.maxSprintPower}W</span>
                       </td>
                       <td className="p-1.5 text-stone-700 font-semibold">
@@ -249,34 +249,34 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                       </td>
                       <td className="p-1.5">
                         {r.targetRole === 'draft' || r.targetRole === 'recover' ? (
-                          <span className="text-[10px] text-stone-700 flex items-center gap-1 font-semibold">
+                          <span className="text-xs text-stone-700 flex items-center gap-1 font-semibold">
                             <span>🛡️</span>
                             <span>100%</span>
-                            <span className="text-[8.5px] text-stone-500">(Sit-In)</span>
+                            <span className="text-[10px] text-stone-500">(Sit-In)</span>
                           </span>
                         ) : riderHarmony >= 80 ? (
-                          <span className="text-[10px] text-emerald-800 flex items-center gap-1 font-bold">
+                          <span className="text-xs text-emerald-800 flex items-center gap-1 font-bold">
                             <span>🤝</span>
                             <span>{riderHarmony}%</span>
-                            <span className="text-[8.5px] text-emerald-600">(Pulling)</span>
+                            <span className="text-[10px] text-emerald-600">(Pulling)</span>
                           </span>
                         ) : riderHarmony >= 50 ? (
-                          <span className="text-[10px] text-amber-800 flex items-center gap-1 font-bold">
+                          <span className="text-xs text-amber-800 flex items-center gap-1 font-bold">
                             <span>🚴</span>
                             <span>{riderHarmony}%</span>
-                            <span className="text-[8.5px] text-amber-600">(Pulling)</span>
+                            <span className="text-[10px] text-amber-600">(Pulling)</span>
                           </span>
                         ) : (
-                          <span className="text-[10px] text-red-700 flex items-center gap-1 font-black animate-pulse">
+                          <span className="text-xs text-red-700 flex items-center gap-1 font-black animate-pulse">
                             <span>😠</span>
                             <span>{riderHarmony}%</span>
-                            <span className="text-[8.5px] text-red-500">(Unhappy)</span>
+                            <span className="text-[10px] text-red-500">(Unhappy)</span>
                           </span>
                         )}
                       </td>
                       <td className="p-1.5">
                         {r.isPlayer ? (
-                          <span className="inline-block px-1.5 py-0.5 bg-emerald-700 text-white font-pixel text-[8px] border border-emerald-950">
+                          <span className="inline-block px-1.5 py-0.5 bg-emerald-700 text-white font-pixel text-[10px] border border-emerald-950">
                             TRAINER
                           </span>
                         ) : (
@@ -293,7 +293,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                                 style={{ width: `${wPrimePercent}%` }}
                               />
                             </div>
-                            <span className="text-[9px] text-stone-600">{wPrimePercent}%</span>
+                            <span className="text-[11px] text-stone-600">{wPrimePercent}%</span>
                           </>
                         )}
                       </td>
@@ -303,7 +303,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                             onSelectRider(r.id);
                             onClose();
                           }}
-                          className={`pixel-btn px-2 py-0.5 text-[9px] font-pixel ${
+                          className={`pixel-btn px-2 py-0.5 text-[11px] font-pixel whitespace-nowrap ${
                             isSelected
                               ? 'bg-amber-800 text-white'
                               : 'bg-amber-200 hover:bg-amber-300 text-stone-900'
@@ -322,7 +322,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
           {currentTab === 'gc' && (
             <table className="w-full border-collapse">
               <thead>
-                <tr className="bg-amber-900 text-amber-100 text-left text-[10px] font-pixel">
+                <tr className="bg-amber-900 text-amber-100 text-left text-xs font-pixel">
                   <th className="p-1.5">GC POS</th>
                   <th className="p-1.5">BIB</th>
                   <th className="p-1.5">RIDER & TEAM</th>
@@ -363,10 +363,10 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                             {st.riderName}
                           </span>
                           {st.isPlayer && (
-                            <span className="text-[8px] bg-blue-600 text-white px-1 font-pixel">YOU</span>
+                            <span className="text-[10px] bg-blue-600 text-white px-1 font-pixel">YOU</span>
                           )}
                         </div>
-                        <div className="text-[9px] text-stone-500 pl-5">{st.team}</div>
+                        <div className="text-[11px] text-stone-500 pl-5">{st.team}</div>
                       </td>
                       <td className="p-1.5 text-right font-bold">{formatTourTime(st.netGcTimeSec)}</td>
                       <td className="p-1.5 text-right text-emerald-700 font-bold">
@@ -381,7 +381,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                             onSelectRider(st.riderId);
                             onClose();
                           }}
-                          className="pixel-btn px-2 py-0.5 text-[9px] font-pixel bg-amber-200 hover:bg-amber-300 text-stone-900"
+                          className="pixel-btn px-2 py-0.5 text-[11px] font-pixel bg-amber-200 hover:bg-amber-300 text-stone-900 whitespace-nowrap"
                         >
                           VIEW
                         </button>
@@ -396,7 +396,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
           {currentTab === 'kom' && (
             <table className="w-full border-collapse">
               <thead>
-                <tr className="bg-rose-900 text-white text-left text-[10px] font-pixel">
+                <tr className="bg-rose-900 text-white text-left text-xs font-pixel">
                   <th className="p-1.5">POS</th>
                   <th className="p-1.5">BIB</th>
                   <th className="p-1.5">RIDER & TEAM</th>
@@ -434,9 +434,9 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                           {st.riderName}
                         </span>
                       </div>
-                      <div className="text-[9px] text-stone-500 pl-5">{st.team}</div>
+                      <div className="text-[11px] text-stone-500 pl-5">{st.team}</div>
                     </td>
-                    <td className="p-1.5 text-[10px]">{st.phenotype}</td>
+                    <td className="p-1.5 text-xs">{st.phenotype}</td>
                     <td className="p-1.5 text-right font-black text-rose-700">
                       {st.komPoints} pts
                     </td>
@@ -446,7 +446,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                           onSelectRider(st.riderId);
                           onClose();
                         }}
-                        className="pixel-btn px-2 py-0.5 text-[9px] font-pixel bg-amber-200 hover:bg-amber-300 text-stone-900"
+                        className="pixel-btn px-2 py-0.5 text-[11px] font-pixel bg-amber-200 hover:bg-amber-300 text-stone-900 whitespace-nowrap"
                       >
                         VIEW
                       </button>
@@ -460,7 +460,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
           {currentTab === 'sprint' && (
             <table className="w-full border-collapse">
               <thead>
-                <tr className="bg-emerald-900 text-white text-left text-[10px] font-pixel">
+                <tr className="bg-emerald-900 text-white text-left text-xs font-pixel">
                   <th className="p-1.5">POS</th>
                   <th className="p-1.5">BIB</th>
                   <th className="p-1.5">RIDER & TEAM</th>
@@ -498,9 +498,9 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                           {st.riderName}
                         </span>
                       </div>
-                      <div className="text-[9px] text-stone-500 pl-5">{st.team}</div>
+                      <div className="text-[11px] text-stone-500 pl-5">{st.team}</div>
                     </td>
-                    <td className="p-1.5 text-[10px]">{st.phenotype}</td>
+                    <td className="p-1.5 text-xs">{st.phenotype}</td>
                     <td className="p-1.5 text-right font-black text-emerald-700">
                       {st.sprintPoints} pts
                     </td>
@@ -510,7 +510,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                           onSelectRider(st.riderId);
                           onClose();
                         }}
-                        className="pixel-btn px-2 py-0.5 text-[9px] font-pixel bg-amber-200 hover:bg-amber-300 text-stone-900"
+                        className="pixel-btn px-2 py-0.5 text-[11px] font-pixel bg-amber-200 hover:bg-amber-300 text-stone-900 whitespace-nowrap"
                       >
                         VIEW
                       </button>
@@ -523,8 +523,8 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
         </div>
 
         {/* Footer info */}
-        <div className="mt-3 flex items-center justify-between text-xs font-mono text-stone-700">
-          <span className="text-[10.5px]">
+        <div className="mt-3 flex items-center justify-between text-[13px] font-mono text-stone-700">
+          <span className="text-xs">
             {isStageRace
               ? '🟡 Virtual GC & Points update live as riders cross KOM/Sprint banners and the finish line.'
               : '⚔️ Peloton assembled from WorldTour roster & matched ratings.'}
@@ -537,7 +537,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                 onClose();
               }
             }}
-            className="pixel-btn bg-blue-600 hover:bg-blue-500 text-white font-pixel text-[10px] px-2.5 py-1"
+            className="pixel-btn bg-blue-600 hover:bg-blue-500 text-white font-pixel text-xs px-3 py-1.5 whitespace-nowrap"
           >
             FOCUS ON CONTROLLED RIDER
           </button>

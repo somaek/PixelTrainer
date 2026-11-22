@@ -204,16 +204,16 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <h2
                 id="trainer-modal-title"
-                className="font-pixel text-sm md:text-base text-amber-950 flex items-center gap-2"
+                className="font-pixel text-[15px] md:text-[17px] text-amber-950 flex items-center gap-2"
               >
                 <span>📡</span>
                 <span>SMART TRAINER, HRM &amp; PRO POWER SCALING</span>
               </h2>
-              <span className="font-pixel text-[9px] px-2 py-0.5 border font-bold bg-emerald-600 text-white border-emerald-950">
+              <span className="font-pixel text-[11px] px-2 py-0.5 border font-bold bg-emerald-600 text-white border-emerald-950 whitespace-nowrap">
                 ● FTMS SIM MODE + PRO SCALING
               </span>
             </div>
-            <p className="font-mono text-[11px] text-stone-700 mt-0.5">
+            <p className="font-mono text-[13px] text-stone-700 mt-0.5">
               Pair your Bluetooth Smart Trainer &amp; Heart Rate Monitor, enter your real CP and Max Sprint, and ride in-game with{' '}
               <b className="text-amber-950">{selectedPlayerRider.name}</b>&apos;s WorldTour power curve.
             </p>
@@ -228,7 +228,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                 commitDraftNumbers(cpDraft, sprintDraft);
                 onClose();
               }}
-              className="pixel-btn bg-emerald-600 hover:bg-emerald-500 font-pixel text-xs px-3.5 py-1.5 text-white cursor-pointer"
+              className="pixel-btn bg-emerald-600 hover:bg-emerald-500 font-pixel text-[13px] px-3.5 py-1.5 text-white cursor-pointer whitespace-nowrap"
             >
               ✓ DONE
             </button>
@@ -242,7 +242,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
             {/* 1. Bluetooth Hardware Pairing Box */}
             <div className="pixel-box-sm p-3 bg-stone-900 text-amber-50 border-2 border-amber-950 font-mono">
               <div className="flex items-center justify-between border-b border-stone-700 pb-1.5 mb-2">
-                <span className="font-pixel text-[10px] text-amber-300">
+                <span className="font-pixel text-xs text-amber-300">
                   1. BLUETOOTH SENSORS (FTMS / POWER / HR)
                 </span>
                 {(isEmbeddedIframe || !bleState.supported) && typeof window !== 'undefined' && (
@@ -250,7 +250,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     href={window.location.href}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-[9.5px] bg-sky-700 hover:bg-sky-600 text-white px-2 py-0.5 border border-sky-300 font-bold"
+                    className="text-[11px] bg-sky-700 hover:bg-sky-600 text-white px-2 py-0.5 border border-sky-300 font-bold whitespace-nowrap"
                   >
                     ↗ Open in Full Tab
                   </a>
@@ -258,7 +258,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
               </div>
 
               {!bleState.supported && (
-                <div className="mb-2 p-2 bg-amber-950/90 border border-amber-500/60 text-[10px] text-amber-200 leading-snug">
+                <div className="mb-2 p-2 bg-amber-950/90 border border-amber-500/60 text-xs text-amber-200 leading-snug">
                   Web Bluetooth requires Chrome, Edge, or Opera over HTTPS/localhost. You can still configure your power scaling below and test-ride using the Virtual Trainer Pedals!
                 </div>
               )}
@@ -267,15 +267,15 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
               <div className="p-2 bg-stone-800/90 border border-stone-700 mb-2">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="font-pixel text-[9.5px] text-sky-300 flex items-center gap-1.5">
+                    <div className="font-pixel text-[11px] text-sky-300 flex items-center gap-1.5">
                       <span>🚴 SMART TRAINER / POWER METER</span>
                       {bleState.trainerStatus === 'connected' && (
-                        <span className="bg-emerald-600 text-white px-1.5 py-0.2 text-[8px]">
+                        <span className="bg-emerald-600 text-white px-1.5 py-0.2 text-[10px]">
                           CONNECTED
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-stone-300 mt-0.5">
+                    <div className="text-xs text-stone-300 mt-0.5">
                       {bleState.trainerStatus === 'connected'
                         ? `${bleState.trainerName} ${
                             bleState.supportsSimControl
@@ -293,7 +293,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         soundManager.playClick();
                         onDisconnectTrainer();
                       }}
-                      className="pixel-btn bg-rose-700 hover:bg-rose-600 text-white font-pixel text-[9px] px-2.5 py-1.5 cursor-pointer shrink-0"
+                      className="pixel-btn bg-rose-700 hover:bg-rose-600 text-white font-pixel text-[11px] px-2.5 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       DISCONNECT
                     </button>
@@ -309,7 +309,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         }
                         onConnectTrainer();
                       }}
-                      className="pixel-btn bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-pixel text-[9px] px-2.5 py-1.5 cursor-pointer shrink-0"
+                      className="pixel-btn bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-pixel text-[11px] px-2.5 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       {bleState.trainerStatus === 'connecting' ? 'PAIRING...' : '📡 PAIR TRAINER'}
                     </button>
@@ -319,20 +319,20 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                 {/* Live Trainer Readout */}
                 <div className="grid grid-cols-3 gap-1.5 mt-2 pt-1.5 border-t border-stone-700/80 text-center tabular-nums">
                   <div className="bg-stone-900/90 p-1 border border-stone-700">
-                    <div className="text-[8px] text-stone-400">RAW WATTS</div>
-                    <div className="text-sm font-black text-amber-300">
+                    <div className="text-[10px] text-stone-400">RAW WATTS</div>
+                    <div className="text-[15px] font-black text-amber-300">
                       {bleState.trainerStatus === 'connected' ? `${bleState.rawPowerWatts}W` : '--'}
                     </div>
                   </div>
                   <div className="bg-stone-900/90 p-1 border border-stone-700">
-                    <div className="text-[8px] text-stone-400">CADENCE</div>
-                    <div className="text-sm font-black text-sky-200">
+                    <div className="text-[10px] text-stone-400">CADENCE</div>
+                    <div className="text-[15px] font-black text-sky-200">
                       {bleState.cadenceRpm !== null ? `${bleState.cadenceRpm} rpm` : '--'}
                     </div>
                   </div>
                   <div className="bg-stone-900/90 p-1 border border-stone-700">
-                    <div className="text-[8px] text-stone-400">SCALED PRO</div>
-                    <div className="text-sm font-black text-emerald-400">
+                    <div className="text-[10px] text-stone-400">SCALED PRO</div>
+                    <div className="text-[15px] font-black text-emerald-400">
                       {bleState.trainerStatus === 'connected'
                         ? `${scaleRealWattsToPro(bleState.rawPowerWatts, profile, proTarget)}W`
                         : '--'}
@@ -341,7 +341,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                 </div>
 
                 {bleState.trainerError && (
-                  <div className="mt-1.5 text-[9.5px] text-amber-300 bg-rose-950/70 border border-rose-700 p-1.5 leading-snug">
+                  <div className="mt-1.5 text-[11px] text-amber-300 bg-rose-950/70 border border-rose-700 p-1.5 leading-snug">
                     {bleState.trainerError}
                   </div>
                 )}
@@ -351,15 +351,15 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
               <div className="p-2 bg-stone-800/90 border border-stone-700">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="font-pixel text-[9.5px] text-rose-300 flex items-center gap-1.5">
+                    <div className="font-pixel text-[11px] text-rose-300 flex items-center gap-1.5">
                       <span>❤️ HEART RATE MONITOR</span>
                       {bleState.hrStatus === 'connected' && (
-                        <span className="bg-emerald-600 text-white px-1.5 py-0.2 text-[8px]">
+                        <span className="bg-emerald-600 text-white px-1.5 py-0.2 text-[10px]">
                           CONNECTED
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-stone-300 mt-0.5 tabular-nums">
+                    <div className="text-xs text-stone-300 mt-0.5 tabular-nums">
                       {bleState.hrStatus === 'connected'
                         ? `${bleState.hrName} · Live ${bleState.heartRateBpm ?? '--'} bpm`
                         : bleState.heartRateBpm
@@ -375,7 +375,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         soundManager.playClick();
                         onDisconnectHr();
                       }}
-                      className="pixel-btn bg-rose-700 hover:bg-rose-600 text-white font-pixel text-[9px] px-2.5 py-1.5 cursor-pointer shrink-0"
+                      className="pixel-btn bg-rose-700 hover:bg-rose-600 text-white font-pixel text-[11px] px-2.5 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       DISCONNECT
                     </button>
@@ -388,7 +388,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         soundManager.playClick();
                         onConnectHr();
                       }}
-                      className="pixel-btn bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white font-pixel text-[9px] px-2.5 py-1.5 cursor-pointer shrink-0"
+                      className="pixel-btn bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white font-pixel text-[11px] px-2.5 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       {bleState.hrStatus === 'connecting' ? 'PAIRING...' : '❤️ PAIR HRM'}
                     </button>
@@ -396,7 +396,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                 </div>
 
                 {bleState.hrError && (
-                  <div className="mt-1.5 text-[9.5px] text-amber-300 bg-rose-950/70 border border-rose-700 p-1.5 leading-snug">
+                  <div className="mt-1.5 text-[11px] text-amber-300 bg-rose-950/70 border border-rose-700 p-1.5 leading-snug">
                     {bleState.hrError}
                   </div>
                 )}
@@ -406,10 +406,10 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
             {/* 2. Your Real Power Profile Inputs */}
             <div className="pixel-box-sm p-3 bg-white border-2 border-amber-950 font-mono">
               <div className="flex items-center justify-between border-b border-amber-900/30 pb-1.5 mb-2.5">
-                <span className="font-pixel text-[10px] text-amber-950">
+                <span className="font-pixel text-xs text-amber-950">
                   2. YOUR REAL PHYSIOLOGY (CP &amp; MAX SPRINT)
                 </span>
-                <div className="flex items-center gap-1 text-[9px]">
+                <div className="flex items-center gap-1 text-[11px]">
                   <span className="text-stone-500">Quick fill:</span>
                   {[
                     { label: '250/850W', cp: 250, max: 850 },
@@ -432,7 +432,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         setPreviewRealWatts(next.userCpWatts);
                         onChangeProfile(next);
                       }}
-                      className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 border border-amber-900/50 text-amber-950 font-bold cursor-pointer tabular-nums"
+                      className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 border border-amber-900/50 text-amber-950 font-bold cursor-pointer tabular-nums whitespace-nowrap"
                     >
                       {p.label}
                     </button>
@@ -445,7 +445,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                 <div className="p-2 bg-amber-50 border border-amber-900/40">
                   <label
                     htmlFor="user-cp-watts-input"
-                    className="block font-pixel text-[9px] text-amber-950 mb-1"
+                    className="block font-pixel text-[11px] text-amber-950 mb-1"
                   >
                     YOUR CRITICAL POWER / FTP (W)
                   </label>
@@ -453,7 +453,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     <button
                       type="button"
                       onClick={() => adjustCp(-5)}
-                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-1 cursor-pointer"
+                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-[13px] px-2 py-1 cursor-pointer"
                     >
                       -5
                     </button>
@@ -480,17 +480,17 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         }
                       }}
                       onBlur={() => commitDraftNumbers(cpDraft, sprintDraft)}
-                      className="w-full px-2 py-1 text-center font-pixel text-sm font-bold bg-white border-2 border-amber-950 tabular-nums"
+                      className="w-full px-2 py-1 text-center font-pixel text-[15px] font-bold bg-white border-2 border-amber-950 tabular-nums"
                     />
                     <button
                       type="button"
                       onClick={() => adjustCp(5)}
-                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-1 cursor-pointer"
+                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-[13px] px-2 py-1 cursor-pointer"
                     >
                       +5
                     </button>
                   </div>
-                  <div className="text-[9.5px] text-stone-600 mt-1 tabular-nums">
+                  <div className="text-[11px] text-stone-600 mt-1 tabular-nums">
                     Maps 1:1 to <b>{selectedPlayerRider.name.split(' ').pop()}</b>'s{' '}
                     <b className="text-amber-950">{selectedPlayerRider.criticalPower}W CP</b> ({cpMultiplier}x)
                   </div>
@@ -500,7 +500,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                 <div className="p-2 bg-amber-50 border border-amber-900/40">
                   <label
                     htmlFor="user-sprint-watts-input"
-                    className="block font-pixel text-[9px] text-emerald-950 mb-1"
+                    className="block font-pixel text-[11px] text-emerald-950 mb-1"
                   >
                     YOUR MAX SPRINT POWER (W)
                   </label>
@@ -508,7 +508,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     <button
                       type="button"
                       onClick={() => adjustSprint(-10)}
-                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-1 cursor-pointer"
+                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-[13px] px-2 py-1 cursor-pointer"
                     >
                       -10
                     </button>
@@ -537,17 +537,17 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         }
                       }}
                       onBlur={() => commitDraftNumbers(cpDraft, sprintDraft)}
-                      className="w-full px-2 py-1 text-center font-pixel text-sm font-bold bg-white border-2 border-amber-950 tabular-nums"
+                      className="w-full px-2 py-1 text-center font-pixel text-[15px] font-bold bg-white border-2 border-amber-950 tabular-nums"
                     />
                     <button
                       type="button"
                       onClick={() => adjustSprint(10)}
-                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-1 cursor-pointer"
+                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-[13px] px-2 py-1 cursor-pointer"
                     >
                       +10
                     </button>
                   </div>
-                  <div className="text-[9.5px] text-stone-600 mt-1 tabular-nums">
+                  <div className="text-[11px] text-stone-600 mt-1 tabular-nums">
                     Maps 1:1 to <b>{selectedPlayerRider.name.split(' ').pop()}</b>'s{' '}
                     <b className="text-emerald-800">{proSprintWatts}W Peak</b> ({sprintMultiplier}x)
                   </div>
@@ -558,10 +558,10 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
               <div className="mb-3 p-2 bg-amber-50 border border-amber-900/40">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="font-pixel text-[9px] text-amber-950">
+                    <div className="font-pixel text-[11px] text-amber-950">
                       YOUR W&apos; RESERVE (ABOVE-CP CURVE ANCHORING)
                     </div>
-                    <div className="text-[9.5px] text-stone-600 tabular-nums">
+                    <div className="text-[11px] text-stone-600 tabular-nums">
                       Used to match your 5m / 2m / 1m / 15s exhaustion times to{' '}
                       <b>{selectedPlayerRider.name.split(' ').pop()}</b>&apos;s{' '}
                       <b className="text-sky-900">{(proBonuses.wPrimeMax / 1000).toFixed(1)} kJ</b> W&apos;.
@@ -575,11 +575,11 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         const nextJ = Math.max(6000, resolvedUserWPrimeJ - 1000);
                         onChangeProfile(sanitizeUserPowerProfile({ ...profile, userWPrimeJoules: nextJ }));
                       }}
-                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-0.5 cursor-pointer"
+                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-[13px] px-2 py-0.5 cursor-pointer"
                     >
                       -1 kJ
                     </button>
-                    <span className="px-2 py-0.5 bg-white border-2 border-amber-950 font-pixel text-[11px] font-bold text-stone-900">
+                    <span className="px-2 py-0.5 bg-white border-2 border-amber-950 font-pixel text-[13px] font-bold text-stone-900">
                       {(resolvedUserWPrimeJ / 1000).toFixed(1)} kJ
                     </span>
                     <button
@@ -589,7 +589,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         const nextJ = Math.min(45000, resolvedUserWPrimeJ + 1000);
                         onChangeProfile(sanitizeUserPowerProfile({ ...profile, userWPrimeJoules: nextJ }));
                       }}
-                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-0.5 cursor-pointer"
+                      className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-[13px] px-2 py-0.5 cursor-pointer"
                     >
                       +1 kJ
                     </button>
@@ -603,7 +603,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         onChangeProfile(sanitizeUserPowerProfile(next));
                       }}
                       title={`Auto-estimate (~${(estimateDefaultUserWPrimeJoules(profile.userCpWatts) / 1000).toFixed(1)} kJ from CP)`}
-                      className={`px-2 py-0.5 text-[9.5px] font-bold border cursor-pointer ${
+                      className={`px-2 py-0.5 text-[11px] font-bold border cursor-pointer whitespace-nowrap ${
                         isAutoWPrime
                           ? 'bg-emerald-700 text-white border-emerald-950'
                           : 'bg-amber-100 hover:bg-amber-200 text-stone-800 border-amber-900/40'
@@ -618,7 +618,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
               {/* Slope Feel & Power Smoothing Row */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-amber-900/20">
                 <div>
-                  <div className="flex items-center justify-between text-[10px] mb-1">
+                  <div className="flex items-center justify-between text-xs mb-1">
                     <label htmlFor="trainer-difficulty-slider" className="font-bold text-stone-800">
                       FTMS Road Slope Feel:
                     </label>
@@ -641,13 +641,13 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     }
                     className="w-full accent-amber-700 cursor-pointer"
                   />
-                  <div className="text-[9px] text-stone-500">
+                  <div className="text-[11px] text-stone-500">
                     100% sends true GPX gradient to FTMS trainer; 50% halves steepness feel.
                   </div>
                 </div>
 
                 <div>
-                  <div className="text-[10px] font-bold text-stone-800 mb-1">
+                  <div className="text-xs font-bold text-stone-800 mb-1">
                     Power Smoothing Window:
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -659,7 +659,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                           soundManager.playClick();
                           onChangeProfile({ ...profile, powerSmoothingSeconds: sec });
                         }}
-                        className={`py-1 px-2 text-[10px] border font-bold cursor-pointer ${
+                        className={`py-1 px-2 text-xs border font-bold cursor-pointer ${
                           profile.powerSmoothingSeconds === sec
                             ? 'bg-amber-900 text-amber-50 border-amber-950'
                             : 'bg-amber-50 hover:bg-amber-100 text-stone-800 border-amber-900/40'
@@ -669,7 +669,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                       </button>
                     ))}
                   </div>
-                  <div className="text-[9px] text-stone-500 mt-1">
+                  <div className="text-[11px] text-stone-500 mt-1">
                     3s rolling average steadies jumpy pedal-based power meters.
                   </div>
                 </div>
@@ -689,10 +689,10 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     style={{ backgroundColor: palette.jersey }}
                   />
                   <div className="min-w-0">
-                    <div className="font-pixel text-xs text-amber-950 truncate">
+                    <div className="font-pixel text-[13px] text-amber-950 truncate">
                       RIDING AS: {selectedPlayerRider.name.toUpperCase()}
                     </div>
-                    <div className="text-[10px] text-stone-700 truncate">
+                    <div className="text-xs text-stone-700 truncate">
                       {selectedPlayerRider.team} · {selectedPlayerRider.phenotype} · ★{' '}
                       {ratingInfo.ratingDisplay}
                     </div>
@@ -706,7 +706,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                       soundManager.playClick();
                       onOpenRiderPicker();
                     }}
-                    className="pixel-btn bg-sky-200 hover:bg-sky-300 text-sky-950 font-pixel text-[8.5px] px-2.5 py-1 shrink-0 cursor-pointer"
+                    className="pixel-btn bg-sky-200 hover:bg-sky-300 text-sky-950 font-pixel text-[10.5px] px-2.5 py-1 shrink-0 cursor-pointer whitespace-nowrap"
                   >
                     SWITCH PRO
                   </button>
@@ -719,24 +719,24 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                 className="grid grid-cols-3 gap-2 p-2 bg-stone-900 text-amber-100 border border-amber-950 text-center tabular-nums"
               >
                 <div>
-                  <div className="text-[8px] text-amber-400 font-pixel">CRITICAL POWER</div>
-                  <div className="text-xs font-black mt-0.5">
+                  <div className="text-[10px] text-amber-400 font-pixel">CRITICAL POWER</div>
+                  <div className="text-[13px] font-black mt-0.5">
                     <span className="text-sky-300">{profile.userCpWatts}W</span>
                     <span className="text-stone-400 mx-1">→</span>
                     <span className="text-amber-300">{selectedPlayerRider.criticalPower}W</span>
                   </div>
                 </div>
                 <div className="border-l border-stone-700">
-                  <div className="text-[8px] text-sky-400 font-pixel">PRO W&apos; CURVE</div>
-                  <div className="text-xs font-black mt-0.5">
+                  <div className="text-[10px] text-sky-400 font-pixel">PRO W&apos; CURVE</div>
+                  <div className="text-[13px] font-black mt-0.5">
                     <span className="text-sky-300">{(resolvedUserWPrimeJ / 1000).toFixed(1)}kJ</span>
                     <span className="text-stone-400 mx-1">→</span>
                     <span className="text-sky-200">{(proBonuses.wPrimeMax / 1000).toFixed(1)}kJ</span>
                   </div>
                 </div>
                 <div className="border-l border-stone-700">
-                  <div className="text-[8px] text-emerald-400 font-pixel">MAX SPRINT</div>
-                  <div className="text-xs font-black mt-0.5">
+                  <div className="text-[10px] text-emerald-400 font-pixel">MAX SPRINT</div>
+                  <div className="text-[13px] font-black mt-0.5">
                     <span className="text-sky-300">{profile.userMaxSprintWatts}W</span>
                     <span className="text-stone-400 mx-1">→</span>
                     <span className="text-emerald-300">{proSprintWatts}W</span>
@@ -749,10 +749,10 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
             <div className="pixel-box-sm p-3 bg-white border-2 border-amber-950 font-mono flex-1 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-[9.5px] text-amber-950">
+                  <span className="font-pixel text-[11px] text-amber-950">
                     3. LIVE POWER CURVE TRANSLATOR
                   </span>
-                  <span className="text-[10px] font-bold text-emerald-800 tabular-nums">
+                  <span className="text-xs font-bold text-emerald-800 tabular-nums">
                     {activeLiveRealWatts}W Real → {activeScaledProWatts}W ({activeScaledWkg} w/kg)
                   </span>
                 </div>
@@ -847,7 +847,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
 
                 {/* Interactive Test Slider */}
                 <div className="mb-2 bg-amber-50 p-2 border border-amber-900/30">
-                  <div className="flex items-center justify-between text-[10px] mb-1">
+                  <div className="flex items-center justify-between text-xs mb-1">
                     <label htmlFor="curve-preview-slider" className="font-bold text-stone-800">
                       {bleState.trainerStatus === 'connected'
                         ? 'Live BLE Trainer Input:'
@@ -881,8 +881,8 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                 </div>
 
                 {/* 7-Anchor Zone Conversion Table */}
-                <div className="border border-amber-900/40 overflow-hidden text-[10px] tabular-nums">
-                  <div className="grid grid-cols-12 bg-amber-900 text-amber-50 font-pixel text-[8px] px-2 py-1">
+                <div className="border border-amber-900/40 overflow-hidden text-xs tabular-nums">
+                  <div className="grid grid-cols-12 bg-amber-900 text-amber-50 font-pixel text-[10px] px-2 py-1">
                     <span className="col-span-5">TRAINING ZONE</span>
                     <span className="col-span-3 text-right">YOUR WATTS</span>
                     <span className="col-span-4 text-right">PRO IN-GAME</span>
@@ -899,14 +899,14 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         >
                           <span className="col-span-5 truncate text-stone-800">
                             {row.label}{' '}
-                            <span className="text-[8.5px] text-stone-500">({row.zoneHint})</span>
+                            <span className="text-[10px] text-stone-500">({row.zoneHint})</span>
                           </span>
                           <span className="col-span-3 text-right text-sky-900 font-semibold">
                             {row.realWatts}W
                           </span>
                           <span className="col-span-4 text-right text-emerald-800 font-bold">
                             {row.proWatts}W{' '}
-                            <span className="text-[8.5px] text-stone-500">({row.scaleFactor}x)</span>
+                            <span className="text-[10px] text-stone-500">({row.scaleFactor}x)</span>
                           </span>
                         </div>
                       );
@@ -916,8 +916,8 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
               </div>
 
               {/* FTMS SIM Mode + Human Legs Callout */}
-              <div className="mt-2.5 p-2 bg-stone-900 text-amber-50 border border-amber-950 text-[9.5px] leading-snug space-y-1">
-                <div className="font-pixel text-[8.5px] text-amber-300">
+              <div className="mt-2.5 p-2 bg-stone-900 text-amber-50 border border-amber-950 text-[11px] leading-snug space-y-1">
+                <div className="font-pixel text-[10.5px] text-amber-300">
                   ⚡ INDOOR BIKE SIMULATION (FTMS 0x11 SIM MODE)
                 </div>
                 <div className="text-stone-200">

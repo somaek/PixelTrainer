@@ -112,10 +112,10 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
         {/* Wizard Header Bar */}
         <div className="flex items-center justify-between pb-3 border-b-2 border-amber-950/30 mb-5">
           <div>
-            <div className="font-pixel text-[10px] text-amber-800 uppercase tracking-widest">
+            <div className="font-pixel text-xs text-amber-800 uppercase tracking-widest">
               ★ NEW RACE WIZARD · STEP 3 OF 3 ★
             </div>
-            <h2 className="font-pixel text-xl text-amber-950">
+            <h2 className="font-pixel text-[22px] text-amber-950">
               RACE CONDITIONS & PELOTON SETUP
             </h2>
           </div>
@@ -127,13 +127,13 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
           <div className="pixel-box-sm p-4 bg-white border-2 border-indigo-900/40 mb-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
               <div>
-                <div className="font-pixel text-xs text-stone-900 flex items-center gap-1.5">
+                <div className="font-pixel text-sm text-stone-900 flex items-center gap-1.5">
                   <span>🛡️ TEAM RACE FIELD SIZE</span>
-                  <span className="text-[10px] text-indigo-800 font-mono">
+                  <span className="text-xs text-indigo-800 font-mono">
                     (2 to {maxTeams} teams · 5 riders per team)
                   </span>
                 </div>
-                <p className="font-mono text-[11px] text-stone-600">
+                <p className="font-mono text-[13px] text-stone-600">
                   Total WorldTour squads on the start line:{' '}
                   <b className="text-stone-950">
                     {effectiveTeamCount} squads × 5 riders = {effectiveTeamCount * 5} racers
@@ -143,7 +143,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                <span className="font-pixel text-xs text-stone-700 mr-1">TEAMS:</span>
+                <span className="font-pixel text-[13px] text-stone-700 mr-1">TEAMS:</span>
                 <button
                   type="button"
                   disabled={effectiveTeamCount <= 2}
@@ -151,7 +151,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     soundManager.playClick();
                     onChangeTeamCount?.(Math.max(2, effectiveTeamCount - 1));
                   }}
-                  className="w-8 h-8 font-pixel text-xs bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border-2 border-amber-950 cursor-pointer"
+                  className="w-8 h-8 font-pixel text-sm bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border-2 border-amber-950 cursor-pointer"
                 >
                   -
                 </button>
@@ -166,7 +166,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                       onChangeTeamCount?.(clampTeamRaceCount(parsed, tourDivision));
                     }
                   }}
-                  className="w-16 px-2 py-1.5 text-center font-pixel text-sm font-bold bg-amber-50 border-2 border-amber-950 shadow-inner focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  className="w-16 px-2 py-1.5 text-center font-pixel text-[15px] font-bold bg-amber-50 border-2 border-amber-950 shadow-inner focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
                 <button
                   type="button"
@@ -175,15 +175,15 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     soundManager.playClick();
                     onChangeTeamCount?.(Math.min(maxTeams, effectiveTeamCount + 1));
                   }}
-                  className="w-8 h-8 font-pixel text-xs bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border-2 border-amber-950 cursor-pointer"
+                  className="w-8 h-8 font-pixel text-sm bg-amber-100 hover:bg-amber-200 disabled:opacity-40 border-2 border-amber-950 cursor-pointer"
                 >
                   +
                 </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-900/20 font-mono text-xs">
-              <span className="text-[10px] text-stone-500 font-pixel mr-1">PRESETS:</span>
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-900/20 font-mono text-[13px]">
+              <span className="text-xs text-stone-500 font-pixel mr-1">PRESETS:</span>
               {teamPresets.map((cnt) => (
                 <button
                   key={cnt}
@@ -192,7 +192,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     soundManager.playClick();
                     onChangeTeamCount?.(cnt);
                   }}
-                  className={`px-2.5 py-1 text-xs font-pixel border transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 text-[13px] font-pixel border transition-all cursor-pointer whitespace-nowrap ${
                     effectiveTeamCount === cnt
                       ? 'bg-indigo-700 text-white border-indigo-950 font-bold shadow-xs'
                       : 'bg-amber-100 hover:bg-amber-200 text-stone-800 border-amber-900/40'
@@ -207,17 +207,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
           <div className="pixel-box-sm p-4 bg-white border-2 border-amber-900/30 mb-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
               <div>
-                <div className="font-pixel text-xs text-stone-900 flex items-center gap-1.5">
+                <div className="font-pixel text-sm text-stone-900 flex items-center gap-1.5">
                   <span>🚴 PELOTON SIZE</span>
-                  <span className="text-[10px] text-stone-500 font-mono">(8 to 150 racers)</span>
+                  <span className="text-xs text-stone-500 font-mono">(8 to 150 racers)</span>
                 </div>
-                <p className="font-mono text-[11px] text-stone-600">
+                <p className="font-mono text-[13px] text-stone-600">
                   Number of total riders on the start line including your rider.
                 </p>
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="font-pixel text-xs text-stone-700">RACERS:</span>
+                <span className="font-pixel text-[13px] text-stone-700">RACERS:</span>
                 <input
                   type="number"
                   min={8}
@@ -225,20 +225,20 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   value={inputVal}
                   onChange={handleInputChange}
                   onBlur={handleBlur}
-                  className="w-20 px-2.5 py-1.5 text-center font-pixel text-sm font-bold bg-amber-50 border-2 border-amber-950 shadow-inner focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  className="w-20 px-2.5 py-1.5 text-center font-pixel text-[15px] font-bold bg-amber-50 border-2 border-amber-950 shadow-inner focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
               </div>
             </div>
 
             {/* Quick preset selector buttons */}
-            <div className="flex items-center gap-1.5 pt-2 border-t border-amber-900/20 font-mono text-xs">
-              <span className="text-[10px] text-stone-500 font-pixel mr-1">PRESETS:</span>
+            <div className="flex items-center gap-1.5 pt-2 border-t border-amber-900/20 font-mono text-[13px]">
+              <span className="text-xs text-stone-500 font-pixel mr-1">PRESETS:</span>
               {[15, 25, 50, 100, 150].map((size) => (
                 <button
                   key={size}
                   type="button"
                   onClick={() => setPresetSize(size)}
-                  className={`px-2.5 py-1 text-xs font-pixel border transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 text-[13px] font-pixel border transition-all cursor-pointer whitespace-nowrap ${
                     competitorCount === size
                       ? 'bg-amber-800 text-white border-amber-950 font-bold shadow-xs'
                       : 'bg-amber-100 hover:bg-amber-200 text-stone-800 border-amber-900/40'
@@ -253,9 +253,9 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
 
         {/* Section 2: Competitor Makeup */}
         <div className="mb-5">
-          <div className="font-pixel text-xs text-stone-900 mb-2 flex items-center justify-between">
+          <div className="font-pixel text-sm text-stone-900 mb-2 flex items-center justify-between">
             <span>⚔️ COMPETITOR MAKEUP</span>
-            <span className="text-[10px] font-mono text-stone-500">How opponent riders are selected</span>
+            <span className="text-xs font-mono text-stone-500">How opponent riders are selected</span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -273,17 +273,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-xs text-stone-900">GRAND TOUR STAGE</span>
+                  <span className="font-pixel text-[13px] text-stone-900">GRAND TOUR STAGE</span>
                   <span className="text-lg">🏆</span>
                 </div>
-                <span className="inline-block text-[9px] font-pixel bg-amber-400 text-stone-950 px-1 py-0.5 border border-stone-950 font-bold mb-2">
+                <span className="inline-block text-[11px] font-pixel bg-amber-400 text-stone-950 px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
                   TOP PRO FIELD
                 </span>
-                <p className="font-mono text-[11px] text-stone-600 leading-snug">
+                <p className="font-mono text-[13px] text-stone-600 leading-snug">
                   Selects the highest-rated WorldTour contenders in the peloton. Maximum horsepower and elite battle for the podium.
                 </p>
               </div>
-              <div className="mt-3 pt-2 border-t border-amber-900/20 text-[10px] font-pixel text-emerald-800 font-bold">
+              <div className="mt-3 pt-2 border-t border-amber-900/20 text-xs font-pixel text-emerald-800 font-bold">
                 {makeup === 'grand-tour' ? '✓ SELECTED' : 'SELECT MODE'}
               </div>
             </div>
@@ -302,17 +302,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-xs text-stone-900">RIVALS RACE</span>
+                  <span className="font-pixel text-[13px] text-stone-900">RIVALS RACE</span>
                   <span className="text-lg">🔥</span>
                 </div>
-                <span className="inline-block text-[9px] font-pixel bg-rose-500 text-white px-1 py-0.5 border border-stone-950 font-bold mb-2">
+                <span className="inline-block text-[11px] font-pixel bg-rose-500 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
                   PHENOTYPE DUEL
                 </span>
-                <p className="font-mono text-[11px] text-stone-600 leading-snug">
+                <p className="font-mono text-[13px] text-stone-600 leading-snug">
                   The top 10 rivals sharing your phenotype(s) are the dominant actors, backed by supporting racers rated equal or below you.
                 </p>
               </div>
-              <div className="mt-3 pt-2 border-t border-amber-900/20 text-[10px] font-pixel text-emerald-800 font-bold">
+              <div className="mt-3 pt-2 border-t border-amber-900/20 text-xs font-pixel text-emerald-800 font-bold">
                 {makeup === 'rivals' ? '✓ SELECTED' : 'SELECT MODE'}
               </div>
             </div>
@@ -331,17 +331,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-xs text-stone-900">RANDOM MIX</span>
+                  <span className="font-pixel text-[13px] text-stone-900">RANDOM MIX</span>
                   <span className="text-lg">🎲</span>
                 </div>
-                <span className="inline-block text-[9px] font-pixel bg-sky-400 text-stone-950 px-1 py-0.5 border border-stone-950 font-bold mb-2">
+                <span className="inline-block text-[11px] font-pixel bg-sky-400 text-stone-950 px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
                   WILDCARD PACK
                 </span>
-                <p className="font-mono text-[11px] text-stone-600 leading-snug">
+                <p className="font-mono text-[13px] text-stone-600 leading-snug">
                   Unpredictable random draw from all {rosterCount} {tourDivision === 'womens' ? "Women's" : "Men's"} WorldTour riders. Fosters diverse breakaways and surprise tactical scenarios.
                 </p>
               </div>
-              <div className="mt-3 pt-2 border-t border-amber-900/20 text-[10px] font-pixel text-emerald-800 font-bold">
+              <div className="mt-3 pt-2 border-t border-amber-900/20 text-xs font-pixel text-emerald-800 font-bold">
                 {makeup === 'random' ? '✓ SELECTED' : 'SELECT MODE'}
               </div>
             </div>
@@ -360,17 +360,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-xs text-stone-900">TEAM RACE</span>
+                  <span className="font-pixel text-[13px] text-stone-900">TEAM RACE</span>
                   <span className="text-lg">🛡️</span>
                 </div>
-                <span className="inline-block text-[9px] font-pixel bg-indigo-600 text-white px-1 py-0.5 border border-stone-950 font-bold mb-2">
+                <span className="inline-block text-[11px] font-pixel bg-indigo-600 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
                   {effectiveTeamCount} SQUADS × 5 RIDERS
                 </span>
-                <p className="font-mono text-[11px] text-stone-600 leading-snug">
+                <p className="font-mono text-[13px] text-stone-600 leading-snug">
                   {effectiveTeamCount} teams of 5 riders ({effectiveTeamCount * 5} racers). You and {effectiveTeamCount - 1} rival squads with loyal domestiques who pull, chase attacks, and protect their leader.
                 </p>
               </div>
-              <div className="mt-3 pt-2 border-t border-amber-900/20 text-[10px] font-pixel text-emerald-800 font-bold">
+              <div className="mt-3 pt-2 border-t border-amber-900/20 text-xs font-pixel text-emerald-800 font-bold">
                 {makeup === 'team' ? '✓ SELECTED' : 'SELECT MODE'}
               </div>
             </div>
@@ -379,9 +379,9 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
 
         {/* Section 3: Difficulty Level */}
         <div className="mb-5">
-          <div className="font-pixel text-xs text-stone-900 mb-2 flex items-center justify-between">
+          <div className="font-pixel text-sm text-stone-900 mb-2 flex items-center justify-between">
             <span>⚡ RACE DIFFICULTY</span>
-            <span className="text-[10px] font-mono text-stone-500">AI fatigue & physiological stamina</span>
+            <span className="text-xs font-mono text-stone-500">AI fatigue & physiological stamina</span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -399,17 +399,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-xs text-stone-900">EASY</span>
+                  <span className="font-pixel text-[13px] text-stone-900">EASY</span>
                   <span className="text-lg">🌱</span>
                 </div>
-                <span className="inline-block text-[9px] font-pixel bg-emerald-500 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
+                <span className="inline-block text-[11px] font-pixel bg-emerald-500 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
                   CASUAL · +10% AI DRAIN
                 </span>
-                <p className="font-mono text-[11px] text-stone-600 leading-snug">
+                <p className="font-mono text-[13px] text-stone-600 leading-snug">
                   AI riders drain W' balance and glycogen 10% faster than you. Great for learning drafting and group paceline tactics.
                 </p>
               </div>
-              <div className="mt-3 pt-2 border-t border-amber-900/20 text-[10px] font-pixel text-emerald-800 font-bold">
+              <div className="mt-3 pt-2 border-t border-amber-900/20 text-xs font-pixel text-emerald-800 font-bold">
                 {difficulty === 'easy' ? '✓ SELECTED' : 'SELECT LEVEL'}
               </div>
             </div>
@@ -428,17 +428,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-xs text-stone-900">NORMAL</span>
+                  <span className="font-pixel text-[13px] text-stone-900">NORMAL</span>
                   <span className="text-lg">🚴</span>
                 </div>
-                <span className="inline-block text-[9px] font-pixel bg-amber-400 text-stone-950 px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
+                <span className="inline-block text-[11px] font-pixel bg-amber-400 text-stone-950 px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
                   PARITY · 1.0X EQUAL DRAIN
                 </span>
-                <p className="font-mono text-[11px] text-stone-600 leading-snug">
+                <p className="font-mono text-[13px] text-stone-600 leading-snug">
                   Equal physiological drain for both AI and player. Fair, authentic racing driven purely by tactics and aerodynamics.
                 </p>
               </div>
-              <div className="mt-3 pt-2 border-t border-amber-900/20 text-[10px] font-pixel text-emerald-800 font-bold">
+              <div className="mt-3 pt-2 border-t border-amber-900/20 text-xs font-pixel text-emerald-800 font-bold">
                 {difficulty === 'normal' ? '✓ SELECTED' : 'SELECT LEVEL'}
               </div>
             </div>
@@ -457,17 +457,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-xs text-stone-900">HARD</span>
+                  <span className="font-pixel text-[13px] text-stone-900">HARD</span>
                   <span className="text-lg">🔥</span>
                 </div>
-                <span className="inline-block text-[9px] font-pixel bg-rose-600 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
+                <span className="inline-block text-[11px] font-pixel bg-rose-600 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
                   CONTENDER · -10% AI DRAIN
                 </span>
-                <p className="font-mono text-[11px] text-stone-600 leading-snug">
+                <p className="font-mono text-[13px] text-stone-600 leading-snug">
                   AI contenders drain W' balance and glycogen 10% slower than you. Demands tighter drafting and smart pacing.
                 </p>
               </div>
-              <div className="mt-3 pt-2 border-t border-amber-900/20 text-[10px] font-pixel text-emerald-800 font-bold">
+              <div className="mt-3 pt-2 border-t border-amber-900/20 text-xs font-pixel text-emerald-800 font-bold">
                 {difficulty === 'hard' ? '✓ SELECTED' : 'SELECT LEVEL'}
               </div>
             </div>
@@ -486,17 +486,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-xs text-stone-900">EXPERT</span>
+                  <span className="font-pixel text-[13px] text-stone-900">EXPERT</span>
                   <span className="text-lg">👑</span>
                 </div>
-                <span className="inline-block text-[9px] font-pixel bg-purple-700 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
+                <span className="inline-block text-[11px] font-pixel bg-purple-700 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
                   LEGEND · -20% AI DRAIN
                 </span>
-                <p className="font-mono text-[11px] text-stone-600 leading-snug">
+                <p className="font-mono text-[13px] text-stone-600 leading-snug">
                   AI contenders drain W' balance and glycogen 20% slower than you. Relentless surges and fierce mountain pacing.
                 </p>
               </div>
-              <div className="mt-3 pt-2 border-t border-amber-900/20 text-[10px] font-pixel text-emerald-800 font-bold">
+              <div className="mt-3 pt-2 border-t border-amber-900/20 text-xs font-pixel text-emerald-800 font-bold">
                 {difficulty === 'expert' ? '✓ SELECTED' : 'SELECT LEVEL'}
               </div>
             </div>
@@ -504,15 +504,15 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
         </div>
 
         {/* Section 4: Live Race Conditions Summary */}
-        <div className="pixel-box-sm p-3.5 bg-amber-100/90 border-2 border-amber-900/30 font-mono text-xs mb-5">
-          <div className="font-pixel text-[10px] text-amber-950 mb-2 flex items-center justify-between">
+        <div className="pixel-box-sm p-3.5 bg-amber-100/90 border-2 border-amber-900/30 font-mono text-sm mb-5">
+          <div className="font-pixel text-xs text-amber-950 mb-2 flex items-center justify-between">
             <span>📋 RACE CONFIGURATION SUMMARY</span>
             <span className="text-emerald-800 font-bold">
               {makeup === 'team' ? effectiveTeamCount * 5 : competitorCount} RIDERS ON START LINE
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-amber-900/20 text-[11px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-amber-900/20 text-[13px]">
             <div>
               <span className="text-stone-500">YOUR RIDER:</span>
               <div className="font-bold text-stone-900 flex items-center gap-1.5 mt-0.5">
@@ -523,7 +523,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                 />
                 <span className="truncate">{selectedPlayerRider.name}</span>
               </div>
-              <span className="text-[10px] text-amber-900">
+              <span className="text-xs text-amber-900">
                 ★ {ratingInfo.rating.toFixed(1)} · {selectedPlayerRider.phenotype}
               </span>
             </div>
@@ -537,7 +537,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                 const analysis = analyzeRouteNutrition(activeRoute);
                 const activeStations = resolveCourseFeedStations(activeRoute);
                 return (
-                  <div className="text-[10px] text-emerald-800 tabular-nums leading-snug">
+                  <div className="text-xs text-emerald-800 tabular-nums leading-snug">
                     <div>
                       {activeRoute.totalDistanceKm}km · +{activeRoute.totalAscentMeters}m · Est.{' '}
                       {formatDurationMinutes(analysis.expectedMinutes)}
@@ -559,7 +559,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                 {makeup === 'random' && `${competitorCount - 1} Randomly Drawn`}
                 {makeup === 'team' && `${effectiveTeamCount} Squads × 5 Riders (${effectiveTeamCount * 5})`}
               </div>
-              <span className="text-[10px] text-stone-600">
+              <span className="text-xs text-stone-600">
                 {makeup === 'rivals'
                   ? 'Rivals share phenotype'
                   : makeup === 'team'
@@ -571,7 +571,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             <div>
               <span className="text-stone-500">DIFFICULTY LEVEL:</span>
               <div className="font-bold text-stone-900 mt-0.5 flex items-center gap-1">
-                <span className={`inline-block px-1 py-0.2 text-[9px] font-pixel border border-stone-900 ${
+                <span className={`inline-block px-1.5 py-0.5 text-[11px] font-pixel border border-stone-900 ${
                   difficulty === 'expert'
                     ? 'bg-purple-700 text-white'
                     : difficulty === 'hard'
@@ -582,7 +582,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                 }`}>
                   {difficulty.toUpperCase()}
                 </span>
-                <span className="text-[10px] font-mono text-stone-700">
+                <span className="text-xs font-mono text-stone-700">
                   {difficulty === 'expert'
                     ? '0.8x AI drain'
                     : difficulty === 'hard'
@@ -592,7 +592,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     : '1.1x AI drain'}
                 </span>
               </div>
-              <span className="text-[10px] text-stone-600">
+              <span className="text-xs text-stone-600">
                 {difficulty === 'expert'
                   ? '20% slower AI drain'
                   : difficulty === 'hard'
@@ -605,9 +605,9 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
           </div>
 
           {userPowerProfile && (
-            <div className="mt-2.5 pt-2 border-t border-amber-900/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[11px] tabular-nums">
+            <div className="mt-2.5 pt-2 border-t border-amber-900/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[13px] tabular-nums">
               <div>
-                <span className="font-pixel text-[9px] text-amber-950 mr-2">
+                <span className="font-pixel text-[11px] text-amber-950 mr-2">
                   📡 SMART TRAINER:
                 </span>
                 <span className="font-bold text-emerald-900">
@@ -626,7 +626,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     soundManager.playClick();
                     onOpenTrainerSetup();
                   }}
-                  className="pixel-btn text-[9px] font-pixel py-1 px-2.5 bg-amber-300 hover:bg-amber-200 text-stone-950 border border-amber-950 cursor-pointer shrink-0"
+                  className="pixel-btn text-[11px] font-pixel py-1 px-2.5 bg-amber-300 hover:bg-amber-200 text-stone-950 border border-amber-950 cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   ⚙️ TRAINER &amp; HRM SETUP
                 </button>
@@ -643,7 +643,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
               soundManager.playClick();
               onBack();
             }}
-            className="pixel-btn text-xs py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold flex items-center gap-1.5 cursor-pointer"
+            className="pixel-btn text-sm py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <span>←</span>
             <span>BACK TO ROUTE</span>
@@ -655,7 +655,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
               soundManager.playClick();
               onLaunchRace();
             }}
-            className="pixel-btn text-sm py-2.5 px-6 bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-2 cursor-pointer shadow-lg transform hover:-translate-y-0.5 transition-transform"
+            className="pixel-btn text-base py-2.5 px-6 bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-2 cursor-pointer shadow-lg transform hover:-translate-y-0.5 transition-transform whitespace-nowrap"
           >
             <span>🚩</span>
             <span>LAUNCH RACE!</span>

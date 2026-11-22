@@ -128,11 +128,11 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
       {/* Header bar */}
       <div className="flex items-center justify-between gap-1 border-b border-amber-900/60 pb-1 mb-1 flex-shrink-0">
         <div className="flex items-center gap-1.5">
-          <span className="font-pixel text-[10px] text-amber-950 flex items-center gap-1">
+          <span className="font-pixel text-xs text-amber-950 flex items-center gap-1 whitespace-nowrap">
             <span className="inline-block w-2 h-2 bg-amber-600 border border-amber-950"></span>
             COURSE ELEVATION
           </span>
-          <span className="text-[9px] text-amber-800 font-mono truncate max-w-md tabular-nums">
+          <span className="text-[11px] text-amber-800 font-mono truncate max-w-md tabular-nums">
             {totalKm}km · +{currentRoute.totalAscentMeters}m D+
             {feedStationsKm.length > 0 && (
               <>
@@ -150,7 +150,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
         </div>
 
         {/* Sector Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto text-[9px] font-mono">
+        <div className="flex items-center gap-1 overflow-x-auto text-[11px] font-mono">
           {sectors.map((s) => {
             const isCurrent = activeSector.id === s.id;
             const isSelected = selectedSectorId === s.id;
@@ -158,7 +158,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
               <button
                 key={s.id}
                 onClick={() => setSelectedSectorId(s.id)}
-                className={`px-1.5 py-0.2 text-[9px] font-bold transition-all ${
+                className={`px-1.5 py-0.5 text-[11px] font-bold transition-all whitespace-nowrap shrink-0 ${
                   isSelected
                     ? 'bg-amber-800 text-amber-100 border border-amber-950 shadow-xs'
                     : isCurrent
@@ -436,7 +436,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
         </svg>
 
         {/* Gradient Spectrum Key */}
-        <div className="absolute top-1 left-1 bg-stone-950/80 text-stone-300 text-[8px] font-mono px-1.5 py-0.5 border border-stone-700/80 pointer-events-none flex items-center gap-1.5">
+        <div className="absolute top-1 left-1 bg-stone-950/80 text-stone-300 text-[10px] font-mono px-1.5 py-0.5 border border-stone-700/80 pointer-events-none flex items-center gap-1.5">
           <span className="inline-flex items-center gap-0.5">
             <span className="w-2 h-2 bg-sky-400 inline-block" />
             <span>Desc</span>
@@ -457,7 +457,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
 
         {/* Hover Readout Tooltip */}
         {hoverData && (
-          <div className="absolute top-1 right-1 bg-stone-950/90 text-amber-200 text-[9px] font-mono px-1.5 py-0.5 border border-amber-700 pointer-events-none shadow-sm">
+          <div className="absolute top-1 right-1 bg-stone-950/90 text-amber-200 text-[11px] font-mono px-1.5 py-0.5 border border-amber-700 pointer-events-none shadow-sm">
             <span>{hoverData.km.toFixed(1)}km</span> · <span>{hoverData.ele}m</span> ·{' '}
             <span className={hoverData.grade > 5 ? 'text-red-400 font-bold' : hoverData.grade < 0 ? 'text-sky-400' : 'text-emerald-400'}>
               {hoverData.grade > 0 ? `+${hoverData.grade}` : hoverData.grade}%
@@ -469,19 +469,19 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
       {/* Sector & Surface SIM Telemetry Strip */}
       <div
         data-testid="elevation-sector-strip"
-        className="mt-1 px-2 py-1 bg-amber-100/90 border border-amber-900 flex flex-wrap items-center justify-between gap-2 text-[9.5px] font-mono flex-shrink-0"
+        className="mt-1 px-2 py-1 bg-amber-100/90 border border-amber-900 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono flex-shrink-0"
       >
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-pixel text-[8.5px] text-amber-950 uppercase truncate">
+          <span className="font-pixel text-[10.5px] text-amber-950 uppercase truncate">
             {selectedSector.id === activeSector.id ? '● ACTIVE SECTOR: ' : 'SECTOR: '}
             {selectedSector.name}
           </span>
-          <span className="text-[9px] text-amber-900 tabular-nums">
+          <span className="text-[11px] text-amber-900 tabular-nums">
             {selectedSector.startKm.toFixed(1)}–{selectedSector.endKm.toFixed(1)} km
           </span>
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap tabular-nums text-[9px] text-stone-800">
+        <div className="flex items-center gap-3 flex-wrap tabular-nums text-[11px] text-stone-800">
           <span>
             Avg Grade:{' '}
             <strong className="text-amber-950">

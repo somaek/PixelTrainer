@@ -121,7 +121,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
         <div className="flex items-center justify-between border-b-2 border-amber-900 pb-2 mb-2.5">
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-pixel text-sm md:text-base text-amber-950 flex items-center gap-1.5">
+              <span className="font-pixel text-[15px] md:text-[17px] text-amber-950 flex items-center gap-1.5">
                 <span>🚴</span>
                 <span>
                   {isWizard
@@ -131,11 +131,11 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     : "MEN'S WORLDTOUR PRO ROSTER & PHENOTYPE LAB"}
                 </span>
               </span>
-              <span className="bg-amber-200 border border-amber-900 text-[10px] font-mono px-2 py-0.5 font-bold text-amber-900">
+              <span className="bg-amber-200 border border-amber-900 text-xs font-mono px-2 py-0.5 font-bold text-amber-900 whitespace-nowrap">
                 {divisionRoster.length} {tourDivision === 'womens' ? "Women's Pro" : 'WorldTour'} Riders
               </span>
             </div>
-            <p className="text-[11px] font-mono text-stone-600 mt-0.5">
+            <p className="text-[13px] font-mono text-stone-600 mt-0.5">
               {isWizard
                 ? `Pick your ${tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} pro cyclist. Then choose a stage and race conditions.`
                 : `Browse ${divisionRoster.length} ${tourDivision === 'womens' ? "Women's" : "Men's"} WorldTour riders, compare 5-minute compound ratings, and inspect phenotype modifiers.`}
@@ -150,7 +150,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 onClose();
               }
             }}
-            className="pixel-btn bg-amber-200 hover:bg-amber-300 font-pixel text-xs px-2.5 py-1 text-stone-900 cursor-pointer"
+            className="pixel-btn bg-amber-200 hover:bg-amber-300 font-pixel text-[13px] px-2.5 py-1 text-stone-900 cursor-pointer whitespace-nowrap"
           >
             {isWizard ? '← TITLE MENU' : '✕ CLOSE'}
           </button>
@@ -158,11 +158,11 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
 
         {/* Featured Legends Quick Select Bar */}
         <div className="mb-2 bg-amber-100/80 p-2 border border-amber-900/60 font-mono">
-          <div className="text-[9px] font-pixel text-amber-950 mb-1 flex items-center justify-between">
+          <div className="text-[11px] font-pixel text-amber-950 mb-1 flex items-center justify-between">
             <span>★ FEATURED WORLDTOUR CONTENDERS:</span>
             <button
               onClick={handlePickRandom}
-              className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 font-pixel text-[8.5px] px-2 py-0.5 border border-amber-950"
+              className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 font-pixel text-[10.5px] px-2 py-0.5 border border-amber-950 whitespace-nowrap"
             >
               🎲 RANDOM PRO RIDER
             </button>
@@ -178,7 +178,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     soundManager.playClick();
                     setCurrentSelectedId(star.id);
                   }}
-                  className={`text-[10px] px-2 py-1 border flex items-center gap-1.5 transition-all cursor-pointer ${
+                  className={`text-xs px-2 py-1 border flex items-center gap-1.5 transition-all cursor-pointer ${
                     isSelected
                       ? 'bg-amber-900 text-amber-100 border-amber-950 shadow-sm font-bold scale-[1.02]'
                       : 'bg-white hover:bg-amber-200 text-stone-800 border-amber-800/40'
@@ -190,8 +190,8 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     style={{ backgroundColor: palette?.jersey || '#2563eb' }}
                   />
                   <span className="font-bold">{star.name.split(' ').pop()}</span>
-                  <span className="text-[8.5px] opacity-75">({star.phenotype})</span>
-                  <span className="bg-amber-400 text-stone-950 font-pixel text-[8px] px-1 py-0.2 border border-amber-950 font-bold ml-0.5">
+                  <span className="text-[10px] opacity-75">({star.phenotype})</span>
+                  <span className="bg-amber-400 text-stone-950 font-pixel text-[10px] px-1 py-0.2 border border-amber-950 font-bold ml-0.5">
                     ★ {star.rating ? star.rating.toFixed(1) : calculateRiderRating(star).ratingDisplay}
                   </span>
                 </button>
@@ -228,21 +228,21 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="text-base">{getCountryFlag(inspectedRider.nationality)}</span>
-                  <span className="font-pixel text-xs text-amber-300 truncate">
+                  <span className="font-pixel text-[13px] text-amber-300 truncate">
                     {inspectedRider.name}
                   </span>
                 </div>
-                <div className="text-[10px] font-mono text-stone-400 truncate">
+                <div className="text-xs font-mono text-stone-400 truncate">
                   {inspectedRider.team}
                 </div>
-                <div className="text-[9px] font-mono text-stone-500">
+                <div className="text-[11px] font-mono text-stone-500">
                   Age {inspectedRider.age} · Born {inspectedRider.dob}
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                  <span className="inline-block bg-amber-900/80 text-amber-200 border border-amber-700/60 text-[9px] font-pixel px-1.5 py-0.5">
+                  <span className="inline-block bg-amber-900/80 text-amber-200 border border-amber-700/60 text-[11px] font-pixel px-1.5 py-0.5">
                     🏷️ {inspectedRider.phenotype}
                   </span>
-                  <span className="inline-block bg-amber-400 text-stone-950 border border-amber-950 text-[9px] font-pixel px-1.5 py-0.5 font-bold shadow-xs">
+                  <span className="inline-block bg-amber-400 text-stone-950 border border-amber-950 text-[11px] font-pixel px-1.5 py-0.5 font-bold shadow-xs">
                     ⭐ RATING {inspectedRating.ratingDisplay}
                   </span>
                 </div>
@@ -250,14 +250,14 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             </div>
 
             {/* Compound Score Physiological Rating Card */}
-            <div className="bg-stone-800/90 p-2 border border-stone-700 font-mono text-[9px]">
-              <div className="font-pixel text-[8.5px] text-amber-400 mb-1 flex justify-between items-center">
+            <div className="bg-stone-800/90 p-2 border border-stone-700 font-mono text-[11px]">
+              <div className="font-pixel text-[10.5px] text-amber-400 mb-1 flex justify-between items-center">
                 <span>📊 5-MIN COMPOUND SCORE RATING:</span>
-                <span className="bg-amber-500 text-stone-950 px-1 py-0.2 font-pixel text-[8px] font-bold">
+                <span className="bg-amber-500 text-stone-950 px-1 py-0.2 font-pixel text-[10px] font-bold">
                   ★ {inspectedRating.ratingDisplay} / 100
                 </span>
               </div>
-              <div className="text-stone-300 space-y-0.5 text-[8.5px] leading-tight">
+              <div className="text-stone-300 space-y-0.5 text-[10.5px] leading-tight">
                 <div>• 5-Min Power: {inspectedRider.criticalPower}W + ({inspectedBonuses.wPrimeMax}J / 300) = <b className="text-amber-300">{inspectedRating.fiveMinutePower}W</b></div>
                 <div>• Compound Score: {inspectedRating.fiveMinutePower}² / {inspectedRider.weightKg}kg = <b className="text-amber-300">{inspectedRating.compoundScore}</b></div>
                 {inspectedRating.ratingBonus > 0 ? (
@@ -269,30 +269,30 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             </div>
 
             {/* Core Physiological Specs */}
-            <div className="grid grid-cols-3 gap-1 text-center font-mono text-xs">
+            <div className="grid grid-cols-3 gap-1 text-center font-mono text-[13px]">
               <div className="bg-stone-800/90 p-1.5 border border-stone-700">
-                <div className="text-[8px] font-pixel text-amber-400">CRITICAL POWER</div>
-                <div className="text-base font-black text-amber-100 leading-none mt-0.5">
+                <div className="text-[10px] font-pixel text-amber-400">CRITICAL POWER</div>
+                <div className="text-[17px] font-black text-amber-100 leading-none mt-0.5">
                   {inspectedRider.criticalPower}W
                 </div>
-                <div className="text-[8px] text-stone-400 mt-0.5">{inspectedWattsPerKg} W/kg</div>
+                <div className="text-[10px] text-stone-400 mt-0.5">{inspectedWattsPerKg} W/kg</div>
               </div>
 
               <div className="bg-stone-800/90 p-1.5 border border-stone-700">
-                <div className="text-[8px] font-pixel text-sky-400">WEIGHT</div>
-                <div className="text-base font-black text-sky-100 leading-none mt-0.5">
+                <div className="text-[10px] font-pixel text-sky-400">WEIGHT</div>
+                <div className="text-[17px] font-black text-sky-100 leading-none mt-0.5">
                   {inspectedRider.weightKg}
-                  <span className="text-[9px] font-normal">kg</span>
+                  <span className="text-[11px] font-normal">kg</span>
                 </div>
-                <div className="text-[8px] text-stone-400 mt-0.5">7.8kg Bike</div>
+                <div className="text-[10px] text-stone-400 mt-0.5">7.8kg Bike</div>
               </div>
 
               <div className="bg-stone-800/90 p-1.5 border border-stone-700">
-                <div className="text-[8px] font-pixel text-emerald-400">SPRINT PEAK</div>
-                <div className="text-base font-black text-emerald-200 leading-none mt-0.5">
+                <div className="text-[10px] font-pixel text-emerald-400">SPRINT PEAK</div>
+                <div className="text-[17px] font-black text-emerald-200 leading-none mt-0.5">
                   {inspectedSprintWatts}W
                 </div>
-                <div className="text-[8px] text-emerald-400 font-bold mt-0.5">
+                <div className="text-[10px] text-emerald-400 font-bold mt-0.5">
                   {inspectedBonuses.sprintBonusPercent >= 0 ? `+${inspectedBonuses.sprintBonusPercent}%` : `${inspectedBonuses.sprintBonusPercent}%`}
                 </div>
               </div>
@@ -302,14 +302,14 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             {userPowerProfile && (
               <div
                 data-testid="rider-modal-scaling-box"
-                className={`p-2 border font-mono text-[9.5px] ${
+                className={`p-2 border font-mono text-[11px] ${
                   userPowerProfile.enabled
                     ? 'bg-emerald-950/90 border-emerald-500 text-emerald-50'
                     : 'bg-stone-800/80 border-amber-700/60 text-amber-100'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1 mb-1">
-                  <span className="font-pixel text-[8.5px] text-amber-300">
+                  <span className="font-pixel text-[10.5px] text-amber-300">
                     📡 BECOME {inspectedRider.name.split(' ').pop()?.toUpperCase()} (POWER SCALING)
                   </span>
                   {onOpenTrainerSetup && (
@@ -319,27 +319,27 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                         soundManager.playClick();
                         onOpenTrainerSetup();
                       }}
-                      className="px-1.5 py-0.5 bg-amber-400 hover:bg-amber-300 text-stone-950 font-pixel text-[7.5px] font-bold border border-amber-950 cursor-pointer"
+                      className="px-1.5 py-0.5 bg-amber-400 hover:bg-amber-300 text-stone-950 font-pixel text-[9.5px] font-bold border border-amber-950 cursor-pointer whitespace-nowrap"
                     >
                       {userPowerProfile.enabled ? 'EDIT CP' : 'SETUP BLE'}
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 tabular-nums text-[9.5px]">
+                <div className="grid grid-cols-2 gap-1.5 tabular-nums text-[11px]">
                   <div className="bg-stone-950/80 px-1.5 py-1 border border-stone-700">
-                    <div className="text-[8px] text-stone-400">YOUR CP → PRO CP</div>
+                    <div className="text-[10px] text-stone-400">YOUR CP → PRO CP</div>
                     <div className="font-bold text-amber-300">
                       {userPowerProfile.userCpWatts}W → {inspectedRider.criticalPower}W
                     </div>
                   </div>
                   <div className="bg-stone-950/80 px-1.5 py-1 border border-stone-700">
-                    <div className="text-[8px] text-stone-400">YOUR MAX → PRO MAX</div>
+                    <div className="text-[10px] text-stone-400">YOUR MAX → PRO MAX</div>
                     <div className="font-bold text-emerald-300">
                       {userPowerProfile.userMaxSprintWatts}W → {inspectedSprintWatts}W
                     </div>
                   </div>
                 </div>
-                <div className="text-[8.5px] text-stone-300 mt-1 leading-tight">
+                <div className="text-[10.5px] text-stone-300 mt-1 leading-tight">
                   {userPowerProfile.enabled
                     ? "Trainer Mode ON · W' is governed by your real legs while AI pros use normal W'."
                     : 'Enable Smart Trainer Mode to scale your real watts onto this pro curve.'}
@@ -349,13 +349,13 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
 
             {/* Phenotype Bonuses Matrix */}
             <div className="bg-stone-800/70 p-2 border border-stone-700 font-mono space-y-1.5">
-              <div className="text-[9px] font-pixel text-amber-400 border-b border-stone-700 pb-1 flex justify-between">
+              <div className="text-[11px] font-pixel text-amber-400 border-b border-stone-700 pb-1 flex justify-between">
                 <span>⚡ PHENOTYPE MODIFIERS:</span>
-                <span className="text-[8px] text-stone-400">(Stacked Additively)</span>
+                <span className="text-[10px] text-stone-400">(Stacked Additively)</span>
               </div>
 
               {/* Aerodynamics CdA Modifier */}
-              <div className="flex items-center justify-between text-[10px]">
+              <div className="flex items-center justify-between text-xs">
                 <span className="text-stone-300">Aero Drag (CdA):</span>
                 <span className="font-bold">
                   {inspectedBonuses.cdaReductionPercent > 0 ? (
@@ -369,7 +369,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               </div>
 
               {/* Sprint Modifier */}
-              <div className="flex items-center justify-between text-[10px]">
+              <div className="flex items-center justify-between text-xs">
                 <span className="text-stone-300">Sprint Power:</span>
                 <span className="font-bold">
                   {inspectedBonuses.sprintBonusPercent > 0 ? (
@@ -385,7 +385,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               </div>
 
               {/* W' Balance Modifier */}
-              <div className="flex items-center justify-between text-[10px]">
+              <div className="flex items-center justify-between text-xs">
                 <span className="text-stone-300">W' Balance Tank:</span>
                 <span className="font-bold">
                   {inspectedBonuses.wPrimeBonusPercent > 0 ? (
@@ -403,7 +403,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               </div>
 
               {/* Glycogen Modifier */}
-              <div className="flex items-center justify-between text-[10px]">
+              <div className="flex items-center justify-between text-xs">
                 <span className="text-stone-300">Glycogen Carb Capacity:</span>
                 <span className="font-bold">
                   {inspectedBonuses.glycogenBonusPercent > 0 ? (
@@ -422,8 +422,8 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             </div>
 
             {/* Tactical Tendencies Box */}
-            <div className="bg-stone-800/50 p-2 border border-stone-700/80 font-mono text-[9.5px]">
-              <div className="text-[8.5px] font-pixel text-stone-400 mb-1">
+            <div className="bg-stone-800/50 p-2 border border-stone-700/80 font-mono text-[11px]">
+              <div className="text-[10.5px] font-pixel text-stone-400 mb-1">
                 🧠 TACTICAL TENDENCY & RACING PROFILE:
               </div>
               {inspectedBonuses.tendencies.length > 0 ? (
@@ -447,7 +447,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                   onConfirmRider(inspectedRider.id);
                   onClose();
                 }}
-                className="pixel-btn w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-pixel text-xs tracking-wider border-2 border-emerald-950 shadow-md cursor-pointer flex items-center justify-center gap-2"
+                className="pixel-btn w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-pixel text-[13px] tracking-wider border-2 border-emerald-950 shadow-md cursor-pointer flex items-center justify-center gap-2"
               >
                 <span>✓ {inspectedRider.name.toUpperCase()}</span>
                 <span className="text-amber-300">
@@ -462,18 +462,18 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             {/* Search Input & Category Filters */}
             <div className="flex flex-col gap-1.5 bg-amber-100/60 p-2 border border-amber-900/40">
               <div className="flex items-center gap-1.5">
-                <span className="text-xs">🔍</span>
+                <span className="text-[13px]">🔍</span>
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search by rider name, team, country, or phenotype..."
-                  className="flex-1 bg-white border border-amber-900/60 px-2 py-1 text-xs font-mono text-stone-900 focus:outline-hidden focus:border-blue-600 shadow-inner"
+                  className="flex-1 bg-white border border-amber-900/60 px-2 py-1 text-[13px] font-mono text-stone-900 focus:outline-hidden focus:border-blue-600 shadow-inner"
                 />
                 {searchQuery && (
                   <button
                     onClick={() => setSearchQuery('')}
-                    className="text-[10px] text-stone-500 hover:text-stone-800 px-1 font-mono"
+                    className="text-xs text-stone-500 hover:text-stone-800 px-1 font-mono"
                   >
                     Clear
                   </button>
@@ -481,7 +481,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               </div>
 
               {/* Phenotype Filter Pills */}
-              <div className="flex flex-wrap gap-1 font-mono text-[9px]">
+              <div className="flex flex-wrap gap-1 font-mono text-[11px]">
                 {[
                   { id: 'all', label: 'All' },
                   { id: 'gc', label: 'GC' },
@@ -501,7 +501,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                         soundManager.playClick();
                         setActiveTab(cat.id);
                       }}
-                      className={`px-2 py-0.5 border cursor-pointer font-bold transition-all ${
+                      className={`px-2 py-0.5 border cursor-pointer font-bold transition-all whitespace-nowrap ${
                         isActive
                           ? 'bg-amber-900 text-amber-100 border-amber-950 shadow-xs'
                           : 'bg-white hover:bg-amber-200 text-stone-800 border-amber-900/40'
@@ -514,8 +514,8 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               </div>
 
               {/* Sort Controls */}
-              <div className="flex items-center gap-1.5 pt-1 border-t border-amber-900/20 font-mono text-[9px]">
-                <span className="font-pixel text-[8px] text-amber-950">SORT:</span>
+              <div className="flex items-center gap-1.5 pt-1 border-t border-amber-900/20 font-mono text-[11px]">
+                <span className="font-pixel text-[10px] text-amber-950">SORT:</span>
                 {[
                   { id: 'rating', label: '★ Rating' },
                   { id: 'cp', label: '⚡ CP' },
@@ -530,7 +530,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                         soundManager.playClick();
                         setSortBy(s.id as any);
                       }}
-                      className={`px-1.5 py-0.5 border cursor-pointer font-bold transition-all ${
+                      className={`px-1.5 py-0.5 border cursor-pointer font-bold transition-all whitespace-nowrap ${
                         isActive
                           ? 'bg-amber-950 text-amber-100 border-amber-950 shadow-xs'
                           : 'bg-white hover:bg-amber-200 text-stone-800 border-amber-900/40'
@@ -544,8 +544,8 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             </div>
 
             {/* Scrollable Roster Table / List */}
-            <div className="flex-1 overflow-y-auto border border-amber-900 bg-white font-mono text-xs">
-              <div className="sticky top-0 bg-amber-900 text-amber-100 font-pixel text-[9px] grid grid-cols-12 p-1.5 border-b border-amber-950 z-10">
+            <div className="flex-1 overflow-y-auto border border-amber-900 bg-white font-mono text-[13px]">
+              <div className="sticky top-0 bg-amber-900 text-amber-100 font-pixel text-[11px] grid grid-cols-12 p-1.5 border-b border-amber-950 z-10">
                 <span className="col-span-4">RIDER & TEAM</span>
                 <span className="col-span-2 text-center">RATING</span>
                 <span className="col-span-2">PHENOTYPE</span>
@@ -555,7 +555,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
 
               <div className="divide-y divide-amber-200/80">
                 {displayedRiders.length === 0 ? (
-                  <div className="p-8 text-center text-stone-500 font-mono text-xs">
+                  <div className="p-8 text-center text-stone-500 font-mono text-[13px]">
                     No professional riders match your search. Try adjusting the query or category filter.
                   </div>
                 ) : (
@@ -584,16 +584,16 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                       >
                         {/* Name & Team (col 4) */}
                         <div className="col-span-4 flex items-center gap-1.5 min-w-0 pr-1">
-                          <span className="text-xs">{getCountryFlag(rider.nationality)}</span>
+                          <span className="text-[13px]">{getCountryFlag(rider.nationality)}</span>
                           <span
                             className="w-2.5 h-2.5 border border-black flex-shrink-0"
                             style={{ backgroundColor: palette?.jersey || '#2563eb' }}
                           />
                           <div className="truncate">
-                            <div className="text-[10px] truncate font-bold text-stone-900">
+                            <div className="text-xs truncate font-bold text-stone-900">
                               {rider.name}
                             </div>
-                            <div className="text-[8px] text-stone-500 truncate">
+                            <div className="text-[10px] text-stone-500 truncate">
                               {rider.team}
                             </div>
                           </div>
@@ -602,7 +602,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                         {/* Rating (col 2) */}
                         <div className="col-span-2 flex items-center justify-center">
                           <span
-                            className={`text-[9px] px-1.5 py-0.2 font-pixel border shadow-xs ${
+                            className={`text-[11px] px-1.5 py-0.2 font-pixel border shadow-xs ${
                               rRating >= 80
                                 ? 'bg-amber-400 text-stone-950 border-amber-950 font-bold'
                                 : rRating >= 60
@@ -618,21 +618,21 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
 
                         {/* Phenotype (col 2) */}
                         <div className="col-span-2 pr-1 truncate">
-                          <span className="text-[8.5px] bg-amber-200/90 border border-amber-800/40 px-1 py-0.2 text-stone-800 font-semibold truncate block">
+                          <span className="text-[10.5px] bg-amber-200/90 border border-amber-800/40 px-1 py-0.2 text-stone-800 font-semibold truncate block">
                             {rider.phenotype}
                           </span>
                         </div>
 
                         {/* CP / W/kg (col 2) */}
                         <div className="col-span-2 text-right font-bold pr-1">
-                          <div className="text-[9.5px] text-amber-950">{rider.criticalPower}W</div>
-                          <div className="text-[8px] text-stone-500 font-normal">{wkg} w/kg</div>
+                          <div className="text-[11px] text-amber-950">{rider.criticalPower}W</div>
+                          <div className="text-[10px] text-stone-500 font-normal">{wkg} w/kg</div>
                         </div>
 
                         {/* Sprint (col 2) */}
                         <div className="col-span-2 text-right">
-                          <div className="text-[9.5px] font-bold text-emerald-800">{sprint}W</div>
-                          <div className="text-[8px] text-stone-500 font-normal">
+                          <div className="text-[11px] font-bold text-emerald-800">{sprint}W</div>
+                          <div className="text-[10px] text-stone-500 font-normal">
                             {bonuses.sprintBonusPercent > 0 ? `+${bonuses.sprintBonusPercent}%` : '2x CP'}
                           </div>
                         </div>
@@ -644,7 +644,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             </div>
 
             {/* Footer Summary Count */}
-            <div className="text-[9.5px] font-mono text-stone-600 flex justify-between items-center px-1">
+            <div className="text-[11px] font-mono text-stone-600 flex justify-between items-center px-1">
               <span>
                 Showing {displayedRiders.length} of {filteredRiders.length} matches ({divisionRoster.length} total pro riders)
                 {filteredRiders.length > displayedRiders.length ? ' · type to narrow' : ''}

@@ -598,7 +598,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
         {/* Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-amber-950/30 mb-2.5 flex-shrink-0">
           <div className="min-w-0">
-            <div className="font-pixel text-[9.5px] text-amber-800 uppercase tracking-widest">
+            <div className="font-pixel text-[11px] text-amber-800 uppercase tracking-widest">
               ★ STAGE RACE STUDIO · {tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} · STAGES, SQUAD &amp; RIVALS ★
             </div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -606,9 +606,9 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 type="text"
                 value={tour.name}
                 onChange={(e) => commitTour({ ...tour, name: e.target.value })}
-                className="font-pixel text-base sm:text-lg text-amber-950 bg-amber-100/60 border border-amber-900/30 px-2 py-0.5 min-w-[260px] sm:min-w-[340px] focus:outline-none focus:border-amber-700"
+                className="font-pixel text-[17px] sm:text-[19px] text-amber-950 bg-amber-100/60 border border-amber-900/30 px-2 py-0.5 min-w-[260px] sm:min-w-[340px] focus:outline-none focus:border-amber-700"
               />
-              <span className="font-mono text-xs text-stone-700 tabular-nums">
+              <span className="font-mono text-[13px] text-stone-700 tabular-nums">
                 {tour.stages.length} Stages · {totalTourKm} km · +{totalTourAscent}m D+
               </span>
             </div>
@@ -623,7 +623,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   soundManager.playClick();
                   setActiveTab('stages');
                 }}
-                className={`px-3 py-1.5 font-pixel text-[9.5px] cursor-pointer transition-colors ${
+                className={`px-3 py-1.5 font-pixel text-[11px] cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'stages'
                     ? 'bg-amber-950 text-amber-200 font-bold'
                     : 'text-amber-950 hover:bg-amber-200'
@@ -637,7 +637,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   soundManager.playClick();
                   setActiveTab('team');
                 }}
-                className={`px-3 py-1.5 font-pixel text-[9.5px] cursor-pointer transition-colors flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 font-pixel text-[11px] cursor-pointer transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                   activeTab === 'team'
                     ? 'bg-amber-950 text-amber-200 font-bold'
                     : 'text-amber-950 hover:bg-amber-200'
@@ -659,7 +659,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => handleSelectPreset(item.preset)}
-                      className={`pixel-btn text-[10px] py-1.5 px-2.5 font-bold cursor-pointer transition-colors ${
+                      className={`pixel-btn text-xs py-1.5 px-2.5 font-bold cursor-pointer transition-colors whitespace-nowrap ${
                         isActivePreset
                           ? 'bg-amber-950 text-amber-200 border-amber-950'
                           : 'bg-amber-300 hover:bg-amber-200 text-stone-950'
@@ -682,7 +682,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 soundManager.playClick();
                 onClose();
               }}
-              className="pixel-btn text-[10px] py-1.5 px-3 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold cursor-pointer"
+              className="pixel-btn text-xs py-1.5 px-3 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold cursor-pointer whitespace-nowrap"
             >
               ✕ CLOSE
             </button>
@@ -701,14 +701,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-2 text-white">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-pixel text-[8.5px] bg-sky-700 text-sky-100 border border-sky-400 px-1.5 py-0.5">
+                  <span className="font-pixel text-[10px] bg-sky-700 text-sky-100 border border-sky-400 px-1.5 py-0.5">
                     🇰🇷 OFFICIAL 2026 TOUR
                   </span>
-                  <span className="font-pixel text-[8.5px] text-amber-300">
+                  <span className="font-pixel text-[10px] text-amber-300">
                     5 STAGES · SOUTH SEA COASTAL TOUR
                   </span>
                 </div>
-                <div className="font-mono text-xs font-bold truncate drop-shadow mt-0.5 text-stone-100">
+                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
                   Geoje Island · Tongyeong · Sacheon · Namhae · Changwon
                 </div>
               </div>
@@ -718,7 +718,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
           {/* Left Rail: Stages Roster */}
           <div className="w-full lg:w-72 flex-shrink-0 flex flex-col gap-2 overflow-y-auto pr-1">
             <div className="flex items-center justify-between">
-              <span className="font-pixel text-[10px] text-amber-950 uppercase">
+              <span className="font-pixel text-[11px] text-amber-950 uppercase">
                 TOUR STAGES ({tour.stages.length})
               </span>
               <button
@@ -727,7 +727,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   soundManager.playClick();
                   setShowAddStagePicker((p) => !p);
                 }}
-                className="pixel-btn text-[9px] py-1 px-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                className="pixel-btn text-[11px] py-1 px-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer whitespace-nowrap"
               >
                 + ADD STAGE
               </button>
@@ -735,7 +735,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
 
             {showAddStagePicker && (
               <div className="pixel-box-sm p-2 bg-white border-2 border-emerald-700 max-h-52 overflow-y-auto space-y-1">
-                <div className="font-pixel text-[8.5px] text-emerald-900 mb-1">
+                <div className="font-pixel text-[10px] text-emerald-900 mb-1">
                   PICK ROUTE TO APPEND AS STAGE {tour.stages.length + 1}:
                 </div>
                 {availableAddRoutes.map((r) => {
@@ -745,12 +745,12 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       key={r.id}
                       type="button"
                       onClick={() => handleAddStageFromRoute(r)}
-                      className="w-full text-left px-2 py-1 text-[10px] font-mono bg-amber-50 hover:bg-amber-200 border border-amber-900/30 flex items-center justify-between gap-1 cursor-pointer"
+                      className="w-full text-left px-2 py-1 text-xs font-mono bg-amber-50 hover:bg-amber-200 border border-amber-900/30 flex items-center justify-between gap-1 cursor-pointer"
                     >
                       <span className="min-w-0">
                         <span className="truncate font-bold block">{r.name}</span>
                         {sf && (
-                          <span className="truncate text-[9px] text-amber-900 block">
+                          <span className="truncate text-[11px] text-amber-900 block">
                             {sf}{r.isSummitFinish ? ' · ▲ Summit' : ''}
                           </span>
                         )}
@@ -790,14 +790,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   >
                     <div className="flex items-start justify-between gap-1">
                       <div className="min-w-0">
-                        <div className="font-pixel text-[9px] text-amber-900">
+                        <div className="font-pixel text-[11px] text-amber-900">
                           STAGE {st.stageNumber}
                         </div>
-                        <div className="font-mono text-xs font-bold text-stone-950 truncate">
+                        <div className="font-mono text-[13px] font-bold text-stone-950 truncate">
                           {st.name}
                         </div>
                         {(formatStartFinishSummary(st.route || st) || formatSummitFinishHighlight(st.route || st)) && (
-                          <div className="font-mono text-[9.5px] mt-0.5 flex flex-wrap items-center gap-x-1.5 leading-snug">
+                          <div className="font-mono text-[11px] mt-0.5 flex flex-wrap items-center gap-x-1.5 leading-snug">
                             {formatStartFinishSummary(st.route || st) && (
                               <span className="font-semibold text-amber-950">
                                 {formatStartFinishSummary(st.route || st)}
@@ -819,7 +819,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                             e.stopPropagation();
                             handleMoveStage(idx, -1);
                           }}
-                          className="px-1 py-0.5 text-[9px] bg-stone-200 hover:bg-stone-300 disabled:opacity-30 border border-stone-500 cursor-pointer"
+                          className="px-1.5 py-0.5 text-[11px] bg-stone-200 hover:bg-stone-300 disabled:opacity-30 border border-stone-500 cursor-pointer"
                           title="Move stage earlier"
                         >
                           ↑
@@ -831,7 +831,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                             e.stopPropagation();
                             handleMoveStage(idx, 1);
                           }}
-                          className="px-1 py-0.5 text-[9px] bg-stone-200 hover:bg-stone-300 disabled:opacity-30 border border-stone-500 cursor-pointer"
+                          className="px-1.5 py-0.5 text-[11px] bg-stone-200 hover:bg-stone-300 disabled:opacity-30 border border-stone-500 cursor-pointer"
                           title="Move stage later"
                         >
                           ↓
@@ -843,7 +843,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                               e.stopPropagation();
                               handleRemoveStage(st.id);
                             }}
-                            className="px-1 py-0.5 text-[9px] bg-red-100 hover:bg-red-200 text-red-800 border border-red-400 cursor-pointer"
+                            className="px-1.5 py-0.5 text-[11px] bg-red-100 hover:bg-red-200 text-red-800 border border-red-400 cursor-pointer"
                             title="Remove stage"
                           >
                             ✕
@@ -853,13 +853,13 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     </div>
 
                     {isLoading && (
-                      <div className="mt-1.5 text-[10px] font-mono text-amber-800 animate-pulse">
+                      <div className="mt-1.5 text-xs font-mono text-amber-800 animate-pulse">
                         Downloading GPX telemetry from GitHub...
                       </div>
                     )}
 
                     {errorMsg && (
-                      <div className="mt-1.5 text-[10px] font-mono text-red-700 space-y-1">
+                      <div className="mt-1.5 text-xs font-mono text-red-700 space-y-1">
                         <div>{errorMsg}</div>
                         <button
                           type="button"
@@ -867,7 +867,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                             e.stopPropagation();
                             void loadStageFromGpxUrl(st);
                           }}
-                          className="px-2 py-0.5 bg-red-600 text-white text-[9px] font-bold cursor-pointer"
+                          className="px-2 py-0.5 bg-red-600 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
                         >
                           Retry Download
                         </button>
@@ -875,18 +875,18 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     )}
 
                     {st.route && (
-                      <div className="mt-1.5 font-mono text-[10px] text-stone-700 tabular-nums">
+                      <div className="mt-1.5 font-mono text-xs text-stone-700 tabular-nums">
                         <span className="font-bold text-stone-950">
                           {st.route.totalDistanceKm} km
                         </span>{' '}
                         · +{st.route.totalAscentMeters}m D+
-                        <div className="text-[9.5px] text-stone-600 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <div className="text-[11px] text-stone-600 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                           <span>🔴 {komCnt} KOM</span>
                           <span>· 🟢 {sprCnt} Spr</span>
                           <span>· 🍌 {fzCnt} Feed</span>
                           {finInfo && (
                             <span
-                              className={`font-bold px-1 border ${
+                              className={`font-bold px-1 border whitespace-nowrap ${
                                 finInfo.finishPointsType === 'kom'
                                   ? 'bg-red-50 text-red-700 border-red-300'
                                   : finInfo.finishPointsType === 'sprint'
@@ -914,15 +914,15 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
           {/* Right Workspace: Selected Stage Profile + Banner Placer */}
           <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
             {!selectedStage ? (
-              <div className="p-8 bg-white border border-stone-300 text-center font-mono text-xs text-stone-600">
+              <div className="p-8 bg-white border border-stone-300 text-center font-mono text-[13px] text-stone-600">
                 Select or add a stage to edit its KOM and Sprint banners.
               </div>
             ) : stageLoading[selectedStage.id] ? (
-              <div className="p-10 bg-white border-2 border-amber-900/30 text-center font-mono text-xs text-amber-900">
+              <div className="p-10 bg-white border-2 border-amber-900/30 text-center font-mono text-[13px] text-amber-900">
                 Loading GPX profile for <b>{selectedStage.name}</b>...
               </div>
             ) : !stageRoute ? (
-              <div className="p-8 bg-white border-2 border-red-400 text-center font-mono text-xs text-red-800 space-y-3">
+              <div className="p-8 bg-white border-2 border-red-400 text-center font-mono text-[13px] text-red-800 space-y-3">
                 <div>
                   {stageErrors[selectedStage.id] ||
                     'This stage does not have loaded GPX data yet.'}
@@ -931,7 +931,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void loadStageFromGpxUrl(selectedStage)}
-                    className="pixel-btn px-3 py-1.5 bg-amber-500 text-stone-950 font-bold cursor-pointer"
+                    className="pixel-btn px-3 py-1.5 bg-amber-500 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
                   >
                     Retry Fetching Official GPX
                   </button>
@@ -942,12 +942,12 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 {/* Stage Title + Quick Action Toolbar */}
                 <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="font-pixel text-xs text-amber-950">
+                    <div className="font-pixel text-[13px] text-amber-950">
                       STAGE {selectedStage.stageNumber}: {stageRoute.name}
                     </div>
                     {(formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) ||
                       formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage)) && (
-                      <div className="font-mono text-[10.5px] font-bold flex flex-wrap items-center gap-x-2 mt-0.5 tabular-nums">
+                      <div className="font-mono text-xs font-bold flex flex-wrap items-center gap-x-2 mt-0.5 tabular-nums">
                         {formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) && (
                           <span className="text-amber-950">
                             {formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage)}
@@ -960,7 +960,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         )}
                       </div>
                     )}
-                    <div className="font-mono text-[10.5px] text-stone-600 tabular-nums">
+                    <div className="font-mono text-xs text-stone-600 tabular-nums">
                       {stageRoute.totalDistanceKm} km · +{stageRoute.totalAscentMeters}m D+ · Est.{' '}
                       {nutritionAnalysis
                         ? formatDurationMinutes(nutritionAnalysis.expectedMinutes)
@@ -976,14 +976,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     <button
                       type="button"
                       onClick={handleAutoDetectBanners}
-                      className="pixel-btn text-[9.5px] py-1 px-2 bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                      className="pixel-btn text-[11px] py-1 px-2 bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer whitespace-nowrap"
                     >
                       ✨ Auto-Detect KOM &amp; Sprints
                     </button>
                     <button
                       type="button"
                       onClick={handleAutoFeedStations}
-                      className="pixel-btn text-[9.5px] py-1 px-2 bg-yellow-400 hover:bg-yellow-300 text-stone-950 font-bold cursor-pointer"
+                      className="pixel-btn text-[11px] py-1 px-2 bg-yellow-400 hover:bg-yellow-300 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
                     >
                       🍌 Auto Feed Zones
                     </button>
@@ -993,7 +993,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         soundManager.playClick();
                         onOpenStageRouteEditor(selectedStage.id, stageRoute);
                       }}
-                      className="pixel-btn text-[9.5px] py-1 px-2 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer"
+                      className="pixel-btn text-[11px] py-1 px-2 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
                     >
                       🎨 Edit Surfaces &amp; Scenery
                     </button>
@@ -1002,9 +1002,9 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
 
                 {/* Finish Line Classification Selector */}
                 {resolvedStageFinish && inferredStageFinish && (
-                  <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                  <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 flex flex-wrap items-center justify-between gap-2 text-[13px] font-mono">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-pixel text-[9px] text-amber-950 mr-1">
+                      <span className="font-pixel text-[11px] text-amber-950 mr-1">
                         🏁 FINISH LINE POINTS:
                       </span>
                       <button
@@ -1017,7 +1017,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                             finishKomCategory: undefined,
                           }));
                         }}
-                        className={`px-2 py-1 text-[10px] font-bold border cursor-pointer ${
+                        className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
                           !stageRoute.finishPointsType
                             ? 'bg-amber-950 text-amber-200 border-amber-950'
                             : 'bg-stone-100 text-stone-700 border-stone-400 hover:bg-stone-200'
@@ -1055,7 +1055,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                     : undefined,
                               }));
                             }}
-                            className={`px-2 py-1 text-[10px] font-bold border cursor-pointer ${
+                            className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
                               isExplicit
                                 ? opt.id === 'kom'
                                   ? 'bg-red-600 text-white border-red-900'
@@ -1086,7 +1086,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                               finishKomCategory: cat,
                             }));
                           }}
-                          className="bg-white border border-red-700 px-1.5 py-1 text-[10px] font-bold text-red-800"
+                          className="bg-white border border-red-700 px-1.5 py-1 text-xs font-bold text-red-800"
                         >
                           {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
                             <option key={cat} value={cat}>
@@ -1097,7 +1097,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       )}
                     </div>
 
-                    <span className="text-[10px] text-stone-600 tabular-nums">
+                    <span className="text-xs text-stone-600 tabular-nums">
                       {resolvedStageFinish.finishPointsType === 'sprint'
                         ? `Awards ${FINISH_SPRINT_POINTS.slice(0, 3).join('/')}..1 Sprint pts + 10/6/4s`
                         : resolvedStageFinish.finishPointsType === 'kom'
@@ -1108,14 +1108,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 )}
 
                 {/* Placement Mode Controls */}
-                <div className="pixel-box-sm p-2.5 bg-amber-100/80 border border-amber-900/40 flex flex-wrap items-center gap-2 text-xs font-mono">
-                  <span className="font-pixel text-[9px] text-amber-950">
+                <div className="pixel-box-sm p-2.5 bg-amber-100/80 border border-amber-900/40 flex flex-wrap items-center gap-2 text-[13px] font-mono">
+                  <span className="font-pixel text-[11px] text-amber-950">
                     CLICK PROFILE TO PLACE:
                   </span>
                   <button
                     type="button"
                     onClick={() => setClickMode('kom')}
-                    className={`px-2.5 py-1 text-[10px] font-bold border cursor-pointer ${
+                    className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
                       clickMode === 'kom'
                         ? 'bg-red-600 text-white border-red-900 shadow-xs'
                         : 'bg-white text-stone-800 border-stone-400'
@@ -1126,7 +1126,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setClickMode('sprint')}
-                    className={`px-2.5 py-1 text-[10px] font-bold border cursor-pointer ${
+                    className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
                       clickMode === 'sprint'
                         ? 'bg-emerald-600 text-white border-emerald-900 shadow-xs'
                         : 'bg-white text-stone-800 border-stone-400'
@@ -1137,7 +1137,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setClickMode('feed')}
-                    className={`px-2.5 py-1 text-[10px] font-bold border cursor-pointer ${
+                    className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
                       clickMode === 'feed'
                         ? 'bg-amber-600 text-white border-amber-950 shadow-xs'
                         : 'bg-white text-stone-800 border-stone-400'
@@ -1150,7 +1150,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     <select
                       value={komCategory}
                       onChange={(e) => setKomCategory(e.target.value as KomCategory)}
-                      className="bg-white border border-amber-900 px-2 py-1 text-[10.5px] font-bold text-red-800"
+                      className="bg-white border border-amber-900 px-2 py-1 text-xs font-bold text-red-800"
                     >
                       {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
                         <option key={cat} value={cat}>
@@ -1172,7 +1172,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           ? 'Optional KOM summit name...'
                           : 'Optional Sprint name...'
                       }
-                      className="flex-1 min-w-[160px] bg-white border border-stone-400 px-2 py-1 text-[10.5px]"
+                      className="flex-1 min-w-[160px] bg-white border border-stone-400 px-2 py-1 text-xs"
                     />
                   )}
                 </div>
@@ -1388,7 +1388,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   </svg>
 
                   {hoveredKm !== null && (
-                    <div className="absolute top-1.5 right-2 bg-stone-950/90 text-amber-200 font-mono text-[10px] px-2 py-0.5 border border-amber-700 pointer-events-none tabular-nums">
+                    <div className="absolute top-1.5 right-2 bg-stone-950/90 text-amber-200 font-mono text-xs px-2 py-0.5 border border-amber-700 pointer-events-none tabular-nums">
                       Click to place{' '}
                       <b>
                         {clickMode === 'kom'
@@ -1406,11 +1406,11 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
 
                 {/* Placed Banners List & Editor */}
                 <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-pixel text-[10px] text-amber-950">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-pixel text-[11px] text-amber-950">
                       PLACED KOM &amp; SPRINT BANNERS ({stageBanners.length})
                     </span>
-                    <span className="font-mono text-[10px] text-stone-500">
+                    <span className="font-mono text-xs text-stone-500">
                       {resolvedStageFinish?.finishPointsType === 'kom'
                         ? `Finish: ${KOM_CATEGORY_LABELS[resolvedStageFinish.finishKomCategory || 'cat3']} KOM (${KOM_POINTS_BY_CATEGORY[resolvedStageFinish.finishKomCategory || 'cat3'].join('-')} pts) + 10/6/4s bonus`
                         : resolvedStageFinish?.finishPointsType === 'neither'
@@ -1421,7 +1421,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   </div>
 
                   {stageBanners.length === 0 ? (
-                    <div className="text-xs font-mono text-stone-500 py-2 text-center">
+                    <div className="text-[13px] font-mono text-stone-500 py-2 text-center">
                       No KOM or Sprint banners placed yet. Click on the elevation chart above or use Auto-Detect.
                     </div>
                   ) : (
@@ -1429,13 +1429,13 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       {stageBanners.map((b) => (
                         <div
                           key={b.id}
-                          className={`p-1.5 border flex items-center gap-1.5 text-[10.5px] font-mono ${
+                          className={`p-1.5 border flex items-center gap-1.5 text-xs font-mono ${
                             b.type === 'kom'
                               ? 'bg-red-50/70 border-red-300'
                               : 'bg-emerald-50/70 border-emerald-300'
                           }`}
                         >
-                          <span className="text-xs shrink-0">
+                          <span className="text-[13px] shrink-0">
                             {b.type === 'kom' ? '🔴' : '🟢'}
                           </span>
                           <input
@@ -1444,7 +1444,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                             onChange={(e) =>
                               handleUpdateBanner(b.id, { name: e.target.value })
                             }
-                            className="flex-1 min-w-0 bg-white border border-stone-300 px-1.5 py-0.5 text-[10.5px] font-bold"
+                            className="flex-1 min-w-0 bg-white border border-stone-300 px-1.5 py-0.5 text-xs font-bold"
                           />
                           {b.type === 'kom' && (
                             <select
@@ -1454,7 +1454,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                   category: e.target.value as KomCategory,
                                 })
                               }
-                              className="bg-white border border-red-400 px-1 py-0.5 text-[10px] font-bold text-red-800 shrink-0"
+                              className="bg-white border border-red-400 px-1 py-0.5 text-xs font-bold text-red-800 shrink-0"
                             >
                               {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map(
                                 (cat) => (
@@ -1473,7 +1473,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                   distanceKm: Math.round((b.distanceKm - 0.5) * 10) / 10,
                                 })
                               }
-                              className="px-1 bg-stone-200 hover:bg-stone-300 border border-stone-400 text-[9px] cursor-pointer"
+                              className="px-1.5 bg-stone-200 hover:bg-stone-300 border border-stone-400 text-[11px] cursor-pointer"
                             >
                               -
                             </button>
@@ -1487,7 +1487,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                   distanceKm: Math.round((b.distanceKm + 0.5) * 10) / 10,
                                 })
                               }
-                              className="px-1 bg-stone-200 hover:bg-stone-300 border border-stone-400 text-[9px] cursor-pointer"
+                              className="px-1.5 bg-stone-200 hover:bg-stone-300 border border-stone-400 text-[11px] cursor-pointer"
                             >
                               +
                             </button>
@@ -1495,7 +1495,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleDeleteBanner(b.id)}
-                            className="px-1.5 py-0.5 bg-white hover:bg-red-100 text-red-700 border border-red-300 text-[9.5px] cursor-pointer shrink-0"
+                            className="px-1.5 py-0.5 bg-white hover:bg-red-100 text-red-700 border border-red-300 text-[11px] cursor-pointer shrink-0"
                             title="Delete banner"
                           >
                             ✕
@@ -1516,10 +1516,10 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
           {/* Left Column: Step 1 - Pick WorldTour Team */}
           <div className="w-full lg:w-72 flex-shrink-0 flex flex-col gap-2 overflow-hidden">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-pixel text-[9.5px] text-amber-950 uppercase">
+              <span className="font-pixel text-[11px] text-amber-950 uppercase">
                 1. CHOOSE {tourDivision === 'womens' ? "WOMEN'S" : "MEN'S"} SQUAD ({allTeamSummaries.length})
               </span>
-              <span className="font-mono text-[9.5px] text-stone-500">
+              <span className="font-mono text-[11px] text-stone-500">
                 Top 5 Sum
               </span>
             </div>
@@ -1528,7 +1528,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               value={teamQuery}
               onChange={(e) => setTeamQuery(e.target.value)}
               placeholder="Search team or star rider..."
-              className="w-full bg-white border border-amber-900/40 px-2 py-1 text-xs font-mono focus:outline-none focus:border-amber-700"
+              className="w-full bg-white border border-amber-900/40 px-2 py-1 text-[13px] font-mono focus:outline-none focus:border-amber-700"
             />
             <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
               {filteredTeamSummaries.map((team) => {
@@ -1551,10 +1551,10 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       }}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="font-mono text-xs font-bold text-stone-950 truncate">
+                      <div className="font-mono text-[13px] font-bold text-stone-950 truncate">
                         {team.teamName}
                       </div>
-                      <div className="font-mono text-[10px] text-stone-600 truncate">
+                      <div className="font-mono text-xs text-stone-600 truncate">
                         {team.topRiderNames.map((n) => getRiderLastName(n)).join(', ')}
                       </div>
                     </div>
@@ -1562,10 +1562,10 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       className="text-right shrink-0 font-mono tabular-nums"
                       title={`Team Rating (Top 5 Sum): ★${team.top5SumRating.toFixed(1)} · Top 5 Avg: ★${team.top5AvgRating.toFixed(1)}`}
                     >
-                      <div className="text-[11px] font-bold text-amber-900">
+                      <div className="text-[13px] font-bold text-amber-900">
                         ★{team.top5SumRating.toFixed(1)}
                       </div>
-                      <div className="text-[9.5px] text-stone-500">
+                      <div className="text-[11px] text-stone-500">
                         {team.riderCount} riders
                       </div>
                     </div>
@@ -1583,14 +1583,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   className="w-3.5 h-3.5 border border-black shrink-0"
                   style={{ backgroundColor: activeTeamPalette.jersey }}
                 />
-                <span className="font-pixel text-[9.5px] text-amber-950 uppercase truncate">
+                <span className="font-pixel text-[11px] text-amber-950 uppercase truncate">
                   2. SELECT 5 RIDERS · {teamSelection.teamName} ({selectedSquadRiders.length}/5)
                 </span>
               </div>
               <button
                 type="button"
                 onClick={handleAutoBestFive}
-                className="pixel-btn text-[9px] py-1 px-2 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer"
+                className="pixel-btn text-[11px] py-1 px-2 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
               >
                 ★ Auto Best 5
               </button>
@@ -1619,7 +1619,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     key={item.pro.id}
                     type="button"
                     onClick={() => handleToggleRosterRider(item.pro.id)}
-                    className={`w-full text-left px-2.5 py-2 flex items-center justify-between gap-2 font-mono text-xs transition-colors cursor-pointer ${
+                    className={`w-full text-left px-2.5 py-2 flex items-center justify-between gap-2 font-mono text-[13px] transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-emerald-50 hover:bg-emerald-100/80'
                         : 'bg-white hover:bg-amber-50'
@@ -1627,7 +1627,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span
-                        className={`w-5 h-5 flex items-center justify-center border font-bold text-[10px] shrink-0 ${
+                        className={`w-5 h-5 flex items-center justify-center border font-bold text-xs shrink-0 ${
                           isSelected
                             ? 'bg-emerald-600 text-white border-emerald-900'
                             : 'bg-stone-100 text-stone-400 border-stone-400'
@@ -1640,7 +1640,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         <div className="font-bold text-stone-950 truncate">
                           {item.pro.name}
                         </div>
-                        <div className="text-[10px] text-stone-600 truncate">
+                        <div className="text-xs text-stone-600 truncate">
                           {item.pro.phenotype} · {item.pro.weightKg}kg · CP {item.pro.criticalPower}W · SP {item.sprintWatts}W
                         </div>
                       </div>
@@ -1649,7 +1649,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     <div className="flex items-center gap-2 shrink-0 tabular-nums">
                       {isSelected && (
                         <span
-                          className={`text-[9.5px] font-pixel px-1.5 py-0.5 border whitespace-nowrap ${
+                          className={`text-[11px] font-pixel px-1.5 py-0.5 border whitespace-nowrap ${
                             slotRole === 'leader'
                               ? 'bg-amber-400 text-stone-950 border-amber-950 font-bold'
                               : slotRole === 'secondary-leader'
@@ -1662,7 +1662,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           {slotLabel}
                         </span>
                       )}
-                      <span className="font-bold text-amber-900 text-xs w-11 text-right">
+                      <span className="font-bold text-amber-900 text-[13px] w-12 text-right">
                         ★{item.rating.toFixed(1)}
                       </span>
                     </div>
@@ -1673,18 +1673,18 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
           </div>
 
           {/* Right Column: Step 3 (Roles & Targets) + Step 4 (Opponent Selection Mode) */}
-          <div className="w-full lg:w-[390px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
+          <div className="w-full lg:w-[410px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
             {/* Step 3: Hierarchy & Targets */}
             <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-pixel text-[9.5px] text-amber-950 uppercase">
+                <span className="font-pixel text-[11px] text-amber-950 uppercase">
                   3. ROLES &amp; TARGETS ({effectiveLeaderCount}/3 LDR)
                 </span>
                 {selectedSquadRiders.length >= 2 && effectiveLeaderCount >= 2 && (
                   <button
                     type="button"
                     onClick={() => handlePromoteSlot(1, 0)}
-                    className="px-2 py-0.5 bg-amber-100 hover:bg-amber-200 border border-amber-800 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
+                    className="px-2 py-0.5 bg-amber-100 hover:bg-amber-200 border border-amber-800 text-xs font-mono font-bold cursor-pointer whitespace-nowrap"
                     title="Swap Primary and Secondary Leaders"
                   >
                     ⇄ Swap L1 / L2
@@ -1693,7 +1693,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               </div>
 
               {selectedSquadRiders.length === 0 ? (
-                <div className="text-xs font-mono text-stone-500 py-3 text-center">
+                <div className="text-[13px] font-mono text-stone-500 py-3 text-center">
                   Pick 5 riders from the team roster to assign 1–3 Leaders &amp; Domestique roles.
                 </div>
               ) : (
@@ -1716,7 +1716,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     return (
                       <div
                         key={item.pro.id}
-                        className={`p-2 border font-mono text-xs ${
+                        className={`p-2 border font-mono text-[13px] ${
                           isL1
                             ? 'bg-amber-100/90 border-2 border-amber-900'
                             : isL2
@@ -1729,14 +1729,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         <div className="flex items-center justify-between gap-1.5">
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-pixel text-[8.5px] text-amber-950 shrink-0">
+                              <span className="font-pixel text-[10px] text-amber-950 shrink-0">
                                 {isL1 ? '👑 L1' : isL2 ? '⭐ L2' : isL3 ? '🎖️ L3' : `🛡️ DOM ${domNumber}`}
                               </span>
                               <span className="font-bold text-stone-950 truncate">
                                 {item.pro.name}
                               </span>
                             </div>
-                            <div className="text-[10px] text-stone-600 truncate">
+                            <div className="text-xs text-stone-600 truncate">
                               {item.pro.phenotype} · ★{item.rating.toFixed(1)}
                             </div>
                           </div>
@@ -1746,7 +1746,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handlePromoteSlot(idx, 0)}
-                                className="px-1.5 py-0.5 bg-amber-300 hover:bg-amber-400 border border-amber-950 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                className="px-1.5 py-0.5 bg-amber-300 hover:bg-amber-400 border border-amber-950 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                 title="Promote to Primary Leader"
                               >
                                 ↑ L1
@@ -1755,7 +1755,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handlePromoteSlot(idx, 1)}
-                                  className="px-1.5 py-0.5 bg-sky-200 hover:bg-sky-300 border border-sky-800 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                  className="px-1.5 py-0.5 bg-sky-200 hover:bg-sky-300 border border-sky-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                   title={
                                     effectiveLeaderCount < 2
                                       ? 'Promote to Secondary Leader (2 Leaders)'
@@ -1769,7 +1769,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handlePromoteSlot(idx, 2)}
-                                  className="px-1.5 py-0.5 bg-violet-200 hover:bg-violet-300 border border-violet-800 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                  className="px-1.5 py-0.5 bg-violet-200 hover:bg-violet-300 border border-violet-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                   title="Promote to 3rd Leader (3 Leaders)"
                                 >
                                   ↑ L3
@@ -1779,7 +1779,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleDemoteSlot(isL2 ? 1 : 2)}
-                                  className="px-1.5 py-0.5 bg-stone-200 hover:bg-stone-300 border border-stone-600 text-[9.5px] font-bold cursor-pointer whitespace-nowrap"
+                                  className="px-1.5 py-0.5 bg-stone-200 hover:bg-stone-300 border border-stone-600 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                   title="Demote Leader back to Domestique"
                                 >
                                   ↓ DOM
@@ -1792,7 +1792,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         {/* Target Selector for active Leaders (L1, L2, L3) */}
                         {isLeader && currentTarget && (
                           <div className="mt-1.5 flex items-center gap-1.5">
-                            <span className="text-[10px] text-stone-700 font-bold shrink-0">
+                            <span className="text-xs text-stone-700 font-bold shrink-0">
                               Target:
                             </span>
                             <div className="flex-1 grid grid-cols-3 gap-1">
@@ -1821,7 +1821,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                         });
                                       }
                                     }}
-                                    className={`py-1 px-1.5 text-[10px] font-bold border cursor-pointer transition-colors ${
+                                    className={`py-1 px-1.5 text-xs font-bold border cursor-pointer transition-colors whitespace-nowrap ${
                                       active
                                         ? opt.id === 'gc'
                                           ? 'bg-amber-400 text-stone-950 border-amber-950'
@@ -1848,10 +1848,10 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
             {/* Step 4: Peloton Team Count & Opponent Selection Mode */}
             <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="font-pixel text-[9.5px] text-amber-950 uppercase">
+                <span className="font-pixel text-[11px] text-amber-950 uppercase">
                   4. FIELD SIZE &amp; OPPONENTS ({effectiveTeamCount - 1} RIVAL SQUADS)
                 </span>
-                <span className="font-mono text-[10px] font-bold text-indigo-900 tabular-nums">
+                <span className="font-mono text-xs font-bold text-indigo-900 tabular-nums">
                   {effectiveTeamCount} × 5 = {effectiveTeamCount * 5} Riders
                 </span>
               </div>
@@ -1859,7 +1859,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               {/* Number of Teams Selector (5 riders per team) */}
               <div className="p-2 bg-amber-50/70 border border-amber-900/20 space-y-1.5 font-mono">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10.5px] font-bold text-stone-900">
+                  <span className="text-xs font-bold text-stone-900">
                     Teams in Stage Race (5 riders/team):
                   </span>
                   <div className="flex items-center gap-1">
@@ -1873,7 +1873,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           teamCount: Math.max(2, effectiveTeamCount - 1),
                         });
                       }}
-                      className="w-6 h-6 font-pixel text-[10px] bg-white hover:bg-amber-100 disabled:opacity-40 border border-amber-950 cursor-pointer"
+                      className="w-6 h-6 font-pixel text-xs bg-white hover:bg-amber-100 disabled:opacity-40 border border-amber-950 cursor-pointer"
                     >
                       -
                     </button>
@@ -1891,7 +1891,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           });
                         }
                       }}
-                      className="w-12 py-0.5 text-center text-xs font-bold bg-white border border-amber-950 tabular-nums focus:outline-none"
+                      className="w-12 py-0.5 text-center text-[13px] font-bold bg-white border border-amber-950 tabular-nums focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1903,14 +1903,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           teamCount: Math.min(maxTeamCount, effectiveTeamCount + 1),
                         });
                       }}
-                      className="w-6 h-6 font-pixel text-[10px] bg-white hover:bg-amber-100 disabled:opacity-40 border border-amber-950 cursor-pointer"
+                      className="w-6 h-6 font-pixel text-xs bg-white hover:bg-amber-100 disabled:opacity-40 border border-amber-950 cursor-pointer"
                     >
                       +
                     </button>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-1 text-[10px]">
+                <div className="flex flex-wrap gap-1 text-xs">
                   {teamCountPresets.map((cnt) => (
                     <button
                       key={cnt}
@@ -1919,7 +1919,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         soundManager.playClick();
                         onChangeTeamSelection({ ...teamSelection, teamCount: cnt });
                       }}
-                      className={`px-2 py-0.5 border font-bold cursor-pointer ${
+                      className={`px-2 py-0.5 border font-bold cursor-pointer whitespace-nowrap ${
                         effectiveTeamCount === cnt
                           ? 'bg-indigo-700 text-white border-indigo-950'
                           : 'bg-white hover:bg-amber-100 text-stone-800 border-amber-900/30'
@@ -1961,8 +1961,8 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           : 'bg-stone-50 hover:bg-amber-50 border-stone-300'
                       }`}
                     >
-                      <div className="text-xs font-bold text-stone-950">{mode.title}</div>
-                      <div className="text-[10px] text-stone-700 mt-0.5 leading-snug">
+                      <div className="text-[13px] font-bold text-stone-950">{mode.title}</div>
+                      <div className="text-xs text-stone-700 mt-0.5 leading-snug">
                         {mode.desc}
                       </div>
                     </button>
@@ -1971,8 +1971,8 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               </div>
 
               {opponentPreviewSquads.length > 0 && (
-                <div className="pt-1.5 border-t border-amber-200 space-y-1 font-mono text-[10px]">
-                  <div className="text-[9.5px] font-bold text-amber-900 uppercase">
+                <div className="pt-1.5 border-t border-amber-200 space-y-1 font-mono text-xs">
+                  <div className="text-[11px] font-bold text-amber-900 uppercase">
                     Projected Opponent Leaders ({opponentPreviewSquads.length} Squads):
                   </div>
                   <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
@@ -2007,7 +2007,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
 
         {/* Footer: Team Race Setup & Launch Tour */}
         <div className="mt-3 pt-3 border-t-2 border-amber-950/30 flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
-          <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono">
+          <div className="flex flex-wrap items-center gap-2.5 text-[13px] font-mono">
             {/* Active Squad Summary */}
             <div className="flex items-center gap-2 bg-amber-100 px-2.5 py-1.5 border border-amber-900/40">
               <span
@@ -2034,14 +2034,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   soundManager.playClick();
                   setActiveTab(activeTab === 'stages' ? 'team' : 'stages');
                 }}
-                className="px-1.5 py-0.5 bg-amber-300 hover:bg-amber-400 text-stone-950 text-[10px] font-bold border border-amber-950 cursor-pointer"
+                className="px-1.5 py-0.5 bg-amber-300 hover:bg-amber-400 text-stone-950 text-xs font-bold border border-amber-950 cursor-pointer whitespace-nowrap"
               >
                 {activeTab === 'stages' ? 'Edit Squad' : 'Edit Stages'}
               </button>
             </div>
 
             {/* Opponent Mode & Format Summary */}
-            <div className="bg-indigo-100 border border-indigo-400 text-indigo-950 px-2.5 py-1.5 text-[11px] font-bold">
+            <div className="bg-indigo-100 border border-indigo-400 text-indigo-950 px-2.5 py-1.5 text-xs font-bold">
               {teamSelection.opponentMode === 'rival-match'
                 ? `⚔️ Compete Directly (${effectiveTeamCount}T · ${effectiveTeamCount * 5} Riders · 75% Daily Recov)`
                 : `🏆 Grand Tour Top 5 (${effectiveTeamCount}T · ${effectiveTeamCount * 5} Riders · 75% Daily Recov)`}
@@ -2057,7 +2057,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     soundManager.playClick();
                     onChangeDifficulty(lvl);
                   }}
-                  className={`px-2 py-1 text-[10px] font-pixel border cursor-pointer ${
+                  className={`px-2 py-1 text-xs font-pixel border cursor-pointer whitespace-nowrap ${
                     difficulty === lvl
                       ? 'bg-amber-950 text-amber-200 border-amber-950'
                       : 'bg-white text-stone-700 border-stone-400 hover:bg-amber-50'
@@ -2076,7 +2076,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               soundManager.playClick();
               onLaunchTour(tour, teamSelection);
             }}
-            className="pixel-btn text-xs sm:text-sm py-2.5 px-5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-stone-400 disabled:cursor-not-allowed text-white font-bold flex items-center gap-2 cursor-pointer shadow-lg"
+            className="pixel-btn text-[13px] sm:text-[15px] py-2.5 px-5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-stone-400 disabled:cursor-not-allowed text-white font-bold flex items-center gap-2 cursor-pointer shadow-lg whitespace-nowrap"
           >
             <span>🏆</span>
             <span>

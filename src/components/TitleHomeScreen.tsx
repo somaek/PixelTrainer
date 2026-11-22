@@ -109,7 +109,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
       {/* Main Arcade Frame */}
       <div className="max-w-5xl w-full pixel-box p-5 md:p-7 bg-[#fff8e7] relative z-10 my-auto shadow-2xl">
         {/* Decorative Gold Header Trim */}
-        <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-amber-500 border-2 border-[#3d2314] px-5 py-0.5 text-[10px] font-pixel text-amber-950 font-bold uppercase tracking-widest shadow-md">
+        <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-amber-500 border-2 border-[#3d2314] px-5 py-0.5 text-xs font-pixel text-amber-950 font-bold uppercase tracking-widest shadow-md whitespace-nowrap">
           ★ VELO ARCADE SERIES ★
         </div>
 
@@ -120,10 +120,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               VELOPIXEL
             </h1>
           </div>
-          <div className="font-pixel text-xs md:text-sm text-amber-950 tracking-widest uppercase">
+          <div className="font-pixel text-sm md:text-base text-amber-950 tracking-widest uppercase">
             GRAND TOUR CYCLING SIMULATOR
           </div>
-          <p className="text-xs font-mono text-stone-700 mt-1.5 max-w-xl mx-auto">
+          <p className="text-sm font-mono text-stone-700 mt-1.5 max-w-2xl mx-auto">
             Pair your Bluetooth Smart Trainer &amp; Heart Rate Monitor, scale your watts onto any WorldTour pro&apos;s power curve, and feel real GPX road incline, slipstream drafting, and cobble/gravel surface resistance.
           </p>
 
@@ -144,7 +144,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     onChangeTourDivision('mens');
                   }
                 }}
-                className={`px-4 py-1.5 font-pixel text-[10px] md:text-[11px] transition-colors cursor-pointer flex items-center gap-1.5 ${
+                className={`px-4 py-1.5 font-pixel text-xs md:text-[13px] transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   tourDivision === 'mens'
                     ? 'bg-amber-950 text-amber-300 font-bold shadow-xs'
                     : 'bg-transparent text-amber-950 hover:bg-amber-200/80'
@@ -163,7 +163,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     onChangeTourDivision('womens');
                   }
                 }}
-                className={`px-4 py-1.5 font-pixel text-[10px] md:text-[11px] transition-colors cursor-pointer flex items-center gap-1.5 ${
+                className={`px-4 py-1.5 font-pixel text-xs md:text-[13px] transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
                   tourDivision === 'womens'
                     ? 'bg-rose-800 text-amber-200 font-bold shadow-xs'
                     : 'bg-transparent text-amber-950 hover:bg-rose-100/90'
@@ -173,7 +173,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 <span>WOMEN'S TOUR</span>
               </button>
             </div>
-            <div className="font-mono text-[10px] text-stone-600">
+            <div className="font-mono text-xs text-stone-600">
               Active Division: <b className="text-amber-950">{divisionLabel}</b> · {divisionRosterCount} Pro Riders · Separate Saved Stage Race Slot
             </div>
           </div>
@@ -192,14 +192,14 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
             <div className="flex items-center gap-3 text-left">
               <span className="text-2xl">{tourDivision === 'womens' ? '🟣' : '🟡'}</span>
               <div>
-                <div className="font-pixel text-[10px] text-amber-950">
+                <div className="font-pixel text-xs text-amber-950">
                   SAVED {tourDivision === 'womens' ? "WOMEN'S" : "MEN'S"} TOUR IN PROGRESS ·{' '}
                   {savedTour.tour.name.toUpperCase()}
                 </div>
-                <div className="font-mono text-xs text-stone-900 font-bold">
+                <div className="font-mono text-sm text-stone-900 font-bold">
                   Stage {resumeInfo.stageNumber}/{resumeInfo.totalStages}: {resumeInfo.stageName}
                 </div>
-                <div className="font-mono text-[10.5px] text-stone-700 tabular-nums">
+                <div className="font-mono text-xs text-stone-700 tabular-nums">
                   {resumeInfo.isMidStage
                     ? `Saved mid-race at ${resumeInfo.kmDone} / ${resumeInfo.stageTotalKm} km (${resumeInfo.elapsedText} elapsed)`
                     : `Ready at Stage ${resumeInfo.stageNumber} start line · Overnight recovery applied`}
@@ -215,7 +215,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     soundManager.playClick();
                     onClearSavedTour();
                   }}
-                  className="pixel-btn text-[10px] py-1.5 px-2.5 bg-white hover:bg-red-100 text-red-800 border border-red-400 font-bold cursor-pointer"
+                  className="pixel-btn text-xs py-1.5 px-2.5 bg-white hover:bg-red-100 text-red-800 border border-red-400 font-bold cursor-pointer whitespace-nowrap"
                 >
                   Discard Save
                 </button>
@@ -226,7 +226,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   soundManager.playClick();
                   onResumeSavedTour();
                 }}
-                className="pixel-btn text-xs py-2 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-sm"
+                className="pixel-btn text-sm py-2 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-sm whitespace-nowrap"
               >
                 ▶ RESUME TOUR
               </button>
@@ -238,13 +238,13 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
         {recoverableFitRide && recoverableFitRide.sampleCount >= 2 && onDownloadRecoverableFit && (
           <div
             data-testid="fit-recovery-banner"
-            className="pixel-box-sm px-3 py-2 mb-4 border-2 border-sky-900 bg-sky-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 font-mono text-xs"
+            className="pixel-box-sm px-3 py-2 mb-4 border-2 border-sky-900 bg-sky-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 font-mono text-sm"
           >
             <div className="min-w-0">
-              <span className="font-pixel text-[9px] text-sky-950 mr-2">
+              <span className="font-pixel text-[11px] text-sky-950 mr-2">
                 💾 UNSAVED .FIT RIDE FOUND
               </span>
-              <span className="text-stone-800">
+              <span className="text-stone-800 text-[13px]">
                 <b>{recoverableFitRide.routeName}</b> ·{' '}
                 {(recoverableFitRide.distanceMeters / 1000).toFixed(2)} km ·{' '}
                 {formatTourTime(recoverableFitRide.durationSeconds)} ({recoverableFitRide.sampleCount}s @ 1Hz)
@@ -252,7 +252,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               {recoveredFilename && (
                 <div
                   data-testid="recovery-fit-confirmation"
-                  className="text-emerald-800 font-bold text-[10.5px] truncate mt-0.5"
+                  className="text-emerald-800 font-bold text-xs truncate mt-0.5"
                 >
                   ✓ Saved {recoveredFilename}
                 </div>
@@ -267,7 +267,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   const name = onDownloadRecoverableFit();
                   if (name) setRecoveredFilename(name);
                 }}
-                className="pixel-btn text-[10px] py-1 px-2.5 bg-sky-700 hover:bg-sky-600 text-white font-bold cursor-pointer"
+                className="pixel-btn text-xs py-1 px-2.5 bg-sky-700 hover:bg-sky-600 text-white font-bold cursor-pointer whitespace-nowrap"
               >
                 ⬇ DOWNLOAD .FIT
               </button>
@@ -279,7 +279,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     soundManager.playClick();
                     onDismissRecoverableFit();
                   }}
-                  className="pixel-btn text-[10px] py-1 px-2 bg-white hover:bg-stone-200 text-stone-700 border border-stone-400 cursor-pointer"
+                  className="pixel-btn text-xs py-1 px-2 bg-white hover:bg-stone-200 text-stone-700 border border-stone-400 cursor-pointer whitespace-nowrap"
                 >
                   Dismiss
                 </button>
@@ -301,21 +301,21 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           >
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="font-pixel text-[8.5px] bg-amber-300 text-stone-950 border border-stone-950 px-1.5 py-0.5 font-bold uppercase">
+                <span className="font-pixel text-[10px] bg-amber-300 text-stone-950 border border-stone-950 px-1.5 py-0.5 font-bold uppercase">
                   ★ SINGLE STAGE
                 </span>
                 <span className="text-2xl group-hover:scale-110 transition-transform">🚩</span>
               </div>
-              <h2 className="font-pixel text-base text-white drop-shadow-[1px_1px_0px_#064e3b] mb-1">
+              <h2 className="font-pixel text-lg text-white drop-shadow-[1px_1px_0px_#064e3b] mb-1">
                 NEW RACE
               </h2>
-              <p className="font-mono text-[11px] text-emerald-100 leading-snug">
+              <p className="font-mono text-[13px] text-emerald-100 leading-snug">
                 Pick a {tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} rider, choose a GPX stage, and dial in peloton conditions.
               </p>
             </div>
-            <div className="mt-4 pt-2.5 border-t border-emerald-400/40 flex items-center justify-between font-pixel text-[9.5px] text-amber-200">
+            <div className="mt-4 pt-2.5 border-t border-emerald-400/40 flex items-center justify-between font-pixel text-[11px] text-amber-200">
               <span>RACE WIZARD</span>
-              <span className="text-sm font-bold">→</span>
+              <span className="text-base font-bold">→</span>
             </div>
           </button>
 
@@ -330,21 +330,21 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           >
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="font-pixel text-[8.5px] bg-amber-950 text-yellow-200 border border-amber-950 px-1.5 py-0.5 font-bold uppercase">
+                <span className="font-pixel text-[10px] bg-amber-950 text-yellow-200 border border-amber-950 px-1.5 py-0.5 font-bold uppercase">
                   🟡 GC · KOM · SPRINT
                 </span>
                 <span className="text-2xl group-hover:scale-110 transition-transform">🏆</span>
               </div>
-              <h2 className="font-pixel text-base text-amber-950 mb-1">
+              <h2 className="font-pixel text-lg text-amber-950 mb-1">
                 STAGE RACE
               </h2>
-              <p className="font-mono text-[11px] text-amber-950/90 leading-snug">
+              <p className="font-mono text-[13px] text-amber-950/90 leading-snug">
                 Contest the 5-stage Tour de Gyeongnam 2026 🇰🇷, Tour de Kyushu, or 9-stage TDFF, pick your {tourDivision === 'womens' ? "Women's" : "Men's"} squad, and keep separate Tour saves.
               </p>
             </div>
-            <div className="mt-4 pt-2.5 border-t border-amber-950/20 flex items-center justify-between font-pixel text-[9.5px] text-amber-950 font-bold">
+            <div className="mt-4 pt-2.5 border-t border-amber-950/20 flex items-center justify-between font-pixel text-[11px] text-amber-950 font-bold">
               <span>STAGE RACE EDITOR</span>
-              <span className="text-sm">→</span>
+              <span className="text-base">→</span>
             </div>
           </button>
 
@@ -359,21 +359,21 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           >
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="font-pixel text-[8.5px] bg-amber-800 text-amber-100 border border-amber-950 px-1.5 py-0.5 font-bold uppercase">
+                <span className="font-pixel text-[10px] bg-amber-800 text-amber-100 border border-amber-950 px-1.5 py-0.5 font-bold uppercase">
                   🗺️ STAGES &amp; GPX
                 </span>
                 <span className="text-2xl group-hover:scale-110 transition-transform">🏔️</span>
               </div>
-              <h2 className="font-pixel text-base text-amber-950 mb-1">
+              <h2 className="font-pixel text-lg text-amber-950 mb-1">
                 ROUTES
               </h2>
-              <p className="font-mono text-[11px] text-stone-700 leading-snug">
+              <p className="font-mono text-[13px] text-stone-700 leading-snug">
                 Load real GPX stages or browse the Pro Bike Races library, customize segment surfaces &amp; scenery.
               </p>
             </div>
-            <div className="mt-4 pt-2.5 border-t border-amber-900/20 flex items-center justify-between font-pixel text-[9.5px] text-amber-900 font-bold">
+            <div className="mt-4 pt-2.5 border-t border-amber-900/20 flex items-center justify-between font-pixel text-[11px] text-amber-900 font-bold">
               <span>VIEW / BUILD STAGES</span>
-              <span className="text-sm">→</span>
+              <span className="text-base">→</span>
             </div>
           </button>
 
@@ -388,21 +388,21 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           >
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="font-pixel text-[8.5px] bg-sky-800 text-sky-100 border border-sky-950 px-1.5 py-0.5 font-bold uppercase">
+                <span className="font-pixel text-[10px] bg-sky-800 text-sky-100 border border-sky-950 px-1.5 py-0.5 font-bold uppercase">
                   🚴 {divisionRosterCount} PRO RIDERS
                 </span>
                 <span className="text-2xl group-hover:scale-110 transition-transform">🏆</span>
               </div>
-              <h2 className="font-pixel text-base text-sky-950 mb-1">
+              <h2 className="font-pixel text-lg text-sky-950 mb-1">
                 PRO RIDERS
               </h2>
-              <p className="font-mono text-[11px] text-stone-700 leading-snug">
+              <p className="font-mono text-[13px] text-stone-700 leading-snug">
                 Browse the complete {tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} peloton roster, compare 5-minute compound ratings, and inspect phenotypes.
               </p>
             </div>
-            <div className="mt-4 pt-2.5 border-t border-sky-900/20 flex items-center justify-between font-pixel text-[9.5px] text-sky-900 font-bold">
+            <div className="mt-4 pt-2.5 border-t border-sky-900/20 flex items-center justify-between font-pixel text-[11px] text-sky-900 font-bold">
               <span>EXPLORE ROSTER</span>
-              <span className="text-sm">→</span>
+              <span className="text-base">→</span>
             </div>
           </button>
         </div>
@@ -416,24 +416,24 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
             <span className="text-2xl shrink-0">📡</span>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-pixel text-[10px] text-amber-300">
+                <span className="font-pixel text-xs text-amber-300">
                   SMART TRAINER, HRM &amp; FTMS SIM MODE
                 </span>
-                <span className="font-pixel text-[8px] px-1.5 py-0.5 border font-bold bg-emerald-500 text-stone-950 border-emerald-200">
+                <span className="font-pixel text-[10px] px-1.5 py-0.5 border font-bold bg-emerald-500 text-stone-950 border-emerald-200">
                   PRO SCALING + SIM READY
                 </span>
                 {bleState.trainerStatus === 'connected' && (
-                  <span className="text-[9.5px] bg-sky-700 text-white px-1.5 py-0.2 border border-sky-300 font-bold tabular-nums">
+                  <span className="text-[11px] bg-sky-700 text-white px-1.5 py-0.5 border border-sky-300 font-bold tabular-nums">
                     🚴 {bleState.trainerName} ({bleState.rawPowerWatts}W)
                   </span>
                 )}
                 {bleState.hrStatus === 'connected' && (
-                  <span className="text-[9.5px] bg-rose-700 text-white px-1.5 py-0.2 border border-rose-300 font-bold tabular-nums">
+                  <span className="text-[11px] bg-rose-700 text-white px-1.5 py-0.5 border border-rose-300 font-bold tabular-nums">
                     ❤️ {bleState.heartRateBpm ?? '--'} bpm
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-stone-200 mt-0.5 tabular-nums">
+              <div className="text-[13px] text-stone-200 mt-0.5 tabular-nums">
                 Become <b className="text-amber-300">{selectedPlayerRider.name}</b>: Your{' '}
                 <b className="text-sky-300">{userPowerProfile.userCpWatts}W CP</b> →{' '}
                 <b className="text-amber-300">{selectedPlayerRider.criticalPower}W</b> · Your{' '}
@@ -452,7 +452,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onOpenTrainerSetup();
               }}
-              className="pixel-btn text-[10px] font-pixel py-1.5 px-3 bg-amber-400 hover:bg-amber-300 text-stone-950 font-bold border-2 border-amber-950 cursor-pointer"
+              className="pixel-btn text-xs font-pixel py-1.5 px-3 bg-amber-400 hover:bg-amber-300 text-stone-950 font-bold border-2 border-amber-950 cursor-pointer whitespace-nowrap"
             >
               ⚙️ PAIR BLE &amp; CP CURVE
             </button>
@@ -460,7 +460,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
         </div>
 
         {/* Current Active Selection Summary Footer Strip */}
-        <div className="pixel-box-sm p-3 bg-amber-100/90 border-2 border-amber-900/30 flex flex-col md:flex-row items-center justify-between gap-3 text-xs font-mono">
+        <div className="pixel-box-sm p-3 bg-amber-100/90 border-2 border-amber-900/30 flex flex-col md:flex-row items-center justify-between gap-3 text-sm font-mono">
           <div className="flex items-center gap-3">
             <span className="text-base">{getCountryFlag(selectedPlayerRider.nationality)}</span>
             <span
@@ -469,14 +469,14 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
             />
             <div>
               <span className="font-bold text-stone-900">{selectedPlayerRider.name}</span>
-              <span className="text-stone-500 text-[11px] ml-1.5">({selectedPlayerRider.team})</span>
-              <span className="ml-2 px-1.5 py-0.2 bg-amber-400 text-stone-950 font-pixel text-[9px] font-bold border border-amber-950">
+              <span className="text-stone-500 text-[13px] ml-1.5">({selectedPlayerRider.team})</span>
+              <span className="ml-2 px-1.5 py-0.5 bg-amber-400 text-stone-950 font-pixel text-[11px] font-bold border border-amber-950">
                 ★ {ratingInfo.rating.toFixed(1)}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-stone-700">
+          <div className="flex items-center gap-2 text-stone-700 text-[13px]">
             <span className="font-semibold text-amber-950">STAGE:</span>
             <span>{activeRoute.name}</span>
             <span className="text-stone-400">·</span>

@@ -912,10 +912,10 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="text-xl shrink-0">🗺️</span>
             <div className="min-w-0">
-              <h2 className="font-pixel text-[13px] text-amber-300 tracking-wider truncate">
+              <h2 className="font-pixel text-[15px] text-amber-300 tracking-wider truncate">
                 GPX ROUTE STUDIO
               </h2>
-              <div className="text-[10px] text-amber-200/80 truncate">
+              <div className="text-xs text-amber-200/80 truncate">
                 Load real GPX stages, customize each segment&apos;s road surface &amp; scenery, and save to your library
               </div>
             </div>
@@ -926,7 +926,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
               <button
                 type="button"
                 onClick={() => setViewMode('source')}
-                className="pixel-btn text-[10px] px-2.5 py-1.5 bg-stone-900 hover:bg-stone-800 text-amber-200 border border-amber-800 font-bold whitespace-nowrap cursor-pointer"
+                className="pixel-btn text-xs px-2.5 py-1.5 bg-stone-900 hover:bg-stone-800 text-amber-200 border border-amber-800 font-bold whitespace-nowrap cursor-pointer"
               >
                 ← Pick Another GPX
               </button>
@@ -935,7 +935,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close Route Studio"
-              className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-200 font-bold px-2.5 py-1 text-xs cursor-pointer"
+              className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-200 font-bold px-2.5 py-1 text-[13px] cursor-pointer"
             >
               ✕
             </button>
@@ -952,7 +952,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setSourceTab('github')}
-                    className={`pixel-btn px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                    className={`pixel-btn px-3 py-1.5 text-[13px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
                       sourceTab === 'github'
                         ? 'bg-amber-500 text-stone-950'
                         : 'text-amber-200 hover:bg-stone-800'
@@ -963,7 +963,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setSourceTab('upload')}
-                    className={`pixel-btn px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                    className={`pixel-btn px-3 py-1.5 text-[13px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
                       sourceTab === 'upload'
                         ? 'bg-amber-500 text-stone-950'
                         : 'text-amber-200 hover:bg-stone-800'
@@ -974,7 +974,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setSourceTab('existing')}
-                    className={`pixel-btn px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                    className={`pixel-btn px-3 py-1.5 text-[13px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
                       sourceTab === 'existing'
                         ? 'bg-amber-500 text-stone-950'
                         : 'text-amber-200 hover:bg-stone-800'
@@ -988,7 +988,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setViewMode('customize')}
-                    className="pixel-btn px-3 py-1.5 text-[11px] font-bold bg-emerald-700 hover:bg-emerald-600 text-white whitespace-nowrap cursor-pointer"
+                    className="pixel-btn px-3 py-1.5 text-[13px] font-bold bg-emerald-700 hover:bg-emerald-600 text-white whitespace-nowrap cursor-pointer"
                   >
                     Return to Editing Current Stage →
                   </button>
@@ -997,13 +997,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
               {/* Error Feedback */}
               {(ghError || gpxError) && (
-                <div className="bg-red-950/80 border border-red-700 p-2.5 text-xs text-red-200 flex items-center justify-between gap-2">
+                <div className="bg-red-950/80 border border-red-700 p-2.5 text-[13px] text-red-200 flex items-center justify-between gap-2">
                   <span>{ghError || gpxError}</span>
                   {ghError && (
                     <button
                       type="button"
                       onClick={() => loadGithubIndex(true)}
-                      className="pixel-btn bg-red-800 hover:bg-red-700 text-white px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                      className="pixel-btn bg-red-800 hover:bg-red-700 text-white px-2.5 py-1 text-xs font-bold whitespace-nowrap cursor-pointer"
                     >
                       Retry Sync
                     </button>
@@ -1018,10 +1018,10 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   <div className="bg-stone-950 border border-stone-800 p-3 space-y-2.5">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
-                        <div className="font-pixel text-[11px] text-amber-300">
+                        <div className="font-pixel text-[13px] text-amber-300">
                           PRO BIKE RACES · GITHUB REPOSITORY (MAIN)
                         </div>
-                        <div className="text-[10px] text-stone-400 tabular-nums mt-0.5">
+                        <div className="text-xs text-stone-400 tabular-nums mt-0.5">
                           {ghLoading
                             ? 'Fetching repository tree from main...'
                             : `${ghEntries.length} GPX courses indexed · ${
@@ -1043,13 +1043,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           value={ghSearch}
                           onChange={(e) => setGhSearch(e.target.value)}
                           placeholder="Search race, stage, classic..."
-                          className="w-full sm:w-64 bg-stone-900 border border-stone-700 px-2.5 py-1.5 text-xs text-amber-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-400"
+                          className="w-full sm:w-64 bg-stone-900 border border-stone-700 px-2.5 py-1.5 text-[13px] text-amber-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-400"
                         />
                         <button
                           type="button"
                           disabled={ghLoading}
                           onClick={() => loadGithubIndex(true)}
-                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-50 text-amber-300 px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer"
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-50 text-amber-300 px-3 py-1.5 text-[13px] font-bold whitespace-nowrap cursor-pointer"
                         >
                           {ghLoading ? 'Syncing...' : 'Refresh'}
                         </button>
@@ -1061,7 +1061,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setGhSelectedFolder('ALL')}
-                        className={`px-2.5 py-1 text-[11px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                        className={`px-2.5 py-1 text-[13px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                           ghSelectedFolder === 'ALL'
                             ? 'bg-amber-600 text-stone-950 border-amber-400'
                             : 'bg-stone-900 text-stone-300 border-stone-800 hover:border-stone-600'
@@ -1076,7 +1076,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                             key={folder}
                             type="button"
                             onClick={() => setGhSelectedFolder(folder)}
-                            className={`px-2.5 py-1 text-[11px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                            className={`px-2.5 py-1 text-[13px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                               ghSelectedFolder === folder
                                 ? 'bg-amber-600 text-stone-950 border-amber-400'
                                 : 'bg-stone-900 text-stone-300 border-stone-800 hover:border-stone-600'
@@ -1100,7 +1100,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                       ))}
                     </div>
                   ) : filteredGhEntries.length === 0 ? (
-                    <div className="bg-stone-950 border border-stone-800 p-8 text-center text-xs text-stone-400">
+                    <div className="bg-stone-950 border border-stone-800 p-8 text-center text-[13px] text-stone-400">
                       No GPX courses match &ldquo;{ghSearch}&rdquo; in {ghSelectedFolder === 'ALL' ? 'any folder' : ghSelectedFolder}.
                     </div>
                   ) : (
@@ -1119,10 +1119,10 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                 : 'bg-stone-950 hover:bg-stone-800/90 border-stone-800 hover:border-amber-600 text-stone-200'
                             } disabled:opacity-60`}
                           >
-                            <div className="text-xs font-bold text-amber-200 truncate">
+                            <div className="text-[13px] font-bold text-amber-200 truncate">
                               {entry.name}
                             </div>
-                            <div className="flex items-center justify-between gap-2 text-[10px] text-stone-400">
+                            <div className="flex items-center justify-between gap-2 text-xs text-stone-400">
                               <span className="truncate">{entry.folder} · GPX</span>
                               <span className="text-amber-400 font-bold whitespace-nowrap">
                                 {isFetchingFile ? 'Loading...' : 'Select →'}
@@ -1152,10 +1152,10 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         : 'border-amber-900/80 bg-stone-950 text-stone-300'
                     }`}
                   >
-                    <h3 className="font-pixel text-[12px] text-amber-300 mb-1.5">
+                    <h3 className="font-pixel text-[13px] text-amber-300 mb-1.5">
                       DROP A GPX FILE OR IMPORT XML
                     </h3>
-                    <p className="text-xs text-stone-400 max-w-lg mx-auto mb-4">
+                    <p className="text-[13px] text-stone-400 max-w-lg mx-auto mb-4">
                       Import any Strava, Garmin, Komoot, or RideWithGPS track. Elevations are smoothed cleanly (250m window) and auto-split into editable road segments.
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -1169,14 +1169,14 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
+                        className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 text-[13px] px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
                       >
                         Browse .GPX File
                       </button>
                       <button
                         type="button"
                         onClick={() => setShowPasteModal((v) => !v)}
-                        className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-200 text-xs px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
+                        className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-200 text-[13px] px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
                       >
                         {showPasteModal ? 'Hide XML Input' : 'Paste GPX XML'}
                       </button>
@@ -1185,7 +1185,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                   {showPasteModal && (
                     <div className="bg-stone-950 border border-amber-800 p-3 space-y-2.5">
-                      <div className="text-xs font-bold text-amber-300">
+                      <div className="text-[13px] font-bold text-amber-300">
                         Paste Raw GPX XML Data
                       </div>
                       <textarea
@@ -1193,13 +1193,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         value={rawPastedXml}
                         onChange={(e) => setRawPastedXml(e.target.value)}
                         placeholder="Paste <?xml version=...><gpx>...</gpx> here"
-                        className="w-full bg-stone-900 border border-stone-700 text-[11px] font-mono p-2.5 text-amber-100 focus:outline-none focus:border-amber-400"
+                        className="w-full bg-stone-900 border border-stone-700 text-xs font-mono p-2.5 text-amber-100 focus:outline-none focus:border-amber-400"
                       />
                       <div className="flex justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => setShowPasteModal(false)}
-                          className="pixel-btn bg-stone-800 text-stone-300 text-xs px-3 py-1.5 cursor-pointer"
+                          className="pixel-btn bg-stone-800 text-stone-300 text-[13px] px-3 py-1.5 cursor-pointer whitespace-nowrap"
                         >
                           Cancel
                         </button>
@@ -1207,7 +1207,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           type="button"
                           disabled={!rawPastedXml.trim()}
                           onClick={() => processGpxString(rawPastedXml, 'upload')}
-                          className="pixel-btn bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 text-xs px-4 py-1.5 font-bold cursor-pointer"
+                          className="pixel-btn bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 text-[13px] px-4 py-1.5 font-bold cursor-pointer whitespace-nowrap"
                         >
                           Parse &amp; Customize Segments
                         </button>
@@ -1217,7 +1217,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                   {/* Quick Iconic GPX Test Samples */}
                   <div className="bg-stone-950 border border-stone-800 p-3 space-y-2">
-                    <div className="text-[11px] font-bold text-amber-400">
+                    <div className="text-[13px] font-bold text-amber-400">
                       Quick Built-In GPX Samples (Offline Ready)
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
@@ -1250,20 +1250,20 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                             }
                             className="text-left p-2.5 bg-stone-900 hover:bg-stone-800 border border-stone-800 hover:border-amber-600 text-stone-200 transition-colors cursor-pointer"
                           >
-                            <div className="text-xs font-bold text-amber-300 truncate">
+                            <div className="text-[13px] font-bold text-amber-300 truncate">
                               {sample.name}
                             </div>
                             {startFinish && (
-                              <div className="text-[10px] font-semibold text-stone-300 mt-0.5 leading-snug">
+                              <div className="text-xs font-semibold text-stone-300 mt-0.5 leading-snug">
                                 {startFinish}
                               </div>
                             )}
                             {summitText && (
-                              <div className="text-[10px] font-bold text-rose-400 mt-0.5 leading-snug">
+                              <div className="text-xs font-bold text-rose-400 mt-0.5 leading-snug">
                                 ▲ {summitText}
                               </div>
                             )}
-                            <div className="text-[10px] text-stone-400 mt-1 tabular-nums">
+                            <div className="text-xs text-stone-400 mt-1 tabular-nums">
                               {sample.distance} · {sample.ascent} D+
                             </div>
                           </button>
@@ -1279,7 +1279,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                 <div className="space-y-4">
                   {savedRoutes.length > 0 && (
                     <div className="space-y-2">
-                      <div className="text-xs font-bold text-emerald-400">
+                      <div className="text-[13px] font-bold text-emerald-400">
                         Saved Custom Routes ({savedRoutes.length})
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1294,11 +1294,11 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                               className="text-left p-3 bg-stone-950 hover:bg-stone-800 border border-emerald-900/70 hover:border-emerald-500 transition-colors cursor-pointer flex items-center justify-between gap-2"
                             >
                               <div className="min-w-0">
-                                <div className="text-xs font-bold text-emerald-300 truncate">
+                                <div className="text-[13px] font-bold text-emerald-300 truncate">
                                   {route.name}
                                 </div>
                                 {(startFinish || summitText) && (
-                                  <div className="text-[10px] mt-0.5 flex flex-wrap items-center gap-x-2 leading-snug">
+                                  <div className="text-xs mt-0.5 flex flex-wrap items-center gap-x-2 leading-snug">
                                     {startFinish && (
                                       <span className="font-semibold text-stone-300">
                                         {startFinish}
@@ -1311,11 +1311,11 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                     )}
                                   </div>
                                 )}
-                                <div className="text-[10px] text-stone-400 mt-0.5 tabular-nums">
+                                <div className="text-xs text-stone-400 mt-0.5 tabular-nums">
                                   {route.totalDistanceKm} km · +{route.totalAscentMeters}m D+ · {route.sectors.length} segments
                                 </div>
                               </div>
-                              <span className="text-[11px] font-bold text-emerald-400 shrink-0">
+                              <span className="text-xs font-bold text-emerald-400 shrink-0 whitespace-nowrap">
                                 Edit →
                               </span>
                             </button>
@@ -1326,7 +1326,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   )}
 
                   <div className="space-y-2">
-                    <div className="text-xs font-bold text-amber-400">
+                    <div className="text-[13px] font-bold text-amber-400">
                       Built-In Official GPX Stages ({DEFAULT_GPX_ROUTES.length})
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1341,11 +1341,11 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                             className="text-left p-3 bg-stone-950 hover:bg-stone-800 border border-stone-800 hover:border-amber-600 transition-colors cursor-pointer flex items-center justify-between gap-2"
                           >
                             <div className="min-w-0">
-                              <div className="text-xs font-bold text-amber-200 truncate">
+                              <div className="text-[13px] font-bold text-amber-200 truncate">
                                 {route.name}
                               </div>
                               {(startFinish || summitText) && (
-                                <div className="text-[10px] mt-0.5 flex flex-wrap items-center gap-x-2 leading-snug">
+                                <div className="text-xs mt-0.5 flex flex-wrap items-center gap-x-2 leading-snug">
                                   {startFinish && (
                                     <span className="font-semibold text-stone-300">
                                       {startFinish}
@@ -1358,11 +1358,11 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                   )}
                                 </div>
                               )}
-                              <div className="text-[10px] text-stone-400 mt-0.5 tabular-nums">
+                              <div className="text-xs text-stone-400 mt-0.5 tabular-nums">
                                 {route.totalDistanceKm} km · +{route.totalAscentMeters}m D+ · {route.sectors.length} segments
                               </div>
                             </div>
-                            <span className="text-[11px] font-bold text-amber-400 shrink-0">
+                            <span className="text-xs font-bold text-amber-400 shrink-0 whitespace-nowrap">
                               Customize →
                             </span>
                           </button>
@@ -1382,7 +1382,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2 mb-1">
-                        <label className="text-[10px] text-amber-400 font-bold">
+                        <label className="text-xs text-amber-400 font-bold">
                           Stage Title
                         </label>
                         {locationMeta && (
@@ -1401,7 +1401,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                               );
                               setSaveNotice(null);
                             }}
-                            className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
+                            className="text-xs text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
                           >
                             Auto-Name from Locations
                           </button>
@@ -1416,11 +1416,11 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           setSaveNotice(null);
                         }}
                         placeholder="Enter stage title..."
-                        className="w-full bg-stone-900 border border-stone-700 px-3 py-1.5 text-sm text-amber-100 font-bold focus:outline-none focus:border-amber-400"
+                        className="w-full bg-stone-900 border border-stone-700 px-3 py-1.5 text-[15px] text-amber-100 font-bold focus:outline-none focus:border-amber-400"
                       />
                     </div>
 
-                    <div className="text-[11px] text-stone-300 tabular-nums shrink-0 pb-1">
+                    <div className="text-xs text-stone-300 tabular-nums shrink-0 pb-1">
                       <span>{livePreviewRoute.totalDistanceKm} km</span>
                       <span className="mx-1.5 text-stone-600">·</span>
                       <span className="text-emerald-400 font-bold">
@@ -1437,7 +1437,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                   {/* Start / Finish Geography, Summit Finish Highlight & Race Classification */}
                   {(locationMeta || osmResolving) && (
-                    <div className="pt-2 border-t border-stone-800/80 flex flex-wrap items-center justify-between gap-2.5 text-[11px]">
+                    <div className="pt-2 border-t border-stone-800/80 flex flex-wrap items-center justify-between gap-2.5 text-xs">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                         {formatStartFinishSummary(locationMeta || livePreviewRoute) && (
                           <span className="font-semibold text-amber-200">
@@ -1449,7 +1449,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                             ▲ {formatSummitFinishHighlight(locationMeta || livePreviewRoute)}
                           </span>
                         )}
-                        <span className="text-[10px] text-stone-400">
+                        <span className="text-[11px] text-stone-400">
                           {osmResolving
                             ? 'Looking up OpenStreetMap places…'
                             : locationMeta?.source === 'osm'
@@ -1460,7 +1460,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                       {locationMeta && (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] text-stone-400 mr-0.5">Format:</span>
+                          <span className="text-xs text-stone-400 mr-0.5">Format:</span>
                           {(['classic', 'stage-race'] as const).map((cls) => {
                             const active = locationMeta.raceClassification === cls;
                             return (
@@ -1483,7 +1483,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                   setStageTitle(formatStandardRaceRouteName(nextMeta));
                                   setSaveNotice(null);
                                 }}
-                                className={`px-2 py-0.5 text-[10px] font-bold border cursor-pointer ${
+                                className={`px-2 py-0.5 text-xs font-bold border cursor-pointer whitespace-nowrap ${
                                   active
                                     ? 'bg-amber-500 text-stone-950 border-amber-300'
                                     : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
@@ -1514,7 +1514,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                   setSaveNotice(null);
                                 }}
                                 title="Stage number"
-                                className="w-12 bg-stone-900 border border-stone-700 px-1.5 py-0.5 text-[10px] text-amber-100 tabular-nums focus:outline-none focus:border-amber-400"
+                                className="w-12 bg-stone-900 border border-stone-700 px-1.5 py-0.5 text-xs text-amber-100 tabular-nums focus:outline-none focus:border-amber-400"
                               />
                               <input
                                 type="text"
@@ -1531,7 +1531,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                   setSaveNotice(null);
                                 }}
                                 placeholder="Race name..."
-                                className="w-32 bg-stone-900 border border-stone-700 px-2 py-0.5 text-[10px] text-amber-100 focus:outline-none focus:border-amber-400"
+                                className="w-36 bg-stone-900 border border-stone-700 px-2 py-0.5 text-xs text-amber-100 focus:outline-none focus:border-amber-400"
                               />
                             </>
                           )}
@@ -1545,9 +1545,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                     const inferredFin = inferDefaultFinishPoints(livePreviewRoute);
                     const resolvedFin = resolveStageFinishPoints(livePreviewRoute);
                     return (
-                      <div className="pt-2.5 border-t border-stone-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="pt-2.5 border-t border-stone-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] text-amber-400 font-bold mr-1">
+                          <span className="text-xs text-amber-400 font-bold mr-1">
                             🏁 Finish Line Points:
                           </span>
                           <button
@@ -1557,7 +1557,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                               setFinishKomCategory(undefined);
                               setSaveNotice(null);
                             }}
-                            className={`px-2 py-1 text-[10px] font-bold border cursor-pointer ${
+                            className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
                               !finishPointsType
                                 ? 'bg-amber-500 text-stone-950 border-amber-300'
                                 : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
@@ -1590,7 +1590,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                 }
                                 setSaveNotice(null);
                               }}
-                              className={`px-2 py-1 text-[10px] font-bold border cursor-pointer ${
+                              className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
                                 finishPointsType === opt.id
                                   ? opt.id === 'kom'
                                     ? 'bg-red-600 text-white border-red-400'
@@ -1612,7 +1612,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                 setFinishKomCategory(e.target.value as KomCategory);
                                 setSaveNotice(null);
                               }}
-                              className="bg-stone-900 border border-red-600 px-2 py-1 text-[10px] font-bold text-red-300"
+                              className="bg-stone-900 border border-red-600 px-2 py-1 text-xs font-bold text-red-300"
                             >
                               {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map(
                                 (cat) => (
@@ -1626,7 +1626,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           )}
                         </div>
 
-                        <span className="text-[10px] text-stone-400 tabular-nums">
+                        <span className="text-[11px] text-stone-400 tabular-nums">
                           {resolvedFin.finishPointsType === 'sprint'
                             ? `Finish awards ${FINISH_SPRINT_POINTS[0]}..1 Sprint pts + 10/6/4s`
                             : resolvedFin.finishPointsType === 'kom'
@@ -1639,7 +1639,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                   {/* GPX Smoothing & Segment Granularity (when raw GPX points are active) */}
                   {gpxParsed && (
-                    <div className="pt-2.5 border-t border-stone-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                    <div className="pt-2.5 border-t border-stone-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div>
                         <div className="flex justify-between text-stone-400 mb-1 tabular-nums">
                           <span>Altimeter Smoothing Window</span>
@@ -1672,7 +1672,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                               key={opt.id}
                               type="button"
                               onClick={() => handleReSegmentGpx(gpxSmoothingWindow, opt.id)}
-                              className={`py-1 px-2 text-[10px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                              className={`py-1 px-2 text-xs font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                                 gpxGranularity === opt.id
                                   ? 'bg-amber-600 text-stone-950 border-amber-400'
                                   : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
@@ -1689,7 +1689,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                 {/* Sticky Interactive Elevation & Surface Map */}
                 <div className="sticky top-0 z-20 bg-stone-950 border-2 border-amber-900/80 p-3 shadow-xl">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-[10px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-[11px]">
                     <span className="font-pixel text-amber-300">
                       {profileClickMode === 'feed'
                         ? 'ELEVATION PROFILE · CLICK PROFILE TO PLACE A FEED ZONE'
@@ -1973,7 +1973,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           key={sec.id || `btn-${idx}`}
                           type="button"
                           onClick={() => setSelectedSectorIndex(idx)}
-                          className={`px-2.5 py-1.5 text-[10px] border whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer transition-colors ${
+                          className={`px-2.5 py-1.5 text-xs border whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer transition-colors ${
                             isSelected
                               ? 'bg-amber-500 text-stone-950 border-amber-300 font-bold'
                               : 'bg-stone-900 hover:bg-stone-800 text-stone-200 border-stone-800'
@@ -1985,7 +1985,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                             title={`Surface: ${surfaceMeta.label}`}
                           />
                           <span className="tabular-nums">#{idx + 1}</span>
-                          <span className="truncate max-w-[110px]">{sec.name}</span>
+                          <span className="truncate max-w-[120px]">{sec.name}</span>
                           <span
                             className={`tabular-nums ${
                               isSelected ? 'text-stone-900' : 'text-amber-400'
@@ -1994,7 +1994,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                             {(sec.avgGradient * 100).toFixed(1)}%
                           </span>
                           <span
-                            className={`text-[9px] ${
+                            className={`text-[11px] ${
                               isSelected ? 'text-stone-900' : 'text-stone-400'
                             }`}
                           >
@@ -2011,10 +2011,10 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   <div className="bg-stone-950 border-2 border-yellow-600/70 p-3.5 space-y-3">
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                       <div className="space-y-0.5">
-                        <div className="font-pixel text-[11px] text-yellow-400">
+                        <div className="font-pixel text-xs text-yellow-400">
                           FEED ZONES &amp; COURSE GEL ALLOWANCE
                         </div>
-                        <div className="text-[11px] text-stone-300 tabular-nums">
+                        <div className="text-xs text-stone-300 tabular-nums">
                           <span>
                             Est. Peloton Time:{' '}
                             <strong className="text-amber-300">
@@ -2041,7 +2041,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           onClick={() =>
                             setProfileClickMode((m) => (m === 'feed' ? 'segment' : 'feed'))
                           }
-                          className={`pixel-btn px-2.5 py-1.5 text-[10px] font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                          className={`pixel-btn px-2.5 py-1.5 text-xs font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                             profileClickMode === 'feed'
                               ? 'bg-yellow-400 text-stone-950 border-yellow-200'
                               : 'bg-stone-900 hover:bg-stone-800 text-yellow-300 border-yellow-700'
@@ -2055,7 +2055,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         <button
                           type="button"
                           onClick={handleAutoAddFeedStations}
-                          className="pixel-btn bg-yellow-400 hover:bg-yellow-300 text-stone-950 px-3 py-1.5 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                          className="pixel-btn bg-yellow-400 hover:bg-yellow-300 text-stone-950 px-3 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer"
                         >
                           Auto-Add Feed Stations ({routeNutrition.recommendedFeedStationsKm.length})
                         </button>
@@ -2064,7 +2064,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           <button
                             type="button"
                             onClick={handleClearFeedStations}
-                            className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-300 px-2.5 py-1.5 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                            className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-300 px-2.5 py-1.5 text-xs font-bold whitespace-nowrap cursor-pointer"
                           >
                             Clear All
                           </button>
@@ -2076,7 +2076,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                     <div className="pt-2.5 border-t border-stone-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {feedStationsKm.length === 0 ? (
-                          <span className="text-[11px] text-stone-400">
+                          <span className="text-xs text-stone-400">
                             No Feed Stations placed yet (riders carry 1 starting gel).{' '}
                             {routeNutrition.recommendedFeedStationsKm.length > 0
                               ? `Click Auto-Add to evenly space ${routeNutrition.recommendedFeedStationsKm.length} across the stage.`
@@ -2086,7 +2086,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           feedStationsKm.map((fsKm, idx) => (
                             <span
                               key={`chip-${fsKm}-${idx}`}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-yellow-950/60 border border-yellow-600 text-yellow-200 text-[11px] font-bold tabular-nums"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-yellow-950/60 border border-yellow-600 text-yellow-200 text-xs font-bold tabular-nums"
                             >
                               <span>
                                 FEED #{idx + 1}: {fsKm.toFixed(1)} km (+1 Gel)
@@ -2113,7 +2113,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           value={manualFeedKmInput}
                           onChange={(e) => setManualFeedKmInput(e.target.value)}
                           placeholder={`Km (0.5-${Math.max(0.5, totalKm - 0.5).toFixed(1)})`}
-                          className="w-32 bg-stone-900 border border-stone-700 px-2 py-1 text-[11px] text-amber-100 placeholder:text-stone-500 focus:outline-none focus:border-yellow-400 tabular-nums"
+                          className="w-36 bg-stone-900 border border-stone-700 px-2 py-1 text-xs text-amber-100 placeholder:text-stone-500 focus:outline-none focus:border-yellow-400 tabular-nums"
                         />
                         <button
                           type="button"
@@ -2124,7 +2124,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                               setManualFeedKmInput('');
                             }
                           }}
-                          className="pixel-btn bg-stone-800 hover:bg-stone-700 text-yellow-300 border border-yellow-700 px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 text-yellow-300 border border-yellow-700 px-2.5 py-1 text-xs font-bold whitespace-nowrap cursor-pointer"
                         >
                           + Add Km
                         </button>
@@ -2139,10 +2139,10 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                     {/* Segment Inspector Header & Telemetry */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-stone-800">
                       <div className="space-y-0.5">
-                        <div className="font-pixel text-[11px] text-amber-300">
+                        <div className="font-pixel text-xs text-amber-300">
                           SEGMENT #{activeSectorIndex + 1} OF {workingSectors.length}
                         </div>
-                        <div className="text-[11px] text-stone-400 tabular-nums">
+                        <div className="text-xs text-stone-400 tabular-nums">
                           {currentSector.startKm.toFixed(1)} → {currentSector.endKm.toFixed(1)} km (
                           {(currentSector.endKm - currentSector.startKm).toFixed(1)} km)
                           <span className="mx-1.5 text-stone-600">·</span>
@@ -2165,7 +2165,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           type="button"
                           disabled={activeSectorIndex === 0}
                           onClick={handleCopyFromPrevious}
-                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-sky-300 px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-sky-300 px-2.5 py-1 text-xs font-bold whitespace-nowrap cursor-pointer"
                           title="Copy surface & background imagery from previous segment"
                         >
                           Copy Prev Styling
@@ -2174,7 +2174,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           type="button"
                           disabled={activeSectorIndex === 0}
                           onClick={() => setSelectedSectorIndex(activeSectorIndex - 1)}
-                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-amber-300 px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-amber-300 px-2.5 py-1 text-xs font-bold whitespace-nowrap cursor-pointer"
                         >
                           ← Prev
                         </button>
@@ -2182,7 +2182,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           type="button"
                           disabled={activeSectorIndex >= workingSectors.length - 1}
                           onClick={() => setSelectedSectorIndex(activeSectorIndex + 1)}
-                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-amber-300 px-2.5 py-1 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                          className="pixel-btn bg-stone-800 hover:bg-stone-700 disabled:opacity-35 text-amber-300 px-2.5 py-1 text-xs font-bold whitespace-nowrap cursor-pointer"
                         >
                           Next →
                         </button>
@@ -2191,7 +2191,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                     {/* Editable Segment Name */}
                     <div>
-                      <label className="text-[10px] text-amber-400 font-bold block mb-1">
+                      <label className="text-xs text-amber-400 font-bold block mb-1">
                         Segment Name
                       </label>
                       <input
@@ -2200,14 +2200,14 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         onChange={(e) =>
                           handleUpdateSector(activeSectorIndex, { name: e.target.value })
                         }
-                        className="w-full bg-stone-900 border border-stone-700 px-3 py-1.5 text-xs text-amber-100 font-bold focus:outline-none focus:border-amber-400"
+                        className="w-full bg-stone-900 border border-stone-700 px-3 py-1.5 text-[13px] text-amber-100 font-bold focus:outline-none focus:border-amber-400"
                       />
                     </div>
 
                     {/* Road Surface Type Selector */}
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <label className="text-[10px] text-amber-400 font-bold">
+                        <label className="text-xs text-amber-400 font-bold">
                           Road Surface Type (Physics Rolling Resistance &amp; Road Texture)
                         </label>
                         <button
@@ -2215,7 +2215,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           onClick={() =>
                             handleApplySurfaceToAll(currentSector.roadType || 'tarmac')
                           }
-                          className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
+                          className="text-xs text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
                         >
                           Apply {getSurfaceMeta(currentSector.roadType).label} to All Segments
                         </button>
@@ -2238,18 +2238,18 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2 mb-1">
-                                <span className="flex items-center gap-2 text-xs font-bold">
+                                <span className="flex items-center gap-2 text-[13px] font-bold">
                                   <span
                                     className="w-3.5 h-3.5 border border-black/40 shrink-0"
                                     style={{ backgroundColor: surf.stripColor }}
                                   />
                                   <span>{surf.label}</span>
                                 </span>
-                                <span className="text-[10px] font-mono text-amber-400 tabular-nums">
+                                <span className="text-xs font-mono text-amber-400 tabular-nums">
                                   {surf.crrLabel}
                                 </span>
                               </div>
-                              <div className="text-[10px] text-stone-400 leading-snug">
+                              <div className="text-xs text-stone-400 leading-snug">
                                 {surf.description}
                               </div>
                             </button>
@@ -2261,7 +2261,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                     {/* Background Imagery Selector */}
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <label className="text-[10px] text-amber-400 font-bold">
+                        <label className="text-xs text-amber-400 font-bold">
                           Background Imagery &amp; Scenery
                         </label>
                         <button
@@ -2269,7 +2269,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           onClick={() =>
                             handleApplyThemeToAll(currentSector.theme || dominantTheme)
                           }
-                          className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
+                          className="text-xs text-amber-300 hover:text-amber-200 underline cursor-pointer whitespace-nowrap"
                         >
                           Apply {getThemeMeta(currentSector.theme || dominantTheme).shortLabel} to All Segments
                         </button>
@@ -2310,8 +2310,8 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                               </div>
 
                               <div className="min-w-0">
-                                <div className="text-xs font-bold truncate">{opt.label}</div>
-                                <div className="text-[10px] text-stone-400 leading-snug mt-0.5">
+                                <div className="text-[13px] font-bold truncate">{opt.label}</div>
+                                <div className="text-xs text-stone-400 leading-snug mt-0.5">
                                   {opt.description}
                                 </div>
                               </div>
@@ -2329,7 +2329,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
         {/* Modal Footer */}
         <div className="bg-stone-950 px-4 py-3 border-t border-amber-900/80 flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs min-h-[1.25rem]">
+          <div className="text-[13px] min-h-[1.25rem]">
             {saveNotice && (
               <span
                 className={
@@ -2347,7 +2347,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs px-3 py-1.5 font-bold whitespace-nowrap cursor-pointer"
+              className="pixel-btn bg-stone-800 hover:bg-stone-700 text-stone-300 text-[13px] px-3 py-1.5 font-bold whitespace-nowrap cursor-pointer"
             >
               Cancel
             </button>
@@ -2358,7 +2358,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => commitSave(true)}
-                    className="pixel-btn bg-stone-800 hover:bg-stone-700 text-amber-200 border border-amber-800 text-xs px-3 py-1.5 font-bold whitespace-nowrap cursor-pointer"
+                    className="pixel-btn bg-stone-800 hover:bg-stone-700 text-amber-200 border border-amber-800 text-[13px] px-3 py-1.5 font-bold whitespace-nowrap cursor-pointer"
                   >
                     Save as New Copy
                   </button>
@@ -2366,14 +2366,14 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                 <button
                   type="button"
                   onClick={() => commitSave(false)}
-                  className="pixel-btn bg-sky-700 hover:bg-sky-600 text-white text-xs px-3.5 py-1.5 font-bold whitespace-nowrap cursor-pointer"
+                  className="pixel-btn bg-sky-700 hover:bg-sky-600 text-white text-[13px] px-3.5 py-1.5 font-bold whitespace-nowrap cursor-pointer"
                 >
                   Save Route
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveAndRace}
-                  className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs px-4 py-1.5 font-bold shadow-md whitespace-nowrap cursor-pointer"
+                  className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 text-[13px] px-4 py-1.5 font-bold shadow-md whitespace-nowrap cursor-pointer"
                 >
                   Save &amp; Select Stage
                 </button>

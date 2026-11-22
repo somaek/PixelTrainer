@@ -84,12 +84,12 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
       <div className="pixel-box max-w-4xl w-full p-4 sm:p-6 bg-[#fff8e7] my-auto max-h-[94vh] flex flex-col">
         {/* Top Ribbon */}
         <div className="text-center mb-3 flex-shrink-0">
-          <div className="inline-block bg-amber-400 border-2 border-amber-950 px-3 py-0.5 font-pixel text-[10px] text-amber-950 mb-1 shadow-xs">
+          <div className="inline-block bg-amber-400 border-2 border-amber-950 px-3 py-0.5 font-pixel text-xs text-amber-950 mb-1 shadow-xs">
             {isFinalTourStage
               ? `🏆 ${saveData.tour.name.toUpperCase()} · FINAL TOUR CLASSIFICATION 🏆`
               : `🏁 ${saveData.tour.name.toUpperCase()} · STAGE ${stageResult.stageNumber} COMPLETE 🏁`}
           </div>
-          <h2 className="font-pixel text-lg sm:text-2xl text-stone-950">
+          <h2 className="font-pixel text-[19px] sm:text-[26px] text-stone-950">
             {isFinalTourStage
               ? playerGcIdx === 0
                 ? '👑 OVERALL TOUR CHAMPION!'
@@ -106,7 +106,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
               ? `🥇 STAGE ${stageResult.stageNumber} VICTORY!`
               : `STAGE ${stageResult.stageNumber}: #${stageResult.playerRank} (${stageResult.playerDeltaText})`}
           </h2>
-          <p className="font-mono text-xs text-stone-600">
+          <p className="font-mono text-sm text-stone-600">
             {stageResult.stageName} · {stageResult.stageDistanceKm.toFixed(1)} km
             {stageResult.finishPointsType === 'kom'
               ? ` · 🔴 Finish KOM (${KOM_CATEGORY_LABELS[stageResult.finishKomCategory || 'cat2']})`
@@ -122,20 +122,20 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           {/* Yellow Jersey (GC) */}
           <div className="pixel-box-sm p-2.5 bg-yellow-200/90 border-2 border-amber-900">
             <div className="flex items-center justify-between mb-1">
-              <span className="font-pixel text-[9px] text-amber-950">
+              <span className="font-pixel text-[11px] text-amber-950">
                 🟡 {isFinalTourStage ? 'GC CHAMPION' : 'YELLOW JERSEY'}
               </span>
-              <span className="font-mono text-[10px] font-bold text-amber-900 tabular-nums">
+              <span className="font-mono text-xs font-bold text-amber-900 tabular-nums">
                 {gcLeader ? formatTourTime(gcLeader.netGcTimeSec) : '—'}
               </span>
             </div>
-            <div className="font-mono text-xs font-black text-stone-950 truncate">
+            <div className="font-mono text-sm font-black text-stone-950 truncate">
               {gcLeader ? `${getCountryFlag(gcLeader.nationality)} ${gcLeader.riderName}` : '—'}
               {gcLeader?.isPlayer && (
-                <span className="ml-1 text-[8px] bg-blue-600 text-white px-1 font-pixel">YOU</span>
+                <span className="ml-1 text-[10px] bg-blue-600 text-white px-1 font-pixel">YOU</span>
               )}
             </div>
-            <div className="font-mono text-[10px] text-stone-700 truncate">
+            <div className="font-mono text-xs text-stone-700 truncate">
               {gcLeader?.team} · Your GC: #{playerGcIdx + 1} (
               {playerGc && gcLeader
                 ? formatTimeGap(playerGc.netGcTimeSec - gcLeader.netGcTimeSec)
@@ -147,20 +147,20 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           {/* Polka Dot Jersey (KOM) */}
           <div className="pixel-box-sm p-2.5 bg-rose-100 border-2 border-red-800">
             <div className="flex items-center justify-between mb-1">
-              <span className="font-pixel text-[9px] text-red-950">
+              <span className="font-pixel text-[11px] text-red-950">
                 🔴 {isFinalTourStage ? 'KOM KING' : 'POLKA-DOT JERSEY'}
               </span>
-              <span className="font-mono text-[10px] font-bold text-red-900 tabular-nums">
+              <span className="font-mono text-xs font-bold text-red-900 tabular-nums">
                 {komLeader ? `${komLeader.komPoints} pts` : '0 pts'}
               </span>
             </div>
-            <div className="font-mono text-xs font-black text-stone-950 truncate">
+            <div className="font-mono text-sm font-black text-stone-950 truncate">
               {komLeader ? `${getCountryFlag(komLeader.nationality)} ${komLeader.riderName}` : '—'}
               {komLeader?.isPlayer && (
-                <span className="ml-1 text-[8px] bg-blue-600 text-white px-1 font-pixel">YOU</span>
+                <span className="ml-1 text-[10px] bg-blue-600 text-white px-1 font-pixel">YOU</span>
               )}
             </div>
-            <div className="font-mono text-[10px] text-stone-700 truncate">
+            <div className="font-mono text-xs text-stone-700 truncate">
               {komLeader?.team} · Your KOM: {playerGc?.komPoints ?? 0} pts (#
               {komStandings.findIndex((r) => r.isPlayer) + 1})
             </div>
@@ -169,22 +169,22 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           {/* Green Jersey (Sprint) */}
           <div className="pixel-box-sm p-2.5 bg-emerald-100 border-2 border-emerald-800">
             <div className="flex items-center justify-between mb-1">
-              <span className="font-pixel text-[9px] text-emerald-950">
+              <span className="font-pixel text-[11px] text-emerald-950">
                 🟢 {isFinalTourStage ? 'SPRINT CHAMPION' : 'GREEN JERSEY'}
               </span>
-              <span className="font-mono text-[10px] font-bold text-emerald-900 tabular-nums">
+              <span className="font-mono text-xs font-bold text-emerald-900 tabular-nums">
                 {sprintLeader ? `${sprintLeader.sprintPoints} pts` : '0 pts'}
               </span>
             </div>
-            <div className="font-mono text-xs font-black text-stone-950 truncate">
+            <div className="font-mono text-sm font-black text-stone-950 truncate">
               {sprintLeader
                 ? `${getCountryFlag(sprintLeader.nationality)} ${sprintLeader.riderName}`
                 : '—'}
               {sprintLeader?.isPlayer && (
-                <span className="ml-1 text-[8px] bg-blue-600 text-white px-1 font-pixel">YOU</span>
+                <span className="ml-1 text-[10px] bg-blue-600 text-white px-1 font-pixel">YOU</span>
               )}
             </div>
-            <div className="font-mono text-[10px] text-stone-700 truncate">
+            <div className="font-mono text-xs text-stone-700 truncate">
               {sprintLeader?.team} · Your Sprint: {playerGc?.sprintPoints ?? 0} pts (#
               {sprintStandings.findIndex((r) => r.isPlayer) + 1})
             </div>
@@ -193,7 +193,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
         {/* Stage Podium Strip or Final Stage Winners Recap */}
         {!isFinalTourStage ? (
-          <div className="pixel-box-sm p-2 bg-amber-100/80 border border-amber-900/40 mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-mono flex-shrink-0">
+          <div className="pixel-box-sm p-2 bg-amber-100/80 border border-amber-900/40 mb-3 flex flex-wrap items-center justify-between gap-2 text-sm font-mono flex-shrink-0">
             <div className="flex flex-wrap items-center gap-3">
               <span>
                 🥇 <b>{stageWinner ? getRiderLastName(stageWinner.name) : '—'}</b>
@@ -207,14 +207,14 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                 <span className="text-stone-600">({stageThird?.deltaText || ''})</span>
               </span>
             </div>
-            <div className="text-[11px] text-emerald-900 font-bold tabular-nums">
+            <div className="text-[13px] text-emerald-900 font-bold tabular-nums">
               Overnight Recovery (75% deficit): {playerEndGlycogen.toFixed(0)}% →{' '}
               {playerNextGlycogen.toFixed(0)}% Glycogen
             </div>
           </div>
         ) : (
-          <div className="pixel-box-sm p-2 bg-amber-100/80 border border-amber-900/40 mb-3 flex flex-wrap items-center gap-3 text-[11px] font-mono flex-shrink-0">
-            <span className="font-pixel text-[9px] text-amber-950">STAGE WINNERS:</span>
+          <div className="pixel-box-sm p-2 bg-amber-100/80 border border-amber-900/40 mb-3 flex flex-wrap items-center gap-3 text-[13px] font-mono flex-shrink-0">
+            <span className="font-pixel text-[11px] text-amber-950">STAGE WINNERS:</span>
             {saveData.completedStages.map((st) => (
               <span key={st.stageNumber} className="bg-white px-2 py-0.5 border border-amber-900/30">
                 <b>S{st.stageNumber}:</b> {getRiderLastName(st.winnerName)}
@@ -241,7 +241,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                 soundManager.playClick();
                 setActiveTab(t.id);
               }}
-              className={`px-2.5 py-1 text-[10px] font-pixel border cursor-pointer transition-colors ${
+              className={`px-2.5 py-1 text-xs font-pixel border cursor-pointer transition-colors whitespace-nowrap ${
                 activeTab === t.id
                   ? 'bg-amber-950 text-amber-100 border-amber-950'
                   : 'bg-white text-stone-800 border-stone-400 hover:bg-amber-50'
@@ -253,10 +253,10 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
         </div>
 
         {/* Scrollable Classification Table */}
-        <div className="flex-1 min-h-[180px] max-h-[300px] overflow-y-auto border border-amber-900 bg-white font-mono text-xs mb-3">
+        <div className="flex-1 min-h-[180px] max-h-[300px] overflow-y-auto border border-amber-900 bg-white font-mono text-[13px] mb-3">
           {activeTab === 'stage' && (
             <table className="w-full border-collapse">
-              <thead className="sticky top-0 bg-amber-900 text-amber-100 font-pixel text-[9px] text-left">
+              <thead className="sticky top-0 bg-amber-900 text-amber-100 font-pixel text-[11px] text-left">
                 <tr>
                   <th className="p-1.5">POS</th>
                   <th className="p-1.5">RIDER</th>
@@ -289,7 +289,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                       />
                       {f.name}
                     </td>
-                    <td className="p-1.5 text-stone-600 text-[11px]">{f.team}</td>
+                    <td className="p-1.5 text-stone-600 text-xs">{f.team}</td>
                     <td className="p-1.5 text-right font-bold tabular-nums">
                       {f.rank === 1 ? formatTourTime(f.finishTimeSec) : f.deltaText}
                     </td>
@@ -301,7 +301,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
           {activeTab === 'gc' && (
             <table className="w-full border-collapse">
-              <thead className="sticky top-0 bg-amber-900 text-amber-100 font-pixel text-[9px] text-left">
+              <thead className="sticky top-0 bg-amber-900 text-amber-100 font-pixel text-[11px] text-left">
                 <tr>
                   <th className="p-1.5">GC</th>
                   <th className="p-1.5">RIDER</th>
@@ -333,7 +333,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                         />
                         {r.riderName}
                       </td>
-                      <td className="p-1.5 text-stone-600 text-[11px]">{r.team}</td>
+                      <td className="p-1.5 text-stone-600 text-xs">{r.team}</td>
                       <td className="p-1.5 text-right text-emerald-700 tabular-nums">
                         {r.bonusSeconds > 0 ? `-${r.bonusSeconds}s` : '—'}
                       </td>
@@ -349,7 +349,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
           {activeTab === 'kom' && (
             <table className="w-full border-collapse">
-              <thead className="sticky top-0 bg-red-900 text-white font-pixel text-[9px] text-left">
+              <thead className="sticky top-0 bg-red-900 text-white font-pixel text-[11px] text-left">
                 <tr>
                   <th className="p-1.5">POS</th>
                   <th className="p-1.5">RIDER</th>
@@ -374,7 +374,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                       <span className="mr-1">{getCountryFlag(r.nationality)}</span>
                       {r.riderName}
                     </td>
-                    <td className="p-1.5 text-stone-600 text-[11px]">{r.team}</td>
+                    <td className="p-1.5 text-stone-600 text-xs">{r.team}</td>
                     <td className="p-1.5 text-right font-bold text-red-800 tabular-nums">
                       {r.komPoints} pts
                     </td>
@@ -386,7 +386,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
           {activeTab === 'sprint' && (
             <table className="w-full border-collapse">
-              <thead className="sticky top-0 bg-emerald-900 text-white font-pixel text-[9px] text-left">
+              <thead className="sticky top-0 bg-emerald-900 text-white font-pixel text-[11px] text-left">
                 <tr>
                   <th className="p-1.5">POS</th>
                   <th className="p-1.5">RIDER</th>
@@ -411,7 +411,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                       <span className="mr-1">{getCountryFlag(r.nationality)}</span>
                       {r.riderName}
                     </td>
-                    <td className="p-1.5 text-stone-600 text-[11px]">{r.team}</td>
+                    <td className="p-1.5 text-stone-600 text-xs">{r.team}</td>
                     <td className="p-1.5 text-right font-bold text-emerald-800 tabular-nums">
                       {r.sprintPoints} pts
                     </td>
@@ -423,7 +423,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
           {activeTab === 'teams' && (
             <table className="w-full border-collapse">
-              <thead className="sticky top-0 bg-indigo-900 text-white font-pixel text-[9px] text-left">
+              <thead className="sticky top-0 bg-indigo-900 text-white font-pixel text-[11px] text-left">
                 <tr>
                   <th className="p-1.5">POS</th>
                   <th className="p-1.5">SQUAD</th>
@@ -446,7 +446,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                         />
                         {t.team}
                         {t.hasPlayerTeam && (
-                          <span className="ml-1.5 text-[8px] bg-blue-600 text-white px-1 font-pixel">
+                          <span className="ml-1.5 text-[10px] bg-blue-600 text-white px-1 font-pixel">
                             YOUR SQUAD
                           </span>
                         )}
@@ -464,7 +464,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
         {/* Footer Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-amber-950/30 flex-shrink-0">
-          <div className="text-[11px] font-mono text-emerald-900 font-semibold">
+          <div className="text-[13px] font-mono text-emerald-900 font-semibold">
             {downloadedFilename ? (
               <span>✓ Saved FIT: {downloadedFilename}</span>
             ) : isFinalTourStage ? (
@@ -484,7 +484,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                   const name = onDownloadFit();
                   if (name) setDownloadedFilename(name);
                 }}
-                className="pixel-btn text-xs py-2 px-4 bg-sky-700 hover:bg-sky-600 text-white font-bold cursor-pointer"
+                className="pixel-btn text-[13px] py-2 px-4 bg-sky-700 hover:bg-sky-600 text-white font-bold cursor-pointer whitespace-nowrap"
               >
                 ⬇ DOWNLOAD .FIT ({fitSummary!.avgPowerWatts}W avg · {fitSummary!.sampleCount}s)
               </button>
@@ -496,7 +496,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                 soundManager.playClick();
                 onSaveAndExitToTitle();
               }}
-              className="pixel-btn text-xs py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-950 font-bold cursor-pointer"
+              className="pixel-btn text-[13px] py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
             >
               {isFinalTourStage ? '← TITLE MENU' : '💾 SAVE & EXIT TO TITLE'}
             </button>
@@ -508,7 +508,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                   soundManager.playClick();
                   onOpenStageRaceEditor();
                 }}
-                className="pixel-btn text-xs py-2 px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-md"
+                className="pixel-btn text-[13px] py-2 px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-md whitespace-nowrap"
               >
                 🏆 SETUP ANOTHER TOUR
               </button>
@@ -519,7 +519,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                   soundManager.playClick();
                   onStartNextStage();
                 }}
-                className="pixel-btn text-xs py-2 px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-md"
+                className="pixel-btn text-[13px] py-2 px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-md whitespace-nowrap"
               >
                 NEXT STAGE: {nextStage?.name || `STAGE ${saveData.currentStageIndex + 1}`} →
               </button>

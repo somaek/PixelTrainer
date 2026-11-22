@@ -13,11 +13,71 @@ import {
 import { resolveCourseFeedStations } from './nutrition.ts';
 import { resolveRouteBanners, KOM_CATEGORY_LABELS } from './stageRace.ts';
 
-const gyeongnamBgImage: HTMLImageElement | null =
-  typeof Image !== 'undefined' ? new Image() : null;
-if (gyeongnamBgImage) {
-  gyeongnamBgImage.src = '/assets/aistudio/geoje_2_20b86021.jpeg';
+const ALL_ROUTE_THEMES: RouteTheme[] = [
+  'classic',
+  'alpine',
+  'ardennes',
+  'roubaix',
+  'strade',
+  'coastal',
+  'kyushu',
+  'gyeongnam',
+];
+
+type ThemeParallaxImages = {
+  far: HTMLImageElement | null;
+  mid: HTMLImageElement | null;
+};
+
+const themeParallaxImages: Partial<Record<RouteTheme, ThemeParallaxImages>> = {};
+
+function loadThemeImage(src: string): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  const img = new Image();
+  img.src = src;
+  return img;
 }
+
+if (typeof Image !== 'undefined') {
+  for (const theme of ALL_ROUTE_THEMES) {
+    themeParallaxImages[theme] = {
+      far: loadThemeImage(`/assets/backgrounds/${theme}/far.png`),
+      mid: loadThemeImage(`/assets/backgrounds/${theme}/mid.png`),
+    };
+  }
+}
+
+function isImageReady(img: HTMLImageElement | null | undefined): img is HTMLImageElement {
+  return Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+}
+
+function drawTiledParallaxImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  width: number,
+  height: number,
+  cameraDistance: number,
+  speedMultiplier: number,
+  anchorBottomRatio: number
+) {
+  const scale = Math.max(0.65, height / 540);
+  const drawW = Math.max(1, Math.round(img.naturalWidth * scale));
+  const drawH = Math.max(1, Math.round(img.naturalHeight * scale));
+  const drawY = Math.round(height * anchorBottomRatio) - drawH;
+  const scrollX = ((cameraDistance * speedMultiplier * scale) % drawW + drawW) % drawW;
+  const startX = Math.floor(-scrollX);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  for (let x = startX; x < width; x += drawW) {
+    ctx.drawImage(img, x, drawY, drawW, drawH);
+  }
+  ctx.restore();
+}
+
+const gyeongnamBgImage: HTMLImageElement | null = loadThemeImage(
+  '/assets/aistudio/geoje_2_20b86021.jpeg'
+);
 
 export interface SceneBlendState {
   fromTheme: RouteTheme;
@@ -541,6 +601,16 @@ function drawParallaxMountainsLayer(
   if (alpha <= 0.01) return;
   ctx.save();
   ctx.globalAlpha = alpha;
+
+  const farImg = themeParallaxImages[theme]?.far;
+  if (isImageReady(farImg)) {
+    const farSpeed =
+      theme === 'roubaix' || theme === 'gyeongnam' ? 0.08 : theme === 'kyushu' ? 0.09 : 0.10;
+    drawTiledParallaxImage(ctx, farImg, width, height, cameraDistance, farSpeed, 0.56);
+    ctx.restore();
+    return;
+  }
+
   const baseY = height * 0.42;
 
   if (theme === 'roubaix') {
@@ -801,6 +871,14 @@ function drawParallaxFoothillsLayer(
   if (alpha <= 0.01) return;
   ctx.save();
   ctx.globalAlpha = alpha;
+
+  const midImg = themeParallaxImages[theme]?.mid;
+  if (isImageReady(midImg)) {
+    drawTiledParallaxImage(ctx, midImg, width, height, cameraDistance, 0.34, 0.66);
+    ctx.restore();
+    return;
+  }
+
   const parallaxX = ((cameraDistance * 0.34) % 240 + 240) % 240;
   const baseY = height * 0.58;
 
