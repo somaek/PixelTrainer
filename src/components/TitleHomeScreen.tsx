@@ -339,7 +339,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 STAGE RACE
               </h2>
               <p className="font-mono text-[13px] text-amber-950/90 leading-snug">
-                Contest the 5-stage Tour de Gyeongnam 2026 🇰🇷, Tour de Kyushu, or 9-stage TDFF, pick your {tourDivision === 'womens' ? "Women's" : "Men's"} squad, and keep separate Tour saves.
+                Contest the 5-stage Tour de Gyeongnam 2026 🇰🇷, 6-stage CRO Race 🇭🇷, Tour de Kyushu, or 9-stage TDFF, pick your {tourDivision === 'womens' ? "Women's" : "Men's"} squad, and keep separate Tour saves.
               </p>
             </div>
             <div className="mt-4 pt-2.5 border-t border-amber-950/20 flex items-center justify-between font-pixel text-[11px] text-amber-950 font-bold">

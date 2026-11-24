@@ -23,6 +23,11 @@ import {
   buildDrivetrainScalingSummary,
   computeEffectiveGearCwMultiplier,
 } from '../game/drivetrain.ts';
+import {
+  GROUP_RIDE_ORDER_OPTIONS,
+  getGroupRideOrderMeta,
+  isGroupRideRider,
+} from '../game/groupRide.ts';
 
 interface RaceHudOverlaysProps {
   player: RiderState;
@@ -149,6 +154,17 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   const draftPct = Math.round((player.draftBenefit ?? 0) * 100);
   const surfaceLabel = getRoadSurfaceLabel(currentRoadType);
 
+  const isGroupRide = isGroupRideRider(player);
+  const activeGroupOrderMeta = isGroupRide ? getGroupRideOrderMeta(teamOrder) : null;
+  const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
+  const activePullerSecsLeft =
+    isGroupRide && playerGroup?.pacelineState
+      ? Math.max(
+          0,
+          Math.ceil(playerGroup.pacelineState.pullDuration - playerGroup.pacelineState.phaseTimer)
+        )
+      : null;
+
   const latestRadio = commentary.length > 0 ? commentary[commentary.length - 1] : null;
 
   return (
@@ -161,14 +177,20 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         <div className="border-b border-stone-800 pb-1.5 mb-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
-              Groups &amp; Time Gaps
+              {isGroupRide ? 'Training Paceline' : 'Groups & Time Gaps'}
             </span>
             <span className="text-[11px] text-stone-400 shrink-0 tabular-nums">
-              {groups.length} {groups.length === 1 ? 'GRP' : 'GRPS'}
+              {isGroupRide
+                ? activePullerSecsLeft !== null
+                  ? `PULL ${activePullerSecsLeft}s`
+                  : '30s PULLS'
+                : `${groups.length} ${groups.length === 1 ? 'GRP' : 'GRPS'}`}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] tabular-nums">
-            <span className="text-stone-400 uppercase tracking-wide">Race Time</span>
+            <span className="text-stone-400 uppercase tracking-wide">
+              {isGroupRide ? 'Ride Time' : 'Race Time'}
+            </span>
             <span
               data-testid="hud-race-elapsed-time"
               className="text-stone-100 font-bold tracking-wider"
@@ -256,22 +278,27 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <div className="flex items-center gap-1 flex-1 min-w-0">
             <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 shrink-0 mr-0.5">
-              Team
+              {isGroupRide ? 'Pace' : 'Team'}
             </span>
             <div className="grid grid-cols-4 gap-1 flex-1">
-              {TEAM_ORDER_OPTIONS.map((opt) => {
+              {(isGroupRide ? GROUP_RIDE_ORDER_OPTIONS : TEAM_ORDER_OPTIONS).map((opt) => {
                 const isActive = teamOrder === opt.order;
+                const buttonLabel =
+                  'shortLabel' in opt ? opt.shortLabel : opt.label;
+                const buttonTitle =
+                  'description' in opt ? opt.description : opt.title;
+                const enabledLook = isGroupRide || hasDomestiques;
                 return (
                   <button
                     key={opt.order}
                     type="button"
                     data-testid={`hud-team-order-${opt.order}`}
                     onClick={() => onSetTeamOrder(opt.order)}
-                    title={opt.title}
+                    title={buttonTitle}
                     className={`px-1.5 py-1 text-xs font-bold border transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                       isActive
                         ? 'bg-amber-600 border-amber-300 text-stone-950'
-                        : hasDomestiques
+                        : enabledLook
                         ? 'bg-stone-900 border-stone-700 text-stone-200 hover:border-amber-500/70 hover:text-amber-200'
                         : 'bg-stone-900/60 border-stone-800 text-stone-500'
                     }`}
@@ -285,7 +312,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     >
                       {opt.shortcut}
                     </span>
-                    <span className="truncate">{opt.label}</span>
+                    <span className="truncate">{buttonLabel}</span>
                   </button>
                 );
               })}
@@ -304,19 +331,21 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 ⏱️ LAP{fitLapCount > 1 ? ` (${fitLapCount})` : ''}
               </button>
             )}
-            <button
-              type="button"
-              onClick={onYellAtGroup}
-              disabled={yellCooldownSec > 0}
-              title="Shout at groupmates [Y] to pull harder in the paceline"
-              className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                yellCooldownSec > 0
-                  ? 'bg-stone-900 border-stone-800 text-stone-600 cursor-not-allowed'
-                  : 'bg-stone-900 hover:bg-amber-950 border-stone-700 hover:border-amber-500 text-amber-300'
-              }`}
-            >
-              {yellCooldownSec > 0 ? `📣 ${Math.ceil(yellCooldownSec)}s` : '📣 Yell'}
-            </button>
+            {!isGroupRide && (
+              <button
+                type="button"
+                onClick={onYellAtGroup}
+                disabled={yellCooldownSec > 0}
+                title="Shout at groupmates [Y] to pull harder in the paceline"
+                className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                  yellCooldownSec > 0
+                    ? 'bg-stone-900 border-stone-800 text-stone-600 cursor-not-allowed'
+                    : 'bg-stone-900 hover:bg-amber-950 border-stone-700 hover:border-amber-500 text-amber-300'
+                }`}
+              >
+                {yellCooldownSec > 0 ? `📣 ${Math.ceil(yellCooldownSec)}s` : '📣 Yell'}
+              </button>
+            )}
             {focusedRiderId !== player.id && (
               <button
                 type="button"
@@ -361,9 +390,14 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 AI SIM
               </span>
               <span className="text-stone-300 truncate">
-                AI-paced ·{' '}
-                <strong className="text-amber-300">{Math.round(player.power)}W</strong>{' '}
-                <span className="text-stone-400">({playerRoleBadge})</span> · W&apos;{' '}
+                {isGroupRide && activeGroupOrderMeta
+                  ? `${activeGroupOrderMeta.label} (${Math.round(activeGroupOrderMeta.pullMultiplier * 100)}%)`
+                  : 'AI-paced'}{' '}
+                · <strong className="text-amber-300">{Math.round(player.power)}W</strong>{' '}
+                <span className="text-stone-400">
+                  ({isGroupRide ? (player.pacelinePhase === 'pulling' ? 'PULL' : player.pacelinePhase === 'rotating-off' ? 'ROT' : 'DRAFT') : playerRoleBadge})
+                </span>{' '}
+                · W&apos;{' '}
                 <strong
                   className={
                     playerWPrimePct <= 20

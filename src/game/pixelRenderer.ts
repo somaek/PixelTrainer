@@ -3,7 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RiderState, CourseRoute, CourseSector, RouteTheme, RaceFinisher } from './types.ts';
+import {
+  RiderState,
+  CourseRoute,
+  CourseSector,
+  RouteTheme,
+  RaceFinisher,
+  NeutralPaceCarState,
+} from './types.ts';
 import {
   getSectorAtDistance,
   getElevationAtDistance,
@@ -22,6 +29,7 @@ const ALL_ROUTE_THEMES: RouteTheme[] = [
   'coastal',
   'kyushu',
   'gyeongnam',
+  'croatia',
 ];
 
 type ThemeParallaxImages = {
@@ -280,6 +288,8 @@ export interface RenderContext {
   finishLineDistance?: number;
   finishers?: RaceFinisher[];
   sceneryScrollMultiplier?: number; // 1.0x in Simulation Mode, 2.0x in Smart Trainer Mode
+  paceCar?: NeutralPaceCarState;
+  neutralEndMeters?: number;
 }
 
 let smoothedCameraElevation = 0;
@@ -464,6 +474,24 @@ export function renderRaceScene(renderCtx: RenderContext) {
   // 3. Rolling Foothills & Meadows (Fixed level horizon, gradual crossfade)
   drawParallaxFoothills(ctx, width, height, sceneryDistance, sceneBlend);
 
+  // 3a. Croatia horizon base fill below mid.png (prevents sky-blue gaps behind verge on steep descents)
+  if (sceneBlend.fromTheme === 'croatia' || sceneBlend.toTheme === 'croatia') {
+    const croatiaAlpha =
+      sceneBlend.fromTheme === 'croatia' && sceneBlend.toTheme === 'croatia'
+        ? 1
+        : sceneBlend.fromTheme === 'croatia'
+        ? 1 - sceneBlend.blendT
+        : sceneBlend.blendT;
+    if (croatiaAlpha > 0.01) {
+      const horizonY = Math.round(height * 0.66) - 2;
+      ctx.save();
+      ctx.globalAlpha = croatiaAlpha;
+      ctx.fillStyle = '#a49540';
+      ctx.fillRect(0, horizonY, width, height - horizonY);
+      ctx.restore();
+    }
+  }
+
   // 3b. Near-roadside parallax layer (optional near.png asset)
   drawParallaxNearRoad(ctx, width, height, sceneryDistance, sceneBlend);
 
@@ -504,7 +532,10 @@ export function renderRaceScene(renderCtx: RenderContext) {
     scrollMultiplier
   );
 
-  // 5. Road Arches (KOM, Flamme Rouge, 500m, Proper Finish Line Gantry)
+  // 5. Road Arches (KM 0, KOM, Flamme Rouge, 500m, Proper Finish Line Gantry)
+  const isGroupRide = riders.some((r) => r.raceMode === 'group-ride');
+  const resolvedNeutralEnd =
+    renderCtx.neutralEndMeters ?? renderCtx.paceCar?.neutralEndMeters ?? 0;
   drawRoadArches(
     ctx,
     width,
@@ -514,15 +545,35 @@ export function renderRaceScene(renderCtx: RenderContext) {
     zoom,
     roadThickness,
     getRoadCenterY,
-    finishDistance
+    finishDistance,
+    resolvedNeutralEnd,
+    isGroupRide
   );
 
-  // 6. Cyclist Sprites (Positioned and angled on the undulating road)
+  // 6. Cyclist Sprites + Commissaire Pace Car (depth-sorted by laneOffset)
   const sortedRiders = [...riders].sort((a, b) => {
     return a.laneOffset - b.laneOffset;
   });
 
+  const paceCar = renderCtx.paceCar;
+  let paceCarDrawn = !(paceCar && paceCar.visible);
+
   for (const rider of sortedRiders) {
+    if (!paceCarDrawn && paceCar && paceCar.laneOffset <= rider.laneOffset) {
+      drawPixelPaceCar(
+        ctx,
+        width,
+        cameraDistance,
+        cameraX,
+        pixelsPerMeter,
+        zoom,
+        roadThickness,
+        getRoadCenterY,
+        paceCar
+      );
+      paceCarDrawn = true;
+    }
+
     drawPixelCyclist(
       ctx,
       width,
@@ -538,6 +589,20 @@ export function renderRaceScene(renderCtx: RenderContext) {
     );
   }
 
+  if (!paceCarDrawn && paceCar) {
+    drawPixelPaceCar(
+      ctx,
+      width,
+      cameraDistance,
+      cameraX,
+      pixelsPerMeter,
+      zoom,
+      roadThickness,
+      getRoadCenterY,
+      paceCar
+    );
+  }
+
   ctx.restore();
 }
 
@@ -549,6 +614,7 @@ function getSkyStops(theme: RouteTheme): [string, string, string] {
   if (theme === 'ardennes') return ['#475569', '#64748b', '#94a3b8'];
   if (theme === 'kyushu') return ['#0284c7', '#7dd3fc', '#fde68a'];
   if (theme === 'gyeongnam') return ['#0284c7', '#38bdf8', '#bae6fd'];
+  if (theme === 'croatia') return ['#0284c7', '#38bdf8', '#bae6fd'];
   return ['#60a5fa', '#93c5fd', '#dbeafe'];
 }
 
@@ -583,6 +649,12 @@ function drawSkyPropsForTheme(
     ctx.fillRect(width * 0.82, height * 0.08, 38, 38);
     ctx.fillStyle = '#fef9c3';
     ctx.fillRect(width * 0.82 + 5, height * 0.08 + 5, 28, 28);
+  } else if (theme === 'croatia') {
+    // Bright Adriatic summer sun in open sky
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(width * 0.66, height * 0.10, 38, 38);
+    ctx.fillStyle = '#fef9c3';
+    ctx.fillRect(width * 0.66 + 5, height * 0.10 + 5, 28, 28);
   } else {
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(width * 0.82, height * 0.08, 36, 36);
@@ -624,6 +696,12 @@ function drawSkyPropsForTheme(
     drawPixelSeagull(ctx, (width * 0.28) % width, height * 0.12);
     drawPixelSeagull(ctx, (width * 0.32) % width, height * 0.10);
     drawPixelSeagull(ctx, (width * 0.68) % width, height * 0.16);
+  } else if (theme === 'croatia') {
+    drawPixelCloud(ctx, (width * 0.12) % width, height * 0.10, 1.2);
+    drawPixelCloud(ctx, (width * 0.46) % width, height * 0.15, 0.95);
+    drawPixelCloud(ctx, (width * 0.74) % width, height * 0.09, 0.85);
+    drawPixelSeagull(ctx, (width * 0.26) % width, height * 0.13);
+    drawPixelSeagull(ctx, (width * 0.61) % width, height * 0.11);
   } else {
     drawPixelCloud(ctx, (width * 0.15) % width, height * 0.12, 1.2);
     drawPixelCloud(ctx, (width * 0.55) % width, height * 0.18, 0.9);
@@ -698,7 +776,11 @@ function drawParallaxMountainsLayer(
   const farImg = themeParallaxImages[theme]?.far;
   if (isImageReady(farImg)) {
     const farSpeed =
-      theme === 'roubaix' || theme === 'gyeongnam' ? 0.08 : theme === 'kyushu' ? 0.09 : 0.10;
+      theme === 'roubaix' || theme === 'gyeongnam'
+        ? 0.08
+        : theme === 'kyushu' || theme === 'croatia'
+        ? 0.09
+        : 0.10;
     drawTiledParallaxImage(ctx, farImg, width, height, cameraDistance, farSpeed, 0.56, 260);
     ctx.restore();
     return;
@@ -860,6 +942,28 @@ function drawParallaxMountainsLayer(
         drawSailboat(ctx, bridgeX + 220, baseY - 22);
       }
     }
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'croatia') {
+    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    for (let x = -360; x < width + 360; x += 360) {
+      const mtnX = x - parallaxX;
+      ctx.fillStyle = '#7c9eb2';
+      ctx.beginPath();
+      ctx.moveTo(mtnX, baseY);
+      ctx.lineTo(mtnX + 85, baseY - 82);
+      ctx.lineTo(mtnX + 170, baseY - 62);
+      ctx.lineTo(mtnX + 265, baseY - 94);
+      ctx.lineTo(mtnX + 360, baseY);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#0ea5e9';
+    ctx.fillRect(0, baseY - 12, width, 40);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(0, baseY - 6, width, 6);
     ctx.restore();
     return;
   }
@@ -1113,6 +1217,20 @@ function drawParallaxFoothillsLayer(
         drawRivieraVilla(ctx, hillX + 45, gyeongnamHillBaseY - 18);
         drawKoreanRedPine(ctx, hillX + 90, gyeongnamHillBaseY - 36);
       }
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'croatia') {
+    const croatiaHillBaseY = height * 0.56;
+    ctx.fillStyle = '#a49540';
+    ctx.fillRect(0, croatiaHillBaseY - 14, width, height - (croatiaHillBaseY - 14));
+    for (let x = -240; x < width + 240; x += 120) {
+      const hillX = x - parallaxX;
+      drawTuscanCypress(ctx, hillX + 24, croatiaHillBaseY - 40);
+      ctx.fillStyle = '#a8a29e';
+      ctx.fillRect(hillX + 42, croatiaHillBaseY - 18, 48, 6);
     }
     ctx.restore();
     return;
@@ -1568,14 +1686,16 @@ function traceSmoothCurve(
 function getVergeColor(theme: RouteTheme, roadType: 'tarmac' | 'cobbles' | 'sterrato'): string {
   if (roadType === 'sterrato') return '#78350f';
   if (roadType === 'cobbles') return '#3f6212';
+  if (theme === 'croatia') return '#a49540';
   if (theme === 'kyushu') return '#78691e';
   if (theme === 'gyeongnam') return '#15803d';
   return theme === 'alpine' ? '#14532d' : '#15803d';
 }
 
-function getDitchColor(roadType: 'tarmac' | 'cobbles' | 'sterrato'): string {
+function getDitchColor(roadType: 'tarmac' | 'cobbles' | 'sterrato', theme?: RouteTheme): string {
   if (roadType === 'sterrato') return '#451a03';
   if (roadType === 'cobbles') return '#292524';
+  if (theme === 'croatia') return '#a49540';
   return '#0f3d1b';
 }
 
@@ -1699,8 +1819,8 @@ function drawUndulatingRoad(
     blend.blendT
   );
   const ditchColor = lerpHexColor(
-    getDitchColor(blend.fromRoadType),
-    getDitchColor(blend.toRoadType),
+    getDitchColor(blend.fromRoadType, blend.fromTheme),
+    getDitchColor(blend.toRoadType, blend.toTheme),
     blend.blendT
   );
   const roadColor = lerpHexColor(
@@ -1803,6 +1923,8 @@ function drawUndulatingRoad(
     drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness);
   } else if (dominantTheme === 'gyeongnam') {
     drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness);
+  } else if (dominantTheme === 'croatia') {
+    drawCroatiaRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness);
   } else {
     drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, dominantTheme);
   }
@@ -1954,6 +2076,73 @@ function drawGyeongnamRoadsideProps(
   }
 }
 
+function drawCroatiaDryStoneWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  ctx.fillStyle = '#78716c';
+  ctx.fillRect(x, y, 28, 8);
+  ctx.fillStyle = '#a8a29e';
+  ctx.fillRect(x + 1, y + 1, 7, 3);
+  ctx.fillRect(x + 10, y + 1, 8, 3);
+  ctx.fillRect(x + 20, y + 1, 7, 3);
+  ctx.fillStyle = '#d6d3d1';
+  ctx.fillRect(x + 4, y + 4, 8, 3);
+  ctx.fillRect(x + 14, y + 4, 9, 3);
+}
+
+function drawMediterraneanOliveTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  ctx.fillStyle = '#57534e';
+  ctx.fillRect(x + 7, y + 12, 3, 10);
+  ctx.fillStyle = '#4d7c0f';
+  ctx.fillRect(x + 1, y + 4, 15, 9);
+  ctx.fillStyle = '#65a30d';
+  ctx.fillRect(x + 3, y + 1, 11, 6);
+  ctx.fillStyle = '#a3e635';
+  ctx.fillRect(x + 5, y + 2, 5, 2);
+}
+
+function drawCroatiaRoadsideProps(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  getRoadCenterY: (dist: number) => number,
+  roadThickness: number
+) {
+  const spacingMeters = 13;
+  const startDist =
+    Math.floor((sceneryDistance - (cameraX + 60) / pixelsPerMeter) / spacingMeters) * spacingMeters;
+  const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
+
+  for (let d = startDist; d <= endDist; d += spacingMeters) {
+    const screenX = cameraX + (d - sceneryDistance) * pixelsPerMeter;
+    if (screenX < -32 || screenX > width + 32) continue;
+
+    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    const yCenter = getRoadCenterY(realD);
+    const roadTopY = yCenter - roadThickness / 2;
+    const vergeBackY = roadTopY - 52;
+    const seed = Math.abs(Math.round(d / spacingMeters));
+
+    // Roadside reflector post with Croatian red-blue band
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(screenX, roadTopY - 12, 3, 9);
+    ctx.fillStyle = seed % 2 === 0 ? '#dc2626' : '#1d4ed8';
+    ctx.fillRect(screenX, roadTopY - 10, 3, 3);
+
+    if (seed % 4 === 0) {
+      drawTuscanCypress(ctx, screenX + 8, vergeBackY + 4);
+    } else if (seed % 4 === 1) {
+      drawCroatiaDryStoneWall(ctx, screenX + 4, roadTopY - 22);
+    } else if (seed % 4 === 2) {
+      drawMediterraneanOliveTree(ctx, screenX + 8, roadTopY - 38);
+    } else {
+      drawCroatiaDryStoneWall(ctx, screenX + 2, roadTopY - 20);
+      drawTuscanCypress(ctx, screenX + 18, vergeBackY + 6);
+    }
+  }
+}
+
 function drawSpectatorsOnVerge(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -2029,6 +2218,18 @@ function drawSpectatorsOnVerge(
       ctx.fillRect(screenX - 9, roadTopY - 31, 3, 2);
       ctx.fillStyle = '#1d4ed8';
       ctx.fillRect(screenX - 9, roadTopY - 29, 3, 2);
+    } else if (theme === 'croatia') {
+      // Croatian tricolor flag with šahovnica crest
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(screenX - 12, roadTopY - 32, 9, 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(screenX - 12, roadTopY - 30, 9, 2);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(screenX - 12, roadTopY - 28, 9, 2);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(screenX - 9, roadTopY - 31, 3, 3);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(screenX - 8, roadTopY - 30, 1, 1);
     } else {
       ctx.fillStyle = specSeed % 2 === 0 ? '#facc15' : '#ef4444';
       ctx.fillRect(screenX - 12, roadTopY - 32, 8, 6);
@@ -2108,6 +2309,17 @@ function drawRoadChalkOnSurface(
         'ALLEZ! VAMOS! ⚡',
       ];
       ctx.fillText(chalkMessages[idx % chalkMessages.length], chalkX, yCenter - 4);
+    } else if (theme === 'croatia') {
+      const idx = Math.abs(Math.round(d / spacingMeters));
+      const chalkMessages = [
+        'AJMO! 🇭🇷',
+        'CRO RACE 2026 🌊',
+        'NAPRIJED! 🚴',
+        'ISTRA · DALMACIJA ⚡',
+        'UČKA HC! 🏔️',
+        'ZAGREB FINALE! ⚡',
+      ];
+      ctx.fillText(chalkMessages[idx % chalkMessages.length], chalkX, yCenter - 4);
     } else {
       ctx.fillText('⚡ ALLEZ! ⚡', chalkX, yCenter - 4);
     }
@@ -2124,8 +2336,24 @@ function drawRoadArches(
   zoom: number,
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
-  finishDistanceMeters: number
+  finishDistanceMeters: number,
+  neutralEndMeters: number = 0,
+  isGroupRide: boolean = false
 ) {
+  // KM 0 Flag Drop Start Line Marker (end of Neutralized Zone)
+  if (!isGroupRide && neutralEndMeters > 100 && neutralEndMeters < finishDistanceMeters - 200) {
+    drawKmZeroMarker(
+      ctx,
+      width,
+      cameraDistance,
+      cameraX,
+      pixelsPerMeter,
+      roadThickness,
+      getRoadCenterY,
+      neutralEndMeters
+    );
+  }
+
   // Feed Zone Ravitaillement Stations resolved from active route (1 gel per ~45m / custom markers)
   const activeRoute = getActiveRoute();
   const feedStationsKm = activeRoute ? resolveCourseFeedStations(activeRoute) : [];
@@ -2143,13 +2371,48 @@ function drawRoadArches(
     );
   }
 
-  // Placed KOM & Intermediate Sprint Competition Banners
-  const routeBanners = resolveRouteBanners(activeRoute);
-  for (let i = 0; i < routeBanners.length; i++) {
-    const b = routeBanners[i];
-    if (b.type === 'kom') {
-      const catTag = b.category ? KOM_CATEGORY_LABELS[b.category].toUpperCase() : 'CAT 3';
-      drawSingleArch(
+  // Placed KOM & Intermediate Sprint Competition Banners (race modes only)
+  if (!isGroupRide) {
+    const routeBanners = resolveRouteBanners(activeRoute);
+    for (let i = 0; i < routeBanners.length; i++) {
+      const b = routeBanners[i];
+      if (b.type === 'kom') {
+        const catTag = b.category ? KOM_CATEGORY_LABELS[b.category].toUpperCase() : 'CAT 3';
+        drawSingleArch(
+          ctx,
+          width,
+          cameraDistance,
+          cameraX,
+          pixelsPerMeter,
+          zoom,
+          roadThickness,
+          getRoadCenterY,
+          b.distanceKm * 1000,
+          `🔴 KOM (${catTag}) · ${b.name.toUpperCase()} 🔴`,
+          '#dc2626',
+          '#ffffff'
+        );
+      } else {
+        drawSingleArch(
+          ctx,
+          width,
+          cameraDistance,
+          cameraX,
+          pixelsPerMeter,
+          zoom,
+          roadThickness,
+          getRoadCenterY,
+          b.distanceKm * 1000,
+          `🟢 SPRINT · ${b.name.toUpperCase()} 🟢`,
+          '#059669',
+          '#ffffff'
+        );
+      }
+    }
+
+    // Flamme Rouge (1km to go)
+    if (finishDistanceMeters > 3000) {
+      drawFlammeRouge(
         ctx,
         width,
         cameraDistance,
@@ -2158,60 +2421,27 @@ function drawRoadArches(
         zoom,
         roadThickness,
         getRoadCenterY,
-        b.distanceKm * 1000,
-        `🔴 KOM (${catTag}) · ${b.name.toUpperCase()} 🔴`,
-        '#dc2626',
-        '#ffffff'
-      );
-    } else {
-      drawSingleArch(
-        ctx,
-        width,
-        cameraDistance,
-        cameraX,
-        pixelsPerMeter,
-        zoom,
-        roadThickness,
-        getRoadCenterY,
-        b.distanceKm * 1000,
-        `🟢 SPRINT · ${b.name.toUpperCase()} 🟢`,
-        '#059669',
-        '#ffffff'
+        finishDistanceMeters - 1000
       );
     }
-  }
 
-  // Flamme Rouge (1km to go)
-  if (finishDistanceMeters > 3000) {
-    drawFlammeRouge(
-      ctx,
-      width,
-      cameraDistance,
-      cameraX,
-      pixelsPerMeter,
-      zoom,
-      roadThickness,
-      getRoadCenterY,
-      finishDistanceMeters - 1000
-    );
-  }
-
-  // 500m to go banner
-  if (finishDistanceMeters > 2000) {
-    drawSingleArch(
-      ctx,
-      width,
-      cameraDistance,
-      cameraX,
-      pixelsPerMeter,
-      zoom,
-      roadThickness,
-      getRoadCenterY,
-      finishDistanceMeters - 500,
-      '🚩 500M TO GO · FINAL SPRINT 🚩',
-      '#b91c1c',
-      '#fef08a'
-    );
+    // 500m to go banner
+    if (finishDistanceMeters > 2000) {
+      drawSingleArch(
+        ctx,
+        width,
+        cameraDistance,
+        cameraX,
+        pixelsPerMeter,
+        zoom,
+        roadThickness,
+        getRoadCenterY,
+        finishDistanceMeters - 500,
+        '🚩 500M TO GO · FINAL SPRINT 🚩',
+        '#b91c1c',
+        '#fef08a'
+      );
+    }
   }
 
   // Proper Finish Line Gantry at finishDistanceMeters
@@ -2226,6 +2456,179 @@ function drawRoadArches(
     getRoadCenterY,
     finishDistanceMeters
   );
+}
+
+function drawKmZeroMarker(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  roadThickness: number,
+  getRoadCenterY: (dist: number) => number,
+  kmZeroDistanceMeters: number
+) {
+  const screenX = cameraX + (kmZeroDistanceMeters - cameraDistance) * pixelsPerMeter;
+  if (screenX < -220 || screenX > width + 220) return;
+
+  const yCenter = getRoadCenterY(kmZeroDistanceMeters);
+  const deltaD = 0.5;
+  const yAhead = getRoadCenterY(kmZeroDistanceMeters + deltaD);
+  const yBehind = getRoadCenterY(kmZeroDistanceMeters - deltaD);
+  const tilt = Math.atan2(yAhead - yBehind, 2 * deltaD * pixelsPerMeter);
+
+  ctx.save();
+  ctx.translate(screenX, yCenter);
+  ctx.rotate(tilt);
+
+  // Crisp painted white/red KM 0 road line
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(-3, -roadThickness / 2, 6, roadThickness);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(-1, -roadThickness / 2, 2, roadThickness);
+
+  // Roadside Commissaire KM 0 Flagpole & Arch Sign
+  const vergeY = -roadThickness / 2;
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(-2, vergeY - 46, 4, 46);
+
+  // Waving red/amber flag
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(2, vergeY - 45, 16, 10);
+  ctx.fillStyle = '#fef08a';
+  ctx.fillRect(6, vergeY - 42, 6, 4);
+
+  // Compact overhead KM 0 sign
+  ctx.fillStyle = '#b91c1c';
+  ctx.fillRect(-44, vergeY - 64, 92, 18);
+  ctx.strokeStyle = '#fef08a';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(-44, vergeY - 64, 92, 18);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 8px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(`KM 0 · LIVE (${(kmZeroDistanceMeters / 1000).toFixed(2)}km)`, 2, vergeY - 52);
+
+  ctx.restore();
+}
+
+function drawPixelPaceCar(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  zoom: number,
+  roadThickness: number,
+  getRoadCenterY: (dist: number) => number,
+  paceCar: NeutralPaceCarState
+) {
+  if (!paceCar.visible) return;
+  const screenX = cameraX + (paceCar.distance - cameraDistance) * pixelsPerMeter;
+  if (screenX < -160 || screenX > width + 160) return;
+
+  const yCenter = getRoadCenterY(paceCar.distance);
+  const yBase = yCenter + paceCar.laneOffset * (roadThickness * 0.28);
+  const deltaD = 0.6;
+  const yAhead = getRoadCenterY(paceCar.distance + deltaD);
+  const yBehind = getRoadCenterY(paceCar.distance - deltaD);
+  const tilt = Math.atan2(yAhead - yBehind, 2 * deltaD * pixelsPerMeter);
+
+  const scale = Math.max(0.7, Math.min(1.38, zoom));
+  const fadeAlpha = paceCar.active
+    ? 1
+    : Math.max(0, Math.min(1, 1 - Math.max(0, paceCar.exitElapsedSec - 1.9) / 1.1));
+  if (fadeAlpha <= 0.02) return;
+
+  ctx.save();
+  ctx.globalAlpha = fadeAlpha;
+  ctx.translate(screenX, yBase);
+  ctx.rotate(tilt);
+  ctx.scale(scale, scale);
+
+  // Road contact shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+  ctx.fillRect(-30, -2, 60, 5);
+
+  // Main Red Commissaire Sedan / Estate Body
+  ctx.fillStyle = '#991b1b'; // lower chassis trim
+  ctx.fillRect(-29, -11, 58, 7);
+  ctx.fillStyle = '#dc2626'; // vibrant Tour Direttore crimson
+  ctx.fillRect(-28, -16, 55, 8);
+  ctx.fillStyle = '#ef4444'; // hood highlight
+  ctx.fillRect(10, -17, 17, 3);
+
+  // Cabin & Dark Tinted Glass
+  ctx.fillStyle = '#b91c1c';
+  ctx.fillRect(-21, -24, 34, 9);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(-19, -22, 12, 6); // rear side window
+  ctx.fillRect(-4, -22, 14, 6); // front windshield / side window
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(6, -21, 3, 4); // windshield glare
+
+  // Official White Racing Door Stripe
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(-25, -13, 48, 2);
+
+  // Headlight & Taillight
+  ctx.fillStyle = '#fef08a';
+  ctx.fillRect(26, -13, 3, 3);
+  ctx.fillStyle = '#fca5a5';
+  ctx.fillRect(-29, -13, 2, 3);
+
+  // Roof Beacon Lightbar (alternating amber flash)
+  const flashOn = Math.floor(Date.now() / 240) % 2 === 0;
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(-8, -27, 12, 3);
+  ctx.fillStyle = flashOn ? '#fef08a' : '#f59e0b';
+  ctx.fillRect(-7, -27, 5, 3);
+  ctx.fillStyle = flashOn ? '#f59e0b' : '#fef08a';
+  ctx.fillRect(-2, -27, 5, 3);
+
+  // Commissaire Flag on Rear Roof
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(-18, -32, 1.5, 8);
+  ctx.fillStyle = paceCar.active ? '#ef4444' : '#f8fafc';
+  ctx.fillRect(-25, -32, 7, 5);
+
+  // Rotating Wheels & Alloy Spokes
+  const wheelAngle = (paceCar.distance * 2.8) % (Math.PI * 2);
+  const wheelXs = [-16, 15];
+  for (const wx of wheelXs) {
+    ctx.fillStyle = '#09090b';
+    ctx.beginPath();
+    ctx.arc(wx, -4, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.arc(wx, -4, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(wx + Math.cos(wheelAngle) * 2.5, -4 + Math.sin(wheelAngle) * 2.5);
+    ctx.lineTo(wx - Math.cos(wheelAngle) * 2.5, -4 - Math.sin(wheelAngle) * 2.5);
+    ctx.stroke();
+  }
+
+  // Compact Pixel Badge Above Car
+  const tagText = paceCar.active
+    ? `PACE CAR · ${Math.round(paceCar.powerWatts)}W`
+    : 'KM 0 · LIVE!';
+  ctx.font = 'bold 8px monospace';
+  const tagW = Math.max(76, ctx.measureText(tagText).width + 10);
+  ctx.fillStyle = paceCar.active ? 'rgba(15, 23, 42, 0.88)' : 'rgba(185, 28, 28, 0.92)';
+  ctx.fillRect(-tagW / 2, -46, tagW, 12);
+  ctx.strokeStyle = paceCar.active ? '#f59e0b' : '#fef08a';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-tagW / 2, -46, tagW, 12);
+  ctx.fillStyle = '#fef08a';
+  ctx.textAlign = 'center';
+  ctx.fillText(tagText, 0, -37.5);
+
+  ctx.restore();
 }
 
 function drawSingleArch(
@@ -2576,6 +2979,46 @@ function drawProperFinishGantry(
 }
 
 /**
+ * Resolves the active emoticon badge rendered above a rider sprite.
+ * Persistent low-harmony alert badges only pin continuously in team races; in non-team races
+ * harmony emoticons only display while rider.statusEmojiTimer keeps rider.statusEmoji active.
+ */
+export interface NameCardRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Computes the aligned bounding box for a rider's overhead status emoji badge so that
+ * its top edge aligns with the bottom edge of the rider's name card and its left edge
+ * aligns with the left edge of the rider's name card.
+ */
+export function getRiderOverheadBadgeRect(
+  nameCard: NameCardRect,
+  badgeWidth: number = 18,
+  badgeHeight: number = 16
+): NameCardRect {
+  return {
+    x: nameCard.x,
+    y: nameCard.y + nameCard.height,
+    width: badgeWidth,
+    height: badgeHeight,
+  };
+}
+
+export function getRiderActiveBadgeEmoji(rider: RiderState): string | null {
+  const isBrokenHarmony =
+    rider.raceMode === 'team' &&
+    !(rider.isPlayer && rider.isTrainerControlled !== false) &&
+    rider.posture !== 'super-tuck' &&
+    ((rider.harmony !== undefined && rider.harmony < 35) ||
+      (rider.harmony !== undefined && rider.harmony < 50 && rider.targetRole === 'pull'));
+  return rider.statusEmoji || (isBrokenHarmony ? '😠' : null);
+}
+
+/**
  * Draws an individual retro pixel-art cyclist sprite with pedaling legs, bike tubes, jersey, and animations
  */
 function drawPixelCyclist(
@@ -2708,7 +3151,9 @@ function drawPixelCyclist(
   ctx.lineTo(pedalLeftX, pedalLeftY);
   ctx.stroke();
 
-  const isWinnerCelebrating = Boolean(rider.hasFinished && rider.finishRank === 1);
+  const isWinnerCelebrating = Boolean(
+    rider.raceMode !== 'group-ride' && rider.hasFinished && rider.finishRank === 1
+  );
 
   // Hip point based on posture (1st-place winner sits upright for victory salute)
   let hipX = seatTubeTopX;
@@ -2839,6 +3284,7 @@ function drawPixelCyclist(
 
   // 6. Overhead HUD Indicator / Rider Last Name Badges & Paceline Tags
   const lastName = getRiderLastName(rider.name);
+  let nameCardRect: NameCardRect;
 
   if (isSelected || rider.isPlayer) {
     // Player / Selected camera target glowing chevron
@@ -2857,12 +3303,13 @@ function drawPixelCyclist(
     const badgeW = Math.max(34, textW + 8);
     const badgeH = 11;
     const badgeY = headY - 31;
+    nameCardRect = { x: -badgeW / 2, y: badgeY, width: badgeW, height: badgeH };
 
     ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-    ctx.fillRect(-badgeW / 2, badgeY, badgeW, badgeH);
+    ctx.fillRect(nameCardRect.x, nameCardRect.y, nameCardRect.width, nameCardRect.height);
     ctx.strokeStyle = rider.isPlayer ? '#f59e0b' : '#38bdf8';
     ctx.lineWidth = 1.2;
-    ctx.strokeRect(-badgeW / 2, badgeY, badgeW, badgeH);
+    ctx.strokeRect(nameCardRect.x, nameCardRect.y, nameCardRect.width, nameCardRect.height);
 
     ctx.fillStyle = rider.isPlayer ? '#fde047' : '#e0f2fe';
     ctx.textAlign = 'center';
@@ -2889,13 +3336,14 @@ function drawPixelCyclist(
     const badgeW = Math.max(26, textW + 6);
     const badgeH = 10;
     const badgeY = headY - 21;
+    nameCardRect = { x: -badgeW / 2, y: badgeY, width: badgeW, height: badgeH };
 
     const isSquadMate = Boolean(rider.isUserTeam);
     ctx.fillStyle = isSquadMate ? 'rgba(12, 74, 110, 0.88)' : 'rgba(15, 23, 42, 0.85)';
-    ctx.fillRect(-badgeW / 2, badgeY, badgeW, badgeH);
+    ctx.fillRect(nameCardRect.x, nameCardRect.y, nameCardRect.width, nameCardRect.height);
     ctx.strokeStyle = isSquadMate ? '#38bdf8' : 'rgba(255, 255, 255, 0.22)';
     ctx.lineWidth = isSquadMate ? 1.2 : 1;
-    ctx.strokeRect(-badgeW / 2, badgeY, badgeW, badgeH);
+    ctx.strokeRect(nameCardRect.x, nameCardRect.y, nameCardRect.width, nameCardRect.height);
 
     ctx.fillStyle = isSquadMate ? '#e0f2fe' : '#f8fafc';
     ctx.textAlign = 'center';
@@ -2939,24 +3387,19 @@ function drawPixelCyclist(
   }
 
   // 7. Expressive Emoticon Bubble & Angry Cooperation Alert Badge
-  // Persistent angry emoji if rider harmony or group harmony has dropped (< 35) or strained puller (< 50)
-  const isBrokenHarmony =
-    !(rider.isPlayer && rider.isTrainerControlled !== false) &&
-    rider.posture !== 'super-tuck' &&
-    ((rider.harmony !== undefined && rider.harmony < 35) ||
-      (rider.harmony !== undefined && rider.harmony < 50 && rider.targetRole === 'pull'));
-  const activeEmoji = rider.statusEmoji || (isBrokenHarmony ? '😠' : null);
+  const activeEmoji = getRiderActiveBadgeEmoji(rider);
 
   if (activeEmoji) {
+    const emoRect = getRiderOverheadBadgeRect(nameCardRect, 18, 16);
     const isAngry = activeEmoji === '😠' || activeEmoji === '💢' || activeEmoji === '😤';
     ctx.fillStyle = isAngry ? 'rgba(254, 242, 242, 0.95)' : 'rgba(255, 255, 255, 0.95)';
     ctx.strokeStyle = isAngry ? '#dc2626' : '#334155';
     ctx.lineWidth = isAngry ? 1.5 : 1;
-    ctx.fillRect(10, headY - 28, 18, 16);
-    ctx.strokeRect(10, headY - 28, 18, 16);
+    ctx.fillRect(emoRect.x, emoRect.y, emoRect.width, emoRect.height);
+    ctx.strokeRect(emoRect.x, emoRect.y, emoRect.width, emoRect.height);
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(activeEmoji, 19, headY - 16);
+    ctx.fillText(activeEmoji, emoRect.x + emoRect.width / 2, emoRect.y + 12);
   }
 
   // 8. Speech Bubble (when talking or rotating)

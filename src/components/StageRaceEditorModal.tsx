@@ -714,6 +714,33 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               </div>
             </div>
           )}
+          {tour.id === 'cro-race-2026' && (
+            <div className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-500 via-sky-300 to-[#a49540] h-24 sm:h-28">
+              <img
+                src="/assets/backgrounds/croatia/far.png"
+                alt=""
+                className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+              />
+              <img
+                src="/assets/backgrounds/croatia/mid.png"
+                alt="CRO Race 2026 - Croatian Coast & Inland Hills"
+                className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-pixel text-[10px] bg-red-700 text-white border border-sky-300 px-1.5 py-0.5">
+                    🇭🇷 CRO RACE 2026
+                  </span>
+                  <span className="font-pixel text-[10px] text-amber-300">
+                    6 STAGES · ADRIATIC COAST &amp; MT. UČKA TO ZAGREB
+                  </span>
+                </div>
+                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
+                  Trogir · Pag – Novalja · Labin · Kršan – Rijeka · Ozalj – Sveta Nedelja · Zagreb
+                </div>
+              </div>
+            </div>
+          )}
           <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden">
           {/* Left Rail: Stages Roster */}
           <div className="w-full lg:w-72 flex-shrink-0 flex flex-col gap-2 overflow-y-auto pr-1">

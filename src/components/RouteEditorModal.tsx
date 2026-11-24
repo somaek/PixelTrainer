@@ -163,6 +163,16 @@ export const THEME_OPTIONS: Array<{
     landColor: '#15803d',
     accentHex: '#0284c7',
   },
+  {
+    id: 'croatia',
+    label: 'Croatia Adriatic (CRO)',
+    shortLabel: 'Croatia',
+    description: 'Summer blue sky, Adriatic coast & karst peaks, stone walls, cypresses & golden-olive hills',
+    skyFrom: '#0284c7',
+    skyTo: '#bae6fd',
+    landColor: '#a49540',
+    accentHex: '#a49540',
+  },
 ];
 
 export const SURFACE_OPTIONS: Array<{

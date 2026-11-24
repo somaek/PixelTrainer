@@ -45,6 +45,7 @@ function summarizeThemes(route: CourseRoute): string {
     coastal: 'Coastal',
     kyushu: 'Kyushu Fall',
     gyeongnam: 'Gyeongnam Coast',
+    croatia: 'Croatia Adriatic',
   };
   const set = new Set<string>();
   for (const s of route.sectors) {

@@ -76,15 +76,19 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   if (orderedSquad.length === 0) return null;
 
   const teamTitle = orderedSquad[0]?.team || 'WorldTour Squad';
+  const isGroupRide = orderedSquad.some((r) => r.raceMode === 'group-ride');
 
-  const useThreeColumns = orderedSquad.length >= 3;
+  const useFourColumns = isGroupRide && orderedSquad.length > 6;
+  const useThreeColumns = !useFourColumns && orderedSquad.length >= 3;
 
   return (
     <div
       data-testid="hud-teammates-grid"
       aria-label="Squad Teammates Panel"
       className={`absolute bottom-2 left-2.5 z-20 ${
-        useThreeColumns
+        useFourColumns
+          ? 'w-[375px] sm:w-[640px] lg:w-[700px]'
+          : useThreeColumns
           ? 'w-[375px] sm:w-[600px] lg:w-[660px]'
           : 'w-[375px] sm:w-[468px] lg:w-[535px]'
       } bg-stone-950/92 border-2 border-stone-700 px-2 py-1.5 text-amber-50 font-mono shadow-lg select-none`}
@@ -96,16 +100,26 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
             style={{ backgroundColor: orderedSquad[0]?.jerseyColor || '#f59e0b' }}
           />
           <span className="text-xs font-bold uppercase tracking-wider text-amber-400 truncate">
-            Squad · {teamTitle}
+            {isGroupRide ? `Group Ride · ${teamTitle}` : `Squad · ${teamTitle}`}
           </span>
         </div>
         <span className="text-[11px] text-stone-400 shrink-0">
-          {orderedSquad.length} {orderedSquad.length === 1 ? 'RIDER' : 'RIDERS'}
+          {isGroupRide
+            ? `${orderedSquad.length} TEAMMATES · 30s PULLS`
+            : `${orderedSquad.length} ${orderedSquad.length === 1 ? 'RIDER' : 'RIDERS'}`}
         </span>
       </div>
 
-      {/* Teammates Grid Underneath the Road (3 columns = 2 rows for 5-rider squads) */}
-      <div className={`grid ${useThreeColumns ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
+      {/* Teammates Grid Underneath the Road (4 columns = 3 compact rows for 11-rider group rides; 3 columns = 2 rows for 5-rider squads) */}
+      <div
+        className={`grid ${
+          useFourColumns
+            ? 'grid-cols-2 sm:grid-cols-4 gap-1'
+            : useThreeColumns
+            ? 'grid-cols-2 sm:grid-cols-3 gap-1.5'
+            : 'grid-cols-2 gap-1.5'
+        }`}
+      >
         {orderedSquad.map((r) => {
           const isPlayerRider = r.isPlayer;
           const isTrainerRider = Boolean(r.isPlayer && r.isTrainerControlled);
@@ -114,6 +128,14 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           const surname = getRiderLastName(r.name);
           const roleText = formatRoleLabel(r);
           const jobTag = getStageJobShortTag(r.stageJob);
+
+          const trainingPhaseLabel = r.hasFinished
+            ? 'DONE'
+            : r.pacelinePhase === 'pulling'
+            ? 'PULL'
+            : r.pacelinePhase === 'rotating-off'
+            ? 'ROT'
+            : 'DRAFT';
 
           const wPct = Math.max(
             0,
@@ -124,6 +146,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           return (
             <button
               key={r.id}
+              data-phase={trainingPhaseLabel}
               type="button"
               data-testid={isPlayerRider ? 'teammate-card-player' : `teammate-card-${r.id}`}
               onClick={() => onSelectControlRider(r.id)}
@@ -134,15 +157,17 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   ? `${r.name} (Chosen rider — AI-controlled in Simulation Mode; click to focus camera)`
                   : `Click to focus camera on teammate ${r.name}`
               }
-              className={`w-full px-1.5 py-1 text-left transition-colors cursor-pointer flex flex-col gap-0.5 border ${
+              className={`w-full px-1.5 ${useFourColumns ? 'py-0.5' : 'py-1'} text-left transition-colors cursor-pointer flex flex-col gap-0.5 border ${
                 isPlayerRider
                   ? 'bg-amber-950/85 border-amber-400'
                   : isCameraFocused
                   ? 'bg-sky-950/80 border-sky-400'
+                  : r.pacelinePhase === 'pulling' && isGroupRide
+                  ? 'bg-emerald-950/60 hover:bg-emerald-900/60 border-emerald-500/80'
                   : 'bg-stone-900/90 hover:bg-stone-800/90 border-stone-700 hover:border-stone-500'
               }`}
             >
-              {/* Row 1: Swatch + Surname + Role · #Rank + Status */}
+              {/* Row 1: Swatch + Surname + Paceline Phase (Group Ride) OR #Rank + Role (Race) */}
               <div className="flex items-center justify-between gap-1 leading-tight">
                 <div className="flex items-center gap-1 min-w-0">
                   <span
@@ -156,37 +181,60 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   >
                     {surname}
                   </span>
-                  <span className="text-[10px] text-stone-400 shrink-0">{roleText}</span>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0 tabular-nums">
-                  <span
-                    className={`text-xs font-bold ${
-                      rank === 1
-                        ? 'text-amber-300'
-                        : rank <= 5
-                        ? 'text-emerald-300'
-                        : 'text-stone-200'
-                    }`}
-                  >
-                    #{rank}
-                  </span>
-                  {isPlayerRider ? (
-                    <span className="text-[10px] bg-amber-400 text-stone-950 px-1 font-bold uppercase">
-                      {isTrainerRider ? 'YOU' : jobTag || 'AI'}
-                    </span>
-                  ) : (
-                    <span className="text-[10px] text-stone-400 uppercase">
-                      {r.hasFinished
-                        ? 'FIN'
-                        : jobTag
-                        ? jobTag
-                        : r.targetRole === 'super-tuck'
-                        ? 'tuck'
-                        : r.targetRole}
-                    </span>
+                  {!isGroupRide && (
+                    <span className="text-[10px] text-stone-400 shrink-0">{roleText}</span>
                   )}
                 </div>
+
+                {isGroupRide ? (
+                  <div className="flex items-center gap-1 shrink-0 tabular-nums">
+                    <span className="text-[10px] text-stone-400">
+                      {Math.round(r.power)}W
+                    </span>
+                    <span
+                      className={`text-[10px] px-1 font-bold uppercase ${
+                        r.pacelinePhase === 'pulling'
+                          ? 'bg-emerald-500 text-stone-950'
+                          : r.pacelinePhase === 'rotating-off'
+                          ? 'bg-sky-700 text-white'
+                          : isPlayerRider
+                          ? 'bg-amber-400 text-stone-950'
+                          : 'text-stone-400'
+                      }`}
+                    >
+                      {isTrainerRider ? 'YOU' : trainingPhaseLabel}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1 shrink-0 tabular-nums">
+                    <span
+                      className={`text-xs font-bold ${
+                        rank === 1
+                          ? 'text-amber-300'
+                          : rank <= 5
+                          ? 'text-emerald-300'
+                          : 'text-stone-200'
+                      }`}
+                    >
+                      #{rank}
+                    </span>
+                    {isPlayerRider ? (
+                      <span className="text-[10px] bg-amber-400 text-stone-950 px-1 font-bold uppercase">
+                        {isTrainerRider ? 'YOU' : jobTag || 'AI'}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-stone-400 uppercase">
+                        {r.hasFinished
+                          ? 'FIN'
+                          : jobTag
+                          ? jobTag
+                          : r.targetRole === 'super-tuck'
+                          ? 'tuck'
+                          : r.targetRole}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Row 2: Trainer-controlled player shows Trainer Watts; AI riders (including Sim Mode chosen rider) show W' & Glycogen */}

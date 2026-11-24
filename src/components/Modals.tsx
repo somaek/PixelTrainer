@@ -272,6 +272,7 @@ interface PauseModalProps {
   onOpenLeaderboard: () => void;
   onReturnToTitle?: () => void;
   isStageRace?: boolean;
+  isGroupRide?: boolean;
   onSaveAndExitTour?: () => void;
   fitSummary?: FitSummaryStats;
   onDownloadFit?: () => string | null;
@@ -283,6 +284,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onOpenLeaderboard,
   onReturnToTitle,
   isStageRace = false,
+  isGroupRide = false,
   onSaveAndExitTour,
   fitSummary,
   onDownloadFit,
@@ -293,9 +295,13 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/75 flex items-center justify-center p-4">
       <div className="pixel-box max-w-sm w-full p-5 bg-[#fff8e7] text-center">
-        <h2 className="font-pixel text-[19px] text-amber-950 mb-1">⏸️ RACE PAUSED</h2>
+        <h2 className="font-pixel text-[19px] text-amber-950 mb-1">
+          {isGroupRide ? '⏸️ GROUP RIDE PAUSED' : '⏸️ RACE PAUSED'}
+        </h2>
         <p className="font-mono text-sm text-stone-700 mb-4">
-          Simulation physics and riders are paused.
+          {isGroupRide
+            ? 'Training paceline and physics are paused.'
+            : 'Simulation physics and riders are paused.'}
         </p>
 
         <div className="space-y-2 font-pixel text-[13px]">
@@ -303,14 +309,16 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             onClick={onResume}
             className="pixel-btn w-full bg-emerald-600 hover:bg-emerald-500 text-white py-2.5 cursor-pointer"
           >
-            RESUME RACE (ESC / P)
+            {isGroupRide ? 'RESUME RIDE (ESC / P)' : 'RESUME RACE (ESC / P)'}
           </button>
-          <button
-            onClick={onOpenLeaderboard}
-            className="pixel-btn w-full bg-amber-200 hover:bg-amber-300 text-stone-900 py-2.5 cursor-pointer"
-          >
-            VIEW LEADERBOARD
-          </button>
+          {!isGroupRide && (
+            <button
+              onClick={onOpenLeaderboard}
+              className="pixel-btn w-full bg-amber-200 hover:bg-amber-300 text-stone-900 py-2.5 cursor-pointer"
+            >
+              VIEW LEADERBOARD
+            </button>
+          )}
           {hasFitData && onDownloadFit && (
             <button
               type="button"
@@ -346,7 +354,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             onClick={onRestart}
             className="pixel-btn w-full bg-red-600 hover:bg-red-500 text-white py-2 cursor-pointer"
           >
-            RESTART STAGE
+            {isGroupRide ? 'RESTART GROUP RIDE' : 'RESTART STAGE'}
           </button>
           {onReturnToTitle && (
             <button
@@ -478,61 +486,82 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
     return `${m}m ${s.toString().padStart(2, '0')}s`;
   };
 
-  const isPodium = playerRank <= 3;
+  const isGroupRide = player.raceMode === 'group-ride';
+  const isPodium = !isGroupRide && playerRank <= 3;
 
   return (
     <div className="fixed inset-0 z-50 bg-stone-950/85 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="pixel-box max-w-xl w-full p-5 bg-[#fff8e7] text-center my-auto max-h-[92vh] flex flex-col">
+      <div
+        data-testid={isGroupRide ? 'group-ride-complete-modal' : 'victory-modal'}
+        className="pixel-box max-w-xl w-full p-5 bg-[#fff8e7] text-center my-auto max-h-[92vh] flex flex-col"
+      >
         {/* Ribbon */}
-        <div className="inline-block bg-amber-500 border-2 border-amber-950 px-3 py-1 font-pixel text-[13px] text-amber-950 mb-1 mx-auto shadow-xs">
-          {isPodium ? '🏆 STAGE PODIUM CELEBRATION 🏆' : '🏁 OFFICIAL STAGE RESULTS 🏁'}
+        <div
+          className={`inline-block border-2 px-3 py-1 font-pixel text-[13px] mb-1 mx-auto shadow-xs ${
+            isGroupRide
+              ? 'bg-emerald-600 border-emerald-950 text-white'
+              : 'bg-amber-500 border-amber-950 text-amber-950'
+          }`}
+        >
+          {isGroupRide
+            ? '🤝 TEAM GROUP RIDE COMPLETE'
+            : isPodium
+            ? '🏆 STAGE PODIUM CELEBRATION 🏆'
+            : '🏁 OFFICIAL STAGE RESULTS 🏁'}
         </div>
 
         <h2 className="font-pixel text-[22px] sm:text-[26px] text-stone-950 mb-0.5">
-          {playerRank === 1 ? '🥇 STAGE VICTORY!' : `FINISHED ${playerRank}TH PLACE`}
+          {isGroupRide
+            ? 'TRAINING RIDE FINISHED'
+            : playerRank === 1
+            ? '🥇 STAGE VICTORY!'
+            : `FINISHED ${playerRank}TH PLACE`}
         </h2>
         <p className="font-mono text-sm text-stone-700 mb-3">
           {activeRouteName} ({stageDistanceKm.toFixed(1)} km)
+          {isGroupRide ? ` · ${allRiders.length} ${player.team || 'Team'} Riders` : ''}
         </p>
 
-        {/* Pixel Podium Graphic (Using Rider Last Names) */}
-        <div className="flex items-end justify-center gap-2 mb-3 h-28 border-b-2 border-amber-950 pb-1 flex-shrink-0">
-          {/* 2nd Place */}
-          <div className="flex flex-col items-center">
-            <span className="text-xs">🥈</span>
-            <span className="font-mono text-xs font-bold truncate max-w-[92px] text-stone-800" title={second?.name}>
-              {second?.lastName || '2nd'}
-            </span>
-            <div className="w-18 bg-slate-400 border-2 border-amber-950 h-16 flex flex-col items-center justify-center font-pixel text-[13px] text-white shadow-xs">
-              <span>2nd</span>
-              <span className="text-[10px] font-mono text-slate-100">{second?.deltaText || '+0:04'}</span>
+        {/* Pixel Podium Graphic (Race Modes Only — omitted for non-competitive Group Ride) */}
+        {!isGroupRide && (
+          <div className="flex items-end justify-center gap-2 mb-3 h-28 border-b-2 border-amber-950 pb-1 flex-shrink-0">
+            {/* 2nd Place */}
+            <div className="flex flex-col items-center">
+              <span className="text-xs">🥈</span>
+              <span className="font-mono text-xs font-bold truncate max-w-[92px] text-stone-800" title={second?.name}>
+                {second?.lastName || '2nd'}
+              </span>
+              <div className="w-18 bg-slate-400 border-2 border-amber-950 h-16 flex flex-col items-center justify-center font-pixel text-[13px] text-white shadow-xs">
+                <span>2nd</span>
+                <span className="text-[10px] font-mono text-slate-100">{second?.deltaText || '+0:04'}</span>
+              </div>
             </div>
-          </div>
 
-          {/* 1st Place */}
-          <div className="flex flex-col items-center">
-            <span className="text-base animate-bounce">👑</span>
-            <span className="font-mono text-xs font-black text-amber-950 truncate max-w-[100px]" title={winner?.name}>
-              {winner?.lastName || 'Winner'}
-            </span>
-            <div className="w-22 bg-amber-400 border-2 border-amber-950 h-22 flex flex-col items-center justify-center font-pixel text-[15px] text-amber-950 font-bold shadow-xs">
-              <span>1st</span>
-              <span className="text-[10px] font-mono text-amber-900 font-bold">STAGE WIN</span>
+            {/* 1st Place */}
+            <div className="flex flex-col items-center">
+              <span className="text-base animate-bounce">👑</span>
+              <span className="font-mono text-xs font-black text-amber-950 truncate max-w-[100px]" title={winner?.name}>
+                {winner?.lastName || 'Winner'}
+              </span>
+              <div className="w-22 bg-amber-400 border-2 border-amber-950 h-22 flex flex-col items-center justify-center font-pixel text-[15px] text-amber-950 font-bold shadow-xs">
+                <span>1st</span>
+                <span className="text-[10px] font-mono text-amber-900 font-bold">STAGE WIN</span>
+              </div>
             </div>
-          </div>
 
-          {/* 3rd Place */}
-          <div className="flex flex-col items-center">
-            <span className="text-xs">🥉</span>
-            <span className="font-mono text-xs font-bold truncate max-w-[92px] text-stone-800" title={third?.name}>
-              {third?.lastName || '3rd'}
-            </span>
-            <div className="w-18 bg-amber-700 border-2 border-amber-950 h-12 flex flex-col items-center justify-center font-pixel text-[13px] text-white shadow-xs">
-              <span>3rd</span>
-              <span className="text-[10px] font-mono text-amber-100">{third?.deltaText || '+0:12'}</span>
+            {/* 3rd Place */}
+            <div className="flex flex-col items-center">
+              <span className="text-xs">🥉</span>
+              <span className="font-mono text-xs font-bold truncate max-w-[92px] text-stone-800" title={third?.name}>
+                {third?.lastName || '3rd'}
+              </span>
+              <div className="w-18 bg-amber-700 border-2 border-amber-950 h-12 flex flex-col items-center justify-center font-pixel text-[13px] text-white shadow-xs">
+                <span>3rd</span>
+                <span className="text-[10px] font-mono text-amber-100">{third?.deltaText || '+0:12'}</span>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {/* Player Performance Quick Metrics */}
         <div className="pixel-box-sm p-2 bg-amber-100/90 font-mono text-xs grid grid-cols-4 gap-1.5 text-center mb-3 flex-shrink-0">
@@ -592,73 +621,106 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
           </div>
         )}
 
-        {/* Full Stage Classification Results List with Time Deltas */}
-        <div className="text-left flex-1 min-h-[160px] max-h-[300px] flex flex-col border border-amber-900/60 bg-amber-50 mb-3 overflow-hidden">
-          <div className="bg-amber-900 text-amber-100 font-pixel text-[11px] px-2.5 py-1 flex items-center justify-between flex-shrink-0">
-            <span>STAGE CLASSIFICATION · UCI TIME GAPS (&lt;3s)</span>
-            <span className="text-amber-300 font-mono text-[10px]">{finishers ? `${finishers.length}/${allRiders.length} FINISHED` : `${allRiders.length} RIDERS`}</span>
-          </div>
-
-          <div className="overflow-y-auto flex-1 font-mono text-xs divide-y divide-amber-900/15">
-            {sortedRiders.map((r) => {
-              const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : null;
-              const isLead = r.rank === 1;
-
-              return (
-                <div
-                  key={r.riderId}
-                  className={`px-2.5 py-1 flex items-center justify-between transition-colors ${
-                    r.isPlayer
-                      ? 'bg-amber-200/90 font-bold border-l-4 border-amber-600'
-                      : isLead
-                      ? 'bg-amber-100/60 font-semibold'
-                      : 'hover:bg-amber-100/40'
-                  }`}
-                >
-                  {/* Left: Rank, Flag, Name & Team */}
-                  <div className="flex items-center gap-1.5 min-w-0 pr-2">
-                    <span className="w-5 text-right font-bold font-pixel text-[11px] text-stone-700 flex-shrink-0">
-                      {medal || `${r.rank}.`}
+        {/* Non-Competitive Teammates Roster OR Full Stage Classification Results */}
+        {isGroupRide ? (
+          <div className="text-left border border-emerald-900/50 bg-emerald-50/70 mb-3 overflow-hidden">
+            <div className="bg-emerald-800 text-emerald-50 font-pixel text-[11px] px-2.5 py-1 flex items-center justify-between">
+              <span>TRAINING SQUAD · 30S PACELINE</span>
+              <span className="text-emerald-200 font-mono text-[10px]">
+                {allRiders.length} TEAMMATES
+              </span>
+            </div>
+            <div className="p-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5 font-mono text-xs max-h-[210px] overflow-y-auto">
+              {[...allRiders]
+                .sort((a, b) => (a.isPlayer === b.isPlayer ? (b.rating ?? 0) - (a.rating ?? 0) : a.isPlayer ? -1 : 1))
+                .map((r) => (
+                  <div
+                    key={r.id}
+                    className={`px-2 py-1 border flex items-center justify-between gap-1 ${
+                      r.isPlayer
+                        ? 'bg-amber-200/80 border-amber-700 font-bold'
+                        : 'bg-white border-emerald-900/20'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span className="shrink-0">{getCountryFlag(r.nationality || 'FRA')}</span>
+                      <span className="truncate text-stone-900">{r.name}</span>
+                    </div>
+                    <span className="text-[10px] text-stone-500 shrink-0 tabular-nums">
+                      {r.criticalPower}W
                     </span>
-                    <span className="text-sm flex-shrink-0">{getCountryFlag(r.nationality)}</span>
-                    <span
-                      className="w-2.5 h-2.5 border border-amber-950/40 flex-shrink-0"
-                      style={{ backgroundColor: r.jerseyColor }}
-                    />
-                    <div className="truncate">
-                      <span className="text-stone-950 font-bold">
-                        {r.lastName}
+                  </div>
+                ))}
+            </div>
+          </div>
+        ) : (
+          <div className="text-left flex-1 min-h-[160px] max-h-[300px] flex flex-col border border-amber-900/60 bg-amber-50 mb-3 overflow-hidden">
+            <div className="bg-amber-900 text-amber-100 font-pixel text-[11px] px-2.5 py-1 flex items-center justify-between flex-shrink-0">
+              <span>STAGE CLASSIFICATION · UCI TIME GAPS (&lt;3s)</span>
+              <span className="text-amber-300 font-mono text-[10px]">{finishers ? `${finishers.length}/${allRiders.length} FINISHED` : `${allRiders.length} RIDERS`}</span>
+            </div>
+
+            <div className="overflow-y-auto flex-1 font-mono text-xs divide-y divide-amber-900/15">
+              {sortedRiders.map((r) => {
+                const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : null;
+                const isLead = r.rank === 1;
+
+                return (
+                  <div
+                    key={r.riderId}
+                    className={`px-2.5 py-1 flex items-center justify-between transition-colors ${
+                      r.isPlayer
+                        ? 'bg-amber-200/90 font-bold border-l-4 border-amber-600'
+                        : isLead
+                        ? 'bg-amber-100/60 font-semibold'
+                        : 'hover:bg-amber-100/40'
+                    }`}
+                  >
+                    {/* Left: Rank, Flag, Name & Team */}
+                    <div className="flex items-center gap-1.5 min-w-0 pr-2">
+                      <span className="w-5 text-right font-bold font-pixel text-[11px] text-stone-700 flex-shrink-0">
+                        {medal || `${r.rank}.`}
                       </span>
-                      {r.isPlayer && (
-                        <span className="ml-1 text-[10px] font-pixel text-amber-900 bg-amber-300 px-1 py-0.5 border border-amber-950">
-                          YOU
+                      <span className="text-sm flex-shrink-0">{getCountryFlag(r.nationality)}</span>
+                      <span
+                        className="w-2.5 h-2.5 border border-amber-950/40 flex-shrink-0"
+                        style={{ backgroundColor: r.jerseyColor }}
+                      />
+                      <div className="truncate">
+                        <span className="text-stone-950 font-bold">
+                          {r.lastName}
                         </span>
-                      )}
-                      <span className="ml-1.5 text-[11px] text-stone-600 truncate">
-                        {r.team}
+                        {r.isPlayer && (
+                          <span className="ml-1 text-[10px] font-pixel text-amber-900 bg-amber-300 px-1 py-0.5 border border-amber-950">
+                            YOU
+                          </span>
+                        )}
+                        <span className="ml-1.5 text-[11px] text-stone-600 truncate">
+                          {r.team}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Right: Gap / Time Delta */}
+                    <div className="text-right flex-shrink-0">
+                      <span
+                        className={`font-mono text-xs px-1.5 py-0.5 rounded-xs font-bold ${
+                          isLead
+                            ? 'bg-amber-300 text-stone-950 border border-amber-800'
+                            : r.hasFinished
+                            ? 'bg-stone-800 text-amber-200'
+                            : 'bg-stone-200 text-stone-700'
+                        }`}
+                      >
+                        {r.deltaText}
                       </span>
                     </div>
                   </div>
-
-                  {/* Right: Gap / Time Delta */}
-                  <div className="text-right flex-shrink-0">
-                    <span
-                      className={`font-mono text-xs px-1.5 py-0.5 rounded-xs font-bold ${
-                        isLead
-                          ? 'bg-amber-300 text-stone-950 border border-amber-800'
-                          : r.hasFinished
-                          ? 'bg-stone-800 text-amber-200'
-                          : 'bg-stone-200 text-stone-700'
-                      }`}
-                    >
-                      {r.deltaText}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
         {downloadedFilename && (
           <div
@@ -686,7 +748,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               onClick={onClose}
               className="pixel-btn flex-1 bg-amber-200 hover:bg-amber-300 text-stone-900 font-pixel text-[13px] py-2 uppercase cursor-pointer whitespace-nowrap"
             >
-              WATCH FINISH
+              {isGroupRide ? 'VIEW ROAD' : 'WATCH FINISH'}
             </button>
           )}
           {(fitSummary?.sampleCount ?? 0) > 0 && onDownloadFit && (
@@ -709,7 +771,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             onClick={onRestartRace}
             className="pixel-btn flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-pixel text-[13px] py-2 uppercase tracking-wider cursor-pointer whitespace-nowrap"
           >
-            RACE AGAIN
+            {isGroupRide ? 'RIDE AGAIN' : 'RACE AGAIN'}
           </button>
         </div>
       </div>

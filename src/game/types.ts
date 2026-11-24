@@ -175,6 +175,7 @@ export interface RiderState {
   roleCooldown?: number;  // Cooldown timer in seconds before switching between 'pull' and 'draft'
   chaseCommitTimer?: number;// Remaining seconds of minimum chase commitment (10s default)
   chaseCooldown?: number; // Brief cooldown after finishing/aborting a chase to prevent vibrational toggling
+  harmonyBadgeCooldown?: number; // Cooldown timer in seconds preventing persistent harmony badge re-pops in non-team races
   failedAttackCount?: number; // Number of consecutive failed/caught attacks
   teamRole?: StageRaceTeamRole; // Role in Team Race / Stage Race mode
   teamTarget?: CompetitionTarget; // Competition focus ('gc' | 'kom' | 'sprint') for Leaders
@@ -183,7 +184,7 @@ export interface RiderState {
   komRank?: number; // 1-based KOM standing rank before/during stage
   sprintRank?: number; // 1-based Sprint standing rank before/during stage
   isUserTeam?: boolean; // True for all 5 riders on the player's managed squad
-  raceMode?: 'grand-tour' | 'rivals' | 'random' | 'team'; // Active race mode
+  raceMode?: 'grand-tour' | 'rivals' | 'random' | 'team' | 'group-ride'; // Active race mode
   isTeamAttacker?: boolean; // Designated AI domestique who launches 1-2 opportunistic attacks
   teamAttacksRemaining?: number; // Number of opportunistic attacks remaining
   followTargetId?: string | null; // Target rider ID to follow (in bunch sprint, chase, or attack bridge)
@@ -222,6 +223,9 @@ export interface RiderState {
   rotatingTimer?: number; // Seconds spent rotating off before auto-slotting back in
   statusEmoji: string | null;
   statusEmojiTimer: number;
+  emojiCooldowns?: Record<string, number>;
+  lastBadgeRole?: TacticalRole;
+  lastBadgeEmoji?: string | null;
   recentSpeech: string | null;
   recentSpeechTimer: number;
 }
@@ -245,7 +249,7 @@ export interface RaceFinisher {
   weightKg?: number;
 }
 
-export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu' | 'gyeongnam';
+export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu' | 'gyeongnam' | 'croatia';
 
 export interface CourseSector {
   id: string;
@@ -567,6 +571,19 @@ export interface RaceCommentary {
   distanceKm: number;
   message: string;
   importance: 'normal' | 'breakaway' | 'climb' | 'attack' | 'finish' | 'warning';
+}
+
+export interface NeutralPaceCarState {
+  active: boolean;
+  distance: number; // meters along track
+  speed: number; // m/s
+  powerWatts: number; // 250W at 0m ramping linearly to 350W at neutralEndMeters
+  massKg: number; // 65 kg
+  cdaBase: number; // 0.30 m^2
+  neutralEndMeters: number; // min(2500, totalDistanceKm * 1000 * 0.05)
+  laneOffset: number; // lateral lane (-0.72 roadside during post-KM 0 exit)
+  exitElapsedSec: number; // seconds elapsed since crossing KM 0
+  visible: boolean; // visible during neutralized rollout and brief pull-off exit
 }
 
 export interface UserPowerProfile {

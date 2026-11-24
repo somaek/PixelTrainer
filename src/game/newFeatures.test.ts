@@ -221,3 +221,41 @@ test('Tour de Kyushu routes resolve kyushu fall theme automatically and feed pix
   assert.equal(blend.fromTheme, 'kyushu');
   assert.equal(blend.toTheme, 'kyushu');
 });
+
+test('CRO Race 2026 routes resolve croatia biome automatically and feed pixelRenderer blend', () => {
+  assert.equal(
+    resolveDefaultThemeForRouteContext({ id: 'cro-race-s1', name: 'Stage 1 - CRO Race - Trogir' }),
+    'croatia'
+  );
+  assert.equal(
+    resolveDefaultThemeForRouteContext({
+      id: 'custom-gpx',
+      name: 'Coastal Stage',
+      gpxUrl: 'https://example.com/CRO%20Race%20S4%202026.gpx',
+    }),
+    'croatia'
+  );
+
+  const minimalGpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"><trk><name>CRO Race S1 2026</name><trkseg>
+  <trkpt lat="43.518" lon="16.236"><ele>8</ele></trkpt>
+  <trkpt lat="43.528" lon="16.256"><ele>62</ele></trkpt>
+  <trkpt lat="43.538" lon="16.276"><ele>12</ele></trkpt>
+</trkseg></trk></gpx>`;
+
+  const croRoute = buildCourseRouteFromGpxXml(
+    minimalGpx,
+    'Stage 1 - CRO Race - Trogir',
+    'cro-race-s1',
+    'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S1%202026%20Circuit.gpx',
+    { rawName: 'CRO Race S1 2026 Circuit', stageNumberHint: 1 }
+  );
+
+  assert.equal(croRoute.theme, 'croatia');
+  assert.ok(croRoute.sectors.length > 0);
+  assert.ok(croRoute.sectors.every((s) => s.theme === 'croatia'));
+
+  const blend = resolveSceneBlend(800, croRoute);
+  assert.equal(blend.fromTheme, 'croatia');
+  assert.equal(blend.toTheme, 'croatia');
+});

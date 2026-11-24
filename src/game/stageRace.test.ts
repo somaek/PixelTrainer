@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 
 import {
   TOUR_DE_GYEONGNAM_PRESET,
+  CRO_RACE_2026_PRESET,
   TOUR_DE_KYUSHU_PRESET,
   TOUR_DE_FRANCE_FEMMES_2026_PRESET,
   STAGE_RACE_PRESETS,
@@ -89,10 +90,25 @@ test('TOUR_DE_FRANCE_FEMMES_2026_PRESET contains all 9 official TDFF26 GPX stage
       `https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%20${i + 1}.gpx`
     );
   }
-  assert.equal(STAGE_RACE_PRESETS.length, 3);
+  assert.equal(STAGE_RACE_PRESETS.length, 4);
   assert.equal(STAGE_RACE_PRESETS[0].id, TOUR_DE_GYEONGNAM_PRESET.id);
-  assert.equal(STAGE_RACE_PRESETS[1].id, TOUR_DE_KYUSHU_PRESET.id);
-  assert.equal(STAGE_RACE_PRESETS[2].id, TOUR_DE_FRANCE_FEMMES_2026_PRESET.id);
+  assert.equal(STAGE_RACE_PRESETS[1].id, CRO_RACE_2026_PRESET.id);
+  assert.equal(STAGE_RACE_PRESETS[2].id, TOUR_DE_KYUSHU_PRESET.id);
+  assert.equal(STAGE_RACE_PRESETS[3].id, TOUR_DE_FRANCE_FEMMES_2026_PRESET.id);
+});
+
+test('CRO_RACE_2026_PRESET contains all 6 official 2026 Croatian GPX stages with commit-pinned URLs and local fallbacks', () => {
+  assert.equal(CRO_RACE_2026_PRESET.id, 'cro-race-2026');
+  assert.equal(CRO_RACE_2026_PRESET.stages.length, 6);
+  for (let i = 0; i < 6; i++) {
+    const st = CRO_RACE_2026_PRESET.stages[i];
+    assert.equal(st.stageNumber, i + 1);
+    assert.equal(st.id, `cro-race-s${i + 1}`);
+    assert.ok(st.gpxUrl?.includes('4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/'));
+    assert.ok(st.localGpxPath?.startsWith('/gpx/CRO Race 2026/'));
+    assert.ok(st.startLocation && st.finishLocation);
+  }
+  assert.equal(CRO_RACE_2026_PRESET.stages[2].isSummitFinish, true);
 });
 
 test('normalizeRouteBanners clamps bounds, sorts ascending, and deduplicates overlapping banners', () => {

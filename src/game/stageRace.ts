@@ -316,7 +316,15 @@ export function resolveDefaultThemeForRouteContext(hints?: {
   gpxUrl?: string;
 }): RouteTheme | undefined {
   if (!hints) return undefined;
-  const hay = [hints.id, hints.name, hints.raceSeriesName, hints.gpxUrl]
+  let decodedUrl = hints.gpxUrl || '';
+  if (decodedUrl) {
+    try {
+      decodedUrl = decodeURIComponent(decodedUrl);
+    } catch {
+      // keep original if malformed percent encoding
+    }
+  }
+  const hay = [hints.id, hints.name, hints.raceSeriesName, hints.gpxUrl, decodedUrl]
     .filter(Boolean)
     .join(' ');
   if (/gyeongnam|geoje|tongyeong|sacheon|namhae|changwon/i.test(hay)) {
@@ -324,6 +332,9 @@ export function resolveDefaultThemeForRouteContext(hints?: {
   }
   if (/kyushu/i.test(hay)) {
     return 'kyushu';
+  }
+  if (/croatia|\bcro[\s_-]*race\b|trogir|novalja|\bpag\b|labin|kr[sš]an|rijeka|ozalj|sveta[\s_-]*nedelja|dugo[\s_-]*selo|zagreb/i.test(hay)) {
+    return 'croatia';
   }
   return undefined;
 }
@@ -644,6 +655,99 @@ export const TOUR_DE_FRANCE_FEMMES_2026_PRESET: StageRaceDefinition = {
   ],
 };
 
+export const CRO_RACE_2026_PRESET: StageRaceDefinition = {
+  id: 'cro-race-2026',
+  name: 'CRO Race 2026',
+  description:
+    '6-stage Croatian cycling tour from the Dalmatian coast and Pag Island through Istria and over Mt. Učka to the Zagreb finale.',
+  stages: [
+    {
+      id: 'cro-race-s1',
+      stageNumber: 1,
+      name: 'Stage 1 - CRO Race - Trogir',
+      subtitle: 'Dalmatian coastal opening circuit around historic Trogir (34.3 km)',
+      startLocation: 'Trogir',
+      finishLocation: 'Trogir',
+      finishElevationM: 8,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S1%202026%20Circuit.gpx',
+      localGpxPath: '/gpx/CRO Race 2026/CRO Race S1 2026 Circuit.gpx',
+      route: null,
+    },
+    {
+      id: 'cro-race-s2',
+      stageNumber: 2,
+      name: 'Stage 2 - CRO Race - Pag-Novalja',
+      subtitle: 'Sunlit limestone ridge & crosswind coastal run across Pag Island (34.3 km)',
+      startLocation: 'Pag',
+      finishLocation: 'Novalja',
+      finishElevationM: 25,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S2%202026%201%20hour.gpx',
+      localGpxPath: '/gpx/CRO Race 2026/CRO Race S2 2026 1 hour.gpx',
+      route: null,
+    },
+    {
+      id: 'cro-race-s3',
+      stageNumber: 3,
+      name: 'Stage 3 - CRO Race - Labin',
+      subtitle: 'Steep Istrian hilltop circuit with a punchy uphill finish in Labin (36.7 km)',
+      startLocation: 'Labin',
+      finishLocation: 'Labin',
+      finishElevationM: 273,
+      isSummitFinish: true,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S3%202026%20Circuit.gpx',
+      localGpxPath: '/gpx/CRO Race 2026/CRO Race S3 2026 Circuit.gpx',
+      route: null,
+    },
+    {
+      id: 'cro-race-s4',
+      stageNumber: 4,
+      name: 'Stage 4 - CRO Race - Kršan-Rijeka',
+      subtitle: 'Queen mountain stage ascending HC Mt. Učka before the Kvarner Bay finish in Rijeka (66.7 km)',
+      startLocation: 'Kršan',
+      finishLocation: 'Rijeka',
+      finishElevationM: 9,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S4%202026.gpx',
+      localGpxPath: '/gpx/CRO Race 2026/CRO Race S4 2026.gpx',
+      route: null,
+    },
+    {
+      id: 'cro-race-s5',
+      stageNumber: 5,
+      name: 'Stage 5 - CRO Race - Ozalj-Sveta Nedelja',
+      subtitle: 'Rolling inland hills & punchy bergs through Karlovac County to Sveta Nedelja (64.4 km)',
+      startLocation: 'Ozalj',
+      finishLocation: 'Sveta Nedelja',
+      finishElevationM: 131,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S5%202026.gpx',
+      localGpxPath: '/gpx/CRO Race 2026/CRO Race S5 2026.gpx',
+      route: null,
+    },
+    {
+      id: 'cro-race-s6',
+      stageNumber: 6,
+      name: 'Stage 6 - CRO Race - Dugo Selo-Zagreb',
+      subtitle: 'Fast capital-city sprint finale from Dugo Selo into Zagreb (82.2 km)',
+      startLocation: 'Dugo Selo',
+      finishLocation: 'Zagreb',
+      finishElevationM: 112,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S6%202026.gpx',
+      localGpxPath: '/gpx/CRO Race 2026/CRO Race S6 2026.gpx',
+      route: null,
+    },
+  ],
+};
+
 export const STAGE_RACE_PRESETS: Array<{
   id: string;
   shortLabel: string;
@@ -661,6 +765,14 @@ export const STAGE_RACE_PRESETS: Array<{
     recommendedDivision: 'mens',
     preset: TOUR_DE_GYEONGNAM_PRESET,
     coverImage: '/assets/aistudio/geoje_2_20b86021.jpeg',
+  },
+  {
+    id: CRO_RACE_2026_PRESET.id,
+    shortLabel: 'CRO Race (6 Stages)',
+    badgeEmoji: '🇭🇷',
+    description: '6-stage Adriatic & inland tour across Trogir, Pag, Labin, Mt. Učka, Rijeka & Zagreb',
+    recommendedDivision: 'mens',
+    preset: CRO_RACE_2026_PRESET,
   },
   {
     id: TOUR_DE_KYUSHU_PRESET.id,
@@ -891,10 +1003,8 @@ export function buildCourseRouteFromGpxXml(
   });
   const defaultTheme: RouteTheme = contextTheme || detectedSectors[0]?.theme || 'classic';
   const themedSectors =
-    contextTheme === 'gyeongnam'
-      ? detectedSectors.map((sector) => ({ ...sector, theme: 'gyeongnam' as RouteTheme }))
-      : contextTheme === 'kyushu'
-      ? detectedSectors.map((sector) => ({ ...sector, theme: 'kyushu' as RouteTheme }))
+    contextTheme === 'gyeongnam' || contextTheme === 'kyushu' || contextTheme === 'croatia'
+      ? detectedSectors.map((sector) => ({ ...sector, theme: contextTheme }))
       : detectedSectors;
 
   const formattedFallback = formatStandardRaceRouteName(fallbackMeta);
@@ -1025,17 +1135,11 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
     name: stage.name,
     gpxUrl: stage.gpxUrl,
   });
-  if (stageTheme === 'gyeongnam') {
+  if (stageTheme === 'gyeongnam' || stageTheme === 'kyushu' || stageTheme === 'croatia') {
     built = {
       ...built,
-      theme: 'gyeongnam',
-      sectors: built.sectors.map((s) => ({ ...s, theme: 'gyeongnam' })),
-    };
-  } else if (stageTheme === 'kyushu') {
-    built = {
-      ...built,
-      theme: 'kyushu',
-      sectors: built.sectors.map((s) => ({ ...s, theme: 'kyushu' })),
+      theme: stageTheme,
+      sectors: built.sectors.map((s) => ({ ...s, theme: stageTheme })),
     };
   }
 

@@ -240,7 +240,7 @@ export function classifyRaceFromHints(hint: GpxContextHint = {}): {
   const combinedText = `${folderClean} ${hint.fileName || ''} ${hint.rawName || ''}`;
   const hasStageCue =
     detectedStageNumber !== undefined ||
-    /\b(?:Tour|Giro|Vuelta|Critérium|Criterium|Dauphine|Dauphiné|Suisse|Catalunya|Romandie|Basque|Pologne|Poland|Britain|Kyushu|Arctic|Renewi|Burgos|Luxembourg|Okinawa|Gyeongnam|TDU|TDFF|TDF)\b/i.test(
+    /\b(?:Tour|Giro|Vuelta|Critérium|Criterium|Dauphine|Dauphiné|Suisse|Catalunya|Romandie|Basque|Pologne|Poland|Britain|Kyushu|Arctic|Renewi|Burgos|Luxembourg|Okinawa|Gyeongnam|CRO|TDU|TDFF|TDF)\b/i.test(
       combinedText
     ) && /\b(?:Stage|Etape|Étape|Tappa|S\d+)\b/i.test(combinedText);
 

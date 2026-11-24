@@ -2101,9 +2101,9 @@ test('Trailing chase riders merge into cooperative paceline when another rider a
   const groups = partitionPelotonGroups(riders);
 
   const decision = updateAiRiderDecisions(chasingRouleur as RiderState, riders, groups, 1.0);
-  // Must NOT be solo 'chase'; must be 'pull' in shared paceline
+  // Must NOT be solo 'chase'; must be 'pull' in shared paceline without lingering handshake emoji
   assert.equal(decision.role, 'pull', 'Lars must merge into cooperative paceline when rider approaches within 15m');
-  assert.equal(decision.triggerEmoji, '🤝', 'Lars should display cooperative handshake emoji');
+  assert.notEqual(decision.triggerEmoji, '🤝', 'Handshake emoji should no longer be emitted');
 });
 
 test('In a healthy cooperative group (harmony 90+), riders work in the paceline and avoid premature attacks', () => {

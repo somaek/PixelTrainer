@@ -6,11 +6,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyAiDecisionEmoji,
   evaluateGroupAttackPasses,
   getGroupHarmonyAttackFactor,
   getRaceProgressAttackMultiplier,
   getRemainingBannerPointsPlaces,
   isTopTenRatedInField,
+  tickRiderEmojiCooldowns,
   updateAiRiderDecisions,
 } from './ai.ts';
 import {
@@ -22,6 +24,7 @@ import {
   updateTacticalLanes,
 } from './drafting.ts';
 import { stepPhysics } from './physics.ts';
+import { getRiderActiveBadgeEmoji, getRiderOverheadBadgeRect } from './pixelRenderer.ts';
 import { updateWPrimeBalance } from './physiology.ts';
 import {
   buildDefaultStageRaceTeamSelection,
@@ -528,3 +531,322 @@ test('Progressive attack curve & group harmony factor: low early, ramps late, hi
   assert.ok(highHarmonyFactor <= 0.20, `High harmony must strongly suppress attacks (${highHarmonyFactor})`);
   assert.ok(brokenHarmonyFactor >= 1.0, `Broken harmony unlocks full progressive attack rate (${brokenHarmonyFactor})`);
 });
+
+test('Non-team races flash harmony badges briefly instead of pinning them continuously', () => {
+  setActiveRoute(CLASSIC_ROUTE);
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const peloton = createCustomTeamPeloton(selection);
+  const group = peloton.slice(0, 6);
+
+  group.forEach((r, idx) => {
+    r.raceMode = 'random';
+    r.team = undefined;
+    r.teamRole = undefined;
+    r.stageJob = undefined;
+    r.isPlayer = idx === 0;
+    r.isUserTeam = false;
+    r.distance = 22000 - idx * 1.2;
+    r.speed = 11.0;
+    r.targetRole = idx === 1 ? 'pull' : 'draft';
+    r.harmony = 20;
+    r.wPrimeBal = r.wPrimeMax;
+    r.isBonked = false;
+    r.attackCooldown = 60; // keep on non-attack harmony tick
+    r.statusEmoji = null;
+    r.statusEmojiTimer = 0;
+    r.harmonyBadgeCooldown = 0;
+  });
+
+  const nonTeamRider = group[1];
+  const groups = partitionPelotonGroups(group, []);
+  groups[0].harmony = 20;
+
+  let badgeVisibleSeconds = 0;
+  let totalHarmonyTriggers = 0;
+  for (let tick = 0; tick < 50; tick++) {
+    const dt = 0.2;
+    const dec = updateAiRiderDecisions(nonTeamRider, group, groups, dt, undefined, CLASSIC_ROUTE.banners);
+    if (dec.triggerEmoji === '😠' || dec.triggerEmoji === '😤') {
+      totalHarmonyTriggers++;
+      nonTeamRider.statusEmoji = dec.triggerEmoji;
+      nonTeamRider.statusEmojiTimer = 1.5;
+    }
+    if (getRiderActiveBadgeEmoji(nonTeamRider) === '😠' || getRiderActiveBadgeEmoji(nonTeamRider) === '😤') {
+      badgeVisibleSeconds += dt;
+    }
+    if (nonTeamRider.statusEmojiTimer > 0) {
+      nonTeamRider.statusEmojiTimer = Math.max(0, nonTeamRider.statusEmojiTimer - dt);
+      if (nonTeamRider.statusEmojiTimer <= 0) nonTeamRider.statusEmoji = null;
+    }
+  }
+
+  assert.equal(totalHarmonyTriggers, 1, 'Non-team harmony badge should trigger once per 30s cooldown, not every tick');
+  assert.ok(
+    badgeVisibleSeconds > 0.5 && badgeVisibleSeconds <= 1.8,
+    `Non-team harmony badge must clear cleanly after brief flash (~1.5s), was visible for ${badgeVisibleSeconds.toFixed(1)}s`
+  );
+  assert.equal(getRiderActiveBadgeEmoji(nonTeamRider), null, 'Badge must stay cleared once brief timer expires');
+
+  // Team mode retains persistent broken-harmony badge when harmony < 35
+  nonTeamRider.raceMode = 'team';
+  nonTeamRider.statusEmoji = null;
+  assert.equal(getRiderActiveBadgeEmoji(nonTeamRider), '😠');
+});
+
+test('Final 10km breakaway pursuit chases hard in both non-team and team races and shrinks the gap', () => {
+  setActiveRoute(CLASSIC_ROUTE);
+  const route = CLASSIC_ROUTE;
+  const finishMeters = route.totalDistanceKm * 1000;
+
+  for (const mode of ['random', 'team'] as const) {
+    const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+    const peloton = createCustomTeamPeloton(selection);
+    if (mode === 'team') {
+      applyStageJobsToPeloton(peloton, {}, route);
+    } else {
+      peloton.forEach((r) => {
+        r.raceMode = 'random';
+        r.team = undefined;
+        r.teamRole = undefined;
+        r.stageJob = undefined;
+        r.isUserTeam = false;
+      });
+    }
+
+    // Place peloton at 7.0km to go (41.5km), breakaway duo 180m ahead
+    const chaseBase = finishMeters - 7000;
+    resetPelotonAtDistance(peloton, chaseBase, 11.6);
+
+    const brk1 = peloton.find((r) => !r.isPlayer && !r.isUserTeam)!;
+    const brk2 = peloton.find((r) => !r.isPlayer && !r.isUserTeam && r.id !== brk1.id && r.team !== brk1.team) ||
+      peloton.find((r) => !r.isPlayer && !r.isUserTeam && r.id !== brk1.id)!;
+    brk1.stageJob = 'breakaway';
+    brk2.stageJob = 'breakaway';
+    brk1.distance = chaseBase + 180;
+    brk2.distance = chaseBase + 178;
+    brk1.speed = 11.8;
+    brk2.speed = 11.8;
+
+    const player = peloton.find((r) => r.isPlayer)!;
+    player.controlMode = 'tactical';
+    player.targetRole = 'draft';
+
+    let groups = partitionPelotonGroups(peloton, []);
+    const initialGap = groups[0].leadDistance - groups[groups.length - 1].leadDistance;
+    assert.ok(initialGap >= 165, `Expected ~180m starting gap (${mode}), got ${initialGap.toFixed(1)}m`);
+
+    let hardChaseObservations = 0;
+    for (let tick = 0; tick < 600; tick++) {
+      const dt = 0.1;
+      for (const r of peloton) {
+        r.draftBenefit = calculateRiderDraft(r, peloton).draftBenefit;
+        r.currentGradient = getGradientAtDistance(r.distance);
+      }
+      groups = partitionPelotonGroups(peloton, groups);
+      updateGroupPacelines(groups, peloton, dt, mode === 'team' ? 'sit-in' : undefined);
+      updateTacticalLanes(peloton, groups);
+
+      for (const r of peloton) {
+        if (r.isPlayer) {
+          const res = calculateTacticalWattage(r, 'draft', peloton, groups);
+          r.targetPower = res.calculatedWatts;
+          r.targetRole = 'draft';
+          r.posture = 'hoods';
+        } else {
+          const ai = updateAiRiderDecisions(r, peloton, groups, dt, mode === 'team' ? 'sit-in' : undefined, route.banners);
+          r.targetRole = ai.role;
+          r.targetPower = ai.targetPower;
+          r.posture = ai.posture;
+          if (
+            r.id !== brk1.id &&
+            r.id !== brk2.id &&
+            (ai.role === 'chase' || (ai.role === 'pull' && r.pacelinePhase === 'pulling')) &&
+            ai.targetPower >= Math.round(r.criticalPower * 1.11)
+          ) {
+            hardChaseObservations++;
+          }
+        }
+        r.power += (r.targetPower - r.power) * Math.min(1, 3 * dt);
+      }
+
+      for (const r of peloton) {
+        const phys = stepPhysics({
+          speedMps: r.speed,
+          powerWatts: r.power,
+          totalMassKg: r.weightKg + r.bikeWeightKg,
+          gradient: r.currentGradient,
+          cdaBase: r.cdaBase,
+          draftReduction: r.draftBenefit,
+          posture: r.posture,
+          dtSeconds: dt,
+        });
+        r.speed = phys.nextSpeedMps;
+        r.distance += phys.distanceTraveledMeters;
+        r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 3);
+        const nextW = updateWPrimeBalance({
+          currentWPrime: r.wPrimeBal,
+          wPrimeMax: r.wPrimeMax,
+          powerWatts: r.power,
+          criticalPower: r.criticalPower,
+          dtSeconds: dt,
+        });
+        r.wPrimeBal = nextW.newWPrime;
+        if (nextW.isDepleted) r.isBonked = true;
+      }
+      applyPacelineCollisionAutoBrake(peloton, dt);
+    }
+
+    groups = partitionPelotonGroups(peloton, groups);
+    const maxBreakDist = Math.max(brk1.distance, brk2.distance);
+    const pelotonFrontDist = peloton
+      .filter((r) => r.id !== brk1.id && r.id !== brk2.id)
+      .reduce((max, r) => Math.max(max, r.distance), 0);
+    const finalGap = maxBreakDist - pelotonFrontDist;
+
+    assert.ok(
+      hardChaseObservations >= 40,
+      `Expected active >=111% CP chase/pull work in final 10km (${mode}), got ${hardChaseObservations}`
+    );
+    assert.ok(
+      finalGap < initialGap - 30,
+      `Final 10km chase must meaningfully close gap in ${mode} mode: started at ${initialGap.toFixed(1)}m, ended at ${finalGap.toFixed(1)}m`
+    );
+  }
+});
+
+test('Steady-state AI roles (bonked, attacking, chasing, rouleur pull) do not retrigger or pin status badges repeatedly', () => {
+  setActiveRoute(CLASSIC_ROUTE);
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+
+  const scenarios: Array<{
+    label: string;
+    expectedEmoji: string;
+    baseDist: number;
+    setup: (r: RiderState) => void;
+  }> = [
+    {
+      label: 'bonked',
+      expectedEmoji: '💧',
+      baseDist: 22000,
+      setup: (r) => {
+        r.isBonked = true;
+        r.bonkTimer = 25;
+        r.targetRole = 'recover';
+      },
+    },
+    {
+      label: 'attacking',
+      expectedEmoji: '⚡',
+      baseDist: 22000,
+      setup: (r) => {
+        r.isBonked = false;
+        r.targetRole = 'attack';
+        r.wPrimeBal = r.wPrimeMax;
+        r.distance = 22008;
+      },
+    },
+    {
+      label: 'chasing',
+      expectedEmoji: '🎯',
+      baseDist: 22000,
+      setup: (r) => {
+        r.isBonked = false;
+        r.targetRole = 'chase';
+        r.chaseCommitTimer = 20;
+        r.wPrimeBal = r.wPrimeMax * 0.8;
+      },
+    },
+    {
+      label: 'rouleur pulling',
+      expectedEmoji: '💨',
+      baseDist: 12000,
+      setup: (r) => {
+        r.isBonked = false;
+        r.archetype = 'rouleur';
+        r.phenotype = 'Rouleur';
+        r.targetRole = 'pull';
+      },
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const peloton = createCustomTeamPeloton(selection);
+    peloton.forEach((r, idx) => {
+      r.raceMode = 'random';
+      r.team = undefined;
+      r.teamRole = undefined;
+      r.stageJob = undefined;
+      r.isUserTeam = false;
+      r.distance = scenario.baseDist - idx * 1.2;
+      r.speed = 11.5;
+      r.harmony = 100;
+      r.statusEmoji = null;
+      r.statusEmojiTimer = 0;
+      r.emojiCooldowns = undefined;
+      r.lastBadgeRole = undefined;
+      r.lastBadgeEmoji = undefined;
+    });
+
+    const subject = peloton[1];
+    scenario.setup(subject);
+    const groups = partitionPelotonGroups(peloton, []);
+
+    let triggerCount = 0;
+    let visibleSeconds = 0;
+    const dt = 0.2;
+    for (let tick = 0; tick < 75; tick++) {
+      // 15 seconds simulated
+      const prevRole = subject.targetRole;
+      const dec = updateAiRiderDecisions(subject, peloton, groups, dt, undefined, CLASSIC_ROUTE.banners);
+      subject.targetRole = dec.role;
+      if (applyAiDecisionEmoji(subject, prevRole, dec.role, dec.triggerEmoji)) {
+        triggerCount++;
+      }
+      if (getRiderActiveBadgeEmoji(subject) === scenario.expectedEmoji) {
+        visibleSeconds += dt;
+      }
+      tickRiderEmojiCooldowns(subject, dt);
+      if (subject.statusEmojiTimer > 0) {
+        subject.statusEmojiTimer = Math.max(0, subject.statusEmojiTimer - dt);
+        if (subject.statusEmojiTimer <= 0) subject.statusEmoji = null;
+      }
+    }
+
+    assert.equal(
+      triggerCount,
+      1,
+      `${scenario.label} should trigger '${scenario.expectedEmoji}' only once over 15s of steady-state ticks, got ${triggerCount}`
+    );
+    assert.ok(
+      visibleSeconds > 0.5 && visibleSeconds <= 2.3,
+      `${scenario.label} badge '${scenario.expectedEmoji}' must clear within ~2s instead of lingering (visible ${visibleSeconds.toFixed(1)}s)`
+    );
+    assert.equal(
+      getRiderActiveBadgeEmoji(subject),
+      null,
+      `${scenario.label} badge must be cleared after brief display window`
+    );
+  }
+});
+
+test('Overhead emoji badge aligns top to name card bottom and left edge to name card left edge', () => {
+  const playerCard = { x: -34, y: -65, width: 68, height: 11 };
+  const playerBadge = getRiderOverheadBadgeRect(playerCard);
+  assert.equal(playerBadge.x, playerCard.x, 'Player badge left edge must align with name card left edge');
+  assert.equal(
+    playerBadge.y,
+    playerCard.y + playerCard.height,
+    'Player badge top edge must align with name card bottom edge'
+  );
+
+  const aiCard = { x: -18, y: -55, width: 36, height: 10 };
+  const aiBadge = getRiderOverheadBadgeRect(aiCard);
+  assert.equal(aiBadge.x, aiCard.x, 'AI badge left edge must align with name card left edge');
+  assert.equal(
+    aiBadge.y,
+    aiCard.y + aiCard.height,
+    'AI badge top edge must align with name card bottom edge'
+  );
+});
+
+
