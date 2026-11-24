@@ -154,7 +154,7 @@ test('computeSmoothedPower averages samples within the trailing window', () => {
   assert.equal(computeSmoothedPower(samples, 10000, 1), 0);
 });
 
-test('sanitizeUserPowerProfile clamps invalid CP, sprint, and optional W\' ranges', () => {
+test('sanitizeUserPowerProfile clamps invalid CP, sprint, optional W\', and drivetrain gears', () => {
   const s = sanitizeUserPowerProfile({
     enabled: true,
     userCpWatts: 320,
@@ -162,6 +162,8 @@ test('sanitizeUserPowerProfile clamps invalid CP, sprint, and optional W\' range
     userWPrimeJoules: 24000,
     trainerDifficultyPercent: 140,
     powerSmoothingSeconds: 3,
+    maxChainringTeeth: 70, // clamped to 60
+    minCogTeeth: 7, // clamped to 9
   });
   assert.equal(s.enabled, true);
   assert.equal(s.userCpWatts, 320);
@@ -169,4 +171,10 @@ test('sanitizeUserPowerProfile clamps invalid CP, sprint, and optional W\' range
   assert.equal(s.userWPrimeJoules, 24000);
   assert.equal(s.trainerDifficultyPercent, 100);
   assert.equal(s.powerSmoothingSeconds, 3);
+  assert.equal(s.maxChainringTeeth, 60);
+  assert.equal(s.minCogTeeth, 9);
+
+  const defaults = sanitizeUserPowerProfile({});
+  assert.equal(defaults.maxChainringTeeth, 50);
+  assert.equal(defaults.minCogTeeth, 11);
 });

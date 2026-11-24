@@ -11,6 +11,7 @@ import {
   TacticalRole,
   TeamOrder,
   CourseBanner,
+  KomCategory,
 } from './types.ts';
 import { getSectorAtDistance, getActiveRoute } from './track.ts';
 import {
@@ -18,10 +19,17 @@ import {
   calculateRegulatedPullWattage,
   getActiveTeamPullingDomsInGroup,
   isTeamPelotonGroup,
+  isTopTenRatedInField,
+  isLowThreatEarlyBreakawayGroup,
   getDesignatedControllingPacerIdsForGroup,
   pickClearLaneOffset,
   canSafelyMergeToCenter,
+  getRiderByIdMap,
+  getPelotonGroupLookup,
+  PelotonGroupLookup,
 } from './drafting.ts';
+
+export { isTopTenRatedInField };
 import {
   tryClaimRaceComment,
   pickAndClaimRaceComment,
@@ -30,9 +38,103 @@ import { calculateDraftFollowWattage, calculateSprintPower, BIKE_LENGTH } from '
 import { createPeloton, hasPhenotype, isLeaderTeamRole } from './roster.ts';
 import { GEL_COOLDOWN_SECONDS, GEL_GLYCOGEN_RESTORE_PERCENT } from './nutrition.ts';
 import { analyzeStageProfile } from './stageTactics.ts';
+import { KOM_POINTS_BY_CATEGORY, SPRINT_BANNER_POINTS } from './stageRace.ts';
 
 export function createInitialRiders(playerRiderId?: string): RiderState[] {
   return createPeloton(playerRiderId || "pro-tadej-pogacar");
+}
+
+export function getBannerTotalPointsPlaces(banner: { type: 'sprint' | 'kom'; category?: string }): number {
+  if (banner.type === 'sprint') {
+    return SPRINT_BANNER_POINTS.length;
+  }
+  const cat = (banner.category || 'cat3') as KomCategory;
+  return KOM_POINTS_BY_CATEGORY[cat]?.length ?? 3;
+}
+
+export function getRemainingBannerPointsPlaces(
+  banner: { type: 'sprint' | 'kom'; category?: string; distanceKm: number },
+  allRiders: Pick<RiderState, 'distance'>[]
+): number {
+  const totalPlaces = getBannerTotalPointsPlaces(banner);
+  const bannerMeters = banner.distanceKm * 1000;
+  let crossedCount = 0;
+  for (let i = 0; i < allRiders.length; i++) {
+    if (allRiders[i].distance >= bannerMeters) {
+      crossedCount++;
+    }
+  }
+  return Math.max(0, totalPlaces - crossedCount);
+}
+
+/**
+ * Computes the progressive attack likelihood multiplier based on race progress:
+ * - 0% to 10%: Very low (~0.10x to 0.18x)
+ * - 10% to 25%: Low (~0.18x to 0.35x). Restricted to breakaway job riders in team/stage races.
+ * - 25% to 50%: Smoothly ramping (~0.35x to 0.75x)
+ * - 50% to 75%: Moderate-high (~0.75x to 1.35x)
+ * - 75% to 90%: High (~1.35x to 1.90x)
+ * - 90% to 100%: Very high (~2.0x to 2.5x)
+ */
+export function getRaceProgressAttackMultiplier(
+  raceProgress: number,
+  isTeamFirstQuarter: boolean,
+  isBreakawayJob: boolean
+): number {
+  if (isTeamFirstQuarter && !isBreakawayJob) {
+    return 0.0;
+  }
+  const p = Math.max(0, Math.min(1, raceProgress));
+  if (p < 0.10) {
+    return 0.10 + (p / 0.10) * 0.08;
+  }
+  if (p < 0.25) {
+    return 0.18 + ((p - 0.10) / 0.15) * 0.17;
+  }
+  if (p < 0.50) {
+    return 0.35 + ((p - 0.25) / 0.25) * 0.40;
+  }
+  if (p < 0.75) {
+    return 0.75 + ((p - 0.50) / 0.25) * 0.60;
+  }
+  if (p < 0.90) {
+    return 1.35 + ((p - 0.75) / 0.15) * 0.55;
+  }
+  return 1.90 + ((p - 0.90) / 0.10) * 0.60;
+}
+
+/**
+ * Computes the attack likelihood factor from group harmony:
+ * - High harmony (>= 75): 0.15x (riders are much less likely to attack if in a harmonious group)
+ * - Moderate harmony (40 - 74): 0.25x -> 0.85x
+ * - Broken harmony (< 40): 1.0x (full progressive attack rate applies)
+ * - Collapsed harmony (<= 15): 1.35x (riders are frustrated and itching to attack)
+ */
+export function getGroupHarmonyAttackFactor(groupHarmony: number | undefined): number {
+  const harmony = typeof groupHarmony === 'number' && Number.isFinite(groupHarmony) ? groupHarmony : 100;
+  if (harmony >= 75) {
+    return 0.15;
+  }
+  if (harmony >= 40) {
+    const t = (75 - harmony) / 35;
+    return 0.20 + t * 0.75;
+  }
+  if (harmony > 15) {
+    return 1.0 + ((40 - harmony) / 25) * 0.25;
+  }
+  return 1.35;
+}
+
+/**
+ * Returns true only when a rider is actively controlled by a human trainer/input
+ * (`isPlayer === true` and `isTrainerControlled !== false`).
+ * In AI Simulation Mode (`isPlayer === true` with `isTrainerControlled === false`),
+ * the chosen rider rides as an AI rider and participates in all AI tactics/physiology.
+ */
+export function isHumanControlledRider(
+  rider: Pick<RiderState, 'isPlayer' | 'isTrainerControlled'>
+): boolean {
+  return Boolean(rider.isPlayer && rider.isTrainerControlled !== false);
 }
 
 /**
@@ -43,7 +145,7 @@ export function isLowThreatEarlyGcDomestique(
   attacker: RiderState,
   raceProgress?: number
 ): boolean {
-  if (attacker.isPlayer || attacker.teamRole !== 'domestique') return false;
+  if (isHumanControlledRider(attacker) || attacker.teamRole !== 'domestique') return false;
   const activeRoute = getActiveRoute();
   const totalDistMeters = Math.max(1000, (activeRoute?.totalDistanceKm || 48.5) * 1000);
   const progress = raceProgress ?? Math.max(0, Math.min(1, attacker.distance / totalDistMeters));
@@ -133,7 +235,13 @@ export function getLeadOutTrainRiders(
 ): RiderState[] {
   if (!teamName) return [];
   const eligible = groupRiders.filter((m) => {
-    if (m.team !== teamName || m.teamRole !== 'domestique' || m.isPlayer || m.isBonked || m.hasFinished) {
+    if (
+      m.team !== teamName ||
+      m.teamRole !== 'domestique' ||
+      isHumanControlledRider(m) ||
+      m.isBonked ||
+      m.hasFinished
+    ) {
       return false;
     }
     if (m.isPullOrderRecovering) return false;
@@ -157,7 +265,7 @@ export function updateGroup1LeaderTracking(
   dtSeconds: number
 ): void {
   if (groups.length === 0) return;
-  const riderById = new Map(riders.map((r) => [r.id, r]));
+  const riderById = getRiderByIdMap(riders);
   for (let gIdx = 0; gIdx < groups.length; gIdx++) {
     const group = groups[gIdx];
     for (const id of group.riderIds) {
@@ -176,10 +284,25 @@ export function updateGroup1LeaderTracking(
 /**
  * Determines if an attacking rider represents a dangerous GC, rival, or high-threat move
  * that the peloton and rivals must actively mark and chase.
+ * In the first 25% of a Team/Stage race, only riders rated in the top 10 of the field
+ * trigger chasing; non-top-10 early attackers are left to breakaway contenders.
  */
-export function isDangerousAttacker(attacker: RiderState, raceProgress?: number): boolean {
-  if (attacker.isPlayer) return true;
-  if (isLowThreatEarlyGcDomestique(attacker, raceProgress)) return false;
+export function isDangerousAttacker(
+  attacker: RiderState,
+  raceProgress?: number,
+  allRiders?: RiderState[]
+): boolean {
+  const activeRoute = getActiveRoute();
+  const totalDistKm = activeRoute?.totalDistanceKm ?? 48.5;
+  const totalDistMeters = Math.max(1000, totalDistKm * 1000);
+  const progress = raceProgress ?? Math.max(0, Math.min(1, attacker.distance / totalDistMeters));
+
+  if (attacker.raceMode === 'team' && totalDistKm > 10 && progress < 0.25) {
+    return isTopTenRatedInField(attacker, allRiders);
+  }
+
+  if (isHumanControlledRider(attacker)) return true;
+  if (isLowThreatEarlyGcDomestique(attacker, progress)) return false;
   if (attacker.isRival) return true;
   if (
     attacker.teamRole === 'leader' ||
@@ -192,44 +315,30 @@ export function isDangerousAttacker(attacker: RiderState, raceProgress?: number)
   return false;
 }
 
-function getProtectedLeaderForJob(
-  rider: RiderState,
-  allRiders: RiderState[]
-): RiderState | undefined {
-  if (rider.stageJob === 'protect-leader') {
-    return allRiders.find((r) => r.team === rider.team && r.teamRole === 'leader');
-  }
-  if (rider.stageJob === 'protect-secondary') {
-    return allRiders.find((r) => r.team === rider.team && r.teamRole === 'secondary-leader');
-  }
-  if (rider.stageJob === 'protect-third') {
-    return allRiders.find((r) => r.team === rider.team && r.teamRole === 'third-leader');
-  }
-  return undefined;
-}
-
 function shouldProtectorDropBack(
   rider: RiderState,
   protectedLeader: RiderState | undefined,
-  allRiders: RiderState[],
+  lookup: PelotonGroupLookup,
   groups: PelotonGroup[],
   myGroupIdxGlobal: number,
   isSolo: boolean,
   distToGoMeters: number
 ): boolean {
   if (!protectedLeader || protectedLeader.hasFinished || distToGoMeters <= 800) return false;
-  const protectedGroupIdx = groups.findIndex((g) => g.riderIds.includes(protectedLeader.id));
+  const protectedGroupIdx = lookup.groupIdxByRiderId.get(protectedLeader.id) ?? -1;
 
   if (protectedGroupIdx !== -1 && myGroupIdxGlobal !== -1 && myGroupIdxGlobal < protectedGroupIdx) {
     const myGroup = groups[myGroupIdxGlobal];
     const protectedGroup = groups[protectedGroupIdx];
-    const myGroupTail = myGroup
-      ? Math.min(
-          ...myGroup.riderIds
-            .map((id) => allRiders.find((r) => r.id === id)?.distance)
-            .filter((d): d is number => typeof d === 'number')
-        )
-      : rider.distance;
+    let myGroupTail = rider.distance;
+    if (myGroup) {
+      const gRiders = lookup.groupRidersByIdx[myGroupIdxGlobal];
+      let minDist = Infinity;
+      for (let i = 0; i < gRiders.length; i++) {
+        if (gRiders[i].distance < minDist) minDist = gRiders[i].distance;
+      }
+      if (Number.isFinite(minDist)) myGroupTail = minDist;
+    }
     const interGroupGap = myGroupTail - (protectedGroup?.leadDistance ?? protectedLeader.distance);
     if (interGroupGap >= 24.0) {
       return true;
@@ -247,12 +356,10 @@ function shouldProtectorDropBack(
   // only finish an already-active Z1 drop-back until physically behind the front riders of the group behind.
   // Never snap into Z1 drop-back merely from riding slightly ahead inside the same group!
   if (protectedGroupIdx !== -1 && myGroupIdxGlobal === protectedGroupIdx && rider.targetRole === 'recover') {
-    const protectedGroup = groups[protectedGroupIdx];
-    const packPeers = protectedGroup.riderIds
-      .map((id) => allRiders.find((r) => r.id === id))
+    const protectedGroupRiders = lookup.groupRidersByIdx[protectedGroupIdx];
+    const packPeers = protectedGroupRiders
       .filter(
-        (r): r is RiderState =>
-          !!r &&
+        (r) =>
           r.id !== rider.id &&
           !(r.targetRole === 'recover' && r.distance > protectedLeader.distance + 4)
       )
@@ -329,14 +436,16 @@ export function triggerTacticalAttackResponse(
   totalDistanceKm?: number
 ): AttackReactionResult {
   const attacker = allRiders.find((r) => r.id === attackerId);
-  if (!attacker) {
+  if (!attacker || attacker.attackReactionTargetId) {
     return { isDangerous: false, reactingRiderIds: [], reactingRiderNames: [] };
   }
 
   const activeRoute = getActiveRoute();
   const totalDistKm = totalDistanceKm ?? activeRoute?.totalDistanceKm ?? 48.5;
   const raceProgress = Math.max(0, Math.min(1, attacker.distance / Math.max(1000, totalDistKm * 1000)));
-  const isDangerous = isDangerousAttacker(attacker, raceProgress);
+  const isTeamFirstQuarter = attacker.raceMode === 'team' && totalDistKm > 10 && raceProgress < 0.25;
+  const attackerIsTop10 = isTopTenRatedInField(attacker, allRiders);
+  const isDangerous = isDangerousAttacker(attacker, raceProgress, allRiders);
 
   // Early-race conservation: In the first 3.5 km on real courses, peloton rides conservatively
   // and does not panic-chase or send rivals jumping across early moves
@@ -353,18 +462,21 @@ export function triggerTacticalAttackResponse(
     }
   }
 
-  // Low-threat / GC-distant early domestiques: peloton lets them slip away cleanly;
-  // only other domestiques holding 'breakaway' instructions may jump to join the move.
+  // Low-threat / GC-distant early domestiques or non-top-10 first-25% attackers:
+  // peloton lets them slip away cleanly; only riders holding 'breakaway' instructions may jump to join.
   if (!isDangerous) {
-    if (isLowThreatEarlyGcDomestique(attacker, raceProgress) && attackerGroup) {
+    const allowBreakawayJoin =
+      attackerGroup &&
+      ((isTeamFirstQuarter && !attackerIsTop10) || isLowThreatEarlyGcDomestique(attacker, raceProgress));
+    if (allowBreakawayJoin && attackerGroup) {
       const breakReactors = allRiders
         .filter((r) => {
           if (!attackerGroup!.riderIds.includes(r.id)) return false;
-          if (r.id === attackerId || r.isPlayer || r.isBonked) return false;
+          if (r.id === attackerId || isHumanControlledRider(r) || r.isBonked) return false;
           if (r.team && r.team === attacker.team) return false;
           if (r.stageJob !== 'breakaway') return false;
           const wRatio = r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
-          if (wRatio < 0.60) return false;
+          if (wRatio < 0.55) return false;
           if (r.attackCooldown && r.attackCooldown > 0) return false;
           if (r.raceMode === 'team' && r.team) {
             const myGrpIdx = groups.findIndex((g) => g.id === attackerGroup!.id);
@@ -384,6 +496,8 @@ export function triggerTacticalAttackResponse(
       const jumpIds: string[] = [];
       const jumpNames: string[] = [];
       for (const reactor of breakReactors) {
+        reactor.attackReactionTargetId = attacker.id;
+        reactor.followTargetId = attacker.id;
         if (forceJump) {
           reactor.targetRole = 'attack';
           reactor.posture = 'drops';
@@ -418,7 +532,7 @@ export function triggerTacticalAttackResponse(
   // Candidates to react: non-teammates in the group who aren't the attacker or player
   const candidates = allRiders.filter((r) => {
     if (!attackerGroup!.riderIds.includes(r.id)) return false;
-    if (r.id === attackerId || r.isPlayer || r.isBonked) return false;
+    if (r.id === attackerId || isHumanControlledRider(r) || r.isBonked) return false;
     if (r.team && r.team === attacker.team) return false;
 
     // Team Race cohesion: if this candidate already has a teammate attacking, chasing, or ahead in a front group,
@@ -453,6 +567,10 @@ export function triggerTacticalAttackResponse(
     const wRatio = (r.wPrimeMax && r.wPrimeMax > 0) ? r.wPrimeBal / r.wPrimeMax : 1.0;
     if (wRatio < 0.60) return false;
 
+    if (isTeamFirstQuarter && !attackerIsTop10 && r.stageJob !== 'breakaway') {
+      return false;
+    }
+
     if (isTeamPeloton) {
       const isProtector =
         r.stageJob === 'protect-leader' ||
@@ -470,7 +588,11 @@ export function triggerTacticalAttackResponse(
         r.stageJob === 'protect-sprint' ||
         isMarker
       ) {
-        return isMarkedRivalForJob(r, attacker) || (r.stageJob === 'protect-gc' && raceProgress >= 0.85);
+        return (
+          isMarkedRivalForJob(r, attacker) ||
+          (isTeamFirstQuarter && attackerIsTop10) ||
+          (r.stageJob === 'protect-gc' && raceProgress >= 0.85)
+        );
       }
 
       if (r.stageJob === 'earn-sprint-points' && raceProgress < 0.70) {
@@ -500,6 +622,8 @@ export function triggerTacticalAttackResponse(
     const ratingFactor = Math.min(0.35, Math.max(0, ((jumper.rating ?? 35) - 35) * 0.03));
     const jumpProb = 0.55 + ratingFactor;
     if (forceJump || Math.random() < jumpProb) {
+      jumper.attackReactionTargetId = attacker.id;
+      jumper.followTargetId = attacker.id;
       if (forceJump) {
         jumper.targetRole = 'attack';
         jumper.posture = 'standing';
@@ -548,11 +672,13 @@ export function triggerTacticalAttackResponse(
       if (chaser.isUserTeam) continue; // Managed by player Team Orders
       const isMarkerMatch =
         (chaser.stageJob === 'mark-gc' || chaser.stageJob === 'mark-kom') &&
-        isMarkedRivalForJob(chaser, attacker);
+        (isMarkedRivalForJob(chaser, attacker) || (isTeamFirstQuarter && attackerIsTop10));
 
       if (isMarkerMatch && wRatio >= 0.45 && offChaseCooldown) {
         chaser.targetRole = 'chase';
         chaser.chaseCommitTimer = 10.0;
+        chaser.attackReactionTargetId = attacker.id;
+        chaser.followTargetId = attacker.id;
         chaser.statusEmoji = '🎯';
         chaser.statusEmojiTimer = 2.5;
         if (!groupSpokeThisEvent && !chaser.recentSpeech) {
@@ -587,6 +713,8 @@ export function triggerTacticalAttackResponse(
       if (forceJump || isNaturalChaser || Math.random() < 0.70) {
         chaser.targetRole = 'chase';
         chaser.chaseCommitTimer = 10.0;
+        chaser.attackReactionTargetId = attacker.id;
+        chaser.followTargetId = attacker.id;
         chaser.statusEmoji = '🎯';
         chaser.statusEmojiTimer = 2.5;
         if (!groupSpokeThisEvent && !chaser.recentSpeech) {
@@ -610,6 +738,367 @@ export function triggerTacticalAttackResponse(
   };
 }
 
+export interface PassAttackReactionEvent {
+  attackerId: string;
+  attackerName: string;
+  reactorId: string;
+  reactorName: string;
+  reactionType: 'jump' | 'chase';
+  isDangerous: boolean;
+}
+
+/**
+ * Tracks 1-based position numbers within each PelotonGroup and triggers realistic intra-group
+ * attack reactions ONLY when a primary attacker physically passes a rider by position number
+ * (or for Position 2-3 right behind a Position-1 attacker). Prevents pack-wide chain reactions.
+ */
+export function evaluateGroupAttackPasses(
+  allRiders: RiderState[],
+  groups: PelotonGroup[],
+  dtSeconds: number,
+  totalDistanceKm?: number
+): PassAttackReactionEvent[] {
+  const events: PassAttackReactionEvent[] = [];
+  const activeRoute = getActiveRoute();
+  const totalDistKm = totalDistanceKm ?? activeRoute?.totalDistanceKm ?? 48.5;
+  const totalDistMeters = Math.max(1000, totalDistKm * 1000);
+
+  // Decay per-attacker pass cooldowns and clear stale reaction markers
+  for (const r of allRiders) {
+    if (r.passedAttackCooldowns) {
+      for (const key of Object.keys(r.passedAttackCooldowns)) {
+        const nextVal = r.passedAttackCooldowns[key] - dtSeconds;
+        if (nextVal <= 0) {
+          delete r.passedAttackCooldowns[key];
+        } else {
+          r.passedAttackCooldowns[key] = nextVal;
+        }
+      }
+    }
+    if (r.targetRole !== 'attack' && r.targetRole !== 'chase' && r.attackReactionDelay === undefined) {
+      r.attackReactionTargetId = undefined;
+    }
+    if (r.targetRole !== 'attack') {
+      r.frontAttackProcessed = false;
+    }
+    if (r.hasFinished) {
+      r.groupPosition = undefined;
+      r.prevGroupId = undefined;
+      r.prevGroupPosition = undefined;
+    }
+  }
+
+  const lookup = getPelotonGroupLookup(allRiders, groups);
+
+  for (let groupIdx = 0; groupIdx < groups.length; groupIdx++) {
+    const group = groups[groupIdx];
+    const groupRiders = lookup.groupRidersByIdx[groupIdx]
+      .filter((r) => !r.hasFinished)
+      .sort((a, b) => b.distance - a.distance || a.bib - b.bib);
+
+    groupRiders.forEach((r, idx) => {
+      r.groupPosition = idx + 1;
+    });
+
+    if (groupRiders.length < 2) {
+      for (const r of groupRiders) {
+        r.prevGroupId = group.id;
+        r.prevGroupPosition = r.groupPosition;
+      }
+      continue;
+    }
+
+    const isTeamPeloton = lookup.isTeamPelotonByIdx[groupIdx];
+    const controllingPacerIds = isTeamPeloton
+      ? getDesignatedControllingPacerIdsForGroup(group, allRiders, groups)
+      : new Set<string>();
+
+    // Only PRIMARY attackers trigger pass evaluations; riders jumping in response do NOT trigger chain waves.
+    const primaryAttackers = groupRiders.filter(
+      (a) => a.targetRole === 'attack' && !a.attackReactionTargetId && !a.isBonked
+    );
+
+    for (const attacker of primaryAttackers) {
+      const raceProgress = Math.max(0, Math.min(1, attacker.distance / totalDistMeters));
+      const rolloutFloorM = Math.min(2500, totalDistMeters * 0.05);
+      if (totalDistKm > 10 && attacker.distance < rolloutFloorM) {
+        continue;
+      }
+
+      const attackerIsTop10 = isTopTenRatedInField(attacker, allRiders);
+      const isDangerous = isDangerousAttacker(attacker, raceProgress, allRiders);
+      const isTeamFirstQuarter =
+        attacker.raceMode === 'team' && totalDistKm > 10 && raceProgress < 0.25;
+
+      let existingJumpers = groupRiders.filter(
+        (r) =>
+          r.attackReactionTargetId === attacker.id &&
+          (r.attackReactionDelay !== undefined || r.targetRole === 'attack')
+      ).length;
+      let existingChasers = groupRiders.filter(
+        (r) => r.attackReactionTargetId === attacker.id && r.targetRole === 'chase'
+      ).length;
+      let tickBehindJumpers = 0;
+      let tickBehindChasers = 0;
+      let tickPassedJumpers = 0;
+      let tickPassedChasers = 0;
+
+      const isFrontStartAttack =
+        attacker.prevGroupId === group.id &&
+        attacker.prevGroupPosition === 1 &&
+        attacker.groupPosition === 1 &&
+        !attacker.frontAttackProcessed;
+
+      for (const candidate of groupRiders) {
+        if (candidate.id === attacker.id || isHumanControlledRider(candidate) || candidate.isBonked) continue;
+        if (candidate.team && attacker.team && candidate.team === attacker.team) continue;
+        if (candidate.passedAttackCooldowns?.[attacker.id]) continue;
+        if (
+          candidate.targetRole === 'attack' ||
+          candidate.targetRole === 'chase' ||
+          candidate.attackReactionDelay !== undefined
+        ) {
+          continue;
+        }
+
+        const passedInGroup =
+          candidate.prevGroupId === group.id &&
+          attacker.prevGroupId === group.id &&
+          candidate.prevGroupPosition !== undefined &&
+          attacker.prevGroupPosition !== undefined &&
+          attacker.prevGroupPosition > candidate.prevGroupPosition &&
+          (candidate.groupPosition ?? 999) > (attacker.groupPosition ?? 999);
+
+        const immediateFrontWheelCheck =
+          isFrontStartAttack &&
+          (candidate.groupPosition ?? 999) >= 2 &&
+          (candidate.groupPosition ?? 999) <= 3 &&
+          attacker.distance - candidate.distance <= 6.0;
+
+        const behindAttackerInGroup =
+          (candidate.groupPosition ?? 999) > (attacker.groupPosition ?? 999) &&
+          attacker.distance > candidate.distance;
+
+        if (!passedInGroup && !immediateFrontWheelCheck && !behindAttackerInGroup) {
+          continue;
+        }
+
+        const isBehindSightingOnly = behindAttackerInGroup && !passedInGroup && !immediateFrontWheelCheck;
+
+        // Record pass evaluation cooldown so candidate evaluates once per attack surge
+        candidate.passedAttackCooldowns = candidate.passedAttackCooldowns || {};
+        candidate.passedAttackCooldowns[attacker.id] = 20.0;
+
+        // Team Race cohesion: skip if teammate already attacking/chasing/ahead (before final 20% unless leader stuck behind)
+        if (candidate.raceMode === 'team' && candidate.team) {
+          const myLeader = allRiders.find((m) => m.team === candidate.team && m.teamRole === 'leader');
+          const leaderGrpIdx = myLeader ? (lookup.groupIdxByRiderId.get(myLeader.id) ?? -1) : -1;
+          const isLeaderBehind = Boolean(myLeader && leaderGrpIdx > 0 && !myLeader.hasFinished);
+          const teammateBusyOrAhead = allRiders.some((m) => {
+            if (m.id === candidate.id || m.team !== candidate.team || m.hasFinished) return false;
+            if (m.targetRole === 'attack' || m.targetRole === 'chase') return true;
+            const mGrpIdx = lookup.groupIdxByRiderId.get(m.id) ?? -1;
+            return groupIdx > 0 && mGrpIdx !== -1 && mGrpIdx < groupIdx;
+          });
+          if (teammateBusyOrAhead && raceProgress < 0.80 && !isLeaderBehind) {
+            continue;
+          }
+        }
+
+        const isProtector =
+          candidate.stageJob === 'protect-leader' ||
+          candidate.stageJob === 'protect-secondary' ||
+          candidate.stageJob === 'protect-third';
+        if (isProtector) continue;
+
+        const wRatio =
+          candidate.wPrimeMax && candidate.wPrimeMax > 0
+            ? candidate.wPrimeBal / candidate.wPrimeMax
+            : 1.0;
+
+        // FIRST 25% OF TEAM / STAGE RACE:
+        // Only riders assigned stageJob === 'breakaway' react to non-top-10 attackers;
+        // if attacker is rated top 10 of the field, contenders/markers/pacers react when passed.
+        if (isTeamFirstQuarter) {
+          if (!attackerIsTop10) {
+            if (
+              candidate.stageJob === 'breakaway' &&
+              wRatio >= 0.55 &&
+              (!candidate.attackCooldown || candidate.attackCooldown <= 0) &&
+              (isBehindSightingOnly ? tickBehindJumpers < 2 && existingJumpers < 3 : tickPassedJumpers < 2 && existingJumpers < 4)
+            ) {
+              candidate.attackReactionTargetId = attacker.id;
+              candidate.followTargetId = attacker.id;
+              candidate.attackReactionDelay = 0.8 + Math.random() * 1.4;
+              candidate.statusEmoji = '⚡';
+              candidate.statusEmojiTimer = 2.0;
+              existingJumpers++;
+              if (isBehindSightingOnly) tickBehindJumpers++;
+              else tickPassedJumpers++;
+              events.push({
+                attackerId: attacker.id,
+                attackerName: attacker.name,
+                reactorId: candidate.id,
+                reactorName: candidate.name,
+                reactionType: 'jump',
+                isDangerous: false,
+              });
+            }
+            continue;
+          }
+        }
+
+        // Low-threat early domestiques (< 50%, >= 120s GC deficit) only attract breakaway joiners
+        if (!isDangerous) {
+          if (
+            isLowThreatEarlyGcDomestique(attacker, raceProgress) &&
+            candidate.stageJob === 'breakaway' &&
+            wRatio >= 0.55 &&
+            (!candidate.attackCooldown || candidate.attackCooldown <= 0) &&
+            (isBehindSightingOnly ? tickBehindJumpers < 2 && existingJumpers < 2 : tickPassedJumpers < 2 && existingJumpers < 3)
+          ) {
+            candidate.attackReactionTargetId = attacker.id;
+            candidate.followTargetId = attacker.id;
+            candidate.attackReactionDelay = 1.0 + Math.random() * 1.5;
+            candidate.statusEmoji = '⚡';
+            candidate.statusEmojiTimer = 2.0;
+            existingJumpers++;
+            if (isBehindSightingOnly) tickBehindJumpers++;
+            else tickPassedJumpers++;
+            events.push({
+              attackerId: attacker.id,
+              attackerName: attacker.name,
+              reactorId: candidate.id,
+              reactorName: candidate.name,
+              reactionType: 'jump',
+              isDangerous: false,
+            });
+          }
+          continue;
+        }
+
+        // Dangerous attack (top-10 in first 25%, or contender/leader/rival past 25%):
+        const attackerRating = attacker.rating ?? 40.0;
+        const isMarker = candidate.stageJob === 'mark-gc' || candidate.stageJob === 'mark-kom';
+        const isProtectLeaderJob =
+          candidate.stageJob === 'protect-gc' ||
+          candidate.stageJob === 'protect-kom' ||
+          candidate.stageJob === 'protect-sprint';
+        const isLeader = isLeaderTeamRole(candidate.teamRole);
+
+        const canAddJumper = isBehindSightingOnly
+          ? tickBehindJumpers < 2 && existingJumpers < 2
+          : tickPassedJumpers < 2 && existingJumpers < 4;
+
+        let canJump = false;
+        if (wRatio >= 0.60 && (!candidate.attackCooldown || candidate.attackCooldown <= 0) && canAddJumper) {
+          if (isTeamPeloton) {
+            if (isMarker || isProtectLeaderJob) {
+              canJump =
+                isMarkedRivalForJob(candidate, attacker) ||
+                (isTeamFirstQuarter && attackerIsTop10) ||
+                (candidate.stageJob === 'protect-gc' && raceProgress >= 0.85);
+            } else if (isLeader) {
+              if (candidate.stageJob === 'earn-sprint-points' && raceProgress < 0.70) {
+                canJump = false;
+              } else {
+                canJump = Boolean(
+                  candidate.isRival ||
+                    (candidate.rating ?? 0) >= attackerRating - 3.5 ||
+                    (isTeamFirstQuarter && attackerIsTop10)
+                );
+              }
+            }
+          } else {
+            canJump = Boolean(candidate.isRival || (candidate.rating ?? 0) >= attackerRating - 3.5);
+          }
+        }
+
+        if (canJump) {
+          const ratingFactor = Math.min(0.35, Math.max(0, ((candidate.rating ?? 35) - 35) * 0.03));
+          const jumpProb = 0.60 + ratingFactor;
+          if (Math.random() < jumpProb) {
+            candidate.attackReactionTargetId = attacker.id;
+            candidate.followTargetId = attacker.id;
+            candidate.attackReactionDelay = 0.8 + Math.random() * 1.7;
+            candidate.statusEmoji = '⚡';
+            candidate.statusEmojiTimer = 2.0;
+            existingJumpers++;
+            if (isBehindSightingOnly) tickBehindJumpers++;
+            else tickPassedJumpers++;
+            events.push({
+              attackerId: attacker.id,
+              attackerName: attacker.name,
+              reactorId: candidate.id,
+              reactorName: candidate.name,
+              reactionType: 'jump',
+              isDangerous: true,
+            });
+            continue;
+          }
+        }
+
+        // Chase response for markers / natural chasers / controlling pacers when passed or seen from behind
+        const offChaseCooldown = !candidate.chaseCooldown || candidate.chaseCooldown <= 0;
+        const canAddChaser = isBehindSightingOnly
+          ? tickBehindChasers < 2 && existingChasers < 2
+          : tickPassedChasers < 3 && existingChasers < 5;
+        if (wRatio >= 0.40 && offChaseCooldown && canAddChaser) {
+          let shouldChase = false;
+          if (isTeamPeloton) {
+            if (!candidate.isUserTeam) {
+              const isMarkerMatch =
+                (isMarker || isProtectLeaderJob) &&
+                (isMarkedRivalForJob(candidate, attacker) || (isTeamFirstQuarter && attackerIsTop10));
+              const isPacer = controllingPacerIds.has(candidate.id);
+              shouldChase = (isMarkerMatch && wRatio >= 0.45) || (isPacer && wRatio >= 0.35);
+            }
+          } else {
+            const isNaturalChaser =
+              candidate.teamRole === 'domestique' ||
+              hasPhenotype(candidate, 'rouleur') ||
+              hasPhenotype(candidate, 'time trialist') ||
+              candidate.archetype === 'rouleur' ||
+              Boolean(candidate.isRival);
+            shouldChase = isNaturalChaser || Math.random() < 0.55;
+          }
+
+          if (shouldChase) {
+            candidate.targetRole = 'chase';
+            candidate.chaseCommitTimer = 10.0;
+            candidate.attackReactionTargetId = attacker.id;
+            candidate.followTargetId = attacker.id;
+            candidate.statusEmoji = '🎯';
+            candidate.statusEmojiTimer = 2.5;
+            existingChasers++;
+            if (isBehindSightingOnly) tickBehindChasers++;
+            else tickPassedChasers++;
+            events.push({
+              attackerId: attacker.id,
+              attackerName: attacker.name,
+              reactorId: candidate.id,
+              reactorName: candidate.name,
+              reactionType: 'chase',
+              isDangerous: true,
+            });
+          }
+        }
+      }
+
+      if (attacker.groupPosition === 1 && attacker.prevGroupPosition === 1) {
+        attacker.frontAttackProcessed = true;
+      }
+    }
+
+    for (const r of groupRiders) {
+      r.prevGroupId = group.id;
+      r.prevGroupPosition = r.groupPosition;
+    }
+  }
+
+  return events;
+}
+
 export function updateAiRiderDecisions(
   rider: RiderState,
   allRiders: RiderState[],
@@ -629,24 +1118,34 @@ export function updateAiRiderDecisions(
     rider.chaseCooldown = Math.max(0, rider.chaseCooldown - dtSeconds);
   }
 
-  const myGroup = groups.find((g) => g.riderIds.includes(rider.id));
-  const myGroupIdx = myGroup ? groups.findIndex((g) => g.id === myGroup.id) : 0;
+  const lookup = getPelotonGroupLookup(allRiders, groups);
+  const rawGroupIdx = lookup.groupIdxByRiderId.get(rider.id);
+  const myGroup = rawGroupIdx !== undefined ? groups[rawGroupIdx] : undefined;
+  const myGroupIdx = rawGroupIdx ?? 0;
+  const myGroupMemberSet = rawGroupIdx !== undefined ? lookup.groupMemberSetByIdx[rawGroupIdx] : undefined;
   const activeRoute = getActiveRoute();
   const totalDistanceKm = activeRoute?.totalDistanceKm || 48.5;
   const distToGoMeters = Math.max(0, totalDistanceKm * 1000 - rider.distance);
   const isInsideFinal1500m = distToGoMeters <= 1500;
   const isSolo = myGroup ? myGroup.riderIds.length === 1 : true;
   const isTeamDomestique = rider.raceMode === 'team' && rider.teamRole === 'domestique' && !isSolo && !!myGroup;
+  const isMotivatedSmallLeadBreakaway =
+    rider.stageJob === 'breakaway' &&
+    myGroupIdx === 0 &&
+    (!myGroup || myGroup.riderIds.length <= 6) &&
+    !rider.isBonked;
   const wPrimeRatio = (rider.wPrimeMax && rider.wPrimeMax > 0) ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
 
-  // Hysteresis W' Energy-Saving State (< 20% trigger -> >= 30% exit)
-  // Bypassed only inside the final 1.5km; Team Race domestiques keep their 15% cutoff.
+  // Hysteresis W' Energy-Saving State (< 20% trigger -> >= 30% exit, deeper 12%->22% for breakaways in small lead groups)
+  // Bypassed only inside the final 1.5km; Team Race domestiques keep their 15%/12% cutoff.
   const wasRecovering = !!rider.isRecoveringWPrime;
-  if (rider.isBonked || isInsideFinal1500m || isTeamDomestique) {
+  const recoverEnter = isMotivatedSmallLeadBreakaway ? 0.12 : 0.20;
+  const recoverExit = isMotivatedSmallLeadBreakaway ? 0.22 : 0.30;
+  if (rider.isBonked || isInsideFinal1500m || (isTeamDomestique && !isMotivatedSmallLeadBreakaway)) {
     rider.isRecoveringWPrime = false;
-  } else if (wPrimeRatio < 0.20) {
+  } else if (wPrimeRatio < recoverEnter) {
     rider.isRecoveringWPrime = true;
-  } else if (wPrimeRatio >= 0.30) {
+  } else if (wPrimeRatio >= recoverExit) {
     rider.isRecoveringWPrime = false;
   }
   const isRecoveringTransition = wasRecovering !== !!rider.isRecoveringWPrime;
@@ -655,24 +1154,37 @@ export function updateAiRiderDecisions(
     rider,
     allRiders,
     groups,
+    lookup,
     dtSeconds,
     myGroup,
+    myGroupIdx,
     playerTeamOrder,
     upcomingBanners
   );
 
+  if (
+    decision.role !== 'attack' &&
+    decision.role !== 'chase' &&
+    rider.attackReactionDelay === undefined
+  ) {
+    rider.attackReactionTargetId = undefined;
+  }
+
   // 1. Pull <-> Draft Role Switch Cooldown (18s hysteresis)
   // Urgent roles ('attack', 'chase', 'recover', 'super-tuck'), W' recovery transitions,
-  // and active player Team Orders in-group bypass this cooldown immediately.
+  // motivated small-group breakaway riders, and active player Team Orders in-group bypass this cooldown immediately.
   const isPullOrDraftNext = decision.role === 'pull' || decision.role === 'draft';
   const isPullOrDraftPrev = rider.targetRole === 'pull' || rider.targetRole === 'draft';
   const isActiveTeamOrderedDom =
     rider.raceMode === 'team' &&
     rider.teamRole === 'domestique' &&
     Boolean(playerTeamOrder) &&
-    allRiders.some((r) => r.isPlayer && r.team === rider.team && !r.hasFinished && myGroup?.riderIds.includes(r.id));
+    Boolean(
+      myGroupMemberSet &&
+        allRiders.some((r) => r.isPlayer && r.team === rider.team && !r.hasFinished && myGroupMemberSet.has(r.id))
+    );
 
-  if (isRecoveringTransition || isActiveTeamOrderedDom) {
+  if (isRecoveringTransition || isActiveTeamOrderedDom || isMotivatedSmallLeadBreakaway) {
     rider.roleCooldown = 0;
   } else if (isPullOrDraftNext && isPullOrDraftPrev && decision.role !== rider.targetRole) {
     if (rider.roleCooldown && rider.roleCooldown > 0) {
@@ -686,10 +1198,11 @@ export function updateAiRiderDecisions(
   }
 
   // 2. Non-desperate Bonk Avoidance Governor:
-  // Riders avoid bonking (< 18% W') UNLESS inside the final 1.5km.
+  // Riders avoid bonking (< 18% W', or < 10% for motivated small-group breakaways) UNLESS inside the final 1.5km.
   const isDesperate = isInsideFinal1500m;
+  const bonkAvoidThreshold = isMotivatedSmallLeadBreakaway ? 0.10 : 0.18;
 
-  if (!isDesperate && !rider.isBonked && wPrimeRatio < 0.18) {
+  if (!isDesperate && !rider.isBonked && wPrimeRatio < bonkAvoidThreshold) {
     if (decision.role === 'attack' || decision.role === 'chase') {
       rider.chaseCommitTimer = 0;
       if (isSolo) {
@@ -727,8 +1240,10 @@ function computeAiDecision(
   rider: RiderState,
   allRiders: RiderState[],
   groups: PelotonGroup[],
+  lookup: PelotonGroupLookup,
   dtSeconds: number,
   myGroup: PelotonGroup | undefined,
+  myGroupIdxGlobal: number,
   playerTeamOrder?: TeamOrder,
   upcomingBanners?: CourseBanner[]
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
@@ -750,7 +1265,21 @@ function computeAiDecision(
   const totalDistMeters = Math.max(1000, totalDistanceKm * 1000);
   const raceProgress = Math.max(0, Math.min(1, rider.distance / totalDistMeters));
   const isQuietOpening = totalDistanceKm > 10 && raceProgress < 0.25;
-  const isPreMidpoint = totalDistanceKm > 10 && raceProgress < 0.50;
+  const hasActiveGroupPassTracking = rider.prevGroupPosition !== undefined;
+  const isTeamFirstQuarterRestricted =
+    rider.raceMode === 'team' &&
+    totalDistanceKm > 10 &&
+    raceProgress < 0.25 &&
+    rider.stageJob !== 'breakaway';
+
+  const progressAttackMultiplier = getRaceProgressAttackMultiplier(
+    raceProgress,
+    isTeamFirstQuarterRestricted,
+    rider.stageJob === 'breakaway' || hasPhenotype(rider, 'breakaway')
+  );
+  const baseHarmonyAttackFactor = getGroupHarmonyAttackFactor(myGroup?.harmony);
+  const harmonyAttackFactor = raceProgress >= 0.90 ? Math.max(1.0, baseHarmonyAttackFactor) : baseHarmonyAttackFactor;
+  const combinedAttackFactor = progressAttackMultiplier * harmonyAttackFactor;
 
   // Decrement attack cooldown timer if active
   if (rider.attackCooldown && rider.attackCooldown > 0) {
@@ -758,6 +1287,23 @@ function computeAiDecision(
   }
 
   // Tick attack reaction delay if rider decided to follow an attack (1-3s delay)
+  if (rider.attackReactionDelay !== undefined) {
+    const reactionTarget = rider.attackReactionTargetId
+      ? lookup.riderById.get(rider.attackReactionTargetId)
+      : undefined;
+    if (
+      reactionTarget &&
+      (reactionTarget.targetRole === 'draft' ||
+        reactionTarget.targetRole === 'recover' ||
+        reactionTarget.hasFinished ||
+        reactionTarget.isBonked ||
+        (isTeamFirstQuarterRestricted && !isTopTenRatedInField(reactionTarget, allRiders)))
+    ) {
+      rider.attackReactionDelay = undefined;
+      rider.attackReactionTargetId = undefined;
+    }
+  }
+
   if (rider.attackReactionDelay !== undefined) {
     rider.attackReactionDelay -= dtSeconds;
     if (rider.attackReactionDelay <= 0) {
@@ -795,11 +1341,21 @@ function computeAiDecision(
   }
 
   const distToGoMeters = Math.max(0, (totalDistanceKm - distanceKm) * 1000);
-  const ridersBehind = allRiders.filter((r) => r.id !== rider.id && r.distance < rider.distance);
-  const closestBehindDistance = ridersBehind.length > 0 ? Math.max(...ridersBehind.map((r) => r.distance)) : -Infinity;
+  let closestBehindDistance = -Infinity;
+  let hasApproachingRiderBehind15m = false;
+  for (let i = 0; i < allRiders.length; i++) {
+    const r = allRiders[i];
+    if (r.id === rider.id) continue;
+    const d = r.distance;
+    if (d < rider.distance) {
+      if (d > closestBehindDistance) closestBehindDistance = d;
+      if (rider.distance - d <= 15.0) hasApproachingRiderBehind15m = true;
+    }
+  }
   const gapOffFront = closestBehindDistance !== -Infinity ? rider.distance - closestBehindDistance : 50.0;
   const isDesperateSitu = distToGoMeters <= 1500;
   const isSoloNow = myGroup ? myGroup.riderIds.length === 1 : true;
+  const myGroupIdxForAttack = myGroupIdxGlobal;
 
   // Active attack persistence:
   // Riders who launch at >= 60% W' commit down to ~22% W' (or deeper inside final 1.5km) before backing off
@@ -829,13 +1385,40 @@ function computeAiDecision(
       };
     }
 
-    // Condition 2: Clean breakaway gap established (>= 20m ahead of chase pack)
-
-    if (gapOffFront >= 20.0) {
-      // Successfully established breakaway: reset failed attack counter and settle into steady threshold pace (Zone 4)
+    // Condition 2: Clean breakaway gap established (>= 20m ahead of chase pack / trailing group)
+    const chasingGroupGap =
+      myGroupIdxForAttack === 0 &&
+      myGroup &&
+      myGroup.riderIds.length <= 6 &&
+      groups.length >= 2
+        ? rider.distance - groups[1].leadDistance
+        : gapOffFront;
+    const isBreakEstablished = gapOffFront >= 20.0 || chasingGroupGap >= 20.0;
+    if (isBreakEstablished) {
+      // Successfully established breakaway: reset failed attack counter and settle into breakaway tempo
       rider.failedAttackCount = 0;
+      if (
+        rider.stageJob === 'breakaway' &&
+        myGroupIdxForAttack === 0 &&
+        myGroup &&
+        myGroup.riderIds.length >= 2 &&
+        myGroup.riderIds.length <= 6
+      ) {
+        const breakPull = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+        return {
+          targetPower: breakPull.calculatedWatts,
+          posture: rider.pacelinePhase === 'pulling' ? 'drops' : 'hoods',
+          role: 'pull',
+          triggerEmoji: '🔥',
+          speech: 'Breakaway established! Settle in!',
+        };
+      }
+      const settledMult =
+        rider.stageJob === 'breakaway' && myGroupIdxForAttack === 0 && (!myGroup || myGroup.riderIds.length <= 6)
+          ? 1.08
+          : 1.03;
       return {
-        targetPower: Math.round(rider.criticalPower * 1.03),
+        targetPower: Math.round(rider.criticalPower * settledMult),
         posture: 'drops',
         role: 'pull',
         triggerEmoji: '⚡',
@@ -854,31 +1437,76 @@ function computeAiDecision(
     };
   }
 
-  // Active chase persistence & Team Race squad status:
-  const myTeamLeader = rider.raceMode === 'team' ? allRiders.find((r) => r.team === rider.team && r.teamRole === 'leader') : undefined;
-  const leaderGroupIdxGlobal = myTeamLeader ? groups.findIndex((g) => g.riderIds.includes(myTeamLeader.id)) : -1;
-  const myGroupIdxGlobal = myGroup ? groups.findIndex((g) => g.id === myGroup.id) : 0;
+  // Active chase persistence & Team Race squad status (computed in single zero-allocation scan):
+  let myTeamLeader: RiderState | undefined;
+  let myTeamLeaderAnyMode: RiderState | undefined;
+  let focusedUserTeammate: RiderState | undefined;
+  let protectedLeaderEarly: RiderState | undefined;
+  let teammateAttackingAnywhere = false;
+  let teammateChasingAnywhere = false;
+  let teammateChasingAnyState = false;
+  let teammateInFrontGroup = false;
+  const isTeamModeRider = rider.raceMode === 'team';
+  const myTeamName = rider.team;
 
-  const teammateAttackingAnywhere = Boolean(
-    rider.raceMode === 'team' &&
-    rider.team &&
-    allRiders.some((r) => r.id !== rider.id && r.team === rider.team && !r.hasFinished && r.targetRole === 'attack')
-  );
-  const teammateChasingAnywhere = Boolean(
-    rider.raceMode === 'team' &&
-    rider.team &&
-    allRiders.some((r) => r.id !== rider.id && r.team === rider.team && !r.hasFinished && r.targetRole === 'chase')
-  );
-  const teammateInFrontGroup = Boolean(
-    rider.raceMode === 'team' &&
-    rider.team &&
+  if (myTeamName) {
+    for (let i = 0; i < allRiders.length; i++) {
+      const r = allRiders[i];
+      if (r.team !== myTeamName) continue;
+      if (!myTeamLeaderAnyMode && r.teamRole === 'leader') {
+        myTeamLeaderAnyMode = r;
+        if (isTeamModeRider) myTeamLeader = r;
+      }
+      if (!focusedUserTeammate && r.isPlayer && !r.hasFinished) {
+        focusedUserTeammate = r;
+      }
+      if (!protectedLeaderEarly) {
+        if (rider.stageJob === 'protect-leader' && r.teamRole === 'leader') protectedLeaderEarly = r;
+        else if (rider.stageJob === 'protect-secondary' && r.teamRole === 'secondary-leader') protectedLeaderEarly = r;
+        else if (rider.stageJob === 'protect-third' && r.teamRole === 'third-leader') protectedLeaderEarly = r;
+      }
+      if (r.id !== rider.id) {
+        if (r.targetRole === 'chase') teammateChasingAnyState = true;
+        if (isTeamModeRider && !r.hasFinished) {
+          if (r.targetRole === 'attack') teammateAttackingAnywhere = true;
+          if (r.targetRole === 'chase') teammateChasingAnywhere = true;
+          if (!teammateInFrontGroup && myGroupIdxGlobal > 0) {
+            const gIdx = lookup.groupIdxByRiderId.get(r.id) ?? -1;
+            if (gIdx !== -1 && gIdx < myGroupIdxGlobal) {
+              teammateInFrontGroup = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const leaderGroupIdxGlobal = myTeamLeader ? (lookup.groupIdxByRiderId.get(myTeamLeader.id) ?? -1) : -1;
+
+  let hasTop10RiderAhead = false;
+  let hasLargePackAhead = false;
+  if (myGroupIdxGlobal > 0) {
+    for (let gIdx = 0; gIdx < myGroupIdxGlobal; gIdx++) {
+      const gRiders = lookup.groupRidersByIdx[gIdx];
+      if (groups[gIdx].riderIds.length > 6) hasLargePackAhead = true;
+      if (!hasTop10RiderAhead) {
+        for (let k = 0; k < gRiders.length; k++) {
+          const m = gRiders[k];
+          if (!m.hasFinished && isTopTenRatedInField(m, allRiders)) {
+            hasTop10RiderAhead = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const isFirstQuarterTeamCalmBreak =
+    isTeamFirstQuarterRestricted &&
     myGroupIdxGlobal > 0 &&
-    allRiders.some((r) => {
-      if (r.id === rider.id || r.team !== rider.team || r.hasFinished) return false;
-      const gIdx = groups.findIndex((g) => g.riderIds.includes(r.id));
-      return gIdx !== -1 && gIdx < myGroupIdxGlobal;
-    })
-  );
+    !hasTop10RiderAhead &&
+    !hasLargePackAhead;
+
   const isLeaderBehindFront = Boolean(
     myTeamLeader &&
     leaderGroupIdxGlobal > 0 &&
@@ -888,17 +1516,15 @@ function computeAiDecision(
   const routeBanners = upcomingBanners ?? activeRoute?.banners ?? [];
   const stageProfile = analyzeStageProfile(activeRoute, routeBanners);
   const groupImmediatelyAhead = myGroupIdxGlobal > 0 ? groups[myGroupIdxGlobal - 1] : undefined;
+  const group0Riders = groups.length > 0 ? lookup.groupRidersByIdx[0] : [];
   const groupAheadIsTeammateBreak = Boolean(
-    rider.raceMode === 'team' &&
-    rider.team &&
+    isTeamModeRider &&
+    myTeamName &&
     myGroupIdxGlobal > 0 &&
     groups[0] &&
     groups[0].riderIds.length <= 4 &&
     groups[0].leadDistance - (myGroup?.leadDistance ?? rider.distance) > 15 &&
-    groups[0].riderIds.some((id) => {
-      const m = allRiders.find((r) => r.id === id);
-      return m && m.id !== rider.id && m.team === rider.team;
-    })
+    group0Riders.some((m) => m.id !== rider.id && m.team === myTeamName)
   );
   const hasRemainingSprintJob =
     rider.stageJob === 'earn-sprint-points' &&
@@ -907,6 +1533,7 @@ function computeAiDecision(
     rider.stageJob === 'earn-kom-points' &&
     stageProfile.lastKomKm !== null &&
     distanceKm <= stageProfile.lastKomKm + 0.15;
+  const groupAheadRiders = myGroupIdxGlobal > 0 ? lookup.groupRidersByIdx[myGroupIdxGlobal - 1] : [];
   const hasMarkedRivalInGroupAhead = Boolean(
     groupImmediatelyAhead &&
     (rider.stageJob === 'protect-gc' ||
@@ -914,13 +1541,13 @@ function computeAiDecision(
       rider.stageJob === 'protect-kom' ||
       rider.stageJob === 'mark-gc' ||
       rider.stageJob === 'mark-kom') &&
-    groupImmediatelyAhead.riderIds.some((id) => {
-      const o = allRiders.find((r) => r.id === id);
-      return o && isMarkedRivalForJob(rider, o);
-    })
+    groupAheadRiders.some(
+      (o) => isMarkedRivalForJob(rider, o) && (!isTeamFirstQuarterRestricted || isTopTenRatedInField(o, allRiders))
+    )
   );
   const hasStageJobPackBridgeNeed = Boolean(
     !groupAheadIsTeammateBreak &&
+    !isFirstQuarterTeamCalmBreak &&
     (hasRemainingSprintJob ||
       hasRemainingKomJob ||
       hasMarkedRivalInGroupAhead ||
@@ -932,11 +1559,8 @@ function computeAiDecision(
   );
   const allowTeamBridge = raceProgress >= 0.80 || isLeaderBehindFront || hasStageJobPackBridgeNeed;
 
-  const focusedUserTeammate = allRiders.find(
-    (r) => r.isPlayer && r.team === rider.team && !r.hasFinished
-  );
   const focusedGroupIdxGlobal = focusedUserTeammate
-    ? groups.findIndex((g) => g.riderIds.includes(focusedUserTeammate.id))
+    ? (lookup.groupIdxByRiderId.get(focusedUserTeammate.id) ?? -1)
     : -1;
   const inGroupPullOrder = Boolean(
     playerTeamOrder === 'chase' &&
@@ -945,22 +1569,61 @@ function computeAiDecision(
     focusedGroupIdxGlobal === myGroupIdxGlobal
   );
   const playerOrderedNonChase =
-    rider.raceMode === 'team' &&
+    isTeamModeRider &&
     rider.teamRole === 'domestique' &&
     Boolean(focusedUserTeammate) &&
     playerTeamOrder &&
     (playerTeamOrder !== 'chase' || inGroupPullOrder);
 
-  const protectedLeaderEarly = getProtectedLeaderForJob(rider, allRiders);
   const isProtectorAheadOfTarget = shouldProtectorDropBack(
     rider,
     protectedLeaderEarly,
-    allRiders,
+    lookup,
     groups,
     myGroupIdxGlobal,
     isSoloNow,
     distToGoMeters
   );
+
+  // Preempt long-range group chase lock if approaching an intermediate Sprint or KOM banner
+  // that still has unclaimed points places, so Sprint/KOM job riders contest the line!
+  const isSprintJobForChase =
+    rider.stageJob === 'earn-sprint-points' ||
+    rider.stageJob === 'protect-sprint' ||
+    (!rider.stageJob && rider.teamTarget === 'sprint');
+  const isKomJobForChase =
+    rider.stageJob === 'earn-kom-points' ||
+    rider.stageJob === 'protect-kom' ||
+    (!rider.stageJob && rider.teamTarget === 'kom');
+
+  if (isSprintJobForChase || isKomJobForChase) {
+    const nextSprintNear = isSprintJobForChase
+      ? routeBanners.find((b) => b.type === 'sprint' && b.distanceKm * 1000 > rider.distance)
+      : undefined;
+    const nextKomNear = isKomJobForChase
+      ? routeBanners.find((b) => b.type === 'kom' && b.distanceKm * 1000 > rider.distance)
+      : undefined;
+
+    const distSprintNear = nextSprintNear ? nextSprintNear.distanceKm * 1000 - rider.distance : Infinity;
+    const distKomNear = nextKomNear ? nextKomNear.distanceKm * 1000 - rider.distance : Infinity;
+
+    const sprintPointsRemain =
+      nextSprintNear && distSprintNear <= 720
+        ? getRemainingBannerPointsPlaces(nextSprintNear, allRiders) > 0
+        : false;
+    const komPointsRemain =
+      nextKomNear && distKomNear <= 950
+        ? getRemainingBannerPointsPlaces(nextKomNear, allRiders) > 0
+        : false;
+
+    if (sprintPointsRemain || komPointsRemain) {
+      rider.chaseCommitTimer = 0;
+      rider.chaseCooldown = 3.0;
+      if (rider.targetRole === 'chase') {
+        rider.targetRole = 'draft';
+      }
+    }
+  }
 
   if (rider.targetRole === 'chase' && !playerOrderedNonChase && !isProtectorAheadOfTarget && distanceKm < totalDistanceKm - 0.5) {
     // Condition 1: W' balance depleted below 20% or bonked -> abort chase immediately
@@ -986,38 +1649,46 @@ function computeAiDecision(
       };
     }
 
-    const myGroupIdxNow = myGroup ? groups.findIndex((g) => g.id === myGroup.id) : 0;
+    const myGroupIdxNow = myGroupIdxGlobal;
     const aheadGroup = myGroupIdxNow > 0 ? groups[myGroupIdxNow - 1] : undefined;
+    const aheadGroupMemberSet = myGroupIdxNow > 0 ? lookup.groupMemberSetByIdx[myGroupIdxNow - 1] : undefined;
+    const myGroupMemberSet = myGroup ? lookup.groupMemberSetByIdx[myGroupIdxNow] : undefined;
     const aheadGroupRiders = aheadGroup
-      ? aheadGroup.riderIds
-          .map((id) => allRiders.find((r) => r.id === id))
-          .filter((r): r is RiderState => !!r && !r.hasFinished)
+      ? lookup.groupRidersByIdx[myGroupIdxNow - 1].filter((r) => !r.hasFinished)
       : [];
     const healthyAheadGroupRiders = aheadGroupRiders.filter(
       (r) => !r.isBonked && r.targetRole !== 'recover' && r.pacelinePhase !== 'rotating-off'
     );
     const refAheadGroupRiders = healthyAheadGroupRiders.length > 0 ? healthyAheadGroupRiders : aheadGroupRiders;
-    const aheadGroupTailDist =
-      refAheadGroupRiders.length > 0
-        ? Math.min(...refAheadGroupRiders.map((r) => r.distance))
-        : (aheadGroup?.leadDistance ?? rider.distance);
+    let aheadGroupTailDist = aheadGroup?.leadDistance ?? rider.distance;
+    if (refAheadGroupRiders.length > 0) {
+      aheadGroupTailDist = refAheadGroupRiders[0].distance;
+      for (let k = 1; k < refAheadGroupRiders.length; k++) {
+        if (refAheadGroupRiders[k].distance < aheadGroupTailDist) {
+          aheadGroupTailDist = refAheadGroupRiders[k].distance;
+        }
+      }
+    }
     const gapToGroupAheadTail = aheadGroup ? aheadGroupTailDist - rider.distance : 0;
     const isBehindGroupAhead = Boolean(aheadGroup && gapToGroupAheadTail > 4.0);
 
-    const closestNonChasingAheadInGroup = myGroup
-      ? myGroup.riderIds
-          .map((id) => allRiders.find((r) => r.id === id))
-          .filter(
-            (r): r is RiderState =>
-              !!r &&
-              r.id !== rider.id &&
-              r.distance > rider.distance &&
-              r.targetRole !== 'chase' &&
-              r.targetRole !== 'recover' &&
-              !r.isBonked
-          )
-          .sort((a, b) => a.distance - b.distance)[0]
-      : undefined;
+    let closestNonChasingAheadInGroup: RiderState | undefined;
+    if (myGroup) {
+      const curGrpRiders = lookup.groupRidersByIdx[myGroupIdxNow];
+      for (let k = 0; k < curGrpRiders.length; k++) {
+        const r = curGrpRiders[k];
+        if (
+          r.id !== rider.id &&
+          r.distance > rider.distance &&
+          r.targetRole !== 'chase' &&
+          r.targetRole !== 'recover' &&
+          !r.isBonked &&
+          (!closestNonChasingAheadInGroup || r.distance < closestNonChasingAheadInGroup.distance)
+        ) {
+          closestNonChasingAheadInGroup = r;
+        }
+      }
+    }
     const tailGapInGroup = closestNonChasingAheadInGroup
       ? closestNonChasingAheadInGroup.distance - rider.distance
       : 0;
@@ -1028,19 +1699,32 @@ function computeAiDecision(
         (tailGapInGroup > 7.5 || (tailGapInGroup > 5.0 && excessOverGroup > 0.55))
     );
 
+    if (isFirstQuarterTeamCalmBreak) {
+      rider.chaseCommitTimer = 0;
+      const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+      return {
+        targetPower: draftEval.calculatedWatts,
+        posture: 'hoods',
+        role: 'draft',
+      };
+    }
+
     // Opponents ahead who genuinely keep a chase alive: active attackers, or solo/separate breakaway riders ahead
     // (once within 8.5m of the target group's tail, non-attacking members inside that group are already caught).
     const activeTargetsAhead = allRiders.filter((r) => {
       if (r.id === rider.id || r.distance <= rider.distance) return false;
       if (r.team && r.team === rider.team) return false;
-      const inCurrentGroup = myGroup ? myGroup.riderIds.includes(r.id) : false;
+      const inCurrentGroup = myGroupMemberSet ? myGroupMemberSet.has(r.id) : false;
       const isAlreadyCaughtPackMember = Boolean(
-        aheadGroup && aheadGroup.riderIds.includes(r.id) && gapToGroupAheadTail <= 8.5
+        aheadGroupMemberSet && aheadGroupMemberSet.has(r.id) && gapToGroupAheadTail <= 8.5
       );
       const isActivelyAttacking =
         r.targetRole === 'attack' ||
         (r.targetRole !== 'draft' && r.targetRole !== 'pull' && r.power > r.criticalPower * 1.40);
-      const isThreat = rider.raceMode === 'team' && rider.teamRole === 'domestique' ? true : isDangerousAttacker(r);
+      const isThreat =
+        rider.raceMode === 'team' && rider.teamRole === 'domestique' && !isTeamFirstQuarterRestricted
+          ? true
+          : isDangerousAttacker(r, raceProgress, allRiders);
       return isThreat && (isActivelyAttacking || (!inCurrentGroup && !isAlreadyCaughtPackMember && r.distance - rider.distance <= 100));
     });
 
@@ -1209,10 +1893,10 @@ function computeAiDecision(
   // If assigned 'protect-leader', 'protect-secondary', or 'protect-third' and still ahead
   // of the front riders of the protected leader's group, drop back at Zone 1 (~60% CP) until
   // cleanly inside the pack behind — overrides Team Orders.
-  const myTeamLeaderSafe = allRiders.find((r) => r.team === rider.team && r.teamRole === 'leader');
-  const protectedLeader = getProtectedLeaderForJob(rider, allRiders);
+  const myTeamLeaderSafe = myTeamLeaderAnyMode;
+  const protectedLeader = protectedLeaderEarly;
   const protectedGroupIdx = protectedLeader
-    ? groups.findIndex((g) => g.riderIds.includes(protectedLeader.id))
+    ? (lookup.groupIdxByRiderId.get(protectedLeader.id) ?? -1)
     : -1;
 
   if (
@@ -1220,7 +1904,7 @@ function computeAiDecision(
     shouldProtectorDropBack(
       rider,
       protectedLeader,
-      allRiders,
+      lookup,
       groups,
       myGroupIdxGlobal,
       isSolo,
@@ -1247,31 +1931,38 @@ function computeAiDecision(
     }
   }
 
+  const hasLeaderStageJob =
+    rider.stageJob === 'win-stage' ||
+    rider.stageJob === 'protect-gc' ||
+    rider.stageJob === 'gain-gc' ||
+    rider.stageJob === 'earn-sprint-points' ||
+    rider.stageJob === 'protect-sprint' ||
+    rider.stageJob === 'earn-kom-points' ||
+    rider.stageJob === 'protect-kom';
+
   // 2b. TEAM RACE MODE: Domestique AI (deferential to team leader & assigned stageJob)
-  if (rider.raceMode === 'team' && rider.teamRole === 'domestique' && !isSolo && myGroup) {
+  if (rider.raceMode === 'team' && rider.teamRole === 'domestique' && !hasLeaderStageJob && !isSolo && myGroup) {
     const myLeader = myTeamLeaderSafe;
-    const leaderGroupIdx = myLeader ? groups.findIndex((g) => g.riderIds.includes(myLeader.id)) : -1;
-    const myGroupIdx = groups.findIndex((g) => g.id === myGroup.id);
+    const leaderGroupIdx = leaderGroupIdxGlobal;
+    const myGroupIdx = myGroupIdxGlobal;
+    const myGroupRiders = lookup.groupRidersByIdx[myGroupIdx] ?? [];
 
-    const opponentAttackingInGroup = myGroup.riderIds.some((id) => {
-      const other = allRiders.find((r) => r.id === id);
-      return other && other.team !== rider.team && other.targetRole === 'attack';
-    });
-    const teammateChasing = allRiders.some(
-      (r) => r.id !== rider.id && r.team === rider.team && r.targetRole === 'chase'
-    );
+    const opponentAttackingInGroup =
+      !hasActiveGroupPassTracking &&
+      myGroupRiders.some((other) => {
+        if (other.team === rider.team || other.targetRole !== 'attack') return false;
+        if (other.attackReactionTargetId) return false;
+        if (isTeamFirstQuarterRestricted && !isTopTenRatedInField(other, allRiders)) return false;
+        return true;
+      });
+    const teammateChasing = teammateChasingAnyState;
 
-    const focusedGroupIdx = focusedUserTeammate
-      ? groups.findIndex((g) => g.riderIds.includes(focusedUserTeammate.id))
-      : -1;
+    const focusedGroupIdx = focusedGroupIdxGlobal;
     const sharesGroupWithFocusedPlayer = Boolean(
       focusedUserTeammate && focusedGroupIdx !== -1 && myGroupIdx === focusedGroupIdx
     );
 
-    const myGroupRiders = myGroup.riderIds
-      .map((id) => allRiders.find((r) => r.id === id))
-      .filter((r): r is RiderState => !!r);
-    const isLargePack = isTeamPelotonGroup(myGroupRiders);
+    const isLargePack = lookup.isTeamPelotonByIdx[myGroupIdx] ?? false;
     const controllingPacerIds = isLargePack
       ? getDesignatedControllingPacerIdsForGroup(myGroup, allRiders, groups)
       : new Set<string>();
@@ -1334,7 +2025,7 @@ function computeAiDecision(
     //    bridge up to help once >= 60s have passed since leader dropped from Group 1 (or immediately if leader was never in Group 1).
     const secondHalfLeader = protectedLeader ?? myLeader;
     const secondHalfLeaderGrpIdx = secondHalfLeader
-      ? groups.findIndex((g) => g.riderIds.includes(secondHalfLeader.id))
+      ? (lookup.groupIdxByRiderId.get(secondHalfLeader.id) ?? -1)
       : -1;
 
     if (
@@ -1384,16 +2075,21 @@ function computeAiDecision(
     // Player Team Orders (applies when domestique shares a group with the focused user teammate)
     if (sharesGroupWithFocusedPlayer && playerTeamOrder && focusedUserTeammate) {
       if (playerTeamOrder === 'sit-in') {
-        rider.isPullOrderRecovering = false;
-        if (protectedLeader && protectedGroupIdx === myGroupIdx) {
-          return computeProtectorEscortDecision(protectedLeader);
+        const allowBreakawayUnderSitIn =
+          rider.stageJob === 'breakaway' &&
+          (myGroupRiders.length > 6 || myGroupIdx === 0);
+        if (!allowBreakawayUnderSitIn) {
+          rider.isPullOrderRecovering = false;
+          if (protectedLeader && protectedGroupIdx === myGroupIdx) {
+            return computeProtectorEscortDecision(protectedLeader);
+          }
+          const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+          return {
+            targetPower: draftEval.calculatedWatts,
+            posture: 'hoods',
+            role: 'draft',
+          };
         }
-        const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
-        return {
-          targetPower: draftEval.calculatedWatts,
-          posture: 'hoods',
-          role: 'draft',
-        };
       }
       if (playerTeamOrder === 'chase') {
         // 'Lead Out' Team Order: strongest domestique (prioritizing Lead-out phenotype)
@@ -1611,7 +2307,7 @@ function computeAiDecision(
           return 0;
         };
         const teamMatesInGroup = myGroupRiders.filter((r) => {
-          if (r.team !== rider.team || r.teamRole !== 'domestique' || r.isPlayer || r.isBonked) return false;
+          if (r.team !== rider.team || r.teamRole !== 'domestique' || isHumanControlledRider(r) || r.isBonked) return false;
           if (r.attackCooldown && r.attackCooldown > 0) return false;
           const rW = r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
           return rW >= 0.45;
@@ -1906,8 +2602,9 @@ function computeAiDecision(
       }
     }
 
-    // JOB 2: 'breakaway' (seek breakaways after rollout, work together in small escapes)
+    // JOB 2: 'breakaway' (seek breakaways after rollout, work hard in small lead escapes)
     if (rider.stageJob === 'breakaway') {
+      const rolloutKm = Math.min(2.5, totalDistanceKm * 0.05);
       const breakAlreadyEstablishedUpRoad =
         groups.length >= 2 &&
         groups[0].riderIds.length >= 2 &&
@@ -1915,9 +2612,37 @@ function computeAiDecision(
         myGroupIdx > 0 &&
         groups[0].leadDistance - rider.distance > 60;
 
+      const smallBreakCanBridge =
+        myGroupIdx > 0 &&
+        groups[0] &&
+        groups[0].riderIds.length <= 3 &&
+        !teammateInFrontGroup &&
+        !teammateAttackingAnywhere &&
+        groups[0].leadDistance - rider.distance > 18 &&
+        groups[0].leadDistance - rider.distance <= 220;
+
       if (
-        distanceKm >= 3.0 &&
-        raceProgress >= 0.06 &&
+        distanceKm >= rolloutKm &&
+        raceProgress >= 0.05 &&
+        raceProgress <= 0.72 &&
+        smallBreakCanBridge &&
+        wPrimeRatio >= 0.50 &&
+        (!rider.chaseCooldown || rider.chaseCooldown <= 0)
+      ) {
+        rider.chaseCommitTimer = 10.0;
+        const chaseEval = calculateTacticalWattage(rider, 'chase', allRiders, groups);
+        return {
+          targetPower: chaseEval.calculatedWatts,
+          posture: 'drops',
+          role: 'chase',
+          triggerEmoji: '⚡',
+          speech: 'Bridging to the breakaway!',
+        };
+      }
+
+      if (
+        distanceKm >= rolloutKm &&
+        raceProgress >= 0.05 &&
         raceProgress <= 0.72 &&
         !breakAlreadyEstablishedUpRoad &&
         myGroup.riderIds.length > 4 &&
@@ -1935,16 +2660,24 @@ function computeAiDecision(
           speech: 'Jumping into the breakaway!',
         };
       }
-      if (myGroup.riderIds.length <= 6 && !rider.isBonked && wPrimeRatio >= 0.22) {
+      const isSmallLeadBreak = myGroupIdx === 0 && myGroup.riderIds.length <= 6;
+      const minWorkWPrime = isSmallLeadBreak ? 0.12 : 0.22;
+      if (myGroup.riderIds.length <= 6 && !rider.isBonked && wPrimeRatio >= minWorkWPrime) {
         const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
           targetPower: pullEval.calculatedWatts,
           posture: 'drops',
           role: 'pull',
-          triggerEmoji: '🤝',
+          triggerEmoji: isSmallLeadBreak ? '🔥' : '🤝',
         };
       }
-      if (isLargePack && isDesignatedPacer && !rider.isBonked && wPrimeRatio >= 0.22) {
+      if (
+        isLargePack &&
+        isDesignatedPacer &&
+        (breakAlreadyEstablishedUpRoad || raceProgress > 0.72) &&
+        !rider.isBonked &&
+        wPrimeRatio >= 0.22
+      ) {
         const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
           targetPower: pullEval.calculatedWatts,
@@ -1963,21 +2696,25 @@ function computeAiDecision(
 
     // JOB 3: 'mark-gc' or 'mark-kom' (shadow direct contenders, bridge to them, sit on once in their break)
     if (rider.stageJob === 'mark-gc' || rider.stageJob === 'mark-kom') {
-      const markedAttackingInGroup = myGroup.riderIds.some((id) => {
-        const other = allRiders.find((r) => r.id === id);
-        return (
-          other &&
-          isMarkedRivalForJob(rider, other) &&
-          (other.targetRole === 'attack' ||
-            (other.targetRole !== 'draft' && other.targetRole !== 'pull' && other.power > other.criticalPower * 1.38))
+      const markedAttackingInGroup =
+        !hasActiveGroupPassTracking &&
+        myGroupRiders.some(
+          (other) =>
+            !other.attackReactionTargetId &&
+            (!isTeamFirstQuarterRestricted || isTopTenRatedInField(other, allRiders)) &&
+            isMarkedRivalForJob(rider, other) &&
+            (other.targetRole === 'attack' ||
+              (other.targetRole !== 'draft' && other.targetRole !== 'pull' && other.power > other.criticalPower * 1.38))
         );
-      });
-      const markedAheadClose = allRiders.find((other) => {
-        if (!isMarkedRivalForJob(rider, other)) return false;
-        const gIdx = groups.findIndex((g) => g.riderIds.includes(other.id));
-        const gap = other.distance - rider.distance;
-        return gIdx !== -1 && gIdx < myGroupIdx && gap > 0 && gap <= 160;
-      });
+      const markedAheadClose =
+        !isFirstQuarterTeamCalmBreak &&
+        allRiders.find((other) => {
+          if (!isMarkedRivalForJob(rider, other)) return false;
+          if (isTeamFirstQuarterRestricted && !isTopTenRatedInField(other, allRiders)) return false;
+          const gIdx = lookup.groupIdxByRiderId.get(other.id) ?? -1;
+          const gap = other.distance - rider.distance;
+          return gIdx !== -1 && gIdx < myGroupIdx && gap > 0 && gap <= 160;
+        });
 
       if ((markedAttackingInGroup || markedAheadClose) && wPrimeRatio >= 0.45 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
         rider.chaseCommitTimer = 10.0;
@@ -2192,8 +2929,10 @@ function computeAiDecision(
   // 3. Solo Rider (broken away alone or dropped off the back)
   if (isSolo) {
     if (rider.isRecoveringWPrime) {
+      const soloRecoverRatio =
+        rider.stageJob === 'breakaway' && myGroupIdxGlobal === 0 && !rider.isBonked ? 0.86 : 0.75;
       return {
-        targetPower: Math.round(rider.criticalPower * 0.75),
+        targetPower: Math.round(rider.criticalPower * soloRecoverRatio),
         posture: 'hoods',
         role: 'recover',
         triggerEmoji: '💧',
@@ -2207,7 +2946,7 @@ function computeAiDecision(
     // Enforce second-half rules for solo domestiques too:
     const soloSecondHalfLeader = protectedLeader ?? myTeamLeaderSafe;
     const soloSecondHalfLeaderGrpIdx = soloSecondHalfLeader
-      ? groups.findIndex((g) => g.riderIds.includes(soloSecondHalfLeader.id))
+      ? (lookup.groupIdxByRiderId.get(soloSecondHalfLeader.id) ?? -1)
       : -1;
     const isDomestiqueSecondHalf = rider.raceMode === 'team' && rider.teamRole === 'domestique' && raceProgress >= 0.50;
     const secondHalfBlocksSoloBridge = Boolean(
@@ -2243,6 +2982,7 @@ function computeAiDecision(
               : 0.65;
     const teamAllowsSoloBridge =
       !secondHalfBlocksSoloBridge &&
+      !isFirstQuarterTeamCalmBreak &&
       (rider.raceMode !== 'team' ||
         secondHalfAllowsSoloRescue ||
         isSoloProtectorBehind ||
@@ -2312,6 +3052,16 @@ function computeAiDecision(
       };
     }
 
+    if (myGroupIdxGlobal === 0 && rider.stageJob === 'breakaway' && !rider.isBonked) {
+      const soloBreakMult = wPrimeRatio >= 0.45 ? 1.07 : wPrimeRatio >= 0.25 ? 1.02 : 0.97;
+      return {
+        targetPower: Math.round(rider.criticalPower * soloBreakMult),
+        posture: 'drops',
+        role: 'pull',
+        triggerEmoji: '🔥',
+      };
+    }
+
     let soloTargetWatts = Math.round(rider.criticalPower * 0.82);
     if (rider.archetype === 'rouleur') {
       soloTargetWatts = Math.round(rider.criticalPower * 0.90);
@@ -2339,21 +3089,20 @@ function computeAiDecision(
     (!rider.attackCooldown || rider.attackCooldown <= 0) &&
     !rider.isBonked &&
     !isQuietOpening &&
+    !isTeamFirstQuarterRestricted &&
     !teamBlocksNewAttack &&
+    combinedAttackFactor > 0 &&
     wPrimeRatio >= minWPrimeForRetry;
 
+  const myGroupRidersForSection4 = myGroup ? (lookup.groupRidersByIdx[myGroupIdxGlobal] ?? []) : [];
+
   // Check if someone in the rider's group is already actively attacking
-  const someoneAttacking = myGroup ? myGroup.riderIds.some((id) => {
-    const other = allRiders.find((r) => r.id === id);
-    return other && other.id !== rider.id && other.targetRole === 'attack';
-  }) : false;
+  const someoneAttacking = myGroup
+    ? myGroupRidersForSection4.some((other) => other.id !== rider.id && other.targetRole === 'attack')
+    : false;
 
   // Check if an approaching rider is within 15m behind who can help share the chase
-  const approachingRiderBehind = allRiders.find((r) => {
-    if (r.id === rider.id) return false;
-    const gap = rider.distance - r.distance;
-    return gap > 0 && gap <= 15.0; // Within 15m draft/bridge zone
-  });
+  const approachingRiderBehind = hasApproachingRiderBehind15m;
 
   // Early-race conservation: In the first 3.5 km (or while protecting a teammate ahead), skip reactive chasing
   const isEarlyRace = distanceKm < 3.5;
@@ -2362,12 +3111,7 @@ function computeAiDecision(
     (!teammateAttackingAnywhere && !teammateChasingAnywhere && !teammateInFrontGroup) ||
     allowTeamBridge;
 
-  const myGroupRidersForSection4 = myGroup
-    ? myGroup.riderIds
-        .map((id) => allRiders.find((r) => r.id === id))
-        .filter((r): r is RiderState => !!r)
-    : [];
-  const isLargeTeamPelotonSection4 = isTeamPelotonGroup(myGroupRidersForSection4);
+  const isLargeTeamPelotonSection4 = myGroup ? (lookup.isTeamPelotonByIdx[myGroupIdxGlobal] ?? false) : false;
 
   // Check if a dangerous opponent is actively attacking or gapping the group ahead (within 50m)
   const hasSelectiveMarkingJob =
@@ -2388,21 +3132,23 @@ function computeAiDecision(
         (rider.stageJob === 'gain-gc' && Boolean(stageProfile.biggestClimbSectorId && sector.id === stageProfile.biggestClimbSectorId))));
 
   const dangerousAttackerAhead =
-    !isEarlyRace && teamAllowsGroupBridge && riderRespondsInTeamPeloton
+    !hasActiveGroupPassTracking && !isEarlyRace && teamAllowsGroupBridge && riderRespondsInTeamPeloton
       ? allRiders.find((r) => {
           if (r.id === rider.id || (r.team && r.team === rider.team)) return false;
+          if (r.attackReactionTargetId) return false;
           if (r.distance < rider.distance || r.distance - rider.distance > 50.0) return false;
           if (r.targetRole !== 'attack' && r.power <= r.criticalPower * 1.35) return false;
+          if (isTeamFirstQuarterRestricted && !isTopTenRatedInField(r, allRiders)) return false;
           if (isLowThreatEarlyGcDomestique(r, raceProgress)) {
             return rider.stageJob === 'breakaway' && r.distance - rider.distance <= 35.0;
           }
           if (hasSelectiveMarkingJob) {
             return (
               isMarkedRivalForJob(rider, r) ||
-              (rider.stageJob === 'protect-gc' && distToGoMeters <= 5000 && isDangerousAttacker(r, raceProgress))
+              (rider.stageJob === 'protect-gc' && distToGoMeters <= 5000 && isDangerousAttacker(r, raceProgress, allRiders))
             );
           }
-          return isDangerousAttacker(r, raceProgress);
+          return isDangerousAttacker(r, raceProgress, allRiders);
         })
       : undefined;
 
@@ -2444,7 +3190,7 @@ function computeAiDecision(
     }
   }
 
-  const myGroupIdx = myGroup ? groups.findIndex((g) => g.id === myGroup.id) : 0;
+  const myGroupIdx = myGroupIdxGlobal;
 
   // Second-half lead-group leader cooperation:
   // When leaders are out in front in Group 1 together (<= 10 riders) in the second half of a stage
@@ -2459,7 +3205,7 @@ function computeAiDecision(
   const hasOwnPullingDomInGroup =
     getActiveTeamPullingDomsInGroup(rider, myGroupRidersForSection4).length > 0;
   const shouldLeadGroupLeaderWorkTogether = Boolean(
-    !rider.isPlayer &&
+    !isHumanControlledRider(rider) &&
       !rider.isBonked &&
       !rider.isRecoveringWPrime &&
       wPrimeRatio >= 0.20 &&
@@ -2505,6 +3251,40 @@ function computeAiDecision(
     (sector.avgGradient >= 0.035 && sector.avgGradient <= 0.065);
   const isFlatPre = Math.abs(sector.avgGradient) <= 0.015 && !isMountainClimbPre && !isRollingKickerPre;
 
+  if (rider.stageJob === 'breakaway' && !rider.isBonked) {
+    const rolloutKm = Math.min(2.5, totalDistanceKm * 0.05);
+    const isSmallLeadBreak = myGroupIdx === 0 && (!myGroup || myGroup.riderIds.length <= 6);
+    if (isSmallLeadBreak && wPrimeRatio >= 0.12) {
+      const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+      return {
+        targetPower: pullEval.calculatedWatts,
+        posture: 'drops',
+        role: 'pull',
+        triggerEmoji: '🔥',
+      };
+    }
+    if (
+      distanceKm >= rolloutKm &&
+      raceProgress >= 0.05 &&
+      raceProgress <= 0.72 &&
+      myGroup &&
+      myGroup.riderIds.length > 4 &&
+      !teammateAttackingAnywhere &&
+      !teammateInFrontGroup &&
+      wPrimeRatio >= 0.65 &&
+      (!rider.attackCooldown || rider.attackCooldown <= 0)
+    ) {
+      rider.attackCooldown = 65.0;
+      return {
+        targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.44)),
+        posture: 'drops',
+        role: 'attack',
+        triggerEmoji: '⚡',
+        speech: 'Jumping into the breakaway!',
+      };
+    }
+  }
+
   if (rider.stageJob && !rider.isBonked && !rider.isRecoveringWPrime) {
     // LEADER JOB: Protect GC Position / Protect Sprint Lead / Protect KOM Lead
     if (
@@ -2515,10 +3295,14 @@ function computeAiDecision(
       // Check marked direct standing rivals up the road or surging inside group
       const markedThreatAhead = allRiders.find((other) => {
         if (!isMarkedRivalForJob(rider, other)) return false;
-        const gIdx = groups.findIndex((g) => g.riderIds.includes(other.id));
+        if (other.attackReactionTargetId) return false;
+        if (isTeamFirstQuarterRestricted && !isTopTenRatedInField(other, allRiders)) return false;
+        const gIdx = lookup.groupIdxByRiderId.get(other.id) ?? -1;
         const gap = other.distance - rider.distance;
-        const isInEarlierGroup = gIdx !== -1 && gIdx < myGroupIdx && gap > 0 && gap <= 240;
+        const isInEarlierGroup =
+          !isFirstQuarterTeamCalmBreak && gIdx !== -1 && gIdx < myGroupIdx && gap > 0 && gap <= 240;
         const isSurgingNearby =
+          !hasActiveGroupPassTracking &&
           gIdx === myGroupIdx &&
           gap >= 0 &&
           gap <= 55 &&
@@ -2552,14 +3336,15 @@ function computeAiDecision(
         }
       }
 
-      // If defending Sprint or KOM jersey, still contest matching banners
+      // If defending Sprint or KOM jersey, still contest matching banners when points places remain
       if (rider.stageJob === 'protect-sprint') {
         const nextSprint = routeBanners
           .filter((b) => b.type === 'sprint' && b.distanceKm * 1000 > rider.distance)
           .sort((a, b) => a.distanceKm - b.distanceKm)[0];
         if (nextSprint) {
           const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
-          if (distToSprint <= 320 && wPrimeRatio >= 0.38 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+          const pointsRemain = getRemainingBannerPointsPlaces(nextSprint, allRiders) > 0;
+          if (pointsRemain && distToSprint <= 320 && wPrimeRatio >= 0.38 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
             rider.attackCooldown = 35.0;
             return {
               targetPower: calculateSprintPower(rider),
@@ -2569,7 +3354,7 @@ function computeAiDecision(
               speech: 'Defending green jersey points!',
             };
           }
-          if (distToSprint <= 680 && wPrimeRatio >= 0.30) {
+          if (pointsRemain && distToSprint <= 680 && wPrimeRatio >= 0.30) {
             return {
               targetPower: Math.round(rider.criticalPower * 1.12),
               posture: 'drops',
@@ -2584,7 +3369,8 @@ function computeAiDecision(
           .sort((a, b) => a.distanceKm - b.distanceKm)[0];
         if (nextKom) {
           const distToKom = nextKom.distanceKm * 1000 - rider.distance;
-          if (distToKom <= 360 && wPrimeRatio >= 0.40 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+          const pointsRemain = getRemainingBannerPointsPlaces(nextKom, allRiders) > 0;
+          if (pointsRemain && distToKom <= 360 && wPrimeRatio >= 0.40 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
             rider.attackCooldown = 35.0;
             return {
               targetPower: Math.min(rider.maxSprintPower, Math.round(rider.criticalPower * 1.48)),
@@ -2594,7 +3380,7 @@ function computeAiDecision(
               speech: 'Defending KOM points!',
             };
           }
-          if (distToKom <= 950 && wPrimeRatio >= 0.30) {
+          if (pointsRemain && distToKom <= 950 && wPrimeRatio >= 0.30) {
             return {
               targetPower: Math.round(rider.criticalPower * 1.14),
               posture: rider.currentGradient > 0.05 ? 'standing' : 'drops',
@@ -2608,6 +3394,7 @@ function computeAiDecision(
       // If dropped behind a larger peloton (or stuck in a small dropped split) while defending jersey, chase back when fit
       const isDroppedFromPackProtect =
         myGroupIdx > 0 &&
+        !isFirstQuarterTeamCalmBreak &&
         (Boolean(myGroup && myGroup.riderIds.length <= 5) ||
           groups.slice(0, myGroupIdx).some((g) => g.riderIds.length >= 6));
       if (rider.stageJob === 'protect-gc' && isDroppedFromPackProtect && teamAllowsGroupBridge && wPrimeRatio >= 0.50) {
@@ -2641,6 +3428,7 @@ function computeAiDecision(
         const climbLenM = Math.max(200, (sector.endKm - sector.startKm) * 1000);
         const distInClimb = rider.distance - sector.startKm * 1000;
         const canLaunchClimbAttack =
+          !isTeamFirstQuarterRestricted &&
           distInClimb >= climbLenM * 0.20 &&
           wPrimeRatio >= 0.62 &&
           !someoneAttacking &&
@@ -2668,7 +3456,7 @@ function computeAiDecision(
       }
 
       // Fallback on flat/undulated stages without a designated climb sector: attack late kicker or final 6km
-      if (!stageProfile.biggestClimbSectorId && (distToGoMeters <= 6000 || (!isPreMidpoint && isRollingKickerPre))) {
+      if (!stageProfile.biggestClimbSectorId && (distToGoMeters <= 6000 || (combinedAttackFactor >= 0.35 && isRollingKickerPre))) {
         if (wPrimeRatio >= 0.68 && canAttack && !someoneAttacking && Math.random() < Math.min(0.25, 0.022 * dtSeconds)) {
           rider.attackCooldown = 50.0;
           return {
@@ -2684,6 +3472,7 @@ function computeAiDecision(
       // If dropped behind a larger pack (or in a small dropped tail split) before climb, bridge up if reserves allow
       const isDroppedFromPackGain =
         myGroupIdx > 0 &&
+        !isFirstQuarterTeamCalmBreak &&
         (Boolean(myGroup && myGroup.riderIds.length <= 5) ||
           groups.slice(0, myGroupIdx).some((g) => g.riderIds.length >= 6));
       if (isDroppedFromPackGain && teamAllowsGroupBridge && wPrimeRatio >= 0.50) {
@@ -2707,7 +3496,7 @@ function computeAiDecision(
       return buildLeadGroupCoopOrDraftDecision();
     }
 
-    // LEADER JOB: Earn Sprint Points (stay in Group 1 until final sprint banner, contest every sprint)
+    // LEADER JOB: Earn Sprint Points (stay in Group 1 until final sprint banner, contest every sprint when points remain)
     if (rider.stageJob === 'earn-sprint-points') {
       const hasRemainingSprint = stageProfile.lastSprintKm !== null && distanceKm <= stageProfile.lastSprintKm + 0.15;
       const nextSprint = routeBanners
@@ -2716,7 +3505,8 @@ function computeAiDecision(
 
       if (nextSprint) {
         const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
-        if (distToSprint <= 340 && wPrimeRatio >= 0.35 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+        const pointsRemain = getRemainingBannerPointsPlaces(nextSprint, allRiders) > 0;
+        if (pointsRemain && distToSprint <= 340 && wPrimeRatio >= 0.35 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
           rider.attackCooldown = 30.0;
           return {
             targetPower: calculateSprintPower(rider),
@@ -2726,7 +3516,7 @@ function computeAiDecision(
             speech: 'Sprinting for banner points!',
           };
         }
-        if (distToSprint <= 720 && wPrimeRatio >= 0.28) {
+        if (pointsRemain && distToSprint <= 720 && wPrimeRatio >= 0.28) {
           return {
             targetPower: Math.round(rider.criticalPower * 1.14),
             posture: 'drops',
@@ -2736,8 +3526,8 @@ function computeAiDecision(
         }
       }
 
-      // Fight to stay in Group 1 while sprints remain (or final run-in)
-      if ((hasRemainingSprint || distToGoMeters <= 8000) && myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.45) {
+      // Fight to stay in Group 1 while sprints remain (or final run-in), letting low-threat early breaks go in first 25%
+      if ((hasRemainingSprint || distToGoMeters <= 8000) && !isFirstQuarterTeamCalmBreak && myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.45) {
         const gapAhead = (groups[myGroupIdx - 1]?.leadDistance ?? groups[0].leadDistance) - rider.distance;
         if (gapAhead > 15 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
           rider.chaseCommitTimer = 10.0;
@@ -2754,7 +3544,7 @@ function computeAiDecision(
       return buildLeadGroupCoopOrDraftDecision();
     }
 
-    // LEADER JOB: Earn KOM Points (stay in Group 1 until final KOM crest, kick over every KOM banner)
+    // LEADER JOB: Earn KOM Points (stay in Group 1 until final KOM crest, kick over every KOM banner when points remain)
     if (rider.stageJob === 'earn-kom-points') {
       const hasRemainingKom = stageProfile.lastKomKm !== null && distanceKm <= stageProfile.lastKomKm + 0.15;
       const nextKom = routeBanners
@@ -2763,7 +3553,8 @@ function computeAiDecision(
 
       if (nextKom) {
         const distToKom = nextKom.distanceKm * 1000 - rider.distance;
-        if (distToKom <= 380 && wPrimeRatio >= 0.38 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+        const pointsRemain = getRemainingBannerPointsPlaces(nextKom, allRiders) > 0;
+        if (pointsRemain && distToKom <= 380 && wPrimeRatio >= 0.38 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
           rider.attackCooldown = 35.0;
           return {
             targetPower: Math.min(rider.maxSprintPower, Math.round(rider.criticalPower * 1.48)),
@@ -2773,7 +3564,7 @@ function computeAiDecision(
             speech: 'Attacking for KOM points!',
           };
         }
-        if (distToKom <= 950 && wPrimeRatio >= 0.30) {
+        if (pointsRemain && distToKom <= 950 && wPrimeRatio >= 0.30) {
           return {
             targetPower: Math.round(rider.criticalPower * 1.15),
             posture: rider.currentGradient > 0.05 ? 'standing' : 'drops',
@@ -2783,8 +3574,8 @@ function computeAiDecision(
         }
       }
 
-      // Bridge back to Group 1 if KOM banners remain
-      if (hasRemainingKom && myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.48) {
+      // Bridge back to Group 1 if KOM banners remain (letting low-threat early breaks go in first 25%)
+      if (hasRemainingKom && !isFirstQuarterTeamCalmBreak && myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.48) {
         const gapAhead = (groups[myGroupIdx - 1]?.leadDistance ?? groups[0].leadDistance) - rider.distance;
         if (gapAhead > 18 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
           rider.chaseCommitTimer = 10.0;
@@ -2809,7 +3600,7 @@ function computeAiDecision(
       const largePackAhead =
         myGroupIdx > 0 &&
         groups.slice(0, myGroupIdx).some((g) => g.riderIds.length >= 8);
-      if ((isLateWinWindow || largePackAhead) && myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.50) {
+      if ((isLateWinWindow || largePackAhead) && !isFirstQuarterTeamCalmBreak && myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.50) {
         const gapAhead = Math.max(
           (groups[myGroupIdx - 1]?.leadDistance ?? groups[0].leadDistance) - rider.distance,
           groups[0].leadDistance - rider.distance
@@ -2848,14 +3639,21 @@ function computeAiDecision(
 
   // Trailing Group Pursuit: If behind the front group (> 25m gap), riders with fresh reserves (> 65% W')
   // and natural chase engines rotate harder and bridge instead of losing time sitting on full W'
+  // (skipped during first-25% non-top-10 breakaways and low-threat early breaks so breakaways can establish).
   const isFreshContenderForBridge = wPrimeRatio > 0.65 && rider.archetype !== 'wheelsucker';
   const isRouleurOrAllRounder = rider.archetype === 'rouleur' || rider.archetype === 'all-rounder';
+  const isIgnorableEarlyBreakAhead =
+    myGroupIdx > 0 &&
+    Boolean(myGroup) &&
+    isLowThreatEarlyBreakawayGroup(groups[myGroupIdx - 1], myGroup!, allRiders);
 
   if (
     !rider.isRecoveringWPrime &&
     !rider.isBonked &&
     myGroupIdx > 0 &&
     teamAllowsGroupBridge &&
+    !isFirstQuarterTeamCalmBreak &&
+    !(isLargeTeamPelotonSection4 && isIgnorableEarlyBreakAhead) &&
     (isFreshContenderForBridge || isRouleurOrAllRounder)
   ) {
     const targetGroupAhead = groups[myGroupIdx - 1] || groups[0];
@@ -2865,12 +3663,15 @@ function computeAiDecision(
 
     if (effectiveGap > 25) {
       const groupHasCooperation = Boolean(approachingRiderBehind || (myGroup && myGroup.riderIds.length > 1));
-      const actualPullersCount = myGroup
-        ? myGroup.riderIds.filter((id) => {
-            const member = allRiders.find((r) => r.id === id);
-            return member && (member.targetRole === 'pull' || member.targetRole === 'chase' || member.targetRole === 'attack');
-          }).length
-        : 0;
+      let actualPullersCount = 0;
+      if (myGroup) {
+        for (let k = 0; k < myGroupRidersForSection4.length; k++) {
+          const member = myGroupRidersForSection4[k];
+          if (member.targetRole === 'pull' || member.targetRole === 'chase' || member.targetRole === 'attack') {
+            actualPullersCount++;
+          }
+        }
+      }
       const groupStalled = Boolean(myGroup && myGroup.riderIds.length > 1 && actualPullersCount === 0);
 
       if (groupHasCooperation && !(groupStalled && wPrimeRatio > 0.65)) {
@@ -2947,7 +3748,7 @@ function computeAiDecision(
         (effectiveHarmony < 15 && !someoneAttacking && rider.archetype !== 'wheelsucker' && wPrimeRatio >= 0.60);
       const wantsCounterAttack = effectiveHarmony < 15 && someoneAttacking && rider.bib % 2 === 1 && (rider.archetype === 'puncheur' || rider.archetype === 'climber') && wPrimeRatio >= 0.60;
 
-      if (!isPreMidpoint && (wantsInitialAttack || wantsCounterAttack) && canAttack) {
+      if ((wantsInitialAttack || wantsCounterAttack) && canAttack) {
         targetPower = Math.round(rider.criticalPower * 1.45);
         posture = 'drops';
         role = 'attack';
@@ -2979,9 +3780,9 @@ function computeAiDecision(
       }
     } else {
       // Strained cooperation (25 <= effectiveHarmony < 50):
-      // Hold attacks until past 50% of stage; vocal complaints only early
-      const tensionRisk = ((50 - effectiveHarmony) / 25) * 0.015;
-      if (!isPreMidpoint && Math.random() < tensionRisk && wPrimeRatio >= 0.65 && canAttack) {
+      // Progressively scaled tension attacks when harmony frays
+      const tensionRisk = ((50 - effectiveHarmony) / 25) * 0.015 * Math.max(0.2, combinedAttackFactor);
+      if (Math.random() < tensionRisk && wPrimeRatio >= 0.65 && canAttack) {
         targetPower = Math.round(rider.criticalPower * 1.35);
         posture = 'drops';
         role = 'attack';
@@ -3098,7 +3899,7 @@ function computeAiDecision(
       }
     } else if (rider.teamTarget === 'gc') {
       // GC-targeted riders behind the front group actively bridge when carrying solid W'
-      if (myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.55) {
+      if (!isFirstQuarterTeamCalmBreak && myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.55) {
         const gapAhead = (groups[myGroupIdx - 1]?.leadDistance ?? groups[0].leadDistance) - rider.distance;
         if (gapAhead > 20 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
           rider.chaseCommitTimer = 10.0;
@@ -3114,15 +3915,14 @@ function computeAiDecision(
     }
   }
 
-  // Team Race AI Leader / Co-Leader Selection Point: launch decisive attack only after 50% stage midpoint
+  // Team Race AI Leader / Co-Leader Selection Point: progressively scaled attack opportunity
   if (
     rider.raceMode === 'team' &&
     (rider.teamRole === 'leader' ||
       rider.teamRole === 'secondary-leader' ||
       rider.teamRole === 'third-leader') &&
     (!rider.teamTarget || rider.teamTarget === 'gc' || (rider.teamTarget === 'kom' && isMountainClimb)) &&
-    !rider.isPlayer &&
-    !isPreMidpoint &&
+    !isHumanControlledRider(rider) &&
     canAttack &&
     !someoneAttacking &&
     wPrimeRatio >= 0.65
@@ -3133,7 +3933,7 @@ function computeAiDecision(
       (isClassics && isGravelOrCobbles) ||
       (distanceKm >= totalDistanceKm - 8.0 && (isRollingKicker || isMountainClimb));
 
-    if (isSelectionPoint && Math.random() < Math.min(0.25, 0.025 * dtSeconds)) {
+    if (isSelectionPoint && Math.random() < Math.min(0.25, 0.025 * dtSeconds * combinedAttackFactor)) {
       rider.attackCooldown = 60.0;
       return {
         targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.42)),
@@ -3145,7 +3945,7 @@ function computeAiDecision(
     }
   }
 
-  // 1. GC RIDERS: Conserves energy, attacks near the end of long climbs past 50% distance
+  // 1. GC RIDERS: Conserves energy, attacks near the end of long climbs
   if (isGC) {
     if (isMountainClimb) {
       const sectorDistMeters = (sector.endKm - sector.startKm) * 1000;
@@ -3153,7 +3953,7 @@ function computeAiDecision(
       const isNearCrest = distIntoSector >= sectorDistMeters * 0.70 || distIntoSector >= sectorDistMeters - 1500;
       posture = rider.currentGradient > 0.06 ? 'standing' : 'hoods';
 
-      if (!isPreMidpoint && isNearCrest && canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 80 && Math.random() < Math.min(0.25, 0.02 * dtSeconds)) {
+      if (isNearCrest && canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 80 && Math.random() < Math.min(0.25, 0.02 * dtSeconds * combinedAttackFactor)) {
         targetPower = Math.round(rider.criticalPower * 1.35);
         role = 'attack';
         triggerEmoji = '👑';
@@ -3170,11 +3970,11 @@ function computeAiDecision(
     }
   }
 
-  // 2. CLIMBERS: Saves energy on flats, rides at or above threshold on climbs, attacks past 50% distance
+  // 2. CLIMBERS: Saves energy on flats, rides at or above threshold on climbs
   if (isClimber) {
     if (isMountainClimb) {
       posture = rider.currentGradient > 0.06 ? 'standing' : 'hoods';
-      if (!isPreMidpoint && canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 75 && Math.random() < Math.min(0.25, 0.018 * dtSeconds)) {
+      if (canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 75 && Math.random() < Math.min(0.25, 0.018 * dtSeconds * combinedAttackFactor)) {
         targetPower = Math.round(rider.criticalPower * 1.25);
         role = 'attack';
         triggerEmoji = '⛰️';
@@ -3190,10 +3990,10 @@ function computeAiDecision(
     }
   }
 
-  // 3. PUNCHEURS: Loves to attack on hills or the crest of a climb after 50% distance
+  // 3. PUNCHEURS: Loves to attack on hills or the crest of a climb
   if (isPuncheur && isRollingKicker) {
     posture = rider.currentGradient > 0.05 ? 'standing' : 'drops';
-    if (!isPreMidpoint && canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 75 && Math.random() < Math.min(0.25, 0.02 * dtSeconds)) {
+    if (canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 75 && Math.random() < Math.min(0.25, 0.02 * dtSeconds * combinedAttackFactor)) {
       targetPower = Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.50));
       role = 'attack';
       triggerEmoji = '⚡';
@@ -3205,7 +4005,7 @@ function computeAiDecision(
 
   // 4. BREAKAWAY: Rare early breakaway flyers (25%-65% race progress only), likes to pull in small groups
   if (isBreakaway) {
-    if (!isQuietOpening && raceProgress <= 0.65 && distanceKm >= 3.5 && canAttack && !someoneAttacking && wPrimeRatio >= 0.80 && Math.random() < Math.min(0.10, 0.005 * dtSeconds)) {
+    if (!isQuietOpening && raceProgress <= 0.65 && distanceKm >= 3.5 && canAttack && !someoneAttacking && wPrimeRatio >= 0.80 && Math.random() < Math.min(0.10, 0.005 * dtSeconds * Math.max(1, combinedAttackFactor))) {
       targetPower = Math.round(rider.criticalPower * 1.30);
       role = 'attack';
       triggerEmoji = '⚡';
@@ -3224,9 +4024,9 @@ function computeAiDecision(
     }
   }
 
-  // 5. TIME TRIALIST: Prefers chase, launches solo attack with 5-10km to go (past 50% distance)
+  // 5. TIME TRIALIST: Prefers chase, launches solo attack with 5-10km to go
   if (isTT) {
-    if (!isPreMidpoint && distanceKm >= totalDistanceKm - 10 && distanceKm <= totalDistanceKm - 4 && canAttack && !someoneAttacking && wPrimeRatio >= 0.60 && Math.random() < Math.min(0.25, 0.018 * dtSeconds)) {
+    if (distanceKm >= totalDistanceKm - 10 && distanceKm <= totalDistanceKm - 4 && canAttack && !someoneAttacking && wPrimeRatio >= 0.60 && Math.random() < Math.min(0.25, 0.018 * dtSeconds * combinedAttackFactor)) {
       targetPower = Math.round(rider.criticalPower * 1.15);
       role = 'attack';
       triggerEmoji = '⏱️';
@@ -3236,17 +4036,16 @@ function computeAiDecision(
     }
   }
 
-  // 6. CLASSICS: Smart, occasional attacks on gravel or cobbles past 50% distance
+  // 6. CLASSICS: Smart, occasional attacks on gravel or cobbles
   if (isClassics && isGravelOrCobbles) {
     const distIntoSector = rider.distance - sector.startKm * 1000;
     const sectorLengthMeters = Math.max(500, (sector.endKm - sector.startKm) * 1000);
     // Settle into the rough sector first: require at least 1,000m (or 35% of sector)
     const minSectorBuffer = Math.min(1000, sectorLengthMeters * 0.35);
 
-    const attackChance = Math.min(0.25, 0.018 * dtSeconds);
+    const attackChance = Math.min(0.25, 0.018 * dtSeconds * combinedAttackFactor);
 
     if (
-      !isPreMidpoint &&
       distanceKm >= 3.5 &&
       distIntoSector >= minSectorBuffer &&
       canAttack &&
@@ -3294,14 +4093,13 @@ function computeAiDecision(
     return buildLeadGroupCoopOrDraftDecision();
   }
 
-  // Rare late breakaway: Sven (bib 7) past 50%
+  // Rare late breakaway: Sven (bib 7)
   if (
-    !isPreMidpoint &&
     rider.bib === 7 &&
     wPrimeRatio >= 0.85 &&
     canAttack &&
     !someoneAttacking &&
-    Math.random() < 0.002
+    Math.random() < 0.002 * combinedAttackFactor
   ) {
     targetPower = Math.round(rider.criticalPower * 1.25);
     role = 'attack';
@@ -3334,7 +4132,7 @@ export function shouldAiConsumeGel(
   rider: RiderState,
   distToGoMeters: number = Infinity
 ): boolean {
-  if (rider.isPlayer || rider.hasFinished || rider.isBonked) return false;
+  if (isHumanControlledRider(rider) || rider.hasFinished || rider.isBonked) return false;
   if ((rider.gelsRemaining ?? 0) <= 0) return false;
   if ((rider.gelCooldown ?? 0) > 0) return false;
 

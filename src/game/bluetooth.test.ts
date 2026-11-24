@@ -144,3 +144,30 @@ test('encodeFtmsTargetPower encodes opcode 0x05 and target wattage', () => {
   assert.equal(view.getInt16(1, true), 320);
 });
 
+test('encodeFtmsSimulationParameters scales Cw by gearScaleFactor^2 on flat/descent while leaving >=2% climbs untouched', () => {
+  const baseCw = 0.51;
+  const gearScale = 1.232; // e.g. 56-10 pro vs 50-11 user
+
+  const flatBytes = encodeFtmsSimulationParameters({
+    gradeDecimal: 0.0,
+    crr: CRR_TARMAC,
+    cwKgPerM: baseCw,
+    gradeScalePercent: 100,
+    gearScaleFactor: gearScale,
+  });
+  const flatView = new DataView(flatBytes.buffer);
+  assert.equal(flatView.getInt16(3, true), 0);
+  assert.equal(flatView.getUint8(6), Math.round(baseCw * Math.pow(gearScale, 2) * 100));
+
+  const climbBytes = encodeFtmsSimulationParameters({
+    gradeDecimal: 0.08, // +8% climb
+    crr: CRR_TARMAC,
+    cwKgPerM: baseCw,
+    gradeScalePercent: 100,
+    gearScaleFactor: gearScale,
+  });
+  const climbView = new DataView(climbBytes.buffer);
+  assert.equal(climbView.getInt16(3, true), 800); // +8.00% untouched
+  assert.equal(climbView.getUint8(6), Math.round(baseCw * 100)); // base Cw untouched on steep climbs
+});
+

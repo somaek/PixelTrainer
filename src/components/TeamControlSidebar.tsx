@@ -77,13 +77,19 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   const teamTitle = orderedSquad[0]?.team || 'WorldTour Squad';
 
+  const useThreeColumns = orderedSquad.length >= 3;
+
   return (
     <div
       data-testid="hud-teammates-grid"
       aria-label="Squad Teammates Panel"
-      className="absolute bottom-2 left-2.5 z-20 w-[375px] sm:w-[468px] lg:w-[535px] bg-stone-950/92 border-2 border-stone-700 px-2.5 py-1.5 text-amber-50 font-mono shadow-lg select-none"
+      className={`absolute bottom-2 left-2.5 z-20 ${
+        useThreeColumns
+          ? 'w-[375px] sm:w-[600px] lg:w-[660px]'
+          : 'w-[375px] sm:w-[468px] lg:w-[535px]'
+      } bg-stone-950/92 border-2 border-stone-700 px-2 py-1.5 text-amber-50 font-mono shadow-lg select-none`}
     >
-      <div className="flex items-center justify-between border-b border-stone-800 pb-1 mb-1.5">
+      <div className="flex items-center justify-between border-b border-stone-800 pb-1 mb-1">
         <div className="flex items-center gap-1.5 min-w-0">
           <span
             className="w-2.5 h-2.5 border border-white/70 shrink-0"
@@ -98,10 +104,11 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         </span>
       </div>
 
-      {/* Two-Column Teammates Grid Underneath the Road */}
-      <div className="grid grid-cols-2 gap-1.5">
+      {/* Teammates Grid Underneath the Road (3 columns = 2 rows for 5-rider squads) */}
+      <div className={`grid ${useThreeColumns ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
         {orderedSquad.map((r) => {
           const isPlayerRider = r.isPlayer;
+          const isTrainerRider = Boolean(r.isPlayer && r.isTrainerControlled);
           const isCameraFocused = r.id === activeRiderId;
           const rank = rankMap.get(r.id) ?? 1;
           const surname = getRiderLastName(r.name);
@@ -121,11 +128,13 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
               data-testid={isPlayerRider ? 'teammate-card-player' : `teammate-card-${r.id}`}
               onClick={() => onSelectControlRider(r.id)}
               title={
-                isPlayerRider
+                isTrainerRider
                   ? `${r.name} (You — controlled by Smart Trainer watts)`
+                  : isPlayerRider
+                  ? `${r.name} (Chosen rider — AI-controlled in Simulation Mode; click to focus camera)`
                   : `Click to focus camera on teammate ${r.name}`
               }
-              className={`w-full px-2 py-1 text-left transition-colors cursor-pointer flex flex-col gap-0.5 border ${
+              className={`w-full px-1.5 py-1 text-left transition-colors cursor-pointer flex flex-col gap-0.5 border ${
                 isPlayerRider
                   ? 'bg-amber-950/85 border-amber-400'
                   : isCameraFocused
@@ -164,7 +173,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   </span>
                   {isPlayerRider ? (
                     <span className="text-[10px] bg-amber-400 text-stone-950 px-1 font-bold uppercase">
-                      YOU
+                      {isTrainerRider ? 'YOU' : jobTag || 'AI'}
                     </span>
                   ) : (
                     <span className="text-[10px] text-stone-400 uppercase">
@@ -180,8 +189,8 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                 </div>
               </div>
 
-              {/* Row 2: Player shows Trainer Watts (no W'/Glycogen); AI teammates show W' & Glycogen */}
-              {isPlayerRider ? (
+              {/* Row 2: Trainer-controlled player shows Trainer Watts; AI riders (including Sim Mode chosen rider) show W' & Glycogen */}
+              {isTrainerRider ? (
                 <div className="flex items-center justify-between gap-1 text-[11px] text-amber-100/95 tabular-nums">
                   <span>
                     You <strong className="text-sky-300">{Math.round(r.realTrainerWatts ?? fallbackRealWatts)}W</strong> →{' '}

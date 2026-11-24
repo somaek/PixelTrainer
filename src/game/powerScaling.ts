@@ -4,6 +4,12 @@
  */
 
 import { UserPowerProfile } from './types.ts';
+import {
+  DEFAULT_MAX_CHAINRING_TEETH,
+  DEFAULT_MIN_COG_TEETH,
+  clampMaxChainringTeeth,
+  clampMinCogTeeth,
+} from './drivetrain.ts';
 
 export const USER_POWER_PROFILE_STORAGE_KEY = 'velopixel_trainer_profile_v1';
 
@@ -13,6 +19,8 @@ export const DEFAULT_USER_POWER_PROFILE: UserPowerProfile = {
   userMaxSprintWatts: 950,
   trainerDifficultyPercent: 100,
   powerSmoothingSeconds: 1,
+  maxChainringTeeth: DEFAULT_MAX_CHAINRING_TEETH,
+  minCogTeeth: DEFAULT_MIN_COG_TEETH,
 };
 
 export const BASE_PRO_W_PRIME_JOULES = 20000;
@@ -81,6 +89,8 @@ export function sanitizeUserPowerProfile(
     : DEFAULT_USER_POWER_PROFILE.trainerDifficultyPercent;
 
   const powerSmoothingSeconds: 1 | 3 = raw?.powerSmoothingSeconds === 3 ? 3 : 1;
+  const maxChainringTeeth = clampMaxChainringTeeth(raw?.maxChainringTeeth);
+  const minCogTeeth = clampMinCogTeeth(raw?.minCogTeeth);
 
   return {
     enabled: raw?.enabled === undefined ? true : Boolean(raw.enabled),
@@ -89,6 +99,8 @@ export function sanitizeUserPowerProfile(
     ...(userWPrimeJoules !== undefined ? { userWPrimeJoules } : {}),
     trainerDifficultyPercent,
     powerSmoothingSeconds,
+    maxChainringTeeth,
+    minCogTeeth,
   };
 }
 

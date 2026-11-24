@@ -5,6 +5,7 @@
 
 import { AeroPosture, BluetoothTelemetryState, FtmsSimTelemetry } from './types.ts';
 import { CRR_TARMAC, calculateWindResistanceCoeff } from './physics.ts';
+import { computeEffectiveGearCwMultiplier } from './drivetrain.ts';
 
 // Standard Bluetooth SIG GATT Service & Characteristic UUIDs
 export const BLE_FTMS_SERVICE = 0x1826; // Fitness Machine Service
@@ -187,6 +188,7 @@ export function encodeFtmsSimulationParameters(params: {
   draftBenefit?: number;
   windSpeedMps?: number;
   gradeScalePercent?: number;
+  gearScaleFactor?: number;
 }): Uint8Array {
   const gradeScale = Math.max(0, Math.min(1, (params.gradeScalePercent ?? 100) / 100));
   const scaledGradePercent = params.gradeDecimal * 100 * gradeScale;
@@ -196,7 +198,7 @@ export function encodeFtmsSimulationParameters(params: {
   const crrRaw = Math.max(10, Math.min(255, Math.round((params.crr ?? CRR_TARMAC) * 10000)));
   const draft = Math.max(0, Math.min(0.5, params.draftBenefit ?? 0));
 
-  const computedCw =
+  const baseCw =
     params.cwKgPerM !== undefined
       ? params.cwKgPerM
       : params.cdaBase !== undefined
@@ -208,7 +210,12 @@ export function encodeFtmsSimulationParameters(params: {
         })
       : 0.51 * (1 - draft);
 
-  const cwRaw = Math.max(8, Math.min(255, Math.round(computedCw * 100)));
+  const gearCwMultiplier = computeEffectiveGearCwMultiplier(
+    params.gearScaleFactor ?? 1.0,
+    params.gradeDecimal
+  );
+  const effectiveCw = baseCw * gearCwMultiplier;
+  const cwRaw = Math.max(8, Math.min(255, Math.round(effectiveCw * 100)));
 
   const buf = new ArrayBuffer(7);
   const view = new DataView(buf);
@@ -615,6 +622,9 @@ class BluetoothCyclingManager {
     surface?: 'tarmac' | 'cobbles' | 'sterrato';
     windSpeedMps?: number;
     gradeScalePercent?: number;
+    gearScaleFactor?: number;
+    proGearingLabel?: string;
+    userGearingLabel?: string;
   }) {
     const now = Date.now();
     const gradeScale = Math.max(0, Math.min(1, (params.gradeScalePercent ?? 100) / 100));
@@ -623,6 +633,7 @@ class BluetoothCyclingManager {
     const crr = params.crr ?? CRR_TARMAC;
     const draft = Math.max(0, Math.min(0.5, params.draftBenefit ?? 0));
     const windSpeedMps = params.windSpeedMps ?? 0; // Normal still air baseline
+    const gearScaleFactor = Math.max(1.0, params.gearScaleFactor ?? 1.0);
 
     const cwKgPerM =
       params.cdaBase !== undefined
@@ -634,11 +645,21 @@ class BluetoothCyclingManager {
           })
         : Math.round(0.51 * (1 - draft) * 1000) / 1000;
 
+    const gearCwMultiplier = computeEffectiveGearCwMultiplier(
+      gearScaleFactor,
+      params.gradeDecimal
+    );
+    const effectiveCwKgPerM = Math.round(cwKgPerM * gearCwMultiplier * 1000) / 1000;
+
     const nextSim: FtmsSimTelemetry = {
       gradePercent: scaledGradePercent,
       rawGradePercent,
       crr,
       cwKgPerM,
+      effectiveCwKgPerM,
+      gearScaleFactor,
+      proGearingLabel: params.proGearingLabel,
+      userGearingLabel: params.userGearingLabel,
       windSpeedMps,
       draftPercent: Math.round(draft * 100),
       surface: params.surface ?? 'tarmac',
@@ -650,6 +671,9 @@ class BluetoothCyclingManager {
       Math.abs(prevSim.gradePercent - nextSim.gradePercent) >= 0.1 ||
       Math.abs(prevSim.crr - nextSim.crr) >= 0.0001 ||
       Math.abs(prevSim.cwKgPerM - nextSim.cwKgPerM) >= 0.01 ||
+      Math.abs((prevSim.effectiveCwKgPerM ?? prevSim.cwKgPerM) - effectiveCwKgPerM) >= 0.01 ||
+      Math.abs((prevSim.gearScaleFactor ?? 1) - gearScaleFactor) >= 0.005 ||
+      prevSim.proGearingLabel !== nextSim.proGearingLabel ||
       prevSim.surface !== nextSim.surface ||
       Math.abs(prevSim.draftPercent - nextSim.draftPercent) >= 2;
 
@@ -661,13 +685,13 @@ class BluetoothCyclingManager {
     if (this.state.trainerStatus !== 'connected' || !this.state.supportsSimControl) return;
 
     const gradeRaw = Math.round(scaledGradePercent * 100);
-    const cwRaw = Math.round(cwKgPerM * 100);
+    const cwRaw = Math.max(8, Math.min(255, Math.round(effectiveCwKgPerM * 100)));
     const gradeChanged = Math.abs(gradeRaw - this.lastSentGradeRaw) >= 20; // >= 0.20% grade change
     const crrChanged = Math.abs(crr - this.lastSentCrr) >= 0.0002;
-    const cwChanged = Math.abs(cwRaw - this.lastSentCwRaw) >= 2; // >= 0.02 kg/m wind resistance change from drafting
+    const cwChanged = Math.abs(cwRaw - this.lastSentCwRaw) >= 1; // >= 0.01 kg/m change from drafting or gearing update
     const heartbeatDue = now - this.lastSimSentMs >= 2000;
 
-    if (now - this.lastSimSentMs < 450) return;
+    if (now - this.lastSimSentMs < 450 && !cwChanged) return;
     if (!gradeChanged && !crrChanged && !cwChanged && !heartbeatDue) return;
 
     this.lastSimSentMs = now;
@@ -682,6 +706,7 @@ class BluetoothCyclingManager {
       draftBenefit: draft,
       windSpeedMps,
       gradeScalePercent: params.gradeScalePercent,
+      gearScaleFactor,
     });
     void this.writeControlPoint(payload);
   }

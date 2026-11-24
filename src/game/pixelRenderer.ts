@@ -27,6 +27,7 @@ const ALL_ROUTE_THEMES: RouteTheme[] = [
 type ThemeParallaxImages = {
   far: HTMLImageElement | null;
   mid: HTMLImageElement | null;
+  near: HTMLImageElement | null;
 };
 
 const themeParallaxImages: Partial<Record<RouteTheme, ThemeParallaxImages>> = {};
@@ -65,6 +66,7 @@ export function reloadThemeBackgroundImages(): void {
     themeParallaxImages[theme] = {
       far: loadThemeImage(`/assets/backgrounds/${theme}/far.png`),
       mid: loadThemeImage(`/assets/backgrounds/${theme}/mid.png`),
+      near: loadThemeImage(`/assets/backgrounds/${theme}/near.png`),
     };
   }
 }
@@ -75,6 +77,55 @@ if (typeof Image !== 'undefined') {
 
 function isImageReady(img: HTMLImageElement | null | undefined): img is HTMLImageElement {
   return Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+}
+
+interface CachedParallaxCanvas {
+  canvas: HTMLCanvasElement;
+  width: number;
+  height: number;
+}
+
+const parallaxScaledCache = new Map<string, CachedParallaxCanvas>();
+
+function getOrCreateScaledParallaxCanvas(
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number
+): HTMLCanvasElement | HTMLImageElement {
+  if (typeof document === 'undefined') return img;
+  if (img.naturalWidth === targetW && img.naturalHeight === targetH) {
+    return img;
+  }
+  const key = `${img.src}_${targetW}_${targetH}`;
+  const cached = parallaxScaledCache.get(key);
+  if (cached && cached.width === targetW && cached.height === targetH) {
+    return cached.canvas;
+  }
+
+  try {
+    const offscreen = document.createElement('canvas');
+    offscreen.width = targetW;
+    offscreen.height = targetH;
+    const offCtx = offscreen.getContext('2d');
+    if (offCtx) {
+      offCtx.imageSmoothingEnabled = true;
+      offCtx.imageSmoothingQuality = 'medium';
+      offCtx.drawImage(img, 0, 0, targetW, targetH);
+      parallaxScaledCache.set(key, {
+        canvas: offscreen,
+        width: targetW,
+        height: targetH,
+      });
+      if (parallaxScaledCache.size > 32) {
+        const firstKey = parallaxScaledCache.keys().next().value;
+        if (firstKey) parallaxScaledCache.delete(firstKey);
+      }
+      return offscreen;
+    }
+  } catch {
+    // Fall back to original image
+  }
+  return img;
 }
 
 function drawTiledParallaxImage(
@@ -101,10 +152,12 @@ function drawTiledParallaxImage(
   const scrollX = ((cameraDistance * speedMultiplier * viewportScale) % drawW + drawW) % drawW;
   const startX = Math.floor(-scrollX);
 
+  const tileSource = isHighRes ? getOrCreateScaledParallaxCanvas(img, drawW, drawH) : img;
+
   ctx.save();
-  ctx.imageSmoothingEnabled = isHighRes;
+  ctx.imageSmoothingEnabled = false; // Fast 1:1 blit from cached canvas
   for (let x = startX; x < width; x += drawW) {
-    ctx.drawImage(img, x, drawY, drawW, drawH);
+    ctx.drawImage(tileSource, x, drawY, drawW, drawH);
   }
   ctx.restore();
 }
@@ -226,6 +279,7 @@ export interface RenderContext {
   zoom?: number; // Zoom level: 0.45 to 2.2 (default 1.0)
   finishLineDistance?: number;
   finishers?: RaceFinisher[];
+  sceneryScrollMultiplier?: number; // 1.0x in Simulation Mode, 2.0x in Smart Trainer Mode
 }
 
 let smoothedCameraElevation = 0;
@@ -391,7 +445,8 @@ export function renderRaceScene(renderCtx: RenderContext) {
   const { ctx, width, height, cameraDistance, riders, selectedRiderId } = renderCtx;
   const zoom = Math.max(0.45, Math.min(2.2, renderCtx.zoom ?? 1.0));
   const finishDistance = renderCtx.finishLineDistance ?? TRACK_TOTAL_DISTANCE_METERS;
-  const sceneryDistance = computeSceneryScrollDistance(cameraDistance);
+  const scrollMultiplier = renderCtx.sceneryScrollMultiplier ?? SCENERY_SCROLL_MULTIPLIER;
+  const sceneryDistance = computeSceneryScrollDistance(cameraDistance, scrollMultiplier);
 
   // Clear canvas
   ctx.save();
@@ -408,6 +463,9 @@ export function renderRaceScene(renderCtx: RenderContext) {
 
   // 3. Rolling Foothills & Meadows (Fixed level horizon, gradual crossfade)
   drawParallaxFoothills(ctx, width, height, sceneryDistance, sceneBlend);
+
+  // 3b. Near-roadside parallax layer (optional near.png asset)
+  drawParallaxNearRoad(ctx, width, height, sceneryDistance, sceneBlend);
 
   // Camera horizontal mapping: cameraDistance is centered at cameraX
   const cameraX = width * 0.38;
@@ -442,7 +500,8 @@ export function renderRaceScene(renderCtx: RenderContext) {
     roadThickness,
     getRoadCenterY,
     sceneBlend,
-    finishDistance
+    finishDistance,
+    scrollMultiplier
   );
 
   // 5. Road Arches (KOM, Flamme Rouge, 500m, Proper Finish Line Gantry)
@@ -892,6 +951,40 @@ function drawFlemishWindmill(ctx: CanvasRenderingContext2D, x: number, baseY: nu
   ctx.moveTo(x + 8 - 14, baseY - 32 + 14);
   ctx.lineTo(x + 8 + 14, baseY - 32 - 14);
   ctx.stroke();
+}
+
+function drawParallaxNearRoadLayer(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  cameraDistance: number,
+  theme: RouteTheme,
+  alpha: number
+) {
+  if (alpha <= 0.01) return;
+  const nearImg = themeParallaxImages[theme]?.near;
+  if (!isImageReady(nearImg)) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  drawTiledParallaxImage(ctx, nearImg, width, height, cameraDistance, 0.72, 0.70, 180);
+  ctx.restore();
+}
+
+function drawParallaxNearRoad(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  cameraDistance: number,
+  blend: SceneBlendState
+) {
+  if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
+    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1);
+  } else if (blend.blendT >= 0.999) {
+    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.toTheme, 1);
+  } else {
+    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT);
+    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT);
+  }
 }
 
 function drawParallaxFoothillsLayer(
@@ -1597,7 +1690,8 @@ function drawUndulatingRoad(
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   blend: SceneBlendState,
-  finishDistance: number
+  finishDistance: number,
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
   const vergeColor = lerpHexColor(
     getVergeColor(blend.fromTheme, blend.fromRoadType),
@@ -1673,7 +1767,7 @@ function drawUndulatingRoad(
   ctx.fill();
 
   // 4. Cobbles / Sterrato texture or Asphalt Lines (smooth alpha crossfade, 2x scenery scroll)
-  const sceneryDistance = computeSceneryScrollDistance(cameraDistance);
+  const sceneryDistance = computeSceneryScrollDistance(cameraDistance, sceneryScrollMultiplier);
   if (blend.fromRoadType === blend.toRoadType || blend.blendT <= 0.001) {
     drawRoadSurfaceTexture(ctx, blend.fromRoadType, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1);
   } else if (blend.blendT >= 0.999) {
@@ -2847,7 +2941,7 @@ function drawPixelCyclist(
   // 7. Expressive Emoticon Bubble & Angry Cooperation Alert Badge
   // Persistent angry emoji if rider harmony or group harmony has dropped (< 35) or strained puller (< 50)
   const isBrokenHarmony =
-    !rider.isPlayer &&
+    !(rider.isPlayer && rider.isTrainerControlled !== false) &&
     rider.posture !== 'super-tuck' &&
     ((rider.harmony !== undefined && rider.harmony < 35) ||
       (rider.harmony !== undefined && rider.harmony < 50 && rider.targetRole === 'pull'));

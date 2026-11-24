@@ -161,6 +161,14 @@ const CLIMB_CAT_WEIGHT: Record<string, number> = {
   cat4: 35,
 };
 
+const STAGE_PROFILE_CACHE = new WeakMap<CourseRoute, Map<string, StageTacticalProfile>>();
+
+function getStageProfileCacheKey(route: CourseRoute, banners: CourseBanner[]): string {
+  const firstBanner = banners[0];
+  const lastBanner = banners[banners.length - 1];
+  return `${route.totalDistanceKm}:${route.totalAscentMeters ?? 0}:${route.sectors.length}:${banners.length}:${firstBanner?.id ?? ''}:${firstBanner?.distanceKm ?? 0}:${lastBanner?.id ?? ''}:${lastBanner?.distanceKm ?? 0}`;
+}
+
 /**
  * Inspects route climbs and banners to determine the biggest climb of the day,
  * final KOM/Sprint banner locations, and stage character (mountain vs sprint).
@@ -170,6 +178,13 @@ export function analyzeStageProfile(
   bannersOverride?: CourseBanner[]
 ): StageTacticalProfile {
   const banners = bannersOverride ?? resolveRouteBanners(route);
+  let routeMap = STAGE_PROFILE_CACHE.get(route);
+  const cacheKey = getStageProfileCacheKey(route, banners);
+  if (routeMap) {
+    const cached = routeMap.get(cacheKey);
+    if (cached) return cached;
+  }
+
   const komBanners = banners
     .filter((b) => b.type === 'kom')
     .sort((a, b) => a.distanceKm - b.distanceKm);
@@ -212,7 +227,7 @@ export function analyzeStageProfile(
     hasMajorClimb || (route.totalAscentMeters ?? 0) >= 1150;
   const isSprintStage = !isMountainStage && !hasMajorClimb;
 
-  return {
+  const profile: StageTacticalProfile = {
     biggestClimbSectorId,
     biggestClimbName,
     biggestClimbStartKm,
@@ -225,6 +240,13 @@ export function analyzeStageProfile(
     isMountainStage,
     isSprintStage,
   };
+
+  if (!routeMap) {
+    routeMap = new Map();
+    STAGE_PROFILE_CACHE.set(route, routeMap);
+  }
+  routeMap.set(cacheKey, profile);
+  return profile;
 }
 
 export interface ClassificationRankMaps {

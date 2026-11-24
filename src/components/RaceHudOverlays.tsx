@@ -6,19 +6,23 @@
 import React from 'react';
 import {
   BluetoothTelemetryState,
+  CourseRoute,
   PelotonGroup,
   RaceCommentary,
   RiderState,
   TeamOrder,
   UserPowerProfile,
 } from '../game/types.ts';
-import { buildGroupGapLadder } from '../game/hudGaps.ts';
-import { scaleRealWattsToPro } from '../game/powerScaling.ts';
+import { buildGroupGapLadder, formatRaceElapsedTime } from '../game/hudGaps.ts';
 import {
   calculateWindResistanceCoeff,
   getCrrForRoadType,
   getRoadSurfaceLabel,
 } from '../game/physics.ts';
+import {
+  buildDrivetrainScalingSummary,
+  computeEffectiveGearCwMultiplier,
+} from '../game/drivetrain.ts';
 
 interface RaceHudOverlaysProps {
   player: RiderState;
@@ -30,15 +34,15 @@ interface RaceHudOverlaysProps {
   yellCooldownSec: number;
   bleState: BluetoothTelemetryState;
   trainerProfile: UserPowerProfile;
-  virtualTrainerWatts: number;
+  activeRoute?: CourseRoute | null;
   currentRoadType?: 'tarmac' | 'cobbles' | 'sterrato';
   altitudeMeters: number;
   onSelectRiderCamera: (riderId: string) => void;
   onSetTeamOrder: (order: TeamOrder) => void;
   onYellAtGroup: () => void;
-  onChangeVirtualTrainerWatts: (watts: number) => void;
   onOpenTrainerModal: () => void;
   fitLapCount?: number;
+  elapsedSeconds?: number;
   onTriggerLap?: () => void;
 }
 
@@ -84,15 +88,15 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   yellCooldownSec,
   bleState,
   trainerProfile,
-  virtualTrainerWatts,
+  activeRoute = null,
   currentRoadType = 'tarmac',
   altitudeMeters,
   onSelectRiderCamera,
   onSetTeamOrder,
   onYellAtGroup,
-  onChangeVirtualTrainerWatts,
   onOpenTrainerModal,
   fitLapCount = 1,
+  elapsedSeconds = 0,
   onTriggerLap,
 }) => {
   const ladder = React.useMemo(
@@ -101,15 +105,25 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   );
 
   const isBleTrainerConnected = bleState.trainerStatus === 'connected';
-  const liveHumanWatts = isBleTrainerConnected
-    ? bleState.rawPowerWatts
-    : virtualTrainerWatts;
+  const liveHumanWatts = isBleTrainerConnected ? bleState.rawPowerWatts : 0;
 
-  const proPreviewWatts = scaleRealWattsToPro(liveHumanWatts, trainerProfile, {
-    criticalPower: player.criticalPower,
-    maxSprintPower: player.maxSprintPower,
-    wPrimeMax: player.wPrimeMax,
-  });
+  const playerWPrimePct = Math.max(
+    0,
+    Math.min(100, Math.round((player.wPrimeBal / Math.max(1, player.wPrimeMax)) * 100))
+  );
+  const playerGlycogenPct = Math.max(0, Math.min(100, Math.round(player.glycogenPercent)));
+  const playerRoleBadge = player.hasFinished
+    ? 'FIN'
+    : player.isBonked
+    ? 'BONK'
+    : player.targetRole === 'super-tuck'
+    ? 'TUCK'
+    : player.targetRole.toUpperCase();
+
+  const drivetrainSummary = React.useMemo(
+    () => buildDrivetrainScalingSummary(trainerProfile, player, activeRoute),
+    [trainerProfile, player.phenotype, player.archetype, activeRoute]
+  );
 
   // Live FTMS SIM parameters (from bluetooth manager or computed directly for instant 60Hz responsiveness)
   const gradeScale = (trainerProfile.trainerDifficultyPercent ?? 100) / 100;
@@ -117,7 +131,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
     bleState.simTelemetry?.gradePercent ??
     Math.round(player.currentGradient * 100 * gradeScale * 10) / 10;
   const simCrr = bleState.simTelemetry?.crr ?? getCrrForRoadType(currentRoadType);
-  const simCw =
+  const baseSimCw =
     bleState.simTelemetry?.cwKgPerM ??
     calculateWindResistanceCoeff({
       cdaBase: player.cdaBase,
@@ -125,11 +139,16 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       posture: player.posture,
       altitudeMeters,
     });
+  const simCw =
+    bleState.simTelemetry?.effectiveCwKgPerM ??
+    baseSimCw *
+      computeEffectiveGearCwMultiplier(
+        drivetrainSummary.gearScaleFactor,
+        player.currentGradient
+      );
   const draftPct = Math.round((player.draftBenefit ?? 0) * 100);
   const surfaceLabel = getRoadSurfaceLabel(currentRoadType);
 
-  const userCp = trainerProfile.userCpWatts;
-  const userSprint = trainerProfile.userMaxSprintWatts;
   const latestRadio = commentary.length > 0 ? commentary[commentary.length - 1] : null;
 
   return (
@@ -139,13 +158,24 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         data-testid="hud-group-gaps"
         className="absolute top-14 right-2.5 z-10 w-[232px] sm:w-[260px] bg-stone-950/92 border-2 border-stone-700 px-2.5 py-2 font-mono shadow-lg select-none"
       >
-        <div className="flex items-center justify-between border-b border-stone-800 pb-1 mb-1.5">
-          <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
-            Groups &amp; Time Gaps
-          </span>
-          <span className="text-[11px] text-stone-400">
-            {groups.length} {groups.length === 1 ? 'GRP' : 'GRPS'}
-          </span>
+        <div className="border-b border-stone-800 pb-1.5 mb-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+              Groups &amp; Time Gaps
+            </span>
+            <span className="text-[11px] text-stone-400 shrink-0 tabular-nums">
+              {groups.length} {groups.length === 1 ? 'GRP' : 'GRPS'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] tabular-nums">
+            <span className="text-stone-400 uppercase tracking-wide">Race Time</span>
+            <span
+              data-testid="hud-race-elapsed-time"
+              className="text-stone-100 font-bold tracking-wider"
+            >
+              {formatRaceElapsedTime(elapsedSeconds)}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-col text-[13px] leading-tight">
@@ -263,7 +293,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {onTriggerLap && (
+            {isBleTrainerConnected && onTriggerLap && (
               <button
                 type="button"
                 data-testid="hud-lap-button"
@@ -291,16 +321,16 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectRiderCamera(player.id)}
-                title="Return camera to your rider"
+                title="Return camera to your chosen rider"
                 className="px-1.5 py-1 text-xs font-bold bg-emerald-800 hover:bg-emerald-700 border border-emerald-400 text-white cursor-pointer whitespace-nowrap"
               >
-                🎯 You
+                🎯 Focus
               </button>
             )}
           </div>
         </div>
 
-        {/* Row 2: Trainer Power Scaling Control (BLE Live or Virtual Pedals) */}
+        {/* Row 2: Live BLE Smart Trainer OR AI Director Simulation Mode Status */}
         {isBleTrainerConnected ? (
           <div className="flex items-center justify-between gap-2 bg-emerald-950/40 border border-emerald-700/70 px-2 py-1 text-xs">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -309,7 +339,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 {bleState.trainerName || 'BLE Trainer'}
               </span>
               <span className="text-stone-300">
-                You <strong className="text-white">{bleState.rawPowerWatts}W</strong> → Pro{' '}
+                You <strong className="text-white">{liveHumanWatts}W</strong> → Pro{' '}
                 <strong className="text-amber-300">{Math.round(player.power)}W</strong>
               </span>
             </div>
@@ -322,99 +352,98 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             </button>
           </div>
         ) : (
-          <div className="flex flex-col gap-1 bg-stone-900/90 border border-stone-800 px-2 py-1">
-            <div className="flex items-center justify-between gap-1.5 text-xs">
-              <span className="text-stone-400">
-                Virtual Trainer:{' '}
-                <strong className="text-sky-300">{virtualTrainerWatts}W</strong> →{' '}
-                <strong className="text-amber-300">{proPreviewWatts}W</strong>
+          <div
+            data-testid="hud-ai-sim-status"
+            className="flex items-center justify-between gap-2 bg-stone-900/90 border border-stone-800 px-2 py-1 text-xs tabular-nums"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="px-1.5 py-0.5 bg-amber-950/80 border border-amber-500/60 text-amber-300 text-[10.5px] font-bold uppercase shrink-0">
+                AI SIM
               </span>
-              <div className="flex items-center gap-1">
-                {[
-                  { label: '0W', w: 0 },
-                  { label: 'Z2', w: Math.round(userCp * 0.72) },
-                  { label: 'CP', w: userCp },
-                  { label: 'VO2', w: Math.round(userCp * 1.18) },
-                  { label: 'MAX', w: userSprint },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => onChangeVirtualTrainerWatts(preset.w)}
-                    className={`px-1.5 py-0.5 text-[11px] font-bold border cursor-pointer whitespace-nowrap ${
-                      Math.abs(virtualTrainerWatts - preset.w) <= 6
-                        ? 'bg-sky-700 border-sky-300 text-white'
-                        : 'bg-stone-950 border-stone-700 text-stone-300 hover:border-sky-500'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={onOpenTrainerModal}
-                  title="Pair Bluetooth Smart Trainer & Heart Rate Monitor"
-                  className="px-1.5 py-0.5 bg-sky-950 hover:bg-sky-900 border border-sky-500 text-sky-200 text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap"
+              <span className="text-stone-300 truncate">
+                AI-paced ·{' '}
+                <strong className="text-amber-300">{Math.round(player.power)}W</strong>{' '}
+                <span className="text-stone-400">({playerRoleBadge})</span> · W&apos;{' '}
+                <strong
+                  className={
+                    playerWPrimePct <= 20
+                      ? 'text-rose-400'
+                      : playerWPrimePct <= 50
+                      ? 'text-amber-300'
+                      : 'text-sky-300'
+                  }
                 >
-                  📡 BLE
-                </button>
-              </div>
+                  {playerWPrimePct}%
+                </strong>{' '}
+                · G <strong className="text-emerald-300">{playerGlycogenPct}%</strong>
+              </span>
             </div>
-            <input
-              type="range"
-              aria-label="Virtual Trainer Watts"
-              min={0}
-              max={Math.max(1100, userSprint + 100)}
-              step={5}
-              value={virtualTrainerWatts}
-              onChange={(e) => onChangeVirtualTrainerWatts(Number(e.target.value))}
-              className="w-full h-1.5 accent-sky-400 bg-stone-800 cursor-pointer"
-            />
+            <button
+              type="button"
+              onClick={onOpenTrainerModal}
+              title="Pair a Bluetooth Smart Trainer to switch from AI Simulation Mode to live trainer control"
+              className="px-1.5 py-0.5 bg-sky-950 hover:bg-sky-900 border border-sky-500 text-sky-200 text-[11px] font-bold uppercase shrink-0 cursor-pointer whitespace-nowrap"
+            >
+              📡 Pair BLE
+            </button>
           </div>
         )}
 
-        {/* Row 3: Live Indoor Bike Simulation (FTMS SIM Mode) Parameters */}
+        {/* Row 3: Live Road, Aero & Virtual Gearing Telemetry */}
         <div
           data-testid="hud-sim-telemetry"
-          className="flex items-center justify-between gap-2 text-[11px] text-stone-400 pt-0.5 border-t border-stone-800/90"
+          className="flex flex-col gap-0.5 text-[11px] text-stone-400 pt-0.5 border-t border-stone-800/90 tabular-nums"
         >
-          <span className="uppercase font-bold text-stone-500">SIM Mode</span>
-          <span>
-            Grade:{' '}
-            <strong
-              className={
-                simGradePct > 3
-                  ? 'text-rose-400'
-                  : simGradePct < -2
-                  ? 'text-sky-300'
-                  : 'text-stone-200'
-              }
-            >
-              {simGradePct > 0 ? '+' : ''}
-              {simGradePct.toFixed(1)}%
-            </strong>
-          </span>
-          <span>
-            Wind Cw:{' '}
-            <strong className={draftPct > 5 ? 'text-emerald-300' : 'text-stone-200'}>
-              {simCw.toFixed(2)}
-            </strong>{' '}
-            {draftPct > 1 ? `(-${draftPct}% draft)` : '(still air)'}
-          </span>
-          <span>
-            Roll:{' '}
-            <strong
-              className={
-                currentRoadType === 'cobbles'
-                  ? 'text-amber-300'
-                  : currentRoadType === 'sterrato'
-                  ? 'text-yellow-200'
-                  : 'text-stone-200'
-              }
-            >
-              {surfaceLabel} {simCrr.toFixed(4)}
-            </strong>
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="uppercase font-bold text-stone-500">
+              {isBleTrainerConnected ? 'SIM Mode' : 'Course'}
+            </span>
+            <span>
+              Grade:{' '}
+              <strong
+                className={
+                  simGradePct > 3
+                    ? 'text-rose-400'
+                    : simGradePct < -2
+                    ? 'text-sky-300'
+                    : 'text-stone-200'
+                }
+              >
+                {simGradePct > 0 ? '+' : ''}
+                {simGradePct.toFixed(1)}%
+              </strong>
+            </span>
+            <span>
+              Wind Cw:{' '}
+              <strong className={draftPct > 5 ? 'text-emerald-300' : 'text-stone-200'}>
+                {simCw.toFixed(2)}
+              </strong>{' '}
+              {draftPct > 1 ? `(-${draftPct}% draft)` : '(still air)'}
+            </span>
+            <span>
+              Roll:{' '}
+              <strong
+                className={
+                  currentRoadType === 'cobbles'
+                    ? 'text-amber-300'
+                    : currentRoadType === 'sterrato'
+                    ? 'text-yellow-200'
+                    : 'text-stone-200'
+                }
+              >
+                {surfaceLabel} {simCrr.toFixed(4)}
+              </strong>
+            </span>
+          </div>
+          <div
+            data-testid="hud-virtual-gearing"
+            className="flex items-center justify-between gap-2 text-[10.5px] text-stone-400/90"
+          >
+            <span className="truncate">{drivetrainSummary.hudText}</span>
+            <span className="shrink-0 text-stone-500">
+              Bike: {drivetrainSummary.userGearingLabel}
+            </span>
+          </div>
         </div>
       </div>
     </>

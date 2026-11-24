@@ -26,7 +26,8 @@ import {
 import {
   createInitialRiders,
   updateAiRiderDecisions,
-  triggerTacticalAttackResponse,
+  evaluateGroupAttackPasses,
+  isTopTenRatedInField,
   tryConsumeAiGel,
   updateGroup1LeaderTracking,
 } from './game/ai.ts';
@@ -43,12 +44,12 @@ import {
   getDifficultyAiDrainMultiplier,
 } from './game/physiology.ts';
 import {
-  calculateRiderDraft,
+  updateAllRidersDraft,
+  getPelotonGroupLookup,
   partitionPelotonGroups,
   updateGroupPacelines,
   updateTacticalLanes,
   applyPacelineCollisionAutoBrake,
-  triggerChaseMotivation,
   triggerYellToPull,
   YELL_TO_PULL_COOLDOWN_SECONDS,
 } from './game/drafting.ts';
@@ -70,6 +71,13 @@ import {
   computeRaceCameraDistance,
   findClickedUserTeammateAtPoint,
 } from './game/pixelRenderer.ts';
+import {
+  computeSimulationStepPlan,
+  MAX_SIM_WALL_BUDGET_MS,
+  resolveSceneryScrollMultiplier,
+  SIM_SPEED_OPTIONS,
+  SimSpeedMultiplier,
+} from './game/simulationMode.ts';
 import { soundManager } from './game/audio.ts';
 import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
 import { RaceHudOverlays } from './components/RaceHudOverlays.tsx';
@@ -93,6 +101,7 @@ import {
   saveUserPowerProfile,
   scaleRealWattsToPro,
 } from './game/powerScaling.ts';
+import { buildDrivetrainScalingSummary } from './game/drivetrain.ts';
 import {
   buildDefaultStageRaceTeamSelection,
   clampTeamRaceCount,
@@ -274,20 +283,32 @@ export default function App() {
     bluetoothCyclingManager.getState()
   );
   const bleStateRef = useRef<BluetoothTelemetryState>(bleState);
+
+  const [simSpeed, setSimSpeed] = useState<SimSpeedMultiplier>(1);
+  const simSpeedRef = useRef<SimSpeedMultiplier>(1);
+  const handleSetSimSpeed = useCallback((speed: SimSpeedMultiplier) => {
+    if (bleStateRef.current.trainerStatus === 'connected') return;
+    soundManager.playClick();
+    simSpeedRef.current = speed;
+    setSimSpeed(speed);
+  }, []);
+
   useEffect(() => {
     return bluetoothCyclingManager.subscribe((nextBle) => {
       bleStateRef.current = nextBle;
       setBleState(nextBle);
+      if (nextBle.trainerStatus === 'connected') {
+        simSpeedRef.current = 1;
+        setSimSpeed(1);
+      }
     });
   }, []);
 
   const [virtualTrainerWatts, setVirtualTrainerWatts] = useState<number>(() =>
     Math.round(loadUserPowerProfile().userCpWatts * 0.75)
   );
-  const virtualTrainerWattsRef = useRef<number>(virtualTrainerWatts);
   const handleChangeVirtualTrainerWatts = useCallback((watts: number) => {
     const clamped = Math.max(0, Math.min(2500, Math.round(watts)));
-    virtualTrainerWattsRef.current = clamped;
     setVirtualTrainerWatts(clamped);
   }, []);
 
@@ -411,6 +432,7 @@ export default function App() {
     activeSectorId: string;
     tacticalStatusText: string;
     lastHarmonyZeroTime?: number;
+    lastPassCommentaryTime?: number;
     difficulty?: DifficultyLevel;
     final600Slowed?: boolean;
     feedStationsMeters: number[];
@@ -453,6 +475,7 @@ export default function App() {
   const [zoom, setZoom] = useState<number>(1.0);
   const [finishersState, setFinishersState] = useState<RaceFinisher[]>([]);
   const [yellCooldownSec, setYellCooldownSec] = useState<number>(0);
+  const [elapsedSecondsState, setElapsedSecondsState] = useState<number>(0);
   const [showLiveFinishersOverlay, setShowLiveFinishersOverlay] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -614,6 +637,10 @@ export default function App() {
           ? `1 starting gel + ${feedStationsKm.length} Feed Zone${feedStationsKm.length > 1 ? 's' : ''} (${feedStationsKm.map((k) => `${k.toFixed(1)}km`).join(', ')})`
           : '1 starting gel (short course — no Feed Zones)';
 
+      const isTrainerConnectedAtStart = bleStateRef.current.trainerStatus === 'connected';
+      simSpeedRef.current = 1;
+      setSimSpeed(1);
+
       simRef.current = {
         riders: initial,
         groups: initialGroups,
@@ -635,7 +662,9 @@ export default function App() {
         finishers: [],
         bannerCrossings: [],
         activeSectorId: route.sectors[0]?.id || 's1',
-        tacticalStatusText: 'Drafting in the peloton',
+        tacticalStatusText: isTrainerConnectedAtStart
+          ? 'Smart Trainer SIM Mode Active'
+          : 'AI Simulation Mode (1x)',
         lastHarmonyZeroTime: -999,
         final600Slowed: false,
         feedStationsMeters,
@@ -643,11 +672,10 @@ export default function App() {
         yellCooldownSec: 0,
       };
 
-      player.isTrainerControlled = true;
-      player.realTrainerWatts =
-        bleStateRef.current.trainerStatus === 'connected'
-          ? bleStateRef.current.rawPowerWatts
-          : virtualTrainerWattsRef.current;
+      player.isTrainerControlled = isTrainerConnectedAtStart;
+      player.realTrainerWatts = isTrainerConnectedAtStart
+        ? bleStateRef.current.rawPowerWatts
+        : undefined;
       player.wPrimeBal = player.wPrimeMax;
       player.glycogenPercent = 100;
       player.isBonked = false;
@@ -658,6 +686,7 @@ export default function App() {
       setCommentaryState(simRef.current.commentary);
       setFinishersState([]);
       setYellCooldownSec(0);
+      setElapsedSecondsState(0);
       setShowLiveFinishersOverlay(false);
       setSelectedRiderId(player.id);
       resetSmoothedTilt();
@@ -757,14 +786,18 @@ export default function App() {
           yellCooldownSec: snap.yellCooldownSec ?? 0,
         };
 
-        player.isTrainerControlled = true;
-        player.wPrimeBal = player.wPrimeMax;
-        player.realTrainerWatts =
-          bleStateRef.current.trainerStatus === 'connected'
-            ? bleStateRef.current.rawPowerWatts
-            : virtualTrainerWattsRef.current;
-        player.glycogenPercent = 100;
-        player.isBonked = false;
+        const isTrainerConnectedOnResume = bleStateRef.current.trainerStatus === 'connected';
+        simSpeedRef.current = 1;
+        setSimSpeed(1);
+        player.isTrainerControlled = isTrainerConnectedOnResume;
+        player.realTrainerWatts = isTrainerConnectedOnResume
+          ? bleStateRef.current.rawPowerWatts
+          : undefined;
+        if (isTrainerConnectedOnResume) {
+          player.wPrimeBal = player.wPrimeMax;
+          player.glycogenPercent = 100;
+          player.isBonked = false;
+        }
 
         setPlayerState({ ...player });
         setAllRidersState([...restoredRiders]);
@@ -772,6 +805,7 @@ export default function App() {
         setCommentaryState([...simRef.current.commentary]);
         setFinishersState([...simRef.current.finishers]);
         setYellCooldownSec(simRef.current.yellCooldownSec);
+        setElapsedSecondsState(simRef.current.elapsedSeconds);
         setSelectedRiderId(player.id);
         resetSmoothedTilt();
         powerSamplesRef.current = [];
@@ -826,11 +860,13 @@ export default function App() {
 
       const feedStationsKm = resolveCourseFeedStations(route);
       const feedStationsMeters = feedStationsKm.map((km) => km * 1000);
-      player.isTrainerControlled = true;
-      player.realTrainerWatts =
-        bleStateRef.current.trainerStatus === 'connected'
-          ? bleStateRef.current.rawPowerWatts
-          : virtualTrainerWattsRef.current;
+      const isTrainerConnectedOnStage = bleStateRef.current.trainerStatus === 'connected';
+      simSpeedRef.current = 1;
+      setSimSpeed(1);
+      player.isTrainerControlled = isTrainerConnectedOnStage;
+      player.realTrainerWatts = isTrainerConnectedOnStage
+        ? bleStateRef.current.rawPowerWatts
+        : undefined;
       player.wPrimeBal = player.wPrimeMax;
       player.glycogenPercent = 100;
       player.isBonked = false;
@@ -862,7 +898,9 @@ export default function App() {
         finishers: [],
         bannerCrossings: [],
         activeSectorId: route.sectors[0]?.id || 's1',
-        tacticalStatusText: 'Smart Trainer SIM Mode Active',
+        tacticalStatusText: isTrainerConnectedOnStage
+          ? 'Smart Trainer SIM Mode Active'
+          : 'AI Simulation Mode (1x)',
         lastHarmonyZeroTime: -999,
         final600Slowed: false,
         feedStationsMeters,
@@ -876,6 +914,7 @@ export default function App() {
       setCommentaryState(simRef.current.commentary);
       setFinishersState([]);
       setYellCooldownSec(0);
+      setElapsedSecondsState(0);
       setSelectedRiderId(player.id);
       resetSmoothedTilt();
       powerSamplesRef.current = [];
@@ -1363,7 +1402,9 @@ export default function App() {
       } else if (e.code === 'Digit4' && gameState === 'playing') {
         handleSetTeamOrder('break');
       } else if (e.code === 'KeyK' && gameState === 'playing') {
-        handleTriggerManualLap();
+        if (bleStateRef.current.trainerStatus === 'connected') {
+          handleTriggerManualLap();
+        }
       } else if (e.code === 'KeyY' && gameState === 'playing') {
         handleYellToPull();
       } else if (e.code === 'KeyL') {
@@ -1404,596 +1445,660 @@ export default function App() {
     let throttledUiTimer = 0;
 
     const loop = (currentTime: number) => {
-      const rawDt = (currentTime - lastTime) / 1000;
+      const rawDt = Math.max(0, (currentTime - lastTime) / 1000);
       lastTime = currentTime;
-      const dt = Math.min(rawDt, 0.05); // Clamped delta time to avoid tunneling
+
+      const isTrainerConnectedNow = bleStateRef.current.trainerStatus === 'connected';
 
       if (gameState === 'playing') {
-        const simDt = dt; // Always 1x real-time speed for indoor smart trainer racing
-        simRef.current.elapsedSeconds += simDt;
-        if (simRef.current.yellCooldownSec > 0) {
-          simRef.current.yellCooldownSec = Math.max(0, simRef.current.yellCooldownSec - simDt);
-        }
-
-        const riders = simRef.current.riders;
-        setRaceCommentTime(riders, simRef.current.elapsedSeconds);
-
-        // 1. Calculate drafting benefits and peloton groups
-        for (const rider of riders) {
-          const draftInfo = calculateRiderDraft(rider, riders);
-          rider.draftBenefit = draftInfo.draftBenefit;
-        }
-
-        const groups = partitionPelotonGroups(riders, simRef.current.groups);
-        updateGroup1LeaderTracking(riders, groups, simDt);
-        updateGroupPacelines(groups, riders, simDt, playerTeamOrderRef.current);
-        updateTacticalLanes(riders, groups);
-        simRef.current.groups = groups;
-
-        // Check for collapsed group harmony (<= 5 pts) in multi-rider group and announce commentary alert
-        const activePlayerForHarmony = riders.find((r) => r.isPlayer);
-        const playerGroup = activePlayerForHarmony
-          ? groups.find((g) => g.riderIds.includes(activePlayerForHarmony.id))
-          : undefined;
-        if (playerGroup && playerGroup.riderIds.length > 2 && (playerGroup.harmony ?? 100) <= 5) {
-          if (simRef.current.elapsedSeconds - (simRef.current.lastHarmonyZeroTime ?? -999) > 25.0) {
-            simRef.current.lastHarmonyZeroTime = simRef.current.elapsedSeconds;
-            soundManager.playWarningBeep();
-            simRef.current.commentary.push({
-              id: `harmony-collapse-${Date.now()}`,
-              timestampSec: simRef.current.elapsedSeconds,
-              distanceKm: riders[0].distance / 1000,
-              message: '⚠️ Group harmony has collapsed to 0%! Working riders are furious and looking to attack!',
-              importance: 'warning',
-            });
-          }
-        }
-
-        // 2. Step Smart Trainer player watts & AI rider decisions
+        const stepPlan = computeSimulationStepPlan(
+          rawDt,
+          simSpeedRef.current,
+          isTrainerConnectedNow
+        );
+        const effectiveSimSpeed = stepPlan.effectiveSimSpeed;
         const liveRoute = getActiveRoute();
         const routeFinishMeters = liveRoute.totalDistanceKm * 1000;
         const routeBanners = resolveRouteBanners(liveRoute);
-        const prevDistances: Record<string, number> = {};
-        for (const r of riders) {
-          prevDistances[r.id] = r.distance;
-        }
+        const currentDifficulty = simRef.current.difficulty || difficulty;
+        const aiDrainMultiplier = getDifficultyAiDrainMultiplier(currentDifficulty);
+        const simStartWallMs = performance.now();
 
-        for (const rider of riders) {
-          const currentSector = getSectorAtDistance(rider.distance);
-          rider.currentGradient = getGradientAtDistance(rider.distance);
-
-          if (rider.isPlayer) {
-            if (simRef.current.activeSectorId !== currentSector.id) {
-              simRef.current.activeSectorId = currentSector.id;
-            }
-
-            const trainerProfile = userPowerProfileRef.current;
-            const liveBle = bleStateRef.current;
-
-            rider.isTrainerControlled = true;
-            const rawInputWatts =
-              liveBle.trainerStatus === 'connected'
-                ? liveBle.rawPowerWatts
-                : virtualTrainerWattsRef.current;
-
-            const sampleNowMs = performance.now();
-            powerSamplesRef.current.push({ timestampMs: sampleNowMs, watts: rawInputWatts });
-            if (powerSamplesRef.current.length > 240) {
-              const cutoffMs = sampleNowMs - 4500;
-              powerSamplesRef.current = powerSamplesRef.current.filter(
-                (s) => s.timestampMs >= cutoffMs
-              );
-            }
-
-            const smoothedRealWatts =
-              liveBle.trainerStatus === 'connected' && trainerProfile.powerSmoothingSeconds === 3
-                ? computeSmoothedPower(powerSamplesRef.current, sampleNowMs, 3)
-                : Math.max(0, Math.round(rawInputWatts));
-
-            rider.realTrainerWatts = smoothedRealWatts;
-
-            const scaledProWatts = scaleRealWattsToPro(smoothedRealWatts, trainerProfile, {
-              criticalPower: rider.criticalPower,
-              maxSprintPower: rider.maxSprintPower,
-              wPrimeMax: rider.wPrimeMax,
-            });
-
-            rider.targetPower = scaledProWatts;
-            rider.sprintElapsedSeconds = 0;
-
-            if ((rider.attackCooldown ?? 0) > 0) {
-              rider.attackCooldown = Math.max(0, (rider.attackCooldown ?? 0) - simDt);
-            }
-
-            const prevPlayerRole = rider.targetRole;
-            if (scaledProWatts >= rider.criticalPower * 1.28) {
-              rider.targetRole = 'attack';
-              if (prevPlayerRole !== 'attack' && (rider.attackCooldown ?? 0) <= 0) {
-                rider.attackCooldown = 20;
-                const reaction = triggerTacticalAttackResponse(rider.id, groups, riders);
-                triggerChaseMotivation(rider.id, groups, riders);
-                soundManager.playAttackChime();
-                if (reaction.isDangerous) {
-                  const jumpersMsg =
-                    reaction.reactingRiderNames.length > 0
-                      ? ` ${reaction.reactingRiderNames.join(' & ')} jump to follow!`
-                      : '';
-                  simRef.current.commentary.push({
-                    id: `attack-${rider.id}-${Date.now()}`,
-                    timestampSec: simRef.current.elapsedSeconds,
-                    distanceKm: rider.distance / 1000,
-                    message: `⚡ You surged to ${Math.round(scaledProWatts)}W!${jumpersMsg} The peloton organizes the chase!`,
-                    importance: 'attack',
-                  });
-                }
-              }
-            } else if (scaledProWatts >= rider.criticalPower * 0.88) {
-              rider.targetRole = 'pull';
-            } else {
-              rider.targetRole = 'draft';
-            }
-
-            // Posture driven by scaled effort & road gradient
-            if (smoothedRealWatts <= 5 && rider.currentGradient < -0.03) {
-              rider.posture = 'super-tuck';
-            } else if (
-              rider.currentGradient > 0.08 ||
-              scaledProWatts >= rider.maxSprintPower * 0.85
-            ) {
-              rider.posture = 'standing';
-            } else if (scaledProWatts >= rider.criticalPower * 1.15 || rider.speed > 13.0) {
-              rider.posture = 'drops';
-            } else {
-              rider.posture = 'hoods';
-            }
-
-            const powerStep = (scaledProWatts - rider.power) * Math.min(1.0, 10.0 * simDt);
-            rider.power =
-              smoothedRealWatts === 0 && rider.power < 4 ? 0 : Math.max(0, rider.power + powerStep);
-
-            simRef.current.tacticalStatusText = `Smart Trainer: ${smoothedRealWatts}W You → ${Math.round(rider.power)}W Pro`;
-
-            // Send live Indoor Bike Simulation (FTMS 0x11 SIM Mode) parameters:
-            // Grade (%), dynamic drafting Wind Resistance (Cw), and realistic Surface Rolling Resistance (Crr)
-            bluetoothCyclingManager.sendSimulationUpdate({
-              gradeDecimal: rider.currentGradient,
-              crr: getCrrForRoadType(currentSector.roadType),
-              cdaBase: rider.cdaBase,
-              posture: rider.posture,
-              altitudeMeters: getElevationAtDistance(rider.distance, liveRoute),
-              draftBenefit: rider.draftBenefit,
-              surface: currentSector.roadType || 'tarmac',
-              gradeScalePercent: trainerProfile.trainerDifficultyPercent,
-            });
-          } else {
-            rider.isTrainerControlled = false;
-            // AI Rider decisions (both rivals and AI teammates)
-            const prevRole = rider.targetRole;
-            const distToGoAi = Math.max(0, activeRoute.totalDistanceKm * 1000 - rider.distance);
-            if (distToGoAi <= 1200 && rider.targetRole === 'attack') {
-              rider.sprintElapsedSeconds = (rider.sprintElapsedSeconds ?? 0) + simDt;
-            } else {
-              rider.sprintElapsedSeconds = 0;
-            }
-            const aiDecision = updateAiRiderDecisions(
-              rider,
-              riders,
-              groups,
-              simDt,
-              playerTeamOrderRef.current,
-              routeBanners
-            );
-            rider.targetPower = aiDecision.targetPower;
-            rider.posture = aiDecision.posture;
-            rider.targetRole = aiDecision.role;
-
-            if (aiDecision.role === 'attack' && prevRole !== 'attack') {
-              const reaction = triggerTacticalAttackResponse(rider.id, groups, riders);
-              soundManager.playAttackChime();
-              if (reaction.isDangerous) {
-                const jumpersMsg =
-                  reaction.reactingRiderNames.length > 0
-                    ? ` ${reaction.reactingRiderNames.join(' & ')} mark the jump!`
-                    : '';
-                simRef.current.commentary.push({
-                  id: `attack-${rider.id}-${Date.now()}`,
-                  timestampSec: simRef.current.elapsedSeconds,
-                  distanceKm: rider.distance / 1000,
-                  message: `⚡ ${rider.name} attacked!${jumpersMsg} Chase group rallies!`,
-                  importance: 'attack',
-                });
-              } else {
-                simRef.current.commentary.push({
-                  id: `attack-${rider.id}-${Date.now()}`,
-                  timestampSec: simRef.current.elapsedSeconds,
-                  distanceKm: rider.distance / 1000,
-                  message: `⚡ ${rider.name} attacked off the front! The pack lets the break go.`,
-                  importance: 'attack',
-                });
-              }
-            }
-
-            if (aiDecision.triggerEmoji) {
-              const isHighPriority =
-                aiDecision.triggerEmoji === '😠' ||
-                aiDecision.triggerEmoji === '😤' ||
-                aiDecision.triggerEmoji === '⚡' ||
-                aiDecision.triggerEmoji === '💧';
-              if (!rider.statusEmoji || rider.statusEmoji === '🚴' || isHighPriority) {
-                rider.statusEmoji = aiDecision.triggerEmoji;
-                rider.statusEmojiTimer = 2.5;
-              }
-            }
-            if (aiDecision.speech) {
-              const isHighPriority =
-                aiDecision.speech.includes('dragging') ||
-                aiDecision.speech.includes('sitting in') ||
-                aiDecision.speech.includes('gone') ||
-                aiDecision.speech.includes('Attacking') ||
-                aiDecision.speech.includes('Breaking');
-              if (!rider.recentSpeech || isHighPriority) {
-                rider.recentSpeech = aiDecision.speech;
-                rider.recentSpeechTimer = 2.5;
-              }
-            }
-
-            const powerDelta = (rider.targetPower - rider.power) * Math.min(1.0, 3.0 * simDt);
-            rider.power += powerDelta;
+        for (let sub = 0; sub < stepPlan.subSteps; sub++) {
+          if (simRef.current.allFinishedAnnounced) break;
+          if (sub > 0 && performance.now() - simStartWallMs >= MAX_SIM_WALL_BUDGET_MS) {
+            break;
           }
 
-          // 3. Update Physiology (AI riders track W' & Glycogen; Player W' & Glycogen are up to human rider)
-          const currentDifficulty = simRef.current.difficulty || difficulty;
-          const aiDrainMultiplier = getDifficultyAiDrainMultiplier(currentDifficulty);
-
-          if (rider.isPlayer) {
-            rider.isBonked = false;
-            rider.bonkTimer = 0;
-            rider.wPrimeBal = rider.wPrimeMax;
-            rider.glycogenPercent = 100;
-            const realW = rider.realTrainerWatts ?? 0;
-            const uCp = userPowerProfileRef.current.userCpWatts;
-            rider.aboveCpKjBurned =
-              (rider.aboveCpKjBurned ?? 0) + (Math.max(0, realW - uCp) * simDt) / 1000;
-          } else {
-            if (rider.isBonked) {
-              rider.bonkTimer -= simDt;
-              rider.power = Math.min(rider.power, rider.criticalPower * 0.65);
-              if (rider.bonkTimer <= 0 && rider.wPrimeBal > rider.wPrimeMax * 0.25) {
-                rider.isBonked = false;
-                rider.statusEmoji = null;
-              }
-            }
-
-            const wResult = updateWPrimeBalance({
-              currentWPrime: rider.wPrimeBal,
-              wPrimeMax: rider.wPrimeMax,
-              criticalPower: rider.criticalPower,
-              powerWatts: rider.power,
-              dtSeconds: simDt,
-              glycogenPercent: rider.glycogenPercent,
-              drainMultiplier: aiDrainMultiplier,
-            });
-
-            rider.wPrimeBal = wResult.newWPrime;
-
-            if (wResult.isDepleted && !rider.isBonked) {
-              rider.isBonked = true;
-              rider.bonkTimer = 20.0;
-              rider.statusEmoji = '💧';
-              rider.statusEmojiTimer = 5.0;
-            }
-
-            const metab = updateMetabolism({
-              powerWatts: rider.power,
-              dtSeconds: simDt,
-              currentGlycogenPercent: rider.glycogenPercent,
-              weightKg: rider.weightKg,
-              glycogenMultiplier: rider.glycogenMultiplier,
-              drainMultiplier: aiDrainMultiplier,
-            });
-            rider.glycogenPercent = metab.nextGlycogenPercent;
-
-            if (rider.gelCooldown > 0) rider.gelCooldown = Math.max(0, rider.gelCooldown - simDt);
-            const distToGoAi = Math.max(0, activeRoute.totalDistanceKm * 1000 - rider.distance);
-            tryConsumeAiGel(rider, distToGoAi);
+          const simDt = stepPlan.stepDt;
+          simRef.current.elapsedSeconds += simDt;
+          if (simRef.current.yellCooldownSec > 0) {
+            simRef.current.yellCooldownSec = Math.max(0, simRef.current.yellCooldownSec - simDt);
           }
 
-          // Heart Rate (use real BLE HRM when connected for the player rider)
-          const liveBleHr = bleStateRef.current.heartRateBpm;
-          if (
-            rider.isPlayer &&
-            liveBleHr !== null &&
-            liveBleHr > 0 &&
-            (bleStateRef.current.hrStatus === 'connected' ||
-              bleStateRef.current.trainerStatus === 'connected')
-          ) {
-            rider.heartRate = liveBleHr;
-          } else {
-            rider.heartRate = estimateHeartRate({
-              powerWatts: rider.power,
-              criticalPower: rider.criticalPower,
-              wPrimePercent: (rider.wPrimeBal / rider.wPrimeMax) * 100,
-              currentHr: rider.heartRate,
-              dtSeconds: simDt,
-            });
-          }
+          const riders = simRef.current.riders;
+          setRaceCommentTime(riders, simRef.current.elapsedSeconds);
 
-          if (rider.statusEmojiTimer > 0) {
-            rider.statusEmojiTimer -= simDt;
-            if (rider.statusEmojiTimer <= 0) rider.statusEmoji = null;
-          }
-          if (rider.recentSpeechTimer > 0) {
-            rider.recentSpeechTimer -= simDt;
-            if (rider.recentSpeechTimer <= 0) rider.recentSpeech = null;
-          }
+          // 1. Batch-calculate drafting benefits and peloton groups
+          updateAllRidersDraft(riders);
 
-          // Group pull timer
-          const myGroup = groups.find((g) => g.riderIds.includes(rider.id));
-          if (myGroup && myGroup.leaderId === rider.id && myGroup.riderIds.length > 1) {
-            rider.pullTimer += simDt;
-          } else {
-            rider.pullTimer = 0;
-          }
+          const groups = partitionPelotonGroups(riders, simRef.current.groups);
+          updateGroup1LeaderTracking(riders, groups, simDt);
+          updateGroupPacelines(groups, riders, simDt, playerTeamOrderRef.current);
+          updateTacticalLanes(riders, groups);
+          const groupLookup = getPelotonGroupLookup(riders, groups);
 
-          // 4. Step Mechanical Physics (Acceleration, Speed, Distance)
-          const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
-          const roadCrr = getCrrForRoadType(currentSector.roadType);
-          const physStep = stepPhysics({
-            speedMps: rider.speed,
-            powerWatts: rider.power,
-            totalMassKg: rider.weightKg + rider.bikeWeightKg,
-            gradient: rider.currentGradient,
-            cdaBase: rider.cdaBase,
-            draftReduction: rider.draftBenefit,
-            posture: rider.posture,
-            dtSeconds: simDt,
-            isHairpinZone: isHairpin,
-            crr: roadCrr,
-          });
-
-          rider.speed = physStep.nextSpeedMps;
-          rider.distance += physStep.distanceTraveledMeters;
-
-          // Check Feed Zone musette pickup for AI riders (+1 Gel refill per crossed Feed Station)
-          if (!rider.isPlayer && simRef.current.feedStationsMeters.length > 0) {
-            const pickup = checkRiderFeedStationPickup(
-              rider,
-              simRef.current.feedStationsMeters
-            );
-            if (pickup.collectedCount > 0) {
-              const lastKm = pickup.collectedKm[pickup.collectedKm.length - 1];
-              if (!simRef.current.announcedFeedStations.has(lastKm)) {
-                simRef.current.announcedFeedStations.add(lastKm);
-                simRef.current.commentary.push({
-                  id: `fz-ai-${lastKm}-${Date.now()}`,
-                  timestampSec: simRef.current.elapsedSeconds,
-                  distanceKm: lastKm,
-                  message: `Feed Zone (${lastKm.toFixed(1)}km): ${rider.name} & peloton collect musettes (+1 Gel).`,
-                  importance: 'normal',
-                });
-              }
-            }
-          }
-
-          // Cadence & pedal animation (uses real BLE cadence if available, or 0 rpm when coasting on trainer)
-          if (rider.isPlayer) {
-            const bleCad = bleStateRef.current.cadenceRpm;
-            if (bleStateRef.current.trainerStatus === 'connected' && bleCad !== null) {
-              rider.cadence = bleCad;
-            } else if ((rider.realTrainerWatts ?? 0) <= 2) {
-              rider.cadence = 0;
-            } else {
-              rider.cadence = Math.min(125, Math.max(65, (rider.speed / 10.0) * 90));
-            }
-          } else {
-            rider.cadence = Math.min(125, Math.max(65, (rider.speed / 10.0) * 90));
-          }
-          const pedalRps = rider.cadence / 60;
-          rider.pedalAngle = (rider.pedalAngle + pedalRps * 2 * Math.PI * simDt) % (2 * Math.PI);
-
-          // Smooth lateral steering towards lane target (e.g. 0.70 shoulder on drop-back, -0.65 on attack)
-          const targetLane = rider.pacelineLaneTarget ?? 0;
-          const laneDelta = (targetLane - rider.laneOffset) * Math.min(1.0, 3.5 * simDt);
-          rider.laneOffset += laneDelta;
-
-          // 1Hz FIT Activity Telemetry Recording (active ride timer while rider has not finished)
-          if (rider.isPlayer && !rider.hasFinished && fitRecorderRef.current.isActive()) {
-            fitRecorderRef.current.syncSensors(bleStateRef.current);
-            const hasConnectedHrm =
-              bleStateRef.current.hrStatus === 'connected' ||
-              (bleStateRef.current.trainerStatus === 'connected' &&
-                bleStateRef.current.heartRateBpm !== null &&
-                bleStateRef.current.heartRateBpm > 0);
-            const recorded = fitRecorderRef.current.stepAndMaybeRecord({
-              elapsedSimSeconds: simRef.current.elapsedSeconds,
-              distanceMeters: rider.distance,
-              speedMps: rider.speed,
-              powerWatts: rider.realTrainerWatts ?? virtualTrainerWattsRef.current,
-              cadenceRpm: rider.cadence,
-              heartRateBpm:
-                hasConnectedHrm && bleStateRef.current.heartRateBpm !== null
-                  ? bleStateRef.current.heartRateBpm
-                  : undefined,
-              fallbackAltitudeMeters: getElevationAtDistance(rider.distance, liveRoute),
-              gradePercent: rider.currentGradient * 100,
-            });
-            if (
-              recorded &&
-              simRef.current.elapsedSeconds - lastFitBackupFlushSecRef.current >= 5
-            ) {
-              lastFitBackupFlushSecRef.current = simRef.current.elapsedSeconds;
-              flushFitBackupToStorage();
-            }
-          }
-        }
-
-        // 4b. Smooth compression & wheel-spacing regulation (no distance teleports)
-        applyPacelineCollisionAutoBrake(riders, simDt);
-
-        // 5. KOM & Intermediate Sprint Banner Crossings + Commentary checks
-        const bannerEvents = evaluateBannerCrossings(
-          routeBanners,
-          prevDistances,
-          riders,
-          simRef.current.bannerCrossings
-        );
-        for (const evt of bannerEvents) {
-          if (evt.firstCrossedByBanner) {
-            if (evt.bannerType === 'kom') {
-              simRef.current.lastKomAnnounced = true;
-              soundManager.playCowBell();
-              const catLabel = KOM_CATEGORY_LABELS[evt.category || 'cat3'];
-              const topSummary = evt.awards
-                .slice(0, 3)
-                .map((a) => `#${a.position} ${getRiderLastName(a.riderName)} (${a.points}pts)`)
-                .join(', ');
+          const passReactionEvents = evaluateGroupAttackPasses(
+            riders,
+            groups,
+            simDt,
+            liveRoute.totalDistanceKm
+          );
+          if (passReactionEvents.length > 0) {
+            const lastPassSec = simRef.current.lastPassCommentaryTime ?? -999;
+            if (simRef.current.elapsedSeconds - lastPassSec > 6.0 || simRef.current.elapsedSeconds < lastPassSec) {
+              simRef.current.lastPassCommentaryTime = simRef.current.elapsedSeconds;
+              const firstEvt = passReactionEvents[0];
+              const reactors = passReactionEvents
+                .map((e) => e.reactorName.split(' ').slice(-1)[0])
+                .slice(0, 2);
+              const attackerRider = groupLookup.riderById.get(firstEvt.attackerId);
               simRef.current.commentary.push({
-                id: `kom-${evt.bannerId}-${Date.now()}`,
+                id: `pass-react-${firstEvt.attackerId}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                 timestampSec: simRef.current.elapsedSeconds,
-                distanceKm: evt.distanceKm,
-                message: `🔴 KOM (${catLabel} · ${evt.bannerName}) at ${evt.distanceKm.toFixed(1)}km: ${topSummary || 'Crested!'}`,
-                importance: 'climb',
-              });
-            } else {
-              soundManager.playAttackChime();
-              const topSummary = evt.awards
-                .slice(0, 3)
-                .map(
-                  (a) =>
-                    `#${a.position} ${getRiderLastName(a.riderName)} (${a.points}pts${
-                      a.bonusSeconds > 0 ? `/-${a.bonusSeconds}s` : ''
-                    })`
-                )
-                .join(', ');
-              simRef.current.commentary.push({
-                id: `sprint-${evt.bannerId}-${Date.now()}`,
-                timestampSec: simRef.current.elapsedSeconds,
-                distanceKm: evt.distanceKm,
-                message: `🟢 SPRINT (${evt.bannerName}) at ${evt.distanceKm.toFixed(1)}km: ${topSummary || 'Crossed!'}`,
+                distanceKm: (attackerRider?.distance ?? riders[0].distance) / 1000,
+                message: firstEvt.isDangerous
+                  ? `🎯 ${reactors.join(' & ')} ${reactors.length > 1 ? 'react' : 'reacts'} as ${firstEvt.attackerName} surges past!`
+                  : `⚡ ${reactors.join(' & ')} ${reactors.length > 1 ? 'jump' : 'jumps'} across as ${firstEvt.attackerName} rides past!`,
                 importance: 'attack',
               });
             }
           }
-        }
+          simRef.current.groups = groups;
 
-        // 5b. Finish Line Crossing Evaluation (Riders finish individually; UCI <3s bunch grouping applied)
-        const newlyFinishedInTick: RiderState[] = [];
-        for (const rider of riders) {
-          if (rider.distance >= routeFinishMeters && !rider.hasFinished) {
-            rider.hasFinished = true;
-            rider.finishTime = simRef.current.elapsedSeconds;
-            rider.manualOrderTimer = 0;
-            rider.manualOrderArmed = false;
-            const rank = simRef.current.finishers.length + 1;
-            rider.finishRank = rank;
+          // Check for collapsed group harmony (<= 5 pts) in multi-rider group and announce commentary alert
+          const activePlayerForHarmony = riders.find((r) => r.isPlayer);
+          const playerGroupIdx = activePlayerForHarmony
+            ? groupLookup.groupIdxByRiderId.get(activePlayerForHarmony.id)
+            : undefined;
+          const playerGroup = playerGroupIdx !== undefined ? groups[playerGroupIdx] : undefined;
+          if (playerGroup && playerGroup.riderIds.length > 2 && (playerGroup.harmony ?? 100) <= 5) {
+            if (simRef.current.elapsedSeconds - (simRef.current.lastHarmonyZeroTime ?? -999) > 25.0) {
+              simRef.current.lastHarmonyZeroTime = simRef.current.elapsedSeconds;
+              soundManager.playWarningBeep();
+              simRef.current.commentary.push({
+                id: `harmony-collapse-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: riders[0].distance / 1000,
+                message: '⚠️ Group harmony has collapsed to 0%! Working riders are furious and looking to attack!',
+                importance: 'warning',
+              });
+            }
+          }
 
-            let deltaSec = 0;
-            let deltaText = 'Winner';
-            if (simRef.current.winnerFinishTime === null) {
-              simRef.current.winnerFinishTime = rider.finishTime;
-              simRef.current.lastFinishAnnounced = true;
-              soundManager.playVictoryFanfare();
-            } else {
-              deltaSec = rider.finishTime - simRef.current.winnerFinishTime;
-              deltaText = `+${deltaSec.toFixed(1)}`;
-              soundManager.playFinishBell();
+          // 2A. Snapshot distances and compute Smart Trainer / AI tactical power & role decisions
+          // (All riders observe consistent pre-step distances before physics integration in 2B)
+          const prevDistances: Record<string, number> = {};
+          const riderSectors = new Array<ReturnType<typeof getSectorAtDistance>>(riders.length);
+          for (let rIdx = 0; rIdx < riders.length; rIdx++) {
+            const r = riders[rIdx];
+            prevDistances[r.id] = r.distance;
+            riderSectors[rIdx] = getSectorAtDistance(r.distance);
+          }
+
+          for (let rIdx = 0; rIdx < riders.length; rIdx++) {
+            const rider = riders[rIdx];
+            const currentSector = riderSectors[rIdx];
+            rider.currentGradient = getGradientAtDistance(rider.distance);
+
+            if (rider.isPlayer && simRef.current.activeSectorId !== currentSector.id) {
+              simRef.current.activeSectorId = currentSector.id;
             }
 
-            rider.finishDeltaText = deltaText;
-            simRef.current.finishers.push({
-              rank,
-              riderId: rider.id,
-              name: rider.name,
-              lastName: getRiderLastName(rider.name),
-              team: rider.team || 'WorldTour',
-              nationality: rider.nationality || 'FRA',
-              jerseyColor: rider.jerseyColor,
-              isPlayer: rider.isPlayer,
-              isUserTeam: rider.isUserTeam,
-              finishTimeSec: rider.finishTime,
-              deltaSeconds: deltaSec,
-              deltaText,
-              phenotype: rider.phenotype,
+            const isTrainerRiderNow = Boolean(rider.isPlayer && isTrainerConnectedNow);
+
+            if (isTrainerRiderNow) {
+              const trainerProfile = userPowerProfileRef.current;
+              const liveBle = bleStateRef.current;
+
+              rider.isTrainerControlled = true;
+              const rawInputWatts = liveBle.rawPowerWatts;
+
+              const sampleNowMs = performance.now();
+              powerSamplesRef.current.push({ timestampMs: sampleNowMs, watts: rawInputWatts });
+              if (powerSamplesRef.current.length > 240) {
+                const cutoffMs = sampleNowMs - 4500;
+                powerSamplesRef.current = powerSamplesRef.current.filter(
+                  (s) => s.timestampMs >= cutoffMs
+                );
+              }
+
+              const smoothedRealWatts =
+                trainerProfile.powerSmoothingSeconds === 3
+                  ? computeSmoothedPower(powerSamplesRef.current, sampleNowMs, 3)
+                  : Math.max(0, Math.round(rawInputWatts));
+
+              rider.realTrainerWatts = smoothedRealWatts;
+
+              const scaledProWatts = scaleRealWattsToPro(smoothedRealWatts, trainerProfile, {
+                criticalPower: rider.criticalPower,
+                maxSprintPower: rider.maxSprintPower,
+                wPrimeMax: rider.wPrimeMax,
+              });
+
+              rider.targetPower = scaledProWatts;
+              rider.sprintElapsedSeconds = 0;
+
+              if ((rider.attackCooldown ?? 0) > 0) {
+                rider.attackCooldown = Math.max(0, (rider.attackCooldown ?? 0) - simDt);
+              }
+
+              const prevPlayerRole = rider.targetRole;
+              if (scaledProWatts >= rider.criticalPower * 1.28) {
+                rider.targetRole = 'attack';
+                rider.attackReactionTargetId = undefined;
+                if (prevPlayerRole !== 'attack' && (rider.attackCooldown ?? 0) <= 0) {
+                  rider.attackCooldown = 20;
+                  soundManager.playAttackChime();
+                  simRef.current.commentary.push({
+                    id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                    timestampSec: simRef.current.elapsedSeconds,
+                    distanceKm: rider.distance / 1000,
+                    message: `⚡ You surged to ${Math.round(scaledProWatts)}W! Attacking through the group!`,
+                    importance: 'attack',
+                  });
+                }
+              } else if (scaledProWatts >= rider.criticalPower * 0.88) {
+                rider.targetRole = 'pull';
+              } else {
+                rider.targetRole = 'draft';
+              }
+
+              // Posture driven by scaled effort & road gradient
+              if (smoothedRealWatts <= 5 && rider.currentGradient < -0.03) {
+                rider.posture = 'super-tuck';
+              } else if (
+                rider.currentGradient > 0.08 ||
+                scaledProWatts >= rider.maxSprintPower * 0.85
+              ) {
+                rider.posture = 'standing';
+              } else if (scaledProWatts >= rider.criticalPower * 1.15 || rider.speed > 13.0) {
+                rider.posture = 'drops';
+              } else {
+                rider.posture = 'hoods';
+              }
+
+              const powerStep = (scaledProWatts - rider.power) * Math.min(1.0, 10.0 * simDt);
+              rider.power =
+                smoothedRealWatts === 0 && rider.power < 4 ? 0 : Math.max(0, rider.power + powerStep);
+
+              simRef.current.tacticalStatusText = `Smart Trainer: ${smoothedRealWatts}W You → ${Math.round(rider.power)}W Pro`;
+
+              // Send live Indoor Bike Simulation (FTMS 0x11 SIM Mode) parameters
+              const drivetrain = buildDrivetrainScalingSummary(
+                trainerProfile,
+                rider,
+                liveRoute
+              );
+              bluetoothCyclingManager.sendSimulationUpdate({
+                gradeDecimal: rider.currentGradient,
+                crr: getCrrForRoadType(currentSector.roadType),
+                cdaBase: rider.cdaBase,
+                posture: rider.posture,
+                altitudeMeters: getElevationAtDistance(rider.distance, liveRoute),
+                draftBenefit: rider.draftBenefit,
+                surface: currentSector.roadType || 'tarmac',
+                gradeScalePercent: trainerProfile.trainerDifficultyPercent,
+                gearScaleFactor: drivetrain.gearScaleFactor,
+                proGearingLabel: drivetrain.proGearing.label,
+                userGearingLabel: drivetrain.userGearingLabel,
+              });
+            } else {
+              rider.isTrainerControlled = false;
+              rider.realTrainerWatts = undefined;
+              // AI Rider decisions (rivals, AI teammates, AND chosen rider in Simulation Mode)
+              const prevRole = rider.targetRole;
+              const distToGoAi = Math.max(0, routeFinishMeters - rider.distance);
+              if (distToGoAi <= 1200 && rider.targetRole === 'attack') {
+                rider.sprintElapsedSeconds = (rider.sprintElapsedSeconds ?? 0) + simDt;
+              } else {
+                rider.sprintElapsedSeconds = 0;
+              }
+              const aiDecision = updateAiRiderDecisions(
+                rider,
+                riders,
+                groups,
+                simDt,
+                playerTeamOrderRef.current,
+                routeBanners
+              );
+              rider.targetPower = aiDecision.targetPower;
+              rider.posture = aiDecision.posture;
+              rider.targetRole = aiDecision.role;
+
+              if (rider.isPlayer) {
+                simRef.current.tacticalStatusText = `AI Simulation Mode (${effectiveSimSpeed}x)`;
+              }
+
+              if (aiDecision.role === 'attack' && prevRole !== 'attack' && !rider.attackReactionTargetId) {
+                soundManager.playAttackChime();
+                const attackerProgress = Math.max(0, Math.min(1, rider.distance / Math.max(1000, routeFinishMeters)));
+                const attackerIsTop10 = isTopTenRatedInField(rider, riders);
+                const isCalmFirstQuarterBreak =
+                  rider.raceMode === 'team' &&
+                  liveRoute.totalDistanceKm > 10 &&
+                  attackerProgress < 0.25 &&
+                  !attackerIsTop10;
+                const message = isCalmFirstQuarterBreak
+                  ? `⚡ ${rider.name} attacks for the breakaway! The peloton lets the move go.`
+                  : attackerIsTop10 || rider.isRival || rider.teamRole === 'leader'
+                  ? `⚡ ${rider.name} launches an attack!`
+                  : `⚡ ${rider.name} attacked off the front!`;
+                simRef.current.commentary.push({
+                  id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: rider.distance / 1000,
+                  message,
+                  importance: 'attack',
+                });
+              }
+
+              if (aiDecision.triggerEmoji) {
+                const isHighPriority =
+                  aiDecision.triggerEmoji === '😠' ||
+                  aiDecision.triggerEmoji === '😤' ||
+                  aiDecision.triggerEmoji === '⚡' ||
+                  aiDecision.triggerEmoji === '💧';
+                if (!rider.statusEmoji || rider.statusEmoji === '🚴' || isHighPriority) {
+                  rider.statusEmoji = aiDecision.triggerEmoji;
+                  rider.statusEmojiTimer = 2.5;
+                }
+              }
+              if (aiDecision.speech) {
+                const isHighPriority =
+                  aiDecision.speech.includes('dragging') ||
+                  aiDecision.speech.includes('sitting in') ||
+                  aiDecision.speech.includes('gone') ||
+                  aiDecision.speech.includes('Attacking') ||
+                  aiDecision.speech.includes('Breaking');
+                if (!rider.recentSpeech || isHighPriority) {
+                  rider.recentSpeech = aiDecision.speech;
+                  rider.recentSpeechTimer = 2.5;
+                }
+              }
+
+              const powerDelta = (rider.targetPower - rider.power) * Math.min(1.0, 3.0 * simDt);
+              rider.power += powerDelta;
+            }
+          }
+
+          // 2B & 3 & 4. Update Physiology, Pull Timers, and Mechanical Physics for all riders
+          for (let rIdx = 0; rIdx < riders.length; rIdx++) {
+            const rider = riders[rIdx];
+            const currentSector = riderSectors[rIdx];
+            const isTrainerRiderNow = Boolean(rider.isPlayer && isTrainerConnectedNow);
+
+            if (isTrainerRiderNow) {
+              rider.isBonked = false;
+              rider.bonkTimer = 0;
+              rider.wPrimeBal = rider.wPrimeMax;
+              rider.glycogenPercent = 100;
+              const realW = rider.realTrainerWatts ?? 0;
+              const uCp = userPowerProfileRef.current.userCpWatts;
+              rider.aboveCpKjBurned =
+                (rider.aboveCpKjBurned ?? 0) + (Math.max(0, realW - uCp) * simDt) / 1000;
+            } else {
+              if (rider.isBonked) {
+                rider.bonkTimer -= simDt;
+                rider.power = Math.min(rider.power, rider.criticalPower * 0.65);
+                if (rider.bonkTimer <= 0 && rider.wPrimeBal > rider.wPrimeMax * 0.25) {
+                  rider.isBonked = false;
+                  rider.statusEmoji = null;
+                }
+              }
+
+              const wResult = updateWPrimeBalance({
+                currentWPrime: rider.wPrimeBal,
+                wPrimeMax: rider.wPrimeMax,
+                criticalPower: rider.criticalPower,
+                powerWatts: rider.power,
+                dtSeconds: simDt,
+                glycogenPercent: rider.glycogenPercent,
+                drainMultiplier: aiDrainMultiplier,
+              });
+
+              rider.wPrimeBal = wResult.newWPrime;
+
+              if (wResult.isDepleted && !rider.isBonked) {
+                rider.isBonked = true;
+                rider.bonkTimer = 20.0;
+                rider.statusEmoji = '💧';
+                rider.statusEmojiTimer = 5.0;
+              }
+
+              const metab = updateMetabolism({
+                powerWatts: rider.power,
+                dtSeconds: simDt,
+                currentGlycogenPercent: rider.glycogenPercent,
+                weightKg: rider.weightKg,
+                glycogenMultiplier: rider.glycogenMultiplier,
+                drainMultiplier: aiDrainMultiplier,
+              });
+              rider.glycogenPercent = metab.nextGlycogenPercent;
+
+              if (rider.gelCooldown > 0) rider.gelCooldown = Math.max(0, rider.gelCooldown - simDt);
+              const distToGoAi = Math.max(0, routeFinishMeters - rider.distance);
+              tryConsumeAiGel(rider, distToGoAi);
+            }
+
+            // Heart Rate (use real BLE HRM when connected for the player rider)
+            const liveBleHr = bleStateRef.current.heartRateBpm;
+            if (
+              rider.isPlayer &&
+              liveBleHr !== null &&
+              liveBleHr > 0 &&
+              (bleStateRef.current.hrStatus === 'connected' ||
+                bleStateRef.current.trainerStatus === 'connected')
+            ) {
+              rider.heartRate = liveBleHr;
+            } else {
+              rider.heartRate = estimateHeartRate({
+                powerWatts: rider.power,
+                criticalPower: rider.criticalPower,
+                wPrimePercent: (rider.wPrimeBal / rider.wPrimeMax) * 100,
+                currentHr: rider.heartRate,
+                dtSeconds: simDt,
+              });
+            }
+
+            if (rider.statusEmojiTimer > 0) {
+              rider.statusEmojiTimer -= simDt;
+              if (rider.statusEmojiTimer <= 0) rider.statusEmoji = null;
+            }
+            if (rider.recentSpeechTimer > 0) {
+              rider.recentSpeechTimer -= simDt;
+              if (rider.recentSpeechTimer <= 0) rider.recentSpeech = null;
+            }
+
+            // Group pull timer (O(1) lookup)
+            const myGroupIdx = groupLookup.groupIdxByRiderId.get(rider.id);
+            const myGroup = myGroupIdx !== undefined ? groups[myGroupIdx] : undefined;
+            if (myGroup && myGroup.leaderId === rider.id && myGroup.riderIds.length > 1) {
+              rider.pullTimer += simDt;
+            } else {
+              rider.pullTimer = 0;
+            }
+
+            // 4. Step Mechanical Physics (Acceleration, Speed, Distance)
+            const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
+            const roadCrr = getCrrForRoadType(currentSector.roadType);
+            const physStep = stepPhysics({
+              speedMps: rider.speed,
+              powerWatts: rider.power,
+              totalMassKg: rider.weightKg + rider.bikeWeightKg,
+              gradient: rider.currentGradient,
+              cdaBase: rider.cdaBase,
+              draftReduction: rider.draftBenefit,
+              posture: rider.posture,
+              dtSeconds: simDt,
+              isHairpinZone: isHairpin,
+              crr: roadCrr,
             });
-            newlyFinishedInTick.push(rider);
-          }
 
-          // Once finished, drop effort to coasting pace
-          if (rider.hasFinished) {
-            rider.targetPower = Math.min(rider.targetPower, 160);
-          }
-        }
+            rider.speed = physStep.nextSpeedMps;
+            rider.distance += physStep.distanceTraveledMeters;
 
-        if (newlyFinishedInTick.length > 0) {
-          const uciFinishers = applyUciThreeSecondRule(simRef.current.finishers);
-          simRef.current.finishers = uciFinishers;
-          const uciMap = new Map(uciFinishers.map((f) => [f.riderId, f]));
-          for (const r of riders) {
-            const uciFin = uciMap.get(r.id);
-            if (uciFin) {
-              r.finishDeltaText = uciFin.deltaText;
+            // Check Feed Zone musette pickup for autonomous/AI riders (+1 Gel refill per crossed Feed Station)
+            if (!isTrainerRiderNow && simRef.current.feedStationsMeters.length > 0) {
+              const pickup = checkRiderFeedStationPickup(
+                rider,
+                simRef.current.feedStationsMeters
+              );
+              if (pickup.collectedCount > 0) {
+                const lastKm = pickup.collectedKm[pickup.collectedKm.length - 1];
+                if (!simRef.current.announcedFeedStations.has(lastKm)) {
+                  simRef.current.announcedFeedStations.add(lastKm);
+                  simRef.current.commentary.push({
+                    id: `fz-ai-${lastKm}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                    timestampSec: simRef.current.elapsedSeconds,
+                    distanceKm: lastKm,
+                    message: `Feed Zone (${lastKm.toFixed(1)}km): ${rider.name} & peloton collect musettes (+1 Gel).`,
+                    importance: 'normal',
+                  });
+                }
+              }
             }
-          }
 
-          const currentTour = activeTourSaveRef.current;
-          const activeStageLabel = currentTour
-            ? `Stage ${currentTour.currentStageIndex + 1}`
-            : 'the Stage';
-
-          for (const finRider of newlyFinishedInTick) {
-            const uciFin = uciMap.get(finRider.id);
-            const rank = uciFin?.rank || finRider.finishRank || 1;
-            const gapLabel = uciFin?.deltaText || finRider.finishDeltaText || 'ST';
-            if (rank === 1) {
-              simRef.current.commentary.push({
-                id: `finish-win-${finRider.id}-${Date.now()}`,
-                timestampSec: simRef.current.elapsedSeconds,
-                distanceKm: routeFinishMeters / 1000,
-                message: `🏆 STAGE WINNER! ${finRider.name} powers across the line to win ${activeStageLabel}!`,
-                importance: 'finish',
-              });
+            // Cadence & pedal animation (uses real BLE cadence if available when trainer connected)
+            if (isTrainerRiderNow) {
+              const bleCad = bleStateRef.current.cadenceRpm;
+              if (bleCad !== null) {
+                rider.cadence = bleCad;
+              } else if ((rider.realTrainerWatts ?? 0) <= 2) {
+                rider.cadence = 0;
+              } else {
+                rider.cadence = Math.min(125, Math.max(65, (rider.speed / 10.0) * 90));
+              }
             } else {
-              simRef.current.commentary.push({
-                id: `finish-${finRider.id}-${Date.now()}`,
-                timestampSec: simRef.current.elapsedSeconds,
-                distanceKm: routeFinishMeters / 1000,
-                message: `${rank === 2 ? '🥈' : rank === 3 ? '🥉' : '🏁'} #${rank} ${finRider.name} crosses the line (${gapLabel})`,
-                importance: rank <= 3 ? 'finish' : 'normal',
+              rider.cadence = Math.min(125, Math.max(65, (rider.speed / 10.0) * 90));
+            }
+            const pedalRps = rider.cadence / 60;
+            rider.pedalAngle = (rider.pedalAngle + pedalRps * 2 * Math.PI * simDt) % (2 * Math.PI);
+
+            // Smooth lateral steering towards lane target (e.g. 0.70 shoulder on drop-back, -0.65 on attack)
+            const targetLane = rider.pacelineLaneTarget ?? 0;
+            const laneDelta = (targetLane - rider.laneOffset) * Math.min(1.0, 3.5 * simDt);
+            rider.laneOffset += laneDelta;
+
+            // 1Hz FIT Activity Telemetry Recording (only when BLE trainer is actively controlling rider)
+            if (isTrainerRiderNow && !rider.hasFinished && fitRecorderRef.current.isActive()) {
+              fitRecorderRef.current.syncSensors(bleStateRef.current);
+              const hasConnectedHrm =
+                bleStateRef.current.hrStatus === 'connected' ||
+                (bleStateRef.current.heartRateBpm !== null &&
+                  bleStateRef.current.heartRateBpm > 0);
+              const recorded = fitRecorderRef.current.stepAndMaybeRecord({
+                elapsedSimSeconds: simRef.current.elapsedSeconds,
+                distanceMeters: rider.distance,
+                speedMps: rider.speed,
+                powerWatts: rider.realTrainerWatts ?? bleStateRef.current.rawPowerWatts,
+                cadenceRpm: rider.cadence,
+                heartRateBpm:
+                  hasConnectedHrm && bleStateRef.current.heartRateBpm !== null
+                    ? bleStateRef.current.heartRateBpm
+                    : undefined,
+                fallbackAltitudeMeters: getElevationAtDistance(rider.distance, liveRoute),
+                gradePercent: rider.currentGradient * 100,
               });
+              if (
+                recorded &&
+                simRef.current.elapsedSeconds - lastFitBackupFlushSecRef.current >= 5
+              ) {
+                lastFitBackupFlushSecRef.current = simRef.current.elapsedSeconds;
+                flushFitBackupToStorage();
+              }
             }
           }
-        }
 
-        // When all riders finish, announce stage complete and trigger final podium / tour results
-        if (simRef.current.finishers.length >= riders.length && !simRef.current.allFinishedAnnounced) {
-          simRef.current.allFinishedAnnounced = true;
-          simRef.current.commentary.push({
-            id: `all-finished-${Date.now()}`,
-            timestampSec: simRef.current.elapsedSeconds,
-            distanceKm: routeFinishMeters / 1000,
-            message: '🏁 All riders have crossed the finish line! Official stage classification finalized.',
-            importance: 'finish',
-          });
-          if (activeTourSaveRef.current) {
-            handleFinalizeCurrentTourStage();
-          } else {
-            flushFitBackupToStorage();
-            setFitSummary(fitRecorderRef.current.getSummary());
-            setGameState('gameover');
+          // 4b. Smooth compression & wheel-spacing regulation (no distance teleports)
+          applyPacelineCollisionAutoBrake(riders, simDt);
+
+          // 5. KOM & Intermediate Sprint Banner Crossings + Commentary checks
+          const bannerEvents = evaluateBannerCrossings(
+            routeBanners,
+            prevDistances,
+            riders,
+            simRef.current.bannerCrossings
+          );
+          for (const evt of bannerEvents) {
+            if (evt.firstCrossedByBanner) {
+              if (evt.bannerType === 'kom') {
+                simRef.current.lastKomAnnounced = true;
+                soundManager.playCowBell();
+                const catLabel = KOM_CATEGORY_LABELS[evt.category || 'cat3'];
+                const topSummary = evt.awards
+                  .slice(0, 3)
+                  .map((a) => `#${a.position} ${getRiderLastName(a.riderName)} (${a.points}pts)`)
+                  .join(', ');
+                simRef.current.commentary.push({
+                  id: `kom-${evt.bannerId}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: evt.distanceKm,
+                  message: `🔴 KOM (${catLabel} · ${evt.bannerName}) at ${evt.distanceKm.toFixed(1)}km: ${topSummary || 'Crested!'}`,
+                  importance: 'climb',
+                });
+              } else {
+                soundManager.playAttackChime();
+                const topSummary = evt.awards
+                  .slice(0, 3)
+                  .map(
+                    (a) =>
+                      `#${a.position} ${getRiderLastName(a.riderName)} (${a.points}pts${
+                        a.bonusSeconds > 0 ? `/-${a.bonusSeconds}s` : ''
+                      })`
+                  )
+                  .join(', ');
+                simRef.current.commentary.push({
+                  id: `sprint-${evt.bannerId}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: evt.distanceKm,
+                  message: `🟢 SPRINT (${evt.bannerName}) at ${evt.distanceKm.toFixed(1)}km: ${topSummary || 'Crossed!'}`,
+                  importance: 'attack',
+                });
+              }
+            }
+          }
+
+          // 5b. Finish Line Crossing Evaluation (Riders finish individually; UCI <3s bunch grouping applied)
+          const newlyFinishedInTick: RiderState[] = [];
+          for (const rider of riders) {
+            if (rider.distance >= routeFinishMeters && !rider.hasFinished) {
+              rider.hasFinished = true;
+              rider.finishTime = simRef.current.elapsedSeconds;
+              rider.manualOrderTimer = 0;
+              rider.manualOrderArmed = false;
+              const rank = simRef.current.finishers.length + 1;
+              rider.finishRank = rank;
+
+              let deltaSec = 0;
+              let deltaText = 'Winner';
+              if (simRef.current.winnerFinishTime === null) {
+                simRef.current.winnerFinishTime = rider.finishTime;
+                simRef.current.lastFinishAnnounced = true;
+                soundManager.playVictoryFanfare();
+              } else {
+                deltaSec = rider.finishTime - simRef.current.winnerFinishTime;
+                deltaText = `+${deltaSec.toFixed(1)}`;
+                soundManager.playFinishBell();
+              }
+
+              rider.finishDeltaText = deltaText;
+              simRef.current.finishers.push({
+                rank,
+                riderId: rider.id,
+                name: rider.name,
+                lastName: getRiderLastName(rider.name),
+                team: rider.team || 'WorldTour',
+                nationality: rider.nationality || 'FRA',
+                jerseyColor: rider.jerseyColor,
+                isPlayer: rider.isPlayer,
+                isUserTeam: rider.isUserTeam,
+                finishTimeSec: rider.finishTime,
+                deltaSeconds: deltaSec,
+                deltaText,
+                phenotype: rider.phenotype,
+              });
+              newlyFinishedInTick.push(rider);
+            }
+
+            // Once finished, drop effort to coasting pace
+            if (rider.hasFinished) {
+              rider.targetPower = Math.min(rider.targetPower, 160);
+            }
+          }
+
+          if (newlyFinishedInTick.length > 0) {
+            const uciFinishers = applyUciThreeSecondRule(simRef.current.finishers);
+            simRef.current.finishers = uciFinishers;
+            const uciMap = new Map(uciFinishers.map((f) => [f.riderId, f]));
+            for (const r of riders) {
+              const uciFin = uciMap.get(r.id);
+              if (uciFin) {
+                r.finishDeltaText = uciFin.deltaText;
+              }
+            }
+
+            const currentTour = activeTourSaveRef.current;
+            const activeStageLabel = currentTour
+              ? `Stage ${currentTour.currentStageIndex + 1}`
+              : 'the Stage';
+
+            for (const finRider of newlyFinishedInTick) {
+              const uciFin = uciMap.get(finRider.id);
+              const rank = uciFin?.rank || finRider.finishRank || 1;
+              const gapLabel = uciFin?.deltaText || finRider.finishDeltaText || 'ST';
+              if (rank === 1) {
+                simRef.current.commentary.push({
+                  id: `finish-win-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: routeFinishMeters / 1000,
+                  message: `🏆 STAGE WINNER! ${finRider.name} powers across the line to win ${activeStageLabel}!`,
+                  importance: 'finish',
+                });
+              } else {
+                simRef.current.commentary.push({
+                  id: `finish-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: routeFinishMeters / 1000,
+                  message: `${rank === 2 ? '🥈' : rank === 3 ? '🥉' : '🏁'} #${rank} ${finRider.name} crosses the line (${gapLabel})`,
+                  importance: rank <= 3 ? 'finish' : 'normal',
+                });
+              }
+            }
+          }
+
+          // When all riders finish, announce stage complete and trigger final podium / tour results
+          if (simRef.current.finishers.length >= riders.length && !simRef.current.allFinishedAnnounced) {
+            simRef.current.allFinishedAnnounced = true;
+            simRef.current.commentary.push({
+              id: `all-finished-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+              timestampSec: simRef.current.elapsedSeconds,
+              distanceKm: routeFinishMeters / 1000,
+              message: '🏁 All riders have crossed the finish line! Official stage classification finalized.',
+              importance: 'finish',
+            });
+            const playerDone = riders.find((r) => r.isPlayer);
+            if (playerDone) setPlayerState({ ...playerDone });
+            setAllRidersState([...riders]);
+            setGroupsState([...groups]);
+            setCommentaryState([...simRef.current.commentary]);
+            setFinishersState([...simRef.current.finishers]);
+            setElapsedSecondsState(simRef.current.elapsedSeconds);
+            if (activeTourSaveRef.current) {
+              handleFinalizeCurrentTourStage();
+            } else {
+              flushFitBackupToStorage();
+              setFitSummary(fitRecorderRef.current.getSummary());
+              setGameState('gameover');
+            }
+            break;
           }
         }
 
-        // 6. Throttled React state updates (every 100ms) to ensure butter-smooth 60fps rendering without lag
+        // 6. Throttled React state updates for smooth HUD rendering at 1x-8x
         throttledUiTimer += rawDt;
-        if (throttledUiTimer > 0.1) {
+        const uiSyncInterval = effectiveSimSpeed >= 4 ? 0.16 : 0.1;
+        if (throttledUiTimer > uiSyncInterval) {
           throttledUiTimer = 0;
-          const player = riders.find((r) => r.isPlayer);
+          const latestRiders = simRef.current.riders;
+          const player = latestRiders.find((r) => r.isPlayer);
           if (player) setPlayerState({ ...player });
-          setAllRidersState([...riders]);
-          setGroupsState([...groups]);
+          setAllRidersState([...latestRiders]);
+          setGroupsState([...simRef.current.groups]);
           setCommentaryState([...simRef.current.commentary]);
           setFinishersState([...simRef.current.finishers]);
           setYellCooldownSec(simRef.current.yellCooldownSec);
+          setElapsedSecondsState(simRef.current.elapsedSeconds);
           setFitSummary(fitRecorderRef.current.getSummary());
         }
       }
@@ -2020,6 +2125,7 @@ export default function App() {
             zoom,
             finishLineDistance: finishMeters,
             finishers: simRef.current.finishers,
+            sceneryScrollMultiplier: resolveSceneryScrollMultiplier(isTrainerConnectedNow),
           });
         }
       }
@@ -2052,6 +2158,9 @@ export default function App() {
               zoom,
               finishLineDistance: finishMeters,
               finishers: simRef.current.finishers,
+              sceneryScrollMultiplier: resolveSceneryScrollMultiplier(
+                bleStateRef.current.trainerStatus === 'connected'
+              ),
             });
           }
         }
@@ -2060,7 +2169,7 @@ export default function App() {
     return () => {
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [gameState, selectedRiderId, zoom]);
+  }, [gameState, selectedRiderId, zoom, bleState.trainerStatus]);
 
   // Handle Canvas Resize with ResizeObserver for ultra-smooth splitter dragging
   useEffect(() => {
@@ -2088,6 +2197,9 @@ export default function App() {
             zoom,
             finishLineDistance: finishMeters,
             finishers: simRef.current.finishers,
+            sceneryScrollMultiplier: resolveSceneryScrollMultiplier(
+              bleStateRef.current.trainerStatus === 'connected'
+            ),
           });
         }
       }
@@ -2132,8 +2244,34 @@ export default function App() {
             </div>
           </div>
 
-          {/* Controls Dock (Always 1x Live Real-Time Speed) */}
+          {/* Controls Dock (1x/2x/4x/8x Speed Buttons Only in Simulation Mode) */}
           <div className="flex items-center gap-1.5 flex-wrap font-pixel text-xs">
+            {bleState.trainerStatus !== 'connected' && (
+              <div
+                data-testid="sim-speed-controls"
+                className="flex items-center border border-amber-950 bg-stone-900/90 p-0.5 gap-0.5 shrink-0"
+                title="Simulation Test Speed (available only when no BLE Smart Trainer is connected)"
+              >
+                <span className="text-[10px] font-mono text-amber-300 px-1">SPD</span>
+                {SIM_SPEED_OPTIONS.map((spd) => (
+                  <button
+                    key={spd}
+                    type="button"
+                    data-testid={`sim-speed-${spd}x`}
+                    onClick={() => handleSetSimSpeed(spd)}
+                    aria-pressed={simSpeed === spd}
+                    className={`px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                      simSpeed === spd
+                        ? 'bg-amber-400 text-stone-950 border border-amber-950'
+                        : 'bg-stone-800 text-stone-300 hover:bg-stone-700'
+                    }`}
+                  >
+                    {spd}x
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Difficulty Badge / In-Race Switcher */}
             <button
               onClick={() => {
@@ -2312,10 +2450,20 @@ export default function App() {
               const playerRank = Math.max(1, sortedStandings.findIndex((r) => r.id === playerState.id) + 1);
               const totalField = allRidersState.length || 1;
 
+              const isBleTrainerLive = bleState.trainerStatus === 'connected';
               const speedKph = Math.round(mpsToKph(playerState.speed));
               const proWatts = Math.round(playerState.power);
               const proWkg = (playerState.power / Math.max(40, playerState.weightKg)).toFixed(1);
-              const realWatts = Math.round(playerState.realTrainerWatts ?? virtualTrainerWatts);
+              const realWatts = Math.round(playerState.realTrainerWatts ?? 0);
+              const playerWPrimePct = Math.max(
+                0,
+                Math.min(
+                  100,
+                  Math.round(
+                    ((playerState.wPrimeBal ?? 0) / Math.max(1, playerState.wPrimeMax || 1)) * 100
+                  )
+                )
+              );
               const hrBpm = Math.round(playerState.heartRate);
               const cadRpm = Math.round(playerState.cadence);
               const draftPct = Math.round((playerState.draftBenefit ?? 0) * 100);
@@ -2429,10 +2577,27 @@ export default function App() {
                           <span className="text-[10px] text-stone-400">({proWkg})</span>
                         </div>
                         <span className="text-stone-700">|</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-[10px] text-sky-400 font-pixel">YOU</span>
-                          <span className="text-[13px] font-bold text-sky-300">{realWatts}W</span>
-                        </div>
+                        {isBleTrainerLive ? (
+                          <div className="flex items-baseline gap-1">
+                            <span className="text-[10px] text-sky-400 font-pixel">YOU</span>
+                            <span className="text-[13px] font-bold text-sky-300">{realWatts}W</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-baseline gap-1" data-testid="hud-player-wprime">
+                            <span className="text-[10px] text-amber-400 font-pixel">W&apos;</span>
+                            <span
+                              className={`text-[13px] font-bold ${
+                                playerWPrimePct <= 15
+                                  ? 'text-rose-400'
+                                  : playerWPrimePct <= 40
+                                  ? 'text-amber-300'
+                                  : 'text-sky-300'
+                              }`}
+                            >
+                              {playerWPrimePct}%
+                            </span>
+                          </div>
+                        )}
                         <span className="text-stone-700">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-rose-400 font-pixel">HR</span>
@@ -2547,9 +2712,7 @@ export default function App() {
                     teamRiders={squadList}
                     activeRiderId={selectedRiderId}
                     fallbackRealWatts={
-                      bleState.trainerStatus === 'connected'
-                        ? bleState.rawPowerWatts
-                        : virtualTrainerWatts
+                      bleState.trainerStatus === 'connected' ? bleState.rawPowerWatts : 0
                     }
                     onSelectControlRider={handleFocusRiderCamera}
                   />
@@ -2563,16 +2726,18 @@ export default function App() {
                     yellCooldownSec={yellCooldownSec}
                     bleState={bleState}
                     trainerProfile={userPowerProfile}
-                    virtualTrainerWatts={virtualTrainerWatts}
+                    activeRoute={activeRoute}
                     currentRoadType={activeSector.roadType || 'tarmac'}
                     altitudeMeters={getElevationAtDistance(playerState.distance, activeRoute)}
                     onSelectRiderCamera={handleFocusRiderCamera}
                     onSetTeamOrder={handleSetTeamOrder}
                     onYellAtGroup={handleYellToPull}
-                    onChangeVirtualTrainerWatts={handleChangeVirtualTrainerWatts}
                     onOpenTrainerModal={() => setIsTrainerSetupOpen(true)}
                     fitLapCount={fitSummary.lapCount}
-                    onTriggerLap={handleTriggerManualLap}
+                    elapsedSeconds={elapsedSecondsState}
+                    onTriggerLap={
+                      bleState.trainerStatus === 'connected' ? handleTriggerManualLap : undefined
+                    }
                   />
                 </>
               );
@@ -3029,6 +3194,7 @@ export default function App() {
               }
             : selectedPlayerRider
         }
+        activeRoute={activeRoute}
         profile={userPowerProfile}
         onChangeProfile={handleUpdateUserPowerProfile}
         bleState={bleState}

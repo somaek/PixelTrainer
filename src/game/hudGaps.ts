@@ -46,6 +46,25 @@ export function formatBroadcastGapSeconds(seconds: number): string {
 }
 
 /**
+ * Formats elapsed race time cleanly for the broadcast HUD clock:
+ * - < 1 hour -> "MM:SS" (e.g. "00:00", "01:05", "42:19")
+ * - >= 1 hour -> "H:MM:SS" (e.g. "1:02:05")
+ */
+export function formatRaceElapsedTime(elapsedSeconds: number): string {
+  const totalSec =
+    typeof elapsedSeconds === 'number' && Number.isFinite(elapsedSeconds)
+      ? Math.max(0, Math.floor(elapsedSeconds))
+      : 0;
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  }
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+}
+
+/**
  * Builds the broadcast-style Groups & Time Gaps ladder for the right-hand Race Screen HUD:
  *   Leaders (6)
  *   | +10s

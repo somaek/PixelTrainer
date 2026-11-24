@@ -196,6 +196,12 @@ export interface RiderState {
   wasInGroup1?: boolean; // True once rider has been positioned in Group 1 during the race
   outsideGroup1Seconds?: number; // Accumulated seconds spent outside Group 1
   gcTimeGapSeconds?: number; // Pre-stage GC deficit in seconds relative to race leader
+  groupPosition?: number; // 1-based position number within current PelotonGroup (1 = frontmost)
+  prevGroupId?: string; // Previous simulation tick PelotonGroup ID for pass-based attack detection
+  prevGroupPosition?: number; // Previous tick 1-based group position number
+  attackReactionTargetId?: string; // Primary attacker ID this rider is jumping/chasing to follow (prevents chain reactions)
+  passedAttackCooldowns?: Record<string, number>; // Per-attacker pass cooldown seconds to prevent micro-oscillation re-triggers
+  frontAttackProcessed?: boolean; // True once a Position-1 primary attack has been evaluated by immediate wheel followers
   manualOrderTimer?: number; // Remaining race-clock seconds holding player order after switch-off (up to 300s)
   manualOrderArmed?: boolean; // True once player issues an explicit role/power/follow order while controlling rider
   isTrainerControlled?: boolean; // True when controlled by real/virtual smart trainer power scaling
@@ -570,6 +576,8 @@ export interface UserPowerProfile {
   userWPrimeJoules?: number; // Optional user anaerobic W' in Joules; auto-estimated from CP when omitted
   trainerDifficultyPercent: number; // 0 - 100% road gradient feel sent to FTMS trainer
   powerSmoothingSeconds: 1 | 3;
+  maxChainringTeeth?: number; // Real-world largest chainring (36-60T, default 50)
+  minCogTeeth?: number; // Real-world smallest cassette cog (9-14T, default 11)
 }
 
 export interface FtmsSimTelemetry {
@@ -577,6 +585,10 @@ export interface FtmsSimTelemetry {
   rawGradePercent: number;
   crr: number;
   cwKgPerM: number;
+  effectiveCwKgPerM?: number;
+  gearScaleFactor?: number;
+  proGearingLabel?: string;
+  userGearingLabel?: string;
   windSpeedMps: number;
   draftPercent: number;
   surface: 'tarmac' | 'cobbles' | 'sterrato';

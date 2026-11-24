@@ -77,7 +77,7 @@ test('CdA rebalancing: phenotype CdA bonuses scale to 25% capped at 3% and balan
   );
 });
 
-test('Early-race conservation: quiet first 25%, contender restraint until past 50%, attacks allowed after 50%', () => {
+test('Early-race conservation & harmony-gated progressive attack likelihood (quiet 0-25%, harmony suppresses attacks, broken harmony ramps)', () => {
   setActiveRoute(CLASSIC_ROUTE); // 48.5 km total
 
   const baseRider: Partial<RiderState> = {
@@ -94,7 +94,7 @@ test('Early-race conservation: quiet first 25%, contender restraint until past 5
     speed: 12.0,
     power: 320,
     targetRole: 'pull',
-    harmony: 0, // Worst possible harmony to try forcing aggressive attacks
+    harmony: 0,
     isBonked: false,
     pacelinePhase: 'following',
   };
@@ -109,7 +109,7 @@ test('Early-race conservation: quiet first 25%, contender restraint until past 5
     targetRole: 'draft',
   };
 
-  // Phase 1 (< 25% = 6,000m / 48,500m = 12.4%): Nobody attacks, including Breakaway riders
+  // Phase 1 (< 25% = 6,000m / 48,500m = 12.4%): Quiet opening protects early race
   baseRider.distance = 6000;
   mate.distance = 5998;
   const earlyBreakaway: Partial<RiderState> = {
@@ -128,46 +128,50 @@ test('Early-race conservation: quiet first 25%, contender restraint until past 5
     const puncheurDec = updateAiRiderDecisions(baseRider as RiderState, ridersEarly, groupsEarly, 1.0);
     const brkDec = updateAiRiderDecisions(earlyBreakaway as RiderState, ridersEarly, groupsEarly, 1.0);
     assert.notEqual(puncheurDec.role, 'attack', 'Contender must not attack in quiet first 25%');
-    assert.notEqual(brkDec.role, 'attack', 'Breakaway must wait past 25% quiet opening');
+    assert.notEqual(brkDec.role, 'attack', 'Breakaway must wait past 25% quiet opening in non-team mode');
   }
 
-  // Phase 2 (25%–50% = 18,000m / 48,500m = 37.1%): Contenders & Team Leaders still wait past 50%,
-  // whereas Breakaway riders have a non-zero opportunistic flyer chance.
+  // Phase 2 (25%–50% = 18,000m / 48,500m = 37.1%):
+  // - When group harmony is high (85), riders are very unlikely to attack!
+  // - When group harmony breaks down (0), progressive attacks unlock cleanly even before 50%.
   baseRider.distance = 18000;
   mate.distance = 17998;
+  baseRider.harmony = 85;
   earlyBreakaway.distance = 18000;
-  const leaderMid: Partial<RiderState> = {
-    ...baseRider,
-    id: 'ldr-mid',
-    raceMode: 'team',
-    team: 'Team A',
-    teamRole: 'leader',
-    phenotype: 'Climber',
-    archetype: 'climber',
-    currentGradient: 0.08,
-  };
-  const ridersMid = [baseRider as RiderState, mate as RiderState, earlyBreakaway as RiderState, leaderMid as RiderState];
-  const groupsMid = partitionPelotonGroups(ridersMid);
-  groupsMid[0].harmony = 0;
+  const ridersHarmonious = [baseRider as RiderState, mate as RiderState];
+  const groupsHarmonious = partitionPelotonGroups(ridersHarmonious);
+  groupsHarmonious[0].harmony = 85;
 
+  let harmoniousAttacks = 0;
+  for (let i = 0; i < 200; i++) {
+    baseRider.attackCooldown = 0;
+    const dec = updateAiRiderDecisions(baseRider as RiderState, ridersHarmonious, groupsHarmonious, 1.0);
+    if (dec.role === 'attack') harmoniousAttacks++;
+  }
+  assert.equal(harmoniousAttacks, 0, 'High group harmony keeps contenders restrained from attacking');
+
+  // Now break harmony at 37.1%: progressive attack likelihood kicks in
+  baseRider.harmony = 0;
+  const ridersBrokenMid = [baseRider as RiderState, mate as RiderState];
+  const groupsBrokenMid = partitionPelotonGroups(ridersBrokenMid);
+  groupsBrokenMid[0].harmony = 0;
+  baseRider.attackCooldown = 0;
+  const brokenMidDec = updateAiRiderDecisions(baseRider as RiderState, ridersBrokenMid, groupsBrokenMid, 1.0);
+  assert.equal(brokenMidDec.role, 'attack', 'Broken group harmony unlocks attacks past 25%');
+
+  // Breakaway flyers can also go between 25% and 50%
   let brkAttackCount = 0;
   const brkGroupRiders = [earlyBreakaway as RiderState, mate as RiderState];
   const brkGroups = partitionPelotonGroups(brkGroupRiders);
   brkGroups[0].harmony = 85;
   for (let i = 0; i < 600; i++) {
-    baseRider.attackCooldown = 0;
-    leaderMid.attackCooldown = 0;
     earlyBreakaway.attackCooldown = 0;
-    const puncheurDec = updateAiRiderDecisions(baseRider as RiderState, ridersMid, groupsMid, 1.0);
-    const leaderDec = updateAiRiderDecisions(leaderMid as RiderState, ridersMid, groupsMid, 1.0);
     const brkDec = updateAiRiderDecisions(earlyBreakaway as RiderState, brkGroupRiders, brkGroups, 1.0);
-    assert.notEqual(puncheurDec.role, 'attack', 'Contender/harmony attack must hold before 50%');
-    assert.notEqual(leaderDec.role, 'attack', 'Team leader attack must hold before 50%');
     if (brkDec.role === 'attack') brkAttackCount++;
   }
   assert.ok(brkAttackCount > 0, 'Rare breakaway flyer can go between 25% and 50%');
 
-  // Phase 3 (> 50% = 28,000m / 48,500m = 57.7%): Contenders attack when harmony collapses
+  // Phase 3 (> 50% = 28,000m / 48,500m = 57.7%): Contenders attack strongly when harmony collapses
   baseRider.distance = 28000;
   mate.distance = 27998;
   const ridersLate = [baseRider as RiderState, mate as RiderState];

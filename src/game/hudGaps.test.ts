@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGroupGapLadder, formatBroadcastGapSeconds } from './hudGaps.ts';
+import { buildGroupGapLadder, formatBroadcastGapSeconds, formatRaceElapsedTime } from './hudGaps.ts';
 import { PelotonGroup } from './types.ts';
 
 function makeGroup(
@@ -108,4 +108,15 @@ test('formatBroadcastGapSeconds formats sub-100s as seconds and >=100s as minute
   assert.equal(formatBroadcastGapSeconds(10), '10s');
   assert.equal(formatBroadcastGapSeconds(35), '35s');
   assert.equal(formatBroadcastGapSeconds(125), '2m05s');
+});
+
+test('formatRaceElapsedTime formats MM:SS under 1h, H:MM:SS at >= 1h, and clamps invalid values', () => {
+  assert.equal(formatRaceElapsedTime(0), '00:00');
+  assert.equal(formatRaceElapsedTime(5.9), '00:05');
+  assert.equal(formatRaceElapsedTime(65), '01:05');
+  assert.equal(formatRaceElapsedTime(3599), '59:59');
+  assert.equal(formatRaceElapsedTime(3600), '1:00:00');
+  assert.equal(formatRaceElapsedTime(3665), '1:01:05');
+  assert.equal(formatRaceElapsedTime(-12), '00:00');
+  assert.equal(formatRaceElapsedTime(Number.NaN), '00:00');
 });

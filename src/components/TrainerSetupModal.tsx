@@ -4,7 +4,12 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { BluetoothTelemetryState, TourDivision, UserPowerProfile } from '../game/types.ts';
+import {
+  BluetoothTelemetryState,
+  CourseRoute,
+  TourDivision,
+  UserPowerProfile,
+} from '../game/types.ts';
 import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
   calculatePhenotypeBonuses,
@@ -12,6 +17,7 @@ import {
   calculateSprintPower,
   getCountryFlag,
   getTeamPalette,
+  mapPhenotypeToLegacyArchetype,
 } from '../game/roster.ts';
 import {
   buildPowerCurveComparison,
@@ -21,6 +27,15 @@ import {
   sanitizeUserPowerProfile,
   scaleRealWattsToPro,
 } from '../game/powerScaling.ts';
+import {
+  MAX_CHAINRING_TEETH,
+  MAX_COG_TEETH,
+  MIN_CHAINRING_TEETH,
+  MIN_COG_TEETH,
+  buildDrivetrainScalingSummary,
+  clampMaxChainringTeeth,
+  clampMinCogTeeth,
+} from '../game/drivetrain.ts';
 import { soundManager } from '../game/audio.ts';
 
 interface TrainerSetupModalProps {
@@ -28,6 +43,7 @@ interface TrainerSetupModalProps {
   onClose: () => void;
   tourDivision: TourDivision;
   selectedPlayerRider: ProRiderDefinition;
+  activeRoute?: CourseRoute | null;
   profile: UserPowerProfile;
   onChangeProfile: (next: UserPowerProfile) => void;
   bleState: BluetoothTelemetryState;
@@ -45,6 +61,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   onClose,
   tourDivision,
   selectedPlayerRider,
+  activeRoute = null,
   profile,
   onChangeProfile,
   bleState,
@@ -58,12 +75,27 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
 }) => {
   const [cpDraft, setCpDraft] = useState<string>(String(profile.userCpWatts));
   const [sprintDraft, setSprintDraft] = useState<string>(String(profile.userMaxSprintWatts));
+  const [chainringDraft, setChainringDraft] = useState<string>(
+    String(clampMaxChainringTeeth(profile.maxChainringTeeth))
+  );
+  const [cogDraft, setCogDraft] = useState<string>(
+    String(clampMinCogTeeth(profile.minCogTeeth))
+  );
+  const [isBikeSetupOpen, setIsBikeSetupOpen] = useState<boolean>(false);
   const [previewRealWatts, setPreviewRealWatts] = useState<number>(profile.userCpWatts);
 
   useEffect(() => {
     setCpDraft(String(profile.userCpWatts));
     setSprintDraft(String(profile.userMaxSprintWatts));
-  }, [profile.userCpWatts, profile.userMaxSprintWatts, isOpen]);
+    setChainringDraft(String(clampMaxChainringTeeth(profile.maxChainringTeeth)));
+    setCogDraft(String(clampMinCogTeeth(profile.minCogTeeth)));
+  }, [
+    profile.userCpWatts,
+    profile.userMaxSprintWatts,
+    profile.maxChainringTeeth,
+    profile.minCogTeeth,
+    isOpen,
+  ]);
 
   const isEmbeddedIframe = useMemo(() => {
     try {
@@ -113,6 +145,19 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
 
   const resolvedUserWPrimeJ = resolveUserWPrimeJoules(profile);
   const isAutoWPrime = profile.userWPrimeJoules === undefined;
+
+  const drivetrainSummary = useMemo(
+    () =>
+      buildDrivetrainScalingSummary(
+        profile,
+        {
+          phenotype: selectedPlayerRider.phenotype,
+          archetype: mapPhenotypeToLegacyArchetype(selectedPlayerRider.phenotype),
+        },
+        activeRoute
+      ),
+    [profile, selectedPlayerRider.phenotype, activeRoute]
+  );
 
   const activeLiveRealWatts =
     bleState.trainerStatus === 'connected' ? bleState.rawPowerWatts : previewRealWatts;
@@ -259,7 +304,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
 
               {!bleState.supported && (
                 <div className="mb-2 p-2 bg-amber-950/90 border border-amber-500/60 text-xs text-amber-200 leading-snug">
-                  Web Bluetooth requires Chrome, Edge, or Opera over HTTPS/localhost. You can still configure your power scaling below and test-ride using the Virtual Trainer Pedals!
+                  Web Bluetooth requires Chrome, Edge, or Opera over HTTPS/localhost. Without a paired trainer, races run in AI Simulation Mode (1x–8x with Team Director controls).
                 </div>
               )}
 
@@ -673,6 +718,239 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     3s rolling average steadies jumpy pedal-based power meters.
                   </div>
                 </div>
+              </div>
+
+              {/* Compact Collapsible Physical Bike Setup (Dynamic Gearing Scaling) */}
+              <div className="mt-3 pt-2 border-t border-amber-900/20">
+                <button
+                  type="button"
+                  data-testid="toggle-physical-bike-setup-btn"
+                  aria-expanded={isBikeSetupOpen}
+                  onClick={() => {
+                    soundManager.playClick();
+                    setIsBikeSetupOpen((prev) => !prev);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-900/40 text-left cursor-pointer transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="font-pixel text-[11px] text-amber-950 flex items-center gap-1.5">
+                      <span>Physical Bike Setup</span>
+                      <span className="font-mono text-[11px] font-bold text-stone-700 tabular-nums">
+                        {drivetrainSummary.userGearingLabel} ({drivetrainSummary.userMaxRatio.toFixed(2)})
+                      </span>
+                    </div>
+                    <div
+                      data-testid="modal-virtual-gearing-summary"
+                      className="text-[11px] text-emerald-900 font-semibold truncate tabular-nums"
+                    >
+                      {drivetrainSummary.hudText}
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-bold text-amber-900 shrink-0 whitespace-nowrap">
+                    {isBikeSetupOpen ? 'Hide ▲' : 'Edit Gears ▼'}
+                  </span>
+                </button>
+
+                {isBikeSetupOpen && (
+                  <div
+                    data-testid="physical-bike-setup-panel"
+                    className="mt-1.5 p-2.5 bg-amber-50/70 border border-amber-900/40 space-y-2"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label
+                          htmlFor="physical-chainring-input"
+                          className="block font-pixel text-[10.5px] text-amber-950 mb-1"
+                        >
+                          MAX CHAINRING (TEETH)
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="Decrease Max Chainring"
+                            onClick={() => {
+                              soundManager.playClick();
+                              const nextRing = clampMaxChainringTeeth(
+                                drivetrainSummary.userChainring - 1
+                              );
+                              setChainringDraft(String(nextRing));
+                              onChangeProfile(
+                                sanitizeUserPowerProfile({
+                                  ...profile,
+                                  maxChainringTeeth: nextRing,
+                                })
+                              );
+                            }}
+                            className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-1 cursor-pointer"
+                          >
+                            -1
+                          </button>
+                          <input
+                            id="physical-chainring-input"
+                            data-testid="input-max-chainring"
+                            type="number"
+                            min={MIN_CHAINRING_TEETH}
+                            max={MAX_CHAINRING_TEETH}
+                            value={chainringDraft}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setChainringDraft(val);
+                              const parsed = parseInt(val, 10);
+                              if (
+                                Number.isFinite(parsed) &&
+                                parsed >= MIN_CHAINRING_TEETH &&
+                                parsed <= MAX_CHAINRING_TEETH
+                              ) {
+                                onChangeProfile(
+                                  sanitizeUserPowerProfile({
+                                    ...profile,
+                                    maxChainringTeeth: parsed,
+                                  })
+                                );
+                              }
+                            }}
+                            onBlur={() => {
+                              const clamped = clampMaxChainringTeeth(chainringDraft);
+                              setChainringDraft(String(clamped));
+                              onChangeProfile(
+                                sanitizeUserPowerProfile({
+                                  ...profile,
+                                  maxChainringTeeth: clamped,
+                                })
+                              );
+                            }}
+                            className="w-full px-2 py-1 text-center font-pixel text-[14px] font-bold bg-white border-2 border-amber-950 tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            aria-label="Increase Max Chainring"
+                            onClick={() => {
+                              soundManager.playClick();
+                              const nextRing = clampMaxChainringTeeth(
+                                drivetrainSummary.userChainring + 1
+                              );
+                              setChainringDraft(String(nextRing));
+                              onChangeProfile(
+                                sanitizeUserPowerProfile({
+                                  ...profile,
+                                  maxChainringTeeth: nextRing,
+                                })
+                              );
+                            }}
+                            className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-1 cursor-pointer"
+                          >
+                            +1
+                          </button>
+                        </div>
+                        <div className="text-[10.5px] text-stone-600 mt-0.5 tabular-nums">
+                          Range {MIN_CHAINRING_TEETH}–{MAX_CHAINRING_TEETH}T (default 50T)
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="physical-cog-input"
+                          className="block font-pixel text-[10.5px] text-amber-950 mb-1"
+                        >
+                          SMALLEST COG (TEETH)
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="Decrease Smallest Cog"
+                            onClick={() => {
+                              soundManager.playClick();
+                              const nextCog = clampMinCogTeeth(drivetrainSummary.userCog - 1);
+                              setCogDraft(String(nextCog));
+                              onChangeProfile(
+                                sanitizeUserPowerProfile({
+                                  ...profile,
+                                  minCogTeeth: nextCog,
+                                })
+                              );
+                            }}
+                            className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-1 cursor-pointer"
+                          >
+                            -1
+                          </button>
+                          <input
+                            id="physical-cog-input"
+                            data-testid="input-min-cog"
+                            type="number"
+                            min={MIN_COG_TEETH}
+                            max={MAX_COG_TEETH}
+                            value={cogDraft}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setCogDraft(val);
+                              const parsed = parseInt(val, 10);
+                              if (
+                                Number.isFinite(parsed) &&
+                                parsed >= MIN_COG_TEETH &&
+                                parsed <= MAX_COG_TEETH
+                              ) {
+                                onChangeProfile(
+                                  sanitizeUserPowerProfile({
+                                    ...profile,
+                                    minCogTeeth: parsed,
+                                  })
+                                );
+                              }
+                            }}
+                            onBlur={() => {
+                              const clamped = clampMinCogTeeth(cogDraft);
+                              setCogDraft(String(clamped));
+                              onChangeProfile(
+                                sanitizeUserPowerProfile({
+                                  ...profile,
+                                  minCogTeeth: clamped,
+                                })
+                              );
+                            }}
+                            className="w-full px-2 py-1 text-center font-pixel text-[14px] font-bold bg-white border-2 border-amber-950 tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            aria-label="Increase Smallest Cog"
+                            onClick={() => {
+                              soundManager.playClick();
+                              const nextCog = clampMinCogTeeth(drivetrainSummary.userCog + 1);
+                              setCogDraft(String(nextCog));
+                              onChangeProfile(
+                                sanitizeUserPowerProfile({
+                                  ...profile,
+                                  minCogTeeth: nextCog,
+                                })
+                              );
+                            }}
+                            className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-900 font-bold text-xs px-2 py-1 cursor-pointer"
+                          >
+                            +1
+                          </button>
+                        </div>
+                        <div className="text-[10.5px] text-stone-600 mt-0.5 tabular-nums">
+                          Range {MIN_COG_TEETH}–{MAX_COG_TEETH}T (default 11T)
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-900/20 text-[11px] text-stone-700 tabular-nums">
+                      <span>
+                        Your Hardest Ratio:{' '}
+                        <b className="text-amber-950">
+                          {drivetrainSummary.userGearingLabel} ({drivetrainSummary.userMaxRatio.toFixed(3)})
+                        </b>
+                      </span>
+                      <span>
+                        Pro Target ({drivetrainSummary.proGearing.categoryLabel}):{' '}
+                        <b className="text-emerald-900">
+                          {drivetrainSummary.proGearing.label} ({drivetrainSummary.proGearing.proMaxRatio.toFixed(2)})
+                        </b>{' '}
+                        · Cw ×{Math.pow(drivetrainSummary.gearScaleFactor, 2).toFixed(2)} flat
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

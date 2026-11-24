@@ -1123,16 +1123,11 @@ export function buildDefaultStageRaceTeamSelection(
     .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
     .sort((a, b) => b.rating - a.rating);
 
-  const chosen: ProRiderDefinition[] = [];
-  if (preferredTeamHasFive) {
-    chosen.push(preferred);
-  }
-  for (const item of teamRiders) {
-    if (chosen.length >= 5) break;
-    if (!chosen.some((c) => c.id === item.pro.id)) {
-      chosen.push(item.pro);
-    }
-  }
+  const chosenWithSprinter = selectGrandTourTop5WithSprinter(
+    teamRiders,
+    preferredTeamHasFive ? preferred.id : undefined
+  );
+  const chosen = chosenWithSprinter.map((item) => item.pro);
 
   const slot0 = chosen[0];
   const slot1 = chosen[1];
@@ -1340,6 +1335,65 @@ function matchCandidateTeamToUserSlots(
 }
 
 /**
+ * Selects 5 riders for a Grand Tour squad from a team's pool of riders.
+ * Takes the highest-rated riders, but ensures the team brings its highest-rated
+ * sprinter even if they are not ranked in the top 5 overall.
+ * If preserveFirstSlotProId is provided (e.g., player's chosen rider), that rider remains in slot 0.
+ */
+export function selectGrandTourTop5WithSprinter(
+  teamPool: Array<{ pro: ProRiderDefinition; rating: number }>,
+  preserveFirstSlotProId?: string
+): Array<{ pro: ProRiderDefinition; rating: number }> {
+  const sorted = [...teamPool].sort((a, b) => b.rating - a.rating);
+  if (sorted.length <= 5) return sorted;
+
+  let base5: Array<{ pro: ProRiderDefinition; rating: number }> = [];
+
+  if (preserveFirstSlotProId) {
+    const pIdx = sorted.findIndex((item) => item.pro.id === preserveFirstSlotProId);
+    if (pIdx !== -1) {
+      base5.push(sorted[pIdx]);
+      for (const item of sorted) {
+        if (base5.length >= 5) break;
+        if (item.pro.id !== preserveFirstSlotProId) {
+          base5.push(item);
+        }
+      }
+    } else {
+      base5 = sorted.slice(0, 5);
+    }
+  } else {
+    base5 = sorted.slice(0, 5);
+  }
+
+  // Check if any rider in base5 has 'sprinter' phenotype
+  const hasSprinterInBase5 = base5.some((item) => hasPhenotype(item.pro, 'sprinter'));
+  if (hasSprinterInBase5) {
+    return base5;
+  }
+
+  // Find the highest rated rider with 'sprinter' phenotype in the remaining pool
+  const base5Ids = new Set(base5.map((b) => b.pro.id));
+  const candidateSprinter = sorted.find(
+    (item) => !base5Ids.has(item.pro.id) && hasPhenotype(item.pro, 'sprinter')
+  );
+
+  if (!candidateSprinter) {
+    // If no pure 'sprinter', check for 'lead-out'
+    const candidateLeadout = sorted.find(
+      (item) => !base5Ids.has(item.pro.id) && hasPhenotype(item.pro, 'lead-out')
+    );
+    if (!candidateLeadout) return base5;
+    base5[4] = candidateLeadout;
+    return base5;
+  }
+
+  // Replace slot 4 (the 5th rider) with the highest-rated sprinter
+  base5[4] = candidateSprinter;
+  return base5;
+}
+
+/**
  * Fits 1–3 Grand Tour leader roles dynamically to an opponent team's top-5 roster
  * based on individual ratings and phenotype specialization.
  */
@@ -1379,7 +1433,10 @@ function assignGrandTourLeadersForTop5(
 
     if (idx === 1 && activeLeaders === 1) {
       const hasDistinctSpecialty = !usedTargets.has(inferred);
-      const isStrongCoLeader = item.rating >= 66.0 || (item.rating >= 60.0 && hasDistinctSpecialty);
+      const isStrongCoLeader =
+        item.rating >= 66.0 ||
+        (item.rating >= 60.0 && hasDistinctSpecialty) ||
+        (hasDistinctSpecialty && inferred === 'sprint' && item.rating >= 48.0);
       if (isStrongCoLeader) {
         const chosenTarget: CompetitionTarget = hasDistinctSpecialty
           ? inferred
@@ -1403,7 +1460,8 @@ function assignGrandTourLeadersForTop5(
       const hasDistinctSpecialty = !usedTargets.has(inferred);
       const isThirdStar =
         (item.rating >= 69.0 && hasDistinctSpecialty) ||
-        (item.rating >= 74.0 && leader0.rating - item.rating <= 14.0);
+        (item.rating >= 74.0 && leader0.rating - item.rating <= 14.0) ||
+        (hasDistinctSpecialty && inferred === 'sprint' && item.rating >= 48.0);
       if (isThirdStar) {
         const remaining: CompetitionTarget[] = ['sprint', 'kom', 'gc'];
         const chosenTarget: CompetitionTarget = hasDistinctSpecialty
@@ -1420,6 +1478,19 @@ function assignGrandTourLeadersForTop5(
         });
         continue;
       }
+    } else if (activeLeaders < 3 && !usedTargets.has('sprint') && hasPhenotype(item.pro, 'sprinter') && item.rating >= 45.0) {
+      // Sprinter brought into the squad: designate as co-leader for sprint stages if slot available
+      const role: StageRaceTeamRole = activeLeaders === 1 ? 'secondary-leader' : 'third-leader';
+      usedTargets.add('sprint');
+      activeLeaders++;
+      slots.push({
+        pro: item.pro,
+        rating: item.rating,
+        role,
+        target: 'sprint',
+        isRival: true,
+      });
+      continue;
     }
 
     slots.push({
@@ -1531,7 +1602,7 @@ export function createCustomTeamPeloton(
   if (selection.opponentMode === 'grand-tour-top5') {
     chosenRivalSquads = eligibleTeams
       .map(([teamName, pool]) => {
-        const top5 = [...pool].sort((a, b) => b.rating - a.rating).slice(0, 5);
+        const top5 = selectGrandTourTop5WithSprinter(pool);
         const topSum = top5.reduce((sum, item) => sum + item.rating, 0);
         return {
           teamName,

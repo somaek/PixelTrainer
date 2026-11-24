@@ -616,7 +616,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   {calculateSprintPower(selectedPlayerRider.criticalPower, selectedPlayerRider.phenotype)}W ·{' '}
                   {bleState?.trainerStatus === 'connected'
                     ? `BLE: ${bleState.trainerName} (SIM Ready)`
-                    : 'Virtual Pedals + FTMS SIM Ready'}
+                    : 'AI Simulation Mode (1x–8x) · Pair BLE for Trainer Control'}
                 </span>
               </div>
               {onOpenTrainerSetup && (
