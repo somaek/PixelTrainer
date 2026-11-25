@@ -6,8 +6,39 @@
 import { ProRiderDefinition } from './rosterData.ts';
 import { PelotonGroup, RiderState, TeamOrder } from './types.ts';
 
-export const GROUP_RIDE_TEAM_SIZE = 11; // Player + 10 closest-rated teammates
+export const GROUP_RIDE_TEAM_SIZE = 11; // Default suggested riders (Player + 10 closest-rated teammates)
+export const GROUP_RIDE_MIN_PULL_DURATION_SEC = 15;
+export const GROUP_RIDE_MAX_PULL_DURATION_SEC = 120;
+export const GROUP_RIDE_PULL_DURATION_STEP_SEC = 15;
 export const GROUP_RIDE_PULL_DURATION_SEC = 30.0;
+
+export function clampGroupRidePullDuration(seconds?: number): number {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) {
+    return GROUP_RIDE_PULL_DURATION_SEC;
+  }
+  const snapped =
+    Math.round(seconds / GROUP_RIDE_PULL_DURATION_STEP_SEC) *
+    GROUP_RIDE_PULL_DURATION_STEP_SEC;
+  return Math.max(
+    GROUP_RIDE_MIN_PULL_DURATION_SEC,
+    Math.min(GROUP_RIDE_MAX_PULL_DURATION_SEC, snapped)
+  );
+}
+
+export function stepGroupRidePullDuration(currentSec: number, deltaSteps: number): number {
+  const clamped = clampGroupRidePullDuration(currentSec);
+  return clampGroupRidePullDuration(
+    clamped + deltaSteps * GROUP_RIDE_PULL_DURATION_STEP_SEC
+  );
+}
+
+export function formatGroupRidePullDuration(seconds: number): string {
+  const sec = clampGroupRidePullDuration(seconds);
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem === 0 ? `${mins}m` : `${mins}m ${rem}s`;
+}
 
 export interface GroupRideOrderMeta {
   order: TeamOrder;
@@ -27,7 +58,7 @@ export const GROUP_RIDE_ORDER_OPTIONS: readonly GroupRideOrderMeta[] = [
     shortLabel: 'Z2 75%',
     hudZoneBadge: 'Z2 · 75%',
     pullMultiplier: 0.75,
-    description: 'Shortcut [1]: Easy Z2 ride — 30s pulls taken at top of Zone 2 (75% CP)',
+    description: 'Shortcut [1]: Easy Z2 ride — pulls taken at top of Zone 2 (75% CP)',
   },
   {
     order: 'sit-in',
@@ -36,7 +67,7 @@ export const GROUP_RIDE_ORDER_OPTIONS: readonly GroupRideOrderMeta[] = [
     shortLabel: 'Tempo 90%',
     hudZoneBadge: 'Z3 · 90%',
     pullMultiplier: 0.90,
-    description: 'Shortcut [2]: Tempo ride — 30s pulls taken at top end of Tempo (90% CP)',
+    description: 'Shortcut [2]: Tempo ride — pulls taken at top end of Tempo (90% CP)',
   },
   {
     order: 'chase',
@@ -45,7 +76,7 @@ export const GROUP_RIDE_ORDER_OPTIONS: readonly GroupRideOrderMeta[] = [
     shortLabel: 'Thresh 100%',
     hudZoneBadge: 'Z4 · 100%',
     pullMultiplier: 1.00,
-    description: 'Shortcut [3]: Threshold ride — 30s pulls taken at Threshold (100% CP)',
+    description: 'Shortcut [3]: Threshold ride — pulls taken at Threshold (100% CP)',
   },
   {
     order: 'break',
@@ -54,7 +85,7 @@ export const GROUP_RIDE_ORDER_OPTIONS: readonly GroupRideOrderMeta[] = [
     shortLabel: 'TTT 115%',
     hudZoneBadge: 'TTT · 115%',
     pullMultiplier: 1.15,
-    description: 'Shortcut [4]: Team Time Trial — 30s pulls taken at 115% CP',
+    description: 'Shortcut [4]: Team Time Trial — pulls taken at 115% CP',
   },
 ] as const;
 

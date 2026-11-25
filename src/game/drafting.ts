@@ -22,6 +22,8 @@ import {
 import { tryApplyDirectStatusEmoji } from './badgeCooldown.ts';
 import {
   GROUP_RIDE_PULL_DURATION_SEC,
+  clampGroupRidePullDuration,
+  formatGroupRidePullDuration,
   getGroupRideOrderMeta,
 } from './groupRide.ts';
 
@@ -922,8 +924,10 @@ export function updateGroupPacelines(
   groups: PelotonGroup[],
   allRiders: RiderState[],
   dtSeconds: number,
-  playerTeamOrder?: TeamOrder
+  playerTeamOrder?: TeamOrder,
+  groupRidePullDurationSec: number = GROUP_RIDE_PULL_DURATION_SEC
 ): void {
+  const resolvedGroupRidePullSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   advanceRaceCommentTime(allRiders, dtSeconds);
   const lookup = getPelotonGroupLookup(allRiders, groups);
   const focusedPlayer = allRiders.find((r) => r.isPlayer && !r.hasFinished);
@@ -1115,7 +1119,7 @@ export function updateGroupPacelines(
     // Large peloton (9+ riders): 30.0s when multiple Pace workers share turns, else 60.0s
     const groupSize = group.riderIds.length;
     const dynamicStandardPullDuration = isGroupRide
-      ? GROUP_RIDE_PULL_DURATION_SEC
+      ? resolvedGroupRidePullSec
       : isLast10KmTrailChase && activeWorkPullers.length >= 2
       ? 18.0
       : groupSize <= 4
@@ -1129,7 +1133,7 @@ export function updateGroupPacelines(
     const getPullDurationForRider = (rider: RiderState): number => {
       if (rider.isBonked) return 1.5;
       if (isGroupRide) {
-        return GROUP_RIDE_PULL_DURATION_SEC; // Mandatory 30-second training paceline turns
+        return resolvedGroupRidePullSec; // Configurable 15s-2m training paceline turns
       }
       if (isAllSitIn) {
         return 30.0; // 30-second Zone 3 tempo turns when all riders are sitting in
@@ -1182,6 +1186,9 @@ export function updateGroupPacelines(
     pState.phaseTimer += dtSeconds;
 
     const activePullerNow = groupRiders.find((r) => r.id === pState.activePullerId);
+    if (isGroupRide && activePullerNow && !activePullerNow.isBonked) {
+      pState.pullDuration = resolvedGroupRidePullSec;
+    }
     const groupRideLowWPrimeRotate = Boolean(
       isGroupRide &&
         activePullerNow &&
@@ -1255,8 +1262,9 @@ export function updateGroupPacelines(
           const isSitIn = !isGroupRide && (nextPuller.targetRole === 'draft' || nextPuller.targetRole === 'recover');
           if (isGroupRide) {
             const orderMeta = getGroupRideOrderMeta(playerTeamOrder);
-            if (tryClaimRaceComment(allRiders, `30s pull (${orderMeta.label})!`)) {
-              nextPuller.recentSpeech = `30s pull (${orderMeta.label})!`;
+            const pullLabel = formatGroupRidePullDuration(resolvedGroupRidePullSec);
+            if (tryClaimRaceComment(allRiders, `${pullLabel} pull (${orderMeta.label})!`)) {
+              nextPuller.recentSpeech = `${pullLabel} pull (${orderMeta.label})!`;
               nextPuller.recentSpeechTimer = 2.0;
             }
             tryApplyDirectStatusEmoji(nextPuller, '🚴', 1.6, 25.0);

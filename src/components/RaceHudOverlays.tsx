@@ -24,9 +24,15 @@ import {
   computeEffectiveGearCwMultiplier,
 } from '../game/drivetrain.ts';
 import {
+  GROUP_RIDE_MAX_PULL_DURATION_SEC,
+  GROUP_RIDE_MIN_PULL_DURATION_SEC,
   GROUP_RIDE_ORDER_OPTIONS,
+  GROUP_RIDE_PULL_DURATION_SEC,
+  clampGroupRidePullDuration,
+  formatGroupRidePullDuration,
   getGroupRideOrderMeta,
   isGroupRideRider,
+  stepGroupRidePullDuration,
 } from '../game/groupRide.ts';
 
 interface RaceHudOverlaysProps {
@@ -49,6 +55,8 @@ interface RaceHudOverlaysProps {
   fitLapCount?: number;
   elapsedSeconds?: number;
   onTriggerLap?: () => void;
+  groupRidePullDurationSec?: number;
+  onChangeGroupRidePullDuration?: (nextSec: number) => void;
 }
 
 const TEAM_ORDER_OPTIONS: Array<{
@@ -103,6 +111,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   fitLapCount = 1,
   elapsedSeconds = 0,
   onTriggerLap,
+  groupRidePullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
+  onChangeGroupRidePullDuration,
 }) => {
   const ladder = React.useMemo(
     () => buildGroupGapLadder(groups, player.id, 5),
@@ -156,6 +166,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
   const isGroupRide = isGroupRideRider(player);
   const activeGroupOrderMeta = isGroupRide ? getGroupRideOrderMeta(teamOrder) : null;
+  const pullDurationSec = clampGroupRidePullDuration(groupRidePullDurationSec);
+  const pullDurationLabel = formatGroupRidePullDuration(pullDurationSec);
   const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
   const activePullerSecsLeft =
     isGroupRide && playerGroup?.pacelineState
@@ -182,8 +194,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             <span className="text-[11px] text-stone-400 shrink-0 tabular-nums">
               {isGroupRide
                 ? activePullerSecsLeft !== null
-                  ? `PULL ${activePullerSecsLeft}s`
-                  : '30s PULLS'
+                  ? `PULL ${activePullerSecsLeft}s / ${pullDurationLabel}`
+                  : `${pullDurationLabel} PULLS`
                 : `${groups.length} ${groups.length === 1 ? 'GRP' : 'GRPS'}`}
             </span>
           </div>
@@ -358,6 +370,53 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             )}
           </div>
         </div>
+
+        {/* Row 1B (Team Group Ride): Pull Duration Selector (-/+ 15s steps from 15s to 2m) */}
+        {isGroupRide && onChangeGroupRidePullDuration && (
+          <div
+            data-testid="hud-pull-duration-selector"
+            className="flex items-center justify-between gap-2 bg-stone-900/80 border border-stone-800 px-2 py-1 text-xs tabular-nums"
+          >
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 shrink-0">
+              Pull Duration
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="hud-pull-duration-dec"
+                aria-label="Decrease pull duration by 15 seconds"
+                disabled={pullDurationSec <= GROUP_RIDE_MIN_PULL_DURATION_SEC}
+                onClick={() =>
+                  onChangeGroupRidePullDuration(stepGroupRidePullDuration(pullDurationSec, -1))
+                }
+                className="w-6 h-5 flex items-center justify-center font-bold bg-stone-800 hover:bg-stone-700 disabled:opacity-35 disabled:cursor-not-allowed border border-stone-600 text-amber-300 cursor-pointer"
+              >
+                -
+              </button>
+              <span
+                data-testid="hud-pull-duration-value"
+                className="min-w-[4.5rem] text-center font-bold text-amber-100"
+              >
+                {pullDurationLabel}
+              </span>
+              <button
+                type="button"
+                data-testid="hud-pull-duration-inc"
+                aria-label="Increase pull duration by 15 seconds"
+                disabled={pullDurationSec >= GROUP_RIDE_MAX_PULL_DURATION_SEC}
+                onClick={() =>
+                  onChangeGroupRidePullDuration(stepGroupRidePullDuration(pullDurationSec, 1))
+                }
+                className="w-6 h-5 flex items-center justify-center font-bold bg-stone-800 hover:bg-stone-700 disabled:opacity-35 disabled:cursor-not-allowed border border-stone-600 text-amber-300 cursor-pointer"
+              >
+                +
+              </button>
+              <span className="text-[10.5px] text-stone-400 hidden sm:inline ml-1">
+                15s–2m (15s steps)
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Row 2: Live BLE Smart Trainer OR AI Director Simulation Mode Status */}
         {isBleTrainerConnected ? (

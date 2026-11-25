@@ -6,14 +6,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  GROUP_RIDE_MAX_PULL_DURATION_SEC,
+  GROUP_RIDE_MIN_PULL_DURATION_SEC,
   GROUP_RIDE_PULL_DURATION_SEC,
   GROUP_RIDE_TEAM_SIZE,
+  clampGroupRidePullDuration,
   computeGroupRidePullWatts,
+  formatGroupRidePullDuration,
   getGroupRideOrderMeta,
   getGroupRidePullMultiplier,
   selectClosestRatingTeammates,
+  stepGroupRidePullDuration,
 } from './groupRide.ts';
 import {
+  buildDefaultGroupRideSelection,
   calculateRiderRating,
   createConfiguredPeloton,
   getRosterForDivision,
@@ -195,4 +201,107 @@ test('Team Group Ride runs a steady 30s rotating paceline obeying orders 1-4 wit
     `Expected >=3 distinct pullers rotating 30s turns over 100s, got ${pullersSeen.size}`
   );
   assert.equal(groups.length, 1, 'All 11 teammates should stay together in a single training paceline');
+});
+
+test('clampGroupRidePullDuration, stepGroupRidePullDuration, and formatGroupRidePullDuration handle 15s-2m bounds cleanly', () => {
+  assert.equal(GROUP_RIDE_MIN_PULL_DURATION_SEC, 15);
+  assert.equal(GROUP_RIDE_MAX_PULL_DURATION_SEC, 120);
+  assert.equal(clampGroupRidePullDuration(undefined), 30);
+  assert.equal(clampGroupRidePullDuration(5), 15);
+  assert.equal(clampGroupRidePullDuration(22), 15);
+  assert.equal(clampGroupRidePullDuration(23), 30);
+  assert.equal(clampGroupRidePullDuration(180), 120);
+
+  assert.equal(stepGroupRidePullDuration(15, -1), 15);
+  assert.equal(stepGroupRidePullDuration(15, 1), 30);
+  assert.equal(stepGroupRidePullDuration(45, 1), 60);
+  assert.equal(stepGroupRidePullDuration(120, 1), 120);
+
+  assert.equal(formatGroupRidePullDuration(15), '15s');
+  assert.equal(formatGroupRidePullDuration(45), '45s');
+  assert.equal(formatGroupRidePullDuration(60), '1m');
+  assert.equal(formatGroupRidePullDuration(75), '1m 15s');
+  assert.equal(formatGroupRidePullDuration(105), '1m 45s');
+  assert.equal(formatGroupRidePullDuration(120), '2m');
+});
+
+test('createConfiguredPeloton supports flexible groupRideRiderIds from solo (1) up to full squad (>11)', () => {
+  const mensRoster = getRosterForDivision('mens');
+  const playerPro = mensRoster.find((r) => r.name.includes('Pogačar')) || mensRoster[0];
+  const fullTeam = mensRoster.filter((r) => r.team === playerPro.team);
+  assert.ok(fullTeam.length > 15, `Expected >15 riders on ${playerPro.team}`);
+
+  // Solo 1 rider
+  const solo = createConfiguredPeloton({
+    division: 'mens',
+    makeup: 'group-ride',
+    playerRiderId: playerPro.id,
+    groupRideRiderIds: [playerPro.id],
+  });
+  assert.equal(solo.length, 1);
+  assert.equal(solo[0].isPlayer, true);
+  assert.equal(solo[0].raceMode, 'group-ride');
+
+  // Custom 4-rider subset
+  const custom4Ids = fullTeam.slice(0, 4).map((r) => r.id);
+  const custom4 = createConfiguredPeloton({
+    division: 'mens',
+    makeup: 'group-ride',
+    playerRiderId: custom4Ids[0],
+    groupRideRiderIds: custom4Ids,
+  });
+  assert.equal(custom4.length, 4);
+  assert.equal(custom4.filter((r) => r.isPlayer).length, 1);
+  assert.ok(custom4.every((r) => r.raceMode === 'group-ride' && r.isUserTeam));
+
+  // Full team (>15 riders)
+  const fullSpawn = createConfiguredPeloton({
+    division: 'mens',
+    makeup: 'group-ride',
+    playerRiderId: playerPro.id,
+    groupRideRiderIds: fullTeam.map((r) => r.id),
+  });
+  assert.equal(fullSpawn.length, fullTeam.length);
+
+  // Default selection helper populates valid team + player
+  const defSel = buildDefaultGroupRideSelection(playerPro.id, 'mens');
+  assert.equal(defSel.teamName, playerPro.team);
+  assert.equal(defSel.playerRiderId, playerPro.id);
+  assert.ok(defSel.riderIds.includes(playerPro.id));
+});
+
+test('updateGroupPacelines respects custom pull durations (15s to 120s) and updates live mid-ride', () => {
+  const mensRoster = getRosterForDivision('mens');
+  const playerPro = mensRoster.find((r) => r.name.includes('Pogačar')) || mensRoster[0];
+  const teamIds = mensRoster.filter((r) => r.team === playerPro.team).slice(0, 4).map((r) => r.id);
+
+  const riders = createConfiguredPeloton({
+    division: 'mens',
+    makeup: 'group-ride',
+    playerRiderId: playerPro.id,
+    groupRideRiderIds: teamIds,
+  });
+  riders.forEach((r, idx) => {
+    if (r.isPlayer) r.isTrainerControlled = false;
+    r.distance = 1000 - idx * 1.8;
+    r.speed = 11.0;
+  });
+
+  let groups = partitionPelotonGroups(riders, []);
+  updateAllRidersDraft(riders);
+  updateGroupPacelines(groups, riders, 0.25, 'work', 15);
+  assert.equal(groups[0]?.pacelineState?.pullDuration, 15);
+
+  const firstPullerId = groups[0]?.pacelineState?.activePullerId;
+  // Advance 16s with 15s pull duration -> should rotate before 30s
+  for (let i = 0; i < 64; i++) {
+    groups = partitionPelotonGroups(riders, groups);
+    updateAllRidersDraft(riders);
+    updateGroupPacelines(groups, riders, 0.25, 'work', 15);
+  }
+  assert.notEqual(groups[0]?.pacelineState?.activePullerId, firstPullerId);
+
+  // Switch live mid-ride to 120s (2m) -> active pullDuration immediately updates to 120s
+  updateGroupPacelines(groups, riders, 0.25, 'work', 120);
+  assert.equal(groups[0]?.pacelineState?.pullDuration, 120);
 });

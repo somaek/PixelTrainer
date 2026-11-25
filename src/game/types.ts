@@ -79,6 +79,13 @@ export interface StageRaceTeamSelection {
   opponentMode: StageRaceOpponentMode;
 }
 
+export interface GroupRideSelection {
+  division?: TourDivision;
+  teamName: string;
+  playerRiderId: string;
+  riderIds: string[]; // 1..N ProRiderDefinition IDs from the chosen squad
+}
+
 export interface DifficultyConfig {
   level: DifficultyLevel;
   name: string;

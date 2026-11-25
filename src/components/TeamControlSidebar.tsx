@@ -8,11 +8,17 @@ import { RiderState } from '../game/types.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
 
+import {
+  GROUP_RIDE_PULL_DURATION_SEC,
+  formatGroupRidePullDuration,
+} from '../game/groupRide.ts';
+
 interface TeamControlSidebarProps {
   riders: RiderState[];
   teamRiders: RiderState[];
   activeRiderId: string;
   fallbackRealWatts?: number;
+  pullDurationSec?: number;
   onSelectControlRider: (riderId: string) => void;
 }
 
@@ -44,6 +50,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   teamRiders,
   activeRiderId,
   fallbackRealWatts = 0,
+  pullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
   onSelectControlRider,
 }) => {
   // Compute live race rank for every rider
@@ -105,12 +112,14 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         </div>
         <span className="text-[11px] text-stone-400 shrink-0">
           {isGroupRide
-            ? `${orderedSquad.length} TEAMMATES · 30s PULLS`
+            ? orderedSquad.length === 1
+              ? '1 RIDER · SOLO'
+              : `${orderedSquad.length} RIDERS · ${formatGroupRidePullDuration(pullDurationSec)} PULLS`
             : `${orderedSquad.length} ${orderedSquad.length === 1 ? 'RIDER' : 'RIDERS'}`}
         </span>
       </div>
 
-      {/* Teammates Grid Underneath the Road (4 columns = 3 compact rows for 11-rider group rides; 3 columns = 2 rows for 5-rider squads) */}
+      {/* Teammates Grid Underneath the Road (scrollable when >12 riders so tall custom squads never climb onto canvas) */}
       <div
         className={`grid ${
           useFourColumns
@@ -118,7 +127,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
             : useThreeColumns
             ? 'grid-cols-2 sm:grid-cols-3 gap-1.5'
             : 'grid-cols-2 gap-1.5'
-        }`}
+        } ${isGroupRide && orderedSquad.length > 12 ? 'max-h-[168px] overflow-y-auto pr-0.5' : ''}`}
       >
         {orderedSquad.map((r) => {
           const isPlayerRider = r.isPlayer;
@@ -293,7 +302,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
         {orderedSquad.length === 1 && (
           <div className="px-2 py-1 border border-stone-800 bg-stone-900/50 text-[11px] text-stone-500 flex items-center">
-            Solo entry · Pick Team / Stage mode for 4 AI teammates
+            {isGroupRide
+              ? 'Solo training spin · Switch Pace [1]–[4] anytime'
+              : 'Solo entry · Pick Team / Stage mode for 4 AI teammates'}
           </div>
         )}
       </div>

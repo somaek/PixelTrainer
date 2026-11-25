@@ -9,6 +9,7 @@ import {
   BluetoothTelemetryState,
   CourseRoute,
   DifficultyLevel,
+  GroupRideSelection,
   NeutralPaceCarState,
   PelotonGroup,
   RaceCommentary,
@@ -31,6 +32,9 @@ import {
   stepNeutralPaceCar,
 } from './game/paceCar.ts';
 import {
+  GROUP_RIDE_PULL_DURATION_SEC,
+  clampGroupRidePullDuration,
+  formatGroupRidePullDuration,
   getGroupRideOrderMeta,
   isGroupRideField,
   isGroupRideRider,
@@ -118,6 +122,7 @@ import {
 } from './game/powerScaling.ts';
 import { buildDrivetrainScalingSummary } from './game/drivetrain.ts';
 import {
+  buildDefaultGroupRideSelection,
   buildDefaultStageRaceTeamSelection,
   clampTeamRaceCount,
   createCustomTeamPeloton,
@@ -186,6 +191,12 @@ type BriefingContext =
       source: 'wizard' | 'restart';
     }
   | {
+      mode: 'group-ride';
+      route: CourseRoute;
+      difficulty: DifficultyLevel;
+      source: 'wizard' | 'restart';
+    }
+  | {
       mode: 'stage-race';
       saveData: StageRaceSaveData;
       route: CourseRoute;
@@ -200,6 +211,10 @@ const PLAYER_RIDER_KEYS: Record<TourDivision, string> = {
 const STAGE_TEAM_KEYS: Record<TourDivision, string> = {
   mens: 'velopixel_stage_team_v1',
   womens: 'velopixel_womens_stage_team_v1',
+};
+const GROUP_RIDE_KEYS: Record<TourDivision, string> = {
+  mens: 'velopixel_group_ride_v1',
+  womens: 'velopixel_womens_group_ride_v1',
 };
 
 function loadSavedPlayerRiderForDivision(division: TourDivision): string {
@@ -239,6 +254,41 @@ function loadSavedTeamSelectionForDivision(
   return buildDefaultStageRaceTeamSelection(fallbackRiderId, division);
 }
 
+function loadSavedGroupRideSelectionForDivision(
+  division: TourDivision,
+  fallbackRiderId: string
+): GroupRideSelection {
+  const roster = getRosterForDivision(division);
+  const rosterById = new Map(roster.map((r) => [r.id, r]));
+  try {
+    const saved = localStorage.getItem(GROUP_RIDE_KEYS[division]);
+    if (saved) {
+      const parsed = JSON.parse(saved) as GroupRideSelection;
+      if (
+        parsed &&
+        parsed.teamName &&
+        Array.isArray(parsed.riderIds) &&
+        parsed.riderIds.length >= 1 &&
+        parsed.riderIds.every((id) => {
+          const r = rosterById.get(id);
+          return Boolean(r && r.team === parsed.teamName);
+        })
+      ) {
+        const playerId = parsed.riderIds.includes(parsed.playerRiderId)
+          ? parsed.playerRiderId
+          : parsed.riderIds[0];
+        return {
+          division,
+          teamName: parsed.teamName,
+          playerRiderId: playerId,
+          riderIds: parsed.riderIds,
+        };
+      }
+    }
+  } catch {}
+  return buildDefaultGroupRideSelection(fallbackRiderId, division);
+}
+
 export default function App() {
   const [gameState, setGameState] = useState<GameState>('title');
   const [tourDivision, setTourDivision] = useState<TourDivision>(() => {
@@ -252,6 +302,7 @@ export default function App() {
   const [briefingContext, setBriefingContext] = useState<BriefingContext | null>(null);
   const singleTeamSelectionRef = useRef<StageRaceTeamSelection | null>(null);
   const singleTeamJobsRef = useRef<Record<string, StageJob>>({});
+  const groupRideSelectionRef = useRef<GroupRideSelection | null>(null);
   const [isStandaloneRosterOpen, setIsStandaloneRosterOpen] = useState<boolean>(false);
   const [isStandaloneRouteSelectOpen, setIsStandaloneRouteSelectOpen] = useState<boolean>(false);
   const [pelotonSize, setPelotonSize] = useState<number>(25);
@@ -259,18 +310,41 @@ export default function App() {
   const [difficulty, setDifficulty] = useState<DifficultyLevel>('normal');
   const [playerTeamOrder, setPlayerTeamOrder] = useState<TeamOrder>('sit-in');
   const playerTeamOrderRef = useRef<TeamOrder>('sit-in');
+  const [groupRidePullDurationSec, setGroupRidePullDurationSec] = useState<number>(
+    GROUP_RIDE_PULL_DURATION_SEC
+  );
+  const groupRidePullDurationRef = useRef<number>(GROUP_RIDE_PULL_DURATION_SEC);
+  const handleChangeGroupRidePullDuration = useCallback((nextSec: number) => {
+    soundManager.playClick();
+    const clamped = clampGroupRidePullDuration(nextSec);
+    setGroupRidePullDurationSec(clamped);
+    groupRidePullDurationRef.current = clamped;
+    if (isGroupRideField(simRef.current.riders)) {
+      const pullLabel = formatGroupRidePullDuration(clamped);
+      const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+      simRef.current.commentary.push({
+        id: `gr-pull-dur-${Date.now()}`,
+        timestampSec: simRef.current.elapsedSeconds,
+        distanceKm: (player?.distance ?? 0) / 1000,
+        message: `⏱️ Paceline Pull Duration -> ${pullLabel} per turn`,
+        importance: 'normal',
+      });
+      setCommentaryState([...simRef.current.commentary]);
+    }
+  }, []);
   const handleSetTeamOrder = useCallback((order: TeamOrder) => {
     soundManager.playClick();
     setPlayerTeamOrder(order);
     playerTeamOrderRef.current = order;
     if (isGroupRideField(simRef.current.riders)) {
       const meta = getGroupRideOrderMeta(order);
+      const pullLabel = formatGroupRidePullDuration(groupRidePullDurationRef.current);
       const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
       simRef.current.commentary.push({
         id: `gr-order-${Date.now()}`,
         timestampSec: simRef.current.elapsedSeconds,
         distanceKm: (player?.distance ?? 0) / 1000,
-        message: `🚴 Paceline Pace -> ${meta.label} (${Math.round(meta.pullMultiplier * 100)}% CP on 30s pulls)`,
+        message: `🚴 Paceline Pace -> ${meta.label} (${Math.round(meta.pullMultiplier * 100)}% CP on ${pullLabel} pulls)`,
         importance: 'normal',
       });
       setCommentaryState([...simRef.current.commentary]);
@@ -423,6 +497,9 @@ export default function App() {
   const [stageRaceTeamSelection, setStageRaceTeamSelection] = useState<StageRaceTeamSelection>(() =>
     loadSavedTeamSelectionForDivision(tourDivision, selectedPlayerRiderId)
   );
+  const [groupRideSelection, setGroupRideSelection] = useState<GroupRideSelection>(() =>
+    loadSavedGroupRideSelectionForDivision(tourDivision, selectedPlayerRiderId)
+  );
   const [tourDraft, setTourDraft] = useState<StageRaceDefinition>(() =>
     getDefaultTourPresetForDivision(tourDivision)
   );
@@ -435,8 +512,10 @@ export default function App() {
     const nextRiderId = loadSavedPlayerRiderForDivision(nextDivision);
     setSelectedPlayerRiderId(nextRiderId);
     setStageRaceTeamSelection(loadSavedTeamSelectionForDivision(nextDivision, nextRiderId));
+    setGroupRideSelection(loadSavedGroupRideSelectionForDivision(nextDivision, nextRiderId));
     singleTeamSelectionRef.current = null;
     singleTeamJobsRef.current = {};
+    groupRideSelectionRef.current = null;
     setTourDraft(getDefaultTourPresetForDivision(nextDivision));
     setSavedToursByDivision({
       mens: loadStageRace('mens'),
@@ -591,6 +670,7 @@ export default function App() {
             makeup?: PelotonMakeup;
             difficulty?: DifficultyLevel;
             customTeamSelection?: StageRaceTeamSelection;
+            groupRideSelection?: GroupRideSelection;
             stageJobs?: Record<string, StageJob>;
           }
         | RiderArchetype,
@@ -603,6 +683,7 @@ export default function App() {
       let makeup: PelotonMakeup = competitorMakeup;
       let diff: DifficultyLevel = difficulty;
       let customSel: StageRaceTeamSelection | undefined;
+      let groupSel: GroupRideSelection | undefined;
       let stageJobs: Record<string, StageJob> | undefined;
 
       if (typeof optionsOrArchetype === 'string') {
@@ -618,6 +699,7 @@ export default function App() {
           setDifficulty(diff);
         }
         customSel = optionsOrArchetype.customTeamSelection;
+        groupSel = optionsOrArchetype.groupRideSelection;
         stageJobs = optionsOrArchetype.stageJobs;
       }
 
@@ -632,6 +714,7 @@ export default function App() {
 
       const raceDivision: TourDivision =
         customSel?.division ||
+        groupSel?.division ||
         (riderId ? inferDivisionFromRiderId(riderId) : tourDivision);
       const routeBanners = resolveRouteBanners(route);
       let initial: RiderState[];
@@ -647,6 +730,21 @@ export default function App() {
         applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
         setPlayerTeamOrder('sit-in');
         playerTeamOrderRef.current = 'sit-in';
+      } else if (makeup === 'group-ride') {
+        const resolvedGroupSel =
+          groupSel ||
+          groupRideSelectionRef.current ||
+          buildDefaultGroupRideSelection(riderId, raceDivision);
+        groupRideSelectionRef.current = resolvedGroupSel;
+        initial = createConfiguredPeloton({
+          playerRiderId: resolvedGroupSel.playerRiderId || riderId,
+          pelotonSize: resolvedGroupSel.riderIds.length,
+          makeup: 'group-ride',
+          division: raceDivision,
+          groupRideRiderIds: resolvedGroupSel.riderIds,
+        });
+        setPlayerTeamOrder('work');
+        playerTeamOrderRef.current = 'work';
       } else {
         initial = createConfiguredPeloton({
           playerRiderId: riderId,
@@ -654,10 +752,6 @@ export default function App() {
           makeup,
           division: raceDivision,
         });
-        if (makeup === 'group-ride') {
-          setPlayerTeamOrder('work');
-          playerTeamOrderRef.current = 'work';
-        }
       }
 
       const player = initial.find((r) => r.isPlayer) || initial[0];
@@ -665,7 +759,13 @@ export default function App() {
 
       const initialGroups = partitionPelotonGroups(initial, []);
       resetRaceCommentCooldowns(initial, 0);
-      updateGroupPacelines(initialGroups, initial, 0, playerTeamOrderRef.current);
+      updateGroupPacelines(
+        initialGroups,
+        initial,
+        0,
+        playerTeamOrderRef.current,
+        groupRidePullDurationRef.current
+      );
       updateTacticalLanes(initial, initialGroups);
 
       const feedStationsKm = resolveCourseFeedStations(route);
@@ -684,6 +784,7 @@ export default function App() {
         !isGroupRideStart && initialPaceCar.active && initialPaceCar.neutralEndMeters > 0
           ? ` Neutralized rollout behind the 65kg Pace Car (250W→350W) for ${(initialPaceCar.neutralEndMeters / 1000).toFixed(2)}km to KM 0.`
           : '';
+      const groupPullLabel = formatGroupRidePullDuration(groupRidePullDurationRef.current);
       simSpeedRef.current = 1;
       setSimSpeed(1);
 
@@ -697,7 +798,7 @@ export default function App() {
             timestampSec: 0,
             distanceKm: 0,
             message: isGroupRideStart
-              ? `🤝 Team Group Ride rolls out! ${initial.length} ${player.team || 'team'} riders rotating 30s pulls on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+). Start pace: [1] Easy Z2 (75% CP).`
+              ? `🤝 Team Group Ride rolls out! ${initial.length} ${player.team || 'team'} ${initial.length === 1 ? 'rider' : 'riders'} rotating ${groupPullLabel} pulls on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+). Start pace: [1] Easy Z2 (75% CP).`
               : `Neutralized start! ${initial.length} WorldTour riders including ${player.name} (${player.phenotype}) roll out on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+, est. ${formatDurationMinutes(routeNutrition.expectedMinutes)}) [${diff.toUpperCase()}].${neutralRolloutNote} Nutrition: ${nutritionNote}.`,
             importance: 'normal',
           },
@@ -1567,7 +1668,13 @@ export default function App() {
 
           const groups = partitionPelotonGroups(riders, simRef.current.groups);
           updateGroup1LeaderTracking(riders, groups, simDt);
-          updateGroupPacelines(groups, riders, simDt, playerTeamOrderRef.current);
+          updateGroupPacelines(
+            groups,
+            riders,
+            simDt,
+            playerTeamOrderRef.current,
+            groupRidePullDurationRef.current
+          );
           if (isNeutralizedNow || isGroupRideNow) {
             for (const g of groups) g.harmony = 100;
             for (const r of riders) r.harmony = 100;
@@ -2868,6 +2975,7 @@ export default function App() {
                     fallbackRealWatts={
                       bleState.trainerStatus === 'connected' ? bleState.rawPowerWatts : 0
                     }
+                    pullDurationSec={groupRidePullDurationSec}
                     onSelectControlRider={handleFocusRiderCamera}
                   />
                   <RaceHudOverlays
@@ -2889,6 +2997,8 @@ export default function App() {
                     onOpenTrainerModal={() => setIsTrainerSetupOpen(true)}
                     fitLapCount={fitSummary.lapCount}
                     elapsedSeconds={elapsedSecondsState}
+                    groupRidePullDurationSec={groupRidePullDurationSec}
+                    onChangeGroupRidePullDuration={handleChangeGroupRidePullDuration}
                     onTriggerLap={
                       bleState.trainerStatus === 'connected' ? handleTriggerManualLap : undefined
                     }
@@ -3228,6 +3338,26 @@ export default function App() {
               });
               return;
             }
+            if (competitorMakeup === 'group-ride') {
+              if (
+                groupRideSelection.division !== tourDivision ||
+                !groupRideSelection.riderIds.includes(selectedPlayerRiderId)
+              ) {
+                const seeded = buildDefaultGroupRideSelection(
+                  selectedPlayerRiderId,
+                  tourDivision
+                );
+                setGroupRideSelection(seeded);
+              }
+              setWizardStep('none');
+              setBriefingContext({
+                mode: 'group-ride',
+                route: activeRoute,
+                difficulty,
+                source: 'wizard',
+              });
+              return;
+            }
             startGame({
               playerRiderId: selectedPlayerRiderId,
               route: activeRoute,
@@ -3239,7 +3369,7 @@ export default function App() {
         />
       )}
 
-      {/* Pre-Stage / Single-Teams Race Briefing Modal (5-Rider Tactical Jobs & Single-Race Squad Setup) */}
+      {/* Pre-Stage / Single-Teams / Group Ride Briefing Modal */}
       {briefingContext && (
         <TeamBriefingModal
           isOpen={true}
@@ -3283,6 +3413,14 @@ export default function App() {
               localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(withDiv));
             } catch {}
           }}
+          groupRideSelection={groupRideSelection}
+          onChangeGroupRideSelection={(nextSel) => {
+            const withDiv = { ...nextSel, division: tourDivision };
+            setGroupRideSelection(withDiv);
+            try {
+              localStorage.setItem(GROUP_RIDE_KEYS[tourDivision], JSON.stringify(withDiv));
+            } catch {}
+          }}
           initialJobs={
             briefingContext.mode === 'stage-race'
               ? briefingContext.saveData.pendingStageJobs
@@ -3291,7 +3429,7 @@ export default function App() {
           onBack={() => {
             const ctx = briefingContext;
             setBriefingContext(null);
-            if (ctx.mode === 'single-team') {
+            if (ctx.mode === 'single-team' || ctx.mode === 'group-ride') {
               if (ctx.source === 'wizard') {
                 setWizardStep('conditions');
               }
@@ -3320,9 +3458,29 @@ export default function App() {
                 customTeamSelection: withDiv,
                 stageJobs: assignedJobs,
               });
-            } else {
+            } else if (ctx.mode === 'stage-race') {
               launchTourStage(ctx.saveData, false, assignedJobs);
             }
+          }}
+          onLaunchGroupRide={(finalGroupSel) => {
+            const ctx = briefingContext;
+            const withDiv: GroupRideSelection = {
+              ...finalGroupSel,
+              division: tourDivision,
+            };
+            groupRideSelectionRef.current = withDiv;
+            setGroupRideSelection(withDiv);
+            try {
+              localStorage.setItem(GROUP_RIDE_KEYS[tourDivision], JSON.stringify(withDiv));
+            } catch {}
+            startGame({
+              playerRiderId: withDiv.playerRiderId || withDiv.riderIds[0] || selectedPlayerRiderId,
+              route: ctx.route,
+              pelotonSize: withDiv.riderIds.length,
+              makeup: 'group-ride',
+              difficulty: ctx.mode === 'stage-race' ? difficulty : ctx.difficulty,
+              groupRideSelection: withDiv,
+            });
           }}
         />
       )}
@@ -3454,6 +3612,10 @@ export default function App() {
                   competitorMakeup === 'team'
                     ? singleTeamSelectionRef.current || stageRaceTeamSelection
                     : undefined,
+                groupRideSelection:
+                  competitorMakeup === 'group-ride'
+                    ? groupRideSelectionRef.current || groupRideSelection
+                    : undefined,
                 stageJobs:
                   competitorMakeup === 'team' ? singleTeamJobsRef.current : undefined,
               });
@@ -3512,6 +3674,10 @@ export default function App() {
               customTeamSelection:
                 competitorMakeup === 'team'
                   ? singleTeamSelectionRef.current || stageRaceTeamSelection
+                  : undefined,
+              groupRideSelection:
+                competitorMakeup === 'group-ride'
+                  ? groupRideSelectionRef.current || groupRideSelection
                   : undefined,
               stageJobs:
                 competitorMakeup === 'team' ? singleTeamJobsRef.current : undefined,

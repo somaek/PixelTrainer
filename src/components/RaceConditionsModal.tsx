@@ -30,10 +30,7 @@ import {
   formatDurationMinutes,
   resolveCourseFeedStations,
 } from '../game/nutrition.ts';
-import {
-  GROUP_RIDE_ORDER_OPTIONS,
-  selectClosestRatingTeammates,
-} from '../game/groupRide.ts';
+import { GROUP_RIDE_ORDER_OPTIONS } from '../game/groupRide.ts';
 
 interface RaceConditionsModalProps {
   isOpen: boolean;
@@ -83,12 +80,9 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
   const palette = getTeamPalette(selectedPlayerRider.team, tourDivision);
   const divisionRoster = getRosterForDivision(tourDivision);
   const rosterCount = divisionRoster.length;
-  const groupRideTeammateCount = selectClosestRatingTeammates(
-    selectedPlayerRider,
-    divisionRoster,
-    (pro) => calculateRiderRating(pro).rating
+  const playerTeamRosterCount = divisionRoster.filter(
+    (r) => r.team === selectedPlayerRider.team
   ).length;
-  const groupRideTotalRiders = 1 + groupRideTeammateCount;
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
@@ -144,17 +138,17 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                 <div className="font-pixel text-sm text-stone-900 flex items-center gap-1.5">
                   <span>🚴 TEAM TRAINING PACELINE</span>
                   <span className="text-xs text-emerald-800 font-mono">
-                    ({groupRideTotalRiders} riders · 30s pulls · Non-Competitive)
+                    (Pick Team &amp; Teammates Next · 15s–2m Pulls · Non-Competitive)
                   </span>
                 </div>
                 <p className="font-mono text-[13px] text-stone-600">
-                  Spawns <b className="text-stone-950">{selectedPlayerRider.name}</b> plus the{' '}
-                  <b className="text-stone-950">{groupRideTeammateCount} closest-rated teammates</b>{' '}
-                  from <b className="text-stone-950">{selectedPlayerRider.team}</b>. No race results, points, or attacks.
+                  Choose any team and pick as many or as few teammates as you want on the next screen (from solo up to all{' '}
+                  <b className="text-stone-950">{playerTeamRosterCount} riders</b> on{' '}
+                  <b className="text-stone-950">{selectedPlayerRider.team}</b>). No race results, points, or attacks.
                 </p>
               </div>
               <div className="px-3 py-1.5 bg-emerald-100 border-2 border-emerald-900 font-pixel text-xs text-emerald-950 shrink-0 text-center">
-                {groupRideTotalRiders} TEAMMATES
+                FLEXIBLE ROSTER
               </div>
             </div>
 
@@ -446,10 +440,10 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   <span className="text-lg">🤝</span>
                 </div>
                 <span className="inline-block text-[11px] font-pixel bg-emerald-700 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
-                  {groupRideTotalRiders} OWN-TEAM RIDERS · 30S PACELINE · NO RESULTS
+                  FLEXIBLE TEAMMATES · 15S–2M PACELINE · NO RESULTS
                 </span>
                 <p className="font-mono text-[13px] text-stone-600 leading-snug">
-                  Team training ride with the {groupRideTeammateCount} teammates from {selectedPlayerRider.team} closest to your rating. Everyone rotates 30-second pulls with zero attacks or race classification. Control pace with orders [1] Z2, [2] Tempo, [3] Threshold, or [4] TTT 115%.
+                  Team training ride with your choice of teammates from any squad (1 solo rider up to the full roster). Rotate paceline pulls with adjustable 15s–2m turn duration, zero attacks or race classification, and orders [1] Z2, [2] Tempo, [3] Threshold, or [4] TTT 115%.
                 </p>
               </div>
               <div className="mt-3 pt-2 border-t border-emerald-900/20 text-xs font-pixel text-emerald-800 font-bold">
@@ -595,11 +589,8 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             </span>
             <span className="text-emerald-800 font-bold">
               {makeup === 'group-ride'
-                ? groupRideTotalRiders
-                : makeup === 'team'
-                ? effectiveTeamCount * 5
-                : competitorCount}{' '}
-              {makeup === 'group-ride' ? 'TEAMMATES ON TRAINING RIDE' : 'RIDERS ON START LINE'}
+                ? 'PICK TEAM & TEAMMATES NEXT'
+                : `${makeup === 'team' ? effectiveTeamCount * 5 : competitorCount} RIDERS ON START LINE`}
             </span>
           </div>
 
@@ -649,7 +640,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                 {makeup === 'rivals' && `10 Top Rivals + ${supportingCount} Pack`}
                 {makeup === 'random' && `${competitorCount - 1} Randomly Drawn`}
                 {makeup === 'team' && `${effectiveTeamCount} Squads × 5 Riders (${effectiveTeamCount * 5})`}
-                {makeup === 'group-ride' && `${groupRideTotalRiders} Riders · ${selectedPlayerRider.team}`}
+                {makeup === 'group-ride' && `Custom Teammates · ${selectedPlayerRider.team}`}
               </div>
               <span className="text-xs text-stone-600">
                 {makeup === 'rivals'
@@ -657,7 +648,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   : makeup === 'team'
                   ? 'Pick 5 riders & stage jobs next'
                   : makeup === 'group-ride'
-                  ? '30s pulls · Non-competitive training'
+                  ? 'Pick any teammates next · 15s–2m pulls'
                   : 'Dynamic peloton draft'}
               </span>
             </div>
@@ -753,7 +744,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             className="pixel-btn text-base py-2.5 px-6 bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-2 cursor-pointer shadow-lg transform hover:-translate-y-0.5 transition-transform whitespace-nowrap"
           >
             <span>{makeup === 'group-ride' ? '🚴' : '🚩'}</span>
-            <span>{makeup === 'group-ride' ? 'START GROUP RIDE!' : 'LAUNCH RACE!'}</span>
+            <span>{makeup === 'group-ride' ? 'NEXT: PICK TEAMMATES →' : 'LAUNCH RACE!'}</span>
           </button>
         </div>
       </div>
