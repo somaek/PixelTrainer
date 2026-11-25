@@ -179,6 +179,8 @@ export interface RiderState {
   nextFeedStationIndex?: number; // Index of the next upcoming Feed Station milestone on the course
   harmony: number;        // 0 - 100 cooperation / group harmony metric
   attackCooldown?: number;// Cooldown timer in seconds before rider can launch a new attack
+  attackCommitTimer?: number;// Remaining seconds of minimum attack commitment before evaluating breakaway settlement
+  lastAttackAnnounceSec?: number;// Race elapsed seconds when this rider last announced an attack
   roleCooldown?: number;  // Cooldown timer in seconds before switching between 'pull' and 'draft'
   chaseCommitTimer?: number;// Remaining seconds of minimum chase commitment (10s default)
   chaseCooldown?: number; // Brief cooldown after finishing/aborting a chase to prevent vibrational toggling

@@ -21,6 +21,7 @@ import {
   lerpHexColor,
   SCENERY_SCROLL_MULTIPLIER,
   computeSceneryScrollDistance,
+  computeBannerScreenX,
 } from './pixelRenderer.ts';
 import { buildMidStageSnapshot, saveStageRace, loadStageRace, createTourLockedRoster, TOUR_DE_KYUSHU_PRESET } from './stageRace.ts';
 import { buildRouteFromSectors } from './track.ts';
@@ -433,4 +434,32 @@ test('SCENERY_SCROLL_MULTIPLIER scrolls visual scenery at 2x without altering 1x
   assert.equal(SCENERY_SCROLL_MULTIPLIER, 2.0);
   assert.equal(computeSceneryScrollDistance(1250), 2500);
   assert.equal(computeSceneryScrollDistance(0), 0);
+});
+
+test('computeBannerScreenX locks Sprint/KOM/Finish banner velocity to road scroll speed and aligns crossing at cameraX', () => {
+  const cameraX = 486.4;
+  const pixelsPerMeter = 24;
+  const finishMeters = 10000;
+  const startCam = 9985;
+  const stepMeters = 4.25;
+  const nextCam = startCam + stepMeters;
+
+  for (const mult of [1.0, 2.0]) {
+    const roadPointDist = 10000;
+    const roadScreenStart = cameraX + (roadPointDist - computeSceneryScrollDistance(startCam, mult)) * pixelsPerMeter;
+    const roadScreenEnd = cameraX + (roadPointDist - computeSceneryScrollDistance(nextCam, mult)) * pixelsPerMeter;
+    const roadDeltaPx = roadScreenEnd - roadScreenStart;
+
+    const bannerScreenStart = computeBannerScreenX(finishMeters, startCam, cameraX, pixelsPerMeter, mult);
+    const bannerScreenEnd = computeBannerScreenX(finishMeters, nextCam, cameraX, pixelsPerMeter, mult);
+    const bannerDeltaPx = bannerScreenEnd - bannerScreenStart;
+
+    assert.ok(
+      Math.abs(bannerDeltaPx - roadDeltaPx) < 1e-9,
+      `Banner pixel shift (${bannerDeltaPx}) must equal road pixel shift (${roadDeltaPx}) at ${mult}x`
+    );
+
+    const crossingX = computeBannerScreenX(finishMeters, finishMeters, cameraX, pixelsPerMeter, mult);
+    assert.equal(crossingX, cameraX, `Banner must cross cameraX at exact distance for ${mult}x`);
+  }
 });

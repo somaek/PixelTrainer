@@ -449,6 +449,24 @@ export function computeSceneryScrollDistance(
 }
 
 /**
+ * Computes screen X for fixed course banners, arches, feed zones, and finish lines
+ * using the active sceneryScrollMultiplier so banners move at the exact same visual speed
+ * as the road surface while still crossing cameraX at cameraDistanceMeters === landmarkDistanceMeters.
+ */
+export function computeBannerScreenX(
+  landmarkDistanceMeters: number,
+  cameraDistanceMeters: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  scrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
+): number {
+  return (
+    cameraX +
+    (landmarkDistanceMeters - cameraDistanceMeters) * pixelsPerMeter * scrollMultiplier
+  );
+}
+
+/**
  * Draws the complete pixel-art race view with actual full-course undulating road elevation
  */
 export function renderRaceScene(renderCtx: RenderContext) {
@@ -547,7 +565,8 @@ export function renderRaceScene(renderCtx: RenderContext) {
     getRoadCenterY,
     finishDistance,
     resolvedNeutralEnd,
-    isGroupRide
+    isGroupRide,
+    scrollMultiplier
   );
 
   // 6. Cyclist Sprites + Commissaire Pace Car (depth-sorted by laneOffset)
@@ -1928,7 +1947,19 @@ function drawUndulatingRoad(
   } else {
     drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, dominantTheme);
   }
-  drawSpectatorsOnVerge(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, dominantTheme, finishDistance);
+  drawSpectatorsOnVerge(
+    ctx,
+    width,
+    cameraDistance,
+    sceneryDistance,
+    cameraX,
+    pixelsPerMeter,
+    getRoadCenterY,
+    roadThickness,
+    dominantTheme,
+    finishDistance,
+    sceneryScrollMultiplier
+  );
 
   // 7. Road chalk graffiti writing (crossfaded across transition, 2x scroll speed)
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
@@ -2153,7 +2184,8 @@ function drawSpectatorsOnVerge(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   theme: RouteTheme,
-  finishDistance: number
+  finishDistance: number,
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
   const spacingMeters = 16;
   const startDist =
@@ -2240,20 +2272,47 @@ function drawSpectatorsOnVerge(
   if (finishDistance > 500) {
     const barrierStart = finishDistance - 250;
     const barrierEnd = finishDistance + 80;
-    const bStartScreenX = cameraX + (barrierStart - cameraDistance) * pixelsPerMeter;
-    const bEndScreenX = cameraX + (barrierEnd - cameraDistance) * pixelsPerMeter;
+    const bStartScreenX = computeBannerScreenX(
+      barrierStart,
+      cameraDistance,
+      cameraX,
+      pixelsPerMeter,
+      sceneryScrollMultiplier
+    );
+    const bEndScreenX = computeBannerScreenX(
+      barrierEnd,
+      cameraDistance,
+      cameraX,
+      pixelsPerMeter,
+      sceneryScrollMultiplier
+    );
 
     if (bEndScreenX > -40 && bStartScreenX < width + 40) {
-      for (let d = Math.max(barrierStart, cameraDistance - (cameraX + 40) / pixelsPerMeter); d <= Math.min(barrierEnd, cameraDistance + (width - cameraX + 40) / pixelsPerMeter); d += 8) {
-        const sx = cameraX + (d - cameraDistance) * pixelsPerMeter;
-        const cy = getRoadCenterY(d);
+      const effectiveScroll = Math.max(0.25, sceneryScrollMultiplier);
+      const barrierSpacingMeters = 8 / effectiveScroll;
+      const visibleMinD = cameraDistance - (cameraX + 40) / (pixelsPerMeter * effectiveScroll);
+      const visibleMaxD = cameraDistance + (width - cameraX + 40) / (pixelsPerMeter * effectiveScroll);
+      const stepsFromStart = Math.max(0, Math.floor((visibleMinD - barrierStart) / barrierSpacingMeters));
+      const loopStart = barrierStart + stepsFromStart * barrierSpacingMeters;
+      const loopEnd = Math.min(barrierEnd, visibleMaxD);
+      for (let d = loopStart; d <= loopEnd; d += barrierSpacingMeters) {
+        const sx = computeBannerScreenX(
+          d,
+          cameraDistance,
+          cameraX,
+          pixelsPerMeter,
+          sceneryScrollMultiplier
+        );
+        const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
+        const cy = getRoadCenterY(realD);
         const ty = cy - roadThickness / 2;
         // Metal barrier rail
         ctx.fillStyle = '#94a3b8';
         ctx.fillRect(sx, ty - 14, 8, 2);
         ctx.fillRect(sx + 3, ty - 14, 2, 14);
         // Tour sponsor banner hanging on barrier
-        ctx.fillStyle = Math.floor(d / 16) % 2 === 0 ? '#f59e0b' : '#dc2626';
+        const colorIdx = Math.floor(Math.round((d - barrierStart) / barrierSpacingMeters) / 2);
+        ctx.fillStyle = Math.abs(colorIdx) % 2 === 0 ? '#f59e0b' : '#dc2626';
         ctx.fillRect(sx, ty - 12, 8, 8);
       }
     }
@@ -2338,7 +2397,8 @@ function drawRoadArches(
   getRoadCenterY: (dist: number) => number,
   finishDistanceMeters: number,
   neutralEndMeters: number = 0,
-  isGroupRide: boolean = false
+  isGroupRide: boolean = false,
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
   // KM 0 Flag Drop Start Line Marker (end of Neutralized Zone)
   if (!isGroupRide && neutralEndMeters > 100 && neutralEndMeters < finishDistanceMeters - 200) {
@@ -2350,7 +2410,8 @@ function drawRoadArches(
       pixelsPerMeter,
       roadThickness,
       getRoadCenterY,
-      neutralEndMeters
+      neutralEndMeters,
+      sceneryScrollMultiplier
     );
   }
 
@@ -2367,7 +2428,8 @@ function drawRoadArches(
       roadThickness,
       getRoadCenterY,
       feedStationsKm[i] * 1000,
-      feedStationsKm[i]
+      feedStationsKm[i],
+      sceneryScrollMultiplier
     );
   }
 
@@ -2390,7 +2452,8 @@ function drawRoadArches(
           b.distanceKm * 1000,
           `🔴 KOM (${catTag}) · ${b.name.toUpperCase()} 🔴`,
           '#dc2626',
-          '#ffffff'
+          '#ffffff',
+          sceneryScrollMultiplier
         );
       } else {
         drawSingleArch(
@@ -2405,7 +2468,8 @@ function drawRoadArches(
           b.distanceKm * 1000,
           `🟢 SPRINT · ${b.name.toUpperCase()} 🟢`,
           '#059669',
-          '#ffffff'
+          '#ffffff',
+          sceneryScrollMultiplier
         );
       }
     }
@@ -2421,7 +2485,8 @@ function drawRoadArches(
         zoom,
         roadThickness,
         getRoadCenterY,
-        finishDistanceMeters - 1000
+        finishDistanceMeters - 1000,
+        sceneryScrollMultiplier
       );
     }
 
@@ -2439,7 +2504,8 @@ function drawRoadArches(
         finishDistanceMeters - 500,
         '🚩 500M TO GO · FINAL SPRINT 🚩',
         '#b91c1c',
-        '#fef08a'
+        '#fef08a',
+        sceneryScrollMultiplier
       );
     }
   }
@@ -2454,7 +2520,8 @@ function drawRoadArches(
     zoom,
     roadThickness,
     getRoadCenterY,
-    finishDistanceMeters
+    finishDistanceMeters,
+    sceneryScrollMultiplier
   );
 }
 
@@ -2466,15 +2533,23 @@ function drawKmZeroMarker(
   pixelsPerMeter: number,
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
-  kmZeroDistanceMeters: number
+  kmZeroDistanceMeters: number,
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
-  const screenX = cameraX + (kmZeroDistanceMeters - cameraDistance) * pixelsPerMeter;
+  const screenX = computeBannerScreenX(
+    kmZeroDistanceMeters,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    sceneryScrollMultiplier
+  );
   if (screenX < -220 || screenX > width + 220) return;
 
-  const yCenter = getRoadCenterY(kmZeroDistanceMeters);
+  const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+  const yCenter = getRoadCenterY(realD);
   const deltaD = 0.5;
-  const yAhead = getRoadCenterY(kmZeroDistanceMeters + deltaD);
-  const yBehind = getRoadCenterY(kmZeroDistanceMeters - deltaD);
+  const yAhead = getRoadCenterY(realD + deltaD);
+  const yBehind = getRoadCenterY(realD - deltaD);
   const tilt = Math.atan2(yAhead - yBehind, 2 * deltaD * pixelsPerMeter);
 
   ctx.save();
@@ -2643,15 +2718,23 @@ function drawSingleArch(
   archDistanceMeters: number,
   bannerText: string,
   bannerColor: string,
-  textColor: string
+  textColor: string,
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
-  const screenX = cameraX + (archDistanceMeters - cameraDistance) * pixelsPerMeter;
+  const screenX = computeBannerScreenX(
+    archDistanceMeters,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    sceneryScrollMultiplier
+  );
   if (screenX < -220 || screenX > width + 220) return;
 
-  const yCenter = getRoadCenterY(archDistanceMeters);
+  const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+  const yCenter = getRoadCenterY(realD);
   const deltaD = 0.5;
-  const yAhead = getRoadCenterY(archDistanceMeters + deltaD);
-  const yBehind = getRoadCenterY(archDistanceMeters - deltaD);
+  const yAhead = getRoadCenterY(realD + deltaD);
+  const yBehind = getRoadCenterY(realD - deltaD);
   const tilt = Math.atan2(yAhead - yBehind, 2 * deltaD * pixelsPerMeter);
 
   ctx.save();
@@ -2690,15 +2773,23 @@ function drawFeedZoneStation(
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   stationDistanceMeters: number,
-  stationKm: number
+  stationKm: number,
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
-  const screenX = cameraX + (stationDistanceMeters - cameraDistance) * pixelsPerMeter;
+  const screenX = computeBannerScreenX(
+    stationDistanceMeters,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    sceneryScrollMultiplier
+  );
   if (screenX < -280 || screenX > width + 280) return;
 
-  const yCenter = getRoadCenterY(stationDistanceMeters);
+  const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+  const yCenter = getRoadCenterY(realD);
   const deltaD = 0.5;
-  const yAhead = getRoadCenterY(stationDistanceMeters + deltaD);
-  const yBehind = getRoadCenterY(stationDistanceMeters - deltaD);
+  const yAhead = getRoadCenterY(realD + deltaD);
+  const yBehind = getRoadCenterY(realD - deltaD);
   const tilt = Math.atan2(yAhead - yBehind, 2 * deltaD * pixelsPerMeter);
 
   ctx.save();
@@ -2825,15 +2916,23 @@ function drawFlammeRouge(
   zoom: number,
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
-  distanceMeters: number
+  distanceMeters: number,
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
-  const screenX = cameraX + (distanceMeters - cameraDistance) * pixelsPerMeter;
+  const screenX = computeBannerScreenX(
+    distanceMeters,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    sceneryScrollMultiplier
+  );
   if (screenX < -220 || screenX > width + 220) return;
 
-  const yCenter = getRoadCenterY(distanceMeters);
+  const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+  const yCenter = getRoadCenterY(realD);
   const deltaD = 0.5;
-  const yAhead = getRoadCenterY(distanceMeters + deltaD);
-  const yBehind = getRoadCenterY(distanceMeters - deltaD);
+  const yAhead = getRoadCenterY(realD + deltaD);
+  const yBehind = getRoadCenterY(realD - deltaD);
   const tilt = Math.atan2(yAhead - yBehind, 2 * deltaD * pixelsPerMeter);
 
   ctx.save();
@@ -2892,15 +2991,23 @@ function drawProperFinishGantry(
   zoom: number,
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
-  finishDistanceMeters: number
+  finishDistanceMeters: number,
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
-  const screenX = cameraX + (finishDistanceMeters - cameraDistance) * pixelsPerMeter;
+  const screenX = computeBannerScreenX(
+    finishDistanceMeters,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    sceneryScrollMultiplier
+  );
   if (screenX < -320 || screenX > width + 320) return;
 
-  const yCenter = getRoadCenterY(finishDistanceMeters);
+  const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+  const yCenter = getRoadCenterY(realD);
   const deltaD = 0.5;
-  const yAhead = getRoadCenterY(finishDistanceMeters + deltaD);
-  const yBehind = getRoadCenterY(finishDistanceMeters - deltaD);
+  const yAhead = getRoadCenterY(realD + deltaD);
+  const yBehind = getRoadCenterY(realD - deltaD);
   const tilt = Math.atan2(yAhead - yBehind, 2 * deltaD * pixelsPerMeter);
 
   ctx.save();

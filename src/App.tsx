@@ -74,6 +74,11 @@ import {
 } from './game/drafting.ts';
 import { resetRaceCommentCooldowns, setRaceCommentTime } from './game/commentCooldown.ts';
 import {
+  ActiveRadioAnnouncement,
+  enqueueRadioAnnouncement,
+  tickRadioAnnouncements,
+} from './game/radioAnnouncements.ts';
+import {
   getElevationAtDistance,
   getGradientAtDistance,
   getSectorAtDistance,
@@ -344,14 +349,16 @@ export default function App() {
     if (isGroupRideField(simRef.current.riders)) {
       const pullLabel = formatGroupRidePullDuration(clamped);
       const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
-      simRef.current.commentary.push({
-        id: `gr-pull-dur-${Date.now()}`,
-        timestampSec: simRef.current.elapsedSeconds,
-        distanceKm: (player?.distance ?? 0) / 1000,
-        message: `⏱️ Paceline Pull Duration -> ${pullLabel} per turn`,
-        importance: 'normal',
-      });
-      setCommentaryState([...simRef.current.commentary]);
+      pushSimCommentary(
+        {
+          id: `gr-pull-dur-${Date.now()}`,
+          timestampSec: simRef.current.elapsedSeconds,
+          distanceKm: (player?.distance ?? 0) / 1000,
+          message: `⏱️ Paceline Pull Duration -> ${pullLabel} per turn`,
+          importance: 'normal',
+        },
+        true
+      );
     }
   }, []);
   const handleSetTeamOrder = useCallback((order: TeamOrder) => {
@@ -362,14 +369,16 @@ export default function App() {
       const meta = getGroupRideOrderMeta(order);
       const pullLabel = formatGroupRidePullDuration(groupRidePullDurationRef.current);
       const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
-      simRef.current.commentary.push({
-        id: `gr-order-${Date.now()}`,
-        timestampSec: simRef.current.elapsedSeconds,
-        distanceKm: (player?.distance ?? 0) / 1000,
-        message: `🚴 Paceline Pace -> ${meta.label} (${Math.round(meta.pullMultiplier * 100)}% CP on ${pullLabel} pulls)`,
-        importance: 'normal',
-      });
-      setCommentaryState([...simRef.current.commentary]);
+      pushSimCommentary(
+        {
+          id: `gr-order-${Date.now()}`,
+          timestampSec: simRef.current.elapsedSeconds,
+          distanceKm: (player?.distance ?? 0) / 1000,
+          message: `🚴 Paceline Pace -> ${meta.label} (${Math.round(meta.pullMultiplier * 100)}% CP on ${pullLabel} pulls)`,
+          importance: 'normal',
+        },
+        true
+      );
     }
   }, []);
 
@@ -554,6 +563,7 @@ export default function App() {
     riders: RiderState[];
     groups: PelotonGroup[];
     commentary: RaceCommentary[];
+    activeRadioAnnouncements: ActiveRadioAnnouncement[];
     elapsedSeconds: number;
     lastKomAnnounced: boolean;
     lastFinishAnnounced: boolean;
@@ -587,6 +597,7 @@ export default function App() {
           importance: 'normal',
         },
       ],
+      activeRadioAnnouncements: [],
       elapsedSeconds: 0,
       lastKomAnnounced: false,
       lastFinishAnnounced: false,
@@ -610,12 +621,27 @@ export default function App() {
   const [allRidersState, setAllRidersState] = useState<RiderState[]>(simRef.current.riders);
   const [groupsState, setGroupsState] = useState<PelotonGroup[]>([]);
   const [commentaryState, setCommentaryState] = useState<RaceCommentary[]>(simRef.current.commentary);
+  const [activeRadioState, setActiveRadioState] = useState<ActiveRadioAnnouncement[]>(
+    simRef.current.activeRadioAnnouncements
+  );
   const [zoom, setZoom] = useState<number>(1.0);
   const [finishersState, setFinishersState] = useState<RaceFinisher[]>([]);
   const [yellCooldownSec, setYellCooldownSec] = useState<number>(0);
   const [elapsedSecondsState, setElapsedSecondsState] = useState<number>(0);
   const [paceCarState, setPaceCarState] = useState<NeutralPaceCarState>(simRef.current.paceCar);
   const [showLiveFinishersOverlay, setShowLiveFinishersOverlay] = useState<boolean>(false);
+
+  const pushSimCommentary = useCallback((item: RaceCommentary, syncState = false) => {
+    simRef.current.commentary.push(item);
+    simRef.current.activeRadioAnnouncements = enqueueRadioAnnouncement(
+      simRef.current.activeRadioAnnouncements,
+      item
+    );
+    if (syncState) {
+      setCommentaryState([...simRef.current.commentary]);
+      setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
+    }
+  }, []);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -816,21 +842,22 @@ export default function App() {
       simSpeedRef.current = 1;
       setSimSpeed(1);
 
+      const startAnnouncement: RaceCommentary = {
+        id: `c-start-${Date.now()}`,
+        timestampSec: 0,
+        distanceKm: 0,
+        message: isGroupRideStart
+          ? `🤝 Team Group Ride rolls out! ${initial.length} ${player.team || 'team'} ${initial.length === 1 ? 'rider' : 'riders'} rotating ${groupPullLabel} pulls on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+). Start pace: [1] Easy Z2 (75% CP).`
+          : `Neutralized start! ${initial.length} WorldTour riders including ${player.name} (${player.phenotype}) roll out on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+, est. ${formatDurationMinutes(routeNutrition.expectedMinutes)}) [${diff.toUpperCase()}].${neutralRolloutNote} Nutrition: ${nutritionNote}.`,
+        importance: 'normal',
+      };
+
       simRef.current = {
         riders: initial,
         groups: initialGroups,
         difficulty: diff,
-        commentary: [
-          {
-            id: `c-start-${Date.now()}`,
-            timestampSec: 0,
-            distanceKm: 0,
-            message: isGroupRideStart
-              ? `🤝 Team Group Ride rolls out! ${initial.length} ${player.team || 'team'} ${initial.length === 1 ? 'rider' : 'riders'} rotating ${groupPullLabel} pulls on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+). Start pace: [1] Easy Z2 (75% CP).`
-              : `Neutralized start! ${initial.length} WorldTour riders including ${player.name} (${player.phenotype}) roll out on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+, est. ${formatDurationMinutes(routeNutrition.expectedMinutes)}) [${diff.toUpperCase()}].${neutralRolloutNote} Nutrition: ${nutritionNote}.`,
-            importance: 'normal',
-          },
-        ],
+        commentary: [startAnnouncement],
+        activeRadioAnnouncements: enqueueRadioAnnouncement([], startAnnouncement),
         elapsedSeconds: 0,
         lastKomAnnounced: false,
         lastFinishAnnounced: false,
@@ -864,6 +891,7 @@ export default function App() {
       setAllRidersState([...initial]);
       setGroupsState(simRef.current.groups);
       setCommentaryState(simRef.current.commentary);
+      setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
       setFinishersState([]);
       setYellCooldownSec(0);
       setElapsedSecondsState(0);
@@ -942,20 +970,19 @@ export default function App() {
         playerTeamOrderRef.current = snap.playerTeamOrder;
 
         const restoredPaceCar = createNeutralPaceCar(restoredRiders, route.totalDistanceKm);
+        const resumeTourAnnouncement: RaceCommentary = {
+          id: `c-resume-${Date.now()}`,
+          timestampSec: snap.elapsedSeconds,
+          distanceKm: Math.round((player.distance / 1000) * 10) / 10,
+          message: `Resumed ${saveData.tour.name} · Stage ${stage.stageNumber} (${stage.name}) at ${(player.distance / 1000).toFixed(1)}km.`,
+          importance: 'normal',
+        };
         simRef.current = {
           riders: restoredRiders,
           groups: restoredGroups,
           difficulty: saveData.difficulty,
-          commentary: [
-            ...snap.commentary,
-            {
-              id: `c-resume-${Date.now()}`,
-              timestampSec: snap.elapsedSeconds,
-              distanceKm: Math.round((player.distance / 1000) * 10) / 10,
-              message: `Resumed ${saveData.tour.name} · Stage ${stage.stageNumber} (${stage.name}) at ${(player.distance / 1000).toFixed(1)}km.`,
-              importance: 'normal',
-            },
-          ],
+          commentary: [...snap.commentary, resumeTourAnnouncement],
+          activeRadioAnnouncements: enqueueRadioAnnouncement([], resumeTourAnnouncement),
           elapsedSeconds: snap.elapsedSeconds,
           lastKomAnnounced: snap.lastKomAnnounced,
           lastFinishAnnounced: snap.lastFinishAnnounced,
@@ -990,6 +1017,7 @@ export default function App() {
         setAllRidersState([...restoredRiders]);
         setGroupsState(simRef.current.groups);
         setCommentaryState([...simRef.current.commentary]);
+        setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
         setFinishersState([...simRef.current.finishers]);
         setYellCooldownSec(simRef.current.yellCooldownSec);
         setElapsedSecondsState(simRef.current.elapsedSeconds);
@@ -1075,19 +1103,20 @@ export default function App() {
           ? ` Neutralized rollout behind the Pace Car for ${(stagePaceCar.neutralEndMeters / 1000).toFixed(2)}km to KM 0.`
           : '';
 
+      const stageStartAnnouncement: RaceCommentary = {
+        id: `c-stage-start-${Date.now()}`,
+        timestampSec: 0,
+        distanceKm: 0,
+        message: `STAGE ${stage.stageNumber}/${saveData.tour.stages.length} · ${stage.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+) · ${komCount} KOM & ${sprintCount} Sprint banner(s).${stageNeutralNote}${recoveryNote}`,
+        importance: 'normal',
+      };
+
       simRef.current = {
         riders: initialRiders,
         groups: initialGroups,
         difficulty: saveData.difficulty,
-        commentary: [
-          {
-            id: `c-stage-start-${Date.now()}`,
-            timestampSec: 0,
-            distanceKm: 0,
-            message: `STAGE ${stage.stageNumber}/${saveData.tour.stages.length} · ${stage.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+) · ${komCount} KOM & ${sprintCount} Sprint banner(s).${stageNeutralNote}${recoveryNote}`,
-            importance: 'normal',
-          },
-        ],
+        commentary: [stageStartAnnouncement],
+        activeRadioAnnouncements: enqueueRadioAnnouncement([], stageStartAnnouncement),
         elapsedSeconds: 0,
         lastKomAnnounced: false,
         lastFinishAnnounced: false,
@@ -1111,6 +1140,7 @@ export default function App() {
       setAllRidersState([...initialRiders]);
       setGroupsState(simRef.current.groups);
       setCommentaryState(simRef.current.commentary);
+      setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
       setFinishersState([]);
       setYellCooldownSec(0);
       setElapsedSecondsState(0);
@@ -1540,20 +1570,20 @@ export default function App() {
         ? createInactiveNeutralPaceCar()
         : createNeutralPaceCar(restoredRiders, ride.route.totalDistanceKm);
 
+      const resumeRideAnnouncement: RaceCommentary = {
+        id: `c-resume-ride-${Date.now()}`,
+        timestampSec: ride.snapshot.elapsedSeconds,
+        distanceKm: Math.round((player.distance / 1000) * 10) / 10,
+        message: `Resumed ${isTraining ? 'Team Training Ride' : ride.route.name} at ${(player.distance / 1000).toFixed(1)}km.`,
+        importance: 'normal',
+      };
+
       simRef.current = {
         riders: restoredRiders,
         groups: restoredGroups,
         difficulty: ride.difficulty,
-        commentary: [
-          ...ride.snapshot.commentary,
-          {
-            id: `c-resume-ride-${Date.now()}`,
-            timestampSec: ride.snapshot.elapsedSeconds,
-            distanceKm: Math.round((player.distance / 1000) * 10) / 10,
-            message: `Resumed ${isTraining ? 'Team Training Ride' : ride.route.name} at ${(player.distance / 1000).toFixed(1)}km.`,
-            importance: 'normal',
-          },
-        ],
+        commentary: [...ride.snapshot.commentary, resumeRideAnnouncement],
+        activeRadioAnnouncements: enqueueRadioAnnouncement([], resumeRideAnnouncement),
         elapsedSeconds: ride.snapshot.elapsedSeconds,
         lastKomAnnounced: ride.snapshot.lastKomAnnounced,
         lastFinishAnnounced: ride.snapshot.lastFinishAnnounced,
@@ -1591,6 +1621,7 @@ export default function App() {
       setAllRidersState([...restoredRiders]);
       setGroupsState(simRef.current.groups);
       setCommentaryState([...simRef.current.commentary]);
+      setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
       setFinishersState([...simRef.current.finishers]);
       setYellCooldownSec(simRef.current.yellCooldownSec);
       setElapsedSecondsState(simRef.current.elapsedSeconds);
@@ -1702,15 +1733,17 @@ export default function App() {
     setFitSummary(fitRecorderRef.current.getSummary());
     flushFitBackupToStorage();
 
-    simRef.current.commentary.push({
-      id: `fit-lap-${Date.now()}`,
-      timestampSec: simRef.current.elapsedSeconds,
-      distanceKm: player.distance / 1000,
-      message: `⏱️ FIT Lap ${lapResult.completedLapNumber} split marked at ${(player.distance / 1000).toFixed(2)} km.`,
-      importance: 'normal',
-    });
-    setCommentaryState([...simRef.current.commentary]);
-  }, [flushFitBackupToStorage]);
+    pushSimCommentary(
+      {
+        id: `fit-lap-${Date.now()}`,
+        timestampSec: simRef.current.elapsedSeconds,
+        distanceKm: player.distance / 1000,
+        message: `⏱️ FIT Lap ${lapResult.completedLapNumber} split marked at ${(player.distance / 1000).toFixed(2)} km.`,
+        importance: 'normal',
+      },
+      true
+    );
+  }, [flushFitBackupToStorage, pushSimCommentary]);
 
   const handleDownloadActiveFit = useCallback((): string | null => {
     const exported = fitRecorderRef.current.exportFitBinary();
@@ -1755,7 +1788,7 @@ export default function App() {
       soundManager.playWarningBeep();
     }
 
-    simRef.current.commentary.push({
+    pushSimCommentary({
       id: `yell-${Date.now()}`,
       timestampSec: simRef.current.elapsedSeconds,
       distanceKm: player.distance / 1000,
@@ -1767,7 +1800,8 @@ export default function App() {
     setAllRidersState([...simRef.current.riders]);
     setGroupsState([...simRef.current.groups]);
     setCommentaryState([...simRef.current.commentary]);
-  }, []);
+    setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
+  }, [pushSimCommentary]);
 
   // Zoom controls helper callbacks
   const handleZoomIn = useCallback(() => {
@@ -1901,6 +1935,14 @@ export default function App() {
       const isTrainerConnectedNow = bleStateRef.current.trainerStatus === 'connected';
 
       if (gameState === 'playing') {
+        const realFrameDt = Math.min(0.25, rawDt);
+        if (simRef.current.activeRadioAnnouncements.length > 0 && realFrameDt > 0) {
+          simRef.current.activeRadioAnnouncements = tickRadioAnnouncements(
+            simRef.current.activeRadioAnnouncements,
+            realFrameDt
+          );
+        }
+
         const stepPlan = computeSimulationStepPlan(
           rawDt,
           simSpeedRef.current,
@@ -1936,7 +1978,7 @@ export default function App() {
             : stepNeutralPaceCar(simRef.current.paceCar, simDt, liveRoute);
           if (paceStep.crossedKmZero) {
             soundManager.playAttackChime();
-            simRef.current.commentary.push({
+            pushSimCommentary({
               id: `km0-flag-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
               timestampSec: simRef.current.elapsedSeconds,
               distanceKm: simRef.current.paceCar.neutralEndMeters / 1000,
@@ -1983,7 +2025,7 @@ export default function App() {
                 .map((e) => e.reactorName.split(' ').slice(-1)[0])
                 .slice(0, 2);
               const attackerRider = groupLookup.riderById.get(firstEvt.attackerId);
-              simRef.current.commentary.push({
+              pushSimCommentary({
                 id: `pass-react-${firstEvt.attackerId}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                 timestampSec: simRef.current.elapsedSeconds,
                 distanceKm: (attackerRider?.distance ?? riders[0].distance) / 1000,
@@ -2006,7 +2048,7 @@ export default function App() {
             if (simRef.current.elapsedSeconds - (simRef.current.lastHarmonyZeroTime ?? -999) > 25.0) {
               simRef.current.lastHarmonyZeroTime = simRef.current.elapsedSeconds;
               soundManager.playWarningBeep();
-              simRef.current.commentary.push({
+              pushSimCommentary({
                 id: `harmony-collapse-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                 timestampSec: simRef.current.elapsedSeconds,
                 distanceKm: riders[0].distance / 1000,
@@ -2080,7 +2122,7 @@ export default function App() {
                 if (prevPlayerRole !== 'attack' && (rider.attackCooldown ?? 0) <= 0) {
                   rider.attackCooldown = 20;
                   soundManager.playAttackChime();
-                  simRef.current.commentary.push({
+                  pushSimCommentary({
                     id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                     timestampSec: simRef.current.elapsedSeconds,
                     distanceKm: rider.distance / 1000,
@@ -2175,7 +2217,7 @@ export default function App() {
                   : attackerIsTop10 || rider.isRival || rider.teamRole === 'leader'
                   ? `⚡ ${rider.name} launches an attack!`
                   : `⚡ ${rider.name} attacked off the front!`;
-                simRef.current.commentary.push({
+                pushSimCommentary({
                   id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                   timestampSec: simRef.current.elapsedSeconds,
                   distanceKm: rider.distance / 1000,
@@ -2332,7 +2374,7 @@ export default function App() {
                 const lastKm = pickup.collectedKm[pickup.collectedKm.length - 1];
                 if (!simRef.current.announcedFeedStations.has(lastKm)) {
                   simRef.current.announcedFeedStations.add(lastKm);
-                  simRef.current.commentary.push({
+                  pushSimCommentary({
                     id: `fz-ai-${lastKm}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                     timestampSec: simRef.current.elapsedSeconds,
                     distanceKm: lastKm,
@@ -2417,7 +2459,7 @@ export default function App() {
                   .slice(0, 3)
                   .map((a) => `#${a.position} ${getRiderLastName(a.riderName)} (${a.points}pts)`)
                   .join(', ');
-                simRef.current.commentary.push({
+                pushSimCommentary({
                   id: `kom-${evt.bannerId}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                   timestampSec: simRef.current.elapsedSeconds,
                   distanceKm: evt.distanceKm,
@@ -2435,7 +2477,7 @@ export default function App() {
                       })`
                   )
                   .join(', ');
-                simRef.current.commentary.push({
+                pushSimCommentary({
                   id: `sprint-${evt.bannerId}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                   timestampSec: simRef.current.elapsedSeconds,
                   distanceKm: evt.distanceKm,
@@ -2535,7 +2577,7 @@ export default function App() {
               const rank = uciFin?.rank || finRider.finishRank || 1;
               const gapLabel = uciFin?.deltaText || finRider.finishDeltaText || 'ST';
               if (rank === 1) {
-                simRef.current.commentary.push({
+                pushSimCommentary({
                   id: `finish-win-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                   timestampSec: simRef.current.elapsedSeconds,
                   distanceKm: routeFinishMeters / 1000,
@@ -2543,7 +2585,7 @@ export default function App() {
                   importance: 'finish',
                 });
               } else {
-                simRef.current.commentary.push({
+                pushSimCommentary({
                   id: `finish-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                   timestampSec: simRef.current.elapsedSeconds,
                   distanceKm: routeFinishMeters / 1000,
@@ -2557,7 +2599,7 @@ export default function App() {
           // When all riders finish, announce completion and open summary / podium modal
           if (simRef.current.finishers.length >= riders.length && !simRef.current.allFinishedAnnounced) {
             simRef.current.allFinishedAnnounced = true;
-            simRef.current.commentary.push({
+            pushSimCommentary({
               id: `all-finished-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
               timestampSec: simRef.current.elapsedSeconds,
               distanceKm: routeFinishMeters / 1000,
@@ -2571,6 +2613,7 @@ export default function App() {
             setAllRidersState([...riders]);
             setGroupsState([...groups]);
             setCommentaryState([...simRef.current.commentary]);
+            setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
             setFinishersState([...simRef.current.finishers]);
             setElapsedSecondsState(simRef.current.elapsedSeconds);
             if (activeTourSaveRef.current) {
@@ -2599,6 +2642,11 @@ export default function App() {
           setAllRidersState([...latestRiders]);
           setGroupsState([...simRef.current.groups]);
           setCommentaryState([...simRef.current.commentary]);
+          setActiveRadioState((prev) =>
+            prev.length === 0 && simRef.current.activeRadioAnnouncements.length === 0
+              ? prev
+              : [...simRef.current.activeRadioAnnouncements]
+          );
           setFinishersState([...simRef.current.finishers]);
           setYellCooldownSec(simRef.current.yellCooldownSec);
           setElapsedSecondsState(simRef.current.elapsedSeconds);
@@ -3214,6 +3262,90 @@ export default function App() {
                         </div>
                       );
                     })()}
+
+                    {/* Live Finishers Banner & Controls (placed cleanly in center stack above radio popups) */}
+                    {finishersState.length > 0 && !isGroupRideRider(playerState) && (
+                      <div className="pointer-events-auto flex items-center gap-1.5 bg-amber-400 border-2 border-amber-950 px-2.5 py-0.5 text-stone-950 shadow-md whitespace-nowrap">
+                        <span className="font-pixel text-[11px]">🏁</span>
+                        <span className="font-mono text-[11px] font-bold tabular-nums">
+                          FINISH: {finishersState.length}/{allRidersState.length} OVER LINE
+                        </span>
+                        <button
+                          onClick={() => setShowLiveFinishersOverlay((prev) => !prev)}
+                          className="pixel-btn bg-stone-950 text-amber-300 hover:text-white px-1.5 py-0.5 text-[10px] font-mono cursor-pointer whitespace-nowrap"
+                        >
+                          {showLiveFinishersOverlay ? 'HIDE LIST' : 'VIEW LIST'}
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (activeTourSaveRef.current) {
+                              handleFinalizeCurrentTourStage();
+                            } else {
+                              if (activeSavedSingleRideIdRef.current) {
+                                setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
+                                activeSavedSingleRideIdRef.current = null;
+                              }
+                              flushFitBackupToStorage();
+                              setFitSummary(fitRecorderRef.current.getSummary());
+                              setGameState('gameover');
+                            }
+                          }}
+                          className="pixel-btn bg-amber-700 hover:bg-amber-800 text-white px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          🏆 PODIUM
+                        </button>
+                      </div>
+                    )}
+                    {finishersState.length > 0 && isGroupRideRider(playerState) && playerState.hasFinished && (
+                      <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700 border-2 border-emerald-950 px-3 py-0.5 text-white shadow-md whitespace-nowrap">
+                        <span className="font-pixel text-[11px]">🤝 TRAINING ROUTE COMPLETE</span>
+                        <button
+                          onClick={() => {
+                            if (activeSavedSingleRideIdRef.current) {
+                              setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
+                              activeSavedSingleRideIdRef.current = null;
+                            }
+                            flushFitBackupToStorage();
+                            setFitSummary(fitRecorderRef.current.getSummary());
+                            setGameState('gameover');
+                          }}
+                          className="pixel-btn bg-amber-300 hover:bg-amber-200 text-stone-950 px-2 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          VIEW SUMMARY
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Center Radio Announcements Stack (below top center HUD, 10s independent countdowns) */}
+                    {activeRadioState.length > 0 && (
+                      <div
+                        data-testid="hud-radio-announcements"
+                        className="flex flex-col items-center gap-1 mt-0.5 max-w-[460px] w-full pointer-events-none"
+                      >
+                        {activeRadioState.map((item) => {
+                          const accentClass =
+                            item.importance === 'warning'
+                              ? 'bg-rose-950/92 border-rose-500 text-rose-100'
+                              : item.importance === 'finish'
+                              ? 'bg-amber-950/95 border-amber-400 text-amber-100 font-bold'
+                              : item.importance === 'climb'
+                              ? 'bg-stone-950/92 border-rose-400 text-stone-100'
+                              : item.importance === 'attack' || item.importance === 'breakaway'
+                              ? 'bg-stone-950/92 border-amber-500 text-amber-200'
+                              : 'bg-stone-950/90 border-stone-600 text-stone-200';
+                          return (
+                            <div
+                              key={item.id}
+                              data-testid="hud-radio-announcement-item"
+                              data-remaining-sec={item.remainingSec.toFixed(1)}
+                              className={`px-2.5 py-1 border-2 font-mono text-[11px] leading-snug shadow-lg text-center ${accentClass}`}
+                            >
+                              <span>📻 {item.message}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   {/* Right: Next Banner Countdown */}
@@ -3299,59 +3431,6 @@ export default function App() {
                 </>
               );
             })()}
-
-            {/* Live Finishers Banner & Controls (Race modes show finishers/podium; Group Ride shows quiet finish summary button) */}
-            {finishersState.length > 0 && !isGroupRideRider(playerState) && (
-              <div className="absolute top-[4.75rem] left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-amber-400 border-2 border-amber-950 px-2.5 py-0.5 text-stone-950 shadow-md z-20 whitespace-nowrap">
-                <span className="font-pixel text-[11px]">🏁</span>
-                <span className="font-mono text-[11px] font-bold tabular-nums">
-                  FINISH: {finishersState.length}/{allRidersState.length} OVER LINE
-                </span>
-                <button
-                  onClick={() => setShowLiveFinishersOverlay((prev) => !prev)}
-                  className="pixel-btn bg-stone-950 text-amber-300 hover:text-white px-1.5 py-0.5 text-[10px] font-mono cursor-pointer whitespace-nowrap"
-                >
-                  {showLiveFinishersOverlay ? 'HIDE LIST' : 'VIEW LIST'}
-                </button>
-                <button
-                  onClick={() => {
-                    if (activeTourSaveRef.current) {
-                      handleFinalizeCurrentTourStage();
-                    } else {
-                      if (activeSavedSingleRideIdRef.current) {
-                        setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
-                        activeSavedSingleRideIdRef.current = null;
-                      }
-                      flushFitBackupToStorage();
-                      setFitSummary(fitRecorderRef.current.getSummary());
-                      setGameState('gameover');
-                    }
-                  }}
-                  className="pixel-btn bg-amber-700 hover:bg-amber-800 text-white px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
-                >
-                  🏆 PODIUM
-                </button>
-              </div>
-            )}
-            {finishersState.length > 0 && isGroupRideRider(playerState) && playerState.hasFinished && (
-              <div className="absolute top-[4.75rem] left-1/2 -translate-x-1/2 flex items-center gap-2 bg-emerald-700 border-2 border-emerald-950 px-3 py-0.5 text-white shadow-md z-20 whitespace-nowrap">
-                <span className="font-pixel text-[11px]">🤝 TRAINING ROUTE COMPLETE</span>
-                <button
-                  onClick={() => {
-                    if (activeSavedSingleRideIdRef.current) {
-                      setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
-                      activeSavedSingleRideIdRef.current = null;
-                    }
-                    flushFitBackupToStorage();
-                    setFitSummary(fitRecorderRef.current.getSummary());
-                    setGameState('gameover');
-                  }}
-                  className="pixel-btn bg-amber-300 hover:bg-amber-200 text-stone-950 px-2 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
-                >
-                  VIEW SUMMARY
-                </button>
-              </div>
-            )}
 
             {/* Slide-out Live Finishers Drawer */}
             {showLiveFinishersOverlay && finishersState.length > 0 && (

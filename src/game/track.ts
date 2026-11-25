@@ -957,3 +957,102 @@ export function generateElevationProfile(
 
   return points;
 }
+
+export interface SectorZoomRange {
+  startKm: number;
+  endKm: number;
+  prevSector: CourseSector | null;
+  currentSector: CourseSector | null;
+  nextSector: CourseSector | null;
+}
+
+/**
+ * Computes the km range spanning the previous sector, current sector, and next sector
+ * for the zoomed elevation profile view.
+ */
+export function computeSectorZoomRange(
+  sectors: CourseSector[],
+  activeSectorId: string,
+  totalDistanceKm: number
+): SectorZoomRange {
+  const safeTotalKm = Math.max(0.2, totalDistanceKm);
+  if (!sectors || sectors.length === 0) {
+    return {
+      startKm: 0,
+      endKm: safeTotalKm,
+      prevSector: null,
+      currentSector: null,
+      nextSector: null,
+    };
+  }
+
+  const matchedIdx = sectors.findIndex((s) => s.id === activeSectorId);
+  const idx = matchedIdx >= 0 ? matchedIdx : 0;
+  const prevSector = idx > 0 ? sectors[idx - 1] : null;
+  const currentSector = sectors[idx];
+  const nextSector = idx < sectors.length - 1 ? sectors[idx + 1] : null;
+
+  const startKm = Math.max(0, (prevSector ?? currentSector).startKm);
+  const endKm = Math.min(safeTotalKm, (nextSector ?? currentSector).endKm);
+
+  if (endKm - startKm < 0.2) {
+    return {
+      startKm: 0,
+      endKm: safeTotalKm,
+      prevSector,
+      currentSector,
+      nextSector,
+    };
+  }
+
+  return {
+    startKm,
+    endKm,
+    prevSector,
+    currentSector,
+    nextSector,
+  };
+}
+
+/**
+ * Pre-computes smooth elevation profile points within a specific [startKm, endKm] window
+ * so zoomed-in sector views retain crisp terrain resolution.
+ */
+export function generateElevationProfileRange(
+  route: CourseRoute,
+  startKm: number,
+  endKm: number,
+  samplesCount = 180
+): Array<{
+  distanceKm: number;
+  elevationM: number;
+  gradient: number;
+  sectorId: string;
+}> {
+  const maxRouteKm = Math.max(0.2, route.totalDistanceKm || TRACK_TOTAL_DISTANCE_KM);
+  const clampedStartKm = Math.max(0, Math.min(maxRouteKm, startKm));
+  const clampedEndKm = Math.max(clampedStartKm + 0.05, Math.min(maxRouteKm, endKm));
+  const startMeters = clampedStartKm * 1000;
+  const spanMeters = (clampedEndKm - clampedStartKm) * 1000;
+  const safeSamples = Math.max(10, samplesCount);
+  const step = spanMeters / safeSamples;
+  const points = [];
+
+  for (let i = 0; i <= safeSamples; i++) {
+    const d = startMeters + i * step;
+    const distanceKm = d / 1000;
+    const elevationM = getElevationAtDistance(d, route);
+    const gradient = getGradientAtDistance(d, route);
+    const sector = getSectorAtDistance(d, route);
+
+    points.push({
+      distanceKm: Math.round(distanceKm * 1000) / 1000,
+      elevationM,
+      gradient: Math.round(gradient * 1000) / 1000,
+      sectorId: sector.id,
+    });
+  }
+
+  return points;
+}
+

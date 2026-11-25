@@ -39,7 +39,7 @@ interface RaceHudOverlaysProps {
   player: RiderState;
   focusedRiderId: string;
   groups: PelotonGroup[];
-  commentary: RaceCommentary[];
+  commentary?: RaceCommentary[];
   teamOrder: TeamOrder;
   hasDomestiques: boolean;
   yellCooldownSec: number;
@@ -95,7 +95,6 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   player,
   focusedRiderId,
   groups,
-  commentary,
   teamOrder,
   hasDomestiques,
   yellCooldownSec,
@@ -176,8 +175,6 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
           Math.ceil(playerGroup.pacelineState.pullDuration - playerGroup.pacelineState.phaseTimer)
         )
       : null;
-
-  const latestRadio = commentary.length > 0 ? commentary[commentary.length - 1] : null;
 
   return (
     <>
@@ -270,15 +267,6 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             })
           )}
         </div>
-
-        {latestRadio && (
-          <div
-            title={latestRadio.message}
-            className="mt-1.5 pt-1 border-t border-stone-800 text-[11px] text-stone-400 truncate"
-          >
-            📻 {latestRadio.message}
-          </div>
-        )}
       </div>
 
       {/* BOTTOM-RIGHT UNDER-THE-ROAD DOCK: TEAM ORDERS [1-4] + SMART TRAINER & SIM TELEMETRY */}
