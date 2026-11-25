@@ -1135,7 +1135,7 @@ export function buildDefaultGroupRideSelection(
     preferred,
     roster,
     (pro) => calculateRiderRating(pro).rating,
-    10
+    2
   );
 
   return {

@@ -21,6 +21,9 @@ interface RouteSelectStepModalProps {
   onBack: () => void;
   onNext: () => void;
   isWizard?: boolean;
+  wizardBadgeLabel?: string;
+  wizardNextLabel?: string;
+  backLabel?: string;
 }
 
 type DirectoryFilter = 'all' | 'saved' | 'gpx' | 'classic';
@@ -69,6 +72,9 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
   onBack,
   onNext,
   isWizard = true,
+  wizardBadgeLabel,
+  wizardNextLabel,
+  backLabel,
 }) => {
   const [filter, setFilter] = useState<DirectoryFilter>('all');
 
@@ -134,10 +140,10 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b-2 border-amber-950/30 mb-4">
           <div>
             <div className="font-pixel text-xs text-amber-800 uppercase tracking-widest">
-              {isWizard ? '★ NEW RACE WIZARD · STEP 2 OF 3 ★' : 'STAGE DIRECTORY & GPX STUDIO'}
+              {wizardBadgeLabel || (isWizard ? '★ SINGLE RACE · STEP 2: SELECT COURSE ★' : 'STAGE DIRECTORY & GPX STUDIO')}
             </div>
             <h2 className="font-pixel text-[19px] sm:text-[22px] text-amber-950">
-              {isWizard ? 'SELECT OR CUSTOMIZE A ROUTE' : 'SELECT ACTIVE ROUTE'}
+              {isWizard ? 'SELECT OR CUSTOMIZE A COURSE' : 'SELECT ACTIVE ROUTE'}
             </h2>
           </div>
 
@@ -359,19 +365,20 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
             className="pixel-btn text-sm py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <span>←</span>
-            <span>{isWizard ? 'BACK TO RIDER' : 'CLOSE'}</span>
+            <span>{backLabel || (isWizard ? 'BACK TO RIDER' : 'CLOSE')}</span>
           </button>
 
           {isWizard && (
             <button
               type="button"
+              data-testid="route-select-next-btn"
               onClick={() => {
                 soundManager.playClick();
                 onNext();
               }}
               className="pixel-btn text-sm py-2 px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 cursor-pointer shadow-md whitespace-nowrap"
             >
-              <span>CONTINUE TO RACE CONDITIONS</span>
+              <span>{wizardNextLabel || 'CONTINUE TO RACE TYPE'}</span>
               <span>→</span>
             </button>
           )}

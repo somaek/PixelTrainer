@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { TourDivision, UserPowerProfile } from '../game/types.ts';
+import { BluetoothTelemetryState, TourDivision, UserPowerProfile } from '../game/types.ts';
 import {
   calculatePhenotypeBonuses,
   calculateRiderRating,
@@ -15,6 +15,7 @@ import {
   getTeamPalette,
   searchProRiders,
 } from '../game/roster.ts';
+import { getRiderLastName } from '../game/pixelRenderer.ts';
 import { soundManager } from '../game/audio.ts';
 
 interface RiderSelectModalProps {
@@ -24,8 +25,12 @@ interface RiderSelectModalProps {
   onConfirmRider: (riderId: string) => void;
   tourDivision?: TourDivision;
   isWizard?: boolean;
+  wizardStepLabel?: string;
+  wizardSubtitle?: string;
+  backLabel?: string;
   onBackToHome?: () => void;
   userPowerProfile?: UserPowerProfile;
+  bleState?: BluetoothTelemetryState;
   onOpenTrainerSetup?: () => void;
 }
 
@@ -36,8 +41,12 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
   onConfirmRider,
   tourDivision = 'mens',
   isWizard = false,
+  wizardStepLabel,
+  wizardSubtitle,
+  backLabel,
   onBackToHome,
   userPowerProfile,
+  bleState,
   onOpenTrainerSetup,
 }) => {
   const divisionRoster = useMemo(() => getRosterForDivision(tourDivision), [tourDivision]);
@@ -118,17 +127,18 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
     <div className="fixed inset-0 z-50 bg-stone-950/80 backdrop-blur-xs flex items-center justify-center p-3 select-none">
       <div className="pixel-box w-full max-w-4xl bg-amber-50 p-4 max-h-[92vh] flex flex-col overflow-hidden text-stone-900 border-3 border-amber-950 shadow-2xl">
         {/* Header Bar */}
-        <div className="flex items-center justify-between border-b-2 border-amber-900 pb-2 mb-2.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-pixel text-[15px] md:text-[17px] text-amber-950 flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-amber-900 pb-2 mb-2.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-pixel text-[14px] md:text-[16px] text-amber-950 flex items-center gap-1.5">
                 <span>🚴</span>
                 <span>
-                  {isWizard
-                    ? 'STEP 1 OF 3: SELECT YOUR RIDER'
-                    : tourDivision === 'womens'
-                    ? "WOMEN'S WORLDTOUR ROSTER & PHENOTYPE LAB"
-                    : "MEN'S WORLDTOUR PRO ROSTER & PHENOTYPE LAB"}
+                  {wizardStepLabel ||
+                    (isWizard
+                      ? 'STEP 1: SELECT RIDER & PAIR BLUETOOTH'
+                      : tourDivision === 'womens'
+                      ? "WOMEN'S WORLDTOUR ROSTER & PHENOTYPE LAB"
+                      : "MEN'S WORLDTOUR PRO ROSTER & PHENOTYPE LAB")}
                 </span>
               </span>
               <span className="bg-amber-200 border border-amber-900 text-xs font-mono px-2 py-0.5 font-bold text-amber-900 whitespace-nowrap">
@@ -136,67 +146,113 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               </span>
             </div>
             <p className="text-[13px] font-mono text-stone-600 mt-0.5">
-              {isWizard
-                ? `Pick your ${tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} pro cyclist. Then choose a stage and race conditions.`
-                : `Browse ${divisionRoster.length} ${tourDivision === 'womens' ? "Women's" : "Men's"} WorldTour riders, compare 5-minute compound ratings, and inspect phenotype modifiers.`}
+              {wizardSubtitle ||
+                (isWizard
+                  ? `Pick your ${tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} pro cyclist and optionally pair your smart trainer or HRM.`
+                  : `Browse ${divisionRoster.length} ${tourDivision === 'womens' ? "Women's" : "Men's"} WorldTour riders, compare 5-minute compound ratings, and inspect phenotype modifiers.`)}
             </p>
           </div>
-          <button
-            onClick={() => {
-              soundManager.playClick();
-              if (isWizard && onBackToHome) {
-                onBackToHome();
-              } else {
-                onClose();
-              }
-            }}
-            className="pixel-btn bg-amber-200 hover:bg-amber-300 font-pixel text-[13px] px-2.5 py-1 text-stone-900 cursor-pointer whitespace-nowrap"
-          >
-            {isWizard ? '← TITLE MENU' : '✕ CLOSE'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenTrainerSetup && (
+              <button
+                type="button"
+                data-testid="rider-modal-ble-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenTrainerSetup();
+                }}
+                className={`pixel-btn text-xs font-pixel px-2.5 py-1 border border-amber-950 cursor-pointer whitespace-nowrap ${
+                  bleState?.trainerStatus === 'connected'
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    : 'bg-amber-400 hover:bg-amber-300 text-stone-950'
+                }`}
+              >
+                {bleState?.trainerStatus === 'connected'
+                  ? `📡 BLE: ${bleState.trainerName || 'Trainer Connected'}`
+                  : '📡 PAIR BLUETOOTH'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playClick();
+                if (isWizard && onBackToHome) {
+                  onBackToHome();
+                } else {
+                  onClose();
+                }
+              }}
+              className="pixel-btn bg-amber-200 hover:bg-amber-300 font-pixel text-[13px] px-2.5 py-1 text-stone-900 cursor-pointer whitespace-nowrap"
+            >
+              {backLabel || (isWizard ? '← BACK' : '✕ CLOSE')}
+            </button>
+          </div>
         </div>
 
-        {/* Featured Legends Quick Select Bar */}
-        <div className="mb-2 bg-amber-100/80 p-2 border border-amber-900/60 font-mono">
-          <div className="text-[11px] font-pixel text-amber-950 mb-1 flex items-center justify-between">
-            <span>★ FEATURED WORLDTOUR CONTENDERS:</span>
+        {/* Featured Legends Quick Select Bar + Primary Select CTA + Random Pro Rider */}
+        <div className="mb-2 bg-amber-100/80 p-2.5 border border-amber-900/60 font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-pixel text-amber-950 mb-1.5">
+              ★ FEATURED WORLDTOUR CONTENDERS:
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {featuredRiders.map((star) => {
+                const isSelected = star.id === currentSelectedId;
+                const palette = getTeamPalette(star.team, tourDivision);
+                return (
+                  <button
+                    key={star.id}
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClick();
+                      setCurrentSelectedId(star.id);
+                    }}
+                    className={`text-xs px-2 py-1 border flex items-center gap-1.5 transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-amber-900 text-amber-100 border-amber-950 shadow-sm font-bold scale-[1.02]'
+                        : 'bg-white hover:bg-amber-200 text-stone-800 border-amber-800/40'
+                    }`}
+                  >
+                    <span>{getCountryFlag(star.nationality)}</span>
+                    <span
+                      className="w-2.5 h-2.5 border border-black inline-block flex-shrink-0"
+                      style={{ backgroundColor: palette?.jersey || '#2563eb' }}
+                    />
+                    <span className="font-bold">{getRiderLastName(star.name)}</span>
+                    <span className="text-[10px] opacity-75">({star.phenotype})</span>
+                    <span className="bg-amber-400 text-stone-950 font-pixel text-[10px] px-1 py-0.2 border border-amber-950 font-bold ml-0.5">
+                      ★ {star.rating ? star.rating.toFixed(1) : calculateRiderRating(star).ratingDisplay}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0">
             <button
+              type="button"
+              data-testid="rider-select-confirm-btn"
+              onClick={() => {
+                soundManager.playAttackChime();
+                onConfirmRider(inspectedRider.id);
+                if (!isWizard) {
+                  onClose();
+                }
+              }}
+              className="pixel-btn py-2 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-pixel text-[12px] tracking-wide border-2 border-emerald-950 shadow-[2px_2px_0px_#064e3b] cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <span>Select {getRiderLastName(inspectedRider.name)}</span>
+              {isWizard && <span className="text-amber-200">→</span>}
+            </button>
+            <button
+              type="button"
+              data-testid="rider-random-btn"
               onClick={handlePickRandom}
-              className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 font-pixel text-[10.5px] px-2 py-0.5 border border-amber-950 whitespace-nowrap"
+              className="pixel-btn bg-amber-500 hover:bg-amber-400 text-stone-950 font-pixel text-[10.5px] px-2.5 py-1 border border-amber-950 whitespace-nowrap cursor-pointer"
             >
               🎲 RANDOM PRO RIDER
             </button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {featuredRiders.map((star) => {
-              const isSelected = star.id === currentSelectedId;
-              const palette = getTeamPalette(star.team, tourDivision);
-              return (
-                <button
-                  key={star.id}
-                  onClick={() => {
-                    soundManager.playClick();
-                    setCurrentSelectedId(star.id);
-                  }}
-                  className={`text-xs px-2 py-1 border flex items-center gap-1.5 transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-amber-900 text-amber-100 border-amber-950 shadow-sm font-bold scale-[1.02]'
-                      : 'bg-white hover:bg-amber-200 text-stone-800 border-amber-800/40'
-                  }`}
-                >
-                  <span>{getCountryFlag(star.nationality)}</span>
-                  <span
-                    className="w-2.5 h-2.5 border border-black inline-block flex-shrink-0"
-                    style={{ backgroundColor: palette?.jersey || '#2563eb' }}
-                  />
-                  <span className="font-bold">{star.name.split(' ').pop()}</span>
-                  <span className="text-[10px] opacity-75">({star.phenotype})</span>
-                  <span className="bg-amber-400 text-stone-950 font-pixel text-[10px] px-1 py-0.2 border border-amber-950 font-bold ml-0.5">
-                    ★ {star.rating ? star.rating.toFixed(1) : calculateRiderRating(star).ratingDisplay}
-                  </span>
-                </button>
-              );
-            })}
           </div>
         </div>
 
@@ -437,23 +493,6 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                   Balanced tactical decisions across climbs and flats.
                 </p>
               )}
-            </div>
-
-            {/* Confirm CTA */}
-            <div className="mt-auto pt-2">
-              <button
-                onClick={() => {
-                  soundManager.playAttackChime();
-                  onConfirmRider(inspectedRider.id);
-                  onClose();
-                }}
-                className="pixel-btn w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-pixel text-[13px] tracking-wider border-2 border-emerald-950 shadow-md cursor-pointer flex items-center justify-center gap-2"
-              >
-                <span>✓ {inspectedRider.name.toUpperCase()}</span>
-                <span className="text-amber-300">
-                  {isWizard ? '· CONTINUE TO ROUTE →' : '· CONFIRM SELECTION'}
-                </span>
-              </button>
             </div>
           </div>
 

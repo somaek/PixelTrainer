@@ -108,10 +108,13 @@ import { TitleHomeScreen } from './components/TitleHomeScreen.tsx';
 import { RouteSelectStepModal } from './components/RouteSelectStepModal.tsx';
 import { RaceConditionsModal } from './components/RaceConditionsModal.tsx';
 import { StageRaceEditorModal } from './components/StageRaceEditorModal.tsx';
+import { StageRaceTeamSelectModal } from './components/StageRaceTeamSelectModal.tsx';
 import { TourResultsModal } from './components/TourResultsModal.tsx';
 import { TeamControlSidebar } from './components/TeamControlSidebar.tsx';
 import { TeamBriefingModal } from './components/TeamBriefingModal.tsx';
 import { TrainerSetupModal } from './components/TrainerSetupModal.tsx';
+import { NewRideModeModal, NewRideMode } from './components/NewRideModeModal.tsx';
+import { SavedRidesModal } from './components/SavedRidesModal.tsx';
 import { bluetoothCyclingManager } from './game/bluetooth.ts';
 import {
   computeSmoothedPower,
@@ -180,9 +183,24 @@ import {
   computeSummaryFromRecords,
 } from './game/fitRecorder.ts';
 import { resolveRouteGpxTrackPoints } from './game/gpxParser.ts';
+import {
+  buildLockedRosterFromRiders,
+  deleteSavedSingleRide,
+  loadSavedSingleRides,
+  restoreSavedRideRiders,
+  SavedSingleRideData,
+  saveSingleRideEvent,
+} from './game/savedEvents.ts';
 
 type GameState = 'title' | 'playing' | 'paused' | 'gameover';
-type WizardStep = 'none' | 'rider' | 'route' | 'conditions';
+type WizardFlow = 'none' | 'single-race' | 'stage-race' | 'training-ride';
+type WizardStep =
+  | 'none'
+  | 'rider'
+  | 'route'
+  | 'conditions'
+  | 'stage-race-stages'
+  | 'stage-race-team';
 type BriefingContext =
   | {
       mode: 'single-team';
@@ -298,7 +316,11 @@ export default function App() {
       return 'mens';
     }
   });
+  const [wizardFlow, setWizardFlow] = useState<WizardFlow>('none');
   const [wizardStep, setWizardStep] = useState<WizardStep>('none');
+  const [isNewRideModeModalOpen, setIsNewRideModeModalOpen] = useState<boolean>(false);
+  const [isSavedRidesModalOpen, setIsSavedRidesModalOpen] = useState<boolean>(false);
+  const [isTrainingCourseOverrideOpen, setIsTrainingCourseOverrideOpen] = useState<boolean>(false);
   const [briefingContext, setBriefingContext] = useState<BriefingContext | null>(null);
   const singleTeamSelectionRef = useRef<StageRaceTeamSelection | null>(null);
   const singleTeamJobsRef = useRef<Record<string, StageJob>>({});
@@ -491,7 +513,11 @@ export default function App() {
   const savedTour = savedToursByDivision[tourDivision];
   const [activeTourSave, setActiveTourSave] = useState<StageRaceSaveData | null>(null);
   const activeTourSaveRef = useRef<StageRaceSaveData | null>(null);
-  const [isStageRaceEditorOpen, setIsStageRaceEditorOpen] = useState<boolean>(false);
+  const [savedSingleRides, setSavedSingleRides] = useState<SavedSingleRideData[]>(() =>
+    loadSavedSingleRides()
+  );
+  const activeSavedSingleRideIdRef = useRef<string | null>(null);
+  const activeRideMakeupRef = useRef<PelotonMakeup>('team');
   const [editingTourStageId, setEditingTourStageId] = useState<string | null>(null);
   const [pendingTourStageResult, setPendingTourStageResult] = useState<TourStageResult | null>(null);
   const [stageRaceTeamSelection, setStageRaceTeamSelection] = useState<StageRaceTeamSelection>(() =>
@@ -710,6 +736,8 @@ export default function App() {
       setActiveRouteState(route);
       setActiveTourSave(null);
       activeTourSaveRef.current = null;
+      activeSavedSingleRideIdRef.current = null;
+      activeRideMakeupRef.current = makeup;
       setPendingTourStageResult(null);
 
       const raceDivision: TourDivision =
@@ -845,6 +873,10 @@ export default function App() {
       resetSmoothedTilt();
       powerSamplesRef.current = [];
       startFitRecordingForRide(route, player.name);
+      setIsNewRideModeModalOpen(false);
+      setIsSavedRidesModalOpen(false);
+      setIsTrainingCourseOverrideOpen(false);
+      setWizardFlow('none');
       setWizardStep('none');
       setBriefingContext(null);
       setGameState('playing');
@@ -966,7 +998,11 @@ export default function App() {
         resetSmoothedTilt();
         powerSamplesRef.current = [];
         startFitRecordingForRide(route, player.name);
-        setIsStageRaceEditorOpen(false);
+        activeSavedSingleRideIdRef.current = null;
+        setIsNewRideModeModalOpen(false);
+        setIsSavedRidesModalOpen(false);
+        setIsTrainingCourseOverrideOpen(false);
+        setWizardFlow('none');
         setWizardStep('none');
         setBriefingContext(null);
         setGameState('playing');
@@ -1083,7 +1119,11 @@ export default function App() {
       resetSmoothedTilt();
       powerSamplesRef.current = [];
       startFitRecordingForRide(route, player.name);
-      setIsStageRaceEditorOpen(false);
+      activeSavedSingleRideIdRef.current = null;
+      setIsNewRideModeModalOpen(false);
+      setIsSavedRidesModalOpen(false);
+      setIsTrainingCourseOverrideOpen(false);
+      setWizardFlow('none');
       setWizardStep('none');
       setBriefingContext(null);
       setGameState('playing');
@@ -1102,7 +1142,6 @@ export default function App() {
       if (!stage || !stage.route) return;
       setActiveRoute(stage.route);
       setActiveRouteState(stage.route);
-      setIsStageRaceEditorOpen(false);
       setWizardStep('none');
       setBriefingContext({
         mode: 'stage-race',
@@ -1153,9 +1192,7 @@ export default function App() {
         completedStages: [],
         updatedAt: Date.now(),
       };
-      const persisted = saveStageRace(saveData, tourDivision);
-      setSavedToursByDivision((prev) => ({ ...prev, [tourDivision]: persisted.saved }));
-      openTourStageBriefing(persisted.saved, 'new-tour');
+      openTourStageBriefing(saveData, 'new-tour');
     },
     [stageRaceTeamSelection, selectedPlayerRiderId, difficulty, tourDivision, openTourStageBriefing]
   );
@@ -1275,9 +1312,87 @@ export default function App() {
     activeTourSaveRef.current = null;
     setActiveTourSave(null);
     setPendingTourStageResult(null);
+    setWizardFlow('none');
     setWizardStep('none');
     setGameState('title');
   }, [gameState, pendingTourStageResult]);
+
+  const handleSaveAndExitSingleRide = useCallback(() => {
+    const riders = simRef.current.riders;
+    const player = riders.find((r) => r.isPlayer) || riders[0];
+    if (!player) {
+      setWizardFlow('none');
+      setWizardStep('none');
+      setGameState('title');
+      return;
+    }
+
+    const isTraining = isGroupRideRider(player) || activeRideMakeupRef.current === 'group-ride';
+    const liveRoute = getActiveRoute();
+    const resolvedDivision: TourDivision =
+      (isTraining ? groupRideSelectionRef.current?.division : singleTeamSelectionRef.current?.division) ||
+      tourDivision;
+
+    const midSnapshot = buildMidStageSnapshot({
+      stageNumber: 1,
+      elapsedSeconds: simRef.current.elapsedSeconds,
+      winnerFinishTime: simRef.current.winnerFinishTime,
+      lastKomAnnounced: simRef.current.lastKomAnnounced,
+      lastFinishAnnounced: simRef.current.lastFinishAnnounced,
+      allFinishedAnnounced: simRef.current.allFinishedAnnounced,
+      activeSectorId: simRef.current.activeSectorId,
+      tacticalStatusText: simRef.current.tacticalStatusText,
+      final600Slowed: simRef.current.final600Slowed,
+      feedStationsMeters: simRef.current.feedStationsMeters,
+      announcedFeedStations: simRef.current.announcedFeedStations,
+      playerTeamOrder: playerTeamOrderRef.current,
+      finishers: simRef.current.finishers,
+      bannerCrossings: simRef.current.bannerCrossings,
+      commentary: simRef.current.commentary,
+      riders,
+      yellCooldownSec: simRef.current.yellCooldownSec,
+    });
+
+    const rideId = activeSavedSingleRideIdRef.current || `ride-${Date.now()}`;
+    const res = saveSingleRideEvent({
+      version: 1,
+      id: rideId,
+      kind: isTraining ? 'training-ride' : 'single-race',
+      division: resolvedDivision,
+      makeup: isTraining ? 'group-ride' : activeRideMakeupRef.current,
+      difficulty: simRef.current.difficulty || difficulty,
+      playerRiderId: selectedPlayerRiderId,
+      playerName: player.name,
+      teamName: player.team,
+      route: liveRoute,
+      lockedRoster: buildLockedRosterFromRiders(riders),
+      snapshot: midSnapshot,
+      customTeamSelection:
+        !isTraining && activeRideMakeupRef.current === 'team'
+          ? singleTeamSelectionRef.current || stageRaceTeamSelection
+          : undefined,
+      groupRideSelection: isTraining
+        ? groupRideSelectionRef.current || groupRideSelection
+        : undefined,
+      groupRidePullDurationSec: isTraining ? groupRidePullDurationRef.current : undefined,
+      updatedAt: Date.now(),
+    });
+
+    flushFitBackupToStorage();
+    setSavedSingleRides(res.rides);
+    activeSavedSingleRideIdRef.current = null;
+    setWizardFlow('none');
+    setWizardStep('none');
+    setBriefingContext(null);
+    setGameState('title');
+  }, [
+    tourDivision,
+    difficulty,
+    selectedPlayerRiderId,
+    stageRaceTeamSelection,
+    groupRideSelection,
+    flushFitBackupToStorage,
+  ]);
 
   const handleFinalizeCurrentTourStage = useCallback(() => {
     const active = activeTourSaveRef.current;
@@ -1341,21 +1456,165 @@ export default function App() {
     openTourStageBriefing(active, 'next-stage');
   }, [openTourStageBriefing]);
 
-  const handleResumeSavedTour = useCallback(() => {
-    const save = savedToursByDivision[tourDivision] || loadStageRace(tourDivision);
-    if (!save || save.phase === 'completed') return;
-    const isMidStage = save.phase === 'mid-stage' && Boolean(save.midStageSnapshot);
-    if (isMidStage) {
-      launchTourStage(save, true);
-    } else {
-      openTourStageBriefing(save, 'resume-between');
-    }
-  }, [savedToursByDivision, tourDivision, launchTourStage, openTourStageBriefing]);
+  const handleResumeSavedTourForDivision = useCallback(
+    (division: TourDivision) => {
+      const save = savedToursByDivision[division] || loadStageRace(division);
+      if (!save || save.phase === 'completed') return;
+      if (division !== tourDivision) {
+        handleChangeTourDivision(division);
+      }
+      setIsSavedRidesModalOpen(false);
+      const isMidStage = save.phase === 'mid-stage' && Boolean(save.midStageSnapshot);
+      if (isMidStage) {
+        launchTourStage(save, true);
+      } else {
+        openTourStageBriefing(save, 'resume-between');
+      }
+    },
+    [
+      savedToursByDivision,
+      tourDivision,
+      handleChangeTourDivision,
+      launchTourStage,
+      openTourStageBriefing,
+    ]
+  );
 
-  const handleDiscardSavedTour = useCallback(() => {
-    clearStageRace(tourDivision);
-    setSavedToursByDivision((prev) => ({ ...prev, [tourDivision]: null }));
-  }, [tourDivision]);
+  const handleDiscardSavedTourForDivision = useCallback((division: TourDivision) => {
+    clearStageRace(division);
+    setSavedToursByDivision((prev) => ({ ...prev, [division]: null }));
+  }, []);
+
+  const handleResumeSingleRide = useCallback(
+    (ride: SavedSingleRideData) => {
+      if (ride.division !== tourDivision) {
+        handleChangeTourDivision(ride.division);
+      }
+      activeTourSaveRef.current = null;
+      setActiveTourSave(null);
+      setPendingTourStageResult(null);
+      setShowLiveFinishersOverlay(false);
+
+      activeSavedSingleRideIdRef.current = ride.id;
+      activeRideMakeupRef.current = ride.makeup;
+      setActiveRoute(ride.route);
+      setActiveRouteState(ride.route);
+      setCompetitorMakeup(ride.makeup);
+      setDifficulty(ride.difficulty);
+      setPelotonSize(ride.lockedRoster.length);
+      if (ride.playerRiderId) {
+        setSelectedPlayerRiderId(ride.playerRiderId);
+      }
+      if (ride.customTeamSelection) {
+        singleTeamSelectionRef.current = ride.customTeamSelection;
+        setStageRaceTeamSelection(ride.customTeamSelection);
+      }
+      if (ride.groupRideSelection) {
+        groupRideSelectionRef.current = ride.groupRideSelection;
+        setGroupRideSelection(ride.groupRideSelection);
+      }
+      if (typeof ride.groupRidePullDurationSec === 'number') {
+        const clampedPull = clampGroupRidePullDuration(ride.groupRidePullDurationSec);
+        setGroupRidePullDurationSec(clampedPull);
+        groupRidePullDurationRef.current = clampedPull;
+      }
+
+      const restoredRiders = restoreSavedRideRiders(ride);
+      const restoredGroups = partitionPelotonGroups(restoredRiders, []);
+      resetRaceCommentCooldowns(restoredRiders, ride.snapshot.elapsedSeconds);
+      updateGroupPacelines(
+        restoredGroups,
+        restoredRiders,
+        0,
+        ride.snapshot.playerTeamOrder,
+        groupRidePullDurationRef.current
+      );
+      updateTacticalLanes(restoredRiders, restoredGroups);
+      const player = restoredRiders.find((r) => r.isPlayer) || restoredRiders[0];
+
+      setPlayerTeamOrder(ride.snapshot.playerTeamOrder);
+      playerTeamOrderRef.current = ride.snapshot.playerTeamOrder;
+
+      const isTraining = ride.kind === 'training-ride' || ride.makeup === 'group-ride';
+      const restoredPaceCar = isTraining
+        ? createInactiveNeutralPaceCar()
+        : createNeutralPaceCar(restoredRiders, ride.route.totalDistanceKm);
+
+      simRef.current = {
+        riders: restoredRiders,
+        groups: restoredGroups,
+        difficulty: ride.difficulty,
+        commentary: [
+          ...ride.snapshot.commentary,
+          {
+            id: `c-resume-ride-${Date.now()}`,
+            timestampSec: ride.snapshot.elapsedSeconds,
+            distanceKm: Math.round((player.distance / 1000) * 10) / 10,
+            message: `Resumed ${isTraining ? 'Team Training Ride' : ride.route.name} at ${(player.distance / 1000).toFixed(1)}km.`,
+            importance: 'normal',
+          },
+        ],
+        elapsedSeconds: ride.snapshot.elapsedSeconds,
+        lastKomAnnounced: ride.snapshot.lastKomAnnounced,
+        lastFinishAnnounced: ride.snapshot.lastFinishAnnounced,
+        allFinishedAnnounced: ride.snapshot.allFinishedAnnounced,
+        winnerFinishTime: ride.snapshot.winnerFinishTime,
+        finishers: [...ride.snapshot.finishers],
+        bannerCrossings: ride.snapshot.bannerCrossings.map((b) => ({
+          ...b,
+          riderOrderIds: [...b.riderOrderIds],
+        })),
+        activeSectorId: ride.snapshot.activeSectorId || ride.route.sectors[0]?.id || 's1',
+        tacticalStatusText: ride.snapshot.tacticalStatusText || 'Drafting in the peloton',
+        lastHarmonyZeroTime: -999,
+        final600Slowed: Boolean(ride.snapshot.final600Slowed),
+        feedStationsMeters: [...ride.snapshot.feedStationsMeters],
+        announcedFeedStations: new Set<number>(ride.snapshot.announcedFeedStations),
+        yellCooldownSec: ride.snapshot.yellCooldownSec ?? 0,
+        paceCar: restoredPaceCar,
+      };
+
+      const isTrainerConnectedOnResume = bleStateRef.current.trainerStatus === 'connected';
+      simSpeedRef.current = 1;
+      setSimSpeed(1);
+      player.isTrainerControlled = isTrainerConnectedOnResume;
+      player.realTrainerWatts = isTrainerConnectedOnResume
+        ? bleStateRef.current.rawPowerWatts
+        : undefined;
+      if (isTrainerConnectedOnResume) {
+        player.wPrimeBal = player.wPrimeMax;
+        player.glycogenPercent = 100;
+        player.isBonked = false;
+      }
+
+      setPlayerState({ ...player });
+      setAllRidersState([...restoredRiders]);
+      setGroupsState(simRef.current.groups);
+      setCommentaryState([...simRef.current.commentary]);
+      setFinishersState([...simRef.current.finishers]);
+      setYellCooldownSec(simRef.current.yellCooldownSec);
+      setElapsedSecondsState(simRef.current.elapsedSeconds);
+      setPaceCarState({ ...restoredPaceCar });
+      setSelectedRiderId(player.id);
+      resetSmoothedTilt();
+      powerSamplesRef.current = [];
+      startFitRecordingForRide(ride.route, player.name);
+      setIsSavedRidesModalOpen(false);
+      setIsNewRideModeModalOpen(false);
+      setIsTrainingCourseOverrideOpen(false);
+      setWizardFlow('none');
+      setWizardStep('none');
+      setBriefingContext(null);
+      setGameState('playing');
+      soundManager.playAttackChime();
+    },
+    [tourDivision, handleChangeTourDivision, startFitRecordingForRide]
+  );
+
+  const handleDeleteSingleRide = useCallback((rideId: string) => {
+    const next = deleteSavedSingleRide(rideId);
+    setSavedSingleRides(next);
+  }, []);
 
   const handleSaveRouteToLibrary = useCallback((route: CourseRoute) => {
     const res = upsertSavedRoute(route);
@@ -1403,7 +1662,8 @@ export default function App() {
       setEditingTourStageId(null);
       setIsRouteEditorOpen(false);
       setRouteToEditInBuilder(null);
-      setIsStageRaceEditorOpen(true);
+      setWizardFlow('stage-race');
+      setWizardStep('stage-race-stages');
       return;
     }
 
@@ -1412,6 +1672,9 @@ export default function App() {
     try {
       localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
     } catch {}
+    setBriefingContext((prev) =>
+      prev && prev.mode === 'group-ride' ? { ...prev, route: compacted } : prev
+    );
     setIsRouteEditorOpen(false);
     setRouteToEditInBuilder(null);
   }, [editingTourStageId]);
@@ -1546,7 +1809,18 @@ export default function App() {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        if (gameState === 'title') {
+        if (
+          gameState === 'title' &&
+          wizardStep === 'none' &&
+          !briefingContext &&
+          !isNewRideModeModalOpen &&
+          !isSavedRidesModalOpen &&
+          !isRouteEditorOpen &&
+          !isStandaloneRosterOpen &&
+          !isStandaloneRouteSelectOpen &&
+          !isTrainingCourseOverrideOpen &&
+          !isTrainerSetupOpen
+        ) {
           startGame(selectedArchetype);
         } else if (gameState === 'playing' || gameState === 'paused') {
           pauseGame();
@@ -1594,6 +1868,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     gameState,
+    wizardStep,
+    briefingContext,
+    isNewRideModeModalOpen,
+    isSavedRidesModalOpen,
+    isRouteEditorOpen,
+    isStandaloneRosterOpen,
+    isStandaloneRouteSelectOpen,
+    isTrainingCourseOverrideOpen,
+    isTrainerSetupOpen,
     selectedArchetype,
     startGame,
     pauseGame,
@@ -2293,6 +2576,10 @@ export default function App() {
             if (activeTourSaveRef.current) {
               handleFinalizeCurrentTourStage();
             } else {
+              if (activeSavedSingleRideIdRef.current) {
+                setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
+                activeSavedSingleRideIdRef.current = null;
+              }
               flushFitBackupToStorage();
               setFitSummary(fitRecorderRef.current.getSummary());
               setGameState('gameover');
@@ -2607,15 +2894,21 @@ export default function App() {
               {gameState === 'paused' ? '▶ RESUME' : '⏸ PAUSE [P]'}
             </button>
 
-            {/* Quick Save & Exit Tour Button during active Stage Race */}
-            {activeTourSave && gameState === 'playing' && (
+            {/* Quick Save & Exit Button during active race or training ride */}
+            {gameState === 'playing' && (
               <button
+                type="button"
+                data-testid="header-save-exit-btn"
                 onClick={() => {
                   soundManager.playClick();
-                  handleSaveAndExitTour();
+                  if (activeTourSave) {
+                    handleSaveAndExitTour();
+                  } else {
+                    handleSaveAndExitSingleRide();
+                  }
                 }}
                 className="pixel-btn bg-emerald-700 hover:bg-emerald-600 text-white px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
-                title="Save current stage position, GC/KOM/Sprint points, and return to Title Screen"
+                title="Save current progress and return to Title Screen"
               >
                 💾 SAVE & EXIT
               </button>
@@ -3025,6 +3318,10 @@ export default function App() {
                     if (activeTourSaveRef.current) {
                       handleFinalizeCurrentTourStage();
                     } else {
+                      if (activeSavedSingleRideIdRef.current) {
+                        setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
+                        activeSavedSingleRideIdRef.current = null;
+                      }
                       flushFitBackupToStorage();
                       setFitSummary(fitRecorderRef.current.getSummary());
                       setGameState('gameover');
@@ -3041,6 +3338,10 @@ export default function App() {
                 <span className="font-pixel text-[11px]">🤝 TRAINING ROUTE COMPLETE</span>
                 <button
                   onClick={() => {
+                    if (activeSavedSingleRideIdRef.current) {
+                      setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
+                      activeSavedSingleRideIdRef.current = null;
+                    }
                     flushFitBackupToStorage();
                     setFitSummary(fitRecorderRef.current.getSummary());
                     setGameState('gameover');
@@ -3151,118 +3452,181 @@ export default function App() {
         );
       })()}
 
-      {/* Arcade Title Home Screen (New Race, Stage Race, Routes, Pro Riders + Resume Saved Tour) */}
+      {/* Arcade Title Home Screen (New Ride, Continue Saved Ride, Routes, Pro Riders + BLE Strip) */}
       {gameState === 'title' &&
         wizardStep === 'none' &&
         !briefingContext &&
-        !isStageRaceEditorOpen &&
+        !isNewRideModeModalOpen &&
+        !isSavedRidesModalOpen &&
         !isRouteEditorOpen &&
         !isStandaloneRosterOpen &&
-        !isStandaloneRouteSelectOpen && (
-        <TitleHomeScreen
-          tourDivision={tourDivision}
-          onChangeTourDivision={handleChangeTourDivision}
-          onStartNewRaceWizard={() => {
-            setWizardStep('rider');
-          }}
-          onOpenStageRaceEditor={() => {
-            setIsStageRaceEditorOpen(true);
-          }}
-          onResumeSavedTour={handleResumeSavedTour}
-          onClearSavedTour={handleDiscardSavedTour}
-          savedTour={savedTour}
-          onOpenRoutes={() => {
-            setIsStandaloneRouteSelectOpen(true);
-          }}
-          onOpenRiders={() => {
-            setIsStandaloneRosterOpen(true);
-          }}
-          selectedPlayerRider={selectedPlayerRider}
-          activeRoute={activeRoute}
-          userPowerProfile={userPowerProfile}
-          bleState={bleState}
-          onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
-          onToggleTrainerEnabled={() =>
-            handleUpdateUserPowerProfile({
-              ...userPowerProfile,
-              enabled: !userPowerProfile.enabled,
-            })
-          }
-          recoverableFitRide={
-            savedFitBackup && savedFitBackup.records.length >= 2
-              ? (() => {
-                  const stats = computeSummaryFromRecords(savedFitBackup.records, {
-                    startDistanceMeters: 0,
-                    ftpWatts: savedFitBackup.ftpWatts,
-                    totalElapsedSecondsOverride: savedFitBackup.totalElapsedSeconds,
-                  });
-                  return {
-                    routeName: savedFitBackup.routeName,
-                    durationSeconds: stats.durationSeconds,
-                    distanceMeters: stats.distanceMeters,
-                    sampleCount: stats.sampleCount,
-                  };
-                })()
-              : null
-          }
-          onDownloadRecoverableFit={handleDownloadBackupFit}
-          onDismissRecoverableFit={handleDismissBackupFit}
-        />
-      )}
+        !isStandaloneRouteSelectOpen &&
+        !isTrainingCourseOverrideOpen && (() => {
+          const activeSavedToursCount =
+            (savedToursByDivision.mens && savedToursByDivision.mens.phase !== 'completed' ? 1 : 0) +
+            (savedToursByDivision.womens && savedToursByDivision.womens.phase !== 'completed' ? 1 : 0);
+          return (
+            <TitleHomeScreen
+              tourDivision={tourDivision}
+              onChangeTourDivision={handleChangeTourDivision}
+              onOpenNewRide={() => setIsNewRideModeModalOpen(true)}
+              onOpenSavedRides={() => setIsSavedRidesModalOpen(true)}
+              savedEventsCount={activeSavedToursCount + savedSingleRides.length}
+              hasUnsavedFitBackup={Boolean(savedFitBackup && savedFitBackup.records.length >= 2)}
+              onOpenRoutes={() => setIsStandaloneRouteSelectOpen(true)}
+              onOpenRiders={() => setIsStandaloneRosterOpen(true)}
+              selectedPlayerRider={selectedPlayerRider}
+              activeRoute={activeRoute}
+              userPowerProfile={userPowerProfile}
+              bleState={bleState}
+              onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+            />
+          );
+        })()}
 
-      {/* Stage Race Setup, Team Builder & KOM/Sprint Banner Editor Modal */}
-      <StageRaceEditorModal
-        isOpen={isStageRaceEditorOpen && !isRouteEditorOpen}
+      {/* New Ride Mode Picker (Single Race, Stage Race, Training Ride) */}
+      <NewRideModeModal
+        isOpen={isNewRideModeModalOpen}
         tourDivision={tourDivision}
-        initialTour={tourDraft}
-        savedRoutes={savedRoutes}
-        teamSelection={stageRaceTeamSelection}
-        onChangeTeamSelection={(nextSel) => {
-          const withDiv = { ...nextSel, division: tourDivision };
-          setStageRaceTeamSelection(withDiv);
-          try {
-            localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(withDiv));
-          } catch {}
+        onSelectMode={(mode: NewRideMode) => {
+          setIsNewRideModeModalOpen(false);
+          setWizardFlow(mode);
+          if (mode === 'single-race' && competitorMakeup === 'group-ride') {
+            setCompetitorMakeup('team');
+          }
+          setWizardStep('rider');
         }}
-        difficulty={difficulty}
-        onChangeDifficulty={setDifficulty}
-        onOpenStageRouteEditor={(stageId, route) => {
-          setEditingTourStageId(stageId);
-          setRouteToEditInBuilder(route);
-          setIsStageRaceEditorOpen(false);
-          setIsRouteEditorOpen(true);
-        }}
-        onUpdateTour={setTourDraft}
-        onLaunchTour={handleLaunchNewTour}
-        onClose={() => setIsStageRaceEditorOpen(false)}
+        onBack={() => setIsNewRideModeModalOpen(false)}
       />
 
-      {/* New Race Wizard - Step 1: Rider Selection */}
+      {/* Continue Saved Ride & Events Modal */}
+      <SavedRidesModal
+        isOpen={isSavedRidesModalOpen}
+        savedTours={savedToursByDivision}
+        savedSingleRides={savedSingleRides}
+        onResumeStageRace={handleResumeSavedTourForDivision}
+        onDiscardStageRace={handleDiscardSavedTourForDivision}
+        onResumeSingleRide={handleResumeSingleRide}
+        onDeleteSingleRide={handleDeleteSingleRide}
+        recoverableFitRide={
+          savedFitBackup && savedFitBackup.records.length >= 2
+            ? (() => {
+                const stats = computeSummaryFromRecords(savedFitBackup.records, {
+                  startDistanceMeters: 0,
+                  ftpWatts: savedFitBackup.ftpWatts,
+                  totalElapsedSecondsOverride: savedFitBackup.totalElapsedSeconds,
+                });
+                return {
+                  routeName: savedFitBackup.routeName,
+                  durationSeconds: stats.durationSeconds,
+                  distanceMeters: stats.distanceMeters,
+                  sampleCount: stats.sampleCount,
+                };
+              })()
+            : null
+        }
+        onDownloadRecoverableFit={handleDownloadBackupFit}
+        onDismissRecoverableFit={handleDismissBackupFit}
+        onStartNewRide={() => {
+          setIsSavedRidesModalOpen(false);
+          setIsNewRideModeModalOpen(true);
+        }}
+        onClose={() => setIsSavedRidesModalOpen(false)}
+      />
+
+      {/* New Ride Step 1 (Single Race / Stage Race / Training Ride): Rider Select & Pair Bluetooth */}
       {wizardStep === 'rider' && (
         <RiderSelectModal
           isOpen={true}
           tourDivision={tourDivision}
           isWizard={true}
+          wizardStepLabel={
+            wizardFlow === 'stage-race'
+              ? 'STAGE RACE · STEP 1 OF 4: SELECT RIDER & PAIR BLUETOOTH'
+              : wizardFlow === 'training-ride'
+              ? 'TRAINING RIDE · STEP 1 OF 2: SELECT RIDER & PAIR BLUETOOTH'
+              : 'SINGLE RACE · STEP 1: SELECT RIDER & PAIR BLUETOOTH'
+          }
+          backLabel="← BACK TO MODES"
           selectedRiderId={selectedPlayerRiderId}
           onConfirmRider={(id) => {
             setSelectedPlayerRiderId(id);
             try {
               localStorage.setItem(PLAYER_RIDER_KEYS[tourDivision], id);
             } catch {}
+
+            if (wizardFlow === 'stage-race') {
+              if (
+                !stageRaceTeamSelection.riderIds.includes(id) ||
+                stageRaceTeamSelection.division !== tourDivision
+              ) {
+                const seeded = buildDefaultStageRaceTeamSelection(id, tourDivision);
+                const merged: StageRaceTeamSelection = {
+                  ...seeded,
+                  teamCount: clampTeamRaceCount(stageRaceTeamSelection.teamCount, tourDivision),
+                  opponentMode: stageRaceTeamSelection.opponentMode || seeded.opponentMode,
+                };
+                setStageRaceTeamSelection(merged);
+                try {
+                  localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(merged));
+                } catch {}
+              }
+              setWizardStep('stage-race-stages');
+              return;
+            }
+
+            if (wizardFlow === 'training-ride') {
+              let nextGroupSel = groupRideSelection;
+              if (
+                groupRideSelection.division !== tourDivision ||
+                !groupRideSelection.riderIds.includes(id)
+              ) {
+                nextGroupSel = buildDefaultGroupRideSelection(id, tourDivision);
+              } else if (groupRideSelection.playerRiderId !== id) {
+                nextGroupSel = {
+                  ...groupRideSelection,
+                  playerRiderId: id,
+                };
+              }
+              setGroupRideSelection(nextGroupSel);
+              try {
+                localStorage.setItem(GROUP_RIDE_KEYS[tourDivision], JSON.stringify(nextGroupSel));
+              } catch {}
+              setWizardStep('none');
+              setBriefingContext({
+                mode: 'group-ride',
+                route: activeRoute,
+                difficulty,
+                source: 'wizard',
+              });
+              return;
+            }
+
             setWizardStep('route');
           }}
-          onClose={() => setWizardStep('route')}
-          onBackToHome={() => setWizardStep('none')}
+          onClose={() => {
+            setWizardStep('none');
+            setWizardFlow('none');
+          }}
+          onBackToHome={() => {
+            setWizardStep('none');
+            setWizardFlow('none');
+            setIsNewRideModeModalOpen(true);
+          }}
           userPowerProfile={userPowerProfile}
+          bleState={bleState}
           onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
         />
       )}
 
-      {/* New Race Wizard - Step 2: Route Selection or Build Route */}
-      {wizardStep === 'route' && (
+      {/* Single Race Step 2: Select Course */}
+      {wizardFlow === 'single-race' && wizardStep === 'route' && (
         <RouteSelectStepModal
           isOpen={true}
           isWizard={true}
+          wizardBadgeLabel="★ SINGLE RACE · STEP 2: SELECT COURSE ★"
+          wizardNextLabel="CONTINUE TO RACE TYPE →"
+          backLabel="← BACK TO RIDER"
           selectedRoute={activeRoute}
           savedRoutes={savedRoutes}
           onSelectRoute={(newRoute) => {
@@ -3283,12 +3647,17 @@ export default function App() {
           }}
           onDeleteSavedRoute={handleDeleteSavedRoute}
           onBack={() => setWizardStep('rider')}
-          onNext={() => setWizardStep('conditions')}
+          onNext={() => {
+            if (competitorMakeup === 'group-ride') {
+              setCompetitorMakeup('team');
+            }
+            setWizardStep('conditions');
+          }}
         />
       )}
 
-      {/* New Race Wizard - Step 3: Race Conditions */}
-      {wizardStep === 'conditions' && (
+      {/* Single Race Step 3: Select Race Type */}
+      {wizardFlow === 'single-race' && wizardStep === 'conditions' && (
         <RaceConditionsModal
           isOpen={true}
           tourDivision={tourDivision}
@@ -3319,39 +3688,27 @@ export default function App() {
           userPowerProfile={userPowerProfile}
           bleState={bleState}
           onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+          hideGroupRideOption={true}
           onLaunchRace={() => {
             if (competitorMakeup === 'team') {
-              // If wizard rider isn't inside current team selection, seed a matching default 5-rider squad
-              if (!stageRaceTeamSelection.riderIds.includes(selectedPlayerRiderId)) {
+              if (
+                !stageRaceTeamSelection.riderIds.includes(selectedPlayerRiderId) ||
+                stageRaceTeamSelection.division !== tourDivision
+              ) {
                 const seeded = buildDefaultStageRaceTeamSelection(
                   selectedPlayerRiderId,
                   tourDivision
                 );
-                setStageRaceTeamSelection(seeded);
+                const merged: StageRaceTeamSelection = {
+                  ...seeded,
+                  teamCount: clampTeamRaceCount(stageRaceTeamSelection.teamCount, tourDivision),
+                  opponentMode: stageRaceTeamSelection.opponentMode || seeded.opponentMode,
+                };
+                setStageRaceTeamSelection(merged);
               }
               setWizardStep('none');
               setBriefingContext({
                 mode: 'single-team',
-                route: activeRoute,
-                difficulty,
-                source: 'wizard',
-              });
-              return;
-            }
-            if (competitorMakeup === 'group-ride') {
-              if (
-                groupRideSelection.division !== tourDivision ||
-                !groupRideSelection.riderIds.includes(selectedPlayerRiderId)
-              ) {
-                const seeded = buildDefaultGroupRideSelection(
-                  selectedPlayerRiderId,
-                  tourDivision
-                );
-                setGroupRideSelection(seeded);
-              }
-              setWizardStep('none');
-              setBriefingContext({
-                mode: 'group-ride',
                 route: activeRoute,
                 difficulty,
                 source: 'wizard',
@@ -3369,7 +3726,49 @@ export default function App() {
         />
       )}
 
-      {/* Pre-Stage / Single-Teams / Group Ride Briefing Modal */}
+      {/* Stage Race Step 2: Select Stage Race & Banners */}
+      <StageRaceEditorModal
+        isOpen={wizardFlow === 'stage-race' && wizardStep === 'stage-race-stages' && !isRouteEditorOpen}
+        tourDivision={tourDivision}
+        initialTour={tourDraft}
+        savedRoutes={savedRoutes}
+        backLabel="← BACK TO RIDER"
+        onOpenStageRouteEditor={(stageId, route) => {
+          setEditingTourStageId(stageId);
+          setRouteToEditInBuilder(route);
+          setWizardStep('none');
+          setIsRouteEditorOpen(true);
+        }}
+        onUpdateTour={setTourDraft}
+        onNextToTeamSelect={(updatedTour) => {
+          setTourDraft(updatedTour);
+          setWizardStep('stage-race-team');
+        }}
+        onClose={() => setWizardStep('rider')}
+      />
+
+      {/* Stage Race Step 3: Dedicated Team Select Page */}
+      <StageRaceTeamSelectModal
+        isOpen={wizardFlow === 'stage-race' && wizardStep === 'stage-race-team'}
+        tourDivision={tourDivision}
+        tour={tourDraft}
+        teamSelection={stageRaceTeamSelection}
+        onChangeTeamSelection={(nextSel) => {
+          const withDiv = { ...nextSel, division: tourDivision };
+          setStageRaceTeamSelection(withDiv);
+          try {
+            localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(withDiv));
+          } catch {}
+        }}
+        difficulty={difficulty}
+        onChangeDifficulty={setDifficulty}
+        onBack={() => setWizardStep('stage-race-stages')}
+        onNextToTactics={(finalTeamSel) => {
+          handleLaunchNewTour(tourDraft, finalTeamSel);
+        }}
+      />
+
+      {/* Stage Race Step 4 (Team Tactics) / Single Team Race Step 4 / Training Ride Step 2 */}
       {briefingContext && (
         <TeamBriefingModal
           isOpen={true}
@@ -3426,16 +3825,52 @@ export default function App() {
               ? briefingContext.saveData.pendingStageJobs
               : singleTeamJobsRef.current
           }
+          stepBadgeLabel={
+            briefingContext.mode === 'stage-race' && briefingContext.source === 'new-tour'
+              ? `★ STAGE RACE · STEP 4 OF 4: TEAM TACTICS · STAGE ${
+                  Math.min(
+                    briefingContext.saveData.currentStageIndex + 1,
+                    briefingContext.saveData.tour.stages.length
+                  )
+                }/${briefingContext.saveData.tour.stages.length} ★`
+              : briefingContext.mode === 'single-team'
+              ? '★ SINGLE RACE · STEP 4: SELECT TEAM & TACTICS ★'
+              : briefingContext.mode === 'group-ride'
+              ? '★ TRAINING RIDE · STEP 2 OF 2: TEAM SELECT & COURSE ★'
+              : undefined
+          }
+          backLabel={
+            briefingContext.mode === 'stage-race'
+              ? briefingContext.source === 'new-tour'
+                ? '← BACK TO TEAM SELECT'
+                : '← BACK'
+              : briefingContext.mode === 'group-ride'
+              ? '← BACK TO RIDER'
+              : '← BACK TO RACE TYPE'
+          }
+          onChangeRoute={
+            briefingContext.mode === 'group-ride'
+              ? () => setIsTrainingCourseOverrideOpen(true)
+              : undefined
+          }
           onBack={() => {
             const ctx = briefingContext;
             setBriefingContext(null);
-            if (ctx.mode === 'single-team' || ctx.mode === 'group-ride') {
+            setIsTrainingCourseOverrideOpen(false);
+            if (ctx.mode === 'single-team') {
               if (ctx.source === 'wizard') {
+                setWizardFlow('single-race');
                 setWizardStep('conditions');
+              }
+            } else if (ctx.mode === 'group-ride') {
+              if (ctx.source === 'wizard') {
+                setWizardFlow('training-ride');
+                setWizardStep('rider');
               }
             } else {
               if (ctx.source === 'new-tour') {
-                setIsStageRaceEditorOpen(true);
+                setWizardFlow('stage-race');
+                setWizardStep('stage-race-team');
               }
             }
           }}
@@ -3485,6 +3920,40 @@ export default function App() {
         />
       )}
 
+      {/* Training Ride Course Swap Modal (opened from Training Ride Team Select "Change Course") */}
+      <RouteSelectStepModal
+        isOpen={isTrainingCourseOverrideOpen && !isRouteEditorOpen}
+        isWizard={false}
+        wizardBadgeLabel="★ TRAINING RIDE · CHANGE COURSE ★"
+        selectedRoute={
+          briefingContext?.mode === 'group-ride' ? briefingContext.route : activeRoute
+        }
+        savedRoutes={savedRoutes}
+        onSelectRoute={(newRoute) => {
+          const compacted = compactRouteForStorage(newRoute);
+          setActiveRoute(compacted);
+          setActiveRouteState(compacted);
+          try {
+            localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
+          } catch {}
+          setBriefingContext((prev) =>
+            prev && prev.mode === 'group-ride' ? { ...prev, route: compacted } : prev
+          );
+          setIsTrainingCourseOverrideOpen(false);
+        }}
+        onOpenRouteBuilder={() => {
+          setRouteToEditInBuilder(null);
+          setIsRouteEditorOpen(true);
+        }}
+        onEditRoute={(route) => {
+          setRouteToEditInBuilder(route);
+          setIsRouteEditorOpen(true);
+        }}
+        onDeleteSavedRoute={handleDeleteSavedRoute}
+        onBack={() => setIsTrainingCourseOverrideOpen(false)}
+        onNext={() => setIsTrainingCourseOverrideOpen(false)}
+      />
+
       {/* Standalone Pro Riders Directory Modal */}
       <RiderSelectModal
         isOpen={isStandaloneRosterOpen}
@@ -3500,6 +3969,7 @@ export default function App() {
         }}
         onClose={() => setIsStandaloneRosterOpen(false)}
         userPowerProfile={userPowerProfile}
+        bleState={bleState}
         onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
       />
 
@@ -3585,7 +4055,8 @@ export default function App() {
           setRouteToEditInBuilder(null);
           if (editingTourStageId) {
             setEditingTourStageId(null);
-            setIsStageRaceEditorOpen(true);
+            setWizardFlow('stage-race');
+            setWizardStep('stage-race-stages');
           }
         }}
         routeToEdit={routeToEditInBuilder}
@@ -3625,14 +4096,17 @@ export default function App() {
           isStageRace={Boolean(activeTourSave)}
           isGroupRide={isGroupRideRider(playerState)}
           onSaveAndExitTour={handleSaveAndExitTour}
+          onSaveAndExitRide={!activeTourSave ? handleSaveAndExitSingleRide : undefined}
           fitSummary={fitSummary}
           onDownloadFit={handleDownloadActiveFit}
           onReturnToTitle={() => {
             flushFitBackupToStorage();
             activeTourSaveRef.current = null;
+            activeSavedSingleRideIdRef.current = null;
             setActiveTourSave(null);
             setPendingTourStageResult(null);
             setGameState('title');
+            setWizardFlow('none');
             setWizardStep('none');
           }}
         />
@@ -3653,8 +4127,8 @@ export default function App() {
             setActiveTourSave(null);
             setPendingTourStageResult(null);
             setGameState('title');
-            setWizardStep('none');
-            setIsStageRaceEditorOpen(true);
+            setWizardFlow('stage-race');
+            setWizardStep('stage-race-stages');
           }}
         />
       )}
@@ -3691,6 +4165,7 @@ export default function App() {
           onClose={() => setGameState('playing')}
           onReturnToTitle={() => {
             setGameState('title');
+            setWizardFlow('none');
             setWizardStep('none');
           }}
         />

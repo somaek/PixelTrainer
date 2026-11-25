@@ -80,6 +80,10 @@ interface TeamBriefingModalProps {
     assignedJobs: Record<string, StageJob>
   ) => void;
   onLaunchGroupRide?: (finalSelection: GroupRideSelection) => void;
+  onChangeRoute?: () => void;
+  stepBadgeLabel?: string;
+  backLabel?: string;
+  launchLabel?: string;
 }
 
 interface BriefingSlotRider {
@@ -176,6 +180,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   onBack,
   onLaunch,
   onLaunchGroupRide,
+  onChangeRoute,
+  stepBadgeLabel,
+  backLabel,
+  launchLabel,
 }) => {
   const isGroupRide = mode === 'group-ride';
   const activeDivision: TourDivision =
@@ -419,7 +427,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       .sort((a, b) => b.rating - a.rating);
 
     if (isGroupRide && onChangeGroupRideSelection) {
-      const defaultIds = roster.slice(0, Math.min(11, roster.length)).map((item) => item.pro.id);
+      const defaultIds = roster.slice(0, Math.min(3, roster.length)).map((item) => item.pro.id);
       onChangeGroupRideSelection({
         division: activeDivision,
         teamName,
@@ -537,11 +545,12 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-amber-950/30 mb-3 flex-shrink-0">
           <div className="min-w-0">
             <div className="font-pixel text-[11px] text-amber-800 uppercase tracking-widest">
-              {mode === 'stage-race'
-                ? `★ PRE-STAGE TEAM BRIEFING · STAGE ${stageNumber || 1}/${totalStages || 1} ★`
-                : isGroupRide
-                ? '★ TEAM GROUP RIDE · TEAM & TEAMMATE SELECTION ★'
-                : '★ TEAMS RACE · SQUAD SELECTION & PRE-RACE BRIEFING ★'}
+              {stepBadgeLabel ||
+                (mode === 'stage-race'
+                  ? `★ PRE-STAGE TEAM BRIEFING · STAGE ${stageNumber || 1}/${totalStages || 1} ★`
+                  : isGroupRide
+                  ? '★ TEAM GROUP RIDE · TEAM & TEAMMATE SELECTION ★'
+                  : '★ TEAMS RACE · SQUAD SELECTION & PRE-RACE BRIEFING ★')}
             </div>
             <h2 className="font-pixel text-[17px] sm:text-[22px] text-amber-950 truncate">
               {mode === 'stage-race' && tourName
@@ -956,17 +965,32 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   </span>
                 </div>
 
-                {tacticalProfile.biggestClimbName ? (
-                  <span className="text-xs font-bold bg-rose-100 text-rose-950 border border-rose-700 px-2 py-0.5 whitespace-nowrap">
-                    🏔️ Key Climb: {tacticalProfile.biggestClimbName} (
-                    {tacticalProfile.biggestClimbStartKm.toFixed(1)}–
-                    {tacticalProfile.biggestClimbEndKm.toFixed(1)}km)
-                  </span>
-                ) : (
-                  <span className="text-xs font-bold bg-emerald-100 text-emerald-950 border border-emerald-700 px-2 py-0.5 whitespace-nowrap">
-                    🏁 Flat / Sprinter-Favored Profile
-                  </span>
-                )}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {tacticalProfile.biggestClimbName ? (
+                    <span className="text-xs font-bold bg-rose-100 text-rose-950 border border-rose-700 px-2 py-0.5 whitespace-nowrap">
+                      🏔️ Key Climb: {tacticalProfile.biggestClimbName} (
+                      {tacticalProfile.biggestClimbStartKm.toFixed(1)}–
+                      {tacticalProfile.biggestClimbEndKm.toFixed(1)}km)
+                    </span>
+                  ) : (
+                    <span className="text-xs font-bold bg-emerald-100 text-emerald-950 border border-emerald-700 px-2 py-0.5 whitespace-nowrap">
+                      🏁 Flat / Sprinter-Favored Profile
+                    </span>
+                  )}
+                  {onChangeRoute && (
+                    <button
+                      type="button"
+                      data-testid="briefing-change-route-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        onChangeRoute();
+                      }}
+                      className="pixel-btn text-[11px] py-0.5 px-2 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      🗺️ Change Course
+                    </button>
+                  )}
+                </div>
               </div>
 
               {!isGroupRide && routeBanners.length > 0 && (
@@ -1365,7 +1389,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
             }}
             className="pixel-btn text-[13px] py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold cursor-pointer whitespace-nowrap"
           >
-            ← BACK
+            {backLabel || '← BACK'}
           </button>
 
           <div className="flex items-center gap-3">
@@ -1390,11 +1414,12 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
               }}
               className="pixel-btn text-[13px] sm:text-[15px] py-2.5 px-6 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold cursor-pointer shadow-lg whitespace-nowrap"
             >
-              {mode === 'stage-race'
-                ? `🚩 ROLL OUT STAGE ${stageNumber || 1}!`
-                : isGroupRide
-                ? '🚴 START GROUP RIDE!'
-                : '🚩 LAUNCH TEAMS RACE!'}
+              {launchLabel ||
+                (mode === 'stage-race'
+                  ? `🚩 ROLL OUT STAGE ${stageNumber || 1}!`
+                  : isGroupRide
+                  ? '🚴 START GROUP RIDE!'
+                  : '🚩 LAUNCH TEAMS RACE!')}
             </button>
           </div>
         </div>

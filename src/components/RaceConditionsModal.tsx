@@ -50,6 +50,7 @@ interface RaceConditionsModalProps {
   userPowerProfile?: UserPowerProfile;
   bleState?: BluetoothTelemetryState;
   onOpenTrainerSetup?: () => void;
+  hideGroupRideOption?: boolean;
 }
 
 export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
@@ -70,6 +71,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
   userPowerProfile,
   bleState,
   onOpenTrainerSetup,
+  hideGroupRideOption = true,
 }) => {
   const [inputVal, setInputVal] = useState<string>(pelotonSize.toString());
   if (!isOpen) return null;
@@ -118,10 +120,10 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
         <div className="flex items-center justify-between pb-3 border-b-2 border-amber-950/30 mb-5">
           <div>
             <div className="font-pixel text-xs text-amber-800 uppercase tracking-widest">
-              ★ NEW RACE WIZARD · STEP 3 OF 3 ★
+              ★ SINGLE RACE · STEP 3: SELECT RACE TYPE ★
             </div>
             <h2 className="font-pixel text-[22px] text-amber-950">
-              RACE CONDITIONS & PELOTON SETUP
+              RACE TYPE, PELOTON &amp; DIFFICULTY
             </h2>
           </div>
           <span className="text-2xl">⚙️</span>
@@ -300,11 +302,13 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
         {/* Section 2: Competitor Makeup */}
         <div className="mb-5">
           <div className="font-pixel text-sm text-stone-900 mb-2 flex items-center justify-between">
-            <span>⚔️ COMPETITOR MAKEUP</span>
-            <span className="text-xs font-mono text-stone-500">How opponent riders are selected</span>
+            <span>⚔️ RACE TYPE &amp; COMPETITOR MAKEUP</span>
+            <span className="text-xs font-mono text-stone-500">
+              Team Race opens Team Select next · Other modes launch directly
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className={`grid grid-cols-1 ${hideGroupRideOption ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-3`}>
             {/* Option 1: Grand Tour Stage */}
             <div
               onClick={() => {
@@ -421,35 +425,37 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
               </div>
             </div>
 
-            {/* Option 5: Team Group Ride */}
-            <div
-              data-testid="makeup-card-group-ride"
-              onClick={() => {
-                soundManager.playClick();
-                onChangeMakeup('group-ride');
-              }}
-              className={`md:col-span-2 pixel-box-sm p-3.5 text-left cursor-pointer transition-all flex flex-col justify-between ${
-                makeup === 'group-ride'
-                  ? 'bg-emerald-100/95 border-2 border-emerald-950 shadow-[3px_3px_0px_#064e3b] ring-2 ring-emerald-500/50'
-                  : 'bg-white hover:bg-emerald-50/70 border-2 border-stone-300 hover:border-emerald-900'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-pixel text-[13px] text-stone-900">TEAM GROUP RIDE</span>
-                  <span className="text-lg">🤝</span>
+            {/* Option 5: Team Group Ride (only when not hidden) */}
+            {!hideGroupRideOption && (
+              <div
+                data-testid="makeup-card-group-ride"
+                onClick={() => {
+                  soundManager.playClick();
+                  onChangeMakeup('group-ride');
+                }}
+                className={`md:col-span-2 pixel-box-sm p-3.5 text-left cursor-pointer transition-all flex flex-col justify-between ${
+                  makeup === 'group-ride'
+                    ? 'bg-emerald-100/95 border-2 border-emerald-950 shadow-[3px_3px_0px_#064e3b] ring-2 ring-emerald-500/50'
+                    : 'bg-white hover:bg-emerald-50/70 border-2 border-stone-300 hover:border-emerald-900'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="font-pixel text-[13px] text-stone-900">TEAM GROUP RIDE</span>
+                    <span className="text-lg">🤝</span>
+                  </div>
+                  <span className="inline-block text-[11px] font-pixel bg-emerald-700 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
+                    FLEXIBLE TEAMMATES · 15S–2M PACELINE · NO RESULTS
+                  </span>
+                  <p className="font-mono text-[13px] text-stone-600 leading-snug">
+                    Team training ride with your choice of teammates from any squad (1 solo rider up to the full roster). Rotate paceline pulls with adjustable 15s–2m turn duration, zero attacks or race classification, and orders [1] Z2, [2] Tempo, [3] Threshold, or [4] TTT 115%.
+                  </p>
                 </div>
-                <span className="inline-block text-[11px] font-pixel bg-emerald-700 text-white px-1.5 py-0.5 border border-stone-950 font-bold mb-2">
-                  FLEXIBLE TEAMMATES · 15S–2M PACELINE · NO RESULTS
-                </span>
-                <p className="font-mono text-[13px] text-stone-600 leading-snug">
-                  Team training ride with your choice of teammates from any squad (1 solo rider up to the full roster). Rotate paceline pulls with adjustable 15s–2m turn duration, zero attacks or race classification, and orders [1] Z2, [2] Tempo, [3] Threshold, or [4] TTT 115%.
-                </p>
+                <div className="mt-3 pt-2 border-t border-emerald-900/20 text-xs font-pixel text-emerald-800 font-bold">
+                  {makeup === 'group-ride' ? '✓ SELECTED' : 'SELECT TRAINING MODE'}
+                </div>
               </div>
-              <div className="mt-3 pt-2 border-t border-emerald-900/20 text-xs font-pixel text-emerald-800 font-bold">
-                {makeup === 'group-ride' ? '✓ SELECTED' : 'SELECT TRAINING MODE'}
-              </div>
-            </div>
+            )}
           </div>
         </div>
 
@@ -731,7 +737,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             className="pixel-btn text-sm py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <span>←</span>
-            <span>BACK TO ROUTE</span>
+            <span>BACK TO COURSE</span>
           </button>
 
           <button
@@ -743,8 +749,14 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             }}
             className="pixel-btn text-base py-2.5 px-6 bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-2 cursor-pointer shadow-lg transform hover:-translate-y-0.5 transition-transform whitespace-nowrap"
           >
-            <span>{makeup === 'group-ride' ? '🚴' : '🚩'}</span>
-            <span>{makeup === 'group-ride' ? 'NEXT: PICK TEAMMATES →' : 'LAUNCH RACE!'}</span>
+            <span>{makeup === 'team' ? '🛡️' : makeup === 'group-ride' ? '🚴' : '🚩'}</span>
+            <span>
+              {makeup === 'team'
+                ? 'NEXT: SELECT TEAM →'
+                : makeup === 'group-ride'
+                ? 'NEXT: PICK TEAMMATES →'
+                : 'LAUNCH RACE!'}
+            </span>
           </button>
         </div>
       </div>

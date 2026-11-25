@@ -274,6 +274,7 @@ interface PauseModalProps {
   isStageRace?: boolean;
   isGroupRide?: boolean;
   onSaveAndExitTour?: () => void;
+  onSaveAndExitRide?: () => void;
   fitSummary?: FitSummaryStats;
   onDownloadFit?: () => string | null;
 }
@@ -286,6 +287,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   isStageRace = false,
   isGroupRide = false,
   onSaveAndExitTour,
+  onSaveAndExitRide,
   fitSummary,
   onDownloadFit,
 }) => {
@@ -348,6 +350,19 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               className="pixel-btn w-full bg-yellow-400 hover:bg-yellow-300 text-amber-950 py-2.5 font-bold cursor-pointer"
             >
               💾 SAVE &amp; EXIT TOUR
+            </button>
+          )}
+          {!isStageRace && onSaveAndExitRide && (
+            <button
+              type="button"
+              data-testid="pause-save-exit-ride-btn"
+              onClick={() => {
+                soundManager.playClick();
+                onSaveAndExitRide();
+              }}
+              className="pixel-btn w-full bg-yellow-400 hover:bg-yellow-300 text-amber-950 py-2.5 font-bold cursor-pointer"
+            >
+              {isGroupRide ? '💾 SAVE & EXIT RIDE' : '💾 SAVE & EXIT RACE'}
             </button>
           )}
           <button

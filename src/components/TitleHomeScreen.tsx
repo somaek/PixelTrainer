@@ -7,7 +7,6 @@ import React from 'react';
 import {
   BluetoothTelemetryState,
   CourseRoute,
-  StageRaceSaveData,
   TourDivision,
   UserPowerProfile,
 } from '../game/types.ts';
@@ -20,16 +19,14 @@ import {
   getTeamPalette,
 } from '../game/roster.ts';
 import { soundManager } from '../game/audio.ts';
-import { formatTourTime } from '../game/stageRace.ts';
 
 interface TitleHomeScreenProps {
   tourDivision: TourDivision;
   onChangeTourDivision: (division: TourDivision) => void;
-  onStartNewRaceWizard: () => void;
-  onOpenStageRaceEditor: () => void;
-  onResumeSavedTour?: () => void;
-  onClearSavedTour?: () => void;
-  savedTour?: StageRaceSaveData | null;
+  onOpenNewRide: () => void;
+  onOpenSavedRides: () => void;
+  savedEventsCount: number;
+  hasUnsavedFitBackup?: boolean;
   onOpenRoutes: () => void;
   onOpenRiders: () => void;
   selectedPlayerRider: ProRiderDefinition;
@@ -37,25 +34,15 @@ interface TitleHomeScreenProps {
   userPowerProfile: UserPowerProfile;
   bleState: BluetoothTelemetryState;
   onOpenTrainerSetup: () => void;
-  onToggleTrainerEnabled?: () => void;
-  recoverableFitRide?: {
-    routeName: string;
-    durationSeconds: number;
-    distanceMeters: number;
-    sampleCount: number;
-  } | null;
-  onDownloadRecoverableFit?: () => string | null;
-  onDismissRecoverableFit?: () => void;
 }
 
 export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   tourDivision,
   onChangeTourDivision,
-  onStartNewRaceWizard,
-  onOpenStageRaceEditor,
-  onResumeSavedTour,
-  onClearSavedTour,
-  savedTour,
+  onOpenNewRide,
+  onOpenSavedRides,
+  savedEventsCount,
+  hasUnsavedFitBackup = false,
   onOpenRoutes,
   onOpenRiders,
   selectedPlayerRider,
@@ -63,11 +50,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   userPowerProfile,
   bleState,
   onOpenTrainerSetup,
-  recoverableFitRide,
-  onDownloadRecoverableFit,
-  onDismissRecoverableFit,
 }) => {
-  const [recoveredFilename, setRecoveredFilename] = React.useState<string | null>(null);
   const ratingInfo = calculateRiderRating(selectedPlayerRider);
   const proSprintWatts = calculateSprintPower(
     selectedPlayerRider.criticalPower,
@@ -76,30 +59,6 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   const palette = getTeamPalette(selectedPlayerRider.team, tourDivision);
   const divisionRosterCount = getRosterForDivision(tourDivision).length;
   const divisionLabel = tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR";
-
-  const resumeInfo = React.useMemo(() => {
-    if (!savedTour || savedTour.phase === 'completed') return null;
-    const stageIdx = Math.min(
-      Math.max(0, savedTour.currentStageIndex),
-      savedTour.tour.stages.length - 1
-    );
-    const stage = savedTour.tour.stages[stageIdx];
-    if (!stage) return null;
-    const isMidStage = savedTour.phase === 'mid-stage' && Boolean(savedTour.midStageSnapshot);
-    const playerSnap = savedTour.midStageSnapshot?.riders.find((r) => r.id === 'player');
-    const kmDone = playerSnap ? (playerSnap.distance / 1000).toFixed(1) : '0.0';
-    const stageTotalKm = stage.route?.totalDistanceKm ?? 0;
-    const elapsed = savedTour.midStageSnapshot?.elapsedSeconds ?? 0;
-    return {
-      stageNumber: stage.stageNumber,
-      totalStages: savedTour.tour.stages.length,
-      stageName: stage.name,
-      isMidStage,
-      kmDone,
-      stageTotalKm,
-      elapsedText: formatTourTime(elapsed),
-    };
-  }, [savedTour]);
 
   return (
     <div className="fixed inset-0 z-50 bg-[#2b1810] flex flex-col items-center justify-center p-4 overflow-y-auto">
@@ -114,7 +73,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
         </div>
 
         {/* Title Emblem Lockup */}
-        <div className="text-center mt-2 mb-4">
+        <div className="text-center mt-2 mb-5">
           <div className="inline-block px-6 py-2.5 bg-blue-600 border-3 border-[#21130a] shadow-[5px_5px_0px_#21130a] mb-2 transform -rotate-1">
             <h1 className="font-pixel text-3xl md:text-5xl text-amber-300 drop-shadow-[3px_3px_0px_#000000] tracking-wider">
               VELOPIXEL
@@ -151,7 +110,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 }`}
               >
                 <span>🚴‍♂️</span>
-                <span>MEN'S TOUR</span>
+                <span>MEN&apos;S TOUR</span>
               </button>
               <button
                 type="button"
@@ -170,187 +129,87 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 }`}
               >
                 <span>🚴‍♀️</span>
-                <span>WOMEN'S TOUR</span>
+                <span>WOMEN&apos;S TOUR</span>
               </button>
             </div>
             <div className="font-mono text-xs text-stone-600">
-              Active Division: <b className="text-amber-950">{divisionLabel}</b> · {divisionRosterCount} Pro Riders · Separate Saved Stage Race Slot
+              Active Division: <b className="text-amber-950">{divisionLabel}</b> · {divisionRosterCount} Pro Riders
             </div>
           </div>
         </div>
 
-        {/* Active Saved Tour Resume Banner */}
-        {savedTour && resumeInfo && onResumeSavedTour && (
-          <div
-            data-testid="saved-tour-banner"
-            className={`pixel-box-sm p-3 mb-4 border-2 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-md ${
-              tourDivision === 'womens'
-                ? 'bg-gradient-to-r from-rose-100 via-amber-100 to-rose-50 border-rose-950'
-                : 'bg-gradient-to-r from-yellow-200 via-amber-200 to-yellow-100 border-amber-950'
-            }`}
-          >
-            <div className="flex items-center gap-3 text-left">
-              <span className="text-2xl">{tourDivision === 'womens' ? '🟣' : '🟡'}</span>
-              <div>
-                <div className="font-pixel text-xs text-amber-950">
-                  SAVED {tourDivision === 'womens' ? "WOMEN'S" : "MEN'S"} TOUR IN PROGRESS ·{' '}
-                  {savedTour.tour.name.toUpperCase()}
-                </div>
-                <div className="font-mono text-sm text-stone-900 font-bold">
-                  Stage {resumeInfo.stageNumber}/{resumeInfo.totalStages}: {resumeInfo.stageName}
-                </div>
-                <div className="font-mono text-xs text-stone-700 tabular-nums">
-                  {resumeInfo.isMidStage
-                    ? `Saved mid-race at ${resumeInfo.kmDone} / ${resumeInfo.stageTotalKm} km (${resumeInfo.elapsedText} elapsed)`
-                    : `Ready at Stage ${resumeInfo.stageNumber} start line · Overnight recovery applied`}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {onClearSavedTour && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundManager.playClick();
-                    onClearSavedTour();
-                  }}
-                  className="pixel-btn text-xs py-1.5 px-2.5 bg-white hover:bg-red-100 text-red-800 border border-red-400 font-bold cursor-pointer whitespace-nowrap"
-                >
-                  Discard Save
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  soundManager.playClick();
-                  onResumeSavedTour();
-                }}
-                className="pixel-btn text-sm py-2 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-sm whitespace-nowrap"
-              >
-                ▶ RESUME TOUR
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Recovered FIT Activity Backup Banner */}
-        {recoverableFitRide && recoverableFitRide.sampleCount >= 2 && onDownloadRecoverableFit && (
-          <div
-            data-testid="fit-recovery-banner"
-            className="pixel-box-sm px-3 py-2 mb-4 border-2 border-sky-900 bg-sky-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 font-mono text-sm"
-          >
-            <div className="min-w-0">
-              <span className="font-pixel text-[11px] text-sky-950 mr-2">
-                💾 UNSAVED .FIT RIDE FOUND
-              </span>
-              <span className="text-stone-800 text-[13px]">
-                <b>{recoverableFitRide.routeName}</b> ·{' '}
-                {(recoverableFitRide.distanceMeters / 1000).toFixed(2)} km ·{' '}
-                {formatTourTime(recoverableFitRide.durationSeconds)} ({recoverableFitRide.sampleCount}s @ 1Hz)
-              </span>
-              {recoveredFilename && (
-                <div
-                  data-testid="recovery-fit-confirmation"
-                  className="text-emerald-800 font-bold text-xs truncate mt-0.5"
-                >
-                  ✓ Saved {recoveredFilename}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                data-testid="recovery-download-fit-btn"
-                onClick={() => {
-                  soundManager.playClick();
-                  const name = onDownloadRecoverableFit();
-                  if (name) setRecoveredFilename(name);
-                }}
-                className="pixel-btn text-xs py-1 px-2.5 bg-sky-700 hover:bg-sky-600 text-white font-bold cursor-pointer whitespace-nowrap"
-              >
-                ⬇ DOWNLOAD .FIT
-              </button>
-              {onDismissRecoverableFit && (
-                <button
-                  type="button"
-                  data-testid="recovery-dismiss-fit-btn"
-                  onClick={() => {
-                    soundManager.playClick();
-                    onDismissRecoverableFit();
-                  }}
-                  className="pixel-btn text-xs py-1 px-2 bg-white hover:bg-stone-200 text-stone-700 border border-stone-400 cursor-pointer whitespace-nowrap"
-                >
-                  Dismiss
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* 4 Main Action Cards */}
+        {/* 4 Main Action Buttons */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
-          {/* Card 1: SINGLE STAGE RACE */}
+          {/* Button 1: NEW RIDE */}
           <button
             type="button"
+            data-testid="home-new-ride-btn"
             onClick={() => {
               soundManager.playClick();
-              onStartNewRaceWizard();
+              onOpenNewRide();
             }}
             className="pixel-box p-4 bg-gradient-to-b from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-500 text-left border-3 border-emerald-950 shadow-[4px_4px_0px_#064e3b] hover:shadow-[2px_2px_0px_#064e3b] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
           >
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="font-pixel text-[10px] bg-amber-300 text-stone-950 border border-stone-950 px-1.5 py-0.5 font-bold uppercase">
-                  ★ SINGLE STAGE
+                  ★ START RIDING
                 </span>
                 <span className="text-2xl group-hover:scale-110 transition-transform">🚩</span>
               </div>
               <h2 className="font-pixel text-lg text-white drop-shadow-[1px_1px_0px_#064e3b] mb-1">
-                NEW RACE
+                NEW RIDE
               </h2>
               <p className="font-mono text-[13px] text-emerald-100 leading-snug">
-                Pick a {tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} rider, choose a GPX stage, and dial in peloton conditions.
+                Start a Single Race, multi-stage Stage Race, or non-competitive Team Training Ride.
               </p>
             </div>
             <div className="mt-4 pt-2.5 border-t border-emerald-400/40 flex items-center justify-between font-pixel text-[11px] text-amber-200">
-              <span>RACE WIZARD</span>
+              <span>CHOOSE MODE</span>
               <span className="text-base font-bold">→</span>
             </div>
           </button>
 
-          {/* Card 2: STAGE RACE / TOUR */}
+          {/* Button 2: CONTINUE SAVED RIDE */}
           <button
             type="button"
+            data-testid="home-continue-saved-btn"
             onClick={() => {
               soundManager.playClick();
-              onOpenStageRaceEditor();
+              onOpenSavedRides();
             }}
             className="pixel-box p-4 bg-gradient-to-b from-yellow-400 to-amber-500 hover:from-yellow-300 hover:to-amber-400 text-left border-3 border-amber-950 shadow-[4px_4px_0px_#451a03] hover:shadow-[2px_2px_0px_#451a03] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
           >
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="font-pixel text-[10px] bg-amber-950 text-yellow-200 border border-amber-950 px-1.5 py-0.5 font-bold uppercase">
-                  🟡 GC · KOM · SPRINT
+                  {savedEventsCount > 0
+                    ? `💾 ${savedEventsCount} SAVED`
+                    : hasUnsavedFitBackup
+                    ? '💾 .FIT BACKUP'
+                    : '💾 SAVED EVENTS'}
                 </span>
-                <span className="text-2xl group-hover:scale-110 transition-transform">🏆</span>
+                <span className="text-2xl group-hover:scale-110 transition-transform">⏯️</span>
               </div>
-              <h2 className="font-pixel text-lg text-amber-950 mb-1">
-                STAGE RACE
+              <h2 className="font-pixel text-lg text-amber-950 mb-1 leading-tight">
+                CONTINUE SAVED RIDE
               </h2>
               <p className="font-mono text-[13px] text-amber-950/90 leading-snug">
-                Contest the 5-stage Tour de Gyeongnam 2026 🇰🇷, 6-stage CRO Race 🇭🇷, Tour de Kyushu, or 9-stage TDFF, pick your {tourDivision === 'womens' ? "Women's" : "Men's"} squad, and keep separate Tour saves.
+                {savedEventsCount > 0
+                  ? `Resume ${savedEventsCount} saved stage race${savedEventsCount === 1 ? '' : 's'} or mid-ride event${savedEventsCount === 1 ? '' : 's'} right where you paused.`
+                  : 'Open any saved Stage Races, Single Races, or Training Rides in progress.'}
               </p>
             </div>
             <div className="mt-4 pt-2.5 border-t border-amber-950/20 flex items-center justify-between font-pixel text-[11px] text-amber-950 font-bold">
-              <span>STAGE RACE EDITOR</span>
+              <span>{savedEventsCount > 0 ? 'VIEW SAVED EVENTS' : 'SAVED EVENTS'}</span>
               <span className="text-base">→</span>
             </div>
           </button>
 
-          {/* Card 3: VIEW / BUILD ROUTES */}
+          {/* Button 3: ROUTES */}
           <button
             type="button"
+            data-testid="home-routes-btn"
             onClick={() => {
               soundManager.playClick();
               onOpenRoutes();
@@ -377,9 +236,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
             </div>
           </button>
 
-          {/* Card 4: VIEW RIDERS */}
+          {/* Button 4: PRO RIDERS */}
           <button
             type="button"
+            data-testid="home-pro-riders-btn"
             onClick={() => {
               soundManager.playClick();
               onOpenRiders();

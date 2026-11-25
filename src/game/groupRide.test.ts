@@ -263,10 +263,11 @@ test('createConfiguredPeloton supports flexible groupRideRiderIds from solo (1) 
   });
   assert.equal(fullSpawn.length, fullTeam.length);
 
-  // Default selection helper populates valid team + player
+  // Default selection helper populates valid team + player + 2 default teammates (3 total)
   const defSel = buildDefaultGroupRideSelection(playerPro.id, 'mens');
   assert.equal(defSel.teamName, playerPro.team);
   assert.equal(defSel.playerRiderId, playerPro.id);
+  assert.equal(defSel.riderIds.length, 3);
   assert.ok(defSel.riderIds.includes(playerPro.id));
 });
 
