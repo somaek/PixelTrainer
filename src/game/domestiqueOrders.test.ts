@@ -155,6 +155,8 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.equal(order.id, 'protect-escort');
   assert.equal(order.targetRole, 'draft');
   assert.match(order.directiveTitle, /SHIELD & ESCORT L1/);
+  assert.match(order.zoneLabel, /^Z[1-6]$/, 'zoneLabel should use concise Z1-Z6 format');
+  assert.match(order.message, /\bZ[1-6]\b/, 'DS message should include concise Z1-Z6 zone target');
 
   // 2. Protector stranded in group AHEAD of L1 outside final 800m -> Z1 Drop-Back order
   player.distance = 8500;
@@ -177,6 +179,8 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.equal(order.id, 'drop-back-protector');
   assert.equal(order.targetRole, 'recover');
   assert.equal(order.urgency, 'urgent');
+  assert.equal(order.zoneLabel, 'Z1');
+  assert.match(order.message, /\bZ1\b/);
 
   // Verify AI decision engine gives the exact same 'recover' role when player is not trainer-controlled
   player.isTrainerControlled = false;

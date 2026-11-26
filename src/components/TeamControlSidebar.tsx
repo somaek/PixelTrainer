@@ -132,48 +132,39 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         data-target-role={order.targetRole}
         className={`w-full border-2 ${borderClass} px-2.5 py-1.5 text-amber-50 font-mono shadow-xl pointer-events-auto`}
       >
-        {/* Top bar: Radio header + Job badge | Leader status | Target Watts & Zone */}
-        <div className="flex items-center justify-between gap-1.5 flex-wrap border-b border-stone-800 pb-1 mb-1 text-[10.5px]">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="font-pixel text-[10px] text-amber-400 uppercase tracking-wider shrink-0">
+        {/* Top bar: Single non-wrapping line (Radio header + Job badge | Leader status) */}
+        <div className="flex items-center justify-between gap-2 flex-nowrap overflow-hidden border-b border-stone-800 pb-1 mb-1 text-[10.5px]">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="font-pixel text-[10px] text-amber-400 uppercase tracking-wider whitespace-nowrap">
               📻 TEAM DS ORDER
             </span>
-            <span className="px-1.5 py-0 bg-stone-800 border border-stone-600 text-amber-200 font-bold uppercase shrink-0">
+            <span className="px-1.5 py-0 bg-stone-800 border border-stone-600 text-amber-200 font-bold uppercase whitespace-nowrap">
               {order.jobBadge}
-            </span>
-            <span className="text-stone-400 truncate hidden sm:inline">
-              · {order.leaderLabel}: <strong className="text-stone-200">{order.leaderStatusText}</strong>
             </span>
           </div>
 
-          <div
-            data-testid="ds-domestique-target-watts"
-            className="flex items-center gap-1 shrink-0 tabular-nums bg-stone-900 border border-stone-700 px-1.5 py-0.5"
-          >
-            <span className="text-amber-300 font-bold">~{order.targetWatts}W</span>
-            <span className="text-stone-400">({order.pctCp}% CP)</span>
-            <span className="text-stone-500">·</span>
-            <span className="text-emerald-300 font-bold">{order.zoneLabel}</span>
+          <div className="text-stone-400 truncate min-w-0 text-right hidden sm:block">
+            {order.leaderLabel}: <strong className="text-stone-200">{order.leaderStatusText}</strong>
           </div>
         </div>
 
         {/* Directive Headline Row */}
-        <div className="flex items-center gap-1.5 flex-wrap leading-tight mb-0.5">
+        <div className="flex items-center gap-1.5 flex-nowrap overflow-hidden leading-tight mb-0.5">
           <span
             data-testid="ds-domestique-role-badge"
-            className={`px-1.5 py-0.5 border text-[10px] font-bold uppercase shrink-0 ${badgeClass}`}
+            className={`px-1.5 py-0.5 border text-[10px] font-bold uppercase shrink-0 whitespace-nowrap ${badgeClass}`}
           >
             {order.roleBadge}
           </span>
           <span
             data-testid="ds-domestique-directive-title"
-            className={`text-xs font-bold uppercase tracking-wide ${titleClass}`}
+            className={`text-xs font-bold uppercase tracking-wide truncate ${titleClass}`}
           >
             {order.directiveTitle}
           </span>
         </div>
 
-        {/* Tactical Radio Explanation */}
+        {/* Tactical Radio Message (with concise Z1-Z6 target when applicable) */}
         <div
           data-testid="ds-domestique-order-message"
           className="text-[11px] text-stone-200 leading-snug"
