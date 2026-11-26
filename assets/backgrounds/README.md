@@ -14,6 +14,10 @@ Each route theme loads two seamlessly tiling PNG layers from `public/assets/back
 - `coastal/` — Mediterranean coastal road
 - `kyushu/` — Kyushu autumn terraces & Mt. Aso
 - `gyeongnam/` — Tour de Gyeongnam / Geoje South Sea coast
+- `croatia/` — CRO Race Adriatic coast & karst peaks
+- `poyang/` — Tour of Poyang Lake, Lushan peaks, tea terraces & Hui villages
+- `poland/` — Tour of Poland Tatra peaks, medieval castle, Zakopane chalets & golden wheat
+- `france/` — Tour de France Femmes Mont Ventoux, Burgundy vineyards, lavender & sunflowers
 
 ## Editing Guidelines
 1. **Transparency:** Keep the sky area transparent (RGBA `.png`) so the dynamic sky gradient, sun, clouds, and crossfades between course segments show through cleanly.
