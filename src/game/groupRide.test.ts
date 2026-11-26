@@ -6,9 +6,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  GROUP_RIDE_COMPANION_PRESETS,
+  GROUP_RIDE_DEFAULT_COMPANIONS,
   GROUP_RIDE_MAX_PULL_DURATION_SEC,
   GROUP_RIDE_MIN_PULL_DURATION_SEC,
   GROUP_RIDE_PULL_DURATION_SEC,
+  GROUP_RIDE_REGROUP_DELAY_SEC,
+  GROUP_RIDE_REGROUP_FRONT_Z1_RATIO,
+  GROUP_RIDE_REGROUP_CHASE_Z4_RATIO,
   GROUP_RIDE_TEAM_SIZE,
   clampGroupRidePullDuration,
   computeGroupRidePullWatts,
@@ -17,6 +22,7 @@ import {
   getGroupRidePullMultiplier,
   selectClosestRatingTeammates,
   stepGroupRidePullDuration,
+  updateGroupRideRegroupState,
 } from './groupRide.ts';
 import {
   buildDefaultGroupRideSelection,
@@ -30,18 +36,19 @@ import { stepPhysics } from './physics.ts';
 import { createInactiveNeutralPaceCar } from './paceCar.ts';
 import { TeamOrder } from './types.ts';
 
-test('selectClosestRatingTeammates returns 10 closest-rated same-team riders and clamps cleanly on small squads', () => {
+test('selectClosestRatingTeammates returns 8 closest-rated same-team riders by default and clamps cleanly on small squads', () => {
   const mensRoster = getRosterForDivision('mens');
   const playerPro = mensRoster.find((r) => r.name.includes('Pogačar')) || mensRoster[0];
   const sameTeamCount = mensRoster.filter((r) => r.team === playerPro.team && r.id !== playerPro.id).length;
-  assert.ok(sameTeamCount >= 10, `Expected >=10 teammates on ${playerPro.team}`);
+  assert.ok(sameTeamCount >= 8, `Expected >=8 teammates on ${playerPro.team}`);
 
   const picked = selectClosestRatingTeammates(
     playerPro,
     mensRoster,
     (pro) => calculateRiderRating(pro).rating
   );
-  assert.equal(picked.length, 10);
+  assert.equal(picked.length, GROUP_RIDE_DEFAULT_COMPANIONS);
+  assert.equal(picked.length, 8);
   assert.ok(picked.every((r) => r.team === playerPro.team));
   assert.ok(picked.every((r) => r.id !== playerPro.id));
 
@@ -70,7 +77,7 @@ test('selectClosestRatingTeammates returns 10 closest-rated same-team riders and
   assert.ok(smallPicked.every((r) => r.team === smallTeamRider.team));
 });
 
-test('createConfiguredPeloton with makeup=group-ride spawns 11 same-team riders with non-competitive group-ride state', () => {
+test('createConfiguredPeloton with makeup=group-ride spawns 9 same-team riders (1 player + 8 companions) by default', () => {
   const mensRoster = getRosterForDivision('mens');
   const playerPro = mensRoster[0];
 
@@ -200,7 +207,7 @@ test('Team Group Ride runs a steady 30s rotating paceline obeying orders 1-4 wit
     pullersSeen.size >= 3,
     `Expected >=3 distinct pullers rotating 30s turns over 100s, got ${pullersSeen.size}`
   );
-  assert.equal(groups.length, 1, 'All 11 teammates should stay together in a single training paceline');
+  assert.equal(groups.length, 1, 'All 9 training riders should stay together in a single training paceline');
 });
 
 test('clampGroupRidePullDuration, stepGroupRidePullDuration, and formatGroupRidePullDuration handle 15s-2m bounds cleanly', () => {
@@ -263,12 +270,13 @@ test('createConfiguredPeloton supports flexible groupRideRiderIds from solo (1) 
   });
   assert.equal(fullSpawn.length, fullTeam.length);
 
-  // Default selection helper populates valid team + player + 2 default teammates (3 total)
+  // Default selection helper populates valid team + player + 8 default companions (9 total)
   const defSel = buildDefaultGroupRideSelection(playerPro.id, 'mens');
   assert.equal(defSel.teamName, playerPro.team);
   assert.equal(defSel.playerRiderId, playerPro.id);
-  assert.equal(defSel.riderIds.length, 3);
+  assert.equal(defSel.riderIds.length, 9);
   assert.ok(defSel.riderIds.includes(playerPro.id));
+  assert.deepEqual([...GROUP_RIDE_COMPANION_PRESETS], [3, 5, 8, 12]);
 });
 
 test('updateGroupPacelines respects custom pull durations (15s to 120s) and updates live mid-ride', () => {
@@ -305,4 +313,73 @@ test('updateGroupPacelines respects custom pull durations (15s to 120s) and upda
   // Switch live mid-ride to 120s (2m) -> active pullDuration immediately updates to 120s
   updateGroupPacelines(groups, riders, 0.25, 'work', 120);
   assert.equal(groups[0]?.pacelineState?.pullDuration, 120);
+});
+
+test('Group Training Ride activates Regroup Mode after >30s split (front group -> Z1, trailing group -> Z4) and resumes when reunited', () => {
+  const mensRoster = getRosterForDivision('mens');
+  const playerPro = mensRoster.find((r) => r.name.includes('Pogačar')) || mensRoster[0];
+  const teamIds = mensRoster.filter((r) => r.team === playerPro.team).slice(0, 6).map((r) => r.id);
+
+  const riders = createConfiguredPeloton({
+    division: 'mens',
+    makeup: 'group-ride',
+    playerRiderId: playerPro.id,
+    groupRideRiderIds: teamIds,
+  });
+  riders.forEach((r, idx) => {
+    if (r.isPlayer) r.isTrainerControlled = false;
+    // Front 3 riders at 2120m, trailing 3 riders separated at 2000m (120m split)
+    r.distance = idx < 3 ? 2120 - idx * 2.0 : 2000 - (idx - 3) * 2.0;
+    r.speed = 10.5;
+    r.currentGradient = 0;
+  });
+
+  const neutralCar = createInactiveNeutralPaceCar();
+  let groups = partitionPelotonGroups(riders, []);
+  assert.equal(groups.length, 2, 'Two separate groups formed cleanly');
+
+  // At 20s split (<= 30s): Regroup Mode has NOT activated yet
+  const s20 = updateGroupRideRegroupState(groups, riders, 20);
+  assert.equal(s20.regroupActive, false);
+  assert.equal(s20.splitTimerSec, 20);
+
+  // Advance another 11s (31s total > 30s): Regroup Mode triggers!
+  const s31 = updateGroupRideRegroupState(groups, riders, 11);
+  assert.equal(GROUP_RIDE_REGROUP_DELAY_SEC, 30);
+  assert.equal(s31.regroupActive, true);
+  assert.equal(s31.justActivated, true);
+
+  // Front group riders drop into Z1 (<= 55% CP, role='recover')
+  const frontRiders = riders.filter((r) => groups[0].riderIds.includes(r.id));
+  for (const r of frontRiders) {
+    const dec = updateAiRiderDecisions(r, riders, groups, 0.25, 'break', [], neutralCar);
+    assert.equal(dec.role, 'recover', 'Front group enters Z1 waiting mode');
+    assert.ok(
+      dec.targetPower <= Math.round(r.criticalPower * GROUP_RIDE_REGROUP_FRONT_Z1_RATIO),
+      `Front group waits at Z1 (<= ${Math.round(r.criticalPower * 0.55)}W), got ${dec.targetPower}W`
+    );
+  }
+
+  // Trailing group riders chase in Z4 (up to 100% CP, role='bridge')
+  const trailRiders = riders.filter((r) => groups[1].riderIds.includes(r.id));
+  for (const r of trailRiders) {
+    const dec = updateAiRiderDecisions(r, riders, groups, 0.25, 'work', [], neutralCar);
+    assert.equal(dec.role, 'bridge', 'Trailing group chases to catch up in Z4');
+    assert.ok(
+      dec.targetPower >= Math.round(r.criticalPower * 0.72) &&
+        dec.targetPower <= Math.round(r.criticalPower * Math.max(1.04, GROUP_RIDE_REGROUP_CHASE_Z4_RATIO)),
+      `Trailing rider pushes Z4 catch-up watts, got ${dec.targetPower}W`
+    );
+  }
+
+  // Once trailing riders catch up into 1 unified group -> Regroup Mode resolves cleanly and resumes selected pace order
+  riders.forEach((r, idx) => {
+    r.distance = 2500 - idx * 1.8;
+  });
+  groups = partitionPelotonGroups(riders, groups);
+  assert.equal(groups.length, 1);
+  const sReunited = updateGroupRideRegroupState(groups, riders, 0.25);
+  assert.equal(sReunited.regroupActive, false);
+  assert.equal(sReunited.justResolved, true);
+  assert.equal(sReunited.splitTimerSec, 0);
 });

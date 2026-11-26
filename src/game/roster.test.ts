@@ -17,9 +17,13 @@ import {
   sharesPhenotypeWith,
   searchProRiders,
   hasPhenotype,
+  getWorldTourTeamSummaries,
+  getTeamPalette,
+  computeColorDeltaE,
+  computeKitDistance,
   BASE_W_PRIME_JOULES,
 } from './roster.ts';
-import { PRO_ROSTER, PHENOTYPE_RULES } from './rosterData.ts';
+import { PRO_ROSTER, PHENOTYPE_RULES, TEAM_COLOR_PALETTES } from './rosterData.ts';
 import { updateMetabolism } from './physiology.ts';
 import { updateAiRiderDecisions } from './ai.ts';
 
@@ -121,54 +125,55 @@ test('Dual Phenotype Stacking: GC/Time Trialist gets 25%-scaled 2.5% CdA reducti
   assert.equal(bonuses.wPrimeMax, 19000);
 });
 
-test('Multi-Phenotype Stacking: Remco Evenepoel (GC/Time Trialist/Classics)', () => {
-  // Remco Evenepoel (CP 410W, 63kg, GC/Time Trialist/Classics)
+test('Multi-Phenotype Stacking: Remco Evenepoel (GC/Time Trialist/Climber/Classics)', () => {
+  // Remco Evenepoel (CP 398W, 61kg, GC/Time Trialist/Climber/Classics)
   const remco = PRO_ROSTER.find((r) => r.name.includes('Evenepoel'))!;
   assert.ok(remco);
-  assert.equal(remco.phenotype, 'GC/Time Trialist/Classics');
+  assert.equal(remco.phenotype, 'GC/Time Trialist/Climber/Classics');
 
   const bonuses = calculatePhenotypeBonuses(remco.phenotype);
-  // Glycogen: +10% (GC) + 20% (TT) + 25% (Classics) = +55%
-  assert.equal(bonuses.glycogenBonusPercent, 55);
-  // Sprint: +25% (GC) + 0% (TT) + 0% (Classics) = +25%
+  // Glycogen: +10% (GC) + 20% (TT) + 10% (Climber) + 25% (Classics) = +65%
+  assert.equal(bonuses.glycogenBonusPercent, 65);
+  // Sprint: +25% (GC) = +25%
   assert.equal(bonuses.sprintBonusPercent, 25);
-  // W': +10% (GC) - 15% (TT) + 15% (Classics) = +10%
-  assert.equal(bonuses.wPrimeBonusPercent, 10);
-  assert.equal(bonuses.wPrimeMax, 22000); // 20000 * 1.10 = 22000 J
+  // W': +10% (GC) - 15% (TT) + 10% (Climber) + 15% (Classics) = +20%
+  assert.equal(bonuses.wPrimeBonusPercent, 20);
+  assert.equal(bonuses.wPrimeMax, 24000); // 20000 * 1.20 = 24000 J
   // CdA: raw 5% (GC) + 5% (TT) = 10% -> scaled 25% = 2.5% (0.975)
   assert.equal(bonuses.cdaReductionPercent, 2.5);
   assert.equal(bonuses.cdaMultiplier, 0.975);
   assert.equal(bonuses.ratingBonus, 5.0);
 
   const ratingInfo = calculateRiderRating(remco);
-  // 5-min power = 410 + (22000 / 300) = 483.3W
-  assert.equal(ratingInfo.fiveMinutePower, 483.3);
-  // Compound score = 483.333^2 / 63 = 3708.1
-  assert.equal(ratingInfo.compoundScore, 3708.1);
-  // Base rating = 3708.1 / 45 = 82.4; with +5.0 aero bonus -> 87.4
-  assert.equal(ratingInfo.baseRating, 82.4);
+  // 5-min power = 398 + (24000 / 300) = 478.0W
+  assert.equal(ratingInfo.fiveMinutePower, 478.0);
+  // Compound score = 478^2 / 61 = 3745.6
+  assert.equal(ratingInfo.compoundScore, 3745.6);
+  // Base rating = 3745.6 / 45 = 83.2; with +5.0 aero bonus -> 88.2
+  assert.equal(ratingInfo.baseRating, 83.2);
   assert.equal(ratingInfo.ratingBonus, 5.0);
-  assert.equal(ratingInfo.rating, 87.4);
+  assert.equal(ratingInfo.rating, 88.2);
 });
 
-test('Phenotype Stacking: Wout van Aert (Classics/Puncheur/Cross)', () => {
+test('Phenotype Stacking: Wout van Aert (Classics/Sprinter/Cross/Time Trialist)', () => {
   const vanAert = PRO_ROSTER.find((r) => r.name.includes('van Aert'))!;
   assert.ok(vanAert);
-  assert.equal(vanAert.phenotype, 'Classics/Puncheur/Cross');
+  assert.equal(vanAert.phenotype, 'Classics/Sprinter/Cross/Time Trialist');
 
   // Classics: glycogen +25%, sprint 0%, W' +15%
-  // Puncheur: glycogen +5%, sprint +25%, W' +20%
+  // Sprinter: glycogen -15%, sprint +100%, W' +10%
   // Cross: glycogen 0%, sprint +25%, W' +10%
-  // Net: glycogen +30%, sprint +50%, W' +45%
+  // TT: glycogen +20%, sprint 0%, W' -15%, rating +2.5
+  // Net: glycogen +30%, sprint +125%, W' +20%
   const bonuses = calculatePhenotypeBonuses(vanAert.phenotype);
 
   assert.equal(bonuses.glycogenBonusPercent, 30);
-  assert.equal(bonuses.sprintBonusPercent, 50);
-  assert.equal(bonuses.wPrimeBonusPercent, 45);
-  assert.equal(bonuses.wPrimeMax, 29000); // 20000 * 1.45 = 29000 J
+  assert.equal(bonuses.sprintBonusPercent, 125);
+  assert.equal(bonuses.wPrimeBonusPercent, 20);
+  assert.equal(bonuses.wPrimeMax, 24000); // 20000 * 1.20 = 24000 J
 
   const vanAertSprint = calculateSprintPower(vanAert.criticalPower, vanAert.phenotype);
-  assert.equal(vanAertSprint, 440 * 2.0 * 1.50); // 1320W
+  assert.equal(vanAertSprint, Math.round(455 * 2.0 * 2.25)); // 2048W
 });
 
 test('createPeloton creates exactly 20 riders with 1 player and 19 unique AI opponents', () => {
@@ -183,7 +188,7 @@ test('createPeloton creates exactly 20 riders with 1 player and 19 unique AI opp
   assert.equal(player.id, 'player');
   assert.equal(player.bib, 1);
   assert.ok(player.name.includes('Pogačar'));
-  assert.equal(player.team, 'UAE Team Emirates XRG');
+  assert.equal(player.team, 'UAE Team Emirates - XRG');
 
   // Verify 19 unique AI opponents
   const aiRiders = peloton.filter((r) => !r.isPlayer);
@@ -323,15 +328,15 @@ test('5-Minute Compound Score & Rider Rating: Exactly matches physiology researc
     `Rider rating should be 40.5 or 40.6 (actual: ${result.rating})`
   );
 
-  // Test Tadej Pogačar (66kg, 425W CP, GC/Puncheur/Climber: +10% +20% +10% W' -> +40% W' = 28,000J)
-  // 5-min power = 425 + 28000/300 = 518.3W
-  // Compound score = 518.333^2 / 66 = 4070.7
-  // Base rating = 4070.7 / 45 = 90.5; with GC +2.5 aero rating bonus -> 93.0
+  // Test Tadej Pogačar (65kg, 440W CP, GC/Climber/Puncheur/Classics: +10%+10%+20%+15% W' -> +55% W' = 31,000J)
+  // 5-min power = 440 + 31000/300 = 543.3W
+  // Compound score = 543.333^2 / 65 = 4541.7
+  // Base rating = 4541.7 / 45 = 100.9; with GC +2.5 aero rating bonus -> 103.4
   const pogacar = PRO_ROSTER.find((r) => r.name.includes('Pogačar'))!;
   const pogacarRating = calculateRiderRating(pogacar);
-  assert.equal(pogacarRating.fiveMinutePower, 518.3);
-  assert.equal(pogacarRating.compoundScore, 4070.7);
-  assert.equal(pogacarRating.rating, 93.0);
+  assert.equal(pogacarRating.fiveMinutePower, 543.3);
+  assert.equal(pogacarRating.compoundScore, 4541.7);
+  assert.equal(pogacarRating.rating, 103.4);
 });
 
 test('createPeloton selects 10 close-ability rivals and 9 wildcards in competitive peloton', () => {
@@ -412,13 +417,13 @@ test('createConfiguredPeloton: Grand Tour Stage selects top-rated racers for req
 });
 
 test('createConfiguredPeloton: Rivals Race selects close-rated rivals and supporting riders rated <= player', () => {
-  // Test mid-tier rider: Aaron Dockx (~69.7 Puncheur)
-  const dockx = PRO_ROSTER.find((r) => r.name.includes('Dockx'))!;
-  assert.ok(dockx);
-  const dockxRating = calculateRiderRating(dockx).rating;
+  // Test mid-tier rider: Florian Stork (~74.8 Climber/Breakaway)
+  const midRider = PRO_ROSTER.find((r) => r.name.includes('Stork'))!;
+  assert.ok(midRider);
+  const dockxRating = calculateRiderRating(midRider).rating;
 
   const pelotonMid = createConfiguredPeloton({
-    playerRiderId: dockx.id,
+    playerRiderId: midRider.id,
     pelotonSize: 25,
     makeup: 'rivals',
   });
@@ -685,6 +690,44 @@ test('createConfiguredPeloton: Randomizes starting grid positions so higher-rate
     sawRivalAheadOfSupporting,
     'Higher-rated riders should randomly start in the front half as well as the back half'
   );
+});
+
+test('Updated Mens roster has 595 riders, 34 teams, ranked top teams keep authentic colors, and all pairs stay visually differentiated', () => {
+  assert.equal(PRO_ROSTER.length, 595);
+
+  const uniqueIds = new Set(PRO_ROSTER.map((r) => r.id));
+  assert.equal(uniqueIds.size, 595, 'All 595 Men riders must have unique IDs');
+
+  const teams = Array.from(new Set(PRO_ROSTER.map((r) => r.team)));
+  assert.equal(teams.length, 34, 'Must have all 34 teams from the updated CSV');
+
+  for (const teamName of teams) {
+    assert.ok(
+      TEAM_COLOR_PALETTES[teamName],
+      `Missing palette for men's team: ${teamName}`
+    );
+  }
+
+  const summaries = getWorldTourTeamSummaries(5, 'mens');
+  assert.equal(summaries.length, 34);
+  assert.equal(summaries[0].teamName, 'UAE Team Emirates - XRG');
+
+  for (let i = 0; i < summaries.length; i++) {
+    for (let j = i + 1; j < summaries.length; j++) {
+      const p1 = getTeamPalette(summaries[i].teamName, 'mens');
+      const p2 = getTeamPalette(summaries[j].teamName, 'mens');
+      const jerseyDeltaE = computeColorDeltaE(p1.jersey, p2.jersey);
+      const kitDist = computeKitDistance(p1, p2);
+      assert.ok(
+        jerseyDeltaE >= 15.0,
+        `Mens teams "${summaries[i].teamName}" (${p1.jersey}) and "${summaries[j].teamName}" (${p2.jersey}) jersey DeltaE too close: ${jerseyDeltaE.toFixed(1)}`
+      );
+      assert.ok(
+        kitDist >= 15.0,
+        `Mens teams "${summaries[i].teamName}" and "${summaries[j].teamName}" kit distance too close: ${kitDist}`
+      );
+    }
+  }
 });
 
 

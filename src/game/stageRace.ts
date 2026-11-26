@@ -28,8 +28,12 @@ import {
 import {
   buildDefaultStageRaceTeamSelection,
   createCustomTeamPeloton,
+  getEffectiveLeaderCount,
+  getResolvedPlayerRiderIdInSelection,
+  getTeamRoleForSlot,
   inferDivisionFromRiderId,
   randomizeStartingGrid,
+  resolveCanonicalRiderId,
 } from './roster.ts';
 import { PRO_ROSTER } from './rosterData.ts';
 import {
@@ -335,6 +339,15 @@ export function resolveDefaultThemeForRouteContext(hints?: {
   }
   if (/croatia|\bcro[\s_-]*race\b|trogir|novalja|\bpag\b|labin|kr[sš]an|rijeka|ozalj|sveta[\s_-]*nedelja|dugo[\s_-]*selo|zagreb/i.test(hay)) {
     return 'croatia';
+  }
+  if (/poyang|jiangxi|chongyi|anyuan|sanbaishan|guangchang|zixi|longhushan|yongfeng|xinyu|tonggu|nanchang|wanli|pengze/i.test(hay)) {
+    return 'poyang';
+  }
+  if (/poland|pologne|koszalin|szczecin|zielona[\s_-]*g[oó]ra|sosn[oó]wka|karkonosze|le[sś]nica|sierockie|ko[sś]cielisko|tatra|polan[oó]w|goleni[oó]w|trzebiech[oó]w|pr[oó]szk[oó]w/i.test(hay)) {
+    return 'poland';
+  }
+  if (/tdff|tour[\s_-]*de[\s_-]*france|ventoux|lausanne|gen[eè]ve|poligny|dijon|beaujolais|tournon|b[eé]doin|syens|aubonne|chapois|chiroubles|tou[eë]t/i.test(hay)) {
+    return 'france';
   }
   return undefined;
 }
@@ -748,6 +761,251 @@ export const CRO_RACE_2026_PRESET: StageRaceDefinition = {
   ],
 };
 
+export const TOUR_OF_POYANG_2026_PRESET: StageRaceDefinition = {
+  id: 'tour-of-poyang-2026',
+  name: 'Tour of Poyang 2026',
+  description:
+    '10-stage Jiangxi Province Grand Tour circling Poyang Lake from Chongyi & Sanbaishan summit finish through Longhushan Danxia cliffs and Meiling hills to the Pengze lakeside finale.',
+  stages: [
+    {
+      id: 'poyang-s1',
+      stageNumber: 1,
+      name: 'Stage 1 - Tour of Poyang - Chongyi',
+      subtitle: 'Hilly southern Jiangxi opener featuring a Cat 2 climb & 3 Cat 4 crests around Chongyi (68.9 km)',
+      startLocation: 'Chongyi',
+      finishLocation: 'Chongyi',
+      finishElevationM: 208,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S1%202026.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S1 2026.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s2',
+      stageNumber: 2,
+      name: 'Stage 2 - Tour of Poyang - Anyuan-Sanbaishan',
+      subtitle: 'Queen mountain stage finishing atop Sanbaishan after a decisive Cat 2 summit climb (52.1 km)',
+      startLocation: 'Anyuan',
+      finishLocation: 'Sanbaishan',
+      finishFeature: 'Sanbaishan',
+      finishElevationM: 881,
+      isSummitFinish: true,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S2%202026.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S2 2026.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s3',
+      stageNumber: 3,
+      name: 'Stage 3 - Tour of Poyang - Guangchang-Yiqian',
+      subtitle: 'Rolling lotus-valley road stage with a late Cat 3 climb from Guangchang to Yiqian (74.5 km)',
+      startLocation: 'Guangchang',
+      finishLocation: 'Yiqian',
+      finishElevationM: 289,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S3%202026.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S3 2026.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s4',
+      stageNumber: 4,
+      name: 'Stage 4 - Tour of Poyang - Zixi',
+      subtitle: 'Relentless forest mountain loop packing +1,056m D+ over Cat 3 & Cat 4 ascents in Zixi (75.3 km)',
+      startLocation: 'Zixi',
+      finishLocation: 'Zixi',
+      finishElevationM: 207,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S4%202026.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S4 2026.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s5',
+      stageNumber: 5,
+      name: 'Stage 5 - Tour of Poyang - Longhushan',
+      subtitle: 'Fast scenic circuit beneath the UNESCO Danxia red-cliff peaks of Mount Longhu (29.9 km)',
+      startLocation: 'Longhushan',
+      finishLocation: 'Longhushan',
+      finishElevationM: 64,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S5%202026%20Circuit.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S5 2026 Circuit.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s6',
+      stageNumber: 6,
+      name: 'Stage 6 - Tour of Poyang - Yongfeng',
+      subtitle: 'Long transitional sprinters & breakaway stage across Ji\'an County with a late Cat 4 kicker (74.9 km)',
+      startLocation: 'Yongfeng',
+      finishLocation: 'Yongfeng',
+      finishElevationM: 140,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S6%202026.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S6 2026.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s7',
+      stageNumber: 7,
+      name: 'Stage 7 - Tour of Poyang - Xinyu',
+      subtitle: 'Punchy rolling lakeside circuit along Fairy Lake Boulevard in Xinyu (41.2 km)',
+      startLocation: 'Xinyu',
+      finishLocation: 'Xinyu',
+      finishElevationM: 55,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S7%202026%20Circuit.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S7 2026 Circuit.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s8',
+      stageNumber: 8,
+      name: 'Stage 8 - Tour of Poyang - Tonggu',
+      subtitle: 'Short, sharp mountain-town circuit with a steep Cat 4 climb through Tonggu (23.1 km)',
+      startLocation: 'Tonggu',
+      finishLocation: 'Tonggu',
+      finishElevationM: 181,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S8%202026%20Circuit.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S8 2026 Circuit.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s9',
+      stageNumber: 9,
+      name: 'Stage 9 - Tour of Poyang - Nanchang-Wanli',
+      subtitle: 'Penultimate GC showdown climbing the 6.6 km Cat 2 Meiling ascent above Nanchang (34.3 km)',
+      startLocation: 'Nanchang',
+      finishLocation: 'Wanli',
+      finishElevationM: 50,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S9%202026%20Circuit.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S9 2026 Circuit.gpx',
+      route: null,
+    },
+    {
+      id: 'poyang-s10',
+      stageNumber: 10,
+      name: 'Stage 10 - Tour of Poyang - Pengze',
+      subtitle: 'High-speed flat lakeside sprint finale beside Poyang Lake & the Yangtze in Pengze (18.7 km)',
+      startLocation: 'Pengze',
+      finishLocation: 'Pengze',
+      finishElevationM: 48,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S10%202026%20Circuit.gpx',
+      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S10 2026 Circuit.gpx',
+      route: null,
+    },
+  ],
+};
+
+export const TOUR_OF_POLAND_2026_PRESET: StageRaceDefinition = {
+  id: 'tour-of-poland-2026',
+  name: 'Tour of Poland 2026',
+  description:
+    '6-stage Polish tour stretching from West Pomerania and the Baltic plains through Lower Silesia and the Karkonosze Mountains to a brutal Tatra summit finale.',
+  stages: [
+    {
+      id: 'poland-s1',
+      stageNumber: 1,
+      name: 'Stage 1 - Tour of Poland - Polanów-Koszalin',
+      subtitle: 'Rolling West Pomeranian opener featuring two late Cat 4 climbs into Koszalin (39.8 km)',
+      startLocation: 'Polanów',
+      finishLocation: 'Koszalin',
+      finishElevationM: 34,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S1.gpx',
+      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S1.gpx',
+      route: null,
+    },
+    {
+      id: 'poland-s2',
+      stageNumber: 2,
+      name: 'Stage 2 - Tour of Poland - Goleniów-Szczecin',
+      subtitle: 'High-speed Baltic sprinters stage across the Oder valley into Szczecin (39.3 km)',
+      startLocation: 'Goleniów',
+      finishLocation: 'Szczecin',
+      finishElevationM: 4,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S2.gpx',
+      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S2.gpx',
+      route: null,
+    },
+    {
+      id: 'poland-s3',
+      stageNumber: 3,
+      name: 'Stage 3 - Tour of Poland - Trzebiechów-Zielona Góra',
+      subtitle: 'Punchy Lubusz wine-country rollers with a late Cat 4 climb to Zielona Góra (37.2 km)',
+      startLocation: 'Trzebiechów',
+      finishLocation: 'Zielona Góra',
+      finishElevationM: 140,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S3.gpx',
+      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S3.gpx',
+      route: null,
+    },
+    {
+      id: 'poland-s4',
+      stageNumber: 4,
+      name: 'Stage 4 - Tour of Poland - Antoniów-Sosnówka',
+      subtitle: 'Karkonosze foothill test climbing 3 km at 6.0% to an uphill summit finish in Sosnówka (34.2 km)',
+      startLocation: 'Antoniów',
+      finishLocation: 'Sosnówka',
+      finishFeature: 'Sosnówka',
+      finishElevationM: 567,
+      isSummitFinish: true,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S4.gpx',
+      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S4.gpx',
+      route: null,
+    },
+    {
+      id: 'poland-s5',
+      stageNumber: 5,
+      name: 'Stage 5 - Tour of Poland - Prószków-Leśnica',
+      subtitle: 'Tactical Opole stage tackling back-to-back Cat 4 & Cat 3 climbs before Leśnica (35.9 km)',
+      startLocation: 'Prószków',
+      finishLocation: 'Leśnica',
+      finishElevationM: 223,
+      isSummitFinish: false,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S5.gpx',
+      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S5.gpx',
+      route: null,
+    },
+    {
+      id: 'poland-s6',
+      stageNumber: 6,
+      name: 'Stage 6 - Tour of Poland - Kościelisko-Sierockie',
+      subtitle: 'Queen Tatra Mountains finale featuring a steep 9.5% Cat 2 wall up to 959m in Sierockie (31.5 km)',
+      startLocation: 'Kościelisko',
+      finishLocation: 'Sierockie',
+      finishFeature: 'Sierockie',
+      finishElevationM: 959,
+      isSummitFinish: true,
+      gpxUrl:
+        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S6.gpx',
+      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S6.gpx',
+      route: null,
+    },
+  ],
+};
+
 export const STAGE_RACE_PRESETS: Array<{
   id: string;
   shortLabel: string;
@@ -773,6 +1031,22 @@ export const STAGE_RACE_PRESETS: Array<{
     description: '6-stage Adriatic & inland tour across Trogir, Pag, Labin, Mt. Učka, Rijeka & Zagreb',
     recommendedDivision: 'mens',
     preset: CRO_RACE_2026_PRESET,
+  },
+  {
+    id: TOUR_OF_POYANG_2026_PRESET.id,
+    shortLabel: 'Tour of Poyang (10 Stages)',
+    badgeEmoji: '🇨🇳',
+    description: '10-stage Poyang Lake & Jiangxi mountain tour featuring Sanbaishan summit finish, Longhushan & Meiling',
+    recommendedDivision: 'mens',
+    preset: TOUR_OF_POYANG_2026_PRESET,
+  },
+  {
+    id: TOUR_OF_POLAND_2026_PRESET.id,
+    shortLabel: 'Tour of Poland (6 Stages)',
+    badgeEmoji: '🇵🇱',
+    description: '6-stage Polish tour from Koszalin & Szczecin through Karkonosze to the Tatra Mountains summit finale',
+    recommendedDivision: 'mens',
+    preset: TOUR_OF_POLAND_2026_PRESET,
   },
   {
     id: TOUR_DE_KYUSHU_PRESET.id,
@@ -1003,7 +1277,12 @@ export function buildCourseRouteFromGpxXml(
   });
   const defaultTheme: RouteTheme = contextTheme || detectedSectors[0]?.theme || 'classic';
   const themedSectors =
-    contextTheme === 'gyeongnam' || contextTheme === 'kyushu' || contextTheme === 'croatia'
+    contextTheme === 'gyeongnam' ||
+    contextTheme === 'kyushu' ||
+    contextTheme === 'croatia' ||
+    contextTheme === 'poyang' ||
+    contextTheme === 'poland' ||
+    contextTheme === 'france'
       ? detectedSectors.map((sector) => ({ ...sector, theme: contextTheme }))
       : detectedSectors;
 
@@ -1135,7 +1414,14 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
     name: stage.name,
     gpxUrl: stage.gpxUrl,
   });
-  if (stageTheme === 'gyeongnam' || stageTheme === 'kyushu' || stageTheme === 'croatia') {
+  if (
+    stageTheme === 'gyeongnam' ||
+    stageTheme === 'kyushu' ||
+    stageTheme === 'croatia' ||
+    stageTheme === 'poyang' ||
+    stageTheme === 'poland' ||
+    stageTheme === 'france'
+  ) {
     built = {
       ...built,
       theme: stageTheme,
@@ -1354,6 +1640,74 @@ export function createTourLockedRosterFromTeamSelection(
     divisionArg ?? selection.division ?? inferDivisionFromRiderId(selection.riderIds[0]);
   const riders = createCustomTeamPeloton(selection, division);
   return lockTourRidersFromPeloton(riders);
+}
+
+/**
+ * Synchronizes a StageRaceSaveData's lockedRoster, riderStats, playerRiderId, and focusedRiderId
+ * when the player adjusts squad roles, targets, or Domestique Mode before a stage.
+ */
+export function syncStageRaceSaveWithTeamSelection(
+  saveData: StageRaceSaveData,
+  selection: StageRaceTeamSelection
+): StageRaceSaveData {
+  const effectiveLeaderCount = getEffectiveLeaderCount(selection);
+  const thirdTarget = selection.thirdLeaderTarget || 'kom';
+  const canonicalSlotIds = selection.riderIds.map((id) => resolveCanonicalRiderId(id));
+  const resolvedPlayerProId = getResolvedPlayerRiderIdInSelection(selection);
+
+  let nextFocusedRiderId = saveData.focusedRiderId;
+  const nextLockedRoster = saveData.lockedRoster.map((def) => {
+    const isUserSquad =
+      def.isUserTeam ?? (def.team === selection.teamName || def.isPlayer);
+    if (!isUserSquad) {
+      return def;
+    }
+    const defCanonicalId = resolveCanonicalRiderId(def.proId || def.id);
+    const slotIdx = canonicalSlotIds.findIndex((id) => id === defCanonicalId);
+    const effectiveIdx = slotIdx >= 0 ? slotIdx : 4;
+    const role = getTeamRoleForSlot(effectiveIdx, effectiveLeaderCount);
+    const target =
+      role === 'leader'
+        ? selection.leaderTarget
+        : role === 'secondary-leader'
+        ? selection.secondaryLeaderTarget
+        : role === 'third-leader'
+        ? thirdTarget
+        : undefined;
+    const isPlayer = defCanonicalId === resolvedPlayerProId;
+    if (isPlayer) {
+      nextFocusedRiderId = def.id;
+    }
+    return {
+      ...def,
+      isUserTeam: true,
+      isPlayer,
+      teamRole: role,
+      teamTarget: target,
+    };
+  });
+
+  const nextRiderStats: Record<string, RiderTourStats> = { ...saveData.riderStats };
+  for (const def of nextLockedRoster) {
+    if (def.isUserTeam && nextRiderStats[def.id]) {
+      nextRiderStats[def.id] = {
+        ...nextRiderStats[def.id],
+        isPlayer: def.isPlayer,
+        isUserTeam: true,
+        teamRole: def.teamRole,
+        teamTarget: def.teamTarget,
+      };
+    }
+  }
+
+  return {
+    ...saveData,
+    playerRiderId: resolvedPlayerProId || saveData.playerRiderId,
+    focusedRiderId: nextFocusedRiderId,
+    teamSelection: selection,
+    lockedRoster: nextLockedRoster,
+    riderStats: nextRiderStats,
+  };
 }
 
 /**
@@ -2110,11 +2464,27 @@ export function loadStageRace(
       parsed.version !== 1 ||
       !parsed.tour ||
       !Array.isArray(parsed.tour.stages) ||
+      parsed.tour.stages.length === 0 ||
+      !Array.isArray(parsed.completedStages) ||
+      typeof parsed.currentStageIndex !== 'number' ||
+      !Number.isFinite(parsed.currentStageIndex) ||
       !Array.isArray(parsed.lockedRoster) ||
+      parsed.lockedRoster.length === 0 ||
       !parsed.riderStats
     ) {
       return null;
     }
+    const validStages = parsed.tour.stages.every(
+      (s) =>
+        Boolean(s) &&
+        (!s.route ||
+          (Array.isArray(s.route.sectors) &&
+            s.route.sectors.length > 0 &&
+            typeof s.route.totalDistanceKm === 'number' &&
+            Number.isFinite(s.route.totalDistanceKm) &&
+            s.route.totalDistanceKm > 0))
+    );
+    if (!validStages) return null;
     return {
       ...parsed,
       division: parsed.division ?? inferTourDivision(parsed),

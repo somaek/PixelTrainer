@@ -11,6 +11,7 @@ import {
   assignDefaultJobsToSquad,
   assignHiddenAiJobsToPeloton,
   getAvailableDomestiqueStageJobs,
+  getAvailableLeaderStageJobs,
 } from './stageTactics.ts';
 import { buildDefaultStageRaceTeamSelection, createCustomTeamPeloton } from './roster.ts';
 import { buildRouteFromSectors, setActiveRoute } from './track.ts';
@@ -218,7 +219,7 @@ test('Protect GC marks rivals within +/-4 GC ranks and ignores distant unthreate
   directGcRival.distance = 10018;
   const gThreat = partitionPelotonGroups(peloton, []);
   const decMark = updateAiRiderDecisions(leader, peloton, gThreat, 0.2, 'sit-in', banners);
-  assert.ok(decMark.role === 'attack' || decMark.role === 'chase');
+  assert.ok(decMark.role === 'attack' || decMark.role === 'bridge' || decMark.role === 'follow-attack');
 
   // Now switch leader to 'gain-gc':
   // On flat sector s1, conserves energy in draft; once inside biggest climb s3 (Monte Bello 20-28km), launches decisive climb attack!
@@ -273,7 +274,7 @@ test('Breakaway, Mark GC/KOM, Earn Sprint Points, and Mid-Stage Snapshot persist
   l2.distance = 17900;
   const gSplitSpr = partitionPelotonGroups(peloton, []);
   const decSprBridge = updateAiRiderDecisions(l2, peloton, gSplitSpr, 0.2, 'sit-in', banners);
-  assert.equal(decSprBridge.role, 'chase');
+  assert.equal(decSprBridge.role, 'bridge');
 
   // 2) Breakaway domestique attacks in pack after rollout
   peloton.forEach((r, idx) => {
@@ -481,11 +482,15 @@ test('Attack reactions in multi-team peloton exclude protect-leader domestiques 
 
   assert.equal(rx.isDangerous, true);
   assert.ok(!rx.reactingRiderIds.includes(aiProtector.id), 'Protect-leader AI domestique must not jump after attacks');
-  assert.notEqual(aiProtector.targetRole, 'chase', 'Protect-leader AI domestique must not launch 132% CP chase');
+  assert.notEqual(aiProtector.targetRole, 'bridge', 'Protect-leader AI domestique must not launch 132% CP bridge');
+  assert.notEqual(aiProtector.targetRole, 'follow-attack', 'Protect-leader AI domestique must not launch follow-attack');
 
-  // Verify no more than 2 controlling pacers respond in chase/pull across the whole 30-rider peloton
+  // Verify no more than 2 controlling pacers respond in bridge/follow/pull across the whole 30-rider peloton
   const chasingDoms = peloton.filter(
-    (r) => !r.isPlayer && r.stageJob === 'protect-leader' && r.targetRole === 'chase'
+    (r) =>
+      !r.isPlayer &&
+      r.stageJob === 'protect-leader' &&
+      (r.targetRole === 'bridge' || r.targetRole === 'follow-attack')
   );
   assert.equal(chasingDoms.length, 0, 'Pack protectors remain sheltered around their leaders');
 });
@@ -904,14 +909,14 @@ test('Second-half race domestique rules: sit in if leader is in G1; bridge if le
   // After 60s outside Group 1 -> domestique bridges up to help leader
   updateGroup1LeaderTracking(peloton, gSplit3, 45.0);
   const decAfter60s = updateAiRiderDecisions(dom, peloton, gSplit3, 1.0, 'sit-in', banners);
-  assert.equal(decAfter60s.role, 'chase', 'Domestique bridges up to G2+ leader >=60s after dropping');
+  assert.equal(decAfter60s.role, 'bridge', 'Domestique bridges up to G2+ leader >=60s after dropping');
 
   // Case 3: Leader was NEVER in Group 1 (!wasInGroup1) -> domestique bridges immediately without 60s wait
   leader.wasInGroup1 = false;
   leader.outsideGroup1Seconds = 5;
   dom.chaseCooldown = 0;
   const decNeverG1 = updateAiRiderDecisions(dom, peloton, gSplit3, 1.0, 'sit-in', banners);
-  assert.equal(decNeverG1.role, 'chase', 'Domestique bridges immediately when G2+ leader was never in Group 1');
+  assert.equal(decNeverG1.role, 'bridge', 'Domestique bridges immediately when G2+ leader was never in Group 1');
 });
 
 test('Early-race GC-distant domestiques are not chased by GC peloton, only joined by breakaway domestiques', () => {
@@ -948,7 +953,12 @@ test('Early-race GC-distant domestiques are not chased by GC peloton, only joine
 
   assert.equal(rx.isDangerous, false, 'Early-race GC-distant domestique should not trigger dangerous peloton chase');
   assert.ok(rx.reactingRiderIds.includes(breakMate.id), 'AI breakaway domestique can jump to join early move');
-  const gcChasers = peloton.filter((r) => r.id !== attacker.id && r.teamRole !== 'domestique' && r.targetRole === 'chase');
+  const gcChasers = peloton.filter(
+    (r) =>
+      r.id !== attacker.id &&
+      r.teamRole !== 'domestique' &&
+      (r.targetRole === 'bridge' || r.targetRole === 'follow-attack')
+  );
   assert.equal(gcChasers.length, 0, 'GC contenders do not chase early GC-distant domestiques');
 });
 
@@ -1300,6 +1310,53 @@ test('Global race-time comment cooldown enforces 120s (2 minutes) across all rid
   void riderA;
   void banners;
 });
+
+test('Sprint/KOM leaders can select breakaway in tactics, and high-GC breakaway leaders remain marked by rivals', () => {
+  const sprintLeaderJobs = getAvailableLeaderStageJobs('sprint').map((o) => o.id);
+  const komLeaderJobs = getAvailableLeaderStageJobs('kom').map((o) => o.id);
+  const gcLeaderJobs = getAvailableLeaderStageJobs('gc').map((o) => o.id);
+
+  assert.ok(sprintLeaderJobs.includes('breakaway'), 'Sprint target leader can choose Go in the Breakaway');
+  assert.ok(komLeaderJobs.includes('breakaway'), 'KOM target leader can choose Go in the Breakaway');
+  assert.equal(gcLeaderJobs.includes('breakaway'), false, 'GC target leader should not have breakaway leader job');
+
+  const { route, banners } = buildMountainStageWithBanners();
+  setActiveRoute(route);
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const peloton = createCustomTeamPeloton(selection);
+  applyStageJobsToPeloton(peloton, {}, route, undefined, banners);
+
+  // Set secondary/AI leader to Sprint breakaway with high GC standing (gcRank = 2, 18s back)
+  const sprintGcBreakLeader = peloton.find((r) => !r.isUserTeam && r.teamRole === 'leader')!;
+  sprintGcBreakLeader.stageJob = 'breakaway';
+  sprintGcBreakLeader.gcRank = 2;
+  sprintGcBreakLeader.gcTimeGapSeconds = 18;
+  sprintGcBreakLeader.rating = 34; // Even if rating weren't elevated, top-10 GC threat flags them!
+
+  const marker = peloton.find(
+    (r) => !r.isUserTeam && r.team !== sprintGcBreakLeader.team && (r.teamRole === 'leader' || r.stageJob === 'mark-gc')
+  )!;
+  marker.stageJob = 'mark-gc';
+  marker.gcRank = 1;
+
+  // High-GC breakaway leader must still be flagged as dangerous and marked by GC rivals
+  assert.equal(isDangerousAttacker(sprintGcBreakLeader, 0.15, peloton), true, 'High-GC leader in breakaway is dangerous even early');
+  assert.equal(isMarkedRivalForJob(marker, sprintGcBreakLeader), true, 'GC rival still marks high-GC Sprint/KOM breakaway leader');
+
+  // Breakaway leader also actively attacks/contests upcoming Sprint/KOM banner when approaching it
+  const komBanner = banners.find((b) => b.type === 'kom')!;
+  peloton.forEach((r, idx) => {
+    r.distance = komBanner.distanceKm * 1000 - 300 - idx * 0.4;
+    r.wPrimeBal = r.wPrimeMax;
+    r.attackCooldown = 0;
+    r.targetRole = 'draft';
+  });
+  sprintGcBreakLeader.distance = komBanner.distanceKm * 1000 - 299;
+  const gBanner = partitionPelotonGroups(peloton, []);
+  const decBanner = updateAiRiderDecisions(sprintGcBreakLeader, peloton, gBanner, 0.2, 'sit-in', banners);
+  assert.equal(decBanner.role, 'attack', 'Sprint/KOM breakaway leader contests upcoming KOM/Sprint banner');
+});
+
 
 
 

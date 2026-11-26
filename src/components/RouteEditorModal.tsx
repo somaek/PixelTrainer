@@ -18,6 +18,9 @@ import {
   precomputeGpxTrackPoints,
   smoothElevationProfile,
   segmentProfileIntoSectors,
+  detectGpxLoop,
+  buildMultiLapRoute,
+  MAX_GPX_LAPS,
   GpxParsedTrack,
   SmoothedPoint,
 } from '../game/gpxParser.ts';
@@ -172,6 +175,36 @@ export const THEME_OPTIONS: Array<{
     skyTo: '#bae6fd',
     landColor: '#a49540',
     accentHex: '#a49540',
+  },
+  {
+    id: 'poyang',
+    label: 'Poyang Lake (Jiangxi)',
+    shortLabel: 'Poyang',
+    description: 'Misty Lushan peaks, turquoise Poyang Lake, lakeside pagoda, terraced tea hills, Hui villages & bamboo groves',
+    skyFrom: '#0369a1',
+    skyTo: '#bae6fd',
+    landColor: '#2d7b2b',
+    accentHex: '#0d9488',
+  },
+  {
+    id: 'poland',
+    label: 'Poland Tatras & Podhale',
+    shortLabel: 'Poland',
+    description: 'Granite Tatra peaks, medieval castle, wooden Zakopane chalets, red-brick church, golden wheat & silver birches',
+    skyFrom: '#0284c7',
+    skyTo: '#e0f2fe',
+    landColor: '#2b7423',
+    accentHex: '#dc143c',
+  },
+  {
+    id: 'france',
+    label: 'Tour de France (TDFF)',
+    shortLabel: 'France TDFF',
+    description: 'Mont Ventoux observatory & French Alps, Burgundy vineyards, Provençal lavender, sunflowers & limestone château',
+    skyFrom: '#0369a1',
+    skyTo: '#fef3c7',
+    landColor: '#2f6707',
+    accentHex: '#eab308',
   },
 ];
 
@@ -454,6 +487,14 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
         theme: defaultTheme,
         ...(parsed.startCoord ? { startCoord: parsed.startCoord } : {}),
         ...(parsed.finishCoord ? { finishCoord: parsed.finishCoord } : {}),
+        ...(parsed.isLoop
+          ? {
+              isLoop: true,
+              loopGapMeters: parsed.loopGapMeters,
+              lapCount: 1,
+              singleLapDistanceKm: totalKm,
+            }
+          : {}),
         gpxTrackPoints: precomputeGpxTrackPoints(parsed.points),
         gpxProfile: {
           smoothingWindowMeters: smoothingWindow,
@@ -749,6 +790,26 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     finishKomCategory,
     locationMeta,
   ]);
+
+  const loopInfo = useMemo(
+    () => detectGpxLoop(livePreviewRoute || workingRoute),
+    [livePreviewRoute, workingRoute]
+  );
+
+  const handleChangeLapCount = (nextLaps: number) => {
+    const source = livePreviewRoute || workingRoute;
+    if (!source) return;
+    const clamped = Math.max(1, Math.min(MAX_GPX_LAPS, Math.round(nextLaps)));
+    const nextRoute = buildMultiLapRoute(source, clamped);
+    setWorkingRoute(nextRoute);
+    setWorkingSectors(nextRoute.sectors);
+    setStageTitle(nextRoute.name);
+    if (Array.isArray(nextRoute.feedStationsKm)) {
+      setFeedStationsKm(nextRoute.feedStationsKm);
+    }
+    setSelectedSectorIndex((prev) => Math.min(prev, Math.max(0, nextRoute.sectors.length - 1)));
+    setSaveNotice(null);
+  };
 
   const routeNutrition = useMemo(() => {
     if (!livePreviewRoute) return null;
@@ -1646,6 +1707,73 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                       </div>
                     );
                   })()}
+
+                  {/* Loop Circuit Laps Control (shown automatically when GPX course is a closed loop) */}
+                  {loopInfo.isLoop && workingRoute && (
+                    <div
+                      data-testid="route-editor-loop-laps"
+                      className="pt-2.5 border-t border-stone-800 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                        <span className="font-pixel text-[11px] px-1.5 py-0.5 bg-emerald-900/90 text-emerald-200 border border-emerald-600/70">
+                          LOOP CIRCUIT
+                        </span>
+                        <span className="text-stone-300 font-semibold">
+                          {(workingRoute.singleLapDistanceKm || loopInfo.singleLapDistanceKm).toFixed(2)} km / lap
+                        </span>
+                        <span className="text-stone-500">
+                          (Start–finish {loopInfo.gapMeters}m apart)
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                        <span className="text-stone-400 font-bold uppercase text-[11px] mr-0.5">Laps:</span>
+                        <button
+                          type="button"
+                          data-testid="route-editor-laps-dec"
+                          onClick={() => handleChangeLapCount((workingRoute.lapCount || 1) - 1)}
+                          disabled={(workingRoute.lapCount || 1) <= 1}
+                          className="w-7 h-7 bg-stone-800 hover:bg-stone-700 disabled:opacity-40 text-amber-200 font-bold border border-stone-600 cursor-pointer"
+                        >
+                          −
+                        </button>
+                        <span
+                          data-testid="route-editor-laps-value"
+                          className="min-w-[2.2rem] text-center font-bold text-amber-300 text-sm"
+                        >
+                          {workingRoute.lapCount || 1}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="route-editor-laps-inc"
+                          onClick={() => handleChangeLapCount((workingRoute.lapCount || 1) + 1)}
+                          disabled={(workingRoute.lapCount || 1) >= MAX_GPX_LAPS}
+                          className="w-7 h-7 bg-stone-800 hover:bg-stone-700 disabled:opacity-40 text-amber-200 font-bold border border-stone-600 cursor-pointer"
+                        >
+                          +
+                        </button>
+                        <div className="flex items-center gap-1 ml-1">
+                          {[1, 2, 3, 5, 10].map((preset) => {
+                            const active = (workingRoute.lapCount || 1) === preset;
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => handleChangeLapCount(preset)}
+                                className={`px-2 py-1 text-[11px] font-bold border cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-amber-500 text-stone-950 border-amber-300'
+                                    : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
+                                }`}
+                              >
+                                {preset}x
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/* GPX Smoothing & Segment Granularity (when raw GPX points are active) */}
                   {gpxParsed && (

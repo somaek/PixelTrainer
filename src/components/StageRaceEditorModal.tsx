@@ -434,30 +434,54 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1 flex-wrap">
-              {STAGE_RACE_PRESETS.map((item) => {
-                const isActivePreset = tour.id === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleSelectPreset(item.preset)}
-                    className={`pixel-btn text-xs py-1.5 px-2.5 font-bold cursor-pointer transition-colors whitespace-nowrap ${
-                      isActivePreset
-                        ? 'bg-amber-950 text-amber-200 border-amber-950'
-                        : 'bg-amber-300 hover:bg-amber-200 text-stone-950'
-                    }`}
-                    title={
-                      isActivePreset
-                        ? `${item.description} (click to reload default GPX)`
-                        : item.description
-                    }
+            {(() => {
+              const activePresetEntry = STAGE_RACE_PRESETS.find((item) => item.id === tour.id);
+              return (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <label
+                    htmlFor="stage-race-preset-select"
+                    className="font-pixel text-[10px] text-amber-900 uppercase tracking-wider whitespace-nowrap"
                   >
-                    {item.badgeEmoji} {item.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
+                    TOUR:
+                  </label>
+                  <select
+                    id="stage-race-preset-select"
+                    data-testid="stage-race-preset-select"
+                    aria-label="Select Stage Race Tour"
+                    value={activePresetEntry ? activePresetEntry.id : '__custom__'}
+                    onChange={(e) => {
+                      const chosen = STAGE_RACE_PRESETS.find((item) => item.id === e.target.value);
+                      if (chosen) handleSelectPreset(chosen.preset);
+                    }}
+                    title={activePresetEntry?.description || 'Select a stage race preset'}
+                    className="pixel-btn text-xs py-1.5 pl-2.5 pr-7 font-bold bg-amber-300 hover:bg-amber-200 text-stone-950 border-2 border-amber-950 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-600 max-w-[270px] sm:max-w-[310px]"
+                  >
+                    {!activePresetEntry && (
+                      <option value="__custom__" disabled>
+                        ★ Custom Tour ({tour.stages.length} Stages)
+                      </option>
+                    )}
+                    {STAGE_RACE_PRESETS.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.badgeEmoji} {item.shortLabel}
+                        {item.recommendedDivision === 'womens' ? " · Women's" : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {activePresetEntry && (
+                    <button
+                      type="button"
+                      data-testid="stage-race-reload-preset-btn"
+                      onClick={() => handleSelectPreset(activePresetEntry.preset)}
+                      title={`Reload default GPX stages for ${activePresetEntry.shortLabel}`}
+                      className="pixel-btn text-xs py-1.5 px-2.5 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      ↻ Reload
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             <button
               type="button"
               onClick={() => {
@@ -518,6 +542,96 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 </div>
                 <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
                   Trogir · Pag – Novalja · Labin · Kršan – Rijeka · Ozalj – Sveta Nedelja · Zagreb
+                </div>
+              </div>
+            </div>
+          )}
+          {tour.id === 'tour-of-poyang-2026' && (
+            <div
+              data-testid="tour-of-poyang-banner"
+              className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2d7b2b] h-24 sm:h-28"
+            >
+              <img
+                src="/assets/backgrounds/poyang/far.png"
+                alt=""
+                className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+              />
+              <img
+                src="/assets/backgrounds/poyang/mid.png"
+                alt="Tour of Poyang 2026 - Poyang Lake & Jiangxi Mountains"
+                className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-pixel text-[10px] bg-red-700 text-amber-200 border border-amber-400 px-1.5 py-0.5">
+                    🇨🇳 TOUR OF POYANG 2026
+                  </span>
+                  <span className="font-pixel text-[10px] text-amber-300">
+                    10 STAGES · POYANG LAKE &amp; JIANGXI MOUNTAINS
+                  </span>
+                </div>
+                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
+                  Chongyi · Anyuan – Sanbaishan · Guangchang · Zixi · Longhushan · Yongfeng · Xinyu · Tonggu · Nanchang · Pengze
+                </div>
+              </div>
+            </div>
+          )}
+          {tour.id === 'tour-of-poland-2026' && (
+            <div
+              data-testid="tour-of-poland-banner"
+              className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-600 via-sky-300 to-[#2b7423] h-24 sm:h-28"
+            >
+              <img
+                src="/assets/backgrounds/poland/far.png"
+                alt=""
+                className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+              />
+              <img
+                src="/assets/backgrounds/poland/mid.png"
+                alt="Tour of Poland 2026 - Tatra Mountains & Podhale"
+                className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-pixel text-[10px] bg-red-700 text-white border border-white/80 px-1.5 py-0.5">
+                    🇵🇱 TOUR OF POLAND 2026
+                  </span>
+                  <span className="font-pixel text-[10px] text-amber-300">
+                    6 STAGES · BALTIC PLAINS, KARKONOSZE &amp; TATRA SUMMIT
+                  </span>
+                </div>
+                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
+                  Polanów – Koszalin · Goleniów – Szczecin · Zielona Góra · Sosnówka · Leśnica · Kościelisko – Sierockie
+                </div>
+              </div>
+            </div>
+          )}
+          {tour.id === 'tour-de-france-femmes-2026' && (
+            <div
+              data-testid="tdff-2026-banner"
+              className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2f6707] h-24 sm:h-28"
+            >
+              <img
+                src="/assets/backgrounds/france/far.png"
+                alt=""
+                className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+              />
+              <img
+                src="/assets/backgrounds/france/mid.png"
+                alt="Tour de France Femmes 2026 - Mont Ventoux, Vineyards & French Alps"
+                className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-pixel text-[10px] bg-yellow-400 text-stone-950 border border-amber-950 px-1.5 py-0.5">
+                    🇫🇷 TDFF 2026
+                  </span>
+                  <span className="font-pixel text-[10px] text-amber-200">
+                    9 STAGES · LAUSANNE, BURGUNDY, MONT VENTOUX HC &amp; NICE
+                  </span>
+                </div>
+                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
+                  Lausanne · Genève · Poligny · Dijon · Beaujolais · Tournon · Mont Ventoux · Nice
                 </div>
               </div>
             </div>

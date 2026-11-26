@@ -1,0 +1,858 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  CourseBanner,
+  PelotonGroup,
+  RiderState,
+  StageTacticalProfile,
+  TacticalRole,
+  TeamOrder,
+} from './types.ts';
+import {
+  calculateTacticalWattage,
+  getDesignatedControllingPacerIdsForGroup,
+  getPelotonGroupLookup,
+} from './drafting.ts';
+import {
+  getLeadOutTargetLeader,
+  getLeadOutTrainRiders,
+  isMarkedRivalForJob,
+  shouldProtectorDropBack,
+} from './ai.ts';
+import {
+  DOMESTIQUE_STAGE_JOB_OPTIONS,
+} from './stageTactics.ts';
+import { isLeaderTeamRole } from './roster.ts';
+
+export type DomestiqueOrderUrgency = 'normal' | 'action' | 'urgent' | 'recover';
+
+export interface DomestiqueDsOrder {
+  id: string;
+  directiveTitle: string;
+  roleBadge: string;
+  targetRole: TacticalRole;
+  targetWatts: number;
+  pctCp: number;
+  zoneLabel: string;
+  message: string;
+  urgency: DomestiqueOrderUrgency;
+  jobBadge: string;
+  jobTitle: string;
+  leaderLabel: string;
+  leaderStatusText: string;
+}
+
+export interface EvaluateDomestiqueDsOrderParams {
+  player: RiderState | undefined;
+  allRiders: RiderState[];
+  groups: PelotonGroup[];
+  playerTeamOrder?: TeamOrder;
+  totalDistanceKm?: number;
+  stageProfile?: StageTacticalProfile;
+  routeBanners?: CourseBanner[];
+  isNeutralized?: boolean;
+  neutralPaceCarWatts?: number;
+  neutralRemainingKm?: number;
+}
+
+function getLastName(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  return parts[parts.length - 1] || name;
+}
+
+function getRoleShortPrefix(role?: RiderState['teamRole']): string {
+  if (role === 'leader') return 'L1';
+  if (role === 'secondary-leader') return 'L2';
+  if (role === 'third-leader') return 'L3';
+  return 'LDR';
+}
+
+function formatZoneForPctCp(pctCp: number, role: TacticalRole): string {
+  if (role === 'recover' || pctCp < 62) return 'Z1 Recovery';
+  if (pctCp < 78) return 'Z2 Endurance';
+  if (pctCp < 92) return 'Z3 Tempo';
+  if (pctCp <= 106) return 'Z4 Threshold';
+  if (pctCp <= 122) return 'Z5 VO2Max';
+  return 'Z6 Anaerobic';
+}
+
+function getAssignedProtectedLeader(
+  player: RiderState,
+  allRiders: RiderState[]
+): RiderState | undefined {
+  const teamLeaders = allRiders.filter(
+    (r) =>
+      r.id !== player.id &&
+      r.team === player.team &&
+      isLeaderTeamRole(r.teamRole) &&
+      !r.hasFinished
+  );
+  if (player.stageJob === 'protect-leader') {
+    return teamLeaders.find((r) => r.teamRole === 'leader') || teamLeaders[0];
+  }
+  if (player.stageJob === 'protect-secondary') {
+    return (
+      teamLeaders.find((r) => r.teamRole === 'secondary-leader') ||
+      teamLeaders.find((r) => r.teamRole === 'leader') ||
+      teamLeaders[0]
+    );
+  }
+  if (player.stageJob === 'protect-third') {
+    return (
+      teamLeaders.find((r) => r.teamRole === 'third-leader') ||
+      teamLeaders.find((r) => r.teamRole === 'secondary-leader') ||
+      teamLeaders.find((r) => r.teamRole === 'leader') ||
+      teamLeaders[0]
+    );
+  }
+  return undefined;
+}
+
+function resolveAnchorLeaderForDomestique(
+  player: RiderState,
+  allRiders: RiderState[]
+): RiderState | undefined {
+  const assigned = getAssignedProtectedLeader(player, allRiders);
+  if (assigned) return assigned;
+
+  const teamLeaders = allRiders.filter(
+    (r) =>
+      r.id !== player.id &&
+      r.team === player.team &&
+      isLeaderTeamRole(r.teamRole) &&
+      !r.hasFinished
+  );
+  return (
+    teamLeaders.find((r) => r.teamRole === 'leader') ||
+    teamLeaders.find((r) => r.teamRole === 'secondary-leader') ||
+    teamLeaders.find((r) => r.teamRole === 'third-leader') ||
+    teamLeaders[0]
+  );
+}
+
+function buildLeaderStatusSummary(
+  player: RiderState,
+  leader: RiderState | undefined,
+  myGroupIdx: number,
+  leaderGroupIdx: number
+): { leaderLabel: string; leaderStatusText: string } {
+  if (!leader) {
+    return {
+      leaderLabel: 'Team Leader',
+      leaderStatusText: 'In Peloton',
+    };
+  }
+  const prefix = getRoleShortPrefix(leader.teamRole);
+  const lastName = getLastName(leader.name);
+  const leaderLabel = `${prefix} ${lastName}`;
+  const signedGapM = Math.round(leader.distance - player.distance);
+
+  if (myGroupIdx !== -1 && myGroupIdx === leaderGroupIdx) {
+    const gapText =
+      Math.abs(signedGapM) <= 1
+        ? 'Right on wheel'
+        : signedGapM > 0
+        ? `${signedGapM}m ahead in group`
+        : `${Math.abs(signedGapM)}m behind in group`;
+    return {
+      leaderLabel,
+      leaderStatusText: `Same Grp (${gapText})`,
+    };
+  }
+
+  if (leaderGroupIdx !== -1 && myGroupIdx !== -1) {
+    if (leaderGroupIdx > myGroupIdx) {
+      return {
+        leaderLabel,
+        leaderStatusText: `Grp ${leaderGroupIdx + 1} behind (-${Math.abs(signedGapM)}m)`,
+      };
+    }
+    return {
+      leaderLabel,
+      leaderStatusText: `Grp ${leaderGroupIdx + 1} ahead (+${Math.abs(signedGapM)}m)`,
+    };
+  }
+
+  return {
+    leaderLabel,
+    leaderStatusText: signedGapM >= 0 ? `+${signedGapM}m ahead` : `${signedGapM}m behind`,
+  };
+}
+
+/**
+ * Evaluates the live Directeur Sportif (DS) tactical order for a player riding as a Domestique.
+ * Uses the exact same priority rules, thresholds, and wattage calculations as AI domestiques in ai.ts.
+ */
+export function evaluatePlayerDomestiqueDsOrder(
+  params: EvaluateDomestiqueDsOrderParams
+): DomestiqueDsOrder | null {
+  const {
+    player,
+    allRiders,
+    groups,
+    playerTeamOrder,
+    totalDistanceKm = 48.5,
+    stageProfile,
+    routeBanners = [],
+    isNeutralized = false,
+    neutralPaceCarWatts,
+    neutralRemainingKm,
+  } = params;
+
+  if (
+    !player ||
+    player.raceMode !== 'team' ||
+    player.teamRole !== 'domestique' ||
+    player.hasFinished
+  ) {
+    return null;
+  }
+
+  const lookup = getPelotonGroupLookup(allRiders, groups);
+  const myGroupIdx = lookup.groupIdxByRiderId.get(player.id) ?? -1;
+  const myGroup = myGroupIdx >= 0 ? groups[myGroupIdx] : undefined;
+  const myGroupRiders = myGroupIdx >= 0 ? lookup.groupRidersByIdx[myGroupIdx] ?? [] : [];
+
+  const assignedJob = player.stageJob || 'protect-leader';
+  const jobMeta =
+    DOMESTIQUE_STAGE_JOB_OPTIONS.find((opt) => opt.id === assignedJob) ||
+    DOMESTIQUE_STAGE_JOB_OPTIONS[0];
+
+  const anchorLeader = resolveAnchorLeaderForDomestique(player, allRiders);
+  const leaderGroupIdx = anchorLeader
+    ? (lookup.groupIdxByRiderId.get(anchorLeader.id) ?? -1)
+    : -1;
+  const { leaderLabel, leaderStatusText } = buildLeaderStatusSummary(
+    player,
+    anchorLeader,
+    myGroupIdx,
+    leaderGroupIdx
+  );
+
+  const cp = Math.max(100, player.criticalPower || 300);
+  const wPrimeRatio =
+    player.wPrimeMax && player.wPrimeMax > 0 ? player.wPrimeBal / player.wPrimeMax : 1.0;
+  const totalDistMeters = Math.max(1000, totalDistanceKm * 1000);
+  const distToGoMeters = Math.max(0, totalDistMeters - player.distance);
+  const raceProgress = Math.min(1, Math.max(0, player.distance / totalDistMeters));
+
+  const makeOrder = (spec: {
+    id: string;
+    directiveTitle: string;
+    roleBadge: string;
+    targetRole: TacticalRole;
+    targetWatts: number;
+    message: string;
+    urgency: DomestiqueOrderUrgency;
+    zoneOverride?: string;
+  }): DomestiqueDsOrder => {
+    const clampedWatts = Math.max(40, Math.round(spec.targetWatts));
+    const pctCp = Math.round((clampedWatts / cp) * 100);
+    return {
+      id: spec.id,
+      directiveTitle: spec.directiveTitle,
+      roleBadge: spec.roleBadge,
+      targetRole: spec.targetRole,
+      targetWatts: clampedWatts,
+      pctCp,
+      zoneLabel: spec.zoneOverride || formatZoneForPctCp(pctCp, spec.targetRole),
+      message: spec.message,
+      urgency: spec.urgency,
+      jobBadge: jobMeta.shortTag,
+      jobTitle: jobMeta.label,
+      leaderLabel,
+      leaderStatusText,
+    };
+  };
+
+  // 1. Neutralized start behind Pace Car
+  if (isNeutralized) {
+    const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+    const rolloutWatts = neutralPaceCarWatts
+      ? Math.min(draftEval.calculatedWatts, Math.round(cp * 0.78))
+      : draftEval.calculatedWatts;
+    const remText =
+      typeof neutralRemainingKm === 'number' ? `${neutralRemainingKm.toFixed(1)} km` : 'KM 0';
+    return makeOrder({
+      id: 'neutral-rollout',
+      directiveTitle: 'NEUTRALIZED ROLLOUT · HOLD WHEEL',
+      roleBadge: 'SIT IN · CONVOY',
+      targetRole: 'draft',
+      targetWatts: rolloutWatts,
+      urgency: 'normal',
+      message: `Hold position near ${leaderLabel} behind the Official Pace Car until ${remText}. Save energy for the flag drop.`,
+    });
+  }
+
+  // 2. Bonked or Critical W' Depletion (< 20% W' outside final 1.5km)
+  if (player.isBonked) {
+    return makeOrder({
+      id: 'bonk-recover',
+      directiveTitle: 'BONKED · SPIN EASY & RECOVER',
+      roleBadge: 'RECOVER · Z1',
+      targetRole: 'recover',
+      targetWatts: Math.round(cp * 0.60),
+      urgency: 'recover',
+      zoneOverride: 'Z1 Recovery',
+      message: `Your tank is empty! Spin easy in Z1 and take an energy gel if available until your legs come back.`,
+    });
+  }
+
+  if ((wPrimeRatio < 0.20 || player.isRecoveringWPrime) && distToGoMeters > 1500) {
+    const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+    return makeOrder({
+      id: 'wprime-recover',
+      directiveTitle: "LOW W' · TUCK INTO DRAFT TO RECHARGE",
+      roleBadge: 'SIT IN · RECOVER',
+      targetRole: 'draft',
+      targetWatts: Math.min(draftEval.calculatedWatts, Math.round(cp * 0.82)),
+      urgency: 'recover',
+      message: `Anaerobic W' is at ${Math.round(wPrimeRatio * 100)}%. Stop pulling and sit deep in the slipstream until W' recovers above 30%.`,
+    });
+  }
+
+  // 3. Protector Safety Rule: Never strand a protected leader behind!
+  // If assigned to protect L1/L2/L3 and positioned in a group AHEAD of that leader (outside final 800m), drop back at Z1.
+  const protectedLeader = getAssignedProtectedLeader(player, allRiders);
+  const protectedGroupIdx = protectedLeader
+    ? (lookup.groupIdxByRiderId.get(protectedLeader.id) ?? -1)
+    : -1;
+  const isSolo = !myGroup || myGroup.riderIds.length === 1;
+
+  if (
+    protectedLeader &&
+    shouldProtectorDropBack(
+      player,
+      protectedLeader,
+      lookup,
+      groups,
+      myGroupIdx,
+      isSolo,
+      distToGoMeters
+    )
+  ) {
+    const targetGrpSpeed =
+      protectedGroupIdx !== -1
+        ? groups[protectedGroupIdx]?.avgSpeed ?? protectedLeader.speed
+        : protectedLeader.speed;
+    const dropFactor = player.speed > targetGrpSpeed + 2.5 ? 0.45 : 0.60;
+    const protName = getLastName(protectedLeader.name);
+    const protPrefix = getRoleShortPrefix(protectedLeader.teamRole);
+    return makeOrder({
+      id: 'drop-back-protector',
+      directiveTitle: `DROP BACK FOR ${protPrefix} ${protName.toUpperCase()} · Z1`,
+      roleBadge: 'DROP BACK · Z1',
+      targetRole: 'recover',
+      targetWatts: Math.round(cp * dropFactor),
+      urgency: 'urgent',
+      zoneOverride: 'Z1 Drop-Back',
+      message: `${protPrefix} ${protName} is behind you! Ease off to Z1 along the shoulder and wait for ${protName}'s group immediately.`,
+    });
+  }
+
+  // 4. Second-Half Domestique Rules (raceProgress >= 0.50) when behind leader's group
+  if (
+    raceProgress >= 0.50 &&
+    anchorLeader &&
+    !anchorLeader.hasFinished &&
+    leaderGroupIdx !== -1 &&
+    myGroupIdx > leaderGroupIdx &&
+    (!playerTeamOrder || playerTeamOrder === 'sit-in')
+  ) {
+    if (leaderGroupIdx === 0) {
+      const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+      return makeOrder({
+        id: 'second-half-hold-g1',
+        directiveTitle: `HOLD WHEEL · ${leaderLabel.toUpperCase()} SAFE IN G1`,
+        roleBadge: 'SIT IN · CONSERVE',
+        targetRole: 'draft',
+        targetWatts: draftEval.calculatedWatts,
+        urgency: 'normal',
+        message: `${leaderLabel} is safely up in Group 1. Do not tow rival chasers up to the front group — sit in the wheels.`,
+      });
+    }
+
+    const leaderReadyForRescue =
+      !anchorLeader.wasInGroup1 || (anchorLeader.outsideGroup1Seconds ?? 0) >= 60.0;
+    if (leaderReadyForRescue && wPrimeRatio >= 0.35) {
+      const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+      return makeOrder({
+        id: 'second-half-rescue-bridge',
+        directiveTitle: `BRIDGE UP TO RESCUE ${leaderLabel.toUpperCase()}!`,
+        roleBadge: 'BRIDGE · RESCUE',
+        targetRole: 'bridge',
+        targetWatts: bridgeEval.calculatedWatts,
+        urgency: 'urgent',
+        message: `${leaderLabel} is stranded in Group ${leaderGroupIdx + 1} ahead of you! Bridge across now to pace them back toward the leaders.`,
+      });
+    }
+  }
+
+  // 5. Stepped just ahead of leader's group (<= 35m) under Sit-In / Pace / Lead-Out
+  if (
+    anchorLeader &&
+    leaderGroupIdx !== -1 &&
+    leaderGroupIdx > myGroupIdx &&
+    (playerTeamOrder === 'work' || playerTeamOrder === 'chase' || playerTeamOrder === 'sit-in') &&
+    player.distance - anchorLeader.distance <= 35.0
+  ) {
+    const waitWatts = Math.round(cp * 0.62);
+    return makeOrder({
+      id: 'wait-35m-leader',
+      directiveTitle: `EASE UP FOR ${leaderLabel.toUpperCase()} (-${Math.round(player.distance - anchorLeader.distance)}M)`,
+      roleBadge: 'EASE · WAIT',
+      targetRole: 'draft',
+      targetWatts: waitWatts,
+      urgency: 'action',
+      message: `You slipped slightly ahead of ${leaderLabel}'s wheel. Soft-pedal so ${leaderLabel} reconnects to your draft.`,
+    });
+  }
+
+  // 6. Active Squad Team Orders ([1] Pace, [3] Lead Out, [4] Break) when sharing group with squad leader
+  const sharesGroupWithLeader = Boolean(
+    anchorLeader && leaderGroupIdx !== -1 && myGroupIdx === leaderGroupIdx
+  );
+
+  if (myGroup && (sharesGroupWithLeader || leaderGroupIdx === -1)) {
+    if (playerTeamOrder === 'chase') {
+      const leadOutTarget =
+        getLeadOutTargetLeader({
+          teamName: player.team,
+          groupRiders: myGroupRiders,
+          focusedUserTeammate: anchorLeader,
+          upcomingBanners: routeBanners,
+          totalDistanceKm,
+        }) || anchorLeader;
+      const targetName = leadOutTarget ? getLastName(leadOutTarget.name) : 'Leader';
+      const trainRiders = getLeadOutTrainRiders(player.team, myGroupRiders, 2, true);
+      const trainIdx = trainRiders.findIndex((m) => m.id === player.id);
+      const leadOutHardRatio = distToGoMeters <= 3000 ? 1.16 : 1.14;
+
+      if (trainIdx === 0) {
+        const gapAhead = leadOutTarget ? player.distance - leadOutTarget.distance : 0;
+        const keepWheelHint =
+          gapAhead > 3.2
+            ? `Hold steady so ${targetName} stays locked on your rear wheel!`
+            : `Drive the Lead-Out train at the front with ${targetName} tucked directly in your slipstream!`;
+        return makeOrder({
+          id: 'leadout-pilot',
+          directiveTitle: `LEAD-OUT PILOT FOR ${targetName.toUpperCase()}`,
+          roleBadge: 'LEAD OUT · PILOT',
+          targetRole: 'pull',
+          targetWatts: Math.round(cp * (gapAhead > 3.4 ? 0.96 : leadOutHardRatio)),
+          urgency: 'urgent',
+          message: `You are the primary Lead-Out pilot (#1 in train). ${keepWheelHint}`,
+        });
+      }
+
+      if (trainIdx === 1) {
+        const pilotName = trainRiders[0] ? getLastName(trainRiders[0].name) : 'Pilot';
+        return makeOrder({
+          id: 'leadout-windbreaker',
+          directiveTitle: `LEAD-OUT WINDBREAKER FOR ${targetName.toUpperCase()}`,
+          roleBadge: 'LEAD OUT · #2',
+          targetRole: 'pull',
+          targetWatts: Math.round(cp * leadOutHardRatio),
+          urgency: 'urgent',
+          message: `You are #2 in the Lead-Out train! Pull hard in front of ${pilotName} to shelter ${targetName} for the sprint.`,
+        });
+      }
+
+      const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+      return makeOrder({
+        id: 'leadout-reserve',
+        directiveTitle: `HOLD DRAFT BEHIND LEAD-OUT TRAIN`,
+        roleBadge: 'SIT IN · RESERVE',
+        targetRole: 'draft',
+        targetWatts: Math.min(draftEval.calculatedWatts, Math.round(cp * 0.96)),
+        urgency: 'normal',
+        message: `2 teammates are forming the short Lead-Out train for ${targetName}. Stay tucked in the draft and stay ready to take over if needed.`,
+      });
+    }
+
+    if (playerTeamOrder === 'break') {
+      const canBridgeBreakAhead =
+        myGroupIdx > 0 &&
+        groups[0] &&
+        groups[0].riderIds.length <= 6 &&
+        groups[0].leadDistance - player.distance > 18 &&
+        groups[0].leadDistance - player.distance <= 400;
+
+      if (canBridgeBreakAhead && wPrimeRatio >= 0.45) {
+        const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+        return makeOrder({
+          id: 'break-bridge',
+          directiveTitle: 'TEAM BREAK ORDER · BRIDGE TO ESCAPE!',
+          roleBadge: 'BRIDGE · BREAK',
+          targetRole: 'bridge',
+          targetWatts: bridgeEval.calculatedWatts,
+          urgency: 'urgent',
+          message: `Team DS ordered a breakaway move! Bridge across the ${Math.round(groups[0].leadDistance - player.distance)}m gap to join Group 1.`,
+        });
+      }
+
+      return makeOrder({
+        id: 'break-launch',
+        directiveTitle: 'TEAM BREAK ORDER · LAUNCH ATTACK!',
+        roleBadge: 'ATTACK · BREAK',
+        targetRole: 'attack',
+        targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.45)),
+        urgency: 'urgent',
+        message: `Team DS called for an attack off the front! Surge hard above threshold to establish a breakaway for the squad.`,
+      });
+    }
+
+    if (playerTeamOrder === 'work') {
+      if (player.pacelinePhase === 'rotating-off') {
+        const dropEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+        return makeOrder({
+          id: 'pace-rotating-off',
+          directiveTitle: 'ROTATE OFF · SLOT BEHIND PACE TRAIN',
+          roleBadge: 'ROTATE OFF',
+          targetRole: 'pull',
+          targetWatts: dropEval.calculatedWatts,
+          urgency: 'normal',
+          message: `Pull turn complete. Drift back -2 km/h along the shoulder and slot cleanly behind the last working teammate.`,
+        });
+      }
+
+      const pState = myGroup.pacelineState;
+      const isActivePacePuller =
+        !pState ||
+        pState.activePullerId === player.id ||
+        player.pacelinePhase === 'pulling';
+
+      if (isActivePacePuller) {
+        const isChasingBreak =
+          myGroupIdx > 0 &&
+          groups[myGroupIdx - 1] &&
+          groups[myGroupIdx - 1].leadDistance - player.distance > 18;
+        const isClimbSector = player.currentGradient > 0.04;
+        const baseTrainRatio = isChasingBreak ? 0.98 : isClimbSector ? 0.98 : 0.93;
+        return makeOrder({
+          id: 'pace-pull-front',
+          directiveTitle: isChasingBreak
+            ? `PULL FRONT · CHASE DOWN BREAKAWAY`
+            : `PULL FRONT · SET TEMPO FOR ${leaderLabel.toUpperCase()}`,
+          roleBadge: 'PACE · FRONT PULL',
+          targetRole: 'pull',
+          targetWatts: Math.round(cp * baseTrainRatio),
+          urgency: 'action',
+          message: isChasingBreak
+            ? `Your turn on the nose! Hold a strong ${Math.round(baseTrainRatio * 100)}% CP tempo to reel in the group ahead without dropping ${leaderLabel}.`
+            : `Your turn on the front of the paceline! Set a smooth ${Math.round(baseTrainRatio * 100)}% CP tempo with ${leaderLabel} sheltered behind.`,
+        });
+      }
+
+      const queuePullEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+      return makeOrder({
+        id: 'pace-queue',
+        directiveTitle: 'HOLD PACE TRAIN QUEUE · PREPARE TO PULL',
+        roleBadge: 'PACE · IN LINE',
+        targetRole: 'pull',
+        targetWatts: queuePullEval.calculatedWatts,
+        urgency: 'normal',
+        message: `Hold your wheel in the team Pace rotation behind the active front puller and be ready to roll through when they swing off.`,
+      });
+    }
+  }
+
+  // 7. Stage-Job Specific Domestique Directives (identical to ai.ts JOB 1 - JOB 4)
+  // JOB 1: 'protect-leader' | 'protect-secondary' | 'protect-third'
+  if (
+    assignedJob === 'protect-leader' ||
+    assignedJob === 'protect-secondary' ||
+    assignedJob === 'protect-third'
+  ) {
+    const targetLeader = protectedLeader ?? anchorLeader;
+    const targetLeaderGrpIdx = targetLeader
+      ? (lookup.groupIdxByRiderId.get(targetLeader.id) ?? -1)
+      : -1;
+    const tName = targetLeader ? getLastName(targetLeader.name) : 'Leader';
+    const tPrefix = getRoleShortPrefix(targetLeader?.teamRole);
+
+    // Separated behind protected leader -> bridge back up!
+    if (
+      targetLeader &&
+      targetLeaderGrpIdx !== -1 &&
+      myGroupIdx > targetLeaderGrpIdx &&
+      wPrimeRatio >= 0.35
+    ) {
+      const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+      return makeOrder({
+        id: 'bridge-to-leader',
+        directiveTitle: `BRIDGE UP TO ${tPrefix} ${tName.toUpperCase()}!`,
+        roleBadge: 'BRIDGE · REJOIN',
+        targetRole: 'bridge',
+        targetWatts: bridgeEval.calculatedWatts,
+        urgency: 'urgent',
+        message: `You were split behind ${tPrefix} ${tName}'s group! Bridge across the gap now to resume protection duties.`,
+      });
+    }
+
+    // Check if our team is an elected controlling squad in a large pack and player is designated pacer
+    const isLargePack = myGroupIdx >= 0 ? (lookup.isTeamPelotonByIdx[myGroupIdx] ?? false) : false;
+    const controllingPacerIds =
+      myGroup && isLargePack
+        ? getDesignatedControllingPacerIdsForGroup(myGroup, allRiders, groups)
+        : new Set<string>();
+    if (myGroup && controllingPacerIds.has(player.id) && wPrimeRatio >= 0.30) {
+      const pullEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+      return makeOrder({
+        id: 'protect-controlling-pull',
+        directiveTitle: `PACE PELOTON FRONT FOR ${tPrefix} ${tName.toUpperCase()}`,
+        roleBadge: 'PULL · CONTROL',
+        targetRole: 'pull',
+        targetWatts: pullEval.calculatedWatts,
+        urgency: 'action',
+        message: `Our squad is controlling the peloton for ${tPrefix} ${tName}. Take steady turns at the front to keep the pack together.`,
+      });
+    }
+
+    // Default Protector Job: Escort right alongside protected leader in-pack
+    const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+    const signedGap = targetLeader ? player.distance - targetLeader.distance : 0;
+    let escortWatts = draftEval.calculatedWatts;
+    let posHint = `Stay glued right alongside ${tPrefix} ${tName} in the draft and shield them from the wind.`;
+    if (signedGap > 2.0) {
+      escortWatts = Math.max(Math.round(cp * 0.78), Math.round(draftEval.calculatedWatts * 0.90));
+      posHint = `You are ${Math.round(signedGap)}m ahead of ${tPrefix} ${tName}. Ease slightly to stay right by their shoulder.`;
+    } else if (signedGap < -3.5) {
+      escortWatts = Math.min(Math.round(cp * 0.96), draftEval.calculatedWatts + 22);
+      posHint = `Move up ${Math.round(Math.abs(signedGap))}m through the pack to position yourself next to ${tPrefix} ${tName}.`;
+    }
+
+    return makeOrder({
+      id: 'protect-escort',
+      directiveTitle: `SHIELD & ESCORT ${tPrefix} ${tName.toUpperCase()}`,
+      roleBadge: 'SIT IN · ESCORT',
+      targetRole: 'draft',
+      targetWatts: escortWatts,
+      urgency: 'normal',
+      message: posHint,
+    });
+  }
+
+  // JOB 2: 'breakaway'
+  if (assignedJob === 'breakaway') {
+    const inSmallFrontBreak = Boolean(myGroup && myGroupIdx === 0 && myGroupRiders.length <= 6);
+    if (inSmallFrontBreak) {
+      const pullEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+      return makeOrder({
+        id: 'breakaway-pull-escape',
+        directiveTitle: 'DRIVE THE BREAKAWAY PACELINE!',
+        roleBadge: 'ROTATE & PULL',
+        targetRole: 'pull',
+        targetWatts: pullEval.calculatedWatts,
+        urgency: 'action',
+        message: `You made the front breakaway (${myGroupRiders.length} riders)! Roll through smoothly and share turns so the peloton cannot catch you.`,
+      });
+    }
+
+    const canBridgeSmallBreak =
+      myGroupIdx > 0 &&
+      groups[0] &&
+      groups[0].riderIds.length <= 6 &&
+      groups[0].leadDistance - player.distance > 18 &&
+      groups[0].leadDistance - player.distance <= 380 &&
+      wPrimeRatio >= 0.48;
+
+    if (canBridgeSmallBreak) {
+      const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+      return makeOrder({
+        id: 'breakaway-bridge',
+        directiveTitle: 'BRIDGE ACROSS TO THE BREAKAWAY!',
+        roleBadge: 'BRIDGE · ESCAPE',
+        targetRole: 'bridge',
+        targetWatts: bridgeEval.calculatedWatts,
+        urgency: 'urgent',
+        message: `A ${groups[0].riderIds.length}-rider breakaway is ${Math.round(groups[0].leadDistance - player.distance)}m up the road! Bridge across now to get our jersey in the move.`,
+      });
+    }
+
+    if (myGroupIdx === 0 && myGroupRiders.length > 6 && wPrimeRatio >= 0.55 && distToGoMeters > 3000) {
+      return makeOrder({
+        id: 'breakaway-launch',
+        directiveTitle: 'ATTACK TO FORM THE BREAKAWAY!',
+        roleBadge: 'ATTACK · ESCAPE',
+        targetRole: 'attack',
+        targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.44)),
+        urgency: 'urgent',
+        message: `The peloton is still together and your stage job is Breakaway! Attack off the front when you have >55% W' to establish the escape.`,
+      });
+    }
+
+    const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+    return makeOrder({
+      id: 'breakaway-prep',
+      directiveTitle: 'RECOVER W\' & WATCH FOR BREAKAWAY MOVES',
+      roleBadge: 'SIT IN · READY',
+      targetRole: 'draft',
+      targetWatts: draftEval.calculatedWatts,
+      urgency: 'normal',
+      message: `Sit in the wheels to recharge W' above 55%, then jump on the next breakaway move off the front.`,
+    });
+  }
+
+  // JOB 3: 'mark-gc' | 'mark-kom'
+  if (assignedJob === 'mark-gc' || assignedJob === 'mark-kom') {
+    const markedRivals = allRiders
+      .filter((other) => isMarkedRivalForJob(player, other))
+      .sort((a, b) => {
+        if (assignedJob === 'mark-gc') {
+          return (a.gcRank ?? 999) - (b.gcRank ?? 999) || (b.rating ?? 0) - (a.rating ?? 0);
+        }
+        return (a.komRank ?? 999) - (b.komRank ?? 999) || (b.rating ?? 0) - (a.rating ?? 0);
+      });
+    const rivalLabel = assignedJob === 'mark-gc' ? 'GC Rival' : 'KOM Rival';
+
+    const attackingMarkedInGroup = myGroupRiders.find(
+      (r) =>
+        markedRivals.some((m) => m.id === r.id) &&
+        (r.targetRole === 'attack' ||
+          r.targetRole === 'bridge' ||
+          r.power > r.criticalPower * 1.18) &&
+        r.distance >= player.distance - 8
+    );
+
+    if (attackingMarkedInGroup && wPrimeRatio >= 0.30) {
+      const rName = getLastName(attackingMarkedInGroup.name);
+      return makeOrder({
+        id: 'mark-rival-attack',
+        directiveTitle: `MARK ${rName.toUpperCase()}'S ATTACK!`,
+        roleBadge: 'FOLLOW ATTACK',
+        targetRole: 'follow-attack',
+        targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.38)),
+        urgency: 'urgent',
+        message: `Marked ${rivalLabel} ${rName} is surging! Lock onto their rear wheel immediately and do not let them open a gap.`,
+      });
+    }
+
+    const escapedMarkedAhead = markedRivals.find((r) => {
+      const rGrp = lookup.groupIdxByRiderId.get(r.id) ?? -1;
+      return rGrp !== -1 && rGrp < myGroupIdx && r.distance - player.distance <= 360;
+    });
+
+    if (escapedMarkedAhead && wPrimeRatio >= 0.42) {
+      const rName = getLastName(escapedMarkedAhead.name);
+      const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+      return makeOrder({
+        id: 'mark-rival-bridge',
+        directiveTitle: `BRIDGE TO MARKED RIVAL ${rName.toUpperCase()}!`,
+        roleBadge: 'BRIDGE · MARK',
+        targetRole: 'bridge',
+        targetWatts: bridgeEval.calculatedWatts,
+        urgency: 'urgent',
+        message: `Marked ${rivalLabel} ${rName} slipped into a group ahead (+${Math.round(escapedMarkedAhead.distance - player.distance)}m). Bridge across to shadow them!`,
+      });
+    }
+
+    const markedInGroup = myGroupRiders.filter((r) =>
+      markedRivals.some((m) => m.id === r.id)
+    );
+    const topMarkedName = markedInGroup[0]
+      ? getLastName(markedInGroup[0].name)
+      : markedRivals[0]
+      ? getLastName(markedRivals[0].name)
+      : rivalLabel;
+    const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+    return makeOrder({
+      id: 'mark-rival-shadow',
+      directiveTitle: `SHADOW ${topMarkedName.toUpperCase()} · DO NOT PULL`,
+      roleBadge: 'SIT ON WHEEL',
+      targetRole: 'draft',
+      targetWatts: draftEval.calculatedWatts,
+      urgency: 'normal',
+      message: `Sit directly on ${topMarkedName}'s wheel and refuse to take turns at the front. Save your matches to cover any attack.`,
+    });
+  }
+
+  // JOB 4: 'go-for-win'
+  if (assignedJob === 'go-for-win') {
+    const inFinale =
+      raceProgress >= 0.72 ||
+      distToGoMeters <= 10000 ||
+      Boolean(
+        stageProfile?.biggestClimbStartKm != null &&
+          player.distance / 1000 >= stageProfile.biggestClimbStartKm - 0.5
+      );
+
+    if (distToGoMeters <= 1000) {
+      return makeOrder({
+        id: 'win-finale-sprint',
+        directiveTitle: 'FINAL KILOMETER · FULL SPRINT FOR THE WIN!',
+        roleBadge: 'SPRINT · MAX',
+        targetRole: 'attack',
+        targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.55)),
+        urgency: 'urgent',
+        message: `Inside the final kilometer with free-role privilege! Empty the tank and sprint for the stage victory!`,
+      });
+    }
+
+    if (inFinale) {
+      if (myGroupIdx > 0 && groups[0] && groups[0].leadDistance - player.distance <= 350 && wPrimeRatio >= 0.42) {
+        const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+        return makeOrder({
+          id: 'win-finale-bridge',
+          directiveTitle: 'BRIDGE TO LEAD GROUP FOR STAGE WIN!',
+          roleBadge: 'BRIDGE · WIN',
+          targetRole: 'bridge',
+          targetWatts: bridgeEval.calculatedWatts,
+          urgency: 'urgent',
+          message: `We are in the finale and Group 1 is ${Math.round(groups[0].leadDistance - player.distance)}m ahead! Bridge across to contest the stage win.`,
+        });
+      }
+
+      if (myGroup && myGroupIdx === 0 && myGroupRiders.length <= 5) {
+        const pullEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+        return makeOrder({
+          id: 'win-finale-escape-pull',
+          directiveTitle: 'DRIVE WINNING MOVE TO THE LINE!',
+          roleBadge: 'PULL · WIN MOVE',
+          targetRole: 'pull',
+          targetWatts: pullEval.calculatedWatts,
+          urgency: 'action',
+          message: `You are in the front winning selection (${myGroupRiders.length} riders)! Keep the pace high to hold off the chasers until the final sprint.`,
+        });
+      }
+
+      if (wPrimeRatio >= 0.55) {
+        return makeOrder({
+          id: 'win-finale-attack',
+          directiveTitle: 'FINALE · LAUNCH WINNING ATTACK!',
+          roleBadge: 'ATTACK · WIN',
+          targetRole: 'attack',
+          targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.45)),
+          urgency: 'urgent',
+          message: `You have the green light to go for the stage win! Look for an opening on the climb or run-in and launch a decisive attack.`,
+        });
+      }
+    }
+
+    const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+    return makeOrder({
+      id: 'win-conserve',
+      directiveTitle: 'HIDE IN WHEELS · SAVE LEGS FOR FINALE',
+      roleBadge: 'SIT IN · SAVE W\'',
+      targetRole: 'draft',
+      targetWatts: draftEval.calculatedWatts,
+      urgency: 'normal',
+      message: `You have a free role to go for the stage win today. Conserve W' and glycogen in the pack until the final 10 km / decisive climb.`,
+    });
+  }
+
+  // Fallback
+  const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+  return makeOrder({
+    id: 'default-escort',
+    directiveTitle: `HOLD POSITION NEAR ${leaderLabel.toUpperCase()}`,
+    roleBadge: 'SIT IN · DRAFT',
+    targetRole: 'draft',
+    targetWatts: draftEval.calculatedWatts,
+    urgency: 'normal',
+    message: `Stay sheltered in the peloton near ${leaderLabel} and wait for the next Team DS tactical call.`,
+  });
+}

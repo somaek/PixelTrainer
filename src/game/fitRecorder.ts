@@ -694,10 +694,31 @@ export function loadFitBackupFromStorage(
     if (
       parsed &&
       parsed.version === 1 &&
-      Array.isArray(parsed.records) &&
-      parsed.records.length > 0
+      typeof parsed.routeName === 'string' &&
+      Array.isArray(parsed.records)
     ) {
-      return parsed;
+      const validRecords = parsed.records.filter(
+        (r) =>
+          Boolean(r) &&
+          typeof r.timestampMs === 'number' &&
+          Number.isFinite(r.timestampMs) &&
+          typeof r.distanceMeters === 'number' &&
+          Number.isFinite(r.distanceMeters) &&
+          typeof r.speedMps === 'number' &&
+          Number.isFinite(r.speedMps) &&
+          typeof r.powerWatts === 'number' &&
+          Number.isFinite(r.powerWatts) &&
+          typeof r.cadenceRpm === 'number' &&
+          Number.isFinite(r.cadenceRpm) &&
+          typeof r.altitudeMeters === 'number' &&
+          Number.isFinite(r.altitudeMeters)
+      );
+      if (validRecords.length > 0) {
+        return {
+          ...parsed,
+          records: validRecords,
+        };
+      }
     }
   } catch {
     return null;

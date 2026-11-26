@@ -21,7 +21,9 @@ import {
   getCountryFlag,
   getEffectiveLeaderCount,
   getMaxEligibleTeamCount,
+  getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
+  getSelectedPlayerRoleInSquad,
   getTeamCountPresets,
   getTeamPalette,
   getTeamRoleForSlot,
@@ -29,6 +31,8 @@ import {
   inferCompetitionTargetFromPhenotype,
   isLeaderTeamRole,
   promoteRiderSlotInSelection,
+  setPlayerDomestiqueMode,
+  setPlayerRiderInSelection,
 } from '../game/roster.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import { soundManager } from '../game/audio.ts';
@@ -207,9 +211,23 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
     onChangeTeamSelection(promoteRiderSlotInSelection(teamSelection, fromIdx, toIdx));
   };
 
-  const handleDemoteSlot = (slotIdx: 1 | 2) => {
+  const handleDemoteSlot = (slotIdx: 0 | 1 | 2) => {
     soundManager.playClick();
     onChangeTeamSelection(demoteLeaderSlotInSelection(teamSelection, slotIdx));
+  };
+
+  const resolvedPlayerId = getResolvedPlayerRiderIdInSelection(teamSelection);
+  const playerRoleInSquad = getSelectedPlayerRoleInSquad(teamSelection);
+  const isDomestiqueMode = playerRoleInSquad === 'domestique';
+
+  const handleToggleDomestiqueMode = () => {
+    soundManager.playClick();
+    onChangeTeamSelection(setPlayerDomestiqueMode(teamSelection, !isDomestiqueMode));
+  };
+
+  const handleSetPlayerRider = (riderId: string) => {
+    soundManager.playClick();
+    onChangeTeamSelection(setPlayerRiderInSelection(teamSelection, riderId));
   };
 
   return (
@@ -405,20 +423,35 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
           <div className="w-full lg:w-[410px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
             {/* Step 3: Hierarchy & Targets */}
             <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-pixel text-[11px] text-amber-950 uppercase">
                   3. ROLES &amp; TARGETS ({effectiveLeaderCount}/3 LDR)
                 </span>
-                {selectedSquadRiders.length >= 2 && effectiveLeaderCount >= 2 && (
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => handlePromoteSlot(1, 0)}
-                    className="px-2 py-0.5 bg-amber-100 hover:bg-amber-200 border border-amber-800 text-xs font-mono font-bold cursor-pointer whitespace-nowrap"
-                    title="Swap Primary and Secondary Leaders"
+                    data-testid="toggle-domestique-mode-btn"
+                    onClick={handleToggleDomestiqueMode}
+                    className={`px-2 py-0.5 border text-xs font-mono font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                      isDomestiqueMode
+                        ? 'bg-emerald-700 text-white border-emerald-950 shadow-inner'
+                        : 'bg-stone-100 hover:bg-emerald-50 text-stone-800 border-stone-600'
+                    }`}
+                    title="Ride as a Domestique and receive live Team DS orders above the Squad HUD"
                   >
-                    ⇄ Swap L1 / L2
+                    {isDomestiqueMode ? '🛡️ Domestique Mode: ON' : '🛡️ Domestique Mode'}
                   </button>
-                )}
+                  {selectedSquadRiders.length >= 2 && effectiveLeaderCount >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => handlePromoteSlot(1, 0)}
+                      className="px-2 py-0.5 bg-amber-100 hover:bg-amber-200 border border-amber-800 text-xs font-mono font-bold cursor-pointer whitespace-nowrap"
+                      title="Swap Primary and Secondary Leaders"
+                    >
+                      ⇄ Swap L1 / L2
+                    </button>
+                  )}
+                </div>
               </div>
 
               {selectedSquadRiders.length === 0 ? (
@@ -433,6 +466,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                     const isL2 = slotRole === 'secondary-leader';
                     const isL3 = slotRole === 'third-leader';
                     const isLeader = isLeaderTeamRole(slotRole);
+                    const isYou = item.pro.id === resolvedPlayerId;
                     const domNumber = Math.max(1, idx - effectiveLeaderCount + 1);
                     const currentTarget = isL1
                       ? teamSelection.leaderTarget
@@ -464,14 +498,32 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                               <span className="font-bold text-stone-950 truncate">
                                 {item.pro.name}
                               </span>
+                              {isYou ? (
+                                <span
+                                  data-testid={`player-you-badge-slot-${idx}`}
+                                  className="px-1.5 py-0.5 bg-amber-400 text-stone-950 border border-amber-950 font-pixel text-[9px] shrink-0"
+                                >
+                                  YOU
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-testid={`set-player-rider-slot-${idx}`}
+                                  onClick={() => handleSetPlayerRider(item.pro.id)}
+                                  className="px-1.5 py-0.5 bg-white hover:bg-amber-100 text-stone-700 border border-stone-400 text-[10px] font-bold cursor-pointer shrink-0"
+                                  title="Ride as this squad member"
+                                >
+                                  Ride as YOU
+                                </button>
+                              )}
                             </div>
                             <div className="text-xs text-stone-600 truncate">
                               {item.pro.phenotype} · ★{item.rating.toFixed(1)}
                             </div>
                           </div>
 
-                          {!isL1 && (
-                            <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
+                            {!isL1 && (
                               <button
                                 type="button"
                                 onClick={() => handlePromoteSlot(idx, 0)}
@@ -480,42 +532,43 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                               >
                                 ↑ L1
                               </button>
-                              {!isL2 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handlePromoteSlot(idx, 1)}
-                                  className="px-1.5 py-0.5 bg-sky-200 hover:bg-sky-300 border border-sky-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                  title={
-                                    effectiveLeaderCount < 2
-                                      ? 'Promote to Secondary Leader (2 Leaders)'
-                                      : 'Promote to Secondary Leader'
-                                  }
-                                >
-                                  ↑ L2
-                                </button>
-                              )}
-                              {effectiveLeaderCount >= 2 && !isL3 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handlePromoteSlot(idx, 2)}
-                                  className="px-1.5 py-0.5 bg-violet-200 hover:bg-violet-300 border border-violet-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                  title="Promote to 3rd Leader (3 Leaders)"
-                                >
-                                  ↑ L3
-                                </button>
-                              )}
-                              {(isL2 || isL3) && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDemoteSlot(isL2 ? 1 : 2)}
-                                  className="px-1.5 py-0.5 bg-stone-200 hover:bg-stone-300 border border-stone-600 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                  title="Demote Leader back to Domestique"
-                                >
-                                  ↓ DOM
-                                </button>
-                              )}
-                            </div>
-                          )}
+                            )}
+                            {!isL1 && !isL2 && (
+                              <button
+                                type="button"
+                                onClick={() => handlePromoteSlot(idx, 1)}
+                                className="px-1.5 py-0.5 bg-sky-200 hover:bg-sky-300 border border-sky-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                title={
+                                  effectiveLeaderCount < 2
+                                    ? 'Promote to Secondary Leader (2 Leaders)'
+                                    : 'Promote to Secondary Leader'
+                                }
+                              >
+                                ↑ L2
+                              </button>
+                            )}
+                            {!isL1 && effectiveLeaderCount >= 2 && !isL3 && (
+                              <button
+                                type="button"
+                                onClick={() => handlePromoteSlot(idx, 2)}
+                                className="px-1.5 py-0.5 bg-violet-200 hover:bg-violet-300 border border-violet-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                title="Promote to 3rd Leader (3 Leaders)"
+                              >
+                                ↑ L3
+                              </button>
+                            )}
+                            {(isL1 || isL2 || isL3) && (
+                              <button
+                                type="button"
+                                data-testid={`demote-slot-${idx}-btn`}
+                                onClick={() => handleDemoteSlot(isL1 ? 0 : isL2 ? 1 : 2)}
+                                className="px-1.5 py-0.5 bg-stone-200 hover:bg-stone-300 border border-stone-600 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                title="Demote Leader to Domestique"
+                              >
+                                ↓ DOM
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         {/* Target Selector for active Leaders */}

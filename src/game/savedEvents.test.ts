@@ -42,9 +42,9 @@ test('saveSingleRideEvent, loadSavedSingleRides, and deleteSavedSingleRide round
   const mensRoster = getRosterForDivision('mens');
   const playerPro = mensRoster.find((r) => r.name.includes('Pogačar')) || mensRoster[0];
 
-  // 1. Save a Training Ride (group-ride with 3 riders: player + 2 teammates)
+  // 1. Save a Training Ride (group-ride with 9 riders: player + 8 companions)
   const groupSel = buildDefaultGroupRideSelection(playerPro.id, 'mens');
-  assert.equal(groupSel.riderIds.length, 3);
+  assert.equal(groupSel.riderIds.length, 9);
   const trainingRiders = createConfiguredPeloton({
     division: 'mens',
     makeup: 'group-ride',
@@ -155,7 +155,7 @@ test('saveSingleRideEvent, loadSavedSingleRides, and deleteSavedSingleRide round
 
   // Verify restoreSavedRideRiders preserves raceMode, harmony, and rider distances
   const restoredTraining = restoreSavedRideRiders(loaded[1]);
-  assert.equal(restoredTraining.length, 3);
+  assert.equal(restoredTraining.length, 9);
   assert.ok(restoredTraining.every((r) => r.raceMode === 'group-ride'));
   assert.ok(restoredTraining.every((r) => r.harmony === 100));
   assert.equal(Math.round(restoredTraining[0].distance), 12345);

@@ -144,17 +144,17 @@ test('getNextMilestoneInfo reports max available points for KOM, Sprint, Finish 
 test('Team Race and Stage Race support user-selectable team counts (5 riders/team) across Men and Women divisions', () => {
   const mensMax = getMaxEligibleTeamCount('mens');
   const womensMax = getMaxEligibleTeamCount('womens');
-  assert.equal(mensMax, 18);
+  assert.equal(mensMax, 34);
   assert.equal(womensMax, 26);
 
   assert.equal(clampTeamRaceCount(undefined, 'mens'), 6);
   assert.equal(clampTeamRaceCount(1, 'mens'), 2);
-  assert.equal(clampTeamRaceCount(99, 'mens'), 18);
+  assert.equal(clampTeamRaceCount(99, 'mens'), 34);
   assert.equal(clampTeamRaceCount(24, 'womens'), 24);
   assert.equal(clampTeamRaceCount(99, 'womens'), 26);
 
   const mensPresets = getTeamCountPresets('mens');
-  assert.deepEqual(mensPresets, [6, 8, 12, 16, 18]);
+  assert.deepEqual(mensPresets, [6, 8, 12, 16, 34]);
   const womensPresets = getTeamCountPresets('womens');
   assert.deepEqual(womensPresets, [6, 8, 12, 16, 26]);
 
@@ -259,3 +259,125 @@ test('CRO Race 2026 routes resolve croatia biome automatically and feed pixelRen
   assert.equal(blend.fromTheme, 'croatia');
   assert.equal(blend.toTheme, 'croatia');
 });
+
+test('Tour of Poyang 2026 routes resolve poyang biome automatically and feed pixelRenderer blend', () => {
+  assert.equal(
+    resolveDefaultThemeForRouteContext({ id: 'poyang-s1', name: 'Stage 1 - Tour of Poyang - Chongyi' }),
+    'poyang'
+  );
+  assert.equal(
+    resolveDefaultThemeForRouteContext({
+      id: 'custom-gpx',
+      name: 'Mountain Stage',
+      gpxUrl: 'https://example.com/Tour%20of%20Poyang%20S2%202026.gpx',
+    }),
+    'poyang'
+  );
+
+  const minimalGpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"><trk><name>Tour of Poyang S2 2026</name><trkseg>
+  <trkpt lat="25.117" lon="115.397"><ele>300</ele></trkpt>
+  <trkpt lat="25.065" lon="115.420"><ele>560</ele></trkpt>
+  <trkpt lat="25.013" lon="115.447"><ele>881</ele></trkpt>
+</trkseg></trk></gpx>`;
+
+  const poyangRoute = buildCourseRouteFromGpxXml(
+    minimalGpx,
+    'Stage 2 - Tour of Poyang - Anyuan-Sanbaishan',
+    'poyang-s2',
+    'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S2%202026.gpx',
+    { rawName: 'Tour of Poyang S2 2026', stageNumberHint: 2 }
+  );
+
+  assert.equal(poyangRoute.theme, 'poyang');
+  assert.ok(poyangRoute.sectors.length > 0);
+  assert.ok(poyangRoute.sectors.every((s) => s.theme === 'poyang'));
+
+  const blend = resolveSceneBlend(800, poyangRoute);
+  assert.equal(blend.fromTheme, 'poyang');
+  assert.equal(blend.toTheme, 'poyang');
+});
+
+test('Tour of Poland routes resolve poland biome automatically and feed pixelRenderer blend', () => {
+  assert.equal(
+    resolveDefaultThemeForRouteContext({
+      id: 'poland-s1',
+      name: 'Stage 1 - Tour of Poland - Polanów-Koszalin',
+    }),
+    'poland'
+  );
+  assert.equal(
+    resolveDefaultThemeForRouteContext({
+      id: 'custom-gpx',
+      name: 'Tatra Mountain Stage',
+      gpxUrl: 'https://example.com/Tour%20of%20Poland%20S6.gpx',
+    }),
+    'poland'
+  );
+
+  const minimalGpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"><trk><name>Tour of Poland S6</name><trkseg>
+  <trkpt lat="49.286" lon="19.889"><ele>875</ele></trkpt>
+  <trkpt lat="49.305" lon="19.915"><ele>910</ele></trkpt>
+  <trkpt lat="49.336" lon="19.953"><ele>959</ele></trkpt>
+</trkseg></trk></gpx>`;
+
+  const polandRoute = buildCourseRouteFromGpxXml(
+    minimalGpx,
+    'Stage 6 - Tour of Poland - Kościelisko-Sierockie',
+    'poland-s6',
+    'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S6.gpx',
+    { rawName: 'Tour of Poland S6', stageNumberHint: 6 }
+  );
+
+  assert.equal(polandRoute.theme, 'poland');
+  assert.ok(polandRoute.sectors.length > 0);
+  assert.ok(polandRoute.sectors.every((s) => s.theme === 'poland'));
+
+  const blend = resolveSceneBlend(800, polandRoute);
+  assert.equal(blend.fromTheme, 'poland');
+  assert.equal(blend.toTheme, 'poland');
+});
+
+test('Tour de France Femmes 2026 routes resolve france biome automatically and feed pixelRenderer blend', () => {
+  assert.equal(
+    resolveDefaultThemeForRouteContext({
+      id: 'tdff26-s7',
+      name: 'Stage 7 - Tour de France Femmes - Mont Ventoux',
+    }),
+    'france'
+  );
+  assert.equal(
+    resolveDefaultThemeForRouteContext({
+      id: 'custom-gpx',
+      name: 'Stage 1',
+      gpxUrl: 'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%201.gpx',
+    }),
+    'france'
+  );
+
+  const minimalGpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1"><trk><name>TDFF26 Stage 7</name><trkseg>
+  <trkpt lat="44.123" lon="5.180"><ele>305</ele></trkpt>
+  <trkpt lat="44.155" lon="5.235"><ele>1180</ele></trkpt>
+  <trkpt lat="44.174" lon="5.278"><ele>1909</ele></trkpt>
+</trkseg></trk></gpx>`;
+
+  const tdffRoute = buildCourseRouteFromGpxXml(
+    minimalGpx,
+    'Stage 7 - Tour de France Femmes - Mont Ventoux',
+    'tdff26-s7',
+    'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%207.gpx',
+    { rawName: 'TDFF26 Stage 7', stageNumberHint: 7 }
+  );
+
+  assert.equal(tdffRoute.theme, 'france');
+  assert.ok(tdffRoute.sectors.length > 0);
+  assert.ok(tdffRoute.sectors.every((s) => s.theme === 'france'));
+
+  const blend = resolveSceneBlend(800, tdffRoute);
+  assert.equal(blend.fromTheme, 'france');
+  assert.equal(blend.toTheme, 'france');
+});
+
+

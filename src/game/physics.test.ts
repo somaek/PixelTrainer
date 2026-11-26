@@ -267,10 +267,10 @@ test('calculateTacticalWattage produces all-out time-trial effort on chase', () 
   const all = [leadGroupRider, pelotonRider] as RiderState[];
   const groups = partitionPelotonGroups(all);
 
-  const result = calculateTacticalWattage(pelotonRider as RiderState, 'chase', all, groups);
-  // Chase must produce all-out TT wattage (> 1.25 * CP = > 375W)
-  assert.ok(result.calculatedWatts >= 375, 'Chase wattage must be an all-out effort over CP');
-  assert.ok(result.statusText.includes('Chase'), 'Status must indicate Chase');
+  const result = calculateTacticalWattage(pelotonRider as RiderState, 'bridge', all, groups);
+  // Bridge must produce all-out TT wattage (> 1.25 * CP = > 375W)
+  assert.ok(result.calculatedWatts >= 375, 'Bridge wattage must be an all-out effort over CP');
+  assert.ok(result.statusText.includes('Bridge'), 'Status must indicate Bridge');
 });
 
 test('updateGroupPacelines manages explicit turn queue and dynamic pull durations', () => {
@@ -2613,22 +2613,26 @@ test('Team Race AI: domestiques pull with leader, chase opponent attacks (unless
   const dPull = updateAiRiderDecisions(dom1 as RiderState, riders, groups, 1.0);
   assert.equal(dPull.role, 'pull', 'Domestique in lead group with leader must pull');
 
-  // 2. Opponent attacks -> dom1 chases
+  // 2. Opponent attacks -> dom1 reacts via follow-attack or bridge
   opponent.targetRole = 'attack';
   const dChase = updateAiRiderDecisions(dom1 as RiderState, riders, groups, 1.0);
-  assert.equal(dChase.role, 'chase', 'Domestique must chase opponent attack in group');
+  assert.ok(
+    dChase.role === 'follow-attack' || dChase.role === 'bridge',
+    'Domestique must respond to opponent attack in group'
+  );
 
-  // 3. If dom1 is already chasing, dom2 stays in pull mode
-  dom1.targetRole = 'chase';
+  // 3. If dom1 is already following/bridging, dom2 stays in pull mode
+  dom1.targetRole = 'follow-attack';
   const dStayPull = updateAiRiderDecisions(dom2 as RiderState, riders, groups, 1.0);
-  assert.equal(dStayPull.role, 'pull', 'Second domestique must stay in pull when teammate is already chasing');
+  assert.equal(dStayPull.role, 'pull', 'Second domestique must stay in pull when teammate is already following/bridging');
 
-  // 4. If own leader attacks, domestique does NOT chase
+  // 4. If own leader attacks, domestique does NOT follow/bridge
   opponent.targetRole = 'draft';
   dom1.targetRole = 'pull';
   leader.targetRole = 'attack';
   const dNoChaseLeader = updateAiRiderDecisions(dom1 as RiderState, riders, groups, 1.0);
-  assert.notEqual(dNoChaseLeader.role, 'chase', 'Domestique must not chase own leader attack');
+  assert.notEqual(dNoChaseLeader.role, 'bridge', 'Domestique must not bridge own leader attack');
+  assert.notEqual(dNoChaseLeader.role, 'follow-attack', 'Domestique must not follow-attack own leader attack');
 
   // 5. Domestique in a group BEHIND leader's group -> sits in / drafts
   leader.targetRole = 'draft';
@@ -2650,7 +2654,10 @@ test('Team Race AI: domestiques pull with leader, chase opponent attacks (unless
 
   opponent.targetRole = 'attack';
   const dAheadChase = updateAiRiderDecisions(dom1 as RiderState, riders, aheadGroups, 1.0);
-  assert.equal(dAheadChase.role, 'chase', 'Domestique ahead of leader group must chase opponent attack in their group');
+  assert.ok(
+    dAheadChase.role === 'follow-attack' || dAheadChase.role === 'bridge',
+    'Domestique ahead of leader group must follow/bridge opponent attack in their group'
+  );
 });
 
 test('isDangerousAttacker correctly identifies high-threat riders vs low-threat domestiques', () => {
@@ -2740,8 +2747,8 @@ test('triggerTacticalAttackResponse: dangerous attack triggers rival wheel-jump 
   assert.equal(resultDangerous.isDangerous, true, 'High-rated rival attack must be flagged dangerous');
   assert.ok((groupsCaseB[0]?.harmony ?? 0) >= 75, 'Group harmony receives rally boost (+25)');
   assert.ok(resultDangerous.reactingRiderIds.includes('vingegaard'), 'Rival Jonas marks and jumps on the wheel');
-  assert.equal(rivalJonas.targetRole, 'attack', 'Jumping rival enters attack role to cover move');
-  assert.equal(chaseDomestique.targetRole, 'chase', 'Chase domestique enters chase role to close gap');
+  assert.equal(rivalJonas.targetRole, 'follow-attack', 'Jumping rival enters follow-attack role to latch onto attacker wheel');
+  assert.equal(chaseDomestique.targetRole, 'follow-attack', 'Chase domestique enters follow-attack role to close gap to attacker');
 });
 
 test('triggerTacticalAttackResponse applies 1-3s reaction delay when forceJump is false', () => {
@@ -2803,7 +2810,7 @@ test('triggerTacticalAttackResponse applies 1-3s reaction delay when forceJump i
   // Tick remaining seconds so delay reaches 0
   const remaining = rivalWout.attackReactionDelay;
   const decision2 = updateAiRiderDecisions(rivalWout as RiderState, riders, groups, remaining + 0.1);
-  assert.equal(decision2.role, 'attack', 'Rider launches attack once reaction delay expires');
+  assert.equal(decision2.role, 'follow-attack', 'Rider enters follow-attack once reaction delay expires');
   assert.equal(rivalWout.attackReactionDelay, undefined, 'Reaction delay is cleared on launch');
 });
 
@@ -2923,11 +2930,12 @@ test('triggerTacticalAttackResponse limits attack reaction speech to at most 1 s
   const speakers = [rival1, rival2, chaser1, chaser2, chaserLowW].filter((r) => !!r.recentSpeech);
   assert.equal(speakers.length, 1, 'At most 1 rider in the group may speak during an attack response');
   assert.equal(groups[0].chatterCooldown, 15.0, 'Group chatterCooldown must lock at 15s');
-  assert.notEqual(chaserLowW.targetRole, 'chase', 'Chaser with < 40% W Prime (30%) must not launch a chase');
-  assert.equal(chaser1.chaseCommitTimer, 10.0, 'Chaser launching a chase must receive a 10s commitment timer');
+  assert.notEqual(chaserLowW.targetRole, 'follow-attack', 'Chaser with < 40% W Prime (30%) must not launch a follow-attack');
+  assert.notEqual(chaserLowW.targetRole, 'bridge', 'Chaser with < 40% W Prime (30%) must not launch a bridge');
+  assert.equal(chaser1.chaseCommitTimer, 10.0, 'Responder launching a follow-attack must receive a 10s commitment timer');
 });
 
-test('Chase commitment holds for 10s minimum unless W Prime < 20% or target caught', () => {
+test('Bridge commitment holds for 10s minimum unless W Prime < 20% or target group caught (switches to draft/pull)', () => {
   setActiveRoute(CLASSIC_ROUTE);
   const attacker: Partial<RiderState> = {
     id: 'brk-att',
@@ -2944,7 +2952,7 @@ test('Chase commitment holds for 10s minimum unless W Prime < 20% or target caug
   };
   const chaser: Partial<RiderState> = {
     id: 'chaser-1',
-    name: 'Committed Chaser',
+    name: 'Committed Bridger',
     distance: 6000,
     speed: 12.5,
     power: 420,
@@ -2953,7 +2961,7 @@ test('Chase commitment holds for 10s minimum unless W Prime < 20% or target caug
     wPrimeMax: 20000, // 60% W'
     maxSprintPower: 1000,
     archetype: 'rouleur',
-    targetRole: 'chase',
+    targetRole: 'bridge',
     chaseCommitTimer: 10.0,
     harmony: 80,
     isBonked: false,
@@ -2962,19 +2970,19 @@ test('Chase commitment holds for 10s minimum unless W Prime < 20% or target caug
   const riders = [attacker as RiderState, chaser as RiderState];
   const groups = partitionPelotonGroups(riders);
 
-  // Ticks 2s into chase (still 8s commit left, W' = 60%, group ahead still >3.5m away) -> stays committed to chase
+  // Ticks 2s into bridge (still 8s commit left, W' = 60%, group ahead still >4m away) -> stays committed to bridge
   const dHold = updateAiRiderDecisions(chaser as RiderState, riders, groups, 2.0);
-  assert.equal(dHold.role, 'chase', 'Must hold chase during 10s commitment');
+  assert.equal(dHold.role, 'bridge', 'Must hold bridge during 10s commitment');
   assert.equal(chaser.chaseCommitTimer, 8.0, 'chaseCommitTimer decrements accurately');
 
-  // If W' drops below 20% -> aborts chase cleanly to avoid bonking (draft in group or Z2 recover if solo)
+  // If W' drops below 20% -> aborts bridge cleanly to avoid bonking (draft in group or Z2 recover if solo)
   chaser.wPrimeBal = 3600; // 18% W'
   const dLowW = updateAiRiderDecisions(chaser as RiderState, riders, groups, 1.0);
-  assert.ok(dLowW.role === 'draft' || dLowW.role === 'recover', 'Must abort chase when W Prime drops below 20%');
+  assert.ok(dLowW.role === 'draft' || dLowW.role === 'recover', 'Must abort bridge when W Prime drops below 20%');
   assert.equal(chaser.chaseCommitTimer, 0, 'chaseCommitTimer cleared on abort');
 
-  // Re-test goal reached: chaser has W' = 60% and catches attacker (merged into same group and attacker stops attacking)
-  chaser.targetRole = 'chase';
+  // Re-test goal reached: bridger has W' = 60% and catches next group (merged into same group and attacker stops attacking)
+  chaser.targetRole = 'bridge';
   chaser.chaseCommitTimer = 7.0;
   chaser.wPrimeBal = 12000;
   attacker.distance = 6002;
@@ -2982,7 +2990,7 @@ test('Chase commitment holds for 10s minimum unless W Prime < 20% or target caug
   attacker.power = 380;
   const mergedGroups = partitionPelotonGroups(riders);
   const dCaught = updateAiRiderDecisions(chaser as RiderState, riders, mergedGroups, 1.0);
-  assert.equal(dCaught.role, 'draft', 'Must exit chase once attack/group goal is reached');
+  assert.ok(dCaught.role === 'draft' || dCaught.role === 'pull', 'Must switch to draft (1) or pull (2) once target group is caught');
 });
 
 test('Attack W Prime commitment (60% launch -> ~22% commit) and bonk avoidance outside desperate situations', () => {
@@ -3303,30 +3311,30 @@ test('AI riders require >= 60% W Prime for all attack/jump triggers while chasin
     },
   ];
 
-  // 1. triggerTacticalAttackResponse must NOT select rival at 50% W' as a jumper, while rival at 65% W' can jump
+  // 1. triggerTacticalAttackResponse sends reacting rivals into follow-attack (even with 65% W', instead of immediate blind explosion)
   const resp = triggerTacticalAttackResponse('att-main', groups, riders, true, 50.0);
-  assert.ok(!resp.reactingRiderIds.includes('riv-50'), 'Rival with 50% W Prime (< 60%) must not jump/attack');
+  assert.ok(!resp.reactingRiderIds.includes('riv-50'), 'Rival with 50% W Prime (< 60%) must not jump');
   assert.notEqual(rivalMidW.targetRole, 'attack', 'Rival with 50% W Prime must not enter attack role');
-  assert.equal(rivalMidW.targetRole, 'chase', 'Rival with 50% W Prime (>= 40%) chases instead of attacking');
-  assert.ok(resp.reactingRiderIds.includes('riv-65'), 'Rival with 65% W Prime (>= 60%) can jump');
-  assert.equal(rivalFreshW.targetRole, 'attack');
+  assert.equal(rivalMidW.targetRole, 'follow-attack', 'Rival with 50% W Prime follows attack instead of launching blind attack');
+  assert.ok(resp.reactingRiderIds.includes('riv-65'), 'Rival with 65% W Prime (>= 60%) jumps to follow the attack');
+  assert.equal(rivalFreshW.targetRole, 'follow-attack', 'Fresh rival enters follow-attack to catch the wheel first');
 
-  // 2. If attackReactionDelay finishes after rider dropped to 50% W', must chase instead of attacking
+  // 2. If attackReactionDelay finishes after rider dropped to 50% W', must enter follow-attack instead of attacking
   rivalMidW.targetRole = 'pull';
   rivalMidW.attackReactionDelay = 0.2;
   rivalMidW.chaseCooldown = 0;
   const dAfterDelay = updateAiRiderDecisions(rivalMidW as RiderState, riders, groups, 0.5);
   assert.notEqual(dAfterDelay.role, 'attack', 'Expired attackReactionDelay at 50% W Prime must not launch attack');
-  assert.equal(dAfterDelay.role, 'chase', 'Expired attackReactionDelay between 40% and 60% W Prime transitions to chase');
+  assert.equal(dAfterDelay.role, 'follow-attack', 'Expired attackReactionDelay transitions cleanly to follow-attack');
 
-  // 3. dangerousAttackerAhead in updateAiRiderDecisions must not arm attackReactionDelay below 60% W'
+  // 3. dangerousAttackerAhead in updateAiRiderDecisions must not arm attackReactionDelay below 60% W', entering follow-attack instead
   rivalMidW.targetRole = 'pull';
   rivalMidW.attackReactionDelay = undefined;
   rivalMidW.chaseCooldown = 0;
   rivalMidW.attackCooldown = 0;
   const dDanger = updateAiRiderDecisions(rivalMidW as RiderState, riders, groups, 0.5);
   assert.equal(rivalMidW.attackReactionDelay, undefined, 'Rival below 60% W Prime must not arm attackReactionDelay');
-  assert.equal(dDanger.role, 'chase', 'Rival at 50% W Prime commits to chase instead of attacking');
+  assert.equal(dDanger.role, 'follow-attack', 'Rival at 50% W Prime follows the attack instead of burning out attacking');
 });
 
 test('peloton half-wheel shock-absorber step cushions closing followers inside draft slipstream and re-centers smoothly when clear', () => {
@@ -3638,7 +3646,7 @@ test('chasing group tapers speed before reaching lead group tail and exits clean
     isPlayer: false,
     isRival: true,
     controlMode: 'tactical',
-    targetRole: 'chase',
+    targetRole: 'bridge',
     chaseCommitTimer: 10.0,
     distance: 977.0,
     speed: 12.6, // Already carrying +1.4 m/s excess speed while closing!
@@ -3727,6 +3735,149 @@ test('chasing group tapers speed before reaching lead group tail and exits clean
     `Chaser speed (${chaser.speed.toFixed(2)} m/s) should match lead group speed (${leadRiders[0].speed.toFixed(2)} m/s) smoothly`
   );
 });
+
+test('follow-attack uses variable high wattage to catch attacker wheel, slows on catch, and gates counter-attack on >=50% W\' or <200m banner/finish', () => {
+  setActiveRoute(CLASSIC_ROUTE);
+  const attacker: Partial<RiderState> = {
+    id: 'att-fa',
+    name: 'Lead Attacker',
+    bib: 1,
+    distance: 15020,
+    speed: 13.2,
+    power: 470,
+    criticalPower: 380,
+    wPrimeBal: 17000,
+    wPrimeMax: 20000,
+    targetRole: 'attack',
+    isRival: true,
+    rating: 45,
+  };
+  const follower: Partial<RiderState> = {
+    id: 'fol-fa',
+    name: 'Following Contender',
+    bib: 2,
+    distance: 15000, // 20m gap
+    speed: 12.2,
+    power: 320,
+    criticalPower: 370,
+    maxSprintPower: 1100,
+    wPrimeBal: 16000, // 80% W'
+    wPrimeMax: 20000,
+    targetRole: 'follow-attack',
+    attackReactionTargetId: 'att-fa',
+    chaseCommitTimer: 8.0,
+    archetype: 'rouleur',
+    isRival: true,
+    rating: 44,
+    weightKg: 70,
+    bikeWeightKg: 8,
+    cdaBase: 0.31,
+  };
+
+  const riders = [attacker as RiderState, follower as RiderState];
+  const groups = partitionPelotonGroups(riders);
+
+  // 1. At 20m gap, follow-attack outputs high closing wattage above CP
+  const farEval = calculateTacticalWattage(follower as RiderState, 'follow-attack', riders, groups);
+  assert.ok(farEval.calculatedWatts >= follower.criticalPower! * 1.25, `Expected high variable surge watts at 20m gap, got ${farEval.calculatedWatts}W`);
+
+  // 2. Inside 3.6m wheel with excess closing speed -> wattage drops dramatically to slow down & sit in the wheel
+  follower.distance = 15017.2; // 2.8m gap
+  follower.speed = 13.8; // +0.6 m/s closing fast onto wheel
+  const wheelEval = calculateTacticalWattage(follower as RiderState, 'follow-attack', riders, groups);
+  assert.ok(
+    wheelEval.calculatedWatts <= Math.round(follower.criticalPower! * 0.85),
+    `Expected slowing wheel-dock wattage <= ${(follower.criticalPower! * 0.85).toFixed(0)}W, got ${wheelEval.calculatedWatts}W`
+  );
+
+  // 3. On catch with W' < 50% (> 200m to finish/banner) -> must NEVER pick 'attack' (only 'draft' or 'pull')
+  for (let trial = 0; trial < 20; trial++) {
+    follower.targetRole = 'follow-attack';
+    follower.attackReactionTargetId = 'att-fa';
+    follower.chaseCommitTimer = 5.0;
+    follower.attackCooldown = 0;
+    follower.wPrimeBal = 9000; // 45% W' (< 50%)
+    follower.distance = 15017.5; // 2.5m (caught!)
+    const postCatchLowW = updateAiRiderDecisions(follower as RiderState, riders, groups, 0.2);
+    assert.ok(
+      postCatchLowW.role === 'draft' || postCatchLowW.role === 'pull',
+      `With 45% W' outside 200m, post-catch choice must be draft or pull (got ${postCatchLowW.role})`
+    );
+  }
+
+  // 4. Inside < 200m to Finish or Sprint/KOM banner, even with 35% W', follower can sprint ('attack')
+  const finishDist = CLASSIC_ROUTE.totalDistanceKm * 1000;
+  attacker.distance = finishDist - 140;
+  follower.distance = finishDist - 142.5;
+  follower.targetRole = 'follow-attack';
+  follower.attackReactionTargetId = 'att-fa';
+  follower.wPrimeBal = 7000; // 35% W'
+  follower.attackCooldown = 0;
+  const finishSprintDec = updateAiRiderDecisions(follower as RiderState, riders, groups, 0.2);
+  assert.equal(finishSprintDec.role, 'attack', 'Within 200m of finish line, rider needing to sprint can launch attack');
+});
+
+test('Final 1.2km sprint: AI sprinters avoid mass early attacks at 500m-600m and save W\' until final sprint window', () => {
+  setActiveRoute(CLASSIC_ROUTE);
+  const finishMeters = CLASSIC_ROUTE.totalDistanceKm * 1000;
+
+  const earlyJumper: Partial<RiderState> = {
+    id: 'early-jmp',
+    name: 'Early Mover',
+    bib: 10,
+    distance: finishMeters - 520,
+    speed: 13.0,
+    power: 460,
+    criticalPower: 380,
+    maxSprintPower: 1150,
+    wPrimeMax: 20000,
+    wPrimeBal: 17000,
+    targetRole: 'attack',
+    archetype: 'puncheur',
+    rating: 43,
+  };
+  const aiSprinter1: Partial<RiderState> = {
+    id: 'spr-1',
+    name: 'AI Sprinter One',
+    bib: 11,
+    distance: finishMeters - 524,
+    speed: 12.6,
+    power: 350,
+    criticalPower: 375,
+    maxSprintPower: 1350,
+    wPrimeMax: 22000,
+    wPrimeBal: 20000, // 91% W'
+    targetRole: 'draft',
+    archetype: 'sprinter',
+    phenotype: 'Sprinter',
+    isRival: true,
+    rating: 44,
+    weightKg: 74,
+    bikeWeightKg: 8,
+    cdaBase: 0.31,
+  };
+  const aiSprinter2: Partial<RiderState> = {
+    ...aiSprinter1,
+    id: 'spr-2',
+    name: 'AI Sprinter Two',
+    bib: 12,
+    distance: finishMeters - 526,
+    attackReactionDelay: 0.1,
+    attackReactionTargetId: 'early-jmp',
+  };
+
+  const riders = [earlyJumper as RiderState, aiSprinter1 as RiderState, aiSprinter2 as RiderState];
+  const groups = partitionPelotonGroups(riders);
+
+  // At 524m to go, neither AI sprinter commits to a suicide full sprint 'attack' prematurely
+  const dec1 = updateAiRiderDecisions(aiSprinter1 as RiderState, riders, groups, 0.2);
+  assert.notEqual(dec1.role, 'attack', 'AI sprinter at 524m out must not launch a suicide sprint attack early');
+
+  const dec2 = updateAiRiderDecisions(aiSprinter2 as RiderState, riders, groups, 0.3);
+  assert.equal(dec2.role, 'follow-attack', 'AI sprinter at 526m follows wheel via follow-attack instead of burning out in attack');
+  assert.ok(aiSprinter1.wPrimeBal! / aiSprinter1.wPrimeMax! > 0.70, 'Sprinter preserves W\' tank for final 200m sprint');
+});
+
 
 
 

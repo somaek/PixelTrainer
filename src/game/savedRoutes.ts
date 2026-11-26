@@ -292,7 +292,18 @@ export function loadSavedRoutes(storageArg?: StorageLike | null): CourseRoute[] 
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         return parsed.filter(
-          (r): r is CourseRoute => Boolean(r && r.id && Array.isArray(r.sectors) && r.sectors.length > 0)
+          (r): r is CourseRoute =>
+            Boolean(
+              r &&
+                typeof r.id === 'string' &&
+                r.id.trim() &&
+                typeof r.name === 'string' &&
+                typeof r.totalDistanceKm === 'number' &&
+                Number.isFinite(r.totalDistanceKm) &&
+                r.totalDistanceKm > 0 &&
+                Array.isArray(r.sectors) &&
+                r.sectors.length > 0
+            )
         );
       }
     }
@@ -301,7 +312,15 @@ export function loadSavedRoutes(storageArg?: StorageLike | null): CourseRoute[] 
     const legacyRaw = storage.getItem(ACTIVE_ROUTE_STORAGE_KEY);
     if (legacyRaw) {
       const legacy = JSON.parse(legacyRaw) as CourseRoute;
-      if (legacy && legacy.isCustom && Array.isArray(legacy.sectors) && legacy.sectors.length > 0) {
+      if (
+        legacy &&
+        legacy.isCustom &&
+        typeof legacy.totalDistanceKm === 'number' &&
+        Number.isFinite(legacy.totalDistanceKm) &&
+        legacy.totalDistanceKm > 0 &&
+        Array.isArray(legacy.sectors) &&
+        legacy.sectors.length > 0
+      ) {
         return [compactRouteForStorage(legacy)];
       }
     }

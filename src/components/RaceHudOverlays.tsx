@@ -15,22 +15,12 @@ import {
 } from '../game/types.ts';
 import { buildGroupGapLadder, formatRaceElapsedTime } from '../game/hudGaps.ts';
 import {
-  calculateWindResistanceCoeff,
-  getCrrForRoadType,
-  getRoadSurfaceLabel,
-} from '../game/physics.ts';
-import {
-  buildDrivetrainScalingSummary,
-  computeEffectiveGearCwMultiplier,
-} from '../game/drivetrain.ts';
-import {
   GROUP_RIDE_MAX_PULL_DURATION_SEC,
   GROUP_RIDE_MIN_PULL_DURATION_SEC,
   GROUP_RIDE_ORDER_OPTIONS,
   GROUP_RIDE_PULL_DURATION_SEC,
   clampGroupRidePullDuration,
   formatGroupRidePullDuration,
-  getGroupRideOrderMeta,
   isGroupRideRider,
   stepGroupRidePullDuration,
 } from '../game/groupRide.ts';
@@ -44,14 +34,14 @@ interface RaceHudOverlaysProps {
   hasDomestiques: boolean;
   yellCooldownSec: number;
   bleState: BluetoothTelemetryState;
-  trainerProfile: UserPowerProfile;
+  trainerProfile?: UserPowerProfile;
   activeRoute?: CourseRoute | null;
   currentRoadType?: 'tarmac' | 'cobbles' | 'sterrato';
-  altitudeMeters: number;
+  altitudeMeters?: number;
   onSelectRiderCamera: (riderId: string) => void;
   onSetTeamOrder: (order: TeamOrder) => void;
   onYellAtGroup: () => void;
-  onOpenTrainerModal: () => void;
+  onOpenTrainerModal?: () => void;
   fitLapCount?: number;
   elapsedSeconds?: number;
   onTriggerLap?: () => void;
@@ -99,14 +89,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   hasDomestiques,
   yellCooldownSec,
   bleState,
-  trainerProfile,
-  activeRoute = null,
-  currentRoadType = 'tarmac',
-  altitudeMeters,
   onSelectRiderCamera,
   onSetTeamOrder,
   onYellAtGroup,
-  onOpenTrainerModal,
   fitLapCount = 1,
   elapsedSeconds = 0,
   onTriggerLap,
@@ -119,52 +104,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   );
 
   const isBleTrainerConnected = bleState.trainerStatus === 'connected';
-  const liveHumanWatts = isBleTrainerConnected ? bleState.rawPowerWatts : 0;
-
-  const playerWPrimePct = Math.max(
-    0,
-    Math.min(100, Math.round((player.wPrimeBal / Math.max(1, player.wPrimeMax)) * 100))
-  );
-  const playerGlycogenPct = Math.max(0, Math.min(100, Math.round(player.glycogenPercent)));
-  const playerRoleBadge = player.hasFinished
-    ? 'FIN'
-    : player.isBonked
-    ? 'BONK'
-    : player.targetRole === 'super-tuck'
-    ? 'TUCK'
-    : player.targetRole.toUpperCase();
-
-  const drivetrainSummary = React.useMemo(
-    () => buildDrivetrainScalingSummary(trainerProfile, player, activeRoute),
-    [trainerProfile, player.phenotype, player.archetype, activeRoute]
-  );
-
-  // Live FTMS SIM parameters (from bluetooth manager or computed directly for instant 60Hz responsiveness)
-  const gradeScale = (trainerProfile.trainerDifficultyPercent ?? 100) / 100;
-  const simGradePct =
-    bleState.simTelemetry?.gradePercent ??
-    Math.round(player.currentGradient * 100 * gradeScale * 10) / 10;
-  const simCrr = bleState.simTelemetry?.crr ?? getCrrForRoadType(currentRoadType);
-  const baseSimCw =
-    bleState.simTelemetry?.cwKgPerM ??
-    calculateWindResistanceCoeff({
-      cdaBase: player.cdaBase,
-      draftReduction: player.draftBenefit,
-      posture: player.posture,
-      altitudeMeters,
-    });
-  const simCw =
-    bleState.simTelemetry?.effectiveCwKgPerM ??
-    baseSimCw *
-      computeEffectiveGearCwMultiplier(
-        drivetrainSummary.gearScaleFactor,
-        player.currentGradient
-      );
-  const draftPct = Math.round((player.draftBenefit ?? 0) * 100);
-  const surfaceLabel = getRoadSurfaceLabel(currentRoadType);
 
   const isGroupRide = isGroupRideRider(player);
-  const activeGroupOrderMeta = isGroupRide ? getGroupRideOrderMeta(teamOrder) : null;
   const pullDurationSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   const pullDurationLabel = formatGroupRidePullDuration(pullDurationSec);
   const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
@@ -269,10 +210,10 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT UNDER-THE-ROAD DOCK: TEAM ORDERS [1-4] + SMART TRAINER & SIM TELEMETRY */}
+      {/* BOTTOM-RIGHT UNDER-THE-ROAD DOCK: TEAM ORDERS [1-4] + YELL */}
       <div
         data-testid="hud-trainer-commands"
-        className="absolute bottom-2 right-2.5 z-20 w-[375px] sm:w-[468px] lg:w-[535px] bg-stone-950/92 border-2 border-stone-700 px-2.5 py-2 font-mono shadow-lg select-none flex flex-col gap-1.5"
+        className="absolute bottom-2 right-2.5 z-20 w-[360px] sm:w-[445px] lg:w-[485px] bg-stone-950/92 border-2 border-stone-700 px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5"
       >
         {/* Row 1: Team Orders (Keys 1-4) + Yell / Cam Reset */}
         <div className="flex items-center justify-between gap-1.5 flex-wrap">
@@ -405,127 +346,6 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             </div>
           </div>
         )}
-
-        {/* Row 2: Live BLE Smart Trainer OR AI Director Simulation Mode Status */}
-        {isBleTrainerConnected ? (
-          <div className="flex items-center justify-between gap-2 bg-emerald-950/40 border border-emerald-700/70 px-2 py-1 text-xs">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="inline-block w-2 h-2 bg-emerald-400 shrink-0" />
-              <span className="text-emerald-300 font-bold truncate">
-                {bleState.trainerName || 'BLE Trainer'}
-              </span>
-              <span className="text-stone-300">
-                You <strong className="text-white">{liveHumanWatts}W</strong> → Pro{' '}
-                <strong className="text-amber-300">{Math.round(player.power)}W</strong>
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenTrainerModal}
-              className="px-1.5 py-0.5 bg-stone-900 hover:bg-stone-800 border border-emerald-600 text-emerald-300 text-[11px] font-bold uppercase shrink-0 cursor-pointer whitespace-nowrap"
-            >
-              ⚙️ BLE / CP
-            </button>
-          </div>
-        ) : (
-          <div
-            data-testid="hud-ai-sim-status"
-            className="flex items-center justify-between gap-2 bg-stone-900/90 border border-stone-800 px-2 py-1 text-xs tabular-nums"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="px-1.5 py-0.5 bg-amber-950/80 border border-amber-500/60 text-amber-300 text-[10.5px] font-bold uppercase shrink-0">
-                AI SIM
-              </span>
-              <span className="text-stone-300 truncate">
-                {isGroupRide && activeGroupOrderMeta
-                  ? `${activeGroupOrderMeta.label} (${Math.round(activeGroupOrderMeta.pullMultiplier * 100)}%)`
-                  : 'AI-paced'}{' '}
-                · <strong className="text-amber-300">{Math.round(player.power)}W</strong>{' '}
-                <span className="text-stone-400">
-                  ({isGroupRide ? (player.pacelinePhase === 'pulling' ? 'PULL' : player.pacelinePhase === 'rotating-off' ? 'ROT' : 'DRAFT') : playerRoleBadge})
-                </span>{' '}
-                · W&apos;{' '}
-                <strong
-                  className={
-                    playerWPrimePct <= 20
-                      ? 'text-rose-400'
-                      : playerWPrimePct <= 50
-                      ? 'text-amber-300'
-                      : 'text-sky-300'
-                  }
-                >
-                  {playerWPrimePct}%
-                </strong>{' '}
-                · G <strong className="text-emerald-300">{playerGlycogenPct}%</strong>
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenTrainerModal}
-              title="Pair a Bluetooth Smart Trainer to switch from AI Simulation Mode to live trainer control"
-              className="px-1.5 py-0.5 bg-sky-950 hover:bg-sky-900 border border-sky-500 text-sky-200 text-[11px] font-bold uppercase shrink-0 cursor-pointer whitespace-nowrap"
-            >
-              📡 Pair BLE
-            </button>
-          </div>
-        )}
-
-        {/* Row 3: Live Road, Aero & Virtual Gearing Telemetry */}
-        <div
-          data-testid="hud-sim-telemetry"
-          className="flex flex-col gap-0.5 text-[11px] text-stone-400 pt-0.5 border-t border-stone-800/90 tabular-nums"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="uppercase font-bold text-stone-500">
-              {isBleTrainerConnected ? 'SIM Mode' : 'Course'}
-            </span>
-            <span>
-              Grade:{' '}
-              <strong
-                className={
-                  simGradePct > 3
-                    ? 'text-rose-400'
-                    : simGradePct < -2
-                    ? 'text-sky-300'
-                    : 'text-stone-200'
-                }
-              >
-                {simGradePct > 0 ? '+' : ''}
-                {simGradePct.toFixed(1)}%
-              </strong>
-            </span>
-            <span>
-              Wind Cw:{' '}
-              <strong className={draftPct > 5 ? 'text-emerald-300' : 'text-stone-200'}>
-                {simCw.toFixed(2)}
-              </strong>{' '}
-              {draftPct > 1 ? `(-${draftPct}% draft)` : '(still air)'}
-            </span>
-            <span>
-              Roll:{' '}
-              <strong
-                className={
-                  currentRoadType === 'cobbles'
-                    ? 'text-amber-300'
-                    : currentRoadType === 'sterrato'
-                    ? 'text-yellow-200'
-                    : 'text-stone-200'
-                }
-              >
-                {surfaceLabel} {simCrr.toFixed(4)}
-              </strong>
-            </span>
-          </div>
-          <div
-            data-testid="hud-virtual-gearing"
-            className="flex items-center justify-between gap-2 text-[10.5px] text-stone-400/90"
-          >
-            <span className="truncate">{drivetrainSummary.hudText}</span>
-            <span className="shrink-0 text-stone-500">
-              Bike: {drivetrainSummary.userGearingLabel}
-            </span>
-          </div>
-        </div>
       </div>
     </>
   );

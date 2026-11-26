@@ -59,21 +59,21 @@ function makeRider(overrides: Partial<RiderState>): RiderState {
   };
 }
 
-test('Tadej Pogacar roster scaling matches exact 320W->425W CP and 950W->1275W Max Sprint', () => {
+test('Tadej Pogacar roster scaling matches exact 320W->440W CP and 950W->1320W Max Sprint', () => {
   const tadej = PRO_ROSTER.find((p) => p.id === 'pro-tadej-poga-ar' || p.name.includes('Pogačar'));
   assert.ok(tadej, 'Tadej Pogacar exists in PRO_ROSTER');
   const maxSprint = calculateSprintPower(tadej.criticalPower, tadej.phenotype);
-  assert.equal(tadej.criticalPower, 425);
-  assert.equal(maxSprint, 1275);
+  assert.equal(tadej.criticalPower, 440);
+  assert.equal(maxSprint, 1320);
 
   const userProfile = { userCpWatts: 320, userMaxSprintWatts: 950 };
   assert.equal(
     scaleRealWattsToPro(320, userProfile, { criticalPower: tadej.criticalPower, maxSprintPower: maxSprint }),
-    425
+    440
   );
   assert.equal(
     scaleRealWattsToPro(950, userProfile, { criticalPower: tadej.criticalPower, maxSprintPower: maxSprint }),
-    1275
+    1320
   );
 });
 

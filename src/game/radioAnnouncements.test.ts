@@ -68,4 +68,15 @@ test('tickRadioAnnouncements leaves queue untouched when paused (dt <= 0) and de
 
   const paused = tickRadioAnnouncements(queue, 0);
   assert.equal(paused[0].remainingSec, 10);
+
+  // Deduplicates identical announcement text even if emitted with a fresh timestamp/id
+  queue = tickRadioAnnouncements(queue, 4);
+  queue = enqueueRadioAnnouncement(queue, {
+    id: 'dup-new-id',
+    message: 'Attack on climb',
+    importance: 'climb',
+  });
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].remainingSec, 10);
 });
+

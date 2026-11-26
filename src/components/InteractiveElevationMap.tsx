@@ -361,6 +361,45 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             </g>
           )}
 
+          {/* Multi-Lap Boundary Markers (L2, L3, ...) */}
+          {currentRoute.lapCount &&
+            currentRoute.lapCount > 1 &&
+            Array.from({ length: currentRoute.lapCount - 1 }, (_, idx) => {
+              const lapNum = idx + 2;
+              const lapKm =
+                currentRoute.singleLapDistanceKm && currentRoute.singleLapDistanceKm > 0
+                  ? currentRoute.singleLapDistanceKm
+                  : currentRoute.totalDistanceKm / currentRoute.lapCount!;
+              const markerKm = lapKm * (idx + 1);
+              if (markerKm < viewStartKm || markerKm > viewEndKm) return null;
+              const lx = getSvgX(markerKm);
+              return (
+                <g key={`lap-mark-${lapNum}`} opacity={0.78}>
+                  <line
+                    x1={lx}
+                    y1={paddingTop}
+                    x2={lx}
+                    y2={svgHeight - paddingBottom}
+                    stroke="#38bdf8"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                  />
+                  <text
+                    x={lx}
+                    y={paddingTop + 8}
+                    fill="#7dd3fc"
+                    fontSize="6.5"
+                    fontWeight="bold"
+                    textAnchor="middle"
+                    fontFamily="monospace"
+                  >
+                    {`L${lapNum}`}
+                  </text>
+                  <title>{`Start of Lap ${lapNum} (${markerKm.toFixed(1)} km)`}</title>
+                </g>
+              );
+            })}
+
           {/* Feed Zone Station Pins within visible range */}
           {feedStationsKm
             .filter((fsKm) => fsKm >= viewStartKm && fsKm <= viewEndKm)

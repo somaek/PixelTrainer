@@ -151,7 +151,7 @@ test('Simulation Mode chosen rider runs autonomous AI decisions, consumes gels, 
   // Chosen rider gets realistic AI tactical pacing decisions
   const decision = updateAiRiderDecisions(simChosen, riders, groups, 0.1, 'sit-in');
   assert.ok(decision.targetPower > 0);
-  assert.ok(['draft', 'pull', 'attack', 'chase'].includes(decision.role));
+  assert.ok(['draft', 'pull', 'attack', 'bridge', 'follow-attack'].includes(decision.role));
 
   // If rival attacks past chosen rider in position order, chosen rider can react when appropriate
   rival.distance = simChosen.distance + 0.5;

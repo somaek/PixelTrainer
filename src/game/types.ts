@@ -14,7 +14,8 @@ export type RiderArchetype =
 export type TacticalRole =
   | 'draft'         // Stay tucked on wheels, follow paceline, save W'
   | 'pull'          // Take turn at the front of the group, then rotate back
-  | 'chase'         // All-out time-trial effort to bridge across to the group ahead
+  | 'bridge'        // High-tempo effort to bridge across to the group ahead, then draft/pull
+  | 'follow-attack' // Variable high wattage to catch an attacker's wheel/group, slow down, then draft/pull/attack
   | 'attack'        // Sudden explosive breakaway surge above CP
   | 'super-tuck'    // Downhill aerodynamic tuck
   | 'recover'       // Back off to ease heart rate and recover W'
@@ -41,7 +42,8 @@ export type LeaderStageJob =
   | 'earn-sprint-points'
   | 'protect-sprint'
   | 'earn-kom-points'
-  | 'protect-kom';
+  | 'protect-kom'
+  | 'breakaway';
 
 export type DomestiqueStageJob =
   | 'protect-leader'
@@ -71,6 +73,7 @@ export interface StageRaceTeamSelection {
   division?: TourDivision;
   teamName: string;
   riderIds: string[]; // 5 ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
+  playerRiderId?: string; // Canonical ProRiderDefinition ID of the player's rider (defaults to riderIds[0] if omitted)
   leaderCount?: 1 | 2 | 3; // Defaults to 2 for backwards-compatibility
   teamCount?: number; // Total teams in race (5 riders per team; defaults to 6 = 30 riders)
   leaderTarget: CompetitionTarget;
@@ -181,6 +184,8 @@ export interface RiderState {
   attackCooldown?: number;// Cooldown timer in seconds before rider can launch a new attack
   attackCommitTimer?: number;// Remaining seconds of minimum attack commitment before evaluating breakaway settlement
   lastAttackAnnounceSec?: number;// Race elapsed seconds when this rider last announced an attack
+  groupRideSplitTimerSec?: number;// Accumulated seconds while training ride has >1 active group
+  groupRideRegroupActive?: boolean;// True when >30s split activates Z1/Z4 regroup mode
   roleCooldown?: number;  // Cooldown timer in seconds before switching between 'pull' and 'draft'
   chaseCommitTimer?: number;// Remaining seconds of minimum chase commitment (10s default)
   chaseCooldown?: number; // Brief cooldown after finishing/aborting a chase to prevent vibrational toggling
@@ -258,7 +263,7 @@ export interface RaceFinisher {
   weightKg?: number;
 }
 
-export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu' | 'gyeongnam' | 'croatia';
+export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu' | 'gyeongnam' | 'croatia' | 'poyang' | 'poland' | 'france';
 
 export interface CourseSector {
   id: string;
@@ -332,6 +337,10 @@ export interface CourseRoute {
   raceSeriesName?: string;
   startCoord?: GeoCoord;
   finishCoord?: GeoCoord;
+  isLoop?: boolean;              // True when GPX start & finish coordinates form a closed loop
+  loopGapMeters?: number;        // Great-circle gap between start & finish coords in meters
+  lapCount?: number;             // Number of laps configured (>= 1)
+  singleLapDistanceKm?: number;  // Distance of a single lap in km
   gpxTrackPoints?: GpxTrackPoint[];
   gpxProfile?: {
     smoothingWindowMeters: number; // 250m

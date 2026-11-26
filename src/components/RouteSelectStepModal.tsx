@@ -8,6 +8,7 @@ import { CourseRoute, RouteTheme } from '../game/types.ts';
 import { PRESET_ROUTES } from '../game/track.ts';
 import { DEFAULT_GPX_ROUTES } from '../game/defaultGpxRoutes.ts';
 import { formatStartFinishSummary, formatSummitFinishHighlight } from '../game/gpxLocation.ts';
+import { buildMultiLapRoute, detectGpxLoop, MAX_GPX_LAPS } from '../game/gpxParser.ts';
 import { soundManager } from '../game/audio.ts';
 
 interface RouteSelectStepModalProps {
@@ -49,6 +50,9 @@ function summarizeThemes(route: CourseRoute): string {
     kyushu: 'Kyushu Fall',
     gyeongnam: 'Gyeongnam Coast',
     croatia: 'Croatia Adriatic',
+    poyang: 'Poyang Lake',
+    poland: 'Poland Tatras',
+    france: 'France TDFF',
   };
   const set = new Set<string>();
   for (const s of route.sectors) {
@@ -255,6 +259,14 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                           {/* Clean Unboxed Metadata */}
                           <div className="font-mono text-xs text-stone-600 mb-2 tabular-nums">
                             <span>{route.isCustom ? 'Saved GPX' : route.isGpxDefault ? 'Official GPX · 250m' : 'Arcade Course'}</span>
+                            {(route.isLoop || detectGpxLoop(route).isLoop) && (
+                              <>
+                                <span className="mx-1.5 text-stone-400">·</span>
+                                <span className="font-bold text-emerald-800">
+                                  {route.lapCount && route.lapCount > 1 ? `Loop (${route.lapCount} Laps)` : 'Loop Circuit'}
+                                </span>
+                              </>
+                            )}
                             <span className="mx-1.5 text-stone-400">·</span>
                             <span>{route.sectors.length} segments</span>
                             {surfaceSummary && (
@@ -349,9 +361,49 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
               ({selectedRoute.totalDistanceKm} km · +{selectedRoute.totalAscentMeters}m · {selectedRoute.sectors.length} segments)
             </span>
           </div>
-          <span className="text-[13px] text-emerald-800 font-semibold whitespace-nowrap">
-            {selectedRoute.isCustom ? 'Saved Custom Route' : 'Official Preset Course'}
-          </span>
+
+          {detectGpxLoop(selectedRoute).isLoop || selectedRoute.isLoop ? (
+            <div
+              data-testid="route-select-loop-laps"
+              className="flex items-center gap-1.5 shrink-0 bg-white/80 border border-amber-900/40 px-2 py-1"
+            >
+              <span className="font-pixel text-[10px] text-emerald-900 uppercase">LOOP LAPS</span>
+              <button
+                type="button"
+                data-testid="route-select-laps-dec"
+                onClick={() => {
+                  soundManager.playClick();
+                  onSelectRoute(buildMultiLapRoute(selectedRoute, Math.max(1, (selectedRoute.lapCount || 1) - 1)));
+                }}
+                disabled={(selectedRoute.lapCount || 1) <= 1}
+                className="w-6 h-6 bg-amber-200 hover:bg-amber-300 disabled:opacity-40 text-amber-950 font-bold border border-amber-900/50 cursor-pointer"
+              >
+                −
+              </button>
+              <span
+                data-testid="route-select-laps-value"
+                className="min-w-[1.8rem] text-center font-bold text-amber-950"
+              >
+                {selectedRoute.lapCount || 1}
+              </span>
+              <button
+                type="button"
+                data-testid="route-select-laps-inc"
+                onClick={() => {
+                  soundManager.playClick();
+                  onSelectRoute(buildMultiLapRoute(selectedRoute, Math.min(MAX_GPX_LAPS, (selectedRoute.lapCount || 1) + 1)));
+                }}
+                disabled={(selectedRoute.lapCount || 1) >= MAX_GPX_LAPS}
+                className="w-6 h-6 bg-amber-200 hover:bg-amber-300 disabled:opacity-40 text-amber-950 font-bold border border-amber-900/50 cursor-pointer"
+              >
+                +
+              </button>
+            </div>
+          ) : (
+            <span className="text-[13px] text-emerald-800 font-semibold whitespace-nowrap">
+              {selectedRoute.isCustom ? 'Saved Custom Route' : 'Official Preset Course'}
+            </span>
+          )}
         </div>
 
         {/* Footer Actions */}

@@ -352,7 +352,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               💾 SAVE &amp; EXIT TOUR
             </button>
           )}
-          {!isStageRace && onSaveAndExitRide && (
+          {!isStageRace && !isGroupRide && onSaveAndExitRide && (
             <button
               type="button"
               data-testid="pause-save-exit-ride-btn"
@@ -362,7 +362,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               }}
               className="pixel-btn w-full bg-yellow-400 hover:bg-yellow-300 text-amber-950 py-2.5 font-bold cursor-pointer"
             >
-              {isGroupRide ? '💾 SAVE & EXIT RIDE' : '💾 SAVE & EXIT RACE'}
+              💾 SAVE &amp; EXIT RACE
             </button>
           )}
           <button

@@ -167,7 +167,8 @@ test('updateAiRiderDecisions suppresses attacks and paces behind active pace car
   for (let i = 0; i < riders.length; i++) {
     const decision = updateAiRiderDecisions(riders[i], riders, groups, 0.1, undefined, undefined, car);
     assert.notEqual(decision.role, 'attack', 'No attacks allowed during neutralized start');
-    assert.notEqual(decision.role, 'chase', 'No chases allowed during neutralized start');
+    assert.notEqual(decision.role, 'bridge', 'No bridges allowed during neutralized start');
+    assert.notEqual(decision.role, 'follow-attack', 'No follow-attacks allowed during neutralized start');
     assert.equal(decision.role, 'draft');
     assert.ok(
       decision.targetPower <= Math.round(riders[i].criticalPower * 1.05),

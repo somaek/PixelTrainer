@@ -706,7 +706,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
         playerDef,
         roster,
         (pro) => calculateRiderRating(pro).rating,
-        10
+        8
       );
 
       const pRider = createRiderStateFromPro(playerDef, true, bibCounter++, 0, false, false, division);
@@ -935,12 +935,57 @@ export function isLeaderTeamRole(role?: StageRaceTeamRole): boolean {
   return role === "leader" || role === "secondary-leader" || role === "third-leader";
 }
 
+export function getResolvedPlayerRiderIdInSelection(
+  selection: StageRaceTeamSelection
+): string {
+  const canonicalIds = selection.riderIds.map((id) => resolveCanonicalRiderId(id));
+  if (selection.playerRiderId) {
+    const candidate = resolveCanonicalRiderId(selection.playerRiderId);
+    if (canonicalIds.includes(candidate)) {
+      return candidate;
+    }
+  }
+  return canonicalIds[0] || "";
+}
+
+export function getSelectedPlayerSlotIndex(
+  selection: StageRaceTeamSelection
+): number {
+  const playerId = getResolvedPlayerRiderIdInSelection(selection);
+  const idx = selection.riderIds.findIndex(
+    (id) => resolveCanonicalRiderId(id) === playerId
+  );
+  return idx >= 0 ? idx : 0;
+}
+
+export function getSelectedPlayerRoleInSquad(
+  selection: StageRaceTeamSelection
+): StageRaceTeamRole {
+  const slotIdx = getSelectedPlayerSlotIndex(selection);
+  return getTeamRoleForSlot(slotIdx, getEffectiveLeaderCount(selection));
+}
+
+export function setPlayerRiderInSelection(
+  selection: StageRaceTeamSelection,
+  riderId: string
+): StageRaceTeamSelection {
+  const canonical = resolveCanonicalRiderId(riderId);
+  if (!selection.riderIds.some((id) => resolveCanonicalRiderId(id) === canonical)) {
+    return selection;
+  }
+  return {
+    ...selection,
+    playerRiderId: canonical,
+  };
+}
+
 export function promoteRiderSlotInSelection(
   selection: StageRaceTeamSelection,
   fromIdx: number,
   targetRoleIdx: 0 | 1 | 2
 ): StageRaceTeamSelection {
   const currentCount = getEffectiveLeaderCount(selection);
+  const preservePlayerId = getResolvedPlayerRiderIdInSelection(selection);
   const clampedTarget: 0 | 1 | 2 =
     targetRoleIdx === 2 && currentCount < 2 ? 1 : targetRoleIdx;
 
@@ -980,6 +1025,7 @@ export function promoteRiderSlotInSelection(
   return {
     ...selection,
     riderIds: nextIds,
+    playerRiderId: preservePlayerId,
     leaderCount: nextCount,
     thirdLeaderTarget: nextThirdTarget || selection.thirdLeaderTarget || "kom",
   };
@@ -987,13 +1033,67 @@ export function promoteRiderSlotInSelection(
 
 export function demoteLeaderSlotInSelection(
   selection: StageRaceTeamSelection,
-  slotIdx: 1 | 2
+  slotIdx: 0 | 1 | 2
 ): StageRaceTeamSelection {
   const currentCount = getEffectiveLeaderCount(selection);
+  const preservePlayerId = getResolvedPlayerRiderIdInSelection(selection);
+
+  if (slotIdx === 0) {
+    if (selection.riderIds.length < 2) return selection;
+    const nextIds = [...selection.riderIds];
+    const demotedL1 = nextIds[0];
+
+    if (currentCount === 1) {
+      // Swap L1 with the first domestique at slot 1; keep leaderCount = 1
+      nextIds[0] = nextIds[1];
+      nextIds[1] = demotedL1;
+      const newL1Pro = findProRiderById(nextIds[0], selection.division);
+      const inferredTarget = newL1Pro
+        ? inferCompetitionTargetFromPhenotype(newL1Pro.phenotype)
+        : selection.leaderTarget;
+      return {
+        ...selection,
+        riderIds: nextIds,
+        playerRiderId: preservePlayerId,
+        leaderCount: 1,
+        leaderTarget: inferredTarget,
+      };
+    }
+
+    if (currentCount === 2) {
+      // Shift L2 (slot 1) up to L1 (slot 0), move old L1 to slot 1 (now DOM 1), reduce leaderCount to 1
+      nextIds[0] = nextIds[1];
+      nextIds[1] = demotedL1;
+      return {
+        ...selection,
+        riderIds: nextIds,
+        playerRiderId: preservePlayerId,
+        leaderCount: 1,
+        leaderTarget: selection.secondaryLeaderTarget,
+        secondaryLeaderTarget: selection.leaderTarget,
+      };
+    }
+
+    // currentCount === 3: shift L2 -> L1, L3 -> L2, move old L1 to slot 2 (now DOM 1), reduce leaderCount to 2
+    nextIds[0] = nextIds[1];
+    nextIds[1] = nextIds[2];
+    nextIds[2] = demotedL1;
+    return {
+      ...selection,
+      riderIds: nextIds,
+      playerRiderId: preservePlayerId,
+      leaderCount: 2,
+      leaderTarget: selection.secondaryLeaderTarget,
+      secondaryLeaderTarget: selection.thirdLeaderTarget || "kom",
+      thirdLeaderTarget: selection.leaderTarget,
+    };
+  }
+
   if (slotIdx === 2) {
     if (currentCount < 3) return selection;
     return {
       ...selection,
+      playerRiderId: preservePlayerId,
       leaderCount: 2,
     };
   }
@@ -1002,6 +1102,7 @@ export function demoteLeaderSlotInSelection(
   if (currentCount === 2) {
     return {
       ...selection,
+      playerRiderId: preservePlayerId,
       leaderCount: 1,
     };
   }
@@ -1017,10 +1118,46 @@ export function demoteLeaderSlotInSelection(
   return {
     ...selection,
     riderIds: nextIds,
+    playerRiderId: preservePlayerId,
     leaderCount: 2,
     secondaryLeaderTarget: promotedThirdTarget,
     thirdLeaderTarget: previousSecondaryTarget,
   };
+}
+
+export function setPlayerDomestiqueMode(
+  selection: StageRaceTeamSelection,
+  asDomestique: boolean
+): StageRaceTeamSelection {
+  const preservePlayerId = getResolvedPlayerRiderIdInSelection(selection);
+  const slotIdx = getSelectedPlayerSlotIndex(selection);
+  const currentRole = getSelectedPlayerRoleInSquad(selection);
+
+  if (asDomestique) {
+    if (currentRole === "domestique") {
+      return {
+        ...selection,
+        playerRiderId: preservePlayerId,
+      };
+    }
+    return demoteLeaderSlotInSelection(
+      { ...selection, playerRiderId: preservePlayerId },
+      slotIdx as 0 | 1 | 2
+    );
+  }
+
+  if (currentRole !== "domestique") {
+    return {
+      ...selection,
+      playerRiderId: preservePlayerId,
+    };
+  }
+
+  return promoteRiderSlotInSelection(
+    { ...selection, playerRiderId: preservePlayerId },
+    slotIdx,
+    0
+  );
 }
 
 export const DEFAULT_TEAM_RACE_TEAM_COUNT = 6;
@@ -1135,7 +1272,7 @@ export function buildDefaultGroupRideSelection(
     preferred,
     roster,
     (pro) => calculateRiderRating(pro).rating,
-    2
+    8
   );
 
   return {
@@ -1508,6 +1645,13 @@ export function createCustomTeamPeloton(
 
   const peloton: RiderState[] = [];
   let bibCounter = 1;
+  const requestedPlayerId = selection.playerRiderId
+    ? resolveCanonicalRiderId(selection.playerRiderId)
+    : undefined;
+  const resolvedPlayerId =
+    requestedPlayerId && userPros.some((p) => p.id === requestedPlayerId)
+      ? requestedPlayerId
+      : userPros[0]?.id;
 
   const userSlotsMeta = userPros.map((pro, idx) => {
     const rating = calculateRiderRating(pro).rating;
@@ -1523,7 +1667,7 @@ export function createCustomTeamPeloton(
 
     const rState = createRiderStateFromPro(
       pro,
-      idx === 0,
+      pro.id === resolvedPlayerId,
       bibCounter++,
       (bibCounter - 2) * 0.7,
       false,

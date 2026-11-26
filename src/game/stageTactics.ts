@@ -4,6 +4,7 @@
  */
 
 import {
+  CompetitionTarget,
   CourseBanner,
   CourseRoute,
   DomestiqueStageJob,
@@ -72,7 +73,25 @@ export const LEADER_STAGE_JOB_OPTIONS: StageJobOption<LeaderStageJob>[] = [
     shortTag: 'DEF KOM',
     description: 'Mark top KOM rivals within a few standings places and defend mountain crests.',
   },
+  {
+    id: 'breakaway',
+    label: 'Go in the Breakaway',
+    shortTag: 'BREAK',
+    description: 'Attack into early/mid breakaways to target Sprint/KOM banners up the road (high-GC leaders still draw marking).',
+  },
 ];
+
+/**
+ * Leaders targeting Sprint or KOM jerseys can also select 'Go in the Breakaway'.
+ */
+export function getAvailableLeaderStageJobs(
+  teamTarget?: CompetitionTarget
+): StageJobOption<LeaderStageJob>[] {
+  if (teamTarget === 'sprint' || teamTarget === 'kom') {
+    return LEADER_STAGE_JOB_OPTIONS;
+  }
+  return LEADER_STAGE_JOB_OPTIONS.filter((opt) => opt.id !== 'breakaway');
+}
 
 export const DOMESTIQUE_STAGE_JOB_OPTIONS: StageJobOption<DomestiqueStageJob>[] = [
   {

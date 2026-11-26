@@ -137,7 +137,13 @@ export function loadSavedSingleRides(storageArg?: StorageLike | null): SavedSing
               item.version === 1 &&
               typeof item.id === 'string' &&
               item.route &&
+              Array.isArray(item.route.sectors) &&
+              item.route.sectors.length > 0 &&
+              typeof item.route.totalDistanceKm === 'number' &&
+              Number.isFinite(item.route.totalDistanceKm) &&
+              item.route.totalDistanceKm > 0 &&
               Array.isArray(item.lockedRoster) &&
+              item.lockedRoster.length > 0 &&
               item.snapshot &&
               Array.isArray(item.snapshot.riders)
           )

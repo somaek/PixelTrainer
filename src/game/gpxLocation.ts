@@ -43,6 +43,8 @@ const FOLDER_RACE_NAME_ALIASES: Record<string, string> = {
   TDFF26: 'Tour de France Femmes',
   'TDF 26': 'Tour de France',
   'CRO Race 2026': 'CRO Race',
+  'Tour of Poyang 2026': 'Tour of Poyang',
+  'Tour of Poland': 'Tour of Poland',
   'Tour de Kyushu': 'Tour de Kyushu',
 };
 

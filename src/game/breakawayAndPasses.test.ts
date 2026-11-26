@@ -267,7 +267,7 @@ test('First 25% of Stage 1 / Team Race: only breakaway riders attack/follow non-
         const progress = r.distance / (route.totalDistanceKm * 1000);
         if (progress < 0.25 && r.stageJob !== 'breakaway') {
           if (ai.role === 'attack') nonBreakawayAttackers++;
-          if (ai.role === 'chase') nonBreakawayChasers++;
+          if (ai.role === 'bridge' || ai.role === 'follow-attack') nonBreakawayChasers++;
         }
       }
       r.power += (r.targetPower - r.power) * Math.min(1, 3 * dt);
@@ -660,7 +660,7 @@ test('Final 10km breakaway pursuit chases hard in both non-team and team races a
           if (
             r.id !== brk1.id &&
             r.id !== brk2.id &&
-            (ai.role === 'chase' || (ai.role === 'pull' && r.pacelinePhase === 'pulling')) &&
+            (ai.role === 'bridge' || ai.role === 'follow-attack' || (ai.role === 'pull' && r.pacelinePhase === 'pulling')) &&
             ai.targetPower >= Math.round(r.criticalPower * 1.11)
           ) {
             hardChaseObservations++;
@@ -746,12 +746,12 @@ test('Steady-state AI roles (bonked, attacking, chasing, rouleur pull) do not re
       },
     },
     {
-      label: 'chasing',
+      label: 'bridging',
       expectedEmoji: '🎯',
       baseDist: 22000,
       setup: (r) => {
         r.isBonked = false;
-        r.targetRole = 'chase';
+        r.targetRole = 'bridge';
         r.chaseCommitTimer = 20;
         r.wPrimeBal = r.wPrimeMax * 0.8;
       },
@@ -775,6 +775,7 @@ test('Steady-state AI roles (bonked, attacking, chasing, rouleur pull) do not re
       r.raceMode = 'random';
       r.team = undefined;
       r.teamRole = undefined;
+      r.teamTarget = undefined;
       r.stageJob = undefined;
       r.isUserTeam = false;
       r.distance = scenario.baseDist - idx * 1.2;

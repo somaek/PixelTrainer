@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { RiderState } from '../game/types.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
+import { DomestiqueDsOrder } from '../game/domestiqueOrders.ts';
 
 import {
   GROUP_RIDE_PULL_DURATION_SEC,
@@ -19,6 +20,7 @@ interface TeamControlSidebarProps {
   activeRiderId: string;
   fallbackRealWatts?: number;
   pullDurationSec?: number;
+  domestiqueDsOrder?: DomestiqueDsOrder | null;
   onSelectControlRider: (riderId: string) => void;
 }
 
@@ -51,8 +53,10 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   activeRiderId,
   fallbackRealWatts = 0,
   pullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
+  domestiqueDsOrder = null,
   onSelectControlRider,
 }) => {
+  const [isHidden, setIsHidden] = useState(false);
   // Compute live race rank for every rider
   const rankMap = useMemo(() => {
     const sorted = [...riders].sort((a, b) => {
@@ -87,37 +91,165 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   const useFourColumns = isGroupRide && orderedSquad.length > 6;
   const useThreeColumns = !useFourColumns && orderedSquad.length >= 3;
+  const widthClass = useFourColumns
+    ? 'w-[375px] sm:w-[640px] lg:w-[700px]'
+    : useThreeColumns
+    ? 'w-[375px] sm:w-[600px] lg:w-[660px]'
+    : 'w-[375px] sm:w-[468px] lg:w-[535px]';
 
-  return (
-    <div
-      data-testid="hud-teammates-grid"
-      aria-label="Squad Teammates Panel"
-      className={`absolute bottom-2 left-2.5 z-20 ${
-        useFourColumns
-          ? 'w-[375px] sm:w-[640px] lg:w-[700px]'
-          : useThreeColumns
-          ? 'w-[375px] sm:w-[600px] lg:w-[660px]'
-          : 'w-[375px] sm:w-[468px] lg:w-[535px]'
-      } bg-stone-950/92 border-2 border-stone-700 px-2 py-1.5 text-amber-50 font-mono shadow-lg select-none`}
-    >
-      <div className="flex items-center justify-between border-b border-stone-800 pb-1 mb-1">
-        <div className="flex items-center gap-1.5 min-w-0">
+  const renderDsOrderBanner = (order: DomestiqueDsOrder) => {
+    const borderClass =
+      order.urgency === 'urgent'
+        ? 'border-rose-500 bg-stone-950/95'
+        : order.urgency === 'action'
+        ? 'border-amber-400 bg-stone-950/95'
+        : order.urgency === 'recover'
+        ? 'border-sky-400 bg-stone-950/95'
+        : 'border-emerald-500 bg-stone-950/95';
+
+    const badgeClass =
+      order.urgency === 'urgent'
+        ? 'bg-rose-600 text-white border-rose-300'
+        : order.urgency === 'action'
+        ? 'bg-amber-400 text-stone-950 border-amber-200'
+        : order.urgency === 'recover'
+        ? 'bg-sky-400 text-stone-950 border-sky-200'
+        : 'bg-emerald-500 text-stone-950 border-emerald-200';
+
+    const titleClass =
+      order.urgency === 'urgent'
+        ? 'text-rose-200'
+        : order.urgency === 'action'
+        ? 'text-amber-200'
+        : order.urgency === 'recover'
+        ? 'text-sky-200'
+        : 'text-emerald-200';
+
+    return (
+      <div
+        data-testid="ds-domestique-order-hud"
+        data-order-id={order.id}
+        data-target-role={order.targetRole}
+        className={`w-full border-2 ${borderClass} px-2.5 py-1.5 text-amber-50 font-mono shadow-xl pointer-events-auto`}
+      >
+        {/* Top bar: Radio header + Job badge | Leader status | Target Watts & Zone */}
+        <div className="flex items-center justify-between gap-1.5 flex-wrap border-b border-stone-800 pb-1 mb-1 text-[10.5px]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="font-pixel text-[10px] text-amber-400 uppercase tracking-wider shrink-0">
+              📻 TEAM DS ORDER
+            </span>
+            <span className="px-1.5 py-0 bg-stone-800 border border-stone-600 text-amber-200 font-bold uppercase shrink-0">
+              {order.jobBadge}
+            </span>
+            <span className="text-stone-400 truncate hidden sm:inline">
+              · {order.leaderLabel}: <strong className="text-stone-200">{order.leaderStatusText}</strong>
+            </span>
+          </div>
+
+          <div
+            data-testid="ds-domestique-target-watts"
+            className="flex items-center gap-1 shrink-0 tabular-nums bg-stone-900 border border-stone-700 px-1.5 py-0.5"
+          >
+            <span className="text-amber-300 font-bold">~{order.targetWatts}W</span>
+            <span className="text-stone-400">({order.pctCp}% CP)</span>
+            <span className="text-stone-500">·</span>
+            <span className="text-emerald-300 font-bold">{order.zoneLabel}</span>
+          </div>
+        </div>
+
+        {/* Directive Headline Row */}
+        <div className="flex items-center gap-1.5 flex-wrap leading-tight mb-0.5">
+          <span
+            data-testid="ds-domestique-role-badge"
+            className={`px-1.5 py-0.5 border text-[10px] font-bold uppercase shrink-0 ${badgeClass}`}
+          >
+            {order.roleBadge}
+          </span>
+          <span
+            data-testid="ds-domestique-directive-title"
+            className={`text-xs font-bold uppercase tracking-wide ${titleClass}`}
+          >
+            {order.directiveTitle}
+          </span>
+        </div>
+
+        {/* Tactical Radio Explanation */}
+        <div
+          data-testid="ds-domestique-order-message"
+          className="text-[11px] text-stone-200 leading-snug"
+        >
+          &ldquo;{order.message}&rdquo;
+        </div>
+      </div>
+    );
+  };
+
+  if (isHidden) {
+    return (
+      <div className="absolute bottom-2 left-2.5 z-20 flex flex-col items-start gap-1.5 select-none pointer-events-none">
+        {domestiqueDsOrder && !isGroupRide && (
+          <div className={widthClass}>{renderDsOrderBanner(domestiqueDsOrder)}</div>
+        )}
+        <button
+          type="button"
+          data-testid="show-teammates-hud-btn"
+          aria-label="Show squad HUD"
+          onClick={() => setIsHidden(false)}
+          title="Show squad HUD"
+          className="pointer-events-auto flex items-center gap-1.5 bg-stone-950/92 hover:bg-stone-900 border-2 border-stone-700 hover:border-amber-400 px-2.5 py-1 text-amber-300 font-mono text-xs font-bold shadow-lg cursor-pointer whitespace-nowrap select-none"
+        >
           <span
             className="w-2.5 h-2.5 border border-white/70 shrink-0"
             style={{ backgroundColor: orderedSquad[0]?.jerseyColor || '#f59e0b' }}
           />
-          <span className="text-xs font-bold uppercase tracking-wider text-amber-400 truncate">
-            {isGroupRide ? `Group Ride · ${teamTitle}` : `Squad · ${teamTitle}`}
-          </span>
-        </div>
-        <span className="text-[11px] text-stone-400 shrink-0">
-          {isGroupRide
-            ? orderedSquad.length === 1
-              ? '1 RIDER · SOLO'
-              : `${orderedSquad.length} RIDERS · ${formatGroupRidePullDuration(pullDurationSec)} PULLS`
-            : `${orderedSquad.length} ${orderedSquad.length === 1 ? 'RIDER' : 'RIDERS'}`}
-        </span>
+          <span>{isGroupRide ? 'Group' : 'Squad'} ({orderedSquad.length})</span>
+          <span className="text-[10px] text-stone-400">▲</span>
+        </button>
       </div>
+    );
+  }
+
+  return (
+    <div
+      className={`absolute bottom-2 left-2.5 z-20 ${widthClass} flex flex-col gap-1.5 select-none pointer-events-none`}
+    >
+      {domestiqueDsOrder && !isGroupRide && renderDsOrderBanner(domestiqueDsOrder)}
+
+      <div
+        data-testid="hud-teammates-grid"
+        aria-label="Squad Teammates Panel"
+        className="w-full bg-stone-950/92 border-2 border-stone-700 px-2 py-1.5 text-amber-50 font-mono shadow-lg pointer-events-auto"
+      >
+        <button
+          type="button"
+          data-testid="toggle-teammates-hud-btn"
+          aria-label="Hide squad HUD"
+          onClick={() => setIsHidden(true)}
+          title="Click to hide squad window"
+          className="w-full flex items-center justify-between gap-2 border-b border-stone-800 pb-1 mb-1 text-left cursor-pointer group hover:border-amber-500/60"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className="w-2.5 h-2.5 border border-white/70 shrink-0"
+              style={{ backgroundColor: orderedSquad[0]?.jerseyColor || '#f59e0b' }}
+            />
+            <span className="text-xs font-bold uppercase tracking-wider text-amber-400 group-hover:text-amber-300 truncate">
+              {isGroupRide ? `Group Ride · ${teamTitle}` : `Squad · ${teamTitle}`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[11px] text-stone-400 whitespace-nowrap">
+              {isGroupRide
+                ? orderedSquad.length === 1
+                  ? '1 RIDER · SOLO'
+                  : `${orderedSquad.length} RIDERS · ${formatGroupRidePullDuration(pullDurationSec)} PULLS`
+                : `${orderedSquad.length} ${orderedSquad.length === 1 ? 'RIDER' : 'RIDERS'}`}
+            </span>
+            <span className="px-1.5 py-0.5 bg-stone-900 group-hover:bg-stone-800 border border-stone-600 group-hover:border-amber-400 text-[10px] font-bold uppercase text-stone-300 group-hover:text-amber-300 whitespace-nowrap">
+              Hide ▼
+            </span>
+          </div>
+        </button>
 
       {/* Teammates Grid Underneath the Road (scrollable when >12 riders so tall custom squads never climb onto canvas) */}
       <div
@@ -239,6 +371,8 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                           ? jobTag
                           : r.targetRole === 'super-tuck'
                           ? 'tuck'
+                          : r.targetRole === 'follow-attack'
+                          ? 'follow'
                           : r.targetRole}
                       </span>
                     )}
@@ -307,6 +441,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
               : 'Solo entry · Pick Team / Stage mode for 4 AI teammates'}
           </div>
         )}
+      </div>
       </div>
     </div>
   );

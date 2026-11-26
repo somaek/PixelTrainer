@@ -85,6 +85,7 @@ import {
   TRACK_TOTAL_DISTANCE_METERS,
   getActiveRoute,
   setActiveRoute,
+  isValidCourseRoute,
   CLASSIC_ROUTE,
 } from './game/track.ts';
 import { DEFAULT_GPX_ROUTES } from './game/defaultGpxRoutes.ts';
@@ -137,14 +138,19 @@ import {
   createConfiguredPeloton,
   findProRiderById,
   getDefaultPlayerRiderId,
+  getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
   inferDivisionFromRiderId,
   PelotonMakeup,
 } from './game/roster.ts';
 import {
+  analyzeStageProfile,
   applyStageJobsToPeloton,
   assignHiddenAiJobsToPeloton,
 } from './game/stageTactics.ts';
+import {
+  evaluatePlayerDomestiqueDsOrder,
+} from './game/domestiqueOrders.ts';
 import {
   KOM_CATEGORY_LABELS,
   applyUciThreeSecondRule,
@@ -162,6 +168,7 @@ import {
   resolveStageFinishPoints,
   restoreMidStageRiders,
   saveStageRace,
+  syncStageRaceSaveWithTeamSelection,
 } from './game/stageRace.ts';
 import {
   loadSavedRoutes,
@@ -187,7 +194,7 @@ import {
   triggerFitFileDownload,
   computeSummaryFromRecords,
 } from './game/fitRecorder.ts';
-import { resolveRouteGpxTrackPoints } from './game/gpxParser.ts';
+import { resolveRouteGpxTrackPoints, getActiveLapNumber } from './game/gpxParser.ts';
 import {
   buildLockedRosterFromRiders,
   deleteSavedSingleRide,
@@ -499,11 +506,18 @@ export default function App() {
     try {
       const saved = localStorage.getItem(ACTIVE_ROUTE_STORAGE_KEY);
       if (saved) {
-        const parsed: CourseRoute = JSON.parse(saved);
-        setActiveRoute(parsed);
-        return parsed;
+        const parsed: unknown = JSON.parse(saved);
+        if (isValidCourseRoute(parsed)) {
+          setActiveRoute(parsed);
+          return parsed;
+        }
+        localStorage.removeItem(ACTIVE_ROUTE_STORAGE_KEY);
       }
-    } catch {}
+    } catch {
+      try {
+        localStorage.removeItem(ACTIVE_ROUTE_STORAGE_KEY);
+      } catch {}
+    }
     const defaultRoute = DEFAULT_GPX_ROUTES[0] || getActiveRoute();
     setActiveRoute(defaultRoute);
     return defaultRoute;
@@ -1358,6 +1372,15 @@ export default function App() {
     }
 
     const isTraining = isGroupRideRider(player) || activeRideMakeupRef.current === 'group-ride';
+    if (isTraining) {
+      flushFitBackupToStorage();
+      activeSavedSingleRideIdRef.current = null;
+      setWizardFlow('none');
+      setWizardStep('none');
+      setBriefingContext(null);
+      setGameState('title');
+      return;
+    }
     const liveRoute = getActiveRoute();
     const resolvedDivision: TourDivision =
       (isTraining ? groupRideSelectionRef.current?.division : singleTeamSelectionRef.current?.division) ||
@@ -1993,6 +2016,8 @@ export default function App() {
 
           const groups = partitionPelotonGroups(riders, simRef.current.groups);
           updateGroup1LeaderTracking(riders, groups, simDt);
+          const wasGroupRideRegroup =
+            isGroupRideNow && Boolean(riders[0]?.groupRideRegroupActive);
           updateGroupPacelines(
             groups,
             riders,
@@ -2000,6 +2025,26 @@ export default function App() {
             playerTeamOrderRef.current,
             groupRidePullDurationRef.current
           );
+          if (isGroupRideNow) {
+            const isGroupRideRegroup = Boolean(riders[0]?.groupRideRegroupActive);
+            if (!wasGroupRideRegroup && isGroupRideRegroup) {
+              pushSimCommentary({
+                id: `group-regroup-start-${Math.round(simRef.current.elapsedSeconds)}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: riders[0].distance / 1000,
+                message: '🔄 Groups split >30s — Regroup Mode active! Front group waiting in Z1, chasing riders pushing Z4.',
+                importance: 'climb',
+              });
+            } else if (wasGroupRideRegroup && !isGroupRideRegroup) {
+              pushSimCommentary({
+                id: `group-regroup-done-${Math.round(simRef.current.elapsedSeconds)}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: riders[0].distance / 1000,
+                message: '✅ Group reunited — Regroup complete, resuming training paceline!',
+                importance: 'normal',
+              });
+            }
+          }
           if (isNeutralizedNow || isGroupRideNow) {
             for (const g of groups) g.harmony = 100;
             for (const r of riders) r.harmony = 100;
@@ -2204,26 +2249,30 @@ export default function App() {
               }
 
               if (aiDecision.role === 'attack' && prevRole !== 'attack' && !rider.attackReactionTargetId) {
-                soundManager.playAttackChime();
-                const attackerProgress = Math.max(0, Math.min(1, rider.distance / Math.max(1000, routeFinishMeters)));
-                const attackerIsTop10 = isTopTenRatedInField(rider, riders);
-                const isCalmFirstQuarterBreak =
-                  rider.raceMode === 'team' &&
-                  liveRoute.totalDistanceKm > 10 &&
-                  attackerProgress < 0.25 &&
-                  !attackerIsTop10;
-                const message = isCalmFirstQuarterBreak
-                  ? `⚡ ${rider.name} attacks for the breakaway! The peloton lets the move go.`
-                  : attackerIsTop10 || rider.isRival || rider.teamRole === 'leader'
-                  ? `⚡ ${rider.name} launches an attack!`
-                  : `⚡ ${rider.name} attacked off the front!`;
-                pushSimCommentary({
-                  id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
-                  timestampSec: simRef.current.elapsedSeconds,
-                  distanceKm: rider.distance / 1000,
-                  message,
-                  importance: 'attack',
-                });
+                const nowSec = simRef.current.elapsedSeconds;
+                if (nowSec - (rider.lastAttackAnnounceSec ?? -999) >= 30) {
+                  rider.lastAttackAnnounceSec = nowSec;
+                  soundManager.playAttackChime();
+                  const attackerProgress = Math.max(0, Math.min(1, rider.distance / Math.max(1000, routeFinishMeters)));
+                  const attackerIsTop10 = isTopTenRatedInField(rider, riders);
+                  const isCalmFirstQuarterBreak =
+                    rider.raceMode === 'team' &&
+                    liveRoute.totalDistanceKm > 10 &&
+                    attackerProgress < 0.25 &&
+                    !attackerIsTop10;
+                  const message = isCalmFirstQuarterBreak
+                    ? `⚡ ${rider.name} attacks for the breakaway! The peloton lets the move go.`
+                    : attackerIsTop10 || rider.isRival || rider.teamRole === 'leader'
+                    ? `⚡ ${rider.name} launches an attack!`
+                    : `⚡ ${rider.name} attacked off the front!`;
+                  pushSimCommentary({
+                    id: `attack-${rider.id}-${Math.round(nowSec * 1000)}-${sub}`,
+                    timestampSec: nowSec,
+                    distanceKm: rider.distance / 1000,
+                    message,
+                    importance: 'attack',
+                  });
+                }
               }
 
               applyAiDecisionEmoji(rider, prevRole, aiDecision.role, aiDecision.triggerEmoji);
@@ -2942,8 +2991,10 @@ export default function App() {
               {gameState === 'paused' ? '▶ RESUME' : '⏸ PAUSE [P]'}
             </button>
 
-            {/* Quick Save & Exit Button during active race or training ride */}
-            {gameState === 'playing' && (
+            {/* Quick Save & Exit Button during active race (disabled for training rides) */}
+            {gameState === 'playing' &&
+              !isGroupRideRider(playerState) &&
+              activeRideMakeupRef.current !== 'group-ride' && (
               <button
                 type="button"
                 data-testid="header-save-exit-btn"
@@ -3218,6 +3269,21 @@ export default function App() {
                           <span className="text-[10px] text-amber-400 font-pixel">TO GO</span>
                           <span className="text-[13px] font-bold text-white">{toGoLabel}</span>
                         </div>
+                        {(() => {
+                          const lapInfo = getActiveLapNumber(playerState.distance, activeRoute);
+                          if (!lapInfo) return null;
+                          return (
+                            <>
+                              <span className="text-stone-700">|</span>
+                              <div data-testid="hud-active-lap" className="flex items-baseline gap-1">
+                                <span className="text-[10px] text-sky-400 font-pixel">LAP</span>
+                                <span className="text-[13px] font-bold text-sky-200">
+                                  {lapInfo.currentLap}/{lapInfo.totalLaps}
+                                </span>
+                              </div>
+                            </>
+                          );
+                        })()}
                         <span className="text-stone-700">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-amber-400 font-pixel">
@@ -3225,10 +3291,20 @@ export default function App() {
                           </span>
                           <span
                             data-testid={isGroupRideHud ? 'hud-group-ride-zone' : 'hud-race-pos'}
-                            className="text-[13px] font-bold text-white"
+                            className={`text-[13px] font-bold ${
+                              isGroupRideHud && playerState.groupRideRegroupActive
+                                ? 'text-amber-300'
+                                : 'text-white'
+                            }`}
                           >
                             {isGroupRideHud
-                              ? getGroupRideOrderMeta(playerTeamOrder).hudZoneBadge
+                              ? playerState.groupRideRegroupActive
+                                ? `REGROUP · ${
+                                    (groupsState.findIndex((g) => g.riderIds.includes(playerState.id)) ?? 0) === 0
+                                      ? 'Z1'
+                                      : 'Z4'
+                                  }`
+                                : getGroupRideOrderMeta(playerTeamOrder).hudZoneBadge
                               : `${playerRank}/${totalField}`}
                           </span>
                         </div>
@@ -3391,6 +3467,27 @@ export default function App() {
               const hasDomestiques = squadList.some(
                 (r) => !r.isPlayer && r.teamRole === 'domestique'
               );
+              const activePlayerRider =
+                allRidersState.find((r) => r.isPlayer) || playerState;
+              const domestiqueDsOrder =
+                activePlayerRider.teamRole === 'domestique' &&
+                !isGroupRideRider(activePlayerRider)
+                  ? evaluatePlayerDomestiqueDsOrder({
+                      player: activePlayerRider,
+                      allRiders: allRidersState,
+                      groups: groupsState,
+                      playerTeamOrder,
+                      totalDistanceKm: activeRoute.totalDistanceKm,
+                      stageProfile: analyzeStageProfile(activeRoute),
+                      routeBanners: resolveRouteBanners(activeRoute),
+                      isNeutralized: paceCarState.active,
+                      neutralPaceCarWatts: paceCarState.powerWatts,
+                      neutralRemainingKm: Math.max(
+                        0,
+                        (paceCarState.neutralEndMeters - activePlayerRider.distance) / 1000
+                      ),
+                    })
+                  : null;
               return (
                 <>
                   <TeamControlSidebar
@@ -3401,6 +3498,7 @@ export default function App() {
                       bleState.trainerStatus === 'connected' ? bleState.rawPowerWatts : 0
                     }
                     pullDurationSec={groupRidePullDurationSec}
+                    domestiqueDsOrder={domestiqueDsOrder}
                     onSelectControlRider={handleFocusRiderCamera}
                   />
                   <RaceHudOverlays
@@ -3590,17 +3688,21 @@ export default function App() {
         recoverableFitRide={
           savedFitBackup && savedFitBackup.records.length >= 2
             ? (() => {
-                const stats = computeSummaryFromRecords(savedFitBackup.records, {
-                  startDistanceMeters: 0,
-                  ftpWatts: savedFitBackup.ftpWatts,
-                  totalElapsedSecondsOverride: savedFitBackup.totalElapsedSeconds,
-                });
-                return {
-                  routeName: savedFitBackup.routeName,
-                  durationSeconds: stats.durationSeconds,
-                  distanceMeters: stats.distanceMeters,
-                  sampleCount: stats.sampleCount,
-                };
+                try {
+                  const stats = computeSummaryFromRecords(savedFitBackup.records, {
+                    startDistanceMeters: 0,
+                    ftpWatts: savedFitBackup.ftpWatts,
+                    totalElapsedSecondsOverride: savedFitBackup.totalElapsedSeconds,
+                  });
+                  return {
+                    routeName: savedFitBackup.routeName,
+                    durationSeconds: stats.durationSeconds,
+                    distanceMeters: stats.distanceMeters,
+                    sampleCount: stats.sampleCount,
+                  };
+                } catch {
+                  return null;
+                }
               })()
             : null
         }
@@ -3885,11 +3987,26 @@ export default function App() {
               : stageRaceTeamSelection
           }
           onChangeTeamSelection={(nextSel) => {
-            const withDiv = { ...nextSel, division: tourDivision };
+            const activeDiv =
+              briefingContext.mode === 'stage-race'
+                ? inferTourDivision(briefingContext.saveData)
+                : tourDivision;
+            const withDiv = { ...nextSel, division: activeDiv };
             setStageRaceTeamSelection(withDiv);
             try {
-              localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(withDiv));
+              localStorage.setItem(STAGE_TEAM_KEYS[activeDiv], JSON.stringify(withDiv));
             } catch {}
+            if (briefingContext.mode === 'stage-race') {
+              const syncedSave = syncStageRaceSaveWithTeamSelection(
+                briefingContext.saveData,
+                withDiv
+              );
+              setBriefingContext((prev) =>
+                prev && prev.mode === 'stage-race'
+                  ? { ...prev, saveData: syncedSave }
+                  : prev
+              );
+            }
           }}
           groupRideSelection={groupRideSelection}
           onChangeGroupRideSelection={(nextSel) => {
@@ -3963,8 +4080,12 @@ export default function App() {
               try {
                 localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(withDiv));
               } catch {}
+              const resolvedPlayerId =
+                getResolvedPlayerRiderIdInSelection(withDiv) ||
+                withDiv.riderIds[0] ||
+                selectedPlayerRiderId;
               startGame({
-                playerRiderId: withDiv.riderIds[0] || selectedPlayerRiderId,
+                playerRiderId: resolvedPlayerId,
                 route: ctx.route,
                 pelotonSize: clampTeamRaceCount(withDiv.teamCount, tourDivision) * 5,
                 makeup: 'team',
@@ -3973,7 +4094,11 @@ export default function App() {
                 stageJobs: assignedJobs,
               });
             } else if (ctx.mode === 'stage-race') {
-              launchTourStage(ctx.saveData, false, assignedJobs);
+              const syncedSave = syncStageRaceSaveWithTeamSelection(
+                ctx.saveData,
+                finalSelection
+              );
+              launchTourStage(syncedSave, false, assignedJobs);
             }
           }}
           onLaunchGroupRide={(finalGroupSel) => {
@@ -4175,7 +4300,11 @@ export default function App() {
           isStageRace={Boolean(activeTourSave)}
           isGroupRide={isGroupRideRider(playerState)}
           onSaveAndExitTour={handleSaveAndExitTour}
-          onSaveAndExitRide={!activeTourSave ? handleSaveAndExitSingleRide : undefined}
+          onSaveAndExitRide={
+            !activeTourSave && !isGroupRideRider(playerState)
+              ? handleSaveAndExitSingleRide
+              : undefined
+          }
           fitSummary={fitSummary}
           onDownloadFit={handleDownloadActiveFit}
           onReturnToTitle={() => {

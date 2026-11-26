@@ -6,11 +6,17 @@
 import { ProRiderDefinition } from './rosterData.ts';
 import { PelotonGroup, RiderState, TeamOrder } from './types.ts';
 
-export const GROUP_RIDE_TEAM_SIZE = 11; // Default suggested riders (Player + 10 closest-rated teammates)
+export const GROUP_RIDE_DEFAULT_COMPANIONS = 8;
+export const GROUP_RIDE_TEAM_SIZE = GROUP_RIDE_DEFAULT_COMPANIONS + 1; // Default riders (Player + 8 closest-rated companions)
+export const GROUP_RIDE_COMPANION_PRESETS = [3, 5, 8, 12] as const;
 export const GROUP_RIDE_MIN_PULL_DURATION_SEC = 15;
 export const GROUP_RIDE_MAX_PULL_DURATION_SEC = 120;
 export const GROUP_RIDE_PULL_DURATION_STEP_SEC = 15;
 export const GROUP_RIDE_PULL_DURATION_SEC = 30.0;
+
+export const GROUP_RIDE_REGROUP_DELAY_SEC = 30;
+export const GROUP_RIDE_REGROUP_FRONT_Z1_RATIO = 0.55;
+export const GROUP_RIDE_REGROUP_CHASE_Z4_RATIO = 1.00;
 
 export function clampGroupRidePullDuration(seconds?: number): number {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds)) {
@@ -137,15 +143,94 @@ export function isGroupRideGroup(
   return false;
 }
 
+export interface GroupRideRegroupStatus {
+  activeGroupCount: number;
+  splitTimerSec: number;
+  regroupActive: boolean;
+  justActivated: boolean;
+  justResolved: boolean;
+}
+
 /**
- * Selects up to `maxTeammates` (default 10) riders from the exact same team as `playerDef`
+ * Tracks how long a group training ride has been split into >1 active group.
+ * Once separate groups persist for > 30s, activates Regroup Mode (front group -> Z1,
+ * trailing groups -> Z4) until all active riders reunite into a single group.
+ */
+export function updateGroupRideRegroupState(
+  groups: PelotonGroup[],
+  riders: RiderState[],
+  dtSeconds: number
+): GroupRideRegroupStatus {
+  if (!isGroupRideField(riders)) {
+    return {
+      activeGroupCount: groups.length,
+      splitTimerSec: 0,
+      regroupActive: false,
+      justActivated: false,
+      justResolved: false,
+    };
+  }
+
+  const riderById = new Map<string, RiderState>();
+  for (let i = 0; i < riders.length; i++) {
+    riderById.set(riders[i].id, riders[i]);
+  }
+
+  let activeGroupCount = 0;
+  for (let i = 0; i < groups.length; i++) {
+    const grp = groups[i];
+    if (grp.riderIds.some((id) => {
+      const r = riderById.get(id);
+      return r && !r.hasFinished;
+    })) {
+      activeGroupCount++;
+    }
+  }
+
+  const sampleRider = riders.find((r) => r.raceMode === 'group-ride') ?? riders[0];
+  const prevSplitTimer = sampleRider?.groupRideSplitTimerSec ?? 0;
+  const wasActive = Boolean(sampleRider?.groupRideRegroupActive);
+
+  let nextSplitTimer = prevSplitTimer;
+  let nextActive = wasActive;
+
+  if (activeGroupCount > 1) {
+    if (dtSeconds > 0) {
+      nextSplitTimer = prevSplitTimer + dtSeconds;
+    }
+    if (nextSplitTimer > GROUP_RIDE_REGROUP_DELAY_SEC) {
+      nextActive = true;
+    }
+  } else {
+    nextSplitTimer = 0;
+    nextActive = false;
+  }
+
+  for (let i = 0; i < riders.length; i++) {
+    if (riders[i].raceMode === 'group-ride') {
+      riders[i].groupRideSplitTimerSec = nextSplitTimer;
+      riders[i].groupRideRegroupActive = nextActive;
+    }
+  }
+
+  return {
+    activeGroupCount,
+    splitTimerSec: nextSplitTimer,
+    regroupActive: nextActive,
+    justActivated: !wasActive && nextActive,
+    justResolved: wasActive && !nextActive,
+  };
+}
+
+/**
+ * Selects up to `maxTeammates` (default 8 companions) riders from the exact same team as `playerDef`
  * ordered by closest 5-minute compound rating to `playerRating`.
  */
 export function selectClosestRatingTeammates(
   playerDef: ProRiderDefinition,
   roster: ReadonlyArray<ProRiderDefinition>,
   getRating: (pro: ProRiderDefinition) => number,
-  maxTeammates: number = GROUP_RIDE_TEAM_SIZE - 1
+  maxTeammates: number = GROUP_RIDE_DEFAULT_COMPANIONS
 ): ProRiderDefinition[] {
   const playerRating = getRating(playerDef);
   const sameTeam = roster.filter(

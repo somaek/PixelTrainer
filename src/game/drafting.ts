@@ -25,6 +25,7 @@ import {
   clampGroupRidePullDuration,
   formatGroupRidePullDuration,
   getGroupRideOrderMeta,
+  updateGroupRideRegroupState,
 } from './groupRide.ts';
 
 /**
@@ -929,6 +930,7 @@ export function updateGroupPacelines(
 ): void {
   const resolvedGroupRidePullSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   advanceRaceCommentTime(allRiders, dtSeconds);
+  updateGroupRideRegroupState(groups, allRiders, dtSeconds);
   const lookup = getPelotonGroupLookup(allRiders, groups);
   const focusedPlayer = allRiders.find((r) => r.isPlayer && !r.hasFinished);
   for (let gIdx = 0; gIdx < groups.length; gIdx++) {
@@ -940,7 +942,7 @@ export function updateGroupPacelines(
     if (groupRiders.length < 2) {
       // Solo rider or empty group: reset paceline state
       for (const r of groupRiders) {
-        if (r.targetRole === 'attack' || r.targetRole === 'chase') continue;
+        if (r.targetRole === 'attack' || r.targetRole === 'bridge' || r.targetRole === 'follow-attack') continue;
         r.pacelinePhase = 'solo';
         r.pacelineLaneTarget = 0.0;
         r.harmony = 100;
@@ -1012,12 +1014,17 @@ export function updateGroupPacelines(
     // so user domestiques share turns on the front alongside AI Pace teams!
     const isSquadOrderManagedDom = (r: RiderState): boolean => {
       if (isGroupRide) {
-        return Boolean(r.isTrainerControlled || r.isBonked);
+        return Boolean(
+          r.isTrainerControlled ||
+            r.isBonked ||
+            (r.groupRideRegroupActive && gIdx === 0)
+        );
       }
       if (
         r.isTrainerControlled ||
         r.targetRole === 'attack' ||
-        r.targetRole === 'chase' ||
+        r.targetRole === 'bridge' ||
+        r.targetRole === 'follow-attack' ||
         r.targetRole === 'recover' ||
         r.isPullOrderRecovering ||
         r.isRecoveringWPrime ||
@@ -1034,7 +1041,6 @@ export function updateGroupPacelines(
         r.raceMode === 'team' &&
         r.team === focusedPlayer.team &&
         r.teamRole === 'domestique' &&
-        !r.isPlayer &&
         !(playerTeamOrder === 'sit-in' && r.stageJob === 'breakaway' && groupRiders.length <= 6)
       ) {
         return true;
@@ -1042,7 +1048,6 @@ export function updateGroupPacelines(
       // Fallback protection when callers invoke updateGroupPacelines without playerTeamOrder:
       // never strip active escort or passing-train domestiques of their offset lane target.
       if (
-        !r.isPlayer &&
         r.isUserTeam &&
         r.teamRole === 'domestique' &&
         ((r.stageJob?.startsWith('protect-') && Math.abs(r.pacelineLaneTarget ?? 0) >= 0.20) ||
@@ -1311,7 +1316,11 @@ export function updateGroupPacelines(
     //    before slotting into line. This guarantees they go behind ALL Rotate & Pull riders and ahead of sit-in riders.
     // 2. Sit-In riders: After their courtesy pull, drop all the way to the back (tail) of the group.
     const inLineForDrop = groupRiders.filter(
-      (r) => r.pacelinePhase !== 'rotating-off' && r.targetRole !== 'attack' && r.targetRole !== 'chase'
+      (r) =>
+        r.pacelinePhase !== 'rotating-off' &&
+        r.targetRole !== 'attack' &&
+        r.targetRole !== 'bridge' &&
+        r.targetRole !== 'follow-attack'
     );
     const sortedInLineForDrop = [...inLineForDrop].sort((a, b) => b.distance - a.distance);
 
@@ -1443,7 +1452,7 @@ export function isProtectedTeamLeaderRole(
   rider: Pick<RiderState, 'isPlayer' | 'teamRole'>
 ): boolean {
   return Boolean(
-    rider.isPlayer ||
+    (rider.isPlayer && rider.teamRole !== 'domestique') ||
       rider.teamRole === 'leader' ||
       rider.teamRole === 'secondary-leader' ||
       rider.teamRole === 'third-leader'
@@ -1732,7 +1741,7 @@ export function calculateTacticalWattage(
   const lookup = getPelotonGroupLookup(allRiders, groups);
 
   // Follow Wheel Lock (lead-out, attack-marking, or wheel-surfing across race)
-  if (rider.followTargetId && role !== 'attack') {
+  if (rider.followTargetId && role !== 'attack' && role !== 'follow-attack') {
     const tCandidate = lookup.riderById.get(rider.followTargetId);
     const followTarget = tCandidate && !tCandidate.hasFinished ? tCandidate : undefined;
     if (followTarget) {
@@ -1743,7 +1752,7 @@ export function calculateTacticalWattage(
       } else {
         rider.pacelineLaneTarget = followTarget.laneOffset;
         const isTargetAttacking = followTarget.targetRole === 'attack' || ((followTarget.power || 0) > followTarget.criticalPower * 1.35);
-        const isTargetChasing = followTarget.targetRole === 'chase';
+        const isTargetChasing = followTarget.targetRole === 'bridge' || followTarget.targetRole === 'follow-attack';
 
         // Use physics-based wheel tracking so steady following saves energy in the draft
         const physicsFollow = calculateDraftFollowWattage({
@@ -2272,14 +2281,14 @@ export function calculateTacticalWattage(
 
         return {
           calculatedWatts: cappedFallbackWatts,
-          statusText: `Following #${immediateLeader.bib} ${immediateLeader.name.split(' ')[0]} (${gap.toFixed(1)}m)`,
+          statusText: `Following #${immediateLeader.bib ?? '?'} ${(immediateLeader.name || 'Rider').split(' ')[0]} (${gap.toFixed(1)}m)`,
           tetheredRiderName: immediateLeader.name,
         };
       }
     }
 
-    case 'chase': {
-      // CHASE NEXT GROUP: High TT bridge across open road, tapering closing speed cleanly
+    case 'bridge': {
+      // BRIDGE NEXT GROUP: High TT bridge across open road, tapering closing speed cleanly
       // onto the target group's tail so riders tuck into the draft without blasting past the front.
       const myGroupIdxNow = myGroupIdx;
       const targetGroupIdx = myGroupIdxNow > 0 ? myGroupIdxNow - 1 : 0;
@@ -2309,12 +2318,12 @@ export function calculateTacticalWattage(
             });
             return {
               calculatedWatts: Math.min(matchEval.targetWatts, Math.round(rider.criticalPower * 1.15)),
-              statusText: `🎯 Latching onto ${activeAttackerAhead.name.split(' ')[0]} (${Math.round(attGap)}m)`,
+              statusText: `🎯 Latching onto ${(activeAttackerAhead.name || 'Rider').split(' ')[0]} (${Math.round(attGap)}m)`,
             };
           }
           return {
             calculatedWatts: Math.round(rider.criticalPower * 1.28),
-            statusText: `🎯 Chasing ${activeAttackerAhead.name.split(' ')[0]} (${Math.round(attGap)}m gap)`,
+            statusText: `🎯 Bridging to ${(activeAttackerAhead.name || 'Rider').split(' ')[0]} (${Math.round(attGap)}m gap)`,
           };
         }
         return {
@@ -2368,8 +2377,8 @@ export function calculateTacticalWattage(
         };
       }
 
-      const fullChaseWatts = Math.round(rider.criticalPower * 1.32);
-      // Dynamic deceleration envelope based on closing excess kinetic speed so chasers
+      const fullBridgeWatts = Math.round(rider.criticalPower * 1.32);
+      // Dynamic deceleration envelope based on closing excess kinetic speed so bridgers
       // match target group speed smoothly before arriving at the back wheel.
       const approachZoneMeters = Math.max(12.0, closingExcess > 0 ? closingExcess * 8.0 + 4.0 : 8.0);
       if (gapToTail <= approachZoneMeters) {
@@ -2401,20 +2410,134 @@ export function calculateTacticalWattage(
           taperedWatts = Math.min(matchFollow.targetWatts, Math.round(rider.criticalPower * 0.90));
         } else {
           taperedWatts = Math.round(
-            matchFollow.targetWatts + (fullChaseWatts - matchFollow.targetWatts) * (gapFrac * 0.75)
+            matchFollow.targetWatts + (fullBridgeWatts - matchFollow.targetWatts) * (gapFrac * 0.75)
           );
         }
 
         return {
-          calculatedWatts: Math.max(0, Math.min(fullChaseWatts, taperedWatts)),
+          calculatedWatts: Math.max(0, Math.min(fullBridgeWatts, taperedWatts)),
           statusText: `🎯 Easing onto ${targetGroup.name} (${Math.max(0, Math.round(gapToTail))}m)`,
         };
       }
 
       // All-out maximum time-trial effort across open road gap
       return {
-        calculatedWatts: fullChaseWatts,
-        statusText: `🎯 Full TT Chase! (${Math.round(gapToTail)}m gap to ${targetGroup.name})`,
+        calculatedWatts: fullBridgeWatts,
+        statusText: `🎯 Full TT Bridge! (${Math.round(gapToTail)}m gap to ${targetGroup.name})`,
+      };
+    }
+
+    case 'follow-attack': {
+      // FOLLOW ATTACK: React to an opponent attack using variable high wattage to close onto
+      // the attacker's wheel/group, then slow down cleanly to tuck into their draft once caught.
+      const targetId = rider.attackReactionTargetId || rider.followTargetId;
+      let targetAttacker = targetId ? lookup.riderById.get(targetId) : undefined;
+      if (!targetAttacker || targetAttacker.hasFinished) {
+        targetAttacker =
+          ridersAhead.find(
+            (r) =>
+              (!r.team || r.team !== rider.team) &&
+              (r.targetRole === 'attack' || (r.power || 0) > r.criticalPower * 1.32)
+          ) || immediateLeader || undefined;
+      }
+
+      if (!targetAttacker) {
+        const draftFollow = calculateDraftFollowWattage({
+          followerSpeedMps: rider.speed || 10,
+          leaderSpeedMps: groupPaceMps,
+          gapMeters: 3.0,
+          totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+          gradient: rider.currentGradient || 0,
+          cdaBase: rider.cdaBase || 0.31,
+          draftReduction: rider.draftBenefit || 0,
+          posture: 'hoods',
+          criticalPower: rider.criticalPower || 300,
+          wPrimeBal: rider.wPrimeBal ?? 15000,
+          isBonked: !!rider.isBonked,
+          targetGapMeters: BIKE_LENGTH + 0.55,
+        });
+        return {
+          calculatedWatts: Math.min(draftFollow.targetWatts, Math.round(rider.criticalPower * 0.95)),
+          statusText: '⚡ Settling back into pack',
+        };
+      }
+
+      const gap = targetAttacker.distance - rider.distance;
+      const closingExcess = (rider.speed || 0) - (targetAttacker.speed || 0);
+      const isTargetSprintingHard =
+        targetAttacker.targetRole === 'attack' ||
+        (targetAttacker.power || 0) > targetAttacker.criticalPower * 1.32;
+
+      // Caught attacker / sitting inside wheel range: slow down and draft smoothly on wheel
+      if (gap <= 3.6) {
+        const wheelDock = calculateDraftFollowWattage({
+          followerSpeedMps: rider.speed || targetAttacker.speed,
+          leaderSpeedMps: targetAttacker.speed,
+          leaderAvgSpeedMps: targetAttacker.speed,
+          gapMeters: Math.max(2.05, gap),
+          totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+          gradient: rider.currentGradient || 0,
+          cdaBase: rider.cdaBase || 0.31,
+          draftReduction: rider.draftBenefit || 0,
+          posture: 'hoods',
+          criticalPower: rider.criticalPower || 300,
+          wPrimeBal: rider.wPrimeBal ?? 15000,
+          isBonked: !!rider.isBonked,
+          targetGapMeters: BIKE_LENGTH + 0.45,
+        });
+        const wheelCap = closingExcess > 0.35 ? 0.85 : 1.05;
+        return {
+          calculatedWatts: Math.max(0, Math.min(wheelDock.targetWatts, Math.round(rider.criticalPower * wheelCap))),
+          statusText: `⚡ In wheel of ${(targetAttacker.name || 'Rider').split(' ')[0]} (${Math.max(0, gap).toFixed(1)}m)`,
+          tetheredRiderName: targetAttacker.name || 'Rider',
+        };
+      }
+
+      // Dynamic variable high wattage scaled by gap & attacker pace, tapering smoothly just before arrival
+      const maxFollowWatts = Math.round(
+        Math.min(rider.maxSprintPower || rider.criticalPower * 1.50, rider.criticalPower * 1.50)
+      );
+      const approachZone = Math.max(8.0, closingExcess > 0 ? closingExcess * 6.5 + 3.5 : 6.0);
+      const gapUrgency = Math.max(0, Math.min(1, (gap - 3.6) / 26.0));
+      const desiredClosingSpeed =
+        gap <= approachZone
+          ? targetAttacker.speed + Math.max(0, (gap - 2.6) / Math.max(1, approachZone - 2.6)) * 1.5
+          : targetAttacker.speed + Math.min(2.6, 0.7 + gap * 0.08);
+
+      const physicsMatch = calculateDraftFollowWattage({
+        followerSpeedMps: rider.speed || targetAttacker.speed,
+        leaderSpeedMps: desiredClosingSpeed,
+        leaderAvgSpeedMps: targetAttacker.speed,
+        gapMeters: Math.max(2.05, gap),
+        totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+        gradient: rider.currentGradient || 0,
+        cdaBase: rider.cdaBase || 0.31,
+        draftReduction: rider.draftBenefit || 0,
+        posture: 'drops',
+        criticalPower: rider.criticalPower || 300,
+        wPrimeBal: rider.wPrimeBal ?? 15000,
+        isBonked: !!rider.isBonked,
+        targetGapMeters: BIKE_LENGTH + 0.50,
+      });
+
+      const surgeMult = (isTargetSprintingHard ? 1.22 : 1.14) + gapUrgency * 0.28;
+      let variableWatts = Math.max(physicsMatch.targetWatts, Math.round(rider.criticalPower * surgeMult));
+
+      if (gap <= approachZone && closingExcess > 0.35) {
+        if (closingExcess > 0.85 && gap <= 8.5) {
+          variableWatts = Math.round(rider.criticalPower * 0.45);
+        } else {
+          const easeFrac = Math.max(0, Math.min(1, (gap - 3.6) / Math.max(1, approachZone - 3.6)));
+          variableWatts = Math.round(
+            physicsMatch.targetWatts + (variableWatts - physicsMatch.targetWatts) * easeFrac * 0.7
+          );
+        }
+      }
+
+      return {
+        calculatedWatts: Math.max(Math.round(rider.criticalPower * 0.40), Math.min(maxFollowWatts, variableWatts)),
+        statusText: `⚡ Following ${(targetAttacker.name || 'Rider').split(' ')[0]}'s attack (${Math.round(gap)}m)`,
+        tetheredRiderName: targetAttacker.name || 'Rider',
       };
     }
 
@@ -2617,7 +2740,7 @@ export function updateTacticalLanes(
     const myGroup = myGroupIdx >= 0 ? groups[myGroupIdx] : undefined;
     const myGroupRiders = myGroupIdx >= 0 ? lookup.groupRidersByIdx[myGroupIdx] : [];
 
-    if (rider.targetRole === 'attack' || rider.targetRole === 'chase') {
+    if (rider.targetRole === 'attack' || rider.targetRole === 'bridge' || rider.targetRole === 'follow-attack') {
       let otherLeadDist = -Infinity;
 
       if (myGroup) {
@@ -2627,7 +2750,12 @@ export function updateTacticalLanes(
           const o = myGroupRiders[k];
           if (o.id === rider.id) continue;
           if (o.distance > maxAnyOtherDist) maxAnyOtherDist = o.distance;
-          if (o.targetRole !== 'attack' && o.targetRole !== 'chase' && o.distance > maxPacelineDist) {
+          if (
+            o.targetRole !== 'attack' &&
+            o.targetRole !== 'bridge' &&
+            o.targetRole !== 'follow-attack' &&
+            o.distance > maxPacelineDist
+          ) {
             maxPacelineDist = o.distance;
           }
         }
@@ -2640,7 +2768,8 @@ export function updateTacticalLanes(
           if (
             o.id !== rider.id &&
             o.targetRole !== 'attack' &&
-            o.targetRole !== 'chase' &&
+            o.targetRole !== 'bridge' &&
+            o.targetRole !== 'follow-attack' &&
             o.distance <= rider.distance &&
             rider.distance - o.distance <= 35.0 &&
             o.distance > otherLeadDist
@@ -2652,7 +2781,7 @@ export function updateTacticalLanes(
 
       const gapOffFront = otherLeadDist !== -Infinity ? rider.distance - otherLeadDist : 10.0;
 
-      if (rider.targetRole === 'chase') {
+      if (rider.targetRole === 'bridge' || rider.targetRole === 'follow-attack') {
         const safeGroupIdx = myGroupIdx >= 0 ? myGroupIdx : 0;
         const targetGroupAhead = safeGroupIdx > 0 ? groups[safeGroupIdx - 1] : undefined;
         const targetGroupAheadRiders = safeGroupIdx > 0 ? lookup.groupRidersByIdx[safeGroupIdx - 1] : [];
@@ -2679,7 +2808,8 @@ export function updateTacticalLanes(
         );
         const closeSlowTrafficInLine = localPeers.some(
           (o) =>
-            o.targetRole !== 'chase' &&
+            o.targetRole !== 'bridge' &&
+            o.targetRole !== 'follow-attack' &&
             o.pacelinePhase !== 'rotating-off' &&
             Math.abs(o.laneOffset) < 0.35 &&
             o.distance >= rider.distance - 0.5 &&
@@ -2938,7 +3068,8 @@ export function applyPacelineCollisionAutoBrake(
       rider.pacelinePhase === 'pulling' ||
       rider.pacelinePhase === 'rotating-off' ||
       rider.targetRole === 'attack' ||
-      rider.targetRole === 'chase' ||
+      rider.targetRole === 'bridge' ||
+      rider.targetRole === 'follow-attack' ||
       rider.targetRole === 'recover' ||
       isSteeringInPassOrDropLane
     ) {

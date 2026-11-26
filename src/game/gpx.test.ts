@@ -11,6 +11,12 @@ import {
   haversineDistanceMeters,
   smoothElevationProfile,
   segmentProfileIntoSectors,
+  precomputeGpxTrackPoints,
+  detectGpxLoop,
+  stripLapSuffix,
+  extractSingleLapRoute,
+  buildMultiLapRoute,
+  getActiveLapNumber,
 } from './gpxParser.ts';
 
 import {
@@ -311,4 +317,135 @@ test('savedRoutes supports multiple saved routes, preserves gpxProfile and per-s
   assert.equal(afterDelete.length, 1);
   assert.ok(!afterDelete.some((r) => r.id === 'saved-1'));
 });
+
+test('detectGpxLoop identifies closed circuit GPX courses and rejects point-to-point stages', () => {
+  // Build a ~4.4 km closed rectangular circuit loop
+  const loopXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <gpx version="1.1"><trk><name>City Crit Loop</name><trkseg>
+    <trkpt lat="35.0000" lon="135.0000"><ele>100</ele></trkpt>
+    <trkpt lat="35.0100" lon="135.0000"><ele>125</ele></trkpt>
+    <trkpt lat="35.0100" lon="135.0120"><ele>140</ele></trkpt>
+    <trkpt lat="35.0000" lon="135.0120"><ele>115</ele></trkpt>
+    <trkpt lat="35.0002" lon="135.0001"><ele>100</ele></trkpt>
+  </trkseg></trk></gpx>`;
+
+  const parsedLoop = parseGpx(loopXml);
+  assert.equal(parsedLoop.isLoop, true, 'Closed circuit GPX should be detected as a loop');
+  assert.ok((parsedLoop.loopGapMeters ?? 9999) < 50, `Loop gap should be < 50m, got ${parsedLoop.loopGapMeters}`);
+  assert.ok(parsedLoop.totalDistanceKm > 3.5 && parsedLoop.totalDistanceKm < 5.5);
+
+  // Point-to-point Ventoux climb should NOT be detected as a loop
+  const parsedVentoux = parseGpx(SAMPLE_GPX_VENTOUX);
+  assert.equal(parsedVentoux.isLoop, false, 'Point-to-point climb should not be flagged as a loop');
+
+  // Degenerate tiny stub (< 0.3km) should NOT be flagged as a loop
+  const stub = detectGpxLoop({
+    startCoord: { lat: 35.0, lon: 135.0 },
+    finishCoord: { lat: 35.0, lon: 135.0 },
+    totalDistanceKm: 0.1,
+  });
+  assert.equal(stub.isLoop, false);
+});
+
+test('buildMultiLapRoute repeats sectors, gpxProfile, gpxTrackPoints, and banners losslessly across laps', () => {
+  const loopXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <gpx version="1.1"><trk><name>Kyoto Park Circuit</name><trkseg>
+    <trkpt lat="35.0000" lon="135.0000"><ele>100</ele></trkpt>
+    <trkpt lat="35.0060" lon="135.0000"><ele>120</ele></trkpt>
+    <trkpt lat="35.0120" lon="135.0000"><ele>145</ele></trkpt>
+    <trkpt lat="35.0120" lon="135.0100"><ele>155</ele></trkpt>
+    <trkpt lat="35.0060" lon="135.0100"><ele>130</ele></trkpt>
+    <trkpt lat="35.0000" lon="135.0100"><ele>110</ele></trkpt>
+    <trkpt lat="35.0001" lon="135.0001"><ele>100</ele></trkpt>
+  </trkseg></trk></gpx>`;
+
+  const parsed = parseGpx(loopXml);
+  const smoothed = smoothElevationProfile(parsed.points, 200, 50);
+  const sectors = segmentProfileIntoSectors(smoothed, { granularity: 'balanced' });
+  const trackPts = precomputeGpxTrackPoints(parsed.points);
+
+  const singleLapRoute = {
+    id: 'loop-1',
+    name: 'Kyoto Park Circuit',
+    description: 'Closed loop',
+    totalDistanceKm: parsed.totalDistanceKm,
+    totalAscentMeters: 60,
+    maxGradient: 0.06,
+    sectors,
+    theme: 'kyushu' as const,
+    startCoord: parsed.startCoord,
+    finishCoord: parsed.finishCoord,
+    isLoop: true,
+    loopGapMeters: parsed.loopGapMeters,
+    lapCount: 1,
+    singleLapDistanceKm: parsed.totalDistanceKm,
+    banners: [{ id: 'kom-1', type: 'kom' as const, distanceKm: 1.8, name: 'Hilltop', category: 'cat4' as const }],
+    feedStationsKm: [2.2],
+    gpxTrackPoints: trackPts,
+    gpxProfile: {
+      smoothingWindowMeters: 200,
+      sampleStepMeters: 50,
+      points: smoothed.map((p) => ({
+        distanceKm: p.distanceKm,
+        rawElevationM: p.rawElevationM,
+        smoothedElevationM: p.smoothedElevationM,
+        gradient: p.gradient,
+      })),
+    },
+  };
+
+  // Expand to 4 laps
+  const fourLaps = buildMultiLapRoute(singleLapRoute, 4);
+  assert.equal(fourLaps.lapCount, 4);
+  assert.equal(fourLaps.name, 'Kyoto Park Circuit (4 Laps)');
+  assert.equal(fourLaps.totalDistanceKm, Math.round(parsed.totalDistanceKm * 4 * 100) / 100);
+  assert.equal(fourLaps.totalAscentMeters, 240);
+  assert.equal(fourLaps.sectors.length, sectors.length * 4);
+  assert.equal(fourLaps.sectors[0].startKm, 0);
+  assert.equal(fourLaps.sectors[fourLaps.sectors.length - 1].endKm, fourLaps.totalDistanceKm);
+
+  // Contiguous sectors with zero gaps
+  for (let i = 1; i < fourLaps.sectors.length; i++) {
+    assert.equal(fourLaps.sectors[i].startKm, fourLaps.sectors[i - 1].endKm);
+  }
+
+  // Strictly ascending gpxProfile distances across all 4 laps
+  const profPts = fourLaps.gpxProfile!.points;
+  for (let i = 1; i < profPts.length; i++) {
+    assert.ok(profPts[i].distanceKm > profPts[i - 1].distanceKm, `Profile distance must strictly increase at ${i}`);
+  }
+
+  // Strictly ascending gpxTrackPoints cumulative meters across all 4 laps
+  const gpxPts = fourLaps.gpxTrackPoints!;
+  for (let i = 1; i < gpxPts.length; i++) {
+    assert.ok(
+      gpxPts[i].cumulativeDistanceMeters > gpxPts[i - 1].cumulativeDistanceMeters,
+      `Track cumulative meters must strictly increase at ${i}`
+    );
+  }
+
+  // Banners and feed stations repeated cleanly
+  assert.equal(fourLaps.banners?.length, 4);
+  assert.equal(fourLaps.feedStationsKm?.length, 4);
+
+  // Changing lap count 4 -> 2 -> 1 must be lossless and never duplicate name suffixes
+  const twoLaps = buildMultiLapRoute(fourLaps, 2);
+  assert.equal(twoLaps.name, 'Kyoto Park Circuit (2 Laps)');
+  assert.equal(twoLaps.lapCount, 2);
+  assert.equal(twoLaps.sectors.length, sectors.length * 2);
+
+  const backToOne = extractSingleLapRoute(twoLaps);
+  assert.equal(backToOne.name, 'Kyoto Park Circuit');
+  assert.equal(backToOne.lapCount, 1);
+  assert.equal(backToOne.sectors.length, sectors.length);
+  assert.equal(backToOne.totalDistanceKm, parsed.totalDistanceKm);
+  assert.equal(stripLapSuffix('Test Crit (10 Laps)'), 'Test Crit');
+
+  // Active lap calculation
+  assert.equal(getActiveLapNumber(0, singleLapRoute), null);
+  assert.deepEqual(getActiveLapNumber(0, fourLaps), { currentLap: 1, totalLaps: 4 });
+  assert.deepEqual(getActiveLapNumber(parsed.totalDistanceKm * 1000 * 1.5, fourLaps), { currentLap: 2, totalLaps: 4 });
+  assert.deepEqual(getActiveLapNumber(fourLaps.totalDistanceKm * 1000 + 50, fourLaps), { currentLap: 4, totalLaps: 4 });
+});
+
 

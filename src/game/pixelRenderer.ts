@@ -19,6 +19,20 @@ import {
 } from './track.ts';
 import { resolveCourseFeedStations } from './nutrition.ts';
 import { resolveRouteBanners, KOM_CATEGORY_LABELS } from './stageRace.ts';
+import {
+  computeHorizonLayout,
+  getGroundPalette,
+  getCachedTerrainTiles,
+  createScrolledPattern,
+  fillSlopedTerrainRibbon,
+  drawShearedAtSlope,
+  drawGroundContactShadow,
+  drawAtmosphericHorizonMist,
+  drawContouredVergeHorizonRim,
+  drawGravelRoadShoulders,
+  drawForegroundParallaxPassby,
+  RoadSurfaceType,
+} from './pixelTerrain.ts';
 
 const ALL_ROUTE_THEMES: RouteTheme[] = [
   'classic',
@@ -30,6 +44,9 @@ const ALL_ROUTE_THEMES: RouteTheme[] = [
   'kyushu',
   'gyeongnam',
   'croatia',
+  'poyang',
+  'poland',
+  'france',
 ];
 
 type ThemeParallaxImages = {
@@ -143,27 +160,30 @@ function drawTiledParallaxImage(
   height: number,
   cameraDistance: number,
   speedMultiplier: number,
-  anchorBottomRatio: number,
+  anchorBottomY: number,
   referenceLayerHeight: number = 220
 ) {
-  // If the image was created at high-resolution (e.g. > 350px tall, like 3168x1000 or 4k pixel canvases),
-  // scale it down proportionally to match the target reference layer height (220 for mid, 260 for far at 540p)
-  // so it fits the intended vertical horizon band rather than clipping off-screen.
+  if (width <= 0 || height <= 0 || !img.naturalWidth || !img.naturalHeight) return;
+  // Snap scale cleanly so 16-bit pixel art stays crisp with minimal mixel distortion,
+  // while scaling high-resolution assets down to the target reference band height.
   const isHighRes = img.naturalHeight > 350;
-  const viewportScale = Math.max(0.65, height / 540);
+  const rawViewportScale = Math.max(0.65, height / 540);
+  const viewportScale = isHighRes
+    ? rawViewportScale
+    : Math.max(0.75, Math.round(rawViewportScale * 4) / 4);
   const baseScale = isHighRes ? referenceLayerHeight / img.naturalHeight : 1.0;
   const effectiveScale = baseScale * viewportScale;
 
   const drawW = Math.max(1, Math.round(img.naturalWidth * effectiveScale));
   const drawH = Math.max(1, Math.round(img.naturalHeight * effectiveScale));
-  const drawY = Math.round(height * anchorBottomRatio) - drawH;
+  const drawY = Math.round(anchorBottomY) - drawH;
   const scrollX = ((cameraDistance * speedMultiplier * viewportScale) % drawW + drawW) % drawW;
   const startX = Math.floor(-scrollX);
 
   const tileSource = isHighRes ? getOrCreateScaledParallaxCanvas(img, drawW, drawH) : img;
 
   ctx.save();
-  ctx.imageSmoothingEnabled = false; // Fast 1:1 blit from cached canvas
+  ctx.imageSmoothingEnabled = false;
   for (let x = startX; x < width; x += drawW) {
     ctx.drawImage(tileSource, x, drawY, drawW, drawH);
   }
@@ -471,6 +491,9 @@ export function computeBannerScreenX(
  */
 export function renderRaceScene(renderCtx: RenderContext) {
   const { ctx, width, height, cameraDistance, riders, selectedRiderId } = renderCtx;
+  if (!ctx || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return;
+  }
   const zoom = Math.max(0.45, Math.min(2.2, renderCtx.zoom ?? 1.0));
   const finishDistance = renderCtx.finishLineDistance ?? TRACK_TOTAL_DISTANCE_METERS;
   const scrollMultiplier = renderCtx.sceneryScrollMultiplier ?? SCENERY_SCROLL_MULTIPLIER;
@@ -482,42 +505,55 @@ export function renderRaceScene(renderCtx: RenderContext) {
 
   const activeRoute = getActiveRoute();
   const sceneBlend = resolveSceneBlend(cameraDistance, activeRoute);
+  const dominantTheme = sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme;
+  const dominantRoadType: RoadSurfaceType =
+    sceneBlend.blendT >= 0.5 ? sceneBlend.toRoadType : sceneBlend.fromRoadType;
 
-  // 1. Sky & Atmosphere (Fixed level horizon, gradual crossfade)
-  drawPixelSky(ctx, width, height, sceneBlend);
+  // Unified horizon geometry tying sky, far peaks, midground villages, verge, and road together
+  const horizon = computeHorizonLayout(height, zoom);
+  const cameraX = width * 0.38;
+  const pixelsPerMeter = 24 * zoom;
+  const baseRoadY = horizon.baseRoadY;
+  const roadThickness = horizon.roadThickness;
 
-  // 2. Parallax Mountain Peaks / Hills (Fixed level horizon, gradual crossfade)
-  drawParallaxMountains(ctx, width, height, sceneryDistance, sceneBlend);
+  // 1. 16-Bit Stepped Sky, Sun Halo & Drifting Shaded Clouds
+  drawPixelSky(ctx, width, height, sceneryDistance, sceneBlend);
 
-  // 3. Rolling Foothills & Meadows (Fixed level horizon, gradual crossfade)
-  drawParallaxFoothills(ctx, width, height, sceneryDistance, sceneBlend);
+  // 2. Parallax Mountain Peaks / Hills anchored cleanly above midground
+  drawParallaxMountains(ctx, width, height, sceneryDistance, sceneBlend, horizon.farBottomY);
 
-  // 3a. Croatia horizon base fill below mid.png (prevents sky-blue gaps behind verge on steep descents)
-  if (sceneBlend.fromTheme === 'croatia' || sceneBlend.toTheme === 'croatia') {
-    const croatiaAlpha =
-      sceneBlend.fromTheme === 'croatia' && sceneBlend.toTheme === 'croatia'
-        ? 1
-        : sceneBlend.fromTheme === 'croatia'
-        ? 1 - sceneBlend.blendT
-        : sceneBlend.blendT;
-    if (croatiaAlpha > 0.01) {
-      const horizonY = Math.round(height * 0.66) - 2;
+  // 2b. Atmospheric aerial-perspective horizon mist separating distant mountains from midground
+  if (sceneBlend.fromTheme === sceneBlend.toTheme || sceneBlend.blendT <= 0.001) {
+    drawAtmosphericHorizonMist(ctx, width, horizon.farBottomY, sceneBlend.fromTheme, 1);
+  } else if (sceneBlend.blendT >= 0.999) {
+    drawAtmosphericHorizonMist(ctx, width, horizon.farBottomY, sceneBlend.toTheme, 1);
+  } else {
+    drawAtmosphericHorizonMist(ctx, width, horizon.farBottomY, sceneBlend.fromTheme, 1 - sceneBlend.blendT);
+    drawAtmosphericHorizonMist(ctx, width, horizon.farBottomY, sceneBlend.toTheme, sceneBlend.blendT);
+  }
+
+  // 3. Rolling Foothills & Midground Villages (anchored directly to horizon so buildings are never sliced off)
+  drawParallaxFoothills(ctx, width, height, sceneryDistance, sceneBlend, horizon.midBottomY);
+
+  // 3a. Unified 16-bit textured horizon meadow apron below mid.png (protects steep descents for ALL themes)
+  {
+    const apronY = horizon.horizonApronY;
+    const apronH = Math.max(0, height - apronY);
+    if (apronH > 0) {
+      const tiles = getCachedTerrainTiles(dominantTheme, dominantRoadType);
+      const scrollPx = sceneryDistance * pixelsPerMeter * 0.48;
+      const apronPattern = tiles
+        ? createScrolledPattern(ctx, tiles.apronTile, scrollPx, apronY)
+        : null;
       ctx.save();
-      ctx.globalAlpha = croatiaAlpha;
-      ctx.fillStyle = '#a49540';
-      ctx.fillRect(0, horizonY, width, height - horizonY);
+      ctx.fillStyle = apronPattern || getGroundPalette(dominantTheme, dominantRoadType).meadowApron;
+      ctx.fillRect(0, apronY, width, apronH);
       ctx.restore();
     }
   }
 
   // 3b. Near-roadside parallax layer (optional near.png asset)
-  drawParallaxNearRoad(ctx, width, height, sceneryDistance, sceneBlend);
-
-  // Camera horizontal mapping: cameraDistance is centered at cameraX
-  const cameraX = width * 0.38;
-  const pixelsPerMeter = 24 * zoom;
-  const baseRoadY = height * 0.62;
-  const roadThickness = Math.round(52 * Math.max(0.72, Math.min(1.30, zoom)));
+  drawParallaxNearRoad(ctx, width, height, sceneryDistance, sceneBlend, horizon.flatRoadTopY);
 
   // Continuous elevation at camera rider position: perfectly stable camera tracking with zero lag jitter
   const cameraElevation = getElevationAtDistance(cameraDistance);
@@ -534,7 +570,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
     return baseRoadY - scaledDisplacement;
   };
 
-  // 4. Undulating Full Course Road Surface, Embankment, Spectators, and Curbs
+  // 4. Undulating Full Course Road Surface, Textured Verge, Embankment, Gravel Shoulders, Props & Spectators
   drawUndulatingRoad(
     ctx,
     width,
@@ -544,6 +580,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
     pixelsPerMeter,
     zoom,
     roadThickness,
+    horizon.upperVergeHeight,
     getRoadCenterY,
     sceneBlend,
     finishDistance,
@@ -622,6 +659,17 @@ export function renderRaceScene(renderCtx: RenderContext) {
     );
   }
 
+  // 7. Subtle 1.28x Fast Foreground Parallax Pass-By along bottom edge (completes 4-plane 16-bit depth)
+  drawForegroundParallaxPassby(
+    ctx,
+    width,
+    height,
+    sceneryDistance,
+    pixelsPerMeter,
+    dominantTheme,
+    dominantRoadType
+  );
+
   ctx.restore();
 }
 
@@ -634,13 +682,46 @@ function getSkyStops(theme: RouteTheme): [string, string, string] {
   if (theme === 'kyushu') return ['#0284c7', '#7dd3fc', '#fde68a'];
   if (theme === 'gyeongnam') return ['#0284c7', '#38bdf8', '#bae6fd'];
   if (theme === 'croatia') return ['#0284c7', '#38bdf8', '#bae6fd'];
+  if (theme === 'poyang') return ['#0369a1', '#38bdf8', '#d1fae5'];
+  if (theme === 'poland') return ['#0284c7', '#38bdf8', '#e0f2fe'];
+  if (theme === 'france') return ['#0369a1', '#38bdf8', '#fef3c7'];
   return ['#60a5fa', '#93c5fd', '#dbeafe'];
+}
+
+function drawPixelSunDisc(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outerColor: string,
+  coreColor: string,
+  haloColor: string,
+  radius: number = 16
+) {
+  const x = Math.round(cx);
+  const y = Math.round(cy);
+  const r = Math.round(radius);
+  // Concentric stepped 16-bit pixel halo
+  ctx.fillStyle = haloColor;
+  ctx.fillRect(x - r - 8, y - r - 2, (r + 8) * 2, (r + 2) * 2);
+  ctx.fillRect(x - r - 2, y - r - 8, (r + 2) * 2, (r + 8) * 2);
+  ctx.fillRect(x - r - 5, y - r - 5, (r + 5) * 2, (r + 5) * 2);
+  // Rounded pixel sun body
+  ctx.fillStyle = outerColor;
+  ctx.fillRect(x - r, y - r + 4, r * 2, r * 2 - 8);
+  ctx.fillRect(x - r + 4, y - r, r * 2 - 8, r * 2);
+  ctx.fillRect(x - r + 2, y - r + 2, r * 2 - 4, r * 2 - 4);
+  // Bright core
+  const cr = Math.max(6, r - 4);
+  ctx.fillStyle = coreColor;
+  ctx.fillRect(x - cr, y - cr + 2, cr * 2, cr * 2 - 4);
+  ctx.fillRect(x - cr + 2, y - cr, cr * 2 - 4, cr * 2);
 }
 
 function drawSkyPropsForTheme(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
+  sceneryDistance: number,
   theme: RouteTheme,
   alpha: number
 ) {
@@ -648,136 +729,146 @@ function drawSkyPropsForTheme(
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  // Pixel Sun / Atmospheric Light
+  const cloudDrift = ((sceneryDistance * 0.025) % (width + 260) + (width + 260)) % (width + 260);
+  const wrapCloudX = (baseRatio: number) => {
+    const span = width + 260;
+    return (((width * baseRatio - cloudDrift) % span) + span) % span - 130;
+  };
+
+  // 16-Bit Pixel Sun with Soft Stepped Halo
   if (theme === 'strade') {
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(width * 0.78, height * 0.16, 42, 42);
-    ctx.fillStyle = '#fef9c3';
-    ctx.fillRect(width * 0.78 + 5, height * 0.16 + 5, 32, 32);
+    drawPixelSunDisc(ctx, width * 0.78, height * 0.16, '#fde047', '#fef9c3', 'rgba(254, 240, 138, 0.22)', 18);
   } else if (theme === 'roubaix') {
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.45)';
-    ctx.fillRect(width * 0.75, height * 0.10, 32, 32);
+    drawPixelSunDisc(ctx, width * 0.75, height * 0.12, 'rgba(226, 232, 240, 0.55)', 'rgba(248, 250, 252, 0.65)', 'rgba(203, 213, 225, 0.14)', 14);
   } else if (theme === 'kyushu') {
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillRect(width * 0.80, height * 0.11, 40, 40);
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(width * 0.80 + 5, height * 0.11 + 5, 30, 30);
-  } else if (theme === 'gyeongnam') {
-    // Radiant South Sea coastal sun
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(width * 0.82, height * 0.08, 38, 38);
-    ctx.fillStyle = '#fef9c3';
-    ctx.fillRect(width * 0.82 + 5, height * 0.08 + 5, 28, 28);
+    drawPixelSunDisc(ctx, width * 0.80, height * 0.13, '#fbbf24', '#fef08a', 'rgba(251, 191, 36, 0.22)', 17);
   } else if (theme === 'croatia') {
-    // Bright Adriatic summer sun in open sky
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(width * 0.66, height * 0.10, 38, 38);
-    ctx.fillStyle = '#fef9c3';
-    ctx.fillRect(width * 0.66 + 5, height * 0.10 + 5, 28, 28);
+    drawPixelSunDisc(ctx, width * 0.68, height * 0.12, '#fde047', '#fef9c3', 'rgba(254, 240, 138, 0.20)', 16);
+  } else if (theme === 'france') {
+    drawPixelSunDisc(ctx, width * 0.76, height * 0.11, '#facc15', '#fef9c3', 'rgba(250, 204, 21, 0.22)', 17);
+  } else if (theme === 'poland') {
+    drawPixelSunDisc(ctx, width * 0.77, height * 0.11, '#fde68a', '#fffbeb', 'rgba(254, 243, 199, 0.20)', 15);
   } else {
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(width * 0.82, height * 0.08, 36, 36);
-    ctx.fillStyle = '#fef9c3';
-    ctx.fillRect(width * 0.82 + 4, height * 0.08 + 4, 28, 28);
+    drawPixelSunDisc(ctx, width * 0.78, height * 0.11, '#fef08a', '#ffffff', 'rgba(254, 249, 195, 0.18)', 16);
   }
 
-  // Pixel Clouds / Sea birds / Falling autumn leaves
+  // Drifting 16-bit shaded pixel clouds & thematic sky wildlife
   if (theme === 'coastal') {
-    drawPixelSeagull(ctx, (width * 0.22) % width, height * 0.12);
-    drawPixelSeagull(ctx, (width * 0.38) % width, height * 0.09);
-    drawPixelSeagull(ctx, (width * 0.70) % width, height * 0.15);
-    drawPixelCloud(ctx, (width * 0.55) % width, height * 0.18, 0.9);
+    drawPixelSeagull(ctx, wrapCloudX(0.22), height * 0.11);
+    drawPixelSeagull(ctx, wrapCloudX(0.38), height * 0.08);
+    drawPixelSeagull(ctx, wrapCloudX(0.70), height * 0.14);
+    drawPixelCloud(ctx, wrapCloudX(0.55), height * 0.14, 0.95);
+    drawPixelCloud(ctx, wrapCloudX(0.15), height * 0.09, 1.15);
   } else if (theme === 'roubaix') {
-    drawPixelDarkCloud(ctx, (width * 0.10) % width, height * 0.12, 1.4);
-    drawPixelDarkCloud(ctx, (width * 0.45) % width, height * 0.16, 1.1);
-    drawPixelDarkCloud(ctx, (width * 0.78) % width, height * 0.08, 1.3);
+    drawPixelDarkCloud(ctx, wrapCloudX(0.10), height * 0.10, 1.35);
+    drawPixelDarkCloud(ctx, wrapCloudX(0.45), height * 0.14, 1.1);
+    drawPixelDarkCloud(ctx, wrapCloudX(0.78), height * 0.08, 1.25);
   } else if (theme === 'kyushu') {
-    drawPixelCloud(ctx, (width * 0.16) % width, height * 0.11, 1.15);
-    drawPixelCloud(ctx, (width * 0.52) % width, height * 0.17, 0.85);
-    const leafPositions = [
-      [0.12, 0.22, '#ef4444'],
-      [0.24, 0.15, '#f97316'],
-      [0.37, 0.25, '#facc15'],
-      [0.48, 0.13, '#dc2626'],
-      [0.64, 0.24, '#f97316'],
-      [0.73, 0.19, '#facc15'],
-      [0.89, 0.26, '#ef4444'],
-    ] as const;
-    for (const [fx, fy, color] of leafPositions) {
-      ctx.fillStyle = color;
-      ctx.fillRect(width * fx, height * fy, 4, 3);
-      ctx.fillRect(width * fx + 2, height * fy + 2, 3, 2);
-    }
-  } else if (theme === 'gyeongnam') {
-    drawPixelCloud(ctx, (width * 0.14) % width, height * 0.10, 1.25);
-    drawPixelCloud(ctx, (width * 0.48) % width, height * 0.15, 0.95);
-    drawPixelCloud(ctx, (width * 0.86) % width, height * 0.07, 1.1);
-    drawPixelSeagull(ctx, (width * 0.28) % width, height * 0.12);
-    drawPixelSeagull(ctx, (width * 0.32) % width, height * 0.10);
-    drawPixelSeagull(ctx, (width * 0.68) % width, height * 0.16);
-  } else if (theme === 'croatia') {
-    drawPixelCloud(ctx, (width * 0.12) % width, height * 0.10, 1.2);
-    drawPixelCloud(ctx, (width * 0.46) % width, height * 0.15, 0.95);
-    drawPixelCloud(ctx, (width * 0.74) % width, height * 0.09, 0.85);
-    drawPixelSeagull(ctx, (width * 0.26) % width, height * 0.13);
-    drawPixelSeagull(ctx, (width * 0.61) % width, height * 0.11);
+    drawPixelCloud(ctx, wrapCloudX(0.14), height * 0.08, 1.18);
+    drawPixelCloud(ctx, wrapCloudX(0.50), height * 0.13, 0.94);
+    drawPixelCloud(ctx, wrapCloudX(0.84), height * 0.09, 0.88);
+    drawPixelSeagull(ctx, wrapCloudX(0.28), height * 0.12);
+    drawPixelSeagull(ctx, wrapCloudX(0.32), height * 0.14);
+  } else if (theme === 'gyeongnam' || theme === 'croatia' || theme === 'poyang') {
+    drawPixelCloud(ctx, wrapCloudX(0.14), height * 0.08, 1.2);
+    drawPixelCloud(ctx, wrapCloudX(0.48), height * 0.13, 0.95);
+    drawPixelCloud(ctx, wrapCloudX(0.84), height * 0.09, 1.0);
+    drawPixelSeagull(ctx, wrapCloudX(0.28), height * 0.11);
+    drawPixelSeagull(ctx, wrapCloudX(0.31), height * 0.13);
+    drawPixelSeagull(ctx, wrapCloudX(0.64), height * 0.10);
   } else {
-    drawPixelCloud(ctx, (width * 0.15) % width, height * 0.12, 1.2);
-    drawPixelCloud(ctx, (width * 0.55) % width, height * 0.18, 0.9);
+    drawPixelCloud(ctx, wrapCloudX(0.12), height * 0.09, 1.18);
+    drawPixelCloud(ctx, wrapCloudX(0.46), height * 0.13, 0.95);
+    drawPixelCloud(ctx, wrapCloudX(0.72), height * 0.07, 0.88);
   }
 
   ctx.restore();
 }
 
-function drawPixelSky(ctx: CanvasRenderingContext2D, width: number, height: number, blend: SceneBlendState) {
+function drawPixelSky(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  sceneryDistance: number,
+  blend: SceneBlendState
+) {
   const stopsFrom = getSkyStops(blend.fromTheme);
   const stopsTo = getSkyStops(blend.toTheme);
 
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
-  skyGrad.addColorStop(0, lerpHexColor(stopsFrom[0], stopsTo[0], blend.blendT));
-  skyGrad.addColorStop(0.55, lerpHexColor(stopsFrom[1], stopsTo[1], blend.blendT));
-  skyGrad.addColorStop(1, lerpHexColor(stopsFrom[2], stopsTo[2], blend.blendT));
+  const topCol = lerpHexColor(stopsFrom[0], stopsTo[0], blend.blendT);
+  const midCol = lerpHexColor(stopsFrom[1], stopsTo[1], blend.blendT);
+  const lowCol = lerpHexColor(stopsFrom[2], stopsTo[2], blend.blendT);
 
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, width, height);
+  // Subtle 16-bit stepped sky bands (feels authentic alongside pixel-art mountains)
+  const skyHeight = Math.ceil(height * 0.62);
+  const bandCount = 12;
+  const bandH = Math.ceil(skyHeight / bandCount);
+  for (let i = 0; i < bandCount; i++) {
+    const t = i / (bandCount - 1);
+    const col =
+      t < 0.52
+        ? lerpHexColor(topCol, midCol, t / 0.52)
+        : lerpHexColor(midCol, lowCol, (t - 0.52) / 0.48);
+    ctx.fillStyle = col;
+    ctx.fillRect(0, i * bandH, width, bandH + 1);
+  }
+  ctx.fillStyle = lowCol;
+  ctx.fillRect(0, skyHeight, width, height - skyHeight);
 
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawSkyPropsForTheme(ctx, width, height, blend.fromTheme, 1);
+    drawSkyPropsForTheme(ctx, width, height, sceneryDistance, blend.fromTheme, 1);
   } else if (blend.blendT >= 0.999) {
-    drawSkyPropsForTheme(ctx, width, height, blend.toTheme, 1);
+    drawSkyPropsForTheme(ctx, width, height, sceneryDistance, blend.toTheme, 1);
   } else {
-    drawSkyPropsForTheme(ctx, width, height, blend.fromTheme, 1 - blend.blendT);
-    drawSkyPropsForTheme(ctx, width, height, blend.toTheme, blend.blendT);
+    drawSkyPropsForTheme(ctx, width, height, sceneryDistance, blend.fromTheme, 1 - blend.blendT);
+    drawSkyPropsForTheme(ctx, width, height, sceneryDistance, blend.toTheme, blend.blendT);
   }
 }
 
 function drawPixelSeagull(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
   ctx.fillStyle = '#ffffff';
-  // V-shaped bird wings
-  ctx.fillRect(x, y + 2, 2, 2);
-  ctx.fillRect(x + 2, y, 2, 2);
-  ctx.fillRect(x + 4, y + 2, 2, 2);
-  ctx.fillRect(x + 6, y, 2, 2);
-  ctx.fillRect(x + 8, y + 2, 2, 2);
+  ctx.fillRect(rx, ry + 2, 2, 2);
+  ctx.fillRect(rx + 2, ry, 2, 2);
+  ctx.fillRect(rx + 4, ry + 2, 2, 2);
+  ctx.fillRect(rx + 6, ry, 2, 2);
+  ctx.fillRect(rx + 8, ry + 2, 2, 2);
 }
 
 function drawPixelDarkCloud(ctx: CanvasRenderingContext2D, x: number, y: number, scale = 1) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const u = Math.max(2, Math.round(4 * scale));
+  // Soft shaded storm cloud layers
+  ctx.fillStyle = '#64748b';
+  ctx.fillRect(rx + u * 4, ry, u * 6, u * 2);
+  ctx.fillRect(rx + u * 2, ry + u * 2, u * 11, u * 2);
+  ctx.fillRect(rx, ry + u * 4, u * 15, u * 2);
   ctx.fillStyle = '#475569';
-  const s = Math.round(12 * scale);
-  ctx.fillRect(x, y + s, s * 4, s);
-  ctx.fillRect(x + s, y, s * 2, s);
-  ctx.fillRect(x - s, y + s * 1.5, s * 6, s);
+  ctx.fillRect(rx + u, ry + u * 4, u * 13, u * 2);
   ctx.fillStyle = '#334155';
-  ctx.fillRect(x, y + s * 1.8, s * 4, s * 0.6);
+  ctx.fillRect(rx + u * 2, ry + u * 5, u * 11, u * 2);
 }
 
 function drawPixelCloud(ctx: CanvasRenderingContext2D, x: number, y: number, scale = 1) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const u = Math.max(2, Math.round(4 * scale));
+  // 16-bit layered sunlit pixel cumulus cloud (bright crown, cream body, cool sky-shaded underside)
+  // Upper crown highlights
   ctx.fillStyle = '#ffffff';
-  const s = Math.round(12 * scale);
-  // Tiered pixel cloud blocks
-  ctx.fillRect(x, y + s, s * 4, s);
-  ctx.fillRect(x + s, y, s * 2, s);
-  ctx.fillRect(x - s, y + s * 1.5, s * 6, s);
+  ctx.fillRect(rx + u * 5, ry, u * 5, u * 2);
+  ctx.fillRect(rx + u * 3, ry + u * 2, u * 10, u * 2);
+  ctx.fillRect(rx + u, ry + u * 4, u * 14, u * 2);
+  ctx.fillRect(rx, ry + u * 5, u * 16, u * 2);
+  // Soft pearlescent mid-puff shading
+  ctx.fillStyle = '#e2effb';
+  ctx.fillRect(rx + u, ry + u * 6, u * 14, u * 2);
+  ctx.fillRect(rx + u * 11, ry + u * 4, u * 3, u * 2);
+  // Cool atmospheric shadow belly
+  ctx.fillStyle = '#bfd9f2';
+  ctx.fillRect(rx + u * 2, ry + u * 7, u * 12, u);
 }
 
 function drawParallaxMountainsLayer(
@@ -786,7 +877,8 @@ function drawParallaxMountainsLayer(
   height: number,
   cameraDistance: number,
   theme: RouteTheme,
-  alpha: number
+  alpha: number,
+  farBottomY: number
 ) {
   if (alpha <= 0.01) return;
   ctx.save();
@@ -797,15 +889,15 @@ function drawParallaxMountainsLayer(
     const farSpeed =
       theme === 'roubaix' || theme === 'gyeongnam'
         ? 0.08
-        : theme === 'kyushu' || theme === 'croatia'
+        : theme === 'kyushu' || theme === 'croatia' || theme === 'poyang' || theme === 'poland' || theme === 'france'
         ? 0.09
         : 0.10;
-    drawTiledParallaxImage(ctx, farImg, width, height, cameraDistance, farSpeed, 0.56, 260);
+    drawTiledParallaxImage(ctx, farImg, width, height, cameraDistance, farSpeed, farBottomY, 260);
     ctx.restore();
     return;
   }
 
-  const baseY = height * 0.42;
+  const baseY = farBottomY;
 
   if (theme === 'roubaix') {
     const parallaxX = ((cameraDistance * 0.08) % 360 + 360) % 360;
@@ -987,6 +1079,72 @@ function drawParallaxMountainsLayer(
     return;
   }
 
+  if (theme === 'poyang') {
+    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    for (let x = -360; x < width + 360; x += 360) {
+      const mtnX = x - parallaxX;
+      ctx.fillStyle = '#5fa29e';
+      ctx.beginPath();
+      ctx.moveTo(mtnX, baseY);
+      ctx.lineTo(mtnX + 95, baseY - 92);
+      ctx.lineTo(mtnX + 185, baseY - 58);
+      ctx.lineTo(mtnX + 275, baseY - 84);
+      ctx.lineTo(mtnX + 360, baseY);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#2da8b8';
+    ctx.fillRect(0, baseY - 14, width, 42);
+    ctx.fillStyle = '#67e8f9';
+    ctx.fillRect(0, baseY - 8, width, 4);
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'poland') {
+    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    for (let x = -360; x < width + 360; x += 360) {
+      const mtnX = x - parallaxX;
+      ctx.fillStyle = '#526b84';
+      ctx.beginPath();
+      ctx.moveTo(mtnX, baseY);
+      ctx.lineTo(mtnX + 90, baseY - 108);
+      ctx.lineTo(mtnX + 175, baseY - 68);
+      ctx.lineTo(mtnX + 270, baseY - 96);
+      ctx.lineTo(mtnX + 360, baseY);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#14532d';
+    ctx.fillRect(0, baseY - 14, width, 40);
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'france') {
+    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    for (let x = -360; x < width + 360; x += 360) {
+      const mtnX = x - parallaxX;
+      ctx.fillStyle = '#6082b6';
+      ctx.beginPath();
+      ctx.moveTo(mtnX, baseY);
+      ctx.lineTo(mtnX + 180, baseY - 115);
+      ctx.lineTo(mtnX + 360, baseY);
+      ctx.closePath();
+      ctx.fill();
+      // White Mont Ventoux limestone summit
+      ctx.fillStyle = '#f1eee6';
+      ctx.beginPath();
+      ctx.moveTo(mtnX + 125, baseY - 80);
+      ctx.lineTo(mtnX + 180, baseY - 115);
+      ctx.lineTo(mtnX + 235, baseY - 80);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
+
   const parallaxX = ((cameraDistance * 0.10) % 360 + 360) % 360;
   const isAlpine = theme === 'alpine';
   ctx.fillStyle = isAlpine ? '#334155' : '#64748b';
@@ -1019,15 +1177,16 @@ function drawParallaxMountains(
   width: number,
   height: number,
   cameraDistance: number,
-  blend: SceneBlendState
+  blend: SceneBlendState,
+  farBottomY: number
 ) {
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1);
+    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1, farBottomY);
   } else if (blend.blendT >= 0.999) {
-    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.toTheme, 1);
+    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.toTheme, 1, farBottomY);
   } else {
-    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT);
-    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT);
+    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT, farBottomY);
+    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT, farBottomY);
   }
 }
 
@@ -1082,14 +1241,15 @@ function drawParallaxNearRoadLayer(
   height: number,
   cameraDistance: number,
   theme: RouteTheme,
-  alpha: number
+  alpha: number,
+  nearBottomY: number
 ) {
   if (alpha <= 0.01) return;
   const nearImg = themeParallaxImages[theme]?.near;
   if (!isImageReady(nearImg)) return;
   ctx.save();
   ctx.globalAlpha = alpha;
-  drawTiledParallaxImage(ctx, nearImg, width, height, cameraDistance, 0.72, 0.70, 180);
+  drawTiledParallaxImage(ctx, nearImg, width, height, cameraDistance, 0.72, nearBottomY, 180);
   ctx.restore();
 }
 
@@ -1098,15 +1258,16 @@ function drawParallaxNearRoad(
   width: number,
   height: number,
   cameraDistance: number,
-  blend: SceneBlendState
+  blend: SceneBlendState,
+  nearBottomY: number
 ) {
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1);
+    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1, nearBottomY);
   } else if (blend.blendT >= 0.999) {
-    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.toTheme, 1);
+    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.toTheme, 1, nearBottomY);
   } else {
-    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT);
-    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT);
+    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT, nearBottomY);
+    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT, nearBottomY);
   }
 }
 
@@ -1116,7 +1277,8 @@ function drawParallaxFoothillsLayer(
   height: number,
   cameraDistance: number,
   theme: RouteTheme,
-  alpha: number
+  alpha: number,
+  midBottomY: number
 ) {
   if (alpha <= 0.01) return;
   ctx.save();
@@ -1124,13 +1286,13 @@ function drawParallaxFoothillsLayer(
 
   const midImg = themeParallaxImages[theme]?.mid;
   if (isImageReady(midImg)) {
-    drawTiledParallaxImage(ctx, midImg, width, height, cameraDistance, 0.34, 0.66);
+    drawTiledParallaxImage(ctx, midImg, width, height, cameraDistance, 0.34, midBottomY, 220);
     ctx.restore();
     return;
   }
 
   const parallaxX = ((cameraDistance * 0.34) % 240 + 240) % 240;
-  const baseY = height * 0.58;
+  const baseY = midBottomY;
 
   if (theme === 'strade') {
     ctx.fillStyle = '#a16207';
@@ -1255,6 +1417,47 @@ function drawParallaxFoothillsLayer(
     return;
   }
 
+  if (theme === 'poyang') {
+    const poyangHillBaseY = height * 0.55;
+    ctx.fillStyle = '#2d7b2b';
+    ctx.fillRect(0, poyangHillBaseY - 14, width, height - (poyangHillBaseY - 14));
+    for (let x = -240; x < width + 240; x += 120) {
+      const hillX = x - parallaxX;
+      ctx.fillStyle = '#15803d';
+      ctx.fillRect(hillX, poyangHillBaseY - 26, 120, 14);
+      drawBambooCluster(ctx, hillX + 18, poyangHillBaseY - 44);
+      drawHuiGardenWall(ctx, hillX + 54, poyangHillBaseY - 22);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'poland') {
+    const polandHillBaseY = height * 0.55;
+    ctx.fillStyle = '#2b7423';
+    ctx.fillRect(0, polandHillBaseY - 14, width, height - (polandHillBaseY - 14));
+    for (let x = -240; x < width + 240; x += 120) {
+      const hillX = x - parallaxX;
+      drawPolishBirchTree(ctx, hillX + 22, polandHillBaseY - 44);
+      drawWoodenPastureFence(ctx, hillX + 48, polandHillBaseY - 22);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'france') {
+    const franceHillBaseY = height * 0.55;
+    ctx.fillStyle = '#2f6707';
+    ctx.fillRect(0, franceHillBaseY - 14, width, height - (franceHillBaseY - 14));
+    for (let x = -240; x < width + 240; x += 120) {
+      const hillX = x - parallaxX;
+      drawLavenderRow(ctx, hillX + 16, franceHillBaseY - 24);
+      drawSunflowerCluster(ctx, hillX + 68, franceHillBaseY - 30);
+    }
+    ctx.restore();
+    return;
+  }
+
   ctx.fillStyle = theme === 'alpine' ? '#14532d' : '#16a34a';
   for (let x = -240; x < width + 240; x += 120) {
     const hillX = x - parallaxX;
@@ -1277,24 +1480,72 @@ function drawParallaxFoothills(
   width: number,
   height: number,
   cameraDistance: number,
-  blend: SceneBlendState
+  blend: SceneBlendState,
+  midBottomY: number
 ) {
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1);
+    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1, midBottomY);
   } else if (blend.blendT >= 0.999) {
-    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.toTheme, 1);
+    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.toTheme, 1, midBottomY);
   } else {
-    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT);
-    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT);
+    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT, midBottomY);
+    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT, midBottomY);
+  }
+}
+
+/**
+ * Renders a sculpted, 2px-snapped organic 16-bit pixel-art foliage lobe with upper-left
+ * directional sunlight (deep shadow -> mid canopy -> sunlit leaf crown -> subtle highlight).
+ */
+function drawPixelFoliageCluster(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  pal: { deep: string; mid: string; sun: string; hi?: string },
+  seed: number = 1
+) {
+  const px = 2;
+  const x0 = Math.round(cx);
+  const y0 = Math.round(cy);
+  const gxMax = Math.ceil(rx / px);
+  const gyMax = Math.ceil(ry / px);
+  for (let gy = -gyMax; gy <= gyMax; gy++) {
+    for (let gx = -gxMax; gx <= gxMax; gx++) {
+      const nx = (gx * px) / Math.max(2, rx);
+      const ny = (gy * px) / Math.max(2, ry);
+      const d = nx * nx + ny * ny;
+      const jitter = ((((gx * 37 + gy * 17 + seed * 53) & 15) / 15) - 0.5) * 0.24;
+      if (d <= 1.0 + jitter) {
+        const lit = -nx * 0.62 - ny * 0.62 + jitter * 0.45;
+        if (pal.hi && lit > 0.58 && d < 0.72) {
+          ctx.fillStyle = pal.hi;
+        } else if (lit > 0.14) {
+          ctx.fillStyle = pal.sun;
+        } else if (lit < -0.26 || ny > 0.48) {
+          ctx.fillStyle = pal.deep;
+        } else {
+          ctx.fillStyle = pal.mid;
+        }
+        ctx.fillRect(x0 + gx * px, y0 + gy * px, px, px);
+      }
+    }
   }
 }
 
 function drawTuscanCypress(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Dark green narrow pencil cypress
-  ctx.fillStyle = '#064e3b';
-  ctx.fillRect(x + 2, y, 4, 30);
-  ctx.fillRect(x + 1, y + 4, 6, 22);
-  ctx.fillRect(x, y + 8, 8, 14);
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Sculpted 16-bit Tuscan pencil cypress with upper-left sunlit needles & shaded right side
+  ctx.fillStyle = '#3f2a1d';
+  ctx.fillRect(rx + 4, ry + 26, 2, 6);
+  const pal = { deep: '#063324', mid: '#0d4f34', sun: '#1f6f46', hi: '#3a8c57' };
+  drawPixelFoliageCluster(ctx, rx + 5, ry + 21, 5, 7, pal, 1);
+  drawPixelFoliageCluster(ctx, rx + 5, ry + 13, 4, 7, pal, 3);
+  drawPixelFoliageCluster(ctx, rx + 5, ry + 5, 3, 5, pal, 5);
+  ctx.fillStyle = pal.sun;
+  ctx.fillRect(rx + 4, ry - 2, 2, 4);
 }
 
 function drawTuscanVilla(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -1315,18 +1566,32 @@ function drawTuscanVilla(ctx: CanvasRenderingContext2D, x: number, y: number) {
 }
 
 function drawSeasidePalm(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Curved trunk
-  ctx.fillStyle = '#78350f';
-  ctx.fillRect(x + 4, y + 16, 4, 16);
-  ctx.fillRect(x + 3, y + 8, 4, 8);
-  ctx.fillRect(x + 2, y, 4, 8);
-  // Palm fan fronds
-  ctx.fillStyle = '#15803d';
-  ctx.fillRect(x - 8, y - 4, 8, 4);
-  ctx.fillRect(x + 6, y - 4, 8, 4);
-  ctx.fillRect(x - 6, y + 2, 7, 3);
-  ctx.fillRect(x + 5, y + 2, 7, 3);
-  ctx.fillRect(x, y - 8, 6, 6);
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Gently curved textured palm trunk with sunlit bark rings
+  ctx.fillStyle = '#452411';
+  ctx.fillRect(rx + 6, ry + 18, 4, 14);
+  ctx.fillRect(rx + 4, ry + 10, 4, 10);
+  ctx.fillRect(rx + 2, ry + 2, 4, 10);
+  ctx.fillStyle = '#854d27';
+  ctx.fillRect(rx + 6, ry + 18, 2, 14);
+  ctx.fillRect(rx + 4, ry + 10, 2, 10);
+  ctx.fillRect(rx + 2, ry + 2, 2, 10);
+  // Arching shaded palm fronds
+  const fronds: Array<[number, number, number, number, string]> = [
+    [-10, 0, 12, 2, '#14532d'],
+    [-8, -2, 10, 2, '#16a34a'],
+    [4, 0, 12, 2, '#14532d'],
+    [4, -2, 10, 2, '#22c55e'],
+    [-8, 4, 10, 2, '#0f3d20'],
+    [6, 4, 10, 2, '#0f3d20'],
+    [-4, -6, 12, 2, '#22c55e'],
+    [-2, -8, 8, 2, '#4ade80'],
+  ];
+  for (const [dx, dy, w, h, col] of fronds) {
+    ctx.fillStyle = col;
+    ctx.fillRect(rx + dx, ry + dy, w, h);
+  }
 }
 
 function drawRivieraVilla(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -1359,10 +1624,20 @@ function drawFlemishBarn(ctx: CanvasRenderingContext2D, x: number, y: number) {
 }
 
 function drawHayBale(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  ctx.fillStyle = '#fde047';
-  ctx.fillRect(x, y, 10, 8);
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Rounded golden 16-bit hay bale roll with spiral shadow
+  ctx.fillStyle = '#713f12';
+  ctx.fillRect(rx, ry + 2, 12, 8);
+  ctx.fillRect(rx + 2, ry, 8, 10);
   ctx.fillStyle = '#ca8a04';
-  ctx.fillRect(x + 2, y + 2, 6, 4);
+  ctx.fillRect(rx + 2, ry + 2, 8, 6);
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(rx + 2, ry, 8, 4);
+  ctx.fillStyle = '#fef08a';
+  ctx.fillRect(rx + 2, ry, 4, 2);
+  ctx.fillStyle = '#854d0e';
+  ctx.fillRect(rx + 4, ry + 4, 4, 2);
 }
 
 function drawAlpineChalet(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -1378,14 +1653,16 @@ function drawAlpineChalet(ctx: CanvasRenderingContext2D, x: number, y: number) {
 }
 
 function drawPixelPineTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Trunk
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  ctx.fillStyle = '#452411';
+  ctx.fillRect(rx + 5, ry + 16, 4, 10);
   ctx.fillStyle = '#78350f';
-  ctx.fillRect(x + 5, y + 15, 4, 10);
-  // Foliage
-  ctx.fillStyle = '#14532d';
-  ctx.fillRect(x + 2, y + 8, 10, 8);
-  ctx.fillRect(x + 4, y + 2, 6, 7);
-  ctx.fillRect(x + 6, y - 2, 2, 5);
+  ctx.fillRect(rx + 5, ry + 16, 2, 10);
+  const pal = { deep: '#082f1b', mid: '#14532d', sun: '#227a3e', hi: '#45a358' };
+  drawPixelFoliageCluster(ctx, rx + 7, ry + 13, 6, 4, pal, 2);
+  drawPixelFoliageCluster(ctx, rx + 7, ry + 7, 5, 4, pal, 4);
+  drawPixelFoliageCluster(ctx, rx + 7, ry + 2, 3, 3, pal, 6);
 }
 
 function drawPixelCow(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -1408,29 +1685,35 @@ function drawPixelCow(ctx: CanvasRenderingContext2D, x: number, y: number) {
 }
 
 function drawJapaneseMaple(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Dark trunk
-  ctx.fillStyle = '#451a03';
-  ctx.fillRect(x + 6, y + 16, 4, 12);
-  // Crimson & scarlet momiji crown
-  ctx.fillStyle = '#dc2626';
-  ctx.fillRect(x, y + 8, 16, 10);
-  ctx.fillStyle = '#ef4444';
-  ctx.fillRect(x + 2, y + 2, 12, 8);
-  ctx.fillStyle = '#f97316';
-  ctx.fillRect(x + 5, y, 6, 4);
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Slender dark-barked momiji trunk with upper branches
+  ctx.fillStyle = '#361a0e';
+  ctx.fillRect(rx + 6, ry + 14, 4, 14);
+  ctx.fillStyle = '#5c311c';
+  ctx.fillRect(rx + 6, ry + 14, 2, 14);
+  ctx.fillStyle = '#361a0e';
+  ctx.fillRect(rx + 4, ry + 12, 4, 2);
+  ctx.fillRect(rx + 8, ry + 11, 4, 2);
+  // Layered sculpted crimson & vermilion autumn maple canopy
+  const pal = { deep: '#7f1d1d', mid: '#b91c1c', sun: '#dc2626', hi: '#f97316' };
+  drawPixelFoliageCluster(ctx, rx + 4, ry + 11, 6, 5, pal, 3);
+  drawPixelFoliageCluster(ctx, rx + 12, ry + 11, 6, 5, pal, 5);
+  drawPixelFoliageCluster(ctx, rx + 8, ry + 5, 7, 5, pal, 7);
 }
 
 function drawGoldenGinkgo(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Trunk
-  ctx.fillStyle = '#78350f';
-  ctx.fillRect(x + 5, y + 16, 4, 12);
-  // Bright autumn ginkgo yellow crown
-  ctx.fillStyle = '#eab308';
-  ctx.fillRect(x, y + 6, 14, 12);
-  ctx.fillStyle = '#facc15';
-  ctx.fillRect(x + 2, y + 1, 10, 8);
-  ctx.fillStyle = '#fde047';
-  ctx.fillRect(x + 4, y - 2, 6, 4);
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  ctx.fillStyle = '#472c18';
+  ctx.fillRect(rx + 5, ry + 14, 4, 14);
+  ctx.fillStyle = '#734b2b';
+  ctx.fillRect(rx + 5, ry + 14, 2, 14);
+  // Sculpted autumn golden ginkgo foliage clusters
+  const pal = { deep: '#854d0e', mid: '#ca8a04', sun: '#eab308', hi: '#fef08a' };
+  drawPixelFoliageCluster(ctx, rx + 4, ry + 11, 5, 5, pal, 2);
+  drawPixelFoliageCluster(ctx, rx + 10, ry + 11, 5, 5, pal, 4);
+  drawPixelFoliageCluster(ctx, rx + 7, ry + 4, 6, 5, pal, 6);
 }
 
 function drawJapaneseTorii(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -1706,7 +1989,10 @@ function getVergeColor(theme: RouteTheme, roadType: 'tarmac' | 'cobbles' | 'ster
   if (roadType === 'sterrato') return '#78350f';
   if (roadType === 'cobbles') return '#3f6212';
   if (theme === 'croatia') return '#a49540';
-  if (theme === 'kyushu') return '#78691e';
+  if (theme === 'poyang') return '#2d7b2b';
+  if (theme === 'poland') return '#2b7423';
+  if (theme === 'france') return '#2f6707';
+  if (theme === 'kyushu') return '#398b04';
   if (theme === 'gyeongnam') return '#15803d';
   return theme === 'alpine' ? '#14532d' : '#15803d';
 }
@@ -1715,6 +2001,10 @@ function getDitchColor(roadType: 'tarmac' | 'cobbles' | 'sterrato', theme?: Rout
   if (roadType === 'sterrato') return '#451a03';
   if (roadType === 'cobbles') return '#292524';
   if (theme === 'croatia') return '#a49540';
+  if (theme === 'poyang') return '#164e26';
+  if (theme === 'poland') return '#14532d';
+  if (theme === 'france') return '#1a4308';
+  if (theme === 'kyushu') return '#163f04';
   return '#0f3d1b';
 }
 
@@ -1727,6 +2017,7 @@ function getRoadRibbonColor(roadType: 'tarmac' | 'cobbles' | 'sterrato'): string
 function drawRoadSurfaceTexture(
   ctx: CanvasRenderingContext2D,
   roadType: 'tarmac' | 'cobbles' | 'sterrato',
+  theme: RouteTheme,
   width: number,
   centerPts: Array<{ x: number; y: number }>,
   cameraDistance: number,
@@ -1743,60 +2034,61 @@ function drawRoadSurfaceTexture(
   ctx.globalAlpha = alpha;
 
   if (roadType === 'cobbles') {
-    const cobbleStepMeters = 1.6;
+    // Subtle sunlit granite highlights & deep joint accents layered gently over the 512px pavé tile
+    const cobbleStepMeters = 2.0;
     const startD =
       Math.floor((sceneryDistance - (cameraX + 60) / pixelsPerMeter) / cobbleStepMeters) *
       cobbleStepMeters;
     const endD = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.25;
     for (let d = startD; d <= endD; d += cobbleStepMeters) {
-      const sx = cameraX + (d - sceneryDistance) * pixelsPerMeter;
+      const sx = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
       if (sx < -20 || sx > width + 20) continue;
       const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
       const yCenter = getRoadCenterY(realD);
-      const yTop = yCenter - roadThickness / 2;
-      const yBottom = yCenter + roadThickness / 2;
-
-      ctx.beginPath();
-      ctx.moveTo(sx, yTop);
-      ctx.lineTo(sx, yBottom);
-      ctx.stroke();
-
       const tileIdx = Math.round(d / cobbleStepMeters);
-      if (Math.abs(tileIdx) % 2 === 0) {
-        ctx.fillStyle = 'rgba(100, 116, 139, 0.42)';
-        ctx.fillRect(sx + 2, yCenter - 10, Math.max(4, cobbleStepMeters * pixelsPerMeter * 0.55), 8);
-      } else {
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.25)';
-        ctx.fillRect(sx + 2, yCenter + 2, Math.max(4, cobbleStepMeters * pixelsPerMeter * 0.55), 8);
-      }
+      const w = Math.max(6, Math.round(cobbleStepMeters * pixelsPerMeter * 0.44));
+      const yNext = getRoadCenterY(realD + w / pixelsPerMeter);
+      const slope = (yNext - yCenter) / w;
+      drawShearedAtSlope(ctx, sx + 2, yCenter, slope, () => {
+        if (Math.abs(tileIdx) % 2 === 0) {
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.16)';
+          ctx.fillRect(0, -10, w, 2);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+          ctx.fillRect(2, -2, w - 2, 2);
+        } else {
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.14)';
+          ctx.fillRect(0, 4, w, 2);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.20)';
+          ctx.fillRect(2, 12, w - 2, 2);
+        }
+      });
     }
   } else if (roadType === 'sterrato') {
-    const gravelStepMeters = 1.4;
+    const gravelStepMeters = 1.8;
     const startD =
       Math.floor((sceneryDistance - (cameraX + 60) / pixelsPerMeter) / gravelStepMeters) *
       gravelStepMeters;
     const endD = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
     for (let d = startD; d <= endD; d += gravelStepMeters) {
-      const sx = cameraX + (d - sceneryDistance) * pixelsPerMeter;
+      const sx = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
       if (sx < -20 || sx > width + 20) continue;
       const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
       const yCenter = getRoadCenterY(realD);
       const seed = Math.abs(Math.round(d / gravelStepMeters));
 
-      ctx.fillStyle = '#b37e52';
-      ctx.fillRect(sx, yCenter - 8 + (seed % 3) * 2, 4, 2);
-      ctx.fillRect(sx + 8, yCenter + 6 - (seed % 2) * 3, 5, 3);
-      ctx.fillStyle = '#6e4122';
-      ctx.fillRect(sx + 4, yCenter - 14 + (seed % 2) * 4, 6, 2);
-      ctx.fillRect(sx + 10, yCenter + 12 - (seed % 3) * 2, 4, 2);
+      ctx.fillStyle = 'rgba(245, 233, 210, 0.55)';
+      ctx.fillRect(sx, yCenter - 10 + (seed % 3) * 2, 4, 2);
+      ctx.fillRect(sx + 8, yCenter + 8 - (seed % 2) * 3, 4, 2);
+      ctx.fillStyle = 'rgba(108, 79, 52, 0.42)';
+      ctx.fillRect(sx + 4, yCenter - 15 + (seed % 2) * 4, 4, 2);
+      ctx.fillRect(sx + 10, yCenter + 13 - (seed % 3) * 2, 4, 2);
     }
   } else {
-    const dashMeters = 3.2;
-    const gapMeters = 4.8;
+    const p = getGroundPalette(theme, roadType);
+    const dashMeters = 3.0;
+    const gapMeters = 5.0;
     const dashPx = Math.round(dashMeters * pixelsPerMeter);
     const gapPx = Math.round(gapMeters * pixelsPerMeter);
     const periodPx = dashPx + gapPx;
@@ -1804,8 +2096,24 @@ function drawRoadSurfaceTexture(
     const worldOffsetPx =
       ((sceneryDistance * pixelsPerMeter - (cameraX - minX)) % periodPx + periodPx) % periodPx;
 
-    ctx.strokeStyle = '#fef08a';
+    // Subtle dark asphalt recessed shadow beneath painted center dashes
+    ctx.strokeStyle = p.centerLineShadow;
+    ctx.globalAlpha = alpha * 0.48;
     ctx.lineWidth = 3.0;
+    ctx.setLineDash([dashPx, gapPx]);
+    ctx.lineDashOffset = worldOffsetPx;
+    ctx.beginPath();
+    ctx.moveTo(centerPts[0].x, centerPts[0].y + 1.5);
+    traceSmoothCurve(
+      ctx,
+      centerPts.map((pt) => ({ x: pt.x, y: pt.y + 1.5 }))
+    );
+    ctx.stroke();
+
+    // Slightly weathered, chalky painted center line (baked naturally into the 16-bit tarmac!)
+    ctx.globalAlpha = alpha * 0.84;
+    ctx.strokeStyle = p.centerLineColor;
+    ctx.lineWidth = 2.4;
     ctx.setLineDash([dashPx, gapPx]);
     ctx.lineDashOffset = worldOffsetPx;
     ctx.beginPath();
@@ -1827,11 +2135,16 @@ function drawUndulatingRoad(
   pixelsPerMeter: number,
   zoom: number,
   roadThickness: number,
+  upperVergeHeight: number,
   getRoadCenterY: (dist: number) => number,
   blend: SceneBlendState,
   finishDistance: number,
   sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
+  const dominantTheme = blend.blendT >= 0.5 ? blend.toTheme : blend.fromTheme;
+  const dominantRoadType: RoadSurfaceType =
+    blend.blendT >= 0.5 ? blend.toRoadType : blend.fromRoadType;
+
   const vergeColor = lerpHexColor(
     getVergeColor(blend.fromTheme, blend.fromRoadType),
     getVergeColor(blend.toTheme, blend.toRoadType),
@@ -1870,82 +2183,158 @@ function drawUndulatingRoad(
   const topPts = points.map((p) => ({ x: p.x, y: p.yTop }));
   const bottomPts = points.map((p) => ({ x: p.x, y: p.yBottom }));
   const centerPts = points.map((p) => ({ x: p.x, y: p.yCenter }));
-  const vergePts = points.map((p) => ({ x: p.x, y: p.yTop - 55 }));
+  const vergePts = points.map((p) => ({ x: p.x, y: p.yTop - upperVergeHeight }));
 
-  // 1. Under-road terrain embankment fill (deep anchor so steep descents never reveal gaps)
+  const sceneryDistance = computeSceneryScrollDistance(cameraDistance, sceneryScrollMultiplier);
+  const scrollPx = sceneryDistance * pixelsPerMeter - cameraX;
+  const tiles = getCachedTerrainTiles(dominantTheme, dominantRoadType);
+
+  // 1. Under-road textured 16-bit foreground embankment fill — sheared cleanly along the road slope!
   const maxBottomY = Math.max(...bottomPts.map((p) => p.y));
   const deepBottomY = Math.max(height + 2000, maxBottomY + 500);
+  const deepBottomPts = points.map((p) => ({ x: p.x, y: deepBottomY }));
+  const groundPal = getGroundPalette(dominantTheme, dominantRoadType);
 
-  ctx.fillStyle = ditchColor;
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, deepBottomY);
-  ctx.lineTo(bottomPts[0].x, bottomPts[0].y);
-  traceSmoothCurve(ctx, bottomPts);
-  ctx.lineTo(points[points.length - 1].x, deepBottomY);
-  ctx.closePath();
-  ctx.fill();
+  fillSlopedTerrainRibbon(
+    ctx,
+    bottomPts,
+    deepBottomPts,
+    tiles ? tiles.foregroundTile : null,
+    scrollPx,
+    ditchColor,
+    {
+      repetition: 'repeat-x',
+      stride: 3,
+      baseFillColor: groundPal.fgShadow || ditchColor,
+    }
+  );
 
-  // 2. Upper hillside verge strip (grass/dirt above top edge of road)
-  ctx.fillStyle = vergeColor;
-  ctx.beginPath();
-  ctx.moveTo(vergePts[0].x, vergePts[0].y);
-  traceSmoothCurve(ctx, vergePts);
-  ctx.lineTo(topPts[topPts.length - 1].x, topPts[topPts.length - 1].y);
-  traceSmoothCurve(ctx, topPts, true);
-  ctx.closePath();
-  ctx.fill();
+  // 2. Upper textured 16-bit meadow verge strip — sheared cleanly along the undulating verge!
+  fillSlopedTerrainRibbon(
+    ctx,
+    vergePts,
+    topPts,
+    tiles ? tiles.vergeTile : null,
+    scrollPx,
+    vergeColor,
+    {
+      repetition: 'repeat',
+      stride: 3,
+      baseFillColor: groundPal.vergeMid || vergeColor,
+    }
+  );
 
-  // 3. Road surface ribbon (smoothly interpolated between surfaces)
-  ctx.fillStyle = roadColor;
-  ctx.beginPath();
-  ctx.moveTo(topPts[0].x, topPts[0].y);
-  traceSmoothCurve(ctx, topPts);
-  ctx.lineTo(bottomPts[bottomPts.length - 1].x, bottomPts[bottomPts.length - 1].y);
-  traceSmoothCurve(ctx, bottomPts, true);
-  ctx.closePath();
-  ctx.fill();
+  // 2b. Organic scalloped 16-bit grass & low-hedgerow rim blending mid.png seamlessly into the verge
+  drawContouredVergeHorizonRim(
+    ctx,
+    width,
+    cameraDistance,
+    sceneryDistance,
+    cameraX,
+    pixelsPerMeter,
+    getRoadCenterY,
+    roadThickness,
+    upperVergeHeight,
+    dominantTheme,
+    dominantRoadType
+  );
 
-  // 4. Cobbles / Sterrato texture or Asphalt Lines (smooth alpha crossfade, 2x scenery scroll)
-  const sceneryDistance = computeSceneryScrollDistance(cameraDistance, sceneryScrollMultiplier);
+  // 2c. Mottled pixel gravel/earth shoulders bridging grass cleanly into asphalt
+  drawGravelRoadShoulders(
+    ctx,
+    width,
+    cameraDistance,
+    sceneryDistance,
+    cameraX,
+    pixelsPerMeter,
+    getRoadCenterY,
+    roadThickness,
+    dominantTheme,
+    dominantRoadType
+  );
+
+  // 3. Textured 16-bit Road Surface Ribbon — weathered tarmac / cobbles / sterrato tilted with the grade!
+  fillSlopedTerrainRibbon(
+    ctx,
+    topPts,
+    bottomPts,
+    tiles ? tiles.asphaltTile : null,
+    scrollPx,
+    roadColor,
+    {
+      repetition: 'repeat',
+      stride: 3,
+      baseFillColor: roadColor,
+    }
+  );
+
+  // 4. Road markings, cobble joints, or sterrato pebbles (smooth alpha crossfade, 2x scenery scroll)
   if (blend.fromRoadType === blend.toRoadType || blend.blendT <= 0.001) {
-    drawRoadSurfaceTexture(ctx, blend.fromRoadType, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1);
+    drawRoadSurfaceTexture(ctx, blend.fromRoadType, dominantTheme, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1);
   } else if (blend.blendT >= 0.999) {
-    drawRoadSurfaceTexture(ctx, blend.toRoadType, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1);
+    drawRoadSurfaceTexture(ctx, blend.toRoadType, dominantTheme, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1);
   } else {
-    drawRoadSurfaceTexture(ctx, blend.fromRoadType, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1 - blend.blendT);
-    drawRoadSurfaceTexture(ctx, blend.toRoadType, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, blend.blendT);
+    drawRoadSurfaceTexture(ctx, blend.fromRoadType, blend.fromTheme, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1 - blend.blendT);
+    drawRoadSurfaceTexture(ctx, blend.toRoadType, blend.toTheme, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, blend.blendT);
   }
 
-  // 5. Road Edge Lines along top and bottom verges (interpolated)
-  const edgeFromColor = blend.fromRoadType === 'sterrato' ? '#6b4122' : '#f8fafc';
-  const edgeToColor = blend.toRoadType === 'sterrato' ? '#6b4122' : '#f8fafc';
-  const edgeFromWidth = blend.fromRoadType === 'sterrato' ? 2.0 : 3.0;
-  const edgeToWidth = blend.toRoadType === 'sterrato' ? 2.0 : 3.0;
+  // 5. Crisp weathered road edge lines with subtle dark bevel shadow so they sit IN the tarmac
+  const edgeFromColor =
+    blend.fromRoadType === 'sterrato'
+      ? '#b89d76'
+      : blend.fromRoadType === 'cobbles'
+      ? '#94a3b8'
+      : '#cbd5e1';
+  const edgeToColor =
+    blend.toRoadType === 'sterrato'
+      ? '#b89d76'
+      : blend.toRoadType === 'cobbles'
+      ? '#94a3b8'
+      : '#cbd5e1';
+  const edgeFromWidth = blend.fromRoadType === 'sterrato' ? 1.8 : 2.2;
+  const edgeToWidth = blend.toRoadType === 'sterrato' ? 1.8 : 2.2;
+
+  // Subtle 1px dark tarmac shadow along inner curb edge
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(topPts[0].x, topPts[0].y + 2);
+  traceSmoothCurve(ctx, topPts.map((pt) => ({ x: pt.x, y: pt.y + 2 })));
+  ctx.stroke();
+
+  ctx.save();
+  ctx.globalAlpha = 0.84;
   ctx.strokeStyle = lerpHexColor(edgeFromColor, edgeToColor, blend.blendT);
   ctx.lineWidth = edgeFromWidth + (edgeToWidth - edgeFromWidth) * blend.blendT;
 
   // Top edge line
   ctx.beginPath();
-  ctx.moveTo(topPts[0].x, topPts[0].y);
-  traceSmoothCurve(ctx, topPts);
+  ctx.moveTo(topPts[0].x, topPts[0].y + 0.5);
+  traceSmoothCurve(ctx, topPts.map((pt) => ({ x: pt.x, y: pt.y + 0.5 })));
   ctx.stroke();
 
   // Bottom edge line
   ctx.beginPath();
-  ctx.moveTo(bottomPts[0].x, bottomPts[0].y);
-  traceSmoothCurve(ctx, bottomPts);
+  ctx.moveTo(bottomPts[0].x, bottomPts[0].y - 0.5);
+  traceSmoothCurve(ctx, bottomPts.map((pt) => ({ x: pt.x, y: pt.y - 0.5 })));
   ctx.stroke();
+  ctx.restore();
 
-  // 6. Roadside cheering spectators & thematic roadside props (2x scroll speed, anchored to 1x terrain slope)
-  const dominantTheme = blend.blendT >= 0.5 ? blend.toTheme : blend.fromTheme;
+  // 6. Roadside 16-bit shaded props & cheering spectators (grounded with contact shadows)
   if (dominantTheme === 'kyushu') {
-    drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness);
+    drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
   } else if (dominantTheme === 'gyeongnam') {
-    drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness);
+    drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
   } else if (dominantTheme === 'croatia') {
-    drawCroatiaRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness);
+    drawCroatiaRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
+  } else if (dominantTheme === 'poyang') {
+    drawPoyangRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
+  } else if (dominantTheme === 'poland') {
+    drawPolandRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
+  } else if (dominantTheme === 'france') {
+    drawFranceRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
   } else {
-    drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, dominantTheme);
+    drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, dominantTheme);
   }
   drawSpectatorsOnVerge(
     ctx,
@@ -1972,6 +2361,31 @@ function drawUndulatingRoad(
   }
 }
 
+function drawRoadsideKmPost(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  roadTopY: number,
+  bandColor: string,
+  topCap: boolean = false
+) {
+  const rx = Math.round(x);
+  const ry = Math.round(roadTopY - 4);
+  drawGroundContactShadow(ctx, rx + 2, ry, 8, 3);
+  // Dark outline + shaded side bevel + crisp white stone body
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(rx - 1, ry - 11, 6, 11);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(rx, ry - 10, 3, 9);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(rx + 3, ry - 10, 1, 9);
+  ctx.fillStyle = bandColor;
+  if (topCap) {
+    ctx.fillRect(rx, ry - 10, 4, 3);
+  } else {
+    ctx.fillRect(rx, ry - 7, 4, 3);
+  }
+}
+
 function drawThematicVergeProps(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -1981,6 +2395,7 @@ function drawThematicVergeProps(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
+  upperVergeHeight: number,
   theme: RouteTheme
 ) {
   const spacingMeters = 14;
@@ -1989,30 +2404,30 @@ function drawThematicVergeProps(
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = cameraX + (d - sceneryDistance) * pixelsPerMeter;
-    if (screenX < -32 || screenX > width + 32) continue;
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -36 || screenX > width + 36) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
+    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
     const seed = Math.abs(Math.round(d / spacingMeters));
 
-    // Roadside reflector bollard / kilometer post every prop step for crisp speed feedback
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(screenX, roadTopY - 12, 3, 9);
-    ctx.fillStyle = theme === 'coastal' ? '#0284c7' : theme === 'roubaix' ? '#facc15' : '#ef4444';
-    ctx.fillRect(screenX, roadTopY - 10, 3, 3);
+    const bandCol = theme === 'coastal' ? '#0284c7' : theme === 'roubaix' ? '#facc15' : '#ef4444';
+    drawRoadsideKmPost(ctx, screenX, roadTopY, bandCol, false);
 
     if (seed % 2 === 0) {
-      const propY = roadTopY - 52;
       if (theme === 'strade') {
-        drawTuscanCypress(ctx, screenX + 10, propY + 2);
+        drawGroundContactShadow(ctx, screenX + 14, vergeAnchorY + 2, 12, 4);
+        drawTuscanCypress(ctx, screenX + 10, vergeAnchorY - 28);
       } else if (theme === 'coastal') {
-        drawSeasidePalm(ctx, screenX + 10, propY + 2);
+        drawGroundContactShadow(ctx, screenX + 14, vergeAnchorY + 2, 14, 4);
+        drawSeasidePalm(ctx, screenX + 10, vergeAnchorY - 30);
       } else if (theme === 'roubaix') {
-        drawHayBale(ctx, screenX + 8, roadTopY - 26);
+        drawGroundContactShadow(ctx, screenX + 13, roadTopY - 12, 14, 4);
+        drawHayBale(ctx, screenX + 8, roadTopY - 20);
       } else {
-        drawPixelPineTree(ctx, screenX + 10, propY + 6);
+        drawCarpathianSpruce(ctx, screenX + 10, vergeAnchorY - 58);
       }
     }
   }
@@ -2026,39 +2441,50 @@ function drawKyushuRoadsideProps(
   cameraX: number,
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
-  roadThickness: number
+  roadThickness: number,
+  upperVergeHeight: number
 ) {
-  const spacingMeters = 12;
+  const spacingMeters = 14;
   const startDist =
     Math.floor((sceneryDistance - (cameraX + 60) / pixelsPerMeter) / spacingMeters) * spacingMeters;
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = cameraX + (d - sceneryDistance) * pixelsPerMeter;
-    if (screenX < -32 || screenX > width + 32) continue;
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -36 || screenX > width + 36) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
-    const vergeBackY = yCenter - roadThickness / 2 - 54;
+    const roadTopY = yCenter - roadThickness / 2;
+    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
     const seed = Math.abs(Math.round(d / spacingMeters));
 
-    if (seed % 4 === 0) {
-      drawJapaneseMaple(ctx, screenX, vergeBackY);
-    } else if (seed % 4 === 1) {
-      drawGoldenGinkgo(ctx, screenX, vergeBackY);
-    } else if (seed % 4 === 2) {
-      drawJapaneseTorii(ctx, screenX - 2, vergeBackY + 4);
-    } else {
-      // Traditional Japanese tōrō stone lantern + autumn maple sapling
-      const lanternY = vergeBackY + 12;
+    if (seed % 2 === 0) {
+      drawRoadsideKmPost(ctx, screenX, roadTopY, '#f59e0b', false);
+    }
+
+    if (seed % 5 === 0) {
+      drawGroundContactShadow(ctx, screenX + 15, vergeAnchorY + 2, 16, 4);
+      drawJapaneseMaple(ctx, screenX + 7, vergeAnchorY - 26);
+    } else if (seed % 5 === 1) {
+      drawGroundContactShadow(ctx, screenX + 14, vergeAnchorY + 2, 14, 4);
+      drawGoldenGinkgo(ctx, screenX + 7, vergeAnchorY - 26);
+    } else if (seed % 5 === 3) {
+      const lanternY = roadTopY - 24;
+      drawGroundContactShadow(ctx, screenX + 14, roadTopY - 8, 12, 4);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(screenX + 10, lanternY + 10, 8, 6);
       ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(screenX + 4, lanternY + 10, 6, 6); // base
-      ctx.fillRect(screenX + 5, lanternY + 4, 4, 6); // post
+      ctx.fillRect(screenX + 11, lanternY + 10, 6, 5);
+      ctx.fillRect(screenX + 12, lanternY + 4, 4, 6);
       ctx.fillStyle = '#fef08a';
-      ctx.fillRect(screenX + 5, lanternY + 1, 4, 3); // warm lantern glow
+      ctx.fillRect(screenX + 12, lanternY + 1, 4, 3);
       ctx.fillStyle = '#475569';
-      ctx.fillRect(screenX + 2, lanternY - 1, 10, 2); // eaves
-      ctx.fillRect(screenX + 5, lanternY - 3, 4, 2); // finial
+      ctx.fillRect(screenX + 9, lanternY - 1, 10, 2);
+      ctx.fillRect(screenX + 12, lanternY - 3, 4, 2);
+    } else if (seed % 10 === 4) {
+      drawGroundContactShadow(ctx, screenX + 16, vergeAnchorY + 2, 22, 4);
+      drawJapaneseTorii(ctx, screenX + 5, vergeAnchorY - 22);
     }
   }
 }
@@ -2071,7 +2497,8 @@ function drawGyeongnamRoadsideProps(
   cameraX: number,
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
-  roadThickness: number
+  roadThickness: number,
+  upperVergeHeight: number
 ) {
   const spacingMeters = 12;
   const startDist =
@@ -2079,55 +2506,74 @@ function drawGyeongnamRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = cameraX + (d - sceneryDistance) * pixelsPerMeter;
-    if (screenX < -32 || screenX > width + 32) continue;
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -36 || screenX > width + 36) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeBackY = roadTopY - 54;
+    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
     const seed = Math.abs(Math.round(d / spacingMeters));
 
-    // Roadside reflector post with ocean-blue top marker
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(screenX, roadTopY - 12, 3, 9);
-    ctx.fillStyle = '#0284c7';
-    ctx.fillRect(screenX, roadTopY - 10, 3, 3);
+    drawRoadsideKmPost(ctx, screenX, roadTopY, '#0284c7', false);
 
     if (seed % 4 === 0) {
-      drawKoreanRedPine(ctx, screenX, vergeBackY);
+      drawGroundContactShadow(ctx, screenX + 16, vergeAnchorY + 2, 16, 4);
+      drawKoreanRedPine(ctx, screenX + 6, vergeAnchorY - 34);
     } else if (seed % 4 === 1) {
-      drawCamelliaBush(ctx, screenX, roadTopY - 24);
+      drawGroundContactShadow(ctx, screenX + 16, roadTopY - 11, 20, 4);
+      drawCamelliaBush(ctx, screenX + 6, roadTopY - 24);
     } else if (seed % 4 === 2) {
-      drawStoneFortressWall(ctx, screenX, roadTopY - 26);
+      drawGroundContactShadow(ctx, screenX + 20, roadTopY - 10, 32, 4);
+      drawStoneFortressWall(ctx, screenX + 4, roadTopY - 28);
     } else {
-      drawKoreanRedPine(ctx, screenX, vergeBackY + 4);
-      drawCamelliaBush(ctx, screenX + 16, roadTopY - 22);
+      drawGroundContactShadow(ctx, screenX + 15, vergeAnchorY + 2, 16, 4);
+      drawKoreanRedPine(ctx, screenX + 5, vergeAnchorY - 32);
+      drawGroundContactShadow(ctx, screenX + 28, roadTopY - 10, 18, 4);
+      drawCamelliaBush(ctx, screenX + 18, roadTopY - 23);
     }
   }
 }
 
 function drawCroatiaDryStoneWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  drawGroundContactShadow(ctx, rx + 16, ry + 11, 34, 4);
+  ctx.fillStyle = '#44403c';
+  ctx.fillRect(rx - 1, ry, 34, 11);
   ctx.fillStyle = '#78716c';
-  ctx.fillRect(x, y, 28, 8);
+  ctx.fillRect(rx, ry + 1, 32, 9);
   ctx.fillStyle = '#a8a29e';
-  ctx.fillRect(x + 1, y + 1, 7, 3);
-  ctx.fillRect(x + 10, y + 1, 8, 3);
-  ctx.fillRect(x + 20, y + 1, 7, 3);
+  ctx.fillRect(rx + 1, ry + 1, 8, 3);
+  ctx.fillRect(rx + 11, ry + 1, 9, 3);
+  ctx.fillRect(rx + 22, ry + 1, 9, 3);
+  ctx.fillStyle = '#e7e5e4';
+  ctx.fillRect(rx + 2, ry + 1, 6, 1);
+  ctx.fillRect(rx + 12, ry + 1, 7, 1);
   ctx.fillStyle = '#d6d3d1';
-  ctx.fillRect(x + 4, y + 4, 8, 3);
-  ctx.fillRect(x + 14, y + 4, 9, 3);
+  ctx.fillRect(rx + 4, ry + 5, 9, 3);
+  ctx.fillRect(rx + 15, ry + 5, 10, 3);
 }
 
 function drawMediterraneanOliveTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  drawGroundContactShadow(ctx, rx + 12, ry + 26, 20, 5);
+  // Gnarled sunlit-left / shaded-right olive trunk with forked branches
+  ctx.fillStyle = '#292524';
+  ctx.fillRect(rx + 8, ry + 14, 6, 12);
   ctx.fillStyle = '#57534e';
-  ctx.fillRect(x + 7, y + 12, 3, 10);
-  ctx.fillStyle = '#4d7c0f';
-  ctx.fillRect(x + 1, y + 4, 15, 9);
-  ctx.fillStyle = '#65a30d';
-  ctx.fillRect(x + 3, y + 1, 11, 6);
-  ctx.fillStyle = '#a3e635';
-  ctx.fillRect(x + 5, y + 2, 5, 2);
+  ctx.fillRect(rx + 8, ry + 14, 4, 12);
+  ctx.fillStyle = '#877f76';
+  ctx.fillRect(rx + 8, ry + 14, 2, 10);
+  ctx.fillStyle = '#44403c';
+  ctx.fillRect(rx + 6, ry + 12, 4, 2);
+  ctx.fillRect(rx + 12, ry + 12, 4, 2);
+  // Sculpted silvery-olive multi-lobe Mediterranean crown
+  const pal = { deep: '#2b4214', mid: '#48681f', sun: '#6b8f30', hi: '#a3b86c' };
+  drawPixelFoliageCluster(ctx, rx + 6, ry + 9, 6, 5, pal, 2);
+  drawPixelFoliageCluster(ctx, rx + 16, ry + 10, 6, 5, pal, 5);
+  drawPixelFoliageCluster(ctx, rx + 11, ry + 5, 7, 5, pal, 9);
 }
 
 function drawCroatiaRoadsideProps(
@@ -2138,7 +2584,8 @@ function drawCroatiaRoadsideProps(
   cameraX: number,
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
-  roadThickness: number
+  roadThickness: number,
+  upperVergeHeight: number
 ) {
   const spacingMeters = 13;
   const startDist =
@@ -2146,31 +2593,625 @@ function drawCroatiaRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = cameraX + (d - sceneryDistance) * pixelsPerMeter;
-    if (screenX < -32 || screenX > width + 32) continue;
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -36 || screenX > width + 36) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeBackY = roadTopY - 52;
+    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
+    const slope = (getRoadCenterY(realD + 30 / pixelsPerMeter) - yCenter) / 30;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
-    // Roadside reflector post with Croatian red-blue band
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(screenX, roadTopY - 12, 3, 9);
-    ctx.fillStyle = seed % 2 === 0 ? '#dc2626' : '#1d4ed8';
-    ctx.fillRect(screenX, roadTopY - 10, 3, 3);
+    drawRoadsideKmPost(ctx, screenX, roadTopY, seed % 2 === 0 ? '#dc2626' : '#1d4ed8', false);
 
     if (seed % 4 === 0) {
-      drawTuscanCypress(ctx, screenX + 8, vergeBackY + 4);
+      drawGroundContactShadow(ctx, screenX + 14, vergeAnchorY + 2, 12, 4);
+      drawTuscanCypress(ctx, screenX + 10, vergeAnchorY - 28);
     } else if (seed % 4 === 1) {
-      drawCroatiaDryStoneWall(ctx, screenX + 4, roadTopY - 22);
+      drawShearedAtSlope(ctx, screenX + 7, roadTopY - 22, slope, () => {
+        drawCroatiaDryStoneWall(ctx, 0, 0);
+      });
     } else if (seed % 4 === 2) {
-      drawMediterraneanOliveTree(ctx, screenX + 8, roadTopY - 38);
+      drawMediterraneanOliveTree(ctx, screenX + 8, vergeAnchorY - 24);
     } else {
-      drawCroatiaDryStoneWall(ctx, screenX + 2, roadTopY - 20);
-      drawTuscanCypress(ctx, screenX + 18, vergeBackY + 6);
+      drawShearedAtSlope(ctx, screenX + 6, roadTopY - 20, slope, () => {
+        drawCroatiaDryStoneWall(ctx, 0, 0);
+      });
+      drawGroundContactShadow(ctx, screenX + 28, vergeAnchorY + 2, 12, 4);
+      drawTuscanCypress(ctx, screenX + 24, vergeAnchorY - 28);
     }
+  }
+}
+
+function drawBambooCluster(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  drawGroundContactShadow(ctx, rx + 8, ry + 34, 18, 4);
+  const stalks = [
+    { dx: 0, h: 30, col: '#15803d', hi: '#4ade80', sh: '#064e3b' },
+    { dx: 6, h: 34, col: '#166534', hi: '#22c55e', sh: '#052e16' },
+    { dx: 12, h: 27, col: '#15803d', hi: '#4ade80', sh: '#064e3b' },
+  ];
+  for (const st of stalks) {
+    ctx.fillStyle = st.sh;
+    ctx.fillRect(rx + st.dx - 1, ry + (34 - st.h), 5, st.h);
+    ctx.fillStyle = st.col;
+    ctx.fillRect(rx + st.dx, ry + (34 - st.h), 3, st.h);
+    ctx.fillStyle = st.hi;
+    ctx.fillRect(rx + st.dx, ry + (34 - st.h), 1, st.h);
+    ctx.fillStyle = '#052e16';
+    for (let ny = ry + (34 - st.h) + 6; ny < ry + 32; ny += 7) {
+      ctx.fillRect(rx + st.dx, ny, 3, 1);
+    }
+  }
+  ctx.fillStyle = '#14532d';
+  ctx.fillRect(rx - 4, ry + 4, 10, 5);
+  ctx.fillRect(rx + 4, ry + 1, 11, 5);
+  ctx.fillRect(rx + 10, ry + 8, 9, 5);
+  ctx.fillStyle = '#22c55e';
+  ctx.fillRect(rx - 3, ry + 3, 8, 4);
+  ctx.fillRect(rx + 5, ry, 9, 4);
+  ctx.fillRect(rx + 11, ry + 7, 7, 4);
+  ctx.fillStyle = '#86efac';
+  ctx.fillRect(rx - 1, ry + 3, 4, 2);
+  ctx.fillRect(rx + 6, ry, 5, 2);
+}
+
+function drawHuiGardenWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  drawGroundContactShadow(ctx, rx + 14, ry + 14, 32, 4);
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(rx - 1, ry + 2, 30, 12);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(rx, ry + 3, 28, 10);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(rx, ry + 10, 28, 3);
+  // Stepped horse-head tile coping (matouqiang)
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(rx - 2, ry + 2, 11, 2);
+  ctx.fillRect(rx + 8, ry, 12, 3);
+  ctx.fillRect(rx + 19, ry + 2, 11, 2);
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(rx + 9, ry, 10, 1);
+  // Decorative circular moon-window lattice
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(rx + 12, ry + 5, 4, 4);
+  ctx.fillStyle = '#15803d';
+  ctx.fillRect(rx + 13, ry + 6, 2, 2);
+}
+
+function drawChineseLanternPost(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  drawGroundContactShadow(ctx, rx + 6, ry + 25, 12, 4);
+  ctx.fillStyle = '#290f02';
+  ctx.fillRect(rx + 3, ry + 1, 5, 24);
+  ctx.fillStyle = '#5c2408';
+  ctx.fillRect(rx + 4, ry + 2, 3, 22);
+  ctx.fillRect(rx + 4, ry + 2, 11, 2);
+  // Lantern glow body
+  ctx.fillStyle = '#991b1b';
+  ctx.fillRect(rx + 9, ry + 5, 9, 8);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(rx + 10, ry + 5, 7, 8);
+  ctx.fillStyle = '#f87171';
+  ctx.fillRect(rx + 11, ry + 6, 3, 5);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(rx + 11, ry + 4, 5, 1);
+  ctx.fillRect(rx + 11, ry + 13, 5, 1);
+  ctx.fillRect(rx + 13, ry + 14, 1, 3);
+}
+
+function drawPoyangRoadsideProps(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  getRoadCenterY: (dist: number) => number,
+  roadThickness: number,
+  upperVergeHeight: number
+) {
+  const spacingMeters = 13;
+  const startDist =
+    Math.floor((sceneryDistance - (cameraX + 60) / pixelsPerMeter) / spacingMeters) * spacingMeters;
+  const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
+
+  for (let d = startDist; d <= endDist; d += spacingMeters) {
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -36 || screenX > width + 36) continue;
+
+    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    const yCenter = getRoadCenterY(realD);
+    const roadTopY = yCenter - roadThickness / 2;
+    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
+    const seed = Math.abs(Math.round(d / spacingMeters));
+
+    drawRoadsideKmPost(ctx, screenX, roadTopY, seed % 2 === 0 ? '#dc2626' : '#f59e0b', false);
+
+    if (seed % 4 === 0) {
+      drawBambooCluster(ctx, screenX + 8, vergeAnchorY - 32);
+    } else if (seed % 4 === 1) {
+      drawHuiGardenWall(ctx, screenX + 7, roadTopY - 25);
+    } else if (seed % 4 === 2) {
+      drawChineseLanternPost(ctx, screenX + 9, roadTopY - 32);
+    } else {
+      drawBambooCluster(ctx, screenX + 7, vergeAnchorY - 31);
+      drawGroundContactShadow(ctx, screenX + 26, roadTopY - 12, 10, 3);
+      ctx.fillStyle = '#14532d';
+      ctx.fillRect(screenX + 21, roadTopY - 16, 10, 4);
+      ctx.fillStyle = '#ec4899';
+      ctx.fillRect(screenX + 23, roadTopY - 19, 6, 3);
+      ctx.fillStyle = '#fbcfe8';
+      ctx.fillRect(screenX + 24, roadTopY - 20, 4, 2);
+    }
+  }
+}
+
+function drawPolishBirchTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Painterly multi-lobe 16-bit Polish silver birch (~42x62px)
+  drawGroundContactShadow(ctx, rx + 21, ry + 62, 30, 6);
+  // Tapered white-barked trunk with subtle shaded right side & birch lenticels
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(rx + 18, ry + 26, 6, 36);
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(rx + 18, ry + 26, 4, 36);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(rx + 22, ry + 28, 2, 34);
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(rx + 18, ry + 32, 4, 2);
+  ctx.fillRect(rx + 20, ry + 40, 4, 2);
+  ctx.fillRect(rx + 18, ry + 48, 4, 2);
+  ctx.fillRect(rx + 19, ry + 56, 3, 2);
+  // Subtle branching forks into the airy crown
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(rx + 14, ry + 24, 4, 2);
+  ctx.fillRect(rx + 24, ry + 22, 4, 2);
+
+  const pal = { deep: '#164720', mid: '#267330', sun: '#47a343', hi: '#82cc5e' };
+  drawPixelFoliageCluster(ctx, rx + 11, ry + 20, 9, 8, pal, 1);
+  drawPixelFoliageCluster(ctx, rx + 30, ry + 21, 9, 8, pal, 4);
+  drawPixelFoliageCluster(ctx, rx + 21, ry + 18, 11, 9, pal, 7);
+  drawPixelFoliageCluster(ctx, rx + 16, ry + 9, 9, 7, pal, 11);
+  drawPixelFoliageCluster(ctx, rx + 26, ry + 11, 8, 6, pal, 13);
+}
+
+function drawWoodenPastureFence(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  drawGroundContactShadow(ctx, rx + 22, ry + 17, 46, 5);
+  // Weathered 16-bit split-rail timber fence with sunlit top edges
+  const posts = [rx + 3, rx + 20, rx + 37];
+  for (const px of posts) {
+    ctx.fillStyle = '#2e1a0c';
+    ctx.fillRect(px, ry, 6, 17);
+    ctx.fillStyle = '#6b4223';
+    ctx.fillRect(px, ry + 1, 4, 15);
+    ctx.fillStyle = '#9e6b3f';
+    ctx.fillRect(px, ry + 1, 2, 14);
+  }
+  ctx.fillStyle = '#2e1a0c';
+  ctx.fillRect(rx, ry + 4, 44, 4);
+  ctx.fillRect(rx, ry + 11, 44, 4);
+  ctx.fillStyle = '#7c4d29';
+  ctx.fillRect(rx, ry + 4, 44, 2);
+  ctx.fillRect(rx, ry + 11, 44, 2);
+  ctx.fillStyle = '#b07b4c';
+  ctx.fillRect(rx, ry + 3, 44, 2);
+  ctx.fillRect(rx, ry + 10, 44, 2);
+}
+
+function drawCarpathianSpruce(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Sculpted painterly 16-bit conifer with feathered drooping boughs (no flat rectangular slabs!)
+  drawGroundContactShadow(ctx, rx + 18, ry + 60, 28, 6);
+  ctx.fillStyle = '#2e1a0c';
+  ctx.fillRect(rx + 15, ry + 44, 6, 16);
+  ctx.fillStyle = '#5c3419';
+  ctx.fillRect(rx + 15, ry + 44, 4, 16);
+  ctx.fillStyle = '#85512c';
+  ctx.fillRect(rx + 15, ry + 44, 2, 14);
+
+  const pal = { deep: '#0b2d1b', mid: '#174f2f', sun: '#287542', hi: '#469958' };
+  drawPixelFoliageCluster(ctx, rx + 11, ry + 41, 8, 5, pal, 2);
+  drawPixelFoliageCluster(ctx, rx + 25, ry + 41, 8, 5, pal, 5);
+  drawPixelFoliageCluster(ctx, rx + 18, ry + 38, 10, 6, pal, 7);
+  drawPixelFoliageCluster(ctx, rx + 13, ry + 29, 7, 5, pal, 9);
+  drawPixelFoliageCluster(ctx, rx + 23, ry + 29, 7, 5, pal, 11);
+  drawPixelFoliageCluster(ctx, rx + 18, ry + 25, 8, 5, pal, 13);
+  drawPixelFoliageCluster(ctx, rx + 18, ry + 15, 7, 5, pal, 15);
+  drawPixelFoliageCluster(ctx, rx + 18, ry + 7, 4, 4, pal, 17);
+  ctx.fillStyle = pal.sun;
+  ctx.fillRect(rx + 17, ry, 2, 6);
+}
+
+function drawPolandRoadsideProps(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  getRoadCenterY: (dist: number) => number,
+  roadThickness: number,
+  upperVergeHeight: number
+) {
+  const spacingMeters = 10;
+  const startDist =
+    Math.floor((sceneryDistance - (cameraX + 80) / pixelsPerMeter) / spacingMeters) * spacingMeters;
+  const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
+
+  for (let d = startDist; d <= endDist; d += spacingMeters) {
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -54 || screenX > width + 54) continue;
+
+    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    const yCenter = getRoadCenterY(realD);
+    const roadTopY = yCenter - roadThickness / 2;
+    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.68);
+    const slope = (getRoadCenterY(realD + 36 / pixelsPerMeter) - yCenter) / 36;
+    const seed = Math.abs(Math.round(d / spacingMeters));
+
+    // Polish white-and-crimson roadside km marker post with bevel & shadow
+    if (seed % 2 === 0) {
+      drawRoadsideKmPost(ctx, screenX, roadTopY, '#dc143c', false);
+    }
+
+    if (seed % 4 === 0) {
+      // Tall 16-bit Polish silver birch rising across the horizon line into mid.png!
+      drawPolishBirchTree(ctx, screenX + 10, vergeAnchorY - 60);
+    } else if (seed % 4 === 1) {
+      drawShearedAtSlope(ctx, screenX + 6, roadTopY - 26, slope, () => {
+        drawWoodenPastureFence(ctx, 0, 0);
+      });
+    } else if (seed % 4 === 2) {
+      drawCarpathianSpruce(ctx, screenX + 10, vergeAnchorY - 58);
+    } else {
+      drawShearedAtSlope(ctx, screenX + 4, roadTopY - 25, slope, () => {
+        drawWoodenPastureFence(ctx, 0, 0);
+        // Shaded Polish crimson field poppies along the hillside fence
+        drawGroundContactShadow(ctx, 34, 16, 14, 4);
+        ctx.fillStyle = '#14532d';
+        ctx.fillRect(27, 10, 14, 6);
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(29, 8, 10, 4);
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(28, 4, 4, 4);
+        ctx.fillRect(35, 3, 4, 4);
+        ctx.fillStyle = '#fca5a5';
+        ctx.fillRect(29, 4, 2, 2);
+        ctx.fillRect(36, 3, 2, 2);
+      });
+    }
+  }
+}
+
+function drawSunflowerCluster(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  drawGroundContactShadow(ctx, rx + 16, ry + 26, 30, 5);
+  // Subtle grassy foliage cushion at stem base
+  ctx.fillStyle = '#204a10';
+  ctx.fillRect(rx + 2, ry + 20, 28, 6);
+  ctx.fillStyle = '#387518';
+  ctx.fillRect(rx + 4, ry + 18, 24, 4);
+
+  const blooms = [
+    { dx: 4, dy: 7, h: 19 },
+    { dx: 14, dy: 2, h: 24 },
+    { dx: 24, dy: 9, h: 17 },
+  ];
+  for (const b of blooms) {
+    ctx.fillStyle = '#1f5212';
+    ctx.fillRect(rx + b.dx + 2, ry + b.dy + 8, 2, b.h - 8);
+    ctx.fillStyle = '#489122';
+    ctx.fillRect(rx + b.dx, ry + b.dy + 13, 2, 2);
+    ctx.fillRect(rx + b.dx + 4, ry + b.dy + 15, 2, 2);
+    // Rounded 16-bit golden sunflower bloom (no boxy square!)
+    ctx.fillStyle = '#b45309';
+    ctx.fillRect(rx + b.dx, ry + b.dy + 2, 8, 6);
+    ctx.fillRect(rx + b.dx + 2, ry + b.dy, 4, 10);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(rx + b.dx, ry + b.dy + 2, 8, 4);
+    ctx.fillRect(rx + b.dx + 2, ry + b.dy, 4, 8);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(rx + b.dx + 2, ry + b.dy, 4, 2);
+    ctx.fillStyle = '#451a03';
+    ctx.fillRect(rx + b.dx + 2, ry + b.dy + 2, 4, 4);
+  }
+}
+
+function drawLavenderRow(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Organic muted wild-herb / Provençal lavender verge clump (NOT a neon purple rectangle!)
+  drawGroundContactShadow(ctx, rx + 18, ry + 17, 36, 5);
+  const basePal = { deep: '#1e4218', mid: '#326324', sun: '#4d8234' };
+  drawPixelFoliageCluster(ctx, rx + 10, ry + 12, 9, 4, basePal, 2);
+  drawPixelFoliageCluster(ctx, rx + 24, ry + 12, 9, 4, basePal, 5);
+  // Delicate feathery muted-lavender flower spikes rising gently out of sage foliage
+  const spikes = [6, 10, 14, 20, 24, 28];
+  for (let i = 0; i < spikes.length; i++) {
+    const sx = rx + spikes[i];
+    const sh = i % 2 === 0 ? 6 : 4;
+    ctx.fillStyle = '#634f78';
+    ctx.fillRect(sx, ry + 10 - sh, 2, sh);
+    ctx.fillStyle = '#927ba8';
+    ctx.fillRect(sx, ry + 8 - sh, 2, 4);
+    if (i % 2 === 0) {
+      ctx.fillStyle = '#c5b4d6';
+      ctx.fillRect(sx, ry + 8 - sh, 2, 2);
+    }
+  }
+}
+
+function drawFrenchStoneWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  drawGroundContactShadow(ctx, rx + 22, ry + 16, 46, 5);
+  // Weathered cream-limestone French dry-stone farm wall with beveled stone courses & moss
+  ctx.fillStyle = '#4a4332';
+  ctx.fillRect(rx, ry + 2, 44, 14);
+  const courses = [
+    { y: 3, stones: [[1, 10], [12, 12], [25, 9], [35, 8]] },
+    { y: 8, stones: [[1, 8], [10, 11], [22, 12], [35, 8]] },
+    { y: 12, stones: [[1, 12], [14, 9], [24, 10], [35, 8]] },
+  ];
+  for (const c of courses) {
+    for (let i = 0; i < c.stones.length; i++) {
+      const [sx, sw] = c.stones[i];
+      ctx.fillStyle = i % 2 === 0 ? '#bdb092' : '#aba082';
+      ctx.fillRect(rx + sx, ry + c.y, sw, 4);
+      ctx.fillStyle = '#dfd5bc';
+      ctx.fillRect(rx + sx, ry + c.y, Math.max(2, sw - 2), 2);
+      ctx.fillStyle = '#756b54';
+      ctx.fillRect(rx + sx + 1, ry + c.y + 3, sw - 1, 1);
+    }
+  }
+  // Subtle mossy grass tufts growing along the weathered capstone
+  ctx.fillStyle = '#3b6b18';
+  ctx.fillRect(rx + 6, ry + 1, 6, 2);
+  ctx.fillRect(rx + 28, ry + 1, 8, 2);
+  ctx.fillStyle = '#5c9424';
+  ctx.fillRect(rx + 8, ry + 1, 2, 2);
+}
+
+function drawFrenchPlaneTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Sculpted painterly Tour de France roadside plane tree (~46x64px) with organic rounded boughs!
+  drawGroundContactShadow(ctx, rx + 23, ry + 62, 34, 6);
+
+  // Tapered mottled plane-tree trunk (flaking grey-olive & warm cream bark, flared root base)
+  ctx.fillStyle = '#3a342c';
+  ctx.fillRect(rx + 18, ry + 56, 10, 6);
+  ctx.fillRect(rx + 19, ry + 28, 8, 30);
+  ctx.fillStyle = '#787166';
+  ctx.fillRect(rx + 19, ry + 28, 5, 32);
+  ctx.fillStyle = '#a8a293';
+  ctx.fillRect(rx + 19, ry + 32, 3, 8);
+  ctx.fillRect(rx + 21, ry + 44, 3, 10);
+  ctx.fillStyle = '#5c554b';
+  ctx.fillRect(rx + 24, ry + 30, 2, 28);
+  // Visible upper branches reaching into the canopy
+  ctx.fillStyle = '#474036';
+  ctx.fillRect(rx + 14, ry + 26, 6, 2);
+  ctx.fillRect(rx + 26, ry + 25, 6, 2);
+
+  // Multi-lobe organic sunlit/shaded plane-tree canopy (upper-left sun, zero boxy rectangles!)
+  const pal = { deep: '#174214', mid: '#2a691e', sun: '#4b942b', hi: '#7ec43f' };
+  drawPixelFoliageCluster(ctx, rx + 12, ry + 22, 10, 8, pal, 2);
+  drawPixelFoliageCluster(ctx, rx + 34, ry + 22, 10, 8, pal, 5);
+  drawPixelFoliageCluster(ctx, rx + 23, ry + 18, 12, 10, pal, 8);
+  drawPixelFoliageCluster(ctx, rx + 17, ry + 10, 10, 8, pal, 11);
+  drawPixelFoliageCluster(ctx, rx + 29, ry + 11, 9, 7, pal, 14);
+}
+
+function drawFranceRoadsideProps(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  getRoadCenterY: (dist: number) => number,
+  roadThickness: number,
+  upperVergeHeight: number
+) {
+  const spacingMeters = 13;
+  const startDist =
+    Math.floor((sceneryDistance - (cameraX + 80) / pixelsPerMeter) / spacingMeters) * spacingMeters;
+  const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
+
+  for (let d = startDist; d <= endDist; d += spacingMeters) {
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -54 || screenX > width + 54) continue;
+
+    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    const yCenter = getRoadCenterY(realD);
+    const roadTopY = yCenter - roadThickness / 2;
+    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.68);
+    const slope = (getRoadCenterY(realD + 40 / pixelsPerMeter) - yCenter) / 40;
+    const seed = Math.abs(Math.round(d / spacingMeters));
+
+    // Iconic French yellow-topped departmental kilometer stone with shadow
+    if (seed % 2 === 0) {
+      drawRoadsideKmPost(ctx, screenX, roadTopY, '#facc15', true);
+    }
+
+    if (seed % 5 === 0) {
+      drawFrenchPlaneTree(ctx, screenX + 8, vergeAnchorY - 60);
+    } else if (seed % 5 === 1) {
+      drawShearedAtSlope(ctx, screenX + 6, roadTopY - 24, slope, () => {
+        drawFrenchStoneWall(ctx, 0, 0);
+      });
+    } else if (seed % 5 === 2) {
+      drawShearedAtSlope(ctx, screenX + 6, roadTopY - 32, slope, () => {
+        drawSunflowerCluster(ctx, 0, 0);
+      });
+    } else if (seed % 5 === 3) {
+      drawFrenchPlaneTree(ctx, screenX + 4, vergeAnchorY - 58);
+      drawShearedAtSlope(ctx, screenX + 42, roadTopY - 23, slope, () => {
+        drawLavenderRow(ctx, 0, 0);
+      });
+    } else {
+      drawShearedAtSlope(ctx, screenX + 8, roadTopY - 22, slope, () => {
+        drawGroundContactShadow(ctx, 10, 12, 16, 4);
+        drawHayBale(ctx, 4, 2);
+      });
+    }
+  }
+}
+
+function drawSinglePixelFan(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  roadTopY: number,
+  specSeed: number,
+  theme: RouteTheme,
+  withFlag: boolean,
+  wavePhase: number
+) {
+  const rx = Math.round(x);
+  const footY = Math.round(roadTopY - 6);
+
+  // Ground contact shadow right under boots so spectator is firmly planted in the verge
+  drawGroundContactShadow(ctx, rx + 5, footY, 13, 4);
+
+  const shirtPalettes = [
+    { main: '#dc2626', hi: '#f87171', sh: '#991b1b' },
+    { main: '#2563eb', hi: '#60a5fa', sh: '#1e3a8a' },
+    { main: '#16a34a', hi: '#4ade80', sh: '#14532d' },
+    { main: '#eab308', hi: '#fef08a', sh: '#a16207' },
+    { main: '#f8fafc', hi: '#ffffff', sh: '#cbd5e1' },
+  ];
+  const shirt = shirtPalettes[specSeed % shirtPalettes.length];
+  const skin = specSeed % 4 === 0 ? '#f1c29b' : '#fed7aa';
+  const hair = specSeed % 3 === 0 ? '#1e293b' : specSeed % 3 === 1 ? '#78350f' : '#d97706';
+
+  // Boots & shaded trousers
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(rx + 1, footY - 2, 3, 2);
+  ctx.fillRect(rx + 6, footY - 2, 3, 2);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(rx + 1, footY - 8, 3, 6);
+  ctx.fillRect(rx + 6, footY - 8, 3, 6);
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(rx + 1, footY - 8, 1, 5);
+  ctx.fillRect(rx + 6, footY - 8, 1, 5);
+
+  // Shaded torso/jersey with dark pixel outline
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(rx - 1, footY - 18, 12, 11);
+  ctx.fillStyle = shirt.main;
+  ctx.fillRect(rx, footY - 17, 10, 9);
+  ctx.fillStyle = shirt.hi;
+  ctx.fillRect(rx + 1, footY - 17, 4, 8);
+  ctx.fillStyle = shirt.sh;
+  ctx.fillRect(rx + 7, footY - 17, 3, 9);
+
+  // Head & hair / cycling cap
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(rx + 1, footY - 25, 8, 8);
+  ctx.fillStyle = skin;
+  ctx.fillRect(rx + 2, footY - 24, 6, 6);
+  ctx.fillStyle = hair;
+  ctx.fillRect(rx + 2, footY - 25, 6, 2);
+
+  // Thematic headwear
+  if (theme === 'alpine' || theme === 'france') {
+    ctx.fillStyle = theme === 'france' && specSeed % 2 === 0 ? '#facc15' : '#ffffff';
+    ctx.fillRect(rx + 1, footY - 26, 8, 3);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(rx + 3, footY - 25, 2, 2);
+  } else if (theme === 'coastal') {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(rx + 3, footY - 22, 4, 2);
+  }
+
+  // Cheering arm (bobbing subtly with wavePhase)
+  const armLift = wavePhase ? 1 : 0;
+  ctx.fillStyle = skin;
+  ctx.fillRect(rx - 2, footY - 21 - armLift, 3, 6);
+  if (!withFlag) {
+    // Second raised cheering arm for non-flag spectator in a fan pair
+    ctx.fillRect(rx + 9, footY - 22 + armLift, 3, 6);
+    return;
+  }
+
+  // Flagpole + fluttering 16-bit flag
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(rx - 4, footY - 31 - armLift, 2, 15);
+  const fy = footY - 31 - armLift;
+  const ripple = wavePhase ? 1 : 0;
+
+  if (theme === 'roubaix') {
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(rx - 13, fy, 9, 6);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(rx - 10, fy + 2, 3, 3);
+  } else if (theme === 'kyushu') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(rx - 13, fy, 9, 6);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(rx - 10, fy + 1, 3, 4);
+  } else if (theme === 'gyeongnam') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(rx - 13, fy, 9, 6);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(rx - 10, fy + 1, 3, 2);
+    ctx.fillStyle = '#1d4ed8';
+    ctx.fillRect(rx - 10, fy + 3, 3, 2);
+  } else if (theme === 'croatia') {
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(rx - 13, fy, 9, 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(rx - 13, fy + 2, 9, 2);
+    ctx.fillStyle = '#1d4ed8';
+    ctx.fillRect(rx - 13, fy + 4, 9, 2);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(rx - 10, fy + 1, 3, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(rx - 9, fy + 2, 1, 1);
+  } else if (theme === 'poyang') {
+    ctx.fillStyle = '#de2910';
+    ctx.fillRect(rx - 13, fy, 9, 6);
+    ctx.fillStyle = '#ffde00';
+    ctx.fillRect(rx - 12, fy + 1, 2, 2);
+    ctx.fillRect(rx - 9, fy + 1, 1, 1);
+    ctx.fillRect(rx - 9, fy + 3, 1, 1);
+  } else if (theme === 'poland') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(rx - 13, fy + ripple, 4, 3);
+    ctx.fillRect(rx - 9, fy, 5, 3);
+    ctx.fillStyle = '#dc143c';
+    ctx.fillRect(rx - 13, fy + 3 + ripple, 4, 3);
+    ctx.fillRect(rx - 9, fy + 3, 5, 3);
+  } else if (theme === 'france') {
+    if (specSeed % 3 === 0) {
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(rx - 13, fy + ripple, 4, 6);
+      ctx.fillRect(rx - 9, fy, 5, 6);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(rx - 10, fy + 2, 3, 2);
+    } else {
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(rx - 13, fy + ripple, 3, 6);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(rx - 10, fy, 3, 6);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(rx - 7, fy, 3, 6);
+    }
+  } else {
+    ctx.fillStyle = specSeed % 2 === 0 ? '#facc15' : '#ef4444';
+    ctx.fillRect(rx - 13, fy + ripple, 4, 6);
+    ctx.fillRect(rx - 9, fy, 5, 6);
   }
 }
 
@@ -2187,84 +3228,27 @@ function drawSpectatorsOnVerge(
   finishDistance: number,
   sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
 ) {
-  const spacingMeters = 16;
+  const spacingMeters = 18;
   const startDist =
     Math.floor((sceneryDistance - (cameraX + 60) / pixelsPerMeter) / spacingMeters) * spacingMeters;
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
+  const animBeat = Math.floor(sceneryDistance * 0.45) % 2;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = cameraX + (d - sceneryDistance) * pixelsPerMeter;
-    if (screenX < -30 || screenX > width + 30) continue;
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -36 || screenX > width + 36) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-
     const specSeed = Math.abs(Math.round(d / spacingMeters));
-    const shirtColor = specSeed % 3 === 0 ? '#ef4444' : specSeed % 3 === 1 ? '#3b82f6' : '#22c55e';
+    const wavePhase = (animBeat + specSeed) % 2;
 
-    // Little pixel fan standing on upper verge
-    // Head
-    ctx.fillStyle = '#fed7aa';
-    ctx.fillRect(screenX + 2, roadTopY - 26, 6, 6);
-    // Shirt
-    ctx.fillStyle = shirtColor;
-    ctx.fillRect(screenX, roadTopY - 20, 10, 10);
-    // Pants
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(screenX + 1, roadTopY - 10, 3, 6);
-    ctx.fillRect(screenX + 6, roadTopY - 10, 3, 6);
+    drawSinglePixelFan(ctx, screenX, roadTopY, specSeed, theme, true, wavePhase);
 
-    // Thematic headwear or accessories
-    if (theme === 'alpine') {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(screenX + 1, roadTopY - 28, 8, 3);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(screenX + 3, roadTopY - 27, 2, 2);
-    } else if (theme === 'coastal') {
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(screenX + 3, roadTopY - 24, 4, 2);
-    }
-
-    // Cheering arm & flag
-    ctx.fillStyle = '#fed7aa';
-    ctx.fillRect(screenX - 2, roadTopY - 24, 3, 6);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(screenX - 4, roadTopY - 32, 2, 14);
-
-    if (theme === 'roubaix') {
-      ctx.fillStyle = '#facc15';
-      ctx.fillRect(screenX - 12, roadTopY - 32, 8, 6);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(screenX - 9, roadTopY - 30, 3, 3);
-    } else if (theme === 'kyushu') {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(screenX - 12, roadTopY - 32, 9, 6);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(screenX - 9, roadTopY - 31, 3, 4);
-    } else if (theme === 'gyeongnam') {
-      // Korean Taegeukgi flag (white field with red/blue circle)
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(screenX - 12, roadTopY - 32, 9, 6);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(screenX - 9, roadTopY - 31, 3, 2);
-      ctx.fillStyle = '#1d4ed8';
-      ctx.fillRect(screenX - 9, roadTopY - 29, 3, 2);
-    } else if (theme === 'croatia') {
-      // Croatian tricolor flag with šahovnica crest
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(screenX - 12, roadTopY - 32, 9, 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(screenX - 12, roadTopY - 30, 9, 2);
-      ctx.fillStyle = '#1d4ed8';
-      ctx.fillRect(screenX - 12, roadTopY - 28, 9, 2);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(screenX - 9, roadTopY - 31, 3, 3);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(screenX - 8, roadTopY - 30, 1, 1);
-    } else {
-      ctx.fillStyle = specSeed % 2 === 0 ? '#facc15' : '#ef4444';
-      ctx.fillRect(screenX - 12, roadTopY - 32, 8, 6);
+    // Occasional cheering companion standing right beside the flag-waver for organic roadside crowds
+    if (specSeed % 2 === 0) {
+      drawSinglePixelFan(ctx, screenX + 14, roadTopY - 2, specSeed + 3, theme, false, 1 - wavePhase);
     }
   }
 
@@ -2341,24 +3325,27 @@ function drawRoadChalkOnSurface(
 
     const realD = cameraDistance + (chalkX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
+    const samplePx = 40;
+    const yNext = getRoadCenterY(realD + samplePx / pixelsPerMeter);
+    const angle = Math.atan2(yNext - yCenter, samplePx);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
     ctx.font = 'bold 9px monospace';
 
+    let chalkMsg = '⚡ ALLEZ! ⚡';
+    const idx = Math.abs(Math.round(d / spacingMeters));
     if (theme === 'roubaix') {
-      ctx.fillText('ENFER DU NORD ⚡', chalkX, yCenter - 4);
+      chalkMsg = 'ENFER DU NORD ⚡';
     } else if (theme === 'strade') {
-      ctx.fillText('STERRATO 🚴', chalkX, yCenter - 4);
+      chalkMsg = 'STERRATO 🚴';
     } else if (theme === 'alpine') {
-      ctx.fillText('ALPE D\'HUEZ 🏔️', chalkX, yCenter - 4);
+      chalkMsg = "ALPE D'HUEZ 🏔️";
     } else if (theme === 'coastal') {
-      ctx.fillText('POGGIO! ⚡', chalkX, yCenter - 4);
+      chalkMsg = 'POGGIO! ⚡';
     } else if (theme === 'ardennes') {
-      ctx.fillText('MUR DE HUY 🇧🇪', chalkX, yCenter - 4);
+      chalkMsg = 'MUR DE HUY 🇧🇪';
     } else if (theme === 'kyushu') {
-      const idx = Math.abs(Math.round(d / spacingMeters));
-      ctx.fillText(idx % 2 === 0 ? 'GANBARE! 🍁' : 'TOUR DE KYUSHU 🇯🇵', chalkX, yCenter - 4);
+      chalkMsg = idx % 2 === 0 ? 'GANBARE! 🍁' : 'TOUR DE KYUSHU 🇯🇵';
     } else if (theme === 'gyeongnam') {
-      const idx = Math.abs(Math.round(d / spacingMeters));
       const chalkMessages = [
         '화이팅! 🇰🇷',
         'TOUR DE GYEONGNAM 🌊',
@@ -2367,9 +3354,8 @@ function drawRoadChalkOnSurface(
         '남해 힐클라임! 🏔️',
         'ALLEZ! VAMOS! ⚡',
       ];
-      ctx.fillText(chalkMessages[idx % chalkMessages.length], chalkX, yCenter - 4);
+      chalkMsg = chalkMessages[idx % chalkMessages.length];
     } else if (theme === 'croatia') {
-      const idx = Math.abs(Math.round(d / spacingMeters));
       const chalkMessages = [
         'AJMO! 🇭🇷',
         'CRO RACE 2026 🌊',
@@ -2378,10 +3364,44 @@ function drawRoadChalkOnSurface(
         'UČKA HC! 🏔️',
         'ZAGREB FINALE! ⚡',
       ];
-      ctx.fillText(chalkMessages[idx % chalkMessages.length], chalkX, yCenter - 4);
-    } else {
-      ctx.fillText('⚡ ALLEZ! ⚡', chalkX, yCenter - 4);
+      chalkMsg = chalkMessages[idx % chalkMessages.length];
+    } else if (theme === 'poyang') {
+      const chalkMessages = [
+        'JIAYOU! 🇨🇳',
+        'TOUR OF POYANG 🏮',
+        '加油! 🚴',
+        'POYANG LAKE 🌊',
+        'SANBAISHAN! ⛰️',
+        'JIANGXI FINALE! ⚡',
+      ];
+      chalkMsg = chalkMessages[idx % chalkMessages.length];
+    } else if (theme === 'poland') {
+      const chalkMessages = [
+        'JAZDA! 🇵🇱',
+        'TOUR DE POLOGNE ⚡',
+        'DAWAJ! 🚴',
+        'TATRY! 🏔️',
+        'KARKONOSZE ⛰️',
+        'POLSKA! 🇵🇱',
+      ];
+      chalkMsg = chalkMessages[idx % chalkMessages.length];
+    } else if (theme === 'france') {
+      const chalkMessages = [
+        'ALLEZ! 🇫🇷',
+        'TDFF 2026 💛',
+        'MONT VENTOUX! 🏔️',
+        'ALLEZ LES FILLES! 🚴',
+        'MAILLOT JAUNE ⚡',
+        'NICE FINALE! 🌊',
+      ];
+      chalkMsg = chalkMessages[idx % chalkMessages.length];
     }
+
+    ctx.save();
+    ctx.translate(chalkX, yCenter);
+    ctx.rotate(angle);
+    ctx.fillText(chalkMsg, 0, -4);
+    ctx.restore();
   }
   ctx.restore();
 }

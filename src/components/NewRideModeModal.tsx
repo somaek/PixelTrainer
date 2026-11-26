@@ -147,7 +147,7 @@ export const NewRideModeModal: React.FC<NewRideModeModalProps> = ({
                 Non-competitive team group paceline with Z2, Tempo, Threshold &amp; TTT orders plus adjustable 15s–2m pull turns.
               </p>
               <div className="font-mono text-[11.5px] text-sky-50 bg-sky-950/35 border border-sky-200/30 px-2.5 py-1.5 leading-snug">
-                Rider &amp; BLE → Team Select (default 2 teammates)
+                Rider &amp; BLE → Team Select (default 8 companions)
               </div>
             </div>
             <div className="mt-4 pt-2.5 border-t border-sky-300/40 flex items-center justify-between font-pixel text-[11px] text-amber-200">

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CourseRoute, CourseSector, GpxTrackPoint, RouteTheme } from './types.ts';
+import { CourseBanner, CourseRoute, CourseSector, GeoCoord, GpxTrackPoint, RouteTheme } from './types.ts';
 
 export interface GpxPoint {
   lat: number;
@@ -35,6 +35,8 @@ export interface GpxParsedTrack {
   finishCoord?: { lat: number; lon: number };
   startElevationM?: number;
   finishElevationM?: number;
+  isLoop?: boolean;
+  loopGapMeters?: number;
 }
 
 export interface SmoothedPoint {
@@ -249,6 +251,13 @@ export function parseGpx(xmlString: string): GpxParsedTrack {
 
   const firstPoint = points[0];
   const lastPoint = points[points.length - 1];
+  const startCoord = firstPoint ? { lat: firstPoint.lat, lon: firstPoint.lon } : undefined;
+  const finishCoord = lastPoint ? { lat: lastPoint.lat, lon: lastPoint.lon } : undefined;
+  const loopInfo = detectGpxLoop({
+    startCoord,
+    finishCoord,
+    totalDistanceKm,
+  });
 
   return {
     name,
@@ -259,10 +268,12 @@ export function parseGpx(xmlString: string): GpxParsedTrack {
     rawAscentMeters: Math.round(rawAscentMeters),
     minElevationM: Math.round(minElevationM),
     maxElevationM: Math.round(maxElevationM),
-    startCoord: firstPoint ? { lat: firstPoint.lat, lon: firstPoint.lon } : undefined,
-    finishCoord: lastPoint ? { lat: lastPoint.lat, lon: lastPoint.lon } : undefined,
+    startCoord,
+    finishCoord,
     startElevationM: firstPoint ? Math.round(firstPoint.ele) : undefined,
     finishElevationM: lastPoint ? Math.round(lastPoint.ele) : undefined,
+    isLoop: loopInfo.isLoop,
+    loopGapMeters: loopInfo.gapMeters,
   };
 }
 
@@ -835,4 +846,342 @@ export async function resolveRouteGpxTrackPoints(
 
   return undefined;
 }
+
+export const MAX_GPX_LAPS = 20;
+
+export interface LoopDetectionResult {
+  isLoop: boolean;
+  gapMeters: number;
+  singleLapDistanceKm: number;
+}
+
+/**
+ * Determines whether a GPX track or CourseRoute forms a closed circuit loop.
+ * A course counts as a loop when its total single-lap distance is >= 0.3 km and
+ * its start & finish GPS coordinates lie within max(350m, min(1200m, 5% of lap)).
+ */
+export function detectGpxLoop(input: {
+  startCoord?: GeoCoord;
+  finishCoord?: GeoCoord;
+  gpxTrackPoints?: GpxTrackPoint[];
+  totalDistanceKm?: number;
+  singleLapDistanceKm?: number;
+  lapCount?: number;
+  isLoop?: boolean;
+  loopGapMeters?: number;
+} | null | undefined): LoopDetectionResult {
+  if (!input) {
+    return { isLoop: false, gapMeters: Infinity, singleLapDistanceKm: 0 };
+  }
+
+  const lapCount = Math.max(1, Math.round(input.lapCount || 1));
+  const singleLapDistanceKm =
+    typeof input.singleLapDistanceKm === 'number' && input.singleLapDistanceKm > 0
+      ? input.singleLapDistanceKm
+      : typeof input.totalDistanceKm === 'number' && input.totalDistanceKm > 0
+      ? Math.round((input.totalDistanceKm / lapCount) * 100) / 100
+      : 0;
+
+  const start =
+    input.startCoord ||
+    (input.gpxTrackPoints && input.gpxTrackPoints.length >= 2
+      ? { lat: input.gpxTrackPoints[0].lat, lon: input.gpxTrackPoints[0].lon }
+      : undefined);
+  const finish =
+    input.finishCoord ||
+    (input.gpxTrackPoints && input.gpxTrackPoints.length >= 2
+      ? {
+          lat: input.gpxTrackPoints[input.gpxTrackPoints.length - 1].lat,
+          lon: input.gpxTrackPoints[input.gpxTrackPoints.length - 1].lon,
+        }
+      : undefined);
+
+  if (!start || !finish || !Number.isFinite(start.lat) || !Number.isFinite(finish.lat)) {
+    return {
+      isLoop: Boolean(input.isLoop),
+      gapMeters: typeof input.loopGapMeters === 'number' ? input.loopGapMeters : Infinity,
+      singleLapDistanceKm,
+    };
+  }
+
+  const gapMeters = Math.round(haversineDistanceMeters(start.lat, start.lon, finish.lat, finish.lon));
+  const maxAllowedGapMeters = Math.max(350, Math.min(1200, singleLapDistanceKm * 1000 * 0.05));
+  const isLoop = singleLapDistanceKm >= 0.3 && gapMeters <= maxAllowedGapMeters;
+
+  return {
+    isLoop,
+    gapMeters,
+    singleLapDistanceKm,
+  };
+}
+
+/**
+ * Strips any trailing " (N Laps)" suffix from a route name so changing lap counts
+ * never duplicates suffixes.
+ */
+export function stripLapSuffix(name: string): string {
+  return (name || '').replace(/\s*\(\d+\s+Laps?\)\s*$/i, '').trim();
+}
+
+/**
+ * Losslessly extracts Lap 1 from a multi-lap CourseRoute (or returns a clean
+ * single-lap copy if the route is already 1 lap).
+ */
+export function extractSingleLapRoute(route: CourseRoute): CourseRoute {
+  const loopInfo = detectGpxLoop(route);
+  const currentLaps = Math.max(1, Math.round(route.lapCount || 1));
+  const baseName = stripLapSuffix(route.name);
+
+  if (currentLaps <= 1) {
+    return {
+      ...route,
+      name: baseName || route.name,
+      isLoop: loopInfo.isLoop || route.isLoop,
+      ...(Number.isFinite(loopInfo.gapMeters) ? { loopGapMeters: loopInfo.gapMeters } : {}),
+      lapCount: 1,
+      singleLapDistanceKm: route.singleLapDistanceKm || route.totalDistanceKm,
+    };
+  }
+
+  const singleLapKm =
+    typeof route.singleLapDistanceKm === 'number' && route.singleLapDistanceKm > 0
+      ? route.singleLapDistanceKm
+      : Math.round((route.totalDistanceKm / currentLaps) * 100) / 100;
+  const singleLapMeters = singleLapKm * 1000;
+  const epsKm = 0.05;
+
+  // Recover lap-1 sectors (strip -lap1 suffix if present)
+  const sectorsPerLap =
+    route.sectors.length >= currentLaps && route.sectors.length % currentLaps === 0
+      ? route.sectors.length / currentLaps
+      : null;
+
+  const rawLap1Sectors = sectorsPerLap
+    ? route.sectors.slice(0, sectorsPerLap)
+    : route.sectors.filter((s) => s.startKm < singleLapKm - epsKm);
+
+  const lap1Sectors: CourseSector[] = (rawLap1Sectors.length > 0 ? rawLap1Sectors : route.sectors.slice(0, 1)).map(
+    (s, idx, arr) => {
+      const cleanId = s.id.replace(/-lap\d+$/i, '');
+      const startKm = idx === 0 ? 0 : Math.round(s.startKm * 100) / 100;
+      const endKm = idx === arr.length - 1 ? singleLapKm : Math.min(singleLapKm, Math.round(s.endKm * 100) / 100);
+      return {
+        ...s,
+        id: cleanId,
+        startKm,
+        endKm,
+        lengthKm: Math.round(Math.max(0.1, endKm - startKm) * 100) / 100,
+      };
+    }
+  );
+
+  // Recover lap-1 GPX profile
+  const lap1Profile = route.gpxProfile?.points?.length
+    ? {
+        ...route.gpxProfile,
+        points: route.gpxProfile.points.filter((pt) => pt.distanceKm <= singleLapKm + 0.02),
+      }
+    : undefined;
+
+  // Recover lap-1 GPX track points
+  const lap1TrackPoints = route.gpxTrackPoints?.length
+    ? route.gpxTrackPoints.filter((pt) => pt.cumulativeDistanceMeters <= singleLapMeters + 25)
+    : undefined;
+
+  // Recover lap-1 banners
+  const lap1Banners: CourseBanner[] | undefined = Array.isArray(route.banners)
+    ? route.banners
+        .filter((b) => b.distanceKm <= singleLapKm + 0.02)
+        .map((b) => ({
+          ...b,
+          id: b.id.replace(/-lap\d+$/i, ''),
+          name: b.name.replace(/^L\d+\s*·\s*/i, ''),
+        }))
+    : undefined;
+
+  // Recover lap-1 feed stations
+  const lap1Feeds = Array.isArray(route.feedStationsKm)
+    ? route.feedStationsKm.filter((km) => km <= singleLapKm + 0.02)
+    : undefined;
+
+  return {
+    ...route,
+    name: baseName || route.name,
+    totalDistanceKm: singleLapKm,
+    totalAscentMeters: Math.max(0, Math.round(route.totalAscentMeters / currentLaps)),
+    sectors: lap1Sectors,
+    isLoop: loopInfo.isLoop || route.isLoop,
+    ...(Number.isFinite(loopInfo.gapMeters) ? { loopGapMeters: loopInfo.gapMeters } : {}),
+    lapCount: 1,
+    singleLapDistanceKm: singleLapKm,
+    ...(lap1Profile ? { gpxProfile: lap1Profile } : {}),
+    ...(lap1TrackPoints ? { gpxTrackPoints: lap1TrackPoints } : {}),
+    ...(lap1Banners !== undefined ? { banners: lap1Banners } : {}),
+    ...(lap1Feeds !== undefined ? { feedStationsKm: lap1Feeds } : {}),
+  };
+}
+
+/**
+ * Repeats a loop CourseRoute cleanly for `requestedLaps` (1..20) laps.
+ * Repeats sectors, gpxProfile points, gpxTrackPoints, banners, and explicit
+ * feed stations seamlessly with strictly ascending distances and zero seam gaps.
+ * Calling with a different lap count on an already multi-lap route is lossless.
+ */
+export function buildMultiLapRoute(route: CourseRoute, requestedLaps: number): CourseRoute {
+  const laps = Math.max(1, Math.min(MAX_GPX_LAPS, Math.round(requestedLaps || 1)));
+  const singleLap = extractSingleLapRoute(route);
+
+  if (laps === 1) {
+    return singleLap;
+  }
+
+  const lapKm = singleLap.singleLapDistanceKm || singleLap.totalDistanceKm;
+  const totalDistanceKm = Math.round(lapKm * laps * 100) / 100;
+  const totalAscentMeters = Math.round(singleLap.totalAscentMeters * laps);
+
+  // Repeat sectors contiguously across all laps
+  const sectors: CourseSector[] = [];
+  for (let lapIdx = 0; lapIdx < laps; lapIdx++) {
+    const offsetKm = lapIdx * lapKm;
+    const baseSectors = singleLap.sectors;
+    for (let sIdx = 0; sIdx < baseSectors.length; sIdx++) {
+      const s = baseSectors[sIdx];
+      const isVeryFirst = lapIdx === 0 && sIdx === 0;
+      const isVeryLast = lapIdx === laps - 1 && sIdx === baseSectors.length - 1;
+      const prevEnd = sectors.length > 0 ? sectors[sectors.length - 1].endKm : 0;
+      const startKm = isVeryFirst ? 0 : prevEnd;
+      const rawEndKm =
+        sIdx === baseSectors.length - 1
+          ? Math.round((lapIdx + 1) * lapKm * 100) / 100
+          : Math.round((offsetKm + s.endKm) * 100) / 100;
+      const endKm = isVeryLast ? totalDistanceKm : Math.max(startKm + 0.05, rawEndKm);
+      sectors.push({
+        ...s,
+        id: `${s.id.replace(/-lap\d+$/i, '')}-lap${lapIdx + 1}`,
+        startKm,
+        endKm,
+        lengthKm: Math.round(Math.max(0.05, endKm - startKm) * 100) / 100,
+      });
+    }
+  }
+
+  // Repeat smoothed GPX elevation profile points with strictly ascending distanceKm
+  let gpxProfile = singleLap.gpxProfile;
+  if (singleLap.gpxProfile?.points && singleLap.gpxProfile.points.length >= 2) {
+    const basePts = singleLap.gpxProfile.points;
+    const baseSpanKm = basePts[basePts.length - 1].distanceKm || lapKm;
+    const repeatedPts: typeof basePts = [];
+    for (let lapIdx = 0; lapIdx < laps; lapIdx++) {
+      const offsetKm = lapIdx * baseSpanKm;
+      const startIndex = lapIdx === 0 ? 0 : 1; // avoid duplicate seam point at 0
+      for (let i = startIndex; i < basePts.length; i++) {
+        const pt = basePts[i];
+        repeatedPts.push({
+          ...pt,
+          distanceKm: Math.round((offsetKm + pt.distanceKm) * 1000) / 1000,
+        });
+      }
+    }
+    gpxProfile = {
+      ...singleLap.gpxProfile,
+      points: repeatedPts,
+    };
+  }
+
+  // Repeat raw GPX trackpoints with strictly ascending cumulativeDistanceMeters (for FIT export)
+  let gpxTrackPoints = singleLap.gpxTrackPoints;
+  if (singleLap.gpxTrackPoints && singleLap.gpxTrackPoints.length >= 2) {
+    const baseTrack = singleLap.gpxTrackPoints;
+    const baseSpanMeters = baseTrack[baseTrack.length - 1].cumulativeDistanceMeters || lapKm * 1000;
+    const repeatedTrack: GpxTrackPoint[] = [];
+    for (let lapIdx = 0; lapIdx < laps; lapIdx++) {
+      const offsetMeters = lapIdx * baseSpanMeters;
+      const startIndex = lapIdx === 0 ? 0 : 1;
+      for (let i = startIndex; i < baseTrack.length; i++) {
+        const pt = baseTrack[i];
+        repeatedTrack.push({
+          ...pt,
+          cumulativeDistanceMeters: Math.round((offsetMeters + pt.cumulativeDistanceMeters) * 100) / 100,
+        });
+      }
+    }
+    gpxTrackPoints = repeatedTrack;
+  }
+
+  // Repeat KOM & Sprint banners cleanly on every lap
+  let banners: CourseBanner[] | undefined = singleLap.banners;
+  if (Array.isArray(singleLap.banners) && singleLap.banners.length > 0) {
+    const repeatedBanners: CourseBanner[] = [];
+    for (let lapIdx = 0; lapIdx < laps; lapIdx++) {
+      const offsetKm = lapIdx * lapKm;
+      for (const b of singleLap.banners) {
+        const distKm = Math.round((offsetKm + b.distanceKm) * 10) / 10;
+        if (distKm <= totalDistanceKm - 0.3) {
+          repeatedBanners.push({
+            ...b,
+            id: `${b.id.replace(/-lap\d+$/i, '')}-lap${lapIdx + 1}`,
+            distanceKm: distKm,
+            name: `L${lapIdx + 1} · ${b.name.replace(/^L\d+\s*·\s*/i, '')}`,
+          });
+        }
+      }
+    }
+    banners = repeatedBanners;
+  }
+
+  // Repeat explicit feed stations if configured
+  let feedStationsKm = singleLap.feedStationsKm;
+  if (Array.isArray(singleLap.feedStationsKm) && singleLap.feedStationsKm.length > 0) {
+    const repeatedFeeds: number[] = [];
+    for (let lapIdx = 0; lapIdx < laps; lapIdx++) {
+      const offsetKm = lapIdx * lapKm;
+      for (const km of singleLap.feedStationsKm) {
+        const nextKm = Math.round((offsetKm + km) * 10) / 10;
+        if (nextKm < totalDistanceKm - 0.5) {
+          repeatedFeeds.push(nextKm);
+        }
+      }
+    }
+    feedStationsKm = repeatedFeeds;
+  }
+
+  const baseName = stripLapSuffix(singleLap.name);
+
+  return {
+    ...singleLap,
+    name: `${baseName} (${laps} Laps)`,
+    totalDistanceKm,
+    totalAscentMeters,
+    sectors,
+    isLoop: true,
+    lapCount: laps,
+    singleLapDistanceKm: lapKm,
+    ...(gpxProfile ? { gpxProfile } : {}),
+    ...(gpxTrackPoints ? { gpxTrackPoints } : {}),
+    ...(banners !== undefined ? { banners } : {}),
+    ...(feedStationsKm !== undefined ? { feedStationsKm } : {}),
+  };
+}
+
+/**
+ * Computes the rider's current 1-indexed lap number on a multi-lap route,
+ * or null if the route is a single-lap / point-to-point course.
+ */
+export function getActiveLapNumber(
+  distanceMeters: number,
+  route: Pick<CourseRoute, 'lapCount' | 'singleLapDistanceKm' | 'totalDistanceKm'> | null | undefined
+): { currentLap: number; totalLaps: number } | null {
+  if (!route || !route.lapCount || route.lapCount <= 1) return null;
+  const totalLaps = Math.max(1, Math.round(route.lapCount));
+  const lapMeters =
+    (route.singleLapDistanceKm && route.singleLapDistanceKm > 0
+      ? route.singleLapDistanceKm
+      : route.totalDistanceKm / totalLaps) * 1000;
+  if (lapMeters <= 0) return null;
+
+  const clampedDist = Math.max(0, distanceMeters);
+  const currentLap = Math.min(totalLaps, Math.floor(clampedDist / lapMeters) + 1);
+  return { currentLap, totalLaps };
+}
+
 

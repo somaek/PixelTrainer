@@ -607,11 +607,40 @@ export function getActiveRoute(): CourseRoute {
   return currentActiveRoute;
 }
 
+export function isValidCourseRoute(route: unknown): route is CourseRoute {
+  if (!route || typeof route !== 'object') return false;
+  const candidate = route as Partial<CourseRoute>;
+  if (typeof candidate.id !== 'string' || !candidate.id.trim()) return false;
+  if (typeof candidate.name !== 'string' || !candidate.name.trim()) return false;
+  if (
+    typeof candidate.totalDistanceKm !== 'number' ||
+    !Number.isFinite(candidate.totalDistanceKm) ||
+    candidate.totalDistanceKm <= 0
+  ) {
+    return false;
+  }
+  if (!Array.isArray(candidate.sectors) || candidate.sectors.length === 0) {
+    return false;
+  }
+  return candidate.sectors.every(
+    (s) =>
+      Boolean(s) &&
+      typeof s.id === 'string' &&
+      typeof s.startKm === 'number' &&
+      Number.isFinite(s.startKm) &&
+      typeof s.endKm === 'number' &&
+      Number.isFinite(s.endKm) &&
+      typeof s.avgGradient === 'number' &&
+      Number.isFinite(s.avgGradient)
+  );
+}
+
 export function setActiveRoute(route: CourseRoute): void {
-  currentActiveRoute = route;
-  COURSE_SECTORS = route.sectors;
-  TRACK_TOTAL_DISTANCE_KM = route.totalDistanceKm;
-  TRACK_TOTAL_DISTANCE_METERS = route.totalDistanceKm * 1000;
+  const safeRoute = isValidCourseRoute(route) ? route : CLASSIC_ROUTE;
+  currentActiveRoute = safeRoute;
+  COURSE_SECTORS = safeRoute.sectors;
+  TRACK_TOTAL_DISTANCE_KM = safeRoute.totalDistanceKm;
+  TRACK_TOTAL_DISTANCE_METERS = safeRoute.totalDistanceKm * 1000;
 }
 
 /**
@@ -712,11 +741,12 @@ export function buildRouteFromSectors(
 function getSectorEntryElevations(route: CourseRoute): number[] {
   const entryElevations: number[] = [DEFAULT_BASE_ELEVATION];
   let curEle = DEFAULT_BASE_ELEVATION;
+  const sectors = Array.isArray(route?.sectors) ? route.sectors : [];
 
-  for (let i = 0; i < route.sectors.length; i++) {
-    const s = route.sectors[i];
-    const sectorLengthMeters = (s.endKm - s.startKm) * 1000;
-    curEle += sectorLengthMeters * s.avgGradient;
+  for (let i = 0; i < sectors.length; i++) {
+    const s = sectors[i];
+    const sectorLengthMeters = ((s.endKm ?? 0) - (s.startKm ?? 0)) * 1000;
+    curEle += sectorLengthMeters * (s.avgGradient ?? 0);
     entryElevations.push(curEle);
   }
 
@@ -727,7 +757,7 @@ function getSectorEntryElevations(route: CourseRoute): number[] {
  * Continuous spline elevation formula supporting dynamic routes & procedural noise hills
  */
 export function getElevationAtDistance(distanceMeters: number, route?: CourseRoute): number {
-  const active = route || currentActiveRoute;
+  const active = isValidCourseRoute(route) ? route : currentActiveRoute;
   const km = Math.max(0, Math.min(active.totalDistanceKm, distanceMeters / 1000));
 
   // If active route is GPX-backed with direct smoothed profile points, evaluate authentic smoothed elevation directly!
@@ -906,13 +936,17 @@ export function getGradientAtDistance(distanceMeters: number, route?: CourseRout
  */
 export function getSectorAtDistance(distanceMeters: number, route?: CourseRoute): CourseSector {
   const active = route || currentActiveRoute;
+  const sectors =
+    Array.isArray(active?.sectors) && active.sectors.length > 0
+      ? active.sectors
+      : CLASSIC_SECTORS;
   const km = distanceMeters / 1000;
-  for (const sector of active.sectors) {
+  for (const sector of sectors) {
     if (km >= sector.startKm && km <= sector.endKm) {
       return sector;
     }
   }
-  return active.sectors[active.sectors.length - 1];
+  return sectors[sectors.length - 1] || CLASSIC_SECTORS[0];
 }
 
 /**
