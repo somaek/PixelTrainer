@@ -1090,3 +1090,110 @@ export function generateElevationProfileRange(
   return points;
 }
 
+export interface CourseElevationBounds {
+  minElev: number;
+  maxElev: number;
+  rawMinElev: number;
+  rawMaxElev: number;
+  elevSpan: number;
+}
+
+export const MIN_COURSE_ELEVATION_RANGE_M = 100;
+
+const courseElevationBoundsCache = new WeakMap<CourseRoute, CourseElevationBounds>();
+
+/**
+ * Calculates normalized course elevation bounds [minElev, maxElev] from the loaded course/GPX data,
+ * enforcing a fallback minimum range of 100m so flat courses do not over-react vertically.
+ */
+export function getCourseElevationBounds(route?: CourseRoute): CourseElevationBounds {
+  const active = route || currentActiveRoute;
+  if (active && courseElevationBoundsCache.has(active)) {
+    return courseElevationBoundsCache.get(active)!;
+  }
+
+  let rawMin = Infinity;
+  let rawMax = -Infinity;
+
+  const gpxPoints = active?.gpxProfile?.points;
+  if (Array.isArray(gpxPoints) && gpxPoints.length >= 2) {
+    for (const pt of gpxPoints) {
+      const elev = Number.isFinite(pt.smoothedElevationM) ? pt.smoothedElevationM : pt.rawElevationM;
+      if (Number.isFinite(elev)) {
+        if (elev < rawMin) rawMin = elev;
+        if (elev > rawMax) rawMax = elev;
+      }
+    }
+  }
+
+  // Also sample getElevationAtDistance across the route (handles sector-based presets & any GPX edge points)
+  const totalMeters = Math.max(100, (active?.totalDistanceKm || TRACK_TOTAL_DISTANCE_KM) * 1000);
+  const sampleCount = 240;
+  for (let i = 0; i <= sampleCount; i++) {
+    const d = (i / sampleCount) * totalMeters;
+    const elev = getElevationAtDistance(d, active);
+    if (Number.isFinite(elev)) {
+      if (elev < rawMin) rawMin = elev;
+      if (elev > rawMax) rawMax = elev;
+    }
+  }
+
+  if (!Number.isFinite(rawMin) || !Number.isFinite(rawMax)) {
+    rawMin = 0;
+    rawMax = MIN_COURSE_ELEVATION_RANGE_M;
+  }
+
+  const rawSpan = Math.max(0, rawMax - rawMin);
+  const elevSpan = Math.max(MIN_COURSE_ELEVATION_RANGE_M, rawSpan);
+  const minElev = rawMin;
+  const maxElev = rawMin + elevSpan;
+
+  const bounds: CourseElevationBounds = {
+    minElev,
+    maxElev,
+    rawMinElev: rawMin,
+    rawMaxElev: rawMax,
+    elevSpan,
+  };
+
+  if (active) {
+    courseElevationBoundsCache.set(active, bounds);
+  }
+  return bounds;
+}
+
+/**
+ * Computes the normalized target elevation ratio in [0.0, 1.0] (0.0 at lowest point, 1.0 at highest point),
+ * respecting the 100m minimum elevation range fallback.
+ */
+export function computeTargetElevRatio(
+  currentElevationM: number,
+  routeOrBounds?: CourseRoute | Pick<CourseElevationBounds, 'minElev' | 'maxElev'>
+): number {
+  if (!Number.isFinite(currentElevationM)) return 0;
+  const bounds =
+    routeOrBounds && 'minElev' in routeOrBounds && 'maxElev' in routeOrBounds
+      ? routeOrBounds
+      : getCourseElevationBounds(routeOrBounds as CourseRoute | undefined);
+  const span = Math.max(MIN_COURSE_ELEVATION_RANGE_M, bounds.maxElev - bounds.minElev);
+  const raw = (currentElevationM - bounds.minElev) / span;
+  return Math.max(0, Math.min(1, Number.isFinite(raw) ? raw : 0));
+}
+
+/**
+ * Linearly interpolates (lerps) the smoothed elevation ratio toward targetRatio each frame
+ * so vertical camera parallax movement is silky smooth and ignores noisy GPX spikes.
+ */
+export function stepSmoothedElevRatio(
+  currentRatio: number,
+  targetRatio: number,
+  lerpFactor: number = 0.08
+): number {
+  const safeCurrent = Number.isFinite(currentRatio) ? Math.max(0, Math.min(1, currentRatio)) : 0;
+  const safeTarget = Number.isFinite(targetRatio) ? Math.max(0, Math.min(1, targetRatio)) : 0;
+  const alpha = Number.isFinite(lerpFactor) ? Math.max(0.001, Math.min(1, lerpFactor)) : 0.08;
+  const next = safeCurrent + (safeTarget - safeCurrent) * alpha;
+  return Math.max(0, Math.min(1, next));
+}
+
+

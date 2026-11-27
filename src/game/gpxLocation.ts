@@ -20,6 +20,12 @@ export interface RouteLocationMetadata {
   raceClassification: RaceClassification;
   stageNumber?: number;
   raceSeriesName?: string;
+  /** ISO 3166-1 alpha-2 country code from start-point reverse geocoding (e.g. 'FR', 'IT', 'BE') */
+  startCountryCode?: string;
+  /** State / region / province from start-point reverse geocoding (e.g. 'Tuscany', 'Toscana') */
+  startRegion?: string;
+  /** Optional county / sub-region from start-point reverse geocoding (e.g. 'Siena') */
+  startCounty?: string;
   source: 'osm' | 'gpx-fallback';
 }
 
@@ -36,6 +42,10 @@ export interface GpxContextHint {
 interface CachedOsmEntry {
   name: string;
   feature?: string;
+  countryCode?: string;
+  region?: string;
+  county?: string;
+  geoResolved?: boolean;
   ts: number;
 }
 
@@ -518,6 +528,49 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<{
   json: () => Promise<any>;
 }>;
 
+export interface NominatimGeoDetails {
+  town: string | null;
+  countryCode?: string;
+  region?: string;
+  county?: string;
+}
+
+/**
+ * Extracts town name, ISO 2-letter countryCode (uppercase), and region/state/county
+ * from a Nominatim reverse-geocoding response payload.
+ */
+export function extractGeoDetailsFromNominatimJson(payload: any): NominatimGeoDetails {
+  const town = extractTownFromNominatimJson(payload);
+  if (!payload || typeof payload !== 'object') {
+    return { town };
+  }
+  const addr = payload.address || {};
+  const rawCode = typeof addr.country_code === 'string' ? addr.country_code.trim().toUpperCase() : '';
+  const countryCode = /^[A-Z]{2}$/.test(rawCode) ? rawCode : undefined;
+
+  const rawRegion =
+    addr.state ||
+    addr.region ||
+    addr.province ||
+    addr.state_district ||
+    addr.county;
+  const region =
+    typeof rawRegion === 'string' && rawRegion.trim() ? rawRegion.trim() : undefined;
+
+  const rawCounty = addr.county || addr.province;
+  const county =
+    typeof rawCounty === 'string' && rawCounty.trim() && rawCounty.trim() !== region
+      ? rawCounty.trim()
+      : undefined;
+
+  return {
+    town,
+    ...(countryCode ? { countryCode } : {}),
+    ...(region ? { region } : {}),
+    ...(county ? { county } : {}),
+  };
+}
+
 /**
  * Extracts the cleanest settlement/town name from a Nominatim reverse response payload.
  */
@@ -580,11 +633,11 @@ export function extractMountainFeatureFromOverpassJson(
   return best;
 }
 
-async function fetchNominatimTown(
+async function fetchNominatimPlace(
   coord: GeoCoord,
   fetchFn: FetchLike,
   timeoutMs: number
-): Promise<string | null> {
+): Promise<NominatimGeoDetails | null> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
   try {
@@ -595,7 +648,7 @@ async function fetchNominatimTown(
     });
     if (!res.ok) return null;
     const data = await res.json();
-    return extractTownFromNominatimJson(data);
+    return extractGeoDetailsFromNominatimJson(data);
   } catch {
     return null;
   } finally {
@@ -680,6 +733,12 @@ export async function resolveOsmRouteLocations(params: {
   storage?: StorageLike | null;
   minIntervalMs?: number;
   timeoutMs?: number;
+  onStartGeoResolved?: (geo: {
+    town: string | null;
+    countryCode?: string;
+    region?: string;
+    county?: string;
+  }) => void;
 }): Promise<RouteLocationMetadata> {
   const {
     startCoord,
@@ -689,6 +748,7 @@ export async function resolveOsmRouteLocations(params: {
     storage = getDefaultStorage(),
     minIntervalMs = OSM_MIN_INTERVAL_MS,
     timeoutMs = 4500,
+    onStartGeoResolved,
   } = params;
 
   if (!fetchFn || !startCoord || !finishCoord) {
@@ -705,13 +765,24 @@ export async function resolveOsmRouteLocations(params: {
   );
 
   let startTown: string | null = null;
+  let startCountryCode: string | undefined = fallback.startCountryCode;
+  let startRegion: string | undefined = fallback.startRegion;
+  let startCounty: string | undefined = fallback.startCounty;
   let finishName: string | null = null;
   let finishFeature: string | undefined = fallback.finishFeature;
   let anyOsmHit = false;
 
   const cachedStart = cache[startKey];
-  if (cachedStart && now - cachedStart.ts < OSM_CACHE_TTL_MS && cachedStart.name) {
+  if (
+    cachedStart &&
+    now - cachedStart.ts < OSM_CACHE_TTL_MS &&
+    cachedStart.name &&
+    (cachedStart.geoResolved || cachedStart.countryCode !== undefined)
+  ) {
     startTown = cachedStart.name;
+    if (cachedStart.countryCode) startCountryCode = cachedStart.countryCode;
+    if (cachedStart.region) startRegion = cachedStart.region;
+    if (cachedStart.county) startCounty = cachedStart.county;
     anyOsmHit = true;
   }
 
@@ -723,15 +794,43 @@ export async function resolveOsmRouteLocations(params: {
   }
 
   if (!startTown) {
-    startTown = await enqueueOsmTask(
-      () => fetchNominatimTown(startCoord, fetchFn, timeoutMs),
+    const startPlace = await enqueueOsmTask(
+      () => fetchNominatimPlace(startCoord, fetchFn, timeoutMs),
       minIntervalMs
     );
-    if (startTown) {
+    if (startPlace) {
+      if (startPlace.countryCode) startCountryCode = startPlace.countryCode;
+      if (startPlace.region) startRegion = startPlace.region;
+      if (startPlace.county) startCounty = startPlace.county;
+      if (startPlace.town) {
+        startTown = startPlace.town;
+        anyOsmHit = true;
+        cache[startKey] = {
+          name: startTown,
+          ...(startCountryCode ? { countryCode: startCountryCode } : {}),
+          ...(startRegion ? { region: startRegion } : {}),
+          ...(startCounty ? { county: startCounty } : {}),
+          geoResolved: true,
+          ts: Date.now(),
+        };
+        writeOsmCache(cache, storage);
+      } else if (startCountryCode || startRegion) {
+        anyOsmHit = true;
+      }
+    } else if (cachedStart && now - cachedStart.ts < OSM_CACHE_TTL_MS && cachedStart.name) {
+      // If network refresh of a legacy cache entry fails, gracefully keep the cached town name
+      startTown = cachedStart.name;
       anyOsmHit = true;
-      cache[startKey] = { name: startTown, ts: Date.now() };
-      writeOsmCache(cache, storage);
     }
+  }
+
+  if (onStartGeoResolved && (startCountryCode || startRegion || startTown)) {
+    onStartGeoResolved({
+      town: startTown,
+      ...(startCountryCode ? { countryCode: startCountryCode } : {}),
+      ...(startRegion ? { region: startRegion } : {}),
+      ...(startCounty ? { county: startCounty } : {}),
+    });
   }
 
   if (!finishName) {
@@ -747,10 +846,20 @@ export async function resolveOsmRouteLocations(params: {
       finishName = resolvedFeature.name;
       finishFeature = resolvedFeature.name;
     } else {
-      finishName = await enqueueOsmTask(
-        () => fetchNominatimTown(finishCoord, fetchFn, timeoutMs),
+      const finishPlace = await enqueueOsmTask(
+        () => fetchNominatimPlace(finishCoord, fetchFn, timeoutMs),
         minIntervalMs
       );
+      finishName = finishPlace?.town || null;
+      if (!startCountryCode && finishPlace?.countryCode) {
+        startCountryCode = finishPlace.countryCode;
+      }
+      if (!startRegion && finishPlace?.region) {
+        startRegion = finishPlace.region;
+      }
+      if (!startCounty && finishPlace?.county) {
+        startCounty = finishPlace.county;
+      }
     }
 
     if (finishName) {
@@ -769,6 +878,9 @@ export async function resolveOsmRouteLocations(params: {
     startLocation: startTown || fallback.startLocation,
     finishLocation: finishName || fallback.finishLocation,
     ...(finishFeature ? { finishFeature } : {}),
+    ...(startCountryCode ? { startCountryCode } : {}),
+    ...(startRegion ? { startRegion } : {}),
+    ...(startCounty ? { startCounty } : {}),
     isSummitFinish: fallback.isSummitFinish || Boolean(finishFeature && MOUNTAIN_PASS_KEYWORDS.test(finishFeature)),
     source: anyOsmHit ? 'osm' : 'gpx-fallback',
   };

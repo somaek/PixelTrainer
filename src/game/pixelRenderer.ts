@@ -16,12 +16,16 @@ import {
   getElevationAtDistance,
   getActiveRoute,
   TRACK_TOTAL_DISTANCE_METERS,
+  getCourseElevationBounds,
+  computeTargetElevRatio,
+  stepSmoothedElevRatio,
 } from './track.ts';
 import { resolveCourseFeedStations } from './nutrition.ts';
 import { resolveRouteBanners, KOM_CATEGORY_LABELS } from './stageRace.ts';
 import {
   computeHorizonLayout,
   getGroundPalette,
+  getAtmosphericPerspectiveStyle,
   getCachedTerrainTiles,
   createScrolledPattern,
   fillSlopedTerrainRibbon,
@@ -33,6 +37,23 @@ import {
   drawForegroundParallaxPassby,
   RoadSurfaceType,
 } from './pixelTerrain.ts';
+
+/**
+ * 16-bit side-scroller horizontal parallax speed ratios relative to 1.0x road surface pixel speed.
+ * - Far Background (Mountains): 0.05x road speed
+ * - Midground (Hills/Trees): 0.20x road speed
+ */
+export const PARALLAX_FAR_SPEED_RATIO = 0.05;
+export const PARALLAX_MID_SPEED_RATIO = 0.20;
+export const PARALLAX_NEAR_SPEED_RATIO = 0.50;
+
+export function computeParallaxLayerScrollPx(
+  sceneryDistanceMeters: number,
+  pixelsPerMeter: number,
+  speedRatio: number
+): number {
+  return sceneryDistanceMeters * pixelsPerMeter * speedRatio;
+}
 
 const ALL_ROUTE_THEMES: RouteTheme[] = [
   'classic',
@@ -47,6 +68,7 @@ const ALL_ROUTE_THEMES: RouteTheme[] = [
   'poyang',
   'poland',
   'france',
+  'middleeast',
 ];
 
 type ThemeParallaxImages = {
@@ -115,13 +137,14 @@ const parallaxScaledCache = new Map<string, CachedParallaxCanvas>();
 function getOrCreateScaledParallaxCanvas(
   img: HTMLImageElement,
   targetW: number,
-  targetH: number
+  targetH: number,
+  atmosphericOverlayRgba?: string
 ): HTMLCanvasElement | HTMLImageElement {
   if (typeof document === 'undefined') return img;
-  if (img.naturalWidth === targetW && img.naturalHeight === targetH) {
+  if (!atmosphericOverlayRgba && img.naturalWidth === targetW && img.naturalHeight === targetH) {
     return img;
   }
-  const key = `${img.src}_${targetW}_${targetH}`;
+  const key = `${img.src}_${targetW}_${targetH}_nn_${atmosphericOverlayRgba || 'none'}`;
   const cached = parallaxScaledCache.get(key);
   if (cached && cached.width === targetW && cached.height === targetH) {
     return cached.canvas;
@@ -133,15 +156,21 @@ function getOrCreateScaledParallaxCanvas(
     offscreen.height = targetH;
     const offCtx = offscreen.getContext('2d');
     if (offCtx) {
-      offCtx.imageSmoothingEnabled = true;
-      offCtx.imageSmoothingQuality = 'medium';
+      offCtx.imageSmoothingEnabled = false;
       offCtx.drawImage(img, 0, 0, targetW, targetH);
+      if (atmosphericOverlayRgba) {
+        // Tint only opaque terrain/mountain pixels via source-atop so transparent sky stays untouched
+        offCtx.globalCompositeOperation = 'source-atop';
+        offCtx.fillStyle = atmosphericOverlayRgba;
+        offCtx.fillRect(0, 0, targetW, targetH);
+        offCtx.globalCompositeOperation = 'source-over';
+      }
       parallaxScaledCache.set(key, {
         canvas: offscreen,
         width: targetW,
         height: targetH,
       });
-      if (parallaxScaledCache.size > 32) {
+      if (parallaxScaledCache.size > 48) {
         const firstKey = parallaxScaledCache.keys().next().value;
         if (firstKey) parallaxScaledCache.delete(firstKey);
       }
@@ -158,29 +187,26 @@ function drawTiledParallaxImage(
   img: HTMLImageElement,
   width: number,
   height: number,
-  cameraDistance: number,
-  speedMultiplier: number,
+  scrollPx: number,
   anchorBottomY: number,
-  referenceLayerHeight: number = 220
+  targetRenderHeight: number,
+  atmosphericOverlayRgba?: string
 ) {
   if (width <= 0 || height <= 0 || !img.naturalWidth || !img.naturalHeight) return;
-  // Snap scale cleanly so 16-bit pixel art stays crisp with minimal mixel distortion,
-  // while scaling high-resolution assets down to the target reference band height.
-  const isHighRes = img.naturalHeight > 350;
-  const rawViewportScale = Math.max(0.65, height / 540);
-  const viewportScale = isHighRes
-    ? rawViewportScale
-    : Math.max(0.75, Math.round(rawViewportScale * 4) / 4);
-  const baseScale = isHighRes ? referenceLayerHeight / img.naturalHeight : 1.0;
-  const effectiveScale = baseScale * viewportScale;
 
-  const drawW = Math.max(1, Math.round(img.naturalWidth * effectiveScale));
-  const drawH = Math.max(1, Math.round(img.naturalHeight * effectiveScale));
+  const drawH = Math.max(1, Math.round(targetRenderHeight));
+  const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+  const drawW = Math.max(1, Math.round(drawH * aspect));
   const drawY = Math.round(anchorBottomY) - drawH;
-  const scrollX = ((cameraDistance * speedMultiplier * viewportScale) % drawW + drawW) % drawW;
+  const scrollX = ((scrollPx % drawW) + drawW) % drawW;
   const startX = Math.floor(-scrollX);
 
-  const tileSource = isHighRes ? getOrCreateScaledParallaxCanvas(img, drawW, drawH) : img;
+  const tileSource = getOrCreateScaledParallaxCanvas(
+    img,
+    drawW,
+    drawH,
+    atmosphericOverlayRgba
+  );
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -315,17 +341,30 @@ export interface RenderContext {
 let smoothedCameraElevation = 0;
 let smoothedTiltAngle = 0;
 let lastTiltTimestamp = 0;
+let smoothedElevRatio = 0;
+let elevRatioInitialized = false;
+let lastElevRatioRouteId: string | null = null;
+
+export function getSmoothedElevRatio(): number {
+  return smoothedElevRatio;
+}
 
 export function resetSmoothedElevation(initialEle = 0) {
   smoothedCameraElevation = initialEle;
   smoothedTiltAngle = 0;
   lastTiltTimestamp = 0;
+  smoothedElevRatio = 0;
+  elevRatioInitialized = false;
+  lastElevRatioRouteId = null;
 }
 
 export function resetSmoothedTilt(initialAngle = 0) {
   smoothedTiltAngle = initialAngle;
   smoothedCameraElevation = 0;
   lastTiltTimestamp = 0;
+  smoothedElevRatio = 0;
+  elevRatioInitialized = false;
+  lastElevRatioRouteId = null;
 }
 
 /**
@@ -509,31 +548,65 @@ export function renderRaceScene(renderCtx: RenderContext) {
   const dominantRoadType: RoadSurfaceType =
     sceneBlend.blendT >= 0.5 ? sceneBlend.toRoadType : sceneBlend.fromRoadType;
 
-  // Unified horizon geometry tying sky, far peaks, midground villages, verge, and road together
-  const horizon = computeHorizonLayout(height, zoom);
+  // Continuous elevation at camera rider position + silky-smooth frame-lerped elevRatio in [0.0, 1.0]
+  const cameraElevation = getElevationAtDistance(cameraDistance);
+  const elevBounds = getCourseElevationBounds(activeRoute);
+  const targetElevRatio = computeTargetElevRatio(cameraElevation, elevBounds);
+  const routeIdKey = activeRoute?.id ?? null;
+  if (!elevRatioInitialized || routeIdKey !== lastElevRatioRouteId) {
+    smoothedElevRatio = targetElevRatio;
+    elevRatioInitialized = true;
+    lastElevRatioRouteId = routeIdKey;
+  } else {
+    smoothedElevRatio = stepSmoothedElevRatio(smoothedElevRatio, targetElevRatio, 0.08);
+  }
+
+  // Unified horizon geometry tying sky, far peaks, taller ~550px (~65% viewport) midground, verge, and road together
+  const horizon = computeHorizonLayout(height, zoom, smoothedElevRatio);
   const cameraX = width * 0.38;
   const pixelsPerMeter = 24 * zoom;
   const baseRoadY = horizon.baseRoadY;
   const roadThickness = horizon.roadThickness;
 
-  // 1. 16-Bit Stepped Sky, Sun Halo & Drifting Shaded Clouds
-  drawPixelSky(ctx, width, height, sceneryDistance, sceneBlend);
+  // 1. 16-Bit Stepped Sky (0px vertical shift, subtly deeper blue at high elevRatio), Sun Halo & Drifting Clouds
+  ctx.imageSmoothingEnabled = false;
+  drawPixelSky(ctx, width, height, sceneryDistance, sceneBlend, smoothedElevRatio);
 
-  // 2. Parallax Mountain Peaks / Hills anchored cleanly above midground
-  drawParallaxMountains(ctx, width, height, sceneryDistance, sceneBlend, horizon.farBottomY);
+  // 2. Parallax Mountain Peaks / Hills (0.05x road speed horizontal, subtle ~40-60px vertical shift)
+  ctx.imageSmoothingEnabled = false;
+  drawParallaxMountains(
+    ctx,
+    width,
+    height,
+    sceneryDistance,
+    pixelsPerMeter,
+    sceneBlend,
+    horizon.farBottomY,
+    horizon.farRenderHeight
+  );
 
-  // 2b. Atmospheric aerial-perspective horizon mist separating distant mountains from midground
+  // 2b. Subtle horizon feathering fog band right where the bottom of the Far Background meets the top of the Midground
   if (sceneBlend.fromTheme === sceneBlend.toTheme || sceneBlend.blendT <= 0.001) {
-    drawAtmosphericHorizonMist(ctx, width, horizon.farBottomY, sceneBlend.fromTheme, 1);
+    drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.fromTheme, 1);
   } else if (sceneBlend.blendT >= 0.999) {
-    drawAtmosphericHorizonMist(ctx, width, horizon.farBottomY, sceneBlend.toTheme, 1);
+    drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.toTheme, 1);
   } else {
-    drawAtmosphericHorizonMist(ctx, width, horizon.farBottomY, sceneBlend.fromTheme, 1 - sceneBlend.blendT);
-    drawAtmosphericHorizonMist(ctx, width, horizon.farBottomY, sceneBlend.toTheme, sceneBlend.blendT);
+    drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.fromTheme, 1 - sceneBlend.blendT);
+    drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.toTheme, sceneBlend.blendT);
   }
 
-  // 3. Rolling Foothills & Midground Villages (anchored directly to horizon so buildings are never sliced off)
-  drawParallaxFoothills(ctx, width, height, sceneryDistance, sceneBlend, horizon.midBottomY);
+  // 3. Taller ~550px (~65% viewport) Midground Hills & Trees (0.20x road speed horizontal, ~180-220px vertical shift)
+  ctx.imageSmoothingEnabled = false;
+  drawParallaxFoothills(
+    ctx,
+    width,
+    height,
+    sceneryDistance,
+    pixelsPerMeter,
+    sceneBlend,
+    horizon.midBottomY,
+    horizon.midRenderHeight
+  );
 
   // 3a. Unified 16-bit textured horizon meadow apron below mid.png (protects steep descents for ALL themes)
   {
@@ -541,22 +614,37 @@ export function renderRaceScene(renderCtx: RenderContext) {
     const apronH = Math.max(0, height - apronY);
     if (apronH > 0) {
       const tiles = getCachedTerrainTiles(dominantTheme, dominantRoadType);
-      const scrollPx = sceneryDistance * pixelsPerMeter * 0.48;
+      const scrollPx = computeParallaxLayerScrollPx(
+        sceneryDistance,
+        pixelsPerMeter,
+        PARALLAX_MID_SPEED_RATIO
+      );
       const apronPattern = tiles
         ? createScrolledPattern(ctx, tiles.apronTile, scrollPx, apronY)
         : null;
+      const apronAtmo = getAtmosphericPerspectiveStyle(dominantTheme);
       ctx.save();
+      ctx.imageSmoothingEnabled = false;
       ctx.fillStyle = apronPattern || getGroundPalette(dominantTheme, dominantRoadType).meadowApron;
+      ctx.fillRect(0, apronY, width, apronH);
+      // Match midground's subtle atmospheric wash so vibrant foreground grass verge pops cleanly in front
+      ctx.fillStyle = apronAtmo.midHazeRgba;
       ctx.fillRect(0, apronY, width, apronH);
       ctx.restore();
     }
   }
 
   // 3b. Near-roadside parallax layer (optional near.png asset)
-  drawParallaxNearRoad(ctx, width, height, sceneryDistance, sceneBlend, horizon.flatRoadTopY);
-
-  // Continuous elevation at camera rider position: perfectly stable camera tracking with zero lag jitter
-  const cameraElevation = getElevationAtDistance(cameraDistance);
+  ctx.imageSmoothingEnabled = false;
+  drawParallaxNearRoad(
+    ctx,
+    width,
+    height,
+    sceneryDistance,
+    pixelsPerMeter,
+    sceneBlend,
+    horizon.flatRoadTopY
+  );
 
   // Gradient exaggeration: 2.2x exaggerated slope on screen for crisp, dynamic grade visualization.
   // Linear off-screen projection preserves steady slopes without flattening at screen edges.
@@ -685,6 +773,7 @@ function getSkyStops(theme: RouteTheme): [string, string, string] {
   if (theme === 'poyang') return ['#0369a1', '#38bdf8', '#d1fae5'];
   if (theme === 'poland') return ['#0284c7', '#38bdf8', '#e0f2fe'];
   if (theme === 'france') return ['#0369a1', '#38bdf8', '#fef3c7'];
+  if (theme === 'middleeast') return ['#1d74b8', '#68b5dc', '#f7d8a8'];
   return ['#60a5fa', '#93c5fd', '#dbeafe'];
 }
 
@@ -748,6 +837,8 @@ function drawSkyPropsForTheme(
     drawPixelSunDisc(ctx, width * 0.76, height * 0.11, '#facc15', '#fef9c3', 'rgba(250, 204, 21, 0.22)', 17);
   } else if (theme === 'poland') {
     drawPixelSunDisc(ctx, width * 0.77, height * 0.11, '#fde68a', '#fffbeb', 'rgba(254, 243, 199, 0.20)', 15);
+  } else if (theme === 'middleeast') {
+    drawPixelSunDisc(ctx, width * 0.78, height * 0.12, '#fde047', '#fffbeb', 'rgba(253, 224, 71, 0.26)', 19);
   } else {
     drawPixelSunDisc(ctx, width * 0.78, height * 0.11, '#fef08a', '#ffffff', 'rgba(254, 249, 195, 0.18)', 16);
   }
@@ -776,6 +867,11 @@ function drawSkyPropsForTheme(
     drawPixelSeagull(ctx, wrapCloudX(0.28), height * 0.11);
     drawPixelSeagull(ctx, wrapCloudX(0.31), height * 0.13);
     drawPixelSeagull(ctx, wrapCloudX(0.64), height * 0.10);
+  } else if (theme === 'middleeast') {
+    // Crisp open Arabian sky with only sparse high-altitude desert wisps
+    ctx.globalAlpha = alpha * 0.72;
+    drawPixelCloud(ctx, wrapCloudX(0.18), height * 0.09, 0.82);
+    drawPixelCloud(ctx, wrapCloudX(0.56), height * 0.12, 0.68);
   } else {
     drawPixelCloud(ctx, wrapCloudX(0.12), height * 0.09, 1.18);
     drawPixelCloud(ctx, wrapCloudX(0.46), height * 0.13, 0.95);
@@ -790,16 +886,27 @@ function drawPixelSky(
   width: number,
   height: number,
   sceneryDistance: number,
-  blend: SceneBlendState
+  blend: SceneBlendState,
+  elevRatio: number = 0
 ) {
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
   const stopsFrom = getSkyStops(blend.fromTheme);
   const stopsTo = getSkyStops(blend.toTheme);
 
-  const topCol = lerpHexColor(stopsFrom[0], stopsTo[0], blend.blendT);
-  const midCol = lerpHexColor(stopsFrom[1], stopsTo[1], blend.blendT);
+  let topCol = lerpHexColor(stopsFrom[0], stopsTo[0], blend.blendT);
+  let midCol = lerpHexColor(stopsFrom[1], stopsTo[1], blend.blendT);
   const lowCol = lerpHexColor(stopsFrom[2], stopsTo[2], blend.blendT);
 
-  // Subtle 16-bit stepped sky bands (feels authentic alongside pixel-art mountains)
+  // Subtly shift upper sky toward a deeper high-altitude alpine blue as elevRatio approaches 1.0 (0px vertical shift)
+  const clampedElev = Math.max(0, Math.min(1, elevRatio));
+  if (clampedElev > 0.01) {
+    topCol = lerpHexColor(topCol, '#083358', clampedElev * 0.24);
+    midCol = lerpHexColor(midCol, '#0369a1', clampedElev * 0.16);
+  }
+
+  // Subtle 16-bit stepped sky bands (static 0px vertical shift)
   const skyHeight = Math.ceil(height * 0.62);
   const bandCount = 12;
   const bandH = Math.ceil(skyHeight / bandCount);
@@ -823,6 +930,7 @@ function drawPixelSky(
     drawSkyPropsForTheme(ctx, width, height, sceneryDistance, blend.fromTheme, 1 - blend.blendT);
     drawSkyPropsForTheme(ctx, width, height, sceneryDistance, blend.toTheme, blend.blendT);
   }
+  ctx.restore();
 }
 
 function drawPixelSeagull(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -876,31 +984,64 @@ function drawParallaxMountainsLayer(
   width: number,
   height: number,
   cameraDistance: number,
+  pixelsPerMeter: number,
   theme: RouteTheme,
   alpha: number,
-  farBottomY: number
+  farBottomY: number,
+  farRenderHeight: number
 ) {
   if (alpha <= 0.01) return;
   ctx.save();
+  ctx.imageSmoothingEnabled = false;
   ctx.globalAlpha = alpha;
+
+  const farScrollPx = computeParallaxLayerScrollPx(
+    cameraDistance,
+    pixelsPerMeter,
+    PARALLAX_FAR_SPEED_RATIO
+  );
 
   const farImg = themeParallaxImages[theme]?.far;
   if (isImageReady(farImg)) {
-    const farSpeed =
-      theme === 'roubaix' || theme === 'gyeongnam'
-        ? 0.08
-        : theme === 'kyushu' || theme === 'croatia' || theme === 'poyang' || theme === 'poland' || theme === 'france'
-        ? 0.09
-        : 0.10;
-    drawTiledParallaxImage(ctx, farImg, width, height, cameraDistance, farSpeed, farBottomY, 260);
+    const atmo = getAtmosphericPerspectiveStyle(theme);
+    drawTiledParallaxImage(
+      ctx,
+      farImg,
+      width,
+      height,
+      farScrollPx,
+      farBottomY,
+      farRenderHeight,
+      atmo.farHazeRgba
+    );
     ctx.restore();
     return;
   }
 
   const baseY = farBottomY;
 
+  if (theme === 'middleeast') {
+    const parallaxX = ((farScrollPx % 360) + 360) % 360;
+    for (let x = -360; x < width + 360; x += 360) {
+      const mtnX = x - parallaxX;
+      ctx.fillStyle = '#b0624c';
+      ctx.beginPath();
+      ctx.moveTo(mtnX, baseY);
+      ctx.lineTo(mtnX + 85, baseY - 82);
+      ctx.lineTo(mtnX + 165, baseY - 84);
+      ctx.lineTo(mtnX + 230, baseY - 46);
+      ctx.lineTo(mtnX + 360, baseY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#d89c78';
+      ctx.fillRect(mtnX + 85, baseY - 84, 80, 5);
+    }
+    ctx.restore();
+    return;
+  }
+
   if (theme === 'roubaix') {
-    const parallaxX = ((cameraDistance * 0.08) % 360 + 360) % 360;
+    const parallaxX = ((farScrollPx % 360) + 360) % 360;
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(0, baseY - 4, width, 6);
 
@@ -918,7 +1059,7 @@ function drawParallaxMountainsLayer(
   }
 
   if (theme === 'strade') {
-    const parallaxX = ((cameraDistance * 0.10) % 280 + 280) % 280;
+    const parallaxX = ((farScrollPx % 280) + 280) % 280;
     for (let x = -280; x < width + 280; x += 140) {
       const hillX = x - parallaxX;
       ctx.fillStyle = '#b45309';
@@ -941,7 +1082,7 @@ function drawParallaxMountainsLayer(
   }
 
   if (theme === 'coastal') {
-    const parallaxX = ((cameraDistance * 0.10) % 320 + 320) % 320;
+    const parallaxX = ((farScrollPx % 320) + 320) % 320;
     ctx.fillStyle = '#0284c7';
     ctx.fillRect(0, baseY - 20, width, 25);
     ctx.fillStyle = '#38bdf8';
@@ -957,7 +1098,7 @@ function drawParallaxMountainsLayer(
 
   if (theme === 'kyushu') {
     // Sweeping Kyushu volcanic caldera range (Mt. Aso inspired flat-rimmed crater + rising steam plume)
-    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    const parallaxX = ((farScrollPx % 360) + 360) % 360;
     for (let x = -360; x < width + 360; x += 360) {
       const mtnX = x - parallaxX;
       // Distant purple-slate ridgeline
@@ -999,7 +1140,7 @@ function drawParallaxMountainsLayer(
       const imgAspect = gyeongnamBgImage.naturalWidth / gyeongnamBgImage.naturalHeight;
       const targetH = Math.max(height * 0.72, 340);
       const targetW = targetH * imgAspect;
-      const scrollX = ((cameraDistance * 0.08) % targetW + targetW) % targetW;
+      const scrollX = ((farScrollPx % targetW) + targetW) % targetW;
       const drawY = baseY - targetH * 0.60;
 
       ctx.save();
@@ -1010,7 +1151,7 @@ function drawParallaxMountainsLayer(
       ctx.restore();
     } else {
       // Procedural pixel art panorama faithful to Geoje & Gyeongnam South Sea coast
-      const parallaxX = ((cameraDistance * 0.08) % 400 + 400) % 400;
+      const parallaxX = ((farScrollPx % 400) + 400) % 400;
       for (let x = -400; x < width + 400; x += 400) {
         const mtnX = x - parallaxX;
         // Distant slate-blue South Sea mountain ridge
@@ -1058,7 +1199,7 @@ function drawParallaxMountainsLayer(
   }
 
   if (theme === 'croatia') {
-    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    const parallaxX = ((farScrollPx % 360) + 360) % 360;
     for (let x = -360; x < width + 360; x += 360) {
       const mtnX = x - parallaxX;
       ctx.fillStyle = '#7c9eb2';
@@ -1080,7 +1221,7 @@ function drawParallaxMountainsLayer(
   }
 
   if (theme === 'poyang') {
-    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    const parallaxX = ((farScrollPx % 360) + 360) % 360;
     for (let x = -360; x < width + 360; x += 360) {
       const mtnX = x - parallaxX;
       ctx.fillStyle = '#5fa29e';
@@ -1102,7 +1243,7 @@ function drawParallaxMountainsLayer(
   }
 
   if (theme === 'poland') {
-    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    const parallaxX = ((farScrollPx % 360) + 360) % 360;
     for (let x = -360; x < width + 360; x += 360) {
       const mtnX = x - parallaxX;
       ctx.fillStyle = '#526b84';
@@ -1122,7 +1263,7 @@ function drawParallaxMountainsLayer(
   }
 
   if (theme === 'france') {
-    const parallaxX = ((cameraDistance * 0.09) % 360 + 360) % 360;
+    const parallaxX = ((farScrollPx % 360) + 360) % 360;
     for (let x = -360; x < width + 360; x += 360) {
       const mtnX = x - parallaxX;
       ctx.fillStyle = '#6082b6';
@@ -1145,7 +1286,7 @@ function drawParallaxMountainsLayer(
     return;
   }
 
-  const parallaxX = ((cameraDistance * 0.10) % 360 + 360) % 360;
+  const parallaxX = ((farScrollPx % 360) + 360) % 360;
   const isAlpine = theme === 'alpine';
   ctx.fillStyle = isAlpine ? '#334155' : '#64748b';
 
@@ -1177,16 +1318,58 @@ function drawParallaxMountains(
   width: number,
   height: number,
   cameraDistance: number,
+  pixelsPerMeter: number,
   blend: SceneBlendState,
-  farBottomY: number
+  farBottomY: number,
+  farRenderHeight: number
 ) {
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1, farBottomY);
+    drawParallaxMountainsLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      blend.fromTheme,
+      1,
+      farBottomY,
+      farRenderHeight
+    );
   } else if (blend.blendT >= 0.999) {
-    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.toTheme, 1, farBottomY);
+    drawParallaxMountainsLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      blend.toTheme,
+      1,
+      farBottomY,
+      farRenderHeight
+    );
   } else {
-    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT, farBottomY);
-    drawParallaxMountainsLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT, farBottomY);
+    drawParallaxMountainsLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      blend.fromTheme,
+      1 - blend.blendT,
+      farBottomY,
+      farRenderHeight
+    );
+    drawParallaxMountainsLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      blend.toTheme,
+      blend.blendT,
+      farBottomY,
+      farRenderHeight
+    );
   }
 }
 
@@ -1240,6 +1423,7 @@ function drawParallaxNearRoadLayer(
   width: number,
   height: number,
   cameraDistance: number,
+  pixelsPerMeter: number,
   theme: RouteTheme,
   alpha: number,
   nearBottomY: number
@@ -1248,8 +1432,23 @@ function drawParallaxNearRoadLayer(
   const nearImg = themeParallaxImages[theme]?.near;
   if (!isImageReady(nearImg)) return;
   ctx.save();
+  ctx.imageSmoothingEnabled = false;
   ctx.globalAlpha = alpha;
-  drawTiledParallaxImage(ctx, nearImg, width, height, cameraDistance, 0.72, nearBottomY, 180);
+  const nearScrollPx = computeParallaxLayerScrollPx(
+    cameraDistance,
+    pixelsPerMeter,
+    PARALLAX_NEAR_SPEED_RATIO
+  );
+  const nearRenderHeight = Math.round(180 * Math.max(0.75, height / 540));
+  drawTiledParallaxImage(
+    ctx,
+    nearImg,
+    width,
+    height,
+    nearScrollPx,
+    nearBottomY,
+    nearRenderHeight
+  );
   ctx.restore();
 }
 
@@ -1258,16 +1457,53 @@ function drawParallaxNearRoad(
   width: number,
   height: number,
   cameraDistance: number,
+  pixelsPerMeter: number,
   blend: SceneBlendState,
   nearBottomY: number
 ) {
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1, nearBottomY);
+    drawParallaxNearRoadLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      blend.fromTheme,
+      1,
+      nearBottomY
+    );
   } else if (blend.blendT >= 0.999) {
-    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.toTheme, 1, nearBottomY);
+    drawParallaxNearRoadLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      blend.toTheme,
+      1,
+      nearBottomY
+    );
   } else {
-    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT, nearBottomY);
-    drawParallaxNearRoadLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT, nearBottomY);
+    drawParallaxNearRoadLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      blend.fromTheme,
+      1 - blend.blendT,
+      nearBottomY
+    );
+    drawParallaxNearRoadLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      blend.toTheme,
+      blend.blendT,
+      nearBottomY
+    );
   }
 }
 
@@ -1276,22 +1512,41 @@ function drawParallaxFoothillsLayer(
   width: number,
   height: number,
   cameraDistance: number,
+  pixelsPerMeter: number,
   theme: RouteTheme,
   alpha: number,
-  midBottomY: number
+  midBottomY: number,
+  midRenderHeight: number
 ) {
   if (alpha <= 0.01) return;
   ctx.save();
+  ctx.imageSmoothingEnabled = false;
   ctx.globalAlpha = alpha;
+
+  const midScrollPx = computeParallaxLayerScrollPx(
+    cameraDistance,
+    pixelsPerMeter,
+    PARALLAX_MID_SPEED_RATIO
+  );
 
   const midImg = themeParallaxImages[theme]?.mid;
   if (isImageReady(midImg)) {
-    drawTiledParallaxImage(ctx, midImg, width, height, cameraDistance, 0.34, midBottomY, 220);
+    const atmo = getAtmosphericPerspectiveStyle(theme);
+    drawTiledParallaxImage(
+      ctx,
+      midImg,
+      width,
+      height,
+      midScrollPx,
+      midBottomY,
+      midRenderHeight,
+      atmo.midHazeRgba
+    );
     ctx.restore();
     return;
   }
 
-  const parallaxX = ((cameraDistance * 0.34) % 240 + 240) % 240;
+  const parallaxX = ((midScrollPx % 240) + 240) % 240;
   const baseY = midBottomY;
 
   if (theme === 'strade') {
@@ -1345,7 +1600,7 @@ function drawParallaxFoothillsLayer(
   }
 
   if (theme === 'kyushu') {
-    const kyushuHillBaseY = height * 0.49;
+    const kyushuHillBaseY = baseY;
     for (let x = -240; x < width + 240; x += 120) {
       const hillX = x - parallaxX;
       const seed = Math.floor((x + 1200) / 120);
@@ -1373,9 +1628,10 @@ function drawParallaxFoothillsLayer(
   }
 
   if (theme === 'gyeongnam') {
-    const gyeongnamHillBaseY = height * 0.50;
+    const gyeongnamHillBaseY = baseY;
+    const gyeongnamParallaxX = ((midScrollPx % 280) + 280) % 280;
     for (let x = -280; x < width + 280; x += 140) {
-      const hillX = x - parallaxX;
+      const hillX = x - gyeongnamParallaxX;
       const seed = Math.floor((x + 1400) / 140);
 
       // Lush rolling South Sea coastal green hills
@@ -1404,9 +1660,9 @@ function drawParallaxFoothillsLayer(
   }
 
   if (theme === 'croatia') {
-    const croatiaHillBaseY = height * 0.56;
+    const croatiaHillBaseY = baseY;
     ctx.fillStyle = '#a49540';
-    ctx.fillRect(0, croatiaHillBaseY - 14, width, height - (croatiaHillBaseY - 14));
+    ctx.fillRect(0, croatiaHillBaseY - 14, width, Math.max(40, height - (croatiaHillBaseY - 14)));
     for (let x = -240; x < width + 240; x += 120) {
       const hillX = x - parallaxX;
       drawTuscanCypress(ctx, hillX + 24, croatiaHillBaseY - 40);
@@ -1418,9 +1674,9 @@ function drawParallaxFoothillsLayer(
   }
 
   if (theme === 'poyang') {
-    const poyangHillBaseY = height * 0.55;
+    const poyangHillBaseY = baseY;
     ctx.fillStyle = '#2d7b2b';
-    ctx.fillRect(0, poyangHillBaseY - 14, width, height - (poyangHillBaseY - 14));
+    ctx.fillRect(0, poyangHillBaseY - 14, width, Math.max(40, height - (poyangHillBaseY - 14)));
     for (let x = -240; x < width + 240; x += 120) {
       const hillX = x - parallaxX;
       ctx.fillStyle = '#15803d';
@@ -1433,9 +1689,9 @@ function drawParallaxFoothillsLayer(
   }
 
   if (theme === 'poland') {
-    const polandHillBaseY = height * 0.55;
+    const polandHillBaseY = baseY;
     ctx.fillStyle = '#2b7423';
-    ctx.fillRect(0, polandHillBaseY - 14, width, height - (polandHillBaseY - 14));
+    ctx.fillRect(0, polandHillBaseY - 14, width, Math.max(40, height - (polandHillBaseY - 14)));
     for (let x = -240; x < width + 240; x += 120) {
       const hillX = x - parallaxX;
       drawPolishBirchTree(ctx, hillX + 22, polandHillBaseY - 44);
@@ -1446,13 +1702,28 @@ function drawParallaxFoothillsLayer(
   }
 
   if (theme === 'france') {
-    const franceHillBaseY = height * 0.55;
+    const franceHillBaseY = baseY;
     ctx.fillStyle = '#2f6707';
-    ctx.fillRect(0, franceHillBaseY - 14, width, height - (franceHillBaseY - 14));
+    ctx.fillRect(0, franceHillBaseY - 14, width, Math.max(40, height - (franceHillBaseY - 14)));
     for (let x = -240; x < width + 240; x += 120) {
       const hillX = x - parallaxX;
       drawLavenderRow(ctx, hillX + 16, franceHillBaseY - 24);
       drawSunflowerCluster(ctx, hillX + 68, franceHillBaseY - 30);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (theme === 'middleeast') {
+    const desertBaseY = baseY;
+    ctx.fillStyle = '#e7a75f';
+    ctx.fillRect(0, desertBaseY - 14, width, Math.max(40, height - (desertBaseY - 14)));
+    for (let x = -240; x < width + 240; x += 120) {
+      const hillX = x - parallaxX;
+      ctx.fillStyle = '#cb8047';
+      ctx.fillRect(hillX, desertBaseY - 28, 120, 16);
+      ctx.fillStyle = '#ac543c';
+      ctx.fillRect(hillX + 24, desertBaseY - 38, 42, 12);
     }
     ctx.restore();
     return;
@@ -1480,16 +1751,43 @@ function drawParallaxFoothills(
   width: number,
   height: number,
   cameraDistance: number,
+  pixelsPerMeter: number,
   blend: SceneBlendState,
-  midBottomY: number
+  midBottomY: number,
+  midRenderHeight: number
 ) {
+  const drawLayerWithFallbackHaze = (theme: RouteTheme, alpha: number) => {
+    drawParallaxFoothillsLayer(
+      ctx,
+      width,
+      height,
+      cameraDistance,
+      pixelsPerMeter,
+      theme,
+      alpha,
+      midBottomY,
+      midRenderHeight
+    );
+    if (alpha > 0.01 && !isImageReady(themeParallaxImages[theme]?.mid)) {
+      const washTop = Math.max(0, Math.round(midBottomY - 34));
+      const washH = Math.max(0, height - washTop);
+      if (washH > 0) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = getAtmosphericPerspectiveStyle(theme).midHazeRgba;
+        ctx.fillRect(0, washTop, width, washH);
+        ctx.restore();
+      }
+    }
+  };
+
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1, midBottomY);
+    drawLayerWithFallbackHaze(blend.fromTheme, 1);
   } else if (blend.blendT >= 0.999) {
-    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.toTheme, 1, midBottomY);
+    drawLayerWithFallbackHaze(blend.toTheme, 1);
   } else {
-    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.fromTheme, 1 - blend.blendT, midBottomY);
-    drawParallaxFoothillsLayer(ctx, width, height, cameraDistance, blend.toTheme, blend.blendT, midBottomY);
+    drawLayerWithFallbackHaze(blend.fromTheme, 1 - blend.blendT);
+    drawLayerWithFallbackHaze(blend.toTheme, blend.blendT);
   }
 }
 
@@ -1992,6 +2290,7 @@ function getVergeColor(theme: RouteTheme, roadType: 'tarmac' | 'cobbles' | 'ster
   if (theme === 'poyang') return '#2d7b2b';
   if (theme === 'poland') return '#2b7423';
   if (theme === 'france') return '#2f6707';
+  if (theme === 'middleeast') return '#e7a75f';
   if (theme === 'kyushu') return '#398b04';
   if (theme === 'gyeongnam') return '#15803d';
   return theme === 'alpine' ? '#14532d' : '#15803d';
@@ -2004,6 +2303,7 @@ function getDitchColor(roadType: 'tarmac' | 'cobbles' | 'sterrato', theme?: Rout
   if (theme === 'poyang') return '#164e26';
   if (theme === 'poland') return '#14532d';
   if (theme === 'france') return '#1a4308';
+  if (theme === 'middleeast') return '#54231e';
   if (theme === 'kyushu') return '#163f04';
   return '#0f3d1b';
 }
@@ -2333,6 +2633,8 @@ function drawUndulatingRoad(
     drawPolandRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
   } else if (dominantTheme === 'france') {
     drawFranceRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
+  } else if (dominantTheme === 'middleeast') {
+    drawMiddleEastRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
   } else {
     drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, dominantTheme);
   }
@@ -3069,6 +3371,251 @@ function drawFranceRoadsideProps(
   }
 }
 
+function drawDesertSandstoneBoulder(ctx: CanvasRenderingContext2D, x: number, y: number, variant: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Warm desert contact shadow matching Middle_east_d8b86704.png rocks
+  ctx.fillStyle = 'rgba(77, 31, 31, 0.34)';
+  ctx.fillRect(rx - 2, ry + 12, variant % 2 === 0 ? 30 : 24, 4);
+
+  if (variant % 2 === 0) {
+    // Larger stepped AlUla terracotta sandstone outcrop (~28x16px)
+    ctx.fillStyle = '#381617';
+    ctx.fillRect(rx, ry + 11, 26, 3);
+    ctx.fillRect(rx + 2, ry + 3, 22, 9);
+    ctx.fillRect(rx + 6, ry, 12, 5);
+    // Deep canyon-red shadowed right face
+    ctx.fillStyle = '#844033';
+    ctx.fillRect(rx + 2, ry + 5, 22, 7);
+    ctx.fillRect(rx + 7, ry + 1, 10, 6);
+    // Warm terracotta mid facet
+    ctx.fillStyle = '#ac543c';
+    ctx.fillRect(rx + 2, ry + 5, 16, 6);
+    ctx.fillRect(rx + 7, ry + 1, 8, 5);
+    // Sunlit ochre left shoulder
+    ctx.fillStyle = '#cb8047';
+    ctx.fillRect(rx + 2, ry + 5, 10, 4);
+    ctx.fillRect(rx + 7, ry + 1, 6, 3);
+    // Crisp golden sandstone top highlight
+    ctx.fillStyle = '#f1c17a';
+    ctx.fillRect(rx + 7, ry + 1, 5, 2);
+    ctx.fillRect(rx + 3, ry + 5, 4, 2);
+  } else {
+    // Twin weathered desert rocks (~22x14px)
+    ctx.fillStyle = '#4d1f1f';
+    ctx.fillRect(rx, ry + 10, 20, 3);
+    ctx.fillStyle = '#844033';
+    ctx.fillRect(rx + 1, ry + 5, 12, 6);
+    ctx.fillRect(rx + 11, ry + 7, 8, 4);
+    ctx.fillStyle = '#ac543c';
+    ctx.fillRect(rx + 1, ry + 5, 8, 5);
+    ctx.fillRect(rx + 12, ry + 7, 5, 3);
+    ctx.fillStyle = '#e7a75f';
+    ctx.fillRect(rx + 2, ry + 4, 6, 2);
+    ctx.fillRect(rx + 12, ry + 6, 4, 2);
+  }
+}
+
+function drawDesertScrubBush(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Small windblown sand mound + dark olive arid scrub matching mid.png bottom edge
+  ctx.fillStyle = '#cb8047';
+  ctx.fillRect(rx, ry + 8, 16, 3);
+  ctx.fillStyle = '#f1c17a';
+  ctx.fillRect(rx + 1, ry + 8, 7, 2);
+  ctx.fillStyle = '#2f300e';
+  ctx.fillRect(rx + 2, ry + 6, 12, 3);
+  ctx.fillStyle = '#3a461a';
+  ctx.fillRect(rx + 3, ry + 3, 10, 4);
+  ctx.fillRect(rx + 1, ry + 4, 3, 3);
+  ctx.fillStyle = '#5a6c27';
+  ctx.fillRect(rx + 3, ry + 2, 4, 3);
+  ctx.fillRect(rx + 8, ry + 1, 3, 3);
+  ctx.fillStyle = '#7c8e35';
+  ctx.fillRect(rx + 3, ry + 2, 2, 2);
+  ctx.fillRect(rx + 8, ry + 1, 2, 2);
+}
+
+function drawDesertSandstoneWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Low Arabian desert sandstone highway barrier with windblown sand drift at base (~42x14px)
+  ctx.fillStyle = 'rgba(77, 31, 31, 0.28)';
+  ctx.fillRect(rx - 1, ry + 12, 44, 3);
+  ctx.fillStyle = '#4d1f1f';
+  ctx.fillRect(rx, ry + 2, 42, 11);
+  // Layered warm sandstone blocks
+  const blocks = [
+    [1, 13],
+    [15, 12],
+    [28, 13],
+  ];
+  for (let i = 0; i < blocks.length; i++) {
+    const [bx, bw] = blocks[i];
+    ctx.fillStyle = i % 2 === 0 ? '#ac543c' : '#9c4c38';
+    ctx.fillRect(rx + bx, ry + 3, bw, 9);
+    ctx.fillStyle = '#cb8047';
+    ctx.fillRect(rx + bx, ry + 3, bw, 4);
+    ctx.fillStyle = '#e7a75f';
+    ctx.fillRect(rx + bx, ry + 3, Math.max(4, bw - 3), 2);
+    ctx.fillStyle = '#6b2f27';
+    ctx.fillRect(rx + bx, ry + 10, bw, 2);
+  }
+  // Windblown golden sand drifted against the base
+  ctx.fillStyle = '#e7a75f';
+  ctx.fillRect(rx + 4, ry + 11, 14, 2);
+  ctx.fillRect(rx + 26, ry + 11, 12, 2);
+}
+
+function drawDesertDatePalm(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Sculpted 16-bit Arabian oasis date palm (~42x62px)
+  ctx.fillStyle = 'rgba(77, 31, 31, 0.34)';
+  ctx.fillRect(rx + 10, ry + 58, 22, 4);
+
+  // Gently curving segmented palm trunk (dark outline + terracotta-ochre rings)
+  const segs: Array<[number, number, number]> = [
+    [17, 52, 7],
+    [18, 46, 6],
+    [19, 40, 6],
+    [20, 34, 5],
+    [21, 28, 5],
+    [21, 22, 5],
+  ];
+  for (const [sx, sy, sw] of segs) {
+    ctx.fillStyle = '#4d1f1f';
+    ctx.fillRect(rx + sx - 1, ry + sy, sw + 2, 6);
+    ctx.fillStyle = '#844033';
+    ctx.fillRect(rx + sx, ry + sy, sw, 6);
+    ctx.fillStyle = '#b67242';
+    ctx.fillRect(rx + sx, ry + sy, Math.max(2, sw - 2), 4);
+    ctx.fillStyle = '#d89a5b';
+    ctx.fillRect(rx + sx, ry + sy, 2, 2);
+  }
+
+  // Hanging golden Arabian date bunches beneath crown
+  ctx.fillStyle = '#cb8047';
+  ctx.fillRect(rx + 18, ry + 22, 4, 5);
+  ctx.fillRect(rx + 25, ry + 22, 4, 5);
+  ctx.fillStyle = '#f1c17a';
+  ctx.fillRect(rx + 18, ry + 22, 2, 3);
+  ctx.fillRect(rx + 25, ry + 22, 2, 3);
+
+  // Iconic sweeping arched 16-bit Arabian date palm fronds (6 distinct fanning feathered leaves!)
+  // Left drooping lower frond
+  ctx.fillStyle = '#2f300e';
+  ctx.fillRect(rx + 10, ry + 18, 12, 3);
+  ctx.fillRect(rx + 4, ry + 20, 8, 3);
+  ctx.fillRect(rx + 1, ry + 23, 5, 4);
+  ctx.fillStyle = '#5a6c27';
+  ctx.fillRect(rx + 10, ry + 17, 11, 2);
+  ctx.fillRect(rx + 4, ry + 19, 7, 2);
+  ctx.fillRect(rx + 2, ry + 22, 3, 2);
+
+  // Right drooping lower frond
+  ctx.fillStyle = '#2f300e';
+  ctx.fillRect(rx + 25, ry + 18, 12, 3);
+  ctx.fillRect(rx + 35, ry + 20, 8, 3);
+  ctx.fillRect(rx + 41, ry + 23, 5, 4);
+  ctx.fillStyle = '#3a461a';
+  ctx.fillRect(rx + 26, ry + 17, 11, 2);
+  ctx.fillRect(rx + 36, ry + 19, 7, 2);
+  ctx.fillRect(rx + 42, ry + 22, 3, 2);
+
+  // Wide sweeping mid-left frond
+  ctx.fillStyle = '#3a461a';
+  ctx.fillRect(rx + 9, ry + 13, 14, 3);
+  ctx.fillRect(rx + 3, ry + 15, 8, 3);
+  ctx.fillRect(rx, ry + 18, 4, 3);
+  ctx.fillStyle = '#7c8e35';
+  ctx.fillRect(rx + 10, ry + 12, 12, 2);
+  ctx.fillRect(rx + 4, ry + 14, 7, 2);
+
+  // Wide sweeping mid-right frond
+  ctx.fillStyle = '#3a461a';
+  ctx.fillRect(rx + 24, ry + 13, 14, 3);
+  ctx.fillRect(rx + 36, ry + 15, 8, 3);
+  ctx.fillRect(rx + 43, ry + 18, 4, 3);
+  ctx.fillStyle = '#5a6c27';
+  ctx.fillRect(rx + 25, ry + 12, 12, 2);
+  ctx.fillRect(rx + 36, ry + 14, 7, 2);
+
+  // Tall arcing crown fronds (upper-left & upper-right)
+  ctx.fillStyle = '#3a461a';
+  ctx.fillRect(rx + 15, ry + 8, 9, 4);
+  ctx.fillRect(rx + 9, ry + 7, 8, 3);
+  ctx.fillRect(rx + 6, ry + 9, 5, 3);
+  ctx.fillRect(rx + 24, ry + 8, 9, 4);
+  ctx.fillRect(rx + 31, ry + 7, 8, 3);
+  ctx.fillRect(rx + 36, ry + 9, 5, 3);
+  // Sunlit olive highlights along upper frond spines
+  ctx.fillStyle = '#7c8e35';
+  ctx.fillRect(rx + 10, ry + 6, 12, 2);
+  ctx.fillRect(rx + 24, ry + 6, 10, 2);
+  ctx.fillRect(rx + 19, ry + 10, 9, 3);
+}
+
+function drawMiddleEastRoadsideProps(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  getRoadCenterY: (dist: number) => number,
+  roadThickness: number,
+  upperVergeHeight: number
+) {
+  // Generous desert spacing (16m) so the monumental sandstone mesas of mid.png stay open & readable
+  const spacingMeters = 16;
+  const startDist =
+    Math.floor((sceneryDistance - (cameraX + 80) / pixelsPerMeter) / spacingMeters) * spacingMeters;
+  const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
+
+  for (let d = startDist; d <= endDist; d += spacingMeters) {
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -54 || screenX > width + 54) continue;
+
+    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    const yCenter = getRoadCenterY(realD);
+    const roadTopY = yCenter - roadThickness / 2;
+    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.66);
+    const slope = (getRoadCenterY(realD + 40 / pixelsPerMeter) - yCenter) / 40;
+    const seed = Math.abs(Math.round(d / spacingMeters));
+
+    // Sun-bleached desert highway km post with emerald/gold stripe
+    if (seed % 2 === 0) {
+      drawRoadsideKmPost(ctx, screenX, roadTopY, seed % 4 === 0 ? '#16a34a' : '#d97706', true);
+    }
+
+    const slot = seed % 6;
+    if (slot === 0) {
+      drawDesertDatePalm(ctx, screenX + 8, vergeAnchorY - 58);
+      drawDesertScrubBush(ctx, screenX + 38, vergeAnchorY - 4);
+    } else if (slot === 1 || slot === 4) {
+      drawShearedAtSlope(ctx, screenX + 10, roadTopY - 22, slope, () => {
+        drawDesertSandstoneBoulder(ctx, 0, 0, seed);
+      });
+    } else if (slot === 2) {
+      drawShearedAtSlope(ctx, screenX + 6, roadTopY - 20, slope, () => {
+        drawDesertSandstoneWall(ctx, 0, 0);
+      });
+    } else if (slot === 3) {
+      drawShearedAtSlope(ctx, screenX + 12, roadTopY - 18, slope, () => {
+        drawDesertScrubBush(ctx, 0, 0);
+        drawDesertSandstoneBoulder(ctx, 20, -2, seed + 1);
+      });
+    } else {
+      // Sparse open desert gap with just a low scrub cluster so the dunes breathe
+      drawShearedAtSlope(ctx, screenX + 14, roadTopY - 18, slope, () => {
+        drawDesertScrubBush(ctx, 0, 0);
+      });
+    }
+  }
+}
+
 function drawSinglePixelFan(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -3133,6 +3680,23 @@ function drawSinglePixelFan(
   } else if (theme === 'coastal') {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(rx + 3, footY - 22, 4, 2);
+  } else if (theme === 'middleeast') {
+    if (specSeed % 2 === 0) {
+      // Traditional white & red desert sun headscarf (ghutra/keffiyeh) with dark agal band
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(rx + 1, footY - 26, 8, 5);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(rx + 2, footY - 25, 2, 1);
+      ctx.fillRect(rx + 6, footY - 25, 2, 1);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(rx + 1, footY - 26, 8, 1);
+    } else {
+      // Sun cap & shades
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(rx + 1, footY - 26, 8, 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(rx + 3, footY - 22, 4, 2);
+    }
   }
 
   // Cheering arm (bobbing subtly with wavePhase)
@@ -3207,6 +3771,35 @@ function drawSinglePixelFan(
       ctx.fillRect(rx - 10, fy, 3, 6);
       ctx.fillStyle = '#dc2626';
       ctx.fillRect(rx - 7, fy, 3, 6);
+    }
+  } else if (theme === 'middleeast') {
+    if (specSeed % 3 === 0) {
+      // UAE flag motif (vertical red bar + green/white/black stripes)
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(rx - 13, fy + ripple, 3, 6);
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(rx - 10, fy, 6, 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(rx - 10, fy + 2, 6, 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(rx - 10, fy + 4, 6, 2);
+    } else if (specSeed % 3 === 1) {
+      // Saudi green banner with crisp white emblem line
+      ctx.fillStyle = '#15803d';
+      ctx.fillRect(rx - 13, fy + ripple, 4, 6);
+      ctx.fillRect(rx - 9, fy, 5, 6);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(rx - 11, fy + 2, 5, 2);
+    } else {
+      // Oman red/white/green motif
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(rx - 13, fy + ripple, 3, 6);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(rx - 10, fy, 6, 2);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(rx - 10, fy + 2, 6, 2);
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(rx - 10, fy + 4, 6, 2);
     }
   } else {
     ctx.fillStyle = specSeed % 2 === 0 ? '#facc15' : '#ef4444';
@@ -3353,6 +3946,16 @@ function drawRoadChalkOnSurface(
         '통영 바다 ⚡',
         '남해 힐클라임! 🏔️',
         'ALLEZ! VAMOS! ⚡',
+      ];
+      chalkMsg = chalkMessages[idx % chalkMessages.length];
+    } else if (theme === 'middleeast') {
+      const chalkMessages = [
+        'YALLA! 🏜️',
+        'ALULA TOUR ⚡',
+        'UAE TOUR 🚴',
+        'TOUR OF OMAN 🏔️',
+        'JEBEL HAFEET! ⚡',
+        'GREEN MOUNTAIN ⛰️',
       ];
       chalkMsg = chalkMessages[idx % chalkMessages.length];
     } else if (theme === 'croatia') {

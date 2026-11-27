@@ -288,7 +288,9 @@ function renderFarMountainPanorama(cfg) {
     }
   }
 
-  const waterLevelY = cfg.waterLevelY || null;
+  // Far mountain layer must always render solid mountain massifs & lower slopes all the way
+  // to its bottom edge so when mid.png drops ~200px on climbs (elevRatio -> 1.0), no water line floats in the sky.
+  const waterLevelY = null;
 
   // Draw subtle volcanic steam plume behind Mount Aso caldera
   if (cfg.steamPlume) {
@@ -558,10 +560,10 @@ function drawTree(canvas, cx, baseY, kind, h, palette, seed) {
 }
 
 function renderMidgroundPanorama(cfg) {
-  const canvas = new PixelCanvas(2880, 220, 2);
+  const canvas = new PixelCanvas(2880, 360, 2);
   const PW = canvas.pw; // 1440
-  const PH = canvas.ph; // 110
-  const NZ = 110;       // 110 sub-pixel depth slices -> zero horizontal scanlines!
+  const PH = canvas.ph; // 180
+  const NZ = 160;       // 160 sub-pixel depth slices across 180 logical rows -> zero horizontal scanlines!
 
   const H = new Float32Array(NZ * PW);
   const smoothH = new Float32Array(NZ * PW);
@@ -572,8 +574,8 @@ function renderMidgroundPanorama(cfg) {
 
   for (let zi = 0; zi < NZ; zi++) {
     const zNorm = zi / (NZ - 1);
-    // Distinct overlapping rolling hill chains separated by sheltered valleys
-    const ridgeWave = 0.74 + 0.26 * Math.pow(Math.sin(zNorm * Math.PI * 2.4 + 0.4), 2);
+    // Distinct overlapping rolling hill chains separated by sheltered valleys across taller 360px depth
+    const ridgeWave = 0.74 + 0.26 * Math.pow(Math.sin(zNorm * Math.PI * 3.1 + 0.4), 2);
     for (let x = 0; x < PW; x++) {
       const u = x / PW;
       const wu = (u + (periodicFbm(u, zNorm * 1.2, 4.0, 1.4, 2, cfg.seed + 11) - 0.5) * 0.038 + 1) % 1;
@@ -583,8 +585,8 @@ function renderMidgroundPanorama(cfg) {
       const rolling = periodicFbm(wu, wz, cfg.freqX * 0.78, cfg.freqZ * 0.85, 3, cfg.seed + 47);
       let elev = ridged * (cfg.ridgeMix ?? 0.52) + rolling * (1 - (cfg.ridgeMix ?? 0.52));
 
-      const frontTaper = 1.0 - smoothstep(0.76, 1.0, zNorm);
-      const depthAmp = (0.98 - zNorm * 0.40) * frontTaper * ridgeWave;
+      const frontTaper = 1.0 - smoothstep(0.84, 1.0, zNorm);
+      const depthAmp = (0.98 - zNorm * 0.36) * frontTaper * ridgeWave;
       elev *= depthAmp;
       let sElev = rolling * depthAmp;
 
@@ -601,7 +603,7 @@ function renderMidgroundPanorama(cfg) {
 
       if (cfg.hasPatchwork) {
         const fx = u * (cfg.fieldFreqX ?? 22) + (periodicFbm(u, zNorm, 5, 1.4, 2, cfg.seed + 311) - 0.5) * 1.6;
-        const fz = zNorm * (cfg.fieldFreqZ ?? 4.8) + (periodicFbm(u, zNorm, 6, 1.4, 2, cfg.seed + 317) - 0.5) * 0.55;
+        const fz = zNorm * ((cfg.fieldFreqZ ?? 4.8) * 1.35) + (periodicFbm(u, zNorm, 6, 1.4, 2, cfg.seed + 317) - 0.5) * 0.55;
         const cellX = Math.floor(fx);
         const cellZ = Math.floor(fz);
         const fracX = fx - cellX;
@@ -612,13 +614,13 @@ function renderMidgroundPanorama(cfg) {
         // Delicate 1px organic field borders / hedgerows (never thick dark bars!)
         const borderDist = Math.min(fracX, 1 - fracX, fracZ * 1.8, (1 - fracZ) * 1.8);
         const hw = Math.min(0.022, (cfg.hedgeWidth ?? 0.05) * 0.36);
-        if (borderDist < hw && zNorm > 0.28 && zNorm < 0.88) {
+        if (borderDist < hw && zNorm > 0.24 && zNorm < 0.92) {
           hedgeMap[zi * PW + x] = 1;
         }
       }
 
       if (cfg.hasGravelLanes) {
-        const laneZ = 0.56 + Math.sin(u * Math.PI * 2 * 3 + 0.7) * 0.14 + Math.cos(u * Math.PI * 2 * 5) * 0.06;
+        const laneZ = 0.52 + Math.sin(u * Math.PI * 2 * 3 + 0.7) * 0.14 + Math.cos(u * Math.PI * 2 * 5) * 0.06;
         if (Math.abs(zNorm - laneZ) < 0.015 && elev > 0.06 && elev < 0.52) {
           roadMap[zi * PW + x] = 1;
         }
@@ -626,9 +628,16 @@ function renderMidgroundPanorama(cfg) {
     }
   }
 
+  const effectiveFarBaseY = Math.min(cfg.farBaseY, 60);
+  const effectiveHeightScale = Math.max(cfg.heightScale, 36);
+
   let waterDrawn = false;
-  const waterLevelY = cfg.waterLevelY ?? null;
   const waterSlice = Math.round(((cfg.waterSlice ?? 25) / 56) * NZ);
+  const waterSliceZ = waterSlice / Math.max(1, NZ - 1);
+  const waterLevelY =
+    cfg.waterLevelY != null
+      ? Math.round(effectiveFarBaseY + waterSliceZ * (PH - 5 - effectiveFarBaseY) - 5)
+      : null;
   const propCandidates = [];
 
   const skyTopY = new Int16Array(PW).fill(PH);
@@ -641,8 +650,8 @@ function renderMidgroundPanorama(cfg) {
 
   for (let zi = 0; zi < NZ; zi++) {
     const zNorm = zi / (NZ - 1);
-    const baseScreenY = cfg.farBaseY + zNorm * (PH - 4 - cfg.farBaseY);
-    const vScale = cfg.heightScale * (1.06 - zNorm * 0.24);
+    const baseScreenY = effectiveFarBaseY + zNorm * (PH - 5 - effectiveFarBaseY);
+    const vScale = effectiveHeightScale * (1.06 - zNorm * 0.22);
 
     if (waterLevelY !== null && !waterDrawn && zi >= waterSlice) {
       waterDrawn = true;
@@ -794,12 +803,12 @@ function renderMidgroundPanorama(cfg) {
 
       prevSliceTopY[x] = topY;
 
-      // Collect natural shelves in valley/foothill band for realistic rural farmsteads & groves
+      // Collect natural shelves across both upper-mid hills (visible on summits) & lower valley slopes (revealed in valleys)
       if (
-        zi % 8 === 0 &&
+        zi % 7 === 0 &&
         x % 18 === 0 &&
-        zNorm >= 0.54 &&
-        zNorm <= 0.84 &&
+        zNorm >= 0.36 &&
+        zNorm <= 0.85 &&
         topY > 22 &&
         topY < PH - 16 &&
         Math.abs(dHdx) < 0.9
@@ -822,51 +831,54 @@ function renderMidgroundPanorama(cfg) {
   const usedZones = new Set();
   const usedGroveSlots = new Set();
   for (const c of propCandidates) {
+    const depthTier = c.zNorm < 0.60 ? 0 : 1; // Tier 0: upper-mid hill shelf (visible on climbs); Tier 1: lower valley shelf
     const zone = Math.floor(c.x / 180); // 8 wide zones across 2880px
-    const zoneHash = hash2(zone, 17, cfg.seed + 997);
+    const zoneKey = `${depthTier}:${zone}`;
+    const zoneHash = hash2(zone + depthTier * 19, 17, cfg.seed + 997);
 
-    // 1. Quiet authentic rural farmstead / hamlet (5-6 across entire 2880px!)
+    // 1. Quiet authentic rural farmstead / hamlet across upper-mid & lower valley shelves
     if (
-      !usedZones.has(zone) &&
+      !usedZones.has(zoneKey) &&
       !c.isForested &&
-      c.zNorm > 0.56 &&
-      c.zNorm < 0.80 &&
-      zoneHash > 0.25 &&
+      c.zNorm > 0.38 &&
+      c.zNorm < 0.82 &&
+      zoneHash > 0.32 &&
       Math.abs((c.x % 180) - 90) < 42
     ) {
-      usedZones.add(zone);
-      const bScale = 0.72 + (c.zNorm - 0.55) * 1.1;
-      const count = zoneHash > 0.68 ? 3 : 2;
+      usedZones.add(zoneKey);
+      const bScale = 0.68 + (c.zNorm - 0.38) * 0.92;
+      const count = zoneHash > 0.70 ? 3 : 2;
       for (let k = 0; k < count; k++) {
         const bx = c.x + (k - 1) * Math.round(12 * bScale);
         const by = c.y + (k % 2);
         const style = k === 0 && cfg.barnStyle ? cfg.barnStyle : cfg.houseStyle;
-        drawRuralBuilding(canvas, bx, by, style, bScale * (k === 0 ? 1.05 : 0.85), cfg.seed + zone * 13 + k);
+        drawRuralBuilding(canvas, bx, by, style, bScale * (k === 0 ? 1.05 : 0.85), cfg.seed + zone * 13 + depthTier * 31 + k);
       }
       if (cfg.accentTree) {
-        drawTree(canvas, c.x - Math.round(16 * bScale), c.y + 1, cfg.accentTree.kind, Math.round(8 * bScale), cfg.accentTree.pal, cfg.seed + zone);
-        drawTree(canvas, c.x + Math.round(18 * bScale), c.y + 1, cfg.accentTree.kind, Math.round(7 * bScale), cfg.accentTree.pal, cfg.seed + zone + 5);
+        drawTree(canvas, c.x - Math.round(16 * bScale), c.y + 1, cfg.accentTree.kind, Math.round(8 * bScale), cfg.accentTree.pal, cfg.seed + zone + depthTier * 7);
+        drawTree(canvas, c.x + Math.round(18 * bScale), c.y + 1, cfg.accentTree.kind, Math.round(7 * bScale), cfg.accentTree.pal, cfg.seed + zone + depthTier * 7 + 5);
       }
       continue;
     }
 
     // 2. Organic clustered regional groves (jittered positions & heights — never straight fence rows!)
-    if (cfg.regionalGroves && c.zNorm > 0.54 && c.zNorm < 0.84 && !c.isForested) {
-      const slot = Math.floor(c.x / 72); // at most 1 grove per 144px wide slot
-      const gHash = hash2(slot, 31, cfg.seed + 1103);
-      if (!usedGroveSlots.has(slot) && gHash > ((cfg.groveChance ?? 0.82) * 0.52)) {
-        usedGroveSlots.add(slot);
-        const tScale = 0.72 + (c.zNorm - 0.52) * 1.1;
+    if (cfg.regionalGroves && c.zNorm > 0.36 && c.zNorm < 0.85 && !c.isForested) {
+      const slot = Math.floor(c.x / 72);
+      const slotKey = `${depthTier}:${slot}`;
+      const gHash = hash2(slot + depthTier * 29, 31, cfg.seed + 1103);
+      if (!usedGroveSlots.has(slotKey) && gHash > ((cfg.groveChance ?? 0.82) * 0.52)) {
+        usedGroveSlots.add(slotKey);
+        const tScale = 0.68 + (c.zNorm - 0.36) * 0.92;
         const g = cfg.regionalGroves[Math.floor(gHash * 100) % cfg.regionalGroves.length];
         const count = g.count || 4;
         const step = Math.round((g.spacing || 6) * tScale);
         for (let k = 0; k < count; k++) {
-          const jx = Math.round((hash2(slot, k * 7, cfg.seed) - 0.5) * 4);
-          const jy = Math.round((hash2(slot, k * 13, cfg.seed) - 0.5) * 3);
+          const jx = Math.round((hash2(slot, k * 7 + depthTier * 11, cfg.seed) - 0.5) * 4);
+          const jy = Math.round((hash2(slot, k * 13 + depthTier * 17, cfg.seed) - 0.5) * 3);
           const tx = c.x + (k - Math.floor(count / 2)) * step + jx;
           const ty = c.y + jy;
           const th = Math.round((g.height || 8) * tScale * (0.78 + hash2(tx, k, cfg.seed) * 0.36));
-          drawTree(canvas, tx, ty, g.kind, th, g.pal, cfg.seed + k * 7);
+          drawTree(canvas, tx, ty, g.kind, th, g.pal, cfg.seed + k * 7 + depthTier * 13);
         }
       }
     }
@@ -1735,5 +1747,5 @@ for (const theme of themes) {
   const midCanvas = renderMidgroundPanorama(midCfg);
   const midPath = path.resolve(`public/assets/backgrounds/${theme}/mid.png`);
   const bytes = midCanvas.save(midPath);
-  console.log(`[MID] ${theme.padEnd(10)} -> 2880x220 (${(bytes / 1024).toFixed(1)} KB)`);
+  console.log(`[MID] ${theme.padEnd(10)} -> 2880x360 (${(bytes / 1024).toFixed(1)} KB)`);
 }

@@ -134,6 +134,8 @@ export function computeKitDistance(
 }
 
 export const BASE_W_PRIME_JOULES = 20000;
+export const MAX_SPRINT_BONUS = 1.0;       // Caps additive sprint bonus at +100% (4.0x CP)
+export const MAX_SPRINT_MULTIPLIER = 4.0;  // Maximum sprint power multiplier (4.0x CP)
 
 export interface PhenotypeEvaluation {
   glycogenMultiplier: number;
@@ -141,7 +143,7 @@ export interface PhenotypeEvaluation {
   sprintBonusPercent: number;
   wPrimeBonusPercent: number;
   wPrimeMax: number;
-  maxSprintMultiplier: number; // e.g. 2.0 * (1 + bonus)
+  maxSprintMultiplier: number; // e.g. 2.0 * (1 + bonus), capped at 4.0x CP
   cdaReductionPercent: number; // e.g. 5, 10, 15
   cdaMultiplier: number;       // e.g. 0.95, 0.90, 0.85
   ratingBonus: number;         // e.g. 2.5, 5.0, 7.5
@@ -149,8 +151,13 @@ export interface PhenotypeEvaluation {
   matchedRules: PhenotypeRule[];
 }
 
+export const PHENOTYPE_POSITION_WEIGHTS = [1.0, 0.75, 0.5, 0.25] as const;
+
 /**
- * Calculates additive phenotype bonuses for single or dual phenotypes (e.g. "GC/Puncheur", "GC/Time Trialist").
+ * Calculates phenotype bonuses for single or multi-tag phenotypes (e.g. "GC/Puncheur", "GC/Time Trialist").
+ * - All phenotype bonuses (glycogenBonus, sprintBonus, wPrimeBonus, cdaReduction, ratingBonus)
+ *   use diminishing returns by tag order (100% / 75% / 50% / 25%).
+ * - sprintBonus remains capped at +100% (4.0x CP), and scaled cdaReduction remains capped at 3.0%.
  */
 export function calculatePhenotypeBonuses(phenotypeString: string): PhenotypeEvaluation {
   if (!phenotypeString) {
@@ -186,12 +193,16 @@ export function calculatePhenotypeBonuses(phenotypeString: string): PhenotypeEva
     const ruleKey = token.replace(/[^a-z0-9]+/g, "-");
     const rule = PHENOTYPE_RULES[ruleKey] || PHENOTYPE_RULES[token];
     if (rule) {
+      const weight =
+        PHENOTYPE_POSITION_WEIGHTS[
+          Math.min(matchedRules.length, PHENOTYPE_POSITION_WEIGHTS.length - 1)
+        ];
       matchedRules.push(rule);
-      glycogenBonus += rule.glycogenBonus;
-      sprintBonus += rule.sprintBonus;
-      wPrimeBonus += rule.wPrimeBonus;
-      cdaReduction += rule.cdaReduction || 0;
-      ratingBonus += rule.ratingBonus || 0;
+      glycogenBonus += rule.glycogenBonus * weight;
+      sprintBonus += rule.sprintBonus * weight;
+      wPrimeBonus += rule.wPrimeBonus * weight;
+      cdaReduction += (rule.cdaReduction || 0) * weight;
+      ratingBonus += (rule.ratingBonus || 0) * weight;
       if (rule.tendency && !tendencies.includes(rule.tendency)) {
         tendencies.push(rule.tendency);
       }
@@ -200,21 +211,23 @@ export function calculatePhenotypeBonuses(phenotypeString: string): PhenotypeEva
 
   const wPrimeMax = Math.round(BASE_W_PRIME_JOULES * (1.0 + wPrimeBonus));
   const glycogenMultiplier = Math.max(0.5, 1.0 + glycogenBonus);
-  const maxSprintMultiplier = 2.0 * (1.0 + sprintBonus);
+  const cappedSprintBonus = Math.min(MAX_SPRINT_BONUS, sprintBonus);
+  const maxSprintMultiplier = Math.min(MAX_SPRINT_MULTIPLIER, 2.0 * (1.0 + cappedSprintBonus));
   const scaledCdaReduction = Math.min(0.03, Math.max(0, cdaReduction * 0.25));
   const cdaReductionPercent = Math.round(scaledCdaReduction * 1000) / 10;
   const cdaMultiplier = Math.round((1.0 - scaledCdaReduction) * 10000) / 10000;
+  const roundedRatingBonus = Math.round(ratingBonus * 100) / 100;
 
   return {
-    glycogenMultiplier,
-    glycogenBonusPercent: Math.round(glycogenBonus * 100),
-    sprintBonusPercent: Math.round(sprintBonus * 100),
-    wPrimeBonusPercent: Math.round(wPrimeBonus * 100),
+    glycogenMultiplier: Number(glycogenMultiplier.toFixed(6)),
+    glycogenBonusPercent: Math.round(Number(glycogenBonus.toFixed(6)) * 100),
+    sprintBonusPercent: Math.round(Number(cappedSprintBonus.toFixed(6)) * 100),
+    wPrimeBonusPercent: Math.round(Number(wPrimeBonus.toFixed(6)) * 100),
     wPrimeMax,
     maxSprintMultiplier,
     cdaReductionPercent,
     cdaMultiplier,
-    ratingBonus,
+    ratingBonus: roundedRatingBonus,
     tendencies,
     matchedRules,
   };
@@ -222,7 +235,7 @@ export function calculatePhenotypeBonuses(phenotypeString: string): PhenotypeEva
 
 export function calculateSprintPower(criticalPower: number, phenotypeString: string): number {
   const evalResult = calculatePhenotypeBonuses(phenotypeString);
-  return Math.round(criticalPower * evalResult.maxSprintMultiplier);
+  return Math.round(criticalPower * Math.min(MAX_SPRINT_MULTIPLIER, evalResult.maxSprintMultiplier));
 }
 
 export interface RiderRatingEvaluation {

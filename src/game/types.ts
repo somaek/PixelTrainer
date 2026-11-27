@@ -25,7 +25,7 @@ export type AeroPosture = 'hoods' | 'drops' | 'super-tuck' | 'aero-tuck' | 'stan
 
 export type DifficultyLevel = 'easy' | 'normal' | 'hard' | 'expert';
 
-export type TeamOrder = 'work' | 'sit-in' | 'chase' | 'break';
+export type TeamOrder = 'warmup' | 'work' | 'sit-in' | 'chase' | 'break';
 
 export type CompetitionTarget = 'gc' | 'kom' | 'sprint';
 
@@ -263,7 +263,7 @@ export interface RaceFinisher {
   weightKg?: number;
 }
 
-export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu' | 'gyeongnam' | 'croatia' | 'poyang' | 'poland' | 'france';
+export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu' | 'gyeongnam' | 'croatia' | 'poyang' | 'poland' | 'france' | 'middleeast';
 
 export interface CourseSector {
   id: string;

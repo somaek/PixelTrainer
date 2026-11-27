@@ -18,6 +18,7 @@ Each route theme loads two seamlessly tiling PNG layers from `public/assets/back
 - `poyang/` — Tour of Poyang Lake, Lushan peaks, tea terraces & Hui villages
 - `poland/` — Tour of Poland Tatra peaks, medieval castle, Zakopane chalets & golden wheat
 - `france/` — Tour de France Femmes Mont Ventoux, Burgundy vineyards, lavender & sunflowers
+- `middleeast/` — Arabian golden desert dunes, AlUla sandstone mesas & distant desert ridges
 
 ## Editing Guidelines
 1. **Transparency:** Keep the sky area transparent (RGBA `.png`) so the dynamic sky gradient, sun, clouds, and crossfades between course segments show through cleanly.

@@ -32,9 +32,11 @@ import {
   stepNeutralPaceCar,
 } from './game/paceCar.ts';
 import {
+  GROUP_RIDE_DEFAULT_ORDER,
   GROUP_RIDE_PULL_DURATION_SEC,
   clampGroupRidePullDuration,
   formatGroupRidePullDuration,
+  getGroupRideOrderForShortcut,
   getGroupRideOrderMeta,
   isGroupRideField,
   isGroupRideRider,
@@ -376,12 +378,15 @@ export default function App() {
       const meta = getGroupRideOrderMeta(order);
       const pullLabel = formatGroupRidePullDuration(groupRidePullDurationRef.current);
       const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+      const paceSummary = meta.matchPlayerSpeed
+        ? `${meta.label} (group matches your speed)`
+        : `${meta.label} (${Math.round(meta.pullMultiplier * 100)}% CP on ${pullLabel} pulls)`;
       pushSimCommentary(
         {
           id: `gr-order-${Date.now()}`,
           timestampSec: simRef.current.elapsedSeconds,
           distanceKm: (player?.distance ?? 0) / 1000,
-          message: `🚴 Paceline Pace -> ${meta.label} (${Math.round(meta.pullMultiplier * 100)}% CP on ${pullLabel} pulls)`,
+          message: `🚴 Paceline Pace -> ${paceSummary}`,
           importance: 'normal',
         },
         true
@@ -811,8 +816,8 @@ export default function App() {
           division: raceDivision,
           groupRideRiderIds: resolvedGroupSel.riderIds,
         });
-        setPlayerTeamOrder('work');
-        playerTeamOrderRef.current = 'work';
+        setPlayerTeamOrder(GROUP_RIDE_DEFAULT_ORDER);
+        playerTeamOrderRef.current = GROUP_RIDE_DEFAULT_ORDER;
       } else {
         initial = createConfiguredPeloton({
           playerRiderId: riderId,
@@ -861,7 +866,7 @@ export default function App() {
         timestampSec: 0,
         distanceKm: 0,
         message: isGroupRideStart
-          ? `🤝 Team Group Ride rolls out! ${initial.length} ${player.team || 'team'} ${initial.length === 1 ? 'rider' : 'riders'} rotating ${groupPullLabel} pulls on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+). Start pace: [1] Easy Z2 (75% CP).`
+          ? `🤝 Team Group Ride rolls out! ${initial.length} ${player.team || 'team'} ${initial.length === 1 ? 'rider' : 'riders'} rotating ${groupPullLabel} pulls on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+). Start pace: [1] Warmup / Cooldown (matches your speed).`
           : `Neutralized start! ${initial.length} WorldTour riders including ${player.name} (${player.phenotype}) roll out on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+, est. ${formatDurationMinutes(routeNutrition.expectedMinutes)}) [${diff.toUpperCase()}].${neutralRolloutNote} Nutrition: ${nutritionNote}.`,
         importance: 'normal',
       };
@@ -1889,14 +1894,32 @@ export default function App() {
       } else if (e.code === 'KeyM') {
         const muted = soundManager.toggleMute();
         setIsMuted(muted);
-      } else if (e.code === 'Digit1' && gameState === 'playing') {
-        handleSetTeamOrder('work');
-      } else if (e.code === 'Digit2' && gameState === 'playing') {
-        handleSetTeamOrder('sit-in');
-      } else if (e.code === 'Digit3' && gameState === 'playing') {
-        handleSetTeamOrder('chase');
-      } else if (e.code === 'Digit4' && gameState === 'playing') {
-        handleSetTeamOrder('break');
+      } else if (
+        (e.code === 'Digit1' ||
+          e.code === 'Digit2' ||
+          e.code === 'Digit3' ||
+          e.code === 'Digit4' ||
+          e.code === 'Digit5') &&
+        gameState === 'playing'
+      ) {
+        const digit = e.code.slice('Digit'.length);
+        if (isGroupRideField(simRef.current.riders)) {
+          const groupOrder = getGroupRideOrderForShortcut(digit);
+          if (groupOrder) {
+            handleSetTeamOrder(groupOrder);
+          }
+        } else {
+          const raceOrderMap: Record<string, TeamOrder | undefined> = {
+            '1': 'work',
+            '2': 'sit-in',
+            '3': 'chase',
+            '4': 'break',
+          };
+          const raceOrder = raceOrderMap[digit];
+          if (raceOrder) {
+            handleSetTeamOrder(raceOrder);
+          }
+        }
       } else if (e.code === 'KeyK' && gameState === 'playing') {
         if (bleStateRef.current.trainerStatus === 'connected') {
           handleTriggerManualLap();
@@ -2828,25 +2851,38 @@ export default function App() {
   const activeSector = getSectorAtDistance(playerState.distance);
 
   return (
-    <div className="h-screen w-screen bg-[#382315] text-stone-900 flex flex-col p-1.5 sm:p-2 select-none overflow-hidden font-sans">
+    <div className="h-screen w-screen bg-[#0B0F1A] text-slate-100 flex flex-col p-1.5 sm:p-2 select-none overflow-hidden font-sans">
       {/* Outer Arcade Cabinet Wrapper */}
-      <div className="w-full h-full max-w-[1800px] mx-auto bg-[#fcf5e5] pixel-box p-1.5 sm:p-2 flex flex-col overflow-hidden gap-1.5">
+      <div className="w-full h-full max-w-[1800px] mx-auto bg-[#121824] border-3 border-[#2C3B59] shadow-[4px_4px_0px_#070B14] p-1.5 sm:p-2 flex flex-col overflow-hidden gap-1.5">
+        {/* Top 3-Band Chasse Patate Racing Stripe */}
+        <div className="racing-stripe-bar flex-shrink-0" aria-hidden="true" />
+
         {/* Top Retro Banner / Game Header (flex-shrink-0) */}
-        <header className="flex flex-wrap items-center justify-between gap-1.5 border-b-2 border-amber-950 pb-1.5 bg-amber-100/70 p-1.5 flex-shrink-0">
+        <header className="flex flex-wrap items-center justify-between gap-1.5 border-b-2 border-[#2C3B59] pb-1.5 bg-[#1A2234] px-2 py-1.5 flex-shrink-0">
           {/* Logo & Subtitle */}
-          <div className="flex items-center gap-2">
-            <span className="text-xl">🚴</span>
-            <div>
-              <div className="font-pixel text-sm sm:text-base text-amber-950 flex items-center gap-1.5 flex-wrap">
-                VELOPIXEL <span className="text-[11px] bg-amber-800 text-amber-100 px-1.5 py-0.5">SIM</span>
+          <div className="flex items-center gap-2 min-w-0">
+            <img
+              src="./logo.png"
+              alt="Chasse Patate"
+              referrerPolicy="no-referrer"
+              className="h-8 w-auto pixelated shrink-0 select-none"
+            />
+            <div className="min-w-0">
+              <div className="font-pixel text-sm sm:text-base text-[#FFD700] flex items-center gap-1.5 flex-wrap leading-tight">
+                <span className="tracking-wide whitespace-nowrap">CHASSE PATATE</span>
+                <span className="hidden sm:inline text-[10px] bg-[#121824] text-[#00E5FF] border border-[#00E5FF]/50 px-1.5 py-0.5 tracking-wider">
+                  WORLD TOUR
+                </span>
                 {activeTourSave && (
-                  <span className="text-[11px] bg-amber-400 text-stone-950 border border-amber-950 px-1.5 py-0.5 font-bold">
+                  <span className="text-[11px] bg-[#FFD700] text-[#121824] border border-[#070B14] px-1.5 py-0.5 font-bold">
                     🏆 STAGE {Math.min(activeTourSave.currentStageIndex + 1, activeTourSave.tour.stages.length)}/{activeTourSave.tour.stages.length} · {activeTourSave.tour.name}
                   </span>
                 )}
               </div>
-              <div className="text-[11px] font-mono text-stone-600">
-                {activeRoute.name} ({activeRoute.totalDistanceKm}km · {activeRoute.totalAscentMeters}m D+)
+              <div className="text-[11px] font-mono text-slate-300 truncate">
+                {activeRoute.name}{' '}
+                <span className="text-[#00E5FF]">({activeRoute.totalDistanceKm}km</span>
+                <span className="text-slate-400"> · {activeRoute.totalAscentMeters}m D+)</span>
               </div>
             </div>
           </div>
@@ -2856,10 +2892,10 @@ export default function App() {
             {bleState.trainerStatus !== 'connected' && (
               <div
                 data-testid="sim-speed-controls"
-                className="flex items-center border border-amber-950 bg-stone-900/90 p-0.5 gap-0.5 shrink-0"
+                className="flex items-center border border-[#2C3B59] bg-[#121824] p-0.5 gap-0.5 shrink-0"
                 title="Simulation Test Speed (available only when no BLE Smart Trainer is connected)"
               >
-                <span className="text-[10px] font-mono text-amber-300 px-1">SPD</span>
+                <span className="text-[10px] font-mono text-[#00E5FF] px-1">SPD</span>
                 {SIM_SPEED_OPTIONS.map((spd) => (
                   <button
                     key={spd}
@@ -2869,8 +2905,8 @@ export default function App() {
                     aria-pressed={simSpeed === spd}
                     className={`px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                       simSpeed === spd
-                        ? 'bg-amber-400 text-stone-950 border border-amber-950'
-                        : 'bg-stone-800 text-stone-300 hover:bg-stone-700'
+                        ? 'bg-[#FFD700] text-[#121824] border border-[#070B14]'
+                        : 'bg-[#1A2234] text-slate-300 hover:bg-[#25314B] hover:text-white'
                     }`}
                   >
                     {spd}x
@@ -2896,13 +2932,13 @@ export default function App() {
                   simRef.current.difficulty = nextDiff;
                 }
               }}
-              className={`pixel-btn px-2 py-0.5 text-[11px] font-pixel border border-amber-950 flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
+              className={`pixel-btn px-2 py-0.5 text-[11px] font-pixel border border-[#070B14] flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
                 difficulty === 'expert'
                   ? 'bg-purple-700 hover:bg-purple-600 text-white'
                   : difficulty === 'hard'
                   ? 'bg-rose-600 hover:bg-rose-500 text-white'
                   : difficulty === 'normal'
-                  ? 'bg-amber-400 hover:bg-amber-300 text-stone-950'
+                  ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824]'
                   : 'bg-emerald-600 hover:bg-emerald-500 text-white'
               }`}
               title="Click to cycle AI peloton difficulty: Easy (+10% AI drain) -> Normal (1.0x parity) -> Hard (-10% AI drain) -> Expert (-20% AI drain)"
@@ -2928,7 +2964,7 @@ export default function App() {
                 soundManager.playClick();
                 setIsStandaloneRouteSelectOpen(true);
               }}
-              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
+              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
               title="View & Build Routes"
             >
               🗺️ ROUTES
@@ -2944,8 +2980,8 @@ export default function App() {
               }}
               className={`pixel-btn px-2 py-0.5 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                 bleState.trainerStatus === 'connected'
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                  : 'bg-sky-700 hover:bg-sky-600 text-white'
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-[#121824]'
+                  : 'bg-[#00E5FF] hover:bg-[#5CEFFF] text-[#121824]'
               }`}
               title="Pair Bluetooth Smart Trainer & Heart Rate Monitor and configure CP / Max Sprint scaling & SIM Mode"
             >
@@ -2961,7 +2997,7 @@ export default function App() {
                 soundManager.playClick();
                 setIsStandaloneRosterOpen(true);
               }}
-              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
+              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
               title="Browse 520+ WorldTour Pro Riders & Phenotypes"
             >
               🚴 RIDERS
@@ -2974,7 +3010,7 @@ export default function App() {
                   soundManager.playClick();
                   setIsLeaderboardOpen(true);
                 }}
-                className="pixel-btn bg-amber-300 hover:bg-amber-400 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
+                className="pixel-btn bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] px-2 py-0.5 text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
               >
                 🏆 STANDINGS [L]
               </button>
@@ -2986,7 +3022,7 @@ export default function App() {
                 soundManager.playClick();
                 pauseGame();
               }}
-              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
+              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#FFD700] border-[#3A4D73] px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
             >
               {gameState === 'paused' ? '▶ RESUME' : '⏸ PAUSE [P]'}
             </button>
@@ -3006,7 +3042,7 @@ export default function App() {
                     handleSaveAndExitSingleRide();
                   }
                 }}
-                className="pixel-btn bg-emerald-700 hover:bg-emerald-600 text-white px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
+                className="pixel-btn bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
                 title="Save current progress and return to Title Screen"
               >
                 💾 SAVE & EXIT
@@ -3019,7 +3055,7 @@ export default function App() {
                 const muted = soundManager.toggleMute();
                 setIsMuted(muted);
               }}
-              className="pixel-btn bg-amber-200 hover:bg-amber-300 text-stone-950 px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0"
+              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
               title="Toggle Audio"
             >
               {isMuted ? '🔇' : '🔊'}
@@ -3038,7 +3074,7 @@ export default function App() {
           <div
             data-testid="race-screen-viewport"
             style={{ height: `${leftSplit}%` }}
-            className="min-h-[220px] relative w-full bg-slate-900 pixel-box overflow-hidden"
+            className="min-h-[220px] relative w-full bg-[#121824] border-2 border-[#2C3B59] overflow-hidden"
           >
             <canvas
               ref={canvasRef}
@@ -3132,7 +3168,7 @@ export default function App() {
                 <div className="absolute top-1.5 inset-x-2 flex items-start justify-between gap-2 pointer-events-none z-10">
                   {/* Left: Camera Focus & Zoom */}
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <div className="bg-stone-950/92 text-amber-200 text-[11px] font-mono px-2 py-1 border border-stone-700 flex items-center gap-1 max-w-[215px]">
+                    <div className="bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-[#2C3B59] flex items-center gap-1 max-w-[215px]">
                       <span className="truncate">
                         CAM:{' '}
                         <b className="text-white">
@@ -3140,16 +3176,16 @@ export default function App() {
                         </b>
                       </span>
                       {selectedRiderId !== playerState.id && (
-                        <span className="text-amber-400 font-bold shrink-0">(Spec)</span>
+                        <span className="text-[#00E5FF] font-bold shrink-0">(Spec)</span>
                       )}
                     </div>
-                    <div className="bg-stone-950/92 text-amber-200 text-[11px] font-mono px-1.5 py-0.5 border border-stone-700 flex items-center gap-1 shadow-md pointer-events-auto">
-                      <span className="text-[10px] text-amber-400 font-pixel mr-0.5">ZOOM</span>
+                    <div className="bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-[#2C3B59] flex items-center gap-1 shadow-md pointer-events-auto">
+                      <span className="text-[10px] text-[#FFD700] font-pixel mr-0.5">ZOOM</span>
                       <button
                         onClick={handleZoomOut}
                         aria-label="Zoom Out"
                         title="Zoom Out (Mouse Wheel Down, '-' or 'X')"
-                        className="w-[22px] h-[22px] flex items-center justify-center bg-stone-800 hover:bg-amber-700 active:bg-amber-600 text-white font-bold border border-stone-600 select-none cursor-pointer"
+                        className="w-[22px] h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-[#2C3B59] select-none cursor-pointer"
                       >
                         -
                       </button>
@@ -3157,7 +3193,7 @@ export default function App() {
                         onClick={handleResetZoom}
                         aria-label="Reset Zoom"
                         title="Reset Zoom to 100% ('0')"
-                        className="px-1.5 h-[22px] flex items-center justify-center bg-stone-800 hover:bg-stone-700 active:bg-amber-800 text-amber-300 font-bold border border-stone-600 select-none text-[10.5px] cursor-pointer tabular-nums"
+                        className="px-1.5 h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#25314B] text-[#00E5FF] font-bold border border-[#2C3B59] select-none text-[10.5px] cursor-pointer tabular-nums"
                       >
                         {Math.round(zoom * 100)}%
                       </button>
@@ -3165,7 +3201,7 @@ export default function App() {
                         onClick={handleZoomIn}
                         aria-label="Zoom In"
                         title="Zoom In (Mouse Wheel Up, '+' or 'Z')"
-                        className="w-[22px] h-[22px] flex items-center justify-center bg-stone-800 hover:bg-amber-700 active:bg-amber-600 text-white font-bold border border-stone-600 select-none cursor-pointer"
+                        className="w-[22px] h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-[#2C3B59] select-none cursor-pointer"
                       >
                         +
                       </button>
@@ -3176,55 +3212,55 @@ export default function App() {
                   <div className="min-w-0 flex flex-col items-center gap-1 shrink">
                     <div
                       data-testid="hud-player-telemetry"
-                      className="bg-stone-950/92 text-white font-mono px-3 py-1 border-2 border-amber-700/85 flex flex-col items-center gap-0.5 shadow-lg whitespace-nowrap tabular-nums"
+                      className="bg-[#121824]/95 text-white font-mono px-3 py-1 border-2 border-[#FFD700]/80 flex flex-col items-center gap-0.5 shadow-lg whitespace-nowrap tabular-nums"
                     >
                       {/* Row 1: Rider Output (SPD, PRO, YOU, HR, CAD) */}
                       <div
                         data-testid="hud-telemetry-row-1"
-                        className="flex items-center justify-center gap-2 border-b border-stone-800/90 pb-0.5 w-full"
+                        className="flex items-center justify-center gap-2 border-b border-[#2C3B59] pb-0.5 w-full"
                       >
                         <div className="flex items-baseline gap-1">
-                          <span className="text-[10px] text-amber-400 font-pixel">SPD</span>
+                          <span className="text-[10px] text-[#FFD700] font-pixel">SPD</span>
                           <span className="text-[13px] font-bold text-white">{speedKph}</span>
-                          <span className="text-[10px] text-stone-400">km/h</span>
+                          <span className="text-[10px] text-slate-400">km/h</span>
                         </div>
-                        <span className="text-stone-700">|</span>
+                        <span className="text-[#2C3B59]">|</span>
                         <div className="flex items-baseline gap-1">
-                          <span className="text-[10px] text-amber-400 font-pixel">PRO</span>
-                          <span className="text-[13px] font-bold text-amber-300">{proWatts}W</span>
-                          <span className="text-[10px] text-stone-400">({proWkg})</span>
+                          <span className="text-[10px] text-[#FFD700] font-pixel">PRO</span>
+                          <span className="text-[13px] font-bold text-[#FFD700]">{proWatts}W</span>
+                          <span className="text-[10px] text-slate-400">({proWkg})</span>
                         </div>
-                        <span className="text-stone-700">|</span>
+                        <span className="text-[#2C3B59]">|</span>
                         {isBleTrainerLive ? (
                           <div className="flex items-baseline gap-1">
-                            <span className="text-[10px] text-sky-400 font-pixel">YOU</span>
-                            <span className="text-[13px] font-bold text-sky-300">{realWatts}W</span>
+                            <span className="text-[10px] text-[#00E5FF] font-pixel">YOU</span>
+                            <span className="text-[13px] font-bold text-[#00E5FF]">{realWatts}W</span>
                           </div>
                         ) : (
                           <div className="flex items-baseline gap-1" data-testid="hud-player-wprime">
-                            <span className="text-[10px] text-amber-400 font-pixel">W&apos;</span>
+                            <span className="text-[10px] text-[#00E5FF] font-pixel">W&apos;</span>
                             <span
                               className={`text-[13px] font-bold ${
                                 playerWPrimePct <= 15
                                   ? 'text-rose-400'
                                   : playerWPrimePct <= 40
-                                  ? 'text-amber-300'
-                                  : 'text-sky-300'
+                                  ? 'text-[#FFD700]'
+                                  : 'text-[#00E5FF]'
                               }`}
                             >
                               {playerWPrimePct}%
                             </span>
                           </div>
                         )}
-                        <span className="text-stone-700">|</span>
+                        <span className="text-[#2C3B59]">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-rose-400 font-pixel">HR</span>
                           <span className="text-[13px] font-bold text-rose-300">{hrBpm}</span>
                         </div>
-                        <span className="text-stone-700">|</span>
+                        <span className="text-[#2C3B59]">|</span>
                         <div className="flex items-baseline gap-1">
-                          <span className="text-[10px] text-stone-400 font-pixel">CAD</span>
-                          <span className="text-[13px] font-bold text-stone-200">{cadRpm}</span>
+                          <span className="text-[10px] text-slate-400 font-pixel">CAD</span>
+                          <span className="text-[13px] font-bold text-slate-200">{cadRpm}</span>
                         </div>
                       </div>
 
@@ -3341,14 +3377,14 @@ export default function App() {
 
                     {/* Live Finishers Banner & Controls (placed cleanly in center stack above radio popups) */}
                     {finishersState.length > 0 && !isGroupRideRider(playerState) && (
-                      <div className="pointer-events-auto flex items-center gap-1.5 bg-amber-400 border-2 border-amber-950 px-2.5 py-0.5 text-stone-950 shadow-md whitespace-nowrap">
+                      <div className="pointer-events-auto flex items-center gap-1.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-2 border-[#070B14] px-2.5 py-0.5 text-[#121824] shadow-md whitespace-nowrap">
                         <span className="font-pixel text-[11px]">🏁</span>
                         <span className="font-mono text-[11px] font-bold tabular-nums">
                           FINISH: {finishersState.length}/{allRidersState.length} OVER LINE
                         </span>
                         <button
                           onClick={() => setShowLiveFinishersOverlay((prev) => !prev)}
-                          className="pixel-btn bg-stone-950 text-amber-300 hover:text-white px-1.5 py-0.5 text-[10px] font-mono cursor-pointer whitespace-nowrap"
+                          className="pixel-btn bg-[#121824] text-[#00E5FF] hover:text-white px-1.5 py-0.5 text-[10px] font-mono cursor-pointer whitespace-nowrap"
                         >
                           {showLiveFinishersOverlay ? 'HIDE LIST' : 'VIEW LIST'}
                         </button>
@@ -3366,14 +3402,14 @@ export default function App() {
                               setGameState('gameover');
                             }
                           }}
-                          className="pixel-btn bg-amber-700 hover:bg-amber-800 text-white px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
+                          className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#FFD700] px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
                         >
                           🏆 PODIUM
                         </button>
                       </div>
                     )}
                     {finishersState.length > 0 && isGroupRideRider(playerState) && playerState.hasFinished && (
-                      <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700 border-2 border-emerald-950 px-3 py-0.5 text-white shadow-md whitespace-nowrap">
+                      <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700 border-2 border-[#070B14] px-3 py-0.5 text-white shadow-md whitespace-nowrap">
                         <span className="font-pixel text-[11px]">🤝 TRAINING ROUTE COMPLETE</span>
                         <button
                           onClick={() => {
@@ -3385,7 +3421,7 @@ export default function App() {
                             setFitSummary(fitRecorderRef.current.getSummary());
                             setGameState('gameover');
                           }}
-                          className="pixel-btn bg-amber-300 hover:bg-amber-200 text-stone-950 px-2 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
+                          className="pixel-btn bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] px-2 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
                         >
                           VIEW SUMMARY
                         </button>
@@ -3401,14 +3437,14 @@ export default function App() {
                         {activeRadioState.map((item) => {
                           const accentClass =
                             item.importance === 'warning'
-                              ? 'bg-rose-950/92 border-rose-500 text-rose-100'
+                              ? 'bg-[#2A1018]/95 border-[#E52521] text-rose-100'
                               : item.importance === 'finish'
-                              ? 'bg-amber-950/95 border-amber-400 text-amber-100 font-bold'
+                              ? 'bg-[#1A2234]/95 border-[#FFD700] text-[#FFD700] font-bold'
                               : item.importance === 'climb'
-                              ? 'bg-stone-950/92 border-rose-400 text-stone-100'
+                              ? 'bg-[#121824]/95 border-rose-400 text-slate-100'
                               : item.importance === 'attack' || item.importance === 'breakaway'
-                              ? 'bg-stone-950/92 border-amber-500 text-amber-200'
-                              : 'bg-stone-950/90 border-stone-600 text-stone-200';
+                              ? 'bg-[#121824]/95 border-[#00E5FF] text-[#00E5FF]'
+                              : 'bg-[#121824]/92 border-[#3A4D73] text-slate-200';
                           return (
                             <div
                               key={item.id}
@@ -3426,13 +3462,13 @@ export default function App() {
 
                   {/* Right: Next Banner Countdown */}
                   <div className="flex items-center gap-1.5 shrink-0 max-w-[310px]">
-                    <div className="bg-stone-950/92 text-stone-200 text-[11px] font-mono px-2.5 py-1 border border-stone-700 flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
-                      <span className="text-stone-400 shrink-0">NEXT:</span>
+                    <div className="bg-[#121824]/95 text-slate-200 text-[11px] font-mono px-2.5 py-1 border border-[#2C3B59] flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
+                      <span className="text-[#FFD700] shrink-0">NEXT:</span>
                       <span className={`font-bold shrink-0 ${nextBadgeColor}`}>
                         {nextIcon} {nextLabelType}
                       </span>
                       {nextName && (
-                        <span className="text-stone-300 truncate max-w-[92px]" title={nextName}>
+                        <span className="text-slate-300 truncate max-w-[92px]" title={nextName}>
                           {nextName}
                         </span>
                       )}
@@ -3443,8 +3479,8 @@ export default function App() {
                           {milestone.pointsBadgeText}
                         </span>
                       )}
-                      <span className="text-stone-600 shrink-0">·</span>
-                      <b className="text-white tabular-nums shrink-0">{nextDistText}</b>
+                      <span className="text-[#2C3B59] shrink-0">·</span>
+                      <b className="text-[#00E5FF] tabular-nums shrink-0">{nextDistText}</b>
                     </div>
                   </div>
                 </div>
@@ -3532,12 +3568,12 @@ export default function App() {
 
             {/* Slide-out Live Finishers Drawer */}
             {showLiveFinishersOverlay && finishersState.length > 0 && (
-              <div className="absolute top-[6.75rem] left-1/2 -translate-x-1/2 w-72 max-h-[60%] bg-stone-950/95 border-2 border-amber-500 p-2 overflow-y-auto text-amber-100 font-mono text-[11px] z-30 shadow-lg">
-                <div className="flex items-center justify-between border-b border-amber-800 pb-1 mb-1.5">
-                  <span className="font-pixel text-[11px] text-amber-400">🏁 STAGE FINISHERS</span>
+              <div className="absolute top-[6.75rem] left-1/2 -translate-x-1/2 w-72 max-h-[60%] bg-[#121824]/95 border-2 border-[#FFD700] p-2 overflow-y-auto text-slate-100 font-mono text-[11px] z-30 shadow-lg">
+                <div className="flex items-center justify-between border-b border-[#2C3B59] pb-1 mb-1.5">
+                  <span className="font-pixel text-[11px] text-[#FFD700]">🏁 STAGE FINISHERS</span>
                   <button
                     onClick={() => setShowLiveFinishersOverlay(false)}
-                    className="text-stone-400 hover:text-white text-sm px-1 cursor-pointer"
+                    className="text-slate-400 hover:text-white text-sm px-1 cursor-pointer"
                   >
                     ✕
                   </button>
@@ -3548,12 +3584,12 @@ export default function App() {
                       key={f.riderId}
                       className={`flex items-center justify-between px-1.5 py-0.5 ${
                         f.isPlayer
-                          ? 'bg-amber-600/40 text-amber-200 font-bold border border-amber-500'
-                          : 'bg-stone-900/60'
+                          ? 'bg-[#243049] text-[#FFD700] font-bold border border-[#FFD700]'
+                          : 'bg-[#0B0F1A]/80'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 truncate">
-                        <span className="w-4 text-center font-bold text-amber-400">
+                        <span className="w-4 text-center font-bold text-[#FFD700]">
                           {f.rank === 1 ? '🥇' : f.rank === 2 ? '🥈' : f.rank === 3 ? '🥉' : `${f.rank}.`}
                         </span>
                         <span
@@ -3562,7 +3598,7 @@ export default function App() {
                         />
                         <span className="truncate">{f.lastName || f.name}</span>
                       </div>
-                      <span className="font-mono text-[11px] text-stone-300 ml-1 flex-shrink-0 tabular-nums">
+                      <span className="font-mono text-[11px] text-[#00E5FF] ml-1 flex-shrink-0 tabular-nums">
                         {f.deltaText}
                       </span>
                     </div>
@@ -3580,12 +3616,12 @@ export default function App() {
             }}
             onDoubleClick={() => resetSplit()}
             title="Drag to resize Race Screen vs Course Elevation Profile · Double-click to reset"
-            className="h-2.5 my-0.5 flex-shrink-0 flex items-center justify-center cursor-row-resize bg-amber-900/20 hover:bg-amber-400 active:bg-amber-500 border-y border-amber-950/40 transition-colors group select-none"
+            className="h-2.5 my-0.5 flex-shrink-0 flex items-center justify-center cursor-row-resize bg-[#1A2234] hover:bg-[#00E5FF]/35 active:bg-[#FFD700]/50 border-y border-[#2C3B59] transition-colors group select-none"
           >
-            <div className="w-12 h-1 flex items-center justify-center gap-1 opacity-60 group-hover:opacity-100">
-              <span className="w-1.5 h-0.5 bg-amber-950"></span>
-              <span className="w-1.5 h-0.5 bg-amber-950"></span>
-              <span className="w-1.5 h-0.5 bg-amber-950"></span>
+            <div className="w-12 h-1 flex items-center justify-center gap-1 opacity-75 group-hover:opacity-100">
+              <span className="w-1.5 h-0.5 bg-[#00E5FF]"></span>
+              <span className="w-1.5 h-0.5 bg-[#E52521]"></span>
+              <span className="w-1.5 h-0.5 bg-[#FFD700]"></span>
             </div>
           </div>
 

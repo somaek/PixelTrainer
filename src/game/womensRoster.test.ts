@@ -153,7 +153,7 @@ test('Team Rating (Top 5 Sum) works identically and sorts teams descending for b
   // Verify ranked #1 Women's team matches highest top-5 sum
   const womensSummaries = getWorldTourTeamSummaries(5, 'womens');
   assert.equal(womensSummaries[0].teamName, 'CANYON//SRAM');
-  assert.ok(womensSummaries[0].top5SumRating > 350);
+  assert.ok(womensSummaries[0].top5SumRating > 320);
 });
 
 test('Womens team color palettes cover all 28 CSV teams without clashing on the road', () => {

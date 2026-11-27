@@ -170,12 +170,12 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
   return (
     <div
       data-testid="elevation-profile-container"
-      className="pixel-box p-1 sm:p-1.5 bg-amber-50 rounded-none text-stone-900 flex flex-col h-full overflow-hidden"
+      className="pixel-box-navy p-1 sm:p-1.5 rounded-none text-slate-100 flex flex-col h-full overflow-hidden"
     >
       {/* Simplified Click-to-Zoom SVG Elevation Chart */}
       <div
         data-testid="elevation-profile-chart"
-        className={`relative w-full bg-stone-900 border border-amber-950 overflow-hidden flex-1 min-h-[50px] ${
+        className={`relative w-full bg-[#0B0F1A] border border-[#2C3A57] overflow-hidden flex-1 min-h-[50px] ${
           isZoomed ? 'cursor-zoom-out' : 'cursor-zoom-in'
         }`}
       >
@@ -532,10 +532,10 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
         {/* Compact Zoom / Gradient Key Corner Overlay */}
         <div
           data-testid="elevation-zoom-indicator"
-          className="absolute top-1 left-1 bg-stone-950/80 text-stone-300 text-[10px] font-mono px-1.5 py-0.5 border border-stone-700/80 pointer-events-none flex items-center gap-1.5 tabular-nums"
+          className="absolute top-1 left-1 bg-[#121824]/90 text-slate-300 text-[10px] font-mono px-1.5 py-0.5 border border-[#2C3A57] pointer-events-none flex items-center gap-1.5 tabular-nums"
         >
           {isZoomed ? (
-            <span className="text-amber-300 font-bold">
+            <span className="text-[#FFD700] font-bold">
               🔍 ZOOMED ({viewStartKm.toFixed(1)}–{viewEndKm.toFixed(1)} km · {activeSector.name}) · Click for full
             </span>
           ) : (
@@ -556,19 +556,19 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                 <span className="w-2 h-2 bg-red-500 inline-block" />
                 <span>Steep</span>
               </span>
-              <span className="text-stone-400 hidden sm:inline">· Click to zoom sectors</span>
+              <span className="text-slate-400 hidden sm:inline">· Click to zoom sectors</span>
             </>
           )}
         </div>
 
         {/* Hover Readout Tooltip */}
         {hoverData && (
-          <div className="absolute top-1 right-1 bg-stone-950/90 text-amber-200 text-[11px] font-mono px-1.5 py-0.5 border border-amber-700 pointer-events-none shadow-sm tabular-nums">
-            <span>{hoverData.km.toFixed(1)}km</span> · <span>{hoverData.ele}m</span> ·{' '}
+          <div className="absolute top-1 right-1 bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-[#00E5FF]/60 pointer-events-none shadow-sm tabular-nums">
+            <span className="text-[#00E5FF]">{hoverData.km.toFixed(1)}km</span> · <span>{hoverData.ele}m</span> ·{' '}
             <span className={hoverData.grade > 5 ? 'text-red-400 font-bold' : hoverData.grade < 0 ? 'text-sky-400' : 'text-emerald-400'}>
               {hoverData.grade > 0 ? `+${hoverData.grade}` : hoverData.grade}%
             </span>
-            {hoverData.sectorName && <span className="text-stone-400"> · {hoverData.sectorName}</span>}
+            {hoverData.sectorName && <span className="text-slate-400"> · {hoverData.sectorName}</span>}
           </div>
         )}
       </div>

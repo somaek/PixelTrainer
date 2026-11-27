@@ -4,6 +4,14 @@
   :root {
     --pixel-font: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
     --silkscreen-font: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+    --cp-navy: #121824;
+    --cp-navy-surface: #1A2234;
+    --cp-navy-border: #2C3B59;
+    --cp-ink: #070B14;
+    --cp-gold: #FFD700;
+    --cp-orange: #FF5500;
+    --cp-cyan: #00E5FF;
+    --cp-red: #E52521;
   }
 }
 
@@ -23,46 +31,97 @@
     font-family: 'DejaVu Sans', system-ui, sans-serif;
   }
 
-  /* tactile pixel borders and shadows */
+  /* Tactile 16-bit pixel borders & shadows (light paper surface for dense data modals) */
   .pixel-box {
-    border: 3px solid #3d2314;
-    box-shadow: 3px 3px 0px #21130a;
-    background-color: #fff9ea;
+    border: 3px solid #121824;
+    box-shadow: 3px 3px 0px #070b14;
+    background-color: #f8fafc;
   }
 
   .pixel-box-sm {
-    border: 2px solid #3d2314;
-    box-shadow: 2px 2px 0px #21130a;
-    background-color: #fff9ea;
+    border: 2px solid #121824;
+    box-shadow: 2px 2px 0px #070b14;
+    background-color: #f8fafc;
+  }
+
+  /* Deep retro navy arcade surfaces matching the Chasse Patate logo */
+  .pixel-box-navy {
+    border: 3px solid #2c3b59;
+    box-shadow: 4px 4px 0px #070b14;
+    background-color: #1a2234;
+    color: #f1f5f9;
+  }
+
+  .pixel-box-navy-sm {
+    border: 2px solid #2c3b59;
+    box-shadow: 2px 2px 0px #070b14;
+    background-color: #121824;
+    color: #f1f5f9;
   }
 
   .pixel-box-gold {
-    border: 3px solid #78350f;
-    box-shadow: 3px 3px 0px #451a03;
-    background: linear-gradient(180deg, #fef3c7 0%, #fde68a 100%);
+    border: 3px solid #b45309;
+    box-shadow: 3px 3px 0px #070b14;
+    background: linear-gradient(180deg, #ffd700 0%, #ff9900 100%);
   }
 
   .pixel-box-dark {
-    border: 3px solid #1c1917;
-    box-shadow: 3px 3px 0px #0c0a09;
-    background-color: #292524;
-    color: #f5f5f4;
+    border: 3px solid #2c3b59;
+    box-shadow: 3px 3px 0px #070b14;
+    background-color: #1a2234;
+    color: #f1f5f9;
+  }
+
+  /* Signature Chasse Patate 3-band racing stripe (Cyan / Red / Gold) */
+  .racing-stripe-bar {
+    height: 6px;
+    width: 100%;
+    background: linear-gradient(
+      180deg,
+      #00e5ff 0%,
+      #00e5ff 33.33%,
+      #e52521 33.33%,
+      #e52521 66.66%,
+      #ffd700 66.66%,
+      #ffd700 100%
+    );
+  }
+
+  /* Subtle 16-bit checkered flag micro-divider */
+  .checkered-divider {
+    height: 8px;
+    width: 100%;
+    background-color: #121824;
+    background-image:
+      linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+      linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+      linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+    background-size: 8px 8px;
+    background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+  }
+
+  .cp-gold-heading {
+    background: linear-gradient(180deg, #ffd700 0%, #ff8c00 65%, #ff5500 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
   }
 
   .pixel-btn {
-    border: 2px solid #3d2314;
-    box-shadow: 2px 2px 0px #21130a;
-    transition: all 0.05s ease;
+    border: 2px solid #070b14;
+    box-shadow: 2px 2px 0px #070b14;
+    transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease, border-color 0.12s ease;
   }
 
   .pixel-btn:hover:not(:disabled) {
     transform: translate(-1px, -1px);
-    box-shadow: 3px 3px 0px #21130a;
+    box-shadow: 3px 3px 0px #070b14;
   }
 
   .pixel-btn:active:not(:disabled) {
     transform: translate(2px, 2px);
-    box-shadow: 0px 0px 0px #21130a;
+    box-shadow: 0px 0px 0px #070b14;
   }
 
   .pixel-btn:disabled {
@@ -72,6 +131,7 @@
 
   .pixelated {
     image-rendering: -moz-crisp-edges;
+    image-rendering: crisp-edges;
     image-rendering: pixelated;
   }
 }

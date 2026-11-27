@@ -36,7 +36,7 @@ export const PHENOTYPE_RULES: Record<string, PhenotypeRule> = {
     "glycogenBonus": 0.1,
     "sprintBonus": 0.25,
     "wPrimeBonus": 0.1,
-    "cdaReduction": 0.05,
+    "cdaReduction": 0,
     "ratingBonus": 2.5,
     "tendency": "Conserves Energy, attacks near the end of long climbs"
   },
@@ -85,7 +85,7 @@ export const PHENOTYPE_RULES: Record<string, PhenotypeRule> = {
     "name": "Time Trialist",
     "glycogenBonus": 0.2,
     "sprintBonus": 0,
-    "wPrimeBonus": -0.15,
+    "wPrimeBonus": -0.05,
     "cdaReduction": 0.05,
     "ratingBonus": 2.5,
     "tendency": "Prefers chase to attacking. Will do a longer attack with 5-10km to go"
@@ -410,7 +410,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "21 September 1998",
     "age": 27,
     "phenotype": "GC/Climber/Puncheur/Classics",
-    "criticalPower": 440,
+    "criticalPower": 434,
     "weightKg": 65
   },
   {
@@ -421,7 +421,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "25 January 2000",
     "age": 25,
     "phenotype": "GC/Time Trialist/Climber/Classics",
-    "criticalPower": 398,
+    "criticalPower": 406,
     "weightKg": 61
   },
   {
@@ -431,7 +431,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "MEX",
     "dob": "27 November 2003",
     "age": 22,
-    "phenotype": "GC/Climber/Puncheur/Time Trialist",
+    "phenotype": "GC/Climber/Puncheur",
     "criticalPower": 412,
     "weightKg": 64
   },
@@ -498,7 +498,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "23 August 1999",
     "age": 26,
     "phenotype": "Climber/GC/Puncheur/Cross",
-    "criticalPower": 396,
+    "criticalPower": 388,
     "weightKg": 63
   },
   {
@@ -509,7 +509,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "19 January 1995",
     "age": 30,
     "phenotype": "Classics/Cross/MTB/Puncheur",
-    "criticalPower": 442,
+    "criticalPower": 460,
     "weightKg": 75
   },
   {
@@ -519,7 +519,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "15 September 1994",
     "age": 31,
-    "phenotype": "Classics/Sprinter/Cross/Time Trialist",
+    "phenotype": "Classics/Cross/Sprinter/Time Trialist",
     "criticalPower": 455,
     "weightKg": 78
   },
@@ -707,8 +707,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "1 July 1999",
     "age": 26,
     "phenotype": "GC/Classics/Climber",
-    "criticalPower": 412,
-    "weightKg": 65
+    "criticalPower": 432,
+    "weightKg": 70
   },
   {
     "id": "pro-enric-mas",
@@ -739,7 +739,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "30 October 1992",
     "age": 33,
-    "phenotype": "Sprinter/Cross/Lead-out",
+    "phenotype": "Sprinter/Cross",
     "criticalPower": 408,
     "weightKg": 74
   },
@@ -762,7 +762,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "17 October 2001",
     "age": 24,
     "phenotype": "Sprinter",
-    "criticalPower": 405,
+    "criticalPower": 412,
     "weightKg": 72
   },
   {
@@ -817,7 +817,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "29 October 1989",
     "age": 36,
     "phenotype": "GC/Climber/Puncheur",
-    "criticalPower": 415,
+    "criticalPower": 405,
     "weightKg": 65
   },
   {
@@ -849,7 +849,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "25 July 1996",
     "age": 29,
-    "phenotype": "Time Trialist/Rouleur/Classics",
+    "phenotype": "Time Trialist/Track/Classics",
     "criticalPower": 480,
     "weightKg": 82
   },
@@ -860,7 +860,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Lead-out",
+    "phenotype": "Sprinter",
     "criticalPower": 402,
     "weightKg": 75
   },
@@ -1003,7 +1003,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1 October 2000",
     "age": 25,
-    "phenotype": "Sprinter/Track/Lead-out",
+    "phenotype": "Sprinter/Track",
     "criticalPower": 472,
     "weightKg": 84
   },
@@ -2060,7 +2060,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "13 June 1993",
     "age": 32,
     "phenotype": "Sprinter/Time Trialist",
-    "criticalPower": 475,
+    "criticalPower": 455,
     "weightKg": 89
   },
   {
@@ -2818,7 +2818,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POR",
     "dob": "5 August 1998",
     "age": 27,
-    "phenotype": "GC/Climber",
+    "phenotype": "GC/Climber/Time Trialist",
     "criticalPower": 402,
     "weightKg": 63
   },
@@ -3776,7 +3776,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "15 February 2004",
     "age": 21,
     "phenotype": "Time Trialist",
-    "criticalPower": 466,
+    "criticalPower": 474,
     "weightKg": 79
   },
   {
@@ -5194,7 +5194,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "12 November 2002",
     "age": 23,
-    "phenotype": "Puncheur",
+    "phenotype": "Puncheur/Cross",
     "criticalPower": 390,
     "weightKg": 64
   },

@@ -1268,8 +1268,11 @@ export function updateGroupPacelines(
           if (isGroupRide) {
             const orderMeta = getGroupRideOrderMeta(playerTeamOrder);
             const pullLabel = formatGroupRidePullDuration(resolvedGroupRidePullSec);
-            if (tryClaimRaceComment(allRiders, `${pullLabel} pull (${orderMeta.label})!`)) {
-              nextPuller.recentSpeech = `${pullLabel} pull (${orderMeta.label})!`;
+            const pullSpeech = orderMeta.matchPlayerSpeed
+              ? 'Warmup pace!'
+              : `${pullLabel} pull (${orderMeta.label})!`;
+            if (tryClaimRaceComment(allRiders, pullSpeech)) {
+              nextPuller.recentSpeech = pullSpeech;
               nextPuller.recentSpeechTimer = 2.0;
             }
             tryApplyDirectStatusEmoji(nextPuller, '🚴', 1.6, 25.0);

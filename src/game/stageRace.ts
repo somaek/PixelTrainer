@@ -32,6 +32,7 @@ import {
   getResolvedPlayerRiderIdInSelection,
   getTeamRoleForSlot,
   inferDivisionFromRiderId,
+  MAX_SPRINT_MULTIPLIER,
   randomizeStartingGrid,
   resolveCanonicalRiderId,
 } from './roster.ts';
@@ -348,6 +349,9 @@ export function resolveDefaultThemeForRouteContext(hints?: {
   }
   if (/tdff|tour[\s_-]*de[\s_-]*france|ventoux|lausanne|gen[eè]ve|poligny|dijon|beaujolais|tournon|b[eé]doin|syens|aubonne|chapois|chiroubles|tou[eë]t/i.test(hay)) {
     return 'france';
+  }
+  if (/al[\s_-]*ula|saudi|\buae\b|abu[\s_-]*dhabi|dubai|sharjah|jebel[\s_-]*hafeet|jebel[\s_-]*jais|\boman\b|muscat|qatar|doha|bahrain|neom|riyadh|diriyah|wadi[\s_-]*rum|petra|middle[\s_-]*east/i.test(hay)) {
+    return 'middleeast';
   }
   return undefined;
 }
@@ -1282,7 +1286,8 @@ export function buildCourseRouteFromGpxXml(
     contextTheme === 'croatia' ||
     contextTheme === 'poyang' ||
     contextTheme === 'poland' ||
-    contextTheme === 'france'
+    contextTheme === 'france' ||
+    contextTheme === 'middleeast'
       ? detectedSectors.map((sector) => ({ ...sector, theme: contextTheme }))
       : detectedSectors;
 
@@ -1420,7 +1425,8 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
     stageTheme === 'croatia' ||
     stageTheme === 'poyang' ||
     stageTheme === 'poland' ||
-    stageTheme === 'france'
+    stageTheme === 'france' ||
+    stageTheme === 'middleeast'
   ) {
     built = {
       ...built,
@@ -1765,7 +1771,7 @@ export function instantiateStagePelotonFromRoster(
       criticalPower: def.criticalPower,
       wPrimeMax: def.wPrimeMax,
       cdaBase: def.cdaBase,
-      maxSprintPower: def.maxSprintPower,
+      maxSprintPower: Math.min(def.maxSprintPower, Math.round(def.criticalPower * MAX_SPRINT_MULTIPLIER)),
       glycogenMultiplier: def.glycogenMultiplier,
       rating: def.rating,
       compoundScore: def.compoundScore,
@@ -2289,7 +2295,7 @@ export function restoreMidStageRiders(
       criticalPower: def.criticalPower,
       wPrimeMax: def.wPrimeMax,
       cdaBase: def.cdaBase,
-      maxSprintPower: def.maxSprintPower,
+      maxSprintPower: Math.min(def.maxSprintPower, Math.round(def.criticalPower * MAX_SPRINT_MULTIPLIER)),
       glycogenMultiplier: def.glycogenMultiplier,
       rating: def.rating,
       compoundScore: def.compoundScore,

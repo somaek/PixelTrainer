@@ -8,8 +8,10 @@ import assert from 'node:assert/strict';
 import {
   GROUP_RIDE_COMPANION_PRESETS,
   GROUP_RIDE_DEFAULT_COMPANIONS,
+  GROUP_RIDE_DEFAULT_ORDER,
   GROUP_RIDE_MAX_PULL_DURATION_SEC,
   GROUP_RIDE_MIN_PULL_DURATION_SEC,
+  GROUP_RIDE_ORDER_OPTIONS,
   GROUP_RIDE_PULL_DURATION_SEC,
   GROUP_RIDE_REGROUP_DELAY_SEC,
   GROUP_RIDE_REGROUP_FRONT_Z1_RATIO,
@@ -17,7 +19,9 @@ import {
   GROUP_RIDE_TEAM_SIZE,
   clampGroupRidePullDuration,
   computeGroupRidePullWatts,
+  computeGroupRideWarmupMatchWatts,
   formatGroupRidePullDuration,
+  getGroupRideOrderForShortcut,
   getGroupRideOrderMeta,
   getGroupRidePullMultiplier,
   selectClosestRatingTeammates,
@@ -100,21 +104,36 @@ test('createConfiguredPeloton with makeup=group-ride spawns 9 same-team riders (
   assert.equal(playerRiders[0].name, playerPro.name);
 });
 
-test('Group Ride order multipliers and wattage computations map keys 1-4 accurately', () => {
+test('Group Ride order multipliers, defaults, and shortcuts map keys 1-5 accurately', () => {
   const sampleRider = { criticalPower: 400, maxSprintPower: 1100 };
 
+  assert.equal(GROUP_RIDE_DEFAULT_ORDER, 'warmup');
+  assert.equal(GROUP_RIDE_ORDER_OPTIONS.length, 5);
+  assert.equal(getGroupRideOrderMeta(undefined).order, 'warmup');
+
+  assert.equal(getGroupRideOrderForShortcut('1'), 'warmup');
+  assert.equal(getGroupRideOrderMeta('warmup').label, 'Warmup / Cooldown');
+  assert.equal(getGroupRideOrderMeta('warmup').hudZoneBadge, 'WARMUP');
+  assert.equal(getGroupRideOrderMeta('warmup').matchPlayerSpeed, true);
+  assert.equal(getGroupRidePullMultiplier('warmup'), 0.60);
+  assert.equal(computeGroupRidePullWatts(sampleRider, 'warmup'), 240);
+
+  assert.equal(getGroupRideOrderForShortcut('2'), 'work');
   assert.equal(getGroupRidePullMultiplier('work'), 0.75);
   assert.equal(computeGroupRidePullWatts(sampleRider, 'work'), 300);
   assert.equal(getGroupRideOrderMeta('work').label, 'Easy Z2');
 
+  assert.equal(getGroupRideOrderForShortcut('3'), 'sit-in');
   assert.equal(getGroupRidePullMultiplier('sit-in'), 0.90);
   assert.equal(computeGroupRidePullWatts(sampleRider, 'sit-in'), 360);
   assert.equal(getGroupRideOrderMeta('sit-in').label, 'Tempo');
 
+  assert.equal(getGroupRideOrderForShortcut('4'), 'chase');
   assert.equal(getGroupRidePullMultiplier('chase'), 1.00);
   assert.equal(computeGroupRidePullWatts(sampleRider, 'chase'), 400);
   assert.equal(getGroupRideOrderMeta('chase').label, 'Threshold');
 
+  assert.equal(getGroupRideOrderForShortcut('5'), 'break');
   assert.equal(getGroupRidePullMultiplier('break'), 1.15);
   assert.equal(computeGroupRidePullWatts(sampleRider, 'break'), 460);
   assert.equal(getGroupRideOrderMeta('break').label, 'TTT');
@@ -383,3 +402,154 @@ test('Group Training Ride activates Regroup Mode after >30s split (front group -
   assert.equal(sReunited.justResolved, true);
   assert.equal(sReunited.splitTimerSec, 0);
 });
+
+test('Warmup / Cooldown mode matches a live player across slow warmup, ramp-up, and 0W cooldown', () => {
+  const sampleAi = {
+    speed: 7.0,
+    distance: 1004,
+    weightKg: 70,
+    bikeWeightKg: 8,
+    currentGradient: 0,
+    cdaBase: 0.31,
+    draftBenefit: 0,
+    criticalPower: 380,
+    maxSprintPower: 1100,
+    isBonked: false,
+  };
+
+  // Direct physics helper checks:
+  // 1) Slow player at 7.0 m/s (~25 km/h) -> gentle wattage well below Z2 (75% of 380W = 285W)
+  const steadySlowWatts = computeGroupRideWarmupMatchWatts({
+    rider: sampleAi,
+    player: { speed: 7.0, distance: 1000, power: 110 },
+    groupSize: 6,
+  });
+  assert.ok(
+    steadySlowWatts >= 60 && steadySlowWatts <= 150,
+    `Expected gentle steady warmup watts around 100W at 25 km/h, got ${steadySlowWatts}W`
+  );
+
+  // 2) Player coasting to a stop -> AI drops cleanly to 0W
+  const coastWatts = computeGroupRideWarmupMatchWatts({
+    rider: { ...sampleAi, speed: 5.5, distance: 1005 },
+    player: { speed: 1.8, distance: 1000, power: 0 },
+    groupSize: 6,
+  });
+  assert.equal(coastWatts, 0, 'AI should coast at 0W when player stops pedaling');
+
+  // 3) Player accelerates ahead -> AI raises power to catch back up
+  const catchUpWatts = computeGroupRideWarmupMatchWatts({
+    rider: { ...sampleAi, speed: 8.0, distance: 990 },
+    player: { speed: 10.5, distance: 1000, power: 290 },
+    groupSize: 6,
+  });
+  assert.ok(
+    catchUpWatts > steadySlowWatts + 120,
+    `Expected catch-up power (${catchUpWatts}W) to exceed slow steady power (${steadySlowWatts}W)`
+  );
+
+  // Full multi-phase physics simulation with a live trainer-controlled player + 5 AI teammates
+  const mensRoster = getRosterForDivision('mens');
+  const playerPro = mensRoster.find((r) => r.name.includes('Pogačar')) || mensRoster[0];
+  const teamIds = mensRoster.filter((r) => r.team === playerPro.team).slice(0, 6).map((r) => r.id);
+
+  const riders = createConfiguredPeloton({
+    division: 'mens',
+    makeup: 'group-ride',
+    playerRiderId: playerPro.id,
+    groupRideRiderIds: teamIds,
+  });
+  riders.forEach((r, idx) => {
+    r.distance = 1000 - idx * 2.0;
+    r.speed = 6.5;
+    r.currentGradient = 0;
+    if (r.isPlayer) {
+      r.isTrainerControlled = true;
+    }
+  });
+
+  const player = riders.find((r) => r.isPlayer)!;
+  const aiTeammates = riders.filter((r) => !r.isPlayer);
+  const neutralCar = createInactiveNeutralPaceCar();
+  let groups = partitionPelotonGroups(riders, []);
+  const dt = 0.25;
+
+  const stepPhase = (seconds: number, playerWatts: number) => {
+    const steps = Math.round(seconds / dt);
+    for (let s = 0; s < steps; s++) {
+      groups = partitionPelotonGroups(riders, groups);
+      updateAllRidersDraft(riders);
+      updateGroupPacelines(groups, riders, dt, 'warmup', 30);
+
+      for (const r of riders) {
+        if (r.isPlayer) {
+          r.power = playerWatts;
+          r.targetPower = playerWatts;
+          r.posture = 'hoods';
+        } else {
+          const ai = updateAiRiderDecisions(r, riders, groups, dt, 'warmup', [], neutralCar);
+          r.targetRole = ai.role;
+          r.posture = ai.posture;
+          r.power = ai.targetPower;
+        }
+        const phys = stepPhysics({
+          speedMps: r.speed,
+          powerWatts: r.power,
+          totalMassKg: r.weightKg + r.bikeWeightKg,
+          gradient: 0,
+          cdaBase: r.cdaBase,
+          draftReduction: r.draftBenefit,
+          posture: r.posture,
+          dtSeconds: dt,
+        });
+        r.speed = phys.nextSpeedMps;
+        r.distance += phys.distanceTraveledMeters;
+      }
+    }
+  };
+
+  // Phase 1: Easy 110W warmup spin (25s) — group matches player's slow speed & stays unified
+  stepPhase(25, 110);
+  const avgAiSpeedPhase1 =
+    aiTeammates.reduce((acc, r) => acc + r.speed, 0) / aiTeammates.length;
+  assert.ok(
+    Math.abs(avgAiSpeedPhase1 - player.speed) <= 0.8,
+    `Phase 1 (easy warmup): AI avg speed (${(avgAiSpeedPhase1 * 3.6).toFixed(1)} km/h) should match player (${(player.speed * 3.6).toFixed(1)} km/h)`
+  );
+  assert.equal(groups.length, 1, 'Group should remain together during slow warmup');
+
+  // Phase 2: Player ramps up to 310W (25s) — group speeds up smoothly to match player
+  stepPhase(25, 310);
+  const avgAiSpeedPhase2 =
+    aiTeammates.reduce((acc, r) => acc + r.speed, 0) / aiTeammates.length;
+  assert.ok(
+    avgAiSpeedPhase2 > avgAiSpeedPhase1 + 2.0,
+    `Phase 2 (ramp-up): AI avg speed should increase noticeably (${(avgAiSpeedPhase1 * 3.6).toFixed(1)} -> ${(avgAiSpeedPhase2 * 3.6).toFixed(1)} km/h)`
+  );
+  assert.ok(
+    Math.abs(avgAiSpeedPhase2 - player.speed) <= 0.9,
+    `Phase 2 (ramp-up): AI avg speed (${(avgAiSpeedPhase2 * 3.6).toFixed(1)} km/h) should track player (${(player.speed * 3.6).toFixed(1)} km/h)`
+  );
+  assert.equal(groups.length, 1, 'Group should stay together during ramp-up');
+
+  // Phase 3: Player coasts at 0W cooldown (20s) — group eases off and slows down with player
+  stepPhase(20, 0);
+  const avgAiSpeedPhase3 =
+    aiTeammates.reduce((acc, r) => acc + r.speed, 0) / aiTeammates.length;
+  assert.ok(
+    avgAiSpeedPhase3 < avgAiSpeedPhase2 - 2.0,
+    `Phase 3 (cooldown): AI avg speed should drop cleanly (${(avgAiSpeedPhase2 * 3.6).toFixed(1)} -> ${(avgAiSpeedPhase3 * 3.6).toFixed(1)} km/h)`
+  );
+  assert.ok(
+    Math.abs(avgAiSpeedPhase3 - player.speed) <= 1.0,
+    `Phase 3 (cooldown): AI avg speed (${(avgAiSpeedPhase3 * 3.6).toFixed(1)} km/h) should slow with player (${(player.speed * 3.6).toFixed(1)} km/h)`
+  );
+  const maxDistFromPlayer = Math.max(
+    ...aiTeammates.map((r) => Math.abs(r.distance - player.distance))
+  );
+  assert.ok(
+    maxDistFromPlayer <= 25,
+    `All teammates should stay close to player during cooldown (max gap ${maxDistFromPlayer.toFixed(1)}m)`
+  );
+});
+

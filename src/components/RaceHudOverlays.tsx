@@ -122,14 +122,14 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       {/* RIGHT-HAND GROUPS & TIME GAPS LADDER */}
       <div
         data-testid="hud-group-gaps"
-        className="absolute top-14 right-2.5 z-10 w-[232px] sm:w-[260px] bg-stone-950/92 border-2 border-stone-700 px-2.5 py-2 font-mono shadow-lg select-none"
+        className="absolute top-14 right-2.5 z-10 w-[232px] sm:w-[260px] bg-[#121824]/95 border-2 border-[#2C3B59] px-2.5 py-2 font-mono shadow-lg select-none"
       >
-        <div className="border-b border-stone-800 pb-1.5 mb-1.5">
+        <div className="border-b border-[#2C3B59] pb-1.5 mb-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#FFD700]">
               {isGroupRide ? 'Training Paceline' : 'Groups & Time Gaps'}
             </span>
-            <span className="text-[11px] text-stone-400 shrink-0 tabular-nums">
+            <span className="text-[11px] text-[#00E5FF] shrink-0 tabular-nums">
               {isGroupRide
                 ? activePullerSecsLeft !== null
                   ? `PULL ${activePullerSecsLeft}s / ${pullDurationLabel}`
@@ -138,12 +138,12 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             </span>
           </div>
           <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] tabular-nums">
-            <span className="text-stone-400 uppercase tracking-wide">
+            <span className="text-slate-400 uppercase tracking-wide">
               {isGroupRide ? 'Ride Time' : 'Race Time'}
             </span>
             <span
               data-testid="hud-race-elapsed-time"
-              className="text-stone-100 font-bold tracking-wider"
+              className="text-white font-bold tracking-wider"
             >
               {formatRaceElapsedTime(elapsedSeconds)}
             </span>
@@ -152,7 +152,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
         <div className="flex flex-col text-[13px] leading-tight">
           {ladder.length === 0 ? (
-            <div className="text-stone-400 text-xs py-1">Peloton together</div>
+            <div className="text-slate-400 text-xs py-1">Peloton together</div>
           ) : (
             ladder.map((entry) => {
               if (entry.kind === 'ellipsis') {
@@ -161,7 +161,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     key={entry.key}
                     data-testid="hud-group-ellipsis"
                     title={`${entry.hiddenGroupCount} group${entry.hiddenGroupCount > 1 ? 's' : ''} hidden (Groups ${entry.fromGroupNumber}–${entry.toGroupNumber})`}
-                    className="pl-2 py-0.5 text-[13px] font-bold text-stone-500 tracking-widest"
+                    className="pl-2 py-0.5 text-[13px] font-bold text-slate-500 tracking-widest"
                   >
                     …
                   </div>
@@ -171,7 +171,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
               return (
                 <React.Fragment key={entry.groupId}>
                   {entry.intervalConnectorText && (
-                    <div className="pl-2 py-0.5 text-xs text-stone-400 font-mono">
+                    <div className="pl-2 py-0.5 text-xs text-slate-400 font-mono">
                       {entry.intervalConnectorText}
                     </div>
                   )}
@@ -192,13 +192,13 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     }
                     className={`w-full text-left px-1.5 py-1 flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
                       entry.isPlayerGroup
-                        ? 'bg-amber-950/90 border border-amber-400 text-amber-200 font-bold'
-                        : 'border border-transparent hover:border-stone-700 hover:bg-stone-900 text-stone-200 font-normal'
+                        ? 'bg-[#1A2234] border border-[#FFD700] text-[#FFD700] font-bold'
+                        : 'border border-transparent hover:border-[#2C3B59] hover:bg-[#1A2234] text-slate-200 font-normal'
                     }`}
                   >
                     <span className="truncate">{entry.labelText}</span>
                     {entry.isPlayerGroup && (
-                      <span className="shrink-0 text-[10.5px] px-1 py-0.5 bg-amber-400 text-stone-950 font-bold uppercase">
+                      <span className="shrink-0 text-[10.5px] px-1 py-0.5 bg-[#FFD700] text-[#121824] font-bold uppercase">
                         YOU
                       </span>
                     )}
@@ -210,18 +210,22 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT UNDER-THE-ROAD DOCK: TEAM ORDERS [1-4] + YELL */}
+      {/* BOTTOM-RIGHT UNDER-THE-ROAD DOCK: TEAM ORDERS [1-4] / TRAINING PACE [1-5] + YELL */}
       <div
         data-testid="hud-trainer-commands"
-        className="absolute bottom-2 right-2.5 z-20 w-[360px] sm:w-[445px] lg:w-[485px] bg-stone-950/92 border-2 border-stone-700 px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5"
+        className={`absolute bottom-2 right-2.5 z-20 ${
+          isGroupRide
+            ? 'w-[490px] sm:w-[620px] lg:w-[680px]'
+            : 'w-[360px] sm:w-[445px] lg:w-[485px]'
+        } bg-[#121824]/95 border-2 border-[#2C3B59] px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
       >
-        {/* Row 1: Team Orders (Keys 1-4) + Yell / Cam Reset */}
+        {/* Row 1: Team Orders / Training Pace + Yell / Cam Reset */}
         <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <div className="flex items-center gap-1 flex-1 min-w-0">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 shrink-0 mr-0.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#FFD700] shrink-0 mr-0.5">
               {isGroupRide ? 'Pace' : 'Team'}
             </span>
-            <div className="grid grid-cols-4 gap-1 flex-1">
+            <div className={`grid ${isGroupRide ? 'grid-cols-5' : 'grid-cols-4'} gap-1 flex-1`}>
               {(isGroupRide ? GROUP_RIDE_ORDER_OPTIONS : TEAM_ORDER_OPTIONS).map((opt) => {
                 const isActive = teamOrder === opt.order;
                 const buttonLabel =
@@ -236,19 +240,19 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     data-testid={`hud-team-order-${opt.order}`}
                     onClick={() => onSetTeamOrder(opt.order)}
                     title={buttonTitle}
-                    className={`px-1.5 py-1 text-xs font-bold border transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                    className={`${isGroupRide ? 'px-1' : 'px-1.5'} py-1 text-xs font-bold border transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                       isActive
-                        ? 'bg-amber-600 border-amber-300 text-stone-950'
+                        ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
                         : enabledLook
-                        ? 'bg-stone-900 border-stone-700 text-stone-200 hover:border-amber-500/70 hover:text-amber-200'
-                        : 'bg-stone-900/60 border-stone-800 text-stone-500'
+                        ? 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                        : 'bg-[#1A2234]/60 border-[#222D44] text-slate-500'
                     }`}
                   >
                     <span
                       className={`px-1 text-[10.5px] leading-tight border ${
                         isActive
-                          ? 'bg-stone-950/20 border-stone-950/40 text-stone-950'
-                          : 'bg-stone-950 border-stone-700 text-amber-400'
+                          ? 'bg-[#121824]/20 border-[#121824]/40 text-[#121824]'
+                          : 'bg-[#121824] border-[#2C3B59] text-[#FFD700]'
                       }`}
                     >
                       {opt.shortcut}
@@ -267,7 +271,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 data-testid="hud-lap-button"
                 onClick={onTriggerLap}
                 title="Mark manual FIT Lap split [K]"
-                className="px-1.5 py-1 text-xs font-bold border bg-stone-900 hover:bg-sky-950 border-stone-700 hover:border-sky-400 text-sky-300 transition-colors cursor-pointer tabular-nums whitespace-nowrap"
+                className="px-1.5 py-1 text-xs font-bold border bg-[#1A2234] hover:bg-[#00E5FF]/20 border-[#00E5FF]/60 hover:border-[#00E5FF] text-[#00E5FF] transition-colors cursor-pointer tabular-nums whitespace-nowrap"
               >
                 ⏱️ LAP{fitLapCount > 1 ? ` (${fitLapCount})` : ''}
               </button>
@@ -280,8 +284,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 title="Shout at groupmates [Y] to pull harder in the paceline"
                 className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                   yellCooldownSec > 0
-                    ? 'bg-stone-900 border-stone-800 text-stone-600 cursor-not-allowed'
-                    : 'bg-stone-900 hover:bg-amber-950 border-stone-700 hover:border-amber-500 text-amber-300'
+                    ? 'bg-[#1A2234] border-[#222D44] text-slate-600 cursor-not-allowed'
+                    : 'bg-[#1A2234] hover:bg-[#FF5500]/25 border-[#2C3B59] hover:border-[#FFD700] text-[#FFD700]'
                 }`}
               >
                 {yellCooldownSec > 0 ? `📣 ${Math.ceil(yellCooldownSec)}s` : '📣 Yell'}
@@ -292,7 +296,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 type="button"
                 onClick={() => onSelectRiderCamera(player.id)}
                 title="Return camera to your chosen rider"
-                className="px-1.5 py-1 text-xs font-bold bg-emerald-800 hover:bg-emerald-700 border border-emerald-400 text-white cursor-pointer whitespace-nowrap"
+                className="px-1.5 py-1 text-xs font-bold bg-[#00E5FF] hover:bg-[#5CEFFF] border border-white/60 text-[#121824] cursor-pointer whitespace-nowrap"
               >
                 🎯 Focus
               </button>
@@ -304,9 +308,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         {isGroupRide && onChangeGroupRidePullDuration && (
           <div
             data-testid="hud-pull-duration-selector"
-            className="flex items-center justify-between gap-2 bg-stone-900/80 border border-stone-800 px-2 py-1 text-xs tabular-nums"
+            className="flex items-center justify-between gap-2 bg-[#1A2234] border border-[#2C3B59] px-2 py-1 text-xs tabular-nums"
           >
-            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 shrink-0">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#00E5FF] shrink-0">
               Pull Duration
             </span>
             <div className="flex items-center gap-1.5">
@@ -318,13 +322,13 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 onClick={() =>
                   onChangeGroupRidePullDuration(stepGroupRidePullDuration(pullDurationSec, -1))
                 }
-                className="w-6 h-5 flex items-center justify-center font-bold bg-stone-800 hover:bg-stone-700 disabled:opacity-35 disabled:cursor-not-allowed border border-stone-600 text-amber-300 cursor-pointer"
+                className="w-6 h-5 flex items-center justify-center font-bold bg-[#121824] hover:bg-[#25314B] disabled:opacity-35 disabled:cursor-not-allowed border border-[#2C3B59] text-[#FFD700] cursor-pointer"
               >
                 -
               </button>
               <span
                 data-testid="hud-pull-duration-value"
-                className="min-w-[4.5rem] text-center font-bold text-amber-100"
+                className="min-w-[4.5rem] text-center font-bold text-white"
               >
                 {pullDurationLabel}
               </span>
@@ -336,11 +340,11 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 onClick={() =>
                   onChangeGroupRidePullDuration(stepGroupRidePullDuration(pullDurationSec, 1))
                 }
-                className="w-6 h-5 flex items-center justify-center font-bold bg-stone-800 hover:bg-stone-700 disabled:opacity-35 disabled:cursor-not-allowed border border-stone-600 text-amber-300 cursor-pointer"
+                className="w-6 h-5 flex items-center justify-center font-bold bg-[#121824] hover:bg-[#25314B] disabled:opacity-35 disabled:cursor-not-allowed border border-[#2C3B59] text-[#FFD700] cursor-pointer"
               >
                 +
               </button>
-              <span className="text-[10.5px] text-stone-400 hidden sm:inline ml-1">
+              <span className="text-[10.5px] text-slate-400 hidden sm:inline ml-1">
                 15s–2m (15s steps)
               </span>
             </div>

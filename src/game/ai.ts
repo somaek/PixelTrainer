@@ -58,6 +58,8 @@ import {
   GROUP_RIDE_REGROUP_CHASE_Z4_RATIO,
   GROUP_RIDE_REGROUP_FRONT_Z1_RATIO,
   computeGroupRidePullWatts,
+  computeGroupRideWarmupMatchWatts,
+  getGroupRideOrderMeta,
   getGroupRidePullMultiplier,
 } from './groupRide.ts';
 
@@ -1228,7 +1230,7 @@ export function updateAiRiderDecisions(
   }
 
   // Team Group Ride (Non-Competitive Training):
-  // Single continuous 30s rotating paceline obeying Team Orders 1 (Z2 75%), 2 (Tempo 90%), 3 (Thresh 100%), 4 (TTT 115%).
+  // Single continuous rotating paceline obeying Team Orders 1 (Warmup/Cooldown speed-match), 2 (Z2 75%), 3 (Tempo 90%), 4 (Thresh 100%), 5 (TTT 115%).
   // Zero attacks, zero breakaways, zero banner sprints, zero rival chasing.
   if (rider.raceMode === 'group-ride') {
     rider.isRecoveringWPrime = false;
@@ -1245,6 +1247,68 @@ export function updateAiRiderDecisions(
         posture: 'hoods',
         role: 'recover',
       };
+    }
+
+    const orderMeta = getGroupRideOrderMeta(playerTeamOrder);
+    const isPullingNow =
+      rider.pacelinePhase === 'pulling' ||
+      (!myGroup || myGroup.riderIds.length <= 1 || !myGroup.pacelineState);
+
+    // Warmup / Cooldown mode ([1]): when a live human player is riding, teammates smoothly match the
+    // player's live speed & road position so the player can spin up or cool down freely before targeting wattage.
+    if (orderMeta.matchPlayerSpeed) {
+      const playerRider = allRiders.find((r) => r.isPlayer && !r.hasFinished);
+      if (!rider.isPlayer && playerRider && isHumanControlledRider(playerRider)) {
+        const groupSize = Math.max(1, allRiders.filter((r) => !r.hasFinished).length);
+        const sameGroupAsPlayer = Boolean(
+          myGroup && myGroup.riderIds.includes(playerRider.id)
+        );
+        const maxLeadMeters = Math.min(18, Math.max(5.0, groupSize * 2.1));
+        const maxLagMeters = Math.max(12, groupSize * 2.4);
+        const gapAheadOfPlayer = rider.distance - playerRider.distance;
+
+        const warmupPosture: AeroPosture =
+          rider.currentGradient < -0.045 && rider.speed > 15.0
+            ? 'super-tuck'
+            : isPullingNow && rider.speed > 12.2
+            ? 'drops'
+            : 'hoods';
+
+        const warmupWatts = computeGroupRideWarmupMatchWatts({
+          rider,
+          player: playerRider,
+          groupSize,
+          posture: warmupPosture,
+        });
+
+        // Puller, split-off rider, or rider outside the comfortable envelope around the player matches player directly
+        if (
+          isPullingNow ||
+          !sameGroupAsPlayer ||
+          gapAheadOfPlayer > maxLeadMeters ||
+          gapAheadOfPlayer < -maxLagMeters
+        ) {
+          return {
+            targetPower: warmupWatts,
+            posture: warmupPosture,
+            role: 'pull',
+          };
+        }
+
+        // Followers inside the player's paceline hold crisp wheel spacing while capping to player's speed when decelerating/coasting
+        const pacelineEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+        const playerSlowingOrCoasting =
+          playerRider.speed < rider.speed - 0.30 || (playerRider.power ?? 0) < 15;
+        const matchedFollowWatts = playerSlowingOrCoasting
+          ? Math.min(pacelineEval.calculatedWatts, warmupWatts)
+          : pacelineEval.calculatedWatts;
+
+        return {
+          targetPower: Math.max(0, matchedFollowWatts),
+          posture: warmupPosture,
+          role: 'pull',
+        };
+      }
     }
 
     // Group Training Ride Regroup Mode (> 30s split):
@@ -1343,10 +1407,6 @@ export function updateAiRiderDecisions(
       };
     }
 
-    const isPullingNow =
-      rider.pacelinePhase === 'pulling' ||
-      (!myGroup || myGroup.riderIds.length <= 1 || !myGroup.pacelineState);
-
     if (isPullingNow) {
       const targetPullWatts = computeGroupRidePullWatts(rider, playerTeamOrder);
       const mult = getGroupRidePullMultiplier(playerTeamOrder);
@@ -1363,7 +1423,7 @@ export function updateAiRiderDecisions(
       };
     }
 
-    // Rotating-off or following in the 30s paceline queue
+    // Rotating-off or following in the paceline queue
     const pacelineEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
     const followPosture: AeroPosture =
       rider.currentGradient < -0.045 && rider.speed > 15.0

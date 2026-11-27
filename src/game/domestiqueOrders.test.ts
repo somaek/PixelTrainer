@@ -28,15 +28,20 @@ function makeFlatRoute(totalDistanceKm = 40): CourseRoute {
   return {
     id: 'test-flat',
     name: 'Test Flat Stage',
+    description: 'Test flat route',
     totalDistanceKm,
+    totalAscentMeters: 50,
+    maxGradient: 1.0,
     sectors: [
       {
         id: 's1',
         name: 'Flat Sector',
         startKm: 0,
         endKm: totalDistanceKm,
-        gradient: 0.005,
-        surface: 'tarmac',
+        avgGradient: 0.5,
+        maxGradient: 1.0,
+        description: 'Flat tarmac test sector',
+        roadType: 'tarmac',
       },
     ],
   };
@@ -91,6 +96,8 @@ test('setPlayerRiderInSelection and syncStageRaceSaveWithTeamSelection allow pic
   const mockSave: StageRaceSaveData = {
     version: 1,
     division: 'mens',
+    phase: 'between-stages',
+    difficulty: 'normal',
     updatedAt: Date.now(),
     playerRiderId: baseSelection.riderIds[0],
     teamSelection: baseSelection,

@@ -41,7 +41,7 @@ export class AppErrorBoundary extends React.Component<
   }
 
   public componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('VeloPixel unhandled render error:', error, info);
+    console.error('Chasse Patate unhandled render error:', error, info);
   }
 
   private handleRetry = () => {
@@ -72,42 +72,45 @@ export class AppErrorBoundary extends React.Component<
     }
 
     return (
-      <div className="min-h-screen w-screen bg-[#2b1810] text-stone-900 flex items-center justify-center p-4">
-        <div className="max-w-lg w-full pixel-box p-6 bg-[#fff8e7] shadow-2xl space-y-4">
-          <div className="font-pixel text-xs text-rose-800 uppercase tracking-widest">
-            ★ RECOVERY MODE ★
-          </div>
-          <h1 className="font-pixel text-2xl text-amber-950">
-            VELOPIXEL ENCOUNTERED AN ERROR
-          </h1>
-          <p className="font-mono text-sm text-stone-700 leading-relaxed">
-            A startup or rendering error prevented the screen from loading—most often caused by stale saved course or session data in browser storage.
-          </p>
-          <div className="p-3 bg-stone-900 text-amber-200 font-mono text-xs border-2 border-amber-950 overflow-x-auto">
-            {this.state.error.message || 'Unknown application error'}
-          </div>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              type="button"
-              onClick={this.handleRetry}
-              className="pixel-btn text-xs font-pixel py-2 px-3 bg-amber-400 hover:bg-amber-300 text-stone-950 font-bold cursor-pointer"
-            >
-              RETRY RENDER
-            </button>
-            <button
-              type="button"
-              onClick={this.handleClearActiveCacheAndReload}
-              className="pixel-btn text-xs font-pixel py-2 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
-            >
-              CLEAR COURSE CACHE &amp; RELOAD
-            </button>
-            <button
-              type="button"
-              onClick={this.handleResetAllSavedDataAndReload}
-              className="pixel-btn text-xs font-pixel py-2 px-3 bg-rose-700 hover:bg-rose-600 text-white font-bold cursor-pointer"
-            >
-              RESET ALL SAVED DATA
-            </button>
+      <div className="min-h-screen w-screen bg-[#121824] text-slate-100 flex items-center justify-center p-4">
+        <div className="max-w-lg w-full pixel-box-navy overflow-hidden shadow-2xl">
+          <div className="racing-stripe-bar" />
+          <div className="p-6 space-y-4">
+            <div className="font-pixel text-xs text-[#00E5FF] uppercase tracking-widest">
+              ★ RECOVERY MODE ★
+            </div>
+            <h1 className="font-pixel text-2xl text-[#FFD700]">
+              CHASSE PATATE ENCOUNTERED AN ERROR
+            </h1>
+            <p className="font-mono text-sm text-slate-300 leading-relaxed">
+              A startup or rendering error prevented the screen from loading—most often caused by stale saved course or session data in browser storage.
+            </p>
+            <div className="p-3 bg-[#121824] text-[#FFD700] font-mono text-xs border-2 border-[#2C3B59] overflow-x-auto">
+              {this.state.error.message || 'Unknown application error'}
+            </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={this.handleRetry}
+                className="pixel-btn text-xs font-pixel py-2 px-3 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer"
+              >
+                RETRY RENDER
+              </button>
+              <button
+                type="button"
+                onClick={this.handleClearActiveCacheAndReload}
+                className="pixel-btn text-xs font-pixel py-2 px-3 bg-[#00E5FF] hover:bg-[#5CEFFF] text-[#121824] font-bold cursor-pointer"
+              >
+                CLEAR COURSE CACHE &amp; RELOAD
+              </button>
+              <button
+                type="button"
+                onClick={this.handleResetAllSavedDataAndReload}
+                className="pixel-btn text-xs font-pixel py-2 px-3 bg-[#E52521] hover:bg-[#F43F3B] text-white font-bold cursor-pointer"
+              >
+                RESET ALL SAVED DATA
+              </button>
+            </div>
           </div>
         </div>
       </div>

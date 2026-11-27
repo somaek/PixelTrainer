@@ -410,1065 +410,1068 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   return (
     <div
       data-testid="stage-race-editor-modal"
-      className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#070B14]/85 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
     >
-      <div className="max-w-6xl w-full pixel-box p-4 sm:p-5 bg-[#fff8e7] relative z-10 shadow-2xl my-auto max-h-[95vh] flex flex-col">
-        {/* Header Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-amber-950/30 mb-2.5 flex-shrink-0">
-          <div className="min-w-0">
-            <div className="font-pixel text-[11px] text-amber-800 uppercase tracking-widest">
-              ★ STAGE RACE · STEP 2 OF 4: SELECT STAGE RACE &amp; BANNERS ·{' '}
-              {tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} ★
+      <div className="max-w-6xl w-full pixel-box-navy overflow-hidden relative z-10 shadow-2xl my-auto max-h-[95vh] flex flex-col text-slate-100">
+        <div className="racing-stripe-bar flex-shrink-0" />
+        <div className="p-4 sm:p-5 flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* Header Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#2C3B59] mb-2.5 flex-shrink-0">
+            <div className="min-w-0">
+              <div className="font-pixel text-[11px] text-[#00E5FF] uppercase tracking-widest">
+                ★ STAGE RACE · STEP 2 OF 4: SELECT STAGE RACE &amp; BANNERS ·{' '}
+                {tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} ★
+              </div>
+              <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                <input
+                  type="text"
+                  value={tour.name}
+                  onChange={(e) => commitTour({ ...tour, name: e.target.value })}
+                  className="font-pixel text-[17px] sm:text-[19px] text-[#FFD700] bg-[#0B0F1A] border-2 border-[#2C3B59] px-2 py-0.5 min-w-[260px] sm:min-w-[340px] focus:outline-none focus:border-[#00E5FF]"
+                />
+                <span className="font-mono text-[13px] text-slate-300 tabular-nums">
+                  {tour.stages.length} Stages · {totalTourKm} km · +{totalTourAscent}m D+
+                </span>
+              </div>
             </div>
+
             <div className="flex items-center gap-2 flex-wrap">
-              <input
-                type="text"
-                value={tour.name}
-                onChange={(e) => commitTour({ ...tour, name: e.target.value })}
-                className="font-pixel text-[17px] sm:text-[19px] text-amber-950 bg-amber-100/60 border border-amber-900/30 px-2 py-0.5 min-w-[260px] sm:min-w-[340px] focus:outline-none focus:border-amber-700"
-              />
-              <span className="font-mono text-[13px] text-stone-700 tabular-nums">
-                {tour.stages.length} Stages · {totalTourKm} km · +{totalTourAscent}m D+
-              </span>
+              {(() => {
+                const activePresetEntry = STAGE_RACE_PRESETS.find((item) => item.id === tour.id);
+                return (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <label
+                      htmlFor="stage-race-preset-select"
+                      className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-wider whitespace-nowrap"
+                    >
+                      TOUR:
+                    </label>
+                    <select
+                      id="stage-race-preset-select"
+                      data-testid="stage-race-preset-select"
+                      aria-label="Select Stage Race Tour"
+                      value={activePresetEntry ? activePresetEntry.id : '__custom__'}
+                      onChange={(e) => {
+                        const chosen = STAGE_RACE_PRESETS.find((item) => item.id === e.target.value);
+                        if (chosen) handleSelectPreset(chosen.preset);
+                      }}
+                      title={activePresetEntry?.description || 'Select a stage race preset'}
+                      className="pixel-btn text-xs py-1.5 pl-2.5 pr-7 font-bold bg-[#0B0F1A] hover:bg-[#161E2E] text-[#FFD700] border-2 border-[#FFD700]/70 cursor-pointer focus:outline-none focus:border-[#00E5FF] max-w-[270px] sm:max-w-[310px]"
+                    >
+                      {!activePresetEntry && (
+                        <option value="__custom__" disabled>
+                          ★ Custom Tour ({tour.stages.length} Stages)
+                        </option>
+                      )}
+                      {STAGE_RACE_PRESETS.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.badgeEmoji} {item.shortLabel}
+                          {item.recommendedDivision === 'womens' ? " · Women's" : ''}
+                        </option>
+                      ))}
+                    </select>
+                    {activePresetEntry && (
+                      <button
+                        type="button"
+                        data-testid="stage-race-reload-preset-btn"
+                        onClick={() => handleSelectPreset(activePresetEntry.preset)}
+                        title={`Reload default GPX stages for ${activePresetEntry.shortLabel}`}
+                        className="pixel-btn text-xs py-1.5 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        ↻ Reload
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClick();
+                  onClose();
+                }}
+                className="pixel-btn text-xs py-1.5 px-3 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
+              >
+                {backLabel}
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            {(() => {
-              const activePresetEntry = STAGE_RACE_PRESETS.find((item) => item.id === tour.id);
-              return (
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <label
-                    htmlFor="stage-race-preset-select"
-                    className="font-pixel text-[10px] text-amber-900 uppercase tracking-wider whitespace-nowrap"
-                  >
-                    TOUR:
-                  </label>
-                  <select
-                    id="stage-race-preset-select"
-                    data-testid="stage-race-preset-select"
-                    aria-label="Select Stage Race Tour"
-                    value={activePresetEntry ? activePresetEntry.id : '__custom__'}
-                    onChange={(e) => {
-                      const chosen = STAGE_RACE_PRESETS.find((item) => item.id === e.target.value);
-                      if (chosen) handleSelectPreset(chosen.preset);
-                    }}
-                    title={activePresetEntry?.description || 'Select a stage race preset'}
-                    className="pixel-btn text-xs py-1.5 pl-2.5 pr-7 font-bold bg-amber-300 hover:bg-amber-200 text-stone-950 border-2 border-amber-950 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-600 max-w-[270px] sm:max-w-[310px]"
-                  >
-                    {!activePresetEntry && (
-                      <option value="__custom__" disabled>
-                        ★ Custom Tour ({tour.stages.length} Stages)
-                      </option>
-                    )}
-                    {STAGE_RACE_PRESETS.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.badgeEmoji} {item.shortLabel}
-                        {item.recommendedDivision === 'womens' ? " · Women's" : ''}
-                      </option>
-                    ))}
-                  </select>
-                  {activePresetEntry && (
+          {/* Main 2-Pane Editor Body */}
+          <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
+            {tour.id === 'tour-de-gyeongnam-2026' && (
+              <div className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0">
+                <img
+                  src="/assets/aistudio/geoje_2_20b86021.jpeg"
+                  alt="Tour de Gyeongnam 2026 - South Sea Coast"
+                  className="w-full h-24 sm:h-28 object-cover object-[center_60%]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/35 to-transparent flex flex-col justify-end p-2 text-white">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-pixel text-[10px] bg-[#007FA3] text-white border border-[#00E5FF]/70 px-1.5 py-0.5">
+                      🇰🇷 OFFICIAL 2026 TOUR
+                    </span>
+                    <span className="font-pixel text-[10px] text-[#FFD700]">
+                      5 STAGES · SOUTH SEA COASTAL TOUR
+                    </span>
+                  </div>
+                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
+                    Geoje Island · Tongyeong · Sacheon · Namhae · Changwon
+                  </div>
+                </div>
+              </div>
+            )}
+            {tour.id === 'cro-race-2026' && (
+              <div className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-500 via-sky-300 to-[#a49540] h-24 sm:h-28">
+                <img
+                  src="/assets/backgrounds/croatia/far.png"
+                  alt=""
+                  className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+                />
+                <img
+                  src="/assets/backgrounds/croatia/mid.png"
+                  alt="CRO Race 2026 - Croatian Coast & Inland Hills"
+                  className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-pixel text-[10px] bg-[#E52521] text-white border border-[#00E5FF]/70 px-1.5 py-0.5">
+                      🇭🇷 CRO RACE 2026
+                    </span>
+                    <span className="font-pixel text-[10px] text-[#FFD700]">
+                      6 STAGES · ADRIATIC COAST &amp; MT. UČKA TO ZAGREB
+                    </span>
+                  </div>
+                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
+                    Trogir · Pag – Novalja · Labin · Kršan – Rijeka · Ozalj – Sveta Nedelja · Zagreb
+                  </div>
+                </div>
+              </div>
+            )}
+            {tour.id === 'tour-of-poyang-2026' && (
+              <div
+                data-testid="tour-of-poyang-banner"
+                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2d7b2b] h-24 sm:h-28"
+              >
+                <img
+                  src="/assets/backgrounds/poyang/far.png"
+                  alt=""
+                  className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+                />
+                <img
+                  src="/assets/backgrounds/poyang/mid.png"
+                  alt="Tour of Poyang 2026 - Poyang Lake & Jiangxi Mountains"
+                  className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-pixel text-[10px] bg-[#E52521] text-[#FFD700] border border-[#FFD700]/70 px-1.5 py-0.5">
+                      🇨🇳 TOUR OF POYANG 2026
+                    </span>
+                    <span className="font-pixel text-[10px] text-[#FFD700]">
+                      10 STAGES · POYANG LAKE &amp; JIANGXI MOUNTAINS
+                    </span>
+                  </div>
+                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
+                    Chongyi · Anyuan – Sanbaishan · Guangchang · Zixi · Longhushan · Yongfeng · Xinyu · Tonggu · Nanchang · Pengze
+                  </div>
+                </div>
+              </div>
+            )}
+            {tour.id === 'tour-of-poland-2026' && (
+              <div
+                data-testid="tour-of-poland-banner"
+                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-600 via-sky-300 to-[#2b7423] h-24 sm:h-28"
+              >
+                <img
+                  src="/assets/backgrounds/poland/far.png"
+                  alt=""
+                  className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+                />
+                <img
+                  src="/assets/backgrounds/poland/mid.png"
+                  alt="Tour of Poland 2026 - Tatra Mountains & Podhale"
+                  className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-pixel text-[10px] bg-[#E52521] text-white border border-white/80 px-1.5 py-0.5">
+                      🇵🇱 TOUR OF POLAND 2026
+                    </span>
+                    <span className="font-pixel text-[10px] text-[#FFD700]">
+                      6 STAGES · BALTIC PLAINS, KARKONOSZE &amp; TATRA SUMMIT
+                    </span>
+                  </div>
+                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
+                    Polanów – Koszalin · Goleniów – Szczecin · Zielona Góra · Sosnówka · Leśnica · Kościelisko – Sierockie
+                  </div>
+                </div>
+              </div>
+            )}
+            {tour.id === 'tour-de-france-femmes-2026' && (
+              <div
+                data-testid="tdff-2026-banner"
+                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2f6707] h-24 sm:h-28"
+              >
+                <img
+                  src="/assets/backgrounds/france/far.png"
+                  alt=""
+                  className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+                />
+                <img
+                  src="/assets/backgrounds/france/mid.png"
+                  alt="Tour de France Femmes 2026 - Mont Ventoux, Vineyards & French Alps"
+                  className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-pixel text-[10px] bg-[#FFD700] text-[#121824] border border-[#070B14] px-1.5 py-0.5 font-bold">
+                      🇫🇷 TDFF 2026
+                    </span>
+                    <span className="font-pixel text-[10px] text-[#FFD700]">
+                      9 STAGES · LAUSANNE, BURGUNDY, MONT VENTOUX HC &amp; NICE
+                    </span>
+                  </div>
+                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
+                    Lausanne · Genève · Poligny · Dijon · Beaujolais · Tournon · Mont Ventoux · Nice
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden">
+            {/* Left Rail: Stages Roster */}
+            <div className="w-full lg:w-72 flex-shrink-0 flex flex-col gap-2 overflow-y-auto pr-1">
+              <div className="flex items-center justify-between">
+                <span className="font-pixel text-[11px] text-[#00E5FF] uppercase">
+                  TOUR STAGES ({tour.stages.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playClick();
+                    setShowAddStagePicker((p) => !p);
+                  }}
+                  className="pixel-btn text-[11px] py-1 px-2 bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                >
+                  + ADD STAGE
+                </button>
+              </div>
+
+              {showAddStagePicker && (
+                <div className="p-2 bg-[#0B0F1A] border-2 border-[#00E5FF]/70 max-h-52 overflow-y-auto space-y-1">
+                  <div className="font-pixel text-[10px] text-[#00E5FF] mb-1">
+                    PICK ROUTE TO APPEND AS STAGE {tour.stages.length + 1}:
+                  </div>
+                  {availableAddRoutes.map((r) => {
+                    const sf = formatStartFinishSummary(r);
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => handleAddStageFromRoute(r)}
+                        className="w-full text-left px-2 py-1 text-xs font-mono bg-[#121824] hover:bg-[#243049] border border-[#2C3B59] hover:border-[#FFD700] flex items-center justify-between gap-1 cursor-pointer text-slate-100"
+                      >
+                        <span className="min-w-0">
+                          <span className="truncate font-bold block">{r.name}</span>
+                          {sf && (
+                            <span className="truncate text-[11px] text-[#FFD700] block">
+                              {sf}{r.isSummitFinish ? ' · ▲ Summit' : ''}
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-slate-400 shrink-0 tabular-nums">
+                          {r.totalDistanceKm}km
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                {tour.stages.map((st, idx) => {
+                  const isSelected = st.id === selectedStage?.id;
+                  const isLoading = Boolean(stageLoading[st.id]);
+                  const errorMsg = stageErrors[st.id];
+                  const banners = st.route ? resolveRouteBanners(st.route) : [];
+                  const komCnt = banners.filter((b) => b.type === 'kom').length;
+                  const sprCnt = banners.filter((b) => b.type === 'sprint').length;
+                  const fzCnt = st.route ? resolveCourseFeedStations(st.route).length : 0;
+                  const finInfo = st.route ? resolveStageFinishPoints(st.route) : null;
+
+                  return (
+                    <div
+                      key={st.id}
+                      onClick={() => {
+                        soundManager.playClick();
+                        setSelectedStageId(st.id);
+                      }}
+                      className={`p-2.5 cursor-pointer transition-all ${
+                        isSelected
+                          ? 'bg-[#243049] border-2 border-[#FFD700] shadow-[2px_2px_0px_#070B14]'
+                          : 'bg-[#121824] hover:bg-[#1C263B] border-2 border-[#2C3B59] hover:border-[#00E5FF]/60'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-1">
+                        <div className="min-w-0">
+                          <div className="font-pixel text-[11px] text-[#00E5FF]">
+                            STAGE {st.stageNumber}
+                          </div>
+                          <div className="font-mono text-[13px] font-bold text-slate-100 truncate">
+                            {st.name}
+                          </div>
+                          {(formatStartFinishSummary(st.route || st) || formatSummitFinishHighlight(st.route || st)) && (
+                            <div className="font-mono text-[11px] mt-0.5 flex flex-wrap items-center gap-x-1.5 leading-snug">
+                              {formatStartFinishSummary(st.route || st) && (
+                                <span className="font-semibold text-[#FFD700]">
+                                  {formatStartFinishSummary(st.route || st)}
+                                </span>
+                              )}
+                              {formatSummitFinishHighlight(st.route || st) && (
+                                <span className="font-bold text-rose-400">
+                                  ▲ {formatSummitFinishHighlight(st.route || st)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleMoveStage(idx, -1);
+                            }}
+                            className="px-1.5 py-0.5 text-[11px] bg-[#1A2234] hover:bg-[#2F3E5E] text-slate-200 disabled:opacity-30 border border-[#3A4D73] cursor-pointer"
+                            title="Move stage earlier"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === tour.stages.length - 1}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleMoveStage(idx, 1);
+                            }}
+                            className="px-1.5 py-0.5 text-[11px] bg-[#1A2234] hover:bg-[#2F3E5E] text-slate-200 disabled:opacity-30 border border-[#3A4D73] cursor-pointer"
+                            title="Move stage later"
+                          >
+                            ↓
+                          </button>
+                          {tour.stages.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRemoveStage(st.id);
+                              }}
+                              className="px-1.5 py-0.5 text-[11px] bg-[#E52521]/20 hover:bg-[#E52521]/40 text-rose-300 border border-[#E52521]/70 cursor-pointer"
+                              title="Remove stage"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isLoading && (
+                        <div className="mt-1.5 text-xs font-mono text-[#00E5FF] animate-pulse">
+                          Downloading GPX telemetry from GitHub...
+                        </div>
+                      )}
+
+                      {errorMsg && (
+                        <div className="mt-1.5 text-xs font-mono text-rose-400 space-y-1">
+                          <div>{errorMsg}</div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void loadStageFromGpxUrl(st);
+                            }}
+                            className="px-2 py-0.5 bg-[#E52521] text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Retry Download
+                          </button>
+                        </div>
+                      )}
+
+                      {st.route && (
+                        <div className="mt-1.5 font-mono text-xs text-slate-300 tabular-nums">
+                          <span className="font-bold text-slate-100">
+                            {st.route.totalDistanceKm} km
+                          </span>{' '}
+                          · +{st.route.totalAscentMeters}m D+
+                          <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span>🔴 {komCnt} KOM</span>
+                            <span>· 🟢 {sprCnt} Spr</span>
+                            <span>· 🍌 {fzCnt} Feed</span>
+                            {finInfo && (
+                              <span
+                                className={`font-bold px-1 border whitespace-nowrap ${
+                                  finInfo.finishPointsType === 'kom'
+                                    ? 'bg-[#E52521]/20 text-rose-300 border-[#E52521]/60'
+                                    : finInfo.finishPointsType === 'sprint'
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60'
+                                    : 'bg-[#1A2234] text-slate-300 border-[#2C3B59]'
+                                }`}
+                              >
+                                🏁{' '}
+                                {finInfo.finishPointsType === 'kom'
+                                  ? `KOM ${KOM_CATEGORY_LABELS[finInfo.finishKomCategory || 'cat3']}`
+                                  : finInfo.finishPointsType === 'sprint'
+                                  ? 'Sprint Pts'
+                                  : 'No Pts'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Right Workspace: Selected Stage Profile + Banner Placer */}
+            <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
+              {!selectedStage ? (
+                <div className="p-8 bg-[#121824] border-2 border-[#2C3B59] text-center font-mono text-[13px] text-slate-400">
+                  Select or add a stage to edit its KOM and Sprint banners.
+                </div>
+              ) : stageLoading[selectedStage.id] ? (
+                <div className="p-10 bg-[#121824] border-2 border-[#2C3B59] text-center font-mono text-[13px] text-[#00E5FF]">
+                  Loading GPX profile for <b>{selectedStage.name}</b>...
+                </div>
+              ) : !stageRoute ? (
+                <div className="p-8 bg-[#121824] border-2 border-[#E52521] text-center font-mono text-[13px] text-rose-300 space-y-3">
+                  <div>
+                    {stageErrors[selectedStage.id] ||
+                      'This stage does not have loaded GPX data yet.'}
+                  </div>
+                  {selectedStage.gpxUrl && (
                     <button
                       type="button"
-                      data-testid="stage-race-reload-preset-btn"
-                      onClick={() => handleSelectPreset(activePresetEntry.preset)}
-                      title={`Reload default GPX stages for ${activePresetEntry.shortLabel}`}
-                      className="pixel-btn text-xs py-1.5 px-2.5 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold cursor-pointer whitespace-nowrap"
+                      onClick={() => void loadStageFromGpxUrl(selectedStage)}
+                      className="pixel-btn px-3 py-1.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
                     >
-                      ↻ Reload
+                      Retry Fetching Official GPX
                     </button>
                   )}
                 </div>
-              );
-            })()}
+              ) : (
+                <>
+                  {/* Stage Title + Quick Action Toolbar */}
+                  <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-pixel text-[13px] text-[#FFD700]">
+                        STAGE {selectedStage.stageNumber}: {stageRoute.name}
+                      </div>
+                      {(formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) ||
+                        formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage)) && (
+                        <div className="font-mono text-xs font-bold flex flex-wrap items-center gap-x-2 mt-0.5 tabular-nums">
+                          {formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) && (
+                            <span className="text-[#00E5FF]">
+                              {formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage)}
+                            </span>
+                          )}
+                          {formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage) && (
+                            <span className="text-rose-400">
+                              ▲ {formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="font-mono text-xs text-slate-400 tabular-nums">
+                        {stageRoute.totalDistanceKm} km · +{stageRoute.totalAscentMeters}m D+ · Est.{' '}
+                        {nutritionAnalysis
+                          ? formatDurationMinutes(nutritionAnalysis.expectedMinutes)
+                          : '—'}{' '}
+                        · {stageBanners.filter((b) => b.type === 'kom').length} KOM ·{' '}
+                        {stageBanners.filter((b) => b.type === 'sprint').length} Sprint ·{' '}
+                        {stageFeedStations.length} Feed Zone
+                        {stageFeedStations.length === 1 ? '' : 's'}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleAutoDetectBanners}
+                        className="pixel-btn text-[11px] py-1 px-2 bg-[#E52521] hover:bg-[#F43F3B] text-white font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        ✨ Auto-Detect KOM &amp; Sprints
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAutoFeedStations}
+                        className="pixel-btn text-[11px] py-1 px-2 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        🍌 Auto Feed Zones
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          onOpenStageRouteEditor(selectedStage.id, stageRoute);
+                        }}
+                        className="pixel-btn text-[11px] py-1 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        🎨 Edit Surfaces &amp; Scenery
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Finish Line Classification Selector */}
+                  {resolvedStageFinish && inferredStageFinish && (
+                    <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2 text-[13px] font-mono">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-pixel text-[11px] text-[#00E5FF] mr-1">
+                          🏁 FINISH LINE POINTS:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundManager.playClick();
+                            updateSelectedStageRoute((r) => ({
+                              ...r,
+                              finishPointsType: undefined,
+                              finishKomCategory: undefined,
+                            }));
+                          }}
+                          className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                            !stageRoute.finishPointsType
+                              ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
+                              : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
+                          }`}
+                          title="Use terrain-inferred default"
+                        >
+                          Auto (
+                          {inferredStageFinish.finishPointsType === 'kom'
+                            ? `KOM ${KOM_CATEGORY_LABELS[inferredStageFinish.finishKomCategory || 'cat3']}`
+                            : 'Sprint'}
+                          )
+                        </button>
+                        {(
+                          [
+                            { id: 'sprint' as FinishPointsType, label: '🟢 Sprint Pts' },
+                            { id: 'kom' as FinishPointsType, label: '🔴 KOM Pts' },
+                            { id: 'neither' as FinishPointsType, label: '⚪ Neither (GC Only)' },
+                          ]
+                        ).map((opt) => {
+                          const isExplicit = stageRoute.finishPointsType === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                soundManager.playClick();
+                                updateSelectedStageRoute((r) => ({
+                                  ...r,
+                                  finishPointsType: opt.id,
+                                  finishKomCategory:
+                                    opt.id === 'kom'
+                                      ? r.finishKomCategory ||
+                                        inferredStageFinish.finishKomCategory ||
+                                        'cat2'
+                                      : undefined,
+                                }));
+                              }}
+                              className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                                isExplicit
+                                  ? opt.id === 'kom'
+                                    ? 'bg-[#E52521] text-white border-[#070B14]'
+                                    : opt.id === 'sprint'
+                                    ? 'bg-emerald-600 text-white border-[#070B14]'
+                                    : 'bg-slate-600 text-white border-[#070B14]'
+                                  : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+
+                        {resolvedStageFinish.finishPointsType === 'kom' && (
+                          <select
+                            value={
+                              stageRoute.finishKomCategory ||
+                              resolvedStageFinish.finishKomCategory ||
+                              'cat2'
+                            }
+                            onChange={(e) => {
+                              const cat = e.target.value as KomCategory;
+                              soundManager.playClick();
+                              updateSelectedStageRoute((r) => ({
+                                ...r,
+                                finishPointsType: 'kom',
+                                finishKomCategory: cat,
+                              }));
+                            }}
+                            className="bg-[#0B0F1A] border border-[#E52521] px-1.5 py-1 text-xs font-bold text-rose-300"
+                          >
+                            {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
+                              <option key={cat} value={cat}>
+                                {KOM_CATEGORY_LABELS[cat]} ({KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+
+                      <span className="text-xs text-slate-400 tabular-nums">
+                        {resolvedStageFinish.finishPointsType === 'sprint'
+                          ? `Awards ${FINISH_SPRINT_POINTS.slice(0, 3).join('/')}..1 Sprint pts + 10/6/4s`
+                          : resolvedStageFinish.finishPointsType === 'kom'
+                          ? `Awards ${KOM_POINTS_BY_CATEGORY[resolvedStageFinish.finishKomCategory || 'cat3'].join('/')} KOM pts + 10/6/4s`
+                          : 'Awards 0 Sprint/KOM pts · 10/6/4s finish bonus only'}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Placement Mode Controls */}
+                  <div className="p-2.5 bg-[#0B0F1A] border-2 border-[#2C3B59] flex flex-wrap items-center gap-2 text-[13px] font-mono">
+                    <span className="font-pixel text-[11px] text-[#FFD700]">
+                      CLICK PROFILE TO PLACE:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setClickMode('kom')}
+                      className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                        clickMode === 'kom'
+                          ? 'bg-[#E52521] text-white border-[#070B14] shadow-xs'
+                          : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
+                      }`}
+                    >
+                      🔴 KOM Banner
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClickMode('sprint')}
+                      className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                        clickMode === 'sprint'
+                          ? 'bg-emerald-600 text-white border-[#070B14] shadow-xs'
+                          : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
+                      }`}
+                    >
+                      🟢 Sprint Banner
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClickMode('feed')}
+                      className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                        clickMode === 'feed'
+                          ? 'bg-[#FFD700] text-[#121824] border-[#070B14] shadow-xs'
+                          : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
+                      }`}
+                    >
+                      🍌 Feed Station
+                    </button>
+
+                    {clickMode === 'kom' && (
+                      <select
+                        value={komCategory}
+                        onChange={(e) => setKomCategory(e.target.value as KomCategory)}
+                        className="bg-[#121824] border border-[#E52521] px-2 py-1 text-xs font-bold text-rose-300"
+                      >
+                        {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
+                          <option key={cat} value={cat}>
+                            {KOM_CATEGORY_LABELS[cat]} (Top{' '}
+                            {KOM_POINTS_BY_CATEGORY[cat].length}:{' '}
+                            {KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {clickMode !== 'feed' && (
+                      <input
+                        type="text"
+                        value={bannerNameInput}
+                        onChange={(e) => setBannerNameInput(e.target.value)}
+                        placeholder={
+                          clickMode === 'kom'
+                            ? 'Optional KOM summit name...'
+                            : 'Optional Sprint name...'
+                        }
+                        className="flex-1 min-w-[160px] bg-[#121824] border border-[#2C3B59] text-slate-100 placeholder:text-slate-500 px-2 py-1 text-xs focus:outline-none focus:border-[#00E5FF]"
+                      />
+                    )}
+                  </div>
+
+                  {/* Interactive SVG Elevation Canvas */}
+                  <div className="relative bg-[#0B0F1A] border-2 border-[#2C3B59] p-1">
+                    <svg
+                      viewBox={`0 0 ${svgW} ${svgH}`}
+                      className="w-full h-44 sm:h-48 select-none cursor-crosshair"
+                      onMouseMove={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const clickX = e.clientX - rect.left;
+                        const startPx = (padX / svgW) * rect.width;
+                        const spanPx = ((svgW - padX * 2) / svgW) * rect.width;
+                        const frac = Math.max(0, Math.min(1, (clickX - startPx) / spanPx));
+                        setHoveredKm(Math.round(frac * totalKm * 10) / 10);
+                      }}
+                      onMouseLeave={() => setHoveredKm(null)}
+                      onClick={() => {
+                        if (hoveredKm !== null) {
+                          handlePlaceAtKm(hoveredKm);
+                        }
+                      }}
+                    >
+                      <defs>
+                        <linearGradient
+                          id="stageEditFillSpectrum"
+                          gradientUnits="userSpaceOnUse"
+                          x1={padX}
+                          y1="0"
+                          x2={svgW - padX}
+                          y2="0"
+                        >
+                          {profileGradientStops.map((stop, idx) => (
+                            <stop
+                              key={`sf-${idx}`}
+                              offset={`${stop.offsetPercent}%`}
+                              stopColor={stop.color}
+                              stopOpacity="0.40"
+                            />
+                          ))}
+                        </linearGradient>
+                        <linearGradient id="stageEditFade" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#0f172a" stopOpacity="0" />
+                          <stop offset="100%" stopColor="#0f172a" stopOpacity="0.55" />
+                        </linearGradient>
+                        <linearGradient
+                          id="stageEditStrokeSpectrum"
+                          gradientUnits="userSpaceOnUse"
+                          x1={padX}
+                          y1="0"
+                          x2={svgW - padX}
+                          y2="0"
+                        >
+                          {profileGradientStops.map((stop, idx) => (
+                            <stop
+                              key={`ss-${idx}`}
+                              offset={`${stop.offsetPercent}%`}
+                              stopColor={stop.color}
+                            />
+                          ))}
+                        </linearGradient>
+                      </defs>
+
+                      {/* Climb sector background bands */}
+                      {stageRoute.sectors.map((sec) => {
+                        const x1 = getSvgX(sec.startKm);
+                        const x2 = getSvgX(sec.endKm);
+                        const isClimb = sec.avgGradient >= 0.03;
+                        return (
+                          <rect
+                            key={sec.id}
+                            x={x1}
+                            y={padTop}
+                            width={Math.max(1, x2 - x1)}
+                            height={svgH - padTop - padBottom}
+                            fill={isClimb ? 'rgba(239, 68, 68, 0.14)' : 'transparent'}
+                            stroke="#334155"
+                            strokeWidth="0.6"
+                          />
+                        );
+                      })}
+
+                      <path d={fillPath} fill="url(#stageEditFillSpectrum)" />
+                      <path d={fillPath} fill="url(#stageEditFade)" />
+                      <path
+                        d={linePath}
+                        fill="none"
+                        stroke="url(#stageEditStrokeSpectrum)"
+                        strokeWidth="2.4"
+                        strokeLinejoin="round"
+                      />
+
+                      {/* Feed Zones */}
+                      {stageFeedStations.map((fKm, idx) => {
+                        const fx = getSvgX(fKm);
+                        const fy = getSvgY(getElevationAtDistance(fKm * 1000, stageRoute));
+                        return (
+                          <g key={`ed-fz-${fKm}-${idx}`}>
+                            <line
+                              x1={fx}
+                              y1={padTop}
+                              x2={fx}
+                              y2={svgH - padBottom}
+                              stroke="#FFD700"
+                              strokeWidth="1"
+                              strokeDasharray="2 2"
+                            />
+                            <circle cx={fx} cy={fy} r="3.5" fill="#FFD700" stroke="#0B0F1A" strokeWidth="0.8" />
+                            <text
+                              x={fx}
+                              y={svgH - 7}
+                              fill="#FFD700"
+                              fontSize="7.5"
+                              fontWeight="bold"
+                              textAnchor="middle"
+                              fontFamily="monospace"
+                            >
+                              FEED
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Placed KOM & Sprint Banners */}
+                      {stageBanners.map((b) => {
+                        const bx = getSvgX(b.distanceKm);
+                        const by = getSvgY(getElevationAtDistance(b.distanceKm * 1000, stageRoute));
+                        const isKom = b.type === 'kom';
+                        const label = isKom
+                          ? KOM_CATEGORY_LABELS[b.category || 'cat3'].toUpperCase()
+                          : 'SPRINT';
+                        return (
+                          <g key={b.id}>
+                            <line
+                              x1={bx}
+                              y1={padTop - 16}
+                              x2={bx}
+                              y2={svgH - padBottom}
+                              stroke={isKom ? '#ef4444' : '#22c55e'}
+                              strokeWidth="1.6"
+                            />
+                            <circle
+                              cx={bx}
+                              cy={by}
+                              r="4.2"
+                              fill={isKom ? '#dc2626' : '#16a34a'}
+                              stroke="#ffffff"
+                              strokeWidth="1.2"
+                            />
+                            <rect
+                              x={bx - 21}
+                              y={4}
+                              width="42"
+                              height="14"
+                              rx="2"
+                              fill={isKom ? '#dc2626' : '#16a34a'}
+                              stroke="#ffffff"
+                              strokeWidth="0.9"
+                            />
+                            <text
+                              x={bx}
+                              y={13.5}
+                              fill="#ffffff"
+                              fontSize="8"
+                              fontWeight="bold"
+                              textAnchor="middle"
+                              fontFamily="monospace"
+                            >
+                              {label}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Hover crosshair */}
+                      {hoveredKm !== null && (
+                        <line
+                          x1={getSvgX(hoveredKm)}
+                          y1={padTop}
+                          x2={getSvgX(hoveredKm)}
+                          y2={svgH - padBottom}
+                          stroke="#00E5FF"
+                          strokeWidth="1"
+                          strokeDasharray="3 2"
+                        />
+                      )}
+
+                      {/* X-Axis */}
+                      <text x={padX} y={svgH - 6} fill="#94a3b8" fontSize="8" fontFamily="monospace">
+                        0 km
+                      </text>
+                      <text
+                        x={getSvgX(totalKm * 0.5)}
+                        y={svgH - 6}
+                        fill="#94a3b8"
+                        fontSize="8"
+                        textAnchor="middle"
+                        fontFamily="monospace"
+                      >
+                        {(totalKm * 0.5).toFixed(1)} km
+                      </text>
+                      <text
+                        x={getSvgX(totalKm)}
+                        y={svgH - 6}
+                        fill="#FFD700"
+                        fontSize="8"
+                        textAnchor="end"
+                        fontFamily="monospace"
+                      >
+                        {totalKm.toFixed(1)} km 🏁
+                      </text>
+                    </svg>
+
+                    {hoveredKm !== null && (
+                      <div className="absolute top-1.5 right-2 bg-[#070B14]/95 text-[#00E5FF] font-mono text-xs px-2 py-0.5 border border-[#00E5FF]/60 pointer-events-none tabular-nums">
+                        Click to place{' '}
+                        <b className="text-[#FFD700]">
+                          {clickMode === 'kom'
+                            ? `KOM (${KOM_CATEGORY_LABELS[komCategory]})`
+                            : clickMode === 'sprint'
+                            ? 'Sprint'
+                            : 'Feed Zone'}
+                        </b>{' '}
+                        at <b className="text-slate-100">{hoveredKm.toFixed(1)} km</b> (
+                        {Math.round(getElevationAtDistance(hoveredKm * 1000, stageRoute))}m ·{' '}
+                        {(getGradientAtDistance(hoveredKm * 1000, stageRoute) * 100).toFixed(1)}%)
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Placed Banners List & Editor */}
+                  <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-pixel text-[11px] text-[#FFD700]">
+                        PLACED KOM &amp; SPRINT BANNERS ({stageBanners.length})
+                      </span>
+                      <span className="font-mono text-xs text-slate-400">
+                        {resolvedStageFinish?.finishPointsType === 'kom'
+                          ? `Finish: ${KOM_CATEGORY_LABELS[resolvedStageFinish.finishKomCategory || 'cat3']} KOM (${KOM_POINTS_BY_CATEGORY[resolvedStageFinish.finishKomCategory || 'cat3'].join('-')} pts) + 10/6/4s bonus`
+                          : resolvedStageFinish?.finishPointsType === 'neither'
+                          ? 'Finish: GC Only (0 pts, 10/6/4s bonus)'
+                          : `Finish: ${FINISH_SPRINT_POINTS[0]}..1 Sprint pts + 10/6/4s bonus`}{' '}
+                        · Inter. Sprints award 10..1 pts + 3/2/1s
+                      </span>
+                    </div>
+
+                    {stageBanners.length === 0 ? (
+                      <div className="text-[13px] font-mono text-slate-400 py-2 text-center">
+                        No KOM or Sprint banners placed yet. Click on the elevation chart above or use Auto-Detect.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                        {stageBanners.map((b) => (
+                          <div
+                            key={b.id}
+                            className={`p-1.5 border flex items-center gap-1.5 text-xs font-mono ${
+                              b.type === 'kom'
+                                ? 'bg-[#E52521]/15 border-[#E52521]/60'
+                                : 'bg-emerald-500/15 border-emerald-500/60'
+                            }`}
+                          >
+                            <span className="text-[13px] shrink-0">
+                              {b.type === 'kom' ? '🔴' : '🟢'}
+                            </span>
+                            <input
+                              type="text"
+                              value={b.name}
+                              onChange={(e) =>
+                                handleUpdateBanner(b.id, { name: e.target.value })
+                              }
+                              className="flex-1 min-w-0 bg-[#0B0F1A] border border-[#2C3B59] text-slate-100 px-1.5 py-0.5 text-xs font-bold focus:outline-none focus:border-[#00E5FF]"
+                            />
+                            {b.type === 'kom' && (
+                              <select
+                                value={b.category || 'cat3'}
+                                onChange={(e) =>
+                                  handleUpdateBanner(b.id, {
+                                    category: e.target.value as KomCategory,
+                                  })
+                                }
+                                className="bg-[#0B0F1A] border border-[#E52521]/70 px-1 py-0.5 text-xs font-bold text-rose-300 shrink-0"
+                              >
+                                {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map(
+                                  (cat) => (
+                                    <option key={cat} value={cat}>
+                                      {KOM_CATEGORY_LABELS[cat]}
+                                    </option>
+                                  )
+                                )}
+                              </select>
+                            )}
+                            <div className="flex items-center gap-0.5 shrink-0 tabular-nums">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateBanner(b.id, {
+                                    distanceKm: Math.round((b.distanceKm - 0.5) * 10) / 10,
+                                  })
+                                }
+                                className="px-1.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] text-[11px] cursor-pointer"
+                              >
+                                -
+                              </button>
+                              <span className="w-12 text-center font-bold text-slate-100">
+                                {b.distanceKm.toFixed(1)}k
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateBanner(b.id, {
+                                    distanceKm: Math.round((b.distanceKm + 0.5) * 10) / 10,
+                                  })
+                                }
+                                className="px-1.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] text-[11px] cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBanner(b.id)}
+                              className="px-1.5 py-0.5 bg-[#E52521]/20 hover:bg-[#E52521]/40 text-rose-300 border border-[#E52521]/70 text-[11px] cursor-pointer shrink-0"
+                              title="Delete banner"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+          </div>
+
+          {/* Footer: Back to Rider & Next: Select Team */}
+          <div className="mt-3 pt-3 border-t-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
             <button
               type="button"
               onClick={() => {
                 soundManager.playClick();
                 onClose();
               }}
-              className="pixel-btn text-xs py-1.5 px-3 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold cursor-pointer whitespace-nowrap"
+              className="pixel-btn text-sm py-2 px-4 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
             >
               {backLabel}
             </button>
-          </div>
-        </div>
 
-        {/* Main 2-Pane Editor Body */}
-        <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
-          {tour.id === 'tour-de-gyeongnam-2026' && (
-            <div className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0">
-              <img
-                src="/assets/aistudio/geoje_2_20b86021.jpeg"
-                alt="Tour de Gyeongnam 2026 - South Sea Coast"
-                className="w-full h-24 sm:h-28 object-cover object-[center_60%]"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-2 text-white">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-pixel text-[10px] bg-sky-700 text-sky-100 border border-sky-400 px-1.5 py-0.5">
-                    🇰🇷 OFFICIAL 2026 TOUR
-                  </span>
-                  <span className="font-pixel text-[10px] text-amber-300">
-                    5 STAGES · SOUTH SEA COASTAL TOUR
-                  </span>
-                </div>
-                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
-                  Geoje Island · Tongyeong · Sacheon · Namhae · Changwon
-                </div>
-              </div>
-            </div>
-          )}
-          {tour.id === 'cro-race-2026' && (
-            <div className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-500 via-sky-300 to-[#a49540] h-24 sm:h-28">
-              <img
-                src="/assets/backgrounds/croatia/far.png"
-                alt=""
-                className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
-              />
-              <img
-                src="/assets/backgrounds/croatia/mid.png"
-                alt="CRO Race 2026 - Croatian Coast & Inland Hills"
-                className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-pixel text-[10px] bg-red-700 text-white border border-sky-300 px-1.5 py-0.5">
-                    🇭🇷 CRO RACE 2026
-                  </span>
-                  <span className="font-pixel text-[10px] text-amber-300">
-                    6 STAGES · ADRIATIC COAST &amp; MT. UČKA TO ZAGREB
-                  </span>
-                </div>
-                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
-                  Trogir · Pag – Novalja · Labin · Kršan – Rijeka · Ozalj – Sveta Nedelja · Zagreb
-                </div>
-              </div>
-            </div>
-          )}
-          {tour.id === 'tour-of-poyang-2026' && (
-            <div
-              data-testid="tour-of-poyang-banner"
-              className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2d7b2b] h-24 sm:h-28"
-            >
-              <img
-                src="/assets/backgrounds/poyang/far.png"
-                alt=""
-                className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
-              />
-              <img
-                src="/assets/backgrounds/poyang/mid.png"
-                alt="Tour of Poyang 2026 - Poyang Lake & Jiangxi Mountains"
-                className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-pixel text-[10px] bg-red-700 text-amber-200 border border-amber-400 px-1.5 py-0.5">
-                    🇨🇳 TOUR OF POYANG 2026
-                  </span>
-                  <span className="font-pixel text-[10px] text-amber-300">
-                    10 STAGES · POYANG LAKE &amp; JIANGXI MOUNTAINS
-                  </span>
-                </div>
-                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
-                  Chongyi · Anyuan – Sanbaishan · Guangchang · Zixi · Longhushan · Yongfeng · Xinyu · Tonggu · Nanchang · Pengze
-                </div>
-              </div>
-            </div>
-          )}
-          {tour.id === 'tour-of-poland-2026' && (
-            <div
-              data-testid="tour-of-poland-banner"
-              className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-600 via-sky-300 to-[#2b7423] h-24 sm:h-28"
-            >
-              <img
-                src="/assets/backgrounds/poland/far.png"
-                alt=""
-                className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
-              />
-              <img
-                src="/assets/backgrounds/poland/mid.png"
-                alt="Tour of Poland 2026 - Tatra Mountains & Podhale"
-                className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-pixel text-[10px] bg-red-700 text-white border border-white/80 px-1.5 py-0.5">
-                    🇵🇱 TOUR OF POLAND 2026
-                  </span>
-                  <span className="font-pixel text-[10px] text-amber-300">
-                    6 STAGES · BALTIC PLAINS, KARKONOSZE &amp; TATRA SUMMIT
-                  </span>
-                </div>
-                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
-                  Polanów – Koszalin · Goleniów – Szczecin · Zielona Góra · Sosnówka · Leśnica · Kościelisko – Sierockie
-                </div>
-              </div>
-            </div>
-          )}
-          {tour.id === 'tour-de-france-femmes-2026' && (
-            <div
-              data-testid="tdff-2026-banner"
-              className="relative border-2 border-amber-950 overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2f6707] h-24 sm:h-28"
-            >
-              <img
-                src="/assets/backgrounds/france/far.png"
-                alt=""
-                className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
-              />
-              <img
-                src="/assets/backgrounds/france/mid.png"
-                alt="Tour de France Femmes 2026 - Mont Ventoux, Vineyards & French Alps"
-                className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-pixel text-[10px] bg-yellow-400 text-stone-950 border border-amber-950 px-1.5 py-0.5">
-                    🇫🇷 TDFF 2026
-                  </span>
-                  <span className="font-pixel text-[10px] text-amber-200">
-                    9 STAGES · LAUSANNE, BURGUNDY, MONT VENTOUX HC &amp; NICE
-                  </span>
-                </div>
-                <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-stone-100">
-                  Lausanne · Genève · Poligny · Dijon · Beaujolais · Tournon · Mont Ventoux · Nice
-                </div>
-              </div>
-            </div>
-          )}
-          <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden">
-          {/* Left Rail: Stages Roster */}
-          <div className="w-full lg:w-72 flex-shrink-0 flex flex-col gap-2 overflow-y-auto pr-1">
-            <div className="flex items-center justify-between">
-              <span className="font-pixel text-[11px] text-amber-950 uppercase">
-                TOUR STAGES ({tour.stages.length})
+            <div className="flex items-center gap-3">
+              <span className="font-mono text-xs sm:text-[13px] text-slate-300 tabular-nums hidden sm:inline">
+                {tour.stages.length} Stages · {totalTourKm} km · +{totalTourAscent}m D+
               </span>
               <button
                 type="button"
+                data-testid="stage-race-to-team-btn"
+                disabled={!allStagesReady || anyStageLoading}
                 onClick={() => {
                   soundManager.playClick();
-                  setShowAddStagePicker((p) => !p);
+                  onNextToTeamSelect(tour);
                 }}
-                className="pixel-btn text-[11px] py-1 px-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer whitespace-nowrap"
+                className="pixel-btn text-[13px] sm:text-[15px] py-2.5 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 disabled:cursor-not-allowed text-[#121824] font-bold flex items-center gap-2 cursor-pointer shadow-lg whitespace-nowrap"
               >
-                + ADD STAGE
+                <span>🛡️</span>
+                <span>
+                  {anyStageLoading
+                    ? 'LOADING STAGES...'
+                    : !allStagesReady
+                    ? 'FIX MISSING STAGES FIRST'
+                    : 'NEXT: SELECT TEAM →'}
+                </span>
               </button>
             </div>
-
-            {showAddStagePicker && (
-              <div className="pixel-box-sm p-2 bg-white border-2 border-emerald-700 max-h-52 overflow-y-auto space-y-1">
-                <div className="font-pixel text-[10px] text-emerald-900 mb-1">
-                  PICK ROUTE TO APPEND AS STAGE {tour.stages.length + 1}:
-                </div>
-                {availableAddRoutes.map((r) => {
-                  const sf = formatStartFinishSummary(r);
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => handleAddStageFromRoute(r)}
-                      className="w-full text-left px-2 py-1 text-xs font-mono bg-amber-50 hover:bg-amber-200 border border-amber-900/30 flex items-center justify-between gap-1 cursor-pointer"
-                    >
-                      <span className="min-w-0">
-                        <span className="truncate font-bold block">{r.name}</span>
-                        {sf && (
-                          <span className="truncate text-[11px] text-amber-900 block">
-                            {sf}{r.isSummitFinish ? ' · ▲ Summit' : ''}
-                          </span>
-                        )}
-                      </span>
-                      <span className="text-stone-600 shrink-0 tabular-nums">
-                        {r.totalDistanceKm}km
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="space-y-2">
-              {tour.stages.map((st, idx) => {
-                const isSelected = st.id === selectedStage?.id;
-                const isLoading = Boolean(stageLoading[st.id]);
-                const errorMsg = stageErrors[st.id];
-                const banners = st.route ? resolveRouteBanners(st.route) : [];
-                const komCnt = banners.filter((b) => b.type === 'kom').length;
-                const sprCnt = banners.filter((b) => b.type === 'sprint').length;
-                const fzCnt = st.route ? resolveCourseFeedStations(st.route).length : 0;
-                const finInfo = st.route ? resolveStageFinishPoints(st.route) : null;
-
-                return (
-                  <div
-                    key={st.id}
-                    onClick={() => {
-                      soundManager.playClick();
-                      setSelectedStageId(st.id);
-                    }}
-                    className={`pixel-box-sm p-2.5 cursor-pointer transition-all ${
-                      isSelected
-                        ? 'bg-amber-200 border-2 border-amber-950 shadow-[2px_2px_0px_#451a03]'
-                        : 'bg-white hover:bg-amber-50 border border-stone-400'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-1">
-                      <div className="min-w-0">
-                        <div className="font-pixel text-[11px] text-amber-900">
-                          STAGE {st.stageNumber}
-                        </div>
-                        <div className="font-mono text-[13px] font-bold text-stone-950 truncate">
-                          {st.name}
-                        </div>
-                        {(formatStartFinishSummary(st.route || st) || formatSummitFinishHighlight(st.route || st)) && (
-                          <div className="font-mono text-[11px] mt-0.5 flex flex-wrap items-center gap-x-1.5 leading-snug">
-                            {formatStartFinishSummary(st.route || st) && (
-                              <span className="font-semibold text-amber-950">
-                                {formatStartFinishSummary(st.route || st)}
-                              </span>
-                            )}
-                            {formatSummitFinishHighlight(st.route || st) && (
-                              <span className="font-bold text-rose-800">
-                                ▲ {formatSummitFinishHighlight(st.route || st)}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleMoveStage(idx, -1);
-                          }}
-                          className="px-1.5 py-0.5 text-[11px] bg-stone-200 hover:bg-stone-300 disabled:opacity-30 border border-stone-500 cursor-pointer"
-                          title="Move stage earlier"
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === tour.stages.length - 1}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleMoveStage(idx, 1);
-                          }}
-                          className="px-1.5 py-0.5 text-[11px] bg-stone-200 hover:bg-stone-300 disabled:opacity-30 border border-stone-500 cursor-pointer"
-                          title="Move stage later"
-                        >
-                          ↓
-                        </button>
-                        {tour.stages.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleRemoveStage(st.id);
-                            }}
-                            className="px-1.5 py-0.5 text-[11px] bg-red-100 hover:bg-red-200 text-red-800 border border-red-400 cursor-pointer"
-                            title="Remove stage"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {isLoading && (
-                      <div className="mt-1.5 text-xs font-mono text-amber-800 animate-pulse">
-                        Downloading GPX telemetry from GitHub...
-                      </div>
-                    )}
-
-                    {errorMsg && (
-                      <div className="mt-1.5 text-xs font-mono text-red-700 space-y-1">
-                        <div>{errorMsg}</div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void loadStageFromGpxUrl(st);
-                          }}
-                          className="px-2 py-0.5 bg-red-600 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                        >
-                          Retry Download
-                        </button>
-                      </div>
-                    )}
-
-                    {st.route && (
-                      <div className="mt-1.5 font-mono text-xs text-stone-700 tabular-nums">
-                        <span className="font-bold text-stone-950">
-                          {st.route.totalDistanceKm} km
-                        </span>{' '}
-                        · +{st.route.totalAscentMeters}m D+
-                        <div className="text-[11px] text-stone-600 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          <span>🔴 {komCnt} KOM</span>
-                          <span>· 🟢 {sprCnt} Spr</span>
-                          <span>· 🍌 {fzCnt} Feed</span>
-                          {finInfo && (
-                            <span
-                              className={`font-bold px-1 border whitespace-nowrap ${
-                                finInfo.finishPointsType === 'kom'
-                                  ? 'bg-red-50 text-red-700 border-red-300'
-                                  : finInfo.finishPointsType === 'sprint'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                                  : 'bg-stone-100 text-stone-600 border-stone-300'
-                              }`}
-                            >
-                              🏁{' '}
-                              {finInfo.finishPointsType === 'kom'
-                                ? `KOM ${KOM_CATEGORY_LABELS[finInfo.finishKomCategory || 'cat3']}`
-                                : finInfo.finishPointsType === 'sprint'
-                                ? 'Sprint Pts'
-                                : 'No Pts'}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Right Workspace: Selected Stage Profile + Banner Placer */}
-          <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
-            {!selectedStage ? (
-              <div className="p-8 bg-white border border-stone-300 text-center font-mono text-[13px] text-stone-600">
-                Select or add a stage to edit its KOM and Sprint banners.
-              </div>
-            ) : stageLoading[selectedStage.id] ? (
-              <div className="p-10 bg-white border-2 border-amber-900/30 text-center font-mono text-[13px] text-amber-900">
-                Loading GPX profile for <b>{selectedStage.name}</b>...
-              </div>
-            ) : !stageRoute ? (
-              <div className="p-8 bg-white border-2 border-red-400 text-center font-mono text-[13px] text-red-800 space-y-3">
-                <div>
-                  {stageErrors[selectedStage.id] ||
-                    'This stage does not have loaded GPX data yet.'}
-                </div>
-                {selectedStage.gpxUrl && (
-                  <button
-                    type="button"
-                    onClick={() => void loadStageFromGpxUrl(selectedStage)}
-                    className="pixel-btn px-3 py-1.5 bg-amber-500 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
-                  >
-                    Retry Fetching Official GPX
-                  </button>
-                )}
-              </div>
-            ) : (
-              <>
-                {/* Stage Title + Quick Action Toolbar */}
-                <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="font-pixel text-[13px] text-amber-950">
-                      STAGE {selectedStage.stageNumber}: {stageRoute.name}
-                    </div>
-                    {(formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) ||
-                      formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage)) && (
-                      <div className="font-mono text-xs font-bold flex flex-wrap items-center gap-x-2 mt-0.5 tabular-nums">
-                        {formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) && (
-                          <span className="text-amber-950">
-                            {formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage)}
-                          </span>
-                        )}
-                        {formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage) && (
-                          <span className="text-rose-800">
-                            ▲ {formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage)}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <div className="font-mono text-xs text-stone-600 tabular-nums">
-                      {stageRoute.totalDistanceKm} km · +{stageRoute.totalAscentMeters}m D+ · Est.{' '}
-                      {nutritionAnalysis
-                        ? formatDurationMinutes(nutritionAnalysis.expectedMinutes)
-                        : '—'}{' '}
-                      · {stageBanners.filter((b) => b.type === 'kom').length} KOM ·{' '}
-                      {stageBanners.filter((b) => b.type === 'sprint').length} Sprint ·{' '}
-                      {stageFeedStations.length} Feed Zone
-                      {stageFeedStations.length === 1 ? '' : 's'}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleAutoDetectBanners}
-                      className="pixel-btn text-[11px] py-1 px-2 bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      ✨ Auto-Detect KOM &amp; Sprints
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleAutoFeedStations}
-                      className="pixel-btn text-[11px] py-1 px-2 bg-yellow-400 hover:bg-yellow-300 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      🍌 Auto Feed Zones
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundManager.playClick();
-                        onOpenStageRouteEditor(selectedStage.id, stageRoute);
-                      }}
-                      className="pixel-btn text-[11px] py-1 px-2 bg-amber-300 hover:bg-amber-200 text-stone-950 font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      🎨 Edit Surfaces &amp; Scenery
-                    </button>
-                  </div>
-                </div>
-
-                {/* Finish Line Classification Selector */}
-                {resolvedStageFinish && inferredStageFinish && (
-                  <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 flex flex-wrap items-center justify-between gap-2 text-[13px] font-mono">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-pixel text-[11px] text-amber-950 mr-1">
-                        🏁 FINISH LINE POINTS:
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          soundManager.playClick();
-                          updateSelectedStageRoute((r) => ({
-                            ...r,
-                            finishPointsType: undefined,
-                            finishKomCategory: undefined,
-                          }));
-                        }}
-                        className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                          !stageRoute.finishPointsType
-                            ? 'bg-amber-950 text-amber-200 border-amber-950'
-                            : 'bg-stone-100 text-stone-700 border-stone-400 hover:bg-stone-200'
-                        }`}
-                        title="Use terrain-inferred default"
-                      >
-                        Auto (
-                        {inferredStageFinish.finishPointsType === 'kom'
-                          ? `KOM ${KOM_CATEGORY_LABELS[inferredStageFinish.finishKomCategory || 'cat3']}`
-                          : 'Sprint'}
-                        )
-                      </button>
-                      {(
-                        [
-                          { id: 'sprint' as FinishPointsType, label: '🟢 Sprint Pts' },
-                          { id: 'kom' as FinishPointsType, label: '🔴 KOM Pts' },
-                          { id: 'neither' as FinishPointsType, label: '⚪ Neither (GC Only)' },
-                        ]
-                      ).map((opt) => {
-                        const isExplicit = stageRoute.finishPointsType === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              soundManager.playClick();
-                              updateSelectedStageRoute((r) => ({
-                                ...r,
-                                finishPointsType: opt.id,
-                                finishKomCategory:
-                                  opt.id === 'kom'
-                                    ? r.finishKomCategory ||
-                                      inferredStageFinish.finishKomCategory ||
-                                      'cat2'
-                                    : undefined,
-                              }));
-                            }}
-                            className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                              isExplicit
-                                ? opt.id === 'kom'
-                                  ? 'bg-red-600 text-white border-red-900'
-                                  : opt.id === 'sprint'
-                                  ? 'bg-emerald-600 text-white border-emerald-900'
-                                  : 'bg-stone-700 text-white border-stone-900'
-                                : 'bg-white text-stone-800 border-stone-400 hover:bg-amber-50'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-
-                      {resolvedStageFinish.finishPointsType === 'kom' && (
-                        <select
-                          value={
-                            stageRoute.finishKomCategory ||
-                            resolvedStageFinish.finishKomCategory ||
-                            'cat2'
-                          }
-                          onChange={(e) => {
-                            const cat = e.target.value as KomCategory;
-                            soundManager.playClick();
-                            updateSelectedStageRoute((r) => ({
-                              ...r,
-                              finishPointsType: 'kom',
-                              finishKomCategory: cat,
-                            }));
-                          }}
-                          className="bg-white border border-red-700 px-1.5 py-1 text-xs font-bold text-red-800"
-                        >
-                          {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
-                            <option key={cat} value={cat}>
-                              {KOM_CATEGORY_LABELS[cat]} ({KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-
-                    <span className="text-xs text-stone-600 tabular-nums">
-                      {resolvedStageFinish.finishPointsType === 'sprint'
-                        ? `Awards ${FINISH_SPRINT_POINTS.slice(0, 3).join('/')}..1 Sprint pts + 10/6/4s`
-                        : resolvedStageFinish.finishPointsType === 'kom'
-                        ? `Awards ${KOM_POINTS_BY_CATEGORY[resolvedStageFinish.finishKomCategory || 'cat3'].join('/')} KOM pts + 10/6/4s`
-                        : 'Awards 0 Sprint/KOM pts · 10/6/4s finish bonus only'}
-                    </span>
-                  </div>
-                )}
-
-                {/* Placement Mode Controls */}
-                <div className="pixel-box-sm p-2.5 bg-amber-100/80 border border-amber-900/40 flex flex-wrap items-center gap-2 text-[13px] font-mono">
-                  <span className="font-pixel text-[11px] text-amber-950">
-                    CLICK PROFILE TO PLACE:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setClickMode('kom')}
-                    className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                      clickMode === 'kom'
-                        ? 'bg-red-600 text-white border-red-900 shadow-xs'
-                        : 'bg-white text-stone-800 border-stone-400'
-                    }`}
-                  >
-                    🔴 KOM Banner
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setClickMode('sprint')}
-                    className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                      clickMode === 'sprint'
-                        ? 'bg-emerald-600 text-white border-emerald-900 shadow-xs'
-                        : 'bg-white text-stone-800 border-stone-400'
-                    }`}
-                  >
-                    🟢 Sprint Banner
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setClickMode('feed')}
-                    className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                      clickMode === 'feed'
-                        ? 'bg-amber-600 text-white border-amber-950 shadow-xs'
-                        : 'bg-white text-stone-800 border-stone-400'
-                    }`}
-                  >
-                    🍌 Feed Station
-                  </button>
-
-                  {clickMode === 'kom' && (
-                    <select
-                      value={komCategory}
-                      onChange={(e) => setKomCategory(e.target.value as KomCategory)}
-                      className="bg-white border border-amber-900 px-2 py-1 text-xs font-bold text-red-800"
-                    >
-                      {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
-                        <option key={cat} value={cat}>
-                          {KOM_CATEGORY_LABELS[cat]} (Top{' '}
-                          {KOM_POINTS_BY_CATEGORY[cat].length}:{' '}
-                          {KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
-                        </option>
-                      ))}
-                    </select>
-                  )}
-
-                  {clickMode !== 'feed' && (
-                    <input
-                      type="text"
-                      value={bannerNameInput}
-                      onChange={(e) => setBannerNameInput(e.target.value)}
-                      placeholder={
-                        clickMode === 'kom'
-                          ? 'Optional KOM summit name...'
-                          : 'Optional Sprint name...'
-                      }
-                      className="flex-1 min-w-[160px] bg-white border border-stone-400 px-2 py-1 text-xs"
-                    />
-                  )}
-                </div>
-
-                {/* Interactive SVG Elevation Canvas */}
-                <div className="relative bg-stone-900 border-2 border-amber-950 p-1">
-                  <svg
-                    viewBox={`0 0 ${svgW} ${svgH}`}
-                    className="w-full h-44 sm:h-48 select-none cursor-crosshair"
-                    onMouseMove={(e) => {
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const clickX = e.clientX - rect.left;
-                      const startPx = (padX / svgW) * rect.width;
-                      const spanPx = ((svgW - padX * 2) / svgW) * rect.width;
-                      const frac = Math.max(0, Math.min(1, (clickX - startPx) / spanPx));
-                      setHoveredKm(Math.round(frac * totalKm * 10) / 10);
-                    }}
-                    onMouseLeave={() => setHoveredKm(null)}
-                    onClick={() => {
-                      if (hoveredKm !== null) {
-                        handlePlaceAtKm(hoveredKm);
-                      }
-                    }}
-                  >
-                    <defs>
-                      <linearGradient
-                        id="stageEditFillSpectrum"
-                        gradientUnits="userSpaceOnUse"
-                        x1={padX}
-                        y1="0"
-                        x2={svgW - padX}
-                        y2="0"
-                      >
-                        {profileGradientStops.map((stop, idx) => (
-                          <stop
-                            key={`sf-${idx}`}
-                            offset={`${stop.offsetPercent}%`}
-                            stopColor={stop.color}
-                            stopOpacity="0.40"
-                          />
-                        ))}
-                      </linearGradient>
-                      <linearGradient id="stageEditFade" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#0f172a" stopOpacity="0" />
-                        <stop offset="100%" stopColor="#0f172a" stopOpacity="0.55" />
-                      </linearGradient>
-                      <linearGradient
-                        id="stageEditStrokeSpectrum"
-                        gradientUnits="userSpaceOnUse"
-                        x1={padX}
-                        y1="0"
-                        x2={svgW - padX}
-                        y2="0"
-                      >
-                        {profileGradientStops.map((stop, idx) => (
-                          <stop
-                            key={`ss-${idx}`}
-                            offset={`${stop.offsetPercent}%`}
-                            stopColor={stop.color}
-                          />
-                        ))}
-                      </linearGradient>
-                    </defs>
-
-                    {/* Climb sector background bands */}
-                    {stageRoute.sectors.map((sec) => {
-                      const x1 = getSvgX(sec.startKm);
-                      const x2 = getSvgX(sec.endKm);
-                      const isClimb = sec.avgGradient >= 0.03;
-                      return (
-                        <rect
-                          key={sec.id}
-                          x={x1}
-                          y={padTop}
-                          width={Math.max(1, x2 - x1)}
-                          height={svgH - padTop - padBottom}
-                          fill={isClimb ? 'rgba(239, 68, 68, 0.14)' : 'transparent'}
-                          stroke="#334155"
-                          strokeWidth="0.6"
-                        />
-                      );
-                    })}
-
-                    <path d={fillPath} fill="url(#stageEditFillSpectrum)" />
-                    <path d={fillPath} fill="url(#stageEditFade)" />
-                    <path
-                      d={linePath}
-                      fill="none"
-                      stroke="url(#stageEditStrokeSpectrum)"
-                      strokeWidth="2.4"
-                      strokeLinejoin="round"
-                    />
-
-                    {/* Feed Zones */}
-                    {stageFeedStations.map((fKm, idx) => {
-                      const fx = getSvgX(fKm);
-                      const fy = getSvgY(getElevationAtDistance(fKm * 1000, stageRoute));
-                      return (
-                        <g key={`ed-fz-${fKm}-${idx}`}>
-                          <line
-                            x1={fx}
-                            y1={padTop}
-                            x2={fx}
-                            y2={svgH - padBottom}
-                            stroke="#facc15"
-                            strokeWidth="1"
-                            strokeDasharray="2 2"
-                          />
-                          <circle cx={fx} cy={fy} r="3.5" fill="#facc15" stroke="#0f172a" strokeWidth="0.8" />
-                          <text
-                            x={fx}
-                            y={svgH - 7}
-                            fill="#fde047"
-                            fontSize="7.5"
-                            fontWeight="bold"
-                            textAnchor="middle"
-                            fontFamily="monospace"
-                          >
-                            FEED
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    {/* Placed KOM & Sprint Banners */}
-                    {stageBanners.map((b) => {
-                      const bx = getSvgX(b.distanceKm);
-                      const by = getSvgY(getElevationAtDistance(b.distanceKm * 1000, stageRoute));
-                      const isKom = b.type === 'kom';
-                      const label = isKom
-                        ? KOM_CATEGORY_LABELS[b.category || 'cat3'].toUpperCase()
-                        : 'SPRINT';
-                      return (
-                        <g key={b.id}>
-                          <line
-                            x1={bx}
-                            y1={padTop - 16}
-                            x2={bx}
-                            y2={svgH - padBottom}
-                            stroke={isKom ? '#ef4444' : '#22c55e'}
-                            strokeWidth="1.6"
-                          />
-                          <circle
-                            cx={bx}
-                            cy={by}
-                            r="4.2"
-                            fill={isKom ? '#dc2626' : '#16a34a'}
-                            stroke="#ffffff"
-                            strokeWidth="1.2"
-                          />
-                          <rect
-                            x={bx - 21}
-                            y={4}
-                            width="42"
-                            height="14"
-                            rx="2"
-                            fill={isKom ? '#dc2626' : '#16a34a'}
-                            stroke="#ffffff"
-                            strokeWidth="0.9"
-                          />
-                          <text
-                            x={bx}
-                            y={13.5}
-                            fill="#ffffff"
-                            fontSize="8"
-                            fontWeight="bold"
-                            textAnchor="middle"
-                            fontFamily="monospace"
-                          >
-                            {label}
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    {/* Hover crosshair */}
-                    {hoveredKm !== null && (
-                      <line
-                        x1={getSvgX(hoveredKm)}
-                        y1={padTop}
-                        x2={getSvgX(hoveredKm)}
-                        y2={svgH - padBottom}
-                        stroke="#fde047"
-                        strokeWidth="1"
-                        strokeDasharray="3 2"
-                      />
-                    )}
-
-                    {/* X-Axis */}
-                    <text x={padX} y={svgH - 6} fill="#94a3b8" fontSize="8" fontFamily="monospace">
-                      0 km
-                    </text>
-                    <text
-                      x={getSvgX(totalKm * 0.5)}
-                      y={svgH - 6}
-                      fill="#94a3b8"
-                      fontSize="8"
-                      textAnchor="middle"
-                      fontFamily="monospace"
-                    >
-                      {(totalKm * 0.5).toFixed(1)} km
-                    </text>
-                    <text
-                      x={getSvgX(totalKm)}
-                      y={svgH - 6}
-                      fill="#fde047"
-                      fontSize="8"
-                      textAnchor="end"
-                      fontFamily="monospace"
-                    >
-                      {totalKm.toFixed(1)} km 🏁
-                    </text>
-                  </svg>
-
-                  {hoveredKm !== null && (
-                    <div className="absolute top-1.5 right-2 bg-stone-950/90 text-amber-200 font-mono text-xs px-2 py-0.5 border border-amber-700 pointer-events-none tabular-nums">
-                      Click to place{' '}
-                      <b>
-                        {clickMode === 'kom'
-                          ? `KOM (${KOM_CATEGORY_LABELS[komCategory]})`
-                          : clickMode === 'sprint'
-                          ? 'Sprint'
-                          : 'Feed Zone'}
-                      </b>{' '}
-                      at <b>{hoveredKm.toFixed(1)} km</b> (
-                      {Math.round(getElevationAtDistance(hoveredKm * 1000, stageRoute))}m ·{' '}
-                      {(getGradientAtDistance(hoveredKm * 1000, stageRoute) * 100).toFixed(1)}%)
-                    </div>
-                  )}
-                </div>
-
-                {/* Placed Banners List & Editor */}
-                <div className="pixel-box-sm p-2.5 bg-white border border-amber-900/40 space-y-2">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="font-pixel text-[11px] text-amber-950">
-                      PLACED KOM &amp; SPRINT BANNERS ({stageBanners.length})
-                    </span>
-                    <span className="font-mono text-xs text-stone-500">
-                      {resolvedStageFinish?.finishPointsType === 'kom'
-                        ? `Finish: ${KOM_CATEGORY_LABELS[resolvedStageFinish.finishKomCategory || 'cat3']} KOM (${KOM_POINTS_BY_CATEGORY[resolvedStageFinish.finishKomCategory || 'cat3'].join('-')} pts) + 10/6/4s bonus`
-                        : resolvedStageFinish?.finishPointsType === 'neither'
-                        ? 'Finish: GC Only (0 pts, 10/6/4s bonus)'
-                        : `Finish: ${FINISH_SPRINT_POINTS[0]}..1 Sprint pts + 10/6/4s bonus`}{' '}
-                      · Inter. Sprints award 10..1 pts + 3/2/1s
-                    </span>
-                  </div>
-
-                  {stageBanners.length === 0 ? (
-                    <div className="text-[13px] font-mono text-stone-500 py-2 text-center">
-                      No KOM or Sprint banners placed yet. Click on the elevation chart above or use Auto-Detect.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
-                      {stageBanners.map((b) => (
-                        <div
-                          key={b.id}
-                          className={`p-1.5 border flex items-center gap-1.5 text-xs font-mono ${
-                            b.type === 'kom'
-                              ? 'bg-red-50/70 border-red-300'
-                              : 'bg-emerald-50/70 border-emerald-300'
-                          }`}
-                        >
-                          <span className="text-[13px] shrink-0">
-                            {b.type === 'kom' ? '🔴' : '🟢'}
-                          </span>
-                          <input
-                            type="text"
-                            value={b.name}
-                            onChange={(e) =>
-                              handleUpdateBanner(b.id, { name: e.target.value })
-                            }
-                            className="flex-1 min-w-0 bg-white border border-stone-300 px-1.5 py-0.5 text-xs font-bold"
-                          />
-                          {b.type === 'kom' && (
-                            <select
-                              value={b.category || 'cat3'}
-                              onChange={(e) =>
-                                handleUpdateBanner(b.id, {
-                                  category: e.target.value as KomCategory,
-                                })
-                              }
-                              className="bg-white border border-red-400 px-1 py-0.5 text-xs font-bold text-red-800 shrink-0"
-                            >
-                              {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map(
-                                (cat) => (
-                                  <option key={cat} value={cat}>
-                                    {KOM_CATEGORY_LABELS[cat]}
-                                  </option>
-                                )
-                              )}
-                            </select>
-                          )}
-                          <div className="flex items-center gap-0.5 shrink-0 tabular-nums">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleUpdateBanner(b.id, {
-                                  distanceKm: Math.round((b.distanceKm - 0.5) * 10) / 10,
-                                })
-                              }
-                              className="px-1.5 bg-stone-200 hover:bg-stone-300 border border-stone-400 text-[11px] cursor-pointer"
-                            >
-                              -
-                            </button>
-                            <span className="w-12 text-center font-bold">
-                              {b.distanceKm.toFixed(1)}k
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleUpdateBanner(b.id, {
-                                  distanceKm: Math.round((b.distanceKm + 0.5) * 10) / 10,
-                                })
-                              }
-                              className="px-1.5 bg-stone-200 hover:bg-stone-300 border border-stone-400 text-[11px] cursor-pointer"
-                            >
-                              +
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteBanner(b.id)}
-                            className="px-1.5 py-0.5 bg-white hover:bg-red-100 text-red-700 border border-red-300 text-[11px] cursor-pointer shrink-0"
-                            title="Delete banner"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-        </div>
-
-        {/* Footer: Back to Rider & Next: Select Team */}
-        <div className="mt-3 pt-3 border-t-2 border-amber-950/30 flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              soundManager.playClick();
-              onClose();
-            }}
-            className="pixel-btn text-sm py-2 px-4 bg-stone-200 hover:bg-stone-300 text-stone-900 font-bold cursor-pointer whitespace-nowrap"
-          >
-            {backLabel}
-          </button>
-
-          <div className="flex items-center gap-3">
-            <span className="font-mono text-xs sm:text-[13px] text-stone-700 tabular-nums hidden sm:inline">
-              {tour.stages.length} Stages · {totalTourKm} km · +{totalTourAscent}m D+
-            </span>
-            <button
-              type="button"
-              data-testid="stage-race-to-team-btn"
-              disabled={!allStagesReady || anyStageLoading}
-              onClick={() => {
-                soundManager.playClick();
-                onNextToTeamSelect(tour);
-              }}
-              className="pixel-btn text-[13px] sm:text-[15px] py-2.5 px-5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-stone-400 disabled:cursor-not-allowed text-white font-bold flex items-center gap-2 cursor-pointer shadow-lg whitespace-nowrap"
-            >
-              <span>🛡️</span>
-              <span>
-                {anyStageLoading
-                  ? 'LOADING STAGES...'
-                  : !allStagesReady
-                  ? 'FIX MISSING STAGES FIRST'
-                  : 'NEXT: SELECT TEAM →'}
-              </span>
-            </button>
           </div>
         </div>
       </div>
