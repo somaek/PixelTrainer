@@ -10,7 +10,6 @@ import {
   calculateRiderRating,
   getCountryFlag,
   getDefaultPlayerRiderId,
-  getFeaturedProRiders,
   getRosterForDivision,
   getTeamPalette,
   searchProRiders,
@@ -79,11 +78,6 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
   const displayedRiders = useMemo(() => {
     return filteredRiders.slice(0, 60);
   }, [filteredRiders]);
-
-  // Featured stars
-  const featuredRiders = useMemo(() => {
-    return getFeaturedProRiders(tourDivision);
-  }, [tourDivision]);
 
   // Currently inspected rider
   const inspectedRider = useMemo(() => {
@@ -191,71 +185,31 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             </div>
           </div>
 
-          {/* Featured Legends Quick Select Bar + Primary Select CTA + Random Pro Rider */}
-          <div className="mb-2.5 bg-[#121824] p-2.5 border-2 border-[#2C3B59] font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-pixel text-[#FFD700] mb-1.5">
-                ★ FEATURED WORLDTOUR CONTENDERS:
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {featuredRiders.map((star) => {
-                  const isSelected = star.id === currentSelectedId;
-                  const palette = getTeamPalette(star.team, tourDivision);
-                  return (
-                    <button
-                      key={star.id}
-                      type="button"
-                      onClick={() => {
-                        soundManager.playClick();
-                        setCurrentSelectedId(star.id);
-                      }}
-                      className={`text-xs px-2 py-1 border flex items-center gap-1.5 transition-all cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#243049] text-[#FFD700] border-[#FFD700] shadow-sm font-bold scale-[1.02]'
-                          : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
-                      }`}
-                    >
-                      <span>{getCountryFlag(star.nationality)}</span>
-                      <span
-                        className="w-2.5 h-2.5 border border-black inline-block flex-shrink-0"
-                        style={{ backgroundColor: palette?.jersey || '#2563eb' }}
-                      />
-                      <span className="font-bold">{getRiderLastName(star.name)}</span>
-                      <span className="text-[10px] opacity-75">({star.phenotype})</span>
-                      <span className="bg-[#FFD700] text-[#121824] font-pixel text-[10px] px-1 py-0.2 border border-[#070B14] font-bold ml-0.5 tabular-nums">
-                        ★ {star.rating ? star.rating.toFixed(1) : calculateRiderRating(star).ratingDisplay}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0">
-              <button
-                type="button"
-                data-testid="rider-select-confirm-btn"
-                onClick={() => {
-                  soundManager.playAttackChime();
-                  onConfirmRider(inspectedRider.id);
-                  if (!isWizard) {
-                    onClose();
-                  }
-                }}
-                className="pixel-btn py-2 px-4 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-pixel font-bold text-[12px] tracking-wide cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <span>Select {getRiderLastName(inspectedRider.name)}</span>
-                {isWizard && <span className="text-[#121824] font-black">→</span>}
-              </button>
-              <button
-                type="button"
-                data-testid="rider-random-btn"
-                onClick={handlePickRandom}
-                className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border-[#3A4D73] font-pixel text-[10.5px] px-2.5 py-1 whitespace-nowrap cursor-pointer"
-              >
-                🎲 RANDOM PRO RIDER
-              </button>
-            </div>
+          {/* Compact Action Bar: Random Pro Rider + Primary Select CTA */}
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="rider-random-btn"
+              onClick={handlePickRandom}
+              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border-[#3A4D73] font-pixel text-[11px] px-3 py-2 whitespace-nowrap cursor-pointer"
+            >
+              🎲 RANDOM PRO RIDER
+            </button>
+            <button
+              type="button"
+              data-testid="rider-select-confirm-btn"
+              onClick={() => {
+                soundManager.playAttackChime();
+                onConfirmRider(inspectedRider.id);
+                if (!isWizard) {
+                  onClose();
+                }
+              }}
+              className="pixel-btn py-2 px-4 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-pixel font-bold text-[12px] tracking-wide cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <span>Select {getRiderLastName(inspectedRider.name)}</span>
+              {isWizard && <span className="text-[#121824] font-black">→</span>}
+            </button>
           </div>
 
           {/* Split Container: Left is Selected Rider Spotlight; Right is Search & Roster Grid */}
@@ -409,7 +363,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               <div className="bg-[#1A2234] p-2 border border-[#2C3B59] font-mono space-y-1.5">
                 <div className="text-[11px] font-pixel text-[#FFD700] border-b border-[#2C3B59] pb-1 flex justify-between">
                   <span>⚡ PHENOTYPE MODIFIERS:</span>
-                  <span className="text-[10px] text-slate-400">(Diminishing by Order · Max CdA)</span>
+                  <span className="text-[10px] text-slate-400">(100/75/50/25% by Order)</span>
                 </div>
 
                 {/* Aerodynamics CdA Modifier */}
