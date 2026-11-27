@@ -19,6 +19,7 @@ import {
   getTeamPalette,
 } from '../game/roster.ts';
 import { soundManager } from '../game/audio.ts';
+import logoImg from '../assets/logo.png';
 
 interface TitleHomeScreenProps {
   tourDivision: TourDivision;
@@ -81,7 +82,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 className="pointer-events-none absolute inset-x-10 inset-y-3 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,215,0,0.14)_0%,rgba(0,229,255,0.06)_45%,rgba(18,24,36,0)_75%)]"
               />
               <img
-                src="./logo.png"
+                src={logoImg}
                 alt="Chasse Patate: World Tour Racing"
                 referrerPolicy="no-referrer"
                 data-testid="title-brand-logo"

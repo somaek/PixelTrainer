@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import logoImg from './assets/logo.png';
 import {
   BannerCrossingRecord,
   BluetoothTelemetryState,
@@ -2862,7 +2863,7 @@ export default function App() {
           {/* Logo & Subtitle */}
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src="./logo.png"
+              src={logoImg}
               alt="Chasse Patate"
               referrerPolicy="no-referrer"
               className="h-8 w-auto pixelated shrink-0 select-none"

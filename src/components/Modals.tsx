@@ -17,6 +17,7 @@ import {
 } from '../game/roster.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import type { FitSummaryStats } from '../game/fitRecorder.ts';
+import logoImg from '../assets/logo.png';
 
 interface TitleScreenProps {
   onStartRace: (chosenArchetype: RiderArchetype, playerRiderId?: string) => void;
@@ -54,7 +55,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div className="mb-4 flex flex-col items-center">
             <h1 className="sr-only">Chasse Patate: World Tour Racing</h1>
             <img
-              src="./logo.png"
+              src={logoImg}
               alt="Chasse Patate: World Tour Racing"
               referrerPolicy="no-referrer"
               className="pixelated w-full max-w-[320px] h-auto object-contain select-none mb-1"
