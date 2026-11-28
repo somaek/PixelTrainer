@@ -32,6 +32,8 @@ interface TitleHomeScreenProps {
   hasUnsavedFitBackup?: boolean;
   onOpenRoutes: () => void;
   onOpenRiders: () => void;
+  onOpenRiderDatabase?: () => void;
+  isCustomRosterActive?: boolean;
   selectedPlayerRider: ProRiderDefinition;
   activeRoute: CourseRoute;
   userPowerProfile: UserPowerProfile;
@@ -50,6 +52,8 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   hasUnsavedFitBackup = false,
   onOpenRoutes,
   onOpenRiders,
+  onOpenRiderDatabase,
+  isCustomRosterActive = false,
   selectedPlayerRider,
   activeRoute,
   userPowerProfile,
@@ -144,9 +148,30 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   <span>WOMEN&apos;S TOUR</span>
                 </button>
               </div>
-              <div className="font-mono text-xs text-slate-400">
-                Active Division: <b className="text-[#FFD700]">{divisionLabel}</b> ·{' '}
-                <span className="text-[#00E5FF] font-semibold tabular-nums">{divisionRosterCount}</span> Pro Riders
+              <div className="flex items-center justify-center gap-2 font-mono text-xs text-slate-400">
+                <span>
+                  Active Division: <b className="text-[#FFD700]">{divisionLabel}</b> ·{' '}
+                  <span className="text-[#00E5FF] font-semibold tabular-nums">{divisionRosterCount}</span> Pro Riders
+                  {isCustomRosterActive ? ' (Custom CSV)' : ''}
+                </span>
+                {onOpenRiderDatabase && (
+                  <button
+                    type="button"
+                    data-testid="title-open-rider-db-btn"
+                    title="Rider Database CSV Import/Export, Team Colors & Phenotype Guide"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onOpenRiderDatabase();
+                    }}
+                    className={`border px-1.5 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
+                      isCustomRosterActive
+                        ? 'border-amber-400/70 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                        : 'border-[#2C3B59] bg-[#1A2234]/80 text-slate-400 hover:text-slate-200 hover:border-slate-500'
+                    }`}
+                  >
+                    🗄️ DB
+                  </button>
+                )}
               </div>
             </div>
           </div>

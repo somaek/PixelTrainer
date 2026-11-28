@@ -35,6 +35,9 @@ interface RiderSelectModalProps {
   userPowerProfile?: UserPowerProfile;
   bleState?: BluetoothTelemetryState;
   onOpenTrainerSetup?: () => void;
+  onOpenRiderDatabase?: () => void;
+  isCustomRosterActive?: boolean;
+  rosterVersion?: number;
 }
 
 export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
@@ -53,12 +56,18 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
   userPowerProfile,
   bleState,
   onOpenTrainerSetup,
+  onOpenRiderDatabase,
+  isCustomRosterActive = false,
+  rosterVersion = 0,
 }) => {
-  const divisionRoster = useMemo(() => getRosterForDivision(tourDivision), [tourDivision]);
-  const defaultDivisionRiderId = useMemo(
-    () => getDefaultPlayerRiderId(tourDivision),
-    [tourDivision]
-  );
+  const divisionRoster = useMemo(() => {
+    void rosterVersion;
+    return getRosterForDivision(tourDivision);
+  }, [tourDivision, rosterVersion]);
+  const defaultDivisionRiderId = useMemo(() => {
+    void rosterVersion;
+    return getDefaultPlayerRiderId(tourDivision);
+  }, [tourDivision, rosterVersion]);
 
   const [activeTab, setActiveTab] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -77,8 +86,9 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
 
   // Filtered and sorted riders list
   const filteredRiders = useMemo(() => {
+    void rosterVersion;
     return searchProRiders(searchQuery, activeTab, sortBy, tourDivision);
-  }, [searchQuery, activeTab, sortBy, tourDivision]);
+  }, [searchQuery, activeTab, sortBy, tourDivision, rosterVersion]);
 
   // Sliced for snappy DOM rendering performance
   const displayedRiders = useMemo(() => {
@@ -104,8 +114,9 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
   }, [inspectedRider]);
 
   const inspectedPalette = useMemo(() => {
+    void rosterVersion;
     return getTeamPalette(inspectedRider.team, tourDivision);
-  }, [inspectedRider, tourDivision]);
+  }, [inspectedRider, tourDivision, rosterVersion]);
 
   const inspectedSprintWatts = Math.round(
     inspectedRider.criticalPower * inspectedBonuses.maxSprintMultiplier
@@ -160,6 +171,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 </span>
                 <span className="bg-[#121824] border border-[#00E5FF]/50 text-xs font-mono px-2 py-0.5 font-bold text-[#00E5FF] whitespace-nowrap">
                   {divisionRoster.length} {tourDivision === 'womens' ? "Women's Pro" : 'WorldTour'} Riders
+                  {isCustomRosterActive ? ' (Custom CSV)' : ''}
                 </span>
               </div>
               <p className="text-[13px] font-mono text-slate-300 mt-0.5">
@@ -170,6 +182,24 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {onOpenRiderDatabase && (
+                <button
+                  type="button"
+                  data-testid="rider-modal-open-db-btn"
+                  title="Import / Export Rider CSV Database, Customize Team Colors & Phenotype Guide"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenRiderDatabase();
+                  }}
+                  className={`border px-2 py-1 font-mono text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
+                    isCustomRosterActive
+                      ? 'border-amber-400/70 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                      : 'border-[#2C3B59] bg-[#121824] text-slate-400 hover:text-slate-200 hover:border-slate-500'
+                  }`}
+                >
+                  🗄️ DB{isCustomRosterActive ? ' ★' : ''}
+                </button>
+              )}
               {onOpenTrainerSetup && (
                 <button
                   type="button"

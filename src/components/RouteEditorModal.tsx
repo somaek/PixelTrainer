@@ -42,6 +42,12 @@ import {
   cloneRouteAsEditableCopy,
   resolveDominantTheme,
 } from '../game/savedRoutes.ts';
+import {
+  buildRouteJsonFilename,
+  parseCourseRouteFromJson,
+  serializeCourseRouteToJson,
+  triggerJsonFileDownload,
+} from '../game/courseJsonPortable.ts';
 import { generateElevationProfile } from '../game/track.ts';
 import { buildProfileGradientStops } from '../game/gradientColors.ts';
 import {
@@ -228,12 +234,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
   const [ghError, setGhError] = useState<string | null>(null);
   const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
 
-  // Local GPX upload / paste state
+  // Local GPX / JSON upload / paste state
   const [isDraggingGpx, setIsDraggingGpx] = useState<boolean>(false);
   const [showPasteModal, setShowPasteModal] = useState<boolean>(false);
   const [rawPastedXml, setRawPastedXml] = useState<string>('');
   const [gpxError, setGpxError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Raw parsed GPX state (populated when loading fresh GPX XML from GitHub / upload / sample)
   const [gpxParsed, setGpxParsed] = useState<GpxParsedTrack | null>(null);
@@ -702,14 +709,35 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     }
   };
 
+  const processJsonRouteString = (jsonContent: string) => {
+    try {
+      setGpxError(null);
+      setGhError(null);
+      const imported = parseCourseRouteFromJson(jsonContent);
+      handleSelectExistingRoute(imported);
+      setSaveNotice({
+        type: 'success',
+        text: `Imported "${imported.name}" from JSON (${imported.totalDistanceKm} km · ${imported.sectors.length} segments)`,
+      });
+    } catch (err: any) {
+      setGpxError(err?.message || 'Failed to parse route JSON file.');
+    }
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const cleanName = file.name.replace(/\.gpx$/i, '');
+    const isJsonFile = /\.json$/i.test(file.name);
+    const cleanName = file.name.replace(/\.(gpx|json)$/i, '');
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
-      if (content) processGpxString(content, 'upload', cleanName, { fileName: file.name });
+      if (!content) return;
+      if (isJsonFile || content.trim().startsWith('{')) {
+        processJsonRouteString(content);
+      } else {
+        processGpxString(content, 'upload', cleanName, { fileName: file.name });
+      }
     };
     reader.onerror = () => setGpxError('Failed to read file from disk.');
     reader.readAsText(file);
@@ -721,14 +749,37 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     setIsDraggingGpx(false);
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
-    const cleanName = file.name.replace(/\.gpx$/i, '');
+    const isJsonFile = /\.json$/i.test(file.name);
+    const cleanName = file.name.replace(/\.(gpx|json)$/i, '');
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
-      if (content) processGpxString(content, 'upload', cleanName, { fileName: file.name });
+      if (!content) return;
+      if (isJsonFile || content.trim().startsWith('{')) {
+        processJsonRouteString(content);
+      } else {
+        processGpxString(content, 'upload', cleanName, { fileName: file.name });
+      }
     };
-    reader.onerror = () => setGpxError('Failed to read dropped GPX file.');
+    reader.onerror = () => setGpxError('Failed to read dropped file.');
     reader.readAsText(file);
+  };
+
+  const handleExportRouteJson = (targetRoute?: CourseRoute | null) => {
+    const routeToExport = targetRoute || livePreviewRoute || workingRoute;
+    if (!routeToExport) return;
+    const cleanedTitle = (targetRoute ? targetRoute.name : stageTitle.trim()) || routeToExport.name;
+    const finalRoute: CourseRoute = {
+      ...routeToExport,
+      name: cleanedTitle,
+    };
+    const jsonText = serializeCourseRouteToJson(finalRoute);
+    const filename = buildRouteJsonFilename(finalRoute.name);
+    triggerJsonFileDownload(jsonText, filename);
+    setSaveNotice({
+      type: 'success',
+      text: `Exported "${finalRoute.name}" as ${filename}`,
+    });
   };
 
   const handleSelectExistingRoute = (route: CourseRoute) => {
@@ -1057,6 +1108,22 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <input
+              type="file"
+              ref={jsonFileInputRef}
+              onChange={handleFileUpload}
+              accept=".json,application/json"
+              className="hidden"
+            />
+            <button
+              type="button"
+              data-testid="route-editor-import-json-btn"
+              onClick={() => jsonFileInputRef.current?.click()}
+              title="Import a previously exported VeloPixel route (.json)"
+              className="pixel-btn text-xs px-2.5 py-1.5 bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/60 font-bold whitespace-nowrap cursor-pointer"
+            >
+              ↑ Import .JSON
+            </button>
             {viewMode === 'customize' && (
               <button
                 type="button"
@@ -1288,17 +1355,17 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                     }`}
                   >
                     <h3 className="font-pixel text-[13px] text-[#FFD700] mb-1.5">
-                      DROP A GPX FILE OR IMPORT XML
+                      DROP A GPX OR ROUTE .JSON FILE
                     </h3>
                     <p className="text-[13px] text-slate-400 max-w-lg mx-auto mb-4">
-                      Import any Strava, Garmin, Komoot, or RideWithGPS track. Elevations are smoothed cleanly (250m window) and auto-split into editable road segments.
+                      Import any Strava, Garmin, Komoot, or RideWithGPS `.gpx` track, or load an exported VeloPixel `.json` route with custom surfaces, laps, feed zones, and GPS coordinates intact.
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-2.5">
                       <input
                         type="file"
                         ref={fileInputRef}
                         onChange={handleFileUpload}
-                        accept=".gpx,application/gpx+xml,text/xml"
+                        accept=".gpx,.json,application/gpx+xml,application/json,text/xml"
                         className="hidden"
                       />
                       <button
@@ -1306,14 +1373,21 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         onClick={() => fileInputRef.current?.click()}
                         className="pixel-btn bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] text-[13px] px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
                       >
-                        Browse .GPX File
+                        Browse .GPX / .JSON File
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => jsonFileInputRef.current?.click()}
+                        className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/60 text-[13px] px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        ↑ Import Route .JSON
                       </button>
                       <button
                         type="button"
                         onClick={() => setShowPasteModal((v) => !v)}
                         className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] text-[13px] px-4 py-2 font-bold cursor-pointer whitespace-nowrap"
                       >
-                        {showPasteModal ? 'Hide XML Input' : 'Paste GPX XML'}
+                        {showPasteModal ? 'Hide XML / JSON Input' : 'Paste GPX XML or JSON'}
                       </button>
                     </div>
                   </div>
@@ -1341,7 +1415,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         <button
                           type="button"
                           disabled={!rawPastedXml.trim()}
-                          onClick={() => processGpxString(rawPastedXml, 'upload')}
+                          onClick={() => {
+                            if (rawPastedXml.trim().startsWith('{')) {
+                              processJsonRouteString(rawPastedXml);
+                            } else {
+                              processGpxString(rawPastedXml, 'upload');
+                            }
+                          }}
                           className="pixel-btn bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-40 text-[#121824] text-[13px] px-4 py-1.5 font-bold cursor-pointer whitespace-nowrap"
                         >
                           Parse &amp; Customize Segments
@@ -1422,9 +1502,8 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           const startFinish = formatStartFinishSummary(route);
                           const summitText = formatSummitFinishHighlight(route);
                           return (
-                            <button
+                            <div
                               key={route.id}
-                              type="button"
                               onClick={() => handleSelectExistingRoute(route)}
                               className="text-left p-3 bg-[#121824] hover:bg-[#1C263B] border-2 border-emerald-500/50 hover:border-emerald-400 transition-colors cursor-pointer flex items-center justify-between gap-2"
                             >
@@ -1450,10 +1529,24 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                                   {route.totalDistanceKm} km · +{route.totalAscentMeters}m D+ · {route.sectors.length} segments
                                 </div>
                               </div>
-                              <span className="text-xs font-bold text-emerald-400 shrink-0 whitespace-nowrap">
-                                Edit →
-                              </span>
-                            </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  data-testid={`export-saved-route-json-${route.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleExportRouteJson(route);
+                                  }}
+                                  title={`Export "${route.name}" as a full-fidelity .json file`}
+                                  className="px-2 py-1 text-[11px] font-bold bg-[#243049] hover:bg-[#2F3E5E] text-[#FFD700] border border-[#FFD700]/70 whitespace-nowrap cursor-pointer"
+                                >
+                                  ↓ .JSON
+                                </button>
+                                <span className="text-xs font-bold text-emerald-400 whitespace-nowrap">
+                                  Edit →
+                                </span>
+                              </div>
+                            </div>
                           );
                         })}
                       </div>
@@ -2689,6 +2782,15 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
             {viewMode === 'customize' && workingRoute && (
               <>
+                <button
+                  type="button"
+                  data-testid="route-editor-export-json-btn"
+                  onClick={() => handleExportRouteJson()}
+                  title="Download this route (including road surfaces, scenery, laps, feed zones, banners, and full GPS coordinates) as a .json file"
+                  className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/70 text-[13px] px-3 py-1.5 font-bold whitespace-nowrap cursor-pointer"
+                >
+                  ↓ Export .JSON
+                </button>
                 {editingSavedId && (
                   <button
                     type="button"

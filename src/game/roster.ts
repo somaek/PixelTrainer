@@ -54,37 +54,241 @@ export function resolveCanonicalRiderId(riderId: string): string {
   return RIDER_ID_ALIASES[riderId] || riderId;
 }
 
+export type TeamKitPalette = { jersey: string; accent: string; helmet: string };
+
+export const CUSTOM_ROSTER_STORAGE_KEYS: Record<TourDivision, string> = {
+  mens: "velopixel_custom_roster_mens_v1",
+  womens: "velopixel_custom_roster_womens_v1",
+};
+
+export const CUSTOM_TEAM_PALETTES_STORAGE_KEYS: Record<TourDivision, string> = {
+  mens: "velopixel_custom_team_palettes_mens_v1",
+  womens: "velopixel_custom_team_palettes_womens_v1",
+};
+
+const customRosterByDivision: Record<TourDivision, ProRiderDefinition[] | null> = {
+  mens: null,
+  womens: null,
+};
+
+const customTeamPalettesByDivision: Record<
+  TourDivision,
+  Record<string, TeamKitPalette>
+> = {
+  mens: {},
+  womens: {},
+};
+
+let customDatabasesInitialized = false;
+
+function ensureCustomDatabasesHydrated(): void {
+  if (customDatabasesInitialized) return;
+  customDatabasesInitialized = true;
+  if (typeof localStorage === "undefined") return;
+  for (const div of ["mens", "womens"] as TourDivision[]) {
+    try {
+      const rawRoster = localStorage.getItem(CUSTOM_ROSTER_STORAGE_KEYS[div]);
+      if (rawRoster) {
+        const parsed = JSON.parse(rawRoster);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          customRosterByDivision[div] = parsed;
+        }
+      }
+    } catch {}
+    try {
+      const rawPalettes = localStorage.getItem(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[div]);
+      if (rawPalettes) {
+        const parsed = JSON.parse(rawPalettes);
+        if (parsed && typeof parsed === "object") {
+          customTeamPalettesByDivision[div] = parsed;
+        }
+      }
+    } catch {}
+  }
+}
+
+export function getDefaultRosterForDivision(
+  division: TourDivision = "mens"
+): ProRiderDefinition[] {
+  return division === "womens" ? WOMENS_PRO_ROSTER : PRO_ROSTER;
+}
+
+export function getDefaultTeamPalettesForDivision(
+  division: TourDivision = "mens"
+): Record<string, TeamKitPalette> {
+  return division === "womens" ? WOMENS_TEAM_COLOR_PALETTES : TEAM_COLOR_PALETTES;
+}
+
+export function isCustomRosterActiveForDivision(division: TourDivision = "mens"): boolean {
+  ensureCustomDatabasesHydrated();
+  return Boolean(
+    customRosterByDivision[division] && customRosterByDivision[division]!.length > 0
+  );
+}
+
+export function getCustomTeamPalettesForDivision(
+  division: TourDivision = "mens"
+): Record<string, TeamKitPalette> {
+  ensureCustomDatabasesHydrated();
+  return { ...customTeamPalettesByDivision[division] };
+}
+
+export function setCustomRosterForDivision(
+  division: TourDivision,
+  riders: ProRiderDefinition[] | null,
+  customPalettes?: Record<string, TeamKitPalette>
+): void {
+  ensureCustomDatabasesHydrated();
+  customRosterByDivision[division] =
+    riders && riders.length > 0 ? riders.map((r) => ({ ...r })) : null;
+  if (customPalettes !== undefined) {
+    customTeamPalettesByDivision[division] = { ...customPalettes };
+  }
+  if (typeof localStorage !== "undefined") {
+    try {
+      if (customRosterByDivision[division]) {
+        localStorage.setItem(
+          CUSTOM_ROSTER_STORAGE_KEYS[division],
+          JSON.stringify(customRosterByDivision[division])
+        );
+      } else {
+        localStorage.removeItem(CUSTOM_ROSTER_STORAGE_KEYS[division]);
+      }
+      if (Object.keys(customTeamPalettesByDivision[division]).length > 0) {
+        localStorage.setItem(
+          CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division],
+          JSON.stringify(customTeamPalettesByDivision[division])
+        );
+      } else {
+        localStorage.removeItem(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division]);
+      }
+    } catch {}
+  }
+}
+
+export function setCustomTeamPaletteForDivision(
+  division: TourDivision,
+  teamName: string,
+  palette: TeamKitPalette
+): void {
+  ensureCustomDatabasesHydrated();
+  customTeamPalettesByDivision[division] = {
+    ...customTeamPalettesByDivision[division],
+    [teamName]: { ...palette },
+  };
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(
+        CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division],
+        JSON.stringify(customTeamPalettesByDivision[division])
+      );
+    } catch {}
+  }
+}
+
+export function resetDivisionRosterToDefault(division: TourDivision): void {
+  ensureCustomDatabasesHydrated();
+  customRosterByDivision[division] = null;
+  customTeamPalettesByDivision[division] = {};
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.removeItem(CUSTOM_ROSTER_STORAGE_KEYS[division]);
+      localStorage.removeItem(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division]);
+    } catch {}
+  }
+}
+
 export function getDefaultPlayerRiderId(division: TourDivision = "mens"): string {
-  return DEFAULT_PLAYER_RIDER_IDS[division] || DEFAULT_PLAYER_RIDER_IDS.mens;
+  const roster = getRosterForDivision(division);
+  const preferred = DEFAULT_PLAYER_RIDER_IDS[division] || DEFAULT_PLAYER_RIDER_IDS.mens;
+  if (roster.some((r) => r.id === preferred)) {
+    return preferred;
+  }
+  return roster[0]?.id || preferred;
 }
 
 export function inferDivisionFromRiderId(riderId?: string): TourDivision {
-  if (riderId && riderId.startsWith("wpro-")) return "womens";
+  if (!riderId) return "mens";
+  if (riderId.startsWith("wpro-")) return "womens";
+  ensureCustomDatabasesHydrated();
+  if (
+    customRosterByDivision.womens &&
+    customRosterByDivision.womens.some((r) => r.id === riderId)
+  ) {
+    return "womens";
+  }
   return "mens";
 }
 
 export function getRosterForDivision(division: TourDivision = "mens"): ProRiderDefinition[] {
+  ensureCustomDatabasesHydrated();
+  const custom = customRosterByDivision[division];
+  if (custom && custom.length > 0) {
+    return custom;
+  }
   return division === "womens" ? WOMENS_PRO_ROSTER : PRO_ROSTER;
 }
 
 export function getTeamPalettesForDivision(
   division: TourDivision = "mens"
-): Record<string, { jersey: string; accent: string; helmet: string }> {
-  return division === "womens" ? WOMENS_TEAM_COLOR_PALETTES : TEAM_COLOR_PALETTES;
+): Record<string, TeamKitPalette> {
+  ensureCustomDatabasesHydrated();
+  const base = division === "womens" ? WOMENS_TEAM_COLOR_PALETTES : TEAM_COLOR_PALETTES;
+  const custom = customTeamPalettesByDivision[division] || {};
+  return { ...base, ...custom };
+}
+
+export function generateDeterministicTeamPalette(teamName: string): TeamKitPalette {
+  const PRESET_SWATCHES: TeamKitPalette[] = [
+    { jersey: "#e11d48", accent: "#fde047", helmet: "#881337" },
+    { jersey: "#0284c7", accent: "#38bdf8", helmet: "#0c4a6e" },
+    { jersey: "#16a34a", accent: "#fef08a", helmet: "#14532d" },
+    { jersey: "#9333ea", accent: "#f472b6", helmet: "#581c87" },
+    { jersey: "#ea580c", accent: "#fde047", helmet: "#7c2d12" },
+    { jersey: "#0d9488", accent: "#5eead4", helmet: "#134e4a" },
+    { jersey: "#2563eb", accent: "#fbbf24", helmet: "#1e3a8a" },
+    { jersey: "#eab308", accent: "#1e293b", helmet: "#713f12" },
+    { jersey: "#db2777", accent: "#fbcfe8", helmet: "#831843" },
+    { jersey: "#4f46e5", accent: "#a5b4fc", helmet: "#312e81" },
+  ];
+  let hash = 0;
+  const clean = (teamName || "Custom Team").trim();
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash * 31 + clean.charCodeAt(i)) >>> 0;
+  }
+  return { ...PRESET_SWATCHES[hash % PRESET_SWATCHES.length] };
 }
 
 export function getTeamPalette(
   teamName: string,
   division?: TourDivision
-): { jersey: string; accent: string; helmet: string } {
-  const fallback = { jersey: "#2563eb", accent: "#fbbf24", helmet: "#1e3a8a" };
+): TeamKitPalette {
+  ensureCustomDatabasesHydrated();
   if (division === "womens") {
-    return WOMENS_TEAM_COLOR_PALETTES[teamName] || TEAM_COLOR_PALETTES[teamName] || fallback;
+    return (
+      customTeamPalettesByDivision.womens[teamName] ||
+      WOMENS_TEAM_COLOR_PALETTES[teamName] ||
+      customTeamPalettesByDivision.mens[teamName] ||
+      TEAM_COLOR_PALETTES[teamName] ||
+      generateDeterministicTeamPalette(teamName)
+    );
   }
   if (division === "mens") {
-    return TEAM_COLOR_PALETTES[teamName] || WOMENS_TEAM_COLOR_PALETTES[teamName] || fallback;
+    return (
+      customTeamPalettesByDivision.mens[teamName] ||
+      TEAM_COLOR_PALETTES[teamName] ||
+      customTeamPalettesByDivision.womens[teamName] ||
+      WOMENS_TEAM_COLOR_PALETTES[teamName] ||
+      generateDeterministicTeamPalette(teamName)
+    );
   }
-  return TEAM_COLOR_PALETTES[teamName] || WOMENS_TEAM_COLOR_PALETTES[teamName] || fallback;
+  return (
+    customTeamPalettesByDivision.mens[teamName] ||
+    customTeamPalettesByDivision.womens[teamName] ||
+    TEAM_COLOR_PALETTES[teamName] ||
+    WOMENS_TEAM_COLOR_PALETTES[teamName] ||
+    generateDeterministicTeamPalette(teamName)
+  );
 }
 
 export function findProRiderById(
@@ -96,6 +300,8 @@ export function findProRiderById(
     return getRosterForDivision(division).find((r) => r.id === canonicalId);
   }
   return (
+    getRosterForDivision("mens").find((r) => r.id === canonicalId) ||
+    getRosterForDivision("womens").find((r) => r.id === canonicalId) ||
     PRO_ROSTER.find((r) => r.id === canonicalId) ||
     WOMENS_PRO_ROSTER.find((r) => r.id === canonicalId)
   );

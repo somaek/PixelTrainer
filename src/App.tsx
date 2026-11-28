@@ -138,6 +138,7 @@ import { TeamBriefingModal } from './components/TeamBriefingModal.tsx';
 import { TrainerSetupModal } from './components/TrainerSetupModal.tsx';
 import { StartLinePairingModal } from './components/StartLinePairingModal.tsx';
 import { SavedRidesModal } from './components/SavedRidesModal.tsx';
+import { RiderDatabaseModal } from './components/RiderDatabaseModal.tsx';
 import {
   getSingleRaceNextStepAfterConditions,
   PendingRideLaunch,
@@ -168,6 +169,7 @@ import {
   getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
   inferDivisionFromRiderId,
+  isCustomRosterActiveForDivision,
   PelotonMakeup,
 } from './game/roster.ts';
 import { getNationalTeamDisplayName } from './game/nationalTeams.ts';
@@ -386,6 +388,8 @@ export default function App() {
   const groupRideSelectionRef = useRef<GroupRideSelection | null>(null);
   const [isStandaloneRosterOpen, setIsStandaloneRosterOpen] = useState<boolean>(false);
   const [isStandaloneRouteSelectOpen, setIsStandaloneRouteSelectOpen] = useState<boolean>(false);
+  const [isRiderDatabaseModalOpen, setIsRiderDatabaseModalOpen] = useState<boolean>(false);
+  const [rosterVersion, setRosterVersion] = useState<number>(0);
   const [pelotonSize, setPelotonSize] = useState<number>(25);
   const [competitorMakeup, setCompetitorMakeup] = useState<PelotonMakeup>('team');
   const [difficulty, setDifficulty] = useState<DifficultyLevel>('normal');
@@ -455,11 +459,12 @@ export default function App() {
   );
 
   const selectedPlayerRider = React.useMemo(() => {
+    void rosterVersion;
     return (
       findProRiderById(selectedPlayerRiderId, tourDivision) ||
       getRosterForDivision(tourDivision)[0]
     );
-  }, [selectedPlayerRiderId, tourDivision]);
+  }, [selectedPlayerRiderId, tourDivision, rosterVersion]);
 
   // Smart Trainer & Bluetooth HRM State + Refs for 60Hz simulation loop
   const [userPowerProfile, setUserPowerProfile] = useState<UserPowerProfile>(() =>
@@ -712,6 +717,26 @@ export default function App() {
       womens: loadStageRace('womens'),
     });
   }, []);
+
+  const handleRiderDatabaseUpdated = useCallback(
+    (updatedDivision: TourDivision) => {
+      setRosterVersion((v) => v + 1);
+      if (updatedDivision === tourDivision) {
+        const nextRiderId = loadSavedPlayerRiderForDivision(updatedDivision);
+        setSelectedPlayerRiderId(nextRiderId);
+        setStageRaceTeamSelection(
+          loadSavedTeamSelectionForDivision(updatedDivision, nextRiderId)
+        );
+        setWorldChampTeamSelection(
+          buildDefaultWorldChampionshipsTeamSelection(nextRiderId, updatedDivision, 50)
+        );
+        setGroupRideSelection(
+          loadSavedGroupRideSelectionForDivision(updatedDivision, nextRiderId)
+        );
+      }
+    },
+    [tourDivision]
+  );
 
   // Mutable game simulation state held in ref for decoupled 60fps physics
   const simRef = useRef<{
@@ -3833,6 +3858,12 @@ export default function App() {
                       </div>
                     </div>
 
+                    <BreakawayCoopBanner
+                      session={breakawayCoopSession}
+                      onChoose={handleSelectBreakawayCoopChoice}
+                      onDismiss={handleDismissBreakawayCoopBanner}
+                    />
+
                     {(() => {
                       const activePlayerForMeter =
                         allRidersState.find((r) => r.isPlayer) || playerState;
@@ -4093,13 +4124,6 @@ export default function App() {
                         </button>
                       </div>
                     )}
-
-                    {/* Small Breakaway Cooperation Choice Banner (upper-center sky zone) */}
-                    <BreakawayCoopBanner
-                      session={breakawayCoopSession}
-                      onChoose={handleSelectBreakawayCoopChoice}
-                      onDismiss={handleDismissBreakawayCoopBanner}
-                    />
 
                     {/* Center Radio Announcements Stack (below top center HUD, 10s independent countdowns) */}
                     {activeRadioState.length > 0 && (
@@ -4399,6 +4423,8 @@ export default function App() {
               hasUnsavedFitBackup={Boolean(savedFitBackup && savedFitBackup.records.length >= 2)}
               onOpenRoutes={() => setIsStandaloneRouteSelectOpen(true)}
               onOpenRiders={() => setIsStandaloneRosterOpen(true)}
+              onOpenRiderDatabase={() => setIsRiderDatabaseModalOpen(true)}
+              isCustomRosterActive={isCustomRosterActiveForDivision(tourDivision)}
               selectedPlayerRider={selectedPlayerRider}
               activeRoute={activeRoute}
               userPowerProfile={userPowerProfile}
@@ -4653,6 +4679,9 @@ export default function App() {
           }}
           userPowerProfile={userPowerProfile}
           bleState={bleState}
+          onOpenRiderDatabase={() => setIsRiderDatabaseModalOpen(true)}
+          isCustomRosterActive={isCustomRosterActiveForDivision(tourDivision)}
+          rosterVersion={rosterVersion}
         />
       )}
 
@@ -5042,6 +5071,17 @@ export default function App() {
         userPowerProfile={userPowerProfile}
         bleState={bleState}
         onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+        onOpenRiderDatabase={() => setIsRiderDatabaseModalOpen(true)}
+        isCustomRosterActive={isCustomRosterActiveForDivision(tourDivision)}
+        rosterVersion={rosterVersion}
+      />
+
+      {/* Rider Database CSV Import/Export, Team Kit Colors & Phenotype Reference Guide Modal */}
+      <RiderDatabaseModal
+        isOpen={isRiderDatabaseModalOpen}
+        onClose={() => setIsRiderDatabaseModalOpen(false)}
+        initialDivision={tourDivision}
+        onDatabaseUpdated={handleRiderDatabaseUpdated}
       />
 
       {/* Smart Trainer, BLE HRM & Pro Power Curve Scaling Modal */}

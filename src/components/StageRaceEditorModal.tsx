@@ -36,6 +36,14 @@ import { DEFAULT_GPX_ROUTES } from '../game/defaultGpxRoutes.ts';
 import { formatStartFinishSummary, formatSummitFinishHighlight } from '../game/gpxLocation.ts';
 import { buildProfileGradientStops } from '../game/gradientColors.ts';
 import { soundManager } from '../game/audio.ts';
+import {
+  buildRouteJsonFilename,
+  buildStageRaceJsonFilename,
+  parseStageRaceFromJson,
+  serializeCourseRouteToJson,
+  serializeStageRaceToJson,
+  triggerJsonFileDownload,
+} from '../game/courseJsonPortable.ts';
 
 interface StageRaceEditorModalProps {
   isOpen: boolean;
@@ -73,6 +81,10 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   const [stageLoading, setStageLoading] = useState<Record<string, boolean>>({});
   const [stageErrors, setStageErrors] = useState<Record<string, string>>({});
   const [showAddStagePicker, setShowAddStagePicker] = useState<boolean>(false);
+  const [jsonNotice, setJsonNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+  const tourJsonInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const tourRef = React.useRef<StageRaceDefinition>(tour);
   const loadedStageRoutesRef = React.useRef<Record<string, CourseRoute>>({});
@@ -357,6 +369,72 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     });
   };
 
+  const handleExportTourJson = () => {
+    soundManager.playClick();
+    const jsonText = serializeStageRaceToJson(tour);
+    const filename = buildStageRaceJsonFilename(tour.name);
+    triggerJsonFileDownload(jsonText, filename);
+    setJsonNotice({
+      type: 'success',
+      text: `Exported "${tour.name}" (${tour.stages.length} stages) as ${filename}`,
+    });
+  };
+
+  const handleExportSelectedStageJson = () => {
+    if (!selectedStage || !stageRoute) return;
+    soundManager.playClick();
+    const jsonText = serializeCourseRouteToJson(stageRoute);
+    const filename = buildRouteJsonFilename(
+      `${tour.name}-stage-${selectedStage.stageNumber}-${stageRoute.name}`
+    );
+    triggerJsonFileDownload(jsonText, filename);
+    setJsonNotice({
+      type: 'success',
+      text: `Exported Stage ${selectedStage.stageNumber} ("${stageRoute.name}") as ${filename}`,
+    });
+  };
+
+  const handleImportTourJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = event.target?.result as string;
+      if (!content) return;
+      try {
+        const importedTour = parseStageRaceFromJson(content);
+        soundManager.playClick();
+        for (const st of importedTour.stages) {
+          if (st.route) {
+            loadedStageRoutesRef.current[st.id] = st.route;
+          }
+        }
+        commitTour(importedTour);
+        if (importedTour.stages[0]) {
+          setSelectedStageId(importedTour.stages[0].id);
+        }
+        importedTour.stages.forEach((st) => {
+          if (!st.route && st.gpxUrl) {
+            void loadStageFromGpxUrl(st);
+          }
+        });
+        setJsonNotice({
+          type: 'success',
+          text: `Imported "${importedTour.name}" (${importedTour.stages.length} stages)`,
+        });
+      } catch (err: any) {
+        setJsonNotice({
+          type: 'error',
+          text: err?.message || 'Failed to parse stage race JSON file.',
+        });
+      }
+    };
+    reader.onerror = () =>
+      setJsonNotice({ type: 'error', text: 'Failed to read stage race JSON file from disk.' });
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   const allStagesReady =
     tour.stages.length > 0 && tour.stages.every((s) => s.route !== null);
   const anyStageLoading = Object.values(stageLoading).some(Boolean);
@@ -484,6 +562,32 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   </div>
                 );
               })()}
+              <input
+                type="file"
+                ref={tourJsonInputRef}
+                onChange={handleImportTourJsonFile}
+                accept=".json,application/json"
+                className="hidden"
+              />
+              <button
+                type="button"
+                data-testid="stage-race-import-json-btn"
+                onClick={() => tourJsonInputRef.current?.click()}
+                title="Import a previously exported Stage Race or Course Route (.json)"
+                className="pixel-btn text-xs py-1.5 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/60 font-bold cursor-pointer whitespace-nowrap"
+              >
+                ↑ Import .JSON
+              </button>
+              <button
+                type="button"
+                data-testid="stage-race-export-json-btn"
+                disabled={!allStagesReady || anyStageLoading}
+                onClick={handleExportTourJson}
+                title="Download this entire Stage Race (all stages, surfaces, laps, KOM/Sprint banners, feed zones, and full GPS coordinates) as a single .json file"
+                className="pixel-btn text-xs py-1.5 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] disabled:opacity-45 text-emerald-300 border border-emerald-500/70 font-bold cursor-pointer whitespace-nowrap"
+              >
+                ↓ Export Tour .JSON
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -496,6 +600,25 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               </button>
             </div>
           </div>
+
+          {jsonNotice && (
+            <div
+              className={`mb-2 px-3 py-1.5 border text-xs font-mono flex items-center justify-between gap-2 flex-shrink-0 ${
+                jsonNotice.type === 'error'
+                  ? 'bg-[#E52521]/20 border-[#E52521] text-rose-200'
+                  : 'bg-emerald-950/80 border-emerald-500/70 text-emerald-200'
+              }`}
+            >
+              <span>{jsonNotice.text}</span>
+              <button
+                type="button"
+                onClick={() => setJsonNotice(null)}
+                className="text-slate-300 hover:text-white px-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
 
           {/* Main 2-Pane Editor Body */}
           <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
@@ -920,6 +1043,15 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         className="pixel-btn text-[11px] py-1 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
                       >
                         🎨 Edit Surfaces &amp; Scenery
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="stage-race-export-stage-json-btn"
+                        onClick={handleExportSelectedStageJson}
+                        title="Export this individual stage route (including surfaces, banners, feed zones, and GPS coordinates) as a standalone .route.json file"
+                        className="pixel-btn text-[11px] py-1 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/70 font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        ↓ Stage .JSON
                       </button>
                     </div>
                   </div>
