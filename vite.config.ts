@@ -6,7 +6,10 @@ import {defineConfig} from 'vite';
 export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
-    base: process.env.BASE_PATH || (process.env.GITHUB_ACTIONS ? '/VeloTour-89/' : '/'),
+    base: './',
+    build: {
+      outDir: 'dist',
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
