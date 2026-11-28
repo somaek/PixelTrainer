@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "velopixel-stage-race",
-  "exportedAt": "2026-11-28T22:40:08.695Z",
+  "exportedAt": "2026-11-28T22:50:21.812Z",
   "tour": {
     "id": "custom-tour-1795905221737-4466",
     "name": "Tour Down Under",
@@ -295,8 +295,8 @@
               "lengthKm": 1.9
             }
           ],
-          "isCustom": true,
-          "sourceOrigin": "github",
+          "isCustom": false,
+          "sourceOrigin": "preset",
           "theme": "arid",
           "startCoord": {
             "lat": -34.523909999999994,
@@ -11080,7 +11080,7 @@
           "feedStationsKm": [
             15.7
           ],
-          "isGpxDefault": false,
+          "isGpxDefault": true,
           "updatedAt": 1795905382969,
           "banners": [
             {
@@ -11279,8 +11279,8 @@
               "lengthKm": 1.7
             }
           ],
-          "isCustom": true,
-          "sourceOrigin": "github",
+          "isCustom": false,
+          "sourceOrigin": "preset",
           "theme": "arid",
           "startCoord": {
             "lat": -34.84075032701116,
@@ -22700,7 +22700,7 @@
           "stageNumber": 2,
           "raceSeriesName": "Tour Down Under",
           "feedStationsKm": [],
-          "isGpxDefault": false,
+          "isGpxDefault": true,
           "updatedAt": 1795905400092,
           "banners": [
             {
@@ -22996,8 +22996,8 @@
               "lengthKm": 3.3
             }
           ],
-          "isCustom": true,
-          "sourceOrigin": "github",
+          "isCustom": false,
+          "sourceOrigin": "preset",
           "theme": "arid",
           "startCoord": {
             "lat": -35.100586,
@@ -37207,7 +37207,7 @@
           "stageNumber": 3,
           "raceSeriesName": "Tour Down Under",
           "feedStationsKm": [],
-          "isGpxDefault": false,
+          "isGpxDefault": true,
           "updatedAt": 1795905418488,
           "banners": [
             {
@@ -37518,8 +37518,8 @@
               "lengthKm": 4
             }
           ],
-          "isCustom": true,
-          "sourceOrigin": "github",
+          "isCustom": false,
+          "sourceOrigin": "preset",
           "theme": "arid",
           "startCoord": {
             "lat": -35.2932,
@@ -49725,7 +49725,7 @@
           "stageNumber": 4,
           "raceSeriesName": "Tour Down Under",
           "feedStationsKm": [],
-          "isGpxDefault": false,
+          "isGpxDefault": true,
           "updatedAt": 1795905441744,
           "banners": [
             {
@@ -50048,8 +50048,8 @@
               "lengthKm": 1.96
             }
           ],
-          "isCustom": true,
-          "sourceOrigin": "github",
+          "isCustom": false,
+          "sourceOrigin": "preset",
           "theme": "arid",
           "startCoord": {
             "lat": -35.006853,
@@ -64867,7 +64867,7 @@
           "roadsideTextureOverride": "classic",
           "feedStationsKm": [],
           "finishPointsType": "neither",
-          "isGpxDefault": false,
+          "isGpxDefault": true,
           "updatedAt": 1795905498289,
           "banners": [
             {
