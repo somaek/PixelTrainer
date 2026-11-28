@@ -79,6 +79,7 @@ import {
 } from '../game/nutrition.ts';
 import { formatStartFinishSummary, formatSummitFinishHighlight } from '../game/gpxLocation.ts';
 import { soundManager } from '../game/audio.ts';
+import { BriefingCourseProfile } from './BriefingCourseProfile.tsx';
 
 interface TeamBriefingModalProps {
   isOpen: boolean;
@@ -228,6 +229,11 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
   const [teamQuery, setTeamQuery] = useState<string>('');
   const [jobsByRiderId, setJobsByRiderId] = useState<Record<string, StageJob>>({});
+  const [highlightedBannerId, setHighlightedBannerId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHighlightedBannerId(null);
+  }, [route.id]);
 
   const allTeamSummaries = useMemo(
     () => (isWorldChamp ? [] : getWorldTourTeamSummaries(isGroupRide ? 1 : 5, activeDivision)),
@@ -1369,24 +1375,44 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   </div>
                 </div>
 
+                {/* Interactive Course Elevation Profile (Compact by default + Expand toggle + Hover scrub) */}
+                <BriefingCourseProfile
+                  route={route}
+                  banners={routeBanners}
+                  feedStationsKm={feedStations}
+                  tacticalProfile={tacticalProfile}
+                  showRaceBanners={!isGroupRide}
+                  highlightedBannerId={highlightedBannerId}
+                  onHoverBanner={setHighlightedBannerId}
+                />
+
                 {!isGroupRide && routeBanners.length > 0 && (
                   <div className="mt-1.5 pt-1.5 border-t border-[#2C3B59] flex flex-wrap gap-1.5 text-xs">
-                    {routeBanners.map((b) => (
-                      <span
-                        key={b.id}
-                        className={`px-1.5 py-0.5 border tabular-nums ${
-                          b.type === 'kom'
-                            ? 'bg-[#E52521]/15 text-rose-300 border-[#E52521]/50'
-                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/50'
-                        }`}
-                      >
-                        {b.type === 'kom' ? '🔴' : '🟢'} {b.name}
-                        {b.type === 'kom' && b.category
-                          ? ` (${KOM_CATEGORY_LABELS[b.category]})`
-                          : ''}{' '}
-                        @ {b.distanceKm.toFixed(1)}km
-                      </span>
-                    ))}
+                    {routeBanners.map((b) => {
+                      const isHighlighted = highlightedBannerId === b.id;
+                      return (
+                        <span
+                          key={b.id}
+                          onMouseEnter={() => setHighlightedBannerId(b.id)}
+                          onMouseLeave={() => setHighlightedBannerId(null)}
+                          className={`px-1.5 py-0.5 border tabular-nums cursor-pointer transition-colors ${
+                            b.type === 'kom'
+                              ? isHighlighted
+                                ? 'bg-[#E52521] text-white border-white font-bold'
+                                : 'bg-[#E52521]/15 text-rose-300 border-[#E52521]/50 hover:border-rose-300'
+                              : isHighlighted
+                              ? 'bg-emerald-500 text-[#070B14] border-white font-bold'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/50 hover:border-emerald-300'
+                          }`}
+                        >
+                          {b.type === 'kom' ? '🔴' : '🟢'} {b.name}
+                          {b.type === 'kom' && b.category
+                            ? ` (${KOM_CATEGORY_LABELS[b.category]})`
+                            : ''}{' '}
+                          @ {b.distanceKm.toFixed(1)}km
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
               </div>
