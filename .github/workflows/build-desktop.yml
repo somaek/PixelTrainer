@@ -1,0 +1,54 @@
+name: Build Desktop Installers
+
+on:
+  push:
+    tags:
+      - 'v*' # Triggers on any tag starting with "v" (e.g., v1.0.0)
+
+permissions:
+  contents: write # Required to create GitHub Releases and upload installers
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+            build_cmd: npm run dist:mac
+          - os: windows-latest
+            platform: win
+            build_cmd: npm run dist:win
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build Electron installer (${{ matrix.platform }})
+        run: ${{ matrix.build_cmd }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Allows unsigned builds to succeed without an Apple Developer certificate
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Upload installer & updater metadata to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.blockmap
+            release/*.yml
