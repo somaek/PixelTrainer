@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "velopixel-course-route",
-  "exportedAt": "2026-11-28T22:42:22.420Z",
+  "exportedAt": "2026-11-28T22:47:42.706Z",
   "route": {
     "id": "custom-gpx-1795905498261-930",
     "name": "Stage 5 - Tour Down Under - Stirling-Mount Barker Road (2 Laps)",
@@ -22,7 +22,7 @@
         "undulationAmplitude": 28,
         "seed": 5654,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "2.4km undulating terrain with rolling crests and punchy rhythm.",
         "lengthKm": 2.4
       },
@@ -38,7 +38,7 @@
         "undulationAmplitude": 28,
         "seed": 7956,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "1.2km undulating terrain with rolling crests and punchy rhythm.",
         "lengthKm": 1.2
       },
@@ -54,7 +54,7 @@
         "undulationAmplitude": 18,
         "seed": 15,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "Fast 5.4km descent dropping 59m at -1.1%. Super-tuck for top speed.",
         "lengthKm": 5.4
       },
@@ -70,7 +70,7 @@
         "undulationAmplitude": 18,
         "seed": 659,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "Fast 1.2km descent dropping 45m at -3.7%. Super-tuck for top speed.",
         "lengthKm": 1.2
       },
@@ -86,7 +86,7 @@
         "undulationAmplitude": 18,
         "seed": 5775,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "category": "cat4",
         "description": "1.2km climb gaining +39m at 3.3% average gradient.",
         "lengthKm": 1.2
@@ -103,7 +103,7 @@
         "undulationAmplitude": 18,
         "seed": 8878,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "Fast 2.4km descent dropping 100m at -4.2%. Super-tuck for top speed.",
         "lengthKm": 2.4
       },
@@ -119,7 +119,7 @@
         "undulationAmplitude": 18,
         "seed": 3943,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "category": "cat4",
         "description": "2.4km climb gaining +78m at 3.2% average gradient.",
         "lengthKm": 2.4
@@ -136,7 +136,7 @@
         "undulationAmplitude": 18,
         "seed": 5758,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "3.0km climb gaining +25m at 0.8% average gradient.",
         "lengthKm": 3
       },
@@ -152,7 +152,7 @@
         "undulationAmplitude": 18,
         "seed": 4182,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "category": "cat4",
         "description": "2.0km climb gaining +70m at 3.6% average gradient.",
         "lengthKm": 1.96
@@ -169,7 +169,7 @@
         "undulationAmplitude": 28,
         "seed": 5654,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "2.4km undulating terrain with rolling crests and punchy rhythm.",
         "lengthKm": 2.4
       },
@@ -185,7 +185,7 @@
         "undulationAmplitude": 28,
         "seed": 7956,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "1.2km undulating terrain with rolling crests and punchy rhythm.",
         "lengthKm": 1.2
       },
@@ -201,7 +201,7 @@
         "undulationAmplitude": 18,
         "seed": 15,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "Fast 5.4km descent dropping 59m at -1.1%. Super-tuck for top speed.",
         "lengthKm": 5.4
       },
@@ -217,7 +217,7 @@
         "undulationAmplitude": 18,
         "seed": 659,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "Fast 1.2km descent dropping 45m at -3.7%. Super-tuck for top speed.",
         "lengthKm": 1.2
       },
@@ -233,7 +233,7 @@
         "undulationAmplitude": 18,
         "seed": 5775,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "category": "cat4",
         "description": "1.2km climb gaining +39m at 3.3% average gradient.",
         "lengthKm": 1.2
@@ -250,7 +250,7 @@
         "undulationAmplitude": 18,
         "seed": 8878,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "Fast 2.4km descent dropping 100m at -4.2%. Super-tuck for top speed.",
         "lengthKm": 2.4
       },
@@ -266,7 +266,7 @@
         "undulationAmplitude": 18,
         "seed": 3943,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "category": "cat4",
         "description": "2.4km climb gaining +78m at 3.2% average gradient.",
         "lengthKm": 2.4
@@ -283,7 +283,7 @@
         "undulationAmplitude": 18,
         "seed": 5758,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "description": "3.0km climb gaining +25m at 0.8% average gradient.",
         "lengthKm": 3
       },
@@ -299,7 +299,7 @@
         "undulationAmplitude": 18,
         "seed": 4182,
         "roadType": "tarmac",
-        "theme": "arid",
+        "theme": "city",
         "category": "cat4",
         "description": "2.0km climb gaining +70m at 3.6% average gradient.",
         "lengthKm": 1.96
@@ -307,7 +307,7 @@
     ],
     "isCustom": true,
     "sourceOrigin": "github",
-    "theme": "arid",
+    "theme": "city",
     "startCoord": {
       "lat": -35.006853,
       "lon": 138.718707
@@ -15124,6 +15124,6 @@
     "roadsideTextureOverride": "classic",
     "feedStationsKm": [],
     "isGpxDefault": false,
-    "updatedAt": 1795905739059
+    "updatedAt": 1795906060383
   }
 }
