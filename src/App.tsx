@@ -138,6 +138,12 @@ import { TitleHomeScreen } from './components/TitleHomeScreen.tsx';
 import { RouteSelectStepModal } from './components/RouteSelectStepModal.tsx';
 import { RaceConditionsModal } from './components/RaceConditionsModal.tsx';
 import { StageRaceEditorModal } from './components/StageRaceEditorModal.tsx';
+import {
+  deleteSavedStageRace,
+  isOfficialStageRacePresetId,
+  loadSavedStageRaces,
+  upsertSavedStageRace,
+} from './game/savedStageRaces.ts';
 import { StageRaceTeamSelectModal } from './components/StageRaceTeamSelectModal.tsx';
 import { TourResultsModal } from './components/TourResultsModal.tsx';
 import { TeamControlSidebar } from './components/TeamControlSidebar.tsx';
@@ -729,9 +735,23 @@ export default function App() {
   const [groupRideSelection, setGroupRideSelection] = useState<GroupRideSelection>(() =>
     loadSavedGroupRideSelectionForDivision(tourDivision, selectedPlayerRiderId)
   );
+  const [savedCustomTours, setSavedCustomTours] = useState<StageRaceDefinition[]>(() =>
+    loadSavedStageRaces()
+  );
   const [tourDraft, setTourDraft] = useState<StageRaceDefinition>(() =>
     getDefaultTourPresetForDivision(tourDivision)
   );
+
+  const handleSaveCustomTour = useCallback((customTour: StageRaceDefinition): string | undefined => {
+    const res = upsertSavedStageRace(customTour);
+    setSavedCustomTours(res.tours);
+    return res.error;
+  }, []);
+
+  const handleDeleteCustomTour = useCallback((tourId: string) => {
+    const remaining = deleteSavedStageRace(tourId);
+    setSavedCustomTours(remaining);
+  }, []);
 
   const handleChangeTourDivision = useCallback((nextDivision: TourDivision) => {
     try {
@@ -2331,12 +2351,17 @@ export default function App() {
 
     // If editing a stage inside the Stage Race Editor, update that stage instead of switching standalone route
     if (editingTourStageId) {
-      setTourDraft((prev) => ({
-        ...prev,
-        stages: prev.stages.map((s) =>
+      const updatedTour: StageRaceDefinition = {
+        ...tourDraft,
+        stages: tourDraft.stages.map((s) =>
           s.id === editingTourStageId ? { ...s, route: compacted } : s
         ),
-      }));
+      };
+      setTourDraft(updatedTour);
+      if (!isOfficialStageRacePresetId(updatedTour.id) || updatedTour.isCustom) {
+        const res = upsertSavedStageRace(updatedTour);
+        setSavedCustomTours(res.tours);
+      }
       setEditingTourStageId(null);
       setIsRouteEditorOpen(false);
       setRouteToEditInBuilder(null);
@@ -2355,7 +2380,7 @@ export default function App() {
     );
     setIsRouteEditorOpen(false);
     setRouteToEditInBuilder(null);
-  }, [editingTourStageId]);
+  }, [editingTourStageId, tourDraft]);
 
   const pauseGame = useCallback(() => {
     setGameState((prev) => {
@@ -4979,6 +5004,9 @@ export default function App() {
         tourDivision={tourDivision}
         initialTour={tourDraft}
         savedRoutes={savedRoutes}
+        savedCustomTours={savedCustomTours}
+        onSaveCustomTour={handleSaveCustomTour}
+        onDeleteCustomTour={handleDeleteCustomTour}
         backLabel="← TITLE MENU"
         onOpenStageRouteEditor={(stageId, route) => {
           setEditingTourStageId(stageId);

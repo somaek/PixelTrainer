@@ -19,12 +19,18 @@ import {
   KOM_POINTS_BY_CATEGORY,
   FINISH_SPRINT_POINTS,
   autoDetectRouteBanners,
+  buildCourseRouteFromGpxXml,
   fetchGpxStageRoute,
+  getDefaultTourPresetForDivision,
   inferDefaultFinishPoints,
   normalizeRouteBanners,
   resolveRouteBanners,
   resolveStageFinishPoints,
 } from '../game/stageRace.ts';
+import {
+  createEmptyCustomStageRace,
+  isOfficialStageRacePresetId,
+} from '../game/savedStageRaces.ts';
 import {
   analyzeRouteNutrition,
   formatDurationMinutes,
@@ -50,6 +56,9 @@ interface StageRaceEditorModalProps {
   tourDivision?: TourDivision;
   initialTour: StageRaceDefinition;
   savedRoutes: CourseRoute[];
+  savedCustomTours?: StageRaceDefinition[];
+  onSaveCustomTour?: (tour: StageRaceDefinition) => string | undefined;
+  onDeleteCustomTour?: (tourId: string) => void;
   onOpenStageRouteEditor: (stageId: string, route: CourseRoute) => void;
   onUpdateTour: (tour: StageRaceDefinition) => void;
   onNextToTeamSelect: (tour: StageRaceDefinition) => void;
@@ -64,6 +73,9 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   tourDivision = 'mens',
   initialTour,
   savedRoutes,
+  savedCustomTours = [],
+  onSaveCustomTour,
+  onDeleteCustomTour,
   onOpenStageRouteEditor,
   onUpdateTour,
   onNextToTeamSelect,
@@ -80,11 +92,17 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   const [hoveredKm, setHoveredKm] = useState<number | null>(null);
   const [stageLoading, setStageLoading] = useState<Record<string, boolean>>({});
   const [stageErrors, setStageErrors] = useState<Record<string, string>>({});
-  const [showAddStagePicker, setShowAddStagePicker] = useState<boolean>(false);
+  const [showAddStagePicker, setShowAddStagePicker] = useState<boolean>(
+    initialTour.stages.length === 0
+  );
+  const [stageRouteFilter, setStageRouteFilter] = useState<string>('');
+  const [confirmDeleteTourId, setConfirmDeleteTourId] = useState<string | null>(null);
   const [jsonNotice, setJsonNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
   const tourJsonInputRef = React.useRef<HTMLInputElement | null>(null);
+  const gpxStageInputRef = React.useRef<HTMLInputElement | null>(null);
+  const tourNameInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const tourRef = React.useRef<StageRaceDefinition>(tour);
   const loadedStageRoutesRef = React.useRef<Record<string, CourseRoute>>({});
@@ -110,7 +128,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     }
   }, [initialTour]);
 
-  const commitTour = (next: StageRaceDefinition) => {
+  const commitTour = (next: StageRaceDefinition, options?: { skipPersist?: boolean }) => {
     const renumbered: StageRaceDefinition = {
       ...next,
       stages: next.stages.map((s, idx) => ({ ...s, stageNumber: idx + 1 })),
@@ -118,6 +136,12 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     tourRef.current = renumbered;
     setTour(renumbered);
     onUpdateTour(renumbered);
+    if (!options?.skipPersist && (!isOfficialStageRacePresetId(renumbered.id) || renumbered.isCustom)) {
+      const saveErr = onSaveCustomTour?.(renumbered);
+      if (saveErr) {
+        setJsonNotice({ type: 'error', text: saveErr });
+      }
+    }
   };
 
   // Auto-fetch any Tour stages that have a gpxUrl but haven't been parsed yet
@@ -157,6 +181,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   };
 
   useEffect(() => {
+    setConfirmDeleteTourId(null);
     if (!isOpen) return;
     tourRef.current.stages.forEach((st) => {
       if (st.gpxUrl && !st.route && !loadingStageIdsRef.current.has(st.id) && !stageErrors[st.id]) {
@@ -204,6 +229,20 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     () => buildProfileGradientStops(profilePoints, totalKm),
     [profilePoints, totalKm]
   );
+
+  const availableAddRoutes = useMemo(
+    () => [...savedRoutes, ...DEFAULT_GPX_ROUTES, ...PRESET_ROUTES],
+    [savedRoutes]
+  );
+
+  const filteredAddRoutes = useMemo(() => {
+    const q = stageRouteFilter.trim().toLowerCase();
+    if (!q) return availableAddRoutes;
+    return availableAddRoutes.filter((r) => {
+      const hay = `${r.name} ${r.startLocation || ''} ${r.finishLocation || ''} ${r.description || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [availableAddRoutes, stageRouteFilter]);
 
   if (!isOpen) return null;
 
@@ -330,18 +369,163 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     commitTour({ ...tour, stages: copy });
   };
 
+  const isCurrentTourCustom = !isOfficialStageRacePresetId(tour.id);
+
+  const handleCreateNewTour = () => {
+    soundManager.playClick();
+    const newTour = createEmptyCustomStageRace(savedCustomTours);
+    setConfirmDeleteTourId(null);
+    setStageErrors({});
+    setSelectedStageId('');
+    setStageRouteFilter('');
+    setShowAddStagePicker(true);
+    setJsonNotice({
+      type: 'success',
+      text: `Created "${newTour.name}" — pick routes on the left or upload .GPX files to add stages.`,
+    });
+    commitTour(newTour);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        tourNameInputRef.current?.focus();
+        tourNameInputRef.current?.select();
+      });
+    }
+  };
+
+  const handleSelectCustomTour = (customTour: StageRaceDefinition) => {
+    soundManager.playClick();
+    setConfirmDeleteTourId(null);
+    setJsonNotice(null);
+    setStageErrors((prev) => {
+      const copy = { ...prev };
+      for (const s of customTour.stages) delete copy[s.id];
+      return copy;
+    });
+    const hydrated: StageRaceDefinition = {
+      ...customTour,
+      isCustom: true,
+      stages: customTour.stages.map((s, idx) => ({
+        ...s,
+        stageNumber: idx + 1,
+        route: s.route || loadedStageRoutesRef.current[s.id] || null,
+      })),
+    };
+    commitTour(hydrated, { skipPersist: true });
+    setSelectedStageId(hydrated.stages[0]?.id || '');
+    setShowAddStagePicker(hydrated.stages.length === 0);
+    hydrated.stages.forEach((st) => {
+      if (!st.route && st.gpxUrl) {
+        void loadStageFromGpxUrl(st);
+      }
+    });
+  };
+
+  const handleConfirmDeleteCustomTour = (tourId: string) => {
+    soundManager.playClick();
+    const deletedName = tour.name;
+    onDeleteCustomTour?.(tourId);
+    setConfirmDeleteTourId(null);
+
+    const remainingCustom = savedCustomTours.filter((ct) => ct.id !== tourId);
+    if (remainingCustom.length > 0) {
+      const nextCustom = remainingCustom[0];
+      handleSelectCustomTour(nextCustom);
+    } else {
+      const fallbackPreset = getDefaultTourPresetForDivision(tourDivision);
+      handleSelectPreset(fallbackPreset);
+    }
+    setJsonNotice({
+      type: 'success',
+      text: `Deleted custom tour "${deletedName}".`,
+    });
+  };
+
+  const handleUploadGpxStageFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+
+    const files = Array.from(fileList).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+    );
+    e.target.value = '';
+
+    const addedStages: StageRaceStage[] = [];
+    const failures: string[] = [];
+    const baseStageCount = tourRef.current.stages.length;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      try {
+        const xmlText = await file.text();
+        const baseName = file.name.replace(/\.gpx$/i, '').replace(/[_-]+/g, ' ').trim();
+        const route = buildCourseRouteFromGpxXml(
+          xmlText,
+          baseName || `Stage ${baseStageCount + addedStages.length + 1}`
+        );
+        const stageNum = baseStageCount + addedStages.length + 1;
+        const stageId = `stage-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`;
+        loadedStageRoutesRef.current[stageId] = route;
+        addedStages.push({
+          id: stageId,
+          stageNumber: stageNum,
+          name: `Stage ${stageNum} · ${route.name}`,
+          startLocation: route.startLocation,
+          finishLocation: route.finishLocation,
+          finishFeature: route.finishFeature,
+          finishElevationM: route.finishElevationM,
+          isSummitFinish: route.isSummitFinish,
+          route,
+        });
+      } catch (err: any) {
+        failures.push(`${file.name}: ${err?.message || 'invalid GPX'}`);
+      }
+    }
+
+    if (addedStages.length > 0) {
+      soundManager.playClick();
+      const current = tourRef.current;
+      commitTour({
+        ...current,
+        stages: [...current.stages, ...addedStages],
+      });
+      setSelectedStageId(addedStages[0].id);
+      setShowAddStagePicker(false);
+    }
+
+    if (failures.length > 0 && addedStages.length === 0) {
+      setJsonNotice({
+        type: 'error',
+        text: `Failed to import GPX stage: ${failures[0]}`,
+      });
+    } else if (failures.length > 0) {
+      setJsonNotice({
+        type: 'error',
+        text: `Added ${addedStages.length} GPX stage${addedStages.length === 1 ? '' : 's'}, skipped ${failures.length} (${failures[0]}).`,
+      });
+    } else if (addedStages.length > 0) {
+      setJsonNotice({
+        type: 'success',
+        text: `Added ${addedStages.length} GPX stage${addedStages.length === 1 ? '' : 's'} to "${tourRef.current.name}".`,
+      });
+    }
+  };
+
   const handleRemoveStage = (stageId: string) => {
-    if (tour.stages.length <= 1) return;
+    if (!isCurrentTourCustom && tour.stages.length <= 1) return;
     soundManager.playClick();
     const remaining = tour.stages.filter((s) => s.id !== stageId);
     commitTour({ ...tour, stages: remaining });
-    if (selectedStageId === stageId && remaining[0]) {
+    if (remaining.length === 0) {
+      setSelectedStageId('');
+      setShowAddStagePicker(true);
+    } else if (selectedStageId === stageId) {
       setSelectedStageId(remaining[0].id);
     }
   };
 
   const handleSelectPreset = (preset: StageRaceDefinition) => {
     soundManager.playClick();
+    setConfirmDeleteTourId(null);
     const isSamePreset = tour.id === preset.id;
     setStageErrors((prev) => {
       const copy = { ...prev };
@@ -359,6 +543,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     }
     const fresh: StageRaceDefinition = {
       ...preset,
+      isCustom: false,
       stages: preset.stages.map((s) => ({
         ...s,
         route:
@@ -368,10 +553,9 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
             : null),
       })),
     };
-    commitTour(fresh);
-    if (fresh.stages[0]) {
-      setSelectedStageId(fresh.stages[0].id);
-    }
+    commitTour(fresh, { skipPersist: true });
+    setSelectedStageId(fresh.stages[0]?.id || '');
+    setShowAddStagePicker(false);
     fresh.stages.forEach((st) => {
       if (!st.route && st.gpxUrl) {
         void loadStageFromGpxUrl(st);
@@ -412,17 +596,24 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
       const content = event.target?.result as string;
       if (!content) return;
       try {
-        const importedTour = parseStageRaceFromJson(content);
+        const parsedTour = parseStageRaceFromJson(content);
+        const importedTour: StageRaceDefinition = {
+          ...parsedTour,
+          id: isOfficialStageRacePresetId(parsedTour.id)
+            ? `custom-tour-${Date.now()}-${Math.floor(Math.random() * 10000)}`
+            : parsedTour.id,
+          isCustom: true,
+        };
         soundManager.playClick();
+        setConfirmDeleteTourId(null);
         for (const st of importedTour.stages) {
           if (st.route) {
             loadedStageRoutesRef.current[st.id] = st.route;
           }
         }
         commitTour(importedTour);
-        if (importedTour.stages[0]) {
-          setSelectedStageId(importedTour.stages[0].id);
-        }
+        setSelectedStageId(importedTour.stages[0]?.id || '');
+        setShowAddStagePicker(importedTour.stages.length === 0);
         importedTour.stages.forEach((st) => {
           if (!st.route && st.gpxUrl) {
             void loadStageFromGpxUrl(st);
@@ -430,7 +621,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
         });
         setJsonNotice({
           type: 'success',
-          text: `Imported "${importedTour.name}" (${importedTour.stages.length} stages)`,
+          text: `Imported & saved "${importedTour.name}" (${importedTour.stages.length} stages)`,
         });
       } catch (err: any) {
         setJsonNotice({
@@ -489,12 +680,6 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
       ? `${linePath} L ${getSvgX(totalKm).toFixed(1)} ${getSvgY(minEle).toFixed(1)} L ${getSvgX(0).toFixed(1)} ${getSvgY(minEle).toFixed(1)} Z`
       : '';
 
-  const availableAddRoutes = [
-    ...savedRoutes,
-    ...DEFAULT_GPX_ROUTES,
-    ...PRESET_ROUTES,
-  ];
-
   return (
     <div
       data-testid="stage-race-editor-modal"
@@ -512,13 +697,16 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               </div>
               <div className="flex items-center gap-2 flex-wrap mt-0.5">
                 <input
+                  ref={tourNameInputRef}
                   type="text"
+                  data-testid="stage-race-tour-name-input"
                   value={tour.name}
+                  placeholder="Enter Stage Race Name..."
                   onChange={(e) => commitTour({ ...tour, name: e.target.value })}
                   className="font-pixel text-[17px] sm:text-[19px] text-[#FFD700] bg-[#0B0F1A] border-2 border-[#2C3B59] px-2 py-0.5 min-w-[260px] sm:min-w-[340px] focus:outline-none focus:border-[#00E5FF]"
                 />
                 <span className="font-mono text-[13px] text-slate-300 tabular-nums">
-                  {tour.stages.length} Stages · {totalTourKm} km · +{totalTourAscent}m D+
+                  {tour.stages.length} {tour.stages.length === 1 ? 'Stage' : 'Stages'} · {totalTourKm} km · +{totalTourAscent}m D+
                 </span>
               </div>
             </div>
@@ -526,6 +714,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               {(() => {
                 const activePresetEntry = STAGE_RACE_PRESETS.find((item) => item.id === tour.id);
+                const activeCustomEntry = !activePresetEntry
+                  ? savedCustomTours.find((item) => item.id === tour.id)
+                  : undefined;
+                const selectValue = activePresetEntry
+                  ? activePresetEntry.id
+                  : activeCustomEntry
+                  ? activeCustomEntry.id
+                  : '__custom__';
                 return (
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <label
@@ -538,26 +734,63 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       id="stage-race-preset-select"
                       data-testid="stage-race-preset-select"
                       aria-label="Select Stage Race Tour"
-                      value={activePresetEntry ? activePresetEntry.id : '__custom__'}
+                      value={selectValue}
                       onChange={(e) => {
-                        const chosen = STAGE_RACE_PRESETS.find((item) => item.id === e.target.value);
-                        if (chosen) handleSelectPreset(chosen.preset);
+                        const val = e.target.value;
+                        if (val === '__new__') {
+                          handleCreateNewTour();
+                          return;
+                        }
+                        const chosenCustom = savedCustomTours.find((item) => item.id === val);
+                        if (chosenCustom) {
+                          handleSelectCustomTour(chosenCustom);
+                          return;
+                        }
+                        const chosenPreset = STAGE_RACE_PRESETS.find((item) => item.id === val);
+                        if (chosenPreset) handleSelectPreset(chosenPreset.preset);
                       }}
-                      title={activePresetEntry?.description || 'Select a stage race preset'}
+                      title={
+                        activePresetEntry?.description ||
+                        activeCustomEntry?.description ||
+                        'Select a saved custom tour, official preset, or create a new stage race'
+                      }
                       className="pixel-btn text-xs py-1.5 pl-2.5 pr-7 font-bold bg-[#0B0F1A] hover:bg-[#161E2E] text-[#FFD700] border-2 border-[#FFD700]/70 cursor-pointer focus:outline-none focus:border-[#00E5FF] max-w-[270px] sm:max-w-[310px]"
                     >
-                      {!activePresetEntry && (
+                      <option value="__new__">＋ Create New Stage Race...</option>
+                      {!activePresetEntry && !activeCustomEntry && (
                         <option value="__custom__" disabled>
-                          ★ Custom Tour ({tour.stages.length} Stages)
+                          ★ {tour.name || 'Custom Tour'} ({tour.stages.length}{' '}
+                          {tour.stages.length === 1 ? 'Stage' : 'Stages'})
                         </option>
                       )}
-                      {STAGE_RACE_PRESETS.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.badgeEmoji} {item.shortLabel}
-                          {item.recommendedDivision === 'womens' ? " · Women's" : ''}
-                        </option>
-                      ))}
+                      {savedCustomTours.length > 0 && (
+                        <optgroup label="Saved Custom Tours">
+                          {savedCustomTours.map((ct) => (
+                            <option key={ct.id} value={ct.id}>
+                              ★ {ct.name} ({ct.stages.length}{' '}
+                              {ct.stages.length === 1 ? 'Stage' : 'Stages'})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="Official Stage Race Presets">
+                        {STAGE_RACE_PRESETS.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.badgeEmoji} {item.shortLabel}
+                            {item.recommendedDivision === 'womens' ? " · Women's" : ''}
+                          </option>
+                        ))}
+                      </optgroup>
                     </select>
+                    <button
+                      type="button"
+                      data-testid="stage-race-new-tour-btn"
+                      onClick={handleCreateNewTour}
+                      title="Create a brand-new empty custom stage race from scratch"
+                      className="pixel-btn text-xs py-1.5 px-2.5 bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      + New Tour
+                    </button>
                     {activePresetEntry && (
                       <button
                         type="button"
@@ -569,6 +802,44 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         ↻ Reload
                       </button>
                     )}
+                    {activeCustomEntry && (
+                      confirmDeleteTourId === tour.id ? (
+                        <span className="inline-flex items-center gap-1 bg-[#E52521]/20 border border-[#E52521] px-2 py-1 text-xs font-mono">
+                          <span className="text-rose-200 whitespace-nowrap">Delete tour?</span>
+                          <button
+                            type="button"
+                            data-testid="stage-race-confirm-delete-tour-btn"
+                            onClick={() => handleConfirmDeleteCustomTour(tour.id)}
+                            className="px-1.5 py-0.5 bg-[#E52521] hover:bg-[#F43F3B] text-white font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Yes
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundManager.playClick();
+                              setConfirmDeleteTourId(null);
+                            }}
+                            className="px-1.5 py-0.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-200 border border-[#3A4D73] cursor-pointer whitespace-nowrap"
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="stage-race-delete-tour-btn"
+                          onClick={() => {
+                            soundManager.playClick();
+                            setConfirmDeleteTourId(tour.id);
+                          }}
+                          title={`Delete saved custom tour "${activeCustomEntry.name}"`}
+                          className="pixel-btn text-xs py-1.5 px-2.5 bg-[#E52521]/20 hover:bg-[#E52521]/35 text-rose-300 border border-[#E52521]/70 font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          🗑 Delete
+                        </button>
+                      )
+                    )}
                   </div>
                 );
               })()}
@@ -577,6 +848,14 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 ref={tourJsonInputRef}
                 onChange={handleImportTourJsonFile}
                 accept=".json,application/json"
+                className="hidden"
+              />
+              <input
+                type="file"
+                ref={gpxStageInputRef}
+                onChange={(e) => void handleUploadGpxStageFiles(e)}
+                accept=".gpx,application/gpx+xml,text/xml"
+                multiple
                 className="hidden"
               />
               <button
@@ -682,37 +961,73 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               </div>
 
               {showAddStagePicker && (
-                <div className="p-2 bg-[#0B0F1A] border-2 border-[#00E5FF]/70 max-h-52 overflow-y-auto space-y-1">
-                  <div className="font-pixel text-[10px] text-[#00E5FF] mb-1">
-                    PICK ROUTE TO APPEND AS STAGE {tour.stages.length + 1}:
+                <div
+                  data-testid="stage-race-add-stage-picker"
+                  className="p-2 bg-[#0B0F1A] border-2 border-[#00E5FF]/70 flex flex-col gap-1.5"
+                >
+                  <div className="font-pixel text-[10px] text-[#00E5FF]">
+                    PICK ROUTE FOR STAGE {tour.stages.length + 1}:
                   </div>
-                  {availableAddRoutes.map((r) => {
-                    const sf = formatStartFinishSummary(r);
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => handleAddStageFromRoute(r)}
-                        className="w-full text-left px-2 py-1 text-xs font-mono bg-[#121824] hover:bg-[#243049] border border-[#2C3B59] hover:border-[#FFD700] flex items-center justify-between gap-1 cursor-pointer text-slate-100"
-                      >
-                        <span className="min-w-0">
-                          <span className="truncate font-bold block">{r.name}</span>
-                          {sf && (
-                            <span className="truncate text-[11px] text-[#FFD700] block">
-                              {sf}{r.isSummitFinish ? ' · ▲ Summit' : ''}
+                  <button
+                    type="button"
+                    data-testid="stage-race-picker-upload-gpx-btn"
+                    onClick={() => {
+                      soundManager.playClick();
+                      gpxStageInputRef.current?.click();
+                    }}
+                    className="w-full pixel-btn px-2 py-1.5 text-xs font-bold bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] cursor-pointer whitespace-nowrap"
+                  >
+                    ↑ Upload .GPX File(s) as Stage
+                  </button>
+                  {availableAddRoutes.length > 6 && (
+                    <input
+                      type="text"
+                      value={stageRouteFilter}
+                      onChange={(e) => setStageRouteFilter(e.target.value)}
+                      placeholder="Filter routes..."
+                      className="w-full bg-[#121824] border border-[#2C3B59] px-2 py-1 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#00E5FF]"
+                    />
+                  )}
+                  <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5">
+                    {filteredAddRoutes.length === 0 ? (
+                      <div className="text-xs font-mono text-slate-400 py-2 text-center">
+                        No matching courses found.
+                      </div>
+                    ) : (
+                      filteredAddRoutes.map((r) => {
+                        const sf = formatStartFinishSummary(r);
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => handleAddStageFromRoute(r)}
+                            className="w-full text-left px-2 py-1 text-xs font-mono bg-[#121824] hover:bg-[#243049] border border-[#2C3B59] hover:border-[#FFD700] flex items-center justify-between gap-1 cursor-pointer text-slate-100"
+                          >
+                            <span className="min-w-0">
+                              <span className="truncate font-bold block">{r.name}</span>
+                              {sf && (
+                                <span className="truncate text-[11px] text-[#FFD700] block">
+                                  {sf}{r.isSummitFinish ? ' · ▲ Summit' : ''}
+                                </span>
+                              )}
                             </span>
-                          )}
-                        </span>
-                        <span className="text-slate-400 shrink-0 tabular-nums">
-                          {r.totalDistanceKm}km
-                        </span>
-                      </button>
-                    );
-                  })}
+                            <span className="text-slate-400 shrink-0 tabular-nums">
+                              {r.totalDistanceKm}km
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
               )}
 
               <div className="space-y-2">
+                {tour.stages.length === 0 && (
+                  <div className="p-3 bg-[#121824] border-2 border-dashed border-[#2C3B59] text-center font-mono text-xs text-slate-400">
+                    No stages added yet. Choose a course above or upload a .GPX file to add Stage 1.
+                  </div>
+                )}
                 {tour.stages.map((st, idx) => {
                   const isSelected = st.id === selectedStage?.id;
                   const isLoading = Boolean(stageLoading[st.id]);
@@ -784,7 +1099,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           >
                             ↓
                           </button>
-                          {tour.stages.length > 1 && (
+                          {(tour.stages.length > 1 || isCurrentTourCustom) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -862,8 +1177,66 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
             {/* Right Workspace: Selected Stage Profile + Banner Placer */}
             <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
               {!selectedStage ? (
-                <div className="p-8 bg-[#121824] border-2 border-[#2C3B59] text-center font-mono text-[13px] text-slate-400">
-                  Select or add a stage to edit its KOM and Sprint banners.
+                <div
+                  data-testid="stage-race-empty-workspace"
+                  className="p-6 sm:p-8 bg-[#121824] border-2 border-[#2C3B59] flex flex-col items-center justify-center text-center gap-4 my-auto"
+                >
+                  <div className="font-pixel text-sm sm:text-base text-[#FFD700] tracking-wider">
+                    ★ NEW CUSTOM STAGE RACE READY ★
+                  </div>
+                  <p className="font-mono text-[13px] text-slate-300 max-w-lg leading-relaxed">
+                    Name your tour in the top bar, then build your stage lineup. Every edit is saved
+                    automatically to your local Tour dropdown.
+                  </p>
+                  <div className="w-full max-w-md bg-[#0B0F1A] border border-[#2C3B59] p-3 text-left font-mono text-xs text-slate-300 space-y-1.5">
+                    <div>
+                      <span className="text-[#00E5FF] font-bold">1.</span> Pick any saved, built-in,
+                      or preset course from the <b className="text-slate-100">Stage Picker</b> on the left
+                    </div>
+                    <div>
+                      <span className="text-[#00E5FF] font-bold">2.</span> Or upload one or more local{' '}
+                      <b className="text-[#FFD700]">.GPX</b> files directly as stages
+                    </div>
+                    <div>
+                      <span className="text-[#00E5FF] font-bold">3.</span> Reorder stages and place
+                      KOM summits, Intermediate Sprints &amp; Feed Zones
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {!showAddStagePicker && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setShowAddStagePicker(true);
+                        }}
+                        className="pixel-btn text-xs py-2 px-3.5 bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        + Open Route Picker
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="stage-race-upload-gpx-stage-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        gpxStageInputRef.current?.click();
+                      }}
+                      className="pixel-btn text-xs py-2 px-3.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      ↑ Upload .GPX Stage(s)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundManager.playClick();
+                        tourJsonInputRef.current?.click();
+                      }}
+                      className="pixel-btn text-xs py-2 px-3.5 bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/60 font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      ↑ Import Tour .JSON
+                    </button>
+                  </div>
                 </div>
               ) : stageLoading[selectedStage.id] ? (
                 <div className="p-10 bg-[#121824] border-2 border-[#2C3B59] text-center font-mono text-[13px] text-[#00E5FF]">
@@ -889,9 +1262,26 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 <>
                   {/* Stage Title + Quick Action Toolbar */}
                   <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="font-pixel text-[13px] text-[#FFD700]">
-                        STAGE {selectedStage.stageNumber}: {stageRoute.name}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-pixel text-[13px] text-[#00E5FF] whitespace-nowrap">
+                          STAGE {selectedStage.stageNumber}:
+                        </span>
+                        <input
+                          type="text"
+                          aria-label="Stage Name"
+                          value={selectedStage.name}
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            commitTour({
+                              ...tour,
+                              stages: tour.stages.map((s) =>
+                                s.id === selectedStage.id ? { ...s, name: nextName } : s
+                              ),
+                            });
+                          }}
+                          className="font-pixel text-[13px] text-[#FFD700] bg-[#0B0F1A] border border-[#2C3B59] px-1.5 py-0.5 min-w-[200px] flex-1 max-w-md focus:outline-none focus:border-[#00E5FF]"
+                        />
                       </div>
                       {(formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) ||
                         formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage)) && (
@@ -1499,6 +1889,8 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 <span>
                   {anyStageLoading
                     ? 'LOADING STAGES...'
+                    : tour.stages.length === 0
+                    ? 'ADD AT LEAST 1 STAGE'
                     : !allStagesReady
                     ? 'FIX MISSING STAGES FIRST'
                     : 'NEXT: SELECT TEAM →'}

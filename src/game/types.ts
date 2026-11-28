@@ -435,6 +435,8 @@ export interface StageRaceDefinition {
   name: string;
   description: string;
   stages: StageRaceStage[];
+  isCustom?: boolean;
+  updatedAt?: number;
 }
 
 export interface BannerCrossingRecord {
