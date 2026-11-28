@@ -519,7 +519,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "15 September 1994",
     "age": 31,
-    "phenotype": "Classics/Cross/Sprinter/Time Trialist",
+    "phenotype": "Classics/Cross/Time Trialist/Sprinter",
     "criticalPower": 455,
     "weightKg": 78
   },
