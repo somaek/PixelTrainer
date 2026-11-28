@@ -6,6 +6,7 @@
 import React from 'react';
 import {
   BluetoothTelemetryState,
+  BreakawayCoopChoice,
   CourseRoute,
   PelotonGroup,
   RaceCommentary,
@@ -13,6 +14,7 @@ import {
   TeamOrder,
   UserPowerProfile,
 } from '../game/types.ts';
+import { BreakawayCoopSessionState } from '../game/breakawayCoop.ts';
 import { buildGroupGapLadder, formatRaceElapsedTime } from '../game/hudGaps.ts';
 import {
   GROUP_RIDE_MAX_PULL_DURATION_SEC,
@@ -24,6 +26,16 @@ import {
   isGroupRideRider,
   stepGroupRidePullDuration,
 } from '../game/groupRide.ts';
+import { PlayerPullMeterState } from '../game/playerPullRotation.ts';
+import {
+  MANUAL_WATTS_STEP,
+  SimPowerControlMode,
+  buildManualEffortPresets,
+  canIssueTeamOrders,
+  clampManualSimWatts,
+  isPlayerDomestiqueMode,
+  resolveManualSimPower,
+} from '../game/simManualControl.ts';
 
 interface RaceHudOverlaysProps {
   player: RiderState;
@@ -32,6 +44,7 @@ interface RaceHudOverlaysProps {
   commentary?: RaceCommentary[];
   teamOrder: TeamOrder;
   hasDomestiques: boolean;
+  isDomestiqueMode?: boolean;
   yellCooldownSec: number;
   bleState: BluetoothTelemetryState;
   trainerProfile?: UserPowerProfile;
@@ -47,6 +60,15 @@ interface RaceHudOverlaysProps {
   onTriggerLap?: () => void;
   groupRidePullDurationSec?: number;
   onChangeGroupRidePullDuration?: (nextSec: number) => void;
+  pullMeterState?: PlayerPullMeterState | null;
+  onRotateOff?: () => void;
+  simPowerMode?: SimPowerControlMode;
+  simTargetWatts?: number;
+  onSetSimPowerMode?: (mode: SimPowerControlMode) => void;
+  onSetSimTargetWatts?: (watts: number) => void;
+  onTakeGel?: () => void;
+  breakawayCoopSession?: BreakawayCoopSessionState | null;
+  onSelectBreakawayCoopChoice?: (choice: BreakawayCoopChoice) => void;
 }
 
 const TEAM_ORDER_OPTIONS: Array<{
@@ -87,6 +109,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   groups,
   teamOrder,
   hasDomestiques,
+  isDomestiqueMode,
   yellCooldownSec,
   bleState,
   onSelectRiderCamera,
@@ -97,6 +120,15 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onTriggerLap,
   groupRidePullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
   onChangeGroupRidePullDuration,
+  pullMeterState = null,
+  onRotateOff,
+  simPowerMode = 'ai-auto',
+  simTargetWatts,
+  onSetSimPowerMode,
+  onSetSimTargetWatts,
+  onTakeGel,
+  breakawayCoopSession = null,
+  onSelectBreakawayCoopChoice,
 }) => {
   const ladder = React.useMemo(
     () => buildGroupGapLadder(groups, player.id, 5),
@@ -104,8 +136,12 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   );
 
   const isBleTrainerConnected = bleState.trainerStatus === 'connected';
-
   const isGroupRide = isGroupRideRider(player);
+  const resolvedDomestiqueMode =
+    isDomestiqueMode !== undefined ? isDomestiqueMode : isPlayerDomestiqueMode(player);
+  const showTeamOrders = isGroupRide || (!resolvedDomestiqueMode && canIssueTeamOrders(player));
+  const showAiSimCockpit = !isBleTrainerConnected && Boolean(onSetSimTargetWatts);
+
   const pullDurationSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   const pullDurationLabel = formatGroupRidePullDuration(pullDurationSec);
   const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
@@ -116,6 +152,65 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
           Math.ceil(playerGroup.pacelineState.pullDuration - playerGroup.pacelineState.phaseTimer)
         )
       : null;
+
+  // AI Sim Cockpit derived physiology & slider metrics
+  const proCp = Math.max(100, Math.round(player.criticalPower || 300));
+  const maxSprintWatts = Math.max(proCp, Math.round(player.maxSprintPower || proCp * 2.5));
+  const liveWatts = Math.max(0, Math.round(player.power || 0));
+  const sliderWatts =
+    simPowerMode === 'manual' && typeof simTargetWatts === 'number'
+      ? clampManualSimWatts(simTargetWatts, maxSprintWatts)
+      : clampManualSimWatts(liveWatts, maxSprintWatts);
+
+  const effortPresets = React.useMemo(
+    () => buildManualEffortPresets(proCp, maxSprintWatts),
+    [proCp, maxSprintWatts]
+  );
+
+  const manualEval = resolveManualSimPower({
+    requestedWatts: sliderWatts,
+    criticalPower: proCp,
+    maxSprintPower: maxSprintWatts,
+    wPrimeBal: player.wPrimeBal ?? player.wPrimeMax ?? 20000,
+    glycogenPercent: player.glycogenPercent ?? 100,
+    isBonked: Boolean(player.isBonked),
+    gradient: player.currentGradient ?? 0,
+    speedMps: player.speed ?? 0,
+    isGroupRide,
+  });
+
+  const cpMarkerPct = Math.max(6, Math.min(94, (proCp / Math.max(1, maxSprintWatts)) * 100));
+  const wPrimeMax = Math.max(1000, player.wPrimeMax || 20000);
+  const wPrimeBal = Math.max(0, Math.min(wPrimeMax, player.wPrimeBal ?? wPrimeMax));
+  const wPrimePct = Math.round((wPrimeBal / wPrimeMax) * 100);
+  const wPrimeKj = (wPrimeBal / 1000).toFixed(1);
+  const glycogenPct = Math.max(0, Math.min(100, Math.round(player.glycogenPercent ?? 100)));
+  const gelsRemaining = Math.max(0, Math.floor(player.gelsRemaining ?? 0));
+  const gelCooldownSec = Math.max(0, Math.ceil(player.gelCooldown ?? 0));
+  const canTakeGelNow =
+    !player.hasFinished && gelsRemaining > 0 && gelCooldownSec <= 0 && (player.glycogenPercent ?? 100) < 99.5;
+
+  const wkgText = (liveWatts / Math.max(40, player.weightKg || 70)).toFixed(1);
+
+  const showBreakawayStanceButton = Boolean(
+    !isGroupRide &&
+      breakawayCoopSession?.inSmallGroup &&
+      !breakawayCoopSession.bannerVisible &&
+      onSelectBreakawayCoopChoice
+  );
+
+  const hasCompactUtilityButtons =
+    Boolean(onRotateOff && pullMeterState?.canRotateOffNow) ||
+    showBreakawayStanceButton ||
+    Boolean(isBleTrainerConnected && onTriggerLap) ||
+    !isGroupRide ||
+    focusedRiderId !== player.id;
+
+  const dockWidthClass = isGroupRide
+    ? 'w-[490px] sm:w-[620px] lg:w-[680px]'
+    : showTeamOrders || showAiSimCockpit
+    ? 'w-[372px] sm:w-[450px] lg:w-[490px]'
+    : 'w-auto max-w-[450px]';
 
   return (
     <>
@@ -210,147 +305,458 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT UNDER-THE-ROAD DOCK: TEAM ORDERS [1-4] / TRAINING PACE [1-5] + YELL */}
-      <div
-        data-testid="hud-trainer-commands"
-        className={`absolute bottom-2 right-2.5 z-20 ${
-          isGroupRide
-            ? 'w-[490px] sm:w-[620px] lg:w-[680px]'
-            : 'w-[360px] sm:w-[445px] lg:w-[485px]'
-        } bg-[#121824]/95 border-2 border-[#2C3B59] px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
-      >
-        {/* Row 1: Team Orders / Training Pace + Yell / Cam Reset */}
-        <div className="flex items-center justify-between gap-1.5 flex-wrap">
-          <div className="flex items-center gap-1 flex-1 min-w-0">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[#FFD700] shrink-0 mr-0.5">
-              {isGroupRide ? 'Pace' : 'Team'}
-            </span>
-            <div className={`grid ${isGroupRide ? 'grid-cols-5' : 'grid-cols-4'} gap-1 flex-1`}>
-              {(isGroupRide ? GROUP_RIDE_ORDER_OPTIONS : TEAM_ORDER_OPTIONS).map((opt) => {
-                const isActive = teamOrder === opt.order;
-                const buttonLabel =
-                  'shortLabel' in opt ? opt.shortLabel : opt.label;
-                const buttonTitle =
-                  'description' in opt ? opt.description : opt.title;
-                const enabledLook = isGroupRide || hasDomestiques;
-                return (
+      {/* BOTTOM-RIGHT UNDER-THE-ROAD DOCK: TEAM ORDERS [1-4] / TRAINING PACE [1-5] + ACTIONS + AI SIM COCKPIT */}
+      {(showTeamOrders || hasCompactUtilityButtons || showAiSimCockpit) && (
+        <div
+          data-testid="hud-trainer-commands"
+          className={`absolute bottom-2 right-2.5 z-20 ${dockWidthClass} bg-[#121824]/95 border-2 border-[#2C3B59] px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
+        >
+          {/* Row 1: Team Orders / Training Pace (hidden for Domestiques) + Rotate Off / Yell / LAP / Focus */}
+          {(showTeamOrders || hasCompactUtilityButtons) && (
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+              {showTeamOrders ? (
+                <div className="flex items-center gap-1 flex-1 min-w-0">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#FFD700] shrink-0 mr-0.5">
+                    {isGroupRide ? 'Pace' : 'Team'}
+                  </span>
+                  <div className={`grid ${isGroupRide ? 'grid-cols-5' : 'grid-cols-4'} gap-1 flex-1`}>
+                    {(isGroupRide ? GROUP_RIDE_ORDER_OPTIONS : TEAM_ORDER_OPTIONS).map((opt) => {
+                      const isActive = teamOrder === opt.order;
+                      const buttonLabel =
+                        'shortLabel' in opt ? opt.shortLabel : opt.label;
+                      const buttonTitle =
+                        'description' in opt ? opt.description : opt.title;
+                      const enabledLook = isGroupRide || hasDomestiques;
+                      return (
+                        <button
+                          key={opt.order}
+                          type="button"
+                          data-testid={`hud-team-order-${opt.order}`}
+                          onClick={() => onSetTeamOrder(opt.order)}
+                          title={buttonTitle}
+                          className={`${isGroupRide ? 'px-1' : 'px-1.5'} py-1 text-xs font-bold border transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                            isActive
+                              ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                              : enabledLook
+                              ? 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                              : 'bg-[#1A2234]/60 border-[#222D44] text-slate-500'
+                          }`}
+                        >
+                          <span
+                            className={`px-1 text-[10.5px] leading-tight border ${
+                              isActive
+                                ? 'bg-[#121824]/20 border-[#121824]/40 text-[#121824]'
+                                : 'bg-[#121824] border-[#2C3B59] text-[#FFD700]'
+                            }`}
+                          >
+                            {opt.shortcut}
+                          </span>
+                          <span className="truncate">{buttonLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                  Domestique Actions
+                </span>
+              )}
+
+              <div className="flex items-center gap-1 shrink-0 ml-auto">
+                {showBreakawayStanceButton && breakawayCoopSession && onSelectBreakawayCoopChoice && (
                   <button
-                    key={opt.order}
                     type="button"
-                    data-testid={`hud-team-order-${opt.order}`}
-                    onClick={() => onSetTeamOrder(opt.order)}
-                    title={buttonTitle}
-                    className={`${isGroupRide ? 'px-1' : 'px-1.5'} py-1 text-xs font-bold border transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
-                      isActive
-                        ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
-                        : enabledLook
-                        ? 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
-                        : 'bg-[#1A2234]/60 border-[#222D44] text-slate-500'
+                    data-testid="hud-breakaway-stance-toggle"
+                    onClick={() =>
+                      onSelectBreakawayCoopChoice(
+                        breakawayCoopSession.activeChoice === 'pull' ? 'sit-in' : 'pull'
+                      )
+                    }
+                    title={
+                      breakawayCoopSession.activeChoice === 'pull'
+                        ? `Breakaway stance: Taking Pulls (Harmony ${breakawayCoopSession.groupHarmony}%). Click to Sit In and save energy.`
+                        : `Breakaway stance: Sitting In (Harmony ${breakawayCoopSession.groupHarmony}%). Click to Take Pulls and help group harmony.`
+                    }
+                    className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center gap-1 ${
+                      breakawayCoopSession.activeChoice === 'pull'
+                        ? 'bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border-[#00E5FF]/70 text-[#00E5FF]'
+                        : 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400 text-amber-300'
                     }`}
                   >
+                    <span>
+                      {breakawayCoopSession.activeChoice === 'pull' ? 'Pulling' : 'Sit In'}
+                    </span>
+                    <span className="text-[10px] opacity-80">
+                      {breakawayCoopSession.groupHarmony}%
+                    </span>
+                  </button>
+                )}
+                {onRotateOff && pullMeterState?.canRotateOffNow && (
+                  <button
+                    type="button"
+                    data-testid="hud-rotate-off-button"
+                    onClick={onRotateOff}
+                    title={
+                      pullMeterState.mode === 'rotating-off'
+                        ? 'Shortcut [O]: Merge back into paceline early'
+                        : 'Shortcut [O]: Rotate off down into the bottom channel for 5 seconds'
+                    }
+                    className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center gap-1 ${
+                      pullMeterState.mode === 'rotating-off'
+                        ? 'bg-[#00E5FF] border-white text-[#121824]'
+                        : pullMeterState.mode === 'pull'
+                        ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400 text-emerald-300'
+                        : 'bg-[#1A2234] hover:bg-[#00E5FF]/20 border-[#2C3B59] hover:border-[#00E5FF] text-slate-200'
+                    }`}
+                  >
+                    <span className="px-1 text-[10px] leading-tight border bg-[#121824] border-[#2C3B59] text-[#FFD700]">
+                      O
+                    </span>
+                    <span>
+                      {pullMeterState.mode === 'rotating-off'
+                        ? `ROT ${pullMeterState.rotateOffRemainingSec.toFixed(1)}s`
+                        : 'Rotate Off'}
+                    </span>
+                  </button>
+                )}
+                {isBleTrainerConnected && onTriggerLap && (
+                  <button
+                    type="button"
+                    data-testid="hud-lap-button"
+                    onClick={onTriggerLap}
+                    title="Mark manual FIT Lap split [K]"
+                    className="px-1.5 py-1 text-xs font-bold border bg-[#1A2234] hover:bg-[#00E5FF]/20 border-[#00E5FF]/60 hover:border-[#00E5FF] text-[#00E5FF] transition-colors cursor-pointer tabular-nums whitespace-nowrap"
+                  >
+                    ⏱️ LAP{fitLapCount > 1 ? ` (${fitLapCount})` : ''}
+                  </button>
+                )}
+                {!isGroupRide && (
+                  <button
+                    type="button"
+                    data-testid="hud-yell-button"
+                    onClick={onYellAtGroup}
+                    disabled={yellCooldownSec > 0}
+                    title="Shout at groupmates [Y] to pull harder in the paceline"
+                    className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      yellCooldownSec > 0
+                        ? 'bg-[#1A2234] border-[#222D44] text-slate-600 cursor-not-allowed'
+                        : 'bg-[#1A2234] hover:bg-[#FF5500]/25 border-[#2C3B59] hover:border-[#FFD700] text-[#FFD700]'
+                    }`}
+                  >
+                    {yellCooldownSec > 0 ? `📣 ${Math.ceil(yellCooldownSec)}s` : '📣 Yell'}
+                  </button>
+                )}
+                {focusedRiderId !== player.id && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectRiderCamera(player.id)}
+                    title="Return camera to your chosen rider"
+                    className="px-1.5 py-1 text-xs font-bold bg-[#00E5FF] hover:bg-[#5CEFFF] border border-white/60 text-[#121824] cursor-pointer whitespace-nowrap"
+                  >
+                    🎯 Focus
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Row 1B (Team Group Ride): Pull Duration Selector (-/+ 15s steps from 15s to 2m) */}
+          {isGroupRide && onChangeGroupRidePullDuration && (
+            <div
+              data-testid="hud-pull-duration-selector"
+              className="flex items-center justify-between gap-2 bg-[#1A2234] border border-[#2C3B59] px-2 py-1 text-xs tabular-nums"
+            >
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#00E5FF] shrink-0">
+                Pull Duration
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="hud-pull-duration-dec"
+                  aria-label="Decrease pull duration by 15 seconds"
+                  disabled={pullDurationSec <= GROUP_RIDE_MIN_PULL_DURATION_SEC}
+                  onClick={() =>
+                    onChangeGroupRidePullDuration(stepGroupRidePullDuration(pullDurationSec, -1))
+                  }
+                  className="w-6 h-5 flex items-center justify-center font-bold bg-[#121824] hover:bg-[#25314B] disabled:opacity-35 disabled:cursor-not-allowed border border-[#2C3B59] text-[#FFD700] cursor-pointer"
+                >
+                  -
+                </button>
+                <span
+                  data-testid="hud-pull-duration-value"
+                  className="min-w-[4.5rem] text-center font-bold text-white"
+                >
+                  {pullDurationLabel}
+                </span>
+                <button
+                  type="button"
+                  data-testid="hud-pull-duration-inc"
+                  aria-label="Increase pull duration by 15 seconds"
+                  disabled={pullDurationSec >= GROUP_RIDE_MAX_PULL_DURATION_SEC}
+                  onClick={() =>
+                    onChangeGroupRidePullDuration(stepGroupRidePullDuration(pullDurationSec, 1))
+                  }
+                  className="w-6 h-5 flex items-center justify-center font-bold bg-[#121824] hover:bg-[#25314B] disabled:opacity-35 disabled:cursor-not-allowed border border-[#2C3B59] text-[#FFD700] cursor-pointer"
+                >
+                  +
+                </button>
+                <span className="text-[10.5px] text-slate-400 hidden sm:inline ml-1">
+                  15s–2m (15s steps)
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Row 2 (AI Sim Mode only): Playable Watts Slider, Quick Presets, W', Glycogen & Take Gel */}
+          {showAiSimCockpit && (
+            <div
+              data-testid="sim-power-cockpit"
+              className="bg-[#0D131F] border border-[#2C3B59] px-2 py-1.5 flex flex-col gap-1.5"
+            >
+              {/* Cockpit Header: Mode Toggle + Live Output + Physiology State */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center border border-[#2C3B59] bg-[#121824] shrink-0">
+                  <button
+                    type="button"
+                    data-testid="sim-mode-auto-btn"
+                    onClick={() => onSetSimPowerMode?.('ai-auto')}
+                    title="Let AI pacing and auto-gel logic control your rider"
+                    className={`px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap transition-colors ${
+                      simPowerMode === 'ai-auto'
+                        ? 'bg-[#00E5FF] text-[#121824]'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    AI Auto
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sim-mode-manual-btn"
+                    onClick={() => {
+                      onSetSimPowerMode?.('manual');
+                      onSetSimTargetWatts?.(sliderWatts);
+                    }}
+                    title="Direct computer watts control with W' cap, glycogen bonk, and manual gels"
+                    className={`px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap transition-colors ${
+                      simPowerMode === 'manual'
+                        ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] text-[#121824]'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Manual
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 tabular-nums min-w-0">
+                  <span
+                    data-testid="sim-live-watts"
+                    className="text-sm font-bold text-white leading-none"
+                  >
+                    {liveWatts}W
+                  </span>
+                  <span className="text-[11px] text-slate-400 leading-none">
+                    {wkgText} w/kg
+                  </span>
+                  {player.isBonked || glycogenPct <= 0 ? (
                     <span
-                      className={`px-1 text-[10.5px] leading-tight border ${
-                        isActive
-                          ? 'bg-[#121824]/20 border-[#121824]/40 text-[#121824]'
-                          : 'bg-[#121824] border-[#2C3B59] text-[#FFD700]'
+                      data-testid="sim-physio-state"
+                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#E52521]/25 border border-[#E52521] text-red-300 whitespace-nowrap"
+                    >
+                      BONKED
+                    </span>
+                  ) : simPowerMode === 'manual' && manualEval.capReason === 'w-prime' ? (
+                    <span
+                      data-testid="sim-physio-state"
+                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-amber-500/20 border border-amber-400 text-amber-300 whitespace-nowrap"
+                    >
+                      W&apos; CAP
+                    </span>
+                  ) : simPowerMode === 'manual' ? (
+                    <span
+                      data-testid="sim-physio-state"
+                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#FFD700]/15 border border-[#FFD700]/60 text-[#FFD700] whitespace-nowrap"
+                    >
+                      TGT {sliderWatts}W
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="sim-physio-state"
+                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#00E5FF]/15 border border-[#00E5FF]/50 text-[#00E5FF] whitespace-nowrap"
+                    >
+                      AUTO
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Continuous Watts Slider with CP Anchor Marker */}
+              <div className="flex flex-col gap-0.5">
+                <div className="relative flex items-center">
+                  {/* CP Tick Marker */}
+                  <div
+                    aria-hidden="true"
+                    style={{ left: `${cpMarkerPct}%` }}
+                    className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#00E5FF]/80 z-0"
+                  />
+                  <input
+                    type="range"
+                    data-testid="sim-watts-slider"
+                    aria-label="Target Watts"
+                    min={0}
+                    max={maxSprintWatts}
+                    step={MANUAL_WATTS_STEP}
+                    value={sliderWatts}
+                    disabled={player.hasFinished}
+                    onChange={(e) => {
+                      const nextWatts = Number(e.target.value);
+                      onSetSimTargetWatts?.(nextWatts);
+                    }}
+                    className="relative z-10 w-full h-3.5 accent-[#FFD700] bg-transparent cursor-pointer disabled:opacity-40"
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-slate-400 tabular-nums leading-none">
+                  <span>0W</span>
+                  <span className="text-[#00E5FF]">CP {proCp}W</span>
+                  <span className="hidden sm:inline text-slate-500">[↑/↓ ±25W]</span>
+                  <span>MAX {maxSprintWatts}W</span>
+                </div>
+              </div>
+
+              {/* 5 Quick Effort Presets */}
+              <div className="grid grid-cols-5 gap-1">
+                {effortPresets.map((preset) => {
+                  const isSelectedPreset =
+                    simPowerMode === 'manual' && Math.abs(sliderWatts - preset.watts) <= MANUAL_WATTS_STEP;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`sim-preset-${preset.id}`}
+                      disabled={player.hasFinished}
+                      onClick={() => onSetSimTargetWatts?.(preset.watts)}
+                      title={preset.title}
+                      className={`px-1 py-0.5 text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                        isSelectedPreset
+                          ? preset.id === 'sprint' || preset.id === 'attack'
+                            ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                            : 'bg-[#00E5FF] border-white text-[#121824]'
+                          : 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#FFD700] hover:text-[#FFD700]'
                       }`}
                     >
-                      {opt.shortcut}
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* W' Balance, Glycogen & Take Gel Row */}
+              <div className="flex items-center gap-2 pt-0.5 border-t border-[#1E2A42]">
+                {/* W' Balance Gauge */}
+                <div className="flex-1 min-w-0" data-testid="sim-wprime-gauge">
+                  <div className="flex items-center justify-between text-[10.5px] leading-tight tabular-nums">
+                    <span className="text-slate-400 font-bold">W&apos;</span>
+                    <span
+                      className={`font-bold ${
+                        wPrimePct <= 15
+                          ? 'text-red-400'
+                          : wPrimePct <= 40
+                          ? 'text-amber-300'
+                          : 'text-[#00E5FF]'
+                      }`}
+                    >
+                      {wPrimeKj}kJ ({wPrimePct}%)
                     </span>
-                    <span className="truncate">{buttonLabel}</span>
+                  </div>
+                  <div className="h-1.5 bg-[#1A2234] border border-[#2C3B59] overflow-hidden mt-0.5">
+                    <div
+                      className={`h-full transition-[width] duration-150 ${
+                        wPrimePct <= 15
+                          ? 'bg-[#E52521]'
+                          : wPrimePct <= 40
+                          ? 'bg-amber-400'
+                          : 'bg-[#00E5FF]'
+                      }`}
+                      style={{ width: `${wPrimePct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Glycogen Gauge */}
+                <div className="flex-1 min-w-0" data-testid="sim-glycogen-gauge">
+                  <div className="flex items-center justify-between text-[10.5px] leading-tight tabular-nums">
+                    <span className="text-slate-400 font-bold">GLY</span>
+                    <span
+                      className={`font-bold ${
+                        glycogenPct <= 15
+                          ? 'text-red-400'
+                          : glycogenPct <= 40
+                          ? 'text-amber-300'
+                          : 'text-emerald-400'
+                      }`}
+                    >
+                      {glycogenPct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 bg-[#1A2234] border border-[#2C3B59] overflow-hidden mt-0.5">
+                    <div
+                      className={`h-full transition-[width] duration-150 ${
+                        glycogenPct <= 15
+                          ? 'bg-[#E52521]'
+                          : glycogenPct <= 40
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                      }`}
+                      style={{ width: `${glycogenPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Take Gel Button */}
+                {onTakeGel && (
+                  <button
+                    type="button"
+                    data-testid="sim-take-gel-btn"
+                    onClick={onTakeGel}
+                    disabled={!canTakeGelNow}
+                    title={
+                      gelsRemaining <= 0
+                        ? 'No gels left — cross a Feed Station to restock +1 gel'
+                        : gelCooldownSec > 0
+                        ? `Digesting last gel (${gelCooldownSec}s cooldown remaining)`
+                        : (player.glycogenPercent ?? 100) >= 99.5
+                        ? 'Glycogen is already at 100%'
+                        : 'Shortcut [G]: Consume an energy gel (+30% Glycogen, 45s cooldown)'
+                    }
+                    className={`shrink-0 px-2 py-1 text-[11px] font-bold border transition-colors whitespace-nowrap tabular-nums flex items-center gap-1 ${
+                      canTakeGelNow
+                        ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400 text-emerald-300 cursor-pointer'
+                        : 'bg-[#1A2234] border-[#222D44] text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    <span>🍌</span>
+                    <span>
+                      {gelsRemaining <= 0
+                        ? '0 Gels'
+                        : gelCooldownSec > 0
+                        ? `CD ${gelCooldownSec}s`
+                        : (player.glycogenPercent ?? 100) >= 99.5
+                        ? `×${gelsRemaining} Full`
+                        : `Gel ×${gelsRemaining}`}
+                    </span>
+                    {canTakeGelNow && (
+                      <span className="px-1 text-[9.5px] leading-tight border bg-[#121824] border-emerald-500/50 text-[#FFD700]">
+                        G
+                      </span>
+                    )}
                   </button>
-                );
-              })}
+                )}
+              </div>
             </div>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {isBleTrainerConnected && onTriggerLap && (
-              <button
-                type="button"
-                data-testid="hud-lap-button"
-                onClick={onTriggerLap}
-                title="Mark manual FIT Lap split [K]"
-                className="px-1.5 py-1 text-xs font-bold border bg-[#1A2234] hover:bg-[#00E5FF]/20 border-[#00E5FF]/60 hover:border-[#00E5FF] text-[#00E5FF] transition-colors cursor-pointer tabular-nums whitespace-nowrap"
-              >
-                ⏱️ LAP{fitLapCount > 1 ? ` (${fitLapCount})` : ''}
-              </button>
-            )}
-            {!isGroupRide && (
-              <button
-                type="button"
-                onClick={onYellAtGroup}
-                disabled={yellCooldownSec > 0}
-                title="Shout at groupmates [Y] to pull harder in the paceline"
-                className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                  yellCooldownSec > 0
-                    ? 'bg-[#1A2234] border-[#222D44] text-slate-600 cursor-not-allowed'
-                    : 'bg-[#1A2234] hover:bg-[#FF5500]/25 border-[#2C3B59] hover:border-[#FFD700] text-[#FFD700]'
-                }`}
-              >
-                {yellCooldownSec > 0 ? `📣 ${Math.ceil(yellCooldownSec)}s` : '📣 Yell'}
-              </button>
-            )}
-            {focusedRiderId !== player.id && (
-              <button
-                type="button"
-                onClick={() => onSelectRiderCamera(player.id)}
-                title="Return camera to your chosen rider"
-                className="px-1.5 py-1 text-xs font-bold bg-[#00E5FF] hover:bg-[#5CEFFF] border border-white/60 text-[#121824] cursor-pointer whitespace-nowrap"
-              >
-                🎯 Focus
-              </button>
-            )}
-          </div>
+          )}
         </div>
-
-        {/* Row 1B (Team Group Ride): Pull Duration Selector (-/+ 15s steps from 15s to 2m) */}
-        {isGroupRide && onChangeGroupRidePullDuration && (
-          <div
-            data-testid="hud-pull-duration-selector"
-            className="flex items-center justify-between gap-2 bg-[#1A2234] border border-[#2C3B59] px-2 py-1 text-xs tabular-nums"
-          >
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[#00E5FF] shrink-0">
-              Pull Duration
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="hud-pull-duration-dec"
-                aria-label="Decrease pull duration by 15 seconds"
-                disabled={pullDurationSec <= GROUP_RIDE_MIN_PULL_DURATION_SEC}
-                onClick={() =>
-                  onChangeGroupRidePullDuration(stepGroupRidePullDuration(pullDurationSec, -1))
-                }
-                className="w-6 h-5 flex items-center justify-center font-bold bg-[#121824] hover:bg-[#25314B] disabled:opacity-35 disabled:cursor-not-allowed border border-[#2C3B59] text-[#FFD700] cursor-pointer"
-              >
-                -
-              </button>
-              <span
-                data-testid="hud-pull-duration-value"
-                className="min-w-[4.5rem] text-center font-bold text-white"
-              >
-                {pullDurationLabel}
-              </span>
-              <button
-                type="button"
-                data-testid="hud-pull-duration-inc"
-                aria-label="Increase pull duration by 15 seconds"
-                disabled={pullDurationSec >= GROUP_RIDE_MAX_PULL_DURATION_SEC}
-                onClick={() =>
-                  onChangeGroupRidePullDuration(stepGroupRidePullDuration(pullDurationSec, 1))
-                }
-                className="w-6 h-5 flex items-center justify-center font-bold bg-[#121824] hover:bg-[#25314B] disabled:opacity-35 disabled:cursor-not-allowed border border-[#2C3B59] text-[#FFD700] cursor-pointer"
-              >
-                +
-              </button>
-              <span className="text-[10.5px] text-slate-400 hidden sm:inline ml-1">
-                15s–2m (15s steps)
-              </span>
-            </div>
-          </div>
-        )}
-      </div>
+      )}
     </>
   );
 };
+

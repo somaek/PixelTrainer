@@ -19,28 +19,39 @@ import {
   TourDivision,
 } from '../game/types.ts';
 import {
+  buildWorldChampionshipsTeamSelectionForCountry,
   calculateRiderRating,
   calculateSprintPower,
   clampTeamRaceCount,
+  clampWorldChampionshipsPelotonSize,
   demoteLeaderSlotInSelection,
   getCountryFlag,
   getEffectiveLeaderCount,
   getMaxEligibleTeamCount,
+  getNationalTeamSummaries,
   getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
   getSelectedPlayerRoleInSquad,
   getTeamCountPresets,
   getTeamPalette,
   getTeamRoleForSlot,
+  getWorldChampionshipsPelotonPresets,
   getWorldTourTeamSummaries,
   inferCompetitionTargetFromPhenotype,
   inferDivisionFromRiderId,
   isLeaderTeamRole,
   promoteRiderSlotInSelection,
   resolveCanonicalRiderId,
+  resolveWorldChampionshipsQualifiedField,
   setPlayerDomestiqueMode,
   setPlayerRiderInSelection,
 } from '../game/roster.ts';
+import {
+  getMaxWorldChampionshipsPelotonSize,
+  getNationalTeamDisplayName,
+  getNationalTeamSpec,
+  WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
+} from '../game/nationalTeams.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import {
   GROUP_RIDE_COMPANION_PRESETS,
@@ -71,7 +82,7 @@ import { soundManager } from '../game/audio.ts';
 
 interface TeamBriefingModalProps {
   isOpen: boolean;
-  mode: 'stage-race' | 'single-team' | 'group-ride';
+  mode: 'stage-race' | 'single-team' | 'group-ride' | 'world-championships';
   tourDivision?: TourDivision;
   route: CourseRoute;
   stageNumber?: number;
@@ -80,6 +91,8 @@ interface TeamBriefingModalProps {
   tourSaveData?: StageRaceSaveData | null;
   teamSelection: StageRaceTeamSelection;
   onChangeTeamSelection: (next: StageRaceTeamSelection) => void;
+  worldChampPelotonSize?: number;
+  onChangeWorldChampPelotonSize?: (size: number) => void;
   groupRideSelection?: GroupRideSelection;
   onChangeGroupRideSelection?: (next: GroupRideSelection) => void;
   initialJobs?: Record<string, StageJob>;
@@ -182,6 +195,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   tourSaveData,
   teamSelection,
   onChangeTeamSelection,
+  worldChampPelotonSize,
+  onChangeWorldChampPelotonSize,
   groupRideSelection,
   onChangeGroupRideSelection,
   initialJobs,
@@ -194,6 +209,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   launchLabel,
 }) => {
   const isGroupRide = mode === 'group-ride';
+  const isWorldChamp = mode === 'world-championships';
   const activeDivision: TourDivision =
     tourDivision ||
     tourSaveData?.division ||
@@ -214,8 +230,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   const [jobsByRiderId, setJobsByRiderId] = useState<Record<string, StageJob>>({});
 
   const allTeamSummaries = useMemo(
-    () => getWorldTourTeamSummaries(isGroupRide ? 1 : 5, activeDivision),
-    [activeDivision, isGroupRide]
+    () => (isWorldChamp ? [] : getWorldTourTeamSummaries(isGroupRide ? 1 : 5, activeDivision)),
+    [activeDivision, isGroupRide, isWorldChamp]
   );
   const filteredTeamSummaries = useMemo(() => {
     const q = teamQuery.trim().toLowerCase();
@@ -227,19 +243,78 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     );
   }, [allTeamSummaries, teamQuery]);
 
+  const allNationalSummaries = useMemo(
+    () => (isWorldChamp ? getNationalTeamSummaries(activeDivision) : []),
+    [activeDivision, isWorldChamp]
+  );
+  const filteredNationalSummaries = useMemo(() => {
+    const q = teamQuery.trim().toLowerCase();
+    if (!q) return allNationalSummaries;
+    return allNationalSummaries.filter(
+      (n) =>
+        n.teamName.toLowerCase().includes(q) ||
+        n.countryCode.toLowerCase().includes(q) ||
+        n.topRiderNames.some((name) => name.toLowerCase().includes(q))
+    );
+  }, [allNationalSummaries, teamQuery]);
+
+  const activeCountryCode = useMemo(() => {
+    if (!isWorldChamp) return '';
+    if (teamSelection.countryCode) return teamSelection.countryCode.toUpperCase().trim();
+    const firstPro = divisionRoster.find((r) => r.id === teamSelection.riderIds[0]);
+    return (firstPro?.nationality || allNationalSummaries[0]?.countryCode || 'BEL')
+      .toUpperCase()
+      .trim();
+  }, [isWorldChamp, teamSelection.countryCode, teamSelection.riderIds, divisionRoster, allNationalSummaries]);
+
   const activeTeamName = isGroupRide
     ? groupRideSelection?.teamName || teamSelection.teamName
+    : isWorldChamp
+    ? getNationalTeamDisplayName(activeCountryCode)
     : teamSelection.teamName;
 
   const activeTeamRoster = useMemo(() => {
-    return divisionRoster
-      .filter((r) => r.team === activeTeamName)
+    const filtered = isWorldChamp
+      ? divisionRoster.filter(
+          (r) => (r.nationality || '').toUpperCase().trim() === activeCountryCode
+        )
+      : divisionRoster.filter((r) => r.team === activeTeamName);
+    return filtered
       .map((pro) => ({
         pro,
         rating: calculateRiderRating(pro).rating,
       }))
       .sort((a, b) => b.rating - a.rating);
-  }, [divisionRoster, activeTeamName]);
+  }, [divisionRoster, activeTeamName, isWorldChamp, activeCountryCode]);
+
+  const maxSquadSize = isWorldChamp
+    ? Math.max(1, Math.min(WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY, activeTeamRoster.length))
+    : 5;
+
+  const effectiveWorldChampPelotonSize = clampWorldChampionshipsPelotonSize(
+    worldChampPelotonSize ?? teamSelection.worldChampPelotonSize,
+    activeDivision
+  );
+  const maxWorldChampPelotonSize = getMaxWorldChampionshipsPelotonSize(activeDivision);
+  const worldChampPelotonPresets = useMemo(
+    () => getWorldChampionshipsPelotonPresets(activeDivision),
+    [activeDivision]
+  );
+
+  const worldChampFieldPreview = useMemo(() => {
+    if (!isWorldChamp) return null;
+    return resolveWorldChampionshipsQualifiedField(
+      {
+        ...teamSelection,
+        division: activeDivision,
+        countryCode: activeCountryCode,
+        teamName: getNationalTeamDisplayName(activeCountryCode),
+        worldChampPelotonSize: effectiveWorldChampPelotonSize,
+      },
+      effectiveWorldChampPelotonSize,
+      activeDivision
+    );
+  }, [isWorldChamp, teamSelection, activeDivision, activeCountryCode, effectiveWorldChampPelotonSize]);
 
   const chosenGroupRiders = useMemo(() => {
     if (!isGroupRide || !groupRideSelection) return [];
@@ -259,7 +334,12 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     return resolved;
   }, [isGroupRide, groupRideSelection, activeTeamRoster]);
 
-  const effectiveLeaderCount = getEffectiveLeaderCount(teamSelection);
+  const rawLeaderCount = getEffectiveLeaderCount(teamSelection);
+  const effectiveLeaderCount = (
+    isWorldChamp
+      ? Math.min(rawLeaderCount, Math.max(1, teamSelection.riderIds.length))
+      : rawLeaderCount
+  ) as 1 | 2 | 3;
   const maxTeamCount = Math.max(2, getMaxEligibleTeamCount(activeDivision));
   const effectiveTeamCount = clampTeamRaceCount(teamSelection.teamCount, activeDivision);
   const teamCountPresets = useMemo(
@@ -320,19 +400,25 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       }
     }
 
-    const palette = getTeamPalette(teamSelection.teamName, activeDivision);
+    const palette = isWorldChamp
+      ? worldChampFieldPreview?.userNation.palette ||
+        getNationalTeamSpec(activeCountryCode).primary
+      : getTeamPalette(teamSelection.teamName, activeDivision);
 
     const resolved: BriefingSlotRider[] = [];
     for (let idx = 0; idx < teamSelection.riderIds.length; idx++) {
       const id = teamSelection.riderIds[idx];
       const pro = divisionRoster.find((p) => p.id === id);
       if (!pro) continue;
+      if (isWorldChamp && (pro.nationality || '').toUpperCase().trim() !== activeCountryCode) {
+        continue;
+      }
       const teamRole: StageRaceTeamRole = getTeamRoleForSlot(idx, effectiveLeaderCount);
       resolved.push({
         id: pro.id,
         proId: pro.id,
         name: pro.name,
-        team: pro.team,
+        team: isWorldChamp ? getNationalTeamDisplayName(activeCountryCode) : pro.team,
         nationality: pro.nationality,
         phenotype: pro.phenotype,
         jerseyColor: palette.jersey,
@@ -353,7 +439,17 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       });
     }
     return resolved;
-  }, [mode, tourSaveData, teamSelection, effectiveLeaderCount, divisionRoster, activeDivision]);
+  }, [
+    mode,
+    isWorldChamp,
+    activeCountryCode,
+    worldChampFieldPreview,
+    tourSaveData,
+    teamSelection,
+    effectiveLeaderCount,
+    divisionRoster,
+    activeDivision,
+  ]);
 
   const previewSquadStates = useMemo(
     () => squadSlots.map(toPreviewRiderState),
@@ -434,7 +530,22 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
   if (!isOpen) return null;
 
-  const activeTeamPalette = getTeamPalette(activeTeamName, activeDivision);
+  const activeTeamPalette = isWorldChamp
+    ? worldChampFieldPreview?.userNation.palette ||
+      getNationalTeamSpec(activeCountryCode).primary
+    : getTeamPalette(activeTeamName, activeDivision);
+
+  const handleSelectCountry = (countryCode: string) => {
+    soundManager.playClick();
+    setJobsByRiderId({});
+    const nextSel = buildWorldChampionshipsTeamSelectionForCountry(
+      countryCode,
+      activeDivision,
+      undefined,
+      effectiveWorldChampPelotonSize
+    );
+    onChangeTeamSelection(nextSel);
+  };
 
   const handleSelectTeam = (teamName: string) => {
     soundManager.playClick();
@@ -514,13 +625,21 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     const existingIdx = current.indexOf(riderId);
     if (existingIdx !== -1) {
       current.splice(existingIdx, 1);
-      onChangeTeamSelection({ ...teamSelection, riderIds: current });
+      const nextPlayerId =
+        teamSelection.playerRiderId === riderId
+          ? current[0]
+          : teamSelection.playerRiderId;
+      onChangeTeamSelection({
+        ...teamSelection,
+        riderIds: current,
+        playerRiderId: nextPlayerId,
+      });
       return;
     }
-    if (current.length < 5) {
+    if (current.length < maxSquadSize) {
       current.push(riderId);
     } else {
-      current[4] = riderId;
+      current[maxSquadSize - 1] = riderId;
     }
     onChangeTeamSelection({ ...teamSelection, riderIds: current });
   };
@@ -537,9 +656,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
   const resolvedPlayerId = getResolvedPlayerRiderIdInSelection(teamSelection);
   const playerRoleInSquad = getSelectedPlayerRoleInSquad(teamSelection);
-  const isDomestiqueMode = playerRoleInSquad === 'domestique';
+  const isDomestiqueMode = playerRoleInSquad === 'domestique' && squadSlots.length >= 2;
 
   const handleToggleDomestiqueMode = () => {
+    if (squadSlots.length < 2) return;
     soundManager.playClick();
     onChangeTeamSelection(setPlayerDomestiqueMode(teamSelection, !isDomestiqueMode));
   };
@@ -559,12 +679,22 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     setJobsByRiderId(defaults);
   };
 
-  const isSquadReady = isGroupRide ? chosenGroupRiders.length >= 1 : squadSlots.length === 5;
-  const twoColumnPickerLayout = mode === 'single-team' || isGroupRide;
+  const isSquadReady = isGroupRide
+    ? chosenGroupRiders.length >= 1
+    : isWorldChamp
+    ? squadSlots.length === maxSquadSize && squadSlots.length >= 1
+    : squadSlots.length === 5;
+  const twoColumnPickerLayout = mode === 'single-team' || isGroupRide || isWorldChamp;
 
   return (
     <div
-      data-testid={isGroupRide ? 'group-ride-briefing-modal' : 'team-briefing-modal'}
+      data-testid={
+        isGroupRide
+          ? 'group-ride-briefing-modal'
+          : isWorldChamp
+          ? 'world-championships-briefing-modal'
+          : 'team-briefing-modal'
+      }
       className="fixed inset-0 z-50 bg-[#070B14]/85 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
     >
       <div
@@ -572,7 +702,13 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
           twoColumnPickerLayout ? 'max-w-6xl' : 'max-w-4xl'
         } w-full pixel-box-navy overflow-hidden relative z-10 shadow-2xl my-auto max-h-[95vh] flex flex-col text-slate-100`}
       >
-        <div className="racing-stripe-bar flex-shrink-0" />
+        <div
+          className={
+            isWorldChamp
+              ? 'h-1.5 w-full flex-shrink-0 bg-gradient-to-r from-[#0284C7] via-[#E52521] via-[#FFD700] to-[#16A34A]'
+              : 'racing-stripe-bar flex-shrink-0'
+          }
+        />
         <div className="p-4 sm:p-5 flex-1 min-h-0 flex flex-col overflow-hidden">
           {/* Modal Header */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#2C3B59] mb-3 flex-shrink-0">
@@ -583,6 +719,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     ? `★ PRE-STAGE TEAM BRIEFING · STAGE ${stageNumber || 1}/${totalStages || 1} ★`
                     : isGroupRide
                     ? '★ TEAM GROUP RIDE · TEAM & TEAMMATE SELECTION ★'
+                    : isWorldChamp
+                    ? '★ WORLD CHAMPIONSHIPS · NATIONAL SQUAD & TACTICS ★'
                     : '★ TEAMS RACE · SQUAD SELECTION & PRE-RACE BRIEFING ★')}
               </div>
               <h2 className="font-pixel text-[17px] sm:text-[22px] text-[#FFD700] truncate">
@@ -590,6 +728,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   ? `${tourName} · ${route.name}`
                   : isGroupRide
                   ? `GROUP RIDE · ${route.name}`
+                  : isWorldChamp
+                  ? `WORLD CHAMPIONSHIPS · ${route.name}`
                   : `TEAM BRIEFING · ${route.name}`}
               </h2>
             </div>
@@ -615,14 +755,16 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
             {/* Left Column (Single Teams Race & Group Ride): Pick WorldTour Team & Riders */}
             {twoColumnPickerLayout && (
               <div className="w-full lg:w-[440px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
-                {/* Step 1: Team Picker + Search */}
+                {/* Step 1: Team Picker (WorldTour Team OR National Team) + Search */}
                 <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-pixel text-[11px] text-[#00E5FF] uppercase">
-                      1. WORLDTOUR TEAM ({allTeamSummaries.length})
+                      {isWorldChamp
+                        ? `1. NATIONAL TEAM (${allNationalSummaries.length})`
+                        : `1. WORLDTOUR TEAM (${allTeamSummaries.length})`}
                     </span>
                     <span className="font-mono text-xs font-bold text-[#FFD700] truncate">
-                      {activeTeamName}
+                      {isWorldChamp ? `${getCountryFlag(activeCountryCode)} ${activeTeamName}` : activeTeamName}
                     </span>
                   </div>
 
@@ -630,51 +772,96 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     type="text"
                     value={teamQuery}
                     onChange={(e) => setTeamQuery(e.target.value)}
-                    placeholder="Search team or star rider..."
+                    placeholder={
+                      isWorldChamp
+                        ? 'Search country, code (NED, BEL), or star rider...'
+                        : 'Search team or star rider...'
+                    }
                     className="w-full bg-[#0B0F1A] border-2 border-[#2C3B59] text-slate-100 placeholder:text-slate-500 px-2 py-1 text-[13px] font-mono focus:outline-none focus:border-[#00E5FF]"
                   />
 
                   <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
-                    {filteredTeamSummaries.map((team) => {
-                      const isSelected = team.teamName === activeTeamName;
-                      return (
-                        <button
-                          key={team.teamName}
-                          type="button"
-                          onClick={() => handleSelectTeam(team.teamName)}
-                          className={`w-full text-left p-1.5 border transition-all cursor-pointer flex items-center gap-2 ${
-                            isSelected
-                              ? 'bg-[#243049] border-2 border-[#FFD700] shadow-[2px_2px_0px_#070B14]'
-                              : 'bg-[#161E2E] hover:bg-[#1E2940] border-[#2C3B59] hover:border-[#00E5FF]/60'
-                          }`}
-                        >
-                          <span
-                            className="w-3.5 h-5 border border-[#070B14] shrink-0"
-                            style={{
-                              background: `linear-gradient(135deg, ${team.palette.jersey} 65%, ${team.palette.accent} 65%)`,
-                            }}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="font-mono text-[13px] font-bold text-slate-100 truncate">
-                              {team.teamName}
-                            </div>
-                            <div className="font-mono text-[11px] text-slate-400 truncate">
-                              {team.topRiderNames.map((n) => getRiderLastName(n)).join(', ')}
-                            </div>
-                          </div>
-                          <span
-                            className="font-mono text-xs font-bold text-[#FFD700] tabular-nums shrink-0"
-                            title={`Team Rating (Top 5 Sum): ★${team.top5SumRating.toFixed(1)} · Top 5 Avg: ★${team.top5AvgRating.toFixed(1)}`}
-                          >
-                            ★{team.top5SumRating.toFixed(1)}
-                          </span>
-                        </button>
-                      );
-                    })}
+                    {isWorldChamp
+                      ? filteredNationalSummaries.map((nation) => {
+                          const isSelected = nation.countryCode === activeCountryCode;
+                          return (
+                            <button
+                              key={nation.countryCode}
+                              type="button"
+                              onClick={() => handleSelectCountry(nation.countryCode)}
+                              className={`w-full text-left p-1.5 border transition-all cursor-pointer flex items-center gap-2 ${
+                                isSelected
+                                  ? 'bg-[#243049] border-2 border-[#FFD700] shadow-[2px_2px_0px_#070B14]'
+                                  : 'bg-[#161E2E] hover:bg-[#1E2940] border-[#2C3B59] hover:border-[#00E5FF]/60'
+                              }`}
+                            >
+                              <span
+                                className="w-3.5 h-5 border border-[#070B14] shrink-0"
+                                style={{
+                                  background: `linear-gradient(135deg, ${nation.palette.jersey} 65%, ${nation.palette.accent} 65%)`,
+                                }}
+                              />
+                              <span className="shrink-0">{nation.flag}</span>
+                              <div className="min-w-0 flex-1">
+                                <div className="font-mono text-[13px] font-bold text-slate-100 truncate">
+                                  {nation.teamName}{' '}
+                                  <span className="text-[11px] font-normal text-slate-400">
+                                    ({nation.maxSquadSize}/{nation.riderCount})
+                                  </span>
+                                </div>
+                                <div className="font-mono text-[11px] text-slate-400 truncate">
+                                  {nation.topRiderNames.map((n) => getRiderLastName(n)).join(', ')}
+                                </div>
+                              </div>
+                              <span
+                                className="font-mono text-xs font-bold text-[#FFD700] tabular-nums shrink-0"
+                                title={`Top ${nation.maxSquadSize} Sum: ★${nation.top5SumRating.toFixed(1)} · Avg: ★${nation.top5AvgRating.toFixed(1)}`}
+                              >
+                                ★{nation.top5SumRating.toFixed(1)}
+                              </span>
+                            </button>
+                          );
+                        })
+                      : filteredTeamSummaries.map((team) => {
+                          const isSelected = team.teamName === activeTeamName;
+                          return (
+                            <button
+                              key={team.teamName}
+                              type="button"
+                              onClick={() => handleSelectTeam(team.teamName)}
+                              className={`w-full text-left p-1.5 border transition-all cursor-pointer flex items-center gap-2 ${
+                                isSelected
+                                  ? 'bg-[#243049] border-2 border-[#FFD700] shadow-[2px_2px_0px_#070B14]'
+                                  : 'bg-[#161E2E] hover:bg-[#1E2940] border-[#2C3B59] hover:border-[#00E5FF]/60'
+                              }`}
+                            >
+                              <span
+                                className="w-3.5 h-5 border border-[#070B14] shrink-0"
+                                style={{
+                                  background: `linear-gradient(135deg, ${team.palette.jersey} 65%, ${team.palette.accent} 65%)`,
+                                }}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="font-mono text-[13px] font-bold text-slate-100 truncate">
+                                  {team.teamName}
+                                </div>
+                                <div className="font-mono text-[11px] text-slate-400 truncate">
+                                  {team.topRiderNames.map((n) => getRiderLastName(n)).join(', ')}
+                                </div>
+                              </div>
+                              <span
+                                className="font-mono text-xs font-bold text-[#FFD700] tabular-nums shrink-0"
+                                title={`Team Rating (Top 5 Sum): ★${team.top5SumRating.toFixed(1)} · Top 5 Avg: ★${team.top5AvgRating.toFixed(1)}`}
+                              >
+                                ★{team.top5SumRating.toFixed(1)}
+                              </span>
+                            </button>
+                          );
+                        })}
                   </div>
                 </div>
 
-                {/* Step 2: Pick Riders from Selected Team */}
+                {/* Step 2: Pick Riders from Selected Team / Country */}
                 <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2">
                   <div className={isGroupRide ? 'space-y-1.5' : 'flex items-center justify-between gap-2'}>
                     <div className="flex items-center justify-between gap-2 min-w-0">
@@ -686,6 +873,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         <span className="font-pixel text-[11px] text-[#00E5FF] uppercase">
                           {isGroupRide
                             ? `2. PICK TEAMMATES (${chosenGroupRiders.length}/${activeTeamRoster.length})`
+                            : isWorldChamp
+                            ? `2. PICK NATIONAL SQUAD (${squadSlots.length}/${maxSquadSize})`
                             : `2. PICK 5 RIDERS (${squadSlots.length}/5)`}
                         </span>
                       </div>
@@ -696,12 +885,14 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                             soundManager.playClick();
                             onChangeTeamSelection({
                               ...teamSelection,
-                              riderIds: activeTeamRoster.slice(0, 5).map((item) => item.pro.id),
+                              riderIds: activeTeamRoster
+                                .slice(0, maxSquadSize)
+                                .map((item) => item.pro.id),
                             });
                           }}
                           className="px-2 py-0.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] border border-[#070B14] text-[#121824] text-[11px] font-mono font-bold cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          ★ Auto Top 5
+                          ★ Auto Top {maxSquadSize}
                         </button>
                       )}
                     </div>
@@ -890,7 +1081,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   </div>
                 </div>
 
-                {/* Step 3: Team Count & Opponent Mode (Competitive Only) OR Training Paceline Info (Group Ride) */}
+                {/* Step 3: Team Count & Opponent Mode OR World Champs Field Preview OR Training Paceline Info */}
                 {isGroupRide ? (
                   <div className="p-2.5 bg-[#0B0F1A] border-2 border-[#00E5FF]/50 space-y-1">
                     <div className="font-pixel text-[11px] text-[#00E5FF] uppercase">
@@ -902,6 +1093,107 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         : `${chosenGroupRiders.length} riders (${chosenGroupRiders.length - 1} teammates) rotating together.`}{' '}
                       Adjust pace zone [1]–[4] and pull duration (15s–2m) live in-game.
                     </p>
+                  </div>
+                ) : isWorldChamp && worldChampFieldPreview ? (
+                  <div className="p-2.5 bg-[#121824] border-2 border-[#FFD700]/50 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-pixel text-[11px] text-[#FFD700] uppercase">
+                        3. QUALIFIED NATIONS ({worldChampFieldPreview.allNations.length} · {effectiveWorldChampPelotonSize} RIDERS)
+                      </span>
+                      <div className="flex items-center gap-1 font-mono text-xs">
+                        <button
+                          type="button"
+                          disabled={effectiveWorldChampPelotonSize <= 8}
+                          onClick={() => {
+                            soundManager.playClick();
+                            const nextSize = Math.max(8, effectiveWorldChampPelotonSize - 5);
+                            onChangeWorldChampPelotonSize?.(nextSize);
+                            onChangeTeamSelection({
+                              ...teamSelection,
+                              worldChampPelotonSize: nextSize,
+                            });
+                          }}
+                          className="w-6 h-6 font-bold bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 disabled:opacity-40 border border-[#3A4D73] cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <span className="px-1.5 font-bold text-[#FFD700] tabular-nums">
+                          {effectiveWorldChampPelotonSize}/{maxWorldChampPelotonSize}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={effectiveWorldChampPelotonSize >= maxWorldChampPelotonSize}
+                          onClick={() => {
+                            soundManager.playClick();
+                            const nextSize = Math.min(
+                              maxWorldChampPelotonSize,
+                              effectiveWorldChampPelotonSize + 5
+                            );
+                            onChangeWorldChampPelotonSize?.(nextSize);
+                            onChangeTeamSelection({
+                              ...teamSelection,
+                              worldChampPelotonSize: nextSize,
+                            });
+                          }}
+                          className="w-6 h-6 font-bold bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 disabled:opacity-40 border border-[#3A4D73] cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1 font-mono text-[11px]">
+                      {worldChampPelotonPresets.map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => {
+                            soundManager.playClick();
+                            onChangeWorldChampPelotonSize?.(cnt);
+                            onChangeTeamSelection({
+                              ...teamSelection,
+                              worldChampPelotonSize: cnt,
+                            });
+                          }}
+                          className={`px-1.5 py-0.5 border font-bold cursor-pointer whitespace-nowrap tabular-nums ${
+                            effectiveWorldChampPelotonSize === cnt
+                              ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
+                              : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
+                          }`}
+                        >
+                          {cnt}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="max-h-36 overflow-y-auto divide-y divide-[#2C3B59]/70 border border-[#2C3B59] bg-[#0B0F1A] pr-1 font-mono text-xs">
+                      {worldChampFieldPreview.rivalNations.map((nation) => (
+                        <div
+                          key={nation.countryCode}
+                          className="px-2 py-1 flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-3 h-4 border border-[#070B14] shrink-0"
+                              style={{
+                                background: `linear-gradient(135deg, ${nation.palette.jersey} 65%, ${nation.palette.accent} 65%)`,
+                              }}
+                              title={`${nation.teamName} clash-free jersey`}
+                            />
+                            <span className="shrink-0">{nation.flag}</span>
+                            <span className="font-bold text-slate-100 truncate">
+                              {nation.teamName}
+                            </span>
+                            <span className="text-[11px] text-slate-400 truncate">
+                              ({getRiderLastName(nation.riders[0]?.pro.name || '')})
+                            </span>
+                          </div>
+                          <span className="px-1.5 py-0.2 bg-[#1A2234] border border-[#2C3B59] text-[11px] font-bold text-[#00E5FF] shrink-0 tabular-nums">
+                            {nation.riders.length} {nation.riders.length === 1 ? 'rider' : 'riders'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 ) : (
                   <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2">
@@ -1239,24 +1531,30 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-pixel text-[11px] text-[#FFD700] uppercase">
-                        ASSIGN STAGE JOBS TO YOUR 5 RIDERS ({squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/3 LEADERS)
+                        {isWorldChamp
+                          ? `ASSIGN RACE JOBS TO ${activeTeamName.toUpperCase()} (${squadSlots.length}/${maxSquadSize} · ${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/${Math.min(3, squadSlots.length)} LEADERS)`
+                          : `ASSIGN STAGE JOBS TO YOUR 5 RIDERS (${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/3 LEADERS)`}
                       </span>
-                      <button
-                        type="button"
-                        data-testid="briefing-domestique-mode-btn"
-                        onClick={handleToggleDomestiqueMode}
-                        className={`px-2 py-0.5 border text-[11px] font-mono font-bold cursor-pointer transition-colors ${
-                          isDomestiqueMode
-                            ? 'bg-[#00E5FF] text-[#121824] border-[#070B14] shadow-sm'
-                            : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
-                        }`}
-                        title="Toggle riding as a Domestique (receive live Team DS radio orders right above your Squad HUD while still choosing stage tactics for all 5 riders)"
-                      >
-                        {isDomestiqueMode ? '🛡️ Domestique Mode: ON' : '🛡️ Domestique Mode'}
-                      </button>
+                      {squadSlots.length >= 2 && (
+                        <button
+                          type="button"
+                          data-testid="briefing-domestique-mode-btn"
+                          onClick={handleToggleDomestiqueMode}
+                          className={`px-2 py-0.5 border text-[11px] font-mono font-bold cursor-pointer transition-colors ${
+                            isDomestiqueMode
+                              ? 'bg-[#00E5FF] text-[#121824] border-[#070B14] shadow-sm'
+                              : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
+                          }`}
+                          title="Toggle riding as a Domestique (receive live Team DS radio orders right above your Squad HUD while still choosing stage tactics for your squad)"
+                        >
+                          {isDomestiqueMode ? '🛡️ Domestique Mode: ON' : '🛡️ Domestique Mode'}
+                        </button>
+                      )}
                     </div>
                     <span className="font-mono text-xs text-slate-400">
-                      AI teams secretly assign their own stage tactics
+                      {isWorldChamp
+                        ? 'Rival nations secretly assign their own race tactics'
+                        : 'AI teams secretly assign their own stage tactics'}
                     </span>
                   </div>
 
@@ -1274,7 +1572,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
                   {squadSlots.length === 0 ? (
                     <div className="py-8 text-center font-mono text-[13px] text-slate-400">
-                      Select 5 riders from your chosen team to assign stage jobs.
+                      {isWorldChamp
+                        ? `Select ${maxSquadSize} ${maxSquadSize === 1 ? 'rider' : 'riders'} from ${activeTeamName} to assign race jobs.`
+                        : 'Select 5 riders from your chosen team to assign stage jobs.'}
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -1426,46 +1726,48 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                     </div>
                                   )}
 
-                                  <div className="flex items-center gap-1 flex-wrap">
-                                    {!isL1 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handlePromoteSlot(idx, 0)}
-                                        className="px-1.5 py-0.5 bg-[#FFD700]/20 hover:bg-[#FFD700]/35 border border-[#FFD700]/70 text-[#FFD700] text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                      >
-                                        ↑ Make L1
-                                      </button>
-                                    )}
-                                    {!isL2 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handlePromoteSlot(idx, 1)}
-                                        className="px-1.5 py-0.5 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border border-[#00E5FF]/60 text-[#00E5FF] text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                      >
-                                        ↑ Make L2
-                                      </button>
-                                    )}
-                                    {effectiveLeaderCount >= 2 && !isL3 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handlePromoteSlot(idx, 2)}
-                                        className="px-1.5 py-0.5 bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/60 text-violet-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                      >
-                                        ↑ Make L3
-                                      </button>
-                                    )}
-                                    {(isL1 || isL2 || isL3) && (
-                                      <button
-                                        type="button"
-                                        data-testid={`briefing-demote-slot-${idx}-btn`}
-                                        onClick={() => handleDemoteSlot(isL1 ? 0 : isL2 ? 1 : 2)}
-                                        className="px-1.5 py-0.5 bg-[#243049] hover:bg-[#2F3E5E] border border-[#3A4D73] text-slate-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                        title="Demote Leader to Domestique"
-                                      >
-                                        ↓ DOM
-                                      </button>
-                                    )}
-                                  </div>
+                                  {squadSlots.length >= 2 && (
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      {!isL1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePromoteSlot(idx, 0)}
+                                          className="px-1.5 py-0.5 bg-[#FFD700]/20 hover:bg-[#FFD700]/35 border border-[#FFD700]/70 text-[#FFD700] text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                        >
+                                          ↑ Make L1
+                                        </button>
+                                      )}
+                                      {!isL2 && squadSlots.length >= 2 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePromoteSlot(idx, 1)}
+                                          className="px-1.5 py-0.5 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border border-[#00E5FF]/60 text-[#00E5FF] text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                        >
+                                          ↑ Make L2
+                                        </button>
+                                      )}
+                                      {effectiveLeaderCount >= 2 && !isL3 && squadSlots.length >= 3 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePromoteSlot(idx, 2)}
+                                          className="px-1.5 py-0.5 bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/60 text-violet-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                        >
+                                          ↑ Make L3
+                                        </button>
+                                      )}
+                                      {(isL1 || isL2 || isL3) && (
+                                        <button
+                                          type="button"
+                                          data-testid={`briefing-demote-slot-${idx}-btn`}
+                                          onClick={() => handleDemoteSlot(isL1 ? 0 : isL2 ? 1 : 2)}
+                                          className="px-1.5 py-0.5 bg-[#243049] hover:bg-[#2F3E5E] border border-[#3A4D73] text-slate-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                          title="Demote Leader to Domestique"
+                                        >
+                                          ↓ DOM
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
 
@@ -1531,7 +1833,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                 <span className="font-mono text-[13px] text-rose-400 font-bold">
                   {isGroupRide
                     ? 'Select at least 1 rider to ride'
-                    : `Select ${5 - squadSlots.length} more rider${5 - squadSlots.length === 1 ? '' : 's'}`}
+                    : `Select ${maxSquadSize - squadSlots.length} more rider${maxSquadSize - squadSlots.length === 1 ? '' : 's'}`}
                 </span>
               )}
               <button
@@ -1542,6 +1844,17 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   soundManager.playClick();
                   if (isGroupRide && groupRideSelection && onLaunchGroupRide) {
                     onLaunchGroupRide(groupRideSelection);
+                  } else if (isWorldChamp) {
+                    onLaunch(
+                      {
+                        ...teamSelection,
+                        division: activeDivision,
+                        countryCode: activeCountryCode,
+                        teamName: getNationalTeamDisplayName(activeCountryCode),
+                        worldChampPelotonSize: effectiveWorldChampPelotonSize,
+                      },
+                      jobsByRiderId
+                    );
                   } else {
                     onLaunch(teamSelection, jobsByRiderId);
                   }
@@ -1553,6 +1866,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     ? `🚩 ROLL OUT STAGE ${stageNumber || 1}!`
                     : isGroupRide
                     ? '🚴 START GROUP RIDE!'
+                    : isWorldChamp
+                    ? '🌈 LAUNCH WORLD CHAMPIONSHIPS!'
                     : '🚩 LAUNCH TEAMS RACE!')}
               </button>
             </div>

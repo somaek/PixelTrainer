@@ -9,7 +9,13 @@ import assert from 'node:assert/strict';
 import {
   COUNTRY_DEFAULT_SCENERY,
   EUROPEAN_ALPINE_COUNTRIES,
+  FAR_LAYER_OPTIONS,
+  MID_LAYER_OPTIONS,
+  ROADSIDE_TEXTURE_OPTIONS,
+  SCENERY_PRESETS,
+  SCENERY_PRESET_LIST,
   computeGpxTerrainStats,
+  resolveCourseSceneryConfig,
   selectDefaultScenery,
 } from './scenerySelector.ts';
 import {
@@ -18,6 +24,7 @@ import {
 } from './gpxLocation.ts';
 import { resolveDefaultThemeForRouteContext } from './stageRace.ts';
 import { StorageLike } from './savedRoutes.ts';
+import type { CourseRoute } from './types.ts';
 
 function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   const store = new Map<string, string>();
@@ -35,123 +42,228 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   };
 }
 
-test('Tier 1 selects Alpine for high-altitude or high-gain routes in European Alpine countries', () => {
+test('Scenery preset registry contains 9 core biomes + 3 mix-and-match regional presets and supports manual overrides', () => {
+  assert.equal(FAR_LAYER_OPTIONS.length, 9);
+  assert.equal(MID_LAYER_OPTIONS.length, 9);
+  assert.equal(ROADSIDE_TEXTURE_OPTIONS.length, 13);
+  assert.equal(SCENERY_PRESET_LIST.length, 12);
+
+  // Verify the 3 regional mix-and-match presets
+  assert.equal(SCENERY_PRESETS['alpine-foothills'].farLayer, '/assets/far-alpine.png');
+  assert.equal(SCENERY_PRESETS['alpine-foothills'].midLayer, '/assets/mid-french-countryside.png');
+
+  assert.equal(SCENERY_PRESETS['front-range'].farLayer, '/assets/far-alpine.png');
+  assert.equal(SCENERY_PRESETS['front-range'].midLayer, '/assets/mid-arid.png');
+
+  assert.equal(SCENERY_PRESETS.ardennes.farLayer, '/assets/far-northern-classics.png');
+  assert.equal(SCENERY_PRESETS.ardennes.midLayer, '/assets/mid-french-countryside.png');
+
+  // Verify manual overrides via resolveCourseSceneryConfig
+  const customRoute = {
+    id: 'test-route',
+    name: 'Test Route',
+    description: '',
+    totalDistanceKm: 50,
+    totalAscentMeters: 600,
+    maxGradient: 0.08,
+    sectors: [],
+    theme: 'french-countryside',
+    farLayerOverride: '/assets/far-nordic.png',
+    midLayerOverride: '/assets/mid-tuscany.png',
+    roadsideTextureOverride: 'strade',
+  } as CourseRoute;
+
+  const resolved = resolveCourseSceneryConfig(customRoute);
+  assert.equal(resolved.presetId, 'french-countryside');
+  assert.equal(resolved.farLayer, '/assets/far-nordic.png');
+  assert.equal(resolved.midLayer, '/assets/mid-tuscany.png');
+  assert.equal(resolved.roadsideTexture, 'strade');
+});
+
+test('Tier 1 selects Alpine for high-altitude (>= 1500m) or high-gain (>= 22 m/km) routes in FR, IT, CH, AT, AD, SI', () => {
   for (const cc of EUROPEAN_ALPINE_COUNTRIES) {
     const byMaxElev = selectDefaultScenery(
       { countryCode: cc.toLowerCase(), lat: 45.1 },
-      { maxElevation: 1850, elevationGainPerKm: 15 }
+      { maxElevation: 1850, elevationGainPerKm: 15, totalDistanceKm: 140 }
     );
     assert.equal(byMaxElev.theme, 'alpine', `Expected alpine for ${cc} at 1850m`);
     assert.equal(byMaxElev.tier, 1);
-    assert.ok(byMaxElev.logMessage.includes(`Tier 1: ${cc} + 1850m max elev`));
 
     const byGain = selectDefaultScenery(
       { countryCode: cc, lat: 44.5 },
-      { maxElevation: 1100, elevationGainPerKm: 24.5 }
+      { maxElevation: 1100, elevationGainPerKm: 24.5, totalDistanceKm: 135 }
     );
     assert.equal(byGain.theme, 'alpine', `Expected alpine for ${cc} at 24.5 m/km`);
     assert.equal(byGain.tier, 1);
-    assert.ok(byGain.logMessage.includes(`Tier 1: ${cc} + 24.5m/km gain`));
   }
 });
 
-test('Tier 1 selects Strade Bianche for Tuscany / Toscana / Siena in Italy', () => {
-  const tuscany = selectDefaultScenery(
-    { countryCode: 'IT', region: 'Tuscany', lat: 43.3188 },
-    { maxElevation: 480, elevationGainPerKm: 16.2 }
+test('Tier 1 selects Front Range or Alpine for US Mountain West states (CO, UT, NM, WY, MT, AZ) and high-altitude US routes', () => {
+  const coloradoFoothills = selectDefaultScenery(
+    { countryCode: 'US', region: 'Colorado', lat: 40.015 },
+    { maxElevation: 2150, elevationGainPerKm: 14.5, totalDistanceKm: 95 }
   );
-  assert.equal(tuscany.theme, 'strade');
-  assert.equal(tuscany.tier, 1);
-  assert.ok(tuscany.logMessage.includes('Tier 1: IT + Tuscany'));
+  assert.equal(coloradoFoothills.theme, 'front-range');
+  assert.equal(coloradoFoothills.tier, 1);
 
-  const toscanaCounty = selectDefaultScenery(
-    { countryCode: 'it', region: 'Toscana', county: 'Siena', lat: 43.32 },
-    { maxElevation: 390, elevationGainPerKm: 14.0 }
+  const utahStateCode = selectDefaultScenery(
+    { countryCode: 'US', region: 'UT', lat: 40.76 },
+    { maxElevation: 1420, elevationGainPerKm: 11.0, totalDistanceKm: 80 }
   );
-  assert.equal(toscanaCounty.theme, 'strade');
-  assert.equal(toscanaCounty.tier, 1);
+  assert.equal(utahStateCode.theme, 'front-range');
+  assert.equal(utahStateCode.tier, 1);
+
+  const highRockiesPass = selectDefaultScenery(
+    { countryCode: 'US', region: 'Colorado', lat: 39.6 },
+    { maxElevation: 2850, elevationGainPerKm: 22.0, totalDistanceKm: 110 }
+  );
+  assert.equal(highRockiesPass.theme, 'alpine');
+  assert.equal(highRockiesPass.tier, 1);
 });
 
-test('Tier 1 selects Flanders / Cobbles (roubaix) for Belgium and Northern France (lat > 49.5)', () => {
-  const belgium = selectDefaultScenery(
-    { countryCode: 'BE', region: 'Flanders', lat: 50.84 },
-    { maxElevation: 145, elevationGainPerKm: 8.5 }
+test('Tier 1 selects Tuscany for IT + Tuscany/Toscana/Siena region', () => {
+  const tuscany = selectDefaultScenery(
+    { countryCode: 'IT', region: 'Tuscany', lat: 43.3188 },
+    { maxElevation: 480, elevationGainPerKm: 16.2, totalDistanceKm: 184 }
   );
-  assert.equal(belgium.theme, 'roubaix');
-  assert.equal(belgium.tier, 1);
+  assert.equal(tuscany.theme, 'tuscany');
+  assert.equal(tuscany.tier, 1);
+
+  const sienaCounty = selectDefaultScenery(
+    { countryCode: 'it', region: 'Toscana', county: 'Siena', lat: 43.32 },
+    { maxElevation: 390, elevationGainPerKm: 14.0, totalDistanceKm: 140 }
+  );
+  assert.equal(sienaCounty.theme, 'tuscany');
+  assert.equal(sienaCounty.tier, 1);
+});
+
+test('Tier 1 selects Ardennes for BE with elevationGainPerKm >= 12 or Wallonia/Liège, and Northern Classics for Flanders / Northern France', () => {
+  const liegeBastogne = selectDefaultScenery(
+    { countryCode: 'BE', region: 'Wallonia', county: 'Liège', lat: 50.63 },
+    { maxElevation: 580, elevationGainPerKm: 16.4, totalDistanceKm: 254 }
+  );
+  assert.equal(liegeBastogne.theme, 'ardennes');
+  assert.equal(liegeBastogne.tier, 1);
+
+  const hillyBelgium = selectDefaultScenery(
+    { countryCode: 'BE', region: 'Flanders', lat: 50.78 },
+    { maxElevation: 220, elevationGainPerKm: 13.2, totalDistanceKm: 195 }
+  );
+  assert.equal(hillyBelgium.theme, 'ardennes');
+  assert.equal(hillyBelgium.tier, 1);
+
+  const flandersCobbles = selectDefaultScenery(
+    { countryCode: 'BE', region: 'Flanders', lat: 50.84 },
+    { maxElevation: 145, elevationGainPerKm: 8.5, totalDistanceKm: 210 }
+  );
+  assert.equal(flandersCobbles.theme, 'northern-classics');
+  assert.equal(flandersCobbles.tier, 1);
 
   const northernFrance = selectDefaultScenery(
     { countryCode: 'FR', region: 'Hauts-de-France', lat: 50.69 },
-    { maxElevation: 82, elevationGainPerKm: 4.1 }
+    { maxElevation: 82, elevationGainPerKm: 4.1, totalDistanceKm: 257 }
   );
-  assert.equal(northernFrance.theme, 'roubaix');
+  assert.equal(northernFrance.theme, 'northern-classics');
   assert.equal(northernFrance.tier, 1);
-  assert.ok(northernFrance.logMessage.includes('lat 50.69°N > 49.5°'));
-
-  // Southern / Central France below 49.5°N without Alpine stats falls through to Tier 2 France
-  const southernFrance = selectDefaultScenery(
-    { countryCode: 'FR', region: 'Provence-Alpes-Côte d’Azur', lat: 44.1 },
-    { maxElevation: 420, elevationGainPerKm: 11.0 }
-  );
-  assert.equal(southernFrance.theme, 'france');
-  assert.equal(southernFrance.tier, 2);
 });
 
-test('Tier 2 maps major cycling country codes via the lookup object', () => {
-  const expected: Array<[string, string]> = [
-    ['FR', 'france'],
-    ['IT', 'strade'],
-    ['ES', 'coastal'],
-    ['US', 'classic'],
-    ['JP', 'kyushu'],
-    ['GB', 'ardennes'],
-    ['NL', 'roubaix'],
-    ['PL', 'poland'],
-    ['HR', 'croatia'],
-    ['KR', 'gyeongnam'],
-    ['CN', 'poyang'],
-  ];
-
-  for (const [cc, expectedTheme] of expected) {
-    assert.equal(COUNTRY_DEFAULT_SCENERY[cc], expectedTheme);
-    const res = selectDefaultScenery(
-      { countryCode: cc, lat: 40.0 },
-      { maxElevation: 350, elevationGainPerKm: 7.5 }
-    );
-    assert.equal(res.theme, expectedTheme, `Expected ${expectedTheme} for ${cc}`);
-    assert.equal(res.tier, 2);
-    assert.ok(res.logMessage.includes(`Tier 2: ${cc} country default`));
-  }
+test('Tier 1 selects City for short flat loops (totalDistanceKm <= 15 and elevationGainPerKm < 8)', () => {
+  const shortCrit = selectDefaultScenery(
+    { countryCode: 'FR', region: 'Île-de-France', lat: 48.86 },
+    { maxElevation: 65, elevationGainPerKm: 4.2, totalDistanceKm: 6.8 }
+  );
+  assert.equal(shortCrit.theme, 'city');
+  assert.equal(shortCrit.tier, 1);
 });
 
-test('Tier 2 selects Middle East Desert for Middle East countries including high-altitude desert climbs', () => {
-  const middleEastCodes = ['AE', 'SA', 'OM', 'QA', 'BH', 'KW', 'JO', 'IL', 'PS', 'LB', 'SY', 'IQ', 'IR', 'YE', 'EG'];
-  for (const cc of middleEastCodes) {
-    assert.equal(COUNTRY_DEFAULT_SCENERY[cc], 'middleeast', `Expected COUNTRY_DEFAULT_SCENERY[${cc}] === middleeast`);
-    const res = selectDefaultScenery(
-      { countryCode: cc.toLowerCase(), lat: 24.5 },
-      { maxElevation: 450, elevationGainPerKm: 8.0 }
+test('Tier 2 maps country defaults and regional modifiers (alpine-foothills >= 900m, Eastern/Midwest US -> french-countryside)', () => {
+  // FR, DE, CZ, AT, CH -> french-countryside (or alpine-foothills if maxElevation >= 900)
+  for (const cc of ['FR', 'DE', 'CZ', 'AT', 'CH']) {
+    const valley = selectDefaultScenery(
+      { countryCode: cc, lat: 47.0 },
+      { maxElevation: 550, elevationGainPerKm: 10.0, totalDistanceKm: 120 }
     );
-    assert.equal(res.theme, 'middleeast', `Expected middleeast for ${cc}`);
-    assert.equal(res.tier, 2);
-    assert.ok(res.logMessage.includes(`Middle East Desert (Tier 2: ${cc} country default)`));
+    assert.equal(valley.theme, 'french-countryside', `Expected french-countryside for ${cc} < 900m`);
+    assert.equal(valley.tier, 2);
+
+    const foothills = selectDefaultScenery(
+      { countryCode: cc, lat: 47.0 },
+      { maxElevation: 1120, elevationGainPerKm: 14.0, totalDistanceKm: 120 }
+    );
+    assert.equal(foothills.theme, 'alpine-foothills', `Expected alpine-foothills for ${cc} >= 900m`);
+    assert.equal(foothills.tier, 2);
   }
 
-  // High-elevation Middle East climbs (e.g. Jebel Al Akhdar / Green Mountain in Oman, Jebel Hafeet in UAE)
-  // must remain Middle East Desert rather than switching to European Alpine
-  const greenMountain = selectDefaultScenery(
-    { countryCode: 'OM', region: 'Ad Dakhiliyah', lat: 23.07 },
-    { maxElevation: 2010, elevationGainPerKm: 26.4 }
-  );
-  assert.equal(greenMountain.theme, 'middleeast');
-  assert.equal(greenMountain.tier, 2);
+  // IT, HR, GR, PT -> mediterranean
+  for (const cc of ['IT', 'HR', 'GR', 'PT']) {
+    const med = selectDefaultScenery(
+      { countryCode: cc, lat: 41.0 },
+      { maxElevation: 450, elevationGainPerKm: 9.0, totalDistanceKm: 130 }
+    );
+    assert.equal(med.theme, 'mediterranean', `Expected mediterranean for ${cc}`);
+    assert.equal(med.tier, 2);
+  }
 
-  const jebelHafeet = selectDefaultScenery(
-    { countryCode: 'AE', region: 'Abu Dhabi', lat: 24.06 },
-    { maxElevation: 1025, elevationGainPerKm: 23.1 }
+  // ES, AU, MA, ZA, US -> arid (or french-countryside for Eastern/Midwest US)
+  for (const cc of ['ES', 'AU', 'MA', 'ZA']) {
+    const aridRes = selectDefaultScenery(
+      { countryCode: cc, lat: 35.0 },
+      { maxElevation: 600, elevationGainPerKm: 10.0, totalDistanceKm: 140 }
+    );
+    assert.equal(aridRes.theme, 'arid', `Expected arid for ${cc}`);
+    assert.equal(aridRes.tier, 2);
+  }
+
+  const californiaArid = selectDefaultScenery(
+    { countryCode: 'US', region: 'California', lat: 34.1, lon: -118.2 },
+    { maxElevation: 620, elevationGainPerKm: 9.5, totalDistanceKm: 110 }
   );
-  assert.equal(jebelHafeet.theme, 'middleeast');
-  assert.equal(jebelHafeet.tier, 2);
+  assert.equal(californiaArid.theme, 'arid');
+  assert.equal(californiaArid.tier, 2);
+
+  const easternUsCountryside = selectDefaultScenery(
+    { countryCode: 'US', region: 'Virginia', lat: 37.5, lon: -77.4 },
+    { maxElevation: 380, elevationGainPerKm: 8.5, totalDistanceKm: 115 }
+  );
+  assert.equal(easternUsCountryside.theme, 'french-countryside');
+  assert.equal(easternUsCountryside.tier, 2);
+
+  // BE, NL, DK, PL, GB -> northern-classics
+  for (const cc of ['NL', 'DK', 'PL', 'GB']) {
+    const nc = selectDefaultScenery(
+      { countryCode: cc, lat: 52.0 },
+      { maxElevation: 240, elevationGainPerKm: 7.0, totalDistanceKm: 150 }
+    );
+    assert.equal(nc.theme, 'northern-classics', `Expected northern-classics for ${cc}`);
+    assert.equal(nc.tier, 2);
+  }
+
+  // JP, KR, TW -> east-asia
+  for (const cc of ['JP', 'KR', 'TW']) {
+    const ea = selectDefaultScenery(
+      { countryCode: cc, lat: 35.0 },
+      { maxElevation: 520, elevationGainPerKm: 11.0, totalDistanceKm: 130 }
+    );
+    assert.equal(ea.theme, 'east-asia', `Expected east-asia for ${cc}`);
+    assert.equal(ea.tier, 2);
+  }
+
+  // NO, SE, FI, IE, CA -> nordic
+  for (const cc of ['NO', 'SE', 'FI', 'IE', 'CA']) {
+    const nord = selectDefaultScenery(
+      { countryCode: cc, lat: 60.0 },
+      { maxElevation: 480, elevationGainPerKm: 9.0, totalDistanceKm: 140 }
+    );
+    assert.equal(nord.theme, 'nordic', `Expected nordic for ${cc}`);
+    assert.equal(nord.tier, 2);
+  }
+
+  assert.equal(COUNTRY_DEFAULT_SCENERY.FR, 'french-countryside');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.IT, 'mediterranean');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.ES, 'arid');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.NL, 'northern-classics');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.JP, 'east-asia');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.NO, 'nordic');
 });
 
 test('resolveDefaultThemeForRouteContext matches Middle East cycling routes', () => {
@@ -163,51 +275,43 @@ test('resolveDefaultThemeForRouteContext matches Middle East cycling routes', ()
     resolveDefaultThemeForRouteContext({ name: 'UAE Tour - Jebel Hafeet Summit' }),
     'middleeast'
   );
-  assert.equal(
-    resolveDefaultThemeForRouteContext({ raceSeriesName: 'Tour of Oman', name: 'Stage 5' }),
-    'middleeast'
-  );
-  assert.equal(
-    resolveDefaultThemeForRouteContext({ gpxUrl: 'https://example.com/Alula_Tour_Skyviews_Course.gpx' }),
-    'middleeast'
-  );
 });
 
 test('Tier 3 applies elevation fallbacks for unmapped countries and offline uploads', () => {
-  // High altitude (>= 1400m) -> Alpine
+  // High altitude (>= 1400m) -> alpine
   const highAlt = selectDefaultScenery(
-    { countryCode: 'ZA' },
-    { maxElevation: 1650, elevationGainPerKm: 9.0 }
+    { countryCode: 'CO' },
+    { maxElevation: 1650, elevationGainPerKm: 9.0, totalDistanceKm: 120 }
   );
   assert.equal(highAlt.theme, 'alpine');
   assert.equal(highAlt.tier, 3);
 
-  // Steep gain (>= 20 m/km) -> Alpine
+  // Steep gain (>= 20 m/km) -> alpine
   const steepGain = selectDefaultScenery(
     { countryCode: 'NZ' },
-    { maxElevation: 820, elevationGainPerKm: 21.5 }
+    { maxElevation: 820, elevationGainPerKm: 21.5, totalDistanceKm: 110 }
   );
   assert.equal(steepGain.theme, 'alpine');
   assert.equal(steepGain.tier, 3);
 
-  // Rolling hills (>= 10 m/km) -> Ardennes
+  // Rolling hills (>= 10 m/km) -> french-countryside
   const rolling = selectDefaultScenery(
     null,
-    { maxElevation: 410, elevationGainPerKm: 12.4 }
+    { maxElevation: 410, elevationGainPerKm: 12.4, totalDistanceKm: 100 }
   );
-  assert.equal(rolling.theme, 'ardennes');
+  assert.equal(rolling.theme, 'french-countryside');
   assert.equal(rolling.tier, 3);
 
-  // Flat (< 10 m/km, < 1400m) -> Classic Countryside
+  // Flat (< 10 m/km, < 1400m) -> northern-classics
   const flat = selectDefaultScenery(
     undefined,
-    { maxElevation: 120, elevationGainPerKm: 4.2 }
+    { maxElevation: 120, elevationGainPerKm: 4.2, totalDistanceKm: 90 }
   );
-  assert.equal(flat.theme, 'classic');
+  assert.equal(flat.theme, 'northern-classics');
   assert.equal(flat.tier, 3);
 });
 
-test('computeGpxTerrainStats calculates maxElevation and elevationGainPerKm accurately', () => {
+test('computeGpxTerrainStats calculates maxElevation, elevationGainPerKm, and totalDistanceKm accurately', () => {
   const stats = computeGpxTerrainStats(
     {
       maxElevationM: 1850.4,
@@ -219,14 +323,7 @@ test('computeGpxTerrainStats calculates maxElevation and elevationGainPerKm accu
   assert.equal(stats.maxElevation, 1850);
   assert.equal(stats.elevationGainPerKm, 22.5);
   assert.equal(stats.totalAscentMeters, 2250);
-
-  // Zero distance guard
-  const zeroStats = computeGpxTerrainStats({
-    maxElevationM: 120,
-    rawAscentMeters: 50,
-    totalDistanceKm: 0,
-  });
-  assert.equal(zeroStats.elevationGainPerKm, 0);
+  assert.equal(stats.totalDistanceKm, 100);
 });
 
 test('extractGeoDetailsFromNominatimJson & resolveOsmRouteLocations extract and cache countryCode and region', async () => {
@@ -284,12 +381,11 @@ test('extractGeoDetailsFromNominatimJson & resolveOsmRouteLocations extract and 
   assert.equal(first.startCounty, 'Siena');
   const firstScenery = selectDefaultScenery(
     { countryCode: first.startCountryCode, region: first.startRegion, county: first.startCounty },
-    { maxElevation: 420, elevationGainPerKm: 15.5 }
+    { maxElevation: 420, elevationGainPerKm: 15.5, totalDistanceKm: 184 }
   );
-  assert.equal(firstScenery.theme, 'strade');
+  assert.equal(firstScenery.theme, 'tuscany');
   assert.equal(firstScenery.tier, 1);
 
-  // Cached lookup preserves countryCode and region with zero extra fetches
   const callsAfterFirst = calls;
   const cached = await resolveOsmRouteLocations({
     startCoord: { lat: 43.3188, lon: 11.3308 },

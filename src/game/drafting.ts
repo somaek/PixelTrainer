@@ -210,8 +210,8 @@ function evaluateDraftCandidate(
     gap >= 0.5 &&
     gap <= 3.5;
 
-  // Skip AI riders who are actively dropping back along the shoulder (unless matched closely)
-  if (!isCloseWheelMatch && other.pacelinePhase === 'rotating-off' && !other.isTrainerControlled) {
+  // Skip riders who are actively dropping back along the shoulder (unless matched closely)
+  if (!isCloseWheelMatch && other.pacelinePhase === 'rotating-off') {
     return { inSlipstream: false, benefit: 0 };
   }
 
@@ -267,12 +267,18 @@ function evaluateDraftCandidate(
   return { inSlipstream: true, benefit: benefit * lateralFactor };
 }
 
+function isManuallyPacedPlayer(
+  rider: Pick<RiderState, 'isPlayer' | 'isTrainerControlled' | 'controlMode'>
+): boolean {
+  return Boolean(rider.isPlayer && (rider.isTrainerControlled || rider.controlMode === 'manual'));
+}
+
 export function calculateRiderDraft(
   rider: RiderState,
   allRiders: RiderState[]
 ): { draftBenefit: number; draftingBehindId: string | null; nearbyPackCount: number } {
   // Only AI riders actively rotating off along the shoulder step out into open wind to drop back
-  if (rider.pacelinePhase === 'rotating-off' && !rider.isTrainerControlled) {
+  if (rider.pacelinePhase === 'rotating-off' && !isManuallyPacedPlayer(rider)) {
     return { draftBenefit: 0.04, draftingBehindId: null, nearbyPackCount: 0 };
   }
 
@@ -324,7 +330,7 @@ export function updateAllRidersDraft(allRiders: RiderState[]): void {
 
   for (let i = 0; i < n; i++) {
     const rider = sorted[i];
-    if (rider.pacelinePhase === 'rotating-off' && !rider.isTrainerControlled) {
+    if (rider.pacelinePhase === 'rotating-off' && !isManuallyPacedPlayer(rider)) {
       rider.draftBenefit = 0.04;
       continue;
     }
@@ -953,9 +959,30 @@ export function updateGroupPacelines(
       continue;
     }
 
+    const isGroupRide = groupRiders.some((r) => r.raceMode === 'group-ride');
+    const isLargeTeamPeloton = !isGroupRide && isTeamPelotonGroup(groupRiders);
+    const isSmallBreakawayGroup =
+      !isGroupRide &&
+      !isLargeTeamPeloton &&
+      groupRiders.length >= 2 &&
+      groupRiders.length <= 6;
+
     // Group Cooperation & Harmony Metric:
-    // Pullers are those with targetRole === 'pull'
-    const pullers = groupRiders.filter((r) => r.targetRole === 'pull');
+    // Pullers are those with targetRole === 'pull', honoring explicit player Breakaway Cooperation stance
+    const pullers = groupRiders.filter((r) => {
+      if (isSmallBreakawayGroup && r.isPlayer && r.breakawayCoopChoice === 'sit-in') {
+        return false;
+      }
+      if (
+        isSmallBreakawayGroup &&
+        r.isPlayer &&
+        r.breakawayCoopChoice === 'pull' &&
+        !r.isBonked
+      ) {
+        return true;
+      }
+      return r.targetRole === 'pull';
+    });
     const pullerRatio = groupRiders.length > 0 ? pullers.length / groupRiders.length : 1.0;
     group.pullerRatio = pullerRatio;
 
@@ -968,8 +995,6 @@ export function updateGroupPacelines(
       group.drainProtectionTimer = Math.max(0, group.drainProtectionTimer - dtSeconds);
     }
 
-    const isGroupRide = groupRiders.some((r) => r.raceMode === 'group-ride');
-    const isLargeTeamPeloton = !isGroupRide && isTeamPelotonGroup(groupRiders);
     const isAllSitIn = !isGroupRide && pullers.length === 0;
 
     if (isGroupRide) {
@@ -1000,6 +1025,10 @@ export function updateGroupPacelines(
         r.harmony = 100;
       } else if (isAllSitIn || isLargeTeamPeloton) {
         r.harmony = group.harmony;
+      } else if (isSmallBreakawayGroup && r.isPlayer && r.breakawayCoopChoice === 'sit-in') {
+        r.harmony = 100;
+      } else if (isSmallBreakawayGroup && r.isPlayer && r.breakawayCoopChoice === 'pull') {
+        r.harmony = group.harmony;
       } else if (r.targetRole === 'draft' || r.targetRole === 'recover') {
         r.harmony = 100;
       } else {
@@ -1015,13 +1044,11 @@ export function updateGroupPacelines(
     const isSquadOrderManagedDom = (r: RiderState): boolean => {
       if (isGroupRide) {
         return Boolean(
-          r.isTrainerControlled ||
-            r.isBonked ||
+          r.isBonked ||
             (r.groupRideRegroupActive && gIdx === 0)
         );
       }
       if (
-        r.isTrainerControlled ||
         r.targetRole === 'attack' ||
         r.targetRole === 'bridge' ||
         r.targetRole === 'follow-attack' ||
@@ -1041,6 +1068,7 @@ export function updateGroupPacelines(
         r.raceMode === 'team' &&
         r.team === focusedPlayer.team &&
         r.teamRole === 'domestique' &&
+        !r.isPlayer &&
         !(playerTeamOrder === 'sit-in' && r.stageJob === 'breakaway' && groupRiders.length <= 6)
       ) {
         return true;
@@ -1050,6 +1078,7 @@ export function updateGroupPacelines(
       if (
         r.isUserTeam &&
         r.teamRole === 'domestique' &&
+        !r.isPlayer &&
         ((r.stageJob?.startsWith('protect-') && Math.abs(r.pacelineLaneTarget ?? 0) >= 0.20) ||
           (r.pacelinePhase === 'pulling' && (r.pacelineLaneTarget ?? 0) <= -0.22))
       ) {
@@ -1058,16 +1087,47 @@ export function updateGroupPacelines(
       return false;
     };
 
+    const isPlayerOptedOutBreakawaySitIn = (r: RiderState): boolean =>
+      Boolean(
+        isSmallBreakawayGroup &&
+          r.isPlayer &&
+          r.breakawayCoopChoice === 'sit-in' &&
+          r.pacelinePhase !== 'rotating-off' &&
+          (r.playerRotateOffTimer ?? 0) <= 0
+      );
+
     const isLeaderAnchoredBehindPullingDom = (r: RiderState): boolean =>
       !isGroupRide &&
+      !(isSmallBreakawayGroup && r.isPlayer && r.breakawayCoopChoice === 'pull') &&
       r.targetRole === 'draft' &&
+      !(
+        r.isPlayer &&
+        (playerTeamOrder === 'work' ||
+          r.pacelinePhase === 'rotating-off' ||
+          (r.playerRotateOffTimer ?? 0) > 0 ||
+          group.pacelineState?.activePullerId === r.id)
+      ) &&
       getActiveTeamPullingDomsInGroup(r, groupRiders).length > 0;
 
     const isExcludedFromPacelineRotation = (r: RiderState): boolean =>
-      isSquadOrderManagedDom(r) || isLeaderAnchoredBehindPullingDom(r);
+      isSquadOrderManagedDom(r) ||
+      isLeaderAnchoredBehindPullingDom(r) ||
+      isPlayerOptedOutBreakawaySitIn(r);
 
     const basePacelineRiders = groupRiders.filter((r) => !isExcludedFromPacelineRotation(r));
-    const activeWorkPullers = basePacelineRiders.filter((r) => r.targetRole === 'pull');
+    const controllingPacerIdsForPeloton = isLargeTeamPeloton
+      ? getDesignatedControllingPacerIdsForGroup(group, allRiders, groups)
+      : new Set<string>();
+    const activeWorkPullers = basePacelineRiders.filter(
+      (r) =>
+        r.targetRole === 'pull' ||
+        (isManuallyPacedPlayer(r) &&
+          (playerTeamOrder === 'work' ||
+            (r.teamRole === 'domestique' && controllingPacerIdsForPeloton.has(r.id)) ||
+            group.pacelineState?.activePullerId === r.id ||
+            r.pacelinePhase === 'rotating-off' ||
+            (r.playerRotateOffTimer ?? 0) > 0))
+    );
     const totalDistMetersForPaceline = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
     const distToGoForPaceline = Math.max(0, totalDistMetersForPaceline - group.leadDistance);
     const isIgnorableEarlyBreakForPaceline =
@@ -1090,7 +1150,7 @@ export function updateGroupPacelines(
         if (isSquadOrderManagedDom(r)) {
           continue;
         }
-        if (isLeaderAnchoredBehindPullingDom(r)) {
+        if (isLeaderAnchoredBehindPullingDom(r) || isPlayerOptedOutBreakawaySitIn(r)) {
           r.pacelinePhase = 'following';
           r.rotatingTimer = 0;
           continue;
@@ -1143,7 +1203,11 @@ export function updateGroupPacelines(
       if (isAllSitIn) {
         return 30.0; // 30-second Zone 3 tempo turns when all riders are sitting in
       }
-      if (!isLargeTeamPeloton && (rider.targetRole === 'draft' || rider.targetRole === 'recover')) {
+      if (
+        !isLargeTeamPeloton &&
+        !(isSmallBreakawayGroup && rider.isPlayer && rider.breakawayCoopChoice === 'pull') &&
+        (rider.targetRole === 'draft' || rider.targetRole === 'recover')
+      ) {
         return 5.0; // 5-second courtesy pull for sit-in riders in small mixed groups
       }
       return dynamicStandardPullDuration;
@@ -1175,6 +1239,16 @@ export function updateGroupPacelines(
       };
       group.pacelineState = pState;
     } else {
+      // Keep queue synchronized when riders opt in/out of small-group rotation
+      const eligibleIds = new Set(pacelineRiders.map((r) => r.id));
+      const syncedQueue = pState.queue.filter((id) => eligibleIds.has(id));
+      for (const r of sortedInLine) {
+        if (!syncedQueue.includes(r.id)) {
+          syncedQueue.push(r.id);
+        }
+      }
+      pState.queue = syncedQueue;
+
       // Reconcile active puller:
       // If current active puller is no longer in sortedInLine (e.g. dropped out or left),
       // the foremost in-line rider immediately takes front
@@ -1215,12 +1289,14 @@ export function updateGroupPacelines(
       const keepAnchoredInLargePack =
         !isGroupRide &&
         isLargeTeamPeloton &&
+        !(finishedPuller?.isPlayer && remainingInLine.length > 0) &&
         ((playerTeamOrder !== 'work' && finishedPuller?.isUserTeam && finishedPuller.targetRole === 'pull') ||
-          !remainingInLine.some((r) => r.targetRole === 'pull'));
+          !remainingInLine.some((r) => r.targetRole === 'pull' || r.isPlayer));
 
       const keepTeamDomAnchored = Boolean(
         !isGroupRide &&
           finishedPuller &&
+          !finishedPuller.isPlayer &&
           finishedPuller.raceMode === 'team' &&
           finishedPuller.team &&
           finishedPuller.teamRole === 'domestique' &&
@@ -1230,10 +1306,15 @@ export function updateGroupPacelines(
               m.id !== finishedPuller.id &&
               m.team === finishedPuller.team &&
               m.targetRole === 'draft' &&
+              !(isSmallBreakawayGroup && m.isPlayer && m.breakawayCoopChoice === 'pull') &&
               isProtectedTeamLeaderRole(m) &&
               !m.hasFinished
           ) &&
-          !remainingInLine.some((r) => r.targetRole === 'pull')
+          !remainingInLine.some(
+            (r) =>
+              r.targetRole === 'pull' ||
+              (isSmallBreakawayGroup && r.isPlayer && r.breakawayCoopChoice === 'pull')
+          )
       );
 
       if (keepAnchoredInLargePack || keepTeamDomAnchored) {
@@ -1244,6 +1325,11 @@ export function updateGroupPacelines(
         if (finishedPuller) {
           finishedPuller.pacelinePhase = 'rotating-off';
           finishedPuller.rotatingTimer = 0;
+          if (finishedPuller.isPlayer) {
+            finishedPuller.playerRotateOffTimer = 5.0;
+            finishedPuller.playerPullInZoneSeconds = 0;
+            finishedPuller.playerPullTotalSeconds = 0;
+          }
           finishedPuller.pacelineLaneTarget = pickClearLaneOffset(
             finishedPuller,
             [0.70, 0.55, 0.42],
@@ -1331,6 +1417,27 @@ export function updateGroupPacelines(
 
     for (const r of groupRiders) {
       if (r.pacelinePhase === 'rotating-off') {
+        if (r.isPlayer && (isManuallyPacedPlayer(r) || (r.playerRotateOffTimer ?? 0) > 0)) {
+          // Human / trainer-controlled player rotating off in the bottom channel for 5s:
+          // Never clamp or overwrite r.speed! Only hold the bottom lane (+0.68 / +0.70) while timer counts down.
+          if (r.id === newlyRotatedId) {
+            r.pacelineLaneTarget = pickClearLaneOffset(r, [0.70, 0.55, 0.42], groupRiders);
+            continue;
+          }
+          r.rotatingTimer = (r.rotatingTimer || 0) + dtSeconds;
+          const remaining = Math.max(0, (r.playerRotateOffTimer ?? 5.0) - dtSeconds);
+          r.playerRotateOffTimer = remaining;
+          if (remaining <= 0) {
+            r.pacelinePhase = 'following';
+            r.rotatingTimer = 0;
+            r.playerRotateOffTimer = 0;
+            r.pacelineLaneTarget = 0.0;
+          } else {
+            r.pacelineLaneTarget = pickClearLaneOffset(r, [0.70, 0.55, 0.42], groupRiders);
+          }
+          continue;
+        }
+
         if (r.id === newlyRotatedId) {
           // Just completed turn and swung to clearest shoulder on this tick; begins drop-back
           r.pacelineLaneTarget = pickClearLaneOffset(r, [0.70, 0.55, 0.42], groupRiders);
@@ -1419,12 +1526,16 @@ export function updateGroupPacelines(
       if (isSquadOrderManagedDom(r)) {
         continue;
       }
-      if (isLeaderAnchoredBehindPullingDom(r)) {
+      if (isLeaderAnchoredBehindPullingDom(r) || isPlayerOptedOutBreakawaySitIn(r)) {
         r.pacelinePhase = 'following';
         r.rotatingTimer = 0;
         continue;
       }
-      if (r.id === activePullerId && (isGroupRide || !isLargeTeamPeloton || r.targetRole === 'pull' || isAllSitIn)) {
+      if (
+        r.id === activePullerId &&
+        r.pacelinePhase !== 'rotating-off' &&
+        (isGroupRide || !isLargeTeamPeloton || r.targetRole === 'pull' || r.isPlayer || isAllSitIn)
+      ) {
         r.pacelinePhase = 'pulling';
         if (canSafelyMergeToCenter(r, groupRiders)) {
           r.pacelineLaneTarget = 0.0;
@@ -1538,6 +1649,7 @@ export function calculateRegulatedPullWattage(params: {
             m.id !== rider.id &&
             m.team === rider.team &&
             isProtectedTeamLeaderRole(m) &&
+            m.pacelinePhase !== 'rotating-off' &&
             !m.hasFinished &&
             !m.isBonked &&
             m.distance <= rider.distance + 0.5
@@ -2841,6 +2953,12 @@ export function updateTacticalLanes(
         rider.pacelineLaneTarget = pickClearLaneOffset(rider, [-0.65, -0.45, -0.78], localPeers);
       }
     } else if (
+      rider.isPlayer &&
+      (rider.pacelinePhase === 'rotating-off' || (rider.playerRotateOffTimer ?? 0) > 0)
+    ) {
+      // Hold bottom-channel drop-back lane (+0.68 / +0.70) while player is rotating off for 5s
+      rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], localPeers);
+    } else if (
       rider.controlMode === 'manual' ||
       (rider.isTrainerControlled && !rider.followTargetId)
     ) {
@@ -3101,7 +3219,7 @@ export function applyPacelineCollisionAutoBrake(
       const hasReserve = !rider.isBonked && (rider.wPrimeBal ?? 15000) > 500;
       const isDeepOverlap = minGap < MIN_CENTER_DISTANCE * 0.90;
       const trainerOvertaking =
-        Boolean(rider.isTrainerControlled) &&
+        isManuallyPacedPlayer(rider) &&
         !rider.followTargetId &&
         rider.power > closestLeader.power * 1.06;
       const leaderIsDroppingObstacle =

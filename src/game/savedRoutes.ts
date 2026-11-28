@@ -170,6 +170,9 @@ export function buildCustomizedRoute(
     raceClassification?: CourseRoute['raceClassification'];
     stageNumber?: number;
     raceSeriesName?: string;
+    farLayerOverride?: string;
+    midLayerOverride?: string;
+    roadsideTextureOverride?: CourseRoute['roadsideTextureOverride'];
   }
 ): CourseRoute {
   const cleanedName = params.name.trim() || baseRoute.name || 'Custom GPX Stage';
@@ -214,6 +217,14 @@ export function buildCustomizedRoute(
     'stageNumber' in params ? params.stageNumber : baseRoute.stageNumber;
   const nextRaceSeriesName =
     'raceSeriesName' in params ? params.raceSeriesName : baseRoute.raceSeriesName;
+  const nextFarLayerOverride =
+    'farLayerOverride' in params ? params.farLayerOverride : baseRoute.farLayerOverride;
+  const nextMidLayerOverride =
+    'midLayerOverride' in params ? params.midLayerOverride : baseRoute.midLayerOverride;
+  const nextRoadsideTextureOverride =
+    'roadsideTextureOverride' in params
+      ? params.roadsideTextureOverride
+      : baseRoute.roadsideTextureOverride;
 
   return {
     ...baseRoute,
@@ -222,6 +233,9 @@ export function buildCustomizedRoute(
     description: params.description ?? baseRoute.description,
     sectors: clonedSectors,
     theme: dominantTheme,
+    farLayerOverride: nextFarLayerOverride || undefined,
+    midLayerOverride: nextMidLayerOverride || undefined,
+    roadsideTextureOverride: nextRoadsideTextureOverride || undefined,
     ...(nextFeedStations !== undefined ? { feedStationsKm: nextFeedStations } : {}),
     ...(nextBanners !== undefined ? { banners: nextBanners } : {}),
     finishPointsType: nextFinishPointsType,

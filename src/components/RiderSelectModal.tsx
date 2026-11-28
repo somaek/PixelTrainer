@@ -9,11 +9,13 @@ import {
   calculatePhenotypeBonuses,
   calculateRiderRating,
   getCountryFlag,
+  getCountryRiderCount,
   getDefaultPlayerRiderId,
   getRosterForDivision,
   getTeamPalette,
   searchProRiders,
 } from '../game/roster.ts';
+import { getNationalTeamDisplayName } from '../game/nationalTeams.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import { soundManager } from '../game/audio.ts';
 
@@ -27,6 +29,8 @@ interface RiderSelectModalProps {
   wizardStepLabel?: string;
   wizardSubtitle?: string;
   backLabel?: string;
+  confirmLabel?: string;
+  requireMinCountryRiders?: number;
   onBackToHome?: () => void;
   userPowerProfile?: UserPowerProfile;
   bleState?: BluetoothTelemetryState;
@@ -43,6 +47,8 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
   wizardStepLabel,
   wizardSubtitle,
   backLabel,
+  confirmLabel,
+  requireMinCountryRiders,
   onBackToHome,
   userPowerProfile,
   bleState,
@@ -108,10 +114,25 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
     inspectedRider.criticalPower / inspectedRider.weightKg
   ).toFixed(2);
 
+  const inspectedCountryCode = (inspectedRider.nationality || '').toUpperCase().trim();
+  const inspectedCountryCount = getCountryRiderCount(inspectedCountryCode, tourDivision);
+  const isCountryInsufficient =
+    typeof requireMinCountryRiders === 'number' &&
+    inspectedCountryCount < requireMinCountryRiders;
+
   const handlePickRandom = () => {
     soundManager.playClick();
-    const randomIndex = Math.floor(Math.random() * divisionRoster.length);
-    const randomRider = divisionRoster[randomIndex];
+    const eligible =
+      typeof requireMinCountryRiders === 'number'
+        ? divisionRoster.filter(
+            (r) =>
+              getCountryRiderCount((r.nationality || '').toUpperCase().trim(), tourDivision) >=
+              requireMinCountryRiders
+          )
+        : divisionRoster;
+    const pool = eligible.length > 0 ? eligible : divisionRoster;
+    const randomIndex = Math.floor(Math.random() * pool.length);
+    const randomRider = pool[randomIndex];
     setCurrentSelectedId(randomRider.id);
   };
 
@@ -131,7 +152,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                   <span>
                     {wizardStepLabel ||
                       (isWizard
-                        ? 'STEP 1: SELECT RIDER & PAIR BLUETOOTH'
+                        ? 'SELECT YOUR RIDER'
                         : tourDivision === 'womens'
                         ? "WOMEN'S WORLDTOUR ROSTER & PHENOTYPE LAB"
                         : "MEN'S WORLDTOUR PRO ROSTER & PHENOTYPE LAB")}
@@ -144,7 +165,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
               <p className="text-[13px] font-mono text-slate-300 mt-0.5">
                 {wizardSubtitle ||
                   (isWizard
-                    ? `Pick your ${tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} pro cyclist and optionally pair your smart trainer or HRM.`
+                    ? `Pick your ${tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} pro cyclist. Smart Trainer pairing follows at the start line.`
                     : `Browse ${divisionRoster.length} ${tourDivision === 'womens' ? "Women's" : "Men's"} WorldTour riders, compare 5-minute compound ratings, and inspect phenotype modifiers.`)}
               </p>
             </div>
@@ -185,6 +206,14 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             </div>
           </div>
 
+          {/* National Championships minimum-country-size warning */}
+          {isCountryInsufficient && (
+            <div className="mb-2.5 p-2.5 bg-[#E52521]/20 border-2 border-[#E52521] font-mono text-xs text-rose-200 leading-snug">
+              ⚠ {getNationalTeamDisplayName(inspectedCountryCode)} only has {inspectedCountryCount} rider in the{' '}
+              {tourDivision === 'womens' ? "Women's" : "Men's"} database. Pick a rider from a nation with at least {requireMinCountryRiders} pros for National Championships.
+            </div>
+          )}
+
           {/* Compact Action Bar: Random Pro Rider + Primary Select CTA */}
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
             <button
@@ -198,6 +227,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
             <button
               type="button"
               data-testid="rider-select-confirm-btn"
+              disabled={isCountryInsufficient}
               onClick={() => {
                 soundManager.playAttackChime();
                 onConfirmRider(inspectedRider.id);
@@ -205,9 +235,13 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                   onClose();
                 }
               }}
-              className="pixel-btn py-2 px-4 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-pixel font-bold text-[12px] tracking-wide cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+              className="pixel-btn py-2 px-4 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 disabled:cursor-not-allowed text-[#121824] font-pixel font-bold text-[12px] tracking-wide cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
-              <span>Select {getRiderLastName(inspectedRider.name)}</span>
+              <span>
+                {confirmLabel
+                  ? `${confirmLabel} (${getRiderLastName(inspectedRider.name)})`
+                  : `Select ${getRiderLastName(inspectedRider.name)}`}
+              </span>
               {isWizard && <span className="text-[#121824] font-black">→</span>}
             </button>
           </div>

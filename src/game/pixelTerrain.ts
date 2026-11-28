@@ -3,9 +3,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RouteTheme } from './types.ts';
+import { RoadsideTextureId, RouteTheme } from './types.ts';
 
 export type RoadSurfaceType = 'tarmac' | 'cobbles' | 'sterrato';
+
+const PRESET_TO_ROADSIDE_TEXTURE: Record<string, RoadsideTextureId> = {
+  alpine: 'alpine',
+  'northern-classics': 'roubaix',
+  'french-countryside': 'france',
+  tuscany: 'strade',
+  mediterranean: 'coastal',
+  arid: 'middleeast',
+  'east-asia': 'kyushu',
+  nordic: 'poland',
+  city: 'classic',
+  'alpine-foothills': 'france',
+  'front-range': 'middleeast',
+  ardennes: 'ardennes',
+};
+
+export function resolveRoadsidePaletteKey(theme: RouteTheme | RoadsideTextureId | string): RoadsideTextureId {
+  if (theme in THEME_GROUND_PALETTES) {
+    return theme as RoadsideTextureId;
+  }
+  if (theme in PRESET_TO_ROADSIDE_TEXTURE) {
+    return PRESET_TO_ROADSIDE_TEXTURE[theme];
+  }
+  return 'classic';
+}
 
 export interface HorizonLayout {
   baseRoadY: number;
@@ -138,7 +163,7 @@ export interface GroundPalette {
   centerLineShadow: string;
 }
 
-const THEME_GROUND_PALETTES: Record<RouteTheme, GroundPalette> = {
+const THEME_GROUND_PALETTES: Record<RoadsideTextureId, GroundPalette> = {
   poland: {
     mistRgba: 'rgba(219, 238, 255, 0.24)',
     meadowApron: '#3d8824',
@@ -266,23 +291,23 @@ const THEME_GROUND_PALETTES: Record<RouteTheme, GroundPalette> = {
     centerLineShadow: '#1e293b',
   },
   strade: {
-    mistRgba: 'rgba(254, 215, 170, 0.26)',
-    meadowApron: '#8a5a26',
-    meadowStripe: '#784c1f',
-    vergeHighlight: '#b37a36',
-    vergeMid: '#8c5b25',
-    vergeDeep: '#664018',
-    vergeTuft: '#4a2d0f',
-    vergeFlowerA: '#fde047',
-    vergeFlowerB: '#e7d7bd',
+    mistRgba: 'rgba(244, 232, 198, 0.24)',
+    meadowApron: '#948b14',
+    meadowStripe: '#847c11',
+    vergeHighlight: '#b8a436',
+    vergeMid: '#968d12',
+    vergeDeep: '#726c0e',
+    vergeTuft: '#534f0b',
+    vergeFlowerA: '#c89840', // Warm Tuscan ochre grass patch
+    vergeFlowerB: '#e8d8a8', // Dry sunlit straw fleck
     shoulderLight: '#d8c3a5',
     shoulderMid: '#ae9674',
     shoulderDark: '#735f43',
-    fgTop: '#73481c',
-    fgMid: '#563513',
-    fgDeep: '#3d250c',
-    fgShadow: '#291808',
-    fgSilhouette: '#1f1205',
+    fgTop: '#827a11',
+    fgMid: '#645e0d',
+    fgDeep: '#48440a',
+    fgShadow: '#323007',
+    fgSilhouette: '#222105',
     centerLineColor: '#fef3c7',
     centerLineShadow: '#451a03',
   },
@@ -308,23 +333,23 @@ const THEME_GROUND_PALETTES: Record<RouteTheme, GroundPalette> = {
     centerLineShadow: '#1e293b',
   },
   alpine: {
-    mistRgba: 'rgba(186, 230, 253, 0.26)',
-    meadowApron: '#1c6334',
-    meadowStripe: '#16522b',
-    vergeHighlight: '#35884a',
-    vergeMid: '#206b37',
-    vergeDeep: '#144d27',
-    vergeTuft: '#0d361b',
+    mistRgba: 'rgba(186, 230, 253, 0.24)',
+    meadowApron: '#6f9654',
+    meadowStripe: '#61874a',
+    vergeHighlight: '#85ab63',
+    vergeMid: '#689050',
+    vergeDeep: '#486d3e',
+    vergeTuft: '#305038',
     vergeFlowerA: '#f8fafc', // Alpine edelweiss
     vergeFlowerB: '#60a5fa', // Mountain gentian
     shoulderLight: '#cbd5e1',
     shoulderMid: '#94a3b8',
     shoulderDark: '#475569',
-    fgTop: '#17542a',
-    fgMid: '#103e1f',
-    fgDeep: '#0b2c15',
-    fgShadow: '#071e0e',
-    fgSilhouette: '#05160a',
+    fgTop: '#587f49',
+    fgMid: '#3f633b',
+    fgDeep: '#2c4a31',
+    fgShadow: '#1e3525',
+    fgSilhouette: '#132419',
     centerLineColor: '#f1f5f9',
     centerLineShadow: '#1e293b',
   },
@@ -415,36 +440,11 @@ const THEME_GROUND_PALETTES: Record<RouteTheme, GroundPalette> = {
 };
 
 export function getGroundPalette(
-  theme: RouteTheme,
-  roadType: RoadSurfaceType = 'tarmac'
+  theme: RouteTheme | RoadsideTextureId,
+  _roadType: RoadSurfaceType = 'tarmac'
 ): GroundPalette {
-  const base = THEME_GROUND_PALETTES[theme] || THEME_GROUND_PALETTES.classic;
-  if (roadType === 'sterrato') {
-    return {
-      ...base,
-      vergeHighlight: '#b07a3b',
-      vergeMid: '#8a5926',
-      vergeDeep: '#633d17',
-      vergeTuft: '#482a0e',
-      shoulderLight: '#dfd0b8',
-      shoulderMid: '#b7a182',
-      shoulderDark: '#7c674c',
-      fgTop: '#6f461c',
-      fgMid: '#523212',
-      fgDeep: '#3a220b',
-      fgShadow: '#261507',
-      fgSilhouette: '#1b0f05',
-    };
-  }
-  if (roadType === 'cobbles') {
-    return {
-      ...base,
-      shoulderLight: '#a89f91',
-      shoulderMid: '#78716c',
-      shoulderDark: '#44403c',
-    };
-  }
-  return base;
+  const key = resolveRoadsidePaletteKey(theme);
+  return THEME_GROUND_PALETTES[key] || THEME_GROUND_PALETTES.classic;
 }
 
 /** Deterministic integer hash for crisp pixel-art dithering and foliage placement */
@@ -530,11 +530,12 @@ function buildTerrainTiles(
   roadType: RoadSurfaceType
 ): CachedTerrainTiles | null {
   if (typeof document === 'undefined') return null;
-  const key = `${theme}:${roadType}`;
+  const roadsideKey = resolveRoadsidePaletteKey(theme);
+  const key = `${roadsideKey}:${roadType}`;
   const existing = terrainTileCache.get(key);
   if (existing) return existing;
 
-  const p = getGroundPalette(theme, roadType);
+  const p = getGroundPalette(roadsideKey);
   const px = 2; // Unified 2x2 pixel texel size matching 16-bit cyclists & sculpted hills
 
   // Derived intermediate painterly tones for smooth 16-bit cel-shaded terrain transitions
@@ -545,7 +546,7 @@ function buildTerrainTiles(
   const fgMidDeep = blendHex(p.fgMid, p.fgDeep, 0.5);
   const fgDeepShad = blendHex(p.fgDeep, p.fgShadow, 0.52);
 
-  const isDesert = theme === 'middleeast' && roadType !== 'sterrato';
+  const isDesert = roadsideKey === 'middleeast';
 
   // 1. Upper Verge Tile (512x64) — volumetric grassy verge OR wind-rippled Arabian desert sand
   const vergeTile = document.createElement('canvas');
@@ -1338,7 +1339,8 @@ export function getAtmosphericPerspectiveStyle(theme: RouteTheme): AtmosphericPe
   let fogB = 246;
   let fogPeakAlpha = 0.30;
 
-  if (theme === 'roubaix' || theme === 'ardennes') {
+  const roadsideKey = resolveRoadsidePaletteKey(theme);
+  if (roadsideKey === 'roubaix' || roadsideKey === 'ardennes' || theme === 'city') {
     hazeR = 156;
     hazeG = 178;
     hazeB = 200;
@@ -1346,7 +1348,7 @@ export function getAtmosphericPerspectiveStyle(theme: RouteTheme): AtmosphericPe
     fogG = 200;
     fogB = 216;
     fogPeakAlpha = 0.28;
-  } else if (theme === 'strade') {
+  } else if (roadsideKey === 'strade') {
     hazeR = 224;
     hazeG = 192;
     hazeB = 158;
@@ -1354,7 +1356,7 @@ export function getAtmosphericPerspectiveStyle(theme: RouteTheme): AtmosphericPe
     fogG = 214;
     fogB = 180;
     fogPeakAlpha = 0.28;
-  } else if (theme === 'middleeast') {
+  } else if (roadsideKey === 'middleeast') {
     hazeR = 232;
     hazeG = 194;
     hazeB = 152;
@@ -1481,8 +1483,9 @@ export function drawContouredVergeHorizonRim(
     const moundH = 4 + Math.floor(h2 * 3) * 2;
 
     // Shear each sculpted bank & silhouette smoothly along the verge slope
+    const isDesertVerge = resolveRoadsidePaletteKey(theme) === 'middleeast';
     drawShearedAtSlope(ctx, sx, vergeTopY, slope, () => {
-      if (theme === 'middleeast') {
+      if (isDesertVerge) {
         // Soft, low golden windblown sand swell seamlessly merging mid.png floor (#e7a75f) into upper verge
         ctx.fillStyle = p.vergeMid;
         ctx.fillRect(-2, -moundH + 4, moundW + 6, moundH);
@@ -1613,8 +1616,9 @@ export function drawGravelRoadShoulders(
     const h3 = pixelHash(idx, 83, 21);
 
     // Top shoulder sheared along exact road slope
+    const isDesertShoulder = resolveRoadsidePaletteKey(theme) === 'middleeast';
     drawShearedAtSlope(ctx, sx, yTop, slope, () => {
-      if (theme === 'middleeast') {
+      if (isDesertShoulder) {
         // Warm windblown desert sand shoulder drifting softly onto the desert highway tarmac edge
         ctx.fillStyle = p.vergeDeep;
         ctx.fillRect(0, -7, segW, 3);
@@ -1668,7 +1672,7 @@ export function drawGravelRoadShoulders(
 
     // Bottom shoulder sheared along exact road slope
     drawShearedAtSlope(ctx, sx, yBot, slope, () => {
-      if (theme === 'middleeast') {
+      if (isDesertShoulder) {
         // Beveled road curb -> sun-baked desert sand berm -> terracotta sandstone gravel lip
         ctx.fillStyle = roadType === 'sterrato' ? '#5e442b' : '#26303d';
         ctx.fillRect(0, 0, segW, 2);
@@ -1754,7 +1758,7 @@ export function drawForegroundParallaxPassby(
     const moundW = 24 + Math.floor(h2 * 20);
     const baseY = height;
 
-    if (theme === 'middleeast') {
+    if (resolveRoadsidePaletteKey(theme) === 'middleeast') {
       // Stepped dark desert sandstone canyon rocks & sparse hardy desert scrub rushing past at 1.28x
       const rockH = 8 + Math.floor(h * 10);
       const rockW = 22 + Math.floor(h2 * 22);

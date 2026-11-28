@@ -240,7 +240,13 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                               {!isTraining && (
                                 <>
                                   <span>·</span>
-                                  <span className="uppercase text-[#FFD700]">{ride.makeup}</span>
+                                  <span className="uppercase text-[#FFD700]">
+                                    {ride.makeup === 'world-championships'
+                                      ? '🌈 WORLD CHAMPIONSHIPS'
+                                      : ride.makeup === 'national-championships'
+                                      ? '🥇 NATIONAL CHAMPIONSHIPS'
+                                      : ride.makeup}
+                                  </span>
                                 </>
                               )}
                             </div>

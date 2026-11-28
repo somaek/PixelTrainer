@@ -99,6 +99,8 @@ export function restoreSavedRideRiders(saved: SavedSingleRideData): RiderState[]
   const resolvedRaceMode: RiderState['raceMode'] =
     saved.kind === 'training-ride' || saved.makeup === 'group-ride'
       ? 'group-ride'
+      : saved.makeup === 'world-championships'
+      ? 'team'
       : saved.makeup;
 
   return restored.map((r) => ({

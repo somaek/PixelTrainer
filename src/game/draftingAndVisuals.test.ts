@@ -27,6 +27,10 @@ import { buildMidStageSnapshot, saveStageRace, loadStageRace, createTourLockedRo
 import { buildRouteFromSectors } from './track.ts';
 import { StorageLike } from './savedRoutes.ts';
 import { PelotonGroup, RiderState, StageRaceSaveData } from './types.ts';
+import {
+  evaluatePlayerPullAndMeterState,
+  triggerPlayerRotateOff,
+} from './playerPullRotation.ts';
 
 function makeTestRider(overrides: Partial<RiderState>): RiderState {
   return {
@@ -402,12 +406,13 @@ test('wide lateral draft cone keeps rider in full draft when sliding up or back 
   const resSide = calculateRiderDraft(sideBySide, [echelonLead, sideBySide]);
   assert.equal(resSide.draftBenefit, 0, 'Side-by-side rider (0.4m gap) receives 0 draft');
 
-  // updateGroupPacelines never forces a trainer-controlled player into rotating-off shoulder drop
+  // updateGroupPacelines includes trainer-controlled player in rotation and auto-rotates them off into the bottom channel for 5s without clamping their speed
   const trainerFront = makeTestRider({
     id: 'trainer-front',
     isPlayer: true,
     isTrainerControlled: true,
     distance: 1005.0,
+    speed: 11.4,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
   });
@@ -427,7 +432,118 @@ test('wide lateral draft cone keeps rider in full draft when sliding up or back 
     harmony: 100,
   };
   updateGroupPacelines([group], [trainerFront, ...aiMates], 65.0);
-  assert.notEqual(trainerFront.pacelinePhase, 'rotating-off', 'Trainer-controlled rider must never be forced into rotating-off by AI paceline');
+  assert.equal(trainerFront.pacelinePhase, 'rotating-off', 'Player automatically rotates off into bottom channel when pull timer ends');
+  assert.equal(trainerFront.playerRotateOffTimer, 5.0, 'Auto-rotate off sets a 5.0s bottom-channel timer');
+  assert.equal(group.pacelineState?.activePullerId, 'ai-1', 'Next rider in line takes over activePullerId');
+  assert.equal(trainerFront.speed, 11.4, 'Player speed is never clamped while rotating off');
+
+  // After 3 seconds, still rotating off in bottom channel without speed modification
+  updateGroupPacelines([group], [trainerFront, ...aiMates], 3.0);
+  updateTacticalLanes([trainerFront, ...aiMates], [group]);
+  assert.equal(trainerFront.pacelinePhase, 'rotating-off');
+  assert.ok((trainerFront.pacelineLaneTarget ?? 0) >= 0.40, 'updateTacticalLanes preserves bottom-channel lane target during 5s drop-back');
+  assert.equal(trainerFront.speed, 11.4, 'Player speed remains governed solely by pedals');
+
+  // After remaining 2.5 seconds, merges back to main line (0.0) in following phase
+  updateGroupPacelines([group], [trainerFront, ...aiMates], 2.5);
+  assert.equal(trainerFront.pacelinePhase, 'following');
+  assert.equal(trainerFront.pacelineLaneTarget, 0.0);
+});
+
+test('triggerPlayerRotateOff and evaluatePlayerPullAndMeterState support [O] rotate-off, Up Next preview, Your Turn to Pull, and Domestique DS target meter with Real Watts primary', () => {
+  const player = makeTestRider({
+    id: 'p1',
+    isPlayer: true,
+    isTrainerControlled: true,
+    criticalPower: 400,
+    power: 360,
+    realTrainerWatts: 225,
+    distance: 1002.5,
+    raceMode: 'group-ride',
+    pacelinePhase: 'following',
+  });
+  const frontMate = makeTestRider({
+    id: 'm1',
+    isPlayer: false,
+    criticalPower: 400,
+    power: 360,
+    distance: 1005.0,
+    raceMode: 'group-ride',
+    pacelinePhase: 'pulling',
+  });
+  const tailMate = makeTestRider({
+    id: 'm2',
+    isPlayer: false,
+    criticalPower: 400,
+    power: 300,
+    distance: 1000.0,
+    raceMode: 'group-ride',
+    pacelinePhase: 'following',
+  });
+  const group: PelotonGroup = {
+    id: 'g-train',
+    name: 'Group 1',
+    riderIds: ['m1', 'p1', 'm2'],
+    leadDistance: 1005.0,
+    avgSpeed: 11.0,
+    gapToNextAheadSeconds: 0,
+    gapToNextAheadMeters: 0,
+    leaderId: 'm1',
+    harmony: 100,
+  };
+
+  // Initialize paceline state with m1 pulling and p1 in 2nd wheel (UP NEXT)
+  updateGroupPacelines([group], [frontMate, player, tailMate], 1.0, 'chase', 30);
+  const upNextMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders: [frontMate, player, tailMate],
+    groups: [group],
+    teamOrder: 'chase',
+    userPowerProfile: {
+      enabled: true,
+      userCpWatts: 250,
+      userMaxSprintWatts: 900,
+      trainerDifficultyPercent: 100,
+      powerSmoothingSeconds: 3,
+    },
+  });
+  assert.equal(upNextMeter.mode, 'up-next');
+  assert.equal(upNextMeter.visible, true);
+  assert.equal(upNextMeter.targetRealWatts, 250, 'Real trainer watts primary: 100% of 250W user CP = 250W');
+  assert.equal(upNextMeter.targetProWatts, 400, 'Pro watts secondary: 100% of 400W pro CP = 400W');
+
+  // Advance timer so m1 finishes their 30s pull and player becomes activePullerId (YOUR TURN TO PULL)
+  player.realTrainerWatts = 248;
+  player.power = 396;
+  updateGroupPacelines([group], [frontMate, player, tailMate], 30.0, 'chase', 30);
+  assert.equal(group.pacelineState?.activePullerId, 'p1');
+  const pullMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders: [frontMate, player, tailMate],
+    groups: [group],
+    teamOrder: 'chase',
+    userPowerProfile: {
+      enabled: true,
+      userCpWatts: 250,
+      userMaxSprintWatts: 900,
+      trainerDifficultyPercent: 100,
+      powerSmoothingSeconds: 3,
+    },
+  });
+  assert.equal(pullMeter.mode, 'pull');
+  assert.equal(pullMeter.zoneStatus, 'in-zone');
+
+  // Press [O] to rotate off manually into bottom channel for 5s
+  const rotRes = triggerPlayerRotateOff({
+    player,
+    allRiders: [frontMate, player, tailMate],
+    groups: [group],
+    groupRidePullDurationSec: 30,
+  });
+  assert.equal(rotRes.rotatedOff, true);
+  assert.equal(player.pacelinePhase, 'rotating-off');
+  assert.equal(player.playerRotateOffTimer, 5.0);
+  assert.equal(group.pacelineState?.activePullerId, 'm2', 'Manual [O] rotate-off hands pull to next rider in line');
 });
 
 test('SCENERY_SCROLL_MULTIPLIER scrolls visual scenery at 2x without altering 1x road profile distance', () => {

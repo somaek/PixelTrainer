@@ -161,11 +161,11 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.ok(order);
   assert.equal(order.id, 'protect-escort');
   assert.equal(order.targetRole, 'draft');
+  assert.equal(order.showWattMeter, false, 'Shield & Escort is a visual task with no watt meter');
   assert.match(order.directiveTitle, /SHIELD & ESCORT L1/);
-  assert.match(order.zoneLabel, /^Z[1-6]$/, 'zoneLabel should use concise Z1-Z6 format');
-  assert.match(order.message, /\bZ[1-6]\b/, 'DS message should include concise Z1-Z6 zone target');
+  assert.doesNotMatch(order.message, /\bZ[1-6]\b/, 'Visual Shield & Escort message should be feel-based without zone callouts');
 
-  // 2. Protector stranded in group AHEAD of L1 outside final 800m -> Z1 Drop-Back order
+  // 2. Protector stranded in group AHEAD of L1 outside final 800m -> Drop-Back order (feel-based, no watt meter)
   player.distance = 8500;
   aiL1.distance = 8100;
   for (const r of peloton) {
@@ -185,16 +185,18 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.ok(order);
   assert.equal(order.id, 'drop-back-protector');
   assert.equal(order.targetRole, 'recover');
+  assert.equal(order.showWattMeter, false, 'Drop-back is a visual task with no watt meter');
   assert.equal(order.urgency, 'urgent');
-  assert.equal(order.zoneLabel, 'Z1');
-  assert.match(order.message, /\bZ1\b/);
+  assert.doesNotMatch(order.directiveTitle, /\bZ[1-6]\b/);
+  assert.doesNotMatch(order.roleBadge, /\bZ[1-6]\b/);
+  assert.doesNotMatch(order.message, /\bZ[1-6]\b/);
 
   // Verify AI decision engine gives the exact same 'recover' role when player is not trainer-controlled
   player.isTrainerControlled = false;
   const aiDecision = updateAiRiderDecisions(player, peloton, groups, 0.5, 'sit-in', []);
   assert.equal(aiDecision.role, 'recover', 'AI decision engine also drops player domestique back in Z1');
 
-  // 3. Protector split BEHIND L1's group -> Bridge up to L1
+  // 3. Protector split BEHIND L1's group -> Bridge up to L1 (reactive visual task, no watt meter)
   for (const r of peloton) {
     r.distance = 12000;
   }
@@ -214,8 +216,10 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.ok(order);
   assert.equal(order.id, 'bridge-to-leader');
   assert.equal(order.targetRole, 'bridge');
+  assert.equal(order.showWattMeter, false, 'Bridging is feel/gap-based with no watt meter');
+  assert.doesNotMatch(order.message, /\bZ[1-6]\b/);
 
-  // 4. Breakaway stage job in unified peloton -> Attack to form breakaway
+  // 4. Breakaway stage job in unified peloton -> Attack to form breakaway (reactive, no watt meter)
   for (const r of peloton) {
     r.distance = 10000;
   }
@@ -233,8 +237,10 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.ok(order);
   assert.equal(order.id, 'breakaway-launch');
   assert.equal(order.targetRole, 'attack');
+  assert.equal(order.showWattMeter, false, 'Breakaway attack launch is feel-based with no watt meter');
+  assert.doesNotMatch(order.message, /\bZ[1-6]\b/);
 
-  // 5. Mark GC stage job when top rival attacks -> Follow Attack
+  // 5. Mark GC stage job when top rival attacks -> Follow Attack (reactive, no watt meter)
   player.stageJob = 'mark-gc';
   const topRival = peloton
     .filter((r) => !r.isUserTeam && r.teamRole === 'leader')
@@ -255,8 +261,10 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.ok(order);
   assert.equal(order.id, 'mark-rival-attack');
   assert.equal(order.targetRole, 'follow-attack');
+  assert.equal(order.showWattMeter, false, 'Following an attack is reactive with no watt meter');
+  assert.doesNotMatch(order.message, /\bZ[1-6]\b/);
 
-  // 6. Lead-Out Team Order ('chase') -> Lead-Out Pilot or Windbreaker
+  // 6. Lead-Out Team Order ('chase') -> Lead-Out Pilot/Windbreaker (watt-based) or Reserve (visual)
   topRival.targetRole = 'draft';
   topRival.power = topRival.criticalPower * 0.75;
   player.stageJob = 'protect-leader';
@@ -274,4 +282,28 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
     order.id === 'leadout-pilot' || order.id === 'leadout-windbreaker' || order.id === 'leadout-reserve',
     `Expected leadout order, got ${order.id}`
   );
+  if (order.id === 'leadout-pilot' || order.id === 'leadout-windbreaker') {
+    assert.equal(order.showWattMeter, true, 'Lead-Out pilot and windbreaker should display watt meter');
+    assert.match(order.message, /\bZ[1-6]\b/, 'Watt-based lead-out directive should retain zone hint');
+  } else {
+    assert.equal(order.showWattMeter, false, 'Lead-Out reserve sit-in should not display watt meter');
+    assert.doesNotMatch(order.message, /\bZ[1-6]\b/);
+  }
+
+  // 7. Team Pace Order ('work') -> Front pull or pace queue (watt-based)
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'work',
+    totalDistanceKm: 40,
+    stageProfile: profile,
+  });
+  assert.ok(order);
+  assert.ok(
+    order.id === 'pace-pull-front' || order.id === 'pace-queue' || order.id === 'pace-rotating-off',
+    `Expected pace pull order, got ${order.id}`
+  );
+  assert.equal(order.showWattMeter, true, 'Team Pace pulls should enable the watt target meter');
+  assert.match(order.message, /\bZ[1-6]\b/, 'Watt-based Pace pull should retain zone hint');
 });

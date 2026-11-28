@@ -419,7 +419,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#2C3B59] mb-2.5 flex-shrink-0">
             <div className="min-w-0">
               <div className="font-pixel text-[11px] text-[#00E5FF] uppercase tracking-widest">
-                ★ STAGE RACE · STEP 2 OF 4: SELECT STAGE RACE &amp; BANNERS ·{' '}
+                ★ STAGE RACE · STEP 1 OF 3: SELECT STAGE RACE &amp; BANNERS ·{' '}
                 {tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} ★
               </div>
               <div className="flex items-center gap-2 flex-wrap mt-0.5">
@@ -524,12 +524,12 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
             {tour.id === 'cro-race-2026' && (
               <div className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-500 via-sky-300 to-[#a49540] h-24 sm:h-28">
                 <img
-                  src="/assets/backgrounds/croatia/far.png"
+                  src="/assets/far-mediterranean.png"
                   alt=""
                   className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
                 />
                 <img
-                  src="/assets/backgrounds/croatia/mid.png"
+                  src="/assets/mid-mediterranean.png"
                   alt="CRO Race 2026 - Croatian Coast & Inland Hills"
                   className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
                 />
@@ -554,12 +554,12 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2d7b2b] h-24 sm:h-28"
               >
                 <img
-                  src="/assets/backgrounds/poyang/far.png"
+                  src="/assets/far-east-asia.png"
                   alt=""
                   className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
                 />
                 <img
-                  src="/assets/backgrounds/poyang/mid.png"
+                  src="/assets/mid-east-asia.png"
                   alt="Tour of Poyang 2026 - Poyang Lake & Jiangxi Mountains"
                   className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
                 />
@@ -584,12 +584,12 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-600 via-sky-300 to-[#2b7423] h-24 sm:h-28"
               >
                 <img
-                  src="/assets/backgrounds/poland/far.png"
+                  src="/assets/far-northern-classics.png"
                   alt=""
                   className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
                 />
                 <img
-                  src="/assets/backgrounds/poland/mid.png"
+                  src="/assets/mid-northern-classics.png"
                   alt="Tour of Poland 2026 - Tatra Mountains & Podhale"
                   className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
                 />
@@ -614,12 +614,12 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2f6707] h-24 sm:h-28"
               >
                 <img
-                  src="/assets/backgrounds/france/far.png"
+                  src="/assets/far-french-countryside.png"
                   alt=""
                   className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
                 />
                 <img
-                  src="/assets/backgrounds/france/mid.png"
+                  src="/assets/mid-french-countryside.png"
                   alt="Tour de France Femmes 2026 - Mont Ventoux, Vineyards & French Alps"
                   className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
                 />

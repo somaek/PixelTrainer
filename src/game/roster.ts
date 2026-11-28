@@ -30,6 +30,15 @@ import {
 import {
   selectClosestRatingTeammates,
 } from "./groupRide.ts";
+import {
+  getMaxWorldChampionshipsPelotonSize,
+  getNationalTeamDisplayName,
+  getNationalTeamSpec,
+  NATIONAL_CHAMPIONSHIPS_MAX_RIDERS,
+  NationalKitPalette,
+  resolveClashFreeNationalPalettes,
+  WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
+} from "./nationalTeams.ts";
 
 export const DEFAULT_PLAYER_RIDER_IDS: Record<TourDivision, string> = {
   mens: "pro-tadej-poga-ar",
@@ -398,12 +407,19 @@ export function createRiderStateFromPro(
   };
 }
 
-export type PelotonMakeup = "grand-tour" | "rivals" | "random" | "team" | "group-ride";
+export type PelotonMakeup =
+  | "grand-tour"
+  | "rivals"
+  | "random"
+  | "team"
+  | "group-ride"
+  | "world-championships"
+  | "national-championships";
 
 export interface PelotonConfig {
   playerRiderId?: string;
   pelotonSize?: number; // 8 to 150, default 25
-  makeup?: PelotonMakeup; // "grand-tour" | "rivals" | "random" | "team" | "group-ride"
+  makeup?: PelotonMakeup;
   division?: TourDivision;
   groupRideRiderIds?: string[]; // Optional custom rider IDs (1..N) for Team Group Ride
 }
@@ -739,6 +755,48 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
         peloton.push(mateRider);
       }
     }
+
+    return randomizeStartingGrid(peloton);
+  } else if (makeup === "world-championships") {
+    const defaultSel = buildDefaultWorldChampionshipsTeamSelection(
+      playerDef.id,
+      division,
+      pelotonSize
+    );
+    return createWorldChampionshipsPeloton(defaultSel, pelotonSize, division);
+  } else if (makeup === "national-championships") {
+    const playerNation = (playerDef.nationality || "").toUpperCase().trim();
+    const compatriots = scoredOpponents
+      .filter((item) => (item.pro.nationality || "").toUpperCase().trim() === playerNation)
+      .sort((a, b) => {
+        if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
+        return b.pro.criticalPower - a.pro.criticalPower;
+      });
+    const maxOpponents = Math.max(0, NATIONAL_CHAMPIONSHIPS_MAX_RIDERS - 1);
+    const selectedCompatriots = compatriots.slice(0, maxOpponents);
+
+    const peloton: RiderState[] = [];
+    const pRider = createRiderStateFromPro(playerDef, true, 1, 0, false, false, division);
+    pRider.raceMode = "national-championships";
+    pRider.isUserTeam = true;
+    peloton.push(pRider);
+
+    selectedCompatriots.forEach((item, index) => {
+      const bib = index + 2;
+      const initialGap = (index + 1) * 0.7;
+      const opp = createRiderStateFromPro(
+        item.pro,
+        false,
+        bib,
+        initialGap,
+        index < 10,
+        false,
+        division
+      );
+      opp.raceMode = "national-championships";
+      opp.isUserTeam = false;
+      peloton.push(opp);
+    });
 
     return randomizeStartingGrid(peloton);
   } else {
@@ -1748,6 +1806,441 @@ export function createCustomTeamPeloton(
         true,
         division
       );
+      rState.teamRole = slot.role;
+      rState.teamTarget = slot.target;
+      rState.isUserTeam = false;
+      rState.raceMode = "team";
+      if (sIdx === attackerSlotIdx) {
+        rState.isTeamAttacker = true;
+        rState.teamAttacksRemaining = 2;
+      }
+      peloton.push(rState);
+    });
+  }
+
+  return randomizeStartingGrid(peloton);
+}
+
+export interface NationalTeamSummary {
+  countryCode: string;
+  teamName: string;
+  flag: string;
+  riderCount: number;
+  maxSquadSize: number;
+  top5SumRating: number;
+  top5AvgRating: number;
+  palette: NationalKitPalette;
+  topRiderNames: string[];
+}
+
+export function getCountryRiderCount(
+  countryCode: string,
+  division: TourDivision = "mens"
+): number {
+  const code = (countryCode || "").toUpperCase().trim();
+  return getRosterForDivision(division).filter(
+    (r) => (r.nationality || "").toUpperCase().trim() === code
+  ).length;
+}
+
+export function getNationalTeamSummaries(
+  division: TourDivision = "mens"
+): NationalTeamSummary[] {
+  const roster = getRosterForDivision(division);
+  const byCountry = new Map<string, Array<{ pro: ProRiderDefinition; rating: number }>>();
+  for (const pro of roster) {
+    const code = (pro.nationality || "").toUpperCase().trim();
+    if (!code) continue;
+    const rating = calculateRiderRating(pro).rating;
+    const list = byCountry.get(code) || [];
+    list.push({ pro, rating });
+    byCountry.set(code, list);
+  }
+
+  const summaries: NationalTeamSummary[] = [];
+  for (const [countryCode, list] of byCountry.entries()) {
+    const sorted = [...list].sort((a, b) => {
+      if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
+      return b.pro.criticalPower - a.pro.criticalPower;
+    });
+    const maxSquadSize = Math.min(WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY, sorted.length);
+    const topCap = sorted.slice(0, maxSquadSize);
+    const rawSum = topCap.reduce((sum, item) => sum + item.rating, 0);
+    const top5SumRating = Math.round(rawSum * 10) / 10;
+    const top5AvgRating = Math.round((rawSum / topCap.length) * 10) / 10;
+    const spec = getNationalTeamSpec(countryCode);
+    summaries.push({
+      countryCode,
+      teamName: spec.name,
+      flag: getCountryFlag(countryCode),
+      riderCount: sorted.length,
+      maxSquadSize,
+      top5SumRating,
+      top5AvgRating,
+      palette: spec.primary,
+      topRiderNames: topCap.slice(0, 3).map((item) => item.pro.name),
+    });
+  }
+
+  return summaries.sort((a, b) => {
+    if (Math.abs(b.top5SumRating - a.top5SumRating) > 0.001) {
+      return b.top5SumRating - a.top5SumRating;
+    }
+    if (b.riderCount !== a.riderCount) return b.riderCount - a.riderCount;
+    return a.teamName.localeCompare(b.teamName);
+  });
+}
+
+export function clampWorldChampionshipsPelotonSize(
+  pelotonSize: number | undefined,
+  division: TourDivision = "mens"
+): number {
+  const maxEligible = Math.max(8, getMaxWorldChampionshipsPelotonSize(division));
+  const raw =
+    typeof pelotonSize === "number" && Number.isFinite(pelotonSize)
+      ? Math.round(pelotonSize)
+      : 50;
+  return Math.max(8, Math.min(maxEligible, raw));
+}
+
+export function getWorldChampionshipsPelotonPresets(
+  division: TourDivision = "mens"
+): number[] {
+  const maxEligible = Math.max(8, getMaxWorldChampionshipsPelotonSize(division));
+  const candidates = [25, 50, 75, 100, maxEligible].filter(
+    (n) => n >= 8 && n <= maxEligible
+  );
+  return Array.from(new Set(candidates)).sort((a, b) => a - b);
+}
+
+export function buildWorldChampionshipsTeamSelectionForCountry(
+  countryCode: string,
+  division: TourDivision = "mens",
+  preferredPlayerId?: string,
+  pelotonSize?: number
+): StageRaceTeamSelection {
+  const code = (countryCode || "").toUpperCase().trim();
+  const roster = getRosterForDivision(division);
+  const countryRiders = roster
+    .filter((r) => (r.nationality || "").toUpperCase().trim() === code)
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .sort((a, b) => {
+      if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
+      return b.pro.criticalPower - a.pro.criticalPower;
+    });
+
+  const maxSquad = Math.min(WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY, countryRiders.length);
+  const canonicalPref = preferredPlayerId
+    ? resolveCanonicalRiderId(preferredPlayerId)
+    : undefined;
+  const chosen: ProRiderDefinition[] = [];
+
+  if (canonicalPref) {
+    const prefItem = countryRiders.find((item) => item.pro.id === canonicalPref);
+    if (prefItem) {
+      chosen.push(prefItem.pro);
+    }
+  }
+  for (const item of countryRiders) {
+    if (chosen.length >= maxSquad) break;
+    if (!chosen.some((p) => p.id === item.pro.id)) {
+      chosen.push(item.pro);
+    }
+  }
+
+  const slot0 = chosen[0];
+  const slot1 = chosen[1];
+  const slot2 = chosen[2];
+  const leaderTarget = inferCompetitionTargetFromPhenotype(slot0?.phenotype);
+  let secondaryLeaderTarget = inferCompetitionTargetFromPhenotype(slot1?.phenotype);
+  if (leaderTarget === "gc" && secondaryLeaderTarget === "gc" && slot1) {
+    if (hasPhenotype(slot1, "sprinter") || hasPhenotype(slot1, "classics") || hasPhenotype(slot1, "lead-out")) {
+      secondaryLeaderTarget = "sprint";
+    } else if (hasPhenotype(slot1, "climber") || hasPhenotype(slot1, "breakaway")) {
+      secondaryLeaderTarget = "kom";
+    }
+  }
+  let thirdLeaderTarget = inferCompetitionTargetFromPhenotype(slot2?.phenotype);
+  const usedTargets = new Set([leaderTarget, secondaryLeaderTarget]);
+  if (usedTargets.has(thirdLeaderTarget)) {
+    const remainingTargets: CompetitionTarget[] = ["kom", "sprint", "gc"];
+    const distinct = remainingTargets.find((t) => !usedTargets.has(t));
+    if (distinct) thirdLeaderTarget = distinct;
+  }
+
+  const leaderCount: 1 | 2 | 3 = chosen.length >= 3 ? 2 : 1;
+
+  return {
+    division,
+    teamName: getNationalTeamDisplayName(code),
+    countryCode: code,
+    worldChampPelotonSize: clampWorldChampionshipsPelotonSize(pelotonSize, division),
+    riderIds: chosen.map((p) => p.id),
+    playerRiderId: chosen[0]?.id,
+    leaderCount,
+    leaderTarget,
+    secondaryLeaderTarget,
+    thirdLeaderTarget,
+    opponentMode: "grand-tour-top5",
+  };
+}
+
+export function buildDefaultWorldChampionshipsTeamSelection(
+  preferredRiderId?: string,
+  divisionArg?: TourDivision,
+  pelotonSize?: number
+): StageRaceTeamSelection {
+  const division: TourDivision =
+    divisionArg ?? inferDivisionFromRiderId(preferredRiderId);
+  const roster = getRosterForDivision(division);
+  const fallbackId = getDefaultPlayerRiderId(division);
+  const resolvedPreferredId = preferredRiderId
+    ? resolveCanonicalRiderId(preferredRiderId)
+    : undefined;
+  const preferred =
+    (resolvedPreferredId ? roster.find((r) => r.id === resolvedPreferredId) : undefined) ||
+    roster.find((r) => r.id === fallbackId) ||
+    roster[0];
+
+  return buildWorldChampionshipsTeamSelectionForCountry(
+    preferred.nationality,
+    division,
+    preferred.id,
+    pelotonSize
+  );
+}
+
+export interface WorldChampionshipsQualifiedNation {
+  countryCode: string;
+  teamName: string;
+  flag: string;
+  isUserNation: boolean;
+  palette: NationalKitPalette;
+  riders: Array<{ pro: ProRiderDefinition; rating: number }>;
+  totalRating: number;
+}
+
+export function resolveWorldChampionshipsQualifiedField(
+  selection: StageRaceTeamSelection,
+  pelotonSizeArg?: number,
+  divisionArg?: TourDivision
+): {
+  division: TourDivision;
+  targetPelotonSize: number;
+  userNation: WorldChampionshipsQualifiedNation;
+  rivalNations: WorldChampionshipsQualifiedNation[];
+  allNations: WorldChampionshipsQualifiedNation[];
+  resolvedPalettes: Record<string, NationalKitPalette>;
+} {
+  const division =
+    divisionArg ?? selection.division ?? inferDivisionFromRiderId(selection.riderIds[0]);
+  const roster = getRosterForDivision(division);
+
+  const fallbackRider =
+    findProRiderById(selection.playerRiderId || selection.riderIds[0] || "", division) ||
+    roster[0];
+  const playerCountry = (
+    selection.countryCode ||
+    fallbackRider?.nationality ||
+    "BEL"
+  )
+    .toUpperCase()
+    .trim();
+
+  const countryRoster = roster
+    .filter((r) => (r.nationality || "").toUpperCase().trim() === playerCountry)
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .sort((a, b) => {
+      if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
+      return b.pro.criticalPower - a.pro.criticalPower;
+    });
+
+  const maxUserSquad = Math.min(WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY, countryRoster.length);
+  const userPros: Array<{ pro: ProRiderDefinition; rating: number }> = [];
+  for (const rawId of selection.riderIds) {
+    const id = resolveCanonicalRiderId(rawId);
+    const found = countryRoster.find((item) => item.pro.id === id);
+    if (found && !userPros.some((u) => u.pro.id === found.pro.id)) {
+      userPros.push(found);
+    }
+    if (userPros.length >= maxUserSquad) break;
+  }
+  for (const item of countryRoster) {
+    if (userPros.length >= maxUserSquad) break;
+    if (!userPros.some((u) => u.pro.id === item.pro.id)) {
+      userPros.push(item);
+    }
+  }
+
+  const targetPelotonSize = clampWorldChampionshipsPelotonSize(
+    pelotonSizeArg ?? selection.worldChampPelotonSize,
+    division
+  );
+  const spotsForRivals = Math.max(0, targetPelotonSize - userPros.length);
+
+  // Fill remaining peloton spots with the globally highest-rated riders outside
+  // the player's country, strictly capped at 5 riders per country.
+  const otherCandidates = roster
+    .filter((pro) => (pro.nationality || "").toUpperCase().trim() !== playerCountry)
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .sort((a, b) => {
+      if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
+      if (b.pro.criticalPower !== a.pro.criticalPower) {
+        return b.pro.criticalPower - a.pro.criticalPower;
+      }
+      return a.pro.id.localeCompare(b.pro.id);
+    });
+
+  const rivalCounts = new Map<string, number>();
+  const rivalByCountry = new Map<string, Array<{ pro: ProRiderDefinition; rating: number }>>();
+  let admittedRivals = 0;
+
+  for (const cand of otherCandidates) {
+    if (admittedRivals >= spotsForRivals) break;
+    const code = (cand.pro.nationality || "").toUpperCase().trim();
+    if (!code) continue;
+    const cnt = rivalCounts.get(code) || 0;
+    if (cnt >= WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY) continue;
+    rivalCounts.set(code, cnt + 1);
+    const list = rivalByCountry.get(code) || [];
+    list.push(cand);
+    rivalByCountry.set(code, list);
+    admittedRivals++;
+  }
+
+  const rivalEntries = Array.from(rivalByCountry.entries())
+    .map(([countryCode, riders]) => {
+      const sorted = [...riders].sort((a, b) => b.rating - a.rating);
+      const totalRating =
+        Math.round(sorted.reduce((sum, item) => sum + item.rating, 0) * 10) / 10;
+      return { countryCode, riders: sorted, totalRating };
+    })
+    .sort((a, b) => {
+      if (b.riders.length !== a.riders.length) return b.riders.length - a.riders.length;
+      if (Math.abs(b.totalRating - a.totalRating) > 0.001) {
+        return b.totalRating - a.totalRating;
+      }
+      return a.countryCode.localeCompare(b.countryCode);
+    });
+
+  const orderedCodes = [playerCountry, ...rivalEntries.map((r) => r.countryCode)];
+  const resolvedPalettes = resolveClashFreeNationalPalettes(orderedCodes);
+
+  const userTotalRating =
+    Math.round(userPros.reduce((sum, item) => sum + item.rating, 0) * 10) / 10;
+  const userNation: WorldChampionshipsQualifiedNation = {
+    countryCode: playerCountry,
+    teamName: getNationalTeamDisplayName(playerCountry),
+    flag: getCountryFlag(playerCountry),
+    isUserNation: true,
+    palette: resolvedPalettes[playerCountry] || getNationalTeamSpec(playerCountry).primary,
+    riders: userPros,
+    totalRating: userTotalRating,
+  };
+
+  const rivalNations: WorldChampionshipsQualifiedNation[] = rivalEntries.map((entry) => ({
+    countryCode: entry.countryCode,
+    teamName: getNationalTeamDisplayName(entry.countryCode),
+    flag: getCountryFlag(entry.countryCode),
+    isUserNation: false,
+    palette:
+      resolvedPalettes[entry.countryCode] || getNationalTeamSpec(entry.countryCode).primary,
+    riders: entry.riders,
+    totalRating: entry.totalRating,
+  }));
+
+  return {
+    division,
+    targetPelotonSize,
+    userNation,
+    rivalNations,
+    allNations: [userNation, ...rivalNations],
+    resolvedPalettes,
+  };
+}
+
+export function createWorldChampionshipsPeloton(
+  selection: StageRaceTeamSelection,
+  pelotonSizeArg?: number,
+  divisionArg?: TourDivision
+): RiderState[] {
+  const { division, userNation, rivalNations } = resolveWorldChampionshipsQualifiedField(
+    selection,
+    pelotonSizeArg,
+    divisionArg
+  );
+
+  const effectiveLeaderCount = Math.min(
+    getEffectiveLeaderCount(selection),
+    Math.max(1, userNation.riders.length)
+  ) as 1 | 2 | 3;
+  const thirdTarget = selection.thirdLeaderTarget || "kom";
+
+  const requestedPlayerId = selection.playerRiderId
+    ? resolveCanonicalRiderId(selection.playerRiderId)
+    : undefined;
+  const resolvedPlayerId =
+    requestedPlayerId && userNation.riders.some((r) => r.pro.id === requestedPlayerId)
+      ? requestedPlayerId
+      : userNation.riders[0]?.pro.id;
+
+  const peloton: RiderState[] = [];
+  let bibCounter = 1;
+
+  // Player's National Team
+  userNation.riders.forEach((item, idx) => {
+    const role = getTeamRoleForSlot(idx, effectiveLeaderCount);
+    const target =
+      role === "leader"
+        ? selection.leaderTarget
+        : role === "secondary-leader"
+        ? selection.secondaryLeaderTarget
+        : role === "third-leader"
+        ? thirdTarget
+        : undefined;
+
+    const rState = createRiderStateFromPro(
+      item.pro,
+      item.pro.id === resolvedPlayerId,
+      bibCounter++,
+      (bibCounter - 2) * 0.7,
+      false,
+      true,
+      division
+    );
+    rState.team = userNation.teamName;
+    rState.jerseyColor = userNation.palette.jersey;
+    rState.accentColor = userNation.palette.accent;
+    rState.helmetColor = userNation.palette.helmet;
+    rState.teamRole = role;
+    rState.teamTarget = target;
+    rState.isUserTeam = true;
+    rState.raceMode = "team";
+    peloton.push(rState);
+  });
+
+  // Rival National Teams (varying sizes 1..5 capped at 5 per country)
+  for (const nation of rivalNations) {
+    const slots = assignGrandTourLeadersForTop5(nation.riders);
+    const domIndices = slots
+      .map((s, idx) => (s.role === "domestique" ? idx : -1))
+      .filter((idx) => idx !== -1);
+    const attackerSlotIdx = domIndices.length > 0 ? domIndices[0] : -1;
+
+    slots.forEach((slot, sIdx) => {
+      const rState = createRiderStateFromPro(
+        slot.pro,
+        false,
+        bibCounter++,
+        (bibCounter - 2) * 0.7,
+        slot.isRival,
+        true,
+        division
+      );
+      rState.team = nation.teamName;
+      rState.jerseyColor = nation.palette.jersey;
+      rState.accentColor = nation.palette.accent;
+      rState.helmetColor = nation.palette.helmet;
       rState.teamRole = slot.role;
       rState.teamTarget = slot.target;
       rState.isUserTeam = false;

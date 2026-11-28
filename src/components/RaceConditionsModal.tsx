@@ -16,14 +16,24 @@ import {
   calculateRiderRating,
   calculateSprintPower,
   clampTeamRaceCount,
+  clampWorldChampionshipsPelotonSize,
   DEFAULT_TEAM_RACE_TEAM_COUNT,
   getCountryFlag,
+  getCountryRiderCount,
   getMaxEligibleTeamCount,
   getRosterForDivision,
   getTeamCountPresets,
   getTeamPalette,
+  getWorldChampionshipsPelotonPresets,
   PelotonMakeup,
 } from '../game/roster.ts';
+import {
+  getMaxWorldChampionshipsPelotonSize,
+  getNationalTeamDisplayName,
+  getNationalTeamSpec,
+  NATIONAL_CHAMPIONSHIPS_MAX_RIDERS,
+  WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
+} from '../game/nationalTeams.ts';
 import { soundManager } from '../game/audio.ts';
 import {
   analyzeRouteNutrition,
@@ -51,6 +61,7 @@ interface RaceConditionsModalProps {
   bleState?: BluetoothTelemetryState;
   onOpenTrainerSetup?: () => void;
   hideGroupRideOption?: boolean;
+  stepBadgeLabel?: string;
 }
 
 export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
@@ -72,6 +83,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
   bleState,
   onOpenTrainerSetup,
   hideGroupRideOption = true,
+  stepBadgeLabel,
 }) => {
   const [inputVal, setInputVal] = useState<string>(pelotonSize.toString());
   if (!isOpen) return null;
@@ -85,20 +97,46 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
   const playerTeamRosterCount = divisionRoster.filter(
     (r) => r.team === selectedPlayerRider.team
   ).length;
+  const playerCountryCode = (selectedPlayerRider.nationality || '').toUpperCase().trim();
+  const playerCountryName = getNationalTeamDisplayName(playerCountryCode);
+  const playerCountryFlag = getCountryFlag(playerCountryCode);
+  const playerCountrySpec = getNationalTeamSpec(playerCountryCode);
+  const playerCountryRiderCount = getCountryRiderCount(playerCountryCode, tourDivision);
+  const playerCountryWorldCap = Math.min(
+    WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
+    playerCountryRiderCount
+  );
+  const maxWorldChampSize = getMaxWorldChampionshipsPelotonSize(tourDivision);
+  const worldChampPelotonCount = clampWorldChampionshipsPelotonSize(
+    pelotonSize,
+    tourDivision
+  );
+  const worldChampPresets = getWorldChampionshipsPelotonPresets(tourDivision);
+  const nationalChampFieldSize = Math.min(
+    NATIONAL_CHAMPIONSHIPS_MAX_RIDERS,
+    playerCountryRiderCount
+  );
+  const isNationalChampInsufficient =
+    makeup === 'national-championships' && playerCountryRiderCount < 2;
+
+  const maxAllowedInput =
+    makeup === 'world-championships' ? maxWorldChampSize : 150;
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
     setInputVal(raw);
     const parsed = parseInt(raw, 10);
     if (!isNaN(parsed)) {
-      const clamped = Math.max(8, Math.min(150, parsed));
+      const clamped = Math.max(8, Math.min(maxAllowedInput, parsed));
       onChangePelotonSize(clamped);
     }
   };
 
   const handleBlur = () => {
     const parsed = parseInt(inputVal, 10);
-    const clamped = isNaN(parsed) ? 25 : Math.max(8, Math.min(150, parsed));
+    const clamped = isNaN(parsed)
+      ? 25
+      : Math.max(8, Math.min(maxAllowedInput, parsed));
     setInputVal(clamped.toString());
     onChangePelotonSize(clamped);
   };
@@ -122,7 +160,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
           <div className="flex items-center justify-between pb-3 border-b-2 border-[#2C3B59] mb-5">
             <div>
               <div className="font-pixel text-xs text-[#00E5FF] uppercase tracking-widest">
-                ★ SINGLE RACE · STEP 3: SELECT RACE TYPE ★
+                {stepBadgeLabel || '★ SINGLE RACE · STEP 2: RACE TYPE & DIFFICULTY ★'}
               </div>
               <h2 className="font-pixel text-[22px] text-[#FFD700]">
                 RACE TYPE, PELOTON &amp; DIFFICULTY
@@ -255,6 +293,103 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                 ))}
               </div>
             </div>
+          ) : makeup === 'world-championships' ? (
+            <div
+              data-testid="world-championships-setup-box"
+              className="p-4 bg-[#121824] border-2 border-[#FFD700]/70 shadow-[2px_2px_0px_#070B14] mb-4"
+            >
+              <div className="h-1 w-full mb-3 bg-gradient-to-r from-[#0284C7] via-[#E52521] via-[#FFD700] to-[#16A34A]" />
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+                <div>
+                  <div className="font-pixel text-sm text-[#FFD700] flex items-center gap-1.5 flex-wrap">
+                    <span>🌈 WORLD CHAMPIONSHIPS PELOTON SIZE</span>
+                    <span className="text-xs text-slate-400 font-mono">
+                      (8 to {maxWorldChampSize} racers · max 5 per country)
+                    </span>
+                  </div>
+                  <p className="font-mono text-[13px] text-slate-300 mt-0.5">
+                    Fills spots with the top-rated pros globally (varying team sizes 1–5 per nation, clash-checked national kits). Your nation:{' '}
+                    <b className="text-white">
+                      {playerCountryFlag} {playerCountryName}
+                    </b>{' '}
+                    <span
+                      className="inline-block w-2.5 h-2.5 border border-black align-middle mx-0.5"
+                      style={{ backgroundColor: playerCountrySpec.primary.jersey }}
+                    />{' '}
+                    <b className="text-[#00E5FF]">
+                      (up to {playerCountryWorldCap} {playerCountryWorldCap === 1 ? 'rider' : 'riders'})
+                    </b>
+                    .
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-pixel text-[13px] text-slate-300">RACERS:</span>
+                  <input
+                    type="number"
+                    min={8}
+                    max={maxWorldChampSize}
+                    value={inputVal}
+                    onChange={handleInputChange}
+                    onBlur={handleBlur}
+                    className="w-20 px-2.5 py-1.5 text-center font-pixel text-[15px] font-bold bg-[#0B0F1A] text-white border-2 border-[#2C3B59] focus:outline-none focus:border-[#FFD700] tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center flex-wrap gap-1.5 pt-2 border-t border-[#2C3B59] font-mono text-[13px]">
+                <span className="text-xs text-slate-400 font-pixel mr-1">PRESETS:</span>
+                {worldChampPresets.map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => setPresetSize(size)}
+                    className={`px-2.5 py-1 text-[13px] font-pixel border transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                      worldChampPelotonCount === size
+                        ? 'bg-[#FFD700] text-[#121824] border-[#070B14] font-bold shadow-xs'
+                        : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
+                    }`}
+                  >
+                    {size} {size === 50 ? '★' : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : makeup === 'national-championships' ? (
+            <div
+              data-testid="national-championships-setup-box"
+              className="p-4 bg-[#121824] border-2 border-emerald-400/70 shadow-[2px_2px_0px_#070B14] mb-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="font-pixel text-sm text-emerald-300 flex items-center gap-1.5 flex-wrap">
+                    <span>🥇 NATIONAL CHAMPIONSHIPS</span>
+                    <span className="text-xs text-slate-400 font-mono">
+                      (Up to top {NATIONAL_CHAMPIONSHIPS_MAX_RIDERS} compatriots · Independent)
+                    </span>
+                  </div>
+                  <p className="font-mono text-[13px] text-slate-300 mt-0.5">
+                    Choose your rider on the next step to set the host nation (any country with 2+ pros in the{' '}
+                    {tourDivision === 'womens' ? "Women's" : "Men's"} database). Everyone races independently in their trade-team jersey.
+                    {!isNationalChampInsufficient && (
+                      <>
+                        {' '}
+                        Current preset:{' '}
+                        <b className="text-[#FFD700]">
+                          {playerCountryFlag} {playerCountryName} ({nationalChampFieldSize} riders)
+                        </b>
+                        .
+                      </>
+                    )}
+                  </p>
+                </div>
+                <div className="px-3 py-1.5 bg-emerald-400 border border-[#070B14] font-pixel text-xs text-[#121824] font-bold shrink-0 text-center tabular-nums">
+                  {isNationalChampInsufficient
+                    ? 'PICK NATION NEXT'
+                    : `${nationalChampFieldSize} RIDERS`}
+                </div>
+              </div>
+            </div>
           ) : (
             <div className="p-4 bg-[#121824] border-2 border-[#2C3B59] shadow-[2px_2px_0px_#070B14] mb-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
@@ -308,11 +443,11 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             <div className="font-pixel text-sm text-[#FFD700] mb-2 flex flex-wrap items-center justify-between gap-2">
               <span>⚔️ RACE TYPE &amp; COMPETITOR MAKEUP</span>
               <span className="text-xs font-mono text-slate-400">
-                Team Race opens Team Select next · Other modes launch directly
+                Team Race &amp; World Championships open Squad Select next · Other modes launch directly
               </span>
             </div>
 
-            <div className={`grid grid-cols-1 ${hideGroupRideOption ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-3`}>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {/* Option 1: Grand Tour Stage */}
               <div
                 onClick={() => {
@@ -429,7 +564,73 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                 </div>
               </div>
 
-              {/* Option 5: Team Group Ride (only when not hidden) */}
+              {/* Option 5: World Championships */}
+              <div
+                data-testid="makeup-card-world-championships"
+                onClick={() => {
+                  soundManager.playClick();
+                  const clamped = clampWorldChampionshipsPelotonSize(pelotonSize, tourDivision);
+                  if (clamped !== pelotonSize) {
+                    setInputVal(clamped.toString());
+                    onChangePelotonSize(clamped);
+                  }
+                  onChangeMakeup('world-championships');
+                }}
+                className={`p-3.5 text-left cursor-pointer transition-all flex flex-col justify-between ${
+                  makeup === 'world-championships'
+                    ? 'bg-[#243049] border-2 border-[#FFD700] shadow-[3px_3px_0px_#070B14] ring-1 ring-[#FFD700]/60'
+                    : 'bg-[#121824] hover:bg-[#1C263B] border-2 border-[#2C3B59] hover:border-[#FFD700]/70'
+                }`}
+              >
+                <div>
+                  <div className="h-1 w-full mb-2 bg-gradient-to-r from-[#0284C7] via-[#E52521] via-[#FFD700] to-[#16A34A]" />
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className={`font-pixel text-[13px] ${makeup === 'world-championships' ? 'text-[#FFD700]' : 'text-white'}`}>WORLD CHAMPIONSHIPS</span>
+                    <span className="text-lg">🌈</span>
+                  </div>
+                  <span className="inline-block text-[11px] font-pixel bg-amber-400 text-[#121824] px-1.5 py-0.5 border border-[#070B14] font-bold mb-2">
+                    NATIONAL TEAMS · CAP 5/NATION
+                  </span>
+                  <p className="font-mono text-[13px] text-slate-300 leading-snug">
+                    National squads filled by top global quality ({worldChampPelotonCount} racers, 1–5 riders per country) wearing clash-checked national jerseys with full team tactics.
+                  </p>
+                </div>
+                <div className={`mt-3 pt-2 border-t border-[#2C3B59] text-xs font-pixel font-bold ${makeup === 'world-championships' ? 'text-[#FFD700]' : 'text-slate-400'}`}>
+                  {makeup === 'world-championships' ? '✓ SELECTED' : 'SELECT MODE'}
+                </div>
+              </div>
+
+              {/* Option 6: National Championships */}
+              <div
+                data-testid="makeup-card-national-championships"
+                onClick={() => {
+                  soundManager.playClick();
+                  onChangeMakeup('national-championships');
+                }}
+                className={`p-3.5 text-left cursor-pointer transition-all flex flex-col justify-between ${
+                  makeup === 'national-championships'
+                    ? 'bg-[#243049] border-2 border-[#FFD700] shadow-[3px_3px_0px_#070B14] ring-1 ring-[#FFD700]/60'
+                    : 'bg-[#121824] hover:bg-[#1C263B] border-2 border-[#2C3B59] hover:border-emerald-400/70'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className={`font-pixel text-[13px] ${makeup === 'national-championships' ? 'text-[#FFD700]' : 'text-white'}`}>NATIONAL CHAMPIONSHIPS</span>
+                    <span className="text-lg">{playerCountryFlag}</span>
+                  </div>
+                  <span className="inline-block text-[11px] font-pixel bg-emerald-500 text-[#121824] px-1.5 py-0.5 border border-[#070B14] font-bold mb-2">
+                    {playerCountryName.toUpperCase()} · {nationalChampFieldSize} INDEPENDENT
+                  </span>
+                  <p className="font-mono text-[13px] text-slate-300 leading-snug">
+                    Best {nationalChampFieldSize} {playerCountryName} pros (up to 50 max). Every rider competes independently in their regular trade-team jersey.
+                  </p>
+                </div>
+                <div className={`mt-3 pt-2 border-t border-[#2C3B59] text-xs font-pixel font-bold ${makeup === 'national-championships' ? 'text-[#FFD700]' : 'text-slate-400'}`}>
+                  {makeup === 'national-championships' ? '✓ SELECTED' : 'SELECT MODE'}
+                </div>
+              </div>
+
+              {/* Option 7: Team Group Ride (only when not hidden) */}
               {!hideGroupRideOption && (
                 <div
                   data-testid="makeup-card-group-ride"
@@ -600,23 +801,37 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
               <span className="text-[#00E5FF] font-bold">
                 {makeup === 'group-ride'
                   ? 'PICK TEAM & TEAMMATES NEXT'
+                  : makeup === 'world-championships'
+                  ? `${worldChampPelotonCount} RIDERS · NATIONAL TEAMS (CAP 5/NATION)`
+                  : makeup === 'national-championships'
+                  ? `${nationalChampFieldSize} ${playerCountryName.toUpperCase()} RIDERS · INDEPENDENT`
                   : `${makeup === 'team' ? effectiveTeamCount * 5 : competitorCount} RIDERS ON START LINE`}
               </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-2 border-t border-[#2C3B59] text-[13px]">
               <div>
-                <span className="text-slate-400">YOUR RIDER:</span>
+                <span className="text-slate-400">NEXT STEP:</span>
                 <div className="font-bold text-white flex items-center gap-1.5 mt-0.5">
-                  <span>{getCountryFlag(selectedPlayerRider.nationality)}</span>
-                  <span
-                    className="w-2.5 h-2.5 border border-black inline-block"
-                    style={{ backgroundColor: palette?.jersey || '#2563eb' }}
-                  />
-                  <span className="truncate">{selectedPlayerRider.name}</span>
+                  {makeup === 'team' ? (
+                    <span className="truncate">Select Team &amp; Tactics</span>
+                  ) : makeup === 'world-championships' ? (
+                    <span className="truncate">Select National Squad</span>
+                  ) : (
+                    <>
+                      <span>{getCountryFlag(selectedPlayerRider.nationality)}</span>
+                      <span
+                        className="w-2.5 h-2.5 border border-black inline-block shrink-0"
+                        style={{ backgroundColor: palette?.jersey || '#2563eb' }}
+                      />
+                      <span className="truncate">{selectedPlayerRider.name}</span>
+                    </>
+                  )}
                 </div>
                 <span className="text-xs text-[#FFD700]">
-                  ★ {ratingInfo.rating.toFixed(1)} · {selectedPlayerRider.phenotype}
+                  {makeup === 'team' || makeup === 'world-championships'
+                    ? 'Pick squad, rider & stage roles'
+                    : `Pick or change rider next · ★ ${ratingInfo.rating.toFixed(1)}`}
                 </span>
               </div>
 
@@ -650,6 +865,8 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   {makeup === 'rivals' && `10 Top Rivals + ${supportingCount} Pack`}
                   {makeup === 'random' && `${competitorCount - 1} Randomly Drawn`}
                   {makeup === 'team' && `${effectiveTeamCount} Squads × 5 Riders (${effectiveTeamCount * 5})`}
+                  {makeup === 'world-championships' && `${playerCountryFlag} ${playerCountryName} vs World (${worldChampPelotonCount})`}
+                  {makeup === 'national-championships' && `${playerCountryFlag} Top ${nationalChampFieldSize} ${playerCountryName} Pros`}
                   {makeup === 'group-ride' && `Custom Teammates · ${selectedPlayerRider.team}`}
                 </div>
                 <span className="text-xs text-slate-400">
@@ -657,6 +874,10 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     ? 'Rivals share phenotype'
                     : makeup === 'team'
                     ? 'Pick 5 riders & stage jobs next'
+                    : makeup === 'world-championships'
+                    ? 'Pick national squad (up to 5) & tactics next'
+                    : makeup === 'national-championships'
+                    ? 'Independent racing · Trade-team jerseys'
                     : makeup === 'group-ride'
                     ? 'Pick any teammates next · 15s–2m pulls'
                     : 'Dynamic peloton draft'}
@@ -755,13 +976,25 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
               }}
               className="pixel-btn text-base py-2.5 px-6 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold flex items-center gap-2 cursor-pointer shadow-lg transform hover:-translate-y-0.5 transition-transform whitespace-nowrap"
             >
-              <span>{makeup === 'team' ? '🛡️' : makeup === 'group-ride' ? '🚴' : '🚩'}</span>
               <span>
                 {makeup === 'team'
-                  ? 'NEXT: SELECT TEAM →'
+                  ? '🛡️'
+                  : makeup === 'world-championships'
+                  ? '🌈'
+                  : makeup === 'national-championships'
+                  ? '🥇'
+                  : makeup === 'group-ride'
+                  ? '🚴'
+                  : '🚴'}
+              </span>
+              <span>
+                {makeup === 'team'
+                  ? 'NEXT: SELECT TEAM & TACTICS →'
+                  : makeup === 'world-championships'
+                  ? 'NEXT: NATIONAL SQUAD & TACTICS →'
                   : makeup === 'group-ride'
                   ? 'NEXT: PICK TEAMMATES →'
-                  : 'LAUNCH RACE!'}
+                  : 'NEXT: SELECT RIDER →'}
               </span>
             </button>
           </div>

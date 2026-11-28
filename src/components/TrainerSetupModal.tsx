@@ -240,7 +240,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
       aria-modal="true"
       aria-labelledby="trainer-modal-title"
       data-testid="trainer-setup-modal"
-      className="fixed inset-0 z-50 bg-[#070B14]/85 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto select-none"
+      className="fixed inset-0 z-[60] bg-[#070B14]/85 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto select-none"
     >
       <div className="pixel-box-navy w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden text-slate-100 shadow-2xl my-auto">
         <div className="racing-stripe-bar flex-shrink-0" />

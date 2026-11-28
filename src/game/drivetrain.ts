@@ -76,7 +76,9 @@ export function classifyCourseForGearing(route: CourseRoute | null | undefined):
   );
   const isClassicsCourse =
     route.theme === 'roubaix' ||
+    route.theme === 'northern-classics' ||
     route.theme === 'strade' ||
+    route.theme === 'tuscany' ||
     route.raceClassification === 'classic' ||
     route.sectors.some((s) => s.roadType === 'cobbles');
 
@@ -91,6 +93,8 @@ export function classifyCourseForGearing(route: CourseRoute | null | undefined):
 
   if (
     route.theme === 'ardennes' ||
+    route.theme === 'alpine-foothills' ||
+    route.theme === 'front-range' ||
     ascentPerKm >= 15 ||
     (profile.isMountainStage && !isClassicsCourse)
   ) {

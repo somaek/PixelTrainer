@@ -4,7 +4,15 @@
  */
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
-import { CourseRoute, CourseSector, FinishPointsType, KomCategory, RouteTheme } from '../game/types.ts';
+import {
+  CourseRoute,
+  CourseSector,
+  FinishPointsType,
+  KomCategory,
+  RoadsideTextureId,
+  RouteTheme,
+  SceneryPresetId,
+} from '../game/types.ts';
 import {
   FINISH_SPRINT_POINTS,
   KOM_CATEGORY_LABELS,
@@ -22,7 +30,6 @@ import {
   buildMultiLapRoute,
   MAX_GPX_LAPS,
   GpxParsedTrack,
-  SmoothedPoint,
 } from '../game/gpxParser.ts';
 import { SAMPLE_GPX_ROUTES } from '../game/sampleGpx.ts';
 import {
@@ -53,9 +60,15 @@ import {
   resolveOsmRouteLocations,
 } from '../game/gpxLocation.ts';
 import {
+  FAR_LAYER_OPTIONS,
   GpxTerrainStats,
+  MID_LAYER_OPTIONS,
+  ROADSIDE_TEXTURE_OPTIONS,
+  SCENERY_PRESET_LIST,
   SceneryGeoData,
   computeGpxTerrainStats,
+  getSceneryPreset,
+  normalizeSceneryPresetId,
   selectDefaultScenery,
 } from '../game/scenerySelector.ts';
 
@@ -82,8 +95,38 @@ function routeToLocationMeta(route: CourseRoute): RouteLocationMetadata | null {
   };
 }
 
+const PRESET_LAND_COLORS: Record<
+  SceneryPresetId,
+  { shortLabel: string; landColor: string; accentHex: string }
+> = {
+  alpine: { shortLabel: 'Alpine', landColor: '#e2e8f0', accentHex: '#38bdf8' },
+  'northern-classics': {
+    shortLabel: 'N. Classics',
+    landColor: '#78716c',
+    accentHex: '#94a3b8',
+  },
+  'french-countryside': {
+    shortLabel: 'French Country',
+    landColor: '#4ade80',
+    accentHex: '#eab308',
+  },
+  tuscany: { shortLabel: 'Tuscany', landColor: '#d97706', accentHex: '#fb923c' },
+  mediterranean: { shortLabel: 'Mediterranean', landColor: '#0ea5e9', accentHex: '#22d3ee' },
+  arid: { shortLabel: 'Arid / Desert', landColor: '#e7a75f', accentHex: '#cb8047' },
+  'east-asia': { shortLabel: 'East Asia', landColor: '#c2410c', accentHex: '#ea580c' },
+  nordic: { shortLabel: 'Nordic', landColor: '#2b7423', accentHex: '#38bdf8' },
+  city: { shortLabel: 'City Circuit', landColor: '#64748b', accentHex: '#00E5FF' },
+  'alpine-foothills': {
+    shortLabel: 'Alpine Foothills',
+    landColor: '#2f6707',
+    accentHex: '#38bdf8',
+  },
+  'front-range': { shortLabel: 'Front Range', landColor: '#d97706', accentHex: '#38bdf8' },
+  ardennes: { shortLabel: 'Ardennes', landColor: '#15803d', accentHex: '#4ade80' },
+};
+
 export const THEME_OPTIONS: Array<{
-  id: RouteTheme;
+  id: SceneryPresetId;
   label: string;
   shortLabel: string;
   description: string;
@@ -91,138 +134,25 @@ export const THEME_OPTIONS: Array<{
   skyTo: string;
   landColor: string;
   accentHex: string;
-}> = [
-  {
-    id: 'classic',
-    label: 'Classic Countryside',
-    shortLabel: 'Classic',
-    description: 'Bright sky, green meadows & village cottages',
-    skyFrom: '#60a5fa',
-    skyTo: '#dbeafe',
-    landColor: '#4ade80',
-    accentHex: '#60a5fa',
-  },
-  {
-    id: 'alpine',
-    label: 'Alpine Mountains',
-    shortLabel: 'Alpine',
-    description: 'High-altitude sky, snow peaks & pine forests',
-    skyFrom: '#0284c7',
-    skyTo: '#bae6fd',
-    landColor: '#e2e8f0',
-    accentHex: '#38bdf8',
-  },
-  {
-    id: 'ardennes',
-    label: 'Ardennes Forest',
-    shortLabel: 'Ardennes',
-    description: 'Cool overcast sky, deep woods & green hills',
-    skyFrom: '#475569',
-    skyTo: '#94a3b8',
-    landColor: '#15803d',
-    accentHex: '#4ade80',
-  },
-  {
-    id: 'roubaix',
-    label: 'Roubaix Farmland',
-    shortLabel: 'Roubaix',
-    description: 'Bleak slate clouds, brick mills & northern plains',
-    skyFrom: '#334155',
-    skyTo: '#64748b',
-    landColor: '#78716c',
-    accentHex: '#94a3b8',
-  },
-  {
-    id: 'strade',
-    label: 'Tuscan Strade Sunset',
-    shortLabel: 'Strade',
-    description: 'Golden sunset horizon, cypresses & clay hills',
-    skyFrom: '#9a3412',
-    skyTo: '#fed7aa',
-    landColor: '#d97706',
-    accentHex: '#fb923c',
-  },
-  {
-    id: 'coastal',
-    label: 'Riviera Coastline',
-    shortLabel: 'Coastal',
-    description: 'Azure Mediterranean sea, cliffs & palm trees',
-    skyFrom: '#0369a1',
-    skyTo: '#7dd3fc',
-    landColor: '#0ea5e9',
-    accentHex: '#22d3ee',
-  },
-  {
-    id: 'kyushu',
-    label: 'Kyushu Autumn (Japan)',
-    shortLabel: 'Kyushu Fall',
-    description: 'Autumn blue-gold sky, Mt. Aso caldera, crimson maples, golden ginkgo & torii gates',
-    skyFrom: '#0284c7',
-    skyTo: '#fde68a',
-    landColor: '#c2410c',
-    accentHex: '#ea580c',
-  },
-  {
-    id: 'gyeongnam',
-    label: 'Gyeongnam South Sea (Korea)',
-    shortLabel: 'Gyeongnam',
-    description: 'Azure sea, Geoga suspension bridge, Windy Hill windmill, Hanok roofs, Korean pines & red camellias',
-    skyFrom: '#0284c7',
-    skyTo: '#bae6fd',
-    landColor: '#15803d',
-    accentHex: '#0284c7',
-  },
-  {
-    id: 'croatia',
-    label: 'Croatia Adriatic (CRO)',
-    shortLabel: 'Croatia',
-    description: 'Summer blue sky, Adriatic coast & karst peaks, stone walls, cypresses & golden-olive hills',
-    skyFrom: '#0284c7',
-    skyTo: '#bae6fd',
-    landColor: '#a49540',
-    accentHex: '#a49540',
-  },
-  {
-    id: 'poyang',
-    label: 'Poyang Lake (Jiangxi)',
-    shortLabel: 'Poyang',
-    description: 'Misty Lushan peaks, turquoise Poyang Lake, lakeside pagoda, terraced tea hills, Hui villages & bamboo groves',
-    skyFrom: '#0369a1',
-    skyTo: '#bae6fd',
-    landColor: '#2d7b2b',
-    accentHex: '#0d9488',
-  },
-  {
-    id: 'poland',
-    label: 'Poland Tatras & Podhale',
-    shortLabel: 'Poland',
-    description: 'Granite Tatra peaks, medieval castle, wooden Zakopane chalets, red-brick church, golden wheat & silver birches',
-    skyFrom: '#0284c7',
-    skyTo: '#e0f2fe',
-    landColor: '#2b7423',
-    accentHex: '#dc143c',
-  },
-  {
-    id: 'france',
-    label: 'Tour de France (TDFF)',
-    shortLabel: 'France TDFF',
-    description: 'Mont Ventoux observatory & French Alps, Burgundy vineyards, Provençal lavender, sunflowers & limestone château',
-    skyFrom: '#0369a1',
-    skyTo: '#fef3c7',
-    landColor: '#2f6707',
-    accentHex: '#eab308',
-  },
-  {
-    id: 'middleeast',
-    label: 'Middle East Desert',
-    shortLabel: 'Middle East',
-    description: 'Arabian golden dunes, red sandstone mesas, desert date palms & sunlit canyon boulders',
-    skyFrom: '#1d74b8',
-    skyTo: '#f7d8a8',
-    landColor: '#e7a75f',
-    accentHex: '#cb8047',
-  },
-];
+  farLayer: string;
+  midLayer: string;
+  roadsideTexture: RoadsideTextureId;
+}> = SCENERY_PRESET_LIST.map((preset) => {
+  const visual = PRESET_LAND_COLORS[preset.id];
+  return {
+    id: preset.id,
+    label: preset.label,
+    shortLabel: visual.shortLabel,
+    description: preset.description,
+    skyFrom: preset.skyTopColor,
+    skyTo: preset.skyBottomColor,
+    landColor: visual.landColor,
+    accentHex: visual.accentHex,
+    farLayer: preset.farLayer,
+    midLayer: preset.midLayer,
+    roadsideTexture: preset.roadsideTexture,
+  };
+});
 
 export const SURFACE_OPTIONS: Array<{
   id: 'tarmac' | 'cobbles' | 'sterrato';
@@ -255,7 +185,8 @@ export const SURFACE_OPTIONS: Array<{
 ];
 
 function getThemeMeta(theme?: RouteTheme) {
-  return THEME_OPTIONS.find((t) => t.id === theme) || THEME_OPTIONS[0];
+  const normalized = normalizeSceneryPresetId(theme);
+  return THEME_OPTIONS.find((t) => t.id === normalized) || THEME_OPTIONS[0];
 }
 
 function getSurfaceMeta(roadType?: 'tarmac' | 'cobbles' | 'sterrato') {
@@ -322,6 +253,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
   const [profileClickMode, setProfileClickMode] = useState<'segment' | 'feed'>('segment');
   const [finishPointsType, setFinishPointsType] = useState<FinishPointsType | undefined>(undefined);
   const [finishKomCategory, setFinishKomCategory] = useState<KomCategory | undefined>(undefined);
+  const [farLayerOverride, setFarLayerOverride] = useState<string>('');
+  const [midLayerOverride, setMidLayerOverride] = useState<string>('');
+  const [roadsideTextureOverride, setRoadsideTextureOverride] = useState<RoadsideTextureId | ''>('');
 
   // GPX Location, Summit Finish & Auto-Naming State
   const [locationMeta, setLocationMeta] = useState<RouteLocationMetadata | null>(null);
@@ -391,6 +325,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(hydrated.finishPointsType);
       setFinishKomCategory(hydrated.finishKomCategory);
+      setFarLayerOverride(hydrated.farLayerOverride || '');
+      setMidLayerOverride(hydrated.midLayerOverride || '');
+      setRoadsideTextureOverride(hydrated.roadsideTextureOverride || '');
       setGpxParsed(null);
       setSelectedSectorIndex(0);
       setViewMode('customize');
@@ -410,6 +347,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(undefined);
       setFinishKomCategory(undefined);
+      setFarLayerOverride('');
+      setMidLayerOverride('');
+      setRoadsideTextureOverride('');
       setEditingSavedId(null);
       setGpxParsed(null);
       setSelectedSectorIndex(0);
@@ -551,6 +491,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(undefined);
       setFinishKomCategory(undefined);
+      setFarLayerOverride('');
+      setMidLayerOverride('');
+      setRoadsideTextureOverride('');
       setSelectedSectorIndex(0);
       setEditingSavedId(null);
       setSourceOrigin(origin);
@@ -816,6 +759,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     setProfileClickMode('segment');
     setFinishPointsType(hydrated.finishPointsType);
     setFinishKomCategory(hydrated.finishKomCategory);
+    setFarLayerOverride(hydrated.farLayerOverride || '');
+    setMidLayerOverride(hydrated.midLayerOverride || '');
+    setRoadsideTextureOverride(hydrated.roadsideTextureOverride || '');
     setGpxParsed(null);
     setSelectedSectorIndex(0);
     setSaveNotice(null);
@@ -874,6 +820,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       sourceOrigin,
       finishPointsType,
       finishKomCategory: finishPointsType === 'kom' ? finishKomCategory : undefined,
+      farLayerOverride: farLayerOverride || undefined,
+      midLayerOverride: midLayerOverride || undefined,
+      roadsideTextureOverride: roadsideTextureOverride || undefined,
       ...(locationMeta
         ? {
             startLocation: locationMeta.startLocation,
@@ -896,6 +845,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     sourceOrigin,
     finishPointsType,
     finishKomCategory,
+    farLayerOverride,
+    midLayerOverride,
+    roadsideTextureOverride,
     locationMeta,
   ]);
 
@@ -1044,6 +996,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       sourceOrigin,
       finishPointsType,
       finishKomCategory: finishPointsType === 'kom' ? finishKomCategory : undefined,
+      farLayerOverride: farLayerOverride || undefined,
+      midLayerOverride: midLayerOverride || undefined,
+      roadsideTextureOverride: roadsideTextureOverride || undefined,
       ...(locationMeta
         ? {
             startLocation: locationMeta.startLocation,
@@ -2505,16 +2460,18 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Background Imagery Selector */}
-                    <div className="space-y-2">
+                    {/* Background Imagery & Scenery Preset Selector */}
+                    <div className="space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <label className="text-xs text-[#00E5FF] font-bold">
-                          Background Imagery &amp; Scenery
+                          Scenery Preset (9 Core Biomes + 3 Regional Mixes)
                         </label>
                         <button
                           type="button"
                           onClick={() =>
-                            handleApplyThemeToAll(currentSector.theme || dominantTheme)
+                            handleApplyThemeToAll(
+                              normalizeSceneryPresetId(currentSector.theme || dominantTheme)
+                            )
                           }
                           className="text-xs text-[#FFD700] hover:text-[#FFE44D] underline cursor-pointer whitespace-nowrap"
                         >
@@ -2524,7 +2481,9 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                         {THEME_OPTIONS.map((opt) => {
-                          const activeTheme = currentSector.theme || dominantTheme;
+                          const activeTheme = normalizeSceneryPresetId(
+                            currentSector.theme || dominantTheme
+                          );
                           const isActive = activeTheme === opt.id;
                           return (
                             <button
@@ -2566,6 +2525,135 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           );
                         })}
                       </div>
+
+                      {/* Manual Mix-and-Match Layer & Roadside Overrides */}
+                      {(() => {
+                        const activePreset = getSceneryPreset(
+                          currentSector.theme || dominantTheme
+                        );
+                        const hasOverrides = Boolean(
+                          farLayerOverride || midLayerOverride || roadsideTextureOverride
+                        );
+                        return (
+                          <div className="bg-[#0B0F1A] border border-[#2C3B59] p-3 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="text-xs font-bold text-[#FFD700]">
+                                  Mix-and-Match Layer &amp; Roadside Overrides (Optional)
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  Override individual parallax PNG layers or lock a specific roadside grass/verge texture across the entire course.
+                                </div>
+                              </div>
+                              {hasOverrides && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFarLayerOverride('');
+                                    setMidLayerOverride('');
+                                    setRoadsideTextureOverride('');
+                                    setSaveNotice(null);
+                                  }}
+                                  className="text-xs text-[#00E5FF] hover:underline cursor-pointer whitespace-nowrap"
+                                >
+                                  Reset to Preset Defaults
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              {/* Far Layer Override */}
+                              <div>
+                                <label
+                                  htmlFor="route-far-layer-override"
+                                  className="block text-[11px] text-slate-300 font-bold mb-1"
+                                >
+                                  Far Background Layer
+                                </label>
+                                <select
+                                  id="route-far-layer-override"
+                                  value={farLayerOverride}
+                                  onChange={(e) => {
+                                    userEditedSceneryRef.current = true;
+                                    setFarLayerOverride(e.target.value);
+                                    setSaveNotice(null);
+                                  }}
+                                  className="w-full bg-[#121824] border border-[#3A4D73] text-slate-100 text-xs px-2 py-1.5 focus:outline-none focus:border-[#00E5FF]"
+                                >
+                                  <option value="">
+                                    Preset Default ({activePreset.farLayer.replace('/assets/', '')})
+                                  </option>
+                                  {FAR_LAYER_OPTIONS.map((layer) => (
+                                    <option key={layer.path} value={layer.path}>
+                                      {layer.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              {/* Mid Layer Override */}
+                              <div>
+                                <label
+                                  htmlFor="route-mid-layer-override"
+                                  className="block text-[11px] text-slate-300 font-bold mb-1"
+                                >
+                                  Midground Layer
+                                </label>
+                                <select
+                                  id="route-mid-layer-override"
+                                  value={midLayerOverride}
+                                  onChange={(e) => {
+                                    userEditedSceneryRef.current = true;
+                                    setMidLayerOverride(e.target.value);
+                                    setSaveNotice(null);
+                                  }}
+                                  className="w-full bg-[#121824] border border-[#3A4D73] text-slate-100 text-xs px-2 py-1.5 focus:outline-none focus:border-[#00E5FF]"
+                                >
+                                  <option value="">
+                                    Preset Default ({activePreset.midLayer.replace('/assets/', '')})
+                                  </option>
+                                  {MID_LAYER_OPTIONS.map((layer) => (
+                                    <option key={layer.path} value={layer.path}>
+                                      {layer.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              {/* Roadside Texture Override */}
+                              <div>
+                                <label
+                                  htmlFor="route-roadside-texture-override"
+                                  className="block text-[11px] text-slate-300 font-bold mb-1"
+                                >
+                                  Roadside Texture (Locked)
+                                </label>
+                                <select
+                                  id="route-roadside-texture-override"
+                                  value={roadsideTextureOverride}
+                                  onChange={(e) => {
+                                    userEditedSceneryRef.current = true;
+                                    setRoadsideTextureOverride(
+                                      e.target.value as RoadsideTextureId | ''
+                                    );
+                                    setSaveNotice(null);
+                                  }}
+                                  className="w-full bg-[#121824] border border-[#3A4D73] text-slate-100 text-xs px-2 py-1.5 focus:outline-none focus:border-[#00E5FF]"
+                                >
+                                  <option value="">
+                                    Preset Default ({activePreset.roadsideTexture})
+                                  </option>
+                                  {ROADSIDE_TEXTURE_OPTIONS.map((tex) => (
+                                    <option key={tex.id} value={tex.id}>
+                                      {tex.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 )}

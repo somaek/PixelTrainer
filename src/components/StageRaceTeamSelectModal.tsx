@@ -242,7 +242,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#2C3B59] mb-3 flex-shrink-0">
             <div className="min-w-0">
               <div className="font-pixel text-[11px] text-[#00E5FF] uppercase tracking-widest">
-                ★ STAGE RACE · STEP 3 OF 4: TEAM SELECT ·{' '}
+                ★ STAGE RACE · STEP 2 OF 3: TEAM &amp; RIDER SELECT ·{' '}
                 {tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} ★
               </div>
               <h2 className="font-pixel text-[18px] sm:text-[21px] text-[#FFD700] truncate">

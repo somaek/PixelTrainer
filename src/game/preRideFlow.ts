@@ -1,0 +1,269 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  BluetoothTelemetryState,
+  CourseRoute,
+  DifficultyLevel,
+  GroupRideSelection,
+  StageJob,
+  StageRaceSaveData,
+  StageRaceTeamSelection,
+  TourDivision,
+} from './types.ts';
+import { SavedSingleRideData } from './savedEvents.ts';
+import {
+  getResolvedPlayerRiderIdInSelection,
+  PelotonMakeup,
+} from './roster.ts';
+
+export type PendingLaunchReturnTarget =
+  | 'single-rider'
+  | 'briefing'
+  | 'saved-rides'
+  | 'title';
+
+export type PendingRideLaunch =
+  | {
+      kind: 'single-individual';
+      playerRiderId: string;
+      route: CourseRoute;
+      pelotonSize: number;
+      makeup: Exclude<PelotonMakeup, 'team' | 'world-championships' | 'group-ride'>;
+      difficulty: DifficultyLevel;
+      division: TourDivision;
+      returnTo: 'single-rider';
+    }
+  | {
+      kind: 'single-team';
+      playerRiderId: string;
+      route: CourseRoute;
+      pelotonSize: number;
+      difficulty: DifficultyLevel;
+      division: TourDivision;
+      customTeamSelection: StageRaceTeamSelection;
+      stageJobs: Record<string, StageJob>;
+      returnTo: 'briefing';
+    }
+  | {
+      kind: 'world-championships';
+      playerRiderId: string;
+      route: CourseRoute;
+      pelotonSize: number;
+      difficulty: DifficultyLevel;
+      division: TourDivision;
+      customTeamSelection: StageRaceTeamSelection;
+      stageJobs: Record<string, StageJob>;
+      returnTo: 'briefing';
+    }
+  | {
+      kind: 'group-ride';
+      playerRiderId: string;
+      route: CourseRoute;
+      pelotonSize: number;
+      difficulty: DifficultyLevel;
+      division: TourDivision;
+      groupRideSelection: GroupRideSelection;
+      returnTo: 'briefing';
+    }
+  | {
+      kind: 'stage-race-stage';
+      saveData: StageRaceSaveData;
+      route: CourseRoute;
+      division: TourDivision;
+      stageJobs: Record<string, StageJob>;
+      source: 'new-tour' | 'next-stage' | 'resume-between' | 'restart-stage';
+      returnTo: 'briefing';
+    }
+  | {
+      kind: 'resume-stage-race-mid';
+      saveData: StageRaceSaveData;
+      route: CourseRoute;
+      division: TourDivision;
+      returnTo: 'saved-rides';
+    }
+  | {
+      kind: 'resume-single-ride';
+      ride: SavedSingleRideData;
+      route: CourseRoute;
+      division: TourDivision;
+      returnTo: 'saved-rides';
+    };
+
+export interface PendingLaunchSummary {
+  stepBadgeLabel: string;
+  modeLabel: string;
+  isResume: boolean;
+  playerRiderId: string;
+  division: TourDivision;
+  route: CourseRoute;
+  fieldSummary: string;
+  stageLabel?: string;
+  resumeProgressLabel?: string;
+}
+
+/**
+ * Auto-skip rule: open the Start-Line Bluetooth Pairing screen ONLY when
+ * no smart trainer is currently connected. Whenever a trainer is already
+ * connected, skip directly into the ride across new races, next stages,
+ * and resumed saves.
+ */
+export function shouldOpenStartLinePairing(
+  bleState: Pick<BluetoothTelemetryState, 'trainerStatus'>
+): boolean {
+  return bleState.trainerStatus !== 'connected';
+}
+
+/**
+ * After selecting Course (Step 1) and Race Type & Difficulty (Step 2) in
+ * Single Race, Team Race and World Championships jump straight to the
+ * Squad & Tactics Briefing (which already selects team, squad, and rider),
+ * while solo modes go to Rider Select (Step 3).
+ */
+export function getSingleRaceNextStepAfterConditions(
+  makeup: PelotonMakeup
+): 'rider' | 'briefing' {
+  if (makeup === 'team' || makeup === 'world-championships') {
+    return 'briefing';
+  }
+  return 'rider';
+}
+
+function getIndividualMakeupLabel(
+  makeup: Exclude<PelotonMakeup, 'team' | 'world-championships' | 'group-ride'>
+): string {
+  switch (makeup) {
+    case 'grand-tour':
+      return 'Single Race · Grand Tour';
+    case 'rivals':
+      return 'Single Race · Phenotype Rivals';
+    case 'national-championships':
+      return 'National Championships';
+    case 'random':
+    default:
+      return 'Single Race · Random Mix';
+  }
+}
+
+export function resolvePendingLaunchSummary(
+  launch: PendingRideLaunch
+): PendingLaunchSummary {
+  switch (launch.kind) {
+    case 'single-individual':
+      return {
+        stepBadgeLabel: '★ FINAL STEP · START LINE & BLUETOOTH PAIRING ★',
+        modeLabel: getIndividualMakeupLabel(launch.makeup),
+        isResume: false,
+        playerRiderId: launch.playerRiderId,
+        division: launch.division,
+        route: launch.route,
+        fieldSummary: `${launch.pelotonSize} riders · ${launch.difficulty.toUpperCase()}`,
+      };
+
+    case 'single-team':
+      return {
+        stepBadgeLabel: '★ FINAL STEP · START LINE & BLUETOOTH PAIRING ★',
+        modeLabel: `Team Race · ${launch.customTeamSelection.teamName}`,
+        isResume: false,
+        playerRiderId: launch.playerRiderId,
+        division: launch.division,
+        route: launch.route,
+        fieldSummary: `${launch.pelotonSize} riders (${Math.round(launch.pelotonSize / 5)} teams) · ${launch.difficulty.toUpperCase()}`,
+      };
+
+    case 'world-championships':
+      return {
+        stepBadgeLabel: '★ FINAL STEP · START LINE & BLUETOOTH PAIRING ★',
+        modeLabel: `World Championships · ${launch.customTeamSelection.teamName}`,
+        isResume: false,
+        playerRiderId: launch.playerRiderId,
+        division: launch.division,
+        route: launch.route,
+        fieldSummary: `${launch.pelotonSize} riders · ${launch.difficulty.toUpperCase()}`,
+      };
+
+    case 'group-ride':
+      return {
+        stepBadgeLabel: '★ FINAL STEP · START LINE & BLUETOOTH PAIRING ★',
+        modeLabel: `Training Ride · ${launch.groupRideSelection.teamName}`,
+        isResume: false,
+        playerRiderId: launch.playerRiderId,
+        division: launch.division,
+        route: launch.route,
+        fieldSummary: `${launch.pelotonSize} ${launch.pelotonSize === 1 ? 'rider' : 'riders'} · Paceline`,
+      };
+
+    case 'stage-race-stage': {
+      const stageNum = Math.min(
+        launch.saveData.currentStageIndex + 1,
+        Math.max(1, launch.saveData.tour.stages.length)
+      );
+      const totalStages = Math.max(1, launch.saveData.tour.stages.length);
+      const riderId =
+        (launch.saveData.teamSelection
+          ? getResolvedPlayerRiderIdInSelection(launch.saveData.teamSelection)
+          : '') ||
+        launch.saveData.focusedRiderId ||
+        launch.saveData.playerRiderId;
+      return {
+        stepBadgeLabel: `★ FINAL STEP · STAGE ${stageNum}/${totalStages} START LINE & PAIRING ★`,
+        modeLabel: `Stage Race · ${launch.saveData.tour.name}`,
+        isResume: launch.source === 'resume-between',
+        playerRiderId: riderId,
+        division: launch.division,
+        route: launch.route,
+        stageLabel: `Stage ${stageNum} of ${totalStages}`,
+        fieldSummary: `${launch.saveData.lockedRoster.length} riders · ${launch.saveData.difficulty.toUpperCase()}`,
+      };
+    }
+
+    case 'resume-stage-race-mid': {
+      const stageNum = Math.min(
+        launch.saveData.currentStageIndex + 1,
+        Math.max(1, launch.saveData.tour.stages.length)
+      );
+      const totalStages = Math.max(1, launch.saveData.tour.stages.length);
+      const riderId =
+        launch.saveData.focusedRiderId ||
+        launch.saveData.playerRiderId ||
+        launch.saveData.lockedRoster[0]?.id ||
+        '';
+      const playerSnap =
+        launch.saveData.midStageSnapshot?.riders.find((r) => r.id === riderId) ||
+        launch.saveData.midStageSnapshot?.riders[0];
+      const kmDone = playerSnap ? (playerSnap.distance / 1000).toFixed(1) : '0.0';
+      return {
+        stepBadgeLabel: `★ RESUME STAGE ${stageNum}/${totalStages} · PAIR BLUETOOTH ★`,
+        modeLabel: `Stage Race · ${launch.saveData.tour.name}`,
+        isResume: true,
+        playerRiderId: riderId,
+        division: launch.division,
+        route: launch.route,
+        stageLabel: `Stage ${stageNum} of ${totalStages}`,
+        resumeProgressLabel: `Resuming at ${kmDone} / ${launch.route.totalDistanceKm} km`,
+        fieldSummary: `${launch.saveData.lockedRoster.length} riders · ${launch.saveData.difficulty.toUpperCase()}`,
+      };
+    }
+
+    case 'resume-single-ride': {
+      const playerSnap =
+        launch.ride.snapshot.riders.find((r) => r.id === launch.ride.playerRiderId) ||
+        launch.ride.snapshot.riders[0];
+      const kmDone = playerSnap ? (playerSnap.distance / 1000).toFixed(1) : '0.0';
+      const isTraining =
+        launch.ride.kind === 'training-ride' || launch.ride.makeup === 'group-ride';
+      return {
+        stepBadgeLabel: '★ RESUME SAVED RIDE · PAIR BLUETOOTH ★',
+        modeLabel: isTraining ? 'Saved Training Ride' : 'Saved Single Race',
+        isResume: true,
+        playerRiderId: launch.ride.playerRiderId,
+        division: launch.division,
+        route: launch.route,
+        resumeProgressLabel: `Resuming at ${kmDone} / ${launch.route.totalDistanceKm} km`,
+        fieldSummary: `${launch.ride.lockedRoster.length} riders · ${launch.ride.difficulty.toUpperCase()}`,
+      };
+    }
+  }
+}

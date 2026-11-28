@@ -4,10 +4,10 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import logoImg from './assets/logo.png';
 import {
   BannerCrossingRecord,
   BluetoothTelemetryState,
+  BreakawayCoopChoice,
   CourseRoute,
   DifficultyLevel,
   GroupRideSelection,
@@ -109,6 +109,20 @@ import {
 import { soundManager } from './game/audio.ts';
 import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
 import { RaceHudOverlays } from './components/RaceHudOverlays.tsx';
+import { TargetWattageMeterHud } from './components/TargetWattageMeterHud.tsx';
+import { BreakawayCoopBanner } from './components/BreakawayCoopBanner.tsx';
+import {
+  BreakawayCoopSessionState,
+  applyPlayerBreakawayCoopChoice,
+  createInitialBreakawayCoopSession,
+  dismissBreakawayCoopBanner,
+  stepBreakawayCoopSession,
+} from './game/breakawayCoop.ts';
+import {
+  evaluatePlayerPullAndMeterState,
+  stepPlayerPullInZoneStats,
+  triggerPlayerRotateOff,
+} from './game/playerPullRotation.ts';
 import { RiderDrawer } from './components/RiderDrawer.tsx';
 import { PauseModal, VictoryModal } from './components/Modals.tsx';
 import { RouteEditorModal } from './components/RouteEditorModal.tsx';
@@ -122,8 +136,14 @@ import { TourResultsModal } from './components/TourResultsModal.tsx';
 import { TeamControlSidebar } from './components/TeamControlSidebar.tsx';
 import { TeamBriefingModal } from './components/TeamBriefingModal.tsx';
 import { TrainerSetupModal } from './components/TrainerSetupModal.tsx';
-import { NewRideModeModal, NewRideMode } from './components/NewRideModeModal.tsx';
+import { StartLinePairingModal } from './components/StartLinePairingModal.tsx';
 import { SavedRidesModal } from './components/SavedRidesModal.tsx';
+import {
+  getSingleRaceNextStepAfterConditions,
+  PendingRideLaunch,
+  resolvePendingLaunchSummary,
+  shouldOpenStartLinePairing,
+} from './game/preRideFlow.ts';
 import { bluetoothCyclingManager } from './game/bluetooth.ts';
 import {
   computeSmoothedPower,
@@ -136,16 +156,21 @@ import { buildDrivetrainScalingSummary } from './game/drivetrain.ts';
 import {
   buildDefaultGroupRideSelection,
   buildDefaultStageRaceTeamSelection,
+  buildDefaultWorldChampionshipsTeamSelection,
   clampTeamRaceCount,
+  clampWorldChampionshipsPelotonSize,
   createCustomTeamPeloton,
   createConfiguredPeloton,
+  createWorldChampionshipsPeloton,
   findProRiderById,
+  getCountryFlag,
   getDefaultPlayerRiderId,
   getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
   inferDivisionFromRiderId,
   PelotonMakeup,
 } from './game/roster.ts';
+import { getNationalTeamDisplayName } from './game/nationalTeams.ts';
 import {
   analyzeStageProfile,
   applyStageJobsToPeloton,
@@ -154,6 +179,15 @@ import {
 import {
   evaluatePlayerDomestiqueDsOrder,
 } from './game/domestiqueOrders.ts';
+import {
+  MANUAL_WATTS_KEYBOARD_NUDGE,
+  SimPowerControlMode,
+  canIssueTeamOrders,
+  clampManualSimWatts,
+  consumePlayerGel,
+  isPlayerDomestiqueMode,
+  resolveManualSimPower,
+} from './game/simManualControl.ts';
 import {
   KOM_CATEGORY_LABELS,
   applyUciThreeSecondRule,
@@ -221,6 +255,13 @@ type BriefingContext =
       mode: 'single-team';
       route: CourseRoute;
       difficulty: DifficultyLevel;
+      source: 'wizard' | 'restart';
+    }
+  | {
+      mode: 'world-championships';
+      route: CourseRoute;
+      difficulty: DifficultyLevel;
+      pelotonSize: number;
       source: 'wizard' | 'restart';
     }
   | {
@@ -333,12 +374,15 @@ export default function App() {
   });
   const [wizardFlow, setWizardFlow] = useState<WizardFlow>('none');
   const [wizardStep, setWizardStep] = useState<WizardStep>('none');
-  const [isNewRideModeModalOpen, setIsNewRideModeModalOpen] = useState<boolean>(false);
+  const [pendingRideLaunch, setPendingRideLaunch] = useState<PendingRideLaunch | null>(null);
+  const pendingBriefingSnapshotRef = useRef<BriefingContext | null>(null);
   const [isSavedRidesModalOpen, setIsSavedRidesModalOpen] = useState<boolean>(false);
   const [isTrainingCourseOverrideOpen, setIsTrainingCourseOverrideOpen] = useState<boolean>(false);
   const [briefingContext, setBriefingContext] = useState<BriefingContext | null>(null);
   const singleTeamSelectionRef = useRef<StageRaceTeamSelection | null>(null);
   const singleTeamJobsRef = useRef<Record<string, StageJob>>({});
+  const worldChampSelectionRef = useRef<StageRaceTeamSelection | null>(null);
+  const worldChampJobsRef = useRef<Record<string, StageJob>>({});
   const groupRideSelectionRef = useRef<GroupRideSelection | null>(null);
   const [isStandaloneRosterOpen, setIsStandaloneRosterOpen] = useState<boolean>(false);
   const [isStandaloneRouteSelectOpen, setIsStandaloneRouteSelectOpen] = useState<boolean>(false);
@@ -372,6 +416,10 @@ export default function App() {
     }
   }, []);
   const handleSetTeamOrder = useCallback((order: TeamOrder) => {
+    const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
+    if (activePlayer && !canIssueTeamOrders(activePlayer)) {
+      return;
+    }
     soundManager.playClick();
     setPlayerTeamOrder(order);
     playerTeamOrderRef.current = order;
@@ -438,6 +486,85 @@ export default function App() {
     setSimSpeed(speed);
   }, []);
 
+  const [simPowerMode, setSimPowerMode] = useState<SimPowerControlMode>('ai-auto');
+  const simPowerModeRef = useRef<SimPowerControlMode>('ai-auto');
+  const [simTargetWatts, setSimTargetWatts] = useState<number>(250);
+  const simTargetWattsRef = useRef<number>(250);
+  const lastManualBonkWarnSecRef = useRef<number>(-999);
+
+  const handleSetSimPowerMode = useCallback((mode: SimPowerControlMode) => {
+    if (bleStateRef.current.trainerStatus === 'connected') return;
+    soundManager.playClick();
+    simPowerModeRef.current = mode;
+    setSimPowerMode(mode);
+    const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
+    if (activePlayer) {
+      if (mode === 'manual') {
+        activePlayer.controlMode = 'manual';
+        const seededWatts = clampManualSimWatts(
+          Math.round(activePlayer.power || activePlayer.criticalPower * 0.75),
+          activePlayer.maxSprintPower
+        );
+        simTargetWattsRef.current = seededWatts;
+        setSimTargetWatts(seededWatts);
+      } else {
+        activePlayer.controlMode = 'tactical';
+      }
+    }
+  }, []);
+
+  const handleSetSimTargetWatts = useCallback((watts: number) => {
+    if (bleStateRef.current.trainerStatus === 'connected') return;
+    const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
+    const maxSprint = activePlayer?.maxSprintPower ?? 1200;
+    const clamped = clampManualSimWatts(watts, maxSprint);
+    simTargetWattsRef.current = clamped;
+    setSimTargetWatts(clamped);
+    if (simPowerModeRef.current !== 'manual') {
+      simPowerModeRef.current = 'manual';
+      setSimPowerMode('manual');
+    }
+    if (activePlayer) {
+      activePlayer.controlMode = 'manual';
+    }
+  }, []);
+
+  const handleNudgeSimWatts = useCallback(
+    (deltaWatts: number) => {
+      if (bleStateRef.current.trainerStatus === 'connected') return;
+      const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
+      if (!activePlayer || activePlayer.hasFinished) return;
+      const baseWatts =
+        simPowerModeRef.current === 'manual'
+          ? simTargetWattsRef.current
+          : Math.round(activePlayer.power || 0);
+      handleSetSimTargetWatts(baseWatts + deltaWatts);
+    },
+    [handleSetSimTargetWatts]
+  );
+
+  const handlePlayerTakeGel = useCallback(() => {
+    if (bleStateRef.current.trainerStatus === 'connected') return;
+    const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
+    if (!activePlayer) return;
+    const res = consumePlayerGel(activePlayer);
+    if (!res.consumed) return;
+    soundManager.playClick();
+    setPlayerState({ ...activePlayer });
+    pushSimCommentary(
+      {
+        id: `player-gel-${Date.now()}`,
+        timestampSec: simRef.current.elapsedSeconds,
+        distanceKm: activePlayer.distance / 1000,
+        message: `🍌 Took an energy gel (+${res.restoredPercent}% Glycogen → ${Math.round(
+          res.newGlycogenPercent
+        )}%, ${res.gelsRemaining} left)${res.clearedBonk ? ' — bonk cleared!' : ''}`,
+        importance: 'normal',
+      },
+      true
+    );
+  }, []);
+
   useEffect(() => {
     return bluetoothCyclingManager.subscribe((nextBle) => {
       bleStateRef.current = nextBle;
@@ -445,6 +572,8 @@ export default function App() {
       if (nextBle.trainerStatus === 'connected') {
         simSpeedRef.current = 1;
         setSimSpeed(1);
+        simPowerModeRef.current = 'ai-auto';
+        setSimPowerMode('ai-auto');
       }
     });
   }, []);
@@ -552,6 +681,9 @@ export default function App() {
   const [stageRaceTeamSelection, setStageRaceTeamSelection] = useState<StageRaceTeamSelection>(() =>
     loadSavedTeamSelectionForDivision(tourDivision, selectedPlayerRiderId)
   );
+  const [worldChampTeamSelection, setWorldChampTeamSelection] = useState<StageRaceTeamSelection>(() =>
+    buildDefaultWorldChampionshipsTeamSelection(selectedPlayerRiderId, tourDivision, 50)
+  );
   const [groupRideSelection, setGroupRideSelection] = useState<GroupRideSelection>(() =>
     loadSavedGroupRideSelectionForDivision(tourDivision, selectedPlayerRiderId)
   );
@@ -567,6 +699,9 @@ export default function App() {
     const nextRiderId = loadSavedPlayerRiderForDivision(nextDivision);
     setSelectedPlayerRiderId(nextRiderId);
     setStageRaceTeamSelection(loadSavedTeamSelectionForDivision(nextDivision, nextRiderId));
+    setWorldChampTeamSelection(
+      buildDefaultWorldChampionshipsTeamSelection(nextRiderId, nextDivision, 50)
+    );
     setGroupRideSelection(loadSavedGroupRideSelectionForDivision(nextDivision, nextRiderId));
     singleTeamSelectionRef.current = null;
     singleTeamJobsRef.current = {};
@@ -650,6 +785,12 @@ export default function App() {
   const [elapsedSecondsState, setElapsedSecondsState] = useState<number>(0);
   const [paceCarState, setPaceCarState] = useState<NeutralPaceCarState>(simRef.current.paceCar);
   const [showLiveFinishersOverlay, setShowLiveFinishersOverlay] = useState<boolean>(false);
+  const [breakawayCoopSession, setBreakawayCoopSession] = useState<BreakawayCoopSessionState>(() =>
+    createInitialBreakawayCoopSession()
+  );
+  const breakawayCoopSessionRef = useRef<BreakawayCoopSessionState>(
+    createInitialBreakawayCoopSession()
+  );
 
   const pushSimCommentary = useCallback((item: RaceCommentary, syncState = false) => {
     simRef.current.commentary.push(item);
@@ -804,6 +945,29 @@ export default function App() {
         applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
         setPlayerTeamOrder('sit-in');
         playerTeamOrderRef.current = 'sit-in';
+      } else if (makeup === 'world-championships') {
+        const clampedWorldSize = clampWorldChampionshipsPelotonSize(
+          customSel?.worldChampPelotonSize ?? size,
+          raceDivision
+        );
+        const resolvedWorldSel =
+          customSel ||
+          worldChampSelectionRef.current ||
+          buildDefaultWorldChampionshipsTeamSelection(riderId, raceDivision, clampedWorldSize);
+        worldChampSelectionRef.current = {
+          ...resolvedWorldSel,
+          worldChampPelotonSize: clampedWorldSize,
+        };
+        initial = createWorldChampionshipsPeloton(
+          worldChampSelectionRef.current,
+          clampedWorldSize,
+          raceDivision
+        );
+        const jobsToApply = stageJobs || worldChampJobsRef.current;
+        worldChampJobsRef.current = jobsToApply;
+        applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
+        setPlayerTeamOrder('sit-in');
+        playerTeamOrderRef.current = 'sit-in';
       } else if (makeup === 'group-ride') {
         const resolvedGroupSel =
           groupSel ||
@@ -862,12 +1026,29 @@ export default function App() {
       simSpeedRef.current = 1;
       setSimSpeed(1);
 
+      const uniqueWorldNationCount =
+        makeup === 'world-championships'
+          ? new Set(initial.map((r) => (r.nationality || '').toUpperCase())).size
+          : 0;
+      const nationalChampCountryName =
+        makeup === 'national-championships'
+          ? getNationalTeamDisplayName(player.nationality || '')
+          : '';
+      const nationalChampFlag =
+        makeup === 'national-championships'
+          ? getCountryFlag(player.nationality || '')
+          : '';
+
       const startAnnouncement: RaceCommentary = {
         id: `c-start-${Date.now()}`,
         timestampSec: 0,
         distanceKm: 0,
         message: isGroupRideStart
           ? `🤝 Team Group Ride rolls out! ${initial.length} ${player.team || 'team'} ${initial.length === 1 ? 'rider' : 'riders'} rotating ${groupPullLabel} pulls on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+). Start pace: [1] Warmup / Cooldown (matches your speed).`
+          : makeup === 'world-championships'
+          ? `🌈 World Championships roll out! ${initial.length} riders across ${uniqueWorldNationCount} national teams — ${player.name} leads ${getCountryFlag(player.nationality || '')} ${player.team} on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+) [${diff.toUpperCase()}].${neutralRolloutNote} Nutrition: ${nutritionNote}.`
+          : makeup === 'national-championships'
+          ? `🥇 ${nationalChampFlag} ${nationalChampCountryName} National Championships! ${initial.length} independent ${nationalChampCountryName} pros including ${player.name} battle on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+) [${diff.toUpperCase()}].${neutralRolloutNote} Nutrition: ${nutritionNote}.`
           : `Neutralized start! ${initial.length} WorldTour riders including ${player.name} (${player.phenotype}) roll out on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+, est. ${formatDurationMinutes(routeNutrition.expectedMinutes)}) [${diff.toUpperCase()}].${neutralRolloutNote} Nutrition: ${nutritionNote}.`,
         importance: 'normal',
       };
@@ -900,12 +1081,23 @@ export default function App() {
       };
 
       player.isTrainerControlled = isTrainerConnectedAtStart;
+      player.controlMode = 'tactical';
       player.realTrainerWatts = isTrainerConnectedAtStart
         ? bleStateRef.current.rawPowerWatts
         : undefined;
       player.wPrimeBal = player.wPrimeMax;
       player.glycogenPercent = 100;
       player.isBonked = false;
+      simPowerModeRef.current = 'ai-auto';
+      setSimPowerMode('ai-auto');
+      const initialSimWatts = Math.round(player.criticalPower * 0.75);
+      simTargetWattsRef.current = initialSimWatts;
+      setSimTargetWatts(initialSimWatts);
+      lastManualBonkWarnSecRef.current = -999;
+      player.breakawayCoopChoice = undefined;
+      const resetBreakawaySession = createInitialBreakawayCoopSession();
+      breakawayCoopSessionRef.current = resetBreakawaySession;
+      setBreakawayCoopSession(resetBreakawaySession);
 
       setPlayerState({ ...player });
       setAllRidersState([...initial]);
@@ -921,7 +1113,8 @@ export default function App() {
       resetSmoothedTilt();
       powerSamplesRef.current = [];
       startFitRecordingForRide(route, player.name);
-      setIsNewRideModeModalOpen(false);
+      setPendingRideLaunch(null);
+      pendingBriefingSnapshotRef.current = null;
       setIsSavedRidesModalOpen(false);
       setIsTrainingCourseOverrideOpen(false);
       setWizardFlow('none');
@@ -1024,9 +1217,20 @@ export default function App() {
         simSpeedRef.current = 1;
         setSimSpeed(1);
         player.isTrainerControlled = isTrainerConnectedOnResume;
+        player.controlMode = 'tactical';
         player.realTrainerWatts = isTrainerConnectedOnResume
           ? bleStateRef.current.rawPowerWatts
           : undefined;
+        simPowerModeRef.current = 'ai-auto';
+        setSimPowerMode('ai-auto');
+        const resumeStageSimWatts = Math.round(player.power || player.criticalPower * 0.75);
+        simTargetWattsRef.current = resumeStageSimWatts;
+        setSimTargetWatts(resumeStageSimWatts);
+        lastManualBonkWarnSecRef.current = -999;
+        player.breakawayCoopChoice = undefined;
+        const resetBreakawaySession = createInitialBreakawayCoopSession();
+        breakawayCoopSessionRef.current = resetBreakawaySession;
+        setBreakawayCoopSession(resetBreakawaySession);
         if (isTrainerConnectedOnResume) {
           player.wPrimeBal = player.wPrimeMax;
           player.glycogenPercent = 100;
@@ -1047,7 +1251,8 @@ export default function App() {
         powerSamplesRef.current = [];
         startFitRecordingForRide(route, player.name);
         activeSavedSingleRideIdRef.current = null;
-        setIsNewRideModeModalOpen(false);
+        setPendingRideLaunch(null);
+        pendingBriefingSnapshotRef.current = null;
         setIsSavedRidesModalOpen(false);
         setIsTrainingCourseOverrideOpen(false);
         setWizardFlow('none');
@@ -1104,12 +1309,23 @@ export default function App() {
       simSpeedRef.current = 1;
       setSimSpeed(1);
       player.isTrainerControlled = isTrainerConnectedOnStage;
+      player.controlMode = 'tactical';
       player.realTrainerWatts = isTrainerConnectedOnStage
         ? bleStateRef.current.rawPowerWatts
         : undefined;
       player.wPrimeBal = player.wPrimeMax;
       player.glycogenPercent = 100;
       player.isBonked = false;
+      simPowerModeRef.current = 'ai-auto';
+      setSimPowerMode('ai-auto');
+      const freshStageSimWatts = Math.round(player.criticalPower * 0.75);
+      simTargetWattsRef.current = freshStageSimWatts;
+      setSimTargetWatts(freshStageSimWatts);
+      lastManualBonkWarnSecRef.current = -999;
+      player.breakawayCoopChoice = undefined;
+      const resetBreakawaySession = createInitialBreakawayCoopSession();
+      breakawayCoopSessionRef.current = resetBreakawaySession;
+      setBreakawayCoopSession(resetBreakawaySession);
 
       const komCount = banners.filter((b) => b.type === 'kom').length;
       const sprintCount = banners.filter((b) => b.type === 'sprint').length;
@@ -1170,7 +1386,8 @@ export default function App() {
       powerSamplesRef.current = [];
       startFitRecordingForRide(route, player.name);
       activeSavedSingleRideIdRef.current = null;
-      setIsNewRideModeModalOpen(false);
+      setPendingRideLaunch(null);
+      pendingBriefingSnapshotRef.current = null;
       setIsSavedRidesModalOpen(false);
       setIsTrainingCourseOverrideOpen(false);
       setWizardFlow('none');
@@ -1429,6 +1646,8 @@ export default function App() {
       customTeamSelection:
         !isTraining && activeRideMakeupRef.current === 'team'
           ? singleTeamSelectionRef.current || stageRaceTeamSelection
+          : !isTraining && activeRideMakeupRef.current === 'world-championships'
+          ? worldChampSelectionRef.current || worldChampTeamSelection
           : undefined,
       groupRideSelection: isTraining
         ? groupRideSelectionRef.current || groupRideSelection
@@ -1515,36 +1734,12 @@ export default function App() {
     openTourStageBriefing(active, 'next-stage');
   }, [openTourStageBriefing]);
 
-  const handleResumeSavedTourForDivision = useCallback(
-    (division: TourDivision) => {
-      const save = savedToursByDivision[division] || loadStageRace(division);
-      if (!save || save.phase === 'completed') return;
-      if (division !== tourDivision) {
-        handleChangeTourDivision(division);
-      }
-      setIsSavedRidesModalOpen(false);
-      const isMidStage = save.phase === 'mid-stage' && Boolean(save.midStageSnapshot);
-      if (isMidStage) {
-        launchTourStage(save, true);
-      } else {
-        openTourStageBriefing(save, 'resume-between');
-      }
-    },
-    [
-      savedToursByDivision,
-      tourDivision,
-      handleChangeTourDivision,
-      launchTourStage,
-      openTourStageBriefing,
-    ]
-  );
-
   const handleDiscardSavedTourForDivision = useCallback((division: TourDivision) => {
     clearStageRace(division);
     setSavedToursByDivision((prev) => ({ ...prev, [division]: null }));
   }, []);
 
-  const handleResumeSingleRide = useCallback(
+  const executeResumeSingleRide = useCallback(
     (ride: SavedSingleRideData) => {
       if (ride.division !== tourDivision) {
         handleChangeTourDivision(ride.division);
@@ -1578,6 +1773,10 @@ export default function App() {
         groupRidePullDurationRef.current = clampedPull;
       }
 
+      if (ride.makeup === 'world-championships' && ride.customTeamSelection) {
+        worldChampSelectionRef.current = ride.customTeamSelection;
+        setWorldChampTeamSelection(ride.customTeamSelection);
+      }
       const restoredRiders = restoreSavedRideRiders(ride);
       const restoredGroups = partitionPelotonGroups(restoredRiders, []);
       resetRaceCommentCooldowns(restoredRiders, ride.snapshot.elapsedSeconds);
@@ -1637,9 +1836,20 @@ export default function App() {
       simSpeedRef.current = 1;
       setSimSpeed(1);
       player.isTrainerControlled = isTrainerConnectedOnResume;
+      player.controlMode = 'tactical';
       player.realTrainerWatts = isTrainerConnectedOnResume
         ? bleStateRef.current.rawPowerWatts
         : undefined;
+      simPowerModeRef.current = 'ai-auto';
+      setSimPowerMode('ai-auto');
+      const resumeSingleSimWatts = Math.round(player.power || player.criticalPower * 0.75);
+      simTargetWattsRef.current = resumeSingleSimWatts;
+      setSimTargetWatts(resumeSingleSimWatts);
+      lastManualBonkWarnSecRef.current = -999;
+      player.breakawayCoopChoice = undefined;
+      const resetBreakawaySession = createInitialBreakawayCoopSession();
+      breakawayCoopSessionRef.current = resetBreakawaySession;
+      setBreakawayCoopSession(resetBreakawaySession);
       if (isTrainerConnectedOnResume) {
         player.wPrimeBal = player.wPrimeMax;
         player.glycogenPercent = 100;
@@ -1660,7 +1870,8 @@ export default function App() {
       powerSamplesRef.current = [];
       startFitRecordingForRide(ride.route, player.name);
       setIsSavedRidesModalOpen(false);
-      setIsNewRideModeModalOpen(false);
+      setPendingRideLaunch(null);
+      pendingBriefingSnapshotRef.current = null;
       setIsTrainingCourseOverrideOpen(false);
       setWizardFlow('none');
       setWizardStep('none');
@@ -1670,6 +1881,154 @@ export default function App() {
     },
     [tourDivision, handleChangeTourDivision, startFitRecordingForRide]
   );
+
+  const executePendingRideLaunch = useCallback(
+    (launch: PendingRideLaunch) => {
+      setPendingRideLaunch(null);
+      pendingBriefingSnapshotRef.current = null;
+      switch (launch.kind) {
+        case 'single-individual':
+          startGame({
+            playerRiderId: launch.playerRiderId,
+            route: launch.route,
+            pelotonSize: launch.pelotonSize,
+            makeup: launch.makeup,
+            difficulty: launch.difficulty,
+          });
+          return;
+        case 'single-team':
+          startGame({
+            playerRiderId: launch.playerRiderId,
+            route: launch.route,
+            pelotonSize: launch.pelotonSize,
+            makeup: 'team',
+            difficulty: launch.difficulty,
+            customTeamSelection: launch.customTeamSelection,
+            stageJobs: launch.stageJobs,
+          });
+          return;
+        case 'world-championships':
+          startGame({
+            playerRiderId: launch.playerRiderId,
+            route: launch.route,
+            pelotonSize: launch.pelotonSize,
+            makeup: 'world-championships',
+            difficulty: launch.difficulty,
+            customTeamSelection: launch.customTeamSelection,
+            stageJobs: launch.stageJobs,
+          });
+          return;
+        case 'group-ride':
+          startGame({
+            playerRiderId: launch.playerRiderId,
+            route: launch.route,
+            pelotonSize: launch.pelotonSize,
+            makeup: 'group-ride',
+            difficulty: launch.difficulty,
+            groupRideSelection: launch.groupRideSelection,
+          });
+          return;
+        case 'stage-race-stage':
+          launchTourStage(launch.saveData, false, launch.stageJobs);
+          return;
+        case 'resume-stage-race-mid':
+          launchTourStage(launch.saveData, true);
+          return;
+        case 'resume-single-ride':
+          executeResumeSingleRide(launch.ride);
+          return;
+      }
+    },
+    [startGame, launchTourStage, executeResumeSingleRide]
+  );
+
+  const requestRideLaunch = useCallback(
+    (launch: PendingRideLaunch, briefingSnapshot?: BriefingContext | null) => {
+      if (!shouldOpenStartLinePairing(bleStateRef.current)) {
+        executePendingRideLaunch(launch);
+        return;
+      }
+      pendingBriefingSnapshotRef.current =
+        launch.returnTo === 'briefing' ? briefingSnapshot ?? briefingContext : null;
+      setIsSavedRidesModalOpen(false);
+      setIsTrainingCourseOverrideOpen(false);
+      setWizardStep('none');
+      setBriefingContext(null);
+      setPendingRideLaunch(launch);
+    },
+    [briefingContext, executePendingRideLaunch]
+  );
+
+  const handleResumeSavedTourForDivision = useCallback(
+    (division: TourDivision) => {
+      const save = savedToursByDivision[division] || loadStageRace(division);
+      if (!save || save.phase === 'completed') return;
+      if (division !== tourDivision) {
+        handleChangeTourDivision(division);
+      }
+      setIsSavedRidesModalOpen(false);
+      const isMidStage = save.phase === 'mid-stage' && Boolean(save.midStageSnapshot);
+      if (isMidStage) {
+        const stageIdx = Math.min(
+          Math.max(0, save.currentStageIndex),
+          Math.max(0, save.tour.stages.length - 1)
+        );
+        const stageRoute = save.tour.stages[stageIdx]?.route || activeRoute;
+        requestRideLaunch({
+          kind: 'resume-stage-race-mid',
+          saveData: save,
+          route: stageRoute,
+          division,
+          returnTo: 'saved-rides',
+        });
+      } else {
+        openTourStageBriefing(save, 'resume-between');
+      }
+    },
+    [
+      savedToursByDivision,
+      tourDivision,
+      activeRoute,
+      handleChangeTourDivision,
+      requestRideLaunch,
+      openTourStageBriefing,
+    ]
+  );
+
+  const handleResumeSingleRide = useCallback(
+    (ride: SavedSingleRideData) => {
+      if (ride.division !== tourDivision) {
+        handleChangeTourDivision(ride.division);
+      }
+      requestRideLaunch({
+        kind: 'resume-single-ride',
+        ride,
+        route: ride.route,
+        division: ride.division,
+        returnTo: 'saved-rides',
+      });
+    },
+    [tourDivision, handleChangeTourDivision, requestRideLaunch]
+  );
+
+  const handleBackFromStartLinePairing = useCallback(() => {
+    const launch = pendingRideLaunch;
+    setPendingRideLaunch(null);
+    if (!launch) return;
+    if (launch.returnTo === 'single-rider') {
+      setWizardFlow('single-race');
+      setWizardStep('rider');
+      return;
+    }
+    if (launch.returnTo === 'briefing' && pendingBriefingSnapshotRef.current) {
+      setBriefingContext(pendingBriefingSnapshotRef.current);
+      pendingBriefingSnapshotRef.current = null;
+      return;
+    }
+    if (launch.returnTo === 'saved-rides') {
+      setIsSavedRidesModalOpen(true);
+    }
+  }, [pendingRideLaunch]);
 
   const handleDeleteSingleRide = useCallback((rideId: string) => {
     const next = deleteSavedSingleRide(rideId);
@@ -1832,6 +2191,80 @@ export default function App() {
     setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
   }, [pushSimCommentary]);
 
+  const handleTriggerPlayerRotateOff = useCallback(() => {
+    const player = simRef.current.riders.find((r) => r.isPlayer);
+    if (!player || player.hasFinished) return;
+
+    const result = triggerPlayerRotateOff({
+      player,
+      allRiders: simRef.current.riders,
+      groups: simRef.current.groups,
+      groupRidePullDurationSec: groupRidePullDurationRef.current,
+    });
+
+    soundManager.playClick();
+    pushSimCommentary(
+      {
+        id: `rotate-off-${Date.now()}`,
+        timestampSec: simRef.current.elapsedSeconds,
+        distanceKm: player.distance / 1000,
+        message: result.message,
+        importance: 'normal',
+      },
+      true
+    );
+
+    setPlayerState({ ...player });
+    setAllRidersState([...simRef.current.riders]);
+    setGroupsState([...simRef.current.groups]);
+    setCommentaryState([...simRef.current.commentary]);
+    setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
+  }, [pushSimCommentary]);
+
+  const handleSelectBreakawayCoopChoice = useCallback(
+    (choice: BreakawayCoopChoice) => {
+      const player = simRef.current.riders.find((r) => r.isPlayer);
+      if (!player || player.hasFinished) return;
+
+      soundManager.playClick();
+      const nextSession = applyPlayerBreakawayCoopChoice({
+        session: breakawayCoopSessionRef.current,
+        choice,
+        player,
+        allRiders: simRef.current.riders,
+        groups: simRef.current.groups,
+      });
+      breakawayCoopSessionRef.current = nextSession;
+      setBreakawayCoopSession({ ...nextSession });
+
+      pushSimCommentary(
+        {
+          id: `breakaway-coop-${Date.now()}`,
+          timestampSec: simRef.current.elapsedSeconds,
+          distanceKm: player.distance / 1000,
+          message:
+            choice === 'pull'
+              ? '🔄 Breakaway stance -> Taking Pulls (sharing turns to maintain harmony)'
+              : '🛡️ Breakaway stance -> Sitting In (conserving energy; group harmony may drop)',
+          importance: 'normal',
+        },
+        true
+      );
+
+      setPlayerState({ ...player });
+      setAllRidersState([...simRef.current.riders]);
+      setGroupsState([...simRef.current.groups]);
+    },
+    [pushSimCommentary]
+  );
+
+  const handleDismissBreakawayCoopBanner = useCallback(() => {
+    soundManager.playClick();
+    const nextSession = dismissBreakawayCoopBanner(breakawayCoopSessionRef.current);
+    breakawayCoopSessionRef.current = nextSession;
+    setBreakawayCoopSession({ ...nextSession });
+  }, []);
+
   // Zoom controls helper callbacks
   const handleZoomIn = useCallback(() => {
     setZoom((prev) => Math.min(2.5, Math.round((prev + 0.2) * 10) / 10));
@@ -1876,7 +2309,7 @@ export default function App() {
           gameState === 'title' &&
           wizardStep === 'none' &&
           !briefingContext &&
-          !isNewRideModeModalOpen &&
+          !pendingRideLaunch &&
           !isSavedRidesModalOpen &&
           !isRouteEditorOpen &&
           !isStandaloneRosterOpen &&
@@ -1910,23 +2343,50 @@ export default function App() {
             handleSetTeamOrder(groupOrder);
           }
         } else {
-          const raceOrderMap: Record<string, TeamOrder | undefined> = {
-            '1': 'work',
-            '2': 'sit-in',
-            '3': 'chase',
-            '4': 'break',
-          };
-          const raceOrder = raceOrderMap[digit];
-          if (raceOrder) {
-            handleSetTeamOrder(raceOrder);
+          const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
+          if (canIssueTeamOrders(activePlayer)) {
+            const raceOrderMap: Record<string, TeamOrder | undefined> = {
+              '1': 'work',
+              '2': 'sit-in',
+              '3': 'chase',
+              '4': 'break',
+            };
+            const raceOrder = raceOrderMap[digit];
+            if (raceOrder) {
+              handleSetTeamOrder(raceOrder);
+            }
           }
         }
+      } else if (
+        e.code === 'ArrowUp' &&
+        gameState === 'playing' &&
+        bleStateRef.current.trainerStatus !== 'connected'
+      ) {
+        e.preventDefault();
+        handleNudgeSimWatts(MANUAL_WATTS_KEYBOARD_NUDGE);
+      } else if (
+        e.code === 'ArrowDown' &&
+        gameState === 'playing' &&
+        bleStateRef.current.trainerStatus !== 'connected'
+      ) {
+        e.preventDefault();
+        handleNudgeSimWatts(-MANUAL_WATTS_KEYBOARD_NUDGE);
+      } else if (
+        e.code === 'KeyG' &&
+        gameState === 'playing' &&
+        bleStateRef.current.trainerStatus !== 'connected'
+      ) {
+        e.preventDefault();
+        handlePlayerTakeGel();
       } else if (e.code === 'KeyK' && gameState === 'playing') {
         if (bleStateRef.current.trainerStatus === 'connected') {
           handleTriggerManualLap();
         }
       } else if (e.code === 'KeyY' && gameState === 'playing') {
         handleYellToPull();
+      } else if (e.code === 'KeyO' && gameState === 'playing') {
+        e.preventDefault();
+        handleTriggerPlayerRotateOff();
       } else if (e.code === 'KeyL') {
         if (!isGroupRideField(simRef.current.riders)) {
           setIsLeaderboardOpen((prev) => !prev);
@@ -1951,7 +2411,7 @@ export default function App() {
     gameState,
     wizardStep,
     briefingContext,
-    isNewRideModeModalOpen,
+    pendingRideLaunch,
     isSavedRidesModalOpen,
     isRouteEditorOpen,
     isStandaloneRosterOpen,
@@ -1962,8 +2422,11 @@ export default function App() {
     startGame,
     pauseGame,
     handleSetTeamOrder,
+    handleNudgeSimWatts,
+    handlePlayerTakeGel,
     handleTriggerManualLap,
     handleYellToPull,
+    handleTriggerPlayerRotateOff,
     handleZoomIn,
     handleZoomOut,
     handleResetZoom,
@@ -2040,6 +2503,24 @@ export default function App() {
 
           const groups = partitionPelotonGroups(riders, simRef.current.groups);
           updateGroup1LeaderTracking(riders, groups, simDt);
+          const prevBreakawaySession = breakawayCoopSessionRef.current;
+          const simPlayerForCoop = riders.find((r) => r.isPlayer);
+          const nextBreakawaySession = stepBreakawayCoopSession(prevBreakawaySession, {
+            player: simPlayerForCoop,
+            allRiders: riders,
+            groups,
+            isNeutralized: isNeutralizedNow,
+            simDtSeconds: simDt,
+            realDtSeconds: stepPlan.subSteps > 0 ? realFrameDt / stepPlan.subSteps : 0,
+          });
+          breakawayCoopSessionRef.current = nextBreakawaySession;
+          if (
+            nextBreakawaySession.bannerVisible !== prevBreakawaySession.bannerVisible ||
+            nextBreakawaySession.inSmallGroup !== prevBreakawaySession.inSmallGroup ||
+            nextBreakawaySession.activeChoice !== prevBreakawaySession.activeChoice
+          ) {
+            setBreakawayCoopSession({ ...nextBreakawaySession });
+          }
           const wasGroupRideRegroup =
             isGroupRideNow && Boolean(riders[0]?.groupRideRegroupActive);
           updateGroupPacelines(
@@ -2049,6 +2530,38 @@ export default function App() {
             playerTeamOrderRef.current,
             groupRidePullDurationRef.current
           );
+          const simPlayerForPull = riders.find((r) => r.isPlayer);
+          if (simPlayerForPull && !simPlayerForPull.hasFinished) {
+            const simDomestiqueDsOrder =
+              simPlayerForPull.teamRole === 'domestique' && !isGroupRideNow
+                ? evaluatePlayerDomestiqueDsOrder({
+                    player: simPlayerForPull,
+                    allRiders: riders,
+                    groups,
+                    playerTeamOrder: playerTeamOrderRef.current,
+                    totalDistanceKm: liveRoute.totalDistanceKm,
+                    stageProfile: analyzeStageProfile(liveRoute),
+                    routeBanners,
+                    isNeutralized: isNeutralizedNow,
+                    neutralPaceCarWatts: simRef.current.paceCar.powerWatts,
+                    neutralRemainingKm: Math.max(
+                      0,
+                      (simRef.current.paceCar.neutralEndMeters - simPlayerForPull.distance) / 1000
+                    ),
+                  })
+                : null;
+            const simMeter = evaluatePlayerPullAndMeterState({
+              player: simPlayerForPull,
+              allRiders: riders,
+              groups,
+              teamOrder: playerTeamOrderRef.current,
+              userPowerProfile: userPowerProfileRef.current,
+              domestiqueDsOrder: simDomestiqueDsOrder,
+              isNeutralized: isNeutralizedNow,
+              fallbackRealWatts: isTrainerConnectedNow ? bleStateRef.current.rawPowerWatts : undefined,
+            });
+            stepPlayerPullInZoneStats(simPlayerForPull, simMeter, simDt);
+          }
           if (isGroupRideNow) {
             const isGroupRideRegroup = Boolean(riders[0]?.groupRideRegroupActive);
             if (!wasGroupRideRegroup && isGroupRideRegroup) {
@@ -2244,10 +2757,68 @@ export default function App() {
                 proGearingLabel: drivetrain.proGearing.label,
                 userGearingLabel: drivetrain.userGearingLabel,
               });
+            } else if (rider.isPlayer && simPowerModeRef.current === 'manual') {
+              rider.isTrainerControlled = false;
+              rider.realTrainerWatts = undefined;
+              rider.controlMode = 'manual';
+              rider.sprintElapsedSeconds = 0;
+
+              if ((rider.attackCooldown ?? 0) > 0) {
+                rider.attackCooldown = Math.max(0, (rider.attackCooldown ?? 0) - simDt);
+              }
+
+              const manualEval = resolveManualSimPower({
+                requestedWatts: simTargetWattsRef.current,
+                criticalPower: rider.criticalPower,
+                maxSprintPower: rider.maxSprintPower,
+                wPrimeBal: rider.wPrimeBal,
+                glycogenPercent: rider.glycogenPercent,
+                isBonked: rider.isBonked,
+                gradient: rider.currentGradient,
+                speedMps: rider.speed,
+                isGroupRide: isGroupRideNow,
+              });
+
+              rider.targetPower = manualEval.effectiveWatts;
+              rider.posture = manualEval.posture;
+
+              const prevPlayerRole = rider.targetRole;
+              rider.targetRole = manualEval.targetRole;
+              if (manualEval.targetRole === 'attack') {
+                rider.attackReactionTargetId = undefined;
+                if (prevPlayerRole !== 'attack' && (rider.attackCooldown ?? 0) <= 0) {
+                  rider.attackCooldown = 20;
+                  soundManager.playAttackChime();
+                  pushSimCommentary({
+                    id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                    timestampSec: simRef.current.elapsedSeconds,
+                    distanceKm: rider.distance / 1000,
+                    message: `⚡ You surged to ${Math.round(manualEval.effectiveWatts)}W! Attacking through the group!`,
+                    importance: 'attack',
+                  });
+                }
+              }
+
+              const manualPowerStep =
+                (manualEval.effectiveWatts - rider.power) * Math.min(1.0, 9.0 * simDt);
+              rider.power =
+                manualEval.effectiveWatts === 0 && rider.power < 4
+                  ? 0
+                  : Math.max(0, rider.power + manualPowerStep);
+
+              simRef.current.tacticalStatusText =
+                manualEval.capReason === 'bonked'
+                  ? `Manual Sim (${effectiveSimSpeed}x): BONKED · ${Math.round(rider.power)}W`
+                  : manualEval.capReason === 'w-prime'
+                  ? `Manual Sim (${effectiveSimSpeed}x): W' CAP · ${Math.round(rider.power)}W`
+                  : `Manual Sim (${effectiveSimSpeed}x): ${Math.round(rider.power)}W (Tgt ${manualEval.requestedWatts}W)`;
             } else {
               rider.isTrainerControlled = false;
               rider.realTrainerWatts = undefined;
-              // AI Rider decisions (rivals, AI teammates, AND chosen rider in Simulation Mode)
+              if (rider.isPlayer) {
+                rider.controlMode = 'tactical';
+              }
+              // AI Rider decisions (rivals, AI teammates, AND chosen rider in AI Auto Simulation Mode)
               const prevRole = rider.targetRole;
               const distToGoAi = Math.max(0, routeFinishMeters - rider.distance);
               if (distToGoAi <= 1200 && rider.targetRole === 'attack') {
@@ -2323,6 +2894,9 @@ export default function App() {
             const rider = riders[rIdx];
             const currentSector = riderSectors[rIdx];
             const isTrainerRiderNow = Boolean(rider.isPlayer && isTrainerConnectedNow);
+            const isManualSimPlayerNow = Boolean(
+              rider.isPlayer && !isTrainerConnectedNow && simPowerModeRef.current === 'manual'
+            );
 
             if (isTrainerRiderNow) {
               rider.isBonked = false;
@@ -2334,10 +2908,16 @@ export default function App() {
               rider.aboveCpKjBurned =
                 (rider.aboveCpKjBurned ?? 0) + (Math.max(0, realW - uCp) * simDt) / 1000;
             } else {
+              const effectiveDrainMultiplier = isManualSimPlayerNow ? 1.0 : aiDrainMultiplier;
+
               if (rider.isBonked) {
                 rider.bonkTimer -= simDt;
                 rider.power = Math.min(rider.power, rider.criticalPower * 0.65);
-                if (rider.bonkTimer <= 0 && rider.wPrimeBal > rider.wPrimeMax * 0.25) {
+                const canClearBonk =
+                  rider.bonkTimer <= 0 &&
+                  rider.wPrimeBal > rider.wPrimeMax * 0.25 &&
+                  (!isManualSimPlayerNow || rider.glycogenPercent > 0);
+                if (canClearBonk) {
                   rider.isBonked = false;
                   rider.statusEmoji = null;
                 }
@@ -2350,12 +2930,17 @@ export default function App() {
                 powerWatts: rider.power,
                 dtSeconds: simDt,
                 glycogenPercent: rider.glycogenPercent,
-                drainMultiplier: aiDrainMultiplier,
+                drainMultiplier: effectiveDrainMultiplier,
               });
 
               rider.wPrimeBal = wResult.newWPrime;
 
-              if (wResult.isDepleted && !rider.isBonked) {
+              if (isManualSimPlayerNow) {
+                // Manual AI Sim: hitting 0 W' caps output at Critical Power until recharged below 97% CP
+                if (rider.wPrimeBal <= 0 && rider.power > rider.criticalPower) {
+                  rider.power = rider.criticalPower;
+                }
+              } else if (wResult.isDepleted && !rider.isBonked) {
                 rider.isBonked = true;
                 rider.bonkTimer = 20.0;
                 rider.statusEmoji = null;
@@ -2370,13 +2955,36 @@ export default function App() {
                 currentGlycogenPercent: rider.glycogenPercent,
                 weightKg: rider.weightKg,
                 glycogenMultiplier: rider.glycogenMultiplier,
-                drainMultiplier: aiDrainMultiplier,
+                drainMultiplier: effectiveDrainMultiplier,
               });
               rider.glycogenPercent = metab.nextGlycogenPercent;
 
+              if (isManualSimPlayerNow && rider.glycogenPercent <= 0) {
+                if (!rider.isBonked) {
+                  rider.isBonked = true;
+                  rider.bonkTimer = 20.0;
+                  tryApplyDirectStatusEmoji(rider, '💧', 2.2, 30.0);
+                  if (simRef.current.elapsedSeconds - lastManualBonkWarnSecRef.current >= 25) {
+                    lastManualBonkWarnSecRef.current = simRef.current.elapsedSeconds;
+                    soundManager.playWarningBeep();
+                    pushSimCommentary({
+                      id: `manual-bonk-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                      timestampSec: simRef.current.elapsedSeconds,
+                      distanceKm: rider.distance / 1000,
+                      message:
+                        '⚠️ Hunger knock! Glycogen hit 0% — power capped at 65% CP. Take a gel [G] or hit a Feed Station!',
+                      importance: 'warning',
+                    });
+                  }
+                }
+                rider.power = Math.min(rider.power, rider.criticalPower * 0.65);
+              }
+
               if (rider.gelCooldown > 0) rider.gelCooldown = Math.max(0, rider.gelCooldown - simDt);
-              const distToGoAi = Math.max(0, routeFinishMeters - rider.distance);
-              tryConsumeAiGel(rider, distToGoAi);
+              if (!isManualSimPlayerNow) {
+                const distToGoAi = Math.max(0, routeFinishMeters - rider.distance);
+                tryConsumeAiGel(rider, distToGoAi);
+              }
             }
 
             // Heart Rate (use real BLE HRM when connected for the player rider)
@@ -2725,6 +3333,21 @@ export default function App() {
           setElapsedSecondsState(simRef.current.elapsedSeconds);
           setPaceCarState({ ...simRef.current.paceCar });
           setFitSummary(fitRecorderRef.current.getSummary());
+          setBreakawayCoopSession((prev) => {
+            const cur = breakawayCoopSessionRef.current;
+            if (
+              prev.inSmallGroup === cur.inSmallGroup &&
+              prev.bannerVisible === cur.bannerVisible &&
+              prev.activeChoice === cur.activeChoice &&
+              prev.groupSize === cur.groupSize &&
+              prev.groupHarmony === cur.groupHarmony &&
+              prev.hasPullingDomestique === cur.hasPullingDomestique &&
+              Math.ceil(prev.bannerRemainingSec) === Math.ceil(cur.bannerRemainingSec)
+            ) {
+              return prev;
+            }
+            return { ...cur };
+          });
         }
       }
 
@@ -2863,10 +3486,10 @@ export default function App() {
           {/* Logo & Subtitle */}
           <div className="flex items-center gap-2 min-w-0">
             <img
-              src={logoImg}
+              src="/assets/aistudio/chassesmall_dbd3b365.png"
               alt="Chasse Patate"
               referrerPolicy="no-referrer"
-              className="h-8 w-auto pixelated shrink-0 select-none"
+              className="h-9 w-9 sm:h-10 sm:w-10 rounded-full object-contain border border-[#2C3B59] bg-[#101722] pixelated shrink-0 select-none"
             />
             <div className="min-w-0">
               <div className="font-pixel text-sm sm:text-base text-[#FFD700] flex items-center gap-1.5 flex-wrap leading-tight">
@@ -3167,46 +3790,88 @@ export default function App() {
 
               return (
                 <div className="absolute top-1.5 inset-x-2 flex items-start justify-between gap-2 pointer-events-none z-10">
-                  {/* Left: Camera Focus & Zoom */}
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <div className="bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-[#2C3B59] flex items-center gap-1 max-w-[215px]">
-                      <span className="truncate">
-                        CAM:{' '}
-                        <b className="text-white">
-                          {allRidersState.find((r) => r.id === selectedRiderId)?.name || playerState.name}
-                        </b>
-                      </span>
-                      {selectedRiderId !== playerState.id && (
-                        <span className="text-[#00E5FF] font-bold shrink-0">(Spec)</span>
-                      )}
+                  {/* Left: Camera Focus & Zoom + Target Wattage Meter directly underneath */}
+                  <div className="flex flex-col items-start gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5">
+                      <div className="bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-[#2C3B59] flex items-center gap-1 max-w-[215px]">
+                        <span className="truncate">
+                          CAM:{' '}
+                          <b className="text-white">
+                            {allRidersState.find((r) => r.id === selectedRiderId)?.name || playerState.name}
+                          </b>
+                        </span>
+                        {selectedRiderId !== playerState.id && (
+                          <span className="text-[#00E5FF] font-bold shrink-0">(Spec)</span>
+                        )}
+                      </div>
+                      <div className="bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-[#2C3B59] flex items-center gap-1 shadow-md pointer-events-auto">
+                        <span className="text-[10px] text-[#FFD700] font-pixel mr-0.5">ZOOM</span>
+                        <button
+                          onClick={handleZoomOut}
+                          aria-label="Zoom Out"
+                          title="Zoom Out (Mouse Wheel Down, '-' or 'X')"
+                          className="w-[22px] h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-[#2C3B59] select-none cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <button
+                          onClick={handleResetZoom}
+                          aria-label="Reset Zoom"
+                          title="Reset Zoom to 100% ('0')"
+                          className="px-1.5 h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#25314B] text-[#00E5FF] font-bold border border-[#2C3B59] select-none text-[10.5px] cursor-pointer tabular-nums"
+                        >
+                          {Math.round(zoom * 100)}%
+                        </button>
+                        <button
+                          onClick={handleZoomIn}
+                          aria-label="Zoom In"
+                          title="Zoom In (Mouse Wheel Up, '+' or 'Z')"
+                          className="w-[22px] h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-[#2C3B59] select-none cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
                     </div>
-                    <div className="bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-[#2C3B59] flex items-center gap-1 shadow-md pointer-events-auto">
-                      <span className="text-[10px] text-[#FFD700] font-pixel mr-0.5">ZOOM</span>
-                      <button
-                        onClick={handleZoomOut}
-                        aria-label="Zoom Out"
-                        title="Zoom Out (Mouse Wheel Down, '-' or 'X')"
-                        className="w-[22px] h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-[#2C3B59] select-none cursor-pointer"
-                      >
-                        -
-                      </button>
-                      <button
-                        onClick={handleResetZoom}
-                        aria-label="Reset Zoom"
-                        title="Reset Zoom to 100% ('0')"
-                        className="px-1.5 h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#25314B] text-[#00E5FF] font-bold border border-[#2C3B59] select-none text-[10.5px] cursor-pointer tabular-nums"
-                      >
-                        {Math.round(zoom * 100)}%
-                      </button>
-                      <button
-                        onClick={handleZoomIn}
-                        aria-label="Zoom In"
-                        title="Zoom In (Mouse Wheel Up, '+' or 'Z')"
-                        className="w-[22px] h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-[#2C3B59] select-none cursor-pointer"
-                      >
-                        +
-                      </button>
-                    </div>
+
+                    {(() => {
+                      const activePlayerForMeter =
+                        allRidersState.find((r) => r.isPlayer) || playerState;
+                      const dsOrderForMeter =
+                        activePlayerForMeter.teamRole === 'domestique' &&
+                        !isGroupRideRider(activePlayerForMeter)
+                          ? evaluatePlayerDomestiqueDsOrder({
+                              player: activePlayerForMeter,
+                              allRiders: allRidersState,
+                              groups: groupsState,
+                              playerTeamOrder,
+                              totalDistanceKm: activeRoute.totalDistanceKm,
+                              stageProfile: analyzeStageProfile(activeRoute),
+                              routeBanners: resolveRouteBanners(activeRoute),
+                              isNeutralized: paceCarState.active,
+                              neutralPaceCarWatts: paceCarState.powerWatts,
+                              neutralRemainingKm: Math.max(
+                                0,
+                                (paceCarState.neutralEndMeters - activePlayerForMeter.distance) / 1000
+                              ),
+                            })
+                          : null;
+                      const leftPullMeter = evaluatePlayerPullAndMeterState({
+                        player: activePlayerForMeter,
+                        allRiders: allRidersState,
+                        groups: groupsState,
+                        teamOrder: playerTeamOrder,
+                        userPowerProfile,
+                        domestiqueDsOrder: dsOrderForMeter,
+                        isNeutralized: !isGroupRideRider(activePlayerForMeter) && paceCarState.active,
+                        fallbackRealWatts: isBleTrainerLive ? bleState.rawPowerWatts : undefined,
+                      });
+                      return (
+                        <TargetWattageMeterHud
+                          meter={leftPullMeter}
+                          onRotateOff={handleTriggerPlayerRotateOff}
+                        />
+                      );
+                    })()}
                   </div>
 
                   {/* Center: Two-Row Live Player Telemetry Bar + Neutralized Indicator */}
@@ -3429,6 +4094,13 @@ export default function App() {
                       </div>
                     )}
 
+                    {/* Small Breakaway Cooperation Choice Banner (upper-center sky zone) */}
+                    <BreakawayCoopBanner
+                      session={breakawayCoopSession}
+                      onChoose={handleSelectBreakawayCoopChoice}
+                      onDismiss={handleDismissBreakawayCoopBanner}
+                    />
+
                     {/* Center Radio Announcements Stack (below top center HUD, 10s independent countdowns) */}
                     {activeRadioState.length > 0 && (
                       <div
@@ -3493,7 +4165,9 @@ export default function App() {
               const userSquadRiders = allRidersState.filter(
                 (r) =>
                   r.isUserTeam ||
-                  ((Boolean(activeTourSave) || competitorMakeup === 'team') &&
+                  ((Boolean(activeTourSave) ||
+                    competitorMakeup === 'team' ||
+                    competitorMakeup === 'world-championships') &&
                     Boolean(playerState.team) &&
                     r.team === playerState.team)
               );
@@ -3525,6 +4199,17 @@ export default function App() {
                       ),
                     })
                   : null;
+              const pullMeterState = evaluatePlayerPullAndMeterState({
+                player: activePlayerRider,
+                allRiders: allRidersState,
+                groups: groupsState,
+                teamOrder: playerTeamOrder,
+                userPowerProfile,
+                domestiqueDsOrder,
+                isNeutralized: !isGroupRideRider(activePlayerRider) && paceCarState.active,
+                fallbackRealWatts:
+                  bleState.trainerStatus === 'connected' ? bleState.rawPowerWatts : undefined,
+              });
               return (
                 <>
                   <TeamControlSidebar
@@ -3536,6 +4221,7 @@ export default function App() {
                     }
                     pullDurationSec={groupRidePullDurationSec}
                     domestiqueDsOrder={domestiqueDsOrder}
+                    pullMeterState={pullMeterState}
                     onSelectControlRider={handleFocusRiderCamera}
                   />
                   <RaceHudOverlays
@@ -3545,6 +4231,7 @@ export default function App() {
                     commentary={commentaryState}
                     teamOrder={playerTeamOrder}
                     hasDomestiques={hasDomestiques}
+                    isDomestiqueMode={isPlayerDomestiqueMode(activePlayerRider)}
                     yellCooldownSec={yellCooldownSec}
                     bleState={bleState}
                     trainerProfile={userPowerProfile}
@@ -3559,9 +4246,18 @@ export default function App() {
                     elapsedSeconds={elapsedSecondsState}
                     groupRidePullDurationSec={groupRidePullDurationSec}
                     onChangeGroupRidePullDuration={handleChangeGroupRidePullDuration}
+                    pullMeterState={pullMeterState}
+                    onRotateOff={handleTriggerPlayerRotateOff}
                     onTriggerLap={
                       bleState.trainerStatus === 'connected' ? handleTriggerManualLap : undefined
                     }
+                    simPowerMode={simPowerMode}
+                    simTargetWatts={simTargetWatts}
+                    onSetSimPowerMode={handleSetSimPowerMode}
+                    onSetSimTargetWatts={handleSetSimTargetWatts}
+                    onTakeGel={handlePlayerTakeGel}
+                    breakawayCoopSession={breakawayCoopSession}
+                    onSelectBreakawayCoopChoice={handleSelectBreakawayCoopChoice}
                   />
                 </>
               );
@@ -3666,11 +4362,11 @@ export default function App() {
         );
       })()}
 
-      {/* Arcade Title Home Screen (New Ride, Continue Saved Ride, Routes, Pro Riders + BLE Strip) */}
+      {/* Arcade Title Home Screen (Direct Ride Modes + Garage & Tools Strip) */}
       {gameState === 'title' &&
         wizardStep === 'none' &&
         !briefingContext &&
-        !isNewRideModeModalOpen &&
+        !pendingRideLaunch &&
         !isSavedRidesModalOpen &&
         !isRouteEditorOpen &&
         !isStandaloneRosterOpen &&
@@ -3683,7 +4379,21 @@ export default function App() {
             <TitleHomeScreen
               tourDivision={tourDivision}
               onChangeTourDivision={handleChangeTourDivision}
-              onOpenNewRide={() => setIsNewRideModeModalOpen(true)}
+              onStartSingleRace={() => {
+                setWizardFlow('single-race');
+                if (competitorMakeup === 'group-ride') {
+                  setCompetitorMakeup('team');
+                }
+                setWizardStep('route');
+              }}
+              onStartStageRace={() => {
+                setWizardFlow('stage-race');
+                setWizardStep('stage-race-stages');
+              }}
+              onStartTrainingRide={() => {
+                setWizardFlow('training-ride');
+                setWizardStep('route');
+              }}
               onOpenSavedRides={() => setIsSavedRidesModalOpen(true)}
               savedEventsCount={activeSavedToursCount + savedSingleRides.length}
               hasUnsavedFitBackup={Boolean(savedFitBackup && savedFitBackup.records.length >= 2)}
@@ -3697,21 +4407,6 @@ export default function App() {
             />
           );
         })()}
-
-      {/* New Ride Mode Picker (Single Race, Stage Race, Training Ride) */}
-      <NewRideModeModal
-        isOpen={isNewRideModeModalOpen}
-        tourDivision={tourDivision}
-        onSelectMode={(mode: NewRideMode) => {
-          setIsNewRideModeModalOpen(false);
-          setWizardFlow(mode);
-          if (mode === 'single-race' && competitorMakeup === 'group-ride') {
-            setCompetitorMakeup('team');
-          }
-          setWizardStep('rider');
-        }}
-        onBack={() => setIsNewRideModeModalOpen(false)}
-      />
 
       {/* Continue Saved Ride & Events Modal */}
       <SavedRidesModal
@@ -3747,104 +4442,31 @@ export default function App() {
         onDismissRecoverableFit={handleDismissBackupFit}
         onStartNewRide={() => {
           setIsSavedRidesModalOpen(false);
-          setIsNewRideModeModalOpen(true);
+          setWizardFlow('single-race');
+          if (competitorMakeup === 'group-ride') {
+            setCompetitorMakeup('team');
+          }
+          setWizardStep('route');
         }}
         onClose={() => setIsSavedRidesModalOpen(false)}
       />
 
-      {/* New Ride Step 1 (Single Race / Stage Race / Training Ride): Rider Select & Pair Bluetooth */}
-      {wizardStep === 'rider' && (
-        <RiderSelectModal
-          isOpen={true}
-          tourDivision={tourDivision}
-          isWizard={true}
-          wizardStepLabel={
-            wizardFlow === 'stage-race'
-              ? 'STAGE RACE · STEP 1 OF 4: SELECT RIDER & PAIR BLUETOOTH'
-              : wizardFlow === 'training-ride'
-              ? 'TRAINING RIDE · STEP 1 OF 2: SELECT RIDER & PAIR BLUETOOTH'
-              : 'SINGLE RACE · STEP 1: SELECT RIDER & PAIR BLUETOOTH'
-          }
-          backLabel="← BACK TO MODES"
-          selectedRiderId={selectedPlayerRiderId}
-          onConfirmRider={(id) => {
-            setSelectedPlayerRiderId(id);
-            try {
-              localStorage.setItem(PLAYER_RIDER_KEYS[tourDivision], id);
-            } catch {}
-
-            if (wizardFlow === 'stage-race') {
-              if (
-                !stageRaceTeamSelection.riderIds.includes(id) ||
-                stageRaceTeamSelection.division !== tourDivision
-              ) {
-                const seeded = buildDefaultStageRaceTeamSelection(id, tourDivision);
-                const merged: StageRaceTeamSelection = {
-                  ...seeded,
-                  teamCount: clampTeamRaceCount(stageRaceTeamSelection.teamCount, tourDivision),
-                  opponentMode: stageRaceTeamSelection.opponentMode || seeded.opponentMode,
-                };
-                setStageRaceTeamSelection(merged);
-                try {
-                  localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(merged));
-                } catch {}
-              }
-              setWizardStep('stage-race-stages');
-              return;
-            }
-
-            if (wizardFlow === 'training-ride') {
-              let nextGroupSel = groupRideSelection;
-              if (
-                groupRideSelection.division !== tourDivision ||
-                !groupRideSelection.riderIds.includes(id)
-              ) {
-                nextGroupSel = buildDefaultGroupRideSelection(id, tourDivision);
-              } else if (groupRideSelection.playerRiderId !== id) {
-                nextGroupSel = {
-                  ...groupRideSelection,
-                  playerRiderId: id,
-                };
-              }
-              setGroupRideSelection(nextGroupSel);
-              try {
-                localStorage.setItem(GROUP_RIDE_KEYS[tourDivision], JSON.stringify(nextGroupSel));
-              } catch {}
-              setWizardStep('none');
-              setBriefingContext({
-                mode: 'group-ride',
-                route: activeRoute,
-                difficulty,
-                source: 'wizard',
-              });
-              return;
-            }
-
-            setWizardStep('route');
-          }}
-          onClose={() => {
-            setWizardStep('none');
-            setWizardFlow('none');
-          }}
-          onBackToHome={() => {
-            setWizardStep('none');
-            setWizardFlow('none');
-            setIsNewRideModeModalOpen(true);
-          }}
-          userPowerProfile={userPowerProfile}
-          bleState={bleState}
-          onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
-        />
-      )}
-
-      {/* Single Race Step 2: Select Course */}
-      {wizardFlow === 'single-race' && wizardStep === 'route' && (
+      {/* Single Race Step 1 & Training Ride Step 1: Select Course */}
+      {(wizardFlow === 'single-race' || wizardFlow === 'training-ride') && wizardStep === 'route' && (
         <RouteSelectStepModal
           isOpen={true}
           isWizard={true}
-          wizardBadgeLabel="★ SINGLE RACE · STEP 2: SELECT COURSE ★"
-          wizardNextLabel="CONTINUE TO RACE TYPE →"
-          backLabel="← BACK TO RIDER"
+          wizardBadgeLabel={
+            wizardFlow === 'training-ride'
+              ? '★ TRAINING RIDE · STEP 1 OF 2: SELECT COURSE ★'
+              : '★ SINGLE RACE · STEP 1: SELECT COURSE ★'
+          }
+          wizardNextLabel={
+            wizardFlow === 'training-ride'
+              ? 'NEXT: SELECT TEAM & RIDERS'
+              : 'NEXT: RACE TYPE & DIFFICULTY'
+          }
+          backLabel="TITLE MENU"
           selectedRoute={activeRoute}
           savedRoutes={savedRoutes}
           onSelectRoute={(newRoute) => {
@@ -3864,8 +4486,29 @@ export default function App() {
             setIsRouteEditorOpen(true);
           }}
           onDeleteSavedRoute={handleDeleteSavedRoute}
-          onBack={() => setWizardStep('rider')}
+          onBack={() => {
+            setWizardStep('none');
+            setWizardFlow('none');
+          }}
           onNext={() => {
+            if (wizardFlow === 'training-ride') {
+              let nextGroupSel = groupRideSelection;
+              if (groupRideSelection.division !== tourDivision) {
+                nextGroupSel = buildDefaultGroupRideSelection(selectedPlayerRiderId, tourDivision);
+                setGroupRideSelection(nextGroupSel);
+                try {
+                  localStorage.setItem(GROUP_RIDE_KEYS[tourDivision], JSON.stringify(nextGroupSel));
+                } catch {}
+              }
+              setWizardStep('none');
+              setBriefingContext({
+                mode: 'group-ride',
+                route: activeRoute,
+                difficulty,
+                source: 'wizard',
+              });
+              return;
+            }
             if (competitorMakeup === 'group-ride') {
               setCompetitorMakeup('team');
             }
@@ -3874,11 +4517,12 @@ export default function App() {
         />
       )}
 
-      {/* Single Race Step 3: Select Race Type */}
+      {/* Single Race Step 2: Select Race Type & Difficulty */}
       {wizardFlow === 'single-race' && wizardStep === 'conditions' && (
         <RaceConditionsModal
           isOpen={true}
           tourDivision={tourDivision}
+          stepBadgeLabel="★ SINGLE RACE · STEP 2: RACE TYPE & DIFFICULTY ★"
           selectedPlayerRider={selectedPlayerRider}
           activeRoute={activeRoute}
           pelotonSize={pelotonSize}
@@ -3908,49 +4552,117 @@ export default function App() {
           onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
           hideGroupRideOption={true}
           onLaunchRace={() => {
-            if (competitorMakeup === 'team') {
-              if (
-                !stageRaceTeamSelection.riderIds.includes(selectedPlayerRiderId) ||
-                stageRaceTeamSelection.division !== tourDivision
-              ) {
-                const seeded = buildDefaultStageRaceTeamSelection(
-                  selectedPlayerRiderId,
+            const nextStep = getSingleRaceNextStepAfterConditions(competitorMakeup);
+            if (nextStep === 'briefing') {
+              if (competitorMakeup === 'team') {
+                if (stageRaceTeamSelection.division !== tourDivision) {
+                  const seeded = buildDefaultStageRaceTeamSelection(
+                    selectedPlayerRiderId,
+                    tourDivision
+                  );
+                  const merged: StageRaceTeamSelection = {
+                    ...seeded,
+                    teamCount: clampTeamRaceCount(stageRaceTeamSelection.teamCount, tourDivision),
+                    opponentMode: stageRaceTeamSelection.opponentMode || seeded.opponentMode,
+                  };
+                  setStageRaceTeamSelection(merged);
+                }
+                setWizardStep('none');
+                setBriefingContext({
+                  mode: 'single-team',
+                  route: activeRoute,
+                  difficulty,
+                  source: 'wizard',
+                });
+                return;
+              }
+              if (competitorMakeup === 'world-championships') {
+                const clampedWorldSize = clampWorldChampionshipsPelotonSize(
+                  pelotonSize,
                   tourDivision
                 );
-                const merged: StageRaceTeamSelection = {
-                  ...seeded,
-                  teamCount: clampTeamRaceCount(stageRaceTeamSelection.teamCount, tourDivision),
-                  opponentMode: stageRaceTeamSelection.opponentMode || seeded.opponentMode,
-                };
-                setStageRaceTeamSelection(merged);
+                const seeded = buildDefaultWorldChampionshipsTeamSelection(
+                  selectedPlayerRiderId,
+                  tourDivision,
+                  clampedWorldSize
+                );
+                setWorldChampTeamSelection(seeded);
+                setPelotonSize(clampedWorldSize);
+                setWizardStep('none');
+                setBriefingContext({
+                  mode: 'world-championships',
+                  route: activeRoute,
+                  difficulty,
+                  pelotonSize: clampedWorldSize,
+                  source: 'wizard',
+                });
+                return;
               }
-              setWizardStep('none');
-              setBriefingContext({
-                mode: 'single-team',
-                route: activeRoute,
-                difficulty,
-                source: 'wizard',
-              });
-              return;
             }
-            startGame({
-              playerRiderId: selectedPlayerRiderId,
-              route: activeRoute,
-              pelotonSize,
-              makeup: competitorMakeup,
-              difficulty,
-            });
+            setWizardStep('rider');
           }}
         />
       )}
 
-      {/* Stage Race Step 2: Select Stage Race & Banners */}
+      {/* Single Race Step 3 (Solo Modes): Select Rider */}
+      {wizardFlow === 'single-race' && wizardStep === 'rider' && (
+        <RiderSelectModal
+          isOpen={true}
+          tourDivision={tourDivision}
+          isWizard={true}
+          wizardStepLabel="SINGLE RACE · STEP 3: SELECT YOUR RIDER"
+          wizardSubtitle={
+            competitorMakeup === 'national-championships'
+              ? 'Pick any rider from a nation with 2+ pros to set the National Championships field. Bluetooth pairing follows at the start line.'
+              : 'Pick your pro cyclist for this race. Smart Trainer pairing follows at the start line.'
+          }
+          backLabel="← BACK TO RACE TYPE"
+          confirmLabel={
+            bleState.trainerStatus === 'connected' ? 'START RACE' : 'TO START LINE'
+          }
+          requireMinCountryRiders={competitorMakeup === 'national-championships' ? 2 : undefined}
+          selectedRiderId={selectedPlayerRiderId}
+          onConfirmRider={(id) => {
+            setSelectedPlayerRiderId(id);
+            try {
+              localStorage.setItem(PLAYER_RIDER_KEYS[tourDivision], id);
+            } catch {}
+            const soloMakeup =
+              competitorMakeup === 'team' ||
+              competitorMakeup === 'world-championships' ||
+              competitorMakeup === 'group-ride'
+                ? 'grand-tour'
+                : competitorMakeup;
+            requestRideLaunch({
+              kind: 'single-individual',
+              playerRiderId: id,
+              route: activeRoute,
+              pelotonSize,
+              makeup: soloMakeup,
+              difficulty,
+              division: tourDivision,
+              returnTo: 'single-rider',
+            });
+          }}
+          onClose={() => {
+            setWizardStep('none');
+            setWizardFlow('none');
+          }}
+          onBackToHome={() => {
+            setWizardStep('conditions');
+          }}
+          userPowerProfile={userPowerProfile}
+          bleState={bleState}
+        />
+      )}
+
+      {/* Stage Race Step 1: Select Stage Race & Banners */}
       <StageRaceEditorModal
         isOpen={wizardFlow === 'stage-race' && wizardStep === 'stage-race-stages' && !isRouteEditorOpen}
         tourDivision={tourDivision}
         initialTour={tourDraft}
         savedRoutes={savedRoutes}
-        backLabel="← BACK TO RIDER"
+        backLabel="← TITLE MENU"
         onOpenStageRouteEditor={(stageId, route) => {
           setEditingTourStageId(stageId);
           setRouteToEditInBuilder(route);
@@ -3962,10 +4674,13 @@ export default function App() {
           setTourDraft(updatedTour);
           setWizardStep('stage-race-team');
         }}
-        onClose={() => setWizardStep('rider')}
+        onClose={() => {
+          setWizardStep('none');
+          setWizardFlow('none');
+        }}
       />
 
-      {/* Stage Race Step 3: Dedicated Team Select Page */}
+      {/* Stage Race Step 2: Dedicated Team & Rider Select Page */}
       <StageRaceTeamSelectModal
         isOpen={wizardFlow === 'stage-race' && wizardStep === 'stage-race-team'}
         tourDivision={tourDivision}
@@ -3986,7 +4701,7 @@ export default function App() {
         }}
       />
 
-      {/* Stage Race Step 4 (Team Tactics) / Single Team Race Step 4 / Training Ride Step 2 */}
+      {/* Stage Race Step 3 (Team Tactics) / Single Team Race Step 3 / Training Ride Step 2 */}
       {briefingContext && (
         <TeamBriefingModal
           isOpen={true}
@@ -4021,7 +4736,27 @@ export default function App() {
           teamSelection={
             briefingContext.mode === 'stage-race' && briefingContext.saveData.teamSelection
               ? briefingContext.saveData.teamSelection
+              : briefingContext.mode === 'world-championships'
+              ? worldChampTeamSelection
               : stageRaceTeamSelection
+          }
+          worldChampPelotonSize={
+            briefingContext.mode === 'world-championships'
+              ? briefingContext.pelotonSize
+              : undefined
+          }
+          onChangeWorldChampPelotonSize={
+            briefingContext.mode === 'world-championships'
+              ? (nextSize) => {
+                  const clamped = clampWorldChampionshipsPelotonSize(nextSize, tourDivision);
+                  setPelotonSize(clamped);
+                  setBriefingContext((prev) =>
+                    prev && prev.mode === 'world-championships'
+                      ? { ...prev, pelotonSize: clamped }
+                      : prev
+                  );
+                }
+              : undefined
           }
           onChangeTeamSelection={(nextSel) => {
             const activeDiv =
@@ -4029,6 +4764,10 @@ export default function App() {
                 ? inferTourDivision(briefingContext.saveData)
                 : tourDivision;
             const withDiv = { ...nextSel, division: activeDiv };
+            if (briefingContext.mode === 'world-championships') {
+              setWorldChampTeamSelection(withDiv);
+              return;
+            }
             setStageRaceTeamSelection(withDiv);
             try {
               localStorage.setItem(STAGE_TEAM_KEYS[activeDiv], JSON.stringify(withDiv));
@@ -4056,20 +4795,24 @@ export default function App() {
           initialJobs={
             briefingContext.mode === 'stage-race'
               ? briefingContext.saveData.pendingStageJobs
+              : briefingContext.mode === 'world-championships'
+              ? worldChampJobsRef.current
               : singleTeamJobsRef.current
           }
           stepBadgeLabel={
             briefingContext.mode === 'stage-race' && briefingContext.source === 'new-tour'
-              ? `★ STAGE RACE · STEP 4 OF 4: TEAM TACTICS · STAGE ${
+              ? `★ STAGE RACE · STEP 3 OF 3: TEAM TACTICS · STAGE ${
                   Math.min(
                     briefingContext.saveData.currentStageIndex + 1,
                     briefingContext.saveData.tour.stages.length
                   )
                 }/${briefingContext.saveData.tour.stages.length} ★`
               : briefingContext.mode === 'single-team'
-              ? '★ SINGLE RACE · STEP 4: SELECT TEAM & TACTICS ★'
+              ? '★ SINGLE RACE · STEP 3: SELECT TEAM & TACTICS ★'
+              : briefingContext.mode === 'world-championships'
+              ? '★ WORLD CHAMPIONSHIPS · STEP 3: NATIONAL SQUAD & TACTICS ★'
               : briefingContext.mode === 'group-ride'
-              ? '★ TRAINING RIDE · STEP 2 OF 2: TEAM SELECT & COURSE ★'
+              ? '★ TRAINING RIDE · STEP 2 OF 2: SELECT TEAM & RIDERS ★'
               : undefined
           }
           backLabel={
@@ -4078,7 +4821,7 @@ export default function App() {
                 ? '← BACK TO TEAM SELECT'
                 : '← BACK'
               : briefingContext.mode === 'group-ride'
-              ? '← BACK TO RIDER'
+              ? '← BACK TO COURSE'
               : '← BACK TO RACE TYPE'
           }
           onChangeRoute={
@@ -4090,7 +4833,7 @@ export default function App() {
             const ctx = briefingContext;
             setBriefingContext(null);
             setIsTrainingCourseOverrideOpen(false);
-            if (ctx.mode === 'single-team') {
+            if (ctx.mode === 'single-team' || ctx.mode === 'world-championships') {
               if (ctx.source === 'wizard') {
                 setWizardFlow('single-race');
                 setWizardStep('conditions');
@@ -4098,7 +4841,7 @@ export default function App() {
             } else if (ctx.mode === 'group-ride') {
               if (ctx.source === 'wizard') {
                 setWizardFlow('training-ride');
-                setWizardStep('rider');
+                setWizardStep('route');
               }
             } else {
               if (ctx.source === 'new-tour') {
@@ -4121,21 +4864,69 @@ export default function App() {
                 getResolvedPlayerRiderIdInSelection(withDiv) ||
                 withDiv.riderIds[0] ||
                 selectedPlayerRiderId;
-              startGame({
-                playerRiderId: resolvedPlayerId,
-                route: ctx.route,
-                pelotonSize: clampTeamRaceCount(withDiv.teamCount, tourDivision) * 5,
-                makeup: 'team',
-                difficulty: ctx.difficulty,
-                customTeamSelection: withDiv,
-                stageJobs: assignedJobs,
-              });
+              requestRideLaunch(
+                {
+                  kind: 'single-team',
+                  playerRiderId: resolvedPlayerId,
+                  route: ctx.route,
+                  pelotonSize: clampTeamRaceCount(withDiv.teamCount, tourDivision) * 5,
+                  difficulty: ctx.difficulty,
+                  division: tourDivision,
+                  customTeamSelection: withDiv,
+                  stageJobs: assignedJobs,
+                  returnTo: 'briefing',
+                },
+                ctx
+              );
+            } else if (ctx.mode === 'world-championships') {
+              const clampedWorldSize = clampWorldChampionshipsPelotonSize(
+                finalSelection.worldChampPelotonSize ?? ctx.pelotonSize,
+                tourDivision
+              );
+              const withDiv: StageRaceTeamSelection = {
+                ...finalSelection,
+                division: tourDivision,
+                worldChampPelotonSize: clampedWorldSize,
+              };
+              worldChampSelectionRef.current = withDiv;
+              worldChampJobsRef.current = assignedJobs;
+              setWorldChampTeamSelection(withDiv);
+              setPelotonSize(clampedWorldSize);
+              const resolvedPlayerId =
+                getResolvedPlayerRiderIdInSelection(withDiv) ||
+                withDiv.riderIds[0] ||
+                selectedPlayerRiderId;
+              requestRideLaunch(
+                {
+                  kind: 'world-championships',
+                  playerRiderId: resolvedPlayerId,
+                  route: ctx.route,
+                  pelotonSize: clampedWorldSize,
+                  difficulty: ctx.difficulty,
+                  division: tourDivision,
+                  customTeamSelection: withDiv,
+                  stageJobs: assignedJobs,
+                  returnTo: 'briefing',
+                },
+                ctx
+              );
             } else if (ctx.mode === 'stage-race') {
               const syncedSave = syncStageRaceSaveWithTeamSelection(
                 ctx.saveData,
                 finalSelection
               );
-              launchTourStage(syncedSave, false, assignedJobs);
+              requestRideLaunch(
+                {
+                  kind: 'stage-race-stage',
+                  saveData: syncedSave,
+                  route: ctx.route,
+                  division: inferTourDivision(syncedSave),
+                  stageJobs: assignedJobs,
+                  source: ctx.source,
+                  returnTo: 'briefing',
+                },
+                { ...ctx, saveData: syncedSave }
+              );
             }
           }}
           onLaunchGroupRide={(finalGroupSel) => {
@@ -4149,17 +4940,56 @@ export default function App() {
             try {
               localStorage.setItem(GROUP_RIDE_KEYS[tourDivision], JSON.stringify(withDiv));
             } catch {}
-            startGame({
-              playerRiderId: withDiv.playerRiderId || withDiv.riderIds[0] || selectedPlayerRiderId,
-              route: ctx.route,
-              pelotonSize: withDiv.riderIds.length,
-              makeup: 'group-ride',
-              difficulty: ctx.mode === 'stage-race' ? difficulty : ctx.difficulty,
-              groupRideSelection: withDiv,
-            });
+            requestRideLaunch(
+              {
+                kind: 'group-ride',
+                playerRiderId:
+                  withDiv.playerRiderId || withDiv.riderIds[0] || selectedPlayerRiderId,
+                route: ctx.route,
+                pelotonSize: withDiv.riderIds.length,
+                difficulty: ctx.mode === 'stage-race' ? difficulty : ctx.difficulty,
+                division: tourDivision,
+                groupRideSelection: withDiv,
+                returnTo: 'briefing',
+              },
+              ctx
+            );
           }}
         />
       )}
+
+      {/* Final Pre-Ride Step: Start-Line Bluetooth Pairing Modal (Auto-skipped when Trainer Connected) */}
+      {pendingRideLaunch && (() => {
+        const launchSummary = resolvePendingLaunchSummary(pendingRideLaunch);
+        const launchRider =
+          findProRiderById(launchSummary.playerRiderId, launchSummary.division) ||
+          selectedPlayerRider;
+        return (
+          <StartLinePairingModal
+            isOpen={true}
+            pendingLaunch={pendingRideLaunch}
+            rider={launchRider}
+            profile={userPowerProfile}
+            onChangeProfile={handleUpdateUserPowerProfile}
+            bleState={bleState}
+            onConnectTrainer={() => {
+              void bluetoothCyclingManager.connectTrainer();
+            }}
+            onDisconnectTrainer={() => {
+              bluetoothCyclingManager.disconnectTrainer();
+            }}
+            onConnectHr={() => {
+              void bluetoothCyclingManager.connectHeartRateMonitor();
+            }}
+            onDisconnectHr={() => {
+              bluetoothCyclingManager.disconnectHeartRateMonitor();
+            }}
+            onOpenFullTrainerSetup={() => setIsTrainerSetupOpen(true)}
+            onStartRide={() => executePendingRideLaunch(pendingRideLaunch)}
+            onBack={handleBackFromStartLinePairing}
+          />
+        );
+      })()}
 
       {/* Training Ride Course Swap Modal (opened from Training Ride Team Select "Change Course") */}
       <RouteSelectStepModal
@@ -4218,9 +5048,21 @@ export default function App() {
       <TrainerSetupModal
         isOpen={isTrainerSetupOpen}
         onClose={() => setIsTrainerSetupOpen(false)}
-        tourDivision={tourDivision}
+        tourDivision={
+          pendingRideLaunch
+            ? resolvePendingLaunchSummary(pendingRideLaunch).division
+            : tourDivision
+        }
         selectedPlayerRider={
-          gameState !== 'title'
+          pendingRideLaunch
+            ? (() => {
+                const summary = resolvePendingLaunchSummary(pendingRideLaunch);
+                return (
+                  findProRiderById(summary.playerRiderId, summary.division) ||
+                  selectedPlayerRider
+                );
+              })()
+            : gameState !== 'title'
             ? findProRiderById(playerState.id, tourDivision) || {
                 ...selectedPlayerRider,
                 name: playerState.name,
@@ -4232,7 +5074,7 @@ export default function App() {
               }
             : selectedPlayerRider
         }
-        activeRoute={activeRoute}
+        activeRoute={pendingRideLaunch ? pendingRideLaunch.route : activeRoute}
         profile={userPowerProfile}
         onChangeProfile={handleUpdateUserPowerProfile}
         bleState={bleState}
@@ -4249,7 +5091,7 @@ export default function App() {
           bluetoothCyclingManager.disconnectHeartRateMonitor();
         }}
         onOpenRiderPicker={
-          gameState === 'title'
+          gameState === 'title' && !pendingRideLaunch
             ? () => {
                 setIsTrainerSetupOpen(false);
                 setIsStandaloneRosterOpen(true);
@@ -4323,13 +5165,19 @@ export default function App() {
                 customTeamSelection:
                   competitorMakeup === 'team'
                     ? singleTeamSelectionRef.current || stageRaceTeamSelection
+                    : competitorMakeup === 'world-championships'
+                    ? worldChampSelectionRef.current || worldChampTeamSelection
                     : undefined,
                 groupRideSelection:
                   competitorMakeup === 'group-ride'
                     ? groupRideSelectionRef.current || groupRideSelection
                     : undefined,
                 stageJobs:
-                  competitorMakeup === 'team' ? singleTeamJobsRef.current : undefined,
+                  competitorMakeup === 'team'
+                    ? singleTeamJobsRef.current
+                    : competitorMakeup === 'world-championships'
+                    ? worldChampJobsRef.current
+                    : undefined,
               });
             }
           }}
@@ -4393,13 +5241,19 @@ export default function App() {
               customTeamSelection:
                 competitorMakeup === 'team'
                   ? singleTeamSelectionRef.current || stageRaceTeamSelection
+                  : competitorMakeup === 'world-championships'
+                  ? worldChampSelectionRef.current || worldChampTeamSelection
                   : undefined,
               groupRideSelection:
                 competitorMakeup === 'group-ride'
                   ? groupRideSelectionRef.current || groupRideSelection
                   : undefined,
               stageJobs:
-                competitorMakeup === 'team' ? singleTeamJobsRef.current : undefined,
+                competitorMakeup === 'team'
+                  ? singleTeamJobsRef.current
+                  : competitorMakeup === 'world-championships'
+                  ? worldChampJobsRef.current
+                  : undefined,
             })
           }
           activeRouteName={activeRoute.name}

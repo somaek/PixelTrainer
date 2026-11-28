@@ -13,6 +13,7 @@ import {
   GROUP_RIDE_PULL_DURATION_SEC,
   formatGroupRidePullDuration,
 } from '../game/groupRide.ts';
+import { PlayerPullMeterState } from '../game/playerPullRotation.ts';
 
 interface TeamControlSidebarProps {
   riders: RiderState[];
@@ -21,6 +22,7 @@ interface TeamControlSidebarProps {
   fallbackRealWatts?: number;
   pullDurationSec?: number;
   domestiqueDsOrder?: DomestiqueDsOrder | null;
+  pullMeterState?: PlayerPullMeterState | null;
   onSelectControlRider: (riderId: string) => void;
 }
 
@@ -54,6 +56,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   fallbackRealWatts = 0,
   pullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
   domestiqueDsOrder = null,
+  pullMeterState = null,
   onSelectControlRider,
 }) => {
   const [isHidden, setIsHidden] = useState(false);
@@ -329,12 +332,22 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                           ? 'bg-emerald-500 text-stone-950'
                           : r.pacelinePhase === 'rotating-off'
                           ? 'bg-sky-700 text-white'
-                          : isPlayerRider
+                          : isPlayerRider && pullMeterState?.mode === 'up-next'
                           ? 'bg-amber-400 text-stone-950'
+                          : isPlayerRider
+                          ? 'bg-amber-400/90 text-stone-950'
                           : 'text-stone-400'
                       }`}
                     >
-                      {isTrainerRider ? 'YOU' : trainingPhaseLabel}
+                      {isPlayerRider
+                        ? r.pacelinePhase === 'pulling'
+                          ? 'YOUR PULL'
+                          : r.pacelinePhase === 'rotating-off'
+                          ? 'ROT OFF'
+                          : pullMeterState?.mode === 'up-next'
+                          ? 'UP NEXT'
+                          : 'DRAFT'
+                        : trainingPhaseLabel}
                     </span>
                   </div>
                 ) : (
@@ -351,8 +364,26 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                       #{rank}
                     </span>
                     {isPlayerRider ? (
-                      <span className="text-[10px] bg-amber-400 text-stone-950 px-1 font-bold uppercase">
-                        {isTrainerRider ? 'YOU' : jobTag || 'AI'}
+                      <span
+                        className={`text-[10px] px-1 font-bold uppercase ${
+                          pullMeterState?.visible && pullMeterState.mode === 'pull'
+                            ? 'bg-emerald-400 text-stone-950'
+                            : pullMeterState?.visible && pullMeterState.mode === 'rotating-off'
+                            ? 'bg-[#00E5FF] text-stone-950'
+                            : pullMeterState?.visible && pullMeterState.mode === 'up-next'
+                            ? 'bg-amber-300 text-stone-950'
+                            : 'bg-amber-400 text-stone-950'
+                        }`}
+                      >
+                        {pullMeterState?.visible && pullMeterState.mode === 'pull'
+                          ? 'PULL'
+                          : pullMeterState?.visible && pullMeterState.mode === 'rotating-off'
+                          ? 'ROT'
+                          : pullMeterState?.visible && pullMeterState.mode === 'up-next'
+                          ? 'NEXT'
+                          : isTrainerRider
+                          ? 'YOU'
+                          : jobTag || 'AI'}
                       </span>
                     ) : (
                       <span className="text-[10px] text-stone-400 uppercase">

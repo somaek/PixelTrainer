@@ -1281,6 +1281,13 @@ export function updateAiRiderDecisions(
           posture: warmupPosture,
         });
 
+        const isPlayerRotatingOff =
+          playerRider.pacelinePhase === 'rotating-off' ||
+          (playerRider.playerRotateOffTimer ?? 0) > 0;
+        const effectiveWarmupWatts = isPlayerRotatingOff
+          ? Math.max(warmupWatts, Math.round(rider.criticalPower * 0.60))
+          : warmupWatts;
+
         // Puller, split-off rider, or rider outside the comfortable envelope around the player matches player directly
         if (
           isPullingNow ||
@@ -1289,18 +1296,20 @@ export function updateAiRiderDecisions(
           gapAheadOfPlayer < -maxLagMeters
         ) {
           return {
-            targetPower: warmupWatts,
+            targetPower: effectiveWarmupWatts,
             posture: warmupPosture,
             role: 'pull',
           };
         }
 
         // Followers inside the player's paceline hold crisp wheel spacing while capping to player's speed when decelerating/coasting
+        // (unless the player is actively rotating off in the bottom channel, in which case the paceline rolls past cleanly)
         const pacelineEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         const playerSlowingOrCoasting =
-          playerRider.speed < rider.speed - 0.30 || (playerRider.power ?? 0) < 15;
+          !isPlayerRotatingOff &&
+          (playerRider.speed < rider.speed - 0.30 || (playerRider.power ?? 0) < 15);
         const matchedFollowWatts = playerSlowingOrCoasting
-          ? Math.min(pacelineEval.calculatedWatts, warmupWatts)
+          ? Math.min(pacelineEval.calculatedWatts, effectiveWarmupWatts)
           : pacelineEval.calculatedWatts;
 
         return {
@@ -3814,6 +3823,35 @@ function computeAiDecision(
   }
 
   const myGroupIdx = myGroupIdxGlobal;
+
+  // Player explicit Breakaway Cooperation Choice ('pull' vs 'sit-in') in AI Auto Mode (2-6 rider groups):
+  if (
+    rider.isPlayer &&
+    !isHumanControlledRider(rider) &&
+    !rider.isBonked &&
+    !rider.isRecoveringWPrime &&
+    myGroup &&
+    myGroup.riderIds.length >= 2 &&
+    myGroup.riderIds.length <= 6 &&
+    rider.breakawayCoopChoice
+  ) {
+    if (rider.breakawayCoopChoice === 'sit-in') {
+      const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+      return {
+        targetPower: draftEval.calculatedWatts,
+        posture: 'hoods',
+        role: 'draft',
+      };
+    }
+    if (rider.breakawayCoopChoice === 'pull' && wPrimeRatio >= 0.15) {
+      const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+      return {
+        targetPower: pullEval.calculatedWatts,
+        posture: rider.pacelinePhase === 'pulling' ? 'drops' : 'hoods',
+        role: 'pull',
+      };
+    }
+  }
 
   // Second-half lead-group leader cooperation:
   // When leaders are out in front in Group 1 together (<= 10 riders) in the second half of a stage

@@ -41,9 +41,19 @@ function summarizeSurfaces(route: CourseRoute): string {
 
 function summarizeThemes(route: CourseRoute): string {
   const labels: Record<RouteTheme, string> = {
-    classic: 'Classic',
     alpine: 'Alpine',
+    'northern-classics': 'Northern Classics',
+    'french-countryside': 'French Countryside',
+    tuscany: 'Tuscany',
+    mediterranean: 'Mediterranean',
+    arid: 'Arid / Desert',
+    'east-asia': 'East Asia',
+    nordic: 'Nordic',
+    city: 'City Circuit',
+    'alpine-foothills': 'Alpine Foothills',
+    'front-range': 'Front Range',
     ardennes: 'Ardennes',
+    classic: 'Classic',
     roubaix: 'Roubaix',
     strade: 'Strade',
     coastal: 'Coastal',

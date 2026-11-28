@@ -35,8 +35,16 @@ import {
   drawContouredVergeHorizonRim,
   drawGravelRoadShoulders,
   drawForegroundParallaxPassby,
+  resolveRoadsidePaletteKey,
   RoadSurfaceType,
 } from './pixelTerrain.ts';
+import {
+  FAR_LAYER_OPTIONS,
+  MID_LAYER_OPTIONS,
+  SCENERY_PRESETS,
+  getSceneryPreset,
+  resolveCourseSceneryConfig,
+} from './scenerySelector.ts';
 
 /**
  * 16-bit side-scroller horizontal parallax speed ratios relative to 1.0x road surface pixel speed.
@@ -55,29 +63,7 @@ export function computeParallaxLayerScrollPx(
   return sceneryDistanceMeters * pixelsPerMeter * speedRatio;
 }
 
-const ALL_ROUTE_THEMES: RouteTheme[] = [
-  'classic',
-  'alpine',
-  'ardennes',
-  'roubaix',
-  'strade',
-  'coastal',
-  'kyushu',
-  'gyeongnam',
-  'croatia',
-  'poyang',
-  'poland',
-  'france',
-  'middleeast',
-];
-
-type ThemeParallaxImages = {
-  far: HTMLImageElement | null;
-  mid: HTMLImageElement | null;
-  near: HTMLImageElement | null;
-};
-
-const themeParallaxImages: Partial<Record<RouteTheme, ThemeParallaxImages>> = {};
+const decoupledLayerImages = new Map<string, HTMLImageElement>();
 
 export function resolveAssetUrl(path: string): string {
   if (!path) return '';
@@ -94,7 +80,9 @@ export function resolveAssetUrl(path: string): string {
 }
 
 function loadThemeImage(src: string): HTMLImageElement | null {
-  if (typeof Image === 'undefined') return null;
+  if (typeof Image === 'undefined' || !src) return null;
+  const existing = decoupledLayerImages.get(src);
+  if (existing) return existing;
   const img = new Image();
   const primaryUrl = resolveAssetUrl(src);
   img.src = primaryUrl;
@@ -104,17 +92,18 @@ function loadThemeImage(src: string): HTMLImageElement | null {
       img.src = fallback;
     }
   };
+  decoupledLayerImages.set(src, img);
   return img;
 }
 
 export function reloadThemeBackgroundImages(): void {
   if (typeof Image === 'undefined') return;
-  for (const theme of ALL_ROUTE_THEMES) {
-    themeParallaxImages[theme] = {
-      far: loadThemeImage(`/assets/backgrounds/${theme}/far.png`),
-      mid: loadThemeImage(`/assets/backgrounds/${theme}/mid.png`),
-      near: loadThemeImage(`/assets/backgrounds/${theme}/near.png`),
-    };
+  decoupledLayerImages.clear();
+  for (const opt of FAR_LAYER_OPTIONS) {
+    loadThemeImage(opt.path);
+  }
+  for (const opt of MID_LAYER_OPTIONS) {
+    loadThemeImage(opt.path);
   }
 }
 
@@ -124,6 +113,13 @@ if (typeof Image !== 'undefined') {
 
 function isImageReady(img: HTMLImageElement | null | undefined): img is HTMLImageElement {
   return Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+}
+
+function getLayerImageForTheme(theme: RouteTheme, layer: 'far' | 'mid'): HTMLImageElement | null {
+  const activeRoute = getActiveRoute();
+  const cfg = resolveCourseSceneryConfig(activeRoute, theme);
+  const path = layer === 'far' ? cfg.farLayer : cfg.midLayer;
+  return loadThemeImage(path);
 }
 
 interface CachedParallaxCanvas {
@@ -216,10 +212,6 @@ function drawTiledParallaxImage(
   ctx.restore();
 }
 
-const gyeongnamBgImage: HTMLImageElement | null = loadThemeImage(
-  '/assets/aistudio/geoje_2_20b86021.jpeg'
-);
-
 export interface SceneBlendState {
   fromTheme: RouteTheme;
   toTheme: RouteTheme;
@@ -239,7 +231,12 @@ function resolveSectorThemeAndRoad(
       ? 'alpine'
       : 'classic');
   const roadType: 'tarmac' | 'cobbles' | 'sterrato' =
-    sector?.roadType || (theme === 'roubaix' ? 'cobbles' : theme === 'strade' ? 'sterrato' : 'tarmac');
+    sector?.roadType ||
+    (theme === 'roubaix' || theme === 'northern-classics'
+      ? 'cobbles'
+      : theme === 'strade' || theme === 'tuscany'
+        ? 'sterrato'
+        : 'tarmac');
   return { theme, roadType };
 }
 
@@ -609,11 +606,13 @@ export function renderRaceScene(renderCtx: RenderContext) {
   );
 
   // 3a. Unified 16-bit textured horizon meadow apron below mid.png (protects steep descents for ALL themes)
+  const courseScenery = resolveCourseSceneryConfig(activeRoute, dominantTheme);
+  const lockedRoadsideTheme: RouteTheme = courseScenery.roadsideTexture;
   {
     const apronY = horizon.horizonApronY;
     const apronH = Math.max(0, height - apronY);
     if (apronH > 0) {
-      const tiles = getCachedTerrainTiles(dominantTheme, dominantRoadType);
+      const tiles = getCachedTerrainTiles(lockedRoadsideTheme, dominantRoadType);
       const scrollPx = computeParallaxLayerScrollPx(
         sceneryDistance,
         pixelsPerMeter,
@@ -625,7 +624,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
       const apronAtmo = getAtmosphericPerspectiveStyle(dominantTheme);
       ctx.save();
       ctx.imageSmoothingEnabled = false;
-      ctx.fillStyle = apronPattern || getGroundPalette(dominantTheme, dominantRoadType).meadowApron;
+      ctx.fillStyle = apronPattern || getGroundPalette(lockedRoadsideTheme).meadowApron;
       ctx.fillRect(0, apronY, width, apronH);
       // Match midground's subtle atmospheric wash so vibrant foreground grass verge pops cleanly in front
       ctx.fillStyle = apronAtmo.midHazeRgba;
@@ -672,7 +671,8 @@ export function renderRaceScene(renderCtx: RenderContext) {
     getRoadCenterY,
     sceneBlend,
     finishDistance,
-    scrollMultiplier
+    scrollMultiplier,
+    lockedRoadsideTheme
   );
 
   // 5. Road Arches (KM 0, KOM, Flamme Rouge, 500m, Proper Finish Line Gantry)
@@ -754,7 +754,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
     height,
     sceneryDistance,
     pixelsPerMeter,
-    dominantTheme,
+    lockedRoadsideTheme,
     dominantRoadType
   );
 
@@ -762,9 +762,14 @@ export function renderRaceScene(renderCtx: RenderContext) {
 }
 
 function getSkyStops(theme: RouteTheme): [string, string, string] {
-  if (theme === 'alpine') return ['#0284c7', '#38bdf8', '#bae6fd'];
+  if (theme in SCENERY_PRESETS) {
+    const preset = getSceneryPreset(theme);
+    const mid = preset.skyMidColor ?? lerpHexColor(preset.skyTopColor, preset.skyBottomColor, 0.52);
+    return [preset.skyTopColor, mid, preset.skyBottomColor];
+  }
+  if (theme === 'alpine') return ['#2b6cb8', '#9ecff2', '#dff2fb'];
   if (theme === 'roubaix') return ['#334155', '#475569', '#64748b'];
-  if (theme === 'strade') return ['#9a3412', '#ea580c', '#fed7aa'];
+  if (theme === 'strade') return ['#5c9ad2', '#dbe6de', '#f7edd4'];
   if (theme === 'coastal') return ['#0369a1', '#0284c7', '#7dd3fc'];
   if (theme === 'ardennes') return ['#475569', '#64748b', '#94a3b8'];
   if (theme === 'kyushu') return ['#0284c7', '#7dd3fc', '#fde68a'];
@@ -772,9 +777,9 @@ function getSkyStops(theme: RouteTheme): [string, string, string] {
   if (theme === 'croatia') return ['#0284c7', '#38bdf8', '#bae6fd'];
   if (theme === 'poyang') return ['#0369a1', '#38bdf8', '#d1fae5'];
   if (theme === 'poland') return ['#0284c7', '#38bdf8', '#e0f2fe'];
-  if (theme === 'france') return ['#0369a1', '#38bdf8', '#fef3c7'];
+  if (theme === 'france') return ['#4589d6', '#c5e2f2', '#f7f3df'];
   if (theme === 'middleeast') return ['#1d74b8', '#68b5dc', '#f7d8a8'];
-  return ['#60a5fa', '#93c5fd', '#dbeafe'];
+  return ['#4e92dc', '#bdddf3', '#e4f3fa'];
 }
 
 function drawPixelSunDisc(
@@ -1001,7 +1006,7 @@ function drawParallaxMountainsLayer(
     PARALLAX_FAR_SPEED_RATIO
   );
 
-  const farImg = themeParallaxImages[theme]?.far;
+  const farImg = getLayerImageForTheme(theme, 'far');
   if (isImageReady(farImg)) {
     const atmo = getAtmosphericPerspectiveStyle(theme);
     drawTiledParallaxImage(
@@ -1135,64 +1140,48 @@ function drawParallaxMountainsLayer(
   }
 
   if (theme === 'gyeongnam') {
-    // If the authentic pixel art inspiration image is loaded in browser, draw it as the panoramic backdrop
-    if (gyeongnamBgImage && gyeongnamBgImage.complete && gyeongnamBgImage.naturalWidth > 0) {
-      const imgAspect = gyeongnamBgImage.naturalWidth / gyeongnamBgImage.naturalHeight;
-      const targetH = Math.max(height * 0.72, 340);
-      const targetW = targetH * imgAspect;
-      const scrollX = ((farScrollPx % targetW) + targetW) % targetW;
-      const drawY = baseY - targetH * 0.60;
+    // Procedural pixel art panorama faithful to Geoje & Gyeongnam South Sea coast
+    const parallaxX = ((farScrollPx % 400) + 400) % 400;
+    for (let x = -400; x < width + 400; x += 400) {
+      const mtnX = x - parallaxX;
+      // Distant slate-blue South Sea mountain ridge
+      ctx.fillStyle = '#64748b';
+      ctx.beginPath();
+      ctx.moveTo(mtnX, baseY);
+      ctx.lineTo(mtnX + 80, baseY - 85);
+      ctx.lineTo(mtnX + 160, baseY - 115);
+      ctx.lineTo(mtnX + 240, baseY - 70);
+      ctx.lineTo(mtnX + 320, baseY - 95);
+      ctx.lineTo(mtnX + 400, baseY);
+      ctx.closePath();
+      ctx.fill();
 
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-      for (let x = -targetW; x < width + targetW; x += targetW) {
-        ctx.drawImage(gyeongnamBgImage, x - scrollX, drawY, targetW, targetH);
-      }
-      ctx.restore();
-    } else {
-      // Procedural pixel art panorama faithful to Geoje & Gyeongnam South Sea coast
-      const parallaxX = ((farScrollPx % 400) + 400) % 400;
-      for (let x = -400; x < width + 400; x += 400) {
-        const mtnX = x - parallaxX;
-        // Distant slate-blue South Sea mountain ridge
-        ctx.fillStyle = '#64748b';
-        ctx.beginPath();
-        ctx.moveTo(mtnX, baseY);
-        ctx.lineTo(mtnX + 80, baseY - 85);
-        ctx.lineTo(mtnX + 160, baseY - 115);
-        ctx.lineTo(mtnX + 240, baseY - 70);
-        ctx.lineTo(mtnX + 320, baseY - 95);
-        ctx.lineTo(mtnX + 400, baseY);
-        ctx.closePath();
-        ctx.fill();
+      // Shaded ridge spurs
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.moveTo(mtnX + 110, baseY);
+      ctx.lineTo(mtnX + 160, baseY - 115);
+      ctx.lineTo(mtnX + 240, baseY - 70);
+      ctx.lineTo(mtnX + 280, baseY);
+      ctx.closePath();
+      ctx.fill();
+    }
 
-        // Shaded ridge spurs
-        ctx.fillStyle = '#475569';
-        ctx.beginPath();
-        ctx.moveTo(mtnX + 110, baseY);
-        ctx.lineTo(mtnX + 160, baseY - 115);
-        ctx.lineTo(mtnX + 240, baseY - 70);
-        ctx.lineTo(mtnX + 280, baseY);
-        ctx.closePath();
-        ctx.fill();
-      }
+    // Sparkling Blue Ocean Bay with glistening ripples
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(0, baseY - 28, width, 32);
+    ctx.fillStyle = '#0ea5e9';
+    ctx.fillRect(0, baseY - 18, width, 8);
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillRect(0, baseY - 12, width, 2);
 
-      // Sparkling Blue Ocean Bay with glistening ripples
-      ctx.fillStyle = '#0284c7';
-      ctx.fillRect(0, baseY - 28, width, 32);
-      ctx.fillStyle = '#0ea5e9';
-      ctx.fillRect(0, baseY - 18, width, 8);
-      ctx.fillStyle = '#7dd3fc';
-      ctx.fillRect(0, baseY - 12, width, 2);
-
-      // Suspension bridge, rocky sea stacks, and coastal boats
-      for (let x = -400; x < width + 400; x += 400) {
-        const bridgeX = x - parallaxX;
-        drawGeogaSuspensionBridge(ctx, bridgeX + 60, baseY - 10);
-        drawRockySeaStack(ctx, bridgeX + 270, baseY - 24);
-        drawRockySeaStack(ctx, bridgeX + 310, baseY - 22);
-        drawSailboat(ctx, bridgeX + 220, baseY - 22);
-      }
+    // Suspension bridge, rocky sea stacks, and coastal boats
+    for (let x = -400; x < width + 400; x += 400) {
+      const bridgeX = x - parallaxX;
+      drawGeogaSuspensionBridge(ctx, bridgeX + 60, baseY - 10);
+      drawRockySeaStack(ctx, bridgeX + 270, baseY - 24);
+      drawRockySeaStack(ctx, bridgeX + 310, baseY - 22);
+      drawSailboat(ctx, bridgeX + 220, baseY - 22);
     }
     ctx.restore();
     return;
@@ -1419,37 +1408,16 @@ function drawFlemishWindmill(ctx: CanvasRenderingContext2D, x: number, baseY: nu
 }
 
 function drawParallaxNearRoadLayer(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  cameraDistance: number,
-  pixelsPerMeter: number,
-  theme: RouteTheme,
-  alpha: number,
-  nearBottomY: number
+  _ctx: CanvasRenderingContext2D,
+  _width: number,
+  _height: number,
+  _cameraDistance: number,
+  _pixelsPerMeter: number,
+  _theme: RouteTheme,
+  _alpha: number,
+  _nearBottomY: number
 ) {
-  if (alpha <= 0.01) return;
-  const nearImg = themeParallaxImages[theme]?.near;
-  if (!isImageReady(nearImg)) return;
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  ctx.globalAlpha = alpha;
-  const nearScrollPx = computeParallaxLayerScrollPx(
-    cameraDistance,
-    pixelsPerMeter,
-    PARALLAX_NEAR_SPEED_RATIO
-  );
-  const nearRenderHeight = Math.round(180 * Math.max(0.75, height / 540));
-  drawTiledParallaxImage(
-    ctx,
-    nearImg,
-    width,
-    height,
-    nearScrollPx,
-    nearBottomY,
-    nearRenderHeight
-  );
-  ctx.restore();
+  // Decoupled 2-layer biome system uses Far + Mid PNG layers plus procedural roadside verge
 }
 
 function drawParallaxNearRoad(
@@ -1529,7 +1497,7 @@ function drawParallaxFoothillsLayer(
     PARALLAX_MID_SPEED_RATIO
   );
 
-  const midImg = themeParallaxImages[theme]?.mid;
+  const midImg = getLayerImageForTheme(theme, 'mid');
   if (isImageReady(midImg)) {
     const atmo = getAtmosphericPerspectiveStyle(theme);
     drawTiledParallaxImage(
@@ -1768,7 +1736,8 @@ function drawParallaxFoothills(
       midBottomY,
       midRenderHeight
     );
-    if (alpha > 0.01 && !isImageReady(themeParallaxImages[theme]?.mid)) {
+    const scenery = resolveCourseSceneryConfig(getActiveRoute(), theme);
+    if (alpha > 0.01 && !isImageReady(loadThemeImage(scenery.midLayer))) {
       const washTop = Math.max(0, Math.round(midBottomY - 34));
       const washH = Math.max(0, height - washTop);
       if (washH > 0) {
@@ -2283,28 +2252,30 @@ function traceSmoothCurve(
   }
 }
 
-function getVergeColor(theme: RouteTheme, roadType: 'tarmac' | 'cobbles' | 'sterrato'): string {
-  if (roadType === 'sterrato') return '#78350f';
-  if (roadType === 'cobbles') return '#3f6212';
-  if (theme === 'croatia') return '#a49540';
-  if (theme === 'poyang') return '#2d7b2b';
-  if (theme === 'poland') return '#2b7423';
-  if (theme === 'france') return '#2f6707';
-  if (theme === 'middleeast') return '#e7a75f';
-  if (theme === 'kyushu') return '#398b04';
-  if (theme === 'gyeongnam') return '#15803d';
-  return theme === 'alpine' ? '#14532d' : '#15803d';
+function getVergeColor(theme: RouteTheme, _roadType?: 'tarmac' | 'cobbles' | 'sterrato'): string {
+  const key = resolveRoadsidePaletteKey(theme);
+  if (key === 'croatia') return '#a49540';
+  if (key === 'poyang') return '#2d7b2b';
+  if (key === 'poland') return '#2b7423';
+  if (key === 'france') return '#2f6707';
+  if (key === 'middleeast') return '#e7a75f';
+  if (key === 'kyushu') return '#398b04';
+  if (key === 'gyeongnam') return '#15803d';
+  if (key === 'strade') return '#968d12';
+  if (key === 'roubaix') return '#3f6212';
+  return key === 'alpine' ? '#689050' : '#15803d';
 }
 
-function getDitchColor(roadType: 'tarmac' | 'cobbles' | 'sterrato', theme?: RouteTheme): string {
-  if (roadType === 'sterrato') return '#451a03';
-  if (roadType === 'cobbles') return '#292524';
-  if (theme === 'croatia') return '#a49540';
-  if (theme === 'poyang') return '#164e26';
-  if (theme === 'poland') return '#14532d';
-  if (theme === 'france') return '#1a4308';
-  if (theme === 'middleeast') return '#54231e';
-  if (theme === 'kyushu') return '#163f04';
+function getDitchColor(_roadType?: 'tarmac' | 'cobbles' | 'sterrato', theme?: RouteTheme): string {
+  const key = resolveRoadsidePaletteKey(theme || 'classic');
+  if (key === 'croatia') return '#a49540';
+  if (key === 'poyang') return '#164e26';
+  if (key === 'poland') return '#14532d';
+  if (key === 'france') return '#1a4308';
+  if (key === 'middleeast') return '#54231e';
+  if (key === 'kyushu') return '#163f04';
+  if (key === 'strade') return '#534f0b';
+  if (key === 'roubaix') return '#292524';
   return '#0f3d1b';
 }
 
@@ -2439,22 +2410,20 @@ function drawUndulatingRoad(
   getRoadCenterY: (dist: number) => number,
   blend: SceneBlendState,
   finishDistance: number,
-  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER,
+  lockedRoadsideThemeOverride?: RouteTheme
 ) {
   const dominantTheme = blend.blendT >= 0.5 ? blend.toTheme : blend.fromTheme;
   const dominantRoadType: RoadSurfaceType =
     blend.blendT >= 0.5 ? blend.toRoadType : blend.fromRoadType;
 
-  const vergeColor = lerpHexColor(
-    getVergeColor(blend.fromTheme, blend.fromRoadType),
-    getVergeColor(blend.toTheme, blend.toRoadType),
-    blend.blendT
-  );
-  const ditchColor = lerpHexColor(
-    getDitchColor(blend.fromRoadType, blend.fromTheme),
-    getDitchColor(blend.toRoadType, blend.toTheme),
-    blend.blendT
-  );
+  // Lock roadside texture to the course's selected Scenery Preset (or manual roadside override)
+  const roadsideTheme: RouteTheme =
+    lockedRoadsideThemeOverride ||
+    resolveCourseSceneryConfig(getActiveRoute(), dominantTheme).roadsideTexture;
+
+  const vergeColor = getVergeColor(roadsideTheme);
+  const ditchColor = getDitchColor(dominantRoadType, roadsideTheme);
   const roadColor = lerpHexColor(
     getRoadRibbonColor(blend.fromRoadType),
     getRoadRibbonColor(blend.toRoadType),
@@ -2487,13 +2456,13 @@ function drawUndulatingRoad(
 
   const sceneryDistance = computeSceneryScrollDistance(cameraDistance, sceneryScrollMultiplier);
   const scrollPx = sceneryDistance * pixelsPerMeter - cameraX;
-  const tiles = getCachedTerrainTiles(dominantTheme, dominantRoadType);
+  const tiles = getCachedTerrainTiles(roadsideTheme, dominantRoadType);
 
   // 1. Under-road textured 16-bit foreground embankment fill — sheared cleanly along the road slope!
   const maxBottomY = Math.max(...bottomPts.map((p) => p.y));
   const deepBottomY = Math.max(height + 2000, maxBottomY + 500);
   const deepBottomPts = points.map((p) => ({ x: p.x, y: deepBottomY }));
-  const groundPal = getGroundPalette(dominantTheme, dominantRoadType);
+  const groundPal = getGroundPalette(roadsideTheme);
 
   fillSlopedTerrainRibbon(
     ctx,
@@ -2535,7 +2504,7 @@ function drawUndulatingRoad(
     getRoadCenterY,
     roadThickness,
     upperVergeHeight,
-    dominantTheme,
+    roadsideTheme,
     dominantRoadType
   );
 
@@ -2549,7 +2518,7 @@ function drawUndulatingRoad(
     pixelsPerMeter,
     getRoadCenterY,
     roadThickness,
-    dominantTheme,
+    roadsideTheme,
     dominantRoadType
   );
 
@@ -2620,23 +2589,24 @@ function drawUndulatingRoad(
   ctx.stroke();
   ctx.restore();
 
-  // 6. Roadside 16-bit shaded props & cheering spectators (grounded with contact shadows)
-  if (dominantTheme === 'kyushu') {
+  // 6. Roadside 16-bit shaded props & cheering spectators (locked to course roadside texture!)
+  const roadsideKey = resolveRoadsidePaletteKey(roadsideTheme);
+  if (roadsideKey === 'kyushu') {
     drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (dominantTheme === 'gyeongnam') {
+  } else if (roadsideKey === 'gyeongnam') {
     drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (dominantTheme === 'croatia') {
+  } else if (roadsideKey === 'croatia') {
     drawCroatiaRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (dominantTheme === 'poyang') {
+  } else if (roadsideKey === 'poyang') {
     drawPoyangRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (dominantTheme === 'poland') {
+  } else if (roadsideKey === 'poland') {
     drawPolandRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (dominantTheme === 'france') {
+  } else if (roadsideKey === 'france') {
     drawFranceRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (dominantTheme === 'middleeast') {
+  } else if (roadsideKey === 'middleeast') {
     drawMiddleEastRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
   } else {
-    drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, dominantTheme);
+    drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, roadsideKey);
   }
   drawSpectatorsOnVerge(
     ctx,
@@ -2647,7 +2617,7 @@ function drawUndulatingRoad(
     pixelsPerMeter,
     getRoadCenterY,
     roadThickness,
-    dominantTheme,
+    roadsideKey,
     finishDistance,
     sceneryScrollMultiplier
   );

@@ -34,6 +34,8 @@ export interface DomestiqueDsOrder {
   directiveTitle: string;
   roleBadge: string;
   targetRole: TacticalRole;
+  /** True only for structured watt-based tasks (timed pulls & lead-outs); false for visual/feel tasks. */
+  showWattMeter: boolean;
   targetWatts: number;
   pctCp: number;
   zoneLabel: string;
@@ -244,6 +246,7 @@ export function evaluatePlayerDomestiqueDsOrder(
     directiveTitle: string;
     roleBadge: string;
     targetRole: TacticalRole;
+    showWattMeter: boolean;
     targetWatts: number;
     message: string | ((zone: string) => string);
     urgency: DomestiqueOrderUrgency;
@@ -259,6 +262,7 @@ export function evaluatePlayerDomestiqueDsOrder(
       directiveTitle: spec.directiveTitle,
       roleBadge: spec.roleBadge,
       targetRole: spec.targetRole,
+      showWattMeter: spec.showWattMeter,
       targetWatts: clampedWatts,
       pctCp,
       zoneLabel,
@@ -284,10 +288,10 @@ export function evaluatePlayerDomestiqueDsOrder(
       directiveTitle: 'NEUTRALIZED ROLLOUT · HOLD WHEEL',
       roleBadge: 'SIT IN · CONVOY',
       targetRole: 'draft',
+      showWattMeter: false,
       targetWatts: rolloutWatts,
       urgency: 'normal',
-      message: (z) =>
-        `Hold position near ${leaderLabel} in ${z} behind the Official Pace Car until ${remText}. Save energy for the flag drop.`,
+      message: `Hold position near ${leaderLabel} behind the Official Pace Car until ${remText}. Save energy for the flag drop.`,
     });
   }
 
@@ -296,12 +300,13 @@ export function evaluatePlayerDomestiqueDsOrder(
     return makeOrder({
       id: 'bonk-recover',
       directiveTitle: 'BONKED · SPIN EASY & RECOVER',
-      roleBadge: 'RECOVER · Z1',
+      roleBadge: 'RECOVER',
       targetRole: 'recover',
+      showWattMeter: false,
       targetWatts: Math.round(cp * 0.60),
       urgency: 'recover',
       zoneOverride: 'Z1',
-      message: `Your tank is empty! Spin easy in Z1 and take an energy gel if available until your legs come back.`,
+      message: `Your tank is empty! Spin easy and take an energy gel if available until your legs come back.`,
     });
   }
 
@@ -312,15 +317,15 @@ export function evaluatePlayerDomestiqueDsOrder(
       directiveTitle: "LOW W' · TUCK INTO DRAFT TO RECHARGE",
       roleBadge: 'SIT IN · RECOVER',
       targetRole: 'draft',
+      showWattMeter: false,
       targetWatts: Math.min(draftEval.calculatedWatts, Math.round(cp * 0.82)),
       urgency: 'recover',
-      message: (z) =>
-        `Anaerobic W' is at ${Math.round(wPrimeRatio * 100)}%. Stop pulling and sit deep in the slipstream (${z}) until W' recovers above 30%.`,
+      message: `Anaerobic W' is at ${Math.round(wPrimeRatio * 100)}%. Stop pulling and sit deep in the slipstream until W' recovers above 30%.`,
     });
   }
 
   // 3. Protector Safety Rule: Never strand a protected leader behind!
-  // If assigned to protect L1/L2/L3 and positioned in a group AHEAD of that leader (outside final 800m), drop back at Z1.
+  // If assigned to protect L1/L2/L3 and positioned in a group AHEAD of that leader (outside final 800m), drop back gently.
   const protectedLeader = getAssignedProtectedLeader(player, allRiders);
   const protectedGroupIdx = protectedLeader
     ? (lookup.groupIdxByRiderId.get(protectedLeader.id) ?? -1)
@@ -348,13 +353,14 @@ export function evaluatePlayerDomestiqueDsOrder(
     const protPrefix = getRoleShortPrefix(protectedLeader.teamRole);
     return makeOrder({
       id: 'drop-back-protector',
-      directiveTitle: `DROP BACK FOR ${protPrefix} ${protName.toUpperCase()} · Z1`,
-      roleBadge: 'DROP BACK · Z1',
+      directiveTitle: `DROP BACK FOR ${protPrefix} ${protName.toUpperCase()}`,
+      roleBadge: 'DROP BACK',
       targetRole: 'recover',
+      showWattMeter: false,
       targetWatts: Math.round(cp * dropFactor),
       urgency: 'urgent',
       zoneOverride: 'Z1',
-      message: `${protPrefix} ${protName} is behind you! Ease off to Z1 along the shoulder and wait for ${protName}'s group immediately.`,
+      message: `${protPrefix} ${protName} is behind you! Ease off along the shoulder and wait for ${protName}'s group immediately.`,
     });
   }
 
@@ -374,10 +380,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: `HOLD WHEEL · ${leaderLabel.toUpperCase()} SAFE IN G1`,
         roleBadge: 'SIT IN · CONSERVE',
         targetRole: 'draft',
+        showWattMeter: false,
         targetWatts: draftEval.calculatedWatts,
         urgency: 'normal',
-        message: (z) =>
-          `${leaderLabel} is safely up in Group 1. Sit in the wheels (${z}) and do not tow rival chasers up to the front.`,
+        message: `${leaderLabel} is safely up in Group 1. Sit in the wheels and do not tow rival chasers up to the front.`,
       });
     }
 
@@ -390,10 +396,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: `BRIDGE UP TO RESCUE ${leaderLabel.toUpperCase()}!`,
         roleBadge: 'BRIDGE · RESCUE',
         targetRole: 'bridge',
+        showWattMeter: false,
         targetWatts: bridgeEval.calculatedWatts,
         urgency: 'urgent',
-        message: (z) =>
-          `${leaderLabel} is stranded in Group ${leaderGroupIdx + 1} ahead of you! Push ${z} to bridge across now and pace them back.`,
+        message: `${leaderLabel} is stranded in Group ${leaderGroupIdx + 1} ahead of you! Close the gap across now and pace them back.`,
       });
     }
   }
@@ -412,10 +418,10 @@ export function evaluatePlayerDomestiqueDsOrder(
       directiveTitle: `EASE UP FOR ${leaderLabel.toUpperCase()} (-${Math.round(player.distance - anchorLeader.distance)}M)`,
       roleBadge: 'EASE · WAIT',
       targetRole: 'draft',
+      showWattMeter: false,
       targetWatts: waitWatts,
       urgency: 'action',
-      message: (z) =>
-        `You slipped slightly ahead of ${leaderLabel}'s wheel. Soft-pedal in ${z} so ${leaderLabel} reconnects to your draft.`,
+      message: `You slipped slightly ahead of ${leaderLabel}'s wheel. Soft-pedal so ${leaderLabel} reconnects to your draft.`,
     });
   }
 
@@ -446,6 +452,7 @@ export function evaluatePlayerDomestiqueDsOrder(
           directiveTitle: `LEAD-OUT PILOT FOR ${targetName.toUpperCase()}`,
           roleBadge: 'LEAD OUT · PILOT',
           targetRole: 'pull',
+          showWattMeter: true,
           targetWatts: Math.round(cp * (gapAhead > 3.4 ? 0.96 : leadOutHardRatio)),
           urgency: 'urgent',
           message: (z) =>
@@ -462,6 +469,7 @@ export function evaluatePlayerDomestiqueDsOrder(
           directiveTitle: `LEAD-OUT WINDBREAKER FOR ${targetName.toUpperCase()}`,
           roleBadge: 'LEAD OUT · #2',
           targetRole: 'pull',
+          showWattMeter: true,
           targetWatts: Math.round(cp * leadOutHardRatio),
           urgency: 'urgent',
           message: (z) =>
@@ -475,10 +483,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: `HOLD DRAFT BEHIND LEAD-OUT TRAIN`,
         roleBadge: 'SIT IN · RESERVE',
         targetRole: 'draft',
+        showWattMeter: false,
         targetWatts: Math.min(draftEval.calculatedWatts, Math.round(cp * 0.96)),
         urgency: 'normal',
-        message: (z) =>
-          `2 teammates are forming the Lead-Out train for ${targetName}. Stay tucked in the draft (${z}) and be ready to take over if needed.`,
+        message: `2 teammates are forming the Lead-Out train for ${targetName}. Stay tucked in the draft and be ready to take over if needed.`,
       });
     }
 
@@ -497,10 +505,10 @@ export function evaluatePlayerDomestiqueDsOrder(
           directiveTitle: 'TEAM BREAK ORDER · BRIDGE TO ESCAPE!',
           roleBadge: 'BRIDGE · BREAK',
           targetRole: 'bridge',
+          showWattMeter: false,
           targetWatts: bridgeEval.calculatedWatts,
           urgency: 'urgent',
-          message: (z) =>
-            `Team DS ordered a breakaway move! Push ${z} to bridge across the ${Math.round(groups[0].leadDistance - player.distance)}m gap to Group 1.`,
+          message: `Team DS ordered a breakaway move! Drive hard to bridge across the ${Math.round(groups[0].leadDistance - player.distance)}m gap to Group 1.`,
         });
       }
 
@@ -509,10 +517,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: 'TEAM BREAK ORDER · LAUNCH ATTACK!',
         roleBadge: 'ATTACK · BREAK',
         targetRole: 'attack',
+        showWattMeter: false,
         targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.45)),
         urgency: 'urgent',
-        message: (z) =>
-          `Team DS called for an attack off the front! Surge hard in ${z} to establish a breakaway for the squad.`,
+        message: `Team DS called for an attack off the front! Surge hard to establish a breakaway for the squad.`,
       });
     }
 
@@ -524,6 +532,7 @@ export function evaluatePlayerDomestiqueDsOrder(
           directiveTitle: 'ROTATE OFF · SLOT BEHIND PACE TRAIN',
           roleBadge: 'ROTATE OFF',
           targetRole: 'pull',
+          showWattMeter: true,
           targetWatts: dropEval.calculatedWatts,
           urgency: 'normal',
           message: `Pull turn complete. Drift back in Z1–Z2 along the shoulder and slot cleanly behind the last working teammate.`,
@@ -550,6 +559,7 @@ export function evaluatePlayerDomestiqueDsOrder(
             : `PULL FRONT · SET TEMPO FOR ${leaderLabel.toUpperCase()}`,
           roleBadge: 'PACE · FRONT PULL',
           targetRole: 'pull',
+          showWattMeter: true,
           targetWatts: Math.round(cp * baseTrainRatio),
           urgency: 'action',
           message: (z) =>
@@ -565,6 +575,7 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: 'HOLD PACE TRAIN QUEUE · PREPARE TO PULL',
         roleBadge: 'PACE · IN LINE',
         targetRole: 'pull',
+        showWattMeter: true,
         targetWatts: queuePullEval.calculatedWatts,
         urgency: 'normal',
         message: (z) =>
@@ -600,10 +611,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: `BRIDGE UP TO ${tPrefix} ${tName.toUpperCase()}!`,
         roleBadge: 'BRIDGE · REJOIN',
         targetRole: 'bridge',
+        showWattMeter: false,
         targetWatts: bridgeEval.calculatedWatts,
         urgency: 'urgent',
-        message: (z) =>
-          `You were split behind ${tPrefix} ${tName}'s group! Push ${z} to bridge across and resume protection duties.`,
+        message: `You were split behind ${tPrefix} ${tName}'s group! Drive across the gap to rejoin and resume protection duties.`,
       });
     }
 
@@ -620,6 +631,7 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: `PACE PELOTON FRONT FOR ${tPrefix} ${tName.toUpperCase()}`,
         roleBadge: 'PULL · CONTROL',
         targetRole: 'pull',
+        showWattMeter: true,
         targetWatts: pullEval.calculatedWatts,
         urgency: 'action',
         message: (z) =>
@@ -631,16 +643,13 @@ export function evaluatePlayerDomestiqueDsOrder(
     const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
     const signedGap = targetLeader ? player.distance - targetLeader.distance : 0;
     let escortWatts = draftEval.calculatedWatts;
-    let messageFn: (z: string) => string = (z) =>
-      `Stay glued right alongside ${tPrefix} ${tName} in the draft (${z}) and shield them from the wind.`;
+    let escortMessage = `Stay glued right alongside ${tPrefix} ${tName} in the draft and shield them from the wind.`;
     if (signedGap > 2.0) {
       escortWatts = Math.max(Math.round(cp * 0.78), Math.round(draftEval.calculatedWatts * 0.90));
-      messageFn = (z) =>
-        `You are ${Math.round(signedGap)}m ahead of ${tPrefix} ${tName}. Ease to ${z} to stay right by their shoulder.`;
+      escortMessage = `You are ${Math.round(signedGap)}m ahead of ${tPrefix} ${tName}. Ease off slightly to stay right by their shoulder.`;
     } else if (signedGap < -3.5) {
       escortWatts = Math.min(Math.round(cp * 0.96), draftEval.calculatedWatts + 22);
-      messageFn = (z) =>
-        `Move up ${Math.round(Math.abs(signedGap))}m in ${z} through the pack to position yourself next to ${tPrefix} ${tName}.`;
+      escortMessage = `Move up ${Math.round(Math.abs(signedGap))}m through the pack to position yourself next to ${tPrefix} ${tName}.`;
     }
 
     return makeOrder({
@@ -648,9 +657,10 @@ export function evaluatePlayerDomestiqueDsOrder(
       directiveTitle: `SHIELD & ESCORT ${tPrefix} ${tName.toUpperCase()}`,
       roleBadge: 'SIT IN · ESCORT',
       targetRole: 'draft',
+      showWattMeter: false,
       targetWatts: escortWatts,
       urgency: 'normal',
-      message: messageFn,
+      message: escortMessage,
     });
   }
 
@@ -664,6 +674,7 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: 'DRIVE THE BREAKAWAY PACELINE!',
         roleBadge: 'ROTATE & PULL',
         targetRole: 'pull',
+        showWattMeter: true,
         targetWatts: pullEval.calculatedWatts,
         urgency: 'action',
         message: (z) =>
@@ -686,10 +697,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: 'BRIDGE ACROSS TO THE BREAKAWAY!',
         roleBadge: 'BRIDGE · ESCAPE',
         targetRole: 'bridge',
+        showWattMeter: false,
         targetWatts: bridgeEval.calculatedWatts,
         urgency: 'urgent',
-        message: (z) =>
-          `A ${groups[0].riderIds.length}-rider breakaway is ${Math.round(groups[0].leadDistance - player.distance)}m up the road! Push ${z} to bridge across now.`,
+        message: `A ${groups[0].riderIds.length}-rider breakaway is ${Math.round(groups[0].leadDistance - player.distance)}m up the road! Close the gap across now.`,
       });
     }
 
@@ -699,10 +710,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: 'ATTACK TO FORM THE BREAKAWAY!',
         roleBadge: 'ATTACK · ESCAPE',
         targetRole: 'attack',
+        showWattMeter: false,
         targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.44)),
         urgency: 'urgent',
-        message: (z) =>
-          `The peloton is still together and your stage job is Breakaway! Attack in ${z} off the front to establish the escape.`,
+        message: `The peloton is still together and your stage job is Breakaway! Attack hard off the front to establish the escape.`,
       });
     }
 
@@ -712,10 +723,10 @@ export function evaluatePlayerDomestiqueDsOrder(
       directiveTitle: "RECOVER W' & WATCH FOR BREAKAWAY MOVES",
       roleBadge: 'SIT IN · READY',
       targetRole: 'draft',
+      showWattMeter: false,
       targetWatts: draftEval.calculatedWatts,
       urgency: 'normal',
-      message: (z) =>
-        `Sit in the wheels (${z}) to recharge W' above 55%, then jump on the next breakaway move off the front.`,
+      message: `Sit in the wheels to recharge W' above 55%, then jump on the next breakaway move off the front.`,
     });
   }
 
@@ -747,10 +758,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: `MARK ${rName.toUpperCase()}'S ATTACK!`,
         roleBadge: 'FOLLOW ATTACK',
         targetRole: 'follow-attack',
+        showWattMeter: false,
         targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.38)),
         urgency: 'urgent',
-        message: (z) =>
-          `Marked ${rivalLabel} ${rName} is surging! Match them in ${z} and lock onto their rear wheel immediately.`,
+        message: `Marked ${rivalLabel} ${rName} is surging! Match their acceleration and lock onto their rear wheel immediately.`,
       });
     }
 
@@ -767,10 +778,10 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: `BRIDGE TO MARKED RIVAL ${rName.toUpperCase()}!`,
         roleBadge: 'BRIDGE · MARK',
         targetRole: 'bridge',
+        showWattMeter: false,
         targetWatts: bridgeEval.calculatedWatts,
         urgency: 'urgent',
-        message: (z) =>
-          `Marked ${rivalLabel} ${rName} slipped into a group ahead (+${Math.round(escapedMarkedAhead.distance - player.distance)}m). Push ${z} to bridge across and shadow them!`,
+        message: `Marked ${rivalLabel} ${rName} slipped into a group ahead (+${Math.round(escapedMarkedAhead.distance - player.distance)}m). Close the gap across and shadow them!`,
       });
     }
 
@@ -788,10 +799,10 @@ export function evaluatePlayerDomestiqueDsOrder(
       directiveTitle: `SHADOW ${topMarkedName.toUpperCase()} · DO NOT PULL`,
       roleBadge: 'SIT ON WHEEL',
       targetRole: 'draft',
+      showWattMeter: false,
       targetWatts: draftEval.calculatedWatts,
       urgency: 'normal',
-      message: (z) =>
-        `Sit directly on ${topMarkedName}'s wheel (${z}) and refuse to take turns at the front. Save your matches to cover any attack.`,
+      message: `Sit directly on ${topMarkedName}'s wheel and refuse to take turns at the front. Save your matches to cover any attack.`,
     });
   }
 
@@ -811,10 +822,11 @@ export function evaluatePlayerDomestiqueDsOrder(
         directiveTitle: 'FINAL KILOMETER · FULL SPRINT FOR THE WIN!',
         roleBadge: 'SPRINT · MAX',
         targetRole: 'attack',
+        showWattMeter: false,
         targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.55)),
         urgency: 'urgent',
         zoneOverride: 'Z6',
-        message: `Inside the final kilometer with free-role privilege! Go all-out in Z6 and sprint for the stage victory!`,
+        message: `Inside the final kilometer with free-role privilege! Go all-out and sprint for the stage victory!`,
       });
     }
 
@@ -826,10 +838,10 @@ export function evaluatePlayerDomestiqueDsOrder(
           directiveTitle: 'BRIDGE TO LEAD GROUP FOR STAGE WIN!',
           roleBadge: 'BRIDGE · WIN',
           targetRole: 'bridge',
+          showWattMeter: false,
           targetWatts: bridgeEval.calculatedWatts,
           urgency: 'urgent',
-          message: (z) =>
-            `We are in the finale and Group 1 is ${Math.round(groups[0].leadDistance - player.distance)}m ahead! Push ${z} to bridge across and contest the stage win.`,
+          message: `We are in the finale and Group 1 is ${Math.round(groups[0].leadDistance - player.distance)}m ahead! Bridge across to contest the stage win.`,
         });
       }
 
@@ -840,6 +852,7 @@ export function evaluatePlayerDomestiqueDsOrder(
           directiveTitle: 'DRIVE WINNING MOVE TO THE LINE!',
           roleBadge: 'PULL · WIN MOVE',
           targetRole: 'pull',
+          showWattMeter: true,
           targetWatts: pullEval.calculatedWatts,
           urgency: 'action',
           message: (z) =>
@@ -853,10 +866,10 @@ export function evaluatePlayerDomestiqueDsOrder(
           directiveTitle: 'FINALE · LAUNCH WINNING ATTACK!',
           roleBadge: 'ATTACK · WIN',
           targetRole: 'attack',
+          showWattMeter: false,
           targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.45)),
           urgency: 'urgent',
-          message: (z) =>
-            `You have the green light to go for the stage win! Look for an opening and launch a decisive ${z} attack.`,
+          message: `You have the green light to go for the stage win today! Look for an opening and launch a decisive attack.`,
         });
       }
     }
@@ -867,10 +880,10 @@ export function evaluatePlayerDomestiqueDsOrder(
       directiveTitle: 'HIDE IN WHEELS · SAVE LEGS FOR FINALE',
       roleBadge: "SIT IN · SAVE W'",
       targetRole: 'draft',
+      showWattMeter: false,
       targetWatts: draftEval.calculatedWatts,
       urgency: 'normal',
-      message: (z) =>
-        `You have a free role to go for the stage win today. Sit in (${z}) and conserve W' and glycogen until the final 10 km / decisive climb.`,
+      message: `You have a free role to go for the stage win today. Sit in the wheels and conserve W' and glycogen until the final 10 km or decisive climb.`,
     });
   }
 
@@ -881,9 +894,9 @@ export function evaluatePlayerDomestiqueDsOrder(
     directiveTitle: `HOLD POSITION NEAR ${leaderLabel.toUpperCase()}`,
     roleBadge: 'SIT IN · DRAFT',
     targetRole: 'draft',
+    showWattMeter: false,
     targetWatts: draftEval.calculatedWatts,
     urgency: 'normal',
-    message: (z) =>
-      `Stay sheltered in the peloton (${z}) near ${leaderLabel} and wait for the next Team DS tactical call.`,
+    message: `Stay sheltered in the peloton near ${leaderLabel} and wait for the next Team DS tactical call.`,
   });
 }

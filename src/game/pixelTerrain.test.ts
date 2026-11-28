@@ -26,11 +26,23 @@ import {
 import type { CourseRoute, RouteTheme } from './types.ts';
 
 const ALL_THEMES: RouteTheme[] = [
-  'classic',
+  // 12 Scenery Presets
   'alpine',
+  'northern-classics',
+  'french-countryside',
+  'tuscany',
+  'mediterranean',
+  'arid',
+  'east-asia',
+  'nordic',
+  'city',
+  'alpine-foothills',
+  'front-range',
+  'ardennes',
+  // Legacy / Preserved Roadside Texture IDs
+  'classic',
   'coastal',
   'roubaix',
-  'ardennes',
   'strade',
   'kyushu',
   'gyeongnam',
@@ -228,8 +240,24 @@ describe('pixelTerrain slope shear transform', () => {
 });
 
 describe('pixelTerrain ground palettes and deterministic hashing', () => {
-  it('provides complete valid palettes for all 13 route themes and all 3 road surfaces', () => {
+  it('provides complete valid palettes for all presets & themes and keeps roadside textures locked across tarmac, cobbles, and sterrato', () => {
     for (const theme of ALL_THEMES) {
+      const tarmacPal = getGroundPalette(theme, 'tarmac');
+      const cobblesPal = getGroundPalette(theme, 'cobbles');
+      const sterratoPal = getGroundPalette(theme, 'sterrato');
+
+      // Roadside palette must stay 100% locked when road surface changes
+      assert.deepEqual(
+        cobblesPal,
+        tarmacPal,
+        `Roadside ground palette should not change when switching from tarmac to cobbles (${theme})`
+      );
+      assert.deepEqual(
+        sterratoPal,
+        tarmacPal,
+        `Roadside ground palette should not change when switching from tarmac to sterrato (${theme})`
+      );
+
       for (const surface of ALL_SURFACES) {
         const p = getGroundPalette(theme, surface);
         assert.ok(p.mistRgba.startsWith('rgba('), `mistRgba invalid for ${theme}/${surface}`);

@@ -27,6 +27,8 @@ export type DifficultyLevel = 'easy' | 'normal' | 'hard' | 'expert';
 
 export type TeamOrder = 'warmup' | 'work' | 'sit-in' | 'chase' | 'break';
 
+export type BreakawayCoopChoice = 'pull' | 'sit-in';
+
 export type CompetitionTarget = 'gc' | 'kom' | 'sprint';
 
 export type TourDivision = 'mens' | 'womens';
@@ -72,7 +74,9 @@ export interface StageTacticalProfile {
 export interface StageRaceTeamSelection {
   division?: TourDivision;
   teamName: string;
-  riderIds: string[]; // 5 ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
+  countryCode?: string; // ISO-3 country code when representing a National Team (World Championships)
+  worldChampPelotonSize?: number; // Chosen total peloton size (8..150) for World Championships
+  riderIds: string[]; // Up to 5 ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
   playerRiderId?: string; // Canonical ProRiderDefinition ID of the player's rider (defaults to riderIds[0] if omitted)
   leaderCount?: 1 | 2 | 3; // Defaults to 2 for backwards-compatibility
   teamCount?: number; // Total teams in race (5 riders per team; defaults to 6 = 30 riders)
@@ -197,8 +201,8 @@ export interface RiderState {
   gcRank?: number; // 1-based GC standing rank before/during stage
   komRank?: number; // 1-based KOM standing rank before/during stage
   sprintRank?: number; // 1-based Sprint standing rank before/during stage
-  isUserTeam?: boolean; // True for all 5 riders on the player's managed squad
-  raceMode?: 'grand-tour' | 'rivals' | 'random' | 'team' | 'group-ride'; // Active race mode
+  isUserTeam?: boolean; // True for all riders on the player's managed squad
+  raceMode?: 'grand-tour' | 'rivals' | 'random' | 'team' | 'group-ride' | 'world-championships' | 'national-championships'; // Active race mode
   isTeamAttacker?: boolean; // Designated AI domestique who launches 1-2 opportunistic attacks
   teamAttacksRemaining?: number; // Number of opportunistic attacks remaining
   followTargetId?: string | null; // Target rider ID to follow (in bunch sprint, chase, or attack bridge)
@@ -235,6 +239,10 @@ export interface RiderState {
   pacelineLaneTarget?: number; // Target lateral lane offset (-0.7 to 0.7)
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   rotatingTimer?: number; // Seconds spent rotating off before auto-slotting back in
+  playerRotateOffTimer?: number; // 5.0s countdown when player rotates off into the bottom channel (auto on pull end or via [O])
+  breakawayCoopChoice?: BreakawayCoopChoice; // Explicit player cooperation stance ('pull' | 'sit-in') in 2–6 rider breakaways
+  playerPullInZoneSeconds?: number; // Seconds spent inside target wattage zone during current pull
+  playerPullTotalSeconds?: number; // Total seconds elapsed during current pull for in-zone mini-game score
   statusEmoji: string | null;
   statusEmojiTimer: number;
   emojiCooldowns?: Record<string, number>;
@@ -263,7 +271,52 @@ export interface RaceFinisher {
   weightKg?: number;
 }
 
-export type RouteTheme = 'classic' | 'alpine' | 'ardennes' | 'roubaix' | 'strade' | 'coastal' | 'kyushu' | 'gyeongnam' | 'croatia' | 'poyang' | 'poland' | 'france' | 'middleeast';
+export type SceneryBiomeId =
+  | 'alpine'
+  | 'northern-classics'
+  | 'french-countryside'
+  | 'tuscany'
+  | 'mediterranean'
+  | 'arid'
+  | 'east-asia'
+  | 'nordic'
+  | 'city';
+
+export type SceneryPresetId =
+  | SceneryBiomeId
+  | 'alpine-foothills'
+  | 'front-range'
+  | 'ardennes';
+
+export type RoadsideTextureId =
+  | 'classic'
+  | 'alpine'
+  | 'ardennes'
+  | 'roubaix'
+  | 'strade'
+  | 'coastal'
+  | 'kyushu'
+  | 'gyeongnam'
+  | 'croatia'
+  | 'poyang'
+  | 'poland'
+  | 'france'
+  | 'middleeast';
+
+export type LegacyRouteTheme =
+  | 'classic'
+  | 'coastal'
+  | 'roubaix'
+  | 'strade'
+  | 'kyushu'
+  | 'gyeongnam'
+  | 'croatia'
+  | 'poyang'
+  | 'poland'
+  | 'france'
+  | 'middleeast';
+
+export type RouteTheme = SceneryPresetId | LegacyRouteTheme;
 
 export interface CourseSector {
   id: string;
@@ -321,6 +374,12 @@ export interface CourseRoute {
   sourceOrigin?: 'github' | 'upload' | 'preset' | 'saved';
   updatedAt?: number;
   theme?: RouteTheme;           // default route visual environment
+  /** Optional manual override for Far Background PNG path (e.g. '/assets/far-alpine.png') */
+  farLayerOverride?: string;
+  /** Optional manual override for Midground PNG path (e.g. '/assets/mid-french-countryside.png') */
+  midLayerOverride?: string;
+  /** Optional manual override for preserved Roadside Texture ID */
+  roadsideTextureOverride?: RoadsideTextureId;
   feedStationsKm?: number[];    // Optional explicit feed station positions in km (sorted ascending)
   banners?: CourseBanner[];     // Placed KOM & Intermediate Sprint banners
   finishPointsType?: FinishPointsType; // Points awarded at stage finish ('sprint' | 'kom' | 'neither')

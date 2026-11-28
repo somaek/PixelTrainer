@@ -1,0 +1,289 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { AeroPosture, RiderState } from './types.ts';
+import { isGroupRideRider } from './groupRide.ts';
+import { GEL_COOLDOWN_SECONDS, GEL_GLYCOGEN_RESTORE_PERCENT } from './nutrition.ts';
+import { tryApplyDirectStatusEmoji } from './badgeCooldown.ts';
+
+export type SimPowerControlMode = 'ai-auto' | 'manual';
+export type ManualPowerCapReason = 'none' | 'w-prime' | 'bonked';
+
+export interface ManualEffortPreset {
+  id: 'coast' | 'easy' | 'cp' | 'attack' | 'sprint';
+  label: string;
+  title: string;
+  watts: number;
+}
+
+export interface ResolveManualSimPowerParams {
+  requestedWatts: number;
+  criticalPower: number;
+  maxSprintPower: number;
+  wPrimeBal: number;
+  glycogenPercent: number;
+  isBonked: boolean;
+  gradient: number;
+  speedMps: number;
+  isGroupRide?: boolean;
+}
+
+export interface ResolveManualSimPowerResult {
+  requestedWatts: number;
+  effectiveWatts: number;
+  maxAllowedWatts: number;
+  capReason: ManualPowerCapReason;
+  posture: AeroPosture;
+  targetRole: 'attack' | 'pull' | 'draft';
+}
+
+export interface ConsumePlayerGelResult {
+  consumed: boolean;
+  reason: 'ok' | 'finished' | 'empty' | 'cooldown' | 'full';
+  restoredPercent: number;
+  newGlycogenPercent: number;
+  gelsRemaining: number;
+  clearedBonk: boolean;
+}
+
+export const MANUAL_WATTS_STEP = 5;
+export const MANUAL_WATTS_KEYBOARD_NUDGE = 25;
+export const MANUAL_BONK_POWER_CP_RATIO = 0.65;
+
+function roundToStep(value: number, step = MANUAL_WATTS_STEP): number {
+  return Math.max(0, Math.round(value / step) * step);
+}
+
+/**
+ * Determines whether the player rider is permitted to issue Team Orders ([1]-[4]).
+ * - Group Rides use keys [1]-[5] for paceline pace controls -> allowed.
+ * - Domestiques in team races follow DS orders rather than commanding teammates -> NOT allowed.
+ * - Team Leaders and Solo riders -> allowed.
+ */
+export function canIssueTeamOrders(
+  rider: Pick<RiderState, 'teamRole' | 'raceMode'> | null | undefined
+): boolean {
+  if (!rider) return false;
+  if (isGroupRideRider(rider)) return true;
+  return rider.teamRole !== 'domestique';
+}
+
+/**
+ * Returns true if the active player is riding as a Domestique in a non-Group Ride race.
+ */
+export function isPlayerDomestiqueMode(
+  rider: Pick<RiderState, 'teamRole' | 'raceMode'> | null | undefined
+): boolean {
+  if (!rider) return false;
+  return rider.teamRole === 'domestique' && !isGroupRideRider(rider);
+}
+
+/**
+ * Builds the 5 quick effort presets anchored to the rider's Critical Power and Max Sprint Power.
+ */
+export function buildManualEffortPresets(
+  criticalPower: number,
+  maxSprintPower: number
+): ManualEffortPreset[] {
+  const cp = Math.max(100, Math.round(criticalPower || 300));
+  const maxSprint = Math.max(cp, roundToStep(maxSprintPower || cp * 2.5));
+  const easyWatts = Math.min(maxSprint, roundToStep(cp * 0.65));
+  const cpWatts = Math.min(maxSprint, roundToStep(cp));
+  const attackWatts = Math.min(maxSprint, Math.max(cpWatts + MANUAL_WATTS_STEP, roundToStep(cp * 1.3)));
+
+  return [
+    {
+      id: 'coast',
+      label: '0W',
+      title: 'Coast / Soft-pedal (0W)',
+      watts: 0,
+    },
+    {
+      id: 'easy',
+      label: 'Easy',
+      title: `Endurance / Draft (${easyWatts}W · ~65% CP)`,
+      watts: easyWatts,
+    },
+    {
+      id: 'cp',
+      label: 'CP',
+      title: `Threshold / Critical Power (${cpWatts}W · 100% CP)`,
+      watts: cpWatts,
+    },
+    {
+      id: 'attack',
+      label: 'Attack',
+      title: `Attack Surge (${attackWatts}W · ~130% CP)`,
+      watts: attackWatts,
+    },
+    {
+      id: 'sprint',
+      label: 'Sprint',
+      title: `Full Sprint (${maxSprint}W · 100% Max)`,
+      watts: maxSprint,
+    },
+  ];
+}
+
+/**
+ * Clamps a manual computer wattage target to the rider's valid [0, maxSprintPower] range.
+ */
+export function clampManualSimWatts(watts: number, maxSprintPower: number): number {
+  const maxSprint = Math.max(100, Math.round(maxSprintPower || 1000));
+  if (!Number.isFinite(watts)) return 0;
+  return Math.max(0, Math.min(maxSprint, Math.round(watts)));
+}
+
+/**
+ * Resolves effective wattage, physiological caps, aerodynamic posture, and tactical role
+ * for a player riding manually via the computer AI Sim watts slider.
+ *
+ * Full pro physics rules:
+ * - Bonked or Glycogen <= 0%: hard capped at 65% CP (`capReason = 'bonked'`).
+ * - W' Balance <= 0 J: capped at 100% CP (`capReason = 'w-prime'` when requesting above CP).
+ * - Otherwise: full slider range up to `maxSprintPower`.
+ */
+export function resolveManualSimPower(
+  params: ResolveManualSimPowerParams
+): ResolveManualSimPowerResult {
+  const {
+    requestedWatts,
+    criticalPower,
+    maxSprintPower,
+    wPrimeBal,
+    glycogenPercent,
+    isBonked,
+    gradient,
+    speedMps,
+    isGroupRide = false,
+  } = params;
+
+  const cp = Math.max(100, Math.round(criticalPower || 300));
+  const maxSprint = Math.max(cp, Math.round(maxSprintPower || cp * 2.5));
+  const clampedRequest = clampManualSimWatts(requestedWatts, maxSprint);
+
+  let maxAllowedWatts = maxSprint;
+  let effectiveWatts = clampedRequest;
+  let capReason: ManualPowerCapReason = 'none';
+
+  if (isBonked || glycogenPercent <= 0) {
+    maxAllowedWatts = Math.round(cp * MANUAL_BONK_POWER_CP_RATIO);
+    effectiveWatts = Math.min(clampedRequest, maxAllowedWatts);
+    capReason = 'bonked';
+  } else if (wPrimeBal <= 0) {
+    maxAllowedWatts = cp;
+    effectiveWatts = Math.min(clampedRequest, maxAllowedWatts);
+    capReason = clampedRequest > maxAllowedWatts ? 'w-prime' : 'none';
+  }
+
+  let posture: AeroPosture = 'hoods';
+  if (effectiveWatts <= 5 && gradient < -0.03) {
+    posture = 'super-tuck';
+  } else if (gradient > 0.08 || effectiveWatts >= maxSprint * 0.85) {
+    posture = 'standing';
+  } else if (effectiveWatts >= cp * 1.15 || speedMps > 13.0) {
+    posture = 'drops';
+  }
+
+  let targetRole: 'attack' | 'pull' | 'draft' = 'draft';
+  if (!isGroupRide && effectiveWatts >= cp * 1.28) {
+    targetRole = 'attack';
+  } else if (effectiveWatts >= cp * 0.88 || isGroupRide) {
+    targetRole = 'pull';
+  }
+
+  return {
+    requestedWatts: clampedRequest,
+    effectiveWatts,
+    maxAllowedWatts,
+    capReason,
+    posture,
+    targetRole,
+  };
+}
+
+/**
+ * Triggers manual energy gel intake for the player rider in AI Sim mode.
+ * Restores +30% glycogen (capped at 100%), starts the 45s gel cooldown, applies the banana emoji,
+ * and clears a glycogen-induced bonk if W' reserve is healthy (> 25%).
+ */
+export function consumePlayerGel(rider: RiderState): ConsumePlayerGelResult {
+  const currentGels = Math.max(0, Math.floor(rider.gelsRemaining ?? 0));
+  const currentGlycogen = Math.max(0, Math.min(100, rider.glycogenPercent ?? 100));
+
+  if (rider.hasFinished) {
+    return {
+      consumed: false,
+      reason: 'finished',
+      restoredPercent: 0,
+      newGlycogenPercent: currentGlycogen,
+      gelsRemaining: currentGels,
+      clearedBonk: false,
+    };
+  }
+
+  if (currentGels <= 0) {
+    return {
+      consumed: false,
+      reason: 'empty',
+      restoredPercent: 0,
+      newGlycogenPercent: currentGlycogen,
+      gelsRemaining: 0,
+      clearedBonk: false,
+    };
+  }
+
+  if ((rider.gelCooldown ?? 0) > 0) {
+    return {
+      consumed: false,
+      reason: 'cooldown',
+      restoredPercent: 0,
+      newGlycogenPercent: currentGlycogen,
+      gelsRemaining: currentGels,
+      clearedBonk: false,
+    };
+  }
+
+  if (currentGlycogen >= 99.5) {
+    return {
+      consumed: false,
+      reason: 'full',
+      restoredPercent: 0,
+      newGlycogenPercent: currentGlycogen,
+      gelsRemaining: currentGels,
+      clearedBonk: false,
+    };
+  }
+
+  rider.gelsRemaining = currentGels - 1;
+  rider.gelCooldown = GEL_COOLDOWN_SECONDS;
+  const nextGlycogen = Math.min(100, currentGlycogen + GEL_GLYCOGEN_RESTORE_PERCENT);
+  rider.glycogenPercent = nextGlycogen;
+  const restoredPercent = Math.max(1, Math.round(nextGlycogen - currentGlycogen));
+
+  let clearedBonk = false;
+  if (
+    rider.isBonked &&
+    nextGlycogen >= 15 &&
+    (rider.wPrimeBal ?? 0) > (rider.wPrimeMax || 20000) * 0.25
+  ) {
+    rider.isBonked = false;
+    rider.bonkTimer = 0;
+    clearedBonk = true;
+  }
+
+  tryApplyDirectStatusEmoji(rider, '🍌', 2.2, 15.0);
+  rider.recentSpeech = 'Taking a gel!';
+  rider.recentSpeechTimer = 2.0;
+
+  return {
+    consumed: true,
+    reason: 'ok',
+    restoredPercent,
+    newGlycogenPercent: nextGlycogen,
+    gelsRemaining: rider.gelsRemaining,
+    clearedBonk,
+  };
+}
