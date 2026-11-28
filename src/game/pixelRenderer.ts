@@ -35,6 +35,7 @@ import {
   drawContouredVergeHorizonRim,
   drawGravelRoadShoulders,
   drawForegroundParallaxPassby,
+  drawRoadSurfaceTransitionSeam,
   resolveRoadsidePaletteKey,
   RoadSurfaceType,
 } from './pixelTerrain.ts';
@@ -320,6 +321,543 @@ export function lerpHexColor(hexA: string, hexB: string, t: number): string {
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
+export interface VisibleSceneSpan {
+  theme: RouteTheme;
+  roadsideTheme: RouteTheme;
+  roadType: RoadSurfaceType;
+  startMeters: number;
+  endMeters: number;
+  startScreenX: number;
+  endScreenX: number;
+  hasLeftBoundary: boolean;
+  leftBoundaryScreenX: number;
+  leftBoundaryMeters: number;
+  prevRoadType?: RoadSurfaceType;
+}
+
+export interface RoadSurfaceBoundary {
+  boundaryMeters: number;
+  screenX: number;
+  fromRoadType: RoadSurfaceType;
+  toRoadType: RoadSurfaceType;
+}
+
+interface HorizontalRange {
+  minX: number;
+  maxX: number;
+}
+
+interface FeatheredWipeBuffers {
+  layerCanvas: HTMLCanvasElement;
+  layerCtx: CanvasRenderingContext2D;
+  scratchCanvas: HTMLCanvasElement;
+  scratchCtx: CanvasRenderingContext2D;
+  width: number;
+  height: number;
+}
+
+let cachedWipeBuffers: FeatheredWipeBuffers | null = null;
+
+function getFeatheredWipeBuffers(width: number, height: number): FeatheredWipeBuffers | null {
+  if (typeof document === 'undefined' || width <= 0 || height <= 0) return null;
+  const targetW = Math.ceil(width);
+  const targetH = Math.ceil(height);
+  if (
+    cachedWipeBuffers &&
+    cachedWipeBuffers.width === targetW &&
+    cachedWipeBuffers.height === targetH
+  ) {
+    return cachedWipeBuffers;
+  }
+
+  try {
+    const layerCanvas = cachedWipeBuffers?.layerCanvas ?? document.createElement('canvas');
+    const scratchCanvas = cachedWipeBuffers?.scratchCanvas ?? document.createElement('canvas');
+    layerCanvas.width = targetW;
+    layerCanvas.height = targetH;
+    scratchCanvas.width = targetW;
+    scratchCanvas.height = targetH;
+    const layerCtx = layerCanvas.getContext('2d');
+    const scratchCtx = scratchCanvas.getContext('2d');
+    if (!layerCtx || !scratchCtx) return null;
+    layerCtx.imageSmoothingEnabled = false;
+    scratchCtx.imageSmoothingEnabled = false;
+    cachedWipeBuffers = {
+      layerCanvas,
+      layerCtx,
+      scratchCanvas,
+      scratchCtx,
+      width: targetW,
+      height: targetH,
+    };
+    return cachedWipeBuffers;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the ordered list of course sector visual spans currently visible on screen,
+ * anchored to exact road scroll speed via `computeBannerScreenX`. Adjacent sectors with
+ * identical visual properties (theme, roadside texture, and road surface) are merged so
+ * invisible sector boundaries never trigger unnecessary wipe passes.
+ */
+export function resolveVisibleSceneSpans(params: {
+  route?: CourseRoute | null;
+  cameraDistance: number;
+  cameraX: number;
+  pixelsPerMeter: number;
+  width: number;
+  scrollMultiplier?: number;
+  marginPx?: number;
+}): VisibleSceneSpan[] {
+  const {
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    width,
+    scrollMultiplier = SCENERY_SCROLL_MULTIPLIER,
+    marginPx = 220,
+  } = params;
+  const route = params.route !== undefined ? params.route : getActiveRoute();
+  const sectors = route?.sectors ? [...route.sectors].sort((a, b) => a.startKm - b.startKm) : [];
+
+  if (sectors.length === 0) {
+    const vis = resolveSectorThemeAndRoad(getSectorAtDistance(cameraDistance), route?.theme);
+    const roadsideTheme = resolveCourseSceneryConfig(route, vis.theme).roadsideTexture;
+    return [
+      {
+        theme: vis.theme,
+        roadsideTheme,
+        roadType: vis.roadType,
+        startMeters: -Infinity,
+        endMeters: Infinity,
+        startScreenX: -Infinity,
+        endScreenX: Infinity,
+        hasLeftBoundary: false,
+        leftBoundaryScreenX: NaN,
+        leftBoundaryMeters: NaN,
+      },
+    ];
+  }
+
+  interface MergedSpan {
+    theme: RouteTheme;
+    roadsideTheme: RouteTheme;
+    roadType: RoadSurfaceType;
+    startMeters: number;
+    endMeters: number;
+  }
+
+  const merged: MergedSpan[] = [];
+  for (const sector of sectors) {
+    const vis = resolveSectorThemeAndRoad(sector, route?.theme);
+    const roadsideTheme = resolveCourseSceneryConfig(route, vis.theme).roadsideTexture;
+    const startMeters = sector.startKm * 1000;
+    const endMeters = Math.max(startMeters, sector.endKm * 1000);
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      prev.theme === vis.theme &&
+      prev.roadsideTheme === roadsideTheme &&
+      prev.roadType === vis.roadType
+    ) {
+      prev.endMeters = Math.max(prev.endMeters, endMeters);
+    } else {
+      if (prev) {
+        // Keep adjacent merged spans strictly contiguous with zero gap
+        prev.endMeters = startMeters;
+      }
+      merged.push({
+        theme: vis.theme,
+        roadsideTheme,
+        roadType: vis.roadType,
+        startMeters,
+        endMeters,
+      });
+    }
+  }
+
+  const visible: VisibleSceneSpan[] = [];
+  for (let i = 0; i < merged.length; i++) {
+    const span = merged[i];
+    const isFirst = i === 0;
+    const isLast = i === merged.length - 1;
+    const startScreenX = isFirst
+      ? -Infinity
+      : computeBannerScreenX(span.startMeters, cameraDistance, cameraX, pixelsPerMeter, scrollMultiplier);
+    const endScreenX = isLast
+      ? Infinity
+      : computeBannerScreenX(span.endMeters, cameraDistance, cameraX, pixelsPerMeter, scrollMultiplier);
+
+    if (endScreenX > -marginPx && startScreenX < width + marginPx) {
+      visible.push({
+        theme: span.theme,
+        roadsideTheme: span.roadsideTheme,
+        roadType: span.roadType,
+        startMeters: isFirst ? -Infinity : span.startMeters,
+        endMeters: isLast ? Infinity : span.endMeters,
+        startScreenX,
+        endScreenX,
+        hasLeftBoundary: false,
+        leftBoundaryScreenX: NaN,
+        leftBoundaryMeters: NaN,
+      });
+    }
+  }
+
+  if (visible.length === 0) {
+    // Fallback if cameraDistance lies outside finite bounds (should not occur due to ±Infinity extension)
+    const fallback = cameraDistance <= merged[0].startMeters ? merged[0] : merged[merged.length - 1];
+    return [
+      {
+        theme: fallback.theme,
+        roadsideTheme: fallback.roadsideTheme,
+        roadType: fallback.roadType,
+        startMeters: -Infinity,
+        endMeters: Infinity,
+        startScreenX: -Infinity,
+        endScreenX: Infinity,
+        hasLeftBoundary: false,
+        leftBoundaryScreenX: NaN,
+        leftBoundaryMeters: NaN,
+      },
+    ];
+  }
+
+  // Normalize boundary links across visible spans
+  visible[0].startScreenX = -Infinity;
+  visible[visible.length - 1].endScreenX = Infinity;
+  for (let i = 1; i < visible.length; i++) {
+    visible[i].hasLeftBoundary = true;
+    visible[i].leftBoundaryScreenX = visible[i].startScreenX;
+    visible[i].leftBoundaryMeters = visible[i].startMeters;
+    visible[i].prevRoadType = visible[i - 1].roadType;
+  }
+
+  return visible;
+}
+
+/**
+ * Collapses adjacent VisibleSceneSpans that share the same layer-specific visual key so
+ * layers unaffected by a boundary (e.g., background mountains during a tarmac-to-sterrato
+ * road-only change) stay on the zero-overhead single-pass path.
+ */
+export function collapseSceneSpans(
+  spans: VisibleSceneSpan[],
+  keyFn: (span: VisibleSceneSpan) => string
+): VisibleSceneSpan[] {
+  if (spans.length <= 1) return spans;
+  const out: VisibleSceneSpan[] = [];
+  for (const span of spans) {
+    const key = keyFn(span);
+    const prev = out[out.length - 1];
+    if (prev && keyFn(prev) === key) {
+      prev.endMeters = span.endMeters;
+      prev.endScreenX = span.endScreenX;
+    } else {
+      out.push({ ...span });
+    }
+  }
+  if (out.length > 0) {
+    out[0].hasLeftBoundary = false;
+    out[0].leftBoundaryScreenX = NaN;
+    out[0].leftBoundaryMeters = NaN;
+    out[0].prevRoadType = undefined;
+    out[0].startScreenX = -Infinity;
+    out[out.length - 1].endScreenX = Infinity;
+    for (let i = 1; i < out.length; i++) {
+      out[i].hasLeftBoundary = true;
+      out[i].leftBoundaryScreenX = out[i].startScreenX;
+      out[i].leftBoundaryMeters = out[i].startMeters;
+      out[i].prevRoadType = out[i - 1].roadType;
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes clamped left/right feather half-widths for each span so adjacent feathers on
+ * short sectors never overlap past each other (guaranteeing exact convex alpha sum = 1).
+ */
+export function computeSpanFeatherHalfWidths(
+  spans: VisibleSceneSpan[],
+  requestedHalfPx: number
+): Array<{ leftHalf: number; rightHalf: number }> {
+  const baseHalf = Math.max(0, requestedHalfPx);
+  const n = spans.length;
+  if (n <= 1) {
+    return spans.map(() => ({ leftHalf: 0, rightHalf: 0 }));
+  }
+
+  // Compute safe half-width for each internal boundary i (between span i-1 and span i)
+  const boundaryHalves: number[] = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const prevSpan = spans[i - 1];
+    const currSpan = spans[i];
+    const prevWidth =
+      Number.isFinite(prevSpan.startScreenX) && Number.isFinite(prevSpan.endScreenX)
+        ? Math.max(0, prevSpan.endScreenX - prevSpan.startScreenX)
+        : Infinity;
+    const currWidth =
+      Number.isFinite(currSpan.startScreenX) && Number.isFinite(currSpan.endScreenX)
+        ? Math.max(0, currSpan.endScreenX - currSpan.startScreenX)
+        : Infinity;
+    boundaryHalves[i] = Math.min(baseHalf, prevWidth * 0.48, currWidth * 0.48);
+  }
+
+  return spans.map((_, idx) => ({
+    leftHalf: idx > 0 ? boundaryHalves[idx] : 0,
+    rightHalf: idx < n - 1 ? boundaryHalves[idx + 1] : 0,
+  }));
+}
+
+/**
+ * Extracts all visible boundaries where the road surface changes (tarmac/cobbles/sterrato).
+ */
+export function resolveRoadSurfaceBoundaries(
+  spans: VisibleSceneSpan[],
+  width: number,
+  marginPx: number = 40
+): RoadSurfaceBoundary[] {
+  const result: RoadSurfaceBoundary[] = [];
+  for (let i = 1; i < spans.length; i++) {
+    const prev = spans[i - 1];
+    const curr = spans[i];
+    if (prev.roadType !== curr.roadType && Number.isFinite(curr.leftBoundaryScreenX)) {
+      if (curr.leftBoundaryScreenX >= -marginPx && curr.leftBoundaryScreenX <= width + marginPx) {
+        result.push({
+          boundaryMeters: curr.leftBoundaryMeters,
+          screenX: curr.leftBoundaryScreenX,
+          fromRoadType: prev.roadType,
+          toRoadType: curr.roadType,
+        });
+      }
+    }
+  }
+  return result;
+}
+
+export interface SpanFeatherGradientSpec {
+  gradStart: number;
+  gradEnd: number;
+  stops: Array<{ offset: number; alpha: number }>;
+}
+
+/**
+ * Builds a single full-span horizontal alpha gradient specification across `[drawLeft, drawRight]`
+ * so `destination-in` preserves 100% opacity (`alpha = 1`) across the entire body of the span
+ * while smoothly feathering `0 -> 1` on `hasLeft` and `1 -> 0` on `hasRight`.
+ */
+export function buildSpanFeatherGradientStops(params: {
+  drawLeft: number;
+  drawRight: number;
+  startScreenX: number;
+  endScreenX: number;
+  hasLeft: boolean;
+  hasRight: boolean;
+  leftHalf: number;
+  rightHalf: number;
+}): SpanFeatherGradientSpec {
+  const {
+    drawLeft,
+    drawRight,
+    startScreenX: lx,
+    endScreenX: rx,
+    hasLeft,
+    hasRight,
+    leftHalf,
+    rightHalf,
+  } = params;
+
+  const leftStart = hasLeft ? lx - leftHalf : drawLeft;
+  const leftEnd = hasLeft ? lx + leftHalf : drawLeft;
+  const rightStart = hasRight ? rx - rightHalf : drawRight;
+  const rightEnd = hasRight ? rx + rightHalf : drawRight;
+
+  const gradStart = Math.min(drawLeft, leftStart, rightStart);
+  const gradEnd = Math.max(drawRight, leftEnd, rightEnd, gradStart + 1);
+  const gradSpan = Math.max(1, gradEnd - gradStart);
+
+  const rawStops: Array<{ offset: number; alpha: number }> = [];
+  let lastOffset = 0;
+  const pushStop = (x: number, alpha: number) => {
+    const raw = (x - gradStart) / gradSpan;
+    const clamped = Math.max(lastOffset, Math.min(1, raw));
+    lastOffset = clamped;
+    rawStops.push({ offset: clamped, alpha });
+  };
+
+  if (hasLeft) {
+    if (leftHalf > 0.5) {
+      pushStop(gradStart, 0);
+      pushStop(lx - leftHalf, 0);
+      pushStop(lx - leftHalf * 0.5, 0.15625);
+      pushStop(lx, 0.5);
+      pushStop(lx + leftHalf * 0.5, 0.84375);
+      pushStop(lx + leftHalf, 1);
+    } else {
+      pushStop(gradStart, 0);
+      pushStop(lx, 0);
+      pushStop(lx + 0.01, 1);
+    }
+  } else {
+    pushStop(gradStart, 1);
+  }
+
+  if (hasRight) {
+    if (rightHalf > 0.5) {
+      pushStop(rx - rightHalf, 1);
+      pushStop(rx - rightHalf * 0.5, 0.84375);
+      pushStop(rx, 0.5);
+      pushStop(rx + rightHalf * 0.5, 0.15625);
+      pushStop(rx + rightHalf, 0);
+      pushStop(gradEnd, 0);
+    } else {
+      pushStop(rx - 0.01, 1);
+      pushStop(rx, 0);
+      pushStop(gradEnd, 0);
+    }
+  } else {
+    pushStop(gradEnd, 1);
+  }
+
+  return { gradStart, gradEnd, stops: rawStops };
+}
+
+/**
+ * Evaluates a `SpanFeatherGradientSpec` at screen coordinate `x` (used by unit tests to verify
+ * full-screen opacity preservation and complementary alpha conservation across boundaries).
+ */
+export function evaluateSpanFeatherAlphaAtX(spec: SpanFeatherGradientSpec, x: number): number {
+  const { gradStart, gradEnd, stops } = spec;
+  if (stops.length === 0) return 1;
+  const t = Math.max(0, Math.min(1, (x - gradStart) / Math.max(1, gradEnd - gradStart)));
+  if (t <= stops[0].offset) return stops[0].alpha;
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (t >= a.offset && t <= b.offset) {
+      const span = b.offset - a.offset;
+      if (span <= 1e-9) return b.alpha;
+      const localT = (t - a.offset) / span;
+      return a.alpha + (b.alpha - a.alpha) * localT;
+    }
+  }
+  return stops[stops.length - 1].alpha;
+}
+
+/**
+ * Renders one or more horizontal scene spans with symmetric smoothstep feathered alpha edges.
+ * - Single visible span: draws directly onto `ctx` (zero overhead).
+ * - Multiple spans: draws each span into a pooled scratch canvas, applies a single full-span
+ *   smoothstep `destination-in` alpha mask across `[drawLeft, drawRight]` (keeping the entire
+ *   body of each span 100% opaque while feathering only the boundary seam), accumulates
+ *   premultiplied RGBA via `'lighter'` into a pooled layer buffer, then composites onto `ctx`.
+ */
+function drawFeatheredHorizontalSpans(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  spans: VisibleSceneSpan[],
+  featherHalfPx: number,
+  drawSpan: (targetCtx: CanvasRenderingContext2D, span: VisibleSceneSpan) => void,
+  yBounds?: { top: number; bottom: number }
+) {
+  if (spans.length === 0 || width <= 0 || height <= 0) return;
+  if (spans.length === 1) {
+    drawSpan(ctx, spans[0]);
+    return;
+  }
+
+  const buffers = getFeatheredWipeBuffers(width, height);
+  if (!buffers) {
+    drawSpan(ctx, spans[spans.length - 1]);
+    return;
+  }
+
+  const { layerCanvas, layerCtx, scratchCanvas, scratchCtx } = buffers;
+  const clearY = yBounds ? Math.max(0, Math.floor(yBounds.top)) : 0;
+  const clearBottom = yBounds ? Math.min(height, Math.ceil(yBounds.bottom)) : height;
+  const clearH = Math.max(0, clearBottom - clearY);
+  if (clearH <= 0) return;
+
+  layerCtx.save();
+  layerCtx.globalCompositeOperation = 'source-over';
+  layerCtx.clearRect(0, clearY, width, clearH);
+
+  const feathers = computeSpanFeatherHalfWidths(spans, featherHalfPx);
+
+  for (let i = 0; i < spans.length; i++) {
+    const span = spans[i];
+    const { leftHalf, rightHalf } = feathers[i];
+    const hasLeft = i > 0 && Number.isFinite(span.startScreenX);
+    const hasRight = i < spans.length - 1 && Number.isFinite(span.endScreenX);
+
+    const drawLeft = hasLeft ? Math.max(0, Math.floor(span.startScreenX - leftHalf) - 2) : 0;
+    const drawRight = hasRight
+      ? Math.min(width, Math.ceil(span.endScreenX + rightHalf) + 2)
+      : width;
+    const drawW = drawRight - drawLeft;
+    if (drawW <= 0) continue;
+
+    // 1. Render span strictly inside its active clipped region on scratchCtx
+    scratchCtx.save();
+    scratchCtx.globalCompositeOperation = 'source-over';
+    scratchCtx.clearRect(drawLeft, clearY, drawW, clearH);
+    scratchCtx.beginPath();
+    scratchCtx.rect(drawLeft, clearY, drawW, clearH);
+    scratchCtx.clip();
+    scratchCtx.imageSmoothingEnabled = false;
+    drawSpan(scratchCtx, span);
+
+    // 2. Apply a single full-span destination-in gradient across [drawLeft, drawRight]
+    // so the entire body of the span remains 100% opaque and only the boundary seam feathers.
+    if (hasLeft || hasRight) {
+      const spec = buildSpanFeatherGradientStops({
+        drawLeft,
+        drawRight,
+        startScreenX: span.startScreenX,
+        endScreenX: span.endScreenX,
+        hasLeft,
+        hasRight,
+        leftHalf,
+        rightHalf,
+      });
+      const grad = scratchCtx.createLinearGradient(spec.gradStart, 0, spec.gradEnd, 0);
+      for (const stop of spec.stops) {
+        grad.addColorStop(stop.offset, `rgba(0,0,0,${stop.alpha})`);
+      }
+      scratchCtx.globalCompositeOperation = 'destination-in';
+      scratchCtx.fillStyle = grad;
+      scratchCtx.fillRect(drawLeft, clearY, drawW, clearH);
+    }
+    scratchCtx.restore();
+
+    // 3. Accumulate into layerCtx using 'lighter' so complementary masks sum to exact 1.0 alpha
+    layerCtx.globalCompositeOperation = i === 0 ? 'source-over' : 'lighter';
+    layerCtx.drawImage(
+      scratchCanvas,
+      drawLeft,
+      clearY,
+      drawW,
+      clearH,
+      drawLeft,
+      clearY,
+      drawW,
+      clearH
+    );
+  }
+
+  layerCtx.restore();
+
+  // 4. Composite unified feathered layer onto main canvas
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(layerCanvas, 0, clearY, width, clearH, 0, clearY, width, clearH);
+  ctx.restore();
+}
+
 export interface RenderContext {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -541,9 +1079,6 @@ export function renderRaceScene(renderCtx: RenderContext) {
 
   const activeRoute = getActiveRoute();
   const sceneBlend = resolveSceneBlend(cameraDistance, activeRoute);
-  const dominantTheme = sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme;
-  const dominantRoadType: RoadSurfaceType =
-    sceneBlend.blendT >= 0.5 ? sceneBlend.toRoadType : sceneBlend.fromRoadType;
 
   // Continuous elevation at camera rider position + silky-smooth frame-lerped elevRatio in [0.0, 1.0]
   const cameraElevation = getElevationAtDistance(cameraDistance);
@@ -565,11 +1100,28 @@ export function renderRaceScene(renderCtx: RenderContext) {
   const baseRoadY = horizon.baseRoadY;
   const roadThickness = horizon.roadThickness;
 
+  // Depth-tuned soft feather half-widths for spatial right-to-left road-speed wipes
+  const bgFeatherHalf = Math.round(Math.max(64, Math.min(130, width * 0.085)));
+  const groundFeatherHalf = Math.round(Math.max(18, Math.min(36, 26 * zoom)));
+  const roadFeatherHalf = Math.round(Math.max(12, Math.min(26, 18 * zoom)));
+
+  // Ordered sector visual spans currently visible on screen, anchored to exact road scroll speed
+  const visibleSpans = resolveVisibleSceneSpans({
+    route: activeRoute,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    width,
+    scrollMultiplier,
+    marginPx: bgFeatherHalf + 48,
+  });
+
   // 1. 16-Bit Stepped Sky (0px vertical shift, subtly deeper blue at high elevRatio), Sun Halo & Drifting Clouds
+  // Sky blends smoothly across sector transitions (no vertical sky cut)
   ctx.imageSmoothingEnabled = false;
   drawPixelSky(ctx, width, height, sceneryDistance, sceneBlend, smoothedElevRatio);
 
-  // 2. Parallax Mountain Peaks / Hills (0.05x road speed horizontal, subtle ~40-60px vertical shift)
+  // 2. Parallax Mountain Peaks / Hills (0.05x scroll texture, soft feathered road-speed wipe across settings)
   ctx.imageSmoothingEnabled = false;
   drawParallaxMountains(
     ctx,
@@ -579,7 +1131,9 @@ export function renderRaceScene(renderCtx: RenderContext) {
     pixelsPerMeter,
     sceneBlend,
     horizon.farBottomY,
-    horizon.farRenderHeight
+    horizon.farRenderHeight,
+    visibleSpans,
+    bgFeatherHalf
   );
 
   // 2b. Subtle horizon feathering fog band right where the bottom of the Far Background meets the top of the Midground
@@ -592,7 +1146,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
     drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.toTheme, sceneBlend.blendT);
   }
 
-  // 3. Taller ~550px (~65% viewport) Midground Hills & Trees (0.20x road speed horizontal, ~180-220px vertical shift)
+  // 3. Taller ~550px (~65% viewport) Midground Hills & Trees (0.20x scroll texture, soft feathered road-speed wipe)
   ctx.imageSmoothingEnabled = false;
   drawParallaxFoothills(
     ctx,
@@ -602,34 +1156,48 @@ export function renderRaceScene(renderCtx: RenderContext) {
     pixelsPerMeter,
     sceneBlend,
     horizon.midBottomY,
-    horizon.midRenderHeight
+    horizon.midRenderHeight,
+    visibleSpans,
+    bgFeatherHalf
   );
 
   // 3a. Unified 16-bit textured horizon meadow apron below mid.png (protects steep descents for ALL themes)
-  const courseScenery = resolveCourseSceneryConfig(activeRoute, dominantTheme);
-  const lockedRoadsideTheme: RouteTheme = courseScenery.roadsideTexture;
   {
     const apronY = horizon.horizonApronY;
     const apronH = Math.max(0, height - apronY);
     if (apronH > 0) {
-      const tiles = getCachedTerrainTiles(lockedRoadsideTheme, dominantRoadType);
+      const apronSpans = collapseSceneSpans(
+        visibleSpans,
+        (s) => `${s.roadsideTheme}:${s.theme}`
+      );
       const scrollPx = computeParallaxLayerScrollPx(
         sceneryDistance,
         pixelsPerMeter,
         PARALLAX_MID_SPEED_RATIO
       );
-      const apronPattern = tiles
-        ? createScrolledPattern(ctx, tiles.apronTile, scrollPx, apronY)
-        : null;
-      const apronAtmo = getAtmosphericPerspectiveStyle(dominantTheme);
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-      ctx.fillStyle = apronPattern || getGroundPalette(lockedRoadsideTheme).meadowApron;
-      ctx.fillRect(0, apronY, width, apronH);
-      // Match midground's subtle atmospheric wash so vibrant foreground grass verge pops cleanly in front
-      ctx.fillStyle = apronAtmo.midHazeRgba;
-      ctx.fillRect(0, apronY, width, apronH);
-      ctx.restore();
+      drawFeatheredHorizontalSpans(
+        ctx,
+        width,
+        height,
+        apronSpans,
+        bgFeatherHalf,
+        (targetCtx, span) => {
+          const tiles = getCachedTerrainTiles(span.roadsideTheme, span.roadType);
+          const apronPattern = tiles
+            ? createScrolledPattern(targetCtx, tiles.apronTile, scrollPx, apronY)
+            : null;
+          const apronAtmo = getAtmosphericPerspectiveStyle(span.theme);
+          targetCtx.save();
+          targetCtx.imageSmoothingEnabled = false;
+          targetCtx.fillStyle = apronPattern || getGroundPalette(span.roadsideTheme).meadowApron;
+          targetCtx.fillRect(0, apronY, width, apronH);
+          // Match midground's subtle atmospheric wash so vibrant foreground grass verge pops cleanly in front
+          targetCtx.fillStyle = apronAtmo.midHazeRgba;
+          targetCtx.fillRect(0, apronY, width, apronH);
+          targetCtx.restore();
+        },
+        { top: apronY, bottom: height }
+      );
     }
   }
 
@@ -657,7 +1225,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
     return baseRoadY - scaledDisplacement;
   };
 
-  // 4. Undulating Full Course Road Surface, Textured Verge, Embankment, Gravel Shoulders, Props & Spectators
+  // 4. Undulating Full Course Road Surface, Textured Verge, Embankment, Gravel Shoulders, Seams, Props & Spectators
   drawUndulatingRoad(
     ctx,
     width,
@@ -672,7 +1240,9 @@ export function renderRaceScene(renderCtx: RenderContext) {
     sceneBlend,
     finishDistance,
     scrollMultiplier,
-    lockedRoadsideTheme
+    visibleSpans,
+    groundFeatherHalf,
+    roadFeatherHalf
   );
 
   // 5. Road Arches (KM 0, KOM, Flamme Rouge, 500m, Proper Finish Line Gantry)
@@ -747,16 +1317,29 @@ export function renderRaceScene(renderCtx: RenderContext) {
     );
   }
 
-  // 7. Subtle 1.28x Fast Foreground Parallax Pass-By along bottom edge (completes 4-plane 16-bit depth)
-  drawForegroundParallaxPassby(
-    ctx,
-    width,
-    height,
-    sceneryDistance,
-    pixelsPerMeter,
-    lockedRoadsideTheme,
-    dominantRoadType
-  );
+  // 7. Subtle 1.28x Fast Foreground Parallax Pass-By along bottom edge (feathered road-speed wipe)
+  {
+    const fgPassbySpans = collapseSceneSpans(visibleSpans, (s) => s.roadsideTheme);
+    drawFeatheredHorizontalSpans(
+      ctx,
+      width,
+      height,
+      fgPassbySpans,
+      groundFeatherHalf,
+      (targetCtx, span) => {
+        drawForegroundParallaxPassby(
+          targetCtx,
+          width,
+          height,
+          sceneryDistance,
+          pixelsPerMeter,
+          span.roadsideTheme,
+          span.roadType
+        );
+      },
+      { top: Math.max(0, height - 56), bottom: height }
+    );
+  }
 
   ctx.restore();
 }
@@ -832,7 +1415,7 @@ function drawSkyPropsForTheme(
   // 16-Bit Pixel Sun with Soft Stepped Halo
   if (theme === 'strade') {
     drawPixelSunDisc(ctx, width * 0.78, height * 0.16, '#fde047', '#fef9c3', 'rgba(254, 240, 138, 0.22)', 18);
-  } else if (theme === 'roubaix') {
+  } else if (theme === 'roubaix' || theme === 'northern-classics') {
     drawPixelSunDisc(ctx, width * 0.75, height * 0.12, 'rgba(226, 232, 240, 0.55)', 'rgba(248, 250, 252, 0.65)', 'rgba(203, 213, 225, 0.14)', 14);
   } else if (theme === 'kyushu') {
     drawPixelSunDisc(ctx, width * 0.80, height * 0.13, '#fbbf24', '#fef08a', 'rgba(251, 191, 36, 0.22)', 17);
@@ -842,7 +1425,7 @@ function drawSkyPropsForTheme(
     drawPixelSunDisc(ctx, width * 0.76, height * 0.11, '#facc15', '#fef9c3', 'rgba(250, 204, 21, 0.22)', 17);
   } else if (theme === 'poland') {
     drawPixelSunDisc(ctx, width * 0.77, height * 0.11, '#fde68a', '#fffbeb', 'rgba(254, 243, 199, 0.20)', 15);
-  } else if (theme === 'middleeast') {
+  } else if (theme === 'middleeast' || theme === 'desert' || theme === 'arid' || theme === 'front-range') {
     drawPixelSunDisc(ctx, width * 0.78, height * 0.12, '#fde047', '#fffbeb', 'rgba(253, 224, 71, 0.26)', 19);
   } else {
     drawPixelSunDisc(ctx, width * 0.78, height * 0.11, '#fef08a', '#ffffff', 'rgba(254, 249, 195, 0.18)', 16);
@@ -855,7 +1438,7 @@ function drawSkyPropsForTheme(
     drawPixelSeagull(ctx, wrapCloudX(0.70), height * 0.14);
     drawPixelCloud(ctx, wrapCloudX(0.55), height * 0.14, 0.95);
     drawPixelCloud(ctx, wrapCloudX(0.15), height * 0.09, 1.15);
-  } else if (theme === 'roubaix') {
+  } else if (theme === 'roubaix' || theme === 'northern-classics') {
     drawPixelDarkCloud(ctx, wrapCloudX(0.10), height * 0.10, 1.35);
     drawPixelDarkCloud(ctx, wrapCloudX(0.45), height * 0.14, 1.1);
     drawPixelDarkCloud(ctx, wrapCloudX(0.78), height * 0.08, 1.25);
@@ -865,18 +1448,18 @@ function drawSkyPropsForTheme(
     drawPixelCloud(ctx, wrapCloudX(0.84), height * 0.09, 0.88);
     drawPixelSeagull(ctx, wrapCloudX(0.28), height * 0.12);
     drawPixelSeagull(ctx, wrapCloudX(0.32), height * 0.14);
-  } else if (theme === 'gyeongnam' || theme === 'croatia' || theme === 'poyang') {
+  } else if (theme === 'gyeongnam' || theme === 'east-asia' || theme === 'croatia' || theme === 'poyang') {
     drawPixelCloud(ctx, wrapCloudX(0.14), height * 0.08, 1.2);
     drawPixelCloud(ctx, wrapCloudX(0.48), height * 0.13, 0.95);
     drawPixelCloud(ctx, wrapCloudX(0.84), height * 0.09, 1.0);
     drawPixelSeagull(ctx, wrapCloudX(0.28), height * 0.11);
     drawPixelSeagull(ctx, wrapCloudX(0.31), height * 0.13);
     drawPixelSeagull(ctx, wrapCloudX(0.64), height * 0.10);
-  } else if (theme === 'middleeast') {
-    // Crisp open Arabian sky with only sparse high-altitude desert wisps
-    ctx.globalAlpha = alpha * 0.72;
-    drawPixelCloud(ctx, wrapCloudX(0.18), height * 0.09, 0.82);
-    drawPixelCloud(ctx, wrapCloudX(0.56), height * 0.12, 0.68);
+  } else if (theme === 'middleeast' || theme === 'desert' || theme === 'arid' || theme === 'front-range') {
+    // Crisp open Desert / Western sky with sparse high-altitude fair-weather clouds
+    ctx.globalAlpha = alpha * 0.76;
+    drawPixelCloud(ctx, wrapCloudX(0.18), height * 0.09, 0.84);
+    drawPixelCloud(ctx, wrapCloudX(0.56), height * 0.12, 0.70);
   } else {
     drawPixelCloud(ctx, wrapCloudX(0.12), height * 0.09, 1.18);
     drawPixelCloud(ctx, wrapCloudX(0.46), height * 0.13, 0.95);
@@ -1025,7 +1608,7 @@ function drawParallaxMountainsLayer(
 
   const baseY = farBottomY;
 
-  if (theme === 'middleeast') {
+  if (theme === 'middleeast' || theme === 'desert') {
     const parallaxX = ((farScrollPx % 360) + 360) % 360;
     for (let x = -360; x < width + 360; x += 360) {
       const mtnX = x - parallaxX;
@@ -1310,8 +1893,38 @@ function drawParallaxMountains(
   pixelsPerMeter: number,
   blend: SceneBlendState,
   farBottomY: number,
-  farRenderHeight: number
+  farRenderHeight: number,
+  visibleSpans?: VisibleSceneSpan[],
+  featherHalfPx: number = 96
 ) {
+  if (visibleSpans && visibleSpans.length > 0) {
+    const farSpans = collapseSceneSpans(visibleSpans, (s) => s.theme);
+    const farTop = Math.max(0, Math.floor(farBottomY - Math.max(farRenderHeight, 180) - 8));
+    const farBot = Math.min(height, Math.ceil(farBottomY + 48));
+    drawFeatheredHorizontalSpans(
+      ctx,
+      width,
+      height,
+      farSpans,
+      featherHalfPx,
+      (targetCtx, span) => {
+        drawParallaxMountainsLayer(
+          targetCtx,
+          width,
+          height,
+          cameraDistance,
+          pixelsPerMeter,
+          span.theme,
+          1,
+          farBottomY,
+          farRenderHeight
+        );
+      },
+      { top: farTop, bottom: farBot }
+    );
+    return;
+  }
+
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
     drawParallaxMountainsLayer(
       ctx,
@@ -1682,7 +2295,7 @@ function drawParallaxFoothillsLayer(
     return;
   }
 
-  if (theme === 'middleeast') {
+  if (theme === 'middleeast' || theme === 'desert') {
     const desertBaseY = baseY;
     ctx.fillStyle = '#e7a75f';
     ctx.fillRect(0, desertBaseY - 14, width, Math.max(40, height - (desertBaseY - 14)));
@@ -1722,11 +2335,17 @@ function drawParallaxFoothills(
   pixelsPerMeter: number,
   blend: SceneBlendState,
   midBottomY: number,
-  midRenderHeight: number
+  midRenderHeight: number,
+  visibleSpans?: VisibleSceneSpan[],
+  featherHalfPx: number = 96
 ) {
-  const drawLayerWithFallbackHaze = (theme: RouteTheme, alpha: number) => {
+  const drawLayerWithFallbackHaze = (
+    targetCtx: CanvasRenderingContext2D,
+    theme: RouteTheme,
+    alpha: number
+  ) => {
     drawParallaxFoothillsLayer(
-      ctx,
+      targetCtx,
       width,
       height,
       cameraDistance,
@@ -1741,22 +2360,39 @@ function drawParallaxFoothills(
       const washTop = Math.max(0, Math.round(midBottomY - 34));
       const washH = Math.max(0, height - washTop);
       if (washH > 0) {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = getAtmosphericPerspectiveStyle(theme).midHazeRgba;
-        ctx.fillRect(0, washTop, width, washH);
-        ctx.restore();
+        targetCtx.save();
+        targetCtx.globalAlpha = alpha;
+        targetCtx.fillStyle = getAtmosphericPerspectiveStyle(theme).midHazeRgba;
+        targetCtx.fillRect(0, washTop, width, washH);
+        targetCtx.restore();
       }
     }
   };
 
+  if (visibleSpans && visibleSpans.length > 0) {
+    const midSpans = collapseSceneSpans(visibleSpans, (s) => s.theme);
+    const midTop = Math.max(0, Math.floor(midBottomY - Math.max(midRenderHeight, 220) - 16));
+    drawFeatheredHorizontalSpans(
+      ctx,
+      width,
+      height,
+      midSpans,
+      featherHalfPx,
+      (targetCtx, span) => {
+        drawLayerWithFallbackHaze(targetCtx, span.theme, 1);
+      },
+      { top: midTop, bottom: height }
+    );
+    return;
+  }
+
   if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawLayerWithFallbackHaze(blend.fromTheme, 1);
+    drawLayerWithFallbackHaze(ctx, blend.fromTheme, 1);
   } else if (blend.blendT >= 0.999) {
-    drawLayerWithFallbackHaze(blend.toTheme, 1);
+    drawLayerWithFallbackHaze(ctx, blend.toTheme, 1);
   } else {
-    drawLayerWithFallbackHaze(blend.fromTheme, 1 - blend.blendT);
-    drawLayerWithFallbackHaze(blend.toTheme, blend.blendT);
+    drawLayerWithFallbackHaze(ctx, blend.fromTheme, 1 - blend.blendT);
+    drawLayerWithFallbackHaze(ctx, blend.toTheme, blend.blendT);
   }
 }
 
@@ -2256,13 +2892,14 @@ function getVergeColor(theme: RouteTheme, _roadType?: 'tarmac' | 'cobbles' | 'st
   const key = resolveRoadsidePaletteKey(theme);
   if (key === 'croatia') return '#a49540';
   if (key === 'poyang') return '#2d7b2b';
-  if (key === 'poland') return '#2b7423';
+  if (key === 'poland') return '#56521b';
   if (key === 'france') return '#2f6707';
-  if (key === 'middleeast') return '#e7a75f';
+  if (key === 'arid') return '#c6985e';
+  if (key === 'middleeast') return '#d89854';
   if (key === 'kyushu') return '#398b04';
-  if (key === 'gyeongnam') return '#15803d';
+  if (key === 'gyeongnam') return '#7c8b46';
   if (key === 'strade') return '#968d12';
-  if (key === 'roubaix') return '#3f6212';
+  if (key === 'roubaix') return '#524634';
   return key === 'alpine' ? '#689050' : '#15803d';
 }
 
@@ -2270,12 +2907,14 @@ function getDitchColor(_roadType?: 'tarmac' | 'cobbles' | 'sterrato', theme?: Ro
   const key = resolveRoadsidePaletteKey(theme || 'classic');
   if (key === 'croatia') return '#a49540';
   if (key === 'poyang') return '#164e26';
-  if (key === 'poland') return '#14532d';
+  if (key === 'poland') return '#31290a';
   if (key === 'france') return '#1a4308';
-  if (key === 'middleeast') return '#54231e';
+  if (key === 'arid') return '#3d4223';
+  if (key === 'middleeast') return '#763e24';
   if (key === 'kyushu') return '#163f04';
+  if (key === 'gyeongnam') return '#384b1f';
   if (key === 'strade') return '#534f0b';
-  if (key === 'roubaix') return '#292524';
+  if (key === 'roubaix') return '#2e251c';
   return '#0f3d1b';
 }
 
@@ -2397,6 +3036,40 @@ function drawRoadSurfaceTexture(
   ctx.restore();
 }
 
+function drawRoadsidePropsForThemeKey(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  getRoadCenterY: (dist: number) => number,
+  roadThickness: number,
+  upperVergeHeight: number,
+  roadsideKey: RouteTheme,
+  xRange?: HorizontalRange
+) {
+  if (roadsideKey === 'kyushu') {
+    drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+  } else if (roadsideKey === 'gyeongnam') {
+    drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+  } else if (roadsideKey === 'croatia') {
+    drawCroatiaRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+  } else if (roadsideKey === 'poyang') {
+    drawPoyangRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+  } else if (roadsideKey === 'poland') {
+    drawPolandRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+  } else if (roadsideKey === 'france') {
+    drawFranceRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+  } else if (roadsideKey === 'arid') {
+    drawAridRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+  } else if (roadsideKey === 'middleeast') {
+    drawMiddleEastRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+  } else {
+    drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, roadsideKey, xRange);
+  }
+}
+
 function drawUndulatingRoad(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -2411,24 +3084,36 @@ function drawUndulatingRoad(
   blend: SceneBlendState,
   finishDistance: number,
   sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER,
-  lockedRoadsideThemeOverride?: RouteTheme
+  visibleSpansInput?: VisibleSceneSpan[],
+  groundFeatherHalf: number = 24,
+  roadFeatherHalf: number = 18
 ) {
   const dominantTheme = blend.blendT >= 0.5 ? blend.toTheme : blend.fromTheme;
   const dominantRoadType: RoadSurfaceType =
     blend.blendT >= 0.5 ? blend.toRoadType : blend.fromRoadType;
 
-  // Lock roadside texture to the course's selected Scenery Preset (or manual roadside override)
-  const roadsideTheme: RouteTheme =
-    lockedRoadsideThemeOverride ||
-    resolveCourseSceneryConfig(getActiveRoute(), dominantTheme).roadsideTexture;
+  const fallbackRoadsideTheme: RouteTheme = resolveCourseSceneryConfig(
+    getActiveRoute(),
+    dominantTheme
+  ).roadsideTexture;
 
-  const vergeColor = getVergeColor(roadsideTheme);
-  const ditchColor = getDitchColor(dominantRoadType, roadsideTheme);
-  const roadColor = lerpHexColor(
-    getRoadRibbonColor(blend.fromRoadType),
-    getRoadRibbonColor(blend.toRoadType),
-    blend.blendT
-  );
+  const visibleSpans: VisibleSceneSpan[] =
+    visibleSpansInput && visibleSpansInput.length > 0
+      ? visibleSpansInput
+      : [
+          {
+            theme: dominantTheme,
+            roadsideTheme: fallbackRoadsideTheme,
+            roadType: dominantRoadType,
+            startMeters: -Infinity,
+            endMeters: Infinity,
+            startScreenX: -Infinity,
+            endScreenX: Infinity,
+            hasLeftBoundary: false,
+            leftBoundaryScreenX: NaN,
+            leftBoundaryMeters: NaN,
+          },
+        ];
 
   // Sample points across the canvas with generous margin
   const minX = -50;
@@ -2456,180 +3141,297 @@ function drawUndulatingRoad(
 
   const sceneryDistance = computeSceneryScrollDistance(cameraDistance, sceneryScrollMultiplier);
   const scrollPx = sceneryDistance * pixelsPerMeter - cameraX;
-  const tiles = getCachedTerrainTiles(roadsideTheme, dominantRoadType);
 
-  // 1. Under-road textured 16-bit foreground embankment fill — sheared cleanly along the road slope!
   const maxBottomY = Math.max(...bottomPts.map((p) => p.y));
+  const minVergeY = Math.min(...vergePts.map((p) => p.y));
+  const minRoadTopY = Math.min(...topPts.map((p) => p.y));
   const deepBottomY = Math.max(height + 2000, maxBottomY + 500);
   const deepBottomPts = points.map((p) => ({ x: p.x, y: deepBottomY }));
-  const groundPal = getGroundPalette(roadsideTheme);
 
-  fillSlopedTerrainRibbon(
-    ctx,
-    bottomPts,
-    deepBottomPts,
-    tiles ? tiles.foregroundTile : null,
-    scrollPx,
-    ditchColor,
-    {
-      repetition: 'repeat-x',
-      stride: 3,
-      baseFillColor: groundPal.fgShadow || ditchColor,
-    }
-  );
+  // Collapse spans per layer group so untouched layers stay on the single-pass fast path
+  const roadsideSpans = collapseSceneSpans(visibleSpans, (s) => s.roadsideTheme);
+  const shoulderSpans = collapseSceneSpans(visibleSpans, (s) => `${s.roadsideTheme}:${s.roadType}`);
+  const roadSpans = collapseSceneSpans(visibleSpans, (s) => `${s.roadType}:${s.theme}`);
 
-  // 2. Upper textured 16-bit meadow verge strip — sheared cleanly along the undulating verge!
-  fillSlopedTerrainRibbon(
-    ctx,
-    vergePts,
-    topPts,
-    tiles ? tiles.vergeTile : null,
-    scrollPx,
-    vergeColor,
-    {
-      repetition: 'repeat',
-      stride: 3,
-      baseFillColor: groundPal.vergeMid || vergeColor,
-    }
-  );
-
-  // 2b. Organic scalloped 16-bit grass & low-hedgerow rim blending mid.png seamlessly into the verge
-  drawContouredVergeHorizonRim(
+  // 1 & 2. Under-road foreground embankment + Upper meadow verge + Contoured verge horizon rim
+  // Wiped smoothly right-to-left at exact road scroll speed
+  drawFeatheredHorizontalSpans(
     ctx,
     width,
-    cameraDistance,
-    sceneryDistance,
-    cameraX,
-    pixelsPerMeter,
-    getRoadCenterY,
-    roadThickness,
-    upperVergeHeight,
-    roadsideTheme,
-    dominantRoadType
+    height,
+    roadsideSpans,
+    groundFeatherHalf,
+    (targetCtx, span) => {
+      const tiles = getCachedTerrainTiles(span.roadsideTheme, span.roadType);
+      const vergeColor = getVergeColor(span.roadsideTheme);
+      const ditchColor = getDitchColor(span.roadType, span.roadsideTheme);
+      const groundPal = getGroundPalette(span.roadsideTheme);
+
+      // 1. Under-road textured 16-bit foreground embankment fill — sheared cleanly along the road slope!
+      fillSlopedTerrainRibbon(
+        targetCtx,
+        bottomPts,
+        deepBottomPts,
+        tiles ? tiles.foregroundTile : null,
+        scrollPx,
+        ditchColor,
+        {
+          repetition: 'repeat-x',
+          stride: 3,
+          baseFillColor: groundPal.fgShadow || ditchColor,
+        }
+      );
+
+      // 2. Upper textured 16-bit meadow verge strip — sheared cleanly along the undulating verge!
+      fillSlopedTerrainRibbon(
+        targetCtx,
+        vergePts,
+        topPts,
+        tiles ? tiles.vergeTile : null,
+        scrollPx,
+        vergeColor,
+        {
+          repetition: 'repeat',
+          stride: 3,
+          baseFillColor: groundPal.vergeMid || vergeColor,
+        }
+      );
+
+      // 2b. Organic scalloped 16-bit grass & low-hedgerow rim blending mid.png seamlessly into the verge
+      drawContouredVergeHorizonRim(
+        targetCtx,
+        width,
+        cameraDistance,
+        sceneryDistance,
+        cameraX,
+        pixelsPerMeter,
+        getRoadCenterY,
+        roadThickness,
+        upperVergeHeight,
+        span.roadsideTheme,
+        span.roadType
+      );
+    },
+    { top: Math.max(0, Math.floor(minVergeY - 28)), bottom: height }
   );
 
-  // 2c. Mottled pixel gravel/earth shoulders bridging grass cleanly into asphalt
-  drawGravelRoadShoulders(
+  // 2c. Mottled pixel gravel/earth shoulders bridging grass cleanly into asphalt/cobbles/sterrato
+  drawFeatheredHorizontalSpans(
     ctx,
     width,
-    cameraDistance,
-    sceneryDistance,
-    cameraX,
-    pixelsPerMeter,
-    getRoadCenterY,
-    roadThickness,
-    roadsideTheme,
-    dominantRoadType
-  );
-
-  // 3. Textured 16-bit Road Surface Ribbon — weathered tarmac / cobbles / sterrato tilted with the grade!
-  fillSlopedTerrainRibbon(
-    ctx,
-    topPts,
-    bottomPts,
-    tiles ? tiles.asphaltTile : null,
-    scrollPx,
-    roadColor,
+    height,
+    shoulderSpans,
+    groundFeatherHalf,
+    (targetCtx, span) => {
+      drawGravelRoadShoulders(
+        targetCtx,
+        width,
+        cameraDistance,
+        sceneryDistance,
+        cameraX,
+        pixelsPerMeter,
+        getRoadCenterY,
+        roadThickness,
+        span.roadsideTheme,
+        span.roadType
+      );
+    },
     {
-      repetition: 'repeat',
-      stride: 3,
-      baseFillColor: roadColor,
+      top: Math.max(0, Math.floor(minRoadTopY - 24)),
+      bottom: Math.min(height, Math.ceil(maxBottomY + 24)),
     }
   );
 
-  // 4. Road markings, cobble joints, or sterrato pebbles (smooth alpha crossfade, 2x scenery scroll)
-  if (blend.fromRoadType === blend.toRoadType || blend.blendT <= 0.001) {
-    drawRoadSurfaceTexture(ctx, blend.fromRoadType, dominantTheme, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1);
-  } else if (blend.blendT >= 0.999) {
-    drawRoadSurfaceTexture(ctx, blend.toRoadType, dominantTheme, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1);
-  } else {
-    drawRoadSurfaceTexture(ctx, blend.fromRoadType, blend.fromTheme, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, 1 - blend.blendT);
-    drawRoadSurfaceTexture(ctx, blend.toRoadType, blend.toTheme, width, centerPts, cameraDistance, sceneryDistance, cameraX, minX, pixelsPerMeter, roadThickness, getRoadCenterY, blend.blendT);
+  // 3, 4 & 5. Textured 16-bit Road Surface Ribbon + Markings/Cobbles/Sterrato + Edge Lines
+  // Wiped smoothly right-to-left at exact road scroll speed with a soft feathered seam
+  drawFeatheredHorizontalSpans(
+    ctx,
+    width,
+    height,
+    roadSpans,
+    roadFeatherHalf,
+    (targetCtx, span) => {
+      const tiles = getCachedTerrainTiles(span.roadsideTheme, span.roadType);
+      const roadColor = getRoadRibbonColor(span.roadType);
+
+      // 3. Textured 16-bit Road Surface Ribbon — weathered tarmac / cobbles / sterrato tilted with the grade!
+      fillSlopedTerrainRibbon(
+        targetCtx,
+        topPts,
+        bottomPts,
+        tiles ? tiles.asphaltTile : null,
+        scrollPx,
+        roadColor,
+        {
+          repetition: 'repeat',
+          stride: 3,
+          baseFillColor: roadColor,
+        }
+      );
+
+      // 4. Road markings, cobble highlights, or sterrato pebbles
+      drawRoadSurfaceTexture(
+        targetCtx,
+        span.roadType,
+        span.theme,
+        width,
+        centerPts,
+        cameraDistance,
+        sceneryDistance,
+        cameraX,
+        minX,
+        pixelsPerMeter,
+        roadThickness,
+        getRoadCenterY,
+        1
+      );
+
+      // 5. Crisp weathered road edge lines with subtle dark bevel shadow so they sit IN the tarmac
+      const edgeColor =
+        span.roadType === 'sterrato'
+          ? '#b89d76'
+          : span.roadType === 'cobbles'
+          ? '#94a3b8'
+          : '#cbd5e1';
+      const edgeWidth = span.roadType === 'sterrato' ? 1.8 : 2.2;
+
+      targetCtx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
+      targetCtx.lineWidth = 1.5;
+      targetCtx.beginPath();
+      targetCtx.moveTo(topPts[0].x, topPts[0].y + 2);
+      traceSmoothCurve(targetCtx, topPts.map((pt) => ({ x: pt.x, y: pt.y + 2 })));
+      targetCtx.stroke();
+
+      targetCtx.save();
+      targetCtx.globalAlpha = 0.84;
+      targetCtx.strokeStyle = edgeColor;
+      targetCtx.lineWidth = edgeWidth;
+
+      targetCtx.beginPath();
+      targetCtx.moveTo(topPts[0].x, topPts[0].y + 0.5);
+      traceSmoothCurve(targetCtx, topPts.map((pt) => ({ x: pt.x, y: pt.y + 0.5 })));
+      targetCtx.stroke();
+
+      targetCtx.beginPath();
+      targetCtx.moveTo(bottomPts[0].x, bottomPts[0].y - 0.5);
+      traceSmoothCurve(targetCtx, bottomPts.map((pt) => ({ x: pt.x, y: pt.y - 0.5 })));
+      targetCtx.stroke();
+      targetCtx.restore();
+    },
+    {
+      top: Math.max(0, Math.floor(minRoadTopY - 16)),
+      bottom: Math.min(height, Math.ceil(maxBottomY + 16)),
+    }
+  );
+
+  // 5b. Subtle physical road surface transition seam (tarmac <-> cobbles / sterrato) right at boundaryX
+  const surfaceBoundaries = resolveRoadSurfaceBoundaries(visibleSpans, width, 44);
+  for (const boundary of surfaceBoundaries) {
+    drawRoadSurfaceTransitionSeam(
+      ctx,
+      boundary.screenX,
+      boundary.boundaryMeters,
+      cameraDistance,
+      cameraX,
+      pixelsPerMeter,
+      roadThickness,
+      getRoadCenterY,
+      boundary.fromRoadType,
+      boundary.toRoadType
+    );
   }
 
-  // 5. Crisp weathered road edge lines with subtle dark bevel shadow so they sit IN the tarmac
-  const edgeFromColor =
-    blend.fromRoadType === 'sterrato'
-      ? '#b89d76'
-      : blend.fromRoadType === 'cobbles'
-      ? '#94a3b8'
-      : '#cbd5e1';
-  const edgeToColor =
-    blend.toRoadType === 'sterrato'
-      ? '#b89d76'
-      : blend.toRoadType === 'cobbles'
-      ? '#94a3b8'
-      : '#cbd5e1';
-  const edgeFromWidth = blend.fromRoadType === 'sterrato' ? 1.8 : 2.2;
-  const edgeToWidth = blend.toRoadType === 'sterrato' ? 1.8 : 2.2;
-
-  // Subtle 1px dark tarmac shadow along inner curb edge
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.36)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(topPts[0].x, topPts[0].y + 2);
-  traceSmoothCurve(ctx, topPts.map((pt) => ({ x: pt.x, y: pt.y + 2 })));
-  ctx.stroke();
-
-  ctx.save();
-  ctx.globalAlpha = 0.84;
-  ctx.strokeStyle = lerpHexColor(edgeFromColor, edgeToColor, blend.blendT);
-  ctx.lineWidth = edgeFromWidth + (edgeToWidth - edgeFromWidth) * blend.blendT;
-
-  // Top edge line
-  ctx.beginPath();
-  ctx.moveTo(topPts[0].x, topPts[0].y + 0.5);
-  traceSmoothCurve(ctx, topPts.map((pt) => ({ x: pt.x, y: pt.y + 0.5 })));
-  ctx.stroke();
-
-  // Bottom edge line
-  ctx.beginPath();
-  ctx.moveTo(bottomPts[0].x, bottomPts[0].y - 0.5);
-  traceSmoothCurve(ctx, bottomPts.map((pt) => ({ x: pt.x, y: pt.y - 0.5 })));
-  ctx.stroke();
-  ctx.restore();
-
-  // 6. Roadside 16-bit shaded props & cheering spectators (locked to course roadside texture!)
-  const roadsideKey = resolveRoadsidePaletteKey(roadsideTheme);
-  if (roadsideKey === 'kyushu') {
-    drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (roadsideKey === 'gyeongnam') {
-    drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (roadsideKey === 'croatia') {
-    drawCroatiaRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (roadsideKey === 'poyang') {
-    drawPoyangRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (roadsideKey === 'poland') {
-    drawPolandRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (roadsideKey === 'france') {
-    drawFranceRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
-  } else if (roadsideKey === 'middleeast') {
-    drawMiddleEastRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight);
+  // 6. Roadside 16-bit shaded props & cheering spectators — assigned whole-sprite by world boundary
+  if (roadsideSpans.length === 1) {
+    const roadsideKey = resolveRoadsidePaletteKey(roadsideSpans[0].roadsideTheme);
+    drawRoadsidePropsForThemeKey(
+      ctx,
+      width,
+      cameraDistance,
+      sceneryDistance,
+      cameraX,
+      pixelsPerMeter,
+      getRoadCenterY,
+      roadThickness,
+      upperVergeHeight,
+      roadsideKey
+    );
+    drawSpectatorsOnVerge(
+      ctx,
+      width,
+      cameraDistance,
+      sceneryDistance,
+      cameraX,
+      pixelsPerMeter,
+      getRoadCenterY,
+      roadThickness,
+      roadsideKey,
+      finishDistance,
+      sceneryScrollMultiplier
+    );
   } else {
-    drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, roadsideKey);
+    for (let i = 0; i < roadsideSpans.length; i++) {
+      const span = roadsideSpans[i];
+      const roadsideKey = resolveRoadsidePaletteKey(span.roadsideTheme);
+      const xRange: HorizontalRange = { minX: span.startScreenX, maxX: span.endScreenX };
+      drawRoadsidePropsForThemeKey(
+        ctx,
+        width,
+        cameraDistance,
+        sceneryDistance,
+        cameraX,
+        pixelsPerMeter,
+        getRoadCenterY,
+        roadThickness,
+        upperVergeHeight,
+        roadsideKey,
+        xRange
+      );
+      drawSpectatorsOnVerge(
+        ctx,
+        width,
+        cameraDistance,
+        sceneryDistance,
+        cameraX,
+        pixelsPerMeter,
+        getRoadCenterY,
+        roadThickness,
+        roadsideKey,
+        finishDistance,
+        sceneryScrollMultiplier,
+        xRange,
+        i === roadsideSpans.length - 1
+      );
+    }
   }
-  drawSpectatorsOnVerge(
-    ctx,
-    width,
-    cameraDistance,
-    sceneryDistance,
-    cameraX,
-    pixelsPerMeter,
-    getRoadCenterY,
-    roadThickness,
-    roadsideKey,
-    finishDistance,
-    sceneryScrollMultiplier
-  );
 
-  // 7. Road chalk graffiti writing (crossfaded across transition, 2x scroll speed)
-  if (blend.fromTheme === blend.toTheme || blend.blendT <= 0.001) {
-    drawRoadChalkOnSurface(ctx, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, blend.fromTheme, 1);
-  } else if (blend.blendT >= 0.999) {
-    drawRoadChalkOnSurface(ctx, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, blend.toTheme, 1);
+  // 7. Road chalk graffiti writing — anchored cleanly per sector span (no ghosting across boundaries)
+  const themeSpans = collapseSceneSpans(visibleSpans, (s) => s.theme);
+  if (themeSpans.length === 1) {
+    drawRoadChalkOnSurface(
+      ctx,
+      cameraDistance,
+      sceneryDistance,
+      cameraX,
+      pixelsPerMeter,
+      getRoadCenterY,
+      themeSpans[0].theme,
+      1
+    );
   } else {
-    drawRoadChalkOnSurface(ctx, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, blend.fromTheme, 1 - blend.blendT);
-    drawRoadChalkOnSurface(ctx, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, blend.toTheme, blend.blendT);
+    for (const span of themeSpans) {
+      drawRoadChalkOnSurface(
+        ctx,
+        cameraDistance,
+        sceneryDistance,
+        cameraX,
+        pixelsPerMeter,
+        getRoadCenterY,
+        span.theme,
+        1,
+        { minX: span.startScreenX, maxX: span.endScreenX }
+      );
+    }
   }
 }
 
@@ -2668,7 +3470,8 @@ function drawThematicVergeProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   upperVergeHeight: number,
-  theme: RouteTheme
+  theme: RouteTheme,
+  xRange?: HorizontalRange
 ) {
   const spacingMeters = 14;
   const startDist =
@@ -2678,6 +3481,7 @@ function drawThematicVergeProps(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -2714,7 +3518,8 @@ function drawKyushuRoadsideProps(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
-  upperVergeHeight: number
+  upperVergeHeight: number,
+  xRange?: HorizontalRange
 ) {
   const spacingMeters = 14;
   const startDist =
@@ -2724,6 +3529,7 @@ function drawKyushuRoadsideProps(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -2770,7 +3576,8 @@ function drawGyeongnamRoadsideProps(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
-  upperVergeHeight: number
+  upperVergeHeight: number,
+  xRange?: HorizontalRange
 ) {
   const spacingMeters = 12;
   const startDist =
@@ -2780,6 +3587,7 @@ function drawGyeongnamRoadsideProps(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -2857,7 +3665,8 @@ function drawCroatiaRoadsideProps(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
-  upperVergeHeight: number
+  upperVergeHeight: number,
+  xRange?: HorizontalRange
 ) {
   const spacingMeters = 13;
   const startDist =
@@ -2867,6 +3676,7 @@ function drawCroatiaRoadsideProps(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -2985,7 +3795,8 @@ function drawPoyangRoadsideProps(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
-  upperVergeHeight: number
+  upperVergeHeight: number,
+  xRange?: HorizontalRange
 ) {
   const spacingMeters = 13;
   const startDist =
@@ -2995,6 +3806,7 @@ function drawPoyangRoadsideProps(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -3103,6 +3915,34 @@ function drawCarpathianSpruce(ctx: CanvasRenderingContext2D, x: number, y: numbe
   ctx.fillRect(rx + 17, ry, 2, 6);
 }
 
+function drawNordicMossyGraniteBoulder(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Mossy grey Nordic granite boulder & olive moss cushion matching bottom of mid-nordic.png
+  drawGroundContactShadow(ctx, rx + 13, ry + 13, 28, 4);
+  // Olive moss cushion around stone base
+  ctx.fillStyle = '#3d350f';
+  ctx.fillRect(rx - 1, ry + 10, 26, 4);
+  ctx.fillStyle = '#666e22';
+  ctx.fillRect(rx, ry + 8, 24, 4);
+  ctx.fillStyle = '#788128';
+  ctx.fillRect(rx + 1, ry + 7, 8, 2);
+  ctx.fillRect(rx + 17, ry + 8, 6, 2);
+
+  // Sculpted grey granite boulder
+  ctx.fillStyle = '#2d302e';
+  ctx.fillRect(rx + 3, ry + 5, 18, 7);
+  ctx.fillRect(rx + 6, ry + 2, 11, 5);
+  ctx.fillStyle = '#5a5e5c';
+  ctx.fillRect(rx + 4, ry + 5, 16, 6);
+  ctx.fillRect(rx + 7, ry + 3, 9, 4);
+  ctx.fillStyle = '#7a7e7b';
+  ctx.fillRect(rx + 5, ry + 4, 10, 4);
+  ctx.fillRect(rx + 7, ry + 3, 6, 2);
+  ctx.fillStyle = '#9a9e9a';
+  ctx.fillRect(rx + 7, ry + 3, 4, 2);
+}
+
 function drawPolandRoadsideProps(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -3112,7 +3952,8 @@ function drawPolandRoadsideProps(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
-  upperVergeHeight: number
+  upperVergeHeight: number,
+  xRange?: HorizontalRange
 ) {
   const spacingMeters = 10;
   const startDist =
@@ -3122,6 +3963,7 @@ function drawPolandRoadsideProps(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -3130,14 +3972,17 @@ function drawPolandRoadsideProps(
     const slope = (getRoadCenterY(realD + 36 / pixelsPerMeter) - yCenter) / 36;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
-    // Polish white-and-crimson roadside km marker post with bevel & shadow
+    // Nordic/boreal roadside km marker post with bevel & shadow
     if (seed % 2 === 0) {
       drawRoadsideKmPost(ctx, screenX, roadTopY, '#dc143c', false);
     }
 
     if (seed % 4 === 0) {
-      // Tall 16-bit Polish silver birch rising across the horizon line into mid.png!
+      // Tall 16-bit silver birch rising across the horizon line into mid-nordic.png!
       drawPolishBirchTree(ctx, screenX + 10, vergeAnchorY - 60);
+      drawShearedAtSlope(ctx, screenX + 26, roadTopY - 22, slope, () => {
+        drawNordicMossyGraniteBoulder(ctx, 0, 0);
+      });
     } else if (seed % 4 === 1) {
       drawShearedAtSlope(ctx, screenX + 6, roadTopY - 26, slope, () => {
         drawWoodenPastureFence(ctx, 0, 0);
@@ -3145,20 +3990,9 @@ function drawPolandRoadsideProps(
     } else if (seed % 4 === 2) {
       drawCarpathianSpruce(ctx, screenX + 10, vergeAnchorY - 58);
     } else {
-      drawShearedAtSlope(ctx, screenX + 4, roadTopY - 25, slope, () => {
-        drawWoodenPastureFence(ctx, 0, 0);
-        // Shaded Polish crimson field poppies along the hillside fence
-        drawGroundContactShadow(ctx, 34, 16, 14, 4);
-        ctx.fillStyle = '#14532d';
-        ctx.fillRect(27, 10, 14, 6);
-        ctx.fillStyle = '#22c55e';
-        ctx.fillRect(29, 8, 10, 4);
-        ctx.fillStyle = '#dc2626';
-        ctx.fillRect(28, 4, 4, 4);
-        ctx.fillRect(35, 3, 4, 4);
-        ctx.fillStyle = '#fca5a5';
-        ctx.fillRect(29, 4, 2, 2);
-        ctx.fillRect(36, 3, 2, 2);
+      drawShearedAtSlope(ctx, screenX + 4, roadTopY - 23, slope, () => {
+        drawNordicMossyGraniteBoulder(ctx, 0, 0);
+        drawNordicMossyGraniteBoulder(ctx, 26, 2);
       });
     }
   }
@@ -3294,7 +4128,8 @@ function drawFranceRoadsideProps(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
-  upperVergeHeight: number
+  upperVergeHeight: number,
+  xRange?: HorizontalRange
 ) {
   const spacingMeters = 13;
   const startDist =
@@ -3304,6 +4139,7 @@ function drawFranceRoadsideProps(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -3341,190 +4177,289 @@ function drawFranceRoadsideProps(
   }
 }
 
-function drawDesertSandstoneBoulder(ctx: CanvasRenderingContext2D, x: number, y: number, variant: number) {
+function drawAridOutcropBoulder(ctx: CanvasRenderingContext2D, x: number, y: number, variant: number) {
   const rx = Math.round(x);
   const ry = Math.round(y);
-  // Warm desert contact shadow matching Middle_east_d8b86704.png rocks
-  ctx.fillStyle = 'rgba(77, 31, 31, 0.34)';
-  ctx.fillRect(rx - 2, ry + 12, variant % 2 === 0 ? 30 : 24, 4);
+  // Ground shadow on dry sandy ranch earth
+  ctx.fillStyle = 'rgba(56, 42, 22, 0.28)';
+  ctx.fillRect(rx - 2, ry + 11, variant % 2 === 0 ? 30 : 24, 3);
 
   if (variant % 2 === 0) {
-    // Larger stepped AlUla terracotta sandstone outcrop (~28x16px)
-    ctx.fillStyle = '#381617';
-    ctx.fillRect(rx, ry + 11, 26, 3);
+    // Weathered buff/tan outcrop boulder + golden bunchgrass tuft (matches mid-arid.png rocks!)
+    ctx.fillStyle = '#382c1e';
+    ctx.fillRect(rx, ry + 10, 26, 3);
     ctx.fillRect(rx + 2, ry + 3, 22, 9);
     ctx.fillRect(rx + 6, ry, 12, 5);
-    // Deep canyon-red shadowed right face
-    ctx.fillStyle = '#844033';
+    // Shaded lower-right rock facet
+    ctx.fillStyle = '#705a42';
     ctx.fillRect(rx + 2, ry + 5, 22, 7);
     ctx.fillRect(rx + 7, ry + 1, 10, 6);
-    // Warm terracotta mid facet
-    ctx.fillStyle = '#ac543c';
+    // Warm tan mid facet
+    ctx.fillStyle = '#967c5c';
     ctx.fillRect(rx + 2, ry + 5, 16, 6);
     ctx.fillRect(rx + 7, ry + 1, 8, 5);
-    // Sunlit ochre left shoulder
-    ctx.fillStyle = '#cb8047';
+    // Sunlit buff left shoulder
+    ctx.fillStyle = '#b89a74';
     ctx.fillRect(rx + 2, ry + 5, 10, 4);
     ctx.fillRect(rx + 7, ry + 1, 6, 3);
-    // Crisp golden sandstone top highlight
-    ctx.fillStyle = '#f1c17a';
+    // Crisp sunlit top highlight
+    ctx.fillStyle = '#d4b892';
     ctx.fillRect(rx + 7, ry + 1, 5, 2);
     ctx.fillRect(rx + 3, ry + 5, 4, 2);
   } else {
-    // Twin weathered desert rocks (~22x14px)
-    ctx.fillStyle = '#4d1f1f';
+    // Twin weathered buff rocks with golden dry grass blades (~22x14px)
+    ctx.fillStyle = '#382c1e';
     ctx.fillRect(rx, ry + 10, 20, 3);
-    ctx.fillStyle = '#844033';
+    ctx.fillStyle = '#705a42';
     ctx.fillRect(rx + 1, ry + 5, 12, 6);
     ctx.fillRect(rx + 11, ry + 7, 8, 4);
-    ctx.fillStyle = '#ac543c';
+    ctx.fillStyle = '#967c5c';
     ctx.fillRect(rx + 1, ry + 5, 8, 5);
     ctx.fillRect(rx + 12, ry + 7, 5, 3);
-    ctx.fillStyle = '#e7a75f';
+    ctx.fillStyle = '#c4a67e';
     ctx.fillRect(rx + 2, ry + 4, 6, 2);
     ctx.fillRect(rx + 12, ry + 6, 4, 2);
   }
 }
 
-function drawDesertScrubBush(ctx: CanvasRenderingContext2D, x: number, y: number) {
+function drawAridSagebrushAndGrass(ctx: CanvasRenderingContext2D, x: number, y: number) {
   const rx = Math.round(x);
   const ry = Math.round(y);
-  // Small windblown sand mound + dark olive arid scrub matching mid.png bottom edge
-  ctx.fillStyle = '#cb8047';
-  ctx.fillRect(rx, ry + 8, 16, 3);
-  ctx.fillStyle = '#f1c17a';
-  ctx.fillRect(rx + 1, ry + 8, 7, 2);
-  ctx.fillStyle = '#2f300e';
-  ctx.fillRect(rx + 2, ry + 6, 12, 3);
-  ctx.fillStyle = '#3a461a';
-  ctx.fillRect(rx + 3, ry + 3, 10, 4);
-  ctx.fillRect(rx + 1, ry + 4, 3, 3);
-  ctx.fillStyle = '#5a6c27';
-  ctx.fillRect(rx + 3, ry + 2, 4, 3);
-  ctx.fillRect(rx + 8, ry + 1, 3, 3);
-  ctx.fillStyle = '#7c8e35';
-  ctx.fillRect(rx + 3, ry + 2, 2, 2);
-  ctx.fillRect(rx + 8, ry + 1, 2, 2);
+  // Blue-grey sagebrush shrub + fanning golden dry bunchgrass clump matching mid-arid.png bottom edge
+  ctx.fillStyle = 'rgba(56, 42, 22, 0.25)';
+  ctx.fillRect(rx - 1, ry + 9, 26, 3);
+
+  // Left: rounded silvery blue-grey sagebrush bush
+  ctx.fillStyle = '#342e1c';
+  ctx.fillRect(rx, ry + 6, 14, 4);
+  ctx.fillStyle = '#58523c';
+  ctx.fillRect(rx + 1, ry + 3, 12, 5);
+  ctx.fillRect(rx - 1, ry + 4, 3, 4);
+  ctx.fillStyle = '#746c52';
+  ctx.fillRect(rx + 1, ry + 1, 9, 4);
+  ctx.fillStyle = '#928a6e';
+  ctx.fillRect(rx + 2, ry + 1, 4, 2);
+  ctx.fillRect(rx + 7, ry, 3, 2);
+
+  // Right: fanning golden dry bunchgrass tuft
+  ctx.fillStyle = '#48361c';
+  ctx.fillRect(rx + 13, ry + 7, 11, 3);
+  ctx.fillStyle = '#986c34';
+  ctx.fillRect(rx + 13, ry + 4, 11, 4);
+  ctx.fillStyle = '#c89048';
+  ctx.fillRect(rx + 12, ry + 1, 2, 5);
+  ctx.fillRect(rx + 15, ry - 1, 3, 6);
+  ctx.fillRect(rx + 19, ry, 2, 5);
+  ctx.fillRect(rx + 22, ry + 2, 2, 4);
+  ctx.fillStyle = '#e6b664';
+  ctx.fillRect(rx + 15, ry - 1, 2, 3);
+  ctx.fillRect(rx + 19, ry, 2, 2);
 }
 
-function drawDesertSandstoneWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
+function drawAridSplitRailFence(ctx: CanvasRenderingContext2D, x: number, y: number) {
   const rx = Math.round(x);
   const ry = Math.round(y);
-  // Low Arabian desert sandstone highway barrier with windblown sand drift at base (~42x14px)
-  ctx.fillStyle = 'rgba(77, 31, 31, 0.28)';
-  ctx.fillRect(rx - 1, ry + 12, 44, 3);
-  ctx.fillStyle = '#4d1f1f';
-  ctx.fillRect(rx, ry + 2, 42, 11);
-  // Layered warm sandstone blocks
-  const blocks = [
-    [1, 13],
-    [15, 12],
-    [28, 13],
-  ];
-  for (let i = 0; i < blocks.length; i++) {
-    const [bx, bw] = blocks[i];
-    ctx.fillStyle = i % 2 === 0 ? '#ac543c' : '#9c4c38';
-    ctx.fillRect(rx + bx, ry + 3, bw, 9);
-    ctx.fillStyle = '#cb8047';
-    ctx.fillRect(rx + bx, ry + 3, bw, 4);
-    ctx.fillStyle = '#e7a75f';
-    ctx.fillRect(rx + bx, ry + 3, Math.max(4, bw - 3), 2);
-    ctx.fillStyle = '#6b2f27';
-    ctx.fillRect(rx + bx, ry + 10, bw, 2);
+  // Weathered wooden split-rail ranch fence with golden bunchgrass tufts at the posts (~44x15px, matches mid-arid.png fences!)
+  ctx.fillStyle = 'rgba(56, 42, 22, 0.25)';
+  ctx.fillRect(rx - 1, ry + 12, 46, 2);
+
+  // Horizontal split rails (upper and lower weathered timber rails)
+  ctx.fillStyle = '#2e2014';
+  ctx.fillRect(rx + 2, ry + 3, 40, 3);
+  ctx.fillRect(rx + 2, ry + 8, 40, 3);
+  ctx.fillStyle = '#684e34';
+  ctx.fillRect(rx + 2, ry + 4, 40, 2);
+  ctx.fillRect(rx + 2, ry + 9, 40, 2);
+  ctx.fillStyle = '#8c6c4a';
+  ctx.fillRect(rx + 3, ry + 3, 38, 1);
+  ctx.fillRect(rx + 3, ry + 8, 38, 1);
+
+  // Vertical wooden fence posts
+  const posts = [1, 20, 39];
+  for (const px of posts) {
+    ctx.fillStyle = '#2e2014';
+    ctx.fillRect(rx + px, ry, 4, 13);
+    ctx.fillStyle = '#5c422c';
+    ctx.fillRect(rx + px + 1, ry + 1, 2, 11);
+    ctx.fillStyle = '#967450';
+    ctx.fillRect(rx + px + 1, ry + 1, 1, 10);
   }
-  // Windblown golden sand drifted against the base
-  ctx.fillStyle = '#e7a75f';
-  ctx.fillRect(rx + 4, ry + 11, 14, 2);
-  ctx.fillRect(rx + 26, ry + 11, 12, 2);
+
+  // Dry golden bunchgrass tufts growing around fence post bases
+  ctx.fillStyle = '#c89048';
+  ctx.fillRect(rx, ry + 9, 3, 4);
+  ctx.fillRect(rx + 19, ry + 10, 4, 3);
+  ctx.fillRect(rx + 38, ry + 9, 4, 4);
+  ctx.fillStyle = '#e4b260';
+  ctx.fillRect(rx, ry + 8, 2, 2);
+  ctx.fillRect(rx + 20, ry + 9, 2, 2);
 }
 
-function drawDesertDatePalm(ctx: CanvasRenderingContext2D, x: number, y: number) {
+function drawAridRoadsideProps(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  cameraDistance: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  getRoadCenterY: (dist: number) => number,
+  roadThickness: number,
+  _upperVergeHeight: number,
+  xRange?: HorizontalRange
+) {
+  // Natural Western / Outback spacing (14m) with sagebrush, golden bunchgrass, split-rail fences & buff rocks
+  const spacingMeters = 14;
+  const startDist =
+    Math.floor((sceneryDistance - (cameraX + 80) / pixelsPerMeter) / spacingMeters) * spacingMeters;
+  const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
+
+  for (let d = startDist; d <= endDist; d += spacingMeters) {
+    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    if (screenX < -54 || screenX > width + 54) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+
+    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    const yCenter = getRoadCenterY(realD);
+    const roadTopY = yCenter - roadThickness / 2;
+    const slope = (getRoadCenterY(realD + 40 / pixelsPerMeter) - yCenter) / 40;
+    const seed = Math.abs(Math.round(d / spacingMeters));
+
+    // Sun-bleached highway km post with warm gold/amber stripe
+    if (seed % 2 === 0) {
+      drawRoadsideKmPost(ctx, screenX, roadTopY, seed % 4 === 0 ? '#d97706' : '#65a30d', true);
+    }
+
+    const slot = seed % 5;
+    if (slot === 0) {
+      drawShearedAtSlope(ctx, screenX + 8, roadTopY - 19, slope, () => {
+        drawAridSagebrushAndGrass(ctx, 0, 0);
+        drawAridSagebrushAndGrass(ctx, 26, -2);
+      });
+    } else if (slot === 1) {
+      drawShearedAtSlope(ctx, screenX + 10, roadTopY - 21, slope, () => {
+        drawAridOutcropBoulder(ctx, 0, 0, seed);
+        drawAridSagebrushAndGrass(ctx, 24, 1);
+      });
+    } else if (slot === 2) {
+      drawShearedAtSlope(ctx, screenX + 6, roadTopY - 21, slope, () => {
+        drawAridSplitRailFence(ctx, 0, 0);
+      });
+    } else if (slot === 3) {
+      drawShearedAtSlope(ctx, screenX + 12, roadTopY - 18, slope, () => {
+        drawAridSagebrushAndGrass(ctx, 0, 0);
+        drawAridOutcropBoulder(ctx, 24, -2, seed + 1);
+      });
+    } else {
+      drawShearedAtSlope(ctx, screenX + 14, roadTopY - 18, slope, () => {
+        drawAridSagebrushAndGrass(ctx, 0, 0);
+      });
+    }
+  }
+}
+
+function drawDesertRedRockBoulder(ctx: CanvasRenderingContext2D, x: number, y: number, variant: number) {
   const rx = Math.round(x);
   const ry = Math.round(y);
-  // Sculpted 16-bit Arabian oasis date palm (~42x62px)
-  ctx.fillStyle = 'rgba(77, 31, 31, 0.34)';
-  ctx.fillRect(rx + 10, ry + 58, 22, 4);
+  // Warm ground shadow on golden desert sand
+  ctx.fillStyle = 'rgba(72, 32, 16, 0.28)';
+  ctx.fillRect(rx - 2, ry + 11, variant % 2 === 0 ? 30 : 24, 3);
 
-  // Gently curving segmented palm trunk (dark outline + terracotta-ochre rings)
-  const segs: Array<[number, number, number]> = [
-    [17, 52, 7],
-    [18, 46, 6],
-    [19, 40, 6],
-    [20, 34, 5],
-    [21, 28, 5],
-    [21, 22, 5],
-  ];
-  for (const [sx, sy, sw] of segs) {
-    ctx.fillStyle = '#4d1f1f';
-    ctx.fillRect(rx + sx - 1, ry + sy, sw + 2, 6);
-    ctx.fillStyle = '#844033';
-    ctx.fillRect(rx + sx, ry + sy, sw, 6);
-    ctx.fillStyle = '#b67242';
-    ctx.fillRect(rx + sx, ry + sy, Math.max(2, sw - 2), 4);
-    ctx.fillStyle = '#d89a5b';
-    ctx.fillRect(rx + sx, ry + sy, 2, 2);
+  if (variant % 2 === 0) {
+    // Sculpted terracotta / red-rock sandstone boulder matching mid-desert.png rocks
+    ctx.fillStyle = '#4a1e12';
+    ctx.fillRect(rx, ry + 10, 26, 3);
+    ctx.fillRect(rx + 2, ry + 3, 22, 9);
+    ctx.fillRect(rx + 6, ry, 12, 5);
+    // Shaded lower-right terracotta facet
+    ctx.fillStyle = '#8c422a';
+    ctx.fillRect(rx + 2, ry + 5, 22, 7);
+    ctx.fillRect(rx + 7, ry + 1, 10, 6);
+    // Warm sandstone mid facet
+    ctx.fillStyle = '#b55e3c';
+    ctx.fillRect(rx + 2, ry + 5, 16, 6);
+    ctx.fillRect(rx + 7, ry + 1, 8, 5);
+    // Sunlit ochre left shoulder
+    ctx.fillStyle = '#d88452';
+    ctx.fillRect(rx + 2, ry + 5, 10, 4);
+    ctx.fillRect(rx + 7, ry + 1, 6, 3);
+    // Crisp sunlit top highlight
+    ctx.fillStyle = '#f0b074';
+    ctx.fillRect(rx + 7, ry + 1, 5, 2);
+    ctx.fillRect(rx + 3, ry + 5, 4, 2);
+  } else {
+    // Twin weathered desert sandstone stones (~22x14px)
+    ctx.fillStyle = '#4a1e12';
+    ctx.fillRect(rx, ry + 10, 20, 3);
+    ctx.fillStyle = '#8c422a';
+    ctx.fillRect(rx + 1, ry + 5, 12, 6);
+    ctx.fillRect(rx + 11, ry + 7, 8, 4);
+    ctx.fillStyle = '#b55e3c';
+    ctx.fillRect(rx + 1, ry + 5, 8, 5);
+    ctx.fillRect(rx + 12, ry + 7, 5, 3);
+    ctx.fillStyle = '#e0945c';
+    ctx.fillRect(rx + 2, ry + 4, 6, 2);
+    ctx.fillRect(rx + 12, ry + 6, 4, 2);
   }
+}
 
-  // Hanging golden Arabian date bunches beneath crown
-  ctx.fillStyle = '#cb8047';
-  ctx.fillRect(rx + 18, ry + 22, 4, 5);
-  ctx.fillRect(rx + 25, ry + 22, 4, 5);
-  ctx.fillStyle = '#f1c17a';
-  ctx.fillRect(rx + 18, ry + 22, 2, 3);
-  ctx.fillRect(rx + 25, ry + 22, 2, 3);
+function drawDesertCactusAndScrub(ctx: CanvasRenderingContext2D, x: number, y: number, withCactus: boolean) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  ctx.fillStyle = 'rgba(72, 32, 16, 0.25)';
+  ctx.fillRect(rx - 1, ry + 9, withCactus ? 28 : 20, 3);
 
-  // Iconic sweeping arched 16-bit Arabian date palm fronds (6 distinct fanning feathered leaves!)
-  // Left drooping lower frond
-  ctx.fillStyle = '#2f300e';
-  ctx.fillRect(rx + 10, ry + 18, 12, 3);
-  ctx.fillRect(rx + 4, ry + 20, 8, 3);
-  ctx.fillRect(rx + 1, ry + 23, 5, 4);
-  ctx.fillStyle = '#5a6c27';
-  ctx.fillRect(rx + 10, ry + 17, 11, 2);
-  ctx.fillRect(rx + 4, ry + 19, 7, 2);
-  ctx.fillRect(rx + 2, ry + 22, 3, 2);
+  // Compact olive desert scrub bush matching mid-desert.png foreground flora
+  ctx.fillStyle = '#263012';
+  ctx.fillRect(rx, ry + 6, 14, 4);
+  ctx.fillStyle = '#3d4c1c';
+  ctx.fillRect(rx + 1, ry + 3, 12, 5);
+  ctx.fillRect(rx - 1, ry + 4, 3, 4);
+  ctx.fillStyle = '#586c28';
+  ctx.fillRect(rx + 1, ry + 1, 9, 4);
+  ctx.fillStyle = '#788e38';
+  ctx.fillRect(rx + 2, ry + 1, 4, 2);
+  ctx.fillRect(rx + 7, ry, 3, 2);
 
-  // Right drooping lower frond
-  ctx.fillStyle = '#2f300e';
-  ctx.fillRect(rx + 25, ry + 18, 12, 3);
-  ctx.fillRect(rx + 35, ry + 20, 8, 3);
-  ctx.fillRect(rx + 41, ry + 23, 5, 4);
-  ctx.fillStyle = '#3a461a';
-  ctx.fillRect(rx + 26, ry + 17, 11, 2);
-  ctx.fillRect(rx + 36, ry + 19, 7, 2);
-  ctx.fillRect(rx + 42, ry + 22, 3, 2);
+  if (withCactus) {
+    // Prickly pear cactus pad cluster with tiny magenta fruit buds (matches mid-desert.png!)
+    ctx.fillStyle = '#1f3618';
+    ctx.fillRect(rx + 15, ry + 4, 10, 6);
+    ctx.fillRect(rx + 16, ry, 6, 6);
+    ctx.fillRect(rx + 21, ry + 1, 5, 5);
+    ctx.fillStyle = '#3c6e2c';
+    ctx.fillRect(rx + 16, ry + 4, 8, 5);
+    ctx.fillRect(rx + 17, ry + 1, 4, 4);
+    ctx.fillRect(rx + 22, ry + 2, 3, 4);
+    ctx.fillStyle = '#629c42';
+    ctx.fillRect(rx + 17, ry + 1, 2, 3);
+    ctx.fillRect(rx + 22, ry + 2, 2, 2);
+    // Tiny prickly-pear bloom buds
+    ctx.fillStyle = '#db4d75';
+    ctx.fillRect(rx + 17, ry - 1, 2, 2);
+    ctx.fillRect(rx + 23, ry, 2, 2);
+  }
+}
 
-  // Wide sweeping mid-left frond
-  ctx.fillStyle = '#3a461a';
-  ctx.fillRect(rx + 9, ry + 13, 14, 3);
-  ctx.fillRect(rx + 3, ry + 15, 8, 3);
-  ctx.fillRect(rx, ry + 18, 4, 3);
-  ctx.fillStyle = '#7c8e35';
-  ctx.fillRect(rx + 10, ry + 12, 12, 2);
-  ctx.fillRect(rx + 4, ry + 14, 7, 2);
+function drawDesertSandstoneLedge(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  // Low stratified red-rock desert sandstone retaining blocks / marker wall (~40x13px)
+  ctx.fillStyle = 'rgba(72, 32, 16, 0.25)';
+  ctx.fillRect(rx - 1, ry + 10, 42, 3);
 
-  // Wide sweeping mid-right frond
-  ctx.fillStyle = '#3a461a';
-  ctx.fillRect(rx + 24, ry + 13, 14, 3);
-  ctx.fillRect(rx + 36, ry + 15, 8, 3);
-  ctx.fillRect(rx + 43, ry + 18, 4, 3);
-  ctx.fillStyle = '#5a6c27';
-  ctx.fillRect(rx + 25, ry + 12, 12, 2);
-  ctx.fillRect(rx + 36, ry + 14, 7, 2);
-
-  // Tall arcing crown fronds (upper-left & upper-right)
-  ctx.fillStyle = '#3a461a';
-  ctx.fillRect(rx + 15, ry + 8, 9, 4);
-  ctx.fillRect(rx + 9, ry + 7, 8, 3);
-  ctx.fillRect(rx + 6, ry + 9, 5, 3);
-  ctx.fillRect(rx + 24, ry + 8, 9, 4);
-  ctx.fillRect(rx + 31, ry + 7, 8, 3);
-  ctx.fillRect(rx + 36, ry + 9, 5, 3);
-  // Sunlit olive highlights along upper frond spines
-  ctx.fillStyle = '#7c8e35';
-  ctx.fillRect(rx + 10, ry + 6, 12, 2);
-  ctx.fillRect(rx + 24, ry + 6, 10, 2);
-  ctx.fillRect(rx + 19, ry + 10, 9, 3);
+  ctx.fillStyle = '#4a1e12';
+  ctx.fillRect(rx, ry + 2, 40, 9);
+  ctx.fillStyle = '#96482c';
+  ctx.fillRect(rx + 1, ry + 3, 38, 7);
+  ctx.fillStyle = '#c46c42';
+  ctx.fillRect(rx + 1, ry + 3, 18, 4);
+  ctx.fillRect(rx + 21, ry + 3, 18, 4);
+  ctx.fillStyle = '#e69d62';
+  ctx.fillRect(rx + 1, ry + 2, 18, 2);
+  ctx.fillRect(rx + 21, ry + 2, 17, 2);
+  // Vertical mortar seam
+  ctx.fillStyle = '#5c2818';
+  ctx.fillRect(rx + 19, ry + 2, 2, 8);
 }
 
 function drawMiddleEastRoadsideProps(
@@ -3536,10 +4471,11 @@ function drawMiddleEastRoadsideProps(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
-  upperVergeHeight: number
+  _upperVergeHeight: number,
+  xRange?: HorizontalRange
 ) {
-  // Generous desert spacing (16m) so the monumental sandstone mesas of mid.png stay open & readable
-  const spacingMeters = 16;
+  // Desert verge spacing (14m) with red-rock sandstone outcrops, prickly pear cactus & olive desert scrub
+  const spacingMeters = 14;
   const startDist =
     Math.floor((sceneryDistance - (cameraX + 80) / pixelsPerMeter) / spacingMeters) * spacingMeters;
   const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
@@ -3547,40 +4483,41 @@ function drawMiddleEastRoadsideProps(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.66);
     const slope = (getRoadCenterY(realD + 40 / pixelsPerMeter) - yCenter) / 40;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
-    // Sun-bleached desert highway km post with emerald/gold stripe
+    // Sun-baked highway km post with warm desert orange/terracotta stripe
     if (seed % 2 === 0) {
-      drawRoadsideKmPost(ctx, screenX, roadTopY, seed % 4 === 0 ? '#16a34a' : '#d97706', true);
+      drawRoadsideKmPost(ctx, screenX, roadTopY, seed % 4 === 0 ? '#ea580c' : '#d97706', true);
     }
 
-    const slot = seed % 6;
+    const slot = seed % 5;
     if (slot === 0) {
-      drawDesertDatePalm(ctx, screenX + 8, vergeAnchorY - 58);
-      drawDesertScrubBush(ctx, screenX + 38, vergeAnchorY - 4);
-    } else if (slot === 1 || slot === 4) {
-      drawShearedAtSlope(ctx, screenX + 10, roadTopY - 22, slope, () => {
-        drawDesertSandstoneBoulder(ctx, 0, 0, seed);
+      drawShearedAtSlope(ctx, screenX + 8, roadTopY - 19, slope, () => {
+        drawDesertCactusAndScrub(ctx, 0, 0, true);
+        drawDesertRedRockBoulder(ctx, 28, -2, seed);
+      });
+    } else if (slot === 1) {
+      drawShearedAtSlope(ctx, screenX + 10, roadTopY - 21, slope, () => {
+        drawDesertRedRockBoulder(ctx, 0, 0, seed);
+        drawDesertCactusAndScrub(ctx, 26, 1, false);
       });
     } else if (slot === 2) {
       drawShearedAtSlope(ctx, screenX + 6, roadTopY - 20, slope, () => {
-        drawDesertSandstoneWall(ctx, 0, 0);
+        drawDesertSandstoneLedge(ctx, 0, 0);
       });
     } else if (slot === 3) {
       drawShearedAtSlope(ctx, screenX + 12, roadTopY - 18, slope, () => {
-        drawDesertScrubBush(ctx, 0, 0);
-        drawDesertSandstoneBoulder(ctx, 20, -2, seed + 1);
+        drawDesertCactusAndScrub(ctx, 0, 0, true);
       });
     } else {
-      // Sparse open desert gap with just a low scrub cluster so the dunes breathe
-      drawShearedAtSlope(ctx, screenX + 14, roadTopY - 18, slope, () => {
-        drawDesertScrubBush(ctx, 0, 0);
+      drawShearedAtSlope(ctx, screenX + 14, roadTopY - 19, slope, () => {
+        drawDesertRedRockBoulder(ctx, 0, 0, seed + 1);
       });
     }
   }
@@ -3667,6 +4604,12 @@ function drawSinglePixelFan(
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(rx + 3, footY - 22, 4, 2);
     }
+  } else if (theme === 'desert') {
+    // Sun cap & shades suited to both Arizona & Middle East desert racing
+    ctx.fillStyle = specSeed % 2 === 0 ? '#fef3c7' : '#f8fafc';
+    ctx.fillRect(rx + 1, footY - 26, 8, 2);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(rx + 3, footY - 22, 4, 2);
   }
 
   // Cheering arm (bobbing subtly with wavePhase)
@@ -3789,7 +4732,9 @@ function drawSpectatorsOnVerge(
   roadThickness: number,
   theme: RouteTheme,
   finishDistance: number,
-  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER
+  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER,
+  xRange?: HorizontalRange,
+  drawFinishBarriers: boolean = true
 ) {
   const spacingMeters = 18;
   const startDist =
@@ -3800,6 +4745,7 @@ function drawSpectatorsOnVerge(
   for (let d = startDist; d <= endDist; d += spacingMeters) {
     const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
+    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -3816,7 +4762,7 @@ function drawSpectatorsOnVerge(
   }
 
   // Crowd barriers in final 250m before finish line
-  if (finishDistance > 500) {
+  if (drawFinishBarriers && finishDistance > 500) {
     const barrierStart = finishDistance - 250;
     const barrierEnd = finishDistance + 80;
     const bStartScreenX = computeBannerScreenX(
@@ -3874,7 +4820,8 @@ function drawRoadChalkOnSurface(
   pixelsPerMeter: number,
   getRoadCenterY: (dist: number) => number,
   theme: RouteTheme,
-  alpha = 1
+  alpha = 1,
+  xRange?: HorizontalRange
 ) {
   if (alpha <= 0.01) return;
   ctx.save();
@@ -3885,6 +4832,7 @@ function drawRoadChalkOnSurface(
   for (let d = startDist; d <= sceneryDistance + 600; d += spacingMeters) {
     const chalkX = cameraX + (d - sceneryDistance) * pixelsPerMeter;
     if (chalkX < -100 || chalkX > 1600) continue;
+    if (xRange && (chalkX < xRange.minX || chalkX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (chalkX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -3918,14 +4866,14 @@ function drawRoadChalkOnSurface(
         'ALLEZ! VAMOS! ⚡',
       ];
       chalkMsg = chalkMessages[idx % chalkMessages.length];
-    } else if (theme === 'middleeast') {
+    } else if (theme === 'middleeast' || theme === 'desert') {
       const chalkMessages = [
         'YALLA! 🏜️',
         'ALULA TOUR ⚡',
         'UAE TOUR 🚴',
-        'TOUR OF OMAN 🏔️',
+        'DESERT CLASSIC 🌵',
         'JEBEL HAFEET! ⚡',
-        'GREEN MOUNTAIN ⛰️',
+        'VALLEY OF THE SUN ☀️',
       ];
       chalkMsg = chalkMessages[idx % chalkMessages.length];
     } else if (theme === 'croatia') {

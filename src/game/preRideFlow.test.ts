@@ -11,9 +11,9 @@ import {
   resolvePendingLaunchSummary,
   shouldOpenStartLinePairing,
 } from './preRideFlow.ts';
-import { PRESET_ROUTES } from './track.ts';
+import { CLASSIC_ROUTE } from './track.ts';
 
-const SAMPLE_ROUTE = PRESET_ROUTES[0];
+const SAMPLE_ROUTE = CLASSIC_ROUTE;
 
 test('shouldOpenStartLinePairing auto-skips when trainer is connected and opens otherwise', () => {
   assert.equal(shouldOpenStartLinePairing({ trainerStatus: 'connected' }), false);

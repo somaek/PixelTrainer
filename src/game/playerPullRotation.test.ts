@@ -2,11 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  createTargetMeterSmootherState,
   evaluatePlayerPullAndMeterState,
+  evaluateSmoothedPlayerPullAndMeterState,
+  recordTargetMeterLivePower,
+  stepExponentialGlide,
+  stepTargetMeterTargetProWatts,
   triggerPlayerRotateOff,
 } from './playerPullRotation.ts';
 import { DomestiqueDsOrder } from './domestiqueOrders.ts';
-import { updateGroupPacelines } from './drafting.ts';
+import { updateGroupPacelines, updateTacticalLanes } from './drafting.ts';
 import { PelotonGroup, RiderState, UserPowerProfile } from './types.ts';
 
 const TEST_PROFILE: UserPowerProfile = {
@@ -389,3 +394,252 @@ test('Neutralized rollout hides the watt target meter across all modes, and non-
   });
   assert.equal(neutralMeter.visible, false, 'Watt target meter must stay hidden behind the Official Pace Car');
 });
+
+test('Domestique Sit-In rotate-off in a single-puller peloton counts down cleanly and returns to middle channel (0.0) without sticking', () => {
+  const player = makeRider({
+    id: 'dom-sitin',
+    isPlayer: true,
+    isTrainerControlled: true,
+    isUserTeam: true,
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    distance: 4008,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+  });
+  const soloPuller = makeRider({
+    id: 'rival-puller',
+    team: 'Team B',
+    distance: 4010,
+    targetRole: 'pull',
+  });
+  const sitInPack = Array.from({ length: 10 }, (_, i) =>
+    makeRider({
+      id: `sit-${i}`,
+      team: `Team ${i + 3}`,
+      distance: 4006 - i * 1.4,
+      targetRole: 'draft',
+    })
+  );
+  const allRiders = [soloPuller, player, ...sitInPack];
+  const group = makeGroup(allRiders, 'g-single-puller');
+
+  // Trigger rotate-off while riding near the front of a <2 puller peloton under sit-in
+  const rotRes = triggerPlayerRotateOff({ player, allRiders, groups: [group] });
+  assert.equal(rotRes.rotatedOff, true);
+  assert.equal(player.playerRotateOffTimer, 5.0);
+
+  // Mid-countdown: holds bottom channel and timer decrements even though pacelineRiders.length < 2
+  updateGroupPacelines([group], allRiders, 2.0, 'sit-in');
+  updateTacticalLanes(allRiders, [group]);
+  assert.equal(player.pacelinePhase, 'rotating-off');
+  assert.equal(player.playerRotateOffTimer, 3.0);
+  assert.ok((player.pacelineLaneTarget ?? 0) >= 0.40);
+
+  // After remaining 3.5s: clears timer, merges back to middle line (0.0), and DS Sit-In meter stays hidden
+  updateGroupPacelines([group], allRiders, 3.5, 'sit-in');
+  updateTacticalLanes(allRiders, [group]);
+  assert.equal(player.playerRotateOffTimer, 0);
+  assert.equal(player.pacelinePhase, 'following');
+  assert.equal(player.pacelineLaneTarget, 0.0);
+
+  const sitInMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders,
+    groups: [group],
+    teamOrder: 'sit-in',
+    userPowerProfile: TEST_PROFILE,
+    domestiqueDsOrder: makeDsOrder({ id: 'protect-escort', showWattMeter: false, targetRole: 'draft' }),
+  });
+  assert.equal(sitInMeter.visible, false, 'Target watt meter remains hidden under DS Sit-In once merged');
+});
+
+test('Rotating-off player merges immediately to middle line (0.0) when dropping solo or clearing behind the pack tail', () => {
+  const player = makeRider({
+    id: 'dom-solo-clear',
+    isPlayer: true,
+    isTrainerControlled: true,
+    isUserTeam: true,
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    distance: 3008,
+    laneOffset: 0.70,
+    targetRole: 'draft',
+    pacelinePhase: 'rotating-off',
+    playerRotateOffTimer: 4.2,
+  });
+  const packA = makeRider({ id: 'pack-a', team: 'Team B', distance: 3014, targetRole: 'pull' });
+  const packB = makeRider({ id: 'pack-b', team: 'Team C', distance: 3011, targetRole: 'pull' });
+
+  // 1. Dropped cleanly behind the tail of the group (3008 <= 3011 - 1.5) -> merges immediately to 0.0
+  const packGroup = makeGroup([packA, packB, player], 'g-pack');
+  updateGroupPacelines([packGroup], [packA, packB, player], 0.2, 'sit-in');
+  updateTacticalLanes([packA, packB, player], [packGroup]);
+  assert.equal(player.playerRotateOffTimer, 0, 'Timer clears immediately when clear behind pack tail');
+  assert.equal(player.pacelinePhase, 'following');
+  assert.equal(player.pacelineLaneTarget, 0.0, 'Rider returns immediately to middle channel behind tail');
+
+  // 2. Solo rider with stale rotate-off timer -> cleared immediately to solo + 0.0
+  player.pacelinePhase = 'rotating-off';
+  player.playerRotateOffTimer = 3.8;
+  player.pacelineLaneTarget = 0.70;
+  const soloGroup = makeGroup([player], 'g-solo');
+  updateGroupPacelines([soloGroup], [player], 0.2, 'sit-in');
+  updateTacticalLanes([player], [soloGroup]);
+  assert.equal(player.playerRotateOffTimer, 0, 'Solo rider clears rotate-off timer immediately');
+  assert.equal(player.pacelinePhase, 'solo');
+  assert.equal(player.pacelineLaneTarget, 0.0, 'Solo rider stays centered on middle line');
+
+  // 3. Pressing [O] while solo does not arm a bottom-channel rotate-off timer
+  const soloTrigger = triggerPlayerRotateOff({
+    player,
+    allRiders: [player],
+    groups: [soloGroup],
+  });
+  assert.equal(soloTrigger.rotatedOff, false);
+  assert.equal(player.playerRotateOffTimer, 0);
+  assert.equal(player.pacelineLaneTarget, 0.0);
+});
+
+test('Human player domestique in protect-leader tactical mode re-centers to middle channel (0.0) when clear', () => {
+  const player = makeRider({
+    id: 'dom-tactical',
+    isPlayer: true,
+    isTrainerControlled: false,
+    isUserTeam: true,
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    distance: 2500,
+    laneOffset: 0.40,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    playerRotateOffTimer: 0,
+  });
+  player.pacelineLaneTarget = 0.40;
+  const leader = makeRider({
+    id: 'team-leader',
+    isUserTeam: true,
+    teamRole: 'leader',
+    distance: 2505,
+    laneOffset: 0.0,
+    targetRole: 'draft',
+  });
+  const group = makeGroup([leader, player], 'g-escort');
+
+  updateTacticalLanes([leader, player], [group]);
+  assert.equal(
+    player.pacelineLaneTarget,
+    0.0,
+    'Human player domestique with protect-leader should re-center to 0.0 when clear'
+  );
+});
+
+test('Target Meter 5-second smoothing absorbs instant ±40W trainer noise while leaving rider physics watts untouched', () => {
+  const smoother = createTargetMeterSmootherState();
+  const player = makeRider({
+    id: 'p-smooth',
+    isPlayer: true,
+    isTrainerControlled: true,
+    isUserTeam: true,
+    raceMode: 'group-ride',
+    criticalPower: 400,
+    power: 380,
+    realTrainerWatts: 250,
+    distance: 2010,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+  });
+  const mate = makeRider({
+    id: 'm-smooth',
+    isUserTeam: true,
+    raceMode: 'group-ride',
+    distance: 2007,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const group = makeGroup([player, mate], 'g-smooth');
+  group.pacelineState = {
+    activePullerId: player.id,
+    queue: [player.id, mate.id],
+    phase: 'pulling',
+    phaseTimer: 5,
+    pullDuration: 30,
+    dropDuration: 5,
+  };
+
+  // Feed 5 seconds of oscillating 210W / 290W (±40W jitter around 250W) at 2Hz
+  let latestMeter = evaluateSmoothedPlayerPullAndMeterState({
+    smoother,
+    player,
+    allRiders: [player, mate],
+    groups: [group],
+    teamOrder: 'chase',
+    userPowerProfile: TEST_PROFILE,
+    rawLiveRealWattsForBuffer: 250,
+    dtSeconds: 0.5,
+    timestampMs: 1000,
+  });
+
+  for (let i = 1; i <= 10; i++) {
+    const noisyInstantWatts = i % 2 === 0 ? 290 : 210;
+    player.realTrainerWatts = noisyInstantWatts;
+    latestMeter = evaluateSmoothedPlayerPullAndMeterState({
+      smoother,
+      player,
+      allRiders: [player, mate],
+      groups: [group],
+      teamOrder: 'chase',
+      userPowerProfile: TEST_PROFILE,
+      rawLiveRealWattsForBuffer: noisyInstantWatts,
+      dtSeconds: 0.5,
+      timestampMs: 1000 + i * 500,
+    });
+  }
+
+  // Raw instant rider watts remain instant (290W) for physics/HUD, while meter displays calm ~250W 5s average
+  assert.equal(player.realTrainerWatts, 290, 'Physics / main HUD rider watts remain untouched and instant');
+  assert.ok(
+    Math.abs(latestMeter.liveRealWatts - 250) <= 5,
+    `Expected 5s smoothed meter watts near 250W despite ±40W noise, got ${latestMeter.liveRealWatts}W`
+  );
+  assert.equal(latestMeter.zoneStatus, 'in-zone', 'Calm 5s average stays cleanly in sweet spot');
+
+  // Verify samples older than 5 seconds drop out of the trailing window
+  const avgAfterSteadyStep = recordTargetMeterLivePower(smoother, 300, 12000);
+  assert.equal(avgAfterSteadyStep, 300, 'Samples older than 5s window age out cleanly');
+});
+
+test('Target Meter target damping glides smoothly across target shifts and snaps cleanly on mode changes', () => {
+  const smoother = createTargetMeterSmootherState();
+
+  // First reveal snaps directly to 340W
+  const revealTarget = stepTargetMeterTargetProWatts(smoother, 340, 'ds-order', true, 0.1);
+  assert.equal(revealTarget, 340, 'First reveal snaps cleanly to initial target');
+
+  // Terrain / DS jump from 340W -> 420W glides smoothly rather than jumping immediately
+  const afterHalfSec = stepTargetMeterTargetProWatts(smoother, 420, 'ds-order', true, 0.5)!;
+  assert.ok(afterHalfSec > 340 && afterHalfSec < 380, `Expected gradual glide after 0.5s, got ${afterHalfSec}`);
+  const afterTwoSec = stepTargetMeterTargetProWatts(smoother, 420, 'ds-order', true, 1.5)!;
+  assert.ok(afterTwoSec > afterHalfSec && afterTwoSec < 420, `Expected continued glide toward 420W, got ${afterTwoSec}`);
+
+  // Switching mode (ds-order -> pull) snaps immediately to the new mode's target
+  const modeSwitchTarget = stepTargetMeterTargetProWatts(smoother, 360, 'pull', true, 0.1);
+  assert.equal(modeSwitchTarget, 360, 'Mode transition snaps cleanly without stale lag');
+});
+
+test('stepExponentialGlide converges monotonically without overshoot and handles edge frame deltas', () => {
+  let val = 20;
+  for (let i = 0; i < 60; i++) {
+    const next = stepExponentialGlide(val, 80, 1 / 60, 0.22, 0.04);
+    assert.ok(next >= val && next <= 80, `Expected monotonic glide within [20, 80], got ${next}`);
+    val = next;
+  }
+  assert.ok(val > 78 && val <= 80, `Expected near-convergence after 1s, got ${val}`);
+  assert.equal(stepExponentialGlide(79.98, 80, 1 / 60, 0.22, 0.04), 80, 'Snaps cleanly inside epsilon');
+  assert.equal(stepExponentialGlide(50, 80, 0, 0.22, 0.04), 50, 'Zero dt leaves value unchanged');
+});
+
+

@@ -1761,17 +1761,17 @@ test('Even-bibbed group launches attack when harmony drops to 0 instead of stayi
   assert.equal(decision2.triggerEmoji, '😤', 'Rider 2 shows disgruntled strike emoji');
 });
 
-test('PRESET_ROUTES contains all 6 iconic cycling race presets with valid distance and ascent', () => {
-  assert.equal(PRESET_ROUTES.length, 6, 'Must have 6 built-in iconic race presets');
-  const ids = PRESET_ROUTES.map((r) => r.id);
-  assert.ok(ids.includes('classic-stage'));
-  assert.ok(ids.includes('ardennes-stage'));
-  assert.ok(ids.includes('roubaix-stage'));
-  assert.ok(ids.includes('strade-stage'));
-  assert.ok(ids.includes('alpine-stage'));
-  assert.ok(ids.includes('coastal-stage'));
-
-  for (const route of PRESET_ROUTES) {
+test('PRESET_ROUTES is empty (demo/arcade courses removed) while deterministic physics test route fixtures remain valid', () => {
+  assert.equal(PRESET_ROUTES.length, 0, 'Demo/arcade PRESET_ROUTES must be empty in clean slate base game');
+  const testFixtures = [
+    CLASSIC_ROUTE,
+    ARDENNES_ROUTE,
+    ROUBAIX_ROUTE,
+    STRADE_ROUTE,
+    ALPINE_ROUTE,
+    COASTAL_ROUTE,
+  ];
+  for (const route of testFixtures) {
     assert.ok(route.totalDistanceKm > 30, `Route ${route.id} distance must be > 30km`);
     assert.ok(route.totalAscentMeters >= 200, `Route ${route.id} ascent must be >= 200m`);
     assert.ok(route.sectors.length >= 5, `Route ${route.id} must have at least 5 sectors`);

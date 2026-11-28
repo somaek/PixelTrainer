@@ -121,6 +121,19 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
     };
   }, [activeRoster, activeDivision, refreshTick]);
 
+  const filteredStagedRiders = useMemo(() => {
+    if (!stagedReport) return [];
+    const q = previewSearchQuery.trim().toLowerCase();
+    if (!q) return stagedReport.riders;
+    return stagedReport.riders.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.team.toLowerCase().includes(q) ||
+        r.phenotype.toLowerCase().includes(q) ||
+        r.nationality.toLowerCase().includes(q)
+    );
+  }, [stagedReport, previewSearchQuery]);
+
   if (!isOpen) return null;
 
   const divisionTitle =
@@ -291,19 +304,6 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
     }
     return true;
   });
-
-  const filteredStagedRiders = useMemo(() => {
-    if (!stagedReport) return [];
-    const q = previewSearchQuery.trim().toLowerCase();
-    if (!q) return stagedReport.riders;
-    return stagedReport.riders.filter(
-      (r) =>
-        r.name.toLowerCase().includes(q) ||
-        r.team.toLowerCase().includes(q) ||
-        r.phenotype.toLowerCase().includes(q) ||
-        r.nationality.toLowerCase().includes(q)
-    );
-  }, [stagedReport, previewSearchQuery]);
 
   return (
     <div

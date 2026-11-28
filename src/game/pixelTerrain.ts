@@ -13,12 +13,13 @@ const PRESET_TO_ROADSIDE_TEXTURE: Record<string, RoadsideTextureId> = {
   'french-countryside': 'france',
   tuscany: 'strade',
   mediterranean: 'coastal',
-  arid: 'middleeast',
-  'east-asia': 'kyushu',
+  arid: 'arid',
+  desert: 'middleeast',
+  'east-asia': 'gyeongnam',
   nordic: 'poland',
   city: 'classic',
   'alpine-foothills': 'france',
-  'front-range': 'middleeast',
+  'front-range': 'arid',
   ardennes: 'ardennes',
 };
 
@@ -165,23 +166,23 @@ export interface GroundPalette {
 
 const THEME_GROUND_PALETTES: Record<RoadsideTextureId, GroundPalette> = {
   poland: {
-    mistRgba: 'rgba(219, 238, 255, 0.24)',
-    meadowApron: '#3d8824',
-    meadowStripe: '#33761e',
-    vergeHighlight: '#5ca92c',
-    vergeMid: '#418c24',
-    vergeDeep: '#29681b',
-    vergeTuft: '#1b4f15',
-    vergeFlowerA: '#ef4444', // Polish field poppy
-    vergeFlowerB: '#fef08a', // Meadow dandelion
-    shoulderLight: '#c4b8a0',
-    shoulderMid: '#948973',
-    shoulderDark: '#5e5545',
-    fgTop: '#2f7221',
-    fgMid: '#215819',
-    fgDeep: '#163f13',
-    fgShadow: '#0d2b0d',
-    fgSilhouette: '#081b09',
+    mistRgba: 'rgba(205, 228, 244, 0.24)',
+    meadowApron: '#4a4416',
+    meadowStripe: '#3f3811',
+    vergeHighlight: '#788128', // Sunlit boreal moss grass matching bottom of mid-nordic.png
+    vergeMid: '#56521b',       // Olive-moss & peat loam matching mid-nordic.png ground band
+    vergeDeep: '#3d350f',      // Deep Nordic peat earth
+    vergeTuft: '#2a2409',      // Shaded peat & moss shadow
+    vergeFlowerA: '#7a7d78',   // Weathered grey Nordic granite stone fleck
+    vergeFlowerB: '#858f2e',   // Bright sunlit moss tuft
+    shoulderLight: '#94938c',  // Pale crushed Nordic granite gravel
+    shoulderMid: '#686761',
+    shoulderDark: '#3c372c',
+    fgTop: '#4a4416',          // Upper embankment matching mid-nordic.png floor
+    fgMid: '#3c340e',
+    fgDeep: '#31290a',         // Deep peat band matching bottom edge of mid-nordic.png
+    fgShadow: '#231d07',
+    fgSilhouette: '#171305',
     centerLineColor: '#edf2f7',
     centerLineShadow: '#1e293b',
   },
@@ -271,22 +272,22 @@ const THEME_GROUND_PALETTES: Record<RoadsideTextureId, GroundPalette> = {
   },
   gyeongnam: {
     mistRgba: 'rgba(186, 230, 253, 0.24)',
-    meadowApron: '#1f7a38',
-    meadowStripe: '#19692f',
-    vergeHighlight: '#3aa04f',
-    vergeMid: '#21823b',
-    vergeDeep: '#155c28',
-    vergeTuft: '#0e421c',
-    vergeFlowerA: '#ef4444', // Camellia dongbaek blossom
-    vergeFlowerB: '#fef08a',
-    shoulderLight: '#c4bfb2',
-    shoulderMid: '#948f83',
-    shoulderDark: '#615d54',
-    fgTop: '#1a682e',
-    fgMid: '#124e22',
-    fgDeep: '#0d3818',
-    fgShadow: '#082510',
-    fgSilhouette: '#061c0c',
+    meadowApron: '#7e8c48',
+    meadowStripe: '#6e7e3e',
+    vergeHighlight: '#96a458', // Sunlit coastal grass matching bottom of mid-east-asia.png
+    vergeMid: '#7c8b46',       // Warm olive coastal meadow
+    vergeDeep: '#546b2f',      // Shaded coastal shrub & tuft green
+    vergeTuft: '#364d21',      // Deep foliage shadow
+    vergeFlowerA: '#c0a878',   // Sandy coastal earth patch
+    vergeFlowerB: '#ef4444',   // Coastal camellia blossom
+    shoulderLight: '#ccb484',  // Warm sandy coastal track grit
+    shoulderMid: '#9c8860',
+    shoulderDark: '#63563d',
+    fgTop: '#6c7d3b',
+    fgMid: '#4f632b',
+    fgDeep: '#384b1f',
+    fgShadow: '#263516',
+    fgSilhouette: '#1a2610',
     centerLineColor: '#f6d860',
     centerLineShadow: '#1e293b',
   },
@@ -312,24 +313,24 @@ const THEME_GROUND_PALETTES: Record<RoadsideTextureId, GroundPalette> = {
     centerLineShadow: '#451a03',
   },
   roubaix: {
-    mistRgba: 'rgba(148, 163, 184, 0.25)',
-    meadowApron: '#3f6212',
-    meadowStripe: '#355310',
-    vergeHighlight: '#5c8422',
-    vergeMid: '#426515',
-    vergeDeep: '#2e490d',
-    vergeTuft: '#1f3308',
-    vergeFlowerA: '#d97706',
-    vergeFlowerB: '#a16207',
-    shoulderLight: '#a89f8d',
-    shoulderMid: '#78716c',
-    shoulderDark: '#44403c',
-    fgTop: '#365212',
-    fgMid: '#273c0d',
-    fgDeep: '#1c2b09',
-    fgShadow: '#121d06',
-    fgSilhouette: '#0d1504',
-    centerLineColor: '#e2e8f0',
+    mistRgba: 'rgba(148, 163, 184, 0.26)',
+    meadowApron: '#4a3d2d',
+    meadowStripe: '#3f3426',
+    vergeHighlight: '#6b6d4c', // Muted olive-sage Flemish verge grass tufts
+    vergeMid: '#524634',       // Damp Flemish plowed loam matching bottom of mid-northern-classics.png
+    vergeDeep: '#3d3326',      // Wet furrow brown earth
+    vergeTuft: '#2a2219',      // Deep soil shadow
+    vergeFlowerA: '#7a8759',   // Damp olive-green grass blades
+    vergeFlowerB: '#7a888e',   // Overcast rain-puddle sheen
+    shoulderLight: '#8a8579',  // Damp pale Flemish grit
+    shoulderMid: '#635c50',    // Wet compacted earth-gravel shoulder
+    shoulderDark: '#3b332a',   // Muddy roadside gutter
+    fgTop: '#4c4030',          // Upper foreground embankment matching bottom of mid png
+    fgMid: '#3c3225',          // Mid plowed damp loam
+    fgDeep: '#2e251c',         // Deep wet furrow slope
+    fgShadow: '#201913',       // Dark damp earth shadow
+    fgSilhouette: '#16110d',   // Bottom silhouette edge
+    centerLineColor: '#cbd5e1',
     centerLineShadow: '#1e293b',
   },
   alpine: {
@@ -416,24 +417,45 @@ const THEME_GROUND_PALETTES: Record<RoadsideTextureId, GroundPalette> = {
     centerLineColor: '#f6d860',
     centerLineShadow: '#1e293b',
   },
+  arid: {
+    mistRgba: 'rgba(225, 200, 162, 0.24)',
+    meadowApron: '#c6985e',
+    meadowStripe: '#b68850',
+    vergeHighlight: '#dca554',
+    vergeMid: '#c6985e',
+    vergeDeep: '#9e7240',
+    vergeTuft: '#728068', // Blue-grey sagebrush tuft
+    vergeFlowerA: '#555b32', // Dry olive bushland scrub
+    vergeFlowerB: '#e3b261', // Golden dry bunchgrass highlight
+    shoulderLight: '#d9ae74', // Sun-baked ranch dirt shoulder
+    shoulderMid: '#bd8f56',
+    shoulderDark: '#7a5833',
+    fgTop: '#78856d',
+    fgMid: '#555b32',
+    fgDeep: '#3d4223',
+    fgShadow: '#2b2e18',
+    fgSilhouette: '#1c1e0f',
+    centerLineColor: '#fef3c7',
+    centerLineShadow: '#1e293b',
+  },
   middleeast: {
-    mistRgba: 'rgba(248, 218, 178, 0.26)',
-    meadowApron: '#e7a75f',
-    meadowStripe: '#da9752',
-    vergeHighlight: '#f2c37c',
-    vergeMid: '#e7a75f',
-    vergeDeep: '#cb8047',
-    vergeTuft: '#944741',
-    vergeFlowerA: '#5a6c27', // Sparse olive desert scrub
-    vergeFlowerB: '#ac543c', // Red sandstone rock fleck
-    shoulderLight: '#f4cf8e', // Windblown pale golden sand drift
-    shoulderMid: '#d99652',
-    shoulderDark: '#8c4734',
-    fgTop: '#d8924d',
-    fgMid: '#b5673d',
-    fgDeep: '#843f32',
-    fgShadow: '#54231e',
-    fgSilhouette: '#351414',
+    mistRgba: 'rgba(242, 205, 158, 0.24)',
+    meadowApron: '#d89854',
+    meadowStripe: '#c88848',
+    vergeHighlight: '#e8aa62', // Sunlit desert sand matching bottom of mid-desert.png
+    vergeMid: '#d89854',       // Warm golden desert sand floor
+    vergeDeep: '#b8763c',      // Shaded warm ochre sand
+    vergeTuft: '#4a5c24',      // Olive desert scrub tuft
+    vergeFlowerA: '#b55e3c',   // Red-rock sandstone pebble
+    vergeFlowerB: '#6d7f32',   // Prickly pear & desert scrub highlight
+    shoulderLight: '#e6b272',  // Sunlit desert sand shoulder
+    shoulderMid: '#c88848',
+    shoulderDark: '#8c4e28',
+    fgTop: '#c88446',
+    fgMid: '#9e5d32',
+    fgDeep: '#763e24',
+    fgShadow: '#4e2718',
+    fgSilhouette: '#2f160d',
     centerLineColor: '#fef3c7',
     centerLineShadow: '#1e293b',
   },
@@ -546,9 +568,10 @@ function buildTerrainTiles(
   const fgMidDeep = blendHex(p.fgMid, p.fgDeep, 0.5);
   const fgDeepShad = blendHex(p.fgDeep, p.fgShadow, 0.52);
 
+  const isAridGrassland = roadsideKey === 'arid';
   const isDesert = roadsideKey === 'middleeast';
 
-  // 1. Upper Verge Tile (512x64) — volumetric grassy verge OR wind-rippled Arabian desert sand
+  // 1. Upper Verge Tile (512x64) — volumetric grassy verge, dry sagebrush grassland, OR golden desert sand
   const vergeTile = document.createElement('canvas');
   vergeTile.width = 512;
   vergeTile.height = 64;
@@ -557,61 +580,128 @@ function buildTerrainTiles(
     vCtx.imageSmoothingEnabled = false;
     const GW = 256;
     const GH = 32;
-    if (isDesert) {
-      // Exact palette matched to bottom edge of Middle_east_d8b86704.png (#e7a75f / #cb8047 / #ac543c)
-      const sandRamp = ['#cb8047', '#da934f', '#e3a059', '#e7a75f', '#ecb169', '#f2c37c'];
+    if (isAridGrassland) {
+      // Exact dry grassland & sandy ranch earth palette matched to bottom of mid-arid.png (#c89860 / #b88850 / #a07040)
+      const aridEarthRamp = ['#98683c', '#a87848', '#b4844e', '#bc8c54', '#c2925a', '#c89860', '#d0a068'];
       for (let gy = 0; gy < GH; gy++) {
         const vNorm = gy / (GH - 1);
         for (let gx = 0; gx < GW; gx++) {
-          // Broad, calm horizontal wind-sculpted desert sand ripples
-          const ripple = periodicTileFbm(gx / 36, gy / 7, 7, 3, 211);
+          const swell = periodicTileFbm(gx / 32, gy / 8, 8, 3, 211);
           const fine = periodicTileNoise(gx / 10, gy / 4, 26, 223);
           const dither = ((gx + gy) & 1) === 0 ? 0.02 : -0.02;
-          // Top edge seamlessly anchors to #e7a75f (mid.png floor), gently warming toward tarmac lip
-          const edgeBias = vNorm < 0.32 ? 0.05 : vNorm > 0.84 ? -0.14 : 0.03;
+          // Top edge anchors seamlessly to #c89860 (mid-arid.png floor), gently shading toward road shoulder
+          const edgeBias = vNorm < 0.35 ? 0.06 : vNorm > 0.84 ? -0.12 : 0.02;
           const val = Math.max(
             0,
-            Math.min(0.999, 0.56 + (ripple - 0.5) * 0.28 + (fine - 0.5) * 0.08 + edgeBias + dither)
+            Math.min(0.999, 0.56 + (swell - 0.5) * 0.30 + (fine - 0.5) * 0.10 + edgeBias + dither)
           );
-          const band = Math.floor(val * sandRamp.length);
-          vCtx.fillStyle = sandRamp[band];
+          const band = Math.floor(val * aridEarthRamp.length);
+          vCtx.fillStyle = aridEarthRamp[band];
           vCtx.fillRect(gx * px, gy * px, px, px);
         }
       }
 
-      // Clean horizontal sunlit sand ripple highlights
-      for (let cellX = 0; cellX < 12; cellX++) {
-        const rx = Math.floor((cellX * 21 + pixelHash(cellX, 3, 231) * 14) % GW) * px;
-        const ry = (6 + Math.floor(pixelHash(cellX, 7, 233) * (GH - 12))) * px;
-        const rw = (8 + Math.floor(pixelHash(cellX, 11, 237) * 10)) * px;
-        vCtx.fillStyle = '#cb8047';
+      // Scattered dry grass patches & sunlit sandy dirt streaks matching mid-arid.png ground plane
+      for (let cellX = 0; cellX < 14; cellX++) {
+        const rx = Math.floor((cellX * 18 + pixelHash(cellX, 3, 231) * 12) % GW) * px;
+        const ry = (5 + Math.floor(pixelHash(cellX, 7, 233) * (GH - 10))) * px;
+        const rw = (6 + Math.floor(pixelHash(cellX, 11, 237) * 10)) * px;
+        vCtx.fillStyle = '#98683c';
         vCtx.fillRect(rx, ry + px, rw, px);
-        vCtx.fillStyle = '#f2c37c';
+        vCtx.fillStyle = '#d4a66a';
         vCtx.fillRect(rx + 2, ry, Math.max(4, rw - 4), px);
       }
 
-      // Sparse, well-spaced cel-shaded sandstone clusters & olive scrub (matches mid.png rhythm!)
-      for (let cellX = 0; cellX < 6; cellX++) {
+      // Golden dry bunchgrass clumps & silvery-olive sagebrush pockets across the upper verge
+      for (let cellX = 0; cellX < 10; cellX++) {
         const h = pixelHash(cellX, 19, 239);
-        const x = Math.floor((cellX * 42 + 8 + pixelHash(cellX, 29, 241) * 24) % (GW - 8)) * px;
-        const y = (9 + Math.floor(pixelHash(cellX, 37, 243) * (GH - 16))) * px;
-        if (h > 0.52) {
-          vCtx.fillStyle = '#4d1f1f';
+        const x = Math.floor((cellX * 25 + 6 + pixelHash(cellX, 29, 241) * 16) % (GW - 10)) * px;
+        const y = (7 + Math.floor(pixelHash(cellX, 37, 243) * (GH - 14))) * px;
+        if (h > 0.46) {
+          // Golden dry bunchgrass tuft (fanning sunlit stalks with dark root shadow)
+          vCtx.fillStyle = '#483818';
           vCtx.fillRect(x, y + px, 10, px);
-          vCtx.fillStyle = '#844033';
+          vCtx.fillStyle = '#886030';
           vCtx.fillRect(x, y, 10, px);
-          vCtx.fillStyle = '#ac543c';
+          vCtx.fillStyle = '#c89048';
+          vCtx.fillRect(x - 2, y - px, 4, px);
+          vCtx.fillRect(x + 2, y - px * 2, 4, px * 2);
+          vCtx.fillRect(x + 8, y - px, 4, px);
+          vCtx.fillStyle = '#e2b05e';
+          vCtx.fillRect(x + 2, y - px * 2, 2, px);
+          vCtx.fillRect(x + 8, y - px, 2, px);
+        } else {
+          // Blue-grey & olive sagebrush bush matching mid-arid.png bottom row
+          vCtx.fillStyle = '#383018';
+          vCtx.fillRect(x, y + px, 10, px);
+          vCtx.fillStyle = '#585038';
+          vCtx.fillRect(x, y, 10, px);
+          vCtx.fillStyle = '#706848';
           vCtx.fillRect(x + 2, y - px, 6, px);
-          vCtx.fillStyle = '#e7a75f';
-          vCtx.fillRect(x + 2, y - px, 4, px);
-        } else if (h < 0.34) {
-          vCtx.fillStyle = '#844033';
-          vCtx.fillRect(x, y + px, 6, px);
-          vCtx.fillStyle = '#3a461a';
-          vCtx.fillRect(x, y, 6, px);
-          vCtx.fillStyle = '#5a6c27';
+          vCtx.fillStyle = '#888060';
           vCtx.fillRect(x, y - px, px, px);
-          vCtx.fillRect((x + 4) % 512, y - px, px, px);
+          vCtx.fillRect((x + 4) % 512, y - px * 2, px, px);
+          vCtx.fillRect((x + 8) % 512, y - px, px, px);
+        }
+      }
+    } else if (isDesert) {
+      // Warm golden desert sand floor matched to bottom of mid-desert.png (#d89858 / #d89850 / #c88848 / #c07840)
+      const desertSandRamp = ['#b06e38', '#be7c40', '#c88848', '#d0904e', '#d89854', '#e0a05a', '#e8aa62'];
+      for (let gy = 0; gy < GH; gy++) {
+        const vNorm = gy / (GH - 1);
+        for (let gx = 0; gx < GW; gx++) {
+          const swell = periodicTileFbm(gx / 36, gy / 8, 7, 3, 311);
+          const ripple = periodicTileNoise(gx / 12, gy / 4, 21, 317);
+          const dither = ((gx + gy) & 1) === 0 ? 0.02 : -0.02;
+          // Top edge anchors seamlessly to #d89854 (mid-desert.png floor)
+          const edgeBias = vNorm < 0.35 ? 0.06 : vNorm > 0.84 ? -0.10 : 0.02;
+          const val = Math.max(
+            0,
+            Math.min(0.999, 0.58 + (swell - 0.5) * 0.28 + (ripple - 0.5) * 0.10 + edgeBias + dither)
+          );
+          const band = Math.floor(val * desertSandRamp.length);
+          vCtx.fillStyle = desertSandRamp[band];
+          vCtx.fillRect(gx * px, gy * px, px, px);
+        }
+      }
+
+      // Wind-swept sand ridges & sunlit ochre streaks
+      for (let cellX = 0; cellX < 14; cellX++) {
+        const rx = Math.floor((cellX * 18 + pixelHash(cellX, 5, 331) * 12) % GW) * px;
+        const ry = (4 + Math.floor(pixelHash(cellX, 11, 337) * (GH - 9))) * px;
+        const rw = (7 + Math.floor(pixelHash(cellX, 17, 341) * 10)) * px;
+        vCtx.fillStyle = '#b4723a';
+        vCtx.fillRect(rx, ry + px, rw, px);
+        vCtx.fillStyle = '#ebb26c';
+        vCtx.fillRect(rx + 2, ry, Math.max(4, rw - 4), px);
+      }
+
+      // Scattered desert red-rock pebbles & olive desert scrub clumps matching mid-desert.png
+      for (let cellX = 0; cellX < 10; cellX++) {
+        const h = pixelHash(cellX, 23, 347);
+        const x = Math.floor((cellX * 25 + 6 + pixelHash(cellX, 31, 353) * 16) % (GW - 10)) * px;
+        const y = (7 + Math.floor(pixelHash(cellX, 41, 359) * (GH - 14))) * px;
+        if (h > 0.45) {
+          // Small warm red-rock / tan desert stone cluster
+          vCtx.fillStyle = '#6c3220';
+          vCtx.fillRect(x, y + px, 8, px);
+          vCtx.fillStyle = '#9e4c30';
+          vCtx.fillRect(x, y, 8, px);
+          vCtx.fillStyle = '#c87246';
+          vCtx.fillRect(x + 2, y - px, 4, px);
+          vCtx.fillStyle = '#e49e64';
+          vCtx.fillRect(x + 2, y - px, 2, px);
+        } else {
+          // Compact olive desert scrub bush
+          vCtx.fillStyle = '#263012';
+          vCtx.fillRect(x, y + px, 10, px);
+          vCtx.fillStyle = '#3d4c1c';
+          vCtx.fillRect(x, y, 10, px);
+          vCtx.fillStyle = '#566828';
+          vCtx.fillRect(x + 2, y - px, 6, px);
+          vCtx.fillStyle = '#748836';
+          vCtx.fillRect(x + 2, y - px, 2, px);
+          vCtx.fillRect((x + 6) % 512, y - px * 2, 2, px);
         }
       }
     } else {
@@ -678,47 +768,176 @@ function buildTerrainTiles(
     const GW = 256;
     const GH = 160;
 
-    if (isDesert) {
-      // Sculpted Arabian golden sand & terracotta sandstone foreground embankment
-      // Matches the sweeping open desert dunes and clean 16-bit palette of Middle_east_d8b86704.png
-      const desertFgRamp = [
-        '#351414',
-        '#4d1f1f',
-        '#692d25',
-        '#843f32',
-        '#9f4e39',
-        '#b8643f',
-        '#cb8047',
-        '#dc9854',
-        '#e7a75f',
-        '#f1c17a',
+    if (isAridGrassland) {
+      // Sculpted dry grassland, sandy ranch earth & sagebrush foreground embankment
+      // Matches the bottom edge of mid-arid.png (#c89860 / #b88850 / #98683c / #504020)
+      const aridFgRamp = [
+        '#281e10',
+        '#382a16',
+        '#4c3a1e',
+        '#644c28',
+        '#7c5e34',
+        '#946c3c',
+        '#a87c46',
+        '#b88850',
+        '#c4945a',
+        '#d0a068',
       ];
 
       for (let gy = 0; gy < GH; gy++) {
         const yNorm = gy / (GH - 1);
         let profileLight = 0;
         if (gy < 5) {
-          profileLight = -0.09 * (1 - gy / 5);
+          profileLight = -0.08 * (1 - gy / 5);
         } else if (gy < 18) {
           const crestT = Math.sin(((gy - 5) / 13) * Math.PI);
-          profileLight = 0.12 * crestT;
+          profileLight = 0.11 * crestT;
         }
-        // Keep the visible golden sand plain bright & open near the road, sloping into warm canyon shadow at bottom
-        const baseVal = 0.89 - Math.pow(yNorm, 0.86) * 0.86 + profileLight;
+        const baseVal = 0.89 - Math.pow(yNorm, 0.88) * 0.84 + profileLight;
 
         for (let gx = 0; gx < GW; gx++) {
-          // Broad sweeping sand dunes + gentle wind-sculpted ridges (periodic across 256 texels)
-          const duneC = periodicTileFbm(gx / 44, gy / 18, 6, 3, 251);
-          const duneR = periodicTileFbm((gx + 1) / 44, gy / 18, 6, 3, 251);
-          const duneD = periodicTileFbm(gx / 44, (gy + 1) / 18, 6, 3, 251);
-          const windWave = Math.sin((gx / GW) * Math.PI * 2 * 4 + gy * 0.22 + duneC * 2.6) * 0.055;
-          const slopeLit = -(duneR - duneC) * 4.2 - (duneD - duneC) * 2.2;
+          const swellC = periodicTileFbm(gx / 40, gy / 16, 6, 3, 251);
+          const swellR = periodicTileFbm((gx + 1) / 40, gy / 16, 6, 3, 251);
+          const swellD = periodicTileFbm(gx / 40, (gy + 1) / 16, 6, 3, 251);
+          const grassPatch = periodicTileNoise(gx / 12, gy / 6, 21, 257);
+          const slopeLit = -(swellR - swellC) * 4.0 - (swellD - swellC) * 2.0;
           const dither = ((gx + gy) & 1) === 0 ? 0.016 : -0.016;
 
           const contourVal =
             baseVal +
-            (duneC - 0.5) * 0.30 +
-            windWave * (1 - yNorm * 0.35) +
+            (swellC - 0.5) * 0.28 +
+            (grassPatch - 0.5) * 0.12 * (1 - yNorm * 0.35) +
+            slopeLit * (1 - yNorm * 0.3) +
+            dither;
+          const clamped = Math.max(0, Math.min(0.999, contourVal));
+          const band = Math.floor(clamped * aridFgRamp.length);
+          fCtx.fillStyle = aridFgRamp[band];
+          fCtx.fillRect(gx * px, gy * px, px, px);
+        }
+      }
+
+      // Dry grassy turf streaks & sandy ranch earth texture
+      for (let row = 0; row < 10; row++) {
+        for (let col = 0; col < 6; col++) {
+          const h = pixelHash(col, row, 263);
+          if (h < 0.30) continue;
+          const gx = Math.floor((col * 42 + pixelHash(col, row, 265) * 28) % (GW - 16));
+          const gy = 7 + row * 10 + Math.floor(pixelHash(col, row, 267) * 6);
+          if (gy >= GH - 18) continue;
+          const rw = (8 + Math.floor(h * 12)) * px;
+          const x = gx * px;
+          const y = gy * px;
+          fCtx.fillStyle = gy < 46 ? '#946c3c' : gy < 78 ? '#644c28' : '#382a16';
+          fCtx.fillRect(x, y + px, rw, px);
+          fCtx.fillStyle = gy < 46 ? '#d8a86c' : gy < 78 ? '#b88850' : '#7c5e34';
+          fCtx.fillRect(x + 2, y, Math.max(4, rw - 4), px);
+        }
+      }
+
+      // Dense, authentic mix of golden dry bunchgrass tufts, blue-grey sagebrush & olive scrub bushes (matching bottom of mid-arid.png!)
+      const cellCols = 7;
+      const cellRows = 4;
+      for (let cy = 0; cy < cellRows; cy++) {
+        for (let cx = 0; cx < cellCols; cx++) {
+          const h = pixelHash(cx, cy, 271);
+          const h2 = pixelHash(cx, cy, 277);
+          const gx = Math.floor(cx * (GW / cellCols) + 4 + h2 * (GW / cellCols - 14));
+          const gy = 10 + cy * 24 + Math.floor(pixelHash(cx, cy, 281) * 14);
+          const x = gx * px;
+          const y = gy * px;
+
+          if (h > 0.50) {
+            // Tall fanning golden dry bunchgrass clump (like the golden grass tufts in mid-arid.png)
+            const rootDark = gy < 56 ? '#48361c' : '#281e10';
+            const stalkMid = gy < 56 ? '#986c34' : '#684a24';
+            const stalkGold = gy < 56 ? '#c89048' : '#9c7038';
+            const stalkHi = gy < 56 ? '#e4b260' : '#bc8c4c';
+            const bw = h > 0.76 ? 20 : 14;
+
+            fCtx.fillStyle = rootDark;
+            fCtx.fillRect(x, y + px, bw, px);
+            fCtx.fillStyle = stalkMid;
+            fCtx.fillRect(x, y - px, bw, px * 2);
+            // Fanning vertical/angled bunchgrass blades
+            fCtx.fillStyle = stalkGold;
+            for (let bx = -2; bx <= bw; bx += 4) {
+              const bh = ((bx === 2 || bx === 6 || bx === 10) ? 3 : 2) * px;
+              fCtx.fillRect((x + bx + 512) % 512, y - bh, px, bh);
+            }
+            fCtx.fillStyle = stalkHi;
+            fCtx.fillRect(x + 2, y - px * 3, px, px * 2);
+            fCtx.fillRect((x + 6) % 512, y - px * 3, px, px);
+            if (bw > 14) {
+              fCtx.fillRect((x + 12) % 512, y - px * 3, px, px * 2);
+            }
+          } else {
+            // Rounded blue-grey sagebrush & dry olive scrub bush (matching bottom foreground bushes of mid-arid.png)
+            const isBlueSage = h < 0.25;
+            const darkLeaf = gy < 56 ? '#342c18' : '#221c0e';
+            const midLeaf = isBlueSage
+              ? (gy < 56 ? '#5e5842' : '#464230')
+              : (gy < 56 ? '#504424' : '#3a3018');
+            const litLeaf = isBlueSage
+              ? (gy < 56 ? '#787054' : '#5e5842')
+              : (gy < 56 ? '#6c5c32' : '#504424');
+            const hiLeaf = isBlueSage
+              ? (gy < 56 ? '#928a6c' : '#787054')
+              : (gy < 56 ? '#887442' : '#6c5c32');
+
+            fCtx.fillStyle = darkLeaf;
+            fCtx.fillRect(x - 2, y + px, 18, px);
+            fCtx.fillRect(x, y - px, 14, px * 2);
+            fCtx.fillStyle = midLeaf;
+            fCtx.fillRect(x, y - px * 2, 14, px * 2);
+            fCtx.fillRect(x + 2, y - px * 3, 10, px);
+            fCtx.fillStyle = litLeaf;
+            fCtx.fillRect(x, y - px * 2, 10, px);
+            fCtx.fillRect(x + 2, y - px * 3, 8, px);
+            fCtx.fillStyle = hiLeaf;
+            fCtx.fillRect(x + 2, y - px * 3, 4, px);
+            fCtx.fillRect((x + 8) % 512, y - px * 2, 2, px);
+          }
+        }
+      }
+    } else if (isDesert) {
+      // Sculpted golden desert sand, red sandstone pebbles & olive desert scrub foreground embankment
+      // Matches the bottom edge of mid-desert.png (#d89854 / #c88848 / #9e5d32 / #4e2718)
+      const desertFgRamp = [
+        '#361a10',
+        '#4b2516',
+        '#63321d',
+        '#7c4124',
+        '#96532c',
+        '#ae6736',
+        '#c27c40',
+        '#ce8c4a',
+        '#d89854',
+        '#e4a860',
+      ];
+
+      for (let gy = 0; gy < GH; gy++) {
+        const yNorm = gy / (GH - 1);
+        let profileLight = 0;
+        if (gy < 5) {
+          profileLight = -0.08 * (1 - gy / 5);
+        } else if (gy < 18) {
+          const crestT = Math.sin(((gy - 5) / 13) * Math.PI);
+          profileLight = 0.11 * crestT;
+        }
+        const baseVal = 0.90 - Math.pow(yNorm, 0.86) * 0.84 + profileLight;
+
+        for (let gx = 0; gx < GW; gx++) {
+          const swellC = periodicTileFbm(gx / 42, gy / 16, 6, 3, 367);
+          const swellR = periodicTileFbm((gx + 1) / 42, gy / 16, 6, 3, 367);
+          const swellD = periodicTileFbm(gx / 42, (gy + 1) / 16, 6, 3, 367);
+          const ripple = periodicTileNoise(gx / 14, gy / 5, 18, 373);
+          const slopeLit = -(swellR - swellC) * 4.2 - (swellD - swellC) * 2.1;
+          const dither = ((gx + gy) & 1) === 0 ? 0.016 : -0.016;
+
+          const contourVal =
+            baseVal +
+            (swellC - 0.5) * 0.28 +
+            (ripple - 0.5) * 0.12 * (1 - yNorm * 0.35) +
             slopeLit * (1 - yNorm * 0.3) +
             dither;
           const clamped = Math.max(0, Math.min(0.999, contourVal));
@@ -728,84 +947,69 @@ function buildTerrainTiles(
         }
       }
 
-      // Sweeping horizontal sunlit sand ripple strokes (gives crisp 16-bit wind-blown desert texture)
+      // Wind-rippled desert sand crests
       for (let row = 0; row < 10; row++) {
-        for (let col = 0; col < 5; col++) {
-          const h = pixelHash(col, row, 263);
-          if (h < 0.35) continue;
-          const gx = Math.floor((col * 51 + pixelHash(col, row, 265) * 34) % (GW - 16));
-          const gy = 8 + row * 10 + Math.floor(pixelHash(col, row, 267) * 6);
+        for (let col = 0; col < 6; col++) {
+          const h = pixelHash(col, row, 379);
+          if (h < 0.30) continue;
+          const gx = Math.floor((col * 42 + pixelHash(col, row, 383) * 28) % (GW - 16));
+          const gy = 7 + row * 10 + Math.floor(pixelHash(col, row, 389) * 6);
           if (gy >= GH - 18) continue;
-          const rw = (10 + Math.floor(h * 14)) * px;
+          const rw = (9 + Math.floor(h * 12)) * px;
           const x = gx * px;
           const y = gy * px;
-          fCtx.fillStyle = gy < 46 ? '#cb8047' : gy < 78 ? '#843f32' : '#54231e';
+          fCtx.fillStyle = gy < 46 ? '#ae6736' : gy < 78 ? '#7c4124' : '#4b2516';
           fCtx.fillRect(x, y + px, rw, px);
-          fCtx.fillStyle = gy < 46 ? '#f4cf8e' : gy < 78 ? '#dc9854' : '#9f4e39';
+          fCtx.fillStyle = gy < 46 ? '#ebb068' : gy < 78 ? '#ce8c4a' : '#96532c';
           fCtx.fillRect(x + 2, y, Math.max(4, rw - 4), px);
         }
       }
 
-      // Cell-spaced sculpted sandstone rock clusters & sparse olive scrub (natural open desert rhythm!)
-      const cellCols = 5;
-      const cellRows = 3;
+      // Scattered desert red-rock stones & dark olive scrub clumps matching bottom of mid-desert.png
+      const cellCols = 7;
+      const cellRows = 4;
       for (let cy = 0; cy < cellRows; cy++) {
         for (let cx = 0; cx < cellCols; cx++) {
-          const h = pixelHash(cx, cy, 271);
-          const h2 = pixelHash(cx, cy, 277);
-          const gx = Math.floor(cx * (GW / cellCols) + 8 + h2 * (GW / cellCols - 22));
-          const gy = 14 + cy * 28 + Math.floor(pixelHash(cx, cy, 281) * 16);
+          const h = pixelHash(cx, cy, 397);
+          const h2 = pixelHash(cx, cy, 401);
+          const gx = Math.floor(cx * (GW / cellCols) + 4 + h2 * (GW / cellCols - 14));
+          const gy = 10 + cy * 24 + Math.floor(pixelHash(cx, cy, 409) * 14);
           const x = gx * px;
           const y = gy * px;
 
-          if (h > 0.56) {
-            // Hand-crafted cel-shaded sandstone outcrop (matches mid.png rock style with sunlit crest & dark outline)
-            const darkOut = gy < 54 ? '#4d1f1f' : '#351414';
-            const rockSh = gy < 54 ? '#844033' : '#54231e';
-            const rockMid = gy < 54 ? '#ac543c' : '#75342b';
-            const rockLit = gy < 54 ? '#e7a75f' : '#b8643f';
-            const rockHi = gy < 54 ? '#f4cf8e' : '#d8924d';
-            const wide = h > 0.78;
-            const bw = wide ? 26 : 16;
+          if (h > 0.48) {
+            // Weathered red-rock sandstone cobble
+            const rockDark = gy < 56 ? '#542416' : '#32140c';
+            const rockMid = gy < 56 ? '#96482c' : '#6c321e';
+            const rockLit = gy < 56 ? '#c46c42' : '#96482c';
+            const rockHi = gy < 56 ? '#e29860' : '#bc6c42';
+            const rw = h > 0.74 ? 16 : 12;
 
-            // Cast ochre sand shadow + dark base outline
-            fCtx.fillStyle = gy < 54 ? '#b8643f' : '#4d1f1f';
-            fCtx.fillRect(x + 2, y + px * 2, bw + 6, px);
-            fCtx.fillStyle = darkOut;
-            fCtx.fillRect(x - 2, y + px, bw + 4, px);
-            // Main stepped rock silhouette
-            fCtx.fillStyle = rockSh;
-            fCtx.fillRect(x, y - px, bw, px * 2);
-            fCtx.fillRect(x + 4, y - px * 3, Math.max(8, bw - 8), px * 2);
-            if (wide) {
-              fCtx.fillRect(x + 8, y - px * 4, 10, px);
-            }
-            // Sunlit terracotta face
+            fCtx.fillStyle = rockDark;
+            fCtx.fillRect(x, y + px, rw, px);
             fCtx.fillStyle = rockMid;
-            fCtx.fillRect(x, y - px, Math.floor(bw * 0.68), px * 2);
-            fCtx.fillRect(x + 4, y - px * 3, Math.floor((bw - 8) * 0.72), px * 2);
-            // Warm golden sunlit top ridge
+            fCtx.fillRect(x, y - px, rw, px * 2);
             fCtx.fillStyle = rockLit;
-            fCtx.fillRect(x + 4, y - px * 3, Math.floor((bw - 8) * 0.48), px);
-            fCtx.fillRect(x + 2, y - px, 4, px);
+            fCtx.fillRect(x + 2, y - px * 2, Math.max(6, rw - 4), px * 2);
             fCtx.fillStyle = rockHi;
-            fCtx.fillRect(x + 6, y - (wide ? px * 4 : px * 3), 6, px);
-          } else if (h < 0.28) {
-            // Hardy sparse olive desert scrub cluster
-            const darkLeaf = gy < 54 ? '#2f300e' : '#1f230a';
-            const midLeaf = gy < 54 ? '#3a461a' : '#2a3412';
-            const hiLeaf = gy < 54 ? '#5a6c27' : '#41501b';
+            fCtx.fillRect(x + 2, y - px * 2, Math.max(4, Math.floor(rw * 0.45)), px);
+          } else {
+            // Compact olive desert scrub bush
+            const darkLeaf = gy < 56 ? '#263012' : '#18200a';
+            const midLeaf = gy < 56 ? '#3d4c1c' : '#2a3614';
+            const litLeaf = gy < 56 ? '#586c28' : '#3f4e1e';
+            const hiLeaf = gy < 56 ? '#768c38' : '#586c28';
 
-            fCtx.fillStyle = '#4d1f1f';
-            fCtx.fillRect(x, y + px, 10, px);
             fCtx.fillStyle = darkLeaf;
-            fCtx.fillRect(x, y, 10, px);
+            fCtx.fillRect(x - 2, y + px, 16, px);
             fCtx.fillStyle = midLeaf;
-            fCtx.fillRect(x + 2, y - px, 6, px);
+            fCtx.fillRect(x, y - px, 14, px * 2);
+            fCtx.fillRect(x + 2, y - px * 2, 10, px);
+            fCtx.fillStyle = litLeaf;
+            fCtx.fillRect(x, y - px, 10, px);
+            fCtx.fillRect(x + 2, y - px * 2, 8, px);
             fCtx.fillStyle = hiLeaf;
-            fCtx.fillRect(x, y - px, px, px);
-            fCtx.fillRect((x + 4) % 512, y - px * 2, px, px * 2);
-            fCtx.fillRect((x + 8) % 512, y - px, px, px);
+            fCtx.fillRect(x + 2, y - px * 2, 4, px);
           }
         }
       }
@@ -1356,7 +1560,7 @@ export function getAtmosphericPerspectiveStyle(theme: RouteTheme): AtmosphericPe
     fogG = 214;
     fogB = 180;
     fogPeakAlpha = 0.28;
-  } else if (roadsideKey === 'middleeast') {
+  } else if (roadsideKey === 'middleeast' || roadsideKey === 'arid') {
     hazeR = 232;
     hazeG = 194;
     hazeB = 152;
@@ -1483,43 +1687,84 @@ export function drawContouredVergeHorizonRim(
     const moundH = 4 + Math.floor(h2 * 3) * 2;
 
     // Shear each sculpted bank & silhouette smoothly along the verge slope
-    const isDesertVerge = resolveRoadsidePaletteKey(theme) === 'middleeast';
+    const vergePaletteKey = resolveRoadsidePaletteKey(theme);
+    const isAridVerge = vergePaletteKey === 'arid';
+    const isDesertVerge = vergePaletteKey === 'middleeast';
     drawShearedAtSlope(ctx, sx, vergeTopY, slope, () => {
-      if (isDesertVerge) {
-        // Soft, low golden windblown sand swell seamlessly merging mid.png floor (#e7a75f) into upper verge
+      if (isAridVerge) {
+        // Soft golden ranch earth swell seamlessly merging mid-arid.png floor (#c89860) into upper verge
         ctx.fillStyle = p.vergeMid;
         ctx.fillRect(-2, -moundH + 4, moundW + 6, moundH);
         ctx.fillStyle = p.vergeHighlight;
         ctx.fillRect(2, -moundH + 2, Math.max(6, Math.floor((moundW - 6) * 0.65)), 2);
 
-        // Rare low red sandstone rock cluster or sparse olive desert scrub (zero busy horizontal wall!)
-        if (h > 0.90) {
+        // Sagebrush shrub or golden dry bunchgrass clump along the top verge horizon
+        if (h > 0.72) {
           const rx = 4 + Math.floor(h3 * 6);
           const rw = 14 + Math.floor(h2 * 8);
           const rh = 6 + Math.floor(h * 4);
           const ry = -rh + 4;
 
-          ctx.fillStyle = 'rgba(77, 31, 31, 0.26)';
+          ctx.fillStyle = 'rgba(40, 30, 16, 0.26)';
           ctx.fillRect(rx - 1, 4, rw + 3, 2);
-          ctx.fillStyle = '#4d1f1f';
+          ctx.fillStyle = '#383018';
           ctx.fillRect(rx, ry + rh - 2, rw, 2);
-          ctx.fillStyle = '#844033';
+          ctx.fillStyle = '#585038';
           ctx.fillRect(rx, ry + 2, rw, rh - 4);
           ctx.fillRect(rx + 2, ry, Math.max(6, rw - 6), 4);
-          ctx.fillStyle = '#ac543c';
+          ctx.fillStyle = '#746c4e';
           ctx.fillRect(rx, ry + 2, Math.max(6, Math.floor(rw * 0.68)), Math.max(2, rh - 4));
-          ctx.fillRect(rx + 2, ry, Math.max(4, Math.floor(rw * 0.52)), 2);
-          ctx.fillStyle = '#e7a75f';
-          ctx.fillRect(rx + 2, ry, Math.max(4, Math.floor(rw * 0.34)), 2);
-        } else if (h < 0.08) {
+          ctx.fillStyle = '#8e8666';
+          ctx.fillRect(rx + 2, ry, Math.max(4, Math.floor(rw * 0.45)), 2);
+        } else if (h < 0.24) {
+          // Golden dry bunchgrass tuft
           const bx = 6 + Math.floor(h3 * 6);
-          ctx.fillStyle = '#2f300e';
-          ctx.fillRect(bx, 1, 8, 2);
-          ctx.fillStyle = '#3a461a';
-          ctx.fillRect(bx + 1, -1, 6, 2);
-          ctx.fillStyle = '#5a6c27';
-          ctx.fillRect(bx, -3, 2, 2);
-          ctx.fillRect(bx + 4, -3, 2, 2);
+          ctx.fillStyle = '#48361c';
+          ctx.fillRect(bx, 1, 10, 2);
+          ctx.fillStyle = '#b88440';
+          ctx.fillRect(bx, -2, 10, 3);
+          ctx.fillStyle = '#e2b05e';
+          ctx.fillRect(bx + 1, -4, 2, 3);
+          ctx.fillRect(bx + 5, -5, 2, 4);
+          ctx.fillRect(bx + 8, -3, 2, 2);
+        }
+        return;
+      }
+
+      if (isDesertVerge) {
+        // Warm desert sand swell seamlessly merging mid-desert.png floor (#d89854) into upper verge
+        ctx.fillStyle = p.vergeMid;
+        ctx.fillRect(-2, -moundH + 4, moundW + 6, moundH);
+        ctx.fillStyle = p.vergeHighlight;
+        ctx.fillRect(2, -moundH + 2, Math.max(6, Math.floor((moundW - 6) * 0.65)), 2);
+
+        // Red-rock sandstone outcrop or olive desert scrub bush along the top verge horizon
+        if (h > 0.72) {
+          const rx = 4 + Math.floor(h3 * 6);
+          const rw = 14 + Math.floor(h2 * 8);
+          const rh = 6 + Math.floor(h * 4);
+          const ry = -rh + 4;
+
+          ctx.fillStyle = 'rgba(72, 32, 18, 0.26)';
+          ctx.fillRect(rx - 1, 4, rw + 3, 2);
+          ctx.fillStyle = '#5e2a18';
+          ctx.fillRect(rx, ry + rh - 2, rw, 2);
+          ctx.fillStyle = '#96482c';
+          ctx.fillRect(rx, ry + 2, rw, rh - 4);
+          ctx.fillRect(rx + 2, ry, Math.max(6, rw - 6), 4);
+          ctx.fillStyle = '#c46c42';
+          ctx.fillRect(rx, ry + 2, Math.max(6, Math.floor(rw * 0.65)), Math.max(2, rh - 4));
+          ctx.fillStyle = '#e49a60';
+          ctx.fillRect(rx + 2, ry, Math.max(4, Math.floor(rw * 0.45)), 2);
+        } else if (h < 0.26) {
+          // Compact olive desert scrub bush
+          const bx = 6 + Math.floor(h3 * 6);
+          ctx.fillStyle = '#263012';
+          ctx.fillRect(bx, 1, 10, 2);
+          ctx.fillStyle = '#4a5c24';
+          ctx.fillRect(bx, -2, 10, 3);
+          ctx.fillStyle = '#748836';
+          ctx.fillRect(bx + 2, -4, 6, 2);
         }
         return;
       }
@@ -1616,10 +1861,12 @@ export function drawGravelRoadShoulders(
     const h3 = pixelHash(idx, 83, 21);
 
     // Top shoulder sheared along exact road slope
-    const isDesertShoulder = resolveRoadsidePaletteKey(theme) === 'middleeast';
+    const shoulderPaletteKey = resolveRoadsidePaletteKey(theme);
+    const isAridShoulder = shoulderPaletteKey === 'arid';
+    const isDesertShoulder = shoulderPaletteKey === 'middleeast';
     drawShearedAtSlope(ctx, sx, yTop, slope, () => {
-      if (isDesertShoulder) {
-        // Warm windblown desert sand shoulder drifting softly onto the desert highway tarmac edge
+      if (isAridShoulder) {
+        // Sandy ranch dirt shoulder with dry golden grass blades & sage pebbles along upper road edge
         ctx.fillStyle = p.vergeDeep;
         ctx.fillRect(0, -7, segW, 3);
         ctx.fillStyle = p.shoulderMid;
@@ -1627,16 +1874,39 @@ export function drawGravelRoadShoulders(
         ctx.fillStyle = p.shoulderDark;
         ctx.fillRect(0, -2, segW, 2);
 
-        // Windblown pale golden sand drift tongues & terracotta pebbles
+        const pebX = Math.floor(h * 4) * 2;
+        ctx.fillStyle = p.shoulderLight;
+        ctx.fillRect(pebX, -6, 6, 2);
+        if (h > 0.42) {
+          ctx.fillStyle = '#d8a454';
+          ctx.fillRect(Math.min(segW - 4, pebX + 2), -8, 4, 3);
+        }
+        if (h3 > 0.62) {
+          ctx.fillStyle = '#706848';
+          ctx.fillRect(Math.min(segW - 2, pebX + 6), -6, 4, 2);
+        }
+        return;
+      }
+
+      if (isDesertShoulder) {
+        // Wind-blown golden desert sand shoulder with red-rock grit along upper road edge
+        ctx.fillStyle = p.vergeDeep;
+        ctx.fillRect(0, -7, segW, 3);
+        ctx.fillStyle = p.shoulderMid;
+        ctx.fillRect(0, -5, segW, 5);
+        ctx.fillStyle = p.shoulderDark;
+        ctx.fillRect(0, -2, segW, 2);
+
         const pebX = Math.floor(h * 4) * 2;
         ctx.fillStyle = p.shoulderLight;
         ctx.fillRect(pebX, -6, 6, 2);
         if (h > 0.45) {
-          ctx.fillRect(Math.min(segW - 4, pebX + 2), -2, 6, 2);
+          ctx.fillStyle = '#b55e3c';
+          ctx.fillRect(Math.min(segW - 4, pebX + 2), -7, 4, 2);
         }
-        if (h3 > 0.68) {
-          ctx.fillStyle = '#844033';
-          ctx.fillRect(Math.min(segW - 2, pebX + 6), -4, 4, 2);
+        if (h3 > 0.64) {
+          ctx.fillStyle = '#566828';
+          ctx.fillRect(Math.min(segW - 2, pebX + 6), -6, 4, 2);
         }
         return;
       }
@@ -1672,8 +1942,8 @@ export function drawGravelRoadShoulders(
 
     // Bottom shoulder sheared along exact road slope
     drawShearedAtSlope(ctx, sx, yBot, slope, () => {
-      if (isDesertShoulder) {
-        // Beveled road curb -> sun-baked desert sand berm -> terracotta sandstone gravel lip
+      if (isAridShoulder) {
+        // Beveled road curb -> sun-baked ranch dirt shoulder -> dry bunchgrass & sage embankment lip
         ctx.fillStyle = roadType === 'sterrato' ? '#5e442b' : '#26303d';
         ctx.fillRect(0, 0, segW, 2);
         ctx.fillStyle = p.shoulderMid;
@@ -1684,10 +1954,30 @@ export function drawGravelRoadShoulders(
         ctx.fillStyle = p.shoulderLight;
         ctx.fillRect(pebX, 2, 6, 2);
         if (h3 < 0.48) {
-          ctx.fillStyle = '#ac543c';
-          ctx.fillRect(Math.min(segW - 2, pebX + 4), 4, 4, 2);
+          ctx.fillStyle = '#c89048';
+          ctx.fillRect(Math.min(segW - 2, pebX + 4), 5, 4, 3);
         }
-        ctx.fillStyle = '#844033';
+        ctx.fillStyle = '#644c28';
+        ctx.fillRect(0, 7, segW, 2);
+        return;
+      }
+
+      if (isDesertShoulder) {
+        // Beveled road curb -> sunlit desert sand shoulder -> red-rock sandstone grit embankment lip
+        ctx.fillStyle = roadType === 'sterrato' ? '#5e442b' : '#26303d';
+        ctx.fillRect(0, 0, segW, 2);
+        ctx.fillStyle = p.shoulderMid;
+        ctx.fillRect(0, 2, segW, 5);
+        ctx.fillStyle = p.shoulderDark;
+        ctx.fillRect(0, 5, segW, 2);
+        const pebX = Math.floor(h2 * 4) * 2;
+        ctx.fillStyle = p.shoulderLight;
+        ctx.fillRect(pebX, 2, 6, 2);
+        if (h3 < 0.48) {
+          ctx.fillStyle = '#b55e3c';
+          ctx.fillRect(Math.min(segW - 2, pebX + 4), 5, 4, 3);
+        }
+        ctx.fillStyle = '#7c4124';
         ctx.fillRect(0, 7, segW, 2);
         return;
       }
@@ -1758,30 +2048,61 @@ export function drawForegroundParallaxPassby(
     const moundW = 24 + Math.floor(h2 * 20);
     const baseY = height;
 
-    if (resolveRoadsidePaletteKey(theme) === 'middleeast') {
-      // Stepped dark desert sandstone canyon rocks & sparse hardy desert scrub rushing past at 1.28x
+    const fgPaletteKey = resolveRoadsidePaletteKey(theme);
+    if (fgPaletteKey === 'arid') {
+      // Layered sagebrush shrubs & fanning dry golden bunchgrass rushing past at 1.28x along the bottom edge
+      const shrubH = 8 + Math.floor(h * 10);
+      const shrubW = 22 + Math.floor(h2 * 22);
+      ctx.fillStyle = p.fgSilhouette;
+      ctx.fillRect(sx, baseY - Math.max(4, shrubH - 4), shrubW, Math.max(4, shrubH - 4));
+      ctx.fillRect(sx + 4, baseY - shrubH + 2, Math.max(8, shrubW - 8), 4);
+      ctx.fillRect(sx + 8, baseY - shrubH, Math.max(6, shrubW - 16), 2);
+      // Sagebrush / dry olive rim highlights
+      ctx.fillStyle = p.fgDeep;
+      ctx.fillRect(sx + 2, baseY - shrubH + 4, Math.max(6, Math.floor(shrubW * 0.58)), 2);
+      ctx.fillStyle = h > 0.5 ? p.fgTop : p.fgMid;
+      ctx.fillRect(sx + 6, baseY - shrubH, Math.max(4, Math.floor((shrubW - 12) * 0.5)), 2);
+
+      // Fanning golden dry bunchgrass stalks rising beside the sagebrush
+      if (h3 > 0.35) {
+        const bx = sx + Math.floor(shrubW * 0.55);
+        const by = baseY - shrubH;
+        ctx.fillStyle = '#684a24';
+        ctx.fillRect(bx, by - 5, 2, 7);
+        ctx.fillRect(bx - 3, by - 7, 2, 5);
+        ctx.fillRect(bx + 3, by - 6, 2, 4);
+        ctx.fillStyle = '#c89048';
+        ctx.fillRect(bx - 3, by - 8, 2, 3);
+        ctx.fillRect(bx, by - 7, 2, 3);
+        ctx.fillRect(bx + 3, by - 7, 2, 2);
+      }
+      continue;
+    }
+
+    if (fgPaletteKey === 'middleeast') {
+      // Stepped red-rock sandstone boulders & olive desert scrub rushing past at 1.28x along the bottom edge
       const rockH = 8 + Math.floor(h * 10);
-      const rockW = 22 + Math.floor(h2 * 22);
+      const rockW = 24 + Math.floor(h2 * 22);
       ctx.fillStyle = p.fgSilhouette;
       ctx.fillRect(sx, baseY - Math.max(4, rockH - 4), rockW, Math.max(4, rockH - 4));
       ctx.fillRect(sx + 4, baseY - rockH + 2, Math.max(8, rockW - 8), 4);
-      ctx.fillRect(sx + 8, baseY - rockH, Math.max(6, rockW - 18), 2);
-      // Warm terracotta rim highlight along upper-left boulder facet
-      ctx.fillStyle = p.fgShadow;
-      ctx.fillRect(sx + 2, baseY - rockH + 4, Math.max(6, Math.floor(rockW * 0.52)), 2);
+      ctx.fillRect(sx + 8, baseY - rockH, Math.max(6, rockW - 16), 2);
+      // Warm sandstone rim highlights
       ctx.fillStyle = p.fgDeep;
-      ctx.fillRect(sx + 6, baseY - rockH, Math.max(4, Math.floor((rockW - 14) * 0.45)), 2);
+      ctx.fillRect(sx + 2, baseY - rockH + 4, Math.max(6, Math.floor(rockW * 0.6)), 2);
+      ctx.fillStyle = p.fgMid;
+      ctx.fillRect(sx + 6, baseY - rockH, Math.max(4, Math.floor((rockW - 12) * 0.5)), 2);
 
-      // Occasional low thorny desert scrub silhouette beside rock
-      if (h3 > 0.62) {
-        const bx = sx + Math.floor(rockW * 0.62);
+      // Compact olive desert scrub tuft tucked beside the rock
+      if (h3 > 0.42) {
+        const bx = sx + Math.floor(rockW * 0.6);
         const by = baseY - rockH;
-        ctx.fillStyle = '#262b0d';
-        ctx.fillRect(bx, by - 4, 2, 6);
-        ctx.fillRect(bx - 2, by - 6, 2, 4);
-        ctx.fillRect(bx + 2, by - 5, 2, 3);
-        ctx.fillStyle = '#47561e';
-        ctx.fillRect(bx - 2, by - 6, 2, 2);
+        ctx.fillStyle = '#263012';
+        ctx.fillRect(bx, by - 4, 8, 5);
+        ctx.fillStyle = '#4a5c24';
+        ctx.fillRect(bx + 1, by - 6, 6, 3);
+        ctx.fillStyle = '#748836';
+        ctx.fillRect(bx + 2, by - 7, 3, 2);
       }
       continue;
     }
@@ -1826,4 +2147,147 @@ export function drawForegroundParallaxPassby(
     }
   }
   ctx.restore();
+}
+
+/**
+ * Draws a subtle, slope-sheared physical 16-bit road transition seam right at a sector
+ * surface boundary (tarmac <-> cobbles, tarmac <-> sterrato, or cobbles <-> sterrato).
+ * Anchored directly to boundaryScreenX so the seam stays locked to the scrolling road
+ * surface with zero skating.
+ */
+export function drawRoadSurfaceTransitionSeam(
+  ctx: CanvasRenderingContext2D,
+  boundaryScreenX: number,
+  boundaryMeters: number,
+  cameraDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number,
+  roadThickness: number,
+  getRoadCenterY: (dist: number) => number,
+  fromRoadType: RoadSurfaceType,
+  toRoadType: RoadSurfaceType
+) {
+  if (fromRoadType === toRoadType) return;
+  const realD = cameraDistance + (boundaryScreenX - cameraX) / pixelsPerMeter;
+  const yCenter = getRoadCenterY(realD);
+  const samplePx = 12;
+  const yNext = getRoadCenterY(realD + samplePx / pixelsPerMeter);
+  const slope = (yNext - yCenter) / samplePx;
+  const halfH = Math.max(12, Math.round(roadThickness / 2));
+  const seamSeed = Math.abs(Math.round(boundaryMeters));
+
+  drawShearedAtSlope(ctx, Math.round(boundaryScreenX), Math.round(yCenter), slope, () => {
+    const involvesCobbles = fromRoadType === 'cobbles' || toRoadType === 'cobbles';
+    const involvesSterrato = fromRoadType === 'sterrato' || toRoadType === 'sterrato';
+
+    if (involvesCobbles) {
+      // Direction pointing into the cobble sector (+1 = right, -1 = left)
+      const cobbleDir = toRoadType === 'cobbles' ? 1 : -1;
+
+      // Subtle recessed dark bitumen expansion / mortar seam
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.46)';
+      ctx.fillRect(-1, -halfH + 1, 2, halfH * 2 - 2);
+
+      // Staggered granite header course (edging setts) anchoring the pavé sector
+      const stoneBodies = ['#64748b', '#505e70', '#6e7b8b', '#4b5869'];
+      const stoneHighs = ['#94a3b8', '#8b99ab', '#a3aebd', '#7c8a9c'];
+      const stoneDarks = ['#2b3645', '#343f4f', '#252f3e', '#384454'];
+      const blockH = 7;
+      let rowIdx = 0;
+
+      for (let sy = -halfH + 2; sy < halfH - 3; sy += blockH) {
+        const h = pixelHash(seamSeed + rowIdx * 13, rowIdx, 71);
+        const h2 = pixelHash(seamSeed + rowIdx * 7, rowIdx + 5, 83);
+        const bh = Math.min(blockH - 1, halfH - 2 - sy);
+        if (bh < 3) break;
+
+        const sw = h > 0.55 ? 8 : 6;
+        const jitterX = Math.round((h2 - 0.5) * 2);
+        const sx = cobbleDir > 0 ? 1 + jitterX : -1 - sw + jitterX;
+        const palIdx = Math.floor(h * stoneBodies.length) % stoneBodies.length;
+
+        // Mortar pocket behind sett
+        ctx.fillStyle = 'rgba(20, 28, 40, 0.52)';
+        ctx.fillRect(sx - 1, sy, sw + 2, bh + 1);
+        // Granite sett body
+        ctx.fillStyle = stoneBodies[palIdx];
+        ctx.fillRect(sx, sy, sw, bh);
+        // Upper-left sunlit stone bevel
+        ctx.fillStyle = stoneHighs[palIdx];
+        ctx.fillRect(sx, sy, Math.max(2, sw - 2), 2);
+        ctx.fillRect(sx, sy, 2, Math.max(2, bh - 1));
+        // Lower-right shadow bevel
+        ctx.fillStyle = stoneDarks[palIdx];
+        ctx.fillRect(sx + 1, sy + bh - 1, sw - 1, 1);
+
+        // Occasional second staggered sett trailing into the cobbles for organic meshing
+        if (h2 > 0.45) {
+          const sx2 = cobbleDir > 0 ? sx + sw + 2 : sx - 6;
+          ctx.fillStyle = 'rgba(100, 116, 139, 0.52)';
+          ctx.fillRect(sx2, sy + 1, 4, Math.max(2, bh - 2));
+          ctx.fillStyle = 'rgba(203, 213, 225, 0.30)';
+          ctx.fillRect(sx2, sy + 1, 2, 2);
+        }
+
+        // Subtle asphalt lip wear / dusty flecks on the opposite (tarmac/gravel) side
+        if (h > 0.35) {
+          const dustX = cobbleDir > 0 ? -4 - Math.floor(h2 * 5) : 3 + Math.floor(h2 * 5);
+          ctx.fillStyle = involvesSterrato
+            ? 'rgba(214, 188, 150, 0.48)'
+            : 'rgba(148, 163, 184, 0.24)';
+          ctx.fillRect(dustX, sy + 2, 2, 2);
+        }
+
+        rowIdx++;
+      }
+    }
+
+    if (involvesSterrato) {
+      // Direction pointing into the sterrato sector (+1 = right, -1 = left)
+      const gravelDir = toRoadType === 'sterrato' ? 1 : -1;
+
+      // Subtle warm limestone dust wash drifting slightly onto the adjacent road
+      const dustGrad = ctx.createLinearGradient(-16 * gravelDir, 0, 16 * gravelDir, 0);
+      dustGrad.addColorStop(0, 'rgba(214, 188, 150, 0)');
+      dustGrad.addColorStop(0.45, 'rgba(214, 188, 150, 0.22)');
+      dustGrad.addColorStop(0.75, 'rgba(214, 188, 150, 0.16)');
+      dustGrad.addColorStop(1, 'rgba(214, 188, 150, 0)');
+      ctx.fillStyle = dustGrad;
+      ctx.fillRect(-16, -halfH + 1, 32, halfH * 2 - 2);
+
+      // Subtle peloton tire-track dust streaks carried a short distance past the seam
+      const trackYOffsets = [-Math.round(halfH * 0.42), Math.round(halfH * 0.38)];
+      for (const ty of trackYOffsets) {
+        ctx.fillStyle = 'rgba(229, 209, 176, 0.22)';
+        const streakX = gravelDir > 0 ? -12 : 0;
+        ctx.fillRect(streakX, ty - 2, 12, 4);
+      }
+
+      // Organic irregular asphalt-to-gravel crumbled edge + scattered limestone pebbles
+      const pebbleCount = Math.max(14, Math.round(halfH * 0.85));
+      for (let i = 0; i < pebbleCount; i++) {
+        const h1 = pixelHash(seamSeed + i * 19, i, 97);
+        const h2 = pixelHash(seamSeed + i * 31, i + 3, 109);
+        const h3 = pixelHash(seamSeed + i * 43, i + 7, 127);
+
+        const py = Math.round(-halfH + 2 + h1 * (halfH * 2 - 6));
+        // Concentrate pebbles near x = 0 with a natural tail onto the tarmac side
+        const rawOffset = (h2 * h2) * 14;
+        const px = Math.round(h3 > 0.34 ? gravelDir * (rawOffset * 0.75) : -gravelDir * (rawOffset * 0.95));
+        const pw = h1 > 0.65 ? 4 : 2;
+
+        // Crumbled dark tarmac lip flecks right near x = 0 when bordering tarmac
+        if (!involvesCobbles && Math.abs(px) <= 3 && h3 < 0.42) {
+          ctx.fillStyle = 'rgba(30, 41, 59, 0.42)';
+          ctx.fillRect(px - gravelDir * 2, py, 4, 2);
+        }
+
+        // Shadowed pale limestone gravel speck
+        ctx.fillStyle = 'rgba(108, 79, 52, 0.42)';
+        ctx.fillRect(px, py + 2, pw, 2);
+        ctx.fillStyle = h2 > 0.55 ? 'rgba(241, 227, 200, 0.78)' : 'rgba(195, 165, 125, 0.68)';
+        ctx.fillRect(px, py, pw, 2);
+      }
+    }
+  });
 }

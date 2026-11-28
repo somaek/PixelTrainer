@@ -4,9 +4,15 @@
  */
 
 import React from 'react';
-import { RiderState, RiderArchetype, CourseRoute, RaceFinisher } from '../game/types.ts';
+import {
+  RiderState,
+  RiderArchetype,
+  CourseRoute,
+  RaceFinisher,
+  TrainerHistoryReceipt,
+} from '../game/types.ts';
 import { soundManager } from '../game/audio.ts';
-import { PRESET_ROUTES } from '../game/track.ts';
+import { DEFAULT_GPX_ROUTES } from '../game/defaultGpxRoutes.ts';
 import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
   calculatePhenotypeBonuses,
@@ -93,40 +99,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
 
           {/* Quick Preset Selector Buttons */}
-          <div className="flex flex-wrap gap-1 mt-2 pt-1.5 border-t border-[#2C3B59]">
-            {PRESET_ROUTES.map((p) => {
-              const isCurrent = activeRoute?.id === p.id;
-              const shortName =
-                p.id === 'classic-stage'
-                  ? 'Classic'
-                  : p.id === 'ardennes-stage'
-                  ? 'Ardennes'
-                  : p.id === 'roubaix-stage'
-                  ? 'Roubaix'
-                  : p.id === 'strade-stage'
-                  ? 'Strade'
-                  : p.id === 'alpine-stage'
-                  ? "Alpe d'Huez"
-                  : 'Sanremo';
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    soundManager.playClick();
-                    onSelectPreset?.(p);
-                  }}
-                  className={`text-[11px] px-1.5 py-0.5 border font-bold transition-all cursor-pointer ${
-                    isCurrent
-                      ? 'bg-[#FFD700] text-[#121824] border-[#FF8C00] shadow-xs'
-                      : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
-                  }`}
-                >
-                  {shortName} ({p.totalDistanceKm}k)
-                </button>
-              );
-            })}
-          </div>
+          {DEFAULT_GPX_ROUTES.length > 0 && (
+            <div className="flex flex-wrap gap-1 mt-2 pt-1.5 border-t border-[#2C3B59]">
+              {DEFAULT_GPX_ROUTES.map((p) => {
+                const isCurrent = activeRoute?.id === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onSelectPreset?.(p);
+                    }}
+                    className={`text-[11px] px-1.5 py-0.5 border font-bold transition-all cursor-pointer ${
+                      isCurrent
+                        ? 'bg-[#FFD700] text-[#121824] border-[#FF8C00] shadow-xs'
+                        : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
+                    }`}
+                  >
+                    {p.name} ({p.totalDistanceKm}k)
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Choose Rider / WorldTour Pro */}
@@ -398,6 +394,8 @@ interface VictoryModalProps {
   onReturnToTitle?: () => void;
   fitSummary?: FitSummaryStats;
   onDownloadFit?: () => string | null;
+  trainerHistoryReceipt?: TrainerHistoryReceipt | null;
+  onOpenRaceHistory?: (recordId?: string) => void;
 }
 
 export const VictoryModal: React.FC<VictoryModalProps> = ({
@@ -412,6 +410,8 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   onReturnToTitle,
   fitSummary,
   onDownloadFit,
+  trainerHistoryReceipt,
+  onOpenRaceHistory,
 }) => {
   const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
   // Sort riders: finishers first ordered by rank/time, then remaining riders by distance
@@ -748,6 +748,43 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               className="font-mono text-xs text-emerald-200 bg-emerald-950/80 border border-emerald-500/70 px-2.5 py-1 mb-2 truncate flex-shrink-0"
             >
               ✓ FIT file saved: <b>{downloadedFilename}</b>
+            </div>
+          )}
+
+          {/* Trainer Race History Auto-Save Strip */}
+          {!isGroupRide && trainerHistoryReceipt && (
+            <div
+              data-testid="victory-history-saved-strip"
+              className="px-2.5 py-1.5 mb-2 bg-emerald-950/75 border border-emerald-500/70 font-mono text-xs flex flex-wrap items-center justify-between gap-2 text-left flex-shrink-0"
+            >
+              <div className="flex flex-wrap items-center gap-1.5 text-emerald-200">
+                <span className="font-bold">✓ Saved to Trainer Race History</span>
+                {(trainerHistoryReceipt.prDelta.isNewTimePr ||
+                  trainerHistoryReceipt.prDelta.isNewRankPr ||
+                  trainerHistoryReceipt.prDelta.isNewPowerPr) && (
+                  <span className="text-[#FFD700] font-bold">
+                    · ★ NEW COURSE PR
+                    {trainerHistoryReceipt.prDelta.isNewTimePr
+                      ? ' (Fastest Time)'
+                      : trainerHistoryReceipt.prDelta.isNewRankPr
+                      ? ' (Best Finish)'
+                      : ' (Best NP)'}
+                  </span>
+                )}
+              </div>
+              {onOpenRaceHistory && (
+                <button
+                  type="button"
+                  data-testid="victory-open-history-btn"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenRaceHistory(trainerHistoryReceipt.recordId);
+                  }}
+                  className="text-[#FFD700] hover:underline font-bold cursor-pointer whitespace-nowrap"
+                >
+                  View in Palmares →
+                </button>
+              )}
             </div>
           )}
 

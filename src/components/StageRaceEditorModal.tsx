@@ -350,20 +350,30 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     });
     if (isSamePreset) {
       for (const s of preset.stages) {
-        delete loadedStageRoutesRef.current[s.id];
+        if (s.route) {
+          loadedStageRoutesRef.current[s.id] = s.route;
+        } else {
+          delete loadedStageRoutesRef.current[s.id];
+        }
       }
     }
     const fresh: StageRaceDefinition = {
       ...preset,
       stages: preset.stages.map((s) => ({
         ...s,
-        route: !isSamePreset && loadedStageRoutesRef.current[s.id] ? loadedStageRoutesRef.current[s.id] : null,
+        route:
+          s.route ||
+          (!isSamePreset && loadedStageRoutesRef.current[s.id]
+            ? loadedStageRoutesRef.current[s.id]
+            : null),
       })),
     };
     commitTour(fresh);
-    setSelectedStageId(fresh.stages[0].id);
+    if (fresh.stages[0]) {
+      setSelectedStageId(fresh.stages[0].id);
+    }
     fresh.stages.forEach((st) => {
-      if (!st.route) {
+      if (!st.route && st.gpxUrl) {
         void loadStageFromGpxUrl(st);
       }
     });
@@ -622,115 +632,6 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
 
           {/* Main 2-Pane Editor Body */}
           <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
-            {tour.id === 'tour-de-gyeongnam-2026' && (
-              <div className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0">
-                <img
-                  src="/assets/aistudio/geoje_2_20b86021.jpeg"
-                  alt="Tour de Gyeongnam 2026 - South Sea Coast"
-                  className="w-full h-24 sm:h-28 object-cover object-[center_60%]"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/35 to-transparent flex flex-col justify-end p-2 text-white">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-pixel text-[10px] bg-[#007FA3] text-white border border-[#00E5FF]/70 px-1.5 py-0.5">
-                      🇰🇷 OFFICIAL 2026 TOUR
-                    </span>
-                    <span className="font-pixel text-[10px] text-[#FFD700]">
-                      5 STAGES · SOUTH SEA COASTAL TOUR
-                    </span>
-                  </div>
-                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
-                    Geoje Island · Tongyeong · Sacheon · Namhae · Changwon
-                  </div>
-                </div>
-              </div>
-            )}
-            {tour.id === 'cro-race-2026' && (
-              <div className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-500 via-sky-300 to-[#a49540] h-24 sm:h-28">
-                <img
-                  src="/assets/far-mediterranean.png"
-                  alt=""
-                  className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
-                />
-                <img
-                  src="/assets/mid-mediterranean.png"
-                  alt="CRO Race 2026 - Croatian Coast & Inland Hills"
-                  className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-pixel text-[10px] bg-[#E52521] text-white border border-[#00E5FF]/70 px-1.5 py-0.5">
-                      🇭🇷 CRO RACE 2026
-                    </span>
-                    <span className="font-pixel text-[10px] text-[#FFD700]">
-                      6 STAGES · ADRIATIC COAST &amp; MT. UČKA TO ZAGREB
-                    </span>
-                  </div>
-                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
-                    Trogir · Pag – Novalja · Labin · Kršan – Rijeka · Ozalj – Sveta Nedelja · Zagreb
-                  </div>
-                </div>
-              </div>
-            )}
-            {tour.id === 'tour-of-poyang-2026' && (
-              <div
-                data-testid="tour-of-poyang-banner"
-                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2d7b2b] h-24 sm:h-28"
-              >
-                <img
-                  src="/assets/far-east-asia.png"
-                  alt=""
-                  className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
-                />
-                <img
-                  src="/assets/mid-east-asia.png"
-                  alt="Tour of Poyang 2026 - Poyang Lake & Jiangxi Mountains"
-                  className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-pixel text-[10px] bg-[#E52521] text-[#FFD700] border border-[#FFD700]/70 px-1.5 py-0.5">
-                      🇨🇳 TOUR OF POYANG 2026
-                    </span>
-                    <span className="font-pixel text-[10px] text-[#FFD700]">
-                      10 STAGES · POYANG LAKE &amp; JIANGXI MOUNTAINS
-                    </span>
-                  </div>
-                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
-                    Chongyi · Anyuan – Sanbaishan · Guangchang · Zixi · Longhushan · Yongfeng · Xinyu · Tonggu · Nanchang · Pengze
-                  </div>
-                </div>
-              </div>
-            )}
-            {tour.id === 'tour-of-poland-2026' && (
-              <div
-                data-testid="tour-of-poland-banner"
-                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-600 via-sky-300 to-[#2b7423] h-24 sm:h-28"
-              >
-                <img
-                  src="/assets/far-northern-classics.png"
-                  alt=""
-                  className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
-                />
-                <img
-                  src="/assets/mid-northern-classics.png"
-                  alt="Tour of Poland 2026 - Tatra Mountains & Podhale"
-                  className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-pixel text-[10px] bg-[#E52521] text-white border border-white/80 px-1.5 py-0.5">
-                      🇵🇱 TOUR OF POLAND 2026
-                    </span>
-                    <span className="font-pixel text-[10px] text-[#FFD700]">
-                      6 STAGES · BALTIC PLAINS, KARKONOSZE &amp; TATRA SUMMIT
-                    </span>
-                  </div>
-                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
-                    Polanów – Koszalin · Goleniów – Szczecin · Zielona Góra · Sosnówka · Leśnica · Kościelisko – Sierockie
-                  </div>
-                </div>
-              </div>
-            )}
             {tour.id === 'tour-de-france-femmes-2026' && (
               <div
                 data-testid="tdff-2026-banner"

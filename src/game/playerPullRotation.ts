@@ -18,11 +18,20 @@ import {
   isGroupRideRider,
 } from './groupRide.ts';
 import { calculateTacticalWattage } from './drafting.ts';
+import {
+  PowerSample,
+  computeSmoothedPower,
+  scaleRealWattsToPro,
+} from './powerScaling.ts';
 
 export const PLAYER_ROTATE_OFF_DURATION_SEC = 5.0;
 export const PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE = 0.68;
 export const PLAYER_PULL_SWEET_SPOT_HALF_BAND_PCT = 0.06; // ±6% CP sweet spot window
 export const SMALL_BREAKAWAY_MAX_RIDERS = 6;
+export const TARGET_METER_LIVE_SMOOTH_WINDOW_SEC = 5.0;
+export const TARGET_METER_TARGET_TAU_SEC = 1.8;
+export const TARGET_METER_VISUAL_NEEDLE_TAU_SEC = 0.22;
+export const TARGET_METER_VISUAL_BAND_TAU_SEC = 0.28;
 
 export type PlayerRotationTurnState =
   | 'pulling'
@@ -129,20 +138,32 @@ export function triggerPlayerRotateOff(params: {
     ? allRiders.filter((r) => !r.hasFinished && myGroup.riderIds.includes(r.id))
     : [player];
 
-  // If already rotating off with active timer, pressing [O] again slots back in early
+  // If already rotating off or timer is active, pressing [O] again slots back in early
   if (
-    player.pacelinePhase === 'rotating-off' &&
+    player.pacelinePhase === 'rotating-off' ||
     (player.playerRotateOffTimer ?? 0) > 0
   ) {
     player.playerRotateOffTimer = 0;
     player.rotatingTimer = 0;
-    player.pacelinePhase = 'following';
+    player.pacelinePhase = groupRiders.length < 2 ? 'solo' : 'following';
     player.pacelineLaneTarget = 0.0;
     player.recentSpeech = 'Slotting into line!';
     player.recentSpeechTimer = 1.8;
     return {
       rotatedOff: false,
       message: '🚴 Merged back into paceline from bottom channel.',
+    };
+  }
+
+  // Never arm a bottom-channel rotate-off when riding solo
+  if (groupRiders.length < 2) {
+    player.playerRotateOffTimer = 0;
+    player.rotatingTimer = 0;
+    player.pacelinePhase = 'solo';
+    player.pacelineLaneTarget = 0.0;
+    return {
+      rotatedOff: false,
+      message: '🚴 Riding solo — staying centered on the road.',
     };
   }
 
@@ -257,6 +278,10 @@ export function evaluatePlayerPullAndMeterState(params: {
   domestiqueDsOrder?: DomestiqueDsOrder | null;
   groupRidePullDurationSec?: number;
   isNeutralized?: boolean;
+  /** Optional 5-second smoothed live real wattage (used for Target Meter only; leaves bike physics instant) */
+  smoothedLiveRealWatts?: number;
+  /** Optional exponentially smoothed target pro wattage so terrain/order shifts glide instead of jumping */
+  smoothedTargetProWatts?: number;
 }): PlayerTargetWattageMeterState {
   const {
     player,
@@ -268,6 +293,8 @@ export function evaluatePlayerPullAndMeterState(params: {
     domestiqueDsOrder = null,
     groupRidePullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
     isNeutralized = false,
+    smoothedLiveRealWatts,
+    smoothedTargetProWatts,
   } = params;
 
   const emptyState: PlayerTargetWattageMeterState = {
@@ -312,13 +339,28 @@ export function evaluatePlayerPullAndMeterState(params: {
 
   const proCp = Math.max(100, player.criticalPower || 300);
   const userCp = Math.max(80, userPowerProfile?.userCpWatts || proCp);
-  const liveProWatts = Math.max(0, Math.round(player.power || 0));
-  const liveRealWatts =
+  const rawLiveProWatts = Math.max(0, Math.round(player.power || 0));
+  const rawLiveRealWatts =
     player.isTrainerControlled && typeof player.realTrainerWatts === 'number'
       ? Math.max(0, Math.round(player.realTrainerWatts))
       : fallbackRealWatts > 0
       ? Math.max(0, Math.round(fallbackRealWatts))
-      : proWattsToRealWatts(liveProWatts, proCp, userPowerProfile);
+      : proWattsToRealWatts(rawLiveProWatts, proCp, userPowerProfile);
+
+  const hasSmoothedLive =
+    typeof smoothedLiveRealWatts === 'number' && Number.isFinite(smoothedLiveRealWatts);
+  const liveRealWatts = hasSmoothedLive
+    ? Math.max(0, Math.round(smoothedLiveRealWatts))
+    : rawLiveRealWatts;
+  const liveProWatts = hasSmoothedLive
+    ? userPowerProfile
+      ? scaleRealWattsToPro(liveRealWatts, userPowerProfile, {
+          criticalPower: proCp,
+          maxSprintPower: player.maxSprintPower || Math.round(proCp * 2.8),
+          wPrimeMax: player.wPrimeMax,
+        })
+      : Math.max(0, Math.round(liveRealWatts * (proCp / userCp)))
+    : rawLiveProWatts;
 
   const myGroup = groups.find((g) => g.riderIds.includes(player.id));
   const groupRiders = myGroup
@@ -528,8 +570,13 @@ export function evaluatePlayerPullAndMeterState(params: {
       teamOrder,
       domestiqueDsOrder,
     });
-    targetProWatts = resolved.targetProWatts;
-    pctCp = resolved.pctCp;
+    targetProWatts =
+      typeof smoothedTargetProWatts === 'number' &&
+      Number.isFinite(smoothedTargetProWatts) &&
+      smoothedTargetProWatts > 0
+        ? Math.max(40, Math.round(smoothedTargetProWatts))
+        : resolved.targetProWatts;
+    pctCp = Math.round((targetProWatts / proCp) * 100);
     zoneLabel = resolved.zoneLabel;
   }
 
@@ -704,3 +751,191 @@ export function stepPlayerPullInZoneStats(
     player.playerPullInZoneSeconds = 0;
   }
 }
+
+export interface TargetMeterSmootherState {
+  liveSamples: PowerSample[];
+  latestLiveReal5s: number | null;
+  smoothedTargetProWatts: number | null;
+  lastMode: PlayerTargetWattageMeterState['mode'] | null;
+  wasVisible: boolean;
+}
+
+export function createTargetMeterSmootherState(): TargetMeterSmootherState {
+  return {
+    liveSamples: [],
+    latestLiveReal5s: null,
+    smoothedTargetProWatts: null,
+    lastMode: null,
+    wasVisible: false,
+  };
+}
+
+export function resetTargetMeterSmootherState(state: TargetMeterSmootherState): void {
+  state.liveSamples = [];
+  state.latestLiveReal5s = null;
+  state.smoothedTargetProWatts = null;
+  state.lastMode = null;
+  state.wasVisible = false;
+}
+
+/**
+ * Pure exponential glide helper for continuous 60fps HUD animation and target damping.
+ * Approaches `target` monotonically without overshoot and snaps cleanly within `snapEpsilon`.
+ */
+export function stepExponentialGlide(
+  current: number,
+  target: number,
+  dtSeconds: number,
+  tauSeconds: number,
+  snapEpsilon = 0.05
+): number {
+  if (!Number.isFinite(current)) return Number.isFinite(target) ? target : 0;
+  if (!Number.isFinite(target)) return current;
+  const diff = target - current;
+  if (Math.abs(diff) <= snapEpsilon) return target;
+  if (dtSeconds <= 0) return current;
+  const safeTau = Math.max(0.01, tauSeconds);
+  const clampedDt = Math.min(0.5, dtSeconds);
+  const alpha = 1 - Math.exp(-clampedDt / safeTau);
+  const next = current + diff * alpha;
+  return Math.abs(target - next) <= snapEpsilon ? target : next;
+}
+
+/**
+ * Records a raw live real-wattage sample into the dedicated Target Meter 5-second rolling
+ * buffer (leaving bike physics and the main telemetry bar untouched) and returns the 5s average.
+ */
+export function recordTargetMeterLivePower(
+  state: TargetMeterSmootherState,
+  rawLiveRealWatts: number,
+  timestampMs: number
+): number {
+  const safeWatts = Number.isFinite(rawLiveRealWatts) ? Math.max(0, rawLiveRealWatts) : 0;
+  state.liveSamples.push({ timestampMs, watts: safeWatts });
+
+  // Retain 6.5s of samples so a full 5.0s trailing average is always populated
+  const cutoffMs = timestampMs - 6500;
+  if (state.liveSamples.length > 420 || (state.liveSamples.length > 16 && state.liveSamples[0].timestampMs < cutoffMs)) {
+    let firstKeepIdx = 0;
+    while (
+      firstKeepIdx < state.liveSamples.length - 1 &&
+      state.liveSamples[firstKeepIdx].timestampMs < cutoffMs
+    ) {
+      firstKeepIdx++;
+    }
+    if (firstKeepIdx > 0) {
+      state.liveSamples.splice(0, firstKeepIdx);
+    }
+  }
+
+  const avg5s = computeSmoothedPower(
+    state.liveSamples,
+    timestampMs,
+    TARGET_METER_LIVE_SMOOTH_WINDOW_SEC
+  );
+  state.latestLiveReal5s = avg5s;
+  return avg5s;
+}
+
+/**
+ * Updates the smoothed target wattage for the Target Meter:
+ * - Snaps immediately when hidden, first revealed, or switching modes (e.g. up-next -> pull -> rotating-off).
+ * - Smoothly glides via exponential damping (~1.8s tau) during terrain/pace/DS target shifts in the same mode.
+ */
+export function stepTargetMeterTargetProWatts(
+  state: TargetMeterSmootherState,
+  rawTargetProWatts: number,
+  mode: PlayerTargetWattageMeterState['mode'],
+  visible: boolean,
+  dtSeconds: number
+): number | undefined {
+  if (!visible || mode === 'following' || mode === 'rotating-off' || rawTargetProWatts <= 0) {
+    state.smoothedTargetProWatts = visible && rawTargetProWatts > 0 ? rawTargetProWatts : null;
+    state.lastMode = mode;
+    state.wasVisible = visible;
+    return undefined;
+  }
+
+  const shouldSnap =
+    !state.wasVisible ||
+    state.smoothedTargetProWatts === null ||
+    state.lastMode !== mode;
+
+  const nextTarget = shouldSnap
+    ? rawTargetProWatts
+    : stepExponentialGlide(
+        state.smoothedTargetProWatts!,
+        rawTargetProWatts,
+        dtSeconds,
+        TARGET_METER_TARGET_TAU_SEC,
+        0.25
+      );
+
+  state.smoothedTargetProWatts = nextTarget;
+  state.lastMode = mode;
+  state.wasVisible = visible;
+  return nextTarget;
+}
+
+/**
+ * Evaluates the Target Wattage Meter with dedicated 5-second live power averaging and
+ * damped target transitions while keeping the underlying evaluation function pure.
+ */
+export function evaluateSmoothedPlayerPullAndMeterState(params: {
+  smoother: TargetMeterSmootherState;
+  player: RiderState | undefined;
+  allRiders: RiderState[];
+  groups: PelotonGroup[];
+  teamOrder?: TeamOrder;
+  userPowerProfile?: UserPowerProfile | null;
+  fallbackRealWatts?: number;
+  rawLiveRealWattsForBuffer?: number;
+  domestiqueDsOrder?: DomestiqueDsOrder | null;
+  groupRidePullDurationSec?: number;
+  isNeutralized?: boolean;
+  dtSeconds: number;
+  timestampMs: number;
+}): PlayerTargetWattageMeterState {
+  const {
+    smoother,
+    rawLiveRealWattsForBuffer,
+    dtSeconds,
+    timestampMs,
+    ...evalParams
+  } = params;
+
+  const rawMeter = evaluatePlayerPullAndMeterState(evalParams);
+  if (!params.player || params.player.hasFinished) {
+    resetTargetMeterSmootherState(smoother);
+    return rawMeter;
+  }
+
+  const instantRealForBuffer =
+    typeof rawLiveRealWattsForBuffer === 'number' && Number.isFinite(rawLiveRealWattsForBuffer)
+      ? rawLiveRealWattsForBuffer
+      : rawMeter.liveRealWatts;
+
+  const smoothedLiveRealWatts = recordTargetMeterLivePower(
+    smoother,
+    instantRealForBuffer,
+    timestampMs
+  );
+  const smoothedTargetProWatts = stepTargetMeterTargetProWatts(
+    smoother,
+    rawMeter.targetProWatts,
+    rawMeter.mode,
+    rawMeter.visible,
+    dtSeconds
+  );
+
+  if (!rawMeter.visible) {
+    return rawMeter;
+  }
+
+  return evaluatePlayerPullAndMeterState({
+    ...evalParams,
+    smoothedLiveRealWatts,
+    smoothedTargetProWatts,
+  });
+}
+

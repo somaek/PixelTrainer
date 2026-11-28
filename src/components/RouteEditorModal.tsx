@@ -118,16 +118,17 @@ const PRESET_LAND_COLORS: Record<
   },
   tuscany: { shortLabel: 'Tuscany', landColor: '#d97706', accentHex: '#fb923c' },
   mediterranean: { shortLabel: 'Mediterranean', landColor: '#0ea5e9', accentHex: '#22d3ee' },
-  arid: { shortLabel: 'Arid / Desert', landColor: '#e7a75f', accentHex: '#cb8047' },
-  'east-asia': { shortLabel: 'East Asia', landColor: '#c2410c', accentHex: '#ea580c' },
-  nordic: { shortLabel: 'Nordic', landColor: '#2b7423', accentHex: '#38bdf8' },
+  arid: { shortLabel: 'Arid', landColor: '#c6985e', accentHex: '#d97706' },
+  desert: { shortLabel: 'Desert', landColor: '#d89854', accentHex: '#ea580c' },
+  'east-asia': { shortLabel: 'East Asia', landColor: '#7b8b45', accentHex: '#0ea5e9' },
+  nordic: { shortLabel: 'Nordic', landColor: '#56521b', accentHex: '#38bdf8' },
   city: { shortLabel: 'City Circuit', landColor: '#64748b', accentHex: '#00E5FF' },
   'alpine-foothills': {
     shortLabel: 'Alpine Foothills',
     landColor: '#2f6707',
     accentHex: '#38bdf8',
   },
-  'front-range': { shortLabel: 'Front Range', landColor: '#d97706', accentHex: '#38bdf8' },
+  'front-range': { shortLabel: 'Front Range', landColor: '#b68850', accentHex: '#f59e0b' },
   ardennes: { shortLabel: 'Ardennes', landColor: '#15803d', accentHex: '#4ade80' },
 };
 
@@ -1182,7 +1183,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         : 'text-slate-300 hover:bg-[#1C263B] hover:text-[#00E5FF]'
                     }`}
                   >
-                    Saved &amp; Built-In GPX ({savedRoutes.length + DEFAULT_GPX_ROUTES.length})
+                    Saved &amp; Base Courses ({savedRoutes.length + DEFAULT_GPX_ROUTES.length})
                   </button>
                 </div>
 
@@ -1430,62 +1431,64 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                     </div>
                   )}
 
-                  {/* Quick Iconic GPX Test Samples */}
-                  <div className="bg-[#0B0F1A] border-2 border-[#2C3B59] p-3 space-y-2">
-                    <div className="text-[13px] font-bold text-[#00E5FF]">
-                      Quick Built-In GPX Samples (Offline Ready)
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
-                      {SAMPLE_GPX_ROUTES.map((sample) => {
-                        const startFinish = formatStartFinishSummary(sample);
-                        const summitText = formatSummitFinishHighlight(sample);
-                        return (
-                          <button
-                            key={sample.id}
-                            type="button"
-                            onClick={() =>
-                              processGpxString(
-                                sample.xml,
-                                'upload',
-                                sample.name,
-                                { fileName: sample.name, classificationHint: 'classic' },
-                                {
-                                  startLocation: sample.startLocation,
-                                  finishLocation: sample.finishLocation,
-                                  ...(sample.finishFeature
-                                    ? { finishFeature: sample.finishFeature }
-                                    : {}),
-                                  ...(sample.finishElevationM !== undefined
-                                    ? { finishElevationM: sample.finishElevationM }
-                                    : {}),
-                                  isSummitFinish: sample.isSummitFinish,
-                                  raceClassification: 'classic',
-                                }
-                              )
-                            }
-                            className="text-left p-2.5 bg-[#121824] hover:bg-[#1C263B] border-2 border-[#2C3B59] hover:border-[#00E5FF]/70 text-slate-200 transition-colors cursor-pointer"
-                          >
-                            <div className="text-[13px] font-bold text-[#FFD700] truncate">
-                              {sample.name}
-                            </div>
-                            {startFinish && (
-                              <div className="text-xs font-semibold text-slate-300 mt-0.5 leading-snug">
-                                {startFinish}
+                  {/* Quick Iconic GPX Test Samples (only shown if any samples are configured) */}
+                  {SAMPLE_GPX_ROUTES.length > 0 && (
+                    <div className="bg-[#0B0F1A] border-2 border-[#2C3B59] p-3 space-y-2">
+                      <div className="text-[13px] font-bold text-[#00E5FF]">
+                        Quick Built-In GPX Samples (Offline Ready)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
+                        {SAMPLE_GPX_ROUTES.map((sample) => {
+                          const startFinish = formatStartFinishSummary(sample);
+                          const summitText = formatSummitFinishHighlight(sample);
+                          return (
+                            <button
+                              key={sample.id}
+                              type="button"
+                              onClick={() =>
+                                processGpxString(
+                                  sample.xml,
+                                  'upload',
+                                  sample.name,
+                                  { fileName: sample.name, classificationHint: 'classic' },
+                                  {
+                                    startLocation: sample.startLocation,
+                                    finishLocation: sample.finishLocation,
+                                    ...(sample.finishFeature
+                                      ? { finishFeature: sample.finishFeature }
+                                      : {}),
+                                    ...(sample.finishElevationM !== undefined
+                                      ? { finishElevationM: sample.finishElevationM }
+                                      : {}),
+                                    isSummitFinish: sample.isSummitFinish,
+                                    raceClassification: 'classic',
+                                  }
+                                )
+                              }
+                              className="text-left p-2.5 bg-[#121824] hover:bg-[#1C263B] border-2 border-[#2C3B59] hover:border-[#00E5FF]/70 text-slate-200 transition-colors cursor-pointer"
+                            >
+                              <div className="text-[13px] font-bold text-[#FFD700] truncate">
+                                {sample.name}
                               </div>
-                            )}
-                            {summitText && (
-                              <div className="text-xs font-bold text-rose-400 mt-0.5 leading-snug">
-                                ▲ {summitText}
+                              {startFinish && (
+                                <div className="text-xs font-semibold text-slate-300 mt-0.5 leading-snug">
+                                  {startFinish}
+                                </div>
+                              )}
+                              {summitText && (
+                                <div className="text-xs font-bold text-rose-400 mt-0.5 leading-snug">
+                                  ▲ {summitText}
+                                </div>
+                              )}
+                              <div className="text-xs text-slate-400 mt-1 tabular-nums">
+                                {sample.distance} · {sample.ascent} D+
                               </div>
-                            )}
-                            <div className="text-xs text-slate-400 mt-1 tabular-nums">
-                              {sample.distance} · {sample.ascent} D+
-                            </div>
-                          </button>
-                        );
-                      })}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
 
@@ -1555,7 +1558,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
 
                   <div className="space-y-2">
                     <div className="text-[13px] font-bold text-[#FFD700]">
-                      Built-In Official GPX Stages ({DEFAULT_GPX_ROUTES.length})
+                      Base Game Courses · src/courses ({DEFAULT_GPX_ROUTES.length})
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {DEFAULT_GPX_ROUTES.map((route) => {

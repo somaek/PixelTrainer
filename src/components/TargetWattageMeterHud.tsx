@@ -3,18 +3,231 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
-import { PlayerTargetWattageMeterState } from '../game/playerPullRotation.ts';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  PlayerTargetWattageMeterState,
+  TARGET_METER_VISUAL_BAND_TAU_SEC,
+  TARGET_METER_VISUAL_NEEDLE_TAU_SEC,
+  stepExponentialGlide,
+} from '../game/playerPullRotation.ts';
 
 interface TargetWattageMeterHudProps {
   meter: PlayerTargetWattageMeterState;
   onRotateOff: () => void;
 }
 
+interface MeterVisualState {
+  mode: PlayerTargetWattageMeterState['mode'];
+  needlePct: number;
+  bandLeftPct: number;
+  bandWidthPct: number;
+  liveRealWatts: number;
+  liveProWatts: number;
+  minRealWatts: number;
+  maxRealWatts: number;
+  minProWatts: number;
+  maxProWatts: number;
+}
+
+function snapshotVisualFromMeter(meter: PlayerTargetWattageMeterState): MeterVisualState {
+  return {
+    mode: meter.mode,
+    needlePct: meter.needlePct,
+    bandLeftPct: meter.bandLeftPct,
+    bandWidthPct: meter.bandWidthPct,
+    liveRealWatts: meter.liveRealWatts,
+    liveProWatts: meter.liveProWatts,
+    minRealWatts: meter.minRealWatts,
+    maxRealWatts: meter.maxRealWatts,
+    minProWatts: meter.minProWatts,
+    maxProWatts: meter.maxProWatts,
+  };
+}
+
+function isVisualSettled(cur: MeterVisualState, target: PlayerTargetWattageMeterState): boolean {
+  return (
+    cur.mode === target.mode &&
+    Math.abs(cur.needlePct - target.needlePct) <= 0.04 &&
+    Math.abs(cur.bandLeftPct - target.bandLeftPct) <= 0.04 &&
+    Math.abs(cur.bandWidthPct - target.bandWidthPct) <= 0.04 &&
+    Math.abs(cur.liveRealWatts - target.liveRealWatts) <= 0.2 &&
+    Math.abs(cur.liveProWatts - target.liveProWatts) <= 0.2 &&
+    Math.abs(cur.minRealWatts - target.minRealWatts) <= 0.2 &&
+    Math.abs(cur.maxRealWatts - target.maxRealWatts) <= 0.2 &&
+    Math.abs(cur.minProWatts - target.minProWatts) <= 0.2 &&
+    Math.abs(cur.maxProWatts - target.maxProWatts) <= 0.2
+  );
+}
+
 export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
   meter,
   onRotateOff,
 }) => {
+  const [visual, setVisual] = useState<MeterVisualState>(() => snapshotVisualFromMeter(meter));
+  const visualRef = useRef<MeterVisualState>(visual);
+  const targetRef = useRef<PlayerTargetWattageMeterState>(meter);
+  const wasVisibleRef = useRef<boolean>(meter.visible);
+  const rafIdRef = useRef<number | null>(null);
+  const lastFrameMsRef = useRef<number | null>(null);
+
+  targetRef.current = meter;
+
+  useEffect(() => {
+    const cancelLoop = () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      lastFrameMsRef.current = null;
+    };
+
+    if (!meter.visible) {
+      wasVisibleRef.current = false;
+      cancelLoop();
+      return;
+    }
+
+    // Snap immediately when first becoming visible or switching modes (e.g. up-next -> pull -> rotating-off)
+    if (!wasVisibleRef.current || visualRef.current.mode !== meter.mode) {
+      wasVisibleRef.current = true;
+      const snapped = snapshotVisualFromMeter(meter);
+      visualRef.current = snapped;
+      setVisual(snapped);
+      cancelLoop();
+      return;
+    }
+
+    if (isVisualSettled(visualRef.current, meter)) {
+      return;
+    }
+
+    if (rafIdRef.current === null) {
+      const tick = (nowMs: number) => {
+        const target = targetRef.current;
+        if (!target.visible) {
+          cancelLoop();
+          return;
+        }
+
+        const prevMs = lastFrameMsRef.current ?? nowMs;
+        lastFrameMsRef.current = nowMs;
+        const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - prevMs) / 1000));
+
+        const cur = visualRef.current;
+        if (cur.mode !== target.mode) {
+          const snapped = snapshotVisualFromMeter(target);
+          visualRef.current = snapped;
+          setVisual(snapped);
+          cancelLoop();
+          return;
+        }
+
+        const next: MeterVisualState = {
+          mode: target.mode,
+          needlePct: stepExponentialGlide(
+            cur.needlePct,
+            target.needlePct,
+            dtSec,
+            TARGET_METER_VISUAL_NEEDLE_TAU_SEC,
+            0.04
+          ),
+          bandLeftPct: stepExponentialGlide(
+            cur.bandLeftPct,
+            target.bandLeftPct,
+            dtSec,
+            TARGET_METER_VISUAL_BAND_TAU_SEC,
+            0.04
+          ),
+          bandWidthPct: stepExponentialGlide(
+            cur.bandWidthPct,
+            target.bandWidthPct,
+            dtSec,
+            TARGET_METER_VISUAL_BAND_TAU_SEC,
+            0.04
+          ),
+          liveRealWatts: stepExponentialGlide(
+            cur.liveRealWatts,
+            target.liveRealWatts,
+            dtSec,
+            TARGET_METER_VISUAL_NEEDLE_TAU_SEC,
+            0.2
+          ),
+          liveProWatts: stepExponentialGlide(
+            cur.liveProWatts,
+            target.liveProWatts,
+            dtSec,
+            TARGET_METER_VISUAL_NEEDLE_TAU_SEC,
+            0.2
+          ),
+          minRealWatts: stepExponentialGlide(
+            cur.minRealWatts,
+            target.minRealWatts,
+            dtSec,
+            TARGET_METER_VISUAL_BAND_TAU_SEC,
+            0.2
+          ),
+          maxRealWatts: stepExponentialGlide(
+            cur.maxRealWatts,
+            target.maxRealWatts,
+            dtSec,
+            TARGET_METER_VISUAL_BAND_TAU_SEC,
+            0.2
+          ),
+          minProWatts: stepExponentialGlide(
+            cur.minProWatts,
+            target.minProWatts,
+            dtSec,
+            TARGET_METER_VISUAL_BAND_TAU_SEC,
+            0.2
+          ),
+          maxProWatts: stepExponentialGlide(
+            cur.maxProWatts,
+            target.maxProWatts,
+            dtSec,
+            TARGET_METER_VISUAL_BAND_TAU_SEC,
+            0.2
+          ),
+        };
+
+        visualRef.current = next;
+        setVisual(next);
+
+        if (isVisualSettled(next, target)) {
+          cancelLoop();
+        } else {
+          rafIdRef.current = requestAnimationFrame(tick);
+        }
+      };
+
+      rafIdRef.current = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      // Only cancel on unmount (handled by dedicated unmount effect below)
+    };
+  }, [
+    meter.visible,
+    meter.mode,
+    meter.needlePct,
+    meter.bandLeftPct,
+    meter.bandWidthPct,
+    meter.liveRealWatts,
+    meter.liveProWatts,
+    meter.minRealWatts,
+    meter.maxRealWatts,
+    meter.minProWatts,
+    meter.maxProWatts,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
+
   if (!meter.visible) return null;
 
   const isPulling = meter.mode === 'pull';
@@ -60,17 +273,27 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
       ? 'bg-rose-500 border-white shadow-[0_0_8px_#f43f5e]'
       : 'bg-[#00E5FF] border-white shadow-[0_0_8px_#00e5ff]';
 
+  const displayBandLeft = visual.bandLeftPct;
+  const displayBandWidth = visual.bandWidthPct;
+  const displayNeedlePct = visual.needlePct;
   const targetCenterPct = Math.min(
     100,
-    Math.max(0, meter.bandLeftPct + meter.bandWidthPct * 0.5)
+    Math.max(0, displayBandLeft + displayBandWidth * 0.5)
   );
+
+  const shownMinReal = Math.round(visual.minRealWatts);
+  const shownMaxReal = Math.round(visual.maxRealWatts);
+  const shownMinPro = Math.round(visual.minProWatts);
+  const shownMaxPro = Math.round(visual.maxProWatts);
+  const shownLiveReal = Math.round(visual.liveRealWatts);
+  const shownLivePro = Math.round(visual.liveProWatts);
 
   return (
     <div
       data-testid="hud-target-wattage-meter"
       data-turn-status={meter.mode}
       data-zone-status={meter.zoneStatus}
-      className={`pointer-events-auto w-[310px] sm:w-[345px] border-2 ${outerBorderClass} px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none`}
+      className={`pointer-events-auto w-[310px] sm:w-[345px] border-2 ${outerBorderClass} px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
     >
       {/* Top Row: Turn Status Badge + Queue Position + [O] Rotate Off Button */}
       <div className="flex items-center justify-between gap-1 border-b border-[#2C3B59] pb-1 mb-1">
@@ -120,17 +343,23 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
                 data-testid="hud-meter-target-real-range"
                 className="text-white font-bold text-[11.5px] whitespace-nowrap"
               >
-                {meter.minRealWatts}–{meter.maxRealWatts}W YOU
+                {shownMinReal}–{shownMaxReal}W YOU
               </strong>
               <span
                 data-testid="hud-meter-target-pro-range"
                 className="text-[10px] text-slate-400 truncate"
               >
-                ({meter.minProWatts}–{meter.maxProWatts}W PRO)
+                ({shownMinPro}–{shownMaxPro}W PRO)
               </span>
             </div>
 
             <div className="flex items-baseline gap-1 shrink-0">
+              <span
+                className="text-[9px] text-slate-400 uppercase tracking-tight"
+                title="Target meter uses 5-second smoothed power (main HUD & physics stay live)"
+              >
+                5s
+              </span>
               <strong
                 data-testid="hud-meter-live-real-watts"
                 className={`text-[11.5px] font-bold ${
@@ -141,9 +370,9 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
                     : 'text-[#00E5FF]'
                 }`}
               >
-                {meter.liveRealWatts}W
+                {shownLiveReal}W
               </strong>
-              <span className="text-[10px] text-[#FFD700]">({meter.liveProWatts}W)</span>
+              <span className="text-[10px] text-[#FFD700]">({shownLivePro}W)</span>
             </div>
           </div>
 
@@ -160,7 +389,7 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
             {/* Highlighted Target Wattage Zone Band */}
             <div
               data-testid="hud-meter-target-band"
-              className={`absolute inset-y-0 border-x-2 transition-all duration-150 ${
+              className={`absolute inset-y-0 border-x-2 transition-colors duration-200 ${
                 isUpNext
                   ? 'bg-amber-400/25 border-amber-300'
                   : meter.zoneStatus === 'in-zone'
@@ -168,8 +397,8 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
                   : 'bg-emerald-500/25 border-emerald-400/80'
               }`}
               style={{
-                left: `${meter.bandLeftPct}%`,
-                width: `${meter.bandWidthPct}%`,
+                left: `${displayBandLeft}%`,
+                width: `${displayBandWidth}%`,
               }}
             />
 
@@ -179,11 +408,11 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
               style={{ left: `${targetCenterPct}%` }}
             />
 
-            {/* Live Player Wattage Needle */}
+            {/* Live Player Wattage Needle (60fps smoothed glide) */}
             <div
               data-testid="hud-meter-needle"
-              className={`absolute -top-0.5 -bottom-0.5 w-2 -ml-1 border ${needleColorClass} transition-all duration-75`}
-              style={{ left: `${meter.needlePct}%` }}
+              className={`absolute -top-0.5 -bottom-0.5 w-2 -ml-1 border ${needleColorClass} transition-colors duration-200`}
+              style={{ left: `${displayNeedlePct}%` }}
             />
           </div>
 

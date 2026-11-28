@@ -278,6 +278,7 @@ export type SceneryBiomeId =
   | 'tuscany'
   | 'mediterranean'
   | 'arid'
+  | 'desert'
   | 'east-asia'
   | 'nordic'
   | 'city';
@@ -301,6 +302,7 @@ export type RoadsideTextureId =
   | 'poyang'
   | 'poland'
   | 'france'
+  | 'arid'
   | 'middleeast';
 
 export type LegacyRouteTheme =
@@ -590,11 +592,14 @@ export interface StageRaceMidStageSnapshot {
   bannerCrossings: BannerCrossingRecord[];
   commentary: RaceCommentary[];
   riders: MidStageRiderSnapshot[];
+  usedTrainerInStage?: boolean;
 }
 
 export interface StageRaceSaveData {
   version: 1;
   division?: TourDivision;
+  tourRunId?: string;
+  trainerStagesCompleted?: number;
   tour: StageRaceDefinition;
   currentStageIndex: number; // 0-based index of active or next stage
   phase: 'between-stages' | 'mid-stage' | 'completed';
@@ -608,6 +613,115 @@ export interface StageRaceSaveData {
   completedStages: TourStageResult[];
   midStageSnapshot?: StageRaceMidStageSnapshot;
   updatedAt: number;
+}
+
+export type TrainerRaceEventKind = 'single-race' | 'tour-stage' | 'tour-overall';
+
+export type TrainerRaceMakeup =
+  | 'grand-tour'
+  | 'rivals'
+  | 'random'
+  | 'team'
+  | 'world-championships'
+  | 'national-championships'
+  | 'stage-race';
+
+export interface TrainerRaceFinisherSnapshot {
+  rank: number;
+  riderId: string;
+  name: string;
+  lastName: string;
+  team: string;
+  nationality: string;
+  jerseyColor: string;
+  deltaText: string;
+  finishTimeSec: number;
+  isPlayer: boolean;
+}
+
+export interface TrainerRaceTelemetrySummary {
+  avgPowerWatts: number;
+  normalizedPowerWatts: number;
+  maxPowerWatts: number;
+  avgCadenceRpm: number;
+  maxCadenceRpm: number;
+  avgHeartRateBpm?: number;
+  maxHeartRateBpm?: number;
+  totalWorkKj: number;
+  aboveCpKj: number;
+  intensityFactor?: number;
+  trainingStressScore?: number;
+  avgSpeedKph: number;
+  totalAscentMeters: number;
+  trainerName?: string;
+  userCpWattsAtRace: number;
+  sampleCount: number;
+}
+
+export interface TrainerRaceTourSummary {
+  gcRank: number;
+  komRank: number;
+  sprintRank: number;
+  teamRank?: number;
+  gcTimeSec: number;
+  gcGapText: string;
+  komPoints: number;
+  sprintPoints: number;
+  jerseysWon: Array<'gc' | 'kom' | 'sprint'>;
+  stageWinCount: number;
+  stagesCompleted: number;
+  trainerStagesCompleted: number;
+}
+
+export interface TrainerRaceRecord {
+  version: 1;
+  id: string;
+  completedAt: number;
+  eventKind: TrainerRaceEventKind;
+  division: TourDivision;
+  raceMakeup: TrainerRaceMakeup;
+  difficulty: DifficultyLevel;
+  courseKey: string;
+  courseName: string;
+  distanceKm: number;
+  ascentMeters: number;
+  tourRunId?: string;
+  tourName?: string;
+  stageNumber?: number;
+  totalStages?: number;
+  riderId: string;
+  riderName: string;
+  riderTeam: string;
+  riderNationality: string;
+  riderJerseyColor: string;
+  fieldSize: number;
+  playerRank: number;
+  playerFinishTimeSec: number;
+  playerDeltaText: string;
+  winnerName: string;
+  winnerTeam: string;
+  topFinishers: TrainerRaceFinisherSnapshot[];
+  tourSummary?: TrainerRaceTourSummary;
+  telemetry: TrainerRaceTelemetrySummary;
+  notes?: string;
+}
+
+export interface CoursePrDelta {
+  isFirstAttempt: boolean;
+  isNewTimePr: boolean;
+  isNewRankPr: boolean;
+  isNewPowerPr: boolean;
+  prevBestTimeSec?: number;
+  prevBestRank?: number;
+  prevBestNpWatts?: number;
+}
+
+export interface TrainerHistoryReceipt {
+  recordId: string;
+  eventKind: TrainerRaceEventKind;
+  courseName: string;
+  tourOverallRecordId?: string;
+  prDelta: CoursePrDelta;
 }
 
 export interface PacingWaypoint {

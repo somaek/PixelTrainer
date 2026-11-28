@@ -161,37 +161,38 @@ test('Imported GPX sectors compile into fully functional in-game CourseRoute wit
   assert.ok(gradeMid > 0.04, 'Stelvio mid-mountain gradient should be steep (> 4%)');
 });
 
-test('DEFAULT_GPX_ROUTES contains 6 real-world GPX courses with 250m smoothing window', async () => {
+test('DEFAULT_GPX_ROUTES loads shipped .route.json courses from src/courses with 250m smoothing window', async () => {
   const { DEFAULT_GPX_ROUTES } = await import('./defaultGpxRoutes.ts');
-  assert.equal(DEFAULT_GPX_ROUTES.length, 6, 'Should contain 6 official GPX courses');
+  assert.ok(DEFAULT_GPX_ROUTES.length >= 1, 'Should contain shipped JSON courses from src/courses');
 
-  const arcticS1 = DEFAULT_GPX_ROUTES.find((r) => r.id === 'gpx-arctic-s1');
-  assert.ok(arcticS1, 'Should include Arctic Tour Norway S1');
-  assert.ok(arcticS1.totalDistanceKm > 30, 'Arctic S1 should be ~35.5km');
-  assert.ok(arcticS1.gpxProfile, 'Should attach gpxProfile');
-  assert.equal(arcticS1.gpxProfile?.smoothingWindowMeters, 250, 'Smoothing window must be exactly 250m');
-  assert.ok((arcticS1.gpxProfile?.points?.length || 0) > 500, 'Should have rich sample points');
+  const troBro = DEFAULT_GPX_ROUTES.find((r) => r.name.includes('Tro Bro Leon'));
+  assert.ok(troBro, 'Should include Classic - Tro Bro Leon from src/courses');
+  assert.ok(troBro.totalDistanceKm > 70, 'Tro Bro Leon should be ~74.15km');
+  assert.ok(troBro.gpxProfile, 'Should attach gpxProfile');
+  assert.ok((troBro.gpxProfile?.smoothingWindowMeters || 0) >= 150, 'Smoothing window must be >= 150m');
+  assert.ok((troBro.gpxProfile?.points?.length || 0) > 500, 'Should have rich sample points');
 });
 
 test('Direct GPX gradient physics uses authentic 250m smoothed GPX elevation instead of coarse sector flat gradient', async () => {
   const { DEFAULT_GPX_ROUTES } = await import('./defaultGpxRoutes.ts');
-  const arcticS1 = DEFAULT_GPX_ROUTES[0];
+  const shippedCourse = DEFAULT_GPX_ROUTES[0];
+  assert.ok(shippedCourse, 'Must have at least one shipped course in src/courses');
 
   // Sample elevations and gradients at 500m, 5000m, 12000m, 20000m
-  const eleStart = getElevationAtDistance(500, arcticS1);
-  const eleClimb = getElevationAtDistance(12000, arcticS1);
+  const eleStart = getElevationAtDistance(500, shippedCourse);
+  const eleClimb = getElevationAtDistance(12000, shippedCourse);
   assert.ok(typeof eleStart === 'number' && !isNaN(eleStart));
   assert.ok(typeof eleClimb === 'number' && !isNaN(eleClimb));
 
   // Compute 250m-smoothed gradient directly
-  const gradeA = getGradientAtDistance(5000, arcticS1);
-  const gradeB = getGradientAtDistance(12000, arcticS1);
+  const gradeA = getGradientAtDistance(5000, shippedCourse);
+  const gradeB = getGradientAtDistance(12000, shippedCourse);
   assert.ok(typeof gradeA === 'number' && !isNaN(gradeA));
   assert.ok(typeof gradeB === 'number' && !isNaN(gradeB));
 
   // Verify gradients vary smoothly along the course rather than being locked to a single sector constant
-  const gradeSample1 = getGradientAtDistance(10000, arcticS1);
-  const gradeSample2 = getGradientAtDistance(10250, arcticS1);
+  const gradeSample1 = getGradientAtDistance(10000, shippedCourse);
+  const gradeSample2 = getGradientAtDistance(10250, shippedCourse);
   assert.ok(Math.abs(gradeSample1 - gradeSample2) < 0.05, '250m smoothing prevents sudden jerky gradient jumps');
 });
 

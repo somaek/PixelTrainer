@@ -210,56 +210,17 @@ ${generateWindingTrack(39.828, 2.825, 22.0, (km) => {
   </trk>
 </gpx>`;
 
-export const SAMPLE_GPX_ROUTES = [
-  {
-    id: 'ventoux',
-    name: 'Classic - Bédoin-Mont Ventoux',
-    startLocation: 'Bédoin',
-    finishLocation: 'Mont Ventoux',
-    finishFeature: 'Mont Ventoux',
-    finishElevationM: 1910,
-    isSummitFinish: true,
-    distance: '21.5 km',
-    ascent: '+1610m',
-    theme: 'alpine' as const,
-    xml: SAMPLE_GPX_VENTOUX,
-  },
-  {
-    id: 'stelvio',
-    name: 'Classic - Prato allo Stelvio-Passo dello Stelvio',
-    startLocation: 'Prato allo Stelvio',
-    finishLocation: 'Passo dello Stelvio',
-    finishFeature: 'Passo dello Stelvio',
-    finishElevationM: 2758,
-    isSummitFinish: true,
-    distance: '24.8 km',
-    ascent: '+1840m',
-    theme: 'alpine' as const,
-    xml: SAMPLE_GPX_STELVIO,
-  },
-  {
-    id: 'flanders',
-    name: 'Classic - Oudenaarde-Paterberg',
-    startLocation: 'Oudenaarde',
-    finishLocation: 'Paterberg',
-    finishElevationM: 16,
-    isSummitFinish: false,
-    distance: '28.0 km',
-    ascent: '+480m',
-    theme: 'ardennes' as const,
-    xml: SAMPLE_GPX_FLANDERS,
-  },
-  {
-    id: 'sacalobra',
-    name: 'Classic - Coll dels Reis-Coll dels Reis',
-    startLocation: 'Coll dels Reis',
-    finishLocation: 'Coll dels Reis',
-    finishFeature: 'Coll dels Reis',
-    finishElevationM: 682,
-    isSummitFinish: true,
-    distance: '22.0 km',
-    ascent: '+680m',
-    theme: 'coastal' as const,
-    xml: SAMPLE_GPX_SA_CALOBRA,
-  },
-];
+export const SAMPLE_GPX_ROUTES: Array<{
+  id: string;
+  name: string;
+  startLocation: string;
+  finishLocation: string;
+  finishFeature?: string;
+  finishElevationM: number;
+  isSummitFinish: boolean;
+  distance: string;
+  ascent: string;
+  theme: 'alpine' | 'ardennes' | 'coastal';
+  xml: string;
+}> = [];
+

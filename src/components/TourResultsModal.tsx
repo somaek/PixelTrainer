@@ -7,6 +7,7 @@ import React, { useMemo, useState } from 'react';
 import {
   StageRaceSaveData,
   TourStageResult,
+  TrainerHistoryReceipt,
 } from '../game/types.ts';
 import {
   KOM_CATEGORY_LABELS,
@@ -32,6 +33,8 @@ interface TourResultsModalProps {
   onOpenStageRaceEditor: () => void;
   fitSummary?: FitSummaryStats;
   onDownloadFit?: () => string | null;
+  trainerHistoryReceipt?: TrainerHistoryReceipt | null;
+  onOpenRaceHistory?: (recordId?: string) => void;
 }
 
 type ResultsTab = 'stage' | 'gc' | 'kom' | 'sprint' | 'teams';
@@ -45,6 +48,8 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
   onOpenStageRaceEditor,
   fitSummary,
   onDownloadFit,
+  trainerHistoryReceipt,
+  onOpenRaceHistory,
 }) => {
   const [activeTab, setActiveTab] = useState<ResultsTab>(isFinalTourStage ? 'gc' : 'stage');
   const [downloadedFilename, setDownloadedFilename] = useState<string | null>(null);
@@ -479,6 +484,49 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
               </table>
             )}
           </div>
+
+          {/* Trainer Race History Auto-Save Strip */}
+          {trainerHistoryReceipt && (
+            <div
+              data-testid="tour-history-saved-strip"
+              className="mb-2 px-3 py-1.5 bg-emerald-950/75 border border-emerald-500/70 font-mono text-xs flex flex-wrap items-center justify-between gap-2 flex-shrink-0"
+            >
+              <div className="flex flex-wrap items-center gap-2 text-emerald-200">
+                <span className="font-bold">
+                  ✓ {trainerHistoryReceipt.tourOverallRecordId
+                    ? 'Stage & Tour Classification logged to Trainer Race History'
+                    : 'Stage logged to Trainer Race History'}
+                </span>
+                {(trainerHistoryReceipt.prDelta.isNewTimePr ||
+                  trainerHistoryReceipt.prDelta.isNewRankPr ||
+                  trainerHistoryReceipt.prDelta.isNewPowerPr) && (
+                  <span className="text-[#FFD700] font-bold">
+                    · ★ NEW COURSE PR
+                    {trainerHistoryReceipt.prDelta.isNewTimePr
+                      ? ' (Fastest Time)'
+                      : trainerHistoryReceipt.prDelta.isNewRankPr
+                      ? ' (Best Finish)'
+                      : ' (Best NP)'}
+                  </span>
+                )}
+              </div>
+              {onOpenRaceHistory && (
+                <button
+                  type="button"
+                  data-testid="tour-open-history-btn"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenRaceHistory(
+                      trainerHistoryReceipt.tourOverallRecordId || trainerHistoryReceipt.recordId
+                    );
+                  }}
+                  className="text-[#FFD700] hover:underline font-bold cursor-pointer whitespace-nowrap"
+                >
+                  View in Palmares →
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Footer Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-[#2C3B59] flex-shrink-0">

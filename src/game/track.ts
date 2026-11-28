@@ -4,7 +4,6 @@
  */
 
 import { CourseSector, CourseRoute } from './types.ts';
-import { DEFAULT_GPX_ROUTES } from './defaultGpxRoutes.ts';
 
 export let TRACK_TOTAL_DISTANCE_METERS = 48500; // 48.5 km (default)
 export let TRACK_TOTAL_DISTANCE_KM = 48.5;
@@ -580,28 +579,19 @@ export const COASTAL_ROUTE: CourseRoute = {
 };
 
 /**
- * Array of all built-in official iconic race presets
+ * Legacy arcade demo presets are removed from the live game UI.
+ * Individual route objects above remain exported solely as deterministic physics unit-test fixtures.
  */
-export const PRESET_ROUTES: CourseRoute[] = [
-  CLASSIC_ROUTE,
-  ARDENNES_ROUTE,
-  ROUBAIX_ROUTE,
-  STRADE_ROUTE,
-  ALPINE_ROUTE,
-  COASTAL_ROUTE,
-];
+export const PRESET_ROUTES: CourseRoute[] = [];
 
-/**
- * All available presets with default uploaded GPX race courses listed first
- */
-export const ALL_PRESET_ROUTES: CourseRoute[] = [
-  ...DEFAULT_GPX_ROUTES,
-  ...PRESET_ROUTES,
-];
+export const ALL_PRESET_ROUTES: CourseRoute[] = PRESET_ROUTES;
 
-// Global active route (default to Classic Stage)
+// Global active route (defaults to CLASSIC_ROUTE for deterministic unit tests; App.tsx sets DEFAULT_GPX_ROUTES[0] on UI mount)
 let currentActiveRoute: CourseRoute = CLASSIC_ROUTE;
-export let COURSE_SECTORS: CourseSector[] = CLASSIC_ROUTE.sectors;
+export let COURSE_SECTORS: CourseSector[] = currentActiveRoute.sectors;
+TRACK_TOTAL_DISTANCE_KM = currentActiveRoute.totalDistanceKm;
+TRACK_TOTAL_DISTANCE_METERS = currentActiveRoute.totalDistanceKm * 1000;
+
 
 export function getActiveRoute(): CourseRoute {
   return currentActiveRoute;

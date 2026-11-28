@@ -26,13 +26,14 @@ import {
 import type { CourseRoute, RouteTheme } from './types.ts';
 
 const ALL_THEMES: RouteTheme[] = [
-  // 12 Scenery Presets
+  // 13 Scenery Presets
   'alpine',
   'northern-classics',
   'french-countryside',
   'tuscany',
   'mediterranean',
   'arid',
+  'desert',
   'east-asia',
   'nordic',
   'city',

@@ -39,6 +39,9 @@ interface TitleHomeScreenProps {
   userPowerProfile: UserPowerProfile;
   bleState: BluetoothTelemetryState;
   onOpenTrainerSetup: () => void;
+  onOpenRaceHistory: () => void;
+  trainerHistoryCount: number;
+  trainerHistoryWins: number;
 }
 
 export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
@@ -59,6 +62,9 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   userPowerProfile,
   bleState,
   onOpenTrainerSetup,
+  onOpenRaceHistory,
+  trainerHistoryCount,
+  trainerHistoryWins,
 }) => {
   const ratingInfo = calculateRiderRating(selectedPlayerRider);
   const proSprintWatts = calculateSprintPower(
@@ -317,10 +323,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
             </button>
           </div>
 
-          {/* Secondary Utility Strip: Garage & Tools (Routes · Pro Riders · BLE & CP Curve) */}
+          {/* Secondary Utility Strip: Garage & Tools (Routes · Pro Riders · BLE & CP Curve · Race History) */}
           <div
             data-testid="title-utility-strip"
-            className="grid grid-cols-1 md:grid-cols-3 gap-2.5 font-mono"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 font-mono"
           >
             {/* Routes / GPX Studio */}
             <button
@@ -395,6 +401,34 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   {isTrainerConnected
                     ? `${bleState.trainerName} (${bleState.rawPowerWatts}W)${isHrConnected ? ` · ${bleState.heartRateBpm ?? '--'} bpm` : ''}`
                     : `CP ${userPowerProfile.userCpWatts}W → ${selectedPlayerRider.criticalPower}W · Max ${userPowerProfile.userMaxSprintWatts}W → ${proSprintWatts}W`}
+                </div>
+              </div>
+              <span className="font-pixel text-xs text-[#FFD700] shrink-0">→</span>
+            </button>
+
+            {/* Trainer Race History & Palmares */}
+            <button
+              type="button"
+              data-testid="home-race-history-btn"
+              onClick={() => {
+                soundManager.playClick();
+                onOpenRaceHistory();
+              }}
+              className={`px-3 py-2.5 bg-[#1A2234] hover:bg-[#222D44] border-2 shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                trainerHistoryCount > 0
+                  ? 'border-[#FFD700]/65 hover:border-[#FFD700]'
+                  : 'border-[#2C3B59] hover:border-[#FFD700]'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="font-pixel text-[11px] text-[#FFD700] flex items-center gap-1.5">
+                  <span>🏆</span>
+                  <span>RACE HISTORY</span>
+                </div>
+                <div className="text-xs text-slate-300 truncate mt-0.5 tabular-nums">
+                  {trainerHistoryCount > 0
+                    ? `${trainerHistoryCount} Trainer Race${trainerHistoryCount === 1 ? '' : 's'} · ${trainerHistoryWins} Win${trainerHistoryWins === 1 ? '' : 's'}`
+                    : 'Palmares, PRs & Trophy Cabinet'}
                 </div>
               </div>
               <span className="font-pixel text-xs text-[#FFD700] shrink-0">→</span>

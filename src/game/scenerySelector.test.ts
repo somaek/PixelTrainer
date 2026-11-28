@@ -42,11 +42,19 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   };
 }
 
-test('Scenery preset registry contains 9 core biomes + 3 mix-and-match regional presets and supports manual overrides', () => {
-  assert.equal(FAR_LAYER_OPTIONS.length, 9);
-  assert.equal(MID_LAYER_OPTIONS.length, 9);
-  assert.equal(ROADSIDE_TEXTURE_OPTIONS.length, 13);
-  assert.equal(SCENERY_PRESET_LIST.length, 12);
+test('Scenery preset registry contains 10 core biomes + 3 mix-and-match regional presets and supports manual overrides', () => {
+  assert.equal(FAR_LAYER_OPTIONS.length, 10);
+  assert.equal(MID_LAYER_OPTIONS.length, 10);
+  assert.equal(ROADSIDE_TEXTURE_OPTIONS.length, 14);
+  assert.equal(SCENERY_PRESET_LIST.length, 13);
+
+  // Verify the new Desert core biome
+  assert.equal(SCENERY_PRESETS.desert.farLayer, '/assets/far-desert.png');
+  assert.equal(SCENERY_PRESETS.desert.midLayer, '/assets/mid-desert.png');
+  assert.equal(SCENERY_PRESETS.desert.roadsideTexture, 'middleeast');
+
+  // Verify Arid keeps its dry grassland & sagebrush roadside texture
+  assert.equal(SCENERY_PRESETS.arid.roadsideTexture, 'arid');
 
   // Verify the 3 regional mix-and-match presets
   assert.equal(SCENERY_PRESETS['alpine-foothills'].farLayer, '/assets/far-alpine.png');
@@ -54,6 +62,7 @@ test('Scenery preset registry contains 9 core biomes + 3 mix-and-match regional 
 
   assert.equal(SCENERY_PRESETS['front-range'].farLayer, '/assets/far-alpine.png');
   assert.equal(SCENERY_PRESETS['front-range'].midLayer, '/assets/mid-arid.png');
+  assert.equal(SCENERY_PRESETS['front-range'].roadsideTexture, 'arid');
 
   assert.equal(SCENERY_PRESETS.ardennes.farLayer, '/assets/far-northern-classics.png');
   assert.equal(SCENERY_PRESETS.ardennes.midLayer, '/assets/mid-french-countryside.png');
@@ -98,7 +107,21 @@ test('Tier 1 selects Alpine for high-altitude (>= 1500m) or high-gain (>= 22 m/k
   }
 });
 
-test('Tier 1 selects Front Range or Alpine for US Mountain West states (CO, UT, NM, WY, MT, AZ) and high-altitude US routes', () => {
+test('Tier 1 selects Desert for Arizona and Front Range or Alpine for US Mountain West states (CO, UT, NM, WY, MT)', () => {
+  const arizonaTucson = selectDefaultScenery(
+    { countryCode: 'US', region: 'Arizona', county: 'Pima', lat: 32.22, lon: -110.97 },
+    { maxElevation: 920, elevationGainPerKm: 8.5, totalDistanceKm: 110 }
+  );
+  assert.equal(arizonaTucson.theme, 'desert');
+  assert.equal(arizonaTucson.tier, 1);
+
+  const arizonaCode = selectDefaultScenery(
+    { countryCode: 'US', region: 'AZ', lat: 33.45, lon: -112.07 },
+    { maxElevation: 520, elevationGainPerKm: 6.2, totalDistanceKm: 90 }
+  );
+  assert.equal(arizonaCode.theme, 'desert');
+  assert.equal(arizonaCode.tier, 1);
+
   const coloradoFoothills = selectDefaultScenery(
     { countryCode: 'US', region: 'Colorado', lat: 40.015 },
     { maxElevation: 2150, elevationGainPerKm: 14.5, totalDistanceKm: 95 }
@@ -204,8 +227,8 @@ test('Tier 2 maps country defaults and regional modifiers (alpine-foothills >= 9
     assert.equal(med.tier, 2);
   }
 
-  // ES, AU, MA, ZA, US -> arid (or french-countryside for Eastern/Midwest US)
-  for (const cc of ['ES', 'AU', 'MA', 'ZA']) {
+  // US, AU, MX, AR, ZA, ES -> arid (or french-countryside for Eastern/Midwest US)
+  for (const cc of ['ES', 'AU', 'MX', 'AR', 'ZA']) {
     const aridRes = selectDefaultScenery(
       { countryCode: cc, lat: 35.0 },
       { maxElevation: 600, elevationGainPerKm: 10.0, totalDistanceKm: 140 }
@@ -219,7 +242,14 @@ test('Tier 2 maps country defaults and regional modifiers (alpine-foothills >= 9
     { maxElevation: 620, elevationGainPerKm: 9.5, totalDistanceKm: 110 }
   );
   assert.equal(californiaArid.theme, 'arid');
-  assert.equal(californiaArid.tier, 2);
+  assert.equal(californiaArid.tier, 1);
+
+  const australiaAdelaide = selectDefaultScenery(
+    { countryCode: 'AU', region: 'South Australia', county: 'Adelaide', lat: -34.92 },
+    { maxElevation: 480, elevationGainPerKm: 11.2, totalDistanceKm: 135 }
+  );
+  assert.equal(australiaAdelaide.theme, 'arid');
+  assert.equal(australiaAdelaide.tier, 1);
 
   const easternUsCountryside = selectDefaultScenery(
     { countryCode: 'US', region: 'Virginia', lat: 37.5, lon: -77.4 },
@@ -258,22 +288,52 @@ test('Tier 2 maps country defaults and regional modifiers (alpine-foothills >= 9
     assert.equal(nord.tier, 2);
   }
 
+  // AE, SA, OM, QA, JO, EG, MA -> desert
+  for (const cc of ['AE', 'SA', 'OM', 'QA', 'JO', 'EG', 'MA']) {
+    const des = selectDefaultScenery(
+      { countryCode: cc, lat: 24.5 },
+      { maxElevation: 420, elevationGainPerKm: 6.5, totalDistanceKm: 145 }
+    );
+    assert.equal(des.theme, 'desert', `Expected desert for ${cc}`);
+    assert.equal(des.tier, 2);
+  }
+
   assert.equal(COUNTRY_DEFAULT_SCENERY.FR, 'french-countryside');
   assert.equal(COUNTRY_DEFAULT_SCENERY.IT, 'mediterranean');
-  assert.equal(COUNTRY_DEFAULT_SCENERY.ES, 'arid');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.AU, 'arid');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.US, 'arid');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.AE, 'desert');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.SA, 'desert');
+  assert.equal(COUNTRY_DEFAULT_SCENERY.OM, 'desert');
   assert.equal(COUNTRY_DEFAULT_SCENERY.NL, 'northern-classics');
   assert.equal(COUNTRY_DEFAULT_SCENERY.JP, 'east-asia');
   assert.equal(COUNTRY_DEFAULT_SCENERY.NO, 'nordic');
 });
 
-test('resolveDefaultThemeForRouteContext matches Middle East cycling routes', () => {
+test('resolveDefaultThemeForRouteContext matches Australia, American West, Front Range, Arizona, and Middle East desert cycling routes', () => {
+  assert.equal(
+    resolveDefaultThemeForRouteContext({ name: 'Tour Down Under Stage 5 - Willunga Hill' }),
+    'arid'
+  );
+  assert.equal(
+    resolveDefaultThemeForRouteContext({ name: 'Colorado Classic - Boulder Front Range Circuit' }),
+    'front-range'
+  );
+  assert.equal(
+    resolveDefaultThemeForRouteContext({ name: 'Valley of the Sun Stage Race - Phoenix Desert Loop' }),
+    'desert'
+  );
+  assert.equal(
+    resolveDefaultThemeForRouteContext({ name: 'El Tour de Tucson - Sonoran Desert Century' }),
+    'desert'
+  );
   assert.equal(
     resolveDefaultThemeForRouteContext({ name: 'AlUla Tour Stage 3 - Skyviews of Harrat Uwayrid' }),
-    'middleeast'
+    'desert'
   );
   assert.equal(
     resolveDefaultThemeForRouteContext({ name: 'UAE Tour - Jebel Hafeet Summit' }),
-    'middleeast'
+    'desert'
   );
 });
 

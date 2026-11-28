@@ -59,10 +59,19 @@ export const FAR_LAYER_OPTIONS: readonly LayerAssetOption[] = [
     label: 'Mediterranean Coast (far-mediterranean.png)',
     path: '/assets/far-mediterranean.png',
   },
-  { id: 'arid', label: 'Arid Mesas & Canyons (far-arid.png)', path: '/assets/far-arid.png' },
+  {
+    id: 'arid',
+    label: 'Arid Western & Outback Hills (far-arid.png)',
+    path: '/assets/far-arid.png',
+  },
+  {
+    id: 'desert',
+    label: 'Desert Canyons & Distant Mesas (far-desert.png)',
+    path: '/assets/far-desert.png',
+  },
   {
     id: 'east-asia',
-    label: 'East Asia Mountains (far-east-asia.png)',
+    label: 'East Asia Coastal Bay & Headlands (far-east-asia.png)',
     path: '/assets/far-east-asia.png',
   },
   { id: 'nordic', label: 'Nordic Fjords (far-nordic.png)', path: '/assets/far-nordic.png' },
@@ -70,7 +79,7 @@ export const FAR_LAYER_OPTIONS: readonly LayerAssetOption[] = [
 ];
 
 /**
- * Decoupled Midground Layer PNGs in `public/assets/mid-*.png` (9 Biomes, ~500-600px tall)
+ * Decoupled Midground Layer PNGs in `public/assets/mid-*.png` (10 Biomes, ~500-600px tall)
  */
 export const MID_LAYER_OPTIONS: readonly LayerAssetOption[] = [
   { id: 'alpine', label: 'Alpine Conifer Forest (mid-alpine.png)', path: '/assets/mid-alpine.png' },
@@ -96,12 +105,17 @@ export const MID_LAYER_OPTIONS: readonly LayerAssetOption[] = [
   },
   {
     id: 'arid',
-    label: 'Arid Scrub & Red Rock Foothills (mid-arid.png)',
+    label: 'Arid Scrubland, Ranch Fences & Eucalyptus (mid-arid.png)',
     path: '/assets/mid-arid.png',
   },
   {
+    id: 'desert',
+    label: 'Desert Red-Rock Buttes, Cacti & Oasis (mid-desert.png)',
+    path: '/assets/mid-desert.png',
+  },
+  {
     id: 'east-asia',
-    label: 'East Asia Maple & Cedar Slopes (mid-east-asia.png)',
+    label: 'East Asia Coastal Village & Cliffs (mid-east-asia.png)',
     path: '/assets/mid-east-asia.png',
   },
   {
@@ -117,7 +131,7 @@ export const MID_LAYER_OPTIONS: readonly LayerAssetOption[] = [
 ];
 
 /**
- * All 13 preserved procedural roadside textures in `src/game/pixelTerrain.ts`
+ * All 14 preserved procedural roadside textures in `src/game/pixelTerrain.ts`
  */
 export const ROADSIDE_TEXTURE_OPTIONS: readonly RoadsideTextureOption[] = [
   { id: 'france', label: 'French Countryside Verge (Grass & Hedgerow)' },
@@ -126,7 +140,8 @@ export const ROADSIDE_TEXTURE_OPTIONS: readonly RoadsideTextureOption[] = [
   { id: 'ardennes', label: 'Ardennes Mossy Forest Verge' },
   { id: 'strade', label: 'Tuscan Ochre & Cypress Verge' },
   { id: 'coastal', label: 'Mediterranean Scrub & Limestone Verge' },
-  { id: 'middleeast', label: 'Arid Sandstone & Desert Verge' },
+  { id: 'arid', label: 'Arid Dry Grassland & Sagebrush Verge' },
+  { id: 'middleeast', label: 'Desert Sand, Red Rock & Cactus Verge' },
   { id: 'kyushu', label: 'East Asia Autumn Maple Verge' },
   { id: 'poland', label: 'Nordic / Boreal Meadow Verge' },
   { id: 'classic', label: 'Classic Green Meadow & Urban Verge' },
@@ -163,10 +178,11 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     midLayer: '/assets/mid-northern-classics.png',
     roadsideTexture: 'roubaix',
     skyTopColor: '#475569',
+    skyMidColor: '#8d9bae',
     skyBottomColor: '#cbd5e1',
     hazeTint: 'rgba(176, 190, 206, 0.25)',
     accentHex: '#94a3b8',
-    landColor: '#4a553b',
+    landColor: '#4c4030',
   },
   'french-countryside': {
     id: 'french-countryside',
@@ -214,45 +230,65 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
   },
   arid: {
     id: 'arid',
-    label: 'Arid / Red Rock Desert',
+    label: 'Arid Scrubland (American West & Australia)',
     shortLabel: 'Arid',
-    description: 'Sun-baked sandstone mesas, red rock canyons & warm golden desert haze',
+    description:
+      'Golden dry grasslands, eucalyptus & oak scrub, split-rail ranch fences & rocky foothills',
     farLayer: '/assets/far-arid.png',
     midLayer: '/assets/mid-arid.png',
+    roadsideTexture: 'arid',
+    skyTopColor: '#2874b8',
+    skyMidColor: '#87c7ed',
+    skyBottomColor: '#f3e6c8',
+    hazeTint: 'rgba(225, 200, 162, 0.24)',
+    accentHex: '#d97706',
+    landColor: '#c6985e',
+  },
+  desert: {
+    id: 'desert',
+    label: 'Desert (Arizona & Middle East)',
+    shortLabel: 'Desert',
+    description:
+      'Red-rock canyons & sandstone mesas, saguaro & prickly pear cacti, sand dunes & desert oasis washes',
+    farLayer: '/assets/far-desert.png',
+    midLayer: '/assets/mid-desert.png',
     roadsideTexture: 'middleeast',
-    skyTopColor: '#9a481c',
-    skyBottomColor: '#fde68a',
+    skyTopColor: '#1d74b8',
+    skyMidColor: '#76bce0',
+    skyBottomColor: '#f7ddb4',
     hazeTint: 'rgba(232, 194, 152, 0.25)',
-    accentHex: '#fb923c',
-    landColor: '#b56e38',
+    accentHex: '#ea580c',
+    landColor: '#d89854',
   },
   'east-asia': {
     id: 'east-asia',
-    label: 'East Asia Mountains',
+    label: 'East Asia Coast',
     shortLabel: 'East Asia',
-    description: 'Misty volcanic ridges, crimson autumn maples, cedar forests & terraced valleys',
+    description: 'Rocky sea cliffs, coastal bays, stone seawalls, terraced hillsides & coastal pine villages',
     farLayer: '/assets/far-east-asia.png',
     midLayer: '/assets/mid-east-asia.png',
-    roadsideTexture: 'kyushu',
-    skyTopColor: '#c2410c',
-    skyBottomColor: '#fed7aa',
-    hazeTint: 'rgba(218, 172, 146, 0.25)',
-    accentHex: '#f97316',
-    landColor: '#3a4f2d',
+    roadsideTexture: 'gyeongnam',
+    skyTopColor: '#2474bd',
+    skyMidColor: '#87ccf2',
+    skyBottomColor: '#daf1fc',
+    hazeTint: 'rgba(155, 210, 238, 0.24)',
+    accentHex: '#0ea5e9',
+    landColor: '#7b8b45',
   },
   nordic: {
     id: 'nordic',
     label: 'Nordic Fjords & Boreal',
     shortLabel: 'Nordic',
-    description: 'Glacial fjord peaks, crisp sub-arctic light & boreal spruce forests',
+    description: 'Glacial fjord peaks, silver birch & spruce forests, and mossy granite boreal hills',
     farLayer: '/assets/far-nordic.png',
     midLayer: '/assets/mid-nordic.png',
     roadsideTexture: 'poland',
-    skyTopColor: '#1e40af',
-    skyBottomColor: '#bae6fd',
+    skyTopColor: '#2563a8',
+    skyMidColor: '#7eb4dc',
+    skyBottomColor: '#d4ebf7',
     hazeTint: 'rgba(135, 206, 235, 0.25)',
     accentHex: '#60a5fa',
-    landColor: '#284a3a',
+    landColor: '#56521b',
   },
   city: {
     id: 'city',
@@ -289,15 +325,17 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     id: 'front-range',
     label: 'Front Range (US Mountain West)',
     shortLabel: 'Front Range',
-    description: 'Arid red-rock foothills rising beneath high snow-capped Rocky Mountain peaks',
+    description:
+      'Dry western ranchland, sagebrush & golden foothills rising beneath snow-capped Rocky Mountain peaks',
     farLayer: '/assets/far-alpine.png',
     midLayer: '/assets/mid-arid.png',
-    roadsideTexture: 'middleeast',
-    skyTopColor: '#1e3a8a',
-    skyBottomColor: '#fed7aa',
-    hazeTint: 'rgba(215, 195, 170, 0.25)',
+    roadsideTexture: 'arid',
+    skyTopColor: '#1e56a0',
+    skyMidColor: '#7ebce6',
+    skyBottomColor: '#efe3c6',
+    hazeTint: 'rgba(215, 198, 172, 0.24)',
     accentHex: '#f59e0b',
-    landColor: '#8c5228',
+    landColor: '#b68850',
   },
   ardennes: {
     id: 'ardennes',
@@ -322,6 +360,7 @@ export const SCENERY_PRESET_LIST: readonly SceneryPresetConfig[] = [
   SCENERY_PRESETS.tuscany,
   SCENERY_PRESETS.mediterranean,
   SCENERY_PRESETS.arid,
+  SCENERY_PRESETS.desert,
   SCENERY_PRESETS['east-asia'],
   SCENERY_PRESETS.nordic,
   SCENERY_PRESETS.city,
@@ -337,7 +376,7 @@ const LEGACY_THEME_TO_PRESET: Record<string, SceneryPresetId> = {
   strade: 'tuscany',
   coastal: 'mediterranean',
   croatia: 'mediterranean',
-  middleeast: 'arid',
+  middleeast: 'desert',
   kyushu: 'east-asia',
   gyeongnam: 'east-asia',
   poyang: 'east-asia',
@@ -407,13 +446,17 @@ export function resolveCourseSceneryConfig(
   const preset = getSceneryPreset(sectorOrCourseTheme);
   const coursePreset = getSceneryPreset(courseTheme);
 
-  // Roadside texture is locked to the course's selected Scenery Preset (or manual roadside override)
-  // and stays consistent across the entire course.
-  let lockedRoadside: RoadsideTextureId = coursePreset.roadsideTexture;
+  // Honor explicit manual roadside override; otherwise follow the active sector's theme
+  // (falling back to the course theme) so background and roadside verge transition cohesively.
+  let resolvedRoadside: RoadsideTextureId = preset.roadsideTexture;
   if (route?.roadsideTextureOverride && isRoadsideTextureId(route.roadsideTextureOverride)) {
-    lockedRoadside = route.roadsideTextureOverride;
-  } else if (isRoadsideTextureId(courseTheme)) {
-    lockedRoadside = courseTheme;
+    resolvedRoadside = route.roadsideTextureOverride;
+  } else if (isRoadsideTextureId(sectorOrCourseTheme)) {
+    resolvedRoadside = sectorOrCourseTheme;
+  } else if (!activeSectorTheme && isRoadsideTextureId(courseTheme)) {
+    resolvedRoadside = courseTheme;
+  } else if (!activeSectorTheme) {
+    resolvedRoadside = coursePreset.roadsideTexture;
   }
 
   return {
@@ -421,7 +464,7 @@ export function resolveCourseSceneryConfig(
     preset,
     farLayer: route?.farLayerOverride?.trim() || preset.farLayer,
     midLayer: route?.midLayerOverride?.trim() || preset.midLayer,
-    roadsideTexture: lockedRoadside,
+    roadsideTexture: resolvedRoadside,
     skyTopColor: preset.skyTopColor,
     skyBottomColor: preset.skyBottomColor,
     hazeTint: preset.hazeTint,
@@ -482,9 +525,25 @@ export const EUROPEAN_ALPINE_COUNTRIES = new Set<string>([
 /**
  * US Mountain West / Front Range states (postal abbreviations and full state names)
  */
-const US_MOUNTAIN_WEST_CODES = new Set<string>(['CO', 'UT', 'NM', 'WY', 'MT', 'AZ']);
+const US_MOUNTAIN_WEST_CODES = new Set<string>(['CO', 'UT', 'NM', 'WY', 'MT', 'ID']);
 const US_MOUNTAIN_WEST_REGEX =
-  /\b(colorado|utah|new\s+mexico|wyoming|montana|arizona|front\s+range|rocky\s+mountain)\b/i;
+  /\b(colorado|utah|new\s+mexico|wyoming|montana|idaho|front\s+range|rocky\s+mountain)\b/i;
+
+/**
+ * US Desert regions (Arizona & Sonoran Desert)
+ */
+const US_DESERT_CODES = new Set<string>(['AZ']);
+const US_DESERT_REGEX =
+  /\b(arizona|phoenix|tucson|scottsdale|sedona|sonoran|saguaro|maricopa|pima|yuma)\b/i;
+
+/**
+ * American West & Australian Scrubland / Outback states & regions
+ */
+const US_AMERICAN_WEST_CODES = new Set<string>(['CA', 'NV', 'TX', 'OR', 'WA', 'OK']);
+const US_AMERICAN_WEST_REGEX =
+  /\b(california|nevada|texas|oregon|washington|oklahoma|mojave|sierra\s+foothills|central\s+valley)\b/i;
+const AUSTRALIA_ARID_SCRUB_REGEX =
+  /\b(south\s+australia|adelaide|willunga|barossa|victoria|new\s+south\s+wales|queensland|western\s+australia|northern\s+territory|outback|flinders|grampians)\b/i;
 
 /**
  * Eastern & Midwest US states for Tier 2 `french-countryside` vs `arid` distinction
@@ -545,12 +604,30 @@ export const COUNTRY_DEFAULT_SCENERY: Readonly<Record<string, SceneryPresetId>> 
   HR: 'mediterranean',
   GR: 'mediterranean',
   PT: 'mediterranean',
-  // ES, AU, MA, ZA, US -> arid (or french-countryside for Eastern/Midwest US)
-  ES: 'arid',
-  AU: 'arid',
-  MA: 'arid',
-  ZA: 'arid',
+  // US, AU, MX, AR, ZA, ES -> arid (American West, Australian bushland, dry ranchland & Iberian meseta; Eastern/Midwest US -> french-countryside)
   US: 'arid',
+  AU: 'arid',
+  MX: 'arid',
+  AR: 'arid',
+  ZA: 'arid',
+  ES: 'arid',
+  // Middle East & North African desert countries -> desert
+  AE: 'desert',
+  SA: 'desert',
+  OM: 'desert',
+  QA: 'desert',
+  BH: 'desert',
+  KW: 'desert',
+  JO: 'desert',
+  IL: 'desert',
+  EG: 'desert',
+  IQ: 'desert',
+  YE: 'desert',
+  MA: 'desert',
+  TN: 'desert',
+  DZ: 'desert',
+  LY: 'desert',
+  NA: 'desert',
   // BE, NL, DK, PL, GB -> northern-classics
   BE: 'northern-classics',
   NL: 'northern-classics',
@@ -573,6 +650,17 @@ export function getSceneryDisplayLabel(theme: RouteTheme): string {
   return getSceneryPreset(theme).label;
 }
 
+function isUsDesertRegion(geo?: SceneryGeoData | null): boolean {
+  const tokens = [geo?.region, geo?.state, geo?.county]
+    .filter((s): s is string => Boolean(s && s.trim()))
+    .map((s) => s.trim());
+  for (const tok of tokens) {
+    if (US_DESERT_CODES.has(tok.toUpperCase())) return true;
+    if (US_DESERT_REGEX.test(tok)) return true;
+  }
+  return false;
+}
+
 function isUsMountainWestRegion(geo?: SceneryGeoData | null): boolean {
   const tokens = [geo?.region, geo?.state, geo?.county]
     .filter((s): s is string => Boolean(s && s.trim()))
@@ -580,6 +668,27 @@ function isUsMountainWestRegion(geo?: SceneryGeoData | null): boolean {
   for (const tok of tokens) {
     if (US_MOUNTAIN_WEST_CODES.has(tok.toUpperCase())) return true;
     if (US_MOUNTAIN_WEST_REGEX.test(tok)) return true;
+  }
+  return false;
+}
+
+function isUsAmericanWestRegion(geo?: SceneryGeoData | null): boolean {
+  const tokens = [geo?.region, geo?.state, geo?.county]
+    .filter((s): s is string => Boolean(s && s.trim()))
+    .map((s) => s.trim());
+  for (const tok of tokens) {
+    if (US_AMERICAN_WEST_CODES.has(tok.toUpperCase())) return true;
+    if (US_AMERICAN_WEST_REGEX.test(tok)) return true;
+  }
+  return false;
+}
+
+function isAustraliaAridScrubRegion(geo?: SceneryGeoData | null): boolean {
+  const tokens = [geo?.region, geo?.state, geo?.county]
+    .filter((s): s is string => Boolean(s && s.trim()))
+    .map((s) => s.trim());
+  for (const tok of tokens) {
+    if (AUSTRALIA_ARID_SCRUB_REGEX.test(tok)) return true;
   }
   return false;
 }
@@ -661,7 +770,8 @@ export function computeGpxTerrainStats(
  *
  * Tier 1 (Region + Elevation combos):
  * - High Alpine (`maxElevation >= 1500` or `elevationGainPerKm >= 22`) in `FR, IT, CH, AT, AD, SI` -> `alpine`
- * - US Mountain West / Front Range (`US` with `maxElevation >= 1500` or states `CO, UT, NM, WY, MT, AZ`) -> `front-range` (or `alpine` if `maxElevation >= 2600`)
+ * - US Mountain West / Front Range (`US` with `maxElevation >= 1500` or states `CO, UT, NM, WY, MT, ID`) -> `front-range` (or `alpine` if `maxElevation >= 2600`)
+ * - American West & Australian Scrubland (`US` states `CA, AZ, NV, TX, OR, WA, OK` < 1500m or `AU` Outback/Adelaide/Victoria/NSW regions) -> `arid`
  * - Tuscany (`IT` + Tuscany/Siena region) -> `tuscany`
  * - Ardennes (`BE` with `elevationGainPerKm >= 12` or Wallonia/Liège region) -> `ardennes`
  * - Short flat loops (`totalDistanceKm <= 15` and `elevationGainPerKm < 8`) -> `city`
@@ -670,7 +780,7 @@ export function computeGpxTerrainStats(
  * Tier 2 (Country Defaults):
  * - `FR, DE, CZ, AT, CH` -> `french-countryside` (or `alpine-foothills` if `maxElevation >= 900`)
  * - `IT, HR, GR, PT` -> `mediterranean`
- * - `ES, AU, MA, ZA, US` -> `arid` (or `french-countryside` for Eastern/Midwest US)
+ * - `US, AU, MX, AR, ZA, ES` -> `arid` (or `french-countryside` for Eastern/Midwest US)
  * - `BE, NL, DK, PL, GB` -> `northern-classics`
  * - `JP, KR, TW` -> `east-asia`
  * - `NO, SE, FI, IE, CA` -> `nordic`
@@ -729,7 +839,16 @@ export function selectDefaultScenery(
     }
   }
 
-  // 1b. US Mountain West / Front Range (US with maxElevation >= 1500 or states CO, UT, NM, WY, MT, AZ)
+  // 1b. Arizona / Sonoran Desert (US + AZ/Arizona/Phoenix/Tucson/Sedona -> desert unless >= 2600m alpine peak)
+  if (cc === 'US' && isUsDesertRegion(geoData)) {
+    const stateLabel = geoData?.state || geoData?.region || 'Arizona';
+    if (maxElevation >= 2600) {
+      return buildResult('alpine', 1, `US ${stateLabel} + ${Math.round(maxElevation)}m max elev`);
+    }
+    return buildResult('desert', 1, `US ${stateLabel} desert`);
+  }
+
+  // 1c. US Mountain West / Front Range (US with maxElevation >= 1500 or states CO, UT, NM, WY, MT, ID)
   if (cc === 'US' && (maxElevation >= 1500 || isUsMountainWestRegion(geoData))) {
     const stateLabel = geoData?.state || geoData?.region || 'Mountain West';
     if (maxElevation >= 2600) {
@@ -774,7 +893,17 @@ export function selectDefaultScenery(
     );
   }
 
-  // 1f. Flanders / Cobbles (BE or Northern France with lat > 49.5) -> northern-classics
+  // 1f. American West & Australian Scrubland regional match
+  if (cc === 'US' && isUsAmericanWestRegion(geoData)) {
+    const stateLabel = geoData?.state || geoData?.region || 'American West';
+    return buildResult('arid', 1, `US ${stateLabel} American West scrubland`);
+  }
+  if (cc === 'AU' && isAustraliaAridScrubRegion(geoData)) {
+    const stateLabel = geoData?.state || geoData?.region || 'Australian Bushland';
+    return buildResult('arid', 1, `AU ${stateLabel} scrubland`);
+  }
+
+  // 1g. Flanders / Cobbles (BE or Northern France with lat > 49.5) -> northern-classics
   if (cc === 'BE') {
     return buildResult('northern-classics', 1, 'BE Flanders / Cobbles');
   }
@@ -803,7 +932,7 @@ export function selectDefaultScenery(
       if (isUsEasternOrMidwestRegion(geoData)) {
         return buildResult('french-countryside', 2, 'US Eastern/Midwest default');
       }
-      return buildResult('arid', 2, 'US country default');
+      return buildResult('arid', 2, 'US American West default');
     }
 
     return buildResult(COUNTRY_DEFAULT_SCENERY[cc], 2, `${cc} country default`);

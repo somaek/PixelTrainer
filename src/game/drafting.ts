@@ -923,6 +923,94 @@ export function getDesignatedControllingPacerIdsForGroup(
 }
 
 /**
+ * Clears a player's bottom-channel rotate-off state atomically so `pacelinePhase`
+ * and `playerRotateOffTimer` never drift out of sync.
+ */
+function clearPlayerRotateOffState(
+  rider: RiderState,
+  nextPhase: 'solo' | 'following'
+): void {
+  rider.playerRotateOffTimer = 0;
+  rider.rotatingTimer = 0;
+  rider.pacelinePhase = nextPhase;
+  rider.pacelineLaneTarget = 0.0;
+}
+
+/**
+ * Returns true when a rotating-off player has already dropped cleanly behind the
+ * last in-line rider of their group and the center channel is clear to merge back.
+ */
+function isPlayerClearBehindPackForMerge(
+  player: RiderState,
+  groupRiders: RiderState[]
+): boolean {
+  const otherInLine = groupRiders.filter(
+    (o) =>
+      o.id !== player.id &&
+      !o.hasFinished &&
+      o.pacelinePhase !== 'rotating-off' &&
+      o.targetRole !== 'attack' &&
+      o.targetRole !== 'bridge' &&
+      o.targetRole !== 'follow-attack'
+  );
+  if (otherInLine.length === 0) {
+    return true;
+  }
+  const tailDistance = otherInLine.reduce(
+    (minDist, o) => Math.min(minDist, o.distance),
+    Infinity
+  );
+  return (
+    player.distance <= tailDistance - 1.5 &&
+    canSafelyMergeToCenter(player, groupRiders)
+  );
+}
+
+/**
+ * Advances or exits a player's bottom-channel rotate-off state across any group size.
+ * Returns true while still holding the bottom channel, or false once merged to center.
+ */
+function stepPlayerRotateOffState(
+  rider: RiderState,
+  groupRiders: RiderState[],
+  dtSeconds: number,
+  newlyRotatedId: string | null
+): boolean {
+  if (!rider.isPlayer) return false;
+  const hasActiveTimer = (rider.playerRotateOffTimer ?? 0) > 0;
+  const isRotatingPhase = rider.pacelinePhase === 'rotating-off';
+  if (!hasActiveTimer && !isRotatingPhase) return false;
+
+  if (groupRiders.length < 2) {
+    clearPlayerRotateOffState(rider, 'solo');
+    return false;
+  }
+
+  if (rider.id === newlyRotatedId) {
+    rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], groupRiders);
+    return true;
+  }
+
+  if (isPlayerClearBehindPackForMerge(rider, groupRiders)) {
+    clearPlayerRotateOffState(rider, 'following');
+    return false;
+  }
+
+  rider.pacelinePhase = 'rotating-off';
+  rider.rotatingTimer = (rider.rotatingTimer || 0) + dtSeconds;
+  const remaining = Math.max(0, (rider.playerRotateOffTimer ?? 5.0) - dtSeconds);
+  rider.playerRotateOffTimer = remaining;
+
+  if (remaining <= 0) {
+    clearPlayerRotateOffState(rider, 'following');
+    return false;
+  }
+
+  rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], groupRiders);
+  return true;
+}
+
+/**
  * Updates the explicit turn order, pull timer, lane positions, and group cooperation harmony for all peloton pacelines.
  * Enforces dynamic pull cadence (4s small breaks, 6s medium, 8s large peloton), 2.0s Z1 drop-backs,
  * lateral lane swing out to road shoulder, and group harmony metric.
@@ -946,8 +1034,11 @@ export function updateGroupPacelines(
     }
     const groupRiders = lookup.groupRidersByIdx[gIdx];
     if (groupRiders.length < 2) {
-      // Solo rider or empty group: reset paceline state
+      // Solo rider or empty group: reset paceline state and clear any active rotate-off timer
       for (const r of groupRiders) {
+        if (r.isPlayer && ((r.playerRotateOffTimer ?? 0) > 0 || r.pacelinePhase === 'rotating-off')) {
+          clearPlayerRotateOffState(r, 'solo');
+        }
         if (r.targetRole === 'attack' || r.targetRole === 'bridge' || r.targetRole === 'follow-attack') continue;
         r.pacelinePhase = 'solo';
         r.pacelineLaneTarget = 0.0;
@@ -1147,6 +1238,13 @@ export function updateGroupPacelines(
     // If fewer than 2 riders in rotation, keep active puller steady on front without shoulder swings
     if (pacelineRiders.length < 2) {
       for (const r of groupRiders) {
+        if (
+          r.isPlayer &&
+          (r.pacelinePhase === 'rotating-off' || (r.playerRotateOffTimer ?? 0) > 0)
+        ) {
+          stepPlayerRotateOffState(r, groupRiders, dtSeconds, null);
+          continue;
+        }
         if (isSquadOrderManagedDom(r)) {
           continue;
         }
@@ -1416,27 +1514,18 @@ export function updateGroupPacelines(
     const targetDropSpeed = Math.max(5.0, group.avgSpeed - (2.0 / 3.6)); // 2 km/h slower (0.556 m/s)
 
     for (const r of groupRiders) {
+      if (
+        r.isPlayer &&
+        (r.pacelinePhase === 'rotating-off' || (r.playerRotateOffTimer ?? 0) > 0) &&
+        (isManuallyPacedPlayer(r) || (r.playerRotateOffTimer ?? 0) > 0)
+      ) {
+        // Human / trainer-controlled player rotating off in the bottom channel for up to 5s:
+        // Never clamp or overwrite r.speed! Hold bottom lane until 5s expires, solo, or clear behind pack.
+        stepPlayerRotateOffState(r, groupRiders, dtSeconds, newlyRotatedId);
+        continue;
+      }
+
       if (r.pacelinePhase === 'rotating-off') {
-        if (r.isPlayer && (isManuallyPacedPlayer(r) || (r.playerRotateOffTimer ?? 0) > 0)) {
-          // Human / trainer-controlled player rotating off in the bottom channel for 5s:
-          // Never clamp or overwrite r.speed! Only hold the bottom lane (+0.68 / +0.70) while timer counts down.
-          if (r.id === newlyRotatedId) {
-            r.pacelineLaneTarget = pickClearLaneOffset(r, [0.70, 0.55, 0.42], groupRiders);
-            continue;
-          }
-          r.rotatingTimer = (r.rotatingTimer || 0) + dtSeconds;
-          const remaining = Math.max(0, (r.playerRotateOffTimer ?? 5.0) - dtSeconds);
-          r.playerRotateOffTimer = remaining;
-          if (remaining <= 0) {
-            r.pacelinePhase = 'following';
-            r.rotatingTimer = 0;
-            r.playerRotateOffTimer = 0;
-            r.pacelineLaneTarget = 0.0;
-          } else {
-            r.pacelineLaneTarget = pickClearLaneOffset(r, [0.70, 0.55, 0.42], groupRiders);
-          }
-          continue;
-        }
 
         if (r.id === newlyRotatedId) {
           // Just completed turn and swung to clearest shoulder on this tick; begins drop-back
@@ -2956,8 +3045,12 @@ export function updateTacticalLanes(
       rider.isPlayer &&
       (rider.pacelinePhase === 'rotating-off' || (rider.playerRotateOffTimer ?? 0) > 0)
     ) {
-      // Hold bottom-channel drop-back lane (+0.68 / +0.70) while player is rotating off for 5s
-      rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], localPeers);
+      if (myGroupRiders.length < 2) {
+        clearPlayerRotateOffState(rider, 'solo');
+      } else {
+        // Hold bottom-channel drop-back lane (+0.68 / +0.70) while player is rotating off
+        rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], localPeers);
+      }
     } else if (
       rider.controlMode === 'manual' ||
       (rider.isTrainerControlled && !rider.followTargetId)
@@ -2998,7 +3091,7 @@ export function updateTacticalLanes(
         myGroupIdx >= 0 ? groupPaceByIdx[myGroupIdx] : (rider.speed || 10.0);
 
       const desiredLane = rider.pacelineLaneTarget ?? 0;
-      const isSquadEscort = Boolean(rider.isUserTeam && rider.stageJob?.startsWith('protect-'));
+      const isSquadEscort = Boolean(!rider.isPlayer && rider.isUserTeam && rider.stageJob?.startsWith('protect-'));
       const leaderPullingDomsAhead =
         rider.targetRole === 'draft'
           ? getActiveTeamPullingDomsInGroup(rider, myGroupRiders)

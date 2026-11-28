@@ -21,7 +21,7 @@ import { updateAiRiderDecisions } from './ai.ts';
 import { buildRouteFromSectors, setActiveRoute } from './track.ts';
 import { partitionPelotonGroups } from './drafting.ts';
 import {
-  TOUR_DE_KYUSHU_PRESET,
+  TOUR_DE_FRANCE_FEMMES_2026_PRESET,
   buildMidStageSnapshot,
   createTourLockedRosterFromTeamSelection,
   instantiateStagePelotonFromRoster,
@@ -245,7 +245,7 @@ test('Mid-stage Save & Resume preserves switched focusedRiderId and custom teamS
 
   const saveData: StageRaceSaveData = {
     version: 1,
-    tour: TOUR_DE_KYUSHU_PRESET,
+    tour: TOUR_DE_FRANCE_FEMMES_2026_PRESET,
     currentStageIndex: 0,
     phase: 'mid-stage',
     playerRiderId: selection.riderIds[0],

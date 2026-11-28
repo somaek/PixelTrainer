@@ -24,6 +24,9 @@ import {
   TeamOrder,
   TourDivision,
   TourStageResult,
+  TrainerHistoryReceipt,
+  TrainerRaceMakeup,
+  TrainerRaceRecord,
   UserPowerProfile,
 } from './game/types.ts';
 import {
@@ -119,7 +122,11 @@ import {
   stepBreakawayCoopSession,
 } from './game/breakawayCoop.ts';
 import {
+  TargetMeterSmootherState,
+  createTargetMeterSmootherState,
   evaluatePlayerPullAndMeterState,
+  evaluateSmoothedPlayerPullAndMeterState,
+  resetTargetMeterSmootherState,
   stepPlayerPullInZoneStats,
   triggerPlayerRotateOff,
 } from './game/playerPullRotation.ts';
@@ -139,6 +146,7 @@ import { TrainerSetupModal } from './components/TrainerSetupModal.tsx';
 import { StartLinePairingModal } from './components/StartLinePairingModal.tsx';
 import { SavedRidesModal } from './components/SavedRidesModal.tsx';
 import { RiderDatabaseModal } from './components/RiderDatabaseModal.tsx';
+import { TrainerRaceHistoryModal } from './components/TrainerRaceHistoryModal.tsx';
 import {
   getSingleRaceNextStepAfterConditions,
   PendingRideLaunch,
@@ -242,6 +250,18 @@ import {
   SavedSingleRideData,
   saveSingleRideEvent,
 } from './game/savedEvents.ts';
+import {
+  appendTrainerRaceRecord,
+  buildSingleRaceHistoryRecord,
+  buildTourOverallHistoryRecord,
+  buildTourStageHistoryRecord,
+  computeCareerPalmares,
+  deleteTrainerRaceRecord,
+  importTrainerHistoryJson,
+  loadTrainerRaceHistory,
+  shouldLogTrainerRace,
+  updateTrainerRaceNote,
+} from './game/trainerRaceHistory.ts';
 
 type GameState = 'title' | 'playing' | 'paused' | 'gameover';
 type WizardFlow = 'none' | 'single-race' | 'stage-race' | 'training-ride';
@@ -379,6 +399,17 @@ export default function App() {
   const [pendingRideLaunch, setPendingRideLaunch] = useState<PendingRideLaunch | null>(null);
   const pendingBriefingSnapshotRef = useRef<BriefingContext | null>(null);
   const [isSavedRidesModalOpen, setIsSavedRidesModalOpen] = useState<boolean>(false);
+  const [isRaceHistoryOpen, setIsRaceHistoryOpen] = useState<boolean>(false);
+  const [raceHistoryInitialRecordId, setRaceHistoryInitialRecordId] = useState<string | null>(null);
+  const [trainerRaceHistory, setTrainerRaceHistory] = useState<TrainerRaceRecord[]>(() =>
+    loadTrainerRaceHistory()
+  );
+  const [latestHistoryReceipt, setLatestHistoryReceipt] = useState<TrainerHistoryReceipt | null>(
+    null
+  );
+  const raceSessionIdRef = useRef<string>(`race-${Date.now()}`);
+  const trainerUsedInSessionRef = useRef<boolean>(false);
+  const historyLoggedSessionIdsRef = useRef<Set<string>>(new Set());
   const [isTrainingCourseOverrideOpen, setIsTrainingCourseOverrideOpen] = useState<boolean>(false);
   const [briefingContext, setBriefingContext] = useState<BriefingContext | null>(null);
   const singleTeamSelectionRef = useRef<StageRaceTeamSelection | null>(null);
@@ -592,6 +623,9 @@ export default function App() {
   }, []);
 
   const powerSamplesRef = useRef<PowerSample[]>([]);
+  const targetMeterSmootherRef = useRef<TargetMeterSmootherState>(
+    createTargetMeterSmootherState()
+  );
   const [isTrainerSetupOpen, setIsTrainerSetupOpen] = useState<boolean>(false);
 
   // 1Hz Garmin FIT Activity Recorder + localStorage Backup Recovery
@@ -641,13 +675,16 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
 
-  // Active Course Route State (persisted in localStorage, defaulting to official GPX courses)
+  // Active Course Route State (persisted in localStorage, defaulting to shipped courses in src/courses)
   const [activeRoute, setActiveRouteState] = useState<CourseRoute>(() => {
     try {
       const saved = localStorage.getItem(ACTIVE_ROUTE_STORAGE_KEY);
       if (saved) {
         const parsed: unknown = JSON.parse(saved);
-        if (isValidCourseRoute(parsed)) {
+        if (
+          isValidCourseRoute(parsed) &&
+          (parsed.isCustom || DEFAULT_GPX_ROUTES.some((r) => r.id === parsed.id))
+        ) {
           setActiveRoute(parsed);
           return parsed;
         }
@@ -1137,10 +1174,15 @@ export default function App() {
       setSelectedRiderId(player.id);
       resetSmoothedTilt();
       powerSamplesRef.current = [];
+      resetTargetMeterSmootherState(targetMeterSmootherRef.current);
+      raceSessionIdRef.current = `single-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      trainerUsedInSessionRef.current = isTrainerConnectedAtStart;
+      setLatestHistoryReceipt(null);
       startFitRecordingForRide(route, player.name);
       setPendingRideLaunch(null);
       pendingBriefingSnapshotRef.current = null;
       setIsSavedRidesModalOpen(false);
+      setIsRaceHistoryOpen(false);
       setIsTrainingCourseOverrideOpen(false);
       setWizardFlow('none');
       setWizardStep('none');
@@ -1274,11 +1316,18 @@ export default function App() {
         setSelectedRiderId(player.id);
         resetSmoothedTilt();
         powerSamplesRef.current = [];
+        resetTargetMeterSmootherState(targetMeterSmootherRef.current);
+        raceSessionIdRef.current = `stage-${saveData.tourRunId || saveData.tour.id}-s${stage.stageNumber}-${Date.now()}`;
+        trainerUsedInSessionRef.current = Boolean(
+          isTrainerConnectedOnResume || snap.usedTrainerInStage
+        );
+        setLatestHistoryReceipt(null);
         startFitRecordingForRide(route, player.name);
         activeSavedSingleRideIdRef.current = null;
         setPendingRideLaunch(null);
         pendingBriefingSnapshotRef.current = null;
         setIsSavedRidesModalOpen(false);
+        setIsRaceHistoryOpen(false);
         setIsTrainingCourseOverrideOpen(false);
         setWizardFlow('none');
         setWizardStep('none');
@@ -1306,9 +1355,13 @@ export default function App() {
 
       // Persist chosen stage jobs and mark stage live
       const saveDivision = inferTourDivision(saveData);
+      const resolvedTourRunId =
+        saveData.tourRunId ||
+        `tour-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const persistedStageSave: StageRaceSaveData = {
         ...saveData,
         division: saveDivision,
+        tourRunId: resolvedTourRunId,
         phase: 'mid-stage',
         pendingStageJobs: userJobsToApply,
         midStageSnapshot: undefined,
@@ -1409,11 +1462,16 @@ export default function App() {
       setSelectedRiderId(player.id);
       resetSmoothedTilt();
       powerSamplesRef.current = [];
+      resetTargetMeterSmootherState(targetMeterSmootherRef.current);
+      raceSessionIdRef.current = `stage-${resolvedTourRunId}-s${stage.stageNumber}-${Date.now()}`;
+      trainerUsedInSessionRef.current = isTrainerConnectedOnStage;
+      setLatestHistoryReceipt(null);
       startFitRecordingForRide(route, player.name);
       activeSavedSingleRideIdRef.current = null;
       setPendingRideLaunch(null);
       pendingBriefingSnapshotRef.current = null;
       setIsSavedRidesModalOpen(false);
+      setIsRaceHistoryOpen(false);
       setIsTrainingCourseOverrideOpen(false);
       setWizardFlow('none');
       setWizardStep('none');
@@ -1587,6 +1645,7 @@ export default function App() {
         commentary: simRef.current.commentary,
         riders: simRef.current.riders,
         yellCooldownSec: simRef.current.yellCooldownSec,
+        usedTrainerInStage: trainerUsedInSessionRef.current,
       });
       updatedSave = {
         ...active,
@@ -1652,6 +1711,7 @@ export default function App() {
       commentary: simRef.current.commentary,
       riders,
       yellCooldownSec: simRef.current.yellCooldownSec,
+      usedTrainerInStage: trainerUsedInSessionRef.current,
     });
 
     const rideId = activeSavedSingleRideIdRef.current || `ride-${Date.now()}`;
@@ -1726,10 +1786,29 @@ export default function App() {
     const nextStageIndex = stageIdx + 1;
     const isFinalTourStage = nextStageIndex >= active.tour.stages.length;
     const saveDivision = inferTourDivision(active);
+    const resolvedTourRunId =
+      active.tourRunId || `tour-${active.tour.id}-${active.updatedAt || Date.now()}`;
+    const playerRider =
+      simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+    const usedTrainerOnStage = Boolean(
+      trainerUsedInSessionRef.current || bleStateRef.current.trainerStatus === 'connected'
+    );
+    const playerFinishedStage = Boolean(
+      playerRider?.hasFinished || simRef.current.finishers.some((f) => f.isPlayer)
+    );
+    const shouldLogStage = shouldLogTrainerRace({
+      usedTrainer: usedTrainerOnStage,
+      isGroupRide: false,
+      playerHasFinished: playerFinishedStage,
+    });
+    const nextTrainerStagesCompleted =
+      (active.trainerStagesCompleted ?? 0) + (shouldLogStage ? 1 : 0);
 
     const nextSave: StageRaceSaveData = {
       ...active,
       division: saveDivision,
+      tourRunId: resolvedTourRunId,
+      trainerStagesCompleted: nextTrainerStagesCompleted,
       currentStageIndex: nextStageIndex,
       phase: isFinalTourStage ? 'completed' : 'between-stages',
       riderStats: updatedStats,
@@ -1744,9 +1823,157 @@ export default function App() {
     setActiveTourSave(res.saved);
     setPendingTourStageResult(stageResult);
     flushFitBackupToStorage();
-    setFitSummary(fitRecorderRef.current.getSummary());
+    const latestFit = fitRecorderRef.current.getSummary();
+    setFitSummary(latestFit);
+
+    if (shouldLogStage && playerRider) {
+      const stageHistoryId = `${resolvedTourRunId}-stage-${stageResult.stageNumber}`;
+      if (!historyLoggedSessionIdsRef.current.has(stageHistoryId)) {
+        historyLoggedSessionIdsRef.current.add(stageHistoryId);
+        const stageRecord = buildTourStageHistoryRecord({
+          sessionId: stageHistoryId,
+          tourRunId: resolvedTourRunId,
+          saveData: res.saved,
+          stageResult,
+          stageRoute,
+          player: playerRider,
+          allRiders: simRef.current.riders,
+          fitSummary: latestFit,
+          trainerName: bleStateRef.current.trainerName,
+          userCpWatts: userPowerProfileRef.current.userCpWatts,
+        });
+        const stageAppend = appendTrainerRaceRecord(stageRecord);
+        let latestRecords = stageAppend.records;
+        let tourOverallRecordId: string | undefined;
+
+        if (isFinalTourStage && nextTrainerStagesCompleted > 0) {
+          const linkedStages = latestRecords.filter(
+            (r) => r.eventKind === 'tour-stage' && r.tourRunId === resolvedTourRunId
+          );
+          const overallRecord = buildTourOverallHistoryRecord({
+            tourRunId: resolvedTourRunId,
+            saveData: res.saved,
+            linkedStageRecords: linkedStages,
+            trainerName: bleStateRef.current.trainerName,
+            userCpWatts: userPowerProfileRef.current.userCpWatts,
+          });
+          const overallAppend = appendTrainerRaceRecord(overallRecord);
+          latestRecords = overallAppend.records;
+          tourOverallRecordId = overallRecord.id;
+        }
+
+        setTrainerRaceHistory(latestRecords);
+        setLatestHistoryReceipt({
+          recordId: stageRecord.id,
+          eventKind: tourOverallRecordId ? 'tour-overall' : 'tour-stage',
+          courseName: stageRecord.courseName,
+          ...(tourOverallRecordId ? { tourOverallRecordId } : {}),
+          prDelta: stageAppend.prDelta,
+        });
+      }
+    } else {
+      setLatestHistoryReceipt(null);
+    }
+
     setGameState('gameover');
   }, [flushFitBackupToStorage]);
+
+  const recordCompletedSingleRaceIfTrainer = useCallback(
+    (latestFitSummary?: FitSummaryStats) => {
+      const riders = simRef.current.riders;
+      const player = riders.find((r) => r.isPlayer) || riders[0];
+      if (!player) {
+        setLatestHistoryReceipt(null);
+        return;
+      }
+
+      const isGroupRide =
+        isGroupRideRider(player) || activeRideMakeupRef.current === 'group-ride';
+      const usedTrainer = Boolean(
+        trainerUsedInSessionRef.current || bleStateRef.current.trainerStatus === 'connected'
+      );
+      const playerFinished = Boolean(
+        player.hasFinished || simRef.current.finishers.some((f) => f.isPlayer)
+      );
+
+      if (
+        !shouldLogTrainerRace({
+          usedTrainer,
+          isGroupRide,
+          playerHasFinished: playerFinished,
+        })
+      ) {
+        setLatestHistoryReceipt(null);
+        return;
+      }
+
+      const sessionId = raceSessionIdRef.current;
+      if (historyLoggedSessionIdsRef.current.has(sessionId)) {
+        return;
+      }
+      historyLoggedSessionIdsRef.current.add(sessionId);
+
+      const liveRoute = getActiveRoute();
+      const rawMakeup = activeRideMakeupRef.current;
+      const normalizedMakeup: TrainerRaceMakeup =
+        rawMakeup === 'group-ride' ? 'team' : rawMakeup;
+      const resolvedDivision: TourDivision =
+        singleTeamSelectionRef.current?.division ||
+        worldChampSelectionRef.current?.division ||
+        inferDivisionFromRiderId(player.id);
+
+      const record = buildSingleRaceHistoryRecord({
+        sessionId,
+        division: resolvedDivision,
+        raceMakeup: normalizedMakeup,
+        difficulty: simRef.current.difficulty || difficulty,
+        route: liveRoute,
+        player,
+        allRiders: riders,
+        finishers: simRef.current.finishers,
+        elapsedSeconds: simRef.current.elapsedSeconds,
+        fitSummary: latestFitSummary ?? fitRecorderRef.current.getSummary(),
+        trainerName: bleStateRef.current.trainerName,
+        userCpWatts: userPowerProfileRef.current.userCpWatts,
+      });
+
+      const appended = appendTrainerRaceRecord(record);
+      setTrainerRaceHistory(appended.records);
+      setLatestHistoryReceipt({
+        recordId: record.id,
+        eventKind: 'single-race',
+        courseName: record.courseName,
+        prDelta: appended.prDelta,
+      });
+    },
+    [tourDivision, difficulty]
+  );
+
+  const handleOpenRaceHistory = useCallback((recordId?: string) => {
+    setRaceHistoryInitialRecordId(recordId ?? null);
+    setIsRaceHistoryOpen(true);
+  }, []);
+
+  const handleUpdateRaceHistoryNote = useCallback((recordId: string, notes: string) => {
+    setTrainerRaceHistory(updateTrainerRaceNote(recordId, notes));
+  }, []);
+
+  const handleDeleteRaceHistoryRecord = useCallback((recordId: string) => {
+    setTrainerRaceHistory(deleteTrainerRaceRecord(recordId));
+  }, []);
+
+  const handleImportRaceHistoryJson = useCallback((rawText: string) => {
+    const res = importTrainerHistoryJson(rawText);
+    if (res.ok) {
+      setTrainerRaceHistory(res.records);
+    }
+    return {
+      ok: res.ok,
+      added: res.added,
+      skipped: res.skipped,
+      error: res.error,
+    };
+  }, []);
 
   const handleStartNextTourStage = useCallback(() => {
     const active = activeTourSaveRef.current;
@@ -1893,8 +2120,15 @@ export default function App() {
       setSelectedRiderId(player.id);
       resetSmoothedTilt();
       powerSamplesRef.current = [];
+      resetTargetMeterSmootherState(targetMeterSmootherRef.current);
+      raceSessionIdRef.current = `single-${ride.id}-${Date.now()}`;
+      trainerUsedInSessionRef.current = Boolean(
+        isTrainerConnectedOnResume || ride.snapshot.usedTrainerInStage
+      );
+      setLatestHistoryReceipt(null);
       startFitRecordingForRide(ride.route, player.name);
       setIsSavedRidesModalOpen(false);
+      setIsRaceHistoryOpen(false);
       setPendingRideLaunch(null);
       pendingBriefingSnapshotRef.current = null;
       setIsTrainingCourseOverrideOpen(false);
@@ -2326,7 +2560,13 @@ export default function App() {
   // Keyboard shortcut listener (1-4 mapped to Team Orders; always 1x real-time simulation)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -2336,6 +2576,7 @@ export default function App() {
           !briefingContext &&
           !pendingRideLaunch &&
           !isSavedRidesModalOpen &&
+          !isRaceHistoryOpen &&
           !isRouteEditorOpen &&
           !isStandaloneRosterOpen &&
           !isStandaloneRouteSelectOpen &&
@@ -2438,6 +2679,7 @@ export default function App() {
     briefingContext,
     pendingRideLaunch,
     isSavedRidesModalOpen,
+    isRaceHistoryOpen,
     isRouteEditorOpen,
     isStandaloneRosterOpen,
     isStandaloneRouteSelectOpen,
@@ -2470,6 +2712,9 @@ export default function App() {
       const isTrainerConnectedNow = bleStateRef.current.trainerStatus === 'connected';
 
       if (gameState === 'playing') {
+        if (isTrainerConnectedNow) {
+          trainerUsedInSessionRef.current = true;
+        }
         const realFrameDt = Math.min(0.25, rawDt);
         if (simRef.current.activeRadioAnnouncements.length > 0 && realFrameDt > 0) {
           simRef.current.activeRadioAnnouncements = tickRadioAnnouncements(
@@ -2575,7 +2820,8 @@ export default function App() {
                     ),
                   })
                 : null;
-            const simMeter = evaluatePlayerPullAndMeterState({
+            const simMeter = evaluateSmoothedPlayerPullAndMeterState({
+              smoother: targetMeterSmootherRef.current,
               player: simPlayerForPull,
               allRiders: riders,
               groups,
@@ -2584,6 +2830,11 @@ export default function App() {
               domestiqueDsOrder: simDomestiqueDsOrder,
               isNeutralized: isNeutralizedNow,
               fallbackRealWatts: isTrainerConnectedNow ? bleStateRef.current.rawPowerWatts : undefined,
+              rawLiveRealWattsForBuffer: isTrainerConnectedNow
+                ? bleStateRef.current.rawPowerWatts
+                : undefined,
+              dtSeconds: simDt,
+              timestampMs: performance.now(),
             });
             stepPlayerPullInZoneStats(simPlayerForPull, simMeter, simDt);
           }
@@ -3330,7 +3581,9 @@ export default function App() {
                 activeSavedSingleRideIdRef.current = null;
               }
               flushFitBackupToStorage();
-              setFitSummary(fitRecorderRef.current.getSummary());
+              const latestFit = fitRecorderRef.current.getSummary();
+              setFitSummary(latestFit);
+              recordCompletedSingleRaceIfTrainer(latestFit);
               setGameState('gameover');
             }
             break;
@@ -3886,6 +4139,7 @@ export default function App() {
                               ),
                             })
                           : null;
+                      const meterSmoother = targetMeterSmootherRef.current;
                       const leftPullMeter = evaluatePlayerPullAndMeterState({
                         player: activePlayerForMeter,
                         allRiders: allRidersState,
@@ -3895,6 +4149,11 @@ export default function App() {
                         domestiqueDsOrder: dsOrderForMeter,
                         isNeutralized: !isGroupRideRider(activePlayerForMeter) && paceCarState.active,
                         fallbackRealWatts: isBleTrainerLive ? bleState.rawPowerWatts : undefined,
+                        smoothedLiveRealWatts: meterSmoother.latestLiveReal5s ?? undefined,
+                        smoothedTargetProWatts:
+                          meterSmoother.wasVisible && meterSmoother.smoothedTargetProWatts !== null
+                            ? meterSmoother.smoothedTargetProWatts
+                            : undefined,
                       });
                       return (
                         <TargetWattageMeterHud
@@ -4095,7 +4354,9 @@ export default function App() {
                                 activeSavedSingleRideIdRef.current = null;
                               }
                               flushFitBackupToStorage();
-                              setFitSummary(fitRecorderRef.current.getSummary());
+                              const latestFit = fitRecorderRef.current.getSummary();
+                              setFitSummary(latestFit);
+                              recordCompletedSingleRaceIfTrainer(latestFit);
                               setGameState('gameover');
                             }
                           }}
@@ -4223,6 +4484,7 @@ export default function App() {
                       ),
                     })
                   : null;
+              const meterSmootherForOverlay = targetMeterSmootherRef.current;
               const pullMeterState = evaluatePlayerPullAndMeterState({
                 player: activePlayerRider,
                 allRiders: allRidersState,
@@ -4233,6 +4495,12 @@ export default function App() {
                 isNeutralized: !isGroupRideRider(activePlayerRider) && paceCarState.active,
                 fallbackRealWatts:
                   bleState.trainerStatus === 'connected' ? bleState.rawPowerWatts : undefined,
+                smoothedLiveRealWatts: meterSmootherForOverlay.latestLiveReal5s ?? undefined,
+                smoothedTargetProWatts:
+                  meterSmootherForOverlay.wasVisible &&
+                  meterSmootherForOverlay.smoothedTargetProWatts !== null
+                    ? meterSmootherForOverlay.smoothedTargetProWatts
+                    : undefined,
               });
               return (
                 <>
@@ -4392,6 +4660,7 @@ export default function App() {
         !briefingContext &&
         !pendingRideLaunch &&
         !isSavedRidesModalOpen &&
+        !isRaceHistoryOpen &&
         !isRouteEditorOpen &&
         !isStandaloneRosterOpen &&
         !isStandaloneRouteSelectOpen &&
@@ -4399,6 +4668,7 @@ export default function App() {
           const activeSavedToursCount =
             (savedToursByDivision.mens && savedToursByDivision.mens.phase !== 'completed' ? 1 : 0) +
             (savedToursByDivision.womens && savedToursByDivision.womens.phase !== 'completed' ? 1 : 0);
+          const careerSummary = computeCareerPalmares(trainerRaceHistory);
           return (
             <TitleHomeScreen
               tourDivision={tourDivision}
@@ -4430,9 +4700,27 @@ export default function App() {
               userPowerProfile={userPowerProfile}
               bleState={bleState}
               onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+              onOpenRaceHistory={() => handleOpenRaceHistory()}
+              trainerHistoryCount={careerSummary.totalRaces}
+              trainerHistoryWins={careerSummary.wins}
             />
           );
         })()}
+
+      {/* Trainer Race History & Career Palmares Modal */}
+      <TrainerRaceHistoryModal
+        isOpen={isRaceHistoryOpen}
+        records={trainerRaceHistory}
+        initialRecordId={raceHistoryInitialRecordId}
+        onUpdateNote={handleUpdateRaceHistoryNote}
+        onDeleteRecord={handleDeleteRaceHistoryRecord}
+        onImportJsonText={handleImportRaceHistoryJson}
+        onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+        onClose={() => {
+          setIsRaceHistoryOpen(false);
+          setRaceHistoryInitialRecordId(null);
+        }}
+      />
 
       {/* Continue Saved Ride & Events Modal */}
       <SavedRidesModal
@@ -5255,6 +5543,8 @@ export default function App() {
           onSaveAndExitToTitle={handleSaveAndExitTour}
           fitSummary={fitSummary}
           onDownloadFit={handleDownloadActiveFit}
+          trainerHistoryReceipt={latestHistoryReceipt}
+          onOpenRaceHistory={handleOpenRaceHistory}
           onOpenStageRaceEditor={() => {
             activeTourSaveRef.current = null;
             setActiveTourSave(null);
@@ -5301,6 +5591,8 @@ export default function App() {
           finishers={finishersState}
           fitSummary={fitSummary}
           onDownloadFit={handleDownloadActiveFit}
+          trainerHistoryReceipt={latestHistoryReceipt}
+          onOpenRaceHistory={handleOpenRaceHistory}
           onClose={() => setGameState('playing')}
           onReturnToTitle={() => {
             setGameState('title');

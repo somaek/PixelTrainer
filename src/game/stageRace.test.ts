@@ -6,17 +6,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import fs from 'node:fs';
-import path from 'node:path';
 import {
-  TOUR_DE_GYEONGNAM_PRESET,
-  CRO_RACE_2026_PRESET,
-  TOUR_OF_POYANG_2026_PRESET,
-  TOUR_OF_POLAND_2026_PRESET,
-  TOUR_DE_KYUSHU_PRESET,
   TOUR_DE_FRANCE_FEMMES_2026_PRESET,
   STAGE_RACE_PRESETS,
-  buildCourseRouteFromGpxXml,
+  getDefaultTourPresetForDivision,
   KOM_POINTS_BY_CATEGORY,
   SPRINT_BANNER_POINTS,
   SPRINT_BANNER_TIME_BONUSES,
@@ -67,119 +60,24 @@ function createMemoryStorage(): StorageLike {
   };
 }
 
-test('TOUR_DE_KYUSHU_PRESET contains the 3 official 2026 Kyushu GPX stages in order', () => {
-  assert.equal(TOUR_DE_KYUSHU_PRESET.stages.length, 3);
-  assert.equal(
-    TOUR_DE_KYUSHU_PRESET.stages[0].gpxUrl,
-    'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/Tour%20de%20Kyushu%20Stage%201%20%202026%20SAGA-FUKUOKA.gpx'
-  );
-  assert.equal(
-    TOUR_DE_KYUSHU_PRESET.stages[1].gpxUrl,
-    'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/Tour%20de%20Kyushu%20Stage%202%20%202026%20OITA-KUMAMOTO%20.gpx'
-  );
-  assert.equal(
-    TOUR_DE_KYUSHU_PRESET.stages[2].gpxUrl,
-    'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/Tour%20de%20Kyushu%20Stage%203%20%202026%20MIYAZAKI%20NICHINAN.gpx'
-  );
-});
-
-test('TOUR_DE_FRANCE_FEMMES_2026_PRESET contains all 9 official TDFF26 GPX stages in order and registers in STAGE_RACE_PRESETS', () => {
+test('STAGE_RACE_PRESETS auto-discovers shipped .stage-race.json files from src/courses with pre-baked stage routes', () => {
+  assert.ok(STAGE_RACE_PRESETS.length >= 1, 'Should discover shipped stage races from src/courses');
+  const tdffEntry = STAGE_RACE_PRESETS.find((p) => p.id === 'tour-de-france-femmes-2026');
+  assert.ok(tdffEntry, 'Should discover tour-de-france-femmes-2026.stage-race.json');
   assert.equal(TOUR_DE_FRANCE_FEMMES_2026_PRESET.id, 'tour-de-france-femmes-2026');
   assert.equal(TOUR_DE_FRANCE_FEMMES_2026_PRESET.stages.length, 9);
+
   for (let i = 0; i < 9; i++) {
     const st = TOUR_DE_FRANCE_FEMMES_2026_PRESET.stages[i];
     assert.equal(st.stageNumber, i + 1);
     assert.equal(st.id, `tdff26-s${i + 1}`);
-    assert.equal(
-      st.gpxUrl,
-      `https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%20${i + 1}.gpx`
-    );
+    assert.ok(st.route, `Stage ${st.stageNumber} must have its full pre-baked route embedded from JSON`);
+    assert.ok(st.route.totalDistanceKm > 15, `Stage ${st.stageNumber} route must have valid distance`);
+    assert.ok(st.route.sectors.length > 0, `Stage ${st.stageNumber} route must have sectors`);
   }
-  assert.equal(STAGE_RACE_PRESETS.length, 6);
-  assert.equal(STAGE_RACE_PRESETS[0].id, TOUR_DE_GYEONGNAM_PRESET.id);
-  assert.equal(STAGE_RACE_PRESETS[1].id, CRO_RACE_2026_PRESET.id);
-  assert.equal(STAGE_RACE_PRESETS[2].id, TOUR_OF_POYANG_2026_PRESET.id);
-  assert.equal(STAGE_RACE_PRESETS[3].id, TOUR_OF_POLAND_2026_PRESET.id);
-  assert.equal(STAGE_RACE_PRESETS[4].id, TOUR_DE_KYUSHU_PRESET.id);
-  assert.equal(STAGE_RACE_PRESETS[5].id, TOUR_DE_FRANCE_FEMMES_2026_PRESET.id);
-});
 
-test('CRO_RACE_2026_PRESET contains all 6 official 2026 Croatian GPX stages with commit-pinned URLs and local fallbacks', () => {
-  assert.equal(CRO_RACE_2026_PRESET.id, 'cro-race-2026');
-  assert.equal(CRO_RACE_2026_PRESET.stages.length, 6);
-  for (let i = 0; i < 6; i++) {
-    const st = CRO_RACE_2026_PRESET.stages[i];
-    assert.equal(st.stageNumber, i + 1);
-    assert.equal(st.id, `cro-race-s${i + 1}`);
-    assert.ok(st.gpxUrl?.includes('4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/'));
-    assert.ok(st.localGpxPath?.startsWith('/gpx/CRO Race 2026/'));
-    assert.ok(st.startLocation && st.finishLocation);
-  }
-  assert.equal(CRO_RACE_2026_PRESET.stages[2].isSummitFinish, true);
-});
-
-test('TOUR_OF_POYANG_2026_PRESET contains all 10 official 2026 Poyang GPX stages with valid local files and poyang theme', () => {
-  assert.equal(TOUR_OF_POYANG_2026_PRESET.id, 'tour-of-poyang-2026');
-  assert.equal(TOUR_OF_POYANG_2026_PRESET.stages.length, 10);
-  for (let i = 0; i < 10; i++) {
-    const st = TOUR_OF_POYANG_2026_PRESET.stages[i];
-    assert.equal(st.stageNumber, i + 1);
-    assert.equal(st.id, `poyang-s${i + 1}`);
-    assert.ok(
-      st.gpxUrl?.includes(
-        '4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/'
-      )
-    );
-    assert.ok(st.localGpxPath?.startsWith('/gpx/Tour of Poyang 2026/'));
-    assert.ok(st.startLocation && st.finishLocation);
-
-    const diskPath = path.join(process.cwd(), 'public', st.localGpxPath!.replace(/^\/+/, ''));
-    assert.ok(fs.existsSync(diskPath), `Missing local GPX file: ${diskPath}`);
-    const xml = fs.readFileSync(diskPath, 'utf8');
-    const built = buildCourseRouteFromGpxXml(xml, st.name, st.id, st.gpxUrl, {
-      rawName: st.name,
-      stageNumberHint: st.stageNumber,
-      classificationHint: 'stage-race',
-    });
-    assert.ok(built.totalDistanceKm > 15, `Stage ${st.stageNumber} distance too short`);
-    assert.equal(built.theme, 'poyang');
-    assert.ok(built.sectors.every((s) => s.theme === 'poyang'));
-  }
-  assert.equal(TOUR_OF_POYANG_2026_PRESET.stages[1].isSummitFinish, true);
-  assert.equal(TOUR_OF_POYANG_2026_PRESET.stages[1].finishLocation, 'Sanbaishan');
-});
-
-test('TOUR_OF_POLAND_2026_PRESET contains all 6 official Polish GPX stages with valid local files and poland theme', () => {
-  assert.equal(TOUR_OF_POLAND_2026_PRESET.id, 'tour-of-poland-2026');
-  assert.equal(TOUR_OF_POLAND_2026_PRESET.stages.length, 6);
-  for (let i = 0; i < 6; i++) {
-    const st = TOUR_OF_POLAND_2026_PRESET.stages[i];
-    assert.equal(st.stageNumber, i + 1);
-    assert.equal(st.id, `poland-s${i + 1}`);
-    assert.ok(
-      st.gpxUrl?.includes(
-        '4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/'
-      )
-    );
-    assert.ok(st.localGpxPath?.startsWith('/gpx/Tour of Poland/'));
-    assert.ok(st.startLocation && st.finishLocation);
-
-    const diskPath = path.join(process.cwd(), 'public', st.localGpxPath!.replace(/^\/+/, ''));
-    assert.ok(fs.existsSync(diskPath), `Missing local GPX file: ${diskPath}`);
-    const xml = fs.readFileSync(diskPath, 'utf8');
-    const built = buildCourseRouteFromGpxXml(xml, st.name, st.id, st.gpxUrl, {
-      rawName: st.name,
-      stageNumberHint: st.stageNumber,
-      classificationHint: 'stage-race',
-    });
-    assert.ok(built.totalDistanceKm > 25, `Stage ${st.stageNumber} distance too short`);
-    assert.equal(built.theme, 'poland');
-    assert.ok(built.sectors.every((s) => s.theme === 'poland'));
-  }
-  assert.equal(TOUR_OF_POLAND_2026_PRESET.stages[3].isSummitFinish, true);
-  assert.equal(TOUR_OF_POLAND_2026_PRESET.stages[3].finishLocation, 'Sosnówka');
-  assert.equal(TOUR_OF_POLAND_2026_PRESET.stages[5].isSummitFinish, true);
-  assert.equal(TOUR_OF_POLAND_2026_PRESET.stages[5].finishLocation, 'Sierockie');
+  const defaultWomens = getDefaultTourPresetForDivision('womens');
+  assert.equal(defaultWomens.id, 'tour-de-france-femmes-2026');
 });
 
 test('normalizeRouteBanners clamps bounds, sorts ascending, and deduplicates overlapping banners', () => {
@@ -471,8 +369,8 @@ test('saveStageRace and loadStageRace round-trip between-stages and mid-stage sn
   const saveData: StageRaceSaveData = {
     version: 1,
     tour: {
-      ...TOUR_DE_KYUSHU_PRESET,
-      stages: TOUR_DE_KYUSHU_PRESET.stages.map((s, i) =>
+      ...TOUR_DE_FRANCE_FEMMES_2026_PRESET,
+      stages: TOUR_DE_FRANCE_FEMMES_2026_PRESET.stages.map((s, i) =>
         i === 0 ? { ...s, route: customStageRoute } : s
       ),
     },

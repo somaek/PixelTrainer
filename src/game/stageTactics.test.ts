@@ -50,7 +50,7 @@ import {
   findClickedUserTeammateAtPoint,
 } from './pixelRenderer.ts';
 import {
-  TOUR_DE_KYUSHU_PRESET,
+  TOUR_DE_FRANCE_FEMMES_2026_PRESET,
   buildMidStageSnapshot,
   createTourLockedRosterFromTeamSelection,
   instantiateStagePelotonFromRoster,
@@ -314,7 +314,7 @@ test('Breakaway, Mark GC/KOM, Earn Sprint Points, and Mid-Stage Snapshot persist
   assert.equal(restoredL2.stageJob, 'earn-sprint-points');
   assert.equal(restoredBreakDom.stageJob, 'breakaway');
   assert.ok(restoredL2.gcRank && restoredL2.gcRank >= 1);
-  assert.ok(TOUR_DE_KYUSHU_PRESET.stages.length >= 1);
+  assert.ok(TOUR_DE_FRANCE_FEMMES_2026_PRESET.stages.length >= 1);
 });
 
 test('Domestique drop-back clears front riders of trailing group before pedaling normally and supports Protect L3', () => {

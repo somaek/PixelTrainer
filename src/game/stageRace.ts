@@ -51,6 +51,11 @@ import {
   resolveOsmRouteLocations,
   GpxContextHint,
 } from './gpxLocation.ts';
+import {
+  SHIPPED_COURSE_ROUTES,
+  SHIPPED_STAGE_RACE_PRESETS,
+} from './shippedCourses.ts';
+import { CLASSIC_ROUTE } from './track.ts';
 
 export const STAGE_RACE_SAVE_KEYS: Record<TourDivision, string> = {
   mens: 'velopixel_stage_race_save_v1',
@@ -350,8 +355,14 @@ export function resolveDefaultThemeForRouteContext(hints?: {
   if (/tdff|tour[\s_-]*de[\s_-]*france|ventoux|lausanne|gen[eè]ve|poligny|dijon|beaujolais|tournon|b[eé]doin|syens|aubonne|chapois|chiroubles|tou[eë]t/i.test(hay)) {
     return 'france';
   }
-  if (/al[\s_-]*ula|saudi|\buae\b|abu[\s_-]*dhabi|dubai|sharjah|jebel[\s_-]*hafeet|jebel[\s_-]*jais|\boman\b|muscat|qatar|doha|bahrain|neom|riyadh|diriyah|wadi[\s_-]*rum|petra|middle[\s_-]*east/i.test(hay)) {
-    return 'middleeast';
+  if (/colorado|front[\s_-]*range|boulder|denver|fort[\s_-]*collins|red[\s_-]*rocks|utah|salt[\s_-]*lake|park[\s_-]*city/i.test(hay)) {
+    return 'front-range';
+  }
+  if (/arizona|phoenix|tucson|scottsdale|sedona|sonoran|valley[\s_-]*of[\s_-]*the[\s_-]*sun|mount[\s_-]*lemmon|al[\s_-]*ula|saudi|\buae\b|abu[\s_-]*dhabi|dubai|sharjah|jebel[\s_-]*hafeet|jebel[\s_-]*jais|\boman\b|muscat|qatar|doha|bahrain|neom|riyadh|diriyah|wadi[\s_-]*rum|petra|middle[\s_-]*east/i.test(hay)) {
+    return 'desert';
+  }
+  if (/tour[\s_-]*down[\s_-]*under|adelaide|willunga|barossa|tanunda|stirling|mount[\s_-]*lofty|cadel[\s_-]*evans|geelong|torquay|outback|california|redlands|sea[\s_-]*otter|\bgila\b|mojave|nevada/i.test(hay)) {
+    return 'arid';
   }
   return undefined;
 }
@@ -413,603 +424,6 @@ export function applyUciThreeSecondRule(finishers: RaceFinisher[]): RaceFinisher
   });
 }
 
-export const TOUR_DE_GYEONGNAM_PRESET: StageRaceDefinition = {
-  id: 'tour-de-gyeongnam-2026',
-  name: 'Tour de Gyeongnam 2026',
-  description:
-    '5-stage premier South Korean coastal stage race through Geoje, Tongyeong, Sacheon, Namhae, and Changwon.',
-  stages: [
-    {
-      id: 'gyeongnam-s1',
-      stageNumber: 1,
-      name: 'Stage 1 - Tour de Gyeongnam - Geoje',
-      subtitle: 'Rugged coastal hills & dramatic sea vistas of Geoje Island (35.4 km)',
-      startLocation: 'Geoje',
-      finishLocation: 'Geoje',
-      finishElevationM: 42,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S1%20-%20Geoje.gpx',
-      localGpxPath:
-        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S1 - Geoje.gpx',
-      route: null,
-    },
-    {
-      id: 'gyeongnam-s2',
-      stageNumber: 2,
-      name: 'Stage 2 - Tour de Gyeongnam - Tongyeong',
-      subtitle: 'Rolling maritime peninsula & historic harbor circuit through Tongyeong (38.1 km)',
-      startLocation: 'Tongyeong',
-      finishLocation: 'Tongyeong',
-      finishElevationM: 18,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S2%20-%20Tongyeong.gpx',
-      localGpxPath:
-        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S2 - Tongyeong.gpx',
-      route: null,
-    },
-    {
-      id: 'gyeongnam-s3',
-      stageNumber: 3,
-      name: 'Stage 3 - Tour de Gyeongnam - Sacheon',
-      subtitle: 'Fast coastal plains & crosswind stretches of Sacheon Bay (37.6 km)',
-      startLocation: 'Sacheon',
-      finishLocation: 'Sacheon',
-      finishElevationM: 22,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S3%20-%20Sacheon.gpx',
-      localGpxPath:
-        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S3 - Sacheon.gpx',
-      route: null,
-    },
-    {
-      id: 'gyeongnam-s4',
-      stageNumber: 4,
-      name: 'Stage 4 - Tour de Gyeongnam - Namhae',
-      subtitle: 'Scenic seaside island punchy climbs & steep hairpins of Namhae (30.8 km)',
-      startLocation: 'Namhae',
-      finishLocation: 'Namhae',
-      finishElevationM: 35,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S4%20-%20Namhae.gpx',
-      localGpxPath:
-        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S4 - Namhae.gpx',
-      route: null,
-    },
-    {
-      id: 'gyeongnam-s5',
-      stageNumber: 5,
-      name: 'Stage 5 - Tour de Gyeongnam - Changwon',
-      subtitle: 'High-speed sprinters circuit finale in the provincial capital Changwon (5.0 km)',
-      startLocation: 'Changwon',
-      finishLocation: 'Changwon',
-      finishElevationM: 15,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/e99c83278b9501ff273d07a08d43d7451ae352c2/gpx/Pro%20Bike%20Races/Tour%20of%20Gyeongnam%202026/Tour%20de%20Gyeongnam%20-%20S5%20-%20Changwon.gpx',
-      localGpxPath:
-        '/gpx/Tour of Gyeongnam 2026/Tour de Gyeongnam - S5 - Changwon.gpx',
-      route: null,
-    },
-  ],
-};
-
-export const TOUR_DE_KYUSHU_PRESET: StageRaceDefinition = {
-  id: 'tour-de-kyushu-2026',
-  name: 'Tour de Kyushu 2026',
-  description:
-    '3-stage Japanese mountain & coastal stage race from Itoshima-Fukuoka through Taketa-Minamiaso highlands to Nichinan-Miyazaki.',
-  stages: [
-    {
-      id: 'kyushu-s1',
-      stageNumber: 1,
-      name: 'Stage 1 - Tour de Kyushu - Itoshima-Fukuoka',
-      subtitle: 'Opening road stage across Northern Kyushu',
-      startLocation: 'Itoshima',
-      finishLocation: 'Fukuoka',
-      finishElevationM: 27,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/Tour%20de%20Kyushu%20Stage%201%20%202026%20SAGA-FUKUOKA.gpx',
-      route: null,
-    },
-    {
-      id: 'kyushu-s2',
-      stageNumber: 2,
-      name: 'Stage 2 - Tour de Kyushu - Taketa-Minamiaso',
-      subtitle: 'Queen mountain stage across Aso volcanic highlands',
-      startLocation: 'Taketa',
-      finishLocation: 'Minamiaso',
-      finishElevationM: 379,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/Tour%20de%20Kyushu%20Stage%202%20%202026%20OITA-KUMAMOTO%20.gpx',
-      route: null,
-    },
-    {
-      id: 'kyushu-s3',
-      stageNumber: 3,
-      name: 'Stage 3 - Tour de Kyushu - Nichinan-Miyazaki',
-      subtitle: 'Coastal finale with decisive late climbs & sprint',
-      startLocation: 'Nichinan',
-      finishLocation: 'Miyazaki',
-      finishElevationM: 10,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/Tour%20de%20Kyushu%20Stage%203%20%202026%20MIYAZAKI%20NICHINAN.gpx',
-      route: null,
-    },
-  ],
-};
-
-export const TOUR_DE_FRANCE_FEMMES_2026_PRESET: StageRaceDefinition = {
-  id: 'tour-de-france-femmes-2026',
-  name: 'Tour de France Femmes 2026',
-  description:
-    '9-stage Grand Tour from Lausanne & Genève through Burgundy and a Mont Ventoux HC summit finish to the Nice Riviera finale.',
-  stages: [
-    {
-      id: 'tdff26-s1',
-      stageNumber: 1,
-      name: 'Stage 1 - Tour de France Femmes - Syens-Lausanne',
-      subtitle: 'Hilly opener with an uphill kick to the line (47.4 km)',
-      startLocation: 'Syens',
-      finishLocation: 'Lausanne',
-      finishElevationM: 490,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%201.gpx',
-      route: null,
-    },
-    {
-      id: 'tdff26-s2',
-      stageNumber: 2,
-      name: 'Stage 2 - Tour de France Femmes - Aubonne-Genève',
-      subtitle: 'Endurance rolling road stage with classified climbs (55.5 km)',
-      startLocation: 'Aubonne',
-      finishLocation: 'Genève',
-      finishElevationM: 374,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%202.gpx',
-      route: null,
-    },
-    {
-      id: 'tdff26-s3',
-      stageNumber: 3,
-      name: 'Stage 3 - Tour de France Femmes - Chapois-Poligny',
-      subtitle: 'High-speed sprinters stage over rolling terrain (35.4 km)',
-      startLocation: 'Chapois',
-      finishLocation: 'Poligny',
-      finishElevationM: 282,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%203.gpx',
-      route: null,
-    },
-    {
-      id: 'tdff26-s4',
-      stageNumber: 4,
-      name: 'Stage 4 - Tour de France Femmes - Gevrey-Chambertin-Dijon',
-      subtitle: 'Short, sharp tactical stage built for late attacks (21.3 km)',
-      startLocation: 'Gevrey-Chambertin',
-      finishLocation: 'Dijon',
-      finishElevationM: 235,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%204.gpx',
-      route: null,
-    },
-    {
-      id: 'tdff26-s5',
-      stageNumber: 5,
-      name: 'Stage 5 - Tour de France Femmes - Chiroubles-Belleville-en-Beaujolais',
-      subtitle: 'Medium-mountain test featuring a Cat 2 climb (31.4 km)',
-      startLocation: 'Chiroubles',
-      finishLocation: 'Belleville-en-Beaujolais',
-      finishElevationM: 186,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%205.gpx',
-      route: null,
-    },
-    {
-      id: 'tdff26-s6',
-      stageNumber: 6,
-      name: 'Stage 6 - Tour de France Femmes - Saint-Félicien-Tournon-sur-Rhône',
-      subtitle: 'Dynamic transitional stage for breakaways & sprints (34.4 km)',
-      startLocation: 'Saint-Félicien',
-      finishLocation: 'Tournon-sur-Rhône',
-      finishElevationM: 120,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%206.gpx',
-      route: null,
-    },
-    {
-      id: 'tdff26-s7',
-      stageNumber: 7,
-      name: 'Stage 7 - Tour de France Femmes - Bédoin-Mont Ventoux',
-      subtitle: 'HC & Cat 1 high-mountain summit finish on Mont Ventoux with +1591m D+ (22.7 km)',
-      startLocation: 'Bédoin',
-      finishLocation: 'Mont Ventoux',
-      finishFeature: 'Mont Ventoux',
-      finishElevationM: 1897,
-      isSummitFinish: true,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%207.gpx',
-      route: null,
-    },
-    {
-      id: 'tdff26-s8',
-      stageNumber: 8,
-      name: 'Stage 8 - Tour de France Femmes - Touët-sur-Var-Nice',
-      subtitle: 'Long fast run toward the final Riviera weekend (53.1 km)',
-      startLocation: 'Touët-sur-Var',
-      finishLocation: 'Nice',
-      finishElevationM: 6,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%208.gpx',
-      route: null,
-    },
-    {
-      id: 'tdff26-s9',
-      stageNumber: 9,
-      name: 'Stage 9 - Tour de France Femmes - Nice-Nice',
-      subtitle: 'Decisive Cat 1 mountain closing stage (41.9 km)',
-      startLocation: 'Nice',
-      finishLocation: 'Nice',
-      finishElevationM: 6,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/refs/heads/main/gpx/Pro%20Bike%20Races/TDFF26/Stage%209.gpx',
-      route: null,
-    },
-  ],
-};
-
-export const CRO_RACE_2026_PRESET: StageRaceDefinition = {
-  id: 'cro-race-2026',
-  name: 'CRO Race 2026',
-  description:
-    '6-stage Croatian cycling tour from the Dalmatian coast and Pag Island through Istria and over Mt. Učka to the Zagreb finale.',
-  stages: [
-    {
-      id: 'cro-race-s1',
-      stageNumber: 1,
-      name: 'Stage 1 - CRO Race - Trogir',
-      subtitle: 'Dalmatian coastal opening circuit around historic Trogir (34.3 km)',
-      startLocation: 'Trogir',
-      finishLocation: 'Trogir',
-      finishElevationM: 8,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S1%202026%20Circuit.gpx',
-      localGpxPath: '/gpx/CRO Race 2026/CRO Race S1 2026 Circuit.gpx',
-      route: null,
-    },
-    {
-      id: 'cro-race-s2',
-      stageNumber: 2,
-      name: 'Stage 2 - CRO Race - Pag-Novalja',
-      subtitle: 'Sunlit limestone ridge & crosswind coastal run across Pag Island (34.3 km)',
-      startLocation: 'Pag',
-      finishLocation: 'Novalja',
-      finishElevationM: 25,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S2%202026%201%20hour.gpx',
-      localGpxPath: '/gpx/CRO Race 2026/CRO Race S2 2026 1 hour.gpx',
-      route: null,
-    },
-    {
-      id: 'cro-race-s3',
-      stageNumber: 3,
-      name: 'Stage 3 - CRO Race - Labin',
-      subtitle: 'Steep Istrian hilltop circuit with a punchy uphill finish in Labin (36.7 km)',
-      startLocation: 'Labin',
-      finishLocation: 'Labin',
-      finishElevationM: 273,
-      isSummitFinish: true,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S3%202026%20Circuit.gpx',
-      localGpxPath: '/gpx/CRO Race 2026/CRO Race S3 2026 Circuit.gpx',
-      route: null,
-    },
-    {
-      id: 'cro-race-s4',
-      stageNumber: 4,
-      name: 'Stage 4 - CRO Race - Kršan-Rijeka',
-      subtitle: 'Queen mountain stage ascending HC Mt. Učka before the Kvarner Bay finish in Rijeka (66.7 km)',
-      startLocation: 'Kršan',
-      finishLocation: 'Rijeka',
-      finishElevationM: 9,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S4%202026.gpx',
-      localGpxPath: '/gpx/CRO Race 2026/CRO Race S4 2026.gpx',
-      route: null,
-    },
-    {
-      id: 'cro-race-s5',
-      stageNumber: 5,
-      name: 'Stage 5 - CRO Race - Ozalj-Sveta Nedelja',
-      subtitle: 'Rolling inland hills & punchy bergs through Karlovac County to Sveta Nedelja (64.4 km)',
-      startLocation: 'Ozalj',
-      finishLocation: 'Sveta Nedelja',
-      finishElevationM: 131,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S5%202026.gpx',
-      localGpxPath: '/gpx/CRO Race 2026/CRO Race S5 2026.gpx',
-      route: null,
-    },
-    {
-      id: 'cro-race-s6',
-      stageNumber: 6,
-      name: 'Stage 6 - CRO Race - Dugo Selo-Zagreb',
-      subtitle: 'Fast capital-city sprint finale from Dugo Selo into Zagreb (82.2 km)',
-      startLocation: 'Dugo Selo',
-      finishLocation: 'Zagreb',
-      finishElevationM: 112,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/CRO%20Race%202026/CRO%20Race%20S6%202026.gpx',
-      localGpxPath: '/gpx/CRO Race 2026/CRO Race S6 2026.gpx',
-      route: null,
-    },
-  ],
-};
-
-export const TOUR_OF_POYANG_2026_PRESET: StageRaceDefinition = {
-  id: 'tour-of-poyang-2026',
-  name: 'Tour of Poyang 2026',
-  description:
-    '10-stage Jiangxi Province Grand Tour circling Poyang Lake from Chongyi & Sanbaishan summit finish through Longhushan Danxia cliffs and Meiling hills to the Pengze lakeside finale.',
-  stages: [
-    {
-      id: 'poyang-s1',
-      stageNumber: 1,
-      name: 'Stage 1 - Tour of Poyang - Chongyi',
-      subtitle: 'Hilly southern Jiangxi opener featuring a Cat 2 climb & 3 Cat 4 crests around Chongyi (68.9 km)',
-      startLocation: 'Chongyi',
-      finishLocation: 'Chongyi',
-      finishElevationM: 208,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S1%202026.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S1 2026.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s2',
-      stageNumber: 2,
-      name: 'Stage 2 - Tour of Poyang - Anyuan-Sanbaishan',
-      subtitle: 'Queen mountain stage finishing atop Sanbaishan after a decisive Cat 2 summit climb (52.1 km)',
-      startLocation: 'Anyuan',
-      finishLocation: 'Sanbaishan',
-      finishFeature: 'Sanbaishan',
-      finishElevationM: 881,
-      isSummitFinish: true,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S2%202026.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S2 2026.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s3',
-      stageNumber: 3,
-      name: 'Stage 3 - Tour of Poyang - Guangchang-Yiqian',
-      subtitle: 'Rolling lotus-valley road stage with a late Cat 3 climb from Guangchang to Yiqian (74.5 km)',
-      startLocation: 'Guangchang',
-      finishLocation: 'Yiqian',
-      finishElevationM: 289,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S3%202026.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S3 2026.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s4',
-      stageNumber: 4,
-      name: 'Stage 4 - Tour of Poyang - Zixi',
-      subtitle: 'Relentless forest mountain loop packing +1,056m D+ over Cat 3 & Cat 4 ascents in Zixi (75.3 km)',
-      startLocation: 'Zixi',
-      finishLocation: 'Zixi',
-      finishElevationM: 207,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S4%202026.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S4 2026.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s5',
-      stageNumber: 5,
-      name: 'Stage 5 - Tour of Poyang - Longhushan',
-      subtitle: 'Fast scenic circuit beneath the UNESCO Danxia red-cliff peaks of Mount Longhu (29.9 km)',
-      startLocation: 'Longhushan',
-      finishLocation: 'Longhushan',
-      finishElevationM: 64,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S5%202026%20Circuit.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S5 2026 Circuit.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s6',
-      stageNumber: 6,
-      name: 'Stage 6 - Tour of Poyang - Yongfeng',
-      subtitle: 'Long transitional sprinters & breakaway stage across Ji\'an County with a late Cat 4 kicker (74.9 km)',
-      startLocation: 'Yongfeng',
-      finishLocation: 'Yongfeng',
-      finishElevationM: 140,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S6%202026.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S6 2026.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s7',
-      stageNumber: 7,
-      name: 'Stage 7 - Tour of Poyang - Xinyu',
-      subtitle: 'Punchy rolling lakeside circuit along Fairy Lake Boulevard in Xinyu (41.2 km)',
-      startLocation: 'Xinyu',
-      finishLocation: 'Xinyu',
-      finishElevationM: 55,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S7%202026%20Circuit.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S7 2026 Circuit.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s8',
-      stageNumber: 8,
-      name: 'Stage 8 - Tour of Poyang - Tonggu',
-      subtitle: 'Short, sharp mountain-town circuit with a steep Cat 4 climb through Tonggu (23.1 km)',
-      startLocation: 'Tonggu',
-      finishLocation: 'Tonggu',
-      finishElevationM: 181,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S8%202026%20Circuit.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S8 2026 Circuit.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s9',
-      stageNumber: 9,
-      name: 'Stage 9 - Tour of Poyang - Nanchang-Wanli',
-      subtitle: 'Penultimate GC showdown climbing the 6.6 km Cat 2 Meiling ascent above Nanchang (34.3 km)',
-      startLocation: 'Nanchang',
-      finishLocation: 'Wanli',
-      finishElevationM: 50,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S9%202026%20Circuit.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S9 2026 Circuit.gpx',
-      route: null,
-    },
-    {
-      id: 'poyang-s10',
-      stageNumber: 10,
-      name: 'Stage 10 - Tour of Poyang - Pengze',
-      subtitle: 'High-speed flat lakeside sprint finale beside Poyang Lake & the Yangtze in Pengze (18.7 km)',
-      startLocation: 'Pengze',
-      finishLocation: 'Pengze',
-      finishElevationM: 48,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poyang%202026/Tour%20of%20Poyang%20S10%202026%20Circuit.gpx',
-      localGpxPath: '/gpx/Tour of Poyang 2026/Tour of Poyang S10 2026 Circuit.gpx',
-      route: null,
-    },
-  ],
-};
-
-export const TOUR_OF_POLAND_2026_PRESET: StageRaceDefinition = {
-  id: 'tour-of-poland-2026',
-  name: 'Tour of Poland 2026',
-  description:
-    '6-stage Polish tour stretching from West Pomerania and the Baltic plains through Lower Silesia and the Karkonosze Mountains to a brutal Tatra summit finale.',
-  stages: [
-    {
-      id: 'poland-s1',
-      stageNumber: 1,
-      name: 'Stage 1 - Tour of Poland - Polanów-Koszalin',
-      subtitle: 'Rolling West Pomeranian opener featuring two late Cat 4 climbs into Koszalin (39.8 km)',
-      startLocation: 'Polanów',
-      finishLocation: 'Koszalin',
-      finishElevationM: 34,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S1.gpx',
-      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S1.gpx',
-      route: null,
-    },
-    {
-      id: 'poland-s2',
-      stageNumber: 2,
-      name: 'Stage 2 - Tour of Poland - Goleniów-Szczecin',
-      subtitle: 'High-speed Baltic sprinters stage across the Oder valley into Szczecin (39.3 km)',
-      startLocation: 'Goleniów',
-      finishLocation: 'Szczecin',
-      finishElevationM: 4,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S2.gpx',
-      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S2.gpx',
-      route: null,
-    },
-    {
-      id: 'poland-s3',
-      stageNumber: 3,
-      name: 'Stage 3 - Tour of Poland - Trzebiechów-Zielona Góra',
-      subtitle: 'Punchy Lubusz wine-country rollers with a late Cat 4 climb to Zielona Góra (37.2 km)',
-      startLocation: 'Trzebiechów',
-      finishLocation: 'Zielona Góra',
-      finishElevationM: 140,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S3.gpx',
-      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S3.gpx',
-      route: null,
-    },
-    {
-      id: 'poland-s4',
-      stageNumber: 4,
-      name: 'Stage 4 - Tour of Poland - Antoniów-Sosnówka',
-      subtitle: 'Karkonosze foothill test climbing 3 km at 6.0% to an uphill summit finish in Sosnówka (34.2 km)',
-      startLocation: 'Antoniów',
-      finishLocation: 'Sosnówka',
-      finishFeature: 'Sosnówka',
-      finishElevationM: 567,
-      isSummitFinish: true,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S4.gpx',
-      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S4.gpx',
-      route: null,
-    },
-    {
-      id: 'poland-s5',
-      stageNumber: 5,
-      name: 'Stage 5 - Tour of Poland - Prószków-Leśnica',
-      subtitle: 'Tactical Opole stage tackling back-to-back Cat 4 & Cat 3 climbs before Leśnica (35.9 km)',
-      startLocation: 'Prószków',
-      finishLocation: 'Leśnica',
-      finishElevationM: 223,
-      isSummitFinish: false,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S5.gpx',
-      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S5.gpx',
-      route: null,
-    },
-    {
-      id: 'poland-s6',
-      stageNumber: 6,
-      name: 'Stage 6 - Tour of Poland - Kościelisko-Sierockie',
-      subtitle: 'Queen Tatra Mountains finale featuring a steep 9.5% Cat 2 wall up to 959m in Sierockie (31.5 km)',
-      startLocation: 'Kościelisko',
-      finishLocation: 'Sierockie',
-      finishFeature: 'Sierockie',
-      finishElevationM: 959,
-      isSummitFinish: true,
-      gpxUrl:
-        'https://raw.githubusercontent.com/somaek/somaek.github.io/4cd4c4847923f94d49e74cdeb3c247dba98daef5/gpx/Pro%20Bike%20Races/Tour%20of%20Poland/Tour%20of%20Poland%20S6.gpx',
-      localGpxPath: '/gpx/Tour of Poland/Tour of Poland S6.gpx',
-      route: null,
-    },
-  ],
-};
-
 export const STAGE_RACE_PRESETS: Array<{
   id: string;
   shortLabel: string;
@@ -1018,65 +432,46 @@ export const STAGE_RACE_PRESETS: Array<{
   recommendedDivision: TourDivision;
   preset: StageRaceDefinition;
   coverImage?: string;
-}> = [
-  {
-    id: TOUR_DE_GYEONGNAM_PRESET.id,
-    shortLabel: 'Tour de Gyeongnam (5 Stages)',
-    badgeEmoji: '🇰🇷',
-    description: '5-stage coastal Grand Tour across Geoje, Tongyeong, Sacheon, Namhae & Changwon',
-    recommendedDivision: 'mens',
-    preset: TOUR_DE_GYEONGNAM_PRESET,
-    coverImage: '/assets/aistudio/geoje_2_20b86021.jpeg',
-  },
-  {
-    id: CRO_RACE_2026_PRESET.id,
-    shortLabel: 'CRO Race (6 Stages)',
-    badgeEmoji: '🇭🇷',
-    description: '6-stage Adriatic & inland tour across Trogir, Pag, Labin, Mt. Učka, Rijeka & Zagreb',
-    recommendedDivision: 'mens',
-    preset: CRO_RACE_2026_PRESET,
-  },
-  {
-    id: TOUR_OF_POYANG_2026_PRESET.id,
-    shortLabel: 'Tour of Poyang (10 Stages)',
-    badgeEmoji: '🇨🇳',
-    description: '10-stage Poyang Lake & Jiangxi mountain tour featuring Sanbaishan summit finish, Longhushan & Meiling',
-    recommendedDivision: 'mens',
-    preset: TOUR_OF_POYANG_2026_PRESET,
-  },
-  {
-    id: TOUR_OF_POLAND_2026_PRESET.id,
-    shortLabel: 'Tour of Poland (6 Stages)',
-    badgeEmoji: '🇵🇱',
-    description: '6-stage Polish tour from Koszalin & Szczecin through Karkonosze to the Tatra Mountains summit finale',
-    recommendedDivision: 'mens',
-    preset: TOUR_OF_POLAND_2026_PRESET,
-  },
-  {
-    id: TOUR_DE_KYUSHU_PRESET.id,
-    shortLabel: 'Tour de Kyushu (3 Stages)',
-    badgeEmoji: '🇯🇵',
-    description: 'Reload the 3 official 2026 Tour de Kyushu GPX stages',
-    recommendedDivision: 'mens',
-    preset: TOUR_DE_KYUSHU_PRESET,
-  },
-  {
-    id: TOUR_DE_FRANCE_FEMMES_2026_PRESET.id,
-    shortLabel: 'TDFF 2026 (9 Stages)',
-    badgeEmoji: '🇫🇷',
-    description: 'Load the 9-stage Tour de France Femmes 2026 GPX race',
-    recommendedDivision: 'womens',
-    preset: TOUR_DE_FRANCE_FEMMES_2026_PRESET,
-  },
-];
+}> = SHIPPED_STAGE_RACE_PRESETS;
 
-export function getDefaultTourPresetForDivision(division: TourDivision = 'mens'): StageRaceDefinition {
-  const source = division === 'womens' ? TOUR_DE_FRANCE_FEMMES_2026_PRESET : TOUR_DE_GYEONGNAM_PRESET;
+function buildFallbackStageRaceDefinition(): StageRaceDefinition {
+  const baseRoute = SHIPPED_COURSE_ROUTES[0] || CLASSIC_ROUTE;
   return {
-    ...source,
-    stages: source.stages.map((s) => ({ ...s })),
+    id: 'custom-tour-default',
+    name: 'Custom Stage Race',
+    description: 'Build your own multi-stage tour or add .stage-race.json files to src/courses.',
+    stages: [
+      {
+        id: `stage-1-${baseRoute.id}`,
+        stageNumber: 1,
+        name: `Stage 1 · ${baseRoute.name}`,
+        subtitle: baseRoute.description,
+        startLocation: baseRoute.startLocation,
+        finishLocation: baseRoute.finishLocation,
+        finishFeature: baseRoute.finishFeature,
+        finishElevationM: baseRoute.finishElevationM,
+        isSummitFinish: baseRoute.isSummitFinish,
+        route: baseRoute,
+      },
+    ],
   };
 }
+
+export function getDefaultTourPresetForDivision(division: TourDivision = 'mens'): StageRaceDefinition {
+  const matched =
+    STAGE_RACE_PRESETS.find((item) => item.recommendedDivision === division)?.preset ||
+    STAGE_RACE_PRESETS[0]?.preset ||
+    buildFallbackStageRaceDefinition();
+  return {
+    ...matched,
+    stages: matched.stages.map((s) => ({ ...s })),
+  };
+}
+
+export const TOUR_DE_FRANCE_FEMMES_2026_PRESET: StageRaceDefinition =
+  STAGE_RACE_PRESETS.find((item) => item.id === 'tour-de-france-femmes-2026')?.preset ||
+  getDefaultTourPresetForDivision('womens');
+
 
 /**
  * Normalizes banners to valid route bounds (0.5 km to totalDistanceKm - 0.5 km),
@@ -2542,6 +1937,7 @@ export function buildMidStageSnapshot(params: {
   bannerCrossings: BannerCrossingRecord[];
   commentary: StageRaceMidStageSnapshot['commentary'];
   riders: RiderState[];
+  usedTrainerInStage?: boolean;
 }): StageRaceMidStageSnapshot {
   return {
     stageNumber: params.stageNumber,
@@ -2564,5 +1960,6 @@ export function buildMidStageSnapshot(params: {
     })),
     commentary: params.commentary.slice(-40),
     riders: serializeMidStageRiders(params.riders),
+    ...(params.usedTrainerInStage ? { usedTrainerInStage: true } : {}),
   };
 }

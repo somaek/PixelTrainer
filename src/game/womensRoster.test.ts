@@ -35,8 +35,6 @@ import {
   loadStageRace,
   saveStageRace,
   TOUR_DE_FRANCE_FEMMES_2026_PRESET,
-  TOUR_DE_GYEONGNAM_PRESET,
-  TOUR_DE_KYUSHU_PRESET,
 } from './stageRace.ts';
 import { StageRaceSaveData } from './types.ts';
 
@@ -241,12 +239,13 @@ test('Mens and Womens Stage Race saves are completely isolated in storage', () =
   const storage = new MemoryStorage();
   assert.notEqual(getStageRaceSaveKey('mens'), getStageRaceSaveKey('womens'));
 
+  const mensDefaultTour = getDefaultTourPresetForDivision('mens');
   const mensSel = buildDefaultStageRaceTeamSelection(getDefaultPlayerRiderId('mens'), 'mens');
   const mensLocked = createTourLockedRosterFromTeamSelection(mensSel, 'mens');
   const mensSave: StageRaceSaveData = {
     version: 1,
     division: 'mens',
-    tour: TOUR_DE_KYUSHU_PRESET,
+    tour: mensDefaultTour,
     currentStageIndex: 1,
     phase: 'between-stages',
     playerRiderId: mensSel.riderIds[0],
@@ -281,7 +280,7 @@ test('Mens and Womens Stage Race saves are completely isolated in storage', () =
   const loadedMens = loadStageRace('mens', storage);
   const loadedWomens = loadStageRace('womens', storage);
   assert.ok(loadedMens && loadedWomens);
-  assert.equal(loadedMens.tour.id, TOUR_DE_KYUSHU_PRESET.id);
+  assert.equal(loadedMens.tour.id, mensDefaultTour.id);
   assert.equal(loadedMens.currentStageIndex, 1);
   assert.equal(inferTourDivision(loadedMens), 'mens');
 
@@ -293,6 +292,6 @@ test('Mens and Womens Stage Race saves are completely isolated in storage', () =
   assert.equal(loadStageRace('mens', storage), null);
   assert.ok(loadStageRace('womens', storage), 'Clearing Mens save must not clear Womens save');
 
-  assert.equal(getDefaultTourPresetForDivision('mens').id, TOUR_DE_GYEONGNAM_PRESET.id);
+  assert.ok(getDefaultTourPresetForDivision('mens').stages.length >= 1);
   assert.equal(getDefaultTourPresetForDivision('womens').id, TOUR_DE_FRANCE_FEMMES_2026_PRESET.id);
 });

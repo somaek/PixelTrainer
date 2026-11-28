@@ -5,7 +5,6 @@
 
 import React, { useMemo, useState } from 'react';
 import { CourseRoute, RouteTheme } from '../game/types.ts';
-import { PRESET_ROUTES } from '../game/track.ts';
 import { DEFAULT_GPX_ROUTES } from '../game/defaultGpxRoutes.ts';
 import { formatStartFinishSummary, formatSummitFinishHighlight } from '../game/gpxLocation.ts';
 import { buildMultiLapRoute, detectGpxLoop, MAX_GPX_LAPS } from '../game/gpxParser.ts';
@@ -27,7 +26,7 @@ interface RouteSelectStepModalProps {
   backLabel?: string;
 }
 
-type DirectoryFilter = 'all' | 'saved' | 'gpx' | 'classic';
+type DirectoryFilter = 'all' | 'saved' | 'gpx';
 
 function summarizeSurfaces(route: CourseRoute): string {
   const set = new Set<string>();
@@ -46,7 +45,8 @@ function summarizeThemes(route: CourseRoute): string {
     'french-countryside': 'French Countryside',
     tuscany: 'Tuscany',
     mediterranean: 'Mediterranean',
-    arid: 'Arid / Desert',
+    arid: 'Arid Scrubland',
+    desert: 'Desert',
     'east-asia': 'East Asia',
     nordic: 'Nordic',
     city: 'City Circuit',
@@ -63,7 +63,7 @@ function summarizeThemes(route: CourseRoute): string {
     poyang: 'Poyang Lake',
     poland: 'Poland Tatras',
     france: 'France TDFF',
-    middleeast: 'Middle East Desert',
+    middleeast: 'Desert',
   };
   const set = new Set<string>();
   for (const s of route.sectors) {
@@ -123,22 +123,12 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
       });
     }
 
-    if (filter === 'all' || filter === 'gpx') {
+    if ((filter === 'all' || filter === 'gpx') && DEFAULT_GPX_ROUTES.length > 0) {
       result.push({
         id: 'gpx',
-        title: `Official GPX Stages (${DEFAULT_GPX_ROUTES.length})`,
+        title: `Base Game Courses (${DEFAULT_GPX_ROUTES.length})`,
         routes: DEFAULT_GPX_ROUTES,
         allowEdit: true,
-        allowDelete: false,
-      });
-    }
-
-    if (filter === 'all' || filter === 'classic') {
-      result.push({
-        id: 'classic',
-        title: `Arcade Reference Courses (${PRESET_ROUTES.length})`,
-        routes: PRESET_ROUTES,
-        allowEdit: false,
         allowDelete: false,
       });
     }
@@ -183,8 +173,7 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
               [
                 { id: 'all', label: 'All Courses' },
                 { id: 'saved', label: `Saved Custom (${activeCustomIncluded.length})` },
-                { id: 'gpx', label: `Official GPX (${DEFAULT_GPX_ROUTES.length})` },
-                { id: 'classic', label: `Reference (${PRESET_ROUTES.length})` },
+                { id: 'gpx', label: `Base Courses (${DEFAULT_GPX_ROUTES.length})` },
               ] as const
             ).map((tab) => (
               <button
