@@ -265,9 +265,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
               return (
                 <React.Fragment key={entry.groupId}>
-                  {entry.intervalConnectorText && (
-                    <div className="pl-2 py-0.5 text-xs text-slate-400 font-mono">
-                      {entry.intervalConnectorText}
+                  {entry.intervalClockText && (
+                    <div className="pl-2 py-0.5 text-xs text-slate-400 font-mono tabular-nums">
+                      {entry.intervalClockText}
                     </div>
                   )}
                   <button
@@ -278,7 +278,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     title={
                       entry.isPlayerGroup
                         ? 'Your current group (click to center camera on you)'
-                        : `Click to watch ${entry.labelText}`
+                        : `Click to watch ${entry.isLeaderGroup ? `Leaders (${entry.riderCount})` : `Group ${entry.groupNumber} ${entry.clockGapText} (${entry.riderCount})`}`
                     }
                     data-testid={
                       entry.isPlayerGroup
@@ -291,12 +291,43 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         : 'border border-transparent hover:border-[#2C3B59] hover:bg-[#1A2234] text-slate-200 font-normal'
                     }`}
                   >
-                    <span className="truncate">{entry.labelText}</span>
-                    {entry.isPlayerGroup && (
-                      <span className="shrink-0 text-[10.5px] px-1 py-0.5 bg-[#FFD700] text-[#121824] font-bold uppercase">
-                        YOU
-                      </span>
-                    )}
+                    <span className="truncate">
+                      {entry.isLeaderGroup
+                        ? `Leaders (${entry.riderCount})`
+                        : `Group ${entry.groupNumber} (${entry.riderCount})`}
+                    </span>
+                    <span className="shrink-0 flex items-center gap-1 tabular-nums">
+                      {!entry.isLeaderGroup && (
+                        <>
+                          <span className={entry.isPlayerGroup ? 'text-[#FFD700]' : 'text-[#00E5FF]'}>
+                            {entry.clockGapText}
+                          </span>
+                          {entry.gapTrend === 'closing' && (
+                            <span
+                              className="text-[10px] leading-none text-emerald-400"
+                              title={`Closing (${entry.gapDelta5s.toFixed(1)}s over 5s)`}
+                              aria-label="Gap closing"
+                            >
+                              ▼
+                            </span>
+                          )}
+                          {entry.gapTrend === 'opening' && (
+                            <span
+                              className="text-[10px] leading-none text-rose-400"
+                              title={`Opening (+${entry.gapDelta5s.toFixed(1)}s over 5s)`}
+                              aria-label="Gap opening"
+                            >
+                              ▲
+                            </span>
+                          )}
+                        </>
+                      )}
+                      {entry.isPlayerGroup && (
+                        <span className="text-[10.5px] px-1 py-0.5 bg-[#FFD700] text-[#121824] font-bold uppercase">
+                          YOU
+                        </span>
+                      )}
+                    </span>
                   </button>
                 </React.Fragment>
               );

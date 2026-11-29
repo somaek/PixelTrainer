@@ -172,6 +172,61 @@ export function calculateInstantaneousAcceleration(params: {
 }
 
 /**
+ * Pure analytical inverse of calculateInstantaneousAcceleration:
+ * computes the mechanical wattage required to accelerate smoothly toward (or hold)
+ * `targetSpeedMps` given current speed, total mass, gradient, CdA, draft, and posture.
+ */
+export function calculateRequiredPowerForSpeed(params: {
+  currentSpeedMps: number;
+  targetSpeedMps: number;
+  totalMassKg: number;
+  gradient: number;
+  cdaBase: number;
+  draftReduction: number;
+  posture: AeroPosture;
+  headwindMps?: number;
+  altitudeMeters?: number;
+  crr?: number;
+  accelTimeConstantSec?: number;
+  maxAccelMps2?: number;
+  minAccelMps2?: number;
+}): number {
+  const {
+    currentSpeedMps,
+    targetSpeedMps,
+    totalMassKg,
+    gradient,
+    cdaBase,
+    draftReduction,
+    posture,
+    headwindMps = 0,
+    altitudeMeters = 200,
+    crr = CRR_DEFAULT,
+    accelTimeConstantSec = 3.5,
+    maxAccelMps2 = 0.85,
+    minAccelMps2 = -0.50,
+  } = params;
+
+  const effCurrentSpeed = Math.max(1.4, currentSpeedMps);
+  const effTargetSpeed = Math.max(1.4, Math.min(26.4, targetSpeedMps));
+  const rawAccel = (effTargetSpeed - effCurrentSpeed) / Math.max(0.5, accelTimeConstantSec);
+  const desiredAccel = Math.max(minAccelMps2, Math.min(maxAccelMps2, rawAccel));
+
+  const effCda = calculateEffectiveCda(cdaBase, draftReduction, posture);
+  const aeroForce = calculateAeroForce(effCda, effCurrentSpeed, headwindMps, altitudeMeters);
+  const rollingForce = calculateRollingResistanceForce(totalMassKg, gradient, crr);
+  const gravityForce = calculateGravityForce(totalMassKg, gradient);
+  const effectiveInertialMass = totalMassKg + WHEEL_ROTATIONAL_INERTIA_MASS;
+
+  const requiredDriveForce =
+    effectiveInertialMass * desiredAccel + aeroForce + rollingForce + gravityForce;
+  const driveSpeed = Math.max(0.65, effCurrentSpeed);
+  const rawWatts = (requiredDriveForce * driveSpeed) / DRIVETRAIN_EFFICIENCY;
+
+  return Math.max(0, Math.round(rawWatts));
+}
+
+/**
  * Steps the bike physics forward by dt seconds with realistic braking on technical corners
  */
 export function stepPhysics(params: {

@@ -91,7 +91,6 @@ import {
 import {
   updateAllRidersDraft,
   getPelotonGroupLookup,
-  partitionPelotonGroups,
   updateGroupPacelines,
   updateTacticalLanes,
   applyPacelineCollisionAutoBrake,
@@ -104,6 +103,22 @@ import {
   enqueueRadioAnnouncement,
   tickRadioAnnouncements,
 } from './game/radioAnnouncements.ts';
+import {
+  PelotonChaseRadioState,
+  createPelotonChaseRadioState,
+  evaluatePelotonChaseRadioUpdate,
+} from './game/chaseRadio.ts';
+import {
+  RaceTimingState,
+  createRaceTimingState,
+  seedRaceTimingFromRiders,
+  recordLeaderTimingMats,
+  updateRidersLiveTimeGaps,
+  clusterGroupsWithHysteresis,
+  interpolateFinishTime,
+  isDesignatedFlatSprintStage,
+  computeOfficialUciGCTimes,
+} from './game/raceTiming.ts';
 import {
   getElevationAtDistance,
   getGradientAtDistance,
@@ -261,7 +276,6 @@ import {
 } from './game/simManualControl.ts';
 import {
   KOM_CATEGORY_LABELS,
-  applyUciThreeSecondRule,
   buildMidStageSnapshot,
   clearStageRace,
   createTourLockedRosterFromTeamSelection,
@@ -1364,6 +1378,8 @@ export default function App() {
     tacticalStatusText: string;
     lastHarmonyZeroTime?: number;
     lastPassCommentaryTime?: number;
+    pelotonChaseRadioState?: PelotonChaseRadioState;
+    timingState: RaceTimingState;
     difficulty?: DifficultyLevel;
     final600Slowed?: boolean;
     feedStationsMeters: number[];
@@ -1397,6 +1413,8 @@ export default function App() {
       activeSectorId: 's1',
       tacticalStatusText: 'Drafting in the peloton',
       lastHarmonyZeroTime: -999,
+      pelotonChaseRadioState: createPelotonChaseRadioState(),
+      timingState: createRaceTimingState(),
       final600Slowed: false,
       feedStationsMeters: resolveCourseFeedStations(bootRoute).map((km) => km * 1000),
       announcedFeedStations: new Set<number>(),
@@ -1638,7 +1656,9 @@ export default function App() {
       const player = initial.find((r) => r.isPlayer) || initial[0];
       const isGroupRideStart = makeup === 'group-ride';
 
-      const initialGroups = partitionPelotonGroups(initial, []);
+      const initialTimingState = createRaceTimingState();
+      seedRaceTimingFromRiders(initialTimingState, initial, 0);
+      const initialGroups = clusterGroupsWithHysteresis(initialTimingState, initial, [], 0, null);
       resetRaceCommentCooldowns(initial, 0);
       updateGroupPacelines(
         initialGroups,
@@ -1716,6 +1736,8 @@ export default function App() {
           ? 'Group Ride Paceline (1x)'
           : 'AI Simulation Mode (1x)',
         lastHarmonyZeroTime: -999,
+        pelotonChaseRadioState: createPelotonChaseRadioState(),
+        timingState: initialTimingState,
         final600Slowed: false,
         feedStationsMeters,
         announcedFeedStations: new Set<number>(),
@@ -1824,7 +1846,15 @@ export default function App() {
             resolveRouteBanners(route)
           );
         }
-        const restoredGroups = partitionPelotonGroups(restoredRiders, []);
+        const restoredTimingState = createRaceTimingState();
+        seedRaceTimingFromRiders(restoredTimingState, restoredRiders, snap.elapsedSeconds);
+        const restoredGroups = clusterGroupsWithHysteresis(
+          restoredTimingState,
+          restoredRiders,
+          [],
+          0,
+          snap.winnerFinishTime
+        );
         resetRaceCommentCooldowns(restoredRiders, snap.elapsedSeconds);
         updateGroupPacelines(restoredGroups, restoredRiders, 0);
         updateTacticalLanes(restoredRiders, restoredGroups);
@@ -1858,6 +1888,8 @@ export default function App() {
           activeSectorId: snap.activeSectorId || route.sectors[0]?.id || 's1',
           tacticalStatusText: snap.tacticalStatusText || 'Drafting in the peloton',
           lastHarmonyZeroTime: -999,
+          pelotonChaseRadioState: createPelotonChaseRadioState(),
+          timingState: restoredTimingState,
           final600Slowed: Boolean(snap.final600Slowed),
           feedStationsMeters: [...snap.feedStationsMeters],
           announcedFeedStations: new Set<number>(snap.announcedFeedStations),
@@ -1965,7 +1997,9 @@ export default function App() {
       autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
 
       const player = initialRiders.find((r) => r.isPlayer) || initialRiders[0];
-      const initialGroups = partitionPelotonGroups(initialRiders, []);
+      const stageTimingState = createRaceTimingState();
+      seedRaceTimingFromRiders(stageTimingState, initialRiders, 0);
+      const initialGroups = clusterGroupsWithHysteresis(stageTimingState, initialRiders, [], 0, null);
       resetRaceCommentCooldowns(initialRiders, 0);
       updateGroupPacelines(initialGroups, initialRiders, 0);
       updateTacticalLanes(initialRiders, initialGroups);
@@ -2035,6 +2069,8 @@ export default function App() {
           ? 'Smart Trainer SIM Mode Active'
           : 'AI Simulation Mode (1x)',
         lastHarmonyZeroTime: -999,
+        pelotonChaseRadioState: createPelotonChaseRadioState(),
+        timingState: stageTimingState,
         final600Slowed: false,
         feedStationsMeters,
         announcedFeedStations: new Set<number>(),
@@ -2373,6 +2409,7 @@ export default function App() {
       bannerCrossings: simRef.current.bannerCrossings,
       finishPointsType: finishPts.finishPointsType,
       finishKomCategory: finishPts.finishKomCategory,
+      isFlatSprintStage: isDesignatedFlatSprintStage(stageRoute, finishPts.finishPointsType),
     });
 
     const nextStageIndex = stageIdx + 1;
@@ -2632,7 +2669,15 @@ export default function App() {
         setWorldChampTeamSelection(ride.customTeamSelection);
       }
       const restoredRiders = restoreSavedRideRiders(ride);
-      const restoredGroups = partitionPelotonGroups(restoredRiders, []);
+      const restoredSingleTimingState = createRaceTimingState();
+      seedRaceTimingFromRiders(restoredSingleTimingState, restoredRiders, ride.snapshot.elapsedSeconds);
+      const restoredGroups = clusterGroupsWithHysteresis(
+        restoredSingleTimingState,
+        restoredRiders,
+        [],
+        0,
+        ride.snapshot.winnerFinishTime
+      );
       resetRaceCommentCooldowns(restoredRiders, ride.snapshot.elapsedSeconds);
       updateGroupPacelines(
         restoredGroups,
@@ -2680,6 +2725,8 @@ export default function App() {
         activeSectorId: ride.snapshot.activeSectorId || ride.route.sectors[0]?.id || 's1',
         tacticalStatusText: ride.snapshot.tacticalStatusText || 'Drafting in the peloton',
         lastHarmonyZeroTime: -999,
+        pelotonChaseRadioState: createPelotonChaseRadioState(),
+        timingState: restoredSingleTimingState,
         final600Slowed: Boolean(ride.snapshot.final600Slowed),
         feedStationsMeters: [...ride.snapshot.feedStationsMeters],
         announcedFeedStations: new Set<number>(ride.snapshot.announcedFeedStations),
@@ -3537,12 +3584,18 @@ export default function App() {
           }
 
           const simDt = stepPlan.stepDt;
+          const tickStartTime = simRef.current.elapsedSeconds;
           simRef.current.elapsedSeconds += simDt;
+          const tickEndTime = simRef.current.elapsedSeconds;
           if (simRef.current.yellCooldownSec > 0) {
             simRef.current.yellCooldownSec = Math.max(0, simRef.current.yellCooldownSec - simDt);
           }
 
           const riders = simRef.current.riders;
+          let prevLeadDistance = 0;
+          for (let i = 0; i < riders.length; i++) {
+            if (riders[i].distance > prevLeadDistance) prevLeadDistance = riders[i].distance;
+          }
           const isGroupRideNow = isGroupRideField(riders);
           setRaceCommentTime(riders, simRef.current.elapsedSeconds);
 
@@ -3562,10 +3615,16 @@ export default function App() {
           }
           const isNeutralizedNow = !isGroupRideNow && simRef.current.paceCar.active;
 
-          // 1. Batch-calculate drafting benefits and peloton groups
+          // 1. Batch-calculate drafting benefits and peloton groups (Virtual Timing Mats + Hysteresis)
           updateAllRidersDraft(riders);
 
-          const groups = partitionPelotonGroups(riders, simRef.current.groups);
+          const groups = clusterGroupsWithHysteresis(
+            simRef.current.timingState,
+            riders,
+            simRef.current.groups,
+            simDt,
+            simRef.current.winnerFinishTime
+          );
           updateGroup1LeaderTracking(riders, groups, simDt);
           const prevBreakawaySession = breakawayCoopSessionRef.current;
           const simPlayerForCoop = riders.find((r) => r.isPlayer);
@@ -3733,6 +3792,25 @@ export default function App() {
           }
           updateTacticalLanes(riders, groups);
           const groupLookup = getPelotonGroupLookup(riders, groups);
+
+          if (!isNeutralizedNow && !isGroupRideNow) {
+            if (!simRef.current.pelotonChaseRadioState) {
+              simRef.current.pelotonChaseRadioState = createPelotonChaseRadioState();
+            }
+            const chaseRadioEvt = evaluatePelotonChaseRadioUpdate({
+              groups,
+              allRiders: riders,
+              elapsedSeconds: simRef.current.elapsedSeconds,
+              totalDistanceKm: liveRoute.totalDistanceKm,
+              state: simRef.current.pelotonChaseRadioState,
+            });
+            if (chaseRadioEvt) {
+              pushSimCommentary(chaseRadioEvt, true);
+              if (chaseRadioEvt.importance === 'attack') {
+                soundManager.playClick();
+              }
+            }
+          }
 
           const passReactionEvents =
             isNeutralizedNow || isGroupRideNow
@@ -4266,6 +4344,24 @@ export default function App() {
           applyPacelineCollisionAutoBrake(riders, simDt);
           enforceNeutralPaceCarCeiling(riders, simRef.current.paceCar);
 
+          // 4c. Record Virtual Timing Mats (10m spatial checkpoints) & update exact live rider time gaps
+          let currLeadDistance = prevLeadDistance;
+          for (let i = 0; i < riders.length; i++) {
+            if (riders[i].distance > currLeadDistance) currLeadDistance = riders[i].distance;
+          }
+          recordLeaderTimingMats(
+            simRef.current.timingState,
+            prevLeadDistance,
+            currLeadDistance,
+            tickStartTime,
+            tickEndTime
+          );
+          updateRidersLiveTimeGaps(
+            simRef.current.timingState,
+            riders,
+            simRef.current.winnerFinishTime
+          );
+
           // 5. KOM & Intermediate Sprint Banner Crossings + Commentary checks (race modes only)
           const bannerEvents = isGroupRideNow
             ? []
@@ -4314,66 +4410,19 @@ export default function App() {
             }
           }
 
-          // 5b. Finish Line Crossing Evaluation
-          const newlyFinishedInTick: RiderState[] = [];
+          // 5b. Sub-Frame Finish Line Crossing Evaluation & UCI Same-Time Classification
+          const crossingCandidates: Array<{ rider: RiderState; exactFinishTime: number }> = [];
           for (const rider of riders) {
             if (rider.distance >= routeFinishMeters && !rider.hasFinished) {
-              rider.hasFinished = true;
-              rider.finishTime = simRef.current.elapsedSeconds;
-              rider.manualOrderTimer = 0;
-              rider.manualOrderArmed = false;
-
-              if (isGroupRideNow) {
-                simRef.current.finishers.push({
-                  rank: simRef.current.finishers.length + 1,
-                  riderId: rider.id,
-                  name: rider.name,
-                  lastName: getRiderLastName(rider.name),
-                  team: rider.team || 'WorldTour',
-                  nationality: rider.nationality || 'FRA',
-                  jerseyColor: rider.jerseyColor,
-                  isPlayer: rider.isPlayer,
-                  isUserTeam: rider.isUserTeam,
-                  finishTimeSec: rider.finishTime,
-                  deltaSeconds: 0,
-                  deltaText: 'Finished',
-                  phenotype: rider.phenotype,
-                });
-                newlyFinishedInTick.push(rider);
-              } else {
-                const rank = simRef.current.finishers.length + 1;
-                rider.finishRank = rank;
-
-                let deltaSec = 0;
-                let deltaText = 'Winner';
-                if (simRef.current.winnerFinishTime === null) {
-                  simRef.current.winnerFinishTime = rider.finishTime;
-                  simRef.current.lastFinishAnnounced = true;
-                  soundManager.playVictoryFanfare();
-                } else {
-                  deltaSec = rider.finishTime - simRef.current.winnerFinishTime;
-                  deltaText = `+${deltaSec.toFixed(1)}`;
-                  soundManager.playFinishBell();
-                }
-
-                rider.finishDeltaText = deltaText;
-                simRef.current.finishers.push({
-                  rank,
-                  riderId: rider.id,
-                  name: rider.name,
-                  lastName: getRiderLastName(rider.name),
-                  team: rider.team || 'WorldTour',
-                  nationality: rider.nationality || 'FRA',
-                  jerseyColor: rider.jerseyColor,
-                  isPlayer: rider.isPlayer,
-                  isUserTeam: rider.isUserTeam,
-                  finishTimeSec: rider.finishTime,
-                  deltaSeconds: deltaSec,
-                  deltaText,
-                  phenotype: rider.phenotype,
-                });
-                newlyFinishedInTick.push(rider);
-              }
+              const prevDist = prevDistances[rider.id] ?? rider.distance;
+              const exactFinishTime = interpolateFinishTime(
+                prevDist,
+                rider.distance,
+                routeFinishMeters,
+                tickStartTime,
+                tickEndTime
+              );
+              crossingCandidates.push({ rider, exactFinishTime });
             }
 
             // Once finished, drop effort to coasting pace
@@ -4382,16 +4431,99 @@ export default function App() {
             }
           }
 
+          // Sort sub-frame crossings chronologically for accurate photo finishes
+          crossingCandidates.sort((a, b) => a.exactFinishTime - b.exactFinishTime);
+
+          const newlyFinishedInTick: RiderState[] = [];
+          for (const { rider, exactFinishTime } of crossingCandidates) {
+            rider.hasFinished = true;
+            rider.finishTime = exactFinishTime;
+            rider.manualOrderTimer = 0;
+            rider.manualOrderArmed = false;
+            rider.targetPower = Math.min(rider.targetPower, 160);
+
+            if (isGroupRideNow) {
+              simRef.current.finishers.push({
+                rank: simRef.current.finishers.length + 1,
+                riderId: rider.id,
+                name: rider.name,
+                lastName: getRiderLastName(rider.name),
+                team: rider.team || 'WorldTour',
+                nationality: rider.nationality || 'FRA',
+                jerseyColor: rider.jerseyColor,
+                isPlayer: rider.isPlayer,
+                isUserTeam: rider.isUserTeam,
+                finishTimeSec: exactFinishTime,
+                officialGCTime: exactFinishTime,
+                gcFinishTimeSec: exactFinishTime,
+                deltaSeconds: 0,
+                deltaText: 'Finished',
+                phenotype: rider.phenotype,
+              });
+              newlyFinishedInTick.push(rider);
+            } else {
+              const rank = simRef.current.finishers.length + 1;
+              rider.finishRank = rank;
+
+              let deltaSec = 0;
+              let deltaText = 'Winner';
+              if (simRef.current.winnerFinishTime === null) {
+                simRef.current.winnerFinishTime = exactFinishTime;
+                simRef.current.lastFinishAnnounced = true;
+                soundManager.playVictoryFanfare();
+              } else {
+                deltaSec = Math.max(0, exactFinishTime - simRef.current.winnerFinishTime);
+                deltaText = `+${deltaSec.toFixed(1)}`;
+                soundManager.playFinishBell();
+              }
+
+              rider.finishDeltaText = deltaText;
+              simRef.current.finishers.push({
+                rank,
+                riderId: rider.id,
+                name: rider.name,
+                lastName: getRiderLastName(rider.name),
+                team: rider.team || 'WorldTour',
+                nationality: rider.nationality || 'FRA',
+                jerseyColor: rider.jerseyColor,
+                isPlayer: rider.isPlayer,
+                isUserTeam: rider.isUserTeam,
+                finishTimeSec: exactFinishTime,
+                deltaSeconds: deltaSec,
+                deltaText,
+                phenotype: rider.phenotype,
+              });
+              newlyFinishedInTick.push(rider);
+            }
+          }
+
           if (!isGroupRideNow && newlyFinishedInTick.length > 0) {
-            const uciFinishers = applyUciThreeSecondRule(simRef.current.finishers);
+            const stageFinishMeta = resolveStageFinishPoints(liveRoute);
+            const isFlatSprint = isDesignatedFlatSprintStage(
+              liveRoute,
+              stageFinishMeta.finishPointsType
+            );
+            const uciFinishers = computeOfficialUciGCTimes(simRef.current.finishers, {
+              isFlatSprintStage: isFlatSprint,
+            });
             simRef.current.finishers = uciFinishers;
+            if (uciFinishers.length > 0) {
+              simRef.current.winnerFinishTime = uciFinishers[0].finishTimeSec;
+            }
             const uciMap = new Map(uciFinishers.map((f) => [f.riderId, f]));
             for (const r of riders) {
               const uciFin = uciMap.get(r.id);
               if (uciFin) {
+                r.finishRank = uciFin.rank;
                 r.finishDeltaText = uciFin.deltaText;
+                r.officialGCTime = uciFin.officialGCTime ?? uciFin.gcFinishTimeSec;
               }
             }
+            updateRidersLiveTimeGaps(
+              simRef.current.timingState,
+              riders,
+              simRef.current.winnerFinishTime
+            );
 
             const currentTour = activeTourSaveRef.current;
             const activeStageLabel = currentTour
@@ -4401,7 +4533,7 @@ export default function App() {
             for (const finRider of newlyFinishedInTick) {
               const uciFin = uciMap.get(finRider.id);
               const rank = uciFin?.rank || finRider.finishRank || 1;
-              const gapLabel = uciFin?.deltaText || finRider.finishDeltaText || 'ST';
+              const gapLabel = uciFin?.deltaText || finRider.finishDeltaText || 's.t.';
               if (rank === 1) {
                 pushSimCommentary({
                   id: `finish-win-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,

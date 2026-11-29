@@ -25,6 +25,7 @@ import {
   TourLockedRiderDef,
   TourStageResult,
 } from './types.ts';
+import { computeOfficialUciGCTimes } from './raceTiming.ts';
 import {
   buildDefaultStageRaceTeamSelection,
   createCustomTeamPeloton,
@@ -1299,6 +1300,7 @@ export function finalizeStageForTour(params: {
   bannerCrossings: BannerCrossingRecord[];
   finishPointsType?: FinishPointsType;
   finishKomCategory?: KomCategory;
+  isFlatSprintStage?: boolean;
 }): {
   updatedStats: Record<string, RiderTourStats>;
   stageResult: TourStageResult;
@@ -1314,6 +1316,7 @@ export function finalizeStageForTour(params: {
     bannerCrossings,
     finishPointsType = 'sprint',
     finishKomCategory,
+    isFlatSprintStage,
   } = params;
 
   const totalMeters = Math.max(100, stageDistanceKm * 1000);
@@ -1334,8 +1337,11 @@ export function finalizeStageForTour(params: {
 
   for (const r of remaining) {
     const remainingMeters = Math.max(0, totalMeters - r.distance);
-    const estRemainingSec = remainingMeters / Math.max(6.0, r.speed || 9.0);
-    const projectedFinishSec = Math.max(lastFinishTime + 0.5, winnerTime + estRemainingSec);
+    const estGapFromWinner =
+      typeof r.liveTimeGapSec === 'number' && Number.isFinite(r.liveTimeGapSec) && r.liveTimeGapSec > 0
+        ? r.liveTimeGapSec
+        : remainingMeters / Math.max(6.0, r.speed || 9.0);
+    const projectedFinishSec = Math.max(lastFinishTime + 0.5, winnerTime + estGapFromWinner);
     const rank = completedFinishers.length + 1;
     const deltaSec = Math.max(0, projectedFinishSec - winnerTime);
     const deltaText = rank === 1 ? 'Winner' : formatFinishDeltaText(deltaSec);
@@ -1356,7 +1362,10 @@ export function finalizeStageForTour(params: {
     });
   }
 
-  const uciFinishers = applyUciThreeSecondRule(completedFinishers);
+  const uciFinishers =
+    isFlatSprintStage !== undefined
+      ? computeOfficialUciGCTimes(completedFinishers, { isFlatSprintStage })
+      : applyUciThreeSecondRule(completedFinishers);
 
   const { komPointsByRider, sprintPointsByRider, bonusSecondsByRider } =
     tallyStageBannerAndFinishScores(bannerCrossings, uciFinishers, {
@@ -1471,11 +1480,15 @@ export function computeLiveVirtualTourStats(
 
     let virtualStageSec = 0;
     if (fin) {
-      virtualStageSec = fin.gcFinishTimeSec ?? fin.finishTimeSec;
+      virtualStageSec = fin.officialGCTime ?? fin.gcFinishTimeSec ?? fin.finishTimeSec;
     } else if (r && leader) {
-      const gapMeters = Math.max(0, leader.distance - r.distance);
-      const refSpeed = Math.max(5.5, leader.speed || 10.0);
-      virtualStageSec = gapMeters / refSpeed;
+      if (typeof r.liveTimeGapSec === 'number' && Number.isFinite(r.liveTimeGapSec)) {
+        virtualStageSec = Math.max(0, r.liveTimeGapSec);
+      } else {
+        const gapMeters = Math.max(0, leader.distance - r.distance);
+        const refSpeed = Math.max(5.5, leader.speed || 10.0);
+        virtualStageSec = gapMeters / refSpeed;
+      }
     }
 
     const totalStageTime = st.stageTimeSumSec + virtualStageSec;

@@ -227,11 +227,13 @@ export interface RiderState {
   realTrainerWatts?: number; // Unscaled human watts from BLE trainer or virtual trainer input
   aboveCpKjBurned?: number; // Cumulative real kilojoules expended above user CP during ride
 
-  // Finish line status
+  // Finish line & live timing mat status
+  liveTimeGapSec?: number; // Exact virtual timing mat gap behind race leader (seconds)
   hasFinished?: boolean;
-  finishTime?: number;     // Elapsed seconds when crossing finish line
-  finishRank?: number;     // 1 to 20 finish placing
-  finishDeltaText?: string;// "+0:04" or "ST"
+  finishTime?: number;     // Sub-frame interpolated elapsed seconds when crossing finish line
+  officialGCTime?: number; // Official UCI GC finish time in seconds
+  finishRank?: number;     // 1 to N finish placing
+  finishDeltaText?: string;// "+0:14", "s.t.", or "Winner"
 
   // Visual sprite state
   pedalAngle: number;     // 0 to 2*PI for leg animation
@@ -261,7 +263,9 @@ export interface RaceFinisher {
   nationality: string;
   jerseyColor: string;
   finishTimeSec: number;
-  gcFinishTimeSec?: number; // UCI <3s bunch-grouped finish time used for GC accumulation
+  officialGCTime?: number;  // Official UCI same-time GC finish time in seconds
+  gcFinishTimeSec?: number; // Alias for officialGCTime used by tour GC accumulation
+  isSameTime?: boolean;     // True when assigned same time ("s.t.") under UCI rules
   deltaSeconds: number;
   deltaText: string;
   isPlayer: boolean;
@@ -752,6 +756,11 @@ export interface PelotonGroup {
   leadDistance: number;
   gapToNextAheadMeters: number;
   gapToNextAheadSeconds: number;
+  gapToLeaderSeconds?: number;            // Front-to-front time gap from race leader (Virtual Timing Mats)
+  displayedGapToLeaderSeconds?: number;   // Cadence-smoothed HUD front-to-front gap behind race leader
+  displayedGapToNextAheadSeconds?: number;// Cadence-smoothed HUD interval behind group immediately ahead
+  gapDelta5s?: number;                    // 5-second rolling delta of front-to-front gap (<0 closing, >0 opening)
+  gapTrend?: 'closing' | 'opening' | 'steady';
   pacelineState?: GroupPacelineState;
   harmony?: number;          // 0 - 100 group cooperation harmony
   pullerRatio?: number;      // 0.0 - 1.0 fraction of riders taking pulls

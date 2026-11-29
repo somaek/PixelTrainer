@@ -4,6 +4,9 @@
  */
 
 import { PelotonGroup } from './types.ts';
+import { formatClockTimeGap, GapTrendDirection } from './raceTiming.ts';
+
+export { formatClockTimeGap };
 
 export interface GroupGapRowItem {
   kind: 'group';
@@ -14,9 +17,13 @@ export interface GroupGapRowItem {
   riderCount: number;
   isLeaderGroup: boolean;
   isPlayerGroup: boolean;
-  intervalSeconds: number; // Gap to the group immediately ahead (g - 1)
-  cumulativeSeconds: number; // Total time gap behind Leaders (group 0)
-  intervalConnectorText: string | null; // e.g. "| +10s" when preceded directly by (g - 1)
+  intervalSeconds: number; // Front-to-front gap to the group immediately ahead (g - 1)
+  cumulativeSeconds: number; // Front-to-front time gap behind Leaders (group 0)
+  intervalConnectorText: string | null; // e.g. "| +10s"
+  intervalClockText: string | null; // e.g. "| +0:14"
+  clockGapText: string; // "" for Leaders, "+0:14" / "+1:25" for trailing groups
+  gapTrend: GapTrendDirection; // 5s rolling trend ('closing' | 'opening' | 'steady')
+  gapDelta5s: number; // 5s rolling delta in seconds
   labelText: string; // e.g. "Leaders (6)" or "Group 2 @ 10s (12)"
 }
 
@@ -31,7 +38,7 @@ export interface GroupGapEllipsisItem {
 export type GroupGapLadderEntry = GroupGapRowItem | GroupGapEllipsisItem;
 
 /**
- * Formats seconds cleanly for broadcast group gap display:
+ * Formats seconds cleanly for legacy broadcast group gap display:
  * - < 100s -> "10s", "35s", "75s"
  * - >= 100s -> "1m40s", "2m05s"
  */
@@ -65,18 +72,8 @@ export function formatRaceElapsedTime(elapsedSeconds: number): string {
 }
 
 /**
- * Builds the broadcast-style Groups & Time Gaps ladder for the right-hand Race Screen HUD:
- *   Leaders (6)
- *   | +10s
- *   Group 2 @ 10s (12)
- *   | +25s
- *   Group 3 @ 35s (20)
- *
- * Always includes:
- * - Index 0 ("Leaders")
- * - The player's group (`playerGroupIndex`)
- * - Direct neighbors of the player's group (`playerGroupIndex - 1`, `playerGroupIndex + 1`) and front groups
- *   up to `maxVisibleGroups`, inserting `{ kind: 'ellipsis' }` (`…`) wherever groups are omitted.
+ * Builds the broadcast-style Groups & Time Gaps ladder for the right-hand Race Screen HUD.
+ * Prefers cadence-smoothed front-to-front Virtual Timing Mat gaps when present on groups.
  */
 export function buildGroupGapLadder(
   groups: PelotonGroup[],
@@ -88,15 +85,27 @@ export function buildGroupGapLadder(
   const limit = Math.max(2, Math.floor(maxVisibleGroups));
   const playerIdx = groups.findIndex((g) => g.riderIds.includes(playerId));
 
-  // Precompute mathematically consistent integer interval & cumulative gaps for all groups
+  // Precompute mathematically consistent integer interval & front-to-front cumulative gaps
   const intervalSecs: number[] = new Array(groups.length).fill(0);
   const cumulativeSecs: number[] = new Array(groups.length).fill(0);
 
   for (let i = 1; i < groups.length; i++) {
-    const rawGap = Number(groups[i].gapToNextAheadSeconds ?? 0);
-    const interval = rawGap > 0 ? Math.max(1, Math.round(rawGap)) : 0;
-    intervalSecs[i] = interval;
-    cumulativeSecs[i] = cumulativeSecs[i - 1] + interval;
+    const g = groups[i];
+    const hasTimingFrontToFront =
+      typeof g.displayedGapToLeaderSeconds === 'number' ||
+      typeof g.gapToLeaderSeconds === 'number';
+
+    if (hasTimingFrontToFront) {
+      const rawLeadGap = Number(g.displayedGapToLeaderSeconds ?? g.gapToLeaderSeconds ?? 0);
+      const cumulative = rawLeadGap > 0 ? Math.max(1, Math.round(rawLeadGap)) : 0;
+      cumulativeSecs[i] = Math.max(cumulativeSecs[i - 1], cumulative);
+      intervalSecs[i] = Math.max(0, cumulativeSecs[i] - cumulativeSecs[i - 1]);
+    } else {
+      const rawGap = Number(g.gapToNextAheadSeconds ?? 0);
+      const interval = rawGap > 0 ? Math.max(1, Math.round(rawGap)) : 0;
+      intervalSecs[i] = interval;
+      cumulativeSecs[i] = cumulativeSecs[i - 1] + interval;
+    }
   }
 
   // Choose which group indices to show
@@ -109,7 +118,6 @@ export function buildGroupGapLadder(
       selected.add(playerIdx);
     }
 
-    // Priority candidates: immediate group ahead of player, immediate group behind player, then front groups 1..N
     const candidates: number[] = [];
     if (playerIdx > 0) candidates.push(playerIdx - 1);
     if (playerIdx >= 0 && playerIdx + 1 < groups.length) candidates.push(playerIdx + 1);
@@ -151,6 +159,9 @@ export function buildGroupGapLadder(
     const isConsecutiveFromPrev = pos > 0 && idx === prevShownIdx + 1;
     const intervalConnectorText =
       isConsecutiveFromPrev ? `| +${formatBroadcastGapSeconds(interval)}` : null;
+    const intervalClockText =
+      isConsecutiveFromPrev ? `| ${formatClockTimeGap(interval)}` : null;
+    const clockGapText = isLeaderGroup ? '' : formatClockTimeGap(cumulative);
 
     const labelText = isLeaderGroup
       ? `Leaders (${riderCount})`
@@ -168,6 +179,10 @@ export function buildGroupGapLadder(
       intervalSeconds: interval,
       cumulativeSeconds: cumulative,
       intervalConnectorText,
+      intervalClockText,
+      clockGapText,
+      gapTrend: isLeaderGroup ? 'steady' : (g.gapTrend ?? 'steady'),
+      gapDelta5s: isLeaderGroup ? 0 : (g.gapDelta5s ?? 0),
       labelText,
     });
   }

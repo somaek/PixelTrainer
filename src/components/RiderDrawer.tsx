@@ -22,6 +22,7 @@ import {
   getSortedKomStandings,
   getSortedSprintStandings,
 } from '../game/stageRace.ts';
+import { formatClockTimeGap } from '../game/raceTiming.ts';
 
 interface RiderDrawerProps {
   riders: RiderState[];
@@ -161,8 +162,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                 <tbody>
                   {sorted.map((r, idx) => {
                     const isSelected = r.id === selectedRiderId;
-                    const gapMeters = Math.max(0, (leader?.distance ?? r.distance) - r.distance);
-                    const gapSeconds = leader && leader.speed > 0 ? gapMeters / leader.speed : 0;
+                    const gapSeconds = r.liveTimeGapSec ?? 0;
                     const wPrimePercent = Math.round((r.wPrimeBal / r.wPrimeMax) * 100);
                     const spdKph = Math.round(mpsToKph(r.speed) * 10) / 10;
                     const riderHarmony = Math.round(r.harmony ?? 100);
@@ -244,7 +244,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                           <b className="text-white">{r.criticalPower}W</b> · <span className="text-emerald-400 font-bold">{r.maxSprintPower}W</span>
                         </td>
                         <td className="p-1.5 text-slate-300 font-semibold tabular-nums">
-                          {idx === 0 ? 'LEADER' : r.hasFinished ? r.finishDeltaText : `+${gapSeconds.toFixed(1)}s`}
+                          {idx === 0 ? 'LEADER' : r.hasFinished ? (r.finishDeltaText || 's.t.') : formatClockTimeGap(gapSeconds)}
                         </td>
                         <td className="p-1.5 font-bold text-[#00E5FF] tabular-nums">
                           {Math.round(r.power)}W ({spdKph} km/h)

@@ -1513,7 +1513,22 @@ export function updateAiRiderDecisions(
         allRiders.some((r) => r.isPlayer && r.team === rider.team && !r.hasFinished && myGroupMemberSet.has(r.id))
     );
 
-  if (isRecoveringTransition || isActiveTeamOrderedDom || isMotivatedSmallLeadBreakaway) {
+  const isPelotonChaseTractor = Boolean(
+    isTeamDomestique &&
+      !rider.isUserTeam &&
+      !rider.isPlayer &&
+      myGroupIdx > 0 &&
+      myGroup &&
+      lookup.isTeamPelotonByIdx[myGroupIdx] &&
+      (decision.role === 'pull' || rider.targetRole === 'pull')
+  );
+
+  if (
+    isRecoveringTransition ||
+    isActiveTeamOrderedDom ||
+    isMotivatedSmallLeadBreakaway ||
+    isPelotonChaseTractor
+  ) {
     rider.roleCooldown = 0;
   } else if (isPullOrDraftNext && isPullOrDraftPrev && decision.role !== rider.targetRole) {
     if (rider.roleCooldown && rider.roleCooldown > 0) {
@@ -1527,9 +1542,13 @@ export function updateAiRiderDecisions(
   }
 
   // 2. Non-desperate Bonk Avoidance Governor:
-  // Riders avoid bonking (< 18% W', or < 10% for motivated small-group breakaways) UNLESS inside the final 1.5km.
+  // Riders avoid bonking (< 18% W', or < 10% for motivated small-group breakaways & active peloton chase tractors)
+  // UNLESS inside the final 1.5km.
   const isDesperate = isInsideFinal1500m;
-  const bonkAvoidThreshold = isMotivatedSmallLeadBreakaway ? 0.10 : 0.18;
+  const bonkAvoidThreshold =
+    isMotivatedSmallLeadBreakaway || (isPelotonChaseTractor && decision.role === 'pull')
+      ? 0.10
+      : 0.18;
 
   if (!isDesperate && !rider.isBonked && wPrimeRatio < bonkAvoidThreshold) {
     if (decision.role === 'attack' || decision.role === 'bridge' || decision.role === 'follow-attack') {
@@ -2658,20 +2677,23 @@ function computeAiDecision(
       };
     }
 
-    const squadOrderLeaderAnchor =
-      focusedUserTeammate && focusedUserTeammate.teamRole !== 'domestique'
+    const isUserManagedSquad = Boolean(rider.isUserTeam || focusedUserTeammate);
+    const squadOrderLeaderAnchor = isUserManagedSquad
+      ? focusedUserTeammate && focusedUserTeammate.teamRole !== 'domestique'
         ? focusedUserTeammate
-        : (protectedLeader ?? myLeader ?? focusedUserTeammate);
+        : (protectedLeader ?? myLeader ?? focusedUserTeammate)
+      : undefined;
     const squadAnchorGroupIdx = squadOrderLeaderAnchor
       ? (lookup.groupIdxByRiderId.get(squadOrderLeaderAnchor.id) ?? -1)
       : focusedGroupIdx;
     const sharesGroupWithUserSquadOrder = Boolean(
-      sharesGroupWithFocusedPlayer ||
-        (squadOrderLeaderAnchor && squadAnchorGroupIdx !== -1 && myGroupIdx === squadAnchorGroupIdx)
+      isUserManagedSquad &&
+        (sharesGroupWithFocusedPlayer ||
+          (squadOrderLeaderAnchor && squadAnchorGroupIdx !== -1 && myGroupIdx === squadAnchorGroupIdx))
     );
 
-    // Player Team Orders (applies when domestique shares a group with the focused user teammate or squad leader)
-    if (sharesGroupWithUserSquadOrder && playerTeamOrder && (focusedUserTeammate || squadOrderLeaderAnchor)) {
+    // Player Team Orders (applies ONLY to the player's own managed squad when sharing a group with the focused rider/leader)
+    if (isUserManagedSquad && sharesGroupWithUserSquadOrder && playerTeamOrder && (focusedUserTeammate || squadOrderLeaderAnchor)) {
       if (playerTeamOrder === 'sit-in') {
         const isDomestiqueModeStageJob =
           focusedUserTeammate?.teamRole === 'domestique' &&
@@ -3213,13 +3235,14 @@ function computeAiDecision(
           };
         }
 
-        // Same group as protected leader: stay tucked beside them quietly (unless elected as a fallback controlling pacer)
+        // Same group as protected leader: stay tucked beside them quietly (unless elected as their team's active chase tractor)
         if (protectedGroupIdx === myGroupIdx) {
-          if (isLargePack && isDesignatedPacer && wPrimeRatio >= 0.25) {
+          const minProtectorChaseWPrime = myGroupIdx > 0 ? 0.12 : 0.20;
+          if (isLargePack && isDesignatedPacer && !rider.isBonked && wPrimeRatio >= minProtectorChaseWPrime) {
             const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
             return {
               targetPower: pullEval.calculatedWatts,
-              posture: rider.pacelinePhase === 'pulling' ? 'drops' : 'hoods',
+              posture: rider.pacelinePhase === 'pulling' || myGroupIdx > 0 ? 'drops' : 'hoods',
               role: 'pull',
               triggerEmoji: '🚴',
             };
@@ -3302,14 +3325,14 @@ function computeAiDecision(
       if (
         isLargePack &&
         isDesignatedPacer &&
-        (breakAlreadyEstablishedUpRoad || raceProgress > 0.72 || distToGoMeters <= 10000) &&
+        (breakAlreadyEstablishedUpRoad || myGroupIdx > 0 || raceProgress > 0.72 || distToGoMeters <= 10000) &&
         !rider.isBonked &&
-        wPrimeRatio >= 0.22
+        wPrimeRatio >= (myGroupIdx > 0 ? 0.12 : 0.20)
       ) {
         const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
           targetPower: pullEval.calculatedWatts,
-          posture: rider.pacelinePhase === 'pulling' ? 'drops' : 'hoods',
+          posture: rider.pacelinePhase === 'pulling' || myGroupIdx > 0 ? 'drops' : 'hoods',
           role: 'pull',
           triggerEmoji: '🚴',
         };
@@ -3383,16 +3406,16 @@ function computeAiDecision(
     if (rider.stageJob === 'go-for-win') {
       const isLatePhase = raceProgress >= 0.72 || distToGoMeters <= 10000;
       if (
-        (!isLatePhase || (myGroupIdx > 0 && !groupAheadIsTeammateBreak && wPrimeRatio < 0.55)) &&
+        (!isLatePhase || (myGroupIdx > 0 && !groupAheadIsTeammateBreak && (distToGoMeters > 5000 || wPrimeRatio < 0.55))) &&
         isLargePack &&
         isDesignatedPacer &&
         !rider.isBonked &&
-        wPrimeRatio >= 0.22
+        wPrimeRatio >= (myGroupIdx > 0 ? 0.12 : 0.20)
       ) {
         const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
           targetPower: pullEval.calculatedWatts,
-          posture: rider.pacelinePhase === 'pulling' ? 'drops' : 'hoods',
+          posture: rider.pacelinePhase === 'pulling' || myGroupIdx > 0 ? 'drops' : 'hoods',
           role: 'pull',
           triggerEmoji: '🚴',
         };
@@ -3503,11 +3526,12 @@ function computeAiDecision(
     // In multi-team peloton (>= 8 riders), only designated controlling pacers pull smoothly;
     // all other domestiques stay sheltered inside the pack without chasing random surges.
     if (isLargePack) {
-      if (isDesignatedPacer && wPrimeRatio >= 0.20 && !rider.isBonked) {
+      const minLegacyPacerWPrime = myGroupIdx > 0 ? 0.12 : 0.20;
+      if (isDesignatedPacer && wPrimeRatio >= minLegacyPacerWPrime && !rider.isBonked) {
         const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
           targetPower: pullEval.calculatedWatts,
-          posture: rider.pacelinePhase === 'pulling' ? 'drops' : 'hoods',
+          posture: rider.pacelinePhase === 'pulling' || myGroupIdx > 0 ? 'drops' : 'hoods',
           role: 'pull',
           triggerEmoji: '🚴',
         };

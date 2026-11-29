@@ -7,6 +7,7 @@ import { RiderState, PelotonGroup, TacticalRole, TeamOrder } from './types.ts';
 import { getActiveRoute } from './track.ts';
 import {
   calculateDraftFollowWattage,
+  calculateRequiredPowerForSpeed,
   calculateAeroForce,
   calculateRollingResistanceForce,
   calculateGravityForce,
@@ -621,12 +622,15 @@ export function isTopTenRatedInField(
 
 export type BreakawayThreatSeverity = 'calm' | 'watch' | 'chase' | 'urgent';
 
+export type StageTerrainKind = 'flat' | 'rolling' | 'hilly' | 'mountain';
+
 export interface BreakawayThreatAssessment {
   gapMeters: number;
   gapSeconds: number;
   distToGoMeters: number;
   raceProgress: number;
   dynamicLeashSeconds: number;
+  terrainKind: StageTerrainKind;
   hasTopTenThreat: boolean;
   hasMajorGcThreat: boolean;
   isLargeBreakaway: boolean;
@@ -635,13 +639,44 @@ export interface BreakawayThreatAssessment {
   severity: BreakawayThreatSeverity;
 }
 
+/**
+ * Classifies the active stage's terrain profile so the peloton keeps a tight breakaway leash
+ * on flat/rolling sprint & classics stages while giving mountain/hilly escapes slightly more room.
+ */
+export function getActiveStageTerrainKind(): StageTerrainKind {
+  const route = getActiveRoute();
+  if (!route) return 'rolling';
+
+  const distKm = Math.max(1, route.totalDistanceKm || 48.5);
+  const ascentPerKm = (route.totalAscentMeters || 0) / distKm;
+  const sectors = route.sectors || [];
+  let hasHcOrCat1 = false;
+  let hasCat2 = false;
+  for (let i = 0; i < sectors.length; i++) {
+    const cat = sectors[i].category;
+    if (cat === 'hc' || cat === 'cat1') hasHcOrCat1 = true;
+    else if (cat === 'cat2') hasCat2 = true;
+  }
+
+  if (ascentPerKm >= 24 || (route.isSummitFinish && hasHcOrCat1)) {
+    return 'mountain';
+  }
+  if (ascentPerKm >= 16 || hasHcOrCat1 || (hasCat2 && ascentPerKm >= 12)) {
+    return 'hilly';
+  }
+  if (ascentPerKm >= 8.5 || hasCat2) {
+    return 'rolling';
+  }
+  return 'flat';
+}
+
 function isTeamLeaderRoleLocal(role?: RiderState['teamRole']): boolean {
   return role === 'leader' || role === 'secondary-leader' || role === 'third-leader';
 }
 
 /**
- * Evaluates a breakaway group ahead of a chasing peloton group using a dynamic time-gap leash
- * scaled by distance remaining (~85–90s early, tightening to ~45s mid-stage and ~12–25s in the finale),
+ * Evaluates a breakaway group ahead of a chasing peloton group using a terrain-aware dynamic
+ * time-gap leash scaled by distance remaining (tight on flat/rolling stages, wider on hilly/mountain),
  * tightened further if top-10/GC contenders or >5 riders are in the move.
  */
 export function evaluateBreakawayThreatForGroup(
@@ -656,6 +691,7 @@ export function evaluateBreakawayThreatForGroup(
   );
   const distToGoMeters = Math.max(0, totalDistMeters - behindGroup.leadDistance);
   const raceProgress = Math.min(1, Math.max(0, behindGroup.leadDistance / totalDistMeters));
+  const terrainKind = getActiveStageTerrainKind();
 
   if (!frontGroup || frontGroup.riderIds.length === 0) {
     return {
@@ -663,7 +699,8 @@ export function evaluateBreakawayThreatForGroup(
       gapSeconds: 0,
       distToGoMeters,
       raceProgress,
-      dynamicLeashSeconds: 90,
+      dynamicLeashSeconds: terrainKind === 'flat' ? 62 : terrainKind === 'rolling' ? 72 : 90,
+      terrainKind,
       hasTopTenThreat: false,
       hasMajorGcThreat: false,
       isLargeBreakaway: false,
@@ -674,11 +711,18 @@ export function evaluateBreakawayThreatForGroup(
   }
 
   const gapMeters = Math.max(0, frontGroup.leadDistance - behindGroup.leadDistance);
+  const hasTimingMatGap =
+    typeof behindGroup.gapToLeaderSeconds === 'number' &&
+    Number.isFinite(behindGroup.gapToLeaderSeconds) &&
+    typeof frontGroup.gapToLeaderSeconds === 'number' &&
+    Number.isFinite(frontGroup.gapToLeaderSeconds);
   const refSpeedMps = Math.max(
     8.5,
     behindGroup.avgSpeed > 1 ? behindGroup.avgSpeed : frontGroup.avgSpeed > 1 ? frontGroup.avgSpeed : 11.2
   );
-  const gapSeconds = gapMeters / refSpeedMps;
+  const gapSeconds = hasTimingMatGap
+    ? Math.max(0, behindGroup.gapToLeaderSeconds! - frontGroup.gapToLeaderSeconds!)
+    : gapMeters / refSpeedMps;
 
   const riderById = getRiderByIdMap(allRiders);
   let hasTopTenThreat = false;
@@ -696,26 +740,35 @@ export function evaluateBreakawayThreatForGroup(
   }
   const isLargeBreakaway = frontGroup.riderIds.length > 5;
 
-  // Dynamic base leash by remaining fraction of stage:
-  // - >60% left: 80s -> 90s (allows early break to establish without ever drifting past 2 minutes)
-  // - 25%..60% left: smoothly tightens from 80s down to 45s
-  // - <25% left: smoothly tightens from 45s down to 12s (hard caps inside 10km & 5km)
+  // Terrain-aware dynamic base leash by remaining fraction of stage:
+  // - Flat stages: 54s -> 64s early, tightening to 28s mid-late and <= 14s inside 10 km
+  // - Rolling stages: 62s -> 74s early, tightening to 34s mid-late and <= 16s inside 10 km
+  // - Hilly / Mountain stages: 80s -> 95s early, tightening to 46s mid-late and <= 20s inside 10 km
   const remFrac = Math.max(0, Math.min(1, distToGoMeters / totalDistMeters));
+  const earlyMin = terrainKind === 'flat' ? 48 : terrainKind === 'rolling' ? 70 : 82;
+  const earlyMax = terrainKind === 'flat' ? 58 : terrainKind === 'rolling' ? 82 : 95;
+  const midMin = terrainKind === 'flat' ? 26 : terrainKind === 'rolling' ? 36 : 46;
+  const lateMin = terrainKind === 'flat' ? 8 : terrainKind === 'rolling' ? 10 : 12;
+
   let baseLeashSec: number;
   if (remFrac >= 0.60) {
-    baseLeashSec = 80 + 10 * ((remFrac - 0.60) / 0.40);
+    baseLeashSec = earlyMin + (earlyMax - earlyMin) * ((remFrac - 0.60) / 0.40);
   } else if (remFrac >= 0.25) {
-    baseLeashSec = 45 + 35 * ((remFrac - 0.25) / 0.35);
+    baseLeashSec = midMin + (earlyMin - midMin) * ((remFrac - 0.25) / 0.35);
   } else {
-    baseLeashSec = 12 + 33 * (remFrac / 0.25);
+    baseLeashSec = lateMin + (midMin - lateMin) * (remFrac / 0.25);
   }
 
+  const cap5Km = terrainKind === 'flat' ? 8 : terrainKind === 'rolling' ? 9 : 11;
+  const cap10Km = terrainKind === 'flat' ? 14 : terrainKind === 'rolling' ? 16 : 20;
+  const cap15Km = terrainKind === 'flat' ? 24 : terrainKind === 'rolling' ? 28 : 34;
+
   if (distToGoMeters <= 5000) {
-    baseLeashSec = Math.min(baseLeashSec, 10);
+    baseLeashSec = Math.min(baseLeashSec, cap5Km);
   } else if (distToGoMeters <= 10000) {
-    baseLeashSec = Math.min(baseLeashSec, 18);
+    baseLeashSec = Math.min(baseLeashSec, cap10Km);
   } else if (distToGoMeters <= 15000) {
-    baseLeashSec = Math.min(baseLeashSec, 32);
+    baseLeashSec = Math.min(baseLeashSec, cap15Km);
   }
 
   if (hasMajorGcThreat || isLargeBreakaway) {
@@ -724,20 +777,25 @@ export function evaluateBreakawayThreatForGroup(
     baseLeashSec *= 0.80;
   }
 
-  const dynamicLeashSeconds = Math.max(10, Math.min(92, Math.round(baseLeashSec)));
-  const exceedsLeash = gapMeters > 20 && gapSeconds >= dynamicLeashSeconds;
+  const dynamicLeashSeconds = Math.max(8, Math.min(95, Math.round(baseLeashSec)));
+  const isFlatOrRolling = terrainKind === 'flat' || terrainKind === 'rolling';
+  const exceedsLeash =
+    gapMeters > 20 &&
+    (gapSeconds >= dynamicLeashSeconds ||
+      (isFlatOrRolling && raceProgress >= 0.45 && gapSeconds >= dynamicLeashSeconds * 0.85));
+  const dangerousFloorSec = terrainKind === 'flat' ? 52 : terrainKind === 'rolling' ? 66 : 80;
   const isDangerousGap =
     gapMeters > 20 &&
-    (gapSeconds >= Math.max(dynamicLeashSeconds * 1.15, 75) ||
-      (distToGoMeters <= 12000 && gapSeconds >= 25) ||
-      (distToGoMeters <= 6000 && gapSeconds >= 12));
+    (gapSeconds >= Math.max(dynamicLeashSeconds * 1.12, dangerousFloorSec) ||
+      (distToGoMeters <= 12000 && gapSeconds >= 22) ||
+      (distToGoMeters <= 6000 && gapSeconds >= 10));
 
   let severity: BreakawayThreatSeverity = 'calm';
-  if (isDangerousGap || (distToGoMeters <= 10000 && gapSeconds >= 18)) {
+  if (isDangerousGap || (distToGoMeters <= 10000 && gapSeconds >= 15)) {
     severity = 'urgent';
   } else if (exceedsLeash) {
     severity = 'chase';
-  } else if (gapMeters > 20 && gapSeconds >= dynamicLeashSeconds * 0.60) {
+  } else if (gapMeters > 20 && gapSeconds >= dynamicLeashSeconds * 0.55) {
     severity = 'watch';
   }
 
@@ -747,6 +805,7 @@ export function evaluateBreakawayThreatForGroup(
     distToGoMeters,
     raceProgress,
     dynamicLeashSeconds,
+    terrainKind,
     hasTopTenThreat,
     hasMajorGcThreat,
     isLargeBreakaway,
@@ -907,13 +966,22 @@ export function isLowThreatEarlyBreakawayGroup(
     (totalDistanceKm ?? getActiveRoute()?.totalDistanceKm ?? 48.5) * 1000
   );
   const frontProgress = frontGroup.leadDistance / totalDistMeters;
-  if (frontProgress >= 0.50) return false;
+  const threat = evaluateBreakawayThreatForGroup(frontGroup, behindGroup, allRiders, totalDistanceKm);
+  const earlyWindowCutoff =
+    threat.terrainKind === 'flat' || threat.terrainKind === 'rolling' ? 0.35 : 0.50;
+  if (frontProgress >= earlyWindowCutoff) return false;
 
   const gap = frontGroup.leadDistance - behindGroup.leadDistance;
   if (gap <= 20) return false;
 
-  const threat = evaluateBreakawayThreatForGroup(frontGroup, behindGroup, allRiders, totalDistanceKm);
-  if (threat.exceedsLeash || threat.isDangerousGap) return false;
+  if (
+    threat.exceedsLeash ||
+    threat.isDangerousGap ||
+    threat.severity === 'chase' ||
+    threat.severity === 'urgent'
+  ) {
+    return false;
+  }
 
   const riderById = getRiderByIdMap(allRiders);
   const frontRiders: RiderState[] = [];
@@ -993,6 +1061,9 @@ export function getControllingTeamsForGroup(
   const hasBreakawayAhead = myGroupIdx > 0 && breakThreat.gapMeters > 20 && !isIgnorableEarlyBreak;
   const isLast10KmChase = hasBreakawayAhead && breakThreat.distToGoMeters <= 10000;
   const isUrgentBreakChase = hasBreakawayAhead && breakThreat.severity === 'urgent';
+  const isActiveBreakChase =
+    hasBreakawayAhead && (breakThreat.severity === 'chase' || breakThreat.severity === 'urgent');
+  const minPacerWRatio = isUrgentBreakChase || isLast10KmChase || isActiveBreakChase ? 0.12 : 0.20;
 
   // Group AI candidates by team name (excluding player's managed squad, which follows playerTeamOrder directly)
   const teamBuckets = new Map<string, RiderState[]>();
@@ -1017,7 +1088,7 @@ export function getControllingTeamsForGroup(
       (r) =>
         r.teamRole === 'domestique' &&
         !r.isBonked &&
-        ((r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0) >= 0.20)
+        ((r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0) >= minPacerWRatio)
     );
     if (eligiblePacers.length === 0) continue;
 
@@ -1073,10 +1144,14 @@ export function getControllingTeamsForGroup(
     else if (hasGcTop3) score += 25;
     if (hasSprint1) score += 35;
     if (hasProtectGc) score += 18;
-    if (hasSprintFocus) score += 22;
+    if (hasSprintFocus) score += breakThreat.terrainKind === 'flat' || breakThreat.terrainKind === 'rolling' ? 30 : 20;
     if (hasBreakawayAhead && hasGcStageFocus) score += 24;
-    if ((isLast10KmChase || isUrgentBreakChase) && (hasSprintFocus || hasGcStageFocus || hasSprint1 || hasGc1)) {
-      score += 15;
+    if ((isLast10KmChase || isUrgentBreakChase || isActiveBreakChase) && (hasSprintFocus || hasGcStageFocus || hasSprint1 || hasGc1)) {
+      score += 18;
+    }
+    // Depth bonus: squads with 2+ fresh domestiques are well suited to organize a rotating front train
+    if (hasBreakawayAhead && eligiblePacers.length >= 2) {
+      score += 8;
     }
 
     // Hysteresis: team already doing steady pulls keeps control unless overtaken by higher race priority
@@ -1092,7 +1167,14 @@ export function getControllingTeamsForGroup(
   }
 
   scored.sort((a, b) => b.score - a.score || a.team.localeCompare(b.team));
-  const wantCount = isLast10KmChase || isUrgentBreakChase ? 3 : hasBreakawayAhead ? 2 : 1;
+  const wantThreeTeams =
+    isLast10KmChase ||
+    isUrgentBreakChase ||
+    (isActiveBreakChase &&
+      ((breakThreat.terrainKind === 'flat' || breakThreat.terrainKind === 'rolling')
+        ? breakThreat.gapSeconds >= 45
+        : breakThreat.gapSeconds >= 65));
+  const wantCount = wantThreeTeams ? 3 : hasBreakawayAhead ? 2 : 1;
   const teams = scored.slice(0, wantCount).map((e) => e.team);
   if (lookup && myGroupIdx >= 0) {
     lookup.controllingTeamsCache.set(myGroupIdx, { sig: cacheSig, teams });
@@ -1101,8 +1183,11 @@ export function getControllingTeamsForGroup(
 }
 
 /**
- * Selects the specific AI domestiques (1–2 per controlling team) responsible for setting front tempo
- * in a multi-team peloton, prioritizing non-marking / non-L1-protector riders first.
+ * Selects the specific AI domestique "tractor" (1 active tractor per controlling team) responsible
+ * for rotating long 2-minute pulls on the front of a chasing peloton.
+ * Keeps the currently pulling tractor locked via hysteresis down to 12% W' and seamlessly promotes
+ * the freshest sheltered teammate (>= 30% W' preferred) once the previous tractor drops below 12%
+ * or rotates off down the drop-back shoulder.
  */
 export function getDesignatedControllingPacerIdsForGroup(
   group: PelotonGroup,
@@ -1145,14 +1230,14 @@ export function getDesignatedControllingPacerIdsForGroup(
     myGroupIdx > 0 && breakThreat.gapMeters > 20 && !isIgnorableEarlyBreak;
   const isLast10KmChase = hasBreakawayAhead && breakThreat.distToGoMeters <= 10000;
   const isUrgentBreakChase = hasBreakawayAhead && breakThreat.severity === 'urgent';
+  const isActiveBreakChase =
+    hasBreakawayAhead && (breakThreat.severity === 'chase' || breakThreat.severity === 'urgent');
+  // Tractors dig deep down to 12% W' during active/urgent chases; fresh replacements prefer >= 30% W'
+  const minPacerWRatio = isUrgentBreakChase || isLast10KmChase || isActiveBreakChase ? 0.12 : 0.20;
+  const preferredFreshWRatio = 0.30;
 
-  const perTeamLimit = isLast10KmChase || isUrgentBreakChase
-    ? (controllingTeams.length === 1 ? 3 : 2)
-    : controllingTeams.length === 1
-    ? 2
-    : hasBreakawayAhead
-    ? 2
-    : 1;
+  // One active domestique tractor per controlling team (1-3 chasing teams = 1-3 tractors on front)
+  const perTeamLimit = 1;
 
   const jobPriority = (r: RiderState): number => {
     const job = r.stageJob;
@@ -1163,29 +1248,63 @@ export function getDesignatedControllingPacerIdsForGroup(
     return 99; // mark-gc / mark-kom do not pull on the front
   };
 
+  const getWRatio = (r: RiderState): number =>
+    r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
+
+  const isCurrentlyActiveTractor = (r: RiderState): boolean =>
+    r.targetRole === 'pull' && r.pacelinePhase !== 'rotating-off';
+
   for (const teamName of controllingTeams) {
     const teamDoms = groupRiders
       .filter((r) => {
         if (r.team !== teamName || r.isUserTeam || r.isPlayer || r.teamRole !== 'domestique' || r.isBonked) {
           return false;
         }
-        const wRatio = r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
-        if (wRatio < 0.20) return false;
-        return jobPriority(r) < 90;
+        if (jobPriority(r) >= 90) return false;
+        const wRatio = getWRatio(r);
+        if (wRatio < minPacerWRatio) return false;
+        // If a tractor just rotated off while depleted (< 25% W'), let a fresher teammate take over
+        if (r.pacelinePhase === 'rotating-off' && wRatio < 0.25) return false;
+        return true;
       })
       .sort((a, b) => {
+        const aActive = isCurrentlyActiveTractor(a) ? 1 : 0;
+        const bActive = isCurrentlyActiveTractor(b) ? 1 : 0;
+        // Strong hysteresis: keep the team's active tractor locked until they drop < 12% W' or rotate off
+        if (aActive !== bActive) return bActive - aActive;
+
+        // When picking a fresh replacement tractor, prefer teammates with >= 30% W' reserves
+        const aFresh = getWRatio(a) >= preferredFreshWRatio ? 1 : 0;
+        const bFresh = getWRatio(b) >= preferredFreshWRatio ? 1 : 0;
+        if (aFresh !== bFresh) return bFresh - aFresh;
+
         const pDiff = jobPriority(a) - jobPriority(b);
         if (pDiff !== 0) return pDiff;
-        const aPull = a.targetRole === 'pull' ? 1 : 0;
-        const bPull = b.targetRole === 'pull' ? 1 : 0;
-        if (aPull !== bPull) return bPull - aPull; // Hysteresis: keep current puller
         return b.wPrimeBal - a.wPrimeBal || a.bib - b.bib;
       });
 
-    // Never pull L1's only dedicated protector off L1 if there are no other pacers unless chasing a breakaway and 2+ riders exist
+    // In calm tempo, keep L1's dedicated protector tucked beside L1 if other pacers exist.
+    // During active/urgent chases, prefer non-L1-protectors first and tap protectors when needed.
     const nonPrimaryProtectors = teamDoms.filter((r) => r.stageJob !== 'protect-leader');
-    const pool = nonPrimaryProtectors.length > 0 ? nonPrimaryProtectors : teamDoms.slice(1);
-    const chosen = pool.slice(0, perTeamLimit);
+    const primaryProtectors = teamDoms.filter((r) => r.stageJob === 'protect-leader');
+    let pool: RiderState[];
+    if (isLast10KmChase || isUrgentBreakChase) {
+      pool = [...nonPrimaryProtectors, ...primaryProtectors];
+    } else if (isActiveBreakChase) {
+      const spareProtectors =
+        primaryProtectors.length >= 2
+          ? primaryProtectors.slice(0, primaryProtectors.length - 1)
+          : nonPrimaryProtectors.length === 0
+          ? primaryProtectors
+          : [];
+      pool = [...nonPrimaryProtectors, ...spareProtectors];
+    } else {
+      pool = nonPrimaryProtectors.length > 0 ? nonPrimaryProtectors : teamDoms.slice(1);
+    }
+
+    // Re-apply active-tractor hysteresis across the combined pool so an active protector tractor isn't dropped mid-pull
+    const activeInPool = pool.find((r) => isCurrentlyActiveTractor(r));
+    const chosen = activeInPool ? [activeInPool] : pool.slice(0, perTeamLimit);
     for (const c of chosen) {
       pacerIds.add(c.id);
     }
@@ -1286,10 +1405,70 @@ function stepPlayerRotateOffState(
   return true;
 }
 
+export const PELOTON_TWO_ABREAST_LANES = [-0.28, 0.28] as const;
+export const PELOTON_THREE_ABREAST_LANES = [-0.44, 0.0, 0.44] as const;
+export const TRACTOR_OUTSIDE_WIND_LANES = [-0.78, -0.84, -0.70] as const;
+export const CLOSED_LOOP_TARGET_CATCH_METERS = 4000;
+
+function stableRiderLaneHash(rider: Pick<RiderState, 'id' | 'bib' | 'team'>): number {
+  if (typeof rider.bib === 'number' && Number.isFinite(rider.bib) && rider.bib > 0) {
+    return Math.abs(Math.floor(rider.bib));
+  }
+  const str = `${rider.team ?? ''}:${rider.id}`;
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash * 31) + str.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash);
+}
+
+/**
+ * Computes a deterministic, persistent 2- or 3-abreast peloton formation rail for non-train
+ * peloton body riders so large groups always spread cleanly across the asphalt instead of
+ * bunching into a single-file centerline knot.
+ *
+ * - Small groups (< 6 riders), Group Ride mode, player riders, and active front chase-train riders
+ *   return 0.0 (preserving single-file pacelines, breakaways, and player center-line controls).
+ * - 6–11 rider pelotons spread 2 abreast ([-0.28, +0.28]).
+ * - 12+ rider pelotons spread 3 abreast ([-0.44, 0.00, +0.44]), with protected leaders biased
+ *   lightly toward the sheltered center rail while maintaining balanced width across all 3 rails.
+ */
+export function getPelotonFormationLaneOffset(
+  rider: RiderState,
+  groupRiders: RiderState[],
+  activeFrontTrainIds?: ReadonlySet<string>
+): number {
+  if (
+    rider.isPlayer ||
+    rider.raceMode === 'group-ride' ||
+    groupRiders.length < 6 ||
+    rider.pacelinePhase === 'pulling' ||
+    rider.pacelinePhase === 'rotating-off' ||
+    (activeFrontTrainIds && activeFrontTrainIds.has(rider.id))
+  ) {
+    return 0.0;
+  }
+
+  const hash = stableRiderLaneHash(rider);
+  if (groupRiders.length < 12) {
+    return PELOTON_TWO_ABREAST_LANES[hash % 2];
+  }
+
+  // 12+ rider peloton: 3 abreast [-0.44, 0.0, +0.44]
+  // Team primary leaders favor the sheltered center rail (~50%) with overflow evenly to upper/lower rails
+  if (rider.teamRole === 'leader') {
+    const slot = hash % 4;
+    if (slot === 0 || slot === 1) return 0.0;
+    return slot === 2 ? -0.44 : 0.44;
+  }
+
+  return PELOTON_THREE_ABREAST_LANES[hash % 3];
+}
+
 /**
  * Updates the explicit turn order, pull timer, lane positions, and group cooperation harmony for all peloton pacelines.
- * Enforces dynamic pull cadence (4s small breaks, 6s medium, 8s large peloton), 2.0s Z1 drop-backs,
- * lateral lane swing out to road shoulder, and group harmony metric.
+ * Enforces crisp multi-team chase-train rotation (16-20s in active chases), 2-3 abreast peloton body formation,
+ * lateral shoulder drop-backs, and group harmony tracking.
  */
 export function updateGroupPacelines(
   groups: PelotonGroup[],
@@ -1497,19 +1676,38 @@ export function updateGroupPacelines(
     );
     const totalDistMetersForPaceline = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
     const distToGoForPaceline = Math.max(0, totalDistMetersForPaceline - group.leadDistance);
+    const leadBreakForPaceline = gIdx > 0 ? groups[0] : undefined;
+    const pacelineBreakThreat = evaluateBreakawayThreatForGroup(
+      leadBreakForPaceline,
+      group,
+      allRiders
+    );
     const isIgnorableEarlyBreakForPaceline =
-      gIdx > 0 && isLowThreatEarlyBreakawayGroup(groups[gIdx - 1], group, allRiders);
-    const isLast10KmTrailChase =
+      gIdx > 0 && isLowThreatEarlyBreakawayGroup(leadBreakForPaceline, group, allRiders);
+    const hasBreakawayForPaceline =
       gIdx > 0 &&
-      distToGoForPaceline <= 10000 &&
-      Boolean(groups[gIdx - 1]) &&
-      groups[gIdx - 1].leadDistance - group.leadDistance > 18 &&
+      Boolean(leadBreakForPaceline) &&
+      pacelineBreakThreat.gapMeters > 18 &&
       !isIgnorableEarlyBreakForPaceline;
+    const isLast10KmTrailChase =
+      hasBreakawayForPaceline && distToGoForPaceline <= 10000;
+    const isUrgentPelotonChase =
+      isLargeTeamPeloton &&
+      hasBreakawayForPaceline &&
+      (pacelineBreakThreat.severity === 'urgent' || isLast10KmTrailChase);
+    const isActivePelotonChase =
+      isLargeTeamPeloton &&
+      hasBreakawayForPaceline &&
+      (pacelineBreakThreat.severity === 'chase' || pacelineBreakThreat.severity === 'urgent' || isLast10KmTrailChase);
     const pacelineRiders =
       (isLargeTeamPeloton && activeWorkPullers.length > 0) ||
       (isLast10KmTrailChase && activeWorkPullers.length >= 2)
         ? activeWorkPullers
         : basePacelineRiders;
+    const activeFrontTrainIds = new Set<string>(
+      isLargeTeamPeloton ? activeWorkPullers.map((r) => r.id) : []
+    );
+    const isFormationPeloton = !isGroupRide && groupRiders.length >= 6;
 
     // If fewer than 2 riders in rotation, keep active puller steady on front without shoulder swings
     if (pacelineRiders.length < 2) {
@@ -1532,18 +1730,38 @@ export function updateGroupPacelines(
         if (isLargeTeamPeloton && activeWorkPullers.length > 0) {
           r.pacelinePhase = r.targetRole === 'pull' ? 'pulling' : 'following';
           if (r.targetRole === 'pull') {
+            const hasNonTractorAhead =
+              !r.isPlayer &&
+              groupRiders.some(
+                (o) =>
+                  o.id !== r.id &&
+                  !o.hasFinished &&
+                  !activeFrontTrainIds.has(o.id) &&
+                  o.pacelinePhase !== 'rotating-off' &&
+                  o.distance > r.distance + 0.35
+              );
             r.pacelineLaneTarget =
-              r.distance < group.leadDistance - 2.5
-                ? pickClearLaneOffset(r, [-0.38, -0.62, -0.82], groupRiders)
+              !r.isPlayer && (r.distance < group.leadDistance - 1.0 || hasNonTractorAhead)
+                ? pickClearLaneOffset(r, [...TRACTOR_OUTSIDE_WIND_LANES], groupRiders, 1.5, 2.2, 0.20)
                 : canSafelyMergeToCenter(r, groupRiders)
                 ? 0.0
                 : (r.pacelineLaneTarget ?? 0.0);
+          } else if (isFormationPeloton && !r.isPlayer) {
+            const prefLane = getPelotonFormationLaneOffset(r, groupRiders, activeFrontTrainIds);
+            if (!isLaneOccupied(r, prefLane, groupRiders, 1.5, 1.85, 0.19)) {
+              r.pacelineLaneTarget = prefLane;
+            }
           } else if (canSafelyMergeToCenter(r, groupRiders)) {
             r.pacelineLaneTarget = 0.0;
           }
         } else {
           r.pacelinePhase = r.id === group.leaderId ? 'pulling' : 'following';
-          if (canSafelyMergeToCenter(r, groupRiders)) {
+          if (r.pacelinePhase === 'following' && isFormationPeloton && !r.isPlayer) {
+            const prefLane = getPelotonFormationLaneOffset(r, groupRiders, activeFrontTrainIds);
+            if (!isLaneOccupied(r, prefLane, groupRiders, 1.5, 1.85, 0.19)) {
+              r.pacelineLaneTarget = prefLane;
+            }
+          } else if (canSafelyMergeToCenter(r, groupRiders)) {
             r.pacelineLaneTarget = 0.0;
           }
         }
@@ -1553,14 +1771,15 @@ export function updateGroupPacelines(
     }
 
     // Dynamic standard pull cadence for Rotate & Pull / Pace riders:
+    // Active peloton breakaway chase tractors (1 per team): 120.0s (2-minute sustained pulls)
     // Small breakaways (<=4 riders): 30.0s
     // Medium groups (5-8 riders): 45.0s
-    // Large peloton (9+ riders): 30.0s when multiple Pace workers share turns, else 60.0s
+    // Calm large peloton (9+ riders): 30.0s when multiple Pace workers share turns, else 60.0s
     const groupSize = group.riderIds.length;
     const dynamicStandardPullDuration = isGroupRide
       ? resolvedGroupRidePullSec
-      : isLast10KmTrailChase && activeWorkPullers.length >= 2
-      ? 18.0
+      : (isActivePelotonChase || isUrgentPelotonChase || isLast10KmTrailChase) && activeWorkPullers.length >= 2
+      ? 120.0
       : groupSize <= 4
       ? 30.0
       : groupSize <= 8
@@ -1662,12 +1881,22 @@ export function updateGroupPacelines(
       }
     }
 
-    // Advance paceline phase timer for active front puller
-    pState.phaseTimer += dtSeconds;
-
     const activePullerNow = groupRiders.find((r) => r.id === pState.activePullerId);
+    const activeTractorStillMovingUp = Boolean(
+      isLargeTeamPeloton &&
+        activePullerNow &&
+        !activePullerNow.isPlayer &&
+        activePullerNow.distance < group.leadDistance - 1.5
+    );
+    // Advance paceline phase timer once the front tractor has actually reached the nose
+    if (!activeTractorStillMovingUp) {
+      pState.phaseTimer += dtSeconds;
+    }
+
     if (isGroupRide && activePullerNow && !activePullerNow.isBonked) {
       pState.pullDuration = resolvedGroupRidePullSec;
+    } else if (isActivePelotonChase && activePullerNow && !activePullerNow.isBonked && !activePullerNow.isPlayer) {
+      pState.pullDuration = dynamicStandardPullDuration;
     }
     const groupRideLowWPrimeRotate = Boolean(
       isGroupRide &&
@@ -1676,9 +1905,29 @@ export function updateGroupPacelines(
         activePullerNow.wPrimeBal / activePullerNow.wPrimeMax < 0.08 &&
         sortedInLine.length >= 2
     );
+    // Deep-dig tractor rotation: front chase tractors dig down to 10-15% W' (~12% floor, or 15%
+    // after >= 45s on the front) before swinging off cleanly so the next team's tractor takes over.
+    const activePullerWRatio =
+      activePullerNow && activePullerNow.wPrimeMax > 0
+        ? activePullerNow.wPrimeBal / activePullerNow.wPrimeMax
+        : 1.0;
+    const chaseTrainLowWPrimeRotate = Boolean(
+      isActivePelotonChase &&
+        activePullerNow &&
+        !activePullerNow.isPlayer &&
+        sortedInLine.length >= 2 &&
+        (activePullerWRatio < 0.12 || (activePullerWRatio < 0.15 && pState.phaseTimer >= 45.0)) &&
+        sortedInLine.some(
+          (r) =>
+            r.id !== activePullerNow.id &&
+            r.targetRole === 'pull' &&
+            !r.isBonked &&
+            (r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0) >= 0.25
+        )
+    );
 
     let newlyRotatedId: string | null = null;
-    if (pState.phaseTimer >= pState.pullDuration || groupRideLowWPrimeRotate) {
+    if (pState.phaseTimer >= pState.pullDuration || groupRideLowWPrimeRotate || chaseTrainLowWPrimeRotate) {
       const currentPullerId = pState.activePullerId;
       const finishedPuller = groupRiders.find((r) => r.id === currentPullerId);
       const remainingInLine = sortedInLine.filter((r) => r.id !== currentPullerId);
@@ -1943,8 +2192,9 @@ export function updateGroupPacelines(
       }
     }
 
-    // Ensure active puller and other in-line followers have correct phases & lanes
+    // Ensure active puller, front chase tractors, and 2-3 abreast peloton body have clean phases & lanes
     const activePullerId = pState.activePullerId;
+    const activePullerForLanes = groupRiders.find((gr) => gr.id === activePullerId);
     for (const r of groupRiders) {
       if (isSquadOrderManagedDom(r)) {
         continue;
@@ -1960,12 +2210,82 @@ export function updateGroupPacelines(
         (isGroupRide || !isLargeTeamPeloton || r.targetRole === 'pull' || r.isPlayer || isAllSitIn)
       ) {
         r.pacelinePhase = 'pulling';
-        if (canSafelyMergeToCenter(r, groupRiders)) {
+        const hasNonTractorAhead =
+          isLargeTeamPeloton &&
+          !r.isPlayer &&
+          groupRiders.some(
+            (o) =>
+              o.id !== r.id &&
+              !o.hasFinished &&
+              !activeFrontTrainIds.has(o.id) &&
+              o.pacelinePhase !== 'rotating-off' &&
+              o.distance > r.distance + 0.35
+          );
+        if (isLargeTeamPeloton && !r.isPlayer && (r.distance < group.leadDistance - 1.0 || hasNonTractorAhead)) {
+          // Dedicated clear outside-wind passing corridor (-0.78 / -0.84) well outside the -0.44 peloton rail
+          r.pacelineLaneTarget = pickClearLaneOffset(r, [...TRACTOR_OUTSIDE_WIND_LANES], groupRiders, 1.5, 2.2, 0.20);
+        } else if (canSafelyMergeToCenter(r, groupRiders)) {
           r.pacelineLaneTarget = 0.0;
         }
       } else if (r.pacelinePhase !== 'rotating-off') {
         r.pacelinePhase = 'following';
-        // Preserve active half-wheel cushion if closing on a wheel right ahead; otherwise re-center safely
+        let isTrainMemberMovingUp = false;
+        if (isLargeTeamPeloton && !r.isPlayer && activeFrontTrainIds.has(r.id)) {
+          const trainRank = Math.max(1, pState.queue.indexOf(r.id));
+          const frontRefDist = activePullerForLanes
+            ? Math.max(activePullerForLanes.distance, group.leadDistance)
+            : group.leadDistance;
+          const desiredSlotDist = frontRefDist - trainRank * 2.4;
+          let nonTractorsAhead = 0;
+          for (let k = 0; k < groupRiders.length; k++) {
+            const o = groupRiders[k];
+            if (
+              o.id !== r.id &&
+              !o.hasFinished &&
+              !activeFrontTrainIds.has(o.id) &&
+              o.pacelinePhase !== 'rotating-off' &&
+              o.distance > r.distance + 0.3
+            ) {
+              nonTractorsAhead++;
+              if (nonTractorsAhead >= 2) break;
+            }
+          }
+          isTrainMemberMovingUp = r.distance < desiredSlotDist - 2.2 || nonTractorsAhead >= 2;
+        }
+        if (isTrainMemberMovingUp) {
+          r.pacelineLaneTarget = pickClearLaneOffset(r, [...TRACTOR_OUTSIDE_WIND_LANES], groupRiders, 1.5, 2.2, 0.20);
+          continue;
+        }
+
+        if (isFormationPeloton && !r.isPlayer && !activeFrontTrainIds.has(r.id)) {
+          const preferredFormationLane = getPelotonFormationLaneOffset(
+            r,
+            groupRiders,
+            activeFrontTrainIds
+          );
+          const curTarget = r.pacelineLaneTarget ?? 0;
+          const isHoldingValidFormationRail =
+            Math.abs(curTarget - preferredFormationLane) < 0.08 ||
+            (groupRiders.length >= 12
+              ? PELOTON_THREE_ABREAST_LANES.some((lane) => Math.abs(curTarget - lane) < 0.08)
+              : PELOTON_TWO_ABREAST_LANES.some((lane) => Math.abs(curTarget - lane) < 0.08));
+          if (!isHoldingValidFormationRail) {
+            const candidateRails =
+              groupRiders.length >= 12
+                ? [
+                    preferredFormationLane,
+                    ...PELOTON_THREE_ABREAST_LANES.filter((l) => l !== preferredFormationLane),
+                  ]
+                : [
+                    preferredFormationLane,
+                    ...PELOTON_TWO_ABREAST_LANES.filter((l) => l !== preferredFormationLane),
+                  ];
+            r.pacelineLaneTarget = pickClearLaneOffset(r, candidateRails, groupRiders, 1.5, 1.9, 0.19);
+          }
+          continue;
+        }
+
+        // Active front-train followers, small groups, Group Ride, and player riders keep classic center alignment
         const holdingHalfWheelCushion =
           Math.abs(r.pacelineLaneTarget ?? 0) >= 0.18 &&
           Math.abs(r.pacelineLaneTarget ?? 0) <= 0.42 &&
@@ -2027,8 +2347,16 @@ export function calculateRegulatedPullWattage(params: {
   allRiders: RiderState[];
   minPullFloorRatio?: number;
   isUrgentLast10KmChase?: boolean;
+  isActiveChaseTrain?: boolean;
 }): { targetWatts: number; cappedByGroupSpeed: boolean; desiredPullSpeedMps: number } {
-  const { rider, basePullWatts, myGroupRiders, minPullFloorRatio = 0.52, isUrgentLast10KmChase = false } = params;
+  const {
+    rider,
+    basePullWatts,
+    myGroupRiders,
+    minPullFloorRatio = 0.52,
+    isUrgentLast10KmChase = false,
+    isActiveChaseTrain = false,
+  } = params;
   if (myGroupRiders.length < 2) {
     return {
       targetWatts: basePullWatts,
@@ -2060,13 +2388,30 @@ export function calculateRegulatedPullWattage(params: {
 
   const nearestFollower = healthyFollowers[0];
   const gapToNearestFollower = Math.max(0, rider.distance - nearestFollower.distance);
-  const frontFollowers = healthyFollowers.slice(0, Math.min(5, healthyFollowers.length));
+
+  // During an organized peloton chase train, regulate against the active train wheels / fastest
+  // front followers immediately behind (within 12m) rather than throttling down for a congested
+  // mid-pack rider or a sheltered leader sitting 10m back in the 2-3 abreast peloton.
+  let frontFollowers: RiderState[];
+  if (isActiveChaseTrain) {
+    const trainFollowers = healthyFollowers.filter(
+      (f) => f.targetRole === 'pull' && rider.distance - f.distance <= 14.0
+    );
+    const frontWindow = healthyFollowers.slice(0, Math.min(6, healthyFollowers.length));
+    const speedSorted = [...(trainFollowers.length >= 2 ? trainFollowers : frontWindow)].sort(
+      (a, b) => b.speed - a.speed
+    );
+    frontFollowers = speedSorted.slice(0, Math.min(3, speedSorted.length));
+  } else {
+    frontFollowers = healthyFollowers.slice(0, Math.min(5, healthyFollowers.length));
+  }
   const frontFollowersAvgSpeed =
     frontFollowers.reduce((acc, f) => acc + f.speed, 0) / frontFollowers.length;
 
   // Check if this puller is a team domestique pacing for an anchor leader in the group
+  // (skipped for AI multi-team chase trains so a leader sheltered mid-pack doesn't choke the chase!)
   const teamLeadersInGroup =
-    rider.raceMode === 'team' && rider.team && rider.teamRole === 'domestique'
+    !isActiveChaseTrain && rider.raceMode === 'team' && rider.team && rider.teamRole === 'domestique'
       ? myGroupRiders.filter(
           (m) =>
             m.id !== rider.id &&
@@ -2096,8 +2441,21 @@ export function calculateRegulatedPullWattage(params: {
         : frontFollowersAvgSpeed * 0.65 + anchorLeader.speed * 0.35;
   }
 
-  let allowedSpeedMargin = isUrgentLast10KmChase ? 0.72 : 0.42;
-  if (gapToNearestFollower > (isUrgentLast10KmChase ? 6.2 : 5.4) || (anchorLeader && gapAheadOfLeader > 8.2)) {
+  let allowedSpeedMargin = isActiveChaseTrain
+    ? isUrgentLast10KmChase
+      ? 1.15
+      : 0.85
+    : isUrgentLast10KmChase
+    ? 0.72
+    : 0.42;
+
+  if (isActiveChaseTrain) {
+    if (gapToNearestFollower > 7.2) {
+      allowedSpeedMargin = 0.0;
+    } else if (gapToNearestFollower > 5.2) {
+      allowedSpeedMargin = isUrgentLast10KmChase ? 0.45 : 0.25;
+    }
+  } else if (gapToNearestFollower > (isUrgentLast10KmChase ? 6.2 : 5.4) || (anchorLeader && gapAheadOfLeader > 8.2)) {
     allowedSpeedMargin = -0.25;
   } else if (gapToNearestFollower > (isUrgentLast10KmChase ? 4.4 : 3.6) || (anchorLeader && gapAheadOfLeader > 6.2)) {
     allowedSpeedMargin = isUrgentLast10KmChase ? 0.15 : 0.0;
@@ -2123,7 +2481,11 @@ export function calculateRegulatedPullWattage(params: {
 
   const isDescent = (rider.currentGradient || 0) < -0.015;
   const easingRatio =
-    minPullFloorRatio >= 0.85
+    isActiveChaseTrain
+      ? gapToNearestFollower > 7.2
+        ? Math.min(minPullFloorRatio, 0.72)
+        : minPullFloorRatio
+      : minPullFloorRatio >= 0.85
       ? minPullFloorRatio
       : rider.speed > desiredPullSpeedMps + 0.35 || gapToNearestFollower > 5.0 || gapAheadOfLeader > 7.8
       ? Math.min(minPullFloorRatio, 0.48)
@@ -2256,6 +2618,137 @@ function isSlowOrDroppingPackObstacle(
     return hasHealthyFastAhead;
   }
   return false;
+}
+
+export interface ClosedLoopChaseWattsResult {
+  targetWatts: number;
+  targetSpeedMps: number;
+  requiredCloseRate: number;
+  effectiveCloseRate: number;
+}
+
+/**
+ * Closed-loop chase pace & wattage controller for an active front peloton tractor.
+ * Reads the live Virtual Timing Mat gap, breakaway live speed, remaining distance to the
+ * 3-5 km target catch zone (~4 km center), and 5-second rolling gap trend (`myGroup.gapDelta5s`),
+ * then inverts bike physics to output exact target watts within W'-aware physiological ceilings.
+ */
+export function calculateClosedLoopChasePullWatts(params: {
+  rider: RiderState;
+  myGroup: PelotonGroup;
+  leadBreakGroup: PelotonGroup | undefined;
+  pullThreat: BreakawayThreatAssessment;
+  groupPaceMps: number;
+}): ClosedLoopChaseWattsResult {
+  const { rider, myGroup, leadBreakGroup, pullThreat, groupPaceMps } = params;
+  const gapSec = Math.max(0, pullThreat.gapSeconds);
+  const distToGoMeters = Math.max(0, pullThreat.distToGoMeters);
+  const isLast10KmChase = distToGoMeters <= 10000;
+  const isLast5KmChase = distToGoMeters <= 5000;
+  const isUrgent = pullThreat.severity === 'urgent' || isLast10KmChase;
+  const isFlatOrRolling =
+    pullThreat.terrainKind === 'flat' || pullThreat.terrainKind === 'rolling';
+
+  // Aim to reel flat/rolling breakaways in around 4.0 km to go (center of 3-5 km target window)
+  let targetCatchDistMeters: number;
+  if (isFlatOrRolling || isUrgent) {
+    if (distToGoMeters > 5500) {
+      targetCatchDistMeters = CLOSED_LOOP_TARGET_CATCH_METERS;
+    } else if (distToGoMeters > 2000) {
+      targetCatchDistMeters = Math.round(
+        800 + ((distToGoMeters - 2000) / 3500) * (CLOSED_LOOP_TARGET_CATCH_METERS - 800)
+      );
+    } else {
+      targetCatchDistMeters = 0;
+    }
+  } else {
+    targetCatchDistMeters = distToGoMeters > 6000 ? 2500 : 500;
+  }
+
+  const chaseDistMeters = Math.max(500, distToGoMeters - targetCatchDistMeters);
+  const rawBreakSpeedMps =
+    leadBreakGroup && leadBreakGroup.avgSpeed > 1
+      ? leadBreakGroup.avgSpeed
+      : Math.max(10.0, groupPaceMps);
+  const effectiveBreakSpeedMps = Math.max(5.0, rawBreakSpeedMps, groupPaceMps * 0.96);
+  const timeToCatchSec = chaseDistMeters / effectiveBreakSpeedMps;
+
+  // Base closing rate required (seconds of gap closed per second of race time)
+  const minActiveCloseRate = isLast5KmChase ? 0.08 : isUrgent ? 0.055 : 0.035;
+  const requiredCloseRate = Math.max(minActiveCloseRate, gapSec / Math.max(25, timeToCatchSec));
+
+  // Proportional feedback from 5-second rolling Virtual Timing Mat gap trend:
+  // gapDelta5s < 0 means closing, > 0 means opening. Only apply feedback when a real 5s delta exists.
+  const gapDelta5s =
+    typeof myGroup.gapDelta5s === 'number' && Number.isFinite(myGroup.gapDelta5s)
+      ? myGroup.gapDelta5s
+      : 0;
+  let effectiveCloseRate = requiredCloseRate;
+  if (Math.abs(gapDelta5s) > 0.05) {
+    const actualCloseRate = -gapDelta5s / 5.0;
+    const rateError = requiredCloseRate - actualCloseRate;
+    if (rateError > 0) {
+      effectiveCloseRate += 0.40 * rateError;
+    } else if (
+      actualCloseRate > requiredCloseRate * 1.40 &&
+      gapSec < pullThreat.dynamicLeashSeconds * 0.85
+    ) {
+      effectiveCloseRate = Math.max(requiredCloseRate * 0.85, requiredCloseRate + 0.25 * rateError);
+    }
+  }
+  effectiveCloseRate = Math.max(0.025, Math.min(0.20, effectiveCloseRate));
+
+  const targetSpeedMps = Math.max(
+    effectiveBreakSpeedMps * (1 + effectiveCloseRate),
+    effectiveBreakSpeedMps + (isUrgent ? 0.50 : 0.38)
+  );
+
+  // Use a smooth diesel ramp (16s time constant) so the tractor steadily drives up to targetSpeedMps
+  // without +200W sprint spikes that clip against ceilings or split the drafting peloton behind!
+  const requiredWatts = calculateRequiredPowerForSpeed({
+    currentSpeedMps: rider.speed || groupPaceMps,
+    targetSpeedMps,
+    totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+    gradient: rider.currentGradient || 0,
+    cdaBase: rider.cdaBase || 0.30,
+    draftReduction: rider.draftBenefit || 0,
+    posture: 'drops',
+    accelTimeConstantSec: 16.0,
+    maxAccelMps2: 0.35,
+  });
+
+  const wRatio = rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
+  const maxChaseMult = isLast5KmChase
+    ? wRatio >= 0.18
+      ? 1.32
+      : 1.20
+    : isUrgent
+    ? wRatio >= 0.20
+      ? 1.26
+      : wRatio >= 0.14
+      ? 1.18
+      : 1.12
+    : wRatio >= 0.22
+    ? 1.20
+    : wRatio >= 0.14
+    ? 1.14
+    : 1.08;
+  const isDescent = (rider.currentGradient || 0) < -0.02;
+  const minChaseMult = isDescent ? 0 : isUrgent ? 1.04 : 1.00;
+
+  const targetWatts = Math.round(
+    Math.max(
+      rider.criticalPower * minChaseMult,
+      Math.min(rider.criticalPower * maxChaseMult, requiredWatts)
+    )
+  );
+
+  return {
+    targetWatts,
+    targetSpeedMps,
+    requiredCloseRate,
+    effectiveCloseRate,
+  };
 }
 
 /**
@@ -2464,16 +2957,20 @@ export function calculateTacticalWattage(
       let firstHealthy215: RiderState | undefined;
       let hasNonAttacking215 = false;
 
+      const isWidePelotonDraft =
+        myGroupRiders.length >= 6 &&
+        !myGroupRiders.some((m) => m.raceMode === 'group-ride');
+      const corridorLateralThreshold = isWidePelotonDraft ? 0.24 : 0.34;
       for (let i = 0; i < nonAttackingAhead.length; i++) {
         const r = nonAttackingAhead[i];
         const rGap = r.distance - rider.distance;
         if (rGap >= 2.15) hasNonAttacking215 = true;
         if (!isSlowOrDroppingPackObstacle(r, groupPaceMps, myGroup, hasFastTrafficDraft)) {
           healthyAhead.push(r);
-          if (!firstSameCorridor && Math.abs(r.laneOffset - rider.laneOffset) < 0.34) {
+          if (!firstSameCorridor && Math.abs(r.laneOffset - rider.laneOffset) < corridorLateralThreshold) {
             firstSameCorridor = r;
           }
-          if (!firstAdjacentClear && Math.abs(r.laneOffset) < 0.45 && rGap >= 2.15) {
+          if (!firstAdjacentClear && Math.abs(r.laneOffset) < 0.48 && rGap >= 2.15) {
             firstAdjacentClear = r;
           }
           if (!firstHealthy215 && rGap >= 2.15) {
@@ -2537,7 +3034,11 @@ export function calculateTacticalWattage(
         criticalPower: rider.criticalPower || 300,
         wPrimeBal: rider.wPrimeBal ?? 15000,
         isBonked: !!rider.isBonked,
-        targetGapMeters: stickingToPullingDom ? BIKE_LENGTH + 0.45 : BIKE_LENGTH + 0.65,
+        targetGapMeters: stickingToPullingDom
+          ? BIKE_LENGTH + 0.45
+          : isWidePelotonDraft
+          ? BIKE_LENGTH + 0.85
+          : BIKE_LENGTH + 0.65,
       });
 
       const wheelIsAttacking =
@@ -2549,11 +3050,11 @@ export function calculateTacticalWattage(
         : stickingToPullingDom
         ? Math.round(
             rider.criticalPower *
-              (gap > 5.0 ? 1.22 : gap > 3.0 ? 1.14 : 1.04)
+              (gap > 5.0 ? 1.26 : gap > 3.0 ? 1.16 : 1.08)
           )
         : Math.round(
             rider.criticalPower *
-              (gap > 5.0 ? 1.24 : gap > 3.2 || isTrailingGroupPace ? 1.15 : 0.96)
+              (gap > 4.5 ? 1.26 : gap > 3.0 || isTrailingGroupPace ? 1.18 : isLargeTeamPeloton && myGroupIdx > 0 ? 1.16 : 0.98)
           );
       const regulatedDraftWatts =
         myGroup && myGroup.riderIds.length >= 2
@@ -2578,78 +3079,213 @@ export function calculateTacticalWattage(
     }
 
     case 'pull': {
+      // Helper: physics-inverted wind-overtake watts for a chase tractor moving up outside the pack (-0.78 lane).
+      // Moving up through 0% open wind alongside a 48-50 km/h chasing peloton requires a brief ~8-10s surge (~1.5x CP)
+      // relative to the peloton nose speed, then immediately dropping back into the draft/steady pull once at the front.
+      const computeTractorWindOvertakeWatts = (extraSpeedMps: number, wRatio: number, maxFreshMult: number): number => {
+        const noseRiderSpeed = myGroupRiders[0]?.speed ?? groupPaceMps;
+        const refPackSpeed = Math.max(groupPaceMps, noseRiderSpeed);
+        const targetOvertakeSpeed = Math.max(refPackSpeed + extraSpeedMps, (rider.speed || refPackSpeed) + 0.40);
+        const rawOvertakeWatts = calculateRequiredPowerForSpeed({
+          currentSpeedMps: rider.speed || refPackSpeed,
+          targetSpeedMps: targetOvertakeSpeed,
+          totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+          gradient: rider.currentGradient || 0,
+          cdaBase: rider.cdaBase || 0.30,
+          draftReduction: rider.draftBenefit || 0,
+          posture: 'drops',
+          accelTimeConstantSec: 3.5,
+          maxAccelMps2: 0.90,
+        });
+        const capMult = wRatio >= 0.25 ? maxFreshMult : wRatio >= 0.16 ? Math.min(maxFreshMult, 1.32) : 1.18;
+        const floorMult = (rider.currentGradient || 0) < -0.02 ? 0 : 1.12;
+        return Math.round(
+          Math.max(
+            rider.criticalPower * floorMult,
+            Math.min(rider.criticalPower * capMult, rawOvertakeWatts)
+          )
+        );
+      };
+
+      // Shared active-pull evaluation for both multi-tractor queues and single-tractor peloton chases
+      const computeFrontPullResponse = (
+        timeLeftSec: number | null
+      ): { calculatedWatts: number; statusText: string } => {
+        const leadBreakForPull = myGroupIdx > 0 ? groups[0] : undefined;
+        const pullThreat = evaluateBreakawayThreatForGroup(leadBreakForPull, myGroup!, allRiders);
+        const isIgnorableEarlyBreak =
+          myGroupIdx > 0 && isLowThreatEarlyBreakawayGroup(leadBreakForPull, myGroup!, allRiders);
+        const hasBreakawayAhead =
+          myGroupIdx > 0 && pullThreat.gapMeters > 18 && !isIgnorableEarlyBreak;
+        const isLast10KmChase = hasBreakawayAhead && pullThreat.distToGoMeters <= 10000;
+        const isLast5KmChase = hasBreakawayAhead && pullThreat.distToGoMeters <= 5000;
+        const isUrgentMidRaceChase = hasBreakawayAhead && pullThreat.severity === 'urgent';
+        const isOrganizedChase =
+          hasBreakawayAhead && (pullThreat.severity === 'chase' || pullThreat.severity === 'urgent');
+        const wRatio = rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
+        const isActiveAiChaseTractor =
+          isLargeTeamPeloton && !rider.isUserTeam && !rider.isPlayer && (isOrganizedChase || isLast10KmChase);
+
+        // If this peloton tractor is still behind the peloton nose (or non-tractor pack riders),
+        // blast cleanly up the outside wind lane (-0.78) to reach the front instead of getting trapped!
+        const gapBehindPelotonNose = myGroup!.leadDistance - rider.distance;
+        const hasNonTractorAhead =
+          isLargeTeamPeloton &&
+          !rider.isPlayer &&
+          !rider.isUserTeam &&
+          myGroupRiders.some(
+            (o) =>
+              o.id !== rider.id &&
+              !o.hasFinished &&
+              o.targetRole !== 'pull' &&
+              o.pacelinePhase !== 'rotating-off' &&
+              o.distance > rider.distance + 0.35
+          );
+        if (
+          isLargeTeamPeloton &&
+          !rider.isPlayer &&
+          !rider.isUserTeam &&
+          (gapBehindPelotonNose > 1.2 || hasNonTractorAhead)
+        ) {
+          const overtakeWatts = computeTractorWindOvertakeWatts(
+            isActiveAiChaseTractor ? 1.85 : 1.35,
+            wRatio,
+            isActiveAiChaseTractor ? 1.58 : 1.34
+          );
+          return {
+            calculatedWatts: overtakeWatts,
+            statusText: '💨 Moving up into wind to take front',
+          };
+        }
+
+        // Active AI peloton chase tractor on the nose: closed-loop gap-closure controller
+        // with smooth pack-cohesion guardrail so the tractor drives the peloton without detaching solo!
+        if (isActiveAiChaseTractor) {
+          const closedLoop = calculateClosedLoopChasePullWatts({
+            rider,
+            myGroup: myGroup!,
+            leadBreakGroup: leadBreakForPull,
+            pullThreat,
+            groupPaceMps,
+          });
+          let nearestPackFollower: RiderState | undefined;
+          let minFollowerGap = Infinity;
+          for (let k = 0; k < myGroupRiders.length; k++) {
+            const o = myGroupRiders[k];
+            if (
+              o.id !== rider.id &&
+              !o.hasFinished &&
+              !o.isBonked &&
+              o.pacelinePhase !== 'rotating-off' &&
+              o.distance <= rider.distance + 0.25
+            ) {
+              const g = Math.max(0, rider.distance - o.distance);
+              if (g < minFollowerGap) {
+                minFollowerGap = g;
+                nearestPackFollower = o;
+              }
+            }
+          }
+          let finalChaseWatts = closedLoop.targetWatts;
+          if (nearestPackFollower && minFollowerGap > 5.0) {
+            // Smoothly hold the peloton together if the tractor starts opening >5m off the front
+            const marginMps = minFollowerGap > 8.5 ? 0.0 : 0.30;
+            const cohesionWatts = calculateRequiredPowerForSpeed({
+              currentSpeedMps: rider.speed || groupPaceMps,
+              targetSpeedMps: Math.max(groupPaceMps, nearestPackFollower.speed + marginMps),
+              totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+              gradient: rider.currentGradient || 0,
+              cdaBase: rider.cdaBase || 0.30,
+              draftReduction: rider.draftBenefit || 0,
+              posture: 'drops',
+              accelTimeConstantSec: 6.0,
+              maxAccelMps2: 0.30,
+            });
+            const minCohesionFloor =
+              (rider.currentGradient || 0) < -0.02 ? 0 : Math.round(rider.criticalPower * 0.90);
+            finalChaseWatts = Math.min(
+              closedLoop.targetWatts,
+              Math.max(minCohesionFloor, cohesionWatts)
+            );
+          }
+          const zoneLabel = isLast10KmChase
+            ? 'Full 10K Chase'
+            : isUrgentMidRaceChase
+            ? 'Hard Tractor Chase'
+            : 'Organized Tractor Chase';
+          const turnSuffix = timeLeftSec !== null ? ` (${timeLeftSec.toFixed(0)}s left)` : '';
+          return {
+            calculatedWatts: finalChaseWatts,
+            statusText: `🚴 Pulling Front ${zoneLabel}${turnSuffix}`,
+          };
+        }
+
+        const isMotivatedSmallLeadBreakaway =
+          !isLargeTeamPeloton &&
+          myGroupIdx === 0 &&
+          myGroup!.riderIds.length <= 6 &&
+          rider.stageJob === 'breakaway';
+        const totalDistM = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
+        const isBreakawayFinale = Math.max(0, totalDistM - rider.distance) <= 15000;
+        const breakawayMultiplier =
+          wRatio >= 0.55
+            ? isBreakawayFinale
+              ? 1.06
+              : 1.04
+            : wRatio >= 0.30
+            ? 1.00
+            : 0.94;
+        const last10KmMixedMult =
+          wRatio >= 0.45 ? (isLast5KmChase ? 1.20 : 1.15) : wRatio >= 0.25 ? 1.09 : 1.02;
+        const pullMultiplier = isLargeTeamPeloton
+          ? hasBreakawayAhead
+            ? 0.98
+            : 0.82
+          : isMotivatedSmallLeadBreakaway
+          ? breakawayMultiplier
+          : isLast10KmChase
+          ? last10KmMixedMult
+          : 1.03;
+        const basePullWatts = Math.round(rider.criticalPower * pullMultiplier);
+        const regulated = calculateRegulatedPullWattage({
+          rider,
+          basePullWatts,
+          myGroup,
+          myGroupRiders,
+          allRiders,
+          minPullFloorRatio: isLast10KmChase
+            ? 0.88
+            : isLargeTeamPeloton
+            ? 0.52
+            : isMotivatedSmallLeadBreakaway
+            ? 0.86
+            : 0.56,
+          isUrgentLast10KmChase: isLast10KmChase || isUrgentMidRaceChase,
+          isActiveChaseTrain: false,
+        });
+        const zoneLabel = isLast10KmChase
+          ? 'Full 10K Chase'
+          : isLargeTeamPeloton
+          ? hasBreakawayAhead
+            ? 'Controlled Chase'
+            : 'Steady Tempo'
+          : isMotivatedSmallLeadBreakaway
+          ? 'Breakaway Drive'
+          : 'in Z4';
+        const turnSuffix = timeLeftSec !== null ? ` (${timeLeftSec.toFixed(1)}s left in turn)` : '';
+        return {
+          calculatedWatts: regulated.targetWatts,
+          statusText: `🚴 Pulling Front ${zoneLabel}${turnSuffix}`,
+        };
+      };
+
       // ROTATE & PULL: Take turns at front in paceline queue, or hold wheel
       if (myGroup && myGroup.pacelineState && myGroup.pacelineState.queue.includes(rider.id)) {
         const pState = myGroup.pacelineState;
 
         if (rider.pacelinePhase === 'pulling') {
-          const leadBreakForPull = myGroupIdx > 0 ? groups[0] : undefined;
-          const pullThreat = evaluateBreakawayThreatForGroup(leadBreakForPull, myGroup, allRiders);
-          const isIgnorableEarlyBreak =
-            myGroupIdx > 0 && isLowThreatEarlyBreakawayGroup(leadBreakForPull, myGroup, allRiders);
-          const hasBreakawayAhead =
-            myGroupIdx > 0 && pullThreat.gapMeters > 18 && !isIgnorableEarlyBreak;
-          const isLast10KmChase = hasBreakawayAhead && pullThreat.distToGoMeters <= 10000;
-          const isLast5KmChase = hasBreakawayAhead && pullThreat.distToGoMeters <= 5000;
-          const isUrgentMidRaceChase = hasBreakawayAhead && pullThreat.severity === 'urgent';
-          const wRatio = rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
-          const isMotivatedSmallLeadBreakaway =
-            !isLargeTeamPeloton &&
-            myGroupIdx === 0 &&
-            myGroup.riderIds.length <= 6 &&
-            rider.stageJob === 'breakaway';
-          // In large team pelotons, controlling trains hold smooth sustainable tempo (~81% Z3 calm,
-          // 97% controlled chase, 104% urgent breakaway reel-in), and commit hard (112%-116% CP) inside 10 km.
-          const breakawayMultiplier = wRatio >= 0.45 ? 1.09 : wRatio >= 0.25 ? 1.05 : 1.00;
-          const last10KmTeamMult = wRatio >= 0.45 ? (isLast5KmChase ? 1.16 : 1.12) : wRatio >= 0.25 ? 1.06 : 1.00;
-          const last10KmMixedMult = wRatio >= 0.45 ? (isLast5KmChase ? 1.18 : 1.14) : wRatio >= 0.25 ? 1.08 : 1.02;
-          const urgentMidRaceTeamMult = wRatio >= 0.35 ? 1.04 : 0.99;
-          const pullMultiplier = isLargeTeamPeloton
-            ? (isLast10KmChase
-                ? last10KmTeamMult
-                : isUrgentMidRaceChase
-                ? urgentMidRaceTeamMult
-                : hasBreakawayAhead
-                ? 0.97
-                : 0.81)
-            : isMotivatedSmallLeadBreakaway
-            ? breakawayMultiplier
-            : isLast10KmChase
-            ? last10KmMixedMult
-            : 1.03;
-          const basePullWatts = Math.round(rider.criticalPower * pullMultiplier);
-          const regulated = calculateRegulatedPullWattage({
-            rider,
-            basePullWatts,
-            myGroup,
-            myGroupRiders,
-            allRiders,
-            minPullFloorRatio: isLast10KmChase
-              ? 0.72
-              : isUrgentMidRaceChase
-              ? 0.62
-              : isLargeTeamPeloton
-              ? 0.52
-              : isMotivatedSmallLeadBreakaway
-              ? 0.88
-              : 0.56,
-            isUrgentLast10KmChase: isLast10KmChase || isUrgentMidRaceChase,
-          });
-          const pullWatts = regulated.targetWatts;
           const timeLeft = Math.max(0, pState.pullDuration - pState.phaseTimer);
-          const zoneLabel = isLast10KmChase
-            ? 'Full 10K Chase'
-            : isUrgentMidRaceChase
-            ? 'Hard Chase'
-            : isLargeTeamPeloton
-            ? (hasBreakawayAhead ? 'Controlled Chase' : 'Steady Tempo')
-            : isMotivatedSmallLeadBreakaway
-            ? 'Breakaway Drive'
-            : 'in Z4';
-          return {
-            calculatedWatts: pullWatts,
-            statusText: `🚴 Pulling Front ${zoneLabel} (${timeLeft.toFixed(1)}s left in turn)`,
-          };
+          return computeFrontPullResponse(timeLeft);
         } else if (rider.pacelinePhase === 'rotating-off') {
           // Speed-based drop: cruise at 2 km/h slower than group average speed
           const groupSpeed = myGroup ? myGroup.avgSpeed : rider.speed;
@@ -2666,6 +3302,45 @@ export function calculateTacticalWattage(
             statusText: `↩️ Dropping at -2km/h (${dropKph} km/h)`,
           };
         } else {
+          // Queued peloton chase tractor moving up from mid-pack in the outside wind lane (-0.78)
+          // so it slots directly onto 2nd/3rd wheel behind the lead tractor instead of tethering mid-pack.
+          const queueIdx = pState.queue.indexOf(rider.id);
+          const activePullerRider = myGroupRiders.find((gr) => gr.id === pState.activePullerId);
+          if (
+            isLargeTeamPeloton &&
+            !rider.isPlayer &&
+            !rider.isUserTeam &&
+            !rider.isBonked
+          ) {
+            const frontRefDist = activePullerRider
+              ? Math.max(activePullerRider.distance, myGroup.leadDistance)
+              : myGroup.leadDistance;
+            const desiredSlotDist = frontRefDist - Math.max(1, queueIdx) * 2.4;
+            const gapToSlot = desiredSlotDist - rider.distance;
+            let nonTractorsAhead = 0;
+            for (let k = 0; k < myGroupRiders.length; k++) {
+              const o = myGroupRiders[k];
+              if (
+                o.id !== rider.id &&
+                !o.hasFinished &&
+                o.targetRole !== 'pull' &&
+                o.pacelinePhase !== 'rotating-off' &&
+                o.distance > rider.distance + 0.3
+              ) {
+                nonTractorsAhead++;
+                if (nonTractorsAhead >= 2) break;
+              }
+            }
+            if (gapToSlot > 2.2 || nonTractorsAhead >= 2) {
+              const wRatio = rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
+              const extraSpeed = gapToSlot > 6.0 ? 1.80 : 1.15;
+              return {
+                calculatedWatts: computeTractorWindOvertakeWatts(extraSpeed, wRatio, 1.55),
+                statusText: '💨 Moving up outside wind to front train',
+              };
+            }
+          }
+
           // Following in paceline queue, maintaining group pace inside draft envelope while bypassing stalling obstacles
           const hasFastTrafficPull = hasHealthyFastGroupTrafficAhead(
             groupPaceMps,
@@ -2676,8 +3351,14 @@ export function calculateTacticalWattage(
           const healthyAhead = ridersAhead.filter(
             (r) => !isSlowOrDroppingPackObstacle(r, groupPaceMps, myGroup, hasFastTrafficPull)
           );
+          // For queued chase tractors already at the front, prefer tracking the tractor directly ahead in queue
+          const prevTrainId = queueIdx > 0 ? pState.queue[queueIdx - 1] : undefined;
+          const prevTrainWheel =
+            isLargeTeamPeloton && prevTrainId
+              ? healthyAhead.find((r) => r.id === prevTrainId)
+              : undefined;
           const sameCorridorAhead = healthyAhead.filter(
-            (r) => Math.abs(r.laneOffset - rider.laneOffset) < 0.34
+            (r) => Math.abs(r.laneOffset - rider.laneOffset) < (isLargeTeamPeloton ? 0.24 : 0.34)
           );
           const adjacentClearAhead = healthyAhead.filter(
             (r) =>
@@ -2685,22 +3366,22 @@ export function calculateTacticalWattage(
               r.distance - rider.distance >= 2.15
           );
           const wheelToDraft =
+            prevTrainWheel ||
             sameCorridorAhead[0] ||
             adjacentClearAhead[0] ||
             healthyAhead[0] ||
             immediateLeader;
-          const queueIdx = pState.queue.indexOf(rider.id);
           const turnMsg = queueIdx === 1 ? 'Next to pull!' : `${queueIdx} turns away`;
 
           if (!wheelToDraft) {
-            const rawNoseQueueWatts = Math.round(rider.criticalPower * (isLargeTeamPeloton ? 0.78 : 0.85));
+            const rawNoseQueueWatts = Math.round(rider.criticalPower * (isLargeTeamPeloton ? 0.84 : 0.85));
             const regulatedNoseQueue = calculateRegulatedPullWattage({
               rider,
               basePullWatts: rawNoseQueueWatts,
               myGroup,
               myGroupRiders,
               allRiders,
-              minPullFloorRatio: 0.48,
+              minPullFloorRatio: isLargeTeamPeloton && myGroupIdx > 0 ? 0.72 : 0.48,
             });
             return {
               calculatedWatts: regulatedNoseQueue.targetWatts,
@@ -2718,7 +3399,7 @@ export function calculateTacticalWattage(
               ? aheadCluster.reduce((acc, r) => acc + r.speed, 0) / aheadCluster.length
               : wheelToDraft.speed;
 
-          const isPackMode = Boolean(myGroup && myGroup.riderIds.length >= 2);
+          const isPackMode = !prevTrainWheel && Boolean(myGroup && myGroup.riderIds.length >= 2);
           const followResult = calculateDraftFollowWattage({
             followerSpeedMps: rider.speed,
             leaderSpeedMps: wheelToDraft.speed,
@@ -2730,11 +3411,11 @@ export function calculateTacticalWattage(
             gradient: rider.currentGradient || 0,
             cdaBase: rider.cdaBase || 0.31,
             draftReduction: rider.draftBenefit || 0,
-            posture: rider.posture || 'hoods',
+            posture: rider.posture || 'drops',
             criticalPower: rider.criticalPower || 300,
             wPrimeBal: rider.wPrimeBal ?? 15000,
             isBonked: !!rider.isBonked,
-            targetGapMeters: BIKE_LENGTH + 0.65,
+            targetGapMeters: isLargeTeamPeloton ? BIKE_LENGTH + 0.50 : BIKE_LENGTH + 0.65,
           });
 
           const wheelIsAttacking =
@@ -2747,7 +3428,7 @@ export function calculateTacticalWattage(
             ? Math.round(rider.criticalPower * (gap > 4.0 ? 1.24 : 1.15))
             : Math.round(
                 rider.criticalPower *
-                  (gap > 5.0 ? 1.24 : gap > 3.2 || isTrailingGroupPace ? 1.15 : 0.96)
+                  (gap > 4.5 ? 1.26 : gap > 3.0 || isTrailingGroupPace ? 1.20 : isLargeTeamPeloton && myGroupIdx > 0 ? 1.16 : 0.96)
               );
           const regulatedFollowWatts =
             myGroup && myGroup.riderIds.length >= 2
@@ -2760,6 +3441,17 @@ export function calculateTacticalWattage(
             tetheredRiderName: wheelToDraft.name,
           };
         }
+      }
+
+      // Single-tractor peloton chase fallback (when only 1 motivated team is chasing so pacelineState is undefined)
+      if (
+        myGroup &&
+        isLargeTeamPeloton &&
+        !rider.isPlayer &&
+        !rider.isUserTeam &&
+        rider.pacelinePhase === 'pulling'
+      ) {
+        return computeFrontPullResponse(null);
       }
 
       // Fallback if solo or group rotation not active
@@ -3448,7 +4140,12 @@ export function updateTacticalLanes(
           rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.55, 0.72, 0.38], localPeers);
         }
       } else if (rider.targetRole === 'pull' && desiredLane <= -0.28) {
-        if (isLaneOccupied(rider, desiredLane, localPeers, 1.8, 2.2, 0.20)) {
+        if (desiredLane <= -0.64) {
+          // Preserve tractor outside-wind passing corridor (-0.78 / -0.84 / -0.70) clear of -0.44 peloton rail
+          if (isLaneOccupied(rider, desiredLane, localPeers, 1.8, 2.2, 0.20)) {
+            rider.pacelineLaneTarget = pickClearLaneOffset(rider, [...TRACTOR_OUTSIDE_WIND_LANES], localPeers, 1.5, 2.2, 0.20);
+          }
+        } else if (isLaneOccupied(rider, desiredLane, localPeers, 1.8, 2.2, 0.20)) {
           rider.pacelineLaneTarget = pickClearLaneOffset(rider, [-0.38, -0.62, -0.82], localPeers);
         }
       } else if (targetPullingDom) {
@@ -3505,13 +4202,30 @@ export function updateTacticalLanes(
           );
         }
       } else if (!isSquadEscort && rider.pacelinePhase !== 'pulling' && desiredLane > -0.62 && desiredLane < 0.62) {
+        const isGroupRidePeloton = myGroupRiders.some((m) => m.raceMode === 'group-ride');
+        const isFrontTrainPacer = Boolean(
+          myGroupIdx >= 0 &&
+            lookup.isTeamPelotonByIdx[myGroupIdx] &&
+            rider.targetRole === 'pull'
+        );
+        const usePelotonFormation =
+          !rider.isPlayer &&
+          !isGroupRidePeloton &&
+          !isFrontTrainPacer &&
+          myGroupRiders.length >= 6;
+        const preferredFormationLane = usePelotonFormation
+          ? getPelotonFormationLaneOffset(rider, myGroupRiders)
+          : 0.0;
+        const formationRails =
+          myGroupRiders.length >= 12 ? PELOTON_THREE_ABREAST_LANES : PELOTON_TWO_ABREAST_LANES;
+
         const closingAhead = localPeers
           .filter(
             (o) =>
               o.pacelinePhase !== 'rotating-off' &&
               o.distance > rider.distance + 0.25 &&
               o.distance - rider.distance <= 4.60 &&
-              Math.abs((o.laneOffset ?? 0) - (rider.laneOffset ?? 0)) < 0.23
+              Math.abs((o.laneOffset ?? 0) - (rider.laneOffset ?? 0)) < 0.22
           )
           .sort((a, b) => a.distance - b.distance)[0];
 
@@ -3527,14 +4241,22 @@ export function updateTacticalLanes(
             // Smoothly steer around a noticeably slower/recovering rider into open pack draft rather than braking behind them
             const aheadLane = closingAhead.laneOffset ?? 0;
             const sideBias = (rider.laneOffset ?? 0) <= aheadLane ? -1 : 1;
-            const bypassCandidates = [
-              aheadLane + sideBias * 0.40,
-              aheadLane - sideBias * 0.40,
-              aheadLane + sideBias * 0.56,
-              aheadLane - sideBias * 0.56,
-            ]
-              .map((c) => Math.max(-0.62, Math.min(0.62, Math.round(c * 100) / 100)))
-              .filter((c) => Math.abs(c - aheadLane) >= 0.26);
+            const bypassCandidates = usePelotonFormation
+              ? [
+                  ...formationRails.filter((l) => Math.abs(l - aheadLane) >= 0.24),
+                  aheadLane + sideBias * 0.44,
+                  aheadLane - sideBias * 0.44,
+                ]
+                  .map((c) => Math.max(-0.62, Math.min(0.62, Math.round(c * 100) / 100)))
+                  .filter((c) => Math.abs(c - aheadLane) >= 0.24)
+              : [
+                  aheadLane + sideBias * 0.40,
+                  aheadLane - sideBias * 0.40,
+                  aheadLane + sideBias * 0.56,
+                  aheadLane - sideBias * 0.56,
+                ]
+                  .map((c) => Math.max(-0.62, Math.min(0.62, Math.round(c * 100) / 100)))
+                  .filter((c) => Math.abs(c - aheadLane) >= 0.26);
             if (bypassCandidates.length > 0) {
               rider.pacelineLaneTarget = pickClearLaneOffset(
                 rider,
@@ -3547,32 +4269,60 @@ export function updateTacticalLanes(
             }
           } else {
             const isCompressing =
-              closingGap <= 2.15 || (rider.speed - closingAhead.speed > 0.12 && closingGap <= 3.05);
+              closingGap <= 2.30 || (rider.speed - closingAhead.speed > 0.12 && closingGap <= 3.15);
             if (isCompressing) {
               const aheadLane = closingAhead.laneOffset ?? 0;
-              const sideBias = (rider.laneOffset ?? 0) <= aheadLane ? -1 : 1;
-              const rawCandidates = [
-                aheadLane + sideBias * 0.26,
-                aheadLane - sideBias * 0.26,
-                aheadLane + sideBias * 0.34,
-                aheadLane - sideBias * 0.34,
-              ]
-                .map((c) => Math.max(-0.40, Math.min(0.40, Math.round(c * 100) / 100)))
-                .filter((c) => Math.abs(c - aheadLane) >= 0.20);
-              if (rawCandidates.length > 0) {
-                rider.pacelineLaneTarget = pickClearLaneOffset(
-                  rider,
-                  rawCandidates,
-                  localPeers,
-                  1.45,
-                  1.85,
-                  0.18
-                );
+              if (usePelotonFormation) {
+                const altRails = formationRails
+                  .filter((l) => Math.abs(l - aheadLane) >= 0.24)
+                  .sort((a, b) => Math.abs(a - (rider.laneOffset ?? 0)) - Math.abs(b - (rider.laneOffset ?? 0)));
+                if (altRails.length > 0) {
+                  rider.pacelineLaneTarget = pickClearLaneOffset(
+                    rider,
+                    altRails,
+                    localPeers,
+                    1.5,
+                    2.0,
+                    0.19
+                  );
+                }
+              } else {
+                const sideBias = (rider.laneOffset ?? 0) <= aheadLane ? -1 : 1;
+                const rawCandidates = [
+                  aheadLane + sideBias * 0.26,
+                  aheadLane - sideBias * 0.26,
+                  aheadLane + sideBias * 0.34,
+                  aheadLane - sideBias * 0.34,
+                ]
+                  .map((c) => Math.max(-0.40, Math.min(0.40, Math.round(c * 100) / 100)))
+                  .filter((c) => Math.abs(c - aheadLane) >= 0.20);
+                if (rawCandidates.length > 0) {
+                  rider.pacelineLaneTarget = pickClearLaneOffset(
+                    rider,
+                    rawCandidates,
+                    localPeers,
+                    1.45,
+                    1.85,
+                    0.18
+                  );
+                }
               }
             }
           }
+        } else if (usePelotonFormation) {
+          // Peloton body rider: glide smoothly into preferred 2- or 3-abreast formation rail when open
+          const prefBlocked = isLaneOccupied(rider, preferredFormationLane, localPeers, 1.5, 2.1, 0.20);
+          if (!prefBlocked) {
+            rider.pacelineLaneTarget = preferredFormationLane;
+          } else if (isLaneOccupied(rider, desiredLane, localPeers, 1.4, 1.9, 0.19)) {
+            const openRails = [
+              preferredFormationLane,
+              ...formationRails.filter((l) => l !== preferredFormationLane),
+            ];
+            rider.pacelineLaneTarget = pickClearLaneOffset(rider, openRails, localPeers, 1.5, 2.0, 0.19);
+          }
         } else {
-          // Hold current half-wheel cushion gently until well clear ahead, then return to 0.0
+          // Small groups / front-train / player: hold half-wheel cushion gently until clear, then return to 0.0
           const centerBlocked = !canSafelyMergeToCenter(rider, localPeers, 0.21);
           const holdingHalfWheel =
             Math.abs(desiredLane) >= 0.18 &&
@@ -3595,13 +4345,13 @@ export function updateTacticalLanes(
 
 /**
  * Smooth peloton compression & overlap resolution (zero position teleports).
- * Prevents drafting riders from riding through wheels ahead by gently trimming closing
- * speed over dtSeconds and stepping sideways into a half-wheel cushion when compressed.
+ * Enforces firm same-rail spacing across all 2-3 abreast peloton lanes while steering
+ * compressed riders into adjacent open formation rails without triggering domino brake waves.
  *
  * Bypassed for:
  * - Active front pullers (pacelinePhase === 'pulling')
- * - Attackers and chasers (targetRole === 'attack' | 'chase')
- * - Riders actively steering through passing (<= -0.28) or drop-back (>= 0.35) lanes
+ * - Attackers and chasers (targetRole === 'attack' | 'bridge' | 'follow-attack')
+ * - Riders actively steering through outer passing (<= -0.54) or outer drop-back (>= 0.54) channels
  */
 export function applyPacelineCollisionAutoBrake(
   riders: RiderState[],
@@ -3610,17 +4360,17 @@ export function applyPacelineCollisionAutoBrake(
   const dt = Math.max(1 / 120, Math.min(0.25, dtSeconds));
   // Sort riders by distance descending (lead rider first)
   const sorted = [...riders].sort((a, b) => b.distance - a.distance);
-  // Minimum center distance: 1.75m bike length + 0.30m tire clearance = 2.05m
-  const MIN_CENTER_DISTANCE = BIKE_LENGTH + 0.30;
+  // Minimum center distance: 1.75m bike length + 0.42m firm tire clearance = 2.17m
+  const MIN_CENTER_DISTANCE = BIKE_LENGTH + 0.42;
 
   for (let i = 1; i < sorted.length; i++) {
     const rider = sorted[i];
     if (rider.hasFinished) continue;
 
     const targetLane = rider.pacelineLaneTarget ?? 0;
-    const isSteeringInPassOrDropLane = targetLane <= -0.28 || targetLane >= 0.35;
+    const isSteeringInOuterPassOrDropLane = targetLane <= -0.54 || targetLane >= 0.54;
 
-    // Bypassed if pulling, attacking/chasing, rotating-off, or actively steering out in pass/drop lane
+    // Bypassed if pulling, attacking/chasing, rotating-off, or actively steering in outer pass/drop channel
     if (
       rider.pacelinePhase === 'pulling' ||
       rider.pacelinePhase === 'rotating-off' ||
@@ -3628,12 +4378,12 @@ export function applyPacelineCollisionAutoBrake(
       rider.targetRole === 'bridge' ||
       rider.targetRole === 'follow-attack' ||
       rider.targetRole === 'recover' ||
-      isSteeringInPassOrDropLane
+      isSteeringInOuterPassOrDropLane
     ) {
       continue;
     }
 
-    // Find closest rider ahead in the same longitudinal rail (|laneOffset diff| < 0.20)
+    // Find closest rider ahead in the same longitudinal rail (|laneOffset diff| < 0.21)
     let closestLeader: RiderState | null = null;
     let minGap = Infinity;
 
@@ -3643,7 +4393,7 @@ export function applyPacelineCollisionAutoBrake(
       const gap = ahead.distance - rider.distance;
       if (gap > 0 && gap < minGap) {
         const laneDiff = Math.abs((rider.laneOffset ?? 0) - (ahead.laneOffset ?? 0));
-        if (laneDiff < 0.20) {
+        if (laneDiff < 0.21) {
           minGap = gap;
           closestLeader = ahead;
         }
@@ -3653,7 +4403,7 @@ export function applyPacelineCollisionAutoBrake(
     if (closestLeader && minGap < MIN_CENTER_DISTANCE) {
       const overlap = MIN_CENTER_DISTANCE - minGap;
       const hasReserve = !rider.isBonked && (rider.wPrimeBal ?? 15000) > 500;
-      const isDeepOverlap = minGap < MIN_CENTER_DISTANCE * 0.90;
+      const isDeepOverlap = minGap < MIN_CENTER_DISTANCE * 0.88;
       const trainerOvertaking =
         isManuallyPacedPlayer(rider) &&
         !rider.followTargetId &&
@@ -3665,15 +4415,15 @@ export function applyPacelineCollisionAutoBrake(
             !!closestLeader.isPullOrderRecovering ||
             !!closestLeader.isBonked));
 
-      // Gentle half-wheel / passing lateral slide first when closing onto a recovering/bonked obstacle or trainer-overtaking
+      // Gentle lateral unstacking slide into a clear adjacent rail first so riders spread cleanly instead of piling up
       if (!rider.followTargetId && (minGap < MIN_CENTER_DISTANCE * 0.96 || leaderIsDroppingObstacle)) {
         const nearby = sorted.slice(Math.max(0, i - 6), Math.min(sorted.length, i + 6));
         const leaderLane = closestLeader.laneOffset ?? 0;
-        const stepSize = leaderIsDroppingObstacle ? 0.38 : 0.26;
-        const leftOption = Math.max(-0.56, leaderLane - stepSize);
-        const rightOption = Math.min(0.56, leaderLane + stepSize);
-        const leftClear = Math.abs(leftOption - leaderLane) >= 0.20 && !isLaneOccupied(rider, leftOption, nearby, 1.5, 1.85, 0.18);
-        const rightClear = Math.abs(rightOption - leaderLane) >= 0.20 && !isLaneOccupied(rider, rightOption, nearby, 1.5, 1.85, 0.18);
+        const stepSize = leaderIsDroppingObstacle ? 0.42 : 0.36;
+        const leftOption = Math.max(-0.52, leaderLane - stepSize);
+        const rightOption = Math.min(0.52, leaderLane + stepSize);
+        const leftClear = Math.abs(leftOption - leaderLane) >= 0.21 && !isLaneOccupied(rider, leftOption, nearby, 1.5, 1.95, 0.19);
+        const rightClear = Math.abs(rightOption - leaderLane) >= 0.21 && !isLaneOccupied(rider, rightOption, nearby, 1.5, 1.95, 0.19);
 
         let slideGoal = rider.laneOffset ?? 0;
         if (leftClear && rightClear) {
@@ -3683,24 +4433,24 @@ export function applyPacelineCollisionAutoBrake(
         } else if (rightClear) {
           slideGoal = rightOption;
         } else {
-          const wideLeft = Math.max(-0.74, leaderLane - 0.28);
-          const wideRight = Math.min(0.74, leaderLane + 0.28);
+          const wideLeft = Math.max(-0.64, leaderLane - 0.30);
+          const wideRight = Math.min(0.64, leaderLane + 0.30);
           slideGoal = (rider.laneOffset ?? 0) <= leaderLane ? wideLeft : wideRight;
         }
 
-        const maxLateralStep = (trainerOvertaking ? 2.6 : leaderIsDroppingObstacle ? 2.1 : 1.25) * dt;
+        const maxLateralStep = (trainerOvertaking ? 2.6 : leaderIsDroppingObstacle ? 2.1 : 1.45) * dt;
         const deltaLane = Math.max(-maxLateralStep, Math.min(maxLateralStep, slideGoal - (rider.laneOffset ?? 0)));
         rider.laneOffset = (rider.laneOffset ?? 0) + deltaLane;
       }
 
       // Smooth speed gap adjustment (never snap/teleport rider.distance backward).
-      // Soften longitudinal speed trim when actively stepping around a recovering/bonked obstacle or trainer-overtaking.
+      // Keep longitudinal spacing firm without harsh power cuts that stall the trailing pack.
       if ((!leaderIsDroppingObstacle || isDeepOverlap) && !trainerOvertaking) {
         const easeOutMps = hasReserve
-          ? overlap > 0.35
-            ? Math.min(0.32, (overlap - 0.35) * 0.50)
+          ? overlap > 0.30
+            ? Math.min(0.28, (overlap - 0.30) * 0.45)
             : 0
-          : Math.min(0.85, overlap * 0.75);
+          : Math.min(0.75, overlap * 0.65);
         const targetMatchSpeed = Math.max(0, closestLeader.speed - easeOutMps);
 
         if (rider.speed > targetMatchSpeed) {
@@ -3722,8 +4472,8 @@ export function applyPacelineCollisionAutoBrake(
           rider.power > closestLeader.power
         ) {
           const powerBlend = isDeepOverlap
-            ? Math.min(1.0, Math.max(0.15, dt * 10.0))
-            : Math.min(1.0, Math.max(0.10, dt * 5.5));
+            ? Math.min(1.0, Math.max(0.12, dt * 7.5))
+            : Math.min(1.0, Math.max(0.06, dt * 3.5));
           rider.power += (closestLeader.power - rider.power) * powerBlend;
         }
       }
