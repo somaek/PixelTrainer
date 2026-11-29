@@ -481,48 +481,55 @@ export function evaluatePlayerPullAndMeterState(params: {
       turnState = 'rotating-off';
     }
   } else if (isDomestiqueInTeamRace) {
-    if (domestiqueDsOrder) {
-      if (!domestiqueDsOrder.showWattMeter) {
-        if (isManualRotateOff) {
-          mode = 'rotating-off';
-          turnState = 'rotating-off';
-        }
-      } else if (isLeadOutDsOrder) {
-        if (isManualRotateOff) {
-          mode = 'rotating-off';
-          turnState = 'rotating-off';
+    // Domestique Target Watt Meter is shown only when a Smart Trainer is connected
+    if (player.isTrainerControlled) {
+      if (domestiqueDsOrder) {
+        if (!domestiqueDsOrder.showWattMeter) {
+          if (isManualRotateOff) {
+            mode = 'rotating-off';
+            turnState = 'rotating-off';
+          }
+        } else if (isLeadOutDsOrder) {
+          if (isManualRotateOff) {
+            mode = 'rotating-off';
+            turnState = 'rotating-off';
+          } else {
+            mode = 'ds-order';
+            turnState = 'ds-order';
+          }
         } else {
-          mode = 'ds-order';
-          turnState = 'ds-order';
+          // All structured watt-based pull directives (Pace front/queue, Controlling pull, Breakaway/Finale pull)
+          // show immediately — including while queued at 3rd+ wheel in a peloton Pace train.
+          if (isRotatingOff) {
+            mode = 'rotating-off';
+            turnState = 'rotating-off';
+          } else if (isPlayerPulling) {
+            mode = 'pull';
+            turnState = 'pulling';
+          } else if (isPlayerUpNext) {
+            mode = 'up-next';
+            turnState = 'up-next';
+          } else {
+            mode = 'ds-order';
+            turnState = 'ds-order';
+          }
         }
       } else {
-        // Structured watt-based pull directives (Pace train, Controlling pull, Breakaway/Winning-move pull)
-        if (isRotatingOff) {
+        // Fallback when called without a DS order: allow structured rotations (small breakaway or Team Pace) & manual [O] rotate-off
+        if (isManualRotateOff || ((isSmallBreakawayPaceline || teamOrder === 'work') && isRotatingOff)) {
           mode = 'rotating-off';
           turnState = 'rotating-off';
-        } else if (isPlayerPulling) {
-          mode = 'pull';
-          turnState = 'pulling';
-        } else if (isPlayerUpNext) {
-          mode = 'up-next';
-          turnState = 'up-next';
-        } else if (domestiqueDsOrder.id !== 'pace-queue') {
-          mode = 'ds-order';
-          turnState = 'ds-order';
-        }
-      }
-    } else {
-      // Fallback when called without a DS order: allow structured rotations (small breakaway or Team Pace) & manual [O] rotate-off
-      if (isManualRotateOff || ((isSmallBreakawayPaceline || teamOrder === 'work') && isRotatingOff)) {
-        mode = 'rotating-off';
-        turnState = 'rotating-off';
-      } else if (isSmallBreakawayPaceline || teamOrder === 'work') {
-        if (isPlayerPulling) {
-          mode = 'pull';
-          turnState = 'pulling';
-        } else if (isPlayerUpNext) {
-          mode = 'up-next';
-          turnState = 'up-next';
+        } else if (isSmallBreakawayPaceline || teamOrder === 'work') {
+          if (isPlayerPulling) {
+            mode = 'pull';
+            turnState = 'pulling';
+          } else if (isPlayerUpNext) {
+            mode = 'up-next';
+            turnState = 'up-next';
+          } else if (teamOrder === 'work') {
+            mode = 'ds-order';
+            turnState = 'ds-order';
+          }
         }
       }
     }
@@ -559,9 +566,17 @@ export function evaluatePlayerPullAndMeterState(params: {
     pctCp = 45;
     zoneLabel = 'Z1 Soft-Pedal / Coast';
   } else if (mode === 'ds-order' && domestiqueDsOrder) {
-    targetProWatts = domestiqueDsOrder.targetWatts;
-    pctCp = domestiqueDsOrder.pctCp;
-    zoneLabel = `${domestiqueDsOrder.zoneLabel} · ${domestiqueDsOrder.pctCp}% CP`;
+    targetProWatts =
+      typeof smoothedTargetProWatts === 'number' &&
+      Number.isFinite(smoothedTargetProWatts) &&
+      smoothedTargetProWatts > 0
+        ? Math.max(40, Math.round(smoothedTargetProWatts))
+        : domestiqueDsOrder.targetWatts;
+    pctCp = Math.round((targetProWatts / proCp) * 100);
+    zoneLabel =
+      domestiqueDsOrder.id === 'pace-queue'
+        ? `PACE QUEUE · ${domestiqueDsOrder.zoneLabel}`
+        : `${domestiqueDsOrder.zoneLabel} · ${pctCp}% CP`;
   } else {
     const resolved = resolvePlayerPacelineTargetProWatts({
       player,
@@ -685,7 +700,10 @@ export function evaluatePlayerPullAndMeterState(params: {
     } · Next pull target: ${minRealWatts}–${maxRealWatts}W You (${minProWatts}–${maxProWatts}W Pro)`;
     actionPromptText = `READY FOR PULL IN ${secsUntil}s`;
   } else if (mode === 'ds-order' && domestiqueDsOrder) {
-    headlineText = `📻 DS TARGET ZONE · ${domestiqueDsOrder.roleBadge}`;
+    headlineText =
+      domestiqueDsOrder.id === 'pace-queue' && queuePosition !== null && queueTotal > 1
+        ? `📻 DS PACE QUEUE · #${queuePosition}/${queueTotal}`
+        : `📻 DS TARGET ZONE · ${domestiqueDsOrder.roleBadge}`;
     subheadlineText = `${domestiqueDsOrder.directiveTitle} · Target ${minRealWatts}–${maxRealWatts}W You (${minProWatts}–${maxProWatts}W Pro)`;
     actionPromptText =
       zoneStatus === 'in-zone'

@@ -37,6 +37,23 @@ import {
   clampMinCogTeeth,
 } from '../game/drivetrain.ts';
 import { soundManager } from '../game/audio.ts';
+import {
+  DEFAULT_INTERVALS_CURVE_WINDOW,
+  INTERVALS_CURVE_WINDOWS,
+  getCurveWindowLabel,
+} from '../game/intervalsParser.ts';
+import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import type { IntervalsCurveWindow } from '../game/types.ts';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Link2,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Unlink,
+} from 'lucide-react';
 
 interface TrainerSetupModalProps {
   isOpen: boolean;
@@ -54,6 +71,12 @@ interface TrainerSetupModalProps {
   onOpenRiderPicker?: () => void;
   virtualTrainerWatts?: number;
   onChangeVirtualTrainerWatts?: (watts: number) => void;
+  intervalsStatus?: IntervalsStatus;
+  isSyncingIntervals?: boolean;
+  intervalsFeedback?: { error?: string | null; warnings?: string[] };
+  onConnectIntervals?: () => Promise<boolean>;
+  onDisconnectIntervals?: () => Promise<void>;
+  onSyncIntervalsEstimates?: (windowRange: IntervalsCurveWindow) => Promise<void>;
 }
 
 export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
@@ -72,6 +95,12 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   onOpenRiderPicker,
   virtualTrainerWatts = 0,
   onChangeVirtualTrainerWatts,
+  intervalsStatus,
+  isSyncingIntervals = false,
+  intervalsFeedback,
+  onConnectIntervals,
+  onDisconnectIntervals,
+  onSyncIntervalsEstimates,
 }) => {
   const [cpDraft, setCpDraft] = useState<string>(String(profile.userCpWatts));
   const [sprintDraft, setSprintDraft] = useState<string>(String(profile.userMaxSprintWatts));
@@ -83,6 +112,10 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   );
   const [isBikeSetupOpen, setIsBikeSetupOpen] = useState<boolean>(false);
   const [previewRealWatts, setPreviewRealWatts] = useState<number>(profile.userCpWatts);
+  const [selectedCurveWindow, setSelectedCurveWindow] = useState<IntervalsCurveWindow>(
+    profile.intervalsEstimate?.window ?? DEFAULT_INTERVALS_CURVE_WINDOW
+  );
+  const [isConnectingIntervals, setIsConnectingIntervals] = useState<boolean>(false);
 
   useEffect(() => {
     setCpDraft(String(profile.userCpWatts));
@@ -96,6 +129,12 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
     profile.minCogTeeth,
     isOpen,
   ]);
+
+  useEffect(() => {
+    if (profile.intervalsEstimate?.window) {
+      setSelectedCurveWindow(profile.intervalsEstimate.window);
+    }
+  }, [profile.intervalsEstimate?.window]);
 
   const isEmbeddedIframe = useMemo(() => {
     try {
@@ -486,6 +525,254 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     ))}
                   </div>
                 </div>
+
+                {/* Intervals.icu Performance Estimates Sync Strip */}
+                {intervalsStatus && (
+                  <div
+                    data-testid="intervals-physiology-panel"
+                    className="mb-3 p-2.5 bg-[#0B0F1A] border border-[#2C3B59] space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Activity className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" />
+                        <span className="font-pixel text-[11px] text-[#00E5FF]">
+                          INTERVALS.ICU ESTIMATES
+                        </span>
+                        {intervalsStatus.connected && intervalsStatus.athlete ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-bold truncate">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{intervalsStatus.athlete.name}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            Pull eFTP, W&apos; &amp; Pmax
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!intervalsStatus.available ? (
+                          <span className="text-[10px] text-slate-500">Offline mode</span>
+                        ) : intervalsStatus.connected ? (
+                          <>
+                            <button
+                              type="button"
+                              data-testid="intervals-sync-btn"
+                              disabled={isSyncingIntervals}
+                              onClick={() => {
+                                soundManager.playClick();
+                                onSyncIntervalsEstimates?.(selectedCurveWindow);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#00E5FF] hover:bg-[#33ECFF] disabled:opacity-60 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              {isSyncingIntervals ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3 h-3" />
+                              )}
+                              <span>{isSyncingIntervals ? 'SYNCING...' : 'SYNC ESTIMATES'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="intervals-disconnect-btn"
+                              disabled={isSyncingIntervals}
+                              onClick={() => {
+                                soundManager.playClick();
+                                onDisconnectIntervals?.();
+                              }}
+                              title="Disconnect Intervals.icu"
+                              className="inline-flex items-center gap-1 px-2 py-1 bg-[#1A2234] hover:bg-rose-950/70 text-slate-300 hover:text-rose-200 border border-[#2C3B59] hover:border-rose-600/70 text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <Unlink className="w-3 h-3" />
+                              <span>Disconnect</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="intervals-connect-btn"
+                            disabled={isConnectingIntervals}
+                            onClick={async () => {
+                              if (!onConnectIntervals) return;
+                              soundManager.playClick();
+                              setIsConnectingIntervals(true);
+                              try {
+                                const ok = await onConnectIntervals();
+                                if (ok && onSyncIntervalsEstimates) {
+                                  await onSyncIntervalsEstimates(selectedCurveWindow);
+                                }
+                              } finally {
+                                setIsConnectingIntervals(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-60 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            {isConnectingIntervals ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Link2 className="w-3 h-3" />
+                            )}
+                            <span>
+                              {isConnectingIntervals ? 'CONNECTING...' : 'CONNECT INTERVALS.ICU'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Curve Window Selector */}
+                    {intervalsStatus.available && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#2C3B59]/70">
+                        <span className="text-[11px] text-slate-400">
+                          Power Curve Window:
+                        </span>
+                        <div
+                          role="group"
+                          aria-label="Intervals.icu Power Curve Window"
+                          className="inline-flex bg-[#121824] border border-[#2C3B59] p-0.5"
+                        >
+                          {INTERVALS_CURVE_WINDOWS.map((w) => {
+                            const active = selectedCurveWindow === w.id;
+                            return (
+                              <button
+                                key={w.id}
+                                type="button"
+                                data-testid={`intervals-window-${w.id}`}
+                                disabled={isSyncingIntervals}
+                                onClick={() => {
+                                  soundManager.playClick();
+                                  setSelectedCurveWindow(w.id);
+                                  if (intervalsStatus.connected && onSyncIntervalsEstimates) {
+                                    onSyncIntervalsEstimates(w.id);
+                                  }
+                                }}
+                                title={w.label}
+                                className={`px-2 py-0.5 text-[10px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                                  active
+                                    ? 'bg-[#FFD700] text-[#121824]'
+                                    : 'text-slate-300 hover:text-white hover:bg-[#1E2940]'
+                                }`}
+                              >
+                                {w.shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Synced Performance Estimates Summary + Manual Override Notice */}
+                    {profile.intervalsEstimate && (() => {
+                      const est = profile.intervalsEstimate;
+                      const isCustomized =
+                        (est.eFtpWatts != null && profile.userCpWatts !== est.eFtpWatts) ||
+                        (est.pMaxWatts != null &&
+                          profile.userMaxSprintWatts !== est.pMaxWatts) ||
+                        (est.wPrimeJoules != null &&
+                          resolvedUserWPrimeJ !== est.wPrimeJoules);
+
+                      return (
+                        <div className="pt-1.5 border-t border-[#2C3B59]/70 space-y-1 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300 tabular-nums">
+                            <span>
+                              Synced ({getCurveWindowLabel(est.window)}
+                              {est.modelType ? ` · ${est.modelType}` : ''}):{' '}
+                              {est.eFtpWatts != null && (
+                                <strong className="text-[#FFD700]">eFTP {est.eFtpWatts}W</strong>
+                              )}
+                              {est.wPrimeJoules != null && (
+                                <>
+                                  {' · '}
+                                  <strong className="text-[#00E5FF]">
+                                    W&apos; {(est.wPrimeJoules / 1000).toFixed(1)} kJ
+                                  </strong>
+                                </>
+                              )}
+                              {est.pMaxWatts != null && (
+                                <>
+                                  {' · '}
+                                  <strong className="text-emerald-400">
+                                    Pmax {est.pMaxWatts}W
+                                  </strong>
+                                </>
+                              )}
+                            </span>
+
+                            {isCustomized && (
+                              <button
+                                type="button"
+                                data-testid="intervals-reapply-btn"
+                                onClick={() => {
+                                  soundManager.playClick();
+                                  const next = sanitizeUserPowerProfile({
+                                    ...profile,
+                                    enabled: true,
+                                    ...(est.eFtpWatts != null
+                                      ? { userCpWatts: est.eFtpWatts }
+                                      : {}),
+                                    ...(est.pMaxWatts != null
+                                      ? { userMaxSprintWatts: est.pMaxWatts }
+                                      : {}),
+                                    ...(est.wPrimeJoules != null
+                                      ? { userWPrimeJoules: est.wPrimeJoules }
+                                      : {}),
+                                  });
+                                  setCpDraft(String(next.userCpWatts));
+                                  setSprintDraft(String(next.userMaxSprintWatts));
+                                  setPreviewRealWatts(next.userCpWatts);
+                                  onChangeProfile(next);
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] text-amber-300 border border-amber-500/50 text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                                <span>Re-apply Estimates</span>
+                              </button>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {isCustomized
+                              ? 'Customized manually below — your edits override synced estimates until you re-apply or re-sync.'
+                              : 'All three fields below remain freely editable at any time.'}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Offline / Unconfigured / Error / Warning Messages */}
+                    {!intervalsStatus.available && intervalsStatus.offlineReason && (
+                      <div className="text-[11px] text-slate-400 leading-snug">
+                        {intervalsStatus.offlineReason}
+                      </div>
+                    )}
+                    {intervalsStatus.available && !intervalsStatus.configured && (
+                      <div className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/40 px-2 py-1.5 leading-snug">
+                        OAuth client not configured yet. Set{' '}
+                        <code className="text-amber-200">INTERVALS_CLIENT_ID</code> and{' '}
+                        <code className="text-amber-200">INTERVALS_CLIENT_SECRET</code> in server environment settings
+                        {intervalsStatus.callbackUrl ? (
+                          <>
+                            {' '}with callback <code className="text-cyan-300 break-all">{intervalsStatus.callbackUrl}</code>.
+                          </>
+                        ) : (
+                          '.'
+                        )}
+                      </div>
+                    )}
+                    {intervalsFeedback?.error && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-rose-200 bg-rose-950/50 border border-rose-600/60 px-2 py-1.5 leading-snug">
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                        <span>{intervalsFeedback.error}</span>
+                      </div>
+                    )}
+                    {intervalsFeedback?.warnings && intervalsFeedback.warnings.length > 0 && (
+                      <div className="text-[11px] text-amber-200 bg-amber-950/40 border border-amber-500/50 px-2 py-1.5 space-y-0.5 leading-snug">
+                        {intervalsFeedback.warnings.map((w, idx) => (
+                          <div key={idx}>• {w}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                   {/* User Critical Power Input */}

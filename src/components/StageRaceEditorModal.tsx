@@ -50,6 +50,11 @@ import {
   serializeStageRaceToJson,
   triggerJsonFileDownload,
 } from '../game/courseJsonPortable.ts';
+import {
+  DEFAULT_TOUR_BADGE,
+  getTourBadgeEmoji,
+  TOUR_BADGE_OPTIONS,
+} from '../game/tourBadges.ts';
 
 interface StageRaceEditorModalProps {
   isOpen: boolean;
@@ -97,12 +102,50 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   );
   const [stageRouteFilter, setStageRouteFilter] = useState<string>('');
   const [confirmDeleteTourId, setConfirmDeleteTourId] = useState<string | null>(null);
+  const [showFlagPicker, setShowFlagPicker] = useState<boolean>(false);
+  const [flagSearch, setFlagSearch] = useState<string>('');
+  const [customEmojiInput, setCustomEmojiInput] = useState<string>('');
   const [jsonNotice, setJsonNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
   const tourJsonInputRef = React.useRef<HTMLInputElement | null>(null);
   const gpxStageInputRef = React.useRef<HTMLInputElement | null>(null);
   const tourNameInputRef = React.useRef<HTMLInputElement | null>(null);
+  const flagPickerRef = React.useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showFlagPicker) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (
+        flagPickerRef.current &&
+        !flagPickerRef.current.contains(event.target as Node)
+      ) {
+        setShowFlagPicker(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowFlagPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [showFlagPicker]);
+
+  const filteredBadgeOptions = useMemo(() => {
+    const q = flagSearch.trim().toLowerCase();
+    if (!q) return TOUR_BADGE_OPTIONS;
+    return TOUR_BADGE_OPTIONS.filter(
+      (opt) =>
+        opt.label.toLowerCase().includes(q) ||
+        opt.code.toLowerCase().includes(q) ||
+        opt.emoji.includes(q)
+    );
+  }, [flagSearch]);
 
   const tourRef = React.useRef<StageRaceDefinition>(tour);
   const loadedStageRoutesRef = React.useRef<Record<string, CourseRoute>>({});
@@ -696,6 +739,130 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 {tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} ★
               </div>
               <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                {/* Flag / Badge Emoji Picker */}
+                <div className="relative" ref={flagPickerRef}>
+                  <button
+                    type="button"
+                    data-testid="stage-race-flag-picker-btn"
+                    onClick={() => {
+                      soundManager.playClick();
+                      setFlagSearch('');
+                      setCustomEmojiInput('');
+                      setShowFlagPicker((prev) => !prev);
+                    }}
+                    title="Choose a country flag or icon badge for this Stage Race"
+                    aria-label="Choose Stage Race Flag"
+                    aria-expanded={showFlagPicker}
+                    className="h-[34px] px-2 bg-[#0B0F1A] hover:bg-[#161E2E] border-2 border-[#2C3B59] hover:border-[#00E5FF] text-base flex items-center gap-1 cursor-pointer focus:outline-none focus:border-[#00E5FF]"
+                  >
+                    <span className="leading-none">{getTourBadgeEmoji(tour)}</span>
+                    <span className="text-[10px] font-mono text-slate-400">▾</span>
+                  </button>
+
+                  {showFlagPicker && (
+                    <div
+                      data-testid="stage-race-flag-picker-popover"
+                      className="absolute left-0 top-full mt-1.5 z-50 w-[300px] sm:w-[340px] bg-[#121824] border-2 border-[#00E5FF] shadow-[5px_5px_0px_#070B14] p-2.5 flex flex-col gap-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-wider">
+                          TOUR FLAG / BADGE
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowFlagPicker(false)}
+                          className="text-xs font-mono text-slate-400 hover:text-white px-1 cursor-pointer"
+                          aria-label="Close flag picker"
+                        >
+                          ✕
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        data-testid="stage-race-flag-search-input"
+                        value={flagSearch}
+                        onChange={(e) => setFlagSearch(e.target.value)}
+                        placeholder="Search country (e.g. France, AUS, USA)..."
+                        autoFocus
+                        className="w-full px-2 py-1 bg-[#0B0F1A] border border-[#2C3B59] focus:border-[#00E5FF] focus:outline-none font-mono text-xs text-slate-100"
+                      />
+
+                      <div className="grid grid-cols-4 gap-1 max-h-48 overflow-y-auto pr-0.5">
+                        {filteredBadgeOptions.map((opt) => {
+                          const isSelected = getTourBadgeEmoji(tour) === opt.emoji;
+                          return (
+                            <button
+                              key={`${opt.code}-${opt.emoji}`}
+                              type="button"
+                              data-testid={`stage-race-flag-opt-${opt.code.toLowerCase()}`}
+                              title={opt.label}
+                              onClick={() => {
+                                soundManager.playClick();
+                                commitTour({ ...tour, badgeEmoji: opt.emoji });
+                                setShowFlagPicker(false);
+                              }}
+                              className={`px-1.5 py-1 border font-mono text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#00E5FF]/20 border-[#00E5FF] text-white font-bold'
+                                  : 'bg-[#1A2234] hover:bg-[#243049] border-[#2C3B59] text-slate-200'
+                              }`}
+                            >
+                              <span className="text-sm leading-none">{opt.emoji}</span>
+                              <span className="text-[10px] text-slate-300">{opt.code}</span>
+                            </button>
+                          );
+                        })}
+                        {filteredBadgeOptions.length === 0 && (
+                          <div className="col-span-4 py-3 text-center font-mono text-xs text-slate-400">
+                            No matching country — paste any flag below.
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="pt-1.5 border-t border-[#2C3B59] flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          data-testid="stage-race-custom-emoji-input"
+                          value={customEmojiInput}
+                          onChange={(e) => setCustomEmojiInput(e.target.value)}
+                          placeholder="Or paste any flag/emoji..."
+                          maxLength={8}
+                          className="flex-1 min-w-0 px-2 py-1 bg-[#0B0F1A] border border-[#2C3B59] focus:border-[#00E5FF] focus:outline-none font-mono text-xs text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          disabled={!customEmojiInput.trim()}
+                          onClick={() => {
+                            const val = customEmojiInput.trim();
+                            if (!val) return;
+                            soundManager.playClick();
+                            commitTour({ ...tour, badgeEmoji: val });
+                            setShowFlagPicker(false);
+                          }}
+                          className="px-2 py-1 bg-[#00E5FF] hover:bg-[#33ECFF] disabled:opacity-40 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          SET
+                        </button>
+                        {tour.badgeEmoji && tour.badgeEmoji !== DEFAULT_TOUR_BADGE && (
+                          <button
+                            type="button"
+                            title="Reset to Trophy"
+                            onClick={() => {
+                              soundManager.playClick();
+                              commitTour({ ...tour, badgeEmoji: DEFAULT_TOUR_BADGE });
+                              setShowFlagPicker(false);
+                            }}
+                            className="px-1.5 py-1 bg-[#243049] hover:bg-[#2F3E5E] text-slate-200 border border-[#3A4D73] font-mono text-xs cursor-pointer"
+                          >
+                            🏆
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <input
                   ref={tourNameInputRef}
                   type="text"
@@ -703,7 +870,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   value={tour.name}
                   placeholder="Enter Stage Race Name..."
                   onChange={(e) => commitTour({ ...tour, name: e.target.value })}
-                  className="font-pixel text-[17px] sm:text-[19px] text-[#FFD700] bg-[#0B0F1A] border-2 border-[#2C3B59] px-2 py-0.5 min-w-[260px] sm:min-w-[340px] focus:outline-none focus:border-[#00E5FF]"
+                  className="font-pixel text-[17px] sm:text-[19px] text-[#FFD700] bg-[#0B0F1A] border-2 border-[#2C3B59] px-2 py-0.5 min-w-[240px] sm:min-w-[320px] focus:outline-none focus:border-[#00E5FF]"
                 />
                 <span className="font-mono text-[13px] text-slate-300 tabular-nums">
                   {tour.stages.length} {tour.stages.length === 1 ? 'Stage' : 'Stages'} · {totalTourKm} km · +{totalTourAscent}m D+
@@ -759,7 +926,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       <option value="__new__">＋ Create New Stage Race...</option>
                       {!activePresetEntry && !activeCustomEntry && (
                         <option value="__custom__" disabled>
-                          ★ {tour.name || 'Custom Tour'} ({tour.stages.length}{' '}
+                          {getTourBadgeEmoji(tour)} {tour.name || 'Custom Tour'} ({tour.stages.length}{' '}
                           {tour.stages.length === 1 ? 'Stage' : 'Stages'})
                         </option>
                       )}
@@ -767,7 +934,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         <optgroup label="Saved Custom Tours">
                           {savedCustomTours.map((ct) => (
                             <option key={ct.id} value={ct.id}>
-                              ★ {ct.name} ({ct.stages.length}{' '}
+                              {getTourBadgeEmoji(ct)} {ct.name} ({ct.stages.length}{' '}
                               {ct.stages.length === 1 ? 'Stage' : 'Stages'})
                             </option>
                           ))}

@@ -6,6 +6,7 @@
 import React from 'react';
 import { Cloud } from 'lucide-react';
 import { StageRaceSaveData, TourDivision } from '../game/types.ts';
+import { getTourBadgeEmoji } from '../game/tourBadges.ts';
 import { SavedSingleRideData } from '../game/savedEvents.ts';
 import { formatTourTime } from '../game/stageRace.ts';
 import { soundManager } from '../game/audio.ts';
@@ -14,6 +15,9 @@ import {
   GoogleAccountProfile,
   GoogleSignInButton,
 } from './CloudSyncModal.tsx';
+import { RecentFitBackupsList } from './RecentFitBackupsList.tsx';
+import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
+import type { IntervalsStatus } from '../game/intervalsClient.ts';
 
 interface SavedRidesModalProps {
   isOpen: boolean;
@@ -37,6 +41,13 @@ interface SavedRidesModalProps {
   cloudSyncStatus?: CloudSyncStatusState;
   onGoogleSignIn?: () => void;
   onOpenCloudSync?: () => void;
+  fitBackups?: FitBackupSummaryRecord[];
+  intervalsStatus?: IntervalsStatus;
+  uploadingBackupId?: string | null;
+  onDownloadFitBackup?: (backupId: string) => void;
+  onUploadFitBackup?: (backupId: string) => void;
+  onConnectIntervals?: () => void;
+  onDeleteFitBackup?: (backupId: string) => void;
 }
 
 export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
@@ -56,6 +67,13 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
   cloudSyncStatus = 'signed-out',
   onGoogleSignIn,
   onOpenCloudSync,
+  fitBackups = [],
+  intervalsStatus,
+  uploadingBackupId = null,
+  onDownloadFitBackup,
+  onUploadFitBackup,
+  onConnectIntervals,
+  onDeleteFitBackup,
 }) => {
   const [recoveredFilename, setRecoveredFilename] = React.useState<string | null>(null);
 
@@ -202,7 +220,7 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                               </span>
                             </div>
                             <div className="font-pixel text-sm text-white truncate">
-                              {save.tour.name}
+                              {getTourBadgeEmoji(save.tour)} {save.tour.name}
                             </div>
                             {stage && (
                               <div className="font-mono text-[13px] font-bold text-[#00E5FF]">
@@ -391,6 +409,22 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                   </div>
                 )}
               </>
+            )}
+
+            {/* Rolling 5 Most Recent FIT Backups Vault */}
+            {intervalsStatus && onDownloadFitBackup && onUploadFitBackup && onConnectIntervals && onDeleteFitBackup && (
+              <div data-testid="saved-rides-fit-backups" className="pt-2">
+                <RecentFitBackupsList
+                  backups={fitBackups}
+                  intervalsStatus={intervalsStatus}
+                  uploadingBackupId={uploadingBackupId}
+                  onDownloadBackup={onDownloadFitBackup}
+                  onUploadBackup={onUploadFitBackup}
+                  onConnectIntervals={onConnectIntervals}
+                  onDeleteBackup={onDeleteFitBackup}
+                  compact
+                />
+              </div>
             )}
           </div>
 

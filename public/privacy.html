@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — Chasse Patate</title>
+  <meta
+    name="description"
+    content="Privacy Policy for Chasse Patate: World Tour Racing — covering local browser storage, Bluetooth smart trainer telemetry, Intervals.icu OAuth integration, and optional Google Drive sync."
+  />
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #0B0F1A;
+      color: #E2E8F0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.65;
+      padding: 24px 16px 48px;
+    }
+    main {
+      max-width: 780px;
+      margin: 0 auto;
+      background: #121824;
+      border: 2px solid #2C3B59;
+      box-shadow: 6px 6px 0 #070B14;
+    }
+    .stripe {
+      height: 6px;
+      background: linear-gradient(90deg, #FFD700 0%, #FF8C00 33%, #00E5FF 66%, #E52521 100%);
+    }
+    header {
+      padding: 24px 28px 18px;
+      border-bottom: 2px solid #2C3B59;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      color: #FFD700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .meta {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: #94A3B8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .back-link {
+      display: inline-block;
+      padding: 8px 14px;
+      background: #1A2234;
+      border: 1px solid #2C3B59;
+      color: #00E5FF;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .back-link:hover {
+      border-color: #00E5FF;
+      background: #222D44;
+    }
+    .content {
+      padding: 24px 28px 32px;
+    }
+    section {
+      padding-bottom: 18px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid rgba(44, 59, 89, 0.7);
+    }
+    section:last-child {
+      border-bottom: none;
+      margin-bottom: 0;
+      padding-bottom: 0;
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: 15px;
+      color: #00E5FF;
+      letter-spacing: 0.03em;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    p {
+      margin: 0 0 10px;
+      font-size: 15px;
+      color: #CBD5E1;
+    }
+    p:last-child {
+      margin-bottom: 0;
+    }
+    a {
+      color: #00E5FF;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="stripe"></div>
+    <header>
+      <div>
+        <h1>Privacy Policy</h1>
+        <p class="meta">Chasse Patate: World Tour Racing · Last updated November 29, 2026</p>
+      </div>
+      <a class="back-link" href="/">← Back to Chasse Patate</a>
+    </header>
+    <div class="content">
+      <section>
+        <h2>1. Overview</h2>
+        <p>
+          Chasse Patate is a browser-based cycling simulation and smart trainer companion. Privacy is built around
+          local-first storage: your race settings, telemetry, and ride backups stay on your device unless you
+          explicitly choose to connect an external service.
+        </p>
+      </section>
+
+      <section>
+        <h2>2. Data Stored Locally on Your Device</h2>
+        <p>
+          Chasse Patate saves your rider power profile (Critical Power/FTP, W&apos;, Max Sprint, gearing), custom GPX
+          routes, saved tours and single rides, race history, and a rolling local backup of your 5 most recent
+          generated .FIT files using browser storage (localStorage and IndexedDB).
+        </p>
+        <p>
+          This data never leaves your browser unless you manually export a file or initiate a cloud sync or activity
+          upload.
+        </p>
+      </section>
+
+      <section>
+        <h2>3. Bluetooth Smart Trainer &amp; Heart Rate Data</h2>
+        <p>
+          When you pair a Bluetooth smart trainer, power meter, or heart rate monitor via Web Bluetooth, live power,
+          cadence, speed, gradient control, and heart rate data are processed locally in your browser to run the
+          simulation and record your .FIT activity file.
+        </p>
+        <p>
+          Chasse Patate does not passively stream or transmit your live Bluetooth telemetry to any remote server.
+        </p>
+      </section>
+
+      <section>
+        <h2>4. Intervals.icu Integration (Optional)</h2>
+        <p>
+          If you choose to connect your Intervals.icu account via OAuth 2.0, Chasse Patate requests read/write access
+          (ACTIVITY:WRITE and SETTINGS:READ) solely to: (a) pull performance-derived power curve estimates (eFTP,
+          estimated W&apos;, and estimated Pmax) when you request a sync, and (b) upload completed .FIT ride files when
+          you click Upload.
+        </p>
+        <p>
+          Your Intervals.icu OAuth access token is kept strictly on the application server in an encrypted, HttpOnly
+          session and is never stored in browser localStorage or shared with third parties. Clicking Disconnect
+          immediately clears your session, and you may revoke access at any time in your Intervals.icu settings.
+        </p>
+      </section>
+
+      <section>
+        <h2>5. Google Drive Cloud Sync (Optional)</h2>
+        <p>
+          If you choose to enable Google Drive Cloud Sync, Chasse Patate stores your saved tours, custom routes, power
+          profile, and race history in your personal Google Drive appDataFolder so you can sync across devices.
+        </p>
+        <p>
+          Chasse Patate cannot see or access any other files in your Google Drive. You can delete your cloud backup or
+          sign out at any time from the Drive Sync dialog.
+        </p>
+      </section>
+
+      <section>
+        <h2>6. No Advertising, Selling, or Third-Party Tracking</h2>
+        <p>
+          Chasse Patate does not sell, rent, or trade your personal or fitness data, does not display third-party
+          advertising, and does not embed third-party behavioral analytics trackers.
+        </p>
+      </section>
+
+      <section>
+        <h2>7. Your Controls &amp; Data Deletion</h2>
+        <p>
+          You can edit or clear your physiology settings, delete individual .FIT backups or race history records
+          directly inside the app, disconnect Intervals.icu or Google Drive at any time, or clear browser site data to
+          remove all locally stored information.
+        </p>
+      </section>
+
+      <section>
+        <h2>8. Contact</h2>
+        <p>
+          If you have any questions about this Privacy Policy or how your data is handled, please contact
+          <a href="mailto:ryansyates@gmail.com">ryansyates@gmail.com</a>.
+        </p>
+      </section>
+    </div>
+    <div class="stripe"></div>
+  </main>
+</body>
+</html>

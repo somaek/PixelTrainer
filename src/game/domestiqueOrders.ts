@@ -12,9 +12,12 @@ import {
   TeamOrder,
 } from './types.ts';
 import {
+  BreakawayThreatAssessment,
   calculateTacticalWattage,
+  evaluateBreakawayThreatForGroup,
   getDesignatedControllingPacerIdsForGroup,
   getPelotonGroupLookup,
+  shouldTeamHoldFireForTeammateInBreakaway,
 } from './drafting.ts';
 import {
   getLeadOutTargetLeader,
@@ -79,6 +82,350 @@ function formatZoneForPctCp(pctCp: number, role: TacticalRole): string {
   if (pctCp <= 106) return 'Z4';
   if (pctCp <= 122) return 'Z5';
   return 'Z6';
+}
+
+function formatBreakawayGapClock(seconds: number): string {
+  const rounded = Math.max(0, Math.round(seconds));
+  if (rounded < 60) return `${rounded}s`;
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+export interface AutonomousDsControllerState {
+  currentOrder: TeamOrder;
+  lastChangeElapsedSec: number;
+  lastReasonKey: string;
+}
+
+export function createInitialAutonomousDsState(
+  initialOrder: TeamOrder = 'sit-in'
+): AutonomousDsControllerState {
+  return {
+    currentOrder: initialOrder,
+    lastChangeElapsedSec: -999,
+    lastReasonKey: 'init',
+  };
+}
+
+export interface EvaluateAutonomousDsOrderParams {
+  state: AutonomousDsControllerState;
+  player: RiderState | undefined;
+  allRiders: RiderState[];
+  groups: PelotonGroup[];
+  elapsedSeconds: number;
+  totalDistanceKm?: number;
+  stageProfile?: StageTacticalProfile;
+  routeBanners?: CourseBanner[];
+  isNeutralized?: boolean;
+}
+
+export interface AutonomousDsOrderResult {
+  nextState: AutonomousDsControllerState;
+  order: TeamOrder;
+  changed: boolean;
+  radioMessage?: string;
+  radioImportance?: 'normal' | 'attack' | 'climb';
+}
+
+const DS_ORDER_MIN_DWELL_SECONDS = 15;
+
+/**
+ * Autonomous Directeur Sportif (DS) Squad Order Controller for Domestique Mode.
+ * Dynamically switches the player's squad between 'sit-in', 'work' (Pace chase/control),
+ * and 'chase' (Lead Out) using the same dynamic breakaway leash and smart teammate-in-breakaway
+ * logic used by rival AI teams, with anti-flapping hysteresis and DS radio callouts.
+ */
+export function stepAutonomousDomestiqueDsOrder(
+  params: EvaluateAutonomousDsOrderParams
+): AutonomousDsOrderResult {
+  const {
+    state,
+    player,
+    allRiders,
+    groups,
+    elapsedSeconds,
+    totalDistanceKm = 48.5,
+    routeBanners = [],
+    isNeutralized = false,
+  } = params;
+
+  if (
+    !player ||
+    player.raceMode !== 'team' ||
+    player.teamRole !== 'domestique' ||
+    player.hasFinished
+  ) {
+    return {
+      nextState: state,
+      order: state.currentOrder,
+      changed: false,
+    };
+  }
+
+  if (isNeutralized) {
+    if (state.currentOrder !== 'sit-in') {
+      return {
+        nextState: {
+          currentOrder: 'sit-in',
+          lastChangeElapsedSec: elapsedSeconds,
+          lastReasonKey: 'neutralized',
+        },
+        order: 'sit-in',
+        changed: true,
+      };
+    }
+    return { nextState: state, order: 'sit-in', changed: false };
+  }
+
+  const lookup = getPelotonGroupLookup(allRiders, groups);
+  const teamLeaders = allRiders.filter(
+    (r) =>
+      r.team === player.team &&
+      isLeaderTeamRole(r.teamRole) &&
+      !r.hasFinished
+  );
+  const squadLeader =
+    teamLeaders.find((r) => r.teamRole === 'leader') ||
+    teamLeaders.find((r) => r.teamRole === 'secondary-leader') ||
+    teamLeaders.find((r) => r.teamRole === 'third-leader') ||
+    teamLeaders[0];
+
+  if (!squadLeader) {
+    if (state.currentOrder !== 'sit-in') {
+      return {
+        nextState: {
+          currentOrder: 'sit-in',
+          lastChangeElapsedSec: elapsedSeconds,
+          lastReasonKey: 'no-leader',
+        },
+        order: 'sit-in',
+        changed: true,
+      };
+    }
+    return { nextState: state, order: 'sit-in', changed: false };
+  }
+
+  const leaderGroupIdx = lookup.groupIdxByRiderId.get(squadLeader.id) ?? -1;
+  const leaderGroup = leaderGroupIdx >= 0 ? groups[leaderGroupIdx] : undefined;
+  const leaderGroupRiders = leaderGroupIdx >= 0 ? lookup.groupRidersByIdx[leaderGroupIdx] ?? [] : [];
+
+  if (!leaderGroup) {
+    return { nextState: state, order: state.currentOrder, changed: false };
+  }
+
+  const totalDistMeters = Math.max(1000, totalDistanceKm * 1000);
+  const leaderTeamMembersInGroup = leaderGroupRiders.filter(
+    (r) => r.team === player.team && !r.hasFinished
+  );
+  const squadDomestiquesInGroup = leaderTeamMembersInGroup.filter(
+    (r) => r.teamRole === 'domestique'
+  );
+  const nonMarkerDoms = squadDomestiquesInGroup.filter(
+    (r) => r.stageJob !== 'mark-gc' && r.stageJob !== 'mark-kom'
+  );
+  const pacerPool = nonMarkerDoms.length > 0 ? nonMarkerDoms : squadDomestiquesInGroup;
+
+  const wRatioOf = (r: RiderState): number =>
+    r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
+
+  const readyWorkforce = pacerPool.filter((r) => !r.isBonked && wRatioOf(r) >= 0.28);
+  const sustainWorkforce = pacerPool.filter((r) => !r.isBonked && wRatioOf(r) >= 0.20);
+
+  const leadOutTarget =
+    getLeadOutTargetLeader({
+      teamName: player.team,
+      groupRiders: leaderGroupRiders,
+      focusedUserTeammate: squadLeader,
+      upcomingBanners: routeBanners,
+      totalDistanceKm,
+    }) || squadLeader;
+
+  const targetDistToGoM = Math.max(0, totalDistMeters - leadOutTarget.distance);
+  const targetKmLeftText = `${Math.max(0.1, targetDistToGoM / 1000).toFixed(1)} km`;
+  const targetLastName = getLastName(leadOutTarget.name);
+  const squadLeaderLastName = getLastName(squadLeader.name);
+
+  const hasSprintAmbition =
+    leadOutTarget.teamTarget === 'sprint' ||
+    leadOutTarget.stageJob === 'earn-sprint-points' ||
+    leadOutTarget.stageJob === 'protect-sprint' ||
+    (leadOutTarget.sprintRank ?? 99) <= 3;
+
+  // 1. Check Lead-Out ('chase') triggers: finish finale (<= 3.8km) or upcoming intermediate sprint banner
+  const frontGapForFinish =
+    leaderGroupIdx > 0 && groups[0]
+      ? Math.max(0, groups[0].leadDistance - leaderGroup.leadDistance)
+      : 0;
+  const grad = leadOutTarget.currentGradient ?? 0;
+  const finishTerrainFitsLeadOut =
+    grad < 0.055 || (targetDistToGoM <= 2200 && grad < 0.075);
+  const inFinishLeadOutWindow =
+    targetDistToGoM <= 3800 &&
+    targetDistToGoM > 250 &&
+    (leaderGroupIdx === 0 || frontGapForFinish <= 250) &&
+    finishTerrainFitsLeadOut;
+
+  const targetDistKm = leadOutTarget.distance / 1000;
+  const upcomingSprintBanner = hasSprintAmbition
+    ? routeBanners.find(
+        (b) =>
+          b.type === 'sprint' &&
+          b.distanceKm - targetDistKm >= 0.15 &&
+          b.distanceKm - targetDistKm <= 2.2
+      )
+    : undefined;
+  const inSprintBannerLeadOutWindow =
+    Boolean(upcomingSprintBanner) && leaderGroupIdx === 0 && grad < 0.06;
+
+  const leadOutWorkforceOk =
+    state.currentOrder === 'chase'
+      ? sustainWorkforce.length >= 1
+      : readyWorkforce.length >= 1;
+
+  let desiredOrder: TeamOrder = 'sit-in';
+  let reasonKey = 'conserve';
+  let immediateSwitch = false;
+  let radioMessage: string | undefined;
+  let radioImportance: 'normal' | 'attack' | 'climb' = 'normal';
+
+  let breakThreat: BreakawayThreatAssessment | null = null;
+  let holdFireForTeammate = false;
+  let hasTeammateUpRoad = false;
+
+  if ((inFinishLeadOutWindow || inSprintBannerLeadOutWindow) && leadOutWorkforceOk) {
+    desiredOrder = 'chase';
+    reasonKey = inSprintBannerLeadOutWindow ? 'leadout-sprint-banner' : 'leadout-finish';
+    immediateSwitch = true;
+    radioImportance = 'attack';
+    radioMessage = inSprintBannerLeadOutWindow
+      ? `📻 DS Radio: Intermediate sprint approaching (${upcomingSprintBanner?.name || 'Sprint'}) — forming the LEAD-OUT train for ${targetLastName}!`
+      : `📻 DS Radio: ${targetKmLeftText} to go — switching squad to LEAD OUT for ${targetLastName}!`;
+  } else if (leaderGroupIdx > 0 && groups[0]) {
+    // 2. Evaluate breakaway ahead of our leader's group using dynamic leash + smart teammate check
+    breakThreat = evaluateBreakawayThreatForGroup(
+      groups[0],
+      leaderGroup,
+      allRiders,
+      totalDistanceKm
+    );
+
+    for (let g = 0; g < leaderGroupIdx && !hasTeammateUpRoad; g++) {
+      const fRiders = lookup.groupRidersByIdx[g] ?? [];
+      for (let k = 0; k < fRiders.length; k++) {
+        const other = fRiders[k];
+        if (
+          other.team === player.team &&
+          !other.hasFinished &&
+          other.distance - leaderGroup.leadDistance > 15
+        ) {
+          hasTeammateUpRoad = true;
+          break;
+        }
+      }
+    }
+
+    holdFireForTeammate = shouldTeamHoldFireForTeammateInBreakaway({
+      teamName: player.team || '',
+      pelotonMembers: leaderTeamMembersInGroup,
+      groups,
+      myGroupIdx: leaderGroupIdx,
+      allRiders,
+      threat: breakThreat,
+      lookup,
+      isAlreadyChasing: state.currentOrder === 'work',
+    });
+
+    const engagePace =
+      !holdFireForTeammate &&
+      readyWorkforce.length >= 1 &&
+      (breakThreat.exceedsLeash || breakThreat.isDangerousGap);
+    const holdPace =
+      state.currentOrder === 'work' &&
+      !holdFireForTeammate &&
+      sustainWorkforce.length >= 1 &&
+      breakThreat.gapMeters > 20 &&
+      breakThreat.gapSeconds >= breakThreat.dynamicLeashSeconds * 0.55;
+
+    if (engagePace || holdPace) {
+      desiredOrder = 'work';
+      reasonKey = breakThreat.severity === 'urgent' ? 'pace-urgent-chase' : 'pace-chase-break';
+      immediateSwitch = breakThreat.severity === 'urgent';
+      radioImportance = breakThreat.severity === 'urgent' ? 'attack' : 'normal';
+      const gapText = formatBreakawayGapClock(breakThreat.gapSeconds);
+      const kmLeftText = `${Math.max(0.5, breakThreat.distToGoMeters / 1000).toFixed(1)} km`;
+      radioMessage = hasTeammateUpRoad
+        ? `📻 DS Radio: Breakaway hit ${gapText} (${kmLeftText} to go) — even with a teammate up front, switching squad to PACE to protect ${squadLeaderLastName}!`
+        : `📻 DS Radio: Breakaway is at ${gapText} (${kmLeftText} to go) — switching squad to PACE to reel them in for ${squadLeaderLastName}!`;
+    } else if (state.currentOrder !== 'sit-in') {
+      desiredOrder = 'sit-in';
+      if (sustainWorkforce.length === 0) {
+        reasonKey = 'sit-in-recover';
+        immediateSwitch = true;
+        radioMessage = `📻 DS Radio: Squad W' running low — easing to SIT IN so our domestiques can recover.`;
+      } else if (holdFireForTeammate) {
+        reasonKey = 'sit-in-teammate-front';
+        radioMessage = `📻 DS Radio: Teammate covered up the road and gap is safe — switching squad to SIT IN.`;
+      } else {
+        reasonKey = 'sit-in-break-controlled';
+        radioMessage = `📻 DS Radio: Breakaway brought back inside the leash — easing squad to SIT IN to conserve energy.`;
+      }
+    }
+  } else {
+    // 3. Unified front group: optional pre-lead-out tempo setup for a sprinter inside 8km -> 3.8km
+    const inSprintSetupWindow =
+      hasSprintAmbition &&
+      targetDistToGoM <= 8000 &&
+      targetDistToGoM > 3800 &&
+      grad < 0.05 &&
+      (state.currentOrder === 'work' ? sustainWorkforce.length >= 1 : readyWorkforce.length >= 2);
+
+    if (inSprintSetupWindow) {
+      desiredOrder = 'work';
+      reasonKey = 'pace-sprint-setup';
+      radioMessage = `📻 DS Radio: ${targetKmLeftText} to go — switching squad to PACE to position ${targetLastName} for the finale!`;
+    } else {
+      desiredOrder = 'sit-in';
+      reasonKey = 'sit-in-peloton-together';
+      if (state.currentOrder === 'work' || state.currentOrder === 'chase') {
+        // Immediate calm transition once the breakaway is caught or sprint banner passed
+        immediateSwitch = true;
+        radioMessage =
+          state.currentOrder === 'chase'
+            ? `📻 DS Radio: Lead-out phase complete — switching squad to SIT IN.`
+            : `📻 DS Radio: Peloton back together — easing squad to SIT IN to save legs for ${squadLeaderLastName}.`;
+      }
+    }
+  }
+
+  if (desiredOrder === state.currentOrder) {
+    return {
+      nextState: state,
+      order: state.currentOrder,
+      changed: false,
+    };
+  }
+
+  const elapsedSinceLastChange = elapsedSeconds - state.lastChangeElapsedSec;
+  if (!immediateSwitch && elapsedSinceLastChange < DS_ORDER_MIN_DWELL_SECONDS) {
+    return {
+      nextState: state,
+      order: state.currentOrder,
+      changed: false,
+    };
+  }
+
+  return {
+    nextState: {
+      currentOrder: desiredOrder,
+      lastChangeElapsedSec: elapsedSeconds,
+      lastReasonKey: reasonKey,
+    },
+    order: desiredOrder,
+    changed: true,
+    radioMessage,
+    radioImportance,
+  };
 }
 
 function getAssignedProtectedLeader(
@@ -430,7 +777,20 @@ export function evaluatePlayerDomestiqueDsOrder(
     anchorLeader && leaderGroupIdx !== -1 && myGroupIdx === leaderGroupIdx
   );
 
-  if (myGroup && (sharesGroupWithLeader || leaderGroupIdx === -1)) {
+  // Markers ('mark-gc' | 'mark-kom') still react immediately if their marked rival launches a live attack
+  const hasLiveMarkedRivalAttack =
+    (assignedJob === 'mark-gc' || assignedJob === 'mark-kom') &&
+    wPrimeRatio >= 0.30 &&
+    myGroupRiders.some(
+      (r) =>
+        isMarkedRivalForJob(player, r) &&
+        (r.targetRole === 'attack' ||
+          r.targetRole === 'bridge' ||
+          r.power > r.criticalPower * 1.18) &&
+        r.distance >= player.distance - 8
+    );
+
+  if (myGroup && (sharesGroupWithLeader || leaderGroupIdx === -1) && !hasLiveMarkedRivalAttack) {
     if (playerTeamOrder === 'chase') {
       const leadOutTarget =
         getLeadOutTargetLeader({
@@ -545,41 +905,69 @@ export function evaluatePlayerDomestiqueDsOrder(
         pState.activePullerId === player.id ||
         player.pacelinePhase === 'pulling';
 
+      const leadBreakAhead = myGroupIdx > 0 ? groups[0] : undefined;
+      const workBreakThreat =
+        leadBreakAhead
+          ? evaluateBreakawayThreatForGroup(leadBreakAhead, myGroup, allRiders, totalDistanceKm)
+          : null;
+      const isChasingBreak = Boolean(
+        myGroupIdx > 0 && leadBreakAhead && workBreakThreat && workBreakThreat.gapMeters > 18
+      );
+      const isUrgentBreakChase = Boolean(
+        isChasingBreak &&
+          workBreakThreat &&
+          (workBreakThreat.severity === 'urgent' || workBreakThreat.distToGoMeters <= 10000)
+      );
+
       if (isActivePacePuller) {
-        const isChasingBreak =
-          myGroupIdx > 0 &&
-          groups[myGroupIdx - 1] &&
-          groups[myGroupIdx - 1].leadDistance - player.distance > 18;
         const isClimbSector = player.currentGradient > 0.04;
-        const baseTrainRatio = isChasingBreak ? 0.98 : isClimbSector ? 0.98 : 0.93;
+        const baseTrainRatio = isUrgentBreakChase
+          ? (wPrimeRatio >= 0.35
+              ? (workBreakThreat?.distToGoMeters ?? distToGoMeters) <= 5000
+                ? 1.08
+                : 1.05
+              : 0.99)
+          : isChasingBreak
+          ? 0.99
+          : isClimbSector
+          ? 0.98
+          : 0.93;
+        const gapClock = workBreakThreat ? formatBreakawayGapClock(workBreakThreat.gapSeconds) : '';
         return makeOrder({
           id: 'pace-pull-front',
           directiveTitle: isChasingBreak
-            ? `PULL FRONT · CHASE DOWN BREAKAWAY`
+            ? `PULL FRONT · CHASE BREAKAWAY (${gapClock})`
             : `PULL FRONT · SET TEMPO FOR ${leaderLabel.toUpperCase()}`,
-          roleBadge: 'PACE · FRONT PULL',
+          roleBadge: isUrgentBreakChase ? 'PACE · HARD CHASE' : 'PACE · FRONT PULL',
           targetRole: 'pull',
           showWattMeter: true,
           targetWatts: Math.round(cp * baseTrainRatio),
-          urgency: 'action',
+          urgency: isUrgentBreakChase ? 'urgent' : 'action',
           message: (z) =>
             isChasingBreak
-              ? `Your turn on the nose! Hold a steady ${z} pace to reel in the group ahead without dropping ${leaderLabel}.`
+              ? isUrgentBreakChase
+                ? `Breakaway at ${gapClock}! Drive hard in ${z} on the front to close the gap for ${leaderLabel}!`
+                : `Breakaway at ${gapClock}. Hold a steady ${z} pace on the front to reel them in without dropping ${leaderLabel}.`
               : `Your turn on the front of the paceline! Set a smooth ${z} pace with ${leaderLabel} sheltered behind.`,
         });
       }
 
       const queuePullEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+      const gapClock = workBreakThreat ? formatBreakawayGapClock(workBreakThreat.gapSeconds) : '';
       return makeOrder({
         id: 'pace-queue',
-        directiveTitle: 'HOLD PACE TRAIN QUEUE · PREPARE TO PULL',
+        directiveTitle: isChasingBreak
+          ? `PACE CHASE QUEUE (${gapClock}) · PREPARE TO PULL`
+          : 'HOLD PACE TRAIN QUEUE · PREPARE TO PULL',
         roleBadge: 'PACE · IN LINE',
         targetRole: 'pull',
         showWattMeter: true,
         targetWatts: queuePullEval.calculatedWatts,
-        urgency: 'normal',
+        urgency: isUrgentBreakChase ? 'action' : 'normal',
         message: (z) =>
-          `Hold your wheel in the team Pace rotation (${z}) behind the active front puller and be ready to roll through when they swing off.`,
+          isChasingBreak
+            ? `Hold your wheel in the chase rotation (${z}, break at ${gapClock}) and be ready to roll through on the front.`
+            : `Hold your wheel in the team Pace rotation (${z}) behind the active front puller and be ready to roll through when they swing off.`,
       });
     }
   }

@@ -9,6 +9,7 @@ import {
   TourStageResult,
   TrainerHistoryReceipt,
 } from '../game/types.ts';
+import { getTourBadgeEmoji } from '../game/tourBadges.ts';
 import {
   KOM_CATEGORY_LABELS,
   computeReplenishedGlycogen,
@@ -23,6 +24,17 @@ import { getCountryFlag } from '../game/roster.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import { soundManager } from '../game/audio.ts';
 import type { FitSummaryStats } from '../game/fitRecorder.ts';
+import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
+import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CloudUpload,
+  ExternalLink,
+  Link2,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
 
 interface TourResultsModalProps {
   saveData: StageRaceSaveData;
@@ -35,6 +47,11 @@ interface TourResultsModalProps {
   onDownloadFit?: () => string | null;
   trainerHistoryReceipt?: TrainerHistoryReceipt | null;
   onOpenRaceHistory?: (recordId?: string) => void;
+  intervalsStatus?: IntervalsStatus;
+  activeFitBackup?: FitBackupSummaryRecord | null;
+  isUploadingFitToIntervals?: boolean;
+  onUploadActiveFitToIntervals?: () => void;
+  onConnectIntervals?: () => void;
 }
 
 type ResultsTab = 'stage' | 'gc' | 'kom' | 'sprint' | 'teams';
@@ -50,9 +67,16 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
   onDownloadFit,
   trainerHistoryReceipt,
   onOpenRaceHistory,
+  intervalsStatus,
+  activeFitBackup,
+  isUploadingFitToIntervals = false,
+  onUploadActiveFitToIntervals,
+  onConnectIntervals,
 }) => {
   const [activeTab, setActiveTab] = useState<ResultsTab>(isFinalTourStage ? 'gc' : 'stage');
   const [downloadedFilename, setDownloadedFilename] = useState<string | null>(null);
+  const isIntervalsUploaded = activeFitBackup?.intervalsUploadStatus === 'uploaded';
+  const isIntervalsError = activeFitBackup?.intervalsUploadStatus === 'error';
 
   const statsArray = useMemo(
     () => Object.values(saveData.riderStats),
@@ -93,8 +117,8 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           <div className="text-center mb-3 flex-shrink-0">
             <div className="inline-block bg-[#FFD700] border-2 border-[#FF8C00] px-3 py-0.5 font-pixel text-xs text-[#121824] font-bold mb-1 shadow-xs">
               {isFinalTourStage
-                ? `🏆 ${saveData.tour.name.toUpperCase()} · FINAL TOUR CLASSIFICATION 🏆`
-                : `🏁 ${saveData.tour.name.toUpperCase()} · STAGE ${stageResult.stageNumber} COMPLETE 🏁`}
+                ? `${getTourBadgeEmoji(saveData.tour)} ${saveData.tour.name.toUpperCase()} · FINAL TOUR CLASSIFICATION 🏆`
+                : `${getTourBadgeEmoji(saveData.tour)} ${saveData.tour.name.toUpperCase()} · STAGE ${stageResult.stageNumber} COMPLETE 🏁`}
             </div>
             <h2 className="font-pixel text-[19px] sm:text-[26px] text-[#FFD700]">
               {isFinalTourStage
@@ -530,8 +554,28 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
           {/* Footer Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-[#2C3B59] flex-shrink-0">
-            <div className="text-[13px] font-mono text-emerald-400 font-semibold">
-              {downloadedFilename ? (
+            <div className="text-[13px] font-mono text-emerald-400 font-semibold flex flex-wrap items-center gap-2">
+              {isIntervalsError && activeFitBackup?.intervalsLastError ? (
+                <span className="inline-flex items-center gap-1 text-rose-300">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{activeFitBackup.intervalsLastError}</span>
+                </span>
+              ) : isIntervalsUploaded ? (
+                <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Uploaded to Intervals.icu</span>
+                  {activeFitBackup?.intervalsActivityUrl && (
+                    <a
+                      href={activeFitBackup.intervalsActivityUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 text-cyan-300 hover:text-cyan-200 underline"
+                    >
+                      View <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </span>
+              ) : downloadedFilename ? (
                 <span>✓ Saved FIT: {downloadedFilename}</span>
               ) : isFinalTourStage ? (
                 '✓ Tour classification archived to browser save.'
@@ -555,6 +599,61 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                   ⬇ DOWNLOAD .FIT ({fitSummary!.avgPowerWatts}W avg · {fitSummary!.sampleCount}s)
                 </button>
               )}
+
+              {(fitSummary?.sampleCount ?? 0) > 0 &&
+                intervalsStatus?.available &&
+                (onUploadActiveFitToIntervals || onConnectIntervals) && (
+                  intervalsStatus.connected ? (
+                    <button
+                      type="button"
+                      data-testid="tour-upload-intervals-btn"
+                      disabled={isUploadingFitToIntervals}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onUploadActiveFitToIntervals?.();
+                      }}
+                      className={`pixel-btn text-[13px] py-2 px-4 font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-60 ${
+                        isIntervalsUploaded
+                          ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                          : isIntervalsError
+                          ? 'bg-rose-700 hover:bg-rose-600 text-white'
+                          : 'bg-[#1D4ED8] hover:bg-[#2563EB] text-white'
+                      }`}
+                    >
+                      {isUploadingFitToIntervals ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : isIntervalsUploaded ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : isIntervalsError ? (
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {isUploadingFitToIntervals
+                          ? 'UPLOADING...'
+                          : isIntervalsUploaded
+                          ? 'UPLOADED TO INTERVALS'
+                          : isIntervalsError
+                          ? 'RETRY INTERVALS.ICU'
+                          : 'UPLOAD TO INTERVALS.ICU'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="tour-connect-intervals-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        onConnectIntervals?.();
+                      }}
+                      className="pixel-btn text-[13px] py-2 px-4 bg-[#1A2234] hover:bg-[#243049] text-amber-300 border border-amber-500/60 font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
+                    >
+                      <Link2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>CONNECT INTERVALS.ICU</span>
+                    </button>
+                  )
+                )}
 
               <button
                 type="button"

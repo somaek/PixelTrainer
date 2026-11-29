@@ -619,25 +619,301 @@ export function isTopTenRatedInField(
   return (rider.rating ?? 0) > 0 && (rider.rating ?? 0) >= cached.tenthRating;
 }
 
+export type BreakawayThreatSeverity = 'calm' | 'watch' | 'chase' | 'urgent';
+
+export interface BreakawayThreatAssessment {
+  gapMeters: number;
+  gapSeconds: number;
+  distToGoMeters: number;
+  raceProgress: number;
+  dynamicLeashSeconds: number;
+  hasTopTenThreat: boolean;
+  hasMajorGcThreat: boolean;
+  isLargeBreakaway: boolean;
+  exceedsLeash: boolean;
+  isDangerousGap: boolean;
+  severity: BreakawayThreatSeverity;
+}
+
+function isTeamLeaderRoleLocal(role?: RiderState['teamRole']): boolean {
+  return role === 'leader' || role === 'secondary-leader' || role === 'third-leader';
+}
+
 /**
- * Returns true when an early-race (< 50%) breakaway group ahead poses low threat so controlling
- * peloton teams maintain calm tempo rather than ramping to full chase speed:
- * - In the first 25% of a Team/Stage race: any <= 6-rider breakaway with NO top-10-rated field rider
- *   is allowed to establish a gap cleanly (even on Stage 1 / single races with 0s GC gaps).
- * - From 25% to 50%: <= 5-rider breaks of GC-distant (>= 120s behind) non-player domestiques stay calm.
+ * Evaluates a breakaway group ahead of a chasing peloton group using a dynamic time-gap leash
+ * scaled by distance remaining (~85–90s early, tightening to ~45s mid-stage and ~12–25s in the finale),
+ * tightened further if top-10/GC contenders or >5 riders are in the move.
+ */
+export function evaluateBreakawayThreatForGroup(
+  frontGroup: PelotonGroup | undefined,
+  behindGroup: PelotonGroup,
+  allRiders: RiderState[],
+  totalDistanceKm?: number
+): BreakawayThreatAssessment {
+  const totalDistMeters = Math.max(
+    1000,
+    (totalDistanceKm ?? getActiveRoute()?.totalDistanceKm ?? 48.5) * 1000
+  );
+  const distToGoMeters = Math.max(0, totalDistMeters - behindGroup.leadDistance);
+  const raceProgress = Math.min(1, Math.max(0, behindGroup.leadDistance / totalDistMeters));
+
+  if (!frontGroup || frontGroup.riderIds.length === 0) {
+    return {
+      gapMeters: 0,
+      gapSeconds: 0,
+      distToGoMeters,
+      raceProgress,
+      dynamicLeashSeconds: 90,
+      hasTopTenThreat: false,
+      hasMajorGcThreat: false,
+      isLargeBreakaway: false,
+      exceedsLeash: false,
+      isDangerousGap: false,
+      severity: 'calm',
+    };
+  }
+
+  const gapMeters = Math.max(0, frontGroup.leadDistance - behindGroup.leadDistance);
+  const refSpeedMps = Math.max(
+    8.5,
+    behindGroup.avgSpeed > 1 ? behindGroup.avgSpeed : frontGroup.avgSpeed > 1 ? frontGroup.avgSpeed : 11.2
+  );
+  const gapSeconds = gapMeters / refSpeedMps;
+
+  const riderById = getRiderByIdMap(allRiders);
+  let hasTopTenThreat = false;
+  let hasMajorGcThreat = false;
+  for (let i = 0; i < frontGroup.riderIds.length; i++) {
+    const r = riderById.get(frontGroup.riderIds[i]);
+    if (!r) continue;
+    const isTop10 = isTopTenRatedInField(r, allRiders);
+    if (isTop10 || isTeamLeaderRoleLocal(r.teamRole) || (r.gcRank ?? 99) <= 5) {
+      hasTopTenThreat = true;
+    }
+    if ((r.gcRank ?? 99) <= 3 || (isTop10 && (r.gcTimeGapSeconds ?? 0) < 90)) {
+      hasMajorGcThreat = true;
+    }
+  }
+  const isLargeBreakaway = frontGroup.riderIds.length > 5;
+
+  // Dynamic base leash by remaining fraction of stage:
+  // - >60% left: 80s -> 90s (allows early break to establish without ever drifting past 2 minutes)
+  // - 25%..60% left: smoothly tightens from 80s down to 45s
+  // - <25% left: smoothly tightens from 45s down to 12s (hard caps inside 10km & 5km)
+  const remFrac = Math.max(0, Math.min(1, distToGoMeters / totalDistMeters));
+  let baseLeashSec: number;
+  if (remFrac >= 0.60) {
+    baseLeashSec = 80 + 10 * ((remFrac - 0.60) / 0.40);
+  } else if (remFrac >= 0.25) {
+    baseLeashSec = 45 + 35 * ((remFrac - 0.25) / 0.35);
+  } else {
+    baseLeashSec = 12 + 33 * (remFrac / 0.25);
+  }
+
+  if (distToGoMeters <= 5000) {
+    baseLeashSec = Math.min(baseLeashSec, 10);
+  } else if (distToGoMeters <= 10000) {
+    baseLeashSec = Math.min(baseLeashSec, 18);
+  } else if (distToGoMeters <= 15000) {
+    baseLeashSec = Math.min(baseLeashSec, 32);
+  }
+
+  if (hasMajorGcThreat || isLargeBreakaway) {
+    baseLeashSec *= 0.72;
+  } else if (hasTopTenThreat) {
+    baseLeashSec *= 0.80;
+  }
+
+  const dynamicLeashSeconds = Math.max(10, Math.min(92, Math.round(baseLeashSec)));
+  const exceedsLeash = gapMeters > 20 && gapSeconds >= dynamicLeashSeconds;
+  const isDangerousGap =
+    gapMeters > 20 &&
+    (gapSeconds >= Math.max(dynamicLeashSeconds * 1.15, 75) ||
+      (distToGoMeters <= 12000 && gapSeconds >= 25) ||
+      (distToGoMeters <= 6000 && gapSeconds >= 12));
+
+  let severity: BreakawayThreatSeverity = 'calm';
+  if (isDangerousGap || (distToGoMeters <= 10000 && gapSeconds >= 18)) {
+    severity = 'urgent';
+  } else if (exceedsLeash) {
+    severity = 'chase';
+  } else if (gapMeters > 20 && gapSeconds >= dynamicLeashSeconds * 0.60) {
+    severity = 'watch';
+  }
+
+  return {
+    gapMeters,
+    gapSeconds,
+    distToGoMeters,
+    raceProgress,
+    dynamicLeashSeconds,
+    hasTopTenThreat,
+    hasMajorGcThreat,
+    isLargeBreakaway,
+    exceedsLeash,
+    isDangerousGap,
+    severity,
+  };
+}
+
+/**
+ * Determines whether a team should hold fire (sit in) because they have a teammate up the road
+ * in an earlier breakaway group, or override that veto and chase to protect their peloton leader.
+ *
+ * Returns true (HOLD FIRE) when:
+ * - Our L1 primary leader is up the road in the breakaway; OR
+ * - We have no leader in the chasing peloton; OR
+ * - Our teammate in the breakaway is at least as strong/threatening as our peloton leader AND
+ *   the breakaway gap is not yet dangerously threatening rival-led stage/GC losses; OR
+ * - Our breakaway teammate is a domestique, but the gap is still comfortably inside the dynamic leash.
+ *
+ * Returns false (AUTHORIZE CHASE) when:
+ * - No teammate is up the road; OR
+ * - Our primary/stronger leader is in the peloton while only a weaker domestique is up front and
+ *   the breakaway has exceeded the dynamic leash (or grown dangerous); OR
+ * - A dangerous rival-containing breakaway threatens our L1 leader in the peloton while our rider
+ *   up front is not L1.
+ */
+export function shouldTeamHoldFireForTeammateInBreakaway(params: {
+  teamName: string;
+  pelotonMembers: RiderState[];
+  groups: PelotonGroup[];
+  myGroupIdx: number;
+  allRiders: RiderState[];
+  threat: BreakawayThreatAssessment;
+  lookup?: PelotonGroupLookup;
+  isAlreadyChasing?: boolean;
+}): boolean {
+  const {
+    teamName,
+    pelotonMembers,
+    groups,
+    myGroupIdx,
+    allRiders,
+    threat,
+    lookup,
+    isAlreadyChasing = false,
+  } = params;
+  if (myGroupIdx <= 0 || !groups[myGroupIdx]) return false;
+
+  const behindLeadDist = groups[myGroupIdx].leadDistance;
+  const riderById = !lookup ? getRiderByIdMap(allRiders) : undefined;
+  const teammatesUpRoad: RiderState[] = [];
+  let hasRivalUpRoad = false;
+
+  for (let g = 0; g < myGroupIdx; g++) {
+    const frontRiders = lookup
+      ? lookup.groupRidersByIdx[g] ?? []
+      : groups[g].riderIds
+          .map((id) => riderById!.get(id))
+          .filter((r): r is RiderState => Boolean(r));
+    for (let k = 0; k < frontRiders.length; k++) {
+      const other = frontRiders[k];
+      if (other.hasFinished || other.distance - behindLeadDist <= 15) continue;
+      if (other.team === teamName) {
+        teammatesUpRoad.push(other);
+      } else {
+        hasRivalUpRoad = true;
+      }
+    }
+  }
+
+  if (teammatesUpRoad.length === 0) {
+    return false;
+  }
+
+  // If our primary L1 leader is already up the road, never chase them down!
+  if (teammatesUpRoad.some((r) => r.teamRole === 'leader')) {
+    return true;
+  }
+
+  const pelotonLeaders = pelotonMembers.filter((m) => isTeamLeaderRoleLocal(m.teamRole) && !m.hasFinished);
+  if (pelotonLeaders.length === 0) {
+    // No leader left in the peloton to chase for — back our breakaway teammate.
+    return true;
+  }
+
+  const roleRank = (role?: RiderState['teamRole']): number => {
+    if (role === 'leader') return 0;
+    if (role === 'secondary-leader') return 1;
+    if (role === 'third-leader') return 2;
+    return 3;
+  };
+
+  const bestPelotonLeader = [...pelotonLeaders].sort(
+    (a, b) =>
+      roleRank(a.teamRole) - roleRank(b.teamRole) ||
+      (b.rating ?? 0) - (a.rating ?? 0) ||
+      (a.gcRank ?? 999) - (b.gcRank ?? 999)
+  )[0];
+
+  const bestBreakTeammate = [...teammatesUpRoad].sort(
+    (a, b) =>
+      roleRank(a.teamRole) - roleRank(b.teamRole) ||
+      (b.rating ?? 0) - (a.rating ?? 0) ||
+      (a.gcRank ?? 999) - (b.gcRank ?? 999)
+  )[0];
+
+  const chaseLeashTriggered =
+    threat.exceedsLeash ||
+    threat.isDangerousGap ||
+    (isAlreadyChasing &&
+      threat.gapMeters > 20 &&
+      threat.gapSeconds >= threat.dynamicLeashSeconds * 0.55);
+
+  // If the breakaway is still calmly inside the dynamic leash, let our teammate ride without chasing them.
+  if (!chaseLeashTriggered) {
+    return true;
+  }
+
+  const pelotonHasPrimaryL1 = bestPelotonLeader.teamRole === 'leader';
+  const breakTeammateIsLeader = isTeamLeaderRoleLocal(bestBreakTeammate.teamRole);
+  const pelotonLeaderRating = bestPelotonLeader.rating ?? 0;
+  const breakTeammateRating = bestBreakTeammate.rating ?? 0;
+  const pelotonLeaderClearlyStronger =
+    pelotonLeaderRating > breakTeammateRating + 2 ||
+    (pelotonHasPrimaryL1 && !breakTeammateIsLeader) ||
+    ((bestPelotonLeader.gcRank ?? 99) <= 5 && (bestBreakTeammate.gcRank ?? 99) > (bestPelotonLeader.gcRank ?? 99) + 3);
+
+  // If a weaker domestique teammate is in the break while our stronger leader is in the peloton,
+  // authorize the chase once the dynamic leash is exceeded (or held via hysteresis).
+  if (!breakTeammateIsLeader && pelotonLeaderClearlyStronger && chaseLeashTriggered) {
+    return false;
+  }
+
+  // If the breakaway has grown dangerously large with rival riders who threaten our peloton leader,
+  // authorize the chase even if our breakaway teammate is strong (as long as they aren't L1).
+  if (threat.isDangerousGap && hasRivalUpRoad && (pelotonHasPrimaryL1 || pelotonLeaderClearlyStronger)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Returns true when an early-race (< 50%) breakaway group ahead poses low threat AND stays within
+ * its dynamic time-gap leash so controlling peloton teams maintain calm tempo rather than ramping
+ * to full chase speed. Once the dynamic leash is exceeded, returns false so the peloton chases.
  */
 export function isLowThreatEarlyBreakawayGroup(
   frontGroup: PelotonGroup | undefined,
   behindGroup: PelotonGroup,
-  allRiders: RiderState[]
+  allRiders: RiderState[],
+  totalDistanceKm?: number
 ): boolean {
   if (!frontGroup || frontGroup.riderIds.length === 0 || frontGroup.riderIds.length > 6) return false;
-  const totalDistMeters = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
+  const totalDistMeters = Math.max(
+    1000,
+    (totalDistanceKm ?? getActiveRoute()?.totalDistanceKm ?? 48.5) * 1000
+  );
   const frontProgress = frontGroup.leadDistance / totalDistMeters;
   if (frontProgress >= 0.50) return false;
 
   const gap = frontGroup.leadDistance - behindGroup.leadDistance;
   if (gap <= 20) return false;
+
+  const threat = evaluateBreakawayThreatForGroup(frontGroup, behindGroup, allRiders, totalDistanceKm);
+  if (threat.exceedsLeash || threat.isDangerousGap) return false;
 
   const riderById = getRiderByIdMap(allRiders);
   const frontRiders: RiderState[] = [];
@@ -647,15 +923,15 @@ export function isLowThreatEarlyBreakawayGroup(
   }
   if (frontRiders.length === 0) return false;
 
-  const isTeamMode = frontRiders.some((r) => r.raceMode === 'team') ||
+  const isTeamMode =
+    frontRiders.some((r) => r.raceMode === 'team') ||
     allRiders.some((r) => r.raceMode === 'team');
 
   if (frontProgress < 0.25 && isTeamMode && totalDistMeters > 10000) {
-    if (gap >= 2200) return false;
     return frontRiders.every((r) => !isTopTenRatedInField(r, allRiders));
   }
 
-  if (frontGroup.riderIds.length > 5 || gap >= 1200) return false;
+  if (frontGroup.riderIds.length > 5) return false;
   return frontRiders.every(
     (r) => r.teamRole === 'domestique' && !r.isPlayer && (r.gcTimeGapSeconds ?? 0) >= 120
   );
@@ -710,16 +986,13 @@ export function getControllingTeamsForGroup(
     }
   }
 
-  const gapAhead =
-    myGroupIdx > 0 && groups[myGroupIdx - 1]
-      ? groups[myGroupIdx - 1].leadDistance - group.leadDistance
-      : 0;
+  const leadBreakGroup = myGroupIdx > 0 ? groups[0] : undefined;
+  const breakThreat = evaluateBreakawayThreatForGroup(leadBreakGroup, group, allRiders);
   const isIgnorableEarlyBreak =
-    myGroupIdx > 0 && isLowThreatEarlyBreakawayGroup(groups[myGroupIdx - 1], group, allRiders);
-  const hasBreakawayAhead = myGroupIdx > 0 && gapAhead > 20 && !isIgnorableEarlyBreak;
-  const totalDistMeters = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
-  const distToGoMeters = Math.max(0, totalDistMeters - group.leadDistance);
-  const isLast10KmChase = hasBreakawayAhead && distToGoMeters <= 10000;
+    myGroupIdx > 0 && isLowThreatEarlyBreakawayGroup(leadBreakGroup, group, allRiders);
+  const hasBreakawayAhead = myGroupIdx > 0 && breakThreat.gapMeters > 20 && !isIgnorableEarlyBreak;
+  const isLast10KmChase = hasBreakawayAhead && breakThreat.distToGoMeters <= 10000;
+  const isUrgentBreakChase = hasBreakawayAhead && breakThreat.severity === 'urgent';
 
   // Group AI candidates by team name (excluding player's managed squad, which follows playerTeamOrder directly)
   const teamBuckets = new Map<string, RiderState[]>();
@@ -748,21 +1021,24 @@ export function getControllingTeamsForGroup(
     );
     if (eligiblePacers.length === 0) continue;
 
-    // Never pull behind if a teammate is already in a breakaway group up the road
-    let hasTeammateUpRoad = false;
-    if (myGroupIdx > 0) {
-      for (let g = 0; g < myGroupIdx && !hasTeammateUpRoad; g++) {
-        const frontRiders = lookup ? lookup.groupRidersByIdx[g] : [];
-        for (let k = 0; k < frontRiders.length; k++) {
-          const other = frontRiders[k];
-          if (other.team === teamName && !other.hasFinished && other.distance - group.leadDistance > 15) {
-            hasTeammateUpRoad = true;
-            break;
-          }
-        }
-      }
+    // Smart teammate-in-breakaway check: hold fire if our leader is up front or gap is safe,
+    // but authorize chase if a weaker domestique is up front while our stronger leader is in the peloton
+    // and the breakaway exceeds the dynamic leash / grows dangerous.
+    if (
+      myGroupIdx > 0 &&
+      shouldTeamHoldFireForTeammateInBreakaway({
+        teamName,
+        pelotonMembers: members,
+        groups,
+        myGroupIdx,
+        allRiders,
+        threat: breakThreat,
+        lookup,
+        isAlreadyChasing: eligiblePacers.some((r) => r.targetRole === 'pull'),
+      })
+    ) {
+      continue;
     }
-    if (hasTeammateUpRoad) continue;
 
     let score = 0;
     let bestLeaderRating = 0;
@@ -799,7 +1075,9 @@ export function getControllingTeamsForGroup(
     if (hasProtectGc) score += 18;
     if (hasSprintFocus) score += 22;
     if (hasBreakawayAhead && hasGcStageFocus) score += 24;
-    if (isLast10KmChase && (hasSprintFocus || hasGcStageFocus || hasSprint1 || hasGc1)) score += 15;
+    if ((isLast10KmChase || isUrgentBreakChase) && (hasSprintFocus || hasGcStageFocus || hasSprint1 || hasGc1)) {
+      score += 15;
+    }
 
     // Hysteresis: team already doing steady pulls keeps control unless overtaken by higher race priority
     if (eligiblePacers.some((r) => r.targetRole === 'pull')) {
@@ -814,7 +1092,7 @@ export function getControllingTeamsForGroup(
   }
 
   scored.sort((a, b) => b.score - a.score || a.team.localeCompare(b.team));
-  const wantCount = isLast10KmChase ? 3 : hasBreakawayAhead ? 2 : 1;
+  const wantCount = isLast10KmChase || isUrgentBreakChase ? 3 : hasBreakawayAhead ? 2 : 1;
   const teams = scored.slice(0, wantCount).map((e) => e.team);
   if (lookup && myGroupIdx >= 0) {
     lookup.controllingTeamsCache.set(myGroupIdx, { sig: cacheSig, teams });
@@ -859,18 +1137,16 @@ export function getDesignatedControllingPacerIdsForGroup(
     return pacerIds;
   }
 
+  const leadBreakGroup = myGroupIdx > 0 ? groups[0] : undefined;
+  const breakThreat = evaluateBreakawayThreatForGroup(leadBreakGroup, group, allRiders);
   const isIgnorableEarlyBreak =
-    myGroupIdx > 0 && isLowThreatEarlyBreakawayGroup(groups[myGroupIdx - 1], group, allRiders);
+    myGroupIdx > 0 && isLowThreatEarlyBreakawayGroup(leadBreakGroup, group, allRiders);
   const hasBreakawayAhead =
-    myGroupIdx > 0 &&
-    groups[myGroupIdx - 1] &&
-    groups[myGroupIdx - 1].leadDistance - group.leadDistance > 20 &&
-    !isIgnorableEarlyBreak;
-  const totalDistMeters = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
-  const distToGoMeters = Math.max(0, totalDistMeters - group.leadDistance);
-  const isLast10KmChase = hasBreakawayAhead && distToGoMeters <= 10000;
+    myGroupIdx > 0 && breakThreat.gapMeters > 20 && !isIgnorableEarlyBreak;
+  const isLast10KmChase = hasBreakawayAhead && breakThreat.distToGoMeters <= 10000;
+  const isUrgentBreakChase = hasBreakawayAhead && breakThreat.severity === 'urgent';
 
-  const perTeamLimit = isLast10KmChase
+  const perTeamLimit = isLast10KmChase || isUrgentBreakChase
     ? (controllingTeams.length === 1 ? 3 : 2)
     : controllingTeams.length === 1
     ? 2
@@ -1324,11 +1600,30 @@ export function updateGroupPacelines(
 
     let pState = group.pacelineState;
 
+    const isTrainerDomestiqueJoiningPace = (r: RiderState): boolean =>
+      Boolean(
+        r.isPlayer &&
+          r.isTrainerControlled &&
+          r.raceMode === 'team' &&
+          r.teamRole === 'domestique' &&
+          playerTeamOrder === 'work' &&
+          r.pacelinePhase !== 'rotating-off'
+      );
+
     if (!pState) {
       // Initialize paceline queue sorted by distance descending (front rider first)
+      const initialOrder = sortedInLine.map((r) => r.id);
+      const trainerDom = sortedInLine.find((r) => isTrainerDomestiqueJoiningPace(r));
+      if (trainerDom) {
+        const curIdx = initialOrder.indexOf(trainerDom.id);
+        if (curIdx >= 2) {
+          initialOrder.splice(curIdx, 1);
+          initialOrder.splice(1, 0, trainerDom.id);
+        }
+      }
       const leadRider = sortedInLine[0];
       pState = {
-        queue: sortedInLine.map((r) => r.id),
+        queue: initialOrder,
         activePullerId: leadRider.id,
         phase: 'pulling',
         phaseTimer: 0,
@@ -1337,12 +1632,20 @@ export function updateGroupPacelines(
       };
       group.pacelineState = pState;
     } else {
-      // Keep queue synchronized when riders opt in/out of small-group rotation
+      // Keep queue synchronized when riders opt in/out of rotation
       const eligibleIds = new Set(pacelineRiders.map((r) => r.id));
       const syncedQueue = pState.queue.filter((id) => eligibleIds.has(id));
       for (const r of sortedInLine) {
         if (!syncedQueue.includes(r.id)) {
-          syncedQueue.push(r.id);
+          if (isTrainerDomestiqueJoiningPace(r) && syncedQueue.length >= 2) {
+            // Slot newly joining Smart-Trainer domestique near front (2nd wheel, or 3rd if teammate is 2nd)
+            const secondRider = groupRiders.find((gr) => gr.id === syncedQueue[1]);
+            const insertIdx =
+              secondRider && secondRider.team === r.team && syncedQueue.length >= 3 ? 2 : 1;
+            syncedQueue.splice(insertIdx, 0, r.id);
+          } else {
+            syncedQueue.push(r.id);
+          }
         }
       }
       pState.queue = syncedQueue;
@@ -1441,9 +1744,14 @@ export function updateGroupPacelines(
         }
 
         // IRL paceline turn rule:
-        // It's your turn when you are second in line and the rider in front swings off!
+        // Honor prioritized pState.queue order (e.g. Up Next trainer domestique), falling back to foremost in-line rider.
         if (remainingInLine.length > 0) {
-          const nextPuller = remainingInLine[0];
+          const queuedNextId = pState.queue.find(
+            (id) => id !== currentPullerId && remainingInLine.some((r) => r.id === id)
+          );
+          const nextPuller =
+            (queuedNextId ? remainingInLine.find((r) => r.id === queuedNextId) : undefined) ||
+            remainingInLine[0];
           pState.activePullerId = nextPuller.id;
           pState.phaseTimer = 0;
           pState.pullDuration = getPullDurationForRider(nextPuller);
@@ -1484,13 +1792,39 @@ export function updateGroupPacelines(
     }
 
     // Update queue to reflect actual physical order on the road:
-    // In-line riders ordered by distance descending, followed by rotating-off riders
+    // Active puller first (if still in line), then remaining in-line riders by distance descending,
+    // followed by rotating-off riders. When a Smart-Trainer domestique is working under Pace ('work'),
+    // keep them prioritized ahead of rival non-teammate pacers so their pull turn arrives promptly.
     const activeInLine = pacelineRiders.filter((r) => r.pacelinePhase !== 'rotating-off');
     const sortedActiveInLine = [...activeInLine].sort((a, b) => b.distance - a.distance);
     const activeDropping = pacelineRiders.filter((r) => r.pacelinePhase === 'rotating-off');
     const sortedActiveDropping = [...activeDropping].sort((a, b) => b.distance - a.distance);
+
+    const rebuiltInLineIds = sortedActiveInLine.map((r) => r.id);
+    if (pState.activePullerId && rebuiltInLineIds.includes(pState.activePullerId)) {
+      const activeIdx = rebuiltInLineIds.indexOf(pState.activePullerId);
+      if (activeIdx > 0) {
+        rebuiltInLineIds.splice(activeIdx, 1);
+        rebuiltInLineIds.unshift(pState.activePullerId);
+      }
+    }
+    const trainerDomInLine = sortedActiveInLine.find(
+      (r) => isTrainerDomestiqueJoiningPace(r) && r.id !== pState.activePullerId
+    );
+    if (trainerDomInLine && rebuiltInLineIds.length >= 2) {
+      const curIdx = rebuiltInLineIds.indexOf(trainerDomInLine.id);
+      if (curIdx >= 2) {
+        const secondRider = groupRiders.find((gr) => gr.id === rebuiltInLineIds[1]);
+        // Only jump ahead of rival-team pacers (never cut in front of an own teammate who is already 2nd wheel)
+        if (!secondRider || secondRider.team !== trainerDomInLine.team) {
+          rebuiltInLineIds.splice(curIdx, 1);
+          rebuiltInLineIds.splice(1, 0, trainerDomInLine.id);
+        }
+      }
+    }
+
     pState.queue = [
-      ...sortedActiveInLine.map((r) => r.id),
+      ...rebuiltInLineIds,
       ...sortedActiveDropping.map((r) => r.id),
     ];
 
@@ -2249,30 +2583,35 @@ export function calculateTacticalWattage(
         const pState = myGroup.pacelineState;
 
         if (rider.pacelinePhase === 'pulling') {
+          const leadBreakForPull = myGroupIdx > 0 ? groups[0] : undefined;
+          const pullThreat = evaluateBreakawayThreatForGroup(leadBreakForPull, myGroup, allRiders);
           const isIgnorableEarlyBreak =
-            myGroupIdx > 0 && isLowThreatEarlyBreakawayGroup(groups[myGroupIdx - 1], myGroup, allRiders);
+            myGroupIdx > 0 && isLowThreatEarlyBreakawayGroup(leadBreakForPull, myGroup, allRiders);
           const hasBreakawayAhead =
-            myGroupIdx > 0 &&
-            groups[myGroupIdx - 1] &&
-            groups[myGroupIdx - 1].leadDistance - rider.distance > 18 &&
-            !isIgnorableEarlyBreak;
-          const totalDistMetersForPull = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
-          const distToGoForPull = Math.max(0, totalDistMetersForPull - rider.distance);
-          const isLast10KmChase = hasBreakawayAhead && distToGoForPull <= 10000;
-          const isLast5KmChase = hasBreakawayAhead && distToGoForPull <= 5000;
+            myGroupIdx > 0 && pullThreat.gapMeters > 18 && !isIgnorableEarlyBreak;
+          const isLast10KmChase = hasBreakawayAhead && pullThreat.distToGoMeters <= 10000;
+          const isLast5KmChase = hasBreakawayAhead && pullThreat.distToGoMeters <= 5000;
+          const isUrgentMidRaceChase = hasBreakawayAhead && pullThreat.severity === 'urgent';
           const wRatio = rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
           const isMotivatedSmallLeadBreakaway =
             !isLargeTeamPeloton &&
             myGroupIdx === 0 &&
             myGroup.riderIds.length <= 6 &&
             rider.stageJob === 'breakaway';
-          // In large team pelotons, controlling trains hold smooth sustainable tempo (~81% Z3 calm, 97% chasing mid-race),
-          // but commit hard (112%-118% CP) when reeling back a breakaway inside the final 10 km!
+          // In large team pelotons, controlling trains hold smooth sustainable tempo (~81% Z3 calm,
+          // 97% controlled chase, 104% urgent breakaway reel-in), and commit hard (112%-116% CP) inside 10 km.
           const breakawayMultiplier = wRatio >= 0.45 ? 1.09 : wRatio >= 0.25 ? 1.05 : 1.00;
           const last10KmTeamMult = wRatio >= 0.45 ? (isLast5KmChase ? 1.16 : 1.12) : wRatio >= 0.25 ? 1.06 : 1.00;
           const last10KmMixedMult = wRatio >= 0.45 ? (isLast5KmChase ? 1.18 : 1.14) : wRatio >= 0.25 ? 1.08 : 1.02;
+          const urgentMidRaceTeamMult = wRatio >= 0.35 ? 1.04 : 0.99;
           const pullMultiplier = isLargeTeamPeloton
-            ? (isLast10KmChase ? last10KmTeamMult : hasBreakawayAhead ? 0.97 : 0.81)
+            ? (isLast10KmChase
+                ? last10KmTeamMult
+                : isUrgentMidRaceChase
+                ? urgentMidRaceTeamMult
+                : hasBreakawayAhead
+                ? 0.97
+                : 0.81)
             : isMotivatedSmallLeadBreakaway
             ? breakawayMultiplier
             : isLast10KmChase
@@ -2287,17 +2626,21 @@ export function calculateTacticalWattage(
             allRiders,
             minPullFloorRatio: isLast10KmChase
               ? 0.72
+              : isUrgentMidRaceChase
+              ? 0.62
               : isLargeTeamPeloton
               ? 0.52
               : isMotivatedSmallLeadBreakaway
               ? 0.88
               : 0.56,
-            isUrgentLast10KmChase: isLast10KmChase,
+            isUrgentLast10KmChase: isLast10KmChase || isUrgentMidRaceChase,
           });
           const pullWatts = regulated.targetWatts;
           const timeLeft = Math.max(0, pState.pullDuration - pState.phaseTimer);
           const zoneLabel = isLast10KmChase
             ? 'Full 10K Chase'
+            : isUrgentMidRaceChase
+            ? 'Hard Chase'
             : isLargeTeamPeloton
             ? (hasBreakawayAhead ? 'Controlled Chase' : 'Steady Tempo')
             : isMotivatedSmallLeadBreakaway

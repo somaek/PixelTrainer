@@ -22,6 +22,7 @@ import {
   isTeamPelotonGroup,
   isTopTenRatedInField,
   isLowThreatEarlyBreakawayGroup,
+  evaluateBreakawayThreatForGroup,
   getDesignatedControllingPacerIdsForGroup,
   pickClearLaneOffset,
   canSafelyMergeToCenter,
@@ -273,8 +274,11 @@ export function getLeadOutTrainRiders(
     return wRatio >= 0.20;
   });
 
+  const effectiveScore = (r: RiderState): number =>
+    getLeadOutPriorityScore(r) + (includeHumanControlled && r.isPlayer && r.isTrainerControlled ? 1000 : 0);
+
   return [...eligible]
-    .sort((a, b) => getLeadOutPriorityScore(b) - getLeadOutPriorityScore(a) || a.bib - b.bib)
+    .sort((a, b) => effectiveScore(b) - effectiveScore(a) || a.bib - b.bib)
     .slice(0, maxTrainSize);
 }
 
@@ -3086,12 +3090,32 @@ function computeAiDecision(
           rider.pacelineLaneTarget = 0.0;
         }
         rider.pacelinePhase = 'pulling';
+        const leadBreakAhead = myGroupIdx > 0 ? groups[0] : undefined;
+        const workBreakThreat = evaluateBreakawayThreatForGroup(
+          leadBreakAhead,
+          myGroup,
+          allRiders,
+          totalDistanceKm
+        );
         const isChasingBreak =
           myGroupIdx > 0 &&
-          groups[myGroupIdx - 1] &&
-          groups[myGroupIdx - 1].leadDistance - rider.distance > 18;
+          Boolean(leadBreakAhead) &&
+          workBreakThreat.gapMeters > 18;
+        const isUrgentBreakChase =
+          isChasingBreak &&
+          (workBreakThreat.severity === 'urgent' || workBreakThreat.distToGoMeters <= 10000);
         const isClimbSector = rider.currentGradient > 0.04;
-        const baseTrainRatio = isChasingBreak ? 0.98 : isClimbSector ? 0.98 : 0.93;
+        const baseTrainRatio = isUrgentBreakChase
+          ? (wPrimeRatio >= 0.35
+              ? workBreakThreat.distToGoMeters <= 5000
+                ? 1.08
+                : 1.05
+              : 0.99)
+          : isChasingBreak
+          ? 0.99
+          : isClimbSector
+          ? 0.98
+          : 0.93;
         let trainWatts = Math.round(rider.criticalPower * baseTrainRatio);
 
         if (gapAheadOfFocused > 8.0 || gapAheadOfFocused > desiredMaxGap + 3.2) {
@@ -3108,7 +3132,8 @@ function computeAiDecision(
           myGroup,
           myGroupRiders,
           allRiders,
-          minPullFloorRatio: 0.52,
+          minPullFloorRatio: isUrgentBreakChase ? 0.62 : 0.52,
+          isUrgentLast10KmChase: isUrgentBreakChase,
         });
 
         return {

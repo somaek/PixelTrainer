@@ -19,10 +19,19 @@ import {
   analyzeStageProfile,
   assignDefaultJobsToSquad,
 } from './stageTactics.ts';
-import { partitionPelotonGroups } from './drafting.ts';
+import {
+  evaluateBreakawayThreatForGroup,
+  getControllingTeamsForGroup,
+  partitionPelotonGroups,
+  shouldTeamHoldFireForTeammateInBreakaway,
+} from './drafting.ts';
 import { updateAiRiderDecisions } from './ai.ts';
-import { evaluatePlayerDomestiqueDsOrder } from './domestiqueOrders.ts';
-import { CourseRoute, StageRaceSaveData } from './types.ts';
+import {
+  createInitialAutonomousDsState,
+  evaluatePlayerDomestiqueDsOrder,
+  stepAutonomousDomestiqueDsOrder,
+} from './domestiqueOrders.ts';
+import { CourseBanner, CourseRoute, StageRaceSaveData } from './types.ts';
 
 function makeFlatRoute(totalDistanceKm = 40): CourseRoute {
   return {
@@ -307,3 +316,291 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.equal(order.showWattMeter, true, 'Team Pace pulls should enable the watt target meter');
   assert.match(order.message, /\bZ[1-6]\b/, 'Watt-based Pace pull should retain zone hint');
 });
+
+test('evaluateBreakawayThreatForGroup tightens leash smoothly by distance remaining and breakaway threat', () => {
+  const baseSelection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens');
+  const domSelection = setPlayerDomestiqueMode(baseSelection, true);
+  const peloton = createCustomTeamPeloton(domSelection, 'mens');
+
+  const rivalDoms = peloton.filter((r) => !r.isUserTeam && r.teamRole === 'domestique');
+  const lowRatedDom = [...rivalDoms].sort((a, b) => (a.rating ?? 0) - (b.rating ?? 0))[0]!;
+  const topLeader = peloton.find((r) => !r.isUserTeam && r.teamRole === 'leader')!;
+  topLeader.gcRank = 1;
+
+  const setPackAt = (pelotonDist: number, breakDist: number, breakRiders: typeof peloton) => {
+    const breakIds = new Set(breakRiders.map((r) => r.id));
+    for (const r of peloton) {
+      r.distance = breakIds.has(r.id) ? breakDist : pelotonDist;
+      r.speed = 11.5;
+      r.wPrimeBal = r.wPrimeMax;
+    }
+    return partitionPelotonGroups(peloton, []);
+  };
+
+  // Early stage (5km into 50km -> 90% left): low-threat solo domestique has ~85-90s leash
+  let groups = setPackAt(5000, 5400, [lowRatedDom]); // ~35s gap
+  const earlyCalm = evaluateBreakawayThreatForGroup(groups[0], groups[1], peloton, 50);
+  assert.ok(
+    earlyCalm.dynamicLeashSeconds >= 75 && earlyCalm.dynamicLeashSeconds <= 92,
+    `Expected early low-threat leash ~75-92s, got ${earlyCalm.dynamicLeashSeconds}s`
+  );
+  assert.equal(earlyCalm.exceedsLeash, false);
+
+  // Mid stage (27km into 50km -> 46% left): leash tightens into ~55-70s range
+  groups = setPackAt(27000, 27900, [lowRatedDom]); // ~78s gap
+  const midChase = evaluateBreakawayThreatForGroup(groups[0], groups[1], peloton, 50);
+  assert.ok(
+    midChase.dynamicLeashSeconds < earlyCalm.dynamicLeashSeconds,
+    `Mid-stage leash (${midChase.dynamicLeashSeconds}s) should be tighter than early (${earlyCalm.dynamicLeashSeconds}s)`
+  );
+  assert.equal(midChase.exceedsLeash, true);
+
+  // Late stage (42km into 50km -> 8km left): leash <= 18s
+  groups = setPackAt(42000, 42350, [lowRatedDom]); // ~30s gap
+  const lateUrgent = evaluateBreakawayThreatForGroup(groups[0], groups[1], peloton, 50);
+  assert.ok(lateUrgent.dynamicLeashSeconds <= 18, `Expected <=18s leash inside 10km, got ${lateUrgent.dynamicLeashSeconds}s`);
+  assert.equal(lateUrgent.severity, 'urgent');
+
+  // Major GC leader in breakaway tightens early leash significantly
+  groups = setPackAt(5000, 5850, [lowRatedDom, topLeader]); // ~74s gap
+  const earlyGcThreat = evaluateBreakawayThreatForGroup(groups[0], groups[1], peloton, 50);
+  assert.ok(
+    earlyGcThreat.dynamicLeashSeconds < earlyCalm.dynamicLeashSeconds,
+    'Major GC threat in breakaway should tighten leash'
+  );
+  assert.equal(earlyGcThreat.exceedsLeash, true);
+});
+
+test('Autonomous DS and rival AI teams chase dangerous breakaways when a weaker domestique is up front while L1 is in the peloton', () => {
+  const baseSelection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens');
+  const domSelection = setPlayerDomestiqueMode(baseSelection, true);
+  const peloton = createCustomTeamPeloton(domSelection, 'mens');
+  const route = makeFlatRoute(50);
+  const profile = analyzeStageProfile(route);
+
+  const player = peloton.find((r) => r.isPlayer)!;
+  const userL1 = peloton.find((r) => r.isUserTeam && r.teamRole === 'leader')!;
+  const userBreakDom = peloton.find(
+    (r) => r.isUserTeam && r.teamRole === 'domestique' && r.id !== player.id
+  )!;
+  // Make sure L1 is clearly stronger than the breakaway domestique
+  userL1.rating = 90;
+  userL1.gcRank = 2;
+  userBreakDom.rating = 72;
+  userBreakDom.stageJob = 'breakaway';
+  player.stageJob = 'protect-leader';
+
+  // Pick a rival team with an L1 leader and a weaker domestique to verify rival AI uses the exact same rule
+  const rivalTeamName = peloton.find((r) => !r.isUserTeam && r.teamRole === 'leader' && Boolean(r.team))!.team!;
+  const rivalL1 = peloton.find((r) => r.team === rivalTeamName && r.teamRole === 'leader')!;
+  const rivalBreakDom = peloton.find((r) => r.team === rivalTeamName && r.teamRole === 'domestique')!;
+  rivalL1.rating = 88;
+  rivalL1.gcRank = 1;
+  rivalBreakDom.rating = 71;
+
+  const breakIds = new Set([userBreakDom.id, rivalBreakDom.id]);
+  const placeBreakAtGapMeters = (pelotonDist: number, gapMeters: number) => {
+    for (const r of peloton) {
+      r.distance = breakIds.has(r.id) ? pelotonDist + gapMeters : pelotonDist;
+      r.speed = 11.5;
+      r.wPrimeBal = r.wPrimeMax;
+      r.isBonked = false;
+      r.targetRole = 'draft';
+      r.pacelinePhase = 'following';
+    }
+    return partitionPelotonGroups(peloton, []);
+  };
+
+  // Scenario A: Small 30s breakaway at 20km into 50km -> inside leash -> DS stays Sit-In (hold fire for teammate)
+  let groups = placeBreakAtGapMeters(20000, 345);
+  let dsState = createInitialAutonomousDsState('sit-in');
+  let step = stepAutonomousDomestiqueDsOrder({
+    state: dsState,
+    player,
+    allRiders: peloton,
+    groups,
+    elapsedSeconds: 300,
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(step.order, 'sit-in', 'Should hold fire while teammate breakaway is calmly inside dynamic leash');
+
+  // Scenario B: Breakaway grows to ~105s (~1200m) at 25km into 50km -> exceeds leash -> DS switches squad to PACE ('work')!
+  groups = placeBreakAtGapMeters(25000, 1210);
+  step = stepAutonomousDomestiqueDsOrder({
+    state: step.nextState,
+    player,
+    allRiders: peloton,
+    groups,
+    elapsedSeconds: 360,
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(step.order, 'work', 'DS must switch squad to PACE when breakaway exceeds leash with weaker teammate up front');
+  assert.equal(step.changed, true);
+  assert.match(step.radioMessage || '', /PACE/i);
+
+  // Verify the player's live DS HUD now commands a watt-metered Pace chase pull!
+  const hudOrder = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: step.order,
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.ok(hudOrder);
+  assert.equal(hudOrder.showWattMeter, true);
+  assert.ok(hudOrder.id === 'pace-pull-front' || hudOrder.id === 'pace-queue');
+  assert.match(hudOrder.directiveTitle, /CHASE|PACE/i);
+
+  // Verify rival AI team with weaker domestique in break & L1 in peloton is ALSO authorized to chase
+  const rivalPelotonMembers = peloton.filter(
+    (r) => r.team === rivalTeamName && !breakIds.has(r.id)
+  );
+  const threat = evaluateBreakawayThreatForGroup(groups[0], groups[1], peloton, 50);
+  const rivalHoldFire = shouldTeamHoldFireForTeammateInBreakaway({
+    teamName: rivalTeamName,
+    pelotonMembers: rivalPelotonMembers,
+    groups,
+    myGroupIdx: 1,
+    allRiders: peloton,
+    threat,
+  });
+  assert.equal(rivalHoldFire, false, 'Rival AI team should also authorize chasing when weaker domestique is up front past leash');
+  const controllingTeams = getControllingTeamsForGroup(groups[1], peloton, groups);
+  assert.ok(
+    controllingTeams.includes(rivalTeamName),
+    `Expected rival GC #1 team ${rivalTeamName} to be elected as controlling chaser, got [${controllingTeams.join(', ')}]`
+  );
+
+  // Scenario C: Anti-flapping hysteresis holds PACE even when gap shrinks to 70% of leash
+  groups = placeBreakAtGapMeters(28000, Math.round(threat.dynamicLeashSeconds * 0.72 * 11.5));
+  step = stepAutonomousDomestiqueDsOrder({
+    state: step.nextState,
+    player,
+    allRiders: peloton,
+    groups,
+    elapsedSeconds: 390,
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(step.order, 'work', 'Hysteresis should keep PACE active until breakaway is pulled safely below ~55% of leash');
+
+  // Scenario D: When our L1 leader IS the one in the breakaway, DS holds fire and switches back to SIT IN
+  breakIds.clear();
+  breakIds.add(userL1.id);
+  breakIds.add(rivalBreakDom.id);
+  groups = placeBreakAtGapMeters(30000, 1200);
+  // Ensure player & userBreakDom are in peloton while userL1 is up front -> verify shouldTeamHoldFire returns true
+  const userPelotonMembers = peloton.filter((r) => r.isUserTeam && r.id !== userL1.id);
+  const l1Threat = evaluateBreakawayThreatForGroup(groups[0], groups[1], peloton, 50);
+  assert.equal(
+    shouldTeamHoldFireForTeammateInBreakaway({
+      teamName: player.team || '',
+      pelotonMembers: userPelotonMembers,
+      groups,
+      myGroupIdx: 1,
+      allRiders: peloton,
+      threat: l1Threat,
+    }),
+    true,
+    'Must NEVER chase down our own primary L1 leader in the breakaway'
+  );
+});
+
+test('Autonomous DS switches to Lead Out in the finale and respects neutralized / exhausted safeguards', () => {
+  const baseSelection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens');
+  const domSelection = setPlayerDomestiqueMode(baseSelection, true);
+  const peloton = createCustomTeamPeloton(domSelection, 'mens');
+  const route = makeFlatRoute(40);
+  const profile = analyzeStageProfile(route);
+  const sprintBanners: CourseBanner[] = [
+    {
+      id: 'sprint-1',
+      type: 'sprint',
+      distanceKm: 20,
+      name: 'Mid Sprint',
+    },
+  ];
+
+  const player = peloton.find((r) => r.isPlayer)!;
+  const userL1 = peloton.find((r) => r.isUserTeam && r.teamRole === 'leader')!;
+  userL1.teamTarget = 'sprint';
+  userL1.stageJob = 'earn-sprint-points';
+  player.stageJob = 'protect-leader';
+
+  const setUnifiedAt = (distMeters: number) => {
+    for (const r of peloton) {
+      r.distance = distMeters;
+      r.speed = 12.2;
+      r.currentGradient = 0.005;
+      r.wPrimeBal = r.wPrimeMax;
+      r.isBonked = false;
+    }
+    return partitionPelotonGroups(peloton, []);
+  };
+
+  // 1. Neutralized start -> always Sit In
+  let groups = setUnifiedAt(1000);
+  let dsState = createInitialAutonomousDsState('work');
+  let step = stepAutonomousDomestiqueDsOrder({
+    state: dsState,
+    player,
+    allRiders: peloton,
+    groups,
+    elapsedSeconds: 30,
+    totalDistanceKm: 40,
+    stageProfile: profile,
+    routeBanners: sprintBanners,
+    isNeutralized: true,
+  });
+  assert.equal(step.order, 'sit-in');
+
+  // 2. Approaching intermediate sprint banner (1.5 km away) with sprint leader -> Lead Out ('chase')
+  groups = setUnifiedAt(18500);
+  step = stepAutonomousDomestiqueDsOrder({
+    state: step.nextState,
+    player,
+    allRiders: peloton,
+    groups,
+    elapsedSeconds: 500,
+    totalDistanceKm: 40,
+    stageProfile: profile,
+    routeBanners: sprintBanners,
+  });
+  assert.equal(step.order, 'chase', 'DS should form Lead-Out train approaching intermediate sprint for sprint leader');
+  assert.match(step.radioMessage || '', /LEAD-OUT/i);
+
+  // 3. Final 3.0 km to finish -> Lead Out ('chase')
+  groups = setUnifiedAt(37000);
+  dsState = createInitialAutonomousDsState('sit-in');
+  step = stepAutonomousDomestiqueDsOrder({
+    state: dsState,
+    player,
+    allRiders: peloton,
+    groups,
+    elapsedSeconds: 900,
+    totalDistanceKm: 40,
+    stageProfile: profile,
+  });
+  assert.equal(step.order, 'chase', 'DS should call Lead Out inside final 3.8 km');
+
+  // 4. Exhausted domestique workforce -> falls back to Sit In so squad recovers
+  for (const r of peloton) {
+    if (r.isUserTeam && r.teamRole === 'domestique') {
+      r.wPrimeBal = r.wPrimeMax * 0.10;
+    }
+  }
+  step = stepAutonomousDomestiqueDsOrder({
+    state: step.nextState,
+    player,
+    allRiders: peloton,
+    groups,
+    elapsedSeconds: 920,
+    totalDistanceKm: 40,
+    stageProfile: profile,
+  });
+  assert.equal(step.order, 'sit-in', 'DS should ease back to Sit In when squad domestiques are depleted on W prime');
+});
+

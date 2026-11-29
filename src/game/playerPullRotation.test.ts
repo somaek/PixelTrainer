@@ -11,6 +11,7 @@ import {
   triggerPlayerRotateOff,
 } from './playerPullRotation.ts';
 import { DomestiqueDsOrder } from './domestiqueOrders.ts';
+import { getLeadOutTrainRiders } from './ai.ts';
 import { updateGroupPacelines, updateTacticalLanes } from './drafting.ts';
 import { PelotonGroup, RiderState, UserPowerProfile } from './types.ts';
 
@@ -223,7 +224,7 @@ test('Domestique watt-based DS orders (Lead-Out, Pace Pull, Up Next, Rotating Of
   assert.equal(upNextMeter.visible, true);
   assert.equal(upNextMeter.mode, 'up-next');
 
-  // 2. Pace queue when 3rd wheel -> stays hidden until 2nd wheel
+  // 2. Pace queue when 3rd wheel -> shows immediately in ds-order mode with queue position
   pState.queue = [mateFront.id, mateBack.id, player.id];
   const thirdWheelMeter = evaluatePlayerPullAndMeterState({
     player,
@@ -233,7 +234,10 @@ test('Domestique watt-based DS orders (Lead-Out, Pace Pull, Up Next, Rotating Of
     userPowerProfile: TEST_PROFILE,
     domestiqueDsOrder: makeDsOrder({ id: 'pace-queue', showWattMeter: true, targetRole: 'pull', targetWatts: 372 }),
   });
-  assert.equal(thirdWheelMeter.visible, false, '3rd wheel in pace queue stays hidden until Up Next (2nd wheel)');
+  assert.equal(thirdWheelMeter.visible, true, '3rd wheel in pace queue should immediately show the target watt meter');
+  assert.equal(thirdWheelMeter.mode, 'ds-order');
+  assert.equal(thirdWheelMeter.queuePosition, 3);
+  assert.equal(thirdWheelMeter.targetProWatts, 372);
 
   // 3. Pace front pull -> PULL mode
   pState.activePullerId = player.id;
@@ -641,5 +645,152 @@ test('stepExponentialGlide converges monotonically without overshoot and handles
   assert.equal(stepExponentialGlide(79.98, 80, 1 / 60, 0.22, 0.04), 80, 'Snaps cleanly inside epsilon');
   assert.equal(stepExponentialGlide(50, 80, 0, 0.22, 0.04), 50, 'Zero dt leaves value unchanged');
 });
+
+test('Domestique Target Watt Meter stays hidden in Simulation Mode (no Smart Trainer connected)', () => {
+  const mateFront = makeRider({
+    id: 'sim-dom-front',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    distance: 5010,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+  });
+  const player = makeRider({
+    id: 'sim-dom-player',
+    isPlayer: true,
+    isTrainerControlled: false,
+    isUserTeam: true,
+    raceMode: 'team',
+    teamRole: 'domestique',
+    distance: 5007.5,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+  });
+  const group = makeGroup([mateFront, player]);
+  group.pacelineState = {
+    activePullerId: player.id,
+    queue: [player.id, mateFront.id],
+    phase: 'pulling',
+    phaseTimer: 5,
+    pullDuration: 30,
+    dropDuration: 5,
+  };
+
+  for (const orderSpec of [
+    { id: 'pace-pull-front', showWattMeter: true, targetRole: 'pull' as const, targetWatts: 392 },
+    { id: 'pace-queue', showWattMeter: true, targetRole: 'pull' as const, targetWatts: 372 },
+    { id: 'leadout-pilot', showWattMeter: true, targetRole: 'pull' as const, targetWatts: 460 },
+  ]) {
+    const meter = evaluatePlayerPullAndMeterState({
+      player,
+      allRiders: [mateFront, player],
+      groups: [group],
+      teamOrder: orderSpec.id === 'leadout-pilot' ? 'chase' : 'work',
+      userPowerProfile: TEST_PROFILE,
+      domestiqueDsOrder: makeDsOrder(orderSpec),
+    });
+    assert.equal(
+      meter.visible,
+      false,
+      `Expected domestique meter hidden in Simulation Mode (no trainer) for ${orderSpec.id}`
+    );
+  }
+});
+
+test('Smart-Trainer domestique joining a peloton Pace rotation slots near front (2nd wheel) and is prioritized in Lead-Out trains', () => {
+  const rivalPacers = Array.from({ length: 4 }, (_, i) =>
+    makeRider({
+      id: `rival-pacer-${i}`,
+      team: 'Rival Team',
+      isUserTeam: false,
+      teamRole: 'domestique',
+      distance: 10020 - i * 2,
+      targetRole: 'pull',
+      pacelinePhase: i === 0 ? 'pulling' : 'following',
+    })
+  );
+  const player = makeRider({
+    id: 'trainer-dom-player',
+    team: 'Team A',
+    isPlayer: true,
+    isTrainerControlled: true,
+    isUserTeam: true,
+    raceMode: 'team',
+    teamRole: 'domestique',
+    rating: 72,
+    distance: 10005,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+  });
+  const strongAiDom1 = makeRider({
+    id: 'ai-dom-1',
+    team: 'Team A',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    rating: 86,
+    distance: 10003,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const strongAiDom2 = makeRider({
+    id: 'ai-dom-2',
+    team: 'Team A',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    rating: 85,
+    distance: 10001,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const teamLeader = makeRider({
+    id: 'team-leader',
+    team: 'Team A',
+    isUserTeam: true,
+    teamRole: 'leader',
+    rating: 90,
+    distance: 10002,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+  });
+  const packFill = Array.from({ length: 6 }, (_, i) =>
+    makeRider({
+      id: `pack-${i}`,
+      team: 'Team C',
+      isUserTeam: false,
+      teamRole: 'domestique',
+      distance: 9998 - i * 1.5,
+      targetRole: 'draft',
+    })
+  );
+
+  const allRiders = [...rivalPacers, player, strongAiDom1, strongAiDom2, teamLeader, ...packFill];
+  const group = makeGroup(allRiders, 'g-pace-priority');
+  // Rival pacers are already rotating in a 4-rider queue before our DS switches to Pace ('work')
+  group.pacelineState = {
+    activePullerId: rivalPacers[0].id,
+    queue: rivalPacers.map((r) => r.id),
+    phase: 'pulling',
+    phaseTimer: 12,
+    pullDuration: 30,
+    dropDuration: 5,
+  };
+
+  updateGroupPacelines([group], allRiders, 0.5, 'work');
+  assert.ok(group.pacelineState, 'Paceline state should exist');
+  assert.equal(
+    group.pacelineState.queue[1],
+    player.id,
+    `Smart-Trainer domestique joining Pace should slot into 2nd wheel (index 1), got queue [${group.pacelineState.queue.join(', ')}]`
+  );
+
+  // Healthy Smart-Trainer domestique is also prioritized into the 2-rider Lead-Out train ahead of reserve AI doms
+  const leadOutTrain = getLeadOutTrainRiders('Team A', allRiders, 2, true);
+  assert.equal(leadOutTrain.length, 2);
+  assert.ok(
+    leadOutTrain.some((r) => r.id === player.id),
+    `Expected healthy Smart-Trainer domestique in 2-rider Lead-Out train, got [${leadOutTrain.map((r) => r.id).join(', ')}]`
+  );
+});
+
 
 

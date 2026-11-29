@@ -434,6 +434,7 @@ export interface StageRaceDefinition {
   id: string;
   name: string;
   description: string;
+  badgeEmoji?: string;
   stages: StageRaceStage[];
   isCustom?: boolean;
   updatedAt?: number;
@@ -779,6 +780,18 @@ export interface NeutralPaceCarState {
   visible: boolean; // visible during neutralized rollout and brief pull-off exit
 }
 
+export type IntervalsCurveWindow = '42d' | '84d' | 's0' | '1y' | 'all';
+
+export interface IntervalsEstimateSnapshot {
+  window: IntervalsCurveWindow;
+  eFtpWatts: number | null;
+  wPrimeJoules: number | null;
+  pMaxWatts: number | null;
+  modelType?: string;
+  syncedAt: number;
+  athleteName?: string;
+}
+
 export interface UserPowerProfile {
   enabled: boolean;
   userCpWatts: number;
@@ -788,6 +801,7 @@ export interface UserPowerProfile {
   powerSmoothingSeconds: 1 | 3;
   maxChainringTeeth?: number; // Real-world largest chainring (36-60T, default 50)
   minCogTeeth?: number; // Real-world smallest cassette cog (9-14T, default 11)
+  intervalsEstimate?: IntervalsEstimateSnapshot; // Optional provenance from last Intervals.icu performance estimate sync
 }
 
 export interface FtmsSimTelemetry {

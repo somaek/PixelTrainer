@@ -1,5 +1,11 @@
 {
   "$schema": "https://vercel.sh",
+  "rewrites": [
+    {
+      "source": "/privacy",
+      "destination": "/privacy.html"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

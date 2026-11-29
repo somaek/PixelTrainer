@@ -92,6 +92,39 @@ export function sanitizeUserPowerProfile(
   const maxChainringTeeth = clampMaxChainringTeeth(raw?.maxChainringTeeth);
   const minCogTeeth = clampMinCogTeeth(raw?.minCogTeeth);
 
+  const rawEst = raw?.intervalsEstimate;
+  const validWindows = new Set(['42d', '84d', 's0', '1y', 'all']);
+  const intervalsEstimate =
+    rawEst &&
+    typeof rawEst === 'object' &&
+    typeof rawEst.window === 'string' &&
+    validWindows.has(rawEst.window) &&
+    typeof rawEst.syncedAt === 'number' &&
+    Number.isFinite(rawEst.syncedAt)
+      ? {
+          window: rawEst.window,
+          eFtpWatts:
+            typeof rawEst.eFtpWatts === 'number' && Number.isFinite(rawEst.eFtpWatts)
+              ? Math.round(rawEst.eFtpWatts)
+              : null,
+          wPrimeJoules:
+            typeof rawEst.wPrimeJoules === 'number' && Number.isFinite(rawEst.wPrimeJoules)
+              ? Math.round(rawEst.wPrimeJoules)
+              : null,
+          pMaxWatts:
+            typeof rawEst.pMaxWatts === 'number' && Number.isFinite(rawEst.pMaxWatts)
+              ? Math.round(rawEst.pMaxWatts)
+              : null,
+          ...(typeof rawEst.modelType === 'string' && rawEst.modelType.trim()
+            ? { modelType: rawEst.modelType.trim().slice(0, 64) }
+            : {}),
+          syncedAt: rawEst.syncedAt,
+          ...(typeof rawEst.athleteName === 'string' && rawEst.athleteName.trim()
+            ? { athleteName: rawEst.athleteName.trim().slice(0, 80) }
+            : {}),
+        }
+      : undefined;
+
   return {
     enabled: raw?.enabled === undefined ? true : Boolean(raw.enabled),
     userCpWatts: cp,
@@ -101,6 +134,7 @@ export function sanitizeUserPowerProfile(
     powerSmoothingSeconds,
     maxChainringTeeth,
     minCogTeeth,
+    ...(intervalsEstimate ? { intervalsEstimate } : {}),
   };
 }
 

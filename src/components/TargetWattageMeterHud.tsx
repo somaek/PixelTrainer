@@ -304,7 +304,7 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
           >
             {statusBadgeText}
           </span>
-          {!isDsOrder && meter.queueTotal > 1 && meter.queuePosition !== null && (
+          {meter.queueTotal > 1 && meter.queuePosition !== null && (
             <span className="text-[10px] text-slate-400 whitespace-nowrap tabular-nums shrink-0">
               #{meter.queuePosition}/{meter.queueTotal}
             </span>

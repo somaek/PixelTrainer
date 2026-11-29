@@ -264,7 +264,9 @@ export function computeCloudBundleRevisionHash(
     })),
     historyIds: bundle.trainerRaceHistory.map((h) => `${h.id}:${h.notes || ''}`),
     routeIds: bundle.customRoutes.map((r) => `${r.id}:${r.name}:${r.totalDistanceKm}`),
-    tourIds: bundle.customStageRaces.map((t) => `${t.id}:${t.name}:${t.stages.length}`),
+    tourIds: bundle.customStageRaces.map(
+      (t) => `${t.id}:${t.name}:${t.badgeEmoji || ''}:${t.stages.length}`
+    ),
     power: {
       enabled: bundle.powerProfile.enabled,
       cp: bundle.powerProfile.userCpWatts,

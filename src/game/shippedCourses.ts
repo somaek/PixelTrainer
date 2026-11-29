@@ -8,6 +8,7 @@ import {
   parseCourseRouteFromJson,
   parseStageRaceFromJson,
 } from './courseJsonPortable.ts';
+import { getTourBadgeEmoji } from './tourBadges.ts';
 
 export interface ShippedStageRacePresetEntry {
   id: string;
@@ -17,22 +18,6 @@ export interface ShippedStageRacePresetEntry {
   recommendedDivision: TourDivision;
   preset: StageRaceDefinition;
   coverImage?: string;
-}
-
-function inferBadgeEmojiForTour(tour: StageRaceDefinition): string {
-  const hay = `${tour.id} ${tour.name} ${tour.description}`.toLowerCase();
-  if (/france|tdff|ventoux|roubaix|paris|tro[\s-]*bro/i.test(hay)) return '🇫🇷';
-  if (/italia|giro|strade|sanremo|stelvio|tuscany/i.test(hay)) return '🇮🇹';
-  if (/espa[ñn]a|vuelta|mallorca|calobra/i.test(hay)) return '🇪🇸';
-  if (/flanders|vlaanderen|ardennes|huy|belgium|li[eè]ge/i.test(hay)) return '🇧🇪';
-  if (/gyeongnam|korea/i.test(hay)) return '🇰🇷';
-  if (/kyushu|japan/i.test(hay)) return '🇯🇵';
-  if (/cro[\s-]*race|croatia/i.test(hay)) return '🇭🇷';
-  if (/poyang|china|jiangxi/i.test(hay)) return '🇨🇳';
-  if (/poland|pologne/i.test(hay)) return '🇵🇱';
-  if (/norway|arctic/i.test(hay)) return '🇳🇴';
-  if (/australia|surf[\s-]*coast/i.test(hay)) return '🇦🇺';
-  return '🏆';
 }
 
 function inferRecommendedDivisionForTour(tour: StageRaceDefinition): TourDivision {
@@ -147,6 +132,7 @@ export function parseShippedJsonPayloads(
 
         const normalizedTour: StageRaceDefinition = {
           ...tour,
+          badgeEmoji: getTourBadgeEmoji(tour),
           stages: tour.stages.map((st, idx) => ({
             ...st,
             stageNumber: idx + 1,
@@ -199,7 +185,7 @@ export function parseShippedJsonPayloads(
   const stageRacePresets: ShippedStageRacePresetEntry[] = stageRaces.map((tour) => ({
     id: tour.id,
     shortLabel: `${tour.name} (${tour.stages.length} ${tour.stages.length === 1 ? 'Stage' : 'Stages'})`,
-    badgeEmoji: inferBadgeEmojiForTour(tour),
+    badgeEmoji: getTourBadgeEmoji(tour),
     description: tour.description || `${tour.stages.length}-stage tour`,
     recommendedDivision: inferRecommendedDivisionForTour(tour),
     preset: tour,

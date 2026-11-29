@@ -66,10 +66,16 @@ export function compactStageRaceForStorage(tour: StageRaceDefinition): StageRace
     })
   );
 
+  const cleanedBadge =
+    typeof tour.badgeEmoji === 'string' && tour.badgeEmoji.trim().length > 0
+      ? tour.badgeEmoji.trim()
+      : undefined;
+
   return {
     ...tour,
     name: cleanedName,
     description: cleanedDesc,
+    badgeEmoji: cleanedBadge,
     stages: compactedStages,
     isCustom: true,
     updatedAt: tour.updatedAt ?? Date.now(),

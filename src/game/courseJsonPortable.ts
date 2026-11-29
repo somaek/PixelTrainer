@@ -314,6 +314,9 @@ export function prepareStageRaceForExport(tour: StageRaceDefinition): StageRaceD
       typeof tour.description === 'string' && tour.description.trim()
         ? tour.description.trim()
         : `${stages.length}-stage custom tour`,
+    ...(typeof tour.badgeEmoji === 'string' && tour.badgeEmoji.trim()
+      ? { badgeEmoji: tour.badgeEmoji.trim() }
+      : {}),
     stages,
   };
 }

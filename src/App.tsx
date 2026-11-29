@@ -11,6 +11,7 @@ import {
   CourseRoute,
   DifficultyLevel,
   GroupRideSelection,
+  IntervalsCurveWindow,
   NeutralPaceCarState,
   PelotonGroup,
   RaceCommentary,
@@ -29,6 +30,25 @@ import {
   TrainerRaceRecord,
   UserPowerProfile,
 } from './game/types.ts';
+import {
+  type FitBackupRideMode,
+  type FitBackupSummaryRecord,
+  buildIntervalsActivityMetadata,
+  deleteFitBackup,
+  getFitBackupById,
+  listFitBackups,
+  saveFitBackupToVault,
+  subscribeFitBackups,
+  updateFitBackupUploadState,
+} from './game/fitBackupVault.ts';
+import {
+  type IntervalsStatus,
+  connectIntervalsOAuth,
+  disconnectIntervals,
+  fetchIntervalsEstimates,
+  fetchIntervalsStatus,
+  uploadFitToIntervals,
+} from './game/intervalsClient.ts';
 import {
   createInactiveNeutralPaceCar,
   createNeutralPaceCar,
@@ -113,6 +133,12 @@ import { soundManager } from './game/audio.ts';
 import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
 import { RaceHudOverlays } from './components/RaceHudOverlays.tsx';
 import { TargetWattageMeterHud } from './components/TargetWattageMeterHud.tsx';
+import { ChassePatateMeterHud } from './components/ChassePatateMeterHud.tsx';
+import {
+  ChassePatateSessionState,
+  createInitialChassePatateSession,
+  stepChassePatateSession,
+} from './game/chassePatate.ts';
 import { BreakawayCoopBanner } from './components/BreakawayCoopBanner.tsx';
 import {
   BreakawayCoopSessionState,
@@ -136,6 +162,7 @@ import { RouteEditorModal } from './components/RouteEditorModal.tsx';
 import { RiderSelectModal } from './components/RiderSelectModal.tsx';
 import { TitleHomeScreen } from './components/TitleHomeScreen.tsx';
 import { PlayerGuideModal } from './components/PlayerGuideModal.tsx';
+import { PrivacyPolicyModal } from './components/PrivacyPolicyModal.tsx';
 import {
   CloudSyncModal,
   CloudSyncStatusState,
@@ -161,6 +188,7 @@ import {
 import { RouteSelectStepModal } from './components/RouteSelectStepModal.tsx';
 import { RaceConditionsModal } from './components/RaceConditionsModal.tsx';
 import { StageRaceEditorModal } from './components/StageRaceEditorModal.tsx';
+import { getTourBadgeEmoji } from './game/tourBadges.ts';
 import {
   deleteSavedStageRace,
   isOfficialStageRacePresetId,
@@ -187,6 +215,7 @@ import {
   computeSmoothedPower,
   loadUserPowerProfile,
   PowerSample,
+  sanitizeUserPowerProfile,
   saveUserPowerProfile,
   scaleRealWattsToPro,
 } from './game/powerScaling.ts';
@@ -216,7 +245,10 @@ import {
   assignHiddenAiJobsToPeloton,
 } from './game/stageTactics.ts';
 import {
+  AutonomousDsControllerState,
+  createInitialAutonomousDsState,
   evaluatePlayerDomestiqueDsOrder,
+  stepAutonomousDomestiqueDsOrder,
 } from './game/domestiqueOrders.ts';
 import {
   MANUAL_WATTS_KEYBOARD_NUDGE,
@@ -430,6 +462,7 @@ export default function App() {
   const [isSavedRidesModalOpen, setIsSavedRidesModalOpen] = useState<boolean>(false);
   const [isRaceHistoryOpen, setIsRaceHistoryOpen] = useState<boolean>(false);
   const [isPlayerGuideOpen, setIsPlayerGuideOpen] = useState<boolean>(false);
+  const [isPrivacyPolicyOpen, setIsPrivacyPolicyOpen] = useState<boolean>(false);
   const [isCloudSyncModalOpen, setIsCloudSyncModalOpen] = useState<boolean>(false);
   const [cloudUser, setCloudUser] = useState<GoogleAccountProfile | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatusState>(() =>
@@ -475,6 +508,9 @@ export default function App() {
   const [difficulty, setDifficulty] = useState<DifficultyLevel>('normal');
   const [playerTeamOrder, setPlayerTeamOrder] = useState<TeamOrder>('sit-in');
   const playerTeamOrderRef = useRef<TeamOrder>('sit-in');
+  const autonomousDsStateRef = useRef<AutonomousDsControllerState>(
+    createInitialAutonomousDsState('sit-in')
+  );
   const [groupRidePullDurationSec, setGroupRidePullDurationSec] = useState<number>(
     GROUP_RIDE_PULL_DURATION_SEC
   );
@@ -677,13 +713,57 @@ export default function App() {
   );
   const [isTrainerSetupOpen, setIsTrainerSetupOpen] = useState<boolean>(false);
 
-  // 1Hz Garmin FIT Activity Recorder + localStorage Backup Recovery
+  // 1Hz Garmin FIT Activity Recorder + localStorage Backup Recovery + Rolling 5-FIT Vault
   const fitRecorderRef = useRef<FitRecorder>(new FitRecorder());
   const lastFitBackupFlushSecRef = useRef<number>(0);
   const [fitSummary, setFitSummary] = useState<FitSummaryStats>(() =>
     fitRecorderRef.current.getSummary()
   );
   const [savedFitBackup, setSavedFitBackup] = useState(() => loadFitBackupFromStorage());
+  const [fitBackups, setFitBackups] = useState<FitBackupSummaryRecord[]>([]);
+  const [activeFitBackupId, setActiveFitBackupId] = useState<string | null>(null);
+  const [uploadingBackupId, setUploadingBackupId] = useState<string | null>(null);
+
+  // Intervals.icu OAuth & Performance Sync State
+  const [intervalsStatus, setIntervalsStatus] = useState<IntervalsStatus>({
+    available: false,
+    configured: false,
+    connected: false,
+    athlete: null,
+    callbackUrl: null,
+  });
+  const [isSyncingIntervals, setIsSyncingIntervals] = useState<boolean>(false);
+  const [intervalsFeedback, setIntervalsFeedback] = useState<{
+    error?: string | null;
+    warnings?: string[];
+  }>({});
+
+  const refreshFitBackups = useCallback(async () => {
+    try {
+      const items = await listFitBackups();
+      setFitBackups(items);
+    } catch {
+      // Ignore vault read failures
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshFitBackups();
+    const unsubscribe = subscribeFitBackups(() => {
+      void refreshFitBackups();
+    });
+    return unsubscribe;
+  }, [refreshFitBackups]);
+
+  const refreshIntervalsStatus = useCallback(async () => {
+    const status = await fetchIntervalsStatus();
+    setIntervalsStatus(status);
+    return status;
+  }, []);
+
+  useEffect(() => {
+    void refreshIntervalsStatus();
+  }, [refreshIntervalsStatus]);
 
   const startFitRecordingForRide = useCallback((route: CourseRoute, riderName: string) => {
     fitRecorderRef.current.start({
@@ -696,6 +776,7 @@ export default function App() {
       bleState: bleStateRef.current,
     });
     lastFitBackupFlushSecRef.current = 0;
+    setActiveFitBackupId(null);
     setFitSummary(fitRecorderRef.current.getSummary());
     void resolveRouteGpxTrackPoints(route).then((pts) => {
       if (pts && pts.length >= 2) {
@@ -1344,6 +1425,12 @@ export default function App() {
   const breakawayCoopSessionRef = useRef<BreakawayCoopSessionState>(
     createInitialBreakawayCoopSession()
   );
+  const [chassePatateSession, setChassePatateSession] = useState<ChassePatateSessionState>(() =>
+    createInitialChassePatateSession()
+  );
+  const chassePatateSessionRef = useRef<ChassePatateSessionState>(
+    createInitialChassePatateSession()
+  );
 
   const pushSimCommentary = useCallback((item: RaceCommentary, syncState = false) => {
     simRef.current.commentary.push(item);
@@ -1498,6 +1585,7 @@ export default function App() {
         applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
         setPlayerTeamOrder('sit-in');
         playerTeamOrderRef.current = 'sit-in';
+        autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else if (makeup === 'world-championships') {
         const clampedWorldSize = clampWorldChampionshipsPelotonSize(
           customSel?.worldChampPelotonSize ?? size,
@@ -1521,6 +1609,7 @@ export default function App() {
         applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
         setPlayerTeamOrder('sit-in');
         playerTeamOrderRef.current = 'sit-in';
+        autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else if (makeup === 'group-ride') {
         const resolvedGroupSel =
           groupSel ||
@@ -1536,6 +1625,7 @@ export default function App() {
         });
         setPlayerTeamOrder(GROUP_RIDE_DEFAULT_ORDER);
         playerTeamOrderRef.current = GROUP_RIDE_DEFAULT_ORDER;
+        autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else {
         initial = createConfiguredPeloton({
           playerRiderId: riderId,
@@ -1651,6 +1741,9 @@ export default function App() {
       const resetBreakawaySession = createInitialBreakawayCoopSession();
       breakawayCoopSessionRef.current = resetBreakawaySession;
       setBreakawayCoopSession(resetBreakawaySession);
+      const resetChassePatate = createInitialChassePatateSession();
+      chassePatateSessionRef.current = resetChassePatate;
+      setChassePatateSession(resetChassePatate);
 
       setPlayerState({ ...player });
       setAllRidersState([...initial]);
@@ -1739,6 +1832,7 @@ export default function App() {
 
         setPlayerTeamOrder(snap.playerTeamOrder);
         playerTeamOrderRef.current = snap.playerTeamOrder;
+        autonomousDsStateRef.current = createInitialAutonomousDsState(snap.playerTeamOrder);
 
         const restoredPaceCar = createNeutralPaceCar(restoredRiders, route.totalDistanceKm);
         const resumeTourAnnouncement: RaceCommentary = {
@@ -1789,6 +1883,9 @@ export default function App() {
         const resetBreakawaySession = createInitialBreakawayCoopSession();
         breakawayCoopSessionRef.current = resetBreakawaySession;
         setBreakawayCoopSession(resetBreakawaySession);
+        const resetChassePatate = createInitialChassePatateSession();
+        chassePatateSessionRef.current = resetChassePatate;
+        setChassePatateSession(resetChassePatate);
         if (isTrainerConnectedOnResume) {
           player.wPrimeBal = player.wPrimeMax;
           player.glycogenPercent = 100;
@@ -1865,6 +1962,7 @@ export default function App() {
 
       setPlayerTeamOrder('sit-in');
       playerTeamOrderRef.current = 'sit-in';
+      autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
 
       const player = initialRiders.find((r) => r.isPlayer) || initialRiders[0];
       const initialGroups = partitionPelotonGroups(initialRiders, []);
@@ -1895,6 +1993,9 @@ export default function App() {
       const resetBreakawaySession = createInitialBreakawayCoopSession();
       breakawayCoopSessionRef.current = resetBreakawaySession;
       setBreakawayCoopSession(resetBreakawaySession);
+      const resetChassePatate = createInitialChassePatateSession();
+      chassePatateSessionRef.current = resetChassePatate;
+      setChassePatateSession(resetChassePatate);
 
       const komCount = banners.filter((b) => b.type === 'kom').length;
       const sprintCount = banners.filter((b) => b.type === 'sprint').length;
@@ -2316,6 +2417,16 @@ export default function App() {
     flushFitBackupToStorage();
     const latestFit = fitRecorderRef.current.getSummary();
     setFitSummary(latestFit);
+    const stageFitSession = fitRecorderRef.current.getSession();
+    if (stageFitSession && stageFitSession.records.length > 0) {
+      void saveFitBackupToVault({
+        session: stageFitSession,
+        rideMode: 'stage_race',
+        summary: latestFit,
+      }).then((archived) => {
+        if (archived) setActiveFitBackupId(archived.id);
+      });
+    }
 
     if (shouldLogStage && playerRider) {
       const stageHistoryId = `${resolvedTourRunId}-stage-${stageResult.stageNumber}`;
@@ -2535,6 +2646,7 @@ export default function App() {
 
       setPlayerTeamOrder(ride.snapshot.playerTeamOrder);
       playerTeamOrderRef.current = ride.snapshot.playerTeamOrder;
+      autonomousDsStateRef.current = createInitialAutonomousDsState(ride.snapshot.playerTeamOrder);
 
       const isTraining = ride.kind === 'training-ride' || ride.makeup === 'group-ride';
       const restoredPaceCar = isTraining
@@ -2593,6 +2705,9 @@ export default function App() {
       const resetBreakawaySession = createInitialBreakawayCoopSession();
       breakawayCoopSessionRef.current = resetBreakawaySession;
       setBreakawayCoopSession(resetBreakawaySession);
+      const resetChassePatate = createInitialChassePatateSession();
+      chassePatateSessionRef.current = resetChassePatate;
+      setChassePatateSession(resetChassePatate);
       if (isTrainerConnectedOnResume) {
         player.wPrimeBal = player.wPrimeMax;
         player.glycogenPercent = 100;
@@ -2888,16 +3003,49 @@ export default function App() {
     );
   }, [flushFitBackupToStorage, pushSimCommentary]);
 
+  const resolveCurrentFitRideMode = useCallback((): FitBackupRideMode => {
+    if (activeTourSaveRef.current) return 'stage_race';
+    const player = simRef.current.riders.find((r) => r.isPlayer);
+    if (activeRideMakeupRef.current === 'group-ride' || (player && isGroupRideRider(player))) {
+      return 'group_ride';
+    }
+    return 'single_race';
+  }, []);
+
+  const archiveActiveFitToVault = useCallback(
+    async (
+      overrideMode?: FitBackupRideMode,
+      precompiled?: { bytes: Uint8Array; filename: string }
+    ): Promise<FitBackupSummaryRecord | null> => {
+      const session = fitRecorderRef.current.getSession();
+      if (!session || session.records.length === 0) return null;
+      const summary = fitRecorderRef.current.getSummary();
+      const archived = await saveFitBackupToVault({
+        session,
+        rideMode: overrideMode ?? resolveCurrentFitRideMode(),
+        bytes: precompiled?.bytes,
+        filename: precompiled?.filename,
+        summary,
+      });
+      if (archived) {
+        setActiveFitBackupId(archived.id);
+      }
+      return archived;
+    },
+    [resolveCurrentFitRideMode]
+  );
+
   const handleDownloadActiveFit = useCallback((): string | null => {
     const exported = fitRecorderRef.current.exportFitBinary();
     if (!exported) return null;
     triggerFitFileDownload(exported.bytes, exported.filename);
+    void archiveActiveFitToVault(undefined, exported);
     if (gameState === 'gameover') {
       clearFitBackupFromStorage();
       setSavedFitBackup(null);
     }
     return exported.filename;
-  }, [gameState]);
+  }, [archiveActiveFitToVault, gameState]);
 
   const handleDownloadBackupFit = useCallback((): string | null => {
     const backup = savedFitBackup || loadFitBackupFromStorage();
@@ -2905,6 +3053,12 @@ export default function App() {
     const bytes = encodeFitSessionToBytes(backup);
     const filename = buildFitFilename(backup.routeName, backup.startTimestampMs);
     triggerFitFileDownload(bytes, filename);
+    void saveFitBackupToVault({
+      session: backup,
+      rideMode: 'recovered',
+      bytes,
+      filename,
+    });
     return filename;
   }, [savedFitBackup]);
 
@@ -2912,6 +3066,144 @@ export default function App() {
     clearFitBackupFromStorage();
     setSavedFitBackup(null);
   }, []);
+
+  const handleConnectIntervals = useCallback(async (): Promise<boolean> => {
+    setIntervalsFeedback({});
+    try {
+      await connectIntervalsOAuth();
+      const status = await refreshIntervalsStatus();
+      return status.connected;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not connect to Intervals.icu.';
+      setIntervalsFeedback({ error: msg });
+      await refreshIntervalsStatus();
+      return false;
+    }
+  }, [refreshIntervalsStatus]);
+
+  const handleDisconnectIntervals = useCallback(async (): Promise<void> => {
+    setIntervalsFeedback({});
+    await disconnectIntervals();
+    await refreshIntervalsStatus();
+  }, [refreshIntervalsStatus]);
+
+  const handleSyncIntervalsEstimates = useCallback(
+    async (windowRange: IntervalsCurveWindow): Promise<void> => {
+      setIsSyncingIntervals(true);
+      setIntervalsFeedback({});
+      try {
+        const res = await fetchIntervalsEstimates(windowRange);
+        const cur = userPowerProfileRef.current;
+
+        const nextCp = res.eFtpWatts ?? cur.userCpWatts;
+        const nextSprint = Math.max(nextCp + 50, res.pMaxWatts ?? cur.userMaxSprintWatts);
+        const nextWPrime = res.wPrimeJoules ?? cur.userWPrimeJoules;
+
+        const updatedProfile = sanitizeUserPowerProfile({
+          ...cur,
+          enabled: true,
+          userCpWatts: nextCp,
+          userMaxSprintWatts: nextSprint,
+          ...(nextWPrime !== undefined ? { userWPrimeJoules: nextWPrime } : {}),
+          intervalsEstimate: {
+            window: res.window,
+            eFtpWatts: res.eFtpWatts,
+            wPrimeJoules: res.wPrimeJoules,
+            pMaxWatts: res.pMaxWatts,
+            modelType: res.modelType ?? undefined,
+            syncedAt: res.syncedAt,
+          },
+        });
+
+        handleUpdateUserPowerProfile(updatedProfile);
+        setIntervalsFeedback({
+          error: null,
+          warnings: res.warnings,
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not pull performance estimates from Intervals.icu.';
+        setIntervalsFeedback({ error: msg });
+        await refreshIntervalsStatus();
+      } finally {
+        setIsSyncingIntervals(false);
+      }
+    },
+    [handleUpdateUserPowerProfile, refreshIntervalsStatus]
+  );
+
+  const handleDownloadFitBackupById = useCallback((backupId: string) => {
+    void getFitBackupById(backupId).then((record) => {
+      if (!record || record.bytes.byteLength === 0) return;
+      soundManager.playClick();
+      triggerFitFileDownload(record.bytes, record.filename);
+    });
+  }, []);
+
+  const handleDeleteFitBackupById = useCallback(
+    (backupId: string) => {
+      soundManager.playClick();
+      void deleteFitBackup(backupId).then(() => {
+        if (activeFitBackupId === backupId) {
+          setActiveFitBackupId(null);
+        }
+      });
+    },
+    [activeFitBackupId]
+  );
+
+  const handleUploadFitBackupById = useCallback(
+    async (backupId: string): Promise<void> => {
+      if (uploadingBackupId) return;
+      const record = await getFitBackupById(backupId);
+      if (!record || record.bytes.byteLength < 14) return;
+
+      setUploadingBackupId(backupId);
+      try {
+        const meta = buildIntervalsActivityMetadata(record);
+        const result = await uploadFitToIntervals({
+          bytes: record.bytes,
+          filename: record.filename,
+          name: meta.name,
+          description: meta.description,
+          externalId: meta.externalId,
+        });
+        await updateFitBackupUploadState(backupId, {
+          intervalsUploadStatus: 'uploaded',
+          intervalsActivityId: result.activityId ?? undefined,
+          intervalsActivityUrl: result.activityUrl,
+          intervalsUploadedAt: Date.now(),
+          intervalsLastError: undefined,
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Upload to Intervals.icu failed.';
+        await updateFitBackupUploadState(backupId, {
+          intervalsUploadStatus: 'error',
+          intervalsLastError: msg,
+        });
+        await refreshIntervalsStatus();
+      } finally {
+        setUploadingBackupId(null);
+      }
+    },
+    [refreshIntervalsStatus, uploadingBackupId]
+  );
+
+  const handleUploadActiveFitToIntervals = useCallback(() => {
+    void (async () => {
+      const archived = await archiveActiveFitToVault();
+      const targetId = archived?.id ?? activeFitBackupId;
+      if (!targetId) return;
+      await handleUploadFitBackupById(targetId);
+    })();
+  }, [activeFitBackupId, archiveActiveFitToVault, handleUploadFitBackupById]);
+
+  const activeFitBackupRecord = activeFitBackupId
+    ? fitBackups.find((b) => b.id === activeFitBackupId) ?? null
+    : null;
 
   const handleYellToPull = useCallback(() => {
     if (isGroupRideField(simRef.current.riders)) return;
@@ -3074,6 +3366,7 @@ export default function App() {
           !isSavedRidesModalOpen &&
           !isRaceHistoryOpen &&
           !isPlayerGuideOpen &&
+          !isPrivacyPolicyOpen &&
           !isCloudSyncModalOpen &&
           !isRouteEditorOpen &&
           !isStandaloneRosterOpen &&
@@ -3179,6 +3472,7 @@ export default function App() {
     isSavedRidesModalOpen,
     isRaceHistoryOpen,
     isPlayerGuideOpen,
+    isPrivacyPolicyOpen,
     isCloudSyncModalOpen,
     isRouteEditorOpen,
     isStandaloneRosterOpen,
@@ -3290,6 +3584,81 @@ export default function App() {
             nextBreakawaySession.activeChoice !== prevBreakawaySession.activeChoice
           ) {
             setBreakawayCoopSession({ ...nextBreakawaySession });
+          }
+
+          const prevChassePatate = chassePatateSessionRef.current;
+          const nextChassePatate = stepChassePatateSession(prevChassePatate, {
+            player: simPlayerForCoop,
+            allRiders: riders,
+            groups,
+            isNeutralized: isNeutralizedNow,
+            isGroupRide: isGroupRideNow,
+            simDtSeconds: simDt,
+            realDtSeconds: stepPlan.subSteps > 0 ? realFrameDt / stepPlan.subSteps : 0,
+          });
+          chassePatateSessionRef.current = nextChassePatate;
+          if (nextChassePatate.justActivated || nextChassePatate.justResolved) {
+            if (nextChassePatate.radioMessage && simPlayerForCoop) {
+              pushSimCommentary(
+                {
+                  id: `chasse-patate-${nextChassePatate.justActivated ? 'start' : 'end'}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: simPlayerForCoop.distance / 1000,
+                  message: nextChassePatate.radioMessage,
+                  importance: nextChassePatate.radioImportance,
+                },
+                true
+              );
+            }
+            if (nextChassePatate.justActivated) {
+              soundManager.playClick();
+            } else if (nextChassePatate.outcome === 'caught-front') {
+              soundManager.playAttackChime();
+            } else {
+              soundManager.playClick();
+            }
+            setChassePatateSession({ ...nextChassePatate });
+          } else if (nextChassePatate.visible !== prevChassePatate.visible) {
+            setChassePatateSession({ ...nextChassePatate });
+          }
+          if (
+            !isGroupRideNow &&
+            simPlayerForCoop &&
+            simPlayerForCoop.raceMode === 'team' &&
+            simPlayerForCoop.teamRole === 'domestique' &&
+            !simPlayerForCoop.hasFinished
+          ) {
+            const dsOrderStep = stepAutonomousDomestiqueDsOrder({
+              state: autonomousDsStateRef.current,
+              player: simPlayerForCoop,
+              allRiders: riders,
+              groups,
+              elapsedSeconds: simRef.current.elapsedSeconds,
+              totalDistanceKm: liveRoute.totalDistanceKm,
+              stageProfile: analyzeStageProfile(liveRoute),
+              routeBanners,
+              isNeutralized: isNeutralizedNow,
+            });
+            autonomousDsStateRef.current = dsOrderStep.nextState;
+            if (dsOrderStep.changed) {
+              playerTeamOrderRef.current = dsOrderStep.order;
+              setPlayerTeamOrder(dsOrderStep.order);
+              if (dsOrderStep.radioMessage) {
+                pushSimCommentary(
+                  {
+                    id: `ds-order-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                    timestampSec: simRef.current.elapsedSeconds,
+                    distanceKm: simPlayerForCoop.distance / 1000,
+                    message: dsOrderStep.radioMessage,
+                    importance: dsOrderStep.radioImportance || 'normal',
+                  },
+                  true
+                );
+                if (dsOrderStep.order === 'chase' || dsOrderStep.radioImportance === 'attack') {
+                  soundManager.playClick();
+                }
+              }
+            }
           }
           const wasGroupRideRegroup =
             isGroupRideNow && Boolean(riders[0]?.groupRideRegroupActive);
@@ -4083,6 +4452,7 @@ export default function App() {
               flushFitBackupToStorage();
               const latestFit = fitRecorderRef.current.getSummary();
               setFitSummary(latestFit);
+              void archiveActiveFitToVault();
               recordCompletedSingleRaceIfTrainer(latestFit);
               setGameState('gameover');
             }
@@ -4122,6 +4492,13 @@ export default function App() {
               prev.hasPullingDomestique === cur.hasPullingDomestique &&
               Math.ceil(prev.bannerRemainingSec) === Math.ceil(cur.bannerRemainingSec)
             ) {
+              return prev;
+            }
+            return { ...cur };
+          });
+          setChassePatateSession((prev) => {
+            const cur = chassePatateSessionRef.current;
+            if (!prev.visible && !cur.visible && prev.phase === cur.phase) {
               return prev;
             }
             return { ...cur };
@@ -4277,7 +4654,7 @@ export default function App() {
                 </span>
                 {activeTourSave && (
                   <span className="text-[11px] bg-[#FFD700] text-[#121824] border border-[#070B14] px-1.5 py-0.5 font-bold">
-                    🏆 STAGE {Math.min(activeTourSave.currentStageIndex + 1, activeTourSave.tour.stages.length)}/{activeTourSave.tour.stages.length} · {activeTourSave.tour.name}
+                    {getTourBadgeEmoji(activeTourSave.tour)} STAGE {Math.min(activeTourSave.currentStageIndex + 1, activeTourSave.tour.stages.length)}/{activeTourSave.tour.stages.length} · {activeTourSave.tour.name}
                   </span>
                 )}
               </div>
@@ -4617,7 +4994,9 @@ export default function App() {
                       onDismiss={handleDismissBreakawayCoopBanner}
                     />
 
-                    {(() => {
+                    {chassePatateSession.visible ? (
+                      <ChassePatateMeterHud session={chassePatateSession} />
+                    ) : (() => {
                       const activePlayerForMeter =
                         allRidersState.find((r) => r.isPlayer) || playerState;
                       const dsOrderForMeter =
@@ -4856,6 +5235,7 @@ export default function App() {
                               flushFitBackupToStorage();
                               const latestFit = fitRecorderRef.current.getSummary();
                               setFitSummary(latestFit);
+                              void archiveActiveFitToVault();
                               recordCompletedSingleRaceIfTrainer(latestFit);
                               setGameState('gameover');
                             }
@@ -4877,6 +5257,7 @@ export default function App() {
                             }
                             flushFitBackupToStorage();
                             setFitSummary(fitRecorderRef.current.getSummary());
+                            void archiveActiveFitToVault('group_ride');
                             setGameState('gameover');
                           }}
                           className="pixel-btn bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] px-2 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
@@ -5191,6 +5572,7 @@ export default function App() {
               onOpenSavedRides={() => setIsSavedRidesModalOpen(true)}
               savedEventsCount={activeSavedToursCount + savedSingleRides.length}
               hasUnsavedFitBackup={Boolean(savedFitBackup && savedFitBackup.records.length >= 2)}
+              recentFitBackupsCount={fitBackups.length}
               onOpenRoutes={() => setIsStandaloneRouteSelectOpen(true)}
               onOpenRiders={() => setIsStandaloneRosterOpen(true)}
               onOpenRiderDatabase={() => setIsRiderDatabaseModalOpen(true)}
@@ -5202,6 +5584,7 @@ export default function App() {
               onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
               onOpenRaceHistory={() => handleOpenRaceHistory()}
               onOpenPlayerGuide={() => setIsPlayerGuideOpen(true)}
+              onOpenPrivacyPolicy={() => setIsPrivacyPolicyOpen(true)}
               trainerHistoryCount={careerSummary.totalRaces}
               trainerHistoryWins={careerSummary.wins}
               cloudUser={cloudUser}
@@ -5218,6 +5601,12 @@ export default function App() {
       <PlayerGuideModal
         isOpen={isPlayerGuideOpen}
         onClose={() => setIsPlayerGuideOpen(false)}
+      />
+
+      {/* In-App Privacy Policy Modal */}
+      <PrivacyPolicyModal
+        isOpen={isPrivacyPolicyOpen}
+        onClose={() => setIsPrivacyPolicyOpen(false)}
       />
 
       {/* Google Drive Cloud Save & Conflict Resolution Modal */}
@@ -5250,6 +5639,17 @@ export default function App() {
         onDeleteRecord={handleDeleteRaceHistoryRecord}
         onImportJsonText={handleImportRaceHistoryJson}
         onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+        fitBackups={fitBackups}
+        intervalsStatus={intervalsStatus}
+        uploadingBackupId={uploadingBackupId}
+        onDownloadFitBackup={handleDownloadFitBackupById}
+        onUploadFitBackup={(id) => {
+          void handleUploadFitBackupById(id);
+        }}
+        onConnectIntervals={() => {
+          void handleConnectIntervals();
+        }}
+        onDeleteFitBackup={handleDeleteFitBackupById}
         onClose={() => {
           setIsRaceHistoryOpen(false);
           setRaceHistoryInitialRecordId(null);
@@ -5288,6 +5688,17 @@ export default function App() {
         }
         onDownloadRecoverableFit={handleDownloadBackupFit}
         onDismissRecoverableFit={handleDismissBackupFit}
+        fitBackups={fitBackups}
+        intervalsStatus={intervalsStatus}
+        uploadingBackupId={uploadingBackupId}
+        onDownloadFitBackup={handleDownloadFitBackupById}
+        onUploadFitBackup={(id) => {
+          void handleUploadFitBackupById(id);
+        }}
+        onConnectIntervals={() => {
+          void handleConnectIntervals();
+        }}
+        onDeleteFitBackup={handleDeleteFitBackupById}
         cloudUser={cloudUser}
         cloudSyncStatus={cloudSyncStatus}
         onGoogleSignIn={() => {
@@ -5971,6 +6382,12 @@ export default function App() {
         }
         virtualTrainerWatts={virtualTrainerWatts}
         onChangeVirtualTrainerWatts={handleChangeVirtualTrainerWatts}
+        intervalsStatus={intervalsStatus}
+        isSyncingIntervals={isSyncingIntervals}
+        intervalsFeedback={intervalsFeedback}
+        onConnectIntervals={handleConnectIntervals}
+        onDisconnectIntervals={handleDisconnectIntervals}
+        onSyncIntervalsEstimates={handleSyncIntervalsEstimates}
       />
 
       {/* Standalone Routes Directory & Preview Modal */}
@@ -6063,6 +6480,15 @@ export default function App() {
           }
           fitSummary={fitSummary}
           onDownloadFit={handleDownloadActiveFit}
+          intervalsStatus={intervalsStatus}
+          activeFitBackup={activeFitBackupRecord}
+          isUploadingFitToIntervals={Boolean(
+            uploadingBackupId && activeFitBackupId && uploadingBackupId === activeFitBackupId
+          )}
+          onUploadActiveFitToIntervals={handleUploadActiveFitToIntervals}
+          onConnectIntervals={() => {
+            void handleConnectIntervals();
+          }}
           onReturnToTitle={() => {
             flushFitBackupToStorage();
             activeTourSaveRef.current = null;
@@ -6086,6 +6512,15 @@ export default function App() {
           onSaveAndExitToTitle={handleSaveAndExitTour}
           fitSummary={fitSummary}
           onDownloadFit={handleDownloadActiveFit}
+          intervalsStatus={intervalsStatus}
+          activeFitBackup={activeFitBackupRecord}
+          isUploadingFitToIntervals={Boolean(
+            uploadingBackupId && activeFitBackupId && uploadingBackupId === activeFitBackupId
+          )}
+          onUploadActiveFitToIntervals={handleUploadActiveFitToIntervals}
+          onConnectIntervals={() => {
+            void handleConnectIntervals();
+          }}
           trainerHistoryReceipt={latestHistoryReceipt}
           onOpenRaceHistory={handleOpenRaceHistory}
           onOpenStageRaceEditor={() => {
@@ -6134,6 +6569,15 @@ export default function App() {
           finishers={finishersState}
           fitSummary={fitSummary}
           onDownloadFit={handleDownloadActiveFit}
+          intervalsStatus={intervalsStatus}
+          activeFitBackup={activeFitBackupRecord}
+          isUploadingFitToIntervals={Boolean(
+            uploadingBackupId && activeFitBackupId && uploadingBackupId === activeFitBackupId
+          )}
+          onUploadActiveFitToIntervals={handleUploadActiveFitToIntervals}
+          onConnectIntervals={() => {
+            void handleConnectIntervals();
+          }}
           trainerHistoryReceipt={latestHistoryReceipt}
           onOpenRaceHistory={handleOpenRaceHistory}
           onClose={() => setGameState('playing')}

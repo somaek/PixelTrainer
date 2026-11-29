@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { BookOpen, Cloud } from 'lucide-react';
+import { BookOpen, Cloud, Shield } from 'lucide-react';
 import {
   CloudSyncStatusState,
   GoogleAccountProfile,
@@ -36,6 +36,7 @@ interface TitleHomeScreenProps {
   onOpenSavedRides: () => void;
   savedEventsCount: number;
   hasUnsavedFitBackup?: boolean;
+  recentFitBackupsCount?: number;
   onOpenRoutes: () => void;
   onOpenRiders: () => void;
   onOpenRiderDatabase?: () => void;
@@ -47,6 +48,7 @@ interface TitleHomeScreenProps {
   onOpenTrainerSetup: () => void;
   onOpenRaceHistory: () => void;
   onOpenPlayerGuide?: () => void;
+  onOpenPrivacyPolicy?: () => void;
   trainerHistoryCount: number;
   trainerHistoryWins: number;
   cloudUser?: GoogleAccountProfile | null;
@@ -64,6 +66,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   onOpenSavedRides,
   savedEventsCount,
   hasUnsavedFitBackup = false,
+  recentFitBackupsCount = 0,
   onOpenRoutes,
   onOpenRiders,
   onOpenRiderDatabase,
@@ -75,6 +78,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   onOpenTrainerSetup,
   onOpenRaceHistory,
   onOpenPlayerGuide,
+  onOpenPrivacyPolicy,
   trainerHistoryCount,
   trainerHistoryWins,
   cloudUser = null,
@@ -103,22 +107,39 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
         <div className="racing-stripe-bar" />
 
         <div className="p-3.5 sm:p-5 relative">
-          {/* Top-right compact Player Guide button */}
-          {onOpenPlayerGuide && (
-            <div className="flex items-center justify-end mb-2 sm:mb-0 sm:absolute sm:top-4 sm:right-4 z-20">
-              <button
-                type="button"
-                data-testid="title-open-guide-btn"
-                title="Open the How to Play guide and keyboard shortcuts"
-                onClick={() => {
-                  soundManager.playClick();
-                  onOpenPlayerGuide();
-                }}
-                className="px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" aria-hidden="true" />
-                <span>How to Play</span>
-              </button>
+          {/* Top-right compact Player Guide & Privacy Policy stack */}
+          {(onOpenPlayerGuide || onOpenPrivacyPolicy) && (
+            <div className="flex flex-col items-end gap-1.5 mb-2 sm:mb-0 sm:absolute sm:top-4 sm:right-4 z-20">
+              {onOpenPlayerGuide && (
+                <button
+                  type="button"
+                  data-testid="title-open-guide-btn"
+                  title="Open the How to Play guide and keyboard shortcuts"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenPlayerGuide();
+                  }}
+                  className="px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" aria-hidden="true" />
+                  <span>How to Play</span>
+                </button>
+              )}
+              {onOpenPrivacyPolicy && (
+                <button
+                  type="button"
+                  data-testid="title-open-privacy-btn"
+                  title="Read the Chasse Patate Privacy Policy"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenPrivacyPolicy();
+                  }}
+                  className="px-2 py-0.5 text-slate-400 hover:text-[#00E5FF] font-mono text-[11px] underline underline-offset-2 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+                >
+                  <Shield className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>Privacy Policy</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -370,7 +391,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 onOpenSavedRides();
               }}
               className={`p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group ${
-                savedEventsCount > 0 || hasUnsavedFitBackup
+                savedEventsCount > 0 || hasUnsavedFitBackup || recentFitBackupsCount > 0
                   ? 'border-emerald-400/75 hover:border-emerald-400'
                   : 'border-[#3A4D73] hover:border-slate-300'
               }`}
@@ -379,13 +400,15 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 <div className="flex items-center justify-between mb-2">
                   <span
                     className={`font-pixel text-[10px] bg-[#121824] border px-1.5 py-0.5 font-bold uppercase ${
-                      savedEventsCount > 0 || hasUnsavedFitBackup
+                      savedEventsCount > 0 || hasUnsavedFitBackup || recentFitBackupsCount > 0
                         ? 'text-emerald-300 border-emerald-400/60'
                         : 'text-slate-300 border-[#3A4D73]'
                     }`}
                   >
                     {savedEventsCount > 0
                       ? `💾 ${savedEventsCount} SAVED`
+                      : recentFitBackupsCount > 0
+                      ? `💾 ${recentFitBackupsCount} FIT BACKUP${recentFitBackupsCount === 1 ? '' : 'S'}`
                       : hasUnsavedFitBackup
                       ? '💾 .FIT BACKUP'
                       : '💾 SAVED EVENTS'}
@@ -397,12 +420,20 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 </h2>
                 <p className="font-mono text-[13px] text-slate-300 leading-snug">
                   {savedEventsCount > 0
-                    ? `Resume ${savedEventsCount} saved stage race${savedEventsCount === 1 ? '' : 's'} or mid-ride event${savedEventsCount === 1 ? '' : 's'} right where you left off.`
-                    : 'Open saved Stage Races, Single Races, Training Rides, or recover a .FIT backup.'}
+                    ? `Resume ${savedEventsCount} saved stage race${savedEventsCount === 1 ? '' : 's'} or mid-ride event${savedEventsCount === 1 ? '' : 's'}, or manage your recent .FIT backups.`
+                    : recentFitBackupsCount > 0
+                    ? `Access your ${recentFitBackupsCount} recent .FIT ride backup${recentFitBackupsCount === 1 ? '' : 's'} to download or upload to Intervals.icu.`
+                    : 'Open saved Stage Races, Single Races, Training Rides, or access your 5 recent .FIT backups.'}
                 </p>
               </div>
               <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-emerald-300 font-bold">
-                <span>{savedEventsCount > 0 ? 'RESUME EVENT' : 'VIEW SAVES'}</span>
+                <span>
+                  {savedEventsCount > 0
+                    ? 'RESUME EVENT'
+                    : recentFitBackupsCount > 0
+                    ? 'VIEW FIT BACKUPS'
+                    : 'VIEW SAVES'}
+                </span>
                 <span className="text-base">→</span>
               </div>
             </button>

@@ -12,6 +12,7 @@ import {
   StageRaceTeamSelection,
   TourDivision,
 } from '../game/types.ts';
+import { getTourBadgeEmoji } from '../game/tourBadges.ts';
 import {
   calculateRiderRating,
   calculateSprintPower,
@@ -246,7 +247,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                 {tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} ★
               </div>
               <h2 className="font-pixel text-[18px] sm:text-[21px] text-[#FFD700] truncate">
-                {tour.name} · SQUAD &amp; RIVAL FIELD ({tour.stages.length} STAGES)
+                {getTourBadgeEmoji(tour)} {tour.name} · SQUAD &amp; RIVAL FIELD ({tour.stages.length} STAGES)
               </h2>
             </div>
 

@@ -16,6 +16,22 @@ import {
 } from '../game/trainerRaceHistory.ts';
 import { getCountryFlag } from '../game/roster.ts';
 import { soundManager } from '../game/audio.ts';
+import { RecentFitBackupsList } from './RecentFitBackupsList.tsx';
+import {
+  type FitBackupSummaryRecord,
+  MAX_FIT_BACKUPS,
+} from '../game/fitBackupVault.ts';
+import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import {
+  CheckCircle2,
+  CloudUpload,
+  Download,
+  ExternalLink,
+  HardDrive,
+  Link2,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
 
 interface TrainerRaceHistoryModalProps {
   isOpen: boolean;
@@ -31,9 +47,16 @@ interface TrainerRaceHistoryModalProps {
   };
   onOpenTrainerSetup?: () => void;
   onClose: () => void;
+  fitBackups?: FitBackupSummaryRecord[];
+  intervalsStatus?: IntervalsStatus;
+  uploadingBackupId?: string | null;
+  onDownloadFitBackup?: (backupId: string) => void;
+  onUploadFitBackup?: (backupId: string) => void;
+  onConnectIntervals?: () => void;
+  onDeleteFitBackup?: (backupId: string) => void;
 }
 
-type HistoryTab = 'palmares' | 'log' | 'prs' | 'trophies';
+type HistoryTab = 'palmares' | 'log' | 'prs' | 'trophies' | 'fit-backups';
 type KindFilter = 'all' | TrainerRaceEventKind;
 type DivisionFilter = 'all' | TourDivision;
 type ResultFilter = 'all' | 'wins' | 'podiums';
@@ -82,6 +105,13 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
   onImportJsonText,
   onOpenTrainerSetup,
   onClose,
+  fitBackups = [],
+  intervalsStatus,
+  uploadingBackupId = null,
+  onDownloadFitBackup,
+  onUploadFitBackup,
+  onConnectIntervals,
+  onDeleteFitBackup,
 }) => {
   const [activeTab, setActiveTab] = useState<HistoryTab>('palmares');
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(initialRecordId);
@@ -335,6 +365,7 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                     { id: 'log', label: `Race Log (${records.length})` },
                     { id: 'prs', label: `Course PRs (${coursePRs.length})` },
                     { id: 'trophies', label: `Trophy Cabinet (${trophies.totalHonoursCount})` },
+                    { id: 'fit-backups', label: `FIT Backups (${fitBackups.length}/${MAX_FIT_BACKUPS})` },
                   ] as Array<{ id: HistoryTab; label: string }>
                 ).map((tab) => {
                   const isActive = activeTab === tab.id;
@@ -396,8 +427,27 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
 
           {/* Scrollable Content Viewport */}
           <div className="flex-1 overflow-y-auto pr-1 min-h-0">
-            {/* EMPTY ZERO-STATE */}
-            {records.length === 0 && !selectedRecord ? (
+            {/* FIT BACKUPS TAB (accessible even when Trainer Race History is empty) */}
+            {!selectedRecord && activeTab === 'fit-backups' ? (
+              <div data-testid="history-fit-backups-panel" className="space-y-3">
+                {intervalsStatus &&
+                onDownloadFitBackup &&
+                onUploadFitBackup &&
+                onConnectIntervals &&
+                onDeleteFitBackup ? (
+                  <RecentFitBackupsList
+                    backups={fitBackups}
+                    intervalsStatus={intervalsStatus}
+                    uploadingBackupId={uploadingBackupId}
+                    onDownloadBackup={onDownloadFitBackup}
+                    onUploadBackup={onUploadFitBackup}
+                    onConnectIntervals={onConnectIntervals}
+                    onDeleteBackup={onDeleteFitBackup}
+                  />
+                ) : null}
+              </div>
+            ) : records.length === 0 && !selectedRecord ? (
+              /* EMPTY ZERO-STATE */
               <div
                 data-testid="history-empty-state"
                 className="p-8 sm:p-10 bg-[#121824] border-2 border-[#2C3B59] text-center space-y-4"
@@ -490,6 +540,95 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                     </div>
                   </div>
                 </div>
+
+                {/* Matching Recent FIT File Backup Bar (when among the 5 newest backups) */}
+                {(() => {
+                  const matchingBackup = fitBackups.find((b) => {
+                    const timeDeltaMs = Math.abs(b.createdAt - selectedRecord.completedAt);
+                    const sameRoute =
+                      b.routeName.toLowerCase().includes(selectedRecord.courseName.toLowerCase()) ||
+                      selectedRecord.courseName.toLowerCase().includes(b.routeName.toLowerCase());
+                    return timeDeltaMs <= 2 * 60 * 60 * 1000 && sameRoute;
+                  });
+                  if (!matchingBackup || !onDownloadFitBackup || !onUploadFitBackup) return null;
+                  const isUploading = uploadingBackupId === matchingBackup.id;
+                  const isUploaded = matchingBackup.intervalsUploadStatus === 'uploaded';
+                  const isError = matchingBackup.intervalsUploadStatus === 'error';
+
+                  return (
+                    <div className="bg-[#0B0F1A] border border-[#2C3B59] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 font-mono text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <HardDrive className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <span className="text-slate-200 font-bold truncate">
+                          Local .FIT Backup Ready
+                        </span>
+                        {isUploaded && (
+                          <span className="inline-flex items-center gap-1 text-emerald-400 text-[11px]">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Uploaded</span>
+                            {matchingBackup.intervalsActivityUrl && (
+                              <a
+                                href={matchingBackup.intervalsActivityUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 text-cyan-300 underline"
+                              >
+                                View <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onDownloadFitBackup(matchingBackup.id)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#1A2234] hover:bg-[#232F46] text-slate-200 border border-[#2C3B59] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>Download .FIT</span>
+                        </button>
+                        {intervalsStatus?.available &&
+                          (intervalsStatus.connected ? (
+                            <button
+                              type="button"
+                              disabled={isUploading}
+                              onClick={() => onUploadFitBackup(matchingBackup.id)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-cyan-950/70 hover:bg-cyan-900/80 text-cyan-200 border border-cyan-500/70 font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                            >
+                              {isUploading ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : isError ? (
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              ) : (
+                                <CloudUpload className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {isUploading
+                                  ? 'Uploading...'
+                                  : isUploaded
+                                  ? 'Re-upload'
+                                  : isError
+                                  ? 'Retry Intervals.icu'
+                                  : 'Upload to Intervals.icu'}
+                              </span>
+                            </button>
+                          ) : (
+                            onConnectIntervals && (
+                              <button
+                                type="button"
+                                onClick={onConnectIntervals}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#1A2234] hover:bg-[#232F46] text-amber-300 border border-amber-500/50 font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>Connect Intervals.icu</span>
+                              </button>
+                            )
+                          ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Tour Overall Classification Summary (for Completed Tours) */}
                 {selectedRecord.eventKind === 'tour-overall' && selectedRecord.tourSummary && (
