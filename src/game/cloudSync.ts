@@ -1,0 +1,1082 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { initializeApp, getApps } from 'firebase/app';
+import {
+  getAuth,
+  signInWithPopup,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  User,
+} from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  CourseRoute,
+  GroupRideSelection,
+  StageRaceDefinition,
+  StageRaceSaveData,
+  StageRaceTeamSelection,
+  TourDivision,
+  TrainerRaceRecord,
+  UserPowerProfile,
+} from './types.ts';
+import {
+  clearStageRace,
+  loadStageRace,
+  saveStageRace,
+} from './stageRace.ts';
+import {
+  loadSavedSingleRides,
+  SavedSingleRideData,
+  SAVED_RIDES_STORAGE_KEY,
+  MAX_SAVED_RIDES,
+} from './savedEvents.ts';
+import {
+  loadTrainerRaceHistory,
+  saveTrainerRaceHistory,
+} from './trainerRaceHistory.ts';
+import {
+  ACTIVE_ROUTE_STORAGE_KEY,
+  compactRouteForStorage,
+  loadSavedRoutes,
+  SAVED_ROUTES_STORAGE_KEY,
+  StorageLike,
+} from './savedRoutes.ts';
+import {
+  compactStageRaceForStorage,
+  loadSavedStageRaces,
+  SAVED_STAGE_RACES_STORAGE_KEY,
+} from './savedStageRaces.ts';
+import {
+  DEFAULT_USER_POWER_PROFILE,
+  loadUserPowerProfile,
+  sanitizeUserPowerProfile,
+  saveUserPowerProfile,
+  USER_POWER_PROFILE_STORAGE_KEY,
+} from './powerScaling.ts';
+import {
+  getCustomTeamPalettesForDivision,
+  getRosterForDivision,
+  isCustomRosterActiveForDivision,
+  setCustomRosterForDivision,
+  TeamKitPalette,
+} from './roster.ts';
+import { ProRiderDefinition } from './rosterData.ts';
+
+export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata'];
+
+export const CLOUD_SAVE_FILENAME = 'chasse-patate-cloud-save.json';
+export const CLOUD_SAVE_SCHEMA_VERSION = 1;
+export const CLOUD_SYNC_META_STORAGE_KEY = 'velopixel_cloud_sync_meta_v1';
+
+const TOUR_DIVISION_KEY = 'velopixel_tour_division_v1';
+const PLAYER_RIDER_KEYS: Record<TourDivision, string> = {
+  mens: 'velopixel_player_rider_v1',
+  womens: 'velopixel_womens_player_rider_v1',
+};
+const STAGE_TEAM_KEYS: Record<TourDivision, string> = {
+  mens: 'velopixel_stage_team_v1',
+  womens: 'velopixel_womens_stage_team_v1',
+};
+const GROUP_RIDE_KEYS: Record<TourDivision, string> = {
+  mens: 'velopixel_group_ride_v1',
+  womens: 'velopixel_womens_group_ride_v1',
+};
+
+export interface CloudSavePreferences {
+  tourDivision: TourDivision;
+  playerRiderIds: Partial<Record<TourDivision, string>>;
+  stageTeams: Partial<Record<TourDivision, StageRaceTeamSelection>>;
+  groupRideSelections: Partial<Record<TourDivision, GroupRideSelection>>;
+  activeCustomRoute: CourseRoute | null;
+  customRosters?: Partial<Record<TourDivision, ProRiderDefinition[] | null>>;
+  customTeamPalettes?: Partial<Record<TourDivision, Record<string, TeamKitPalette>>>;
+  updatedAt: number;
+}
+
+export interface CloudSaveBundle {
+  appId: 'chasse-patate';
+  schemaVersion: 1;
+  updatedAt: number;
+  deviceLabel: string;
+  revisionHash: string;
+  stageRaceSaves: Record<TourDivision, StageRaceSaveData | null>;
+  savedSingleRides: SavedSingleRideData[];
+  trainerRaceHistory: TrainerRaceRecord[];
+  customRoutes: CourseRoute[];
+  customStageRaces: StageRaceDefinition[];
+  powerProfile: UserPowerProfile;
+  preferences: CloudSavePreferences;
+}
+
+export interface CloudSaveSummary {
+  updatedAt: number;
+  deviceLabel: string;
+  revisionHash: string;
+  activeStageRacesCount: number;
+  savedSingleRidesCount: number;
+  raceHistoryCount: number;
+  customRoutesCount: number;
+  customStageRacesCount: number;
+  cpWatts: number;
+  maxSprintWatts: number;
+  isEmpty: boolean;
+}
+
+export interface CloudSyncLocalMeta {
+  lastSyncedHash: string;
+  lastSyncedAt: number;
+  driveFileId?: string;
+}
+
+export interface DriveCloudSaveLookupResult {
+  fileId: string | null;
+  modifiedTimeMs: number | null;
+  bundle: CloudSaveBundle | null;
+}
+
+// Initialize Firebase App & Auth safely (once)
+const firebaseApp =
+  getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+const auth = getAuth(firebaseApp);
+
+const provider = new GoogleAuthProvider();
+for (const scope of SCOPES) {
+  provider.addScope(scope);
+}
+
+// Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
+let isSigningIn = false;
+let cachedAccessToken: string | null = null;
+
+export function isOfflineFileProtocol(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.protocol === 'file:';
+}
+
+export const initAuth = (
+  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthFailure?: (user: User | null) => void
+) => {
+  return onAuthStateChanged(auth, async (user: User | null) => {
+    if (user) {
+      if (cachedAccessToken) {
+        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
+      } else if (!isSigningIn) {
+        cachedAccessToken = null;
+        if (onAuthFailure) onAuthFailure(user);
+      }
+    } else {
+      cachedAccessToken = null;
+      if (onAuthFailure) onAuthFailure(null);
+    }
+  });
+};
+
+export const googleSignIn = async (): Promise<{
+  user: User;
+  accessToken: string;
+} | null> => {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Failed to get Google Drive access token from sign-in.');
+    }
+    cachedAccessToken = credential.accessToken;
+    return { user: result.user, accessToken: cachedAccessToken };
+  } catch (error: unknown) {
+    console.error('Sign in error:', error);
+    throw error;
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const getAccessToken = async (): Promise<string | null> => {
+  return cachedAccessToken;
+};
+
+export const clearCachedAccessToken = (): void => {
+  cachedAccessToken = null;
+};
+
+export const logout = async (): Promise<void> => {
+  await auth.signOut();
+  cachedAccessToken = null;
+};
+
+function getDefaultStorage(): StorageLike | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function getDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Web Browser';
+  const ua = navigator.userAgent || '';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac';
+  if (/Windows/i.test(ua)) return 'Windows PC';
+  if (/iPad|iPhone|iPod/i.test(ua)) return 'iOS Device';
+  if (/Android/i.test(ua)) return 'Android Device';
+  if (/Linux/i.test(ua)) return 'Linux PC';
+  return 'Web Browser';
+}
+
+/**
+ * Computes a deterministic fingerprint hash of the meaningful save content
+ * (ignoring outer envelope timestamps) so we can reliably detect whether
+ * local storage and Google Drive hold identical data or have diverged.
+ */
+export function computeCloudBundleRevisionHash(
+  bundle: Omit<CloudSaveBundle, 'revisionHash' | 'updatedAt' | 'deviceLabel'>
+): string {
+  const canonical = JSON.stringify({
+    mensTour: bundle.stageRaceSaves.mens
+      ? {
+          id: bundle.stageRaceSaves.mens.tour.id,
+          stageIdx: bundle.stageRaceSaves.mens.currentStageIndex,
+          phase: bundle.stageRaceSaves.mens.phase,
+          completed: bundle.stageRaceSaves.mens.completedStages.length,
+          midStageDist:
+            bundle.stageRaceSaves.mens.midStageSnapshot?.riders?.[0]?.distance ?? 0,
+        }
+      : null,
+    womensTour: bundle.stageRaceSaves.womens
+      ? {
+          id: bundle.stageRaceSaves.womens.tour.id,
+          stageIdx: bundle.stageRaceSaves.womens.currentStageIndex,
+          phase: bundle.stageRaceSaves.womens.phase,
+          completed: bundle.stageRaceSaves.womens.completedStages.length,
+          midStageDist:
+            bundle.stageRaceSaves.womens.midStageSnapshot?.riders?.[0]?.distance ?? 0,
+        }
+      : null,
+    singleRides: bundle.savedSingleRides.map((r) => ({
+      id: r.id,
+      updatedAt: r.updatedAt,
+      dist: r.snapshot?.riders?.[0]?.distance ?? 0,
+    })),
+    historyIds: bundle.trainerRaceHistory.map((h) => `${h.id}:${h.notes || ''}`),
+    routeIds: bundle.customRoutes.map((r) => `${r.id}:${r.name}:${r.totalDistanceKm}`),
+    tourIds: bundle.customStageRaces.map((t) => `${t.id}:${t.name}:${t.stages.length}`),
+    power: {
+      enabled: bundle.powerProfile.enabled,
+      cp: bundle.powerProfile.userCpWatts,
+      sprint: bundle.powerProfile.userMaxSprintWatts,
+      wPrime: bundle.powerProfile.userWPrimeJoules ?? 0,
+      diff: bundle.powerProfile.trainerDifficultyPercent,
+      smooth: bundle.powerProfile.powerSmoothingSeconds,
+      ring: bundle.powerProfile.maxChainringTeeth,
+      cog: bundle.powerProfile.minCogTeeth,
+    },
+    prefs: {
+      div: bundle.preferences.tourDivision,
+      riders: bundle.preferences.playerRiderIds,
+      activeRouteId: bundle.preferences.activeCustomRoute?.id ?? null,
+      customRosterCounts: {
+        mens: bundle.preferences.customRosters?.mens?.length ?? 0,
+        womens: bundle.preferences.customRosters?.womens?.length ?? 0,
+      },
+    },
+  });
+
+  // FNV-1a 32-bit hash formatted as hex
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < canonical.length; i++) {
+    hash ^= canonical.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `rev-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export function summarizeCloudSaveBundle(
+  bundle: CloudSaveBundle | null | undefined
+): CloudSaveSummary {
+  if (!bundle) {
+    return {
+      updatedAt: 0,
+      deviceLabel: 'None',
+      revisionHash: 'empty',
+      activeStageRacesCount: 0,
+      savedSingleRidesCount: 0,
+      raceHistoryCount: 0,
+      customRoutesCount: 0,
+      customStageRacesCount: 0,
+      cpWatts: DEFAULT_USER_POWER_PROFILE.userCpWatts,
+      maxSprintWatts: DEFAULT_USER_POWER_PROFILE.userMaxSprintWatts,
+      isEmpty: true,
+    };
+  }
+
+  const activeStageRacesCount =
+    (bundle.stageRaceSaves?.mens &&
+    bundle.stageRaceSaves.mens.phase !== 'completed'
+      ? 1
+      : 0) +
+    (bundle.stageRaceSaves?.womens &&
+    bundle.stageRaceSaves.womens.phase !== 'completed'
+      ? 1
+      : 0);
+
+  const savedSingleRidesCount = Array.isArray(bundle.savedSingleRides)
+    ? bundle.savedSingleRides.length
+    : 0;
+  const raceHistoryCount = Array.isArray(bundle.trainerRaceHistory)
+    ? bundle.trainerRaceHistory.length
+    : 0;
+  const customRoutesCount = Array.isArray(bundle.customRoutes)
+    ? bundle.customRoutes.length
+    : 0;
+  const customStageRacesCount = Array.isArray(bundle.customStageRaces)
+    ? bundle.customStageRaces.length
+    : 0;
+  const cpWatts =
+    bundle.powerProfile?.userCpWatts ?? DEFAULT_USER_POWER_PROFILE.userCpWatts;
+  const maxSprintWatts =
+    bundle.powerProfile?.userMaxSprintWatts ??
+    DEFAULT_USER_POWER_PROFILE.userMaxSprintWatts;
+
+  const isCustomPower =
+    cpWatts !== DEFAULT_USER_POWER_PROFILE.userCpWatts ||
+    maxSprintWatts !== DEFAULT_USER_POWER_PROFILE.userMaxSprintWatts;
+
+  const hasCustomRoster =
+    Boolean(bundle.preferences?.customRosters?.mens?.length) ||
+    Boolean(bundle.preferences?.customRosters?.womens?.length);
+
+  const isEmpty =
+    activeStageRacesCount === 0 &&
+    savedSingleRidesCount === 0 &&
+    raceHistoryCount === 0 &&
+    customRoutesCount === 0 &&
+    customStageRacesCount === 0 &&
+    !isCustomPower &&
+    !hasCustomRoster;
+
+  return {
+    updatedAt: bundle.updatedAt || 0,
+    deviceLabel: bundle.deviceLabel || 'Web Browser',
+    revisionHash: bundle.revisionHash || 'empty',
+    activeStageRacesCount,
+    savedSingleRidesCount,
+    raceHistoryCount,
+    customRoutesCount,
+    customStageRacesCount,
+    cpWatts,
+    maxSprintWatts,
+    isEmpty,
+  };
+}
+
+export function collectLocalCloudSaveBundle(
+  storageArg?: StorageLike | null
+): CloudSaveBundle {
+  const storage = storageArg ?? getDefaultStorage();
+
+  const mensTour = loadStageRace('mens', storage);
+  const womensTour = loadStageRace('womens', storage);
+  const savedSingleRides = loadSavedSingleRides(storage);
+  const trainerRaceHistory = loadTrainerRaceHistory(storage);
+  const customRoutes = loadSavedRoutes(storage);
+  const customStageRaces = loadSavedStageRaces(storage);
+
+  let powerProfile = DEFAULT_USER_POWER_PROFILE;
+  if (storage) {
+    try {
+      const rawPower = storage.getItem(USER_POWER_PROFILE_STORAGE_KEY);
+      if (rawPower) {
+        powerProfile = sanitizeUserPowerProfile(JSON.parse(rawPower));
+      } else {
+        powerProfile = loadUserPowerProfile();
+      }
+    } catch {
+      powerProfile = loadUserPowerProfile();
+    }
+  }
+
+  let tourDivision: TourDivision = 'mens';
+  const playerRiderIds: Partial<Record<TourDivision, string>> = {};
+  const stageTeams: Partial<Record<TourDivision, StageRaceTeamSelection>> = {};
+  const groupRideSelections: Partial<Record<TourDivision, GroupRideSelection>> = {};
+  let activeCustomRoute: CourseRoute | null = null;
+  const customRosters: Partial<Record<TourDivision, ProRiderDefinition[] | null>> = {};
+  const customTeamPalettes: Partial<
+    Record<TourDivision, Record<string, TeamKitPalette>>
+  > = {};
+
+  if (storage) {
+    try {
+      if (storage.getItem(TOUR_DIVISION_KEY) === 'womens') {
+        tourDivision = 'womens';
+      }
+    } catch {}
+
+    for (const div of ['mens', 'womens'] as TourDivision[]) {
+      try {
+        const riderId = storage.getItem(PLAYER_RIDER_KEYS[div]);
+        if (riderId) playerRiderIds[div] = riderId;
+      } catch {}
+
+      try {
+        const rawTeam = storage.getItem(STAGE_TEAM_KEYS[div]);
+        if (rawTeam) stageTeams[div] = JSON.parse(rawTeam);
+      } catch {}
+
+      try {
+        const rawGroup = storage.getItem(GROUP_RIDE_KEYS[div]);
+        if (rawGroup) groupRideSelections[div] = JSON.parse(rawGroup);
+      } catch {}
+
+      if (isCustomRosterActiveForDivision(div)) {
+        customRosters[div] = getRosterForDivision(div);
+      }
+      const palettes = getCustomTeamPalettesForDivision(div);
+      if (Object.keys(palettes).length > 0) {
+        customTeamPalettes[div] = palettes;
+      }
+    }
+
+    try {
+      const rawActiveRoute = storage.getItem(ACTIVE_ROUTE_STORAGE_KEY);
+      if (rawActiveRoute) {
+        const parsedRoute = JSON.parse(rawActiveRoute) as CourseRoute;
+        if (parsedRoute && typeof parsedRoute.id === 'string') {
+          activeCustomRoute = compactRouteForStorage(parsedRoute);
+        }
+      }
+    } catch {}
+  }
+
+  // Derive a realistic latest modification timestamp from stored items
+  const timestamps: number[] = [];
+  if (mensTour?.updatedAt) timestamps.push(mensTour.updatedAt);
+  if (womensTour?.updatedAt) timestamps.push(womensTour.updatedAt);
+  for (const r of savedSingleRides) {
+    if (r.updatedAt) timestamps.push(r.updatedAt);
+  }
+  for (const h of trainerRaceHistory) {
+    if (h.completedAt) timestamps.push(h.completedAt);
+  }
+  for (const c of customRoutes) {
+    if (c.updatedAt) timestamps.push(c.updatedAt);
+  }
+  for (const t of customStageRaces) {
+    if (t.updatedAt) timestamps.push(t.updatedAt);
+  }
+
+  const latestTimestamp =
+    timestamps.length > 0 ? Math.max(...timestamps) : Date.now();
+
+  const baseBundle: Omit<
+    CloudSaveBundle,
+    'revisionHash' | 'updatedAt' | 'deviceLabel'
+  > = {
+    appId: 'chasse-patate',
+    schemaVersion: 1,
+    stageRaceSaves: {
+      mens: mensTour,
+      womens: womensTour,
+    },
+    savedSingleRides,
+    trainerRaceHistory,
+    customRoutes,
+    customStageRaces,
+    powerProfile,
+    preferences: {
+      tourDivision,
+      playerRiderIds,
+      stageTeams,
+      groupRideSelections,
+      activeCustomRoute,
+      customRosters,
+      customTeamPalettes,
+      updatedAt: latestTimestamp,
+    },
+  };
+
+  return {
+    ...baseBundle,
+    updatedAt: latestTimestamp,
+    deviceLabel: getDeviceLabel(),
+    revisionHash: computeCloudBundleRevisionHash(baseBundle),
+  };
+}
+
+export function applyCloudSaveBundleToLocalStorage(
+  bundle: CloudSaveBundle,
+  storageArg?: StorageLike | null
+): void {
+  const storage = storageArg ?? getDefaultStorage();
+  if (!storage) return;
+
+  // 1. Stage Race Saves (Men's & Women's)
+  for (const div of ['mens', 'womens'] as TourDivision[]) {
+    const save = bundle.stageRaceSaves?.[div];
+    if (save) {
+      saveStageRace(save, storage, div);
+    } else {
+      clearStageRace(div, storage);
+    }
+  }
+
+  // 2. Saved Single & Training Rides
+  try {
+    const rides = Array.isArray(bundle.savedSingleRides)
+      ? bundle.savedSingleRides.slice(0, MAX_SAVED_RIDES)
+      : [];
+    if (rides.length > 0) {
+      storage.setItem(SAVED_RIDES_STORAGE_KEY, JSON.stringify(rides));
+    } else if (typeof storage.removeItem === 'function') {
+      storage.removeItem(SAVED_RIDES_STORAGE_KEY);
+    }
+  } catch {}
+
+  // 3. Trainer Race History
+  saveTrainerRaceHistory(
+    Array.isArray(bundle.trainerRaceHistory) ? bundle.trainerRaceHistory : [],
+    storage
+  );
+
+  // 4. Custom Routes
+  try {
+    const routes = Array.isArray(bundle.customRoutes)
+      ? bundle.customRoutes.map(compactRouteForStorage)
+      : [];
+    storage.setItem(SAVED_ROUTES_STORAGE_KEY, JSON.stringify(routes));
+  } catch {}
+
+  // 5. Custom Stage Races
+  try {
+    const tours = Array.isArray(bundle.customStageRaces)
+      ? bundle.customStageRaces.map(compactStageRaceForStorage)
+      : [];
+    storage.setItem(SAVED_STAGE_RACES_STORAGE_KEY, JSON.stringify(tours));
+  } catch {}
+
+  // 6. Power Profile
+  if (bundle.powerProfile) {
+    const sanitized = sanitizeUserPowerProfile(bundle.powerProfile);
+    try {
+      storage.setItem(USER_POWER_PROFILE_STORAGE_KEY, JSON.stringify(sanitized));
+    } catch {}
+    if (!storageArg) {
+      saveUserPowerProfile(sanitized);
+    }
+  }
+
+  // 7. Preferences & Custom Rosters
+  if (bundle.preferences) {
+    const prefs = bundle.preferences;
+    try {
+      if (prefs.tourDivision === 'mens' || prefs.tourDivision === 'womens') {
+        storage.setItem(TOUR_DIVISION_KEY, prefs.tourDivision);
+      }
+      for (const div of ['mens', 'womens'] as TourDivision[]) {
+        if (prefs.playerRiderIds?.[div]) {
+          storage.setItem(PLAYER_RIDER_KEYS[div], prefs.playerRiderIds[div]!);
+        }
+        if (prefs.stageTeams?.[div]) {
+          storage.setItem(
+            STAGE_TEAM_KEYS[div],
+            JSON.stringify(prefs.stageTeams[div])
+          );
+        }
+        if (prefs.groupRideSelections?.[div]) {
+          storage.setItem(
+            GROUP_RIDE_KEYS[div],
+            JSON.stringify(prefs.groupRideSelections[div])
+          );
+        }
+        if (!storageArg && (prefs.customRosters || prefs.customTeamPalettes)) {
+          const customRoster = prefs.customRosters?.[div] ?? null;
+          const customPalettes = prefs.customTeamPalettes?.[div];
+          if (customRoster || customPalettes) {
+            setCustomRosterForDivision(div, customRoster, customPalettes);
+          }
+        }
+      }
+      if (prefs.activeCustomRoute) {
+        storage.setItem(
+          ACTIVE_ROUTE_STORAGE_KEY,
+          JSON.stringify(compactRouteForStorage(prefs.activeCustomRoute))
+        );
+      }
+    } catch {}
+  }
+}
+
+/**
+ * Merges a Local and Remote CloudSaveBundle non-destructively:
+ * - Unions Trainer Race History records by ID (keeping user notes if present)
+ * - Unions Custom Routes by ID (preferring newer updatedAt on collision)
+ * - Unions Custom Stage Races by ID (preferring newer updatedAt on collision)
+ * - Unions Saved Single/Training Rides by ID (sorted newest first, up to MAX_SAVED_RIDES)
+ * - Picks the newer StageRaceSaveData per division (Mens & Womens independently)
+ * - Picks the newer Power Profile & Preferences between the two bundles
+ */
+export function mergeCloudSaveBundles(
+  local: CloudSaveBundle,
+  remote: CloudSaveBundle
+): CloudSaveBundle {
+  const localNewer = (local.updatedAt || 0) >= (remote.updatedAt || 0);
+  const primary = localNewer ? local : remote;
+  const secondary = localNewer ? remote : local;
+
+  // 1. Stage Races per division (pick newer per division, or whichever is non-null)
+  const mergeDivisionTour = (div: TourDivision): StageRaceSaveData | null => {
+    const lTour = local.stageRaceSaves?.[div] ?? null;
+    const rTour = remote.stageRaceSaves?.[div] ?? null;
+    if (lTour && !rTour) return lTour;
+    if (rTour && !lTour) return rTour;
+    if (!lTour && !rTour) return null;
+    return (lTour!.updatedAt || 0) >= (rTour!.updatedAt || 0) ? lTour : rTour;
+  };
+
+  // 2. Saved Single Rides (union by ID, keep newer updatedAt)
+  const ridesMap = new Map<string, SavedSingleRideData>();
+  for (const ride of [
+    ...(remote.savedSingleRides || []),
+    ...(local.savedSingleRides || []),
+  ]) {
+    if (!ride || !ride.id) continue;
+    const existing = ridesMap.get(ride.id);
+    if (!existing || (ride.updatedAt || 0) >= (existing.updatedAt || 0)) {
+      ridesMap.set(ride.id, ride);
+    }
+  }
+  const mergedSingleRides = Array.from(ridesMap.values())
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, MAX_SAVED_RIDES);
+
+  // 3. Trainer Race History (union by ID, preserve notes)
+  const historyMap = new Map<string, TrainerRaceRecord>();
+  for (const rec of [
+    ...(remote.trainerRaceHistory || []),
+    ...(local.trainerRaceHistory || []),
+  ]) {
+    if (!rec || !rec.id) continue;
+    const existing = historyMap.get(rec.id);
+    if (!existing) {
+      historyMap.set(rec.id, rec);
+    } else {
+      historyMap.set(rec.id, {
+        ...existing,
+        ...rec,
+        notes: rec.notes || existing.notes,
+      });
+    }
+  }
+  const mergedHistory = Array.from(historyMap.values()).sort(
+    (a, b) => (b.completedAt || 0) - (a.completedAt || 0)
+  );
+
+  // 4. Custom Routes (union by ID, keep newer updatedAt)
+  const routesMap = new Map<string, CourseRoute>();
+  for (const route of [
+    ...(remote.customRoutes || []),
+    ...(local.customRoutes || []),
+  ]) {
+    if (!route || !route.id) continue;
+    const existing = routesMap.get(route.id);
+    if (!existing || (route.updatedAt || 0) >= (existing.updatedAt || 0)) {
+      routesMap.set(route.id, compactRouteForStorage(route));
+    }
+  }
+  const mergedRoutes = Array.from(routesMap.values());
+
+  // 5. Custom Stage Races (union by ID, keep newer updatedAt)
+  const toursMap = new Map<string, StageRaceDefinition>();
+  for (const tour of [
+    ...(remote.customStageRaces || []),
+    ...(local.customStageRaces || []),
+  ]) {
+    if (!tour || !tour.id) continue;
+    const existing = toursMap.get(tour.id);
+    if (!existing || (tour.updatedAt || 0) >= (existing.updatedAt || 0)) {
+      toursMap.set(tour.id, compactStageRaceForStorage(tour));
+    }
+  }
+  const mergedTours = Array.from(toursMap.values());
+
+  // 6. Power profile: prefer custom non-default profile or newer bundle
+  const localPowerIsDefault =
+    local.powerProfile.userCpWatts === DEFAULT_USER_POWER_PROFILE.userCpWatts &&
+    local.powerProfile.userMaxSprintWatts ===
+      DEFAULT_USER_POWER_PROFILE.userMaxSprintWatts;
+  const remotePowerIsDefault =
+    remote.powerProfile.userCpWatts === DEFAULT_USER_POWER_PROFILE.userCpWatts &&
+    remote.powerProfile.userMaxSprintWatts ===
+      DEFAULT_USER_POWER_PROFILE.userMaxSprintWatts;
+
+  const mergedPowerProfile =
+    !localPowerIsDefault && remotePowerIsDefault
+      ? local.powerProfile
+      : !remotePowerIsDefault && localPowerIsDefault
+      ? remote.powerProfile
+      : primary.powerProfile;
+
+  const now = Date.now();
+  const baseMerged: Omit<
+    CloudSaveBundle,
+    'revisionHash' | 'updatedAt' | 'deviceLabel'
+  > = {
+    appId: 'chasse-patate',
+    schemaVersion: 1,
+    stageRaceSaves: {
+      mens: mergeDivisionTour('mens'),
+      womens: mergeDivisionTour('womens'),
+    },
+    savedSingleRides: mergedSingleRides,
+    trainerRaceHistory: mergedHistory,
+    customRoutes: mergedRoutes,
+    customStageRaces: mergedTours,
+    powerProfile: sanitizeUserPowerProfile(mergedPowerProfile),
+    preferences: {
+      ...secondary.preferences,
+      ...primary.preferences,
+      playerRiderIds: {
+        ...secondary.preferences?.playerRiderIds,
+        ...primary.preferences?.playerRiderIds,
+      },
+      stageTeams: {
+        ...secondary.preferences?.stageTeams,
+        ...primary.preferences?.stageTeams,
+      },
+      groupRideSelections: {
+        ...secondary.preferences?.groupRideSelections,
+        ...primary.preferences?.groupRideSelections,
+      },
+      customRosters: {
+        ...secondary.preferences?.customRosters,
+        ...primary.preferences?.customRosters,
+      },
+      customTeamPalettes: {
+        ...secondary.preferences?.customTeamPalettes,
+        ...primary.preferences?.customTeamPalettes,
+      },
+      updatedAt: now,
+    },
+  };
+
+  return {
+    ...baseMerged,
+    updatedAt: now,
+    deviceLabel: getDeviceLabel(),
+    revisionHash: computeCloudBundleRevisionHash(baseMerged),
+  };
+}
+
+export function isValidCloudSaveBundle(raw: unknown): raw is CloudSaveBundle {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Partial<CloudSaveBundle>;
+  return (
+    candidate.appId === 'chasse-patate' &&
+    candidate.schemaVersion === 1 &&
+    typeof candidate.revisionHash === 'string' &&
+    Boolean(candidate.stageRaceSaves) &&
+    Array.isArray(candidate.savedSingleRides) &&
+    Array.isArray(candidate.trainerRaceHistory) &&
+    Array.isArray(candidate.customRoutes) &&
+    Array.isArray(candidate.customStageRaces) &&
+    Boolean(candidate.powerProfile)
+  );
+}
+
+export function loadCloudSyncLocalMeta(
+  storageArg?: StorageLike | null
+): CloudSyncLocalMeta | null {
+  const storage = storageArg ?? getDefaultStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(CLOUD_SYNC_META_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CloudSyncLocalMeta;
+    if (parsed && typeof parsed.lastSyncedHash === 'string') {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+export function saveCloudSyncLocalMeta(
+  meta: CloudSyncLocalMeta,
+  storageArg?: StorageLike | null
+): void {
+  const storage = storageArg ?? getDefaultStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(CLOUD_SYNC_META_STORAGE_KEY, JSON.stringify(meta));
+  } catch {}
+}
+
+/**
+ * Searches Google Drive's private `appDataFolder` for `chasse-patate-cloud-save.json`
+ * and downloads its contents if found.
+ */
+export async function fetchCloudSaveFromDrive(
+  accessToken: string
+): Promise<DriveCloudSaveLookupResult> {
+  const query = encodeURIComponent(
+    `name = '${CLOUD_SAVE_FILENAME}' and trashed = false`
+  );
+  const listUrl = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&fields=files(id,name,modifiedTime)&pageSize=5`;
+
+  const listRes = await fetch(listUrl, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (listRes.status === 401 || listRes.status === 403) {
+    clearCachedAccessToken();
+    throw new Error('AUTH_EXPIRED');
+  }
+
+  if (!listRes.ok) {
+    throw new Error(
+      `Google Drive list failed (${listRes.status} ${listRes.statusText})`
+    );
+  }
+
+  const listData = (await listRes.json()) as {
+    files?: Array<{ id: string; name: string; modifiedTime?: string }>;
+  };
+  const fileEntry = listData.files?.[0];
+  if (!fileEntry) {
+    return {
+      fileId: null,
+      modifiedTimeMs: null,
+      bundle: null,
+    };
+  }
+
+  const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+    fileEntry.id
+  )}?alt=media`;
+  const downloadRes = await fetch(downloadUrl, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (downloadRes.status === 401 || downloadRes.status === 403) {
+    clearCachedAccessToken();
+    throw new Error('AUTH_EXPIRED');
+  }
+
+  if (!downloadRes.ok) {
+    throw new Error(
+      `Google Drive download failed (${downloadRes.status} ${downloadRes.statusText})`
+    );
+  }
+
+  const parsed = (await downloadRes.json()) as unknown;
+  if (!isValidCloudSaveBundle(parsed)) {
+    return {
+      fileId: fileEntry.id,
+      modifiedTimeMs: fileEntry.modifiedTime
+        ? Date.parse(fileEntry.modifiedTime)
+        : null,
+      bundle: null,
+    };
+  }
+
+  return {
+    fileId: fileEntry.id,
+    modifiedTimeMs: fileEntry.modifiedTime
+      ? Date.parse(fileEntry.modifiedTime)
+      : parsed.updatedAt,
+    bundle: parsed,
+  };
+}
+
+/**
+ * Creates or updates `chasse-patate-cloud-save.json` inside the user's private
+ * Google Drive `appDataFolder`.
+ */
+export async function uploadCloudSaveToDrive(params: {
+  accessToken: string;
+  bundle: CloudSaveBundle;
+  existingFileId?: string | null;
+}): Promise<{ fileId: string; updatedAt: number; bundle: CloudSaveBundle }> {
+  const { accessToken, existingFileId } = params;
+  const now = Date.now();
+  const stampedBundle: CloudSaveBundle = {
+    ...params.bundle,
+    updatedAt: now,
+    deviceLabel: getDeviceLabel(),
+    revisionHash: computeCloudBundleRevisionHash(params.bundle),
+  };
+
+  const jsonContent = JSON.stringify(stampedBundle);
+
+  // If we already know the fileId, update via PATCH; otherwise check Drive first
+  let targetFileId = existingFileId ?? null;
+  if (!targetFileId) {
+    const query = encodeURIComponent(
+      `name = '${CLOUD_SAVE_FILENAME}' and trashed = false`
+    );
+    const listUrl = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&fields=files(id)&pageSize=1`;
+    const listRes = await fetch(listUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (listRes.status === 401 || listRes.status === 403) {
+      clearCachedAccessToken();
+      throw new Error('AUTH_EXPIRED');
+    }
+    if (listRes.ok) {
+      const listJson = (await listRes.json()) as {
+        files?: Array<{ id: string }>;
+      };
+      targetFileId = listJson.files?.[0]?.id ?? null;
+    }
+  }
+
+  if (targetFileId) {
+    const patchUrl = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(
+      targetFileId
+    )}?uploadType=media`;
+    const patchRes = await fetch(patchUrl, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+      },
+      body: jsonContent,
+    });
+
+    if (patchRes.status === 401 || patchRes.status === 403) {
+      clearCachedAccessToken();
+      throw new Error('AUTH_EXPIRED');
+    }
+
+    if (!patchRes.ok) {
+      throw new Error(
+        `Google Drive update failed (${patchRes.status} ${patchRes.statusText})`
+      );
+    }
+
+    saveCloudSyncLocalMeta({
+      lastSyncedHash: stampedBundle.revisionHash,
+      lastSyncedAt: now,
+      driveFileId: targetFileId,
+    });
+
+    return {
+      fileId: targetFileId,
+      updatedAt: now,
+      bundle: stampedBundle,
+    };
+  }
+
+  // Create new file in appDataFolder using multipart upload
+  const boundary = `chasse_patate_${Date.now()}`;
+  const metadata = {
+    name: CLOUD_SAVE_FILENAME,
+    parents: ['appDataFolder'],
+    mimeType: 'application/json',
+  };
+
+  const multipartBody =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${jsonContent}\r\n` +
+    `--${boundary}--`;
+
+  const createUrl =
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id';
+  const createRes = await fetch(createUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+    },
+    body: multipartBody,
+  });
+
+  if (createRes.status === 401 || createRes.status === 403) {
+    clearCachedAccessToken();
+    throw new Error('AUTH_EXPIRED');
+  }
+
+  if (!createRes.ok) {
+    throw new Error(
+      `Google Drive create failed (${createRes.status} ${createRes.statusText})`
+    );
+  }
+
+  const createdData = (await createRes.json()) as { id: string };
+  saveCloudSyncLocalMeta({
+    lastSyncedHash: stampedBundle.revisionHash,
+    lastSyncedAt: now,
+    driveFileId: createdData.id,
+  });
+
+  return {
+    fileId: createdData.id,
+    updatedAt: now,
+    bundle: stampedBundle,
+  };
+}
+
+/**
+ * Deletes `chasse-patate-cloud-save.json` from the user's Google Drive `appDataFolder`.
+ */
+export async function deleteCloudSaveFromDrive(params: {
+  accessToken: string;
+  fileId: string;
+}): Promise<void> {
+  const { accessToken, fileId } = params;
+  const delUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+    fileId
+  )}`;
+  const delRes = await fetch(delUrl, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (delRes.status === 401 || delRes.status === 403) {
+    clearCachedAccessToken();
+    throw new Error('AUTH_EXPIRED');
+  }
+
+  if (!delRes.ok && delRes.status !== 404) {
+    throw new Error(
+      `Google Drive delete failed (${delRes.status} ${delRes.statusText})`
+    );
+  }
+}
+
+export function triggerCloudSaveJsonDownload(bundle: CloudSaveBundle): string | null {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return null;
+  const datePart = new Date(bundle.updatedAt || Date.now())
+    .toISOString()
+    .slice(0, 10);
+  const filename = `chasse-patate-cloud-save-${datePart}.json`;
+  const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+    type: 'application/json',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  setTimeout(() => {
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+  }, 1500);
+  return filename;
+}

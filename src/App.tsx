@@ -136,6 +136,28 @@ import { RouteEditorModal } from './components/RouteEditorModal.tsx';
 import { RiderSelectModal } from './components/RiderSelectModal.tsx';
 import { TitleHomeScreen } from './components/TitleHomeScreen.tsx';
 import { PlayerGuideModal } from './components/PlayerGuideModal.tsx';
+import {
+  CloudSyncModal,
+  CloudSyncStatusState,
+  GoogleAccountProfile,
+} from './components/CloudSyncModal.tsx';
+import {
+  applyCloudSaveBundleToLocalStorage,
+  CloudSaveBundle,
+  collectLocalCloudSaveBundle,
+  deleteCloudSaveFromDrive,
+  fetchCloudSaveFromDrive,
+  getAccessToken,
+  googleSignIn,
+  initAuth,
+  isOfflineFileProtocol,
+  loadCloudSyncLocalMeta,
+  logout as googleSignOut,
+  mergeCloudSaveBundles,
+  saveCloudSyncLocalMeta,
+  summarizeCloudSaveBundle,
+  uploadCloudSaveToDrive,
+} from './game/cloudSync.ts';
 import { RouteSelectStepModal } from './components/RouteSelectStepModal.tsx';
 import { RaceConditionsModal } from './components/RaceConditionsModal.tsx';
 import { StageRaceEditorModal } from './components/StageRaceEditorModal.tsx';
@@ -408,6 +430,25 @@ export default function App() {
   const [isSavedRidesModalOpen, setIsSavedRidesModalOpen] = useState<boolean>(false);
   const [isRaceHistoryOpen, setIsRaceHistoryOpen] = useState<boolean>(false);
   const [isPlayerGuideOpen, setIsPlayerGuideOpen] = useState<boolean>(false);
+  const [isCloudSyncModalOpen, setIsCloudSyncModalOpen] = useState<boolean>(false);
+  const [cloudUser, setCloudUser] = useState<GoogleAccountProfile | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatusState>(() =>
+    isOfflineFileProtocol() ? 'offline-file' : 'signed-out'
+  );
+  const [cloudStatusMessage, setCloudStatusMessage] = useState<string | null>(null);
+  const [remoteCloudBundle, setRemoteCloudBundle] = useState<CloudSaveBundle | null>(null);
+  const [remoteCloudFileId, setRemoteCloudFileId] = useState<string | null>(() => {
+    const meta = loadCloudSyncLocalMeta();
+    return meta?.driveFileId ?? null;
+  });
+  const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<number | null>(() => {
+    const meta = loadCloudSyncLocalMeta();
+    return meta?.lastSyncedAt ?? null;
+  });
+  const [isCloudBusy, setIsCloudBusy] = useState<boolean>(false);
+  const lastSyncedHashRef = useRef<string | null>(
+    loadCloudSyncLocalMeta()?.lastSyncedHash ?? null
+  );
   const [raceHistoryInitialRecordId, setRaceHistoryInitialRecordId] = useState<string | null>(null);
   const [trainerRaceHistory, setTrainerRaceHistory] = useState<TrainerRaceRecord[]>(() =>
     loadTrainerRaceHistory()
@@ -754,6 +795,434 @@ export default function App() {
     const remaining = deleteSavedStageRace(tourId);
     setSavedCustomTours(remaining);
   }, []);
+
+  // Refresh all live React states from localStorage after a Cloud Restore or Merge
+  const hydrateReactStateFromCloudBundle = useCallback(
+    (bundle: CloudSaveBundle) => {
+      applyCloudSaveBundleToLocalStorage(bundle);
+      setSavedToursByDivision({
+        mens: loadStageRace('mens'),
+        womens: loadStageRace('womens'),
+      });
+      setSavedSingleRides(loadSavedSingleRides());
+      setTrainerRaceHistory(loadTrainerRaceHistory());
+      setSavedRoutes(loadSavedRoutes());
+      setSavedCustomTours(loadSavedStageRaces());
+
+      const nextPower = loadUserPowerProfile();
+      userPowerProfileRef.current = nextPower;
+      setUserPowerProfile(nextPower);
+
+      const nextDiv: TourDivision =
+        bundle.preferences?.tourDivision === 'womens' ? 'womens' : 'mens';
+      setTourDivision(nextDiv);
+      setRosterVersion((v) => v + 1);
+      const nextPlayerId = loadSavedPlayerRiderForDivision(nextDiv);
+      setSelectedPlayerRiderId(nextPlayerId);
+      setStageRaceTeamSelection(
+        loadSavedTeamSelectionForDivision(nextDiv, nextPlayerId)
+      );
+      setGroupRideSelection(
+        loadSavedGroupRideSelectionForDivision(nextDiv, nextPlayerId)
+      );
+      if (bundle.preferences?.activeCustomRoute) {
+        setActiveRouteState(bundle.preferences.activeCustomRoute);
+        setActiveRoute(bundle.preferences.activeCustomRoute);
+      }
+    },
+    []
+  );
+
+  // Inspect Google Drive appDataFolder and reconcile with local saves
+  const performCloudDriveCheck = useCallback(
+    async (token: string, options?: { openModalOnConflict?: boolean }) => {
+      setIsCloudBusy(true);
+      setCloudSyncStatus('checking');
+      setCloudStatusMessage('Checking your Google Drive appDataFolder…');
+      try {
+        const localNow = collectLocalCloudSaveBundle();
+        const localSummary = summarizeCloudSaveBundle(localNow);
+        const lookup = await fetchCloudSaveFromDrive(token);
+
+        setRemoteCloudFileId(lookup.fileId);
+        setRemoteCloudBundle(lookup.bundle);
+
+        if (!lookup.bundle) {
+          // No cloud save exists yet in Drive
+          if (!localSummary.isEmpty) {
+            setCloudSyncStatus('syncing');
+            setCloudStatusMessage(
+              'Creating initial cloud save in your Google Drive appDataFolder…'
+            );
+            const uploaded = await uploadCloudSaveToDrive({
+              accessToken: token,
+              bundle: localNow,
+              existingFileId: lookup.fileId,
+            });
+            setRemoteCloudFileId(uploaded.fileId);
+            setRemoteCloudBundle(uploaded.bundle);
+            setLastCloudSyncedAt(uploaded.updatedAt);
+            lastSyncedHashRef.current = uploaded.bundle.revisionHash;
+            setCloudSyncStatus('synced');
+            setCloudStatusMessage(
+              'Initial cloud save created in your Google Drive appDataFolder.'
+            );
+          } else {
+            setCloudSyncStatus('synced');
+            setCloudStatusMessage(
+              'Connected to Google Drive. Your next save will back up automatically.'
+            );
+          }
+          return;
+        }
+
+        const remoteSummary = summarizeCloudSaveBundle(lookup.bundle);
+        if (localSummary.revisionHash === remoteSummary.revisionHash) {
+          const now = Date.now();
+          saveCloudSyncLocalMeta({
+            lastSyncedHash: remoteSummary.revisionHash,
+            lastSyncedAt: now,
+            driveFileId: lookup.fileId ?? undefined,
+          });
+          lastSyncedHashRef.current = remoteSummary.revisionHash;
+          setLastCloudSyncedAt(now);
+          setCloudSyncStatus('synced');
+          setCloudStatusMessage('This device is in sync with your Google Drive.');
+          return;
+        }
+
+        // If local device is completely fresh/empty and Drive has data, prompt to restore or open modal
+        if (localSummary.isEmpty && !remoteSummary.isEmpty) {
+          hydrateReactStateFromCloudBundle(lookup.bundle);
+          const now = Date.now();
+          saveCloudSyncLocalMeta({
+            lastSyncedHash: remoteSummary.revisionHash,
+            lastSyncedAt: now,
+            driveFileId: lookup.fileId ?? undefined,
+          });
+          lastSyncedHashRef.current = remoteSummary.revisionHash;
+          setLastCloudSyncedAt(now);
+          setCloudSyncStatus('synced');
+          setCloudStatusMessage(
+            'Restored your saved career and settings from Google Drive.'
+          );
+          return;
+        }
+
+        // If local was previously synced to this exact Drive revision and only local changed since then,
+        // prompt the user via the Cloud Sync modal or conflict state rather than silently overwriting Drive.
+        setCloudSyncStatus('conflict');
+        setCloudStatusMessage(
+          'Local saves and Google Drive differ. Choose whether to Merge Both, Load from Drive, or Upload This Device.'
+        );
+        if (options?.openModalOnConflict !== false) {
+          setIsCloudSyncModalOpen(true);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
+        if (msg === 'AUTH_EXPIRED') {
+          setCloudSyncStatus('needs-token');
+          setCloudStatusMessage(
+            'Your Google Drive session expired. Click Reconnect Google Drive to continue syncing.'
+          );
+        } else {
+          setCloudSyncStatus('error');
+          setCloudStatusMessage(msg);
+        }
+      } finally {
+        setIsCloudBusy(false);
+      }
+    },
+    [hydrateReactStateFromCloudBundle]
+  );
+
+  // Subscribe to Firebase Auth state on mount
+  useEffect(() => {
+    if (isOfflineFileProtocol()) {
+      setCloudSyncStatus('offline-file');
+      return;
+    }
+    const unsubscribe = initAuth(
+      (user, token) => {
+        setCloudUser({
+          uid: user.uid,
+          displayName: user.displayName,
+          email: user.email,
+          photoURL: user.photoURL,
+        });
+        void performCloudDriveCheck(token, { openModalOnConflict: true });
+      },
+      (user) => {
+        if (user) {
+          setCloudUser({
+            uid: user.uid,
+            displayName: user.displayName,
+            email: user.email,
+            photoURL: user.photoURL,
+          });
+          setCloudSyncStatus('needs-token');
+          setCloudStatusMessage(
+            'Signed in. Reconnect Google Drive to sync your saves in this browser session.'
+          );
+        } else {
+          setCloudUser(null);
+          setRemoteCloudBundle(null);
+          setCloudSyncStatus('signed-out');
+          setCloudStatusMessage(null);
+        }
+      }
+    );
+    return () => unsubscribe();
+  }, [performCloudDriveCheck]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    if (isOfflineFileProtocol()) return;
+    setIsCloudBusy(true);
+    setCloudStatusMessage(null);
+    try {
+      const res = await googleSignIn();
+      if (res) {
+        setCloudUser({
+          uid: res.user.uid,
+          displayName: res.user.displayName,
+          email: res.user.email,
+          photoURL: res.user.photoURL,
+        });
+        await performCloudDriveCheck(res.accessToken, {
+          openModalOnConflict: true,
+        });
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Google sign-in was cancelled or failed.';
+      setCloudSyncStatus('error');
+      setCloudStatusMessage(msg);
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, [performCloudDriveCheck]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    setIsCloudBusy(true);
+    try {
+      await googleSignOut();
+      setCloudUser(null);
+      setRemoteCloudBundle(null);
+      setCloudSyncStatus('signed-out');
+      setCloudStatusMessage('Signed out of Google Drive sync.');
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, []);
+
+  const handleRefreshCloudFromDrive = useCallback(async () => {
+    const token = await getAccessToken();
+    if (!token) {
+      setCloudSyncStatus('needs-token');
+      setCloudStatusMessage('Please reconnect Google Drive to check your cloud save.');
+      return;
+    }
+    await performCloudDriveCheck(token, { openModalOnConflict: false });
+  }, [performCloudDriveCheck]);
+
+  const handleUploadLocalToDrive = useCallback(async () => {
+    const token = await getAccessToken();
+    if (!token) {
+      setCloudSyncStatus('needs-token');
+      setCloudStatusMessage('Please reconnect Google Drive before uploading.');
+      return;
+    }
+    setIsCloudBusy(true);
+    setCloudSyncStatus('syncing');
+    setCloudStatusMessage('Uploading local saves to your Google Drive appDataFolder…');
+    try {
+      const localNow = collectLocalCloudSaveBundle();
+      const uploaded = await uploadCloudSaveToDrive({
+        accessToken: token,
+        bundle: localNow,
+        existingFileId: remoteCloudFileId,
+      });
+      setRemoteCloudFileId(uploaded.fileId);
+      setRemoteCloudBundle(uploaded.bundle);
+      setLastCloudSyncedAt(uploaded.updatedAt);
+      lastSyncedHashRef.current = uploaded.bundle.revisionHash;
+      setCloudSyncStatus('synced');
+      setCloudStatusMessage('Uploaded this device’s saves to Google Drive.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to upload to Google Drive.';
+      if (msg === 'AUTH_EXPIRED') {
+        setCloudSyncStatus('needs-token');
+        setCloudStatusMessage('Session expired. Reconnect Google Drive to upload.');
+      } else {
+        setCloudSyncStatus('error');
+        setCloudStatusMessage(msg);
+      }
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, [remoteCloudFileId]);
+
+  const handleRestoreFromDrive = useCallback(async () => {
+    if (!remoteCloudBundle) return;
+    setIsCloudBusy(true);
+    try {
+      hydrateReactStateFromCloudBundle(remoteCloudBundle);
+      const now = Date.now();
+      saveCloudSyncLocalMeta({
+        lastSyncedHash: remoteCloudBundle.revisionHash,
+        lastSyncedAt: now,
+        driveFileId: remoteCloudFileId ?? undefined,
+      });
+      lastSyncedHashRef.current = remoteCloudBundle.revisionHash;
+      setLastCloudSyncedAt(now);
+      setCloudSyncStatus('synced');
+      setCloudStatusMessage('Loaded your Google Drive cloud save onto this device.');
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, [remoteCloudBundle, remoteCloudFileId, hydrateReactStateFromCloudBundle]);
+
+  const handleMergeLocalAndDrive = useCallback(async () => {
+    if (!remoteCloudBundle) return;
+    const token = await getAccessToken();
+    if (!token) {
+      setCloudSyncStatus('needs-token');
+      setCloudStatusMessage('Please reconnect Google Drive before merging.');
+      return;
+    }
+    setIsCloudBusy(true);
+    setCloudSyncStatus('syncing');
+    setCloudStatusMessage('Merging local and Google Drive saves…');
+    try {
+      const localNow = collectLocalCloudSaveBundle();
+      const merged = mergeCloudSaveBundles(localNow, remoteCloudBundle);
+      hydrateReactStateFromCloudBundle(merged);
+      const uploaded = await uploadCloudSaveToDrive({
+        accessToken: token,
+        bundle: merged,
+        existingFileId: remoteCloudFileId,
+      });
+      setRemoteCloudFileId(uploaded.fileId);
+      setRemoteCloudBundle(uploaded.bundle);
+      setLastCloudSyncedAt(uploaded.updatedAt);
+      lastSyncedHashRef.current = uploaded.bundle.revisionHash;
+      setCloudSyncStatus('synced');
+      setCloudStatusMessage(
+        'Merged local and Google Drive saves and updated your cloud backup.'
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to merge cloud save.';
+      if (msg === 'AUTH_EXPIRED') {
+        setCloudSyncStatus('needs-token');
+        setCloudStatusMessage('Session expired. Reconnect Google Drive to merge.');
+      } else {
+        setCloudSyncStatus('error');
+        setCloudStatusMessage(msg);
+      }
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, [remoteCloudBundle, remoteCloudFileId, hydrateReactStateFromCloudBundle]);
+
+  const handleDeleteDriveSave = useCallback(async () => {
+    if (!remoteCloudFileId) return;
+    const token = await getAccessToken();
+    if (!token) {
+      setCloudSyncStatus('needs-token');
+      setCloudStatusMessage('Please reconnect Google Drive before deleting.');
+      return;
+    }
+    setIsCloudBusy(true);
+    setCloudSyncStatus('syncing');
+    try {
+      await deleteCloudSaveFromDrive({
+        accessToken: token,
+        fileId: remoteCloudFileId,
+      });
+      setRemoteCloudFileId(null);
+      setRemoteCloudBundle(null);
+      lastSyncedHashRef.current = null;
+      setCloudSyncStatus('synced');
+      setCloudStatusMessage(
+        'Deleted cloud save from your Google Drive appDataFolder. Local saves were kept.'
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete cloud save.';
+      setCloudSyncStatus('error');
+      setCloudStatusMessage(msg);
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, [remoteCloudFileId]);
+
+  // Automatic background sync on local save milestones when already in sync with Drive
+  useEffect(() => {
+    if (
+      !cloudUser ||
+      cloudSyncStatus !== 'synced' ||
+      isCloudBusy ||
+      gameState === 'playing'
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      const token = await getAccessToken();
+      if (!token) return;
+      const currentLocal = collectLocalCloudSaveBundle();
+      if (
+        lastSyncedHashRef.current &&
+        currentLocal.revisionHash === lastSyncedHashRef.current
+      ) {
+        return;
+      }
+      // Verify Drive hasn't diverged from another device before auto-uploading
+      try {
+        const lookup = await fetchCloudSaveFromDrive(token);
+        if (
+          lookup.bundle &&
+          lastSyncedHashRef.current &&
+          lookup.bundle.revisionHash !== lastSyncedHashRef.current &&
+          lookup.bundle.revisionHash !== currentLocal.revisionHash
+        ) {
+          setRemoteCloudFileId(lookup.fileId);
+          setRemoteCloudBundle(lookup.bundle);
+          setCloudSyncStatus('conflict');
+          setCloudStatusMessage(
+            'Another device updated your Google Drive save. Open Cloud Sync to Merge or choose a version.'
+          );
+          return;
+        }
+        const uploaded = await uploadCloudSaveToDrive({
+          accessToken: token,
+          bundle: currentLocal,
+          existingFileId: lookup.fileId ?? remoteCloudFileId,
+        });
+        setRemoteCloudFileId(uploaded.fileId);
+        setRemoteCloudBundle(uploaded.bundle);
+        setLastCloudSyncedAt(uploaded.updatedAt);
+        lastSyncedHashRef.current = uploaded.bundle.revisionHash;
+      } catch {
+        // Silent background retry via manual Cloud Sync modal if needed
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    cloudUser,
+    cloudSyncStatus,
+    isCloudBusy,
+    gameState,
+    savedToursByDivision,
+    savedSingleRides,
+    trainerRaceHistory,
+    savedRoutes,
+    savedCustomTours,
+    userPowerProfile,
+    tourDivision,
+    selectedPlayerRiderId,
+    remoteCloudFileId,
+  ]);
 
   const handleChangeTourDivision = useCallback((nextDivision: TourDivision) => {
     try {
@@ -2605,6 +3074,7 @@ export default function App() {
           !isSavedRidesModalOpen &&
           !isRaceHistoryOpen &&
           !isPlayerGuideOpen &&
+          !isCloudSyncModalOpen &&
           !isRouteEditorOpen &&
           !isStandaloneRosterOpen &&
           !isStandaloneRouteSelectOpen &&
@@ -2709,6 +3179,7 @@ export default function App() {
     isSavedRidesModalOpen,
     isRaceHistoryOpen,
     isPlayerGuideOpen,
+    isCloudSyncModalOpen,
     isRouteEditorOpen,
     isStandaloneRosterOpen,
     isStandaloneRouteSelectOpen,
@@ -4733,6 +5204,12 @@ export default function App() {
               onOpenPlayerGuide={() => setIsPlayerGuideOpen(true)}
               trainerHistoryCount={careerSummary.totalRaces}
               trainerHistoryWins={careerSummary.wins}
+              cloudUser={cloudUser}
+              cloudSyncStatus={cloudSyncStatus}
+              onGoogleSignIn={() => {
+                void handleGoogleSignIn();
+              }}
+              onOpenCloudSync={() => setIsCloudSyncModalOpen(true)}
             />
           );
         })()}
@@ -4741,6 +5218,27 @@ export default function App() {
       <PlayerGuideModal
         isOpen={isPlayerGuideOpen}
         onClose={() => setIsPlayerGuideOpen(false)}
+      />
+
+      {/* Google Drive Cloud Save & Conflict Resolution Modal */}
+      <CloudSyncModal
+        isOpen={isCloudSyncModalOpen}
+        onClose={() => setIsCloudSyncModalOpen(false)}
+        user={cloudUser}
+        syncStatus={cloudSyncStatus}
+        statusMessage={cloudStatusMessage}
+        localBundle={collectLocalCloudSaveBundle()}
+        remoteBundle={remoteCloudBundle}
+        remoteFileId={remoteCloudFileId}
+        lastSyncedAt={lastCloudSyncedAt}
+        isBusy={isCloudBusy}
+        onSignIn={handleGoogleSignIn}
+        onSignOut={handleGoogleSignOut}
+        onRefreshFromDrive={handleRefreshCloudFromDrive}
+        onUploadLocalToDrive={handleUploadLocalToDrive}
+        onRestoreFromDrive={handleRestoreFromDrive}
+        onMergeLocalAndDrive={handleMergeLocalAndDrive}
+        onDeleteDriveSave={handleDeleteDriveSave}
       />
 
       {/* Trainer Race History & Career Palmares Modal */}
@@ -4790,6 +5288,12 @@ export default function App() {
         }
         onDownloadRecoverableFit={handleDownloadBackupFit}
         onDismissRecoverableFit={handleDismissBackupFit}
+        cloudUser={cloudUser}
+        cloudSyncStatus={cloudSyncStatus}
+        onGoogleSignIn={() => {
+          void handleGoogleSignIn();
+        }}
+        onOpenCloudSync={() => setIsCloudSyncModalOpen(true)}
         onStartNewRide={() => {
           setIsSavedRidesModalOpen(false);
           setWizardFlow('single-race');

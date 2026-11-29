@@ -4,7 +4,12 @@
  */
 
 import React from 'react';
-import { BookOpen } from 'lucide-react';
+import { BookOpen, Cloud } from 'lucide-react';
+import {
+  CloudSyncStatusState,
+  GoogleAccountProfile,
+  GoogleSignInButton,
+} from './CloudSyncModal.tsx';
 import {
   BluetoothTelemetryState,
   CourseRoute,
@@ -44,6 +49,10 @@ interface TitleHomeScreenProps {
   onOpenPlayerGuide?: () => void;
   trainerHistoryCount: number;
   trainerHistoryWins: number;
+  cloudUser?: GoogleAccountProfile | null;
+  cloudSyncStatus?: CloudSyncStatusState;
+  onGoogleSignIn?: () => void;
+  onOpenCloudSync?: () => void;
 }
 
 export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
@@ -68,6 +77,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   onOpenPlayerGuide,
   trainerHistoryCount,
   trainerHistoryWins,
+  cloudUser = null,
+  cloudSyncStatus = 'signed-out',
+  onGoogleSignIn,
+  onOpenCloudSync,
 }) => {
   const ratingInfo = calculateRiderRating(selectedPlayerRider);
   const proSprintWatts = calculateSprintPower(
@@ -92,7 +105,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
         <div className="p-3.5 sm:p-5 relative">
           {/* Top-right compact Player Guide button */}
           {onOpenPlayerGuide && (
-            <div className="flex justify-end mb-2 sm:mb-0 sm:absolute sm:top-4 sm:right-4 z-20">
+            <div className="flex items-center justify-end mb-2 sm:mb-0 sm:absolute sm:top-4 sm:right-4 z-20">
               <button
                 type="button"
                 data-testid="title-open-guide-btn"
@@ -110,7 +123,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           )}
 
           {/* Centerpiece Pixel-Art Logo Showcase */}
-          <div className="text-center mb-3.5 relative">
+          <div className="text-center mb-3 relative">
             <h1 className="sr-only">Chasse Patate: World Tour Racing</h1>
             <div className="relative mx-auto max-w-[440px] py-0.5 px-2 flex flex-col items-center">
               <div
@@ -130,8 +143,8 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               Pick a ride mode, choose your course and squad, then pair your Bluetooth Smart Trainer at the start line — or roll out in AI Simulation Mode.
             </p>
 
-            {/* Men's Tour / Women's Tour Division Switcher */}
-            <div className="mt-2.5 flex flex-col items-center gap-1">
+            {/* Men's Tour / Women's Tour Division Switcher + right-aligned Google Sign-In / Drive Sync */}
+            <div className="mt-2.5 relative flex flex-col items-center gap-1">
               <div
                 role="group"
                 aria-label="Tour Division Toggle"
@@ -201,6 +214,56 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   </button>
                 )}
               </div>
+
+              {/* Right-aligned Google Sign-In / Drive Sync control just above the checkered divider */}
+              {cloudSyncStatus !== 'offline-file' && (onGoogleSignIn || onOpenCloudSync) && (
+                <div className="mt-2 md:mt-0 md:absolute md:right-0 md:bottom-0 flex items-center justify-end">
+                  {!cloudUser && onGoogleSignIn ? (
+                    <GoogleSignInButton
+                      onClick={onGoogleSignIn}
+                      compact
+                      testId="title-google-sign-in-btn"
+                    />
+                  ) : cloudUser && onOpenCloudSync ? (
+                    <button
+                      type="button"
+                      data-testid="title-open-cloud-sync-btn"
+                      title="Manage Google Drive Cloud Save & Cross-Device Sync"
+                      onClick={() => {
+                        soundManager.playClick();
+                        onOpenCloudSync();
+                      }}
+                      className={`px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 shadow-[2px_2px_0px_#070B14] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                        cloudSyncStatus === 'conflict'
+                          ? 'border-[#FFD700] text-[#FFD700]'
+                          : cloudSyncStatus === 'synced'
+                          ? 'border-emerald-400/75'
+                          : 'border-[#2C3B59] hover:border-[#00E5FF]'
+                      }`}
+                    >
+                      <Cloud
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          cloudSyncStatus === 'conflict'
+                            ? 'text-[#FFD700]'
+                            : cloudSyncStatus === 'synced'
+                            ? 'text-emerald-300'
+                            : 'text-[#00E5FF]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="max-w-[130px] truncate">
+                        {cloudSyncStatus === 'syncing' || cloudSyncStatus === 'checking'
+                          ? 'Syncing…'
+                          : cloudSyncStatus === 'conflict'
+                          ? 'Sync Conflict'
+                          : cloudSyncStatus === 'needs-token'
+                          ? 'Reconnect Drive'
+                          : cloudUser.displayName?.split(' ')[0] || 'Drive Sync'}
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
+              )}
             </div>
           </div>
 

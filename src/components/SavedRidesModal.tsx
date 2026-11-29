@@ -4,10 +4,16 @@
  */
 
 import React from 'react';
+import { Cloud } from 'lucide-react';
 import { StageRaceSaveData, TourDivision } from '../game/types.ts';
 import { SavedSingleRideData } from '../game/savedEvents.ts';
 import { formatTourTime } from '../game/stageRace.ts';
 import { soundManager } from '../game/audio.ts';
+import {
+  CloudSyncStatusState,
+  GoogleAccountProfile,
+  GoogleSignInButton,
+} from './CloudSyncModal.tsx';
 
 interface SavedRidesModalProps {
   isOpen: boolean;
@@ -27,6 +33,10 @@ interface SavedRidesModalProps {
   onDismissRecoverableFit?: () => void;
   onStartNewRide?: () => void;
   onClose: () => void;
+  cloudUser?: GoogleAccountProfile | null;
+  cloudSyncStatus?: CloudSyncStatusState;
+  onGoogleSignIn?: () => void;
+  onOpenCloudSync?: () => void;
 }
 
 export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
@@ -42,6 +52,10 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
   onDismissRecoverableFit,
   onStartNewRide,
   onClose,
+  cloudUser = null,
+  cloudSyncStatus = 'signed-out',
+  onGoogleSignIn,
+  onOpenCloudSync,
 }) => {
   const [recoveredFilename, setRecoveredFilename] = React.useState<string | null>(null);
 
@@ -79,16 +93,47 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                 SAVED EVENTS &amp; STAGE RACES
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                soundManager.playClick();
-                onClose();
-              }}
-              className="pixel-btn text-xs py-1.5 px-3 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
-            >
-              ← TITLE MENU
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {cloudSyncStatus !== 'offline-file' && (
+                <>
+                  {!cloudUser && onGoogleSignIn ? (
+                    <GoogleSignInButton
+                      onClick={onGoogleSignIn}
+                      compact
+                      testId="saved-rides-google-sign-in-btn"
+                    />
+                  ) : cloudUser && onOpenCloudSync ? (
+                    <button
+                      type="button"
+                      data-testid="saved-rides-cloud-sync-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        onOpenCloudSync();
+                      }}
+                      className="pixel-btn text-xs py-1.5 px-3 bg-[#1A2234] hover:bg-[#222D44] text-[#00E5FF] border-[#2C3B59] font-bold cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                      <span>
+                        {cloudSyncStatus === 'conflict'
+                          ? 'RESOLVE DRIVE SYNC'
+                          : 'GOOGLE DRIVE SYNC'}
+                      </span>
+                    </button>
+                  ) : null}
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClick();
+                  onClose();
+                }}
+                className="pixel-btn text-xs py-1.5 px-3 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
+              >
+                ← TITLE MENU
+              </button>
+            </div>
           </div>
 
           {/* Scrollable Saved Events List */}

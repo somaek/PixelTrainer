@@ -193,3 +193,10 @@ Whenever you ride with a connected Bluetooth smart trainer or power meter, **Cha
 - **Recorded Data**: 1-second power, cadence, speed, distance, elevation, grade, GPS coordinates from the course GPX, heart rate (when an HRM is paired), plus any **Manual Laps** you triggered with **`K`**.
 - **Upload Anywhere**: At the finish line (or when ending a ride early), click **Download `.FIT`** to save the file and upload it directly to **Strava**, **Garmin Connect**, **TrainingPeaks**, or **Intervals.icu**.
 - **Automatic Crash Recovery**: Your in-progress `.FIT` session is periodically backed up locally. If your browser or computer restarts mid-ride, open **Continue Ride** on the Title Screen to download and recover your recorded `.FIT` file.
+
+### Google Drive Cloud Save & Cross-Device Sync
+Click **Sign in with Google** on the Title Screen (or inside **Continue Ride**) to sync your progress across devices:
+- **Private App Data Storage**: Your cloud save (`chasse-patate-cloud-save.json`) is stored inside your own Google Drive's hidden **`appDataFolder`** — zero player data is hosted on any developer server, and the app cannot access any of your personal Google Drive files.
+- **Complete Career Bundle**: Syncs your active Men's and Women's Stage Races, saved Single and Training Rides, Trainer Race History, custom GPX routes, custom tours, and CP Curve profile.
+- **Conflict Protection & Merge**: If you play on two different devices, the **Google Drive Cloud Save** modal compares both versions side by side so you can **Merge Both**, **Load from Drive**, or **Upload This Device** with explicit confirmation.
+
