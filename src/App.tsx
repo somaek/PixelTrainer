@@ -135,6 +135,7 @@ import { PauseModal, VictoryModal } from './components/Modals.tsx';
 import { RouteEditorModal } from './components/RouteEditorModal.tsx';
 import { RiderSelectModal } from './components/RiderSelectModal.tsx';
 import { TitleHomeScreen } from './components/TitleHomeScreen.tsx';
+import { PlayerGuideModal } from './components/PlayerGuideModal.tsx';
 import { RouteSelectStepModal } from './components/RouteSelectStepModal.tsx';
 import { RaceConditionsModal } from './components/RaceConditionsModal.tsx';
 import { StageRaceEditorModal } from './components/StageRaceEditorModal.tsx';
@@ -406,6 +407,7 @@ export default function App() {
   const pendingBriefingSnapshotRef = useRef<BriefingContext | null>(null);
   const [isSavedRidesModalOpen, setIsSavedRidesModalOpen] = useState<boolean>(false);
   const [isRaceHistoryOpen, setIsRaceHistoryOpen] = useState<boolean>(false);
+  const [isPlayerGuideOpen, setIsPlayerGuideOpen] = useState<boolean>(false);
   const [raceHistoryInitialRecordId, setRaceHistoryInitialRecordId] = useState<string | null>(null);
   const [trainerRaceHistory, setTrainerRaceHistory] = useState<TrainerRaceRecord[]>(() =>
     loadTrainerRaceHistory()
@@ -2602,6 +2604,7 @@ export default function App() {
           !pendingRideLaunch &&
           !isSavedRidesModalOpen &&
           !isRaceHistoryOpen &&
+          !isPlayerGuideOpen &&
           !isRouteEditorOpen &&
           !isStandaloneRosterOpen &&
           !isStandaloneRouteSelectOpen &&
@@ -2705,6 +2708,7 @@ export default function App() {
     pendingRideLaunch,
     isSavedRidesModalOpen,
     isRaceHistoryOpen,
+    isPlayerGuideOpen,
     isRouteEditorOpen,
     isStandaloneRosterOpen,
     isStandaloneRouteSelectOpen,
@@ -4726,11 +4730,18 @@ export default function App() {
               bleState={bleState}
               onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
               onOpenRaceHistory={() => handleOpenRaceHistory()}
+              onOpenPlayerGuide={() => setIsPlayerGuideOpen(true)}
               trainerHistoryCount={careerSummary.totalRaces}
               trainerHistoryWins={careerSummary.wins}
             />
           );
         })()}
+
+      {/* In-App How to Play / README Player Guide Modal */}
+      <PlayerGuideModal
+        isOpen={isPlayerGuideOpen}
+        onClose={() => setIsPlayerGuideOpen(false)}
+      />
 
       {/* Trainer Race History & Career Palmares Modal */}
       <TrainerRaceHistoryModal

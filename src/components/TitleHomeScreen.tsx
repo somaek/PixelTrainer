@@ -4,6 +4,7 @@
  */
 
 import React from 'react';
+import { BookOpen } from 'lucide-react';
 import {
   BluetoothTelemetryState,
   CourseRoute,
@@ -40,6 +41,7 @@ interface TitleHomeScreenProps {
   bleState: BluetoothTelemetryState;
   onOpenTrainerSetup: () => void;
   onOpenRaceHistory: () => void;
+  onOpenPlayerGuide?: () => void;
   trainerHistoryCount: number;
   trainerHistoryWins: number;
 }
@@ -63,6 +65,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   bleState,
   onOpenTrainerSetup,
   onOpenRaceHistory,
+  onOpenPlayerGuide,
   trainerHistoryCount,
   trainerHistoryWins,
 }) => {
@@ -86,7 +89,26 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
       <div className="max-w-5xl w-full bg-[#121824] border-3 border-[#2C3B59] shadow-[6px_6px_0px_#070B14] relative z-10 my-auto overflow-hidden">
         <div className="racing-stripe-bar" />
 
-        <div className="p-3.5 sm:p-5">
+        <div className="p-3.5 sm:p-5 relative">
+          {/* Top-right compact Player Guide button */}
+          {onOpenPlayerGuide && (
+            <div className="flex justify-end mb-2 sm:mb-0 sm:absolute sm:top-4 sm:right-4 z-20">
+              <button
+                type="button"
+                data-testid="title-open-guide-btn"
+                title="Open the How to Play guide and keyboard shortcuts"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenPlayerGuide();
+                }}
+                className="px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" aria-hidden="true" />
+                <span>How to Play</span>
+              </button>
+            </div>
+          )}
+
           {/* Centerpiece Pixel-Art Logo Showcase */}
           <div className="text-center mb-3.5 relative">
             <h1 className="sr-only">Chasse Patate: World Tour Racing</h1>
