@@ -6,6 +6,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ROAD_SURFACE_STRIP_STYLE,
+  clipNonTarmacSurfaceSegments,
   computeDistanceAxisTicks,
   computeProfileElevationBounds,
   computeStaggeredBannerPins,
@@ -73,4 +75,39 @@ test('computeDistanceAxisTicks produces clean start, interior, and finish distan
   assert.equal(ticks[0], 0);
   assert.equal(ticks[ticks.length - 1], 145.6);
   assert.ok(ticks.length >= 4);
+});
+
+test('clipNonTarmacSurfaceSegments clips cobbles and gravel cleanly to zoomed profile windows', () => {
+  const sectors: CourseSector[] = [
+    { id: '1', name: 'Flat', startKm: 0, endKm: 10, description: '', avgGradient: 0, maxGradient: 0, roadType: 'tarmac' },
+    { id: '2', name: 'Pavé Sector', startKm: 10, endKm: 16, description: '', avgGradient: 0.01, maxGradient: 0.02, roadType: 'cobbles' },
+    { id: '3', name: 'Tarmac Link', startKm: 16, endKm: 24, description: '', avgGradient: 0, maxGradient: 0, roadType: 'tarmac' },
+    { id: '4', name: 'White Road', startKm: 24, endKm: 32, description: '', avgGradient: 0.03, maxGradient: 0.08, roadType: 'sterrato' },
+  ];
+
+  const allSegments = extractNonTarmacSurfaceSegments(sectors, 40);
+
+  // Zoomed window overlapping tail of cobbles and head of sterrato
+  const zoomed = clipNonTarmacSurfaceSegments(allSegments, 12, 27);
+  assert.equal(zoomed.length, 2);
+  assert.equal(zoomed[0].roadType, 'cobbles');
+  assert.equal(zoomed[0].startKm, 12);
+  assert.equal(zoomed[0].endKm, 16);
+  assert.equal(zoomed[0].originalStartKm, 10);
+  assert.equal(zoomed[0].originalEndKm, 16);
+
+  assert.equal(zoomed[1].roadType, 'sterrato');
+  assert.equal(zoomed[1].startKm, 24);
+  assert.equal(zoomed[1].endKm, 27);
+  assert.equal(zoomed[1].originalStartKm, 24);
+  assert.equal(zoomed[1].originalEndKm, 32);
+
+  // Pure tarmac window produces no surface bars
+  assert.deepEqual(clipNonTarmacSurfaceSegments(allSegments, 16.5, 23.5), []);
+});
+
+test('ROAD_SURFACE_STRIP_STYLE matches Course Editor cobbles and sterrato solid palette', () => {
+  assert.equal(ROAD_SURFACE_STRIP_STYLE.cobbles.stripColor, '#cbd5e1');
+  assert.equal(ROAD_SURFACE_STRIP_STYLE.sterrato.stripColor, '#d97706');
+  assert.equal(ROAD_SURFACE_STRIP_STYLE.tarmac.stripColor, '#78716c');
 });

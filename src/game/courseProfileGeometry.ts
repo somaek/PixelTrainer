@@ -5,11 +5,54 @@
 
 import { CourseBanner, CourseSector } from './types.ts';
 
+export type ProfileRoadSurface = 'tarmac' | 'cobbles' | 'sterrato';
+
+export interface RoadSurfaceStripStyle {
+  id: ProfileRoadSurface;
+  label: string;
+  shortLabel: string;
+  stripColor: string;
+  textColor: string;
+}
+
+/**
+ * Shared road surface strip colors and labels used by both the Course Editor
+ * and the live in-race elevation profile so visual encoding stays in sync.
+ */
+export const ROAD_SURFACE_STRIP_STYLE: Record<ProfileRoadSurface, RoadSurfaceStripStyle> = {
+  tarmac: {
+    id: 'tarmac',
+    label: 'Tarmac',
+    shortLabel: 'Tarmac',
+    stripColor: '#78716c',
+    textColor: '#94a3b8',
+  },
+  cobbles: {
+    id: 'cobbles',
+    label: 'Pavé Cobbles',
+    shortLabel: 'Pavé',
+    stripColor: '#cbd5e1',
+    textColor: '#e2e8f0',
+  },
+  sterrato: {
+    id: 'sterrato',
+    label: 'Sterrato Gravel',
+    shortLabel: 'Gravel',
+    stripColor: '#d97706',
+    textColor: '#fbbf24',
+  },
+};
+
 export interface NonTarmacSurfaceSegment {
   roadType: 'cobbles' | 'sterrato';
   startKm: number;
   endKm: number;
   label: string;
+}
+
+export interface ClippedNonTarmacSurfaceSegment extends NonTarmacSurfaceSegment {
+  originalStartKm: number;
+  originalEndKm: number;
 }
 
 /**
@@ -34,7 +77,7 @@ export function extractNonTarmacSurfaceSegments(
       roadType: sec.roadType,
       startKm,
       endKm,
-      label: sec.name || (sec.roadType === 'cobbles' ? 'Cobbles' : 'Sterrato / Gravel'),
+      label: sec.name || ROAD_SURFACE_STRIP_STYLE[sec.roadType].label,
     });
   }
 
@@ -50,7 +93,7 @@ export function extractNonTarmacSurfaceSegments(
     ) {
       prev.endKm = Math.max(prev.endKm, seg.endKm);
       if (prev.label !== seg.label) {
-        prev.label = seg.roadType === 'cobbles' ? 'Cobbled Sector' : 'Sterrato / Gravel';
+        prev.label = ROAD_SURFACE_STRIP_STYLE[seg.roadType].label;
       }
     } else {
       merged.push({ ...seg });
@@ -58,6 +101,37 @@ export function extractNonTarmacSurfaceSegments(
   }
 
   return merged;
+}
+
+/**
+ * Clips merged non-tarmac surface segments to the currently visible elevation
+ * profile range [viewStartKm, viewEndKm], supporting both full and zoomed views.
+ */
+export function clipNonTarmacSurfaceSegments(
+  segments: NonTarmacSurfaceSegment[],
+  viewStartKm: number,
+  viewEndKm: number
+): ClippedNonTarmacSurfaceSegment[] {
+  if (!Array.isArray(segments) || segments.length === 0 || viewEndKm <= viewStartKm) {
+    return [];
+  }
+
+  const clipped: ClippedNonTarmacSurfaceSegment[] = [];
+  for (const seg of segments) {
+    if (seg.endKm <= viewStartKm || seg.startKm >= viewEndKm) continue;
+    const startKm = Math.max(viewStartKm, seg.startKm);
+    const endKm = Math.min(viewEndKm, seg.endKm);
+    if (endKm <= startKm) continue;
+    clipped.push({
+      roadType: seg.roadType,
+      startKm,
+      endKm,
+      originalStartKm: seg.startKm,
+      originalEndKm: seg.endKm,
+      label: seg.label,
+    });
+  }
+  return clipped;
 }
 
 export interface ProfileElevationBounds {

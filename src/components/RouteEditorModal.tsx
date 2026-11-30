@@ -50,6 +50,7 @@ import {
 } from '../game/courseJsonPortable.ts';
 import { generateElevationProfile } from '../game/track.ts';
 import { buildProfileGradientStops } from '../game/gradientColors.ts';
+import { ROAD_SURFACE_STRIP_STYLE } from '../game/courseProfileGeometry.ts';
 import {
   analyzeRouteNutrition,
   formatDurationMinutes,
@@ -170,24 +171,24 @@ export const SURFACE_OPTIONS: Array<{
 }> = [
   {
     id: 'tarmac',
-    label: 'Tarmac',
+    label: ROAD_SURFACE_STRIP_STYLE.tarmac.label,
     crrLabel: 'Crr 0.0045',
     description: 'Fast smooth paved asphalt road',
-    stripColor: '#78716c',
+    stripColor: ROAD_SURFACE_STRIP_STYLE.tarmac.stripColor,
   },
   {
     id: 'cobbles',
-    label: 'Pavé Cobbles',
+    label: ROAD_SURFACE_STRIP_STYLE.cobbles.label,
     crrLabel: 'Crr 0.0095',
     description: 'Heavy granite cobblestones with high rolling drag',
-    stripColor: '#cbd5e1',
+    stripColor: ROAD_SURFACE_STRIP_STYLE.cobbles.stripColor,
   },
   {
     id: 'sterrato',
-    label: 'Sterrato Gravel',
+    label: ROAD_SURFACE_STRIP_STYLE.sterrato.label,
     crrLabel: 'Crr 0.0070',
     description: 'White Tuscan unpaved gravel with moderate drag',
-    stripColor: '#d97706',
+    stripColor: ROAD_SURFACE_STRIP_STYLE.sterrato.stripColor,
   },
 ];
 

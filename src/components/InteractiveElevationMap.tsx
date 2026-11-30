@@ -18,6 +18,11 @@ import {
 import { resolveCourseFeedStations } from '../game/nutrition.ts';
 import { resolveRouteBanners, KOM_CATEGORY_LABELS } from '../game/stageRace.ts';
 import { buildProfileGradientStops } from '../game/gradientColors.ts';
+import {
+  ROAD_SURFACE_STRIP_STYLE,
+  clipNonTarmacSurfaceSegments,
+  extractNonTarmacSurfaceSegments,
+} from '../game/courseProfileGeometry.ts';
 
 interface ElevationMapProps {
   playerRider: RiderState;
@@ -68,7 +73,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
   const svgHeight = 120;
   const paddingX = 35;
   const paddingTop = 22;
-  const paddingBottom = 16;
+  const paddingBottom = 21;
 
   const { minEle, maxEle } = useMemo(() => {
     if (profilePoints.length === 0) {
@@ -150,6 +155,36 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
     [sectors, viewStartKm, viewEndKm]
   );
 
+  const nonTarmacSegments = useMemo(
+    () => extractNonTarmacSurfaceSegments(sectors, totalKm),
+    [sectors, totalKm]
+  );
+
+  const visibleSurfaceSegments = useMemo(
+    () => clipNonTarmacSurfaceSegments(nonTarmacSegments, viewStartKm, viewEndKm),
+    [nonTarmacSegments, viewStartKm, viewEndKm]
+  );
+
+  const hasCobbles = useMemo(
+    () => nonTarmacSegments.some((seg) => seg.roadType === 'cobbles'),
+    [nonTarmacSegments]
+  );
+
+  const hasSterrato = useMemo(
+    () => nonTarmacSegments.some((seg) => seg.roadType === 'sterrato'),
+    [nonTarmacSegments]
+  );
+
+  const hasVisibleCobbles = useMemo(
+    () => visibleSurfaceSegments.some((seg) => seg.roadType === 'cobbles'),
+    [visibleSurfaceSegments]
+  );
+
+  const hasVisibleSterrato = useMemo(
+    () => visibleSurfaceSegments.some((seg) => seg.roadType === 'sterrato'),
+    [visibleSurfaceSegments]
+  );
+
   // Hover data
   const hoverData = useMemo(() => {
     if (hoveredKm === null) return null;
@@ -157,11 +192,14 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
     const ele = getElevationAtDistance(distanceM, currentRoute);
     const grad = getGradientAtDistance(distanceM, currentRoute);
     const sector = getSectorAtDistance(distanceM, currentRoute);
+    const roadType = sector?.roadType || 'tarmac';
     return {
       km: hoveredKm,
       ele: Math.round(ele),
       grade: Math.round(grad * 1000) / 10,
       sectorName: sector?.name,
+      roadType,
+      surfaceStyle: ROAD_SURFACE_STRIP_STYLE[roadType],
     };
   }, [hoveredKm, currentRoute]);
 
@@ -312,6 +350,40 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
           <path d={fillPath} fill="url(#profileFillSpectrum)" />
           <path d={fillPath} fill="url(#profileVerticalFade)" />
           <path d={linePath} fill="none" stroke="url(#profileStrokeSpectrum)" strokeWidth="2.6" strokeLinejoin="round" />
+
+          {/* Profile Baseline & Bottom Road Surface Strip (Pavé Cobbles & Sterrato Gravel) */}
+          <line
+            x1={paddingX}
+            y1={svgHeight - paddingBottom}
+            x2={svgWidth - paddingX}
+            y2={svgHeight - paddingBottom}
+            stroke="#334155"
+            strokeWidth="0.9"
+          />
+          {visibleSurfaceSegments.map((seg, idx) => {
+            const rawX1 = getSvgX(seg.startKm);
+            const rawX2 = getSvgX(seg.endKm);
+            const width = Math.max(3, rawX2 - rawX1);
+            const x = Math.max(paddingX, Math.min(svgWidth - paddingX - width, rawX1));
+            const surfaceStyle = ROAD_SURFACE_STRIP_STYLE[seg.roadType];
+            return (
+              <rect
+                key={`surface-strip-${seg.roadType}-${idx}`}
+                data-testid={`elevation-surface-${seg.roadType}`}
+                x={x}
+                y={svgHeight - paddingBottom + 1.5}
+                width={width}
+                height={5}
+                fill={surfaceStyle.stripColor}
+                stroke="#070B14"
+                strokeWidth="0.5"
+              >
+                <title>
+                  {`${surfaceStyle.label}: ${seg.originalStartKm.toFixed(1)}–${seg.originalEndKm.toFixed(1)} km`}
+                </title>
+              </rect>
+            );
+          })}
 
           {/* Finish Line (only when finish falls in visible range) */}
           {totalKm >= viewStartKm - 0.01 && totalKm <= viewEndKm + 0.01 && (
@@ -515,29 +587,54 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             })}
 
           {/* Dynamic Axis Labels */}
-          <text x={paddingX} y={svgHeight - 4} fill="#94a3b8" fontSize="7" fontFamily="monospace">
+          <text x={paddingX} y={svgHeight - 3.5} fill="#94a3b8" fontSize="7" fontFamily="monospace">
             {formatAxisKm(viewStartKm)}
           </text>
-          <text x={getSvgX(viewStartKm + viewSpanKm * 0.33)} y={svgHeight - 4} fill="#94a3b8" fontSize="7" fontFamily="monospace">
+          <text x={getSvgX(viewStartKm + viewSpanKm * 0.33)} y={svgHeight - 3.5} fill="#94a3b8" fontSize="7" fontFamily="monospace">
             {(viewStartKm + viewSpanKm * 0.33).toFixed(1)} km
           </text>
-          <text x={getSvgX(viewStartKm + viewSpanKm * 0.67)} y={svgHeight - 4} fill="#94a3b8" fontSize="7" fontFamily="monospace">
+          <text x={getSvgX(viewStartKm + viewSpanKm * 0.67)} y={svgHeight - 3.5} fill="#94a3b8" fontSize="7" fontFamily="monospace">
             {(viewStartKm + viewSpanKm * 0.67).toFixed(1)} km
           </text>
-          <text x={svgWidth - paddingX} y={svgHeight - 4} fill="#fde047" fontSize="7" textAnchor="end" fontFamily="monospace">
+          <text x={svgWidth - paddingX} y={svgHeight - 3.5} fill="#fde047" fontSize="7" textAnchor="end" fontFamily="monospace">
             {viewEndKm.toFixed(1)} km
           </text>
         </svg>
 
-        {/* Compact Zoom / Gradient Key Corner Overlay */}
+        {/* Compact Zoom / Gradient & Surface Key Corner Overlay */}
         <div
           data-testid="elevation-zoom-indicator"
           className="absolute top-1 left-1 bg-[#121824]/90 text-slate-300 text-[10px] font-mono px-1.5 py-0.5 border border-[#2C3A57] pointer-events-none flex items-center gap-1.5 tabular-nums"
         >
           {isZoomed ? (
-            <span className="text-[#FFD700] font-bold">
-              🔍 ZOOMED ({viewStartKm.toFixed(1)}–{viewEndKm.toFixed(1)} km · {activeSector.name}) · Click for full
-            </span>
+            <>
+              <span className="text-[#FFD700] font-bold">
+                🔍 ZOOMED ({viewStartKm.toFixed(1)}–{viewEndKm.toFixed(1)} km · {activeSector.name}) · Click for full
+              </span>
+              {(hasVisibleCobbles || hasVisibleSterrato) && (
+                <>
+                  <span className="text-slate-500">·</span>
+                  {hasVisibleCobbles && (
+                    <span className="inline-flex items-center gap-0.5 text-slate-200">
+                      <span
+                        className="w-2.5 h-1.5 inline-block border border-black/40"
+                        style={{ backgroundColor: ROAD_SURFACE_STRIP_STYLE.cobbles.stripColor }}
+                      />
+                      <span>{ROAD_SURFACE_STRIP_STYLE.cobbles.shortLabel}</span>
+                    </span>
+                  )}
+                  {hasVisibleSterrato && (
+                    <span className="inline-flex items-center gap-0.5 text-amber-300">
+                      <span
+                        className="w-2.5 h-1.5 inline-block border border-black/40"
+                        style={{ backgroundColor: ROAD_SURFACE_STRIP_STYLE.sterrato.stripColor }}
+                      />
+                      <span>{ROAD_SURFACE_STRIP_STYLE.sterrato.shortLabel}</span>
+                    </span>
+                  )}
+                </>
+              )}
+            </>
           ) : (
             <>
               <span className="inline-flex items-center gap-0.5">
@@ -556,6 +653,35 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                 <span className="w-2 h-2 bg-red-500 inline-block" />
                 <span>Steep</span>
               </span>
+              {(hasCobbles || hasSterrato) && (
+                <>
+                  <span className="text-slate-500">·</span>
+                  {hasCobbles && (
+                    <span
+                      data-testid="elevation-legend-cobbles"
+                      className="inline-flex items-center gap-0.5 text-slate-200"
+                    >
+                      <span
+                        className="w-2.5 h-1.5 inline-block border border-black/40"
+                        style={{ backgroundColor: ROAD_SURFACE_STRIP_STYLE.cobbles.stripColor }}
+                      />
+                      <span>{ROAD_SURFACE_STRIP_STYLE.cobbles.shortLabel}</span>
+                    </span>
+                  )}
+                  {hasSterrato && (
+                    <span
+                      data-testid="elevation-legend-sterrato"
+                      className="inline-flex items-center gap-0.5 text-amber-300"
+                    >
+                      <span
+                        className="w-2.5 h-1.5 inline-block border border-black/40"
+                        style={{ backgroundColor: ROAD_SURFACE_STRIP_STYLE.sterrato.stripColor }}
+                      />
+                      <span>{ROAD_SURFACE_STRIP_STYLE.sterrato.shortLabel}</span>
+                    </span>
+                  )}
+                </>
+              )}
               <span className="text-slate-400 hidden sm:inline">· Click to zoom sectors</span>
             </>
           )}
@@ -569,6 +695,14 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
               {hoverData.grade > 0 ? `+${hoverData.grade}` : hoverData.grade}%
             </span>
             {hoverData.sectorName && <span className="text-slate-400"> · {hoverData.sectorName}</span>}
+            {hoverData.roadType !== 'tarmac' && (
+              <>
+                <span className="text-slate-500"> · </span>
+                <span className="font-bold" style={{ color: hoverData.surfaceStyle.textColor }}>
+                  {hoverData.surfaceStyle.label}
+                </span>
+              </>
+            )}
           </div>
         )}
       </div>
