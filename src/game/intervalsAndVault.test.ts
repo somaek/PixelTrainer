@@ -211,3 +211,74 @@ test('rolling FIT backup vault caps at 5 newest files, deduplicates by session, 
   const encoded = encodeFitSessionToBytes(makeSampleSession(99));
   assert.equal(Buffer.from(encoded.subarray(8, 12)).toString('ascii'), '.FIT');
 });
+
+test('Intervals serverless helpers: stateless OAuth state, Bearer unseal, Vercel URL rewrite, and callback host', async () => {
+  const prevSecret = process.env.INTERVALS_CLIENT_SECRET;
+  const prevAppUrl = process.env.APP_URL;
+  const prevRedirect = process.env.INTERVALS_REDIRECT_URI;
+  process.env.INTERVALS_CLIENT_SECRET = 'unit-test-intervals-secret-value';
+  delete process.env.APP_URL;
+  delete process.env.INTERVALS_REDIRECT_URI;
+
+  try {
+    const mod = await import('../../server/intervalsApp.mjs');
+
+    // 1. Stateless HMAC-signed OAuth state works and rejects tampering & replay
+    const state = mod.createOAuthStateToken(1_700_000_000_000);
+    assert.equal(mod.verifyAndConsumeOAuthState(state, 1_700_000_005_000), true);
+    assert.equal(mod.verifyAndConsumeOAuthState(state, 1_700_000_006_000), false); // replay blocked
+    assert.equal(mod.verifyAndConsumeOAuthState(`${state}x`, 1_700_000_005_000), false); // tamper blocked
+    const expiredState = mod.createOAuthStateToken(1_700_000_000_000);
+    assert.equal(mod.verifyAndConsumeOAuthState(expiredState, 1_700_000_700_000), false); // >10m expired
+
+    // 2. Stateless AES-256-GCM sealed session works via both Bearer and Cookie across cold starts
+    const sealed = mod.sealSessionCookie({
+      sessionId: 'cold-start-sess-1',
+      accessToken: 'intervals-access-xyz',
+      scope: 'ACTIVITY:WRITE,SETTINGS:READ',
+      athlete: { id: 'i999', name: 'Test Cyclist' },
+      createdAt: Date.now(),
+    });
+    const fromBearer = mod.resolveSessionFromRequest({
+      headers: { authorization: `Bearer ${sealed}` },
+    });
+    assert.equal(fromBearer?.athlete.id, 'i999');
+    assert.equal(fromBearer?.accessToken, 'intervals-access-xyz');
+
+    const fromCookie = mod.resolveSessionFromRequest({
+      headers: { cookie: `chasse_intervals_session=${sealed}` },
+    });
+    assert.equal(fromCookie?.athlete.name, 'Test Cyclist');
+
+    // 3. Vercel rewrite URL normalization restores route + preserves query params, blocks disallowed routes
+    assert.equal(
+      mod.normalizeVercelRewrittenUrl('/api/index?__route=/api/intervals/estimates&window=84d'),
+      '/api/intervals/estimates?window=84d'
+    );
+    assert.equal(
+      mod.normalizeVercelRewrittenUrl('/api/index?__route=/auth/intervals/callback&code=abc&state=123'),
+      '/auth/intervals/callback?code=abc&state=123'
+    );
+    assert.equal(
+      mod.normalizeVercelRewrittenUrl('/api/index?__route=/etc/passwd'),
+      '/api/index?__route=/etc/passwd'
+    );
+
+    // 4. Request-aware callback URL automatically detects Vercel deployment domain
+    const cb = mod.getCallbackUrl({
+      headers: {
+        'x-forwarded-host': 'chasse-patate.vercel.app',
+        'x-forwarded-proto': 'https',
+      },
+    });
+    assert.equal(cb, 'https://chasse-patate.vercel.app/auth/intervals/callback');
+  } finally {
+    if (prevSecret === undefined) delete process.env.INTERVALS_CLIENT_SECRET;
+    else process.env.INTERVALS_CLIENT_SECRET = prevSecret;
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    if (prevRedirect === undefined) delete process.env.INTERVALS_REDIRECT_URI;
+    else process.env.INTERVALS_REDIRECT_URI = prevRedirect;
+  }
+});
+

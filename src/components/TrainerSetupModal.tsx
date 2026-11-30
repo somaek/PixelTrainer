@@ -47,7 +47,9 @@ import type { IntervalsCurveWindow } from '../game/types.ts';
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Link2,
   Loader2,
   RefreshCw,
@@ -116,6 +118,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
     profile.intervalsEstimate?.window ?? DEFAULT_INTERVALS_CURVE_WINDOW
   );
   const [isConnectingIntervals, setIsConnectingIntervals] = useState<boolean>(false);
+  const [copiedCallbackUrl, setCopiedCallbackUrl] = useState<boolean>(false);
 
   useEffect(() => {
     setCpDraft(String(profile.userCpWatts));
@@ -748,16 +751,47 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                       <div className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/40 px-2 py-1.5 leading-snug">
                         OAuth client not configured yet. Set{' '}
                         <code className="text-amber-200">INTERVALS_CLIENT_ID</code> and{' '}
-                        <code className="text-amber-200">INTERVALS_CLIENT_SECRET</code> in server environment settings
-                        {intervalsStatus.callbackUrl ? (
-                          <>
-                            {' '}with callback <code className="text-cyan-300 break-all">{intervalsStatus.callbackUrl}</code>.
-                          </>
-                        ) : (
-                          '.'
-                        )}
+                        <code className="text-amber-200">INTERVALS_CLIENT_SECRET</code> in server environment settings.
                       </div>
                     )}
+                    {intervalsStatus.available &&
+                      !intervalsStatus.connected &&
+                      intervalsStatus.callbackUrl && (
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 bg-[#0E1420] border border-[#2C3B59]/80 px-2 py-1.5 text-[10px] text-slate-400">
+                          <div className="min-w-0 flex-1 leading-snug">
+                            <span className="text-slate-300 font-bold">OAuth Redirect URI:</span>{' '}
+                            <code
+                              data-testid="intervals-callback-url"
+                              className="text-cyan-300 break-all select-all"
+                            >
+                              {intervalsStatus.callbackUrl}
+                            </code>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!intervalsStatus.callbackUrl) return;
+                              navigator.clipboard?.writeText(intervalsStatus.callbackUrl).catch(() => {});
+                              setCopiedCallbackUrl(true);
+                              window.setTimeout(() => setCopiedCallbackUrl(false), 2000);
+                            }}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] text-cyan-300 border border-cyan-500/40 font-bold cursor-pointer whitespace-nowrap shrink-0"
+                            title="Copy exact Redirect URI for Intervals.icu Developer Settings"
+                          >
+                            {copiedCallbackUrl ? (
+                              <>
+                                <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                <span className="text-emerald-300">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-2.5 h-2.5" />
+                                <span>Copy URI</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
                     {intervalsFeedback?.error && (
                       <div className="flex items-start gap-1.5 text-[11px] text-rose-200 bg-rose-950/50 border border-rose-600/60 px-2 py-1.5 leading-snug">
                         <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />

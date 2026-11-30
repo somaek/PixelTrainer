@@ -1,6 +1,18 @@
 {
-  "$schema": "https://vercel.sh",
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
+    {
+      "source": "/api/intervals/:path*",
+      "destination": "/api/index?__route=/api/intervals/:path*"
+    },
+    {
+      "source": "/auth/intervals/callback",
+      "destination": "/api/index?__route=/auth/intervals/callback"
+    },
+    {
+      "source": "/auth/intervals/callback/",
+      "destination": "/api/index?__route=/auth/intervals/callback"
+    },
     {
       "source": "/privacy",
       "destination": "/privacy.html"
