@@ -108,7 +108,17 @@ function makeDsOrder(overrides: Partial<DomestiqueDsOrder> & { id: string; showW
   };
 }
 
-test('Domestique visual and reactive DS orders hide the watt target meter even when at front of pack', () => {
+test('Domestique visual and reactive DS orders hide the watt target meter mid-pack, while pulling at the front or rotating off shows the meter', () => {
+  const leader = makeRider({
+    id: 'l1',
+    isUserTeam: true,
+    teamRole: 'leader',
+    distance: 5010,
+  });
+  const frontRivals = Array.from({ length: 4 }, (_, i) =>
+    makeRider({ id: `front-${i}`, team: `Team ${i + 2}`, distance: 5009 - i * 1.4 })
+  );
+  // Domestique sitting mid-pack (>3m behind front and behind 2nd wheel)
   const player = makeRider({
     id: 'dom-player',
     isPlayer: true,
@@ -116,20 +126,14 @@ test('Domestique visual and reactive DS orders hide the watt target meter even w
     raceMode: 'team',
     teamRole: 'domestique',
     stageJob: 'protect-leader',
-    distance: 5010,
+    distance: 5002,
     targetRole: 'draft',
-    pacelinePhase: 'pulling', // Even if briefly near front
+    pacelinePhase: 'following',
   });
-  const leader = makeRider({
-    id: 'l1',
-    isUserTeam: true,
-    teamRole: 'leader',
-    distance: 5008,
-  });
-  const others = Array.from({ length: 10 }, (_, i) =>
-    makeRider({ id: `r-${i}`, team: `Team ${i + 2}`, distance: 5006 - i * 1.2 })
+  const backRivals = Array.from({ length: 6 }, (_, i) =>
+    makeRider({ id: `r-${i}`, team: `Team ${i + 6}`, distance: 5000 - i * 1.2 })
   );
-  const allRiders = [player, leader, ...others];
+  const allRiders = [leader, ...frontRivals, player, ...backRivals];
   const group = makeGroup(allRiders);
 
   const hiddenOrderCases: Array<Partial<DomestiqueDsOrder> & { id: string; showWattMeter: false }> = [
@@ -151,16 +155,30 @@ test('Domestique visual and reactive DS orders hide the watt target meter even w
       userPowerProfile: TEST_PROFILE,
       domestiqueDsOrder: makeDsOrder(spec),
     });
-    assert.equal(meter.visible, false, `Expected meter hidden for visual/reactive order ${spec.id}`);
+    assert.equal(meter.visible, false, `Expected meter hidden mid-pack for visual/reactive order ${spec.id}`);
     assert.equal(meter.mode, 'following');
   }
 
+  // If the domestique physically rides into the front row (<=3m) and pulls, the Target Wattage Meter MUST come up
+  player.distance = 5011;
+  player.pacelinePhase = 'pulling';
+  const frontPullMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders,
+    groups: [makeGroup(allRiders)],
+    teamOrder: 'sit-in',
+    userPowerProfile: TEST_PROFILE,
+    domestiqueDsOrder: makeDsOrder({ id: 'protect-escort', showWattMeter: false, targetRole: 'draft' }),
+  });
+  assert.equal(frontPullMeter.visible, true, 'Front-row pull must always show target watt meter');
+  assert.equal(frontPullMeter.mode, 'pull');
+
   // Manual [O] rotate-off still reveals the 5s drop-back bar cleanly
-  triggerPlayerRotateOff({ player, allRiders, groups: [group] });
+  triggerPlayerRotateOff({ player, allRiders, groups: [makeGroup(allRiders)] });
   const manualRotMeter = evaluatePlayerPullAndMeterState({
     player,
     allRiders,
-    groups: [group],
+    groups: [makeGroup(allRiders)],
     teamOrder: 'sit-in',
     userPowerProfile: TEST_PROFILE,
     domestiqueDsOrder: makeDsOrder({ id: 'protect-escort', showWattMeter: false, targetRole: 'draft' }),
@@ -275,7 +293,7 @@ test('Domestique watt-based DS orders (Lead-Out, Pace Pull, Up Next, Rotating Of
   assert.equal(leadOutMeter.targetProWatts, 460);
 });
 
-test('Team Leader and Solo Racer hide meter in large pelotons (>6 riders) and show meter in small breakaways (2-6 riders)', () => {
+test('Team Leader and Solo Racer show target watt meter when pulling on the front or Up Next at 2nd wheel in both large pelotons (>6) and small breakaways', () => {
   for (const raceMode of ['team', 'rivals'] as const) {
     const player = makeRider({
       id: 'leader-player',
@@ -287,23 +305,53 @@ test('Team Leader and Solo Racer hide meter in large pelotons (>6 riders) and sh
       pacelinePhase: 'pulling',
     });
 
-    // Large peloton (10 riders) at 1st wheel -> hidden
+    // Large peloton (10 riders) at 1st wheel -> pull visible
     const pelotonMates = Array.from({ length: 9 }, (_, i) =>
       makeRider({ id: `p-${i}`, team: `Team ${i + 2}`, raceMode, distance: 8008 - i * 1.2 })
     );
     const peloton = [player, ...pelotonMates];
     const largeGroup = makeGroup(peloton, 'g-large');
 
-    const pelotonMeter = evaluatePlayerPullAndMeterState({
+    const pelotonFrontMeter = evaluatePlayerPullAndMeterState({
       player,
       allRiders: peloton,
       groups: [largeGroup],
       teamOrder: 'sit-in',
       userPowerProfile: TEST_PROFILE,
     });
-    assert.equal(pelotonMeter.visible, false, `${raceMode} rider at front of 10-rider peloton should not see watt meter`);
+    assert.equal(pelotonFrontMeter.visible, true, `${raceMode} rider pulling at front of 10-rider peloton should see watt meter`);
+    assert.equal(pelotonFrontMeter.mode, 'pull');
+
+    // Large peloton (10 riders) at 2nd wheel -> up-next visible
+    player.distance = 8007.2;
+    player.pacelinePhase = 'following';
+    const largeGroup2nd = makeGroup(peloton, 'g-large-2nd');
+    const pelotonUpNextMeter = evaluatePlayerPullAndMeterState({
+      player,
+      allRiders: peloton,
+      groups: [largeGroup2nd],
+      teamOrder: 'sit-in',
+      userPowerProfile: TEST_PROFILE,
+    });
+    assert.equal(pelotonUpNextMeter.visible, true, `${raceMode} rider at 2nd wheel of 10-rider peloton should see Up Next`);
+    assert.equal(pelotonUpNextMeter.mode, 'up-next');
+
+    // Large peloton (10 riders) mid-pack (5th wheel, >3m back) -> hidden even if pacelinePhase was stale
+    player.distance = 8001;
+    player.pacelinePhase = 'pulling';
+    const largeGroupMid = makeGroup(peloton, 'g-large-mid');
+    const pelotonMidMeter = evaluatePlayerPullAndMeterState({
+      player,
+      allRiders: peloton,
+      groups: [largeGroupMid],
+      teamOrder: 'sit-in',
+      userPowerProfile: TEST_PROFILE,
+    });
+    assert.equal(pelotonMidMeter.visible, false, `${raceMode} rider mid-pack in 10-rider peloton should NOT see watt meter`);
 
     // Small breakaway (4 riders) at 1st wheel -> pull visible
+    player.distance = 8010;
+    player.pacelinePhase = 'pulling';
     const breakMates = Array.from({ length: 3 }, (_, i) =>
       makeRider({ id: `b-${i}`, team: `Team ${i + 2}`, raceMode, distance: 8007 - i * 1.5 })
     );
@@ -441,22 +489,24 @@ test('Domestique Sit-In rotate-off in a single-puller peloton counts down cleanl
   assert.equal(player.playerRotateOffTimer, 3.0);
   assert.ok((player.pacelineLaneTarget ?? 0) >= 0.40);
 
-  // After remaining 3.5s: clears timer, merges back to middle line (0.0), and DS Sit-In meter stays hidden
+  // After remaining 3.5s: clears timer, merges back to middle line (0.0); once dropped back into pack, DS Sit-In meter stays hidden
   updateGroupPacelines([group], allRiders, 3.5, 'sit-in');
   updateTacticalLanes(allRiders, [group]);
   assert.equal(player.playerRotateOffTimer, 0);
   assert.equal(player.pacelinePhase, 'following');
   assert.equal(player.pacelineLaneTarget, 0.0);
 
+  // Rider dropped behind 2nd wheel into the body of the pack
+  player.distance = 4000;
   const sitInMeter = evaluatePlayerPullAndMeterState({
     player,
     allRiders,
-    groups: [group],
+    groups: [makeGroup(allRiders, 'g-single-puller')],
     teamOrder: 'sit-in',
     userPowerProfile: TEST_PROFILE,
     domestiqueDsOrder: makeDsOrder({ id: 'protect-escort', showWattMeter: false, targetRole: 'draft' }),
   });
-  assert.equal(sitInMeter.visible, false, 'Target watt meter remains hidden under DS Sit-In once merged');
+  assert.equal(sitInMeter.visible, false, 'Target watt meter remains hidden under DS Sit-In once dropped back into the pack');
 });
 
 test('Rotating-off player merges immediately to middle line (0.0) when dropping solo or clearing behind the pack tail', () => {
@@ -646,7 +696,7 @@ test('stepExponentialGlide converges monotonically without overshoot and handles
   assert.equal(stepExponentialGlide(50, 80, 0, 0.22, 0.04), 50, 'Zero dt leaves value unchanged');
 });
 
-test('Domestique Target Watt Meter stays hidden in Simulation Mode (no Smart Trainer connected)', () => {
+test('Manual Sim (no Smart Trainer) shows Target Watt Meter when pulling on the front or Up Next at 2nd wheel, and hides 3rd+ wheel DS queue directives', () => {
   const mateFront = makeRider({
     id: 'sim-dom-front',
     isUserTeam: true,
@@ -655,6 +705,14 @@ test('Domestique Target Watt Meter stays hidden in Simulation Mode (no Smart Tra
     targetRole: 'pull',
     pacelinePhase: 'pulling',
   });
+  const mateMid = makeRider({
+    id: 'sim-dom-mid',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    distance: 5007.5,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
   const player = makeRider({
     id: 'sim-dom-player',
     isPlayer: true,
@@ -662,39 +720,46 @@ test('Domestique Target Watt Meter stays hidden in Simulation Mode (no Smart Tra
     isUserTeam: true,
     raceMode: 'team',
     teamRole: 'domestique',
-    distance: 5007.5,
+    distance: 5008.0,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
   });
-  const group = makeGroup([mateFront, player]);
+  const group = makeGroup([mateFront, mateMid, player]);
   group.pacelineState = {
     activePullerId: player.id,
-    queue: [player.id, mateFront.id],
+    queue: [player.id, mateFront.id, mateMid.id],
     phase: 'pulling',
     phaseTimer: 5,
     pullDuration: 30,
     dropDuration: 5,
   };
 
-  for (const orderSpec of [
-    { id: 'pace-pull-front', showWattMeter: true, targetRole: 'pull' as const, targetWatts: 392 },
-    { id: 'pace-queue', showWattMeter: true, targetRole: 'pull' as const, targetWatts: 372 },
-    { id: 'leadout-pilot', showWattMeter: true, targetRole: 'pull' as const, targetWatts: 460 },
-  ]) {
-    const meter = evaluatePlayerPullAndMeterState({
-      player,
-      allRiders: [mateFront, player],
-      groups: [group],
-      teamOrder: orderSpec.id === 'leadout-pilot' ? 'chase' : 'work',
-      userPowerProfile: TEST_PROFILE,
-      domestiqueDsOrder: makeDsOrder(orderSpec),
-    });
-    assert.equal(
-      meter.visible,
-      false,
-      `Expected domestique meter hidden in Simulation Mode (no trainer) for ${orderSpec.id}`
-    );
-  }
+  // Front-row pull (<=3m) in Manual Sim -> meter MUST appear
+  const frontPullMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders: [mateFront, mateMid, player],
+    groups: [group],
+    teamOrder: 'work',
+    userPowerProfile: TEST_PROFILE,
+    domestiqueDsOrder: makeDsOrder({ id: 'pace-pull-front', showWattMeter: true, targetRole: 'pull', targetWatts: 392 }),
+  });
+  assert.equal(frontPullMeter.visible, true, 'Front-row pull must show target meter even in Manual Sim');
+  assert.equal(frontPullMeter.mode, 'pull');
+
+  // 3rd wheel in Pace Queue without Smart Trainer -> stays hidden until 2nd wheel (Up Next) or Front Pull
+  player.distance = 5004;
+  player.pacelinePhase = 'following';
+  group.pacelineState.activePullerId = mateFront.id;
+  group.pacelineState.queue = [mateFront.id, mateMid.id, player.id];
+  const thirdWheelSimMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders: [mateFront, mateMid, player],
+    groups: [group],
+    teamOrder: 'work',
+    userPowerProfile: TEST_PROFILE,
+    domestiqueDsOrder: makeDsOrder({ id: 'pace-queue', showWattMeter: true, targetRole: 'pull', targetWatts: 372 }),
+  });
+  assert.equal(thirdWheelSimMeter.visible, false, '3rd-wheel DS Pace Queue stays hidden without Smart Trainer');
 });
 
 test('Smart-Trainer domestique joining a peloton Pace rotation slots near front (2nd wheel) and is prioritized in Lead-Out trains', () => {
@@ -791,6 +856,127 @@ test('Smart-Trainer domestique joining a peloton Pace rotation slots near front 
     `Expected healthy Smart-Trainer domestique in 2-rider Lead-Out train, got [${leadOutTrain.map((r) => r.id).join(', ')}]`
   );
 });
+
+test('Accelerating mid-pack (>3m behind group leader) never triggers PULLING badge or Target Meter, while 2nd wheel shows Up Next and <=3m front row shows both PULLING and Target Meter', () => {
+  const aiTractors = [
+    makeRider({
+      id: 'tractor-1',
+      team: 'Team B',
+      teamRole: 'domestique',
+      distance: 12020,
+      targetRole: 'pull',
+      pacelinePhase: 'pulling',
+    }),
+    makeRider({
+      id: 'tractor-2',
+      team: 'Team C',
+      teamRole: 'domestique',
+      distance: 12018,
+      targetRole: 'pull',
+      pacelinePhase: 'following',
+    }),
+  ];
+  const packRiders = Array.from({ length: 12 }, (_, i) =>
+    makeRider({
+      id: `pel-${i}`,
+      team: `Team ${i + 4}`,
+      distance: 12016 - i * 1.2,
+      targetRole: 'draft',
+      pacelinePhase: 'following',
+    })
+  );
+  // Player (Team Leader in Stage Race) buried mid-pack (11m behind front) and accelerating hard (targetRole='pull')
+  const player = makeRider({
+    id: 'stage-leader-player',
+    team: 'Team A',
+    isPlayer: true,
+    isUserTeam: true,
+    isTrainerControlled: true,
+    raceMode: 'team',
+    teamRole: 'leader',
+    distance: 12009,
+    targetRole: 'pull',
+    draftBenefit: 0,
+    pacelinePhase: 'following',
+  });
+  const allRiders = [...aiTractors, ...packRiders, player];
+  const group = makeGroup(allRiders, 'g-stage-peloton');
+
+  // 1. Accelerating mid-pack in multi-tractor peloton: NO PULLING phase, NO Target Meter
+  updateGroupPacelines([group], allRiders, 0.5, 'sit-in');
+  assert.equal(player.pacelinePhase, 'following', 'Mid-pack player accelerating (>3m behind front) must NOT enter pulling phase');
+  const midPackMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders,
+    groups: [group],
+    teamOrder: 'sit-in',
+    userPowerProfile: TEST_PROFILE,
+  });
+  assert.equal(midPackMeter.visible, false, 'Mid-pack accelerating player must NOT see Target Wattage Meter');
+
+  // 2. Also verify calm/single-puller peloton fallback (<2 activeWorkPullers) does NOT mark mid-pack accelerating player pulling
+  aiTractors[0].targetRole = 'draft';
+  aiTractors[1].targetRole = 'draft';
+  const soloPackGroup = makeGroup(allRiders, 'g-stage-peloton-calm');
+  updateGroupPacelines([soloPackGroup], allRiders, 0.5, 'sit-in');
+  assert.equal(
+    player.pacelinePhase,
+    'following',
+    'Mid-pack accelerating player in calm peloton must NOT enter pulling phase'
+  );
+  aiTractors[0].targetRole = 'pull';
+  aiTractors[1].targetRole = 'pull';
+
+  // 3. Player moves up to 2nd wheel behind front tractor (1.6m behind, drafting): NO PULLING badge, Up Next meter visible!
+  player.distance = 12018.4;
+  player.targetRole = 'draft';
+  player.draftBenefit = 0.28;
+  const secondWheelGroup = makeGroup(allRiders, 'g-stage-2nd');
+  updateGroupPacelines([secondWheelGroup], allRiders, 0.5, 'sit-in');
+  assert.equal(player.pacelinePhase, 'following', '2nd wheel drafting player should NOT show PULLING badge yet');
+  const upNextMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders,
+    groups: [secondWheelGroup],
+    teamOrder: 'sit-in',
+    userPowerProfile: TEST_PROFILE,
+  });
+  assert.equal(upNextMeter.visible, true, '2nd wheel player in large peloton should see Up Next meter');
+  assert.equal(upNextMeter.mode, 'up-next');
+
+  // 4. Player pulls into the front row (<=3m behind leader, exposed in the wind pushing pull watts): PULLING + Target Meter!
+  player.distance = 12018.5;
+  player.targetRole = 'pull';
+  player.draftBenefit = 0.04;
+  const frontRowGroup = makeGroup(allRiders, 'g-stage-front-row');
+  updateGroupPacelines([frontRowGroup], allRiders, 0.5, 'sit-in');
+  assert.equal(player.pacelinePhase, 'pulling', 'Player pushing in the wind within 3m front row must enter pulling phase');
+  const frontRowMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders,
+    groups: [frontRowGroup],
+    teamOrder: 'sit-in',
+    userPowerProfile: TEST_PROFILE,
+  });
+  assert.equal(frontRowMeter.visible, true, 'Front-row pulling player in large peloton must see Target Wattage Meter');
+  assert.equal(frontRowMeter.mode, 'pull');
+
+  // 5. Neutralized rollout clears both PULLING phase and Target Wattage Meter even at 1st wheel
+  player.distance = 12021;
+  const neutralGroup = makeGroup(allRiders, 'g-stage-neutral');
+  updateGroupPacelines([neutralGroup], allRiders, 0.5, 'sit-in', 30, true);
+  assert.equal(player.pacelinePhase, 'following', 'Neutralized rollout must suppress PULLING badge');
+  const neutralMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders,
+    groups: [neutralGroup],
+    teamOrder: 'sit-in',
+    userPowerProfile: TEST_PROFILE,
+    isNeutralized: true,
+  });
+  assert.equal(neutralMeter.visible, false, 'Neutralized rollout must hide Target Wattage Meter');
+});
+
 
 
 

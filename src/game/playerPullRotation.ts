@@ -17,12 +17,27 @@ import {
   getGroupRideOrderMeta,
   isGroupRideRider,
 } from './groupRide.ts';
-import { calculateTacticalWattage } from './drafting.ts';
+import {
+  PLAYER_FRONT_ROW_TOLERANCE_METERS,
+  PLAYER_SECOND_WHEEL_MAX_GAP_METERS,
+  calculateTacticalWattage,
+  getGroupFrontRiderDistance,
+  isPlayerAtGroupFront,
+  isPlayerPhysicallySecondWheel,
+} from './drafting.ts';
 import {
   PowerSample,
   computeSmoothedPower,
   scaleRealWattsToPro,
 } from './powerScaling.ts';
+
+export {
+  PLAYER_FRONT_ROW_TOLERANCE_METERS,
+  PLAYER_SECOND_WHEEL_MAX_GAP_METERS,
+  getGroupFrontRiderDistance,
+  isPlayerAtGroupFront,
+  isPlayerPhysicallySecondWheel,
+};
 
 export const PLAYER_ROTATE_OFF_DURATION_SEC = 5.0;
 export const PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE = 0.68;
@@ -389,9 +404,14 @@ export function evaluatePlayerPullAndMeterState(params: {
     ? [activePullerId, ...inLineQueueIds.filter((id) => id !== activePullerId)]
     : inLineQueueIds;
 
+  const physicalSortedInLine = groupRiders
+    .filter((r) => !r.hasFinished && r.pacelinePhase !== 'rotating-off')
+    .sort((a, b) => b.distance - a.distance);
   const nextPullerId = orderedTurnIds.length >= 2 ? orderedTurnIds[1] : null;
-  const activePullerRider = groupRiders.find((r) => r.id === activePullerId);
-  const nextPullerRider = groupRiders.find((r) => r.id === nextPullerId);
+  const activePullerRider =
+    groupRiders.find((r) => r.id === activePullerId) ?? physicalSortedInLine[0];
+  const nextPullerRider =
+    groupRiders.find((r) => r.id === nextPullerId) ?? physicalSortedInLine[1];
   const activePullerName = activePullerRider ? getShortRiderName(activePullerRider.name) : null;
   const nextPullerName = nextPullerRider ? getShortRiderName(nextPullerRider.name) : null;
 
@@ -422,15 +442,24 @@ export function evaluatePlayerPullAndMeterState(params: {
     ? Math.max(0, totalTurnSec - pState.phaseTimer)
     : totalTurnSec;
 
+  const isAtGroupFront = isPlayerAtGroupFront(player, groupRiders);
+  const isPhysicallySecondWheel = isPlayerPhysicallySecondWheel(player, groupRiders);
+
+  // Player is only pulling when physically in the front row (<= 3.0m of group leader)
+  // and not rotating off or neutralized.
   const isPlayerPulling =
     !isRotatingOff &&
-    groupRiders.length >= 2 &&
+    !isNeutralized &&
+    isAtGroupFront &&
     (activePullerId === player.id || player.pacelinePhase === 'pulling');
+  // Player is Up Next when 2nd in the active turn queue OR physically 2nd wheel
+  // behind the group leader (when not already placed elsewhere in a structured queue).
   const isPlayerUpNext =
     !isRotatingOff &&
+    !isNeutralized &&
     !isPlayerPulling &&
     groupRiders.length >= 2 &&
-    nextPullerId === player.id;
+    (nextPullerId === player.id || (playerTurnIdx < 0 && isPhysicallySecondWheel));
 
   const canRotateOffNow = groupRiders.length >= 2 || isRotatingOff;
 
@@ -449,11 +478,12 @@ export function evaluatePlayerPullAndMeterState(params: {
     domestiqueDsOrder?.id === 'leadout-windbreaker';
 
   // Determine whether the horizontal meter should be visible and in which mode.
-  // Watt targets are shown strictly for watt-based pacing tasks:
-  // - Group Rides (2+ riders): pull, up-next, rotating-off
-  // - Domestiques: watt-based DS orders (pulls & lead-outs); hidden for visual/feel & reactive tasks (unless manual [O] rotate-off)
-  // - Team Leaders / Solo Racers: small breakaway pacelines (2-6 riders) or manual [O] rotate-off; hidden in large pelotons (>6)
+  // Universal parity rule:
   // - Neutralized rollout behind Pace Car: always hidden
+  // - Every front-row pull (<= 3.0m of group leader): ALWAYS visible (all group sizes, roles, trainer & manual sim)
+  // - 2nd wheel (Up Next): visible across all group sizes & roles (unless opted out via Breakaway Sit-In)
+  // - Rotating off: always visible for drop-back countdown
+  // - Domestique structured DS orders (Lead-Out & 3rd+ wheel Pace Queue): preserved when on Smart Trainer
   let mode: PlayerTargetWattageMeterState['mode'] = 'following';
   let turnState: PlayerRotationTurnState = 'following';
 
@@ -475,77 +505,51 @@ export function evaluatePlayerPullAndMeterState(params: {
       turnState = 'up-next';
     }
   } else if (isBreakawayOptedOutSitIn) {
-    // Player explicitly chose Sit In for this 2-6 rider breakaway: hide watt meter unless manually rotating off
+    // Player explicitly chose Sit In for this 2-6 rider breakaway:
+    // suppress Up Next prompts while drafting, but show meter if rotating off or actively pulling on the front
     if (isManualRotateOff) {
       mode = 'rotating-off';
       turnState = 'rotating-off';
+    } else if (isPlayerPulling) {
+      mode = 'pull';
+      turnState = 'pulling';
     }
   } else if (isDomestiqueInTeamRace) {
-    // Domestique Target Watt Meter is shown only when a Smart Trainer is connected
-    if (player.isTrainerControlled) {
-      if (domestiqueDsOrder) {
-        if (!domestiqueDsOrder.showWattMeter) {
-          if (isManualRotateOff) {
-            mode = 'rotating-off';
-            turnState = 'rotating-off';
-          }
-        } else if (isLeadOutDsOrder) {
-          if (isManualRotateOff) {
-            mode = 'rotating-off';
-            turnState = 'rotating-off';
-          } else {
-            mode = 'ds-order';
-            turnState = 'ds-order';
-          }
-        } else {
-          // All structured watt-based pull directives (Pace front/queue, Controlling pull, Breakaway/Finale pull)
-          // show immediately — including while queued at 3rd+ wheel in a peloton Pace train.
-          if (isRotatingOff) {
-            mode = 'rotating-off';
-            turnState = 'rotating-off';
-          } else if (isPlayerPulling) {
-            mode = 'pull';
-            turnState = 'pulling';
-          } else if (isPlayerUpNext) {
-            mode = 'up-next';
-            turnState = 'up-next';
-          } else {
-            mode = 'ds-order';
-            turnState = 'ds-order';
-          }
-        }
-      } else {
-        // Fallback when called without a DS order: allow structured rotations (small breakaway or Team Pace) & manual [O] rotate-off
-        if (isManualRotateOff || ((isSmallBreakawayPaceline || teamOrder === 'work') && isRotatingOff)) {
-          mode = 'rotating-off';
-          turnState = 'rotating-off';
-        } else if (isSmallBreakawayPaceline || teamOrder === 'work') {
-          if (isPlayerPulling) {
-            mode = 'pull';
-            turnState = 'pulling';
-          } else if (isPlayerUpNext) {
-            mode = 'up-next';
-            turnState = 'up-next';
-          } else if (teamOrder === 'work') {
-            mode = 'ds-order';
-            turnState = 'ds-order';
-          }
-        }
-      }
-    }
-  } else {
-    // Team Leader or Solo Racer: only show in small breakaway pacelines (2-6 riders) or manual [O] rotate-off
-    if (isManualRotateOff || (isSmallBreakawayPaceline && isRotatingOff)) {
+    if (isManualRotateOff || isRotatingOff) {
       mode = 'rotating-off';
       turnState = 'rotating-off';
-    } else if (isSmallBreakawayPaceline) {
-      if (isPlayerPulling) {
-        mode = 'pull';
-        turnState = 'pulling';
-      } else if (isPlayerUpNext) {
-        mode = 'up-next';
-        turnState = 'up-next';
-      }
+    } else if (
+      isLeadOutDsOrder &&
+      domestiqueDsOrder?.showWattMeter &&
+      (player.isTrainerControlled || isPlayerPulling)
+    ) {
+      mode = 'ds-order';
+      turnState = 'ds-order';
+    } else if (isPlayerPulling) {
+      mode = 'pull';
+      turnState = 'pulling';
+    } else if (isPlayerUpNext) {
+      mode = 'up-next';
+      turnState = 'up-next';
+    } else if (player.isTrainerControlled && domestiqueDsOrder?.showWattMeter) {
+      // Structured 3rd+ wheel Pace Queue / watt-based DS directives on Smart Trainer
+      mode = 'ds-order';
+      turnState = 'ds-order';
+    } else if (player.isTrainerControlled && !domestiqueDsOrder && teamOrder === 'work') {
+      mode = 'ds-order';
+      turnState = 'ds-order';
+    }
+  } else {
+    // Team Leader or Solo Racer — universal across all group sizes (small breakaways and large pelotons)
+    if (isManualRotateOff || isRotatingOff) {
+      mode = 'rotating-off';
+      turnState = 'rotating-off';
+    } else if (isPlayerPulling) {
+      mode = 'pull';
+      turnState = 'pulling';
+    } else if (isPlayerUpNext) {
+      mode = 'up-next';
+      turnState = 'up-next';
     }
   }
 

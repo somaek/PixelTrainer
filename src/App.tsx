@@ -3726,7 +3726,8 @@ export default function App() {
             riders,
             simDt,
             playerTeamOrderRef.current,
-            groupRidePullDurationRef.current
+            groupRidePullDurationRef.current,
+            !isGroupRideNow && isNeutralizedNow
           );
           const simPlayerForPull = riders.find((r) => r.isPlayer);
           if (simPlayerForPull && !simPlayerForPull.hasFinished) {

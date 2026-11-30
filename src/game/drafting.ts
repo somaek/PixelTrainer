@@ -1466,6 +1466,117 @@ export function getPelotonFormationLaneOffset(
 }
 
 /**
+ * Front-row proximity threshold (meters behind group's foremost active rider)
+ * required for the human player to be considered taking a pull on the front.
+ */
+export const PLAYER_FRONT_ROW_TOLERANCE_METERS = 3.0;
+
+/**
+ * Maximum longitudinal gap (meters behind group's foremost active rider) for
+ * the human player to count as physically sitting in 2nd wheel (Up Next).
+ */
+export const PLAYER_SECOND_WHEEL_MAX_GAP_METERS = 4.5;
+
+/**
+ * Returns the road distance (meters) of the foremost active, non-rotating-off
+ * rider in the given group.
+ */
+export function getGroupFrontRiderDistance(groupRiders: RiderState[]): number | null {
+  let maxDist = -Infinity;
+  for (let i = 0; i < groupRiders.length; i++) {
+    const r = groupRiders[i];
+    if (r.hasFinished || r.pacelinePhase === 'rotating-off') continue;
+    if (r.distance > maxDist) maxDist = r.distance;
+  }
+  if (maxDist === -Infinity) {
+    for (let i = 0; i < groupRiders.length; i++) {
+      const r = groupRiders[i];
+      if (!r.hasFinished && r.distance > maxDist) maxDist = r.distance;
+    }
+  }
+  return maxDist === -Infinity ? null : maxDist;
+}
+
+/**
+ * Returns true when the player is physically in the front row of a 2+ rider group
+ * (within `frontToleranceMeters` — default 3.0m — of the group's foremost active rider)
+ * and not currently rotating off.
+ */
+export function isPlayerAtGroupFront(
+  player: RiderState,
+  groupRiders: RiderState[],
+  frontToleranceMeters: number = PLAYER_FRONT_ROW_TOLERANCE_METERS
+): boolean {
+  if (player.hasFinished || groupRiders.length < 2) return false;
+  if (player.pacelinePhase === 'rotating-off' || (player.playerRotateOffTimer ?? 0) > 0) {
+    return false;
+  }
+  const frontDist = getGroupFrontRiderDistance(groupRiders);
+  if (frontDist === null) return false;
+  return frontDist - player.distance <= frontToleranceMeters;
+}
+
+/**
+ * Returns true when the player is physically sitting in 2nd wheel directly behind
+ * the group's foremost active rider (2nd by distance and within drafting contact).
+ */
+export function isPlayerPhysicallySecondWheel(
+  player: RiderState,
+  groupRiders: RiderState[],
+  maxGapMeters: number = PLAYER_SECOND_WHEEL_MAX_GAP_METERS
+): boolean {
+  if (player.hasFinished || groupRiders.length < 2) return false;
+  if (player.pacelinePhase === 'rotating-off' || (player.playerRotateOffTimer ?? 0) > 0) {
+    return false;
+  }
+  const inLine = groupRiders
+    .filter((r) => !r.hasFinished && r.pacelinePhase !== 'rotating-off')
+    .sort((a, b) => b.distance - a.distance);
+  if (inLine.length < 2 || inLine[1].id !== player.id) return false;
+  const gapBehindLeader = inLine[0].distance - player.distance;
+  return gapBehindLeader >= 0 && gapBehindLeader <= maxGapMeters;
+}
+
+/**
+ * Determines whether the human player is actively pulling at the front row of a group.
+ * Requires being physically within 3.0m of the group leader, and distinguishes
+ * front-row pulling from drafting calmly in 2nd wheel (which stays 'following' / Up Next).
+ */
+function isPlayerFrontRowPulling(
+  player: RiderState,
+  group: PelotonGroup,
+  groupRiders: RiderState[],
+  activePullerId: string | null,
+  isInStructuredQueue: boolean,
+  isGroupRide: boolean
+): boolean {
+  if (!isPlayerAtGroupFront(player, groupRiders)) return false;
+  if (isGroupRide) {
+    return (
+      player.id === activePullerId ||
+      (activePullerId === null && player.id === group.leaderId)
+    );
+  }
+  // Inside an active structured rotation queue that explicitly includes the player
+  // (e.g., small breakaway or Domestique Team Pace train), honor activePullerId so
+  // only the active turn holder shows PULLING and a just-rotated-off player stays following.
+  if (isInStructuredQueue && activePullerId !== null) {
+    return player.id === activePullerId;
+  }
+  if (player.id === activePullerId || player.id === group.leaderId) {
+    return true;
+  }
+  if (player.targetRole === 'pull') {
+    const frontDist = getGroupFrontRiderDistance(groupRiders);
+    if (frontDist === null) return false;
+    const gapBehindFront = Math.max(0, frontDist - player.distance);
+    // Nose-to-nose at the front (<=0.85m) or side-by-side in the wind (<12% draft) within 3m front row
+    return gapBehindFront <= 0.85 || (player.draftBenefit ?? 0) < 0.12;
+  }
+  return false;
+}
+
+/**
  * Updates the explicit turn order, pull timer, lane positions, and group cooperation harmony for all peloton pacelines.
  * Enforces crisp multi-team chase-train rotation (16-20s in active chases), 2-3 abreast peloton body formation,
  * lateral shoulder drop-backs, and group harmony tracking.
@@ -1475,7 +1586,8 @@ export function updateGroupPacelines(
   allRiders: RiderState[],
   dtSeconds: number,
   playerTeamOrder?: TeamOrder,
-  groupRidePullDurationSec: number = GROUP_RIDE_PULL_DURATION_SEC
+  groupRidePullDurationSec: number = GROUP_RIDE_PULL_DURATION_SEC,
+  isNeutralized: boolean = false
 ): void {
   const resolvedGroupRidePullSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   advanceRaceCommentTime(allRiders, dtSeconds);
@@ -1664,16 +1776,30 @@ export function updateGroupPacelines(
     const controllingPacerIdsForPeloton = isLargeTeamPeloton
       ? getDesignatedControllingPacerIdsForGroup(group, allRiders, groups)
       : new Set<string>();
-    const activeWorkPullers = basePacelineRiders.filter(
-      (r) =>
-        r.targetRole === 'pull' ||
-        (isManuallyPacedPlayer(r) &&
-          (playerTeamOrder === 'work' ||
-            (r.teamRole === 'domestique' && controllingPacerIdsForPeloton.has(r.id)) ||
-            group.pacelineState?.activePullerId === r.id ||
-            r.pacelinePhase === 'rotating-off' ||
-            (r.playerRotateOffTimer ?? 0) > 0))
-    );
+    const activeWorkPullers = basePacelineRiders.filter((r) => {
+      if (r.isPlayer) {
+        if (r.pacelinePhase === 'rotating-off' || (r.playerRotateOffTimer ?? 0) > 0) {
+          return true;
+        }
+        if (isNeutralized) {
+          return false;
+        }
+        const isStructuredPelotonPacer =
+          playerTeamOrder === 'work' ||
+          (r.teamRole === 'domestique' && controllingPacerIdsForPeloton.has(r.id));
+        if (isStructuredPelotonPacer) {
+          return isManuallyPacedPlayer(r) || r.targetRole === 'pull';
+        }
+        // Non-Pace players (Team Leader, Solo Racer, Sit-In domestique):
+        // do not inject into the AI chase-tractor queue (front-row pulling and 2nd-wheel Up Next
+        // are handled directly via physical position so mid-pack accelerations never hijack the queue).
+        return (
+          isPlayerAtGroupFront(r, groupRiders) &&
+          group.pacelineState?.activePullerId === r.id
+        );
+      }
+      return r.targetRole === 'pull';
+    });
     const totalDistMetersForPaceline = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
     const distToGoForPaceline = Math.max(0, totalDistMetersForPaceline - group.leadDistance);
     const leadBreakForPaceline = gIdx > 0 ? groups[0] : undefined;
@@ -1720,15 +1846,32 @@ export function updateGroupPacelines(
           continue;
         }
         if (isSquadOrderManagedDom(r)) {
+          if (
+            r.isPlayer &&
+            r.pacelinePhase === 'pulling' &&
+            (isNeutralized || !isPlayerAtGroupFront(r, groupRiders))
+          ) {
+            r.pacelinePhase = 'following';
+          }
           continue;
         }
-        if (isLeaderAnchoredBehindPullingDom(r) || isPlayerOptedOutBreakawaySitIn(r)) {
+        if (
+          isLeaderAnchoredBehindPullingDom(r) ||
+          isPlayerOptedOutBreakawaySitIn(r) ||
+          (isNeutralized && r.isPlayer)
+        ) {
           r.pacelinePhase = 'following';
           r.rotatingTimer = 0;
           continue;
         }
         if (isLargeTeamPeloton && activeWorkPullers.length > 0) {
-          r.pacelinePhase = r.targetRole === 'pull' ? 'pulling' : 'following';
+          r.pacelinePhase = r.isPlayer
+            ? isPlayerFrontRowPulling(r, group, groupRiders, null, false, isGroupRide)
+              ? 'pulling'
+              : 'following'
+            : r.targetRole === 'pull'
+            ? 'pulling'
+            : 'following';
           if (r.targetRole === 'pull') {
             const hasNonTractorAhead =
               !r.isPlayer &&
@@ -1755,7 +1898,13 @@ export function updateGroupPacelines(
             r.pacelineLaneTarget = 0.0;
           }
         } else {
-          r.pacelinePhase = r.id === group.leaderId ? 'pulling' : 'following';
+          r.pacelinePhase = r.isPlayer
+            ? isPlayerFrontRowPulling(r, group, groupRiders, null, false, isGroupRide)
+              ? 'pulling'
+              : 'following'
+            : r.id === group.leaderId
+            ? 'pulling'
+            : 'following';
           if (r.pacelinePhase === 'following' && isFormationPeloton && !r.isPlayer) {
             const prefLane = getPelotonFormationLaneOffset(r, groupRiders, activeFrontTrainIds);
             if (!isLaneOccupied(r, prefLane, groupRiders, 1.5, 1.85, 0.19)) {
@@ -1883,12 +2032,13 @@ export function updateGroupPacelines(
 
     const activePullerNow = groupRiders.find((r) => r.id === pState.activePullerId);
     const activeTractorStillMovingUp = Boolean(
-      isLargeTeamPeloton &&
+      (isLargeTeamPeloton &&
         activePullerNow &&
         !activePullerNow.isPlayer &&
-        activePullerNow.distance < group.leadDistance - 1.5
+        activePullerNow.distance < group.leadDistance - 1.5) ||
+        (activePullerNow?.isPlayer && !isPlayerAtGroupFront(activePullerNow, groupRiders))
     );
-    // Advance paceline phase timer once the front tractor has actually reached the nose
+    // Advance paceline phase timer once the front tractor / player has actually reached the nose
     if (!activeTractorStillMovingUp) {
       pState.phaseTimer += dtSeconds;
     }
@@ -2197,22 +2347,50 @@ export function updateGroupPacelines(
     const activePullerForLanes = groupRiders.find((gr) => gr.id === activePullerId);
     for (const r of groupRiders) {
       if (isSquadOrderManagedDom(r)) {
+        if (
+          r.isPlayer &&
+          r.pacelinePhase === 'pulling' &&
+          (isNeutralized || !isPlayerAtGroupFront(r, groupRiders))
+        ) {
+          r.pacelinePhase = 'following';
+        }
         continue;
       }
-      if (isLeaderAnchoredBehindPullingDom(r) || isPlayerOptedOutBreakawaySitIn(r)) {
+      if (
+        isLeaderAnchoredBehindPullingDom(r) ||
+        isPlayerOptedOutBreakawaySitIn(r) ||
+        (isNeutralized && r.isPlayer && r.pacelinePhase !== 'rotating-off')
+      ) {
         r.pacelinePhase = 'following';
         r.rotatingTimer = 0;
+        continue;
+      }
+      if (r.isPlayer) {
+        if (r.pacelinePhase !== 'rotating-off') {
+          const isInStructuredQueue = pState.queue.includes(r.id);
+          const playerPullingFront = isPlayerFrontRowPulling(
+            r,
+            group,
+            groupRiders,
+            activePullerId,
+            isInStructuredQueue,
+            isGroupRide
+          );
+          r.pacelinePhase = playerPullingFront ? 'pulling' : 'following';
+          if (canSafelyMergeToCenter(r, groupRiders)) {
+            r.pacelineLaneTarget = 0.0;
+          }
+        }
         continue;
       }
       if (
         r.id === activePullerId &&
         r.pacelinePhase !== 'rotating-off' &&
-        (isGroupRide || !isLargeTeamPeloton || r.targetRole === 'pull' || r.isPlayer || isAllSitIn)
+        (isGroupRide || !isLargeTeamPeloton || r.targetRole === 'pull' || isAllSitIn)
       ) {
         r.pacelinePhase = 'pulling';
         const hasNonTractorAhead =
           isLargeTeamPeloton &&
-          !r.isPlayer &&
           groupRiders.some(
             (o) =>
               o.id !== r.id &&
@@ -2221,7 +2399,7 @@ export function updateGroupPacelines(
               o.pacelinePhase !== 'rotating-off' &&
               o.distance > r.distance + 0.35
           );
-        if (isLargeTeamPeloton && !r.isPlayer && (r.distance < group.leadDistance - 1.0 || hasNonTractorAhead)) {
+        if (isLargeTeamPeloton && (r.distance < group.leadDistance - 1.0 || hasNonTractorAhead)) {
           // Dedicated clear outside-wind passing corridor (-0.78 / -0.84) well outside the -0.44 peloton rail
           r.pacelineLaneTarget = pickClearLaneOffset(r, [...TRACTOR_OUTSIDE_WIND_LANES], groupRiders, 1.5, 2.2, 0.20);
         } else if (canSafelyMergeToCenter(r, groupRiders)) {
