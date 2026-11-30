@@ -21,6 +21,8 @@ import {
   StageJob,
   StageRaceDefinition,
   StageRaceSaveData,
+  StageRaceSaveSlots,
+  StageRaceSlotIndex,
   StageRaceTeamSelection,
   TeamOrder,
   TourDivision,
@@ -217,6 +219,7 @@ import { TeamBriefingModal } from './components/TeamBriefingModal.tsx';
 import { TrainerSetupModal } from './components/TrainerSetupModal.tsx';
 import { StartLinePairingModal } from './components/StartLinePairingModal.tsx';
 import { SavedRidesModal } from './components/SavedRidesModal.tsx';
+import { StageRaceSlotPickerModal } from './components/StageRaceSlotPickerModal.tsx';
 import { RiderDatabaseModal } from './components/RiderDatabaseModal.tsx';
 import { TrainerRaceHistoryModal } from './components/TrainerRaceHistoryModal.tsx';
 import {
@@ -277,19 +280,23 @@ import {
 import {
   KOM_CATEGORY_LABELS,
   buildMidStageSnapshot,
-  clearStageRace,
+  clearStageRaceSlot,
+  countActiveStageRaceSlots,
   createTourLockedRosterFromTeamSelection,
   evaluateBannerCrossings,
   finalizeStageForTour,
+  findAutoTargetStageRaceSlot,
+  findSlotIndexForStageRaceSave,
   getDefaultTourPresetForDivision,
   getNextMilestoneInfo,
   inferTourDivision,
   instantiateStagePelotonFromRoster,
-  loadStageRace,
+  isValidStageRaceSlotIndex,
+  loadStageRaceSlots,
   resolveRouteBanners,
   resolveStageFinishPoints,
   restoreMidStageRiders,
-  saveStageRace,
+  saveStageRaceToSlot,
   syncStageRaceSaveWithTeamSelection,
 } from './game/stageRace.ts';
 import {
@@ -847,14 +854,14 @@ export default function App() {
   const [isRouteEditorOpen, setIsRouteEditorOpen] = useState<boolean>(false);
   const [routeToEditInBuilder, setRouteToEditInBuilder] = useState<CourseRoute | null>(null);
 
-  // Stage Race (Tour) State & Persistence — Independent Saved Slot per Tour Division
-  const [savedToursByDivision, setSavedToursByDivision] = useState<
-    Record<TourDivision, StageRaceSaveData | null>
-  >(() => ({
-    mens: loadStageRace('mens'),
-    womens: loadStageRace('womens'),
-  }));
-  const savedTour = savedToursByDivision[tourDivision];
+  // Stage Race (Tour) State & Persistence — 3 Shared Save Slots across Men's & Women's Tours
+  const [savedTourSlots, setSavedTourSlots] = useState<StageRaceSaveSlots>(() =>
+    loadStageRaceSlots()
+  );
+  const [pendingSlotReplacement, setPendingSlotReplacement] = useState<{
+    mode: 'new-tour' | 'save-exit';
+    saveData: StageRaceSaveData;
+  } | null>(null);
   const [activeTourSave, setActiveTourSave] = useState<StageRaceSaveData | null>(null);
   const activeTourSaveRef = useRef<StageRaceSaveData | null>(null);
   const [savedSingleRides, setSavedSingleRides] = useState<SavedSingleRideData[]>(() =>
@@ -895,10 +902,7 @@ export default function App() {
   const hydrateReactStateFromCloudBundle = useCallback(
     (bundle: CloudSaveBundle) => {
       applyCloudSaveBundleToLocalStorage(bundle);
-      setSavedToursByDivision({
-        mens: loadStageRace('mens'),
-        womens: loadStageRace('womens'),
-      });
+      setSavedTourSlots(loadStageRaceSlots());
       setSavedSingleRides(loadSavedSingleRides());
       setTrainerRaceHistory(loadTrainerRaceHistory());
       setSavedRoutes(loadSavedRoutes());
@@ -1308,7 +1312,7 @@ export default function App() {
     cloudSyncStatus,
     isCloudBusy,
     gameState,
-    savedToursByDivision,
+    savedTourSlots,
     savedSingleRides,
     trainerRaceHistory,
     savedRoutes,
@@ -1335,10 +1339,7 @@ export default function App() {
     singleTeamJobsRef.current = {};
     groupRideSelectionRef.current = null;
     setTourDraft(getDefaultTourPresetForDivision(nextDivision));
-    setSavedToursByDivision({
-      mens: loadStageRace('mens'),
-      womens: loadStageRace('womens'),
-    });
+    setSavedTourSlots(loadStageRaceSlots());
   }, []);
 
   const handleRiderDatabaseUpdated = useCallback(
@@ -1973,13 +1974,20 @@ export default function App() {
         banners
       );
 
-      // Persist chosen stage jobs and mark stage live
+      // Persist chosen stage jobs and mark stage live in its assigned save slot
       const saveDivision = inferTourDivision(saveData);
       const resolvedTourRunId =
         saveData.tourRunId ||
         `tour-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const currentSlots = loadStageRaceSlots();
+      const targetSlotIndex: StageRaceSlotIndex = isValidStageRaceSlotIndex(saveData.slotIndex)
+        ? saveData.slotIndex
+        : findSlotIndexForStageRaceSave(currentSlots, saveData) ??
+          findAutoTargetStageRaceSlot(currentSlots) ??
+          0;
       const persistedStageSave: StageRaceSaveData = {
         ...saveData,
+        slotIndex: targetSlotIndex,
         division: saveDivision,
         tourRunId: resolvedTourRunId,
         phase: 'mid-stage',
@@ -1987,8 +1995,8 @@ export default function App() {
         midStageSnapshot: undefined,
         updatedAt: Date.now(),
       };
-      const savedRes = saveStageRace(persistedStageSave, saveDivision);
-      setSavedToursByDivision((prev) => ({ ...prev, [saveDivision]: savedRes.saved }));
+      const savedRes = saveStageRaceToSlot(persistedStageSave, targetSlotIndex);
+      setSavedTourSlots(savedRes.slots);
       activeTourSaveRef.current = savedRes.saved;
       setActiveTourSave(savedRes.saved);
 
@@ -2155,9 +2163,15 @@ export default function App() {
         tourDivision
       );
       const leadDef = lockedRoster.find((r) => r.isPlayer) || lockedRoster[0];
+      const freshTourRunId = `tour-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const freshSlots = loadStageRaceSlots();
+      setSavedTourSlots(freshSlots);
+      const autoSlotIndex = findAutoTargetStageRaceSlot(freshSlots);
       const saveData: StageRaceSaveData = {
         version: 1,
+        ...(autoSlotIndex !== null ? { slotIndex: autoSlotIndex } : {}),
         division: tourDivision,
+        tourRunId: freshTourRunId,
         tour: readyTour,
         currentStageIndex: 0,
         phase: 'between-stages',
@@ -2170,6 +2184,10 @@ export default function App() {
         completedStages: [],
         updatedAt: Date.now(),
       };
+      if (autoSlotIndex === null) {
+        setPendingSlotReplacement({ mode: 'new-tour', saveData });
+        return;
+      }
       openTourStageBriefing(saveData, 'new-tour');
     },
     [stageRaceTeamSelection, selectedPlayerRiderId, difficulty, tourDivision, openTourStageBriefing]
@@ -2286,8 +2304,19 @@ export default function App() {
 
     const saveDivision = inferTourDivision(updatedSave);
     updatedSave.division = saveDivision;
-    const res = saveStageRace(updatedSave, saveDivision);
-    setSavedToursByDivision((prev) => ({ ...prev, [saveDivision]: res.saved }));
+    const currentSlots = loadStageRaceSlots();
+    setSavedTourSlots(currentSlots);
+    const targetSlotIndex =
+      findSlotIndexForStageRaceSave(currentSlots, updatedSave) ??
+      findAutoTargetStageRaceSlot(currentSlots);
+
+    if (targetSlotIndex === null) {
+      setPendingSlotReplacement({ mode: 'save-exit', saveData: updatedSave });
+      return;
+    }
+
+    const res = saveStageRaceToSlot({ ...updatedSave, slotIndex: targetSlotIndex }, targetSlotIndex);
+    setSavedTourSlots(res.slots);
     activeTourSaveRef.current = null;
     setActiveTourSave(null);
     setPendingTourStageResult(null);
@@ -2295,6 +2324,27 @@ export default function App() {
     setWizardStep('none');
     setGameState('title');
   }, [gameState, pendingTourStageResult]);
+
+  const handleConfirmSlotReplacement = useCallback(
+    (slotIndex: StageRaceSlotIndex) => {
+      if (!pendingSlotReplacement) return;
+      const { mode, saveData } = pendingSlotReplacement;
+      setPendingSlotReplacement(null);
+      if (mode === 'save-exit') {
+        const res = saveStageRaceToSlot({ ...saveData, slotIndex }, slotIndex);
+        setSavedTourSlots(res.slots);
+        activeTourSaveRef.current = null;
+        setActiveTourSave(null);
+        setPendingTourStageResult(null);
+        setWizardFlow('none');
+        setWizardStep('none');
+        setGameState('title');
+        return;
+      }
+      openTourStageBriefing({ ...saveData, slotIndex }, 'new-tour');
+    },
+    [pendingSlotReplacement, openTourStageBriefing]
+  );
 
   const handleSaveAndExitSingleRide = useCallback(() => {
     const riders = simRef.current.riders;
@@ -2433,8 +2483,15 @@ export default function App() {
     const nextTrainerStagesCompleted =
       (active.trainerStagesCompleted ?? 0) + (shouldLogStage ? 1 : 0);
 
+    const currentSlots = loadStageRaceSlots();
+    const targetSlotIndex: StageRaceSlotIndex =
+      findSlotIndexForStageRaceSave(currentSlots, active) ??
+      findAutoTargetStageRaceSlot(currentSlots) ??
+      0;
+
     const nextSave: StageRaceSaveData = {
       ...active,
+      slotIndex: targetSlotIndex,
       division: saveDivision,
       tourRunId: resolvedTourRunId,
       trainerStagesCompleted: nextTrainerStagesCompleted,
@@ -2446,8 +2503,8 @@ export default function App() {
       updatedAt: Date.now(),
     };
 
-    const res = saveStageRace(nextSave, saveDivision);
-    setSavedToursByDivision((prev) => ({ ...prev, [saveDivision]: res.saved }));
+    const res = saveStageRaceToSlot(nextSave, targetSlotIndex);
+    setSavedTourSlots(res.slots);
     activeTourSaveRef.current = res.saved;
     setActiveTourSave(res.saved);
     setPendingTourStageResult(stageResult);
@@ -2625,9 +2682,9 @@ export default function App() {
     openTourStageBriefing(active, 'next-stage');
   }, [openTourStageBriefing]);
 
-  const handleDiscardSavedTourForDivision = useCallback((division: TourDivision) => {
-    clearStageRace(division);
-    setSavedToursByDivision((prev) => ({ ...prev, [division]: null }));
+  const handleDiscardSavedTourSlot = useCallback((slotIndex: StageRaceSlotIndex) => {
+    const nextSlots = clearStageRaceSlot(slotIndex);
+    setSavedTourSlots(nextSlots);
   }, []);
 
   const executeResumeSingleRide = useCallback(
@@ -2871,10 +2928,17 @@ export default function App() {
     [briefingContext, executePendingRideLaunch]
   );
 
-  const handleResumeSavedTourForDivision = useCallback(
-    (division: TourDivision) => {
-      const save = savedToursByDivision[division] || loadStageRace(division);
-      if (!save || save.phase === 'completed') return;
+  const handleResumeSavedTourSlot = useCallback(
+    (slotIndex: StageRaceSlotIndex) => {
+      const freshSlots = loadStageRaceSlots();
+      const rawSave = savedTourSlots[slotIndex] || freshSlots[slotIndex];
+      if (!rawSave || rawSave.phase === 'completed') return;
+      const division = inferTourDivision(rawSave);
+      const save: StageRaceSaveData = {
+        ...rawSave,
+        division,
+        slotIndex,
+      };
       if (division !== tourDivision) {
         handleChangeTourDivision(division);
       }
@@ -2898,7 +2962,7 @@ export default function App() {
       }
     },
     [
-      savedToursByDivision,
+      savedTourSlots,
       tourDivision,
       activeRoute,
       handleChangeTourDivision,
@@ -3419,7 +3483,8 @@ export default function App() {
           !isStandaloneRosterOpen &&
           !isStandaloneRouteSelectOpen &&
           !isTrainingCourseOverrideOpen &&
-          !isTrainerSetupOpen
+          !isTrainerSetupOpen &&
+          !pendingSlotReplacement
         ) {
           startGame(selectedArchetype);
         } else if (gameState === 'playing' || gameState === 'paused') {
@@ -3526,6 +3591,7 @@ export default function App() {
     isStandaloneRouteSelectOpen,
     isTrainingCourseOverrideOpen,
     isTrainerSetupOpen,
+    pendingSlotReplacement,
     selectedArchetype,
     startGame,
     pauseGame,
@@ -5679,9 +5745,7 @@ export default function App() {
         !isStandaloneRosterOpen &&
         !isStandaloneRouteSelectOpen &&
         !isTrainingCourseOverrideOpen && (() => {
-          const activeSavedToursCount =
-            (savedToursByDivision.mens && savedToursByDivision.mens.phase !== 'completed' ? 1 : 0) +
-            (savedToursByDivision.womens && savedToursByDivision.womens.phase !== 'completed' ? 1 : 0);
+          const activeSavedToursCount = countActiveStageRaceSlots(savedTourSlots);
           const careerSummary = computeCareerPalmares(trainerRaceHistory);
           return (
             <TitleHomeScreen
@@ -5792,10 +5856,10 @@ export default function App() {
       {/* Continue Saved Ride & Events Modal */}
       <SavedRidesModal
         isOpen={isSavedRidesModalOpen}
-        savedTours={savedToursByDivision}
+        savedTourSlots={savedTourSlots}
         savedSingleRides={savedSingleRides}
-        onResumeStageRace={handleResumeSavedTourForDivision}
-        onDiscardStageRace={handleDiscardSavedTourForDivision}
+        onResumeStageRace={handleResumeSavedTourSlot}
+        onDiscardStageRace={handleDiscardSavedTourSlot}
         onResumeSingleRide={handleResumeSingleRide}
         onDeleteSingleRide={handleDeleteSingleRide}
         recoverableFitRide={
@@ -5847,6 +5911,16 @@ export default function App() {
           setWizardStep('route');
         }}
         onClose={() => setIsSavedRidesModalOpen(false)}
+      />
+
+      {/* Full 3-Slot Stage Race Replacement Picker Modal */}
+      <StageRaceSlotPickerModal
+        isOpen={Boolean(pendingSlotReplacement)}
+        mode={pendingSlotReplacement?.mode ?? 'new-tour'}
+        incomingSave={pendingSlotReplacement?.saveData ?? null}
+        slots={savedTourSlots}
+        onConfirmReplace={handleConfirmSlotReplacement}
+        onCancel={() => setPendingSlotReplacement(null)}
       />
 
       {/* Single Race Step 1 & Training Ride Step 1: Select Course */}

@@ -19,6 +19,8 @@ import {
   StageRaceDefinition,
   StageRaceMidStageSnapshot,
   StageRaceSaveData,
+  StageRaceSaveSlots,
+  StageRaceSlotIndex,
   StageRaceStage,
   StageRaceTeamSelection,
   TourDivision,
@@ -57,6 +59,9 @@ import {
   SHIPPED_STAGE_RACE_PRESETS,
 } from './shippedCourses.ts';
 import { CLASSIC_ROUTE } from './track.ts';
+
+export const STAGE_RACE_SLOT_COUNT = 3;
+export const STAGE_RACE_SLOTS_STORAGE_KEY = 'velopixel_stage_race_slots_v1';
 
 export const STAGE_RACE_SAVE_KEYS: Record<TourDivision, string> = {
   mens: 'velopixel_stage_race_save_v1',
@@ -1785,12 +1790,27 @@ function getDefaultStorage(): StorageLike | null {
   }
 }
 
-function compactSaveData(data: StageRaceSaveData, resolvedDivision: TourDivision): StageRaceSaveData {
+function compactSaveData(
+  data: StageRaceSaveData,
+  resolvedDivision: TourDivision,
+  options?: { preserveUpdatedAt?: boolean; slotIndex?: StageRaceSlotIndex }
+): StageRaceSaveData {
+  const updatedAt =
+    options?.preserveUpdatedAt && typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt)
+      ? data.updatedAt
+      : Date.now();
+  const nextSlotIndex =
+    options?.slotIndex !== undefined
+      ? options.slotIndex
+      : isValidStageRaceSlotIndex(data.slotIndex)
+      ? data.slotIndex
+      : undefined;
   return {
     ...data,
     version: 1,
+    ...(nextSlotIndex !== undefined ? { slotIndex: nextSlotIndex } : {}),
     division: resolvedDivision,
-    updatedAt: Date.now(),
+    updatedAt,
     tour: {
       ...data.tour,
       stages: data.tour.stages.map((s) => ({
@@ -1805,6 +1825,304 @@ function compactSaveData(data: StageRaceSaveData, resolvedDivision: TourDivision
         }
       : undefined,
   };
+}
+
+export function isValidStageRaceSlotIndex(val: unknown): val is StageRaceSlotIndex {
+  return val === 0 || val === 1 || val === 2;
+}
+
+export function createEmptyStageRaceSlots(): StageRaceSaveSlots {
+  return [null, null, null];
+}
+
+export function validateStageRaceSaveData(raw: unknown): StageRaceSaveData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as StageRaceSaveData;
+  if (
+    parsed.version !== 1 ||
+    !parsed.tour ||
+    !Array.isArray(parsed.tour.stages) ||
+    parsed.tour.stages.length === 0 ||
+    !Array.isArray(parsed.completedStages) ||
+    typeof parsed.currentStageIndex !== 'number' ||
+    !Number.isFinite(parsed.currentStageIndex) ||
+    !Array.isArray(parsed.lockedRoster) ||
+    parsed.lockedRoster.length === 0 ||
+    !parsed.riderStats
+  ) {
+    return null;
+  }
+  const validStages = parsed.tour.stages.every(
+    (s) =>
+      Boolean(s) &&
+      (!s.route ||
+        (Array.isArray(s.route.sectors) &&
+          s.route.sectors.length > 0 &&
+          typeof s.route.totalDistanceKm === 'number' &&
+          Number.isFinite(s.route.totalDistanceKm) &&
+          s.route.totalDistanceKm > 0))
+  );
+  if (!validStages) return null;
+  return {
+    ...parsed,
+    ...(isValidStageRaceSlotIndex(parsed.slotIndex) ? { slotIndex: parsed.slotIndex } : {}),
+    division: parsed.division ?? inferTourDivision(parsed),
+  };
+}
+
+export function deriveLegacyStageRaceSavesFromSlots(
+  slots: StageRaceSaveSlots
+): Record<TourDivision, StageRaceSaveData | null> {
+  const pickBestForDivision = (div: TourDivision): StageRaceSaveData | null => {
+    const matches = slots.filter(
+      (s): s is StageRaceSaveData => Boolean(s) && inferTourDivision(s) === div
+    );
+    if (matches.length === 0) return null;
+    matches.sort((a, b) => {
+      const aActive = a.phase !== 'completed' ? 1 : 0;
+      const bActive = b.phase !== 'completed' ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+    return matches[0];
+  };
+  return {
+    mens: pickBestForDivision('mens'),
+    womens: pickBestForDivision('womens'),
+  };
+}
+
+function syncLegacyKeysFromSlots(slots: StageRaceSaveSlots, storage: StorageLike): void {
+  const derived = deriveLegacyStageRaceSavesFromSlots(slots);
+  for (const div of ['mens', 'womens'] as TourDivision[]) {
+    const save = derived[div];
+    if (save) {
+      try {
+        storage.setItem(getStageRaceSaveKey(div), JSON.stringify(save));
+      } catch {
+        // Best-effort backwards compatibility mirror
+      }
+    } else {
+      clearStageRace(div, storage);
+    }
+  }
+}
+
+export function loadStageRaceSlots(storageArg?: StorageLike | null): StageRaceSaveSlots {
+  const storage = storageArg ?? getDefaultStorage();
+  if (!storage) return createEmptyStageRaceSlots();
+
+  try {
+    const raw = storage.getItem(STAGE_RACE_SLOTS_STORAGE_KEY);
+    if (raw !== null && raw !== '') {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const result = createEmptyStageRaceSlots();
+        for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+          const valid = validateStageRaceSaveData(parsed[i]);
+          if (valid) {
+            result[i] = {
+              ...valid,
+              slotIndex: i as StageRaceSlotIndex,
+            };
+          }
+        }
+        return result;
+      }
+    }
+  } catch {
+    // Fall through to legacy migration check
+  }
+
+  // One-time automatic migration from legacy single-division save keys
+  const migrated = createEmptyStageRaceSlots();
+  let nextIdx = 0;
+  for (const div of ['mens', 'womens'] as TourDivision[]) {
+    const legacy = loadStageRace(div, storage);
+    if (legacy && nextIdx < STAGE_RACE_SLOT_COUNT) {
+      migrated[nextIdx] = {
+        ...legacy,
+        division: legacy.division ?? div,
+        slotIndex: nextIdx as StageRaceSlotIndex,
+      };
+      nextIdx += 1;
+    }
+  }
+
+  if (nextIdx > 0) {
+    try {
+      storage.setItem(STAGE_RACE_SLOTS_STORAGE_KEY, JSON.stringify(migrated));
+    } catch {
+      // Ignore migration write failure on tight storage
+    }
+  }
+
+  return migrated;
+}
+
+export function saveStageRaceSlots(
+  slots: StageRaceSaveSlots,
+  storageArg?: StorageLike | null,
+  options?: { preserveUpdatedAt?: boolean }
+): { ok: boolean; slots: StageRaceSaveSlots; error?: string } {
+  const storage = storageArg ?? getDefaultStorage();
+  const preserveUpdatedAt = options?.preserveUpdatedAt ?? true;
+
+  const compactedSlots: StageRaceSaveSlots = [null, null, null];
+  for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+    const entry = slots[i];
+    if (entry) {
+      compactedSlots[i] = compactSaveData(entry, inferTourDivision(entry), {
+        preserveUpdatedAt,
+        slotIndex: i as StageRaceSlotIndex,
+      });
+    }
+  }
+
+  if (!storage) {
+    return { ok: false, slots: compactedSlots, error: 'Storage unavailable.' };
+  }
+
+  try {
+    storage.setItem(STAGE_RACE_SLOTS_STORAGE_KEY, JSON.stringify(compactedSlots));
+    syncLegacyKeysFromSlots(compactedSlots, storage);
+    return { ok: true, slots: compactedSlots };
+  } catch {
+    // Fallback: trim commentary across all slots if browser storage quota is tight
+    try {
+      const trimmedSlots: StageRaceSaveSlots = [null, null, null];
+      for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+        const entry = compactedSlots[i];
+        if (entry) {
+          trimmedSlots[i] = {
+            ...entry,
+            midStageSnapshot: entry.midStageSnapshot
+              ? { ...entry.midStageSnapshot, commentary: [] }
+              : undefined,
+          };
+        }
+      }
+      storage.setItem(STAGE_RACE_SLOTS_STORAGE_KEY, JSON.stringify(trimmedSlots));
+      return { ok: true, slots: trimmedSlots };
+    } catch {
+      return {
+        ok: false,
+        slots: compactedSlots,
+        error: 'Browser storage quota exceeded while saving stage race slots.',
+      };
+    }
+  }
+}
+
+export function saveStageRaceToSlot(
+  data: StageRaceSaveData,
+  slotIndex: StageRaceSlotIndex,
+  storageArg?: StorageLike | null
+): { ok: boolean; saved: StageRaceSaveData; slots: StageRaceSaveSlots; error?: string } {
+  const storage = storageArg ?? getDefaultStorage();
+  const currentSlots = loadStageRaceSlots(storage);
+  const resolvedDivision = inferTourDivision(data);
+  const compacted = compactSaveData(data, resolvedDivision, {
+    preserveUpdatedAt: false,
+    slotIndex,
+  });
+
+  const nextSlots: StageRaceSaveSlots = [...currentSlots] as StageRaceSaveSlots;
+  nextSlots[slotIndex] = compacted;
+
+  const res = saveStageRaceSlots(nextSlots, storage, { preserveUpdatedAt: true });
+  return {
+    ok: res.ok,
+    saved: res.slots[slotIndex] ?? compacted,
+    slots: res.slots,
+    error: res.error,
+  };
+}
+
+export function clearStageRaceSlot(
+  slotIndex: StageRaceSlotIndex,
+  storageArg?: StorageLike | null
+): StageRaceSaveSlots {
+  const storage = storageArg ?? getDefaultStorage();
+  const currentSlots = loadStageRaceSlots(storage);
+  const nextSlots: StageRaceSaveSlots = [...currentSlots] as StageRaceSaveSlots;
+  nextSlots[slotIndex] = null;
+  const res = saveStageRaceSlots(nextSlots, storage, { preserveUpdatedAt: true });
+  return res.slots;
+}
+
+/**
+ * Finds the automatic target slot for starting/saving a new stage race:
+ * 1. First empty slot (0 -> 1 -> 2).
+ * 2. Otherwise, oldest completed stage race slot (lowest updatedAt, tie-break lowest index).
+ * 3. Otherwise, returns null (all 3 slots hold active tours; user must pick which slot to replace).
+ */
+export function findAutoTargetStageRaceSlot(
+  slots: StageRaceSaveSlots
+): StageRaceSlotIndex | null {
+  for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+    if (!slots[i]) return i as StageRaceSlotIndex;
+  }
+
+  let oldestCompletedIdx: StageRaceSlotIndex | null = null;
+  let oldestCompletedAt = Infinity;
+  for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+    const entry = slots[i];
+    if (entry && entry.phase === 'completed') {
+      const ts = typeof entry.updatedAt === 'number' ? entry.updatedAt : 0;
+      if (oldestCompletedIdx === null || ts < oldestCompletedAt) {
+        oldestCompletedIdx = i as StageRaceSlotIndex;
+        oldestCompletedAt = ts;
+      }
+    }
+  }
+
+  return oldestCompletedIdx;
+}
+
+export function findSlotIndexForStageRaceSave(
+  slots: StageRaceSaveSlots,
+  save?: Partial<Pick<StageRaceSaveData, 'slotIndex' | 'tourRunId' | 'tour' | 'division'>> | null
+): StageRaceSlotIndex | null {
+  if (!save) return null;
+  if (isValidStageRaceSlotIndex(save.slotIndex)) {
+    const existing = slots[save.slotIndex];
+    if (
+      !existing ||
+      !save.tourRunId ||
+      !existing.tourRunId ||
+      existing.tourRunId === save.tourRunId
+    ) {
+      return save.slotIndex;
+    }
+  }
+  if (save.tourRunId) {
+    for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+      if (slots[i]?.tourRunId === save.tourRunId) {
+        return i as StageRaceSlotIndex;
+      }
+    }
+  }
+  return null;
+}
+
+export function countActiveStageRaceSlots(slots: StageRaceSaveSlots): number {
+  let count = 0;
+  for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+    const entry = slots[i];
+    if (entry && entry.phase !== 'completed') {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function countOccupiedStageRaceSlots(slots: StageRaceSaveSlots): number {
+  let count = 0;
+  for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+    if (slots[i]) count += 1;
+  }
+  return count;
 }
 
 function isTourDivisionArg(val: unknown): val is TourDivision {
@@ -1872,37 +2190,8 @@ export function loadStageRace(
   try {
     const raw = storage.getItem(getStageRaceSaveKey(division));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as StageRaceSaveData;
-    if (
-      !parsed ||
-      parsed.version !== 1 ||
-      !parsed.tour ||
-      !Array.isArray(parsed.tour.stages) ||
-      parsed.tour.stages.length === 0 ||
-      !Array.isArray(parsed.completedStages) ||
-      typeof parsed.currentStageIndex !== 'number' ||
-      !Number.isFinite(parsed.currentStageIndex) ||
-      !Array.isArray(parsed.lockedRoster) ||
-      parsed.lockedRoster.length === 0 ||
-      !parsed.riderStats
-    ) {
-      return null;
-    }
-    const validStages = parsed.tour.stages.every(
-      (s) =>
-        Boolean(s) &&
-        (!s.route ||
-          (Array.isArray(s.route.sectors) &&
-            s.route.sectors.length > 0 &&
-            typeof s.route.totalDistanceKm === 'number' &&
-            Number.isFinite(s.route.totalDistanceKm) &&
-            s.route.totalDistanceKm > 0))
-    );
-    if (!validStages) return null;
-    return {
-      ...parsed,
-      division: parsed.division ?? inferTourDivision(parsed),
-    };
+    const parsed = JSON.parse(raw);
+    return validateStageRaceSaveData(parsed);
   } catch {
     return null;
   }

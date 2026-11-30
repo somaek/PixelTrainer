@@ -602,8 +602,11 @@ export interface StageRaceMidStageSnapshot {
   usedTrainerInStage?: boolean;
 }
 
+export type StageRaceSlotIndex = 0 | 1 | 2;
+
 export interface StageRaceSaveData {
   version: 1;
+  slotIndex?: StageRaceSlotIndex;
   division?: TourDivision;
   tourRunId?: string;
   trainerStagesCompleted?: number;
@@ -621,6 +624,12 @@ export interface StageRaceSaveData {
   midStageSnapshot?: StageRaceMidStageSnapshot;
   updatedAt: number;
 }
+
+export type StageRaceSaveSlots = [
+  StageRaceSaveData | null,
+  StageRaceSaveData | null,
+  StageRaceSaveData | null,
+];
 
 export type TrainerRaceEventKind = 'single-race' | 'tour-stage' | 'tour-overall';
 

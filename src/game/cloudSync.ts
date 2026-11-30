@@ -17,15 +17,23 @@ import {
   GroupRideSelection,
   StageRaceDefinition,
   StageRaceSaveData,
+  StageRaceSaveSlots,
+  StageRaceSlotIndex,
   StageRaceTeamSelection,
   TourDivision,
   TrainerRaceRecord,
   UserPowerProfile,
 } from './types.ts';
 import {
-  clearStageRace,
-  loadStageRace,
-  saveStageRace,
+  countActiveStageRaceSlots,
+  createEmptyStageRaceSlots,
+  deriveLegacyStageRaceSavesFromSlots,
+  inferTourDivision,
+  isValidStageRaceSlotIndex,
+  loadStageRaceSlots,
+  saveStageRaceSlots,
+  STAGE_RACE_SLOT_COUNT,
+  validateStageRaceSaveData,
 } from './stageRace.ts';
 import {
   loadSavedSingleRides,
@@ -103,6 +111,7 @@ export interface CloudSaveBundle {
   deviceLabel: string;
   revisionHash: string;
   stageRaceSaves: Record<TourDivision, StageRaceSaveData | null>;
+  stageRaceSlots?: StageRaceSaveSlots;
   savedSingleRides: SavedSingleRideData[];
   trainerRaceHistory: TrainerRaceRecord[];
   customRoutes: CourseRoute[];
@@ -228,6 +237,41 @@ function getDeviceLabel(): string {
   return 'Web Browser';
 }
 
+export function extractStageRaceSlotsFromBundle(
+  bundle: Pick<CloudSaveBundle, 'stageRaceSaves' | 'stageRaceSlots'> | null | undefined
+): StageRaceSaveSlots {
+  const result = createEmptyStageRaceSlots();
+  if (!bundle) return result;
+
+  if (Array.isArray(bundle.stageRaceSlots)) {
+    for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+      const valid = validateStageRaceSaveData(bundle.stageRaceSlots[i]);
+      if (valid) {
+        result[i] = {
+          ...valid,
+          slotIndex: i as StageRaceSlotIndex,
+        };
+      }
+    }
+    return result;
+  }
+
+  // Legacy cloud bundle fallback: map mens/womens into slot 0 / slot 1
+  let nextIdx = 0;
+  for (const div of ['mens', 'womens'] as TourDivision[]) {
+    const valid = validateStageRaceSaveData(bundle.stageRaceSaves?.[div]);
+    if (valid && nextIdx < STAGE_RACE_SLOT_COUNT) {
+      result[nextIdx] = {
+        ...valid,
+        division: valid.division ?? div,
+        slotIndex: nextIdx as StageRaceSlotIndex,
+      };
+      nextIdx += 1;
+    }
+  }
+  return result;
+}
+
 /**
  * Computes a deterministic fingerprint hash of the meaningful save content
  * (ignoring outer envelope timestamps) so we can reliably detect whether
@@ -236,27 +280,21 @@ function getDeviceLabel(): string {
 export function computeCloudBundleRevisionHash(
   bundle: Omit<CloudSaveBundle, 'revisionHash' | 'updatedAt' | 'deviceLabel'>
 ): string {
+  const slots = extractStageRaceSlotsFromBundle(bundle);
   const canonical = JSON.stringify({
-    mensTour: bundle.stageRaceSaves.mens
-      ? {
-          id: bundle.stageRaceSaves.mens.tour.id,
-          stageIdx: bundle.stageRaceSaves.mens.currentStageIndex,
-          phase: bundle.stageRaceSaves.mens.phase,
-          completed: bundle.stageRaceSaves.mens.completedStages.length,
-          midStageDist:
-            bundle.stageRaceSaves.mens.midStageSnapshot?.riders?.[0]?.distance ?? 0,
-        }
-      : null,
-    womensTour: bundle.stageRaceSaves.womens
-      ? {
-          id: bundle.stageRaceSaves.womens.tour.id,
-          stageIdx: bundle.stageRaceSaves.womens.currentStageIndex,
-          phase: bundle.stageRaceSaves.womens.phase,
-          completed: bundle.stageRaceSaves.womens.completedStages.length,
-          midStageDist:
-            bundle.stageRaceSaves.womens.midStageSnapshot?.riders?.[0]?.distance ?? 0,
-        }
-      : null,
+    stageRaceSlots: slots.map((slot) =>
+      slot
+        ? {
+            div: inferTourDivision(slot),
+            runId: slot.tourRunId ?? null,
+            id: slot.tour.id,
+            stageIdx: slot.currentStageIndex,
+            phase: slot.phase,
+            completed: slot.completedStages.length,
+            midStageDist: slot.midStageSnapshot?.riders?.[0]?.distance ?? 0,
+          }
+        : null
+    ),
     singleRides: bundle.savedSingleRides.map((r) => ({
       id: r.id,
       updatedAt: r.updatedAt,
@@ -316,15 +354,8 @@ export function summarizeCloudSaveBundle(
     };
   }
 
-  const activeStageRacesCount =
-    (bundle.stageRaceSaves?.mens &&
-    bundle.stageRaceSaves.mens.phase !== 'completed'
-      ? 1
-      : 0) +
-    (bundle.stageRaceSaves?.womens &&
-    bundle.stageRaceSaves.womens.phase !== 'completed'
-      ? 1
-      : 0);
+  const stageRaceSlots = extractStageRaceSlotsFromBundle(bundle);
+  const activeStageRacesCount = countActiveStageRaceSlots(stageRaceSlots);
 
   const savedSingleRidesCount = Array.isArray(bundle.savedSingleRides)
     ? bundle.savedSingleRides.length
@@ -381,8 +412,8 @@ export function collectLocalCloudSaveBundle(
 ): CloudSaveBundle {
   const storage = storageArg ?? getDefaultStorage();
 
-  const mensTour = loadStageRace('mens', storage);
-  const womensTour = loadStageRace('womens', storage);
+  const stageRaceSlots = loadStageRaceSlots(storage);
+  const legacyStageRaceSaves = deriveLegacyStageRaceSavesFromSlots(stageRaceSlots);
   const savedSingleRides = loadSavedSingleRides(storage);
   const trainerRaceHistory = loadTrainerRaceHistory(storage);
   const customRoutes = loadSavedRoutes(storage);
@@ -457,8 +488,9 @@ export function collectLocalCloudSaveBundle(
 
   // Derive a realistic latest modification timestamp from stored items
   const timestamps: number[] = [];
-  if (mensTour?.updatedAt) timestamps.push(mensTour.updatedAt);
-  if (womensTour?.updatedAt) timestamps.push(womensTour.updatedAt);
+  for (const slot of stageRaceSlots) {
+    if (slot?.updatedAt) timestamps.push(slot.updatedAt);
+  }
   for (const r of savedSingleRides) {
     if (r.updatedAt) timestamps.push(r.updatedAt);
   }
@@ -481,10 +513,8 @@ export function collectLocalCloudSaveBundle(
   > = {
     appId: 'chasse-patate',
     schemaVersion: 1,
-    stageRaceSaves: {
-      mens: mensTour,
-      womens: womensTour,
-    },
+    stageRaceSaves: legacyStageRaceSaves,
+    stageRaceSlots,
     savedSingleRides,
     trainerRaceHistory,
     customRoutes,
@@ -517,15 +547,9 @@ export function applyCloudSaveBundleToLocalStorage(
   const storage = storageArg ?? getDefaultStorage();
   if (!storage) return;
 
-  // 1. Stage Race Saves (Men's & Women's)
-  for (const div of ['mens', 'womens'] as TourDivision[]) {
-    const save = bundle.stageRaceSaves?.[div];
-    if (save) {
-      saveStageRace(save, storage, div);
-    } else {
-      clearStageRace(div, storage);
-    }
-  }
+  // 1. Stage Race Save Slots (all 3 shared slots + legacy mirror)
+  const slotsToApply = extractStageRaceSlotsFromBundle(bundle);
+  saveStageRaceSlots(slotsToApply, storage, { preserveUpdatedAt: true });
 
   // 2. Saved Single & Training Rides
   try {
@@ -630,15 +654,80 @@ export function mergeCloudSaveBundles(
   const primary = localNewer ? local : remote;
   const secondary = localNewer ? remote : local;
 
-  // 1. Stage Races per division (pick newer per division, or whichever is non-null)
-  const mergeDivisionTour = (div: TourDivision): StageRaceSaveData | null => {
-    const lTour = local.stageRaceSaves?.[div] ?? null;
-    const rTour = remote.stageRaceSaves?.[div] ?? null;
-    if (lTour && !rTour) return lTour;
-    if (rTour && !lTour) return rTour;
-    if (!lTour && !rTour) return null;
-    return (lTour!.updatedAt || 0) >= (rTour!.updatedAt || 0) ? lTour : rTour;
+  // 1. Stage Race Save Slots (dedupe by tourRunId or division+tourId, prioritize active & newer, keep up to 3)
+  const localSlots = extractStageRaceSlotsFromBundle(local);
+  const remoteSlots = extractStageRaceSlotsFromBundle(remote);
+  const dedupedTours = new Map<
+    string,
+    { save: StageRaceSaveData; preferredSlot: StageRaceSlotIndex | null }
+  >();
+
+  const registerSlotCandidate = (
+    entry: StageRaceSaveData | null,
+    slotIdx: StageRaceSlotIndex
+  ) => {
+    if (!entry) return;
+    const div = inferTourDivision(entry);
+    const key = entry.tourRunId
+      ? `run:${entry.tourRunId}`
+      : `legacy:${div}:${entry.tour.id}`;
+    const existing = dedupedTours.get(key);
+    const preferredSlot = isValidStageRaceSlotIndex(entry.slotIndex)
+      ? entry.slotIndex
+      : slotIdx;
+    if (!existing || (entry.updatedAt || 0) >= (existing.save.updatedAt || 0)) {
+      dedupedTours.set(key, { save: entry, preferredSlot });
+    }
   };
+
+  for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+    registerSlotCandidate(remoteSlots[i], i as StageRaceSlotIndex);
+  }
+  for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+    registerSlotCandidate(localSlots[i], i as StageRaceSlotIndex);
+  }
+
+  const prioritizedCandidates = Array.from(dedupedTours.values())
+    .sort((a, b) => {
+      const aActive = a.save.phase !== 'completed' ? 1 : 0;
+      const bActive = b.save.phase !== 'completed' ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      return (b.save.updatedAt || 0) - (a.save.updatedAt || 0);
+    })
+    .slice(0, STAGE_RACE_SLOT_COUNT);
+
+  const mergedStageRaceSlots = createEmptyStageRaceSlots();
+  const deferredCandidates: Array<{
+    save: StageRaceSaveData;
+    preferredSlot: StageRaceSlotIndex | null;
+  }> = [];
+
+  for (const candidate of prioritizedCandidates) {
+    if (
+      candidate.preferredSlot !== null &&
+      mergedStageRaceSlots[candidate.preferredSlot] === null
+    ) {
+      mergedStageRaceSlots[candidate.preferredSlot] = {
+        ...candidate.save,
+        slotIndex: candidate.preferredSlot,
+      };
+    } else {
+      deferredCandidates.push(candidate);
+    }
+  }
+  for (const candidate of deferredCandidates) {
+    for (let i = 0; i < STAGE_RACE_SLOT_COUNT; i++) {
+      if (mergedStageRaceSlots[i] === null) {
+        mergedStageRaceSlots[i] = {
+          ...candidate.save,
+          slotIndex: i as StageRaceSlotIndex,
+        };
+        break;
+      }
+    }
+  }
+  const mergedLegacyStageRaceSaves =
+    deriveLegacyStageRaceSavesFromSlots(mergedStageRaceSlots);
 
   // 2. Saved Single Rides (union by ID, keep newer updatedAt)
   const ridesMap = new Map<string, SavedSingleRideData>();
@@ -730,10 +819,8 @@ export function mergeCloudSaveBundles(
   > = {
     appId: 'chasse-patate',
     schemaVersion: 1,
-    stageRaceSaves: {
-      mens: mergeDivisionTour('mens'),
-      womens: mergeDivisionTour('womens'),
-    },
+    stageRaceSaves: mergedLegacyStageRaceSaves,
+    stageRaceSlots: mergedStageRaceSlots,
     savedSingleRides: mergedSingleRides,
     trainerRaceHistory: mergedHistory,
     customRoutes: mergedRoutes,

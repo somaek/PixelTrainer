@@ -5,10 +5,18 @@
 
 import React from 'react';
 import { Cloud } from 'lucide-react';
-import { StageRaceSaveData, TourDivision } from '../game/types.ts';
+import {
+  StageRaceSaveSlots,
+  StageRaceSlotIndex,
+} from '../game/types.ts';
 import { getTourBadgeEmoji } from '../game/tourBadges.ts';
 import { SavedSingleRideData } from '../game/savedEvents.ts';
-import { formatTourTime } from '../game/stageRace.ts';
+import {
+  countOccupiedStageRaceSlots,
+  formatTourTime,
+  inferTourDivision,
+  STAGE_RACE_SLOT_COUNT,
+} from '../game/stageRace.ts';
 import { soundManager } from '../game/audio.ts';
 import {
   CloudSyncStatusState,
@@ -21,10 +29,10 @@ import type { IntervalsStatus } from '../game/intervalsClient.ts';
 
 interface SavedRidesModalProps {
   isOpen: boolean;
-  savedTours: Record<TourDivision, StageRaceSaveData | null>;
+  savedTourSlots: StageRaceSaveSlots;
   savedSingleRides: SavedSingleRideData[];
-  onResumeStageRace: (division: TourDivision) => void;
-  onDiscardStageRace: (division: TourDivision) => void;
+  onResumeStageRace: (slotIndex: StageRaceSlotIndex) => void;
+  onDiscardStageRace: (slotIndex: StageRaceSlotIndex) => void;
   onResumeSingleRide: (ride: SavedSingleRideData) => void;
   onDeleteSingleRide: (rideId: string) => void;
   recoverableFitRide?: {
@@ -52,7 +60,7 @@ interface SavedRidesModalProps {
 
 export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
   isOpen,
-  savedTours,
+  savedTourSlots,
   savedSingleRides,
   onResumeStageRace,
   onDiscardStageRace,
@@ -79,19 +87,13 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
 
   if (!isOpen) return null;
 
-  const activeTours: Array<{ division: TourDivision; save: StageRaceSaveData }> = [];
-  (['mens', 'womens'] as TourDivision[]).forEach((div) => {
-    const t = savedTours[div];
-    if (t && t.phase !== 'completed') {
-      activeTours.push({ division: div, save: t });
-    }
-  });
+  const occupiedSlotsCount = countOccupiedStageRaceSlots(savedTourSlots);
 
   const hasFitBackup = Boolean(
     recoverableFitRide && recoverableFitRide.sampleCount >= 2 && onDownloadRecoverableFit
   );
   const hasAnySavedEvents =
-    activeTours.length > 0 || savedSingleRides.length > 0 || hasFitBackup;
+    occupiedSlotsCount > 0 || savedSingleRides.length > 0 || hasFitBackup;
 
   return (
     <div
@@ -180,91 +182,151 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
               </div>
             ) : (
               <>
-                {/* Saved Stage Races */}
-                {activeTours.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="font-pixel text-xs text-[#FFD700] uppercase tracking-wider border-b border-[#2C3B59] pb-1">
-                      🏆 SAVED STAGE RACES ({activeTours.length})
-                    </div>
+                {/* Stage Race Save Slots (3 Shared Slots across Men's & Women's Tours) */}
+                <div className="space-y-2">
+                  <div className="font-pixel text-xs text-[#FFD700] uppercase tracking-wider border-b border-[#2C3B59] pb-1 flex items-center justify-between gap-2">
+                    <span>
+                      🏆 STAGE RACE SAVE SLOTS ({occupiedSlotsCount} / {STAGE_RACE_SLOT_COUNT} USED)
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400 normal-case tracking-normal">
+                      Shared across Men&apos;s &amp; Women&apos;s WorldTour
+                    </span>
+                  </div>
 
-                    {activeTours.map(({ division, save }) => {
-                      const stageIdx = Math.min(
-                        Math.max(0, save.currentStageIndex),
-                        Math.max(0, save.tour.stages.length - 1)
-                      );
-                      const stage = save.tour.stages[stageIdx];
-                      const isMidStage =
-                        save.phase === 'mid-stage' && Boolean(save.midStageSnapshot);
-                      const playerSnap = save.midStageSnapshot?.riders.find(
-                        (r) => r.id === (save.focusedRiderId || save.playerRiderId)
-                      ) || save.midStageSnapshot?.riders[0];
-                      const kmDone = playerSnap ? (playerSnap.distance / 1000).toFixed(1) : '0.0';
-                      const stageTotalKm = stage?.route?.totalDistanceKm ?? 0;
-                      const elapsed = save.midStageSnapshot?.elapsedSeconds ?? 0;
+                  {([0, 1, 2] as StageRaceSlotIndex[]).map((slotIdx) => {
+                    const save = savedTourSlots[slotIdx];
 
+                    if (!save) {
                       return (
                         <div
-                          key={`tour-${division}`}
-                          data-testid={`saved-tour-card-${division}`}
-                          className={`p-3.5 border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[2px_2px_0px_#070B14] ${
-                            division === 'womens'
-                              ? 'bg-[#1A2036] border-[#00E5FF]/70'
-                              : 'bg-[#1E2538] border-[#FFD700]/70'
-                          }`}
+                          key={`tour-slot-${slotIdx}`}
+                          data-testid={`saved-tour-slot-${slotIdx}`}
+                          className="px-3.5 py-2.5 border border-dashed border-[#2C3B59] bg-[#0F1523] flex items-center justify-between gap-3"
                         >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="font-pixel text-[11px] text-[#FFD700] flex items-center gap-1.5 flex-wrap">
-                              <span>{division === 'womens' ? '🟣' : '🟡'}</span>
-                              <span>
-                                {division === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} STAGE RACE
-                              </span>
-                            </div>
-                            <div className="font-pixel text-sm text-white truncate">
-                              {getTourBadgeEmoji(save.tour)} {save.tour.name}
-                            </div>
-                            {stage && (
-                              <div className="font-mono text-[13px] font-bold text-[#00E5FF]">
-                                Stage {stage.stageNumber}/{save.tour.stages.length}: {stage.name}
-                              </div>
+                          <div className="font-mono text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                            <span className="font-pixel text-[11px] text-slate-300">
+                              SLOT {slotIdx + 1}
+                            </span>
+                            <span>·</span>
+                            <span>Empty — automatically used when starting a new stage race</span>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const division = inferTourDivision(save);
+                    const stageIdx = Math.min(
+                      Math.max(0, save.currentStageIndex),
+                      Math.max(0, save.tour.stages.length - 1)
+                    );
+                    const stage = save.tour.stages[stageIdx];
+                    const isCompleted = save.phase === 'completed';
+                    const isMidStage =
+                      save.phase === 'mid-stage' && Boolean(save.midStageSnapshot);
+                    const playerSnap =
+                      save.midStageSnapshot?.riders.find(
+                        (r) => r.id === (save.focusedRiderId || save.playerRiderId)
+                      ) || save.midStageSnapshot?.riders[0];
+                    const kmDone = playerSnap ? (playerSnap.distance / 1000).toFixed(1) : '0.0';
+                    const stageTotalKm = stage?.route?.totalDistanceKm ?? 0;
+                    const elapsed = save.midStageSnapshot?.elapsedSeconds ?? 0;
+
+                    return (
+                      <div
+                        key={`tour-slot-${slotIdx}`}
+                        data-testid={`saved-tour-slot-${slotIdx}`}
+                        className={`p-3.5 border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[2px_2px_0px_#070B14] ${
+                          isCompleted
+                            ? 'bg-[#141C2B] border-[#384B6E]'
+                            : division === 'womens'
+                            ? 'bg-[#1A2036] border-[#00E5FF]/70'
+                            : 'bg-[#1E2538] border-[#FFD700]/70'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-pixel text-[11px] flex items-center gap-1.5 flex-wrap">
+                            <span className="text-white">SLOT {slotIdx + 1}</span>
+                            <span className="text-slate-500">·</span>
+                            <span
+                              className={
+                                division === 'womens' ? 'text-[#00E5FF]' : 'text-[#FFD700]'
+                              }
+                            >
+                              {division === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"}
+                            </span>
+                            {isCompleted && (
+                              <>
+                                <span className="text-slate-500">·</span>
+                                <span className="text-emerald-300">COMPLETED</span>
+                              </>
                             )}
-                            <div className="font-mono text-xs text-slate-300 tabular-nums">
-                              {isMidStage
-                                ? `Saved mid-stage at ${kmDone} / ${stageTotalKm} km (${formatTourTime(elapsed)} elapsed)`
-                                : `Ready at Stage ${stage?.stageNumber ?? 1} start line · Overnight recovery applied`}
-                              {save.teamSelection?.teamName
-                                ? ` · Team: ${save.teamSelection.teamName}`
-                                : ''}
-                            </div>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="font-pixel text-sm text-white truncate">
+                            {getTourBadgeEmoji(save.tour)} {save.tour.name}
+                          </div>
+
+                          {isCompleted ? (
+                            <>
+                              <div className="font-mono text-[13px] font-bold text-emerald-300 tabular-nums">
+                                Finished all {save.tour.stages.length} stages
+                                {save.teamSelection?.teamName
+                                  ? ` · Team: ${save.teamSelection.teamName}`
+                                  : ''}
+                              </div>
+                              <div className="font-mono text-xs text-slate-400">
+                                Auto-reused first if all 3 save slots fill up
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              {stage && (
+                                <div className="font-mono text-[13px] font-bold text-[#00E5FF] tabular-nums">
+                                  Stage {stage.stageNumber}/{save.tour.stages.length}: {stage.name}
+                                </div>
+                              )}
+                              <div className="font-mono text-xs text-slate-300 tabular-nums">
+                                {isMidStage
+                                  ? `Saved mid-stage at ${kmDone} / ${stageTotalKm} km (${formatTourTime(elapsed)} elapsed)`
+                                  : `Ready at Stage ${stage?.stageNumber ?? 1} start line · Overnight recovery applied`}
+                                {save.teamSelection?.teamName
+                                  ? ` · Team: ${save.teamSelection.teamName}`
+                                  : ''}
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`discard-tour-slot-btn-${slotIdx}`}
+                            onClick={() => {
+                              soundManager.playClick();
+                              onDiscardStageRace(slotIdx);
+                            }}
+                            className="pixel-btn text-xs py-1.5 px-2.5 bg-[#E52521]/20 hover:bg-[#E52521]/40 text-red-300 border-[#E52521]/70 font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            {isCompleted ? 'Clear Slot' : 'Discard'}
+                          </button>
+                          {!isCompleted && (
                             <button
                               type="button"
+                              data-testid={`resume-tour-slot-btn-${slotIdx}`}
                               onClick={() => {
                                 soundManager.playClick();
-                                onDiscardStageRace(division);
-                              }}
-                              className="pixel-btn text-xs py-1.5 px-2.5 bg-[#E52521]/20 hover:bg-[#E52521]/40 text-red-300 border-[#E52521]/70 font-bold cursor-pointer whitespace-nowrap"
-                            >
-                              Discard
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`resume-tour-btn-${division}`}
-                              onClick={() => {
-                                soundManager.playClick();
-                                onResumeStageRace(division);
+                                onResumeStageRace(slotIdx);
                               }}
                               className="pixel-btn text-xs sm:text-sm py-2 px-4 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer shadow-sm whitespace-nowrap"
                             >
                               ▶ RESUME TOUR
                             </button>
-                          </div>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      </div>
+                    );
+                  })}
+                </div>
 
                 {/* Saved Single Races & Training Rides */}
                 {savedSingleRides.length > 0 && (
