@@ -32,9 +32,11 @@ interface TitleHomeScreenProps {
   onChangeTourDivision: (division: TourDivision) => void;
   onStartSingleRace: () => void;
   onStartStageRace: () => void;
+  onStartSeason: () => void;
   onStartTrainingRide: () => void;
   onOpenSavedRides: () => void;
   savedEventsCount: number;
+  activeSeasonsCount?: number;
   hasUnsavedFitBackup?: boolean;
   recentFitBackupsCount?: number;
   onOpenRoutes: () => void;
@@ -62,9 +64,11 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   onChangeTourDivision,
   onStartSingleRace,
   onStartStageRace,
+  onStartSeason,
   onStartTrainingRide,
   onOpenSavedRides,
   savedEventsCount,
+  activeSeasonsCount = 0,
   hasUnsavedFitBackup = false,
   recentFitBackupsCount = 0,
   onOpenRoutes,
@@ -164,7 +168,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               Pick a ride mode, choose your course and squad, then pair your Bluetooth Smart Trainer at the start line — or roll out in AI Simulation Mode.
             </p>
 
-            {/* Men's Tour / Women's Tour Division Switcher + right-aligned Google Sign-In / Drive Sync */}
+            {/* Men's Tour / Women's Tour Division Switcher + Left Training Ride button + Right Google Sign-In / Drive Sync */}
             <div className="mt-2.5 relative flex flex-col items-center gap-1">
               <div
                 role="group"
@@ -234,6 +238,23 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     🗄️ DB
                   </button>
                 )}
+              </div>
+
+              {/* Left-aligned compact Training Ride button just above the checkered divider */}
+              <div className="mt-2 md:mt-0 md:absolute md:left-0 md:bottom-0 flex items-center justify-start">
+                <button
+                  type="button"
+                  data-testid="home-training-ride-btn"
+                  title="Non-competitive team paceline workout with adjustable pull rotations and effort zones"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onStartTrainingRide();
+                  }}
+                  className="px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#00E5FF]/65 hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-[#00E5FF] hover:text-white font-pixel text-[10px] sm:text-[11px] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+                >
+                  <span>🚴</span>
+                  <span>TRAINING RIDE</span>
+                </button>
               </div>
 
               {/* Right-aligned Google Sign-In / Drive Sync control just above the checkered divider */}
@@ -352,32 +373,34 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               </div>
             </button>
 
-            {/* 3. TRAINING RIDE */}
+            {/* 3. SEASON MODE */}
             <button
               type="button"
-              data-testid="home-training-ride-btn"
+              data-testid="home-season-btn"
               onClick={() => {
                 soundManager.playClick();
-                onStartTrainingRide();
+                onStartSeason();
               }}
-              className="p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#00E5FF]/65 hover:border-[#00E5FF] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
+              className="p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#00E5FF]/70 hover:border-[#00E5FF] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
             >
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="font-pixel text-[10px] bg-[#121824] text-[#00E5FF] border border-[#00E5FF]/50 px-1.5 py-0.5 font-bold uppercase">
-                    PACELINE WORKOUT
+                    {activeSeasonsCount > 0
+                      ? `🗓️ ${activeSeasonsCount} ACTIVE SEASON${activeSeasonsCount === 1 ? '' : 'S'}`
+                      : '9-EVENT CAMPAIGN'}
                   </span>
-                  <span className="text-2xl group-hover:scale-110 transition-transform">🚴</span>
+                  <span className="text-2xl group-hover:scale-110 transition-transform">🌍</span>
                 </div>
                 <h2 className="font-pixel text-lg text-[#00E5FF] mb-1">
-                  TRAINING RIDE
+                  SEASON
                 </h2>
                 <p className="font-mono text-[13px] text-slate-300 leading-snug">
-                  Non-competitive team paceline with 15s–2m pull rotations, adjustable effort zones, and live GPX grades.
+                  Lead an 18-team WorldTour season across 6 Classics, 2 Stage Races &amp; the Tour de France with points &amp; fatigue.
                 </p>
               </div>
               <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#00E5FF] font-bold">
-                <span>PICK COURSE</span>
+                <span>{activeSeasonsCount > 0 ? 'OPEN SEASON' : 'START SEASON'}</span>
                 <span className="text-base">→</span>
               </div>
             </button>

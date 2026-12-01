@@ -5,6 +5,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  SeasonEventResultLog,
   StageRaceSaveData,
   TourStageResult,
   TrainerHistoryReceipt,
@@ -52,6 +53,8 @@ interface TourResultsModalProps {
   isUploadingFitToIntervals?: boolean;
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
+  seasonResultLog?: SeasonEventResultLog | null;
+  onReturnToSeasonHub?: () => void;
 }
 
 type ResultsTab = 'stage' | 'gc' | 'kom' | 'sprint' | 'teams';
@@ -72,6 +75,8 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
   isUploadingFitToIntervals = false,
   onUploadActiveFitToIntervals,
   onConnectIntervals,
+  seasonResultLog = null,
+  onReturnToSeasonHub,
 }) => {
   const [activeTab, setActiveTab] = useState<ResultsTab>(isFinalTourStage ? 'gc' : 'stage');
   const [downloadedFilename, setDownloadedFilename] = useState<string | null>(null);
@@ -509,6 +514,53 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
             )}
           </div>
 
+          {/* Season Mode Points & Fatigue Summary Strip */}
+          {seasonResultLog && (
+            <div
+              data-testid="tour-season-points-banner"
+              className="mb-2 px-3 py-2 bg-[#141E30] border-2 border-[#FFD700] font-mono text-xs flex flex-col gap-1 flex-shrink-0"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-pixel text-[11px] text-[#FFD700]">
+                  🏆 SEASON EVENT {seasonResultLog.eventIndex + 1}/9 · {seasonResultLog.eventName.toUpperCase()}
+                </span>
+                <span className="font-bold text-[#00E5FF]">
+                  Top-10 Avg Rating: {seasonResultLog.top10AvgRating} →{' '}
+                  <b className="text-[#FFD700]">{seasonResultLog.competitionMultiplier}x Points</b>
+                </span>
+              </div>
+              {(() => {
+                const myAwards = seasonResultLog.awards.filter((a) => a.isUserTeam);
+                const myPts = myAwards.reduce((sum, a) => sum + a.awardedPoints, 0);
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-slate-200">
+                    <span>
+                      Your Squad Points Earned:{' '}
+                      <b className="text-[#FFD700]">+{myPts} pts</b>
+                      {myAwards.length > 0 && (
+                        <span className="text-slate-400">
+                          {' '}
+                          (
+                          {myAwards
+                            .slice(0, 4)
+                            .map((a) => `${getRiderLastName(a.riderName)} +${a.awardedPoints}`)
+                            .join(', ')}
+                          {myAwards.length > 4 ? ` +${myAwards.length - 4} more` : ''})
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-amber-300">
+                      ⚡ {seasonResultLog.newlyFatiguedRiderIds.length} Fatigued (&lt;40% Glycogen → -20% W&apos;)
+                      {seasonResultLog.clearedFatigueRiderIds.length > 0
+                        ? ` · ${seasonResultLog.clearedFatigueRiderIds.length} Recovered`
+                        : ''}
+                    </span>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
           {/* Trainer Race History Auto-Save Strip */}
           {trainerHistoryReceipt && (
             <div
@@ -657,29 +709,55 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
               <button
                 type="button"
+                data-testid="tour-results-exit-btn"
                 onClick={() => {
                   soundManager.playClick();
-                  onSaveAndExitToTitle();
+                  if (onReturnToSeasonHub) {
+                    onReturnToSeasonHub();
+                  } else {
+                    onSaveAndExitToTitle();
+                  }
                 }}
                 className="pixel-btn text-[13px] py-2 px-4 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
               >
-                {isFinalTourStage ? '← TITLE MENU' : '💾 SAVE & EXIT TO TITLE'}
+                {onReturnToSeasonHub
+                  ? isFinalTourStage
+                    ? '← SEASON HUB'
+                    : '💾 SAVE & EXIT TO SEASON HUB'
+                  : isFinalTourStage
+                  ? '← TITLE MENU'
+                  : '💾 SAVE & EXIT TO TITLE'}
               </button>
 
               {isFinalTourStage ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundManager.playClick();
-                    onOpenStageRaceEditor();
-                  }}
-                  className="pixel-btn text-[13px] py-2 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer shadow-md whitespace-nowrap"
-                >
-                  🏆 SETUP ANOTHER TOUR
-                </button>
+                onReturnToSeasonHub ? (
+                  <button
+                    type="button"
+                    data-testid="tour-return-season-hub-btn"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onReturnToSeasonHub();
+                    }}
+                    className="pixel-btn text-[13px] py-2 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer shadow-md whitespace-nowrap"
+                  >
+                    🏆 RETURN TO SEASON HUB &amp; STANDINGS →
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onOpenStageRaceEditor();
+                    }}
+                    className="pixel-btn text-[13px] py-2 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer shadow-md whitespace-nowrap"
+                  >
+                    🏆 SETUP ANOTHER TOUR
+                  </button>
+                )
               ) : (
                 <button
                   type="button"
+                  data-testid="tour-next-stage-btn"
                   onClick={() => {
                     soundManager.playClick();
                     onStartNextStage();

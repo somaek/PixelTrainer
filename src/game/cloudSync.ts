@@ -15,6 +15,9 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   CourseRoute,
   GroupRideSelection,
+  SeasonSaveData,
+  SeasonSaveSlots,
+  SeasonSlotIndex,
   StageRaceDefinition,
   StageRaceSaveData,
   StageRaceSaveSlots,
@@ -24,6 +27,13 @@ import {
   TrainerRaceRecord,
   UserPowerProfile,
 } from './types.ts';
+import {
+  countActiveSeasonSlots,
+  createEmptySeasonSlots,
+  isValidSeasonSaveData,
+  SEASON_SLOT_COUNT,
+  SEASON_SLOTS_STORAGE_KEY,
+} from './season.ts';
 import {
   countActiveStageRaceSlots,
   createEmptyStageRaceSlots,
@@ -112,6 +122,7 @@ export interface CloudSaveBundle {
   revisionHash: string;
   stageRaceSaves: Record<TourDivision, StageRaceSaveData | null>;
   stageRaceSlots?: StageRaceSaveSlots;
+  seasonSlots?: SeasonSaveSlots;
   savedSingleRides: SavedSingleRideData[];
   trainerRaceHistory: TrainerRaceRecord[];
   customRoutes: CourseRoute[];
@@ -125,6 +136,7 @@ export interface CloudSaveSummary {
   deviceLabel: string;
   revisionHash: string;
   activeStageRacesCount: number;
+  activeSeasonsCount?: number;
   savedSingleRidesCount: number;
   raceHistoryCount: number;
   customRoutesCount: number;
@@ -272,6 +284,23 @@ export function extractStageRaceSlotsFromBundle(
   return result;
 }
 
+export function extractSeasonSlotsFromBundle(
+  bundle: Pick<CloudSaveBundle, 'seasonSlots'> | null | undefined
+): SeasonSaveSlots {
+  const result = createEmptySeasonSlots();
+  if (!bundle || !Array.isArray(bundle.seasonSlots)) return result;
+  for (let i = 0; i < SEASON_SLOT_COUNT; i++) {
+    const item = bundle.seasonSlots[i];
+    if (isValidSeasonSaveData(item)) {
+      result[i] = {
+        ...item,
+        slotIndex: i as SeasonSlotIndex,
+      };
+    }
+  }
+  return result;
+}
+
 /**
  * Computes a deterministic fingerprint hash of the meaningful save content
  * (ignoring outer envelope timestamps) so we can reliably detect whether
@@ -281,6 +310,7 @@ export function computeCloudBundleRevisionHash(
   bundle: Omit<CloudSaveBundle, 'revisionHash' | 'updatedAt' | 'deviceLabel'>
 ): string {
   const slots = extractStageRaceSlotsFromBundle(bundle);
+  const seasonSlots = extractSeasonSlotsFromBundle(bundle);
   const canonical = JSON.stringify({
     stageRaceSlots: slots.map((slot) =>
       slot
@@ -292,6 +322,17 @@ export function computeCloudBundleRevisionHash(
             phase: slot.phase,
             completed: slot.completedStages.length,
             midStageDist: slot.midStageSnapshot?.riders?.[0]?.distance ?? 0,
+          }
+        : null
+    ),
+    seasonSlots: seasonSlots.map((s) =>
+      s
+        ? {
+            div: s.division,
+            team: s.userTeamName,
+            evtIdx: s.currentEventIndex,
+            status: s.status,
+            logs: s.eventResultsLog.length,
           }
         : null
     ),
@@ -356,6 +397,8 @@ export function summarizeCloudSaveBundle(
 
   const stageRaceSlots = extractStageRaceSlotsFromBundle(bundle);
   const activeStageRacesCount = countActiveStageRaceSlots(stageRaceSlots);
+  const seasonSlots = extractSeasonSlotsFromBundle(bundle);
+  const activeSeasonsCount = countActiveSeasonSlots(seasonSlots);
 
   const savedSingleRidesCount = Array.isArray(bundle.savedSingleRides)
     ? bundle.savedSingleRides.length
@@ -385,6 +428,7 @@ export function summarizeCloudSaveBundle(
 
   const isEmpty =
     activeStageRacesCount === 0 &&
+    activeSeasonsCount === 0 &&
     savedSingleRidesCount === 0 &&
     raceHistoryCount === 0 &&
     customRoutesCount === 0 &&
@@ -397,6 +441,7 @@ export function summarizeCloudSaveBundle(
     deviceLabel: bundle.deviceLabel || 'Web Browser',
     revisionHash: bundle.revisionHash || 'empty',
     activeStageRacesCount,
+    activeSeasonsCount,
     savedSingleRidesCount,
     raceHistoryCount,
     customRoutesCount,
@@ -414,6 +459,22 @@ export function collectLocalCloudSaveBundle(
 
   const stageRaceSlots = loadStageRaceSlots(storage);
   const legacyStageRaceSaves = deriveLegacyStageRaceSavesFromSlots(stageRaceSlots);
+  const seasonSlots = createEmptySeasonSlots();
+  if (storage) {
+    try {
+      const rawSeasons = storage.getItem(SEASON_SLOTS_STORAGE_KEY);
+      if (rawSeasons) {
+        const parsedSeasons = JSON.parse(rawSeasons);
+        if (Array.isArray(parsedSeasons)) {
+          for (let i = 0; i < SEASON_SLOT_COUNT; i++) {
+            if (isValidSeasonSaveData(parsedSeasons[i])) {
+              seasonSlots[i] = { ...parsedSeasons[i], slotIndex: i as SeasonSlotIndex };
+            }
+          }
+        }
+      }
+    } catch {}
+  }
   const savedSingleRides = loadSavedSingleRides(storage);
   const trainerRaceHistory = loadTrainerRaceHistory(storage);
   const customRoutes = loadSavedRoutes(storage);
@@ -491,6 +552,9 @@ export function collectLocalCloudSaveBundle(
   for (const slot of stageRaceSlots) {
     if (slot?.updatedAt) timestamps.push(slot.updatedAt);
   }
+  for (const sSlot of seasonSlots) {
+    if (sSlot?.updatedAt) timestamps.push(sSlot.updatedAt);
+  }
   for (const r of savedSingleRides) {
     if (r.updatedAt) timestamps.push(r.updatedAt);
   }
@@ -515,6 +579,7 @@ export function collectLocalCloudSaveBundle(
     schemaVersion: 1,
     stageRaceSaves: legacyStageRaceSaves,
     stageRaceSlots,
+    seasonSlots,
     savedSingleRides,
     trainerRaceHistory,
     customRoutes,
@@ -550,6 +615,12 @@ export function applyCloudSaveBundleToLocalStorage(
   // 1. Stage Race Save Slots (all 3 shared slots + legacy mirror)
   const slotsToApply = extractStageRaceSlotsFromBundle(bundle);
   saveStageRaceSlots(slotsToApply, storage, { preserveUpdatedAt: true });
+
+  // 1b. Season Save Slots
+  try {
+    const seasonsToApply = extractSeasonSlotsFromBundle(bundle);
+    storage.setItem(SEASON_SLOTS_STORAGE_KEY, JSON.stringify(seasonsToApply));
+  } catch {}
 
   // 2. Saved Single & Training Rides
   try {
@@ -812,6 +883,20 @@ export function mergeCloudSaveBundles(
       ? remote.powerProfile
       : primary.powerProfile;
 
+  // 7. Season Slots (pick newer per slot index)
+  const localSeasons = extractSeasonSlotsFromBundle(local);
+  const remoteSeasons = extractSeasonSlotsFromBundle(remote);
+  const mergedSeasonSlots: SeasonSaveSlots = [null, null, null];
+  for (let i = 0; i < SEASON_SLOT_COUNT; i++) {
+    const lS = localSeasons[i];
+    const rS = remoteSeasons[i];
+    if (lS && rS) {
+      mergedSeasonSlots[i] = (lS.updatedAt || 0) >= (rS.updatedAt || 0) ? lS : rS;
+    } else {
+      mergedSeasonSlots[i] = (lS || rS) as SeasonSaveData | null;
+    }
+  }
+
   const now = Date.now();
   const baseMerged: Omit<
     CloudSaveBundle,
@@ -821,6 +906,7 @@ export function mergeCloudSaveBundles(
     schemaVersion: 1,
     stageRaceSaves: mergedLegacyStageRaceSaves,
     stageRaceSlots: mergedStageRaceSlots,
+    seasonSlots: mergedSeasonSlots,
     savedSingleRides: mergedSingleRides,
     trainerRaceHistory: mergedHistory,
     customRoutes: mergedRoutes,

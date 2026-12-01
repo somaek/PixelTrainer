@@ -151,6 +151,8 @@ export interface RiderState {
   bikeWeightKg: number;  // Bike + bottles + kit (e.g. 8.2 kg)
   criticalPower: number; // CP in Watts (aerobic threshold)
   wPrimeMax: number;     // W' in Joules (anaerobic capacity, e.g. 20000 J)
+  baseWPrimeMax?: number;// Unmodified phenotype W' max in Joules before Season fatigue penalty (-20%)
+  isSeasonFatigued?: boolean; // True when rider entered this race day in a Season fatigue state (-20% W')
   cdaBase: number;       // Base aerodynamic drag area (e.g. 0.31 m^2)
   maxSprintPower: number;// Peak explosive sprint power (e.g. 950 - 1700 W)
   glycogenMultiplier?: number;// Phenotype glycogen modifier (e.g. 1.25 for +25%)
@@ -471,6 +473,8 @@ export interface TourLockedRiderDef {
   bikeWeightKg: number;
   criticalPower: number;
   wPrimeMax: number;
+  baseWPrimeMax?: number;
+  isSeasonFatigued?: boolean;
   cdaBase: number;
   maxSprintPower: number;
   glycogenMultiplier?: number;
@@ -622,6 +626,10 @@ export interface StageRaceSaveData {
   riderStats: Record<string, RiderTourStats>;
   completedStages: TourStageResult[];
   midStageSnapshot?: StageRaceMidStageSnapshot;
+  seasonSlotIndex?: SeasonSlotIndex;
+  seasonEventIndex?: number;
+  seasonCompetitionMultiplier?: SeasonCompetitionMultiplier;
+  seasonTop10AvgRating?: number;
   updatedAt: number;
 }
 
@@ -853,6 +861,148 @@ export interface BluetoothTelemetryState {
   lastHrPacketMs: number;
   simTelemetry?: FtmsSimTelemetry;
 }
+
+// ==========================================
+// Full Season Mode Campaign (9-Event WorldTour Calendar)
+// ==========================================
+
+export type SeasonSlotIndex = 0 | 1 | 2;
+
+export type SeasonEventSlotType = 'stage-race' | 'classic' | 'monument' | 'grand-tour';
+
+export type SeasonCompetitionMultiplier = 1 | 1.5 | 2 | 4;
+
+export interface SeasonCalendarEvent {
+  eventIndex: number; // 0..8
+  slotType: SeasonEventSlotType;
+  slotLabel: string; // e.g. "EVENT 1 · STAGE RACE 1", "EVENT 4 · MONUMENT 1", "EVENT 9 · GRAND TOUR FINALE"
+  title: string;
+  opponentMode: StageRaceOpponentMode; // 'rival-match' for regular classics & shorter stage races, 'grand-tour-top5' for monuments & Tour de France
+  route?: CourseRoute; // Populated for 'classic' and 'monument'
+  tour?: StageRaceDefinition; // Populated for 'stage-race' and 'grand-tour'
+  status: 'upcoming' | 'in-progress' | 'completed';
+  competitionMultiplier?: SeasonCompetitionMultiplier;
+  top10AvgRating?: number;
+  winnerId?: string;
+  winnerName?: string;
+  winnerTeam?: string;
+  userBestRank?: number;
+  userBestRiderName?: string;
+  userPointsEarned?: number;
+  completedAt?: number;
+}
+
+export interface SeasonRiderFatigueState {
+  riderId: string;
+  fatigued: boolean; // True => -20% W' on next race day
+  lastGlycogenPercent: number;
+  updatedAtEventIndex: number;
+  updatedAtStageNumber?: number;
+}
+
+export interface SeasonTeamStanding {
+  teamName: string;
+  jerseyColor: string;
+  accentColor: string;
+  points: number;
+  stageWins: number;
+  classicWins: number;
+  monumentWins: number;
+  gcWins: number;
+  sprintJerseys: number;
+  komJerseys: number;
+  podiums: number;
+  isUserTeam: boolean;
+}
+
+export interface SeasonRiderStanding {
+  riderId: string;
+  riderName: string;
+  teamName: string;
+  nationality: string;
+  jerseyColor: string;
+  rating: number;
+  phenotype: string;
+  points: number;
+  stageWins: number;
+  classicWins: number;
+  monumentWins: number;
+  gcWins: number;
+  sprintJerseys: number;
+  komJerseys: number;
+  podiums: number;
+  eventsEntered: number;
+  isUserTeam: boolean;
+}
+
+export type SeasonPointAwardCategory =
+  | 'classic'
+  | 'monument'
+  | 'stage'
+  | 'gc'
+  | 'sprint'
+  | 'kom';
+
+export interface SeasonPointAwardEntry {
+  riderId: string;
+  riderName: string;
+  teamName: string;
+  nationality: string;
+  jerseyColor: string;
+  rank: number;
+  category: SeasonPointAwardCategory;
+  basePoints: number;
+  multiplier: SeasonCompetitionMultiplier;
+  awardedPoints: number;
+  isUserTeam: boolean;
+  isPlayer: boolean;
+}
+
+export interface SeasonEventResultLog {
+  id: string;
+  eventIndex: number;
+  slotType: SeasonEventSlotType;
+  eventName: string;
+  stageNumber?: number;
+  totalStages?: number;
+  isFinalTourClassification?: boolean;
+  competitionMultiplier: SeasonCompetitionMultiplier;
+  top10AvgRating: number;
+  winnerId: string;
+  winnerName: string;
+  winnerTeam: string;
+  awards: SeasonPointAwardEntry[];
+  newlyFatiguedRiderIds: string[];
+  clearedFatigueRiderIds: string[];
+  completedAt: number;
+}
+
+export interface SeasonSaveData {
+  version: 1;
+  slotIndex: SeasonSlotIndex;
+  seasonName: string;
+  division: TourDivision;
+  userTeamName: string;
+  difficulty: DifficultyLevel;
+  currentEventIndex: number; // 0..8
+  status: 'in-progress' | 'completed';
+  calendar: SeasonCalendarEvent[];
+  activeStageRaceSave: StageRaceSaveData | null;
+  activeClassicMidRideId?: string | null;
+  lastSquadSelection?: StageRaceTeamSelection;
+  teamStandings: Record<string, SeasonTeamStanding>;
+  riderStandings: Record<string, SeasonRiderStanding>;
+  fatiguedRiderIds: Record<string, SeasonRiderFatigueState>;
+  eventResultsLog: SeasonEventResultLog[];
+  updatedAt: number;
+}
+
+export type SeasonSaveSlots = [
+  SeasonSaveData | null,
+  SeasonSaveData | null,
+  SeasonSaveData | null,
+];
+
 
 
 

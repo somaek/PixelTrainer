@@ -571,6 +571,7 @@ export function createRiderStateFromPro(
     bikeWeightKg: 7.8,
     criticalPower: pro.criticalPower,
     wPrimeMax: bonuses.wPrimeMax,
+    baseWPrimeMax: bonuses.wPrimeMax,
     cdaBase,
     maxSprintPower: sprintWatts,
     glycogenMultiplier: bonuses.glycogenMultiplier,
@@ -1457,7 +1458,7 @@ export function clampTeamRaceCount(
 
 export function getTeamCountPresets(division: TourDivision = "mens"): number[] {
   const maxTeams = Math.max(2, getMaxEligibleTeamCount(division));
-  const candidates = [6, 8, 12, 16, maxTeams].filter((n) => n >= 2 && n <= maxTeams);
+  const candidates = [6, 8, 12, 16, 18, maxTeams].filter((n) => n >= 2 && n <= maxTeams);
   return Array.from(new Set(candidates)).sort((a, b) => a - b);
 }
 

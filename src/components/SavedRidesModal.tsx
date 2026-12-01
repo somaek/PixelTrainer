@@ -6,6 +6,8 @@
 import React from 'react';
 import { Cloud } from 'lucide-react';
 import {
+  SeasonSaveSlots,
+  SeasonSlotIndex,
   StageRaceSaveSlots,
   StageRaceSlotIndex,
 } from '../game/types.ts';
@@ -17,6 +19,11 @@ import {
   inferTourDivision,
   STAGE_RACE_SLOT_COUNT,
 } from '../game/stageRace.ts';
+import {
+  countOccupiedSeasonSlots,
+  getSortedSeasonTeamStandings,
+  SEASON_SLOT_COUNT,
+} from '../game/season.ts';
 import { soundManager } from '../game/audio.ts';
 import {
   CloudSyncStatusState,
@@ -35,6 +42,9 @@ interface SavedRidesModalProps {
   onDiscardStageRace: (slotIndex: StageRaceSlotIndex) => void;
   onResumeSingleRide: (ride: SavedSingleRideData) => void;
   onDeleteSingleRide: (rideId: string) => void;
+  savedSeasonSlots?: SeasonSaveSlots;
+  onResumeSeasonSlot?: (slotIndex: SeasonSlotIndex) => void;
+  onDiscardSeasonSlot?: (slotIndex: SeasonSlotIndex) => void;
   recoverableFitRide?: {
     routeName: string;
     durationSeconds: number;
@@ -66,6 +76,9 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
   onDiscardStageRace,
   onResumeSingleRide,
   onDeleteSingleRide,
+  savedSeasonSlots = [null, null, null],
+  onResumeSeasonSlot,
+  onDiscardSeasonSlot,
   recoverableFitRide,
   onDownloadRecoverableFit,
   onDismissRecoverableFit,
@@ -88,12 +101,13 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
   if (!isOpen) return null;
 
   const occupiedSlotsCount = countOccupiedStageRaceSlots(savedTourSlots);
+  const occupiedSeasonCount = countOccupiedSeasonSlots(savedSeasonSlots);
 
   const hasFitBackup = Boolean(
     recoverableFitRide && recoverableFitRide.sampleCount >= 2 && onDownloadRecoverableFit
   );
   const hasAnySavedEvents =
-    occupiedSlotsCount > 0 || savedSingleRides.length > 0 || hasFitBackup;
+    occupiedSlotsCount > 0 || occupiedSeasonCount > 0 || savedSingleRides.length > 0 || hasFitBackup;
 
   return (
     <div
@@ -182,6 +196,133 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
               </div>
             ) : (
               <>
+                {/* Season Save Slots (3 Slots) */}
+                {onResumeSeasonSlot && (
+                  <div className="space-y-2">
+                    <div className="font-pixel text-xs text-amber-300 uppercase tracking-wider border-b border-[#2C3B59] pb-1 flex items-center justify-between gap-2">
+                      <span>
+                        🗓️ SEASON CAMPAIGN SAVE SLOTS ({occupiedSeasonCount} / {SEASON_SLOT_COUNT} USED)
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400 normal-case tracking-normal">
+                        9-Event WorldTour Calendar · 18 Teams
+                      </span>
+                    </div>
+
+                    {([0, 1, 2] as SeasonSlotIndex[]).map((slotIdx) => {
+                      const season = savedSeasonSlots[slotIdx];
+                      if (!season) {
+                        return (
+                          <div
+                            key={`season-slot-${slotIdx}`}
+                            data-testid={`saved-season-slot-${slotIdx}`}
+                            className="px-3.5 py-2 border border-dashed border-[#2C3B59] bg-[#0F1523] flex items-center justify-between gap-3"
+                          >
+                            <div className="font-mono text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+                              <span className="font-pixel text-[11px] text-slate-300">
+                                SEASON SLOT {slotIdx + 1}
+                              </span>
+                              <span>·</span>
+                              <span>Empty — start a Season campaign from the main menu</span>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const currentEv =
+                        season.calendar[
+                          Math.min(season.currentEventIndex, season.calendar.length - 1)
+                        ];
+                      const teamStandings = getSortedSeasonTeamStandings(season);
+                      const userRank =
+                        teamStandings.findIndex((t) => t.teamName === season.userTeamName) + 1;
+                      const userStanding = season.teamStandings[season.userTeamName];
+                      const isSeasonDone = season.status === 'completed';
+
+                      return (
+                        <div
+                          key={`season-slot-${slotIdx}`}
+                          data-testid={`saved-season-slot-${slotIdx}`}
+                          className={`p-3.5 border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[2px_2px_0px_#070B14] ${
+                            isSeasonDone
+                              ? 'bg-[#141C2B] border-emerald-500/70'
+                              : 'bg-[#1C1A32] border-amber-400/80'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-pixel text-[11px] flex items-center gap-1.5 flex-wrap">
+                              <span className="text-white">SEASON SLOT {slotIdx + 1}</span>
+                              <span className="text-slate-500">·</span>
+                              <span
+                                className={
+                                  season.division === 'womens' ? 'text-[#00E5FF]' : 'text-[#FFD700]'
+                                }
+                              >
+                                {season.division === 'womens'
+                                  ? "WOMEN'S WORLDTOUR"
+                                  : "MEN'S WORLDTOUR"}
+                              </span>
+                              {isSeasonDone && (
+                                <>
+                                  <span className="text-slate-500">·</span>
+                                  <span className="text-emerald-300">COMPLETED</span>
+                                </>
+                              )}
+                            </div>
+
+                            <div className="font-pixel text-sm text-white truncate flex items-center gap-2">
+                              <span
+                                className="inline-block w-3 h-3 border border-white/40 shrink-0"
+                                style={{
+                                  backgroundColor:
+                                    userStanding?.jerseyColor || '#FFD700',
+                                }}
+                              />
+                              <span>{season.userTeamName}</span>
+                            </div>
+
+                            <div className="font-mono text-xs text-slate-300 tabular-nums">
+                              {isSeasonDone
+                                ? `All 9 Events Completed · Final Team Rank: #${userRank || '—'} (${userStanding?.points ?? 0} pts)`
+                                : `${currentEv?.slotLabel} — ${
+                                    currentEv?.title ||
+                                    currentEv?.tour?.name ||
+                                    currentEv?.route?.name
+                                  } · Team Rank: #${userRank || '—'} (${userStanding?.points ?? 0} pts)`}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {onDiscardSeasonSlot && (
+                              <button
+                                type="button"
+                                data-testid={`discard-season-slot-btn-${slotIdx}`}
+                                onClick={() => {
+                                  soundManager.playClick();
+                                  onDiscardSeasonSlot(slotIdx);
+                                }}
+                                className="pixel-btn text-xs py-1.5 px-2.5 bg-[#E52521]/20 hover:bg-[#E52521]/40 text-red-300 border-[#E52521]/70 font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                Delete
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              data-testid={`resume-season-slot-btn-${slotIdx}`}
+                              onClick={() => {
+                                soundManager.playClick();
+                                onResumeSeasonSlot(slotIdx);
+                              }}
+                              className="pixel-btn text-xs sm:text-sm py-2 px-4 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer shadow-sm whitespace-nowrap"
+                            >
+                              {isSeasonDone ? '🏆 VIEW STANDINGS' : '▶ OPEN SEASON HUB'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {/* Stage Race Save Slots (3 Shared Slots across Men's & Women's Tours) */}
                 <div className="space-y-2">
                   <div className="font-pixel text-xs text-[#FFD700] uppercase tracking-wider border-b border-[#2C3B59] pb-1 flex items-center justify-between gap-2">

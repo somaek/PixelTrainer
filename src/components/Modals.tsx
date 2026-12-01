@@ -9,6 +9,7 @@ import {
   RiderArchetype,
   CourseRoute,
   RaceFinisher,
+  SeasonEventResultLog,
   TrainerHistoryReceipt,
 } from '../game/types.ts';
 import { soundManager } from '../game/audio.ts';
@@ -496,6 +497,8 @@ interface VictoryModalProps {
   isUploadingFitToIntervals?: boolean;
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
+  seasonResultLog?: SeasonEventResultLog | null;
+  onReturnToSeasonHub?: () => void;
 }
 
 export const VictoryModal: React.FC<VictoryModalProps> = ({
@@ -517,6 +520,8 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   isUploadingFitToIntervals = false,
   onUploadActiveFitToIntervals,
   onConnectIntervals,
+  seasonResultLog,
+  onReturnToSeasonHub,
 }) => {
   const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
   const isIntervalsUploaded = activeFitBackup?.intervalsUploadStatus === 'uploaded';
@@ -743,6 +748,49 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               <span className="text-slate-400">
                 {fitSummary!.lapCount} {fitSummary!.lapCount === 1 ? 'Lap' : 'Laps'} · {fitSummary!.sampleCount}s
               </span>
+            </div>
+          )}
+
+          {/* Season Mode Points & Fatigue Summary Banner */}
+          {seasonResultLog && (
+            <div
+              data-testid="victory-season-result-banner"
+              className="p-2.5 bg-[#1A2234] border-2 border-[#00E5FF] font-mono text-xs text-left mb-3 flex-shrink-0 space-y-1"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-pixel text-[10px] text-[#00E5FF]">
+                  🌍 SEASON EVENT #{seasonResultLog.eventIndex + 1} POINTS SETTLED
+                </span>
+                <span className="bg-[#121824] border border-[#FFD700] text-[#FFD700] px-2 py-0.5 font-bold tabular-nums">
+                  Top-10 Avg ★{seasonResultLog.top10AvgRating.toFixed(1)} →{' '}
+                  {seasonResultLog.competitionMultiplier}x Multiplier
+                </span>
+              </div>
+              {(() => {
+                const userAwards = seasonResultLog.awards.filter((a) => a.isUserTeam);
+                const totalUserPts = userAwards.reduce(
+                  (sum, a) => sum + a.awardedPoints,
+                  0
+                );
+                return (
+                  <div className="text-slate-200">
+                    Your Team Earned:{' '}
+                    <b className="text-[#FFD700]">+{totalUserPts} Season Pts</b>
+                    {userAwards.length > 0 &&
+                      ` (${userAwards
+                        .slice(0, 3)
+                        .map((a) => `#${a.rank} ${a.riderName} +${a.awardedPoints}p`)
+                        .join(' · ')})`}
+                  </div>
+                );
+              })()}
+              {seasonResultLog.newlyFatiguedRiderIds.length > 0 && (
+                <div className="text-[11px] text-rose-300">
+                  ⚠️ {seasonResultLog.newlyFatiguedRiderIds.length} Rider
+                  {seasonResultLog.newlyFatiguedRiderIds.length === 1 ? '' : 's'} finished
+                  &lt;40% glycogen and entered Fatigue (-20% W&apos; next race day).
+                </div>
+              )}
             </div>
           )}
 
@@ -1015,14 +1063,26 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
                   </button>
                 )
               )}
-            <button
-              data-start="true"
-              type="button"
-              onClick={onRestartRace}
-              className="pixel-btn flex-1 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-pixel font-bold text-[13px] py-2 uppercase tracking-wider cursor-pointer whitespace-nowrap"
-            >
-              {isGroupRide ? 'RIDE AGAIN' : 'RACE AGAIN'}
-            </button>
+            {onReturnToSeasonHub ? (
+              <button
+                data-start="true"
+                data-testid="victory-return-season-hub-btn"
+                type="button"
+                onClick={onReturnToSeasonHub}
+                className="pixel-btn flex-1 bg-gradient-to-b from-[#00E5FF] to-[#0099CC] hover:from-[#33ECFF] hover:to-[#00B8E6] text-[#121824] font-pixel font-bold text-[13px] py-2 uppercase tracking-wider cursor-pointer whitespace-nowrap"
+              >
+                🏆 SEASON STANDINGS &amp; NEXT EVENT →
+              </button>
+            ) : (
+              <button
+                data-start="true"
+                type="button"
+                onClick={onRestartRace}
+                className="pixel-btn flex-1 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-pixel font-bold text-[13px] py-2 uppercase tracking-wider cursor-pointer whitespace-nowrap"
+              >
+                {isGroupRide ? 'RIDE AGAIN' : 'RACE AGAIN'}
+              </button>
+            )}
           </div>
         </div>
       </div>
