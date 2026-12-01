@@ -157,11 +157,6 @@ const ALL_STAGE_JOB_MAP = new Map<StageJob, StageJobOption>(
   [...LEADER_STAGE_JOB_OPTIONS, ...DOMESTIQUE_STAGE_JOB_OPTIONS].map((o) => [o.id, o])
 );
 
-export function getStageJobLabel(job?: StageJob): string {
-  if (!job) return 'Balanced';
-  return ALL_STAGE_JOB_MAP.get(job)?.label || job;
-}
-
 export function getStageJobShortTag(job?: StageJob): string {
   if (!job) return '';
   return ALL_STAGE_JOB_MAP.get(job)?.shortTag || '';

@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
   buildDefaultStageRaceTeamSelection,
   createCustomTeamPeloton,
-  demoteLeaderSlotInSelection,
   getResolvedPlayerRiderIdInSelection,
   getSelectedPlayerRoleInSquad,
   setPlayerDomestiqueMode,

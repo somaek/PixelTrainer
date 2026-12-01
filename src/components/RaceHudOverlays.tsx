@@ -74,32 +74,37 @@ interface RaceHudOverlaysProps {
 const TEAM_ORDER_OPTIONS: Array<{
   order: TeamOrder;
   shortcut: string;
+  emoji: string;
   label: string;
   title: string;
 }> = [
   {
     order: 'work',
     shortcut: '1',
+    emoji: '🚲',
     label: 'Pace',
-    title: 'Shortcut [1]: Domestiques rotate & pull at threshold pace',
+    title: 'Shortcut [1] Pace: Domestiques rotate & pull at threshold pace',
   },
   {
     order: 'sit-in',
     shortcut: '2',
+    emoji: '😴',
     label: 'Sit In',
-    title: 'Shortcut [2]: Domestiques tuck into wheels & conserve W’',
+    title: 'Shortcut [2] Sit In: Domestiques tuck into wheels & conserve W’',
   },
   {
     order: 'chase',
     shortcut: '3',
+    emoji: '🔥',
     label: 'Lead Out',
-    title: 'Shortcut [3]: High-tempo lead-out / bridge to group ahead',
+    title: 'Shortcut [3] Lead Out: High-tempo lead-out / bridge to group ahead',
   },
   {
     order: 'break',
     shortcut: '4',
+    emoji: '⚔️',
     label: 'Break',
-    title: 'Shortcut [4]: Launch a teammate up the road into the breakaway',
+    title: 'Shortcut [4] Breakaway: Launch a teammate up the road into the breakaway',
   },
 ];
 
@@ -199,18 +204,82 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       onSelectBreakawayCoopChoice
   );
 
-  const hasCompactUtilityButtons =
-    Boolean(onRotateOff && pullMeterState?.canRotateOffNow) ||
-    showBreakawayStanceButton ||
-    Boolean(isBleTrainerConnected && onTriggerLap) ||
-    !isGroupRide ||
-    focusedRiderId !== player.id;
+  const showRotateOffButton = Boolean(onRotateOff && pullMeterState?.canRotateOffNow);
+  const showLapButton = Boolean(isBleTrainerConnected && onTriggerLap);
+  const showYellButton = !isGroupRide;
+  const showFocusButton = focusedRiderId !== player.id;
+
+  const utilityButtonCount =
+    (showBreakawayStanceButton ? 1 : 0) +
+    (showRotateOffButton ? 1 : 0) +
+    (showLapButton ? 1 : 0) +
+    (showYellButton ? 1 : 0) +
+    (showFocusButton ? 1 : 0);
+
+  const hasCompactUtilityButtons = utilityButtonCount > 0;
+
+  // Crowd-aware scaling for Team Orders + utility bar so everything stays legible on one row
+  const dockDensity: 'normal' | 'compact' | 'tight' =
+    !isGroupRide && showTeamOrders
+      ? utilityButtonCount >= 4
+        ? 'tight'
+        : utilityButtonCount === 3
+        ? 'compact'
+        : 'normal'
+      : 'normal';
 
   const dockWidthClass = isGroupRide
-    ? 'w-[490px] sm:w-[620px] lg:w-[680px]'
-    : showTeamOrders || showAiSimCockpit
-    ? 'w-[372px] sm:w-[450px] lg:w-[490px]'
-    : 'w-auto max-w-[450px]';
+    ? 'w-[490px] sm:w-[620px] lg:w-[680px] max-w-[calc(100vw-1.25rem)]'
+    : showTeamOrders
+    ? dockDensity === 'tight'
+      ? 'w-auto min-w-[360px] sm:min-w-[508px] lg:min-w-[560px] max-w-[calc(100vw-1.25rem)]'
+      : dockDensity === 'compact'
+      ? 'w-auto min-w-[360px] sm:min-w-[472px] lg:min-w-[518px] max-w-[calc(100vw-1.25rem)]'
+      : 'w-[372px] sm:w-[450px] lg:w-[490px] max-w-[calc(100vw-1.25rem)]'
+    : showAiSimCockpit
+    ? 'w-[372px] sm:w-[450px] lg:w-[490px] max-w-[calc(100vw-1.25rem)]'
+    : 'w-auto max-w-[min(480px,calc(100vw-1.25rem))]';
+
+  const rowGapClass =
+    dockDensity === 'tight' ? 'gap-1' : 'gap-1.5';
+  const teamHeaderTextClass =
+    dockDensity === 'tight'
+      ? 'text-[9.5px] sm:text-[10px]'
+      : dockDensity === 'compact'
+      ? 'text-[10px] sm:text-[10.5px]'
+      : 'text-[11px]';
+  const controlTextClass =
+    dockDensity === 'tight'
+      ? 'text-[10px] sm:text-[11px]'
+      : dockDensity === 'compact'
+      ? 'text-[10.5px] sm:text-[11.5px]'
+      : 'text-xs';
+  const badgeTextClass =
+    dockDensity === 'tight'
+      ? 'px-0.5 text-[9px] sm:text-[9.5px] leading-tight'
+      : dockDensity === 'compact'
+      ? 'px-0.5 sm:px-1 text-[9.5px] sm:text-[10px] leading-tight'
+      : 'px-1 text-[10.5px] leading-tight';
+  const utilityPaddingClass =
+    dockDensity === 'tight'
+      ? 'px-1 sm:px-1.5 py-0.5'
+      : dockDensity === 'compact'
+      ? 'px-1.5 py-0.5'
+      : 'px-1.5 py-1';
+  const activeOrderPaddingClass =
+    dockDensity === 'tight'
+      ? 'px-1.5 py-0.5'
+      : dockDensity === 'compact'
+      ? 'px-1.5 py-0.5'
+      : 'px-2 py-1';
+  const inactiveOrderPaddingClass =
+    dockDensity === 'tight'
+      ? 'px-1 py-0.5'
+      : dockDensity === 'compact'
+      ? 'px-1 py-0.5'
+      : 'px-1.5 py-1';
+  const orderGroupGapClass =
+    dockDensity === 'tight' ? 'gap-0.5 sm:gap-1' : 'gap-1';
 
   return (
     <>
@@ -344,49 +413,95 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         >
           {/* Row 1: Team Orders / Training Pace (hidden for Domestiques) + Rotate Off / Yell / LAP / Focus */}
           {(showTeamOrders || hasCompactUtilityButtons) && (
-            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <div className={`flex items-center justify-between ${rowGapClass} flex-nowrap`}>
               {showTeamOrders ? (
-                <div className="flex items-center gap-1 flex-1 min-w-0">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#FFD700] shrink-0 mr-0.5">
+                <div className={`flex items-center ${orderGroupGapClass} ${isGroupRide ? 'flex-1 min-w-0' : 'shrink-0'}`}>
+                  <span className={`${teamHeaderTextClass} font-bold uppercase tracking-wider text-[#FFD700] shrink-0 mr-0.5`}>
                     {isGroupRide ? 'Pace' : 'Team'}
                   </span>
-                  <div className={`grid ${isGroupRide ? 'grid-cols-5' : 'grid-cols-4'} gap-1 flex-1`}>
-                    {(isGroupRide ? GROUP_RIDE_ORDER_OPTIONS : TEAM_ORDER_OPTIONS).map((opt) => {
-                      const isActive = teamOrder === opt.order;
-                      const buttonLabel =
-                        'shortLabel' in opt ? opt.shortLabel : opt.label;
-                      const buttonTitle =
-                        'description' in opt ? opt.description : opt.title;
-                      const enabledLook = isGroupRide || hasDomestiques;
-                      return (
-                        <button
-                          key={opt.order}
-                          type="button"
-                          data-testid={`hud-team-order-${opt.order}`}
-                          onClick={() => onSetTeamOrder(opt.order)}
-                          title={buttonTitle}
-                          className={`${isGroupRide ? 'px-1' : 'px-1.5'} py-1 text-xs font-bold border transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
-                            isActive
-                              ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
-                              : enabledLook
-                              ? 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
-                              : 'bg-[#1A2234]/60 border-[#222D44] text-slate-500'
-                          }`}
-                        >
-                          <span
-                            className={`px-1 text-[10.5px] leading-tight border ${
+                  {isGroupRide ? (
+                    <div className="grid grid-cols-5 gap-1 flex-1">
+                      {GROUP_RIDE_ORDER_OPTIONS.map((opt) => {
+                        const isActive = teamOrder === opt.order;
+                        return (
+                          <button
+                            key={opt.order}
+                            type="button"
+                            data-testid={`hud-team-order-${opt.order}`}
+                            aria-pressed={isActive}
+                            onClick={() => onSetTeamOrder(opt.order)}
+                            title={opt.description}
+                            className={`px-1 py-1 text-xs font-bold border transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                               isActive
-                                ? 'bg-[#121824]/20 border-[#121824]/40 text-[#121824]'
-                                : 'bg-[#121824] border-[#2C3B59] text-[#FFD700]'
+                                ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                                : 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
                             }`}
                           >
-                            {opt.shortcut}
-                          </span>
-                          <span className="truncate">{buttonLabel}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                            <span
+                              className={`px-1 text-[10.5px] leading-tight border ${
+                                isActive
+                                  ? 'bg-[#121824]/20 border-[#121824]/40 text-[#121824]'
+                                  : 'bg-[#121824] border-[#2C3B59] text-[#FFD700]'
+                              }`}
+                            >
+                              {opt.shortcut}
+                            </span>
+                            <span className="truncate">{opt.shortLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className={`flex items-center ${orderGroupGapClass} shrink-0`}>
+                      {TEAM_ORDER_OPTIONS.map((opt) => {
+                        const isActive = teamOrder === opt.order;
+                        const enabledLook = hasDomestiques;
+                        return (
+                          <button
+                            key={opt.order}
+                            type="button"
+                            data-testid={`hud-team-order-${opt.order}`}
+                            aria-pressed={isActive}
+                            aria-label={`${opt.shortcut}: ${opt.label}`}
+                            onClick={() => onSetTeamOrder(opt.order)}
+                            title={opt.title}
+                            className={`${
+                              isActive ? activeOrderPaddingClass : inactiveOrderPaddingClass
+                            } ${controlTextClass} font-bold border transition-colors flex items-center justify-center ${
+                              dockDensity === 'tight' ? 'gap-0.5' : 'gap-1'
+                            } cursor-pointer whitespace-nowrap shrink-0 ${
+                              isActive
+                                ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                                : enabledLook
+                                ? 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                                : 'bg-[#1A2234]/60 border-[#222D44] text-slate-500'
+                            }`}
+                          >
+                            <span
+                              className={`${badgeTextClass} border shrink-0 ${
+                                isActive
+                                  ? 'bg-[#121824]/20 border-[#121824]/40 text-[#121824]'
+                                  : 'bg-[#121824] border-[#2C3B59] text-[#FFD700]'
+                              }`}
+                            >
+                              {opt.shortcut}
+                            </span>
+                            <span aria-hidden="true" className="leading-none shrink-0">
+                              {opt.emoji}
+                            </span>
+                            {isActive && (
+                              <span
+                                data-testid={`hud-team-order-active-label-${opt.order}`}
+                                className="shrink-0"
+                              >
+                                {opt.label}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
@@ -394,7 +509,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 </span>
               )}
 
-              <div className="flex items-center gap-1 shrink-0 ml-auto">
+              <div className={`flex items-center ${orderGroupGapClass} shrink-0 ml-auto`}>
                 {showBreakawayStanceButton && breakawayCoopSession && onSelectBreakawayCoopChoice && (
                   <button
                     type="button"
@@ -409,7 +524,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         ? `Breakaway stance: Taking Pulls (Harmony ${breakawayCoopSession.groupHarmony}%). Click to Sit In and save energy.`
                         : `Breakaway stance: Sitting In (Harmony ${breakawayCoopSession.groupHarmony}%). Click to Take Pulls and help group harmony.`
                     }
-                    className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center gap-1 ${
+                    className={`${utilityPaddingClass} ${controlTextClass} font-bold border transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center gap-1 ${
                       breakawayCoopSession.activeChoice === 'pull'
                         ? 'bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border-[#00E5FF]/70 text-[#00E5FF]'
                         : 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400 text-amber-300'
@@ -418,12 +533,12 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     <span>
                       {breakawayCoopSession.activeChoice === 'pull' ? 'Pulling' : 'Sit In'}
                     </span>
-                    <span className="text-[10px] opacity-80">
+                    <span className={dockDensity === 'tight' ? 'text-[9px] opacity-80' : 'text-[10px] opacity-80'}>
                       {breakawayCoopSession.groupHarmony}%
                     </span>
                   </button>
                 )}
-                {onRotateOff && pullMeterState?.canRotateOffNow && (
+                {showRotateOffButton && onRotateOff && pullMeterState && (
                   <button
                     type="button"
                     data-testid="hud-rotate-off-button"
@@ -433,7 +548,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         ? 'Shortcut [O]: Merge back into paceline early'
                         : 'Shortcut [O]: Rotate off down into the bottom channel for 5 seconds'
                     }
-                    className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center gap-1 ${
+                    className={`${utilityPaddingClass} ${controlTextClass} font-bold border transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center gap-1 ${
                       pullMeterState.mode === 'rotating-off'
                         ? 'bg-[#00E5FF] border-white text-[#121824]'
                         : pullMeterState.mode === 'pull'
@@ -441,7 +556,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         : 'bg-[#1A2234] hover:bg-[#00E5FF]/20 border-[#2C3B59] hover:border-[#00E5FF] text-slate-200'
                     }`}
                   >
-                    <span className="px-1 text-[10px] leading-tight border bg-[#121824] border-[#2C3B59] text-[#FFD700]">
+                    <span className={`${badgeTextClass} border bg-[#121824] border-[#2C3B59] text-[#FFD700]`}>
                       O
                     </span>
                     <span>
@@ -451,25 +566,25 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     </span>
                   </button>
                 )}
-                {isBleTrainerConnected && onTriggerLap && (
+                {showLapButton && onTriggerLap && (
                   <button
                     type="button"
                     data-testid="hud-lap-button"
                     onClick={onTriggerLap}
                     title="Mark manual FIT Lap split [K]"
-                    className="px-1.5 py-1 text-xs font-bold border bg-[#1A2234] hover:bg-[#00E5FF]/20 border-[#00E5FF]/60 hover:border-[#00E5FF] text-[#00E5FF] transition-colors cursor-pointer tabular-nums whitespace-nowrap"
+                    className={`${utilityPaddingClass} ${controlTextClass} font-bold border bg-[#1A2234] hover:bg-[#00E5FF]/20 border-[#00E5FF]/60 hover:border-[#00E5FF] text-[#00E5FF] transition-colors cursor-pointer tabular-nums whitespace-nowrap`}
                   >
                     ⏱️ LAP{fitLapCount > 1 ? ` (${fitLapCount})` : ''}
                   </button>
                 )}
-                {!isGroupRide && (
+                {showYellButton && (
                   <button
                     type="button"
                     data-testid="hud-yell-button"
                     onClick={onYellAtGroup}
                     disabled={yellCooldownSec > 0}
                     title="Shout at groupmates [Y] to pull harder in the paceline"
-                    className={`px-1.5 py-1 text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`${utilityPaddingClass} ${controlTextClass} font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                       yellCooldownSec > 0
                         ? 'bg-[#1A2234] border-[#222D44] text-slate-600 cursor-not-allowed'
                         : 'bg-[#1A2234] hover:bg-[#FF5500]/25 border-[#2C3B59] hover:border-[#FFD700] text-[#FFD700]'
@@ -478,12 +593,12 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     {yellCooldownSec > 0 ? `📣 ${Math.ceil(yellCooldownSec)}s` : '📣 Yell'}
                   </button>
                 )}
-                {focusedRiderId !== player.id && (
+                {showFocusButton && (
                   <button
                     type="button"
                     onClick={() => onSelectRiderCamera(player.id)}
                     title="Return camera to your chosen rider"
-                    className="px-1.5 py-1 text-xs font-bold bg-[#00E5FF] hover:bg-[#5CEFFF] border border-white/60 text-[#121824] cursor-pointer whitespace-nowrap"
+                    className={`${utilityPaddingClass} ${controlTextClass} font-bold bg-[#00E5FF] hover:bg-[#5CEFFF] border border-white/60 text-[#121824] cursor-pointer whitespace-nowrap`}
                   >
                     🎯 Focus
                   </button>

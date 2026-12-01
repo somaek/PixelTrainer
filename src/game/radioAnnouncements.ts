@@ -85,3 +85,76 @@ export function tickRadioAnnouncements(
   }
   return next;
 }
+
+export const PLAYER_ATTACK_ANNOUNCE_MIN_DURATION_SEC = 3.0;
+
+export interface PlayerAttackAnnounceTracker {
+  sustainedAttackSec: number;
+  announcedCurrentSurge: boolean;
+}
+
+export function createPlayerAttackAnnounceTracker(): PlayerAttackAnnounceTracker {
+  return {
+    sustainedAttackSec: 0,
+    announcedCurrentSurge: false,
+  };
+}
+
+/**
+ * Gates player attack radio announcements + chime so momentary power spikes (< 3s)
+ * do not trigger announcements, while the rider's tactical attack role still activates
+ * immediately for AI reactions.
+ */
+export function stepPlayerAttackAnnounceGate(
+  state: PlayerAttackAnnounceTracker,
+  params: {
+    isAttacking: boolean;
+    dtSeconds: number;
+    attackCooldownSec: number;
+    minDurationSec?: number;
+  }
+): {
+  nextState: PlayerAttackAnnounceTracker;
+  shouldAnnounce: boolean;
+} {
+  if (!params.isAttacking) {
+    if (state.sustainedAttackSec === 0 && !state.announcedCurrentSurge) {
+      return { nextState: state, shouldAnnounce: false };
+    }
+    return {
+      nextState: createPlayerAttackAnnounceTracker(),
+      shouldAnnounce: false,
+    };
+  }
+
+  const dt = Number.isFinite(params.dtSeconds) && params.dtSeconds > 0 ? params.dtSeconds : 0;
+  const sustainedAttackSec = state.sustainedAttackSec + dt;
+  const minDurationSec =
+    typeof params.minDurationSec === 'number' &&
+    Number.isFinite(params.minDurationSec) &&
+    params.minDurationSec > 0
+      ? params.minDurationSec
+      : PLAYER_ATTACK_ANNOUNCE_MIN_DURATION_SEC;
+
+  if (
+    !state.announcedCurrentSurge &&
+    sustainedAttackSec >= minDurationSec &&
+    params.attackCooldownSec <= 0
+  ) {
+    return {
+      nextState: {
+        sustainedAttackSec,
+        announcedCurrentSurge: true,
+      },
+      shouldAnnounce: true,
+    };
+  }
+
+  return {
+    nextState: {
+      sustainedAttackSec,
+      announcedCurrentSurge: state.announcedCurrentSurge,
+    },
+    shouldAnnounce: false,
+  };
+}

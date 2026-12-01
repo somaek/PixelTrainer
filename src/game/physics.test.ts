@@ -7,11 +7,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  calculateAeroForce,
   calculateGravityForce,
-  calculateRollingResistanceForce,
   calculateEffectiveCda,
-  getPostureCdaMultiplier,
   stepPhysics,
   calculateDraftFollowWattage,
   BIKE_LENGTH,
@@ -50,8 +47,6 @@ import {
   calculateRiderDraft,
   calculateMaxDraftDistance,
   calculateGroupSplitThreshold,
-  BASE_DRAFT_DISTANCE_METERS,
-  MAX_DRAFT_DISTANCE_METERS,
   partitionPelotonGroups,
   updateGroupPacelines,
   calculateTacticalWattage,
@@ -2804,7 +2799,7 @@ test('triggerTacticalAttackResponse applies 1-3s reaction delay when forceJump i
   assert.notEqual(rivalWout.targetRole, 'attack', 'Rider should not instantly switch role before countdown');
 
   // When computeAiDecision ticks down the delay
-  const decision1 = updateAiRiderDecisions(rivalWout as RiderState, riders, groups, 0.5);
+  updateAiRiderDecisions(rivalWout as RiderState, riders, groups, 0.5);
   assert.ok(rivalWout.attackReactionDelay < 3.0, 'Delay ticks down');
 
   // Tick remaining seconds so delay reaches 0

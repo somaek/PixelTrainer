@@ -676,7 +676,6 @@ export function buildDefaultSeasonEventSquadSelection(
 
   const slot0 = chosen5[0];
   const slot1 = chosen5[1];
-  const slot2 = chosen5[2];
   const leaderTarget = inferCompetitionTargetFromPhenotype(slot0?.phenotype);
   let secondaryLeaderTarget = inferCompetitionTargetFromPhenotype(slot1?.phenotype);
   if (leaderTarget === 'gc' && secondaryLeaderTarget === 'gc') {
@@ -1515,18 +1514,6 @@ export function clearSeasonSlot(
   const base = currentSlots ? [...currentSlots] as SeasonSaveSlots : loadSeasonSlots();
   base[slotIndex] = null;
   return saveSeasonSlots(base);
-}
-
-export function findAutoTargetSeasonSlot(
-  slots: SeasonSaveSlots
-): SeasonSlotIndex | null {
-  for (let i = 0; i < SEASON_SLOT_COUNT; i++) {
-    if (!slots[i]) return i as SeasonSlotIndex;
-  }
-  for (let i = 0; i < SEASON_SLOT_COUNT; i++) {
-    if (slots[i]?.status === 'completed') return i as SeasonSlotIndex;
-  }
-  return null;
 }
 
 export function countActiveSeasonSlots(slots: SeasonSaveSlots): number {

@@ -5,7 +5,6 @@
 
 import {
   RiderState,
-  RiderArchetype,
   PelotonGroup,
   AeroPosture,
   TacticalRole,
@@ -66,6 +65,25 @@ import {
 
 export function createInitialRiders(playerRiderId?: string): RiderState[] {
   return createPeloton(playerRiderId || "pro-tadej-pogacar");
+}
+
+function findNextUpcomingBanner(
+  banners: readonly CourseBanner[],
+  type: 'sprint' | 'kom',
+  minDistanceMeters: number,
+  inclusive = false
+): CourseBanner | undefined {
+  let best: CourseBanner | undefined;
+  for (let i = 0; i < banners.length; i++) {
+    const b = banners[i];
+    if (b.type !== type) continue;
+    const distM = b.distanceKm * 1000;
+    if (inclusive ? distM < minDistanceMeters : distM <= minDistanceMeters) continue;
+    if (!best || b.distanceKm < best.distanceKm) {
+      best = b;
+    }
+  }
+  return best;
 }
 
 export function getBannerTotalPointsPlaces(banner: { type: 'sprint' | 'kom'; category?: string }): number {
@@ -226,9 +244,7 @@ export function getLeadOutTargetLeader(params: {
   }
 
   const refDistance = focusedUserTeammate?.distance ?? squadLeaders[0].distance;
-  const nextSprint = upcomingBanners
-    .filter((b) => b.type === 'sprint' && b.distanceKm * 1000 >= refDistance - 50)
-    .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+  const nextSprint = findNextUpcomingBanner(upcomingBanners, 'sprint', refDistance - 50, true);
   const distToSprintM = nextSprint ? nextSprint.distanceKm * 1000 - refDistance : Infinity;
   const distToFinishM = Math.max(0, totalDistanceKm * 1000 - refDistance);
   const sprintContext = distToSprintM <= 3500 || distToFinishM <= 4500;
@@ -3963,9 +3979,7 @@ function computeAiDecision(
   if (rider.stageJob === 'breakaway' && !rider.isBonked) {
     // Leaders targeting Sprint or KOM in the breakaway still contest upcoming banners when points remain
     if (rider.teamTarget === 'sprint') {
-      const nextSprint = routeBanners
-        .filter((b) => b.type === 'sprint' && b.distanceKm * 1000 > rider.distance)
-        .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+      const nextSprint = findNextUpcomingBanner(routeBanners, 'sprint', rider.distance);
       if (nextSprint) {
         const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
         const pointsRemain = getRemainingBannerPointsPlaces(nextSprint, allRiders) > 0;
@@ -3990,9 +4004,7 @@ function computeAiDecision(
         }
       }
     } else if (rider.teamTarget === 'kom') {
-      const nextKom = routeBanners
-        .filter((b) => b.type === 'kom' && b.distanceKm * 1000 > rider.distance)
-        .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+      const nextKom = findNextUpcomingBanner(routeBanners, 'kom', rider.distance);
       if (nextKom) {
         const distToKom = nextKom.distanceKm * 1000 - rider.distance;
         const pointsRemain = getRemainingBannerPointsPlaces(nextKom, allRiders) > 0;
@@ -4135,9 +4147,7 @@ function computeAiDecision(
 
       // If defending Sprint or KOM jersey, still contest matching banners when points places remain
       if (rider.stageJob === 'protect-sprint') {
-        const nextSprint = routeBanners
-          .filter((b) => b.type === 'sprint' && b.distanceKm * 1000 > rider.distance)
-          .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+        const nextSprint = findNextUpcomingBanner(routeBanners, 'sprint', rider.distance);
         if (nextSprint) {
           const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
           const pointsRemain = getRemainingBannerPointsPlaces(nextSprint, allRiders) > 0;
@@ -4161,9 +4171,7 @@ function computeAiDecision(
           }
         }
       } else if (rider.stageJob === 'protect-kom') {
-        const nextKom = routeBanners
-          .filter((b) => b.type === 'kom' && b.distanceKm * 1000 > rider.distance)
-          .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+        const nextKom = findNextUpcomingBanner(routeBanners, 'kom', rider.distance);
         if (nextKom) {
           const distToKom = nextKom.distanceKm * 1000 - rider.distance;
           const pointsRemain = getRemainingBannerPointsPlaces(nextKom, allRiders) > 0;
@@ -4298,9 +4306,7 @@ function computeAiDecision(
     // LEADER JOB: Earn Sprint Points (stay in Group 1 until final sprint banner, contest every sprint when points remain)
     if (rider.stageJob === 'earn-sprint-points') {
       const hasRemainingSprint = stageProfile.lastSprintKm !== null && distanceKm <= stageProfile.lastSprintKm + 0.15;
-      const nextSprint = routeBanners
-        .filter((b) => b.type === 'sprint' && b.distanceKm * 1000 > rider.distance)
-        .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+      const nextSprint = findNextUpcomingBanner(routeBanners, 'sprint', rider.distance);
 
       if (nextSprint) {
         const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
@@ -4347,9 +4353,7 @@ function computeAiDecision(
     // LEADER JOB: Earn KOM Points (stay in Group 1 until final KOM crest, kick over every KOM banner when points remain)
     if (rider.stageJob === 'earn-kom-points') {
       const hasRemainingKom = stageProfile.lastKomKm !== null && distanceKm <= stageProfile.lastKomKm + 0.15;
-      const nextKom = routeBanners
-        .filter((b) => b.type === 'kom' && b.distanceKm * 1000 > rider.distance)
-        .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+      const nextKom = findNextUpcomingBanner(routeBanners, 'kom', rider.distance);
 
       if (nextKom) {
         const distToKom = nextKom.distanceKm * 1000 - rider.distance;
@@ -4699,9 +4703,7 @@ function computeAiDecision(
   // Target-Driven AI Classification Priorities (KOM / Sprint / GC) — legacy fallback when no explicit stageJob is set
   if (rider.teamTarget && !rider.isBonked && !rider.isRecoveringWPrime) {
     if (rider.teamTarget === 'kom') {
-      const nextKom = routeBanners
-        .filter((b) => b.type === 'kom' && b.distanceKm * 1000 > rider.distance)
-        .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+      const nextKom = findNextUpcomingBanner(routeBanners, 'kom', rider.distance);
       if (nextKom) {
         const distToKom = nextKom.distanceKm * 1000 - rider.distance;
         if (distToKom <= 350 && wPrimeRatio >= 0.45 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
@@ -4728,9 +4730,7 @@ function computeAiDecision(
         return buildLeadGroupCoopOrDraftDecision();
       }
     } else if (rider.teamTarget === 'sprint') {
-      const nextSprint = routeBanners
-        .filter((b) => b.type === 'sprint' && b.distanceKm * 1000 > rider.distance)
-        .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+      const nextSprint = findNextUpcomingBanner(routeBanners, 'sprint', rider.distance);
       if (nextSprint) {
         const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
         if (distToSprint <= 300 && wPrimeRatio >= 0.40 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {

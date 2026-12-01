@@ -40,9 +40,6 @@ export interface SavedSingleRideData {
   updatedAt: number;
 }
 
-function getDefaultStorage(): StorageLike | null {
-  return appHeavyStorage;
-}
 
 export function buildLockedRosterFromRiders(riders: RiderState[]): TourLockedRiderDef[] {
   return riders.map((r, idx) => ({
@@ -115,7 +112,7 @@ function compactSavedSingleRide(entry: SavedSingleRideData): SavedSingleRideData
 }
 
 export function loadSavedSingleRides(storageArg?: StorageLike | null): SavedSingleRideData[] {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return [];
   try {
     const raw = storage.getItem(SAVED_RIDES_STORAGE_KEY);
@@ -151,7 +148,7 @@ export function saveSingleRideEvent(
   entry: SavedSingleRideData,
   storageArg?: StorageLike | null
 ): { ok: boolean; rides: SavedSingleRideData[]; saved: SavedSingleRideData } {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const compacted = compactSavedSingleRide(entry);
   const existing = loadSavedSingleRides(storage).filter((r) => r.id !== compacted.id);
   const nextList = [compacted, ...existing].slice(0, MAX_SAVED_RIDES);
@@ -182,7 +179,7 @@ export function deleteSavedSingleRide(
   rideId: string,
   storageArg?: StorageLike | null
 ): SavedSingleRideData[] {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const nextList = loadSavedSingleRides(storage).filter((r) => r.id !== rideId);
   if (storage) {
     try {

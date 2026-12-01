@@ -62,9 +62,6 @@ const FOLDER_RACE_NAME_ALIASES: Record<string, string> = {
 const MOUNTAIN_PASS_KEYWORDS =
   /\b(col|collet|côte|cote|passo|mont|monte|mount|peak|summit|cima|puerto|port|alto|joux|pass|berg|horn|kopf|spitze|tête|puy|ballon|planche|alpe|ventoux|stelvio|tourmalet|galibier|izoard|bonette|madeleine|loze|saddle|crest)\b/i;
 
-function getDefaultStorage(): StorageLike | null {
-  return appHeavyStorage;
-}
 
 function toTitleCase(input: string): string {
   const minor = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'd', 'et', 'en', 'sur', 'aux', 'del', 'della', 'dello', 'di', 'da', 'a', 'to', 'van', 'het']);
@@ -472,7 +469,7 @@ function coordCacheKey(coord: GeoCoord, mode: 'town' | 'finish-feature'): string
 }
 
 function readOsmCache(storageArg?: StorageLike | null): Record<string, CachedOsmEntry> {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return {};
   try {
     const raw = storage.getItem(OSM_PLACE_CACHE_KEY);
@@ -485,7 +482,7 @@ function readOsmCache(storageArg?: StorageLike | null): Record<string, CachedOsm
 }
 
 function writeOsmCache(cache: Record<string, CachedOsmEntry>, storageArg?: StorageLike | null): void {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return;
   try {
     // Keep cache compact (~250 entries max)
@@ -742,7 +739,7 @@ export async function resolveOsmRouteLocations(params: {
     finishCoord,
     fallback,
     fetchFn = (typeof fetch !== 'undefined' ? (fetch as unknown as FetchLike) : undefined),
-    storage = getDefaultStorage(),
+    storage = appHeavyStorage,
     minIntervalMs = OSM_MIN_INTERVAL_MS,
     timeoutMs = 4500,
     onStartGeoResolved,

@@ -92,9 +92,6 @@ export interface FitSummaryStats {
 
 export type { StorageLike };
 
-function getDefaultStorage(): StorageLike | null {
-  return appHeavyStorage;
-}
 
 /**
  * Converts latitude or longitude in decimal degrees to Garmin FIT semicircles
@@ -665,7 +662,7 @@ export function saveFitBackupToStorage(
   session: FitRideSession,
   storageArg?: StorageLike | null
 ): boolean {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage || session.records.length === 0) return false;
   try {
     storage.setItem(FIT_BACKUP_STORAGE_KEY, JSON.stringify(session));
@@ -678,7 +675,7 @@ export function saveFitBackupToStorage(
 export function loadFitBackupFromStorage(
   storageArg?: StorageLike | null
 ): FitRideSession | null {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return null;
   try {
     const raw = storage.getItem(FIT_BACKUP_STORAGE_KEY);
@@ -720,7 +717,7 @@ export function loadFitBackupFromStorage(
 }
 
 export function clearFitBackupFromStorage(storageArg?: StorageLike | null): void {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return;
   try {
     if (storage.removeItem) {

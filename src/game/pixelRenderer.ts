@@ -54,7 +54,6 @@ import {
  */
 export const PARALLAX_FAR_SPEED_RATIO = 0.05;
 export const PARALLAX_MID_SPEED_RATIO = 0.20;
-export const PARALLAX_NEAR_SPEED_RATIO = 0.50;
 
 export function computeParallaxLayerScrollPx(
   sceneryDistanceMeters: number,
@@ -241,12 +240,49 @@ function resolveSectorThemeAndRoad(
   return { theme, roadType };
 }
 
+const EMPTY_COURSE_SECTORS: readonly CourseSector[] = [];
+const SORTED_ROUTE_SECTORS_CACHE = new WeakMap<
+  CourseSector[],
+  { len: number; firstStart: number; lastStart: number; sorted: CourseSector[] }
+>();
+
+function getSortedRouteSectors(sectors?: CourseSector[] | null): readonly CourseSector[] {
+  if (!sectors || sectors.length === 0) return EMPTY_COURSE_SECTORS;
+  const len = sectors.length;
+  if (len === 1) return sectors;
+
+  let alreadySorted = true;
+  for (let i = 1; i < len; i++) {
+    if (sectors[i].startKm < sectors[i - 1].startKm) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  if (alreadySorted) return sectors;
+
+  const firstStart = sectors[0].startKm;
+  const lastStart = sectors[len - 1].startKm;
+  const cached = SORTED_ROUTE_SECTORS_CACHE.get(sectors);
+  if (
+    cached &&
+    cached.len === len &&
+    cached.firstStart === firstStart &&
+    cached.lastStart === lastStart
+  ) {
+    return cached.sorted;
+  }
+
+  const sorted = [...sectors].sort((a, b) => a.startKm - b.startKm);
+  SORTED_ROUTE_SECTORS_CACHE.set(sectors, { len, firstStart, lastStart, sorted });
+  return sorted;
+}
+
 /**
  * Resolves smoothstep crossfade parameters across a 400m window (±200m) centered on sector boundaries.
  */
 export function resolveSceneBlend(distanceMeters: number, routeOverride?: CourseRoute | null): SceneBlendState {
   const route = routeOverride ?? getActiveRoute();
-  const sectors = route?.sectors ? [...route.sectors].sort((a, b) => a.startKm - b.startKm) : [];
+  const sectors = getSortedRouteSectors(route?.sectors);
 
   if (sectors.length >= 2) {
     for (let i = 0; i < sectors.length - 1; i++) {
@@ -420,7 +456,7 @@ export function resolveVisibleSceneSpans(params: {
     marginPx = 220,
   } = params;
   const route = params.route !== undefined ? params.route : getActiveRoute();
-  const sectors = route?.sectors ? [...route.sectors].sort((a, b) => a.startKm - b.startKm) : [];
+  const sectors = getSortedRouteSectors(route?.sectors);
 
   if (sectors.length === 0) {
     const vis = resolveSectorThemeAndRoad(getSectorAtDistance(cameraDistance), route?.theme);
@@ -873,74 +909,70 @@ export interface RenderContext {
   neutralEndMeters?: number;
 }
 
-let smoothedCameraElevation = 0;
-let smoothedTiltAngle = 0;
-let lastTiltTimestamp = 0;
 let smoothedElevRatio = 0;
 let elevRatioInitialized = false;
 let lastElevRatioRouteId: string | null = null;
 
-export function getSmoothedElevRatio(): number {
-  return smoothedElevRatio;
-}
-
-export function resetSmoothedElevation(initialEle = 0) {
-  smoothedCameraElevation = initialEle;
-  smoothedTiltAngle = 0;
-  lastTiltTimestamp = 0;
+export function resetSmoothedTilt(_initialAngle = 0) {
   smoothedElevRatio = 0;
   elevRatioInitialized = false;
   lastElevRatioRouteId = null;
 }
 
-export function resetSmoothedTilt(initialAngle = 0) {
-  smoothedTiltAngle = initialAngle;
-  smoothedCameraElevation = 0;
-  lastTiltTimestamp = 0;
-  smoothedElevRatio = 0;
-  elevRatioInitialized = false;
-  lastElevRatioRouteId = null;
-}
+// Recognized multi-word surname prefixes in professional cycling (pre-padded for substring matching)
+const SURNAME_PREFIX_PATTERNS = [
+  " van 't ",
+  ' van der ',
+  ' van den ',
+  ' van de ',
+  ' van ',
+  ' de la ',
+  ' de los ',
+  ' del ',
+  ' de ',
+  ' der ',
+  ' den ',
+  ' von ',
+  ' du ',
+  ' da ',
+  ' di ',
+  ' la ',
+  ' le ',
+] as const;
+
+const RIDER_LAST_NAME_CACHE = new Map<string, string>();
+const MAX_RIDER_LAST_NAME_CACHE = 2048;
 
 /**
  * Extracts a cyclist's last name from their full name, respecting multi-word surnames (e.g. "van Aert", "van der Poel", "Van Wilder", "de Jong", "Paret-Peintre").
  */
 export function getRiderLastName(fullName: string): string {
   if (!fullName) return '';
+  const cached = RIDER_LAST_NAME_CACHE.get(fullName);
+  if (cached !== undefined) return cached;
+
   const trimmed = fullName.trim();
   const parts = trimmed.split(/\s+/);
-  if (parts.length <= 1) return trimmed;
-
-  // Recognized multi-word surname prefixes in professional cycling
-  const prefixes = [
-    "van 't",
-    'van der',
-    'van den',
-    'van de',
-    'van',
-    'de la',
-    'de los',
-    'del',
-    'de',
-    'der',
-    'den',
-    'von',
-    'du',
-    'da',
-    'di',
-    'la',
-    'le',
-  ];
-  const lower = trimmed.toLowerCase();
-  for (const pref of prefixes) {
-    const matchIdx = lower.lastIndexOf(' ' + pref + ' ');
-    if (matchIdx !== -1) {
-      return trimmed.substring(matchIdx + 1);
+  let result: string;
+  if (parts.length <= 1) {
+    result = trimmed;
+  } else {
+    const lower = trimmed.toLowerCase();
+    result = parts[parts.length - 1];
+    for (let i = 0; i < SURNAME_PREFIX_PATTERNS.length; i++) {
+      const matchIdx = lower.lastIndexOf(SURNAME_PREFIX_PATTERNS[i]);
+      if (matchIdx !== -1) {
+        result = trimmed.substring(matchIdx + 1);
+        break;
+      }
     }
   }
 
-  // Default: return the final word (e.g. "Tadej Pogačar" -> "Pogačar")
-  return parts[parts.length - 1];
+  if (RIDER_LAST_NAME_CACHE.size >= MAX_RIDER_LAST_NAME_CACHE) {
+    RIDER_LAST_NAME_CACHE.clear();
+  }
+  RIDER_LAST_NAME_CACHE.set(fullName, result);
+  return result;
 }
 
 /**
@@ -1233,7 +1265,6 @@ export function renderRaceScene(renderCtx: RenderContext) {
     cameraDistance,
     cameraX,
     pixelsPerMeter,
-    zoom,
     roadThickness,
     horizon.upperVergeHeight,
     getRoadCenterY,
@@ -1255,7 +1286,6 @@ export function renderRaceScene(renderCtx: RenderContext) {
     cameraDistance,
     cameraX,
     pixelsPerMeter,
-    zoom,
     roadThickness,
     getRoadCenterY,
     finishDistance,
@@ -1264,15 +1294,22 @@ export function renderRaceScene(renderCtx: RenderContext) {
     scrollMultiplier
   );
 
-  // 6. Cyclist Sprites + Commissaire Pace Car (depth-sorted by laneOffset)
-  const sortedRiders = [...riders].sort((a, b) => {
-    return a.laneOffset - b.laneOffset;
-  });
+  // 6. Cyclist Sprites + Commissaire Pace Car (cull off-screen riders first, then depth-sort by laneOffset)
+  const visibleRiders: RiderState[] = [];
+  for (let i = 0; i < riders.length; i++) {
+    const rider = riders[i];
+    const screenX = cameraX + (rider.distance - cameraDistance) * pixelsPerMeter;
+    if (screenX >= -100 && screenX <= width + 100) {
+      visibleRiders.push(rider);
+    }
+  }
+  visibleRiders.sort((a, b) => a.laneOffset - b.laneOffset);
 
   const paceCar = renderCtx.paceCar;
   let paceCarDrawn = !(paceCar && paceCar.visible);
 
-  for (const rider of sortedRiders) {
+  for (let i = 0; i < visibleRiders.length; i++) {
+    const rider = visibleRiders[i];
     if (!paceCarDrawn && paceCar && paceCar.laneOffset <= rider.laneOffset) {
       drawPixelPaceCar(
         ctx,
@@ -1291,7 +1328,6 @@ export function renderRaceScene(renderCtx: RenderContext) {
     drawPixelCyclist(
       ctx,
       width,
-      height,
       cameraDistance,
       cameraX,
       pixelsPerMeter,
@@ -2935,7 +2971,6 @@ function drawRoadSurfaceTexture(
   cameraX: number,
   minX: number,
   pixelsPerMeter: number,
-  roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   alpha: number
 ) {
@@ -3077,7 +3112,6 @@ function drawUndulatingRoad(
   cameraDistance: number,
   cameraX: number,
   pixelsPerMeter: number,
-  zoom: number,
   roadThickness: number,
   upperVergeHeight: number,
   getRoadCenterY: (dist: number) => number,
@@ -3281,7 +3315,6 @@ function drawUndulatingRoad(
         cameraX,
         minX,
         pixelsPerMeter,
-        roadThickness,
         getRoadCenterY,
         1
       );
@@ -4933,7 +4966,6 @@ function drawRoadArches(
   cameraDistance: number,
   cameraX: number,
   pixelsPerMeter: number,
-  zoom: number,
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   finishDistanceMeters: number,
@@ -4987,7 +5019,6 @@ function drawRoadArches(
           cameraDistance,
           cameraX,
           pixelsPerMeter,
-          zoom,
           roadThickness,
           getRoadCenterY,
           b.distanceKm * 1000,
@@ -5003,7 +5034,6 @@ function drawRoadArches(
           cameraDistance,
           cameraX,
           pixelsPerMeter,
-          zoom,
           roadThickness,
           getRoadCenterY,
           b.distanceKm * 1000,
@@ -5023,7 +5053,6 @@ function drawRoadArches(
         cameraDistance,
         cameraX,
         pixelsPerMeter,
-        zoom,
         roadThickness,
         getRoadCenterY,
         finishDistanceMeters - 1000,
@@ -5039,7 +5068,6 @@ function drawRoadArches(
         cameraDistance,
         cameraX,
         pixelsPerMeter,
-        zoom,
         roadThickness,
         getRoadCenterY,
         finishDistanceMeters - 500,
@@ -5058,7 +5086,6 @@ function drawRoadArches(
     cameraDistance,
     cameraX,
     pixelsPerMeter,
-    zoom,
     roadThickness,
     getRoadCenterY,
     finishDistanceMeters,
@@ -5253,7 +5280,6 @@ function drawSingleArch(
   cameraDistance: number,
   cameraX: number,
   pixelsPerMeter: number,
-  zoom: number,
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   archDistanceMeters: number,
@@ -5454,7 +5480,6 @@ function drawFlammeRouge(
   cameraDistance: number,
   cameraX: number,
   pixelsPerMeter: number,
-  zoom: number,
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   distanceMeters: number,
@@ -5529,7 +5554,6 @@ function drawProperFinishGantry(
   cameraDistance: number,
   cameraX: number,
   pixelsPerMeter: number,
-  zoom: number,
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   finishDistanceMeters: number,
@@ -5672,7 +5696,6 @@ export function getRiderActiveBadgeEmoji(rider: RiderState): string | null {
 function drawPixelCyclist(
   ctx: CanvasRenderingContext2D,
   width: number,
-  height: number,
   cameraDistance: number,
   cameraX: number,
   pixelsPerMeter: number,
@@ -5730,7 +5753,6 @@ function drawPixelCyclist(
   const rearWheelX = -12;
   const frontWheelX = 16;
   const wheelY = 0;
-  const wheelRadius = 8;
 
   // Rear Wheel
   ctx.fillStyle = '#1e293b';

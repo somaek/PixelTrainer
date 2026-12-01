@@ -233,7 +233,6 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
   const isPulling = meter.mode === 'pull';
   const isUpNext = meter.mode === 'up-next';
   const isRotatingOff = meter.mode === 'rotating-off';
-  const isDsOrder = meter.mode === 'ds-order';
 
   const outerBorderClass = isRotatingOff
     ? 'border-[#00E5FF] bg-[#121824]/95'

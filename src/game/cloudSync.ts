@@ -87,7 +87,6 @@ import { appHybridStorage, flushAppStorageWrites } from './appStorage.ts';
 export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata'];
 
 export const CLOUD_SAVE_FILENAME = 'chasse-patate-cloud-save.json';
-export const CLOUD_SAVE_SCHEMA_VERSION = 1;
 export const CLOUD_SYNC_META_STORAGE_KEY = 'velopixel_cloud_sync_meta_v1';
 
 const TOUR_DIVISION_KEY = 'velopixel_tour_division_v1';
@@ -231,9 +230,6 @@ export const logout = async (): Promise<void> => {
   cachedAccessToken = null;
 };
 
-function getDefaultStorage(): StorageLike | null {
-  return appHybridStorage;
-}
 
 function getDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Web Browser';
@@ -452,7 +448,7 @@ export function summarizeCloudSaveBundle(
 export function collectLocalCloudSaveBundle(
   storageArg?: StorageLike | null
 ): CloudSaveBundle {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHybridStorage;
 
   const stageRaceSlots = loadStageRaceSlots(storage);
   const legacyStageRaceSaves = deriveLegacyStageRaceSavesFromSlots(stageRaceSlots);
@@ -606,7 +602,7 @@ export function applyCloudSaveBundleToLocalStorage(
   bundle: CloudSaveBundle,
   storageArg?: StorageLike | null
 ): void {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHybridStorage;
   if (!storage) return;
 
   // 1. Stage Race Save Slots (all 3 shared slots + legacy mirror)
@@ -967,7 +963,7 @@ export function isValidCloudSaveBundle(raw: unknown): raw is CloudSaveBundle {
 export function loadCloudSyncLocalMeta(
   storageArg?: StorageLike | null
 ): CloudSyncLocalMeta | null {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHybridStorage;
   if (!storage) return null;
   try {
     const raw = storage.getItem(CLOUD_SYNC_META_STORAGE_KEY);
@@ -984,7 +980,7 @@ export function saveCloudSyncLocalMeta(
   meta: CloudSyncLocalMeta,
   storageArg?: StorageLike | null
 ): void {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHybridStorage;
   if (!storage) return;
   try {
     storage.setItem(CLOUD_SYNC_META_STORAGE_KEY, JSON.stringify(meta));

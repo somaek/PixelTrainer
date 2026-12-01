@@ -16,7 +16,6 @@ import {
   extractMountainFeatureFromOverpassJson,
   extractTownFromNominatimJson,
   formatStandardRaceRouteName,
-  formatStartFinishSummary,
   formatSummitFinishHighlight,
   resolveOsmRouteLocations,
 } from './gpxLocation.ts';

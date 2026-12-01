@@ -84,7 +84,6 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
     if (b.hasFinished) return 1;
     return b.distance - a.distance;
   });
-  const leader = sorted[0];
   const gcLeaderTime = gcStandings[0]?.netGcTimeSec ?? 0;
   const currentTab: DrawerTab = isStageRace && tourStats ? activeTab : 'stage';
 

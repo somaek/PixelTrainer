@@ -282,7 +282,7 @@ test('Breakaway, Mark GC/KOM, Earn Sprint Points, and Mid-Stage Snapshot persist
     r.targetRole = 'draft';
     r.attackCooldown = 0;
   });
-  const gPackBreak = partitionPelotonGroups(peloton, []);
+  partitionPelotonGroups(peloton, []);
   // Clear player focused teammate to different group so global Team Order doesn't hold domBreak
   userSquad.find((r) => r.isPlayer)!.distance = 5800;
   const gPackBreak2 = partitionPelotonGroups(peloton, []);

@@ -24,7 +24,6 @@ import {
 import {
   WOMENS_PRO_ROSTER,
   WOMENS_TEAM_COLOR_PALETTES,
-  WOMENS_FEATURED_RIDER_IDS,
   WOMENS_EXTRA_NATIONALITY_FLAGS,
 } from "./womensRosterData.ts";
 import {
@@ -232,15 +231,6 @@ export function getRosterForDivision(division: TourDivision = "mens"): ProRiderD
     return custom;
   }
   return division === "womens" ? WOMENS_PRO_ROSTER : PRO_ROSTER;
-}
-
-export function getTeamPalettesForDivision(
-  division: TourDivision = "mens"
-): Record<string, TeamKitPalette> {
-  ensureCustomDatabasesHydrated();
-  const base = division === "womens" ? WOMENS_TEAM_COLOR_PALETTES : TEAM_COLOR_PALETTES;
-  const custom = customTeamPalettesByDivision[division] || {};
-  return { ...base, ...custom };
 }
 
 export function generateDeterministicTeamPalette(teamName: string): TeamKitPalette {
@@ -1064,25 +1054,6 @@ export const FEATURED_RIDER_IDS = [
   "pro-primo-rogli-",
   "pro-jasper-philipsen",
 ];
-
-export function getFeaturedProRiders(division: TourDivision = "mens"): ProRiderDefinition[] {
-  const roster = getRosterForDivision(division);
-  const featuredIds = division === "womens" ? WOMENS_FEATURED_RIDER_IDS : FEATURED_RIDER_IDS;
-  const result: ProRiderDefinition[] = [];
-  for (const id of featuredIds) {
-    const found = roster.find((r) => r.id === id);
-    if (found) {
-      const ratingInfo = calculateRiderRating(found);
-      result.push({
-        ...found,
-        rating: ratingInfo.rating,
-        compoundScore: ratingInfo.compoundScore,
-        fiveMinutePower: ratingInfo.fiveMinutePower,
-      });
-    }
-  }
-  return result;
-}
 
 export function searchProRiders(
   query: string,

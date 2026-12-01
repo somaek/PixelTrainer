@@ -201,6 +201,5 @@ export function parseShippedJsonPayloads(
 const discovered = parseShippedJsonPayloads(loadRawCourseJsonPayloads());
 
 export const SHIPPED_COURSE_ROUTES: CourseRoute[] = discovered.courseRoutes;
-export const SHIPPED_STAGE_RACES: StageRaceDefinition[] = discovered.stageRaces;
 export const SHIPPED_STAGE_RACE_PRESETS: ShippedStageRacePresetEntry[] =
   discovered.stageRacePresets;

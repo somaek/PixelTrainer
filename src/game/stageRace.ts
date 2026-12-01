@@ -8,7 +8,6 @@ import {
   BannerType,
   CourseBanner,
   CourseRoute,
-  DifficultyLevel,
   FinishPointsType,
   KomCategory,
   MidStageRiderSnapshot,
@@ -68,8 +67,6 @@ export const STAGE_RACE_SAVE_KEYS: Record<TourDivision, string> = {
   mens: 'velopixel_stage_race_save_v1',
   womens: 'velopixel_stage_race_womens_v1',
 };
-
-export const STAGE_RACE_SAVE_KEY = STAGE_RACE_SAVE_KEYS.mens;
 
 export function getStageRaceSaveKey(division: TourDivision = 'mens'): string {
   return STAGE_RACE_SAVE_KEYS[division] || STAGE_RACE_SAVE_KEYS.mens;
@@ -1787,9 +1784,6 @@ export function restoreMidStageRiders(
   });
 }
 
-function getDefaultStorage(): StorageLike | null {
-  return appHeavyStorage;
-}
 
 function compactSaveData(
   data: StageRaceSaveData,
@@ -1894,7 +1888,7 @@ export function deriveLegacyStageRaceSavesFromSlots(
 }
 
 export function loadStageRaceSlots(storageArg?: StorageLike | null): StageRaceSaveSlots {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return createEmptyStageRaceSlots();
 
   try {
@@ -1952,7 +1946,7 @@ export function saveStageRaceSlots(
   storageArg?: StorageLike | null,
   options?: { preserveUpdatedAt?: boolean }
 ): { ok: boolean; slots: StageRaceSaveSlots; error?: string } {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const preserveUpdatedAt = options?.preserveUpdatedAt ?? true;
 
   const compactedSlots: StageRaceSaveSlots = [null, null, null];
@@ -2005,7 +1999,7 @@ export function saveStageRaceToSlot(
   slotIndex: StageRaceSlotIndex,
   storageArg?: StorageLike | null
 ): { ok: boolean; saved: StageRaceSaveData; slots: StageRaceSaveSlots; error?: string } {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const currentSlots = loadStageRaceSlots(storage);
   const resolvedDivision = inferTourDivision(data);
   const compacted = compactSaveData(data, resolvedDivision, {
@@ -2029,7 +2023,7 @@ export function clearStageRaceSlot(
   slotIndex: StageRaceSlotIndex,
   storageArg?: StorageLike | null
 ): StageRaceSaveSlots {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const currentSlots = loadStageRaceSlots(storage);
   const nextSlots: StageRaceSaveSlots = [...currentSlots] as StageRaceSaveSlots;
   nextSlots[slotIndex] = null;
@@ -2132,7 +2126,7 @@ export function saveStageRace(
     : !isTourDivisionArg(divisionOrStorage)
     ? divisionOrStorage
     : undefined;
-  const storage = explicitStorage ?? getDefaultStorage();
+  const storage = explicitStorage ?? appHeavyStorage;
   const compacted = compactSaveData(data, resolvedDivision);
 
   if (!storage) {
@@ -2170,7 +2164,7 @@ export function loadStageRace(
   const division: TourDivision = isTourDivisionArg(storageOrDivision) ? storageOrDivision : 'mens';
   const storage =
     (isTourDivisionArg(storageOrDivision) ? storageArg : storageOrDivision) ??
-    getDefaultStorage();
+    appHeavyStorage;
   if (!storage) return null;
 
   try {
@@ -2190,7 +2184,7 @@ export function clearStageRace(
   const division: TourDivision = isTourDivisionArg(storageOrDivision) ? storageOrDivision : 'mens';
   const storage =
     (isTourDivisionArg(storageOrDivision) ? storageArg : storageOrDivision) ??
-    getDefaultStorage();
+    appHeavyStorage;
   if (!storage) return;
   const saveKey = getStageRaceSaveKey(division);
   try {

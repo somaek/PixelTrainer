@@ -28,18 +28,14 @@ import {
   getSortedTeamStandings,
 } from './stageRace.ts';
 import { getRiderLastName } from './pixelRenderer.ts';
-import { appHeavyStorage } from './appStorage.ts';
+import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 
 export const TRAINER_RACE_HISTORY_STORAGE_KEY = 'velopixel_trainer_race_history_v1';
 export const MAX_TRAINER_HISTORY_RECORDS = 500;
 export const HISTORY_BACKUP_APP_ID = 'chasse-patate';
 export const HISTORY_BACKUP_SCHEMA_VERSION = 1;
 
-export interface StorageLike {
-  getItem: (key: string) => string | null;
-  setItem: (key: string, value: string) => void;
-  removeItem?: (key: string) => void;
-}
+export type { StorageLike };
 
 export interface CareerPalmaresSummary {
   totalRaces: number; // Single races + individual trainer stages (excludes tour-overall to avoid double-counting)
@@ -111,9 +107,6 @@ export interface TrainerHistoryBackupEnvelope {
   records: TrainerRaceRecord[];
 }
 
-function getDefaultStorage(): StorageLike | null {
-  return appHeavyStorage;
-}
 
 /**
  * Produces a stable course identifier for grouping Course Personal Records across
@@ -715,7 +708,7 @@ function isValidTrainerRaceRecord(item: unknown): item is TrainerRaceRecord {
 }
 
 export function loadTrainerRaceHistory(storageArg?: StorageLike | null): TrainerRaceRecord[] {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return [];
   try {
     const raw = storage.getItem(TRAINER_RACE_HISTORY_STORAGE_KEY);
@@ -734,7 +727,7 @@ export function saveTrainerRaceHistory(
   records: TrainerRaceRecord[],
   storageArg?: StorageLike | null
 ): { ok: boolean; records: TrainerRaceRecord[] } {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const normalized = [...records]
     .filter(isValidTrainerRaceRecord)
     .sort((a, b) => b.completedAt - a.completedAt)

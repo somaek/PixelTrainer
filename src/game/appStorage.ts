@@ -817,10 +817,6 @@ export function flushAppStorageWrites(): Promise<void> {
   return defaultAppStorage.flushWrites();
 }
 
-export function getAppStorageEngine(): AppStorageEngine {
-  return defaultAppStorage.getEngine();
-}
-
 export function inspectLocalStorageUsage(): Promise<LocalStorageUsageReport> {
   return defaultAppStorage.inspectUsage();
 }
@@ -830,12 +826,6 @@ export function clearRebuildableAppCaches(): Promise<{
   clearedKeys: string[];
 }> {
   return defaultAppStorage.clearRebuildableCaches();
-}
-
-export function subscribeAppStorageWriteErrors(
-  listener: (error: string | null) => void
-): () => void {
-  return defaultAppStorage.subscribeWriteErrors(listener);
 }
 
 let lifecycleHooksRegistered = false;

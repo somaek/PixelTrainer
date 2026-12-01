@@ -106,7 +106,10 @@ import {
 import { resetRaceCommentCooldowns, setRaceCommentTime } from './game/commentCooldown.ts';
 import {
   ActiveRadioAnnouncement,
+  PlayerAttackAnnounceTracker,
+  createPlayerAttackAnnounceTracker,
   enqueueRadioAnnouncement,
+  stepPlayerAttackAnnounceGate,
   tickRadioAnnouncements,
 } from './game/radioAnnouncements.ts';
 import {
@@ -1488,6 +1491,9 @@ export default function App() {
   const breakawayCoopSessionRef = useRef<BreakawayCoopSessionState>(
     createInitialBreakawayCoopSession()
   );
+  const playerAttackAnnounceGateRef = useRef<PlayerAttackAnnounceTracker>(
+    createPlayerAttackAnnounceTracker()
+  );
   const [chassePatateSession, setChassePatateSession] = useState<ChassePatateSessionState>(() =>
     createInitialChassePatateSession()
   );
@@ -1574,6 +1580,96 @@ export default function App() {
       startGame('all-rounder');
     }
   }, []);
+
+  const commitActiveRaceSession = useCallback(
+    (options: {
+      player: RiderState;
+      route: CourseRoute;
+      isTrainerConnected: boolean;
+      resetPlayerPhysiology: boolean;
+      initialSimWatts: number;
+      raceSessionId: string;
+      trainerUsedInSession: boolean;
+      hideLiveFinishersOverlay?: boolean;
+      clearActiveSavedSingleRideId?: boolean;
+    }) => {
+      const {
+        player,
+        route,
+        isTrainerConnected,
+        resetPlayerPhysiology,
+        initialSimWatts,
+        raceSessionId,
+        trainerUsedInSession,
+        hideLiveFinishersOverlay = false,
+        clearActiveSavedSingleRideId = false,
+      } = options;
+
+      simSpeedRef.current = 1;
+      setSimSpeed(1);
+      player.isTrainerControlled = isTrainerConnected;
+      player.controlMode = 'tactical';
+      player.realTrainerWatts = isTrainerConnected
+        ? bleStateRef.current.rawPowerWatts
+        : undefined;
+      if (resetPlayerPhysiology) {
+        player.wPrimeBal = player.wPrimeMax;
+        player.glycogenPercent = 100;
+        player.isBonked = false;
+      }
+
+      simPowerModeRef.current = 'ai-auto';
+      setSimPowerMode('ai-auto');
+      simTargetWattsRef.current = initialSimWatts;
+      setSimTargetWatts(initialSimWatts);
+      lastManualBonkWarnSecRef.current = -999;
+      player.breakawayCoopChoice = undefined;
+
+      const resetBreakawaySession = createInitialBreakawayCoopSession();
+      breakawayCoopSessionRef.current = resetBreakawaySession;
+      setBreakawayCoopSession(resetBreakawaySession);
+      const resetChassePatate = createInitialChassePatateSession();
+      chassePatateSessionRef.current = resetChassePatate;
+      setChassePatateSession(resetChassePatate);
+      playerAttackAnnounceGateRef.current = createPlayerAttackAnnounceTracker();
+
+      const sim = simRef.current;
+      setPlayerState({ ...player });
+      setAllRidersState([...sim.riders]);
+      setGroupsState(sim.groups);
+      setCommentaryState([...sim.commentary]);
+      setActiveRadioState([...sim.activeRadioAnnouncements]);
+      setFinishersState([...sim.finishers]);
+      setYellCooldownSec(sim.yellCooldownSec);
+      setElapsedSecondsState(sim.elapsedSeconds);
+      setPaceCarState({ ...sim.paceCar });
+      if (hideLiveFinishersOverlay) {
+        setShowLiveFinishersOverlay(false);
+      }
+      setSelectedRiderId(player.id);
+      resetSmoothedTilt();
+      powerSamplesRef.current = [];
+      resetTargetMeterSmootherState(targetMeterSmootherRef.current);
+      raceSessionIdRef.current = raceSessionId;
+      trainerUsedInSessionRef.current = trainerUsedInSession;
+      setLatestHistoryReceipt(null);
+      startFitRecordingForRide(route, player.name);
+      if (clearActiveSavedSingleRideId) {
+        activeSavedSingleRideIdRef.current = null;
+      }
+      setPendingRideLaunch(null);
+      pendingBriefingSnapshotRef.current = null;
+      setIsSavedRidesModalOpen(false);
+      setIsRaceHistoryOpen(false);
+      setIsTrainingCourseOverrideOpen(false);
+      setWizardFlow('none');
+      setWizardStep('none');
+      setBriefingContext(null);
+      setGameState('playing');
+      soundManager.playAttackChime();
+    },
+    [startFitRecordingForRide]
+  );
 
   const startGame = useCallback(
     (
@@ -1799,56 +1895,16 @@ export default function App() {
         paceCar: initialPaceCar,
       };
 
-      player.isTrainerControlled = isTrainerConnectedAtStart;
-      player.controlMode = 'tactical';
-      player.realTrainerWatts = isTrainerConnectedAtStart
-        ? bleStateRef.current.rawPowerWatts
-        : undefined;
-      player.wPrimeBal = player.wPrimeMax;
-      player.glycogenPercent = 100;
-      player.isBonked = false;
-      simPowerModeRef.current = 'ai-auto';
-      setSimPowerMode('ai-auto');
-      const initialSimWatts = Math.round(player.criticalPower * 0.75);
-      simTargetWattsRef.current = initialSimWatts;
-      setSimTargetWatts(initialSimWatts);
-      lastManualBonkWarnSecRef.current = -999;
-      player.breakawayCoopChoice = undefined;
-      const resetBreakawaySession = createInitialBreakawayCoopSession();
-      breakawayCoopSessionRef.current = resetBreakawaySession;
-      setBreakawayCoopSession(resetBreakawaySession);
-      const resetChassePatate = createInitialChassePatateSession();
-      chassePatateSessionRef.current = resetChassePatate;
-      setChassePatateSession(resetChassePatate);
-
-      setPlayerState({ ...player });
-      setAllRidersState([...initial]);
-      setGroupsState(simRef.current.groups);
-      setCommentaryState(simRef.current.commentary);
-      setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
-      setFinishersState([]);
-      setYellCooldownSec(0);
-      setElapsedSecondsState(0);
-      setPaceCarState({ ...initialPaceCar });
-      setShowLiveFinishersOverlay(false);
-      setSelectedRiderId(player.id);
-      resetSmoothedTilt();
-      powerSamplesRef.current = [];
-      resetTargetMeterSmootherState(targetMeterSmootherRef.current);
-      raceSessionIdRef.current = `single-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      trainerUsedInSessionRef.current = isTrainerConnectedAtStart;
-      setLatestHistoryReceipt(null);
-      startFitRecordingForRide(route, player.name);
-      setPendingRideLaunch(null);
-      pendingBriefingSnapshotRef.current = null;
-      setIsSavedRidesModalOpen(false);
-      setIsRaceHistoryOpen(false);
-      setIsTrainingCourseOverrideOpen(false);
-      setWizardFlow('none');
-      setWizardStep('none');
-      setBriefingContext(null);
-      setGameState('playing');
-      soundManager.playAttackChime();
+      commitActiveRaceSession({
+        player,
+        route,
+        isTrainerConnected: isTrainerConnectedAtStart,
+        resetPlayerPhysiology: true,
+        initialSimWatts: Math.round(player.criticalPower * 0.75),
+        raceSessionId: `single-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        trainerUsedInSession: isTrainerConnectedAtStart,
+        hideLiveFinishersOverlay: true,
+      });
     },
     [
       activeRoute,
@@ -1857,7 +1913,7 @@ export default function App() {
       competitorMakeup,
       difficulty,
       tourDivision,
-      startFitRecordingForRide,
+      commitActiveRaceSession,
     ]
   );
 
@@ -1952,62 +2008,16 @@ export default function App() {
         };
 
         const isTrainerConnectedOnResume = bleStateRef.current.trainerStatus === 'connected';
-        simSpeedRef.current = 1;
-        setSimSpeed(1);
-        player.isTrainerControlled = isTrainerConnectedOnResume;
-        player.controlMode = 'tactical';
-        player.realTrainerWatts = isTrainerConnectedOnResume
-          ? bleStateRef.current.rawPowerWatts
-          : undefined;
-        simPowerModeRef.current = 'ai-auto';
-        setSimPowerMode('ai-auto');
-        const resumeStageSimWatts = Math.round(player.power || player.criticalPower * 0.75);
-        simTargetWattsRef.current = resumeStageSimWatts;
-        setSimTargetWatts(resumeStageSimWatts);
-        lastManualBonkWarnSecRef.current = -999;
-        player.breakawayCoopChoice = undefined;
-        const resetBreakawaySession = createInitialBreakawayCoopSession();
-        breakawayCoopSessionRef.current = resetBreakawaySession;
-        setBreakawayCoopSession(resetBreakawaySession);
-        const resetChassePatate = createInitialChassePatateSession();
-        chassePatateSessionRef.current = resetChassePatate;
-        setChassePatateSession(resetChassePatate);
-        if (isTrainerConnectedOnResume) {
-          player.wPrimeBal = player.wPrimeMax;
-          player.glycogenPercent = 100;
-          player.isBonked = false;
-        }
-
-        setPlayerState({ ...player });
-        setAllRidersState([...restoredRiders]);
-        setGroupsState(simRef.current.groups);
-        setCommentaryState([...simRef.current.commentary]);
-        setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
-        setFinishersState([...simRef.current.finishers]);
-        setYellCooldownSec(simRef.current.yellCooldownSec);
-        setElapsedSecondsState(simRef.current.elapsedSeconds);
-        setPaceCarState({ ...restoredPaceCar });
-        setSelectedRiderId(player.id);
-        resetSmoothedTilt();
-        powerSamplesRef.current = [];
-        resetTargetMeterSmootherState(targetMeterSmootherRef.current);
-        raceSessionIdRef.current = `stage-${saveData.tourRunId || saveData.tour.id}-s${stage.stageNumber}-${Date.now()}`;
-        trainerUsedInSessionRef.current = Boolean(
-          isTrainerConnectedOnResume || snap.usedTrainerInStage
-        );
-        setLatestHistoryReceipt(null);
-        startFitRecordingForRide(route, player.name);
-        activeSavedSingleRideIdRef.current = null;
-        setPendingRideLaunch(null);
-        pendingBriefingSnapshotRef.current = null;
-        setIsSavedRidesModalOpen(false);
-        setIsRaceHistoryOpen(false);
-        setIsTrainingCourseOverrideOpen(false);
-        setWizardFlow('none');
-        setWizardStep('none');
-        setBriefingContext(null);
-        setGameState('playing');
-        soundManager.playAttackChime();
+        commitActiveRaceSession({
+          player,
+          route,
+          isTrainerConnected: isTrainerConnectedOnResume,
+          resetPlayerPhysiology: isTrainerConnectedOnResume,
+          initialSimWatts: Math.round(player.power || player.criticalPower * 0.75),
+          raceSessionId: `stage-${saveData.tourRunId || saveData.tour.id}-s${stage.stageNumber}-${Date.now()}`,
+          trainerUsedInSession: Boolean(isTrainerConnectedOnResume || snap.usedTrainerInStage),
+          clearActiveSavedSingleRideId: true,
+        });
         return;
       }
 
@@ -2077,29 +2087,6 @@ export default function App() {
       const feedStationsKm = resolveCourseFeedStations(route);
       const feedStationsMeters = feedStationsKm.map((km) => km * 1000);
       const isTrainerConnectedOnStage = bleStateRef.current.trainerStatus === 'connected';
-      simSpeedRef.current = 1;
-      setSimSpeed(1);
-      player.isTrainerControlled = isTrainerConnectedOnStage;
-      player.controlMode = 'tactical';
-      player.realTrainerWatts = isTrainerConnectedOnStage
-        ? bleStateRef.current.rawPowerWatts
-        : undefined;
-      player.wPrimeBal = player.wPrimeMax;
-      player.glycogenPercent = 100;
-      player.isBonked = false;
-      simPowerModeRef.current = 'ai-auto';
-      setSimPowerMode('ai-auto');
-      const freshStageSimWatts = Math.round(player.criticalPower * 0.75);
-      simTargetWattsRef.current = freshStageSimWatts;
-      setSimTargetWatts(freshStageSimWatts);
-      lastManualBonkWarnSecRef.current = -999;
-      player.breakawayCoopChoice = undefined;
-      const resetBreakawaySession = createInitialBreakawayCoopSession();
-      breakawayCoopSessionRef.current = resetBreakawaySession;
-      setBreakawayCoopSession(resetBreakawaySession);
-      const resetChassePatate = createInitialChassePatateSession();
-      chassePatateSessionRef.current = resetChassePatate;
-      setChassePatateSession(resetChassePatate);
 
       const komCount = banners.filter((b) => b.type === 'kom').length;
       const sprintCount = banners.filter((b) => b.type === 'sprint').length;
@@ -2148,36 +2135,18 @@ export default function App() {
         paceCar: stagePaceCar,
       };
 
-      setPlayerState({ ...player });
-      setAllRidersState([...initialRiders]);
-      setGroupsState(simRef.current.groups);
-      setCommentaryState(simRef.current.commentary);
-      setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
-      setFinishersState([]);
-      setYellCooldownSec(0);
-      setElapsedSecondsState(0);
-      setPaceCarState({ ...stagePaceCar });
-      setSelectedRiderId(player.id);
-      resetSmoothedTilt();
-      powerSamplesRef.current = [];
-      resetTargetMeterSmootherState(targetMeterSmootherRef.current);
-      raceSessionIdRef.current = `stage-${resolvedTourRunId}-s${stage.stageNumber}-${Date.now()}`;
-      trainerUsedInSessionRef.current = isTrainerConnectedOnStage;
-      setLatestHistoryReceipt(null);
-      startFitRecordingForRide(route, player.name);
-      activeSavedSingleRideIdRef.current = null;
-      setPendingRideLaunch(null);
-      pendingBriefingSnapshotRef.current = null;
-      setIsSavedRidesModalOpen(false);
-      setIsRaceHistoryOpen(false);
-      setIsTrainingCourseOverrideOpen(false);
-      setWizardFlow('none');
-      setWizardStep('none');
-      setBriefingContext(null);
-      setGameState('playing');
-      soundManager.playAttackChime();
+      commitActiveRaceSession({
+        player,
+        route,
+        isTrainerConnected: isTrainerConnectedOnStage,
+        resetPlayerPhysiology: true,
+        initialSimWatts: Math.round(player.criticalPower * 0.75),
+        raceSessionId: `stage-${resolvedTourRunId}-s${stage.stageNumber}-${Date.now()}`,
+        trainerUsedInSession: isTrainerConnectedOnStage,
+        clearActiveSavedSingleRideId: true,
+      });
     },
-    [startFitRecordingForRide]
+    [commitActiveRaceSession]
   );
 
   const openTourStageBriefing = useCallback(
@@ -3122,63 +3091,19 @@ export default function App() {
       };
 
       const isTrainerConnectedOnResume = bleStateRef.current.trainerStatus === 'connected';
-      simSpeedRef.current = 1;
-      setSimSpeed(1);
-      player.isTrainerControlled = isTrainerConnectedOnResume;
-      player.controlMode = 'tactical';
-      player.realTrainerWatts = isTrainerConnectedOnResume
-        ? bleStateRef.current.rawPowerWatts
-        : undefined;
-      simPowerModeRef.current = 'ai-auto';
-      setSimPowerMode('ai-auto');
-      const resumeSingleSimWatts = Math.round(player.power || player.criticalPower * 0.75);
-      simTargetWattsRef.current = resumeSingleSimWatts;
-      setSimTargetWatts(resumeSingleSimWatts);
-      lastManualBonkWarnSecRef.current = -999;
-      player.breakawayCoopChoice = undefined;
-      const resetBreakawaySession = createInitialBreakawayCoopSession();
-      breakawayCoopSessionRef.current = resetBreakawaySession;
-      setBreakawayCoopSession(resetBreakawaySession);
-      const resetChassePatate = createInitialChassePatateSession();
-      chassePatateSessionRef.current = resetChassePatate;
-      setChassePatateSession(resetChassePatate);
-      if (isTrainerConnectedOnResume) {
-        player.wPrimeBal = player.wPrimeMax;
-        player.glycogenPercent = 100;
-        player.isBonked = false;
-      }
-
-      setPlayerState({ ...player });
-      setAllRidersState([...restoredRiders]);
-      setGroupsState(simRef.current.groups);
-      setCommentaryState([...simRef.current.commentary]);
-      setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
-      setFinishersState([...simRef.current.finishers]);
-      setYellCooldownSec(simRef.current.yellCooldownSec);
-      setElapsedSecondsState(simRef.current.elapsedSeconds);
-      setPaceCarState({ ...restoredPaceCar });
-      setSelectedRiderId(player.id);
-      resetSmoothedTilt();
-      powerSamplesRef.current = [];
-      resetTargetMeterSmootherState(targetMeterSmootherRef.current);
-      raceSessionIdRef.current = `single-${ride.id}-${Date.now()}`;
-      trainerUsedInSessionRef.current = Boolean(
-        isTrainerConnectedOnResume || ride.snapshot.usedTrainerInStage
-      );
-      setLatestHistoryReceipt(null);
-      startFitRecordingForRide(ride.route, player.name);
-      setIsSavedRidesModalOpen(false);
-      setIsRaceHistoryOpen(false);
-      setPendingRideLaunch(null);
-      pendingBriefingSnapshotRef.current = null;
-      setIsTrainingCourseOverrideOpen(false);
-      setWizardFlow('none');
-      setWizardStep('none');
-      setBriefingContext(null);
-      setGameState('playing');
-      soundManager.playAttackChime();
+      commitActiveRaceSession({
+        player,
+        route: ride.route,
+        isTrainerConnected: isTrainerConnectedOnResume,
+        resetPlayerPhysiology: isTrainerConnectedOnResume,
+        initialSimWatts: Math.round(player.power || player.criticalPower * 0.75),
+        raceSessionId: `single-${ride.id}-${Date.now()}`,
+        trainerUsedInSession: Boolean(
+          isTrainerConnectedOnResume || ride.snapshot.usedTrainerInStage
+        ),
+      });
     },
-    [tourDivision, handleChangeTourDivision, startFitRecordingForRide]
+    [tourDivision, handleChangeTourDivision, commitActiveRaceSession]
   );
 
   const executePendingRideLaunch = useCallback(
@@ -4317,25 +4242,34 @@ export default function App() {
                 rider.attackCooldown = Math.max(0, (rider.attackCooldown ?? 0) - simDt);
               }
 
-              const prevPlayerRole = rider.targetRole;
               if (!isGroupRideNow && scaledProWatts >= rider.criticalPower * 1.28) {
                 rider.targetRole = 'attack';
                 rider.attackReactionTargetId = undefined;
-                if (prevPlayerRole !== 'attack' && (rider.attackCooldown ?? 0) <= 0) {
-                  rider.attackCooldown = 20;
-                  soundManager.playAttackChime();
-                  pushSimCommentary({
-                    id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
-                    timestampSec: simRef.current.elapsedSeconds,
-                    distanceKm: rider.distance / 1000,
-                    message: `⚡ You surged to ${Math.round(scaledProWatts)}W! Attacking through the group!`,
-                    importance: 'attack',
-                  });
-                }
               } else if (scaledProWatts >= rider.criticalPower * 0.88 || isGroupRideNow) {
                 rider.targetRole = 'pull';
               } else {
                 rider.targetRole = 'draft';
+              }
+
+              const trainerAttackGate = stepPlayerAttackAnnounceGate(
+                playerAttackAnnounceGateRef.current,
+                {
+                  isAttacking: !isGroupRideNow && rider.targetRole === 'attack',
+                  dtSeconds: simDt,
+                  attackCooldownSec: rider.attackCooldown ?? 0,
+                }
+              );
+              playerAttackAnnounceGateRef.current = trainerAttackGate.nextState;
+              if (trainerAttackGate.shouldAnnounce) {
+                rider.attackCooldown = 20;
+                soundManager.playAttackChime();
+                pushSimCommentary({
+                  id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: rider.distance / 1000,
+                  message: `⚡ You surged to ${Math.round(scaledProWatts)}W! Attacking through the group!`,
+                  importance: 'attack',
+                });
               }
 
               // Posture driven by scaled effort & road gradient
@@ -4402,21 +4336,29 @@ export default function App() {
               rider.targetPower = manualEval.effectiveWatts;
               rider.posture = manualEval.posture;
 
-              const prevPlayerRole = rider.targetRole;
               rider.targetRole = manualEval.targetRole;
               if (manualEval.targetRole === 'attack') {
                 rider.attackReactionTargetId = undefined;
-                if (prevPlayerRole !== 'attack' && (rider.attackCooldown ?? 0) <= 0) {
-                  rider.attackCooldown = 20;
-                  soundManager.playAttackChime();
-                  pushSimCommentary({
-                    id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
-                    timestampSec: simRef.current.elapsedSeconds,
-                    distanceKm: rider.distance / 1000,
-                    message: `⚡ You surged to ${Math.round(manualEval.effectiveWatts)}W! Attacking through the group!`,
-                    importance: 'attack',
-                  });
+              }
+              const manualAttackGate = stepPlayerAttackAnnounceGate(
+                playerAttackAnnounceGateRef.current,
+                {
+                  isAttacking: !isGroupRideNow && manualEval.targetRole === 'attack',
+                  dtSeconds: simDt,
+                  attackCooldownSec: rider.attackCooldown ?? 0,
                 }
+              );
+              playerAttackAnnounceGateRef.current = manualAttackGate.nextState;
+              if (manualAttackGate.shouldAnnounce) {
+                rider.attackCooldown = 20;
+                soundManager.playAttackChime();
+                pushSimCommentary({
+                  id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: rider.distance / 1000,
+                  message: `⚡ You surged to ${Math.round(manualEval.effectiveWatts)}W! Attacking through the group!`,
+                  importance: 'attack',
+                });
               }
 
               const manualPowerStep =
@@ -4437,6 +4379,7 @@ export default function App() {
               rider.realTrainerWatts = undefined;
               if (rider.isPlayer) {
                 rider.controlMode = 'tactical';
+                playerAttackAnnounceGateRef.current = createPlayerAttackAnnounceTracker();
               }
               // AI Rider decisions (rivals, AI teammates, AND chosen rider in AI Auto Simulation Mode)
               const prevRole = rider.targetRole;

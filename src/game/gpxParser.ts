@@ -155,7 +155,6 @@ export function parseGpx(xmlString: string): GpxParsedTrack {
   const ptRegexAlt = /<(?:trkpt|rtept)[^>]+lon=["']([^"']+)["'][^>]+lat=["']([^"']+)["'][^>]*>([\s\S]*?)<\/(?:trkpt|rtept)>/gi;
 
   let ptMatch: RegExpExecArray | null;
-  let hasUsedAlt = false;
 
   while ((ptMatch = ptRegex.exec(xmlString)) !== null) {
     const lat = parseFloat(ptMatch[1]);
@@ -171,7 +170,6 @@ export function parseGpx(xmlString: string): GpxParsedTrack {
   }
 
   if (rawPoints.length === 0) {
-    hasUsedAlt = true;
     while ((ptMatch = ptRegexAlt.exec(xmlString)) !== null) {
       const lon = parseFloat(ptMatch[1]);
       const lat = parseFloat(ptMatch[2]);

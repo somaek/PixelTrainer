@@ -10,9 +10,6 @@ import { appHeavyStorage } from './appStorage.ts';
 
 export const SAVED_STAGE_RACES_STORAGE_KEY = 'velopixel_saved_stage_races_v1';
 
-function getDefaultStorage(): StorageLike | null {
-  return appHeavyStorage;
-}
 
 export function isOfficialStageRacePresetId(tourId: string): boolean {
   return STAGE_RACE_PRESETS.some((entry) => entry.id === tourId);
@@ -91,7 +88,7 @@ function isValidStoredTour(raw: unknown): raw is StageRaceDefinition {
 }
 
 export function loadSavedStageRaces(storageArg?: StorageLike | null): StageRaceDefinition[] {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return [];
 
   try {
@@ -120,7 +117,7 @@ export function upsertSavedStageRace(
   tour: StageRaceDefinition,
   storageArg?: StorageLike | null
 ): { tours: StageRaceDefinition[]; savedTour: StageRaceDefinition; error?: string } {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const existing = loadSavedStageRaces(storage);
 
   const safeId =
@@ -161,7 +158,7 @@ export function deleteSavedStageRace(
   tourId: string,
   storageArg?: StorageLike | null
 ): StageRaceDefinition[] {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const existing = loadSavedStageRaces(storage);
   const nextTours = existing.filter((t) => t.id !== tourId);
 

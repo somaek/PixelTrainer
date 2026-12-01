@@ -12,9 +12,6 @@ export const ACTIVE_ROUTE_STORAGE_KEY = 'velopixel_custom_route';
 
 export type { StorageLike };
 
-function getDefaultStorage(): StorageLike | null {
-  return appHeavyStorage;
-}
 
 function sanitizeBannersForStorage(
   banners: CourseBanner[] | undefined,
@@ -290,7 +287,7 @@ export function cloneRouteAsEditableCopy(
 }
 
 export function loadSavedRoutes(storageArg?: StorageLike | null): CourseRoute[] {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   if (!storage) return [];
 
   try {
@@ -342,7 +339,7 @@ export function upsertSavedRoute(
   route: CourseRoute,
   storageArg?: StorageLike | null
 ): { routes: CourseRoute[]; savedRoute: CourseRoute; error?: string } {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const existing = loadSavedRoutes(storage);
   const prepared = compactRouteForStorage({
     ...route,
@@ -377,7 +374,7 @@ export function deleteSavedRoute(
   routeId: string,
   storageArg?: StorageLike | null
 ): CourseRoute[] {
-  const storage = storageArg ?? getDefaultStorage();
+  const storage = storageArg ?? appHeavyStorage;
   const existing = loadSavedRoutes(storage);
   const nextRoutes = existing.filter((r) => r.id !== routeId);
 

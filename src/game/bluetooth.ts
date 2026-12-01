@@ -11,7 +11,6 @@ import { computeEffectiveGearCwMultiplier } from './drivetrain.ts';
 export const BLE_FTMS_SERVICE = 0x1826; // Fitness Machine Service
 export const BLE_FTMS_INDOOR_BIKE_DATA = 0x2ad2;
 export const BLE_FTMS_CONTROL_POINT = 0x2ad9;
-export const BLE_FTMS_FEATURE = 0x2acc;
 
 export const BLE_CPS_SERVICE = 0x1818; // Cycling Power Service
 export const BLE_CPS_MEASUREMENT = 0x2a63;

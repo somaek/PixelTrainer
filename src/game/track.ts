@@ -584,8 +584,6 @@ export const COASTAL_ROUTE: CourseRoute = {
  */
 export const PRESET_ROUTES: CourseRoute[] = [];
 
-export const ALL_PRESET_ROUTES: CourseRoute[] = PRESET_ROUTES;
-
 // Global active route (defaults to CLASSIC_ROUTE for deterministic unit tests; App.tsx sets DEFAULT_GPX_ROUTES[0] on UI mount)
 let currentActiveRoute: CourseRoute = CLASSIC_ROUTE;
 export let COURSE_SECTORS: CourseSector[] = currentActiveRoute.sectors;

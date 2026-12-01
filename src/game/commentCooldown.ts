@@ -62,13 +62,6 @@ export function resetRaceCommentCooldowns(allRiders: RiderState[], raceTimeSecon
 }
 
 /**
- * Returns the current race clock (seconds) tracked for this peloton array.
- */
-export function getRaceCommentTime(allRiders: RiderState[]): number {
-  return getOrCreateTracker(allRiders).elapsedSeconds;
-}
-
-/**
  * Returns true if the given comment text is off its 2-minute race-time cooldown.
  */
 export function isRaceCommentAvailable(allRiders: RiderState[], comment: string): boolean {

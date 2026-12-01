@@ -22,7 +22,6 @@ import {
   getTeamPalette,
   computeColorDeltaE,
   computeKitDistance,
-  BASE_W_PRIME_JOULES,
 } from './roster.ts';
 import { PRO_ROSTER, PHENOTYPE_RULES, TEAM_COLOR_PALETTES } from './rosterData.ts';
 import { updateMetabolism } from './physiology.ts';

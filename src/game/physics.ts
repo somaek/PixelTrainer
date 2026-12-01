@@ -504,10 +504,3 @@ export function calculateSprintPower(rider: {
 export function mpsToKph(mps: number): number {
   return mps * 3.6;
 }
-
-/**
- * Converts km/h to m/s
- */
-export function kphToMps(kph: number): number {
-  return kph / 3.6;
-}

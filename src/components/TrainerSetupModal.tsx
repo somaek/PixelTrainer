@@ -95,7 +95,6 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   onConnectHr,
   onDisconnectHr,
   onOpenRiderPicker,
-  virtualTrainerWatts = 0,
   onChangeVirtualTrainerWatts,
   intervalsStatus,
   isSyncingIntervals = false,

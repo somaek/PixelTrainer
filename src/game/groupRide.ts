@@ -244,20 +244,6 @@ export function isGroupRideField(
   return riders.length > 0 && riders.some((r) => r.raceMode === 'group-ride');
 }
 
-export function isGroupRideGroup(
-  group: PelotonGroup | undefined,
-  riders: ReadonlyArray<Pick<RiderState, 'id' | 'raceMode'>>
-): boolean {
-  if (!group || group.riderIds.length === 0) return false;
-  const idSet = new Set(group.riderIds);
-  for (let i = 0; i < riders.length; i++) {
-    if (idSet.has(riders[i].id) && riders[i].raceMode === 'group-ride') {
-      return true;
-    }
-  }
-  return false;
-}
-
 export interface GroupRideRegroupStatus {
   activeGroupCount: number;
   splitTimerSec: number;
