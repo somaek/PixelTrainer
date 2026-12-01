@@ -4,6 +4,12 @@
  */
 
 import React from 'react';
+import {
+  appHeavyStorage,
+  flushAppStorageWrites,
+  HEAVY_STORAGE_KEYS,
+  TINY_SETTINGS_KEYS,
+} from '../game/appStorage.ts';
 
 interface AppErrorBoundaryProps {
   children: React.ReactNode;
@@ -14,20 +20,11 @@ interface AppErrorBoundaryState {
 }
 
 const RECOVERABLE_STORAGE_KEYS = [
-  'velopixel_custom_route',
-  'velopixel_fit_backup_v1',
-  'velopixel_split_race_v2',
+  ...HEAVY_STORAGE_KEYS,
+  ...TINY_SETTINGS_KEYS,
   'velopixel_stage_race_mens_v1',
-  'velopixel_stage_race_womens_v1',
-  'velopixel_saved_rides_v1',
-  'velopixel_saved_routes_v1',
-  'velopixel_stage_team_v1',
-  'velopixel_womens_stage_team_v1',
-  'velopixel_group_ride_v1',
-  'velopixel_womens_group_ride_v1',
   'velopixel_player_rider',
   'velopixel_womens_player_rider',
-  'velopixel_tour_division_v1',
 ];
 
 export class AppErrorBoundary extends React.Component<
@@ -50,20 +47,29 @@ export class AppErrorBoundary extends React.Component<
 
   private handleClearActiveCacheAndReload = () => {
     try {
+      appHeavyStorage.removeItem?.('velopixel_custom_route');
+      appHeavyStorage.removeItem?.('velopixel_fit_backup_v1');
       localStorage.removeItem('velopixel_custom_route');
       localStorage.removeItem('velopixel_fit_backup_v1');
       localStorage.removeItem('velopixel_split_race_v2');
     } catch {}
-    window.location.reload();
+    void flushAppStorageWrites().finally(() => {
+      window.location.reload();
+    });
   };
 
   private handleResetAllSavedDataAndReload = () => {
     try {
+      for (const key of HEAVY_STORAGE_KEYS) {
+        appHeavyStorage.removeItem?.(key);
+      }
       for (const key of RECOVERABLE_STORAGE_KEYS) {
         localStorage.removeItem(key);
       }
     } catch {}
-    window.location.reload();
+    void flushAppStorageWrites().finally(() => {
+      window.location.reload();
+    });
   };
 
   public render() {

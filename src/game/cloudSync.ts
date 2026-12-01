@@ -82,6 +82,7 @@ import {
   TeamKitPalette,
 } from './roster.ts';
 import { ProRiderDefinition } from './rosterData.ts';
+import { appHybridStorage, flushAppStorageWrites } from './appStorage.ts';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata'];
 
@@ -231,11 +232,7 @@ export const logout = async (): Promise<void> => {
 };
 
 function getDefaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
+  return appHybridStorage;
 }
 
 function getDeviceLabel(): string {
@@ -705,6 +702,10 @@ export function applyCloudSaveBundleToLocalStorage(
         );
       }
     } catch {}
+  }
+
+  if (!storageArg) {
+    void flushAppStorageWrites();
   }
 }
 

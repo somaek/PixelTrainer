@@ -5,22 +5,15 @@
 
 import { CourseBanner, CourseRoute, CourseSector, FinishPointsType, KomCategory, RouteTheme } from './types.ts';
 import { normalizeFeedStationsKm } from './nutrition.ts';
+import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 
 export const SAVED_ROUTES_STORAGE_KEY = 'velopixel_saved_routes_v1';
 export const ACTIVE_ROUTE_STORAGE_KEY = 'velopixel_custom_route';
 
-export interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem?(key: string): void;
-}
+export type { StorageLike };
 
 function getDefaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
+  return appHeavyStorage;
 }
 
 function sanitizeBannersForStorage(

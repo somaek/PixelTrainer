@@ -39,6 +39,7 @@ import {
   resolveClashFreeNationalPalettes,
   WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
 } from "./nationalTeams.ts";
+import { appHeavyStorage } from "./appStorage.ts";
 
 export const DEFAULT_PLAYER_RIDER_IDS: Record<TourDivision, string> = {
   mens: "pro-tadej-poga-ar",
@@ -81,13 +82,12 @@ const customTeamPalettesByDivision: Record<
 
 let customDatabasesInitialized = false;
 
-function ensureCustomDatabasesHydrated(): void {
-  if (customDatabasesInitialized) return;
-  customDatabasesInitialized = true;
-  if (typeof localStorage === "undefined") return;
+function hydrateCustomDatabasesFromStorage(): void {
   for (const div of ["mens", "womens"] as TourDivision[]) {
+    customRosterByDivision[div] = null;
+    customTeamPalettesByDivision[div] = {};
     try {
-      const rawRoster = localStorage.getItem(CUSTOM_ROSTER_STORAGE_KEYS[div]);
+      const rawRoster = appHeavyStorage.getItem(CUSTOM_ROSTER_STORAGE_KEYS[div]);
       if (rawRoster) {
         const parsed = JSON.parse(rawRoster);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -96,7 +96,7 @@ function ensureCustomDatabasesHydrated(): void {
       }
     } catch {}
     try {
-      const rawPalettes = localStorage.getItem(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[div]);
+      const rawPalettes = appHeavyStorage.getItem(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[div]);
       if (rawPalettes) {
         const parsed = JSON.parse(rawPalettes);
         if (parsed && typeof parsed === "object") {
@@ -105,6 +105,17 @@ function ensureCustomDatabasesHydrated(): void {
       }
     } catch {}
   }
+}
+
+function ensureCustomDatabasesHydrated(): void {
+  if (customDatabasesInitialized) return;
+  customDatabasesInitialized = true;
+  hydrateCustomDatabasesFromStorage();
+}
+
+export function reloadCustomRostersFromStorage(): void {
+  customDatabasesInitialized = true;
+  hydrateCustomDatabasesFromStorage();
 }
 
 export function getDefaultRosterForDivision(
@@ -144,26 +155,24 @@ export function setCustomRosterForDivision(
   if (customPalettes !== undefined) {
     customTeamPalettesByDivision[division] = { ...customPalettes };
   }
-  if (typeof localStorage !== "undefined") {
-    try {
-      if (customRosterByDivision[division]) {
-        localStorage.setItem(
-          CUSTOM_ROSTER_STORAGE_KEYS[division],
-          JSON.stringify(customRosterByDivision[division])
-        );
-      } else {
-        localStorage.removeItem(CUSTOM_ROSTER_STORAGE_KEYS[division]);
-      }
-      if (Object.keys(customTeamPalettesByDivision[division]).length > 0) {
-        localStorage.setItem(
-          CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division],
-          JSON.stringify(customTeamPalettesByDivision[division])
-        );
-      } else {
-        localStorage.removeItem(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division]);
-      }
-    } catch {}
-  }
+  try {
+    if (customRosterByDivision[division]) {
+      appHeavyStorage.setItem(
+        CUSTOM_ROSTER_STORAGE_KEYS[division],
+        JSON.stringify(customRosterByDivision[division])
+      );
+    } else {
+      appHeavyStorage.removeItem?.(CUSTOM_ROSTER_STORAGE_KEYS[division]);
+    }
+    if (Object.keys(customTeamPalettesByDivision[division]).length > 0) {
+      appHeavyStorage.setItem(
+        CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division],
+        JSON.stringify(customTeamPalettesByDivision[division])
+      );
+    } else {
+      appHeavyStorage.removeItem?.(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division]);
+    }
+  } catch {}
 }
 
 export function setCustomTeamPaletteForDivision(
@@ -176,26 +185,22 @@ export function setCustomTeamPaletteForDivision(
     ...customTeamPalettesByDivision[division],
     [teamName]: { ...palette },
   };
-  if (typeof localStorage !== "undefined") {
-    try {
-      localStorage.setItem(
-        CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division],
-        JSON.stringify(customTeamPalettesByDivision[division])
-      );
-    } catch {}
-  }
+  try {
+    appHeavyStorage.setItem(
+      CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division],
+      JSON.stringify(customTeamPalettesByDivision[division])
+    );
+  } catch {}
 }
 
 export function resetDivisionRosterToDefault(division: TourDivision): void {
   ensureCustomDatabasesHydrated();
   customRosterByDivision[division] = null;
   customTeamPalettesByDivision[division] = {};
-  if (typeof localStorage !== "undefined") {
-    try {
-      localStorage.removeItem(CUSTOM_ROSTER_STORAGE_KEYS[division]);
-      localStorage.removeItem(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division]);
-    } catch {}
-  }
+  try {
+    appHeavyStorage.removeItem?.(CUSTOM_ROSTER_STORAGE_KEYS[division]);
+    appHeavyStorage.removeItem?.(CUSTOM_TEAM_PALETTES_STORAGE_KEYS[division]);
+  } catch {}
 }
 
 export function getDefaultPlayerRiderId(division: TourDivision = "mens"): string {

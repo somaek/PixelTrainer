@@ -326,6 +326,7 @@ import {
   compactRouteForStorage,
   ACTIVE_ROUTE_STORAGE_KEY,
 } from './game/savedRoutes.ts';
+import { appHeavyStorage, flushAppStorageWrites } from './game/appStorage.ts';
 import {
   resolveCourseFeedStations,
   checkRiderFeedStationPickup,
@@ -846,10 +847,10 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
 
-  // Active Course Route State (persisted in localStorage, defaulting to shipped courses in src/courses)
+  // Active Course Route State (persisted in IndexedDB via appHeavyStorage, defaulting to shipped courses in src/courses)
   const [activeRoute, setActiveRouteState] = useState<CourseRoute>(() => {
     try {
-      const saved = localStorage.getItem(ACTIVE_ROUTE_STORAGE_KEY);
+      const saved = appHeavyStorage.getItem(ACTIVE_ROUTE_STORAGE_KEY);
       if (saved) {
         const parsed: unknown = JSON.parse(saved);
         if (
@@ -859,11 +860,11 @@ export default function App() {
           setActiveRoute(parsed);
           return parsed;
         }
-        localStorage.removeItem(ACTIVE_ROUTE_STORAGE_KEY);
+        appHeavyStorage.removeItem?.(ACTIVE_ROUTE_STORAGE_KEY);
       }
     } catch {
       try {
-        localStorage.removeItem(ACTIVE_ROUTE_STORAGE_KEY);
+        appHeavyStorage.removeItem?.(ACTIVE_ROUTE_STORAGE_KEY);
       } catch {}
     }
     const defaultRoute = DEFAULT_GPX_ROUTES[0] || getActiveRoute();
@@ -936,10 +937,11 @@ export default function App() {
     setSavedCustomTours(remaining);
   }, []);
 
-  // Refresh all live React states from localStorage after a Cloud Restore or Merge
+  // Refresh all live React states from local storage after a Cloud Restore or Merge
   const hydrateReactStateFromCloudBundle = useCallback(
     (bundle: CloudSaveBundle) => {
       applyCloudSaveBundleToLocalStorage(bundle);
+      void flushAppStorageWrites();
       setSavedTourSlots(loadStageRaceSlots());
       const nextSeasonSlots = loadSeasonSlots();
       seasonSlotsRef.current = nextSeasonSlots;
@@ -3346,7 +3348,7 @@ export default function App() {
       setActiveRoute(res.savedRoute);
       setActiveRouteState(res.savedRoute);
       try {
-        localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(res.savedRoute));
+        appHeavyStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(res.savedRoute));
       } catch {}
     }
     return { savedRoute: res.savedRoute, error: res.error };
@@ -3360,7 +3362,7 @@ export default function App() {
       setActiveRoute(fallback);
       setActiveRouteState(fallback);
       try {
-        localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compactRouteForStorage(fallback)));
+        appHeavyStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compactRouteForStorage(fallback)));
       } catch {}
     }
   }, [activeRoute.id]);
@@ -3398,7 +3400,7 @@ export default function App() {
     setActiveRoute(compacted);
     setActiveRouteState(compacted);
     try {
-      localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
+      appHeavyStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
     } catch {}
     setBriefingContext((prev) =>
       prev && prev.mode === 'group-ride' ? { ...prev, route: compacted } : prev
@@ -6376,7 +6378,7 @@ export default function App() {
             setActiveRoute(compacted);
             setActiveRouteState(compacted);
             try {
-              localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
+              appHeavyStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
             } catch {}
           }}
           onOpenRouteBuilder={() => {
@@ -6929,7 +6931,7 @@ export default function App() {
           setActiveRoute(compacted);
           setActiveRouteState(compacted);
           try {
-            localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
+            appHeavyStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
           } catch {}
           setBriefingContext((prev) =>
             prev && prev.mode === 'group-ride' ? { ...prev, route: compacted } : prev
@@ -7054,7 +7056,7 @@ export default function App() {
           setActiveRoute(compacted);
           setActiveRouteState(compacted);
           try {
-            localStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
+            appHeavyStorage.setItem(ACTIVE_ROUTE_STORAGE_KEY, JSON.stringify(compacted));
           } catch {}
           setIsStandaloneRouteSelectOpen(false);
         }}

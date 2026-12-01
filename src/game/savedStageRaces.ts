@@ -6,15 +6,12 @@
 import { StageRaceDefinition, StageRaceStage } from './types.ts';
 import { compactRouteForStorage, StorageLike } from './savedRoutes.ts';
 import { STAGE_RACE_PRESETS } from './stageRace.ts';
+import { appHeavyStorage } from './appStorage.ts';
 
 export const SAVED_STAGE_RACES_STORAGE_KEY = 'velopixel_saved_stage_races_v1';
 
 function getDefaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
+  return appHeavyStorage;
 }
 
 export function isOfficialStageRacePresetId(tourId: string): boolean {

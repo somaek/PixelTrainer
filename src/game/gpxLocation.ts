@@ -6,6 +6,7 @@
 import { CourseRoute, CourseSector, GeoCoord, RaceClassification } from './types.ts';
 import { GpxParsedTrack, haversineDistanceMeters } from './gpxParser.ts';
 import { StorageLike } from './savedRoutes.ts';
+import { appHeavyStorage } from './appStorage.ts';
 
 export const OSM_PLACE_CACHE_KEY = 'velopixel_osm_place_cache_v1';
 const OSM_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -62,11 +63,7 @@ const MOUNTAIN_PASS_KEYWORDS =
   /\b(col|collet|côte|cote|passo|mont|monte|mount|peak|summit|cima|puerto|port|alto|joux|pass|berg|horn|kopf|spitze|tête|puy|ballon|planche|alpe|ventoux|stelvio|tourmalet|galibier|izoard|bonette|madeleine|loze|saddle|crest)\b/i;
 
 function getDefaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
+  return appHeavyStorage;
 }
 
 function toTitleCase(input: string): string {

@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { appHeavyStorage } from './appStorage.ts';
+
 export interface GithubGpxEntry {
   id: string;
   path: string;
@@ -100,8 +102,7 @@ export function extractFolders(entries: GithubGpxEntry[]): string[] {
 
 function readCachedLibrary(): CachedLibraryPayload | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(CACHE_KEY);
+    const raw = appHeavyStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedLibraryPayload;
     if (!Array.isArray(parsed.entries) || typeof parsed.fetchedAt !== 'number') return null;
@@ -113,8 +114,7 @@ function readCachedLibrary(): CachedLibraryPayload | null {
 
 function writeCachedLibrary(payload: CachedLibraryPayload): void {
   try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+    appHeavyStorage.setItem(CACHE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage quota issues for index cache
   }

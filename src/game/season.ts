@@ -28,6 +28,7 @@ import {
   TourLockedRiderDef,
   TourStageResult,
 } from './types.ts';
+import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 import {
   calculateRiderRating,
   getRosterForDivision,
@@ -1449,11 +1450,12 @@ export function isValidSeasonSaveData(value: unknown): value is SeasonSaveData {
   );
 }
 
-export function loadSeasonSlots(): SeasonSaveSlots {
+export function loadSeasonSlots(storageArg?: StorageLike | null): SeasonSaveSlots {
   const slots = createEmptySeasonSlots();
-  if (typeof localStorage === 'undefined') return slots;
+  const storage = storageArg ?? appHeavyStorage;
+  if (!storage) return slots;
   try {
-    const raw = localStorage.getItem(SEASON_SLOTS_STORAGE_KEY);
+    const raw = storage.getItem(SEASON_SLOTS_STORAGE_KEY);
     if (!raw) return slots;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return slots;
@@ -1472,15 +1474,19 @@ export function loadSeasonSlots(): SeasonSaveSlots {
   return slots;
 }
 
-export function saveSeasonSlots(slots: SeasonSaveSlots): SeasonSaveSlots {
+export function saveSeasonSlots(
+  slots: SeasonSaveSlots,
+  storageArg?: StorageLike | null
+): SeasonSaveSlots {
   const normalized: SeasonSaveSlots = [
     slots[0] ? { ...slots[0], slotIndex: 0 } : null,
     slots[1] ? { ...slots[1], slotIndex: 1 } : null,
     slots[2] ? { ...slots[2], slotIndex: 2 } : null,
   ];
-  if (typeof localStorage !== 'undefined') {
+  const storage = storageArg ?? appHeavyStorage;
+  if (storage) {
     try {
-      localStorage.setItem(SEASON_SLOTS_STORAGE_KEY, JSON.stringify(normalized));
+      storage.setItem(SEASON_SLOTS_STORAGE_KEY, JSON.stringify(normalized));
     } catch {
       // Ignore quota errors
     }

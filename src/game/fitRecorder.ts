@@ -17,6 +17,7 @@ import {
 } from '@garmin/fitsdk';
 import { getInterpolatedGpxPoint } from './gpxParser.ts';
 import { BluetoothTelemetryState, GpxTrackPoint } from './types.ts';
+import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 
 export const FIT_BACKUP_STORAGE_KEY = 'velopixel_fit_backup_v1';
 
@@ -89,18 +90,10 @@ export interface FitSummaryStats {
   trainingStressScore?: number;
 }
 
-export interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem?(key: string): void;
-}
+export type { StorageLike };
 
 function getDefaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
+  return appHeavyStorage;
 }
 
 /**

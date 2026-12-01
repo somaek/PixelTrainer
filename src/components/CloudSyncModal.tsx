@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Cloud,
   Download,
   GitMerge,
+  HardDrive,
   LogOut,
   RefreshCw,
   Trash2,
@@ -19,6 +20,12 @@ import {
   summarizeCloudSaveBundle,
   triggerCloudSaveJsonDownload,
 } from '../game/cloudSync.ts';
+import {
+  clearRebuildableAppCaches,
+  formatStorageBytes,
+  inspectLocalStorageUsage,
+  type LocalStorageUsageReport,
+} from '../game/appStorage.ts';
 import { soundManager } from '../game/audio.ts';
 
 export interface GoogleAccountProfile {
@@ -167,13 +174,31 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [downloadedFilename, setDownloadedFilename] = useState<string | null>(
     null
   );
+  const [storageReport, setStorageReport] =
+    useState<LocalStorageUsageReport | null>(null);
+  const [isClearingCaches, setIsClearingCaches] = useState(false);
+  const [cacheClearedMessage, setCacheClearedMessage] = useState<string | null>(
+    null
+  );
+
+  const refreshStorageReport = useCallback(async () => {
+    try {
+      const report = await inspectLocalStorageUsage();
+      setStorageReport(report);
+    } catch {
+      // Ignore diagnostics inspection failure
+    }
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
       setConfirmAction(null);
       setDownloadedFilename(null);
+      setCacheClearedMessage(null);
+      return;
     }
-  }, [isOpen]);
+    void refreshStorageReport();
+  }, [isOpen, localBundle.revisionHash, refreshStorageReport]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -216,6 +241,24 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       await onMergeLocalAndDrive();
     } else if (action === 'delete-drive') {
       await onDeleteDriveSave();
+    }
+    await refreshStorageReport();
+  };
+
+  const handleClearCaches = async () => {
+    if (isClearingCaches || isBusy) return;
+    setIsClearingCaches(true);
+    setCacheClearedMessage(null);
+    try {
+      const { freedBytes } = await clearRebuildableAppCaches();
+      await refreshStorageReport();
+      setCacheClearedMessage(
+        freedBytes > 0
+          ? `Cleared ${formatStorageBytes(freedBytes)} of rebuildable route & map caches.`
+          : 'Rebuildable caches are already empty.'
+      );
+    } finally {
+      setIsClearingCaches(false);
     }
   };
 
@@ -560,6 +603,168 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Local Browser Storage Diagnostics & Cache Controls */}
+          {storageReport && (() => {
+            const hasQuota =
+              typeof storageReport.browserQuotaBytes === 'number' &&
+              storageReport.browserQuotaBytes > 0;
+            const effectiveUsage = hasQuota
+              ? Math.max(
+                  storageReport.browserUsageBytes ?? 0,
+                  storageReport.totalAppBytes
+                )
+              : storageReport.totalAppBytes;
+            const denom = hasQuota
+              ? storageReport.browserQuotaBytes!
+              : 5 * 1024 * 1024;
+            const fillPct = Math.min(
+              100,
+              Math.max(
+                storageReport.totalAppBytes > 0 ? 2 : 0,
+                (effectiveUsage / Math.max(1, denom)) * 100
+              )
+            );
+            const isWarnLevel =
+              storageReport.engine === 'fallback' || (hasQuota && fillPct >= 80);
+
+            return (
+              <div
+                data-testid="local-storage-usage-card"
+                className="bg-[#161E2E] border-2 border-[#2C3B59] p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2C3B59]">
+                  <div className="flex items-center gap-2">
+                    <HardDrive
+                      className="w-3.5 h-3.5 text-[#00E5FF] shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="font-pixel text-xs text-[#00E5FF]">
+                      LOCAL BROWSER STORAGE
+                    </span>
+                  </div>
+
+                  <span
+                    data-testid="local-storage-engine-badge"
+                    className={`px-2 py-0.5 border text-[10px] font-semibold tracking-wider ${
+                      storageReport.engine === 'indexeddb'
+                        ? 'border-[#00E5FF]/70 bg-[#0B101A] text-[#00E5FF]'
+                        : 'border-[#FFD700]/75 bg-amber-950/40 text-[#FFD700]'
+                    }`}
+                  >
+                    {storageReport.engine === 'indexeddb'
+                      ? 'INDEXEDDB ACTIVE'
+                      : 'LOCALSTORAGE FALLBACK'}
+                  </span>
+                </div>
+
+                {/* Headline Usage & Capacity Bar */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                    <span className="text-slate-200">
+                      App Data:{' '}
+                      <strong className="text-white">
+                        {formatStorageBytes(storageReport.totalAppBytes)}
+                      </strong>
+                      {storageReport.migratedLegacyCount > 0 && (
+                        <span className="text-emerald-300 ml-2">
+                          · Migrated {storageReport.migratedLegacyCount} legacy{' '}
+                          {storageReport.migratedLegacyCount === 1 ? 'store' : 'stores'}
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {hasQuota
+                        ? `Origin Quota: ${formatStorageBytes(
+                            effectiveUsage
+                          )} / ${formatStorageBytes(
+                            storageReport.browserQuotaBytes!
+                          )}`
+                        : `IndexedDB: ${formatStorageBytes(
+                            storageReport.indexedDbAppBytes
+                          )} · Settings: ${formatStorageBytes(
+                            storageReport.localStorageBytes
+                          )}`}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full bg-[#0B101A] border border-[#2C3B59] overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        isWarnLevel ? 'bg-[#FFD700]' : 'bg-[#00E5FF]'
+                      }`}
+                      style={{ width: `${fillPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Category Breakdown Grid */}
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs tabular-nums pt-0.5">
+                  {storageReport.categories.map((cat) => (
+                    <div
+                      key={cat.id}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <dt className="text-slate-400 truncate">{cat.label}</dt>
+                      <dd
+                        className={
+                          cat.bytes > 0
+                            ? 'text-white font-semibold shrink-0'
+                            : 'text-slate-500 shrink-0'
+                        }
+                      >
+                        {formatStorageBytes(cat.bytes)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+
+                {/* Cache Controls & Write Diagnostics Footer */}
+                <div className="pt-2.5 border-t border-[#2C3B59]/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="min-w-0">
+                    {storageReport.lastWriteError ? (
+                      <span className="text-rose-300">
+                        Storage warning: {storageReport.lastWriteError}
+                      </span>
+                    ) : cacheClearedMessage ? (
+                      <span
+                        data-testid="local-storage-cache-feedback"
+                        className="text-emerald-300"
+                      >
+                        {cacheClearedMessage}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 tabular-nums">
+                        Rebuildable route &amp; map caches:{' '}
+                        <span className="text-slate-200">
+                          {formatStorageBytes(storageReport.clearableCacheBytes)}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="cloud-sync-clear-caches-btn"
+                    disabled={
+                      isBusy ||
+                      isClearingCaches ||
+                      storageReport.clearableCacheBytes === 0
+                    }
+                    onClick={() => {
+                      soundManager.playClick();
+                      void handleClearCaches();
+                    }}
+                    className="px-2.5 py-1 bg-[#1A2234] hover:bg-[#222D44] border border-[#2C3B59] hover:border-[#00E5FF] text-slate-200 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3 text-[#00E5FF]" aria-hidden="true" />
+                    <span>
+                      {isClearingCaches ? 'Clearing…' : 'Clear Caches'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {downloadedFilename && (
             <div className="text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-500/60 px-3 py-2">

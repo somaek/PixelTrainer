@@ -28,6 +28,7 @@ import {
   getSortedTeamStandings,
 } from './stageRace.ts';
 import { getRiderLastName } from './pixelRenderer.ts';
+import { appHeavyStorage } from './appStorage.ts';
 
 export const TRAINER_RACE_HISTORY_STORAGE_KEY = 'velopixel_trainer_race_history_v1';
 export const MAX_TRAINER_HISTORY_RECORDS = 500;
@@ -111,11 +112,7 @@ export interface TrainerHistoryBackupEnvelope {
 }
 
 function getDefaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
+  return appHeavyStorage;
 }
 
 /**

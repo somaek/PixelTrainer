@@ -16,6 +16,7 @@ import {
 import type { PelotonMakeup } from './roster.ts';
 import { compactRouteForStorage } from './savedRoutes.ts';
 import { restoreMidStageRiders } from './stageRace.ts';
+import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 
 export const SAVED_RIDES_STORAGE_KEY = 'velopixel_saved_rides_v1';
 export const MAX_SAVED_RIDES = 8;
@@ -39,18 +40,8 @@ export interface SavedSingleRideData {
   updatedAt: number;
 }
 
-interface StorageLike {
-  getItem: (key: string) => string | null;
-  setItem: (key: string, value: string) => void;
-  removeItem?: (key: string) => void;
-}
-
 function getDefaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
+  return appHeavyStorage;
 }
 
 export function buildLockedRosterFromRiders(riders: RiderState[]): TourLockedRiderDef[] {

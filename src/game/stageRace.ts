@@ -28,6 +28,7 @@ import {
   TourStageResult,
 } from './types.ts';
 import { computeOfficialUciGCTimes } from './raceTiming.ts';
+import { appHeavyStorage } from './appStorage.ts';
 import {
   buildDefaultStageRaceTeamSelection,
   createCustomTeamPeloton,
@@ -1787,11 +1788,7 @@ export function restoreMidStageRiders(
 }
 
 function getDefaultStorage(): StorageLike | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
+  return appHeavyStorage;
 }
 
 function compactSaveData(
@@ -1896,22 +1893,6 @@ export function deriveLegacyStageRaceSavesFromSlots(
   };
 }
 
-function syncLegacyKeysFromSlots(slots: StageRaceSaveSlots, storage: StorageLike): void {
-  const derived = deriveLegacyStageRaceSavesFromSlots(slots);
-  for (const div of ['mens', 'womens'] as TourDivision[]) {
-    const save = derived[div];
-    if (save) {
-      try {
-        storage.setItem(getStageRaceSaveKey(div), JSON.stringify(save));
-      } catch {
-        // Best-effort backwards compatibility mirror
-      }
-    } else {
-      clearStageRace(div, storage);
-    }
-  }
-}
-
 export function loadStageRaceSlots(storageArg?: StorageLike | null): StageRaceSaveSlots {
   const storage = storageArg ?? getDefaultStorage();
   if (!storage) return createEmptyStageRaceSlots();
@@ -1956,6 +1937,8 @@ export function loadStageRaceSlots(storageArg?: StorageLike | null): StageRaceSa
   if (nextIdx > 0) {
     try {
       storage.setItem(STAGE_RACE_SLOTS_STORAGE_KEY, JSON.stringify(migrated));
+      clearStageRace('mens', storage);
+      clearStageRace('womens', storage);
     } catch {
       // Ignore migration write failure on tight storage
     }
@@ -1989,7 +1972,6 @@ export function saveStageRaceSlots(
 
   try {
     storage.setItem(STAGE_RACE_SLOTS_STORAGE_KEY, JSON.stringify(compactedSlots));
-    syncLegacyKeysFromSlots(compactedSlots, storage);
     return { ok: true, slots: compactedSlots };
   } catch {
     // Fallback: trim commentary across all slots if browser storage quota is tight
