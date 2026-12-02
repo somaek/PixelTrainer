@@ -514,6 +514,10 @@ export default function App() {
   });
   const [wizardFlow, setWizardFlow] = useState<WizardFlow>('none');
   const [wizardStep, setWizardStep] = useState<WizardStep>('none');
+  const [useCyclistV2, setUseCyclistV2] = useState<boolean>(true);
+  const useCyclistV2Ref = useRef<boolean>(true);
+  const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
+  const spriteModeToastTimerRef = useRef<number | null>(null);
   const [pendingRideLaunch, setPendingRideLaunch] = useState<PendingRideLaunch | null>(null);
   const pendingBriefingSnapshotRef = useRef<BriefingContext | null>(null);
   const [isSavedRidesModalOpen, setIsSavedRidesModalOpen] = useState<boolean>(false);
@@ -3762,7 +3766,8 @@ export default function App() {
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLSelectElement ||
-        e.target instanceof HTMLTextAreaElement
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
       ) {
         return;
       }
@@ -3866,6 +3871,20 @@ export default function App() {
         handleZoomOut();
       } else if (e.key === '0') {
         handleResetZoom();
+      } else if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        setUseCyclistV2((prev) => {
+          const next = !prev;
+          useCyclistV2Ref.current = next;
+          setSpriteModeToast(next ? 'Sprites: V2' : 'Sprites: Legacy');
+          if (spriteModeToastTimerRef.current !== null) {
+            window.clearTimeout(spriteModeToastTimerRef.current);
+          }
+          spriteModeToastTimerRef.current = window.setTimeout(() => {
+            setSpriteModeToast(null);
+            spriteModeToastTimerRef.current = null;
+          }, 1800);
+          return next;
+        });
       } else if (e.code === 'KeyF' && e.shiftKey) {
         const liveFinishMeters = getActiveRoute().totalDistanceKm * 1000;
         simRef.current.riders.forEach((r, idx) => {
@@ -5140,6 +5159,7 @@ export default function App() {
             sceneryScrollMultiplier: resolveSceneryScrollMultiplier(isTrainerConnectedNow),
             paceCar: simRef.current.paceCar,
             neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
+            useCyclistV2: useCyclistV2Ref.current,
           });
         }
       }
@@ -5177,6 +5197,7 @@ export default function App() {
               ),
               paceCar: simRef.current.paceCar,
               neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
+              useCyclistV2: useCyclistV2Ref.current,
             });
           }
         }
@@ -5185,7 +5206,7 @@ export default function App() {
     return () => {
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [gameState, selectedRiderId, zoom, bleState.trainerStatus]);
+  }, [gameState, selectedRiderId, zoom, bleState.trainerStatus, useCyclistV2]);
 
   // Handle Canvas Resize with ResizeObserver for ultra-smooth splitter dragging
   useEffect(() => {
@@ -5218,6 +5239,7 @@ export default function App() {
             ),
             paceCar: simRef.current.paceCar,
             neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
+            useCyclistV2: useCyclistV2Ref.current,
           });
         }
       }
@@ -5233,6 +5255,9 @@ export default function App() {
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', handleResize);
+      if (spriteModeToastTimerRef.current !== null) {
+        window.clearTimeout(spriteModeToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -5471,6 +5496,15 @@ export default function App() {
               onMouseLeave={() => setIsHoveringCanvasTeammate(false)}
               className={`w-full h-full block pixelated ${isHoveringCanvasTeammate ? 'cursor-pointer' : ''}`}
             />
+
+            {spriteModeToast && (
+              <div
+                data-testid="sprite-renderer-toast"
+                className="pointer-events-none absolute bottom-3 right-3 z-40 px-2.5 py-1 bg-[#121824]/92 border border-[#FFD700]/80 text-[#FFD700] font-mono text-[11px] font-bold tracking-wide shadow-lg select-none"
+              >
+                {spriteModeToast}
+              </div>
+            )}
 
             {/* Top HUD Bar: Left (Cam/Zoom) | Center (2-Row Live Player Telemetry) | Right (Next Milestone) */}
             {gameState !== 'title' && (() => {

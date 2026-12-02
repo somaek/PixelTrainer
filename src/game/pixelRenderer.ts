@@ -22,6 +22,7 @@ import {
 } from './track.ts';
 import { resolveCourseFeedStations } from './nutrition.ts';
 import { resolveRouteBanners, KOM_CATEGORY_LABELS, STAGE_RACE_JERSEY_META } from './stageRace.ts';
+import { drawCyclistV2 } from './cyclistRendererV2.ts';
 import {
   computeHorizonLayout,
   getGroundPalette,
@@ -907,6 +908,7 @@ export interface RenderContext {
   sceneryScrollMultiplier?: number; // 1.0x in Simulation Mode, 2.0x in Smart Trainer Mode
   paceCar?: NeutralPaceCarState;
   neutralEndMeters?: number;
+  useCyclistV2?: boolean;
 }
 
 let smoothedElevRatio = 0;
@@ -1325,7 +1327,8 @@ export function renderRaceScene(renderCtx: RenderContext) {
       paceCarDrawn = true;
     }
 
-    drawPixelCyclist(
+    const drawCyclist = renderCtx.useCyclistV2 === false ? drawPixelCyclist : drawCyclistV2;
+    drawCyclist(
       ctx,
       width,
       cameraDistance,
