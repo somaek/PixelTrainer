@@ -148,10 +148,15 @@ import {
 } from './game/pixelRenderer.ts';
 import {
   computeSimulationStepPlan,
+  createInitialPostFinishAutoSpeedState,
+  markPostFinishAutoSpeedOverridden,
   MAX_SIM_WALL_BUDGET_MS,
+  POST_FINISH_AUTO_FAST_FORWARD_SPEED,
+  PostFinishAutoSpeedState,
   resolveSceneryScrollMultiplier,
   SIM_SPEED_OPTIONS,
   SimSpeedMultiplier,
+  stepPostFinishAutoSpeed,
 } from './game/simulationMode.ts';
 import { soundManager } from './game/audio.ts';
 import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
@@ -646,9 +651,24 @@ export default function App() {
 
   const [simSpeed, setSimSpeed] = useState<SimSpeedMultiplier>(1);
   const simSpeedRef = useRef<SimSpeedMultiplier>(1);
+  const postFinishAutoSpeedRef = useRef<PostFinishAutoSpeedState>(
+    createInitialPostFinishAutoSpeedState()
+  );
+  const [postFinishAutoFastForwardActive, setPostFinishAutoFastForwardActive] =
+    useState<boolean>(false);
+  const postFinishAutoFastForwardActiveRef = useRef<boolean>(false);
   const handleSetSimSpeed = useCallback((speed: SimSpeedMultiplier) => {
     if (bleStateRef.current.trainerStatus === 'connected') return;
     soundManager.playClick();
+    if (postFinishAutoSpeedRef.current.autoFastForwardEngaged) {
+      postFinishAutoSpeedRef.current = markPostFinishAutoSpeedOverridden(
+        postFinishAutoSpeedRef.current
+      );
+      if (postFinishAutoFastForwardActiveRef.current) {
+        postFinishAutoFastForwardActiveRef.current = false;
+        setPostFinishAutoFastForwardActive(false);
+      }
+    }
     simSpeedRef.current = speed;
     setSimSpeed(speed);
   }, []);
@@ -1608,6 +1628,9 @@ export default function App() {
 
       simSpeedRef.current = 1;
       setSimSpeed(1);
+      postFinishAutoSpeedRef.current = createInitialPostFinishAutoSpeedState();
+      postFinishAutoFastForwardActiveRef.current = false;
+      setPostFinishAutoFastForwardActive(false);
       player.isTrainerControlled = isTrainerConnected;
       player.controlMode = 'tactical';
       player.realTrainerWatts = isTrainerConnected
@@ -3892,10 +3915,37 @@ export default function App() {
           );
         }
 
+        const simRidersNow = simRef.current.riders;
+        const playerFinishedNow = Boolean(
+          simRidersNow.find((r) => r.isPlayer)?.hasFinished ||
+            simRef.current.finishers.some((f) => f.isPlayer)
+        );
+        const allFinishedNow =
+          simRef.current.allFinishedAnnounced ||
+          (simRidersNow.length > 0 && simRef.current.finishers.length >= simRidersNow.length);
+
+        const autoSpeedStep = stepPostFinishAutoSpeed(
+          postFinishAutoSpeedRef.current,
+          realFrameDt,
+          playerFinishedNow,
+          allFinishedNow,
+          isTrainerConnectedNow
+        );
+        postFinishAutoSpeedRef.current = autoSpeedStep.nextState;
+        if (autoSpeedStep.justEngaged && !isTrainerConnectedNow) {
+          simSpeedRef.current = POST_FINISH_AUTO_FAST_FORWARD_SPEED;
+          setSimSpeed(POST_FINISH_AUTO_FAST_FORWARD_SPEED);
+        }
+        if (autoSpeedStep.autoFastForwardActive !== postFinishAutoFastForwardActiveRef.current) {
+          postFinishAutoFastForwardActiveRef.current = autoSpeedStep.autoFastForwardActive;
+          setPostFinishAutoFastForwardActive(autoSpeedStep.autoFastForwardActive);
+        }
+
         const stepPlan = computeSimulationStepPlan(
           rawDt,
           simSpeedRef.current,
-          isTrainerConnectedNow
+          isTrainerConnectedNow,
+          autoSpeedStep.autoFastForwardActive
         );
         const effectiveSimSpeed = stepPlan.effectiveSimSpeed;
         const liveRoute = getActiveRoute();
@@ -4904,6 +4954,10 @@ export default function App() {
           // When all riders finish, announce completion and open summary / podium modal
           if (simRef.current.finishers.length >= riders.length && !simRef.current.allFinishedAnnounced) {
             simRef.current.allFinishedAnnounced = true;
+            if (postFinishAutoFastForwardActiveRef.current) {
+              postFinishAutoFastForwardActiveRef.current = false;
+              setPostFinishAutoFastForwardActive(false);
+            }
             pushSimCommentary({
               id: `all-finished-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
               timestampSec: simRef.current.elapsedSeconds,
@@ -5714,6 +5768,17 @@ export default function App() {
                         <span className="font-mono text-[11px] font-bold tabular-nums">
                           FINISH: {finishersState.length}/{allRidersState.length} OVER LINE
                         </span>
+                        {postFinishAutoFastForwardActive && (
+                          <span
+                            data-testid="post-finish-auto-8x-badge"
+                            role="status"
+                            aria-live="polite"
+                            title="Automatically fast-forwarding at 8x until all riders finish"
+                            className="pointer-events-none select-none bg-[#121824] border border-[#070B14] px-1.5 py-0.5 text-[10px] font-mono font-bold text-[#00E5FF] tabular-nums whitespace-nowrap"
+                          >
+                            ⏩ 8x
+                          </span>
+                        )}
                         <button
                           onClick={() => setShowLiveFinishersOverlay((prev) => !prev)}
                           className="pixel-btn bg-[#121824] text-[#00E5FF] hover:text-white px-1.5 py-0.5 text-[10px] font-mono cursor-pointer whitespace-nowrap"
@@ -5746,6 +5811,17 @@ export default function App() {
                     {finishersState.length > 0 && isGroupRideRider(playerState) && playerState.hasFinished && (
                       <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700 border-2 border-[#070B14] px-3 py-0.5 text-white shadow-md whitespace-nowrap">
                         <span className="font-pixel text-[11px]">🤝 TRAINING ROUTE COMPLETE</span>
+                        {postFinishAutoFastForwardActive && (
+                          <span
+                            data-testid="post-finish-auto-8x-badge"
+                            role="status"
+                            aria-live="polite"
+                            title="Automatically fast-forwarding at 8x until all teammates finish"
+                            className="pointer-events-none select-none bg-[#121824] border border-[#070B14] px-1.5 py-0.5 text-[10px] font-mono font-bold text-[#00E5FF] tabular-nums whitespace-nowrap"
+                          >
+                            ⏩ 8x
+                          </span>
+                        )}
                         <button
                           onClick={() => {
                             if (activeSavedSingleRideIdRef.current) {

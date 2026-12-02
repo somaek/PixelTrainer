@@ -1357,6 +1357,132 @@ test('Sprint/KOM leaders can select breakaway in tactics, and high-GC breakaway 
   assert.equal(decBanner.role, 'attack', 'Sprint/KOM breakaway leader contests upcoming KOM/Sprint banner');
 });
 
+test('Command 4 breakaway commits protector deeply to 10% W\', never drops back at Z1, survives Team Order switches & chase groups, and resets only when caught by leader group', () => {
+  const { route, banners } = buildMountainStageWithBanners();
+  setActiveRoute(route);
+
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const { lockedRoster } = createTourLockedRosterFromTeamSelection(selection);
+  const peloton = instantiateStagePelotonFromRoster(lockedRoster);
+  applyStageJobsToPeloton(peloton, {}, route, undefined, banners);
+
+  const userSquad = peloton.filter((r) => r.isUserTeam);
+  const playerLeader = userSquad.find((r) => r.isPlayer)!;
+  const userDoms = userSquad.filter((r) => r.teamRole === 'domestique');
+  const protector = userDoms[0];
+
+  // Make protector the only eligible domestique (all others on cooldown) so Command 4 dispatches protector
+  for (const d of userDoms) {
+    d.stageJob = 'protect-leader';
+    d.attackCooldown = d.id === protector.id ? 0 : 40;
+  }
+
+  peloton.forEach((r, idx) => {
+    r.distance = 10000 - idx * 0.4;
+    r.speed = 11.8;
+    r.power = 260;
+    r.wPrimeBal = r.wPrimeMax;
+    r.targetRole = 'draft';
+  });
+
+  // 1) Command 4 launches protector -> saves preBreakStageJob, promotes stageJob to 'breakaway'
+  let groups = partitionPelotonGroups(peloton, []);
+  const launchDec = updateAiRiderDecisions(protector, peloton, groups, 0.2, 'break', banners);
+  assert.equal(launchDec.role, 'attack', 'Command 4 launches designated protector');
+  assert.equal(protector.playerOrderedBreakaway, true);
+  assert.equal(protector.preBreakStageJob, 'protect-leader');
+  assert.equal(protector.stageJob, 'breakaway');
+  protector.targetRole = launchDec.role;
+
+  // 2) Deep launch commitment: at 14% W' (below standard 22% / 18% bailout, above 10% floor), still attacks!
+  protector.wPrimeBal = protector.wPrimeMax * 0.14;
+  protector.attackCommitTimer = 2.0;
+  const deepLaunchDec = updateAiRiderDecisions(protector, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(deepLaunchDec.role, 'attack', 'Command 4 launch commits down to 10% W\' even after switching Team Order');
+
+  // 3) Rider separates 160m ahead of leader's group and settles -> NEVER drops back at Z1 even under Sit In / Pace!
+  protector.distance = playerLeader.distance + 160;
+  protector.wPrimeBal = protector.wPrimeMax * 0.55;
+  protector.targetRole = 'pull';
+  groups = partitionPelotonGroups(peloton, []);
+
+  const soloBreakSitIn = updateAiRiderDecisions(protector, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(protector.playerOrderedBreakawayHasSeparated, true);
+  assert.equal(soloBreakSitIn.role, 'pull', 'Separated Command 4 rider holds hard breakaway tempo under Sit In');
+  assert.ok(soloBreakSitIn.targetPower >= Math.round(protector.criticalPower * 1.02));
+  assert.notEqual(soloBreakSitIn.role, 'recover', 'Must NOT drop back at Z1 to protect leader');
+
+  const soloBreakWork = updateAiRiderDecisions(protector, peloton, groups, 0.2, 'work', banners);
+  assert.equal(soloBreakWork.role, 'pull', 'Separated Command 4 rider stays in breakaway under Pace');
+
+  // Mid-stage snapshot round-trip preserves committed breakaway state and preBreakStageJob
+  const snap = buildMidStageSnapshot({
+    stageNumber: 1,
+    elapsedSeconds: 600,
+    winnerFinishTime: null,
+    lastKomAnnounced: false,
+    lastFinishAnnounced: false,
+    allFinishedAnnounced: false,
+    activeSectorId: 's1',
+    tacticalStatusText: 'Breakaway',
+    feedStationsMeters: [],
+    announcedFeedStations: new Set(),
+    playerTeamOrder: 'sit-in',
+    finishers: [],
+    bannerCrossings: [],
+    commentary: [],
+    riders: peloton,
+  });
+  const restored = restoreMidStageRiders(lockedRoster, snap.riders);
+  const restoredProt = restored.find((r) => r.id === protector.id)!;
+  assert.equal(restoredProt.playerOrderedBreakaway, true);
+  assert.equal(restoredProt.playerOrderedBreakawayHasSeparated, true);
+  assert.equal(restoredProt.preBreakStageJob, 'protect-leader');
+  assert.equal(restoredProt.stageJob, 'breakaway');
+
+  // 4) Caught by an intermediate 7-rider chase group STILL ahead of the leader's group -> stays in breakaway and works!
+  const rivalChasers = peloton.filter((r) => !r.isUserTeam).slice(0, 7);
+  rivalChasers.forEach((r, idx) => {
+    r.distance = protector.distance - (idx + 1) * 0.8;
+    r.speed = 11.8;
+  });
+  // Put an earlier 4-rider front group 320m ahead so protector is in an intermediate chase group (groupIdx = 1 < leaderGroupIdx = 2)
+  const frontEscapees = peloton.filter((r) => !r.isUserTeam).slice(7, 11);
+  frontEscapees.forEach((r, idx) => {
+    r.distance = protector.distance + 320 - idx * 0.8;
+  });
+  groups = partitionPelotonGroups(peloton, []);
+  const chaseDec = updateAiRiderDecisions(protector, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(protector.playerOrderedBreakaway, true, 'Intermediate chase group ahead of leader keeps breakaway override active');
+  assert.equal(protector.stageJob, 'breakaway');
+  assert.equal(chaseDec.role, 'pull', 'Command 4 rider actively works with intermediate chase group ahead of leader');
+
+  // 5) Leader's group catches the rider -> resets cleanly back to original 'protect-leader' duty!
+  protector.distance = playerLeader.distance + 0.5;
+  groups = partitionPelotonGroups(peloton, []);
+  const caughtDec = updateAiRiderDecisions(protector, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(protector.playerOrderedBreakaway, false, 'Catch-up by leader group clears breakaway override');
+  assert.equal(protector.playerOrderedBreakawayHasSeparated, false);
+  assert.equal(protector.preBreakStageJob, undefined);
+  assert.equal(protector.stageJob, 'protect-leader', 'Original pre-stage duty is restored once leader group catches rider');
+  assert.equal(caughtDec.role, 'draft', 'Restored protector resumes escorting leader in-pack');
+
+  // 6) Immediate failed launch (< 10% W' while never leaving leader's group) resets cleanly back to 'protect-leader'
+  protector.attackCooldown = 0;
+  protector.wPrimeBal = protector.wPrimeMax * 0.85;
+  protector.targetRole = 'draft';
+  const retryLaunch = updateAiRiderDecisions(protector, peloton, groups, 0.2, 'break', banners);
+  assert.equal(retryLaunch.role, 'attack');
+  assert.equal(protector.playerOrderedBreakaway, true);
+  protector.targetRole = 'attack';
+  protector.wPrimeBal = protector.wPrimeMax * 0.08;
+  const failedLaunchDec = updateAiRiderDecisions(protector, peloton, groups, 0.2, 'break', banners);
+  assert.equal(failedLaunchDec.role, 'draft');
+  assert.equal(protector.playerOrderedBreakaway, false, 'Failed launch inside leader group resets override immediately');
+  assert.equal(protector.stageJob, 'protect-leader');
+});
+
+
 
 
 

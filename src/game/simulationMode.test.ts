@@ -7,11 +7,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeSimulationStepPlan,
+  createInitialPostFinishAutoSpeedState,
   getEffectiveSimSpeed,
+  markPostFinishAutoSpeedOverridden,
   MAX_FRAME_DT_SECONDS,
   MAX_SUBSTEPS_PER_FRAME,
+  POST_FINISH_AUTO_FAST_FORWARD_DELAY_SEC,
+  POST_FINISH_AUTO_FAST_FORWARD_SPEED,
   resolveSceneryScrollMultiplier,
   SIMULATION_SCENERY_SCROLL_MULTIPLIER,
+  stepPostFinishAutoSpeed,
   TRAINER_SCENERY_SCROLL_MULTIPLIER,
   SIM_SPEED_OPTIONS,
 } from './simulationMode.ts';
@@ -236,4 +241,71 @@ test('updateAllRidersDraft matches calculateRiderDraft bit-for-bit across multi-
     );
   }
 });
+
+test('Post-finish auto-8x engages 10 real seconds after player finishes in Trainer Mode while keeping pre-finish strictly 1x', () => {
+  assert.equal(POST_FINISH_AUTO_FAST_FORWARD_DELAY_SEC, 10);
+  assert.equal(POST_FINISH_AUTO_FAST_FORWARD_SPEED, 8);
+
+  let state = createInitialPostFinishAutoSpeedState();
+
+  // Pre-finish in Trainer Mode: never engages, effective speed strictly 1x
+  let step = stepPostFinishAutoSpeed(state, 5.0, false, false, true);
+  state = step.nextState;
+  assert.equal(step.autoFastForwardActive, false);
+  assert.equal(getEffectiveSimSpeed(8, true, step.autoFastForwardActive), 1);
+
+  // Player crosses finish line: first 9.9 real seconds remain at 1x
+  step = stepPostFinishAutoSpeed(state, 9.9, true, false, true);
+  state = step.nextState;
+  assert.equal(step.autoFastForwardActive, false);
+  assert.equal(step.justEngaged, false);
+  assert.equal(getEffectiveSimSpeed(1, true, step.autoFastForwardActive), 1);
+
+  // Crossing 10.0s threshold engages 8x in Trainer Mode without needing manual controls
+  step = stepPostFinishAutoSpeed(state, 0.2, true, false, true);
+  state = step.nextState;
+  assert.equal(step.autoFastForwardActive, true);
+  assert.equal(step.justEngaged, true);
+  assert.equal(getEffectiveSimSpeed(1, true, step.autoFastForwardActive), 8);
+
+  const trainerAutoPlan = computeSimulationStepPlan(1 / 60, 1, true, step.autoFastForwardActive);
+  assert.equal(trainerAutoPlan.effectiveSimSpeed, 8);
+  assert.equal(trainerAutoPlan.subSteps, 4);
+
+  // Subsequent ticks remain active with justEngaged = false until all riders finish
+  step = stepPostFinishAutoSpeed(state, 1.0, true, false, true);
+  state = step.nextState;
+  assert.equal(step.autoFastForwardActive, true);
+  assert.equal(step.justEngaged, false);
+
+  // Once all riders finish, auto-8x turns off immediately
+  step = stepPostFinishAutoSpeed(state, 0.5, true, true, true);
+  assert.equal(step.autoFastForwardActive, false);
+  assert.equal(getEffectiveSimSpeed(1, true, step.autoFastForwardActive), 1);
+});
+
+test('Post-finish auto-8x in Simulation Mode engages at 10s and respects manual speed override afterward', () => {
+  let state = createInitialPostFinishAutoSpeedState();
+
+  // Clicking a manual speed BEFORE auto-8x engages does not suppress the 10s trigger
+  let step = stepPostFinishAutoSpeed(state, 4.0, true, false, false);
+  state = markPostFinishAutoSpeedOverridden(step.nextState);
+  assert.equal(state.manuallyOverridden, false);
+
+  // At 10s elapsed, auto-8x engages
+  step = stepPostFinishAutoSpeed(state, 6.0, true, false, false);
+  state = step.nextState;
+  assert.equal(step.autoFastForwardActive, true);
+  assert.equal(step.justEngaged, true);
+  assert.equal(getEffectiveSimSpeed(2, false, step.autoFastForwardActive), 8);
+
+  // User clicks manual speed button (e.g. 2x) after auto-8x starts -> manual choice takes over
+  state = markPostFinishAutoSpeedOverridden(state);
+  assert.equal(state.manuallyOverridden, true);
+
+  step = stepPostFinishAutoSpeed(state, 1.0, true, false, false);
+  assert.equal(step.autoFastForwardActive, false);
+  assert.equal(getEffectiveSimSpeed(2, false, step.autoFastForwardActive), 2);
+});
+
 

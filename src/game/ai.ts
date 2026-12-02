@@ -365,6 +365,59 @@ export function isDangerousAttacker(
   return false;
 }
 
+function activatePlayerOrderedBreakaway(rider: RiderState): void {
+  if (!rider.playerOrderedBreakaway) {
+    rider.preBreakStageJob = rider.stageJob;
+    rider.playerOrderedBreakaway = true;
+    rider.playerOrderedBreakawayHasSeparated = false;
+    rider.stageJob = 'breakaway';
+  }
+}
+
+function resetPlayerOrderedBreakaway(rider: RiderState): void {
+  if (!rider.playerOrderedBreakaway) return;
+  rider.stageJob = rider.preBreakStageJob;
+  rider.preBreakStageJob = undefined;
+  rider.playerOrderedBreakaway = false;
+  rider.playerOrderedBreakawayHasSeparated = false;
+}
+
+function syncPlayerOrderedBreakawayLifecycle(
+  rider: RiderState,
+  allRiders: RiderState[],
+  lookup: PelotonGroupLookup,
+  myGroupIdx: number
+): boolean {
+  if (!rider.playerOrderedBreakaway) return false;
+  if (rider.hasFinished || !rider.team || myGroupIdx === -1) return false;
+
+  let playerAnchor: RiderState | undefined;
+  let leaderAnchor: RiderState | undefined;
+  for (let i = 0; i < allRiders.length; i++) {
+    const r = allRiders[i];
+    if (r.team !== rider.team || r.hasFinished) continue;
+    if (!playerAnchor && r.isPlayer) playerAnchor = r;
+    if (!leaderAnchor && r.teamRole === 'leader') leaderAnchor = r;
+  }
+  const catchAnchor = playerAnchor ?? leaderAnchor;
+  if (!catchAnchor) return false;
+
+  const catchGroupIdx = lookup.groupIdxByRiderId.get(catchAnchor.id) ?? -1;
+  if (catchGroupIdx === -1) return false;
+
+  if (myGroupIdx < catchGroupIdx) {
+    rider.playerOrderedBreakawayHasSeparated = true;
+    return false;
+  }
+
+  const isStillLaunching = rider.targetRole === 'attack' || rider.targetRole === 'bridge';
+  if (rider.playerOrderedBreakawayHasSeparated || !isStillLaunching) {
+    resetPlayerOrderedBreakaway(rider);
+    return true;
+  }
+  return false;
+}
+
 export function shouldProtectorDropBack(
   rider: RiderState,
   protectedLeader: RiderState | undefined,
@@ -374,6 +427,7 @@ export function shouldProtectorDropBack(
   isSolo: boolean,
   distToGoMeters: number
 ): boolean {
+  if (rider.playerOrderedBreakaway) return false;
   if (!protectedLeader || protectedLeader.hasFinished || distToGoMeters <= 800) return false;
   const protectedGroupIdx = lookup.groupIdxByRiderId.get(protectedLeader.id) ?? -1;
 
@@ -1472,20 +1526,24 @@ export function updateAiRiderDecisions(
   const distToGoMeters = Math.max(0, totalDistanceKm * 1000 - rider.distance);
   const isInsideFinal1500m = distToGoMeters <= 1500;
   const isSolo = myGroup ? myGroup.riderIds.length === 1 : true;
+  syncPlayerOrderedBreakawayLifecycle(rider, allRiders, lookup, myGroupIdx);
+
   const isTeamDomestique = rider.raceMode === 'team' && rider.teamRole === 'domestique' && !isSolo && !!myGroup;
+  const isCommittedPlayerBreakaway = Boolean(rider.playerOrderedBreakaway && !rider.isBonked);
   const isMotivatedSmallLeadBreakaway =
     rider.stageJob === 'breakaway' &&
     myGroupIdx === 0 &&
     (!myGroup || myGroup.riderIds.length <= 6) &&
     !rider.isBonked;
+  const useDeepBreakawayThresholds = isMotivatedSmallLeadBreakaway || isCommittedPlayerBreakaway;
   const wPrimeRatio = (rider.wPrimeMax && rider.wPrimeMax > 0) ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
 
-  // Hysteresis W' Energy-Saving State (< 20% trigger -> >= 30% exit, deeper 12%->22% for breakaways in small lead groups)
+  // Hysteresis W' Energy-Saving State (< 20% trigger -> >= 30% exit, deeper 12%->22% for breakaways in small lead groups & Command 4 breaks)
   // Bypassed only inside the final 1.5km; Team Race domestiques keep their 15%/12% cutoff.
   const wasRecovering = !!rider.isRecoveringWPrime;
-  const recoverEnter = isMotivatedSmallLeadBreakaway ? 0.12 : 0.20;
-  const recoverExit = isMotivatedSmallLeadBreakaway ? 0.22 : 0.30;
-  if (rider.isBonked || isInsideFinal1500m || (isTeamDomestique && !isMotivatedSmallLeadBreakaway)) {
+  const recoverEnter = useDeepBreakawayThresholds ? 0.12 : 0.20;
+  const recoverExit = useDeepBreakawayThresholds ? 0.22 : 0.30;
+  if (rider.isBonked || isInsideFinal1500m || (isTeamDomestique && !useDeepBreakawayThresholds)) {
     rider.isRecoveringWPrime = false;
   } else if (wPrimeRatio < recoverEnter) {
     rider.isRecoveringWPrime = true;
@@ -1542,7 +1600,7 @@ export function updateAiRiderDecisions(
   if (
     isRecoveringTransition ||
     isActiveTeamOrderedDom ||
-    isMotivatedSmallLeadBreakaway ||
+    useDeepBreakawayThresholds ||
     isPelotonChaseTractor
   ) {
     rider.roleCooldown = 0;
@@ -1558,11 +1616,12 @@ export function updateAiRiderDecisions(
   }
 
   // 2. Non-desperate Bonk Avoidance Governor:
-  // Riders avoid bonking (< 18% W', or < 10% for motivated small-group breakaways & active peloton chase tractors)
+  // Riders avoid bonking (< 18% W', or < 10% for motivated small-group breakaways, Command 4 breaks, & active peloton chase tractors)
   // UNLESS inside the final 1.5km.
   const isDesperate = isInsideFinal1500m;
+  const isCommittedAfterDecision = Boolean(rider.playerOrderedBreakaway && !rider.isBonked);
   const bonkAvoidThreshold =
-    isMotivatedSmallLeadBreakaway || (isPelotonChaseTractor && decision.role === 'pull')
+    useDeepBreakawayThresholds || isCommittedAfterDecision || (isPelotonChaseTractor && decision.role === 'pull')
       ? 0.10
       : 0.18;
 
@@ -1573,8 +1632,11 @@ export function updateAiRiderDecisions(
       if (isSolo) {
         decision.role = 'recover';
         decision.posture = 'hoods';
-        decision.targetPower = Math.round(rider.criticalPower * 0.75);
+        decision.targetPower = Math.round(rider.criticalPower * (rider.playerOrderedBreakaway ? 0.86 : 0.75));
       } else {
+        if (rider.playerOrderedBreakaway && !rider.playerOrderedBreakawayHasSeparated) {
+          resetPlayerOrderedBreakaway(rider);
+        }
         const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
         decision.role = 'draft';
         decision.posture = 'hoods';
@@ -1748,9 +1810,13 @@ function computeAiDecision(
   const myGroupIdxForAttack = myGroupIdxGlobal;
 
   // Active attack persistence:
-  // Riders who launch at >= 60% W' commit down to ~22% W' (or deeper inside final 1.5km) before backing off
+  // Riders who launch at >= 60% W' commit down to ~22% W' (or ~10% W' for Command 4 breakaway launches, deeper inside final 1.5km) before backing off
   if (rider.targetRole === 'attack' && distanceKm < totalDistanceKm - 0.5) {
-    const attackBailoutWPrime = isDesperateSitu ? 0.05 : 0.22;
+    const attackBailoutWPrime = isDesperateSitu
+      ? 0.05
+      : rider.playerOrderedBreakaway
+        ? 0.10
+        : 0.22;
     // Condition 1: W' balance depleted below commitment floor or bonked -> conclude attack
     if (wPrimeRatio < attackBailoutWPrime || rider.isBonked) {
       const priorFailures = rider.failedAttackCount ?? 0;
@@ -1759,12 +1825,15 @@ function computeAiDecision(
       rider.attackCommitTimer = 0;
       if (isSoloNow) {
         return {
-          targetPower: Math.round(rider.criticalPower * 0.75),
+          targetPower: Math.round(rider.criticalPower * (rider.playerOrderedBreakaway ? 0.86 : 0.75)),
           posture: 'hoods',
           role: 'recover',
           triggerEmoji: '💧',
           speech: "Backing off to recover!",
         };
+      }
+      if (rider.playerOrderedBreakaway && !rider.playerOrderedBreakawayHasSeparated) {
+        resetPlayerOrderedBreakaway(rider);
       }
       const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
       return {
@@ -1794,11 +1863,12 @@ function computeAiDecision(
       rider.attackCommitTimer = 0;
       rider.attackCooldown = Math.max(rider.attackCooldown ?? 0, 40.0);
       if (
-        rider.stageJob === 'breakaway' &&
-        myGroupIdxForAttack === 0 &&
-        myGroup &&
-        myGroup.riderIds.length >= 2 &&
-        myGroup.riderIds.length <= 6
+        (rider.stageJob === 'breakaway' &&
+          myGroupIdxForAttack === 0 &&
+          myGroup &&
+          myGroup.riderIds.length >= 2 &&
+          myGroup.riderIds.length <= 6) ||
+        (rider.playerOrderedBreakaway && myGroup && myGroup.riderIds.length >= 2)
       ) {
         const breakPull = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
@@ -1810,7 +1880,8 @@ function computeAiDecision(
         };
       }
       const settledMult =
-        rider.stageJob === 'breakaway' && myGroupIdxForAttack === 0 && (!myGroup || myGroup.riderIds.length <= 6)
+        rider.playerOrderedBreakaway ||
+        (rider.stageJob === 'breakaway' && myGroupIdxForAttack === 0 && (!myGroup || myGroup.riderIds.length <= 6))
           ? 1.08
           : 1.03;
       return {
@@ -2971,6 +3042,7 @@ function computeAiDecision(
             groups[0].leadDistance - rider.distance <= 400;
 
           if (canBridgeBreakAhead && wPrimeRatio >= 0.45 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
+            activatePlayerOrderedBreakaway(rider);
             rider.chaseCommitTimer = 10.0;
             const bridgeEval = calculateTacticalWattage(rider, 'bridge', allRiders, groups);
             return {
@@ -2982,10 +3054,11 @@ function computeAiDecision(
             };
           }
           if (wPrimeRatio >= 0.60) {
+            activatePlayerOrderedBreakaway(rider);
             rider.attackCooldown = 45.0;
             rider.attackCommitTimer = 5.0;
             return {
-              targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.45)),
+              targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.52)),
               posture: 'drops',
               role: 'attack',
               triggerEmoji: '⚡',
@@ -3186,6 +3259,7 @@ function computeAiDecision(
     // If a domestique accidentally stepped just ahead of focused leader's group (<= 35m)
     // during Sit-In / Control / Pull orders, wait gently rather than riding off solo.
     if (
+      !rider.playerOrderedBreakaway &&
       squadOrderLeaderAnchor &&
       squadOrderLeaderAnchor.team === rider.team &&
       squadAnchorGroupIdx !== -1 &&
@@ -3325,6 +3399,24 @@ function computeAiDecision(
           role: 'attack',
           triggerEmoji: '⚡',
           speech: 'Jumping into the breakaway!',
+        };
+      }
+      if (rider.playerOrderedBreakaway && rider.playerOrderedBreakawayHasSeparated) {
+        if (!rider.isBonked && !rider.isRecoveringWPrime && wPrimeRatio >= 0.12) {
+          const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+          return {
+            targetPower: pullEval.calculatedWatts,
+            posture: 'drops',
+            role: 'pull',
+            triggerEmoji: '🔥',
+          };
+        }
+        const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+        return {
+          targetPower: draftEval.calculatedWatts,
+          posture: 'hoods',
+          role: 'draft',
+          triggerEmoji: '💧',
         };
       }
       const isSmallLeadBreak = myGroupIdx === 0 && myGroup.riderIds.length <= 6;
@@ -3624,7 +3716,10 @@ function computeAiDecision(
   if (isSolo) {
     if (rider.isRecoveringWPrime) {
       const soloRecoverRatio =
-        rider.stageJob === 'breakaway' && myGroupIdxGlobal === 0 && !rider.isBonked ? 0.86 : 0.75;
+        (rider.stageJob === 'breakaway' && myGroupIdxGlobal === 0 && !rider.isBonked) ||
+        (rider.playerOrderedBreakaway && !rider.isBonked)
+          ? 0.86
+          : 0.75;
       return {
         targetPower: Math.round(rider.criticalPower * soloRecoverRatio),
         posture: 'hoods',
@@ -3644,7 +3739,8 @@ function computeAiDecision(
       : -1;
     const isDomestiqueSecondHalf = rider.raceMode === 'team' && rider.teamRole === 'domestique' && raceProgress >= 0.50;
     const secondHalfBlocksSoloBridge = Boolean(
-      isDomestiqueSecondHalf &&
+      !rider.playerOrderedBreakaway &&
+        isDomestiqueSecondHalf &&
         soloSecondHalfLeader &&
         !soloSecondHalfLeader.hasFinished &&
         soloSecondHalfLeaderGrpIdx !== -1 &&
@@ -3705,6 +3801,7 @@ function computeAiDecision(
     // If a team domestique accidentally rode just off the front of their leader's group (<= 40m)
     // without an active breakaway move, ease smoothly back onto the front of the leader's group.
     if (
+      !rider.playerOrderedBreakaway &&
       rider.raceMode === 'team' &&
       rider.teamRole === 'domestique' &&
       !rider.isBonked &&
@@ -3746,7 +3843,7 @@ function computeAiDecision(
       };
     }
 
-    if (myGroupIdxGlobal === 0 && rider.stageJob === 'breakaway' && !rider.isBonked) {
+    if ((myGroupIdxGlobal === 0 || rider.playerOrderedBreakaway) && rider.stageJob === 'breakaway' && !rider.isBonked) {
       const soloBreakMult = wPrimeRatio >= 0.45 ? 1.07 : wPrimeRatio >= 0.25 ? 1.02 : 0.97;
       return {
         targetPower: Math.round(rider.criticalPower * soloBreakMult),

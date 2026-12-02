@@ -10,15 +10,109 @@ export const SIM_SPEED_OPTIONS: readonly SimSpeedMultiplier[] = [1, 2, 4, 8];
 export const TRAINER_SCENERY_SCROLL_MULTIPLIER = 2.0;
 export const SIMULATION_SCENERY_SCROLL_MULTIPLIER = 1.0;
 
+export const POST_FINISH_AUTO_FAST_FORWARD_DELAY_SEC = 10;
+export const POST_FINISH_AUTO_FAST_FORWARD_SPEED: SimSpeedMultiplier = 8;
+
+export interface PostFinishAutoSpeedState {
+  playerFinishedRealElapsedSec: number;
+  autoFastForwardEngaged: boolean;
+  manuallyOverridden: boolean;
+}
+
+export interface PostFinishAutoSpeedStepResult {
+  nextState: PostFinishAutoSpeedState;
+  autoFastForwardActive: boolean;
+  justEngaged: boolean;
+}
+
+export function createInitialPostFinishAutoSpeedState(): PostFinishAutoSpeedState {
+  return {
+    playerFinishedRealElapsedSec: 0,
+    autoFastForwardEngaged: false,
+    manuallyOverridden: false,
+  };
+}
+
+/**
+ * Advances the post-finish automatic 8x fast-forward timer using real-world frame time.
+ * - Inactive until the player crosses the finish line, and stops immediately once all riders finish.
+ * - After 10 real-world seconds with riders still on course, activates 8x speed in both
+ *   Trainer-Connected and Simulation modes (unless manually overridden in Simulation Mode).
+ */
+export function stepPostFinishAutoSpeed(
+  state: PostFinishAutoSpeedState,
+  realDtSeconds: number,
+  isPlayerFinished: boolean,
+  allRidersFinished: boolean,
+  isTrainerConnected: boolean
+): PostFinishAutoSpeedStepResult {
+  if (!isPlayerFinished) {
+    return {
+      nextState: createInitialPostFinishAutoSpeedState(),
+      autoFastForwardActive: false,
+      justEngaged: false,
+    };
+  }
+
+  if (allRidersFinished) {
+    return {
+      nextState: {
+        ...state,
+        autoFastForwardEngaged: false,
+      },
+      autoFastForwardActive: false,
+      justEngaged: false,
+    };
+  }
+
+  const safeDt = Number.isFinite(realDtSeconds) && realDtSeconds > 0 ? realDtSeconds : 0;
+  const elapsed = state.playerFinishedRealElapsedSec + safeDt;
+  const thresholdReached = elapsed >= POST_FINISH_AUTO_FAST_FORWARD_DELAY_SEC;
+
+  // Manual override only applies in Simulation Mode (Trainer Mode exposes no speed controls)
+  const isOverridden = !isTrainerConnected && state.manuallyOverridden;
+  const autoFastForwardActive = thresholdReached && !isOverridden;
+  const justEngaged = autoFastForwardActive && !state.autoFastForwardEngaged;
+
+  return {
+    nextState: {
+      playerFinishedRealElapsedSec: elapsed,
+      autoFastForwardEngaged: state.autoFastForwardEngaged || autoFastForwardActive,
+      manuallyOverridden: state.manuallyOverridden,
+    },
+    autoFastForwardActive,
+    justEngaged,
+  };
+}
+
+/**
+ * Marks post-finish auto-8x as manually overridden when a Simulation Mode player
+ * clicks a speed button after automatic fast-forward has engaged.
+ */
+export function markPostFinishAutoSpeedOverridden(
+  state: PostFinishAutoSpeedState
+): PostFinishAutoSpeedState {
+  if (!state.autoFastForwardEngaged) return state;
+  return {
+    ...state,
+    manuallyOverridden: true,
+  };
+}
+
 /**
  * Resolves the active simulation time multiplier.
  * In Simulation Mode (no BLE trainer attached), 1x/2x/4x/8x speeds are permitted.
- * When a hardware Smart Trainer is connected, race speed is strictly locked to 1x real-time.
+ * When a hardware Smart Trainer is connected, race speed is strictly locked to 1x real-time
+ * except when post-finish automatic fast-forward engages after the player has crossed the line.
  */
 export function getEffectiveSimSpeed(
   requestedSpeed: SimSpeedMultiplier,
-  isTrainerConnected: boolean
+  isTrainerConnected: boolean,
+  postFinishAutoFastForward: boolean = false
 ): SimSpeedMultiplier {
+  if (postFinishAutoFastForward) {
+    return POST_FINISH_AUTO_FAST_FORWARD_SPEED;
+  }
   if (isTrainerConnected) {
     return 1;
   }
@@ -46,9 +140,14 @@ export interface SimulationStepPlan {
 export function computeSimulationStepPlan(
   rawDtSeconds: number,
   requestedSpeed: SimSpeedMultiplier,
-  isTrainerConnected: boolean
+  isTrainerConnected: boolean,
+  postFinishAutoFastForward: boolean = false
 ): SimulationStepPlan {
-  const effectiveSimSpeed = getEffectiveSimSpeed(requestedSpeed, isTrainerConnected);
+  const effectiveSimSpeed = getEffectiveSimSpeed(
+    requestedSpeed,
+    isTrainerConnected,
+    postFinishAutoFastForward
+  );
   const safeRawDt = Number.isFinite(rawDtSeconds) && rawDtSeconds > 0 ? rawDtSeconds : 0;
   const clampedFrameDt = Math.min(safeRawDt, MAX_FRAME_DT_SECONDS);
   if (clampedFrameDt <= 0) {

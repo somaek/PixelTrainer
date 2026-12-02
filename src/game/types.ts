@@ -202,6 +202,9 @@ export interface RiderState {
   teamRole?: StageRaceTeamRole; // Role in Team Race / Stage Race mode
   teamTarget?: CompetitionTarget; // Competition focus ('gc' | 'kom' | 'sprint') for Leaders
   stageJob?: StageJob; // Assigned stage/race tactical job (hidden on AI teams)
+  preBreakStageJob?: StageJob; // Saved pre-stage job restored when a Command 4 breakaway rider is caught by the leader's group
+  playerOrderedBreakaway?: boolean; // True while committed to a player-dispatched Command 4 breakaway
+  playerOrderedBreakawayHasSeparated?: boolean; // True once the Command 4 rider has broken into a group ahead of the leader's group
   gcRank?: number; // 1-based GC standing rank before/during stage
   komRank?: number; // 1-based KOM standing rank before/during stage
   sprintRank?: number; // 1-based Sprint standing rank before/during stage
@@ -584,6 +587,9 @@ export interface MidStageRiderSnapshot {
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   rotatingTimer?: number;
   stageJob?: StageJob;
+  preBreakStageJob?: StageJob;
+  playerOrderedBreakaway?: boolean;
+  playerOrderedBreakawayHasSeparated?: boolean;
   gcRank?: number;
   komRank?: number;
   sprintRank?: number;
