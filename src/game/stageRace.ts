@@ -16,6 +16,7 @@ import {
   RiderTourStats,
   RouteTheme,
   StageRaceDefinition,
+  StageRaceJerseyType,
   StageRaceMidStageSnapshot,
   StageRaceSaveData,
   StageRaceSaveSlots,
@@ -1140,19 +1141,22 @@ export function createTourLockedRoster(
 export function instantiateStagePelotonFromRoster(
   lockedRoster: TourLockedRiderDef[],
   riderStats?: Record<string, RiderTourStats>,
-  focusedRiderId?: string
+  focusedRiderId?: string,
+  completedStagesCount?: number
 ): RiderState[] {
   const playerDef = lockedRoster.find((d) => d.isPlayer);
   const userTeamName = playerDef?.team;
   const hasExplicitFocus = Boolean(
     focusedRiderId && lockedRoster.some((d) => d.id === focusedRiderId)
   );
+  const activeJerseys = resolveActiveStageRaceJerseys(riderStats, completedStagesCount);
 
   const peloton: RiderState[] = lockedRoster.map((def, idx) => {
     const prevGlycogen = riderStats?.[def.id]?.lastGlycogenPercent ?? 100;
     const startGlycogen = riderStats ? computeReplenishedGlycogen(prevGlycogen) : 100;
     const isUserTeam = def.isUserTeam ?? (userTeamName ? def.team === userTeamName : def.isPlayer);
     const isPlayerNow = hasExplicitFocus ? def.id === focusedRiderId : def.isPlayer;
+    const jerseyAssignment = activeJerseys[def.id];
 
     return {
       id: def.id,
@@ -1185,6 +1189,8 @@ export function instantiateStagePelotonFromRoster(
       isUserTeam,
       teamRole: def.teamRole,
       teamTarget: def.teamTarget,
+      activeJersey: jerseyAssignment?.jersey,
+      activeJerseyDelegated: jerseyAssignment?.isDelegated,
       raceMode: 'team',
       isTeamAttacker: def.isTeamAttacker,
       teamAttacksRemaining: def.isTeamAttacker ? 2 : def.teamAttacksRemaining,
@@ -1543,6 +1549,109 @@ export function getSortedSprintStandings(stats: RiderTourStats[]): RiderTourStat
   });
 }
 
+export interface ActiveJerseyAssignment {
+  jersey: StageRaceJerseyType;
+  isDelegated: boolean;
+}
+
+export const STAGE_RACE_JERSEY_META: Record<
+  StageRaceJerseyType,
+  {
+    color: string;
+    strokeColor: string;
+    label: string;
+    shortLabel: string;
+  }
+> = {
+  gc: {
+    color: '#FACC15',
+    strokeColor: '#0F172A',
+    label: 'Yellow Jersey — GC Leader',
+    shortLabel: 'Yellow Jersey (GC)',
+  },
+  sprint: {
+    color: '#22C55E',
+    strokeColor: '#0F172A',
+    label: 'Green Jersey — Points Leader',
+    shortLabel: 'Green Jersey (Points)',
+  },
+  kom: {
+    color: '#EF4444',
+    strokeColor: '#FFFFFF',
+    label: 'Red Jersey — KOM Leader',
+    shortLabel: 'Red Jersey (KOM)',
+  },
+};
+
+export function getStageRaceJerseyTooltip(
+  jersey: StageRaceJerseyType,
+  isDelegated?: boolean
+): string {
+  const meta = STAGE_RACE_JERSEY_META[jersey];
+  return isDelegated ? `${meta.shortLabel} — worn by delegation` : meta.label;
+}
+
+/**
+ * Resolves which riders wear the Yellow (GC), Green (Sprint/Points), and Red (KOM)
+ * jerseys on the road for the current stage following pro-cycling pass-down rules:
+ *   Priority: Yellow (GC) > Green (Points) > Red (KOM)
+ *   - Stage 1 (completedStagesCount <= 0 or no completed stage history): returns empty map.
+ *   - Stage 2+:
+ *       1. GC #1 wears Yellow.
+ *       2. First Sprint rider with sprintPoints > 0 not already wearing Yellow wears Green.
+ *       3. First KOM rider with komPoints > 0 not already wearing Yellow or Green wears Red.
+ */
+export function resolveActiveStageRaceJerseys(
+  riderStats?: Record<string, RiderTourStats> | RiderTourStats[],
+  completedStagesCount?: number
+): Record<string, ActiveJerseyAssignment> {
+  if (!riderStats) return {};
+  if (completedStagesCount !== undefined && completedStagesCount <= 0) return {};
+
+  const list = Array.isArray(riderStats) ? riderStats : Object.values(riderStats);
+  if (list.length === 0) return {};
+
+  if (completedStagesCount === undefined) {
+    const hasCompletedStageHistory = list.some(
+      (s) => (s.stageRanks && s.stageRanks.length > 0) || s.stageTimeSumSec > 0
+    );
+    if (!hasCompletedStageHistory) return {};
+  }
+
+  const assigned: Record<string, ActiveJerseyAssignment> = {};
+
+  // 1. Yellow Jersey (GC Leader)
+  const gcSorted = getSortedGcStandings(list);
+  const gcLeader = gcSorted[0];
+  if (gcLeader) {
+    assigned[gcLeader.riderId] = { jersey: 'gc', isDelegated: false };
+  }
+
+  // 2. Green Jersey (Points / Sprint, strictly > 0 points, pass down if already wearing Yellow)
+  const sprintSorted = getSortedSprintStandings(list);
+  for (let i = 0; i < sprintSorted.length; i++) {
+    const candidate = sprintSorted[i];
+    if (candidate.sprintPoints <= 0) break;
+    if (!assigned[candidate.riderId]) {
+      assigned[candidate.riderId] = { jersey: 'sprint', isDelegated: i > 0 };
+      break;
+    }
+  }
+
+  // 3. Red Jersey (KOM, strictly > 0 points, pass down if already wearing Yellow or Green)
+  const komSorted = getSortedKomStandings(list);
+  for (let i = 0; i < komSorted.length; i++) {
+    const candidate = komSorted[i];
+    if (candidate.komPoints <= 0) break;
+    if (!assigned[candidate.riderId]) {
+      assigned[candidate.riderId] = { jersey: 'kom', isDelegated: i > 0 };
+      break;
+    }
+  }
+
+  return assigned;
+}
+
 export interface TeamTourStanding {
   team: string;
   jerseyColor: string;
@@ -1666,6 +1775,8 @@ export function serializeMidStageRiders(riders: RiderState[]): MidStageRiderSnap
     gcRank: r.gcRank,
     komRank: r.komRank,
     sprintRank: r.sprintRank,
+    activeJersey: r.activeJersey,
+    activeJerseyDelegated: r.activeJerseyDelegated,
   }));
 }
 
@@ -1675,7 +1786,8 @@ export function serializeMidStageRiders(riders: RiderState[]): MidStageRiderSnap
 export function restoreMidStageRiders(
   lockedRoster: TourLockedRiderDef[],
   snapshots: MidStageRiderSnapshot[],
-  focusedRiderId?: string
+  focusedRiderId?: string,
+  fallbackJerseys?: Record<string, ActiveJerseyAssignment>
 ): RiderState[] {
   const byId = new Map(snapshots.map((s) => [s.id, s]));
   const playerDef = lockedRoster.find((d) => d.isPlayer);
@@ -1687,10 +1799,22 @@ export function restoreMidStageRiders(
   return lockedRoster.map((def) => {
     const snap = byId.get(def.id);
     if (!snap) {
-      return instantiateStagePelotonFromRoster([def], undefined, focusedRiderId)[0];
+      const fresh = instantiateStagePelotonFromRoster([def], undefined, focusedRiderId)[0];
+      const fallback = fallbackJerseys?.[def.id];
+      if (fallback) {
+        fresh.activeJersey = fallback.jersey;
+        fresh.activeJerseyDelegated = fallback.isDelegated;
+      }
+      return fresh;
     }
     const isUserTeam = def.isUserTeam ?? (userTeamName ? def.team === userTeamName : def.isPlayer);
     const isPlayerNow = hasExplicitFocus ? def.id === focusedRiderId : def.isPlayer;
+    const fallbackJersey = fallbackJerseys?.[def.id];
+    const resolvedJersey = snap.activeJersey ?? fallbackJersey?.jersey;
+    const resolvedDelegated =
+      snap.activeJersey !== undefined
+        ? snap.activeJerseyDelegated
+        : fallbackJersey?.isDelegated;
 
     return {
       id: def.id,
@@ -1725,6 +1849,8 @@ export function restoreMidStageRiders(
       gcRank: snap.gcRank,
       komRank: snap.komRank,
       sprintRank: snap.sprintRank,
+      activeJersey: resolvedJersey,
+      activeJerseyDelegated: resolvedDelegated,
       raceMode: 'team',
       isTeamAttacker: def.isTeamAttacker,
 

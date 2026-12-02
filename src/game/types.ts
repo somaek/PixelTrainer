@@ -132,6 +132,8 @@ export const DIFFICULTY_PRESETS: Record<DifficultyLevel, DifficultyConfig> = {
   },
 };
 
+export type StageRaceJerseyType = 'gc' | 'sprint' | 'kom';
+
 export interface RiderState {
   id: string;
   name: string;
@@ -203,6 +205,8 @@ export interface RiderState {
   gcRank?: number; // 1-based GC standing rank before/during stage
   komRank?: number; // 1-based KOM standing rank before/during stage
   sprintRank?: number; // 1-based Sprint standing rank before/during stage
+  activeJersey?: StageRaceJerseyType; // Classification jersey worn on the road during Stage 2+ ('gc' = Yellow, 'sprint' = Green, 'kom' = Red)
+  activeJerseyDelegated?: boolean; // True when worn via pro-cycling pass-down from a multi-jersey leader
   isUserTeam?: boolean; // True for all riders on the player's managed squad
   raceMode?: 'grand-tour' | 'rivals' | 'random' | 'team' | 'group-ride' | 'world-championships' | 'national-championships'; // Active race mode
   isTeamAttacker?: boolean; // Designated AI domestique who launches 1-2 opportunistic attacks
@@ -583,6 +587,8 @@ export interface MidStageRiderSnapshot {
   gcRank?: number;
   komRank?: number;
   sprintRank?: number;
+  activeJersey?: StageRaceJerseyType;
+  activeJerseyDelegated?: boolean;
 }
 
 export interface StageRaceMidStageSnapshot {

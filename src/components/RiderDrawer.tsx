@@ -15,12 +15,15 @@ import {
 import { mpsToKph } from '../game/physics.ts';
 import { getCountryFlag } from '../game/roster.ts';
 import {
+  ActiveJerseyAssignment,
+  STAGE_RACE_JERSEY_META,
   computeLiveVirtualTourStats,
   formatTimeGap,
   formatTourTime,
   getSortedGcStandings,
   getSortedKomStandings,
   getSortedSprintStandings,
+  getStageRaceJerseyTooltip,
 } from '../game/stageRace.ts';
 import { formatClockTimeGap } from '../game/raceTiming.ts';
 
@@ -73,7 +76,40 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
   const komStandings = useMemo(() => getSortedKomStandings(virtualStats), [virtualStats]);
   const sprintStandings = useMemo(() => getSortedSprintStandings(virtualStats), [virtualStats]);
 
+  const wornJerseyByRiderId = useMemo(() => {
+    const map = new Map<string, ActiveJerseyAssignment>();
+    for (const r of riders) {
+      if (r.activeJersey) {
+        map.set(r.id, {
+          jersey: r.activeJersey,
+          isDelegated: Boolean(r.activeJerseyDelegated),
+        });
+      }
+    }
+    return map;
+  }, [riders]);
+
   if (!isOpen) return null;
+
+  const renderJerseyDot = (riderId: string) => {
+    const assignment = wornJerseyByRiderId.get(riderId);
+    if (!assignment) return null;
+    const meta = STAGE_RACE_JERSEY_META[assignment.jersey];
+    const tooltip = getStageRaceJerseyTooltip(assignment.jersey, assignment.isDelegated);
+    return (
+      <span
+        data-testid={`leaderboard-jersey-dot-${assignment.jersey}`}
+        role="img"
+        aria-label={tooltip}
+        title={tooltip}
+        className="inline-block w-2.5 h-2.5 rounded-full border flex-shrink-0"
+        style={{
+          backgroundColor: meta.color,
+          borderColor: meta.strokeColor,
+        }}
+      />
+    );
+  };
 
   // Sort by distance descending for live stage position
   const sorted = [...riders].sort((a, b) => {
@@ -191,6 +227,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                               className="inline-block w-3 h-3 rounded-none border border-white/40 shadow-xs flex-shrink-0"
                               style={{ backgroundColor: r.jerseyColor }}
                             />
+                            {renderJerseyDot(r.id)}
                             <span className={`truncate max-w-[145px] ${r.isPlayer ? 'text-[#FFD700] font-black' : r.isUserTeam ? 'text-[#00E5FF] font-bold' : 'text-white'}`}>
                               {r.name}
                             </span>
@@ -360,6 +397,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                               className="inline-block w-3 h-3 border border-white/40 flex-shrink-0"
                               style={{ backgroundColor: st.jerseyColor }}
                             />
+                            {renderJerseyDot(st.riderId)}
                             <span className={st.isPlayer ? 'text-[#FFD700] font-black' : 'text-white'}>
                               {st.riderName}
                             </span>
@@ -431,6 +469,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                             className="inline-block w-3 h-3 border border-white/40 flex-shrink-0"
                             style={{ backgroundColor: st.jerseyColor }}
                           />
+                          {renderJerseyDot(st.riderId)}
                           <span className={st.isPlayer ? 'text-[#FFD700] font-black' : 'text-white'}>
                             {st.riderName}
                           </span>
@@ -495,6 +534,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                             className="inline-block w-3 h-3 border border-white/40 flex-shrink-0"
                             style={{ backgroundColor: st.jerseyColor }}
                           />
+                          {renderJerseyDot(st.riderId)}
                           <span className={st.isPlayer ? 'text-[#FFD700] font-black' : 'text-white'}>
                             {st.riderName}
                           </span>

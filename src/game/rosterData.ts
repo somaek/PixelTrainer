@@ -453,8 +453,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "MTB/Puncheur/Classics/Cross",
-    "criticalPower": 358,
+    "phenotype": "Puncheur/MTB/Classics/Cross",
+    "criticalPower": 375,
     "weightKg": 58
   },
   {
@@ -1279,7 +1279,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "dob": "1999-05-15",
     "age": 26,
     "phenotype": "GC/Breakaway/Time Trialist",
-    "criticalPower": 438,
+    "criticalPower": 410,
     "weightKg": 72
   },
   {

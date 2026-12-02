@@ -316,6 +316,7 @@ import {
   instantiateStagePelotonFromRoster,
   isValidStageRaceSlotIndex,
   loadStageRaceSlots,
+  resolveActiveStageRaceJerseys,
   resolveRouteBanners,
   resolveStageFinishPoints,
   restoreMidStageRiders,
@@ -1942,10 +1943,15 @@ export default function App() {
         activeTourSaveRef.current = saveData;
         setActiveTourSave(saveData);
 
+        const fallbackJerseys = resolveActiveStageRaceJerseys(
+          saveData.riderStats,
+          saveData.completedStages.length
+        );
         const restoredRiders = restoreMidStageRiders(
           saveData.lockedRoster,
           snap.riders,
-          saveData.focusedRiderId
+          saveData.focusedRiderId,
+          fallbackJerseys
         );
         const isFollowUp = saveData.completedStages.length > 0;
         if (restoredRiders.some((r) => !r.isUserTeam && !r.stageJob)) {
@@ -2025,7 +2031,8 @@ export default function App() {
       const initialRiders = instantiateStagePelotonFromRoster(
         saveData.lockedRoster,
         isFollowUpStage ? saveData.riderStats : undefined,
-        saveData.focusedRiderId
+        saveData.focusedRiderId,
+        saveData.completedStages.length
       );
       if (saveData.seasonSlotIndex !== undefined) {
         activeSeasonSlotIndexRef.current = saveData.seasonSlotIndex;

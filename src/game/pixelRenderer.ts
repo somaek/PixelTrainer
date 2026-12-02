@@ -21,7 +21,7 @@ import {
   stepSmoothedElevRatio,
 } from './track.ts';
 import { resolveCourseFeedStations } from './nutrition.ts';
-import { resolveRouteBanners, KOM_CATEGORY_LABELS } from './stageRace.ts';
+import { resolveRouteBanners, KOM_CATEGORY_LABELS, STAGE_RACE_JERSEY_META } from './stageRace.ts';
 import {
   computeHorizonLayout,
   getGroundPalette,
@@ -5954,6 +5954,7 @@ function drawPixelCyclist(
 
   // 6. Overhead HUD Indicator / Rider Last Name Badges & Paceline Tags
   const lastName = getRiderLastName(rider.name);
+  const jerseyMeta = rider.activeJersey ? STAGE_RACE_JERSEY_META[rider.activeJersey] : null;
   let nameCardRect: NameCardRect;
 
   if (isSelected || rider.isPlayer) {
@@ -5970,7 +5971,10 @@ function drawPixelCyclist(
     const displayName = rider.isPlayer ? `${lastName} (YOU)` : lastName;
     ctx.font = 'bold 8px monospace';
     const textW = ctx.measureText(displayName).width;
-    const badgeW = Math.max(34, textW + 8);
+    const dotRadius = 2.8;
+    const dotGap = 3.4;
+    const dotBlockW = jerseyMeta ? dotRadius * 2 + dotGap : 0;
+    const badgeW = jerseyMeta ? Math.max(42, textW + dotBlockW + 8) : Math.max(34, textW + 8);
     const badgeH = 11;
     const badgeY = headY - 31;
     nameCardRect = { x: -badgeW / 2, y: badgeY, width: badgeW, height: badgeH };
@@ -5981,9 +5985,25 @@ function drawPixelCyclist(
     ctx.lineWidth = 1.2;
     ctx.strokeRect(nameCardRect.x, nameCardRect.y, nameCardRect.width, nameCardRect.height);
 
+    let textCenterX = 0;
+    if (jerseyMeta) {
+      const contentW = dotBlockW + textW;
+      const contentStartX = -contentW / 2;
+      const dotCenterX = contentStartX + dotRadius;
+      const dotCenterY = badgeY + badgeH / 2;
+      ctx.beginPath();
+      ctx.arc(dotCenterX, dotCenterY, dotRadius, 0, Math.PI * 2);
+      ctx.fillStyle = jerseyMeta.color;
+      ctx.fill();
+      ctx.strokeStyle = jerseyMeta.strokeColor;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      textCenterX = contentStartX + dotBlockW + textW / 2;
+    }
+
     ctx.fillStyle = rider.isPlayer ? '#fde047' : '#e0f2fe';
     ctx.textAlign = 'center';
-    ctx.fillText(displayName, 0, badgeY + 8);
+    ctx.fillText(displayName, textCenterX, badgeY + 8);
 
     // Paceline turn status for player
     if (rider.pacelinePhase === 'pulling') {
@@ -6003,7 +6023,10 @@ function drawPixelCyclist(
     // Competitor Pro Rider Last Name Tag
     ctx.font = 'bold 7.5px monospace';
     const textW = ctx.measureText(lastName).width;
-    const badgeW = Math.max(26, textW + 6);
+    const dotRadius = 2.4;
+    const dotGap = 3.0;
+    const dotBlockW = jerseyMeta ? dotRadius * 2 + dotGap : 0;
+    const badgeW = jerseyMeta ? Math.max(34, textW + dotBlockW + 6) : Math.max(26, textW + 6);
     const badgeH = 10;
     const badgeY = headY - 21;
     nameCardRect = { x: -badgeW / 2, y: badgeY, width: badgeW, height: badgeH };
@@ -6015,9 +6038,25 @@ function drawPixelCyclist(
     ctx.lineWidth = isSquadMate ? 1.2 : 1;
     ctx.strokeRect(nameCardRect.x, nameCardRect.y, nameCardRect.width, nameCardRect.height);
 
+    let textCenterX = 0;
+    if (jerseyMeta) {
+      const contentW = dotBlockW + textW;
+      const contentStartX = -contentW / 2;
+      const dotCenterX = contentStartX + dotRadius;
+      const dotCenterY = badgeY + badgeH / 2;
+      ctx.beginPath();
+      ctx.arc(dotCenterX, dotCenterY, dotRadius, 0, Math.PI * 2);
+      ctx.fillStyle = jerseyMeta.color;
+      ctx.fill();
+      ctx.strokeStyle = jerseyMeta.strokeColor;
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+      textCenterX = contentStartX + dotBlockW + textW / 2;
+    }
+
     ctx.fillStyle = isSquadMate ? '#e0f2fe' : '#f8fafc';
     ctx.textAlign = 'center';
-    ctx.fillText(lastName, 0, badgeY + 7.5);
+    ctx.fillText(lastName, textCenterX, badgeY + 7.5);
 
     // Paceline indicator tag for AI riders (positioned above name badge)
     if (rider.pacelinePhase === 'pulling') {

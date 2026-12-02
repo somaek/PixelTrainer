@@ -8,6 +8,7 @@ import { RiderState } from '../game/types.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
 import { DomestiqueDsOrder } from '../game/domestiqueOrders.ts';
+import { STAGE_RACE_JERSEY_META, getStageRaceJerseyTooltip } from '../game/stageRace.ts';
 
 import {
   GROUP_RIDE_PULL_DURATION_SEC,
@@ -309,6 +310,19 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                     className="w-2 h-2 border border-white/70 shrink-0"
                     style={{ backgroundColor: r.jerseyColor }}
                   />
+                  {r.activeJersey && (
+                    <span
+                      data-testid={`teammate-jersey-dot-${r.activeJersey}`}
+                      role="img"
+                      aria-label={getStageRaceJerseyTooltip(r.activeJersey, r.activeJerseyDelegated)}
+                      title={getStageRaceJerseyTooltip(r.activeJersey, r.activeJerseyDelegated)}
+                      className="w-2.5 h-2.5 rounded-full shrink-0 border"
+                      style={{
+                        backgroundColor: STAGE_RACE_JERSEY_META[r.activeJersey].color,
+                        borderColor: STAGE_RACE_JERSEY_META[r.activeJersey].strokeColor,
+                      }}
+                    />
+                  )}
                   <span
                     className={`text-xs font-bold truncate ${
                       isPlayerRider ? 'text-amber-200' : 'text-stone-100'

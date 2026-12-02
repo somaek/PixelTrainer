@@ -33,7 +33,10 @@ import {
   getSortedSprintStandings,
   getSortedTeamStandings,
   buildMidStageSnapshot,
+  serializeMidStageRiders,
   restoreMidStageRiders,
+  resolveActiveStageRaceJerseys,
+  getStageRaceJerseyTooltip,
   saveStageRace,
   loadStageRace,
   clearStageRace,
@@ -556,3 +559,120 @@ test('inferDefaultFinishPoints, resolveStageFinishPoints, and tallyStageBannerAn
   assert.equal(neitherScores.komPointsByRider[riders[0].id] || 0, 0);
   assert.equal(neitherScores.bonusSecondsByRider[riders[0].id], 10);
 });
+
+test('resolveActiveStageRaceJerseys enforces Stage 2+ gating, >0 points, and pro-cycling Yellow > Green > Red delegation', () => {
+  const { lockedRoster, initialStats } = createTourLockedRoster('pro-tadej-pogacar');
+  const ids = lockedRoster.slice(0, 4).map((r) => r.id);
+  const [rA, rB, rC, rD] = ids;
+
+  // 1) Stage 1 (no completed stages): zero jerseys assigned
+  assert.deepEqual(resolveActiveStageRaceJerseys(undefined, 0), {});
+  assert.deepEqual(resolveActiveStageRaceJerseys(initialStats, 0), {});
+  assert.deepEqual(resolveActiveStageRaceJerseys(initialStats), {});
+
+  // Helper to clone stats with Stage 1 completed
+  const buildPostStage1Stats = () => {
+    const stats = structuredClone(initialStats);
+    lockedRoster.forEach((r, idx) => {
+      stats[r.id].stageTimeSumSec = 3600 + idx * 10;
+      stats[r.id].netGcTimeSec = 3600 + idx * 10;
+      stats[r.id].stageRanks = [idx + 1];
+      stats[r.id].sprintPoints = 0;
+      stats[r.id].komPoints = 0;
+    });
+    return stats;
+  };
+
+  // 2) Distinct leaders on Stage 2+
+  const distinctStats = buildPostStage1Stats();
+  distinctStats[rA].netGcTimeSec = 3590; // GC #1
+  distinctStats[rB].sprintPoints = 25;   // Sprint #1
+  distinctStats[rC].komPoints = 12;      // KOM #1
+
+  const distinct = resolveActiveStageRaceJerseys(distinctStats, 1);
+  assert.deepEqual(distinct[rA], { jersey: 'gc', isDelegated: false });
+  assert.deepEqual(distinct[rB], { jersey: 'sprint', isDelegated: false });
+  assert.deepEqual(distinct[rC], { jersey: 'kom', isDelegated: false });
+  assert.equal(Object.keys(distinct).length, 3);
+  assert.equal(getStageRaceJerseyTooltip('gc', false), 'Yellow Jersey — GC Leader');
+
+  // 3) Triple-crown leader passes Green to Sprint #2 and Red to KOM #3 when Sprint #2 is also KOM #2
+  const tripleStats = buildPostStage1Stats();
+  tripleStats[rA].netGcTimeSec = 3580; // GC #1
+  tripleStats[rA].sprintPoints = 40;   // Sprint #1
+  tripleStats[rA].komPoints = 20;      // KOM #1
+  tripleStats[rB].sprintPoints = 25;   // Sprint #2 -> wears Green (delegated)
+  tripleStats[rB].komPoints = 15;      // KOM #2 -> skipped because already wearing Green
+  tripleStats[rC].komPoints = 8;       // KOM #3 -> wears Red (delegated)
+
+  const delegated = resolveActiveStageRaceJerseys(tripleStats, 1);
+  assert.deepEqual(delegated[rA], { jersey: 'gc', isDelegated: false });
+  assert.deepEqual(delegated[rB], { jersey: 'sprint', isDelegated: true });
+  assert.deepEqual(delegated[rC], { jersey: 'kom', isDelegated: true });
+  assert.equal(delegated[rD], undefined);
+  assert.equal(getStageRaceJerseyTooltip('sprint', true), 'Green Jersey (Points) — worn by delegation');
+
+  // 4) Zero-point cutoff: if only GC #1 has sprint points and nobody has KOM points, Green and Red stay hidden
+  const zeroCutoffStats = buildPostStage1Stats();
+  zeroCutoffStats[rA].netGcTimeSec = 3580;
+  zeroCutoffStats[rA].sprintPoints = 20; // Only rider with sprint pts, but wears Yellow
+  // Everyone else has 0 sprintPoints and 0 komPoints
+  const zeroCutoff = resolveActiveStageRaceJerseys(zeroCutoffStats, 1);
+  assert.deepEqual(zeroCutoff[rA], { jersey: 'gc', isDelegated: false });
+  assert.equal(Object.keys(zeroCutoff).length, 1);
+});
+
+test('instantiateStagePelotonFromRoster and mid-stage snapshot save/restore preserve and recover activeJersey dots', () => {
+  const { lockedRoster, initialStats } = createTourLockedRoster('pro-tadej-pogacar');
+  const [rA, rB, rC] = lockedRoster.slice(0, 3).map((r) => r.id);
+
+  // Stage 1 peloton has zero active jerseys
+  const stage1Peloton = instantiateStagePelotonFromRoster(lockedRoster, undefined, undefined, 0);
+  assert.equal(stage1Peloton.filter((r) => r.activeJersey).length, 0);
+
+  // Build Stage 2 standings where rA leads GC & Sprint, rB is Sprint #2, rC is KOM #1
+  const postStage1Stats = structuredClone(initialStats);
+  lockedRoster.forEach((r, idx) => {
+    postStage1Stats[r.id].stageTimeSumSec = 3600 + idx * 10;
+    postStage1Stats[r.id].netGcTimeSec = 3600 + idx * 10;
+    postStage1Stats[r.id].stageRanks = [idx + 1];
+  });
+  postStage1Stats[rA].netGcTimeSec = 3580;
+  postStage1Stats[rA].sprintPoints = 30;
+  postStage1Stats[rB].sprintPoints = 18;
+  postStage1Stats[rC].komPoints = 10;
+
+  const stage2Peloton = instantiateStagePelotonFromRoster(lockedRoster, postStage1Stats, undefined, 1);
+  const riderA = stage2Peloton.find((r) => r.id === rA)!;
+  const riderB = stage2Peloton.find((r) => r.id === rB)!;
+  const riderC = stage2Peloton.find((r) => r.id === rC)!;
+  assert.equal(riderA.activeJersey, 'gc');
+  assert.equal(riderA.activeJerseyDelegated, false);
+  assert.equal(riderB.activeJersey, 'sprint');
+  assert.equal(riderB.activeJerseyDelegated, true);
+  assert.equal(riderC.activeJersey, 'kom');
+  assert.equal(riderC.activeJerseyDelegated, false);
+
+  // Round-trip mid-stage snapshot preserves jersey metadata
+  const serialized = serializeMidStageRiders(stage2Peloton);
+  const restored = restoreMidStageRiders(lockedRoster, serialized);
+  assert.equal(restored.find((r) => r.id === rA)?.activeJersey, 'gc');
+  assert.equal(restored.find((r) => r.id === rB)?.activeJersey, 'sprint');
+  assert.equal(restored.find((r) => r.id === rB)?.activeJerseyDelegated, true);
+  assert.equal(restored.find((r) => r.id === rC)?.activeJersey, 'kom');
+
+  // Legacy snapshot lacking activeJersey recovers cleanly from fallbackJerseys
+  const legacySnapshots = serialized.map((s) => {
+    const copy = { ...s };
+    delete copy.activeJersey;
+    delete copy.activeJerseyDelegated;
+    return copy;
+  });
+  const fallbackJerseys = resolveActiveStageRaceJerseys(postStage1Stats, 1);
+  const restoredLegacy = restoreMidStageRiders(lockedRoster, legacySnapshots, undefined, fallbackJerseys);
+  assert.equal(restoredLegacy.find((r) => r.id === rA)?.activeJersey, 'gc');
+  assert.equal(restoredLegacy.find((r) => r.id === rB)?.activeJersey, 'sprint');
+  assert.equal(restoredLegacy.find((r) => r.id === rB)?.activeJerseyDelegated, true);
+  assert.equal(restoredLegacy.find((r) => r.id === rC)?.activeJersey, 'kom');
+});
+
