@@ -38,8 +38,10 @@ import {
   isMarkedRivalForJob,
   isLowThreatEarlyGcDomestique,
   isDangerousAttacker,
+  isLateRaceLeaderDeferenceWindow,
   updateGroup1LeaderTracking,
   triggerTacticalAttackResponse,
+  evaluateGroupAttackPasses,
   updateAiRiderDecisions,
   hasLeadOutPhenotype,
   getLeadOutTrainRiders,
@@ -1481,6 +1483,384 @@ test('Command 4 breakaway commits protector deeply to 10% W\', never drops back 
   assert.equal(protector.playerOrderedBreakaway, false, 'Failed launch inside leader group resets override immediately');
   assert.equal(protector.stageJob, 'protect-leader');
 });
+
+test('Late-race leader attack release (>=50% or <=15km): protector lets leader go cleanly instead of surging onto wheel (player & AI teams)', () => {
+  const longRoute = buildRouteFromSectors('late-release-40km', 'Late Release 40km', [
+    { id: 'c1', name: 'Opening Flat', lengthKm: 20, avgGradient: 0.0, terrainStyle: 'steady' },
+    { id: 'c2', name: 'Final Climb', lengthKm: 20, avgGradient: 0.07, terrainStyle: 'steady' },
+  ]);
+  longRoute.banners = [];
+  setActiveRoute(longRoute);
+
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const peloton = createCustomTeamPeloton(selection);
+  applyStageJobsToPeloton(peloton, {}, longRoute, undefined, []);
+
+  const playerLeader = peloton.find((r) => r.isPlayer)!;
+  const playerProtector = peloton.find((r) => r.isUserTeam && r.teamRole === 'domestique')!;
+  playerProtector.stageJob = 'protect-leader';
+
+  const aiLeader = peloton.find((r) => !r.isUserTeam && r.teamRole === 'leader')!;
+  const aiProtector = peloton.find((r) => !r.isUserTeam && r.team === aiLeader.team && r.teamRole === 'domestique')!;
+  aiProtector.stageJob = 'protect-leader';
+
+  const arrangePackAttack = (baseDistM: number, leader: typeof playerLeader, protector: typeof playerProtector) => {
+    peloton.forEach((r, idx) => {
+      r.distance = baseDistM - idx * 0.5;
+      r.speed = 6.5;
+      r.power = Math.round(r.criticalPower * 0.85);
+      r.wPrimeBal = r.wPrimeMax;
+      r.targetRole = 'draft';
+      r.attackCooldown = 60;
+      r.chaseCooldown = 60;
+      r.hasFinished = false;
+      r.isBonked = false;
+      r.currentGradient = 0.07;
+    });
+    // Leader launches a hard attack 4m off the front of the protector inside the same pack
+    leader.distance = baseDistM + 4.2;
+    leader.speed = 8.4;
+    leader.power = Math.round(leader.criticalPower * 1.45);
+    leader.targetRole = 'attack';
+    protector.distance = baseDistM;
+    protector.speed = 6.5;
+  };
+
+  // 1) Early race (10km / 40km = 25%, 30km to go): protector STILL surges to stay on leader's wheel
+  assert.equal(isLateRaceLeaderDeferenceWindow(0.25, 30000), false);
+  arrangePackAttack(10000, playerLeader, playerProtector);
+  let groups = partitionPelotonGroups(peloton, []);
+  const earlyPlayerDec = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(earlyPlayerDec.role, 'draft');
+  assert.ok(
+    earlyPlayerDec.targetPower > Math.round(playerProtector.criticalPower * 0.94),
+    `Early race protector should surge to cover leader (got ${earlyPlayerDec.targetPower}W vs CP ${playerProtector.criticalPower}W)`
+  );
+
+  // 2) Second half (24km / 40km = 60%, 16km to go): BOTH player and AI protectors hold calm pack draft & let leader break clear!
+  assert.equal(isLateRaceLeaderDeferenceWindow(0.60, 16000), true);
+  arrangePackAttack(24000, playerLeader, playerProtector);
+  groups = partitionPelotonGroups(peloton, []);
+  const latePlayerDec = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(latePlayerDec.role, 'draft');
+  assert.ok(
+    latePlayerDec.targetPower <= Math.round(playerProtector.criticalPower * 0.90),
+    `Late-race player protector must hold calm draft instead of surging onto leader's wheel (got ${latePlayerDec.targetPower}W vs 90% CP ${Math.round(playerProtector.criticalPower * 0.90)}W)`
+  );
+
+  arrangePackAttack(24000, aiLeader, aiProtector);
+  groups = partitionPelotonGroups(peloton, []);
+  const lateAiDec = updateAiRiderDecisions(aiProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(lateAiDec.role, 'draft');
+  assert.ok(
+    lateAiDec.targetPower <= Math.round(aiProtector.criticalPower * 0.90),
+    `Late-race AI protector must also release attacking leader cleanly (got ${lateAiDec.targetPower}W)`
+  );
+
+  // 3) Final 15km on a shorter 24km stage (at 10km -> 41.7% < 50%, but 14km <= 15km):
+  //    Protector releases leader attack AND does not bridge from Group 2 to Group 1 leader!
+  const shortRoute = buildRouteFromSectors('short-stage-24km', 'Short Stage 24km', [
+    { id: 's1', name: 'Climb Finale', lengthKm: 24, avgGradient: 0.06, terrainStyle: 'steady' },
+  ]);
+  shortRoute.banners = [];
+  setActiveRoute(shortRoute);
+
+  assert.equal(isLateRaceLeaderDeferenceWindow(10 / 24, 14000), true);
+  arrangePackAttack(10000, playerLeader, playerProtector);
+  groups = partitionPelotonGroups(peloton, []);
+  const final15KmDec = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.ok(
+    final15KmDec.targetPower <= Math.round(playerProtector.criticalPower * 0.90),
+    'Final 15km window releases leader attack even before 50% progress'
+  );
+
+  // Once leader is 120m ahead in Group 1 while protector is in Group 2, protector sits in Group 2 (does NOT bridge)
+  playerLeader.distance = 10120;
+  playerProtector.chaseCooldown = 0;
+  groups = partitionPelotonGroups(peloton, []);
+  assert.equal(groups.length >= 2, true);
+  const holdBackDec = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(holdBackDec.role, 'draft', 'Within final 15km, protector behind Group 1 leader stays in Group 2 instead of bridging');
+});
+
+test('Group 2 domestiques behind Group 1 leader follow rival counter-attacks and sit strictly on wheel without pulling (player & AI teams)', () => {
+  const stageRoute = buildRouteFromSectors('g2-marking-40km', 'G2 Marking 40km', [
+    { id: 's1', name: 'Flat', lengthKm: 20, avgGradient: 0.0, terrainStyle: 'steady' },
+    { id: 's2', name: 'Climb', lengthKm: 20, avgGradient: 0.05, terrainStyle: 'steady' },
+  ]);
+  stageRoute.banners = [];
+  setActiveRoute(stageRoute);
+
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const peloton = createCustomTeamPeloton(selection);
+  applyStageJobsToPeloton(peloton, {}, stageRoute, undefined, []);
+
+  const playerLeader = peloton.find((r) => r.isPlayer)!;
+  const playerProtector = peloton.find((r) => r.isUserTeam && r.teamRole === 'domestique')!;
+  playerProtector.stageJob = 'protect-leader';
+
+  const aiLeader = peloton.find((r) => !r.isUserTeam && r.teamRole === 'leader')!;
+  const aiProtector = peloton.find((r) => !r.isUserTeam && r.team === aiLeader.team && r.teamRole === 'domestique')!;
+  aiProtector.stageJob = 'protect-leader';
+
+  const rivalAttacker = peloton.find(
+    (r) => !r.isUserTeam && r.team !== aiLeader.team && r.teamRole === 'leader'
+  )!;
+  rivalAttacker.isRival = true;
+  rivalAttacker.rating = 44;
+
+  // Put both playerLeader and aiLeader in Group 1 at 30km (75%, 10km to go); everyone else in Group 2 150m back
+  peloton.forEach((r, idx) => {
+    r.speed = 9.0;
+    r.power = 280;
+    r.wPrimeBal = r.wPrimeMax;
+    r.targetRole = 'draft';
+    r.attackCooldown = 0;
+    r.chaseCooldown = 0;
+    r.attackReactionDelay = undefined;
+    r.attackReactionTargetId = undefined;
+    r.followTargetId = null;
+    r.passedAttackCooldowns = {};
+    r.hasFinished = false;
+    r.isBonked = false;
+    if (r.id === playerLeader.id || r.id === aiLeader.id) {
+      r.distance = 30150 - (r.id === aiLeader.id ? 0.8 : 0);
+    } else {
+      r.distance = 30000 - idx * 0.5;
+    }
+  });
+  // Put rivalAttacker and both protectors at the front of Group 2
+  rivalAttacker.distance = 30002;
+  playerProtector.distance = 30000.5;
+  aiProtector.distance = 30000;
+
+  let groups = partitionPelotonGroups(peloton, []);
+  assert.equal(groups.length, 2, 'Leader break is Group 1, chasing pack is Group 2');
+
+  // 1) Before any rival attacks, both Group 2 protectors sit in Group 2 and do NOT pull
+  const idlePlayerG2 = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  const idleAiG2 = updateAiRiderDecisions(aiProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(idlePlayerG2.role, 'draft', 'Player Group 2 protector must not pull behind Group 1 leader');
+  assert.equal(idleAiG2.role, 'draft', 'AI Group 2 protector must not pull behind Group 1 leader');
+
+  // 2) Rival launches an attack out of Group 2 -> BOTH player and AI Group 2 protectors jump to mark the move!
+  rivalAttacker.targetRole = 'attack';
+  rivalAttacker.power = Math.round(rivalAttacker.criticalPower * 1.5);
+  const reaction = triggerTacticalAttackResponse(rivalAttacker.id, groups, peloton, true, stageRoute.totalDistanceKm);
+  assert.ok(reaction.reactingRiderIds.includes(playerProtector.id), 'Player Group 2 protector marks rival attack out of Group 2');
+  assert.ok(reaction.reactingRiderIds.includes(aiProtector.id), 'AI Group 2 protector marks rival attack out of Group 2');
+  assert.equal(playerProtector.targetRole, 'follow-attack');
+  assert.equal(aiProtector.targetRole, 'follow-attack');
+
+  // 3) While rival opens a 15m gap out of Group 2 (still well behind Group 1), player protector persists follow-attack even under 'sit-in'!
+  rivalAttacker.distance = 30025;
+  playerProtector.distance = 30010;
+  aiProtector.distance = 30010;
+  groups = partitionPelotonGroups(peloton, []);
+  const followingPlayer = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  const followingAi = updateAiRiderDecisions(aiProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(followingPlayer.role, 'follow-attack', 'Player Group 2 protector stays on follow-attack under sit-in until catching rival');
+  assert.equal(followingAi.role, 'follow-attack', 'AI Group 2 protector stays on follow-attack until catching rival');
+
+  // 4) Upon catching rival's wheel (still in Group 2 ahead of pack, behind Group 1 leaders), BOTH sit strictly in 'draft' (zero pulling / zero counter-attacking!)
+  playerProtector.distance = rivalAttacker.distance - 1.5;
+  aiProtector.distance = rivalAttacker.distance - 2.0;
+  groups = partitionPelotonGroups(peloton, []);
+  const caughtPlayer = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  const caughtAi = updateAiRiderDecisions(aiProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(caughtPlayer.role, 'draft', 'Player Group 2 protector strictly sits in on rival wheel after catch (no pull, no counter-attack)');
+  assert.equal(caughtAi.role, 'draft', 'AI Group 2 protector strictly sits in on rival wheel after catch (no pull, no counter-attack)');
+
+  // 5) Also verify pass-based evaluation (evaluateGroupAttackPasses) triggers Group 2 wheel-marking for protectors
+  for (const m of peloton) {
+    if (m.team === playerProtector.team && m.id !== playerLeader.id) {
+      m.targetRole = 'draft';
+      m.attackReactionDelay = undefined;
+      m.attackReactionTargetId = undefined;
+      m.followTargetId = null;
+      m.chaseCooldown = 0;
+      m.passedAttackCooldowns = {};
+    }
+  }
+  rivalAttacker.distance = 30005;
+  playerProtector.distance = 30000;
+  groups = partitionPelotonGroups(peloton, []);
+  rivalAttacker.prevGroupId = groups[1].id;
+  rivalAttacker.prevGroupPosition = 4;
+  playerProtector.prevGroupId = groups[1].id;
+  playerProtector.prevGroupPosition = 2;
+  const passEvents = evaluateGroupAttackPasses(peloton, groups, 0.2, stageRoute.totalDistanceKm);
+  assert.ok(
+    passEvents.some((e) => e.reactorId === playerProtector.id && e.attackerId === rivalAttacker.id),
+    'evaluateGroupAttackPasses lets Group 2 protector mark rival attacks out of Group 2'
+  );
+});
+
+test('Final-kilometer leader deference: domestiques lead out or sit behind and NEVER beat their own leader (player & AI teams), while still sprinting freely if leader is absent or bonked', () => {
+  const flatFinishRoute = buildRouteFromSectors('final-km-defer-30km', 'Final Km Defer 30km', [
+    { id: 'f1', name: 'Flat Run-in', lengthKm: 30, avgGradient: 0.0, terrainStyle: 'steady' },
+  ]);
+  flatFinishRoute.banners = [];
+  setActiveRoute(flatFinishRoute);
+
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const peloton = createCustomTeamPeloton(selection);
+  applyStageJobsToPeloton(peloton, {}, flatFinishRoute, undefined, []);
+
+  const playerLeader = peloton.find((r) => r.isPlayer)!;
+  const playerDoms = peloton.filter((r) => r.isUserTeam && r.teamRole === 'domestique');
+  const playerProtector = playerDoms[0];
+  playerProtector.stageJob = 'protect-leader';
+
+  const aiLeader = peloton.find((r) => !r.isUserTeam && r.teamRole === 'leader')!;
+  const aiDoms = peloton.filter((r) => !r.isUserTeam && r.team === aiLeader.team && r.teamRole === 'domestique');
+  const aiProtector = aiDoms[0];
+  const aiLeadout = aiDoms[1] ?? aiDoms[0];
+  aiProtector.stageJob = 'protect-leader';
+  aiLeadout.stageJob = 'go-for-win';
+  aiLeadout.archetype = 'rouleur';
+  aiLeadout.phenotype = 'Lead-out';
+
+  const resetAtDistToGo = (distToGoM: number) => {
+    const baseDist = 30000 - distToGoM;
+    peloton.forEach((r, idx) => {
+      r.distance = baseDist - idx * 0.4;
+      r.speed = 14.2;
+      r.power = Math.round(r.criticalPower * 1.0);
+      r.wPrimeBal = r.wPrimeMax;
+      r.targetRole = 'draft';
+      r.attackCooldown = 0;
+      r.chaseCooldown = 0;
+      r.sprintReactionDelay = undefined;
+      r.sprintReactionRolled = false;
+      r.hasFinished = false;
+      r.isBonked = false;
+      r.currentGradient = 0;
+      r.laneOffset = 0;
+    });
+  };
+
+  // 1) At 600m to go:
+  //    - Player protector under 'sit-in' sits in draft (never launches Early flyer)
+  //    - Player squad under 'chase' (Lead Out) still executes controlled lead-out pull
+  //    - AI lead-out/rouleur executes controlled lead-out pull while AI protector sits in draft
+  resetAtDistToGo(600);
+  playerLeader.distance = 29400;
+  playerProtector.distance = 29399;
+  aiLeader.distance = 29400;
+  aiProtector.distance = 29399;
+  aiLeadout.distance = 29401.5;
+  let groups = partitionPelotonGroups(peloton, []);
+
+  const p600SitIn = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(p600SitIn.role, 'draft', 'Player protector sits behind leader at 600m under sit-in');
+
+  const leadOutPilot = getLeadOutTrainRiders(playerLeader.team, peloton.filter((r) => groups[0].riderIds.includes(r.id)), 2)[0];
+  const p600LeadOut = updateAiRiderDecisions(leadOutPilot, peloton, groups, 0.2, 'chase', []);
+  assert.equal(p600LeadOut.role, 'pull', 'Player Lead Out pilot still delivers controlled lead-out at 600m');
+
+  const ai600Prot = updateAiRiderDecisions(aiProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(ai600Prot.role, 'draft', 'AI protector sits in at 600m');
+  const ai600Leadout = updateAiRiderDecisions(aiLeadout, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(ai600Leadout.role, 'pull', 'AI lead-out rider still executes controlled lead-out at 600m');
+
+  // 2) Inside 180m to go: BOTH player and AI domestiques NEVER trigger FULL SPRINT!
+  //    And if positioned ahead of their own leader, they actively ease power to let their leader win!
+  resetAtDistToGo(180);
+  playerLeader.distance = 29820;
+  playerProtector.distance = 29821.5; // 1.5m ahead of player
+  aiLeader.distance = 29820;
+  aiLeadout.distance = 29821.5; // 1.5m ahead of AI leader
+  aiProtector.distance = 29819; // behind AI leader
+  groups = partitionPelotonGroups(peloton, []);
+
+  const p180SitIn = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  const p180LeadOut = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'chase', []);
+  assert.equal(p180SitIn.role, 'draft', 'Player protector must never sprint past player at 180m');
+  assert.equal(p180LeadOut.role, 'draft', 'Player Lead Out rider peels off cleanly at 180m');
+  assert.ok(
+    p180SitIn.targetPower <= Math.round(playerProtector.criticalPower * 0.50),
+    `Ahead domestique must ease power to yield finish to leader (got ${p180SitIn.targetPower}W)`
+  );
+
+  const ai180Leadout = updateAiRiderDecisions(aiLeadout, peloton, groups, 0.2, 'sit-in', []);
+  const ai180Prot = updateAiRiderDecisions(aiProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(ai180Leadout.role, 'draft', 'AI lead-out peels off and never sprints past own leader at 180m');
+  assert.ok(ai180Leadout.targetPower <= Math.round(aiLeadout.criticalPower * 0.50));
+  assert.equal(ai180Prot.role, 'draft', 'AI protector sits behind own leader at 180m');
+
+  // 3) Physics finish verification: from 200m out with protector starting 1m AHEAD of player in a 2-man break,
+  //    player riding steady threshold/sprint crosses 30,000m strictly ahead of their protecting domestique!
+  const twoManBreak = [playerLeader, playerProtector];
+  playerLeader.distance = 29800;
+  playerLeader.speed = 13.5;
+  playerLeader.power = Math.round(playerLeader.criticalPower * 1.25);
+  playerLeader.targetRole = 'attack';
+  playerProtector.distance = 29801; // starts 1m ahead!
+  playerProtector.speed = 13.5;
+  playerProtector.power = Math.round(playerProtector.criticalPower * 1.0);
+  playerProtector.targetRole = 'draft';
+  playerProtector.wPrimeBal = playerProtector.wPrimeMax;
+
+  let breakGroups = partitionPelotonGroups(twoManBreak, []);
+  for (let tick = 0; tick < 180 && playerLeader.distance < 30000; tick++) {
+    const dt = 0.1;
+    for (const r of twoManBreak) {
+      r.draftBenefit = calculateRiderDraft(r, twoManBreak).draftBenefit;
+      r.currentGradient = 0;
+    }
+    breakGroups = partitionPelotonGroups(twoManBreak, breakGroups);
+    const dec = updateAiRiderDecisions(playerProtector, twoManBreak, breakGroups, dt, 'sit-in', []);
+    assert.notEqual(dec.role, 'attack', 'Domestique must never launch sprint against leader in final 200m');
+    playerProtector.targetRole = dec.role;
+    playerProtector.targetPower = dec.targetPower;
+    playerProtector.posture = dec.posture;
+    playerProtector.power += (playerProtector.targetPower - playerProtector.power) * Math.min(1, 3 * dt);
+    for (const r of twoManBreak) {
+      const phys = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: r.power,
+        totalMassKg: r.weightKg + r.bikeWeightKg,
+        gradient: 0,
+        cdaBase: r.cdaBase,
+        draftReduction: r.draftBenefit,
+        posture: r.posture,
+        dtSeconds: dt,
+      });
+      r.speed = phys.nextSpeedMps;
+      r.distance += phys.distanceTraveledMeters;
+    }
+  }
+  assert.ok(
+    playerLeader.distance > playerProtector.distance,
+    `Leader must cross finish line ahead of domestique (leader=${playerLeader.distance.toFixed(2)}m, dom=${playerProtector.distance.toFixed(2)}m)`
+  );
+
+  // 4) Freedom when no team leader is in the group (or when the same-group leader is bonked): domestique launches FULL SPRINT normally!
+  resetAtDistToGo(180);
+  for (const m of peloton) {
+    if (m.team === playerProtector.team && m.teamRole !== 'domestique') {
+      m.distance = 29500; // all team leaders 320m behind in another group
+    }
+  }
+  playerProtector.distance = 29820;
+  groups = partitionPelotonGroups(peloton, []);
+  const soloBreakSprint = updateAiRiderDecisions(playerProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(soloBreakSprint.role, 'attack', 'Domestique sprints freely for stage win when no team leader is in group');
+
+  resetAtDistToGo(180);
+  for (const m of peloton) {
+    if (m.team === aiProtector.team && m.teamRole !== 'domestique') {
+      m.isBonked = true; // team leaders cracked/bonked
+    }
+  }
+  aiLeader.distance = 29820;
+  aiProtector.distance = 29820.5;
+  groups = partitionPelotonGroups(peloton, []);
+  const bonkedLeaderSprint = updateAiRiderDecisions(aiProtector, peloton, groups, 0.2, 'sit-in', []);
+  assert.equal(bonkedLeaderSprint.role, 'attack', 'Domestique sprints freely when same-group leader is bonked');
+});
+
 
 
 

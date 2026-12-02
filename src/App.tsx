@@ -168,6 +168,12 @@ import {
   createInitialChassePatateSession,
   stepChassePatateSession,
 } from './game/chassePatate.ts';
+import { BaroudeurMeterHud } from './components/BaroudeurMeterHud.tsx';
+import {
+  BaroudeurSessionState,
+  createInitialBaroudeurSession,
+  stepBaroudeurSession,
+} from './game/baroudeur.ts';
 import { BreakawayCoopBanner } from './components/BreakawayCoopBanner.tsx';
 import {
   BreakawayCoopSessionState,
@@ -1521,6 +1527,12 @@ export default function App() {
   const chassePatateSessionRef = useRef<ChassePatateSessionState>(
     createInitialChassePatateSession()
   );
+  const [baroudeurSession, setBaroudeurSession] = useState<BaroudeurSessionState>(() =>
+    createInitialBaroudeurSession()
+  );
+  const baroudeurSessionRef = useRef<BaroudeurSessionState>(
+    createInitialBaroudeurSession()
+  );
 
   const pushSimCommentary = useCallback((item: RaceCommentary, syncState = false) => {
     simRef.current.commentary.push(item);
@@ -1655,6 +1667,9 @@ export default function App() {
       const resetChassePatate = createInitialChassePatateSession();
       chassePatateSessionRef.current = resetChassePatate;
       setChassePatateSession(resetChassePatate);
+      const resetBaroudeur = createInitialBaroudeurSession();
+      baroudeurSessionRef.current = resetBaroudeur;
+      setBaroudeurSession(resetBaroudeur);
       playerAttackAnnounceGateRef.current = createPlayerAttackAnnounceTracker();
 
       const sim = simRef.current;
@@ -4058,6 +4073,42 @@ export default function App() {
           } else if (nextChassePatate.visible !== prevChassePatate.visible) {
             setChassePatateSession({ ...nextChassePatate });
           }
+
+          const prevBaroudeur = baroudeurSessionRef.current;
+          const nextBaroudeur = stepBaroudeurSession(prevBaroudeur, {
+            player: simPlayerForCoop,
+            allRiders: riders,
+            groups,
+            isNeutralized: isNeutralizedNow,
+            isGroupRide: isGroupRideNow,
+            simDtSeconds: simDt,
+            realDtSeconds: stepPlan.subSteps > 0 ? realFrameDt / stepPlan.subSteps : 0,
+          });
+          baroudeurSessionRef.current = nextBaroudeur;
+          if (nextBaroudeur.justActivated || nextBaroudeur.justResolved) {
+            if (nextBaroudeur.radioMessage && simPlayerForCoop) {
+              pushSimCommentary(
+                {
+                  id: `baroudeur-${nextBaroudeur.justActivated ? 'start' : 'end'}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: simPlayerForCoop.distance / 1000,
+                  message: nextBaroudeur.radioMessage,
+                  importance: nextBaroudeur.radioImportance,
+                },
+                true
+              );
+            }
+            if (nextBaroudeur.justActivated) {
+              soundManager.playClick();
+            } else if (nextBaroudeur.outcome === 'won') {
+              soundManager.playAttackChime();
+            } else {
+              soundManager.playClick();
+            }
+            setBaroudeurSession({ ...nextBaroudeur });
+          } else if (nextBaroudeur.visible !== prevBaroudeur.visible) {
+            setBaroudeurSession({ ...nextBaroudeur });
+          }
           if (
             !isGroupRideNow &&
             simPlayerForCoop &&
@@ -5054,6 +5105,13 @@ export default function App() {
             }
             return { ...cur };
           });
+          setBaroudeurSession((prev) => {
+            const cur = baroudeurSessionRef.current;
+            if (!prev.visible && !cur.visible && prev.phase === cur.phase) {
+              return prev;
+            }
+            return { ...cur };
+          });
         }
       }
 
@@ -5545,7 +5603,13 @@ export default function App() {
                       onDismiss={handleDismissBreakawayCoopBanner}
                     />
 
-                    {chassePatateSession.visible ? (
+                    {chassePatateSession.visible && chassePatateSession.phase === 'active' ? (
+                      <ChassePatateMeterHud session={chassePatateSession} />
+                    ) : baroudeurSession.visible && baroudeurSession.phase === 'active' ? (
+                      <BaroudeurMeterHud session={baroudeurSession} />
+                    ) : baroudeurSession.visible ? (
+                      <BaroudeurMeterHud session={baroudeurSession} />
+                    ) : chassePatateSession.visible ? (
                       <ChassePatateMeterHud session={chassePatateSession} />
                     ) : (() => {
                       const activePlayerForMeter =
