@@ -7,13 +7,19 @@ import {
   CourseBanner,
   CourseRoute,
   CourseSector,
+  FarTerrainBand,
+  FarTerrainProfile,
   FinishPointsType,
   GpxTrackPoint,
   KomCategory,
+  MidLandCover,
+  MidTerrainBand,
   RoadsideTextureId,
   RouteTheme,
   StageRaceDefinition,
   StageRaceStage,
+  UrbanZone,
+  UrbanZoneDensity,
 } from './types.ts';
 import { normalizeFeedStationsKm } from './nutrition.ts';
 import { resolveDominantTheme } from './savedRoutes.ts';
@@ -95,6 +101,242 @@ function sanitizePortableBanners(
     .sort((a, b) => a.distanceKm - b.distanceKm);
 }
 
+function sanitizePortableUrbanZones(
+  zones: UrbanZone[] | undefined,
+  totalDistanceKm: number
+): UrbanZone[] | undefined {
+  if (!Array.isArray(zones)) return undefined;
+  const maxMeters = Math.max(100, Math.round(totalDistanceKm * 1000));
+  const cleaned: UrbanZone[] = [];
+
+  for (let i = 0; i < zones.length; i++) {
+    const z = zones[i];
+    if (!z || typeof z !== 'object') continue;
+    const rawStart = Number(z.startM);
+    const rawEnd = Number(z.endM);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue;
+
+    const startM = Math.round(Math.max(0, Math.min(maxMeters, rawStart)));
+    const endM = Math.round(Math.max(0, Math.min(maxMeters, rawEnd)));
+    if (endM <= startM) continue;
+
+    const density: UrbanZoneDensity =
+      z.density === 'village' || z.density === 'town' || z.density === 'city'
+        ? z.density
+        : 'town';
+    const name = typeof z.name === 'string' && z.name.trim() ? z.name.trim() : undefined;
+
+    cleaned.push({
+      startM,
+      endM,
+      density,
+      ...(name ? { name } : {}),
+    });
+  }
+
+  cleaned.sort((a, b) => (a.startM !== b.startM ? a.startM - b.startM : a.endM - b.endM));
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizePortableGeoPoints(
+  geoPoints: [number, number][] | undefined
+): [number, number][] | undefined {
+  if (!Array.isArray(geoPoints) || geoPoints.length === 0) return undefined;
+  const cleaned: [number, number][] = [];
+  for (let i = 0; i < geoPoints.length; i++) {
+    const pt = geoPoints[i];
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    const lat = Number(pt[0]);
+    const lon = Number(pt[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
+    cleaned.push([Math.round(lat * 1e5) / 1e5, Math.round(lon * 1e5) / 1e5]);
+  }
+  return cleaned.length >= 2 ? cleaned : undefined;
+}
+
+const VALID_MID_LAND_COVERS = new Set<MidLandCover>([
+  'forest',
+  'meadow',
+  'farmland',
+  'rock',
+  'snow',
+  'water',
+  'arid',
+]);
+
+function sanitizePortableMidTerrainBands(
+  rawBands: MidTerrainBand[] | undefined
+): MidTerrainBand[] | undefined {
+  if (!Array.isArray(rawBands) || rawBands.length === 0) return undefined;
+
+  const midBands: MidTerrainBand[] = [];
+  for (let bi = 0; bi < rawBands.length; bi++) {
+    const b = rawBands[bi];
+    if (!b || typeof b !== 'object') continue;
+    const offsetKm = Number(b.offsetKm);
+    if (!Number.isFinite(offsetKm) || offsetKm <= 0) continue;
+    if (
+      !Array.isArray(b.distM) ||
+      !Array.isArray(b.elevationsM) ||
+      !Array.isArray(b.roadElevM) ||
+      !Array.isArray(b.tintColors) ||
+      !Array.isArray(b.cover)
+    ) {
+      continue;
+    }
+    const len = Math.min(
+      b.distM.length,
+      b.elevationsM.length,
+      b.roadElevM.length,
+      b.tintColors.length,
+      b.cover.length
+    );
+    if (len < 2) continue;
+
+    const distM: number[] = [];
+    const elevationsM: number[] = [];
+    const roadElevM: number[] = [];
+    const tintColors: string[] = [];
+    const cover: MidLandCover[] = [];
+    let validBand = true;
+
+    for (let i = 0; i < len; i++) {
+      const d = Number(b.distM[i]);
+      const ele = Number(b.elevationsM[i]);
+      const rEle = Number(b.roadElevM[i]);
+      if (!Number.isFinite(d) || !Number.isFinite(ele) || !Number.isFinite(rEle)) {
+        validBand = false;
+        break;
+      }
+      const rawColor = typeof b.tintColors[i] === 'string' ? b.tintColors[i].trim() : '';
+      const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : '#687860';
+      const rawCover = b.cover[i] as MidLandCover;
+      const cleanCover: MidLandCover = VALID_MID_LAND_COVERS.has(rawCover) ? rawCover : 'meadow';
+
+      distM.push(Math.round(d * 10) / 10);
+      elevationsM.push(Math.round(ele * 10) / 10);
+      roadElevM.push(Math.round(rEle * 10) / 10);
+      tintColors.push(color);
+      cover.push(cleanCover);
+    }
+
+    if (validBand) {
+      midBands.push({
+        offsetKm: Math.round(offsetKm * 100) / 100,
+        distM,
+        elevationsM,
+        roadElevM,
+        tintColors,
+        cover,
+      });
+    }
+  }
+
+  if (midBands.length === 0) return undefined;
+  midBands.sort((a, b) => b.offsetKm - a.offsetKm);
+  return midBands;
+}
+
+function sanitizePortableFarTerrain(
+  profile: FarTerrainProfile | undefined
+): FarTerrainProfile | undefined {
+  if (!profile || typeof profile !== 'object') return undefined;
+  const sampleStepM = Number(profile.sampleStepM);
+  if (!Number.isFinite(sampleStepM) || sampleStepM <= 0) return undefined;
+  const lookSide: 1 | -1 = profile.lookSide === -1 ? -1 : 1;
+  if (!Array.isArray(profile.bands) || profile.bands.length === 0) return undefined;
+
+  const bands: FarTerrainBand[] = [];
+  for (let bi = 0; bi < profile.bands.length; bi++) {
+    const b = profile.bands[bi];
+    if (!b || typeof b !== 'object') continue;
+    const offsetKm = Number(b.offsetKm);
+    if (!Number.isFinite(offsetKm) || offsetKm <= 0) continue;
+    if (
+      !Array.isArray(b.elevationsM) ||
+      !Array.isArray(b.colors) ||
+      !Array.isArray(b.isWater)
+    ) {
+      continue;
+    }
+    const len = Math.min(b.elevationsM.length, b.colors.length, b.isWater.length);
+    if (len < 2) continue;
+
+    const elevationsM: number[] = [];
+    const colors: string[] = [];
+    const isWater: boolean[] = [];
+    let validBand = true;
+    for (let i = 0; i < len; i++) {
+      const ele = Number(b.elevationsM[i]);
+      if (!Number.isFinite(ele)) {
+        validBand = false;
+        break;
+      }
+      const rawColor = typeof b.colors[i] === 'string' ? b.colors[i].trim() : '';
+      const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : '#687860';
+      elevationsM.push(Math.round(ele * 10) / 10);
+      colors.push(color);
+      isWater.push(Boolean(b.isWater[i]));
+    }
+    if (validBand) {
+      bands.push({
+        offsetKm: Math.round(offsetKm * 100) / 100,
+        elevationsM,
+        colors,
+        isWater,
+      });
+    }
+  }
+
+  if (bands.length === 0) return undefined;
+  bands.sort((a, b) => b.offsetKm - a.offsetKm);
+
+  const sanitized: FarTerrainProfile = {
+    sampleStepM: Math.round(sampleStepM),
+    lookSide,
+    bands,
+  };
+
+  if (typeof profile.version === 'number' && Number.isFinite(profile.version)) {
+    sanitized.version = Math.round(profile.version);
+  }
+  if (typeof profile.startOffsetM === 'number' && Number.isFinite(profile.startOffsetM)) {
+    sanitized.startOffsetM = Math.round(profile.startOffsetM);
+  }
+  if (typeof profile.meanLat === 'number' && Number.isFinite(profile.meanLat)) {
+    sanitized.meanLat = Math.round(profile.meanLat * 10000) / 10000;
+  }
+  if (
+    typeof profile.midSampleStepM === 'number' &&
+    Number.isFinite(profile.midSampleStepM) &&
+    profile.midSampleStepM > 0
+  ) {
+    sanitized.midSampleStepM = Math.round(profile.midSampleStepM);
+  }
+  if (
+    typeof profile.midLeadInM === 'number' &&
+    Number.isFinite(profile.midLeadInM) &&
+    profile.midLeadInM >= 0
+  ) {
+    sanitized.midLeadInM = Math.round(profile.midLeadInM);
+  }
+  if (
+    typeof profile.midLeadOutM === 'number' &&
+    Number.isFinite(profile.midLeadOutM) &&
+    profile.midLeadOutM >= 0
+  ) {
+    sanitized.midLeadOutM = Math.round(profile.midLeadOutM);
+  }
+
+  const midBands = sanitizePortableMidTerrainBands(profile.midBands);
+  if (midBands) {
+    sanitized.midBands = midBands;
+  }
+
+  return sanitized;
+}
+
 /**
  * Prepares a CourseRoute for full-fidelity portable JSON export.
  * Preserves all custom road surfaces, themes, scenery overrides, laps, feed zones,
@@ -125,6 +367,9 @@ export function prepareFullCourseRouteForExport(route: CourseRoute): CourseRoute
 
   const dominantTheme = resolveDominantTheme(sectors, route.theme || 'classic');
   const banners = sanitizePortableBanners(route.banners, totalDistanceKm);
+  const urbanZones = sanitizePortableUrbanZones(route.urbanZones, totalDistanceKm);
+  const geoPoints = sanitizePortableGeoPoints(route.geoPoints);
+  const farTerrain = sanitizePortableFarTerrain(route.farTerrain);
   const feedStationsKm = Array.isArray(route.feedStationsKm)
     ? normalizeFeedStationsKm(route.feedStationsKm, totalDistanceKm)
     : undefined;
@@ -155,6 +400,24 @@ export function prepareFullCourseRouteForExport(route: CourseRoute): CourseRoute
     ...(route.isLoop !== undefined ? { isLoop: Boolean(route.isLoop) } : {}),
     ...(route.loopGapMeters !== undefined ? { loopGapMeters: Math.round(Number(route.loopGapMeters) || 0) } : {}),
   };
+
+  if (urbanZones !== undefined) {
+    exported.urbanZones = urbanZones;
+  } else {
+    delete exported.urbanZones;
+  }
+
+  if (geoPoints !== undefined) {
+    exported.geoPoints = geoPoints;
+  } else {
+    delete exported.geoPoints;
+  }
+
+  if (farTerrain !== undefined) {
+    exported.farTerrain = farTerrain;
+  } else {
+    delete exported.farTerrain;
+  }
 
   if (route.gpxProfile?.points && Array.isArray(route.gpxProfile.points) && route.gpxProfile.points.length > 0) {
     exported.gpxProfile = {

@@ -375,6 +375,46 @@ export interface GpxTrackPoint {
   cumulativeDistanceMeters: number;
 }
 
+export type UrbanZoneDensity = 'village' | 'town' | 'city';
+
+export interface UrbanZone {
+  startM: number;
+  endM: number;
+  density: UrbanZoneDensity;
+  name?: string;
+}
+
+export type MidLandCover = 'forest' | 'meadow' | 'farmland' | 'rock' | 'snow' | 'water' | 'arid';
+
+export interface MidTerrainBand {
+  offsetKm: number;           // 1.1, 0.45, 0.15
+  distM: number[];            // world-space distance from -midLeadInM to courseLen + midLeadOutM
+  elevationsM: number[];      // meters above sea level (NaN gaps interpolated, never 0m fallback)
+  roadElevM: number[];        // corresponding road elevation at each distM (extrapolated smoothly on wings)
+  tintColors: string[];       // heavily smoothed satellite RGB hex (3-5 sample box-smoothed to prevent striping)
+  cover: MidLandCover[];      // classified land cover per sample
+}
+
+export interface FarTerrainBand {
+  offsetKm: number;           // e.g. 2.5, 6, 14, 28
+  elevationsM: number[];      // meters above sea level per sample index
+  colors: string[];           // quantized hex RGB sampled from satellite imagery
+  isWater: boolean[];         // true for sea/lake samples
+}
+
+export interface FarTerrainProfile {
+  version?: number;           // schema version (3 = includes 25 km far wings + elevation-informed midBands)
+  startOffsetM?: number;      // negative meters before KM 0 (e.g. -25000)
+  sampleStepM: number;        // e.g. 250
+  lookSide: 1 | -1;           // chosen dominant scenic side
+  bands: FarTerrainBand[];    // ordered farthest -> nearest (28, 14, 6, 2.5)
+  meanLat?: number;           // average route latitude for regional treeline/snowline estimation
+  midSampleStepM?: number;    // 125
+  midLeadInM?: number;        // geographic lead-in wing in meters before KM 0 (e.g. 2000)
+  midLeadOutM?: number;       // geographic lead-out wing in meters past Finish (e.g. 2000)
+  midBands?: MidTerrainBand[];// ordered farthest -> nearest (1.1, 0.45, 0.15)
+}
+
 export type RaceClassification = 'stage-race' | 'classic';
 
 export interface CourseRoute {
@@ -397,6 +437,9 @@ export interface CourseRoute {
   roadsideTextureOverride?: RoadsideTextureId;
   feedStationsKm?: number[];    // Optional explicit feed station positions in km (sorted ascending)
   banners?: CourseBanner[];     // Placed KOM & Intermediate Sprint banners
+  urbanZones?: UrbanZone[];     // Optional populated stretches along the route (meters)
+  geoPoints?: [number, number][]; // Downsampled [lat, lon] spine (~every 250m) for far-terrain sampling
+  farTerrain?: FarTerrainProfile; // Optional real-world far-terrain elevation & satellite color strips
   finishPointsType?: FinishPointsType; // Points awarded at stage finish ('sprint' | 'kom' | 'neither')
   finishKomCategory?: KomCategory; // Category used when finishPointsType === 'kom'
   gpxUrl?: string;

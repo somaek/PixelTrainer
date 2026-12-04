@@ -203,3 +203,38 @@ test('filename builders and cross-format import fallbacks work cleanly', () => {
   assert.equal(wrappedTour.stages.length, 1);
   assert.equal(wrappedTour.stages[0].route?.name, 'Paris-Roubaix · Hell of the North');
 });
+
+test('urbanZones round-trip cleanly in portable route and stage-race JSON while preserving backwards compatibility', () => {
+  const legacyRoute = makeRichSampleRoute();
+  assert.equal(legacyRoute.urbanZones, undefined);
+  const restoredLegacy = parseCourseRouteFromJson(serializeCourseRouteToJson(legacyRoute));
+  assert.equal(restoredLegacy.urbanZones, undefined);
+
+  const routeWithUrban: CourseRoute = {
+    ...makeRichSampleRoute(),
+    urbanZones: [
+      { startM: 148500, endM: 155000, density: 'city', name: '  Roubaix  ' },
+      { startM: -50, endM: 1200, density: 'town', name: 'Compiègne' },
+      { startM: 58000, endM: 58800, density: 'village' },
+      // Invalid/degenerate entry should be filtered out on sanitize
+      { startM: 12000, endM: 11000, density: 'village' },
+    ],
+  };
+
+  const restored = parseCourseRouteFromJson(serializeCourseRouteToJson(routeWithUrban));
+  assert.deepEqual(restored.urbanZones, [
+    { startM: 0, endM: 1200, density: 'town', name: 'Compiègne' },
+    { startM: 58000, endM: 58800, density: 'village' },
+    { startM: 148500, endM: 150000, density: 'city', name: 'Roubaix' },
+  ]);
+
+  const tour: StageRaceDefinition = {
+    id: 'urban-tour',
+    name: 'Urban Test Tour',
+    description: 'Verifies urbanZones in stage race JSON',
+    stages: [{ id: 's1', stageNumber: 1, name: 'Stage 1', route: routeWithUrban }],
+  };
+  const restoredTour = parseStageRaceFromJson(serializeStageRaceToJson(tour));
+  assert.deepEqual(restoredTour.stages[0].route?.urbanZones, restored.urbanZones);
+});
+

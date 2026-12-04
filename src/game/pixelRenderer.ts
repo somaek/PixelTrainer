@@ -10,6 +10,7 @@ import {
   RouteTheme,
   RaceFinisher,
   NeutralPaceCarState,
+  FarTerrainProfile,
 } from './types.ts';
 import {
   getSectorAtDistance,
@@ -23,6 +24,13 @@ import {
 import { resolveCourseFeedStations } from './nutrition.ts';
 import { resolveRouteBanners, KOM_CATEGORY_LABELS, STAGE_RACE_JERSEY_META } from './stageRace.ts';
 import { drawCyclistV2 } from './cyclistRendererV2.ts';
+import { drawCourseBuildings } from './buildingRenderer.ts';
+import { drawRoadsideCrowds } from './crowdRenderer.ts';
+import { drawFarTerrainRidges, selectDistantFarBands } from './farTerrainRenderer.ts';
+import { drawMidTerrain, formatMidLayerToggleToast } from './midTerrainRenderer.ts';
+import { ensureFarTerrainForCourse, isValidFarTerrainProfile } from './farTerrainSampler.ts';
+
+export { formatMidLayerToggleToast };
 import {
   computeHorizonLayout,
   getGroundPalette,
@@ -909,6 +917,44 @@ export interface RenderContext {
   paceCar?: NeutralPaceCarState;
   neutralEndMeters?: number;
   useCyclistV2?: boolean;
+  useSatelliteFar?: boolean;
+  useProceduralMid?: boolean;
+}
+
+const farTerrainTriggeredRoutes = new Set<string>();
+
+/**
+ * Formats the corner toast message when toggling `B` so the user can see at a glance whether
+ * the active course is rendering cached satellite ridges (with band count) or falling back to `far-*.png`.
+ */
+export function formatFarLayerToggleToast(
+  useSatelliteFar: boolean,
+  route: CourseRoute | null | undefined = getActiveRoute()
+): string {
+  if (!useSatelliteFar) {
+    return 'Far: Static PNG';
+  }
+  const distantBands = route?.farTerrain?.bands
+    ? selectDistantFarBands(route.farTerrain.bands)
+    : [];
+  if (distantBands.length > 0) {
+    return `Far: Satellite Ridges (${distantBands.length} bands)`;
+  }
+  return 'Far: Satellite Ridges (fallback → Static PNG)';
+}
+
+/**
+ * Clears the cached `farTerrain` for `route` (defaulting to the active course) and re-samples it
+ * fresh in the background (`Shift+B` debug helper).
+ */
+export async function resampleActiveCourseFarTerrain(
+  route: CourseRoute | null | undefined = getActiveRoute()
+): Promise<FarTerrainProfile | null> {
+  if (!route) return null;
+  const triggerKey = route.id || route.name || 'active-route';
+  farTerrainTriggeredRoutes.delete(triggerKey);
+  delete route.farTerrain;
+  return ensureFarTerrainForCourse(route, { forceRefresh: true });
 }
 
 let smoothedElevRatio = 0;
@@ -1155,83 +1201,169 @@ export function renderRaceScene(renderCtx: RenderContext) {
   ctx.imageSmoothingEnabled = false;
   drawPixelSky(ctx, width, height, sceneryDistance, sceneBlend, smoothedElevRatio);
 
-  // 2. Parallax Mountain Peaks / Hills (0.05x scroll texture, soft feathered road-speed wipe across settings)
-  ctx.imageSmoothingEnabled = false;
-  drawParallaxMountains(
-    ctx,
-    width,
-    height,
-    sceneryDistance,
-    pixelsPerMeter,
-    sceneBlend,
-    horizon.farBottomY,
-    horizon.farRenderHeight,
-    visibleSpans,
-    bgFeatherHalf
-  );
-
-  // 2b. Subtle horizon feathering fog band right where the bottom of the Far Background meets the top of the Midground
-  if (sceneBlend.fromTheme === sceneBlend.toTheme || sceneBlend.blendT <= 0.001) {
-    drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.fromTheme, 1);
-  } else if (sceneBlend.blendT >= 0.999) {
-    drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.toTheme, 1);
-  } else {
-    drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.fromTheme, 1 - sceneBlend.blendT);
-    drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.toTheme, sceneBlend.blendT);
+  // Trigger background far-terrain sampling once if active course has geoPoints/GPX track points
+  // and does not yet have a valid v3 farTerrain profile with midBands
+  if (
+    activeRoute &&
+    !isValidFarTerrainProfile(activeRoute.farTerrain) &&
+    ((Array.isArray(activeRoute.geoPoints) && activeRoute.geoPoints.length >= 2) ||
+      (Array.isArray(activeRoute.gpxTrackPoints) && activeRoute.gpxTrackPoints.length >= 2))
+  ) {
+    const triggerKey = activeRoute.id || activeRoute.name || 'active-route';
+    if (!farTerrainTriggeredRoutes.has(triggerKey)) {
+      farTerrainTriggeredRoutes.add(triggerKey);
+      void ensureFarTerrainForCourse(activeRoute);
+    }
   }
 
-  // 3. Taller ~550px (~65% viewport) Midground Hills & Trees (0.20x scroll texture, soft feathered road-speed wipe)
+  // 2. Parallax Mountain Peaks / Hills:
+  // Render 16-bit procedural satellite ridges when enabled and available, falling back to static far-*.png
   ctx.imageSmoothingEnabled = false;
-  drawParallaxFoothills(
-    ctx,
-    width,
-    height,
-    sceneryDistance,
-    pixelsPerMeter,
-    sceneBlend,
-    horizon.midBottomY,
-    horizon.midRenderHeight,
-    visibleSpans,
-    bgFeatherHalf
+  const useSatelliteFar = renderCtx.useSatelliteFar ?? !activeRoute?.farLayerOverride;
+  const hasSatelliteFarData = Boolean(
+    activeRoute?.farTerrain &&
+      Array.isArray(activeRoute.farTerrain.bands) &&
+      activeRoute.farTerrain.bands.length > 0
   );
+  let drewSatelliteFar = false;
+  if (useSatelliteFar && hasSatelliteFarData && activeRoute?.farTerrain) {
+    const stopsFrom = getSkyStops(sceneBlend.fromTheme);
+    const stopsTo = getSkyStops(sceneBlend.toTheme);
+    const skyHorizonColorHex = lerpHexColor(stopsFrom[2], stopsTo[2], sceneBlend.blendT);
+    const activeTheme =
+      sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme;
+    const elevSpan = Math.max(0, elevBounds.maxElev - elevBounds.minElev);
+    const smoothedRiderElevation =
+      elevSpan > 0.1 ? elevBounds.minElev + smoothedElevRatio * elevSpan : cameraElevation;
 
-  // 3a. Unified 16-bit textured horizon meadow apron below mid.png (protects steep descents for ALL themes)
-  {
-    const apronY = horizon.horizonApronY;
-    const apronH = Math.max(0, height - apronY);
-    if (apronH > 0) {
-      const apronSpans = collapseSceneSpans(
-        visibleSpans,
-        (s) => `${s.roadsideTheme}:${s.theme}`
-      );
-      const scrollPx = computeParallaxLayerScrollPx(
-        sceneryDistance,
-        pixelsPerMeter,
-        PARALLAX_MID_SPEED_RATIO
-      );
-      drawFeatheredHorizontalSpans(
-        ctx,
-        width,
-        height,
-        apronSpans,
-        bgFeatherHalf,
-        (targetCtx, span) => {
-          const tiles = getCachedTerrainTiles(span.roadsideTheme, span.roadType);
-          const apronPattern = tiles
-            ? createScrolledPattern(targetCtx, tiles.apronTile, scrollPx, apronY)
-            : null;
-          const apronAtmo = getAtmosphericPerspectiveStyle(span.theme);
-          targetCtx.save();
-          targetCtx.imageSmoothingEnabled = false;
-          targetCtx.fillStyle = apronPattern || getGroundPalette(span.roadsideTheme).meadowApron;
-          targetCtx.fillRect(0, apronY, width, apronH);
-          // Match midground's subtle atmospheric wash so vibrant foreground grass verge pops cleanly in front
-          targetCtx.fillStyle = apronAtmo.midHazeRgba;
-          targetCtx.fillRect(0, apronY, width, apronH);
-          targetCtx.restore();
-        },
-        { top: apronY, bottom: height }
-      );
+    drewSatelliteFar = drawFarTerrainRidges({
+      ctx,
+      width,
+      height,
+      farTerrain: activeRoute.farTerrain,
+      cameraDistanceMeters: cameraDistance,
+      sceneryDistanceMeters: sceneryDistance,
+      riderElevationMeters: smoothedRiderElevation,
+      courseBaseElevationMeters: elevBounds.minElev,
+      activeTheme,
+      skyHorizonColorHex,
+      farTopY: horizon.farTopY,
+      farRenderHeight: horizon.farRenderHeight,
+      farBottomY: horizon.farBottomY,
+      midTopY: horizon.midTopY,
+      midRenderHeight: horizon.midRenderHeight,
+      midBottomY: horizon.midBottomY,
+    });
+  }
+  if (!drewSatelliteFar) {
+    drawParallaxMountains(
+      ctx,
+      width,
+      height,
+      sceneryDistance,
+      pixelsPerMeter,
+      sceneBlend,
+      horizon.farBottomY,
+      horizon.farRenderHeight,
+      visibleSpans,
+      bgFeatherHalf
+    );
+
+    // 2b. Subtle horizon feathering fog band for static far-*.png only
+    // (Satellite ridges already use a per-band base gradient fading ~25% toward the horizon sky color)
+    if (sceneBlend.fromTheme === sceneBlend.toTheme || sceneBlend.blendT <= 0.001) {
+      drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.fromTheme, 1);
+    } else if (sceneBlend.blendT >= 0.999) {
+      drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.toTheme, 1);
+    } else {
+      drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.fromTheme, 1 - sceneBlend.blendT);
+      drawAtmosphericHorizonMist(ctx, width, horizon, sceneBlend.toTheme, sceneBlend.blendT);
+    }
+  }
+
+  // 3. Midground Hills & Trees:
+  // Render procedural 16-bit DEM midground when enabled, falling back to static mid-*.png only when toggled off
+  ctx.imageSmoothingEnabled = false;
+  const useProceduralMid = renderCtx.useProceduralMid ?? !activeRoute?.midLayerOverride;
+  let drewProceduralMid = false;
+  if (useProceduralMid) {
+    const stopsFrom = getSkyStops(sceneBlend.fromTheme);
+    const stopsTo = getSkyStops(sceneBlend.toTheme);
+    const skyHorizonColorHex = lerpHexColor(stopsFrom[2], stopsTo[2], sceneBlend.blendT);
+    const activeTheme =
+      sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme;
+
+    drewProceduralMid = drawMidTerrain({
+      ctx,
+      width,
+      height,
+      farTerrain: activeRoute?.farTerrain,
+      course: activeRoute,
+      urbanZones: activeRoute?.urbanZones,
+      sceneryScrollMultiplier: scrollMultiplier,
+      getRoadElevationAtDistM: getElevationAtDistance,
+      cameraDistanceMeters: cameraDistance,
+      sceneryDistanceMeters: sceneryDistance,
+      activeTheme,
+      skyHorizonColorHex,
+      flatVergeTopY: horizon.flatVergeTopY,
+      midTopY: horizon.midTopY,
+      midBottomY: horizon.midBottomY,
+    });
+  }
+
+  if (!drewProceduralMid) {
+    drawParallaxFoothills(
+      ctx,
+      width,
+      height,
+      sceneryDistance,
+      pixelsPerMeter,
+      sceneBlend,
+      horizon.midBottomY,
+      horizon.midRenderHeight,
+      visibleSpans,
+      bgFeatherHalf
+    );
+
+    // 3a. Unified 16-bit textured horizon meadow apron below mid.png (protects steep descents for ALL themes)
+    {
+      const apronY = horizon.horizonApronY;
+      const apronH = Math.max(0, height - apronY);
+      if (apronH > 0) {
+        const apronSpans = collapseSceneSpans(
+          visibleSpans,
+          (s) => `${s.roadsideTheme}:${s.theme}`
+        );
+        const scrollPx = computeParallaxLayerScrollPx(
+          sceneryDistance,
+          pixelsPerMeter,
+          PARALLAX_MID_SPEED_RATIO
+        );
+        drawFeatheredHorizontalSpans(
+          ctx,
+          width,
+          height,
+          apronSpans,
+          bgFeatherHalf,
+          (targetCtx, span) => {
+            const tiles = getCachedTerrainTiles(span.roadsideTheme, span.roadType);
+            const apronPattern = tiles
+              ? createScrolledPattern(targetCtx, tiles.apronTile, scrollPx, apronY)
+              : null;
+            const apronAtmo = getAtmosphericPerspectiveStyle(span.theme);
+            targetCtx.save();
+            targetCtx.imageSmoothingEnabled = false;
+            targetCtx.fillStyle = apronPattern || getGroundPalette(span.roadsideTheme).meadowApron;
+            targetCtx.fillRect(0, apronY, width, apronH);
+            // Match midground's subtle atmospheric wash so vibrant foreground grass verge pops cleanly in front
+            targetCtx.fillStyle = apronAtmo.midHazeRgba;
+            targetCtx.fillRect(0, apronY, width, apronH);
+            targetCtx.restore();
+          },
+          { top: apronY, bottom: height }
+        );
+      }
     }
   }
 
@@ -1259,7 +1391,30 @@ export function renderRaceScene(renderCtx: RenderContext) {
     return baseRoadY - scaledDisplacement;
   };
 
-  // 4. Undulating Full Course Road Surface, Textured Verge, Embankment, Gravel Shoulders, Seams, Props & Spectators
+  // 3c. Deterministic Village/Town/City Architecture along far verge (strictly AFTER mid-*.png, BEFORE road verge/crowds/riders)
+  const getRoadVergeY = (screenX: number): number => {
+    const roadDist = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    return getRoadCenterY(roadDist) - roadThickness * 0.5 - horizon.upperVergeHeight;
+  };
+  drawCourseBuildings({
+    ctx,
+    width,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    zoom,
+    roadThickness,
+    upperVergeHeight: horizon.upperVergeHeight,
+    getRoadCenterY,
+    getRoadVergeY,
+    course: activeRoute,
+    activeTheme: sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme,
+    sceneryScrollMultiplier: scrollMultiplier,
+    finishDistanceMeters: finishDistance,
+    urbanZones: activeRoute?.urbanZones,
+  });
+
+  // 4. Undulating Full Course Road Surface, Textured Verge, Embankment, Gravel Shoulders, Seams & Props
   drawUndulatingRoad(
     ctx,
     width,
@@ -1278,10 +1433,29 @@ export function renderRaceScene(renderCtx: RenderContext) {
     roadFeatherHalf
   );
 
-  // 5. Road Arches (KM 0, KOM, Flamme Rouge, 500m, Proper Finish Line Gantry)
+  // 4b. Deterministic Course Roadside Crowds & Finish/Sprint Barriers along far roadside verge (behind arches & riders)
   const isGroupRide = riders.some((r) => r.raceMode === 'group-ride');
   const resolvedNeutralEnd =
     renderCtx.neutralEndMeters ?? renderCtx.paceCar?.neutralEndMeters ?? 0;
+  drawRoadsideCrowds({
+    ctx,
+    width,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    zoom,
+    roadThickness,
+    getRoadCenterY,
+    course: activeRoute,
+    isGroupRide,
+    neutralEndMeters: resolvedNeutralEnd,
+    finishDistanceMeters: finishDistance,
+    sceneryScrollMultiplier: scrollMultiplier,
+    riders,
+    urbanZones: activeRoute?.urbanZones,
+  });
+
+  // 5. Road Arches (KM 0, KOM, Flamme Rouge, 500m, Proper Finish Line Gantry)
   drawRoadArches(
     ctx,
     width,
@@ -3119,7 +3293,7 @@ function drawUndulatingRoad(
   upperVergeHeight: number,
   getRoadCenterY: (dist: number) => number,
   blend: SceneBlendState,
-  finishDistance: number,
+  _finishDistance: number,
   sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER,
   visibleSpansInput?: VisibleSceneSpan[],
   groundFeatherHalf: number = 24,
@@ -3377,7 +3551,7 @@ function drawUndulatingRoad(
     );
   }
 
-  // 6. Roadside 16-bit shaded props & cheering spectators — assigned whole-sprite by world boundary
+  // 6. Roadside 16-bit shaded props — assigned whole-sprite by world boundary (spectators rendered via crowdRenderer)
   if (roadsideSpans.length === 1) {
     const roadsideKey = resolveRoadsidePaletteKey(roadsideSpans[0].roadsideTheme);
     drawRoadsidePropsForThemeKey(
@@ -3391,19 +3565,6 @@ function drawUndulatingRoad(
       roadThickness,
       upperVergeHeight,
       roadsideKey
-    );
-    drawSpectatorsOnVerge(
-      ctx,
-      width,
-      cameraDistance,
-      sceneryDistance,
-      cameraX,
-      pixelsPerMeter,
-      getRoadCenterY,
-      roadThickness,
-      roadsideKey,
-      finishDistance,
-      sceneryScrollMultiplier
     );
   } else {
     for (let i = 0; i < roadsideSpans.length; i++) {
@@ -3422,21 +3583,6 @@ function drawUndulatingRoad(
         upperVergeHeight,
         roadsideKey,
         xRange
-      );
-      drawSpectatorsOnVerge(
-        ctx,
-        width,
-        cameraDistance,
-        sceneryDistance,
-        cameraX,
-        pixelsPerMeter,
-        getRoadCenterY,
-        roadThickness,
-        roadsideKey,
-        finishDistance,
-        sceneryScrollMultiplier,
-        xRange,
-        i === roadsideSpans.length - 1
       );
     }
   }
@@ -4555,295 +4701,6 @@ function drawMiddleEastRoadsideProps(
       drawShearedAtSlope(ctx, screenX + 14, roadTopY - 19, slope, () => {
         drawDesertRedRockBoulder(ctx, 0, 0, seed + 1);
       });
-    }
-  }
-}
-
-function drawSinglePixelFan(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  roadTopY: number,
-  specSeed: number,
-  theme: RouteTheme,
-  withFlag: boolean,
-  wavePhase: number
-) {
-  const rx = Math.round(x);
-  const footY = Math.round(roadTopY - 6);
-
-  // Ground contact shadow right under boots so spectator is firmly planted in the verge
-  drawGroundContactShadow(ctx, rx + 5, footY, 13, 4);
-
-  const shirtPalettes = [
-    { main: '#dc2626', hi: '#f87171', sh: '#991b1b' },
-    { main: '#2563eb', hi: '#60a5fa', sh: '#1e3a8a' },
-    { main: '#16a34a', hi: '#4ade80', sh: '#14532d' },
-    { main: '#eab308', hi: '#fef08a', sh: '#a16207' },
-    { main: '#f8fafc', hi: '#ffffff', sh: '#cbd5e1' },
-  ];
-  const shirt = shirtPalettes[specSeed % shirtPalettes.length];
-  const skin = specSeed % 4 === 0 ? '#f1c29b' : '#fed7aa';
-  const hair = specSeed % 3 === 0 ? '#1e293b' : specSeed % 3 === 1 ? '#78350f' : '#d97706';
-
-  // Boots & shaded trousers
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(rx + 1, footY - 2, 3, 2);
-  ctx.fillRect(rx + 6, footY - 2, 3, 2);
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(rx + 1, footY - 8, 3, 6);
-  ctx.fillRect(rx + 6, footY - 8, 3, 6);
-  ctx.fillStyle = '#334155';
-  ctx.fillRect(rx + 1, footY - 8, 1, 5);
-  ctx.fillRect(rx + 6, footY - 8, 1, 5);
-
-  // Shaded torso/jersey with dark pixel outline
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(rx - 1, footY - 18, 12, 11);
-  ctx.fillStyle = shirt.main;
-  ctx.fillRect(rx, footY - 17, 10, 9);
-  ctx.fillStyle = shirt.hi;
-  ctx.fillRect(rx + 1, footY - 17, 4, 8);
-  ctx.fillStyle = shirt.sh;
-  ctx.fillRect(rx + 7, footY - 17, 3, 9);
-
-  // Head & hair / cycling cap
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(rx + 1, footY - 25, 8, 8);
-  ctx.fillStyle = skin;
-  ctx.fillRect(rx + 2, footY - 24, 6, 6);
-  ctx.fillStyle = hair;
-  ctx.fillRect(rx + 2, footY - 25, 6, 2);
-
-  // Thematic headwear
-  if (theme === 'alpine' || theme === 'france') {
-    ctx.fillStyle = theme === 'france' && specSeed % 2 === 0 ? '#facc15' : '#ffffff';
-    ctx.fillRect(rx + 1, footY - 26, 8, 3);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(rx + 3, footY - 25, 2, 2);
-  } else if (theme === 'coastal') {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(rx + 3, footY - 22, 4, 2);
-  } else if (theme === 'middleeast') {
-    if (specSeed % 2 === 0) {
-      // Traditional white & red desert sun headscarf (ghutra/keffiyeh) with dark agal band
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(rx + 1, footY - 26, 8, 5);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(rx + 2, footY - 25, 2, 1);
-      ctx.fillRect(rx + 6, footY - 25, 2, 1);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(rx + 1, footY - 26, 8, 1);
-    } else {
-      // Sun cap & shades
-      ctx.fillStyle = '#fef3c7';
-      ctx.fillRect(rx + 1, footY - 26, 8, 2);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(rx + 3, footY - 22, 4, 2);
-    }
-  } else if (theme === 'desert') {
-    // Sun cap & shades suited to both Arizona & Middle East desert racing
-    ctx.fillStyle = specSeed % 2 === 0 ? '#fef3c7' : '#f8fafc';
-    ctx.fillRect(rx + 1, footY - 26, 8, 2);
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(rx + 3, footY - 22, 4, 2);
-  }
-
-  // Cheering arm (bobbing subtly with wavePhase)
-  const armLift = wavePhase ? 1 : 0;
-  ctx.fillStyle = skin;
-  ctx.fillRect(rx - 2, footY - 21 - armLift, 3, 6);
-  if (!withFlag) {
-    // Second raised cheering arm for non-flag spectator in a fan pair
-    ctx.fillRect(rx + 9, footY - 22 + armLift, 3, 6);
-    return;
-  }
-
-  // Flagpole + fluttering 16-bit flag
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillRect(rx - 4, footY - 31 - armLift, 2, 15);
-  const fy = footY - 31 - armLift;
-  const ripple = wavePhase ? 1 : 0;
-
-  if (theme === 'roubaix') {
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(rx - 13, fy, 9, 6);
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(rx - 10, fy + 2, 3, 3);
-  } else if (theme === 'kyushu') {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(rx - 13, fy, 9, 6);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(rx - 10, fy + 1, 3, 4);
-  } else if (theme === 'gyeongnam') {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(rx - 13, fy, 9, 6);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(rx - 10, fy + 1, 3, 2);
-    ctx.fillStyle = '#1d4ed8';
-    ctx.fillRect(rx - 10, fy + 3, 3, 2);
-  } else if (theme === 'croatia') {
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(rx - 13, fy, 9, 2);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(rx - 13, fy + 2, 9, 2);
-    ctx.fillStyle = '#1d4ed8';
-    ctx.fillRect(rx - 13, fy + 4, 9, 2);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(rx - 10, fy + 1, 3, 3);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(rx - 9, fy + 2, 1, 1);
-  } else if (theme === 'poyang') {
-    ctx.fillStyle = '#de2910';
-    ctx.fillRect(rx - 13, fy, 9, 6);
-    ctx.fillStyle = '#ffde00';
-    ctx.fillRect(rx - 12, fy + 1, 2, 2);
-    ctx.fillRect(rx - 9, fy + 1, 1, 1);
-    ctx.fillRect(rx - 9, fy + 3, 1, 1);
-  } else if (theme === 'poland') {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(rx - 13, fy + ripple, 4, 3);
-    ctx.fillRect(rx - 9, fy, 5, 3);
-    ctx.fillStyle = '#dc143c';
-    ctx.fillRect(rx - 13, fy + 3 + ripple, 4, 3);
-    ctx.fillRect(rx - 9, fy + 3, 5, 3);
-  } else if (theme === 'france') {
-    if (specSeed % 3 === 0) {
-      ctx.fillStyle = '#facc15';
-      ctx.fillRect(rx - 13, fy + ripple, 4, 6);
-      ctx.fillRect(rx - 9, fy, 5, 6);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(rx - 10, fy + 2, 3, 2);
-    } else {
-      ctx.fillStyle = '#1d4ed8';
-      ctx.fillRect(rx - 13, fy + ripple, 3, 6);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(rx - 10, fy, 3, 6);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(rx - 7, fy, 3, 6);
-    }
-  } else if (theme === 'middleeast') {
-    if (specSeed % 3 === 0) {
-      // UAE flag motif (vertical red bar + green/white/black stripes)
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(rx - 13, fy + ripple, 3, 6);
-      ctx.fillStyle = '#16a34a';
-      ctx.fillRect(rx - 10, fy, 6, 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(rx - 10, fy + 2, 6, 2);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(rx - 10, fy + 4, 6, 2);
-    } else if (specSeed % 3 === 1) {
-      // Saudi green banner with crisp white emblem line
-      ctx.fillStyle = '#15803d';
-      ctx.fillRect(rx - 13, fy + ripple, 4, 6);
-      ctx.fillRect(rx - 9, fy, 5, 6);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(rx - 11, fy + 2, 5, 2);
-    } else {
-      // Oman red/white/green motif
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(rx - 13, fy + ripple, 3, 6);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(rx - 10, fy, 6, 2);
-      ctx.fillStyle = '#dc2626';
-      ctx.fillRect(rx - 10, fy + 2, 6, 2);
-      ctx.fillStyle = '#16a34a';
-      ctx.fillRect(rx - 10, fy + 4, 6, 2);
-    }
-  } else {
-    ctx.fillStyle = specSeed % 2 === 0 ? '#facc15' : '#ef4444';
-    ctx.fillRect(rx - 13, fy + ripple, 4, 6);
-    ctx.fillRect(rx - 9, fy, 5, 6);
-  }
-}
-
-function drawSpectatorsOnVerge(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  cameraDistance: number,
-  sceneryDistance: number,
-  cameraX: number,
-  pixelsPerMeter: number,
-  getRoadCenterY: (dist: number) => number,
-  roadThickness: number,
-  theme: RouteTheme,
-  finishDistance: number,
-  sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER,
-  xRange?: HorizontalRange,
-  drawFinishBarriers: boolean = true
-) {
-  const spacingMeters = 18;
-  const startDist =
-    Math.floor((sceneryDistance - (cameraX + 60) / pixelsPerMeter) / spacingMeters) * spacingMeters;
-  const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
-  const animBeat = Math.floor(sceneryDistance * 0.45) % 2;
-
-  for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
-    if (screenX < -36 || screenX > width + 36) continue;
-    if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
-
-    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
-    const yCenter = getRoadCenterY(realD);
-    const roadTopY = yCenter - roadThickness / 2;
-    const specSeed = Math.abs(Math.round(d / spacingMeters));
-    const wavePhase = (animBeat + specSeed) % 2;
-
-    drawSinglePixelFan(ctx, screenX, roadTopY, specSeed, theme, true, wavePhase);
-
-    // Occasional cheering companion standing right beside the flag-waver for organic roadside crowds
-    if (specSeed % 2 === 0) {
-      drawSinglePixelFan(ctx, screenX + 14, roadTopY - 2, specSeed + 3, theme, false, 1 - wavePhase);
-    }
-  }
-
-  // Crowd barriers in final 250m before finish line
-  if (drawFinishBarriers && finishDistance > 500) {
-    const barrierStart = finishDistance - 250;
-    const barrierEnd = finishDistance + 80;
-    const bStartScreenX = computeBannerScreenX(
-      barrierStart,
-      cameraDistance,
-      cameraX,
-      pixelsPerMeter,
-      sceneryScrollMultiplier
-    );
-    const bEndScreenX = computeBannerScreenX(
-      barrierEnd,
-      cameraDistance,
-      cameraX,
-      pixelsPerMeter,
-      sceneryScrollMultiplier
-    );
-
-    if (bEndScreenX > -40 && bStartScreenX < width + 40) {
-      const effectiveScroll = Math.max(0.25, sceneryScrollMultiplier);
-      const barrierSpacingMeters = 8 / effectiveScroll;
-      const visibleMinD = cameraDistance - (cameraX + 40) / (pixelsPerMeter * effectiveScroll);
-      const visibleMaxD = cameraDistance + (width - cameraX + 40) / (pixelsPerMeter * effectiveScroll);
-      const stepsFromStart = Math.max(0, Math.floor((visibleMinD - barrierStart) / barrierSpacingMeters));
-      const loopStart = barrierStart + stepsFromStart * barrierSpacingMeters;
-      const loopEnd = Math.min(barrierEnd, visibleMaxD);
-      for (let d = loopStart; d <= loopEnd; d += barrierSpacingMeters) {
-        const sx = computeBannerScreenX(
-          d,
-          cameraDistance,
-          cameraX,
-          pixelsPerMeter,
-          sceneryScrollMultiplier
-        );
-        const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
-        const cy = getRoadCenterY(realD);
-        const ty = cy - roadThickness / 2;
-        // Metal barrier rail
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillRect(sx, ty - 14, 8, 2);
-        ctx.fillRect(sx + 3, ty - 14, 2, 14);
-        // Tour sponsor banner hanging on barrier
-        const colorIdx = Math.floor(Math.round((d - barrierStart) / barrierSpacingMeters) / 2);
-        ctx.fillStyle = Math.abs(colorIdx) % 2 === 0 ? '#f59e0b' : '#dc2626';
-        ctx.fillRect(sx, ty - 12, 8, 8);
-      }
     }
   }
 }

@@ -3,14 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CourseRoute, CourseSector, GeoCoord, RaceClassification } from './types.ts';
+import {
+  CourseRoute,
+  CourseSector,
+  GeoCoord,
+  RaceClassification,
+  RouteTheme,
+  SceneryPresetId,
+  UrbanZone,
+  UrbanZoneDensity,
+} from './types.ts';
 import { GpxParsedTrack, haversineDistanceMeters } from './gpxParser.ts';
 import { StorageLike } from './savedRoutes.ts';
 import { appHeavyStorage } from './appStorage.ts';
+import { triggerBackgroundFarTerrainSampling } from './farTerrainSampler.ts';
 
 export const OSM_PLACE_CACHE_KEY = 'velopixel_osm_place_cache_v1';
+export const OSM_URBAN_ZONES_CACHE_KEY = 'velopixel_osm_urban_zones_cache_v1';
 const OSM_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const OSM_MIN_INTERVAL_MS = 1100; // Respect Nominatim 1 req/sec rate limit
+const URBAN_ZONE_MERGE_GAP_M = 350;
+const URBAN_ZONE_MIN_LENGTH_M = 250;
 
 export interface RouteLocationMetadata {
   startLocation: string;
@@ -27,6 +40,8 @@ export interface RouteLocationMetadata {
   startRegion?: string;
   /** Optional county / sub-region from start-point reverse geocoding (e.g. 'Siena') */
   startCounty?: string;
+  /** Populated village/town/city stretches detected along the route via OSM */
+  urbanZones?: UrbanZone[];
   source: 'osm' | 'gpx-fallback';
 }
 
@@ -715,14 +730,443 @@ async function fetchOverpassFinishFeature(
   return null;
 }
 
+export interface RouteTrackPointInput {
+  lat: number;
+  lon: number;
+  cumulativeDistanceMeters?: number;
+  distanceKm?: number;
+}
+
+export interface NormalizedTrackSample {
+  lat: number;
+  lon: number;
+  distanceMeters: number;
+}
+
+interface CachedUrbanZonesEntry {
+  zones: UrbanZone[];
+  ts: number;
+}
+
+const URBAN_DENSITY_RANK: Record<UrbanZoneDensity, number> = {
+  village: 1,
+  town: 2,
+  city: 3,
+};
+
+function readUrbanZonesCache(storageArg?: StorageLike | null): Record<string, CachedUrbanZonesEntry> {
+  const storage = storageArg ?? appHeavyStorage;
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(OSM_URBAN_ZONES_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, CachedUrbanZonesEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeUrbanZonesCache(
+  cache: Record<string, CachedUrbanZonesEntry>,
+  storageArg?: StorageLike | null
+): void {
+  const storage = storageArg ?? appHeavyStorage;
+  if (!storage) return;
+  try {
+    const keys = Object.keys(cache);
+    if (keys.length > 80) {
+      keys
+        .sort((a, b) => (cache[a]?.ts || 0) - (cache[b]?.ts || 0))
+        .slice(0, keys.length - 80)
+        .forEach((k) => delete cache[k]);
+    }
+    storage.setItem(OSM_URBAN_ZONES_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 /**
- * Resolves nearest Start Town and Finish Town or Mountain Pass/Summit via OpenStreetMap
- * (with persistent coordinate caching + polite rate-limiting), falling back cleanly to GPX metadata.
+ * Normalizes GPX track points into cumulative-distance samples and downsamples evenly
+ * to `maxSamples` vertices (always preserving start and finish).
+ */
+export function simplifyTrackPointsForUrbanLookup(
+  trackPoints: ReadonlyArray<RouteTrackPointInput>,
+  maxSamples: number = 32
+): NormalizedTrackSample[] {
+  if (!Array.isArray(trackPoints) || trackPoints.length === 0) return [];
+
+  const normalized: NormalizedTrackSample[] = [];
+  let runningDist = 0;
+  let prevLat: number | null = null;
+  let prevLon: number | null = null;
+
+  for (let i = 0; i < trackPoints.length; i++) {
+    const pt = trackPoints[i];
+    if (!pt || !Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
+    let distM: number;
+    if (typeof pt.cumulativeDistanceMeters === 'number' && Number.isFinite(pt.cumulativeDistanceMeters)) {
+      distM = pt.cumulativeDistanceMeters;
+    } else if (typeof pt.distanceKm === 'number' && Number.isFinite(pt.distanceKm)) {
+      distM = pt.distanceKm * 1000;
+    } else {
+      if (prevLat !== null && prevLon !== null) {
+        runningDist += haversineDistanceMeters(prevLat, prevLon, pt.lat, pt.lon);
+      }
+      distM = runningDist;
+    }
+    prevLat = pt.lat;
+    prevLon = pt.lon;
+    runningDist = distM;
+    normalized.push({ lat: pt.lat, lon: pt.lon, distanceMeters: distM });
+  }
+
+  if (normalized.length <= maxSamples || maxSamples < 2) {
+    return normalized;
+  }
+
+  const totalDist = normalized[normalized.length - 1].distanceMeters;
+  const sampled: NormalizedTrackSample[] = [normalized[0]];
+  if (totalDist > 0) {
+    const stepM = totalDist / (maxSamples - 1);
+    let targetM = stepM;
+    for (let i = 1; i < normalized.length - 1 && sampled.length < maxSamples - 1; i++) {
+      if (normalized[i].distanceMeters >= targetM) {
+        sampled.push(normalized[i]);
+        targetM = normalized[i].distanceMeters + stepM;
+      }
+    }
+  } else {
+    const stepIdx = (normalized.length - 1) / (maxSamples - 1);
+    for (let k = 1; k < maxSamples - 1; k++) {
+      sampled.push(normalized[Math.round(k * stepIdx)]);
+    }
+  }
+  sampled.push(normalized[normalized.length - 1]);
+  return sampled;
+}
+
+/**
+ * Merges nearby urban detections (within `mergeGapMeters`, default 350m) into clean contiguous
+ * `UrbanZone` spans, enforcing a minimum span length (`minLengthMeters`, default 250m) and
+ * preserving the highest density and cleanest settlement name.
+ */
+export function mergeUrbanZoneSpans(
+  rawSpans: ReadonlyArray<UrbanZone>,
+  totalDistanceMeters: number,
+  options: { mergeGapMeters?: number; minLengthMeters?: number } = {}
+): UrbanZone[] {
+  const maxM = Math.max(100, Math.round(totalDistanceMeters));
+  const mergeGapM = options.mergeGapMeters ?? URBAN_ZONE_MERGE_GAP_M;
+  const minLengthM = Math.min(maxM, options.minLengthMeters ?? URBAN_ZONE_MIN_LENGTH_M);
+
+  const valid: UrbanZone[] = [];
+  for (let i = 0; i < rawSpans.length; i++) {
+    const z = rawSpans[i];
+    if (!z || !Number.isFinite(z.startM) || !Number.isFinite(z.endM)) continue;
+    const startM = Math.max(0, Math.min(maxM, z.startM));
+    const endM = Math.max(0, Math.min(maxM, z.endM));
+    if (endM <= startM) continue;
+    valid.push({
+      startM,
+      endM,
+      density: z.density,
+      ...(z.name && z.name.trim() ? { name: z.name.trim() } : {}),
+    });
+  }
+
+  if (valid.length === 0) return [];
+
+  const mergePass = (items: UrbanZone[], gapM: number): UrbanZone[] => {
+    items.sort((a, b) => (a.startM !== b.startM ? a.startM - b.startM : a.endM - b.endM));
+    const merged: UrbanZone[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const cur = items[i];
+      const prev = merged[merged.length - 1];
+      if (prev && cur.startM <= prev.endM + gapM) {
+        const prevRank = URBAN_DENSITY_RANK[prev.density];
+        const curRank = URBAN_DENSITY_RANK[cur.density];
+        prev.endM = Math.max(prev.endM, cur.endM);
+        if (curRank > prevRank) {
+          prev.density = cur.density;
+          if (cur.name) prev.name = cur.name;
+        } else if (!prev.name && cur.name) {
+          prev.name = cur.name;
+        }
+      } else {
+        merged.push({ ...cur });
+      }
+    }
+    return merged;
+  };
+
+  let merged = mergePass(valid, mergeGapM);
+
+  // Enforce minimum span length (~250m) centered on short detections, then re-merge only if spans touch/overlap
+  let expandedAny = false;
+  for (let i = 0; i < merged.length; i++) {
+    const z = merged[i];
+    const len = z.endM - z.startM;
+    if (len < minLengthM) {
+      const mid = (z.startM + z.endM) * 0.5;
+      let startM = mid - minLengthM * 0.5;
+      let endM = mid + minLengthM * 0.5;
+      if (startM < 0) {
+        endM = Math.min(maxM, endM - startM);
+        startM = 0;
+      } else if (endM > maxM) {
+        startM = Math.max(0, startM - (endM - maxM));
+        endM = maxM;
+      }
+      z.startM = startM;
+      z.endM = endM;
+      expandedAny = true;
+    }
+  }
+
+  if (expandedAny && merged.length > 1) {
+    merged = mergePass(merged, 0);
+  }
+
+  // Upgrade wide unnamed residential stretches slightly so large towns read authentically
+  return merged
+    .map((z) => {
+      const startM = Math.round(Math.max(0, Math.min(maxM, z.startM)));
+      const endM = Math.round(Math.max(0, Math.min(maxM, z.endM)));
+      const spanLen = endM - startM;
+      let density = z.density;
+      if (density === 'village' && spanLen >= 1800) {
+        density = 'town';
+      } else if (density === 'town' && spanLen >= 4500 && !z.name) {
+        density = 'city';
+      }
+      return {
+        startM,
+        endM,
+        density,
+        ...(z.name ? { name: z.name } : {}),
+      };
+    })
+    .filter((z) => z.endM > z.startM);
+}
+
+function classifyOsmElementUrbanInfo(tags: Record<string, any>): {
+  density: UrbanZoneDensity;
+  captureRadiusM: number;
+  halfSpanM: number;
+  name?: string;
+} | null {
+  if (!tags || typeof tags !== 'object') return null;
+
+  const place = typeof tags.place === 'string' ? tags.place.toLowerCase() : '';
+  const landuse = typeof tags.landuse === 'string' ? tags.landuse.toLowerCase() : '';
+  const rawName =
+    typeof tags['name:en'] === 'string' && tags['name:en'].trim()
+      ? tags['name:en'].trim()
+      : typeof tags.name === 'string' && tags.name.trim()
+      ? tags.name.trim()
+      : undefined;
+  const popRaw = typeof tags.population === 'string' ? parseInt(tags.population.replace(/[^0-9]/g, ''), 10) : NaN;
+  const population = Number.isFinite(popRaw) ? popRaw : 0;
+
+  if (place) {
+    if (place === 'city' || population >= 50000) {
+      return { density: 'city', captureRadiusM: 1500, halfSpanM: 650, name: rawName };
+    }
+    if (
+      place === 'town' ||
+      place === 'borough' ||
+      place === 'suburb' ||
+      place === 'quarter' ||
+      population >= 5000
+    ) {
+      return { density: 'town', captureRadiusM: 800, halfSpanM: 350, name: rawName };
+    }
+    if (place === 'village' || place === 'hamlet') {
+      return { density: 'village', captureRadiusM: 480, halfSpanM: 180, name: rawName };
+    }
+  }
+
+  if (landuse === 'commercial' || landuse === 'retail') {
+    return { density: 'town', captureRadiusM: 280, halfSpanM: 190, name: rawName };
+  }
+  if (landuse === 'residential') {
+    return { density: 'village', captureRadiusM: 240, halfSpanM: 165, name: rawName };
+  }
+
+  return null;
+}
+
+/**
+ * Projects OSM Overpass place/landuse elements onto a GPX track and merges nearby hits
+ * into clean contiguous `UrbanZone` spans.
+ */
+export function extractUrbanZonesFromOverpassJson(
+  payload: any,
+  trackPoints: ReadonlyArray<RouteTrackPointInput>,
+  totalDistanceMeters?: number
+): UrbanZone[] {
+  const elements = Array.isArray(payload?.elements) ? payload.elements : [];
+  if (elements.length === 0 || trackPoints.length < 2) return [];
+
+  const refSamples = simplifyTrackPointsForUrbanLookup(trackPoints, 240);
+  if (refSamples.length < 2) return [];
+
+  const resolvedTotalM = Math.max(
+    100,
+    totalDistanceMeters ?? refSamples[refSamples.length - 1].distanceMeters
+  );
+  const rawSpans: UrbanZone[] = [];
+
+  for (let e = 0; e < elements.length; e++) {
+    const el = elements[e];
+    const info = classifyOsmElementUrbanInfo(el?.tags);
+    if (!info) continue;
+
+    const lat = typeof el.lat === 'number' ? el.lat : el.center?.lat;
+    const lon = typeof el.lon === 'number' ? el.lon : el.center?.lon;
+    if (typeof lat !== 'number' || typeof lon !== 'number') continue;
+
+    let closestDist = Infinity;
+    let closestRouteM = 0;
+    let minHitM = Infinity;
+    let maxHitM = -Infinity;
+
+    for (let i = 0; i < refSamples.length; i++) {
+      const s = refSamples[i];
+      // Fast bounding-box pre-filter (~0.02 deg ~ 2.2km) before haversine
+      if (Math.abs(s.lat - lat) > 0.025 || Math.abs(s.lon - lon) > 0.035) continue;
+      const d = haversineDistanceMeters(lat, lon, s.lat, s.lon);
+      if (d < closestDist) {
+        closestDist = d;
+        closestRouteM = s.distanceMeters;
+      }
+      if (d <= info.captureRadiusM) {
+        if (s.distanceMeters < minHitM) minHitM = s.distanceMeters;
+        if (s.distanceMeters > maxHitM) maxHitM = s.distanceMeters;
+      }
+    }
+
+    if (closestDist > info.captureRadiusM) continue;
+
+    const spanStart =
+      minHitM <= maxHitM
+        ? Math.min(minHitM, closestRouteM - info.halfSpanM * 0.5)
+        : closestRouteM - info.halfSpanM;
+    const spanEnd =
+      minHitM <= maxHitM
+        ? Math.max(maxHitM, closestRouteM + info.halfSpanM * 0.5)
+        : closestRouteM + info.halfSpanM;
+
+    rawSpans.push({
+      startM: Math.max(0, spanStart),
+      endM: Math.min(resolvedTotalM, spanEnd),
+      density: info.density,
+      ...(info.name ? { name: info.name } : {}),
+    });
+  }
+
+  return mergeUrbanZoneSpans(rawSpans, resolvedTotalM);
+}
+
+/**
+ * Queries OpenStreetMap Overpass once along a simplified polyline of the GPX track to detect
+ * populated villages, towns, and cities. Uses a fast timeout, persistent cache, and zero-failure
+ * graceful fallback (`[]`) so GPX import never stalls when offline or rate-limited.
+ */
+export async function detectOsmUrbanZones(params: {
+  trackPoints: ReadonlyArray<RouteTrackPointInput>;
+  totalDistanceMeters?: number;
+  fetchFn?: FetchLike;
+  storage?: StorageLike | null;
+  timeoutMs?: number;
+}): Promise<UrbanZone[]> {
+  const {
+    trackPoints,
+    totalDistanceMeters,
+    fetchFn = typeof fetch !== 'undefined' ? (fetch as unknown as FetchLike) : undefined,
+    storage = appHeavyStorage,
+    timeoutMs = 3800,
+  } = params;
+
+  if (!fetchFn || !Array.isArray(trackPoints) || trackPoints.length < 2) {
+    return [];
+  }
+
+  const polySamples = simplifyTrackPointsForUrbanLookup(trackPoints, 32);
+  if (polySamples.length < 2) return [];
+
+  const resolvedTotalM = Math.max(
+    100,
+    totalDistanceMeters ?? polySamples[polySamples.length - 1].distanceMeters
+  );
+
+  const first = polySamples[0];
+  const mid = polySamples[Math.floor(polySamples.length / 2)];
+  const last = polySamples[polySamples.length - 1];
+  const cacheKey = `u:${first.lat.toFixed(2)},${first.lon.toFixed(2)}:${mid.lat.toFixed(2)},${mid.lon.toFixed(2)}:${last.lat.toFixed(2)},${last.lon.toFixed(2)}:${Math.round(resolvedTotalM / 250)}`;
+
+  const cache = readUrbanZonesCache(storage);
+  const cached = cache[cacheKey];
+  if (cached && Date.now() - cached.ts < OSM_CACHE_TTL_MS && Array.isArray(cached.zones)) {
+    return cached.zones;
+  }
+
+  const polyCoordList = polySamples
+    .map((p) => `${p.lat.toFixed(4)},${p.lon.toFixed(4)}`)
+    .join(',');
+
+  const query = `[out:json][timeout:6];(node["place"~"^(city|town|village|suburb|borough|quarter|hamlet)$"](around:650,${polyCoordList});way["landuse"~"^(residential|commercial|retail)$"](around:160,${polyCoordList}););out center tags 180;`;
+
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+  ];
+
+  const perEndpointTimeout = Math.max(800, Math.min(timeoutMs, 3800));
+
+  for (let i = 0; i < endpoints.length; i++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+    const timer = controller ? setTimeout(() => controller.abort(), perEndpointTimeout) : undefined;
+    try {
+      const res = await fetchFn(endpoints[i], {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: '*/*',
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const zones = extractUrbanZonesFromOverpassJson(data, trackPoints, resolvedTotalM);
+        cache[cacheKey] = { zones, ts: Date.now() };
+        writeUrbanZonesCache(cache, storage);
+        return zones;
+      }
+    } catch {
+      // Try mirror or fall back cleanly with []
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Resolves nearest Start Town, Finish Town or Mountain Pass/Summit, and (when GPX trackPoints are
+ * provided) populated `urbanZones` via OpenStreetMap (with persistent caching + polite rate-limiting),
+ * falling back cleanly to GPX metadata if offline or rate-limited.
  */
 export async function resolveOsmRouteLocations(params: {
   startCoord?: GeoCoord;
   finishCoord?: GeoCoord;
   fallback: RouteLocationMetadata;
+  trackPoints?: ReadonlyArray<RouteTrackPointInput>;
+  totalDistanceMeters?: number;
   fetchFn?: FetchLike;
   storage?: StorageLike | null;
   minIntervalMs?: number;
@@ -738,6 +1182,8 @@ export async function resolveOsmRouteLocations(params: {
     startCoord,
     finishCoord,
     fallback,
+    trackPoints,
+    totalDistanceMeters,
     fetchFn = (typeof fetch !== 'undefined' ? (fetch as unknown as FetchLike) : undefined),
     storage = appHeavyStorage,
     minIntervalMs = OSM_MIN_INTERVAL_MS,
@@ -747,6 +1193,20 @@ export async function resolveOsmRouteLocations(params: {
 
   if (!fetchFn || !startCoord || !finishCoord) {
     return fallback;
+  }
+
+  // Kick off non-blocking background far-terrain sampling alongside GPX OSM resolution
+  if (trackPoints && trackPoints.length >= 2) {
+    triggerBackgroundFarTerrainSampling(
+      {
+        trackPoints,
+        totalDistanceKm:
+          typeof totalDistanceMeters === 'number' && Number.isFinite(totalDistanceMeters)
+            ? totalDistanceMeters / 1000
+            : undefined,
+      },
+      { storage }
+    );
   }
 
   const now = Date.now();
@@ -867,6 +1327,40 @@ export async function resolveOsmRouteLocations(params: {
     }
   }
 
+  let urbanZones: UrbanZone[] | undefined = fallback.urbanZones;
+  if (trackPoints && trackPoints.length >= 2) {
+    try {
+      const detected = await detectOsmUrbanZones({
+        trackPoints,
+        totalDistanceMeters,
+        fetchFn,
+        storage,
+        timeoutMs: Math.min(timeoutMs, 3800),
+      });
+      if (detected.length > 0) {
+        const lastPt = trackPoints[trackPoints.length - 1];
+        const routeTotalM =
+          totalDistanceMeters ??
+          lastPt?.cumulativeDistanceMeters ??
+          (lastPt?.distanceKm !== undefined ? lastPt.distanceKm * 1000 : undefined);
+
+        // Enrich unnamed start/finish urban zones with resolved Nominatim town names when applicable
+        urbanZones = detected.map((z) => {
+          if (z.name) return z;
+          if (z.startM <= 400 && startTown) {
+            return { ...z, name: startTown };
+          }
+          if (routeTotalM && z.endM >= routeTotalM - 400 && finishName && !finishFeature) {
+            return { ...z, name: finishName };
+          }
+          return z;
+        });
+      }
+    } catch {
+      // Never block or fail GPX import when urban-zone Overpass lookup fails
+    }
+  }
+
   return {
     ...fallback,
     startLocation: startTown || fallback.startLocation,
@@ -875,13 +1369,107 @@ export async function resolveOsmRouteLocations(params: {
     ...(startCountryCode ? { startCountryCode } : {}),
     ...(startRegion ? { startRegion } : {}),
     ...(startCounty ? { startCounty } : {}),
+    ...(urbanZones && urbanZones.length > 0 ? { urbanZones } : {}),
     isSummitFinish: fallback.isSummitFinish || Boolean(finishFeature && MOUNTAIN_PASS_KEYWORDS.test(finishFeature)),
     source: anyOsmHit ? 'osm' : 'gpx-fallback',
   };
 }
 
 /**
- * Applies resolved start/finish/summit metadata to a CourseRoute and optionally
+ * Deterministic runtime helper returning the active `UrbanZone[]` spans for any course:
+ * 1. If `course.urbanZones` is present and non-empty, returns a clean sorted copy of it.
+ * 2. If the active biome is `'city'`, returns a continuous `'city'` zone across the full course.
+ * 3. Otherwise, synthesizes realistic town zones around the Start (first 600m), Finish
+ *    (final 900m), and any Intermediate Sprint banners (±250m) so every shipped/legacy course
+ *    shows towns immediately without needing to re-import GPX.
+ */
+export function getEffectiveUrbanZones(
+  course: CourseRoute | null | undefined,
+  biome?: SceneryPresetId | RouteTheme | string | null
+): UrbanZone[] {
+  const totalMeters = Math.max(
+    400,
+    Math.round((course?.totalDistanceKm && Number.isFinite(course.totalDistanceKm) ? course.totalDistanceKm : 10) * 1000)
+  );
+
+  // 1. Saved/imported explicit urbanZones take priority
+  if (Array.isArray(course?.urbanZones) && course.urbanZones.length > 0) {
+    const cleaned = course.urbanZones
+      .filter(
+        (z): z is UrbanZone =>
+          Boolean(z && typeof z === 'object' && Number.isFinite(z.startM) && Number.isFinite(z.endM))
+      )
+      .map((z) => {
+        const startM = Math.round(Math.max(0, Math.min(totalMeters, z.startM)));
+        const endM = Math.round(Math.max(0, Math.min(totalMeters, z.endM)));
+        const density: UrbanZoneDensity =
+          z.density === 'village' || z.density === 'town' || z.density === 'city'
+            ? z.density
+            : 'town';
+        return {
+          startM,
+          endM,
+          density,
+          ...(z.name && z.name.trim() ? { name: z.name.trim() } : {}),
+        };
+      })
+      .filter((z) => z.endM > z.startM)
+      .sort((a, b) => (a.startM !== b.startM ? a.startM - b.startM : a.endM - b.endM));
+
+    if (cleaned.length > 0) {
+      return cleaned;
+    }
+  }
+
+  // 2. Active 'city' biome -> continuous city zone across the full course
+  const normalizedBiome = (biome || course?.theme || '').toLowerCase();
+  if (normalizedBiome === 'city') {
+    return [
+      {
+        startM: 0,
+        endM: totalMeters,
+        density: 'city',
+        ...(course?.startLocation ? { name: course.startLocation } : {}),
+      },
+    ];
+  }
+
+  // 3. Deterministic fallback for shipped/legacy courses: Start (0..600m), Intermediate Sprints (±250m), Finish (final 900m)
+  const rawZones: UrbanZone[] = [
+    {
+      startM: 0,
+      endM: Math.min(600, totalMeters),
+      density: 'town',
+      ...(course?.startLocation ? { name: course.startLocation } : {}),
+    },
+    {
+      startM: Math.max(0, totalMeters - 900),
+      endM: totalMeters,
+      density: 'town',
+      ...(course?.finishLocation ? { name: course.finishLocation } : {}),
+    },
+  ];
+
+  const banners = Array.isArray(course?.banners) ? course.banners : [];
+  for (let i = 0; i < banners.length; i++) {
+    const b = banners[i];
+    if (b && b.type === 'sprint' && Number.isFinite(b.distanceKm)) {
+      const centerM = b.distanceKm * 1000;
+      rawZones.push({
+        startM: Math.max(0, Math.round(centerM - 250)),
+        endM: Math.min(totalMeters, Math.round(centerM + 250)),
+        density: 'town',
+        ...(b.name && b.name.trim() ? { name: b.name.trim() } : {}),
+      });
+    }
+  }
+
+  // Merge strictly overlapping or touching synthesized spans (mergeGapMeters: 0)
+  return mergeUrbanZoneSpans(rawZones, totalMeters, { mergeGapMeters: 0, minLengthMeters: 0 });
+}
+
+/**
+ * Applies resolved start/finish/summit/urban-zone metadata to a CourseRoute and optionally
  * updates its formatted display name (`Stage X - ...` or `Classic - ...`).
  */
 export function applyLocationMetadataToRoute(
@@ -905,6 +1493,7 @@ export function applyLocationMetadataToRoute(
     finishLocation: meta.finishLocation,
     ...(meta.finishFeature ? { finishFeature: meta.finishFeature } : {}),
     ...(meta.finishElevationM !== undefined ? { finishElevationM: meta.finishElevationM } : {}),
+    ...(meta.urbanZones && meta.urbanZones.length > 0 ? { urbanZones: meta.urbanZones } : {}),
     isSummitFinish: meta.isSummitFinish,
     raceClassification: meta.raceClassification,
     ...(meta.stageNumber !== undefined ? { stageNumber: meta.stageNumber } : {}),

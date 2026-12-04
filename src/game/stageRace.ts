@@ -60,6 +60,7 @@ import {
   SHIPPED_STAGE_RACE_PRESETS,
 } from './shippedCourses.ts';
 import { CLASSIC_ROUTE } from './track.ts';
+import { triggerBackgroundFarTerrainSampling } from './farTerrainSampler.ts';
 
 export const STAGE_RACE_SLOT_COUNT = 3;
 export const STAGE_RACE_SLOTS_STORAGE_KEY = 'velopixel_stage_race_slots_v1';
@@ -716,6 +717,7 @@ export function buildCourseRouteFromGpxXml(
     ...(fallbackMeta.raceSeriesName ? { raceSeriesName: fallbackMeta.raceSeriesName } : {}),
     ...(parsed.startCoord ? { startCoord: parsed.startCoord } : {}),
     ...(parsed.finishCoord ? { finishCoord: parsed.finishCoord } : {}),
+    ...(parsed.geoPoints && parsed.geoPoints.length >= 2 ? { geoPoints: parsed.geoPoints } : {}),
     gpxTrackPoints: precomputeGpxTrackPoints(parsed.points),
     gpxProfile: {
       smoothingWindowMeters: 250,
@@ -774,6 +776,9 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
   };
   let built = buildCourseRouteFromGpxXml(xml, stage.name, stage.id, stage.gpxUrl, hint);
 
+  // Trigger non-blocking background far-terrain sampling & IndexedDB caching
+  triggerBackgroundFarTerrainSampling({ course: built });
+
   if (stage.startLocation && stage.finishLocation) {
     built = {
       ...built,
@@ -788,6 +793,8 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
       const osmMeta = await resolveOsmRouteLocations({
         startCoord: built.startCoord,
         finishCoord: built.finishCoord,
+        trackPoints: built.gpxTrackPoints,
+        totalDistanceMeters: built.totalDistanceKm * 1000,
         fallback: {
           startLocation: built.startLocation || 'Start',
           finishLocation: built.finishLocation || 'Finish',
@@ -800,13 +807,20 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
           source: 'gpx-fallback',
         },
       });
-      if (osmMeta.source === 'osm') {
+      if (osmMeta.source === 'osm' || (osmMeta.urbanZones && osmMeta.urbanZones.length > 0)) {
         built = {
           ...built,
-          startLocation: osmMeta.startLocation,
-          finishLocation: osmMeta.finishLocation,
-          ...(osmMeta.finishFeature ? { finishFeature: osmMeta.finishFeature } : {}),
-          isSummitFinish: osmMeta.isSummitFinish,
+          ...(osmMeta.source === 'osm'
+            ? {
+                startLocation: osmMeta.startLocation,
+                finishLocation: osmMeta.finishLocation,
+                ...(osmMeta.finishFeature ? { finishFeature: osmMeta.finishFeature } : {}),
+                isSummitFinish: osmMeta.isSummitFinish,
+              }
+            : {}),
+          ...(osmMeta.urbanZones && osmMeta.urbanZones.length > 0
+            ? { urbanZones: osmMeta.urbanZones }
+            : {}),
         };
       }
     } catch {

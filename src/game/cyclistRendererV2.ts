@@ -242,17 +242,55 @@ function stepRiderVisualPostureState(
   const riderId = rider.id || rider.name || 'rider';
   const gradePct = (rider.currentGradient || 0) * 100;
   const cadence = rider.cadence || 0;
+  const cp = rider.criticalPower || 300;
+  const liveEffortWatts =
+    typeof rider.targetPower === 'number' ? rider.targetPower : rider.power || 0;
+
+  // Player cadence hysteresis applies to human-controlled riders (Smart Trainer or Manual Sim).
+  // In AI Auto Sim (`isPlayer && isTrainerControlled === false && controlMode === 'tactical'`),
+  // the AI drives the player's avatar so it uses the AI rhythmic climbing bout state machine.
+  const isTrainerPlayer = Boolean(rider.isPlayer && rider.isTrainerControlled !== false);
+  const isManualSimPlayer = Boolean(
+    rider.isPlayer && rider.isTrainerControlled === false && rider.controlMode === 'manual'
+  );
+  const usesPlayerClimbTrigger = isTrainerPlayer || isManualSimPlayer;
+
+  const evaluatePlayerClimbWants = (currentlyStanding: boolean): boolean => {
+    if (isManualSimPlayer) {
+      // Manual Sim controls watts rather than cadence (cadence is speed-derived), so trigger
+      // standing climb on low-speed grinding (< 75 RPM) OR sustained climbing effort on >= 4% climbs.
+      const wantsEnter =
+        gradePct > 3.0 &&
+        cadence > 20 &&
+        (cadence < 75 ||
+          rider.posture === 'standing' ||
+          (gradePct >= 4.0 && liveEffortWatts >= cp * 0.92));
+      const wantsExit =
+        gradePct < 2.5 ||
+        cadence < 15 ||
+        (cadence >= 79 &&
+          rider.posture !== 'standing' &&
+          !(gradePct >= 3.5 && liveEffortWatts >= cp * 0.85));
+      return currentlyStanding ? !wantsExit : wantsEnter;
+    }
+    // Smart Trainer player hysteresis:
+    // Enter when grade > 3.0% AND 20 < cadence < 75.
+    // Stay standing until grade < 2.5% OR cadence >= 79 OR cadence < 15.
+    const wantsEnter = gradePct > 3.0 && cadence > 20 && cadence < 75;
+    const wantsExit = gradePct < 2.5 || cadence >= 79 || cadence < 15;
+    return currentlyStanding ? !wantsExit : wantsEnter;
+  };
 
   let state = RIDER_VISUAL_POSTURE_STATE.get(riderId);
-  if (!state) {
+  if (!state || nowMs < state.lastMs || nowMs - state.lastMs > 2000) {
     const initialSprint = isSprinting ? 1 : 0;
     let initialStandingClimb = false;
     let initialBoutSec = 0;
     let initialOnClimb = false;
 
     if (!isWinnerCelebrating) {
-      if (rider.isPlayer) {
-        initialStandingClimb = gradePct > 3.0 && cadence > 20 && cadence < 75;
+      if (usesPlayerClimbTrigger) {
+        initialStandingClimb = evaluatePlayerClimbWants(false);
       } else if (gradePct >= 4.0 && rider.speed > 0.8) {
         initialOnClimb = true;
         const tendency = getRiderDanceTendency(riderId);
@@ -303,14 +341,9 @@ function stepRiderVisualPostureState(
     state.playerPendingHoldSec = 0;
     state.aiOnClimb = false;
     state.aiBoutRemainingSec = 0;
-  } else if (rider.isPlayer) {
-    // Player avatar hysteresis:
-    // Enter when grade > 3.0% AND 20 < cadence < 75.
-    // Stay standing until grade < 2.5% OR cadence >= 79 OR cadence < 15.
+  } else if (usesPlayerClimbTrigger) {
     // Require ~0.35s sustained hold before toggling to eliminate threshold flicker.
-    const wantsEnter = gradePct > 3.0 && cadence > 20 && cadence < 75;
-    const wantsExit = gradePct < 2.5 || cadence >= 79 || cadence < 15;
-    const desiredStanding = state.isStandingClimb ? !wantsExit : wantsEnter;
+    const desiredStanding = evaluatePlayerClimbWants(state.isStandingClimb);
 
     if (desiredStanding !== state.isStandingClimb) {
       if (state.playerPendingStanding === desiredStanding) {
@@ -329,7 +362,7 @@ function stepRiderVisualPostureState(
       state.playerPendingHoldSec = 0;
     }
   } else {
-    // AI avatars: never stand below 4.0% grade; above 4.0%, stagger 6–16s standing bouts
+    // AI avatars (and AI Auto Sim player): never stand below 4.0% grade; above 4.0%, stagger 6–16s standing bouts
     if (gradePct < 4.0 || rider.speed < 0.8) {
       state.isStandingClimb = false;
       state.aiOnClimb = false;
@@ -337,6 +370,8 @@ function stepRiderVisualPostureState(
     } else {
       const danceTendency = getRiderDanceTendency(riderId);
       const standProb = computeAiStandingTargetProbability(gradePct, danceTendency);
+      const avgStandSec = 11;
+      const idealSitSec = avgStandSec * ((1 - standProb) / Math.max(0.08, standProb));
 
       if (!state.aiOnClimb) {
         // Entering a >= 4% climb: stagger initial state & remaining duration across riders
@@ -348,12 +383,20 @@ function stepRiderVisualPostureState(
         if (state.isStandingClimb) {
           state.aiBoutRemainingSec = 6 + rDur * 10; // 6..16s standing bout
         } else {
-          const avgStandSec = 11;
-          const targetSitSec = avgStandSec * ((1 - standProb) / Math.max(0.08, standProb));
           // Initial staggered seated lead-in before first standing bout
-          state.aiBoutRemainingSec = Math.max(2, Math.min(36, targetSitSec * (0.25 + rDur * 0.75)));
+          state.aiBoutRemainingSec = Math.max(2, Math.min(36, idealSitSec * (0.25 + rDur * 0.75)));
         }
       } else {
+        // If a climb steepens (e.g. ramps from 4% -> 8% -> 11%), compress overly long seated timers
+        // locked in at the gentler foot of the climb so riders rise naturally on steeper pitches.
+        if (!state.isStandingClimb) {
+          const maxSeatedRemaining = Math.max(2.5, Math.min(36, idealSitSec * 1.15));
+          if (state.aiBoutRemainingSec > maxSeatedRemaining) {
+            const rCompress = deterministicBoutRandom(riderId, state.aiBoutCounter, 6);
+            state.aiBoutRemainingSec = maxSeatedRemaining * (0.35 + 0.65 * rCompress);
+          }
+        }
+
         state.aiBoutRemainingSec -= dtSec;
         if (state.aiBoutRemainingSec <= 0) {
           const rDur = deterministicBoutRandom(riderId, state.aiBoutCounter, 5);
@@ -361,8 +404,6 @@ function stepRiderVisualPostureState(
           if (state.isStandingClimb) {
             // Finish standing bout -> sit down for a grade-scaled seated stretch
             state.isStandingClimb = false;
-            const avgStandSec = 11;
-            const idealSitSec = avgStandSec * ((1 - standProb) / Math.max(0.08, standProb));
             state.aiBoutRemainingSec = Math.max(
               3.5,
               Math.min(48, idealSitSec * (0.7 + rDur * 0.6))
@@ -713,8 +754,22 @@ function resolveCyclistPosturePoints(rider: RiderState): CyclistPosturePoints {
   const isWinnerCelebrating = Boolean(
     rider.raceMode !== 'group-ride' && rider.hasFinished && rider.finishRank === 1
   );
-  // Active sprint always takes priority over standingClimb
-  const isSprinting = !isWinnerCelebrating && rider.targetRole === 'attack';
+  // Active sprint always takes priority over standingClimb.
+  // In training rides (`group-ride`), core sim deliberately withholds `targetRole = 'attack'`
+  // to suppress competitive attack alerts/chasing, so also detect player sprint power surges
+  // using the exact same >= 1.28x CP threshold (or >= 85% maxSprintPower).
+  const cp = rider.criticalPower || 300;
+  const maxSprint = rider.maxSprintPower || cp * 2.5;
+  const liveTargetWatts =
+    typeof rider.targetPower === 'number' ? rider.targetPower : rider.power || 0;
+  const isTrainingRideSprint =
+    rider.raceMode === 'group-ride' &&
+    !rider.isBonked &&
+    (rider.isPlayer
+      ? liveTargetWatts >= cp * 1.28 || (rider.power || 0) >= maxSprint * 0.85
+      : (rider.power || 0) >= maxSprint * 0.85);
+  const isSprinting =
+    !isWinnerCelebrating && (rider.targetRole === 'attack' || isTrainingRideSprint);
   const { sprintBlend, climbStandBlend } = stepRiderVisualPostureState(
     rider,
     isWinnerCelebrating,

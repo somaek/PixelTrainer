@@ -6,6 +6,7 @@
 import { CourseBanner, CourseRoute, CourseSector, FinishPointsType, KomCategory, RouteTheme } from './types.ts';
 import { normalizeFeedStationsKm } from './nutrition.ts';
 import { appHeavyStorage, type StorageLike } from './appStorage.ts';
+import { extractGeoPointsSpine } from './gpxParser.ts';
 
 export const SAVED_ROUTES_STORAGE_KEY = 'velopixel_saved_routes_v1';
 export const ACTIVE_ROUTE_STORAGE_KEY = 'velopixel_custom_route';
@@ -109,6 +110,18 @@ export function compactRouteForStorage(route: CourseRoute): CourseRoute {
       });
     }
     compacted.gpxTrackPoints = compactedTrack;
+  }
+
+  if (Array.isArray(route.geoPoints) && route.geoPoints.length >= 2) {
+    compacted.geoPoints = route.geoPoints.map(([lat, lon]) => [
+      Math.round(lat * 1e5) / 1e5,
+      Math.round(lon * 1e5) / 1e5,
+    ]);
+  } else if (compacted.gpxTrackPoints && compacted.gpxTrackPoints.length >= 2) {
+    const spine = extractGeoPointsSpine(compacted.gpxTrackPoints, 250);
+    if (spine.length >= 2) {
+      compacted.geoPoints = spine;
+    }
   }
 
   return compacted;

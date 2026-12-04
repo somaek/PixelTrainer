@@ -37,6 +37,10 @@ import {
   UserPowerProfile,
 } from './game/types.ts';
 import {
+  ensureFarTerrainForCourse,
+  isValidFarTerrainProfile,
+} from './game/farTerrainSampler.ts';
+import {
   type FitBackupRideMode,
   type FitBackupSummaryRecord,
   buildIntervalsActivityMetadata,
@@ -145,6 +149,9 @@ import {
   getRiderLastName,
   computeRaceCameraDistance,
   findClickedUserTeammateAtPoint,
+  formatFarLayerToggleToast,
+  formatMidLayerToggleToast,
+  resampleActiveCourseFarTerrain,
 } from './game/pixelRenderer.ts';
 import {
   computeSimulationStepPlan,
@@ -516,6 +523,10 @@ export default function App() {
   const [wizardStep, setWizardStep] = useState<WizardStep>('none');
   const [useCyclistV2, setUseCyclistV2] = useState<boolean>(true);
   const useCyclistV2Ref = useRef<boolean>(true);
+  const [useSatelliteFar, setUseSatelliteFar] = useState<boolean>(true);
+  const useSatelliteFarRef = useRef<boolean>(true);
+  const [useProceduralMid, setUseProceduralMid] = useState<boolean>(true);
+  const useProceduralMidRef = useRef<boolean>(true);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
   const spriteModeToastTimerRef = useRef<number | null>(null);
   const [pendingRideLaunch, setPendingRideLaunch] = useState<PendingRideLaunch | null>(null);
@@ -906,6 +917,40 @@ export default function App() {
     return defaultRoute;
   });
   const [savedRoutes, setSavedRoutes] = useState<CourseRoute[]>(() => loadSavedRoutes());
+
+  // Sync default useSatelliteFar and useProceduralMid when active course or manual layer overrides change
+  useEffect(() => {
+    const nextFarDefault = !activeRoute?.farLayerOverride;
+    useSatelliteFarRef.current = nextFarDefault;
+    setUseSatelliteFar(nextFarDefault);
+
+    const nextMidDefault = !activeRoute?.midLayerOverride;
+    useProceduralMidRef.current = nextMidDefault;
+    setUseProceduralMid(nextMidDefault);
+  }, [activeRoute?.id, activeRoute?.farLayerOverride, activeRoute?.midLayerOverride]);
+
+  // Trigger background satellite far-terrain + midground DEM sampling once for active courses with geoPoints/GPX data
+  useEffect(() => {
+    if (!activeRoute || isValidFarTerrainProfile(activeRoute.farTerrain)) return;
+    const hasCoords =
+      (Array.isArray(activeRoute.geoPoints) && activeRoute.geoPoints.length >= 2) ||
+      (Array.isArray(activeRoute.gpxTrackPoints) && activeRoute.gpxTrackPoints.length >= 2);
+    if (!hasCoords) return;
+
+    let cancelled = false;
+    void ensureFarTerrainForCourse(activeRoute).then((profile) => {
+      if (cancelled || !profile) return;
+      setActiveRouteState((prev) => {
+        if (!prev || prev.id !== activeRoute.id) return prev;
+        const nextRoute = { ...prev, farTerrain: profile };
+        setActiveRoute(nextRoute);
+        return nextRoute;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoute]);
   const [isRouteEditorOpen, setIsRouteEditorOpen] = useState<boolean>(false);
   const [routeToEditInBuilder, setRouteToEditInBuilder] = useState<CourseRoute | null>(null);
 
@@ -3799,9 +3844,32 @@ export default function App() {
         if (gameState === 'playing' || gameState === 'paused') {
           pauseGame();
         }
-      } else if (e.code === 'KeyM') {
-        const muted = soundManager.toggleMute();
-        setIsMuted(muted);
+      } else if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        setUseProceduralMid((prev) => {
+          const next = !prev;
+          useProceduralMidRef.current = next;
+          const currentRoute = getActiveRoute();
+          if (next && currentRoute && !isValidFarTerrainProfile(currentRoute.farTerrain)) {
+            void ensureFarTerrainForCourse(currentRoute).then((profile) => {
+              if (!profile) return;
+              setActiveRouteState((prevRoute) => {
+                if (!prevRoute || prevRoute.id !== currentRoute.id) return prevRoute;
+                const nextRoute = { ...prevRoute, farTerrain: profile };
+                setActiveRoute(nextRoute);
+                return nextRoute;
+              });
+            });
+          }
+          setSpriteModeToast(formatMidLayerToggleToast(next));
+          if (spriteModeToastTimerRef.current !== null) {
+            window.clearTimeout(spriteModeToastTimerRef.current);
+          }
+          spriteModeToastTimerRef.current = window.setTimeout(() => {
+            setSpriteModeToast(null);
+            spriteModeToastTimerRef.current = null;
+          }, 2200);
+          return next;
+        });
       } else if (
         (e.code === 'Digit1' ||
           e.code === 'Digit2' ||
@@ -3885,6 +3953,45 @@ export default function App() {
           }, 1800);
           return next;
         });
+      } else if (e.code === 'KeyB' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const showToast = (msg: string, durationMs = 2200) => {
+          setSpriteModeToast(msg);
+          if (spriteModeToastTimerRef.current !== null) {
+            window.clearTimeout(spriteModeToastTimerRef.current);
+          }
+          spriteModeToastTimerRef.current = window.setTimeout(() => {
+            setSpriteModeToast(null);
+            spriteModeToastTimerRef.current = null;
+          }, durationMs);
+        };
+
+        if (e.shiftKey) {
+          e.preventDefault();
+          const currentRoute = getActiveRoute();
+          useSatelliteFarRef.current = true;
+          setUseSatelliteFar(true);
+          showToast('Far: Re-sampling satellite ridges…', 3200);
+          void resampleActiveCourseFarTerrain(currentRoute).then((profile) => {
+            if (profile && profile.bands.length > 0) {
+              setActiveRouteState((prev) => {
+                if (!prev || prev.id !== currentRoute.id) return prev;
+                const nextRoute = { ...prev, farTerrain: profile };
+                setActiveRoute(nextRoute);
+                return nextRoute;
+              });
+              showToast(`Far: Satellite Ridges (re-sampled ${profile.bands.length} bands)`);
+            } else {
+              showToast('Far: Satellite Ridges (fallback → Static PNG)');
+            }
+          });
+        } else {
+          setUseSatelliteFar((prev) => {
+            const next = !prev;
+            useSatelliteFarRef.current = next;
+            showToast(formatFarLayerToggleToast(next, getActiveRoute()));
+            return next;
+          });
+        }
       } else if (e.code === 'KeyF' && e.shiftKey) {
         const liveFinishMeters = getActiveRoute().totalDistanceKm * 1000;
         simRef.current.riders.forEach((r, idx) => {
@@ -5160,6 +5267,8 @@ export default function App() {
             paceCar: simRef.current.paceCar,
             neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
             useCyclistV2: useCyclistV2Ref.current,
+            useSatelliteFar: useSatelliteFarRef.current,
+            useProceduralMid: useProceduralMidRef.current,
           });
         }
       }
@@ -5198,6 +5307,8 @@ export default function App() {
               paceCar: simRef.current.paceCar,
               neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
               useCyclistV2: useCyclistV2Ref.current,
+              useSatelliteFar: useSatelliteFarRef.current,
+              useProceduralMid: useProceduralMidRef.current,
             });
           }
         }
@@ -5206,7 +5317,7 @@ export default function App() {
     return () => {
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [gameState, selectedRiderId, zoom, bleState.trainerStatus, useCyclistV2]);
+  }, [gameState, selectedRiderId, zoom, bleState.trainerStatus, useCyclistV2, useSatelliteFar, useProceduralMid, activeRoute]);
 
   // Handle Canvas Resize with ResizeObserver for ultra-smooth splitter dragging
   useEffect(() => {
@@ -5240,6 +5351,8 @@ export default function App() {
             paceCar: simRef.current.paceCar,
             neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
             useCyclistV2: useCyclistV2Ref.current,
+            useSatelliteFar: useSatelliteFarRef.current,
+            useProceduralMid: useProceduralMidRef.current,
           });
         }
       }

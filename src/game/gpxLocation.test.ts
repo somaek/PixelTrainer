@@ -9,14 +9,18 @@ import assert from 'node:assert/strict';
 import { parseGpx, smoothElevationProfile, segmentProfileIntoSectors } from './gpxParser.ts';
 import {
   OSM_PLACE_CACHE_KEY,
+  OSM_URBAN_ZONES_CACHE_KEY,
   applyLocationMetadataToRoute,
   classifyRaceFromHints,
   detectSummitFinish,
   extractGpxFallbackLocations,
   extractMountainFeatureFromOverpassJson,
   extractTownFromNominatimJson,
+  extractUrbanZonesFromOverpassJson,
   formatStandardRaceRouteName,
   formatSummitFinishHighlight,
+  getEffectiveUrbanZones,
+  mergeUrbanZoneSpans,
   resolveOsmRouteLocations,
 } from './gpxLocation.ts';
 import {
@@ -379,3 +383,182 @@ test('Shipped JSON courses and stage races in src/courses satisfy canonical nami
   assert.equal(untouched.startLocation, 'TestA');
   assert.equal(untouched.isSummitFinish, true);
 });
+
+test('mergeUrbanZoneSpans merges nearby detections within 350m and enforces ~250m minimum length', () => {
+  const merged = mergeUrbanZoneSpans(
+    [
+      { startM: 1000, endM: 1200, density: 'village', name: 'Saint-Paul' },
+      { startM: 1500, endM: 1900, density: 'town', name: 'Carpentras' },
+      // Isolated short detection should expand to >= 250m
+      { startM: 6000, endM: 6080, density: 'village' },
+      // Farther away (>350m gap) remains separate
+      { startM: 6500, endM: 7100, density: 'city', name: 'Avignon' },
+    ],
+    10000
+  );
+
+  assert.equal(merged.length, 3);
+  assert.deepEqual(merged[0], {
+    startM: 1000,
+    endM: 1900,
+    density: 'town',
+    name: 'Carpentras',
+  });
+  assert.equal(merged[1].endM - merged[1].startM, 250);
+  assert.equal(merged[1].density, 'village');
+  assert.deepEqual(merged[2], {
+    startM: 6500,
+    endM: 7100,
+    density: 'city',
+    name: 'Avignon',
+  });
+});
+
+test('extractUrbanZonesFromOverpassJson & resolveOsmRouteLocations detect urbanZones from GPX track with cache and graceful offline fallback', async () => {
+  // Synthetic 10km straight-north track (each 0.009 deg lat ≈ 1000m)
+  const trackPoints = Array.from({ length: 101 }, (_, i) => ({
+    lat: 44.0 + i * 0.0009,
+    lon: 5.0,
+    cumulativeDistanceMeters: i * 100,
+  }));
+
+  const overpassPayload = {
+    elements: [
+      {
+        type: 'node',
+        lat: 44.0018,
+        lon: 5.0002,
+        tags: { place: 'town', name: 'Bédoin' },
+      },
+      {
+        type: 'way',
+        center: { lat: 44.045, lon: 5.0004 },
+        tags: { landuse: 'residential' },
+      },
+      {
+        type: 'node',
+        lat: 44.0882,
+        lon: 5.0001,
+        tags: { place: 'city', name: 'Avignon' },
+      },
+      // Far off-route place (>3km away) must be ignored
+      {
+        type: 'node',
+        lat: 44.05,
+        lon: 5.08,
+        tags: { place: 'city', name: 'FarAwayCity' },
+      },
+    ],
+  };
+
+  const extracted = extractUrbanZonesFromOverpassJson(overpassPayload, trackPoints, 10000);
+  assert.equal(extracted.length, 3);
+  assert.equal(extracted[0].density, 'town');
+  assert.equal(extracted[0].name, 'Bédoin');
+  assert.equal(extracted[1].density, 'village');
+  assert.ok(extracted[1].endM - extracted[1].startM >= 250);
+  assert.equal(extracted[2].density, 'city');
+  assert.equal(extracted[2].name, 'Avignon');
+
+  const storage = createMemoryStorage();
+  const mockFetch = async (url: string, init?: RequestInit) => {
+    if (url.includes('nominatim.openstreetmap.org')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ address: { town: 'Bédoin', country_code: 'fr' } }),
+      };
+    }
+    if (url.includes('overpass') && typeof init?.body === 'string' && init.body.includes('landuse')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => overpassPayload,
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const resolved = await resolveOsmRouteLocations({
+    startCoord: { lat: trackPoints[0].lat, lon: trackPoints[0].lon },
+    finishCoord: { lat: trackPoints[100].lat, lon: trackPoints[100].lon },
+    trackPoints,
+    totalDistanceMeters: 10000,
+    fallback: {
+      startLocation: 'Start',
+      finishLocation: 'Finish',
+      isSummitFinish: false,
+      raceClassification: 'classic',
+      source: 'gpx-fallback',
+    },
+    fetchFn: mockFetch,
+    storage,
+    minIntervalMs: 0,
+    timeoutMs: 1000,
+  });
+
+  assert.equal(resolved.urbanZones?.length, 3);
+  assert.ok(storage.store.has(OSM_URBAN_ZONES_CACHE_KEY), 'Expected urbanZones cache to persist');
+
+  // Offline / failing Overpass must never throw and returns cleanly without urbanZones
+  const offlineStorage = createMemoryStorage();
+  const offlineRes = await resolveOsmRouteLocations({
+    startCoord: { lat: trackPoints[0].lat, lon: trackPoints[0].lon },
+    finishCoord: { lat: trackPoints[100].lat, lon: trackPoints[100].lon },
+    trackPoints,
+    totalDistanceMeters: 10000,
+    fallback: {
+      startLocation: 'Start',
+      finishLocation: 'Finish',
+      isSummitFinish: false,
+      raceClassification: 'classic',
+      source: 'gpx-fallback',
+    },
+    fetchFn: async () => {
+      throw new Error('Offline');
+    },
+    storage: offlineStorage,
+    minIntervalMs: 0,
+    timeoutMs: 150,
+  });
+  assert.equal(offlineRes.source, 'gpx-fallback');
+  assert.equal(offlineRes.urbanZones, undefined);
+});
+
+test('getEffectiveUrbanZones handles explicit zones, city biome, and Start/Sprint/Finish fallback', () => {
+  const baseCourse = {
+    ...DEFAULT_GPX_ROUTES[0],
+    totalDistanceKm: 20,
+    startLocation: 'Lille',
+    finishLocation: 'Roubaix',
+    theme: 'classic' as const,
+    urbanZones: undefined,
+    banners: [
+      { id: 'spr-1', type: 'sprint' as const, distanceKm: 10, name: 'Orchies Sprint' },
+      { id: 'kom-1', type: 'kom' as const, distanceKm: 15, name: 'Mons Climb', category: 'cat4' as const },
+    ],
+  };
+
+  // 1. Explicit urbanZones take priority even if biome is city
+  const explicit = getEffectiveUrbanZones(
+    {
+      ...baseCourse,
+      urbanZones: [{ startM: 2000, endM: 3200, density: 'village', name: 'Cysoing' }],
+    },
+    'city'
+  );
+  assert.deepEqual(explicit, [{ startM: 2000, endM: 3200, density: 'village', name: 'Cysoing' }]);
+
+  // 2. City biome returns continuous full-course city zone
+  const cityZones = getEffectiveUrbanZones(baseCourse, 'city');
+  assert.deepEqual(cityZones, [{ startM: 0, endM: 20000, density: 'city', name: 'Lille' }]);
+
+  // 3. Default fallback synthesizes Start (0..600m), Intermediate Sprint (±250m), Finish (final 900m)
+  const fallbackZones = getEffectiveUrbanZones(baseCourse, 'northern-classics');
+  assert.deepEqual(fallbackZones, [
+    { startM: 0, endM: 600, density: 'town', name: 'Lille' },
+    { startM: 9750, endM: 10250, density: 'town', name: 'Orchies Sprint' },
+    { startM: 19100, endM: 20000, density: 'town', name: 'Roubaix' },
+  ]);
+});
+

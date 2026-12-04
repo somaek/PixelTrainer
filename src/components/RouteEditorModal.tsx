@@ -66,6 +66,7 @@ import {
   formatSummitFinishHighlight,
   resolveOsmRouteLocations,
 } from '../game/gpxLocation.ts';
+import { triggerBackgroundFarTerrainSampling } from '../game/farTerrainSampler.ts';
 import {
   FAR_LAYER_OPTIONS,
   GpxTerrainStats,
@@ -474,6 +475,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
               singleLapDistanceKm: totalKm,
             }
           : {}),
+        ...(parsed.geoPoints && parsed.geoPoints.length >= 2 ? { geoPoints: parsed.geoPoints } : {}),
         gpxTrackPoints: precomputeGpxTrackPoints(parsed.points),
         gpxProfile: {
           smoothingWindowMeters: smoothingWindow,
@@ -490,6 +492,20 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       const built = applyLocationMetadataToRoute(baseBuilt, resolvedMeta, {
         updateName: !preserveTitle?.trim(),
       });
+
+      // Trigger non-blocking far-terrain prefetch & IndexedDB caching for imported GPX routes
+      triggerBackgroundFarTerrainSampling(
+        { course: built },
+        {
+          onResolved: (profile) => {
+            setWorkingRoute((prevRoute) =>
+              prevRoute && prevRoute.id === built.id
+                ? { ...prevRoute, farTerrain: profile }
+                : prevRoute
+            );
+          },
+        }
+      );
 
       setLocationMeta(resolvedMeta);
       setWorkingRoute(built);
@@ -609,6 +625,8 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
         void resolveOsmRouteLocations({
           startCoord: parsed.startCoord,
           finishCoord: parsed.finishCoord,
+          trackPoints: parsed.points,
+          totalDistanceMeters: parsed.totalDistanceKm * 1000,
           fallback: fallbackMeta,
           onStartGeoResolved: (startGeo) => {
             if (startGeo.countryCode || startGeo.region) {

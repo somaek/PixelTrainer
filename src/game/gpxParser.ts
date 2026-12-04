@@ -37,6 +37,8 @@ export interface GpxParsedTrack {
   finishElevationM?: number;
   isLoop?: boolean;
   loopGapMeters?: number;
+  /** Downsampled [lat, lon] spine (~every 250m) for lightweight far-terrain sampling */
+  geoPoints?: [number, number][];
 }
 
 export interface SmoothedPoint {
@@ -257,6 +259,8 @@ export function parseGpx(xmlString: string): GpxParsedTrack {
     totalDistanceKm,
   });
 
+  const geoPoints = extractGeoPointsSpine(points, 250);
+
   return {
     name,
     description,
@@ -272,6 +276,7 @@ export function parseGpx(xmlString: string): GpxParsedTrack {
     finishElevationM: lastPoint ? Math.round(lastPoint.ele) : undefined,
     isLoop: loopInfo.isLoop,
     loopGapMeters: loopInfo.gapMeters,
+    ...(geoPoints.length >= 2 ? { geoPoints } : {}),
   };
 }
 
@@ -718,6 +723,87 @@ export function precomputeGpxTrackPoints(
     });
   }
   return result;
+}
+
+/**
+ * Extracts a lightweight [lat, lon] spine sampled roughly every `sampleStepM` meters
+ * (default 250m) along a GPX track while preserving exact start and finish points.
+ */
+export function extractGeoPointsSpine(
+  trackPoints:
+    | ReadonlyArray<{
+        lat: number;
+        lon: number;
+        cumulativeDistanceMeters?: number;
+        distanceKm?: number;
+      }>
+    | undefined,
+  sampleStepM: number = 250
+): [number, number][] {
+  if (!Array.isArray(trackPoints) || trackPoints.length < 2) return [];
+  const stepM = Math.max(50, sampleStepM);
+  const roundCoord = (v: number) => Math.round(v * 1e5) / 1e5;
+
+  const normalized: Array<{ lat: number; lon: number; distM: number }> = [];
+  let runningDist = 0;
+
+  for (let i = 0; i < trackPoints.length; i++) {
+    const pt = trackPoints[i];
+    if (!pt || !Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
+    if (pt.lat < -90 || pt.lat > 90 || pt.lon < -180 || pt.lon > 180) continue;
+
+    let distM: number;
+    if (
+      typeof pt.cumulativeDistanceMeters === 'number' &&
+      Number.isFinite(pt.cumulativeDistanceMeters)
+    ) {
+      distM = pt.cumulativeDistanceMeters;
+    } else if (typeof pt.distanceKm === 'number' && Number.isFinite(pt.distanceKm)) {
+      distM = pt.distanceKm * 1000;
+    } else if (normalized.length > 0) {
+      const prev = normalized[normalized.length - 1];
+      runningDist += haversineDistanceMeters(prev.lat, prev.lon, pt.lat, pt.lon);
+      distM = runningDist;
+    } else {
+      distM = 0;
+    }
+
+    runningDist = distM;
+    normalized.push({ lat: pt.lat, lon: pt.lon, distM });
+  }
+
+  if (normalized.length < 2) return [];
+
+  const totalDistM = normalized[normalized.length - 1].distM;
+  if (totalDistM <= 1) {
+    const first = normalized[0];
+    const last = normalized[normalized.length - 1];
+    return [
+      [roundCoord(first.lat), roundCoord(first.lon)],
+      [roundCoord(last.lat), roundCoord(last.lon)],
+    ];
+  }
+
+  const sampleCount = Math.max(1, Math.round(totalDistM / stepM));
+  const actualStepM = totalDistM / sampleCount;
+  const spine: [number, number][] = [];
+  let srcIdx = 0;
+
+  for (let s = 0; s <= sampleCount; s++) {
+    const targetM = s === sampleCount ? totalDistM : s * actualStepM;
+    while (srcIdx < normalized.length - 2 && normalized[srcIdx + 1].distM < targetM) {
+      srcIdx++;
+    }
+    const p0 = normalized[srcIdx];
+    const p1 = normalized[Math.min(normalized.length - 1, srcIdx + 1)];
+    const span = p1.distM - p0.distM;
+    const t = span > 1e-6 ? Math.max(0, Math.min(1, (targetM - p0.distM) / span)) : 0;
+    const lat = p0.lat + t * (p1.lat - p0.lat);
+    const lon = p0.lon + t * (p1.lon - p0.lon);
+    spine.push([roundCoord(lat), roundCoord(lon)]);
+  }
+
+  return spine;
 }
 
 /**
