@@ -13,7 +13,11 @@ import {
   isPlayerDomestiqueMode,
   resolveManualSimPower,
 } from './simManualControl.ts';
-import { GEL_COOLDOWN_SECONDS, GEL_GLYCOGEN_RESTORE_PERCENT } from './nutrition.ts';
+import {
+  GEL_GLYCOGEN_FRACTION,
+  GEL_GLYCOGEN_RESTORE_PERCENT,
+  stepGelAbsorption,
+} from './nutrition.ts';
 import { RiderState } from './types.ts';
 
 function makeRider(overrides: Partial<RiderState> = {}): RiderState {
@@ -194,51 +198,65 @@ test('clampManualSimWatts handles NaN, negative, and upper-bound values cleanly'
   assert.equal(clampManualSimWatts(387.6, 1100), 388);
 });
 
-test('consumePlayerGel restores glycogen, applies cooldown/emoji, blocks invalid uses, and rescues glycogen bonk', () => {
-  // Full glycogen rejects without spending a gel
-  const fullRider = makeRider({ glycogenPercent: 100, gelsRemaining: 3, gelCooldown: 0 });
-  const fullRes = consumePlayerGel(fullRider);
-  assert.equal(fullRes.consumed, false);
-  assert.equal(fullRes.reason, 'full');
-  assert.equal(fullRider.gelsRemaining, 3);
-
-  // Valid intake restores +30% (clamped to 100), sets 45s cooldown, shows banana emoji
-  const rider = makeRider({ glycogenPercent: 52, gelsRemaining: 2, gelCooldown: 0 });
+test('consumePlayerGel queues 0.12 activeGelRemaining in gut, enforces strict 1-gel gut cap, and clears bonk gradually via stepGelAbsorption', () => {
+  // Valid intake decrements gels from 2 to 1, queues activeGelRemaining = 0.12 without instant glycogen jump, shows banana emoji
+  const rider = makeRider({
+    glycogenPercent: 52,
+    gels: 2,
+    gelsRemaining: 2,
+    maxGels: 2,
+    activeGelRemaining: 0,
+    gelCooldown: 0,
+  });
   const okRes = consumePlayerGel(rider);
   assert.equal(okRes.consumed, true);
   assert.equal(okRes.reason, 'ok');
-  assert.equal(okRes.restoredPercent, GEL_GLYCOGEN_RESTORE_PERCENT);
-  assert.equal(rider.glycogenPercent, 82);
+  assert.equal(okRes.queuedPercent, GEL_GLYCOGEN_RESTORE_PERCENT);
+  assert.equal(rider.glycogenPercent, 52);
+  assert.equal(rider.activeGelRemaining, GEL_GLYCOGEN_FRACTION);
+  assert.equal(rider.gels, 1);
   assert.equal(rider.gelsRemaining, 1);
-  assert.equal(rider.gelCooldown, GEL_COOLDOWN_SECONDS);
   assert.equal(rider.statusEmoji, '🍌');
 
-  // Cooldown blocks immediate second gel
-  const cdRes = consumePlayerGel(rider);
-  assert.equal(cdRes.consumed, false);
-  assert.equal(cdRes.reason, 'cooldown');
-  assert.equal(rider.gelsRemaining, 1);
+  // Strict 1-gel gut cap blocks immediate second gel while activeGelRemaining > 0
+  const capRes = consumePlayerGel(rider);
+  assert.equal(capRes.consumed, false);
+  assert.equal(capRes.reason, 'absorbing');
+  assert.equal(rider.gels, 1);
 
   // Empty gels blocks intake
-  const emptyRider = makeRider({ glycogenPercent: 30, gelsRemaining: 0, gelCooldown: 0 });
+  const emptyRider = makeRider({
+    glycogenPercent: 30,
+    gels: 0,
+    gelsRemaining: 0,
+    activeGelRemaining: 0,
+    gelCooldown: 0,
+  });
   const emptyRes = consumePlayerGel(emptyRider);
   assert.equal(emptyRes.consumed, false);
   assert.equal(emptyRes.reason, 'empty');
 
-  // Emergency gel during glycogen bonk with healthy W' clears bonk immediately
+  // Emergency gel during glycogen bonk queues 0.12 and clears bonk once absorbed glycogen reaches >= 5%
   const bonkedRider = makeRider({
     glycogenPercent: 0,
     isBonked: true,
-    bonkTimer: 18,
+    bonkTimer: 0,
     wPrimeBal: 18000,
     wPrimeMax: 24000,
+    criticalPower: 380,
+    power: 220,
+    gels: 1,
     gelsRemaining: 1,
+    activeGelRemaining: 0,
     gelCooldown: 0,
   });
   const rescueRes = consumePlayerGel(bonkedRider);
   assert.equal(rescueRes.consumed, true);
-  assert.equal(rescueRes.clearedBonk, true);
+  assert.equal(bonkedRider.activeGelRemaining, GEL_GLYCOGEN_FRACTION);
+
+  // 450 seconds of sub-CP absorption adds +6% glycogen (>= 5%) and clears the bonk
+  const absorbRes = stepGelAbsorption(bonkedRider, 450);
+  assert.equal(absorbRes.clearedBonk, true);
   assert.equal(bonkedRider.isBonked, false);
-  assert.equal(bonkedRider.bonkTimer, 0);
-  assert.equal(bonkedRider.glycogenPercent, 30);
+  assert.ok(Math.abs(bonkedRider.glycogenPercent - 6.0) < 1e-5);
 });

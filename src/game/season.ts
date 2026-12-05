@@ -30,7 +30,10 @@ import {
 } from './types.ts';
 import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 import {
+  BASE_W_PRIME_JOULES,
+  calculatePhenotypeBonuses,
   calculateRiderRating,
+  calculateSprintPower,
   getRosterForDivision,
   getTeamPalette,
   getWorldTourTeamSummaries,
@@ -39,6 +42,7 @@ import {
   selectGrandTourTop5WithSprinter,
 } from './roster.ts';
 import {
+  computeOvernightStartingGlycogenPct,
   getSortedGcStandings,
   getSortedKomStandings,
   getSortedSprintStandings,
@@ -53,8 +57,28 @@ export const SEASON_SLOTS_STORAGE_KEY = 'velopixel_season_slots_v1';
 export const SEASON_TEAM_COUNT = 18;
 export const SEASON_PELOTON_SIZE = SEASON_TEAM_COUNT * 5; // 90 riders (18 teams x 5 riders)
 
-export const SEASON_FATIGUE_GLYCOGEN_THRESHOLD = 40; // Below 40% glycogen triggers fatigue for next race day
-export const SEASON_FATIGUE_W_PRIME_MULTIPLIER = 0.80; // -20% W' penalty while fatigued
+export const SEASON_MIN_FATIGUE = 0;
+export const SEASON_MAX_FATIGUE = 100;
+export const SEASON_MIN_STARTING_GLYCOGEN_PCT = 0.80;
+export const SEASON_MAX_STARTING_GLYCOGEN_PCT = 1.00;
+export const SEASON_OVERNIGHT_GLYCOGEN_THRESHOLD_PCT = 0.25; // Below 25% triggers 0.80..1.00 starting glycogen carry-over
+
+// Pre-race physiological penalty coefficients at 100 fatigue (f = 1.0)
+export const SEASON_FATIGUE_MAX_CP_PENALTY = 0.08;     // Max -8% CP at 100 fatigue
+export const SEASON_FATIGUE_MAX_WPRIME_PENALTY = 0.30; // Max -30% W' at 100 fatigue
+export const SEASON_FATIGUE_MAX_SPRINT_PENALTY = 0.20; // Max -20% Sprint Power at 100 fatigue
+
+// Calendar recovery rules across the 26-day campaign
+export const SEASON_RECOVERY_STAGE_OVERNIGHT = 5;      // -5 fatigue overnight between stages for active racers
+export const SEASON_RECOVERY_OVERNIGHT_STAGE = SEASON_RECOVERY_STAGE_OVERNIGHT;
+export const SEASON_STAGE_OVERNIGHT_RECOVERY = SEASON_RECOVERY_STAGE_OVERNIGHT;
+export const SEASON_RECOVERY_REST_DAY = 15;            // -15 fatigue on Rest Day (after Stage 5 of 10-stage race)
+export const SEASON_REST_DAY_RECOVERY = SEASON_RECOVERY_REST_DAY;
+export const SEASON_RECOVERY_SKIP_CLASSIC = 20;        // -20 fatigue when skipping a Classic/Monument
+export const SEASON_SKIP_CLASSIC_RECOVERY = SEASON_RECOVERY_SKIP_CLASSIC;
+export const SEASON_RECOVERY_SKIP_5_STAGE_RACE = 45;   // -45 fatigue when skipping a 5-stage race
+export const SEASON_RECOVERY_SKIP_5_STAGE = SEASON_RECOVERY_SKIP_5_STAGE_RACE;
+export const SEASON_SKIP_5_STAGE_RECOVERY = SEASON_RECOVERY_SKIP_5_STAGE_RACE;
 
 /**
  * Fixed 9-event Season schedule order:
@@ -242,11 +266,16 @@ export function buildFallbackMensTourDeFrance(
   };
 
   const stageRoutes: CourseRoute[] = [
-    pickByKeyword(['bilbao', 'pike', 'basque', 'itzulia-2023-stage-1'], 0),
-    pickByKeyword(['sanremo', 'poggio', 'classic-milano-sanremo'], 1),
-    pickByKeyword(['roubaix', 'tro-bro', 'cobble'], 2),
-    pickByKeyword(['liege', 'li-ge', 'redoute', 'lombardia'], 3),
-    pickByKeyword(['tirreno', 'sassotetto', 'front-range', 'mountain'], 4),
+    pickByKeyword(['barcelona', 'bilbao', 'pike', 'basque', 'itzulia-2023-stage-1'], 0),
+    pickByKeyword(['nevers', 'sanremo', 'poggio', 'classic-milano-sanremo'], 1),
+    pickByKeyword(['pau', 'lamayou', 'roubaix', 'tro-bro', 'cobble'], 2),
+    pickByKeyword(['bordeaux', 'liege', 'li-ge', 'redoute'], 3),
+    pickByKeyword(['lavigerie', 'tirreno', 'sassotetto', 'mountain'], 4),
+    pickByKeyword(['chalon', 'strade', 'siena'], 5),
+    pickByKeyword(['belfort', 'fresse', 'moselle'], 6),
+    pickByKeyword(['voiron', 'oyeu', 'philly'], 7),
+    pickByKeyword(['huez', 'alpe', 'front-range'], 8),
+    pickByKeyword(['paris', 'champs', 'classic'], 9),
   ];
 
   return {
@@ -569,6 +598,7 @@ export function createNewSeasonSaveData(params: {
   }
 
   const riderStandings: Record<string, SeasonRiderStanding> = {};
+  const fatiguedRiderIds: Record<string, SeasonRiderFatigueState> = {};
   for (const pro of roster) {
     const rating = calculateRiderRating(pro).rating;
     const pal = getTeamPalette(pro.team, division);
@@ -590,6 +620,16 @@ export function createNewSeasonSaveData(params: {
       podiums: 0,
       eventsEntered: 0,
       isUserTeam: pro.team === userTeamName,
+    };
+    fatiguedRiderIds[pro.id] = {
+      riderId: pro.id,
+      fatigue: 0,
+      startingGlycogenPct: 1.0,
+      fatigued: false,
+      lastGlycogenPercent: 100,
+      lastTotalWPrimeBurned: 0,
+      lastStageLoad: 0,
+      updatedAtEventIndex: 0,
     };
   }
 
@@ -623,9 +663,304 @@ export function createNewSeasonSaveData(params: {
     activeClassicMidRideId: null,
     teamStandings,
     riderStandings,
-    fatiguedRiderIds: {},
+    fatiguedRiderIds,
     eventResultsLog: [],
     updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Computes post-stage physiological strain (stageLoad):
+ * stageLoad = ((1 - endGlycogenPct) * 12) + ((totalWPrimeBurned / baseWPrimeMax) * 4)
+ */
+export function computeStageLoad(
+  paramsOrEndGlycogenPct:
+    | {
+        endGlycogenPct: number;
+        totalWPrimeBurned: number;
+        baseWPrimeMax: number;
+      }
+    | number,
+  totalWPrimeBurnedArg?: number,
+  baseWPrimeMaxArg?: number
+): number {
+  const params =
+    typeof paramsOrEndGlycogenPct === 'number'
+      ? {
+          endGlycogenPct: paramsOrEndGlycogenPct,
+          totalWPrimeBurned: totalWPrimeBurnedArg ?? 0,
+          baseWPrimeMax: baseWPrimeMaxArg ?? BASE_W_PRIME_JOULES,
+        }
+      : paramsOrEndGlycogenPct;
+  const clampedEndGlyc = Math.max(
+    0,
+    Math.min(1, Number.isFinite(params.endGlycogenPct) ? params.endGlycogenPct : 1)
+  );
+  const safeBurned = Math.max(
+    0,
+    Number.isFinite(params.totalWPrimeBurned) ? params.totalWPrimeBurned : 0
+  );
+  const safeBaseWPrime = Math.max(
+    1,
+    Number.isFinite(params.baseWPrimeMax) && params.baseWPrimeMax > 0
+      ? params.baseWPrimeMax
+      : BASE_W_PRIME_JOULES
+  );
+  const load = (1 - clampedEndGlyc) * 12 + (safeBurned / safeBaseWPrime) * 4;
+  return Math.round(Math.max(0, load) * 100) / 100;
+}
+
+export interface EffectiveFatiguePhysiology {
+  fatigue: number; // 0..100
+  fatigueFraction: number; // 0..1 (f = fatigue / 100)
+  startingGlycogenPct: number; // 0.80..1.00
+  baseCP: number;
+  effectiveCP: number;
+  cpMultiplier: number; // 1 - 0.08 * f
+  cpPenaltyPct: number; // 0..8 (%)
+  cpPenaltyPercent: number; // 0..8 (%)
+  baseWPrimeMax: number;
+  effectiveWPrimeMax: number;
+  wPrimeMultiplier: number; // 1 - 0.30 * f
+  wPrimePenaltyPct: number; // 0..30 (%)
+  wPrimePenaltyPercent: number; // 0..30 (%)
+  baseSprintPower: number;
+  effectiveSprintPower: number;
+  sprintMultiplier: number; // 1 - 0.20 * f
+  sprintPenaltyPct: number; // 0..20 (%)
+  sprintPenaltyPercent: number; // 0..20 (%)
+  startingGlycogenPercent: number; // 80..100
+  glycogenPenaltyPct: number; // 0..20 (%)
+  glycogenPenaltyPercent: number; // 0..20 (%)
+}
+
+/**
+ * Computes pre-race effective rider stats from persistent fatigue (0..100) and startingGlycogenPct (0.80..1.00):
+ * - Effective Critical Power (CP): baseCP * (1 - 0.08 * f) (max -8% at 100 fatigue)
+ * - Effective W' Maximum: baseWPrimeMax * (1 - 0.30 * f) (max -30% at 100 fatigue)
+ * - Effective Sprint Power: baseSprintPower * (1 - 0.20 * f) (max -20% at 100 fatigue)
+ * - Starting Glycogen: baseMaxGlycogen * startingGlycogenPct
+ */
+export function computeEffectivePhysiologyForFatigue(params: {
+  baseCP: number;
+  baseWPrimeMax: number;
+  baseSprintPower: number;
+  fatigue?: number;
+  startingGlycogenPct?: number;
+  baseMaxGlycogen?: number;
+}): EffectiveFatiguePhysiology {
+  const fatigue = Math.max(
+    SEASON_MIN_FATIGUE,
+    Math.min(
+      SEASON_MAX_FATIGUE,
+      Number.isFinite(params.fatigue) ? Number(params.fatigue) : 0
+    )
+  );
+  const f = fatigue / 100;
+  const startingGlycogenPct = Math.max(
+    SEASON_MIN_STARTING_GLYCOGEN_PCT,
+    Math.min(
+      SEASON_MAX_STARTING_GLYCOGEN_PCT,
+      Number.isFinite(params.startingGlycogenPct)
+        ? Number(params.startingGlycogenPct)
+        : 1.0
+    )
+  );
+  const baseMaxGlycogen = params.baseMaxGlycogen ?? 100;
+
+  const cpMultiplier = 1 - SEASON_FATIGUE_MAX_CP_PENALTY * f;
+  const wPrimeMultiplier = 1 - SEASON_FATIGUE_MAX_WPRIME_PENALTY * f;
+  const sprintMultiplier = 1 - SEASON_FATIGUE_MAX_SPRINT_PENALTY * f;
+
+  const effectiveCP = Math.round(params.baseCP * cpMultiplier);
+  const effectiveWPrimeMax = Math.round(params.baseWPrimeMax * wPrimeMultiplier);
+  const effectiveSprintPower = Math.round(params.baseSprintPower * sprintMultiplier);
+  const startingGlycogenPercent =
+    Math.round(baseMaxGlycogen * startingGlycogenPct * 10) / 10;
+
+  const cpPenaltyPct = Math.round(SEASON_FATIGUE_MAX_CP_PENALTY * f * 1000) / 10;
+  const wPrimePenaltyPct = Math.round(SEASON_FATIGUE_MAX_WPRIME_PENALTY * f * 1000) / 10;
+  const sprintPenaltyPct = Math.round(SEASON_FATIGUE_MAX_SPRINT_PENALTY * f * 1000) / 10;
+  const glycogenPenaltyPct = Math.round((1 - startingGlycogenPct) * 1000) / 10;
+
+  return {
+    fatigue: Math.round(fatigue * 100) / 100,
+    fatigueFraction: f,
+    startingGlycogenPct: Math.round(startingGlycogenPct * 10000) / 10000,
+    baseCP: params.baseCP,
+    effectiveCP,
+    cpMultiplier,
+    cpPenaltyPct,
+    cpPenaltyPercent: cpPenaltyPct,
+    baseWPrimeMax: params.baseWPrimeMax,
+    effectiveWPrimeMax,
+    wPrimeMultiplier,
+    wPrimePenaltyPct,
+    wPrimePenaltyPercent: wPrimePenaltyPct,
+    baseSprintPower: params.baseSprintPower,
+    effectiveSprintPower,
+    sprintMultiplier,
+    sprintPenaltyPct,
+    sprintPenaltyPercent: sprintPenaltyPct,
+    startingGlycogenPercent,
+    glycogenPenaltyPct,
+    glycogenPenaltyPercent: glycogenPenaltyPct,
+  };
+}
+
+/**
+ * Returns the normalized SeasonRiderFatigueState for a rider ID (defaulting to fatigue: 0, startingGlycogenPct: 1.0).
+ * Accepts either (riderId, fatiguedRiderIds) or (fatiguedRiderIds, riderId).
+ */
+export function getRiderSeasonFatigueState(
+  arg1: string | Record<string, SeasonRiderFatigueState> | undefined,
+  arg2?: Record<string, SeasonRiderFatigueState> | string | undefined
+): SeasonRiderFatigueState {
+  const riderId = typeof arg1 === 'string' ? arg1 : typeof arg2 === 'string' ? arg2 : '';
+  const fatiguedRiderIds =
+    typeof arg1 === 'object' && arg1 !== null
+      ? arg1
+      : typeof arg2 === 'object' && arg2 !== null
+      ? arg2
+      : undefined;
+  const canonical = resolveCanonicalRiderId(riderId);
+  const raw = fatiguedRiderIds?.[canonical] || fatiguedRiderIds?.[riderId];
+  const fatigue =
+    typeof raw?.fatigue === 'number' && Number.isFinite(raw.fatigue)
+      ? Math.max(0, Math.min(100, Math.round(raw.fatigue * 100) / 100))
+      : raw?.fatigued
+      ? 25
+      : 0;
+  const startingGlycogenPct =
+    typeof raw?.startingGlycogenPct === 'number' &&
+    Number.isFinite(raw.startingGlycogenPct)
+      ? Math.max(
+          0.8,
+          Math.min(1.0, Math.round(raw.startingGlycogenPct * 10000) / 10000)
+        )
+      : 1.0;
+
+  return {
+    riderId: canonical,
+    fatigue,
+    startingGlycogenPct,
+    fatigued: fatigue > 0,
+    lastGlycogenPercent:
+      typeof raw?.lastGlycogenPercent === 'number' &&
+      Number.isFinite(raw.lastGlycogenPercent)
+        ? raw.lastGlycogenPercent
+        : 100,
+    lastTotalWPrimeBurned: raw?.lastTotalWPrimeBurned,
+    lastStageLoad: raw?.lastStageLoad,
+    updatedAtEventIndex: raw?.updatedAtEventIndex ?? 0,
+    updatedAtStageNumber: raw?.updatedAtStageNumber,
+  };
+}
+
+/**
+ * Computes effective physiology for a pro rider definition given the current Season fatigue map.
+ */
+export function getEffectiveProRiderPhysiology(
+  pro: {
+    id: string;
+    criticalPower: number;
+    phenotype: string;
+  },
+  fatiguedRiderIds: Record<string, SeasonRiderFatigueState> | undefined
+): EffectiveFatiguePhysiology {
+  const bonuses = calculatePhenotypeBonuses(pro.phenotype);
+  const baseSprintPower = calculateSprintPower(pro.criticalPower, pro.phenotype);
+  const state = getRiderSeasonFatigueState(pro.id, fatiguedRiderIds);
+  return computeEffectivePhysiologyForFatigue({
+    baseCP: pro.criticalPower,
+    baseWPrimeMax: bonuses.wPrimeMax,
+    baseSprintPower,
+    fatigue: state.fatigue,
+    startingGlycogenPct: state.startingGlycogenPct,
+  });
+}
+
+export interface FatigueVisualBand {
+  level: 'fresh' | 'light' | 'moderate' | 'heavy';
+  band: 'fresh' | 'light' | 'moderate' | 'heavy';
+  label: string;
+  shortLabel: string;
+  colorHex: string;
+  textClass: string;
+  badgeClass: string;
+  barClass: string;
+  badgeBgClass: string;
+  badgeTextClass: string;
+  badgeBorderClass: string;
+  barColorClass: string;
+}
+
+/**
+ * Maps a 0..100 fatigue value onto a color-coded visual band (green/yellow/orange/red).
+ */
+export function getFatigueVisualBand(fatigue: number): FatigueVisualBand {
+  const f = Math.max(0, Math.min(100, Number.isFinite(fatigue) ? fatigue : 0));
+  if (f < 15) {
+    return {
+      level: 'fresh',
+      band: 'fresh',
+      label: 'Fresh',
+      shortLabel: 'FRESH',
+      colorHex: '#34d399',
+      textClass: 'text-emerald-300',
+      badgeClass: 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40',
+      barClass: 'bg-emerald-400',
+      badgeBgClass: 'bg-emerald-950/80',
+      badgeTextClass: 'text-emerald-300',
+      badgeBorderClass: 'border-emerald-500/40',
+      barColorClass: 'bg-emerald-400',
+    };
+  }
+  if (f < 40) {
+    return {
+      level: 'light',
+      band: 'light',
+      label: 'Light Strain',
+      shortLabel: 'LIGHT',
+      colorHex: '#fbbf24',
+      textClass: 'text-amber-300',
+      badgeClass: 'bg-amber-950/80 text-amber-300 border-amber-500/50',
+      barClass: 'bg-amber-400',
+      badgeBgClass: 'bg-amber-950/80',
+      badgeTextClass: 'text-amber-300',
+      badgeBorderClass: 'border-amber-500/50',
+      barColorClass: 'bg-amber-400',
+    };
+  }
+  if (f < 70) {
+    return {
+      level: 'moderate',
+      band: 'moderate',
+      label: 'Tired',
+      shortLabel: 'TIRED',
+      colorHex: '#fb923c',
+      textClass: 'text-orange-300',
+      badgeClass: 'bg-orange-950/80 text-orange-300 border-orange-500/50',
+      barClass: 'bg-orange-400',
+      badgeBgClass: 'bg-orange-950/80',
+      badgeTextClass: 'text-orange-300',
+      badgeBorderClass: 'border-orange-500/50',
+      barColorClass: 'bg-orange-400',
+    };
+  }
+  return {
+    level: 'heavy',
+    band: 'heavy',
+    label: 'Exhausted',
+    shortLabel: 'HEAVY',
+    colorHex: '#f87171',
+    textClass: 'text-rose-300',
+    badgeClass: 'bg-rose-950/80 text-rose-300 border-rose-500/60',
+    barClass: 'bg-rose-500',
+    badgeBgClass: 'bg-rose-950/80',
+    badgeTextClass: 'text-rose-300',
+    badgeBorderClass: 'border-rose-500/60',
+    barColorClass: 'bg-rose-500',
   };
 }
 
@@ -667,9 +1002,10 @@ export function buildDefaultSeasonEventSquadSelection(
     .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
     .sort((a, b) => b.rating - a.rating);
 
-  // Prefer non-fatigued riders when auto-suggesting the initial 5-rider squad
+  // Prefer fresh/low-fatigue riders (<35 fatigue) when auto-suggesting the initial 5-rider squad
   const freshPool = teamRiders.filter(
-    (item) => !seasonSave.fatiguedRiderIds[item.pro.id]?.fatigued
+    (item) =>
+      getRiderSeasonFatigueState(item.pro.id, seasonSave.fatiguedRiderIds).fatigue < 35
   );
   const candidatePool = freshPool.length >= 5 ? freshPool : teamRiders;
   const chosen5 = selectGrandTourTop5WithSprinter(candidatePool).map((item) => item.pro);
@@ -701,77 +1037,129 @@ export function buildDefaultSeasonEventSquadSelection(
 }
 
 /**
- * Checks if a rider is currently in the Season fatigue state (-20% W').
+ * Checks if a rider currently has any accumulated Season fatigue (fatigue > 0).
  */
 export function isRiderFatiguedInSeason(
   riderId: string,
   fatiguedRiderIds: Record<string, SeasonRiderFatigueState> | undefined
 ): boolean {
   if (!fatiguedRiderIds) return false;
-  const canonical = resolveCanonicalRiderId(riderId);
-  return Boolean(
-    fatiguedRiderIds[canonical]?.fatigued || fatiguedRiderIds[riderId]?.fatigued
-  );
+  return getRiderSeasonFatigueState(riderId, fatiguedRiderIds).fatigue > 0;
 }
 
 /**
- * Applies or clears the -20% W' fatigue penalty on an array of live RiderStates
- * for a race day (Classic, Monument, or Stage Race stage).
- * Uses `baseWPrimeMax` so the 20% penalty never double-compounds across consecutive stages.
+ * Applies pre-race physiological fatigue penalties (CP, W', Sprint Power, and Starting Glycogen)
+ * to an array of live RiderStates for a race day (Classic, Monument, or Stage Race stage).
+ * Uses `baseCriticalPower`, `baseWPrimeMax`, and `baseMaxSprintPower` so penalties never double-compound.
  */
 export function applySeasonFatigueToRiders(
   riders: RiderState[],
   fatiguedRiderIds: Record<string, SeasonRiderFatigueState> | undefined
 ): RiderState[] {
   for (const rider of riders) {
+    const baseCP = rider.baseCriticalPower ?? rider.criticalPower;
     const baseWPrime = rider.baseWPrimeMax ?? rider.wPrimeMax;
-    const isFatigued = isRiderFatiguedInSeason(rider.id, fatiguedRiderIds);
-    const effectiveWPrimeMax = isFatigued
-      ? Math.round(baseWPrime * SEASON_FATIGUE_W_PRIME_MULTIPLIER)
-      : baseWPrime;
+    const baseSprint = rider.baseMaxSprintPower ?? rider.maxSprintPower;
+    const fState = getRiderSeasonFatigueState(rider.id, fatiguedRiderIds);
+    const eff = computeEffectivePhysiologyForFatigue({
+      baseCP,
+      baseWPrimeMax: baseWPrime,
+      baseSprintPower: baseSprint,
+      fatigue: fState.fatigue,
+      startingGlycogenPct: fState.startingGlycogenPct,
+    });
+
+    const isStartOfStage = (rider.distance ?? 0) <= 50 && !rider.hasFinished;
+
+    rider.baseCriticalPower = baseCP;
     rider.baseWPrimeMax = baseWPrime;
-    rider.isSeasonFatigued = isFatigued;
-    rider.wPrimeMax = effectiveWPrimeMax;
-    rider.wPrimeBal = Math.min(rider.wPrimeBal, effectiveWPrimeMax);
+    rider.baseMaxSprintPower = baseSprint;
+    rider.seasonFatigue = eff.fatigue;
+    rider.startingGlycogenPct = eff.startingGlycogenPct;
+    rider.isSeasonFatigued = eff.fatigue > 0;
+    rider.criticalPower = eff.effectiveCP;
+    rider.wPrimeMax = eff.effectiveWPrimeMax;
+    rider.wPrimeBal = isStartOfStage
+      ? eff.effectiveWPrimeMax
+      : Math.min(rider.wPrimeBal, eff.effectiveWPrimeMax);
+    rider.maxSprintPower = eff.effectiveSprintPower;
+    if (isStartOfStage) {
+      rider.glycogenPercent = eff.startingGlycogenPercent;
+      rider.totalWPrimeBurned = 0;
+    } else {
+      rider.totalWPrimeBurned = rider.totalWPrimeBurned ?? 0;
+    }
   }
   return riders;
 }
 
 /**
- * Applies or clears the -20% W' fatigue penalty on a StageRaceSaveData's lockedRoster
- * for the upcoming stage day.
+ * Applies pre-race physiological fatigue penalties (CP, W', Sprint Power, and Starting Glycogen)
+ * to a StageRaceSaveData's lockedRoster for the upcoming stage day.
  */
 export function applySeasonFatigueToLockedRoster(
   lockedRoster: TourLockedRiderDef[],
   fatiguedRiderIds: Record<string, SeasonRiderFatigueState> | undefined
 ): TourLockedRiderDef[] {
   for (const def of lockedRoster) {
+    const baseCP = def.baseCriticalPower ?? def.criticalPower;
     const baseWPrime = def.baseWPrimeMax ?? def.wPrimeMax;
-    const isFatigued =
-      isRiderFatiguedInSeason(def.proId || def.id, fatiguedRiderIds) ||
-      isRiderFatiguedInSeason(def.id, fatiguedRiderIds);
-    const effectiveWPrimeMax = isFatigued
-      ? Math.round(baseWPrime * SEASON_FATIGUE_W_PRIME_MULTIPLIER)
-      : baseWPrime;
+    const baseSprint = def.baseMaxSprintPower ?? def.maxSprintPower;
+    const lookupId = def.proId || def.id;
+    const fState = getRiderSeasonFatigueState(lookupId, fatiguedRiderIds);
+    const eff = computeEffectivePhysiologyForFatigue({
+      baseCP,
+      baseWPrimeMax: baseWPrime,
+      baseSprintPower: baseSprint,
+      fatigue: fState.fatigue,
+      startingGlycogenPct: fState.startingGlycogenPct,
+    });
+
+    def.baseCriticalPower = baseCP;
     def.baseWPrimeMax = baseWPrime;
-    def.isSeasonFatigued = isFatigued;
-    def.wPrimeMax = effectiveWPrimeMax;
+    def.baseMaxSprintPower = baseSprint;
+    def.seasonFatigue = eff.fatigue;
+    def.startingGlycogenPct = eff.startingGlycogenPct;
+    def.isSeasonFatigued = eff.fatigue > 0;
+    def.criticalPower = eff.effectiveCP;
+    def.wPrimeMax = eff.effectiveWPrimeMax;
+    def.maxSprintPower = eff.effectiveSprintPower;
   }
   return lockedRoster;
 }
 
+export interface RiderStagePhysiologyInput {
+  endGlycogenPercent?: number; // 0..100
+  endGlycogenPct?: number; // 0.0..1.0
+  totalWPrimeBurned?: number; // Cumulative W' expended (Joules) across the entire stage
+  baseWPrimeMax?: number; // Base W' max in Joules
+}
+
 /**
- * Evaluates and updates rider fatigue states after a race day:
- * - Riders who participated and finished with `glycogenPercent < 40` enter fatigue (`fatigued: true`).
- * - Riders who participated and finished with `glycogenPercent >= 40` clear fatigue (`fatigued: false`).
- * - When `clearNonParticipants` is true (on Classic/Monument finish or Stage 1 of a Stage Race),
- *   any previously fatigued rider who skipped the event clears their fatigue (`fatigued: false`).
+ * Evaluates and updates rider fatigue states and startingGlycogenPct after a race day across the 26-day calendar:
+ * 1. Post-stage strain for active participants:
+ *    stageLoad = ((1 - endGlycogenPct) * 12) + ((totalWPrimeBurned / baseWPrimeMax) * 4)
+ *    added to fatigue (clamped 0..100).
+ * 2. Immediate post-stage recovery & overnight glycogen carry-over:
+ *    - Classic / Monument finish: startingGlycogenPct reset to 1.0 (no overnight -5).
+ *    - Stage Race final stage: startingGlycogenPct reset to 1.0 (no overnight -5).
+ *    - Stage Race Rest Day (after Stage 5 of the 10-stage race): -15 fatigue for all riders, startingGlycogenPct reset to 1.0.
+ *    - Stage Race normal overnight: -5 fatigue for active racers, startingGlycogenPct = 0.80..1.00 when endGlycogenPct < 0.25 else 1.0.
+ * 3. Skipping an event (Riders NOT on the roster, applied when clearNonParticipants is true):
+ *    - Skipping a Classic / Monument: -20 fatigue, startingGlycogenPct = 1.0.
+ *    - Skipping a 5-Stage Race: -45 fatigue, startingGlycogenPct = 1.0.
+ *    - Skipping the 10-Stage Race: fatigue reset to 0, startingGlycogenPct = 1.0.
  */
 export function evaluateNextDayFatigueMap(params: {
   prevFatigueMap: Record<string, SeasonRiderFatigueState>;
-  participantGlycogenByRiderId: Record<string, number>;
+  participantTelemetryByRiderId?: Record<string, RiderStagePhysiologyInput>;
+  participantGlycogenByRiderId?: Record<string, number>;
+  allDivisionRiderIds?: string[];
   eventIndex: number;
+  eventType?: 'classic' | 'monument' | 'stage-race' | 'grand-tour';
   stageNumber?: number;
+  totalStages?: number;
+  isFinalStage?: boolean;
   clearNonParticipants: boolean;
 }): {
   nextFatigueMap: Record<string, SeasonRiderFatigueState>;
@@ -780,60 +1168,209 @@ export function evaluateNextDayFatigueMap(params: {
 } {
   const {
     prevFatigueMap,
+    participantTelemetryByRiderId,
     participantGlycogenByRiderId,
+    allDivisionRiderIds,
     eventIndex,
+    eventType,
     stageNumber,
+    totalStages,
+    isFinalStage,
     clearNonParticipants,
   } = params;
+
+  const isStageRace =
+    eventType === 'stage-race' ||
+    eventType === 'grand-tour' ||
+    typeof stageNumber === 'number';
+  const isTenStageGrandTour =
+    eventType === 'grand-tour' ||
+    (typeof totalStages === 'number' && totalStages >= 8) ||
+    (isStageRace && eventIndex === 8);
+  const resolvedTotalStages =
+    totalStages ?? (isTenStageGrandTour ? 10 : isStageRace ? 5 : 1);
+  const resolvedIsFinalStage =
+    isFinalStage ??
+    (!isStageRace ||
+      (typeof stageNumber === 'number' && stageNumber >= resolvedTotalStages));
+  const isRestDayAfterStage =
+    isStageRace && isTenStageGrandTour && stageNumber === 5 && !resolvedIsFinalStage;
+
+  const canonicalParticipants = new Map<
+    string,
+    {
+      endGlycogenPercent: number;
+      endGlycogenPct: number;
+      totalWPrimeBurned: number;
+      baseWPrimeMax: number;
+    }
+  >();
+
+  if (participantGlycogenByRiderId) {
+    for (const [rawId, glycogenPercent] of Object.entries(participantGlycogenByRiderId)) {
+      const canonical = resolveCanonicalRiderId(rawId);
+      const clampedPercent = Math.round(Math.max(0, Math.min(100, glycogenPercent)) * 10) / 10;
+      canonicalParticipants.set(canonical, {
+        endGlycogenPercent: clampedPercent,
+        endGlycogenPct: clampedPercent / 100,
+        totalWPrimeBurned: 0,
+        baseWPrimeMax: BASE_W_PRIME_JOULES,
+      });
+    }
+  }
+
+  if (participantTelemetryByRiderId) {
+    for (const [rawId, input] of Object.entries(participantTelemetryByRiderId)) {
+      const canonical = resolveCanonicalRiderId(rawId);
+      const rawPct =
+        typeof input.endGlycogenPct === 'number' && Number.isFinite(input.endGlycogenPct)
+          ? Math.max(0, Math.min(1, input.endGlycogenPct))
+          : typeof input.endGlycogenPercent === 'number' &&
+            Number.isFinite(input.endGlycogenPercent)
+          ? Math.max(0, Math.min(100, input.endGlycogenPercent)) / 100
+          : 1.0;
+      const clampedPercent = Math.round(rawPct * 1000) / 10;
+      canonicalParticipants.set(canonical, {
+        endGlycogenPercent: clampedPercent,
+        endGlycogenPct: rawPct,
+        totalWPrimeBurned: Math.max(0, input.totalWPrimeBurned ?? 0),
+        baseWPrimeMax:
+          typeof input.baseWPrimeMax === 'number' && input.baseWPrimeMax > 0
+            ? input.baseWPrimeMax
+            : BASE_W_PRIME_JOULES,
+      });
+    }
+  }
 
   const nextFatigueMap: Record<string, SeasonRiderFatigueState> = {};
   const newlyFatiguedRiderIds: string[] = [];
   const clearedFatigueRiderIds: string[] = [];
 
-  const canonicalParticipantGlycogen = new Map<string, number>();
-  for (const [rawId, glycogen] of Object.entries(participantGlycogenByRiderId)) {
+  const nonParticipantIdSet = new Set<string>();
+  for (const rawId of Object.keys(prevFatigueMap)) {
     const canonical = resolveCanonicalRiderId(rawId);
-    canonicalParticipantGlycogen.set(canonical, glycogen);
-  }
-
-  // First handle existing fatigue entries for non-participants
-  for (const [rawId, state] of Object.entries(prevFatigueMap)) {
-    const canonical = resolveCanonicalRiderId(rawId);
-    if (canonicalParticipantGlycogen.has(canonical)) {
-      continue;
+    if (!canonicalParticipants.has(canonical)) {
+      nonParticipantIdSet.add(canonical);
     }
-    if (clearNonParticipants) {
-      if (state.fatigued) {
-        clearedFatigueRiderIds.push(canonical);
+  }
+  if (Array.isArray(allDivisionRiderIds)) {
+    for (const rawId of allDivisionRiderIds) {
+      const canonical = resolveCanonicalRiderId(rawId);
+      if (!canonicalParticipants.has(canonical)) {
+        nonParticipantIdSet.add(canonical);
       }
-      nextFatigueMap[canonical] = {
-        riderId: canonical,
-        fatigued: false,
-        lastGlycogenPercent: 100,
-        updatedAtEventIndex: eventIndex,
-        updatedAtStageNumber: stageNumber,
-      };
-    } else {
-      nextFatigueMap[canonical] = state;
     }
   }
 
-  // Next evaluate all participants from today's race day
-  for (const [canonicalId, glycogen] of canonicalParticipantGlycogen.entries()) {
-    const clampedGlycogen = Math.round(Math.max(0, Math.min(100, glycogen)) * 10) / 10;
-    const wasFatigued = Boolean(prevFatigueMap[canonicalId]?.fatigued);
-    const nowFatigued = clampedGlycogen < SEASON_FATIGUE_GLYCOGEN_THRESHOLD;
+  // 1. Evaluate non-participants (riders not on the roster for this event/stage)
+  for (const canonical of nonParticipantIdSet) {
+    const prevState = getRiderSeasonFatigueState(canonical, prevFatigueMap);
+    let nextFatigue = prevState.fatigue;
+    let nextStartingGlycogenPct = prevState.startingGlycogenPct;
 
-    if (nowFatigued) {
+    if (clearNonParticipants) {
+      if (!isStageRace) {
+        // Skipping a Classic: -20 fatigue, reset startingGlycogenPct to 1.0
+        nextFatigue = Math.max(
+          0,
+          Math.round((prevState.fatigue - SEASON_RECOVERY_SKIP_CLASSIC) * 100) / 100
+        );
+        nextStartingGlycogenPct = 1.0;
+      } else if (isTenStageGrandTour) {
+        // Skipping the 10-Stage Race: Reset fatigue to 0 and startingGlycogenPct to 1.0
+        nextFatigue = 0;
+        nextStartingGlycogenPct = 1.0;
+      } else {
+        // Skipping a 5-Stage Race: -45 fatigue, reset startingGlycogenPct to 1.0
+        nextFatigue = Math.max(
+          0,
+          Math.round((prevState.fatigue - SEASON_RECOVERY_SKIP_5_STAGE_RACE) * 100) / 100
+        );
+        nextStartingGlycogenPct = 1.0;
+      }
+    } else if (isRestDayAfterStage) {
+      // Rest Day (after Stage 5 of 10-stage race): -15 fatigue for all riders, reset startingGlycogenPct to 1.0
+      nextFatigue = Math.max(
+        0,
+        Math.round((prevState.fatigue - SEASON_RECOVERY_REST_DAY) * 100) / 100
+      );
+      nextStartingGlycogenPct = 1.0;
+    }
+
+    if (prevState.fatigue > 0 && nextFatigue < prevState.fatigue) {
+      clearedFatigueRiderIds.push(canonical);
+    }
+
+    nextFatigueMap[canonical] = {
+      riderId: canonical,
+      fatigue: nextFatigue,
+      startingGlycogenPct: nextStartingGlycogenPct,
+      fatigued: nextFatigue > 0,
+      lastGlycogenPercent: clearNonParticipants ? 100 : prevState.lastGlycogenPercent,
+      lastTotalWPrimeBurned: clearNonParticipants ? 0 : prevState.lastTotalWPrimeBurned,
+      lastStageLoad: clearNonParticipants ? 0 : prevState.lastStageLoad,
+      updatedAtEventIndex: eventIndex,
+      updatedAtStageNumber: stageNumber,
+    };
+  }
+
+  // 2. Evaluate active participants from today's race/stage
+  for (const [canonicalId, telemetry] of canonicalParticipants.entries()) {
+    const prevState = getRiderSeasonFatigueState(canonicalId, prevFatigueMap);
+    const stageLoad = computeStageLoad({
+      endGlycogenPct: telemetry.endGlycogenPct,
+      totalWPrimeBurned: telemetry.totalWPrimeBurned,
+      baseWPrimeMax: telemetry.baseWPrimeMax,
+    });
+
+    // Add stageLoad first, clamped between 0 and 100
+    const afterLoad = Math.max(
+      SEASON_MIN_FATIGUE,
+      Math.min(
+        SEASON_MAX_FATIGUE,
+        Math.round((prevState.fatigue + stageLoad) * 100) / 100
+      )
+    );
+
+    let nextFatigue = afterLoad;
+    let nextStartingGlycogenPct = 1.0;
+
+    if (!isStageRace || resolvedIsFinalStage) {
+      // Whenever a rider finishes a Classic or the final stage of a stage race, reset startingGlycogenPct to 1.0
+      nextFatigue = afterLoad;
+      nextStartingGlycogenPct = 1.0;
+    } else if (isRestDayAfterStage) {
+      // Rest Day (Midway through the 10-stage race, after Stage 5): -15 fatigue for all riders, reset startingGlycogenPct to 1.0
+      nextFatigue = Math.max(
+        SEASON_MIN_FATIGUE,
+        Math.round((afterLoad - SEASON_RECOVERY_REST_DAY) * 100) / 100
+      );
+      nextStartingGlycogenPct = 1.0;
+    } else {
+      // Stage-to-Stage Overnight (Active Racers): -5 fatigue + <25% overnight glycogen carry-over
+      nextFatigue = Math.max(
+        SEASON_MIN_FATIGUE,
+        Math.round((afterLoad - SEASON_RECOVERY_STAGE_OVERNIGHT) * 100) / 100
+      );
+      nextStartingGlycogenPct = computeOvernightStartingGlycogenPct(
+        telemetry.endGlycogenPct
+      );
+    }
+
+    if (nextFatigue > prevState.fatigue && nextFatigue > 0) {
       newlyFatiguedRiderIds.push(canonicalId);
-    } else if (wasFatigued && !nowFatigued) {
+    } else if (prevState.fatigue > 0 && nextFatigue === 0) {
       clearedFatigueRiderIds.push(canonicalId);
     }
 
     nextFatigueMap[canonicalId] = {
       riderId: canonicalId,
-      fatigued: nowFatigued,
-      lastGlycogenPercent: clampedGlycogen,
+      fatigue: nextFatigue,
+      startingGlycogenPct: nextStartingGlycogenPct,
+      fatigued: nextFatigue > 0,
+      lastGlycogenPercent: telemetry.endGlycogenPercent,
+      lastTotalWPrimeBurned: Math.round(telemetry.totalWPrimeBurned),
+      lastStageLoad: stageLoad,
       updatedAtEventIndex: eventIndex,
       updatedAtStageNumber: stageNumber,
     };
@@ -1018,15 +1555,25 @@ export function settleSeasonClassicResult(params: {
     });
   }
 
-  const participantGlycogen: Record<string, number> = {};
+  const participantTelemetry: Record<string, RiderStagePhysiologyInput> = {};
   for (const r of finalRiders) {
-    participantGlycogen[resolveCanonicalRiderId(r.id)] = r.glycogenPercent;
+    const canonical = resolveCanonicalRiderId(r.id);
+    const clampedPercent = Math.round(Math.max(0, Math.min(100, r.glycogenPercent)) * 10) / 10;
+    participantTelemetry[canonical] = {
+      endGlycogenPercent: clampedPercent,
+      endGlycogenPct: clampedPercent / 100,
+      totalWPrimeBurned: Math.max(0, r.totalWPrimeBurned ?? 0),
+      baseWPrimeMax: r.baseWPrimeMax ?? r.wPrimeMax ?? BASE_W_PRIME_JOULES,
+    };
   }
 
+  const allDivisionRiderIds = Object.keys(seasonSave.riderStandings);
   const fatigueEval = evaluateNextDayFatigueMap({
     prevFatigueMap: seasonSave.fatiguedRiderIds,
-    participantGlycogenByRiderId: participantGlycogen,
+    participantTelemetryByRiderId: participantTelemetry,
+    allDivisionRiderIds,
     eventIndex,
+    eventType: isMonument ? 'monument' : 'classic',
     clearNonParticipants: true,
   });
 
@@ -1261,30 +1808,60 @@ export function settleSeasonStageRaceStageResult(params: {
     }
   }
 
-  // 3. Evaluate Fatigue for next race day
-  const participantGlycogen: Record<string, number> = {};
+  // 3. Evaluate Fatigue & Starting Glycogen for next race day
+  const participantTelemetry: Record<string, RiderStagePhysiologyInput> = {};
   for (const r of finalRiders) {
-    participantGlycogen[resolveCanonicalRiderId(r.id)] = r.glycogenPercent;
+    const canonical = resolveCanonicalRiderId(r.id);
+    const clampedPercent = Math.round(Math.max(0, Math.min(100, r.glycogenPercent)) * 10) / 10;
+    participantTelemetry[canonical] = {
+      endGlycogenPercent: clampedPercent,
+      endGlycogenPct: clampedPercent / 100,
+      totalWPrimeBurned: Math.max(0, r.totalWPrimeBurned ?? 0),
+      baseWPrimeMax: r.baseWPrimeMax ?? r.wPrimeMax ?? BASE_W_PRIME_JOULES,
+    };
   }
 
+  const totalStages = tourSave.tour.stages.length;
+  const allDivisionRiderIds = Object.keys(seasonSave.riderStandings);
   const fatigueEval = evaluateNextDayFatigueMap({
     prevFatigueMap: seasonSave.fatiguedRiderIds,
-    participantGlycogenByRiderId: participantGlycogen,
+    participantTelemetryByRiderId: participantTelemetry,
+    allDivisionRiderIds,
     eventIndex,
+    eventType: isGrandTour ? 'grand-tour' : 'stage-race',
     stageNumber: stageResult.stageNumber,
-    // On Stage 1, any division rider who skipped this stage race clears their pre-existing fatigue
+    totalStages,
+    isFinalStage,
+    // On Stage 1, any division rider who skipped this stage race receives the skip-event recovery (-45 for 5-stage, reset to 0 for 10-stage)
     clearNonParticipants: stageResult.stageNumber === 1,
   });
 
-  // Update lockedRoster on tourSave so tomorrow's stage applies -20% W' to fatigued riders (and restores cleared riders)
+  // Update lockedRoster on tourSave so tomorrow's stage applies effective CP, W', Sprint Power, and Starting Glycogen
   const nextLockedRoster = applySeasonFatigueToLockedRoster(
     tourSave.lockedRoster,
     fatigueEval.nextFatigueMap
   );
 
+  // Sync updated startingGlycogenPct and seasonFatigue into tourSave.riderStats
+  const nextRiderStats = { ...tourSave.riderStats };
+  for (const def of nextLockedRoster) {
+    const lookupId = resolveCanonicalRiderId(def.proId || def.id);
+    const fState = fatigueEval.nextFatigueMap[lookupId] || fatigueEval.nextFatigueMap[def.id];
+    if (nextRiderStats[def.id] && fState) {
+      nextRiderStats[def.id] = {
+        ...nextRiderStats[def.id],
+        startingGlycogenPct: fState.startingGlycogenPct,
+        seasonFatigue: fState.fatigue,
+        lastStageLoad: fState.lastStageLoad,
+        lastTotalWPrimeBurned: fState.lastTotalWPrimeBurned,
+      };
+    }
+  }
+
   const updatedTourSave: StageRaceSaveData = {
     ...tourSave,
     lockedRoster: nextLockedRoster,
+    riderStats: nextRiderStats,
     seasonSlotIndex: seasonSave.slotIndex,
     seasonEventIndex: eventIndex,
     seasonCompetitionMultiplier: multiplier,

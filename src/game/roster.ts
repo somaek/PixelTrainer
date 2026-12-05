@@ -12,7 +12,11 @@ import {
   StageRaceTeamSelection,
   TourDivision,
 } from "./types.ts";
-import { STARTING_GELS } from "./nutrition.ts";
+import {
+  GEL_ABSORPTION_DURATION_SEC,
+  MAX_GELS,
+  STARTING_GELS,
+} from "./nutrition.ts";
 import {
   ProRiderDefinition,
   PhenotypeRule,
@@ -565,10 +569,15 @@ export function createRiderStateFromPro(
     weightKg: pro.weightKg,
     bikeWeightKg: 7.8,
     criticalPower: pro.criticalPower,
+    baseCriticalPower: pro.criticalPower,
     wPrimeMax: bonuses.wPrimeMax,
     baseWPrimeMax: bonuses.wPrimeMax,
+    seasonFatigue: 0,
+    startingGlycogenPct: 1.0,
+    isSeasonFatigued: false,
     cdaBase,
     maxSprintPower: sprintWatts,
+    baseMaxSprintPower: sprintWatts,
     glycogenMultiplier: bonuses.glycogenMultiplier,
     rating: ratingInfo.rating,
     compoundScore: ratingInfo.compoundScore,
@@ -582,6 +591,7 @@ export function createRiderStateFromPro(
     power: Math.round(pro.criticalPower * 0.72),
     cadence: 90,
     wPrimeBal: bonuses.wPrimeMax,
+    totalWPrimeBurned: 0,
     glycogenPercent: 100,
     heartRate: 130,
     posture: "hoods",
@@ -595,6 +605,10 @@ export function createRiderStateFromPro(
     pullTimer: 0,
     fatigueIndex: 1.0,
     gelsRemaining: STARTING_GELS,
+    gels: STARTING_GELS,
+    maxGels: MAX_GELS,
+    activeGelRemaining: 0,
+    gelAbsorptionDurationSec: GEL_ABSORPTION_DURATION_SEC,
     gelCooldown: 0,
     nextFeedStationIndex: 0,
     harmony: 100,

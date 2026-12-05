@@ -38,6 +38,10 @@ import {
 } from '../game/drivetrain.ts';
 import { soundManager } from '../game/audio.ts';
 import {
+  computeEffectivePhysiologyForFatigue,
+  getFatigueVisualBand,
+} from '../game/season.ts';
+import {
   DEFAULT_INTERVALS_CURVE_WINDOW,
   INTERVALS_CURVE_WINDOWS,
   getCurveWindowLabel,
@@ -57,11 +61,18 @@ import {
   Unlink,
 } from 'lucide-react';
 
+export interface TrainerSetupFatigueContext {
+  fatigue: number;
+  startingGlycogenPct: number;
+  isSeasonContext?: boolean;
+}
+
 interface TrainerSetupModalProps {
   isOpen: boolean;
   onClose: () => void;
   tourDivision: TourDivision;
   selectedPlayerRider: ProRiderDefinition;
+  seasonFatigueState?: TrainerSetupFatigueContext | null;
   activeRoute?: CourseRoute | null;
   profile: UserPowerProfile;
   onChangeProfile: (next: UserPowerProfile) => void;
@@ -86,6 +97,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   onClose,
   tourDivision,
   selectedPlayerRider,
+  seasonFatigueState = null,
   activeRoute = null,
   profile,
   onChangeProfile,
@@ -151,18 +163,44 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
     [selectedPlayerRider.phenotype]
   );
 
-  const proSprintWatts = useMemo(
+  const baseProSprintWatts = useMemo(
     () => calculateSprintPower(selectedPlayerRider.criticalPower, selectedPlayerRider.phenotype),
     [selectedPlayerRider]
   );
 
+  const effectivePhysiology = useMemo(
+    () =>
+      computeEffectivePhysiologyForFatigue({
+        baseCP: selectedPlayerRider.criticalPower,
+        baseWPrimeMax: proBonuses.wPrimeMax,
+        baseSprintPower: baseProSprintWatts,
+        fatigue: seasonFatigueState?.fatigue ?? 0,
+        startingGlycogenPct: seasonFatigueState?.startingGlycogenPct ?? 1.0,
+      }),
+    [
+      selectedPlayerRider.criticalPower,
+      proBonuses.wPrimeMax,
+      baseProSprintWatts,
+      seasonFatigueState,
+    ]
+  );
+
+  const fatigueBand = useMemo(
+    () => getFatigueVisualBand(effectivePhysiology.fatigue),
+    [effectivePhysiology.fatigue]
+  );
+
+  const proSprintWatts = effectivePhysiology.effectiveSprintPower;
+  const effectiveProCp = effectivePhysiology.effectiveCP;
+  const effectiveProWPrimeMax = effectivePhysiology.effectiveWPrimeMax;
+
   const proTarget = useMemo(
     () => ({
-      criticalPower: selectedPlayerRider.criticalPower,
+      criticalPower: effectiveProCp,
       maxSprintPower: proSprintWatts,
-      wPrimeMax: proBonuses.wPrimeMax,
+      wPrimeMax: effectiveProWPrimeMax,
     }),
-    [selectedPlayerRider.criticalPower, proSprintWatts, proBonuses.wPrimeMax]
+    [effectiveProCp, proSprintWatts, effectiveProWPrimeMax]
   );
 
   const ratingInfo = useMemo(
@@ -262,7 +300,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   const toY = (proW: number) => padT + plotH - Math.min(1, Math.max(0, proW / maxY)) * plotH;
 
   const cpX = toX(profile.userCpWatts);
-  const cpY = toY(selectedPlayerRider.criticalPower);
+  const cpY = toY(effectiveProCp);
   const maxPtX = toX(profile.userMaxSprintWatts);
   const maxPtY = toY(proSprintWatts);
   const liveX = toX(activeLiveRealWatts);
@@ -272,7 +310,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
     (a) => a.id === 'vo2_5m' || a.id === 'anaerobic_1m' || a.id === 'sprint_15s'
   );
 
-  const cpMultiplier = (selectedPlayerRider.criticalPower / Math.max(1, profile.userCpWatts)).toFixed(2);
+  const cpMultiplier = (effectiveProCp / Math.max(1, profile.userCpWatts)).toFixed(2);
   const sprintMultiplier = (proSprintWatts / Math.max(1, profile.userMaxSprintWatts)).toFixed(2);
 
   return (
@@ -1289,8 +1327,20 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                       style={{ backgroundColor: palette.jersey }}
                     />
                     <div className="min-w-0">
-                      <div className="font-pixel text-[13px] text-[#FFD700] truncate">
-                        RIDING AS: {selectedPlayerRider.name.toUpperCase()}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <div className="font-pixel text-[13px] text-[#FFD700] truncate">
+                          RIDING AS: {selectedPlayerRider.name.toUpperCase()}
+                        </div>
+                        {(seasonFatigueState?.isSeasonContext ||
+                          effectivePhysiology.fatigue > 0 ||
+                          effectivePhysiology.startingGlycogenPct < 1.0) && (
+                          <span
+                            title={`Fatigue ${Math.round(effectivePhysiology.fatigue)}/100 · CP ${effectiveProCp}W (${effectivePhysiology.cpPenaltyPercent > 0 ? `-${effectivePhysiology.cpPenaltyPercent}%` : '100%'}) · W' ${(effectiveProWPrimeMax / 1000).toFixed(1)}kJ (${effectivePhysiology.wPrimePenaltyPercent > 0 ? `-${effectivePhysiology.wPrimePenaltyPercent}%` : '100%'}) · Sprint ${proSprintWatts}W (${effectivePhysiology.sprintPenaltyPercent > 0 ? `-${effectivePhysiology.sprintPenaltyPercent}%` : '100%'}) · Start Glycogen ${Math.round(effectivePhysiology.startingGlycogenPercent)}%`}
+                            className={`px-1.5 py-0.5 text-[10px] font-bold border tabular-nums ${fatigueBand.badgeBgClass} ${fatigueBand.badgeBorderClass} ${fatigueBand.textClass}`}
+                          >
+                            FATIGUE {Math.round(effectivePhysiology.fatigue)}/100 ({fatigueBand.label})
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-300 truncate">
                         {selectedPlayerRider.team} · {selectedPlayerRider.phenotype} · ★{' '}
@@ -1323,16 +1373,26 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     <div className="text-[13px] font-black mt-0.5">
                       <span className="text-[#00E5FF]">{profile.userCpWatts}W</span>
                       <span className="text-slate-500 mx-1">→</span>
-                      <span className="text-[#FFD700]">{selectedPlayerRider.criticalPower}W</span>
+                      <span className="text-[#FFD700]">{effectiveProCp}W</span>
                     </div>
+                    {effectivePhysiology.cpPenaltyPercent > 0 && (
+                      <div className="text-[10px] text-amber-300">
+                        Base {selectedPlayerRider.criticalPower}W (-{effectivePhysiology.cpPenaltyPercent}%)
+                      </div>
+                    )}
                   </div>
                   <div className="border-l border-[#2C3B59]">
                     <div className="text-[10px] text-[#00E5FF] font-pixel">PRO W&apos; CURVE</div>
                     <div className="text-[13px] font-black mt-0.5">
                       <span className="text-[#00E5FF]">{(resolvedUserWPrimeJ / 1000).toFixed(1)}kJ</span>
                       <span className="text-slate-500 mx-1">→</span>
-                      <span className="text-cyan-200">{(proBonuses.wPrimeMax / 1000).toFixed(1)}kJ</span>
+                      <span className="text-cyan-200">{(effectiveProWPrimeMax / 1000).toFixed(1)}kJ</span>
                     </div>
+                    {effectivePhysiology.wPrimePenaltyPercent > 0 && (
+                      <div className="text-[10px] text-amber-300">
+                        Base {(proBonuses.wPrimeMax / 1000).toFixed(1)}kJ (-{effectivePhysiology.wPrimePenaltyPercent}%)
+                      </div>
+                    )}
                   </div>
                   <div className="border-l border-[#2C3B59]">
                     <div className="text-[10px] text-emerald-400 font-pixel">MAX SPRINT</div>
@@ -1341,6 +1401,11 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                       <span className="text-slate-500 mx-1">→</span>
                       <span className="text-emerald-300">{proSprintWatts}W</span>
                     </div>
+                    {effectivePhysiology.sprintPenaltyPercent > 0 && (
+                      <div className="text-[10px] text-amber-300">
+                        Base {baseProSprintWatts}W (-{effectivePhysiology.sprintPenaltyPercent}%)
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1437,7 +1502,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         Max {profile.userMaxSprintWatts}W
                       </text>
                       <text x={padL + 4} y={cpY - 4} fill="#FFD700" fontSize="8">
-                        {selectedPlayerRider.criticalPower}W
+                        {effectiveProCp}W
                       </text>
                       <text x={maxPtX - 4} y={maxPtY - 6} fill="#34d399" fontSize="8" textAnchor="end">
                         {proSprintWatts}W

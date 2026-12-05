@@ -5,7 +5,14 @@
 
 import { AeroPosture, RiderState } from './types.ts';
 import { isGroupRideRider } from './groupRide.ts';
-import { GEL_COOLDOWN_SECONDS, GEL_GLYCOGEN_RESTORE_PERCENT } from './nutrition.ts';
+import {
+  GEL_ABSORPTION_DURATION_SEC,
+  GEL_GLYCOGEN_FRACTION,
+  GEL_GLYCOGEN_RESTORE_PERCENT,
+  getRiderActiveGelRemaining,
+  getRiderGels,
+  setRiderGels,
+} from './nutrition.ts';
 import { tryApplyDirectStatusEmoji } from './badgeCooldown.ts';
 
 export type SimPowerControlMode = 'ai-auto' | 'manual';
@@ -41,10 +48,13 @@ export interface ResolveManualSimPowerResult {
 
 export interface ConsumePlayerGelResult {
   consumed: boolean;
-  reason: 'ok' | 'finished' | 'empty' | 'cooldown' | 'full';
+  reason: 'ok' | 'finished' | 'empty' | 'absorbing';
+  queuedPercent: number;
   restoredPercent: number;
   newGlycogenPercent: number;
+  activeGelRemaining: number;
   gelsRemaining: number;
+  gels: number;
   clearedBonk: boolean;
 }
 
@@ -205,21 +215,25 @@ export function resolveManualSimPower(
 }
 
 /**
- * Triggers manual energy gel intake for the player rider in AI Sim mode.
- * Restores +30% glycogen (capped at 100%), starts the 45s gel cooldown, applies the banana emoji,
- * and clears a glycogen-induced bonk if W' reserve is healthy (> 25%).
+ * Triggers manual energy gel intake for the player rider.
+ * Requires `gels > 0` and `activeGelRemaining === 0` (strict 1-gel-at-a-time gut cap — no stacking).
+ * Decrements `gels` by 1 and queues `activeGelRemaining = 0.12` (12% glycogen absorbed over 900s).
  */
 export function consumePlayerGel(rider: RiderState): ConsumePlayerGelResult {
-  const currentGels = Math.max(0, Math.floor(rider.gelsRemaining ?? 0));
+  const currentGels = getRiderGels(rider);
   const currentGlycogen = Math.max(0, Math.min(100, rider.glycogenPercent ?? 100));
+  const currentActiveGel = getRiderActiveGelRemaining(rider);
 
   if (rider.hasFinished) {
     return {
       consumed: false,
       reason: 'finished',
+      queuedPercent: 0,
       restoredPercent: 0,
       newGlycogenPercent: currentGlycogen,
+      activeGelRemaining: currentActiveGel,
       gelsRemaining: currentGels,
+      gels: currentGels,
       clearedBonk: false,
     };
   }
@@ -228,51 +242,35 @@ export function consumePlayerGel(rider: RiderState): ConsumePlayerGelResult {
     return {
       consumed: false,
       reason: 'empty',
+      queuedPercent: 0,
       restoredPercent: 0,
       newGlycogenPercent: currentGlycogen,
+      activeGelRemaining: currentActiveGel,
       gelsRemaining: 0,
+      gels: 0,
       clearedBonk: false,
     };
   }
 
-  if ((rider.gelCooldown ?? 0) > 0) {
+  if (currentActiveGel > 0) {
     return {
       consumed: false,
-      reason: 'cooldown',
+      reason: 'absorbing',
+      queuedPercent: 0,
       restoredPercent: 0,
       newGlycogenPercent: currentGlycogen,
+      activeGelRemaining: currentActiveGel,
       gelsRemaining: currentGels,
+      gels: currentGels,
       clearedBonk: false,
     };
   }
 
-  if (currentGlycogen >= 99.5) {
-    return {
-      consumed: false,
-      reason: 'full',
-      restoredPercent: 0,
-      newGlycogenPercent: currentGlycogen,
-      gelsRemaining: currentGels,
-      clearedBonk: false,
-    };
-  }
-
-  rider.gelsRemaining = currentGels - 1;
-  rider.gelCooldown = GEL_COOLDOWN_SECONDS;
-  const nextGlycogen = Math.min(100, currentGlycogen + GEL_GLYCOGEN_RESTORE_PERCENT);
-  rider.glycogenPercent = nextGlycogen;
-  const restoredPercent = Math.max(1, Math.round(nextGlycogen - currentGlycogen));
-
-  let clearedBonk = false;
-  if (
-    rider.isBonked &&
-    nextGlycogen >= 15 &&
-    (rider.wPrimeBal ?? 0) > (rider.wPrimeMax || 20000) * 0.25
-  ) {
-    rider.isBonked = false;
-    rider.bonkTimer = 0;
-    clearedBonk = true;
-  }
+  const nextGels = setRiderGels(rider, currentGels - 1);
+  rider.activeGelRemaining = GEL_GLYCOGEN_FRACTION;
+  rider.gelAbsorptionDurationSec =
+    rider.gelAbsorptionDurationSec || GEL_ABSORPTION_DURATION_SEC;
+  rider.gelCooldown = 0;
 
   tryApplyDirectStatusEmoji(rider, '🍌', 2.2, 15.0);
   rider.recentSpeech = 'Taking a gel!';
@@ -281,9 +279,12 @@ export function consumePlayerGel(rider: RiderState): ConsumePlayerGelResult {
   return {
     consumed: true,
     reason: 'ok',
-    restoredPercent,
-    newGlycogenPercent: nextGlycogen,
-    gelsRemaining: rider.gelsRemaining,
-    clearedBonk,
+    queuedPercent: GEL_GLYCOGEN_RESTORE_PERCENT,
+    restoredPercent: GEL_GLYCOGEN_RESTORE_PERCENT,
+    newGlycogenPercent: currentGlycogen,
+    activeGelRemaining: rider.activeGelRemaining,
+    gelsRemaining: nextGels,
+    gels: nextGels,
+    clearedBonk: false,
   };
 }

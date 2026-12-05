@@ -550,9 +550,9 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                       )}
                     </span>
                     <span className="text-amber-300">
-                      ⚡ {seasonResultLog.newlyFatiguedRiderIds.length} Fatigued (&lt;40% Glycogen → -20% W&apos;)
+                      ⚡ {seasonResultLog.newlyFatiguedRiderIds.length} Carrying Fatigue (0–100 physiology scale)
                       {seasonResultLog.clearedFatigueRiderIds.length > 0
-                        ? ` · ${seasonResultLog.clearedFatigueRiderIds.length} Recovered`
+                        ? ` · ${seasonResultLog.clearedFatigueRiderIds.length} Fully Recovered`
                         : ''}
                     </span>
                   </div>

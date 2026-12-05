@@ -36,12 +36,23 @@ import {
   PendingRideLaunch,
   resolvePendingLaunchSummary,
 } from '../game/preRideFlow.ts';
+import {
+  computeEffectivePhysiologyForFatigue,
+  getFatigueVisualBand,
+} from '../game/season.ts';
 import { soundManager } from '../game/audio.ts';
+
+export interface StartLineFatigueContext {
+  fatigue: number;
+  startingGlycogenPct: number;
+  isSeasonContext?: boolean;
+}
 
 interface StartLinePairingModalProps {
   isOpen: boolean;
   pendingLaunch: PendingRideLaunch | null;
   rider: ProRiderDefinition;
+  seasonFatigueState?: StartLineFatigueContext | null;
   profile: UserPowerProfile;
   onChangeProfile: (next: UserPowerProfile) => void;
   bleState: BluetoothTelemetryState;
@@ -66,6 +77,7 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
   isOpen,
   pendingLaunch,
   rider,
+  seasonFatigueState = null,
   profile,
   onChangeProfile,
   bleState,
@@ -118,18 +130,41 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
     [rider.phenotype]
   );
 
-  const proSprintWatts = useMemo(
+  const baseProSprintWatts = useMemo(
     () => calculateSprintPower(rider.criticalPower, rider.phenotype),
     [rider]
   );
 
+  const effectivePhysiology = useMemo(
+    () =>
+      computeEffectivePhysiologyForFatigue({
+        baseCP: rider.criticalPower,
+        baseWPrimeMax: proBonuses.wPrimeMax,
+        baseSprintPower: baseProSprintWatts,
+        fatigue: seasonFatigueState?.fatigue ?? 0,
+        startingGlycogenPct: seasonFatigueState?.startingGlycogenPct ?? 1.0,
+      }),
+    [rider.criticalPower, proBonuses.wPrimeMax, baseProSprintWatts, seasonFatigueState]
+  );
+
+  const fatigueBand = useMemo(
+    () => getFatigueVisualBand(effectivePhysiology.fatigue),
+    [effectivePhysiology.fatigue]
+  );
+
+  const proSprintWatts = effectivePhysiology.effectiveSprintPower;
+
   const proTarget = useMemo(
     () => ({
-      criticalPower: rider.criticalPower,
-      maxSprintPower: proSprintWatts,
-      wPrimeMax: proBonuses.wPrimeMax,
+      criticalPower: effectivePhysiology.effectiveCP,
+      maxSprintPower: effectivePhysiology.effectiveSprintPower,
+      wPrimeMax: effectivePhysiology.effectiveWPrimeMax,
     }),
-    [rider.criticalPower, proSprintWatts, proBonuses.wPrimeMax]
+    [
+      effectivePhysiology.effectiveCP,
+      effectivePhysiology.effectiveSprintPower,
+      effectivePhysiology.effectiveWPrimeMax,
+    ]
   );
 
   const ratingInfo = useMemo(() => calculateRiderRating(rider), [rider]);
@@ -263,7 +298,7 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                   style={{ backgroundColor: palette.jersey }}
                 />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span>{getCountryFlag(rider.nationality)}</span>
                   <span className="font-pixel text-xs text-[#FFD700] truncate">
@@ -272,14 +307,69 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                   <span className="text-slate-400 tabular-nums">
                     ★ {ratingInfo.ratingDisplay}
                   </span>
+                  {(seasonFatigueState?.isSeasonContext ||
+                    effectivePhysiology.fatigue > 0 ||
+                    effectivePhysiology.startingGlycogenPct < 1.0) && (
+                    <span
+                      title={`Fatigue ${Math.round(effectivePhysiology.fatigue)}/100 · CP ${effectivePhysiology.effectiveCP}W (${effectivePhysiology.cpPenaltyPercent > 0 ? `-${effectivePhysiology.cpPenaltyPercent}%` : '100%'}) · W' ${(effectivePhysiology.effectiveWPrimeMax / 1000).toFixed(1)}kJ (${effectivePhysiology.wPrimePenaltyPercent > 0 ? `-${effectivePhysiology.wPrimePenaltyPercent}%` : '100%'}) · Sprint ${effectivePhysiology.effectiveSprintPower}W (${effectivePhysiology.sprintPenaltyPercent > 0 ? `-${effectivePhysiology.sprintPenaltyPercent}%` : '100%'}) · Start Glycogen ${Math.round(effectivePhysiology.startingGlycogenPercent)}%`}
+                      className={`px-1.5 py-0.5 text-[10px] font-bold border tabular-nums ${fatigueBand.badgeBgClass} ${fatigueBand.badgeBorderClass} ${fatigueBand.textClass}`}
+                    >
+                      FATIGUE {Math.round(effectivePhysiology.fatigue)}/100 ({fatigueBand.label})
+                    </span>
+                  )}
                 </div>
                 <div className="text-slate-300 truncate mt-0.5">
                   {rider.team} · {rider.phenotype}
                 </div>
                 <div className="text-[#00E5FF] font-semibold mt-0.5 tabular-nums">
-                  {profile.userCpWatts}W CP → {rider.criticalPower}W ·{' '}
-                  {profile.userMaxSprintWatts}W Max → {proSprintWatts}W
+                  {profile.userCpWatts}W CP → {effectivePhysiology.effectiveCP}W
+                  {effectivePhysiology.cpPenaltyPercent > 0 && (
+                    <span className="text-amber-300 text-[11px] ml-1">
+                      (-{effectivePhysiology.cpPenaltyPercent}%)
+                    </span>
+                  )}{' '}
+                  · {profile.userMaxSprintWatts}W Max → {proSprintWatts}W
+                  {effectivePhysiology.sprintPenaltyPercent > 0 && (
+                    <span className="text-amber-300 text-[11px] ml-1">
+                      (-{effectivePhysiology.sprintPenaltyPercent}%)
+                    </span>
+                  )}
                 </div>
+                {(seasonFatigueState?.isSeasonContext ||
+                  effectivePhysiology.fatigue > 0 ||
+                  effectivePhysiology.startingGlycogenPct < 1.0) && (
+                  <div className="mt-1 space-y-1">
+                    <div className="w-full h-1.5 bg-[#070B14] border border-[#2C3B59] overflow-hidden">
+                      <div
+                        className={`h-full ${fatigueBand.barColorClass}`}
+                        style={{
+                          width: `${Math.max(2, Math.min(100, Math.round(effectivePhysiology.fatigue)))}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="text-[10.5px] text-slate-300 tabular-nums flex flex-wrap gap-x-2 gap-y-0.5">
+                      <span>
+                        W&apos;: <b className="text-cyan-300">{(effectivePhysiology.effectiveWPrimeMax / 1000).toFixed(1)}kJ</b>
+                        {effectivePhysiology.wPrimePenaltyPercent > 0
+                          ? ` (-${effectivePhysiology.wPrimePenaltyPercent}%)`
+                          : ''}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        Start Glycogen:{' '}
+                        <b
+                          className={
+                            effectivePhysiology.startingGlycogenPercent < 100
+                              ? 'text-amber-300'
+                              : 'text-emerald-300'
+                          }
+                        >
+                          {Math.round(effectivePhysiology.startingGlycogenPercent)}%
+                        </b>
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

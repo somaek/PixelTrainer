@@ -8,6 +8,7 @@ import {
   DifficultyLevel,
   GroupRideSelection,
   RiderState,
+  SeasonSlotIndex,
   StageRaceMidStageSnapshot,
   StageRaceTeamSelection,
   TourDivision,
@@ -37,6 +38,8 @@ export interface SavedSingleRideData {
   customTeamSelection?: StageRaceTeamSelection;
   groupRideSelection?: GroupRideSelection;
   groupRidePullDurationSec?: number;
+  seasonSlotIndex?: SeasonSlotIndex;
+  seasonEventIndex?: number;
   updatedAt: number;
 }
 
@@ -60,6 +63,11 @@ export function buildLockedRosterFromRiders(riders: RiderState[]): TourLockedRid
     bikeWeightKg: r.bikeWeightKg,
     criticalPower: r.criticalPower,
     wPrimeMax: r.wPrimeMax,
+    baseCriticalPower: r.baseCriticalPower ?? r.criticalPower,
+    baseWPrimeMax: r.baseWPrimeMax ?? r.wPrimeMax,
+    baseMaxSprintPower: r.baseMaxSprintPower ?? r.maxSprintPower,
+    seasonFatigue: r.seasonFatigue ?? 0,
+    startingGlycogenPct: r.startingGlycogenPct ?? 1.0,
     cdaBase: r.cdaBase,
     maxSprintPower: r.maxSprintPower,
     glycogenMultiplier: r.glycogenMultiplier,

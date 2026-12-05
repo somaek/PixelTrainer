@@ -36,6 +36,12 @@ import {
   isPlayerDomestiqueMode,
   resolveManualSimPower,
 } from '../game/simManualControl.ts';
+import {
+  GEL_GLYCOGEN_FRACTION,
+  MAX_GELS,
+  getRiderActiveGelRemaining,
+  getRiderGels,
+} from '../game/nutrition.ts';
 
 interface RaceHudOverlaysProps {
   player: RiderState;
@@ -190,10 +196,25 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   const wPrimePct = Math.round((wPrimeBal / wPrimeMax) * 100);
   const wPrimeKj = (wPrimeBal / 1000).toFixed(1);
   const glycogenPct = Math.max(0, Math.min(100, Math.round(player.glycogenPercent ?? 100)));
-  const gelsRemaining = Math.max(0, Math.floor(player.gelsRemaining ?? 0));
-  const gelCooldownSec = Math.max(0, Math.ceil(player.gelCooldown ?? 0));
-  const canTakeGelNow =
-    !player.hasFinished && gelsRemaining > 0 && gelCooldownSec <= 0 && (player.glycogenPercent ?? 100) < 99.5;
+  const maxGels = Math.max(1, Math.floor(player.maxGels ?? MAX_GELS));
+  const gelsRemaining = getRiderGels(player);
+  const activeGelRemaining = getRiderActiveGelRemaining(player);
+  const isAbsorbingGel = activeGelRemaining > 0;
+  const activeGelPctPoints = Math.round(activeGelRemaining * 1000) / 10;
+  const absorptionProgressPct = isAbsorbingGel
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(
+            ((GEL_GLYCOGEN_FRACTION - activeGelRemaining) / GEL_GLYCOGEN_FRACTION) * 100
+          )
+        )
+      )
+    : 0;
+  const isAboveCpNow = liveWatts > proCp;
+  const canTakeGelNow = !player.hasFinished && gelsRemaining > 0 && !isAbsorbingGel;
+  const showFuelingRowOnly = !showAiSimCockpit && Boolean(onTakeGel);
 
   const wkgText = (liveWatts / Math.max(40, player.weightKg || 70)).toFixed(1);
 
@@ -406,7 +427,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       </div>
 
       {/* BOTTOM-RIGHT UNDER-THE-ROAD DOCK: TEAM ORDERS [1-4] / TRAINING PACE [1-5] + ACTIONS + AI SIM COCKPIT */}
-      {(showTeamOrders || hasCompactUtilityButtons || showAiSimCockpit) && (
+      {(showTeamOrders || hasCompactUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
         <div
           data-testid="hud-trainer-commands"
           className={`absolute bottom-2 right-2.5 z-20 ${dockWidthClass} bg-[#121824]/95 border-2 border-[#2C3B59] px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
@@ -654,150 +675,159 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             </div>
           )}
 
-          {/* Row 2 (AI Sim Mode only): Playable Watts Slider, Quick Presets, W', Glycogen & Take Gel */}
-          {showAiSimCockpit && (
+          {/* Row 2: Playable Watts Slider, Quick Presets (AI Sim Mode) + W', Glycogen & Gel Absorption Row */}
+          {(showAiSimCockpit || showFuelingRowOnly) && (
             <div
               data-testid="sim-power-cockpit"
               className="bg-[#0D131F] border border-[#2C3B59] px-2 py-1.5 flex flex-col gap-1.5"
             >
-              {/* Cockpit Header: Mode Toggle + Live Output + Physiology State */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center border border-[#2C3B59] bg-[#121824] shrink-0">
-                  <button
-                    type="button"
-                    data-testid="sim-mode-auto-btn"
-                    onClick={() => onSetSimPowerMode?.('ai-auto')}
-                    title="Let AI pacing and auto-gel logic control your rider"
-                    className={`px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap transition-colors ${
-                      simPowerMode === 'ai-auto'
-                        ? 'bg-[#00E5FF] text-[#121824]'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    AI Auto
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="sim-mode-manual-btn"
-                    onClick={() => {
-                      onSetSimPowerMode?.('manual');
-                      onSetSimTargetWatts?.(sliderWatts);
-                    }}
-                    title="Direct computer watts control with W' cap, glycogen bonk, and manual gels"
-                    className={`px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap transition-colors ${
-                      simPowerMode === 'manual'
-                        ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] text-[#121824]'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Manual
-                  </button>
-                </div>
+              {showAiSimCockpit && (
+                <>
+                  {/* Cockpit Header: Mode Toggle + Live Output + Physiology State */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center border border-[#2C3B59] bg-[#121824] shrink-0">
+                      <button
+                        type="button"
+                        data-testid="sim-mode-auto-btn"
+                        onClick={() => onSetSimPowerMode?.('ai-auto')}
+                        title="Let AI pacing and auto-gel logic control your rider"
+                        className={`px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap transition-colors ${
+                          simPowerMode === 'ai-auto'
+                            ? 'bg-[#00E5FF] text-[#121824]'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        AI Auto
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="sim-mode-manual-btn"
+                        onClick={() => {
+                          onSetSimPowerMode?.('manual');
+                          onSetSimTargetWatts?.(sliderWatts);
+                        }}
+                        title="Direct computer watts control with W' cap, glycogen bonk, and manual gels"
+                        className={`px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap transition-colors ${
+                          simPowerMode === 'manual'
+                            ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] text-[#121824]'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Manual
+                      </button>
+                    </div>
 
-                <div className="flex items-center gap-1.5 tabular-nums min-w-0">
-                  <span
-                    data-testid="sim-live-watts"
-                    className="text-sm font-bold text-white leading-none"
-                  >
-                    {liveWatts}W
-                  </span>
-                  <span className="text-[11px] text-slate-400 leading-none">
-                    {wkgText} w/kg
-                  </span>
-                  {player.isBonked || glycogenPct <= 0 ? (
-                    <span
-                      data-testid="sim-physio-state"
-                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#E52521]/25 border border-[#E52521] text-red-300 whitespace-nowrap"
-                    >
-                      BONKED
-                    </span>
-                  ) : simPowerMode === 'manual' && manualEval.capReason === 'w-prime' ? (
-                    <span
-                      data-testid="sim-physio-state"
-                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-amber-500/20 border border-amber-400 text-amber-300 whitespace-nowrap"
-                    >
-                      W&apos; CAP
-                    </span>
-                  ) : simPowerMode === 'manual' ? (
-                    <span
-                      data-testid="sim-physio-state"
-                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#FFD700]/15 border border-[#FFD700]/60 text-[#FFD700] whitespace-nowrap"
-                    >
-                      TGT {sliderWatts}W
-                    </span>
-                  ) : (
-                    <span
-                      data-testid="sim-physio-state"
-                      className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#00E5FF]/15 border border-[#00E5FF]/50 text-[#00E5FF] whitespace-nowrap"
-                    >
-                      AUTO
-                    </span>
-                  )}
-                </div>
-              </div>
+                    <div className="flex items-center gap-1.5 tabular-nums min-w-0">
+                      <span
+                        data-testid="sim-live-watts"
+                        className="text-sm font-bold text-white leading-none"
+                      >
+                        {liveWatts}W
+                      </span>
+                      <span className="text-[11px] text-slate-400 leading-none">
+                        {wkgText} w/kg
+                      </span>
+                      {player.isBonked || glycogenPct <= 0 ? (
+                        <span
+                          data-testid="sim-physio-state"
+                          className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#E52521]/25 border border-[#E52521] text-red-300 whitespace-nowrap"
+                        >
+                          BONKED
+                        </span>
+                      ) : simPowerMode === 'manual' && manualEval.capReason === 'w-prime' ? (
+                        <span
+                          data-testid="sim-physio-state"
+                          className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-amber-500/20 border border-amber-400 text-amber-300 whitespace-nowrap"
+                        >
+                          W&apos; CAP
+                        </span>
+                      ) : simPowerMode === 'manual' ? (
+                        <span
+                          data-testid="sim-physio-state"
+                          className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#FFD700]/15 border border-[#FFD700]/60 text-[#FFD700] whitespace-nowrap"
+                        >
+                          TGT {sliderWatts}W
+                        </span>
+                      ) : (
+                        <span
+                          data-testid="sim-physio-state"
+                          className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-[#00E5FF]/15 border border-[#00E5FF]/50 text-[#00E5FF] whitespace-nowrap"
+                        >
+                          AUTO
+                        </span>
+                      )}
+                    </div>
+                  </div>
 
-              {/* Continuous Watts Slider with CP Anchor Marker */}
-              <div className="flex flex-col gap-0.5">
-                <div className="relative flex items-center">
-                  {/* CP Tick Marker */}
-                  <div
-                    aria-hidden="true"
-                    style={{ left: `${cpMarkerPct}%` }}
-                    className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#00E5FF]/80 z-0"
-                  />
-                  <input
-                    type="range"
-                    data-testid="sim-watts-slider"
-                    aria-label="Target Watts"
-                    min={0}
-                    max={maxSprintWatts}
-                    step={MANUAL_WATTS_STEP}
-                    value={sliderWatts}
-                    disabled={player.hasFinished}
-                    onChange={(e) => {
-                      const nextWatts = Number(e.target.value);
-                      onSetSimTargetWatts?.(nextWatts);
-                    }}
-                    className="relative z-10 w-full h-3.5 accent-[#FFD700] bg-transparent cursor-pointer disabled:opacity-40"
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[10px] text-slate-400 tabular-nums leading-none">
-                  <span>0W</span>
-                  <span className="text-[#00E5FF]">CP {proCp}W</span>
-                  <span className="hidden sm:inline text-slate-500">[↑/↓ ±25W]</span>
-                  <span>MAX {maxSprintWatts}W</span>
-                </div>
-              </div>
+                  {/* Continuous Watts Slider with CP Anchor Marker */}
+                  <div className="flex flex-col gap-0.5">
+                    <div className="relative flex items-center">
+                      {/* CP Tick Marker */}
+                      <div
+                        aria-hidden="true"
+                        style={{ left: `${cpMarkerPct}%` }}
+                        className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#00E5FF]/80 z-0"
+                      />
+                      <input
+                        type="range"
+                        data-testid="sim-watts-slider"
+                        aria-label="Target Watts"
+                        min={0}
+                        max={maxSprintWatts}
+                        step={MANUAL_WATTS_STEP}
+                        value={sliderWatts}
+                        disabled={player.hasFinished}
+                        onChange={(e) => {
+                          const nextWatts = Number(e.target.value);
+                          onSetSimTargetWatts?.(nextWatts);
+                        }}
+                        className="relative z-10 w-full h-3.5 accent-[#FFD700] bg-transparent cursor-pointer disabled:opacity-40"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 tabular-nums leading-none">
+                      <span>0W</span>
+                      <span className="text-[#00E5FF]">CP {proCp}W</span>
+                      <span className="hidden sm:inline text-slate-500">[↑/↓ ±25W]</span>
+                      <span>MAX {maxSprintWatts}W</span>
+                    </div>
+                  </div>
 
-              {/* 5 Quick Effort Presets */}
-              <div className="grid grid-cols-5 gap-1">
-                {effortPresets.map((preset) => {
-                  const isSelectedPreset =
-                    simPowerMode === 'manual' && Math.abs(sliderWatts - preset.watts) <= MANUAL_WATTS_STEP;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-testid={`sim-preset-${preset.id}`}
-                      disabled={player.hasFinished}
-                      onClick={() => onSetSimTargetWatts?.(preset.watts)}
-                      title={preset.title}
-                      className={`px-1 py-0.5 text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
-                        isSelectedPreset
-                          ? preset.id === 'sprint' || preset.id === 'attack'
-                            ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
-                            : 'bg-[#00E5FF] border-white text-[#121824]'
-                          : 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#FFD700] hover:text-[#FFD700]'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
+                  {/* 5 Quick Effort Presets */}
+                  <div className="grid grid-cols-5 gap-1">
+                    {effortPresets.map((preset) => {
+                      const isSelectedPreset =
+                        simPowerMode === 'manual' &&
+                        Math.abs(sliderWatts - preset.watts) <= MANUAL_WATTS_STEP;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-testid={`sim-preset-${preset.id}`}
+                          disabled={player.hasFinished}
+                          onClick={() => onSetSimTargetWatts?.(preset.watts)}
+                          title={preset.title}
+                          className={`px-1 py-0.5 text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                            isSelectedPreset
+                              ? preset.id === 'sprint' || preset.id === 'attack'
+                                ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                                : 'bg-[#00E5FF] border-white text-[#121824]'
+                              : 'bg-[#1A2234] border-[#2C3B59] text-slate-200 hover:border-[#FFD700] hover:text-[#FFD700]'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
 
               {/* W' Balance, Glycogen & Take Gel Row */}
-              <div className="flex items-center gap-2 pt-0.5 border-t border-[#1E2A42]">
+              <div
+                className={`flex items-center gap-2 ${
+                  showAiSimCockpit ? 'pt-0.5 border-t border-[#1E2A42]' : ''
+                }`}
+              >
                 {/* W' Balance Gauge */}
                 <div className="flex-1 min-w-0" data-testid="sim-wprime-gauge">
                   <div className="flex items-center justify-between text-[10.5px] leading-tight tabular-nums">
@@ -828,12 +858,29 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   </div>
                 </div>
 
-                {/* Glycogen Gauge */}
+                {/* Glycogen Gauge with Gradual Gut Absorption Overlay */}
                 <div className="flex-1 min-w-0" data-testid="sim-glycogen-gauge">
-                  <div className="flex items-center justify-between text-[10.5px] leading-tight tabular-nums">
-                    <span className="text-slate-400 font-bold">GLY</span>
+                  <div className="flex items-center justify-between text-[10.5px] leading-tight tabular-nums gap-1">
+                    <span className="text-slate-400 font-bold flex items-center gap-1 min-w-0">
+                      <span>GLY</span>
+                      {isAbsorbingGel && (
+                        <span
+                          data-testid="sim-gel-absorption-rate"
+                          title={
+                            isAboveCpNow
+                              ? 'Riding above Critical Power — gut gel absorption throttled to 0.5x rate'
+                              : 'Absorbing gel from gut at full 1.0x rate (+0.8%/min)'
+                          }
+                          className={`text-[9.5px] font-bold truncate ${
+                            isAboveCpNow ? 'text-amber-300' : 'text-[#00E5FF]'
+                          }`}
+                        >
+                          +{activeGelPctPoints.toFixed(1)}%{isAboveCpNow ? ' 0.5x' : ''}
+                        </span>
+                      )}
+                    </span>
                     <span
-                      className={`font-bold ${
+                      className={`font-bold shrink-0 ${
                         glycogenPct <= 15
                           ? 'text-red-400'
                           : glycogenPct <= 40
@@ -844,7 +891,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                       {glycogenPct}%
                     </span>
                   </div>
-                  <div className="h-1.5 bg-[#1A2234] border border-[#2C3B59] overflow-hidden mt-0.5">
+                  <div className="h-1.5 bg-[#1A2234] border border-[#2C3B59] overflow-hidden mt-0.5 relative flex">
                     <div
                       className={`h-full transition-[width] duration-150 ${
                         glycogenPct <= 15
@@ -855,10 +902,38 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                       }`}
                       style={{ width: `${glycogenPct}%` }}
                     />
+                    {isAbsorbingGel && glycogenPct < 100 && (
+                      <div
+                        data-testid="sim-gel-queued-bar"
+                        className={`h-full transition-[width] duration-150 ${
+                          isAboveCpNow ? 'bg-amber-300/45' : 'bg-[#00E5FF]/55'
+                        }`}
+                        style={{
+                          width: `${Math.min(
+                            100 - glycogenPct,
+                            Math.max(1, Math.round(activeGelRemaining * 100))
+                          )}%`,
+                        }}
+                      />
+                    )}
                   </div>
+                  {isAbsorbingGel && (
+                    <div
+                      data-testid="sim-gel-absorption-progress"
+                      className="h-[2px] bg-[#121824] overflow-hidden mt-[1px]"
+                      title={`Gut absorption progress: ${absorptionProgressPct}% complete (${activeGelPctPoints.toFixed(1)}% remaining)`}
+                    >
+                      <div
+                        className={`h-full transition-[width] duration-150 ${
+                          isAboveCpNow ? 'bg-amber-400' : 'bg-[#00E5FF]'
+                        }`}
+                        style={{ width: `${absorptionProgressPct}%` }}
+                      />
+                    </div>
+                  )}
                 </div>
 
-                {/* Take Gel Button */}
+                {/* Take Gel Button with 2-Slot Pocket Indicator (gels / 2) */}
                 {onTakeGel && (
                   <button
                     type="button"
@@ -866,32 +941,61 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     onClick={onTakeGel}
                     disabled={!canTakeGelNow}
                     title={
-                      gelsRemaining <= 0
-                        ? 'No gels left — cross a Feed Station to restock +1 gel'
-                        : gelCooldownSec > 0
-                        ? `Digesting last gel (${gelCooldownSec}s cooldown remaining)`
-                        : (player.glycogenPercent ?? 100) >= 99.5
-                        ? 'Glycogen is already at 100%'
-                        : 'Shortcut [G]: Consume an energy gel (+30% Glycogen, 45s cooldown)'
+                      isAbsorbingGel
+                        ? `Absorbing gel (+${activeGelPctPoints.toFixed(1)}% remaining in gut · ${
+                            isAboveCpNow ? '0.5x rate above CP' : '1.0x normal rate'
+                          }) — strict 1-gel gut cap`
+                        : gelsRemaining <= 0
+                        ? '0/2 gels in pockets — cross a Feed Station at <=125% CP to restock +1 gel'
+                        : `Shortcut [G]: Consume an energy gel (+12% Glycogen absorbed over 15m · ${gelsRemaining}/${maxGels} available)`
                     }
-                    className={`shrink-0 px-2 py-1 text-[11px] font-bold border transition-colors whitespace-nowrap tabular-nums flex items-center gap-1 ${
+                    className={`relative overflow-hidden shrink-0 px-2 py-1 text-[11px] font-bold border transition-colors whitespace-nowrap tabular-nums flex items-center gap-1.5 ${
                       canTakeGelNow
                         ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400 text-emerald-300 cursor-pointer'
+                        : isAbsorbingGel
+                        ? 'bg-[#121E2B] border-[#00E5FF]/60 text-[#00E5FF] cursor-not-allowed'
                         : 'bg-[#1A2234] border-[#222D44] text-slate-500 cursor-not-allowed'
                     }`}
                   >
-                    <span>🍌</span>
-                    <span>
-                      {gelsRemaining <= 0
-                        ? '0 Gels'
-                        : gelCooldownSec > 0
-                        ? `CD ${gelCooldownSec}s`
-                        : (player.glycogenPercent ?? 100) >= 99.5
-                        ? `×${gelsRemaining} Full`
-                        : `Gel ×${gelsRemaining}`}
+                    {isAbsorbingGel && (
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute inset-y-0 left-0 ${
+                          isAboveCpNow ? 'bg-amber-400/15' : 'bg-[#00E5FF]/15'
+                        }`}
+                        style={{ width: `${absorptionProgressPct}%` }}
+                      />
+                    )}
+                    {/* Visual 2-Gel Pocket Slot Icons */}
+                    <span
+                      data-testid="sim-gel-slots"
+                      className="relative z-10 inline-flex items-center gap-0.5"
+                      aria-label={`${gelsRemaining} of ${maxGels} gels in pockets`}
+                    >
+                      {Array.from({ length: maxGels }).map((_, slotIdx) => {
+                        const isFilled = slotIdx < gelsRemaining;
+                        return (
+                          <span
+                            key={slotIdx}
+                            data-testid={`sim-gel-slot-${slotIdx}`}
+                            className={`inline-block w-1.5 h-3 border ${
+                              isFilled
+                                ? canTakeGelNow
+                                  ? 'bg-emerald-400 border-emerald-200'
+                                  : 'bg-[#FFD700] border-[#FFE97F]'
+                                : 'bg-transparent border-slate-600'
+                            }`}
+                          />
+                        );
+                      })}
+                    </span>
+                    <span className="relative z-10">
+                      {isAbsorbingGel
+                        ? `${gelsRemaining}/${maxGels} · +${activeGelPctPoints.toFixed(1)}%`
+                        : `Gel ${gelsRemaining}/${maxGels}`}
                     </span>
                     {canTakeGelNow && (
-                      <span className="px-1 text-[9.5px] leading-tight border bg-[#121824] border-emerald-500/50 text-[#FFD700]">
+                      <span className="relative z-10 px-1 text-[9.5px] leading-tight border bg-[#121824] border-emerald-500/50 text-[#FFD700]">
                         G
                       </span>
                     )}

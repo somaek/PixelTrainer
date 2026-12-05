@@ -31,10 +31,14 @@ import {
 } from '../game/roster.ts';
 import {
   computeSeasonCompetitionMultiplier,
-  isRiderFatiguedInSeason,
+  getEffectiveProRiderPhysiology,
+  getFatigueVisualBand,
+  getRiderSeasonFatigueState,
   SEASON_CALENDAR_SEQUENCE,
-  SEASON_FATIGUE_W_PRIME_MULTIPLIER,
   SEASON_PELOTON_SIZE,
+  SEASON_SKIP_5_STAGE_RECOVERY,
+  SEASON_SKIP_CLASSIC_RECOVERY,
+  SEASON_STAGE_OVERNIGHT_RECOVERY,
   SEASON_TEAM_COUNT,
 } from '../game/season.ts';
 import { soundManager } from '../game/audio.ts';
@@ -103,25 +107,26 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
       .filter((r) => r.team === userTeamName)
       .map((pro) => {
         const ratingInfo = calculateRiderRating(pro);
-        const bonuses = calculatePhenotypeBonuses(pro.phenotype);
-        const sprintWatts = calculateSprintPower(pro.criticalPower, pro.phenotype);
-        const fatigued = isRiderFatiguedInSeason(
-          pro.id,
+        const physiology = getEffectiveProRiderPhysiology(
+          pro,
           seasonSave?.fatiguedRiderIds
         );
-        const lastGlycogen =
-          seasonSave?.fatiguedRiderIds?.[pro.id]?.lastGlycogenPercent ?? 100;
-        const effectiveWPrime = fatigued
-          ? Math.round(bonuses.wPrimeMax * SEASON_FATIGUE_W_PRIME_MULTIPLIER)
-          : bonuses.wPrimeMax;
+        const fatigueState = getRiderSeasonFatigueState(
+          seasonSave?.fatiguedRiderIds,
+          pro.id
+        );
+        const band = getFatigueVisualBand(physiology.fatigue);
         return {
           pro,
           rating: ratingInfo.rating,
-          baseWPrime: bonuses.wPrimeMax,
-          effectiveWPrime,
-          sprintWatts,
-          fatigued,
-          lastGlycogen,
+          physiology,
+          fatigue: physiology.fatigue,
+          startingGlycogenPct: physiology.startingGlycogenPct,
+          startingGlycogenPercent: physiology.startingGlycogenPercent,
+          fatigued: physiology.fatigue > 0,
+          band,
+          lastGlycogen: fatigueState.lastGlycogenPercent,
+          lastStageLoad: fatigueState.lastStageLoad ?? 0,
         };
       })
       .sort((a, b) => b.rating - a.rating);
@@ -139,6 +144,14 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
   const seq = SEASON_CALENDAR_SEQUENCE[event.eventIndex];
   const leaderCount = getEffectiveLeaderCount(normalizedSelection);
   const resolvedPlayerId = getResolvedPlayerRiderIdInSelection(normalizedSelection);
+
+  const eventDays = event.totalDays ?? event.tour?.stages.length ?? 1;
+  const skipRecoveryLabel =
+    event.slotType === 'grand-tour' || eventDays >= 10
+      ? 'reset Fatigue to 0 & 100% Glycogen'
+      : event.slotType === 'stage-race' || eventDays >= 5
+      ? `-${SEASON_SKIP_5_STAGE_RECOVERY} Fatigue & 100% Glycogen`
+      : `-${SEASON_SKIP_CLASSIC_RECOVERY} Fatigue & 100% Glycogen`;
 
   const handleToggleRiderInSquad = (proId: string) => {
     soundManager.playClick();
@@ -174,14 +187,19 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
 
   const handleAutoPickFreshest5 = () => {
     soundManager.playClick();
-    const freshPool = teamRoster
-      .filter((r) => !r.fatigued)
-      .map((r) => ({ pro: r.pro, rating: r.rating }));
-    const fatiguedPool = teamRoster
-      .filter((r) => r.fatigued)
-      .map((r) => ({ pro: r.pro, rating: r.rating }));
-    const combinedPool = [...freshPool, ...fatiguedPool];
-    const picked = selectGrandTourTop5WithSprinter(combinedPool.slice(0, Math.max(5, freshPool.length))).slice(0, 5);
+    // Prioritize riders with the lowest fatigue band and highest effective rating
+    const sortedByFreshness = [...teamRoster].sort((a, b) => {
+      const bandOrder = { fresh: 0, light: 1, moderate: 2, heavy: 3 };
+      const bandDiff = bandOrder[a.band.band] - bandOrder[b.band.band];
+      if (bandDiff !== 0) return bandDiff;
+      const fatDiff = Math.round(a.fatigue / 10) - Math.round(b.fatigue / 10);
+      if (fatDiff !== 0) return fatDiff;
+      return b.rating - a.rating;
+    });
+    const candidatePool = sortedByFreshness
+      .slice(0, Math.max(5, teamRoster.filter((r) => r.fatigue <= 25).length))
+      .map((r) => ({ pro: r.pro, rating: r.rating - r.fatigue * 0.15 }));
+    const picked = selectGrandTourTop5WithSprinter(candidatePool).slice(0, 5);
     const nextIds = picked.map((p) => p.pro.id);
     const l1 = picked[0]?.pro;
     const l2 = picked[1]?.pro;
@@ -245,7 +263,23 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
     }
   >;
 
-  const fatiguedInSquadCount = selectedSquadRows.filter((r) => r.fatigued).length;
+  const fatiguedInSquadCount = selectedSquadRows.filter((r) => r.fatigue > 15).length;
+  const maxSquadFatigue = selectedSquadRows.reduce(
+    (max, r) => Math.max(max, r.fatigue),
+    0
+  );
+
+  const buildFatigueTooltip = (item: (typeof teamRoster)[number]) => {
+    const p = item.physiology;
+    return [
+      `${item.pro.name} — Fatigue: ${Math.round(p.fatigue)}/100 (${item.band.label})`,
+      `• Effective CP: ${p.effectiveCP}W / ${p.baseCP}W (${p.cpPenaltyPercent > 0 ? `-${p.cpPenaltyPercent}%` : 'No penalty'})`,
+      `• Effective W': ${(p.effectiveWPrimeMax / 1000).toFixed(1)}kJ / ${(p.baseWPrimeMax / 1000).toFixed(1)}kJ (${p.wPrimePenaltyPercent > 0 ? `-${p.wPrimePenaltyPercent}%` : 'No penalty'})`,
+      `• Effective Sprint: ${p.effectiveSprintPower}W / ${p.baseSprintPower}W (${p.sprintPenaltyPercent > 0 ? `-${p.sprintPenaltyPercent}%` : 'No penalty'})`,
+      `• Starting Glycogen: ${Math.round(p.startingGlycogenPercent)}%`,
+      `• Skipping this event: ${skipRecoveryLabel}`,
+    ].join('\n');
+  };
 
   return (
     <div
@@ -305,20 +339,22 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
 
         {/* Body */}
         <div className="p-4 overflow-y-auto space-y-4 flex-1 font-mono">
-          {/* Fatigue Notice & Auto-Fresh Button */}
+          {/* Physiology Fatigue Notice & Auto-Fresh Button */}
           <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="text-slate-200 max-w-2xl">
+            <div className="text-slate-200 max-w-2xl space-y-1">
               {fatiguedInSquadCount > 0 ? (
-                <span className="text-rose-300 font-bold">
-                  ⚠️ {fatiguedInSquadCount} rider{fatiguedInSquadCount === 1 ? '' : 's'} in your
-                  selected 5-rider lineup {fatiguedInSquadCount === 1 ? 'is' : 'are'} currently
-                  FATIGUED (-20% W&apos;). Consider swapping in fresh teammates so tired riders can rest and recover!
-                </span>
+                <div className="text-amber-300 font-bold">
+                  ⚠️ {fatiguedInSquadCount} selected rider{fatiguedInSquadCount === 1 ? ' carries' : 's carry'} elevated fatigue (peak{' '}
+                  {Math.round(maxSquadFatigue)}/100 → up to -{(0.08 * maxSquadFatigue).toFixed(1)}% CP, -{(0.3 * maxSquadFatigue).toFixed(1)}% W&apos;, -{(0.2 * maxSquadFatigue).toFixed(1)}% Sprint).
+                </div>
               ) : (
-                <span className="text-emerald-300 font-semibold">
-                  ✅ All 5 selected riders are FRESH (100% W&apos;). Riders you leave off the squad will automatically clear any fatigue after this event.
-                </span>
+                <div className="text-emerald-300 font-semibold">
+                  ✅ All 5 selected riders are in the FRESH zone (0–15 Fatigue).
+                </div>
               )}
+              <div className="text-[11px] text-slate-300">
+                Resting off-roster riders during this event grants <b className="text-[#00E5FF]">{skipRecoveryLabel}</b>. Active stage racers recover <b className="text-emerald-300">-{SEASON_STAGE_OVERNIGHT_RECOVERY} Fatigue</b> overnight{eventDays >= 10 ? ' plus -15 on the Stage 5 Rest Day' : ''}.
+              </div>
             </div>
 
             <button
@@ -345,7 +381,7 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
                   </span>
                 </div>
                 <span className="text-[11px] text-slate-400">
-                  Click YOU to pick controlled rider
+                  Hover badge for full physiology preview
                 </span>
               </div>
 
@@ -360,11 +396,14 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
                       : row.role === 'third-leader'
                       ? 'LEADER 3'
                       : 'DOMESTIQUE';
+                  const p = row.physiology;
+                  const tooltipText = buildFatigueTooltip(row);
 
                   return (
                     <div
                       key={row.pro.id}
                       data-testid={`season-squad-slot-${row.slotIdx}`}
+                      title={tooltipText}
                       className={`p-2.5 border-2 flex flex-col gap-1.5 ${
                         row.isPlayer
                           ? 'bg-[#243049] border-[#FFD700]'
@@ -399,23 +438,44 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {row.fatigued ? (
-                            <span className="px-1.5 py-0.5 bg-rose-950 border border-rose-400 text-rose-200 text-[10px] font-bold">
-                              ⚠️ -20% W&apos;
-                            </span>
-                          ) : (
-                            <span className="px-1.5 py-0.5 bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-[10px]">
-                              FRESH
-                            </span>
-                          )}
+                          <span
+                            data-testid={`season-squad-fatigue-badge-${row.slotIdx}`}
+                            className={`px-1.5 py-0.5 border text-[10px] font-bold tabular-nums ${row.band.badgeBgClass} ${row.band.badgeBorderClass} ${row.band.textClass}`}
+                          >
+                            FATIGUE {Math.round(row.fatigue)}/100 · {row.band.label}
+                          </span>
                           <span className="text-[#FFD700] font-bold text-xs tabular-nums">
                             ★{row.rating.toFixed(1)}
                           </span>
                         </div>
                       </div>
 
+                      {/* 0-100 Fatigue Progress Bar */}
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 h-1.5 bg-[#070B14] border border-[#2C3B59] overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${row.band.barColorClass}`}
+                            style={{
+                              width: `${Math.max(row.fatigue > 0 ? 3 : 0, Math.min(100, Math.round(row.fatigue)))}%`,
+                            }}
+                          />
+                        </div>
+                        <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                          Glyc Start:{' '}
+                          <b
+                            className={
+                              p.startingGlycogenPercent < 100
+                                ? 'text-amber-300'
+                                : 'text-emerald-300'
+                            }
+                          >
+                            {Math.round(p.startingGlycogenPercent)}%
+                          </b>
+                        </span>
+                      </div>
+
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-[#2C3B59]/70">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`px-1.5 py-0.5 font-pixel text-[9px] border ${
                               isLeader
@@ -479,10 +539,20 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
                           )}
                         </div>
 
-                        <div className="text-slate-300 tabular-nums">
-                          {row.pro.criticalPower}W CP ·{' '}
-                          <span className={row.fatigued ? 'text-rose-300 font-bold' : ''}>
-                            {(row.effectiveWPrime / 1000).toFixed(1)}kJ W&apos;
+                        {/* Compact Effective Physiology Preview */}
+                        <div className="text-slate-300 tabular-nums text-[10.5px]">
+                          <span className={p.cpPenaltyPercent > 0 ? 'text-amber-300 font-semibold' : ''}>
+                            CP {p.effectiveCP}W{p.cpPenaltyPercent > 0 ? ` (-${p.cpPenaltyPercent}%)` : ''}
+                          </span>
+                          {' · '}
+                          <span className={p.wPrimePenaltyPercent > 0 ? 'text-amber-300 font-semibold' : ''}>
+                            W&apos; {(p.effectiveWPrimeMax / 1000).toFixed(1)}kJ
+                            {p.wPrimePenaltyPercent > 0 ? ` (-${p.wPrimePenaltyPercent}%)` : ''}
+                          </span>
+                          {' · '}
+                          <span className={p.sprintPenaltyPercent > 0 ? 'text-amber-300 font-semibold' : ''}>
+                            Spr {p.effectiveSprintPower}W
+                            {p.sprintPenaltyPercent > 0 ? ` (-${p.sprintPenaltyPercent}%)` : ''}
                           </span>
                         </div>
                       </div>
@@ -493,13 +563,13 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
             </div>
 
             {/* Right Column: Full Team Roster Pool */}
-            <div className="lg:col-span-6 bg-[#1A2234] border-2 border-[#2C3B59] p-3 flex flex-col max-h-[450px]">
+            <div className="lg:col-span-6 bg-[#1A2234] border-2 border-[#2C3B59] p-3 flex flex-col max-h-[470px]">
               <div className="flex items-center justify-between border-b border-[#2C3B59] pb-2 mb-2.5">
                 <span className="font-pixel text-xs text-[#00E5FF]">
                   {userTeamName.toUpperCase()} ROSTER POOL ({teamRoster.length})
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  Click rider to add / remove
+                  Click rider to add / remove · Off-squad rests
                 </span>
               </div>
 
@@ -507,24 +577,30 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
                 {teamRoster.map((item) => {
                   const slotIdx = normalizedSelection.riderIds.indexOf(item.pro.id);
                   const inSquad = slotIdx !== -1;
+                  const p = item.physiology;
+                  const tooltipText = buildFatigueTooltip(item);
+
                   return (
                     <button
                       key={item.pro.id}
                       type="button"
                       data-testid={`season-pool-rider-${item.pro.id}`}
+                      title={tooltipText}
                       onClick={() => handleToggleRiderInSquad(item.pro.id)}
-                      className={`w-full p-2 text-left border-2 transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                      className={`w-full p-2 text-left border-2 transition-colors flex flex-col gap-1 cursor-pointer ${
                         inSquad
                           ? 'bg-[#243049] border-[#FFD700] text-white'
-                          : item.fatigued
+                          : item.fatigue >= 40
                           ? 'bg-rose-950/20 border-rose-500/40 hover:border-rose-400 text-slate-200'
+                          : item.fatigue > 15
+                          ? 'bg-amber-950/15 border-amber-500/40 hover:border-amber-400 text-slate-200'
                           : 'bg-[#121824] border-[#2C3B59] hover:border-[#00E5FF] text-slate-200'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <div className="min-w-0 flex items-center gap-1.5">
                           <span
-                            className={`px-1.5 py-0.2 font-pixel text-[9px] border ${
+                            className={`px-1.5 py-0.2 font-pixel text-[9px] border shrink-0 ${
                               inSquad
                                 ? 'bg-[#FFD700] text-[#121824] border-[#070B14] font-bold'
                                 : 'bg-[#1A2234] text-slate-400 border-[#2C3B59]'
@@ -540,33 +616,55 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
                             [{item.pro.phenotype}]
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                          {item.pro.criticalPower}W CP · W&apos;:{' '}
-                          {item.fatigued ? (
-                            <span className="text-rose-300 font-bold">
-                              {(item.baseWPrime / 1000).toFixed(1)}kJ →{' '}
-                              {(item.effectiveWPrime / 1000).toFixed(1)}kJ (-20%)
-                            </span>
-                          ) : (
-                            <span>{(item.baseWPrime / 1000).toFixed(1)}kJ</span>
-                          )}{' '}
-                          · Spr {item.sprintWatts}W
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`px-1.5 py-0.5 border text-[10px] font-bold tabular-nums ${item.band.badgeBgClass} ${item.band.badgeBorderClass} ${item.band.textClass}`}
+                          >
+                            FATIGUE {Math.round(item.fatigue)}/100 ({item.band.label})
+                          </span>
+                          <span className="text-xs font-bold text-[#FFD700] tabular-nums">
+                            ★{item.rating.toFixed(1)}
+                          </span>
                         </div>
                       </div>
 
-                      <div className="text-right shrink-0">
-                        <div className="text-xs font-bold text-[#FFD700] tabular-nums">
-                          ★{item.rating.toFixed(1)}
+                      {/* Fatigue Bar + Effective Physiology Row */}
+                      <div className="flex items-center gap-2 w-full">
+                        <div className="w-20 h-1.5 bg-[#070B14] border border-[#2C3B59] overflow-hidden shrink-0">
+                          <div
+                            className={`h-full ${item.band.barColorClass}`}
+                            style={{
+                              width: `${Math.max(item.fatigue > 0 ? 4 : 0, Math.min(100, Math.round(item.fatigue)))}%`,
+                            }}
+                          />
                         </div>
-                        {item.fatigued ? (
-                          <div className="text-[10px] text-rose-300 font-bold">
-                            ⚠️ FATIGUED ({item.lastGlycogen.toFixed(0)}% Glyc)
-                          </div>
-                        ) : (
-                          <div className="text-[10px] text-emerald-300">
-                            ✅ FRESH
-                          </div>
-                        )}
+                        <div className="text-[10.5px] text-slate-300 tabular-nums truncate flex-1">
+                          CP:{' '}
+                          <span className={p.cpPenaltyPercent > 0 ? 'text-amber-300 font-bold' : ''}>
+                            {p.effectiveCP}W{p.cpPenaltyPercent > 0 ? ` (-${p.cpPenaltyPercent}%)` : ''}
+                          </span>
+                          {' · '}W&apos;:{' '}
+                          <span className={p.wPrimePenaltyPercent > 0 ? 'text-amber-300 font-bold' : ''}>
+                            {(p.effectiveWPrimeMax / 1000).toFixed(1)}kJ
+                            {p.wPrimePenaltyPercent > 0 ? ` (-${p.wPrimePenaltyPercent}%)` : ''}
+                          </span>
+                          {' · '}Spr:{' '}
+                          <span className={p.sprintPenaltyPercent > 0 ? 'text-amber-300 font-bold' : ''}>
+                            {p.effectiveSprintPower}W
+                            {p.sprintPenaltyPercent > 0 ? ` (-${p.sprintPenaltyPercent}%)` : ''}
+                          </span>
+                          {' · '}Glyc:{' '}
+                          <span
+                            className={
+                              p.startingGlycogenPercent < 100
+                                ? 'text-amber-300 font-bold'
+                                : 'text-emerald-300'
+                            }
+                          >
+                            {Math.round(p.startingGlycogenPercent)}%
+                          </span>
+                        </div>
                       </div>
                     </button>
                   );

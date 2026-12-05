@@ -178,11 +178,12 @@ test('evaluateBannerCrossings awards points & bonuses using exact same-frame cro
   assert.equal(records[0].riderOrderIds.length, 3);
 });
 
-test('computeReplenishedGlycogen restores 75% of deficit and instantiateStagePelotonFromRoster resets W\' and gels', () => {
+test('computeReplenishedGlycogen scales linearly from 80% at 0% remaining to 100% at >=25% remaining and instantiateStagePelotonFromRoster resets W\' and gels', () => {
   assert.equal(computeReplenishedGlycogen(100), 100);
-  assert.equal(computeReplenishedGlycogen(60), 90);
-  assert.equal(computeReplenishedGlycogen(20), 80);
-  assert.equal(computeReplenishedGlycogen(0), 75);
+  assert.equal(computeReplenishedGlycogen(60), 100);
+  assert.equal(computeReplenishedGlycogen(25), 100);
+  assert.equal(computeReplenishedGlycogen(12.5), 90);
+  assert.equal(computeReplenishedGlycogen(0), 80);
 
   const { lockedRoster, initialStats } = createTourLockedRoster('pro-tadej-pogacar');
   assert.equal(lockedRoster.length, 30);
@@ -198,11 +199,12 @@ test('computeReplenishedGlycogen restores 75% of deficit and instantiateStagePel
   }
 
   const playerDef = lockedRoster.find((r) => r.isPlayer)!;
-  initialStats[playerDef.id].lastGlycogenPercent = 20;
+  initialStats[playerDef.id].lastGlycogenPercent = 12.5;
+  initialStats[playerDef.id].startingGlycogenPct = 0.9;
 
   const stage2Peloton = instantiateStagePelotonFromRoster(lockedRoster, initialStats);
   const playerS2 = stage2Peloton.find((r) => r.isPlayer)!;
-  assert.equal(playerS2.glycogenPercent, 80);
+  assert.equal(playerS2.glycogenPercent, 90);
   assert.equal(playerS2.wPrimeBal, playerS2.wPrimeMax);
   assert.equal(playerS2.gelsRemaining, STARTING_GELS);
   assert.equal(playerS2.isBonked, false);

@@ -11,6 +11,7 @@ import {
   GroupRideSelection,
   LeaderStageJob,
   RiderState,
+  SeasonSaveData,
   StageJob,
   StageRaceOpponentMode,
   StageRaceSaveData,
@@ -20,6 +21,7 @@ import {
 } from '../game/types.ts';
 import {
   buildWorldChampionshipsTeamSelectionForCountry,
+  calculatePhenotypeBonuses,
   calculateRiderRating,
   calculateSprintPower,
   clampTeamRaceCount,
@@ -78,6 +80,12 @@ import {
   resolveCourseFeedStations,
 } from '../game/nutrition.ts';
 import { formatStartFinishSummary, formatSummitFinishHighlight } from '../game/gpxLocation.ts';
+import {
+  computeEffectivePhysiologyForFatigue,
+  getEffectiveProRiderPhysiology,
+  getFatigueVisualBand,
+  getRiderSeasonFatigueState,
+} from '../game/season.ts';
 import { soundManager } from '../game/audio.ts';
 import { BriefingCourseProfile } from './BriefingCourseProfile.tsx';
 
@@ -90,6 +98,7 @@ interface TeamBriefingModalProps {
   totalStages?: number;
   tourName?: string;
   tourSaveData?: StageRaceSaveData | null;
+  seasonSaveData?: SeasonSaveData | null;
   teamSelection: StageRaceTeamSelection;
   onChangeTeamSelection: (next: StageRaceTeamSelection) => void;
   worldChampPelotonSize?: number;
@@ -118,8 +127,15 @@ interface BriefingSlotRider {
   phenotype: string;
   jerseyColor: string;
   criticalPower: number;
+  baseCriticalPower: number;
+  wPrimeMax: number;
+  baseWPrimeMax: number;
   weightKg: number;
   maxSprintPower: number;
+  baseMaxSprintPower: number;
+  fatigue: number;
+  startingGlycogenPct: number;
+  hasFatigueContext: boolean;
   rating: number;
   teamRole: StageRaceTeamRole;
   teamTarget?: CompetitionTarget;
@@ -150,7 +166,7 @@ function toPreviewRiderState(slot: BriefingSlotRider): RiderState {
     weightKg: slot.weightKg,
     bikeWeightKg: 8.0,
     criticalPower: slot.criticalPower,
-    wPrimeMax: 20000,
+    wPrimeMax: slot.wPrimeMax,
     cdaBase: 0.31,
     maxSprintPower: slot.maxSprintPower,
     rating: slot.rating,
@@ -158,8 +174,8 @@ function toPreviewRiderState(slot: BriefingSlotRider): RiderState {
     speed: 0,
     power: 0,
     cadence: 90,
-    wPrimeBal: 20000,
-    glycogenPercent: 100,
+    wPrimeBal: slot.wPrimeMax,
+    glycogenPercent: Math.round(slot.startingGlycogenPct * 100),
     heartRate: 120,
     posture: 'hoods',
     controlMode: 'tactical',
@@ -194,6 +210,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   totalStages,
   tourName,
   tourSaveData,
+  seasonSaveData = null,
   teamSelection,
   onChangeTeamSelection,
   worldChampPelotonSize,
@@ -379,17 +396,59 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       if (userLocked.length > 0) {
         return userLocked.map((r, idx) => {
           const teamRole: StageRaceTeamRole = getTeamRoleForSlot(idx, effectiveLeaderCount);
+          const canonicalId = resolveCanonicalRiderId(r.proId || r.id);
+          const proDef = divisionRoster.find((p) => p.id === canonicalId);
+          const baseBonuses = calculatePhenotypeBonuses(r.phenotype || proDef?.phenotype || 'All-Rounder');
+          const baseCP = r.baseCriticalPower ?? proDef?.criticalPower ?? r.criticalPower;
+          const baseWPrimeMax = r.baseWPrimeMax ?? baseBonuses.wPrimeMax;
+          const baseMaxSprintPower =
+            r.baseMaxSprintPower ??
+            (proDef ? calculateSprintPower(proDef.criticalPower, proDef.phenotype) : r.maxSprintPower);
+
+          const seasonState = seasonSaveData
+            ? getRiderSeasonFatigueState(seasonSaveData.fatiguedRiderIds, canonicalId)
+            : null;
+          const tourStat = tourSaveData.riderStats?.[r.id];
+          const fatigue =
+            seasonState?.fatigue ??
+            tourStat?.seasonFatigue ??
+            r.seasonFatigue ??
+            0;
+          const isFollowUpStage = (tourSaveData.completedStages?.length ?? 0) > 0;
+          const startingGlycogenPct =
+            seasonState?.startingGlycogenPct ??
+            (isFollowUpStage && typeof tourStat?.startingGlycogenPct === 'number'
+              ? tourStat.startingGlycogenPct
+              : isFollowUpStage && typeof tourStat?.currentGlycogenPercent === 'number'
+              ? tourStat.currentGlycogenPercent / 100
+              : r.startingGlycogenPct ?? 1.0);
+
+          const eff = computeEffectivePhysiologyForFatigue({
+            baseCP,
+            baseWPrimeMax,
+            baseSprintPower: baseMaxSprintPower,
+            fatigue,
+            startingGlycogenPct,
+          });
+
           return {
             id: r.id,
-            proId: resolveCanonicalRiderId(r.proId || r.id),
+            proId: canonicalId,
             name: r.name,
             team: r.team || teamSelection.teamName,
             nationality: r.nationality || '',
             phenotype: r.phenotype || 'All-Rounder',
             jerseyColor: r.jerseyColor,
-            criticalPower: r.criticalPower,
+            criticalPower: eff.effectiveCP,
+            baseCriticalPower: baseCP,
+            wPrimeMax: eff.effectiveWPrimeMax,
+            baseWPrimeMax,
             weightKg: r.weightKg,
-            maxSprintPower: r.maxSprintPower,
+            maxSprintPower: eff.effectiveSprintPower,
+            baseMaxSprintPower,
+            fatigue: eff.fatigue,
+            startingGlycogenPct: eff.startingGlycogenPct,
+            hasFatigueContext: true,
             rating: r.rating ?? 70,
             teamRole,
             teamTarget:
@@ -420,6 +479,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
         continue;
       }
       const teamRole: StageRaceTeamRole = getTeamRoleForSlot(idx, effectiveLeaderCount);
+      const eff = getEffectiveProRiderPhysiology(
+        pro,
+        seasonSaveData?.fatiguedRiderIds
+      );
       resolved.push({
         id: pro.id,
         proId: pro.id,
@@ -428,9 +491,16 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
         nationality: pro.nationality,
         phenotype: pro.phenotype,
         jerseyColor: palette.jersey,
-        criticalPower: pro.criticalPower,
+        criticalPower: eff.effectiveCP,
+        baseCriticalPower: eff.baseCP,
+        wPrimeMax: eff.effectiveWPrimeMax,
+        baseWPrimeMax: eff.baseWPrimeMax,
         weightKg: pro.weightKg,
-        maxSprintPower: calculateSprintPower(pro.criticalPower, pro.phenotype),
+        maxSprintPower: eff.effectiveSprintPower,
+        baseMaxSprintPower: eff.baseSprintPower,
+        fatigue: eff.fatigue,
+        startingGlycogenPct: eff.startingGlycogenPct,
+        hasFatigueContext: Boolean(seasonSaveData || mode === 'stage-race'),
         rating: calculateRiderRating(pro).rating,
         teamRole,
         teamTarget:
@@ -451,6 +521,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     activeCountryCode,
     worldChampFieldPreview,
     tourSaveData,
+    seasonSaveData,
     teamSelection,
     effectiveLeaderCount,
     divisionRoster,
@@ -1024,11 +1095,26 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         ? `DOM ${Math.max(1, slotIndex - effectiveLeaderCount + 1)}`
                         : '';
 
+                      const rosterPhysiology = seasonSaveData
+                        ? getEffectiveProRiderPhysiology(
+                            item.pro,
+                            seasonSaveData.fatiguedRiderIds
+                          )
+                        : null;
+                      const rosterBand = rosterPhysiology
+                        ? getFatigueVisualBand(rosterPhysiology.fatigue)
+                        : null;
+
                       return (
                         <button
                           key={item.pro.id}
                           type="button"
                           data-testid={`briefing-roster-rider-${item.pro.id}`}
+                          title={
+                            rosterPhysiology
+                              ? `${item.pro.name} — Fatigue ${Math.round(rosterPhysiology.fatigue)}/100 · CP ${rosterPhysiology.effectiveCP}W (${rosterPhysiology.cpPenaltyPercent > 0 ? `-${rosterPhysiology.cpPenaltyPercent}%` : '100%'}) · W' ${(rosterPhysiology.effectiveWPrimeMax / 1000).toFixed(1)}kJ (${rosterPhysiology.wPrimePenaltyPercent > 0 ? `-${rosterPhysiology.wPrimePenaltyPercent}%` : '100%'}) · Sprint ${rosterPhysiology.effectiveSprintPower}W (${rosterPhysiology.sprintPenaltyPercent > 0 ? `-${rosterPhysiology.sprintPenaltyPercent}%` : '100%'}) · Start Glycogen ${Math.round(rosterPhysiology.startingGlycogenPercent)}%`
+                              : undefined
+                          }
                           onClick={() => handleToggleRosterRider(item.pro.id)}
                           className={`w-full text-left px-2 py-1.5 flex items-center justify-between gap-1.5 font-mono text-[13px] cursor-pointer transition-colors ${
                             isSelected
@@ -1052,12 +1138,23 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                 {item.pro.name}
                               </div>
                               <div className="text-[11px] text-slate-400 truncate">
-                                {item.pro.phenotype} · CP {item.pro.criticalPower}W
+                                {item.pro.phenotype} · CP{' '}
+                                {rosterPhysiology ? rosterPhysiology.effectiveCP : item.pro.criticalPower}W
+                                {rosterPhysiology && rosterPhysiology.cpPenaltyPercent > 0
+                                  ? ` (-${rosterPhysiology.cpPenaltyPercent}%)`
+                                  : ''}
                               </div>
                             </div>
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                            {rosterPhysiology && rosterBand && (
+                              <span
+                                className={`px-1 py-0.5 border text-[10px] font-bold ${rosterBand.badgeBgClass} ${rosterBand.badgeBorderClass} ${rosterBand.textClass}`}
+                              >
+                                F:{Math.round(rosterPhysiology.fatigue)}
+                              </span>
+                            )}
                             {isSelected && (
                               <span
                                 className={`text-[11px] font-pixel px-1 py-0.5 border whitespace-nowrap ${
@@ -1630,10 +1727,29 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                             ? tourRiderStats.netGcTimeSec - tourStandingsContext.gcLeaderTime
                             : 0;
 
+                        const slotPhysiology = computeEffectivePhysiologyForFatigue({
+                          baseCP: slot.baseCriticalPower,
+                          baseWPrimeMax: slot.baseWPrimeMax,
+                          baseSprintPower: slot.baseMaxSprintPower,
+                          fatigue: slot.fatigue,
+                          startingGlycogenPct: slot.startingGlycogenPct,
+                        });
+                        const slotBand = getFatigueVisualBand(slotPhysiology.fatigue);
+                        const slotTooltip = slot.hasFatigueContext
+                          ? [
+                              `${slot.name} — Fatigue: ${Math.round(slotPhysiology.fatigue)}/100 (${slotBand.label})`,
+                              `• Effective CP: ${slotPhysiology.effectiveCP}W / ${slotPhysiology.baseCP}W (${slotPhysiology.cpPenaltyPercent > 0 ? `-${slotPhysiology.cpPenaltyPercent}%` : 'No penalty'})`,
+                              `• Effective W': ${(slotPhysiology.effectiveWPrimeMax / 1000).toFixed(1)}kJ / ${(slotPhysiology.baseWPrimeMax / 1000).toFixed(1)}kJ (${slotPhysiology.wPrimePenaltyPercent > 0 ? `-${slotPhysiology.wPrimePenaltyPercent}%` : 'No penalty'})`,
+                              `• Effective Sprint: ${slotPhysiology.effectiveSprintPower}W / ${slotPhysiology.baseSprintPower}W (${slotPhysiology.sprintPenaltyPercent > 0 ? `-${slotPhysiology.sprintPenaltyPercent}%` : 'No penalty'})`,
+                              `• Starting Glycogen: ${Math.round(slotPhysiology.startingGlycogenPercent)}%`,
+                            ].join('\n')
+                          : undefined;
+
                         return (
                           <div
                             key={slot.id}
                             data-testid={`briefing-rider-card-slot-${idx}`}
+                            title={slotTooltip}
                             className={`p-2.5 border font-mono ${
                               isYou
                                 ? 'bg-[#1B2B3A] border-2 border-[#00E5FF] shadow-[2px_2px_0px_#070B14]'
@@ -1688,12 +1804,79 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                   <span className="text-xs text-[#FFD700] font-bold tabular-nums shrink-0">
                                     ★{slot.rating.toFixed(1)}
                                   </span>
+                                  {slot.hasFatigueContext && (
+                                    <span
+                                      data-testid={`briefing-fatigue-badge-slot-${idx}`}
+                                      className={`px-1.5 py-0.5 border text-[10px] font-bold tabular-nums shrink-0 ${slotBand.badgeBgClass} ${slotBand.badgeBorderClass} ${slotBand.textClass}`}
+                                    >
+                                      FATIGUE {Math.round(slotPhysiology.fatigue)}/100 ({slotBand.label})
+                                    </span>
+                                  )}
                                 </div>
+
+                                {slot.hasFatigueContext && (
+                                  <div className="mt-1 flex items-center gap-2">
+                                    <div className="w-28 h-1.5 bg-[#070B14] border border-[#2C3B59] overflow-hidden shrink-0">
+                                      <div
+                                        className={`h-full ${slotBand.barColorClass}`}
+                                        style={{
+                                          width: `${Math.max(slotPhysiology.fatigue > 0 ? 4 : 0, Math.min(100, Math.round(slotPhysiology.fatigue)))}%`,
+                                        }}
+                                      />
+                                    </div>
+                                    <span className="text-[11px] text-slate-300 tabular-nums">
+                                      Start Glycogen:{' '}
+                                      <b
+                                        className={
+                                          slotPhysiology.startingGlycogenPercent < 100
+                                            ? 'text-amber-300'
+                                            : 'text-emerald-300'
+                                        }
+                                      >
+                                        {Math.round(slotPhysiology.startingGlycogenPercent)}%
+                                      </b>
+                                    </span>
+                                  </div>
+                                )}
 
                                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
                                   <span>{slot.phenotype}</span>
-                                  <span>· CP {slot.criticalPower}W</span>
-                                  <span>· SP {slot.maxSprintPower}W</span>
+                                  <span
+                                    className={
+                                      slotPhysiology.cpPenaltyPercent > 0
+                                        ? 'text-amber-300 font-semibold'
+                                        : ''
+                                    }
+                                  >
+                                    · CP {slotPhysiology.effectiveCP}W
+                                    {slotPhysiology.cpPenaltyPercent > 0
+                                      ? ` (-${slotPhysiology.cpPenaltyPercent}%)`
+                                      : ''}
+                                  </span>
+                                  <span
+                                    className={
+                                      slotPhysiology.wPrimePenaltyPercent > 0
+                                        ? 'text-amber-300 font-semibold'
+                                        : ''
+                                    }
+                                  >
+                                    · W&apos; {(slotPhysiology.effectiveWPrimeMax / 1000).toFixed(1)}kJ
+                                    {slotPhysiology.wPrimePenaltyPercent > 0
+                                      ? ` (-${slotPhysiology.wPrimePenaltyPercent}%)`
+                                      : ''}
+                                  </span>
+                                  <span
+                                    className={
+                                      slotPhysiology.sprintPenaltyPercent > 0
+                                        ? 'text-amber-300 font-semibold'
+                                        : ''
+                                    }
+                                  >
+                                    · SP {slotPhysiology.effectiveSprintPower}W
+                                    {slotPhysiology.sprintPenaltyPercent > 0
+                                      ? ` (-${slotPhysiology.sprintPenaltyPercent}%)`
+                                      : ''}
+                                  </span>
                                   {tourRiderStats && gcPos && (
                                     <span className="text-[#FFD700] font-bold bg-[#FFD700]/15 px-1.5 py-0.2 border border-[#FFD700]/50">
                                       GC #{gcPos} ({gcPos === 1 ? 'Leader' : formatTimeGap(gcGapSec)}) ·

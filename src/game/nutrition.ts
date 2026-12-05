@@ -8,22 +8,191 @@ import {
   calculateInstantaneousAcceleration,
   getCrrForRoadType,
 } from './physics.ts';
+import { updateMetabolism } from './physiology.ts';
 import {
   getElevationAtDistance,
   getGradientAtDistance,
   getSectorAtDistance,
 } from './track.ts';
 
-export const GEL_INTERVAL_MINUTES = 45;
-export const STARTING_GELS = 1;
-export const GEL_COOLDOWN_SECONDS = 45;
-export const GEL_GLYCOGEN_RESTORE_PERCENT = 30;
+export const GEL_INTERVAL_MINUTES = 60;
+export const STARTING_GELS = 2;
+export const MAX_GELS = 2;
+export const GEL_GLYCOGEN_FRACTION = 0.12;
+export const GEL_GLYCOGEN_RESTORE_PERCENT = 12;
+export const GEL_ABSORPTION_DURATION_SEC = 900;
+export const GEL_BASE_ABSORPTION_RATE_PER_SEC =
+  GEL_GLYCOGEN_FRACTION / GEL_ABSORPTION_DURATION_SEC; // 0.12 / 900 (~0.008 / 0.8% per race minute)
+export const GEL_HIGH_INTENSITY_ABSORPTION_MULTIPLIER = 0.5;
+export const FEED_ZONE_MAX_CLEAN_CP_RATIO = 1.25;
+export const GEL_COOLDOWN_SECONDS = 0; // Replaced by strict 1-gel gut cap (activeGelRemaining === 0)
 
 export interface RouteNutritionAnalysis {
   expectedMinutes: number;
   estimatedAvgKph: number;
   recommendedFeedStationsKm: number[];
   totalGelsRecommended: number;
+}
+
+export interface GelAbsorptionStepResult {
+  absorbedFraction: number;
+  absorbedPercentPoints: number;
+  activeGelRemaining: number;
+  isAboveCp: boolean;
+  clearedBonk: boolean;
+}
+
+export interface FeedStationPickupResult {
+  collectedCount: number;
+  collectedKm: number[];
+  missedCount: number;
+  missedKm: number[];
+}
+
+/**
+ * Reads the rider's current integer gel count (`0` to `maxGels`), falling back to `gelsRemaining`
+ * if `gels` is not yet populated.
+ */
+export function getRiderGels(
+  rider: Pick<RiderState, 'gels' | 'gelsRemaining' | 'maxGels'>
+): number {
+  const maxCap = Math.max(1, Math.floor(rider.maxGels ?? MAX_GELS));
+  const raw =
+    typeof rider.gels === 'number' && Number.isFinite(rider.gels)
+      ? rider.gels
+      : typeof rider.gelsRemaining === 'number' && Number.isFinite(rider.gelsRemaining)
+      ? rider.gelsRemaining
+      : 0;
+  return Math.max(0, Math.min(maxCap, Math.floor(raw)));
+}
+
+/**
+ * Sets both `rider.gels` and `rider.gelsRemaining` to the clamped integer value (`0` to `maxGels`).
+ */
+export function setRiderGels(
+  rider: Pick<RiderState, 'gels' | 'gelsRemaining' | 'maxGels'>,
+  nextGels: number
+): number {
+  const maxCap = Math.max(1, Math.floor(rider.maxGels ?? MAX_GELS));
+  const clamped = Math.max(0, Math.min(maxCap, Math.floor(nextGels)));
+  rider.gels = clamped;
+  rider.gelsRemaining = clamped;
+  if (rider.maxGels === undefined) {
+    rider.maxGels = maxCap;
+  }
+  return clamped;
+}
+
+/**
+ * Reads the rider's unabsorbed glycogen fraction (`0.0` to `0.12`) currently in the gut.
+ */
+export function getRiderActiveGelRemaining(
+  rider: Pick<RiderState, 'activeGelRemaining'>
+): number {
+  const raw = rider.activeGelRemaining;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 1e-7) return 0;
+  return Math.max(0, Math.min(GEL_GLYCOGEN_FRACTION, raw));
+}
+
+/**
+ * Per-tick gradual gut absorption step:
+ * - Base absorption rate = `0.12 / 900` per second of race time.
+ * - High-intensity penalty: if riding above Critical Power (burning W'), cuts absorption rate to 50% (`0.5x`).
+ * - Transfers absorbed fraction from `activeGelRemaining` into `rider.glycogenPercent` (clamped at 100%; overflow wasted).
+ */
+export function stepGelAbsorption(
+  rider: RiderState,
+  dtSeconds: number
+): GelAbsorptionStepResult {
+  const currentGut = getRiderActiveGelRemaining(rider);
+  const cp = Math.max(100, rider.criticalPower || 300);
+  const isAboveCp = (rider.power || 0) > cp;
+
+  if (currentGut <= 0 || dtSeconds <= 0 || !Number.isFinite(dtSeconds)) {
+    rider.activeGelRemaining = 0;
+    return {
+      absorbedFraction: 0,
+      absorbedPercentPoints: 0,
+      activeGelRemaining: 0,
+      isAboveCp,
+      clearedBonk: false,
+    };
+  }
+
+  const durationSec = Math.max(
+    1,
+    rider.gelAbsorptionDurationSec || GEL_ABSORPTION_DURATION_SEC
+  );
+  const baseRatePerSec = GEL_GLYCOGEN_FRACTION / durationSec;
+  const intensityFactor = isAboveCp ? GEL_HIGH_INTENSITY_ABSORPTION_MULTIPLIER : 1.0;
+  const potentialAbsorbed = baseRatePerSec * intensityFactor * dtSeconds;
+  const absorbedFraction = Math.min(currentGut, potentialAbsorbed);
+  const nextGut = currentGut - absorbedFraction;
+  rider.activeGelRemaining = nextGut <= 1e-7 ? 0 : nextGut;
+
+  const prevGlycogen = Math.max(0, Math.min(100, rider.glycogenPercent ?? 100));
+  const nextGlycogen = Math.min(100, prevGlycogen + absorbedFraction * 100);
+  rider.glycogenPercent = nextGlycogen;
+  const absorbedPercentPoints = Math.max(0, nextGlycogen - prevGlycogen);
+
+  let clearedBonk = false;
+  if (
+    rider.isBonked &&
+    (rider.bonkTimer ?? 0) <= 0 &&
+    nextGlycogen >= 5 &&
+    (rider.wPrimeBal ?? 0) > (rider.wPrimeMax || 20000) * 0.25
+  ) {
+    rider.isBonked = false;
+    rider.bonkTimer = 0;
+    clearedBonk = true;
+  }
+
+  return {
+    absorbedFraction,
+    absorbedPercentPoints,
+    activeGelRemaining: rider.activeGelRemaining,
+    isAboveCp,
+    clearedBonk,
+  };
+}
+
+/**
+ * Projects remaining metabolic glycogen drain and active gut absorption over `remainingTimeSec`
+ * for an unfinished rider when the player clicks PODIUM early, and then discards any still-unabsorbed
+ * `activeGelRemaining` at the finish line (anti-cheese rule).
+ */
+export function projectUnfinishedRiderEndOfStageGlycogen(
+  rider: RiderState,
+  remainingTimeSec: number,
+  drainMultiplier = 1.0
+): void {
+  const dt = Math.max(0, remainingTimeSec);
+  if (dt > 0) {
+    // Cruising power to finish (sub-CP steady effort or current power capped at CP)
+    const cp = Math.max(100, rider.criticalPower || 300);
+    const cruiseWatts = Math.min(cp, Math.max(cp * 0.65, rider.power || cp * 0.78));
+    const prevPower = rider.power;
+    rider.power = cruiseWatts;
+
+    const metab = updateMetabolism({
+      powerWatts: cruiseWatts,
+      dtSeconds: dt,
+      currentGlycogenPercent: rider.glycogenPercent,
+      weightKg: rider.weightKg,
+      glycogenMultiplier: rider.glycogenMultiplier,
+      drainMultiplier,
+    });
+    rider.glycogenPercent = metab.nextGlycogenPercent;
+
+    if (getRiderActiveGelRemaining(rider) > 0) {
+      stepGelAbsorption(rider, dt);
+    }
+
+    rider.power = prevPower;
+  }
+
+  // Anti-cheese rule: discard any unabsorbed gel remaining in the gut at the finish line
+  rider.activeGelRemaining = 0;
 }
 
 /**
@@ -135,7 +304,7 @@ export function normalizeFeedStationsKm(
 
 /**
  * Analyzes expected peloton riding duration across every climb, flat, descent, and surface
- * of a route, determines the number of 45-minute feed zones needed (`floor(expectedMinutes / 45)`),
+ * of a route, determines the number of ~1-hour (60-minute) feed zones needed (`floor(expectedMinutes / 60)`),
  * and distributes them evenly across the course (`i / (N + 1)` fractions).
  */
 export function analyzeRouteNutrition(route: CourseRoute): RouteNutritionAnalysis {
@@ -213,27 +382,43 @@ export function formatDurationMinutes(totalMinutes: number): string {
 }
 
 /**
- * Awards +1 gel refill for each Feed Station crossed by a rider since the previous tick,
- * updating `nextFeedStationIndex` monotonically so stations are never double-collected.
+ * Awards +1 gel refill (clamped to `maxGels = 2`) for each Feed Station crossed by a rider since the previous tick,
+ * requiring effort at or below 125% Critical Power (`power <= criticalPower * 1.25`) to collect cleanly.
+ * Updates `nextFeedStationIndex` monotonically so stations are never double-collected.
  */
 export function checkRiderFeedStationPickup(
   rider: RiderState,
   feedStationsMeters: number[]
-): { collectedCount: number; collectedKm: number[] } {
+): FeedStationPickupResult {
   let nextIdx = rider.nextFeedStationIndex ?? 0;
   let collectedCount = 0;
   const collectedKm: number[] = [];
+  let missedCount = 0;
+  const missedKm: number[] = [];
+
+  const cp = Math.max(100, rider.criticalPower || 300);
+  const maxCleanWatts = cp * FEED_ZONE_MAX_CLEAN_CP_RATIO;
 
   while (
     nextIdx < feedStationsMeters.length &&
     rider.distance >= feedStationsMeters[nextIdx]
   ) {
-    rider.gelsRemaining = (rider.gelsRemaining ?? 0) + 1;
-    collectedCount += 1;
-    collectedKm.push(Math.round((feedStationsMeters[nextIdx] / 1000) * 10) / 10);
+    const stationKm = Math.round((feedStationsMeters[nextIdx] / 1000) * 10) / 10;
+    const currentPower = rider.power || 0;
+    if (currentPower <= maxCleanWatts) {
+      const currentGels = getRiderGels(rider);
+      const maxGels = rider.maxGels ?? MAX_GELS;
+      setRiderGels(rider, Math.min(maxGels, currentGels + 1));
+      collectedCount += 1;
+      collectedKm.push(stationKm);
+    } else {
+      // Missed pickup due to attacking/sprinting above 125% CP through the feed zone
+      missedCount += 1;
+      missedKm.push(stationKm);
+    }
     nextIdx += 1;
   }
 
   rider.nextFeedStationIndex = nextIdx;
-  return { collectedCount, collectedKm };
+  return { collectedCount, collectedKm, missedCount, missedKm };
 }

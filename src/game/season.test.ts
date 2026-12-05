@@ -10,18 +10,22 @@ import {
   applySeasonFatigueToRiders,
   buildDefaultSeasonCalendar,
   buildDefaultSeasonEventSquadSelection,
+  computeEffectivePhysiologyForFatigue,
   computeScaledSeasonPoints,
   computeSeasonCompetitionMultiplier,
+  computeStageLoad,
   createNewSeasonSaveData,
   evaluateNextDayFatigueMap,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
   SEASON_CALENDAR_SEQUENCE,
-  SEASON_FATIGUE_GLYCOGEN_THRESHOLD,
-  SEASON_FATIGUE_W_PRIME_MULTIPLIER,
   SEASON_POINTS_TOP_10,
   SEASON_POINTS_TOP_30,
   SEASON_POINTS_TOP_40,
+  SEASON_RECOVERY_OVERNIGHT_STAGE,
+  SEASON_RECOVERY_REST_DAY,
+  SEASON_RECOVERY_SKIP_5_STAGE,
+  SEASON_RECOVERY_SKIP_CLASSIC,
   SEASON_TEAM_COUNT,
   settleSeasonClassicResult,
   settleSeasonStageRaceStageResult,
@@ -115,51 +119,231 @@ test('uses non-linear point drop-off curves with plateaus near the bottom (Top 4
   assert.equal(computeScaledSeasonPoints(SEASON_POINTS_TOP_10[0], 1.5), 38);
 });
 
-test('triggers -20% W-prime fatigue below 40% glycogen and clears fatigue on skip or >=40% glycogen without double-compounding', () => {
+test('computes physiology-based stageLoad, effective CP/W\'/Sprint penalties, overnight glycogen carry-over, and 26-day calendar recovery rules', () => {
+  // 1) stageLoad = ((1 - endGlycogenPct) * 12) + ((totalWPrimeBurned / baseWPrimeMax) * 4)
+  // Example: endGlycogenPct = 0.25 (75% burned -> 9.0) + totalWPrimeBurned = 50000 / 25000 (2x W' burned -> 8.0) = 17.0
+  assert.equal(computeStageLoad(0.25, 50000, 25000), 17);
+  // Zero glycogen remaining (12) + 0 W' burned (0) = 12
+  assert.equal(computeStageLoad(0, 0, 25000), 12);
+
+  // 2) Pre-race physiological penalties at fatigue = 50 (f = 0.5) and fatigue = 100 (f = 1.0)
+  const eff50 = computeEffectivePhysiologyForFatigue({
+    baseCP: 400,
+    baseWPrimeMax: 25000,
+    baseSprintPower: 1200,
+    fatigue: 50,
+    startingGlycogenPct: 0.9,
+  });
+  assert.equal(eff50.effectiveCP, 400 * (1 - 0.08 * 0.5)); // 384W (-4%)
+  assert.equal(eff50.effectiveWPrimeMax, 25000 * (1 - 0.3 * 0.5)); // 21250J (-15%)
+  assert.equal(eff50.effectiveSprintPower, 1200 * (1 - 0.2 * 0.5)); // 1080W (-10%)
+  assert.equal(eff50.startingGlycogenPercent, 90);
+
+  const eff100 = computeEffectivePhysiologyForFatigue({
+    baseCP: 400,
+    baseWPrimeMax: 25000,
+    baseSprintPower: 1200,
+    fatigue: 100,
+    startingGlycogenPct: 0.8,
+  });
+  assert.equal(eff100.effectiveCP, 368); // -8%
+  assert.equal(eff100.effectiveWPrimeMax, 17500); // -30%
+  assert.equal(eff100.effectiveSprintPower, 960); // -20%
+  assert.equal(eff100.startingGlycogenPercent, 80);
+
+  // 3) Stage-to-Stage Overnight transition: add stageLoad first, then subtract -5 overnight recovery, and carry over <25% glycogen
   const prevFatigueMap: Record<string, SeasonRiderFatigueState> = {
-    'rider-a': { riderId: 'rider-a', fatigued: true, lastGlycogenPercent: 30, updatedAtEventIndex: 0 },
-    'rider-b': { riderId: 'rider-b', fatigued: true, lastGlycogenPercent: 25, updatedAtEventIndex: 0 },
-    'rider-skipped': { riderId: 'rider-skipped', fatigued: true, lastGlycogenPercent: 20, updatedAtEventIndex: 0 },
+    'rider-raced': {
+      riderId: 'rider-raced',
+      fatigue: 20,
+      startingGlycogenPct: 1.0,
+      fatigued: true,
+      lastGlycogenPercent: 80,
+      updatedAtEventIndex: 0,
+    },
+    'rider-skipped': {
+      riderId: 'rider-skipped',
+      fatigue: 30,
+      startingGlycogenPct: 0.85,
+      fatigued: true,
+      lastGlycogenPercent: 10,
+      updatedAtEventIndex: 0,
+    },
   };
 
-  const res = evaluateNextDayFatigueMap({
+  // Non-final stage of a stage race (overnight -5 for active racers; non-participants only recover once when the event finishes)
+  const stageOvernight = evaluateNextDayFatigueMap({
     prevFatigueMap,
-    participantGlycogenByRiderId: {
-      'rider-a': 45,
-      'rider-b': 25,
-      'rider-c': 39.5,
+    participantTelemetryByRiderId: {
+      'rider-raced': {
+        endGlycogenPct: 0.125, // < 0.25 -> 0.90 next morning; glycogen load = 0.875 * 12 = 10.5
+        totalWPrimeBurned: 25000, // 1.0 * 4 = 4.0 -> stageLoad = 14.5
+        baseWPrimeMax: 25000,
+      },
     },
-    eventIndex: 1,
-    clearNonParticipants: true,
+    eventIndex: 0,
+    eventType: 'stage-race',
+    stageNumber: 1,
+    totalStages: 5,
+    isFinalStage: false,
+    clearNonParticipants: false,
   });
 
-  assert.equal(SEASON_FATIGUE_GLYCOGEN_THRESHOLD, 40);
-  assert.equal(SEASON_FATIGUE_W_PRIME_MULTIPLIER, 0.8);
-  assert.equal(res.nextFatigueMap['rider-a']?.fatigued, false);
-  assert.equal(res.nextFatigueMap['rider-b']?.fatigued, true);
-  assert.equal(res.nextFatigueMap['rider-c']?.fatigued, true);
-  assert.equal(res.nextFatigueMap['rider-skipped']?.fatigued, false);
-  assert.deepEqual(res.clearedFatigueRiderIds.sort(), ['rider-a', 'rider-skipped']);
+  assert.equal(SEASON_RECOVERY_OVERNIGHT_STAGE, 5);
+  // 20 + 14.5 = 34.5, minus 5 overnight = 29.5
+  assert.equal(stageOvernight.nextFatigueMap['rider-raced']?.fatigue, 29.5);
+  assert.equal(stageOvernight.nextFatigueMap['rider-raced']?.startingGlycogenPct, 0.9);
+  assert.equal(stageOvernight.nextFatigueMap['rider-skipped']?.fatigue, 30);
 
-  // Verify -20% W' application does not double-compound across multiple calls
+  // 4) Rest Day after Stage 5 of the 10-stage race: add stageLoad first, then -15 for all riders & reset startingGlycogenPct = 1.0
+  const restDay = evaluateNextDayFatigueMap({
+    prevFatigueMap: stageOvernight.nextFatigueMap,
+    participantTelemetryByRiderId: {
+      'rider-raced': {
+        endGlycogenPct: 0.1, // stageLoad = (0.9 * 12) + (25000/25000 * 4) = 14.8
+        totalWPrimeBurned: 25000,
+        baseWPrimeMax: 25000,
+      },
+    },
+    eventIndex: 8,
+    eventType: 'grand-tour',
+    stageNumber: 5,
+    totalStages: 10,
+    isFinalStage: false,
+    clearNonParticipants: false,
+  });
+  assert.equal(SEASON_RECOVERY_REST_DAY, 15);
+  // 29.5 + 14.8 = 44.3, minus 15 rest day = 29.3; startingGlycogenPct reset to 1.0!
+  assert.equal(restDay.nextFatigueMap['rider-raced']?.fatigue, 29.3);
+  assert.equal(restDay.nextFatigueMap['rider-raced']?.startingGlycogenPct, 1.0);
+  // Non-participating rider also gets -15 on Rest Day (30 - 15 = 15) and startingGlycogenPct = 1.0
+  assert.equal(restDay.nextFatigueMap['rider-skipped']?.fatigue, 15);
+  assert.equal(restDay.nextFatigueMap['rider-skipped']?.startingGlycogenPct, 1.0);
+
+  // 5) Skipping a Classic (-20 fatigue, reset startingGlycogenPct = 1.0) & finishing a Classic resets startingGlycogenPct = 1.0
+  const classicEnd = evaluateNextDayFatigueMap({
+    prevFatigueMap: {
+      'rider-raced': {
+        riderId: 'rider-raced',
+        fatigue: 10,
+        startingGlycogenPct: 1.0,
+        fatigued: true,
+        lastGlycogenPercent: 50,
+        updatedAtEventIndex: 1,
+      },
+      'rider-skipped': {
+        riderId: 'rider-skipped',
+        fatigue: 35,
+        startingGlycogenPct: 0.85,
+        fatigued: true,
+        lastGlycogenPercent: 10,
+        updatedAtEventIndex: 1,
+      },
+    },
+    participantTelemetryByRiderId: {
+      'rider-raced': {
+        endGlycogenPct: 0.05, // Even finishing < 25% in a Classic resets startingGlycogenPct = 1.0 before next event
+        totalWPrimeBurned: 25000,
+        baseWPrimeMax: 25000,
+      },
+    },
+    eventIndex: 1,
+    eventType: 'classic',
+    clearNonParticipants: true,
+  });
+  assert.equal(SEASON_RECOVERY_SKIP_CLASSIC, 20);
+  assert.equal(classicEnd.nextFatigueMap['rider-raced']?.startingGlycogenPct, 1.0);
+  assert.equal(classicEnd.nextFatigueMap['rider-skipped']?.fatigue, 15); // 35 - 20
+  assert.equal(classicEnd.nextFatigueMap['rider-skipped']?.startingGlycogenPct, 1.0);
+
+  // 6) Skipping a 5-stage race (-45 fatigue) and skipping the 10-stage race (reset to 0 fatigue)
+  assert.equal(SEASON_RECOVERY_SKIP_5_STAGE, 45);
+  const skip5Stage = evaluateNextDayFatigueMap({
+    prevFatigueMap: {
+      'rider-skipped': {
+        riderId: 'rider-skipped',
+        fatigue: 70,
+        startingGlycogenPct: 0.85,
+        fatigued: true,
+        lastGlycogenPercent: 10,
+        updatedAtEventIndex: 0,
+      },
+    },
+    participantTelemetryByRiderId: {},
+    eventIndex: 0,
+    eventType: 'stage-race',
+    stageNumber: 5,
+    totalStages: 5,
+    isFinalStage: true,
+    clearNonParticipants: true,
+  });
+  assert.equal(skip5Stage.nextFatigueMap['rider-skipped']?.fatigue, 25); // 70 - 45
+
+  const skip10Stage = evaluateNextDayFatigueMap({
+    prevFatigueMap: {
+      'rider-skipped': {
+        riderId: 'rider-skipped',
+        fatigue: 88,
+        startingGlycogenPct: 0.82,
+        fatigued: true,
+        lastGlycogenPercent: 5,
+        updatedAtEventIndex: 8,
+      },
+    },
+    participantTelemetryByRiderId: {},
+    eventIndex: 8,
+    eventType: 'grand-tour',
+    stageNumber: 10,
+    totalStages: 10,
+    isFinalStage: true,
+    clearNonParticipants: true,
+  });
+  assert.equal(skip10Stage.nextFatigueMap['rider-skipped']?.fatigue, 0);
+  assert.equal(skip10Stage.nextFatigueMap['rider-skipped']?.startingGlycogenPct, 1.0);
+
+  // 7) Verify applySeasonFatigueToRiders does not double-compound across multiple calls
   const mockRider = {
     id: 'rider-b',
+    criticalPower: 400,
+    baseCriticalPower: 400,
     wPrimeMax: 25000,
     wPrimeBal: 25000,
     baseWPrimeMax: 25000,
+    maxSprintPower: 1200,
+    baseMaxSprintPower: 1200,
+    glycogenPercent: 100,
   } as RiderState;
 
-  applySeasonFatigueToRiders([mockRider], res.nextFatigueMap);
-  assert.equal(mockRider.wPrimeMax, 20000);
+  const map50: Record<string, SeasonRiderFatigueState> = {
+    'rider-b': {
+      riderId: 'rider-b',
+      fatigue: 50,
+      startingGlycogenPct: 0.9,
+      fatigued: true,
+      lastGlycogenPercent: 12.5,
+      updatedAtEventIndex: 0,
+    },
+  };
+
+  applySeasonFatigueToRiders([mockRider], map50);
+  assert.equal(mockRider.criticalPower, 384);
+  assert.equal(mockRider.wPrimeMax, 21250);
+  assert.equal(mockRider.maxSprintPower, 1080);
+  assert.equal(mockRider.glycogenPercent, 90);
   assert.equal(mockRider.isSeasonFatigued, true);
 
-  // Calling again on next stage should stay 20000 (80% of 25000), not 16000
-  applySeasonFatigueToRiders([mockRider], res.nextFatigueMap);
-  assert.equal(mockRider.wPrimeMax, 20000);
+  // Calling again with same fatigue map should keep exact same effective stats without double-compounding
+  applySeasonFatigueToRiders([mockRider], map50);
+  assert.equal(mockRider.criticalPower, 384);
+  assert.equal(mockRider.wPrimeMax, 21250);
+  assert.equal(mockRider.maxSprintPower, 1080);
 
-  // Clearing fatigue restores full 25000 J W'
+  // Clearing fatigue restores full base stats and 100% starting glycogen
   applySeasonFatigueToRiders([mockRider], {});
+  assert.equal(mockRider.criticalPower, 400);
   assert.equal(mockRider.wPrimeMax, 25000);
+  assert.equal(mockRider.maxSprintPower, 1200);
+  assert.equal(mockRider.glycogenPercent, 100);
   assert.equal(mockRider.isSeasonFatigued, false);
 });
 
@@ -182,10 +366,13 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
     ...season,
     currentEventIndex: 1,
     fatiguedRiderIds: {
+      ...season.fatiguedRiderIds,
       'some-resting-rider': {
         riderId: 'some-resting-rider',
+        fatigue: 18,
+        startingGlycogenPct: 0.9,
         fatigued: true,
-        lastGlycogenPercent: 25,
+        lastGlycogenPercent: 12.5,
         updatedAtEventIndex: 0,
       },
     },
@@ -194,8 +381,10 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
   const peloton = createCustomTeamPeloton(defaultSquad, 'mens');
   assert.equal(peloton.length, 90); // 18 teams * 5 riders
 
-  peloton[0].glycogenPercent = 28; // < 40% -> fatigued
-  peloton[1].glycogenPercent = 65; // >= 40% -> fresh
+  peloton[0].glycogenPercent = 28;
+  peloton[0].totalWPrimeBurned = 30000;
+  peloton[1].glycogenPercent = 65;
+  peloton[1].totalWPrimeBurned = 15000;
 
   const finishers: RaceFinisher[] = peloton.map((r, idx) => ({
     rank: idx + 1,
@@ -221,7 +410,10 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
   // Classics award Top-30 finish points only (no KOM or Sprint jersey awards)
   assert.equal(classicSettled.resultLog.awards.length, 30);
   assert.ok(classicSettled.resultLog.awards.every((a) => a.category === 'classic'));
-  assert.equal(classicSettled.updatedSeason.fatiguedRiderIds[peloton[0].id]?.fatigued, true);
+  assert.ok((classicSettled.updatedSeason.fatiguedRiderIds[peloton[0].id]?.fatigue ?? 0) > 0);
+  assert.equal(classicSettled.updatedSeason.fatiguedRiderIds[peloton[0].id]?.startingGlycogenPct, 1.0);
+  // Skipping a Classic subtracts 20 fatigue -> 18 - 20 clamped to 0
+  assert.equal(classicSettled.updatedSeason.fatiguedRiderIds['some-resting-rider']?.fatigue, 0);
   assert.equal(classicSettled.updatedSeason.fatiguedRiderIds['some-resting-rider']?.fatigued, false);
 
   const sortedTeams = getSortedSeasonTeamStandings(classicSettled.updatedSeason);
@@ -236,12 +428,16 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
   applySeasonFatigueToLockedRoster(lockedRoster, {
     [lockedRoster[0].id]: {
       riderId: lockedRoster[0].id,
+      fatigue: 40,
+      startingGlycogenPct: 0.9,
       fatigued: true,
-      lastGlycogenPercent: 25,
+      lastGlycogenPercent: 12.5,
       updatedAtEventIndex: 0,
     },
   });
   assert.equal(lockedRoster[0].isSeasonFatigued, true);
+  assert.equal(lockedRoster[0].seasonFatigue, 40);
+  assert.equal(lockedRoster[0].startingGlycogenPct, 0.9);
 
   lockedRoster.slice(0, 12).forEach((r, idx) => {
     initialStats[r.id].komPoints = (12 - idx) * 5;

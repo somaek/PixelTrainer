@@ -15,11 +15,12 @@ import {
   getTeamPalette,
 } from '../game/roster.ts';
 import {
+  getEffectiveProRiderPhysiology,
+  getFatigueVisualBand,
+  getRiderSeasonFatigueState,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
-  isRiderFatiguedInSeason,
   SEASON_CALENDAR_SEQUENCE,
-  SEASON_FATIGUE_W_PRIME_MULTIPLIER,
 } from '../game/season.ts';
 import { soundManager } from '../game/audio.ts';
 
@@ -62,20 +63,26 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
       .filter((r) => r.team === seasonSave.userTeamName)
       .map((pro) => {
         const ratingInfo = calculateRiderRating(pro);
-        const bonuses = calculatePhenotypeBonuses(pro.phenotype);
-        const fatigued = isRiderFatiguedInSeason(pro.id, seasonSave.fatiguedRiderIds);
-        const fatigueInfo = seasonSave.fatiguedRiderIds?.[pro.id];
+        const physiology = getEffectiveProRiderPhysiology(
+          pro,
+          seasonSave.fatiguedRiderIds
+        );
+        const fatigueState = getRiderSeasonFatigueState(
+          seasonSave.fatiguedRiderIds,
+          pro.id
+        );
+        const band = getFatigueVisualBand(physiology.fatigue);
         const standing = seasonSave.riderStandings?.[pro.id];
-        const effectiveWPrime = fatigued
-          ? Math.round(bonuses.wPrimeMax * SEASON_FATIGUE_W_PRIME_MULTIPLIER)
-          : bonuses.wPrimeMax;
         return {
           pro,
           rating: ratingInfo.rating,
-          baseWPrime: bonuses.wPrimeMax,
-          effectiveWPrime,
-          fatigued,
-          lastGlycogenPercent: fatigueInfo?.lastGlycogenPercent ?? 100,
+          physiology,
+          fatigue: physiology.fatigue,
+          startingGlycogenPercent: physiology.startingGlycogenPercent,
+          band,
+          fatigued: physiology.fatigue > 0,
+          lastGlycogenPercent: fatigueState.lastGlycogenPercent,
+          lastStageLoad: fatigueState.lastStageLoad ?? 0,
           points: standing?.points ?? 0,
           eventsEntered: standing?.eventsEntered ?? 0,
         };
@@ -93,7 +100,11 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
     seasonSave.calendar[seasonSave.currentEventIndex] ||
     seasonSave.calendar[seasonSave.calendar.length - 1];
   const activeTourSave = seasonSave.activeStageRaceSave;
-  const fatiguedUserRidersCount = userTeamRoster.filter((r) => r.fatigued).length;
+  const fatiguedUserRidersCount = userTeamRoster.filter((r) => r.fatigue > 15).length;
+  const peakUserFatigue = userTeamRoster.reduce(
+    (max, r) => Math.max(max, r.fatigue),
+    0
+  );
 
   const filteredRiders = riderFilterMyTeamOnly
     ? riderStandings.filter((r) => r.teamName === seasonSave.userTeamName)
@@ -142,10 +153,10 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
             {fatiguedUserRidersCount > 0 && (
               <div
                 data-testid="season-fatigue-warning-badge"
-                className="bg-rose-950/90 border border-rose-400 px-2.5 py-1 font-mono text-xs text-rose-200 font-bold"
+                className="bg-amber-950/90 border border-amber-400 px-2.5 py-1 font-mono text-xs text-amber-200 font-bold tabular-nums"
               >
                 ⚠️ {fatiguedUserRidersCount} RIDER{fatiguedUserRidersCount === 1 ? '' : 'S'}{' '}
-                FATIGUED (-20% W&apos;)
+                CARRYING FATIGUE (PEAK {Math.round(peakUserFatigue)}/100)
               </div>
             )}
 
@@ -512,10 +523,11 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
                     {filteredRiders.map((rider, idx) => {
                       const rank = idx + 1;
                       const isUser = rider.teamName === seasonSave.userTeamName;
-                      const isFatigued = isRiderFatiguedInSeason(
-                        rider.riderId,
-                        seasonSave.fatiguedRiderIds
+                      const fState = getRiderSeasonFatigueState(
+                        seasonSave.fatiguedRiderIds,
+                        rider.riderId
                       );
+                      const band = getFatigueVisualBand(fState.fatigue);
                       return (
                         <tr
                           key={rider.riderId}
@@ -557,15 +569,12 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
                             </div>
                           </td>
                           <td className="py-1.5 px-3">
-                            {isFatigued ? (
-                              <span className="px-1.5 py-0.5 bg-rose-950 border border-rose-400 text-rose-200 text-[10px] font-bold">
-                                ⚠️ -20% W&apos; FATIGUED
-                              </span>
-                            ) : (
-                              <span className="text-emerald-300 text-[11px]">
-                                Fresh (100% W&apos;)
-                              </span>
-                            )}
+                            <span
+                              className={`px-1.5 py-0.5 border text-[10px] font-bold tabular-nums ${band.badgeBgClass} ${band.badgeBorderClass} ${band.textClass}`}
+                              title={`Fatigue ${Math.round(fState.fatigue)}/100 · CP -${(0.08 * fState.fatigue).toFixed(1)}% · W' -${(0.3 * fState.fatigue).toFixed(1)}% · Sprint -${(0.2 * fState.fatigue).toFixed(1)}% · Start Glyc ${Math.round(fState.startingGlycogenPct * 100)}%`}
+                            >
+                              {Math.round(fState.fatigue)}/100 ({band.label})
+                            </span>
                           </td>
                           <td className="py-1.5 px-3 text-right font-bold text-[#FFD700] tabular-nums">
                             {rider.points}
@@ -599,68 +608,99 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
 
           {activeTab === 'roster' && (
             <div className="space-y-3">
-              <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 text-xs text-slate-200 leading-relaxed">
-                <span className="text-[#00E5FF] font-bold">FATIGUE &amp; RECOVERY RULES:</span>{' '}
-                Any rider who finishes a race day (Classic, Monument, or Stage Race stage) with{' '}
-                <b className="text-rose-300">Glycogen below 40%</b> enters a{' '}
-                <b className="text-rose-300">Fatigue State (-20% W&apos;)</b> for their next race day.
-                To clear fatigue, either <b className="text-emerald-300">rest/skip the rider</b> on
-                the next event or finish a race day with <b className="text-emerald-300">≥40% Glycogen</b>.
+              <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 text-xs text-slate-200 leading-relaxed space-y-1">
+                <div>
+                  <span className="text-[#00E5FF] font-bold">PHYSIOLOGY FATIGUE &amp; RECOVERY MODEL (0–100):</span>{' '}
+                  Each race day adds strain based on glycogen burned and cumulative W&apos; expended:{' '}
+                  <code className="text-[#FFD700]">stageLoad = ((1 - endGlycogenPct) × 12) + ((totalW&apos;Burned / baseW&apos;Max) × 4)</code>.
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  • <b>Pre-Race Penalties (f = fatigue / 100):</b> CP up to <b className="text-amber-300">-8%</b> · W&apos; Max up to <b className="text-amber-300">-30%</b> · Sprint Power up to <b className="text-amber-300">-20%</b> · Overnight Stage Glycogen Carry-Over <b className="text-amber-300">80%–100%</b> when finishing below 25% glycogen.
+                  <br />• <b>26-Day Calendar Recovery:</b> Overnight stage-to-stage <b className="text-emerald-300">-5</b> · Grand Tour Rest Day (after Stage 5) <b className="text-emerald-300">-15 &amp; 100% Glyc</b> · Skipping a Classic <b className="text-emerald-300">-20</b> · Skipping a 5-Stage Race <b className="text-emerald-300">-45</b> · Skipping the 10-Stage Race <b className="text-emerald-300">resets Fatigue to 0</b>.
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {userTeamRoster.map((item) => (
-                  <div
-                    key={item.pro.id}
-                    data-testid={`season-roster-rider-${item.pro.id}`}
-                    className={`p-3 border-2 flex items-center justify-between gap-3 ${
-                      item.fatigued
-                        ? 'bg-rose-950/30 border-rose-400/80'
-                        : 'bg-[#1A2234] border-[#2C3B59]'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span>{getCountryFlag(item.pro.nationality)}</span>
-                        <span className="font-bold text-sm text-white truncate">
-                          {item.pro.name}
-                        </span>
-                        <span className="text-[#FFD700] font-bold text-xs tabular-nums">
-                          ★{item.rating.toFixed(1)}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[#00E5FF] mt-0.5">
-                        {item.pro.phenotype} · {item.pro.criticalPower}W CP ·{' '}
-                        {item.points} Season Pts
-                      </div>
-                    </div>
+                {userTeamRoster.map((item) => {
+                  const p = item.physiology;
+                  return (
+                    <div
+                      key={item.pro.id}
+                      data-testid={`season-roster-rider-${item.pro.id}`}
+                      className={`p-3 border-2 flex flex-col gap-2 ${
+                        item.fatigue >= 40
+                          ? 'bg-rose-950/25 border-rose-400/70'
+                          : item.fatigue > 15
+                          ? 'bg-amber-950/20 border-amber-400/60'
+                          : 'bg-[#1A2234] border-[#2C3B59]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span>{getCountryFlag(item.pro.nationality)}</span>
+                            <span className="font-bold text-sm text-white truncate">
+                              {item.pro.name}
+                            </span>
+                            <span className="text-[#FFD700] font-bold text-xs tabular-nums">
+                              ★{item.rating.toFixed(1)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#00E5FF] mt-0.5">
+                            {item.pro.phenotype} · {item.points} Season Pts ({item.eventsEntered} events)
+                          </div>
+                        </div>
 
-                    <div className="text-right shrink-0">
-                      {item.fatigued ? (
+                        <span
+                          className={`px-2 py-0.5 border font-pixel text-[9.5px] font-bold tabular-nums shrink-0 ${item.band.badgeBgClass} ${item.band.badgeBorderClass} ${item.band.textClass}`}
+                        >
+                          FATIGUE {Math.round(item.fatigue)}/100 · {item.band.label}
+                        </span>
+                      </div>
+
+                      {/* 0-100 Fatigue Bar */}
+                      <div className="w-full h-1.5 bg-[#070B14] border border-[#2C3B59] overflow-hidden">
+                        <div
+                          className={`h-full ${item.band.barColorClass}`}
+                          style={{
+                            width: `${Math.max(item.fatigue > 0 ? 3 : 0, Math.min(100, Math.round(item.fatigue)))}%`,
+                          }}
+                        />
+                      </div>
+
+                      {/* Effective Physiology Breakdown */}
+                      <div className="grid grid-cols-4 gap-1.5 text-[11px] bg-[#121824] border border-[#2C3B59] p-1.5 text-center tabular-nums">
                         <div>
-                          <span className="inline-block px-2 py-0.5 bg-rose-900 border border-rose-300 text-rose-100 font-pixel text-[9px] font-bold">
-                            ⚠️ FATIGUED (-20% W&apos;)
-                          </span>
-                          <div className="text-[11px] text-rose-300 mt-1 tabular-nums">
-                            W&apos;: {(item.baseWPrime / 1000).toFixed(1)}kJ →{' '}
-                            <b>{(item.effectiveWPrime / 1000).toFixed(1)}kJ</b> (Last Glyc:{' '}
-                            {item.lastGlycogenPercent.toFixed(0)}%)
+                          <div className="text-[9.5px] text-slate-400">EFF. CP</div>
+                          <div className={p.cpPenaltyPercent > 0 ? 'text-amber-300 font-bold' : 'text-white font-bold'}>
+                            {p.effectiveCP}W
+                            {p.cpPenaltyPercent > 0 ? ` (-${p.cpPenaltyPercent}%)` : ''}
                           </div>
                         </div>
-                      ) : (
-                        <div>
-                          <span className="inline-block px-2 py-0.5 bg-emerald-950 border border-emerald-400/70 text-emerald-300 font-pixel text-[9px]">
-                            ✅ FRESH (100% W&apos;)
-                          </span>
-                          <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
-                            W&apos;: {(item.baseWPrime / 1000).toFixed(1)}kJ · Last Glyc:{' '}
-                            {item.lastGlycogenPercent.toFixed(0)}%
+                        <div className="border-l border-[#2C3B59]">
+                          <div className="text-[9.5px] text-slate-400">EFF. W&apos;</div>
+                          <div className={p.wPrimePenaltyPercent > 0 ? 'text-amber-300 font-bold' : 'text-cyan-300 font-bold'}>
+                            {(p.effectiveWPrimeMax / 1000).toFixed(1)}kJ
+                            {p.wPrimePenaltyPercent > 0 ? ` (-${p.wPrimePenaltyPercent}%)` : ''}
                           </div>
                         </div>
-                      )}
+                        <div className="border-l border-[#2C3B59]">
+                          <div className="text-[9.5px] text-slate-400">EFF. SPRINT</div>
+                          <div className={p.sprintPenaltyPercent > 0 ? 'text-amber-300 font-bold' : 'text-emerald-300 font-bold'}>
+                            {p.effectiveSprintPower}W
+                            {p.sprintPenaltyPercent > 0 ? ` (-${p.sprintPenaltyPercent}%)` : ''}
+                          </div>
+                        </div>
+                        <div className="border-l border-[#2C3B59]">
+                          <div className="text-[9.5px] text-slate-400">START GLYC</div>
+                          <div className={p.startingGlycogenPercent < 100 ? 'text-amber-300 font-bold' : 'text-emerald-300 font-bold'}>
+                            {Math.round(p.startingGlycogenPercent)}%
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

@@ -152,11 +152,15 @@ export interface RiderState {
   weightKg: number;      // Body weight (e.g. 68 kg)
   bikeWeightKg: number;  // Bike + bottles + kit (e.g. 8.2 kg)
   criticalPower: number; // CP in Watts (aerobic threshold)
+  baseCriticalPower?: number; // Unmodified phenotype CP in Watts before Season fatigue penalty (max -8%)
   wPrimeMax: number;     // W' in Joules (anaerobic capacity, e.g. 20000 J)
-  baseWPrimeMax?: number;// Unmodified phenotype W' max in Joules before Season fatigue penalty (-20%)
-  isSeasonFatigued?: boolean; // True when rider entered this race day in a Season fatigue state (-20% W')
+  baseWPrimeMax?: number;// Unmodified phenotype W' max in Joules before Season fatigue penalty (max -30%)
+  seasonFatigue?: number;// Persistent Season Mode fatigue score (0 to 100, default 0)
+  startingGlycogenPct?: number; // Starting glycogen tank fraction (0.80 to 1.00, default 1.00)
+  isSeasonFatigued?: boolean; // True when rider entered this race day with seasonFatigue > 0
   cdaBase: number;       // Base aerodynamic drag area (e.g. 0.31 m^2)
   maxSprintPower: number;// Peak explosive sprint power (e.g. 950 - 1700 W)
+  baseMaxSprintPower?: number; // Unmodified phenotype max sprint power in Watts before Season fatigue penalty (max -20%)
   glycogenMultiplier?: number;// Phenotype glycogen modifier (e.g. 1.25 for +25%)
   rating?: number;       // Rider rating from 5-min compound score (scaled by / 45)
   compoundScore?: number;// 5-min compound score: (5minWatts^2) / weightKg
@@ -171,6 +175,7 @@ export interface RiderState {
   power: number;          // In Watts
   cadence: number;        // In RPM
   wPrimeBal: number;      // Current remaining W' in Joules
+  totalWPrimeBurned?: number; // Cumulative W' expended (Joules) across the entire stage/race
   glycogenPercent: number;// 0 - 100%
   heartRate: number;      // Estimated BPM
   posture: AeroPosture;
@@ -185,8 +190,12 @@ export interface RiderState {
   // Tactics & pacing plan
   pullTimer: number;      // Time spent on front of current group
   fatigueIndex: number;   // Cumulative fatigue multiplier
-  gelsRemaining: number;  // Number of energy gels available (starts at 1, refilled at Feed Stations)
-  gelCooldown: number;    // Seconds until next gel can be taken
+  gelsRemaining: number;  // Legacy/synced count of energy gels available (0 to 2, starts at 2, refilled at Feed Stations)
+  gels?: number;          // Integer (0 to 2), initialized to 2 at the start of every stage/race
+  maxGels?: number;       // Pocket capacity cap (2)
+  activeGelRemaining?: number; // Float (0.0 to 0.12), unabsorbed glycogen percentage fraction still in the rider's gut
+  gelAbsorptionDurationSec?: number; // 900 seconds (15 minutes of race time for a full 12% gel)
+  gelCooldown: number;    // Legacy cooldown field (kept at 0 under activeGelRemaining gut-cap model)
   nextFeedStationIndex?: number; // Index of the next upcoming Feed Station milestone on the course
   harmony: number;        // 0 - 100 cooperation / group harmony metric
   attackCooldown?: number;// Cooldown timer in seconds before rider can launch a new attack
@@ -522,11 +531,15 @@ export interface TourLockedRiderDef {
   weightKg: number;
   bikeWeightKg: number;
   criticalPower: number;
+  baseCriticalPower?: number;
   wPrimeMax: number;
   baseWPrimeMax?: number;
+  seasonFatigue?: number;
+  startingGlycogenPct?: number;
   isSeasonFatigued?: boolean;
   cdaBase: number;
   maxSprintPower: number;
+  baseMaxSprintPower?: number;
   glycogenMultiplier?: number;
   rating?: number;
   compoundScore?: number;
@@ -543,6 +556,7 @@ export interface TourLockedRiderDef {
 
 export interface RiderTourStats {
   riderId: string;
+  proId?: string;
   riderName: string;
   bib: number;
   team: string;
@@ -561,6 +575,11 @@ export interface RiderTourStats {
   sprintPoints: number;
   stageRanks: number[];
   lastGlycogenPercent: number;
+  currentGlycogenPercent?: number;
+  startingGlycogenPct?: number;
+  lastTotalWPrimeBurned?: number;
+  lastStageLoad?: number;
+  seasonFatigue?: number;
 }
 
 export interface TourStageResult {
@@ -586,6 +605,7 @@ export interface MidStageRiderSnapshot {
   power: number;
   cadence: number;
   wPrimeBal: number;
+  totalWPrimeBurned?: number;
   glycogenPercent: number;
   heartRate: number;
   posture: AeroPosture;
@@ -599,6 +619,10 @@ export interface MidStageRiderSnapshot {
   pullTimer: number;
   fatigueIndex: number;
   gelsRemaining: number;
+  gels?: number;
+  maxGels?: number;
+  activeGelRemaining?: number;
+  gelAbsorptionDurationSec?: number;
   gelCooldown: number;
   nextFeedStationIndex?: number;
   harmony: number;
@@ -935,6 +959,7 @@ export interface SeasonCalendarEvent {
   opponentMode: StageRaceOpponentMode; // 'rival-match' for regular classics & shorter stage races, 'grand-tour-top5' for monuments & Tour de France
   route?: CourseRoute; // Populated for 'classic' and 'monument'
   tour?: StageRaceDefinition; // Populated for 'stage-race' and 'grand-tour'
+  totalDays?: number;
   status: 'upcoming' | 'in-progress' | 'completed';
   competitionMultiplier?: SeasonCompetitionMultiplier;
   top10AvgRating?: number;
@@ -949,8 +974,12 @@ export interface SeasonCalendarEvent {
 
 export interface SeasonRiderFatigueState {
   riderId: string;
-  fatigued: boolean; // True => -20% W' on next race day
-  lastGlycogenPercent: number;
+  fatigue: number; // Continuous 0..100 physiological fatigue score (default 0)
+  startingGlycogenPct: number; // Starting glycogen fraction 0.80..1.00 (default 1.00)
+  fatigued: boolean; // True when fatigue > 0 (retained for compatibility)
+  lastGlycogenPercent: number; // 0..100 ending glycogen % from last stage/race
+  lastTotalWPrimeBurned?: number; // Cumulative W' burned (Joules) in last stage/race
+  lastStageLoad?: number; // Calculated stageLoad added at end of last stage/race
   updatedAtEventIndex: number;
   updatedAtStageNumber?: number;
 }

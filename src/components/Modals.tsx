@@ -538,11 +538,14 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
                   </div>
                 );
               })()}
-              {seasonResultLog.newlyFatiguedRiderIds.length > 0 && (
-                <div className="text-[11px] text-rose-300">
-                  ⚠️ {seasonResultLog.newlyFatiguedRiderIds.length} Rider
-                  {seasonResultLog.newlyFatiguedRiderIds.length === 1 ? '' : 's'} finished
-                  &lt;40% glycogen and entered Fatigue (-20% W&apos; next race day).
+              {(seasonResultLog.newlyFatiguedRiderIds.length > 0 ||
+                seasonResultLog.clearedFatigueRiderIds.length > 0) && (
+                <div className="text-[11px] text-amber-300">
+                  ⚡ Physiology Strain Settled: {seasonResultLog.newlyFatiguedRiderIds.length} rider
+                  {seasonResultLog.newlyFatiguedRiderIds.length === 1 ? '' : 's'} carrying fatigue (0–100 scale)
+                  {seasonResultLog.clearedFatigueRiderIds.length > 0
+                    ? ` · ${seasonResultLog.clearedFatigueRiderIds.length} fully recovered (0 fatigue)`
+                    : ''}
                 </div>
               )}
             </div>

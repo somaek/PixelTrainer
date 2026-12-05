@@ -373,7 +373,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                   <b className="text-[#FFD700]">3 Stage Races</b> (2 Stage Races +{' '}
                   {tourDivision === 'womens' ? 'Tour de France Femmes' : 'Tour de France'}) with{' '}
                   <b>{SEASON_TEAM_COUNT} Teams (90 Riders)</b>, competition-scaled points (1x–4x),
-                  persistent Team &amp; Individual leaderboards, and cross-race rider fatigue (-20% W&apos;).
+                  persistent Team &amp; Individual leaderboards, and physiology-based 0–100 fatigue &amp; glycogen carry-over.
                 </div>
               </div>
 
@@ -431,7 +431,9 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                     (e) => e.status === 'completed'
                   ).length;
                   const fatiguedCount = Object.values(save.fatiguedRiderIds || {}).filter(
-                    (f) => f.fatigued && save.riderStandings[f.riderId]?.teamName === save.userTeamName
+                    (f) =>
+                      (f.fatigue ?? (f.fatigued ? 25 : 0)) > 15 &&
+                      save.riderStandings[f.riderId]?.teamName === save.userTeamName
                   ).length;
                   const palette = getTeamPalette(save.userTeamName, save.division);
 
@@ -498,8 +500,8 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                             </div>
                           )}
                           {fatiguedCount > 0 && (
-                            <div className="text-[11px] text-rose-300 pt-0.5">
-                              ⚠️ {fatiguedCount} Squad Rider{fatiguedCount === 1 ? '' : 's'} Fatigued (-20% W&apos;)
+                            <div className="text-[11px] text-amber-300 pt-0.5">
+                              ⚡ {fatiguedCount} Squad Rider{fatiguedCount === 1 ? '' : 's'} Carrying Fatigue (&gt;15/100)
                             </div>
                           )}
                         </div>
@@ -571,8 +573,8 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                   <span className="text-[#00E5FF] font-bold">TEAM SELECTION ONLY:</span>{' '}
                   Choose any WorldTour team below. You will pick your{' '}
                   <b className="text-[#FFD700]">5-rider squad &amp; leaders</b> at the start
-                  of each Classic and Stage Race so you can rotate fresh riders and avoid the{' '}
-                  <b className="text-rose-300">-20% W&apos; fatigue penalty</b> (triggered when finishing below 40% glycogen).
+                  of each Classic and Stage Race so you can rotate fresh riders and manage{' '}
+                  <b className="text-amber-300">0–100 physiology fatigue</b> (CP up to -8%, W&apos; up to -30%, Sprint up to -20%) across the 26-day calendar.
                 </div>
               </div>
 

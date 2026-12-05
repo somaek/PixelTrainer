@@ -48,7 +48,14 @@ import {
   segmentProfileIntoSectors,
 } from './gpxParser.ts';
 import { compactRouteForStorage, StorageLike } from './savedRoutes.ts';
-import { STARTING_GELS } from './nutrition.ts';
+import {
+  GEL_ABSORPTION_DURATION_SEC,
+  MAX_GELS,
+  STARTING_GELS,
+  getRiderActiveGelRemaining,
+  getRiderGels,
+  projectUnfinishedRiderEndOfStageGlycogen,
+} from './nutrition.ts';
 import {
   extractGpxFallbackLocations,
   formatStandardRaceRouteName,
@@ -853,13 +860,34 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
 }
 
 /**
- * Replenishes 75% of the rider's glycogen deficit between stages.
- * Example: 20% left -> deficit 80% -> +60% -> starts tomorrow at 80%.
+ * Computes the overnight starting glycogen fraction (0.80 to 1.00) from end-of-stage glycogen fraction (0.00 to 1.00).
+ * - If endGlycogenPct < 0.25, scales linearly from 0.80 at 0% remaining up to 1.00 at 25% remaining.
+ * - If endGlycogenPct >= 0.25, returns 1.00.
+ */
+export function computeOvernightStartingGlycogenPct(endGlycogenPct: number): number {
+  const clamped = Math.max(
+    0,
+    Math.min(1, Number.isFinite(endGlycogenPct) ? endGlycogenPct : 1)
+  );
+  if (clamped >= 0.25) {
+    return 1.0;
+  }
+  const scaled = 0.8 + (clamped / 0.25) * 0.2;
+  return Math.round(Math.max(0.8, Math.min(1.0, scaled)) * 10000) / 10000;
+}
+
+/**
+ * Computes next-stage starting glycogen percentage (80% to 100%) using the <25% overnight glycogen carry-over rule:
+ * - Finishing with >= 25% glycogen restores starting glycogen to 100%.
+ * - Finishing with < 25% glycogen linearly scales starting glycogen from 80% (at 0% remaining) up to 100% (at 25% remaining).
  */
 export function computeReplenishedGlycogen(endGlycogenPercent: number): number {
-  const clamped = Math.max(0, Math.min(100, Number.isFinite(endGlycogenPercent) ? endGlycogenPercent : 100));
-  const next = Math.min(100, clamped + 0.75 * (100 - clamped));
-  return Math.round(next * 10) / 10;
+  const clamped = Math.max(
+    0,
+    Math.min(100, Number.isFinite(endGlycogenPercent) ? endGlycogenPercent : 100)
+  );
+  const startPct = computeOvernightStartingGlycogenPct(clamped / 100);
+  return Math.round(startPct * 1000) / 10;
 }
 
 /**
@@ -999,11 +1027,15 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
       weightKg: r.weightKg,
       bikeWeightKg: r.bikeWeightKg,
       criticalPower: r.criticalPower,
+      baseCriticalPower: r.baseCriticalPower ?? r.criticalPower,
       wPrimeMax: r.wPrimeMax,
       baseWPrimeMax: r.baseWPrimeMax ?? r.wPrimeMax,
+      seasonFatigue: r.seasonFatigue,
+      startingGlycogenPct: undefined,
       isSeasonFatigued: r.isSeasonFatigued,
       cdaBase: r.cdaBase,
       maxSprintPower: r.maxSprintPower,
+      baseMaxSprintPower: r.baseMaxSprintPower ?? r.maxSprintPower,
       glycogenMultiplier: r.glycogenMultiplier,
       rating: r.rating,
       compoundScore: r.compoundScore,
@@ -1041,6 +1073,9 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
       sprintPoints: 0,
       stageRanks: [],
       lastGlycogenPercent: 100,
+      startingGlycogenPct: 1.0,
+      lastTotalWPrimeBurned: 0,
+      seasonFatigue: def.seasonFatigue ?? 0,
     };
   }
 
@@ -1150,7 +1185,7 @@ export function createTourLockedRoster(
 
 /**
  * Instantiates fresh stage RiderStates from the locked tour roster, resetting W'
- * and gels while replenishing 75% of each rider's previous stage glycogen deficit.
+ * and gels while applying the <25% overnight glycogen carry-over rule (80% to 100%).
  */
 export function instantiateStagePelotonFromRoster(
   lockedRoster: TourLockedRiderDef[],
@@ -1167,7 +1202,13 @@ export function instantiateStagePelotonFromRoster(
 
   const peloton: RiderState[] = lockedRoster.map((def, idx) => {
     const prevGlycogen = riderStats?.[def.id]?.lastGlycogenPercent ?? 100;
-    const startGlycogen = riderStats ? computeReplenishedGlycogen(prevGlycogen) : 100;
+    const statsReplenishedGlycogen = riderStats ? computeReplenishedGlycogen(prevGlycogen) : 100;
+    const hasExplicitDefStartingGlycogen =
+      typeof def.startingGlycogenPct === 'number' && Number.isFinite(def.startingGlycogenPct);
+    const startGlycogen = hasExplicitDefStartingGlycogen
+      ? Math.round(Math.max(0.8, Math.min(1.0, def.startingGlycogenPct!)) * 1000) / 10
+      : statsReplenishedGlycogen;
+    const resolvedStartingGlycogenPct = Math.round((startGlycogen / 100) * 10000) / 10000;
     const isUserTeam = def.isUserTeam ?? (userTeamName ? def.team === userTeamName : def.isPlayer);
     const isPlayerNow = hasExplicitFocus ? def.id === focusedRiderId : def.isPlayer;
     const jerseyAssignment = activeJerseys[def.id];
@@ -1188,11 +1229,15 @@ export function instantiateStagePelotonFromRoster(
       weightKg: def.weightKg,
       bikeWeightKg: def.bikeWeightKg,
       criticalPower: def.criticalPower,
+      baseCriticalPower: def.baseCriticalPower ?? def.criticalPower,
       wPrimeMax: def.wPrimeMax,
       baseWPrimeMax: def.baseWPrimeMax ?? def.wPrimeMax,
-      isSeasonFatigued: def.isSeasonFatigued,
+      seasonFatigue: def.seasonFatigue ?? 0,
+      startingGlycogenPct: resolvedStartingGlycogenPct,
+      isSeasonFatigued: def.isSeasonFatigued ?? ((def.seasonFatigue ?? 0) > 0),
       cdaBase: def.cdaBase,
       maxSprintPower: Math.min(def.maxSprintPower, Math.round(def.criticalPower * MAX_SPRINT_MULTIPLIER)),
+      baseMaxSprintPower: def.baseMaxSprintPower ?? def.maxSprintPower,
       glycogenMultiplier: def.glycogenMultiplier,
       rating: def.rating,
       compoundScore: def.compoundScore,
@@ -1214,6 +1259,7 @@ export function instantiateStagePelotonFromRoster(
       power: Math.round(def.criticalPower * 0.72),
       cadence: 90,
       wPrimeBal: def.wPrimeMax,
+      totalWPrimeBurned: 0,
       glycogenPercent: startGlycogen,
       heartRate: 130,
       posture: 'hoods',
@@ -1227,6 +1273,10 @@ export function instantiateStagePelotonFromRoster(
       pullTimer: 0,
       fatigueIndex: 1.0,
       gelsRemaining: STARTING_GELS,
+      gels: STARTING_GELS,
+      maxGels: MAX_GELS,
+      activeGelRemaining: 0,
+      gelAbsorptionDurationSec: GEL_ABSORPTION_DURATION_SEC,
       gelCooldown: 0,
       nextFeedStationIndex: 0,
       harmony: 100,
@@ -1362,13 +1412,23 @@ export function finalizeStageForTour(params: {
   const winnerTime =
     completedFinishers.length > 0 ? completedFinishers[0].finishTimeSec : lastFinishTime;
 
+  // Discard any unabsorbed gut gel for riders who have already crossed the finish line
+  for (const r of riders) {
+    if (finishedIds.has(r.id)) {
+      r.activeGelRemaining = 0;
+    }
+  }
+
   for (const r of remaining) {
     const remainingMeters = Math.max(0, totalMeters - r.distance);
+    const estTimeToFinishSec = remainingMeters / Math.max(6.0, r.speed || 9.0);
     const estGapFromWinner =
       typeof r.liveTimeGapSec === 'number' && Number.isFinite(r.liveTimeGapSec) && r.liveTimeGapSec > 0
         ? r.liveTimeGapSec
-        : remainingMeters / Math.max(6.0, r.speed || 9.0);
+        : estTimeToFinishSec;
     const projectedFinishSec = Math.max(lastFinishTime + 0.5, winnerTime + estGapFromWinner);
+    // Project remaining glycogen drain and active gut absorption over estimated time to finish, then discard unabsorbed gut gel
+    projectUnfinishedRiderEndOfStageGlycogen(r, estTimeToFinishSec, 1.0);
     const rank = completedFinishers.length + 1;
     const deltaSec = Math.max(0, projectedFinishSec - winnerTime);
     const deltaText = rank === 1 ? 'Winner' : formatFinishDeltaText(deltaSec);
@@ -1432,6 +1492,11 @@ export function finalizeStageForTour(params: {
     const bonusSeconds = prev.bonusSeconds + (bonusSecondsByRider[def.id] || 0);
     const netGcTimeSec = Math.round((stageTimeSumSec - bonusSeconds) * 10) / 10;
 
+    const resolvedLastGlycogen =
+      liveRider !== undefined
+        ? Math.round(Math.max(0, Math.min(100, liveRider.glycogenPercent)) * 10) / 10
+        : prev.lastGlycogenPercent;
+
     updatedStats[def.id] = {
       ...prev,
       stageTimeSumSec,
@@ -1440,10 +1505,12 @@ export function finalizeStageForTour(params: {
       komPoints: prev.komPoints + (komPointsByRider[def.id] || 0),
       sprintPoints: prev.sprintPoints + (sprintPointsByRider[def.id] || 0),
       stageRanks: [...prev.stageRanks, fin ? fin.rank : lockedRoster.length],
-      lastGlycogenPercent:
+      lastGlycogenPercent: resolvedLastGlycogen,
+      startingGlycogenPct: computeOvernightStartingGlycogenPct(resolvedLastGlycogen / 100),
+      lastTotalWPrimeBurned:
         liveRider !== undefined
-          ? Math.round(Math.max(0, Math.min(100, liveRider.glycogenPercent)) * 10) / 10
-          : prev.lastGlycogenPercent,
+          ? Math.round(Math.max(0, liveRider.totalWPrimeBurned ?? 0))
+          : prev.lastTotalWPrimeBurned ?? 0,
     };
   }
 
@@ -1742,6 +1809,7 @@ export function serializeMidStageRiders(riders: RiderState[]): MidStageRiderSnap
     power: Math.round(r.power * 10) / 10,
     cadence: Math.round(r.cadence),
     wPrimeBal: Math.round(r.wPrimeBal),
+    totalWPrimeBurned: Math.round(r.totalWPrimeBurned ?? 0),
     glycogenPercent: Math.round(r.glycogenPercent * 100) / 100,
     heartRate: Math.round(r.heartRate),
     posture: r.posture,
@@ -1754,7 +1822,11 @@ export function serializeMidStageRiders(riders: RiderState[]): MidStageRiderSnap
     bonkTimer: Math.round(r.bonkTimer * 10) / 10,
     pullTimer: Math.round(r.pullTimer * 10) / 10,
     fatigueIndex: r.fatigueIndex,
-    gelsRemaining: r.gelsRemaining,
+    gelsRemaining: getRiderGels(r),
+    gels: getRiderGels(r),
+    maxGels: r.maxGels ?? MAX_GELS,
+    activeGelRemaining: Math.round(getRiderActiveGelRemaining(r) * 100000) / 100000,
+    gelAbsorptionDurationSec: r.gelAbsorptionDurationSec ?? GEL_ABSORPTION_DURATION_SEC,
     gelCooldown: Math.round(r.gelCooldown * 10) / 10,
     nextFeedStationIndex: r.nextFeedStationIndex,
     harmony: Math.round(r.harmony),
@@ -1849,9 +1921,15 @@ export function restoreMidStageRiders(
       weightKg: def.weightKg,
       bikeWeightKg: def.bikeWeightKg,
       criticalPower: def.criticalPower,
+      baseCriticalPower: def.baseCriticalPower ?? def.criticalPower,
       wPrimeMax: def.wPrimeMax,
+      baseWPrimeMax: def.baseWPrimeMax ?? def.wPrimeMax,
+      seasonFatigue: def.seasonFatigue ?? 0,
+      startingGlycogenPct: def.startingGlycogenPct ?? 1.0,
+      isSeasonFatigued: def.isSeasonFatigued ?? ((def.seasonFatigue ?? 0) > 0),
       cdaBase: def.cdaBase,
       maxSprintPower: Math.min(def.maxSprintPower, Math.round(def.criticalPower * MAX_SPRINT_MULTIPLIER)),
+      baseMaxSprintPower: def.baseMaxSprintPower ?? def.maxSprintPower,
       glycogenMultiplier: def.glycogenMultiplier,
       rating: def.rating,
       compoundScore: def.compoundScore,
@@ -1879,6 +1957,7 @@ export function restoreMidStageRiders(
       power: snap.power,
       cadence: snap.cadence,
       wPrimeBal: snap.wPrimeBal,
+      totalWPrimeBurned: snap.totalWPrimeBurned ?? 0,
       glycogenPercent: snap.glycogenPercent,
       heartRate: snap.heartRate,
       posture: snap.posture,
@@ -1891,7 +1970,11 @@ export function restoreMidStageRiders(
       bonkTimer: snap.bonkTimer,
       pullTimer: snap.pullTimer,
       fatigueIndex: snap.fatigueIndex,
-      gelsRemaining: snap.gelsRemaining,
+      gelsRemaining: snap.gels ?? snap.gelsRemaining ?? STARTING_GELS,
+      gels: snap.gels ?? snap.gelsRemaining ?? STARTING_GELS,
+      maxGels: snap.maxGels ?? MAX_GELS,
+      activeGelRemaining: snap.activeGelRemaining ?? 0,
+      gelAbsorptionDurationSec: snap.gelAbsorptionDurationSec ?? GEL_ABSORPTION_DURATION_SEC,
       gelCooldown: snap.gelCooldown,
       nextFeedStationIndex: snap.nextFeedStationIndex ?? 0,
       harmony: snap.harmony,

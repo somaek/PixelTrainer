@@ -257,6 +257,7 @@ import {
   clearSeasonSlot,
   computeSeasonCompetitionMultiplier,
   countActiveSeasonSlots,
+  getRiderSeasonFatigueState,
   loadSeasonSlots,
   saveSeasonToSlot,
   SEASON_TEAM_COUNT,
@@ -354,6 +355,8 @@ import {
   checkRiderFeedStationPickup,
   analyzeRouteNutrition,
   formatDurationMinutes,
+  stepGelAbsorption,
+  projectUnfinishedRiderEndOfStageGlycogen,
 } from './game/nutrition.ts';
 import {
   FitRecorder,
@@ -752,7 +755,6 @@ export default function App() {
   );
 
   const handlePlayerTakeGel = useCallback(() => {
-    if (bleStateRef.current.trainerStatus === 'connected') return;
     const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
     if (!activePlayer) return;
     const res = consumePlayerGel(activePlayer);
@@ -764,9 +766,7 @@ export default function App() {
         id: `player-gel-${Date.now()}`,
         timestampSec: simRef.current.elapsedSeconds,
         distanceKm: activePlayer.distance / 1000,
-        message: `🍌 Took an energy gel (+${res.restoredPercent}% Glycogen → ${Math.round(
-          res.newGlycogenPercent
-        )}%, ${res.gelsRemaining} left)${res.clearedBonk ? ' — bonk cleared!' : ''}`,
+        message: `🍌 Took an energy gel (+${res.queuedPercent}% absorbing over 15m · ${res.gels}/2 gels left)`,
         importance: 'normal',
       },
       true
@@ -995,6 +995,7 @@ export default function App() {
   }, [seasonSlots]);
   const [activeSeasonSlotIndex, setActiveSeasonSlotIndex] = useState<SeasonSlotIndex | null>(null);
   const activeSeasonSlotIndexRef = useRef<SeasonSlotIndex | null>(null);
+  const classicSeasonSettledForSessionRef = useRef<boolean>(false);
   const [isSeasonSetupOpen, setIsSeasonSetupOpen] = useState<boolean>(false);
   const [isSeasonHubOpen, setIsSeasonHubOpen] = useState<boolean>(false);
   const [isSeasonSquadSelectOpen, setIsSeasonSquadSelectOpen] = useState<boolean>(false);
@@ -1699,8 +1700,16 @@ export default function App() {
         : undefined;
       if (resetPlayerPhysiology) {
         player.wPrimeBal = player.wPrimeMax;
-        player.glycogenPercent = 100;
+        player.glycogenPercent =
+          typeof player.startingGlycogenPct === 'number'
+            ? Math.max(0, Math.min(100, Math.round(player.startingGlycogenPct * 1000) / 10))
+            : player.glycogenPercent;
+        player.totalWPrimeBurned = 0;
         player.isBonked = false;
+        player.bonkTimer = 0;
+      } else if (isTrainerConnected) {
+        player.isBonked = false;
+        player.bonkTimer = 0;
       }
 
       simPowerModeRef.current = 'ai-auto';
@@ -1882,13 +1891,14 @@ export default function App() {
         });
       }
 
-      // Apply Season -20% W' fatigue penalty if launching a Season Classic or Monument
+      // Apply Season physiology fatigue penalty if launching a Season Classic or Monument
       if (activeSeasonSlotIndexRef.current !== null) {
         const activeSeason = seasonSlotsRef.current[activeSeasonSlotIndexRef.current];
         if (activeSeason) {
           applySeasonFatigueToRiders(initial, activeSeason.fatiguedRiderIds);
         }
       }
+      classicSeasonSettledForSessionRef.current = false;
       setLatestSeasonResultLog(null);
 
       const player = initial.find((r) => r.isPlayer) || initial[0];
@@ -2029,6 +2039,10 @@ export default function App() {
       if (snap && snap.stageNumber === stage.stageNumber) {
         activeTourSaveRef.current = saveData;
         setActiveTourSave(saveData);
+        if (saveData.seasonSlotIndex !== undefined) {
+          activeSeasonSlotIndexRef.current = saveData.seasonSlotIndex;
+          setActiveSeasonSlotIndex(saveData.seasonSlotIndex);
+        }
 
         const fallbackJerseys = resolveActiveStageRaceJerseys(
           saveData.riderStats,
@@ -2105,7 +2119,7 @@ export default function App() {
           player,
           route,
           isTrainerConnected: isTrainerConnectedOnResume,
-          resetPlayerPhysiology: isTrainerConnectedOnResume,
+          resetPlayerPhysiology: false,
           initialSimWatts: Math.round(player.power || player.criticalPower * 0.75),
           raceSessionId: `stage-${saveData.tourRunId || saveData.tour.id}-s${stage.stageNumber}-${Date.now()}`,
           trainerUsedInSession: Boolean(isTrainerConnectedOnResume || snap.usedTrainerInStage),
@@ -2185,7 +2199,7 @@ export default function App() {
       const komCount = banners.filter((b) => b.type === 'kom').length;
       const sprintCount = banners.filter((b) => b.type === 'sprint').length;
       const recoveryNote = isFollowUpStage
-        ? ' Overnight AI peloton recovery applied (+75% glycogen deficit replenished).'
+        ? ' Overnight glycogen carry-over applied (80%–100% starting glycogen for riders finishing below 25%).'
         : '';
 
       const stagePaceCar = createNeutralPaceCar(initialRiders, route.totalDistanceKm);
@@ -2540,6 +2554,12 @@ export default function App() {
       usedTrainerInStage: trainerUsedInSessionRef.current,
     });
 
+    const linkedSeasonSlotIdx = activeSeasonSlotIndexRef.current;
+    const linkedSeasonEventIdx =
+      linkedSeasonSlotIdx !== null
+        ? seasonSlotsRef.current[linkedSeasonSlotIdx]?.currentEventIndex
+        : undefined;
+
     const rideId = activeSavedSingleRideIdRef.current || `ride-${Date.now()}`;
     const res = saveSingleRideEvent({
       version: 1,
@@ -2564,21 +2584,46 @@ export default function App() {
         ? groupRideSelectionRef.current || groupRideSelection
         : undefined,
       groupRidePullDurationSec: isTraining ? groupRidePullDurationRef.current : undefined,
+      ...(linkedSeasonSlotIdx !== null && !isTraining
+        ? {
+            seasonSlotIndex: linkedSeasonSlotIdx,
+            seasonEventIndex: linkedSeasonEventIdx,
+          }
+        : {}),
       updatedAt: Date.now(),
     });
 
+    if (linkedSeasonSlotIdx !== null && !isTraining) {
+      const currentSeason = seasonSlotsRef.current[linkedSeasonSlotIdx];
+      if (currentSeason) {
+        const updatedSeason: SeasonSaveData = {
+          ...currentSeason,
+          activeClassicMidRideId: res.saved.id,
+          updatedAt: Date.now(),
+        };
+        const nextSeasonSlots = saveSeasonToSlot(linkedSeasonSlotIdx, updatedSeason);
+        seasonSlotsRef.current = nextSeasonSlots;
+        setSeasonSlots(nextSeasonSlots);
+      }
+    }
+
     flushFitBackupToStorage();
+    void flushAppStorageWrites();
     setSavedSingleRides(res.rides);
     activeSavedSingleRideIdRef.current = null;
     setWizardFlow('none');
     setWizardStep('none');
     setBriefingContext(null);
     setGameState('title');
+    if (linkedSeasonSlotIdx !== null && !isTraining) {
+      setIsSeasonHubOpen(true);
+    }
   }, [
     tourDivision,
     difficulty,
     selectedPlayerRiderId,
     stageRaceTeamSelection,
+    worldChampTeamSelection,
     groupRideSelection,
     flushFitBackupToStorage,
   ]);
@@ -2820,6 +2865,167 @@ export default function App() {
     [tourDivision, difficulty]
   );
 
+  const handleFinalizeCurrentSingleRace = useCallback(() => {
+    const riders = simRef.current.riders;
+    const player = riders.find((r) => r.isPlayer) || riders[0];
+    const isGroupRide = Boolean(
+      (player && isGroupRideRider(player)) || activeRideMakeupRef.current === 'group-ride'
+    );
+    const liveRoute = getActiveRoute();
+    const totalMeters = Math.max(1000, (liveRoute.totalDistanceKm || 1) * 1000);
+
+    // If any riders are still on the course when the podium is opened (e.g. clicking PODIUM early),
+    // project their finish times and finalize the full classification just like finalizeStageForTour.
+    if (!isGroupRide && riders.length > 0 && simRef.current.finishers.length < riders.length) {
+      const completedFinishers: RaceFinisher[] = [...simRef.current.finishers].sort(
+        (a, b) => a.rank - b.rank
+      );
+      const finishedSet = new Set(completedFinishers.map((f) => f.riderId));
+      for (const r of riders) {
+        if (finishedSet.has(r.id)) {
+          r.activeGelRemaining = 0;
+        }
+      }
+      const remaining = riders
+        .filter((r) => !finishedSet.has(r.id))
+        .sort((a, b) => b.distance - a.distance);
+
+      let lastFinishTime =
+        completedFinishers.length > 0
+          ? completedFinishers[completedFinishers.length - 1].finishTimeSec
+          : simRef.current.elapsedSeconds || totalMeters / 11.5;
+      const winnerTime =
+        completedFinishers.length > 0
+          ? completedFinishers[0].finishTimeSec
+          : lastFinishTime;
+
+      for (const r of remaining) {
+        const remainingMeters = Math.max(0, totalMeters - r.distance);
+        const estTimeToFinishSec = remainingMeters / Math.max(6.0, r.speed || 9.0);
+        const estGapFromWinner =
+          typeof r.liveTimeGapSec === 'number' &&
+          Number.isFinite(r.liveTimeGapSec) &&
+          r.liveTimeGapSec > 0
+            ? r.liveTimeGapSec
+            : estTimeToFinishSec;
+        const projectedFinishSec = Math.max(
+          lastFinishTime + 0.5,
+          winnerTime + estGapFromWinner
+        );
+        lastFinishTime = projectedFinishSec;
+        projectUnfinishedRiderEndOfStageGlycogen(r, estTimeToFinishSec, 1.0);
+        const rank = completedFinishers.length + 1;
+        const deltaSec = Math.max(0, projectedFinishSec - winnerTime);
+        const deltaText = rank === 1 ? 'Winner' : `+${deltaSec.toFixed(1)}`;
+        completedFinishers.push({
+          rank,
+          riderId: r.id,
+          name: r.name,
+          lastName: getRiderLastName(r.name),
+          team: r.team || 'WorldTour',
+          nationality: r.nationality || 'FRA',
+          jerseyColor: r.jerseyColor,
+          isPlayer: r.isPlayer,
+          isUserTeam: r.isUserTeam,
+          finishTimeSec: projectedFinishSec,
+          deltaSeconds: deltaSec,
+          deltaText,
+          phenotype: r.phenotype,
+        });
+      }
+
+      const stageFinishMeta = resolveStageFinishPoints(liveRoute);
+      const isFlatSprint = isDesignatedFlatSprintStage(
+        liveRoute,
+        stageFinishMeta.finishPointsType
+      );
+      const uciFinishers = computeOfficialUciGCTimes(completedFinishers, {
+        isFlatSprintStage: isFlatSprint,
+      });
+      simRef.current.finishers = uciFinishers;
+      if (uciFinishers.length > 0) {
+        simRef.current.winnerFinishTime = uciFinishers[0].finishTimeSec;
+      }
+      const uciMap = new Map(uciFinishers.map((f) => [f.riderId, f]));
+      for (const r of riders) {
+        const uciFin = uciMap.get(r.id);
+        if (uciFin) {
+          r.hasFinished = true;
+          r.activeGelRemaining = 0;
+          r.distance = Math.max(r.distance, totalMeters);
+          r.finishTime = uciFin.finishTimeSec;
+          r.finishRank = uciFin.rank;
+          r.finishDeltaText = uciFin.deltaText;
+          r.officialGCTime = uciFin.officialGCTime ?? uciFin.gcFinishTimeSec;
+        }
+      }
+    } else {
+      for (const r of riders) {
+        r.activeGelRemaining = 0;
+      }
+    }
+
+    simRef.current.allFinishedAnnounced = true;
+    if (postFinishAutoFastForwardActiveRef.current) {
+      postFinishAutoFastForwardActiveRef.current = false;
+      setPostFinishAutoFastForwardActive(false);
+    }
+
+    const playerDone = riders.find((r) => r.isPlayer);
+    if (playerDone) setPlayerState({ ...playerDone });
+    setAllRidersState([...riders]);
+    setFinishersState([...simRef.current.finishers]);
+
+    if (activeSavedSingleRideIdRef.current) {
+      setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
+      activeSavedSingleRideIdRef.current = null;
+    }
+    flushFitBackupToStorage();
+    const latestFit = fitRecorderRef.current.getSummary();
+    setFitSummary(latestFit);
+    const raceFitSession = fitRecorderRef.current.getSession();
+    if (raceFitSession && raceFitSession.records.length > 0) {
+      void saveFitBackupToVault({
+        session: raceFitSession,
+        rideMode: isGroupRide ? 'group_ride' : 'single_race',
+        summary: latestFit,
+      }).then((archived) => {
+        if (archived) setActiveFitBackupId(archived.id);
+      });
+    }
+    recordCompletedSingleRaceIfTrainer(latestFit);
+
+    // Settle Season Classic / Monument points & fatigue if active (once per race session)
+    if (
+      activeSeasonSlotIndexRef.current !== null &&
+      !isGroupRide &&
+      !classicSeasonSettledForSessionRef.current
+    ) {
+      const sIdx = activeSeasonSlotIndexRef.current;
+      const latestSlots = loadSeasonSlots();
+      const activeSeason = seasonSlotsRef.current[sIdx] || latestSlots[sIdx];
+      if (activeSeason) {
+        classicSeasonSettledForSessionRef.current = true;
+        const settled = settleSeasonClassicResult({
+          seasonSave: activeSeason,
+          finishers: simRef.current.finishers,
+          finalRiders: riders,
+        });
+        const nextSeasonSlots = saveSeasonToSlot(sIdx, settled.updatedSeason);
+        seasonSlotsRef.current = nextSeasonSlots;
+        setSeasonSlots(nextSeasonSlots);
+        void flushAppStorageWrites();
+        setLatestSeasonResultLog(settled.resultLog);
+      }
+    }
+
+    setGameState('gameover');
+  }, [
+    flushFitBackupToStorage,
+    getActiveRoute,
+    recordCompletedSingleRaceIfTrainer,
+  ]);
+
   const handleOpenRaceHistory = useCallback((recordId?: string) => {
     setRaceHistoryInitialRecordId(recordId ?? null);
     setIsRaceHistoryOpen(true);
@@ -2915,20 +3121,35 @@ export default function App() {
     const seasonIdx =
       activeTour?.seasonSlotIndex ?? activeSeasonSlotIndexRef.current;
 
-    if (activeTour && seasonIdx !== null && seasonIdx !== undefined) {
-      const currentSeason = seasonSlotsRef.current[seasonIdx];
-      if (currentSeason) {
-        const isDone = activeTour.currentStageIndex >= activeTour.tour.stages.length;
-        const updatedSeason: SeasonSaveData = {
-          ...currentSeason,
-          activeStageRaceSave: isDone ? null : activeTour,
-          updatedAt: Date.now(),
-        };
-        const nextSeasonSlots = saveSeasonToSlot(seasonIdx, updatedSeason);
-        seasonSlotsRef.current = nextSeasonSlots;
-        setSeasonSlots(nextSeasonSlots);
+    if (seasonIdx !== null && seasonIdx !== undefined) {
+      activeSeasonSlotIndexRef.current = seasonIdx;
+      setActiveSeasonSlotIndex(seasonIdx);
+      if (activeTour) {
+        const currentSeason =
+          seasonSlotsRef.current[seasonIdx] || loadSeasonSlots()[seasonIdx];
+        if (currentSeason) {
+          const isDone = activeTour.currentStageIndex >= activeTour.tour.stages.length;
+          const updatedSeason: SeasonSaveData = {
+            ...currentSeason,
+            activeStageRaceSave: isDone ? null : activeTour,
+            updatedAt: Date.now(),
+          };
+          const nextSeasonSlots = saveSeasonToSlot(seasonIdx, updatedSeason);
+          seasonSlotsRef.current = nextSeasonSlots;
+          setSeasonSlots(nextSeasonSlots);
+        }
+      } else {
+        const freshSlots = loadSeasonSlots();
+        const latestForIdx = seasonSlotsRef.current[seasonIdx] || freshSlots[seasonIdx];
+        if (latestForIdx) {
+          const nextSlots: SeasonSaveSlots = [...freshSlots] as SeasonSaveSlots;
+          nextSlots[seasonIdx] = latestForIdx;
+          seasonSlotsRef.current = nextSlots;
+          setSeasonSlots(nextSlots);
+        }
       }
     }
+    void flushAppStorageWrites();
 
     activeTourSaveRef.current = null;
     activeSavedSingleRideIdRef.current = null;
@@ -3089,6 +3310,11 @@ export default function App() {
       setActiveTourSave(null);
       setPendingTourStageResult(null);
       setShowLiveFinishersOverlay(false);
+      classicSeasonSettledForSessionRef.current = false;
+      if (ride.seasonSlotIndex !== undefined) {
+        activeSeasonSlotIndexRef.current = ride.seasonSlotIndex;
+        setActiveSeasonSlotIndex(ride.seasonSlotIndex);
+      }
 
       activeSavedSingleRideIdRef.current = ride.id;
       activeRideMakeupRef.current = ride.makeup;
@@ -3189,7 +3415,7 @@ export default function App() {
         player,
         route: ride.route,
         isTrainerConnected: isTrainerConnectedOnResume,
-        resetPlayerPhysiology: isTrainerConnectedOnResume,
+        resetPlayerPhysiology: false,
         initialSimWatts: Math.round(player.power || player.criticalPower * 0.75),
         raceSessionId: `single-${ride.id}-${Date.now()}`,
         trainerUsedInSession: Boolean(
@@ -3915,8 +4141,7 @@ export default function App() {
         handleNudgeSimWatts(-MANUAL_WATTS_KEYBOARD_NUDGE);
       } else if (
         e.code === 'KeyG' &&
-        gameState === 'playing' &&
-        bleStateRef.current.trainerStatus !== 'connected'
+        gameState === 'playing'
       ) {
         e.preventDefault();
         handlePlayerTakeGel();
@@ -4698,12 +4923,52 @@ export default function App() {
             if (isTrainerRiderNow) {
               rider.isBonked = false;
               rider.bonkTimer = 0;
-              rider.wPrimeBal = rider.wPrimeMax;
-              rider.glycogenPercent = 100;
-              const realW = rider.realTrainerWatts ?? 0;
-              const uCp = userPowerProfileRef.current.userCpWatts;
-              rider.aboveCpKjBurned =
-                (rider.aboveCpKjBurned ?? 0) + (Math.max(0, realW - uCp) * simDt) / 1000;
+
+              if (!rider.hasFinished) {
+                const prevWPrime = rider.wPrimeBal;
+                const wResult = updateWPrimeBalance({
+                  currentWPrime: rider.wPrimeBal,
+                  wPrimeMax: rider.wPrimeMax,
+                  criticalPower: rider.criticalPower,
+                  powerWatts: rider.power,
+                  dtSeconds: simDt,
+                  glycogenPercent: rider.glycogenPercent,
+                  drainMultiplier: 1.0,
+                });
+                rider.wPrimeBal = wResult.newWPrime;
+                const wBurnedTick = Math.max(0, prevWPrime - wResult.newWPrime);
+                if (wBurnedTick > 0) {
+                  rider.totalWPrimeBurned = (rider.totalWPrimeBurned ?? 0) + wBurnedTick;
+                }
+
+                const metab = updateMetabolism({
+                  powerWatts: rider.power,
+                  dtSeconds: simDt,
+                  currentGlycogenPercent: rider.glycogenPercent,
+                  weightKg: rider.weightKg,
+                  glycogenMultiplier: rider.glycogenMultiplier,
+                  drainMultiplier: 1.0,
+                });
+                rider.glycogenPercent = metab.nextGlycogenPercent;
+
+                stepGelAbsorption(rider, simDt);
+
+                if (rider.gelCooldown > 0) rider.gelCooldown = Math.max(0, rider.gelCooldown - simDt);
+                const distToGoTrainer = Math.max(0, routeFinishMeters - rider.distance);
+                const upcomingGradTrainer = getGradientAtDistance(
+                  Math.min(routeFinishMeters, rider.distance + 1200)
+                );
+                tryConsumeAiGel(rider, distToGoTrainer, {
+                  allowHumanAutoFuel: true,
+                  feedStationsMeters: simRef.current.feedStationsMeters,
+                  upcomingClimbGradient: upcomingGradTrainer,
+                });
+
+                const realW = rider.realTrainerWatts ?? 0;
+                const uCp = userPowerProfileRef.current.userCpWatts;
+                rider.aboveCpKjBurned =
+                  (rider.aboveCpKjBurned ?? 0) + (Math.max(0, realW - uCp) * simDt) / 1000;
+              }
             } else {
               const effectiveDrainMultiplier = isManualSimPlayerNow ? 1.0 : aiDrainMultiplier;
 
@@ -4720,67 +4985,82 @@ export default function App() {
                 }
               }
 
-              const wResult = updateWPrimeBalance({
-                currentWPrime: rider.wPrimeBal,
-                wPrimeMax: rider.wPrimeMax,
-                criticalPower: rider.criticalPower,
-                powerWatts: rider.power,
-                dtSeconds: simDt,
-                glycogenPercent: rider.glycogenPercent,
-                drainMultiplier: effectiveDrainMultiplier,
-              });
+              if (!rider.hasFinished) {
+                const prevWPrime = rider.wPrimeBal;
+                const wResult = updateWPrimeBalance({
+                  currentWPrime: rider.wPrimeBal,
+                  wPrimeMax: rider.wPrimeMax,
+                  criticalPower: rider.criticalPower,
+                  powerWatts: rider.power,
+                  dtSeconds: simDt,
+                  glycogenPercent: rider.glycogenPercent,
+                  drainMultiplier: effectiveDrainMultiplier,
+                });
 
-              rider.wPrimeBal = wResult.newWPrime;
-
-              if (isManualSimPlayerNow) {
-                // Manual AI Sim: hitting 0 W' caps output at Critical Power until recharged below 97% CP
-                if (rider.wPrimeBal <= 0 && rider.power > rider.criticalPower) {
-                  rider.power = rider.criticalPower;
+                rider.wPrimeBal = wResult.newWPrime;
+                const wBurnedTick = Math.max(0, prevWPrime - wResult.newWPrime);
+                if (wBurnedTick > 0) {
+                  rider.totalWPrimeBurned = (rider.totalWPrimeBurned ?? 0) + wBurnedTick;
                 }
-              } else if (wResult.isDepleted && !rider.isBonked) {
-                rider.isBonked = true;
-                rider.bonkTimer = 20.0;
-                rider.statusEmoji = null;
-                tryApplyDirectStatusEmoji(rider, '💧', 2.2, 30.0);
-                rider.lastBadgeRole = 'recover';
-                rider.lastBadgeEmoji = '💧';
-              }
 
-              const metab = updateMetabolism({
-                powerWatts: rider.power,
-                dtSeconds: simDt,
-                currentGlycogenPercent: rider.glycogenPercent,
-                weightKg: rider.weightKg,
-                glycogenMultiplier: rider.glycogenMultiplier,
-                drainMultiplier: effectiveDrainMultiplier,
-              });
-              rider.glycogenPercent = metab.nextGlycogenPercent;
-
-              if (isManualSimPlayerNow && rider.glycogenPercent <= 0) {
-                if (!rider.isBonked) {
+                if (isManualSimPlayerNow) {
+                  // Manual AI Sim: hitting 0 W' caps output at Critical Power until recharged below 97% CP
+                  if (rider.wPrimeBal <= 0 && rider.power > rider.criticalPower) {
+                    rider.power = rider.criticalPower;
+                  }
+                } else if (wResult.isDepleted && !rider.isBonked) {
                   rider.isBonked = true;
                   rider.bonkTimer = 20.0;
+                  rider.statusEmoji = null;
                   tryApplyDirectStatusEmoji(rider, '💧', 2.2, 30.0);
-                  if (simRef.current.elapsedSeconds - lastManualBonkWarnSecRef.current >= 25) {
-                    lastManualBonkWarnSecRef.current = simRef.current.elapsedSeconds;
-                    soundManager.playWarningBeep();
-                    pushSimCommentary({
-                      id: `manual-bonk-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
-                      timestampSec: simRef.current.elapsedSeconds,
-                      distanceKm: rider.distance / 1000,
-                      message:
-                        '⚠️ Hunger knock! Glycogen hit 0% — power capped at 65% CP. Take a gel [G] or hit a Feed Station!',
-                      importance: 'warning',
-                    });
-                  }
+                  rider.lastBadgeRole = 'recover';
+                  rider.lastBadgeEmoji = '💧';
                 }
-                rider.power = Math.min(rider.power, rider.criticalPower * 0.65);
-              }
 
-              if (rider.gelCooldown > 0) rider.gelCooldown = Math.max(0, rider.gelCooldown - simDt);
-              if (!isManualSimPlayerNow) {
-                const distToGoAi = Math.max(0, routeFinishMeters - rider.distance);
-                tryConsumeAiGel(rider, distToGoAi);
+                const metab = updateMetabolism({
+                  powerWatts: rider.power,
+                  dtSeconds: simDt,
+                  currentGlycogenPercent: rider.glycogenPercent,
+                  weightKg: rider.weightKg,
+                  glycogenMultiplier: rider.glycogenMultiplier,
+                  drainMultiplier: effectiveDrainMultiplier,
+                });
+                rider.glycogenPercent = metab.nextGlycogenPercent;
+
+                stepGelAbsorption(rider, simDt);
+
+                if (isManualSimPlayerNow && rider.glycogenPercent <= 0) {
+                  if (!rider.isBonked) {
+                    rider.isBonked = true;
+                    rider.bonkTimer = 20.0;
+                    tryApplyDirectStatusEmoji(rider, '💧', 2.2, 30.0);
+                    if (simRef.current.elapsedSeconds - lastManualBonkWarnSecRef.current >= 25) {
+                      lastManualBonkWarnSecRef.current = simRef.current.elapsedSeconds;
+                      soundManager.playWarningBeep();
+                      pushSimCommentary({
+                        id: `manual-bonk-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                        timestampSec: simRef.current.elapsedSeconds,
+                        distanceKm: rider.distance / 1000,
+                        message:
+                          '⚠️ Hunger knock! Glycogen hit 0% — power capped at 65% CP. Take a gel [G] or hit a Feed Station!',
+                        importance: 'warning',
+                      });
+                    }
+                  }
+                  rider.power = Math.min(rider.power, rider.criticalPower * 0.65);
+                }
+
+                if (rider.gelCooldown > 0) rider.gelCooldown = Math.max(0, rider.gelCooldown - simDt);
+                if (!isManualSimPlayerNow) {
+                  const distToGoAi = Math.max(0, routeFinishMeters - rider.distance);
+                  const upcomingGradAi = getGradientAtDistance(
+                    Math.min(routeFinishMeters, rider.distance + 1200)
+                  );
+                  tryConsumeAiGel(rider, distToGoAi, {
+                    feedStationsMeters: simRef.current.feedStationsMeters,
+                    upcomingClimbGradient: upcomingGradAi,
+                  });
+                }
               }
             }
 
@@ -4842,8 +5122,8 @@ export default function App() {
             rider.speed = physStep.nextSpeedMps;
             rider.distance += physStep.distanceTraveledMeters;
 
-            // Check Feed Zone musette pickup for autonomous/AI riders (+1 Gel refill per crossed Feed Station)
-            if (!isTrainerRiderNow && simRef.current.feedStationsMeters.length > 0) {
+            // Check Feed Zone musette pickup (+1 Gel refill up to 2/2 maxGels when effort <= 125% CP)
+            if (simRef.current.feedStationsMeters.length > 0) {
               const pickup = checkRiderFeedStationPickup(
                 rider,
                 simRef.current.feedStationsMeters
@@ -4856,10 +5136,19 @@ export default function App() {
                     id: `fz-ai-${lastKm}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                     timestampSec: simRef.current.elapsedSeconds,
                     distanceKm: lastKm,
-                    message: `Feed Zone (${lastKm.toFixed(1)}km): ${rider.name} & peloton collect musettes (+1 Gel).`,
+                    message: `Feed Zone (${lastKm.toFixed(1)}km): ${rider.name} & peloton collect musettes (+1 Gel, max 2/2).`,
                     importance: 'normal',
                   });
                 }
+              } else if (pickup.missedCount > 0 && rider.isPlayer) {
+                const missedKm = pickup.missedKm[pickup.missedKm.length - 1];
+                pushSimCommentary({
+                  id: `fz-miss-${missedKm}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: missedKm,
+                  message: `⚠️ Feed Zone (${missedKm.toFixed(1)}km): Surging above 125% CP — missed the musette pickup!`,
+                  importance: 'warning',
+                });
               }
             }
 
@@ -5012,6 +5301,8 @@ export default function App() {
           for (const { rider, exactFinishTime } of crossingCandidates) {
             rider.hasFinished = true;
             rider.finishTime = exactFinishTime;
+            // Anti-cheese rule: discard any unabsorbed gel remaining in the gut at the finish line
+            rider.activeGelRemaining = 0;
             rider.manualOrderTimer = 0;
             rider.manualOrderArmed = false;
             rider.targetPower = Math.min(rider.targetPower, 160);
@@ -5155,34 +5446,7 @@ export default function App() {
             if (activeTourSaveRef.current) {
               handleFinalizeCurrentTourStage();
             } else {
-              if (activeSavedSingleRideIdRef.current) {
-                setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
-                activeSavedSingleRideIdRef.current = null;
-              }
-              flushFitBackupToStorage();
-              const latestFit = fitRecorderRef.current.getSummary();
-              setFitSummary(latestFit);
-              void archiveActiveFitToVault();
-              recordCompletedSingleRaceIfTrainer(latestFit);
-
-              // Settle Season Classic / Monument points & fatigue if active
-              if (activeSeasonSlotIndexRef.current !== null && !isGroupRideNow) {
-                const sIdx = activeSeasonSlotIndexRef.current;
-                const activeSeason = seasonSlotsRef.current[sIdx];
-                if (activeSeason) {
-                  const settled = settleSeasonClassicResult({
-                    seasonSave: activeSeason,
-                    finishers: simRef.current.finishers,
-                    finalRiders: riders,
-                  });
-                  const nextSeasonSlots = saveSeasonToSlot(sIdx, settled.updatedSeason);
-                  seasonSlotsRef.current = nextSeasonSlots;
-                  setSeasonSlots(nextSeasonSlots);
-                  setLatestSeasonResultLog(settled.resultLog);
-                }
-              }
-
-              setGameState('gameover');
+              handleFinalizeCurrentSingleRace();
             }
             break;
           }
@@ -6001,16 +6265,7 @@ export default function App() {
                             if (activeTourSaveRef.current) {
                               handleFinalizeCurrentTourStage();
                             } else {
-                              if (activeSavedSingleRideIdRef.current) {
-                                setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
-                                activeSavedSingleRideIdRef.current = null;
-                              }
-                              flushFitBackupToStorage();
-                              const latestFit = fitRecorderRef.current.getSummary();
-                              setFitSummary(latestFit);
-                              void archiveActiveFitToVault();
-                              recordCompletedSingleRaceIfTrainer(latestFit);
-                              setGameState('gameover');
+                              handleFinalizeCurrentSingleRace();
                             }
                           }}
                           className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#FFD700] px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
@@ -6035,14 +6290,7 @@ export default function App() {
                         )}
                         <button
                           onClick={() => {
-                            if (activeSavedSingleRideIdRef.current) {
-                              setSavedSingleRides(deleteSavedSingleRide(activeSavedSingleRideIdRef.current));
-                              activeSavedSingleRideIdRef.current = null;
-                            }
-                            flushFitBackupToStorage();
-                            setFitSummary(fitRecorderRef.current.getSummary());
-                            void archiveActiveFitToVault('group_ride');
-                            setGameState('gameover');
+                            handleFinalizeCurrentSingleRace();
                           }}
                           className="pixel-btn bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] px-2 py-0.5 text-[10px] font-mono font-bold cursor-pointer whitespace-nowrap"
                         >
@@ -6880,6 +7128,16 @@ export default function App() {
           tourSaveData={
             briefingContext.mode === 'stage-race' ? briefingContext.saveData : null
           }
+          seasonSaveData={
+            briefingContext.mode === 'stage-race' &&
+            briefingContext.saveData.seasonSlotIndex !== undefined
+              ? seasonSlots[briefingContext.saveData.seasonSlotIndex]
+              : briefingContext.mode === 'single-team' &&
+                briefingContext.source === 'season' &&
+                activeSeasonSlotIndex !== null
+              ? seasonSlots[activeSeasonSlotIndex]
+              : null
+          }
           teamSelection={
             briefingContext.mode === 'stage-race' && briefingContext.saveData.teamSelection
               ? briefingContext.saveData.teamSelection
@@ -7127,11 +7385,51 @@ export default function App() {
         const launchRider =
           findProRiderById(launchSummary.playerRiderId, launchSummary.division) ||
           selectedPlayerRider;
+        const launchSeasonSlotIdx =
+          pendingRideLaunch.kind === 'stage-race-stage' &&
+          pendingRideLaunch.saveData.seasonSlotIndex !== undefined
+            ? pendingRideLaunch.saveData.seasonSlotIndex
+            : activeSeasonSlotIndex;
+        const launchSeason =
+          launchSeasonSlotIdx !== null && launchSeasonSlotIdx !== undefined
+            ? seasonSlots[launchSeasonSlotIdx]
+            : null;
+        const launchFatigueState = launchSeason
+          ? (() => {
+              const st = getRiderSeasonFatigueState(launchSeason.fatiguedRiderIds, launchRider.id);
+              return {
+                fatigue: st.fatigue,
+                startingGlycogenPct: st.startingGlycogenPct,
+                isSeasonContext: true,
+              };
+            })()
+          : pendingRideLaunch.kind === 'stage-race-stage' &&
+            pendingRideLaunch.saveData.completedStages.length > 0
+          ? (() => {
+              const stat =
+                pendingRideLaunch.saveData.riderStats[launchRider.id] ||
+                Object.values(pendingRideLaunch.saveData.riderStats).find(
+                  (s) => s.proId === launchRider.id || s.riderId === launchRider.id
+                );
+              const startPct =
+                typeof stat?.startingGlycogenPct === 'number'
+                  ? stat.startingGlycogenPct
+                  : typeof stat?.currentGlycogenPercent === 'number'
+                  ? stat.currentGlycogenPercent / 100
+                  : 1.0;
+              return {
+                fatigue: stat?.seasonFatigue ?? 0,
+                startingGlycogenPct: startPct,
+                isSeasonContext: false,
+              };
+            })()
+          : null;
         return (
           <StartLinePairingModal
             isOpen={true}
             pendingLaunch={pendingRideLaunch}
             rider={launchRider}
+            seasonFatigueState={launchFatigueState}
             profile={userPowerProfile}
             onChangeProfile={handleUpdateUserPowerProfile}
             bleState={bleState}
@@ -7243,10 +7541,76 @@ export default function App() {
                 team: playerState.team || selectedPlayerRider.team,
                 nationality: playerState.nationality || selectedPlayerRider.nationality,
                 phenotype: playerState.phenotype || selectedPlayerRider.phenotype,
-                criticalPower: playerState.criticalPower,
+                criticalPower: playerState.baseCriticalPower ?? playerState.criticalPower,
                 weightKg: playerState.weightKg,
               }
             : selectedPlayerRider
+        }
+        seasonFatigueState={
+          pendingRideLaunch
+            ? (() => {
+                const summary = resolvePendingLaunchSummary(pendingRideLaunch);
+                const riderId = summary.playerRiderId || selectedPlayerRider.id;
+                const sIdx =
+                  pendingRideLaunch.kind === 'stage-race-stage' &&
+                  pendingRideLaunch.saveData.seasonSlotIndex !== undefined
+                    ? pendingRideLaunch.saveData.seasonSlotIndex
+                    : activeSeasonSlotIndex;
+                const season = sIdx !== null && sIdx !== undefined ? seasonSlots[sIdx] : null;
+                if (season) {
+                  const st = getRiderSeasonFatigueState(season.fatiguedRiderIds, riderId);
+                  return {
+                    fatigue: st.fatigue,
+                    startingGlycogenPct: st.startingGlycogenPct,
+                    isSeasonContext: true,
+                  };
+                }
+                if (
+                  pendingRideLaunch.kind === 'stage-race-stage' &&
+                  pendingRideLaunch.saveData.completedStages.length > 0
+                ) {
+                  const stat =
+                    pendingRideLaunch.saveData.riderStats[riderId] ||
+                    Object.values(pendingRideLaunch.saveData.riderStats).find(
+                      (s) => s.proId === riderId || s.riderId === riderId
+                    );
+                  const startPct =
+                    typeof stat?.startingGlycogenPct === 'number'
+                      ? stat.startingGlycogenPct
+                      : typeof stat?.currentGlycogenPercent === 'number'
+                      ? stat.currentGlycogenPercent / 100
+                      : 1.0;
+                  return {
+                    fatigue: stat?.seasonFatigue ?? 0,
+                    startingGlycogenPct: startPct,
+                    isSeasonContext: false,
+                  };
+                }
+                return null;
+              })()
+            : gameState !== 'title'
+            ? activeSeasonSlotIndex !== null ||
+              (playerState.seasonFatigue ?? 0) > 0 ||
+              (playerState.startingGlycogenPct ?? 1.0) < 1.0
+              ? {
+                  fatigue: playerState.seasonFatigue ?? 0,
+                  startingGlycogenPct: playerState.startingGlycogenPct ?? 1.0,
+                  isSeasonContext: activeSeasonSlotIndex !== null,
+                }
+              : null
+            : activeSeasonSlotIndex !== null && seasonSlots[activeSeasonSlotIndex]
+            ? (() => {
+                const st = getRiderSeasonFatigueState(
+                  seasonSlots[activeSeasonSlotIndex]!.fatiguedRiderIds,
+                  selectedPlayerRider.id
+                );
+                return {
+                  fatigue: st.fatigue,
+                  startingGlycogenPct: st.startingGlycogenPct,
+                  isSeasonContext: true,
+                };
+              })()
+            : null
         }
         activeRoute={pendingRideLaunch ? pendingRideLaunch.route : activeRoute}
         profile={userPowerProfile}

@@ -51,7 +51,14 @@ export {
 };
 import { calculateDraftFollowWattage, calculateSprintPower, BIKE_LENGTH } from './physics.ts';
 import { createPeloton, hasPhenotype, isLeaderTeamRole } from './roster.ts';
-import { GEL_COOLDOWN_SECONDS, GEL_GLYCOGEN_RESTORE_PERCENT } from './nutrition.ts';
+import {
+  GEL_ABSORPTION_DURATION_SEC,
+  GEL_GLYCOGEN_FRACTION,
+  MAX_GELS,
+  getRiderActiveGelRemaining,
+  getRiderGels,
+  setRiderGels,
+} from './nutrition.ts';
 import { analyzeStageProfile } from './stageTactics.ts';
 import { KOM_POINTS_BY_CATEGORY, SPRINT_BANNER_POINTS } from './stageRace.ts';
 import {
@@ -5565,51 +5572,94 @@ function computeAiDecision(
   };
 }
 
+export interface AiGelDecisionOptions {
+  feedStationsMeters?: number[];
+  upcomingClimbGradient?: number;
+  allowHumanAutoFuel?: boolean;
+}
+
 /**
- * Evaluates whether an AI rider should consume an available energy gel based on current glycogen,
- * cooldown, gradient, and tactical race intensity.
+ * Evaluates whether an AI rider (or auto-fueling player in AI-Auto / Smart Trainer mode)
+ * should consume an available energy gel based on current glycogen (< 75%), strict 1-gel gut cap
+ * (`activeGelRemaining === 0`), upcoming climbs, and approaching feed zones when holding 2/2 gels.
  */
 export function shouldAiConsumeGel(
   rider: RiderState,
-  distToGoMeters: number = Infinity
+  distToGoMeters: number = Infinity,
+  options?: AiGelDecisionOptions
 ): boolean {
-  if (isHumanControlledRider(rider) || rider.hasFinished || rider.isBonked) return false;
-  if ((rider.gelsRemaining ?? 0) <= 0) return false;
+  if (
+    (!options?.allowHumanAutoFuel && isHumanControlledRider(rider)) ||
+    rider.hasFinished ||
+    rider.isBonked
+  ) {
+    return false;
+  }
+
+  const currentGels = getRiderGels(rider);
+  if (currentGels <= 0) return false;
+  if (getRiderActiveGelRemaining(rider) > 0) return false;
   if ((rider.gelCooldown ?? 0) > 0) return false;
 
   // Never waste gel inside the final 300m sprint dash unless critically empty
   if (distToGoMeters < 300 && rider.glycogenPercent > 25) return false;
 
-  // Immediate trigger when carbs dip into optimal top-up range (68% + 30% = 98%)
-  if (rider.glycogenPercent <= 68) return true;
+  const maxGels = rider.maxGels ?? MAX_GELS;
 
-  // Preemptive feed before/during demanding climbs, attacks, bridges, or final 8km push
+  // Pre-feed-zone optimization: if holding 2/2 gels and approaching a feed zone within 3.5 km,
+  // consume 1 gel early so the upcoming feed zone pickup isn't wasted against the pocket cap.
+  if (currentGels >= maxGels && Array.isArray(options?.feedStationsMeters)) {
+    const nextIdx = rider.nextFeedStationIndex ?? 0;
+    const nextStationM = options.feedStationsMeters[nextIdx];
+    if (
+      typeof nextStationM === 'number' &&
+      Number.isFinite(nextStationM) &&
+      nextStationM > rider.distance &&
+      nextStationM - rider.distance <= 3500 &&
+      rider.glycogenPercent < 92
+    ) {
+      return true;
+    }
+  }
+
+  // Standard proactive threshold: consume when glycogenPct < 0.75 (75%)
+  if (rider.glycogenPercent < 75) return true;
+
+  // Pre-climb / high-demand proactive trigger when approaching a climb or attacking with < 84% glycogen
+  const upcomingGrad = options?.upcomingClimbGradient ?? 0;
+  const isApproachingOrOnClimb =
+    rider.currentGradient > 0.035 || upcomingGrad > 0.035;
   const isHighDemand =
-    rider.currentGradient > 0.045 ||
+    isApproachingOrOnClimb ||
     rider.targetRole === 'attack' ||
     rider.targetRole === 'bridge' ||
-    rider.targetRole === 'follow-attack' ||
-    distToGoMeters <= 8000;
+    rider.targetRole === 'follow-attack';
 
-  return isHighDemand && rider.glycogenPercent <= 74;
+  return isHighDemand && rider.glycogenPercent < 84 && currentGels >= maxGels;
 }
 
 /**
- * Executes an AI energy gel refill if tactically warranted. Returns true if consumed.
+ * Executes an AI energy gel intake if tactically warranted, queuing `activeGelRemaining = 0.12`
+ * for gradual 15-minute gut absorption. Returns true if consumed.
  */
 export function tryConsumeAiGel(
   rider: RiderState,
-  distToGoMeters: number = Infinity
+  distToGoMeters: number = Infinity,
+  options?: AiGelDecisionOptions
 ): boolean {
-  if (!shouldAiConsumeGel(rider, distToGoMeters)) return false;
+  if (!shouldAiConsumeGel(rider, distToGoMeters, options)) return false;
 
-  rider.gelsRemaining = Math.max(0, (rider.gelsRemaining ?? 0) - 1);
-  rider.gelCooldown = GEL_COOLDOWN_SECONDS;
-  rider.glycogenPercent = Math.min(100, rider.glycogenPercent + GEL_GLYCOGEN_RESTORE_PERCENT);
+  const currentGels = getRiderGels(rider);
+  setRiderGels(rider, currentGels - 1);
+  rider.activeGelRemaining = GEL_GLYCOGEN_FRACTION;
+  rider.gelAbsorptionDurationSec =
+    rider.gelAbsorptionDurationSec || GEL_ABSORPTION_DURATION_SEC;
+  rider.gelCooldown = 0;
 
   tryApplyDirectStatusEmoji(rider, '🍌', 2.0, 20.0);
 
   return true;
 }
+
 
 
