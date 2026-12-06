@@ -4855,7 +4855,8 @@ export default function App() {
                 simDt,
                 playerTeamOrderRef.current,
                 routeBanners,
-                simRef.current.paceCar
+                simRef.current.paceCar,
+                aiDrainMultiplier
               );
               rider.targetPower = aiDecision.targetPower;
               rider.posture = aiDecision.posture;

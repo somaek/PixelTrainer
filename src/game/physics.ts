@@ -470,31 +470,250 @@ export function calculateDraftFollowWattage(params: {
 }
 
 /**
- * Neuromuscular sprint power curve:
- * - 0–5s (Peak Jump): 100% of maxSprintPower
- * - 5–12s (Top Speed Maintenance): smooth taper from 100% down to ~75% (floored at 1.30x CP)
- * - 12s+ (Fatigue Window): taper from 75% down to ~60% (floored at 1.15x CP)
+ * Target W' reserve ratio at the finish line (3.5%, centered in the 2%–5% band)
+ * so AI riders empty their anaerobic battery without bonking 50m short of the line.
+ */
+export const FINISH_W_PRIME_TARGET_RESERVE_RATIO = 0.035;
+
+export interface FinishWPrimeBudgetParams {
+  distToGoMeters: number;
+  speedMps: number;
+  gradient?: number;
+  criticalPower: number;
+  maxSprintPower: number;
+  wPrimeBal: number;
+  wPrimeMax: number;
+  totalMassKg?: number;
+  cdaBase?: number;
+  drainMultiplier?: number;
+  targetReserveRatio?: number;
+  mode?: 'sprint' | 'solo';
+}
+
+export interface DynamicSprintLaunchParams {
+  speedMps: number;
+  gradient?: number;
+  criticalPower: number;
+  maxSprintPower: number;
+  wPrimeBal: number;
+  wPrimeMax: number;
+  totalMassKg?: number;
+  cdaBase?: number;
+  drainMultiplier?: number;
+  targetReserveRatio?: number;
+}
+
+/**
+ * Solves steady-state cycling velocity (m/s) for a given power, mass, gradient, CdA, and posture
+ * using 6 fast Newton-Raphson iterations on:
+ *   0.5 * rho * effCda * v^3 + (F_rr + F_grav) * v = powerWatts * DRIVETRAIN_EFFICIENCY
+ */
+export function estimateSteadyStateSpeedMps(params: {
+  powerWatts: number;
+  totalMassKg?: number;
+  gradient?: number;
+  cdaBase?: number;
+  posture?: AeroPosture;
+  draftReduction?: number;
+  altitudeMeters?: number;
+}): number {
+  const power = Math.max(50, params.powerWatts);
+  const mass = Math.max(45, params.totalMassKg ?? 78);
+  const grad = Number.isFinite(params.gradient) ? (params.gradient as number) : 0;
+  const cdaBase = Math.max(0.18, params.cdaBase ?? 0.31);
+  const posture = params.posture ?? 'standing';
+  const effCda = calculateEffectiveCda(cdaBase, params.draftReduction ?? 0, posture);
+  const rho = getAirDensity(params.altitudeMeters ?? 200);
+  const aeroCoeff = 0.5 * rho * effCda;
+  const linearForce =
+    calculateRollingResistanceForce(mass, grad, CRR_DEFAULT) +
+    calculateGravityForce(mass, grad);
+  const drivePower = power * DRIVETRAIN_EFFICIENCY;
+
+  let v = grad > 0.04 ? 8.0 : 16.0;
+  for (let i = 0; i < 6; i++) {
+    const f = aeroCoeff * v * v * v + linearForce * v - drivePower;
+    const df = 3 * aeroCoeff * v * v + linearForce;
+    if (Math.abs(df) < 1e-4) break;
+    v = Math.max(2.0, Math.min(25.0, v - f / df));
+  }
+  return v;
+}
+
+/**
+ * Physics-backed finish speed estimate used to convert distance-to-finish into remaining seconds.
+ * - 'sprint': computes true steady-state velocity at maxSprintPower on the current gradient and
+ *   blends acceleration from live speed so flat, rolling, and steep uphill sprints are all timed accurately.
+ * - 'solo': uses live velocity directly (with a steady-state TT fallback if stationary) so continuous
+ *   tick-by-tick closed-loop metering converges smoothly onto the target W' reserve at the line.
+ */
+export function estimateFinishSpeedMps(
+  currentSpeedMps: number,
+  gradient = 0,
+  mode: 'sprint' | 'solo' = 'sprint',
+  physicsCtx?: {
+    sprintPowerWatts?: number;
+    criticalPower?: number;
+    totalMassKg?: number;
+    cdaBase?: number;
+    distToGoMeters?: number;
+  }
+): number {
+  const safeGrad = Number.isFinite(gradient) ? gradient : 0;
+  const liveSpeed = Number.isFinite(currentSpeedMps) ? Math.max(0, currentSpeedMps) : 0;
+
+  if (mode === 'solo') {
+    if (liveSpeed > 0.5) {
+      return Math.max(3.5, liveSpeed);
+    }
+    return Math.max(
+      3.5,
+      estimateSteadyStateSpeedMps({
+        powerWatts: physicsCtx?.criticalPower ?? 380,
+        totalMassKg: physicsCtx?.totalMassKg,
+        gradient: safeGrad,
+        cdaBase: physicsCtx?.cdaBase,
+        posture: 'drops',
+      })
+    );
+  }
+
+  const terminalSprintSpeed = estimateSteadyStateSpeedMps({
+    powerWatts: physicsCtx?.sprintPowerWatts ?? 1100,
+    totalMassKg: physicsCtx?.totalMassKg,
+    gradient: safeGrad,
+    cdaBase: physicsCtx?.cdaBase,
+    posture: 'standing',
+  });
+
+  if (liveSpeed <= 0.5) {
+    return Math.max(3.5, terminalSprintSpeed);
+  }
+  if (liveSpeed >= terminalSprintSpeed) {
+    return Math.max(3.5, liveSpeed);
+  }
+
+  // Account for finite acceleration phase (~50m) from pack speed up to terminal sprint velocity
+  const distRef = Math.max(40, physicsCtx?.distToGoMeters ?? 280);
+  const liveWeight = Math.min(0.55, Math.max(0.18, 50 / distRef));
+  return Math.max(3.5, liveSpeed * liveWeight + terminalSprintSpeed * (1 - liveWeight));
+}
+
+/**
+ * Continuous W'-to-Finish Energy Budget Controller:
+ * Computes the exact wattage above Critical Power that drains remaining usable W' down to
+ * targetReserveRatio (default 3.5%, targeting 2%–5% remaining) right at the finish line,
+ * clamped between CP and maxSprintPower.
+ * If already at or below the target reserve, holds right at CP (zero extra W' burn) so the rider
+ * does not bonk meters short of the line.
+ */
+export function computeFinishLineWPrimeBudgetPower(params: FinishWPrimeBudgetParams): number {
+  const cp = Math.max(50, params.criticalPower);
+  const maxSprint = Math.max(cp, params.maxSprintPower);
+  const safeWPrimeMax = Math.max(1000, params.wPrimeMax);
+  const reserveRatio = Math.max(0.01, Math.min(0.15, params.targetReserveRatio ?? FINISH_W_PRIME_TARGET_RESERVE_RATIO));
+  const usableWPrimeJ = Math.max(0, params.wPrimeBal - safeWPrimeMax * reserveRatio);
+
+  if (usableWPrimeJ <= 0) {
+    return Math.round(cp);
+  }
+
+  const drainMult = Math.max(0.25, params.drainMultiplier ?? 1.0);
+  const estSpeedMps = estimateFinishSpeedMps(
+    params.speedMps,
+    params.gradient ?? 0,
+    params.mode ?? 'sprint',
+    {
+      sprintPowerWatts: maxSprint,
+      criticalPower: cp,
+      totalMassKg: params.totalMassKg,
+      cdaBase: params.cdaBase,
+      distToGoMeters: params.distToGoMeters,
+    }
+  );
+  const estTimeToFinishSec = Math.max(0.5, Math.max(0, params.distToGoMeters) / estSpeedMps);
+  const requiredExcessWatts = usableWPrimeJ / (estTimeToFinishSec * drainMult);
+  const budgetedPower = Math.max(cp, Math.min(maxSprint, cp + requiredExcessWatts));
+  return Math.round(budgetedPower);
+}
+
+/**
+ * Computes each rider's personal sprint launch distance based on how far their usable W'
+ * can sustain full maxSprintPower down to the finish-line reserve target (2%–5% W' remaining).
+ * Accounts for current speed, terrain gradient, rider mass/CdA, and difficulty W' drain multiplier.
+ */
+export function computeDynamicSprintLaunchDistance(params: DynamicSprintLaunchParams): number {
+  const cp = Math.max(50, params.criticalPower);
+  const maxSprint = Math.max(cp + 120, params.maxSprintPower);
+  const safeWPrimeMax = Math.max(1000, params.wPrimeMax);
+  const reserveRatio = Math.max(0.01, Math.min(0.15, params.targetReserveRatio ?? FINISH_W_PRIME_TARGET_RESERVE_RATIO));
+  const usableWPrimeJ = Math.max(0, params.wPrimeBal - safeWPrimeMax * reserveRatio);
+  const drainMult = Math.max(0.25, params.drainMultiplier ?? 1.0);
+  const fullSprintExcessWatts = Math.max(120, maxSprint - cp);
+  // Add ~0.35s for neuromuscular power ramp-up at launch so W' lands dead center in the 2%–5% band
+  const fullPowerDurationSec = usableWPrimeJ / (fullSprintExcessWatts * drainMult) + 0.35;
+  const estSprintSpeedMps = estimateFinishSpeedMps(
+    params.speedMps,
+    params.gradient ?? 0,
+    'sprint',
+    {
+      sprintPowerWatts: maxSprint,
+      criticalPower: cp,
+      totalMassKg: params.totalMassKg,
+      cdaBase: params.cdaBase,
+    }
+  );
+  const rawLaunchMeters = fullPowerDurationSec * estSprintSpeedMps;
+  return Math.max(100, Math.min(450, rawLaunchMeters));
+}
+
+/**
+ * Un-tapered W'-aware sprint power calculation:
+ * - Removes the legacy forced 5s/12s/22s neuromuscular power taper.
+ * - When finish-line distance and W' state are provided, dynamically meters sprint power
+ *   via the W'-to-Finish Energy Budget Controller so W' empties cleanly to 2%–5% at the line.
+ * - For intermediate banners (without finish-line context), outputs full maxSprintPower.
  */
 export function calculateSprintPower(rider: {
   maxSprintPower: number;
   criticalPower: number;
   sprintElapsedSeconds?: number;
+  wPrimeBal?: number;
+  wPrimeMax?: number;
+  speed?: number;
+  currentGradient?: number;
+  weightKg?: number;
+  bikeWeightKg?: number;
+  cdaBase?: number;
+}, options?: {
+  distToGoMeters?: number;
+  drainMultiplier?: number;
+  targetReserveRatio?: number;
 }): number {
-  const t = Math.max(0, rider.sprintElapsedSeconds ?? 0);
-  const maxP = rider.maxSprintPower;
-  const cp = rider.criticalPower;
-
-  if (t <= 5) {
-    return Math.round(maxP);
+  if (
+    options?.distToGoMeters !== undefined &&
+    rider.wPrimeBal !== undefined &&
+    rider.wPrimeMax !== undefined &&
+    rider.wPrimeMax > 0
+  ) {
+    const totalMassKg =
+      rider.weightKg !== undefined ? rider.weightKg + (rider.bikeWeightKg ?? 8) : undefined;
+    return computeFinishLineWPrimeBudgetPower({
+      distToGoMeters: options.distToGoMeters,
+      speedMps: rider.speed ?? 0,
+      gradient: rider.currentGradient ?? 0,
+      criticalPower: rider.criticalPower,
+      maxSprintPower: rider.maxSprintPower,
+      wPrimeBal: rider.wPrimeBal,
+      wPrimeMax: rider.wPrimeMax,
+      totalMassKg,
+      cdaBase: rider.cdaBase,
+      drainMultiplier: options.drainMultiplier,
+      targetReserveRatio: options.targetReserveRatio,
+      mode: 'sprint',
+    });
   }
-  if (t <= 12) {
-    const progress = (t - 5) / 7; // 0 to 1
-    const factor = 1.0 - 0.25 * progress; // 1.00 -> 0.75
-    return Math.round(Math.max(cp * 1.30, maxP * factor));
-  }
-  const fatigueProgress = Math.min(1, (t - 12) / 10); // 0 to 1 over 12s..22s
-  const factor = 0.75 - 0.15 * fatigueProgress; // 0.75 -> 0.60
-  return Math.round(Math.max(cp * 1.15, maxP * factor));
+  return Math.round(Math.max(rider.criticalPower, rider.maxSprintPower));
 }
 
 

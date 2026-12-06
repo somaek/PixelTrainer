@@ -11,6 +11,10 @@ import {
   calculateEffectiveCda,
   stepPhysics,
   calculateDraftFollowWattage,
+  calculateSprintPower,
+  computeDynamicSprintLaunchDistance,
+  computeFinishLineWPrimeBudgetPower,
+  FINISH_W_PRIME_TARGET_RESERVE_RATIO,
   BIKE_LENGTH,
   getCrrForRoadType,
   CRR_COBBLES,
@@ -3872,6 +3876,538 @@ test('Final 1.2km sprint: AI sprinters avoid mass early attacks at 500m-600m and
   assert.equal(dec2.role, 'follow-attack', 'AI sprinter at 526m follows wheel via follow-attack instead of burning out in attack');
   assert.ok(aiSprinter1.wPrimeBal! / aiSprinter1.wPrimeMax! > 0.70, 'Sprinter preserves W\' tank for final 200m sprint');
 });
+
+test('calculateSprintPower removes legacy forced time taper and respects W\'-to-finish budget', () => {
+  const sprinter = {
+    criticalPower: 375,
+    maxSprintPower: 1350,
+    sprintElapsedSeconds: 18, // Legacy curve tapered to ~66% (~891W) at 18s
+    wPrimeBal: 12000,
+    wPrimeMax: 22000,
+    speed: 17.5,
+    currentGradient: 0,
+  };
+
+  // Without finish-line context (e.g. intermediate banner), outputs full maxSprintPower even at 18s
+  assert.equal(calculateSprintPower(sprinter), 1350);
+
+  // With finish-line context and plenty of W' for 150m (~8.5s), holds full 1350W with zero forced taper
+  const budgetedFull = calculateSprintPower(sprinter, { distToGoMeters: 150, drainMultiplier: 1.0 });
+  assert.equal(budgetedFull, 1350, 'Full sprint holds 100% maxSprintPower when W\' budget covers remaining distance');
+
+  // At the 3.5% reserve floor, holds CP cleanly instead of draining to zero and bonking
+  const atReserve = calculateSprintPower(
+    { ...sprinter, wPrimeBal: sprinter.wPrimeMax * FINISH_W_PRIME_TARGET_RESERVE_RATIO },
+    { distToGoMeters: 120, drainMultiplier: 1.0 }
+  );
+  assert.equal(atReserve, 375, 'At 3.5% W\' reserve floor, sprint budget holds CP to avoid bonking before the line');
+});
+
+test('Closed-loop flat bunch sprint: sprinter and non-sprinter GC/climber drain W\' cleanly to 2%-5% at the finish line without forced taper or bonking', () => {
+  const flatRoute = buildRouteFromSectors('flat-sprint-test', 'Flat Sprint Test', [
+    {
+      id: 'flat-1',
+      name: 'Flat Finish',
+      startKm: 0,
+      endKm: 40,
+      avgGradient: 0,
+      category: 'flat',
+      roadType: 'tarmac',
+      scenery: 'valley',
+      elevationProfile: [100, 100],
+    },
+  ]);
+  setActiveRoute(flatRoute);
+  const finishMeters = flatRoute.totalDistanceKm * 1000;
+
+  const sprinter: Partial<RiderState> = {
+    id: 'cl-sprinter',
+    name: 'Pro Sprinter',
+    bib: 1,
+    distance: finishMeters - 600,
+    speed: 14.5,
+    power: 350,
+    targetPower: 350,
+    criticalPower: 375,
+    maxSprintPower: 1350,
+    wPrimeMax: 22000,
+    wPrimeBal: 20000, // 91% W'
+    glycogenPercent: 85,
+    weightKg: 74,
+    bikeWeightKg: 8,
+    cdaBase: 0.30,
+    draftBenefit: 0,
+    currentGradient: 0,
+    posture: 'hoods',
+    targetRole: 'draft',
+    archetype: 'sprinter',
+    phenotype: 'Sprinter',
+    isBonked: false,
+    bonkTimer: 0,
+    hasFinished: false,
+    sprintElapsedSeconds: 0,
+  };
+
+  const gcClimber: Partial<RiderState> = {
+    id: 'cl-gc',
+    name: 'GC Climber',
+    bib: 2,
+    distance: finishMeters - 600,
+    speed: 14.5,
+    power: 360,
+    targetPower: 360,
+    criticalPower: 400,
+    maxSprintPower: 960,
+    wPrimeMax: 20000,
+    wPrimeBal: 18000, // 90% W'
+    glycogenPercent: 85,
+    weightKg: 65,
+    bikeWeightKg: 7.5,
+    cdaBase: 0.29,
+    draftBenefit: 0,
+    currentGradient: 0,
+    posture: 'hoods',
+    targetRole: 'draft',
+    archetype: 'climber',
+    phenotype: 'Climber/GC',
+    isBonked: false,
+    bonkTimer: 0,
+    hasFinished: false,
+    sprintElapsedSeconds: 0,
+  };
+
+  // Pace-setter keeps the pack moving before the sprinter's launch window
+  const leadPack: Partial<RiderState> = {
+    id: 'cl-pack',
+    name: 'Lead Pack',
+    bib: 3,
+    distance: finishMeters - 596,
+    speed: 14.5,
+    power: 380,
+    targetPower: 380,
+    criticalPower: 380,
+    maxSprintPower: 900,
+    wPrimeMax: 20000,
+    wPrimeBal: 15000,
+    glycogenPercent: 80,
+    weightKg: 72,
+    bikeWeightKg: 8,
+    cdaBase: 0.30,
+    draftBenefit: 0,
+    currentGradient: 0,
+    posture: 'drops',
+    targetRole: 'pull',
+    archetype: 'rouleur',
+    isBonked: false,
+    bonkTimer: 0,
+    hasFinished: false,
+  };
+
+  const riders = [sprinter as RiderState, gcClimber as RiderState, leadPack as RiderState];
+  const dt = 0.1;
+  let sprinterPeakPowerAfter10s = 0;
+  let gcMaxPowerSeen = 0;
+  let sprinterEverBonked = false;
+  let gcEverBonked = false;
+
+  for (let step = 0; step < 1200; step++) {
+    if (sprinter.hasFinished && gcClimber.hasFinished) break;
+    const groups = partitionPelotonGroups(riders);
+
+    for (const r of riders) {
+      if (r.hasFinished) continue;
+      if (r.id === 'cl-pack') {
+        r.speed = 14.5;
+        r.distance += r.speed * dt;
+        if (r.distance >= finishMeters) r.hasFinished = true;
+        continue;
+      }
+
+      if (r.targetRole === 'attack') {
+        r.sprintElapsedSeconds = (r.sprintElapsedSeconds ?? 0) + dt;
+      } else {
+        r.sprintElapsedSeconds = 0;
+      }
+
+      const dec = updateAiRiderDecisions(r, riders, groups, dt, undefined, undefined, undefined, 1.0);
+      r.targetPower = dec.targetPower;
+      r.posture = dec.posture;
+      r.targetRole = dec.role;
+      r.power += (r.targetPower - r.power) * Math.min(1.0, 3.0 * dt);
+
+      if (r.id === 'cl-sprinter' && (r.sprintElapsedSeconds ?? 0) >= 10) {
+        sprinterPeakPowerAfter10s = Math.max(sprinterPeakPowerAfter10s, r.power);
+      }
+      if (r.id === 'cl-gc') {
+        gcMaxPowerSeen = Math.max(gcMaxPowerSeen, r.power);
+      }
+
+      const wRes = updateWPrimeBalance({
+        currentWPrime: r.wPrimeBal,
+        wPrimeMax: r.wPrimeMax,
+        criticalPower: r.criticalPower,
+        powerWatts: r.power,
+        dtSeconds: dt,
+        glycogenPercent: r.glycogenPercent,
+        drainMultiplier: 1.0,
+      });
+      r.wPrimeBal = wRes.newWPrime;
+      if (wRes.isDepleted) {
+        r.isBonked = true;
+        if (r.id === 'cl-sprinter') sprinterEverBonked = true;
+        if (r.id === 'cl-gc') gcEverBonked = true;
+      }
+
+      const phys = stepPhysics({
+        powerWatts: r.power,
+        speedMps: r.speed,
+        totalMassKg: r.weightKg + r.bikeWeightKg,
+        gradient: 0,
+        cdaBase: r.cdaBase,
+        draftReduction: r.targetRole === 'draft' ? 0.30 : 0,
+        posture: r.posture,
+        dtSeconds: dt,
+      });
+      r.speed = phys.nextSpeedMps;
+      r.distance += phys.distanceTraveledMeters;
+      if (r.distance >= finishMeters) {
+        r.hasFinished = true;
+      }
+    }
+  }
+
+  assert.equal(sprinter.hasFinished, true, 'Sprinter must cross the finish line');
+  assert.equal(gcClimber.hasFinished, true, 'GC climber must cross the finish line');
+  assert.equal(sprinterEverBonked, false, 'Sprinter must not bonk before the finish line');
+  assert.equal(gcEverBonked, false, 'GC climber must not bonk before the finish line');
+  assert.ok(
+    sprinterPeakPowerAfter10s >= 1200,
+    `Sprinter must hold full un-tapered wattage past 10s of sprinting (got ${Math.round(sprinterPeakPowerAfter10s)}W)`
+  );
+  assert.ok(
+    gcMaxPowerSeen >= 880,
+    `Non-sprinter GC climber must exceed legacy 1.50x CP (600W) cap and use maxSprintPower (got ${Math.round(gcMaxPowerSeen)}W)`
+  );
+
+  const sprinterEndWPrimeRatio = sprinter.wPrimeBal! / sprinter.wPrimeMax!;
+  const gcEndWPrimeRatio = gcClimber.wPrimeBal! / gcClimber.wPrimeMax!;
+  assert.ok(
+    sprinterEndWPrimeRatio >= 0.02 && sprinterEndWPrimeRatio <= 0.055,
+    `Sprinter must finish with ~2%-5% W' remaining (got ${(sprinterEndWPrimeRatio * 100).toFixed(2)}%)`
+  );
+  assert.ok(
+    gcEndWPrimeRatio >= 0.02 && gcEndWPrimeRatio <= 0.055,
+    `GC climber must finish with ~2%-5% W' remaining (got ${(gcEndWPrimeRatio * 100).toFixed(2)}%)`
+  );
+  setActiveRoute(CLASSIC_ROUTE);
+});
+
+test('Closed-loop uphill 8% finish: climber adapts launch distance to climbing speed and finishes at 2%-5% W\' without bonking', () => {
+  const climbRoute = buildRouteFromSectors('uphill-finish-test', 'Uphill Finish Test', [
+    {
+      id: 'climb-1',
+      name: 'Summit Finish',
+      startKm: 0,
+      endKm: 20,
+      avgGradient: 0.08,
+      category: 'cat1',
+      roadType: 'tarmac',
+      scenery: 'alpine',
+      elevationProfile: [500, 2100],
+    },
+  ]);
+  setActiveRoute(climbRoute);
+  const finishMeters = climbRoute.totalDistanceKm * 1000;
+
+  const flatLaunch = computeDynamicSprintLaunchDistance({
+    speedMps: 15.0,
+    gradient: 0,
+    criticalPower: 410,
+    maxSprintPower: 980,
+    wPrimeBal: 18000,
+    wPrimeMax: 21000,
+    drainMultiplier: 1.0,
+  });
+  const climbLaunch = computeDynamicSprintLaunchDistance({
+    speedMps: 6.0,
+    gradient: 0.08,
+    criticalPower: 410,
+    maxSprintPower: 980,
+    wPrimeBal: 18000,
+    wPrimeMax: 21000,
+    drainMultiplier: 1.0,
+  });
+  assert.ok(
+    climbLaunch < flatLaunch * 0.75,
+    `Uphill 8% launch distance (${Math.round(climbLaunch)}m) must be significantly shorter than flat (${Math.round(flatLaunch)}m)`
+  );
+
+  const climber: Partial<RiderState> = {
+    id: 'up-climber',
+    name: 'Summit Climber',
+    bib: 5,
+    distance: finishMeters - 500,
+    speed: 6.0,
+    power: 410,
+    targetPower: 410,
+    criticalPower: 410,
+    maxSprintPower: 980,
+    wPrimeMax: 21000,
+    wPrimeBal: 18000,
+    glycogenPercent: 80,
+    weightKg: 62,
+    bikeWeightKg: 7.2,
+    cdaBase: 0.28,
+    draftBenefit: 0,
+    currentGradient: 0.08,
+    posture: 'hoods',
+    targetRole: 'draft',
+    archetype: 'climber',
+    phenotype: 'Climber',
+    isBonked: false,
+    bonkTimer: 0,
+    hasFinished: false,
+  };
+  const rival: Partial<RiderState> = {
+    ...climber,
+    id: 'up-rival',
+    name: 'Summit Rival',
+    bib: 6,
+    distance: finishMeters - 498,
+    targetRole: 'pull',
+  };
+  const riders = [climber as RiderState, rival as RiderState];
+  const dt = 0.1;
+  let everBonked = false;
+
+  for (let step = 0; step < 1500; step++) {
+    if (climber.hasFinished) break;
+    const groups = partitionPelotonGroups(riders);
+    rival.speed = 6.0;
+    rival.distance! += rival.speed * dt;
+
+    const dec = updateAiRiderDecisions(climber as RiderState, riders, groups, dt, undefined, undefined, undefined, 1.0);
+    climber.targetPower = dec.targetPower;
+    climber.posture = dec.posture;
+    climber.targetRole = dec.role;
+    climber.power! += (climber.targetPower - climber.power!) * Math.min(1.0, 3.0 * dt);
+
+    const wRes = updateWPrimeBalance({
+      currentWPrime: climber.wPrimeBal!,
+      wPrimeMax: climber.wPrimeMax!,
+      criticalPower: climber.criticalPower!,
+      powerWatts: climber.power!,
+      dtSeconds: dt,
+      glycogenPercent: climber.glycogenPercent!,
+      drainMultiplier: 1.0,
+    });
+    climber.wPrimeBal = wRes.newWPrime;
+    if (wRes.isDepleted) everBonked = true;
+
+    const phys = stepPhysics({
+      powerWatts: climber.power!,
+      speedMps: climber.speed!,
+      totalMassKg: climber.weightKg! + climber.bikeWeightKg!,
+      gradient: 0.08,
+      cdaBase: climber.cdaBase!,
+      draftReduction: 0,
+      posture: climber.posture!,
+      dtSeconds: dt,
+    });
+    climber.speed = phys.nextSpeedMps;
+    climber.distance! += phys.distanceTraveledMeters;
+    if (climber.distance! >= finishMeters) climber.hasFinished = true;
+  }
+
+  assert.equal(climber.hasFinished, true, 'Climber must finish the uphill stage');
+  assert.equal(everBonked, false, 'Climber must not bonk on 8% summit sprint');
+  const endRatio = climber.wPrimeBal! / climber.wPrimeMax!;
+  assert.ok(
+    endRatio >= 0.02 && endRatio <= 0.055,
+    `Climber must finish 8% uphill sprint with ~2%-5% W' remaining (got ${(endRatio * 100).toFixed(2)}%)`
+  );
+  setActiveRoute(CLASSIC_ROUTE);
+});
+
+test('Closed-loop late solo attack (5 km out): solo leader continuously meters W\' to 2%-5% at the finish line without dropping to passive 1.03x CP or recovery mode', () => {
+  const flatRoute = buildRouteFromSectors('solo-5km-test', 'Solo 5km Test', [
+    {
+      id: 'flat-solo',
+      name: 'Flat Finale',
+      startKm: 0,
+      endKm: 48.5,
+      avgGradient: 0,
+      category: 'flat',
+      roadType: 'tarmac',
+      scenery: 'valley',
+      elevationProfile: [100, 100],
+    },
+  ]);
+  setActiveRoute(flatRoute);
+  const finishMeters = flatRoute.totalDistanceKm * 1000;
+
+  const soloLeader: Partial<RiderState> = {
+    id: 'solo-leader',
+    name: 'Late Solo Attacker',
+    bib: 10,
+    distance: finishMeters - 5000, // Exact 5 km to go
+    speed: 12.5,
+    power: 420,
+    targetPower: 420,
+    criticalPower: 400,
+    maxSprintPower: 1050,
+    wPrimeMax: 20000,
+    wPrimeBal: 16000, // 80% W'
+    glycogenPercent: 80,
+    weightKg: 70,
+    bikeWeightKg: 7.8,
+    cdaBase: 0.29,
+    draftBenefit: 0,
+    currentGradient: 0,
+    posture: 'drops',
+    targetRole: 'attack',
+    archetype: 'rouleur',
+    phenotype: 'Rouleur/Time Trialist',
+    isBonked: false,
+    bonkTimer: 0,
+    hasFinished: false,
+  };
+
+  const chaser1: Partial<RiderState> = {
+    ...soloLeader,
+    id: 'chaser-1',
+    name: 'Chaser 1',
+    bib: 11,
+    distance: finishMeters - 5150, // 150m behind
+    targetRole: 'pull',
+  };
+  const chaser2: Partial<RiderState> = {
+    ...chaser1,
+    id: 'chaser-2',
+    name: 'Chaser 2',
+    bib: 12,
+    distance: finishMeters - 5152,
+    targetRole: 'draft',
+  };
+
+  const riders = [soloLeader as RiderState, chaser1 as RiderState, chaser2 as RiderState];
+  const dt = 0.2;
+  let everDroppedToRecover = false;
+  let everBonked = false;
+  let powerAt4500m = 0;
+
+  for (let step = 0; step < 3000; step++) {
+    if (soloLeader.hasFinished) break;
+    const groups = partitionPelotonGroups(riders);
+
+    const dec = updateAiRiderDecisions(soloLeader as RiderState, riders, groups, dt, undefined, undefined, undefined, 1.0);
+    soloLeader.targetPower = dec.targetPower;
+    soloLeader.posture = dec.posture;
+    soloLeader.targetRole = dec.role;
+    if (dec.role === 'recover' || soloLeader.isRecoveringWPrime) {
+      everDroppedToRecover = true;
+    }
+
+    soloLeader.power! += (soloLeader.targetPower - soloLeader.power!) * Math.min(1.0, 3.0 * dt);
+    const distLeft = finishMeters - soloLeader.distance!;
+    if (distLeft <= 4500 && powerAt4500m === 0) {
+      powerAt4500m = soloLeader.power!;
+    }
+
+    const wRes = updateWPrimeBalance({
+      currentWPrime: soloLeader.wPrimeBal!,
+      wPrimeMax: soloLeader.wPrimeMax!,
+      criticalPower: soloLeader.criticalPower!,
+      powerWatts: soloLeader.power!,
+      dtSeconds: dt,
+      glycogenPercent: soloLeader.glycogenPercent!,
+      drainMultiplier: 1.0,
+    });
+    soloLeader.wPrimeBal = wRes.newWPrime;
+    if (wRes.isDepleted) everBonked = true;
+
+    const phys = stepPhysics({
+      powerWatts: soloLeader.power!,
+      speedMps: soloLeader.speed!,
+      totalMassKg: soloLeader.weightKg! + soloLeader.bikeWeightKg!,
+      gradient: 0,
+      cdaBase: soloLeader.cdaBase!,
+      draftReduction: 0,
+      posture: soloLeader.posture!,
+      dtSeconds: dt,
+    });
+    soloLeader.speed = phys.nextSpeedMps;
+    soloLeader.distance! += phys.distanceTraveledMeters;
+    if (soloLeader.distance! >= finishMeters) soloLeader.hasFinished = true;
+  }
+
+  assert.equal(soloLeader.hasFinished, true, 'Solo leader must complete final 5 km');
+  assert.equal(everBonked, false, 'Solo leader must not bonk before the finish line');
+  assert.equal(everDroppedToRecover, false, 'Solo leader in final 5 km must never drop into Z2 recovery hysteresis');
+  assert.ok(
+    powerAt4500m > 400 * 1.08,
+    `Solo leader at 4.5km out must push well past legacy 1.03x CP (412W) settled tempo (got ${Math.round(powerAt4500m)}W)`
+  );
+  const endRatio = soloLeader.wPrimeBal! / soloLeader.wPrimeMax!;
+  assert.ok(
+    endRatio >= 0.02 && endRatio <= 0.055,
+    `Solo leader must finish 5 km push with ~2%-5% W' remaining (got ${(endRatio * 100).toFixed(2)}%)`
+  );
+  setActiveRoute(CLASSIC_ROUTE);
+});
+
+test('W\'-to-finish solver scales launch distance and budgeted watts accurately across difficulty aiDrainMultiplier', () => {
+  const highDrainLaunch = computeDynamicSprintLaunchDistance({
+    speedMps: 15.0,
+    gradient: 0,
+    criticalPower: 380,
+    maxSprintPower: 1350,
+    wPrimeBal: 18000,
+    wPrimeMax: 22000,
+    drainMultiplier: 1.30,
+  });
+  const lowDrainLaunch = computeDynamicSprintLaunchDistance({
+    speedMps: 15.0,
+    gradient: 0,
+    criticalPower: 380,
+    maxSprintPower: 1350,
+    wPrimeBal: 18000,
+    wPrimeMax: 22000,
+    drainMultiplier: 0.80,
+  });
+  assert.ok(
+    lowDrainLaunch > highDrainLaunch,
+    `Lower W' drain multiplier (${Math.round(lowDrainLaunch)}m) must sustain a longer full-sprint launch than higher drain (${Math.round(highDrainLaunch)}m)`
+  );
+
+  const highDrainSoloWatts = computeFinishLineWPrimeBudgetPower({
+    distToGoMeters: 3000,
+    speedMps: 13.0,
+    gradient: 0,
+    criticalPower: 400,
+    maxSprintPower: 1100,
+    wPrimeBal: 16000,
+    wPrimeMax: 20000,
+    drainMultiplier: 1.30,
+    mode: 'solo',
+  });
+  const lowDrainSoloWatts = computeFinishLineWPrimeBudgetPower({
+    distToGoMeters: 3000,
+    speedMps: 13.0,
+    gradient: 0,
+    criticalPower: 400,
+    maxSprintPower: 1100,
+    wPrimeBal: 16000,
+    wPrimeMax: 20000,
+    drainMultiplier: 0.80,
+    mode: 'solo',
+  });
+  assert.ok(
+    lowDrainSoloWatts > highDrainSoloWatts,
+    `Lower drain multiplier (${lowDrainSoloWatts}W) must allow higher excess wattage above CP than higher drain (${highDrainSoloWatts}W)`
+  );
+});
+
 
 
 

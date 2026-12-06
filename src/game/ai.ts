@@ -49,7 +49,14 @@ export {
   tryApplyDirectStatusEmoji,
   applyAiDecisionEmoji,
 };
-import { calculateDraftFollowWattage, calculateSprintPower, BIKE_LENGTH } from './physics.ts';
+import {
+  calculateDraftFollowWattage,
+  calculateSprintPower,
+  computeDynamicSprintLaunchDistance,
+  computeFinishLineWPrimeBudgetPower,
+  FINISH_W_PRIME_TARGET_RESERVE_RATIO,
+  BIKE_LENGTH,
+} from './physics.ts';
 import { createPeloton, hasPhenotype, isLeaderTeamRole } from './roster.ts';
 import {
   GEL_ABSORPTION_DURATION_SEC,
@@ -1437,7 +1444,8 @@ export function updateAiRiderDecisions(
   dtSeconds: number,
   playerTeamOrder?: TeamOrder,
   upcomingBanners?: CourseBanner[],
-  neutralPaceCar?: NeutralPaceCarState
+  neutralPaceCar?: NeutralPaceCarState,
+  aiDrainMultiplier = 1.0
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
   // Decrement role, chase commitment, and chase cooldown timers if active
   if (rider.roleCooldown && rider.roleCooldown > 0) {
@@ -1736,9 +1744,17 @@ export function updateAiRiderDecisions(
 
   const activeRoute = getActiveRoute();
   const totalDistanceKm = activeRoute?.totalDistanceKm || 48.5;
-  const distToGoMeters = Math.max(0, totalDistanceKm * 1000 - rider.distance);
+  const totalDistMeters = Math.max(1000, totalDistanceKm * 1000);
+  const distToGoMeters = Math.max(0, totalDistMeters - rider.distance);
   const isInsideFinal1500m = distToGoMeters <= 1500;
   const isSolo = myGroup ? myGroup.riderIds.length === 1 : true;
+  const lateSoloWindowMeters = Math.min(5000, totalDistMeters * 0.15);
+  const isInLateSoloFinishWindow = distToGoMeters <= lateSoloWindowMeters;
+  const isLateSoloFinishPush =
+    isInLateSoloFinishWindow &&
+    !rider.isBonked &&
+    myGroupIdx === 0 &&
+    (isSolo || (rider.targetRole === 'attack' && (!myGroup || myGroup.riderIds.length <= 2)));
   syncPlayerOrderedBreakawayLifecycle(rider, allRiders, lookup, myGroupIdx);
 
   const isTeamDomestique = rider.raceMode === 'team' && rider.teamRole === 'domestique' && !isSolo && !!myGroup;
@@ -1752,11 +1768,16 @@ export function updateAiRiderDecisions(
   const wPrimeRatio = (rider.wPrimeMax && rider.wPrimeMax > 0) ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
 
   // Hysteresis W' Energy-Saving State (< 20% trigger -> >= 30% exit, deeper 12%->22% for breakaways in small lead groups & Command 4 breaks)
-  // Bypassed only inside the final 1.5km; Team Race domestiques keep their 15%/12% cutoff.
+  // Bypassed inside the final 1.5km or during a late solo finish push (final 5km / 15%); Team Race domestiques keep their 15%/12% cutoff.
   const wasRecovering = !!rider.isRecoveringWPrime;
   const recoverEnter = useDeepBreakawayThresholds ? 0.12 : 0.20;
   const recoverExit = useDeepBreakawayThresholds ? 0.22 : 0.30;
-  if (rider.isBonked || isInsideFinal1500m || (isTeamDomestique && !useDeepBreakawayThresholds)) {
+  if (
+    rider.isBonked ||
+    isInsideFinal1500m ||
+    isLateSoloFinishPush ||
+    (isTeamDomestique && !useDeepBreakawayThresholds)
+  ) {
     rider.isRecoveringWPrime = false;
   } else if (wPrimeRatio < recoverEnter) {
     rider.isRecoveringWPrime = true;
@@ -1774,7 +1795,8 @@ export function updateAiRiderDecisions(
     myGroup,
     myGroupIdx,
     playerTeamOrder,
-    upcomingBanners
+    upcomingBanners,
+    aiDrainMultiplier
   );
 
   if (
@@ -1788,7 +1810,7 @@ export function updateAiRiderDecisions(
 
   // 1. Pull <-> Draft Role Switch Cooldown (18s hysteresis)
   // Urgent roles ('attack', 'bridge', 'follow-attack', 'recover', 'super-tuck'), W' recovery transitions,
-  // motivated small-group breakaway riders, and active player Team Orders in-group bypass this cooldown immediately.
+  // motivated small-group breakaway riders, late solo finish pushes, and active player Team Orders in-group bypass this cooldown immediately.
   const isPullOrDraftNext = decision.role === 'pull' || decision.role === 'draft';
   const isPullOrDraftPrev = rider.targetRole === 'pull' || rider.targetRole === 'draft';
   const isActiveTeamOrderedDom =
@@ -1814,7 +1836,8 @@ export function updateAiRiderDecisions(
     isRecoveringTransition ||
     isActiveTeamOrderedDom ||
     useDeepBreakawayThresholds ||
-    isPelotonChaseTractor
+    isPelotonChaseTractor ||
+    isLateSoloFinishPush
   ) {
     rider.roleCooldown = 0;
   } else if (isPullOrDraftNext && isPullOrDraftPrev && decision.role !== rider.targetRole) {
@@ -1830,8 +1853,8 @@ export function updateAiRiderDecisions(
 
   // 2. Non-desperate Bonk Avoidance Governor:
   // Riders avoid bonking (< 18% W', or < 10% for motivated small-group breakaways, Command 4 breaks, & active peloton chase tractors)
-  // UNLESS inside the final 1.5km.
-  const isDesperate = isInsideFinal1500m;
+  // UNLESS inside the final 1.5km or executing a late solo finish push (which meters down to the 3.5% reserve floor).
+  const isDesperate = isInsideFinal1500m || isLateSoloFinishPush;
   const isCommittedAfterDecision = Boolean(rider.playerOrderedBreakaway && !rider.isBonked);
   const bonkAvoidThreshold =
     useDeepBreakawayThresholds || isCommittedAfterDecision || (isPelotonChaseTractor && decision.role === 'pull')
@@ -1858,6 +1881,15 @@ export function updateAiRiderDecisions(
     } else if (decision.targetPower > rider.criticalPower * 0.92) {
       decision.targetPower = Math.round(rider.criticalPower * 0.90);
     }
+  } else if (
+    isLateSoloFinishPush &&
+    !isInsideFinal1500m &&
+    !rider.isBonked &&
+    wPrimeRatio < FINISH_W_PRIME_TARGET_RESERVE_RATIO &&
+    decision.targetPower > rider.criticalPower
+  ) {
+    // Late solo finish push safety floor: never drain past the 3.5% reserve before the final 1.5km
+    decision.targetPower = Math.round(rider.criticalPower);
   }
 
   // 3. Group-Wide Chatter Cooldown (15s) & Global Per-Comment Race Cooldown (120s)
@@ -1921,7 +1953,8 @@ function computeAiDecision(
   myGroup: PelotonGroup | undefined,
   myGroupIdxGlobal: number,
   playerTeamOrder?: TeamOrder,
-  upcomingBanners?: CourseBanner[]
+  upcomingBanners?: CourseBanner[],
+  aiDrainMultiplier = 1.0
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
   // If blown up / bonked, power is severely restricted
   if (rider.isBonked) {
@@ -2019,6 +2052,8 @@ function computeAiDecision(
   }
   const gapOffFront = closestBehindDistance !== -Infinity ? rider.distance - closestBehindDistance : 50.0;
   const isDesperateSitu = distToGoMeters <= 1500;
+  const lateSoloWindowMeters = Math.min(5000, totalDistMeters * 0.15);
+  const isInLateSoloFinishWindow = distToGoMeters <= lateSoloWindowMeters;
   const isSoloNow = myGroup ? myGroup.riderIds.length === 1 : true;
   const myGroupIdxForAttack = myGroupIdxGlobal;
 
@@ -2028,9 +2063,22 @@ function computeAiDecision(
       ? findActiveSameGroupLeaderToDeferTo(rider, myGroupRidersEarly, allRiders, undefined, distToGoMeters)
       : undefined;
 
+  const isSoloOffFrontLate =
+    isInLateSoloFinishWindow &&
+    !rider.isBonked &&
+    !sameGroupLeaderForAttackDefer &&
+    myGroupIdxForAttack === 0 &&
+    (isSoloNow || (rider.targetRole === 'attack' && (!myGroup || myGroup.riderIds.length <= 2) && gapOffFront >= 12));
+
   // Active attack persistence:
-  // Riders who launch at >= 60% W' commit down to ~22% W' (or ~10% W' for Command 4 breakaway launches, deeper inside final 1.5km) before backing off
-  if (rider.targetRole === 'attack' && distanceKm < totalDistanceKm - 0.5 && !sameGroupLeaderForAttackDefer) {
+  // Riders who launch at >= 60% W' commit down to ~22% W' (or ~10% W' for Command 4 breakaway launches, deeper inside final 1.5km) before backing off.
+  // Late solo / off-front attackers inside the final 5km (or final 15%) bypass passive settled breakaway drop-down and flow into W'-to-finish metering.
+  if (
+    rider.targetRole === 'attack' &&
+    distanceKm < totalDistanceKm - 0.5 &&
+    !sameGroupLeaderForAttackDefer &&
+    !isSoloOffFrontLate
+  ) {
     const attackBailoutWPrime = isDesperateSitu
       ? 0.05
       : rider.playerOrderedBreakaway
@@ -2394,7 +2442,10 @@ function computeAiDecision(
       rider.attackCooldown = 30.0;
       rider.attackCommitTimer = 4.0;
       return {
-        targetPower: calculateSprintPower(rider),
+        targetPower: calculateSprintPower(
+          rider,
+          distToGoMeters <= 1200 ? { distToGoMeters, drainMultiplier: aiDrainMultiplier } : undefined
+        ),
         posture: 'standing',
         role: 'attack',
         triggerEmoji: '⚡',
@@ -2461,7 +2512,10 @@ function computeAiDecision(
         rider.attackCooldown = 30.0;
         rider.attackCommitTimer = 4.0;
         return {
-          targetPower: calculateSprintPower(rider),
+          targetPower: calculateSprintPower(
+            rider,
+            distToGoMeters <= 1200 ? { distToGoMeters, drainMultiplier: aiDrainMultiplier } : undefined
+          ),
           posture: 'standing',
           role: 'attack',
           triggerEmoji: '⚡',
@@ -2718,6 +2772,83 @@ function computeAiDecision(
     return { targetPower, posture, role };
   }
 
+  // 1b. Late Solo Leader / Late Attack W'-Draining Finish Push (Final 5 km or Final 15% of course)
+  // Continuously meters remaining W' down to the 2%–5% reserve target right at the finish line
+  // instead of settling into passive 1.03x CP breakaway tempo.
+  const isSoloProtectorMustDropBack = Boolean(
+    protectedLeaderEarly &&
+      shouldProtectorDropBack(
+        rider,
+        protectedLeaderEarly,
+        lookup,
+        groups,
+        myGroupIdxGlobal,
+        isSolo,
+        distToGoMeters
+      )
+  );
+  if (isSoloOffFrontLate && !isSoloProtectorMustDropBack) {
+    const riderTotalMassKg =
+      rider.weightKg !== undefined ? rider.weightKg + (rider.bikeWeightKg ?? 8) : undefined;
+    const soloLaunchDistMeters = computeDynamicSprintLaunchDistance({
+      speedMps: rider.speed || 0,
+      gradient: rider.currentGradient || 0,
+      criticalPower: rider.criticalPower,
+      maxSprintPower: rider.maxSprintPower,
+      wPrimeBal: rider.wPrimeBal,
+      wPrimeMax: rider.wPrimeMax || 20000,
+      totalMassKg: riderTotalMassKg,
+      cdaBase: rider.cdaBase,
+      drainMultiplier: aiDrainMultiplier,
+    });
+
+    if (distToGoMeters <= soloLaunchDistMeters) {
+      rider.attackCooldown = Math.max(rider.attackCooldown ?? 0, 25.0);
+      return {
+        targetPower: calculateSprintPower(rider, {
+          distToGoMeters,
+          drainMultiplier: aiDrainMultiplier,
+        }),
+        posture: 'standing',
+        role: 'attack',
+        triggerEmoji: '⚡',
+        speech: 'FULL SPRINT!',
+      };
+    }
+
+    const soloBudgetWatts = computeFinishLineWPrimeBudgetPower({
+      distToGoMeters,
+      speedMps: rider.speed || 0,
+      gradient: rider.currentGradient || 0,
+      criticalPower: rider.criticalPower,
+      maxSprintPower: rider.maxSprintPower,
+      wPrimeBal: rider.wPrimeBal,
+      wPrimeMax: rider.wPrimeMax || 20000,
+      totalMassKg: riderTotalMassKg,
+      cdaBase: rider.cdaBase,
+      drainMultiplier: aiDrainMultiplier,
+      mode: 'solo',
+    });
+
+    if (rider.targetRole === 'attack' && gapOffFront < 25.0 && wPrimeRatio > 0.15) {
+      const surgeFloor = Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.32));
+      return {
+        targetPower: Math.max(soloBudgetWatts, surgeFloor),
+        posture: (rider.currentGradient || 0) > 0.06 ? 'standing' : 'drops',
+        role: 'attack',
+        triggerEmoji: '⚡',
+      };
+    }
+
+    const isSteepHardClimb = (rider.currentGradient || 0) > 0.075 && soloBudgetWatts >= rider.criticalPower * 1.25;
+    return {
+      targetPower: soloBudgetWatts,
+      posture: isSteepHardClimb ? 'standing' : 'drops',
+      role: distToGoMeters <= 1200 && soloBudgetWatts >= rider.criticalPower * 1.35 ? 'attack' : 'pull',
+      triggerEmoji: '🔥',
+    };
+  }
+
   // 2. Final Kilometer & Dynamic W'-Based Sprint Finish
   const isLeadoutOrRouleur =
     hasPhenotype(rider, 'lead-out') ||
@@ -2902,17 +3033,28 @@ function computeAiDecision(
         };
       }
     } else {
-      // Calculate personal sprint launch distance (150m - 260m) from remaining W' balance so riders don't bonk before the line
-      const sprintExcessWatts = Math.max(200, rider.maxSprintPower - rider.criticalPower);
-      const sustainableSprintSec = Math.max(8, Math.min(20, (rider.wPrimeBal * 0.75) / sprintExcessWatts));
-      const sprintSpeedMps = Math.max(14, rider.speed || 15);
-      const launchDistMeters = Math.max(150, Math.min(260, sustainableSprintSec * sprintSpeedMps));
+      // Dynamically time each rider's personal sprint launch distance from remaining W', live speed,
+      // terrain gradient, rider mass/CdA, and difficulty W' drain multiplier so W' empties to 2%–5% right at the line.
+      const sprintMassKg =
+        rider.weightKg !== undefined ? rider.weightKg + (rider.bikeWeightKg ?? 8) : undefined;
+      const launchDistMeters = computeDynamicSprintLaunchDistance({
+        speedMps: rider.speed || 0,
+        gradient: rider.currentGradient || 0,
+        criticalPower: rider.criticalPower,
+        maxSprintPower: rider.maxSprintPower,
+        wPrimeBal: rider.wPrimeBal,
+        wPrimeMax: rider.wPrimeMax || 20000,
+        totalMassKg: sprintMassKg,
+        cdaBase: rider.cdaBase,
+        drainMultiplier: aiDrainMultiplier,
+      });
 
       if (distToGoMeters <= launchDistMeters || (distToGoMeters <= 200 && rider.targetRole === 'attack')) {
         posture = 'standing';
-        targetPower = isSprinterPhenotype || hasPhenotype(rider, 'puncheur') || hasPhenotype(rider, 'lead-out') || hasPhenotype(rider, 'track')
-          ? calculateSprintPower(rider)
-          : Math.min(rider.maxSprintPower, Math.round(rider.criticalPower * 1.50));
+        targetPower = calculateSprintPower(rider, {
+          distToGoMeters,
+          drainMultiplier: aiDrainMultiplier,
+        });
         role = 'attack';
         rider.attackCooldown = Math.max(rider.attackCooldown ?? 0, 25.0);
         triggerEmoji = '⚡';
@@ -2921,8 +3063,8 @@ function computeAiDecision(
       }
 
       // If an early-sprint reaction timer is counting down:
-      // - under 200m -> launch full sprint;
-      // - > 200m -> enter follow-attack onto the attacking rider's wheel so the pack doesn't bonk early!
+      // - inside personal launch window (or under 200m) -> launch W'-budgeted full sprint;
+      // - outside launch window -> enter follow-attack onto the attacking rider's wheel so the pack doesn't bonk early!
       if (distToGoMeters <= 600 && rider.sprintReactionDelay !== undefined) {
         rider.sprintReactionDelay -= dtSeconds;
         if (rider.sprintReactionDelay <= 0) {
@@ -2930,7 +3072,10 @@ function computeAiDecision(
           if (distToGoMeters <= 200 || distToGoMeters <= launchDistMeters) {
             rider.attackCooldown = Math.max(rider.attackCooldown ?? 0, 25.0);
             return {
-              targetPower: calculateSprintPower(rider),
+              targetPower: calculateSprintPower(rider, {
+                distToGoMeters,
+                drainMultiplier: aiDrainMultiplier,
+              }),
               posture: 'standing',
               role: 'attack',
               triggerEmoji: '⚡',
@@ -2992,15 +3137,49 @@ function computeAiDecision(
         };
       }
 
-      if (isLeadoutOrRouleur && wPrimeRatio >= 0.25) {
-        // Lead-outs and rouleurs drive hard TT efforts scaled by remaining W'
-        const ttFactor = 1.10 + 0.15 * wPrimeRatio;
+      if (isLeadoutOrRouleur && wPrimeRatio >= 0.12) {
+        // Lead-outs and rouleurs meter their remaining W' continuously to the finish line in aero drops
+        const ttBudgetWatts = computeFinishLineWPrimeBudgetPower({
+          distToGoMeters,
+          speedMps: rider.speed || 0,
+          gradient: rider.currentGradient || 0,
+          criticalPower: rider.criticalPower,
+          maxSprintPower: rider.maxSprintPower,
+          wPrimeBal: rider.wPrimeBal,
+          wPrimeMax: rider.wPrimeMax || 20000,
+          drainMultiplier: aiDrainMultiplier,
+          mode: 'solo',
+        });
         return {
-          targetPower: Math.round(rider.criticalPower * ttFactor),
+          targetPower: ttBudgetWatts,
           posture: 'drops',
           role: 'pull',
           triggerEmoji: '💨',
         };
+      }
+
+      // Non-sprinters (GC / climbers / puncheurs) whose surplus W' exceeds what can be burned inside
+      // the standing launch cap start metering their extra W' in a hard seated pull before launching.
+      if (!isSprinterPhenotype && wPrimeRatio >= 0.35 && launchDistMeters >= 445) {
+        const preSprintBudgetWatts = computeFinishLineWPrimeBudgetPower({
+          distToGoMeters,
+          speedMps: rider.speed || 0,
+          gradient: rider.currentGradient || 0,
+          criticalPower: rider.criticalPower,
+          maxSprintPower: rider.maxSprintPower,
+          wPrimeBal: rider.wPrimeBal,
+          wPrimeMax: rider.wPrimeMax || 20000,
+          drainMultiplier: aiDrainMultiplier,
+          mode: 'solo',
+        });
+        if (preSprintBudgetWatts > rider.criticalPower * 1.12) {
+          return {
+            targetPower: preSprintBudgetWatts,
+            posture: (rider.currentGradient || 0) > 0.06 ? 'standing' : 'drops',
+            role: 'pull',
+            triggerEmoji: '🔥',
+          };
+        }
       }
 
       // Non-sprinters (e.g. puncheurs/opportunists) may launch an early flyer from 350m-600m if >= 60% W' and off attack cooldown
@@ -3014,7 +3193,17 @@ function computeAiDecision(
         rider.attackCooldown = 30.0;
         rider.attackCommitTimer = 4.0;
         return {
-          targetPower: Math.min(rider.maxSprintPower, Math.round(rider.criticalPower * 1.45)),
+          targetPower: computeFinishLineWPrimeBudgetPower({
+            distToGoMeters,
+            speedMps: rider.speed || 0,
+            gradient: rider.currentGradient || 0,
+            criticalPower: rider.criticalPower,
+            maxSprintPower: rider.maxSprintPower,
+            wPrimeBal: rider.wPrimeBal,
+            wPrimeMax: rider.wPrimeMax || 20000,
+            drainMultiplier: aiDrainMultiplier,
+            mode: 'sprint',
+          }),
           posture: 'standing',
           role: 'attack',
           triggerEmoji: '⚡',
