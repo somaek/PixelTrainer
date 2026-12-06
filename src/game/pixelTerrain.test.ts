@@ -6,6 +6,10 @@ import {
   computeHorizonLayout,
   computeHorizonSeamBand,
   computeSlopeShearTransform,
+  createScrolledPattern,
+  drawContouredVergeHorizonRim,
+  drawForegroundParallaxPassby,
+  drawGroundContactShadow,
   getAtmosphericPerspectiveStyle,
   getGroundPalette,
   pixelHash,
@@ -21,7 +25,9 @@ import {
 import {
   PARALLAX_FAR_SPEED_RATIO,
   PARALLAX_MID_SPEED_RATIO,
+  SCENERY_SCROLL_MULTIPLIER,
   computeParallaxLayerScrollPx,
+  computeRoadsidePropScreenX,
 } from './pixelRenderer.ts';
 import type { CourseRoute, RouteTheme } from './types.ts';
 
@@ -338,3 +344,140 @@ describe('atmospheric perspective haze overlays & horizon seam feathering', () =
     }
   });
 });
+
+describe('continuous sub-pixel roadside scroll & pattern caching at 1x Smart Trainer speed', () => {
+  it('advances roadside props and slope-sheared road tiles by exact uniform sub-pixel deltas across 60Hz frames with trainer connected (2.0x multiplier)', () => {
+    assert.equal(SCENERY_SCROLL_MULTIPLIER, 2.0);
+
+    const cameraX = 320;
+    const pixelsPerMeter = 24;
+    const propScrollMeters = 120;
+    const riderSpeedMps = 10.7; // ~38.5 km/h non-integer speed
+    const dt = 1 / 60;
+    const distanceDeltaPerFrame = riderSpeedMps * dt; // ~0.1783333... m/frame
+    const sceneryDeltaPerFrame = distanceDeltaPerFrame * SCENERY_SCROLL_MULTIPLIER; // ~0.3566666... m/frame
+    const expectedPixelStep = sceneryDeltaPerFrame * pixelsPerMeter; // ~8.56 px/frame (fractional!)
+
+    let distance = 100.0;
+    let prevScreenX = computeRoadsidePropScreenX(
+      propScrollMeters,
+      distance * SCENERY_SCROLL_MULTIPLIER,
+      cameraX,
+      pixelsPerMeter
+    );
+
+    const tileW = 128;
+    let prevShear = computeSlopeShearTransform(
+      0,
+      340,
+      64,
+      332,
+      distance * SCENERY_SCROLL_MULTIPLIER * pixelsPerMeter - cameraX,
+      tileW
+    );
+
+    for (let frame = 1; frame <= 120; frame++) {
+      distance += distanceDeltaPerFrame;
+      const sceneryDistance = distance * SCENERY_SCROLL_MULTIPLIER;
+      const screenX = computeRoadsidePropScreenX(propScrollMeters, sceneryDistance, cameraX, pixelsPerMeter);
+
+      // Every single 60Hz frame must advance by the exact fractional sub-pixel step (~8.56px) with zero 1px quantization jitter
+      const stepPx = prevScreenX - screenX;
+      assert.ok(
+        Math.abs(stepPx - expectedPixelStep) < 1e-9,
+        `Frame ${frame}: expected uniform sub-pixel step ${expectedPixelStep}, got ${stepPx}`
+      );
+      prevScreenX = screenX;
+
+      const scrollPx = sceneryDistance * pixelsPerMeter - cameraX;
+      const shear = computeSlopeShearTransform(0, 340, 64, 332, scrollPx, tileW);
+      // Verify sub-pixel translation is preserved (not integer-rounded)
+      assert.notEqual(shear.e, Math.round(shear.e));
+      prevShear = shear;
+    }
+    assert.ok(prevShear.a === 1);
+  });
+
+  it('reuses cached CanvasPattern instances per tile canvas and preserves sub-pixel coordinates in roadside helpers', () => {
+    const fakeTile = { width: 128, height: 64 } as unknown as HTMLCanvasElement;
+    let createPatternCalls = 0;
+    const fillRectCalls: Array<{ x: number; y: number; w: number; h: number }> = [];
+    const translateCalls: Array<{ x: number; y: number }> = [];
+
+    const fakePattern = {
+      setTransform() {
+        // no-op for headless test
+      },
+    } as unknown as CanvasPattern;
+
+    const fakeCtx = {
+      createPattern(img: CanvasImageSource) {
+        if (img === fakeTile) createPatternCalls++;
+        return fakePattern;
+      },
+      save() {},
+      restore() {},
+      translate(x: number, y: number) {
+        translateCalls.push({ x, y });
+      },
+      transform() {},
+      fillRect(x: number, y: number, w: number, h: number) {
+        fillRectCalls.push({ x, y, w, h });
+      },
+      fillStyle: '' as string | CanvasPattern,
+    } as unknown as CanvasRenderingContext2D;
+
+    // Call createScrolledPattern multiple times across frames with fractional sub-pixel offsets
+    const p1 = createScrolledPattern(fakeCtx, fakeTile, 14.37, 312.64);
+    const p2 = createScrolledPattern(fakeCtx, fakeTile, 22.93, 312.64);
+    const p3 = createScrolledPattern(fakeCtx, fakeTile, 31.49, 312.64);
+
+    assert.equal(p1, fakePattern);
+    assert.equal(p2, fakePattern);
+    assert.equal(p3, fakePattern);
+    assert.equal(createPatternCalls, 1, 'Expected CanvasPattern to be created once and cached per tile canvas');
+
+    // Verify drawGroundContactShadow, drawContouredVergeHorizonRim, and drawForegroundParallaxPassby preserve sub-pixel coordinates
+    fillRectCalls.length = 0;
+    drawGroundContactShadow(fakeCtx, 123.45, 310.75, 24, 6);
+    assert.ok(
+      fillRectCalls.some((c) => Math.abs(c.x - (123.45 - 12)) < 1e-6 && Math.abs(c.y - (310.75 - 2)) < 1e-6),
+      'Expected drawGroundContactShadow to preserve sub-pixel x and y coordinates'
+    );
+
+    translateCalls.length = 0;
+    drawContouredVergeHorizonRim(
+      fakeCtx,
+      800,
+      50.185,
+      100.37, // fractional sceneryDistance
+      320,
+      24,
+      (x) => 300.25 + x * 0.01,
+      44,
+      28,
+      'alpine',
+      'tarmac'
+    );
+    assert.ok(
+      translateCalls.some((c) => c.x !== Math.round(c.x)),
+      'Expected drawContouredVergeHorizonRim to translate to fractional sub-pixel screen X coordinates'
+    );
+
+    fillRectCalls.length = 0;
+    drawForegroundParallaxPassby(
+      fakeCtx,
+      800,
+      600,
+      100.37, // fractional sceneryDistance
+      24,
+      'alpine',
+      'tarmac'
+    );
+    assert.ok(
+      fillRectCalls.some((c) => c.x !== Math.round(c.x)),
+      'Expected drawForegroundParallaxPassby to draw at fractional sub-pixel screen X coordinates'
+    );
+  });
+});
+

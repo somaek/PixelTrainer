@@ -187,6 +187,15 @@ function getOrCreateScaledParallaxCanvas(
   return img;
 }
 
+export function computeRoadsidePropScreenX(
+  propScrollMeters: number,
+  sceneryDistance: number,
+  cameraX: number,
+  pixelsPerMeter: number
+): number {
+  return cameraX + (propScrollMeters - sceneryDistance) * pixelsPerMeter;
+}
+
 function drawTiledParallaxImage(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
@@ -202,9 +211,9 @@ function drawTiledParallaxImage(
   const drawH = Math.max(1, Math.round(targetRenderHeight));
   const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
   const drawW = Math.max(1, Math.round(drawH * aspect));
-  const drawY = Math.round(anchorBottomY) - drawH;
+  const drawY = anchorBottomY - drawH;
   const scrollX = ((scrollPx % drawW) + drawW) % drawW;
-  const startX = Math.floor(-scrollX);
+  const startX = -scrollX;
 
   const tileSource = getOrCreateScaledParallaxCanvas(
     img,
@@ -2609,6 +2618,78 @@ function drawParallaxFoothills(
   }
 }
 
+interface CachedRoadsidePropSprite {
+  canvas: HTMLCanvasElement;
+  logicalW: number;
+  logicalH: number;
+  originX: number;
+  originY: number;
+}
+
+const roadsidePropSpriteCache = new Map<string, CachedRoadsidePropSprite>();
+
+function drawCachedRoadsideProp(
+  ctx: CanvasRenderingContext2D,
+  cacheKey: string,
+  x: number,
+  y: number,
+  minXOffset: number,
+  minYOffset: number,
+  logicalW: number,
+  logicalH: number,
+  drawFn: (targetCtx: CanvasRenderingContext2D) => void
+) {
+  if (typeof document === 'undefined') {
+    ctx.save();
+    ctx.translate(x, y);
+    drawFn(ctx);
+    ctx.restore();
+    return;
+  }
+
+  let cached = roadsidePropSpriteCache.get(cacheKey);
+  if (!cached) {
+    const scale = 2; // 2x supersampled sprite for smooth sub-pixel blitting
+    const offscreen = document.createElement('canvas');
+    offscreen.width = Math.ceil(logicalW * scale);
+    offscreen.height = Math.ceil(logicalH * scale);
+    const oCtx = offscreen.getContext('2d');
+    if (!oCtx) {
+      ctx.save();
+      ctx.translate(x, y);
+      drawFn(ctx);
+      ctx.restore();
+      return;
+    }
+    oCtx.imageSmoothingEnabled = false;
+    oCtx.scale(scale, scale);
+    oCtx.translate(-minXOffset, -minYOffset);
+    drawFn(oCtx);
+    cached = {
+      canvas: offscreen,
+      logicalW,
+      logicalH,
+      originX: minXOffset,
+      originY: minYOffset,
+    };
+    roadsidePropSpriteCache.set(cacheKey, cached);
+  }
+
+  const prevSmoothing = ctx.imageSmoothingEnabled;
+  ctx.imageSmoothingEnabled = true;
+  if ('imageSmoothingQuality' in ctx) {
+    ctx.imageSmoothingQuality = 'high';
+  }
+  ctx.drawImage(
+    cached.canvas,
+    x + cached.originX,
+    y + cached.originY,
+    cached.logicalW,
+    cached.logicalH
+  );
+  ctx.imageSmoothingEnabled = prevSmoothing;
+}
+
 /**
  * Renders a sculpted, 2px-snapped organic 16-bit pixel-art foliage lobe with upper-left
  * directional sunlight (deep shadow -> mid canopy -> sunlit leaf crown -> subtle highlight).
@@ -2651,17 +2732,17 @@ function drawPixelFoliageCluster(
 }
 
 function drawTuscanCypress(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Sculpted 16-bit Tuscan pencil cypress with upper-left sunlit needles & shaded right side
-  ctx.fillStyle = '#3f2a1d';
-  ctx.fillRect(rx + 4, ry + 26, 2, 6);
-  const pal = { deep: '#063324', mid: '#0d4f34', sun: '#1f6f46', hi: '#3a8c57' };
-  drawPixelFoliageCluster(ctx, rx + 5, ry + 21, 5, 7, pal, 1);
-  drawPixelFoliageCluster(ctx, rx + 5, ry + 13, 4, 7, pal, 3);
-  drawPixelFoliageCluster(ctx, rx + 5, ry + 5, 3, 5, pal, 5);
-  ctx.fillStyle = pal.sun;
-  ctx.fillRect(rx + 4, ry - 2, 2, 4);
+  drawCachedRoadsideProp(ctx, 'tuscanCypress', x, y, -8, -8, 28, 48, (tCtx) => {
+    // Sculpted 16-bit Tuscan pencil cypress with upper-left sunlit needles & shaded right side
+    tCtx.fillStyle = '#3f2a1d';
+    tCtx.fillRect(4, 26, 2, 6);
+    const pal = { deep: '#063324', mid: '#0d4f34', sun: '#1f6f46', hi: '#3a8c57' };
+    drawPixelFoliageCluster(tCtx, 5, 21, 5, 7, pal, 1);
+    drawPixelFoliageCluster(tCtx, 5, 13, 4, 7, pal, 3);
+    drawPixelFoliageCluster(tCtx, 5, 5, 3, 5, pal, 5);
+    tCtx.fillStyle = pal.sun;
+    tCtx.fillRect(4, -2, 2, 4);
+  });
 }
 
 function drawTuscanVilla(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -2682,32 +2763,32 @@ function drawTuscanVilla(ctx: CanvasRenderingContext2D, x: number, y: number) {
 }
 
 function drawSeasidePalm(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Gently curved textured palm trunk with sunlit bark rings
-  ctx.fillStyle = '#452411';
-  ctx.fillRect(rx + 6, ry + 18, 4, 14);
-  ctx.fillRect(rx + 4, ry + 10, 4, 10);
-  ctx.fillRect(rx + 2, ry + 2, 4, 10);
-  ctx.fillStyle = '#854d27';
-  ctx.fillRect(rx + 6, ry + 18, 2, 14);
-  ctx.fillRect(rx + 4, ry + 10, 2, 10);
-  ctx.fillRect(rx + 2, ry + 2, 2, 10);
-  // Arching shaded palm fronds
-  const fronds: Array<[number, number, number, number, string]> = [
-    [-10, 0, 12, 2, '#14532d'],
-    [-8, -2, 10, 2, '#16a34a'],
-    [4, 0, 12, 2, '#14532d'],
-    [4, -2, 10, 2, '#22c55e'],
-    [-8, 4, 10, 2, '#0f3d20'],
-    [6, 4, 10, 2, '#0f3d20'],
-    [-4, -6, 12, 2, '#22c55e'],
-    [-2, -8, 8, 2, '#4ade80'],
-  ];
-  for (const [dx, dy, w, h, col] of fronds) {
-    ctx.fillStyle = col;
-    ctx.fillRect(rx + dx, ry + dy, w, h);
-  }
+  drawCachedRoadsideProp(ctx, 'seasidePalm', x, y, -14, -12, 36, 48, (tCtx) => {
+    // Gently curved textured palm trunk with sunlit bark rings
+    tCtx.fillStyle = '#452411';
+    tCtx.fillRect(6, 18, 4, 14);
+    tCtx.fillRect(4, 10, 4, 10);
+    tCtx.fillRect(2, 2, 4, 10);
+    tCtx.fillStyle = '#854d27';
+    tCtx.fillRect(6, 18, 2, 14);
+    tCtx.fillRect(4, 10, 2, 10);
+    tCtx.fillRect(2, 2, 2, 10);
+    // Arching shaded palm fronds
+    const fronds: Array<[number, number, number, number, string]> = [
+      [-10, 0, 12, 2, '#14532d'],
+      [-8, -2, 10, 2, '#16a34a'],
+      [4, 0, 12, 2, '#14532d'],
+      [4, -2, 10, 2, '#22c55e'],
+      [-8, 4, 10, 2, '#0f3d20'],
+      [6, 4, 10, 2, '#0f3d20'],
+      [-4, -6, 12, 2, '#22c55e'],
+      [-2, -8, 8, 2, '#4ade80'],
+    ];
+    for (const [dx, dy, w, h, col] of fronds) {
+      tCtx.fillStyle = col;
+      tCtx.fillRect(dx, dy, w, h);
+    }
+  });
 }
 
 function drawRivieraVilla(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -2740,20 +2821,20 @@ function drawFlemishBarn(ctx: CanvasRenderingContext2D, x: number, y: number) {
 }
 
 function drawHayBale(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Rounded golden 16-bit hay bale roll with spiral shadow
-  ctx.fillStyle = '#713f12';
-  ctx.fillRect(rx, ry + 2, 12, 8);
-  ctx.fillRect(rx + 2, ry, 8, 10);
-  ctx.fillStyle = '#ca8a04';
-  ctx.fillRect(rx + 2, ry + 2, 8, 6);
-  ctx.fillStyle = '#eab308';
-  ctx.fillRect(rx + 2, ry, 8, 4);
-  ctx.fillStyle = '#fef08a';
-  ctx.fillRect(rx + 2, ry, 4, 2);
-  ctx.fillStyle = '#854d0e';
-  ctx.fillRect(rx + 4, ry + 4, 4, 2);
+  drawCachedRoadsideProp(ctx, 'hayBale', x, y, -4, -4, 24, 20, (tCtx) => {
+    // Rounded golden 16-bit hay bale roll with spiral shadow
+    tCtx.fillStyle = '#713f12';
+    tCtx.fillRect(0, 2, 12, 8);
+    tCtx.fillRect(2, 0, 8, 10);
+    tCtx.fillStyle = '#ca8a04';
+    tCtx.fillRect(2, 2, 8, 6);
+    tCtx.fillStyle = '#eab308';
+    tCtx.fillRect(2, 0, 8, 4);
+    tCtx.fillStyle = '#fef08a';
+    tCtx.fillRect(2, 0, 4, 2);
+    tCtx.fillStyle = '#854d0e';
+    tCtx.fillRect(4, 4, 4, 2);
+  });
 }
 
 function drawAlpineChalet(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -2769,16 +2850,16 @@ function drawAlpineChalet(ctx: CanvasRenderingContext2D, x: number, y: number) {
 }
 
 function drawPixelPineTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  ctx.fillStyle = '#452411';
-  ctx.fillRect(rx + 5, ry + 16, 4, 10);
-  ctx.fillStyle = '#78350f';
-  ctx.fillRect(rx + 5, ry + 16, 2, 10);
-  const pal = { deep: '#082f1b', mid: '#14532d', sun: '#227a3e', hi: '#45a358' };
-  drawPixelFoliageCluster(ctx, rx + 7, ry + 13, 6, 4, pal, 2);
-  drawPixelFoliageCluster(ctx, rx + 7, ry + 7, 5, 4, pal, 4);
-  drawPixelFoliageCluster(ctx, rx + 7, ry + 2, 3, 3, pal, 6);
+  drawCachedRoadsideProp(ctx, 'pixelPineTree', x, y, -6, -6, 28, 38, (tCtx) => {
+    tCtx.fillStyle = '#452411';
+    tCtx.fillRect(5, 16, 4, 10);
+    tCtx.fillStyle = '#78350f';
+    tCtx.fillRect(5, 16, 2, 10);
+    const pal = { deep: '#082f1b', mid: '#14532d', sun: '#227a3e', hi: '#45a358' };
+    drawPixelFoliageCluster(tCtx, 7, 13, 6, 4, pal, 2);
+    drawPixelFoliageCluster(tCtx, 7, 7, 5, 4, pal, 4);
+    drawPixelFoliageCluster(tCtx, 7, 2, 3, 3, pal, 6);
+  });
 }
 
 function drawPixelCow(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -2801,48 +2882,50 @@ function drawPixelCow(ctx: CanvasRenderingContext2D, x: number, y: number) {
 }
 
 function drawJapaneseMaple(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Slender dark-barked momiji trunk with upper branches
-  ctx.fillStyle = '#361a0e';
-  ctx.fillRect(rx + 6, ry + 14, 4, 14);
-  ctx.fillStyle = '#5c311c';
-  ctx.fillRect(rx + 6, ry + 14, 2, 14);
-  ctx.fillStyle = '#361a0e';
-  ctx.fillRect(rx + 4, ry + 12, 4, 2);
-  ctx.fillRect(rx + 8, ry + 11, 4, 2);
-  // Layered sculpted crimson & vermilion autumn maple canopy
-  const pal = { deep: '#7f1d1d', mid: '#b91c1c', sun: '#dc2626', hi: '#f97316' };
-  drawPixelFoliageCluster(ctx, rx + 4, ry + 11, 6, 5, pal, 3);
-  drawPixelFoliageCluster(ctx, rx + 12, ry + 11, 6, 5, pal, 5);
-  drawPixelFoliageCluster(ctx, rx + 8, ry + 5, 7, 5, pal, 7);
+  drawCachedRoadsideProp(ctx, 'japaneseMaple', x, y, -8, -6, 32, 40, (tCtx) => {
+    // Slender dark-barked momiji trunk with upper branches
+    tCtx.fillStyle = '#361a0e';
+    tCtx.fillRect(6, 14, 4, 14);
+    tCtx.fillStyle = '#5c311c';
+    tCtx.fillRect(6, 14, 2, 14);
+    tCtx.fillStyle = '#361a0e';
+    tCtx.fillRect(4, 12, 4, 2);
+    tCtx.fillRect(8, 11, 4, 2);
+    // Layered sculpted crimson & vermilion autumn maple canopy
+    const pal = { deep: '#7f1d1d', mid: '#b91c1c', sun: '#dc2626', hi: '#f97316' };
+    drawPixelFoliageCluster(tCtx, 4, 11, 6, 5, pal, 3);
+    drawPixelFoliageCluster(tCtx, 12, 11, 6, 5, pal, 5);
+    drawPixelFoliageCluster(tCtx, 8, 5, 7, 5, pal, 7);
+  });
 }
 
 function drawGoldenGinkgo(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  ctx.fillStyle = '#472c18';
-  ctx.fillRect(rx + 5, ry + 14, 4, 14);
-  ctx.fillStyle = '#734b2b';
-  ctx.fillRect(rx + 5, ry + 14, 2, 14);
-  // Sculpted autumn golden ginkgo foliage clusters
-  const pal = { deep: '#854d0e', mid: '#ca8a04', sun: '#eab308', hi: '#fef08a' };
-  drawPixelFoliageCluster(ctx, rx + 4, ry + 11, 5, 5, pal, 2);
-  drawPixelFoliageCluster(ctx, rx + 10, ry + 11, 5, 5, pal, 4);
-  drawPixelFoliageCluster(ctx, rx + 7, ry + 4, 6, 5, pal, 6);
+  drawCachedRoadsideProp(ctx, 'goldenGinkgo', x, y, -8, -6, 30, 40, (tCtx) => {
+    tCtx.fillStyle = '#472c18';
+    tCtx.fillRect(5, 14, 4, 14);
+    tCtx.fillStyle = '#734b2b';
+    tCtx.fillRect(5, 14, 2, 14);
+    // Sculpted autumn golden ginkgo foliage clusters
+    const pal = { deep: '#854d0e', mid: '#ca8a04', sun: '#eab308', hi: '#fef08a' };
+    drawPixelFoliageCluster(tCtx, 4, 11, 5, 5, pal, 2);
+    drawPixelFoliageCluster(tCtx, 10, 11, 5, 5, pal, 4);
+    drawPixelFoliageCluster(tCtx, 7, 4, 6, 5, pal, 6);
+  });
 }
 
 function drawJapaneseTorii(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Vermilion pillars
-  ctx.fillStyle = '#dc2626';
-  ctx.fillRect(x + 3, y + 6, 3, 18);
-  ctx.fillRect(x + 16, y + 6, 3, 18);
-  // Lower beam (nuki)
-  ctx.fillRect(x + 1, y + 10, 20, 3);
-  // Upper lintel (kasagi) with dark slate top
-  ctx.fillRect(x - 1, y + 4, 24, 3);
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(x - 2, y + 2, 26, 2);
+  drawCachedRoadsideProp(ctx, 'japaneseTorii', x, y, -4, -4, 32, 32, (tCtx) => {
+    // Vermilion pillars
+    tCtx.fillStyle = '#dc2626';
+    tCtx.fillRect(3, 6, 3, 18);
+    tCtx.fillRect(16, 6, 3, 18);
+    // Lower beam (nuki)
+    tCtx.fillRect(1, 10, 20, 3);
+    // Upper lintel (kasagi) with dark slate top
+    tCtx.fillRect(-1, 4, 24, 3);
+    tCtx.fillStyle = '#1e293b';
+    tCtx.fillRect(-2, 2, 26, 2);
+  });
 }
 
 function drawJapaneseFarmhouse(ctx: CanvasRenderingContext2D, x: number, y: number) {
@@ -2994,78 +3077,84 @@ function drawKoreanHanokPavilion(ctx: CanvasRenderingContext2D, x: number, y: nu
 }
 
 function drawKoreanRedPine(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Sinuous twisting red-brown trunk (Sonamu)
-  ctx.fillStyle = '#78350f';
-  ctx.beginPath();
-  ctx.moveTo(x + 8, y + 36);
-  ctx.quadraticCurveTo(x + 4, y + 24, x + 11, y + 14);
-  ctx.lineTo(x + 14, y + 14);
-  ctx.quadraticCurveTo(x + 8, y + 24, x + 12, y + 36);
-  ctx.closePath();
-  ctx.fill();
+  drawCachedRoadsideProp(ctx, 'koreanRedPine', x, y, -8, -4, 42, 44, (tCtx) => {
+    // Sinuous twisting red-brown trunk (Sonamu)
+    tCtx.fillStyle = '#78350f';
+    tCtx.beginPath();
+    tCtx.moveTo(8, 36);
+    tCtx.quadraticCurveTo(4, 24, 11, 14);
+    tCtx.lineTo(14, 14);
+    tCtx.quadraticCurveTo(8, 24, 12, 36);
+    tCtx.closePath();
+    tCtx.fill();
 
-  ctx.fillStyle = '#9a3412';
-  ctx.fillRect(x + 7, y + 22, 3, 8);
+    tCtx.fillStyle = '#9a3412';
+    tCtx.fillRect(7, 22, 3, 8);
 
-  // Horizontal cloud-like pads of deep dark-green pine needles
-  ctx.fillStyle = '#14532d';
-  ctx.fillRect(x + 2, y + 6, 20, 5);
-  ctx.fillStyle = '#166534';
-  ctx.fillRect(x + 5, y + 3, 14, 4);
+    // Horizontal cloud-like pads of deep dark-green pine needles
+    tCtx.fillStyle = '#14532d';
+    tCtx.fillRect(2, 6, 20, 5);
+    tCtx.fillStyle = '#166534';
+    tCtx.fillRect(5, 3, 14, 4);
 
-  ctx.fillStyle = '#14532d';
-  ctx.fillRect(x + 12, y + 14, 16, 5);
-  ctx.fillStyle = '#166534';
-  ctx.fillRect(x + 14, y + 12, 12, 3);
+    tCtx.fillStyle = '#14532d';
+    tCtx.fillRect(12, 14, 16, 5);
+    tCtx.fillStyle = '#166534';
+    tCtx.fillRect(14, 12, 12, 3);
 
-  ctx.fillStyle = '#14532d';
-  ctx.fillRect(x - 4, y + 18, 14, 4);
-  ctx.fillStyle = '#166534';
-  ctx.fillRect(x - 2, y + 16, 10, 3);
+    tCtx.fillStyle = '#14532d';
+    tCtx.fillRect(-4, 18, 14, 4);
+    tCtx.fillStyle = '#166534';
+    tCtx.fillRect(-2, 16, 10, 3);
+  });
 }
 
 function drawCamelliaBush(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Dongbaek flower bush of Geoje & Gyeongnam
-  ctx.fillStyle = '#14532d';
-  ctx.beginPath();
-  ctx.ellipse(x + 10, y + 8, 12, 8, 0, 0, Math.PI * 2);
-  ctx.fill();
+  drawCachedRoadsideProp(ctx, 'camelliaBush', x, y, -6, -4, 32, 24, (tCtx) => {
+    // Dongbaek flower bush of Geoje & Gyeongnam
+    tCtx.fillStyle = '#14532d';
+    tCtx.beginPath();
+    tCtx.ellipse(10, 8, 12, 8, 0, 0, Math.PI * 2);
+    tCtx.fill();
 
-  ctx.fillStyle = '#166534';
-  ctx.beginPath();
-  ctx.ellipse(x + 9, y + 6, 9, 6, 0, 0, Math.PI * 2);
-  ctx.fill();
+    tCtx.fillStyle = '#166534';
+    tCtx.beginPath();
+    tCtx.ellipse(9, 6, 9, 6, 0, 0, Math.PI * 2);
+    tCtx.fill();
 
-  const blossoms = [
-    [x + 4, y + 4],
-    [x + 12, y + 3],
-    [x + 8, y + 8],
-    [x + 15, y + 7],
-    [x + 5, y + 10],
-  ];
-  for (const [bx, by] of blossoms) {
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(bx, by, 3, 3);
-    ctx.fillStyle = '#ef4444';
-    ctx.fillRect(bx + 1, by + 1, 2, 2);
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(bx + 1, by + 1, 1, 1);
-  }
+    const blossoms = [
+      [4, 4],
+      [12, 3],
+      [8, 8],
+      [15, 7],
+      [5, 10],
+    ];
+    for (const [bx, by] of blossoms) {
+      tCtx.fillStyle = '#dc2626';
+      tCtx.fillRect(bx, by, 3, 3);
+      tCtx.fillStyle = '#ef4444';
+      tCtx.fillRect(bx + 1, by + 1, 2, 2);
+      tCtx.fillStyle = '#facc15';
+      tCtx.fillRect(bx + 1, by + 1, 1, 1);
+    }
+  });
 }
 
 function drawStoneFortressWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  // Ashlar stone masonry fortress ramparts (Sanseong)
-  ctx.fillStyle = '#475569';
-  ctx.fillRect(x, y + 4, 32, 16);
-  ctx.fillStyle = '#64748b';
-  ctx.fillRect(x + 1, y, 8, 5);
-  ctx.fillRect(x + 13, y, 8, 5);
-  ctx.fillRect(x + 25, y, 7, 5);
-  ctx.fillStyle = '#94a3b8';
-  ctx.fillRect(x + 2, y + 6, 12, 4);
-  ctx.fillRect(x + 16, y + 6, 14, 4);
-  ctx.fillRect(x + 4, y + 12, 13, 4);
-  ctx.fillRect(x + 19, y + 12, 11, 4);
+  drawCachedRoadsideProp(ctx, 'stoneFortressWall', x, y, -4, -4, 40, 28, (tCtx) => {
+    // Ashlar stone masonry fortress ramparts (Sanseong)
+    tCtx.fillStyle = '#475569';
+    tCtx.fillRect(0, 4, 32, 16);
+    tCtx.fillStyle = '#64748b';
+    tCtx.fillRect(1, 0, 8, 5);
+    tCtx.fillRect(13, 0, 8, 5);
+    tCtx.fillRect(25, 0, 7, 5);
+    tCtx.fillStyle = '#94a3b8';
+    tCtx.fillRect(2, 6, 12, 4);
+    tCtx.fillRect(16, 6, 14, 4);
+    tCtx.fillRect(4, 12, 13, 4);
+    tCtx.fillRect(19, 12, 11, 4);
+  });
 }
 
 /**
@@ -3164,7 +3253,7 @@ function drawRoadSurfaceTexture(
     const endD = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
     for (let d = startD; d <= endD; d += cobbleStepMeters) {
-      const sx = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+      const sx = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
       if (sx < -20 || sx > width + 20) continue;
       const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
       const yCenter = getRoadCenterY(realD);
@@ -3194,7 +3283,7 @@ function drawRoadSurfaceTexture(
     const endD = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
     for (let d = startD; d <= endD; d += gravelStepMeters) {
-      const sx = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+      const sx = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
       if (sx < -20 || sx > width + 20) continue;
       const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
       const yCenter = getRoadCenterY(realD);
@@ -3624,22 +3713,32 @@ function drawRoadsideKmPost(
   bandColor: string,
   topCap: boolean = false
 ) {
-  const rx = Math.round(x);
-  const ry = Math.round(roadTopY - 4);
-  drawGroundContactShadow(ctx, rx + 2, ry, 8, 3);
-  // Dark outline + shaded side bevel + crisp white stone body
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(rx - 1, ry - 11, 6, 11);
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(rx, ry - 10, 3, 9);
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillRect(rx + 3, ry - 10, 1, 9);
-  ctx.fillStyle = bandColor;
-  if (topCap) {
-    ctx.fillRect(rx, ry - 10, 4, 3);
-  } else {
-    ctx.fillRect(rx, ry - 7, 4, 3);
-  }
+  drawCachedRoadsideProp(
+    ctx,
+    `kmPost:${bandColor}:${topCap ? 1 : 0}`,
+    x,
+    roadTopY - 4,
+    -6,
+    -14,
+    18,
+    20,
+    (tCtx) => {
+      drawGroundContactShadow(tCtx, 2, 0, 8, 3);
+      // Dark outline + shaded side bevel + crisp white stone body
+      tCtx.fillStyle = '#1e293b';
+      tCtx.fillRect(-1, -11, 6, 11);
+      tCtx.fillStyle = '#f8fafc';
+      tCtx.fillRect(0, -10, 3, 9);
+      tCtx.fillStyle = '#cbd5e1';
+      tCtx.fillRect(3, -10, 1, 9);
+      tCtx.fillStyle = bandColor;
+      if (topCap) {
+        tCtx.fillRect(0, -10, 4, 3);
+      } else {
+        tCtx.fillRect(0, -7, 4, 3);
+      }
+    }
+  );
 }
 
 function drawThematicVergeProps(
@@ -3661,14 +3760,14 @@ function drawThematicVergeProps(
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
+    const vergeAnchorY = roadTopY - upperVergeHeight * 0.72;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
     const bandCol = theme === 'coastal' ? '#0284c7' : theme === 'roubaix' ? '#facc15' : '#ef4444';
@@ -3709,14 +3808,14 @@ function drawKyushuRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
+    const vergeAnchorY = roadTopY - upperVergeHeight * 0.72;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
     if (seed % 2 === 0) {
@@ -3767,14 +3866,14 @@ function drawGyeongnamRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
+    const vergeAnchorY = roadTopY - upperVergeHeight * 0.72;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
     drawRoadsideKmPost(ctx, screenX, roadTopY, '#0284c7', false);
@@ -3798,44 +3897,44 @@ function drawGyeongnamRoadsideProps(
 }
 
 function drawCroatiaDryStoneWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  drawGroundContactShadow(ctx, rx + 16, ry + 11, 34, 4);
-  ctx.fillStyle = '#44403c';
-  ctx.fillRect(rx - 1, ry, 34, 11);
-  ctx.fillStyle = '#78716c';
-  ctx.fillRect(rx, ry + 1, 32, 9);
-  ctx.fillStyle = '#a8a29e';
-  ctx.fillRect(rx + 1, ry + 1, 8, 3);
-  ctx.fillRect(rx + 11, ry + 1, 9, 3);
-  ctx.fillRect(rx + 22, ry + 1, 9, 3);
-  ctx.fillStyle = '#e7e5e4';
-  ctx.fillRect(rx + 2, ry + 1, 6, 1);
-  ctx.fillRect(rx + 12, ry + 1, 7, 1);
-  ctx.fillStyle = '#d6d3d1';
-  ctx.fillRect(rx + 4, ry + 5, 9, 3);
-  ctx.fillRect(rx + 15, ry + 5, 10, 3);
+  drawCachedRoadsideProp(ctx, 'croatiaDryStoneWall', x, y, -6, -4, 46, 22, (tCtx) => {
+    drawGroundContactShadow(tCtx, 16, 11, 34, 4);
+    tCtx.fillStyle = '#44403c';
+    tCtx.fillRect(-1, 0, 34, 11);
+    tCtx.fillStyle = '#78716c';
+    tCtx.fillRect(0, 1, 32, 9);
+    tCtx.fillStyle = '#a8a29e';
+    tCtx.fillRect(1, 1, 8, 3);
+    tCtx.fillRect(11, 1, 9, 3);
+    tCtx.fillRect(22, 1, 9, 3);
+    tCtx.fillStyle = '#e7e5e4';
+    tCtx.fillRect(2, 1, 6, 1);
+    tCtx.fillRect(12, 1, 7, 1);
+    tCtx.fillStyle = '#d6d3d1';
+    tCtx.fillRect(4, 5, 9, 3);
+    tCtx.fillRect(15, 5, 10, 3);
+  });
 }
 
 function drawMediterraneanOliveTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  drawGroundContactShadow(ctx, rx + 12, ry + 26, 20, 5);
-  // Gnarled sunlit-left / shaded-right olive trunk with forked branches
-  ctx.fillStyle = '#292524';
-  ctx.fillRect(rx + 8, ry + 14, 6, 12);
-  ctx.fillStyle = '#57534e';
-  ctx.fillRect(rx + 8, ry + 14, 4, 12);
-  ctx.fillStyle = '#877f76';
-  ctx.fillRect(rx + 8, ry + 14, 2, 10);
-  ctx.fillStyle = '#44403c';
-  ctx.fillRect(rx + 6, ry + 12, 4, 2);
-  ctx.fillRect(rx + 12, ry + 12, 4, 2);
-  // Sculpted silvery-olive multi-lobe Mediterranean crown
-  const pal = { deep: '#2b4214', mid: '#48681f', sun: '#6b8f30', hi: '#a3b86c' };
-  drawPixelFoliageCluster(ctx, rx + 6, ry + 9, 6, 5, pal, 2);
-  drawPixelFoliageCluster(ctx, rx + 16, ry + 10, 6, 5, pal, 5);
-  drawPixelFoliageCluster(ctx, rx + 11, ry + 5, 7, 5, pal, 9);
+  drawCachedRoadsideProp(ctx, 'mediterraneanOliveTree', x, y, -8, -6, 38, 40, (tCtx) => {
+    drawGroundContactShadow(tCtx, 12, 26, 20, 5);
+    // Gnarled sunlit-left / shaded-right olive trunk with forked branches
+    tCtx.fillStyle = '#292524';
+    tCtx.fillRect(8, 14, 6, 12);
+    tCtx.fillStyle = '#57534e';
+    tCtx.fillRect(8, 14, 4, 12);
+    tCtx.fillStyle = '#877f76';
+    tCtx.fillRect(8, 14, 2, 10);
+    tCtx.fillStyle = '#44403c';
+    tCtx.fillRect(6, 12, 4, 2);
+    tCtx.fillRect(12, 12, 4, 2);
+    // Sculpted silvery-olive multi-lobe Mediterranean crown
+    const pal = { deep: '#2b4214', mid: '#48681f', sun: '#6b8f30', hi: '#a3b86c' };
+    drawPixelFoliageCluster(tCtx, 6, 9, 6, 5, pal, 2);
+    drawPixelFoliageCluster(tCtx, 16, 10, 6, 5, pal, 5);
+    drawPixelFoliageCluster(tCtx, 11, 5, 7, 5, pal, 9);
+  });
 }
 
 function drawCroatiaRoadsideProps(
@@ -3856,14 +3955,14 @@ function drawCroatiaRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
+    const vergeAnchorY = roadTopY - upperVergeHeight * 0.72;
     const slope = (getRoadCenterY(realD + 30 / pixelsPerMeter) - yCenter) / 30;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
@@ -3889,83 +3988,83 @@ function drawCroatiaRoadsideProps(
 }
 
 function drawBambooCluster(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  drawGroundContactShadow(ctx, rx + 8, ry + 34, 18, 4);
-  const stalks = [
-    { dx: 0, h: 30, col: '#15803d', hi: '#4ade80', sh: '#064e3b' },
-    { dx: 6, h: 34, col: '#166534', hi: '#22c55e', sh: '#052e16' },
-    { dx: 12, h: 27, col: '#15803d', hi: '#4ade80', sh: '#064e3b' },
-  ];
-  for (const st of stalks) {
-    ctx.fillStyle = st.sh;
-    ctx.fillRect(rx + st.dx - 1, ry + (34 - st.h), 5, st.h);
-    ctx.fillStyle = st.col;
-    ctx.fillRect(rx + st.dx, ry + (34 - st.h), 3, st.h);
-    ctx.fillStyle = st.hi;
-    ctx.fillRect(rx + st.dx, ry + (34 - st.h), 1, st.h);
-    ctx.fillStyle = '#052e16';
-    for (let ny = ry + (34 - st.h) + 6; ny < ry + 32; ny += 7) {
-      ctx.fillRect(rx + st.dx, ny, 3, 1);
+  drawCachedRoadsideProp(ctx, 'bambooCluster', x, y, -8, -4, 32, 44, (tCtx) => {
+    drawGroundContactShadow(tCtx, 8, 34, 18, 4);
+    const stalks = [
+      { dx: 0, h: 30, col: '#15803d', hi: '#4ade80', sh: '#064e3b' },
+      { dx: 6, h: 34, col: '#166534', hi: '#22c55e', sh: '#052e16' },
+      { dx: 12, h: 27, col: '#15803d', hi: '#4ade80', sh: '#064e3b' },
+    ];
+    for (const st of stalks) {
+      tCtx.fillStyle = st.sh;
+      tCtx.fillRect(st.dx - 1, 34 - st.h, 5, st.h);
+      tCtx.fillStyle = st.col;
+      tCtx.fillRect(st.dx, 34 - st.h, 3, st.h);
+      tCtx.fillStyle = st.hi;
+      tCtx.fillRect(st.dx, 34 - st.h, 1, st.h);
+      tCtx.fillStyle = '#052e16';
+      for (let ny = 34 - st.h + 6; ny < 32; ny += 7) {
+        tCtx.fillRect(st.dx, ny, 3, 1);
+      }
     }
-  }
-  ctx.fillStyle = '#14532d';
-  ctx.fillRect(rx - 4, ry + 4, 10, 5);
-  ctx.fillRect(rx + 4, ry + 1, 11, 5);
-  ctx.fillRect(rx + 10, ry + 8, 9, 5);
-  ctx.fillStyle = '#22c55e';
-  ctx.fillRect(rx - 3, ry + 3, 8, 4);
-  ctx.fillRect(rx + 5, ry, 9, 4);
-  ctx.fillRect(rx + 11, ry + 7, 7, 4);
-  ctx.fillStyle = '#86efac';
-  ctx.fillRect(rx - 1, ry + 3, 4, 2);
-  ctx.fillRect(rx + 6, ry, 5, 2);
+    tCtx.fillStyle = '#14532d';
+    tCtx.fillRect(-4, 4, 10, 5);
+    tCtx.fillRect(4, 1, 11, 5);
+    tCtx.fillRect(10, 8, 9, 5);
+    tCtx.fillStyle = '#22c55e';
+    tCtx.fillRect(-3, 3, 8, 4);
+    tCtx.fillRect(5, 0, 9, 4);
+    tCtx.fillRect(11, 7, 7, 4);
+    tCtx.fillStyle = '#86efac';
+    tCtx.fillRect(-1, 3, 4, 2);
+    tCtx.fillRect(6, 0, 5, 2);
+  });
 }
 
 function drawHuiGardenWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  drawGroundContactShadow(ctx, rx + 14, ry + 14, 32, 4);
-  ctx.fillStyle = '#334155';
-  ctx.fillRect(rx - 1, ry + 2, 30, 12);
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(rx, ry + 3, 28, 10);
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillRect(rx, ry + 10, 28, 3);
-  // Stepped horse-head tile coping (matouqiang)
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(rx - 2, ry + 2, 11, 2);
-  ctx.fillRect(rx + 8, ry, 12, 3);
-  ctx.fillRect(rx + 19, ry + 2, 11, 2);
-  ctx.fillStyle = '#475569';
-  ctx.fillRect(rx + 9, ry, 10, 1);
-  // Decorative circular moon-window lattice
-  ctx.fillStyle = '#334155';
-  ctx.fillRect(rx + 12, ry + 5, 4, 4);
-  ctx.fillStyle = '#15803d';
-  ctx.fillRect(rx + 13, ry + 6, 2, 2);
+  drawCachedRoadsideProp(ctx, 'huiGardenWall', x, y, -6, -4, 42, 24, (tCtx) => {
+    drawGroundContactShadow(tCtx, 14, 14, 32, 4);
+    tCtx.fillStyle = '#334155';
+    tCtx.fillRect(-1, 2, 30, 12);
+    tCtx.fillStyle = '#f8fafc';
+    tCtx.fillRect(0, 3, 28, 10);
+    tCtx.fillStyle = '#cbd5e1';
+    tCtx.fillRect(0, 10, 28, 3);
+    // Stepped horse-head tile coping (matouqiang)
+    tCtx.fillStyle = '#1e293b';
+    tCtx.fillRect(-2, 2, 11, 2);
+    tCtx.fillRect(8, 0, 12, 3);
+    tCtx.fillRect(19, 2, 11, 2);
+    tCtx.fillStyle = '#475569';
+    tCtx.fillRect(9, 0, 10, 1);
+    // Decorative circular moon-window lattice
+    tCtx.fillStyle = '#334155';
+    tCtx.fillRect(12, 5, 4, 4);
+    tCtx.fillStyle = '#15803d';
+    tCtx.fillRect(13, 6, 2, 2);
+  });
 }
 
 function drawChineseLanternPost(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  drawGroundContactShadow(ctx, rx + 6, ry + 25, 12, 4);
-  ctx.fillStyle = '#290f02';
-  ctx.fillRect(rx + 3, ry + 1, 5, 24);
-  ctx.fillStyle = '#5c2408';
-  ctx.fillRect(rx + 4, ry + 2, 3, 22);
-  ctx.fillRect(rx + 4, ry + 2, 11, 2);
-  // Lantern glow body
-  ctx.fillStyle = '#991b1b';
-  ctx.fillRect(rx + 9, ry + 5, 9, 8);
-  ctx.fillStyle = '#dc2626';
-  ctx.fillRect(rx + 10, ry + 5, 7, 8);
-  ctx.fillStyle = '#f87171';
-  ctx.fillRect(rx + 11, ry + 6, 3, 5);
-  ctx.fillStyle = '#facc15';
-  ctx.fillRect(rx + 11, ry + 4, 5, 1);
-  ctx.fillRect(rx + 11, ry + 13, 5, 1);
-  ctx.fillRect(rx + 13, ry + 14, 1, 3);
+  drawCachedRoadsideProp(ctx, 'chineseLanternPost', x, y, -4, -4, 26, 36, (tCtx) => {
+    drawGroundContactShadow(tCtx, 6, 25, 12, 4);
+    tCtx.fillStyle = '#290f02';
+    tCtx.fillRect(3, 1, 5, 24);
+    tCtx.fillStyle = '#5c2408';
+    tCtx.fillRect(4, 2, 3, 22);
+    tCtx.fillRect(4, 2, 11, 2);
+    // Lantern glow body
+    tCtx.fillStyle = '#991b1b';
+    tCtx.fillRect(9, 5, 9, 8);
+    tCtx.fillStyle = '#dc2626';
+    tCtx.fillRect(10, 5, 7, 8);
+    tCtx.fillStyle = '#f87171';
+    tCtx.fillRect(11, 6, 3, 5);
+    tCtx.fillStyle = '#facc15';
+    tCtx.fillRect(11, 4, 5, 1);
+    tCtx.fillRect(11, 13, 5, 1);
+    tCtx.fillRect(13, 14, 1, 3);
+  });
 }
 
 function drawPoyangRoadsideProps(
@@ -3986,14 +4085,14 @@ function drawPoyangRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 60) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.72);
+    const vergeAnchorY = roadTopY - upperVergeHeight * 0.72;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
     drawRoadsideKmPost(ctx, screenX, roadTopY, seed % 2 === 0 ? '#dc2626' : '#f59e0b', false);
@@ -4018,111 +4117,111 @@ function drawPoyangRoadsideProps(
 }
 
 function drawPolishBirchTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Painterly multi-lobe 16-bit Polish silver birch (~42x62px)
-  drawGroundContactShadow(ctx, rx + 21, ry + 62, 30, 6);
-  // Tapered white-barked trunk with subtle shaded right side & birch lenticels
-  ctx.fillStyle = '#475569';
-  ctx.fillRect(rx + 18, ry + 26, 6, 36);
-  ctx.fillStyle = '#f1f5f9';
-  ctx.fillRect(rx + 18, ry + 26, 4, 36);
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillRect(rx + 22, ry + 28, 2, 34);
-  ctx.fillStyle = '#334155';
-  ctx.fillRect(rx + 18, ry + 32, 4, 2);
-  ctx.fillRect(rx + 20, ry + 40, 4, 2);
-  ctx.fillRect(rx + 18, ry + 48, 4, 2);
-  ctx.fillRect(rx + 19, ry + 56, 3, 2);
-  // Subtle branching forks into the airy crown
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillRect(rx + 14, ry + 24, 4, 2);
-  ctx.fillRect(rx + 24, ry + 22, 4, 2);
+  drawCachedRoadsideProp(ctx, 'polishBirchTree', x, y, -6, -4, 54, 74, (tCtx) => {
+    // Painterly multi-lobe 16-bit Polish silver birch (~42x62px)
+    drawGroundContactShadow(tCtx, 21, 62, 30, 6);
+    // Tapered white-barked trunk with subtle shaded right side & birch lenticels
+    tCtx.fillStyle = '#475569';
+    tCtx.fillRect(18, 26, 6, 36);
+    tCtx.fillStyle = '#f1f5f9';
+    tCtx.fillRect(18, 26, 4, 36);
+    tCtx.fillStyle = '#cbd5e1';
+    tCtx.fillRect(22, 28, 2, 34);
+    tCtx.fillStyle = '#334155';
+    tCtx.fillRect(18, 32, 4, 2);
+    tCtx.fillRect(20, 40, 4, 2);
+    tCtx.fillRect(18, 48, 4, 2);
+    tCtx.fillRect(19, 56, 3, 2);
+    // Subtle branching forks into the airy crown
+    tCtx.fillStyle = '#cbd5e1';
+    tCtx.fillRect(14, 24, 4, 2);
+    tCtx.fillRect(24, 22, 4, 2);
 
-  const pal = { deep: '#164720', mid: '#267330', sun: '#47a343', hi: '#82cc5e' };
-  drawPixelFoliageCluster(ctx, rx + 11, ry + 20, 9, 8, pal, 1);
-  drawPixelFoliageCluster(ctx, rx + 30, ry + 21, 9, 8, pal, 4);
-  drawPixelFoliageCluster(ctx, rx + 21, ry + 18, 11, 9, pal, 7);
-  drawPixelFoliageCluster(ctx, rx + 16, ry + 9, 9, 7, pal, 11);
-  drawPixelFoliageCluster(ctx, rx + 26, ry + 11, 8, 6, pal, 13);
+    const pal = { deep: '#164720', mid: '#267330', sun: '#47a343', hi: '#82cc5e' };
+    drawPixelFoliageCluster(tCtx, 11, 20, 9, 8, pal, 1);
+    drawPixelFoliageCluster(tCtx, 30, 21, 9, 8, pal, 4);
+    drawPixelFoliageCluster(tCtx, 21, 18, 11, 9, pal, 7);
+    drawPixelFoliageCluster(tCtx, 16, 9, 9, 7, pal, 11);
+    drawPixelFoliageCluster(tCtx, 26, 11, 8, 6, pal, 13);
+  });
 }
 
 function drawWoodenPastureFence(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  drawGroundContactShadow(ctx, rx + 22, ry + 17, 46, 5);
-  // Weathered 16-bit split-rail timber fence with sunlit top edges
-  const posts = [rx + 3, rx + 20, rx + 37];
-  for (const px of posts) {
-    ctx.fillStyle = '#2e1a0c';
-    ctx.fillRect(px, ry, 6, 17);
-    ctx.fillStyle = '#6b4223';
-    ctx.fillRect(px, ry + 1, 4, 15);
-    ctx.fillStyle = '#9e6b3f';
-    ctx.fillRect(px, ry + 1, 2, 14);
-  }
-  ctx.fillStyle = '#2e1a0c';
-  ctx.fillRect(rx, ry + 4, 44, 4);
-  ctx.fillRect(rx, ry + 11, 44, 4);
-  ctx.fillStyle = '#7c4d29';
-  ctx.fillRect(rx, ry + 4, 44, 2);
-  ctx.fillRect(rx, ry + 11, 44, 2);
-  ctx.fillStyle = '#b07b4c';
-  ctx.fillRect(rx, ry + 3, 44, 2);
-  ctx.fillRect(rx, ry + 10, 44, 2);
+  drawCachedRoadsideProp(ctx, 'woodenPastureFence', x, y, -6, -4, 56, 28, (tCtx) => {
+    drawGroundContactShadow(tCtx, 22, 17, 46, 5);
+    // Weathered 16-bit split-rail timber fence with sunlit top edges
+    const posts = [3, 20, 37];
+    for (const px of posts) {
+      tCtx.fillStyle = '#2e1a0c';
+      tCtx.fillRect(px, 0, 6, 17);
+      tCtx.fillStyle = '#6b4223';
+      tCtx.fillRect(px, 1, 4, 15);
+      tCtx.fillStyle = '#9e6b3f';
+      tCtx.fillRect(px, 1, 2, 14);
+    }
+    tCtx.fillStyle = '#2e1a0c';
+    tCtx.fillRect(0, 4, 44, 4);
+    tCtx.fillRect(0, 11, 44, 4);
+    tCtx.fillStyle = '#7c4d29';
+    tCtx.fillRect(0, 4, 44, 2);
+    tCtx.fillRect(0, 11, 44, 2);
+    tCtx.fillStyle = '#b07b4c';
+    tCtx.fillRect(0, 3, 44, 2);
+    tCtx.fillRect(0, 10, 44, 2);
+  });
 }
 
 function drawCarpathianSpruce(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Sculpted painterly 16-bit conifer with feathered drooping boughs (no flat rectangular slabs!)
-  drawGroundContactShadow(ctx, rx + 18, ry + 60, 28, 6);
-  ctx.fillStyle = '#2e1a0c';
-  ctx.fillRect(rx + 15, ry + 44, 6, 16);
-  ctx.fillStyle = '#5c3419';
-  ctx.fillRect(rx + 15, ry + 44, 4, 16);
-  ctx.fillStyle = '#85512c';
-  ctx.fillRect(rx + 15, ry + 44, 2, 14);
+  drawCachedRoadsideProp(ctx, 'carpathianSpruce', x, y, -6, -4, 48, 72, (tCtx) => {
+    // Sculpted painterly 16-bit conifer with feathered drooping boughs (no flat rectangular slabs!)
+    drawGroundContactShadow(tCtx, 18, 60, 28, 6);
+    tCtx.fillStyle = '#2e1a0c';
+    tCtx.fillRect(15, 44, 6, 16);
+    tCtx.fillStyle = '#5c3419';
+    tCtx.fillRect(15, 44, 4, 16);
+    tCtx.fillStyle = '#85512c';
+    tCtx.fillRect(15, 44, 2, 14);
 
-  const pal = { deep: '#0b2d1b', mid: '#174f2f', sun: '#287542', hi: '#469958' };
-  drawPixelFoliageCluster(ctx, rx + 11, ry + 41, 8, 5, pal, 2);
-  drawPixelFoliageCluster(ctx, rx + 25, ry + 41, 8, 5, pal, 5);
-  drawPixelFoliageCluster(ctx, rx + 18, ry + 38, 10, 6, pal, 7);
-  drawPixelFoliageCluster(ctx, rx + 13, ry + 29, 7, 5, pal, 9);
-  drawPixelFoliageCluster(ctx, rx + 23, ry + 29, 7, 5, pal, 11);
-  drawPixelFoliageCluster(ctx, rx + 18, ry + 25, 8, 5, pal, 13);
-  drawPixelFoliageCluster(ctx, rx + 18, ry + 15, 7, 5, pal, 15);
-  drawPixelFoliageCluster(ctx, rx + 18, ry + 7, 4, 4, pal, 17);
-  ctx.fillStyle = pal.sun;
-  ctx.fillRect(rx + 17, ry, 2, 6);
+    const pal = { deep: '#0b2d1b', mid: '#174f2f', sun: '#287542', hi: '#469958' };
+    drawPixelFoliageCluster(tCtx, 11, 41, 8, 5, pal, 2);
+    drawPixelFoliageCluster(tCtx, 25, 41, 8, 5, pal, 5);
+    drawPixelFoliageCluster(tCtx, 18, 38, 10, 6, pal, 7);
+    drawPixelFoliageCluster(tCtx, 13, 29, 7, 5, pal, 9);
+    drawPixelFoliageCluster(tCtx, 23, 29, 7, 5, pal, 11);
+    drawPixelFoliageCluster(tCtx, 18, 25, 8, 5, pal, 13);
+    drawPixelFoliageCluster(tCtx, 18, 15, 7, 5, pal, 15);
+    drawPixelFoliageCluster(tCtx, 18, 7, 4, 4, pal, 17);
+    tCtx.fillStyle = pal.sun;
+    tCtx.fillRect(17, 0, 2, 6);
+  });
 }
 
 function drawNordicMossyGraniteBoulder(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Mossy grey Nordic granite boulder & olive moss cushion matching bottom of mid-nordic.png
-  drawGroundContactShadow(ctx, rx + 13, ry + 13, 28, 4);
-  // Olive moss cushion around stone base
-  ctx.fillStyle = '#3d350f';
-  ctx.fillRect(rx - 1, ry + 10, 26, 4);
-  ctx.fillStyle = '#666e22';
-  ctx.fillRect(rx, ry + 8, 24, 4);
-  ctx.fillStyle = '#788128';
-  ctx.fillRect(rx + 1, ry + 7, 8, 2);
-  ctx.fillRect(rx + 17, ry + 8, 6, 2);
+  drawCachedRoadsideProp(ctx, 'nordicMossyGraniteBoulder', x, y, -6, -4, 38, 24, (tCtx) => {
+    // Mossy grey Nordic granite boulder & olive moss cushion matching bottom of mid-nordic.png
+    drawGroundContactShadow(tCtx, 13, 13, 28, 4);
+    // Olive moss cushion around stone base
+    tCtx.fillStyle = '#3d350f';
+    tCtx.fillRect(-1, 10, 26, 4);
+    tCtx.fillStyle = '#666e22';
+    tCtx.fillRect(0, 8, 24, 4);
+    tCtx.fillStyle = '#788128';
+    tCtx.fillRect(1, 7, 8, 2);
+    tCtx.fillRect(17, 8, 6, 2);
 
-  // Sculpted grey granite boulder
-  ctx.fillStyle = '#2d302e';
-  ctx.fillRect(rx + 3, ry + 5, 18, 7);
-  ctx.fillRect(rx + 6, ry + 2, 11, 5);
-  ctx.fillStyle = '#5a5e5c';
-  ctx.fillRect(rx + 4, ry + 5, 16, 6);
-  ctx.fillRect(rx + 7, ry + 3, 9, 4);
-  ctx.fillStyle = '#7a7e7b';
-  ctx.fillRect(rx + 5, ry + 4, 10, 4);
-  ctx.fillRect(rx + 7, ry + 3, 6, 2);
-  ctx.fillStyle = '#9a9e9a';
-  ctx.fillRect(rx + 7, ry + 3, 4, 2);
+    // Sculpted grey granite boulder
+    tCtx.fillStyle = '#2d302e';
+    tCtx.fillRect(3, 5, 18, 7);
+    tCtx.fillRect(6, 2, 11, 5);
+    tCtx.fillStyle = '#5a5e5c';
+    tCtx.fillRect(4, 5, 16, 6);
+    tCtx.fillRect(7, 3, 9, 4);
+    tCtx.fillStyle = '#7a7e7b';
+    tCtx.fillRect(5, 4, 10, 4);
+    tCtx.fillRect(7, 3, 6, 2);
+    tCtx.fillStyle = '#9a9e9a';
+    tCtx.fillRect(7, 3, 4, 2);
+  });
 }
 
 function drawPolandRoadsideProps(
@@ -4143,14 +4242,14 @@ function drawPolandRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.68);
+    const vergeAnchorY = roadTopY - upperVergeHeight * 0.68;
     const slope = (getRoadCenterY(realD + 36 / pixelsPerMeter) - yCenter) / 36;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
@@ -4181,124 +4280,124 @@ function drawPolandRoadsideProps(
 }
 
 function drawSunflowerCluster(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  drawGroundContactShadow(ctx, rx + 16, ry + 26, 30, 5);
-  // Subtle grassy foliage cushion at stem base
-  ctx.fillStyle = '#204a10';
-  ctx.fillRect(rx + 2, ry + 20, 28, 6);
-  ctx.fillStyle = '#387518';
-  ctx.fillRect(rx + 4, ry + 18, 24, 4);
+  drawCachedRoadsideProp(ctx, 'sunflowerCluster', x, y, -4, -4, 40, 36, (tCtx) => {
+    drawGroundContactShadow(tCtx, 16, 26, 30, 5);
+    // Subtle grassy foliage cushion at stem base
+    tCtx.fillStyle = '#204a10';
+    tCtx.fillRect(2, 20, 28, 6);
+    tCtx.fillStyle = '#387518';
+    tCtx.fillRect(4, 18, 24, 4);
 
-  const blooms = [
-    { dx: 4, dy: 7, h: 19 },
-    { dx: 14, dy: 2, h: 24 },
-    { dx: 24, dy: 9, h: 17 },
-  ];
-  for (const b of blooms) {
-    ctx.fillStyle = '#1f5212';
-    ctx.fillRect(rx + b.dx + 2, ry + b.dy + 8, 2, b.h - 8);
-    ctx.fillStyle = '#489122';
-    ctx.fillRect(rx + b.dx, ry + b.dy + 13, 2, 2);
-    ctx.fillRect(rx + b.dx + 4, ry + b.dy + 15, 2, 2);
-    // Rounded 16-bit golden sunflower bloom (no boxy square!)
-    ctx.fillStyle = '#b45309';
-    ctx.fillRect(rx + b.dx, ry + b.dy + 2, 8, 6);
-    ctx.fillRect(rx + b.dx + 2, ry + b.dy, 4, 10);
-    ctx.fillStyle = '#eab308';
-    ctx.fillRect(rx + b.dx, ry + b.dy + 2, 8, 4);
-    ctx.fillRect(rx + b.dx + 2, ry + b.dy, 4, 8);
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(rx + b.dx + 2, ry + b.dy, 4, 2);
-    ctx.fillStyle = '#451a03';
-    ctx.fillRect(rx + b.dx + 2, ry + b.dy + 2, 4, 4);
-  }
+    const blooms = [
+      { dx: 4, dy: 7, h: 19 },
+      { dx: 14, dy: 2, h: 24 },
+      { dx: 24, dy: 9, h: 17 },
+    ];
+    for (const b of blooms) {
+      tCtx.fillStyle = '#1f5212';
+      tCtx.fillRect(b.dx + 2, b.dy + 8, 2, b.h - 8);
+      tCtx.fillStyle = '#489122';
+      tCtx.fillRect(b.dx, b.dy + 13, 2, 2);
+      tCtx.fillRect(b.dx + 4, b.dy + 15, 2, 2);
+      // Rounded 16-bit golden sunflower bloom (no boxy square!)
+      tCtx.fillStyle = '#b45309';
+      tCtx.fillRect(b.dx, b.dy + 2, 8, 6);
+      tCtx.fillRect(b.dx + 2, b.dy, 4, 10);
+      tCtx.fillStyle = '#eab308';
+      tCtx.fillRect(b.dx, b.dy + 2, 8, 4);
+      tCtx.fillRect(b.dx + 2, b.dy, 4, 8);
+      tCtx.fillStyle = '#fef08a';
+      tCtx.fillRect(b.dx + 2, b.dy, 4, 2);
+      tCtx.fillStyle = '#451a03';
+      tCtx.fillRect(b.dx + 2, b.dy + 2, 4, 4);
+    }
+  });
 }
 
 function drawLavenderRow(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Organic muted wild-herb / Provençal lavender verge clump (NOT a neon purple rectangle!)
-  drawGroundContactShadow(ctx, rx + 18, ry + 17, 36, 5);
-  const basePal = { deep: '#1e4218', mid: '#326324', sun: '#4d8234' };
-  drawPixelFoliageCluster(ctx, rx + 10, ry + 12, 9, 4, basePal, 2);
-  drawPixelFoliageCluster(ctx, rx + 24, ry + 12, 9, 4, basePal, 5);
-  // Delicate feathery muted-lavender flower spikes rising gently out of sage foliage
-  const spikes = [6, 10, 14, 20, 24, 28];
-  for (let i = 0; i < spikes.length; i++) {
-    const sx = rx + spikes[i];
-    const sh = i % 2 === 0 ? 6 : 4;
-    ctx.fillStyle = '#634f78';
-    ctx.fillRect(sx, ry + 10 - sh, 2, sh);
-    ctx.fillStyle = '#927ba8';
-    ctx.fillRect(sx, ry + 8 - sh, 2, 4);
-    if (i % 2 === 0) {
-      ctx.fillStyle = '#c5b4d6';
-      ctx.fillRect(sx, ry + 8 - sh, 2, 2);
+  drawCachedRoadsideProp(ctx, 'lavenderRow', x, y, -4, -4, 44, 28, (tCtx) => {
+    // Organic muted wild-herb / Provençal lavender verge clump (NOT a neon purple rectangle!)
+    drawGroundContactShadow(tCtx, 18, 17, 36, 5);
+    const basePal = { deep: '#1e4218', mid: '#326324', sun: '#4d8234' };
+    drawPixelFoliageCluster(tCtx, 10, 12, 9, 4, basePal, 2);
+    drawPixelFoliageCluster(tCtx, 24, 12, 9, 4, basePal, 5);
+    // Delicate feathery muted-lavender flower spikes rising gently out of sage foliage
+    const spikes = [6, 10, 14, 20, 24, 28];
+    for (let i = 0; i < spikes.length; i++) {
+      const sx = spikes[i];
+      const sh = i % 2 === 0 ? 6 : 4;
+      tCtx.fillStyle = '#634f78';
+      tCtx.fillRect(sx, 10 - sh, 2, sh);
+      tCtx.fillStyle = '#927ba8';
+      tCtx.fillRect(sx, 8 - sh, 2, 4);
+      if (i % 2 === 0) {
+        tCtx.fillStyle = '#c5b4d6';
+        tCtx.fillRect(sx, 8 - sh, 2, 2);
+      }
     }
-  }
+  });
 }
 
 function drawFrenchStoneWall(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  drawGroundContactShadow(ctx, rx + 22, ry + 16, 46, 5);
-  // Weathered cream-limestone French dry-stone farm wall with beveled stone courses & moss
-  ctx.fillStyle = '#4a4332';
-  ctx.fillRect(rx, ry + 2, 44, 14);
-  const courses = [
-    { y: 3, stones: [[1, 10], [12, 12], [25, 9], [35, 8]] },
-    { y: 8, stones: [[1, 8], [10, 11], [22, 12], [35, 8]] },
-    { y: 12, stones: [[1, 12], [14, 9], [24, 10], [35, 8]] },
-  ];
-  for (const c of courses) {
-    for (let i = 0; i < c.stones.length; i++) {
-      const [sx, sw] = c.stones[i];
-      ctx.fillStyle = i % 2 === 0 ? '#bdb092' : '#aba082';
-      ctx.fillRect(rx + sx, ry + c.y, sw, 4);
-      ctx.fillStyle = '#dfd5bc';
-      ctx.fillRect(rx + sx, ry + c.y, Math.max(2, sw - 2), 2);
-      ctx.fillStyle = '#756b54';
-      ctx.fillRect(rx + sx + 1, ry + c.y + 3, sw - 1, 1);
+  drawCachedRoadsideProp(ctx, 'frenchStoneWall', x, y, -6, -4, 56, 28, (tCtx) => {
+    drawGroundContactShadow(tCtx, 22, 16, 46, 5);
+    // Weathered cream-limestone French dry-stone farm wall with beveled stone courses & moss
+    tCtx.fillStyle = '#4a4332';
+    tCtx.fillRect(0, 2, 44, 14);
+    const courses = [
+      { y: 3, stones: [[1, 10], [12, 12], [25, 9], [35, 8]] },
+      { y: 8, stones: [[1, 8], [10, 11], [22, 12], [35, 8]] },
+      { y: 12, stones: [[1, 12], [14, 9], [24, 10], [35, 8]] },
+    ];
+    for (const c of courses) {
+      for (let i = 0; i < c.stones.length; i++) {
+        const [sx, sw] = c.stones[i];
+        tCtx.fillStyle = i % 2 === 0 ? '#bdb092' : '#aba082';
+        tCtx.fillRect(sx, c.y, sw, 4);
+        tCtx.fillStyle = '#dfd5bc';
+        tCtx.fillRect(sx, c.y, Math.max(2, sw - 2), 2);
+        tCtx.fillStyle = '#756b54';
+        tCtx.fillRect(sx + 1, c.y + 3, sw - 1, 1);
+      }
     }
-  }
-  // Subtle mossy grass tufts growing along the weathered capstone
-  ctx.fillStyle = '#3b6b18';
-  ctx.fillRect(rx + 6, ry + 1, 6, 2);
-  ctx.fillRect(rx + 28, ry + 1, 8, 2);
-  ctx.fillStyle = '#5c9424';
-  ctx.fillRect(rx + 8, ry + 1, 2, 2);
+    // Subtle mossy grass tufts growing along the weathered capstone
+    tCtx.fillStyle = '#3b6b18';
+    tCtx.fillRect(6, 1, 6, 2);
+    tCtx.fillRect(28, 1, 8, 2);
+    tCtx.fillStyle = '#5c9424';
+    tCtx.fillRect(8, 1, 2, 2);
+  });
 }
 
 function drawFrenchPlaneTree(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Sculpted painterly Tour de France roadside plane tree (~46x64px) with organic rounded boughs!
-  drawGroundContactShadow(ctx, rx + 23, ry + 62, 34, 6);
+  drawCachedRoadsideProp(ctx, 'frenchPlaneTree', x, y, -6, -4, 58, 74, (tCtx) => {
+    // Sculpted painterly Tour de France roadside plane tree (~46x64px) with organic rounded boughs!
+    drawGroundContactShadow(tCtx, 23, 62, 34, 6);
 
-  // Tapered mottled plane-tree trunk (flaking grey-olive & warm cream bark, flared root base)
-  ctx.fillStyle = '#3a342c';
-  ctx.fillRect(rx + 18, ry + 56, 10, 6);
-  ctx.fillRect(rx + 19, ry + 28, 8, 30);
-  ctx.fillStyle = '#787166';
-  ctx.fillRect(rx + 19, ry + 28, 5, 32);
-  ctx.fillStyle = '#a8a293';
-  ctx.fillRect(rx + 19, ry + 32, 3, 8);
-  ctx.fillRect(rx + 21, ry + 44, 3, 10);
-  ctx.fillStyle = '#5c554b';
-  ctx.fillRect(rx + 24, ry + 30, 2, 28);
-  // Visible upper branches reaching into the canopy
-  ctx.fillStyle = '#474036';
-  ctx.fillRect(rx + 14, ry + 26, 6, 2);
-  ctx.fillRect(rx + 26, ry + 25, 6, 2);
+    // Tapered mottled plane-tree trunk (flaking grey-olive & warm cream bark, flared root base)
+    tCtx.fillStyle = '#3a342c';
+    tCtx.fillRect(18, 56, 10, 6);
+    tCtx.fillRect(19, 28, 8, 30);
+    tCtx.fillStyle = '#787166';
+    tCtx.fillRect(19, 28, 5, 32);
+    tCtx.fillStyle = '#a8a293';
+    tCtx.fillRect(19, 32, 3, 8);
+    tCtx.fillRect(21, 44, 3, 10);
+    tCtx.fillStyle = '#5c554b';
+    tCtx.fillRect(24, 30, 2, 28);
+    // Visible upper branches reaching into the canopy
+    tCtx.fillStyle = '#474036';
+    tCtx.fillRect(14, 26, 6, 2);
+    tCtx.fillRect(26, 25, 6, 2);
 
-  // Multi-lobe organic sunlit/shaded plane-tree canopy (upper-left sun, zero boxy rectangles!)
-  const pal = { deep: '#174214', mid: '#2a691e', sun: '#4b942b', hi: '#7ec43f' };
-  drawPixelFoliageCluster(ctx, rx + 12, ry + 22, 10, 8, pal, 2);
-  drawPixelFoliageCluster(ctx, rx + 34, ry + 22, 10, 8, pal, 5);
-  drawPixelFoliageCluster(ctx, rx + 23, ry + 18, 12, 10, pal, 8);
-  drawPixelFoliageCluster(ctx, rx + 17, ry + 10, 10, 8, pal, 11);
-  drawPixelFoliageCluster(ctx, rx + 29, ry + 11, 9, 7, pal, 14);
+    // Multi-lobe organic sunlit/shaded plane-tree canopy (upper-left sun, zero boxy rectangles!)
+    const pal = { deep: '#174214', mid: '#2a691e', sun: '#4b942b', hi: '#7ec43f' };
+    drawPixelFoliageCluster(tCtx, 12, 22, 10, 8, pal, 2);
+    drawPixelFoliageCluster(tCtx, 34, 22, 10, 8, pal, 5);
+    drawPixelFoliageCluster(tCtx, 23, 18, 12, 10, pal, 8);
+    drawPixelFoliageCluster(tCtx, 17, 10, 10, 8, pal, 11);
+    drawPixelFoliageCluster(tCtx, 29, 11, 9, 7, pal, 14);
+  });
 }
 
 function drawFranceRoadsideProps(
@@ -4319,14 +4418,14 @@ function drawFranceRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
     const roadTopY = yCenter - roadThickness / 2;
-    const vergeAnchorY = roadTopY - Math.round(upperVergeHeight * 0.68);
+    const vergeAnchorY = roadTopY - upperVergeHeight * 0.68;
     const slope = (getRoadCenterY(realD + 40 / pixelsPerMeter) - yCenter) / 40;
     const seed = Math.abs(Math.round(d / spacingMeters));
 
@@ -4360,121 +4459,122 @@ function drawFranceRoadsideProps(
 }
 
 function drawAridOutcropBoulder(ctx: CanvasRenderingContext2D, x: number, y: number, variant: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Ground shadow on dry sandy ranch earth
-  ctx.fillStyle = 'rgba(56, 42, 22, 0.28)';
-  ctx.fillRect(rx - 2, ry + 11, variant % 2 === 0 ? 30 : 24, 3);
+  const v = Math.abs(variant) % 2;
+  drawCachedRoadsideProp(ctx, `aridOutcropBoulder:${v}`, x, y, -4, -4, 36, 22, (tCtx) => {
+    // Ground shadow on dry sandy ranch earth
+    tCtx.fillStyle = 'rgba(56, 42, 22, 0.28)';
+    tCtx.fillRect(-2, 11, v === 0 ? 30 : 24, 3);
 
-  if (variant % 2 === 0) {
-    // Weathered buff/tan outcrop boulder + golden bunchgrass tuft (matches mid-arid.png rocks!)
-    ctx.fillStyle = '#382c1e';
-    ctx.fillRect(rx, ry + 10, 26, 3);
-    ctx.fillRect(rx + 2, ry + 3, 22, 9);
-    ctx.fillRect(rx + 6, ry, 12, 5);
-    // Shaded lower-right rock facet
-    ctx.fillStyle = '#705a42';
-    ctx.fillRect(rx + 2, ry + 5, 22, 7);
-    ctx.fillRect(rx + 7, ry + 1, 10, 6);
-    // Warm tan mid facet
-    ctx.fillStyle = '#967c5c';
-    ctx.fillRect(rx + 2, ry + 5, 16, 6);
-    ctx.fillRect(rx + 7, ry + 1, 8, 5);
-    // Sunlit buff left shoulder
-    ctx.fillStyle = '#b89a74';
-    ctx.fillRect(rx + 2, ry + 5, 10, 4);
-    ctx.fillRect(rx + 7, ry + 1, 6, 3);
-    // Crisp sunlit top highlight
-    ctx.fillStyle = '#d4b892';
-    ctx.fillRect(rx + 7, ry + 1, 5, 2);
-    ctx.fillRect(rx + 3, ry + 5, 4, 2);
-  } else {
-    // Twin weathered buff rocks with golden dry grass blades (~22x14px)
-    ctx.fillStyle = '#382c1e';
-    ctx.fillRect(rx, ry + 10, 20, 3);
-    ctx.fillStyle = '#705a42';
-    ctx.fillRect(rx + 1, ry + 5, 12, 6);
-    ctx.fillRect(rx + 11, ry + 7, 8, 4);
-    ctx.fillStyle = '#967c5c';
-    ctx.fillRect(rx + 1, ry + 5, 8, 5);
-    ctx.fillRect(rx + 12, ry + 7, 5, 3);
-    ctx.fillStyle = '#c4a67e';
-    ctx.fillRect(rx + 2, ry + 4, 6, 2);
-    ctx.fillRect(rx + 12, ry + 6, 4, 2);
-  }
+    if (v === 0) {
+      // Weathered buff/tan outcrop boulder + golden bunchgrass tuft (matches mid-arid.png rocks!)
+      tCtx.fillStyle = '#382c1e';
+      tCtx.fillRect(0, 10, 26, 3);
+      tCtx.fillRect(2, 3, 22, 9);
+      tCtx.fillRect(6, 0, 12, 5);
+      // Shaded lower-right rock facet
+      tCtx.fillStyle = '#705a42';
+      tCtx.fillRect(2, 5, 22, 7);
+      tCtx.fillRect(7, 1, 10, 6);
+      // Warm tan mid facet
+      tCtx.fillStyle = '#967c5c';
+      tCtx.fillRect(2, 5, 16, 6);
+      tCtx.fillRect(7, 1, 8, 5);
+      // Sunlit buff left shoulder
+      tCtx.fillStyle = '#b89a74';
+      tCtx.fillRect(2, 5, 10, 4);
+      tCtx.fillRect(7, 1, 6, 3);
+      // Crisp sunlit top highlight
+      tCtx.fillStyle = '#d4b892';
+      tCtx.fillRect(7, 1, 5, 2);
+      tCtx.fillRect(3, 5, 4, 2);
+    } else {
+      // Twin weathered buff rocks with golden dry grass blades (~22x14px)
+      tCtx.fillStyle = '#382c1e';
+      tCtx.fillRect(0, 10, 20, 3);
+      tCtx.fillStyle = '#705a42';
+      tCtx.fillRect(1, 5, 12, 6);
+      tCtx.fillRect(11, 7, 8, 4);
+      tCtx.fillStyle = '#967c5c';
+      tCtx.fillRect(1, 5, 8, 5);
+      tCtx.fillRect(12, 7, 5, 3);
+      tCtx.fillStyle = '#c4a67e';
+      tCtx.fillRect(2, 4, 6, 2);
+      tCtx.fillRect(12, 6, 4, 2);
+    }
+  });
 }
 
 function drawAridSagebrushAndGrass(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Blue-grey sagebrush shrub + fanning golden dry bunchgrass clump matching mid-arid.png bottom edge
-  ctx.fillStyle = 'rgba(56, 42, 22, 0.25)';
-  ctx.fillRect(rx - 1, ry + 9, 26, 3);
+  drawCachedRoadsideProp(ctx, 'aridSagebrushAndGrass', x, y, -4, -4, 34, 20, (tCtx) => {
+    // Blue-grey sagebrush shrub + fanning golden dry bunchgrass clump matching mid-arid.png bottom edge
+    tCtx.fillStyle = 'rgba(56, 42, 22, 0.25)';
+    tCtx.fillRect(-1, 9, 26, 3);
 
-  // Left: rounded silvery blue-grey sagebrush bush
-  ctx.fillStyle = '#342e1c';
-  ctx.fillRect(rx, ry + 6, 14, 4);
-  ctx.fillStyle = '#58523c';
-  ctx.fillRect(rx + 1, ry + 3, 12, 5);
-  ctx.fillRect(rx - 1, ry + 4, 3, 4);
-  ctx.fillStyle = '#746c52';
-  ctx.fillRect(rx + 1, ry + 1, 9, 4);
-  ctx.fillStyle = '#928a6e';
-  ctx.fillRect(rx + 2, ry + 1, 4, 2);
-  ctx.fillRect(rx + 7, ry, 3, 2);
+    // Left: rounded silvery blue-grey sagebrush bush
+    tCtx.fillStyle = '#342e1c';
+    tCtx.fillRect(0, 6, 14, 4);
+    tCtx.fillStyle = '#58523c';
+    tCtx.fillRect(1, 3, 12, 5);
+    tCtx.fillRect(-1, 4, 3, 4);
+    tCtx.fillStyle = '#746c52';
+    tCtx.fillRect(1, 1, 9, 4);
+    tCtx.fillStyle = '#928a6e';
+    tCtx.fillRect(2, 1, 4, 2);
+    tCtx.fillRect(7, 0, 3, 2);
 
-  // Right: fanning golden dry bunchgrass tuft
-  ctx.fillStyle = '#48361c';
-  ctx.fillRect(rx + 13, ry + 7, 11, 3);
-  ctx.fillStyle = '#986c34';
-  ctx.fillRect(rx + 13, ry + 4, 11, 4);
-  ctx.fillStyle = '#c89048';
-  ctx.fillRect(rx + 12, ry + 1, 2, 5);
-  ctx.fillRect(rx + 15, ry - 1, 3, 6);
-  ctx.fillRect(rx + 19, ry, 2, 5);
-  ctx.fillRect(rx + 22, ry + 2, 2, 4);
-  ctx.fillStyle = '#e6b664';
-  ctx.fillRect(rx + 15, ry - 1, 2, 3);
-  ctx.fillRect(rx + 19, ry, 2, 2);
+    // Right: fanning golden dry bunchgrass tuft
+    tCtx.fillStyle = '#48361c';
+    tCtx.fillRect(13, 7, 11, 3);
+    tCtx.fillStyle = '#986c34';
+    tCtx.fillRect(13, 4, 11, 4);
+    tCtx.fillStyle = '#c89048';
+    tCtx.fillRect(12, 1, 2, 5);
+    tCtx.fillRect(15, -1, 3, 6);
+    tCtx.fillRect(19, 0, 2, 5);
+    tCtx.fillRect(22, 2, 2, 4);
+    tCtx.fillStyle = '#e6b664';
+    tCtx.fillRect(15, -1, 2, 3);
+    tCtx.fillRect(19, 0, 2, 2);
+  });
 }
 
 function drawAridSplitRailFence(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Weathered wooden split-rail ranch fence with golden bunchgrass tufts at the posts (~44x15px, matches mid-arid.png fences!)
-  ctx.fillStyle = 'rgba(56, 42, 22, 0.25)';
-  ctx.fillRect(rx - 1, ry + 12, 46, 2);
+  drawCachedRoadsideProp(ctx, 'aridSplitRailFence', x, y, -4, -4, 52, 22, (tCtx) => {
+    // Weathered wooden split-rail ranch fence with golden bunchgrass tufts at the posts (~44x15px, matches mid-arid.png fences!)
+    tCtx.fillStyle = 'rgba(56, 42, 22, 0.25)';
+    tCtx.fillRect(-1, 12, 46, 2);
 
-  // Horizontal split rails (upper and lower weathered timber rails)
-  ctx.fillStyle = '#2e2014';
-  ctx.fillRect(rx + 2, ry + 3, 40, 3);
-  ctx.fillRect(rx + 2, ry + 8, 40, 3);
-  ctx.fillStyle = '#684e34';
-  ctx.fillRect(rx + 2, ry + 4, 40, 2);
-  ctx.fillRect(rx + 2, ry + 9, 40, 2);
-  ctx.fillStyle = '#8c6c4a';
-  ctx.fillRect(rx + 3, ry + 3, 38, 1);
-  ctx.fillRect(rx + 3, ry + 8, 38, 1);
+    // Horizontal split rails (upper and lower weathered timber rails)
+    tCtx.fillStyle = '#2e2014';
+    tCtx.fillRect(2, 3, 40, 3);
+    tCtx.fillRect(2, 8, 40, 3);
+    tCtx.fillStyle = '#684e34';
+    tCtx.fillRect(2, 4, 40, 2);
+    tCtx.fillRect(2, 9, 40, 2);
+    tCtx.fillStyle = '#8c6c4a';
+    tCtx.fillRect(3, 3, 38, 1);
+    tCtx.fillRect(3, 8, 38, 1);
 
-  // Vertical wooden fence posts
-  const posts = [1, 20, 39];
-  for (const px of posts) {
-    ctx.fillStyle = '#2e2014';
-    ctx.fillRect(rx + px, ry, 4, 13);
-    ctx.fillStyle = '#5c422c';
-    ctx.fillRect(rx + px + 1, ry + 1, 2, 11);
-    ctx.fillStyle = '#967450';
-    ctx.fillRect(rx + px + 1, ry + 1, 1, 10);
-  }
+    // Vertical wooden fence posts
+    const posts = [1, 20, 39];
+    for (const px of posts) {
+      tCtx.fillStyle = '#2e2014';
+      tCtx.fillRect(px, 0, 4, 13);
+      tCtx.fillStyle = '#5c422c';
+      tCtx.fillRect(px + 1, 1, 2, 11);
+      tCtx.fillStyle = '#967450';
+      tCtx.fillRect(px + 1, 1, 1, 10);
+    }
 
-  // Dry golden bunchgrass tufts growing around fence post bases
-  ctx.fillStyle = '#c89048';
-  ctx.fillRect(rx, ry + 9, 3, 4);
-  ctx.fillRect(rx + 19, ry + 10, 4, 3);
-  ctx.fillRect(rx + 38, ry + 9, 4, 4);
-  ctx.fillStyle = '#e4b260';
-  ctx.fillRect(rx, ry + 8, 2, 2);
-  ctx.fillRect(rx + 20, ry + 9, 2, 2);
+    // Dry golden bunchgrass tufts growing around fence post bases
+    tCtx.fillStyle = '#c89048';
+    tCtx.fillRect(0, 9, 3, 4);
+    tCtx.fillRect(19, 10, 4, 3);
+    tCtx.fillRect(38, 9, 4, 4);
+    tCtx.fillStyle = '#e4b260';
+    tCtx.fillRect(0, 8, 2, 2);
+    tCtx.fillRect(20, 9, 2, 2);
+  });
 }
 
 function drawAridRoadsideProps(
@@ -4496,7 +4596,7 @@ function drawAridRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 
@@ -4540,108 +4640,119 @@ function drawAridRoadsideProps(
 }
 
 function drawDesertRedRockBoulder(ctx: CanvasRenderingContext2D, x: number, y: number, variant: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Warm ground shadow on golden desert sand
-  ctx.fillStyle = 'rgba(72, 32, 16, 0.28)';
-  ctx.fillRect(rx - 2, ry + 11, variant % 2 === 0 ? 30 : 24, 3);
+  const v = Math.abs(variant) % 2;
+  drawCachedRoadsideProp(ctx, `desertRedRockBoulder:${v}`, x, y, -4, -4, 36, 22, (tCtx) => {
+    // Warm ground shadow on golden desert sand
+    tCtx.fillStyle = 'rgba(72, 32, 16, 0.28)';
+    tCtx.fillRect(-2, 11, v === 0 ? 30 : 24, 3);
 
-  if (variant % 2 === 0) {
-    // Sculpted terracotta / red-rock sandstone boulder matching mid-desert.png rocks
-    ctx.fillStyle = '#4a1e12';
-    ctx.fillRect(rx, ry + 10, 26, 3);
-    ctx.fillRect(rx + 2, ry + 3, 22, 9);
-    ctx.fillRect(rx + 6, ry, 12, 5);
-    // Shaded lower-right terracotta facet
-    ctx.fillStyle = '#8c422a';
-    ctx.fillRect(rx + 2, ry + 5, 22, 7);
-    ctx.fillRect(rx + 7, ry + 1, 10, 6);
-    // Warm sandstone mid facet
-    ctx.fillStyle = '#b55e3c';
-    ctx.fillRect(rx + 2, ry + 5, 16, 6);
-    ctx.fillRect(rx + 7, ry + 1, 8, 5);
-    // Sunlit ochre left shoulder
-    ctx.fillStyle = '#d88452';
-    ctx.fillRect(rx + 2, ry + 5, 10, 4);
-    ctx.fillRect(rx + 7, ry + 1, 6, 3);
-    // Crisp sunlit top highlight
-    ctx.fillStyle = '#f0b074';
-    ctx.fillRect(rx + 7, ry + 1, 5, 2);
-    ctx.fillRect(rx + 3, ry + 5, 4, 2);
-  } else {
-    // Twin weathered desert sandstone stones (~22x14px)
-    ctx.fillStyle = '#4a1e12';
-    ctx.fillRect(rx, ry + 10, 20, 3);
-    ctx.fillStyle = '#8c422a';
-    ctx.fillRect(rx + 1, ry + 5, 12, 6);
-    ctx.fillRect(rx + 11, ry + 7, 8, 4);
-    ctx.fillStyle = '#b55e3c';
-    ctx.fillRect(rx + 1, ry + 5, 8, 5);
-    ctx.fillRect(rx + 12, ry + 7, 5, 3);
-    ctx.fillStyle = '#e0945c';
-    ctx.fillRect(rx + 2, ry + 4, 6, 2);
-    ctx.fillRect(rx + 12, ry + 6, 4, 2);
-  }
+    if (v === 0) {
+      // Sculpted terracotta / red-rock sandstone boulder matching mid-desert.png rocks
+      tCtx.fillStyle = '#4a1e12';
+      tCtx.fillRect(0, 10, 26, 3);
+      tCtx.fillRect(2, 3, 22, 9);
+      tCtx.fillRect(6, 0, 12, 5);
+      // Shaded lower-right terracotta facet
+      tCtx.fillStyle = '#8c422a';
+      tCtx.fillRect(2, 5, 22, 7);
+      tCtx.fillRect(7, 1, 10, 6);
+      // Warm sandstone mid facet
+      tCtx.fillStyle = '#b55e3c';
+      tCtx.fillRect(2, 5, 16, 6);
+      tCtx.fillRect(7, 1, 8, 5);
+      // Sunlit ochre left shoulder
+      tCtx.fillStyle = '#d88452';
+      tCtx.fillRect(2, 5, 10, 4);
+      tCtx.fillRect(7, 1, 6, 3);
+      // Crisp sunlit top highlight
+      tCtx.fillStyle = '#f0b074';
+      tCtx.fillRect(7, 1, 5, 2);
+      tCtx.fillRect(3, 5, 4, 2);
+    } else {
+      // Twin weathered desert sandstone stones (~22x14px)
+      tCtx.fillStyle = '#4a1e12';
+      tCtx.fillRect(0, 10, 20, 3);
+      tCtx.fillStyle = '#8c422a';
+      tCtx.fillRect(1, 5, 12, 6);
+      tCtx.fillRect(11, 7, 8, 4);
+      tCtx.fillStyle = '#b55e3c';
+      tCtx.fillRect(1, 5, 8, 5);
+      tCtx.fillRect(12, 7, 5, 3);
+      tCtx.fillStyle = '#e0945c';
+      tCtx.fillRect(2, 4, 6, 2);
+      tCtx.fillRect(12, 6, 4, 2);
+    }
+  });
 }
 
 function drawDesertCactusAndScrub(ctx: CanvasRenderingContext2D, x: number, y: number, withCactus: boolean) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  ctx.fillStyle = 'rgba(72, 32, 16, 0.25)';
-  ctx.fillRect(rx - 1, ry + 9, withCactus ? 28 : 20, 3);
+  drawCachedRoadsideProp(
+    ctx,
+    `desertCactusAndScrub:${withCactus ? 1 : 0}`,
+    x,
+    y,
+    -4,
+    -4,
+    34,
+    20,
+    (tCtx) => {
+      tCtx.fillStyle = 'rgba(72, 32, 16, 0.25)';
+      tCtx.fillRect(-1, 9, withCactus ? 28 : 20, 3);
 
-  // Compact olive desert scrub bush matching mid-desert.png foreground flora
-  ctx.fillStyle = '#263012';
-  ctx.fillRect(rx, ry + 6, 14, 4);
-  ctx.fillStyle = '#3d4c1c';
-  ctx.fillRect(rx + 1, ry + 3, 12, 5);
-  ctx.fillRect(rx - 1, ry + 4, 3, 4);
-  ctx.fillStyle = '#586c28';
-  ctx.fillRect(rx + 1, ry + 1, 9, 4);
-  ctx.fillStyle = '#788e38';
-  ctx.fillRect(rx + 2, ry + 1, 4, 2);
-  ctx.fillRect(rx + 7, ry, 3, 2);
+      // Compact olive desert scrub bush matching mid-desert.png foreground flora
+      tCtx.fillStyle = '#263012';
+      tCtx.fillRect(0, 6, 14, 4);
+      tCtx.fillStyle = '#3d4c1c';
+      tCtx.fillRect(1, 3, 12, 5);
+      tCtx.fillRect(-1, 4, 3, 4);
+      tCtx.fillStyle = '#586c28';
+      tCtx.fillRect(1, 1, 9, 4);
+      tCtx.fillStyle = '#788e38';
+      tCtx.fillRect(2, 1, 4, 2);
+      tCtx.fillRect(7, 0, 3, 2);
 
-  if (withCactus) {
-    // Prickly pear cactus pad cluster with tiny magenta fruit buds (matches mid-desert.png!)
-    ctx.fillStyle = '#1f3618';
-    ctx.fillRect(rx + 15, ry + 4, 10, 6);
-    ctx.fillRect(rx + 16, ry, 6, 6);
-    ctx.fillRect(rx + 21, ry + 1, 5, 5);
-    ctx.fillStyle = '#3c6e2c';
-    ctx.fillRect(rx + 16, ry + 4, 8, 5);
-    ctx.fillRect(rx + 17, ry + 1, 4, 4);
-    ctx.fillRect(rx + 22, ry + 2, 3, 4);
-    ctx.fillStyle = '#629c42';
-    ctx.fillRect(rx + 17, ry + 1, 2, 3);
-    ctx.fillRect(rx + 22, ry + 2, 2, 2);
-    // Tiny prickly-pear bloom buds
-    ctx.fillStyle = '#db4d75';
-    ctx.fillRect(rx + 17, ry - 1, 2, 2);
-    ctx.fillRect(rx + 23, ry, 2, 2);
-  }
+      if (withCactus) {
+        // Prickly pear cactus pad cluster with tiny magenta fruit buds (matches mid-desert.png!)
+        tCtx.fillStyle = '#1f3618';
+        tCtx.fillRect(15, 4, 10, 6);
+        tCtx.fillRect(16, 0, 6, 6);
+        tCtx.fillRect(21, 1, 5, 5);
+        tCtx.fillStyle = '#3c6e2c';
+        tCtx.fillRect(16, 4, 8, 5);
+        tCtx.fillRect(17, 1, 4, 4);
+        tCtx.fillRect(22, 2, 3, 4);
+        tCtx.fillStyle = '#629c42';
+        tCtx.fillRect(17, 1, 2, 3);
+        tCtx.fillRect(22, 2, 2, 2);
+        // Tiny prickly-pear bloom buds
+        tCtx.fillStyle = '#db4d75';
+        tCtx.fillRect(17, -1, 2, 2);
+        tCtx.fillRect(23, 0, 2, 2);
+      }
+    }
+  );
 }
 
 function drawDesertSandstoneLedge(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  // Low stratified red-rock desert sandstone retaining blocks / marker wall (~40x13px)
-  ctx.fillStyle = 'rgba(72, 32, 16, 0.25)';
-  ctx.fillRect(rx - 1, ry + 10, 42, 3);
+  drawCachedRoadsideProp(ctx, 'desertSandstoneLedge', x, y, -4, -4, 48, 20, (tCtx) => {
+    // Low stratified red-rock desert sandstone retaining blocks / marker wall (~40x13px)
+    tCtx.fillStyle = 'rgba(72, 32, 16, 0.25)';
+    tCtx.fillRect(-1, 10, 42, 3);
 
-  ctx.fillStyle = '#4a1e12';
-  ctx.fillRect(rx, ry + 2, 40, 9);
-  ctx.fillStyle = '#96482c';
-  ctx.fillRect(rx + 1, ry + 3, 38, 7);
-  ctx.fillStyle = '#c46c42';
-  ctx.fillRect(rx + 1, ry + 3, 18, 4);
-  ctx.fillRect(rx + 21, ry + 3, 18, 4);
-  ctx.fillStyle = '#e69d62';
-  ctx.fillRect(rx + 1, ry + 2, 18, 2);
-  ctx.fillRect(rx + 21, ry + 2, 17, 2);
-  // Vertical mortar seam
-  ctx.fillStyle = '#5c2818';
-  ctx.fillRect(rx + 19, ry + 2, 2, 8);
+    tCtx.fillStyle = '#4a1e12';
+    tCtx.fillRect(0, 2, 40, 9);
+    tCtx.fillStyle = '#96482c';
+    tCtx.fillRect(1, 3, 38, 7);
+    tCtx.fillStyle = '#c46c42';
+    tCtx.fillRect(1, 3, 18, 4);
+    tCtx.fillRect(21, 3, 18, 4);
+    tCtx.fillStyle = '#e69d62';
+    tCtx.fillRect(1, 2, 18, 2);
+    tCtx.fillRect(21, 2, 17, 2);
+    // Vertical mortar seam
+    tCtx.fillStyle = '#5c2818';
+    tCtx.fillRect(19, 2, 2, 8);
+  });
 }
 
 function drawMiddleEastRoadsideProps(
@@ -4663,7 +4774,7 @@ function drawMiddleEastRoadsideProps(
   const endDist = sceneryDistance + (width - cameraX + 80) / pixelsPerMeter;
 
   for (let d = startDist; d <= endDist; d += spacingMeters) {
-    const screenX = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
 

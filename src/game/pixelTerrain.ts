@@ -1355,6 +1355,29 @@ export function computeSlopeShearTransform(
   };
 }
 
+const tilePatternCache = new WeakMap<
+  HTMLCanvasElement,
+  { repeat?: CanvasPattern | null; 'repeat-x'?: CanvasPattern | null }
+>();
+
+function getOrCreateTilePattern(
+  ctx: CanvasRenderingContext2D,
+  tile: HTMLCanvasElement,
+  repetition: 'repeat' | 'repeat-x'
+): CanvasPattern | null {
+  let entry = tilePatternCache.get(tile);
+  if (!entry) {
+    entry = {};
+    tilePatternCache.set(tile, entry);
+  }
+  if (entry[repetition] !== undefined) {
+    return entry[repetition] ?? null;
+  }
+  const created = ctx.createPattern(tile, repetition);
+  entry[repetition] = created;
+  return created;
+}
+
 /**
  * Helper to create a scroll-synced CanvasPattern translated horizontally by scrollPx
  * and anchored vertically to anchorY (used for flat horizon meadow apron behind mid.png).
@@ -1366,11 +1389,11 @@ export function createScrolledPattern(
   anchorY: number,
   repetition: 'repeat' | 'repeat-x' = 'repeat'
 ): CanvasPattern | null {
-  const pattern = ctx.createPattern(tile, repetition);
+  const pattern = getOrCreateTilePattern(ctx, tile, repetition);
   if (!pattern) return null;
   if (typeof pattern.setTransform === 'function' && typeof DOMMatrix !== 'undefined') {
     const ox = -(((scrollPx % tile.width) + tile.width) % tile.width);
-    pattern.setTransform(new DOMMatrix().translate(Math.round(ox), Math.round(anchorY)));
+    pattern.setTransform(new DOMMatrix().translate(ox, anchorY));
   }
   return pattern;
 }
@@ -1413,7 +1436,7 @@ export function fillSlopedTerrainRibbon(
   }
 
   if (!tile) return;
-  const pattern = ctx.createPattern(tile, repetition);
+  const pattern = getOrCreateTilePattern(ctx, tile, repetition);
   if (!pattern || typeof pattern.setTransform !== 'function' || typeof DOMMatrix === 'undefined') {
     return;
   }
@@ -1504,8 +1527,8 @@ export function drawGroundContactShadow(
 ) {
   const rx = Math.max(3, Math.round(width / 2));
   const ry = Math.max(2, Math.round(height / 2));
-  const x = Math.round(centerX - rx);
-  const y = Math.round(groundY - ry);
+  const x = centerX - rx;
+  const y = groundY - ry;
   ctx.fillStyle = 'rgba(8, 24, 10, 0.34)';
   ctx.fillRect(x + 2, y, Math.max(2, rx * 2 - 4), ry * 2);
   ctx.fillRect(x, y + 1, rx * 2, Math.max(1, ry * 2 - 2));
@@ -1670,7 +1693,7 @@ export function drawContouredVergeHorizonRim(
 
   ctx.save();
   for (let d = startD; d <= endD; d += stepMeters) {
-    const sx = Math.round(cameraX + (d - sceneryDistance) * pixelsPerMeter);
+    const sx = cameraX + (d - sceneryDistance) * pixelsPerMeter;
     if (sx < -52 || sx > width + 52) continue;
     const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
     const vergeTopY = getRoadCenterY(realD) - roadThickness / 2 - upperVergeHeight;
@@ -2037,7 +2060,7 @@ export function drawForegroundParallaxPassby(
 
   ctx.save();
   for (let d = startD; d <= endD; d += spacingMeters) {
-    const sx = Math.round((d - fgScrollDist) * pixelsPerMeter);
+    const sx = (d - fgScrollDist) * pixelsPerMeter;
     if (sx < -44 || sx > width + 44) continue;
     const idx = Math.round(d / spacingMeters);
     const h = pixelHash(idx, 89, 17);
@@ -2176,7 +2199,7 @@ export function drawRoadSurfaceTransitionSeam(
   const halfH = Math.max(12, Math.round(roadThickness / 2));
   const seamSeed = Math.abs(Math.round(boundaryMeters));
 
-  drawShearedAtSlope(ctx, Math.round(boundaryScreenX), Math.round(yCenter), slope, () => {
+  drawShearedAtSlope(ctx, boundaryScreenX, yCenter, slope, () => {
     const involvesCobbles = fromRoadType === 'cobbles' || toRoadType === 'cobbles';
     const involvesSterrato = fromRoadType === 'sterrato' || toRoadType === 'sterrato';
 
