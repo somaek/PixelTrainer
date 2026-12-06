@@ -30,10 +30,12 @@ import {
   setPlayerRiderInSelection,
 } from '../game/roster.ts';
 import {
+  buildSeasonSelectionContext,
   computeSeasonCompetitionMultiplier,
   getEffectiveProRiderPhysiology,
   getFatigueVisualBand,
   getRiderSeasonFatigueState,
+  getSeasonEventTier,
   SEASON_CALENDAR_SEQUENCE,
   SEASON_PELOTON_SIZE,
   SEASON_SKIP_5_STAGE_RECOVERY,
@@ -90,6 +92,15 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
       ? 'grand-tour-top5'
       : 'rival-match';
 
+  const eventTier = getSeasonEventTier(event || undefined);
+  const seasonContext = useMemo(
+    () =>
+      seasonSave && event
+        ? buildSeasonSelectionContext(seasonSave, event.eventIndex)
+        : undefined,
+    [seasonSave, event]
+  );
+
   const normalizedSelection: StageRaceTeamSelection = useMemo(
     () => ({
       ...teamSelection,
@@ -97,8 +108,9 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
       teamName: userTeamName,
       teamCount: SEASON_TEAM_COUNT,
       opponentMode,
+      seasonContext,
     }),
-    [teamSelection, division, userTeamName, opponentMode]
+    [teamSelection, division, userTeamName, opponentMode, seasonContext]
   );
 
   const teamRoster = useMemo(() => {
@@ -310,14 +322,14 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
               <span className="text-slate-600">·</span>
               <span
                 className={
-                  opponentMode === 'grand-tour-top5'
+                  eventTier === 'tier-1'
                     ? 'text-rose-300 font-bold'
                     : 'text-emerald-300 font-bold'
                 }
               >
-                {opponentMode === 'grand-tour-top5'
-                  ? '★ GRAND TOUR TOP 5'
-                  : '⚖️ RIVAL MATCH'}
+                {eventTier === 'tier-1'
+                  ? '★ TIER 1 · PRIORITY'
+                  : '⚡ TIER 2 · AI LOOKAHEAD'}
               </span>
             </div>
 

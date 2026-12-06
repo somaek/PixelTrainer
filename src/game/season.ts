@@ -8,27 +8,33 @@ import {
   DifficultyLevel,
   RaceFinisher,
   RiderState,
+  SeasonAiLeaderTag,
+  SeasonAiRiderRoleProfile,
   SeasonCalendarEvent,
   SeasonCompetitionMultiplier,
   SeasonEventResultLog,
   SeasonEventSlotType,
+  SeasonEventTier,
   SeasonPointAwardCategory,
   SeasonPointAwardEntry,
   SeasonRiderFatigueState,
   SeasonRiderStanding,
   SeasonSaveData,
   SeasonSaveSlots,
+  SeasonSelectionContext,
   SeasonSlotIndex,
   SeasonTeamStanding,
   StageRaceDefinition,
   StageRaceOpponentMode,
   StageRaceSaveData,
+  StageRaceTeamRole,
   StageRaceTeamSelection,
   TourDivision,
   TourLockedRiderDef,
   TourStageResult,
 } from './types.ts';
 import { appHeavyStorage, type StorageLike } from './appStorage.ts';
+import { ProRiderDefinition } from './rosterData.ts';
 import {
   BASE_W_PRIME_JOULES,
   calculatePhenotypeBonuses,
@@ -80,6 +86,38 @@ export const SEASON_RECOVERY_SKIP_5_STAGE_RACE = 45;   // -45 fatigue when skipp
 export const SEASON_RECOVERY_SKIP_5_STAGE = SEASON_RECOVERY_SKIP_5_STAGE_RACE;
 export const SEASON_SKIP_5_STAGE_RECOVERY = SEASON_RECOVERY_SKIP_5_STAGE_RACE;
 
+export const SEASON_LOOKAHEAD_EXPECTED_LOAD_CLASSIC = 15;
+export const SEASON_LOOKAHEAD_EXPECTED_LOAD_5_STAGE = 40;
+export const SEASON_LOOKAHEAD_FATIGUE_GATE_THRESHOLD = 20;
+export const SEASON_MIN_GC_CALIBER_RATING_MENS = 80.0;
+export const SEASON_MIN_GC_CALIBER_RATING_WOMENS = 66.0;
+
+/**
+ * Categorizes any Season Mode calendar event into:
+ * - 'tier-1' (Priority): Monuments ('monument') and the 10-stage Tour de France ('grand-tour')
+ * - 'tier-2' (Points Farming): Non-Monument Classics ('classic') and the two 5-stage races ('stage-race')
+ */
+export function getSeasonEventTier(
+  eventOrSlotType:
+    | Pick<SeasonCalendarEvent, 'slotType' | 'tier'>
+    | SeasonEventSlotType
+    | undefined
+): SeasonEventTier {
+  if (!eventOrSlotType) return 'tier-2';
+  if (typeof eventOrSlotType === 'string') {
+    return eventOrSlotType === 'monument' || eventOrSlotType === 'grand-tour'
+      ? 'tier-1'
+      : 'tier-2';
+  }
+  if (eventOrSlotType.tier === 'tier-1' || eventOrSlotType.tier === 'tier-2') {
+    return eventOrSlotType.tier;
+  }
+  return eventOrSlotType.slotType === 'monument' ||
+    eventOrSlotType.slotType === 'grand-tour'
+    ? 'tier-1'
+    : 'tier-2';
+}
+
 /**
  * Fixed 9-event Season schedule order:
  * Stage Race -> Classic -> Classic -> Monument -> Stage Race -> Classic -> Classic -> Monument -> Tour de France / Tour de France Femmes
@@ -87,6 +125,7 @@ export const SEASON_SKIP_5_STAGE_RECOVERY = SEASON_RECOVERY_SKIP_5_STAGE_RACE;
 export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   eventIndex: number;
   slotType: SeasonEventSlotType;
+  tier: SeasonEventTier;
   slotLabel: string;
   shortBadge: string;
   opponentMode: StageRaceOpponentMode;
@@ -94,6 +133,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 0,
     slotType: 'stage-race',
+    tier: 'tier-2',
     slotLabel: 'EVENT 1 · STAGE RACE 1',
     shortBadge: 'STAGE RACE 1',
     opponentMode: 'rival-match',
@@ -101,6 +141,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 1,
     slotType: 'classic',
+    tier: 'tier-2',
     slotLabel: 'EVENT 2 · CLASSIC 1',
     shortBadge: 'CLASSIC 1',
     opponentMode: 'rival-match',
@@ -108,6 +149,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 2,
     slotType: 'classic',
+    tier: 'tier-2',
     slotLabel: 'EVENT 3 · CLASSIC 2',
     shortBadge: 'CLASSIC 2',
     opponentMode: 'rival-match',
@@ -115,6 +157,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 3,
     slotType: 'monument',
+    tier: 'tier-1',
     slotLabel: 'EVENT 4 · MONUMENT 1',
     shortBadge: 'MONUMENT 1',
     opponentMode: 'grand-tour-top5',
@@ -122,6 +165,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 4,
     slotType: 'stage-race',
+    tier: 'tier-2',
     slotLabel: 'EVENT 5 · STAGE RACE 2',
     shortBadge: 'STAGE RACE 2',
     opponentMode: 'rival-match',
@@ -129,6 +173,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 5,
     slotType: 'classic',
+    tier: 'tier-2',
     slotLabel: 'EVENT 6 · CLASSIC 3',
     shortBadge: 'CLASSIC 3',
     opponentMode: 'rival-match',
@@ -136,6 +181,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 6,
     slotType: 'classic',
+    tier: 'tier-2',
     slotLabel: 'EVENT 7 · CLASSIC 4',
     shortBadge: 'CLASSIC 4',
     opponentMode: 'rival-match',
@@ -143,6 +189,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 7,
     slotType: 'monument',
+    tier: 'tier-1',
     slotLabel: 'EVENT 8 · MONUMENT 2',
     shortBadge: 'MONUMENT 2',
     opponentMode: 'grand-tour-top5',
@@ -150,6 +197,7 @@ export const SEASON_CALENDAR_SEQUENCE: ReadonlyArray<{
   {
     eventIndex: 8,
     slotType: 'grand-tour',
+    tier: 'tier-1',
     slotLabel: 'EVENT 9 · GRAND TOUR FINALE',
     shortBadge: 'GRAND TOUR',
     opponentMode: 'grand-tour-top5',
@@ -639,10 +687,15 @@ export function createNewSeasonSaveData(params: {
       ...evt,
       eventIndex: idx,
       slotType: seq.slotType,
+      tier: seq.tier,
       slotLabel: seq.slotLabel,
       opponentMode: seq.opponentMode,
       status: idx === 0 ? 'in-progress' : 'upcoming',
     };
+  });
+
+  const aiRoleProfilesByRiderId = computeSeasonAiTeamRoleProfiles(roster, {
+    division,
   });
 
   const defaultSeasonName =
@@ -664,6 +717,7 @@ export function createNewSeasonSaveData(params: {
     teamStandings,
     riderStandings,
     fatiguedRiderIds,
+    aiRoleProfilesByRiderId,
     eventResultsLog: [],
     updatedAt: Date.now(),
   };
@@ -964,10 +1018,791 @@ export function getFatigueVisualBand(fatigue: number): FatigueVisualBand {
   };
 }
 
+// ============================================================================
+// Season Mode AI Team Role Tagging, Lookahead Fatigue Gate, and EV Selection
+// ============================================================================
+
+/**
+ * Checks whether a rider's phenotype qualifies them as a potential GC / TDF leader
+ * (must include Climber, All-Rounder, or GC phenotype tokens).
+ */
+export function hasGcCaliberLeaderPhenotype(phenotype?: string): boolean {
+  if (!phenotype) return false;
+  const tokens = phenotype
+    .toLowerCase()
+    .split(/[\/,+&]/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const hasGcOrClimbOrAllRounder = tokens.some(
+    (t) =>
+      t === 'climber' ||
+      t === 'all-rounder' ||
+      t === 'allrounder' ||
+      t === 'gc' ||
+      t.includes('climber') ||
+      t.includes('all-rounder')
+  );
+  if (!hasGcOrClimbOrAllRounder) return false;
+  // Pure sprinters without GC/Climber/All-Rounder tokens are excluded above;
+  // if a rider is primary Sprinter with no GC/Climber token, exclude them.
+  if (
+    tokens[0] === 'sprinter' &&
+    !tokens.some((t) => t === 'gc' || t === 'climber' || t === 'all-rounder')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Computes season-start AI Rider Role Profiles per team:
+ * - TDF Leader(s): The team's top 1-2 riders by baseCP / climbing rating, ONLY assigned if
+ *   the rider has a Climber / All-Rounder / GC phenotype AND is a competitive GC-caliber rider
+ *   (so smaller ProTeams don't bench their best riders for a TDF GC they aren't contending for).
+ * - Classics Leader(s): The team's top 1-2 riders by combined baseSprintPower + baseWPrimeMax / puncheur rating.
+ * - Dual tags allowed: Top versatile superstars (e.g. Pogačar, Kopecky) can hold both tags.
+ * - Support / Depth: All remaining riders on the roster.
+ */
+export function computeSeasonAiTeamRoleProfiles(
+  divisionOrRoster: TourDivision | ReadonlyArray<ProRiderDefinition> = 'mens',
+  options?: {
+    division?: TourDivision;
+    minGcCaliberRating?: number;
+  }
+): Record<string, SeasonAiRiderRoleProfile> {
+  const division: TourDivision =
+    typeof divisionOrRoster === 'string'
+      ? divisionOrRoster
+      : options?.division ?? 'mens';
+  const roster: ReadonlyArray<ProRiderDefinition> =
+    typeof divisionOrRoster === 'string'
+      ? getRosterForDivision(divisionOrRoster)
+      : divisionOrRoster;
+  const minGcCaliberRating =
+    options?.minGcCaliberRating ??
+    (division === 'womens'
+      ? SEASON_MIN_GC_CALIBER_RATING_WOMENS
+      : SEASON_MIN_GC_CALIBER_RATING_MENS);
+
+  const byTeam = new Map<
+    string,
+    Array<{
+      pro: ProRiderDefinition;
+      canonicalId: string;
+      rating: number;
+      baseCP: number;
+      baseWPrimeMax: number;
+      baseSprintPower: number;
+      wkg: number;
+      tdfScore: number;
+      classicsScore: number;
+      isGcPhenotype: boolean;
+    }>
+  >();
+
+  for (const pro of roster) {
+    const canonicalId = resolveCanonicalRiderId(pro.id);
+    const bonuses = calculatePhenotypeBonuses(pro.phenotype);
+    const rating = calculateRiderRating(pro).rating;
+    const baseCP = pro.criticalPower;
+    const baseWPrimeMax = bonuses.wPrimeMax;
+    const baseSprintPower = calculateSprintPower(pro.criticalPower, pro.phenotype);
+    const weight = Math.max(40, pro.weightKg || 68);
+    const wkg = baseCP / weight;
+    const lowerPheno = (pro.phenotype || '').toLowerCase();
+
+    const isGcPhenotype = hasGcCaliberLeaderPhenotype(pro.phenotype);
+    const hasGcOrClimber =
+      lowerPheno.includes('gc') || lowerPheno.includes('climber');
+    const hasAllRounder = lowerPheno.includes('all-rounder');
+    const hasClassicsOrPunchOrSprint =
+      lowerPheno.includes('classics') ||
+      lowerPheno.includes('puncheur') ||
+      lowerPheno.includes('sprinter') ||
+      lowerPheno.includes('cross') ||
+      lowerPheno.includes('mtb');
+
+    const tdfScore =
+      Math.round(
+        (baseCP * 0.45 +
+          wkg * 42 +
+          rating * 0.65 +
+          (hasGcOrClimber ? 12 : hasAllRounder ? 6 : 0)) *
+          100
+      ) / 100;
+
+    const specialtyClassicsBonus =
+      (lowerPheno.includes('classics') ? 8 : 0) +
+      (lowerPheno.includes('puncheur') ? 6 : 0) +
+      (lowerPheno.includes('sprinter') ? 6 : 0) +
+      (lowerPheno.includes('cross') || lowerPheno.includes('mtb') ? 4 : 0);
+
+    const classicsScore =
+      Math.round(
+        ((baseSprintPower / 100) * 2.2 +
+          (baseWPrimeMax / 1000) * 1.8 +
+          rating * 1.15 +
+          specialtyClassicsBonus +
+          (hasClassicsOrPunchOrSprint ? 4 : 0)) *
+          100
+      ) / 100;
+
+    const list = byTeam.get(pro.team) || [];
+    list.push({
+      pro,
+      canonicalId,
+      rating,
+      baseCP,
+      baseWPrimeMax,
+      baseSprintPower,
+      wkg,
+      tdfScore,
+      classicsScore,
+      isGcPhenotype,
+    });
+    byTeam.set(pro.team, list);
+  }
+
+  const profilesByRiderId: Record<string, SeasonAiRiderRoleProfile> = {};
+
+  for (const [teamName, teamRiders] of byTeam.entries()) {
+    // 1. Identify top 1-2 TDF Leaders by baseCP / climbing rating who meet GC-caliber phenotype & rating
+    const sortedByTdf = [...teamRiders].sort((a, b) => {
+      if (Math.abs(b.tdfScore - a.tdfScore) > 0.01) return b.tdfScore - a.tdfScore;
+      return b.baseCP - a.baseCP;
+    });
+    const tdfLeaderIds = new Set<string>();
+    for (const candidate of sortedByTdf.slice(0, 2)) {
+      if (candidate.isGcPhenotype && candidate.rating >= minGcCaliberRating) {
+        tdfLeaderIds.add(candidate.canonicalId);
+      }
+    }
+
+    // 2. Identify top 1-2 Classics Leaders by combined baseSprintPower + baseWPrimeMax / puncheur rating
+    const sortedByClassics = [...teamRiders].sort((a, b) => {
+      if (Math.abs(b.classicsScore - a.classicsScore) > 0.01) {
+        return b.classicsScore - a.classicsScore;
+      }
+      return b.baseSprintPower - a.baseSprintPower;
+    });
+    const classicsLeaderIds = new Set<string>(
+      sortedByClassics.slice(0, Math.min(2, sortedByClassics.length)).map((c) => c.canonicalId)
+    );
+
+    for (const item of teamRiders) {
+      const isTdfLeader = tdfLeaderIds.has(item.canonicalId);
+      const isClassicsLeader = classicsLeaderIds.has(item.canonicalId);
+      const tags: SeasonAiLeaderTag[] = [];
+      if (isTdfLeader) tags.push('tdf-leader');
+      if (isClassicsLeader) tags.push('classics-leader');
+      if (tags.length === 0) tags.push('support');
+
+      const primaryRole: SeasonAiLeaderTag =
+        isTdfLeader && isClassicsLeader
+          ? item.tdfScore >= item.classicsScore
+            ? 'tdf-leader'
+            : 'classics-leader'
+          : isTdfLeader
+          ? 'tdf-leader'
+          : isClassicsLeader
+          ? 'classics-leader'
+          : 'support';
+
+      const profile: SeasonAiRiderRoleProfile = {
+        riderId: item.canonicalId,
+        teamName,
+        isTdfLeader,
+        isClassicsLeader,
+        tags,
+        primaryRole,
+        tdfScore: item.tdfScore,
+        classicsScore: item.classicsScore,
+      };
+      profilesByRiderId[item.canonicalId] = profile;
+      profilesByRiderId[item.pro.id] = profile;
+    }
+  }
+
+  return profilesByRiderId;
+}
+
+export interface SeasonLookaheadGateEvaluation {
+  isRested: boolean;
+  projectedArrivalFatigue: number;
+  expectedLoad: number;
+  guaranteedRecovery: number;
+  matchingTier1EventIndex: number | null;
+  matchingTier1SlotType: SeasonEventSlotType | null;
+}
+
+/**
+ * Evaluates the Lookahead Fatigue Gate for a rider prior to a Season Mode event:
+ * - Only applies on Tier 2 races ('classic' and 5-stage 'stage-race').
+ *   On Tier 1 races ('monument' and 10-stage 'grand-tour'), never rests riders.
+ * - Inspects the next 1-2 upcoming events on the calendar (currentEventIndex + 1 and currentEventIndex + 2).
+ * - Checks if an upcoming event is a Tier 1 race that matches the rider's leader tag:
+ *   - 'monument' matches a Classics Leader
+ *   - 'grand-tour' matches a TDF Leader
+ * - Estimates arrival fatigue at that Tier 1 race if the rider races today:
+ *   - expectedLoad: +15 for a Classic, +40 net for a 5-stage race
+ *   - guaranteedRecovery: sum of skip-recovery values of any events strictly between
+ *     the current race and the upcoming Tier 1 target (-20 per skipped Classic, -45 per skipped 5-stage race)
+ *   - projectedArrivalFatigue = Math.max(0, currentFatigue + expectedLoad - guaranteedRecovery)
+ * - Gate: If projectedArrivalFatigue > 20, marks the rider as Rested (isRested = true).
+ */
+export function evaluateSeasonLookaheadFatigueGate(params: {
+  roleProfile: Pick<SeasonAiRiderRoleProfile, 'isTdfLeader' | 'isClassicsLeader'> | undefined;
+  currentFatigue: number;
+  currentEventIndex: number;
+  calendar: ReadonlyArray<Pick<SeasonCalendarEvent, 'eventIndex' | 'slotType' | 'tier'>>;
+}): SeasonLookaheadGateEvaluation {
+  const { roleProfile, currentFatigue, currentEventIndex, calendar } = params;
+  const clampedFatigue = Math.max(
+    0,
+    Math.min(100, Number.isFinite(currentFatigue) ? currentFatigue : 0)
+  );
+  const currentEvent = calendar[currentEventIndex];
+  const currentTier = getSeasonEventTier(currentEvent);
+
+  // No rest gate on Tier 1 races, or for riders with no Tier 1 leader tags
+  if (
+    !currentEvent ||
+    currentTier === 'tier-1' ||
+    !roleProfile ||
+    (!roleProfile.isTdfLeader && !roleProfile.isClassicsLeader)
+  ) {
+    return {
+      isRested: false,
+      projectedArrivalFatigue: clampedFatigue,
+      expectedLoad: 0,
+      guaranteedRecovery: 0,
+      matchingTier1EventIndex: null,
+      matchingTier1SlotType: null,
+    };
+  }
+
+  const expectedLoad =
+    currentEvent.slotType === 'stage-race' || currentEvent.slotType === 'grand-tour'
+      ? SEASON_LOOKAHEAD_EXPECTED_LOAD_5_STAGE
+      : SEASON_LOOKAHEAD_EXPECTED_LOAD_CLASSIC;
+
+  let worstProjectedArrivalFatigue = -1;
+  let matchedIdx: number | null = null;
+  let matchedSlotType: SeasonEventSlotType | null = null;
+  let matchedGuaranteedRecovery = 0;
+
+  for (let offset = 1; offset <= 2; offset++) {
+    const targetIdx = currentEventIndex + offset;
+    if (targetIdx >= calendar.length) break;
+    const targetEvent = calendar[targetIdx];
+    if (!targetEvent || getSeasonEventTier(targetEvent) !== 'tier-1') continue;
+
+    const matchesMonument =
+      targetEvent.slotType === 'monument' && roleProfile.isClassicsLeader;
+    const matchesGrandTour =
+      targetEvent.slotType === 'grand-tour' && roleProfile.isTdfLeader;
+
+    if (!matchesMonument && !matchesGrandTour) continue;
+
+    // Sum skip-recovery values of any events strictly between currentEventIndex and targetIdx
+    let guaranteedRecovery = 0;
+    for (let betweenIdx = currentEventIndex + 1; betweenIdx < targetIdx; betweenIdx++) {
+      const betweenEvent = calendar[betweenIdx];
+      if (!betweenEvent) continue;
+      if (betweenEvent.slotType === 'stage-race') {
+        guaranteedRecovery += SEASON_RECOVERY_SKIP_5_STAGE_RACE;
+      } else if (
+        betweenEvent.slotType === 'classic' ||
+        betweenEvent.slotType === 'monument'
+      ) {
+        guaranteedRecovery += SEASON_RECOVERY_SKIP_CLASSIC;
+      }
+    }
+
+    const projectedArrivalFatigue = Math.max(
+      0,
+      Math.round((clampedFatigue + expectedLoad - guaranteedRecovery) * 100) / 100
+    );
+
+    if (projectedArrivalFatigue > worstProjectedArrivalFatigue) {
+      worstProjectedArrivalFatigue = projectedArrivalFatigue;
+      matchedIdx = targetIdx;
+      matchedSlotType = targetEvent.slotType;
+      matchedGuaranteedRecovery = guaranteedRecovery;
+    }
+  }
+
+  if (matchedIdx === null) {
+    return {
+      isRested: false,
+      projectedArrivalFatigue: clampedFatigue,
+      expectedLoad,
+      guaranteedRecovery: 0,
+      matchingTier1EventIndex: null,
+      matchingTier1SlotType: null,
+    };
+  }
+
+  return {
+    isRested: worstProjectedArrivalFatigue > SEASON_LOOKAHEAD_FATIGUE_GATE_THRESHOLD,
+    projectedArrivalFatigue: worstProjectedArrivalFatigue,
+    expectedLoad,
+    guaranteedRecovery: matchedGuaranteedRecovery,
+    matchingTier1EventIndex: matchedIdx,
+    matchingTier1SlotType: matchedSlotType,
+  };
+}
+
+export type SeasonCourseProfileKind = 'flat' | 'hilly' | 'mountain' | 'stage-race';
+
+/**
+ * Infers the terrain profile weights (flat/sprint, hilly/puncheur, mountain/GC)
+ * for a CourseRoute, StageRaceDefinition, SeasonCalendarEvent, or explicit profile kind.
+ */
+export function inferSeasonEventProfileWeights(
+  target:
+    | SeasonCalendarEvent
+    | CourseRoute
+    | StageRaceDefinition
+    | SeasonCourseProfileKind
+    | undefined
+): {
+  flatWeight: number;
+  hillyWeight: number;
+  mountainWeight: number;
+  profileKind: SeasonCourseProfileKind;
+} {
+  if (!target) {
+    return { flatWeight: 0.34, hillyWeight: 0.33, mountainWeight: 0.33, profileKind: 'hilly' };
+  }
+
+  if (typeof target === 'string') {
+    if (target === 'flat') {
+      return { flatWeight: 0.75, hillyWeight: 0.2, mountainWeight: 0.05, profileKind: 'flat' };
+    }
+    if (target === 'mountain') {
+      return { flatWeight: 0.05, hillyWeight: 0.2, mountainWeight: 0.75, profileKind: 'mountain' };
+    }
+    if (target === 'stage-race') {
+      return { flatWeight: 0.22, hillyWeight: 0.28, mountainWeight: 0.5, profileKind: 'stage-race' };
+    }
+    return { flatWeight: 0.2, hillyWeight: 0.65, mountainWeight: 0.15, profileKind: 'hilly' };
+  }
+
+  const analyzeRoute = (
+    route: CourseRoute
+  ): { flatWeight: number; hillyWeight: number; mountainWeight: number; profileKind: SeasonCourseProfileKind } => {
+    const totalKm = Math.max(1, route.totalDistanceKm || 40);
+    let climbMeters = typeof route.totalAscentMeters === 'number' && route.totalAscentMeters > 0
+      ? route.totalAscentMeters
+      : 0;
+    let maxGrad = typeof route.maxGradient === 'number' ? route.maxGradient : 0;
+    let hasCobblesOrGravel = false;
+    for (const sec of route.sectors || []) {
+      const lenM = Math.max(0, (sec.endKm - sec.startKm) * 1000);
+      if (climbMeters === 0 && sec.avgGradient > 0) {
+        climbMeters += lenM * sec.avgGradient;
+      }
+      if (sec.maxGradient > maxGrad) maxGrad = sec.maxGradient;
+      if (sec.roadType === 'cobbles' || sec.roadType === 'sterrato') {
+        hasCobblesOrGravel = true;
+      }
+    }
+    const ascentPerKm = climbMeters / totalKm;
+    const text = `${route.id} ${route.name} ${route.description || ''}`.toLowerCase();
+    const isMountainKeyword =
+      Boolean(route.isSummitFinish) ||
+      route.finishKomCategory === 'hc' ||
+      route.finishKomCategory === 'cat1' ||
+      text.includes('mountain') ||
+      text.includes('huez') ||
+      text.includes('summit') ||
+      text.includes('sassotetto');
+    const isFlatKeyword =
+      text.includes('champs') ||
+      text.includes('sprint') ||
+      text.includes('sanremo') ||
+      text.includes('flat');
+
+    if (isMountainKeyword || ascentPerKm >= 16 || maxGrad >= 0.085) {
+      return {
+        flatWeight: 0.08,
+        hillyWeight: 0.22,
+        mountainWeight: 0.7,
+        profileKind: 'mountain',
+      };
+    }
+    if (
+      hasCobblesOrGravel ||
+      ascentPerKm >= 8 ||
+      maxGrad >= 0.055 ||
+      text.includes('strade') ||
+      text.includes('roubaix') ||
+      text.includes('liege') ||
+      text.includes('li-ge') ||
+      text.includes('tro-bro') ||
+      text.includes('basque')
+    ) {
+      return {
+        flatWeight: 0.2,
+        hillyWeight: 0.65,
+        mountainWeight: 0.15,
+        profileKind: 'hilly',
+      };
+    }
+    if (isFlatKeyword || ascentPerKm < 8) {
+      return {
+        flatWeight: 0.72,
+        hillyWeight: 0.22,
+        mountainWeight: 0.06,
+        profileKind: 'flat',
+      };
+    }
+    return {
+      flatWeight: 0.3,
+      hillyWeight: 0.5,
+      mountainWeight: 0.2,
+      profileKind: 'hilly',
+    };
+  };
+
+  // CourseRoute directly
+  if ('sectors' in target && Array.isArray(target.sectors)) {
+    return analyzeRoute(target);
+  }
+
+  // StageRaceDefinition directly
+  if ('stages' in target && Array.isArray(target.stages)) {
+    const stageRoutes = target.stages
+      .map((s) => s.route)
+      .filter((r): r is CourseRoute => Boolean(r));
+    if (stageRoutes.length === 0) {
+      return {
+        flatWeight: 0.22,
+        hillyWeight: 0.28,
+        mountainWeight: 0.5,
+        profileKind: 'stage-race',
+      };
+    }
+    let flatSum = 0;
+    let hillySum = 0;
+    let mtnSum = 0;
+    for (const r of stageRoutes) {
+      const w = analyzeRoute(r);
+      flatSum += w.flatWeight;
+      hillySum += w.hillyWeight;
+      mtnSum += w.mountainWeight;
+    }
+    const n = stageRoutes.length;
+    // Stage races always put a slight extra premium on GC/mountain durability
+    const rawFlat = (flatSum / n) * 0.8;
+    const rawHilly = (hillySum / n) * 0.9;
+    const rawMtn = (mtnSum / n) * 1.15 + 0.15;
+    const norm = rawFlat + rawHilly + rawMtn;
+    return {
+      flatWeight: rawFlat / norm,
+      hillyWeight: rawHilly / norm,
+      mountainWeight: rawMtn / norm,
+      profileKind: 'stage-race',
+    };
+  }
+
+  // SeasonCalendarEvent
+  const evt = target as SeasonCalendarEvent;
+  if (evt.route) {
+    return analyzeRoute(evt.route);
+  }
+  if (evt.tour) {
+    return inferSeasonEventProfileWeights(evt.tour);
+  }
+  if (evt.slotType === 'grand-tour' || evt.slotType === 'stage-race') {
+    return {
+      flatWeight: 0.22,
+      hillyWeight: 0.28,
+      mountainWeight: 0.5,
+      profileKind: 'stage-race',
+    };
+  }
+  return {
+    flatWeight: 0.25,
+    hillyWeight: 0.55,
+    mountainWeight: 0.2,
+    profileKind: 'hilly',
+  };
+}
+
+/**
+ * Rates how well a rider's base stats (baseCP, baseWPrimeMax, baseSprintPower, weightKg, and phenotype)
+ * match the current race's profile (flat/sprint, hilly/puncheur, mountain/GC).
+ */
+export function computeSeasonCourseFitRating(
+  pro: Pick<ProRiderDefinition, 'criticalPower' | 'weightKg' | 'phenotype'>,
+  eventOrProfile?:
+    | SeasonCalendarEvent
+    | CourseRoute
+    | StageRaceDefinition
+    | SeasonCourseProfileKind
+): number {
+  const bonuses = calculatePhenotypeBonuses(pro.phenotype);
+  const baseRating = calculateRiderRating(pro).rating;
+  const baseCP = pro.criticalPower;
+  const baseWPrimeMax = bonuses.wPrimeMax;
+  const baseSprintPower = calculateSprintPower(pro.criticalPower, pro.phenotype);
+  const weight = Math.max(40, pro.weightKg || 68);
+  const wkg = baseCP / weight;
+  const lowerPheno = (pro.phenotype || '').toLowerCase();
+
+  const hasSprinter =
+    lowerPheno.includes('sprinter') ||
+    lowerPheno.includes('lead-out') ||
+    lowerPheno.includes('track');
+  const hasPuncheurOrClassics =
+    lowerPheno.includes('puncheur') ||
+    lowerPheno.includes('classics') ||
+    lowerPheno.includes('cross') ||
+    lowerPheno.includes('mtb') ||
+    lowerPheno.includes('gravel');
+  const hasClimberOrGc =
+    lowerPheno.includes('climber') || lowerPheno.includes('gc');
+  const hasRouleurOrTt =
+    lowerPheno.includes('rouleur') ||
+    lowerPheno.includes('time trialist') ||
+    lowerPheno.includes('all-rounder');
+
+  // Sub-ratings normalized to approximately the same 55..100 scale as calculateRiderRating
+  const flatSprintScore =
+    baseSprintPower * 0.052 +
+    baseCP * 0.065 +
+    (baseWPrimeMax / 1000) * 0.75 +
+    (hasSprinter ? 12 : hasPuncheurOrClassics ? 5 : hasRouleurOrTt ? 4 : -4);
+
+  const hillyPuncheurScore =
+    (baseWPrimeMax / 1000) * 1.95 +
+    wkg * 8.2 +
+    baseSprintPower * 0.02 +
+    (hasPuncheurOrClassics ? 10 : hasClimberOrGc ? 3 : 0);
+
+  const mountainGcScore =
+    wkg * 13.8 +
+    baseCP * 0.045 +
+    (hasClimberOrGc ? 10 : hasRouleurOrTt ? 3 : hasSprinter ? -8 : 0);
+
+  const weights = inferSeasonEventProfileWeights(eventOrProfile);
+  const profileSpecialtyScore =
+    weights.flatWeight * flatSprintScore +
+    weights.hillyWeight * hillyPuncheurScore +
+    weights.mountainWeight * mountainGcScore;
+
+  const courseFitRating = baseRating * 0.45 + profileSpecialtyScore * 0.55;
+  return Math.round(courseFitRating * 100) / 100;
+}
+
+/**
+ * Computes the Expected Value selectionScore for ranking eligible AI riders:
+ *   effectiveFreshness = 1 - (fatigue / 100) * 0.25
+ *   fatigueRisk = fatigue > 40 ? (fatigue - 40) * 0.5 : 0
+ *   selectionScore = (courseFitRating * effectiveFreshness) - fatigueRisk
+ */
+export function computeSeasonRiderSelectionScore(params: {
+  courseFitRating: number;
+  fatigue: number;
+}): {
+  courseFitRating: number;
+  effectiveFreshness: number;
+  fatigueRisk: number;
+  selectionScore: number;
+} {
+  const clampedFatigue = Math.max(
+    0,
+    Math.min(100, Number.isFinite(params.fatigue) ? params.fatigue : 0)
+  );
+  const effectiveFreshness = 1 - (clampedFatigue / 100) * 0.25;
+  const fatigueRisk = clampedFatigue > 40 ? (clampedFatigue - 40) * 0.5 : 0;
+  const selectionScore =
+    Math.round(
+      (params.courseFitRating * effectiveFreshness - fatigueRisk) * 100
+    ) / 100;
+
+  return {
+    courseFitRating: Math.round(params.courseFitRating * 100) / 100,
+    effectiveFreshness: Math.round(effectiveFreshness * 10000) / 10000,
+    fatigueRisk: Math.round(fatigueRisk * 100) / 100,
+    selectionScore,
+  };
+}
+
+export interface SeasonAiEvaluatedTeamRider {
+  pro: ProRiderDefinition;
+  canonicalId: string;
+  rating: number;
+  fatigue: number;
+  roleProfile: SeasonAiRiderRoleProfile;
+  gate: SeasonLookaheadGateEvaluation;
+  courseFitRating: number;
+  effectiveFreshness: number;
+  fatigueRisk: number;
+  selectionScore: number;
+  pulledBackByFallback: boolean;
+}
+
+/**
+ * Selects an AI team's 5-rider roster for a Season Mode event using the independent
+ * Lookahead Fatigue Gate (on Tier 2 races) and Expected Value selectionScore ranking:
+ * 1. Evaluates every rider on the team against the next 1-2 events on the calendar.
+ * 2. Excludes riders gated as Rested (projectedArrivalFatigue > 20 before a matching Tier 1 target).
+ * 3. Fallback: If resting stars leaves fewer than 5 eligible riders, pulls back the rested
+ *    riders with the lowest projectedArrivalFatigue until the team has 5 eligible riders.
+ * 4. Ranks all eligible riders by selectionScore = (courseFitRating * effectiveFreshness) - fatigueRisk
+ *    and selects the top 5.
+ */
+export function selectSeasonAiTeamSquad(params: {
+  teamRiders: ReadonlyArray<ProRiderDefinition>;
+  currentEventIndex: number;
+  calendar: ReadonlyArray<SeasonCalendarEvent>;
+  fatiguedRiderIds: Record<string, SeasonRiderFatigueState> | undefined;
+  aiRoleProfilesByRiderId?: Record<string, SeasonAiRiderRoleProfile>;
+  division?: TourDivision;
+}): {
+  selectedRiders: SeasonAiEvaluatedTeamRider[];
+  restedRiders: SeasonAiEvaluatedTeamRider[];
+  allEvaluated: SeasonAiEvaluatedTeamRider[];
+} {
+  const {
+    teamRiders,
+    currentEventIndex,
+    calendar,
+    fatiguedRiderIds,
+    aiRoleProfilesByRiderId,
+    division = 'mens',
+  } = params;
+
+  const currentEvent = calendar[currentEventIndex] || calendar[0];
+  const roleProfiles =
+    aiRoleProfilesByRiderId && Object.keys(aiRoleProfilesByRiderId).length > 0
+      ? aiRoleProfilesByRiderId
+      : computeSeasonAiTeamRoleProfiles(teamRiders, { division });
+
+  const evaluated: SeasonAiEvaluatedTeamRider[] = teamRiders.map((pro) => {
+    const canonicalId = resolveCanonicalRiderId(pro.id);
+    const rating = calculateRiderRating(pro).rating;
+    const fState = getRiderSeasonFatigueState(canonicalId, fatiguedRiderIds);
+    const roleProfile = roleProfiles[canonicalId] ||
+      roleProfiles[pro.id] || {
+        riderId: canonicalId,
+        teamName: pro.team,
+        isTdfLeader: false,
+        isClassicsLeader: false,
+        tags: ['support'],
+        primaryRole: 'support',
+        tdfScore: rating,
+        classicsScore: rating,
+      };
+
+    const gate = evaluateSeasonLookaheadFatigueGate({
+      roleProfile,
+      currentFatigue: fState.fatigue,
+      currentEventIndex,
+      calendar,
+    });
+
+    const courseFitRating = computeSeasonCourseFitRating(pro, currentEvent);
+    const scoreInfo = computeSeasonRiderSelectionScore({
+      courseFitRating,
+      fatigue: fState.fatigue,
+    });
+
+    return {
+      pro,
+      canonicalId,
+      rating,
+      fatigue: fState.fatigue,
+      roleProfile,
+      gate,
+      courseFitRating: scoreInfo.courseFitRating,
+      effectiveFreshness: scoreInfo.effectiveFreshness,
+      fatigueRisk: scoreInfo.fatigueRisk,
+      selectionScore: scoreInfo.selectionScore,
+      pulledBackByFallback: false,
+    };
+  });
+
+  const eligible: SeasonAiEvaluatedTeamRider[] = [];
+  const rested: SeasonAiEvaluatedTeamRider[] = [];
+
+  for (const item of evaluated) {
+    if (item.gate.isRested) {
+      rested.push(item);
+    } else {
+      eligible.push(item);
+    }
+  }
+
+  // Fallback: if resting stars leaves fewer than 5 eligible riders on the team,
+  // pull back the rested riders with the lowest projectedArrivalFatigue until the team has 5 riders.
+  if (eligible.length < 5 && rested.length > 0) {
+    rested.sort((a, b) => {
+      if (
+        Math.abs(a.gate.projectedArrivalFatigue - b.gate.projectedArrivalFatigue) >
+        0.01
+      ) {
+        return a.gate.projectedArrivalFatigue - b.gate.projectedArrivalFatigue;
+      }
+      return b.selectionScore - a.selectionScore;
+    });
+
+    const needed = Math.min(5 - eligible.length, rested.length);
+    const pulledBack = rested.splice(0, needed);
+    for (const p of pulledBack) {
+      p.pulledBackByFallback = true;
+      eligible.push(p);
+    }
+  }
+
+  // Sort eligible pool by Expected Value selectionScore descending
+  eligible.sort((a, b) => {
+    if (Math.abs(b.selectionScore - a.selectionScore) > 0.01) {
+      return b.selectionScore - a.selectionScore;
+    }
+    if (Math.abs(b.courseFitRating - a.courseFitRating) > 0.01) {
+      return b.courseFitRating - a.courseFitRating;
+    }
+    return b.rating - a.rating;
+  });
+
+  const selectedRiders = eligible.slice(0, 5);
+  return {
+    selectedRiders,
+    restedRiders: rested,
+    allEvaluated: evaluated,
+  };
+}
+
+/**
+ * Builds the SeasonSelectionContext attached to StageRaceTeamSelection in Season Mode
+ * so createCustomTeamPeloton uses the independent AI Lookahead Scheduler instead of player-mirroring.
+ */
+export function buildSeasonSelectionContext(
+  seasonSave: SeasonSaveData,
+  eventIndex: number = seasonSave.currentEventIndex
+): SeasonSelectionContext {
+  const aiRoleProfilesByRiderId =
+    seasonSave.aiRoleProfilesByRiderId &&
+    Object.keys(seasonSave.aiRoleProfilesByRiderId).length > 0
+      ? seasonSave.aiRoleProfilesByRiderId
+      : computeSeasonAiTeamRoleProfiles(seasonSave.division);
+
+  return {
+    eventIndex,
+    calendar: seasonSave.calendar,
+    fatiguedRiderIds: seasonSave.fatiguedRiderIds,
+    aiRoleProfilesByRiderId,
+  };
+}
+
 /**
  * Builds the default 5-rider StageRaceTeamSelection for the user's Season team
  * prior to starting a Classic, Monument, or Stage Race.
- * Locks teamCount to 18 teams and opponentMode to the event's slot rule.
+ * Locks teamCount to 18 teams and attaches `seasonContext` for independent AI lookahead squad selection.
  */
 export function buildDefaultSeasonEventSquadSelection(
   seasonSave: SeasonSaveData,
@@ -980,6 +1815,7 @@ export function buildDefaultSeasonEventSquadSelection(
     event?.slotType === 'monument' || event?.slotType === 'grand-tour'
       ? 'grand-tour-top5'
       : 'rival-match';
+  const seasonContext = buildSeasonSelectionContext(seasonSave, eventIndex);
 
   // If the user already selected a 5-rider squad for this team earlier in the season, reuse their squad order as a starting point
   if (
@@ -993,6 +1829,7 @@ export function buildDefaultSeasonEventSquadSelection(
       teamName: userTeamName,
       teamCount: SEASON_TEAM_COUNT,
       opponentMode,
+      seasonContext,
     };
   }
 
@@ -1033,6 +1870,7 @@ export function buildDefaultSeasonEventSquadSelection(
     thirdLeaderTarget,
     opponentMode,
     teamCount: SEASON_TEAM_COUNT,
+    seasonContext,
   };
 }
 
@@ -1567,7 +2405,13 @@ export function settleSeasonClassicResult(params: {
     };
   }
 
-  const allDivisionRiderIds = Object.keys(seasonSave.riderStandings);
+  const allDivisionRiderIds = Array.from(
+    new Set([
+      ...Object.keys(seasonSave.riderStandings),
+      ...Object.keys(seasonSave.fatiguedRiderIds),
+      ...getRosterForDivision(seasonSave.division).map((r) => r.id),
+    ])
+  );
   const fatigueEval = evaluateNextDayFatigueMap({
     prevFatigueMap: seasonSave.fatiguedRiderIds,
     participantTelemetryByRiderId: participantTelemetry,
@@ -1822,7 +2666,13 @@ export function settleSeasonStageRaceStageResult(params: {
   }
 
   const totalStages = tourSave.tour.stages.length;
-  const allDivisionRiderIds = Object.keys(seasonSave.riderStandings);
+  const allDivisionRiderIds = Array.from(
+    new Set([
+      ...Object.keys(seasonSave.riderStandings),
+      ...Object.keys(seasonSave.fatiguedRiderIds),
+      ...getRosterForDivision(seasonSave.division).map((r) => r.id),
+    ])
+  );
   const fatigueEval = evaluateNextDayFatigueMap({
     prevFatigueMap: seasonSave.fatiguedRiderIds,
     participantTelemetryByRiderId: participantTelemetry,

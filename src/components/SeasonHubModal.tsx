@@ -18,6 +18,7 @@ import {
   getEffectiveProRiderPhysiology,
   getFatigueVisualBand,
   getRiderSeasonFatigueState,
+  getSeasonEventTier,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
   SEASON_CALENDAR_SEQUENCE,
@@ -259,7 +260,9 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
                       </span>
                     ) : (
                       <span className="text-slate-400">
-                        {evt.opponentMode === 'grand-tour-top5' ? '★ GT Top 5' : 'Rival Match'}
+                        {getSeasonEventTier(evt) === 'tier-1'
+                          ? '★ Tier 1 · Priority'
+                          : '⚡ Tier 2 · Points'}
                       </span>
                     )}
                   </div>

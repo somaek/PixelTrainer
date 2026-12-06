@@ -32,6 +32,7 @@ import { appHeavyStorage } from './appStorage.ts';
 import {
   buildDefaultStageRaceTeamSelection,
   createCustomTeamPeloton,
+  findProRiderById,
   getEffectiveLeaderCount,
   getResolvedPlayerRiderIdInSelection,
   getTeamRoleForSlot,
@@ -1009,10 +1010,12 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
   // Sort deterministically by bib for clean roster presentation
   const byBib = [...riders].sort((a, b) => a.bib - b.bib);
   const lockedRoster: TourLockedRiderDef[] = byBib.map((r) => {
-    const matchedPro = PRO_ROSTER.find((p) => p.name === r.name);
+    const matchedPro =
+      findProRiderById(r.id) ||
+      PRO_ROSTER.find((p) => p.name === r.name);
     return {
       id: r.id,
-      proId: matchedPro?.id || r.id,
+      proId: matchedPro?.id || resolveCanonicalRiderId(r.id),
       name: r.name,
       bib: r.bib,
       isPlayer: r.isPlayer,
@@ -1031,7 +1034,10 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
       wPrimeMax: r.wPrimeMax,
       baseWPrimeMax: r.baseWPrimeMax ?? r.wPrimeMax,
       seasonFatigue: r.seasonFatigue,
-      startingGlycogenPct: undefined,
+      startingGlycogenPct:
+        r.isSeasonFatigued || (typeof r.startingGlycogenPct === 'number' && r.startingGlycogenPct < 1.0)
+          ? r.startingGlycogenPct
+          : undefined,
       isSeasonFatigued: r.isSeasonFatigued,
       cdaBase: r.cdaBase,
       maxSprintPower: r.maxSprintPower,
@@ -1055,6 +1061,7 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
   for (const def of lockedRoster) {
     initialStats[def.id] = {
       riderId: def.id,
+      proId: def.proId,
       riderName: def.name,
       bib: def.bib,
       team: def.team || 'WorldTour',
@@ -1072,8 +1079,8 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
       komPoints: 0,
       sprintPoints: 0,
       stageRanks: [],
-      lastGlycogenPercent: 100,
-      startingGlycogenPct: 1.0,
+      lastGlycogenPercent: Math.round((def.startingGlycogenPct ?? 1.0) * 1000) / 10,
+      startingGlycogenPct: def.startingGlycogenPct ?? 1.0,
       lastTotalWPrimeBurned: 0,
       seasonFatigue: def.seasonFatigue ?? 0,
     };

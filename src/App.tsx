@@ -257,6 +257,7 @@ import {
   buildDefaultSeasonEventSquadSelection,
   clearSeasonSlot,
   computeSeasonCompetitionMultiplier,
+  buildSeasonSelectionContext,
   countActiveSeasonSlots,
   getRiderSeasonFatigueState,
   loadSeasonSlots,
@@ -1833,10 +1834,23 @@ export default function App() {
       const routeBanners = resolveRouteBanners(route);
       let initial: RiderState[];
       if (makeup === 'team') {
-        const resolvedTeamSel =
+        let resolvedTeamSel =
           customSel ||
           singleTeamSelectionRef.current ||
           buildDefaultStageRaceTeamSelection(riderId, raceDivision);
+        if (
+          activeSeasonSlotIndexRef.current !== null &&
+          !resolvedTeamSel.seasonContext
+        ) {
+          const activeSeason =
+            seasonSlotsRef.current[activeSeasonSlotIndexRef.current];
+          if (activeSeason) {
+            resolvedTeamSel = {
+              ...resolvedTeamSel,
+              seasonContext: buildSeasonSelectionContext(activeSeason),
+            };
+          }
+        }
         singleTeamSelectionRef.current = resolvedTeamSel;
         initial = createCustomTeamPeloton(resolvedTeamSel, raceDivision);
         const jobsToApply = stageJobs || singleTeamJobsRef.current;
@@ -3210,17 +3224,26 @@ export default function App() {
         ];
       if (!currentEvent) return;
 
-      const lockedSquad: StageRaceTeamSelection = {
+      const seasonContext = buildSeasonSelectionContext(
+        activeSeason,
+        currentEvent.eventIndex
+      );
+      const lockedSquadPersisted: StageRaceTeamSelection = {
         ...chosenSquad,
         division: activeSeason.division,
         teamName: activeSeason.userTeamName,
         teamCount: SEASON_TEAM_COUNT,
         opponentMode: currentEvent.opponentMode,
+        seasonContext: undefined,
+      };
+      const lockedSquad: StageRaceTeamSelection = {
+        ...lockedSquadPersisted,
+        seasonContext,
       };
 
       const updatedSeasonWithSquad: SeasonSaveData = {
         ...activeSeason,
-        lastSquadSelection: lockedSquad,
+        lastSquadSelection: lockedSquadPersisted,
         updatedAt: Date.now(),
       };
       const nextSeasonSlots = saveSeasonToSlot(slotIdx, updatedSeasonWithSquad);
@@ -3280,9 +3303,9 @@ export default function App() {
         tour: readyTour,
         currentStageIndex: 0,
         phase: 'between-stages',
-        playerRiderId: leadDef?.id || lockedSquad.riderIds[0] || selectedPlayerRiderId,
+        playerRiderId: leadDef?.id || lockedSquadPersisted.riderIds[0] || selectedPlayerRiderId,
         focusedRiderId: leadDef?.id,
-        teamSelection: lockedSquad,
+        teamSelection: lockedSquadPersisted,
         difficulty: activeSeason.difficulty,
         lockedRoster,
         riderStats: initialStats,

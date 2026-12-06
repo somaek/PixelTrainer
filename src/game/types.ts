@@ -84,6 +84,7 @@ export interface StageRaceTeamSelection {
   secondaryLeaderTarget: CompetitionTarget;
   thirdLeaderTarget?: CompetitionTarget;
   opponentMode: StageRaceOpponentMode;
+  seasonContext?: SeasonSelectionContext;
 }
 
 export interface GroupRideSelection {
@@ -953,14 +954,37 @@ export type SeasonSlotIndex = 0 | 1 | 2;
 
 export type SeasonEventSlotType = 'stage-race' | 'classic' | 'monument' | 'grand-tour';
 
+export type SeasonEventTier = 'tier-1' | 'tier-2';
+
+export type SeasonAiLeaderTag = 'tdf-leader' | 'classics-leader' | 'support';
+
+export interface SeasonAiRiderRoleProfile {
+  riderId: string;
+  teamName: string;
+  isTdfLeader: boolean;
+  isClassicsLeader: boolean;
+  tags: SeasonAiLeaderTag[];
+  primaryRole: SeasonAiLeaderTag;
+  tdfScore: number;
+  classicsScore: number;
+}
+
+export interface SeasonSelectionContext {
+  eventIndex: number;
+  calendar: SeasonCalendarEvent[];
+  fatiguedRiderIds: Record<string, SeasonRiderFatigueState>;
+  aiRoleProfilesByRiderId?: Record<string, SeasonAiRiderRoleProfile>;
+}
+
 export type SeasonCompetitionMultiplier = 1 | 1.5 | 2 | 4;
 
 export interface SeasonCalendarEvent {
   eventIndex: number; // 0..8
   slotType: SeasonEventSlotType;
+  tier?: SeasonEventTier;
   slotLabel: string; // e.g. "EVENT 1 · STAGE RACE 1", "EVENT 4 · MONUMENT 1", "EVENT 9 · GRAND TOUR FINALE"
   title: string;
-  opponentMode: StageRaceOpponentMode; // 'rival-match' for regular classics & shorter stage races, 'grand-tour-top5' for monuments & Tour de France
+  opponentMode: StageRaceOpponentMode; // Retained for backward compatibility; Season Mode uses independent AI Lookahead Scheduler
   route?: CourseRoute; // Populated for 'classic' and 'monument'
   tour?: StageRaceDefinition; // Populated for 'stage-race' and 'grand-tour'
   totalDays?: number;
@@ -1081,6 +1105,7 @@ export interface SeasonSaveData {
   teamStandings: Record<string, SeasonTeamStanding>;
   riderStandings: Record<string, SeasonRiderStanding>;
   fatiguedRiderIds: Record<string, SeasonRiderFatigueState>;
+  aiRoleProfilesByRiderId?: Record<string, SeasonAiRiderRoleProfile>;
   eventResultsLog: SeasonEventResultLog[];
   updatedAt: number;
 }

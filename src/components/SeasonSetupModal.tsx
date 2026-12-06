@@ -749,8 +749,8 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                   </b>
                   .
                   <div className="text-[11px] text-slate-400 mt-1">
-                    • <b>Regular Classics &amp; Shorter Stage Races:</b> Opponents match your squad&apos;s roles &amp; ratings (18 Teams) · Top 30 GC/Classic points.
-                    <br />• <b>Monuments &amp; Tour de France:</b> Opponents field their best Grand Tour Top 5 squads (18 Teams) · Top 40 GC/Monument points.
+                    • <b>Tier 2 · Classics &amp; 5-Stage Races:</b> AI managers use a fatigue-aware lookahead scheduler to farm points while resting fatigued stars ahead of Tier 1 targets · Top 30 GC/Classic points.
+                    <br />• <b>Tier 1 · Monuments &amp; Tour de France:</b> Priority targets — AI teams unleash their full star rosters with no lookahead rest gate (18 Teams) · Top 40 GC/Monument points.
                     <br />• <b>Competition Multiplier:</b> Top 10 entrants avg rating &gt;85 = <b className="text-[#FFD700]">4x</b> · &gt;80 = <b className="text-[#00E5FF]">2x</b> · &gt;75 = <b className="text-emerald-300">1.5x</b> · Otherwise <b>1x</b>.
                   </div>
                 </div>
@@ -837,7 +837,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                                 : 'bg-[#121824] text-emerald-300 border-emerald-500/40'
                             }`}
                           >
-                            {isEliteOpponent ? '★ GT TOP 5' : '⚖️ RIVAL MATCH'}
+                            {isEliteOpponent ? '★ TIER 1 · PRIORITY' : '⚡ TIER 2 · POINTS'}
                           </span>
                         </div>
 

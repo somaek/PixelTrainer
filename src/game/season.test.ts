@@ -12,10 +12,15 @@ import {
   buildDefaultSeasonEventSquadSelection,
   computeEffectivePhysiologyForFatigue,
   computeScaledSeasonPoints,
+  computeSeasonAiTeamRoleProfiles,
   computeSeasonCompetitionMultiplier,
+  computeSeasonCourseFitRating,
+  computeSeasonRiderSelectionScore,
   computeStageLoad,
   createNewSeasonSaveData,
   evaluateNextDayFatigueMap,
+  evaluateSeasonLookaheadFatigueGate,
+  getSeasonEventTier,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
   SEASON_CALENDAR_SEQUENCE,
@@ -27,11 +32,17 @@ import {
   SEASON_RECOVERY_SKIP_5_STAGE,
   SEASON_RECOVERY_SKIP_CLASSIC,
   SEASON_TEAM_COUNT,
+  selectSeasonAiTeamSquad,
   settleSeasonClassicResult,
   settleSeasonStageRaceStageResult,
 } from './season.ts';
 import { createTourLockedRosterFromTeamSelection } from './stageRace.ts';
-import { createCustomTeamPeloton } from './roster.ts';
+import {
+  calculateRiderRating,
+  createCustomTeamPeloton,
+  getRosterForDivision,
+} from './roster.ts';
+import type { ProRiderDefinition } from './rosterData.ts';
 import type { RaceFinisher, RiderState, SeasonRiderFatigueState } from './types.ts';
 
 test('defines a 9-event calendar in the exact order with correct opponent modes and Tour de France finale', () => {
@@ -500,3 +511,468 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
   assert.ok(categories.has('kom'));
   assert.equal(stageSettled.updatedSeason.currentEventIndex, 1);
 });
+
+test('categorizes calendar Race Tiers (Tier 1 vs Tier 2) and assigns AI Rider Role Tags (TDF Leader, Classics Leader, dual tags, and Support)', () => {
+  // 1) Verify Tier 1 (Monuments & 10-stage TDF) vs Tier 2 (Classics & 5-stage races)
+  assert.deepEqual(
+    SEASON_CALENDAR_SEQUENCE.map((s) => getSeasonEventTier(s)),
+    [
+      'tier-2', // Event 0: Stage Race 1 (5-stage)
+      'tier-2', // Event 1: Classic 1
+      'tier-2', // Event 2: Classic 2
+      'tier-1', // Event 3: Monument 1
+      'tier-2', // Event 4: Stage Race 2 (5-stage)
+      'tier-2', // Event 5: Classic 3
+      'tier-2', // Event 6: Classic 4
+      'tier-1', // Event 7: Monument 2
+      'tier-1', // Event 8: Grand Tour Finale (10-stage TDF)
+    ]
+  );
+
+  // 2) Verify AI role tagging on the Men's roster
+  const roleProfiles = computeSeasonAiTeamRoleProfiles('mens');
+
+  // Tadej Pogačar (GC/Climber/Puncheur/Classics, 434W, 65kg) is a dual-tag superstar (TDF Leader + Classics Leader)
+  const pogacar = roleProfiles['pro-tadej-poga-ar'];
+  assert.ok(pogacar, 'Expected role profile for Pogačar');
+  assert.equal(pogacar.isTdfLeader, true);
+  assert.equal(pogacar.isClassicsLeader, true);
+  assert.ok(pogacar.tags.includes('tdf-leader'));
+  assert.ok(pogacar.tags.includes('classics-leader'));
+
+  // Jonas Vingegaard (GC/Climber/Time Trialist) is a TDF Leader on Visma
+  const vingegaard = roleProfiles['pro-jonas-vingegaard'];
+  assert.ok(vingegaard);
+  assert.equal(vingegaard.isTdfLeader, true);
+
+  // Mathieu van der Poel (Classics/Cross/MTB/Puncheur) is a Classics Leader, NOT a TDF GC Leader
+  const mvdp = roleProfiles['pro-mathieu-van-der-poel'];
+  assert.ok(mvdp);
+  assert.equal(mvdp.isClassicsLeader, true);
+  assert.equal(mvdp.isTdfLeader, false);
+
+  // Jasper Philipsen (Sprinter/Classics) is a Classics Leader, NOT a TDF GC Leader
+  const philipsen = roleProfiles['pro-jasper-philipsen'];
+  assert.ok(philipsen);
+  assert.equal(philipsen.isClassicsLeader, true);
+  assert.equal(philipsen.isTdfLeader, false);
+
+  // 3) Verify smaller ProTeams without competitive GC-caliber riders do NOT assign TDF Leader tags
+  const smallProTeamRoster: ProRiderDefinition[] = [
+    {
+      id: 'small-climber-1',
+      name: 'Small Team Climber',
+      team: 'Small ProTeam',
+      nationality: 'ESP',
+      dob: '2000-01-01',
+      age: 26,
+      phenotype: 'Climber',
+      criticalPower: 345,
+      weightKg: 64,
+    },
+    {
+      id: 'small-puncheur-1',
+      name: 'Small Team Puncheur',
+      team: 'Small ProTeam',
+      nationality: 'ESP',
+      dob: '2000-01-01',
+      age: 26,
+      phenotype: 'Puncheur/Classics',
+      criticalPower: 350,
+      weightKg: 68,
+    },
+    {
+      id: 'small-dom-1',
+      name: 'Small Team Domestique',
+      team: 'Small ProTeam',
+      nationality: 'ESP',
+      dob: '2000-01-01',
+      age: 26,
+      phenotype: 'Domestique',
+      criticalPower: 330,
+      weightKg: 70,
+    },
+  ];
+  const smallProfiles = computeSeasonAiTeamRoleProfiles(smallProTeamRoster, {
+    division: 'mens',
+  });
+  assert.equal(
+    smallProfiles['small-climber-1'].isTdfLeader,
+    false,
+    'Smaller ProTeam climber below GC-caliber rating threshold should not be benched as a TDF Leader'
+  );
+  assert.equal(smallProfiles['small-puncheur-1'].isClassicsLeader, true);
+  assert.equal(smallProfiles['small-dom-1'].primaryRole, 'support');
+});
+
+test('enforces Lookahead Fatigue Gate on Tier 2 races (+15 Classic / +40 5-stage expectedLoad, -20 / -45 guaranteedRecovery, >20 gate) and <5 riders fallback', () => {
+  const calendar = buildDefaultSeasonCalendar('mens', [], []);
+  const classicsLeaderRole = { isTdfLeader: false, isClassicsLeader: true };
+  const tdfLeaderRole = { isTdfLeader: true, isClassicsLeader: false };
+
+  // Case A: At Event 1 (Classic 1, Tier 2), looking 2 events ahead to Event 3 (Monument 1, Tier 1)
+  // Event 2 (Classic 2) is in between -> guaranteedRecovery = 20, expectedLoad = 15
+  // projectedArrivalFatigue = max(0, currentFatigue + 15 - 20) = max(0, currentFatigue - 5)
+  const gateEvent1Fresh = evaluateSeasonLookaheadFatigueGate({
+    roleProfile: classicsLeaderRole,
+    currentFatigue: 22,
+    currentEventIndex: 1,
+    calendar,
+  });
+  assert.equal(gateEvent1Fresh.expectedLoad, 15);
+  assert.equal(gateEvent1Fresh.guaranteedRecovery, 20);
+  assert.equal(gateEvent1Fresh.projectedArrivalFatigue, 17); // 22 + 15 - 20 = 17 <= 20
+  assert.equal(gateEvent1Fresh.isRested, false);
+
+  const gateEvent1Tired = evaluateSeasonLookaheadFatigueGate({
+    roleProfile: classicsLeaderRole,
+    currentFatigue: 28,
+    currentEventIndex: 1,
+    calendar,
+  });
+  assert.equal(gateEvent1Tired.projectedArrivalFatigue, 23); // 28 + 15 - 20 = 23 > 20
+  assert.equal(gateEvent1Tired.isRested, true);
+
+  // Case B: At Event 2 (Classic 2, Tier 2), looking 1 event ahead to Event 3 (Monument 1, Tier 1)
+  // No intermediate event -> guaranteedRecovery = 0, expectedLoad = 15
+  const gateEvent2 = evaluateSeasonLookaheadFatigueGate({
+    roleProfile: classicsLeaderRole,
+    currentFatigue: 10,
+    currentEventIndex: 2,
+    calendar,
+  });
+  assert.equal(gateEvent2.guaranteedRecovery, 0);
+  assert.equal(gateEvent2.projectedArrivalFatigue, 25); // 10 + 15 = 25 > 20
+  assert.equal(gateEvent2.isRested, true);
+
+  // Case C: At Event 3 (Monument 1, Tier 1) -> No rest gate on Tier 1 races!
+  const gateTier1 = evaluateSeasonLookaheadFatigueGate({
+    roleProfile: classicsLeaderRole,
+    currentFatigue: 65,
+    currentEventIndex: 3,
+    calendar,
+  });
+  assert.equal(gateTier1.isRested, false);
+
+  // Case D: 5-Stage Race expectedLoad (+40) and intermediate 5-stage race guaranteedRecovery (-45)
+  // Custom calendar where Event 0 is a 5-stage race (Tier 2), Event 1 is a 5-stage race (Tier 2), Event 2 is Grand Tour (Tier 1)
+  const customCal = [
+    { ...calendar[0], eventIndex: 0, slotType: 'stage-race' as const, tier: 'tier-2' as const },
+    { ...calendar[4], eventIndex: 1, slotType: 'stage-race' as const, tier: 'tier-2' as const },
+    { ...calendar[8], eventIndex: 2, slotType: 'grand-tour' as const, tier: 'tier-1' as const },
+  ];
+  const gate5StageWithSkip = evaluateSeasonLookaheadFatigueGate({
+    roleProfile: tdfLeaderRole,
+    currentFatigue: 20,
+    currentEventIndex: 0,
+    calendar: customCal,
+  });
+  assert.equal(gate5StageWithSkip.expectedLoad, 40);
+  assert.equal(gate5StageWithSkip.guaranteedRecovery, 45);
+  assert.equal(gate5StageWithSkip.projectedArrivalFatigue, 15); // 20 + 40 - 45 = 15 <= 20
+  assert.equal(gate5StageWithSkip.isRested, false);
+
+  const gate5StageAdjacent = evaluateSeasonLookaheadFatigueGate({
+    roleProfile: tdfLeaderRole,
+    currentFatigue: 0,
+    currentEventIndex: 1,
+    calendar: customCal,
+  });
+  assert.equal(gate5StageAdjacent.expectedLoad, 40);
+  assert.equal(gate5StageAdjacent.guaranteedRecovery, 0);
+  assert.equal(gate5StageAdjacent.projectedArrivalFatigue, 40); // 0 + 40 = 40 > 20 -> rested!
+  assert.equal(gate5StageAdjacent.isRested, true);
+
+  // Case E: Fallback when resting stars leaves fewer than 5 eligible riders on a 6-rider team
+  // Suppose 2 Classics Leaders are rested before Event 3 (Monument 1), leaving only 4 support riders.
+  // The fallback must pull back the rested leader with the lowest projectedArrivalFatigue so the team fields 5 riders.
+  const sixRiderTeam: ProRiderDefinition[] = [
+    {
+      id: 'leader-low-fatigue',
+      name: 'Leader Low Fatigue',
+      team: 'Test Squad',
+      nationality: 'BEL',
+      dob: '1998-01-01',
+      age: 27,
+      phenotype: 'Classics/Puncheur',
+      criticalPower: 420,
+      weightKg: 70,
+    },
+    {
+      id: 'leader-high-fatigue',
+      name: 'Leader High Fatigue',
+      team: 'Test Squad',
+      nationality: 'BEL',
+      dob: '1998-01-01',
+      age: 27,
+      phenotype: 'Sprinter/Classics',
+      criticalPower: 415,
+      weightKg: 72,
+    },
+    ...[1, 2, 3, 4].map((idx) => ({
+      id: `support-${idx}`,
+      name: `Support ${idx}`,
+      team: 'Test Squad',
+      nationality: 'BEL',
+      dob: '1999-01-01',
+      age: 26,
+      phenotype: 'Domestique',
+      criticalPower: 350 - idx * 3,
+      weightKg: 68,
+    })),
+  ];
+
+  const fatigueMapForFallback: Record<string, SeasonRiderFatigueState> = {
+    'leader-low-fatigue': {
+      riderId: 'leader-low-fatigue',
+      fatigue: 12, // projectedArrivalFatigue at Event 2 = 12 + 15 = 27 > 20 (rested, lower arrival fatigue)
+      startingGlycogenPct: 1.0,
+      fatigued: true,
+      lastGlycogenPercent: 80,
+      updatedAtEventIndex: 1,
+    },
+    'leader-high-fatigue': {
+      riderId: 'leader-high-fatigue',
+      fatigue: 45, // projectedArrivalFatigue at Event 2 = 45 + 15 = 60 > 20 (rested, higher arrival fatigue)
+      startingGlycogenPct: 1.0,
+      fatigued: true,
+      lastGlycogenPercent: 50,
+      updatedAtEventIndex: 1,
+    },
+  };
+
+  const selectionAtEvent2 = selectSeasonAiTeamSquad({
+    teamRiders: sixRiderTeam,
+    currentEventIndex: 2, // Classic 2 (1 event before Monument 1)
+    calendar,
+    fatiguedRiderIds: fatigueMapForFallback,
+  });
+
+  assert.equal(selectionAtEvent2.selectedRiders.length, 5);
+  const selectedIds = selectionAtEvent2.selectedRiders.map((s) => s.canonicalId);
+  assert.ok(
+    selectedIds.includes('leader-low-fatigue'),
+    'Fallback should pull back the rested leader with the lowest projectedArrivalFatigue (27 vs 60)'
+  );
+  assert.ok(
+    !selectedIds.includes('leader-high-fatigue'),
+    'Leader with higher projectedArrivalFatigue (60) should remain rested'
+  );
+});
+
+test('scores riders by Expected Value selectionScore = (courseFitRating * effectiveFreshness) - fatigueRisk across terrain profiles', () => {
+  const sprinter: ProRiderDefinition = {
+    id: 'test-sprinter',
+    name: 'Fast Sprinter',
+    team: 'EV Team',
+    nationality: 'BEL',
+    dob: '1998-01-01',
+    age: 27,
+    phenotype: 'Sprinter/Lead-out',
+    criticalPower: 395,
+    weightKg: 74,
+  };
+  const climber: ProRiderDefinition = {
+    id: 'test-climber',
+    name: 'Pure Climber',
+    team: 'EV Team',
+    nationality: 'COL',
+    dob: '1998-01-01',
+    age: 27,
+    phenotype: 'Climber/GC',
+    criticalPower: 380,
+    weightKg: 58,
+  };
+  const puncheur: ProRiderDefinition = {
+    id: 'test-puncheur',
+    name: 'Explosive Puncheur',
+    team: 'EV Team',
+    nationality: 'FRA',
+    dob: '1998-01-01',
+    age: 27,
+    phenotype: 'Puncheur/Classics',
+    criticalPower: 390,
+    weightKg: 65,
+  };
+
+  // 1) Verify courseFitRating terrain differentiation
+  const flatSprinterFit = computeSeasonCourseFitRating(sprinter, 'flat');
+  const flatClimberFit = computeSeasonCourseFitRating(climber, 'flat');
+  assert.ok(
+    flatSprinterFit > flatClimberFit,
+    `Expected sprinter (${flatSprinterFit}) > climber (${flatClimberFit}) on flat course`
+  );
+
+  const mtnClimberFit = computeSeasonCourseFitRating(climber, 'mountain');
+  const mtnSprinterFit = computeSeasonCourseFitRating(sprinter, 'mountain');
+  assert.ok(
+    mtnClimberFit > mtnSprinterFit,
+    `Expected climber (${mtnClimberFit}) > sprinter (${mtnSprinterFit}) on mountain course`
+  );
+
+  const hillyPuncheurFit = computeSeasonCourseFitRating(puncheur, 'hilly');
+  const hillySprinterFit = computeSeasonCourseFitRating(sprinter, 'hilly');
+  assert.ok(
+    hillyPuncheurFit > hillySprinterFit,
+    `Expected puncheur (${hillyPuncheurFit}) > sprinter (${hillySprinterFit}) on hilly course`
+  );
+
+  // 2) Verify Expected Value formula:
+  // effectiveFreshness = 1 - (fatigue / 100) * 0.25
+  // fatigueRisk = fatigue > 40 ? (fatigue - 40) * 0.5 : 0
+  // selectionScore = (courseFitRating * effectiveFreshness) - fatigueRisk
+  const freshScore = computeSeasonRiderSelectionScore({
+    courseFitRating: 80,
+    fatigue: 0,
+  });
+  assert.equal(freshScore.effectiveFreshness, 1.0);
+  assert.equal(freshScore.fatigueRisk, 0);
+  assert.equal(freshScore.selectionScore, 80);
+
+  const lightFatigueScore = computeSeasonRiderSelectionScore({
+    courseFitRating: 80,
+    fatigue: 40,
+  });
+  assert.equal(lightFatigueScore.effectiveFreshness, 0.9); // 1 - 0.4 * 0.25
+  assert.equal(lightFatigueScore.fatigueRisk, 0);
+  assert.equal(lightFatigueScore.selectionScore, 72); // 80 * 0.9
+
+  const heavyFatigueScore = computeSeasonRiderSelectionScore({
+    courseFitRating: 80,
+    fatigue: 60,
+  });
+  assert.equal(heavyFatigueScore.effectiveFreshness, 0.85); // 1 - 0.6 * 0.25
+  assert.equal(heavyFatigueScore.fatigueRisk, 10); // (60 - 40) * 0.5
+  assert.equal(heavyFatigueScore.selectionScore, 58); // 80 * 0.85 - 10
+});
+
+test('removes player-mirroring in Season Mode so AI team rosters are independent of player squad strength while tracking full AI fatigue', () => {
+  const calendar = buildDefaultSeasonCalendar('mens', [], []);
+  const season = createNewSeasonSaveData({
+    slotIndex: 0,
+    division: 'mens',
+    userTeamName: 'UAE Team Emirates - XRG',
+    difficulty: 'normal',
+    calendar,
+  });
+
+  const roster = getRosterForDivision('mens');
+  const uaeRiders = roster
+    .filter((r) => r.team === 'UAE Team Emirates - XRG')
+    .sort((a, b) => calculateRiderRating(b).rating - calculateRiderRating(a).rating);
+
+  const baseSelection = buildDefaultSeasonEventSquadSelection(season, 1); // Event 1: Classic 1 (Tier 2)
+
+  // Selection A: Player brings UAE's 5 highest-rated superstars
+  const starSelection = {
+    ...baseSelection,
+    riderIds: uaeRiders.slice(0, 5).map((r) => r.id),
+    playerRiderId: uaeRiders[0].id,
+  };
+  // Selection B: Player brings UAE's 5 lowest-rated domestiques
+  const domestiqueSelection = {
+    ...baseSelection,
+    riderIds: uaeRiders.slice(-5).map((r) => r.id),
+    playerRiderId: uaeRiders[uaeRiders.length - 1].id,
+  };
+
+  const pelotonWithUserStars = createCustomTeamPeloton(starSelection, 'mens');
+  const pelotonWithUserDomestiques = createCustomTeamPeloton(domestiqueSelection, 'mens');
+
+  const aiIdsWhenUserPicksStars = pelotonWithUserStars
+    .filter((r) => !r.isUserTeam)
+    .map((r) => r.id)
+    .sort();
+  const aiIdsWhenUserPicksDomestiques = pelotonWithUserDomestiques
+    .filter((r) => !r.isUserTeam)
+    .map((r) => r.id)
+    .sort();
+
+  assert.equal(aiIdsWhenUserPicksStars.length, 85);
+  assert.deepEqual(
+    aiIdsWhenUserPicksStars,
+    aiIdsWhenUserPicksDomestiques,
+    'AI teams in Season Mode must select their 85 riders independently without mirroring player squad ratings'
+  );
+
+  // Verify full AI fatigue tracking: AI riders who raced receive stageLoad, and rested AI riders receive -20 skip recovery
+  const aiRiderWhoRaced = pelotonWithUserStars.find((r) => !r.isUserTeam)!;
+  const aiRiderWhoRested = roster.find(
+    (r) =>
+      r.team !== 'UAE Team Emirates - XRG' &&
+      !aiIdsWhenUserPicksStars.includes(r.id)
+  )!;
+
+  const seasonWithPriorAiFatigue = {
+    ...season,
+    currentEventIndex: 1,
+    fatiguedRiderIds: {
+      ...season.fatiguedRiderIds,
+      [aiRiderWhoRaced.id]: {
+        riderId: aiRiderWhoRaced.id,
+        fatigue: 15,
+        startingGlycogenPct: 0.9,
+        fatigued: true,
+        lastGlycogenPercent: 20,
+        updatedAtEventIndex: 0,
+      },
+      [aiRiderWhoRested.id]: {
+        riderId: aiRiderWhoRested.id,
+        fatigue: 30,
+        startingGlycogenPct: 0.88,
+        fatigued: true,
+        lastGlycogenPercent: 15,
+        updatedAtEventIndex: 0,
+      },
+    },
+  };
+
+  // Pre-race: verify AI rider enters the race with fatigue and startingGlycogenPct applied
+  const preRaceSelection = buildDefaultSeasonEventSquadSelection(seasonWithPriorAiFatigue, 1);
+  const preRacePeloton = createCustomTeamPeloton(preRaceSelection, 'mens');
+  const activeAiInPeloton = preRacePeloton.find((r) => r.id === aiRiderWhoRaced.id);
+  if (activeAiInPeloton) {
+    assert.equal(activeAiInPeloton.seasonFatigue, 15);
+    assert.equal(activeAiInPeloton.startingGlycogenPct, 0.9);
+    assert.equal(activeAiInPeloton.glycogenPercent, 90);
+    assert.ok(activeAiInPeloton.criticalPower < (activeAiInPeloton.baseCriticalPower ?? 999));
+  }
+
+  // Post-race: settle Classic result and verify AI racer gained stageLoad and rested AI rider recovered -20 fatigue
+  aiRiderWhoRaced.glycogenPercent = 20;
+  aiRiderWhoRaced.totalWPrimeBurned = 25000;
+  const finishers: RaceFinisher[] = pelotonWithUserStars.map((r, idx) => ({
+    rank: idx + 1,
+    riderId: r.id,
+    name: r.name,
+    lastName: r.name,
+    team: r.team || 'WorldTour',
+    nationality: r.nationality || 'BEL',
+    jerseyColor: r.jerseyColor,
+    isPlayer: r.isPlayer,
+    isUserTeam: r.isUserTeam,
+    finishTimeSec: 9000 + idx,
+    deltaSeconds: idx,
+    deltaText: idx === 0 ? 'Winner' : `+${idx}s`,
+  }));
+
+  const settled = settleSeasonClassicResult({
+    seasonSave: seasonWithPriorAiFatigue,
+    finishers,
+    finalRiders: pelotonWithUserStars,
+  });
+
+  const postRacedAiState = settled.updatedSeason.fatiguedRiderIds[aiRiderWhoRaced.id];
+  const postRestedAiState = settled.updatedSeason.fatiguedRiderIds[aiRiderWhoRested.id];
+  assert.ok(
+    postRacedAiState.fatigue > 15,
+    `Expected AI rider who raced to accumulate stageLoad above 15 (got ${postRacedAiState.fatigue})`
+  );
+  assert.equal(
+    postRestedAiState.fatigue,
+    10,
+    'Expected rested AI rider to recover -20 fatigue (30 -> 10) for skipping a Classic'
+  );
+  assert.equal(postRestedAiState.startingGlycogenPct, 1.0);
+});
+

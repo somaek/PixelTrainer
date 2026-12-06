@@ -43,6 +43,10 @@ import {
   WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
 } from "./nationalTeams.ts";
 import { appHeavyStorage } from "./appStorage.ts";
+import {
+  applySeasonFatigueToRiders,
+  selectSeasonAiTeamSquad,
+} from "./season.ts";
 
 export const DEFAULT_PLAYER_RIDER_IDS: Record<TourDivision, string> = {
   mens: "pro-tadej-poga-ar",
@@ -1966,7 +1970,51 @@ export function createCustomTeamPeloton(
 
   let chosenRivalSquads: MatchedRivalSquad[] = [];
 
-  if (selection.opponentMode === "grand-tour-top5") {
+  if (selection.seasonContext) {
+    // Season Mode: Independent fatigue-aware lookahead scheduler (no player-mirroring)
+    const {
+      eventIndex,
+      calendar,
+      fatiguedRiderIds,
+      aiRoleProfilesByRiderId,
+    } = selection.seasonContext;
+
+    const sortedEligibleTeams = [...eligibleTeams].sort((a, b) => {
+      const top5SumA = [...a[1]]
+        .sort((x, y) => y.rating - x.rating)
+        .slice(0, 5)
+        .reduce((sum, item) => sum + item.rating, 0);
+      const top5SumB = [...b[1]]
+        .sort((x, y) => y.rating - x.rating)
+        .slice(0, 5)
+        .reduce((sum, item) => sum + item.rating, 0);
+      if (Math.abs(top5SumB - top5SumA) > 0.01) return top5SumB - top5SumA;
+      return a[0].localeCompare(b[0]);
+    });
+
+    chosenRivalSquads = sortedEligibleTeams
+      .slice(0, opponentLimit)
+      .map(([teamName, pool]) => {
+        const teamPros = pool.map((p) => p.pro);
+        const { selectedRiders } = selectSeasonAiTeamSquad({
+          teamRiders: teamPros,
+          currentEventIndex: eventIndex,
+          calendar,
+          fatiguedRiderIds,
+          aiRoleProfilesByRiderId,
+          division,
+        });
+        const selectedPool = selectedRiders.map((s) => ({
+          pro: s.pro,
+          rating: s.rating,
+        }));
+        return {
+          teamName,
+          totalError: -selectedRiders.reduce((sum, s) => sum + s.selectionScore, 0),
+          slots: assignGrandTourLeadersForTop5(selectedPool),
+        };
+      });
+  } else if (selection.opponentMode === "grand-tour-top5") {
     chosenRivalSquads = eligibleTeams
       .map(([teamName, pool]) => {
         const top5 = selectGrandTourTop5WithSprinter(pool);
@@ -2013,6 +2061,10 @@ export function createCustomTeamPeloton(
       }
       peloton.push(rState);
     });
+  }
+
+  if (selection.seasonContext) {
+    applySeasonFatigueToRiders(peloton, selection.seasonContext.fatiguedRiderIds);
   }
 
   return randomizeStartingGrid(peloton);
