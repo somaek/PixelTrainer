@@ -12,7 +12,7 @@ import {
   isTeamPelotonGroup,
 } from './drafting.ts';
 
-export type PelotonChaseRadioTier = 'calm' | 'organized' | 'urgent';
+export type PelotonChaseRadioTier = 'calm' | 'organized' | 'urgent' | 'full-gas';
 
 export interface PelotonChaseRadioState {
   activeTier: PelotonChaseRadioTier;
@@ -69,17 +69,25 @@ export interface PelotonChaseRadioEvalParams {
   elapsedSeconds: number;
   totalDistanceKm: number;
   state: PelotonChaseRadioState;
+  allowUserTeamAutoCoalition?: boolean;
 }
 
 /**
- * Evaluates whether AI teams in the main peloton have organized a chase train, escalated to full
- * pursuit, or brought a breakaway back within sight, emitting concise cooldown-gated Race Radio
- * callouts without cluttering the HUD.
+ * Evaluates whether AI teams in the main peloton have organized a chase coalition, escalated to
+ * URGENT pursuit, gone FULL_GAS on the front, or brought a breakaway back within sight, emitting
+ * concise cooldown-gated Race Radio callouts without cluttering the HUD.
  */
 export function evaluatePelotonChaseRadioUpdate(
   params: PelotonChaseRadioEvalParams
 ): RaceCommentary | null {
-  const { groups, allRiders, elapsedSeconds, totalDistanceKm, state } = params;
+  const {
+    groups,
+    allRiders,
+    elapsedSeconds,
+    totalDistanceKm,
+    state,
+    allowUserTeamAutoCoalition = false,
+  } = params;
 
   if (groups.length < 2) {
     state.activeTier = 'calm';
@@ -149,7 +157,7 @@ export function evaluatePelotonChaseRadioUpdate(
     };
   }
 
-  if (ignorableEarly || threat.gapMeters <= 20 || threat.severity === 'calm') {
+  if (ignorableEarly || threat.gapMeters <= 20 || (threat.severity === 'calm' && threat.chaseState === 'CONTROLLED')) {
     state.activeTier = 'calm';
     if (threat.gapMeters <= 20) {
       state.wasChasingWithSignificantGap = false;
@@ -157,23 +165,31 @@ export function evaluatePelotonChaseRadioUpdate(
     return null;
   }
 
-  const controllingTeams = getControllingTeamsForGroup(pelotonGroup, allRiders, groups);
+  const coalitionOpts = { allowUserTeamAutoCoalition };
+  const controllingTeams = getControllingTeamsForGroup(
+    pelotonGroup,
+    allRiders,
+    groups,
+    coalitionOpts
+  );
   const designatedPacers = getDesignatedControllingPacerIdsForGroup(
     pelotonGroup,
     allRiders,
-    groups
+    groups,
+    coalitionOpts
   );
 
   if (controllingTeams.length === 0 || designatedPacers.size < 2) {
     return null;
   }
 
-  const isUrgent =
-    threat.severity === 'urgent' ||
-    (threat.distToGoMeters <= 10000 && threat.gapSeconds >= 15);
+  const isFullGas = threat.chaseState === 'FULL_GAS';
+  const isUrgent = !isFullGas && threat.chaseState === 'URGENT';
   const isOrganized =
+    isFullGas ||
     isUrgent ||
     threat.severity === 'chase' ||
+    threat.severity === 'urgent' ||
     (threat.severity === 'watch' &&
       (threat.terrainKind === 'flat' || threat.terrainKind === 'rolling') &&
       threat.gapSeconds >= 40);
@@ -186,33 +202,63 @@ export function evaluatePelotonChaseRadioUpdate(
     state.wasChasingWithSignificantGap = true;
   }
 
-  const desiredTier: PelotonChaseRadioTier = isUrgent ? 'urgent' : 'organized';
+  const desiredTier: PelotonChaseRadioTier = isFullGas
+    ? 'full-gas'
+    : isUrgent
+    ? 'urgent'
+    : 'organized';
   const teamsKey = controllingTeams.join('|');
   const sinceLastSec = elapsedSeconds - state.lastAnnouncementTimeSec;
+  const teamCount = controllingTeams.length;
+  const teamWord = teamCount === 1 ? 'team' : 'teams';
+  const teamLabel = formatTeamList(controllingTeams);
+  const kmLeft = Math.max(0.5, threat.distToGoMeters / 1000).toFixed(1);
 
-  // Escalation (calm/organized -> urgent) uses a 30s cooldown; initial launch uses 45s cooldown
-  if (desiredTier === 'urgent' && state.activeTier !== 'urgent' && sinceLastSec >= 30) {
-    state.activeTier = 'urgent';
+  // Resolve the active front puller for vivid sacrificial pull callouts
+  const activePullerId =
+    pelotonGroup.pacelineState?.activePullerId ||
+    Array.from(designatedPacers)[0];
+  const activePuller = activePullerId ? riderById.get(activePullerId) : undefined;
+  const activePullerName = activePuller?.name || teamLabel;
+
+  // Escalation to FULL_GAS (Panic Mode): 25s cooldown
+  if (desiredTier === 'full-gas' && state.activeTier !== 'full-gas' && sinceLastSec >= 25) {
+    state.activeTier = 'full-gas';
     state.lastTeamsKey = teamsKey;
     state.lastAnnouncementTimeSec = elapsedSeconds;
-    const teamLabel = formatTeamList(controllingTeams);
-    const kmLeft = Math.max(0.5, threat.distToGoMeters / 1000).toFixed(1);
-    const verb = controllingTeams.length > 1 ? 'ramp up full pursuit' : 'ramps up full pursuit';
     return {
-      id: `peloton-chase-urgent-${Math.round(elapsedSeconds)}`,
+      id: `peloton-chase-fullgas-${Math.round(elapsedSeconds)}`,
       timestampSec: elapsedSeconds,
       distanceKm: pelotonGroup.leadDistance / 1000,
-      message: `📻 Race Radio: ${teamLabel} ${verb} — breakaway at ${formatGapClock(threat.gapSeconds)} with ${kmLeft} km to go!`,
+      message: `📻 Race Radio: ${activePullerName} goes full gas on the front to close the gap — ${teamCount} ${teamWord} in full pursuit (${formatGapClock(threat.gapSeconds)}, ${kmLeft} km to go)!`,
       importance: 'attack',
     };
   }
 
+  // Escalation to URGENT (Multi-team ramp-up): 30s cooldown from calm/organized
+  if (
+    desiredTier === 'urgent' &&
+    (state.activeTier === 'calm' || state.activeTier === 'organized') &&
+    sinceLastSec >= 30
+  ) {
+    state.activeTier = 'urgent';
+    state.lastTeamsKey = teamsKey;
+    state.lastAnnouncementTimeSec = elapsedSeconds;
+    return {
+      id: `peloton-chase-urgent-${Math.round(elapsedSeconds)}`,
+      timestampSec: elapsedSeconds,
+      distanceKm: pelotonGroup.leadDistance / 1000,
+      message: `📻 Race Radio: Peloton ramps up the chase — ${teamCount} ${teamWord} on the front (${teamLabel}, breakaway at ${formatGapClock(threat.gapSeconds)}, ${kmLeft} km to go)!`,
+      importance: 'normal',
+    };
+  }
+
+  // Initial CONTROLLED organized launch: 45s cooldown
   if (desiredTier === 'organized' && state.activeTier === 'calm' && sinceLastSec >= 45) {
     state.activeTier = 'organized';
     state.lastTeamsKey = teamsKey;
     state.lastAnnouncementTimeSec = elapsedSeconds;
-    const teamLabel = formatTeamList(controllingTeams);
-    const verb = controllingTeams.length > 1 ? 'organize a chase train' : 'organizes a chase train';
+    const verb = teamCount > 1 ? 'organize a chase train' : 'organizes a chase train';
     return {
       id: `peloton-chase-org-${Math.round(elapsedSeconds)}`,
       timestampSec: elapsedSeconds,
@@ -222,8 +268,21 @@ export function evaluatePelotonChaseRadioUpdate(
     };
   }
 
-  // Keep state synced if tier settles back down from urgent -> organized without spamming
-  if (desiredTier === 'organized' && state.activeTier === 'urgent' && threat.gapSeconds < threat.dynamicLeashSeconds * 0.9) {
+  // Keep state synced if urgency settles back down without spamming
+  if (
+    desiredTier === 'urgent' &&
+    state.activeTier === 'full-gas' &&
+    threat.kmRemaining > 15 &&
+    threat.gapSeconds < threat.kmRemaining * 6.0
+  ) {
+    state.activeTier = 'urgent';
+    state.lastTeamsKey = teamsKey;
+  } else if (
+    desiredTier === 'organized' &&
+    (state.activeTier === 'urgent' || state.activeTier === 'full-gas') &&
+    threat.kmRemaining > 30 &&
+    threat.gapSeconds < threat.kmRemaining * 4.5
+  ) {
     state.activeTier = 'organized';
     state.lastTeamsKey = teamsKey;
   }

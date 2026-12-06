@@ -843,6 +843,8 @@ export interface GroupPacelineState {
   dropDuration: number;      // 2.0s in Z1
 }
 
+export type PelotonChaseState = 'CONTROLLED' | 'URGENT' | 'FULL_GAS';
+
 export interface PelotonGroup {
   id: string;
   name: string;
@@ -862,6 +864,8 @@ export interface PelotonGroup {
   pullerRatio?: number;      // 0.0 - 1.0 fraction of riders taking pulls
   drainProtectionTimer?: number; // Remaining seconds of drain immunity (e.g. 10s after attack)
   chatterCooldown?: number;      // Group-wide silence timer (seconds) after a rider speaks
+  chaseState?: PelotonChaseState; // Evaluated peloton chase urgency tier ('CONTROLLED' | 'URGENT' | 'FULL_GAS')
+  lastChaseEvalTimeSec?: number;  // Race clock timestamp when chaseState was last evaluated
 }
 
 export interface RaceCommentary {

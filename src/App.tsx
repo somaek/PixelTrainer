@@ -101,6 +101,7 @@ import {
 import {
   updateAllRidersDraft,
   getPelotonGroupLookup,
+  updatePelotonGroupChaseStates,
   updateGroupPacelines,
   updateTacticalLanes,
   applyPacelineCollisionAutoBrake,
@@ -583,6 +584,7 @@ export default function App() {
   const [difficulty, setDifficulty] = useState<DifficultyLevel>('normal');
   const [playerTeamOrder, setPlayerTeamOrder] = useState<TeamOrder>('sit-in');
   const playerTeamOrderRef = useRef<TeamOrder>('sit-in');
+  const hasExplicitPlayerTeamOrderRef = useRef<boolean>(false);
   const autonomousDsStateRef = useRef<AutonomousDsControllerState>(
     createInitialAutonomousDsState('sit-in')
   );
@@ -618,6 +620,7 @@ export default function App() {
     soundManager.playClick();
     setPlayerTeamOrder(order);
     playerTeamOrderRef.current = order;
+    hasExplicitPlayerTeamOrderRef.current = true;
     if (isGroupRideField(simRef.current.riders)) {
       const meta = getGroupRideOrderMeta(order);
       const pullLabel = formatGroupRidePullDuration(groupRidePullDurationRef.current);
@@ -1841,6 +1844,7 @@ export default function App() {
         applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
         setPlayerTeamOrder('sit-in');
         playerTeamOrderRef.current = 'sit-in';
+        hasExplicitPlayerTeamOrderRef.current = false;
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else if (makeup === 'world-championships') {
         const clampedWorldSize = clampWorldChampionshipsPelotonSize(
@@ -1865,6 +1869,7 @@ export default function App() {
         applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
         setPlayerTeamOrder('sit-in');
         playerTeamOrderRef.current = 'sit-in';
+        hasExplicitPlayerTeamOrderRef.current = false;
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else if (makeup === 'group-ride') {
         const resolvedGroupSel =
@@ -1881,6 +1886,7 @@ export default function App() {
         });
         setPlayerTeamOrder(GROUP_RIDE_DEFAULT_ORDER);
         playerTeamOrderRef.current = GROUP_RIDE_DEFAULT_ORDER;
+        hasExplicitPlayerTeamOrderRef.current = false;
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else {
         initial = createConfiguredPeloton({
@@ -2182,6 +2188,7 @@ export default function App() {
 
       setPlayerTeamOrder('sit-in');
       playerTeamOrderRef.current = 'sit-in';
+      hasExplicitPlayerTeamOrderRef.current = false;
       autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
 
       const player = initialRiders.find((r) => r.isPlayer) || initialRiders[0];
@@ -4499,6 +4506,14 @@ export default function App() {
               }
             }
           }
+          if (!isGroupRideNow && !isNeutralizedNow) {
+            updatePelotonGroupChaseStates(
+              groups,
+              riders,
+              simRef.current.elapsedSeconds,
+              liveRoute.totalDistanceKm
+            );
+          }
           const wasGroupRideRegroup =
             isGroupRideNow && Boolean(riders[0]?.groupRideRegroupActive);
           updateGroupPacelines(
@@ -4507,7 +4522,8 @@ export default function App() {
             simDt,
             playerTeamOrderRef.current,
             groupRidePullDurationRef.current,
-            !isGroupRideNow && isNeutralizedNow
+            !isGroupRideNow && isNeutralizedNow,
+            hasExplicitPlayerTeamOrderRef.current
           );
           const simPlayerForPull = riders.find((r) => r.isPlayer);
           if (simPlayerForPull && !simPlayerForPull.hasFinished) {
@@ -4584,6 +4600,7 @@ export default function App() {
               elapsedSeconds: simRef.current.elapsedSeconds,
               totalDistanceKm: liveRoute.totalDistanceKm,
               state: simRef.current.pelotonChaseRadioState,
+              allowUserTeamAutoCoalition: !hasExplicitPlayerTeamOrderRef.current,
             });
             if (chaseRadioEvt) {
               pushSimCommentary(chaseRadioEvt, true);
@@ -4856,7 +4873,8 @@ export default function App() {
                 playerTeamOrderRef.current,
                 routeBanners,
                 simRef.current.paceCar,
-                aiDrainMultiplier
+                aiDrainMultiplier,
+                hasExplicitPlayerTeamOrderRef.current
               );
               rider.targetPower = aiDecision.targetPower;
               rider.posture = aiDecision.posture;

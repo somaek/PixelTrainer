@@ -1445,7 +1445,8 @@ export function updateAiRiderDecisions(
   playerTeamOrder?: TeamOrder,
   upcomingBanners?: CourseBanner[],
   neutralPaceCar?: NeutralPaceCarState,
-  aiDrainMultiplier = 1.0
+  aiDrainMultiplier = 1.0,
+  hasExplicitPlayerTeamOrder?: boolean
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
   // Decrement role, chase commitment, and chase cooldown timers if active
   if (rider.roleCooldown && rider.roleCooldown > 0) {
@@ -1757,6 +1758,10 @@ export function updateAiRiderDecisions(
     (isSolo || (rider.targetRole === 'attack' && (!myGroup || myGroup.riderIds.length <= 2)));
   syncPlayerOrderedBreakawayLifecycle(rider, allRiders, lookup, myGroupIdx);
 
+  const allowUserTeamAutoCoalition =
+    hasExplicitPlayerTeamOrder !== undefined
+      ? !hasExplicitPlayerTeamOrder
+      : playerTeamOrder === undefined;
   const isTeamDomestique = rider.raceMode === 'team' && rider.teamRole === 'domestique' && !isSolo && !!myGroup;
   const isCommittedPlayerBreakaway = Boolean(rider.playerOrderedBreakaway && !rider.isBonked);
   const isMotivatedSmallLeadBreakaway =
@@ -1767,8 +1772,35 @@ export function updateAiRiderDecisions(
   const useDeepBreakawayThresholds = isMotivatedSmallLeadBreakaway || isCommittedPlayerBreakaway;
   const wPrimeRatio = (rider.wPrimeMax && rider.wPrimeMax > 0) ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
 
+  // Check if this domestique is actively assigned to a URGENT / FULL_GAS peloton chase coalition:
+  // overrides individual W' and glycogen self-preservation so they pull sacrificially down to < 10% W'.
+  const pelotonChaseThreatTop =
+    isTeamDomestique && myGroupIdx > 0 && myGroup && lookup.isTeamPelotonByIdx[myGroupIdx]
+      ? evaluateBreakawayThreatForGroup(groups[0], myGroup, allRiders, totalDistanceKm)
+      : null;
+  const isHighUrgencyChaseTop = Boolean(
+    pelotonChaseThreatTop &&
+      pelotonChaseThreatTop.gapMeters > 18 &&
+      (pelotonChaseThreatTop.chaseState === 'URGENT' || pelotonChaseThreatTop.chaseState === 'FULL_GAS')
+  );
+  const isFullGasChaseTop = Boolean(
+    pelotonChaseThreatTop &&
+      pelotonChaseThreatTop.gapMeters > 18 &&
+      pelotonChaseThreatTop.chaseState === 'FULL_GAS'
+  );
+  const isDesignatedCoalitionChaseDom = Boolean(
+    isHighUrgencyChaseTop &&
+      !rider.isPlayer &&
+      (!rider.isUserTeam || allowUserTeamAutoCoalition) &&
+      myGroup &&
+      getDesignatedControllingPacerIdsForGroup(myGroup, allRiders, groups, {
+        allowUserTeamAutoCoalition,
+      }).has(rider.id)
+  );
+
   // Hysteresis W' Energy-Saving State (< 20% trigger -> >= 30% exit, deeper 12%->22% for breakaways in small lead groups & Command 4 breaks)
-  // Bypassed inside the final 1.5km or during a late solo finish push (final 5km / 15%); Team Race domestiques keep their 15%/12% cutoff.
+  // Bypassed inside the final 1.5km, during a late solo finish push (final 5km / 15%),
+  // or for chase-coalition domestiques in URGENT / FULL_GAS pursuit.
   const wasRecovering = !!rider.isRecoveringWPrime;
   const recoverEnter = useDeepBreakawayThresholds ? 0.12 : 0.20;
   const recoverExit = useDeepBreakawayThresholds ? 0.22 : 0.30;
@@ -1776,6 +1808,7 @@ export function updateAiRiderDecisions(
     rider.isBonked ||
     isInsideFinal1500m ||
     isLateSoloFinishPush ||
+    isDesignatedCoalitionChaseDom ||
     (isTeamDomestique && !useDeepBreakawayThresholds)
   ) {
     rider.isRecoveringWPrime = false;
@@ -1796,7 +1829,8 @@ export function updateAiRiderDecisions(
     myGroupIdx,
     playerTeamOrder,
     upcomingBanners,
-    aiDrainMultiplier
+    aiDrainMultiplier,
+    hasExplicitPlayerTeamOrder
   );
 
   if (
@@ -1824,7 +1858,7 @@ export function updateAiRiderDecisions(
 
   const isPelotonChaseTractor = Boolean(
     isTeamDomestique &&
-      !rider.isUserTeam &&
+      (!rider.isUserTeam || allowUserTeamAutoCoalition) &&
       !rider.isPlayer &&
       myGroupIdx > 0 &&
       myGroup &&
@@ -1837,6 +1871,7 @@ export function updateAiRiderDecisions(
     isActiveTeamOrderedDom ||
     useDeepBreakawayThresholds ||
     isPelotonChaseTractor ||
+    isDesignatedCoalitionChaseDom ||
     isLateSoloFinishPush
   ) {
     rider.roleCooldown = 0;
@@ -1853,11 +1888,18 @@ export function updateAiRiderDecisions(
 
   // 2. Non-desperate Bonk Avoidance Governor:
   // Riders avoid bonking (< 18% W', or < 10% for motivated small-group breakaways, Command 4 breaks, & active peloton chase tractors)
-  // UNLESS inside the final 1.5km or executing a late solo finish push (which meters down to the 3.5% reserve floor).
-  const isDesperate = isInsideFinal1500m || isLateSoloFinishPush;
+  // UNLESS inside the final 1.5km, executing a late solo finish push, OR executing a sacrificial FULL_GAS pull
+  // (where paceline anti-bottlenecking swings them off the instant W' drops below 10%).
+  const isSacrificialFullGasPuller = Boolean(
+    isFullGasChaseTop && isDesignatedCoalitionChaseDom && decision.role === 'pull' && wPrimeRatio >= 0.08
+  );
+  const isDesperate = isInsideFinal1500m || isLateSoloFinishPush || isSacrificialFullGasPuller;
   const isCommittedAfterDecision = Boolean(rider.playerOrderedBreakaway && !rider.isBonked);
   const bonkAvoidThreshold =
-    useDeepBreakawayThresholds || isCommittedAfterDecision || (isPelotonChaseTractor && decision.role === 'pull')
+    useDeepBreakawayThresholds ||
+    isCommittedAfterDecision ||
+    (isPelotonChaseTractor && decision.role === 'pull') ||
+    (isDesignatedCoalitionChaseDom && decision.role === 'pull')
       ? 0.10
       : 0.18;
 
@@ -1954,8 +1996,13 @@ function computeAiDecision(
   myGroupIdxGlobal: number,
   playerTeamOrder?: TeamOrder,
   upcomingBanners?: CourseBanner[],
-  aiDrainMultiplier = 1.0
+  aiDrainMultiplier = 1.0,
+  hasExplicitPlayerTeamOrder?: boolean
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
+  const allowUserTeamAutoCoalition =
+    hasExplicitPlayerTeamOrder !== undefined
+      ? !hasExplicitPlayerTeamOrder
+      : playerTeamOrder === undefined;
   // If blown up / bonked, power is severely restricted
   if (rider.isBonked) {
     return {
@@ -3289,8 +3336,20 @@ function computeAiDecision(
     );
 
     const isLargePack = lookup.isTeamPelotonByIdx[myGroupIdx] ?? false;
+    const pelotonChaseThreatDom =
+      isLargePack && myGroupIdx > 0
+        ? evaluateBreakawayThreatForGroup(groups[0], myGroup, allRiders, totalDistanceKm)
+        : null;
+    const isHighUrgencyPelotonChase = Boolean(
+      pelotonChaseThreatDom &&
+        pelotonChaseThreatDom.gapMeters > 18 &&
+        (pelotonChaseThreatDom.chaseState === 'URGENT' || pelotonChaseThreatDom.chaseState === 'FULL_GAS')
+    );
+    const minCoalitionChaseWPrime = isHighUrgencyPelotonChase ? 0.10 : myGroupIdx > 0 ? 0.12 : 0.20;
     const controllingPacerIds = isLargePack
-      ? getDesignatedControllingPacerIdsForGroup(myGroup, allRiders, groups)
+      ? getDesignatedControllingPacerIdsForGroup(myGroup, allRiders, groups, {
+          allowUserTeamAutoCoalition,
+        })
       : new Set<string>();
     const isDesignatedPacer = controllingPacerIds.has(rider.id);
 
@@ -3442,7 +3501,27 @@ function computeAiDecision(
           (squadOrderLeaderAnchor && squadAnchorGroupIdx !== -1 && myGroupIdx === squadAnchorGroupIdx))
     );
 
-    // Player Team Orders (applies ONLY to the player's own managed squad when sharing a group with the focused rider/leader)
+    // Player Team Orders (applies ONLY to the player's own managed squad when sharing a group with the focused rider/leader).
+    // When NO explicit player Team Order overrides them, player AI domestiques auto-join the URGENT / FULL_GAS chase coalition!
+    if (
+      isUserManagedSquad &&
+      allowUserTeamAutoCoalition &&
+      isHighUrgencyPelotonChase &&
+      isLargePack &&
+      isDesignatedPacer &&
+      !rider.isPlayer &&
+      !rider.isBonked &&
+      wPrimeRatio >= minCoalitionChaseWPrime
+    ) {
+      const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+      return {
+        targetPower: pullEval.calculatedWatts,
+        posture: 'drops',
+        role: 'pull',
+        triggerEmoji: '🚴',
+      };
+    }
+
     if (isUserManagedSquad && sharesGroupWithUserSquadOrder && playerTeamOrder && (focusedUserTeammate || squadOrderLeaderAnchor)) {
       if (playerTeamOrder === 'sit-in') {
         const isDomestiqueModeStageJob =
@@ -3994,7 +4073,7 @@ function computeAiDecision(
             isLateRaceWindow &&
             (protectedLeader.targetRole === 'attack' ||
               protectedLeader.power > protectedLeader.criticalPower * 1.25);
-          const minProtectorChaseWPrime = myGroupIdx > 0 ? 0.12 : 0.20;
+          const minProtectorChaseWPrime = minCoalitionChaseWPrime;
           if (
             !protectedLeaderAttackingLate &&
             isLargePack &&
@@ -4108,7 +4187,7 @@ function computeAiDecision(
         isDesignatedPacer &&
         (breakAlreadyEstablishedUpRoad || myGroupIdx > 0 || raceProgress > 0.72 || distToGoMeters <= 10000) &&
         !rider.isBonked &&
-        wPrimeRatio >= (myGroupIdx > 0 ? 0.12 : 0.20)
+        wPrimeRatio >= minCoalitionChaseWPrime
       ) {
         const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
@@ -4191,7 +4270,7 @@ function computeAiDecision(
         isLargePack &&
         isDesignatedPacer &&
         !rider.isBonked &&
-        wPrimeRatio >= (myGroupIdx > 0 ? 0.12 : 0.20)
+        wPrimeRatio >= minCoalitionChaseWPrime
       ) {
         const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
@@ -4307,7 +4386,7 @@ function computeAiDecision(
     // In multi-team peloton (>= 8 riders), only designated controlling pacers pull smoothly;
     // all other domestiques stay sheltered inside the pack without chasing random surges.
     if (isLargePack) {
-      const minLegacyPacerWPrime = myGroupIdx > 0 ? 0.12 : 0.20;
+      const minLegacyPacerWPrime = minCoalitionChaseWPrime;
       if (isDesignatedPacer && wPrimeRatio >= minLegacyPacerWPrime && !rider.isBonked) {
         const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
         return {
@@ -4862,6 +4941,37 @@ function computeAiDecision(
     }
   }
 
+  // Protected Leader Shelter Gate (Team/Stage/Season pelotons):
+  // Keep protected leaders sheltered in the draft behind the chase train;
+  // leaders ONLY burn W' to chase/bridge directly if they have 0 remaining domestiques AND kmRemaining <= 8.
+  const isTeamProtectedLeaderInPeloton = Boolean(
+    rider.raceMode === 'team' &&
+      isLeaderTeamRole(rider.teamRole) &&
+      myGroupIdx > 0 &&
+      isLargeTeamPelotonSection4
+  );
+  const remainingTeamDomestiquesInPeloton = isTeamProtectedLeaderInPeloton
+    ? myGroupRidersForSection4.filter(
+        (m) =>
+          m.id !== rider.id &&
+          m.team === rider.team &&
+          m.teamRole === 'domestique' &&
+          !m.hasFinished &&
+          !m.isBonked &&
+          (m.wPrimeMax && m.wPrimeMax > 0 ? m.wPrimeBal / m.wPrimeMax : 1.0) >= 0.10
+      ).length
+    : 0;
+  const leaderMustShelterBehindChaseTrain =
+    isTeamProtectedLeaderInPeloton &&
+    (remainingTeamDomestiquesInPeloton > 0 || distToGoMeters > 8000);
+  const leaderCanDirectLastResortChase =
+    isTeamProtectedLeaderInPeloton &&
+    remainingTeamDomestiquesInPeloton === 0 &&
+    distToGoMeters <= 8000 &&
+    !rider.isBonked &&
+    wPrimeRatio >= 0.25 &&
+    teamAllowsGroupBridge;
+
   if (rider.stageJob && !rider.isBonked && !rider.isRecoveringWPrime) {
     // LEADER JOB: Protect GC Position / Protect Sprint Lead / Protect KOM Lead
     if (
@@ -4877,7 +4987,12 @@ function computeAiDecision(
         const gIdx = lookup.groupIdxByRiderId.get(other.id) ?? -1;
         const gap = other.distance - rider.distance;
         const isInEarlierGroup =
-          !isFirstQuarterTeamCalmBreak && gIdx !== -1 && gIdx < myGroupIdx && gap > 0 && gap <= 240;
+          !leaderMustShelterBehindChaseTrain &&
+          !isFirstQuarterTeamCalmBreak &&
+          gIdx !== -1 &&
+          gIdx < myGroupIdx &&
+          gap > 0 &&
+          gap <= 240;
         const isSurgingNearby =
           !hasActiveGroupPassTracking &&
           gIdx === myGroupIdx &&
@@ -4987,6 +5102,26 @@ function computeAiDecision(
             triggerEmoji: '🟡',
           };
         }
+      }
+
+      if (leaderCanDirectLastResortChase && groups[0] && groups[0].leadDistance - rider.distance > 18) {
+        if (wPrimeRatio >= 0.35 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
+          rider.chaseCommitTimer = 10.0;
+          const bridgeEval = calculateTacticalWattage(rider, 'bridge', allRiders, groups);
+          return {
+            targetPower: bridgeEval.calculatedWatts,
+            posture: 'drops',
+            role: 'bridge',
+            triggerEmoji: '🎯',
+          };
+        }
+        const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+        return {
+          targetPower: Math.max(pullEval.calculatedWatts, Math.round(rider.criticalPower * 1.08)),
+          posture: 'drops',
+          role: 'pull',
+          triggerEmoji: '🔥',
+        };
       }
 
       // Otherwise work together if in a second-half <=10-rider lead group with fellow leaders, or stay safe in wheels
@@ -5102,8 +5237,16 @@ function computeAiDecision(
         }
       }
 
-      // Fight to stay in Group 1 while sprints remain (or final 10km run-in), letting low-threat early breaks go in first 25%
-      if ((hasRemainingSprint || distToGoMeters <= 10000) && !isFirstQuarterTeamCalmBreak && myGroupIdx > 0 && teamAllowsGroupBridge && wPrimeRatio >= 0.45) {
+      // Fight to stay in Group 1 while sprints remain (or final 8km with no domestiques left),
+      // keeping protected sprinters sheltered behind the chase train while domestiques are working.
+      if (
+        !leaderMustShelterBehindChaseTrain &&
+        (hasRemainingSprint || distToGoMeters <= 8000) &&
+        !isFirstQuarterTeamCalmBreak &&
+        myGroupIdx > 0 &&
+        teamAllowsGroupBridge &&
+        wPrimeRatio >= 0.45
+      ) {
         const gapAhead = (groups[myGroupIdx - 1]?.leadDistance ?? groups[0].leadDistance) - rider.distance;
         if (gapAhead > 15 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
           rider.chaseCommitTimer = 10.0;
@@ -5207,6 +5350,26 @@ function computeAiDecision(
         }
       }
 
+      if (leaderCanDirectLastResortChase && groups[0] && groups[0].leadDistance - rider.distance > 18) {
+        if (wPrimeRatio >= 0.35 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
+          rider.chaseCommitTimer = 10.0;
+          const bridgeEval = calculateTacticalWattage(rider, 'bridge', allRiders, groups);
+          return {
+            targetPower: bridgeEval.calculatedWatts,
+            posture: 'drops',
+            role: 'bridge',
+            triggerEmoji: '🎯',
+          };
+        }
+        const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+        return {
+          targetPower: Math.max(pullEval.calculatedWatts, Math.round(rider.criticalPower * 1.08)),
+          posture: 'drops',
+          role: 'pull',
+          triggerEmoji: '🔥',
+        };
+      }
+
       // Leaders targeting stage win work together in small <=10-rider lead groups past 50% (W' >= 20%),
       // or stay sheltered inside larger packs
       return buildLeadGroupCoopOrDraftDecision();
@@ -5230,13 +5393,14 @@ function computeAiDecision(
     isLowThreatEarlyBreakawayGroup(groups[myGroupIdx - 1], myGroup!, allRiders);
 
   if (
+    !leaderMustShelterBehindChaseTrain &&
     !rider.isRecoveringWPrime &&
     !rider.isBonked &&
     myGroupIdx > 0 &&
     teamAllowsGroupBridge &&
     !isFirstQuarterTeamCalmBreak &&
     !(isLargeTeamPelotonSection4 && isIgnorableEarlyBreakAhead) &&
-    (isFreshContenderForBridge || isRouleurOrAllRounder || isUrgentFinal10KmChaser)
+    (isFreshContenderForBridge || isRouleurOrAllRounder || isUrgentFinal10KmChaser || leaderCanDirectLastResortChase)
   ) {
     const targetGroupAhead = groups[myGroupIdx - 1] || groups[0];
     const gapToAhead = targetGroupAhead.leadDistance - rider.distance;

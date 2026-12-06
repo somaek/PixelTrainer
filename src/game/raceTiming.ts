@@ -336,6 +336,9 @@ function buildGroupFromCluster(
   let carriedDrainProtection = 0;
   let carriedChatterCooldown = 0;
 
+  let carriedChaseState = undefined;
+  let carriedLastChaseEvalTimeSec = undefined;
+
   if (previousGroups && previousGroups.length > 0) {
     let bestOverlap = 0;
     let bestPrevGroup: PelotonGroup | undefined;
@@ -377,6 +380,12 @@ function buildGroupFromCluster(
         ) {
           carriedChatterCooldown = bestPrevGroup.chatterCooldown;
         }
+        if (bestPrevGroup.chaseState !== undefined) {
+          carriedChaseState = bestPrevGroup.chaseState;
+        }
+        if (bestPrevGroup.lastChaseEvalTimeSec !== undefined) {
+          carriedLastChaseEvalTimeSec = bestPrevGroup.lastChaseEvalTimeSec;
+        }
       }
     }
   }
@@ -406,6 +415,8 @@ function buildGroupFromCluster(
     pullerRatio: carriedPullerRatio,
     drainProtectionTimer: carriedDrainProtection,
     chatterCooldown: carriedChatterCooldown,
+    chaseState: carriedChaseState,
+    lastChaseEvalTimeSec: carriedLastChaseEvalTimeSec,
   };
 }
 

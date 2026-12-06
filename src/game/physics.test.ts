@@ -3548,8 +3548,8 @@ test('group-speed awareness lets followers bypass a slow mid-pack rider without 
   const dt = 0.05;
 
   for (let step = 0; step < 500; step++) {
-    // Leader holds steady 11.4 m/s group tempo; rider index 3 (#4) keeps pedaling slowly at 55% CP
-    riders[0].power = 310;
+    // Leader holds steady ~12.0 m/s group tempo on hoods; rider index 3 (#4) keeps pedaling slowly at ~43% CP
+    riders[0].power = 370;
     riders[3].power = 165;
     riders[3].targetRole = 'recover';
 
@@ -3575,7 +3575,7 @@ test('group-speed awareness lets followers bypass a slow mid-pack rider without 
         totalMassKg: (r.weightKg || 70) + (r.bikeWeightKg || 8),
         gradient: 0,
         cdaBase: 0.31,
-        draftReduction: r.draftBenefit || 0.32,
+        draftReduction: r.draftBenefit ?? 0,
         posture: 'hoods',
         dtSeconds: dt,
       });

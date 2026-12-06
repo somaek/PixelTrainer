@@ -9,6 +9,9 @@ import { CourseRoute, PelotonGroup, RiderState } from './types.ts';
 import { setActiveRoute, CLASSIC_ROUTE } from './track.ts';
 import {
   evaluateBreakawayThreatForGroup,
+  evaluatePelotonChaseState,
+  updatePelotonGroupChaseStates,
+  CHASE_STATE_EVAL_INTERVAL_SEC,
   getActiveStageTerrainKind,
   getControllingTeamsForGroup,
   getDesignatedControllingPacerIdsForGroup,
@@ -254,31 +257,37 @@ test('Terrain-aware breakaway leash is tighter on flat stages than mountain stag
   }
 });
 
-test('1-3 motivated teams elect 1 active tractor per team with seamless replacement below 12% W-prime', () => {
+test('Multi-team chase coalition elects 1-2 active domestiques per team with seamless replacement below 10% W-prime', () => {
   try {
     setActiveRoute(FLAT_TEST_ROUTE);
-    const riders = buildScenarioPelotonAndBreak(760, 16000); // ~63s gap -> urgent chase on flat stage
+    const riders = buildScenarioPelotonAndBreak(760, 16000); // ~63s gap, 24km to go -> URGENT chase on flat stage
     const groups = partitionPelotonGroups(riders);
     assert.equal(groups.length, 2);
 
     const teams = getControllingTeamsForGroup(groups[1], riders, groups);
     const pacers = getDesignatedControllingPacerIdsForGroup(groups[1], riders, groups);
 
-    assert.ok(teams.length >= 2 && teams.length <= 3, `Expected 2-3 chasing teams, got ${teams.length}`);
-    assert.equal(
-      pacers.size,
-      teams.length,
-      `Expected exactly 1 active tractor per chasing team (${teams.length}), got ${pacers.size}`
+    assert.ok(teams.length >= 2 && teams.length <= 5, `Expected 2-5 chasing coalition teams, got ${teams.length}`);
+    assert.ok(
+      pacers.size >= teams.length && pacers.size <= teams.length * 2,
+      `Expected 1-2 active domestiques per coalition team (${teams.length}..${teams.length * 2}), got ${pacers.size}`
     );
 
-    // Verify each controlling team has exactly 1 designated tractor
+    // Verify each controlling team has 1-2 designated non-leader domestiques
     const pelotonRiders = riders.filter((r) => groups[1].riderIds.includes(r.id));
     for (const teamName of teams) {
       const teamTractors = pelotonRiders.filter((r) => r.team === teamName && pacers.has(r.id));
-      assert.equal(teamTractors.length, 1, `Expected 1 tractor for ${teamName}, got ${teamTractors.length}`);
+      assert.ok(
+        teamTractors.length >= 1 && teamTractors.length <= 2,
+        `Expected 1-2 tractors for ${teamName}, got ${teamTractors.length}`
+      );
+      assert.ok(
+        teamTractors.every((r) => r.teamRole === 'domestique'),
+        `Protected leaders should never be elected as front chase tractors for ${teamName}`
+      );
     }
 
-    // Verify tractor stays locked via hysteresis down to 14% W', and seamlessly swaps to a fresh teammate below 12% W'
+    // Verify tractor stays locked via hysteresis down to 14% W', and seamlessly swaps to a fresh teammate below 10% W'
     const firstTractor = pelotonRiders.find((r) => pacers.has(r.id))!;
     firstTractor.targetRole = 'pull';
     firstTractor.pacelinePhase = 'pulling';
@@ -286,12 +295,12 @@ test('1-3 motivated teams elect 1 active tractor per team with seamless replacem
     const pacersAt14 = getDesignatedControllingPacerIdsForGroup(groups[1], riders, groups);
     assert.ok(pacersAt14.has(firstTractor.id), 'Active tractor should stay locked while at 14% W-prime');
 
-    firstTractor.wPrimeBal = firstTractor.wPrimeMax * 0.10;
+    firstTractor.wPrimeBal = firstTractor.wPrimeMax * 0.09;
     firstTractor.pacelinePhase = 'rotating-off';
-    const pacersAt10 = getDesignatedControllingPacerIdsForGroup(groups[1], riders, groups);
-    assert.ok(!pacersAt10.has(firstTractor.id), 'Spent tractor below 12% W-prime should rotate out');
+    const pacersAt09 = getDesignatedControllingPacerIdsForGroup(groups[1], riders, groups);
+    assert.ok(!pacersAt09.has(firstTractor.id), 'Spent tractor below 10% W-prime should rotate out');
     const replacement = pelotonRiders.find(
-      (r) => r.team === firstTractor.team && r.id !== firstTractor.id && pacersAt10.has(r.id)
+      (r) => r.team === firstTractor.team && r.id !== firstTractor.id && pacersAt09.has(r.id)
     );
     assert.ok(replacement, 'Team should immediately promote a fresh sheltered teammate as replacement tractor');
 
@@ -784,7 +793,7 @@ test('Mid-pack chase tractor swings into outside wind lane (-0.78) and reaches p
   }
 });
 
-test('Active peloton chase tractors execute 2-minute (120s) pulls and dig deep to 10-15% W-prime before rotating off', () => {
+test('Active URGENT peloton chase tractors execute 60-90s (75s) pulls and immediately peel off below 10% W-prime', () => {
   try {
     setActiveRoute(FLAT_TEST_ROUTE);
     const riders = buildScenarioPelotonAndBreak(850, 16000);
@@ -803,10 +812,9 @@ test('Active peloton chase tractors execute 2-minute (120s) pulls and dig deep t
 
     updateGroupPacelines(groups, riders, 0.25, 'sit-in');
     assert.ok(peloton.pacelineState, 'Peloton chase tractors should have active pacelineState');
-    assert.equal(
-      peloton.pacelineState.pullDuration,
-      120.0,
-      `Expected 120s (2-minute) tractor pull duration, got ${peloton.pacelineState.pullDuration}s`
+    assert.ok(
+      peloton.pacelineState.pullDuration >= 60.0 && peloton.pacelineState.pullDuration <= 90.0,
+      `Expected 60-90s URGENT tractor pull duration, got ${peloton.pacelineState.pullDuration}s`
     );
 
     const activeId = peloton.pacelineState.activePullerId;
@@ -821,13 +829,13 @@ test('Active peloton chase tractors execute 2-minute (120s) pulls and dig deep t
       'Tractor should keep digging at 18% W-prime rather than pulling off prematurely'
     );
 
-    // At 11% W' -> should rotate off cleanly to the next team's tractor
-    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.11;
+    // Below 10% W' -> must immediately peel off to avoid bottlenecking the chase train
+    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.09;
     updateGroupPacelines(groups, riders, 0.25, 'sit-in');
     assert.notEqual(
       peloton.pacelineState.activePullerId,
       activeId,
-      'Tractor digging below 12% W-prime should rotate off to next ready tractor'
+      'Tractor digging below 10% W-prime should immediately peel off to next ready tractor'
     );
     assert.equal(activeTractor.pacelinePhase, 'rotating-off');
   } finally {
@@ -964,4 +972,471 @@ test('Full Virtual Timing Mat flat stage simulation: 90s breakaway is steadily r
     setActiveRoute(CLASSIC_ROUTE);
   }
 });
+
+test('3-tier Chase Urgency & Catch-Rate Trigger respects exact kmRemaining/gapSeconds rules, fixed short-course thresholds, and 15s cadence with immediate upward escalation', () => {
+  // CONTROLLED: kmRemaining > 30 && gapSeconds <= kmRemaining * 5
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 45, gapSeconds: 180, hasActiveBreakaway: true }).state, 'CONTROLLED');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 35, gapSeconds: 175, hasActiveBreakaway: true }).state, 'CONTROLLED');
+
+  // URGENT: kmRemaining <= 30 (with active breakaway) OR gapSeconds > kmRemaining * 5
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 30, gapSeconds: 40, hasActiveBreakaway: true }).state, 'URGENT');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 22, gapSeconds: 60, hasActiveBreakaway: true }).state, 'URGENT');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 40, gapSeconds: 205, hasActiveBreakaway: true }).state, 'URGENT'); // > 40 * 5 = 200s
+
+  // FULL_GAS: kmRemaining <= 15 (with active breakaway) OR gapSeconds > kmRemaining * 6.5
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 15, gapSeconds: 25, hasActiveBreakaway: true }).state, 'FULL_GAS');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 12, gapSeconds: 50, hasActiveBreakaway: true }).state, 'FULL_GAS');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 40, gapSeconds: 265, hasActiveBreakaway: true }).state, 'FULL_GAS'); // > 40 * 6.5 = 260s
+
+  // No active breakaway -> stays CONTROLLED even inside 15 km
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 10, gapSeconds: 0, hasActiveBreakaway: false }).state, 'CONTROLLED');
+
+  // Fixed 30 km / 15 km thresholds on a short 25 km course
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 22, gapSeconds: 20, hasActiveBreakaway: true }).state, 'URGENT');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 14, gapSeconds: 20, hasActiveBreakaway: true }).state, 'FULL_GAS');
+
+  // Periodic 15s evaluation cadence + immediate upward escalation via updatePelotonGroupChaseStates
+  const LONG_ROUTE: CourseRoute = {
+    ...FLAT_TEST_ROUTE,
+    id: 'test-long-flat',
+    totalDistanceKm: 80,
+    sectors: [{ ...FLAT_TEST_ROUTE.sectors[0], endKm: 80 }],
+  };
+  try {
+    setActiveRoute(LONG_ROUTE);
+    // Peloton at 35 km (45 km remaining), breakaway 120s ahead -> CONTROLLED
+    const riders = buildScenarioPelotonAndBreak(1440, 35000);
+    const groups = partitionPelotonGroups(riders);
+    const peloton = groups[1];
+    peloton.gapToLeaderSeconds = 120;
+
+    updatePelotonGroupChaseStates(groups, riders, 100, 80);
+    assert.equal(peloton.chaseState, 'CONTROLLED');
+    assert.equal(peloton.lastChaseEvalTimeSec, 100);
+
+    // Gap explodes past 45 * 6.5 = 292.5s only 4s later -> immediate upward escalation to FULL_GAS!
+    peloton.gapToLeaderSeconds = 310;
+    updatePelotonGroupChaseStates(groups, riders, 104, 80);
+    assert.equal(peloton.chaseState, 'FULL_GAS');
+    assert.equal(peloton.lastChaseEvalTimeSec, 104);
+
+    // Gap drops back to 100s only 5s later (< 15s cadence) -> holds FULL_GAS until 15s window elapses
+    peloton.gapToLeaderSeconds = 100;
+    updatePelotonGroupChaseStates(groups, riders, 109, 80);
+    assert.equal(peloton.chaseState, 'FULL_GAS');
+
+    // Once >= CHASE_STATE_EVAL_INTERVAL_SEC (15s) passes -> de-escalates to CONTROLLED
+    updatePelotonGroupChaseStates(groups, riders, 104 + CHASE_STATE_EVAL_INTERVAL_SEC, 80);
+    assert.equal(peloton.chaseState, 'CONTROLLED');
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('Multi-team Chase Coalition excludes breakaway teams, auto-joins player AI domestiques unless overridden, and stays inactive in Solo Race mode', () => {
+  try {
+    setActiveRoute(FLAT_TEST_ROUTE);
+    const riders = buildScenarioPelotonAndBreak(800, 16000); // 24 km remaining -> URGENT
+
+    // Put UAE Team Emirates' domestique into the leading breakaway -> UAE MUST sit on and NOT pull
+    const uaeDom = riders.find((r) => r.team === 'UAE Team Emirates' && r.teamRole === 'domestique')!;
+    uaeDom.distance = riders[0].distance - 2.0;
+
+    const playerRider = riders.find((r) => r.isPlayer)!;
+    const playerAiDom = riders.find(
+      (r) => r.isUserTeam && !r.isPlayer && r.teamRole === 'domestique' && r.stageJob === 'go-for-win'
+    )!;
+
+    const groups = partitionPelotonGroups(riders);
+    const peloton = groups[1];
+    peloton.chaseState = 'URGENT';
+
+    // Default (no explicit Team Order): player AI domestique auto-joins coalition; UAE sits on!
+    const coalitionAuto = getControllingTeamsForGroup(peloton, riders, groups, {
+      allowUserTeamAutoCoalition: true,
+    });
+    assert.ok(!coalitionAuto.includes('UAE Team Emirates'), 'Team with a rider in the leading breakaway must sit on');
+    assert.ok(coalitionAuto.includes(playerRider.team!), 'User team should auto-join URGENT coalition when no explicit Team Order is active');
+    assert.ok(coalitionAuto.length >= 3, `Expected >= 3 coalition teams, got ${coalitionAuto.length}`);
+
+    const pacersAuto = getDesignatedControllingPacerIdsForGroup(peloton, riders, groups, {
+      allowUserTeamAutoCoalition: true,
+    });
+    assert.ok(pacersAuto.has(playerAiDom.id), 'User AI domestique should be elected into chase train when auto-coalition is enabled');
+    assert.ok(!pacersAuto.has(playerRider.id), 'Protected leader must never be elected as front chase tractor');
+
+    // Explicit Team Order active -> player AI domestiques do NOT auto-join coalition
+    const coalitionExplicit = getControllingTeamsForGroup(peloton, riders, groups, {
+      allowUserTeamAutoCoalition: false,
+    });
+    assert.ok(!coalitionExplicit.includes(playerRider.team!), 'User team must NOT auto-join coalition once explicit Team Order overrides it');
+
+    // Solo Race mode (no teamRole leader/domestique hierarchy): coalition returns empty
+    const soloRiders: RiderState[] = riders.map((r) => ({
+      ...r,
+      raceMode: 'rivals',
+      teamRole: undefined,
+      isUserTeam: r.isPlayer,
+    }));
+    const soloGroups = partitionPelotonGroups(soloRiders);
+    const soloTeams = getControllingTeamsForGroup(soloGroups[1], soloRiders, soloGroups, {
+      allowUserTeamAutoCoalition: true,
+    });
+    assert.equal(soloTeams.length, 0, 'Coalition chase must only apply in Team/Stage/Season modes, not Solo Race');
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('FULL_GAS sacrificial domestiques pull at 108-115% CP down to <10% W-prime, immediately peel off on depletion/speed-sag, and leaders shelter until 0 doms & <=8km', () => {
+  try {
+    setActiveRoute(FLAT_TEST_ROUTE);
+    // Place peloton at km 28 (12 km remaining -> FULL_GAS) chasing a 45s breakaway
+    const riders = buildScenarioPelotonAndBreak(560, 28000);
+    const groups = partitionPelotonGroups(riders);
+    const breakGroup = groups[0];
+    const peloton = groups[1];
+    peloton.chaseState = 'FULL_GAS';
+    peloton.gapToLeaderSeconds = 45;
+    breakGroup.avgSpeed = 12.8;
+
+    const pacers = getDesignatedControllingPacerIdsForGroup(peloton, riders, groups);
+    const pelotonRiders = riders.filter((r) => peloton.riderIds.includes(r.id));
+    const tractors = pelotonRiders.filter((r) => pacers.has(r.id));
+    assert.ok(tractors.length >= 2, 'Need >= 2 tractors in FULL_GAS');
+
+    tractors.forEach((t, i) => {
+      t.targetRole = 'pull';
+      t.distance = peloton.leadDistance - i * 2.2;
+      t.speed = 12.8;
+    });
+    peloton.avgSpeed = 12.8;
+    updateGroupPacelines(groups, riders, 0.25, 'sit-in', undefined, false, false);
+    const activeId = peloton.pacelineState!.activePullerId!;
+    const activeTractor = tractors.find((t) => t.id === activeId)!;
+
+    // Verify FULL_GAS CP band (108%-115% CP) even when W' is down at 14% (ignoring W' self-preservation!)
+    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.14;
+    activeTractor.isRecoveringWPrime = true; // should be overridden in FULL_GAS!
+    const threatFullGas = evaluateBreakawayThreatForGroup(breakGroup, peloton, riders, 40);
+    assert.equal(threatFullGas.chaseState, 'FULL_GAS');
+
+    const fullGasPull = calculateClosedLoopChasePullWatts({
+      rider: activeTractor,
+      myGroup: peloton,
+      leadBreakGroup: breakGroup,
+      pullThreat: threatFullGas,
+      groupPaceMps: 12.8,
+    });
+    const cpRatio = fullGasPull.targetWatts / activeTractor.criticalPower;
+    assert.ok(
+      cpRatio >= 1.075 && cpRatio <= 1.155,
+      `FULL_GAS pull must target 108-115% CP, got ${(cpRatio * 100).toFixed(1)}%`
+    );
+
+    const decFullGas = updateAiRiderDecisions(activeTractor, riders, groups, 0.25, 'sit-in', undefined, undefined, 1.0, false);
+    assert.equal(decFullGas.role, 'pull', 'Sacrificial FULL_GAS domestique at 14% W-prime must keep pulling');
+
+    // Anti-bottlenecking: speed sag below group avg speed while pulling forces immediate peel-off even with W' > 10%
+    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.45;
+    activeTractor.speed = peloton.avgSpeed - 1.5; // sagging well below peloton speed!
+    peloton.pacelineState!.phaseTimer = 12.0;
+    updateGroupPacelines(groups, riders, 0.25, 'sit-in', undefined, false, false);
+    assert.notEqual(
+      peloton.pacelineState!.activePullerId,
+      activeId,
+      'Speed-sagging front puller must immediately peel off to avoid bottlenecking the peloton'
+    );
+    assert.equal(activeTractor.pacelinePhase, 'rotating-off');
+
+    // Protected leader shelter gate:
+    // 1) At 12 km to go with active domestiques still in the peloton -> leader stays sheltered in draft
+    const vismaLeader = pelotonRiders.find((r) => r.team === 'Visma Lease a Bike' && r.teamRole === 'leader')!;
+    vismaLeader.distance = peloton.leadDistance - 6.0;
+    vismaLeader.speed = 12.8;
+    vismaLeader.wPrimeBal = vismaLeader.wPrimeMax;
+    const decLeaderSheltered = updateAiRiderDecisions(vismaLeader, riders, groups, 0.25, 'sit-in', undefined, undefined, 1.0, false);
+    assert.equal(
+      decLeaderSheltered.role,
+      'draft',
+      `Protected leader with active domestiques at 12 km to go must stay sheltered in draft, got ${decLeaderSheltered.role}`
+    );
+
+    // 2) At 6 km to go with ALL Visma domestiques dropped/removed -> leader is allowed to chase directly
+    for (const r of riders) {
+      if (r.team === 'Visma Lease a Bike' && r.teamRole === 'domestique') {
+        r.distance = peloton.leadDistance - 500; // dropped into gruppetto
+      } else if (r.id === vismaLeader.id) {
+        r.distance = 34000; // 6 km to go
+      } else if (peloton.riderIds.includes(r.id)) {
+        r.distance = 34000 - (peloton.leadDistance - r.distance);
+      } else if (breakGroup.riderIds.includes(r.id)) {
+        r.distance = 34240; // ~19s ahead
+      }
+    }
+    const lateGroups = partitionPelotonGroups(riders);
+    const latePeloton = lateGroups[1];
+    latePeloton.chaseState = 'FULL_GAS';
+    latePeloton.gapToLeaderSeconds = 19;
+    vismaLeader.distance = latePeloton.leadDistance;
+    vismaLeader.wPrimeBal = vismaLeader.wPrimeMax;
+    const decLeaderLastResort = updateAiRiderDecisions(vismaLeader, riders, lateGroups, 0.25, 'sit-in', undefined, undefined, 1.0, false);
+    assert.ok(
+      decLeaderLastResort.role === 'bridge' ||
+        decLeaderLastResort.role === 'attack' ||
+        decLeaderLastResort.role === 'pull',
+      `Isolated leader inside 8 km with 0 domestiques should be permitted to chase directly, got ${decLeaderLastResort.role}`
+    );
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('Flat and rolling speed verification: rotating 4-rider domestique chase train sustains 3-5+ km/h higher speed than comparable solo attacker with ~30-44% draft savings in wheels 2-4', () => {
+  const simulateTerrain = (gradientAtDist: (distMeters: number) => number) => {
+    const solo = makeTeamRider({
+      id: 'solo-attacker',
+      name: 'Solo Attacker',
+      bib: 1,
+      team: 'BreakTeam',
+      teamRole: 'leader',
+      criticalPower: 380,
+      wPrimeMax: 20000,
+      wPrimeBal: 20000,
+      distance: 10000,
+      speed: 12.2,
+      power: 361,
+      targetPower: 361,
+      posture: 'drops',
+      targetRole: 'attack',
+    });
+
+    // 4-rider domestique chase train positioned 1 km behind so solo & train don't draft each other
+    const train: RiderState[] = Array.from({ length: 4 }, (_, i) =>
+      makeTeamRider({
+        id: `train-dom-${i + 1}`,
+        name: `Train Dom ${i + 1}`,
+        bib: 10 + i,
+        team: `ChaseTeam-${i + 1}`,
+        teamRole: 'domestique',
+        criticalPower: 380,
+        wPrimeMax: 22000,
+        wPrimeBal: 22000,
+        distance: 9000 - i * 2.15,
+        speed: 12.8,
+        power: i === 0 ? 418 : 275,
+        targetPower: i === 0 ? 418 : 275,
+        posture: 'drops',
+        targetRole: i === 0 ? 'pull' : 'draft',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        laneOffset: 0,
+      })
+    );
+
+    const dt = 0.25;
+    const totalSimSec = 240; // 4 minutes (3 full 75s rotations)
+    const steps = Math.round(totalSimSec / dt);
+    const soloStartDist = solo.distance;
+    const trainStartDist = train[0].distance;
+    let draftSamples = 0;
+    let draftSum = 0;
+
+    let activeIdx = 0;
+    let turnTimer = 0;
+
+    for (let step = 0; step < steps; step++) {
+      turnTimer += dt;
+      if (turnTimer >= 75) {
+        // Rotate front puller cleanly to back of the 4-rider train
+        const prev = train[activeIdx];
+        prev.pacelinePhase = 'following';
+        prev.targetRole = 'draft';
+        activeIdx = (activeIdx + 1) % train.length;
+        train[activeIdx].pacelinePhase = 'pulling';
+        train[activeIdx].targetRole = 'pull';
+        // Re-order train slots cleanly around active front rider (simulating crisp through-and-off rotation)
+        const leadDist = Math.max(...train.map((r) => r.distance));
+        for (let k = 0; k < train.length; k++) {
+          const idx = (activeIdx + k) % train.length;
+          train[idx].distance = leadDist - k * 2.15;
+          train[idx].laneOffset = 0;
+        }
+        turnTimer = 0;
+      }
+
+      const all = [solo, ...train];
+      for (const r of all) {
+        r.currentGradient = gradientAtDist(r.distance);
+      }
+      updateAllRidersDraft(all);
+
+      // Solo rider holds strong sustained 95% CP (361W) breakaway effort
+      solo.power = solo.criticalPower * 0.95;
+      const soloStep = stepPhysics({
+        speedMps: solo.speed,
+        powerWatts: solo.power,
+        totalMassKg: solo.weightKg + solo.bikeWeightKg,
+        gradient: solo.currentGradient,
+        cdaBase: solo.cdaBase,
+        draftReduction: solo.draftBenefit,
+        posture: 'drops',
+        dtSeconds: dt,
+      });
+      solo.speed = soloStep.nextSpeedMps;
+      solo.distance += soloStep.distanceTraveledMeters;
+
+      // Train front puller pulls at 110% CP (418W, center of 105-112% range);
+      // wheels 2-4 match front speed in the draft (saving ~30-44% aero drag)
+      const leadRider = train[activeIdx];
+      leadRider.power = leadRider.criticalPower * 1.10;
+      const leadStep = stepPhysics({
+        speedMps: leadRider.speed,
+        powerWatts: leadRider.power,
+        totalMassKg: leadRider.weightKg + leadRider.bikeWeightKg,
+        gradient: leadRider.currentGradient,
+        cdaBase: leadRider.cdaBase,
+        draftReduction: leadRider.draftBenefit,
+        posture: 'drops',
+        dtSeconds: dt,
+      });
+      leadRider.speed = leadStep.nextSpeedMps;
+      leadRider.distance += leadStep.distanceTraveledMeters;
+
+      for (let k = 1; k < train.length; k++) {
+        const follower = train[(activeIdx + k) % train.length];
+        draftSum += follower.draftBenefit;
+        draftSamples++;
+        const reqW = calculateRequiredPowerForSpeed({
+          currentSpeedMps: follower.speed,
+          targetSpeedMps: leadRider.speed,
+          totalMassKg: follower.weightKg + follower.bikeWeightKg,
+          gradient: follower.currentGradient,
+          cdaBase: follower.cdaBase,
+          draftReduction: follower.draftBenefit,
+          posture: 'drops',
+          accelTimeConstantSec: 2.5,
+          maxAccelMps2: 1.5,
+        });
+        follower.power = Math.max(120, Math.min(follower.criticalPower * 1.15, reqW));
+        const fStep = stepPhysics({
+          speedMps: follower.speed,
+          powerWatts: follower.power,
+          totalMassKg: follower.weightKg + follower.bikeWeightKg,
+          gradient: follower.currentGradient,
+          cdaBase: follower.cdaBase,
+          draftReduction: follower.draftBenefit,
+          posture: 'drops',
+          dtSeconds: dt,
+        });
+        follower.speed = fStep.nextSpeedMps;
+        follower.distance = Math.min(leadRider.distance - k * 2.05, follower.distance + fStep.distanceTraveledMeters);
+      }
+    }
+
+    const soloAvgKmh = ((solo.distance - soloStartDist) / totalSimSec) * 3.6;
+    const trainLeadEndDist = Math.max(...train.map((r) => r.distance));
+    const trainAvgKmh = ((trainLeadEndDist - trainStartDist) / totalSimSec) * 3.6;
+    const avgFollowerDraft = draftSum / Math.max(1, draftSamples);
+    return {
+      soloAvgKmh,
+      trainAvgKmh,
+      deltaKmh: trainAvgKmh - soloAvgKmh,
+      avgFollowerDraft,
+    };
+  };
+
+  // Flat terrain (0% gradient)
+  const flat = simulateTerrain(() => 0);
+  assert.ok(
+    flat.avgFollowerDraft >= 0.30 && flat.avgFollowerDraft <= 0.45,
+    `Expected ~30-44% draft savings in wheels 2-4 on flat, got ${(flat.avgFollowerDraft * 100).toFixed(1)}%`
+  );
+  assert.ok(
+    flat.deltaKmh >= 3.0 && flat.deltaKmh <= 6.0,
+    `Expected rotating 4-rider chase train to sustain 3-5+ km/h higher speed than solo attacker on flat (solo=${flat.soloAvgKmh.toFixed(2)} km/h, train=${flat.trainAvgKmh.toFixed(2)} km/h, delta=+${flat.deltaKmh.toFixed(2)} km/h)`
+  );
+
+  // Rolling terrain (±2.5% sinusoidal rollers every 1.2 km)
+  const rolling = simulateTerrain((d) => 0.025 * Math.sin((2 * Math.PI * d) / 1200));
+  assert.ok(
+    rolling.avgFollowerDraft >= 0.30 && rolling.avgFollowerDraft <= 0.45,
+    `Expected ~30-44% draft savings in wheels 2-4 on rolling terrain, got ${(rolling.avgFollowerDraft * 100).toFixed(1)}%`
+  );
+  assert.ok(
+    rolling.deltaKmh >= 3.0 && rolling.deltaKmh <= 6.0,
+    `Expected rotating 4-rider chase train to sustain 3-5+ km/h higher speed than solo attacker on rolling terrain (solo=${rolling.soloAvgKmh.toFixed(2)} km/h, train=${rolling.trainAvgKmh.toFixed(2)} km/h, delta=+${rolling.deltaKmh.toFixed(2)} km/h)`
+  );
+});
+
+test('Race Radio emits clear escalation alerts for URGENT and FULL_GAS chase modes with cooldown anti-spam', () => {
+  try {
+    setActiveRoute(FLAT_TEST_ROUTE);
+    const riders = buildScenarioPelotonAndBreak(800, 16000); // 24 km remaining -> URGENT
+    const groups = partitionPelotonGroups(riders);
+    const peloton = groups[1];
+    peloton.chaseState = 'URGENT';
+    peloton.gapToLeaderSeconds = 66;
+    const radioState = createPelotonChaseRadioState();
+
+    // URGENT escalation alert
+    const urgentAlert = evaluatePelotonChaseRadioUpdate({
+      state: radioState,
+      groups,
+      allRiders: riders,
+      totalDistanceKm: 40,
+      elapsedSeconds: 400,
+      allowUserTeamAutoCoalition: true,
+    });
+    assert.ok(urgentAlert, 'Expected Race Radio escalation alert on URGENT chase');
+    assert.match(urgentAlert.message, /Peloton ramps up the chase/i);
+    assert.match(urgentAlert.message, /teams on the front/i);
+
+    // Immediate duplicate call inside cooldown -> suppressed
+    const duplicateUrgent = evaluatePelotonChaseRadioUpdate({
+      state: radioState,
+      groups,
+      allRiders: riders,
+      totalDistanceKm: 40,
+      elapsedSeconds: 410,
+      allowUserTeamAutoCoalition: true,
+    });
+    assert.equal(duplicateUrgent, null, 'Duplicate URGENT alert inside cooldown must be suppressed');
+
+    // Escalate to FULL_GAS inside 15 km -> immediate alert naming active puller!
+    const pacers = getDesignatedControllingPacerIdsForGroup(peloton, riders, groups);
+    const frontPuller = riders.find((r) => pacers.has(r.id))!;
+    frontPuller.targetRole = 'pull';
+    peloton.pacelineState = {
+      queue: [frontPuller.id],
+      activePullerId: frontPuller.id,
+      phase: 'pulling',
+      phaseTimer: 5,
+      pullDuration: 90,
+      dropDuration: 0,
+    };
+    peloton.chaseState = 'FULL_GAS';
+    for (const r of riders) {
+      r.distance += 12000; // peloton now at 28 km (12 km to go)
+    }
+    const groupsFullGas = partitionPelotonGroups(riders, groups);
+    groupsFullGas[1].chaseState = 'FULL_GAS';
+    groupsFullGas[1].gapToLeaderSeconds = 48;
+    groupsFullGas[1].pacelineState = peloton.pacelineState;
+
+    const fullGasAlert = evaluatePelotonChaseRadioUpdate({
+      state: radioState,
+      groups: groupsFullGas,
+      allRiders: riders,
+      totalDistanceKm: 40,
+      elapsedSeconds: 430,
+      allowUserTeamAutoCoalition: true,
+    });
+    assert.ok(fullGasAlert, 'Expected immediate Race Radio escalation alert on FULL_GAS chase');
+    assert.match(fullGasAlert.message, /goes full gas on the front to close the gap/i);
+    assert.ok(fullGasAlert.message.includes(frontPuller.name), 'FULL_GAS alert should name the active front puller');
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
 

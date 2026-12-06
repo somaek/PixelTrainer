@@ -467,10 +467,16 @@ test('Autonomous DS and rival AI teams chase dangerous breakaways when a weaker 
     threat,
   });
   assert.equal(rivalHoldFire, false, 'Rival AI team should also authorize chasing when weaker domestique is up front past leash');
+  // Under the multi-team Chase Coalition rules, teams with a rider in the leading breakaway
+  // sit on instead of pulling, while teams without a rider up the road form the chase coalition.
   const controllingTeams = getControllingTeamsForGroup(groups[1], peloton, groups);
   assert.ok(
-    controllingTeams.includes(rivalTeamName),
-    `Expected rival GC #1 team ${rivalTeamName} to be elected as controlling chaser, got [${controllingTeams.join(', ')}]`
+    !controllingTeams.includes(rivalTeamName),
+    `Expected team ${rivalTeamName} with a rider in the leading breakaway to sit on, got [${controllingTeams.join(', ')}]`
+  );
+  assert.ok(
+    controllingTeams.length >= 1,
+    `Expected non-breakaway teams with protected leaders to form the chase coalition, got [${controllingTeams.join(', ')}]`
   );
 
   // Scenario C: Anti-flapping hysteresis holds PACE even when gap shrinks to 70% of leash
