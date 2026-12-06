@@ -27,7 +27,11 @@ import { drawCyclistV2 } from './cyclistRendererV2.ts';
 import { drawCourseBuildings } from './buildingRenderer.ts';
 import { drawRoadsideCrowds } from './crowdRenderer.ts';
 import { drawFarTerrainRidges, selectDistantFarBands } from './farTerrainRenderer.ts';
-import { drawMidTerrain, formatMidLayerToggleToast } from './midTerrainRenderer.ts';
+import {
+  drawMidTerrain,
+  drawRoadsideDropOffParapets,
+  formatMidLayerToggleToast,
+} from './midTerrainRenderer.ts';
 import { ensureFarTerrainForCourse, isValidFarTerrainProfile } from './farTerrainSampler.ts';
 
 export { formatMidLayerToggleToast };
@@ -1441,6 +1445,34 @@ export function renderRaceScene(renderCtx: RenderContext) {
     groundFeatherHalf,
     roadFeatherHalf
   );
+
+  // 4a. Regional Valley Drop-Off Guardrails / Parapets hugging the actual sloped far roadside edge
+  //     (replaces flat horizontal midground guardrails so barriers smoothly follow climbs & descents)
+  if (drewProceduralMid) {
+    const stopsFrom = getSkyStops(sceneBlend.fromTheme);
+    const stopsTo = getSkyStops(sceneBlend.toTheme);
+    const skyHorizonColorHex = lerpHexColor(stopsFrom[2], stopsTo[2], sceneBlend.blendT);
+    const activeTheme =
+      sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme;
+    drawRoadsideDropOffParapets({
+      ctx,
+      width,
+      cameraDistance,
+      cameraX,
+      pixelsPerMeter,
+      zoom,
+      roadThickness,
+      getRoadCenterY,
+      farTerrain: activeRoute?.farTerrain,
+      course: activeRoute,
+      urbanZones: activeRoute?.urbanZones,
+      sceneryScrollMultiplier: scrollMultiplier,
+      finishDistanceMeters: finishDistance,
+      activeTheme,
+      skyHorizonColorHex,
+      getRoadElevationAtDistM: getElevationAtDistance,
+    });
+  }
 
   // 4b. Deterministic Course Roadside Crowds & Finish/Sprint Barriers along far roadside verge (behind arches & riders)
   const isGroupRide = riders.some((r) => r.raceMode === 'group-ride');

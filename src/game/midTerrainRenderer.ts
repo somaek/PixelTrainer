@@ -322,6 +322,35 @@ export interface PrecomputedWaterHighlightLine {
   minWorldX: number;
   maxWorldX: number;
   relY: number;
+  /** True for the subtle 1px pale top water edge along shorelineRelY; false/undefined for sparse horizontal shimmer dashes */
+  isTopEdge?: boolean;
+}
+
+export interface PrecomputedMidLakeSpan {
+  /** Padded minimum worldX (~2 samples underneath the left tapering grassy bank) */
+  minWorldX: number;
+  /** Padded maximum worldX (~2 samples underneath the right tapering grassy bank) */
+  maxWorldX: number;
+  /** Unpadded inner water start worldX */
+  innerMinWorldX: number;
+  /** Unpadded inner water end worldX */
+  innerMaxWorldX: number;
+  /** Padded start distance in meters along the course spine */
+  startDistM: number;
+  /** Padded end distance in meters along the course spine */
+  endDistM: number;
+  /** Median elevation in meters above sea level across the contiguous water run */
+  elevM: number;
+  /** Flat shoreline Y coordinate in band relative coordinates */
+  shorelineRelY: number;
+  /** Single bounded flat-topped lake polygon padded ~2 samples underneath tapering left/right grassy banks */
+  lakePolygon: PrecomputedMidPolygon;
+  /** Subtle 1px pale top water edge line along shorelineRelY */
+  topEdgeLine: PrecomputedWaterHighlightLine;
+  /** Sparse horizontal 1px world-locked shimmer dashes */
+  shimmerDashes: ReadonlyArray<PrecomputedWaterHighlightLine>;
+  /** Thin 2-3px muted rocky/pebble shoreline trim polygons tucked along the water's edge */
+  shorelineTrimPolygons: ReadonlyArray<PrecomputedMidPolygon>;
 }
 
 export interface PrecomputedMidSegment {
@@ -370,12 +399,34 @@ export interface PrecomputedRoadCutSpan {
   maxWorldX: number;
   startDistM: number;
   endDistM: number;
-  /** Main shaded rocky embankment / retaining wall body polygon */
+  /** Sampled bluff top-rim profile points (worldX, topY) used to anchor hillside props above the turf lip */
+  crestProfile: ReadonlyArray<{ worldX: number; relY: number }>;
+  /** Soft dark charcoal-navy silhouette outline backing the jagged rocky bluff */
+  outlinePolygon: PrecomputedMidPolygon;
+  /** Main craggy rocky cliff body polygon (grounded biome rock mid-tone) */
   wallBodyPolygon: PrecomputedMidPolygon;
-  /** Sunlit upper stone coping / rock rim polygon */
-  copingPolygon: PrecomputedMidPolygon;
-  /** Angled rock buttress / masonry course shadow polygons */
+  /** Sunlit upper-left diagonal rock fracture facets catching warm sunlight */
+  sunlitFacetPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Mid-shaded geological strata & angular rock planes */
+  shadedStrataPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Irregular deep cool crevice / fissure & rock overhang shadow polygons */
   buttressPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Crisp 1-2px warm sunlit rock ledge / strata rim highlights */
+  strataHighlightPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Exposed dark topsoil / root undercut tucked right beneath the overhanging grass */
+  earthSubsoilPolygon: PrecomputedMidPolygon;
+  /** Scalloped overhanging green biome turf / meadow sod lip */
+  copingPolygon: PrecomputedMidPolygon;
+  /** Warm sunlit upper grass rim & draping turf tufts along the cliff lip */
+  turfHighlightPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Undulating hillside grass-and-talus foothill banks overlapping the lower rock skirt & tapered ends */
+  foothillBankPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Subtle earthy/mossy lip hugging the undulating upper crest of the foothill grass banks */
+  foothillLipPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Grounded angular scree / talus boulders nestled along the rolling foothill lips */
+  screePolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Sunlit upper-left facets on the scree boulders */
+  screeHighlightPolygons: ReadonlyArray<PrecomputedMidPolygon>;
 }
 
 export interface PrecomputedDropOffSpan {
@@ -384,12 +435,24 @@ export interface PrecomputedDropOffSpan {
   startDistM: number;
   endDistM: number;
   parapetStyle: MidParapetStyle;
-  /** Base parapet wall or guardrail beam polygon anchored along the far verge edge */
+  /** Soft dark outline / underside drop-shadow backing along the barrier */
+  outlinePolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Primary parapet wall / upper timber rail / galvanized steel W-beam polygon */
   railBeamPolygon: PrecomputedMidPolygon;
-  /** Top sunlit coping / rail highlight polygon */
+  /** Secondary structural rails (lower open-air timber rail, tapered end terminals/wings) */
+  secondaryRailPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Top sunlit coping stones / upper rail edge / W-beam metallic top flange */
   topCopingPolygon: PrecomputedMidPolygon;
-  /** Periodic post / crenellated bollard polygons along the span */
+  /** Style-specific light detailing: alternating sunlit stone blocks, timber grain glints, or W-beam lower flange */
+  detailLightPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Style-specific shadow detailing: shaded masonry blocks & mortar joints, rail undersides, or W-beam center channel */
+  detailShadowPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Periodic stone piers/bollards, timber posts, or galvanized steel I-beam posts */
   postPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Sunlit top caps & upper-left bevel highlights on posts and stone piers */
+  postHighlightPolygons: ReadonlyArray<PrecomputedMidPolygon>;
+  /** Regional accents: weathered moss flecks (stone), verge grass tufts (timber), or amber delineator reflectors (steel) */
+  accentPolygons: ReadonlyArray<PrecomputedMidPolygon>;
 }
 
 export interface PreRenderedMidPropSprite {
@@ -515,6 +578,8 @@ export interface PrecomputedMidBand {
   skirtBottomRelY: number;
   vertices: ReadonlyArray<PrecomputedMidVertex>;
   segments: ReadonlyArray<PrecomputedMidSegment>;
+  /** Precomputed bounded flat-topped lake polygons padded ~2 samples underneath tapering left/right grassy banks */
+  lakeSpans: ReadonlyArray<PrecomputedMidLakeSpan>;
   /** World-locked horizontal gradient color stops spaced every ~88-108 logical pixels */
   colorStops: ReadonlyArray<PrecomputedMidColorStop>;
   /** Perspective-angled (25°-45°) curved contour agricultural field patches draped over 0.45km & 0.15km hills */
@@ -553,7 +618,9 @@ export interface ResolvedSegmentPalette {
   /** Soft warm 2px summit peak rim wrap highlight tone */
   summitRimHighlightHex: string;
   waterHighlightHex: string;
-  /** Warm 2-3px sandy-pebble / rocky shoreline edge tone where sloped banks meet water */
+  /** Subtle 1px pale top water edge tone along the flat lake surface */
+  waterTopEdgeHex: string;
+  /** Muted 2-3px rocky/pebble shoreline trim tone where sloped grassy banks meet water */
   shorelineEdgeHex: string;
   baseRgb: RgbTuple;
   sunlitRgb: RgbTuple;
@@ -561,12 +628,40 @@ export interface ResolvedSegmentPalette {
 }
 
 export interface ResolvedCrossSlopePalette {
+  /** Grounded biome cliff rock mid-tone */
   cutWallShadowHex: string;
+  /** Overhanging biome turf / meadow sod body */
   cutWallCopingHex: string;
+  /** Deep cool geological fissure / crevice shadow */
   cutWallButtressHex: string;
+  /** Warm sunlit upper-left rock fracture plane */
+  cutRockSunlitHex: string;
+  /** Mid-shaded secondary rock strata plane */
+  cutRockStrataHex: string;
+  /** Bright warm rock ledge rim highlight */
+  cutRockLedgeHex: string;
+  /** Dark exposed topsoil / root undercut below overhanging turf */
+  cutEarthSubsoilHex: string;
+  /** Warm sunlit grass rim & draping turf highlight */
+  cutTurfHighlightHex: string;
+  /** Grounded scree / talus stone base tone */
+  cutScreeBaseHex: string;
+  /** Hillside-matched green for rolling foothill banks rising over the lower cliff skirt */
+  cutFoothillGrassHex: string;
+  /** Subtle earthy/mossy lip along the undulating crest of the foothill banks */
+  cutFoothillLipHex: string;
+  /** Primary drop-off parapet / rail face tone */
   parapetFaceHex: string;
+  /** Sunlit top coping / rail flange tone */
   parapetCopingHex: string;
+  /** Stone pier / timber post / steel I-post body tone */
   parapetPostHex: string;
+  /** Sunlit post cap / alternating light masonry stone / lower W-beam glint */
+  parapetDetailLightHex: string;
+  /** Shaded masonry stone & mortar / rail underside / W-beam center shadow channel */
+  parapetDetailShadowHex: string;
+  /** Regional accent: moss flecks (stone), grass tuft (timber), or amber delineator reflector (steel) */
+  parapetAccentHex: string;
 }
 
 export interface ResolvedMidBandStopPalette {
@@ -928,6 +1023,54 @@ export function buildSegmentPalette(params: {
     0.10
   );
 
+  // Muted 2-3px rocky/pebble shoreline trim tone blended primarily from the biome's rock & arid colors
+  const biomeAridRgb = parseHexRgb(
+    CURATED_MID_BIOME_PALETTES[biome]?.arid ?? CURATED_MID_BIOME_PALETTES['french-countryside'].arid
+  );
+  const biomeRockRgb = parseHexRgb(
+    CURATED_MID_BIOME_PALETTES[biome]?.rock ?? CURATED_MID_BIOME_PALETTES['french-countryside'].rock
+  );
+  const rawShoreBank = desaturateRgb(mixRgb(biomeRockRgb, biomeAridRgb, 0.30), 0.18);
+  const litShoreBank = applySunlitWarmHueShift(rawShoreBank, 'rock', SUNLIT_FACET_WARM_SHIFT * 0.34);
+  const shorelineEdgeRgb = mixRgb(litShoreBank, skyRgb, hazeRatio * 0.85);
+
+  if (cover === 'water') {
+    // Clean, slightly richer vertical lake-blue gradient matching the `far` alpine/valley lake tone
+    // ({ r: 28, g: 108, b: 174 } -> { r: 18, g: 64, b: 112 }), just ~10-15% less hazy since `mid` is closer
+    const farLakeAnchorRgb: RgbTuple = { r: 28, g: 108, b: 174 };
+    const rawMidLake = mixRgb(curatedRgb, farLakeAnchorRgb, 0.56);
+    const waterHaze = hazeRatio * 0.42;
+    const waterBodyRgb = mixRgb(rawMidLake, skyRgb, waterHaze);
+    const waterTopSheenRgb = mixRgb(
+      waterBodyRgb,
+      mixRgb(skyRgb, { r: 198, g: 228, b: 248 }, 0.48),
+      0.34
+    );
+    const waterDeepBottomRgb = mixRgb(waterBodyRgb, { r: 18, g: 64, b: 112 }, 0.32);
+    const waterTopEdgeRgb = mixRgb(waterTopSheenRgb, { r: 236, g: 247, b: 255 }, 0.42);
+    const waterShimmerRgb = mixRgb(waterTopSheenRgb, { r: 222, g: 240, b: 252 }, 0.30);
+
+    return {
+      baseHex: rgbToHex(waterBodyRgb),
+      baseTopHex: rgbToHex(waterTopSheenRgb),
+      baseBottomHex: rgbToHex(waterDeepBottomRgb),
+      upperStrataHex: rgbToHex(waterBodyRgb),
+      lowerStrataHex: rgbToHex(waterDeepBottomRgb),
+      sunlitFacetHex: rgbToHex(waterTopSheenRgb),
+      shadedFacetHex: rgbToHex(waterDeepBottomRgb),
+      deepGullyFacetHex: rgbToHex(waterDeepBottomRgb),
+      terraceFoldHex: rgbToHex(waterBodyRgb),
+      crestRimHighlightHex: rgbToHex(waterTopEdgeRgb),
+      summitRimHighlightHex: rgbToHex(waterTopEdgeRgb),
+      waterHighlightHex: rgbToHex(waterShimmerRgb),
+      waterTopEdgeHex: rgbToHex(waterTopEdgeRgb),
+      shorelineEdgeHex: rgbToHex(shorelineEdgeRgb),
+      baseRgb: waterBodyRgb,
+      sunlitRgb: waterTopSheenRgb,
+      shadedRgb: waterDeepBottomRgb,
+    };
+  }
+
   // Apply atmospheric depth haze toward the active sky horizon color (1.1km: 18%, 0.45km: 9%, 0.15km: 0%)
   const baseRgb = mixRgb(softenedBase, skyRgb, hazeRatio);
   const baseTopRgb = mixRgb(baseTopRaw, skyRgb, Math.min(0.45, hazeRatio * 1.08));
@@ -942,17 +1085,6 @@ export function buildSegmentPalette(params: {
   const lowerStrataRgb = mixRgb(lowerStrataRaw, skyRgb, Math.min(0.45, hazeRatio + 0.06));
   const waterHighlightRgb = mixRgb(baseRgb, skyRgb, 0.38);
 
-  // Warm 2-3px sandy-pebble / rocky shoreline edge tone blended from the biome's arid & rock colors
-  const biomeAridRgb = parseHexRgb(
-    CURATED_MID_BIOME_PALETTES[biome]?.arid ?? CURATED_MID_BIOME_PALETTES['french-countryside'].arid
-  );
-  const biomeRockRgb = parseHexRgb(
-    CURATED_MID_BIOME_PALETTES[biome]?.rock ?? CURATED_MID_BIOME_PALETTES['french-countryside'].rock
-  );
-  const rawShoreBank = desaturateRgb(mixRgb(biomeAridRgb, biomeRockRgb, 0.42), 0.08);
-  const litShoreBank = applySunlitWarmHueShift(rawShoreBank, 'rock', SUNLIT_FACET_WARM_SHIFT * 0.85);
-  const shorelineEdgeRgb = mixRgb(litShoreBank, skyRgb, hazeRatio * 0.9);
-
   return {
     baseHex: rgbToHex(baseRgb),
     baseTopHex: rgbToHex(baseTopRgb),
@@ -966,6 +1098,7 @@ export function buildSegmentPalette(params: {
     crestRimHighlightHex: rgbToHex(crestRimRgb),
     summitRimHighlightHex: rgbToHex(summitRimRgb),
     waterHighlightHex: rgbToHex(waterHighlightRgb),
+    waterTopEdgeHex: rgbToHex(waterHighlightRgb),
     shorelineEdgeHex: rgbToHex(shorelineEdgeRgb),
     baseRgb,
     sunlitRgb,
@@ -979,63 +1112,182 @@ function buildCrossSlopePalette(
   skyHorizonColorHex: string
 ): ResolvedCrossSlopePalette {
   const skyRgb = parseHexRgb(skyHorizonColorHex);
-  const rockBase = parseHexRgb(CURATED_MID_BIOME_PALETTES[biome].rock);
+  const biomePal = CURATED_MID_BIOME_PALETTES[biome] ?? CURATED_MID_BIOME_PALETTES['french-countryside'];
+  const rockRaw = parseHexRgb(biomePal.rock);
+  const aridRaw = parseHexRgb(biomePal.arid);
+  const meadowRaw = parseHexRgb(biomePal.meadow);
+  const forestRaw = parseHexRgb(biomePal.forest);
 
-  // Hue-shifted cool blue-slate embankment shadow & warm cream-tan top coping
-  const cutShadow = desaturateRgb(
-    applyShadedCoolHueShift(rockBase, 'rock', SHADED_FACET_COOL_SHIFT * 1.25),
-    0.10
+  // Biome-aware base cliff stone tinting:
+  // - northern-classics / french-countryside / nordic: cool dark blue-grey shale & limestone
+  // - alpine: crisp mineral granite
+  // - tuscany / arid / desert / mediterranean: warm ochre & sandstone
+  // - east-asia: mossy mountain slate
+  let biomeRockTint: RgbTuple;
+  switch (biome) {
+    case 'northern-classics':
+      biomeRockTint = { r: 86, g: 95, b: 108 }; // Cool dark blue-grey shale
+      break;
+    case 'french-countryside':
+      biomeRockTint = { r: 96, g: 104, b: 112 }; // Cool grey-slate limestone
+      break;
+    case 'nordic':
+      biomeRockTint = { r: 80, g: 92, b: 106 }; // Deep blue-grey fjord shale
+      break;
+    case 'alpine':
+      biomeRockTint = { r: 110, g: 116, b: 124 }; // Crisp alpine granite
+      break;
+    case 'tuscany':
+      biomeRockTint = { r: 146, g: 122, b: 94 }; // Warm Tuscan ochre / travertine
+      break;
+    case 'mediterranean':
+      biomeRockTint = { r: 144, g: 126, b: 102 }; // Sun-baked warm limestone
+      break;
+    case 'arid':
+      biomeRockTint = { r: 154, g: 114, b: 84 }; // Warm arid sandstone
+      break;
+    case 'desert':
+      biomeRockTint = { r: 164, g: 108, b: 76 }; // Red-ochre desert sandstone
+      break;
+    case 'east-asia':
+      biomeRockTint = { r: 82, g: 96, b: 90 }; // Mossy mountain slate
+      break;
+    default:
+      biomeRockTint = mixRgb(rockRaw, aridRaw, 0.22);
+      break;
+  }
+  const rockBase = desaturateRgb(mixRgb(biomeRockTint, rockRaw, 0.28), 0.06);
+
+  // Layered angular rock planes:
+  // - Base rock body
+  // - Sunlit left-facing crag planes: +12% warm-shifted highlight
+  // - Right-facing recessed planes: -22% deep cool-slate shadow
+  // - Tilted dark fissures: -32% deep cool shadow
+  // - Sunlit rock-shelf highlights: +22% warm highlight
+  const cutRockBody = rockBase;
+  const cutRockSunlit = applySunlitWarmHueShift(rockBase, 'rock', 0.13);
+  const cutRockStrata = applyShadedCoolHueShift(rockBase, 'rock', 0.22);
+  const cutRockCrevice = applyShadedCoolHueShift(rockBase, 'rock', 0.32);
+  const cutRockLedge = applySunlitWarmHueShift(rockBase, 'rock', 0.23);
+  const cutScreeBase = applyShadedCoolHueShift(rockBase, 'rock', 0.14);
+
+  // Crisp dark cast shadow / earthy root undercut directly beneath the overhanging turf lip
+  const cutEarthSubsoil = desaturateRgb(
+    mixRgb({ r: 44, g: 38, b: 34 }, cutRockCrevice, 0.42),
+    0.12
   );
-  const cutCoping = desaturateRgb(
-    applySunlitWarmHueShift(rockBase, 'rock', SUNLIT_FACET_WARM_SHIFT * 1.25),
-    0.10
+
+  // Draped dark-green/olive grassy cap harmonized with the biome hillside grass
+  const turfSource =
+    biome === 'desert'
+      ? mixRgb(aridRaw, meadowRaw, 0.28)
+      : biome === 'arid'
+        ? mixRgb(meadowRaw, aridRaw, 0.45)
+        : mixRgb(forestRaw, meadowRaw, 0.44);
+  const cutTurfBody = desaturateRgb(
+    applyShadedCoolHueShift(turfSource, 'meadow', 0.06),
+    LABEL_BAND_DESATURATION * 0.82
   );
-  const cutButtress = applyShadedCoolHueShift(
-    cutShadow,
-    'rock',
-    SHADED_FACET_COOL_SHIFT * 0.9
+  const cutTurfHighlight = applySunlitWarmHueShift(cutTurfBody, 'meadow', 0.18);
+
+  // Rolling foothill grass bank tone harmonized directly with the 0.15 km band's hillside green
+  // (same desaturation, lower-slope shading, and 0.15 km atmospheric haze blend)
+  const nearBandHaze = MID_BAND_HAZE_RATIOS[2] ?? 0.04;
+  const foothillGrassRaw =
+    biome === 'desert'
+      ? mixRgb(aridRaw, meadowRaw, 0.25)
+      : biome === 'arid'
+        ? mixRgb(meadowRaw, aridRaw, 0.42)
+        : mixRgb(meadowRaw, forestRaw, 0.28);
+  const cutFoothillGrass = mixRgb(
+    applyShadedCoolHueShift(
+      desaturateRgb(foothillGrassRaw, LABEL_BAND_DESATURATION),
+      'meadow',
+      0.08
+    ),
+    skyRgb,
+    nearBandHaze
   );
+
+  // Subtle earthy/mossy lip along the undulating upper edge where foothill turf meets exposed bedrock
+  const cutFoothillLip = mixRgb(
+    desaturateRgb(
+      mixRgb(
+        applyShadedCoolHueShift(rockBase, 'rock', 0.22),
+        biome === 'desert' || biome === 'arid' ? aridRaw : forestRaw,
+        biome === 'east-asia' ? 0.46 : 0.34
+      ),
+      0.10
+    ),
+    skyRgb,
+    nearBandHaze
+  );
+
+  const cliffColors = {
+    cutWallShadowHex: rgbToHex(cutRockBody),
+    cutWallCopingHex: rgbToHex(cutTurfBody),
+    cutWallButtressHex: rgbToHex(cutRockCrevice),
+    cutRockSunlitHex: rgbToHex(cutRockSunlit),
+    cutRockStrataHex: rgbToHex(cutRockStrata),
+    cutRockLedgeHex: rgbToHex(cutRockLedge),
+    cutEarthSubsoilHex: rgbToHex(cutEarthSubsoil),
+    cutTurfHighlightHex: rgbToHex(cutTurfHighlight),
+    cutScreeBaseHex: rgbToHex(cutScreeBase),
+    cutFoothillGrassHex: rgbToHex(cutFoothillGrass),
+    cutFoothillLipHex: rgbToHex(cutFoothillLip),
+  };
 
   if (parapetStyle === 'stone-parapet') {
     const warmStone =
       biome === 'tuscany' || biome === 'mediterranean'
-        ? { r: 158, g: 146, b: 128 }
-        : { r: 138, g: 142, b: 148 };
+        ? { r: 168, g: 154, b: 132 }
+        : biome === 'french-countryside'
+          ? { r: 158, g: 150, b: 136 }
+          : { r: 142, g: 146, b: 152 };
+    const mossAccent = mixRgb(forestRaw, meadowRaw, 0.45);
     return {
-      cutWallShadowHex: rgbToHex(cutShadow),
-      cutWallCopingHex: rgbToHex(cutCoping),
-      cutWallButtressHex: rgbToHex(cutButtress),
+      ...cliffColors,
       parapetFaceHex: rgbToHex(
-        mixRgb(applyShadedCoolHueShift(warmStone, 'rock', 0.14), skyRgb, 0.05)
+        mixRgb(applyShadedCoolHueShift(warmStone, 'rock', 0.11), skyRgb, 0.04)
       ),
       parapetCopingHex: rgbToHex(
-        mixRgb(applySunlitWarmHueShift(warmStone, 'rock', 0.16), skyRgb, 0.05)
+        mixRgb(applySunlitWarmHueShift(warmStone, 'rock', 0.19), skyRgb, 0.04)
       ),
       parapetPostHex: rgbToHex(
-        mixRgb(applyShadedCoolHueShift(warmStone, 'rock', 0.24), skyRgb, 0.05)
+        mixRgb(applyShadedCoolHueShift(warmStone, 'rock', 0.19), skyRgb, 0.04)
       ),
+      parapetDetailLightHex: rgbToHex(
+        mixRgb(applySunlitWarmHueShift(warmStone, 'rock', 0.11), skyRgb, 0.04)
+      ),
+      parapetDetailShadowHex: rgbToHex(
+        mixRgb(applyShadedCoolHueShift(warmStone, 'rock', 0.27), skyRgb, 0.04)
+      ),
+      parapetAccentHex: rgbToHex(desaturateRgb(mossAccent, 0.12)),
     };
   }
 
   if (parapetStyle === 'timber-rail') {
+    const woodBase = { r: 126, g: 88, b: 56 };
     return {
-      cutWallShadowHex: rgbToHex(cutShadow),
-      cutWallCopingHex: rgbToHex(cutCoping),
-      cutWallButtressHex: rgbToHex(cutButtress),
-      parapetFaceHex: '#634730',
-      parapetCopingHex: '#9e7650',
-      parapetPostHex: '#3e2b1d',
+      ...cliffColors,
+      parapetFaceHex: rgbToHex(woodBase),
+      parapetCopingHex: rgbToHex(applySunlitWarmHueShift(woodBase, 'arid', 0.22)),
+      parapetPostHex: rgbToHex(applyShadedCoolHueShift(woodBase, 'arid', 0.22)),
+      parapetDetailLightHex: rgbToHex(applySunlitWarmHueShift(woodBase, 'arid', 0.12)),
+      parapetDetailShadowHex: '#3c2818',
+      parapetAccentHex: rgbToHex(desaturateRgb(mixRgb(forestRaw, meadowRaw, 0.4), 0.12)),
     };
   }
 
   // 'steel-guardrail'
   return {
-    cutWallShadowHex: rgbToHex(cutShadow),
-    cutWallCopingHex: rgbToHex(cutCoping),
-    cutWallButtressHex: rgbToHex(cutButtress),
-    parapetFaceHex: '#828e9a',
-    parapetCopingHex: '#cad2dc',
-    parapetPostHex: '#4a5460',
+    ...cliffColors,
+    parapetFaceHex: '#8d9aa7',
+    parapetCopingHex: '#dce4ec',
+    parapetPostHex: '#4f5a67',
+    parapetDetailLightHex: '#bcc7d2',
+    parapetDetailShadowHex: '#5c6876',
+    parapetAccentHex: '#f5b83d',
   };
 }
 
@@ -1097,6 +1349,20 @@ function deterministicHash01(seedA: number, seedB: number): number {
   return (h >>> 0) / 0xffffffff;
 }
 
+/**
+ * High-entropy deterministic SplitMix32 PRNG producing independent uniform [0, 1) draws
+ * for 2D horizontal hillside cluster generation without cyclic/modulo correlations.
+ */
+function createSeededMidPrng(seed: number): () => number {
+  let state = seed | 0;
+  return () => {
+    state = (state + 0x9e3779b9) | 0;
+    let t = Math.imul(state ^ (state >>> 16), 0x85ebca6b);
+    t = Math.imul(t ^ (t >>> 13), 0xc2b2ae35);
+    return ((t ^ (t >>> 16)) >>> 0) / 4294967296;
+  };
+}
+
 function catmullRomScalar(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
   const t3 = t2 * t;
@@ -1150,56 +1416,70 @@ function preSmoothMidElevations(
 }
 
 /**
- * Despeckles isolated 1–2 sample `water` and land flips so midground bays/inlets only appear for
- * genuine coastal stretches (>= 3 contiguous samples), and removes isolated single-sample landcover
- * flickers (e.g. `forest, meadow, forest`) so contiguous segments span natural hillside features.
+ * Despeckles isolated 1–2 sample `water` blips as land so midground lakes/bays only appear for
+ * genuine contiguous water stretches (`>= 3` contiguous samples, including at array boundaries),
+ * bridges 1-sample land specks between qualifying water runs, and removes isolated single-sample
+ * landcover flickers (e.g. `forest, meadow, forest`) so contiguous segments span natural hillside features.
  */
 function cleanContiguousCoverRuns(covers: ReadonlyArray<MidLandCover>): MidLandCover[] {
   const n = covers.length;
-  if (n <= 2) return covers.slice();
+  if (n === 0) return [];
   const out = covers.slice();
 
-  // Pass 1a: Fill isolated 1-sample water flips surrounded by non-water land (L - W - L -> L - L - L)
+  // Pass 1: Bridge isolated 1-sample land specks flanked by water where total water count >= 3
   for (let i = 1; i < n - 1; i++) {
-    if (out[i] === 'water' && out[i - 1] !== 'water' && out[i + 1] !== 'water') {
-      out[i] = out[i - 1];
-    }
-  }
-  // Pass 1b: Fill isolated 2-sample water flips surrounded by non-water land (L - W - W - L -> L - L - L - L)
-  for (let i = 1; i < n - 2; i++) {
-    if (
-      out[i] === 'water' &&
-      out[i + 1] === 'water' &&
-      out[i - 1] !== 'water' &&
-      out[i + 2] !== 'water'
-    ) {
-      out[i] = out[i - 1];
-      out[i + 1] = out[i + 2];
+    if (out[i] !== 'water' && out[i - 1] === 'water' && out[i + 1] === 'water') {
+      const hasThirdWater =
+        (i - 2 >= 0 && out[i - 2] === 'water') || (i + 2 < n && out[i + 2] === 'water');
+      if (hasThirdWater) {
+        out[i] = 'water';
+      }
     }
   }
 
-  // Pass 2a: Fill isolated 1-sample land specks surrounded by water (W - L - W -> W - W - W)
-  for (let i = 1; i < n - 1; i++) {
-    if (out[i] !== 'water' && out[i - 1] === 'water' && out[i + 1] === 'water') {
-      out[i] = 'water';
+  // Pass 2: Enforce strict >= 3 contiguous sample threshold for all water runs (including at i=0 and i=n-1),
+  // despeckling any isolated 1-2 sample water blips into their adjacent non-water land cover
+  let idx = 0;
+  while (idx < n) {
+    if (out[idx] === 'water') {
+      const s = idx;
+      while (idx + 1 < n && out[idx + 1] === 'water') {
+        idx++;
+      }
+      const e = idx;
+      const runLen = e - s + 1;
+      if (runLen < 3) {
+        let replacementLand: MidLandCover = 'meadow';
+        for (let l = s - 1; l >= 0; l--) {
+          if (out[l] !== 'water') {
+            replacementLand = out[l];
+            break;
+          }
+        }
+        if (replacementLand === 'meadow' && (s === 0 || out[s - 1] === 'water')) {
+          for (let r = e + 1; r < n; r++) {
+            if (out[r] !== 'water') {
+              replacementLand = out[r];
+              break;
+            }
+          }
+        }
+        for (let k = s; k <= e; k++) {
+          out[k] = replacementLand;
+        }
+      }
     }
-  }
-  // Pass 2b: Fill isolated 2-sample land specks surrounded by water (W - L - L - W -> W - W - W - W)
-  for (let i = 1; i < n - 2; i++) {
-    if (
-      out[i] !== 'water' &&
-      out[i + 1] !== 'water' &&
-      out[i - 1] === 'water' &&
-      out[i + 2] === 'water'
-    ) {
-      out[i] = 'water';
-      out[i + 1] = 'water';
-    }
+    idx++;
   }
 
   // Pass 3: Remove isolated 1-sample non-water landcover flickers (e.g. forest, meadow, forest)
   for (let i = 1; i < n - 1; i++) {
-    if (out[i] !== out[i - 1] && out[i - 1] === out[i + 1] && out[i] !== 'water') {
+    if (
+      out[i] !== out[i - 1] &&
+      out[i - 1] === out[i + 1] &&
+      out[i] !== 'water' &&
+      out[i - 1] !== 'water'
+    ) {
       out[i] = out[i - 1];
     }
   }
@@ -1402,7 +1682,41 @@ function buildExtendedBandSamples(
   const elevationsM = band.elevationsM.slice(0, baseLen);
   const roadElevM = band.roadElevM.slice(0, baseLen);
   const tintColors = band.tintColors.slice(0, baseLen);
-  const cover = cleanContiguousCoverRuns(band.cover.slice(0, baseLen));
+  const rawCover = band.cover.slice(0, baseLen);
+  const optionalIsWater = (band as { isWater?: ReadonlyArray<boolean> }).isWater;
+
+  // Detect raw water samples from `cover === 'water'`, optional `isWater[i]`, or locally flat
+  // inland/coastal lake surfaces with strong blue-dominant satellite tint
+  for (let i = 0; i < baseLen; i++) {
+    if (rawCover[i] === 'water' || optionalIsWater?.[i]) {
+      rawCover[i] = 'water';
+      continue;
+    }
+    const ele = elevationsM[i];
+    const rEle = roadElevM[i];
+    const prevEle = elevationsM[Math.max(0, i - 1)];
+    const nextEle = elevationsM[Math.min(baseLen - 1, i + 1)];
+    const isLocallyFlat =
+      Number.isFinite(ele) &&
+      Math.abs(ele - prevEle) <= 3.5 &&
+      Math.abs(ele - nextEle) <= 3.5 &&
+      ele <= rEle + 5;
+    if (isLocallyFlat && tintColors[i]) {
+      const rgb = parseHexRgb(tintColors[i]);
+      const isBlueWater =
+        rgb.b >= rgb.r + 14 &&
+        rgb.b >= rgb.g + 5 &&
+        rgb.b >= 44 &&
+        rgb.r < 90 &&
+        rgb.b / Math.max(1, rgb.r) >= 1.24 &&
+        rgb.b / Math.max(1, rgb.g) >= 1.08;
+      if (isBlueWater) {
+        rawCover[i] = 'water';
+      }
+    }
+  }
+
+  const cover = cleanContiguousCoverRuns(rawCover);
 
   // Add a seamless mirrored continuation up to +60 km so 2x connected trainer mode never hits the end
   const maxMirrorSamples = Math.min(baseLen - 1, Math.floor(60000 / Math.max(25, stepM)));
@@ -1419,6 +1733,38 @@ function buildExtendedBandSamples(
   }
 
   const cleanedCover = cleanContiguousCoverRuns(cover);
+
+  // Lock each contiguous water run (>= 3 samples) to the median elevation of its samples
+  // so elevated inland lakes (e.g. Lake Como or alpine valley lakes) form a flat water surface
+  let wIdx = 0;
+  while (wIdx < cleanedCover.length) {
+    if (cleanedCover[wIdx] === 'water') {
+      const s = wIdx;
+      while (wIdx + 1 < cleanedCover.length && cleanedCover[wIdx + 1] === 'water') {
+        wIdx++;
+      }
+      const e = wIdx;
+      const runElevs: number[] = [];
+      for (let k = s; k <= e; k++) {
+        if (Number.isFinite(elevationsM[k])) {
+          runElevs.push(elevationsM[k]);
+        }
+      }
+      if (runElevs.length > 0) {
+        runElevs.sort((a, b) => a - b);
+        const mid = Math.floor(runElevs.length / 2);
+        const medianElevM =
+          runElevs.length % 2 === 1
+            ? runElevs[mid]
+            : 0.5 * (runElevs[mid - 1] + runElevs[mid]);
+        for (let k = s; k <= e; k++) {
+          elevationsM[k] = medianElevM;
+        }
+      }
+    }
+    wIdx++;
+  }
+
   const coastalBankTaper = computeCoastalBankTaperFactors(cleanedCover);
   const smoothedLandRgb = preSmoothMidLandColors(cleanedCover, tintColors, biome, 2);
 
@@ -1862,8 +2208,9 @@ function buildSegmentSlopeFacets(
 }
 
 /**
- * Precomputes contiguous `roadCut` (`relElev > +18m`) and `dropOff` (`relElev < -12m`)
- * world-space spans on the `0.15 km` band (`bandIndex === 2`) at 1.0x native logical coordinates.
+ * Precomputes organic broken rocky cliff `roadCut` bluffs (`relElev > +18m`) with overhanging
+ * biome turf and polished regional `dropOff` parapets (`relElev < -12m`) on the `0.15 km` band
+ * (`bandIndex === 2`) at 1.0x native logical coordinates.
  */
 function buildCrossSlopeSpansForNearBand(
   vertices: ReadonlyArray<PrecomputedMidVertex>,
@@ -1880,70 +2227,545 @@ function buildCrossSlopeSpansForNearBand(
     return { roadCutSpans, dropOffSpans };
   }
 
-  // 1. Detect contiguous Road Cut spans (`relElevM > +18m`)
-  let cutStart = -1;
-  const flushRoadCut = (sIdx: number, eIdx: number) => {
-    if (eIdx - sIdx < 3) return;
+  // 1. Detect contiguous Road Cut spans (`relElevM > +18m`) and build ONE SINGLE continuous,
+  //    organically tapered jagged rock-face cliff polygon per span whose bedrock & angular facets
+  //    extend deep below the road (+280px) so no flat horizontal rock cutoff is ever exposed.
+  const emitContinuousRockyCliffSpan = (sIdx: number, eIdx: number) => {
+    if (eIdx - sIdx < 4) return;
     const minWorldX = vertices[sIdx].worldX;
     const maxWorldX = vertices[eIdx].worldX;
-    const spanLen = Math.max(1, eIdx - sIdx);
+    const startDistM = vertices[sIdx].distM;
+    const endDistM = vertices[eIdx].distM;
+    const spanDistM = Math.max(1, endDistM - startDistM);
+    const spanVerts = eIdx - sIdx;
+    // Nominal emergence level near the lower hillside shoulder, while the actual rock skirt
+    // and all angular facets extend deep below the road (+280px >= +220px) for steep descents/climbs.
+    const vergeFootY = 12;
+    const deepSkirtBottomY = Math.max(skirtBottomRelY, 280);
 
+    // Deterministic high-entropy PRNG scoped to this road-cut span
+    const spanSeed = (Math.round(startDistM * 3) ^ (sIdx * 2654435761)) >>> 0;
+    const prng = createSeededMidPrng(spanSeed + 7919);
+
+    // Organic 60–90m height taper at start and end so the cliff rises smoothly out of the hillside
+    const startTaperM = Math.min(spanDistM * 0.42, 62 + prng() * 28);
+    const endTaperM = Math.min(spanDistM * 0.42, 62 + prng() * 28);
+    const phaseA = prng() * Math.PI * 2;
+    const phaseB = prng() * Math.PI * 2;
+    const phaseC = prng() * Math.PI * 2;
+
+    const crestProfile: Array<{ worldX: number; relY: number }> = [];
+    const taperAtLocal: number[] = [];
     const wallPts: Array<{ worldX: number; relY: number }> = [];
-    const copingPts: Array<{ worldX: number; relY: number }> = [];
-    const copingLowerPts: Array<{ worldX: number; relY: number }> = [];
+    const outlinePts: Array<{ worldX: number; relY: number }> = [];
+    const castShadowTopPts: Array<{ worldX: number; relY: number }> = [];
+    const castShadowBotPts: Array<{ worldX: number; relY: number }> = [];
+    const turfTopPts: Array<{ worldX: number; relY: number }> = [];
+    const turfBotPts: Array<{ worldX: number; relY: number }> = [];
 
-    // Top edge of the steep cut embankment / retaining wall right behind the far road verge
     for (let k = sIdx; k <= eIdx; k++) {
-      const frac = (k - sIdx) / spanLen;
-      const taper = Math.min(1, Math.sin(frac * Math.PI) * 1.65);
-      const excessM = Math.max(0, vertices[k].relElevM - ROAD_CUT_REL_ELEV_THRESHOLD_M);
-      const wallHeightPx = (18 + Math.min(32, excessM * 0.56)) * taper;
-      const stepNotch = k % 3 === 0 ? 1.5 : 0;
-      const topY = Math.max(vertices[k].relY + 4, -wallHeightPx - stepNotch);
+      const localIdx = k - sIdx;
+      const v = vertices[k];
+      const d = v.distM;
+      const dFromStart = Math.max(0, d - startDistM);
+      const dFromEnd = Math.max(0, endDistM - d);
 
-      wallPts.push({ worldX: vertices[k].worldX, relY: topY });
-      copingPts.push({ worldX: vertices[k].worldX, relY: topY - 3.5 });
-      copingLowerPts.push({ worldX: vertices[k].worldX, relY: topY + 1.5 });
+      const tStart = Math.max(0, Math.min(1, dFromStart / Math.max(1, startTaperM)));
+      const tEnd = Math.max(0, Math.min(1, dFromEnd / Math.max(1, endTaperM)));
+      const smoothStart = tStart * tStart * (3 - 2 * tStart);
+      const smoothEnd = tEnd * tEnd * (3 - 2 * tEnd);
+      const edgeTaper =
+        localIdx === 0 || localIdx === spanVerts ? 0 : Math.min(smoothStart, smoothEnd);
+      taperAtLocal.push(edgeTaper);
+
+      // Irregular organic crestline: DEM relief + multi-frequency wave modulation tied to distM
+      const excessM = Math.max(0, v.relElevM - ROAD_CUT_REL_ELEV_THRESHOLD_M);
+      const demTargetH = 17 + Math.min(26, excessM * 0.48);
+      const broadOutcrop =
+        Math.sin(d * 0.026 + phaseA) * 0.26 + Math.cos(d * 0.014 + phaseB) * 0.16;
+      const shoulderUndulation =
+        Math.sin(d * 0.068 + phaseB) * 0.15 + Math.cos(d * 0.115 + phaseC) * 0.10;
+      const cragNoise = (deterministicHash01(k, 709) - 0.5) * 3.4;
+
+      const organicH = Math.max(0, demTargetH * (0.88 + broadOutcrop + shoulderUndulation) + cragNoise);
+      const heightPx = organicH * edgeTaper;
+      // Never rise above the hill ridge itself; at edgeTaper === 0, topY === vergeFootY
+      const topY =
+        edgeTaper <= 0.001
+          ? vergeFootY
+          : Math.max(v.relY + 5, vergeFootY - heightPx);
+      const wx = v.worldX;
+
+      crestProfile.push({ worldX: wx, relY: topY });
+      wallPts.push({ worldX: wx, relY: topY });
+      outlinePts.push({
+        worldX: wx,
+        relY: topY - (edgeTaper > 0.02 ? 1.1 + edgeTaper * 0.6 : 0),
+      });
+
+      // Draped dark-green/olive grassy turf cap (~5–10px thick with bumpy hanging rounded lobes)
+      // plus a crisp ~2px dark cast shadow directly underneath it
+      const turfScale = Math.pow(edgeTaper, 0.55);
+      const lobeWave =
+        Math.sin(d * 0.23 + phaseA) * 0.5 +
+        Math.sin(d * 0.49 + phaseC) * 0.35 +
+        (deterministicHash01(k, 773) - 0.5) * 0.5;
+      const lobeHang = Math.max(0, lobeWave + 0.55);
+      const turfTopLift = (2.1 + Math.max(0, -lobeWave * 0.55 + 0.7)) * turfScale;
+      const turfHangPx = (3.1 + lobeHang * 3.1) * turfScale;
+      const castShadowPx = (1.8 + (lobeHang > 0.7 ? 0.5 : 0)) * turfScale;
+
+      turfTopPts.push({ worldX: wx, relY: topY - turfTopLift });
+      turfBotPts.push({ worldX: wx, relY: topY + turfHangPx });
+
+      castShadowTopPts.push({ worldX: wx, relY: topY + turfHangPx - 0.5 * turfScale });
+      castShadowBotPts.push({ worldX: wx, relY: topY + turfHangPx + castShadowPx });
     }
 
-    // Close wall body down below the road verge line
-    const cutBottomY = Math.min(skirtBottomRelY, 36);
-    wallPts.push({ worldX: maxWorldX, relY: cutBottomY });
-    wallPts.push({ worldX: minWorldX, relY: cutBottomY });
+    // Extend the continuous rock silhouette & outline deep below the road (+280px)
+    // so steep descents or climbs NEVER reveal a flat horizontal rock bottom.
+    outlinePts.push({ worldX: maxWorldX, relY: deepSkirtBottomY });
+    outlinePts.push({ worldX: minWorldX, relY: deepSkirtBottomY });
 
-    const copingPolyPts = [...copingPts];
-    for (let i = copingLowerPts.length - 1; i >= 0; i--) {
-      copingPolyPts.push(copingLowerPts[i]);
+    wallPts.push({ worldX: maxWorldX, relY: deepSkirtBottomY });
+    wallPts.push({ worldX: minWorldX, relY: deepSkirtBottomY });
+
+    const earthPolyPts = [...castShadowTopPts];
+    for (let i = castShadowBotPts.length - 1; i >= 0; i--) {
+      earthPolyPts.push(castShadowBotPts[i]);
     }
 
-    // Angled rocky buttress / masonry rib shadow polygons every ~4 vertices
+    const copingPolyPts = [...turfTopPts];
+    for (let i = turfBotPts.length - 1; i >= 0; i--) {
+      copingPolyPts.push(turfBotPts[i]);
+    }
+
+    // Helper to query the cliff's crest topY and turf bottom Y at any local worldX
+    const sampleCliffTopAtWX = (wx: number): number => {
+      const idx = binarySearchVertexIndexByWorldX(crestProfile, wx);
+      return crestProfile[idx]?.relY ?? vergeFootY;
+    };
+    const sampleTurfBotAtWX = (wx: number): number => {
+      const idx = binarySearchVertexIndexByWorldX(crestProfile, wx);
+      return turfBotPts[idx]?.relY ?? vergeFootY;
+    };
+
+    // 2. Layered Angular Rock Strata Extended Deep Into the Lower Skirt:
+    //    Subdivide the entire span into NON-UNIFORM horizontal crag widths (22m–65m) with
+    //    angled fracture seams (±12°–25° off vertical) continuing naturally all the way down
+    //    to `deepSkirtBottomY` (+280px), with warm sunlit left-facing planes (+12%),
+    //    deep cool-slate right-facing recesses (-22%), and intermittent tilted strata ledges
+    //    extending through both the upper face and lower skirt.
+    const sunlitFacetPolygons: PrecomputedMidPolygon[] = [];
+    const shadedStrataPolygons: PrecomputedMidPolygon[] = [];
     const buttressPolygons: PrecomputedMidPolygon[] = [];
-    for (let k = sIdx + 2; k <= eIdx - 2; k += 4) {
-      const topPt = wallPts[k - sIdx];
-      if (!topPt || topPt.relY >= -6) continue;
-      const bx0 = topPt.worldX;
-      const bx1 = bx0 + PRECOMPUTED_MID_VERTEX_STEP_PX * 2;
-      buttressPolygons.push(
-        buildPolygonFromPoints([
-          { worldX: bx0, relY: topPt.relY + 2 },
-          { worldX: bx0 + 5, relY: topPt.relY + 2 },
-          { worldX: bx1 + 4, relY: 12 },
-          { worldX: bx1 - 4, relY: 12 },
-        ])
-      );
+    const strataHighlightPolygons: PrecomputedMidPolygon[] = [];
+    const turfHighlightPolygons: PrecomputedMidPolygon[] = [];
+
+    const findLocalIdxAtDistM = (targetDistM: number): number => {
+      let lo = 0;
+      let hi = spanVerts;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (vertices[sIdx + mid].distM < targetDistM) lo = mid + 1;
+        else hi = mid;
+      }
+      return Math.max(0, Math.min(spanVerts, lo));
+    };
+
+    let cursorDistM = startDistM;
+    let prevSeamMidX: number | null = null;
+    let prevSeamBotX: number | null = null;
+
+    while (cursorDistM < endDistM - 6) {
+      // Non-uniform horizontal crag width strictly randomized between ~22m and ~65m
+      const cragWidthM = 22 + prng() * 43;
+      const nextDistM = Math.min(endDistM, cursorDistM + cragWidthM);
+      const isLastCrag = nextDistM >= endDistM - 6;
+      const localL = findLocalIdxAtDistM(cursorDistM);
+      const localR = findLocalIdxAtDistM(isLastCrag ? endDistM : nextDistM);
+
+      if (localR - localL >= 2) {
+        const pL = crestProfile[localL];
+        const pR = crestProfile[localR];
+        const xL = pL.worldX;
+        const xR = pR.worldX;
+        const cragW = xR - xL;
+
+        if (cragW >= 5) {
+          // Angled fracture seam: ±12°–25° off vertical (tan ≈ 0.21..0.47)
+          const slantDeg = 12 + prng() * 13;
+          const slantSign = prng() < 0.62 ? 1 : -1;
+          const slantSlope = Math.tan((slantDeg * Math.PI) / 180) * slantSign;
+          const lowerDriftSlope = slantSlope * 0.36;
+
+          const leftTopY = sampleTurfBotAtWX(xL);
+          const rightTopY = sampleTurfBotAtWX(xR);
+          const splitFrac = 0.42 + prng() * 0.26;
+          const ridgeTopX = xL + cragW * splitFrac;
+          const ridgeTopY = sampleTurfBotAtWX(ridgeTopX);
+
+          // Upper fracture elbow sits ~35–65px below the crest; lower fracture continues deep to +280px
+          const upperRunH = 38 + prng() * 28;
+          const ridgeMidY = Math.min(deepSkirtBottomY - 40, ridgeTopY + upperRunH);
+          const ridgeMidX = Math.max(
+            minWorldX + 2,
+            Math.min(maxWorldX - 2, ridgeTopX + slantSlope * upperRunH * 0.78)
+          );
+          const lowerRunH = Math.max(20, deepSkirtBottomY - ridgeMidY);
+          const ridgeBotX = Math.max(
+            minWorldX + 2,
+            Math.min(maxWorldX - 2, ridgeMidX + lowerDriftSlope * Math.min(lowerRunH, 120) * 0.55)
+          );
+
+          const leftMidY = Math.min(deepSkirtBottomY - 40, leftTopY + upperRunH);
+          const rightMidY = Math.min(deepSkirtBottomY - 40, rightTopY + upperRunH);
+          const leftMidX = prevSeamMidX !== null ? prevSeamMidX : xL;
+          const leftBotX = prevSeamBotX !== null ? prevSeamBotX : xL;
+
+          const rightMidX = isLastCrag
+            ? xR
+            : Math.max(
+                ridgeMidX + 2,
+                Math.min(maxWorldX - 2, xR + slantSlope * upperRunH * 0.72)
+              );
+          const rightBotX = isLastCrag
+            ? xR
+            : Math.max(
+                ridgeBotX + 2,
+                Math.min(maxWorldX - 2, rightMidX + lowerDriftSlope * Math.min(lowerRunH, 120) * 0.55)
+              );
+
+          // A. Sunlit left-facing crag plane (+12% warm-shifted highlight) extending deep to deepSkirtBottomY
+          const sunlitPts: Array<{ worldX: number; relY: number }> = [];
+          for (let li = localL; li <= localR; li++) {
+            const pt = crestProfile[li];
+            if (pt.worldX <= ridgeTopX) {
+              sunlitPts.push({ worldX: pt.worldX, relY: Math.max(pt.relY + 0.5, turfBotPts[li].relY - 1.2) });
+            }
+          }
+          if (sunlitPts.length === 0) {
+            sunlitPts.push({ worldX: xL, relY: leftTopY });
+          }
+          sunlitPts.push({ worldX: ridgeTopX, relY: ridgeTopY });
+          sunlitPts.push({ worldX: ridgeMidX, relY: ridgeMidY });
+          sunlitPts.push({ worldX: ridgeBotX, relY: deepSkirtBottomY });
+          sunlitPts.push({ worldX: leftBotX, relY: deepSkirtBottomY });
+          sunlitPts.push({ worldX: leftMidX, relY: leftMidY });
+          sunlitFacetPolygons.push(buildPolygonFromPoints(sunlitPts));
+
+          // B. Right-facing cool-slate shaded recess (-22% deep cool-slate shadow) extending deep to deepSkirtBottomY
+          const recessPts: Array<{ worldX: number; relY: number }> = [
+            { worldX: ridgeTopX, relY: ridgeTopY },
+          ];
+          for (let li = localL; li <= localR; li++) {
+            const pt = crestProfile[li];
+            if (pt.worldX > ridgeTopX) {
+              recessPts.push({ worldX: pt.worldX, relY: Math.max(pt.relY + 0.5, turfBotPts[li].relY - 1.2) });
+            }
+          }
+          recessPts.push({ worldX: xR, relY: rightTopY });
+          recessPts.push({ worldX: rightMidX, relY: rightMidY });
+          recessPts.push({ worldX: rightBotX, relY: deepSkirtBottomY });
+          recessPts.push({ worldX: ridgeBotX, relY: deepSkirtBottomY });
+          recessPts.push({ worldX: ridgeMidX, relY: ridgeMidY });
+          shadedStrataPolygons.push(buildPolygonFromPoints(recessPts));
+
+          // C. Angled primary fracture crevice along the interlocking slanted seam down into the lower skirt
+          if (!isLastCrag) {
+            const crackW = 1.4 + prng() * 1.6;
+            const cTopX = xR;
+            const cTopY = rightTopY + 0.4;
+            const cBotY = Math.min(deepSkirtBottomY - 8, rightMidY + 110 + prng() * 90);
+            const tBot = (cBotY - rightMidY) / Math.max(1, deepSkirtBottomY - rightMidY);
+            const cBotX = rightMidX + (rightBotX - rightMidX) * tBot;
+
+            buttressPolygons.push(
+              buildPolygonFromPoints([
+                { worldX: cTopX - crackW * 0.45, relY: cTopY },
+                { worldX: cTopX + crackW * 0.55, relY: cTopY + 0.5 },
+                { worldX: rightMidX + crackW * 0.5, relY: rightMidY },
+                { worldX: cBotX + crackW * 0.35, relY: cBotY },
+                { worldX: cBotX - crackW * 0.4, relY: cBotY },
+                { worldX: rightMidX - crackW * 0.5, relY: rightMidY + 0.5 },
+              ])
+            );
+          }
+
+          prevSeamMidX = rightMidX;
+          prevSeamBotX = rightBotX;
+
+          // D. Intermittent slightly tilted horizontal/diagonal strata ledges & sunlit rock shelves
+          //    distributed from the upper rock face ALL THE WAY down into the deep lower skirt
+          const strataLevels = [
+            12 + prng() * 14,
+            34 + prng() * 20,
+            66 + prng() * 28,
+            112 + prng() * 38,
+            172 + prng() * 44,
+          ];
+          for (let st = 0; st < strataLevels.length; st++) {
+            // Keep lower skirt strata intermittent & organic rather than uniform horizontal stripes
+            if (st >= 2 && prng() < 0.32) continue;
+            const depthBelowTop = strataLevels[st];
+            const segX0 = xL + cragW * (0.04 + prng() * 0.24);
+            const segX1 = Math.min(xR - 1, segX0 + cragW * (0.42 + prng() * 0.48));
+            if (segX1 - segX0 < 5) continue;
+
+            const topAt0 = sampleTurfBotAtWX(segX0);
+            const topAt1 = sampleTurfBotAtWX(segX1);
+            const y0 = topAt0 + depthBelowTop;
+            if (y0 >= deepSkirtBottomY - 12) continue;
+            // Gentle geological bedding tilt (±6°–16° off horizontal)
+            const tiltDy = (prng() - 0.42) * Math.min(7.5, (segX1 - segX0) * 0.24);
+            const y1 = Math.max(topAt1 + 2, Math.min(deepSkirtBottomY - 8, y0 + tiltDy));
+            const shelfMidX = (segX0 + segX1) * 0.5;
+            const shelfMidY = (y0 + y1) * 0.5 + (prng() - 0.5) * 1.8;
+            const fissThick = 1.4 + prng() * 1.2;
+
+            // Dark diagonal strata fissure
+            buttressPolygons.push(
+              buildPolygonFromPoints([
+                { worldX: segX0, relY: y0 },
+                { worldX: shelfMidX, relY: shelfMidY },
+                { worldX: segX1, relY: y1 },
+                { worldX: segX1, relY: Math.min(deepSkirtBottomY, y1 + fissThick) },
+                { worldX: shelfMidX, relY: Math.min(deepSkirtBottomY, shelfMidY + fissThick * 1.15) },
+                { worldX: segX0, relY: Math.min(deepSkirtBottomY, y0 + fissThick * 0.85) },
+              ])
+            );
+
+            // Warm sunlit rock-shelf highlight directly along the top edge of the strata break
+            if (prng() > 0.24) {
+              const hlStart = segX0;
+              const hlEnd = segX0 + (segX1 - segX0) * (0.58 + prng() * 0.36);
+              const hlEndY = y0 + ((y1 - y0) * (hlEnd - segX0)) / Math.max(1, segX1 - segX0);
+              const hlThick = 1.3 + prng() * 0.8;
+              strataHighlightPolygons.push(
+                buildPolygonFromPoints([
+                  { worldX: hlStart, relY: Math.max(sampleCliffTopAtWX(hlStart) + 1, y0 - hlThick) },
+                  { worldX: hlEnd, relY: Math.max(sampleCliffTopAtWX(hlEnd) + 1, hlEndY - hlThick) },
+                  { worldX: hlEnd, relY: hlEndY + 0.2 },
+                  { worldX: hlStart, relY: y0 + 0.2 },
+                ])
+              );
+            }
+          }
+
+          // E. Warm sunlit upper grass rim & hanging rounded turf lobes along this crag's top edge
+          const rimPtsTop: Array<{ worldX: number; relY: number }> = [];
+          const rimPtsBot: Array<{ worldX: number; relY: number }> = [];
+          for (let li = localL; li <= localR; li++) {
+            const tt = turfTopPts[li];
+            const lift = 1.5 + taperAtLocal[li] * 0.9;
+            rimPtsTop.push({ worldX: tt.worldX, relY: tt.relY });
+            rimPtsBot.push({ worldX: tt.worldX, relY: tt.relY + lift });
+          }
+          if (rimPtsTop.length >= 2) {
+            const rimPoly = [...rimPtsTop];
+            for (let ri = rimPtsBot.length - 1; ri >= 0; ri--) {
+              rimPoly.push(rimPtsBot[ri]);
+            }
+            turfHighlightPolygons.push(buildPolygonFromPoints(rimPoly));
+          }
+
+          // Occasional draping rounded olive-green grass lobe hanging over the sunlit lip
+          if (prng() > 0.36) {
+            const lx = xL + cragW * (0.2 + prng() * 0.55);
+            const lIdx = binarySearchVertexIndexByWorldX(crestProfile, lx);
+            if ((taperAtLocal[lIdx] ?? 0) > 0.2) {
+              const ly = turfBotPts[lIdx].relY - 1.0;
+              const lw = 3.2 + prng() * 3.4;
+              const lh = 2.4 + prng() * 2.2;
+              turfHighlightPolygons.push(
+                buildPolygonFromPoints([
+                  { worldX: lx - lw, relY: ly - 0.8 },
+                  { worldX: lx + lw * 0.85, relY: ly - 0.6 },
+                  { worldX: lx + lw * 0.45, relY: ly + lh * 0.72 },
+                  { worldX: lx - lw * 0.15, relY: ly + lh },
+                  { worldX: lx - lw * 0.65, relY: ly + lh * 0.65 },
+                ])
+              );
+            }
+          }
+        }
+      }
+
+      if (isLastCrag) break;
+      cursorDistM = nextDistM;
     }
+
+    // 3. Undulating Hillside Grass-and-Talus Foothill Banks (Replaces Fixed-Y Horizontal Talus Strip):
+    //    - Entry (~70m) & Exit (~70m) organic hillside banks rise cleanly over the tapered ends of the
+    //      bedrock and extend all the way down to `deepSkirtBottomY` so the cliff breaks OUT OF the
+    //      rolling hillside with zero straight edge or vertical side cutoff.
+    //    - Intermittent low rolling grassy mounds along long cliff spans overlap the lower rock skirt
+    //      unevenly, topped with a subtle earthy/mossy lip and scattered scree wedges nestled in the turf.
+    const foothillBankPolygons: PrecomputedMidPolygon[] = [];
+    const foothillLipPolygons: PrecomputedMidPolygon[] = [];
+    const screePolygons: PrecomputedMidPolygon[] = [];
+    const screeHighlightPolygons: PrecomputedMidPolygon[] = [];
+
+    const emitFoothillBank = (
+      bankStartLocal: number,
+      bankEndLocal: number,
+      mode: 'entry' | 'exit' | 'mound',
+      moundPeakLiftPx: number
+    ) => {
+      if (bankEndLocal - bankStartLocal < 2) return;
+      const topPts: Array<{ worldX: number; relY: number }> = [];
+      const lipTopPts: Array<{ worldX: number; relY: number }> = [];
+      const lipBotPts: Array<{ worldX: number; relY: number }> = [];
+      const localCount = bankEndLocal - bankStartLocal;
+
+      for (let li = bankStartLocal; li <= bankEndLocal; li++) {
+        const u = (li - bankStartLocal) / Math.max(1, localCount); // 0..1
+        const wx = crestProfile[li].worldX;
+        const d = vertices[sIdx + li].distM;
+        const crestY = crestProfile[li].relY;
+        const bump =
+          Math.sin(d * 0.11 + phaseA) * 4.5 +
+          Math.cos(d * 0.24 + phaseC) * 2.5 +
+          (deterministicHash01(sIdx + li, 1087) - 0.5) * 3.0;
+
+        let bankY: number;
+        if (mode === 'entry') {
+          // Starts right over the hillside crest at u=0 (enveloping the tapered left edge),
+          // then sweeps organically downward across the lower rock skirt into deepSkirtBottomY at u=1
+          const ramp = u * u * (3 - 2 * u);
+          const startCoverY = crestY - 2.5;
+          bankY = startCoverY + ramp * (deepSkirtBottomY - startCoverY) + bump * Math.sin(u * Math.PI);
+        } else if (mode === 'exit') {
+          // Rises organically out of deepSkirtBottomY at u=0 up to envelop the tapered right edge at u=1
+          const ramp = 1 - u * u * (3 - 2 * u);
+          const endCoverY = crestY - 2.5;
+          bankY = endCoverY + ramp * (deepSkirtBottomY - endCoverY) + bump * Math.sin(u * Math.PI);
+        } else {
+          // Soft asymmetric rolling grassy mound emerging from deepSkirtBottomY, cresting below the cliff top,
+          // and dipping cleanly back into deepSkirtBottomY
+          const arch = Math.sin(u * Math.PI);
+          const moundCurve = Math.pow(arch, 1.35);
+          const peakRelY = Math.max(crestY + 11, vergeFootY + 14 - moundPeakLiftPx);
+          bankY = deepSkirtBottomY - moundCurve * (deepSkirtBottomY - peakRelY) + bump * arch;
+        }
+
+        const clampedY = Math.max(crestY - 3, Math.min(deepSkirtBottomY, bankY));
+        topPts.push({ worldX: wx, relY: clampedY });
+
+        const lipDepth = 3.2 + (Math.sin(d * 0.19 + phaseB) * 0.5 + 0.5) * 2.2;
+        lipTopPts.push({ worldX: wx, relY: clampedY });
+        lipBotPts.push({ worldX: wx, relY: Math.min(deepSkirtBottomY, clampedY + lipDepth) });
+      }
+
+      // Close foothill bank polygon all the way down to deepSkirtBottomY
+      const bankPolyPts = [...topPts];
+      const padLeftX = mode === 'entry' ? topPts[0].worldX - 2.5 : topPts[0].worldX;
+      const padRightX = mode === 'exit' ? topPts[topPts.length - 1].worldX + 2.5 : topPts[topPts.length - 1].worldX;
+      if (mode === 'entry') {
+        bankPolyPts.unshift({ worldX: padLeftX, relY: topPts[0].relY });
+      }
+      if (mode === 'exit') {
+        bankPolyPts.push({ worldX: padRightX, relY: topPts[topPts.length - 1].relY });
+      }
+      bankPolyPts.push({ worldX: padRightX, relY: deepSkirtBottomY });
+      bankPolyPts.push({ worldX: padLeftX, relY: deepSkirtBottomY });
+      foothillBankPolygons.push(buildPolygonFromPoints(bankPolyPts));
+
+      const lipPolyPts = [...lipTopPts];
+      for (let ri = lipBotPts.length - 1; ri >= 0; ri--) {
+        lipPolyPts.push(lipBotPts[ri]);
+      }
+      foothillLipPolygons.push(buildPolygonFromPoints(lipPolyPts));
+
+      // Scatter 2–4 grounded angular scree wedges nestled right along the sloped foothill rim
+      // (never floating in a flat horizontal row!)
+      let idx = 2;
+      while (idx < topPts.length - 2) {
+        const pt = topPts[idx];
+        // Only place scree where the sloped bank is visibly crossing the cliff face (not buried deep)
+        if (pt.relY < 95 && prng() > 0.42) {
+          const bw = 5.5 + prng() * 6.5;
+          const bh = 3.0 + prng() * 3.4;
+          const halfW = bw * 0.5;
+          screePolygons.push(
+            buildPolygonFromPoints([
+              { worldX: pt.worldX - halfW * 0.35, relY: pt.relY - bh * 0.85 },
+              { worldX: pt.worldX + halfW * 0.45, relY: pt.relY - bh * 0.55 },
+              { worldX: pt.worldX + halfW, relY: pt.relY + 1.8 },
+              { worldX: pt.worldX - halfW, relY: pt.relY + 1.9 },
+            ])
+          );
+          screeHighlightPolygons.push(
+            buildPolygonFromPoints([
+              { worldX: pt.worldX - halfW * 0.35, relY: pt.relY - bh * 0.85 },
+              { worldX: pt.worldX + halfW * 0.08, relY: pt.relY - bh * 0.62 },
+              { worldX: pt.worldX - halfW * 0.08, relY: pt.relY + 0.6 },
+              { worldX: pt.worldX - halfW * 0.90, relY: pt.relY + 0.7 },
+            ])
+          );
+        }
+        idx += 3 + Math.floor(prng() * 5);
+      }
+    };
+
+    // Entry (~70m) and Exit (~70m) overlapping hillside foothill banks
+    const entryBankM = Math.min(spanDistM * 0.44, 65 + prng() * 20);
+    const exitBankM = Math.min(spanDistM * 0.44, 65 + prng() * 20);
+    const entryEndLocal = findLocalIdxAtDistM(startDistM + entryBankM);
+    const exitStartLocal = findLocalIdxAtDistM(endDistM - exitBankM);
+
+    emitFoothillBank(0, Math.max(2, entryEndLocal), 'entry', 0);
+    emitFoothillBank(Math.min(spanVerts - 2, exitStartLocal), spanVerts, 'exit', 0);
+
+    // Intermittent rolling grassy mounds overlapping the lower cliff skirt on longer spans
+    let moundCursorM = startDistM + entryBankM + 45 + prng() * 65;
+    const moundLimitM = endDistM - exitBankM - 55;
+    while (moundCursorM < moundLimitM) {
+      const moundWidthM = 58 + prng() * 62; // 58..120m wide organic rolling mound
+      const moundEndM = Math.min(endDistM - exitBankM - 12, moundCursorM + moundWidthM);
+      if (moundEndM - moundCursorM >= 35) {
+        const mL = findLocalIdxAtDistM(moundCursorM);
+        const mR = findLocalIdxAtDistM(moundEndM);
+        const peakLift = 4 + prng() * 14;
+        emitFoothillBank(mL, mR, 'mound', peakLift);
+      }
+      moundCursorM = moundEndM + 85 + prng() * 125;
+    }
+
+    // Keep all polygon arrays sorted monotonically by minWorldX for O(log N) binary-search culling
+    sunlitFacetPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    shadedStrataPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    buttressPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    strataHighlightPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    turfHighlightPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    foothillBankPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    foothillLipPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    screePolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    screeHighlightPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
 
     roadCutSpans.push({
       minWorldX,
       maxWorldX,
-      startDistM: vertices[sIdx].distM,
-      endDistM: vertices[eIdx].distM,
+      startDistM,
+      endDistM,
+      crestProfile,
+      outlinePolygon: buildPolygonFromPoints(outlinePts),
       wallBodyPolygon: buildPolygonFromPoints(wallPts),
-      copingPolygon: buildPolygonFromPoints(copingPolyPts),
+      sunlitFacetPolygons,
+      shadedStrataPolygons,
       buttressPolygons,
+      strataHighlightPolygons,
+      earthSubsoilPolygon: buildPolygonFromPoints(earthPolyPts),
+      copingPolygon: buildPolygonFromPoints(copingPolyPts),
+      turfHighlightPolygons,
+      foothillBankPolygons,
+      foothillLipPolygons,
+      screePolygons,
+      screeHighlightPolygons,
     });
   };
 
+  let cutStart = -1;
   for (let k = 0; k < n; k++) {
     const isCut =
       vertices[k].cover !== 'water' &&
@@ -1951,55 +2773,465 @@ function buildCrossSlopeSpansForNearBand(
     if (isCut) {
       if (cutStart === -1) cutStart = k;
     } else if (cutStart !== -1) {
-      flushRoadCut(cutStart, k - 1);
+      emitContinuousRockyCliffSpan(cutStart, k - 1);
       cutStart = -1;
     }
   }
   if (cutStart !== -1) {
-    flushRoadCut(cutStart, n - 1);
+    emitContinuousRockyCliffSpan(cutStart, n - 1);
   }
 
-  // 2. Detect contiguous Balcony Drop-Off spans (`relElevM < -12m`)
+  // 2. Detect contiguous Balcony Drop-Off spans (`relElevM < -12m`) and build
+  //    polished regional roadside barriers (stone masonry, open dual-rail timber, or W-beam steel)
   let dropStart = -1;
   const flushDropOff = (sIdx: number, eIdx: number) => {
     if (eIdx - sIdx < 3) return;
     const minWorldX = vertices[sIdx].worldX;
     const maxWorldX = vertices[eIdx].worldX;
+    const spanW = maxWorldX - minWorldX;
+    if (spanW < 12) return;
 
-    // Parapet wall / guardrail beam anchored along the far road verge edge
-    const beamTopY = parapetStyle === 'stone-parapet' ? -12 : -10;
-    const beamBottomY = parapetStyle === 'stone-parapet' ? 2 : -4;
-    const railBeamPolygon = buildPolygonFromPoints([
-      { worldX: minWorldX, relY: beamTopY },
-      { worldX: maxWorldX, relY: beamTopY },
-      { worldX: maxWorldX, relY: beamBottomY },
-      { worldX: minWorldX, relY: beamBottomY },
-    ]);
-
-    const topCopingPolygon = buildPolygonFromPoints([
-      { worldX: minWorldX, relY: beamTopY - 2 },
-      { worldX: maxWorldX, relY: beamTopY - 2 },
-      { worldX: maxWorldX, relY: beamTopY + 1.5 },
-      { worldX: minWorldX, relY: beamTopY + 1.5 },
-    ]);
-
-    // Periodic stone bollards / timber posts / steel I-beam posts along the parapet span
+    const outlinePolygons: PrecomputedMidPolygon[] = [];
+    const secondaryRailPolygons: PrecomputedMidPolygon[] = [];
+    const detailLightPolygons: PrecomputedMidPolygon[] = [];
+    const detailShadowPolygons: PrecomputedMidPolygon[] = [];
     const postPolygons: PrecomputedMidPolygon[] = [];
-    const postStridePx = parapetStyle === 'stone-parapet' ? 24 : 18;
-    const postWidthPx = parapetStyle === 'stone-parapet' ? 5 : 4;
-    const postTopY = parapetStyle === 'stone-parapet' ? beamTopY - 3.5 : beamTopY - 2;
-    const postBottomY = 4;
+    const postHighlightPolygons: PrecomputedMidPolygon[] = [];
+    const accentPolygons: PrecomputedMidPolygon[] = [];
 
-    for (let wx = minWorldX; wx <= maxWorldX - postWidthPx; wx += postStridePx) {
-      postPolygons.push(
+    let railBeamPolygon: PrecomputedMidPolygon;
+    let topCopingPolygon: PrecomputedMidPolygon;
+
+    if (parapetStyle === 'stone-parapet') {
+      // Weathered European dry-stone / mortared roadside parapet with tapered end wings,
+      // staggered 2-course masonry blocks, segmented capstones, stout piers, and subtle moss
+      const beamTopY = -12;
+      const beamBottomY = 4;
+      const endWing = Math.min(10, spanW * 0.16);
+
+      outlinePolygons.push(
         buildPolygonFromPoints([
-          { worldX: wx, relY: postTopY },
-          { worldX: wx + postWidthPx, relY: postTopY },
-          { worldX: wx + postWidthPx, relY: postBottomY },
-          { worldX: wx, relY: postBottomY },
+          { worldX: minWorldX - 1, relY: beamBottomY },
+          { worldX: minWorldX + endWing - 1, relY: beamTopY - 2.6 },
+          { worldX: maxWorldX - endWing + 1, relY: beamTopY - 2.6 },
+          { worldX: maxWorldX + 1, relY: beamBottomY },
         ])
       );
+
+      railBeamPolygon = buildPolygonFromPoints([
+        { worldX: minWorldX, relY: beamBottomY },
+        { worldX: minWorldX + endWing, relY: beamTopY },
+        { worldX: maxWorldX - endWing, relY: beamTopY },
+        { worldX: maxWorldX, relY: beamBottomY },
+      ]);
+
+      topCopingPolygon = buildPolygonFromPoints([
+        { worldX: minWorldX + endWing - 1, relY: beamTopY - 2.2 },
+        { worldX: maxWorldX - endWing + 1, relY: beamTopY - 2.2 },
+        { worldX: maxWorldX - endWing + 2, relY: beamTopY + 1.2 },
+        { worldX: minWorldX + endWing - 2, relY: beamTopY + 1.2 },
+      ]);
+
+      // Horizontal mortar course seam separating top and bottom stone courses
+      const innerStartX = minWorldX + endWing;
+      const innerEndX = maxWorldX - endWing;
+      if (innerEndX - innerStartX > 8) {
+        detailShadowPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: innerStartX, relY: -4.8 },
+            { worldX: innerEndX, relY: -4.8 },
+            { worldX: innerEndX, relY: -3.9 },
+            { worldX: innerStartX, relY: -3.9 },
+          ])
+        );
+        // Underside shadow lip tucked beneath sunlit stone coping
+        detailShadowPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: innerStartX, relY: beamTopY + 1.2 },
+            { worldX: innerEndX, relY: beamTopY + 1.2 },
+            { worldX: innerEndX, relY: beamTopY + 2.3 },
+            { worldX: innerStartX, relY: beamTopY + 2.3 },
+          ])
+        );
+
+        // Staggered 2-course masonry blocks + segmented capstone mortar joints
+        const courses = [
+          { y0: -9.5, y1: -5.0, offset: 0, seed: 1217 },
+          { y0: -3.8, y1: 1.8, offset: 7, seed: 1279 },
+        ];
+        for (const course of courses) {
+          let bx = innerStartX + course.offset;
+          let idx = 0;
+          while (bx < innerEndX - 4) {
+            const rW = deterministicHash01(Math.round(bx), course.seed + idx);
+            const rTone = deterministicHash01(Math.round(bx), course.seed + 53 + idx);
+            const bw = Math.min(innerEndX - bx, 10 + Math.floor(rW * 8));
+            if (bw >= 5) {
+              // Crisp vertical mortar joint between stones
+              detailShadowPolygons.push(
+                buildPolygonFromPoints([
+                  { worldX: bx, relY: course.y0 },
+                  { worldX: bx + 1.1, relY: course.y0 },
+                  { worldX: bx + 1.1, relY: course.y1 },
+                  { worldX: bx, relY: course.y1 },
+                ])
+              );
+              if (rTone > 0.56) {
+                detailLightPolygons.push(
+                  buildPolygonFromPoints([
+                    { worldX: bx + 1.4, relY: course.y0 + 0.5 },
+                    { worldX: bx + bw - 0.8, relY: course.y0 + 0.5 },
+                    { worldX: bx + bw - 0.8, relY: course.y1 - 0.5 },
+                    { worldX: bx + 1.4, relY: course.y1 - 0.5 },
+                  ])
+                );
+              } else if (rTone < 0.24) {
+                detailShadowPolygons.push(
+                  buildPolygonFromPoints([
+                    { worldX: bx + 1.4, relY: course.y0 + 0.6 },
+                    { worldX: bx + bw - 0.8, relY: course.y0 + 0.6 },
+                    { worldX: bx + bw - 0.8, relY: course.y1 - 0.5 },
+                    { worldX: bx + 1.4, relY: course.y1 - 0.5 },
+                  ])
+                );
+              }
+            }
+            bx += bw;
+            idx++;
+          }
+        }
+
+        // Coping slab joints + occasional weathered olive-moss flecks tucked under capstones
+        for (let cx = innerStartX + 14; cx < innerEndX - 6; cx += 15) {
+          detailShadowPolygons.push(
+            buildPolygonFromPoints([
+              { worldX: cx, relY: beamTopY - 2.2 },
+              { worldX: cx + 1.1, relY: beamTopY - 2.2 },
+              { worldX: cx + 1.1, relY: beamTopY + 1.2 },
+              { worldX: cx, relY: beamTopY + 1.2 },
+            ])
+          );
+          if (deterministicHash01(Math.round(cx), 1307) > 0.64) {
+            accentPolygons.push(
+              buildPolygonFromPoints([
+                { worldX: cx - 3.5, relY: beamTopY + 0.8 },
+                { worldX: cx + 2.5, relY: beamTopY + 0.8 },
+                { worldX: cx + 1.5, relY: beamTopY + 3.0 },
+                { worldX: cx - 2.5, relY: beamTopY + 2.6 },
+              ])
+            );
+          }
+        }
+      }
+
+      // Stout stone piers / bollards spaced every 36px with sunlit left-top capstones
+      const pierStride = 36;
+      const pierW = 7;
+      const pierTopY = beamTopY - 3.6;
+      for (let wx = innerStartX; wx <= innerEndX - pierW; wx += pierStride) {
+        outlinePolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx - 1, relY: pierTopY - 0.8 },
+            { worldX: wx + pierW + 1, relY: pierTopY - 0.8 },
+            { worldX: wx + pierW + 1, relY: beamBottomY },
+            { worldX: wx - 1, relY: beamBottomY },
+          ])
+        );
+        postPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx, relY: pierTopY },
+            { worldX: wx + pierW, relY: pierTopY },
+            { worldX: wx + pierW, relY: beamBottomY },
+            { worldX: wx, relY: beamBottomY },
+          ])
+        );
+        // Sunlit top cap + left bevel face on each stone pier
+        postHighlightPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx - 0.6, relY: pierTopY - 0.6 },
+            { worldX: wx + pierW + 0.6, relY: pierTopY - 0.6 },
+            { worldX: wx + pierW + 0.6, relY: pierTopY + 1.6 },
+            { worldX: wx + 2.2, relY: pierTopY + 1.6 },
+            { worldX: wx + 2.2, relY: beamBottomY - 1 },
+            { worldX: wx, relY: beamBottomY - 1 },
+          ])
+        );
+      }
+    } else if (parapetStyle === 'timber-rail') {
+      // Open-air rustic dual-rail timber fence letting the valley drop-off peek between rails
+      const upperTopY = -13.2;
+      const upperBotY = -9.8;
+      const lowerTopY = -6.2;
+      const lowerBotY = -3.2;
+      const endWing = Math.min(10, spanW * 0.16);
+      const innerStartX = minWorldX + endWing;
+      const innerEndX = maxWorldX - endWing;
+
+      // Upper & lower rail soft dark outlines
+      outlinePolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX - 1, relY: upperTopY - 0.8 },
+          { worldX: innerEndX + 1, relY: upperTopY - 0.8 },
+          { worldX: innerEndX + 1, relY: upperBotY + 0.8 },
+          { worldX: innerStartX - 1, relY: upperBotY + 0.8 },
+        ])
+      );
+      outlinePolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX - 1, relY: lowerTopY - 0.8 },
+          { worldX: innerEndX + 1, relY: lowerTopY - 0.8 },
+          { worldX: innerEndX + 1, relY: lowerBotY + 0.8 },
+          { worldX: innerStartX - 1, relY: lowerBotY + 0.8 },
+        ])
+      );
+
+      // Upper horizontal timber rail
+      railBeamPolygon = buildPolygonFromPoints([
+        { worldX: innerStartX, relY: upperTopY },
+        { worldX: innerEndX, relY: upperTopY },
+        { worldX: innerEndX, relY: upperBotY },
+        { worldX: innerStartX, relY: upperBotY },
+      ]);
+
+      // Lower horizontal timber rail + angled downturned end rails anchoring into the verge
+      secondaryRailPolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX, relY: lowerTopY },
+          { worldX: innerEndX, relY: lowerTopY },
+          { worldX: innerEndX, relY: lowerBotY },
+          { worldX: innerStartX, relY: lowerBotY },
+        ])
+      );
+      if (endWing >= 4) {
+        secondaryRailPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: minWorldX, relY: 2.5 },
+            { worldX: innerStartX + 1, relY: upperTopY },
+            { worldX: innerStartX + 1, relY: upperBotY },
+            { worldX: minWorldX + 2.5, relY: 4 },
+          ])
+        );
+        secondaryRailPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: innerEndX - 1, relY: upperTopY },
+            { worldX: maxWorldX, relY: 2.5 },
+            { worldX: maxWorldX - 2.5, relY: 4 },
+            { worldX: innerEndX - 1, relY: upperBotY },
+          ])
+        );
+      }
+
+      // Sunlit upper rail top edge
+      topCopingPolygon = buildPolygonFromPoints([
+        { worldX: innerStartX, relY: upperTopY - 0.5 },
+        { worldX: innerEndX, relY: upperTopY - 0.5 },
+        { worldX: innerEndX, relY: upperTopY + 1.3 },
+        { worldX: innerStartX, relY: upperTopY + 1.3 },
+      ]);
+
+      // Lower rail sunlit edge & undersides shadows for both rails
+      detailLightPolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX, relY: lowerTopY },
+          { worldX: innerEndX, relY: lowerTopY },
+          { worldX: innerEndX, relY: lowerTopY + 1.1 },
+          { worldX: innerStartX, relY: lowerTopY + 1.1 },
+        ])
+      );
+      detailShadowPolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX, relY: upperBotY - 1.1 },
+          { worldX: innerEndX, relY: upperBotY - 1.1 },
+          { worldX: innerEndX, relY: upperBotY },
+          { worldX: innerStartX, relY: upperBotY },
+        ])
+      );
+      detailShadowPolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX, relY: lowerBotY - 1.0 },
+          { worldX: innerEndX, relY: lowerBotY - 1.0 },
+          { worldX: innerEndX, relY: lowerBotY },
+          { worldX: innerStartX, relY: lowerBotY },
+        ])
+      );
+
+      // Sturdy square timber posts spaced every 24px with sunlit bevel caps & base grass tufts
+      const postStride = 24;
+      const postW = 4.6;
+      const postTopY = upperTopY - 2.0;
+      const postBotY = 4;
+      for (let wx = innerStartX; wx <= innerEndX - postW; wx += postStride) {
+        outlinePolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx - 0.8, relY: postTopY - 0.8 },
+            { worldX: wx + postW + 0.8, relY: postTopY - 0.8 },
+            { worldX: wx + postW + 0.8, relY: postBotY },
+            { worldX: wx - 0.8, relY: postBotY },
+          ])
+        );
+        postPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx, relY: postTopY },
+            { worldX: wx + postW, relY: postTopY },
+            { worldX: wx + postW, relY: postBotY },
+            { worldX: wx, relY: postBotY },
+          ])
+        );
+        postHighlightPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx, relY: postTopY },
+            { worldX: wx + postW, relY: postTopY },
+            { worldX: wx + postW, relY: postTopY + 1.4 },
+            { worldX: wx + 1.6, relY: postTopY + 1.4 },
+            { worldX: wx + 1.6, relY: postBotY - 1 },
+            { worldX: wx, relY: postBotY - 1 },
+          ])
+        );
+        if (deterministicHash01(Math.round(wx), 1409) > 0.45) {
+          accentPolygons.push(
+            buildPolygonFromPoints([
+              { worldX: wx - 2.5, relY: postBotY },
+              { worldX: wx + 0.5, relY: postBotY - 3.0 },
+              { worldX: wx + postW + 2.5, relY: postBotY },
+            ])
+          );
+        }
+      }
+    } else {
+      // European galvanized steel corrugated W-beam highway guardrail on open I-beam posts
+      // with downturned end terminals and crisp amber highway delineator reflectors
+      const beamTopY = -11.4;
+      const beamBotY = -4.6;
+      const endWing = Math.min(12, spanW * 0.18);
+      const innerStartX = minWorldX + endWing;
+      const innerEndX = maxWorldX - endWing;
+
+      outlinePolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX - 1, relY: beamTopY - 0.9 },
+          { worldX: innerEndX + 1, relY: beamTopY - 0.9 },
+          { worldX: innerEndX + 1, relY: beamBotY + 0.9 },
+          { worldX: innerStartX - 1, relY: beamBotY + 0.9 },
+        ])
+      );
+
+      // Galvanized W-beam body
+      railBeamPolygon = buildPolygonFromPoints([
+        { worldX: innerStartX, relY: beamTopY },
+        { worldX: innerEndX, relY: beamTopY },
+        { worldX: innerEndX, relY: beamBotY },
+        { worldX: innerStartX, relY: beamBotY },
+      ]);
+
+      // Downturned angled steel end-terminals sloping cleanly into the roadside verge
+      if (endWing >= 4) {
+        secondaryRailPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: minWorldX, relY: 1.5 },
+            { worldX: innerStartX + 1, relY: beamTopY },
+            { worldX: innerStartX + 1, relY: beamBotY },
+            { worldX: minWorldX + 2.5, relY: 4 },
+          ])
+        );
+        secondaryRailPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: innerEndX - 1, relY: beamTopY },
+            { worldX: maxWorldX, relY: 1.5 },
+            { worldX: maxWorldX - 2.5, relY: 4 },
+            { worldX: innerEndX - 1, relY: beamBotY },
+          ])
+        );
+      }
+
+      // Bright sunlit metallic top flange of the W-beam
+      topCopingPolygon = buildPolygonFromPoints([
+        { worldX: innerStartX, relY: beamTopY - 0.4 },
+        { worldX: innerEndX, relY: beamTopY - 0.4 },
+        { worldX: innerEndX, relY: beamTopY + 1.8 },
+        { worldX: innerStartX, relY: beamTopY + 1.8 },
+      ]);
+
+      // Deep shaded concave center channel of the W-beam corrugation
+      detailShadowPolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX, relY: -9.0 },
+          { worldX: innerEndX, relY: -9.0 },
+          { worldX: innerEndX, relY: -6.8 },
+          { worldX: innerStartX, relY: -6.8 },
+        ])
+      );
+
+      // Bright lower flange metallic glint
+      detailLightPolygons.push(
+        buildPolygonFromPoints([
+          { worldX: innerStartX, relY: -6.4 },
+          { worldX: innerEndX, relY: -6.4 },
+          { worldX: innerEndX, relY: -5.1 },
+          { worldX: innerStartX, relY: -5.1 },
+        ])
+      );
+
+      // Galvanized steel I-beam posts every 22px + amber highway delineator reflectors on every 2nd post
+      const postStride = 22;
+      const postW = 3.6;
+      const postTopY = beamTopY - 0.8;
+      const postBotY = 4;
+      let pIdx = 0;
+      for (let wx = innerStartX; wx <= innerEndX - postW; wx += postStride) {
+        outlinePolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx - 0.7, relY: postTopY - 0.5 },
+            { worldX: wx + postW + 0.7, relY: postTopY - 0.5 },
+            { worldX: wx + postW + 0.7, relY: postBotY },
+            { worldX: wx - 0.7, relY: postBotY },
+          ])
+        );
+        postPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx, relY: postTopY },
+            { worldX: wx + postW, relY: postTopY },
+            { worldX: wx + postW, relY: postBotY },
+            { worldX: wx, relY: postBotY },
+          ])
+        );
+        postHighlightPolygons.push(
+          buildPolygonFromPoints([
+            { worldX: wx, relY: postTopY },
+            { worldX: wx + 1.3, relY: postTopY },
+            { worldX: wx + 1.3, relY: postBotY - 1 },
+            { worldX: wx, relY: postBotY - 1 },
+          ])
+        );
+        // Subtle vertical splice seam on rail every 2nd post + crisp amber delineator reflector tab
+        if (pIdx % 2 === 1) {
+          detailShadowPolygons.push(
+            buildPolygonFromPoints([
+              { worldX: wx + 1.2, relY: beamTopY },
+              { worldX: wx + 2.2, relY: beamTopY },
+              { worldX: wx + 2.2, relY: beamBotY },
+              { worldX: wx + 1.2, relY: beamBotY },
+            ])
+          );
+          accentPolygons.push(
+            buildPolygonFromPoints([
+              { worldX: wx + 0.4, relY: -8.9 },
+              { worldX: wx + 3.2, relY: -8.9 },
+              { worldX: wx + 3.2, relY: -6.9 },
+              { worldX: wx + 0.4, relY: -6.9 },
+            ])
+          );
+        }
+        pIdx++;
+      }
     }
+
+    outlinePolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    secondaryRailPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    detailLightPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    detailShadowPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    postPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    postHighlightPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
+    accentPolygons.sort((a, b) => a.minWorldX - b.minWorldX);
 
     dropOffSpans.push({
       minWorldX,
@@ -2007,9 +3239,15 @@ function buildCrossSlopeSpansForNearBand(
       startDistM: vertices[sIdx].distM,
       endDistM: vertices[eIdx].distM,
       parapetStyle,
+      outlinePolygons,
       railBeamPolygon,
+      secondaryRailPolygons,
       topCopingPolygon,
+      detailLightPolygons,
+      detailShadowPolygons,
       postPolygons,
+      postHighlightPolygons,
+      accentPolygons,
     });
   };
 
@@ -2076,25 +3314,29 @@ function buildBandCurvedFieldPatches(params: {
     const midIdx = (startIdx + endIdx) >>> 1;
     const midV = vertices[midIdx];
 
-    // Check eligibility across [startIdx .. endIdx]: must be non-water, away from coastal bank taper,
-    // below treeline, and either farmland or meadow (in agricultural/pastoral biomes)
-    let eligible = midV.elevM < treelineM - 120 && midV.bankTaper >= 0.92;
+    // Check eligibility across [startIdx .. endIdx] plus a 12-vertex safety buffer covering the sheared
+    // bottom edge: must be non-water, completely clear of the shoreline bank taper, and below treeline
+    let eligible = midV.elevM < treelineM - 120 && midV.bankTaper >= 0.96;
     let farmlandCount = 0;
     let meadowCount = 0;
     let maxStepDy = 0;
 
     if (eligible) {
-      for (let k = startIdx; k <= endIdx; k++) {
+      const checkStartIdx = Math.max(0, startIdx - 12);
+      const checkEndIdx = Math.min(n - 1, endIdx + 12);
+      for (let k = checkStartIdx; k <= checkEndIdx; k++) {
         const vk = vertices[k];
-        if (vk.cover === 'water' || vk.bankTaper < 0.88 || vk.elevM >= treelineM - 80) {
+        if (vk.cover === 'water' || vk.bankTaper < 0.96 || vk.elevM >= treelineM - 80) {
           eligible = false;
           break;
         }
-        if (vk.cover === 'farmland') farmlandCount++;
-        else if (vk.cover === 'meadow') meadowCount++;
-        if (k < endIdx) {
-          const dy = Math.abs(vertices[k + 1].relY - vk.relY);
-          if (dy > maxStepDy) maxStepDy = dy;
+        if (k >= startIdx && k <= endIdx) {
+          if (vk.cover === 'farmland') farmlandCount++;
+          else if (vk.cover === 'meadow') meadowCount++;
+          if (k < endIdx) {
+            const dy = Math.abs(vertices[k + 1].relY - vk.relY);
+            if (dy > maxStepDy) maxStepDy = dy;
+          }
         }
       }
     }
@@ -2284,7 +3526,20 @@ function precomputeSingleMidBand(
 
   // Normal bottom skirt extends well below the road edge (+220 native 1.0x screen px)
   const skirtBottomRelY = 220;
-  const shorelineRelY = horizonOffsetPx + 12;
+  // Keep shorelineRelY cleanly above the road verge on all 3 midground bands
+  // ([-78, -36, -10] for [1.1 km, 0.45 km, 0.15 km]) so water is always explicitly visible
+  const shorelineRelY =
+    bandIndex === 0
+      ? horizonOffsetPx + 14
+      : bandIndex === 1
+        ? horizonOffsetPx + 12
+        : horizonOffsetPx + 2;
+  const minShoreBankRisePx = bandIndex === 0 ? 12 : bandIndex === 1 ? 14 : 12;
+  const maxShorelineBankRelY = shorelineRelY - minShoreBankRisePx;
+  const twoSamplePadVertices = Math.max(
+    8,
+    Math.round((2 * ext.stepM) / (PRECOMPUTED_MID_VERTEX_STEP_PX * metersPerLogicalPx))
+  );
   const vertices = new Array<PrecomputedMidVertex>(numVertices);
 
   for (let k = 0; k < numVertices; k++) {
@@ -2296,17 +3551,18 @@ function precomputeSingleMidBand(
 
     let relY: number;
     if (sampled.cover === 'water') {
-      // Flat shoreline plane for coastal water or lakes
+      // Flat shoreline plane for coastal water or elevated inland lakes
       relY = shorelineRelY;
-    } else if (bandIndex === 2 && relElevM < DROP_OFF_REL_ELEV_THRESHOLD_M) {
-      // Balcony Drop-Off on 0.15 km band: allow hillside crest to dip below the road verge edge (relY > 0)
-      // so the valley and far ridges open up beneath the road!
+    } else if (bandIndex === 2 && relElevM < DROP_OFF_REL_ELEV_THRESHOLD_M && bankTaper >= 1) {
+      // Balcony Drop-Off on 0.15 km band (away from lake shorelines): allow hillside crest to dip
+      // below the road verge edge (relY > 0) so the valley and far ridges open up beneath the road!
       const dropDepthM = Math.min(75, Math.abs(relElevM - DROP_OFF_REL_ELEV_THRESHOLD_M));
-      const dropRelY = 6 + dropDepthM * MID_VERTICAL_SCALE * 0.55;
-      relY = shorelineRelY + (dropRelY - shorelineRelY) * bankTaper;
+      relY = 6 + dropDepthM * MID_VERTICAL_SCALE * 0.55;
     } else {
       // Normal or elevated hillside profile with gentle organic micro-undulation seeded in fixed world space,
-      // smoothly tapered down to shorelineRelY across the 4-sample cosine bank ramp near water
+      // smoothly tapered down to shorelineRelY across the 4-sample cosine bank ramp near water.
+      // When approaching water (bankTaper < 1), ensure the bank crest sits above shorelineRelY so it always
+      // tapers smoothly DOWN into the water surface at a gentle slope.
       const clampedRelElevM =
         bandIndex === 0
           ? Math.max(-22, relElevM)
@@ -2321,9 +3577,13 @@ function precomputeSingleMidBand(
         horizonOffsetPx -
         clampedRelElevM * MID_VERTICAL_SCALE * perspectiveScale +
         undulationPx;
-      // Keep inland terrain crest at or above the road verge, while allowing coastal banks to taper down to shorelineRelY
       const maxNormalRelY = bandIndex === 2 ? -4 : bandIndex === 1 ? -16 : -32;
-      const inlandRelY = Math.min(maxNormalRelY, rawY);
+      const effectiveMaxRelY =
+        bankTaper < 1
+          ? maxShorelineBankRelY +
+            Math.max(0, maxNormalRelY - maxShorelineBankRelY) * Math.pow(bankTaper, 2.2)
+          : maxNormalRelY;
+      const inlandRelY = Math.min(effectiveMaxRelY, rawY);
       relY = shorelineRelY + (inlandRelY - shorelineRelY) * bankTaper;
     }
 
@@ -2339,8 +3599,9 @@ function precomputeSingleMidBand(
     };
   }
 
-  // Group contiguous vertices by `cover` into PrecomputedMidSegment objects
+  // Group contiguous vertices by `cover` into PrecomputedMidSegment objects and PrecomputedMidLakeSpan objects
   const segments: PrecomputedMidSegment[] = [];
+  const lakeSpans: PrecomputedMidLakeSpan[] = [];
   let segStart = 0;
 
   const flushSegment = (sIdx: number, eIdx: number) => {
@@ -2348,18 +3609,18 @@ function precomputeSingleMidBand(
     const cover = vertices[sIdx].cover;
 
     // For land segments adjacent to water, include the shared boundary water vertex on the left/right
-    // so the tapered coastal bank reaches all the way down to shorelineRelY with zero vertical drop.
-    // For water segments, underlap 3 vertices (12px) beneath adjacent land banks at constant shorelineRelY
-    // so land banks overlap cleanly on top of the horizontal water polygon with zero vertical seam.
+    // so the tapered grassy bank reaches all the way down to shorelineRelY with zero vertical drop.
+    // For water segments, pad ~2 samples (`twoSamplePadVertices`) underneath adjacent tapering grassy banks
+    // at constant shorelineRelY so land banks overlap cleanly on top of the flat-topped lake polygon.
     const polyStartIdx =
       cover === 'water'
-        ? Math.max(0, sIdx - 3)
+        ? Math.max(0, sIdx - twoSamplePadVertices)
         : sIdx > 0 && vertices[sIdx - 1].cover === 'water'
           ? sIdx - 1
           : sIdx;
     const drawEndIdx =
       cover === 'water'
-        ? Math.min(numVertices - 1, eIdx + 3)
+        ? Math.min(numVertices - 1, eIdx + twoSamplePadVertices)
         : Math.min(numVertices - 1, eIdx + 1);
     const minWorldX = vertices[polyStartIdx].worldX;
     const maxWorldX = vertices[drawEndIdx].worldX;
@@ -2403,7 +3664,7 @@ function precomputeSingleMidBand(
     const basePts: Array<{ worldX: number; relY: number }> = [];
     let minRelY = cover === 'water' ? shorelineRelY : vertices[polyStartIdx].relY;
     if (cover === 'water') {
-      // Single continuous horizontal water polygon at constant shorelineRelY across [minWorldX .. maxWorldX]
+      // Single bounded flat-topped lake polygon at constant shorelineRelY across [minWorldX .. maxWorldX]
       basePts.push({ worldX: minWorldX, relY: shorelineRelY });
       basePts.push({ worldX: maxWorldX, relY: shorelineRelY });
       basePts.push({ worldX: maxWorldX, relY: skirtBottomRelY });
@@ -2431,25 +3692,88 @@ function precomputeSingleMidBand(
     const shorelineEdgePolygons: PrecomputedMidPolygon[] = [];
 
     if (cover === 'water') {
-      // Flat shoreline plane with 3 crisp horizontal highlight lines strictly inside the visible water span
       const waterY = shorelineRelY;
       const waterInnerMinWX = vertices[sIdx].worldX;
       const waterInnerMaxWX = vertices[Math.min(numVertices - 1, eIdx + 1)].worldX;
       const spanW = waterInnerMaxWX - waterInnerMinWX;
+
+      // 1a. Subtle 1px pale top water edge spanning the flat top of the lake polygon
+      const topEdgeLine: PrecomputedWaterHighlightLine = {
+        minWorldX,
+        maxWorldX,
+        relY: waterY,
+        isTopEdge: true,
+      };
+      waterHighlights.push(topEdgeLine);
+
+      // 1b. Sparse horizontal 1px world-locked shimmer dashes across the open water span
+      const shimmerDashes: PrecomputedWaterHighlightLine[] = [];
       if (spanW >= 12) {
-        const lineOffsets = [6, 16, 30];
-        for (let li = 0; li < lineOffsets.length; li++) {
-          const inset = Math.min(Math.floor(spanW * 0.15), (li + 1) * 4);
-          waterHighlights.push({
-            minWorldX: waterInnerMinWX + inset,
-            maxWorldX: waterInnerMaxWX - inset,
-            relY: waterY + lineOffsets[li],
-          });
+        const depthOffsets =
+          bandIndex === 0
+            ? [3, 7, 12, 16]
+            : bandIndex === 1
+              ? [4, 8, 13, 18]
+              : [4, 9, 15, 21];
+        let cursorWX = waterInnerMinWX + Math.min(8, Math.floor(spanW * 0.12));
+        const limitWX = waterInnerMaxWX - Math.min(8, Math.floor(spanW * 0.12));
+        let dashIdx = 0;
+
+        while (cursorWX + 8 <= limitWX) {
+          const h0 = deterministicHash01(sIdx + dashIdx * 19, bandIndex * 53 + 11);
+          const h1 = deterministicHash01(eIdx + dashIdx * 31, bandIndex * 71 + 23);
+          const dashW = Math.min(
+            Math.max(8, Math.floor(spanW * 0.34)),
+            Math.round(14 + h0 * 20)
+          );
+          const dashEndWX = Math.min(limitWX, cursorWX + dashW);
+          if (dashEndWX - cursorWX >= 6) {
+            const yOff = depthOffsets[(dashIdx + Math.floor(h1 * 2)) % depthOffsets.length];
+            const dash: PrecomputedWaterHighlightLine = {
+              minWorldX: cursorWX,
+              maxWorldX: dashEndWX,
+              relY: waterY + yOff,
+              isTopEdge: false,
+            };
+            shimmerDashes.push(dash);
+            waterHighlights.push(dash);
+          }
+          const gapW = Math.min(
+            Math.max(10, Math.floor(spanW * 0.22)),
+            Math.round(38 + h1 * 44)
+          );
+          cursorWX = dashEndWX + gapW;
+          dashIdx++;
+        }
+
+        // Ensure at least 2 sparse horizontal shimmer dashes on narrow water spans
+        if (shimmerDashes.length < 2) {
+          const midWX = Math.round((waterInnerMinWX + waterInnerMaxWX) * 0.5);
+          const halfDash = Math.max(4, Math.min(12, Math.floor(spanW * 0.22)));
+          const fallback1: PrecomputedWaterHighlightLine = {
+            minWorldX: Math.max(waterInnerMinWX + 2, midWX - halfDash - 3),
+            maxWorldX: Math.min(waterInnerMaxWX - 2, midWX + halfDash - 3),
+            relY: waterY + depthOffsets[0],
+            isTopEdge: false,
+          };
+          const fallback2: PrecomputedWaterHighlightLine = {
+            minWorldX: Math.max(waterInnerMinWX + 3, midWX - halfDash + 3),
+            maxWorldX: Math.min(waterInnerMaxWX - 2, midWX + halfDash + 3),
+            relY: waterY + depthOffsets[1],
+            isTopEdge: false,
+          };
+          if (shimmerDashes.length === 0) {
+            shimmerDashes.push(fallback1);
+            waterHighlights.push(fallback1);
+          }
+          shimmerDashes.push(fallback2);
+          waterHighlights.push(fallback2);
         }
       }
 
-      // Build 2-3px sandy/rocky shoreline edge ribbons tucked right where the sloped green bank meets the water
-      const lipThicknessPx = bandIndex === 2 ? 3.0 : bandIndex === 1 ? 2.6 : 2.2;
+      // 1c. Thin 2-3px muted rocky/pebble shoreline trim tucked right along the water's edge
+      //     where the sloped grassy bank meets the flat lake surface
+      const lipThicknessPx = bandIndex === 2 ? 2.8 : bandIndex === 1 ? 2.4 : 2.1;
       const buildBankShorelineLip = (bankStartIdx: number, bankEndIdx: number) => {
         if (bankEndIdx - bankStartIdx < 2) return;
         const topPts: Array<{ worldX: number; relY: number }> = [];
@@ -2458,10 +3782,11 @@ function precomputeSingleMidBand(
         for (let k = bankStartIdx; k <= bankEndIdx; k++) {
           const frac = (k - bankStartIdx) / span;
           const taper = Math.sin(frac * Math.PI);
-          const halfThick = Math.max(0.9, lipThicknessPx * (0.45 + 0.55 * taper) * 0.5);
-          const cy = vertices[k].relY;
-          topPts.push({ worldX: vertices[k].worldX, relY: cy - halfThick * 0.7 });
-          botPts.push({ worldX: vertices[k].worldX, relY: cy + halfThick * 1.3 });
+          const halfThick = Math.max(0.85, lipThicknessPx * (0.48 + 0.52 * taper) * 0.5);
+          // Tuck along the lower shoreline toe within 0..3.5px above waterY
+          const cy = Math.max(vertices[k].relY, waterY - 3.5);
+          topPts.push({ worldX: vertices[k].worldX, relY: cy - halfThick * 0.75 });
+          botPts.push({ worldX: vertices[k].worldX, relY: cy + halfThick * 1.25 });
         }
         const pts = [...topPts];
         for (let i = botPts.length - 1; i >= 0; i--) {
@@ -2470,18 +3795,33 @@ function precomputeSingleMidBand(
         shorelineEdgePolygons.push(buildPolygonFromPoints(pts));
       };
 
-      // Left coastal bank toe meeting water at sIdx
+      // Left bank toe meeting water at sIdx
       if (sIdx > 0 && vertices[sIdx - 1].cover !== 'water') {
         const leftBankStart = Math.max(0, sIdx - 5);
         const leftBankEnd = Math.min(numVertices - 1, sIdx + 1);
         buildBankShorelineLip(leftBankStart, leftBankEnd);
       }
-      // Right coastal bank toe leaving water at eIdx + 1
+      // Right bank toe leaving water at eIdx + 1
       if (eIdx + 1 < numVertices && vertices[eIdx + 1].cover !== 'water') {
         const rightBankStart = Math.max(0, eIdx);
         const rightBankEnd = Math.min(numVertices - 1, eIdx + 6);
         buildBankShorelineLip(rightBankStart, rightBankEnd);
       }
+
+      lakeSpans.push({
+        minWorldX,
+        maxWorldX,
+        innerMinWorldX: waterInnerMinWX,
+        innerMaxWorldX: waterInnerMaxWX,
+        startDistM: vertices[polyStartIdx].distM,
+        endDistM: vertices[drawEndIdx].distM,
+        elevM: vertices[sIdx].elevM,
+        shorelineRelY: waterY,
+        lakePolygon: basePolygon,
+        topEdgeLine,
+        shimmerDashes,
+        shorelineTrimPolygons: shorelineEdgePolygons,
+      });
     } else {
       // 2. Layered contour / strata ribbon polygons offset smoothly below the crest line
       //    and tapered cleanly into the shoreline toe as bankTaper -> 0
@@ -2631,6 +3971,7 @@ function precomputeSingleMidBand(
     snowlineM,
     urbanZones,
     sceneryScrollMultiplier,
+    roadCutSpans: crossSlope.roadCutSpans,
   });
 
   return {
@@ -2646,6 +3987,7 @@ function precomputeSingleMidBand(
     skirtBottomRelY,
     vertices,
     segments,
+    lakeSpans,
     colorStops,
     fieldPatches,
     propSlots,
@@ -4633,6 +5975,7 @@ function precomputeMidPropsForBand(params: {
   snowlineM: number;
   urbanZones?: ReadonlyArray<UrbanZone> | null;
   sceneryScrollMultiplier?: number;
+  roadCutSpans?: ReadonlyArray<PrecomputedRoadCutSpan>;
 }): PrecomputedMidPropSlot[] {
   const {
     bandIndex,
@@ -4645,7 +5988,21 @@ function precomputeMidPropsForBand(params: {
     snowlineM,
     urbanZones,
     sceneryScrollMultiplier = 1,
+    roadCutSpans = [],
   } = params;
+
+  // Lookup helper returning the rocky bluff crest Y (or null if outside any road-cut bluff)
+  const getRoadCutCrestYAtWorldX = (wx: number): number | null => {
+    if (roadCutSpans.length === 0) return null;
+    const idx = binarySearchFirstVisiblePolygon(roadCutSpans, wx);
+    if (idx >= roadCutSpans.length) return null;
+    const span = roadCutSpans[idx];
+    if (wx < span.minWorldX - 4 || wx > span.maxWorldX + 4 || span.crestProfile.length === 0) {
+      return null;
+    }
+    const cIdx = binarySearchVertexIndexByWorldX(span.crestProfile, wx);
+    return span.crestProfile[cIdx].relY;
+  };
 
   const n = vertices.length;
   if (n < 8) return [];
@@ -4680,13 +6037,13 @@ function precomputeMidPropsForBand(params: {
     if (!v) return null;
 
     // 1. Check water, shoreline bank taper, and drop-off exclusions within a local safety window
-    let nearWaterOrDropOff = v.cover === 'water' || v.bankTaper < 0.88;
+    let nearWaterOrDropOff = v.cover === 'water' || v.bankTaper < 0.92;
     if (!nearWaterOrDropOff) {
-      for (let d = -6; d <= 6; d++) {
+      for (let d = -8; d <= 8; d++) {
         const nv = vertices[Math.max(0, Math.min(n - 1, vIdx + d))];
         if (
           nv.cover === 'water' ||
-          nv.bankTaper < 0.72 ||
+          nv.bankTaper < 0.82 ||
           (Math.abs(d) <= 4 &&
             bandIndex === 2 &&
             nv.relElevM < DROP_OFF_REL_ELEV_THRESHOLD_M + 2)
@@ -4793,14 +6150,58 @@ function precomputeMidPropsForBand(params: {
         ? opts.explicitRelY
         : topY + clampedSlopeDepth * usableSpan;
 
-    // Keep prop inside [topY - 1, bandFloorY - 2]
-    const maxAllowedY = Math.max(topY + 2, bandFloorY - 2);
+    // Keep prop inside [topY - 1, bandFloorY - 2], and strictly clear the bare vertical rock
+    // face of any roadCut cliff span on the 0.15 km band so trunks never stick out of solid stone:
+    // either suppress tall trees/structures when there isn't a wide grassy shoulder above the turf
+    // cap, or nudge trees/shrubs cleanly onto the grassy shoulder well above the draped turf lip.
+    let maxAllowedY = Math.max(topY + 2, bandFloorY - 2);
+    if (bandIndex === 2 && roadCutSpans.length > 0) {
+      // Check across the prop's horizontal trunk/base footprint so neighbors never clip rising crags
+      let highestCrestY: number | null = null;
+      const probes = [v.worldX - 6, v.worldX, v.worldX + 6];
+      for (let p = 0; p < probes.length; p++) {
+        const cy = getRoadCutCrestYAtWorldX(probes[p]);
+        if (cy !== null && (highestCrestY === null || cy < highestCrestY)) {
+          highestCrestY = cy;
+        }
+      }
+      if (highestCrestY !== null) {
+        // Top of the draped overhanging turf cap sits ~4px above crestProfile.relY
+        const turfTopRimY = highestCrestY - 4;
+        const isTallTree =
+          cat === 'tree-cluster' || cat === 'treeline-conifer' || cat === 'lone-tree';
+        const shoulderSpacePx = turfTopRimY - topY;
+        const requiredMarginPx =
+          cat === 'structure' || cat === 'wall-terrace'
+            ? 8
+            : isTallTree
+              ? 6
+              : 3;
+
+        if (rawAnchorY > turfTopRimY - requiredMarginPx) {
+          if (cat === 'structure' || cat === 'wall-terrace') {
+            if (shoulderSpacePx < 18) return null;
+          } else if (isTallTree) {
+            // Suppress tall trees where the bare cliff face leaves little grassy shoulder above it
+            if (shoulderSpacePx < 13) return null;
+          } else if (shoulderSpacePx < 6) {
+            return null;
+          }
+          const safeShoulderMaxY = turfTopRimY - requiredMarginPx;
+          if (safeShoulderMaxY < topY - 1) return null;
+          maxAllowedY = Math.min(maxAllowedY, safeShoulderMaxY);
+        }
+      }
+    }
     const groundRelY = Math.round(Math.max(topY - 1, Math.min(maxAllowedY, rawAnchorY)));
 
-    // Perspective scaling driven by actual vertical pixels dropped below the ridge crest (0.78 at crest -> 1.12 down-slope)
-    const dropPx = Math.max(0, groundRelY - topY);
-    const depthFactor = Math.min(1, dropPx / 70);
-    const perspectiveScale = 0.78 + depthFactor * 0.34;
+    // Smooth perspective scaling tied directly to slopeDepth (smaller near crest 0.0 -> larger near road 1.0)
+    // combined with ±12% independent per-prop random size variation so grove neighbors never look like clones
+    const effectiveSlopeDepth =
+      usableSpan > 1
+        ? Math.max(0, Math.min(1, (groundRelY - topY) / usableSpan))
+        : clampedSlopeDepth;
+    const perspectiveScale = 0.76 + effectiveSlopeDepth * 0.36;
 
     const rawScale = baseScale * perspectiveScale * opts.variationMult;
     const minScale = bandIndex === 0 ? 0.32 : 0.42;
@@ -4842,7 +6243,7 @@ function precomputeMidPropsForBand(params: {
       category: cat,
       scale,
       flipX: opts.template.allowFlip ? opts.flipX : false,
-      slopeDepth: Math.round(clampedSlopeDepth * 100) / 100,
+      slopeDepth: Math.round(clampedSlopeDepth * 10000) / 10000,
       tintVariant: opts.tintVariant ?? 1,
       yardPadRx: opts.yardPadRx,
       worldX,
@@ -4858,76 +6259,81 @@ function precomputeMidPropsForBand(params: {
     return slot;
   };
 
+  // Independent high-entropy PRNG seeded deterministically per band + biome + route bounds
+  let biomeSeed = 2166136261;
+  for (let i = 0; i < biome.length; i++) {
+    biomeSeed = Math.imul(biomeSeed ^ biome.charCodeAt(i), 16777619);
+  }
+  const prng = createSeededMidPrng(
+    (biomeSeed ^
+      Math.imul(bandIndex + 1, 0x45d9f3b) ^
+      Math.imul(Math.round(worldOriginDistM), 0x119de1f3) ^
+      Math.imul(Math.round(maxPrecomputedDistM), 0x27d4eb2d)) |
+      0
+  );
+
+  // Triangular [-1, +1] centered jitter for natural organic cluster cores with soft edges
+  const centeredBell = () => prng() + prng() - 1;
+  // Independent ±12% size variation [0.88 .. 1.12]
+  const randSizeVar = () => 0.88 + prng() * 0.24;
+  const pickRandom = <T>(arr: ReadonlyArray<T>): T => arr[Math.floor(prng() * arr.length) % arr.length];
+
   // ============================================================================
-  // PASS A: Rural Homestead Vignettes on Mid-to-Lower Slopes (slopeDepth 0.30..0.80)
-  //         on 0.45 km (bandIndex === 1) & 0.15 km (bandIndex === 2) bands
+  // PASS A: Small Horizontal Hamlets on Gentler Mid-to-Lower Slopes
+  //         (slopeDepth ~0.45..0.85, 1-2 structures + nearby tree / short wall)
   // ============================================================================
   if (bandIndex >= 1 && structures.length > 0) {
-    let homesteadCursorM = worldOriginDistM + 140 + bandIndex * 85;
-    let hStep = 0;
+    let hamletCursorM = worldOriginDistM + 135 + Math.round(prng() * 145);
 
-    while (homesteadCursorM < maxPrecomputedDistM - 140) {
-      hStep++;
-      const seedH = Math.round(homesteadCursorM * 0.41) + bandIndex * 1609 + hStep * 71;
-      const r0 = deterministicHash01(seedH, 19);
-      const r1 = deterministicHash01(seedH, 43);
-      const r2 = deterministicHash01(seedH, 89);
-      const r3 = deterministicHash01(seedH, 137);
-
-      const site = evaluateSiteAtDistM(homesteadCursorM);
-      const eligibleForHomestead =
+    while (hamletCursorM < maxPrecomputedDistM - 135) {
+      const centerDistM = hamletCursorM + (prng() * 2 - 1) * 28;
+      const site = evaluateSiteAtDistM(centerDistM);
+      const eligibleForHamlet =
         site !== null &&
         !site.isSteepSlope &&
         !site.inUrbanZoneOnNearBand &&
-        site.effectiveSlopeDeg <= 19 &&
+        site.v.bankTaper >= 0.96 &&
+        site.effectiveSlopeDeg <= 16 &&
         site.rawSpan >= 20 &&
         site.v.elevM < treelineM - 100 &&
         (site.v.cover === 'farmland' ||
           site.v.cover === 'meadow' ||
-          (site.v.cover === 'arid' && r0 < 0.55));
+          (site.v.cover === 'arid' && prng() < 0.50));
 
-      if (!eligibleForHomestead || !site) {
-        homesteadCursorM += 120 + Math.round(r0 * 110);
+      if (!eligibleForHamlet || !site) {
+        hamletCursorM += 110 + Math.round(prng() * 130);
         continue;
       }
 
-      // Bias rural buildings to mid-to-lower gentle slopes (slopeDepth 0.30..0.80), gated by available rawSpan
-      const maxDepthForSpan = Math.min(0.80, Math.max(0.34, site.rawSpan / 56));
-      const slopeDepth = 0.30 + r1 * Math.max(0.05, maxDepthForSpan - 0.30);
-      const structVar = 0.85 + r2 * 0.25; // 0.85..1.10 structure size variation
-      const flipDir = r0 >= 0.5 ? 1 : -1;
+      // Anchor cottages/barns on gentler mid-to-lower slopes (slopeDepth 0.45..0.85)
+      const minHamletDepth = 0.45;
+      const maxHamletDepth = Math.min(0.85, Math.max(minHamletDepth + 0.06, site.rawSpan / 46));
+      const centerDepth = minHamletDepth + prng() * (maxHamletDepth - minHamletDepth);
+      const flipDir = prng() >= 0.5 ? 1 : -1;
 
-      const mainTemplate = structures[Math.floor(r1 * structures.length) % structures.length];
+      const mainTemplate = pickRandom(structures);
       const backTreePool =
         loneTrees.length > 0
           ? [...loneTrees, ...treeClusters]
           : treeClusters.length > 0
             ? treeClusters
             : treelineConifers;
-      const lowGroundPool =
+      const wallPool =
         wallTerraces.length > 0
           ? wallTerraces
           : alpineScrubs.length > 0
             ? alpineScrubs
-            : rockOutcrops;
+            : [];
 
-      // Pick 1 of 4 deterministic vignette archetypes:
-      // 0..0.45: Cottage + Windbreak (~45%)
-      // 0.45..0.75: Farmstead Pair (~30%)
-      // 0.75..0.90: Field-Edge Barn (~15%)
-      // 0.90..1.00: Tiny Hamlet (~10%, on wider gentle slopes rawSpan >= 32)
-      const archRoll = r3;
-      const isTinyHamlet = archRoll >= 0.90 && site.rawSpan >= 32 && site.effectiveSlopeDeg <= 14;
-      const isFieldEdgeBarn = !isTinyHamlet && archRoll >= 0.75;
-      const isFarmsteadPair = !isTinyHamlet && !isFieldEdgeBarn && archRoll >= 0.45;
+      const hasSecondStructure = prng() < 0.45;
 
       const mainSlot = emitPropSlot({
         template: mainTemplate,
-        queryDistM: homesteadCursorM,
-        slopeDepth,
-        variationMult: isFieldEdgeBarn ? 0.85 + r2 * 0.14 : structVar,
+        queryDistM: centerDistM,
+        slopeDepth: centerDepth,
+        variationMult: randSizeVar(),
         flipX: flipDir > 0,
-        yardPadRx: Math.round((isFarmsteadPair || isTinyHamlet ? 24 : 16) * baseScale),
+        yardPadRx: Math.round((hasSecondStructure ? 22 : 16) * baseScale),
         ignoreExclusions: true,
       });
 
@@ -4936,230 +6342,205 @@ function precomputeMidPropsForBand(params: {
         const mPerPx = metersPerLogicalPx;
         const s = mainSlot.scale;
 
-        // Register front-door exclusion zone so random hillside trees never block the facade
+        // Protect cottage facade from overlapping random hillside groves
         exclusionBoxes.push({
-          minWX: mainSlot.worldX - Math.round(mainSlot.drawW * 0.75),
-          maxWX: mainSlot.worldX + Math.round(mainSlot.drawW * 0.75),
-          minRY: buildingY - 2,
+          minWX: mainSlot.worldX - Math.round(mainSlot.drawW * 0.8),
+          maxWX: mainSlot.worldX + Math.round(mainSlot.drawW * 0.8),
+          minRY: buildingY - 3,
           maxRY: buildingY + 14,
         });
 
-        // 1. Back-framing tree(s) (buildingY - 2 to -4px, drawn behind cottage roof)
-        if (backTreePool.length > 0 && !isFieldEdgeBarn) {
-          const treeTmpl1 = backTreePool[(hStep + 1) % backTreePool.length];
-          emitPropSlot({
-            template: treeTmpl1,
-            queryDistM: homesteadCursorM - flipDir * (11 * s * mPerPx),
-            slopeDepth,
-            explicitRelY: buildingY - Math.max(2, Math.round(3 * s)),
-            variationMult: 0.94 + r0 * 0.24,
-            flipX: r1 < 0.5,
-            tintVariant: ((hStep + 2) % 3) as 0 | 1 | 2,
-            ignoreExclusions: true,
-          });
-
-          if (r2 < 0.65 || isTinyHamlet) {
-            const treeTmpl2 = backTreePool[(hStep + 2) % backTreePool.length];
-            emitPropSlot({
-              template: treeTmpl2,
-              queryDistM: homesteadCursorM + flipDir * (9 * s * mPerPx),
-              slopeDepth,
-              explicitRelY: buildingY - Math.max(2, Math.round(4 * s)),
-              variationMult: 0.82 + r2 * 0.22,
-              flipX: r0 < 0.5,
-              tintVariant: (hStep % 3) as 0 | 1 | 2,
-              ignoreExclusions: true,
-            });
-          }
-        }
-
-        // 2. Offset outbuilding / barn / second hamlet cottage (buildingY - 1 to +3px, dx = ±18-28px scaled)
-        if (isFarmsteadPair || isTinyHamlet) {
-          const shedTemplate = structures[(hStep + 1) % structures.length];
-          const shedDistM = homesteadCursorM + flipDir * ((21 + r1 * 6) * s * mPerPx);
-          const shedYOffset = Math.round((r2 * 4 - 1) * s);
-          const shedSlot = emitPropSlot({
-            template: shedTemplate,
-            queryDistM: shedDistM,
-            slopeDepth,
-            explicitRelY: buildingY + shedYOffset,
-            variationMult: structVar * (isTinyHamlet ? 0.88 : 0.78),
+        // 1. Optional 2nd cottage/barn aligned horizontally along the same gentle contour bench
+        if (hasSecondStructure) {
+          const secondTemplate = pickRandom(structures);
+          const secondDistM = centerDistM + flipDir * ((20 + prng() * 10) * s * mPerPx);
+          const secondDepth = Math.max(
+            minHamletDepth,
+            Math.min(0.86, centerDepth + (prng() * 2 - 1) * 0.025)
+          );
+          const secondSlot = emitPropSlot({
+            template: secondTemplate,
+            queryDistM: secondDistM,
+            slopeDepth: secondDepth,
+            variationMult: randSizeVar() * 0.92,
             flipX: flipDir < 0,
-            yardPadRx: Math.round(13 * baseScale),
+            yardPadRx: Math.round(14 * baseScale),
             ignoreExclusions: true,
           });
-          if (shedSlot) {
+          if (secondSlot) {
             exclusionBoxes.push({
-              minWX: shedSlot.worldX - Math.round(shedSlot.drawW * 0.7),
-              maxWX: shedSlot.worldX + Math.round(shedSlot.drawW * 0.7),
-              minRY: shedSlot.relY - 2,
-              maxRY: shedSlot.relY + 12,
+              minWX: secondSlot.worldX - Math.round(secondSlot.drawW * 0.75),
+              maxWX: secondSlot.worldX + Math.round(secondSlot.drawW * 0.75),
+              minRY: secondSlot.relY - 3,
+              maxRY: secondSlot.relY + 12,
             });
           }
+        }
 
-          if (isTinyHamlet) {
-            const thirdDistM = homesteadCursorM - flipDir * (23 * s * mPerPx);
+        // 2. 1-2 framing trees nestled slightly behind the hamlet along the same horizontal bench
+        if (backTreePool.length > 0) {
+          const backDepth = Math.max(0.08, centerDepth - (0.025 + prng() * 0.02));
+          emitPropSlot({
+            template: pickRandom(backTreePool),
+            queryDistM: centerDistM - flipDir * ((11 + prng() * 8) * s * mPerPx),
+            slopeDepth: backDepth,
+            explicitRelY: buildingY - Math.max(2, Math.round(3 * s)),
+            variationMult: randSizeVar(),
+            flipX: prng() < 0.5,
+            tintVariant: Math.floor(prng() * 3) as 0 | 1 | 2,
+            ignoreExclusions: true,
+          });
+
+          if (prng() < 0.55) {
             emitPropSlot({
-              template: mainTemplate,
-              queryDistM: thirdDistM,
-              slopeDepth,
-              explicitRelY: buildingY + Math.max(2, Math.round(3 * s)),
-              variationMult: structVar * 0.74,
-              flipX: r3 < 0.5,
+              template: pickRandom(backTreePool),
+              queryDistM: centerDistM + flipDir * ((10 + prng() * 12) * s * mPerPx),
+              slopeDepth: Math.max(0.08, centerDepth - (0.02 + prng() * 0.025)),
+              explicitRelY: buildingY - Math.max(2, Math.round(3.5 * s)),
+              variationMult: randSizeVar(),
+              flipX: prng() < 0.5,
+              tintVariant: Math.floor(prng() * 3) as 0 | 1 | 2,
               ignoreExclusions: true,
             });
           }
         }
 
-        // 3. Foreground grounding prop (stone wall, fence, hedgerow, or scrub at buildingY + 2 to +4px)
-        if (lowGroundPool.length > 0) {
-          const lowTmpl = lowGroundPool[hStep % lowGroundPool.length];
+        // 3. Optional short stone wall / hedgerow bordering the lower edge of the hamlet
+        if (wallPool.length > 0 && prng() < 0.72) {
           emitPropSlot({
-            template: lowTmpl,
-            queryDistM: homesteadCursorM + flipDir * (7 * s * mPerPx),
-            slopeDepth,
-            explicitRelY: buildingY + Math.max(2, Math.round(2.6 * s)),
-            variationMult: 0.86 + r1 * 0.14,
-            flipX: r2 >= 0.5,
+            template: pickRandom(wallPool),
+            queryDistM: centerDistM + flipDir * ((6 + prng() * 8) * s * mPerPx),
+            slopeDepth: Math.min(0.95, centerDepth + 0.03),
+            explicitRelY: buildingY + Math.max(2, Math.round(2.5 * s)),
+            variationMult: randSizeVar(),
+            flipX: prng() < 0.5,
             ignoreExclusions: true,
           });
         }
       }
 
-      // Advance by 280m..460m so rural homesteads feel like authentic landmarks with open hillsides between them
-      homesteadCursorM += 285 + Math.round(r2 * 185);
+      // Irregular open countryside spacing between hamlets
+      hamletCursorM += 280 + Math.round(prng() * 210);
     }
   }
 
   // ============================================================================
-  // PASS B: Clustered Tree Copses (3-7 Overlapping Mixed-Height Trees Across
-  //         Full Slope Depth) & Open Grassy Ridges / Outcrops
+  // PASS B: Independent 2D Horizontal Cluster Centers (Woodlot Groves & Tight
+  //         Rock Outcrops) with Wide Horizontal Spread & Tight Contour Depth
   // ============================================================================
-  let cursorDistM = worldOriginDistM + 55 + bandIndex * 19;
-  let stepCounter = 0;
+  const spawnTightRockOutcrop = (
+    centerDistM: number,
+    centerDepth: number,
+    maxDepth: number,
+    allowAlpineScrub: boolean
+  ) => {
+    if (rockOutcrops.length === 0) return;
+    // Tight touching 2-4 boulder outcrop (dx ±8..16m, tight dDepth ±0.02)
+    const boulderCount = 2 + Math.floor(prng() * 3); // 2..4 boulders
+    const halfSpreadM = 8 + prng() * 8; // ±8..16m
+    for (let b = 0; b < boulderCount; b++) {
+      const dx = (prng() * 2 - 1) * halfSpreadM;
+      const dDepth = (prng() * 2 - 1) * 0.02;
+      const memberDepth = Math.max(0.03, Math.min(maxDepth, centerDepth + dDepth));
+      const useScrub =
+        allowAlpineScrub && alpineScrubs.length > 0 && b === boulderCount - 1 && prng() < 0.45;
+      const tmpl = useScrub ? pickRandom(alpineScrubs) : pickRandom(rockOutcrops);
+      emitPropSlot({
+        template: tmpl,
+        queryDistM: centerDistM + dx,
+        slopeDepth: memberDepth,
+        variationMult: randSizeVar(),
+        flipX: prng() >= 0.5,
+        tintVariant: Math.floor(prng() * 3) as 0 | 1 | 2,
+      });
+    }
+  };
 
-  while (cursorDistM < maxPrecomputedDistM - 55) {
-    stepCounter++;
-    const seedA = Math.round(cursorDistM * 0.37) + bandIndex * 1013 + stepCounter * 37;
-    const r0 = deterministicHash01(seedA, bandIndex * 97 + 11);
-    const r1 = deterministicHash01(seedA, bandIndex * 131 + 29);
-    const r2 = deterministicHash01(seedA, bandIndex * 173 + 53);
+  let cursorDistM = worldOriginDistM + 60 + Math.round(prng() * 55);
 
-    const site = evaluateSiteAtDistM(cursorDistM);
+  while (cursorDistM < maxPrecomputedDistM - 60) {
+    // Independent jittered cluster center along the band
+    const centerDistM = cursorDistM + (prng() * 2 - 1) * 20;
+    const site = evaluateSiteAtDistM(centerDistM);
     if (!site) {
-      cursorDistM += 38 + Math.round(r0 * 32);
+      cursorDistM += 42 + Math.round(prng() * 44);
       continue;
     }
 
-    const { v, isSteepSlope, inUrbanZoneOnNearBand, rawSpan } = site;
+    const { v, effectiveSlopeDeg, isSteepSlope, inUrbanZoneOnNearBand, rawSpan } = site;
     const maxSlopeDepthForSpan =
       rawSpan < MID_PROP_MIN_SLOPE_SPAN_PX
         ? 0.14
-        : Math.min(0.95, Math.max(0.24, rawSpan / 54));
+        : Math.min(0.92, Math.max(0.24, rawSpan / 54));
 
-    // Low-frequency clumping wave over world distance so hillsides alternate between lush copses and open ridge curves
-    const copseWave =
-      Math.sin(cursorDistM * 0.019 + bandIndex * 2.1) * 0.55 +
-      Math.cos(cursorDistM * 0.0085 - bandIndex * 1.4) * 0.45;
-
-    // 1. Rock cover or steep slope (>25°): scatter 1-3 rugged cliff outcrops across slope depth
+    // 1. Rock cover, snow, or steep slope (>25°): tight 2-4 boulder outcrops on upper/mid rock shelves
     if (v.cover === 'rock' || v.cover === 'snow' || isSteepSlope) {
-      if (rockOutcrops.length > 0 && copseWave > -0.35) {
-        const outcropCount = rawSpan >= 24 && r0 < 0.45 ? 2 : 1;
-        for (let c = 0; c < outcropCount; c++) {
-          const rc = deterministicHash01(seedA + c * 41, 79);
-          const tmpl = rockOutcrops[(stepCounter + c) % rockOutcrops.length];
-          const sDepth = Math.min(
-            maxSlopeDepthForSpan,
-            0.08 + ((c + rc * 0.85) / Math.max(1, outcropCount)) * 0.72
-          );
-          emitPropSlot({
-            template: tmpl,
-            queryDistM: cursorDistM + (c - 0.5) * 14 * rc,
-            slopeDepth: sDepth,
-            variationMult: 0.84 + rc * 0.32,
-            flipX: rc >= 0.5,
-          });
-        }
+      if (rockOutcrops.length > 0 && prng() < 0.72) {
+        const centerDepth = 0.08 + prng() * Math.max(0.06, Math.min(0.72, maxSlopeDepthForSpan) - 0.08);
+        spawnTightRockOutcrop(centerDistM, centerDepth, maxSlopeDepthForSpan, false);
       }
-      cursorDistM += (bandIndex === 0 ? 105 : 64) + Math.round(r1 * 80);
+      cursorDistM += (bandIndex === 0 ? 115 : 82) + Math.round(prng() * 95);
       continue;
     }
 
-    // 2. Above treelineM: ZERO tall trees or structures — only boulders and alpine scrub
+    // 2. Above treelineM: tight alpine boulder outcrops + occasional alpine scrub (zero tall trees)
     if (v.elevM >= treelineM) {
-      const highPool =
-        bandIndex > 0 && v.elevM < snowlineM && alpineScrubs.length > 0 && r0 < 0.48
-          ? [...rockOutcrops, ...alpineScrubs]
-          : rockOutcrops;
-      if (highPool.length > 0 && copseWave > -0.4) {
-        const count = rawSpan >= 26 && r1 < 0.4 ? 2 : 1;
-        for (let c = 0; c < count; c++) {
-          const rc = deterministicHash01(seedA + c * 53, 97);
-          const tmpl = highPool[(stepCounter + c) % highPool.length];
-          const sDepth = Math.min(maxSlopeDepthForSpan, 0.10 + rc * 0.68);
-          emitPropSlot({
-            template: tmpl,
-            queryDistM: cursorDistM + c * 15,
-            slopeDepth: sDepth,
-            variationMult: 0.82 + rc * 0.34,
-            flipX: rc >= 0.5,
-            tintVariant: (c % 3) as 0 | 1 | 2,
-          });
-        }
+      if (rockOutcrops.length > 0 && prng() < 0.68) {
+        const centerDepth = 0.08 + prng() * Math.max(0.06, Math.min(0.70, maxSlopeDepthForSpan) - 0.08);
+        const allowScrub = bandIndex > 0 && v.elevM < snowlineM;
+        spawnTightRockOutcrop(centerDistM, centerDepth, maxSlopeDepthForSpan, allowScrub);
       }
-      cursorDistM += (bandIndex === 0 ? 115 : 70) + Math.round(r1 * 85);
+      cursorDistM += (bandIndex === 0 ? 125 : 88) + Math.round(prng() * 105);
       continue;
     }
 
-    // 3. Inside active urbanZone on 0.15 km band: suppress dense foreground trees & rural structures
+    // 3. Inside active urbanZone on 0.15 km band: sparse low stone walls / terraces only
     if (inUrbanZoneOnNearBand) {
       const urbanPool = wallTerraces.length > 0 ? wallTerraces : rockOutcrops;
-      if (urbanPool.length > 0 && r0 < 0.55) {
-        const tmpl = urbanPool[stepCounter % urbanPool.length];
+      if (urbanPool.length > 0 && prng() < 0.45) {
+        const centerDepth = 0.32 + prng() * Math.max(0.05, Math.min(0.78, maxSlopeDepthForSpan) - 0.32);
         emitPropSlot({
-          template: tmpl,
-          queryDistM: cursorDistM,
-          slopeDepth: Math.min(maxSlopeDepthForSpan, 0.22 + r1 * 0.48),
-          variationMult: 0.88 + r2 * 0.20,
-          flipX: r0 >= 0.5,
+          template: pickRandom(urbanPool),
+          queryDistM: centerDistM,
+          slopeDepth: centerDepth,
+          variationMult: randSizeVar(),
+          flipX: prng() >= 0.5,
         });
       }
-      cursorDistM += 95 + Math.round(r1 * 80);
+      cursorDistM += 105 + Math.round(prng() * 90);
       continue;
     }
 
-    // 4. Forest below treelineM: irregular groves/copses of 3-7 overlapping mixed-height trees
-    //    scattered across the full hillside depth, separated by open grassy clearings
+    // 4. Forest below treelineM: organic horizontal woodlot groves (4-9 overlapping trees)
+    //    with wide horizontal spread (±45-90m) and tight contour vertical spread (±0.04-0.08),
+    //    separated by generous open grassy breathing room
     if (v.cover === 'forest') {
       const withinTreelineConiferBand =
         v.elevM >= treelineM - MID_PROP_TREELINE_CONIFER_WINDOW_M;
 
-      // Leave an open grassy hillside clearing when copseWave dips low (except in the near-treeline conifer test band where we keep reliable conifer copses)
-      if (!withinTreelineConiferBand && copseWave < -0.38) {
-        cursorDistM += (bandIndex === 0 ? 70 : 52) + Math.round(r1 * 58);
+      // Leave occasional open grassy meadow clearings between forest woodlots
+      if (!withinTreelineConiferBand && prng() < 0.24) {
+        cursorDistM += (bandIndex === 0 ? 95 : 75) + Math.round(prng() * 85);
         continue;
       }
 
-      const copseSize =
+      const groveSize =
         rawSpan < MID_PROP_MIN_SLOPE_SPAN_PX
-          ? 2
+          ? 3 + Math.floor(prng() * 2) // 3..4 on very flat valleys
           : bandIndex === 0
-            ? 3 + Math.floor(r2 * 3) // 3..5 trees on 1.1 km
-            : 3 + Math.floor(r2 * 5); // 3..7 trees on 0.45 km & 0.15 km
+            ? 4 + Math.floor(prng() * 4) // 4..7 on 1.1 km
+            : 4 + Math.floor(prng() * 6); // 4..9 on 0.45 km & 0.15 km
 
-      const copseBaseDepth = 0.04 + r0 * Math.max(0.1, maxSlopeDepthForSpan * 0.45);
-      const copseDepthSpread = Math.max(0.12, maxSlopeDepthForSpan - copseBaseDepth);
-      const copseWidthM = (16 + copseSize * (bandIndex === 2 ? 4.8 : 5.6)) * (0.85 + r1 * 0.3);
+      // Independent contour depth for the grove center (zero distM/step correlation!)
+      const maxCenterDepth = Math.min(0.84, maxSlopeDepthForSpan);
+      const centerDepth = 0.06 + prng() * Math.max(0.06, maxCenterDepth - 0.06);
+      const horizontalSpreadM = 45 + prng() * 45; // ±45..90m wide horizontal grove
+      const verticalSpread = 0.04 + prng() * 0.04; // ±0.04..0.08 tight horizontal contour band
 
-      for (let t = 0; t < copseSize; t++) {
-        const tSeed = seedA + t * 67;
-        const rt0 = deterministicHash01(tSeed, 17);
-        const rt1 = deterministicHash01(tSeed, 31);
-        const rt2 = deterministicHash01(tSeed, 61);
-
-        const memberDistM =
-          cursorDistM + ((t / Math.max(1, copseSize - 1)) - 0.5 + (rt0 - 0.5) * 0.28) * copseWidthM;
+      for (let t = 0; t < groveSize; t++) {
+        const dx = centeredBell() * horizontalSpreadM;
+        const dDepth = centeredBell() * verticalSpread;
+        const memberDistM = centerDistM + dx;
         const memberSite = evaluateSiteAtDistM(memberDistM);
         if (!memberSite) continue;
 
@@ -5175,130 +6556,130 @@ function precomputeMidPropsForBand(params: {
               ? [...treeClusters, ...treelineConifers]
               : treeClusters;
         } else {
+          const poolRoll = prng();
           memberPool =
-            loneTrees.length > 0 && rt0 < 0.34
+            loneTrees.length > 0 && poolRoll < 0.34
               ? loneTrees
-              : treelineConifers.length > 0 && rt0 < 0.52
+              : treelineConifers.length > 0 && poolRoll < 0.54
                 ? [...treeClusters, ...treelineConifers]
                 : treeClusters;
         }
         if (memberPool.length === 0) continue;
 
-        const chosenTree = memberPool[(stepCounter + t) % memberPool.length];
-        // Stagger trees diagonally and organically across [0.02 .. maxSlopeDepthForSpan]
-        const rawMemberDepth =
-          copseBaseDepth + ((t + rt1 * 0.85) / copseSize) * copseDepthSpread;
-        const memberSlopeDepth = Math.min(maxSlopeDepthForSpan, Math.max(0.02, rawMemberDepth));
-
-        // ±18-22% per-tree height/scale variation (mixing taller mature trees with shorter saplings/shrubs)
-        const treeVariationMult = 0.79 + rt2 * 0.43; // [0.79 .. 1.22]
-        const tintVariant = ((stepCounter + t + Math.floor(rt1 * 3)) % 3) as 0 | 1 | 2;
+        const memberDepth = Math.max(0.02, Math.min(maxSlopeDepthForSpan, centerDepth + dDepth));
 
         emitPropSlot({
-          template: chosenTree,
+          template: pickRandom(memberPool),
           queryDistM: memberDistM,
-          slopeDepth: memberSlopeDepth,
-          variationMult: treeVariationMult,
-          flipX: rt0 >= 0.5,
-          tintVariant,
+          slopeDepth: memberDepth,
+          variationMult: randSizeVar(), // ±12% independent random size variation
+          flipX: prng() >= 0.5,
+          tintVariant: Math.floor(prng() * 3) as 0 | 1 | 2,
         });
       }
 
-      // Open grassy hillside clearing between copses so clean rolling ridge curves show through
-      const openClearingM =
-        (bandIndex === 0 ? 68 : 48) + Math.round(r1 * (bandIndex === 0 ? 85 : 64));
-      cursorDistM += Math.round(copseWidthM * 0.65) + openClearingM;
+      // Generous open grassy breathing room between forest groves
+      cursorDistM +=
+        Math.round(horizontalSpreadM * 0.85) +
+        (bandIndex === 0 ? 115 : 88) +
+        Math.round(prng() * (bandIndex === 0 ? 110 : 95));
       continue;
     }
 
-    // 5. Meadow, Farmland, or Arid below treeline: wide open rolling pastures punctuated by
-    //    compact 3-5 tree copses, mid-slope hedgerows/fences, and lone trees scattered across slopeDepth
-    if (copseWave < -0.12) {
-      // Wide open grassy hillside breathing room
-      cursorDistM += (bandIndex === 0 ? 115 : 85) + Math.round(r1 * 95);
+    // 5. Meadow, Farmland, or Arid below treeline:
+    //    Generous open rolling pastures bordered by occasional horizontal woodlot groves (4-7 trees),
+    //    with tight 2-4 boulder outcrops ONLY on steeper slopes or upper rocky shelves (never isolated boulders in flat fields)
+    const meadowAction = prng();
+
+    // ~42% open grassy meadow breathing room
+    if (meadowAction < 0.42) {
+      cursorDistM += (bandIndex === 0 ? 135 : 105) + Math.round(prng() * 115);
       continue;
     }
 
-    if (bandIndex === 0) {
-      // 1.1 km band: sparse 2-3 tree copses or rock outcrops across upper-to-mid slope
-      const farPool =
-        treeClusters.length > 0 ? [...treeClusters, ...rockOutcrops] : rockOutcrops;
-      if (farPool.length > 0) {
-        const count = rawSpan >= 24 && r2 < 0.55 ? 3 : 2;
-        for (let t = 0; t < count; t++) {
-          const rt = deterministicHash01(seedA + t * 47, 83);
-          const tmpl = farPool[(stepCounter + t) % farPool.length];
-          const sDepth = Math.min(maxSlopeDepthForSpan, 0.06 + ((t + rt) / count) * 0.72);
-          emitPropSlot({
-            template: tmpl,
-            queryDistM: cursorDistM + (t - 1) * 16,
-            slopeDepth: sDepth,
-            variationMult: 0.80 + rt * 0.40,
-            flipX: rt >= 0.5,
-            tintVariant: (t % 3) as 0 | 1 | 2,
-          });
-        }
-      }
-      cursorDistM += 125 + Math.round(r1 * 115);
+    // Tight 2-4 boulder outcrop ONLY on steeper meadow/arid slopes or upper rocky shelves
+    if (
+      effectiveSlopeDeg >= 13 &&
+      rockOutcrops.length > 0 &&
+      meadowAction < 0.58 &&
+      rawSpan >= 18
+    ) {
+      const shelfDepth = 0.06 + prng() * Math.min(0.28, Math.max(0.06, maxSlopeDepthForSpan - 0.08));
+      spawnTightRockOutcrop(centerDistM, shelfDepth, maxSlopeDepthForSpan, v.cover === 'arid');
+      cursorDistM += (bandIndex === 0 ? 140 : 110) + Math.round(prng() * 110);
       continue;
     }
 
-    // 0.45 km & 0.15 km pastoral copse (3-5 mixed-height trees/hedgerows scattered across slopeDepth 0.08..0.85)
-    const pastoralCopseSize = rawSpan >= 24 ? 3 + Math.floor(r2 * 3) : 2; // 3..5 props
-    const pastoralSpanM = 18 + pastoralCopseSize * 5.2;
-    const baseDepth = 0.08 + r0 * Math.max(0.1, maxSlopeDepthForSpan * 0.45);
-    const depthSpread = Math.max(0.15, maxSlopeDepthForSpan - baseDepth);
+    // Occasional horizontal meadow woodlot / arid scrub grove (4-7 overlapping trees hugging a contour band)
+    const groveSize =
+      rawSpan < MID_PROP_MIN_SLOPE_SPAN_PX
+        ? 3
+        : bandIndex === 0
+          ? 4 + Math.floor(prng() * 3) // 4..6 trees on 1.1 km
+          : 4 + Math.floor(prng() * 4); // 4..7 trees on 0.45 km & 0.15 km
 
-    for (let t = 0; t < pastoralCopseSize; t++) {
-      const tSeed = seedA + t * 59;
-      const rt0 = deterministicHash01(tSeed, 23);
-      const rt1 = deterministicHash01(tSeed, 47);
-      const rt2 = deterministicHash01(tSeed, 73);
+    const maxCenterDepth = Math.min(0.82, maxSlopeDepthForSpan);
+    const centerDepth = 0.08 + prng() * Math.max(0.08, maxCenterDepth - 0.08);
+    const horizontalSpreadM = 45 + prng() * 38; // ±45..83m wide horizontal contour grove
+    const verticalSpread = 0.04 + prng() * 0.035; // ±0.04..0.075 tight vertical contour spread
 
-      const memberDistM =
-        cursorDistM + ((t / Math.max(1, pastoralCopseSize - 1)) - 0.5) * pastoralSpanM;
+    for (let t = 0; t < groveSize; t++) {
+      const dx = centeredBell() * horizontalSpreadM;
+      const dDepth = centeredBell() * verticalSpread;
+      const memberDistM = centerDistM + dx;
+      const memberDepth = Math.max(0.03, Math.min(maxSlopeDepthForSpan, centerDepth + dDepth));
 
       let pool: MidPropSpriteTemplate[];
-      if (v.cover === 'arid') {
+      if (bandIndex === 0) {
+        pool = treeClusters.length > 0 ? treeClusters : treelineConifers;
+      } else if (v.cover === 'arid') {
         pool =
-          rt0 < 0.45 && alpineScrubs.length > 0
-            ? [...alpineScrubs, ...rockOutcrops]
-            : [...loneTrees, ...treeClusters, ...wallTerraces];
-      } else if (t === pastoralCopseSize - 1 && wallTerraces.length > 0 && rt0 < 0.55) {
-        // Tuck a stone wall, vineyard strip, or hedgerow along the lower edge of the copse
-        pool = wallTerraces;
-      } else if (loneTrees.length > 0 && rt0 < 0.52) {
-        pool = loneTrees;
+          prng() < 0.48 && alpineScrubs.length > 0
+            ? alpineScrubs
+            : loneTrees.length > 0
+              ? [...loneTrees, ...treeClusters]
+              : treeClusters;
       } else {
-        pool = treeClusters.length > 0 ? treeClusters : wallTerraces;
+        pool =
+          loneTrees.length > 0 && prng() < 0.42
+            ? loneTrees
+            : treeClusters.length > 0
+              ? treeClusters
+              : loneTrees;
       }
       if (pool.length === 0) continue;
 
-      const chosen = pool[(stepCounter + t) % pool.length];
-      const sDepth = Math.min(
-        maxSlopeDepthForSpan,
-        Math.max(0.05, baseDepth + ((t + rt1 * 0.8) / pastoralCopseSize) * depthSpread)
-      );
-      const varMult =
-        chosen.category === 'wall-terrace'
-          ? 0.88 + rt2 * 0.20
-          : 0.79 + rt2 * 0.43; // ±18-22% tree height/scale variation
-
       emitPropSlot({
-        template: chosen,
+        template: pickRandom(pool),
         queryDistM: memberDistM,
-        slopeDepth: sDepth,
-        variationMult: varMult,
-        flipX: rt0 >= 0.5,
-        tintVariant: ((stepCounter + t) % 3) as 0 | 1 | 2,
+        slopeDepth: memberDepth,
+        variationMult: randSizeVar(), // ±12% independent random size variation
+        flipX: prng() >= 0.5,
+        tintVariant: Math.floor(prng() * 3) as 0 | 1 | 2,
       });
     }
 
-    cursorDistM += Math.round(pastoralSpanM * 0.6) + 95 + Math.round(r1 * 110);
+    // Optional short hedgerow / stone terrace wall along the lower contour edge of mid/low meadow groves
+    if (bandIndex >= 1 && wallTerraces.length > 0 && centerDepth >= 0.42 && prng() < 0.42) {
+      emitPropSlot({
+        template: pickRandom(wallTerraces),
+        queryDistM: centerDistM + (prng() * 2 - 1) * 24,
+        slopeDepth: Math.min(maxSlopeDepthForSpan, centerDepth + 0.035),
+        variationMult: randSizeVar(),
+        flipX: prng() >= 0.5,
+      });
+    }
+
+    // Generous open meadow breathing room before next cluster center
+    cursorDistM +=
+      Math.round(horizontalSpreadM * 0.9) +
+      (bandIndex === 0 ? 155 : 125) +
+      Math.round(prng() * (bandIndex === 0 ? 130 : 120));
   }
 
-  // Keep band.propSlots sorted by minWorldX for O(log N) binary-search viewport culling
-  slots.sort((a, b) => a.minWorldX - b.minWorldX || a.relY - b.relY);
+  // Strictly sort each band's precomputed prop list in back-to-front painter's order:
+  // slopeDepth ascending (crest 0.0 drawn first -> hill base 1.0 drawn last), breaking ties by distM
+  slots.sort((a, b) => (a.slopeDepth ?? 0) - (b.slopeDepth ?? 0) || a.distM - b.distM);
   return slots;
 }
 
@@ -5401,7 +6782,7 @@ function getOrBuildSegmentBaseFillStyle(
     return pal.baseHex;
   }
   const topY = Number.isFinite(minRelY) ? minRelY : -60;
-  const botY = Math.max(topY + 48, Math.min(skirtBottomRelY, topY + 175));
+  const botY = Math.max(topY + 28, Math.min(skirtBottomRelY, Math.max(24, topY + 72)));
   const grad = ctx.createLinearGradient(0, topY, 0, botY);
   if (!grad || typeof grad.addColorStop !== 'function') {
     return pal.baseHex;
@@ -5802,11 +7183,14 @@ export function resolveOrSynthesizeMidTerrainProfile(params: {
       }
 
       const isCoastalOrLakeWater =
-        (legacySample?.isWater && bIdx <= 1 && rEle < 45) ||
+        Boolean(legacySample?.isWater && bIdx <= 1) ||
         (biome === 'mediterranean' && rEle < 18 && wave < -waveAmpM * 0.35 && bIdx >= 1);
 
       if (isCoastalOrLakeWater) {
-        elevationsM[i] = Math.max(0, Math.min(rEle - 4, 2));
+        elevationsM[i] =
+          legacySample?.isWater && legacySample.ele > 20
+            ? Math.min(rEle - 2, Math.round(legacySample.ele * 10) / 10)
+            : Math.max(0, Math.min(rEle - 4, 2));
         cover[i] = 'water';
         tintColors[i] = CURATED_MID_BIOME_PALETTES[biome].water;
         continue;
@@ -5899,6 +7283,7 @@ export function drawMidTerrain(params: DrawMidTerrainParams): boolean {
     urbanZones,
     sceneryScrollMultiplier = 1,
     getRoadElevationAtDistM,
+    cameraDistanceMeters,
     sceneryDistanceMeters,
     activeTheme,
     skyHorizonColorHex,
@@ -5975,11 +7360,15 @@ export function drawMidTerrain(params: DrawMidTerrainParams): boolean {
     ctx.imageSmoothingEnabled = true;
     ctx.translate(scrollOffsetPx, verticalOffsetPx);
 
-    // 3. Draw visible contiguous segments in 3-stage coastal painter's order:
-    //    Stage 3.1: Merged continuous horizontal water polygons (underlapped beneath adjacent land banks) + horizontal water shimmer lines
-    for (let sIdx = firstSegIdx; sIdx < band.segments.length; sIdx++) {
+    // 3. Draw visible contiguous segments in 3-stage coastal/lake painter's order:
+    //    Stage 3.1: Bounded flat-topped lake/water polygons (padded ~2 samples underneath tapering grassy banks)
+    //               + subtle 1px pale top water edge + sparse horizontal world-locked shimmer dashes,
+    //               drawn strictly BEFORE that band's land polygons and props.
+    const waterScanStartIdx = Math.max(0, firstSegIdx - 2);
+    for (let sIdx = waterScanStartIdx; sIdx < band.segments.length; sIdx++) {
       const seg = band.segments[sIdx];
       if (seg.minWorldX > maxVisibleWorldX) break;
+      if (seg.maxWorldX < minVisibleWorldX) continue;
       if (seg.cover !== 'water') continue;
       const pal = segPalettes[sIdx];
 
@@ -5992,15 +7381,15 @@ export function drawMidTerrain(params: DrawMidTerrainParams): boolean {
       fillPolygon(ctx, seg.basePolygon);
 
       if (seg.waterHighlights.length > 0) {
-        ctx.fillStyle = pal.waterHighlightHex;
         for (let wi = 0; wi < seg.waterHighlights.length; wi++) {
           const hl = seg.waterHighlights[wi];
           if (hl.maxWorldX < minVisibleWorldX || hl.minWorldX > maxVisibleWorldX) continue;
+          ctx.fillStyle = hl.isTopEdge ? pal.waterTopEdgeHex : pal.waterHighlightHex;
           ctx.beginPath();
           ctx.moveTo(hl.minWorldX, hl.relY);
           ctx.lineTo(hl.maxWorldX, hl.relY);
-          ctx.lineTo(hl.maxWorldX, hl.relY + 1.5);
-          ctx.lineTo(hl.minWorldX, hl.relY + 1.5);
+          ctx.lineTo(hl.maxWorldX, hl.relY + 1);
+          ctx.lineTo(hl.minWorldX, hl.relY + 1);
           ctx.closePath();
           ctx.fill();
         }
@@ -6120,7 +7509,9 @@ export function drawMidTerrain(params: DrawMidTerrainParams): boolean {
         fallbackPal.baseHex
       );
       ctx.fill();
-      ctx.clip();
+      if (typeof ctx.clip === 'function') {
+        ctx.clip();
+      }
 
       // 3B. Continuous upper & lower contour strata layers filled with world-locked horizontal gradients (zero vertical seams)
       ctx.beginPath();
@@ -6300,10 +7691,11 @@ export function drawMidTerrain(params: DrawMidTerrainParams): boolean {
       ctx.restore();
     }
 
-    //    Stage 3.3: Thin 2-3px sandy/rocky shoreline edge ribbons tucked right where sloped coastal banks meet the water
-    for (let sIdx = firstSegIdx; sIdx < band.segments.length; sIdx++) {
+    //    Stage 3.3: Thin 2-3px muted rocky/pebble shoreline trim ribbons tucked right along the water's edge
+    for (let sIdx = waterScanStartIdx; sIdx < band.segments.length; sIdx++) {
       const seg = band.segments[sIdx];
       if (seg.minWorldX > maxVisibleWorldX) break;
+      if (seg.maxWorldX < minVisibleWorldX) continue;
       if (seg.cover !== 'water' || seg.shorelineEdgePolygons.length === 0) continue;
       const pal = segPalettes[sIdx];
       drawVisiblePolygonsBinaryCulled(
@@ -6315,34 +7707,216 @@ export function drawMidTerrain(params: DrawMidTerrainParams): boolean {
       );
     }
 
-    // 4. Binary-search cull visible 0° vertical biome props for this band, sort them back-to-front
-    //    by vertical base anchor (`relY` ascending), and blit with optional homestead yard pads
-    if (band.propSlots.length > 0) {
-      const firstPropIdx = binarySearchFirstVisiblePolygon(band.propSlots, minVisibleWorldX);
-      const visibleProps: PrecomputedMidPropSlot[] = [];
-      for (let pIdx = firstPropIdx; pIdx < band.propSlots.length; pIdx++) {
-        const slot = band.propSlots[pIdx];
-        if (slot.minWorldX > maxVisibleWorldX) break;
-        if (slot.maxWorldX < minVisibleWorldX) continue;
-        visibleProps.push(slot);
+    // 3.5. Cross-Slope Road-Cut Rocky Cliff Bluffs on the 0.15 km band (`bIdx === 2`),
+    //      drawn BEFORE biome props so trees & scrub perched above the turf lip sit naturally atop the cliff
+    if (band.roadCutSpans.length > 0) {
+      const csPal = palettes.crossSlopePalette;
+      const firstCutIdx = binarySearchFirstVisiblePolygon(band.roadCutSpans, minVisibleWorldX);
+      for (let ci = firstCutIdx; ci < band.roadCutSpans.length; ci++) {
+        const cut = band.roadCutSpans[ci];
+        if (cut.minWorldX > maxVisibleWorldX) break;
+
+        // 1. Soft charcoal-navy silhouette outline backing the jagged crag bluff
+        ctx.fillStyle = MID_PROP_OUTLINE_RGBA;
+        fillPolygon(ctx, cut.outlinePolygon);
+
+        // 2. Grounded biome rocky cliff body
+        ctx.fillStyle = csPal.cutWallShadowHex;
+        fillPolygon(ctx, cut.wallBodyPolygon);
+
+        // 3. Sunlit upper-left diagonal rock fracture facets
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.sunlitFacetPolygons,
+          csPal.cutRockSunlitHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+
+        // 4. Shaded lower-right angular rock strata planes
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.shadedStrataPolygons,
+          csPal.cutRockStrataHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+
+        // 5. Irregular crooked dark geological fissures & rock crevices
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.buttressPolygons,
+          csPal.cutWallButtressHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+
+        // 6. Crisp 1.5px warm sunlit rock-shelf & fracture rim highlights
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.strataHighlightPolygons,
+          csPal.cutRockLedgeHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+
+        // 7. Exposed dark topsoil / root undercut right beneath the overhanging grass
+        ctx.fillStyle = csPal.cutEarthSubsoilHex;
+        fillPolygon(ctx, cut.earthSubsoilPolygon);
+
+        // 8. Scalloped overhanging green biome turf sod lip
+        ctx.fillStyle = csPal.cutWallCopingHex;
+        fillPolygon(ctx, cut.copingPolygon);
+
+        // 9. Warm sunlit upper grass rim & draping turf tufts along the cliff lip
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.turfHighlightPolygons,
+          csPal.cutTurfHighlightHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+
+        // 10. Undulating hillside grass-and-talus foothill banks overlapping the lower rock skirt
+        //     & tapered entry/exit ends (replaces the old fixed-Y horizontal talus strip)
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.foothillBankPolygons,
+          csPal.cutFoothillGrassHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.foothillLipPolygons,
+          csPal.cutFoothillLipHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.screePolygons,
+          csPal.cutScreeBaseHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+        drawVisiblePolygonsBinaryCulled(
+          ctx,
+          cut.screeHighlightPolygons,
+          csPal.cutRockSunlitHex,
+          minVisibleWorldX,
+          maxVisibleWorldX
+        );
+
+        // 11. Subtle tilt-matched roadside verge contact shadow (~5.5px tall, zero allocation)
+        //     hugging the sloped far verge line where it crosses in front of this cliff span
+        if (
+          typeof getRoadElevationAtDistM === 'function' &&
+          Number.isFinite(cameraDistanceMeters) &&
+          cut.crestProfile.length >= 2
+        ) {
+          const visStartWX = Math.max(cut.minWorldX, minVisibleWorldX);
+          const visEndWX = Math.min(cut.maxWorldX, maxVisibleWorldX);
+          if (visEndWX - visStartWX >= 6) {
+            const inferredZoom = Math.max(
+              0.5,
+              Math.min(1.8, (height * 0.62 - flatVergeTopY) / 56)
+            );
+            const roadPxPerM = 24 * inferredZoom;
+            const verticalScale = 2.2 * roadPxPerM;
+            const elevAtCam = getRoadElevationAtDistM(cameraDistanceMeters);
+            const stepWX = 14;
+
+            roadsideRailXBuf.length = 0;
+            roadsideRailYBuf.length = 0;
+            const flushVergeShadowRibbon = () => {
+              const cnt = roadsideRailXBuf.length;
+              if (cnt >= 2) {
+                ctx.fillStyle = 'rgba(15, 20, 25, 0.28)';
+                ctx.beginPath();
+                ctx.moveTo(roadsideRailXBuf[0], roadsideRailYBuf[0] - 5.5);
+                for (let si = 1; si < cnt; si++) {
+                  ctx.lineTo(roadsideRailXBuf[si], roadsideRailYBuf[si] - 5.5);
+                }
+                for (let si = cnt - 1; si >= 0; si--) {
+                  ctx.lineTo(roadsideRailXBuf[si], roadsideRailYBuf[si] + 3.5);
+                }
+                ctx.closePath();
+                ctx.fill();
+              }
+              roadsideRailXBuf.length = 0;
+              roadsideRailYBuf.length = 0;
+            };
+
+            for (let wx = visStartWX; wx <= visEndWX + stepWX * 0.5; wx += stepWX) {
+              const clampedWX = Math.min(visEndWX, wx);
+              const screenX = clampedWX + scrollOffsetPx;
+              const roadDist =
+                cameraDistanceMeters + (screenX - cameraAnchorLogicalX) / roadPxPerM;
+              const relVergeY =
+                -(getRoadElevationAtDistM(roadDist) - elevAtCam) * verticalScale;
+              const cIdx = binarySearchVertexIndexByWorldX(cut.crestProfile, clampedWX);
+              const crestY = cut.crestProfile[cIdx].relY;
+
+              if (relVergeY > crestY + 5 && relVergeY < 260) {
+                roadsideRailXBuf.push(clampedWX);
+                roadsideRailYBuf.push(relVergeY);
+              } else {
+                flushVergeShadowRibbon();
+              }
+              if (clampedWX >= visEndWX) break;
+            }
+            flushVergeShadowRibbon();
+          }
+        }
       }
+    }
 
-      // Sort back-to-front by final vertical base coordinate (`relY` / `anchorY` ascending)
-      // so lower-slope trees naturally overlap upper-slope trees and cottages without Z-fighting
-      visibleProps.sort((a, b) => a.relY - b.relY || a.worldX - b.worldX);
-
+    // 4. Blit visible 0° vertical biome props in strict pre-sorted back-to-front painter's order
+    //    (`slopeDepth` ascending, ties broken by `distM`) with zero per-frame allocations,
+    //    subtle high-ridge atmospheric depth fade (`slopeDepth < 0.45`), and grounded contact shadows
+    if (band.propSlots.length > 0) {
       const patchPal = palettes.bandFieldPatchPalettes[bIdx];
-      for (let vi = 0; vi < visibleProps.length; vi++) {
-        const slot = visibleProps[vi];
+      let currentAlpha = 1;
+      for (let pIdx = 0; pIdx < band.propSlots.length; pIdx++) {
+        const slot = band.propSlots[pIdx];
+        if (slot.maxWorldX < minVisibleWorldX || slot.minWorldX > maxVisibleWorldX) {
+          continue;
+        }
         const sprite = propAtlas.spritesByKey.get(slot.spriteKey);
         if (!sprite) continue;
 
-        // Draw subtle leveled dirt / dry-grass homestead yard pad ellipse at buildingY - 1px behind cottages/barns
+        // Subtle atmospheric haze fade on high/distant ridge props (`slopeDepth < 0.45`):
+        // 0.78 near the crest smoothly ramping to 1.0 by slopeDepth = 0.45
+        const sDepth = slot.slopeDepth ?? 0.5;
+        const targetAlpha =
+          sDepth < 0.45 ? 0.78 + 0.22 * Math.max(0, Math.min(1, sDepth / 0.45)) : 1;
+        if (targetAlpha !== currentAlpha) {
+          ctx.globalAlpha = targetAlpha;
+          currentAlpha = targetAlpha;
+        }
+
+        // Draw subtle leveled dirt / dry-grass homestead yard pad ellipse behind cottages/barns,
+        // or a soft grounded dark contact shadow directly underneath tree groves and rock outcrops
         if (slot.yardPadRx && slot.yardPadRx > 0) {
           ctx.fillStyle = patchPal.goldenTilledFillHex;
           fillOvalPolygon(ctx, slot.worldX, slot.relY - 0.5, slot.yardPadRx, 2.6);
           ctx.fillStyle = patchPal.warmHarvestFurrowHex;
           fillOvalPolygon(ctx, slot.worldX, slot.relY + 0.4, slot.yardPadRx * 0.86, 1.7);
+        } else if (
+          slot.category === 'tree-cluster' ||
+          slot.category === 'treeline-conifer' ||
+          slot.category === 'lone-tree' ||
+          slot.category === 'rock-outcrop'
+        ) {
+          ctx.fillStyle = MID_TREE_GROUND_SHADOW_RGBA;
+          fillOvalPolygon(
+            ctx,
+            slot.worldX,
+            slot.relY + 1,
+            Math.max(4, slot.drawW * 0.40),
+            Math.max(1.8, slot.drawH * 0.065)
+          );
         }
 
         const tintIdx = slot.tintVariant ?? 1;
@@ -6357,57 +7931,727 @@ export function drawMidTerrain(params: DrawMidTerrainParams): boolean {
 
         ctx.drawImage(bandCanvas, slot.drawX, slot.drawY, slot.drawW, slot.drawH);
       }
-    }
-
-    // 5. Cross-Slope Drama on the 0.15 km band (`bIdx === 2`): Road Cuts & Balcony Drop-Off Parapets
-    if (band.roadCutSpans.length > 0) {
-      const csPal = palettes.crossSlopePalette;
-      const firstCutIdx = binarySearchFirstVisiblePolygon(band.roadCutSpans, minVisibleWorldX);
-      for (let ci = firstCutIdx; ci < band.roadCutSpans.length; ci++) {
-        const cut = band.roadCutSpans[ci];
-        if (cut.minWorldX > maxVisibleWorldX) break;
-
-        ctx.fillStyle = csPal.cutWallShadowHex;
-        fillPolygon(ctx, cut.wallBodyPolygon);
-
-        ctx.fillStyle = csPal.cutWallCopingHex;
-        fillPolygon(ctx, cut.copingPolygon);
-
-        drawVisiblePolygonsBinaryCulled(
-          ctx,
-          cut.buttressPolygons,
-          csPal.cutWallButtressHex,
-          minVisibleWorldX,
-          maxVisibleWorldX
-        );
+      if (currentAlpha !== 1) {
+        ctx.globalAlpha = 1;
       }
     }
 
-    if (band.dropOffSpans.length > 0) {
-      const csPal = palettes.crossSlopePalette;
-      const firstDropIdx = binarySearchFirstVisiblePolygon(band.dropOffSpans, minVisibleWorldX);
-      for (let di = firstDropIdx; di < band.dropOffSpans.length; di++) {
-        const drop = band.dropOffSpans[di];
-        if (drop.minWorldX > maxVisibleWorldX) break;
-
-        ctx.fillStyle = csPal.parapetFaceHex;
-        fillPolygon(ctx, drop.railBeamPolygon);
-
-        ctx.fillStyle = csPal.parapetCopingHex;
-        fillPolygon(ctx, drop.topCopingPolygon);
-
-        drawVisiblePolygonsBinaryCulled(
-          ctx,
-          drop.postPolygons,
-          csPal.parapetPostHex,
-          minVisibleWorldX,
-          maxVisibleWorldX
-        );
-      }
-    }
+    // Note: Cross-slope drop-off guardrails/parapets (`band.dropOffSpans`) are intentionally NOT
+    // rendered on the flat horizontal midground layer; they are drawn hugging the actual sloped
+    // roadside shoulder at 1.0x road scroll via `drawRoadsideDropOffParapets(...)`.
 
     ctx.restore();
   }
 
   return true;
 }
+
+export interface DrawRoadsideDropOffParapetsParams {
+  ctx: CanvasRenderingContext2D;
+  width: number;
+  cameraDistance: number;
+  cameraX: number;
+  pixelsPerMeter: number;
+  zoom?: number;
+  roadThickness: number;
+  getRoadCenterY: (dist: number) => number;
+  farTerrain: FarTerrainProfile | null | undefined;
+  course?: CourseRoute | null;
+  urbanZones?: ReadonlyArray<UrbanZone> | null;
+  sceneryScrollMultiplier?: number;
+  finishDistanceMeters?: number;
+  activeTheme: RouteTheme | SceneryBiomeId | string;
+  skyHorizonColorHex: string;
+  getRoadElevationAtDistM?: (distMeters: number) => number;
+}
+
+// Reusable scratch buffers for zero per-frame allocations during roadside guardrail sampling
+const roadsideRailXBuf: number[] = [];
+const roadsideRailYBuf: number[] = [];
+const roadsideSubSpansStartBuf: number[] = [];
+const roadsideSubSpansEndBuf: number[] = [];
+
+function clipRoadsideSpanOutsideExclusions(
+  spanStartM: number,
+  spanEndM: number,
+  urbanZones: readonly UrbanZone[] | undefined,
+  finishDistanceMeters: number | undefined
+): number {
+  roadsideSubSpansStartBuf.length = 0;
+  roadsideSubSpansEndBuf.length = 0;
+  if (spanEndM <= spanStartM) return 0;
+
+  roadsideSubSpansStartBuf.push(spanStartM);
+  roadsideSubSpansEndBuf.push(spanEndM);
+
+  const subtractInterval = (exStart: number, exEnd: number) => {
+    if (exEnd <= exStart) return;
+    let i = 0;
+    while (i < roadsideSubSpansStartBuf.length) {
+      const s = roadsideSubSpansStartBuf[i];
+      const e = roadsideSubSpansEndBuf[i];
+      if (exEnd <= s || exStart >= e) {
+        i++;
+        continue;
+      }
+      if (exStart <= s && exEnd >= e) {
+        roadsideSubSpansStartBuf.splice(i, 1);
+        roadsideSubSpansEndBuf.splice(i, 1);
+        continue;
+      }
+      if (exStart > s && exEnd < e) {
+        roadsideSubSpansEndBuf[i] = exStart;
+        roadsideSubSpansStartBuf.splice(i + 1, 0, exEnd);
+        roadsideSubSpansEndBuf.splice(i + 1, 0, e);
+        i += 2;
+        continue;
+      }
+      if (exStart <= s) {
+        roadsideSubSpansStartBuf[i] = exEnd;
+      } else {
+        roadsideSubSpansEndBuf[i] = exStart;
+      }
+      i++;
+    }
+  };
+
+  // Suppress roadside highway guardrails inside towns/cities where buildings line the street
+  if (urbanZones && urbanZones.length > 0) {
+    const urbanPadM = 18;
+    for (let u = 0; u < urbanZones.length; u++) {
+      const uz = urbanZones[u];
+      if (uz.endM + urbanPadM < spanStartM || uz.startM - urbanPadM > spanEndM) continue;
+      subtractInterval(uz.startM - urbanPadM, uz.endM + urbanPadM);
+      if (roadsideSubSpansStartBuf.length === 0) return 0;
+    }
+  }
+
+  // Suppress roadside guardrails inside the finish barrier chute so they never collide with race barriers
+  if (typeof finishDistanceMeters === 'number' && Number.isFinite(finishDistanceMeters) && finishDistanceMeters > 0) {
+    subtractInterval(finishDistanceMeters - 360, finishDistanceMeters + 80);
+  }
+
+  return roadsideSubSpansStartBuf.length;
+}
+
+/**
+ * Traces a filled sloped ribbon band between `topOffsetY` and `botOffsetY` relative to the
+ * sampled roadside anchor curve `(roadsideRailXBuf, roadsideRailYBuf)`, optionally tapering
+ * both ends down to `endTapY` over `wingPts` samples.
+ */
+function fillSlopedRoadsideBand(
+  ctx: CanvasRenderingContext2D,
+  ptCount: number,
+  topOffsetY: number,
+  botOffsetY: number,
+  fillStyle: string,
+  taperStartWing?: boolean,
+  taperEndWing?: boolean,
+  taperDropY?: number
+): void {
+  if (ptCount < 2) return;
+  const dropY = taperDropY ?? 1.5;
+  ctx.fillStyle = fillStyle;
+  ctx.beginPath();
+  for (let i = 0; i < ptCount; i++) {
+    const yOff =
+      (taperStartWing && i === 0) || (taperEndWing && i === ptCount - 1) ? dropY : topOffsetY;
+    if (i === 0) ctx.moveTo(roadsideRailXBuf[i], roadsideRailYBuf[i] + yOff);
+    else ctx.lineTo(roadsideRailXBuf[i], roadsideRailYBuf[i] + yOff);
+  }
+  for (let i = ptCount - 1; i >= 0; i--) {
+    const yOff =
+      (taperStartWing && i === 0) || (taperEndWing && i === ptCount - 1) ? dropY : botOffsetY;
+    ctx.lineTo(roadsideRailXBuf[i], roadsideRailYBuf[i] + yOff);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+/**
+ * Strokes a crisp polyline parallel to the sampled roadside anchor curve at `offsetY`.
+ */
+function strokeSlopedRoadsideLine(
+  ctx: CanvasRenderingContext2D,
+  ptCount: number,
+  offsetY: number,
+  strokeStyle: string,
+  lineWidth: number,
+  startIdx: number = 0,
+  endIdx: number = ptCount - 1
+): void {
+  if (endIdx - startIdx < 1) return;
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(roadsideRailXBuf[startIdx], roadsideRailYBuf[startIdx] + offsetY);
+  for (let i = startIdx + 1; i <= endIdx; i++) {
+    ctx.lineTo(roadsideRailXBuf[i], roadsideRailYBuf[i] + offsetY);
+  }
+  ctx.stroke();
+}
+
+/**
+ * Renders regional cross-slope valley drop-off guardrails / parapets (`stone-parapet`,
+ * `timber-rail`, or `steel-guardrail`) hugging the actual sloped far roadside edge at
+ * exact 1.0x road scroll speed so barriers follow climbs, descents, and crests naturally
+ * instead of floating horizontally across the midground.
+ */
+export function drawRoadsideDropOffParapets(params: DrawRoadsideDropOffParapetsParams): boolean {
+  const {
+    ctx,
+    width,
+    cameraDistance,
+    cameraX,
+    pixelsPerMeter,
+    zoom = 1,
+    roadThickness,
+    getRoadCenterY,
+    farTerrain,
+    course,
+    urbanZones,
+    sceneryScrollMultiplier = 1,
+    finishDistanceMeters,
+    activeTheme,
+    skyHorizonColorHex,
+    getRoadElevationAtDistM,
+  } = params;
+
+  if (!ctx || width <= 0 || pixelsPerMeter <= 0) {
+    return false;
+  }
+
+  const resolvedProfile = resolveOrSynthesizeMidTerrainProfile({
+    farTerrain,
+    course,
+    activeTheme,
+    getRoadElevationAtDistM,
+  });
+  if (!resolvedProfile) {
+    return false;
+  }
+
+  const biome = resolveMidBiomeId(activeTheme || course?.theme);
+  const effectiveUrbanZones =
+    urbanZones !== undefined && urbanZones !== null
+      ? urbanZones
+      : course?.urbanZones && course.urbanZones.length > 0
+        ? course.urbanZones
+        : course
+          ? getEffectiveUrbanZones(course, biome)
+          : undefined;
+
+  const scene = getOrBuildPrecomputedMidScene(
+    resolvedProfile,
+    activeTheme,
+    effectiveUrbanZones,
+    sceneryScrollMultiplier
+  );
+  if (!scene || scene.bands.length === 0) {
+    return false;
+  }
+
+  const nearBand = scene.bands[scene.bands.length - 1];
+  if (!nearBand || nearBand.dropOffSpans.length === 0) {
+    return false;
+  }
+
+  const effectiveScroll = Math.max(0.1, sceneryScrollMultiplier);
+  const spanPxPerMeter = pixelsPerMeter * effectiveScroll;
+  const spriteScale = Math.max(0.7, Math.min(1.5, zoom));
+  const padPx = 64;
+  const minVisibleDist = cameraDistance + (-padPx - cameraX) / spanPxPerMeter;
+  const maxVisibleDist = cameraDistance + (width + padPx - cameraX) / spanPxPerMeter;
+
+  const palettes = getOrBuildMidScenePalettes(resolvedProfile, scene, skyHorizonColorHex);
+  const csPal = palettes.crossSlopePalette;
+
+  const shoulderOffsetY = roadThickness * 0.5 + 2.5 * spriteScale;
+  const sampleAnchorX = (courseDistM: number): number =>
+    cameraX + (courseDistM - cameraDistance) * spanPxPerMeter;
+  const sampleAnchorY = (screenX: number): number => {
+    const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
+    return getRoadCenterY(realD) - shoulderOffsetY;
+  };
+
+  let drewAny = false;
+  const sampleStepM = Math.max(0.45, 10 / spanPxPerMeter);
+
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'round';
+
+  for (let di = 0; di < nearBand.dropOffSpans.length; di++) {
+    const drop = nearBand.dropOffSpans[di];
+    if (drop.endDistM < minVisibleDist || drop.startDistM > maxVisibleDist) continue;
+
+    const subCount = clipRoadsideSpanOutsideExclusions(
+      drop.startDistM,
+      drop.endDistM,
+      effectiveUrbanZones,
+      finishDistanceMeters
+    );
+
+    for (let si = 0; si < subCount; si++) {
+      const subStartM = roadsideSubSpansStartBuf[si];
+      const subEndM = roadsideSubSpansEndBuf[si];
+      const subLenM = subEndM - subStartM;
+      if (subLenM < 3.5) continue;
+      if (subEndM < minVisibleDist || subStartM > maxVisibleDist) continue;
+
+      const style = drop.parapetStyle;
+      const wingM = Math.min(style === 'stone-parapet' ? 1.5 : 1.7, subLenM * 0.16);
+      const innerStartM = subStartM + wingM;
+      const innerEndM = subEndM - wingM;
+
+      const visStartM = Math.max(subStartM, minVisibleDist);
+      const visEndM = Math.min(subEndM, maxVisibleDist);
+      if (visEndM <= visStartM + 0.1) continue;
+
+      const hasVisibleStartWing = visStartM <= subStartM + 0.05;
+      const hasVisibleEndWing = visEndM >= subEndM - 0.05;
+
+      // Sample the sloped roadside curve across [visStartM, visEndM], placing explicit knots at
+      // innerStartM and innerEndM when visible so end-terminals slope smoothly into the shoulder.
+      roadsideRailXBuf.length = 0;
+      roadsideRailYBuf.length = 0;
+
+      const pushSample = (d: number) => {
+        const sx = sampleAnchorX(d);
+        const sy = sampleAnchorY(sx);
+        if (
+          roadsideRailXBuf.length > 0 &&
+          Math.abs(sx - roadsideRailXBuf[roadsideRailXBuf.length - 1]) < 0.25
+        ) {
+          return;
+        }
+        roadsideRailXBuf.push(sx);
+        roadsideRailYBuf.push(sy);
+      };
+
+      pushSample(visStartM);
+      if (hasVisibleStartWing && innerStartM > visStartM + 0.05 && innerStartM < visEndM) {
+        pushSample(innerStartM);
+      }
+
+      const bodyStartM = hasVisibleStartWing ? Math.max(visStartM, innerStartM) : visStartM;
+      const bodyEndM = hasVisibleEndWing ? Math.min(visEndM, innerEndM) : visEndM;
+      if (bodyEndM > bodyStartM + 0.05) {
+        let curD = Math.ceil(bodyStartM / sampleStepM) * sampleStepM;
+        while (curD < bodyEndM - 0.05) {
+          if (curD > bodyStartM + 0.05) {
+            pushSample(curD);
+          }
+          curD += sampleStepM;
+        }
+        pushSample(bodyEndM);
+      }
+      if (hasVisibleEndWing && visEndM > bodyEndM + 0.05) {
+        pushSample(visEndM);
+      }
+
+      const ptCount = roadsideRailXBuf.length;
+      if (ptCount < 2) continue;
+
+      drewAny = true;
+      const innerFirstIdx = hasVisibleStartWing && ptCount >= 3 ? 1 : 0;
+      const innerLastIdx = hasVisibleEndWing && ptCount >= 3 ? ptCount - 2 : ptCount - 1;
+
+      // Subtle grounded contact shadow along the far gravel shoulder
+      strokeSlopedRoadsideLine(
+        ctx,
+        ptCount,
+        1.4 * spriteScale,
+        'rgba(15, 18, 28, 0.30)',
+        Math.max(1.5, 2.2 * spriteScale)
+      );
+
+      if (style === 'stone-parapet') {
+        const wallTopY = -10.4 * spriteScale;
+        const wallBotY = 1.6 * spriteScale;
+        const copingTopY = -12.2 * spriteScale;
+        const copingBotY = -9.6 * spriteScale;
+
+        // 1. Soft charcoal silhouette outline backing
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          copingTopY - 0.9 * spriteScale,
+          wallBotY + 0.4 * spriteScale,
+          MID_PROP_OUTLINE_RGBA,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          wallBotY + 0.4 * spriteScale
+        );
+
+        // 2. Sloped stone masonry body with tapered end wings
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          wallTopY,
+          wallBotY,
+          csPal.parapetFaceHex,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          wallBotY
+        );
+
+        // 3. World-locked staggered 2-course masonry stone shading (zero sliding)
+        const courseStartM = Math.max(innerStartM, visStartM - 1.5);
+        const courseEndM = Math.min(innerEndM, visEndM + 1.5);
+        if (courseEndM > courseStartM + 0.4) {
+          const blockStrideM = 0.85;
+          for (let c = 0; c < 2; c++) {
+            const yTopOff = (c === 0 ? -8.8 : -4.0) * spriteScale;
+            const yBotOff = (c === 0 ? -4.8 : 0.6) * spriteScale;
+            const offsetM = c === 0 ? 0 : blockStrideM * 0.48;
+            const firstIdx = Math.floor((courseStartM - offsetM) / blockStrideM);
+            const lastIdx = Math.ceil((courseEndM - offsetM) / blockStrideM);
+            for (let bi = firstIdx; bi <= lastIdx; bi++) {
+              const bStartM = Math.max(innerStartM, bi * blockStrideM + offsetM);
+              const bEndM = Math.min(innerEndM, (bi + 1) * blockStrideM + offsetM);
+              if (bEndM - bStartM < 0.25) continue;
+              const bx0 = sampleAnchorX(bStartM);
+              const bx1 = sampleAnchorX(bEndM);
+              if (bx1 < -padPx || bx0 > width + padPx) continue;
+              const by0 = sampleAnchorY(bx0);
+              const by1 = sampleAnchorY(bx1);
+
+              const rTone = deterministicHash01(bi, c === 0 ? 1217 : 1279);
+              if (rTone > 0.56 || rTone < 0.24) {
+                ctx.fillStyle =
+                  rTone > 0.56 ? csPal.parapetDetailLightHex : csPal.parapetDetailShadowHex;
+                ctx.beginPath();
+                ctx.moveTo(bx0 + 0.8 * spriteScale, by0 + yTopOff);
+                ctx.lineTo(bx1 - 0.6 * spriteScale, by1 + yTopOff);
+                ctx.lineTo(bx1 - 0.6 * spriteScale, by1 + yBotOff);
+                ctx.lineTo(bx0 + 0.8 * spriteScale, by0 + yBotOff);
+                ctx.closePath();
+                ctx.fill();
+              }
+
+              // Vertical mortar joint
+              ctx.fillStyle = csPal.parapetDetailShadowHex;
+              ctx.fillRect(
+                bx0,
+                by0 + yTopOff,
+                Math.max(1, 1.0 * spriteScale),
+                yBotOff - yTopOff
+              );
+            }
+          }
+        }
+
+        // Horizontal mid-course mortar seam + sunlit segmented coping stone + underside shadow lip
+        strokeSlopedRoadsideLine(
+          ctx,
+          ptCount,
+          -4.4 * spriteScale,
+          csPal.parapetDetailShadowHex,
+          Math.max(1, 1.0 * spriteScale),
+          innerFirstIdx,
+          innerLastIdx
+        );
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          copingTopY,
+          copingBotY,
+          csPal.parapetCopingHex,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          wallBotY
+        );
+        strokeSlopedRoadsideLine(
+          ctx,
+          ptCount,
+          copingBotY + 0.6 * spriteScale,
+          csPal.parapetDetailShadowHex,
+          Math.max(1, 1.1 * spriteScale),
+          innerFirstIdx,
+          innerLastIdx
+        );
+
+        // 4. World-locked capstone joints, subtle moss flecks, and plumb stone piers
+        const pierStrideM = 3.4;
+        const pierW = 5.0 * spriteScale;
+        const pierTopOff = -13.2 * spriteScale;
+        const firstPierIdx = Math.ceil((Math.max(innerStartM, visStartM - 2) ) / pierStrideM);
+        const lastPierIdx = Math.floor((Math.min(innerEndM, visEndM + 2)) / pierStrideM);
+        for (let pi = firstPierIdx; pi <= lastPierIdx; pi++) {
+          const pd = pi * pierStrideM;
+          if (pd < innerStartM || pd > innerEndM) continue;
+          const px = sampleAnchorX(pd);
+          if (px < -padPx || px > width + padPx) continue;
+          const py = sampleAnchorY(px);
+
+          // Pier outline + body + sunlit capstone bevel
+          ctx.fillStyle = MID_PROP_OUTLINE_RGBA;
+          ctx.fillRect(
+            px - pierW * 0.5 - 0.8 * spriteScale,
+            py + pierTopOff - 0.8 * spriteScale,
+            pierW + 1.6 * spriteScale,
+            wallBotY - pierTopOff + 0.8 * spriteScale
+          );
+          ctx.fillStyle = csPal.parapetPostHex;
+          ctx.fillRect(px - pierW * 0.5, py + pierTopOff, pierW, wallBotY - pierTopOff);
+          ctx.fillStyle = csPal.parapetCopingHex;
+          ctx.fillRect(
+            px - pierW * 0.5 - 0.5 * spriteScale,
+            py + pierTopOff - 0.3 * spriteScale,
+            pierW + 1.0 * spriteScale,
+            2.1 * spriteScale
+          );
+          ctx.fillRect(
+            px - pierW * 0.5,
+            py + pierTopOff + 1.6 * spriteScale,
+            1.4 * spriteScale,
+            wallBotY - pierTopOff - 2.2 * spriteScale
+          );
+
+          // Occasional olive-moss fleck tucked beside pier base
+          if (deterministicHash01(pi, 1307) > 0.58) {
+            ctx.fillStyle = csPal.parapetAccentHex;
+            ctx.fillRect(
+              px + pierW * 0.35,
+              py + copingBotY + 0.4 * spriteScale,
+              2.6 * spriteScale,
+              1.9 * spriteScale
+            );
+          }
+        }
+      } else if (style === 'timber-rail') {
+        const upperTopY = -10.8 * spriteScale;
+        const upperBotY = -7.6 * spriteScale;
+        const lowerTopY = -5.2 * spriteScale;
+        const lowerBotY = -2.6 * spriteScale;
+        const postTopY = -12.4 * spriteScale;
+        const postBotY = 1.6 * spriteScale;
+        const postW = Math.max(2.0, 3.0 * spriteScale);
+        const postStrideM = 2.2;
+
+        // 1. Plumb vertical timber posts drawn behind the open-air rails
+        const firstPostIdx = Math.ceil(Math.max(innerStartM, visStartM - 1.5) / postStrideM);
+        const lastPostIdx = Math.floor(Math.min(innerEndM, visEndM + 1.5) / postStrideM);
+        for (let pi = firstPostIdx; pi <= lastPostIdx; pi++) {
+          const pd = pi * postStrideM;
+          if (pd < innerStartM || pd > innerEndM) continue;
+          const px = sampleAnchorX(pd);
+          if (px < -padPx || px > width + padPx) continue;
+          const py = sampleAnchorY(px);
+
+          ctx.fillStyle = MID_PROP_OUTLINE_RGBA;
+          ctx.fillRect(
+            px - postW * 0.5 - 0.7 * spriteScale,
+            py + postTopY - 0.7 * spriteScale,
+            postW + 1.4 * spriteScale,
+            postBotY - postTopY + 0.7 * spriteScale
+          );
+          ctx.fillStyle = csPal.parapetPostHex;
+          ctx.fillRect(px - postW * 0.5, py + postTopY, postW, postBotY - postTopY);
+          ctx.fillStyle = csPal.parapetDetailLightHex;
+          ctx.fillRect(px - postW * 0.5, py + postTopY, postW, 1.3 * spriteScale);
+          ctx.fillRect(px - postW * 0.5, py + postTopY, 1.1 * spriteScale, postBotY - postTopY - 0.8 * spriteScale);
+
+          if (deterministicHash01(pi, 1409) > 0.5) {
+            ctx.fillStyle = csPal.parapetAccentHex;
+            ctx.beginPath();
+            ctx.moveTo(px - postW * 0.9, py + postBotY);
+            ctx.lineTo(px, py + postBotY - 2.4 * spriteScale);
+            ctx.lineTo(px + postW * 0.9, py + postBotY);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+
+        // 2. Lower sloped timber rail (outline + warm wood face + underside shadow)
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          lowerTopY - 0.7 * spriteScale,
+          lowerBotY + 0.7 * spriteScale,
+          MID_PROP_OUTLINE_RGBA,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          postBotY
+        );
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          lowerTopY,
+          lowerBotY,
+          csPal.parapetFaceHex,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          postBotY
+        );
+        strokeSlopedRoadsideLine(
+          ctx,
+          ptCount,
+          lowerBotY - 0.4 * spriteScale,
+          csPal.parapetDetailShadowHex,
+          Math.max(1, 0.9 * spriteScale),
+          innerFirstIdx,
+          innerLastIdx
+        );
+
+        // 3. Upper sloped timber rail (outline + wood face + sunlit top bevel + underside shadow)
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          upperTopY - 0.7 * spriteScale,
+          upperBotY + 0.7 * spriteScale,
+          MID_PROP_OUTLINE_RGBA,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          postBotY
+        );
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          upperTopY,
+          upperBotY,
+          csPal.parapetFaceHex,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          postBotY
+        );
+        strokeSlopedRoadsideLine(
+          ctx,
+          ptCount,
+          upperTopY + 0.55 * spriteScale,
+          csPal.parapetCopingHex,
+          Math.max(1, 1.1 * spriteScale),
+          innerFirstIdx,
+          innerLastIdx
+        );
+        strokeSlopedRoadsideLine(
+          ctx,
+          ptCount,
+          upperBotY - 0.45 * spriteScale,
+          csPal.parapetDetailShadowHex,
+          Math.max(1, 1.0 * spriteScale),
+          innerFirstIdx,
+          innerLastIdx
+        );
+      } else {
+        // European galvanized steel corrugated W-beam highway guardrail on open I-beam posts
+        const beamTopY = -10.2 * spriteScale;
+        const beamBotY = -4.4 * spriteScale;
+        const postTopY = -11.0 * spriteScale;
+        const postBotY = 1.6 * spriteScale;
+        const postW = Math.max(1.8, 2.4 * spriteScale);
+        const postStrideM = 2.0;
+
+        // 1. Plumb vertical galvanized I-beam posts behind the W-beam
+        const firstPostIdx = Math.ceil(Math.max(innerStartM, visStartM - 1.5) / postStrideM);
+        const lastPostIdx = Math.floor(Math.min(innerEndM, visEndM + 1.5) / postStrideM);
+        for (let pi = firstPostIdx; pi <= lastPostIdx; pi++) {
+          const pd = pi * postStrideM;
+          if (pd < innerStartM || pd > innerEndM) continue;
+          const px = sampleAnchorX(pd);
+          if (px < -padPx || px > width + padPx) continue;
+          const py = sampleAnchorY(px);
+
+          ctx.fillStyle = MID_PROP_OUTLINE_RGBA;
+          ctx.fillRect(
+            px - postW * 0.5 - 0.6 * spriteScale,
+            py + postTopY - 0.6 * spriteScale,
+            postW + 1.2 * spriteScale,
+            postBotY - postTopY + 0.6 * spriteScale
+          );
+          ctx.fillStyle = csPal.parapetPostHex;
+          ctx.fillRect(px - postW * 0.5, py + postTopY, postW, postBotY - postTopY);
+          ctx.fillStyle = csPal.parapetDetailLightHex;
+          ctx.fillRect(
+            px - postW * 0.5,
+            py + postTopY,
+            Math.max(0.9, 1.0 * spriteScale),
+            postBotY - postTopY - 0.8 * spriteScale
+          );
+        }
+
+        // 2. Corrugated steel W-beam with downturned sloped end-terminals
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          beamTopY - 0.8 * spriteScale,
+          beamBotY + 0.8 * spriteScale,
+          MID_PROP_OUTLINE_RGBA,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          postBotY
+        );
+        fillSlopedRoadsideBand(
+          ctx,
+          ptCount,
+          beamTopY,
+          beamBotY,
+          csPal.parapetFaceHex,
+          hasVisibleStartWing,
+          hasVisibleEndWing,
+          postBotY
+        );
+        // Sunlit upper metallic flange
+        strokeSlopedRoadsideLine(
+          ctx,
+          ptCount,
+          beamTopY + 0.75 * spriteScale,
+          csPal.parapetCopingHex,
+          Math.max(1.0, 1.4 * spriteScale),
+          innerFirstIdx,
+          innerLastIdx
+        );
+        // Deep concave center corrugated channel
+        strokeSlopedRoadsideLine(
+          ctx,
+          ptCount,
+          (beamTopY + beamBotY) * 0.5,
+          csPal.parapetDetailShadowHex,
+          Math.max(1.2, 1.7 * spriteScale),
+          innerFirstIdx,
+          innerLastIdx
+        );
+        // Lower ridge metallic glint
+        strokeSlopedRoadsideLine(
+          ctx,
+          ptCount,
+          beamBotY - 0.75 * spriteScale,
+          csPal.parapetDetailLightHex,
+          Math.max(0.9, 1.0 * spriteScale),
+          innerFirstIdx,
+          innerLastIdx
+        );
+
+        // 3. Vertical splice seams & crisp amber highway delineator reflectors on every 2nd post
+        for (let pi = firstPostIdx; pi <= lastPostIdx; pi++) {
+          if ((pi & 1) === 0) continue;
+          const pd = pi * postStrideM;
+          if (pd < innerStartM || pd > innerEndM) continue;
+          const px = sampleAnchorX(pd);
+          if (px < -padPx || px > width + padPx) continue;
+          const py = sampleAnchorY(px);
+
+          ctx.fillStyle = csPal.parapetDetailShadowHex;
+          ctx.fillRect(
+            px - 0.4 * spriteScale,
+            py + beamTopY,
+            Math.max(0.9, 0.9 * spriteScale),
+            beamBotY - beamTopY
+          );
+          ctx.fillStyle = csPal.parapetAccentHex;
+          ctx.fillRect(
+            px - 1.1 * spriteScale,
+            py + (beamTopY + beamBotY) * 0.5 - 0.9 * spriteScale,
+            2.4 * spriteScale,
+            1.8 * spriteScale
+          );
+        }
+      }
+    }
+  }
+
+  ctx.restore();
+  return drewAny;
+}
+

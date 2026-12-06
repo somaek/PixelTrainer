@@ -29,6 +29,7 @@ import {
   buildSegmentPalette,
   computeUrbanZonesCacheHash,
   drawMidTerrain,
+  drawRoadsideDropOffParapets,
   formatMidLayerToggleToast,
   getOrBuildBiomePropAtlas,
   getOrBuildPrecomputedMidScene,
@@ -627,4 +628,200 @@ test('10-biome 0° vertical prop atlas, extended bases, ecological placement rul
   assert.ok(propDrawImageCalls > 1, 'Expected drawMidTerrain to blit visible prop sprites onto offscreen buffer');
 });
 
+test('road-cut rocky cliffs split long climbs with organic grassy gaps and drop-off parapets build regional detail layers', () => {
+  const profile = buildTestProfileWithMidCrossSlopes();
+
+  // 1. Stone parapet biome (alpine) + organic road-cut cliff bluff layers
+  const alpineScene = getOrBuildPrecomputedMidScene(profile, 'alpine');
+  assert.ok(alpineScene);
+  const nearAlpine = alpineScene.bands[2];
+  assert.ok(
+    nearAlpine.roadCutSpans.length >= 2,
+    `Expected long steep road-cut climb to split into multiple organic bluffs with grassy gaps, got ${nearAlpine.roadCutSpans.length}`
+  );
+  // Verify genuine grassy hillside gap between adjacent bluffs
+  const gapPx = nearAlpine.roadCutSpans[1].minWorldX - nearAlpine.roadCutSpans[0].maxWorldX;
+  assert.ok(gapPx >= 28, `Expected organic grassy gap (>= 28px) between cliff bluffs, got ${gapPx}px`);
+
+  const bluff = nearAlpine.roadCutSpans[0];
+  assert.ok(bluff.crestProfile.length >= 5, 'Expected sampled crestProfile for prop clearance');
+  assert.ok(bluff.outlinePolygon.points.length >= 6, 'Expected charcoal silhouette outline polygon');
+  assert.ok(bluff.sunlitFacetPolygons.length >= 1, 'Expected sunlit diagonal rock fracture facets');
+  assert.ok(bluff.shadedStrataPolygons.length >= 1, 'Expected shaded angular rock strata planes');
+  assert.ok(bluff.buttressPolygons.length >= 1, 'Expected irregular geological crevice polygons');
+  assert.ok(bluff.earthSubsoilPolygon.points.length >= 6, 'Expected exposed dark topsoil undercut polygon');
+  assert.ok(bluff.turfHighlightPolygons.length >= 1, 'Expected sunlit overhanging turf highlight polygons');
+  assert.ok(bluff.screePolygons.length >= 1, 'Expected grounded scree boulders at cliff base');
+
+  const stoneDrop = nearAlpine.dropOffSpans[0];
+  assert.equal(stoneDrop.parapetStyle, 'stone-parapet');
+  assert.ok(stoneDrop.outlinePolygons.length >= 1);
+  assert.ok(stoneDrop.detailLightPolygons.length >= 1, 'Expected alternating sunlit masonry stones');
+  assert.ok(stoneDrop.detailShadowPolygons.length >= 2, 'Expected mortar courses and shaded masonry blocks');
+  assert.ok(stoneDrop.postHighlightPolygons.length >= 1, 'Expected sunlit pier capstones');
+
+  // 2. Timber dual-rail biome (nordic)
+  const nordicScene = getOrBuildPrecomputedMidScene(profile, 'nordic');
+  assert.ok(nordicScene);
+  const timberDrop = nordicScene.bands[2].dropOffSpans[0];
+  assert.equal(timberDrop.parapetStyle, 'timber-rail');
+  assert.ok(timberDrop.secondaryRailPolygons.length >= 1, 'Expected lower open-air timber rail & end wings');
+  assert.ok(timberDrop.postPolygons.length >= 2, 'Expected periodic timber posts');
+  assert.ok(timberDrop.postHighlightPolygons.length >= 2, 'Expected beveled timber post highlights');
+
+  // 3. Steel W-beam guardrail biome (arid)
+  const aridScene = getOrBuildPrecomputedMidScene(profile, 'arid');
+  assert.ok(aridScene);
+  const steelDrop = aridScene.bands[2].dropOffSpans[0];
+  assert.equal(steelDrop.parapetStyle, 'steel-guardrail');
+  assert.ok(steelDrop.secondaryRailPolygons.length >= 2, 'Expected downturned steel end terminals');
+  assert.ok(steelDrop.detailShadowPolygons.length >= 1, 'Expected concave W-beam center shadow channel');
+  assert.ok(steelDrop.detailLightPolygons.length >= 1, 'Expected metallic lower W-beam flange glint');
+  assert.ok(steelDrop.accentPolygons.length >= 1, 'Expected amber highway delineator reflector studs');
+
+  // 4. Verify drawMidTerrain executes road-cut cliff & all 3 drop-off parapet render paths cleanly
+  for (const theme of ['alpine', 'nordic', 'arid'] as const) {
+    let fillCount = 0;
+    const mockCtx = {
+      imageSmoothingEnabled: true,
+      fillStyle: '#000000',
+      save() {},
+      restore() {},
+      scale() {},
+      translate() {},
+      clip() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      closePath() {},
+      fill() {
+        fillCount++;
+      },
+      fillRect() {},
+      clearRect() {},
+      drawImage() {},
+    } as unknown as CanvasRenderingContext2D;
+
+    const drew = drawMidTerrain({
+      ctx: mockCtx,
+      width: 1200,
+      height: 640,
+      farTerrain: profile,
+      cameraDistanceMeters: 800,
+      sceneryDistanceMeters: 800,
+      activeTheme: theme,
+      skyHorizonColorHex: '#cfe9f8',
+      flatVergeTopY: 360,
+    });
+    assert.equal(drew, true, `Expected drawMidTerrain to render ${theme}`);
+    assert.ok(fillCount > 20, `Expected layered cliff and parapet fills for ${theme}, got ${fillCount}`);
+  }
+});
+
+test('drawRoadsideDropOffParapets hugs sloped road edge for all regional styles and respects urban/finish exclusions', () => {
+  const profile = buildTestProfileWithMidCrossSlopes();
+  const scene = getOrBuildPrecomputedMidScene(profile, 'alpine');
+  assert.ok(scene);
+  const dropSpan = scene.bands[2].dropOffSpans[0];
+  assert.ok(dropSpan, 'Expected a drop-off span in test profile');
+  const midDistM = (dropSpan.startDistM + dropSpan.endDistM) * 0.5;
+
+  // Steep descent curve: road Y rises steeply as distance increases (slope = +1.8px per meter)
+  const slopedRoadCenterY = (dist: number) => 420 + (dist - midDistM) * 1.8;
+
+  for (const theme of ['alpine', 'nordic', 'arid'] as const) {
+    const lineYs: number[] = [];
+    let strokeCalls = 0;
+    let fillCalls = 0;
+    const mockCtx = {
+      fillStyle: '#000000',
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      save() {},
+      restore() {},
+      beginPath() {},
+      moveTo(_x: number, y: number) {
+        lineYs.push(y);
+      },
+      lineTo(_x: number, y: number) {
+        lineYs.push(y);
+      },
+      closePath() {},
+      fill() {
+        fillCalls++;
+      },
+      fillRect() {
+        fillCalls++;
+      },
+      stroke() {
+        strokeCalls++;
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    const drew = drawRoadsideDropOffParapets({
+      ctx: mockCtx,
+      width: 1200,
+      cameraDistance: midDistM,
+      cameraX: 456,
+      pixelsPerMeter: 24,
+      zoom: 1.0,
+      roadThickness: 52,
+      getRoadCenterY: slopedRoadCenterY,
+      farTerrain: profile,
+      activeTheme: theme,
+      skyHorizonColorHex: '#cfe9f8',
+    });
+
+    assert.equal(drew, true, `Expected drawRoadsideDropOffParapets to draw for ${theme}`);
+    assert.ok(fillCalls > 5 && strokeCalls > 2, `Expected fills & strokes for ${theme}`);
+    const minY = Math.min(...lineYs);
+    const maxY = Math.max(...lineYs);
+    assert.ok(
+      maxY - minY > 40,
+      `Expected roadside guardrail Y range to follow sloped descent (>40px), got ${(maxY - minY).toFixed(1)}px`
+    );
+  }
+
+  // Verify complete suppression when an urban zone covers the drop-off span
+  const mockCtxSilent = {
+    fillStyle: '#000000',
+    strokeStyle: '#000000',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    save() {},
+    restore() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    fill() {},
+    fillRect() {},
+    stroke() {},
+  } as unknown as CanvasRenderingContext2D;
+
+  const drewInUrban = drawRoadsideDropOffParapets({
+    ctx: mockCtxSilent,
+    width: 1200,
+    cameraDistance: midDistM,
+    cameraX: 456,
+    pixelsPerMeter: 24,
+    zoom: 1.0,
+    roadThickness: 52,
+    getRoadCenterY: slopedRoadCenterY,
+    farTerrain: profile,
+    urbanZones: [
+      {
+        startM: dropSpan.startDistM - 50,
+        endM: dropSpan.endDistM + 50,
+        density: 'town',
+      },
+    ],
+    activeTheme: 'arid',
+    skyHorizonColorHex: '#cfe9f8',
+  });
+  assert.equal(drewInUrban, false, 'Expected roadside drop-off guardrail to be suppressed inside urban zones');
+});
 

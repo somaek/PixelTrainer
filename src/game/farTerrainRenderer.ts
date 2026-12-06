@@ -141,6 +141,16 @@ export const DEFAULT_AVAILABLE_SKY_PX = 225;
 export const SOFT_CEILING_KNEE_RATIO = 0.45;
 export const SOFT_CEILING_CAP_RATIO = 0.76;
 
+/**
+ * Water sample classification thresholds:
+ * - Sea: `isWater[i] && elevationsM[i] <= 20` (requires >= 4 consecutive sea samples to trigger the infinite ocean backdrop)
+ * - Inland Lake: `isWater[i] && elevationsM[i] > 20` (requires >= 3 consecutive samples on the 6 km or 14 km bands)
+ */
+export const SEA_MAX_ELEVATION_M = 20;
+export const MIN_CONTIGUOUS_SEA_SAMPLES = 4;
+export const MIN_INLAND_LAKE_SAMPLES = 3;
+export const INLAND_LAKE_PAD_SAMPLES = 2;
+
 export interface RgbTuple {
   r: number;
   g: number;
@@ -178,6 +188,16 @@ export interface BandPolygonPalette {
   snowShadowHex: string;
   /** Flat horizon sea/lake water tone */
   waterHex: string;
+  /** Pale misty-blue sheen at the top shoreline of bounded inland lakes */
+  lakeTopHex: string;
+  /** Mid-depth alpine/valley lake blue tone */
+  lakeMidHex: string;
+  /** Deeper alpine/valley lake blue lower down */
+  lakeDeepBottomHex: string;
+  /** Crisp 1px pale shoreline/reflection highlight along the horizontal top edge (`lakeY`) */
+  lakeShorelineHighlightHex: string;
+  /** Desaturated atmospheric horizon haze RGB used on mountain bands (~60% toward neutral light grey) */
+  mountainHazeRgb: RgbTuple;
   /** Numeric RGB of the shadow top tone (exposed for unit tests) */
   shadowTopRgb: RgbTuple;
   /** Numeric RGB of the lit facet tone (exposed for unit tests) */
@@ -208,8 +228,10 @@ export interface PrecomputedWorldVertex {
   relY: number;
   /** Gently undulating lower-slope 2-tone contour Y relative to `bandHorizonY = 0` */
   contourRelY: number;
-  /** True when this world sample is sea or lake water */
+  /** True when this world sample is sea or qualifying inland lake water */
   isWater: boolean;
+  /** True ONLY when this world sample belongs to a contiguous Sea stretch (`elevationsM <= 20`, >= 4 samples) */
+  isSeaWater?: boolean;
   /** Satellite luminance at this world position (used once during snowcap detection) */
   rawLuma: number;
 }
@@ -229,6 +251,36 @@ export interface PrecomputedWaterSpan {
   relY: number;
 }
 
+export interface PrecomputedLakeShimmerDash {
+  /** Exact integer logical X coordinate in band world-space */
+  worldX: number;
+  /** Exact integer horizontal dash length in logical pixels */
+  widthPx: number;
+  /** Normalized vertical depth fraction [0..1] between `lakeY` and bottom of far viewport */
+  depthFrac: number;
+}
+
+export interface LakeSpan {
+  /** World distance (meters) of the padded left edge (~2 sample steps before first lake sample) */
+  startDistM: number;
+  /** World distance (meters) of the padded right edge (~2 sample steps after last lake sample) */
+  endDistM: number;
+  /** Median elevation (meters above sea level) of the lake's contiguous water samples */
+  elevM: number;
+  /** Unpadded world distance (meters) of the first contiguous lake sample */
+  rawStartDistM: number;
+  /** Unpadded world distance (meters) of the last contiguous lake sample */
+  rawEndDistM: number;
+  /** Exact integer logical X coordinate of the padded left edge in band world-space */
+  startWorldX: number;
+  /** Exact integer logical X coordinate of the padded right edge in band world-space */
+  endWorldX: number;
+  /** Exact integer logical Y coordinate of the flat lake surface relative to `bandHorizonY = 0` */
+  relY: number;
+  /** Precomputed 2-4 sparse horizontal 1px world-locked shimmer dashes */
+  shimmerDashes: ReadonlyArray<PrecomputedLakeShimmerDash>;
+}
+
 export interface PrecomputedBand {
   bandIndex: number; // 0 = 28km, 1 = 14km, 2 = 6km
   offsetKm: number;
@@ -239,7 +291,9 @@ export interface PrecomputedBand {
   metersPerLogicalPx: number;
   worldOriginDistM: number;
   referenceElevM: number;
-  /** Stable regional satellite tint averaged ONCE across the entire profile band */
+  /** True ONLY when this band contains a genuine contiguous Sea stretch (`>= 4` consecutive sea samples `<= 20m`) */
+  hasContiguousSea: boolean;
+  /** Stable regional satellite tint averaged ONCE across the entire profile band (excluding all sea & lake water) */
   regionalSatelliteRgb: RgbTuple;
   /** Monotonically ordered world-space ridge polyline vertices (smoothly subdivided with organic 6km treeline crowns) */
   vertices: ReadonlyArray<PrecomputedWorldVertex>;
@@ -261,8 +315,10 @@ export interface PrecomputedBand {
   snowShadowCaps: ReadonlyArray<PrecomputedPolygon>;
   /** Sustained sunlit left-facing 1px rim highlight polylines computed ONCE in fixed world coordinates */
   rimSegments: ReadonlyArray<PrecomputedPolygon>;
-  /** Flat horizon water spans computed ONCE in fixed world coordinates */
+  /** Flat horizon sea water spans computed ONCE in fixed world coordinates */
   waterSpans: ReadonlyArray<PrecomputedWaterSpan>;
+  /** Bounded elevated inland lake spans (`6 km` and `14 km` bands) computed ONCE in fixed world coordinates */
+  lakeSpans: ReadonlyArray<LakeSpan>;
   /** World-locked horizontal gradient color stops computed ONCE from 5-tap pre-smoothed land RGBs */
   colorStops: ReadonlyArray<PrecomputedFarColorStop>;
 }
@@ -501,60 +557,140 @@ export function preSmoothBandElevations(
 /**
  * Pre-smooths a band's sampled `colors` array ONCE inside the `WeakMap` precomputation
  * using 2 passes of the 5-tap weighted kernel `[0.1, 0.2, 0.4, 0.2, 0.1]` across non-water
- * land samples (skipping `isWater === true` samples so water colors never bleed into land).
+ * land samples.
+ * Strictly EXCLUDES all `isWater` samples (both sea and lake, including any raw water samples
+ * indicated by `rawWaterMask`) and back-fills water sample slots with the nearest smoothed
+ * non-water land RGB so water blue NEVER bleeds into adjacent mountain gradient stops.
  */
-export function preSmoothBandLandColors(band: FarTerrainBand): FarTerrainBand {
-  if (!band || !Array.isArray(band.colors) || band.colors.length <= 2) {
+export function preSmoothBandLandColors(
+  band: FarTerrainBand,
+  rawWaterMask?: ReadonlyArray<boolean>
+): FarTerrainBand {
+  if (!band || !Array.isArray(band.colors) || band.colors.length === 0) {
     return band;
   }
   const n = band.colors.length;
-  let current: RgbTuple[] = new Array<RgbTuple>(n);
+  const isExcludedWater = (idx: number): boolean =>
+    Boolean(band.isWater[idx]) || Boolean(rawWaterMask && rawWaterMask[idx]);
+
+  const current: RgbTuple[] = new Array<RgbTuple>(n);
   for (let i = 0; i < n; i++) {
     current[i] = parseHexRgb(band.colors[i] || '#6e8291');
   }
 
-  const next: RgbTuple[] = new Array<RgbTuple>(n);
-  const passes = 2;
-  for (let p = 0; p < passes; p++) {
-    for (let i = 0; i < n; i++) {
-      if (band.isWater[i]) {
-        next[i] = current[i];
-        continue;
-      }
-      let rAcc = 0;
-      let gAcc = 0;
-      let bAcc = 0;
-      let wSum = 0;
-      for (let k = -2; k <= 2; k++) {
-        const idx = Math.max(0, Math.min(n - 1, i + k));
-        if (band.isWater[idx]) continue;
-        const w = GAUSSIAN_5TAP_KERNEL[k + 2];
-        const rgb = current[idx];
-        rAcc += rgb.r * w;
-        gAcc += rgb.g * w;
-        bAcc += rgb.b * w;
-        wSum += w;
-      }
-      if (wSum > 0) {
-        next[i] = {
-          r: rAcc / wSum,
-          g: gAcc / wSum,
-          b: bAcc / wSum,
-        };
-      } else {
-        next[i] = current[i];
+  // Two-pass nearest-neighbor non-water land RGB propagation so excluded water samples
+  // never contribute blue even at shoreline boundaries or on converted 1-2 sample ponds
+  const nearestLandRgb: RgbTuple[] = new Array<RgbTuple>(n);
+  const nearestLandDist = new Array<number>(n).fill(n + 10);
+  const fallbackSlateSage: RgbTuple = { r: 108, g: 122, b: 118 };
+
+  let lastLand: RgbTuple | null = null;
+  let distSinceLand = n + 10;
+  for (let i = 0; i < n; i++) {
+    if (!isExcludedWater(i)) {
+      lastLand = current[i];
+      distSinceLand = 0;
+      nearestLandRgb[i] = current[i];
+      nearestLandDist[i] = 0;
+    } else {
+      distSinceLand++;
+      nearestLandRgb[i] = lastLand || fallbackSlateSage;
+      nearestLandDist[i] = distSinceLand;
+    }
+  }
+  lastLand = null;
+  distSinceLand = n + 10;
+  for (let i = n - 1; i >= 0; i--) {
+    if (!isExcludedWater(i)) {
+      lastLand = current[i];
+      distSinceLand = 0;
+    } else {
+      distSinceLand++;
+      if (lastLand && distSinceLand < nearestLandDist[i]) {
+        nearestLandRgb[i] = lastLand;
+        nearestLandDist[i] = distSinceLand;
       }
     }
-    for (let i = 0; i < n; i++) {
-      current[i] = next[i];
+  }
+
+  for (let i = 0; i < n; i++) {
+    if (isExcludedWater(i)) {
+      current[i] = nearestLandRgb[i];
+    }
+  }
+
+  if (n > 2) {
+    const next: RgbTuple[] = new Array<RgbTuple>(n);
+    const passes = 2;
+    for (let p = 0; p < passes; p++) {
+      for (let i = 0; i < n; i++) {
+        if (isExcludedWater(i)) {
+          next[i] = current[i];
+          continue;
+        }
+        let rAcc = 0;
+        let gAcc = 0;
+        let bAcc = 0;
+        let wSum = 0;
+        for (let k = -2; k <= 2; k++) {
+          const idx = Math.max(0, Math.min(n - 1, i + k));
+          if (isExcludedWater(idx)) continue;
+          const w = GAUSSIAN_5TAP_KERNEL[k + 2];
+          const rgb = current[idx];
+          rAcc += rgb.r * w;
+          gAcc += rgb.g * w;
+          bAcc += rgb.b * w;
+          wSum += w;
+        }
+        if (wSum > 0) {
+          next[i] = {
+            r: rAcc / wSum,
+            g: gAcc / wSum,
+            b: bAcc / wSum,
+          };
+        } else {
+          next[i] = current[i];
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        current[i] = next[i];
+      }
+    }
+  }
+
+  // Re-propagate smoothed non-water land RGBs into water sample slots so shoreline interpolation
+  // in sampleFarTerrainBandAtDistance can never sample a blue water hex
+  let lastSmoothedLand: RgbTuple | null = null;
+  let dLeft = n + 10;
+  for (let i = 0; i < n; i++) {
+    if (!isExcludedWater(i)) {
+      lastSmoothedLand = current[i];
+      dLeft = 0;
+    } else {
+      dLeft++;
+      if (lastSmoothedLand) {
+        current[i] = lastSmoothedLand;
+        nearestLandDist[i] = dLeft;
+      }
+    }
+  }
+  lastSmoothedLand = null;
+  let dRight = n + 10;
+  for (let i = n - 1; i >= 0; i--) {
+    if (!isExcludedWater(i)) {
+      lastSmoothedLand = current[i];
+      dRight = 0;
+    } else {
+      dRight++;
+      if (lastSmoothedLand && dRight < nearestLandDist[i]) {
+        current[i] = lastSmoothedLand;
+      }
     }
   }
 
   const smoothedHexes = new Array<string>(n);
   for (let i = 0; i < n; i++) {
-    smoothedHexes[i] = band.isWater[i]
-      ? band.colors[i]
-      : rgbToHex(current[i].r, current[i].g, current[i].b);
+    smoothedHexes[i] = rgbToHex(current[i].r, current[i].g, current[i].b);
   }
 
   return {
@@ -563,69 +699,214 @@ export function preSmoothBandLandColors(band: FarTerrainBand): FarTerrainBand {
   };
 }
 
+export interface DetectedInlandLakeRun {
+  startSampleIdx: number;
+  endSampleIdx: number;
+  rawStartDistM: number;
+  rawEndDistM: number;
+  startDistM: number;
+  endDistM: number;
+  elevM: number;
+}
+
 /**
- * Despeckles coastal `isWater` transitions and applies a smooth 4-sample cosine ramp down to sea level (`0m`):
- * 1. Morphological cleanup on `isWater`:
- *    - Fills isolated 1-sample water notches trapped between land samples (`isWater = false`).
- *    - Fills isolated 1–2 sample land specks surrounded by water (`isWater = true`, `elevation = 0m`).
- * 2. Smooth 4-sample cosine coastline taper (`0.5 - 0.5 * Math.cos(Math.PI * t)`):
- *    - Smoothly tapers the last 4 land samples approaching `isWater` down to `0m` so coastal headlands
- *      and peninsulas slope naturally into the sea at 20°–40° instead of dropping as 90° vertical walls.
+ * Separates sea-level oceans (`isWater[i] && elevationsM[i] <= 20`) from elevated inland lakes
+ * (`isWater[i] && elevationsM[i] > 20`), precomputes bounded inland lake runs (`>= 3` consecutive
+ * inland lake samples on the `6 km` and `14 km` bands, ignoring tiny 1–2 sample ponds so they
+ * stay smooth valley land), and tapers shorelines smoothly:
+ * - Contiguous **Sea** stretches (`>= 4` consecutive sea samples) lock to `0m` and taper the adjacent
+ *   4 land samples down to `0m` via a cosine ramp.
+ * - Qualifying **Inland Lake** runs (`>= 3` consecutive lake samples on `6 km` or `14 km`) lock to
+ *   their median water elevation `lake.elevM`, pad `startDistM`/`endDistM` outward by ~2 sample steps,
+ *   and taper the adjacent 2–3 land samples smoothly down to `lake.elevM` at an angled 20°–35° shoreline slope.
  */
-export function despeckleAndTaperCoastalBand(band: FarTerrainBand): {
+export function despeckleAndTaperCoastalBand(
+  band: FarTerrainBand,
+  bandIndex: number = 1,
+  sampleStepM: number = 250,
+  startOffsetM: number = 0
+): {
   band: FarTerrainBand;
   coastalTaperFactors: number[];
   hasAnyWater: boolean;
+  hasContiguousSea: boolean;
+  isSeaSample: boolean[];
+  isLakeSample: boolean[];
+  rawWaterMask: boolean[];
+  detectedLakes: DetectedInlandLakeRun[];
 } {
   const n = band.elevationsM.length;
   if (n === 0) {
-    return { band, coastalTaperFactors: [], hasAnyWater: false };
+    return {
+      band,
+      coastalTaperFactors: [],
+      hasAnyWater: false,
+      hasContiguousSea: false,
+      isSeaSample: [],
+      isLakeSample: [],
+      rawWaterMask: [],
+      detectedLakes: [],
+    };
   }
 
-  const isWater = band.isWater.map(Boolean);
-  const elevationsM = band.elevationsM.map((e) => (Number.isFinite(e) ? e : 0));
+  const stepM = Math.max(50, sampleStepM || 250);
+  const rawWaterMask = band.isWater.map(Boolean);
+  const rawElevs = band.elevationsM.map((e) => (Number.isFinite(e) ? e : 0));
+  const elevationsM = [...rawElevs];
 
-  // Pass 1a: Fill any isolated 1-sample water notch trapped between land samples (L - W - L -> L - L - L)
-  for (let i = 1; i < n - 1; i++) {
-    if (isWater[i] && !isWater[i - 1] && !isWater[i + 1]) {
-      isWater[i] = false;
-      elevationsM[i] = Math.max(
-        elevationsM[i],
-        0.5 * (Math.max(0, elevationsM[i - 1]) + Math.max(0, elevationsM[i + 1]))
-      );
+  // 1. Classify each raw water sample into Sea (<= 20m) vs. Inland Lake (> 20m)
+  const rawSea = new Array<boolean>(n).fill(false);
+  const rawLake = new Array<boolean>(n).fill(false);
+  for (let i = 0; i < n; i++) {
+    if (rawWaterMask[i]) {
+      if (rawElevs[i] <= SEA_MAX_ELEVATION_M) {
+        rawSea[i] = true;
+      } else {
+        rawLake[i] = true;
+      }
     }
   }
 
-  // Pass 1b: Fill any isolated 1-sample or 2-sample land speck surrounded by water
+  // Fill isolated 1-2 sample low-elevation land specks surrounded on both sides by sea water
   for (let i = 1; i < n - 1; i++) {
-    if (!isWater[i] && isWater[i - 1] && isWater[i + 1]) {
-      isWater[i] = true;
-      elevationsM[i] = 0;
+    if (!rawSea[i] && !rawLake[i] && rawElevs[i] <= SEA_MAX_ELEVATION_M && rawSea[i - 1] && rawSea[i + 1]) {
+      rawSea[i] = true;
     }
   }
   for (let i = 1; i < n - 2; i++) {
-    if (!isWater[i] && !isWater[i + 1] && isWater[i - 1] && isWater[i + 2]) {
-      isWater[i] = true;
-      isWater[i + 1] = true;
-      elevationsM[i] = 0;
-      elevationsM[i + 1] = 0;
+    if (
+      !rawSea[i] &&
+      !rawSea[i + 1] &&
+      !rawLake[i] &&
+      !rawLake[i + 1] &&
+      rawElevs[i] <= SEA_MAX_ELEVATION_M &&
+      rawElevs[i + 1] <= SEA_MAX_ELEVATION_M &&
+      rawSea[i - 1] &&
+      rawSea[i + 2]
+    ) {
+      rawSea[i] = true;
+      rawSea[i + 1] = true;
     }
   }
-  if (n >= 3 && !isWater[0] && isWater[1] && isWater[2]) {
-    isWater[0] = true;
-    elevationsM[0] = 0;
-  }
-  if (n >= 3 && !isWater[n - 1] && isWater[n - 2] && isWater[n - 3]) {
-    isWater[n - 1] = true;
-    elevationsM[n - 1] = 0;
+
+  // Helper to estimate smooth valley land elevation across a converted non-qualifying pond
+  const estimateNeighborLandElev = (startIdx: number, endIdx: number, fallbackElev: number): number => {
+    let leftElev: number | null = null;
+    for (let l = startIdx - 1; l >= 0; l--) {
+      if (!rawWaterMask[l] && Number.isFinite(rawElevs[l])) {
+        leftElev = rawElevs[l];
+        break;
+      }
+    }
+    let rightElev: number | null = null;
+    for (let r = endIdx + 1; r < n; r++) {
+      if (!rawWaterMask[r] && Number.isFinite(rawElevs[r])) {
+        rightElev = rawElevs[r];
+        break;
+      }
+    }
+    if (leftElev !== null && rightElev !== null) {
+      return 0.5 * (leftElev + rightElev);
+    }
+    if (leftElev !== null) return leftElev;
+    if (rightElev !== null) return rightElev;
+    return fallbackElev;
+  };
+
+  // 2. Identify contiguous Sea stretches (>= 4 consecutive sea samples)
+  const isSeaSample = new Array<boolean>(n).fill(false);
+  let hasContiguousSea = false;
+  let scanIdx = 0;
+  while (scanIdx < n) {
+    if (rawSea[scanIdx]) {
+      const s = scanIdx;
+      while (scanIdx + 1 < n && rawSea[scanIdx + 1]) {
+        scanIdx++;
+      }
+      const e = scanIdx;
+      const runLen = e - s + 1;
+      if (runLen >= MIN_CONTIGUOUS_SEA_SAMPLES) {
+        hasContiguousSea = true;
+        for (let k = s; k <= e; k++) {
+          isSeaSample[k] = true;
+          elevationsM[k] = 0;
+        }
+      } else {
+        // Tiny < 4 sample sea puddle: keep as smooth low coastal land
+        const bridgedElev = Math.max(4, estimateNeighborLandElev(s, e, 8));
+        for (let k = s; k <= e; k++) {
+          isSeaSample[k] = false;
+          elevationsM[k] = Math.max(4, rawElevs[k] > 2 ? rawElevs[k] : bridgedElev);
+        }
+      }
+    }
+    scanIdx++;
   }
 
-  // Lock all water samples strictly to 0m sea level
+  // 3. Identify contiguous Inland Lake runs (>= 3 consecutive samples on 6 km and 14 km bands;
+  //    ignore tiny 1-2 sample ponds and 28 km ponds so they stay smooth valley land)
+  const isLakeSample = new Array<boolean>(n).fill(false);
+  const detectedLakes: DetectedInlandLakeRun[] = [];
+  const allowInlandLakesOnBand = bandIndex === 1 || bandIndex === 2;
+
+  scanIdx = 0;
+  while (scanIdx < n) {
+    if (rawLake[scanIdx]) {
+      const s = scanIdx;
+      while (scanIdx + 1 < n && rawLake[scanIdx + 1]) {
+        scanIdx++;
+      }
+      const e = scanIdx;
+      const runLen = e - s + 1;
+
+      if (allowInlandLakesOnBand && runLen >= MIN_INLAND_LAKE_SAMPLES) {
+        // Compute median elevation of the lake's water samples
+        const sampleElevs: number[] = [];
+        for (let k = s; k <= e; k++) {
+          sampleElevs.push(rawElevs[k]);
+        }
+        sampleElevs.sort((a, b) => a - b);
+        const mid = Math.floor(sampleElevs.length / 2);
+        const medianElevM =
+          sampleElevs.length % 2 === 1
+            ? sampleElevs[mid]
+            : 0.5 * (sampleElevs[mid - 1] + sampleElevs[mid]);
+
+        for (let k = s; k <= e; k++) {
+          isLakeSample[k] = true;
+          elevationsM[k] = medianElevM;
+        }
+
+        const rawStartDistM = startOffsetM + s * stepM;
+        const rawEndDistM = startOffsetM + e * stepM;
+        const padDistM = INLAND_LAKE_PAD_SAMPLES * stepM;
+        detectedLakes.push({
+          startSampleIdx: s,
+          endSampleIdx: e,
+          rawStartDistM,
+          rawEndDistM,
+          startDistM: rawStartDistM - padDistM,
+          endDistM: rawEndDistM + padDistM,
+          elevM: medianElevM,
+        });
+      } else {
+        // Ignore tiny 1-2 sample ponds (or 28km inland ponds) so they stay smooth valley land
+        const bridgedValleyElev = estimateNeighborLandElev(s, e, rawElevs[s]);
+        for (let k = s; k <= e; k++) {
+          isLakeSample[k] = false;
+          elevationsM[k] = Math.max(rawElevs[k], bridgedValleyElev * 0.96);
+        }
+      }
+    }
+    scanIdx++;
+  }
+
+  const isWater = new Array<boolean>(n);
   let hasAnyWater = false;
   for (let i = 0; i < n; i++) {
+    isWater[i] = isSeaSample[i] || isLakeSample[i];
     if (isWater[i]) {
       hasAnyWater = true;
-      elevationsM[i] = 0;
     }
   }
 
@@ -639,38 +920,106 @@ export function despeckleAndTaperCoastalBand(band: FarTerrainBand): {
       },
       coastalTaperFactors,
       hasAnyWater: false,
+      hasContiguousSea: false,
+      isSeaSample,
+      isLakeSample,
+      rawWaterMask,
+      detectedLakes,
     };
   }
 
-  // Compute distance in samples to the nearest water sample (O(n) two-pass sweep)
-  const distToWater = new Array<number>(n).fill(n + 10);
-  for (let i = 0; i < n; i++) {
-    if (isWater[i]) {
-      distToWater[i] = 0;
-    } else if (i > 0) {
-      distToWater[i] = distToWater[i - 1] + 1;
+  // 4a. Taper land samples adjacent to contiguous Sea stretches down to 0m sea level (4-sample cosine ramp)
+  if (hasContiguousSea) {
+    const distToSea = new Array<number>(n).fill(n + 10);
+    for (let i = 0; i < n; i++) {
+      if (isSeaSample[i]) {
+        distToSea[i] = 0;
+      } else if (i > 0) {
+        distToSea[i] = distToSea[i - 1] + 1;
+      }
     }
-  }
-  for (let i = n - 2; i >= 0; i--) {
-    if (distToWater[i + 1] + 1 < distToWater[i]) {
-      distToWater[i] = distToWater[i + 1] + 1;
+    for (let i = n - 2; i >= 0; i--) {
+      if (distToSea[i + 1] + 1 < distToSea[i]) {
+        distToSea[i] = distToSea[i + 1] + 1;
+      }
+    }
+
+    const seaTaperSpanSamples = 4;
+    for (let i = 0; i < n; i++) {
+      if (isLakeSample[i]) continue;
+      const d = distToSea[i];
+      if (d <= 0) {
+        coastalTaperFactors[i] = 0;
+        elevationsM[i] = 0;
+      } else if (d <= seaTaperSpanSamples) {
+        const t = clampUnit((d - 0.30) / seaTaperSpanSamples);
+        const cosineRamp = 0.5 - 0.5 * Math.cos(Math.PI * t);
+        coastalTaperFactors[i] = Math.min(coastalTaperFactors[i], cosineRamp);
+        elevationsM[i] = Math.max(0, elevationsM[i]) * cosineRamp;
+      }
     }
   }
 
-  // Apply smooth cosine ramp across the 4 land samples closest to any water boundary (1 <= dist <= 4)
-  const taperSpanSamples = 4;
-  for (let i = 0; i < n; i++) {
-    const d = distToWater[i];
-    if (d <= 0) {
-      coastalTaperFactors[i] = 0;
-      elevationsM[i] = 0;
-    } else if (d <= taperSpanSamples) {
-      const t = clampUnit((d - 0.30) / taperSpanSamples);
+  // 4b. Taper the 2–3 land samples adjacent to each qualifying Inland Lake smoothly down to `lake.elevM`
+  //     with angled 20°–35° shoreline slopes (never 90° vertical cliffs, and always above `lake.elevM`
+  //     across the ~2-sample padded overlap so the flat lake surface tucks seamlessly underneath)
+  const lakeTaperSpanSamples = 3;
+  const stepScale = stepM / 250;
+  // Minimum & maximum elevation rise per sample step to produce 20°–35° screen-space shoreline slopes
+  const minShoreRisePerStepM = 46 * stepScale;
+  const maxShoreRisePerStepM = 122 * stepScale;
+
+  for (let lIdx = 0; lIdx < detectedLakes.length; lIdx++) {
+    const lake = detectedLakes[lIdx];
+    const lakeElevM = lake.elevM;
+
+    for (let k = lake.startSampleIdx; k <= lake.endSampleIdx; k++) {
+      coastalTaperFactors[k] = 0;
+      elevationsM[k] = lakeElevM;
+    }
+
+    // Left shoreline (d = 1..3 samples before startSampleIdx)
+    for (let d = 1; d <= lakeTaperSpanSamples; d++) {
+      const idx = lake.startSampleIdx - d;
+      if (idx < 0 || isWater[idx]) break;
+      const t = clampUnit((d - 0.22) / lakeTaperSpanSamples);
       const cosineRamp = 0.5 - 0.5 * Math.cos(Math.PI * t);
-      coastalTaperFactors[i] = cosineRamp;
-      elevationsM[i] = Math.max(0, elevationsM[i]) * cosineRamp;
-    } else {
-      coastalTaperFactors[i] = 1;
+      coastalTaperFactors[idx] = Math.min(coastalTaperFactors[idx], cosineRamp);
+
+      const rawAboveLakeM = Math.max(0, elevationsM[idx] - lakeElevM);
+      const minSlopeBankM = minShoreRisePerStepM * d * (0.72 + 0.28 * cosineRamp);
+      const maxSlopeBankM = maxShoreRisePerStepM * d;
+      const taperedNaturalM = rawAboveLakeM * cosineRamp;
+      const shoreRiseM =
+        d <= 2
+          ? Math.max(minSlopeBankM, Math.min(maxSlopeBankM, taperedNaturalM))
+          : Math.max(
+              minSlopeBankM,
+              taperedNaturalM * 0.65 + Math.min(maxSlopeBankM, taperedNaturalM) * 0.35
+            );
+      elevationsM[idx] = lakeElevM + shoreRiseM;
+    }
+
+    // Right shoreline (d = 1..3 samples after endSampleIdx)
+    for (let d = 1; d <= lakeTaperSpanSamples; d++) {
+      const idx = lake.endSampleIdx + d;
+      if (idx >= n || isWater[idx]) break;
+      const t = clampUnit((d - 0.22) / lakeTaperSpanSamples);
+      const cosineRamp = 0.5 - 0.5 * Math.cos(Math.PI * t);
+      coastalTaperFactors[idx] = Math.min(coastalTaperFactors[idx], cosineRamp);
+
+      const rawAboveLakeM = Math.max(0, elevationsM[idx] - lakeElevM);
+      const minSlopeBankM = minShoreRisePerStepM * d * (0.72 + 0.28 * cosineRamp);
+      const maxSlopeBankM = maxShoreRisePerStepM * d;
+      const taperedNaturalM = rawAboveLakeM * cosineRamp;
+      const shoreRiseM =
+        d <= 2
+          ? Math.max(minSlopeBankM, Math.min(maxSlopeBankM, taperedNaturalM))
+          : Math.max(
+              minSlopeBankM,
+              taperedNaturalM * 0.65 + Math.min(maxSlopeBankM, taperedNaturalM) * 0.35
+            );
+      elevationsM[idx] = lakeElevM + shoreRiseM;
     }
   }
 
@@ -681,7 +1030,12 @@ export function despeckleAndTaperCoastalBand(band: FarTerrainBand): {
       isWater,
     },
     coastalTaperFactors,
-    hasAnyWater: true,
+    hasAnyWater,
+    hasContiguousSea,
+    isSeaSample,
+    isLakeSample,
+    rawWaterMask,
+    detectedLakes,
   };
 }
 
@@ -719,18 +1073,20 @@ export function resolveMirroredSampleIndex(
 /**
  * Computes ONE stable regional satellite tint across the profile's samples for a band
  * (or within an optional `[startDistanceM, endDistanceM]` range when called by unit tests).
+ * Strictly excludes all `isWater` samples (both sea and lake) so water blue never tints mountains.
  */
 export function computeWindowRegionalSatelliteTint(
   band: FarTerrainBand,
   sampleStepM: number,
   startDistanceM?: number,
   endDistanceM?: number,
-  startOffsetM: number = 0
+  startOffsetM: number = 0,
+  rawWaterMask?: ReadonlyArray<boolean>
 ): { avgRgb: RgbTuple; avgLuma: number } {
   const colors = band.colors;
   const n = colors.length;
   if (n === 0) {
-    return { avgRgb: { r: 105, g: 125, b: 140 }, avgLuma: 122 };
+    return { avgRgb: { r: 108, g: 122, b: 118 }, avgLuma: 118 };
   }
 
   const step = Math.max(1, sampleStepM || 250);
@@ -754,8 +1110,8 @@ export function computeWindowRegionalSatelliteTint(
   let count = 0;
 
   for (let i = iStart; i <= iEnd; i++) {
-    if (band.isWater[i]) continue;
-    const rgb = parseHexRgb(colors[i] || '#697d8c');
+    if (band.isWater[i] || (rawWaterMask && rawWaterMask[i])) continue;
+    const rgb = parseHexRgb(colors[i] || '#6c7a76');
     sumR += rgb.r;
     sumG += rgb.g;
     sumB += rgb.b;
@@ -763,7 +1119,19 @@ export function computeWindowRegionalSatelliteTint(
   }
 
   if (count === 0) {
-    const fallback = parseHexRgb(colors[iStart] || '#697d8c');
+    // Search the entire band for any non-water land sample before falling back to neutral slate-sage
+    for (let i = 0; i < n; i++) {
+      if (band.isWater[i] || (rawWaterMask && rawWaterMask[i])) continue;
+      const rgb = parseHexRgb(colors[i] || '#6c7a76');
+      sumR += rgb.r;
+      sumG += rgb.g;
+      sumB += rgb.b;
+      count++;
+    }
+  }
+
+  if (count === 0) {
+    const fallback: RgbTuple = { r: 108, g: 122, b: 118 };
     const luma = 0.299 * fallback.r + 0.587 * fallback.g + 0.114 * fallback.b;
     return { avgRgb: fallback, avgLuma: luma };
   }
@@ -778,9 +1146,81 @@ export function computeWindowRegionalSatelliteTint(
 }
 
 /**
+ * Desaturates the atmospheric horizon haze color used on mountain bands by pulling the active
+ * sky horizon color ~60% toward neutral light grey:
+ * - Slightly cool slate-grey for `alpine`, `alpine-foothills`, `nordic`, `mediterranean`
+ * - Slightly warm stone-grey for `arid`, `tuscany`, `desert`, `front-range`
+ * - Neutral sage-grey for temperate countryside biomes
+ * This keeps distant peaks reading as muted slate/sage mountains—clearly distinct from the
+ * richer blue of inland lakes and seas below them.
+ */
+export function computeDesaturatedMountainHazeRgb(
+  rawHorizonRgb: RgbTuple,
+  presetId: SceneryBiomeId | string
+): RgbTuple {
+  const luma =
+    0.299 * rawHorizonRgb.r + 0.587 * rawHorizonRgb.g + 0.114 * rawHorizonRgb.b;
+  const greyBase = luma * 0.90 + 198 * 0.10;
+
+  const isCoolBiome =
+    presetId === 'alpine' ||
+    presetId === 'alpine-foothills' ||
+    presetId === 'nordic' ||
+    presetId === 'mediterranean';
+  const isWarmBiome =
+    presetId === 'arid' ||
+    presetId === 'tuscany' ||
+    presetId === 'desert' ||
+    presetId === 'front-range';
+
+  let targetNeutralGrey: RgbTuple;
+  let horizonBase: RgbTuple = rawHorizonRgb;
+
+  if (isCoolBiome) {
+    targetNeutralGrey = {
+      r: clampByte(greyBase - 6),
+      g: clampByte(greyBase - 1),
+      b: clampByte(greyBase + 7),
+    };
+    // Cap excessive sky blue on cool biomes so mountains remain muted slate-grey rather than water blue
+    horizonBase = {
+      r: rawHorizonRgb.r,
+      g: rawHorizonRgb.g,
+      b: Math.min(rawHorizonRgb.b, luma + 28),
+    };
+  } else if (isWarmBiome) {
+    targetNeutralGrey = {
+      r: clampByte(greyBase + 9),
+      g: clampByte(greyBase + 3),
+      b: clampByte(greyBase - 8),
+    };
+    // Neutralize any cold blue excess before pulling 60% toward warm stone-grey
+    horizonBase = {
+      r: Math.max(rawHorizonRgb.r, luma),
+      g: rawHorizonRgb.g,
+      b: Math.min(rawHorizonRgb.b, luma),
+    };
+  } else {
+    targetNeutralGrey = {
+      r: clampByte(greyBase - 2),
+      g: clampByte(greyBase + 2),
+      b: clampByte(greyBase + 1),
+    };
+    horizonBase = {
+      r: rawHorizonRgb.r,
+      g: rawHorizonRgb.g,
+      b: Math.min(rawHorizonRgb.b, luma + 18),
+    };
+  }
+
+  return lerpRgb(horizonBase, targetNeutralGrey, 0.60);
+}
+
+/**
  * Builds the cohesive 16-bit SNES mountain palette for a single band by blending:
  * - **30% regional satellite tint** + **70% active biome palette** (`scenerySelector.ts`)
- * - Atmospheric perspective toward the active sky horizon color (`55%`, `35%`, `18%`)
+ * - Desaturated atmospheric perspective (~60% pulled toward neutral light grey) at (`55%`, `35%`, `18%`)
+ *   so distant peaks read as muted slate/sage mountains distinct from richer lake blue.
  * - Softened ~11–13% lit-vs-shadow contrast on the farthest `28 km` band (`bandIndex === 0`)
  *   and crisp 3-tone sculptural contrast (~22–24%) on the `14 km` and `6 km` bands.
  * - Natural 2-tone snowcaps: warm sunlit off-white tinted ~25%+ toward sky haze, and cool
@@ -798,19 +1238,21 @@ export function buildBandPolygonPalette(params: {
 
   const preset = resolveActiveSceneryPreset(biomeTheme);
   const horizonRgb = parseHexRgb(skyHorizonColorHex || preset.skyBottomColor);
+  const mountainHazeRgb = computeDesaturatedMountainHazeRgb(horizonRgb, preset.id);
   const biomeLandRgb = parseHexRgb(preset.landColor);
   const biomeSkyTopRgb = parseHexRgb(preset.skyTopColor);
 
-  const biomeMountainBase = lerpRgb(biomeLandRgb, biomeSkyTopRgb, 0.28);
+  // Blend biome land color slightly toward desaturated mountain haze rather than saturated sky blue
+  const biomeMountainBase = lerpRgb(biomeLandRgb, mountainHazeRgb, 0.22);
 
   const satLuma =
     0.299 * regionalSatelliteRgb.r +
     0.587 * regionalSatelliteRgb.g +
     0.114 * regionalSatelliteRgb.b;
   const boostedSat: RgbTuple = {
-    r: clampByte(satLuma + (regionalSatelliteRgb.r - satLuma) * 1.2),
-    g: clampByte(satLuma + (regionalSatelliteRgb.g - satLuma) * 1.2),
-    b: clampByte(satLuma + (regionalSatelliteRgb.b - satLuma) * 1.2),
+    r: clampByte(satLuma + (regionalSatelliteRgb.r - satLuma) * 1.15),
+    g: clampByte(satLuma + (regionalSatelliteRgb.g - satLuma) * 1.15),
+    b: clampByte(satLuma + (regionalSatelliteRgb.b - satLuma) * 1.15),
   };
 
   // 30% regional satellite tint + 70% active biome palette
@@ -820,25 +1262,25 @@ export function buildBandPolygonPalette(params: {
     b: boostedSat.b * SATELLITE_PALETTE_WEIGHT + biomeMountainBase.b * BIOME_PALETTE_WEIGHT,
   };
 
-  // Cool mid-slope shadowed mountain body tone
+  // Muted slate/sage mid-slope shadowed mountain body tone (kept distinct from saturated water blue)
   const rawShadow: RgbTuple = {
-    r: harmonizedBase.r * 0.74,
-    g: harmonizedBase.g * 0.80,
-    b: harmonizedBase.b * 0.93 + 12,
+    r: harmonizedBase.r * 0.77,
+    g: harmonizedBase.g * 0.82,
+    b: harmonizedBase.b * 0.89 + 6,
   };
 
   // Richer lower-slope / valley contour shadow step (used for crisp 16-bit 2-tone depth on 6 km & 14 km)
   const rawLowerContourShadow: RgbTuple = {
-    r: rawShadow.r * 0.86,
-    g: rawShadow.g * 0.88,
-    b: rawShadow.b * 0.95 + 6,
+    r: rawShadow.r * 0.87,
+    g: rawShadow.g * 0.89,
+    b: rawShadow.b * 0.94 + 4,
   };
 
   // Secondary deep crag shadow tone tucked under prominent diagonal spurs & buttresses
   const rawDeepCrag: RgbTuple = {
-    r: rawShadow.r * 0.82,
-    g: rawShadow.g * 0.85,
-    b: rawShadow.b * 0.94 + 8,
+    r: rawShadow.r * 0.83,
+    g: rawShadow.g * 0.86,
+    b: rawShadow.b * 0.92 + 5,
   };
 
   // Soften lit-vs-shadow contrast on the farthest 28 km band (~11-13% brightness delta)
@@ -856,16 +1298,18 @@ export function buildBandPolygonPalette(params: {
         b: rawShadow.b * 1.13 + 10,
       };
 
-  const shadowTopRgb = quantizeRgb5Bit(lerpRgb(rawShadow, horizonRgb, hazeRatio));
+  const shadowTopRgb = quantizeRgb5Bit(lerpRgb(rawShadow, mountainHazeRgb, hazeRatio));
   const lowerSlopeShadowRgb = quantizeRgb5Bit(
-    lerpRgb(rawLowerContourShadow, horizonRgb, Math.min(0.85, hazeRatio + 0.05))
+    lerpRgb(rawLowerContourShadow, mountainHazeRgb, Math.min(0.85, hazeRatio + 0.05))
   );
   const deepCragShadowRgb = quantizeRgb5Bit(
-    lerpRgb(rawDeepCrag, horizonRgb, Math.max(0, hazeRatio - 0.03))
+    lerpRgb(rawDeepCrag, mountainHazeRgb, Math.max(0, hazeRatio - 0.03))
   );
   const litFacetHazeFactor = isFarthest28Km ? 0.95 : 0.82;
-  const litFacetRgb = quantizeRgb5Bit(lerpRgb(rawLit, horizonRgb, hazeRatio * litFacetHazeFactor));
-  const shadowBottomRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, horizonRgb, 0.25));
+  const litFacetRgb = quantizeRgb5Bit(
+    lerpRgb(rawLit, mountainHazeRgb, hazeRatio * litFacetHazeFactor)
+  );
+  const shadowBottomRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, mountainHazeRgb, 0.25));
 
   // Intermediate 3-tone mid-flank buttress spur tone (sits cleanly between litFacetRgb and shadowTopRgb)
   const midFlankFacetRgb = quantizeRgb5Bit(
@@ -882,8 +1326,8 @@ export function buildBandPolygonPalette(params: {
   const canopyPocketShadowRgb = quantizeRgb5Bit(lerpRgb(shadowTopRgb, deepCragShadowRgb, 0.72));
 
   // Clean 2-step range-separation valley mist along the bottom ~20-25% of 14 km and 28 km bands
-  const valleyMistUpperRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, horizonRgb, 0.32));
-  const valleyMistLowerRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, horizonRgb, 0.58));
+  const valleyMistUpperRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, mountainHazeRgb, 0.32));
+  const valleyMistLowerRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, mountainHazeRgb, 0.58));
 
   const rimHighlightRgb = quantizeRgb5Bit(
     isFarthest28Km
@@ -906,20 +1350,32 @@ export function buildBandPolygonPalette(params: {
   const snowLitHazeT = isFarthest28Km
     ? Math.min(0.62, 0.28 + hazeRatio * 0.44)
     : Math.min(0.54, 0.25 + hazeRatio * 0.34);
-  const snowCapRgb = quantizeRgb5Bit(lerpRgb(rawSnowWarmOffWhite, horizonRgb, snowLitHazeT));
+  const snowCapRgb = quantizeRgb5Bit(lerpRgb(rawSnowWarmOffWhite, mountainHazeRgb, snowLitHazeT));
 
-  // - Shadowed side: Cool, muted pale slate-blue/grey blended from the band's shadow tone + cool alpine slate + sky horizon
+  // - Shadowed side: Cool, muted pale slate-blue/grey blended from the band's shadow tone + cool alpine slate + sky haze
   const coolAlpineSlate: RgbTuple = { r: 162, g: 184, b: 212 };
   const shadowInfusedSnowBase = lerpRgb(coolAlpineSlate, shadowTopRgb, 0.38);
   const snowShadeHazeT = isFarthest28Km
     ? Math.min(0.68, 0.32 + hazeRatio * 0.44)
     : Math.min(0.58, 0.25 + hazeRatio * 0.36);
   const snowShadowRgb = quantizeRgb5Bit(
-    lerpRgb(shadowInfusedSnowBase, horizonRgb, snowShadeHazeT)
+    lerpRgb(shadowInfusedSnowBase, mountainHazeRgb, snowShadeHazeT)
   );
 
-  const rawWater = lerpRgb(biomeSkyTopRgb, { r: 34, g: 112, b: 172 }, 0.55);
-  const waterRgb = quantizeRgb5Bit(lerpRgb(rawWater, horizonRgb, hazeRatio * 0.65));
+  // Richer alpine/valley lake & sea water palette so flat water surfaces contrast clearly
+  // against the desaturated slate/sage mountain ranges behind and around them
+  const rawWater = lerpRgb(biomeSkyTopRgb, { r: 28, g: 108, b: 174 }, 0.62);
+  const waterRgb = quantizeRgb5Bit(lerpRgb(rawWater, horizonRgb, hazeRatio * 0.48));
+  const lakeTopRgb = quantizeRgb5Bit(
+    lerpRgb(waterRgb, lerpRgb(horizonRgb, { r: 198, g: 228, b: 248 }, 0.45), 0.38)
+  );
+  const lakeMidRgb = waterRgb;
+  const lakeDeepBottomRgb = quantizeRgb5Bit(
+    lerpRgb(waterRgb, { r: 18, g: 64, b: 112 }, 0.30)
+  );
+  const lakeShorelineHighlightRgb = quantizeRgb5Bit(
+    lerpRgb(lakeTopRgb, { r: 238, g: 248, b: 255 }, 0.46)
+  );
 
   return {
     shadowTopHex: rgbToHex(shadowTopRgb.r, shadowTopRgb.g, shadowTopRgb.b),
@@ -965,6 +1421,19 @@ export function buildBandPolygonPalette(params: {
     snowCapHex: rgbToHex(snowCapRgb.r, snowCapRgb.g, snowCapRgb.b),
     snowShadowHex: rgbToHex(snowShadowRgb.r, snowShadowRgb.g, snowShadowRgb.b),
     waterHex: rgbToHex(waterRgb.r, waterRgb.g, waterRgb.b),
+    lakeTopHex: rgbToHex(lakeTopRgb.r, lakeTopRgb.g, lakeTopRgb.b),
+    lakeMidHex: rgbToHex(lakeMidRgb.r, lakeMidRgb.g, lakeMidRgb.b),
+    lakeDeepBottomHex: rgbToHex(
+      lakeDeepBottomRgb.r,
+      lakeDeepBottomRgb.g,
+      lakeDeepBottomRgb.b
+    ),
+    lakeShorelineHighlightHex: rgbToHex(
+      lakeShorelineHighlightRgb.r,
+      lakeShorelineHighlightRgb.g,
+      lakeShorelineHighlightRgb.b
+    ),
+    mountainHazeRgb,
     shadowTopRgb,
     litFacetRgb,
   };
@@ -1076,6 +1545,8 @@ function deterministicWorldHash5Bit(worldVertexIdx: number, salt: number): numbe
  * using `idx = (worldDistanceM - startOffsetM) / sampleStepM`, with Catmull-Rom curve subdivision,
  * relief-adaptive multi-crested massif sculpting on tall peaks (>500m above `referenceElevM`),
  * and outer ~2 km mirroring if `worldDistanceM` ever reaches beyond the ±25 km wings.
+ * Preserves elevated inland lake water levels (`lake.elevM`) as well as `0m` sea level,
+ * and prevents water colors from bleeding into shoreline `rawRgb`.
  */
 export function sampleFarTerrainBandAtDistance(
   band: FarTerrainBand,
@@ -1127,28 +1598,32 @@ export function sampleFarTerrainBandAtDistance(
       ? w1
       : w2;
 
-  const e1Raw = w1 ? 0 : Number.isFinite(band.elevationsM[i1]) ? band.elevationsM[i1] : 0;
-  const e2Raw = w2 ? 0 : Number.isFinite(band.elevationsM[i2]) ? band.elevationsM[i2] : e1Raw;
-  // On precomputed coastal bands (hasExplicitRefElev), allow water neighbors (0m) to naturally
-  // guide the spline down to sea level; for legacy unit-test calls without referenceElevM, preserve neighbor clamping.
+  const sampleElevAt = (idx: number, fallback: number): number => {
+    const val = band.elevationsM[idx];
+    if (!Number.isFinite(val)) return fallback;
+    if (band.isWater[idx]) {
+      // Sea samples (<= 20m) lock to 0m; elevated inland lake samples keep their lake.elevM
+      return val <= SEA_MAX_ELEVATION_M ? 0 : val;
+    }
+    return val;
+  };
+
+  const e1Raw = sampleElevAt(i1, 0);
+  const e2Raw = sampleElevAt(i2, e1Raw);
   const e0 =
     band.isWater[i0] && !isWater
       ? hasExplicitRefElev
-        ? 0
+        ? sampleElevAt(i0, e1Raw)
         : e1Raw
-      : Number.isFinite(band.elevationsM[i0])
-        ? band.elevationsM[i0]
-        : e1Raw;
+      : sampleElevAt(i0, e1Raw);
   const e1 = e1Raw;
   const e2 = e2Raw;
   const e3 =
     band.isWater[i3] && !isWater
       ? hasExplicitRefElev
-        ? 0
+        ? sampleElevAt(i3, e2Raw)
         : e2Raw
-      : Number.isFinite(band.elevationsM[i3])
-        ? band.elevationsM[i3]
-        : e2Raw;
+      : sampleElevAt(i3, e2Raw);
 
   const slope0 = e1 - e0;
   const slope1 = e2 - e1;
@@ -1156,13 +1631,14 @@ export function sampleFarTerrainBandAtDistance(
 
   let elevationM: number;
   if (isWater) {
-    elevationM = 0;
+    elevationM = w1 && w2 ? e1Raw + (e2Raw - e1Raw) * frac : w1 ? e1Raw : e2Raw;
   } else if (isShorelineTransition) {
-    // Smooth cosine shoreline ramp all the way to 0m at the water sample endpoint
-    const landElev = w1 ? Math.max(0, e2Raw) : Math.max(0, e1Raw);
+    // Smooth cosine shoreline ramp all the way from the land sample down to waterElev (0m for sea, lake.elevM for lakes)
+    const waterElev = w1 ? Math.max(0, e1Raw) : Math.max(0, e2Raw);
+    const landElev = w1 ? Math.max(waterElev, e2Raw) : Math.max(waterElev, e1Raw);
     const landFrac = w1 ? frac : 1 - frac;
     const shoreCosine = 0.5 - 0.5 * Math.cos(Math.PI * clampUnit(landFrac));
-    elevationM = landElev * shoreCosine;
+    elevationM = waterElev + (landElev - waterElev) * shoreCosine;
   } else {
     const smoothElev = catmullRomElev(e0, e1, e2, e3, frac);
     const reliefAboveBaseM = hasExplicitRefElev
@@ -1180,8 +1656,11 @@ export function sampleFarTerrainBandAtDistance(
     elevationM = Math.max(0, smoothElev + massifOffset);
   }
 
-  const c1 = parseHexRgb(band.colors[i1] || '#6e8291');
-  const c2 = parseHexRgb(band.colors[i2] || '#6e8291');
+  // Strictly avoid blending a water sample's color into a land shoreline sample
+  const c1Raw = parseHexRgb(band.colors[i1] || '#6e8291');
+  const c2Raw = parseHexRgb(band.colors[i2] || '#6e8291');
+  const c1 = w1 && !w2 ? c2Raw : c1Raw;
+  const c2 = w2 && !w1 ? c1Raw : c2Raw;
   const rawRgb: RgbTuple = {
     r: c1.r + (c2.r - c1.r) * frac,
     g: c1.g + (c2.g - c1.g) * frac,
@@ -1382,14 +1861,20 @@ export function getOrBuildPrecomputedFarBands(
     }
 
     const rateIdx = Math.min(2, bIdx);
-    // Requirement 1: Pre-smooth raw elevations using 5-tap Gaussian (2 passes on 6 km & 14 km)
-    // and 1 light 3-tap pass on 28 km, then despeckle isolated coastal water/land specks,
-    // apply a smooth 4-sample cosine coastline ramp down to 0m sea level, and pre-smooth
-    // sampled RGB land colors with a 5-tap weighted filter ([0.1, 0.2, 0.4, 0.2, 0.1]).
+    // Requirement 1 & 2: Pre-smooth raw elevations using 5-tap Gaussian (2 passes on 6 km & 14 km)
+    // and 1 light 3-tap pass on 28 km, then separate Sea (<= 20m, >= 4 consecutive samples) from
+    // Inland Lakes (> 20m, >= 3 consecutive samples on 6 km & 14 km), taper shorelines smoothly,
+    // and pre-smooth sampled RGB land colors while strictly excluding all sea & lake water samples.
     const smoothedBand = preSmoothBandElevations(rawBand, rateIdx);
-    const { band: taperedBand, coastalTaperFactors, hasAnyWater } =
-      despeckleAndTaperCoastalBand(smoothedBand);
-    const band = preSmoothBandLandColors(taperedBand);
+    const {
+      band: taperedBand,
+      coastalTaperFactors,
+      hasAnyWater,
+      hasContiguousSea,
+      rawWaterMask,
+      detectedLakes,
+    } = despeckleAndTaperCoastalBand(smoothedBand, rateIdx, sampleStepM, startOffsetM);
+    const band = preSmoothBandLandColors(taperedBand, rawWaterMask);
 
     const scrollRate = FAR_BAND_SCROLL_RATES[rateIdx];
     const hazeRatio = FAR_BAND_HAZE_RATIOS[rateIdx];
@@ -1397,15 +1882,18 @@ export function getOrBuildPrecomputedFarBands(
     const baseOffsetPx = FAR_BAND_BASE_OFFSET_PX[rateIdx];
     const metersPerLogicalPx = FAR_BAND_METERS_PER_LOGICAL_PX[rateIdx];
 
-    // Compute ONE stable regional satellite tint across the entire profile band
+    // Compute ONE stable regional satellite tint across the entire profile band (excluding all water samples)
     const { avgRgb: regionalSatelliteRgb } = computeWindowRegionalSatelliteTint(
       band,
-      sampleStepM
+      sampleStepM,
+      undefined,
+      undefined,
+      startOffsetM,
+      rawWaterMask
     );
 
-    // Choose a robust valley baseline (12th-percentile non-water elevation, or 0m sea level when water is present)
-    // and measure the 98th-percentile relief span (`p98ReliefM`) so extreme 2,500m-3,500m Alpine bands
-    // scale proportionally into the sky window without saturating into flat plateaus
+    // Choose a robust valley baseline (12th-percentile non-water elevation, or 0m sea level ONLY when
+    // a genuine contiguous Sea stretch exists on this band) and measure the 98th-percentile relief span (`p98ReliefM`)
     const sortedNonWaterElevs: number[] = [];
     for (let i = 0; i < band.elevationsM.length; i++) {
       const e = band.elevationsM[i];
@@ -1426,9 +1914,16 @@ export function getOrBuildPrecomputedFarBands(
         sortedNonWaterElevs.length - 1,
         Math.floor(sortedNonWaterElevs.length * 0.98)
       );
-      // When a band contains water, lock referenceElevM to 0m sea level so coastal headlands
-      // taper smoothly right onto the water surface (`baseOffsetPx`) with zero vertical step
-      referenceElevM = hasAnyWater ? 0 : sortedNonWaterElevs[p12Idx];
+      if (hasContiguousSea) {
+        referenceElevM = 0;
+      } else {
+        referenceElevM = sortedNonWaterElevs[p12Idx];
+        for (let lIdx = 0; lIdx < detectedLakes.length; lIdx++) {
+          if (detectedLakes[lIdx].elevM < referenceElevM) {
+            referenceElevM = detectedLakes[lIdx].elevM;
+          }
+        }
+      }
       p98ReliefM = Math.max(0, sortedNonWaterElevs[p98Idx] - referenceElevM);
     }
 
@@ -1458,6 +1953,67 @@ export function getOrBuildPrecomputedFarBands(
     const vertexTaperFactors = new Array<number>(totalVertices);
     const availableBandSkyPx = DEFAULT_AVAILABLE_SKY_PX + Math.max(0, baseOffsetPx);
 
+    // Exact band elevation projection for inland lake surfaces, clamped safely below the upper sky
+    const maxSafeLakeDeltaPx = Math.round(availableBandSkyPx * 0.52);
+    const projectLakeElevToRelY = (lakeElevM: number): number => {
+      const rawRelElev = Math.max(0, lakeElevM - referenceElevM);
+      const effectiveRelElev = rawRelElev * bandReliefScale;
+      const rawDeltaPx = effectiveRelElev * VERTICAL_EXAGGERATION * perspectiveScale;
+      const compressedDeltaPx = compressRidgeHeightPx(rawDeltaPx, availableBandSkyPx);
+      return Math.round(baseOffsetPx - Math.min(maxSafeLakeDeltaPx, compressedDeltaPx));
+    };
+
+    // Precompute bounded Inland Lake Spans (`6 km` and `14 km` bands) in fixed world coordinates
+    const lakeSpans: LakeSpan[] = [];
+    for (let lIdx = 0; lIdx < detectedLakes.length; lIdx++) {
+      const det = detectedLakes[lIdx];
+      const startWorldX = Math.round((det.startDistM - worldOriginDistM) / metersPerLogicalPx);
+      const endWorldX = Math.max(
+        startWorldX + PRECOMPUTED_VERTEX_STEP_PX * 4,
+        Math.round((det.endDistM - worldOriginDistM) / metersPerLogicalPx)
+      );
+      const rawStartWorldX = Math.round((det.rawStartDistM - worldOriginDistM) / metersPerLogicalPx);
+      const rawEndWorldX = Math.max(
+        rawStartWorldX + PRECOMPUTED_VERTEX_STEP_PX * 2,
+        Math.round((det.rawEndDistM - worldOriginDistM) / metersPerLogicalPx)
+      );
+      const lakeRelY = projectLakeElevToRelY(det.elevM);
+
+      // Precompute 2–4 sparse horizontal 1px world-locked shimmer dashes snapped to integer pixels
+      const openSpanPx = Math.max(24, rawEndWorldX - rawStartWorldX);
+      const dashCount = openSpanPx >= 140 ? 4 : openSpanPx >= 85 ? 3 : 2;
+      const depthFracs: ReadonlyArray<number> = [0.22, 0.42, 0.58, 0.32];
+      const shimmerDashes: PrecomputedLakeShimmerDash[] = [];
+      for (let d = 0; d < dashCount; d++) {
+        const hShimmer = deterministicWorldHash5Bit(det.startSampleIdx + d * 11, 0x6c4 + rateIdx * 31);
+        const slotFrac = (d + 0.65) / (dashCount + 0.3);
+        const jitterFrac = ((hShimmer & 7) - 3.5) * 0.03;
+        const u = Math.max(0.14, Math.min(0.84, slotFrac + jitterFrac));
+        const widthPx = Math.max(
+          8,
+          Math.min(24, Math.round(10 + (hShimmer >> 2) * 1.5))
+        );
+        const worldX = Math.round(rawStartWorldX + openSpanPx * u - widthPx * 0.5);
+        shimmerDashes.push({
+          worldX,
+          widthPx,
+          depthFrac: depthFracs[d % depthFracs.length],
+        });
+      }
+
+      lakeSpans.push({
+        startDistM: det.startDistM,
+        endDistM: det.endDistM,
+        elevM: det.elevM,
+        rawStartDistM: det.rawStartDistM,
+        rawEndDistM: det.rawEndDistM,
+        startWorldX,
+        endWorldX,
+        relY: lakeRelY,
+        shimmerDashes,
+      });
+    }
+
     for (let k = 0; k < totalVertices; k++) {
       const distM = worldOriginDistM + k * worldStepM;
       const sample = sampleFarTerrainBandAtDistance(
@@ -1472,7 +2028,7 @@ export function getOrBuildPrecomputedFarBands(
       rawSamples[k] = sample;
 
       // Interpolate coastal taper factor [0 at water edge .. 1 inland] so the +14m inland pedestal
-      // tapers smoothly to 0m at the shoreline (never a vertical pedestal step next to sea level)
+      // tapers smoothly to 0m at the shoreline (never a vertical pedestal step next to sea or lake water)
       let vertexCoastalTaper = 1;
       if (hasAnyWater && sampleCount > 0) {
         const rawIdx = (distM - startOffsetM) / sampleStepM;
@@ -1487,7 +2043,11 @@ export function getOrBuildPrecomputedFarBands(
       vertexTaperFactors[k] = vertexCoastalTaper;
 
       if (sample.isWater) {
-        floatRelY[k] = baseOffsetPx;
+        if (sample.elevationM <= SEA_MAX_ELEVATION_M && hasContiguousSea) {
+          floatRelY[k] = baseOffsetPx;
+        } else {
+          floatRelY[k] = projectLakeElevToRelY(sample.elevationM);
+        }
       } else {
         const rawRelElev = Math.max(0, sample.elevationM - referenceElevM);
         const effectiveRelElev = rawRelElev * bandReliefScale + 14 * vertexCoastalTaper;
@@ -1506,10 +2066,12 @@ export function getOrBuildPrecomputedFarBands(
       const worldX = k * PRECOMPUTED_VERTEX_STEP_PX;
       const distM = worldOriginDistM + k * worldStepM;
       const sample = rawSamples[k];
+      const isSeaWater =
+        sample.isWater && sample.elevationM <= SEA_MAX_ELEVATION_M && hasContiguousSea;
 
       let relY: number;
       if (sample.isWater) {
-        relY = baseOffsetPx;
+        relY = Math.round(floatRelY[k]);
       } else {
         const prevY =
           k > 0 && (hasAnyWater || !rawSamples[k - 1].isWater) ? floatRelY[k - 1] : floatRelY[k];
@@ -1540,6 +2102,16 @@ export function getOrBuildPrecomputedFarBands(
         }
 
         relY = Math.round(smoothY);
+
+        // Ensure non-water land vertices overlapping a padded LakeSpan stay at or above the flat
+        // lake surface (`relY <= lake.relY - 1`) so the padded lake wings tuck seamlessly underneath
+        // the tapering left and right shorelines with zero gap or water protrusion
+        for (let lIdx = 0; lIdx < lakeSpans.length; lIdx++) {
+          const lake = lakeSpans[lIdx];
+          if (worldX >= lake.startWorldX - PRECOMPUTED_VERTEX_STEP_PX && worldX <= lake.endWorldX + PRECOMPUTED_VERTEX_STEP_PX) {
+            relY = Math.min(relY, lake.relY - 1);
+          }
+        }
       }
 
       // Gently undulating precomputed 2-tone lower-slope contour line
@@ -1558,6 +2130,7 @@ export function getOrBuildPrecomputedFarBands(
         relY,
         contourRelY,
         isWater: sample.isWater,
+        isSeaWater,
         rawLuma,
       };
     }
@@ -2210,15 +2783,15 @@ export function getOrBuildPrecomputedFarBands(
       flushSustainedRimSegment();
     }
 
-    // 5. Flat horizon water spans in fixed world coordinates
+    // 5. Flat horizon sea water spans in fixed world coordinates
     const waterSpans: PrecomputedWaterSpan[] = [];
     let wIdx = 0;
     while (wIdx < totalVertices) {
-      if (vertices[wIdx].isWater) {
+      if (vertices[wIdx].isSeaWater) {
         const startWX = vertices[wIdx].worldX;
         const waterRelY = vertices[wIdx].relY;
         let endWX = startWX + PRECOMPUTED_VERTEX_STEP_PX;
-        while (wIdx + 1 < totalVertices && vertices[wIdx + 1].isWater) {
+        while (wIdx + 1 < totalVertices && vertices[wIdx + 1].isSeaWater) {
           wIdx++;
           endWX = vertices[wIdx].worldX;
         }
@@ -2232,7 +2805,8 @@ export function getOrBuildPrecomputedFarBands(
     }
 
     // 6. Precompute fixed world-space color stops for the band's world-locked horizontal gradient
-    //    spaced at FAR_BAND_COLOR_STOP_STEP_PX[rateIdx] (28 km: 188px, 14 km: 148px, 6 km: 124px)
+    //    spaced at FAR_BAND_COLOR_STOP_STEP_PX[rateIdx] (28 km: 188px, 14 km: 148px, 6 km: 124px),
+    //    strictly excluding all sea & lake water vertices so water blue never bleeds into mountain stops
     const stopStepPx = FAR_BAND_COLOR_STOP_STEP_PX[rateIdx];
     const maxWorldX = vertices[totalVertices - 1].worldX;
     const colorStops: PrecomputedFarColorStop[] = [];
@@ -2245,14 +2819,14 @@ export function getOrBuildPrecomputedFarBands(
         Math.max(0, Math.round(clampedWX / PRECOMPUTED_VERTEX_STEP_PX))
       );
       const distM = worldOriginDistM + clampedWX * metersPerLogicalPx;
-      // Average a local 3-vertex window of non-water pre-smoothed samples around vIdx
+      // Average a local non-water window of pre-smoothed land samples around vIdx
       let rSum = 0;
       let gSum = 0;
       let bSum = 0;
       let count = 0;
       for (let dv = -4; dv <= 4; dv += 2) {
         const nv = Math.max(0, Math.min(totalVertices - 1, vIdx + dv));
-        if (!rawSamples[nv].isWater) {
+        if (!rawSamples[nv].isWater && !isNearWaterVertex(nv, 2)) {
           rSum += rawSamples[nv].rawRgb.r;
           gSum += rawSamples[nv].rawRgb.g;
           bSum += rawSamples[nv].rawRgb.b;
@@ -2284,6 +2858,7 @@ export function getOrBuildPrecomputedFarBands(
       metersPerLogicalPx,
       worldOriginDistM,
       referenceElevM,
+      hasContiguousSea,
       regionalSatelliteRgb,
       vertices,
       sunlitFacets,
@@ -2296,6 +2871,7 @@ export function getOrBuildPrecomputedFarBands(
       snowShadowCaps,
       rimSegments,
       waterSpans,
+      lakeSpans,
       colorStops,
     });
   }
@@ -2441,7 +3017,8 @@ export interface DrawFarTerrainRidgesParams {
  * a reusable `PIXEL_SCALE = 1.0` (or native DPR when `USE_NATIVE_DPR = true`) offscreen canvas
  * by pure integer-snapped pixel translation (`Math.round`), with soft-knee vertical ceiling
  * compression, relief-adaptive 3-tone massif sculpting, ridge-split 2-tone snowcaps with
- * couloir gullies, one unified continuous ocean backdrop, and discrete tapered coastal headlands.
+ * couloir gullies, one unified continuous ocean backdrop ONLY for genuine contiguous Sea stretches,
+ * and depth-ordered bounded Inland Lakes framed by 20°–35° tapered shorelines on the `14 km` and `6 km` bands.
  */
 export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolean {
   const {
@@ -2540,11 +3117,11 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
     endIdx: number;
     minRelTopY: number;
     hasLand: boolean;
-    hasVisibleWater: boolean;
+    hasVisibleSeaWater: boolean;
   }
 
   const bandRenderStates: VisibleBandRenderState[] = [];
-  let anyVisibleWater = false;
+  let anyVisibleContiguousSea = false;
   let minWaterHorizonY = bandHorizonY;
   let oceanScrollOffsetPx = 0;
 
@@ -2583,12 +3160,14 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
 
     let minRelTopY = Infinity;
     let hasLand = false;
-    let hasVisibleWater = false;
+    let hasVisibleSeaWater = false;
     for (let k = startIdx; k <= endIdx; k++) {
       const ry = vertices[k].relY;
       if (ry < minRelTopY) minRelTopY = ry;
       if (vertices[k].isWater) {
-        hasVisibleWater = true;
+        if (vertices[k].isSeaWater && band.hasContiguousSea) {
+          hasVisibleSeaWater = true;
+        }
       } else {
         hasLand = true;
       }
@@ -2601,8 +3180,11 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
         ? minSummitTopSkyY - minRelTopY
         : rawVerticalOffsetPx;
 
-    if (hasVisibleWater) {
-      anyVisibleWater = true;
+    // Requirement 1: Only trigger the full-width infinite ocean horizon backdrop behind all bands
+    // when there is a genuine contiguous Sea stretch (>= 4 consecutive sea samples <= 20m).
+    // Never trigger the infinite ocean backdrop for inland lakes.
+    if (band.hasContiguousSea && hasVisibleSeaWater) {
+      anyVisibleContiguousSea = true;
       const bandWaterY = verticalOffsetPx + band.baseOffsetPx;
       if (bandWaterY < minWaterHorizonY) {
         minWaterHorizonY = bandWaterY;
@@ -2621,13 +3203,13 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       endIdx,
       minRelTopY,
       hasLand,
-      hasVisibleWater,
+      hasVisibleSeaWater,
     });
   }
 
-  // Requirement 3: When any visible band contains water, render ONE continuous horizontal sea backdrop
-  // across the full width of the offscreen buffer strictly behind all land polygons (no per-segment vertical seams)
-  if (anyVisibleWater) {
+  // Requirement 1: Render ONE continuous horizontal ocean backdrop across the full width of the
+  // offscreen buffer strictly behind all bands ONLY when a genuine contiguous Sea stretch is present
+  if (anyVisibleContiguousSea) {
     const seaTopY = Math.max(12, Math.min(bandHorizonY, Math.round(minWaterHorizonY)));
     if (skirtBottomY > seaTopY) {
       const horizonSkyRgb = parseHexRgb(skyHorizonColorHex || '#cfe6f5');
@@ -2693,6 +3275,9 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
     }
   }
 
+  // Minimum safe screen Y for elevated inland lake surfaces (clamped safely below the upper sky)
+  const minSafeLakeScreenY = Math.max(24, minSummitTopSkyY + 10);
+
   for (let sIdx = 0; sIdx < bandRenderStates.length; sIdx++) {
     const {
       band,
@@ -2707,7 +3292,75 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       hasLand,
     } = bandRenderStates[sIdx];
 
-    // Only draw non-water land silhouettes over the unified sea backdrop
+    // Requirement 3: During each band's draw pass (`14 km` then `6 km`), draw that band's visible
+    // `LakeSpan` polygons AFTER the farther mountain bands have drawn, and BEFORE the current band's
+    // land hills draw on top so the tapered shorelines naturally frame both ends of the lake.
+    if (band.lakeSpans.length > 0) {
+      octx.save();
+      if (dprMultiplier !== 1) {
+        octx.scale(dprMultiplier, dprMultiplier);
+      }
+
+      for (let lIdx = 0; lIdx < band.lakeSpans.length; lIdx++) {
+        const lake = band.lakeSpans[lIdx];
+        if (lake.endWorldX < minVisibleWorldX || lake.startWorldX > maxVisibleWorldX) {
+          continue;
+        }
+
+        const rawLeftX = Math.round(lake.startWorldX + scrollOffsetPx);
+        const rawRightX = Math.round(lake.endWorldX + scrollOffsetPx);
+        const drawLeftX = Math.max(0, rawLeftX);
+        const drawRightX = Math.min(logicalW, rawRightX);
+        const drawWidthPx = drawRightX - drawLeftX;
+        if (drawWidthPx <= 0) continue;
+
+        const lakeY = Math.max(
+          minSafeLakeScreenY,
+          Math.min(skirtBottomY - 4, Math.round(lake.relY + verticalOffsetPx))
+        );
+        const lakeHeightPx = skirtBottomY - lakeY;
+        if (lakeHeightPx <= 1) continue;
+
+        // Crisp vertical water gradient (pale misty-blue sheen at the top shoreline fading to deeper alpine/valley lake blue lower down)
+        if (typeof octx.createLinearGradient === 'function') {
+          const lakeGrad = octx.createLinearGradient(0, lakeY, 0, skirtBottomY);
+          if (lakeGrad && typeof lakeGrad.addColorStop === 'function') {
+            lakeGrad.addColorStop(0, palette.lakeTopHex);
+            lakeGrad.addColorStop(0.38, palette.lakeMidHex);
+            lakeGrad.addColorStop(1, palette.lakeDeepBottomHex);
+            octx.fillStyle = lakeGrad;
+          } else {
+            octx.fillStyle = palette.waterHex;
+          }
+        } else {
+          octx.fillStyle = palette.waterHex;
+        }
+        octx.fillRect(drawLeftX, lakeY, drawWidthPx, lakeHeightPx);
+
+        // Crisp 1px pale shoreline/reflection highlight strictly along the horizontal top edge (`lakeY`)
+        octx.fillStyle = palette.lakeShorelineHighlightHex;
+        octx.fillRect(drawLeftX, lakeY, drawWidthPx, 1);
+
+        // 2–4 sparse horizontal 1px world-locked shimmer dashes snapped to integer pixels
+        for (let dIdx = 0; dIdx < lake.shimmerDashes.length; dIdx++) {
+          const dash = lake.shimmerDashes[dIdx];
+          const dashY = Math.round(
+            lakeY + Math.max(2, Math.round(lakeHeightPx * dash.depthFrac))
+          );
+          if (dashY <= lakeY + 1 || dashY >= skirtBottomY - 1) continue;
+          const dashScreenX = Math.round(dash.worldX + scrollOffsetPx);
+          const dashLeft = Math.max(drawLeftX, dashScreenX);
+          const dashRight = Math.min(drawRightX, dashScreenX + dash.widthPx);
+          if (dashRight > dashLeft) {
+            octx.fillRect(dashLeft, dashY, dashRight - dashLeft, 1);
+          }
+        }
+      }
+
+      octx.restore();
+    }
+
+    // Draw the current band's non-water land silhouettes on top so the tapered shorelines naturally frame both ends of the lake
     if (!hasLand) continue;
 
     const vertices = band.vertices;
@@ -2717,9 +3370,15 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
     const worldSkirtBottomY = skirtBottomY - verticalOffsetPx;
 
     // Collect discrete contiguous non-water land sub-spans in [startIdx .. endIdx].
-    // Each land mass extends 1 vertex to the adjacent shoreline water vertex at each coastal end
-    // so the tapered headland toe (`relY === baseOffsetPx`) anchors cleanly onto the sea surface.
-    const landSpans: Array<{ polyStart: number; polyEnd: number }> = [];
+    // Each land mass extends 1 vertex to the adjacent shoreline water vertex at each water end
+    // and angles its lower shoreline skirt at ~25°–32° down to `worldSkirtBottomY` so shorelines
+    // frame both ends of every lake and sea inlet with natural 20°–35° slopes (never 90° vertical cliffs).
+    const landSpans: Array<{
+      polyStart: number;
+      polyEnd: number;
+      leftBottomWorldX: number;
+      rightBottomWorldX: number;
+    }> = [];
     let scanK = startIdx;
     while (scanK <= endIdx) {
       while (scanK <= endIdx && vertices[scanK].isWater) {
@@ -2731,12 +3390,27 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
         scanK++;
       }
       const landEnd = scanK;
-      const polyStart =
-        landStart > startIdx && vertices[landStart - 1].isWater ? landStart - 1 : landStart;
-      const polyEnd =
-        landEnd < endIdx && vertices[landEnd + 1].isWater ? landEnd + 1 : landEnd;
+      const touchesWaterLeft = landStart > startIdx && vertices[landStart - 1].isWater;
+      const touchesWaterRight = landEnd < endIdx && vertices[landEnd + 1].isWater;
+      const polyStart = touchesWaterLeft ? landStart - 1 : landStart;
+      const polyEnd = touchesWaterRight ? landEnd + 1 : landEnd;
       if (polyEnd > polyStart) {
-        landSpans.push({ polyStart, polyEnd });
+        const startWX = vertices[polyStart].worldX;
+        const endWX = vertices[polyEnd].worldX;
+        const leftDropH = Math.max(0, worldSkirtBottomY - vertices[polyStart].relY);
+        const rightDropH = Math.max(0, worldSkirtBottomY - vertices[polyEnd].relY);
+        const leftToeRunPx = touchesWaterLeft
+          ? Math.min(20, Math.max(4, Math.round(leftDropH * 1.45)))
+          : 0;
+        const rightToeRunPx = touchesWaterRight
+          ? Math.min(20, Math.max(4, Math.round(rightDropH * 1.45)))
+          : 0;
+        landSpans.push({
+          polyStart,
+          polyEnd,
+          leftBottomWorldX: startWX - leftToeRunPx,
+          rightBottomWorldX: endWX + rightToeRunPx,
+        });
       }
       scanK = landEnd + 1;
     }
@@ -2754,12 +3428,12 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
     // 3. Trace & clip to the band's continuous land-mass silhouette polygon path in world coordinates
     octx.beginPath();
     for (let ls = 0; ls < landSpans.length; ls++) {
-      const { polyStart, polyEnd } = landSpans[ls];
-      octx.moveTo(vertices[polyStart].worldX, worldSkirtBottomY);
+      const { polyStart, polyEnd, leftBottomWorldX, rightBottomWorldX } = landSpans[ls];
+      octx.moveTo(leftBottomWorldX, worldSkirtBottomY);
       for (let k = polyStart; k <= polyEnd; k++) {
         octx.lineTo(vertices[k].worldX, vertices[k].relY);
       }
-      octx.lineTo(vertices[polyEnd].worldX, worldSkirtBottomY);
+      octx.lineTo(rightBottomWorldX, worldSkirtBottomY);
       octx.closePath();
     }
 
@@ -2814,12 +3488,12 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
     if (band.bandIndex >= 1) {
       octx.beginPath();
       for (let ls = 0; ls < landSpans.length; ls++) {
-        const { polyStart, polyEnd } = landSpans[ls];
-        octx.moveTo(vertices[polyStart].worldX, worldSkirtBottomY);
+        const { polyStart, polyEnd, leftBottomWorldX, rightBottomWorldX } = landSpans[ls];
+        octx.moveTo(leftBottomWorldX, worldSkirtBottomY);
         for (let k = polyStart; k <= polyEnd; k++) {
           octx.lineTo(vertices[k].worldX, vertices[k].contourRelY);
         }
-        octx.lineTo(vertices[polyEnd].worldX, worldSkirtBottomY);
+        octx.lineTo(rightBottomWorldX, worldSkirtBottomY);
         octx.closePath();
       }
 
