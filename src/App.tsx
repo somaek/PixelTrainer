@@ -40,6 +40,10 @@ import {
   ensureFarTerrainForCourse,
   isValidFarTerrainProfile,
 } from './game/farTerrainSampler.ts';
+import type {
+  Render3DStylePreset,
+  ThreeSceneRenderer,
+} from './game/render3d/sceneManager.ts';
 import {
   type FitBackupRideMode,
   type FitBackupSummaryRecord,
@@ -533,6 +537,11 @@ export default function App() {
   const useSatelliteFarRef = useRef<boolean>(true);
   const [useProceduralMid, setUseProceduralMid] = useState<boolean>(true);
   const useProceduralMidRef = useRef<boolean>(true);
+  const [use3DRenderer, setUse3DRenderer] = useState<boolean>(false);
+  const use3DRendererRef = useRef<boolean>(false);
+  const [render3DStylePreset, setRender3DStylePreset] = useState<Render3DStylePreset>('gamecube');
+  const render3DStylePresetRef = useRef<Render3DStylePreset>('gamecube');
+  const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
   const spriteModeToastTimerRef = useRef<number | null>(null);
   const [pendingRideLaunch, setPendingRideLaunch] = useState<PendingRideLaunch | null>(null);
@@ -1602,6 +1611,8 @@ export default function App() {
   }, []);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvas3DRef = useRef<HTMLCanvasElement | null>(null);
+  const threeRendererRef = useRef<ThreeSceneRenderer | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
 
   // Full-width Race Screen (top) vs Elevation Profile (bottom) split percentage
@@ -4185,10 +4196,11 @@ export default function App() {
     setZoom(1.0);
   }, []);
 
-  // Canvas Mouse Wheel Zoom Listener
+  // Canvas Mouse Wheel Zoom Listener (attached to both 2D and sibling 3D canvases)
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const canvas2D = canvasRef.current;
+    const canvas3D = canvas3DRef.current;
+    if (!canvas2D && !canvas3D) return;
 
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -4199,14 +4211,27 @@ export default function App() {
       });
     };
 
-    canvas.addEventListener('wheel', handleWheel, { passive: false });
+    canvas2D?.addEventListener('wheel', handleWheel, { passive: false });
+    canvas3D?.addEventListener('wheel', handleWheel, { passive: false });
     return () => {
-      canvas.removeEventListener('wheel', handleWheel);
+      canvas2D?.removeEventListener('wheel', handleWheel);
+      canvas3D?.removeEventListener('wheel', handleWheel);
     };
   }, []);
 
-  // Keyboard shortcut listener (1-4 mapped to Team Orders; always 1x real-time simulation)
+  // Keyboard shortcut listener (1-4 mapped to Team Orders; '9' toggles live 3D WebGL renderer; always 1x real-time simulation)
   useEffect(() => {
+    const showCornerToast = (msg: string, durationMs = 2200) => {
+      setSpriteModeToast(msg);
+      if (spriteModeToastTimerRef.current !== null) {
+        window.clearTimeout(spriteModeToastTimerRef.current);
+      }
+      spriteModeToastTimerRef.current = window.setTimeout(() => {
+        setSpriteModeToast(null);
+        spriteModeToastTimerRef.current = null;
+      }, durationMs);
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLInputElement ||
@@ -4260,14 +4285,21 @@ export default function App() {
               });
             });
           }
-          setSpriteModeToast(formatMidLayerToggleToast(next));
-          if (spriteModeToastTimerRef.current !== null) {
-            window.clearTimeout(spriteModeToastTimerRef.current);
-          }
-          spriteModeToastTimerRef.current = window.setTimeout(() => {
-            setSpriteModeToast(null);
-            spriteModeToastTimerRef.current = null;
-          }, 2200);
+          showCornerToast(formatMidLayerToggleToast(next), 2200);
+          return next;
+        });
+      } else if (
+        (e.code === 'Digit9' || e.key === '9') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        setUse3DRenderer((prev) => {
+          const next = !prev;
+          use3DRendererRef.current = next;
+          const presetLabel = render3DStylePresetRef.current === 'n64' ? 'N64' : 'GameCube';
+          showCornerToast(next ? `View: 3D (${presetLabel})` : 'View: 2D (16-Bit)', 2200);
           return next;
         });
       } else if (
@@ -4313,6 +4345,21 @@ export default function App() {
       ) {
         e.preventDefault();
         handleNudgeSimWatts(-MANUAL_WATTS_KEYBOARD_NUDGE);
+      } else if (
+        e.code === 'KeyG' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        use3DRendererRef.current
+      ) {
+        e.preventDefault();
+        setRender3DStylePreset((prev) => {
+          const next: Render3DStylePreset = prev === 'gamecube' ? 'n64' : 'gamecube';
+          render3DStylePresetRef.current = next;
+          threeRendererRef.current?.setStylePreset(next);
+          showCornerToast(next === 'n64' ? 'View: 3D (N64)' : 'View: 3D (GameCube)', 2200);
+          return next;
+        });
       } else if (
         e.code === 'KeyG' &&
         gameState === 'playing'
@@ -5691,35 +5738,49 @@ export default function App() {
         }
       }
 
-      // 7. Render Canvas Scene every frame
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const activeRider =
-            simRef.current.riders.find((r) => r.id === selectedRiderId) ||
-            simRef.current.riders.find((r) => r.isPlayer) ||
-            simRef.current.riders[0];
-          const finishMeters = getActiveRoute().totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
-          const cameraDistance = computeRaceCameraDistance(activeRider, finishMeters);
+      // 7. Render Canvas Scene every frame (2D Canvas or lazy-loaded 3D WebGL)
+      const activeRider =
+        simRef.current.riders.find((r) => r.id === selectedRiderId) ||
+        simRef.current.riders.find((r) => r.isPlayer) ||
+        simRef.current.riders[0];
+      const liveRoute = getActiveRoute();
+      const finishMeters = liveRoute.totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+      const cameraDistance = computeRaceCameraDistance(activeRider, finishMeters);
 
-          renderRaceScene({
-            ctx,
-            width: canvas.width,
-            height: canvas.height,
-            cameraDistance,
+      if (use3DRendererRef.current) {
+        const renderer3D = threeRendererRef.current;
+        if (renderer3D && activeRider) {
+          renderer3D.setCourse(liveRoute, liveRoute.theme);
+          renderer3D.render({
             riders: simRef.current.riders,
+            cameraDistanceMeters: cameraDistance,
             selectedRiderId,
             zoom,
-            finishLineDistance: finishMeters,
-            finishers: simRef.current.finishers,
-            sceneryScrollMultiplier: resolveSceneryScrollMultiplier(isTrainerConnectedNow),
-            paceCar: simRef.current.paceCar,
-            neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
-            useCyclistV2: useCyclistV2Ref.current,
-            useSatelliteFar: useSatelliteFarRef.current,
-            useProceduralMid: useProceduralMidRef.current,
           });
+        }
+      } else {
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            renderRaceScene({
+              ctx,
+              width: canvas.width,
+              height: canvas.height,
+              cameraDistance,
+              riders: simRef.current.riders,
+              selectedRiderId,
+              zoom,
+              finishLineDistance: finishMeters,
+              finishers: simRef.current.finishers,
+              sceneryScrollMultiplier: resolveSceneryScrollMultiplier(isTrainerConnectedNow),
+              paceCar: simRef.current.paceCar,
+              neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
+              useCyclistV2: useCyclistV2Ref.current,
+              useSatelliteFar: useSatelliteFarRef.current,
+              useProceduralMid: useProceduralMidRef.current,
+            });
+          }
         }
       }
 
@@ -5731,21 +5792,179 @@ export default function App() {
     if (gameState === 'playing') {
       animId = requestAnimationFrame(loop);
     } else {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const activeRider =
-            simRef.current.riders.find((r) => r.id === selectedRiderId) ||
-            simRef.current.riders.find((r) => r.isPlayer) ||
-            simRef.current.riders[0];
-          if (activeRider) {
-            const finishMeters = getActiveRoute().totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+      const activeRider =
+        simRef.current.riders.find((r) => r.id === selectedRiderId) ||
+        simRef.current.riders.find((r) => r.isPlayer) ||
+        simRef.current.riders[0];
+      if (activeRider) {
+        const liveRoute = getActiveRoute();
+        const finishMeters = liveRoute.totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+        const cameraDistance = computeRaceCameraDistance(activeRider, finishMeters);
+
+        if (use3DRendererRef.current) {
+          const renderer3D = threeRendererRef.current;
+          if (renderer3D) {
+            renderer3D.setCourse(liveRoute, liveRoute.theme);
+            renderer3D.render({
+              riders: simRef.current.riders,
+              cameraDistanceMeters: cameraDistance,
+              selectedRiderId,
+              zoom,
+            });
+          }
+        } else {
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              renderRaceScene({
+                ctx,
+                width: canvas.width,
+                height: canvas.height,
+                cameraDistance,
+                riders: simRef.current.riders,
+                selectedRiderId,
+                zoom,
+                finishLineDistance: finishMeters,
+                finishers: simRef.current.finishers,
+                sceneryScrollMultiplier: resolveSceneryScrollMultiplier(
+                  bleStateRef.current.trainerStatus === 'connected'
+                ),
+                paceCar: simRef.current.paceCar,
+                neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
+                useCyclistV2: useCyclistV2Ref.current,
+                useSatelliteFar: useSatelliteFarRef.current,
+                useProceduralMid: useProceduralMidRef.current,
+              });
+            }
+          }
+        }
+      }
+    }
+    return () => {
+      if (animId) cancelAnimationFrame(animId);
+    };
+  }, [
+    gameState,
+    selectedRiderId,
+    zoom,
+    bleState.trainerStatus,
+    useCyclistV2,
+    useSatelliteFar,
+    useProceduralMid,
+    use3DRenderer,
+    render3DStylePreset,
+    is3DRendererReady,
+    activeRoute,
+  ]);
+
+  // Lazy-load the experimental 3D Three.js renderer only when toggled on (zero 2D startup overhead)
+  useEffect(() => {
+    if (!use3DRenderer) return;
+    let cancelled = false;
+
+    const initOrSync3D = async () => {
+      try {
+        const canvas3D = canvas3DRef.current;
+        if (!canvas3D) return;
+
+        if (!threeRendererRef.current) {
+          const { ThreeSceneRenderer } = await import('./game/render3d/sceneManager.ts');
+          if (cancelled) return;
+          const renderer3D = new ThreeSceneRenderer();
+          renderer3D.mount(canvas3D);
+          threeRendererRef.current = renderer3D;
+        }
+
+        const renderer3D = threeRendererRef.current;
+        if (!renderer3D || cancelled) return;
+
+        const parent = canvas3D.parentElement;
+        if (parent && parent.clientWidth > 0 && parent.clientHeight > 0) {
+          renderer3D.resize(parent.clientWidth, parent.clientHeight);
+        }
+        renderer3D.setStylePreset(render3DStylePresetRef.current);
+        const liveRoute = getActiveRoute();
+        renderer3D.setCourse(liveRoute, liveRoute.theme);
+        setIs3DRendererReady(true);
+
+        const activeRider =
+          simRef.current.riders.find((r) => r.id === selectedRiderId) ||
+          simRef.current.riders.find((r) => r.isPlayer) ||
+          simRef.current.riders[0];
+        if (activeRider) {
+          const finishMeters = liveRoute.totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+          renderer3D.render({
+            riders: simRef.current.riders,
+            cameraDistanceMeters: computeRaceCameraDistance(activeRider, finishMeters),
+            selectedRiderId,
+            zoom,
+          });
+        }
+      } catch (err) {
+        console.error('[Render3D] Failed to initialize 3D WebGL renderer:', err);
+        const reason = err instanceof Error ? err.message : String(err);
+        setSpriteModeToast(`3D Error: ${reason.slice(0, 80)}`);
+      }
+    };
+
+    void initOrSync3D();
+    return () => {
+      cancelled = true;
+    };
+  }, [use3DRenderer, activeRoute, render3DStylePreset]);
+
+  // Dispose WebGL 3D renderer cleanly on unmount
+  useEffect(() => {
+    return () => {
+      threeRendererRef.current?.dispose();
+      threeRendererRef.current = null;
+    };
+  }, []);
+
+  // Handle Canvas Resize with ResizeObserver for ultra-smooth splitter dragging
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !canvas.parentElement) return;
+
+    const handleResize = () => {
+      if (canvas && canvas.parentElement) {
+        const nextW = canvas.parentElement.clientWidth;
+        const nextH = canvas.parentElement.clientHeight;
+        canvas.width = nextW;
+        canvas.height = nextH;
+
+        const renderer3D = threeRendererRef.current;
+        if (renderer3D && nextW > 0 && nextH > 0) {
+          renderer3D.resize(nextW, nextH);
+        }
+
+        const activeRider =
+          simRef.current.riders.find((r) => r.id === selectedRiderId) ||
+          simRef.current.riders.find((r) => r.isPlayer) ||
+          simRef.current.riders[0];
+        if (!activeRider) return;
+
+        const liveRoute = getActiveRoute();
+        const finishMeters = liveRoute.totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+        const cameraDistance = computeRaceCameraDistance(activeRider, finishMeters);
+
+        if (use3DRendererRef.current && renderer3D) {
+          renderer3D.setCourse(liveRoute, liveRoute.theme);
+          renderer3D.render({
+            riders: simRef.current.riders,
+            cameraDistanceMeters: cameraDistance,
+            selectedRiderId,
+            zoom,
+          });
+        } else {
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
             renderRaceScene({
               ctx,
               width: canvas.width,
               height: canvas.height,
-              cameraDistance: computeRaceCameraDistance(activeRider, finishMeters),
+              cameraDistance,
               riders: simRef.current.riders,
               selectedRiderId,
               zoom,
@@ -5761,49 +5980,6 @@ export default function App() {
               useProceduralMid: useProceduralMidRef.current,
             });
           }
-        }
-      }
-    }
-    return () => {
-      if (animId) cancelAnimationFrame(animId);
-    };
-  }, [gameState, selectedRiderId, zoom, bleState.trainerStatus, useCyclistV2, useSatelliteFar, useProceduralMid, activeRoute]);
-
-  // Handle Canvas Resize with ResizeObserver for ultra-smooth splitter dragging
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !canvas.parentElement) return;
-
-    const handleResize = () => {
-      if (canvas && canvas.parentElement) {
-        canvas.width = canvas.parentElement.clientWidth;
-        canvas.height = canvas.parentElement.clientHeight;
-        const ctx = canvas.getContext('2d');
-        const activeRider =
-          simRef.current.riders.find((r) => r.id === selectedRiderId) ||
-          simRef.current.riders.find((r) => r.isPlayer) ||
-          simRef.current.riders[0];
-        if (ctx && activeRider) {
-          const finishMeters = getActiveRoute().totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
-          renderRaceScene({
-            ctx,
-            width: canvas.width,
-            height: canvas.height,
-            cameraDistance: computeRaceCameraDistance(activeRider, finishMeters),
-            riders: simRef.current.riders,
-            selectedRiderId,
-            zoom,
-            finishLineDistance: finishMeters,
-            finishers: simRef.current.finishers,
-            sceneryScrollMultiplier: resolveSceneryScrollMultiplier(
-              bleStateRef.current.trainerStatus === 'connected'
-            ),
-            paceCar: simRef.current.paceCar,
-            neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
-            useCyclistV2: useCyclistV2Ref.current,
-            useSatelliteFar: useSatelliteFarRef.current,
-            useProceduralMid: useProceduralMidRef.current,
-          });
         }
       }
     };
@@ -6057,7 +6233,12 @@ export default function App() {
               onClick={handleCanvasClick}
               onMouseMove={handleCanvasMouseMove}
               onMouseLeave={() => setIsHoveringCanvasTeammate(false)}
-              className={`w-full h-full block pixelated ${isHoveringCanvasTeammate ? 'cursor-pointer' : ''}`}
+              className={`w-full h-full block pixelated ${isHoveringCanvasTeammate ? 'cursor-pointer' : ''} ${use3DRenderer ? 'hidden' : ''}`}
+            />
+            <canvas
+              ref={canvas3DRef}
+              data-testid="race-canvas-3d"
+              className={`w-full h-full block ${render3DStylePreset === 'n64' ? 'pixelated' : ''} ${use3DRenderer ? '' : 'hidden'}`}
             />
 
             {spriteModeToast && (
