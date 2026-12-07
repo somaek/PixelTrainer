@@ -326,6 +326,11 @@ export function computeCloudBundleRevisionHash(
             evtIdx: s.currentEventIndex,
             status: s.status,
             logs: s.eventResultsLog.length,
+            activeTourStageIdx: s.activeStageRaceSave?.currentStageIndex ?? -1,
+            activeTourPhase: s.activeStageRaceSave?.phase ?? null,
+            activeTourMidDist:
+              s.activeStageRaceSave?.midStageSnapshot?.riders?.[0]?.distance ?? 0,
+            activeClassicMidRideId: s.activeClassicMidRideId ?? null,
           }
         : null
     ),

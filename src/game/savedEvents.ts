@@ -159,7 +159,15 @@ export function saveSingleRideEvent(
   const storage = storageArg ?? appHeavyStorage;
   const compacted = compactSavedSingleRide(entry);
   const existing = loadSavedSingleRides(storage).filter((r) => r.id !== compacted.id);
-  const nextList = [compacted, ...existing].slice(0, MAX_SAVED_RIDES);
+  const combined = [compacted, ...existing];
+  let nextList = combined;
+  if (combined.length > MAX_SAVED_RIDES) {
+    const seasonRides = combined.filter((r) => r.seasonSlotIndex !== undefined);
+    const nonSeasonRides = combined.filter((r) => r.seasonSlotIndex === undefined);
+    nextList = [...seasonRides, ...nonSeasonRides]
+      .slice(0, MAX_SAVED_RIDES)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
 
   if (!storage) {
     return { ok: false, rides: nextList, saved: compacted };

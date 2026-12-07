@@ -23,6 +23,7 @@ export type PendingLaunchReturnTarget =
   | 'single-rider'
   | 'briefing'
   | 'saved-rides'
+  | 'season-hub'
   | 'title';
 
 export type PendingRideLaunch =
@@ -82,14 +83,14 @@ export type PendingRideLaunch =
       saveData: StageRaceSaveData;
       route: CourseRoute;
       division: TourDivision;
-      returnTo: 'saved-rides';
+      returnTo: 'saved-rides' | 'season-hub';
     }
   | {
       kind: 'resume-single-ride';
       ride: SavedSingleRideData;
       route: CourseRoute;
       division: TourDivision;
-      returnTo: 'saved-rides';
+      returnTo: 'saved-rides' | 'season-hub';
     };
 
 export interface PendingLaunchSummary {
@@ -248,17 +249,27 @@ export function resolvePendingLaunchSummary(
     }
 
     case 'resume-single-ride': {
+      const playerDef =
+        launch.ride.lockedRoster.find((r) => r.isPlayer) || launch.ride.lockedRoster[0];
+      const resolvedRiderId = playerDef?.id || launch.ride.playerRiderId;
       const playerSnap =
-        launch.ride.snapshot.riders.find((r) => r.id === launch.ride.playerRiderId) ||
+        launch.ride.snapshot.riders.find((r) => r.id === resolvedRiderId) ||
         launch.ride.snapshot.riders[0];
       const kmDone = playerSnap ? (playerSnap.distance / 1000).toFixed(1) : '0.0';
       const isTraining =
         launch.ride.kind === 'training-ride' || launch.ride.makeup === 'group-ride';
+      const isSeasonRace = launch.ride.seasonSlotIndex !== undefined;
       return {
-        stepBadgeLabel: '★ RESUME SAVED RIDE · PAIR BLUETOOTH ★',
-        modeLabel: isTraining ? 'Saved Training Ride' : 'Saved Single Race',
+        stepBadgeLabel: isSeasonRace
+          ? '★ RESUME SEASON RACE · PAIR BLUETOOTH ★'
+          : '★ RESUME SAVED RIDE · PAIR BLUETOOTH ★',
+        modeLabel: isSeasonRace
+          ? 'Season Race'
+          : isTraining
+          ? 'Saved Training Ride'
+          : 'Saved Single Race',
         isResume: true,
-        playerRiderId: launch.ride.playerRiderId,
+        playerRiderId: resolvedRiderId,
         division: launch.division,
         route: launch.route,
         resumeProgressLabel: `Resuming at ${kmDone} / ${launch.route.totalDistanceKm} km`,

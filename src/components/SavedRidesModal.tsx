@@ -22,6 +22,7 @@ import {
 import {
   countOccupiedSeasonSlots,
   getSortedSeasonTeamStandings,
+  resolveSeasonMidRaceResume,
   SEASON_SLOT_COUNT,
 } from '../game/season.ts';
 import { soundManager } from '../game/audio.ts';
@@ -237,6 +238,7 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                         teamStandings.findIndex((t) => t.teamName === season.userTeamName) + 1;
                       const userStanding = season.teamStandings[season.userTeamName];
                       const isSeasonDone = season.status === 'completed';
+                      const midResume = resolveSeasonMidRaceResume(season, savedSingleRides);
 
                       return (
                         <div
@@ -289,6 +291,13 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                                     currentEv?.route?.name
                                   } · Team Rank: #${userRank || '—'} (${userStanding?.points ?? 0} pts)`}
                             </div>
+                            {midResume && (
+                              <div className="font-mono text-xs text-amber-300 font-bold tabular-nums">
+                                {midResume.kind === 'stage-race-mid'
+                                  ? `⏱️ Saved mid-stage: Stage ${midResume.stageNumber}/${midResume.totalStages} at ${midResume.distanceKm.toFixed(1)} / ${midResume.totalDistanceKm} km (${formatTourTime(midResume.elapsedSeconds)} elapsed)`
+                                  : `⏱️ Saved mid-race at ${midResume.distanceKm.toFixed(1)} / ${midResume.totalDistanceKm} km (${formatTourTime(midResume.elapsedSeconds)} elapsed)`}
+                              </div>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
@@ -498,7 +507,13 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                         >
                           <div className="min-w-0 space-y-0.5">
                             <div className="font-pixel text-[11px] text-[#00E5FF] flex items-center gap-1.5 flex-wrap">
-                              <span>{isTraining ? '🤝 TRAINING RIDE' : '🚩 SINGLE RACE'}</span>
+                              <span>
+                                {ride.seasonSlotIndex !== undefined
+                                  ? `🗓️ SEASON SLOT ${ride.seasonSlotIndex + 1} RACE`
+                                  : isTraining
+                                  ? '🤝 TRAINING RIDE'
+                                  : '🚩 SINGLE RACE'}
+                              </span>
                               <span>·</span>
                               <span>
                                 {ride.division === 'womens' ? "WOMEN'S" : "MEN'S"} WORLDTOUR

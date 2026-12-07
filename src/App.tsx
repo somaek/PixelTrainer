@@ -261,6 +261,7 @@ import {
   countActiveSeasonSlots,
   getRiderSeasonFatigueState,
   loadSeasonSlots,
+  resolveSeasonMidRaceResume,
   saveSeasonToSlot,
   SEASON_TEAM_COUNT,
   settleSeasonClassicResult,
@@ -2062,6 +2063,9 @@ export default function App() {
         if (saveData.seasonSlotIndex !== undefined) {
           activeSeasonSlotIndexRef.current = saveData.seasonSlotIndex;
           setActiveSeasonSlotIndex(saveData.seasonSlotIndex);
+        } else {
+          activeSeasonSlotIndexRef.current = null;
+          setActiveSeasonSlotIndex(null);
         }
 
         const fallbackJerseys = resolveActiveStageRaceJerseys(
@@ -2162,6 +2166,9 @@ export default function App() {
         if (activeSeason) {
           applySeasonFatigueToRiders(initialRiders, activeSeason.fatiguedRiderIds);
         }
+      } else {
+        activeSeasonSlotIndexRef.current = null;
+        setActiveSeasonSlotIndex(null);
       }
       setLatestSeasonResultLog(null);
       const banners = resolveRouteBanners(route);
@@ -2470,24 +2477,56 @@ export default function App() {
       findSlotIndexForStageRaceSave(currentSlots, updatedSave) ??
       findAutoTargetStageRaceSlot(currentSlots);
 
-    if (targetSlotIndex === null) {
+    const linkedSeasonSlotIdx =
+      updatedSave.seasonSlotIndex ?? activeSeasonSlotIndexRef.current;
+    const isSeasonTour =
+      linkedSeasonSlotIdx !== null && linkedSeasonSlotIdx !== undefined;
+
+    if (targetSlotIndex === null && !isSeasonTour) {
       setPendingSlotReplacement({ mode: 'save-exit', saveData: updatedSave });
       return;
     }
 
-    const res = saveStageRaceToSlot({ ...updatedSave, slotIndex: targetSlotIndex }, targetSlotIndex);
-    setSavedTourSlots(res.slots);
+    let persistedTourSave: StageRaceSaveData = updatedSave;
+    if (targetSlotIndex !== null) {
+      const res = saveStageRaceToSlot(
+        { ...updatedSave, slotIndex: targetSlotIndex },
+        targetSlotIndex
+      );
+      setSavedTourSlots(res.slots);
+      persistedTourSave = res.saved;
+    } else {
+      // Compact stage routes and commentary when storing directly on Season save without overwriting full standalone tour slots
+      persistedTourSave = {
+        ...updatedSave,
+        tour: {
+          ...updatedSave.tour,
+          stages: updatedSave.tour.stages.map((s) => ({
+            ...s,
+            route: s.route ? compactRouteForStorage(s.route) : null,
+          })),
+        },
+        midStageSnapshot: updatedSave.midStageSnapshot
+          ? {
+              ...updatedSave.midStageSnapshot,
+              commentary: updatedSave.midStageSnapshot.commentary.slice(-40),
+            }
+          : undefined,
+      };
+    }
 
     // If this stage race belongs to an active Season campaign, also keep activeStageRaceSave synced on the Season slot
-    const linkedSeasonSlotIdx =
-      updatedSave.seasonSlotIndex ?? activeSeasonSlotIndexRef.current;
-    if (linkedSeasonSlotIdx !== null && linkedSeasonSlotIdx !== undefined) {
-      const currentSeason = seasonSlotsRef.current[linkedSeasonSlotIdx];
+    if (isSeasonTour) {
+      const currentSeason =
+        seasonSlotsRef.current[linkedSeasonSlotIdx] ||
+        loadSeasonSlots()[linkedSeasonSlotIdx];
       if (currentSeason) {
         const updatedSeason: SeasonSaveData = {
           ...currentSeason,
           activeStageRaceSave:
-            updatedSave.phase === 'completed' ? null : res.saved,
+            updatedSave.phase === 'completed'
+              ? null
+              : { ...persistedTourSave, seasonSlotIndex: linkedSeasonSlotIdx },
           updatedAt: Date.now(),
         };
         const nextSeasonSlots = saveSeasonToSlot(linkedSeasonSlotIdx, updatedSeason);
@@ -2496,6 +2535,8 @@ export default function App() {
       }
     }
 
+    flushFitBackupToStorage();
+    void flushAppStorageWrites();
     activeTourSaveRef.current = null;
     setActiveTourSave(null);
     setPendingTourStageResult(null);
@@ -2503,10 +2544,10 @@ export default function App() {
     setWizardFlow('none');
     setWizardStep('none');
     setGameState('title');
-    if (linkedSeasonSlotIdx !== null && linkedSeasonSlotIdx !== undefined) {
+    if (isSeasonTour) {
       setIsSeasonHubOpen(true);
     }
-  }, [gameState, pendingTourStageResult]);
+  }, [gameState, pendingTourStageResult, flushFitBackupToStorage]);
 
   const handleConfirmSlotReplacement = useCallback(
     (slotIndex: StageRaceSlotIndex) => {
@@ -2516,17 +2557,42 @@ export default function App() {
       if (mode === 'save-exit') {
         const res = saveStageRaceToSlot({ ...saveData, slotIndex }, slotIndex);
         setSavedTourSlots(res.slots);
+        const linkedSeasonSlotIdx =
+          saveData.seasonSlotIndex ?? activeSeasonSlotIndexRef.current;
+        if (linkedSeasonSlotIdx !== null && linkedSeasonSlotIdx !== undefined) {
+          const currentSeason =
+            seasonSlotsRef.current[linkedSeasonSlotIdx] ||
+            loadSeasonSlots()[linkedSeasonSlotIdx];
+          if (currentSeason) {
+            const updatedSeason: SeasonSaveData = {
+              ...currentSeason,
+              activeStageRaceSave:
+                saveData.phase === 'completed'
+                  ? null
+                  : { ...res.saved, seasonSlotIndex: linkedSeasonSlotIdx },
+              updatedAt: Date.now(),
+            };
+            const nextSeasonSlots = saveSeasonToSlot(linkedSeasonSlotIdx, updatedSeason);
+            seasonSlotsRef.current = nextSeasonSlots;
+            setSeasonSlots(nextSeasonSlots);
+          }
+        }
+        flushFitBackupToStorage();
+        void flushAppStorageWrites();
         activeTourSaveRef.current = null;
         setActiveTourSave(null);
         setPendingTourStageResult(null);
         setWizardFlow('none');
         setWizardStep('none');
         setGameState('title');
+        if (linkedSeasonSlotIdx !== null && linkedSeasonSlotIdx !== undefined) {
+          setIsSeasonHubOpen(true);
+        }
         return;
       }
       openTourStageBriefing({ ...saveData, slotIndex }, 'new-tour');
     },
-    [pendingSlotReplacement, openTourStageBriefing]
+    [pendingSlotReplacement, openTourStageBriefing, flushFitBackupToStorage]
   );
 
   const handleSaveAndExitSingleRide = useCallback(() => {
@@ -2589,7 +2655,7 @@ export default function App() {
       division: resolvedDivision,
       makeup: isTraining ? 'group-ride' : activeRideMakeupRef.current,
       difficulty: simRef.current.difficulty || difficulty,
-      playerRiderId: selectedPlayerRiderId,
+      playerRiderId: player.id || selectedPlayerRiderId,
       playerName: player.name,
       teamName: player.team,
       route: liveRoute,
@@ -2615,7 +2681,9 @@ export default function App() {
     });
 
     if (linkedSeasonSlotIdx !== null && !isTraining) {
-      const currentSeason = seasonSlotsRef.current[linkedSeasonSlotIdx];
+      const currentSeason =
+        seasonSlotsRef.current[linkedSeasonSlotIdx] ||
+        loadSeasonSlots()[linkedSeasonSlotIdx];
       if (currentSeason) {
         const updatedSeason: SeasonSaveData = {
           ...currentSeason,
@@ -3095,6 +3163,7 @@ export default function App() {
       const latestSlots = loadSeasonSlots();
       seasonSlotsRef.current = latestSlots;
       setSeasonSlots(latestSlots);
+      setSavedSingleRides(loadSavedSingleRides());
       const existing = latestSlots[slotIndex];
       if (existing && existing.division !== tourDivision) {
         handleChangeTourDivision(existing.division);
@@ -3184,32 +3253,6 @@ export default function App() {
     setIsSeasonHubOpen(true);
   }, [flushFitBackupToStorage]);
 
-  const handleLaunchNextSeasonEvent = useCallback(() => {
-    const slotIdx = activeSeasonSlotIndexRef.current;
-    if (slotIdx === null) return;
-    const activeSeason = seasonSlotsRef.current[slotIdx];
-    if (!activeSeason || activeSeason.status === 'completed') return;
-
-    if (activeSeason.division !== tourDivision) {
-      handleChangeTourDivision(activeSeason.division);
-    }
-
-    // If an active Stage Race is mid-progress for this Season event, resume it directly
-    if (
-      activeSeason.activeStageRaceSave &&
-      activeSeason.activeStageRaceSave.currentStageIndex <
-        activeSeason.activeStageRaceSave.tour.stages.length
-    ) {
-      setIsSeasonHubOpen(false);
-      openTourStageBriefing(activeSeason.activeStageRaceSave, 'resume-between');
-      return;
-    }
-
-    const defaultSquad = buildDefaultSeasonEventSquadSelection(activeSeason);
-    setSeasonSquadSelection(defaultSquad);
-    setIsSeasonHubOpen(false);
-    setIsSeasonSquadSelectOpen(true);
-  }, [tourDivision, handleChangeTourDivision, openTourStageBriefing]);
 
   const handleConfirmSeasonSquad = useCallback(
     (chosenSquad: StageRaceTeamSelection) => {
@@ -3344,6 +3387,9 @@ export default function App() {
       if (ride.seasonSlotIndex !== undefined) {
         activeSeasonSlotIndexRef.current = ride.seasonSlotIndex;
         setActiveSeasonSlotIndex(ride.seasonSlotIndex);
+      } else {
+        activeSeasonSlotIndexRef.current = null;
+        setActiveSeasonSlotIndex(null);
       }
 
       activeSavedSingleRideIdRef.current = ride.id;
@@ -3592,6 +3638,81 @@ export default function App() {
     [tourDivision, handleChangeTourDivision, requestRideLaunch]
   );
 
+  const handleLaunchNextSeasonEvent = useCallback(() => {
+    const slotIdx = activeSeasonSlotIndexRef.current;
+    if (slotIdx === null) return;
+    const latestSeasonSlots = loadSeasonSlots();
+    const activeSeason = seasonSlotsRef.current[slotIdx] || latestSeasonSlots[slotIdx];
+    if (!activeSeason || activeSeason.status === 'completed') return;
+
+    if (activeSeason.division !== tourDivision) {
+      handleChangeTourDivision(activeSeason.division);
+    }
+
+    const freshSingleRides = loadSavedSingleRides();
+    setSavedSingleRides(freshSingleRides);
+    const midResume = resolveSeasonMidRaceResume(activeSeason, freshSingleRides);
+
+    if (midResume?.kind === 'stage-race-mid') {
+      const stageIdx = Math.min(
+        Math.max(0, midResume.tourSave.currentStageIndex),
+        Math.max(0, midResume.tourSave.tour.stages.length - 1)
+      );
+      const stageRoute = midResume.tourSave.tour.stages[stageIdx]?.route || activeRoute;
+      setIsSeasonHubOpen(false);
+      requestRideLaunch({
+        kind: 'resume-stage-race-mid',
+        saveData: {
+          ...midResume.tourSave,
+          division: activeSeason.division,
+          seasonSlotIndex: slotIdx,
+        },
+        route: stageRoute,
+        division: activeSeason.division,
+        returnTo: 'season-hub',
+      });
+      return;
+    }
+
+    if (midResume?.kind === 'classic-mid') {
+      setIsSeasonHubOpen(false);
+      requestRideLaunch({
+        kind: 'resume-single-ride',
+        ride: {
+          ...midResume.ride,
+          seasonSlotIndex: slotIdx,
+          seasonEventIndex: activeSeason.currentEventIndex,
+        },
+        route: midResume.ride.route,
+        division: midResume.ride.division,
+        returnTo: 'season-hub',
+      });
+      return;
+    }
+
+    // If an active Stage Race is between stages for this Season event, open the next stage briefing
+    if (
+      activeSeason.activeStageRaceSave &&
+      activeSeason.activeStageRaceSave.currentStageIndex <
+        activeSeason.activeStageRaceSave.tour.stages.length
+    ) {
+      setIsSeasonHubOpen(false);
+      openTourStageBriefing(activeSeason.activeStageRaceSave, 'resume-between');
+      return;
+    }
+
+    const defaultSquad = buildDefaultSeasonEventSquadSelection(activeSeason);
+    setSeasonSquadSelection(defaultSquad);
+    setIsSeasonHubOpen(false);
+    setIsSeasonSquadSelectOpen(true);
+  }, [
+    tourDivision,
+    activeRoute,
+    handleChangeTourDivision,
+    requestRideLaunch,
+    openTourStageBriefing,
+  ]);
+
   const handleBackFromStartLinePairing = useCallback(() => {
     const launch = pendingRideLaunch;
     setPendingRideLaunch(null);
@@ -3608,12 +3729,35 @@ export default function App() {
     }
     if (launch.returnTo === 'saved-rides') {
       setIsSavedRidesModalOpen(true);
+      return;
+    }
+    if (launch.returnTo === 'season-hub') {
+      setIsSeasonHubOpen(true);
     }
   }, [pendingRideLaunch]);
 
   const handleDeleteSingleRide = useCallback((rideId: string) => {
     const next = deleteSavedSingleRide(rideId);
     setSavedSingleRides(next);
+    // Clear any dangling Season Classic mid-race pointer referencing the deleted ride
+    const currentSeasons = loadSeasonSlots();
+    let seasonChanged = false;
+    let updatedSeasons: SeasonSaveSlots = currentSeasons;
+    for (let i = 0; i < currentSeasons.length; i++) {
+      const s = currentSeasons[i];
+      if (s && s.activeClassicMidRideId === rideId) {
+        updatedSeasons = saveSeasonToSlot(
+          i as SeasonSlotIndex,
+          { ...s, activeClassicMidRideId: null, updatedAt: Date.now() },
+          updatedSeasons
+        );
+        seasonChanged = true;
+      }
+    }
+    if (seasonChanged) {
+      seasonSlotsRef.current = updatedSeasons;
+      setSeasonSlots(updatedSeasons);
+    }
   }, []);
 
   const handleSaveRouteToLibrary = useCallback((route: CourseRoute) => {
@@ -6651,6 +6795,7 @@ export default function App() {
                 const fresh = loadSeasonSlots();
                 seasonSlotsRef.current = fresh;
                 setSeasonSlots(fresh);
+                setSavedSingleRides(loadSavedSingleRides());
                 setIsSeasonSetupOpen(true);
               }}
               activeSeasonsCount={activeSeasonsCount}
@@ -6695,6 +6840,7 @@ export default function App() {
         tourDivision={tourDivision}
         onChangeTourDivision={handleChangeTourDivision}
         seasonSlots={seasonSlots}
+        savedSingleRides={savedSingleRides}
         savedRoutes={savedRoutes}
         savedCustomTours={savedCustomTours}
         defaultDifficulty={difficulty}
@@ -6712,6 +6858,7 @@ export default function App() {
         <SeasonHubModal
           isOpen={true}
           seasonSave={seasonSlots[activeSeasonSlotIndex]!}
+          savedSingleRides={savedSingleRides}
           latestEventResultId={latestSeasonResultLog?.id ?? null}
           onLaunchNextSeasonEvent={handleLaunchNextSeasonEvent}
           onOpenSeasonSlots={() => {

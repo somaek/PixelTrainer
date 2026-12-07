@@ -30,10 +30,12 @@ import {
   getAvailableSeasonClassicRoutes,
   getAvailableSeasonStageRaces,
   getSortedSeasonTeamStandings,
+  resolveSeasonMidRaceResume,
   SEASON_CALENDAR_SEQUENCE,
   SEASON_SLOT_COUNT,
   SEASON_TEAM_COUNT,
 } from '../game/season.ts';
+import type { SavedSingleRideData } from '../game/savedEvents.ts';
 import {
   parseCourseRouteFromJson,
   parseStageRaceFromJson,
@@ -45,6 +47,7 @@ interface SeasonSetupModalProps {
   tourDivision: TourDivision;
   onChangeTourDivision: (division: TourDivision) => void;
   seasonSlots: SeasonSaveSlots;
+  savedSingleRides?: ReadonlyArray<SavedSingleRideData>;
   savedRoutes: CourseRoute[];
   savedCustomTours: StageRaceDefinition[];
   defaultDifficulty: DifficultyLevel;
@@ -65,6 +68,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
   tourDivision,
   onChangeTourDivision,
   seasonSlots,
+  savedSingleRides = [],
   savedRoutes,
   savedCustomTours,
   defaultDifficulty,
@@ -493,12 +497,35 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                               {currentEvt?.title}
                             </span>
                           </div>
-                          {save.activeStageRaceSave && (
-                            <div className="text-[11px] text-amber-300 pt-0.5">
-                              ⏱️ Mid-Tour: Stage {save.activeStageRaceSave.currentStageIndex + 1}/
-                              {save.activeStageRaceSave.tour.stages.length}
-                            </div>
-                          )}
+                          {(() => {
+                            const midResume = resolveSeasonMidRaceResume(save, savedSingleRides);
+                            if (midResume?.kind === 'stage-race-mid') {
+                              return (
+                                <div className="text-[11px] text-amber-300 pt-0.5 tabular-nums">
+                                  ⏱️ Saved Mid-Stage: Stage {midResume.stageNumber}/
+                                  {midResume.totalStages} ({midResume.distanceKm.toFixed(1)} /{' '}
+                                  {midResume.totalDistanceKm} km)
+                                </div>
+                              );
+                            }
+                            if (midResume?.kind === 'classic-mid') {
+                              return (
+                                <div className="text-[11px] text-amber-300 pt-0.5 tabular-nums">
+                                  ⏱️ Saved Mid-Race: {midResume.distanceKm.toFixed(1)} /{' '}
+                                  {midResume.totalDistanceKm} km
+                                </div>
+                              );
+                            }
+                            if (save.activeStageRaceSave) {
+                              return (
+                                <div className="text-[11px] text-amber-300 pt-0.5">
+                                  ⏱️ Mid-Tour: Stage {save.activeStageRaceSave.currentStageIndex + 1}/
+                                  {save.activeStageRaceSave.tour.stages.length}
+                                </div>
+                              );
+                            }
+                            return null;
+                          })()}
                           {fatiguedCount > 0 && (
                             <div className="text-[11px] text-amber-300 pt-0.5">
                               ⚡ {fatiguedCount} Squad Rider{fatiguedCount === 1 ? '' : 's'} Carrying Fatigue (&gt;15/100)

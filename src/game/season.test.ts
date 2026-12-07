@@ -23,6 +23,7 @@ import {
   getSeasonEventTier,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
+  resolveSeasonMidRaceResume,
   SEASON_CALENDAR_SEQUENCE,
   SEASON_POINTS_TOP_10,
   SEASON_POINTS_TOP_30,
@@ -36,14 +37,26 @@ import {
   settleSeasonClassicResult,
   settleSeasonStageRaceStageResult,
 } from './season.ts';
-import { createTourLockedRosterFromTeamSelection } from './stageRace.ts';
+import {
+  buildMidStageSnapshot,
+  createTourLockedRosterFromTeamSelection,
+  restoreMidStageRiders,
+} from './stageRace.ts';
+import {
+  buildLockedRosterFromRiders,
+  MAX_SAVED_RIDES,
+  restoreSavedRideRiders,
+  saveSingleRideEvent,
+  type SavedSingleRideData,
+} from './savedEvents.ts';
+import { resolvePendingLaunchSummary } from './preRideFlow.ts';
 import {
   calculateRiderRating,
   createCustomTeamPeloton,
   getRosterForDivision,
 } from './roster.ts';
 import type { ProRiderDefinition } from './rosterData.ts';
-import type { RaceFinisher, RiderState, SeasonRiderFatigueState } from './types.ts';
+import type { RaceFinisher, RiderState, SeasonRiderFatigueState, StageRaceSaveData } from './types.ts';
 
 test('defines a 9-event calendar in the exact order with correct opponent modes and Tour de France finale', () => {
   assert.deepEqual(
@@ -975,4 +988,228 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
   );
   assert.equal(postRestedAiState.startingGlycogenPct, 1.0);
 });
+
+test('resolveSeasonMidRaceResume detects mid-stage Stage Race and mid-race Classic/Monument saves and restores rider progress', () => {
+  const calendar = buildDefaultSeasonCalendar('mens', [], []);
+  const season = createNewSeasonSaveData({
+    slotIndex: 0,
+    division: 'mens',
+    userTeamName: 'UAE Team Emirates - XRG',
+    difficulty: 'normal',
+    calendar,
+  });
+
+  // 1. Season Stage Race (Event #1): mid-stage snapshot resumes from saved km instead of 0 km
+  const stageRaceEvent = season.calendar[0];
+  assert.ok(stageRaceEvent.tour);
+  const stage1 = stageRaceEvent.tour!.stages[0];
+  assert.ok(stage1.route);
+
+  const squadSel = buildDefaultSeasonEventSquadSelection(season, 0);
+  const { lockedRoster, initialStats } = createTourLockedRosterFromTeamSelection(squadSel, 'mens');
+  const peloton = createCustomTeamPeloton(squadSel, 'mens');
+  const player = peloton.find((r) => r.isPlayer) || peloton[0];
+  player.distance = 18450; // 18.45 km into the stage
+  player.glycogenPercent = 73.5;
+
+  const midStageSnap = buildMidStageSnapshot({
+    stageNumber: stage1.stageNumber,
+    elapsedSeconds: 1620,
+    winnerFinishTime: null,
+    lastKomAnnounced: false,
+    lastFinishAnnounced: false,
+    allFinishedAnnounced: false,
+    activeSectorId: stage1.route!.sectors[0].id,
+    tacticalStatusText: 'Drafting in the peloton',
+    feedStationsMeters: [],
+    announcedFeedStations: new Set<number>(),
+    playerTeamOrder: 'sit-in',
+    finishers: [],
+    bannerCrossings: [],
+    commentary: [],
+    riders: peloton,
+    yellCooldownSec: 0,
+    usedTrainerInStage: false,
+  });
+
+  const midStageTourSave: StageRaceSaveData = {
+    version: 1,
+    slotIndex: 0,
+    division: 'mens',
+    tourRunId: 'season-s1-e0-test',
+    tour: stageRaceEvent.tour!,
+    currentStageIndex: 0,
+    phase: 'mid-stage',
+    playerRiderId: player.id,
+    focusedRiderId: player.id,
+    teamSelection: squadSel,
+    difficulty: 'normal',
+    lockedRoster,
+    riderStats: initialStats,
+    completedStages: [],
+    midStageSnapshot: midStageSnap,
+    updatedAt: Date.now(),
+    seasonSlotIndex: 0,
+    seasonEventIndex: 0,
+  };
+
+  const seasonWithMidStage = {
+    ...season,
+    activeStageRaceSave: midStageTourSave,
+  };
+
+  const resolvedStageMid = resolveSeasonMidRaceResume(seasonWithMidStage, []);
+  assert.ok(resolvedStageMid && resolvedStageMid.kind === 'stage-race-mid');
+  assert.equal(resolvedStageMid.stageNumber, stage1.stageNumber);
+  assert.equal(resolvedStageMid.distanceKm, 18.5);
+  assert.equal(resolvedStageMid.elapsedSeconds, 1620);
+
+  // Restoring riders from the saved mid-stage snapshot preserves player distance & glycogen
+  const restoredStageRiders = restoreMidStageRiders(
+    resolvedStageMid.tourSave.lockedRoster,
+    resolvedStageMid.tourSave.midStageSnapshot!.riders,
+    resolvedStageMid.tourSave.focusedRiderId
+  );
+  const restoredStagePlayer = restoredStageRiders.find((r) => r.isPlayer)!;
+  assert.equal(restoredStagePlayer.distance, 18450);
+  assert.equal(restoredStagePlayer.glycogenPercent, 73.5);
+
+  // Between-stages tour save (no midStageSnapshot) must return null so briefing opens cleanly
+  const betweenStagesSeason = {
+    ...season,
+    activeStageRaceSave: {
+      ...midStageTourSave,
+      phase: 'between-stages' as const,
+      midStageSnapshot: undefined,
+    },
+  };
+  assert.equal(resolveSeasonMidRaceResume(betweenStagesSeason, []), null);
+
+  // 2. Season Classic / Monument (Event #2): mid-race single ride save resumes from saved km
+  const classicEvent = season.calendar[1];
+  assert.ok(classicEvent.route);
+  const classicSquad = buildDefaultSeasonEventSquadSelection(season, 1);
+  const classicPeloton = createCustomTeamPeloton(classicSquad, 'mens');
+  const classicPlayer = classicPeloton.find((r) => r.isPlayer) || classicPeloton[0];
+  classicPlayer.distance = 27600; // 27.6 km into the classic
+  classicPlayer.glycogenPercent = 64;
+
+  const classicSnap = buildMidStageSnapshot({
+    stageNumber: 1,
+    elapsedSeconds: 2410,
+    winnerFinishTime: null,
+    lastKomAnnounced: false,
+    lastFinishAnnounced: false,
+    allFinishedAnnounced: false,
+    activeSectorId: classicEvent.route!.sectors[0].id,
+    tacticalStatusText: 'Chasing breakaway',
+    feedStationsMeters: [],
+    announcedFeedStations: new Set<number>(),
+    playerTeamOrder: 'chase',
+    finishers: [],
+    bannerCrossings: [],
+    commentary: [],
+    riders: classicPeloton,
+    yellCooldownSec: 0,
+    usedTrainerInStage: false,
+  });
+
+  const savedClassicRide: SavedSingleRideData = {
+    version: 1,
+    id: 'ride-season-classic-1',
+    kind: 'single-race',
+    division: 'mens',
+    makeup: 'team',
+    difficulty: 'normal',
+    playerRiderId: classicPlayer.id,
+    playerName: classicPlayer.name,
+    teamName: classicPlayer.team,
+    route: classicEvent.route!,
+    lockedRoster: buildLockedRosterFromRiders(classicPeloton),
+    snapshot: classicSnap,
+    customTeamSelection: classicSquad,
+    seasonSlotIndex: 0,
+    seasonEventIndex: 1,
+    updatedAt: Date.now(),
+  };
+
+  const seasonWithMidClassic = {
+    ...season,
+    currentEventIndex: 1,
+    activeStageRaceSave: null,
+    activeClassicMidRideId: savedClassicRide.id,
+  };
+
+  const resolvedClassicMid = resolveSeasonMidRaceResume(seasonWithMidClassic, [savedClassicRide]);
+  assert.ok(resolvedClassicMid && resolvedClassicMid.kind === 'classic-mid');
+  assert.equal(resolvedClassicMid.ride.id, savedClassicRide.id);
+  assert.equal(resolvedClassicMid.distanceKm, 27.6);
+  assert.equal(resolvedClassicMid.elapsedSeconds, 2410);
+
+  // Verify launch summary & restored riders preserve position and rider ID
+  const launchSummary = resolvePendingLaunchSummary({
+    kind: 'resume-single-ride',
+    ride: resolvedClassicMid.ride,
+    route: resolvedClassicMid.ride.route,
+    division: 'mens',
+    returnTo: 'season-hub',
+  });
+  assert.equal(launchSummary.isResume, true);
+  assert.equal(launchSummary.playerRiderId, classicPlayer.id);
+  assert.ok(launchSummary.resumeProgressLabel?.includes('27.6'));
+
+  const restoredClassicRiders = restoreSavedRideRiders(resolvedClassicMid.ride);
+  const restoredClassicPlayer = restoredClassicRiders.find((r) => r.isPlayer)!;
+  assert.equal(restoredClassicPlayer.id, classicPlayer.id);
+  assert.equal(restoredClassicPlayer.distance, 27600);
+  assert.equal(restoredClassicPlayer.glycogenPercent, 64);
+
+  // Stale classic ride from Event #1 must NOT match when season has advanced to Event #2
+  const advancedSeason = {
+    ...seasonWithMidClassic,
+    currentEventIndex: 2,
+    activeClassicMidRideId: null,
+  };
+  assert.equal(resolveSeasonMidRaceResume(advancedSeason, [savedClassicRide]), null);
+
+  // 3. saveSingleRideEvent protects Season-linked saves from eviction by non-season single rides
+  const memMap = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      memMap.delete(k);
+    },
+  };
+  saveSingleRideEvent(savedClassicRide, mockStorage);
+  for (let i = 0; i < MAX_SAVED_RIDES + 2; i++) {
+    saveSingleRideEvent(
+      {
+        ...savedClassicRide,
+        id: `non-season-ride-${i}`,
+        seasonSlotIndex: undefined,
+        seasonEventIndex: undefined,
+        updatedAt: Date.now() + i + 10,
+      },
+      mockStorage
+    );
+  }
+  const finalSaved = saveSingleRideEvent(
+    {
+      ...savedClassicRide,
+      id: 'non-season-ride-final',
+      seasonSlotIndex: undefined,
+      seasonEventIndex: undefined,
+      updatedAt: Date.now() + 999,
+    },
+    mockStorage
+  );
+  assert.ok(
+    finalSaved.rides.some((r) => r.id === savedClassicRide.id),
+    'Season-linked mid-race save must be retained ahead of non-season single rides'
+  );
+});
+
 

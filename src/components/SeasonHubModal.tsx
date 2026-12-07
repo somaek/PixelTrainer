@@ -21,13 +21,16 @@ import {
   getSeasonEventTier,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
+  resolveSeasonMidRaceResume,
   SEASON_CALENDAR_SEQUENCE,
 } from '../game/season.ts';
+import type { SavedSingleRideData } from '../game/savedEvents.ts';
 import { soundManager } from '../game/audio.ts';
 
 interface SeasonHubModalProps {
   isOpen: boolean;
   seasonSave: SeasonSaveData | null;
+  savedSingleRides?: ReadonlyArray<SavedSingleRideData>;
   latestEventResultId?: string | null;
   onLaunchNextSeasonEvent: () => void;
   onOpenSeasonSlots: () => void;
@@ -39,6 +42,7 @@ type SeasonHubTab = 'teams' | 'riders' | 'roster' | 'results';
 export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
   isOpen,
   seasonSave,
+  savedSingleRides = [],
   latestEventResultId,
   onLaunchNextSeasonEvent,
   onOpenSeasonSlots,
@@ -101,6 +105,7 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
     seasonSave.calendar[seasonSave.currentEventIndex] ||
     seasonSave.calendar[seasonSave.calendar.length - 1];
   const activeTourSave = seasonSave.activeStageRaceSave;
+  const midRaceResume = resolveSeasonMidRaceResume(seasonSave, savedSingleRides);
   const fatiguedUserRidersCount = userTeamRoster.filter((r) => r.fatigue > 15).length;
   const peakUserFatigue = userTeamRoster.reduce(
     (max, r) => Math.max(max, r.fatigue),
@@ -254,7 +259,11 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
                       </span>
                     ) : isCurrent ? (
                       <span className="text-[#FFD700] font-bold">
-                        {activeTourSave
+                        {midRaceResume?.kind === 'stage-race-mid'
+                          ? `▶ STAGE ${midRaceResume.stageNumber}/${midRaceResume.totalStages} · ${midRaceResume.distanceKm.toFixed(1)}km`
+                          : midRaceResume?.kind === 'classic-mid'
+                          ? `▶ RESUME · ${midRaceResume.distanceKm.toFixed(1)}km`
+                          : activeTourSave
                           ? `▶ STAGE ${activeTourSave.currentStageIndex + 1}/${activeTourSave.tour.stages.length}`
                           : '▶ UP NEXT'}
                       </span>
@@ -350,7 +359,11 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
               }}
               className="px-4 py-2 bg-gradient-to-b from-[#FFD700] via-[#FF8C00] to-[#FF5500] hover:from-[#FFE44D] hover:via-[#FFA01A] hover:to-[#FF6A1A] text-[#121824] font-pixel text-xs font-bold border-2 border-[#070B14] shadow-[3px_3px_0px_#070B14] cursor-pointer"
             >
-              {activeTourSave
+              {midRaceResume?.kind === 'stage-race-mid'
+                ? `▶ RESUME STAGE ${midRaceResume.stageNumber}/${midRaceResume.totalStages} AT ${midRaceResume.distanceKm.toFixed(1)} KM · ${midRaceResume.tourSave.tour.name.toUpperCase()} →`
+                : midRaceResume?.kind === 'classic-mid'
+                ? `▶ RESUME EVENT #${currentEvent.eventIndex + 1} AT ${midRaceResume.distanceKm.toFixed(1)} KM · ${midRaceResume.eventTitle.toUpperCase()} →`
+                : activeTourSave
                 ? `▶ RACE STAGE ${activeTourSave.currentStageIndex + 1}/${activeTourSave.tour.stages.length} · ${activeTourSave.tour.name.toUpperCase()} →`
                 : `🚴 SELECT SQUAD · EVENT #${currentEvent.eventIndex + 1}: ${currentEvent.title.toUpperCase()} →`}
             </button>

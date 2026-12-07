@@ -57,6 +57,7 @@ import {
 } from './stageRace.ts';
 import { SHIPPED_COURSE_ROUTES } from './shippedCourses.ts';
 import { CLASSIC_ROUTE } from './track.ts';
+import type { SavedSingleRideData } from './savedEvents.ts';
 
 export const SEASON_SLOT_COUNT = 3;
 export const SEASON_SLOTS_STORAGE_KEY = 'velopixel_season_slots_v1';
@@ -2949,4 +2950,117 @@ export function countActiveSeasonSlots(slots: SeasonSaveSlots): number {
 
 export function countOccupiedSeasonSlots(slots: SeasonSaveSlots): number {
   return slots.filter((s) => s !== null).length;
+}
+
+export type SeasonMidRaceResumeInfo =
+  | {
+      kind: 'stage-race-mid';
+      tourSave: StageRaceSaveData;
+      stageNumber: number;
+      totalStages: number;
+      stageName: string;
+      distanceKm: number;
+      totalDistanceKm: number;
+      elapsedSeconds: number;
+    }
+  | {
+      kind: 'classic-mid';
+      ride: SavedSingleRideData;
+      eventTitle: string;
+      distanceKm: number;
+      totalDistanceKm: number;
+      elapsedSeconds: number;
+    };
+
+/**
+ * Resolves whether a Season save currently has a resumable mid-race snapshot
+ * (either mid-stage inside an active Stage Race / Grand Tour, or mid-race inside
+ * a one-day Classic / Monument linked via `activeClassicMidRideId` or slot+event match).
+ */
+export function resolveSeasonMidRaceResume(
+  seasonSave: SeasonSaveData | null | undefined,
+  savedSingleRides: ReadonlyArray<SavedSingleRideData> = []
+): SeasonMidRaceResumeInfo | null {
+  if (!seasonSave || seasonSave.status === 'completed') {
+    return null;
+  }
+
+  const tourSave = seasonSave.activeStageRaceSave;
+  if (
+    tourSave &&
+    tourSave.phase === 'mid-stage' &&
+    tourSave.midStageSnapshot &&
+    Array.isArray(tourSave.midStageSnapshot.riders) &&
+    tourSave.midStageSnapshot.riders.length > 0 &&
+    tourSave.currentStageIndex < tourSave.tour.stages.length
+  ) {
+    const stageIdx = Math.max(
+      0,
+      Math.min(tourSave.currentStageIndex, tourSave.tour.stages.length - 1)
+    );
+    const stage = tourSave.tour.stages[stageIdx];
+    const expectedStageNumber = stage?.stageNumber || stageIdx + 1;
+    if (tourSave.midStageSnapshot.stageNumber === expectedStageNumber) {
+      const focusedId = tourSave.focusedRiderId || tourSave.playerRiderId;
+      const playerSnap =
+        tourSave.midStageSnapshot.riders.find((r) => r.id === focusedId) ||
+        tourSave.midStageSnapshot.riders[0];
+      return {
+        kind: 'stage-race-mid',
+        tourSave,
+        stageNumber: expectedStageNumber,
+        totalStages: tourSave.tour.stages.length,
+        stageName: stage?.name || `Stage ${expectedStageNumber}`,
+        distanceKm: Math.round(((playerSnap?.distance ?? 0) / 1000) * 10) / 10,
+        totalDistanceKm: stage?.route?.totalDistanceKm ?? 0,
+        elapsedSeconds: tourSave.midStageSnapshot.elapsedSeconds ?? 0,
+      };
+    }
+  }
+
+  const currentEvent =
+    seasonSave.calendar[
+      Math.min(seasonSave.currentEventIndex, seasonSave.calendar.length - 1)
+    ];
+  if (
+    !tourSave &&
+    currentEvent &&
+    (currentEvent.slotType === 'classic' || currentEvent.slotType === 'monument')
+  ) {
+    const matchedById = seasonSave.activeClassicMidRideId
+      ? savedSingleRides.find((r) => r.id === seasonSave.activeClassicMidRideId)
+      : undefined;
+    const matchedBySlot = savedSingleRides.find(
+      (r) =>
+        r.kind === 'single-race' &&
+        r.seasonSlotIndex === seasonSave.slotIndex &&
+        r.seasonEventIndex === seasonSave.currentEventIndex
+    );
+    const matchedRide = matchedById || matchedBySlot;
+    if (
+      matchedRide &&
+      matchedRide.snapshot &&
+      Array.isArray(matchedRide.snapshot.riders) &&
+      matchedRide.snapshot.riders.length > 0 &&
+      (matchedRide.seasonEventIndex === undefined ||
+        matchedRide.seasonEventIndex === seasonSave.currentEventIndex)
+    ) {
+      const playerDef =
+        matchedRide.lockedRoster.find((r) => r.isPlayer) || matchedRide.lockedRoster[0];
+      const playerSnap =
+        matchedRide.snapshot.riders.find(
+          (r) => r.id === (playerDef?.id || matchedRide.playerRiderId)
+        ) || matchedRide.snapshot.riders[0];
+      return {
+        kind: 'classic-mid',
+        ride: matchedRide,
+        eventTitle: currentEvent.title || matchedRide.route.name,
+        distanceKm: Math.round(((playerSnap?.distance ?? 0) / 1000) * 10) / 10,
+        totalDistanceKm: matchedRide.route.totalDistanceKm,
+        elapsedSeconds: matchedRide.snapshot.elapsedSeconds ?? 0,
+      };
+    }
+  }
+
+  return null;
 }
