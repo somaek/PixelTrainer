@@ -123,6 +123,29 @@ export function getRemainingBannerPointsPlaces(
   return Math.max(0, totalPlaces - crossedCount);
 }
 
+function startBannerContestSprint(rider: RiderState, banner: CourseBanner): void {
+  rider.contestingBannerId = banner.id;
+  rider.contestingBannerDistanceMeters = banner.distanceKm * 1000;
+  rider.contestingBannerType = banner.type;
+  rider.postBannerDriftRemainingSec = undefined;
+}
+
+function clearBannerContestSprint(rider: RiderState): void {
+  rider.contestingBannerId = undefined;
+  rider.contestingBannerDistanceMeters = undefined;
+  rider.contestingBannerType = undefined;
+}
+
+export function isNonBreakawayBannerContestSprint(
+  rider: Pick<RiderState, 'contestingBannerId' | 'stageJob' | 'playerOrderedBreakaway'>
+): boolean {
+  return Boolean(
+    rider.contestingBannerId &&
+      rider.stageJob !== 'breakaway' &&
+      !rider.playerOrderedBreakaway
+  );
+}
+
 /**
  * Computes the progressive attack likelihood multiplier based on race progress:
  * - 0% to 10%: Very low (~0.10x to 0.18x)
@@ -662,7 +685,7 @@ export function triggerTacticalAttackResponse(
   totalDistanceKm?: number
 ): AttackReactionResult {
   const attacker = allRiders.find((r) => r.id === attackerId);
-  if (!attacker || attacker.attackReactionTargetId) {
+  if (!attacker || attacker.attackReactionTargetId || isNonBreakawayBannerContestSprint(attacker)) {
     return { isDangerous: false, reactingRiderIds: [], reactingRiderNames: [] };
   }
 
@@ -1099,9 +1122,13 @@ export function evaluateGroupAttackPasses(
       ? getDesignatedControllingPacerIdsForGroup(group, allRiders, groups)
       : new Set<string>();
 
-    // Only PRIMARY attackers trigger pass evaluations; riders jumping in response do NOT trigger chain waves.
+    // Only PRIMARY attackers trigger pass evaluations; riders jumping in response or sprinting solely for a banner do NOT trigger breakaway chase chains.
     const primaryAttackers = groupRiders.filter(
-      (a) => a.targetRole === 'attack' && !a.attackReactionTargetId && !a.isBonked
+      (a) =>
+        a.targetRole === 'attack' &&
+        !a.attackReactionTargetId &&
+        !a.isBonked &&
+        !isNonBreakawayBannerContestSprint(a)
     );
 
     for (const attacker of primaryAttackers) {
@@ -1833,6 +1860,9 @@ export function updateAiRiderDecisions(
     hasExplicitPlayerTeamOrder
   );
 
+  if (decision.role !== 'attack') {
+    clearBannerContestSprint(rider);
+  }
   if (
     decision.role !== 'attack' &&
     decision.role !== 'bridge' &&
@@ -1907,6 +1937,7 @@ export function updateAiRiderDecisions(
     if (decision.role === 'attack' || decision.role === 'bridge' || decision.role === 'follow-attack') {
       rider.chaseCommitTimer = 0;
       rider.attackCommitTimer = 0;
+      clearBannerContestSprint(rider);
       if (isSolo) {
         decision.role = 'recover';
         decision.posture = 'hoods';
@@ -1950,16 +1981,12 @@ export function updateAiRiderDecisions(
   return decision;
 }
 
-function isUnder200mContestingBannerOrFinish(
+function findUnder200mContestedBanner(
   rider: RiderState,
-  distToGoMeters: number,
   routeBanners: CourseBanner[],
   allRiders: RiderState[],
   isSprinterPhenotype: boolean
-): boolean {
-  if (distToGoMeters <= 200) {
-    return true;
-  }
+): CourseBanner | undefined {
   const nextSprint = routeBanners.find(
     (b) => b.type === 'sprint' && b.distanceKm * 1000 > rider.distance && b.distanceKm * 1000 - rider.distance <= 200
   );
@@ -1969,7 +1996,7 @@ function isUnder200mContestingBannerOrFinish(
       rider.stageJob === 'protect-sprint' ||
       rider.teamTarget === 'sprint' ||
       isSprinterPhenotype;
-    if (wantsSprint) return true;
+    if (wantsSprint) return nextSprint;
   }
   const nextKom = routeBanners.find(
     (b) => b.type === 'kom' && b.distanceKm * 1000 > rider.distance && b.distanceKm * 1000 - rider.distance <= 200
@@ -1981,9 +2008,22 @@ function isUnder200mContestingBannerOrFinish(
       rider.teamTarget === 'kom' ||
       hasPhenotype(rider, 'climber') ||
       rider.archetype === 'climber';
-    if (wantsKom) return true;
+    if (wantsKom) return nextKom;
   }
-  return false;
+  return undefined;
+}
+
+function isUnder200mContestingBannerOrFinish(
+  rider: RiderState,
+  distToGoMeters: number,
+  routeBanners: CourseBanner[],
+  allRiders: RiderState[],
+  isSprinterPhenotype: boolean
+): boolean {
+  if (distToGoMeters <= 200) {
+    return true;
+  }
+  return findUnder200mContestedBanner(rider, routeBanners, allRiders, isSprinterPhenotype) !== undefined;
 }
 
 function computeAiDecision(
@@ -2116,6 +2156,188 @@ function computeAiDecision(
     !sameGroupLeaderForAttackDefer &&
     myGroupIdxForAttack === 0 &&
     (isSoloNow || (rider.targetRole === 'attack' && (!myGroup || myGroup.riderIds.length <= 2) && gapOffFront >= 12));
+
+  const routeBannersEarly = upcomingBanners ?? activeRoute?.banners ?? [];
+
+  // Post-banner sit-up drift:
+  // When a non-breakaway rider has just crossed an intermediate Sprint or KOM banner and opened a gap ahead
+  // of their group, they sit up on the hoods at ~58% CP until reabsorbed by the group behind.
+  if (rider.postBannerDriftRemainingSec !== undefined && rider.postBannerDriftRemainingSec > 0) {
+    rider.postBannerDriftRemainingSec = Math.max(0, rider.postBannerDriftRemainingSec - dtSeconds);
+    const hasBreakawayIntentNow =
+      rider.stageJob === 'breakaway' ||
+      Boolean(rider.playerOrderedBreakaway) ||
+      (Boolean(rider.isUserTeam) && playerTeamOrder === 'break');
+    const isReabsorbedInPack =
+      !isSoloNow &&
+      Boolean(
+        myGroup &&
+          myGroup.riderIds.length >= 2 &&
+          (rider.distance <= myGroup.leadDistance - 1.0 || gapOffFront <= 2.5)
+      );
+    const noTrailingGroupInSight =
+      closestBehindDistance === -Infinity || rider.distance - closestBehindDistance > 85.0;
+
+    if (
+      hasBreakawayIntentNow ||
+      isReabsorbedInPack ||
+      noTrailingGroupInSight ||
+      rider.postBannerDriftRemainingSec <= 0 ||
+      distToGoMeters <= 1500
+    ) {
+      rider.postBannerDriftRemainingSec = undefined;
+    } else {
+      rider.roleCooldown = 12.0;
+      const isDescent = (rider.currentGradient || 0) < -0.015;
+      return {
+        targetPower: isDescent ? 0 : Math.round(rider.criticalPower * 0.58),
+        posture: 'hoods',
+        role: isSoloNow ? 'recover' : 'draft',
+      };
+    }
+  }
+
+  // Active intermediate Sprint / KOM banner contest resolution:
+  // Keeps the rider sprinting all the way to the banner line while points remain, and immediately
+  // sits them up upon crossing the banner (or once all points are claimed) to drift back into their group
+  // UNLESS they are already in an established breakaway group or assigned a breakaway job/order.
+  if (rider.contestingBannerDistanceMeters !== undefined && distanceKm < totalDistanceKm - 0.5) {
+    const bannerMeters = rider.contestingBannerDistanceMeters;
+    const bannerType = rider.contestingBannerType ?? 'sprint';
+    const contestedBanner =
+      (rider.contestingBannerId
+        ? routeBannersEarly.find((b) => b.id === rider.contestingBannerId)
+        : undefined) ?? {
+        id: rider.contestingBannerId ?? 'contested-banner',
+        name: 'Banner',
+        type: bannerType,
+        distanceKm: bannerMeters / 1000,
+      };
+    const distToBannerM = bannerMeters - rider.distance;
+    const bannerPointsRemain = getRemainingBannerPointsPlaces(contestedBanner, allRiders) > 0;
+
+    if (
+      distToBannerM > 0 &&
+      distToBannerM <= 450 &&
+      bannerPointsRemain &&
+      !rider.isBonked &&
+      wPrimeRatio >= 0.08 &&
+      !sameGroupLeaderForAttackDefer
+    ) {
+      const bannerSprintWatts =
+        bannerType === 'kom'
+          ? Math.min(rider.maxSprintPower, Math.round(rider.criticalPower * 1.48))
+          : calculateSprintPower(rider);
+      return {
+        targetPower: bannerSprintWatts,
+        posture: 'standing',
+        role: 'attack',
+        triggerEmoji: bannerType === 'kom' ? '🔴' : '🟢',
+      };
+    }
+
+    // Banner line crossed (or all points at the banner were just claimed, or rider ran out of W'):
+    clearBannerContestSprint(rider);
+    rider.attackCommitTimer = 0;
+    rider.attackCooldown = Math.max(rider.attackCooldown ?? 0, 25.0);
+
+    const hasBreakawayJobOrOrder =
+      rider.stageJob === 'breakaway' ||
+      Boolean(rider.playerOrderedBreakaway) ||
+      (Boolean(rider.isUserTeam) && playerTeamOrder === 'break');
+
+    let myGroupTailDist = rider.distance;
+    if (myGroup && myGroupIdxGlobal !== -1) {
+      const gRiders = lookup.groupRidersByIdx[myGroupIdxGlobal];
+      for (let i = 0; i < gRiders.length; i++) {
+        if (gRiders[i].distance < myGroupTailDist) {
+          myGroupTailDist = gRiders[i].distance;
+        }
+      }
+    }
+    const trailingGroupLeadDist =
+      myGroupIdxGlobal === 0 && groups.length >= 2 ? groups[1].leadDistance : -Infinity;
+    const establishedBreakSeparationM =
+      trailingGroupLeadDist !== -Infinity ? myGroupTailDist - trailingGroupLeadDist : 0;
+    const isInEstablishedBreakawayGroup =
+      myGroupIdxGlobal === 0 &&
+      groups.length >= 2 &&
+      Boolean(
+        myGroup &&
+          ((myGroup.riderIds.length >= 2 &&
+            myGroup.riderIds.length <= 8 &&
+            establishedBreakSeparationM >= 18.0) ||
+            (myGroup.riderIds.length === 1 && establishedBreakSeparationM >= 45.0))
+      );
+
+    const stageProfileForBanner = analyzeStageProfile(activeRoute, routeBannersEarly);
+    const isGcMoveOnBiggestClimb =
+      bannerType === 'kom' &&
+      rider.stageJob === 'gain-gc' &&
+      Boolean(
+        stageProfileForBanner.biggestClimbSectorId &&
+          sector.id === stageProfileForBanner.biggestClimbSectorId
+      );
+
+    if (hasBreakawayJobOrOrder || isInEstablishedBreakawayGroup || isGcMoveOnBiggestClimb) {
+      if (isGcMoveOnBiggestClimb) {
+        return {
+          targetPower: Math.round(rider.criticalPower * 1.04),
+          posture: rider.currentGradient > 0.06 ? 'standing' : 'hoods',
+          role: 'pull',
+          triggerEmoji: '🟡',
+        };
+      }
+      if (
+        myGroup &&
+        myGroup.riderIds.length >= 2 &&
+        myGroup.riderIds.length <= 8 &&
+        (myGroupIdxGlobal === 0 || hasBreakawayJobOrOrder)
+      ) {
+        const breakPull = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+        return {
+          targetPower: breakPull.calculatedWatts,
+          posture: rider.pacelinePhase === 'pulling' ? 'drops' : 'hoods',
+          role: 'pull',
+          triggerEmoji: '🔥',
+        };
+      }
+      if (hasBreakawayJobOrOrder && wPrimeRatio >= 0.30) {
+        return {
+          targetPower: Math.round(rider.criticalPower * 1.08),
+          posture: 'drops',
+          role: 'pull',
+          triggerEmoji: '🔥',
+          speech: 'Pressing on into the breakaway!',
+        };
+      }
+    }
+
+    // Default post-banner behavior: sit up and drift back into the group!
+    rider.roleCooldown = 14.0;
+    const needsDriftBackToGroup =
+      (isSoloNow && closestBehindDistance !== -Infinity && rider.distance - closestBehindDistance <= 85.0) ||
+      gapOffFront > 2.5;
+
+    if (needsDriftBackToGroup) {
+      rider.postBannerDriftRemainingSec = 12.0;
+      const isDescent = (rider.currentGradient || 0) < -0.015;
+      return {
+        targetPower: isDescent ? 0 : Math.round(rider.criticalPower * 0.58),
+        posture: 'hoods',
+        role: isSoloNow ? 'recover' : 'draft',
+        speech: 'Sitting up after the banner!',
+      };
+    }
+
+    const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+    return {
+      targetPower: Math.min(draftEval.calculatedWatts, Math.round(rider.criticalPower * 0.90)),
+      posture: 'hoods',
+      role: 'draft',
+      speech: 'Sitting up after the banner!',
+    };
+  }
 
   // Active attack persistence:
   // Riders who launch at >= 60% W' commit down to ~22% W' (or ~10% W' for Command 4 breakaway launches, deeper inside final 1.5km) before backing off.
@@ -2483,6 +2705,15 @@ function computeAiDecision(
       !(sameGroupLeaderToDeferTo && distToGoMeters <= 1200) &&
       !isGroup2BehindGroup1Leader
     ) {
+      const under200mBanner =
+        distToGoMeters > 200
+          ? findUnder200mContestedBanner(rider, routeBanners, allRiders, isSprinterPhenotype)
+          : undefined;
+      if (under200mBanner) {
+        startBannerContestSprint(rider, under200mBanner);
+      } else {
+        clearBannerContestSprint(rider);
+      }
       rider.attackReactionTargetId = undefined;
       rider.followTargetId = null;
       rider.chaseCommitTimer = 0;
@@ -2556,6 +2787,15 @@ function computeAiDecision(
 
     if (canChooseAttack) {
       if (isUnder200mContesting) {
+        const under200mBanner =
+          distToGoMeters > 200
+            ? findUnder200mContestedBanner(rider, routeBanners, allRiders, isSprinterPhenotype)
+            : undefined;
+        if (under200mBanner) {
+          startBannerContestSprint(rider, under200mBanner);
+        } else {
+          clearBannerContestSprint(rider);
+        }
         rider.attackCooldown = 30.0;
         rider.attackCommitTimer = 4.0;
         return {
@@ -3322,7 +3562,7 @@ function computeAiDecision(
       !hasActiveGroupPassTracking
         ? myGroupRiders.find((other) => {
             if (other.team === rider.team || other.targetRole !== 'attack') return false;
-            if (other.attackReactionTargetId) return false;
+            if (other.attackReactionTargetId || isNonBreakawayBannerContestSprint(other)) return false;
             if (isTeamFirstQuarterRestricted && !isTopTenRatedInField(other, allRiders)) return false;
             return true;
           })
@@ -4096,6 +4336,60 @@ function computeAiDecision(
 
     // JOB 2: 'breakaway' (seek breakaways after rollout, work hard in small lead escapes)
     if (rider.stageJob === 'breakaway') {
+      if (rider.teamTarget === 'sprint') {
+        const nextSprint = findNextUpcomingBanner(routeBanners, 'sprint', rider.distance);
+        if (nextSprint) {
+          const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
+          const pointsRemain = getRemainingBannerPointsPlaces(nextSprint, allRiders) > 0;
+          if (pointsRemain && distToSprint <= 340 && wPrimeRatio >= 0.30 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+            startBannerContestSprint(rider, nextSprint);
+            rider.attackCooldown = 30.0;
+            rider.attackCommitTimer = 4.0;
+            return {
+              targetPower: calculateSprintPower(rider),
+              posture: 'standing',
+              role: 'attack',
+              triggerEmoji: '🟢',
+              speech: 'Sprinting from the breakaway!',
+            };
+          }
+          if (pointsRemain && distToSprint <= 720 && wPrimeRatio >= 0.25) {
+            return {
+              targetPower: Math.round(rider.criticalPower * 1.14),
+              posture: 'drops',
+              role: 'pull',
+              triggerEmoji: '🟢',
+            };
+          }
+        }
+      } else if (rider.teamTarget === 'kom') {
+        const nextKom = findNextUpcomingBanner(routeBanners, 'kom', rider.distance);
+        if (nextKom) {
+          const distToKom = nextKom.distanceKm * 1000 - rider.distance;
+          const pointsRemain = getRemainingBannerPointsPlaces(nextKom, allRiders) > 0;
+          if (pointsRemain && distToKom <= 380 && wPrimeRatio >= 0.30 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+            startBannerContestSprint(rider, nextKom);
+            rider.attackCooldown = 35.0;
+            rider.attackCommitTimer = 4.0;
+            return {
+              targetPower: Math.min(rider.maxSprintPower, Math.round(rider.criticalPower * 1.48)),
+              posture: 'standing',
+              role: 'attack',
+              triggerEmoji: '🔴',
+              speech: 'Sprinting for KOM points from breakaway!',
+            };
+          }
+          if (pointsRemain && distToKom <= 950 && wPrimeRatio >= 0.25) {
+            return {
+              targetPower: Math.round(rider.criticalPower * 1.15),
+              posture: rider.currentGradient > 0.05 ? 'standing' : 'drops',
+              role: 'pull',
+              triggerEmoji: '🔴',
+            };
+          }
+        }
+      }
+
       const rolloutKm = Math.min(2.5, totalDistanceKm * 0.05);
       const breakAlreadyEstablishedUpRoad =
         groups.length >= 2 &&
@@ -4678,7 +4972,7 @@ function computeAiDecision(
     !hasActiveGroupPassTracking && !isEarlyRace && teamAllowsGroupBridge && riderRespondsInTeamPeloton
       ? allRiders.find((r) => {
           if (r.id === rider.id || (r.team && r.team === rider.team)) return false;
-          if (r.attackReactionTargetId) return false;
+          if (r.attackReactionTargetId || isNonBreakawayBannerContestSprint(r)) return false;
           if (r.distance < rider.distance || r.distance - rider.distance > 50.0) return false;
           if (r.targetRole !== 'attack' && r.power <= r.criticalPower * 1.35) return false;
           if (isTeamFirstQuarterRestricted && !isTopTenRatedInField(r, allRiders)) return false;
@@ -4833,6 +5127,7 @@ function computeAiDecision(
         const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
         const pointsRemain = getRemainingBannerPointsPlaces(nextSprint, allRiders) > 0;
         if (pointsRemain && distToSprint <= 340 && wPrimeRatio >= 0.30 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+          startBannerContestSprint(rider, nextSprint);
           rider.attackCooldown = 30.0;
           rider.attackCommitTimer = 4.0;
           return {
@@ -4858,6 +5153,7 @@ function computeAiDecision(
         const distToKom = nextKom.distanceKm * 1000 - rider.distance;
         const pointsRemain = getRemainingBannerPointsPlaces(nextKom, allRiders) > 0;
         if (pointsRemain && distToKom <= 380 && wPrimeRatio >= 0.30 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+          startBannerContestSprint(rider, nextKom);
           rider.attackCooldown = 35.0;
           rider.attackCommitTimer = 4.0;
           return {
@@ -4982,7 +5278,7 @@ function computeAiDecision(
       // Check marked direct standing rivals up the road or surging inside group
       const markedThreatAhead = allRiders.find((other) => {
         if (!isMarkedRivalForJob(rider, other)) return false;
-        if (other.attackReactionTargetId) return false;
+        if (other.attackReactionTargetId || isNonBreakawayBannerContestSprint(other)) return false;
         if (isTeamFirstQuarterRestricted && !isTopTenRatedInField(other, allRiders)) return false;
         const gIdx = lookup.groupIdxByRiderId.get(other.id) ?? -1;
         const gap = other.distance - rider.distance;
@@ -5037,7 +5333,9 @@ function computeAiDecision(
           const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
           const pointsRemain = getRemainingBannerPointsPlaces(nextSprint, allRiders) > 0;
           if (pointsRemain && distToSprint <= 320 && wPrimeRatio >= 0.38 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+            startBannerContestSprint(rider, nextSprint);
             rider.attackCooldown = 35.0;
+            rider.attackCommitTimer = 4.0;
             return {
               targetPower: calculateSprintPower(rider),
               posture: 'standing',
@@ -5061,7 +5359,9 @@ function computeAiDecision(
           const distToKom = nextKom.distanceKm * 1000 - rider.distance;
           const pointsRemain = getRemainingBannerPointsPlaces(nextKom, allRiders) > 0;
           if (pointsRemain && distToKom <= 360 && wPrimeRatio >= 0.40 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+            startBannerContestSprint(rider, nextKom);
             rider.attackCooldown = 35.0;
+            rider.attackCommitTimer = 4.0;
             return {
               targetPower: Math.min(rider.maxSprintPower, Math.round(rider.criticalPower * 1.48)),
               posture: 'standing',
@@ -5217,6 +5517,7 @@ function computeAiDecision(
         const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
         const pointsRemain = getRemainingBannerPointsPlaces(nextSprint, allRiders) > 0;
         if (pointsRemain && distToSprint <= 340 && wPrimeRatio >= 0.35 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+          startBannerContestSprint(rider, nextSprint);
           rider.attackCooldown = 30.0;
           rider.attackCommitTimer = 4.0;
           return {
@@ -5272,6 +5573,7 @@ function computeAiDecision(
         const distToKom = nextKom.distanceKm * 1000 - rider.distance;
         const pointsRemain = getRemainingBannerPointsPlaces(nextKom, allRiders) > 0;
         if (pointsRemain && distToKom <= 380 && wPrimeRatio >= 0.38 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+          startBannerContestSprint(rider, nextKom);
           rider.attackCooldown = 35.0;
           rider.attackCommitTimer = 4.0;
           return {
@@ -5641,7 +5943,9 @@ function computeAiDecision(
       if (nextKom) {
         const distToKom = nextKom.distanceKm * 1000 - rider.distance;
         if (distToKom <= 350 && wPrimeRatio >= 0.45 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+          startBannerContestSprint(rider, nextKom);
           rider.attackCooldown = 40.0;
+          rider.attackCommitTimer = 4.0;
           return {
             targetPower: Math.min(rider.maxSprintPower, Math.round(rider.criticalPower * 1.48)),
             posture: 'standing',
@@ -5668,7 +5972,9 @@ function computeAiDecision(
       if (nextSprint) {
         const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
         if (distToSprint <= 300 && wPrimeRatio >= 0.40 && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+          startBannerContestSprint(rider, nextSprint);
           rider.attackCooldown = 40.0;
+          rider.attackCommitTimer = 4.0;
           return {
             targetPower: calculateSprintPower(rider),
             posture: 'standing',

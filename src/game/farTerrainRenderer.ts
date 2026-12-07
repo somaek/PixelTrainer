@@ -29,10 +29,10 @@ export const HORIZON_Y_RATIO = 0.49;
 
 /**
  * Cohesive palette blend ratio:
- * 30% smoothly averaged regional satellite tint + 70% active biome palette from `scenerySelector.ts`.
+ * 25% smoothly averaged regional satellite tint + 75% active biome palette from `scenerySelector.ts`.
  */
-export const SATELLITE_PALETTE_WEIGHT = 0.30;
-export const BIOME_PALETTE_WEIGHT = 0.70;
+export const SATELLITE_PALETTE_WEIGHT = 0.25;
+export const BIOME_PALETTE_WEIGHT = 0.75;
 
 /**
  * Outer edge mirror span in meters (~2 km) if an extreme ultrawide viewport ever reaches
@@ -52,12 +52,12 @@ export const FAR_BAND_SCROLL_RATES: readonly [number, number, number] = [
 ];
 
 /**
- * Atmospheric perspective blend ratios toward the active sky horizon color
- * ordered farthest -> nearest: [28 km (~55%), 14 km (~35%), 6 km (~18%)].
+ * Airy 3-tier atmospheric perspective blend ratios toward the luminous horizon mist color
+ * ordered farthest -> nearest: [28 km (~60%), 14 km (~36%), 6 km (~18%)].
  */
 export const FAR_BAND_HAZE_RATIOS: readonly [number, number, number] = [
-  0.55,
-  0.35,
+  0.60,
+  0.36,
   0.18,
 ];
 
@@ -180,6 +180,34 @@ export interface BandPolygonPalette {
   valleyMistUpperHex: string;
   /** Step 2 (deeper horizon blend) of the 2-step bottom range-separation valley mist (14 km & 28 km bands) */
   valleyMistLowerHex: string;
+  /** Pre-formatted transparent rgba(..., 0) string for the top of the luminous valley mist veil */
+  valleyMistZeroRgba: string;
+  /** Pre-formatted rgba(...) string for the mid-slope valley mist overlay stop (zero per-frame string allocation) */
+  valleyMistMidRgba: string;
+  /** Pre-formatted rgba(...) string for the bottom valley mist overlay stop (zero per-frame string allocation) */
+  valleyMistBottomRgba: string;
+  /** Pre-formatted rgba(...) strings for the broad outer sunlit wash vertical gradient */
+  litWashTopRgba: string;
+  litWashMidRgba: string;
+  litWashZeroRgba: string;
+  /** Pre-formatted rgba(...) strings for the nested branching ridge-spine core vertical gradient */
+  spineWashTopRgba: string;
+  spineWashMidRgba: string;
+  spineWashZeroRgba: string;
+  /** Pre-formatted rgba(...) strings for the soft folded valley-hollow shadow wash vertical gradient */
+  cragShadowTopRgba: string;
+  cragShadowZeroRgba: string;
+  /** Pre-formatted rgba(...) strings for the 6 km crest-anchored woodland shadow wash vertical gradient */
+  woodlandWashTopRgba: string;
+  woodlandWashZeroRgba: string;
+  /** Pre-formatted rgba(...) strings for feathered summit sunlit snow/light striations */
+  snowLitTopRgba: string;
+  snowLitMidRgba: string;
+  snowLitBotRgba: string;
+  /** Pre-formatted rgba(...) strings for feathered summit leeward shaded snow striations */
+  snowShadeTopRgba: string;
+  snowShadeMidRgba: string;
+  snowShadeBotRgba: string;
   /** Crisp 1px sunlit left-slope crest rim highlight */
   rimHighlightHex: string;
   /** High-peak sunlit snow/rock crown tone (soft warm off-white tinted ~25%+ toward sky haze) */
@@ -196,15 +224,23 @@ export interface BandPolygonPalette {
   lakeDeepBottomHex: string;
   /** Crisp 1px pale shoreline/reflection highlight along the horizontal top edge (`lakeY`) */
   lakeShorelineHighlightHex: string;
+  /** Precomputed horizon top hex for the sea/ocean vertical gradient */
+  seaHorizonTopHex: string;
+  /** Precomputed mid-depth hex for the sea/ocean vertical gradient */
+  seaMidHex: string;
+  /** Precomputed deep bottom hex for the sea/ocean vertical gradient */
+  seaDeepBottomHex: string;
+  /** Precomputed 1px wave shimmer highlight hex for the sea/ocean backdrop */
+  seaShimmerHighlightHex: string;
   /** Desaturated atmospheric horizon haze RGB used on mountain bands (~60% toward neutral light grey) */
   mountainHazeRgb: RgbTuple;
   /** Numeric RGB of the shadow top tone (exposed for unit tests) */
   shadowTopRgb: RgbTuple;
   /** Numeric RGB of the lit facet tone (exposed for unit tests) */
   litFacetRgb: RgbTuple;
-  /** Pre-harmonized 5-bit hex colors at each fixed world-space color stop for the upper/mid mountain body */
+  /** Smooth 8-bit hex colors at each fixed world-space color stop for the upper/mid mountain body */
   colorStopTopHexes?: ReadonlyArray<string>;
-  /** Pre-harmonized 5-bit hex colors at each fixed world-space color stop for the lower-slope contour body */
+  /** Smooth 8-bit hex colors at each fixed world-space color stop for the lower-slope contour body */
   colorStopLowerHexes?: ReadonlyArray<string>;
 }
 
@@ -245,12 +281,6 @@ export interface PrecomputedPolygon {
   points: ReadonlyArray<{ worldX: number; relY: number }>;
 }
 
-export interface PrecomputedWaterSpan {
-  startWorldX: number;
-  endWorldX: number;
-  relY: number;
-}
-
 export interface PrecomputedLakeShimmerDash {
   /** Exact integer logical X coordinate in band world-space */
   worldX: number;
@@ -258,6 +288,21 @@ export interface PrecomputedLakeShimmerDash {
   widthPx: number;
   /** Normalized vertical depth fraction [0..1] between `lakeY` and bottom of far viewport */
   depthFrac: number;
+}
+
+export interface PrecomputedWaterSpan {
+  /** Padded left worldX (~2 sample steps beneath tapered left headland) */
+  startWorldX: number;
+  /** Padded right worldX (~2 sample steps beneath tapered right headland) */
+  endWorldX: number;
+  /** Exact integer logical Y coordinate of the flat sea surface relative to `bandHorizonY = 0` */
+  relY: number;
+  /** Unpadded left worldX of the first contiguous sea water vertex */
+  rawStartWorldX?: number;
+  /** Unpadded right worldX of the last contiguous sea water vertex */
+  rawEndWorldX?: number;
+  /** Precomputed 2-4 sparse horizontal 1px world-locked shimmer dashes */
+  shimmerDashes?: ReadonlyArray<PrecomputedLakeShimmerDash>;
 }
 
 export interface LakeSpan {
@@ -291,6 +336,8 @@ export interface PrecomputedBand {
   metersPerLogicalPx: number;
   worldOriginDistM: number;
   referenceElevM: number;
+  /** Static global minimum `relY` across the entire band (eliminates vertical lurching as peaks enter/exit viewport) */
+  bandMinRelTopY: number;
   /** True ONLY when this band contains a genuine contiguous Sea stretch (`>= 4` consecutive sea samples `<= 20m`) */
   hasContiguousSea: boolean;
   /** Stable regional satellite tint averaged ONCE across the entire profile band (excluding all sea & lake water) */
@@ -307,8 +354,10 @@ export interface PrecomputedBand {
   slopeShadowCreases: ReadonlyArray<PrecomputedPolygon>;
   /** Faint tapered curved highlight ribs angling 40°-55° down shadowed faces on 6 km & 14 km bands */
   slopeHighlightRibs: ReadonlyArray<PrecomputedPolygon>;
-  /** Irregular elongated canopy shadow pockets tucked in the upper third beneath the 6 km treeline crest */
+  /** Retained as an empty array for type/test compatibility (floating crest pockets removed) */
   canopyCrestPockets: ReadonlyArray<PrecomputedPolygon>;
+  /** Wide (45-110px), soft crest-anchored woodland shadow bands starting directly AT the 6 km ridge relY and draping 8-16px down */
+  woodlandCrestBands?: ReadonlyArray<PrecomputedPolygon>;
   /** High-peak sunlit snow/rock accent polygons split cleanly along the mountain's central lighting ridge spur */
   snowCaps: ReadonlyArray<PrecomputedPolygon>;
   /** High-peak shaded leeward snow/rock accent polygons with 2-3 tapered diagonal couloir gullies */
@@ -340,6 +389,18 @@ let offscreenCanvas: HTMLCanvasElement | null = null;
 let offscreenCtx: CanvasRenderingContext2D | null = null;
 let offscreenW = 0;
 let offscreenH = 0;
+
+// Offscreen frame dirty-check cache (skips redraw when integer scroll/vertical offsets & theme/sky match)
+let lastRenderedFarTerrain: FarTerrainProfile | null = null;
+let lastRenderedThemeKey = '';
+let lastRenderedSkyHex = '';
+let lastRenderedOffW = 0;
+let lastRenderedOffH = 0;
+let lastRenderedBandHorizonY = 0;
+let lastRenderedSkirtBottomY = 0;
+let lastRenderedBandCount = 0;
+const lastRenderedScrollOffsetsPx = [NaN, NaN, NaN];
+const lastRenderedVerticalOffsetsPx = [NaN, NaN, NaN];
 
 // Fast parsed hex color cache
 const hexRgbCache = new Map<string, RgbTuple>();
@@ -965,8 +1026,8 @@ export function despeckleAndTaperCoastalBand(
   //     across the ~2-sample padded overlap so the flat lake surface tucks seamlessly underneath)
   const lakeTaperSpanSamples = 3;
   const stepScale = stepM / 250;
-  // Minimum & maximum elevation rise per sample step to produce 20°–35° screen-space shoreline slopes
-  const minShoreRisePerStepM = 46 * stepScale;
+  // Gentle low shoreline bank floor (~6m * d above lakeElevM) so flat valley lakes never sprout artificial hills
+  const minShoreRisePerStepM = 6 * stepScale;
   const maxShoreRisePerStepM = 122 * stepScale;
 
   for (let lIdx = 0; lIdx < detectedLakes.length; lIdx++) {
@@ -1145,14 +1206,31 @@ export function computeWindowRegionalSatelliteTint(
   return { avgRgb, avgLuma };
 }
 
+const NEUTRAL_WARM_ROCK_GREY: RgbTuple = { r: 126, g: 124, b: 118 };
+
 /**
- * Desaturates the atmospheric horizon haze color used on mountain bands by pulling the active
- * sky horizon color ~60% toward neutral light grey:
- * - Slightly cool slate-grey for `alpine`, `alpine-foothills`, `nordic`, `mediterranean`
- * - Slightly warm stone-grey for `arid`, `tuscany`, `desert`, `front-range`
- * - Neutral sage-grey for temperate countryside biomes
- * This keeps distant peaks reading as muted slate/sage mountains—clearly distinct from the
- * richer blue of inland lakes and seas below them.
+ * Neutralizes any excess atmospheric blue cast in raw Esri satellite land samples so shaded
+ * valley tiles never inject water-blue/cyan into mountain ridge colors.
+ */
+function neutralizeSatelliteLandBlueCast(sat: RgbTuple): RgbTuple {
+  const maxRg = Math.max(sat.r, sat.g);
+  if (sat.b <= maxRg) {
+    return sat;
+  }
+  return {
+    r: sat.r,
+    g: sat.g,
+    b: maxRg,
+  };
+}
+
+/**
+ * Desaturates the atmospheric horizon haze color used on mountain bands via true RGB
+ * desaturation toward luminance (82% toward neutral light mist `{ r: luma, g: luma, b: luma }`
+ * blended lightly with bright mist ~195 so low sky-red is lifted up to match green/blue):
+ * - Slightly warm stone-grey (`r + 4, g + 2, b - 4`) for `arid`, `tuscany`, `desert`, `front-range`
+ * - Neutral mist (`r + 0, g + 1, b + 0`) for temperate, `mediterranean`, and `east-asia` biomes
+ * - Very light cool grey (`r - 2, g + 0, b + 3`) for `alpine`, `alpine-foothills`, and `nordic`
  */
 export function computeDesaturatedMountainHazeRgb(
   rawHorizonRgb: RgbTuple,
@@ -1160,71 +1238,79 @@ export function computeDesaturatedMountainHazeRgb(
 ): RgbTuple {
   const luma =
     0.299 * rawHorizonRgb.r + 0.587 * rawHorizonRgb.g + 0.114 * rawHorizonRgb.b;
-  const greyBase = luma * 0.90 + 198 * 0.10;
+  const mistLuma = luma * 0.88 + 195 * 0.12;
+  const neutralMist: RgbTuple = {
+    r: mistLuma,
+    g: mistLuma,
+    b: mistLuma,
+  };
+  const desaturated = lerpRgb(rawHorizonRgb, neutralMist, 0.82);
 
   const isCoolBiome =
     presetId === 'alpine' ||
     presetId === 'alpine-foothills' ||
-    presetId === 'nordic' ||
-    presetId === 'mediterranean';
+    presetId === 'nordic';
   const isWarmBiome =
     presetId === 'arid' ||
     presetId === 'tuscany' ||
     presetId === 'desert' ||
     presetId === 'front-range';
 
-  let targetNeutralGrey: RgbTuple;
-  let horizonBase: RgbTuple = rawHorizonRgb;
-
-  if (isCoolBiome) {
-    targetNeutralGrey = {
-      r: clampByte(greyBase - 6),
-      g: clampByte(greyBase - 1),
-      b: clampByte(greyBase + 7),
-    };
-    // Cap excessive sky blue on cool biomes so mountains remain muted slate-grey rather than water blue
-    horizonBase = {
-      r: rawHorizonRgb.r,
-      g: rawHorizonRgb.g,
-      b: Math.min(rawHorizonRgb.b, luma + 28),
-    };
-  } else if (isWarmBiome) {
-    targetNeutralGrey = {
-      r: clampByte(greyBase + 9),
-      g: clampByte(greyBase + 3),
-      b: clampByte(greyBase - 8),
-    };
-    // Neutralize any cold blue excess before pulling 60% toward warm stone-grey
-    horizonBase = {
-      r: Math.max(rawHorizonRgb.r, luma),
-      g: rawHorizonRgb.g,
-      b: Math.min(rawHorizonRgb.b, luma),
-    };
-  } else {
-    targetNeutralGrey = {
-      r: clampByte(greyBase - 2),
-      g: clampByte(greyBase + 2),
-      b: clampByte(greyBase + 1),
-    };
-    horizonBase = {
-      r: rawHorizonRgb.r,
-      g: rawHorizonRgb.g,
-      b: Math.min(rawHorizonRgb.b, luma + 18),
+  if (isWarmBiome) {
+    return {
+      r: clampByte(desaturated.r + 4),
+      g: clampByte(desaturated.g + 2),
+      b: clampByte(desaturated.b - 4),
     };
   }
+  if (isCoolBiome) {
+    return {
+      r: clampByte(desaturated.r - 2),
+      g: clampByte(desaturated.g),
+      b: clampByte(desaturated.b + 3),
+    };
+  }
+  return {
+    r: clampByte(desaturated.r),
+    g: clampByte(desaturated.g + 1),
+    b: clampByte(desaturated.b),
+  };
+}
 
-  return lerpRgb(horizonBase, targetNeutralGrey, 0.60);
+function clampRgb8Bit(rgb: RgbTuple): RgbTuple {
+  return {
+    r: clampByte(rgb.r),
+    g: clampByte(rgb.g),
+    b: clampByte(rgb.b),
+  };
 }
 
 /**
- * Builds the cohesive 16-bit SNES mountain palette for a single band by blending:
- * - **30% regional satellite tint** + **70% active biome palette** (`scenerySelector.ts`)
- * - Desaturated atmospheric perspective (~60% pulled toward neutral light grey) at (`55%`, `35%`, `18%`)
- *   so distant peaks read as muted slate/sage mountains distinct from richer lake blue.
- * - Softened ~11–13% lit-vs-shadow contrast on the farthest `28 km` band (`bandIndex === 0`)
- *   and crisp 3-tone sculptural contrast (~22–24%) on the `14 km` and `6 km` bands.
- * - Natural 2-tone snowcaps: warm sunlit off-white tinted ~25%+ toward sky haze, and cool
- *   pale slate-blue/grey shadowed snow blended from the band's shadow tone + sky horizon color.
+ *Applies the airy 3-tier atmospheric color staircase tint to a band's harmonized base:
+ * - **28 km Band (`bandIndex === 0`, Grand Far Massif):** High-value, low-saturation pale misty slate /
+ *   soft periwinkle-grey (`{ r: 150, g: 158, b: 168 }` at 30% blend) before ~60% horizon mist.
+ * - **14 km Band (`bandIndex === 1`, Mid-Far Foothills):** Muted cool slate-sage / misty blue-green
+ *   (`{ r: 122, g: 138, b: 134 }` at 22% blend) bridging between the pale distant massif and warmer front hills.
+ * - **6 km Band (`bandIndex === 2`, Near-Far Wooded Hills):** Deeper, richer muted forest-sage / earthy
+ *   hillside tone (`{ r: 102, g: 118, b: 98 }` at 14% blend) with soft rolling sunlit shoulders.
+ */
+function applyAtmosphericTierTint(harmonizedBase: RgbTuple, clampedBandIdx: number): RgbTuple {
+  if (clampedBandIdx === 0) {
+    return lerpRgb(harmonizedBase, { r: 150, g: 158, b: 168 }, 0.30);
+  }
+  if (clampedBandIdx === 1) {
+    return lerpRgb(harmonizedBase, { r: 122, g: 138, b: 134 }, 0.22);
+  }
+  return lerpRgb(harmonizedBase, { r: 102, g: 118, b: 98 }, 0.14);
+}
+
+/**
+ * Builds the cohesive atmospheric painterly mountain palette for a single band by blending:
+ * - **25% regional satellite tint** (with excess blue cast neutralized) + **75% active biome palette**
+ * - Airy 3-tier atmospheric color staircase (`60%`, `36%`, `18%` haze) with smooth 8-bit RGB tones
+ *   so distant peaks read as painted anime/Ghibli mountain ranges distinct from richer lake/ocean blue.
+ * - Pre-formatted RGBA strings for translucent top-to-bottom fading ridge washes, feathered summit
+ *   snow striations, and luminous milky valley-mist veils (zero per-frame string allocations).
  */
 export function buildBandPolygonPalette(params: {
   regionalSatelliteRgb: RgbTuple;
@@ -1242,94 +1328,154 @@ export function buildBandPolygonPalette(params: {
   const biomeLandRgb = parseHexRgb(preset.landColor);
   const biomeSkyTopRgb = parseHexRgb(preset.skyTopColor);
 
-  // Blend biome land color slightly toward desaturated mountain haze rather than saturated sky blue
-  const biomeMountainBase = lerpRgb(biomeLandRgb, mountainHazeRgb, 0.22);
+  // Blend biome land color lightly (~0.18) toward neutral warm rock grey (no double-dipped sky haze)
+  const biomeMountainBase = lerpRgb(biomeLandRgb, NEUTRAL_WARM_ROCK_GREY, 0.18);
 
+  const neutralizedSat = neutralizeSatelliteLandBlueCast(regionalSatelliteRgb);
   const satLuma =
-    0.299 * regionalSatelliteRgb.r +
-    0.587 * regionalSatelliteRgb.g +
-    0.114 * regionalSatelliteRgb.b;
+    0.299 * neutralizedSat.r +
+    0.587 * neutralizedSat.g +
+    0.114 * neutralizedSat.b;
   const boostedSat: RgbTuple = {
-    r: clampByte(satLuma + (regionalSatelliteRgb.r - satLuma) * 1.15),
-    g: clampByte(satLuma + (regionalSatelliteRgb.g - satLuma) * 1.15),
-    b: clampByte(satLuma + (regionalSatelliteRgb.b - satLuma) * 1.15),
+    r: clampByte(satLuma + (neutralizedSat.r - satLuma) * 1.12),
+    g: clampByte(satLuma + (neutralizedSat.g - satLuma) * 1.12),
+    b: clampByte(satLuma + (neutralizedSat.b - satLuma) * 1.12),
   };
 
-  // 30% regional satellite tint + 70% active biome palette
-  const harmonizedBase: RgbTuple = {
+  // 25% regional satellite tint + 75% active biome palette, sculpted into the 3-tier atmospheric staircase
+  const rawHarmonized: RgbTuple = {
     r: boostedSat.r * SATELLITE_PALETTE_WEIGHT + biomeMountainBase.r * BIOME_PALETTE_WEIGHT,
     g: boostedSat.g * SATELLITE_PALETTE_WEIGHT + biomeMountainBase.g * BIOME_PALETTE_WEIGHT,
     b: boostedSat.b * SATELLITE_PALETTE_WEIGHT + biomeMountainBase.b * BIOME_PALETTE_WEIGHT,
   };
+  const harmonizedBase = applyAtmosphericTierTint(rawHarmonized, clampedIdx);
 
-  // Muted slate/sage mid-slope shadowed mountain body tone (kept distinct from saturated water blue)
+  // Hue-neutral mid-slope shadowed mountain body tone (softened value compression on 28 km)
+  const shadowMult = clampedIdx === 0 ? 0.88 : clampedIdx === 1 ? 0.84 : 0.81;
   const rawShadow: RgbTuple = {
-    r: harmonizedBase.r * 0.77,
-    g: harmonizedBase.g * 0.82,
-    b: harmonizedBase.b * 0.89 + 6,
+    r: harmonizedBase.r * shadowMult,
+    g: harmonizedBase.g * shadowMult,
+    b: harmonizedBase.b * shadowMult,
   };
 
-  // Richer lower-slope / valley contour shadow step (used for crisp 16-bit 2-tone depth on 6 km & 14 km)
+  // Hue-neutral lower-slope / valley contour shadow step
+  const lowerMult = clampedIdx === 0 ? 0.94 : 0.90;
   const rawLowerContourShadow: RgbTuple = {
-    r: rawShadow.r * 0.87,
-    g: rawShadow.g * 0.89,
-    b: rawShadow.b * 0.94 + 4,
+    r: rawShadow.r * lowerMult,
+    g: rawShadow.g * lowerMult,
+    b: rawShadow.b * lowerMult,
   };
 
-  // Secondary deep crag shadow tone tucked under prominent diagonal spurs & buttresses
+  // Soft folded valley-hollow shadow tone tucked between branching ridge spines
   const rawDeepCrag: RgbTuple = {
-    r: rawShadow.r * 0.83,
+    r: rawShadow.r * 0.85,
     g: rawShadow.g * 0.86,
-    b: rawShadow.b * 0.92 + 5,
+    b: rawShadow.b * 0.88,
   };
 
-  // Soften lit-vs-shadow contrast on the farthest 28 km band (~11-13% brightness delta)
-  // while keeping crisp sculptural contrast on the 14 km and 6 km bands.
+  // Painterly sunlit wash tone: luminous pale warm-white/mist-blue on 28 km, soft warm sage/stone on 14 km & 6 km
   const isFarthest28Km = clampedIdx === 0;
   const rawLit: RgbTuple = isFarthest28Km
     ? {
-        r: rawShadow.r * 1.12 + 12,
-        g: rawShadow.g * 1.11 + 10,
-        b: rawShadow.b * 1.06 + 5,
+        r: rawShadow.r * 1.15 + 16,
+        g: rawShadow.g * 1.14 + 15,
+        b: rawShadow.b * 1.10 + 11,
       }
-    : {
-        r: rawShadow.r * 1.25 + 28,
-        g: rawShadow.g * 1.24 + 21,
-        b: rawShadow.b * 1.13 + 10,
-      };
+    : clampedIdx === 1
+      ? {
+          r: rawShadow.r * 1.24 + 26,
+          g: rawShadow.g * 1.23 + 22,
+          b: rawShadow.b * 1.14 + 12,
+        }
+      : {
+          r: rawShadow.r * 1.27 + 28,
+          g: rawShadow.g * 1.26 + 22,
+          b: rawShadow.b * 1.14 + 10,
+        };
 
-  const shadowTopRgb = quantizeRgb5Bit(lerpRgb(rawShadow, mountainHazeRgb, hazeRatio));
-  const lowerSlopeShadowRgb = quantizeRgb5Bit(
-    lerpRgb(rawLowerContourShadow, mountainHazeRgb, Math.min(0.85, hazeRatio + 0.05))
+  // Smooth 8-bit RGB values (NO 5-bit quantization) so painted gradients and washes stay silky
+  const shadowTopRgb = clampRgb8Bit(lerpRgb(rawShadow, mountainHazeRgb, hazeRatio));
+  const lowerSlopeShadowRgb = clampRgb8Bit(
+    lerpRgb(rawLowerContourShadow, mountainHazeRgb, Math.min(0.86, hazeRatio + 0.04))
   );
-  const deepCragShadowRgb = quantizeRgb5Bit(
-    lerpRgb(rawDeepCrag, mountainHazeRgb, Math.max(0, hazeRatio - 0.03))
+  const deepCragShadowRgb = clampRgb8Bit(
+    lerpRgb(rawDeepCrag, mountainHazeRgb, Math.max(0, hazeRatio - 0.04))
   );
-  const litFacetHazeFactor = isFarthest28Km ? 0.95 : 0.82;
-  const litFacetRgb = quantizeRgb5Bit(
+  const litFacetHazeFactor = isFarthest28Km ? 0.94 : clampedIdx === 1 ? 0.86 : 0.80;
+  const litFacetRgb = clampRgb8Bit(
     lerpRgb(rawLit, mountainHazeRgb, hazeRatio * litFacetHazeFactor)
   );
-  const shadowBottomRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, mountainHazeRgb, 0.25));
+  const shadowBottomRgb = clampRgb8Bit(lerpRgb(lowerSlopeShadowRgb, mountainHazeRgb, 0.30));
 
-  // Intermediate 3-tone mid-flank buttress spur tone (sits cleanly between litFacetRgb and shadowTopRgb)
-  const midFlankFacetRgb = quantizeRgb5Bit(
-    lerpRgb(litFacetRgb, shadowTopRgb, isFarthest28Km ? 0.45 : 0.38)
+  // Nested branching ridge-spine core highlight tone (luminous arête glow brighter than the broad outer wash)
+  const spineCoreRgb = clampRgb8Bit(
+    lerpRgb(
+      litFacetRgb,
+      {
+        r: Math.min(250, mountainHazeRgb.r + 30),
+        g: Math.min(248, mountainHazeRgb.g + 26),
+        b: Math.min(242, mountainHazeRgb.b + 18),
+      },
+      isFarthest28Km ? 0.44 : clampedIdx === 1 ? 0.34 : 0.26
+    )
   );
 
-  // Tapered curved shadow crease tone on sunlit faces (sits cleanly between litFacetRgb and shadowTopRgb)
-  const litCreaseShadowRgb = quantizeRgb5Bit(lerpRgb(litFacetRgb, shadowTopRgb, 0.56));
+  // Keep midFlankFacetRgb between litFacetRgb and shadowTopRgb for backwards-compatible hex accessors
+  const midFlankFacetRgb = clampRgb8Bit(
+    lerpRgb(litFacetRgb, shadowTopRgb, isFarthest28Km ? 0.42 : 0.36)
+  );
 
-  // Faint curved highlight rib tone on shadowed faces (catches soft ambient light on shadowed slopes)
-  const shadowRibHighlightRgb = quantizeRgb5Bit(lerpRgb(shadowTopRgb, litFacetRgb, 0.34));
+  // Tapered curved shadow crease tone on tall sunlit faces (sits softly between litFacetRgb and shadowTopRgb)
+  const litCreaseShadowRgb = clampRgb8Bit(lerpRgb(litFacetRgb, shadowTopRgb, 0.56));
 
-  // Tucked upper-slope canopy pocket shadow tone beneath the 6 km treeline crest
-  const canopyPocketShadowRgb = quantizeRgb5Bit(lerpRgb(shadowTopRgb, deepCragShadowRgb, 0.72));
+  // Faint curved highlight rib tone on tall shadowed faces
+  const shadowRibHighlightRgb = clampRgb8Bit(lerpRgb(shadowTopRgb, litFacetRgb, 0.30));
 
-  // Clean 2-step range-separation valley mist along the bottom ~20-25% of 14 km and 28 km bands
-  const valleyMistUpperRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, mountainHazeRgb, 0.32));
-  const valleyMistLowerRgb = quantizeRgb5Bit(lerpRgb(lowerSlopeShadowRgb, mountainHazeRgb, 0.58));
+  // Tucked upper-slope canopy pocket / woodland crest shadow tone beneath the 6 km treeline crest
+  const canopyPocketShadowRgb = clampRgb8Bit(lerpRgb(shadowTopRgb, deepCragShadowRgb, 0.68));
 
-  const rimHighlightRgb = quantizeRgb5Bit(
+  // Luminous pale milky atmospheric valley-mist veil between mountain ranges:
+  // Lifted toward pale luminous horizon mist so each range floats out of soft valley fog behind the hills in front.
+  const luminousMistRgb = clampRgb8Bit(
+    lerpRgb(
+      mountainHazeRgb,
+      {
+        r: Math.min(248, Math.round(mountainHazeRgb.r * 0.45 + 236 * 0.55)),
+        g: Math.min(249, Math.round(mountainHazeRgb.g * 0.45 + 240 * 0.55)),
+        b: Math.min(250, Math.round(mountainHazeRgb.b * 0.45 + 242 * 0.55)),
+      },
+      clampedIdx === 0 ? 0.54 : clampedIdx === 1 ? 0.44 : 0.34
+    )
+  );
+  const valleyMistUpperRgb = clampRgb8Bit(lerpRgb(shadowTopRgb, luminousMistRgb, 0.68));
+  const valleyMistLowerRgb = luminousMistRgb;
+  const midMistAlpha = clampedIdx === 0 ? 0.38 : clampedIdx === 1 ? 0.34 : 0.14;
+  const bottomMistAlpha = clampedIdx === 0 ? 0.78 : clampedIdx === 1 ? 0.58 : 0.32;
+  const valleyMistZeroRgba = `rgba(${luminousMistRgb.r}, ${luminousMistRgb.g}, ${luminousMistRgb.b}, 0)`;
+  const valleyMistMidRgba = `rgba(${luminousMistRgb.r}, ${luminousMistRgb.g}, ${luminousMistRgb.b}, ${midMistAlpha})`;
+  const valleyMistBottomRgba = `rgba(${luminousMistRgb.r}, ${luminousMistRgb.g}, ${luminousMistRgb.b}, ${bottomMistAlpha})`;
+
+  // Pre-formatted RGBA stops for translucent top-to-bottom fading painterly light washes (zero hard bottom edges)
+  const litTopAlpha = clampedIdx === 0 ? 0.48 : clampedIdx === 1 ? 0.42 : 0.34;
+  const litMidAlpha = Number((litTopAlpha * 0.52).toFixed(3));
+  const litWashTopRgba = `rgba(${litFacetRgb.r}, ${litFacetRgb.g}, ${litFacetRgb.b}, ${litTopAlpha})`;
+  const litWashMidRgba = `rgba(${litFacetRgb.r}, ${litFacetRgb.g}, ${litFacetRgb.b}, ${litMidAlpha})`;
+  const litWashZeroRgba = `rgba(${litFacetRgb.r}, ${litFacetRgb.g}, ${litFacetRgb.b}, 0)`;
+
+  const spineTopAlpha = clampedIdx === 0 ? 0.58 : clampedIdx === 1 ? 0.46 : 0.36;
+  const spineMidAlpha = Number((spineTopAlpha * 0.48).toFixed(3));
+  const spineWashTopRgba = `rgba(${spineCoreRgb.r}, ${spineCoreRgb.g}, ${spineCoreRgb.b}, ${spineTopAlpha})`;
+  const spineWashMidRgba = `rgba(${spineCoreRgb.r}, ${spineCoreRgb.g}, ${spineCoreRgb.b}, ${spineMidAlpha})`;
+  const spineWashZeroRgba = `rgba(${spineCoreRgb.r}, ${spineCoreRgb.g}, ${spineCoreRgb.b}, 0)`;
+
+  const cragTopAlpha = clampedIdx === 0 ? 0.18 : clampedIdx === 1 ? 0.22 : 0.24;
+  const cragShadowTopRgba = `rgba(${deepCragShadowRgb.r}, ${deepCragShadowRgb.g}, ${deepCragShadowRgb.b}, ${cragTopAlpha})`;
+  const cragShadowZeroRgba = `rgba(${deepCragShadowRgb.r}, ${deepCragShadowRgb.g}, ${deepCragShadowRgb.b}, 0)`;
+
+  const woodlandWashTopRgba = `rgba(${canopyPocketShadowRgb.r}, ${canopyPocketShadowRgb.g}, ${canopyPocketShadowRgb.b}, 0.38)`;
+  const woodlandWashZeroRgba = `rgba(${canopyPocketShadowRgb.r}, ${canopyPocketShadowRgb.g}, ${canopyPocketShadowRgb.b}, 0)`;
+
+  const rimHighlightRgb = clampRgb8Bit(
     isFarthest28Km
       ? {
           r: litFacetRgb.r * 1.06 + 7,
@@ -1343,29 +1489,34 @@ export function buildBandPolygonPalette(params: {
         }
   );
 
-  // Natural 2-Tone Ridge-Split Snowcaps:
-  // - Sunlit side: Soft warm off-white tinted ~25%+ toward the band's sky haze color (never harsh #FFFFFF),
-  //   with extra atmospheric softening on the farthest 28 km band.
-  const rawSnowWarmOffWhite: RgbTuple = { r: 243, g: 240, b: 234 };
+  // Feathered Summit Snow & High-Peak Striations (smooth 8-bit RGB + translucent vertical gradient stops):
+  const rawSnowWarmOffWhite: RgbTuple = { r: 245, g: 243, b: 238 };
   const snowLitHazeT = isFarthest28Km
-    ? Math.min(0.62, 0.28 + hazeRatio * 0.44)
-    : Math.min(0.54, 0.25 + hazeRatio * 0.34);
-  const snowCapRgb = quantizeRgb5Bit(lerpRgb(rawSnowWarmOffWhite, mountainHazeRgb, snowLitHazeT));
+    ? Math.min(0.58, 0.24 + hazeRatio * 0.38)
+    : Math.min(0.50, 0.22 + hazeRatio * 0.32);
+  const snowCapRgb = clampRgb8Bit(lerpRgb(rawSnowWarmOffWhite, mountainHazeRgb, snowLitHazeT));
 
-  // - Shadowed side: Cool, muted pale slate-blue/grey blended from the band's shadow tone + cool alpine slate + sky haze
-  const coolAlpineSlate: RgbTuple = { r: 162, g: 184, b: 212 };
+  const coolAlpineSlate: RgbTuple = { r: 168, g: 188, b: 210 };
   const shadowInfusedSnowBase = lerpRgb(coolAlpineSlate, shadowTopRgb, 0.38);
   const snowShadeHazeT = isFarthest28Km
-    ? Math.min(0.68, 0.32 + hazeRatio * 0.44)
-    : Math.min(0.58, 0.25 + hazeRatio * 0.36);
-  const snowShadowRgb = quantizeRgb5Bit(
+    ? Math.min(0.64, 0.28 + hazeRatio * 0.38)
+    : Math.min(0.56, 0.24 + hazeRatio * 0.34);
+  const snowShadowRgb = clampRgb8Bit(
     lerpRgb(shadowInfusedSnowBase, mountainHazeRgb, snowShadeHazeT)
   );
+
+  const snowLitTopRgba = `rgba(${snowCapRgb.r}, ${snowCapRgb.g}, ${snowCapRgb.b}, 0.72)`;
+  const snowLitMidRgba = `rgba(${snowCapRgb.r}, ${snowCapRgb.g}, ${snowCapRgb.b}, 0.28)`;
+  const snowLitBotRgba = `rgba(${snowCapRgb.r}, ${snowCapRgb.g}, ${snowCapRgb.b}, 0.08)`;
+
+  const snowShadeTopRgba = `rgba(${snowShadowRgb.r}, ${snowShadowRgb.g}, ${snowShadowRgb.b}, 0.64)`;
+  const snowShadeMidRgba = `rgba(${snowShadowRgb.r}, ${snowShadowRgb.g}, ${snowShadowRgb.b}, 0.24)`;
+  const snowShadeBotRgba = `rgba(${snowShadowRgb.r}, ${snowShadowRgb.g}, ${snowShadowRgb.b}, 0.06)`;
 
   // Richer alpine/valley lake & sea water palette so flat water surfaces contrast clearly
   // against the desaturated slate/sage mountain ranges behind and around them
   const rawWater = lerpRgb(biomeSkyTopRgb, { r: 28, g: 108, b: 174 }, 0.62);
-  const waterRgb = quantizeRgb5Bit(lerpRgb(rawWater, horizonRgb, hazeRatio * 0.48));
+  const waterRgb = quantizeRgb5Bit(lerpRgb(rawWater, horizonRgb, hazeRatio * 0.42));
   const lakeTopRgb = quantizeRgb5Bit(
     lerpRgb(waterRgb, lerpRgb(horizonRgb, { r: 198, g: 228, b: 248 }, 0.45), 0.38)
   );
@@ -1375,6 +1526,16 @@ export function buildBandPolygonPalette(params: {
   );
   const lakeShorelineHighlightRgb = quantizeRgb5Bit(
     lerpRgb(lakeTopRgb, { r: 238, g: 248, b: 255 }, 0.46)
+  );
+
+  // Precompute sea backdrop gradient hexes in palette (zero per-frame allocations)
+  const farWaterBaseRgb = quantizeRgb5Bit(lerpRgb(rawWater, horizonRgb, FAR_BAND_HAZE_RATIOS[0] * 0.42));
+  const nearWaterBaseRgb = quantizeRgb5Bit(lerpRgb(rawWater, horizonRgb, FAR_BAND_HAZE_RATIOS[2] * 0.42));
+  const seaHorizonTopRgb = quantizeRgb5Bit(lerpRgb(farWaterBaseRgb, horizonRgb, 0.34));
+  const seaMidRgb = quantizeRgb5Bit(lerpRgb(farWaterBaseRgb, nearWaterBaseRgb, 0.52));
+  const seaDeepBottomRgb = quantizeRgb5Bit(lerpRgb(nearWaterBaseRgb, { r: 22, g: 64, b: 102 }, 0.24));
+  const seaShimmerHighlightRgb = quantizeRgb5Bit(
+    lerpRgb(horizonRgb, { r: 245, g: 250, b: 255 }, 0.35)
   );
 
   return {
@@ -1417,6 +1578,25 @@ export function buildBandPolygonPalette(params: {
       valleyMistLowerRgb.g,
       valleyMistLowerRgb.b
     ),
+    valleyMistZeroRgba,
+    valleyMistMidRgba,
+    valleyMistBottomRgba,
+    litWashTopRgba,
+    litWashMidRgba,
+    litWashZeroRgba,
+    spineWashTopRgba,
+    spineWashMidRgba,
+    spineWashZeroRgba,
+    cragShadowTopRgba,
+    cragShadowZeroRgba,
+    woodlandWashTopRgba,
+    woodlandWashZeroRgba,
+    snowLitTopRgba,
+    snowLitMidRgba,
+    snowLitBotRgba,
+    snowShadeTopRgba,
+    snowShadeMidRgba,
+    snowShadeBotRgba,
     rimHighlightHex: rgbToHex(rimHighlightRgb.r, rimHighlightRgb.g, rimHighlightRgb.b),
     snowCapHex: rgbToHex(snowCapRgb.r, snowCapRgb.g, snowCapRgb.b),
     snowShadowHex: rgbToHex(snowShadowRgb.r, snowShadowRgb.g, snowShadowRgb.b),
@@ -1433,9 +1613,70 @@ export function buildBandPolygonPalette(params: {
       lakeShorelineHighlightRgb.g,
       lakeShorelineHighlightRgb.b
     ),
+    seaHorizonTopHex: rgbToHex(seaHorizonTopRgb.r, seaHorizonTopRgb.g, seaHorizonTopRgb.b),
+    seaMidHex: rgbToHex(seaMidRgb.r, seaMidRgb.g, seaMidRgb.b),
+    seaDeepBottomHex: rgbToHex(seaDeepBottomRgb.r, seaDeepBottomRgb.g, seaDeepBottomRgb.b),
+    seaShimmerHighlightHex: rgbToHex(
+      seaShimmerHighlightRgb.r,
+      seaShimmerHighlightRgb.g,
+      seaShimmerHighlightRgb.b
+    ),
     mountainHazeRgb,
     shadowTopRgb,
     litFacetRgb,
+  };
+}
+
+/**
+ * Lightweight 2-color helper for precomputing smooth 8-bit `colorStopTopHexes` and `colorStopLowerHexes`
+ * at each world-space color stop without running the full `buildBandPolygonPalette`.
+ */
+function computeColorStopShadowHexes(
+  satelliteRgb: RgbTuple,
+  biomeMountainBase: RgbTuple,
+  mountainHazeRgb: RgbTuple,
+  hazeRatio: number,
+  clampedBandIdx: number
+): { shadowTopHex: string; lowerSlopeShadowHex: string } {
+  const neutralizedSat = neutralizeSatelliteLandBlueCast(satelliteRgb);
+  const satLuma =
+    0.299 * neutralizedSat.r + 0.587 * neutralizedSat.g + 0.114 * neutralizedSat.b;
+  const boostedR = clampByte(satLuma + (neutralizedSat.r - satLuma) * 1.12);
+  const boostedG = clampByte(satLuma + (neutralizedSat.g - satLuma) * 1.12);
+  const boostedB = clampByte(satLuma + (neutralizedSat.b - satLuma) * 1.12);
+
+  const rawHarmonized: RgbTuple = {
+    r: boostedR * SATELLITE_PALETTE_WEIGHT + biomeMountainBase.r * BIOME_PALETTE_WEIGHT,
+    g: boostedG * SATELLITE_PALETTE_WEIGHT + biomeMountainBase.g * BIOME_PALETTE_WEIGHT,
+    b: boostedB * SATELLITE_PALETTE_WEIGHT + biomeMountainBase.b * BIOME_PALETTE_WEIGHT,
+  };
+  const harmonizedBase = applyAtmosphericTierTint(rawHarmonized, clampedBandIdx);
+
+  const shadowMult = clampedBandIdx === 0 ? 0.88 : clampedBandIdx === 1 ? 0.84 : 0.81;
+  const rawShadow: RgbTuple = {
+    r: harmonizedBase.r * shadowMult,
+    g: harmonizedBase.g * shadowMult,
+    b: harmonizedBase.b * shadowMult,
+  };
+  const lowerMult = clampedBandIdx === 0 ? 0.94 : 0.90;
+  const rawLowerContourShadow: RgbTuple = {
+    r: rawShadow.r * lowerMult,
+    g: rawShadow.g * lowerMult,
+    b: rawShadow.b * lowerMult,
+  };
+
+  const shadowTopRgb = clampRgb8Bit(lerpRgb(rawShadow, mountainHazeRgb, hazeRatio));
+  const lowerSlopeShadowRgb = clampRgb8Bit(
+    lerpRgb(rawLowerContourShadow, mountainHazeRgb, Math.min(0.86, hazeRatio + 0.04))
+  );
+
+  return {
+    shadowTopHex: rgbToHex(shadowTopRgb.r, shadowTopRgb.g, shadowTopRgb.b),
+    lowerSlopeShadowHex: rgbToHex(
+      lowerSlopeShadowRgb.r,
+      lowerSlopeShadowRgb.g,
+      lowerSlopeShadowRgb.b
+    ),
   };
 }
 
@@ -1688,7 +1929,7 @@ export function stylizeRidgeSliceColor(params: {
   biomeTheme?: RouteTheme | SceneryBiomeId | string;
 }): RgbTuple {
   const { rawRgb, slopeDeltaM, horizonRgb, hazeRatio, toneBias = 'body', biomeTheme } = params;
-  const bandIndex = hazeRatio >= 0.45 ? 0 : hazeRatio >= 0.25 ? 1 : 2;
+  const bandIndex = hazeRatio >= 0.35 ? 0 : hazeRatio >= 0.20 ? 1 : 2;
   const pal = buildBandPolygonPalette({
     regionalSatelliteRgb: rawRgb,
     biomeTheme,
@@ -1861,11 +2102,9 @@ export function getOrBuildPrecomputedFarBands(
     }
 
     const rateIdx = Math.min(2, bIdx);
-    // Requirement 1 & 2: Pre-smooth raw elevations using 5-tap Gaussian (2 passes on 6 km & 14 km)
-    // and 1 light 3-tap pass on 28 km, then separate Sea (<= 20m, >= 4 consecutive samples) from
-    // Inland Lakes (> 20m, >= 3 consecutive samples on 6 km & 14 km), taper shorelines smoothly,
-    // and pre-smooth sampled RGB land colors while strictly excluding all sea & lake water samples.
-    const smoothedBand = preSmoothBandElevations(rawBand, rateIdx);
+    // Requirement 1: Run `despeckleAndTaperCoastalBand` BEFORE `preSmoothBandElevations`
+    // so tiny 1–2 sample ponds converted back to land get properly smoothed alongside adjacent land,
+    // while contiguous sea stretches (0m) and qualifying inland lakes (lake.elevM) remain strictly locked.
     const {
       band: taperedBand,
       coastalTaperFactors,
@@ -1873,8 +2112,9 @@ export function getOrBuildPrecomputedFarBands(
       hasContiguousSea,
       rawWaterMask,
       detectedLakes,
-    } = despeckleAndTaperCoastalBand(smoothedBand, rateIdx, sampleStepM, startOffsetM);
-    const band = preSmoothBandLandColors(taperedBand, rawWaterMask);
+    } = despeckleAndTaperCoastalBand(rawBand, rateIdx, sampleStepM, startOffsetM);
+    const smoothedBand = preSmoothBandElevations(taperedBand, rateIdx);
+    const band = preSmoothBandLandColors(smoothedBand, rawWaterMask);
 
     const scrollRate = FAR_BAND_SCROLL_RATES[rateIdx];
     const hazeRatio = FAR_BAND_HAZE_RATIOS[rateIdx];
@@ -2061,6 +2301,8 @@ export function getOrBuildPrecomputedFarBands(
     // Low foothills stay silky-smooth [0.20, 0.60, 0.20], while high mountain massifs (>500m above band base)
     // progressively retain crisp secondary shoulder peaks and gentle rocky ridge notches
     const vertices: PrecomputedWorldVertex[] = new Array<PrecomputedWorldVertex>(totalVertices);
+    const woodlandSwellFactors = new Array<number>(totalVertices).fill(0);
+    let bandMinRelTopY = Infinity;
 
     for (let k = 0; k < totalVertices; k++) {
       const worldX = k * PRECOMPUTED_VERTEX_STEP_PX;
@@ -2086,19 +2328,22 @@ export function getOrBuildPrecomputedFarBands(
         let smoothY =
           neighborWeight * prevY + centerWeight * floatRelY[k] + neighborWeight * nextY;
 
-        // Subtle, organic ~1.5–2.5px gentle canopy bumps following the smoothed curve
-        // on the 6 km band in forested biomes (scaled by vertexTaperFactors so coastlines stay smooth)
+        // Broad, smooth wooded hillcap swells (~2-3.5px) across ~35-45% of the 6 km ridge in forested biomes,
+        // leaving the remaining 55-65% as clean, smooth open grassy rolling hillside
         if (
           rateIdx === 2 &&
           vertexTaperFactors[k] > 0.35 &&
           shouldApply6KmTreelineCrest(presetId, sample.elevationM, sample.isWater)
         ) {
-          const crownWave =
-            0.55 * (1 + Math.sin(k * 1.15 + 0.4)) +
-            0.45 * (1 + Math.cos(k * 0.68 + 1.7)); // [0..2]
-          const canopyBumpPx =
-            (crownWave > 0.55 ? 1.5 + (crownWave - 0.55) * 0.68 : 0) * vertexTaperFactors[k];
-          smoothY -= canopyBumpPx;
+          const woodlandSignal = Math.sin(distM * 0.0014) + Math.cos(distM * 0.00063);
+          if (woodlandSignal > 0.22) {
+            const wNorm = clampUnit((woodlandSignal - 0.22) / 1.15);
+            const wSmooth = wNorm * wNorm * (3 - 2 * wNorm);
+            const crownMod = 0.5 + 0.5 * Math.sin(distM * 0.0038 + 0.7);
+            const canopySwellPx = (2.0 + 1.5 * crownMod) * wSmooth * vertexTaperFactors[k];
+            smoothY -= canopySwellPx;
+            woodlandSwellFactors[k] = wSmooth * vertexTaperFactors[k];
+          }
         }
 
         relY = Math.round(smoothY);
@@ -2114,10 +2359,14 @@ export function getOrBuildPrecomputedFarBands(
         }
       }
 
-      // Gently undulating precomputed 2-tone lower-slope contour line
-      // sits roughly 48% of the way down from the ridge top toward the base horizon
+      if (relY < bandMinRelTopY) {
+        bandMinRelTopY = relY;
+      }
+
+      // Broad, slow two-harmonic rolling contour curve (~48% down from ridge top toward base horizon)
+      // so the 2-tone lower-slope shadow band sweeps across 6 km and 14 km hills like rolling valleys and shoulders
       const reliefAboveBase = Math.max(8, baseOffsetPx + 36 - relY);
-      const waveOffset = Math.round(Math.sin(k * 0.14) * 4);
+      const waveOffset = Math.round(Math.sin(k * 0.045) * 6 + Math.cos(k * 0.021) * 4);
       const contourRelY = Math.round(relY + reliefAboveBase * 0.48 + waveOffset);
 
       const rawLuma =
@@ -2212,26 +2461,29 @@ export function getOrBuildPrecomputedFarBands(
         // Require a meaningful slope rise and horizontal span, and skip facets right at a water edge
         const minRisePx = rateIdx === 0 ? 5 : 6;
         if (risePx >= minRisePx && runVerts >= 2 && !isNearWaterVertex(peakIdx, 3)) {
-          const dropH = Math.max(34, Math.min(420, Math.round(risePx * 2.45 + 32)));
-          const spurShiftRight = Math.round(dropH * 0.96);
+          // 1. Broad Soft Outer Light Wash (`sunlitFacets`):
+          //    A wider, gently curved organic drape sweeping down the upper-left flank and curving
+          //    outward along the mountain shoulder (rendered with a translucent vertical fade so
+          //    lower polygon edges dissolve seamlessly into the slope).
+          const dropH = Math.max(38, Math.min(440, Math.round(risePx * 2.55 + 34)));
+          const spurShiftRight = Math.round(dropH * (rateIdx === 2 ? 1.14 : 1.02));
 
           const pts: Array<{ worldX: number; relY: number }> = [];
           for (let k = runStart; k <= peakIdx; k++) {
             pts.push({ worldX: vertices[k].worldX, relY: vertices[k].relY });
           }
 
-          // Shape the central lighting ridge spur as a gently curved 5-point concave arc
-          // that starts steeper near the summit and flares smoothly outward/flatter toward the valley floor
-          const spurSteps = 5;
+          // Shape the outer lighting ridge boundary as a wide, gently curved 6-point concave shoulder drape
+          const spurSteps = 6;
           const spurOuterPts: Array<{ worldX: number; relY: number }> = [];
           const hBow = deterministicWorldHash5Bit(peakIdx, 0x29a);
-          const bowMagPx = Math.round((4 + (hBow & 3)) * (dropH / 90));
+          const bowMagPx = Math.round((5 + (hBow & 3)) * (dropH / 88));
           let prevSpurX = peakV.worldX;
 
           for (let s = 1; s <= spurSteps; s++) {
             const t = s / spurSteps;
-            const xCurve = Math.pow(t, 0.84) + 0.14 * t * (1 - t);
-            const yCurve = Math.pow(t, 1.12);
+            const xCurve = Math.pow(t, 0.78) + 0.16 * t * (1 - t);
+            const yCurve = Math.pow(t, 1.08);
             const smoothArcBow = Math.round(Math.sin(t * Math.PI) * bowMagPx);
 
             const candidateX = Math.round(peakV.worldX + spurShiftRight * xCurve + smoothArcBow);
@@ -2242,150 +2494,153 @@ export function getOrBuildPrecomputedFarBands(
             pts.push({ worldX: sx, relY: sy });
           }
 
-          // Gently curved 4-point inner valley return arc back to the foot of the sunlit left slope
-          const returnSteps = 3;
+          // Broad, sweeping 4-point inner valley return arc back to the foot of the sunlit left slope
+          const returnSteps = 4;
           for (let r = returnSteps; r >= 1; r--) {
-            const rt = r / (returnSteps + 1); // 0.75, 0.50, 0.25
+            const rt = r / (returnSteps + 1);
             const anchorIdx = Math.min(
               totalVertices - 1,
-              runStart + Math.round((peakIdx - runStart) * (0.22 + rt * 0.46))
+              runStart + Math.round((peakIdx - runStart) * (0.16 + rt * 0.52))
             );
             const anchorV = vertices[anchorIdx];
             const rx = Math.round(
-              anchorV.worldX + spurShiftRight * (0.14 + Math.pow(rt, 1.15) * 0.56)
+              anchorV.worldX + spurShiftRight * (0.10 + Math.pow(rt, 1.10) * 0.62)
             );
             const ry = Math.round(
-              startV.relY + dropH * (0.30 + Math.pow(rt, 0.92) * 0.56)
+              startV.relY + dropH * (0.26 + Math.pow(rt, 0.88) * 0.60)
             );
             pts.push({ worldX: rx, relY: ry });
           }
 
           sunlitFacets.push(buildPolygonFromPoints(pts));
 
-          // Requirement 2: 3-Tone Faceted Sculpting on tall peaks across all bands (`28 km`, `14 km`, `6 km`):
-          // Precompute 1–2 nested secondary diagonal buttress spurs (`midFlankFacets` in mid-tone flank hex +
-          // `secondaryShadowCrags` in inner rock shadow hex) angling down from prominent sub-peaks
-          // so huge mountain faces aren't empty flat triangles.
+          // 2. Narrower Branching Ridge Spines (`midFlankFacets`) & Soft Folded Valley Hollows (`secondaryShadowCrags`):
+          //    From each primary peak and secondary shoulder, radiate 2–3 thinner, tapered curved highlight
+          //    ribbons (arêtes) fanning downward along natural 35°–55° drainage contours, with soft folded
+          //    valley shadow troughs tucked between adjacent branching ridge spines.
+          //    On the `6 km` rolling foothills (`rateIdx === 2`), keep shoulders broader, smoother, and rounded.
           const peakReliefAboveBaseM = Math.max(0, peakV.elevM - referenceElevM);
-          const isTallMassifPeak =
-            risePx >= 11 || peakReliefAboveBaseM >= 450 || baseOffsetPx - peakV.relY >= 28;
+          const branchCount =
+            rateIdx === 2
+              ? risePx >= 15 && runVerts >= 5
+                ? 2
+                : 1
+              : risePx >= 16 || peakReliefAboveBaseM >= 550 || runVerts >= 6
+                ? 3
+                : 2;
 
-          if (isTallMassifPeak && spurOuterPts.length >= 4 && runVerts >= 3) {
-            const spurCount =
-              risePx >= 20 || peakReliefAboveBaseM >= 800 || runVerts >= 7 ? 2 : 1;
+          for (let bIdxSpur = 0; bIdxSpur < branchCount; bIdxSpur++) {
+            const hBranch = deterministicWorldHash5Bit(peakIdx, 0x51c + bIdxSpur * 89);
+            // Fan branches from the summit crest (bIdxSpur === 0) and upper/mid shoulders (bIdxSpur >= 1)
+            const ridgeFrac =
+              bIdxSpur === 0
+                ? 0.94
+                : branchCount === 2
+                  ? 0.56 + ((hBranch & 3) - 1.5) * 0.04
+                  : bIdxSpur === 1
+                    ? 0.66 + ((hBranch & 3) - 1.5) * 0.03
+                    : 0.38 + ((hBranch & 3) - 1.5) * 0.03;
 
-            for (let bIdxSpur = 0; bIdxSpur < spurCount; bIdxSpur++) {
-              const hButtress = deterministicWorldHash5Bit(peakIdx, 0x51c + bIdxSpur * 89);
-              // Anchor each secondary buttress spur on an upper/mid sub-shoulder along the sunlit ridge
-              const ridgeFrac =
-                spurCount === 1
-                  ? 0.58 + ((hButtress & 7) - 3.5) * 0.03
-                  : bIdxSpur === 0
-                    ? 0.42 + ((hButtress & 3) - 1.5) * 0.03
-                    : 0.72 + ((hButtress & 3) - 1.5) * 0.03;
+            const shoulderIdx =
+              bIdxSpur === 0
+                ? peakIdx
+                : Math.max(
+                    runStart + 1,
+                    Math.min(peakIdx - 1, runStart + Math.round(runVerts * ridgeFrac))
+                  );
+            const shoulderV = vertices[shoulderIdx];
 
-              const shoulderIdx = Math.max(
-                runStart + 1,
-                Math.min(peakIdx - 1, runStart + Math.round(runVerts * ridgeFrac))
-              );
-              const shoulderV = vertices[shoulderIdx];
-              const shoulderNextV = vertices[Math.min(peakIdx, shoulderIdx + 1)];
+            // Natural 35°–55° drainage fan angle: primary summit arête sweeps farthest right,
+            // lower shoulder arêtes angle slightly steeper so they fan apart gracefully
+            const fanSpread = bIdxSpur === 0 ? 0.78 : bIdxSpur === 1 ? 0.54 : 0.36;
+            const spineDropPx = Math.max(
+              20,
+              Math.round(dropH * (bIdxSpur === 0 ? 0.74 : bIdxSpur === 1 ? 0.58 : 0.44))
+            );
+            const spineShiftX = Math.max(
+              14,
+              Math.round(spurShiftRight * fanSpread * (0.92 + (hBranch & 3) * 0.04))
+            );
+            // Broader, softer rounded shoulders on 6 km foothills; slimmer sculpted arête ribbons on 14 km & 28 km
+            const baseRibbonWidthPx =
+              rateIdx === 2
+                ? Math.max(11, Math.round(spineShiftX * 0.36))
+                : Math.max(7, Math.round(spineShiftX * 0.24));
 
-              const buttressDropPx = Math.max(
-                18,
-                Math.round(dropH * (0.44 + bIdxSpur * 0.14 + (hButtress & 3) * 0.03))
-              );
-              const buttressShiftX = Math.max(
-                14,
-                Math.round(spurShiftRight * (0.38 + bIdxSpur * 0.12))
-              );
-              const buttressWidthPx = Math.max(7, Math.round(buttressShiftX * 0.30));
-
-              // Mid-tone flank facet angling down-right from the shoulder sub-peak toward the central spur
-              const midFlankPts = [
-                { worldX: shoulderV.worldX, relY: shoulderV.relY + 1 },
-                { worldX: shoulderNextV.worldX + 2, relY: shoulderNextV.relY + 2 },
-                {
-                  worldX: shoulderNextV.worldX + Math.round(buttressShiftX * 0.56) + buttressWidthPx,
-                  relY: shoulderV.relY + Math.round(buttressDropPx * 0.48),
-                },
-                {
-                  worldX: shoulderV.worldX + buttressShiftX + Math.round(buttressWidthPx * 0.45),
-                  relY: shoulderV.relY + buttressDropPx,
-                },
-                {
-                  worldX: shoulderV.worldX + Math.round(buttressShiftX * 0.72),
-                  relY: shoulderV.relY + Math.round(buttressDropPx * 0.84),
-                },
-                {
-                  worldX: shoulderV.worldX + Math.round(buttressShiftX * 0.28),
-                  relY: shoulderV.relY + Math.round(buttressDropPx * 0.38),
-                },
-              ];
-              midFlankFacets.push(buildPolygonFromPoints(midFlankPts));
-
-              // Paired inner rock-shadow buttress rib tucked along the leeward edge of the secondary spur
-              const innerCragPts = [
-                { worldX: shoulderNextV.worldX + 1, relY: shoulderNextV.relY + 2 },
-                {
-                  worldX:
-                    shoulderNextV.worldX +
-                    Math.round(buttressShiftX * 0.56) +
-                    buttressWidthPx +
-                    Math.max(4, Math.round(buttressWidthPx * 0.55)),
-                  relY: shoulderV.relY + Math.round(buttressDropPx * 0.52),
-                },
-                {
-                  worldX: shoulderV.worldX + buttressShiftX + Math.round(buttressWidthPx * 0.45),
-                  relY: shoulderV.relY + buttressDropPx,
-                },
-                {
-                  worldX: shoulderNextV.worldX + Math.round(buttressShiftX * 0.56) + buttressWidthPx,
-                  relY: shoulderV.relY + Math.round(buttressDropPx * 0.48),
-                },
-              ];
-              secondaryShadowCrags.push(buildPolygonFromPoints(innerCragPts));
+            // 5-point curved centerline + tapered left/right ribbon edges
+            const spineRightEdge: Array<{ worldX: number; relY: number }> = [];
+            const spineLeftEdge: Array<{ worldX: number; relY: number }> = [];
+            const curveSteps = 4;
+            for (let cs = 0; cs <= curveSteps; cs++) {
+              const u = cs / curveSteps;
+              const xProg = Math.pow(u, 0.84) + 0.12 * u * (1 - u);
+              const yProg = Math.pow(u, 1.06);
+              const arcBendPx = Math.round(Math.sin(u * Math.PI) * (3 + (hBranch & 3)));
+              const cx = Math.round(shoulderV.worldX + spineShiftX * xProg + arcBendPx);
+              const cy = Math.round(shoulderV.relY + spineDropPx * yProg);
+              // Taper gracefully from crest anchor to a soft rounded tip at the lower valley
+              const widthFactor = cs === 0 ? 0.45 : Math.sin(Math.PI * Math.pow(u, 0.72)) * (1.05 - u * 0.45);
+              const halfW = Math.max(2, Math.round(baseRibbonWidthPx * 0.5 * widthFactor));
+              spineRightEdge.push({ worldX: cx + halfW, relY: cy });
+              spineLeftEdge.push({ worldX: cx - halfW, relY: cy + 1 });
             }
+
+            const spinePolyPts: Array<{ worldX: number; relY: number }> = [];
+            for (let p = 0; p < spineRightEdge.length; p++) {
+              spinePolyPts.push(spineRightEdge[p]);
+            }
+            for (let p = spineLeftEdge.length - 1; p >= 0; p--) {
+              spinePolyPts.push(spineLeftEdge[p]);
+            }
+            midFlankFacets.push(buildPolygonFromPoints(spinePolyPts));
+
+            // Soft Folded Valley Hollow (`secondaryShadowCrags`) tucked along the leeward fold
+            // right beside each branching ridge spine so adjacent arêtes read as folded topography
+            const hollowWidthPx = Math.max(6, Math.round(baseRibbonWidthPx * 0.78));
+            const hollowPts: Array<{ worldX: number; relY: number }> = [
+              { worldX: spineRightEdge[0].worldX + 1, relY: spineRightEdge[0].relY + 2 },
+              {
+                worldX: spineRightEdge[1].worldX + Math.round(hollowWidthPx * 0.75),
+                relY: spineRightEdge[1].relY + 1,
+              },
+              {
+                worldX: spineRightEdge[2].worldX + hollowWidthPx,
+                relY: spineRightEdge[2].relY + 2,
+              },
+              {
+                worldX: spineRightEdge[3].worldX + Math.round(hollowWidthPx * 0.55),
+                relY: spineRightEdge[3].relY + 3,
+              },
+              { worldX: spineRightEdge[3].worldX, relY: spineRightEdge[3].relY + 2 },
+              { worldX: spineRightEdge[2].worldX, relY: spineRightEdge[2].relY + 1 },
+              { worldX: spineRightEdge[1].worldX, relY: spineRightEdge[1].relY + 1 },
+            ];
+            secondaryShadowCrags.push(buildPolygonFromPoints(hollowPts));
           }
 
-          // On prominent peaks in the 6 km (rateIdx 2) and 14 km (rateIdx 1) bands,
-          // precompute curved secondary sub-facets, shadow crags, and 2-3 curved slope-aligned
-          // shadow creases / highlight ribs angling downward at 40°-55°
-          if (rateIdx >= 1 && risePx >= 8) {
-            if (risePx >= 10 && spurOuterPts.length >= 4) {
-              const p1 = spurOuterPts[1];
-              const p2 = spurOuterPts[2];
-              const p3 = spurOuterPts[3];
-              const subW = Math.max(9, Math.round(spurShiftRight * 0.24));
-              const subH = Math.max(10, Math.round(dropH * 0.22));
+          // Secondary leeward shoulder wash on prominent 14 km and 6 km peaks
+          if (rateIdx >= 1 && risePx >= 11 && spurOuterPts.length >= 5) {
+            const p1 = spurOuterPts[1];
+            const p2 = spurOuterPts[2];
+            const p3 = spurOuterPts[3];
+            const subW = Math.max(10, Math.round(spurShiftRight * 0.26));
+            const subH = Math.max(11, Math.round(dropH * 0.24));
 
-              // Curved secondary sunlit ridge rib tucked alongside the main spur arc
-              const subFacetPts = [
-                { worldX: p1.worldX + 2, relY: p1.relY + 1 },
-                { worldX: p1.worldX + Math.round(subW * 0.65), relY: p1.relY + Math.round(subH * 0.42) },
-                { worldX: p2.worldX + subW, relY: p2.relY + Math.round(subH * 0.78) },
-                { worldX: p3.worldX + Math.round(subW * 0.48), relY: p3.relY + subH },
-                { worldX: p2.worldX + 2, relY: p2.relY + 2 },
-              ];
-              sunlitFacets.push(buildPolygonFromPoints(subFacetPts));
+            const subFacetPts = [
+              { worldX: p1.worldX + 2, relY: p1.relY + 1 },
+              { worldX: p1.worldX + Math.round(subW * 0.65), relY: p1.relY + Math.round(subH * 0.42) },
+              { worldX: p2.worldX + subW, relY: p2.relY + Math.round(subH * 0.78) },
+              { worldX: p3.worldX + Math.round(subW * 0.48), relY: p3.relY + subH },
+              { worldX: p2.worldX + 2, relY: p2.relY + 2 },
+            ];
+            sunlitFacets.push(buildPolygonFromPoints(subFacetPts));
+          }
 
-              // Curved secondary deep-shadow pocket tucked beneath the spur arc
-              const cragPts = [
-                { worldX: p1.worldX, relY: p1.relY },
-                { worldX: p2.worldX + 2, relY: p2.relY },
-                { worldX: p3.worldX + 1, relY: p3.relY },
-                {
-                  worldX: p2.worldX - Math.max(4, Math.round(subW * 0.36)),
-                  relY: p2.relY + Math.round(subH * 0.48),
-                },
-              ];
-              secondaryShadowCrags.push(buildPolygonFromPoints(cragPts));
-            }
-
-            // Precompute 2–3 thin, curved shadow creases on the sunlit face angling 40°–55° down-slope
+          if (rateIdx >= 1 && risePx >= 18 && peakReliefAboveBaseM >= 350) {
+            // Precompute 2–3 thin, curved shadow creases on tall steep sunlit faces angling 40°–55° down-slope
             const spanVertices = Math.max(1, peakIdx - runStart);
             const creaseCount =
-              risePx >= 18 && (deterministicWorldHash5Bit(peakIdx, 0x33a) & 1) === 1 ? 3 : 2;
+              (deterministicWorldHash5Bit(peakIdx, 0x33a) & 1) === 1 ? 3 : 2;
             for (let c = 0; c < creaseCount; c++) {
               const hCrease = deterministicWorldHash5Bit(peakIdx, 0x410 + c * 73);
               const tBase = (c + 1) / (creaseCount + 1);
@@ -2416,7 +2671,7 @@ export function getOrBuildPrecomputedFarBands(
 
             const shadowSpan = Math.max(2, shadowEndIdx - peakIdx);
             const ribCount =
-              risePx >= 16 && (deterministicWorldHash5Bit(peakIdx, 0x91d) & 1) === 0 ? 3 : 2;
+              (deterministicWorldHash5Bit(peakIdx, 0x91d) & 1) === 0 ? 3 : 2;
             for (let r = 0; r < ribCount; r++) {
               const hRib = deterministicWorldHash5Bit(peakIdx, 0x620 + r * 59);
               const frac = Math.max(
@@ -2642,167 +2897,169 @@ export function getOrBuildPrecomputedFarBands(
       }
     }
 
-    // 2. Tucked Crest Canopy Pockets (`6 km` band only, forested biomes):
-    // Directly beneath the organic treeline crest, precompute irregular, elongated curved
-    // shadow arcs spaced unevenly along the upper third of the hill—leaving the lower slopes clean.
+    // 2. Floating `canopyCrestPockets` are intentionally omitted (`[]`); on the `6 km` band in
+    //    forested biomes, precompute wide (45–110px), soft crest-anchored woodland shadow bands
+    //    starting directly AT the ridge `relY` and curving smoothly down 8–16px (never detached below the crest).
     const canopyCrestPockets: PrecomputedPolygon[] = [];
+    const woodlandCrestBands: PrecomputedPolygon[] = [];
     if (rateIdx === 2) {
       let k = 2;
-      while (k < totalVertices - 8) {
-        const v0 = vertices[k];
-        const hPocket = deterministicWorldHash5Bit(k, 0x4c19);
-        const spanVerts = 3 + (hPocket % 4); // 3..6 vertices wide (12..24 buffer px)
-        const endK = Math.min(totalVertices - 2, k + spanVerts);
-        const vMid = vertices[Math.floor((k + endK) * 0.5)];
-        const vEnd = vertices[endK];
-
-        const reliefPx = baseOffsetPx + 28 - vMid.relY;
-        const upperThirdLimitY = vMid.relY + Math.max(7, Math.floor(reliefPx * 0.32));
-
-        if (
-          reliefPx >= 16 &&
-          !isNearWaterVertex(k, 3) &&
-          !isNearWaterVertex(endK, 3) &&
-          shouldApply6KmTreelineCrest(presetId, vMid.elevM, v0.isWater || vMid.isWater || vEnd.isWater)
+      while (k < totalVertices - 12) {
+        if (woodlandSwellFactors[k] <= 0.12 || isNearWaterVertex(k, 3)) {
+          k++;
+          continue;
+        }
+        const hWood = deterministicWorldHash5Bit(k, 0x4c19);
+        // Target 45–110px wide (12..27 vertices at 4px per vertex)
+        const targetSpanVerts = 12 + (hWood % 16);
+        let endK = k;
+        while (
+          endK < totalVertices - 3 &&
+          endK - k < targetSpanVerts &&
+          woodlandSwellFactors[endK + 1] > 0.08 &&
+          !isNearWaterVertex(endK + 1, 3)
         ) {
-          const depthBelowCrest = 5 + ((hPocket >> 2) % 7);
-          const arcThickness = 3 + (hPocket & 1); // 3..4 buffer px tall
-          if (vMid.relY + depthBelowCrest + arcThickness <= upperThirdLimitY) {
-            const pLeftTop = {
-              worldX: v0.worldX,
-              relY: v0.relY + depthBelowCrest + 1,
-            };
-            const pMidTop = {
-              worldX: vMid.worldX,
-              relY: vMid.relY + depthBelowCrest - 1,
-            };
-            const pRightTop = {
-              worldX: vEnd.worldX,
-              relY: vEnd.relY + depthBelowCrest + 1,
-            };
-            const pRightBot = {
-              worldX: vEnd.worldX - 1,
-              relY: vEnd.relY + depthBelowCrest + arcThickness,
-            };
-            const pMidBot = {
-              worldX: vMid.worldX,
-              relY: vMid.relY + depthBelowCrest + arcThickness,
-            };
-            const pLeftBot = {
-              worldX: v0.worldX + 1,
-              relY: v0.relY + depthBelowCrest + arcThickness,
-            };
-
-            canopyCrestPockets.push(
-              buildPolygonFromPoints([
-                pLeftTop,
-                pMidTop,
-                pRightTop,
-                pRightBot,
-                pMidBot,
-                pLeftBot,
-              ])
+          endK++;
+        }
+        const spanVerts = endK - k;
+        if (spanVerts >= 11) {
+          const midK = Math.floor((k + endK) * 0.5);
+          const vMid = vertices[midK];
+          const reliefPx = baseOffsetPx + 28 - vMid.relY;
+          if (reliefPx >= 18) {
+            const maxDepthPx = Math.min(
+              Math.max(8, Math.floor(reliefPx * 0.34)),
+              9 + ((hWood >> 2) % 8) // 9..16px deep
             );
-
-            const secondDepth = depthBelowCrest + arcThickness + 3 + ((hPocket >> 3) & 1);
-            if ((hPocket & 3) === 1 && vMid.relY + secondDepth + 3 <= upperThirdLimitY) {
-              const sStart = Math.min(totalVertices - 3, k + 1);
-              const sEnd = Math.min(totalVertices - 2, endK + 1);
-              const sv0 = vertices[sStart];
-              const sv1 = vertices[sEnd];
-              canopyCrestPockets.push(
-                buildPolygonFromPoints([
-                  { worldX: sv0.worldX, relY: sv0.relY + secondDepth },
-                  { worldX: sv1.worldX, relY: sv1.relY + secondDepth },
-                  { worldX: sv1.worldX - 1, relY: sv1.relY + secondDepth + 3 },
-                  { worldX: sv0.worldX + 1, relY: sv0.relY + secondDepth + 3 },
-                ])
-              );
+            const bandPts: Array<{ worldX: number; relY: number }> = [];
+            // Top edge: trace the exact ridge crest vertices from k to endK (zero gap below crest)
+            for (let m = k; m <= endK; m++) {
+              bandPts.push({ worldX: vertices[m].worldX, relY: vertices[m].relY });
             }
+            // Lower edge: curve smoothly down 8–16px across the interior and taper cleanly back to relY at both ends
+            for (let m = endK - 1; m >= k + 1; m--) {
+              const t = (m - k) / spanVerts;
+              const arch = Math.sin(Math.PI * t);
+              const swell = 0.65 + 0.35 * woodlandSwellFactors[m];
+              const dropPx = Math.max(
+                1,
+                Math.round(maxDepthPx * Math.pow(arch, 0.78) * swell)
+              );
+              bandPts.push({
+                worldX: vertices[m].worldX,
+                relY: vertices[m].relY + dropPx,
+              });
+            }
+            woodlandCrestBands.push(buildPolygonFromPoints(bandPts));
           }
         }
-
-        const gapVerts = 3 + (deterministicWorldHash5Bit(k, 0x7e23) % 6);
+        const gapVerts = 5 + (deterministicWorldHash5Bit(endK, 0x7e23) % 8);
         k = endK + gapVerts;
       }
     }
 
-    // 4. Crisp 1px Sunlit Rim Highlight segments restricted strictly to sustained sunlit left-facing slopes
-    // (minimum 3 vertex steps / >= 12px horizontal span and >= 4px cumulative vertical climb, and never
-    // within 3 vertices of a water boundary so coastal shoreline toes never get bright rim strokes)
+    // 4. Hard 1px cutout rim segments are intentionally omitted (`rimSegments: []` kept for type/test compatibility)
+    //    so mountain silhouettes meet the sky cleanly through soft value contrast instead of paper-cutout outlines.
     const rimSegments: PrecomputedPolygon[] = [];
-    let segPts: Array<{ worldX: number; relY: number }> = [];
-    let flatStepsInRun = 0;
 
-    const flushSustainedRimSegment = () => {
-      // Strip any trailing flat plateau vertices from the top of the segment
-      while (
-        segPts.length >= 2 &&
-        segPts[segPts.length - 1].relY >= segPts[segPts.length - 2].relY
-      ) {
-        segPts.pop();
-      }
-      if (segPts.length >= 4) {
-        const totalClimbPx = segPts[0].relY - segPts[segPts.length - 1].relY;
-        if (totalClimbPx >= 4) {
-          rimSegments.push(buildPolygonFromPoints(segPts));
-        }
-      }
-      segPts = [];
-      flatStepsInRun = 0;
-    };
-
-    for (let k = 0; k < totalVertices - 1; k++) {
-      const a = vertices[k];
-      const b = vertices[k + 1];
-      const dy = b.relY - a.relY; // negative means climbing up a sunlit left-facing slope
-      const nearWater = isNearWaterVertex(k, 3) || isNearWaterVertex(k + 1, 3);
-
-      if (!a.isWater && !b.isWater && !nearWater && dy < 0) {
-        if (segPts.length === 0) {
-          segPts.push({ worldX: a.worldX, relY: a.relY });
-        }
-        segPts.push({ worldX: b.worldX, relY: b.relY });
-        flatStepsInRun = 0;
-      } else if (
-        !a.isWater &&
-        !b.isWater &&
-        !nearWater &&
-        dy === 0 &&
-        segPts.length >= 2 &&
-        flatStepsInRun < 1
-      ) {
-        // Allow at most 1 single-vertex shoulder step inside an actively climbing sunlit ridge
-        segPts.push({ worldX: b.worldX, relY: b.relY });
-        flatStepsInRun++;
-      } else if (segPts.length > 0) {
-        flushSustainedRimSegment();
-      }
-    }
-    if (segPts.length > 0) {
-      flushSustainedRimSegment();
-    }
-
-    // 5. Flat horizon sea water spans in fixed world coordinates
+    // 5. Flat horizon sea water spans in fixed world coordinates (padded ~2 samples beneath tapered headlands
+    //    so Band 1 & Band 2 bays and straits tuck seamlessly underneath coastal slopes in front of Band 0 mountains)
+    const seaPadWorldPx = Math.round((INLAND_LAKE_PAD_SAMPLES * sampleStepM) / metersPerLogicalPx);
+    const maxBandWorldX = vertices[totalVertices - 1].worldX;
     const waterSpans: PrecomputedWaterSpan[] = [];
     let wIdx = 0;
     while (wIdx < totalVertices) {
       if (vertices[wIdx].isSeaWater) {
-        const startWX = vertices[wIdx].worldX;
+        const startVertIdx = wIdx;
+        const rawStartWX = vertices[wIdx].worldX;
         const waterRelY = vertices[wIdx].relY;
-        let endWX = startWX + PRECOMPUTED_VERTEX_STEP_PX;
+        let rawEndWX = rawStartWX + PRECOMPUTED_VERTEX_STEP_PX;
         while (wIdx + 1 < totalVertices && vertices[wIdx + 1].isSeaWater) {
           wIdx++;
-          endWX = vertices[wIdx].worldX;
+          rawEndWX = vertices[wIdx].worldX;
         }
+        const paddedStartWX = Math.max(0, rawStartWX - seaPadWorldPx);
+        const paddedEndWX = Math.min(
+          maxBandWorldX,
+          Math.max(rawStartWX + PRECOMPUTED_VERTEX_STEP_PX, rawEndWX) + seaPadWorldPx
+        );
+
+        // Precompute 2–4 sparse horizontal 1px world-locked shimmer dashes for bays/straits on Band 1 & Band 2
+        const openSpanPx = Math.max(24, rawEndWX - rawStartWX);
+        const dashCount = openSpanPx >= 140 ? 4 : openSpanPx >= 85 ? 3 : 2;
+        const depthFracs: ReadonlyArray<number> = [0.22, 0.42, 0.58, 0.32];
+        const shimmerDashes: PrecomputedLakeShimmerDash[] = [];
+        for (let d = 0; d < dashCount; d++) {
+          const hShimmer = deterministicWorldHash5Bit(startVertIdx + d * 13, 0x7a2 + rateIdx * 37);
+          const slotFrac = (d + 0.65) / (dashCount + 0.3);
+          const jitterFrac = ((hShimmer & 7) - 3.5) * 0.03;
+          const u = Math.max(0.14, Math.min(0.84, slotFrac + jitterFrac));
+          const widthPx = Math.max(
+            8,
+            Math.min(24, Math.round(10 + (hShimmer >> 2) * 1.5))
+          );
+          const worldX = Math.round(rawStartWX + openSpanPx * u - widthPx * 0.5);
+          shimmerDashes.push({
+            worldX,
+            widthPx,
+            depthFrac: depthFracs[d % depthFracs.length],
+          });
+        }
+
         waterSpans.push({
-          startWorldX: startWX,
-          endWorldX: Math.max(startWX + PRECOMPUTED_VERTEX_STEP_PX, endWX),
+          startWorldX: paddedStartWX,
+          endWorldX: Math.max(paddedStartWX + PRECOMPUTED_VERTEX_STEP_PX, paddedEndWX),
           relY: waterRelY,
+          rawStartWorldX: rawStartWX,
+          rawEndWorldX: rawEndWX,
+          shimmerDashes,
         });
       }
       wIdx++;
     }
+
+    // Ensure non-water coastal headland vertices overlapping a padded sea waterSpan on Band 1 or Band 2
+    // stay at or above the flat water surface (`relY <= waterSpan.relY - 1`) so the padded bay/strait
+    // tucks seamlessly underneath the tapering headland with zero water protrusion
+    if (rateIdx >= 1 && waterSpans.length > 0) {
+      for (let wsIdx = 0; wsIdx < waterSpans.length; wsIdx++) {
+        const ws = waterSpans[wsIdx];
+        const kStart = Math.max(
+          0,
+          Math.floor((ws.startWorldX - PRECOMPUTED_VERTEX_STEP_PX) / PRECOMPUTED_VERTEX_STEP_PX)
+        );
+        const kEnd = Math.min(
+          totalVertices - 1,
+          Math.ceil((ws.endWorldX + PRECOMPUTED_VERTEX_STEP_PX) / PRECOMPUTED_VERTEX_STEP_PX)
+        );
+        for (let k = kStart; k <= kEnd; k++) {
+          if (!vertices[k].isWater && vertices[k].relY > ws.relY - 1) {
+            vertices[k].relY = ws.relY - 1;
+            if (vertices[k].relY < bandMinRelTopY) {
+              bandMinRelTopY = vertices[k].relY;
+            }
+          }
+        }
+      }
+    }
+
+    // Sort all polygon lists by `minWorldX` ascending ONCE so `drawVisiblePolygonList` can safely
+    // early-exit (`break`) as soon as `poly.minWorldX > maxVisibleWorldX`
+    const sortByMinWorldX = (list: PrecomputedPolygon[]) => {
+      if (list.length > 1) {
+        list.sort((a, b) => a.minWorldX - b.minWorldX);
+      }
+    };
+    sortByMinWorldX(sunlitFacets);
+    sortByMinWorldX(midFlankFacets);
+    sortByMinWorldX(secondaryShadowCrags);
+    sortByMinWorldX(slopeShadowCreases);
+    sortByMinWorldX(slopeHighlightRibs);
+    sortByMinWorldX(canopyCrestPockets);
+    sortByMinWorldX(woodlandCrestBands);
+    sortByMinWorldX(snowCaps);
+    sortByMinWorldX(snowShadowCaps);
+    sortByMinWorldX(rimSegments);
 
     // 6. Precompute fixed world-space color stops for the band's world-locked horizontal gradient
     //    spaced at FAR_BAND_COLOR_STOP_STEP_PX[rateIdx] (28 km: 188px, 14 km: 148px, 6 km: 124px),
@@ -2858,6 +3115,7 @@ export function getOrBuildPrecomputedFarBands(
       metersPerLogicalPx,
       worldOriginDistM,
       referenceElevM,
+      bandMinRelTopY: Number.isFinite(bandMinRelTopY) ? bandMinRelTopY : baseOffsetPx,
       hasContiguousSea,
       regionalSatelliteRgb,
       vertices,
@@ -2867,6 +3125,7 @@ export function getOrBuildPrecomputedFarBands(
       slopeShadowCreases,
       slopeHighlightRibs,
       canopyCrestPockets,
+      woodlandCrestBands,
       snowCaps,
       snowShadowCaps,
       rimSegments,
@@ -2904,6 +3163,12 @@ function getOrBuildPrecomputedPalettes(
     return existing;
   }
 
+  const preset = resolveActiveSceneryPreset(activeTheme);
+  const horizonRgb = parseHexRgb(skyHorizonColorHex || preset.skyBottomColor);
+  const mountainHazeRgb = computeDesaturatedMountainHazeRgb(horizonRgb, preset.id);
+  const biomeLandRgb = parseHexRgb(preset.landColor);
+  const biomeMountainBase = lerpRgb(biomeLandRgb, NEUTRAL_WARM_ROCK_GREY, 0.18);
+
   const palettes = precomputedBands.map((b) => {
     const basePal = buildBandPolygonPalette({
       regionalSatelliteRgb: b.regionalSatelliteRgb,
@@ -2911,17 +3176,20 @@ function getOrBuildPrecomputedPalettes(
       skyHorizonColorHex,
       bandIndex: b.bandIndex,
     });
+    const clampedBandIdx = Math.max(0, Math.min(2, b.bandIndex));
+    const hazeRatio = FAR_BAND_HAZE_RATIOS[clampedBandIdx];
     const colorStopTopHexes = new Array<string>(b.colorStops.length);
     const colorStopLowerHexes = new Array<string>(b.colorStops.length);
     for (let i = 0; i < b.colorStops.length; i++) {
-      const stopPal = buildBandPolygonPalette({
-        regionalSatelliteRgb: b.colorStops[i].satelliteRgb,
-        biomeTheme: activeTheme,
-        skyHorizonColorHex,
-        bandIndex: b.bandIndex,
-      });
-      colorStopTopHexes[i] = stopPal.shadowTopHex;
-      colorStopLowerHexes[i] = stopPal.lowerSlopeShadowHex;
+      const stopHexes = computeColorStopShadowHexes(
+        b.colorStops[i].satelliteRgb,
+        biomeMountainBase,
+        mountainHazeRgb,
+        hazeRatio,
+        clampedBandIdx
+      );
+      colorStopTopHexes[i] = stopHexes.shadowTopHex;
+      colorStopLowerHexes[i] = stopHexes.lowerSlopeShadowHex;
     }
     return {
       ...basePal,
@@ -2944,6 +3212,7 @@ function ensureOffscreenBuffer(
   if (!offscreenCanvas || !offscreenCtx) {
     offscreenCanvas = document.createElement('canvas');
     offscreenCtx = offscreenCanvas.getContext('2d');
+    lastRenderedFarTerrain = null;
   }
   if (!offscreenCanvas || !offscreenCtx) return null;
 
@@ -2952,6 +3221,7 @@ function ensureOffscreenBuffer(
     offscreenCanvas.height = targetH;
     offscreenW = targetW;
     offscreenH = targetH;
+    lastRenderedFarTerrain = null;
   }
   return { canvas: offscreenCanvas, ctx: offscreenCtx };
 }
@@ -2959,24 +3229,28 @@ function ensureOffscreenBuffer(
 function drawVisiblePolygonList(
   octx: CanvasRenderingContext2D,
   polygons: ReadonlyArray<PrecomputedPolygon>,
-  fillStyleHex: string,
+  fillStyle: string | CanvasGradient,
   minVisibleWorldX: number,
   maxVisibleWorldX: number
 ): void {
   if (polygons.length === 0) return;
-  octx.fillStyle = fillStyleHex;
+  octx.fillStyle = fillStyle;
+  octx.beginPath();
+  let drewAny = false;
   for (let i = 0; i < polygons.length; i++) {
     const poly = polygons[i];
+    if (poly.minWorldX > maxVisibleWorldX) break;
     if (poly.maxWorldX < minVisibleWorldX) continue;
-    if (poly.minWorldX > maxVisibleWorldX) continue;
     const pts = poly.points;
     if (pts.length < 3) continue;
-    octx.beginPath();
     octx.moveTo(pts[0].worldX, pts[0].relY);
     for (let p = 1; p < pts.length; p++) {
       octx.lineTo(pts[p].worldX, pts[p].relY);
     }
     octx.closePath();
+    drewAny = true;
+  }
+  if (drewAny) {
     octx.fill();
   }
 }
@@ -3017,8 +3291,8 @@ export interface DrawFarTerrainRidgesParams {
  * a reusable `PIXEL_SCALE = 1.0` (or native DPR when `USE_NATIVE_DPR = true`) offscreen canvas
  * by pure integer-snapped pixel translation (`Math.round`), with soft-knee vertical ceiling
  * compression, relief-adaptive 3-tone massif sculpting, ridge-split 2-tone snowcaps with
- * couloir gullies, one unified continuous ocean backdrop ONLY for genuine contiguous Sea stretches,
- * and depth-ordered bounded Inland Lakes framed by 20°–35° tapered shorelines on the `14 km` and `6 km` bands.
+ * couloir gullies, one unified continuous ocean backdrop ONLY when Band 0 (`28 km`) has contiguous sea,
+ * and depth-ordered bays, straits, and bounded Inland Lakes framed by tapered shorelines on the `14 km` and `6 km` bands.
  */
 export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolean {
   const {
@@ -3063,8 +3337,6 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
   if (!buffer) return false;
 
   const { canvas: offCanvas, ctx: octx } = buffer;
-  octx.clearRect(0, 0, offW, offH);
-  octx.imageSmoothingEnabled = false;
 
   const farHorizonScreenY =
     typeof farTopY === 'number' &&
@@ -3121,9 +3393,9 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
   }
 
   const bandRenderStates: VisibleBandRenderState[] = [];
-  let anyVisibleContiguousSea = false;
-  let minWaterHorizonY = bandHorizonY;
-  let oceanScrollOffsetPx = 0;
+  let band0HasVisibleContiguousSea = false;
+  let band0WaterHorizonY = bandHorizonY;
+  let band0ScrollOffsetPx = 0;
 
   for (let bIdx = 0; bIdx < precomputedBands.length; bIdx++) {
     const band = precomputedBands[bIdx];
@@ -3143,6 +3415,15 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       VERTICAL_EXAGGERATION *
       band.perspectiveScale;
     const elevDeltaPx = Math.max(-18, Math.min(28, rawElevDeltaPx * 0.35));
+
+    // Clamp upward camera shift against the band's static global `bandMinRelTopY`
+    // so peaks entering or exiting the viewport never cause the mountain band to lurch vertically
+    const rawVerticalOffsetPx = Math.round(bandHorizonY + elevDeltaPx);
+    const verticalOffsetPx =
+      Number.isFinite(band.bandMinRelTopY) &&
+      band.bandMinRelTopY + rawVerticalOffsetPx < minSummitTopSkyY
+        ? minSummitTopSkyY - band.bandMinRelTopY
+        : rawVerticalOffsetPx;
 
     // 2. Cull visible worldX range `[minVisibleWorldX, maxVisibleWorldX]` with off-screen margin
     const cullMarginPx = 360;
@@ -3173,23 +3454,14 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       }
     }
 
-    // Clamp upward camera shift so tall peaks never clip off the top of the screen
-    const rawVerticalOffsetPx = Math.round(bandHorizonY + elevDeltaPx);
-    const verticalOffsetPx =
-      Number.isFinite(minRelTopY) && minRelTopY + rawVerticalOffsetPx < minSummitTopSkyY
-        ? minSummitTopSkyY - minRelTopY
-        : rawVerticalOffsetPx;
-
-    // Requirement 1: Only trigger the full-width infinite ocean horizon backdrop behind all bands
-    // when there is a genuine contiguous Sea stretch (>= 4 consecutive sea samples <= 20m).
-    // Never trigger the infinite ocean backdrop for inland lakes.
-    if (band.hasContiguousSea && hasVisibleSeaWater) {
-      anyVisibleContiguousSea = true;
-      const bandWaterY = verticalOffsetPx + band.baseOffsetPx;
-      if (bandWaterY < minWaterHorizonY) {
-        minWaterHorizonY = bandWaterY;
+    // Lock ocean shimmer scrolling strictly to Band 0's `scrollOffsetPx` and trigger the full-width
+    // horizon ocean backdrop behind Band 0 ONLY when Band 0 (`28 km`) itself has visible contiguous sea water
+    if (band.bandIndex === 0) {
+      band0ScrollOffsetPx = scrollOffsetPx;
+      if (band.hasContiguousSea && hasVisibleSeaWater) {
+        band0HasVisibleContiguousSea = true;
+        band0WaterHorizonY = verticalOffsetPx + band.baseOffsetPx;
       }
-      oceanScrollOffsetPx = scrollOffsetPx;
     }
 
     bandRenderStates.push({
@@ -3207,65 +3479,105 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
     });
   }
 
-  // Requirement 1: Render ONE continuous horizontal ocean backdrop across the full width of the
-  // offscreen buffer strictly behind all bands ONLY when a genuine contiguous Sea stretch is present
-  if (anyVisibleContiguousSea) {
-    const seaTopY = Math.max(12, Math.min(bandHorizonY, Math.round(minWaterHorizonY)));
-    if (skirtBottomY > seaTopY) {
-      const horizonSkyRgb = parseHexRgb(skyHorizonColorHex || '#cfe6f5');
-      const farWaterPalette = palettes[0] || palettes[palettes.length - 1];
-      const nearWaterPalette = palettes[palettes.length - 1] || farWaterPalette;
-      const farWaterRgb = parseHexRgb(farWaterPalette.waterHex);
-      const nearWaterRgb = parseHexRgb(nearWaterPalette.waterHex);
+  // Offscreen Frame Dirty-Check: If all integer scroll/vertical offsets and scene parameters
+  // match the previous frame, skip clearing/redrawing `offCanvas` and blit immediately.
+  const cleanThemeKey = (activeTheme || 'alpine').toLowerCase();
+  const cleanSkyHex = (skyHorizonColorHex || '').toLowerCase();
+  let isOffscreenClean =
+    lastRenderedFarTerrain === farTerrain &&
+    lastRenderedThemeKey === cleanThemeKey &&
+    lastRenderedSkyHex === cleanSkyHex &&
+    lastRenderedOffW === offW &&
+    lastRenderedOffH === offH &&
+    lastRenderedBandHorizonY === bandHorizonY &&
+    lastRenderedSkirtBottomY === skirtBottomY &&
+    lastRenderedBandCount === bandRenderStates.length;
 
-      // Pale misty horizon blue at the top transitioning smoothly to richer coastal blue lower down
-      const to5BitHex = (rgb: RgbTuple): string => {
-        const q = quantizeRgb5Bit(rgb);
-        return rgbToHex(q.r, q.g, q.b);
-      };
-      const seaHorizonTopHex = to5BitHex(lerpRgb(farWaterRgb, horizonSkyRgb, 0.34));
-      const seaMidHex = to5BitHex(lerpRgb(farWaterRgb, nearWaterRgb, 0.52));
-      const seaDeepBottomHex = to5BitHex(
-        lerpRgb(nearWaterRgb, { r: 22, g: 64, b: 102 }, 0.24)
-      );
-      const shimmerHighlightHex = to5BitHex(
-        lerpRgb(horizonSkyRgb, { r: 245, g: 250, b: 255 }, 0.35)
-      );
+  if (isOffscreenClean) {
+    for (let sIdx = 0; sIdx < bandRenderStates.length; sIdx++) {
+      if (
+        bandRenderStates[sIdx].scrollOffsetPx !== lastRenderedScrollOffsetsPx[sIdx] ||
+        bandRenderStates[sIdx].verticalOffsetPx !== lastRenderedVerticalOffsetsPx[sIdx]
+      ) {
+        isOffscreenClean = false;
+        break;
+      }
+    }
+  }
+
+  if (isOffscreenClean) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(offCanvas, 0, 0, offW, offH, 0, 0, width, height);
+    ctx.restore();
+    return true;
+  }
+
+  lastRenderedFarTerrain = farTerrain;
+  lastRenderedThemeKey = cleanThemeKey;
+  lastRenderedSkyHex = cleanSkyHex;
+  lastRenderedOffW = offW;
+  lastRenderedOffH = offH;
+  lastRenderedBandHorizonY = bandHorizonY;
+  lastRenderedSkirtBottomY = skirtBottomY;
+  lastRenderedBandCount = bandRenderStates.length;
+  for (let sIdx = 0; sIdx < bandRenderStates.length; sIdx++) {
+    lastRenderedScrollOffsetsPx[sIdx] = bandRenderStates[sIdx].scrollOffsetPx;
+    lastRenderedVerticalOffsetsPx[sIdx] = bandRenderStates[sIdx].verticalOffsetPx;
+  }
+
+  octx.clearRect(0, 0, offW, offH);
+  octx.imageSmoothingEnabled = false;
+
+  // Render ONE continuous horizontal ocean backdrop across the full width of the offscreen buffer
+  // strictly behind Band 0 ONLY when Band 0 (`28 km`) itself has visible contiguous sea water
+  if (band0HasVisibleContiguousSea) {
+    const seaTopY = Math.max(12, Math.min(bandHorizonY, Math.round(band0WaterHorizonY)));
+    if (skirtBottomY > seaTopY) {
+      const seaPalette = palettes[0] || palettes[palettes.length - 1];
 
       octx.save();
       if (dprMultiplier !== 1) {
         octx.scale(dprMultiplier, dprMultiplier);
       }
 
-      const seaGrad = octx.createLinearGradient(0, seaTopY, 0, skirtBottomY);
-      seaGrad.addColorStop(0, seaHorizonTopHex);
-      seaGrad.addColorStop(0.45, seaMidHex);
-      seaGrad.addColorStop(1, seaDeepBottomHex);
-      octx.fillStyle = seaGrad;
+      if (typeof octx.createLinearGradient === 'function') {
+        const seaGrad = octx.createLinearGradient(0, seaTopY, 0, skirtBottomY);
+        if (seaGrad && typeof seaGrad.addColorStop === 'function') {
+          seaGrad.addColorStop(0, seaPalette.seaHorizonTopHex);
+          seaGrad.addColorStop(0.45, seaPalette.seaMidHex);
+          seaGrad.addColorStop(1, seaPalette.seaDeepBottomHex);
+          octx.fillStyle = seaGrad;
+        } else {
+          octx.fillStyle = seaPalette.waterHex;
+        }
+      } else {
+        octx.fillStyle = seaPalette.waterHex;
+      }
       octx.fillRect(0, seaTopY, logicalW, skirtBottomY - seaTopY);
 
-      // 4 subtle, sparse HORIZONTAL 1px sunlit shimmer/wave dashes locked to world-space integer scroll
+      // 4 subtle, sparse HORIZONTAL 1px sunlit shimmer/wave dashes locked strictly to Band 0's `scrollOffsetPx`
       const seaDepthPx = Math.max(8, skirtBottomY - seaTopY);
       const shimmerRowFracs: ReadonlyArray<number> = [0.14, 0.31, 0.52, 0.74];
       const shimmerSpacingsPx: ReadonlyArray<number> = [148, 184, 216, 252];
       const shimmerLengthsPx: ReadonlyArray<number> = [14, 20, 26, 32];
 
-      octx.fillStyle = shimmerHighlightHex;
+      octx.fillStyle = seaPalette.seaShimmerHighlightHex;
       for (let r = 0; r < shimmerRowFracs.length; r++) {
         const dashY = Math.round(seaTopY + seaDepthPx * shimmerRowFracs[r]);
         if (dashY <= seaTopY + 1 || dashY >= skirtBottomY - 1) continue;
         const spacing = shimmerSpacingsPx[r];
         const dashLen = shimmerLengthsPx[r];
         const rowPhase = (r * 67) % spacing;
-        const firstWorldBucket = Math.floor((-oceanScrollOffsetPx - spacing) / spacing);
-        const lastWorldBucket = Math.ceil((logicalW - oceanScrollOffsetPx + spacing) / spacing);
+        const firstWorldBucket = Math.floor((-band0ScrollOffsetPx - spacing) / spacing);
+        const lastWorldBucket = Math.ceil((logicalW - band0ScrollOffsetPx + spacing) / spacing);
 
         for (let b = firstWorldBucket; b <= lastWorldBucket; b++) {
           const hDash = deterministicWorldHash5Bit(b, 0x710 + r * 53);
           if ((hDash & 3) !== 0) continue; // keep wave shimmer sparse and understated
           const jitterX = (hDash >> 2) * 3;
           const worldX = b * spacing + rowPhase + jitterX;
-          const screenX = Math.round(worldX + oceanScrollOffsetPx);
+          const screenX = Math.round(worldX + band0ScrollOffsetPx);
           if (screenX + dashLen < 0 || screenX > logicalW) continue;
           octx.fillRect(screenX, dashY, dashLen, 1);
         }
@@ -3292,87 +3604,115 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       hasLand,
     } = bandRenderStates[sIdx];
 
-    // Requirement 3: During each band's draw pass (`14 km` then `6 km`), draw that band's visible
-    // `LakeSpan` polygons AFTER the farther mountain bands have drawn, and BEFORE the current band's
-    // land hills draw on top so the tapered shorelines naturally frame both ends of the lake.
-    if (band.lakeSpans.length > 0) {
+    // During each band's draw pass on Band 1 (`14 km`) and Band 2 (`6 km`), draw that band's visible
+    // sea `waterSpans` (bays, straits, coastal inlets) and elevated `lakeSpans` AFTER the farther
+    // mountain bands have drawn, and BEFORE the current band's land hills draw on top.
+    const drawBandWaterSpans = band.bandIndex >= 1 && band.waterSpans.length > 0;
+    const drawBandLakeSpans = band.lakeSpans.length > 0;
+    if (drawBandWaterSpans || drawBandLakeSpans) {
       octx.save();
       if (dprMultiplier !== 1) {
         octx.scale(dprMultiplier, dprMultiplier);
       }
 
-      for (let lIdx = 0; lIdx < band.lakeSpans.length; lIdx++) {
-        const lake = band.lakeSpans[lIdx];
-        if (lake.endWorldX < minVisibleWorldX || lake.startWorldX > maxVisibleWorldX) {
-          continue;
+      const drawWaterBodySpan = (
+        startWorldX: number,
+        endWorldX: number,
+        relY: number,
+        minTopScreenY: number,
+        shimmerDashes: ReadonlyArray<PrecomputedLakeShimmerDash> | undefined
+      ) => {
+        if (endWorldX < minVisibleWorldX || startWorldX > maxVisibleWorldX) {
+          return;
         }
-
-        const rawLeftX = Math.round(lake.startWorldX + scrollOffsetPx);
-        const rawRightX = Math.round(lake.endWorldX + scrollOffsetPx);
+        const rawLeftX = Math.round(startWorldX + scrollOffsetPx);
+        const rawRightX = Math.round(endWorldX + scrollOffsetPx);
         const drawLeftX = Math.max(0, rawLeftX);
         const drawRightX = Math.min(logicalW, rawRightX);
         const drawWidthPx = drawRightX - drawLeftX;
-        if (drawWidthPx <= 0) continue;
+        if (drawWidthPx <= 0) return;
 
-        const lakeY = Math.max(
-          minSafeLakeScreenY,
-          Math.min(skirtBottomY - 4, Math.round(lake.relY + verticalOffsetPx))
+        const waterY = Math.max(
+          minTopScreenY,
+          Math.min(skirtBottomY - 4, Math.round(relY + verticalOffsetPx))
         );
-        const lakeHeightPx = skirtBottomY - lakeY;
-        if (lakeHeightPx <= 1) continue;
+        const waterHeightPx = skirtBottomY - waterY;
+        if (waterHeightPx <= 1) return;
 
-        // Crisp vertical water gradient (pale misty-blue sheen at the top shoreline fading to deeper alpine/valley lake blue lower down)
         if (typeof octx.createLinearGradient === 'function') {
-          const lakeGrad = octx.createLinearGradient(0, lakeY, 0, skirtBottomY);
-          if (lakeGrad && typeof lakeGrad.addColorStop === 'function') {
-            lakeGrad.addColorStop(0, palette.lakeTopHex);
-            lakeGrad.addColorStop(0.38, palette.lakeMidHex);
-            lakeGrad.addColorStop(1, palette.lakeDeepBottomHex);
-            octx.fillStyle = lakeGrad;
+          const waterGrad = octx.createLinearGradient(0, waterY, 0, skirtBottomY);
+          if (waterGrad && typeof waterGrad.addColorStop === 'function') {
+            waterGrad.addColorStop(0, palette.lakeTopHex);
+            waterGrad.addColorStop(0.38, palette.lakeMidHex);
+            waterGrad.addColorStop(1, palette.lakeDeepBottomHex);
+            octx.fillStyle = waterGrad;
           } else {
             octx.fillStyle = palette.waterHex;
           }
         } else {
           octx.fillStyle = palette.waterHex;
         }
-        octx.fillRect(drawLeftX, lakeY, drawWidthPx, lakeHeightPx);
+        octx.fillRect(drawLeftX, waterY, drawWidthPx, waterHeightPx);
 
-        // Crisp 1px pale shoreline/reflection highlight strictly along the horizontal top edge (`lakeY`)
+        // Crisp 1px pale shoreline/reflection highlight strictly along the horizontal top edge (`waterY`)
         octx.fillStyle = palette.lakeShorelineHighlightHex;
-        octx.fillRect(drawLeftX, lakeY, drawWidthPx, 1);
+        octx.fillRect(drawLeftX, waterY, drawWidthPx, 1);
 
         // 2–4 sparse horizontal 1px world-locked shimmer dashes snapped to integer pixels
-        for (let dIdx = 0; dIdx < lake.shimmerDashes.length; dIdx++) {
-          const dash = lake.shimmerDashes[dIdx];
-          const dashY = Math.round(
-            lakeY + Math.max(2, Math.round(lakeHeightPx * dash.depthFrac))
-          );
-          if (dashY <= lakeY + 1 || dashY >= skirtBottomY - 1) continue;
-          const dashScreenX = Math.round(dash.worldX + scrollOffsetPx);
-          const dashLeft = Math.max(drawLeftX, dashScreenX);
-          const dashRight = Math.min(drawRightX, dashScreenX + dash.widthPx);
-          if (dashRight > dashLeft) {
-            octx.fillRect(dashLeft, dashY, dashRight - dashLeft, 1);
+        if (shimmerDashes) {
+          for (let dIdx = 0; dIdx < shimmerDashes.length; dIdx++) {
+            const dash = shimmerDashes[dIdx];
+            const dashY = Math.round(
+              waterY + Math.max(2, Math.round(waterHeightPx * dash.depthFrac))
+            );
+            if (dashY <= waterY + 1 || dashY >= skirtBottomY - 1) continue;
+            const dashScreenX = Math.round(dash.worldX + scrollOffsetPx);
+            const dashLeft = Math.max(drawLeftX, dashScreenX);
+            const dashRight = Math.min(drawRightX, dashScreenX + dash.widthPx);
+            if (dashRight > dashLeft) {
+              octx.fillRect(dashLeft, dashY, dashRight - dashLeft, 1);
+            }
           }
+        }
+      };
+
+      if (drawBandWaterSpans) {
+        for (let wIdx = 0; wIdx < band.waterSpans.length; wIdx++) {
+          const ws = band.waterSpans[wIdx];
+          drawWaterBodySpan(ws.startWorldX, ws.endWorldX, ws.relY, 12, ws.shimmerDashes);
+        }
+      }
+
+      if (drawBandLakeSpans) {
+        for (let lIdx = 0; lIdx < band.lakeSpans.length; lIdx++) {
+          const lake = band.lakeSpans[lIdx];
+          drawWaterBodySpan(
+            lake.startWorldX,
+            lake.endWorldX,
+            lake.relY,
+            minSafeLakeScreenY,
+            lake.shimmerDashes
+          );
         }
       }
 
       octx.restore();
     }
 
-    // Draw the current band's non-water land silhouettes on top so the tapered shorelines naturally frame both ends of the lake
+    // Draw the current band's non-water land silhouettes on top so the tapered shorelines naturally frame both ends of the lake/bay
     if (!hasLand) continue;
 
     const vertices = band.vertices;
+    const totalVerts = vertices.length;
     const minScreenTopY = minRelTopY + verticalOffsetPx;
     if (minScreenTopY >= skirtBottomY) continue;
 
     const worldSkirtBottomY = skirtBottomY - verticalOffsetPx;
 
     // Collect discrete contiguous non-water land sub-spans in [startIdx .. endIdx].
-    // Each land mass extends 1 vertex to the adjacent shoreline water vertex at each water end
-    // and angles its lower shoreline skirt at ~25°–32° down to `worldSkirtBottomY` so shorelines
-    // frame both ends of every lake and sea inlet with natural 20°–35° slopes (never 90° vertical cliffs).
+    // Check `landStart > 0` and `landEnd < totalVerts - 1` (not `startIdx`/`endIdx`) for water adjacency
+    // and angle each lower shoreline skirt along a gentle coastal slope (`Math.round(dropH * 1.8)`,
+    // capped at ~35% of the adjacent water span width).
     const landSpans: Array<{
       polyStart: number;
       polyEnd: number;
@@ -3390,8 +3730,8 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
         scanK++;
       }
       const landEnd = scanK;
-      const touchesWaterLeft = landStart > startIdx && vertices[landStart - 1].isWater;
-      const touchesWaterRight = landEnd < endIdx && vertices[landEnd + 1].isWater;
+      const touchesWaterLeft = landStart > 0 && vertices[landStart - 1].isWater;
+      const touchesWaterRight = landEnd < totalVerts - 1 && vertices[landEnd + 1].isWater;
       const polyStart = touchesWaterLeft ? landStart - 1 : landStart;
       const polyEnd = touchesWaterRight ? landEnd + 1 : landEnd;
       if (polyEnd > polyStart) {
@@ -3399,12 +3739,35 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
         const endWX = vertices[polyEnd].worldX;
         const leftDropH = Math.max(0, worldSkirtBottomY - vertices[polyStart].relY);
         const rightDropH = Math.max(0, worldSkirtBottomY - vertices[polyEnd].relY);
-        const leftToeRunPx = touchesWaterLeft
-          ? Math.min(20, Math.max(4, Math.round(leftDropH * 1.45)))
-          : 0;
-        const rightToeRunPx = touchesWaterRight
-          ? Math.min(20, Math.max(4, Math.round(rightDropH * 1.45)))
-          : 0;
+
+        let leftToeRunPx = 0;
+        if (touchesWaterLeft) {
+          let wLeftIdx = landStart - 1;
+          while (wLeftIdx > 0 && vertices[wLeftIdx - 1].isWater) {
+            wLeftIdx--;
+          }
+          const leftWaterSpanWidthPx = Math.max(
+            PRECOMPUTED_VERTEX_STEP_PX * 2,
+            startWX - vertices[wLeftIdx].worldX
+          );
+          const maxLeftToePx = Math.max(12, Math.round(leftWaterSpanWidthPx * 0.35));
+          leftToeRunPx = Math.min(maxLeftToePx, Math.max(6, Math.round(leftDropH * 1.8)));
+        }
+
+        let rightToeRunPx = 0;
+        if (touchesWaterRight) {
+          let wRightIdx = landEnd + 1;
+          while (wRightIdx + 1 < totalVerts && vertices[wRightIdx + 1].isWater) {
+            wRightIdx++;
+          }
+          const rightWaterSpanWidthPx = Math.max(
+            PRECOMPUTED_VERTEX_STEP_PX * 2,
+            vertices[wRightIdx].worldX - endWX
+          );
+          const maxRightToePx = Math.max(12, Math.round(rightWaterSpanWidthPx * 0.35));
+          rightToeRunPx = Math.min(maxRightToePx, Math.max(6, Math.round(rightDropH * 1.8)));
+        }
+
         landSpans.push({
           polyStart,
           polyEnd,
@@ -3437,23 +3800,23 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       octx.closePath();
     }
 
-    // Build world-locked horizontal gradient across the visible world-space color stops
+    // Build world-locked horizontal gradient across the visible world-space color stops in O(1)
     // (padded by 2 stops off-screen on each side so gradient endpoints & stops stay 100% locked to world distances)
     const stops = band.colorStops;
     const stopTopHexes = palette.colorStopTopHexes;
     const stopLowerHexes = palette.colorStopLowerHexes;
+    const stopStepPx = FAR_BAND_COLOR_STOP_STEP_PX[band.bandIndex];
     let firstStopIdx = 0;
     let lastStopIdx = Math.max(0, stops.length - 1);
-    if (stops.length >= 2) {
-      while (firstStopIdx + 1 < stops.length && stops[firstStopIdx].worldX < minVisibleWorldX) {
-        firstStopIdx++;
-      }
-      firstStopIdx = Math.max(0, firstStopIdx - 2);
-      lastStopIdx = firstStopIdx + 1;
-      while (lastStopIdx < stops.length - 1 && stops[lastStopIdx].worldX < maxVisibleWorldX) {
-        lastStopIdx++;
-      }
-      lastStopIdx = Math.min(stops.length - 1, lastStopIdx + 2);
+    if (stops.length >= 2 && stopStepPx > 0) {
+      firstStopIdx = Math.max(
+        0,
+        Math.min(stops.length - 2, Math.floor(minVisibleWorldX / stopStepPx) - 2)
+      );
+      lastStopIdx = Math.max(
+        firstStopIdx + 1,
+        Math.min(stops.length - 1, Math.ceil(maxVisibleWorldX / stopStepPx) + 2)
+      );
     }
 
     if (
@@ -3523,16 +3886,33 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       octx.fill();
     }
 
-    // 5. Precomputed Secondary Deep-Shadow Crags & Inner Buttress Shadows
+    // Construct band-level top-to-bottom vertical fading washes (ONE gradient per pass across the band)
+    // so all ridge washes, valley hollows, woodland caps, and snow striations dissolve smoothly into the slope
+    // with ZERO hard bottom polygon edges while keeping batched single-beginPath() / single-fill() speed.
+    const gradTopY = Math.min(worldSkirtBottomY - 24, minRelTopY);
+    const canMakeVertGrad =
+      typeof octx.createLinearGradient === 'function' && worldSkirtBottomY > gradTopY;
+
+    // 5. Soft Folded Valley Hollows (`secondaryShadowCrags`) tucked between adjacent branching ridge spines
+    let cragFillStyle: string | CanvasGradient = palette.cragShadowTopRgba;
+    if (canMakeVertGrad && band.secondaryShadowCrags.length > 0) {
+      const cragGrad = octx.createLinearGradient(0, gradTopY, 0, worldSkirtBottomY);
+      if (cragGrad && typeof cragGrad.addColorStop === 'function') {
+        cragGrad.addColorStop(0, palette.cragShadowTopRgba);
+        cragGrad.addColorStop(0.72, palette.cragShadowZeroRgba);
+        cragGrad.addColorStop(1, palette.cragShadowZeroRgba);
+        cragFillStyle = cragGrad;
+      }
+    }
     drawVisiblePolygonList(
       octx,
       band.secondaryShadowCrags,
-      palette.deepCragShadowHex,
+      cragFillStyle,
       minVisibleWorldX,
       maxVisibleWorldX
     );
 
-    // 6. Precomputed Faint Curved Highlight Ribs on Shadowed Faces (40°-55° slope contour on 14 km & 6 km)
+    // 6. Faint Curved Highlight Ribs on Tall Shadowed Faces (40°-55° slope contour on 14 km & 6 km)
     drawVisiblePolygonList(
       octx,
       band.slopeHighlightRibs,
@@ -3541,25 +3921,47 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       maxVisibleWorldX
     );
 
-    // 7. Precomputed Angled Sunlit Facets with organic curved 5-point spurs & secondary sub-facets
+    // 7. Broad Soft Outer Light Wash (`sunlitFacets`) fading smoothly to transparent by ~68% down the band
+    let litWashFillStyle: string | CanvasGradient = palette.litWashTopRgba;
+    if (canMakeVertGrad && band.sunlitFacets.length > 0) {
+      const litGrad = octx.createLinearGradient(0, gradTopY, 0, worldSkirtBottomY);
+      if (litGrad && typeof litGrad.addColorStop === 'function') {
+        litGrad.addColorStop(0, palette.litWashTopRgba);
+        litGrad.addColorStop(0.36, palette.litWashMidRgba);
+        litGrad.addColorStop(0.70, palette.litWashZeroRgba);
+        litGrad.addColorStop(1, palette.litWashZeroRgba);
+        litWashFillStyle = litGrad;
+      }
+    }
     drawVisiblePolygonList(
       octx,
       band.sunlitFacets,
-      palette.litFacetHex,
+      litWashFillStyle,
       minVisibleWorldX,
       maxVisibleWorldX
     );
 
-    // 7b. Precomputed 3-Tone Mid-Flank Diagonal Buttress Spurs on Tall Peaks
+    // 7b. Narrower Branching Ridge-Spine Core Pass (`midFlankFacets`) fading smoothly to transparent by ~55% down the band
+    let spineWashFillStyle: string | CanvasGradient = palette.spineWashTopRgba;
+    if (canMakeVertGrad && band.midFlankFacets.length > 0) {
+      const spineGrad = octx.createLinearGradient(0, gradTopY, 0, worldSkirtBottomY);
+      if (spineGrad && typeof spineGrad.addColorStop === 'function') {
+        spineGrad.addColorStop(0, palette.spineWashTopRgba);
+        spineGrad.addColorStop(0.28, palette.spineWashMidRgba);
+        spineGrad.addColorStop(0.55, palette.spineWashZeroRgba);
+        spineGrad.addColorStop(1, palette.spineWashZeroRgba);
+        spineWashFillStyle = spineGrad;
+      }
+    }
     drawVisiblePolygonList(
       octx,
       band.midFlankFacets,
-      palette.midFlankFacetHex,
+      spineWashFillStyle,
       minVisibleWorldX,
       maxVisibleWorldX
     );
 
-    // 8. Precomputed Thin Tapered Curved Shadow Creases / Gullies on Sunlit Faces (40°-55° slope contour on 14 km & 6 km)
+    // 8. Thin Tapered Curved Shadow Creases / Gullies on Tall Sunlit Faces (40°-55° slope contour on 14 km & 6 km)
     drawVisiblePolygonList(
       octx,
       band.slopeShadowCreases,
@@ -3568,88 +3970,89 @@ export function drawFarTerrainRidges(params: DrawFarTerrainRidgesParams): boolea
       maxVisibleWorldX
     );
 
-    // 9. Tucked Crest Canopy Pockets (6 km band only, forested biomes, upper third beneath treeline crest)
-    drawVisiblePolygonList(
-      octx,
-      band.canopyCrestPockets,
-      palette.canopyPocketShadowHex,
-      minVisibleWorldX,
-      maxVisibleWorldX
-    );
+    // 9. Wide (45-110px), soft crest-anchored woodland shadow bands on the 6 km band
+    if (band.woodlandCrestBands && band.woodlandCrestBands.length > 0) {
+      let woodlandFillStyle: string | CanvasGradient = palette.woodlandWashTopRgba;
+      if (canMakeVertGrad) {
+        const woodGrad = octx.createLinearGradient(0, gradTopY, 0, worldSkirtBottomY);
+        if (woodGrad && typeof woodGrad.addColorStop === 'function') {
+          woodGrad.addColorStop(0, palette.woodlandWashTopRgba);
+          woodGrad.addColorStop(0.55, palette.woodlandWashZeroRgba);
+          woodGrad.addColorStop(1, palette.woodlandWashZeroRgba);
+          woodlandFillStyle = woodGrad;
+        }
+      }
+      drawVisiblePolygonList(
+        octx,
+        band.woodlandCrestBands,
+        woodlandFillStyle,
+        minVisibleWorldX,
+        maxVisibleWorldX
+      );
+    }
 
-    // 10. Precomputed Ridge-Split 2-Tone Snowcaps with Couloir Gullies (strictly inside octx.clip())
-    drawVisiblePolygonList(
-      octx,
-      band.snowShadowCaps,
-      palette.snowShadowHex,
-      minVisibleWorldX,
-      maxVisibleWorldX
-    );
-    drawVisiblePolygonList(
-      octx,
-      band.snowCaps,
-      palette.snowCapHex,
-      minVisibleWorldX,
-      maxVisibleWorldX
-    );
+    // 10. Feathered Summit Snow & High-Peak Striations (translucent top-to-bottom fading vertical gradients)
+    if (band.snowShadowCaps.length > 0) {
+      let snowShadeFillStyle: string | CanvasGradient = palette.snowShadeTopRgba;
+      if (canMakeVertGrad) {
+        const snowShadeGrad = octx.createLinearGradient(0, gradTopY, 0, worldSkirtBottomY);
+        if (snowShadeGrad && typeof snowShadeGrad.addColorStop === 'function') {
+          snowShadeGrad.addColorStop(0, palette.snowShadeTopRgba);
+          snowShadeGrad.addColorStop(0.28, palette.snowShadeMidRgba);
+          snowShadeGrad.addColorStop(0.52, palette.snowShadeBotRgba);
+          snowShadeGrad.addColorStop(1, palette.snowShadeBotRgba);
+          snowShadeFillStyle = snowShadeGrad;
+        }
+      }
+      drawVisiblePolygonList(
+        octx,
+        band.snowShadowCaps,
+        snowShadeFillStyle,
+        minVisibleWorldX,
+        maxVisibleWorldX
+      );
+    }
 
-    // 11. Vertical Valley Haze / Slope Shading Overlay (transparent at top -> subtle shadow or horizon-sky mist at bottom)
-    //     drawn while still clipped to the band's continuous land polygon path so bands keep their vertical depth separation
-    //     without losing horizontal color transitions.
+    if (band.snowCaps.length > 0) {
+      let snowLitFillStyle: string | CanvasGradient = palette.snowLitTopRgba;
+      if (canMakeVertGrad) {
+        const snowLitGrad = octx.createLinearGradient(0, gradTopY, 0, worldSkirtBottomY);
+        if (snowLitGrad && typeof snowLitGrad.addColorStop === 'function') {
+          snowLitGrad.addColorStop(0, palette.snowLitTopRgba);
+          snowLitGrad.addColorStop(0.28, palette.snowLitMidRgba);
+          snowLitGrad.addColorStop(0.52, palette.snowLitBotRgba);
+          snowLitGrad.addColorStop(1, palette.snowLitBotRgba);
+          snowLitFillStyle = snowLitGrad;
+        }
+      }
+      drawVisiblePolygonList(
+        octx,
+        band.snowCaps,
+        snowLitFillStyle,
+        minVisibleWorldX,
+        maxVisibleWorldX
+      );
+    }
+
+    // 11. Luminous Milky Atmospheric Valley-Mist Veil Between Ranges (clipped to the band's silhouette):
+    //     Transparent through the upper 45% of the band, rising gently to ~0.38 around 75% down,
+    //     and peaking at ~0.78 (28 km) / ~0.58 (14 km) / ~0.32 (6 km) at the bottom so each mountain
+    //     range floats out of soft valley fog behind the hills in front of it.
     const mistLeftWX = vertices[startIdx].worldX;
     const mistWidthPx = Math.max(1, vertices[endIdx].worldX - mistLeftWX);
-    const gradTopY = Math.min(worldSkirtBottomY - 24, minRelTopY);
-    if (typeof octx.createLinearGradient === 'function' && worldSkirtBottomY > gradTopY) {
-      const valleyHazeRgb = parseHexRgb(
-        band.bandIndex <= 1 ? palette.valleyMistLowerHex : palette.shadowBottomHex
-      );
-      const upperShadeRgb = parseHexRgb(
-        band.bandIndex <= 1 ? palette.valleyMistUpperHex : palette.lowerSlopeShadowHex
-      );
-      const bottomMistAlpha = band.bandIndex === 0 ? 0.52 : band.bandIndex === 1 ? 0.42 : 0.28;
-      const midShadeAlpha = band.bandIndex === 0 ? 0.20 : band.bandIndex === 1 ? 0.16 : 0.12;
+    if (canMakeVertGrad) {
       const vertOverlayGrad = octx.createLinearGradient(0, gradTopY, 0, worldSkirtBottomY);
       if (vertOverlayGrad && typeof vertOverlayGrad.addColorStop === 'function') {
-        vertOverlayGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-        vertOverlayGrad.addColorStop(0.54, 'rgba(0, 0, 0, 0)');
-        vertOverlayGrad.addColorStop(
-          0.78,
-          `rgba(${upperShadeRgb.r}, ${upperShadeRgb.g}, ${upperShadeRgb.b}, ${midShadeAlpha})`
-        );
-        vertOverlayGrad.addColorStop(
-          1,
-          `rgba(${valleyHazeRgb.r}, ${valleyHazeRgb.g}, ${valleyHazeRgb.b}, ${bottomMistAlpha})`
-        );
+        vertOverlayGrad.addColorStop(0, palette.valleyMistZeroRgba);
+        vertOverlayGrad.addColorStop(0.45, palette.valleyMistZeroRgba);
+        vertOverlayGrad.addColorStop(0.75, palette.valleyMistMidRgba);
+        vertOverlayGrad.addColorStop(1, palette.valleyMistBottomRgba);
         octx.fillStyle = vertOverlayGrad;
         octx.fillRect(mistLeftWX, gradTopY, mistWidthPx, worldSkirtBottomY - gradTopY);
       }
     }
 
     octx.restore();
-
-    // 12. Precomputed Crisp 1-buffer-pixel Sunlit Rim Highlights (drawn in integer world-translated space)
-    if (band.rimSegments.length > 0) {
-      octx.save();
-      if (dprMultiplier !== 1) {
-        octx.scale(dprMultiplier, dprMultiplier);
-      }
-      octx.translate(scrollOffsetPx, verticalOffsetPx);
-      octx.strokeStyle = palette.rimHighlightHex;
-      octx.lineWidth = 1 / dprMultiplier;
-      octx.beginPath();
-      for (let r = 0; r < band.rimSegments.length; r++) {
-        const seg = band.rimSegments[r];
-        if (seg.maxWorldX < minVisibleWorldX) continue;
-        if (seg.minWorldX > maxVisibleWorldX) break;
-        const pts = seg.points;
-        octx.moveTo(pts[0].worldX, pts[0].relY);
-        for (let p = 1; p < pts.length; p++) {
-          octx.lineTo(pts[p].worldX, pts[p].relY);
-        }
-      }
-      octx.stroke();
-      octx.restore();
-    }
   }
 
   // Blit offscreen canvas onto main canvas with crisp nearest-neighbor scaling

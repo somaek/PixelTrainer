@@ -1861,6 +1861,139 @@ test('Final-kilometer leader deference: domestiques lead out or sit behind and N
   assert.equal(bonkedLeaderSprint.role, 'attack', 'Domestique sprints freely when same-group leader is bonked');
 });
 
+test('Intermediate Sprint & KOM banner contenders sit up and drift back into the group after crossing the line unless in a breakaway or breakaway job', () => {
+  const { route, banners } = buildMountainStageWithBanners();
+  setActiveRoute(route);
+
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const peloton = createCustomTeamPeloton(selection);
+  const sprinter = peloton.find((r) => !r.isUserTeam && (r.teamRole === 'leader' || r.teamRole === 'secondary-leader'))!;
+  const breakawayRider = peloton.find((r) => !r.isUserTeam && r.id !== sprinter.id && r.teamRole === 'domestique')!;
+  const komContender = peloton.find((r) => !r.isUserTeam && r.id !== sprinter.id && r.id !== breakawayRider.id)!;
+
+  // 1) Sprinter contesting Valley Sprint at 12.0 km (12000 m):
+  peloton.forEach((r, idx) => {
+    r.isPlayer = false;
+    r.distance = 11720 - idx * 0.4; // 280m before 12,000m sprint banner
+    r.speed = 12.5;
+    r.wPrimeBal = r.wPrimeMax;
+    r.attackCooldown = 0;
+    r.targetRole = 'draft';
+    r.contestingBannerId = undefined;
+    r.contestingBannerDistanceMeters = undefined;
+    r.postBannerDriftRemainingSec = undefined;
+  });
+  sprinter.stageJob = 'earn-sprint-points';
+  sprinter.teamTarget = 'sprint';
+  sprinter.distance = 11720;
+
+  let groups = partitionPelotonGroups(peloton, []);
+  const launchDec = updateAiRiderDecisions(sprinter, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(launchDec.role, 'attack', 'Sprinter launches sprint within 340m of intermediate sprint banner');
+  assert.equal(launchDec.posture, 'standing');
+  assert.equal(sprinter.contestingBannerId, 'sp-1');
+  assert.equal(sprinter.contestingBannerDistanceMeters, 12000);
+  sprinter.targetRole = launchDec.role;
+
+  // Even if sprinter opens a 24m gap at 11960m (40m before the banner), they keep sprinting for the banner
+  // rather than settling into a breakaway early, and do NOT trigger peloton breakaway pass-chase reactions:
+  sprinter.distance = 11960;
+  groups = partitionPelotonGroups(peloton, groups);
+  const passEvents = evaluateGroupAttackPasses(peloton, groups, 0.2, route.totalDistanceKm);
+  assert.equal(
+    passEvents.filter((e) => e.attackerId === sprinter.id).length,
+    0,
+    'Non-breakaway banner sprint must not trigger breakaway pass-chase reactions'
+  );
+  const midSprintDec = updateAiRiderDecisions(sprinter, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(midSprintDec.role, 'attack', 'Sprinter stays in full sprint until crossing the banner line');
+  assert.equal(midSprintDec.posture, 'standing');
+
+  // Once the sprinter crosses the 12,000m banner (e.g. at 12005m, 25m ahead of the peloton at 11980m),
+  // they immediately sit up to drift back into the peloton instead of continuing to attack!
+  sprinter.distance = 12005;
+  groups = partitionPelotonGroups(peloton, groups);
+  const postBannerDec = updateAiRiderDecisions(sprinter, peloton, groups, 0.2, 'sit-in', banners);
+  assert.notEqual(postBannerDec.role, 'attack', 'Sprinter must stop attacking immediately after crossing intermediate sprint banner');
+  assert.equal(postBannerDec.role, 'recover', 'Solo sprinter ahead of pack sits up in recover mode to drift back');
+  assert.equal(postBannerDec.posture, 'hoods');
+  assert.ok(
+    postBannerDec.targetPower <= Math.round(sprinter.criticalPower * 0.65),
+    `Expected sit-up power <= 65% CP, got ${postBannerDec.targetPower}W`
+  );
+  assert.equal(sprinter.contestingBannerId, undefined);
+  assert.ok((sprinter.postBannerDriftRemainingSec ?? 0) > 0, 'Expected postBannerDriftRemainingSec to be active while ahead of pack');
+  sprinter.targetRole = postBannerDec.role;
+
+  // Once the peloton catches back up and absorbs the sprinter, postBannerDriftRemainingSec clears and sprinter drafts in pack:
+  peloton.forEach((r, idx) => {
+    if (r.id !== sprinter.id) {
+      r.distance = 12012 - idx * 0.3;
+    }
+  });
+  sprinter.distance = 12009; // tucked inside the front of the pack
+  groups = partitionPelotonGroups(peloton, groups);
+  const reabsorbedDec = updateAiRiderDecisions(sprinter, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal( sprinter.postBannerDriftRemainingSec, undefined, 'Drift timer clears once reabsorbed into the pack');
+  assert.equal(reabsorbedDec.role, 'draft');
+
+  // 2) Breakaway rider (stageJob === 'breakaway') contesting intermediate sprint banner keeps pushing after the banner:
+  peloton.forEach((r, idx) => {
+    r.distance = 11720 - idx * 0.4;
+    r.wPrimeBal = r.wPrimeMax;
+    r.attackCooldown = 0;
+    r.targetRole = 'draft';
+  });
+  breakawayRider.stageJob = 'breakaway';
+  breakawayRider.teamTarget = 'sprint';
+  breakawayRider.distance = 11720;
+  groups = partitionPelotonGroups(peloton, []);
+
+  const breakLaunchDec = updateAiRiderDecisions(breakawayRider, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(breakLaunchDec.role, 'attack');
+  assert.equal(breakawayRider.contestingBannerId, 'sp-1');
+  breakawayRider.targetRole = breakLaunchDec.role;
+
+  // Crosses 12,000m banner 22m ahead of the peloton -> keeps pushing into the breakaway ('pull') instead of sitting up!
+  breakawayRider.distance = 12005;
+  groups = partitionPelotonGroups(peloton, groups);
+  const breakPostBannerDec = updateAiRiderDecisions(breakawayRider, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(breakPostBannerDec.role, 'pull', 'Breakaway-job rider continues pushing after crossing intermediate sprint banner');
+  assert.ok(
+    breakPostBannerDec.targetPower >= Math.round(breakawayRider.criticalPower * 1.0),
+    `Expected breakaway continuation power >= CP, got ${breakPostBannerDec.targetPower}W`
+  );
+  assert.equal(breakawayRider.postBannerDriftRemainingSec, undefined);
+
+  // 3) KOM contender (stageJob === 'earn-kom-points') sits up after crossing Footprint KOM at 20.0 km (20000 m):
+  peloton.forEach((r, idx) => {
+    r.distance = 19700 - idx * 0.4;
+    r.wPrimeBal = r.wPrimeMax;
+    r.attackCooldown = 0;
+    r.targetRole = 'draft';
+    r.contestingBannerId = undefined;
+    r.contestingBannerDistanceMeters = undefined;
+    r.postBannerDriftRemainingSec = undefined;
+  });
+  komContender.stageJob = 'earn-kom-points';
+  komContender.teamTarget = 'kom';
+  komContender.distance = 19700;
+  groups = partitionPelotonGroups(peloton, []);
+
+  const komLaunchDec = updateAiRiderDecisions(komContender, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(komLaunchDec.role, 'attack', 'KOM contender attacks within 380m of KOM banner');
+  assert.equal(komContender.contestingBannerId, 'kom-1');
+  komContender.targetRole = komLaunchDec.role;
+
+  // Crosses 20,000m KOM banner 18m ahead of the group -> sits up to drift back into the group:
+  komContender.distance = 20005;
+  groups = partitionPelotonGroups(peloton, groups);
+  const komPostDec = updateAiRiderDecisions(komContender, peloton, groups, 0.2, 'sit-in', banners);
+  assert.equal(komPostDec.role, 'recover', 'Non-breakaway KOM contender sits up after crossing KOM banner');
+  assert.equal(komPostDec.posture, 'hoods');
+});
+
+
 
 
 

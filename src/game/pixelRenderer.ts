@@ -31,6 +31,9 @@ import {
   drawMidTerrain,
   drawRoadsideDropOffParapets,
   formatMidLayerToggleToast,
+  resolveVisibleRoadsideDropOffSpans,
+  sampleDropOffVergeSuppression,
+  VisibleRoadsideDropOffSpan,
 } from './midTerrainRenderer.ts';
 import { ensureFarTerrainForCourse, isValidFarTerrainProfile } from './farTerrainSampler.ts';
 
@@ -1306,10 +1309,16 @@ export function renderRaceScene(renderCtx: RenderContext) {
     const activeTheme =
       sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme;
 
+    const raceTime =
+      (renderCtx as { raceTime?: number }).raceTime ??
+      (typeof performance !== 'undefined' ? performance.now() * 0.001 : Date.now() * 0.001);
+
     drewProceduralMid = drawMidTerrain({
       ctx,
       width,
       height,
+      zoom,
+      raceTime,
       farTerrain: activeRoute?.farTerrain,
       course: activeRoute,
       urbanZones: activeRoute?.urbanZones,
@@ -1427,6 +1436,30 @@ export function renderRaceScene(renderCtx: RenderContext) {
     urbanZones: activeRoute?.urbanZones,
   });
 
+  // Resolve active cliffside drop-off parapet spans once per frame (zero allocations) so
+  // drawUndulatingRoad collapses the upper grass verge and suppresses verge props above railings
+  const activeMidTheme =
+    sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme;
+  const visibleDropOffSpans = drewProceduralMid
+    ? resolveVisibleRoadsideDropOffSpans({
+        width,
+        cameraDistance,
+        cameraX,
+        pixelsPerMeter,
+        farTerrain: activeRoute?.farTerrain,
+        course: activeRoute,
+        urbanZones: activeRoute?.urbanZones,
+        sceneryScrollMultiplier: scrollMultiplier,
+        finishDistanceMeters: finishDistance,
+        activeTheme: activeMidTheme,
+        getRoadElevationAtDistM: getElevationAtDistance,
+      })
+    : undefined;
+  const getDropOffSuppression =
+    visibleDropOffSpans && visibleDropOffSpans.length > 0
+      ? (screenX: number) => sampleDropOffVergeSuppression(visibleDropOffSpans, screenX)
+      : undefined;
+
   // 4. Undulating Full Course Road Surface, Textured Verge, Embankment, Gravel Shoulders, Seams & Props
   drawUndulatingRoad(
     ctx,
@@ -1443,7 +1476,8 @@ export function renderRaceScene(renderCtx: RenderContext) {
     scrollMultiplier,
     visibleSpans,
     groundFeatherHalf,
-    roadFeatherHalf
+    roadFeatherHalf,
+    visibleDropOffSpans
   );
 
   // 4a. Regional Valley Drop-Off Guardrails / Parapets hugging the actual sloped far roadside edge
@@ -1452,8 +1486,6 @@ export function renderRaceScene(renderCtx: RenderContext) {
     const stopsFrom = getSkyStops(sceneBlend.fromTheme);
     const stopsTo = getSkyStops(sceneBlend.toTheme);
     const skyHorizonColorHex = lerpHexColor(stopsFrom[2], stopsTo[2], sceneBlend.blendT);
-    const activeTheme =
-      sceneBlend.blendT >= 0.5 ? sceneBlend.toTheme : sceneBlend.fromTheme;
     drawRoadsideDropOffParapets({
       ctx,
       width,
@@ -1468,7 +1500,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
       urbanZones: activeRoute?.urbanZones,
       sceneryScrollMultiplier: scrollMultiplier,
       finishDistanceMeters: finishDistance,
-      activeTheme,
+      activeTheme: activeMidTheme,
       skyHorizonColorHex,
       getRoadElevationAtDistM: getElevationAtDistance,
     });
@@ -1494,6 +1526,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
     sceneryScrollMultiplier: scrollMultiplier,
     riders,
     urbanZones: activeRoute?.urbanZones,
+    getDropOffSuppression,
   });
 
   // 5. Road Arches (KM 0, KOM, Flamme Rouge, 500m, Proper Finish Line Gantry)
@@ -3369,6 +3402,18 @@ function drawRoadSurfaceTexture(
   ctx.restore();
 }
 
+function isRoadsidePropSuppressedByDropOff(
+  getDropOffSuppression: ((screenX: number) => number) | undefined,
+  screenX: number
+): boolean {
+  if (!getDropOffSuppression) return false;
+  return (
+    getDropOffSuppression(screenX) > 0.04 ||
+    getDropOffSuppression(screenX + 22) > 0.04 ||
+    getDropOffSuppression(screenX + 44) > 0.04
+  );
+}
+
 function drawRoadsidePropsForThemeKey(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -3380,26 +3425,27 @@ function drawRoadsidePropsForThemeKey(
   roadThickness: number,
   upperVergeHeight: number,
   roadsideKey: RouteTheme,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   if (roadsideKey === 'kyushu') {
-    drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+    drawKyushuRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange, getDropOffSuppression);
   } else if (roadsideKey === 'gyeongnam') {
-    drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+    drawGyeongnamRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange, getDropOffSuppression);
   } else if (roadsideKey === 'croatia') {
-    drawCroatiaRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+    drawCroatiaRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange, getDropOffSuppression);
   } else if (roadsideKey === 'poyang') {
-    drawPoyangRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+    drawPoyangRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange, getDropOffSuppression);
   } else if (roadsideKey === 'poland') {
-    drawPolandRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+    drawPolandRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange, getDropOffSuppression);
   } else if (roadsideKey === 'france') {
-    drawFranceRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+    drawFranceRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange, getDropOffSuppression);
   } else if (roadsideKey === 'arid') {
-    drawAridRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+    drawAridRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange, getDropOffSuppression);
   } else if (roadsideKey === 'middleeast') {
-    drawMiddleEastRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange);
+    drawMiddleEastRoadsideProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, xRange, getDropOffSuppression);
   } else {
-    drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, roadsideKey, xRange);
+    drawThematicVergeProps(ctx, width, cameraDistance, sceneryDistance, cameraX, pixelsPerMeter, getRoadCenterY, roadThickness, upperVergeHeight, roadsideKey, xRange, getDropOffSuppression);
   }
 }
 
@@ -3418,7 +3464,8 @@ function drawUndulatingRoad(
   sceneryScrollMultiplier: number = SCENERY_SCROLL_MULTIPLIER,
   visibleSpansInput?: VisibleSceneSpan[],
   groundFeatherHalf: number = 24,
-  roadFeatherHalf: number = 18
+  roadFeatherHalf: number = 18,
+  dropOffSpans?: ReadonlyArray<VisibleRoadsideDropOffSpan>
 ) {
   const dominantTheme = blend.blendT >= 0.5 ? blend.toTheme : blend.fromTheme;
   const dominantRoadType: RoadSurfaceType =
@@ -3466,10 +3513,18 @@ function drawUndulatingRoad(
 
   if (points.length < 2) return;
 
+  const hasDropOffs = Boolean(dropOffSpans && dropOffSpans.length > 0);
+  const getDropOffSuppression = hasDropOffs
+    ? (screenX: number) => sampleDropOffVergeSuppression(dropOffSpans, screenX)
+    : undefined;
+
   const topPts = points.map((p) => ({ x: p.x, y: p.yTop }));
   const bottomPts = points.map((p) => ({ x: p.x, y: p.yBottom }));
   const centerPts = points.map((p) => ({ x: p.x, y: p.yCenter }));
-  const vergePts = points.map((p) => ({ x: p.x, y: p.yTop - upperVergeHeight }));
+  const vergePts = points.map((p) => {
+    const dropSupp = hasDropOffs ? sampleDropOffVergeSuppression(dropOffSpans, p.x) : 0;
+    return { x: p.x, y: p.yTop - upperVergeHeight * (1 - dropSupp) };
+  });
 
   const sceneryDistance = computeSceneryScrollDistance(cameraDistance, sceneryScrollMultiplier);
   const scrollPx = sceneryDistance * pixelsPerMeter - cameraX;
@@ -3514,7 +3569,8 @@ function drawUndulatingRoad(
         }
       );
 
-      // 2. Upper textured 16-bit meadow verge strip — sheared cleanly along the undulating verge!
+      // 2. Upper textured 16-bit meadow verge strip — sheared cleanly along the undulating verge
+      //    and smoothly tapered down to 0px along cliffside drop-off parapets/guardrails
       fillSlopedTerrainRibbon(
         targetCtx,
         vergePts,
@@ -3524,7 +3580,7 @@ function drawUndulatingRoad(
         vergeColor,
         {
           repetition: 'repeat',
-          stride: 3,
+          stride: hasDropOffs ? 1 : 3,
           baseFillColor: groundPal.vergeMid || vergeColor,
         }
       );
@@ -3541,7 +3597,8 @@ function drawUndulatingRoad(
         roadThickness,
         upperVergeHeight,
         span.roadsideTheme,
-        span.roadType
+        span.roadType,
+        getDropOffSuppression
       );
     },
     { top: Math.max(0, Math.floor(minVergeY - 28)), bottom: height }
@@ -3565,7 +3622,8 @@ function drawUndulatingRoad(
         getRoadCenterY,
         roadThickness,
         span.roadsideTheme,
-        span.roadType
+        span.roadType,
+        getDropOffSuppression
       );
     },
     {
@@ -3685,7 +3743,9 @@ function drawUndulatingRoad(
       getRoadCenterY,
       roadThickness,
       upperVergeHeight,
-      roadsideKey
+      roadsideKey,
+      undefined,
+      getDropOffSuppression
     );
   } else {
     for (let i = 0; i < roadsideSpans.length; i++) {
@@ -3703,7 +3763,8 @@ function drawUndulatingRoad(
         roadThickness,
         upperVergeHeight,
         roadsideKey,
-        xRange
+        xRange,
+        getDropOffSuppression
       );
     }
   }
@@ -3784,7 +3845,8 @@ function drawThematicVergeProps(
   roadThickness: number,
   upperVergeHeight: number,
   theme: RouteTheme,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const spacingMeters = 14;
   const startDist =
@@ -3795,6 +3857,7 @@ function drawThematicVergeProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -3832,7 +3895,8 @@ function drawKyushuRoadsideProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   upperVergeHeight: number,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const spacingMeters = 14;
   const startDist =
@@ -3843,6 +3907,7 @@ function drawKyushuRoadsideProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -3890,7 +3955,8 @@ function drawGyeongnamRoadsideProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   upperVergeHeight: number,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const spacingMeters = 12;
   const startDist =
@@ -3901,6 +3967,7 @@ function drawGyeongnamRoadsideProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -3979,7 +4046,8 @@ function drawCroatiaRoadsideProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   upperVergeHeight: number,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const spacingMeters = 13;
   const startDist =
@@ -3990,6 +4058,7 @@ function drawCroatiaRoadsideProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -4109,7 +4178,8 @@ function drawPoyangRoadsideProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   upperVergeHeight: number,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const spacingMeters = 13;
   const startDist =
@@ -4120,6 +4190,7 @@ function drawPoyangRoadsideProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -36 || screenX > width + 36) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -4266,7 +4337,8 @@ function drawPolandRoadsideProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   upperVergeHeight: number,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const spacingMeters = 10;
   const startDist =
@@ -4277,6 +4349,7 @@ function drawPolandRoadsideProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -4442,7 +4515,8 @@ function drawFranceRoadsideProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   upperVergeHeight: number,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const spacingMeters = 13;
   const startDist =
@@ -4453,6 +4527,7 @@ function drawFranceRoadsideProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -4619,7 +4694,8 @@ function drawAridRoadsideProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   _upperVergeHeight: number,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   // Natural Western / Outback spacing (14m) with sagebrush, golden bunchgrass, split-rail fences & buff rocks
   const spacingMeters = 14;
@@ -4631,6 +4707,7 @@ function drawAridRoadsideProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);
@@ -4797,7 +4874,8 @@ function drawMiddleEastRoadsideProps(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   _upperVergeHeight: number,
-  xRange?: HorizontalRange
+  xRange?: HorizontalRange,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   // Desert verge spacing (14m) with red-rock sandstone outcrops, prickly pear cactus & olive desert scrub
   const spacingMeters = 14;
@@ -4809,6 +4887,7 @@ function drawMiddleEastRoadsideProps(
     const screenX = computeRoadsidePropScreenX(d, sceneryDistance, cameraX, pixelsPerMeter);
     if (screenX < -54 || screenX > width + 54) continue;
     if (xRange && (screenX < xRange.minX || screenX >= xRange.maxX)) continue;
+    if (isRoadsidePropSuppressedByDropOff(getDropOffSuppression, screenX)) continue;
 
     const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
     const yCenter = getRoadCenterY(realD);

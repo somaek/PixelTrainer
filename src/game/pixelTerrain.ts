@@ -1454,6 +1454,8 @@ export function fillSlopedTerrainRibbon(
 
     const dx = t1.x - t0.x;
     if (Math.abs(dx) < 1e-4) continue;
+    // Skip fully collapsed zero-height ribbon spans (e.g., upper verge removed along cliff drop-offs)
+    if (b0.y - t0.y <= 0.15 && b1.y - t1.y <= 0.15) continue;
 
     const slopeTop = (t1.y - t0.y) / dx;
     const slopeBot = (b1.y - b0.y) / dx;
@@ -1471,8 +1473,8 @@ export function fillSlopedTerrainRibbon(
     // Overlap right edge by 0.75px along extrapolated slope to eliminate subpixel anti-alias cracks
     const pad = next < last ? 0.75 : 0;
     const xRight = t1.x + pad;
-    const yTopRight = t1.y + slopeTop * pad;
     const yBotRight = b1.y + slopeBot * pad;
+    const yTopRight = Math.min(yBotRight, t1.y + slopeTop * pad);
 
     ctx.beginPath();
     ctx.moveTo(t0.x, t0.y);
@@ -1681,7 +1683,8 @@ export function drawContouredVergeHorizonRim(
   roadThickness: number,
   upperVergeHeight: number,
   theme: RouteTheme,
-  roadType: RoadSurfaceType
+  roadType: RoadSurfaceType,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const p = getGroundPalette(theme, roadType);
   const vergeSunMid = blendHex(p.vergeMid, p.vergeHighlight, 0.52);
@@ -1695,11 +1698,6 @@ export function drawContouredVergeHorizonRim(
   for (let d = startD; d <= endD; d += stepMeters) {
     const sx = cameraX + (d - sceneryDistance) * pixelsPerMeter;
     if (sx < -52 || sx > width + 52) continue;
-    const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
-    const vergeTopY = getRoadCenterY(realD) - roadThickness / 2 - upperVergeHeight;
-    const yNext =
-      getRoadCenterY(realD + slopeSamplePx / pixelsPerMeter) - roadThickness / 2 - upperVergeHeight;
-    const slope = (yNext - vergeTopY) / slopeSamplePx;
 
     const idx = Math.round(d / stepMeters);
     const h = pixelHash(idx, 19, 7);
@@ -1708,6 +1706,29 @@ export function drawContouredVergeHorizonRim(
 
     const moundW = 20 + Math.floor(h * 14) * 2;
     const moundH = 4 + Math.floor(h2 * 3) * 2;
+
+    // Suppress upper verge grass mounds & hedgerows over cliffside drop-off spans so nothing floats above railings
+    let vergeHeightHere = upperVergeHeight;
+    let vergeHeightNext = upperVergeHeight;
+    let suppressRimShrubs = false;
+    if (getDropOffSuppression) {
+      const sLeft = getDropOffSuppression(sx);
+      const sMid = getDropOffSuppression(sx + moundW * 0.5);
+      const sRight = getDropOffSuppression(sx + moundW);
+      const maxS = Math.max(sLeft, sMid, sRight);
+      if (maxS >= 0.25) continue;
+      if (maxS > 0.02) {
+        suppressRimShrubs = true;
+        vergeHeightHere = upperVergeHeight * (1 - sLeft);
+        vergeHeightNext = upperVergeHeight * (1 - getDropOffSuppression(sx + slopeSamplePx));
+      }
+    }
+
+    const realD = cameraDistance + (sx - cameraX) / pixelsPerMeter;
+    const vergeTopY = getRoadCenterY(realD) - roadThickness / 2 - vergeHeightHere;
+    const yNext =
+      getRoadCenterY(realD + slopeSamplePx / pixelsPerMeter) - roadThickness / 2 - vergeHeightNext;
+    const slope = (yNext - vergeTopY) / slopeSamplePx;
 
     // Shear each sculpted bank & silhouette smoothly along the verge slope
     const vergePaletteKey = resolveRoadsidePaletteKey(theme);
@@ -1721,6 +1742,7 @@ export function drawContouredVergeHorizonRim(
         ctx.fillStyle = p.vergeHighlight;
         ctx.fillRect(2, -moundH + 2, Math.max(6, Math.floor((moundW - 6) * 0.65)), 2);
 
+        if (suppressRimShrubs) return;
         // Sagebrush shrub or golden dry bunchgrass clump along the top verge horizon
         if (h > 0.72) {
           const rx = 4 + Math.floor(h3 * 6);
@@ -1761,6 +1783,7 @@ export function drawContouredVergeHorizonRim(
         ctx.fillStyle = p.vergeHighlight;
         ctx.fillRect(2, -moundH + 2, Math.max(6, Math.floor((moundW - 6) * 0.65)), 2);
 
+        if (suppressRimShrubs) return;
         // Red-rock sandstone outcrop or olive desert scrub bush along the top verge horizon
         if (h > 0.72) {
           const rx = 4 + Math.floor(h3 * 6);
@@ -1803,7 +1826,7 @@ export function drawContouredVergeHorizonRim(
       ctx.fillRect(4, -moundH, Math.max(4, Math.floor((moundW - 10) * 0.55)), 2);
 
       // Sculpted organic 3-lobe hedgerow shrub (replaces boxy 3-rect block!)
-      if (h > 0.70) {
+      if (!suppressRimShrubs && h > 0.70) {
         const bx = 4 + Math.floor(h3 * 6);
         const bw = 16 + Math.floor(h2 * 10);
         const bh = 8 + Math.floor(h * 6);
@@ -1859,7 +1882,8 @@ export function drawGravelRoadShoulders(
   getRoadCenterY: (dist: number) => number,
   roadThickness: number,
   theme: RouteTheme,
-  roadType: RoadSurfaceType
+  roadType: RoadSurfaceType,
+  getDropOffSuppression?: (screenX: number) => number
 ) {
   const p = getGroundPalette(theme, roadType);
   const stepMeters = 0.65;
@@ -1887,7 +1911,24 @@ export function drawGravelRoadShoulders(
     const shoulderPaletteKey = resolveRoadsidePaletteKey(theme);
     const isAridShoulder = shoulderPaletteKey === 'arid';
     const isDesertShoulder = shoulderPaletteKey === 'middleeast';
+    const isCliffDropOffEdge =
+      getDropOffSuppression ? getDropOffSuppression(sx + segW * 0.5) >= 0.35 : false;
     drawShearedAtSlope(ctx, sx, yTop, slope, () => {
+      if (isCliffDropOffEdge) {
+        // Clean narrow cliff-edge stone/gravel shoulder curb directly beneath the parapet/guardrail
+        // with zero grass overhang or green turf tufts above the drop-off edge
+        ctx.fillStyle = p.shoulderDark;
+        ctx.fillRect(0, -4, segW, 1);
+        ctx.fillStyle = p.shoulderMid;
+        ctx.fillRect(0, -3, segW, 3);
+        ctx.fillStyle = p.shoulderDark;
+        ctx.fillRect(0, -1, segW, 1);
+        const pebX = Math.floor(h * 4) * 2;
+        ctx.fillStyle = p.shoulderLight;
+        ctx.fillRect(pebX, -3, 4, 1);
+        return;
+      }
+
       if (isAridShoulder) {
         // Sandy ranch dirt shoulder with dry golden grass blades & sage pebbles along upper road edge
         ctx.fillStyle = p.vergeDeep;

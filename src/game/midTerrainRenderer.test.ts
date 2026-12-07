@@ -35,6 +35,8 @@ import {
   getOrBuildPrecomputedMidScene,
   resolveBiomeParapetStyle,
   resolveMidBiomeId,
+  resolveVisibleRoadsideDropOffSpans,
+  sampleDropOffVergeSuppression,
 } from './midTerrainRenderer.ts';
 import { FarTerrainProfile, MidLandCover, MidTerrainBand, SceneryBiomeId } from './types.ts';
 
@@ -824,4 +826,54 @@ test('drawRoadsideDropOffParapets hugs sloped road edge for all regional styles 
   });
   assert.equal(drewInUrban, false, 'Expected roadside drop-off guardrail to be suppressed inside urban zones');
 });
+
+test('resolveVisibleRoadsideDropOffSpans and sampleDropOffVergeSuppression suppress upper roadside grass across cliff railings', () => {
+  const profile = buildTestProfileWithMidCrossSlopes();
+  const scene = getOrBuildPrecomputedMidScene(profile, 'alpine');
+  assert.ok(scene);
+  const dropSpan = scene.bands[2].dropOffSpans[0];
+  assert.ok(dropSpan, 'Expected a drop-off span in test profile');
+
+  // Position camera right near the start edge of the drop-off span so both outside grass and cliff body are on screen
+  const spans = resolveVisibleRoadsideDropOffSpans({
+    width: 1200,
+    cameraDistance: dropSpan.startDistM,
+    cameraX: 456,
+    pixelsPerMeter: 24,
+    farTerrain: profile,
+    activeTheme: 'alpine',
+  });
+
+  assert.ok(spans.length >= 1, 'Expected at least one visible drop-off span');
+  const s = spans[0];
+  assert.ok(Math.abs(s.startScreenX - 456) < 1, 'Expected span startScreenX aligned with cameraX');
+  assert.equal(sampleDropOffVergeSuppression(spans, s.startScreenX - 100), 0, 'Expected full grass well before cliff span');
+  const wingMidSupp = sampleDropOffVergeSuppression(spans, s.startScreenX);
+  assert.ok(wingMidSupp > 0 && wingMidSupp < 1, `Expected smooth wing transition at span start, got ${wingMidSupp}`);
+  assert.equal(
+    sampleDropOffVergeSuppression(spans, s.startScreenX + s.wingPx + 40),
+    1,
+    'Expected full upper-verge grass suppression inside the cliff railing body'
+  );
+
+  // Verify urban zones cancel drop-off verge suppression in exact lockstep with parapet suppression
+  const urbanSuppressedSpans = resolveVisibleRoadsideDropOffSpans({
+    width: 1200,
+    cameraDistance: dropSpan.startDistM,
+    cameraX: 456,
+    pixelsPerMeter: 24,
+    farTerrain: profile,
+    urbanZones: [
+      {
+        startM: dropSpan.startDistM - 50,
+        endM: dropSpan.endDistM + 50,
+        density: 'town',
+      },
+    ],
+    activeTheme: 'alpine',
+  });
+  assert.equal(urbanSuppressedSpans.length, 0, 'Expected no drop-off verge suppression inside urban zones');
+  assert.equal(sampleDropOffVergeSuppression(urbanSuppressedSpans, 600), 0);
+});
+
 

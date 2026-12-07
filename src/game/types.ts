@@ -240,6 +240,10 @@ export interface RiderState {
   attackReactionTargetId?: string; // Primary attacker ID this rider is jumping/chasing to follow (prevents chain reactions)
   passedAttackCooldowns?: Record<string, number>; // Per-attacker pass cooldown seconds to prevent micro-oscillation re-triggers
   frontAttackProcessed?: boolean; // True once a Position-1 primary attack has been evaluated by immediate wheel followers
+  contestingBannerId?: string; // ID of the intermediate Sprint or KOM banner the rider is actively sprinting for
+  contestingBannerDistanceMeters?: number; // Exact course distance in meters of the banner being contested
+  contestingBannerType?: 'sprint' | 'kom'; // Type of the intermediate banner being contested
+  postBannerDriftRemainingSec?: number; // Remaining seconds of post-banner sit-up drift back into the group
   manualOrderTimer?: number; // Remaining race-clock seconds holding player order after switch-off (up to 300s)
   manualOrderArmed?: boolean; // True once player issues an explicit role/power/follow order while controlling rider
   isTrainerControlled?: boolean; // True when controlled by real/virtual smart trainer power scaling
@@ -663,6 +667,10 @@ export interface MidStageRiderSnapshot {
   sprintRank?: number;
   activeJersey?: StageRaceJerseyType;
   activeJerseyDelegated?: boolean;
+  contestingBannerId?: string;
+  contestingBannerDistanceMeters?: number;
+  contestingBannerType?: 'sprint' | 'kom';
+  postBannerDriftRemainingSec?: number;
 }
 
 export interface StageRaceMidStageSnapshot {

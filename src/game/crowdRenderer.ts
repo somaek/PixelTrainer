@@ -93,6 +93,7 @@ export interface DrawRoadsideCrowdsParams {
   riders?: readonly CrowdRiderSample[];
   raceTime?: number;
   urbanZones?: readonly UrbanZone[];
+  getDropOffSuppression?: (screenX: number) => number;
 }
 
 interface ClimbZone {
@@ -3445,6 +3446,7 @@ export function drawRoadsideCrowds(params: DrawRoadsideCrowdsParams) {
     riders,
     raceTime,
     urbanZones,
+    getDropOffSuppression,
   } = params;
 
   const layout = getOrBuildCourseCrowd(
@@ -3551,6 +3553,7 @@ export function drawRoadsideCrowds(params: DrawRoadsideCrowdsParams) {
       const screenX =
         cameraX + (van.distanceMeters - cameraDistance) * pixelsPerMeter * effectiveScroll;
       if (screenX < -padPx - 50 || screenX > width + padPx + 50) continue;
+      if (getDropOffSuppression && getDropOffSuppression(screenX) > 0.1) continue;
 
       const realD = cameraDistance + (screenX - cameraX) / pixelsPerMeter;
       const yCenter = getRoadCenterY(realD);
@@ -3583,6 +3586,13 @@ export function drawRoadsideCrowds(params: DrawRoadsideCrowdsParams) {
     const screenX =
       cameraX + (slot.distanceMeters - cameraDistance) * pixelsPerMeter * effectiveScroll;
     if (screenX < -padPx || screenX > width + padPx) continue;
+    if (
+      getDropOffSuppression &&
+      getDropOffSuppression(screenX) > 0.15 &&
+      (slot.row > 0 || slot.depthOffsetPx > 3.2)
+    ) {
+      continue;
+    }
     visibleSpectatorsBuf.push(slot);
   }
   if (visibleSpectatorsBuf.length > 1) {
@@ -3655,11 +3665,16 @@ export function drawRoadsideCrowds(params: DrawRoadsideCrowdsParams) {
       jumpPx = maxHop * hopSin * hopSin * Math.max(0.45, waveIntensity);
     }
 
+    const effectiveDepthOffsetPx =
+      getDropOffSuppression && getDropOffSuppression(screenX) > 0.15
+        ? Math.min(slot.depthOffsetPx, 1.8)
+        : slot.depthOffsetPx;
+
     ctx.save();
     ctx.translate(screenX, yCenter);
     ctx.rotate(tilt);
     // Pin feet cleanly to the far edge of the road/verge (-roadThickness / 2 - depthOffset)
-    ctx.translate(0, -roadThickness / 2 - slot.depthOffsetPx * spriteScale - jumpPx * finalScale);
+    ctx.translate(0, -roadThickness / 2 - effectiveDepthOffsetPx * spriteScale - jumpPx * finalScale);
 
     if (library) {
       if (slot.role === 'photographer') {

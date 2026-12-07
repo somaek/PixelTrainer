@@ -1873,6 +1873,10 @@ export function serializeMidStageRiders(riders: RiderState[]): MidStageRiderSnap
     sprintRank: r.sprintRank,
     activeJersey: r.activeJersey,
     activeJerseyDelegated: r.activeJerseyDelegated,
+    contestingBannerId: r.contestingBannerId,
+    contestingBannerDistanceMeters: r.contestingBannerDistanceMeters,
+    contestingBannerType: r.contestingBannerType,
+    postBannerDriftRemainingSec: r.postBannerDriftRemainingSec,
   }));
 }
 
@@ -2012,6 +2016,10 @@ export function restoreMidStageRiders(
       pacelineLaneTarget: snap.pacelineLaneTarget,
       pacelinePhase: snap.pacelinePhase,
       rotatingTimer: snap.rotatingTimer,
+      contestingBannerId: snap.contestingBannerId,
+      contestingBannerDistanceMeters: snap.contestingBannerDistanceMeters,
+      contestingBannerType: snap.contestingBannerType,
+      postBannerDriftRemainingSec: snap.postBannerDriftRemainingSec,
       statusEmoji: null,
       statusEmojiTimer: 0,
       recentSpeech: null,
