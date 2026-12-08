@@ -17,9 +17,36 @@ import {
   PelotonRenderer3D,
 } from './pelotonRenderer3d.ts';
 import { Terrain3D, type TerrainCoverKind } from './terrainMeshBuilder.ts';
+import {
+  createManualWeatherState,
+  DEFAULT_DAYTIME_WEATHER,
+  fetchTodayDaytimeWeather,
+  type DaytimeWeatherState,
+  type WeatherPresetId,
+} from './weatherService3d.ts';
+import { SkySystem3D } from './skySystem3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
+export type { DaytimeWeatherState, WeatherPresetId } from './weatherService3d.ts';
+
+export type WeatherMode3D = 'live' | WeatherPresetId;
+
+export const WEATHER_CYCLE_ORDER: readonly WeatherMode3D[] = [
+  'live',
+  'clear',
+  'partly-cloudy',
+  'overcast',
+  'misty',
+  'rain',
+  'snow',
+];
+
+export interface WeatherCycleResult3D {
+  mode: WeatherMode3D;
+  weather: DaytimeWeatherState;
+  toastLabel: string;
+}
 
 export interface Render3DFrameState {
   riders: RiderState[];
@@ -34,43 +61,21 @@ const BASE_CHASE_DISTANCE_M = 9.5;
 const BASE_CHASE_HEIGHT_M = 3.6;
 const BASE_LOOKAHEAD_M = 22.0;
 
-function createSkyDomeTexture(
-  topHex: string,
-  midHex: string | undefined,
-  horizonHex: string
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 4;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
-  const resolvedMid = midHex || topHex;
-
-  // Blend an upper-horizon transition stop so the visible sky band right above the mountains stays biome-tinted
-  const midColor = new THREE.Color(resolvedMid);
-  const horColor = new THREE.Color(horizonHex);
-  const upperHorColor = midColor.clone().lerp(horColor, 0.55);
-
-  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-  grad.addColorStop(0.0, topHex);
-  grad.addColorStop(0.26, resolvedMid);
-  grad.addColorStop(0.43, `#${upperHorColor.getHexString()}`);
-  grad.addColorStop(0.50, horizonHex);
-  grad.addColorStop(1.0, horizonHex);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.needsUpdate = true;
-  return tex;
+function formatWeatherToastLabel(mode: WeatherMode3D, weather: DaytimeWeatherState): string {
+  if (mode === 'live') {
+    if (weather.isLive && weather.tempC !== null) {
+      return `Sky: Live (${weather.label}, ${weather.tempC}°C)`;
+    }
+    return `Sky: Live (${weather.label})`;
+  }
+  return `Sky: ${weather.label}`;
 }
 
 /**
  * Imperative Three.js 3D renderer with retro N64 / GameCube style presets,
  * broadcast chase camera damping, articulated low-poly 3D peloton cyclists,
- * and two-tier real-world / synthetic DEM 3D vistas with stylized satellite overlay.
+ * two-tier real-world / synthetic DEM 3D vistas with stylized satellite overlay,
+ * and live daytime sky/cloud/weather atmosphere.
  */
 export class ThreeSceneRenderer {
   private canvas: HTMLCanvasElement | null = null;
@@ -81,11 +86,13 @@ export class ThreeSceneRenderer {
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
   private fog: THREE.Fog;
+  private readonly backgroundColor = new THREE.Color('#c0e1f5');
 
-  private skyDomeMesh: THREE.Mesh;
-  private skyDomeGeom: THREE.SphereGeometry;
-  private skyDomeMat: THREE.MeshBasicMaterial;
-  private skyDomeTex: THREE.CanvasTexture | null = null;
+  private skySystem: SkySystem3D;
+  private weatherMode: WeatherMode3D = 'live';
+  private liveWeather: DaytimeWeatherState = { ...DEFAULT_DAYTIME_WEATHER };
+  private weatherFetchController: AbortController | null = null;
+  private weatherFetchToken = 0;
 
   private pelotonRenderer: PelotonRenderer3D;
   private terrain: Terrain3D | null = null;
@@ -120,40 +127,29 @@ export class ThreeSceneRenderer {
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpTargetCamPos = new THREE.Vector3();
   private readonly tmpTargetLook = new THREE.Vector3();
-  private readonly horizonColor = new THREE.Color('#c2e3f5');
-  private readonly tmpColorA = new THREE.Color();
-  private readonly tmpColorB = new THREE.Color();
 
   constructor() {
     this.scene = new THREE.Scene();
-    this.scene.background = this.horizonColor.clone();
+    this.scene.background = this.backgroundColor;
 
-    this.fog = new THREE.Fog(this.horizonColor.getHex(), 1100, 11500);
+    this.fog = new THREE.Fog(this.backgroundColor.getHex(), 1150, 11600);
     this.scene.fog = this.fog;
 
     // Expansive 16 km frustum to reveal sweeping 12 km mountain panoramas
     this.camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.5, 16000);
 
-    // Bright GameCube / N64 outdoor lighting so shaded hillsides retain rich color
-    this.hemiLight = new THREE.HemisphereLight('#b9e4ff', '#658a62', 1.06);
+    // Bright GameCube / N64 outdoor lighting driven by SkySystem3D
+    this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#6c925a', 1.08);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff6e0', 1.52);
-    this.sunLight.position.set(1800, 2400, 1300);
+    this.sunLight = new THREE.DirectionalLight('#fff5db', 1.46);
+    this.sunLight.position.set(1800, 1850, 1900);
     this.scene.add(this.sunLight);
 
-    // Sky dome gradient shell (follows camera XZ, horizon blends seamlessly with Fog)
-    this.skyDomeGeom = new THREE.SphereGeometry(14500, 18, 12);
-    this.skyDomeMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      side: THREE.BackSide,
-      fog: false,
-      depthWrite: false,
-    });
-    this.skyDomeMesh = new THREE.Mesh(this.skyDomeGeom, this.skyDomeMat);
-    this.skyDomeMesh.frustumCulled = false;
-    this.skyDomeMesh.renderOrder = -10;
-    this.scene.add(this.skyDomeMesh);
+    // Procedural sky dome, drifting low-poly clouds, and weather precipitation volume
+    this.skySystem = new SkySystem3D();
+    this.skySystem.attach(this.scene);
+    this.applyResolvedAtmosphere();
 
     // Step 2: Articulated low-poly InstancedMesh 3D cyclists
     this.pelotonRenderer = new PelotonRenderer3D();
@@ -188,7 +184,7 @@ export class ThreeSceneRenderer {
     }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.12 : 1.0;
+    this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.05 : 1.0;
 
     const w = canvas.clientWidth || canvas.parentElement?.clientWidth || this.cssWidth;
     const h = canvas.clientHeight || canvas.parentElement?.clientHeight || this.cssHeight;
@@ -222,6 +218,38 @@ export class ThreeSceneRenderer {
     if (this.hasCameraInit && this.renderer && !this.disposed) {
       this.renderer.render(this.scene, this.camera);
     }
+  }
+
+  public getWeatherMode(): WeatherMode3D {
+    return this.weatherMode;
+  }
+
+  public setWeatherMode(mode: WeatherMode3D): WeatherCycleResult3D {
+    this.weatherMode = mode;
+    const activeWeather = this.getActiveWeatherState();
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const isPaused = !this.hasCameraInit || nowMs - this.lastRenderTimeMs > 60;
+
+    this.skySystem.setWeather(activeWeather, isPaused);
+    if (isPaused) {
+      this.skySystem.update(this.camera.position, 1 / 60);
+      this.applyResolvedAtmosphere();
+      if (this.hasCameraInit && this.renderer && !this.disposed) {
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
+
+    return {
+      mode,
+      weather: activeWeather,
+      toastLabel: formatWeatherToastLabel(mode, activeWeather),
+    };
+  }
+
+  public cycleWeatherMode(): WeatherCycleResult3D {
+    const idx = WEATHER_CYCLE_ORDER.indexOf(this.weatherMode);
+    const nextMode = WEATHER_CYCLE_ORDER[(idx + 1) % WEATHER_CYCLE_ORDER.length];
+    return this.setWeatherMode(nextMode);
   }
 
   public getTerrain(): Terrain3D | null {
@@ -267,8 +295,11 @@ export class ThreeSceneRenderer {
     this.hasCameraInit = false;
     this.pelotonRenderer.resetState();
 
+    // Immediately configure vibrant default daytime atmosphere for frame 1, then fetch live weather if real-geo
+    this.liveWeather = { ...DEFAULT_DAYTIME_WEATHER };
     this.applyBiomeAtmosphere(course, theme);
     this.applyPresetSettings();
+    this.launchLiveWeatherFetch(spline);
 
     // Launch race-guarded async two-tier Terrain3D build (sync-fast for cached or synthetic courses)
     const buildToken = ++this.terrainBuildToken;
@@ -342,6 +373,8 @@ export class ThreeSceneRenderer {
       dt
     );
     this.updateCamera(frameState, dt);
+    this.skySystem.update(this.camera.position, dt);
+    this.applyResolvedAtmosphere();
     this.updateGroundAndSky(this.smoothedCamDistM);
 
     if (this.terrain && this.terrainReady) {
@@ -355,15 +388,11 @@ export class ThreeSceneRenderer {
     if (this.disposed) return;
     this.disposed = true;
     this.terrainBuildToken++;
+    this.abortWeatherFetch();
 
     this.clearCourseMeshes();
 
-    if (this.skyDomeTex) {
-      this.skyDomeTex.dispose();
-      this.skyDomeTex = null;
-    }
-    this.skyDomeGeom.dispose();
-    this.skyDomeMat.dispose();
+    this.skySystem.dispose();
 
     this.scene.remove(this.pelotonRenderer.root);
     this.pelotonRenderer.dispose();
@@ -375,9 +404,58 @@ export class ThreeSceneRenderer {
     this.canvas = null;
   }
 
+  private getActiveWeatherState(): DaytimeWeatherState {
+    return this.weatherMode === 'live'
+      ? this.liveWeather
+      : createManualWeatherState(this.weatherMode);
+  }
+
+  private abortWeatherFetch(): void {
+    this.weatherFetchToken++;
+    if (this.weatherFetchController) {
+      this.weatherFetchController.abort();
+      this.weatherFetchController = null;
+    }
+  }
+
+  private launchLiveWeatherFetch(spline: CourseSpline3D): void {
+    this.abortWeatherFetch();
+    if (!spline.hasRealGeo) return;
+
+    const token = ++this.weatherFetchToken;
+    const controller = new AbortController();
+    this.weatherFetchController = controller;
+
+    // Sample midpoint of the GPX route for representative regional daytime weather
+    spline.sampleRoadFrame(spline.totalDistanceM * 0.5, 0, this.tmpFrameA);
+    const midGeo = spline.localXZToLatLon(this.tmpFrameA.position.x, this.tmpFrameA.position.z);
+
+    void fetchTodayDaytimeWeather(midGeo.lat, midGeo.lon, controller.signal)
+      .then((weather) => {
+        if (this.disposed || this.weatherFetchToken !== token) return;
+        this.liveWeather = weather;
+        if (this.weatherMode === 'live') {
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const isPaused = !this.hasCameraInit || nowMs - this.lastRenderTimeMs > 60;
+          this.skySystem.setWeather(weather, isPaused);
+          if (isPaused) {
+            this.skySystem.update(this.camera.position, 1 / 60);
+            this.applyResolvedAtmosphere();
+            if (this.hasCameraInit && this.renderer) {
+              this.renderer.render(this.scene, this.camera);
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Silent fallback: keep DEFAULT_DAYTIME_WEATHER
+      });
+  }
+
   private clearCourseMeshes(): void {
     this.terrainBuildToken++;
     this.terrainReady = false;
+    this.abortWeatherFetch();
 
     if (this.terrain) {
       this.scene.remove(this.terrain.root);
@@ -397,48 +475,36 @@ export class ThreeSceneRenderer {
 
   private applyBiomeAtmosphere(course: CourseRoute, theme?: RouteTheme): void {
     const scenery = resolveCourseSceneryConfig(course, theme ?? course.theme);
-    const preset = scenery.preset;
+    this.skySystem.setBiome(scenery.preset.id, true);
+    this.skySystem.setWeather(this.getActiveWeatherState(), true);
+    this.applyResolvedAtmosphere();
+  }
 
-    const skyTopHex = preset.skyTopColor || '#3b82f6';
-    const skyMidHex = preset.skyMidColor;
-    const skyBottomHex = preset.skyBottomColor || '#dff2fb';
+  private applyResolvedAtmosphere(): void {
+    const atmo = this.skySystem.getAtmosphere();
+    this.backgroundColor.copy(atmo.horizonColor);
+    this.fog.color.copy(atmo.horizonColor);
+    this.fog.near = atmo.fogNear;
+    this.fog.far = atmo.fogFar;
 
-    // Blend pale skyBottomColor ~28% toward skyMid/skyTop so horizon & fog match the active biome sky rather than stark white
-    this.tmpColorA.set(skyBottomHex);
-    this.tmpColorB.set(skyMidHex || skyTopHex);
-    this.horizonColor.copy(this.tmpColorA).lerp(this.tmpColorB, skyMidHex ? 0.30 : 0.22);
-    const horizonHex = `#${this.horizonColor.getHexString()}`;
+    this.sunLight.color.copy(atmo.sunColor);
+    this.sunLight.intensity = atmo.sunIntensity;
+    this.sunLight.position.copy(atmo.sunDirection).multiplyScalar(3200);
 
-    this.scene.background = this.horizonColor.clone();
-    this.fog.color.copy(this.horizonColor);
-
-    this.hemiLight.color.set(skyMidHex || skyTopHex);
-    // Lift ground bounce slightly toward warm neutral so shaded hillsides retain rich color
-    this.tmpColorA.set(preset.landColor || '#5c8454');
-    this.tmpColorB.set('#96a88e');
-    this.hemiLight.groundColor.copy(this.tmpColorA).lerp(this.tmpColorB, 0.28);
-
-    if (this.skyDomeTex) {
-      this.skyDomeTex.dispose();
-    }
-    this.skyDomeTex = createSkyDomeTexture(skyTopHex, skyMidHex, horizonHex);
-    this.skyDomeMat.map = this.skyDomeTex;
-    this.skyDomeMat.needsUpdate = true;
+    this.hemiLight.color.copy(atmo.hemiSkyColor);
+    this.hemiLight.groundColor.copy(atmo.hemiGroundColor);
+    this.hemiLight.intensity = atmo.hemiIntensity;
   }
 
   private applyPresetSettings(): void {
     const isN64 = this.stylePreset === 'n64';
 
-    // Expansive vista fog: N64 atmospheric horizon haze vs clear GameCube mountain panoramas
-    this.fog.near = isN64 ? 450 : 1100;
-    this.fog.far = isN64 ? 4800 : 11500;
-
-    // Brighter saturation & sunlight punch in GameCube mode while keeping shaded slopes rich
-    this.sunLight.intensity = isN64 ? 1.30 : 1.52;
-    this.hemiLight.intensity = isN64 ? 0.94 : 1.06;
+    this.skySystem.setStylePreset(this.stylePreset);
+    this.applyResolvedAtmosphere();
 
     if (this.renderer) {
-      this.renderer.toneMappingExposure = isN64 ? 1.02 : 1.12;
+      // Balanced exposure keeps stylized satellite terrain and vibrant sky rich without blowing out highlights
+      this.renderer.toneMappingExposure = isN64 ? 1.0 : 1.05;
     }
 
     if (this.canvas) {
@@ -582,9 +648,6 @@ export class ThreeSceneRenderer {
   private updateGroundAndSky(cameraDistanceMeters: number): void {
     const spline = this.courseSpline!;
     const meshes = this.courseMeshes!;
-
-    // Keep sky dome centered on camera
-    this.skyDomeMesh.position.copy(this.camera.position);
 
     // Only animate the temporary fallback flat ground plane while DEM terrain is still loading
     if (!this.terrainReady && meshes.groundMesh.visible) {

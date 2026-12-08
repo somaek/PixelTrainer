@@ -43,6 +43,7 @@ import {
 import type {
   Render3DStylePreset,
   ThreeSceneRenderer,
+  WeatherMode3D,
 } from './game/render3d/sceneManager.ts';
 import {
   type FitBackupRideMode,
@@ -542,6 +543,7 @@ export default function App() {
   const [render3DStylePreset, setRender3DStylePreset] = useState<Render3DStylePreset>('gamecube');
   const render3DStylePresetRef = useRef<Render3DStylePreset>('gamecube');
   const use3DSatelliteTerrainRef = useRef<boolean>(true);
+  const weather3DModeRef = useRef<WeatherMode3D>('live');
   const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
   const spriteModeToastTimerRef = useRef<number | null>(null);
@@ -4374,6 +4376,20 @@ export default function App() {
         threeRendererRef.current?.setSatelliteOverlayEnabled(next);
         showCornerToast(next ? 'Terrain: Satellite' : 'Terrain: Vertex Colors', 2200);
       } else if (
+        e.code === 'KeyW' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        use3DRendererRef.current
+      ) {
+        e.preventDefault();
+        const renderer3D = threeRendererRef.current;
+        if (renderer3D) {
+          const result = renderer3D.cycleWeatherMode();
+          weather3DModeRef.current = result.mode;
+          showCornerToast(result.toastLabel, 2400);
+        }
+      } else if (
         e.code === 'KeyG' &&
         gameState === 'playing'
       ) {
@@ -5898,6 +5914,7 @@ export default function App() {
         }
         renderer3D.setStylePreset(render3DStylePresetRef.current);
         renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
+        renderer3D.setWeatherMode(weather3DModeRef.current);
         const liveRoute = getActiveRoute();
         renderer3D.setCourse(liveRoute, liveRoute.theme);
         setIs3DRendererReady(true);
