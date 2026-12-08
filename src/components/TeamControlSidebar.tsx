@@ -24,6 +24,7 @@ interface TeamControlSidebarProps {
   pullDurationSec?: number;
   domestiqueDsOrder?: DomestiqueDsOrder | null;
   pullMeterState?: PlayerPullMeterState | null;
+  bottomOffsetPx?: number;
   onSelectControlRider: (riderId: string) => void;
 }
 
@@ -58,6 +59,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   pullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
   domestiqueDsOrder = null,
   pullMeterState = null,
+  bottomOffsetPx = 142,
   onSelectControlRider,
 }) => {
   const [isHidden, setIsHidden] = useState(false);
@@ -104,12 +106,12 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   const renderDsOrderBanner = (order: DomestiqueDsOrder) => {
     const borderClass =
       order.urgency === 'urgent'
-        ? 'border-[#E52521] bg-[#121824]/95'
+        ? 'border-[#E52521] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
         : order.urgency === 'action'
-        ? 'border-[#FFD700] bg-[#121824]/95'
+        ? 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
         : order.urgency === 'recover'
-        ? 'border-[#00E5FF] bg-[#121824]/95'
-        : 'border-emerald-400 bg-[#121824]/95';
+        ? 'border-[#00E5FF] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+        : 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
 
     const badgeClass =
       order.urgency === 'urgent'
@@ -134,15 +136,15 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         data-testid="ds-domestique-order-hud"
         data-order-id={order.id}
         data-target-role={order.targetRole}
-        className={`w-full border-2 ${borderClass} px-2.5 py-1.5 text-slate-100 font-mono shadow-xl pointer-events-auto`}
+        className={`w-full border ${borderClass} px-2.5 py-1.5 text-slate-100 font-mono shadow-xl pointer-events-auto`}
       >
         {/* Top bar: Single non-wrapping line (Radio header + Job badge | Leader status) */}
-        <div className="flex items-center justify-between gap-2 flex-nowrap overflow-hidden border-b border-[#2C3B59] pb-1 mb-1 text-[10.5px]">
+        <div className="flex items-center justify-between gap-2 flex-nowrap overflow-hidden border-b border-white/10 pb-1 mb-1 text-[10.5px]">
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="font-pixel text-[10px] text-[#FFD700] uppercase tracking-wider whitespace-nowrap">
               📻 TEAM DS ORDER
             </span>
-            <span className="px-1.5 py-0 bg-[#1A2234] border border-[#2C3B59] text-[#00E5FF] font-bold uppercase whitespace-nowrap">
+            <span className="px-1.5 py-0 bg-slate-900/70 border border-white/15 rounded text-[#00E5FF] font-bold uppercase whitespace-nowrap">
               {order.jobBadge}
             </span>
           </div>
@@ -181,7 +183,10 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   if (isHidden) {
     return (
-      <div className="absolute bottom-2 left-2.5 z-20 flex flex-col items-start gap-1.5 select-none pointer-events-none">
+      <div
+        className="absolute left-3 z-20 flex flex-col items-start gap-1.5 select-none pointer-events-none"
+        style={{ bottom: `${bottomOffsetPx}px` }}
+      >
         {domestiqueDsOrder && !isGroupRide && (
           <div className={widthClass}>{renderDsOrderBanner(domestiqueDsOrder)}</div>
         )}
@@ -191,7 +196,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           aria-label="Show squad HUD"
           onClick={() => setIsHidden(false)}
           title="Show squad HUD"
-          className="pointer-events-auto flex items-center gap-1.5 bg-[#121824]/95 hover:bg-[#1A2234] border-2 border-[#2C3B59] hover:border-[#FFD700] px-2.5 py-1 text-[#FFD700] font-mono text-xs font-bold shadow-lg cursor-pointer whitespace-nowrap select-none"
+          className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/65 hover:bg-slate-900/80 backdrop-blur-[3px] border border-white/15 hover:border-[#FFD700] rounded-lg px-2.5 py-1 text-[#FFD700] font-mono text-xs font-bold shadow-lg cursor-pointer whitespace-nowrap select-none"
         >
           <span
             className="w-2.5 h-2.5 border border-white/70 shrink-0"
@@ -206,14 +211,15 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   return (
     <div
-      className={`absolute bottom-2 left-2.5 z-20 ${widthClass} flex flex-col gap-1.5 select-none pointer-events-none`}
+      className={`absolute left-3 z-20 ${widthClass} flex flex-col gap-1.5 select-none pointer-events-none`}
+      style={{ bottom: `${bottomOffsetPx}px` }}
     >
       {domestiqueDsOrder && !isGroupRide && renderDsOrderBanner(domestiqueDsOrder)}
 
       <div
         data-testid="hud-teammates-grid"
         aria-label="Squad Teammates Panel"
-        className="w-full bg-[#121824]/95 border-2 border-[#2C3B59] px-2 py-1.5 text-slate-100 font-mono shadow-lg pointer-events-auto"
+        className="w-full bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded-lg px-2 py-1.5 text-slate-100 font-mono shadow-lg pointer-events-auto"
       >
         <button
           type="button"
@@ -221,7 +227,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           aria-label="Hide squad HUD"
           onClick={() => setIsHidden(true)}
           title="Click to hide squad window"
-          className="w-full flex items-center justify-between gap-2 border-b border-[#2C3B59] pb-1 mb-1 text-left cursor-pointer group hover:border-[#00E5FF]/60"
+          className="w-full flex items-center justify-between gap-2 border-b border-white/10 pb-1 mb-1 text-left cursor-pointer group hover:border-[#00E5FF]/60"
         >
           <div className="flex items-center gap-1.5 min-w-0">
             <span
@@ -240,7 +246,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   : `${orderedSquad.length} RIDERS · ${formatGroupRidePullDuration(pullDurationSec)} PULLS`
                 : `${orderedSquad.length} ${orderedSquad.length === 1 ? 'RIDER' : 'RIDERS'}`}
             </span>
-            <span className="px-1.5 py-0.5 bg-[#1A2234] group-hover:bg-[#25314B] border border-[#2C3B59] group-hover:border-[#FFD700] text-[10px] font-bold uppercase text-slate-300 group-hover:text-[#FFD700] whitespace-nowrap">
+            <span className="px-1.5 py-0.5 bg-slate-900/70 group-hover:bg-slate-800/80 border border-white/15 group-hover:border-[#FFD700] rounded text-[10px] font-bold uppercase text-slate-300 group-hover:text-[#FFD700] whitespace-nowrap">
               Hide ▼
             </span>
           </div>
@@ -293,14 +299,14 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   ? `${r.name} (Chosen rider — AI-controlled in Simulation Mode; click to focus camera)`
                   : `Click to focus camera on teammate ${r.name}`
               }
-              className={`w-full px-1.5 ${useFourColumns ? 'py-0.5' : 'py-1'} text-left transition-colors cursor-pointer flex flex-col gap-0.5 border ${
+              className={`w-full px-1.5 ${useFourColumns ? 'py-0.5' : 'py-1'} text-left transition-colors cursor-pointer flex flex-col gap-0.5 border rounded ${
                 isPlayerRider
-                  ? 'bg-[#243049] border-[#FFD700]'
+                  ? 'bg-slate-900/80 border-[#FFD700]'
                   : isCameraFocused
-                  ? 'bg-[#1C263B] border-[#00E5FF]'
+                  ? 'bg-slate-900/75 border-[#00E5FF]'
                   : r.pacelinePhase === 'pulling' && isGroupRide
                   ? 'bg-emerald-950/60 hover:bg-emerald-900/60 border-emerald-500/80'
-                  : 'bg-[#121824]/95 hover:bg-[#1C263B]/95 border-[#2C3B59] hover:border-[#00E5FF]/60'
+                  : 'bg-slate-950/55 hover:bg-slate-900/75 border-white/10 hover:border-[#00E5FF]/60'
               }`}
             >
               {/* Row 1: Swatch + Surname + Paceline Phase (Group Ride) OR #Rank + Role (Race) */}

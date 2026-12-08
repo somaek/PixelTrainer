@@ -7,6 +7,9 @@ export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
     base: './',
+    optimizeDeps: {
+      include: ['three'],
+    },
     build: {
       outDir: 'dist',
     },

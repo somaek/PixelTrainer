@@ -183,7 +183,7 @@ export interface RiderState {
   controlMode: 'tactical' | 'manual';
   targetRole: TacticalRole;
   targetPower: number;    // Desired wattage
-  draftBenefit: number;   // 0.0 - 0.45 (fraction of aero drag reduced)
+  draftBenefit: number;   // 0.0 - 0.78 (fraction of aero drag reduced; capped at 0.44 in 2D, 0.78 in 3D)
   currentGradient: number;// Grade (-0.12 to 0.15)
   isBonked: boolean;      // True if W' depleted or glycogen empty
   bonkTimer: number;      // Cooldown timer in seconds when blown up
@@ -261,6 +261,8 @@ export interface RiderState {
   // Visual sprite state
   pedalAngle: number;     // 0 to 2*PI for leg animation
   laneOffset: number;     // -1.0 to 1.0 (road lateral lane for visual depth)
+  lane3dM?: number;       // Physical 3D lateral position in meters from road center ([-3.15, +3.15]); undefined in 2D mode
+  dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM); undefined in 2D mode
   pacelineLaneTarget?: number; // Target lateral lane offset (-0.7 to 0.7)
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   rotatingTimer?: number; // Seconds spent rotating off before auto-slotting back in

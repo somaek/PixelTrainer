@@ -63,7 +63,7 @@ export function calculateEffectiveCda(
   posture: AeroPosture
 ): number {
   const postureMult = getPostureCdaMultiplier(posture);
-  const clampedDraft = Math.max(0, Math.min(0.50, draftReduction));
+  const clampedDraft = Math.max(0, Math.min(0.78, draftReduction));
   return cdaBase * postureMult * (1 - clampedDraft);
 }
 

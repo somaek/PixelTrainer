@@ -935,6 +935,16 @@ export interface RenderContext {
   useCyclistV2?: boolean;
   useSatelliteFar?: boolean;
   useProceduralMid?: boolean;
+  roadBaselineOffsetY?: number;
+}
+
+/**
+ * Computes upward 2D road framing shift (px) so cyclists sit cleanly above the
+ * bottom overlaid elevation profile when the HUD is visible, and returns 0 when HUD is hidden.
+ */
+export function compute2DHudRoadOffsetY(viewportHeight: number, hudVisible: boolean): number {
+  if (!hudVisible || !Number.isFinite(viewportHeight) || viewportHeight <= 0) return 0;
+  return Math.round(Math.max(60, Math.min(88, viewportHeight * 0.095)));
 }
 
 const farTerrainTriggeredRoutes = new Set<string>();
@@ -1067,6 +1077,7 @@ export function findClickedUserTeammateAtPoint(params: {
   riders: RiderState[];
   zoom?: number;
   userTeamName?: string;
+  roadBaselineOffsetY?: number;
 }): RiderState | null {
   const { x, y, width, height, cameraDistance, riders, userTeamName } = params;
   if (width <= 0 || height <= 0 || riders.length === 0) return null;
@@ -1074,7 +1085,8 @@ export function findClickedUserTeammateAtPoint(params: {
   const zoom = Math.max(0.45, Math.min(2.2, params.zoom ?? 1.0));
   const cameraX = width * 0.38;
   const pixelsPerMeter = 24 * zoom;
-  const baseRoadY = height * 0.62;
+  const roadOffsetY = Math.max(0, Math.min(height * 0.16, params.roadBaselineOffsetY ?? 0));
+  const baseRoadY = height * 0.62 - roadOffsetY;
   const roadThickness = Math.round(52 * Math.max(0.72, Math.min(1.30, zoom)));
   const cameraElevation = getElevationAtDistance(cameraDistance);
   const verticalScale = 2.2 * pixelsPerMeter;
@@ -1190,7 +1202,23 @@ export function renderRaceScene(renderCtx: RenderContext) {
   }
 
   // Unified horizon geometry tying sky, far peaks, taller ~550px (~65% viewport) midground, verge, and road together
-  const horizon = computeHorizonLayout(height, zoom, smoothedElevRatio);
+  const rawHorizon = computeHorizonLayout(height, zoom, smoothedElevRatio);
+  const roadOffsetY = Math.max(0, Math.min(height * 0.16, renderCtx.roadBaselineOffsetY ?? 0));
+  const horizon =
+    roadOffsetY > 0
+      ? {
+          ...rawHorizon,
+          baseRoadY: rawHorizon.baseRoadY - roadOffsetY,
+          flatRoadTopY: rawHorizon.flatRoadTopY - roadOffsetY,
+          flatRoadBottomY: rawHorizon.flatRoadBottomY - roadOffsetY,
+          flatVergeTopY: rawHorizon.flatVergeTopY - roadOffsetY,
+          farTopY: rawHorizon.farTopY - roadOffsetY,
+          farBottomY: rawHorizon.farBottomY - roadOffsetY,
+          midTopY: rawHorizon.midTopY - roadOffsetY,
+          midBottomY: rawHorizon.midBottomY - roadOffsetY,
+          horizonApronY: rawHorizon.horizonApronY - roadOffsetY,
+        }
+      : rawHorizon;
   const cameraX = width * 0.38;
   const pixelsPerMeter = 24 * zoom;
   const baseRoadY = horizon.baseRoadY;
@@ -1215,7 +1243,7 @@ export function renderRaceScene(renderCtx: RenderContext) {
   // 1. 16-Bit Stepped Sky (0px vertical shift, subtly deeper blue at high elevRatio), Sun Halo & Drifting Clouds
   // Sky blends smoothly across sector transitions (no vertical sky cut)
   ctx.imageSmoothingEnabled = false;
-  drawPixelSky(ctx, width, height, sceneryDistance, sceneBlend, smoothedElevRatio);
+  drawPixelSky(ctx, width, height, sceneryDistance, sceneBlend, smoothedElevRatio, Math.ceil(baseRoadY));
 
   // Trigger background far-terrain sampling once if active course has geoPoints/GPX track points
   // and does not yet have a valid v3 farTerrain profile with midBands
@@ -1763,7 +1791,8 @@ function drawPixelSky(
   height: number,
   sceneryDistance: number,
   blend: SceneBlendState,
-  elevRatio: number = 0
+  elevRatio: number = 0,
+  skyHorizonY?: number
 ) {
   ctx.save();
   ctx.imageSmoothingEnabled = false;
@@ -1783,7 +1812,10 @@ function drawPixelSky(
   }
 
   // Subtle 16-bit stepped sky bands (static 0px vertical shift)
-  const skyHeight = Math.ceil(height * 0.62);
+  const skyHeight =
+    typeof skyHorizonY === 'number' && Number.isFinite(skyHorizonY)
+      ? Math.max(12, Math.ceil(skyHorizonY))
+      : Math.ceil(height * 0.62);
   const bandCount = 12;
   const bandH = Math.ceil(skyHeight / bandCount);
   for (let i = 0; i < bandCount; i++) {

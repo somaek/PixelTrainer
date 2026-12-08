@@ -5,6 +5,7 @@
 
 import React from 'react';
 import {
+  DifficultyLevel,
   RiderState,
   RaceFinisher,
   SeasonEventResultLog,
@@ -16,6 +17,7 @@ import { getRiderLastName } from '../game/pixelRenderer.ts';
 import type { FitSummaryStats } from '../game/fitRecorder.ts';
 import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import { SIM_SPEED_OPTIONS, SimSpeedMultiplier } from '../game/simulationMode.ts';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -33,6 +35,24 @@ interface PauseModalProps {
   onReturnToTitle?: () => void;
   isStageRace?: boolean;
   isGroupRide?: boolean;
+  routeName?: string;
+  routeDistanceKm?: number;
+  routeAscentMeters?: number;
+  stageBadgeText?: string | null;
+  onOpenRoutes?: () => void;
+  onOpenTrainerSetup?: () => void;
+  onOpenRiders?: () => void;
+  onOpenPlayerGuide?: () => void;
+  isBleTrainerConnected?: boolean;
+  difficulty?: DifficultyLevel;
+  onChangeDifficulty?: (next: DifficultyLevel) => void;
+  simSpeed?: SimSpeedMultiplier;
+  showSimSpeedControls?: boolean;
+  onSetSimSpeed?: (speed: SimSpeedMultiplier) => void;
+  hudVisible?: boolean;
+  onToggleHudVisible?: () => void;
+  isMuted?: boolean;
+  onToggleMute?: () => void;
   onSaveAndExitTour?: () => void;
   onSaveAndExitRide?: () => void;
   fitSummary?: FitSummaryStats;
@@ -44,6 +64,18 @@ interface PauseModalProps {
   onConnectIntervals?: () => void;
 }
 
+const DIFFICULTY_OPTIONS: Array<{
+  level: DifficultyLevel;
+  label: string;
+  subLabel: string;
+  title: string;
+}> = [
+  { level: 'easy', label: 'EASY', subLabel: '+10% AI', title: 'Easy (+10% AI drain)' },
+  { level: 'normal', label: 'NORMAL', subLabel: '1.0x', title: 'Normal (1.0x parity)' },
+  { level: 'hard', label: 'HARD', subLabel: '-10% AI', title: 'Hard (-10% AI drain)' },
+  { level: 'expert', label: 'EXPERT', subLabel: '-20% AI', title: 'Expert (-20% AI drain)' },
+];
+
 export const PauseModal: React.FC<PauseModalProps> = ({
   onResume,
   onRestart,
@@ -51,6 +83,24 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onReturnToTitle,
   isStageRace = false,
   isGroupRide = false,
+  routeName,
+  routeDistanceKm,
+  routeAscentMeters,
+  stageBadgeText,
+  onOpenRoutes,
+  onOpenTrainerSetup,
+  onOpenRiders,
+  onOpenPlayerGuide,
+  isBleTrainerConnected = false,
+  difficulty = 'normal',
+  onChangeDifficulty,
+  simSpeed = 1,
+  showSimSpeedControls = false,
+  onSetSimSpeed,
+  hudVisible = true,
+  onToggleHudVisible,
+  isMuted = false,
+  onToggleMute,
   onSaveAndExitTour,
   onSaveAndExitRide,
   fitSummary,
@@ -67,34 +117,241 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   const isUploadError = activeFitBackup?.intervalsUploadStatus === 'error';
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#070B14]/80 flex items-center justify-center p-4">
-      <div className="pixel-box-navy max-w-sm w-full overflow-hidden text-center">
+    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-[4px] flex items-center justify-center p-3 sm:p-4">
+      <div className="pixel-box-navy max-w-lg w-full max-h-[90vh] overflow-y-auto text-center shadow-2xl">
         <div className="racing-stripe-bar" />
-        <div className="p-5">
-          <h2 className="font-pixel text-[19px] text-[#FFD700] mb-1">
-            {isGroupRide ? '⏸️ GROUP RIDE PAUSED' : '⏸️ RACE PAUSED'}
-          </h2>
-          <p className="font-mono text-sm text-slate-300 mb-4">
-            {isGroupRide
-              ? 'Training paceline and physics are paused.'
-              : 'Simulation physics and riders are paused.'}
-          </p>
+        <div className="p-4 sm:p-5 space-y-3">
+          {/* Stage Header Info */}
+          <div className="border-b border-white/10 pb-2.5">
+            <h2 className="font-pixel text-[18px] text-[#FFD700] mb-1">
+              {isGroupRide ? '⏸️ GROUP RIDE PAUSED' : '⏸️ RACE PAUSED'}
+            </h2>
+            {stageBadgeText && (
+              <div className="inline-block mb-1 text-[10.5px] font-mono font-bold bg-[#FFD700] text-[#121824] border border-[#070B14] px-2 py-0.5">
+                {stageBadgeText}
+              </div>
+            )}
+            {routeName ? (
+              <div className="text-xs font-mono text-slate-200 flex items-center justify-center gap-1.5 flex-wrap">
+                <span className="font-bold text-white truncate max-w-[260px]">{routeName}</span>
+                {typeof routeDistanceKm === 'number' && (
+                  <span className="text-[#00E5FF]">{routeDistanceKm} km</span>
+                )}
+                {typeof routeAscentMeters === 'number' && (
+                  <span className="text-slate-400">· {routeAscentMeters}m D+</span>
+                )}
+              </div>
+            ) : (
+              <p className="font-mono text-xs text-slate-300">
+                {isGroupRide
+                  ? 'Training paceline and physics are paused.'
+                  : 'Simulation physics and riders are paused.'}
+              </p>
+            )}
+          </div>
 
-          <div className="space-y-2 font-pixel text-[13px]">
-            <button
-              onClick={onResume}
-              className="pixel-btn w-full bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold py-2.5 cursor-pointer"
-            >
-              {isGroupRide ? 'RESUME RIDE (ESC / P)' : 'RESUME RACE (ESC / P)'}
-            </button>
-            {!isGroupRide && (
+          {/* Primary Resume CTA */}
+          <button
+            type="button"
+            data-testid="pause-resume-btn"
+            onClick={() => {
+              soundManager.playClick();
+              onResume();
+            }}
+            className="pixel-btn w-full bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-pixel text-[14px] font-bold py-2.5 cursor-pointer"
+          >
+            {isGroupRide ? '▶ RESUME RIDE [P]' : '▶ RESUME RACE [P]'}
+          </button>
+
+          {/* Secondary Modals Grid (Routes, Trainer & Sim, Riders, Standings) */}
+          <div className="grid grid-cols-2 gap-2 font-pixel text-[11.5px]">
+            {onOpenRoutes && (
               <button
-                onClick={onOpenLeaderboard}
-                className="pixel-btn w-full bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] py-2.5 cursor-pointer"
+                type="button"
+                data-testid="pause-routes-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenRoutes();
+                }}
+                className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] py-2 px-2 cursor-pointer"
               >
-                VIEW LEADERBOARD
+                🗺️ ROUTES
               </button>
             )}
+            {onOpenTrainerSetup && (
+              <button
+                type="button"
+                data-testid="header-trainer-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenTrainerSetup();
+                }}
+                className={`pixel-btn py-2 px-2 font-bold cursor-pointer ${
+                  isBleTrainerConnected
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-[#121824]'
+                    : 'bg-[#00E5FF] hover:bg-[#5CEFFF] text-[#121824]'
+                }`}
+              >
+                {isBleTrainerConnected ? '📡 BLE LIVE' : '📡 TRAINER & SIM'}
+              </button>
+            )}
+            {onOpenRiders && (
+              <button
+                type="button"
+                data-testid="pause-riders-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenRiders();
+                }}
+                className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] py-2 px-2 cursor-pointer"
+              >
+                🚴 RIDERS
+              </button>
+            )}
+            {!isGroupRide && (
+              <button
+                type="button"
+                data-testid="pause-standings-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenLeaderboard();
+                }}
+                className="pixel-btn bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold py-2 px-2 cursor-pointer"
+              >
+                🏆 STANDINGS [L]
+              </button>
+            )}
+          </div>
+
+          {/* Difficulty / Realism & Sim Speed Controls */}
+          {(onChangeDifficulty || (showSimSpeedControls && onSetSimSpeed)) && (
+            <div className="bg-[#121824]/85 border border-[#2C3B59] rounded p-2.5 space-y-2 text-left">
+              {onChangeDifficulty && (
+                <div>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
+                    <span className="uppercase tracking-wider font-bold text-[#FFD700]">
+                      Difficulty / Realism
+                    </span>
+                    <span className="text-slate-300">
+                      {difficulty.toUpperCase()} ({DIFFICULTY_OPTIONS.find((d) => d.level === difficulty)?.subLabel ?? '1.0x'})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {DIFFICULTY_OPTIONS.map((opt) => {
+                      const active = difficulty === opt.level;
+                      return (
+                        <button
+                          key={opt.level}
+                          type="button"
+                          onClick={() => {
+                            soundManager.playClick();
+                            onChangeDifficulty(opt.level);
+                          }}
+                          title={opt.title}
+                          className={`px-1 py-1 text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
+                              : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:bg-[#25314B] hover:text-white'
+                          }`}
+                        >
+                          <div>{opt.label}</div>
+                          <div className={`text-[9px] ${active ? 'text-[#121824]/80' : 'text-slate-400'}`}>
+                            {opt.subLabel}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {showSimSpeedControls && onSetSimSpeed && (
+                <div className={onChangeDifficulty ? 'pt-1.5 border-t border-[#2C3B59]' : ''}>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
+                    <span className="uppercase tracking-wider font-bold text-[#00E5FF]">
+                      Sim Speed
+                    </span>
+                    <span className="text-slate-300">{simSpeed}x Realtime</span>
+                  </div>
+                  <div
+                    data-testid="sim-speed-controls"
+                    className="grid grid-cols-4 gap-1"
+                    title="Simulation Test Speed (available only when no BLE Smart Trainer is connected)"
+                  >
+                    {SIM_SPEED_OPTIONS.map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        data-testid={`sim-speed-${spd}x`}
+                        onClick={() => {
+                          soundManager.playClick();
+                          onSetSimSpeed(spd);
+                        }}
+                        aria-pressed={simSpeed === spd}
+                        className={`py-1 text-[11px] font-mono font-bold border cursor-pointer transition-colors ${
+                          simSpeed === spd
+                            ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
+                            : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:bg-[#25314B] hover:text-white'
+                        }`}
+                      >
+                        {spd}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Display, Audio & Settings Controls */}
+          <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px]">
+            {onToggleHudVisible && (
+              <button
+                type="button"
+                data-testid="pause-hud-toggle-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onToggleHudVisible();
+                }}
+                className={`pixel-btn py-1.5 px-1.5 font-bold cursor-pointer ${
+                  hudVisible
+                    ? 'bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border-[#3A4D73]'
+                    : 'bg-amber-500/20 hover:bg-amber-500/35 text-[#FFD700] border-[#FFD700]'
+                }`}
+                title="Toggle all live HUD overlays [H]"
+              >
+                {hudVisible ? '👁️ HUD: ON [H]' : '🙈 HUD: OFF [H]'}
+              </button>
+            )}
+            {onToggleMute && (
+              <button
+                type="button"
+                data-testid="pause-audio-toggle-btn"
+                onClick={() => onToggleMute()}
+                className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] py-1.5 px-1.5 font-bold cursor-pointer"
+                title="Toggle Audio"
+              >
+                {isMuted ? '🔇 MUTED' : '🔊 AUDIO'}
+              </button>
+            )}
+            {onOpenPlayerGuide && (
+              <button
+                type="button"
+                data-testid="pause-settings-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenPlayerGuide();
+                }}
+                className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] py-1.5 px-1.5 font-bold cursor-pointer"
+                title="Controls, Hotkeys & Player Guide"
+              >
+                ⚙️ SETTINGS
+              </button>
+            )}
+          </div>
+
+          {/* FIT Export / Intervals Upload + Session Exit Controls */}
+          <div className="space-y-2 font-pixel text-[12px]">
             {hasFitData && onDownloadFit && (
               <button
                 type="button"
@@ -104,7 +361,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                   const name = onDownloadFit();
                   if (name) setDownloadedFilename(name);
                 }}
-                className="pixel-btn w-full bg-[#007FA3] hover:bg-[#0099C2] text-white py-2.5 cursor-pointer"
+                className="pixel-btn w-full bg-[#007FA3] hover:bg-[#0099C2] text-white py-2 cursor-pointer"
               >
                 ⬇ DOWNLOAD .FIT ({fitSummary!.sampleCount}s · {fitSummary!.lapCount}{' '}
                 {fitSummary!.lapCount === 1 ? 'LAP' : 'LAPS'})
@@ -128,7 +385,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     soundManager.playClick();
                     onUploadActiveFitToIntervals?.();
                   }}
-                  className={`pixel-btn w-full py-2.5 cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60 ${
+                  className={`pixel-btn w-full py-2 cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60 ${
                     isUploaded
                       ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
                       : isUploadError
@@ -192,8 +449,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             )}
             {isStageRace && onSaveAndExitTour && (
               <button
+                type="button"
+                data-testid="pause-save-exit-tour-btn"
                 onClick={onSaveAndExitTour}
-                className="pixel-btn w-full bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] py-2.5 font-bold cursor-pointer"
+                className="pixel-btn w-full bg-emerald-600 hover:bg-emerald-500 text-white py-2 font-bold cursor-pointer"
               >
                 💾 SAVE &amp; EXIT TOUR
               </button>
@@ -206,25 +465,29 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                   soundManager.playClick();
                   onSaveAndExitRide();
                 }}
-                className="pixel-btn w-full bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] py-2.5 font-bold cursor-pointer"
+                className="pixel-btn w-full bg-emerald-600 hover:bg-emerald-500 text-white py-2 font-bold cursor-pointer"
               >
                 💾 SAVE &amp; EXIT RACE
               </button>
             )}
-            <button
-              onClick={onRestart}
-              className="pixel-btn w-full bg-[#E52521] hover:bg-[#F43F3B] text-white py-2 cursor-pointer"
-            >
-              {isGroupRide ? 'RESTART GROUP RIDE' : 'RESTART STAGE'}
-            </button>
-            {onReturnToTitle && (
+            <div className="grid grid-cols-2 gap-2">
               <button
-                onClick={onReturnToTitle}
-                className="pixel-btn w-full bg-[#243049] hover:bg-[#2F3E5E] text-slate-200 py-2 cursor-pointer"
+                type="button"
+                onClick={onRestart}
+                className="pixel-btn w-full bg-[#E52521] hover:bg-[#F43F3B] text-white py-2 cursor-pointer"
               >
-                ← TITLE MENU
+                {isGroupRide ? 'RESTART RIDE' : 'RESTART STAGE'}
               </button>
-            )}
+              {onReturnToTitle && (
+                <button
+                  type="button"
+                  onClick={onReturnToTitle}
+                  className="pixel-btn w-full bg-[#243049] hover:bg-[#2F3E5E] text-slate-200 py-2 cursor-pointer"
+                >
+                  ← TITLE MENU
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

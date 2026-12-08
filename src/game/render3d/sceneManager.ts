@@ -1,0 +1,1330 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as THREE from 'three';
+import type {
+  CourseRoute,
+  NeutralPaceCarState,
+  RiderState,
+  RouteTheme,
+} from '../types.ts';
+import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
+import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
+import {
+  buildCourseRoadMeshes,
+  ROAD_SURFACE_ELEV_M,
+  type BuiltCourseMeshes,
+  type Render3DStylePreset,
+} from './roadMeshBuilder.ts';
+import {
+  MAX_PELOTON_INSTANCES,
+  PELOTON_LANE_OFFSET_TO_METERS,
+  PelotonRenderer3D,
+} from './pelotonRenderer3d.ts';
+import {
+  REALISTIC_3D_MAX_GAP_M,
+  REALISTIC_3D_TAPER_START_M,
+  REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
+  REALISTIC_3D_WAKE_SPREAD_PER_M,
+} from '../drafting.ts';
+import { Terrain3D, type TerrainCoverKind } from './terrainMeshBuilder.ts';
+import {
+  createManualWeatherState,
+  DEFAULT_DAYTIME_WEATHER,
+  fetchTodayDaytimeWeather,
+  type DaytimeWeatherState,
+  type WeatherPresetId,
+} from './weatherService3d.ts';
+import { SkySystem3D } from './skySystem3d.ts';
+import { OverlayHud3D, type OverlayHud3DOptions } from './overlayHud3d.ts';
+import {
+  CameraRig3D,
+  CAMERA_MODES_3D,
+  CAMERA_MODE_LABELS_3D,
+  type CameraMode3D,
+  type CameraRig3DUpdateParams,
+} from './cameraRig3d.ts';
+import {
+  createFallbackOsmSceneryDataset,
+  fetchOsmSceneryForCourse,
+  loadCachedOsmSceneryDataset,
+} from './osmLandcover3d.ts';
+import {
+  SceneryInstancer3D,
+  type SceneryBuildStats3D,
+} from './sceneryInstancer3d.ts';
+import { RoadsideClutter3D } from './roadsideClutter3d.ts';
+import { PaceCarRenderer3D } from './paceCar3d.ts';
+
+export type { Render3DStylePreset } from './roadMeshBuilder.ts';
+export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
+export type { DaytimeWeatherState, WeatherPresetId } from './weatherService3d.ts';
+export type { CameraMode3D } from './cameraRig3d.ts';
+export { CAMERA_MODES_3D, CAMERA_MODE_LABELS_3D };
+
+export type WeatherMode3D = 'live' | WeatherPresetId;
+
+export const WEATHER_CYCLE_ORDER: readonly WeatherMode3D[] = [
+  'live',
+  'clear',
+  'partly-cloudy',
+  'overcast',
+  'misty',
+  'rain',
+  'snow',
+];
+
+export interface WeatherCycleResult3D {
+  mode: WeatherMode3D;
+  weather: DaytimeWeatherState;
+  toastLabel: string;
+}
+
+export interface CameraCycleResult3D {
+  mode: CameraMode3D;
+  label: string;
+  toastLabel: string;
+}
+
+export interface Render3DFrameState {
+  riders: RiderState[];
+  cameraDistanceMeters: number;
+  selectedRiderId?: string | null;
+  zoom?: number;
+  dtSeconds?: number;
+  simElapsedSeconds?: number;
+  simSpeed?: number;
+  isPaused?: boolean;
+  isNeutralized?: boolean;
+  paceCar?: NeutralPaceCarState | null;
+}
+
+const N64_RENDER_SCALE = 0.55;
+const HELICOPTER_FOG_SCALE = 1.15;
+const DRAFT_CONE_VIS_LEN_M = REALISTIC_3D_MAX_GAP_M;
+const DRAFT_CONE_VIS_REAR_Z_M = -0.875;
+const DRAFT_CONE_VIS_RANGE_SQ = 36 * 36;
+const DRAFT_CONE_VIS_SIGMA = 1.85;
+
+function createDraftConeGeometry(): THREE.BufferGeometry {
+  const segs = 8;
+  const vertCount = (segs + 1) * 2;
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const indices: number[] = [];
+
+  for (let row = 0; row <= segs; row++) {
+    const v = row / segs;
+    const gap = v * DRAFT_CONE_VIS_LEN_M;
+    const z = DRAFT_CONE_VIS_REAR_Z_M - gap;
+    const halfW =
+      (REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * gap) *
+      DRAFT_CONE_VIS_SIGMA;
+
+    const pIdx = row * 6;
+    positions[pIdx] = -halfW;
+    positions[pIdx + 1] = 0;
+    positions[pIdx + 2] = z;
+    positions[pIdx + 3] = halfW;
+    positions[pIdx + 4] = 0;
+    positions[pIdx + 5] = z;
+
+    const uvIdx = row * 4;
+    uvs[uvIdx] = 0;
+    uvs[uvIdx + 1] = v;
+    uvs[uvIdx + 2] = 1;
+    uvs[uvIdx + 3] = v;
+  }
+
+  for (let row = 0; row < segs; row++) {
+    const a = row * 2;
+    const b = a + 1;
+    const c = a + 2;
+    const d = a + 3;
+    indices.push(a, b, c, b, d, c);
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function createDraftConeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  for (let py = 0; py < size; py++) {
+    // CanvasTexture uses flipY = true, so py = size - 1 corresponds to v = 0 (rear tire)
+    const v = 1 - py / (size - 1);
+    const gap = v * DRAFT_CONE_VIS_LEN_M;
+    const rawLong = 1 / (1 + 0.22 * gap + 0.032 * gap * gap);
+    const t =
+      gap <= REALISTIC_3D_TAPER_START_M
+        ? 0
+        : (gap - REALISTIC_3D_TAPER_START_M) /
+          (REALISTIC_3D_MAX_GAP_M - REALISTIC_3D_TAPER_START_M);
+    const longWake = rawLong * (1 - t * t * (3 - 2 * t));
+    const tailFade = Math.max(0, 1 - v);
+    const leadIn = Math.min(1, v / 0.05);
+
+    for (let px = 0; px < size; px++) {
+      const u = px / (size - 1);
+      const latFrac = Math.abs(u - 0.5) * 2;
+      const latSigma = latFrac * DRAFT_CONE_VIS_SIGMA;
+      const gauss = Math.exp(-0.5 * latSigma * latSigma);
+      const edgeFade = Math.max(0, Math.min(1, (1 - latFrac) / 0.25));
+      const intensity = Math.max(
+        0,
+        Math.min(1, gauss * edgeFade * longWake * (0.35 + 0.65 * tailFade) * leadIn)
+      );
+
+      const idx = (py * size + px) * 4;
+      data[idx] = 86;
+      data[idx + 1] = 224;
+      data[idx + 2] = 255;
+      data[idx + 3] = Math.round(intensity * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function formatWeatherToastLabel(mode: WeatherMode3D, weather: DaytimeWeatherState): string {
+  if (mode === 'live') {
+    if (weather.isLive && weather.tempC !== null) {
+      return `Sky: Live (${weather.label}, ${weather.tempC}°C)`;
+    }
+    return `Sky: Live (${weather.label})`;
+  }
+  return `Sky: ${weather.label}`;
+}
+
+/**
+ * Imperative Three.js 3D renderer with retro N64 / GameCube style presets,
+ * broadcast chase camera damping, articulated low-poly 3D peloton cyclists,
+ * three-tier real-world / synthetic DEM 3D vistas with stylized satellite overlay,
+ * live daytime sky/cloud/weather atmosphere, and projected 2D HUD rider tags.
+ */
+export class ThreeSceneRenderer {
+  private canvas: HTMLCanvasElement | null = null;
+  private renderer: THREE.WebGLRenderer | null = null;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+
+  private hemiLight: THREE.HemisphereLight;
+  private sunLight: THREE.DirectionalLight;
+  private fog: THREE.Fog;
+  private readonly backgroundColor = new THREE.Color('#c0e1f5');
+
+  private skySystem: SkySystem3D;
+  private overlayHud: OverlayHud3D;
+  private showOverlayTags = true;
+  private hudVisible = true;
+  private lastSelectedRiderId: string | null | undefined = null;
+  private lastPlayerState: RiderState | null = null;
+  private readonly overlayOpts: OverlayHud3DOptions = {
+    enabled: true,
+    selectedRiderId: null,
+    stylePreset: 'gamecube',
+    cameraMode: 'chase',
+  };
+
+  private weatherMode: WeatherMode3D = 'live';
+  private liveWeather: DaytimeWeatherState = { ...DEFAULT_DAYTIME_WEATHER };
+  private weatherFetchController: AbortController | null = null;
+  private weatherFetchToken = 0;
+
+  private pelotonRenderer: PelotonRenderer3D;
+  private paceCarRenderer: PaceCarRenderer3D;
+  private terrain: Terrain3D | null = null;
+  private terrainReady = false;
+  private terrainBuildToken = 0;
+
+  private scenery: SceneryInstancer3D | null = null;
+  private roadsideClutter: RoadsideClutter3D | null = null;
+  private sceneryBuildToken = 0;
+  private raceClockSec = 0;
+
+  // Unified zero-GC sub-tick simulation clock sync across riders, pace car, and camera
+  private readonly riderSyncMap = new Map<string, { lastSimDist: number; lastSimSpeed: number }>();
+  private readonly syncedRiderDists = new Float64Array(MAX_PELOTON_INSTANCES);
+  private lastSimPaceCarDist = 0;
+  private lastSimPaceCarSpeed = 0;
+  private hasPaceCarSync = false;
+  private lastSimElapsedSec = Number.NaN;
+  private timeSinceSimUpdateSec = 0;
+
+  private courseSpline: CourseSpline3D | null = null;
+  private courseMeshes: BuiltCourseMeshes | null = null;
+  private readonly bannerDistsM: number[] = [];
+  private activeCourseId: string | null = null;
+  private activeThemeKey: string | null = null;
+
+  private stylePreset: Render3DStylePreset = 'gamecube';
+  private satelliteOverlayEnabled = true;
+  private cssWidth = 960;
+  private cssHeight = 540;
+  private disposed = false;
+
+  // 5-angle TV broadcast camera rig (zero per-frame heap allocations)
+  private readonly cameraRig = new CameraRig3D();
+  private lastRenderTimeMs = 0;
+  private lastFrameState: Render3DFrameState | null = null;
+  private readonly tmpFrameA: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpInitCamPos = new THREE.Vector3();
+  private readonly cameraRigParams: CameraRig3DUpdateParams = {
+    spline: null as unknown as CourseSpline3D,
+    terrain: null,
+    terrainReady: false,
+    targetDistM: 0,
+    riderLaneM: 0,
+    riderEyeHeightM: 1.38,
+    riderLeanRad: 0,
+    zoom: 1.0,
+    dt: 1 / 60,
+    roadSurfaceElevM: ROAD_SURFACE_ELEV_M,
+  };
+
+  // Optional ground-projected 3D aerodynamic wake cone visualizer (default OFF, hotkey 'V')
+  private draftVisualizerEnabled = false;
+  private readonly draftConeGeometry: THREE.BufferGeometry;
+  private readonly draftConeMaterial: THREE.MeshBasicMaterial;
+  private readonly draftConeTexture: THREE.CanvasTexture | null;
+  private readonly draftConeMesh: THREE.InstancedMesh;
+  private readonly tmpDraftLeft = new THREE.Vector3();
+  private readonly tmpDraftUp = new THREE.Vector3();
+  private readonly tmpDraftFwd = new THREE.Vector3();
+  private readonly tmpDraftPos = new THREE.Vector3();
+  private readonly tmpDraftScale = new THREE.Vector3(1, 1, 1);
+  private readonly tmpDraftQuat = new THREE.Quaternion();
+  private readonly tmpDraftBasis = new THREE.Matrix4();
+  private readonly tmpDraftMat = new THREE.Matrix4();
+
+  constructor() {
+    this.scene = new THREE.Scene();
+    this.scene.background = this.backgroundColor;
+
+    this.fog = new THREE.Fog(this.backgroundColor.getHex(), 2800, 40000);
+    this.scene.fog = this.fog;
+
+    // Expansive 65 km frustum to reveal 42 km mountain ranges while near=0.9 preserves 24-bit depth precision
+    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.9, 65000);
+
+    // Bright GameCube / N64 outdoor lighting driven by SkySystem3D
+    this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#6c925a', 1.08);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight('#fff5db', 1.46);
+    this.sunLight.position.set(1800, 1850, 1900);
+    this.scene.add(this.sunLight);
+
+    // Procedural sky dome, drifting low-poly clouds, and weather precipitation volume
+    this.skySystem = new SkySystem3D();
+    this.skySystem.attach(this.scene);
+    this.applyResolvedAtmosphere();
+
+    // Projected 2D Canvas HUD overlay for rider name tags & status badges
+    this.overlayHud = new OverlayHud3D();
+
+    // Step 2: Articulated low-poly InstancedMesh 3D cyclists (aligned flush with +0.12m road ribbon)
+    this.pelotonRenderer = new PelotonRenderer3D();
+    this.pelotonRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
+    this.scene.add(this.pelotonRenderer.root);
+
+    // Official Commissaire Pace Car aligned cleanly to +0.12m road surface
+    this.paceCarRenderer = new PaceCarRenderer3D();
+    this.paceCarRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
+    this.scene.add(this.paceCarRenderer.root);
+
+    this.draftConeTexture = createDraftConeTexture();
+    this.draftConeGeometry = createDraftConeGeometry();
+    this.draftConeMaterial = new THREE.MeshBasicMaterial({
+      map: this.draftConeTexture,
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      fog: true,
+    });
+    this.draftConeMesh = new THREE.InstancedMesh(
+      this.draftConeGeometry,
+      this.draftConeMaterial,
+      MAX_PELOTON_INSTANCES
+    );
+    this.draftConeMesh.name = 'draft-cone-visualizer';
+    this.draftConeMesh.frustumCulled = false;
+    this.draftConeMesh.renderOrder = 1;
+    this.draftConeMesh.count = 0;
+    this.draftConeMesh.visible = false;
+    this.scene.add(this.draftConeMesh);
+  }
+
+  public mount(canvas: HTMLCanvasElement): void {
+    if (this.disposed) return;
+    if (this.canvas === canvas && this.renderer) return;
+
+    if (this.renderer) {
+      this.renderer.dispose();
+      this.renderer = null;
+    }
+
+    this.canvas = canvas;
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: this.stylePreset === 'gamecube',
+        powerPreference: 'high-performance',
+        alpha: false,
+      });
+    } catch {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+        alpha: false,
+      });
+    }
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.05 : 1.0;
+
+    const w = canvas.clientWidth || canvas.parentElement?.clientWidth || this.cssWidth;
+    const h = canvas.clientHeight || canvas.parentElement?.clientHeight || this.cssHeight;
+    this.cssWidth = Math.max(1, w);
+    this.cssHeight = Math.max(1, h);
+
+    this.applyPresetSettings();
+  }
+
+  public mountOverlay(canvas: HTMLCanvasElement | null): void {
+    if (this.disposed) return;
+    this.overlayHud.mount(canvas);
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.overlayHud.resize(this.cssWidth, this.cssHeight, dpr);
+  }
+
+  public getHudVisible(): boolean {
+    return this.hudVisible;
+  }
+
+  public setHudVisible(visible: boolean): void {
+    const next = Boolean(visible);
+    if (this.hudVisible === next) return;
+    this.hudVisible = next;
+    if (!next) {
+      this.overlayHud.clear();
+      this.draftConeMesh.visible = false;
+    } else {
+      this.draftConeMesh.visible = this.draftVisualizerEnabled && this.draftConeMesh.count > 0;
+    }
+    if (this.cameraRig.isInitialized() && !this.disposed) {
+      this.refreshCameraPreviewIfPaused();
+      if (this.hudVisible && this.showOverlayTags) {
+        this.renderOverlayHud();
+      }
+    }
+  }
+
+  public getOverlayTagsVisible(): boolean {
+    return this.showOverlayTags;
+  }
+
+  public setOverlayTagsVisible(visible: boolean): void {
+    this.showOverlayTags = visible;
+    if (!visible || !this.hudVisible) {
+      this.overlayHud.clear();
+    } else if (this.cameraRig.isInitialized() && !this.disposed) {
+      this.renderOverlayHud();
+    }
+  }
+
+  public getCameraMode(): CameraMode3D {
+    return this.cameraRig.getMode();
+  }
+
+  public isLookBackActive(): boolean {
+    return this.cameraRig.isLookBackActive();
+  }
+
+  public setLookBack(active: boolean): void {
+    const prev = this.cameraRig.isLookBackActive();
+    this.cameraRig.setLookBack(active);
+    if (this.cameraRig.isLookBackActive() !== prev) {
+      this.applyResolvedAtmosphere();
+      this.refreshCameraPreviewIfPaused();
+    }
+  }
+
+  public getDraftVisualizerEnabled(): boolean {
+    return this.draftVisualizerEnabled;
+  }
+
+  public setDraftVisualizerEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.draftVisualizerEnabled === next) return;
+    this.draftVisualizerEnabled = next;
+    this.draftConeMesh.visible = this.hudVisible && next && this.draftConeMesh.count > 0;
+    this.refreshCameraPreviewIfPaused();
+  }
+
+  public setCameraMode(mode: CameraMode3D): CameraCycleResult3D {
+    this.cameraRig.setMode(mode);
+    this.applyResolvedAtmosphere();
+    this.refreshCameraPreviewIfPaused();
+    const label = this.cameraRig.getModeLabel();
+    return {
+      mode,
+      label,
+      toastLabel: `Cam: ${label}`,
+    };
+  }
+
+  public cycleCameraMode(dir: 1 | -1 = 1): CameraCycleResult3D {
+    const mode = this.cameraRig.cycleMode(dir);
+    this.applyResolvedAtmosphere();
+    this.refreshCameraPreviewIfPaused();
+    const label = this.cameraRig.getModeLabel();
+    return {
+      mode,
+      label,
+      toastLabel: `Cam: ${label}`,
+    };
+  }
+
+  public resize(width: number, height: number): void {
+    const safeW = Math.max(1, Math.round(width));
+    const safeH = Math.max(1, Math.round(height));
+    this.cssWidth = safeW;
+    this.cssHeight = safeH;
+    this.applyResolution();
+  }
+
+  public getStylePreset(): Render3DStylePreset {
+    return this.stylePreset;
+  }
+
+  public getSatelliteOverlayEnabled(): boolean {
+    return this.satelliteOverlayEnabled;
+  }
+
+  public setSatelliteOverlayEnabled(enabled: boolean): void {
+    this.satelliteOverlayEnabled = enabled;
+    if (this.terrain) {
+      this.terrain.setSatelliteOverlayEnabled(enabled);
+    }
+    if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  public getWeatherMode(): WeatherMode3D {
+    return this.weatherMode;
+  }
+
+  public setWeatherMode(mode: WeatherMode3D): WeatherCycleResult3D {
+    this.weatherMode = mode;
+    const activeWeather = this.getActiveWeatherState();
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const isPaused = !this.cameraRig.isInitialized() || nowMs - this.lastRenderTimeMs > 60;
+
+    this.skySystem.setWeather(activeWeather, isPaused);
+    if (isPaused) {
+      this.skySystem.update(this.camera.position, 1 / 60);
+      this.applyResolvedAtmosphere();
+      if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
+
+    return {
+      mode,
+      weather: activeWeather,
+      toastLabel: formatWeatherToastLabel(mode, activeWeather),
+    };
+  }
+
+  public cycleWeatherMode(): WeatherCycleResult3D {
+    const idx = WEATHER_CYCLE_ORDER.indexOf(this.weatherMode);
+    const nextMode = WEATHER_CYCLE_ORDER[(idx + 1) % WEATHER_CYCLE_ORDER.length];
+    return this.setWeatherMode(nextMode);
+  }
+
+  public getTerrain(): Terrain3D | null {
+    return this.terrain;
+  }
+
+  public sampleTerrainHeight(x: number, z: number): number {
+    return this.terrain ? this.terrain.sampleTerrainHeight(x, z) : 0;
+  }
+
+  public sampleVisualGroundHeight(x: number, z: number): number {
+    return this.terrain ? this.terrain.sampleVisualGroundHeight(x, z) : 0;
+  }
+
+  public sampleTerrainCover(x: number, z: number): TerrainCoverKind {
+    return this.terrain ? this.terrain.sampleTerrainCover(x, z) : 'meadow';
+  }
+
+  public setStylePreset(preset: Render3DStylePreset): void {
+    if (this.stylePreset === preset && this.renderer) {
+      this.applyPresetSettings();
+      return;
+    }
+    this.stylePreset = preset;
+    this.applyPresetSettings();
+  }
+
+  public setCourse(course: CourseRoute, theme?: RouteTheme): void {
+    if (this.disposed || !course) return;
+    const themeKey = `${theme ?? course.theme ?? 'default'}:${course.totalDistanceKm}:${course.sectors.length}:${course.banners?.length ?? 0}`;
+    if (this.activeCourseId === course.id && this.activeThemeKey === themeKey && this.courseMeshes) {
+      return;
+    }
+
+    this.clearCourseMeshes();
+
+    const spline = new CourseSpline3D(course);
+    this.courseSpline = spline;
+    this.courseMeshes = buildCourseRoadMeshes(spline, course, theme);
+    this.bannerDistsM.length = 0;
+    const markers = this.courseMeshes.archMarkers;
+    for (let i = 0; i < markers.length; i++) {
+      const m = markers[i];
+      if ((m.kind === 'sprint' || m.kind === 'kom') && Number.isFinite(m.distM)) {
+        this.bannerDistsM.push(m.distM);
+      }
+    }
+    this.scene.add(this.courseMeshes.root);
+    // Keep fallback biome ground plane visible ONLY during the brief initial async DEM build
+    this.courseMeshes.groundMesh.visible = true;
+    this.scene.add(this.courseMeshes.groundMesh);
+
+    this.activeCourseId = course.id;
+    this.activeThemeKey = themeKey;
+    this.cameraRig.reset();
+    this.lastFrameState = null;
+    this.pelotonRenderer.resetState();
+    this.resetSimClockSync();
+
+    // Immediately configure vibrant default daytime atmosphere for frame 1, then fetch live weather if real-geo
+    this.liveWeather = { ...DEFAULT_DAYTIME_WEATHER };
+    this.applyBiomeAtmosphere(course, theme);
+    this.applyPresetSettings();
+    this.launchLiveWeatherFetch(spline);
+
+    // Launch race-guarded async two-tier Terrain3D build (sync-fast for cached or synthetic courses)
+    const buildToken = ++this.terrainBuildToken;
+    const nextTerrain = new Terrain3D();
+    const isCancelled = () => this.disposed || this.terrainBuildToken !== buildToken;
+    const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+
+    spline.sampleRoadFrame(0, 0, this.tmpFrameA);
+    this.tmpInitCamPos.set(
+      this.tmpFrameA.position.x,
+      this.tmpFrameA.position.y + 4.2,
+      this.tmpFrameA.position.z
+    );
+
+    void nextTerrain
+      .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled, {
+        satelliteOverlayEnabled: this.satelliteOverlayEnabled,
+        maxAnisotropy: maxAniso,
+        initialCameraPos: this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos,
+        getCameraPos: () => (this.cameraRig.isInitialized() ? this.camera.position : null),
+        onTextureUpdated: () => {
+          if (isCancelled() || !this.cameraRig.isInitialized() || !this.renderer) return;
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          // Trigger an immediate refresh when paused (avoid duplicate renders during active 60fps loop)
+          if (nowMs - this.lastRenderTimeMs > 48) {
+            this.renderer.render(this.scene, this.camera);
+            this.renderOverlayHud();
+          }
+        },
+      })
+      .then((ok) => {
+        if (!ok || isCancelled()) {
+          nextTerrain.dispose();
+          return;
+        }
+        if (this.terrain) {
+          this.scene.remove(this.terrain.root);
+          this.terrain.dispose();
+        }
+        this.terrain = nextTerrain;
+        const liveMaxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+        this.terrain.setStylePreset(this.stylePreset, liveMaxAniso);
+        this.terrain.setSatelliteOverlayEnabled(this.satelliteOverlayEnabled);
+        this.scene.add(this.terrain.root);
+        this.terrainReady = true;
+        if (this.cameraRig.isInitialized()) {
+          this.terrain.updateVisibility(this.camera.position);
+        }
+
+        // Remove temporary flat fallback ground plane once 3D terrain is live
+        if (this.courseMeshes) {
+          this.courseMeshes.groundMesh.visible = false;
+          this.scene.remove(this.courseMeshes.groundMesh);
+        }
+
+        const biomeId = resolveCourseSceneryConfig(course, theme ?? course.theme).preset.id;
+        const sceneryToken = ++this.sceneryBuildToken;
+        const isSceneryCancelled = () =>
+          this.disposed ||
+          this.terrainBuildToken !== buildToken ||
+          this.sceneryBuildToken !== sceneryToken;
+
+        const cachedOsm = loadCachedOsmSceneryDataset(course);
+        const initialOsm = cachedOsm ?? createFallbackOsmSceneryDataset(spline, nextTerrain, course);
+        const initialScenery = new SceneryInstancer3D();
+        const initialStats = initialScenery.buildForCourse(
+          spline,
+          nextTerrain,
+          initialOsm,
+          course,
+          biomeId,
+          this.stylePreset,
+          liveMaxAniso
+        );
+        this.mountScenery(initialScenery, initialStats);
+
+        if (this.roadsideClutter) {
+          this.scene.remove(this.roadsideClutter.root);
+          this.roadsideClutter.dispose();
+          this.roadsideClutter = null;
+        }
+        const initialClutter = new RoadsideClutter3D();
+        initialClutter.configureForCourse(
+          spline,
+          nextTerrain,
+          initialOsm,
+          course,
+          biomeId,
+          this.stylePreset
+        );
+        this.roadsideClutter = initialClutter;
+        this.scene.add(initialClutter.root);
+        const initCamDistM = this.cameraRig.isInitialized()
+          ? this.cameraRig.getSmoothedDistM()
+          : 0;
+        initialClutter.update(initCamDistM);
+
+        if (!cachedOsm && spline.hasRealGeo) {
+          void fetchOsmSceneryForCourse(spline, nextTerrain, course, isSceneryCancelled)
+            .then((liveOsm) => {
+              if (isSceneryCancelled() || liveOsm.source !== 'openfreemap') {
+                return;
+              }
+              const liveScenery = new SceneryInstancer3D();
+              const aniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+              const liveStats = liveScenery.buildForCourse(
+                spline,
+                nextTerrain,
+                liveOsm,
+                course,
+                biomeId,
+                this.stylePreset,
+                aniso
+              );
+              if (isSceneryCancelled()) {
+                liveScenery.dispose();
+                return;
+              }
+              this.mountScenery(liveScenery, liveStats);
+              if (this.roadsideClutter) {
+                this.roadsideClutter.setOsmData(liveOsm);
+                const liveCamDistM = this.cameraRig.isInitialized()
+                  ? this.cameraRig.getSmoothedDistM()
+                  : 0;
+                this.roadsideClutter.update(liveCamDistM);
+              }
+              if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
+                const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                if (nowMs - this.lastRenderTimeMs > 48) {
+                  this.renderer.render(this.scene, this.camera);
+                }
+              }
+            })
+            .catch(() => {
+              // Keep sync fallback scenery active when OpenFreeMap fetch fails
+            });
+        }
+
+        if (this.cameraRig.isInitialized()) {
+          this.terrain.updateVisibility(this.camera.position);
+          this.renderer?.render(this.scene, this.camera);
+        }
+      })
+      .catch(() => {
+        nextTerrain.dispose();
+      });
+  }
+
+  public render(frameState: Render3DFrameState): void {
+    if (this.disposed || !this.renderer || !this.courseSpline || !this.courseMeshes) return;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const hasExplicitDt =
+      typeof frameState.dtSeconds === 'number' && Number.isFinite(frameState.dtSeconds);
+    const rawDt = hasExplicitDt
+      ? Math.max(0, Math.min(0.1, frameState.dtSeconds!))
+      : this.lastRenderTimeMs > 0
+      ? Math.max(0.001, Math.min(0.1, (nowMs - this.lastRenderTimeMs) / 1000))
+      : 1 / 60;
+    const isPaused = Boolean(frameState.isPaused) || (hasExplicitDt && rawDt <= 0);
+    const visualDt = isPaused ? 0 : Math.max(0.001, rawDt);
+
+    this.lastRenderTimeMs = nowMs;
+    this.lastFrameState = frameState;
+
+    this.renderFrameInternal(frameState, visualDt);
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.terrainBuildToken++;
+    this.sceneryBuildToken++;
+    this.abortWeatherFetch();
+    this.lastFrameState = null;
+    this.resetSimClockSync();
+
+    this.cameraRig.setLookBack(false);
+    this.clearCourseMeshes();
+
+    this.overlayHud.dispose();
+    this.skySystem.dispose();
+
+    this.scene.remove(this.draftConeMesh);
+    this.draftConeMesh.dispose();
+    this.draftConeGeometry.dispose();
+    this.draftConeMaterial.dispose();
+    this.draftConeTexture?.dispose();
+
+    this.scene.remove(this.pelotonRenderer.root);
+    this.pelotonRenderer.dispose();
+
+    this.scene.remove(this.paceCarRenderer.root);
+    this.paceCarRenderer.dispose();
+
+    if (this.renderer) {
+      this.renderer.dispose();
+      this.renderer = null;
+    }
+    this.canvas = null;
+  }
+
+  private resetSimClockSync(): void {
+    this.riderSyncMap.clear();
+    this.lastSimPaceCarDist = 0;
+    this.lastSimPaceCarSpeed = 0;
+    this.hasPaceCarSync = false;
+    this.lastSimElapsedSec = Number.NaN;
+    this.timeSinceSimUpdateSec = 0;
+  }
+
+  private renderFrameInternal(frameState: Render3DFrameState, dt: number): void {
+    if (!this.renderer || !this.courseSpline || !this.courseMeshes) return;
+
+    const riders = frameState.riders;
+    const selectedId = frameState.selectedRiderId;
+    let activeRider: RiderState | null = null;
+    let playerRider: RiderState | null = null;
+    for (let i = 0; i < riders.length; i++) {
+      const r = riders[i];
+      if (r.isPlayer && !playerRider) playerRider = r;
+      if (selectedId && r.id === selectedId) {
+        activeRider = r;
+        break;
+      }
+    }
+    if (!activeRider) {
+      activeRider = playerRider || (riders.length > 0 ? riders[0] : null);
+    }
+
+    const effectiveCamMode = this.cameraRig.getEffectiveMode();
+    const hideRiderId =
+      effectiveCamMode === 'first-person' && activeRider
+        ? activeRider.id || activeRider.name
+        : null;
+    const isNeutralized = frameState.isNeutralized ?? Boolean(frameState.paceCar?.active);
+    const isPaused = Boolean(frameState.isPaused) || dt <= 0;
+
+    // Unified sub-tick simulation clock synchronization across riders, pace car, and camera
+    const hasSimElapsed =
+      typeof frameState.simElapsedSeconds === 'number' &&
+      Number.isFinite(frameState.simElapsedSeconds);
+    let simTicked = true;
+    if (hasSimElapsed) {
+      const simElapsed = frameState.simElapsedSeconds!;
+      simTicked =
+        !Number.isFinite(this.lastSimElapsedSec) ||
+        Math.abs(simElapsed - this.lastSimElapsedSec) > 1e-7;
+      if (simTicked) {
+        this.lastSimElapsedSec = simElapsed;
+        this.timeSinceSimUpdateSec = 0;
+      } else if (!isPaused) {
+        this.timeSinceSimUpdateSec = Math.min(0.08, this.timeSinceSimUpdateSec + dt);
+      } else {
+        this.timeSinceSimUpdateSec = 0;
+      }
+    } else {
+      this.timeSinceSimUpdateSec = 0;
+    }
+
+    const simSpeedScale = Math.max(
+      0.25,
+      Math.min(
+        8,
+        typeof frameState.simSpeed === 'number' && Number.isFinite(frameState.simSpeed)
+          ? frameState.simSpeed
+          : 1
+      )
+    );
+    const extraSimSec = isPaused ? 0 : this.timeSinceSimUpdateSec * simSpeedScale;
+    const count = Math.min(riders.length, MAX_PELOTON_INSTANCES);
+
+    for (let i = 0; i < count; i++) {
+      const rider = riders[i];
+      const riderKey = rider.id || rider.name || `r-${i}`;
+      const rawDist = Number.isFinite(rider.distance) ? rider.distance : 0;
+      const rawSpeed = Math.max(0, Number.isFinite(rider.speed) ? rider.speed : 0);
+      let syncEntry = this.riderSyncMap.get(riderKey);
+      if (!syncEntry) {
+        syncEntry = { lastSimDist: rawDist, lastSimSpeed: rawSpeed };
+        this.riderSyncMap.set(riderKey, syncEntry);
+      } else if (simTicked || Math.abs(rawDist - syncEntry.lastSimDist) > 8.0) {
+        syncEntry.lastSimDist = rawDist;
+        syncEntry.lastSimSpeed = rawSpeed;
+      }
+      this.syncedRiderDists[i] =
+        syncEntry.lastSimDist + (rider.hasFinished ? 0 : syncEntry.lastSimSpeed * extraSimSec);
+    }
+
+    let syncedPaceCarDist: number | undefined;
+    if (frameState.paceCar) {
+      const rawPcDist = Number.isFinite(frameState.paceCar.distance)
+        ? frameState.paceCar.distance
+        : 0;
+      const rawPcSpeed = Math.max(
+        0,
+        Number.isFinite(frameState.paceCar.speed) ? frameState.paceCar.speed : 0
+      );
+      if (!this.hasPaceCarSync || simTicked || Math.abs(rawPcDist - this.lastSimPaceCarDist) > 8.0) {
+        this.lastSimPaceCarDist = rawPcDist;
+        this.lastSimPaceCarSpeed = rawPcSpeed;
+        this.hasPaceCarSync = true;
+      }
+      syncedPaceCarDist = this.lastSimPaceCarDist + this.lastSimPaceCarSpeed * extraSimSec;
+    } else {
+      this.hasPaceCarSync = false;
+    }
+
+    const simVisualDt = isPaused ? 0 : dt;
+    if (simVisualDt > 0) {
+      this.raceClockSec += simVisualDt;
+    }
+
+    // Update rider visual kinematics first so cameras track synchronized positions & posture
+    this.pelotonRenderer.update(
+      riders,
+      this.courseSpline,
+      selectedId,
+      simVisualDt,
+      isNeutralized,
+      hideRiderId,
+      this.courseSpline.totalDistanceM,
+      this.bannerDistsM,
+      this.syncedRiderDists
+    );
+    this.paceCarRenderer.update(
+      frameState.paceCar ?? null,
+      this.courseSpline,
+      simVisualDt,
+      this.raceClockSec,
+      syncedPaceCarDist
+    );
+    this.updateCamera(frameState, activeRider, simVisualDt);
+    this.updateDraftVisualizer(riders, hideRiderId);
+    const camDistM = this.cameraRig.getSmoothedDistM();
+    this.skySystem.update(this.camera.position, simVisualDt > 0 ? simVisualDt : 0.001);
+    this.applyResolvedAtmosphere();
+    this.updateGroundAndSky(camDistM);
+
+    if (this.terrain && this.terrainReady) {
+      this.terrain.updateVisibility(this.camera.position);
+    }
+    if (this.scenery) {
+      this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
+    }
+    if (this.roadsideClutter) {
+      this.roadsideClutter.update(camDistM);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    // Track active player for arch distance callouts without allocating closures/arrays
+    this.lastSelectedRiderId = selectedId;
+    this.lastPlayerState = playerRider || (riders.length > 0 ? riders[0] : null);
+    this.renderOverlayHud();
+  }
+
+  private refreshCameraPreviewIfPaused(): void {
+    if (this.disposed || !this.renderer || !this.courseSpline || !this.courseMeshes || !this.lastFrameState) {
+      return;
+    }
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastRenderTimeMs > 48) {
+      this.renderFrameInternal(this.lastFrameState, 0);
+    }
+  }
+
+  private renderOverlayHud(): void {
+    if (this.disposed || !this.courseMeshes) return;
+    const headView = this.pelotonRenderer.getHeadAnchors();
+    this.overlayOpts.enabled = this.hudVisible && this.showOverlayTags;
+    this.overlayOpts.selectedRiderId = this.lastSelectedRiderId;
+    this.overlayOpts.stylePreset = this.stylePreset;
+    this.overlayOpts.cameraMode = this.cameraRig.getEffectiveMode();
+    this.overlayHud.render(
+      this.camera,
+      headView.anchors,
+      headView.count,
+      this.lastPlayerState,
+      this.courseMeshes.archMarkers,
+      this.overlayOpts,
+      this.paceCarRenderer.getHudAnchor()
+    );
+  }
+
+  private updateDraftVisualizer(riders: RiderState[], hideRiderId: string | null): void {
+    if (!this.hudVisible || !this.draftVisualizerEnabled || !this.courseSpline) {
+      if (this.draftConeMesh.visible) {
+        this.draftConeMesh.visible = false;
+      }
+      this.draftConeMesh.count = 0;
+      return;
+    }
+
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    const spline = this.courseSpline;
+    const f = this.tmpFrameA;
+    const maxCount = Math.min(riders.length, this.draftConeMesh.instanceMatrix.count);
+
+    let emitted = 0;
+    for (let i = 0; i < maxCount; i++) {
+      const rider = riders[i];
+      if (rider.hasFinished || (rider.speed || 0) < 2.0) continue;
+      const riderKey = rider.id || rider.name || `r-${i}`;
+      if (hideRiderId && (rider.id === hideRiderId || riderKey === hideRiderId)) continue;
+
+      const placement = this.pelotonRenderer.getRiderPlacement(riderKey);
+      const distM = placement
+        ? placement.visualDistM
+        : Number.isFinite(rider.distance)
+        ? rider.distance
+        : 0;
+      const laneM = placement
+        ? placement.laneM
+        : typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)
+        ? rider.lane3dM
+        : Math.max(-1.0, Math.min(1.0, rider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS;
+
+      spline.sampleRoadFrame(distM, laneM, f);
+      const surfaceY = f.position.y + ROAD_SURFACE_ELEV_M;
+      const dx = f.position.x - camX;
+      const dy = surfaceY - camY;
+      const dz = f.position.z - camZ;
+      if (dx * dx + dy * dy + dz * dz > DRAFT_CONE_VIS_RANGE_SQ) continue;
+
+      this.tmpDraftLeft.set(-f.right.x, -f.right.y, -f.right.z).normalize();
+      this.tmpDraftUp.set(f.up.x, f.up.y, f.up.z).normalize();
+      this.tmpDraftFwd.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
+
+      this.tmpDraftBasis.makeBasis(this.tmpDraftLeft, this.tmpDraftUp, this.tmpDraftFwd);
+      this.tmpDraftQuat.setFromRotationMatrix(this.tmpDraftBasis);
+      this.tmpDraftPos.set(
+        f.position.x + this.tmpDraftUp.x * 0.03,
+        surfaceY + this.tmpDraftUp.y * 0.03,
+        f.position.z + this.tmpDraftUp.z * 0.03
+      );
+      this.tmpDraftMat.compose(this.tmpDraftPos, this.tmpDraftQuat, this.tmpDraftScale);
+      this.draftConeMesh.setMatrixAt(emitted++, this.tmpDraftMat);
+    }
+
+    this.draftConeMesh.count = emitted;
+    this.draftConeMesh.visible = emitted > 0;
+    if (emitted > 0) {
+      this.draftConeMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private getActiveWeatherState(): DaytimeWeatherState {
+    return this.weatherMode === 'live'
+      ? this.liveWeather
+      : createManualWeatherState(this.weatherMode);
+  }
+
+  private abortWeatherFetch(): void {
+    this.weatherFetchToken++;
+    if (this.weatherFetchController) {
+      this.weatherFetchController.abort();
+      this.weatherFetchController = null;
+    }
+  }
+
+  private launchLiveWeatherFetch(spline: CourseSpline3D): void {
+    this.abortWeatherFetch();
+    if (!spline.hasRealGeo) return;
+
+    const token = ++this.weatherFetchToken;
+    const controller = new AbortController();
+    this.weatherFetchController = controller;
+
+    // Sample midpoint of the GPX route for representative regional daytime weather
+    spline.sampleRoadFrame(spline.totalDistanceM * 0.5, 0, this.tmpFrameA);
+    const midGeo = spline.localXZToLatLon(this.tmpFrameA.position.x, this.tmpFrameA.position.z);
+
+    void fetchTodayDaytimeWeather(midGeo.lat, midGeo.lon, controller.signal)
+      .then((weather) => {
+        if (this.disposed || this.weatherFetchToken !== token) return;
+        this.liveWeather = weather;
+        if (this.weatherMode === 'live') {
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const isPaused = !this.cameraRig.isInitialized() || nowMs - this.lastRenderTimeMs > 60;
+          this.skySystem.setWeather(weather, isPaused);
+          if (isPaused) {
+            this.skySystem.update(this.camera.position, 1 / 60);
+            this.applyResolvedAtmosphere();
+            if (this.cameraRig.isInitialized() && this.renderer) {
+              this.renderer.render(this.scene, this.camera);
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Silent fallback: keep DEFAULT_DAYTIME_WEATHER
+      });
+  }
+
+  private mountScenery(nextScenery: SceneryInstancer3D, stats: SceneryBuildStats3D): void {
+    if (this.scenery) {
+      this.scene.remove(this.scenery.root);
+      this.scenery.dispose();
+      this.scenery = null;
+    }
+    this.scenery = nextScenery;
+    this.scene.add(nextScenery.root);
+    if (this.cameraRig.isInitialized()) {
+      nextScenery.update(
+        this.camera.position,
+        this.raceClockSec,
+        0,
+        this.cameraRig.getSmoothedDistM()
+      );
+    }
+    console.info('[Scenery3D]', stats);
+  }
+
+  private clearCourseMeshes(): void {
+    this.terrainBuildToken++;
+    this.sceneryBuildToken++;
+    this.terrainReady = false;
+    this.raceClockSec = 0;
+    this.cameraRig.setLookBack(false);
+    this.paceCarRenderer.reset();
+    this.draftConeMesh.count = 0;
+    this.draftConeMesh.visible = false;
+    this.abortWeatherFetch();
+
+    if (this.scenery) {
+      this.scene.remove(this.scenery.root);
+      this.scenery.dispose();
+      this.scenery = null;
+    }
+    if (this.roadsideClutter) {
+      this.scene.remove(this.roadsideClutter.root);
+      this.roadsideClutter.dispose();
+      this.roadsideClutter = null;
+    }
+    if (this.terrain) {
+      this.scene.remove(this.terrain.root);
+      this.terrain.dispose();
+      this.terrain = null;
+    }
+    if (this.courseMeshes) {
+      this.scene.remove(this.courseMeshes.root);
+      this.scene.remove(this.courseMeshes.groundMesh);
+      this.courseMeshes.dispose();
+      this.courseMeshes = null;
+    }
+    this.courseSpline = null;
+    this.bannerDistsM.length = 0;
+    this.activeCourseId = null;
+    this.activeThemeKey = null;
+  }
+
+  private applyBiomeAtmosphere(course: CourseRoute, theme?: RouteTheme): void {
+    const scenery = resolveCourseSceneryConfig(course, theme ?? course.theme);
+    this.skySystem.setBiome(scenery.preset.id, true);
+    this.skySystem.setWeather(this.getActiveWeatherState(), true);
+    this.applyResolvedAtmosphere();
+  }
+
+  private applyResolvedAtmosphere(): void {
+    const atmo = this.skySystem.getAtmosphere();
+    this.backgroundColor.copy(atmo.horizonColor);
+    this.fog.color.copy(atmo.horizonColor);
+    // Push fog back gently at ~40m helicopter altitude so distant vistas don't fog out prematurely
+    const fogScale = this.cameraRig.getEffectiveMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
+    this.fog.near = atmo.fogNear * fogScale;
+    this.fog.far = atmo.fogFar * fogScale;
+
+    this.sunLight.color.copy(atmo.sunColor);
+    this.sunLight.intensity = atmo.sunIntensity;
+    this.sunLight.position.copy(atmo.sunDirection).multiplyScalar(3200);
+
+    this.hemiLight.color.copy(atmo.hemiSkyColor);
+    this.hemiLight.groundColor.copy(atmo.hemiGroundColor);
+    this.hemiLight.intensity = atmo.hemiIntensity;
+  }
+
+  private applyPresetSettings(): void {
+    const isN64 = this.stylePreset === 'n64';
+
+    this.skySystem.setStylePreset(this.stylePreset);
+    this.applyResolvedAtmosphere();
+
+    if (this.renderer) {
+      // Balanced exposure keeps stylized satellite terrain and vibrant sky rich without blowing out highlights
+      this.renderer.toneMappingExposure = isN64 ? 1.0 : 1.05;
+    }
+
+    if (this.canvas) {
+      this.canvas.style.imageRendering = isN64 ? 'pixelated' : 'auto';
+    }
+
+    const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+    if (this.courseMeshes) {
+      this.courseMeshes.applyStylePreset(this.stylePreset, maxAniso);
+    }
+    this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
+    this.paceCarRenderer.setStylePreset(this.stylePreset);
+    if (this.terrain) {
+      this.terrain.setStylePreset(this.stylePreset, maxAniso);
+    }
+    if (this.scenery) {
+      this.scenery.setStylePreset(this.stylePreset, maxAniso);
+    }
+    if (this.roadsideClutter) {
+      this.roadsideClutter.setStylePreset(this.stylePreset);
+    }
+
+    this.applyResolution();
+  }
+
+  private applyResolution(): void {
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.overlayHud.resize(this.cssWidth, this.cssHeight, dpr);
+
+    if (!this.renderer) return;
+    const isN64 = this.stylePreset === 'n64';
+
+    if (isN64) {
+      this.renderer.setPixelRatio(1);
+      const internalW = Math.max(1, Math.round(this.cssWidth * N64_RENDER_SCALE));
+      const internalH = Math.max(1, Math.round(this.cssHeight * N64_RENDER_SCALE));
+      this.renderer.setSize(internalW, internalH, false);
+    } else {
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(this.cssWidth, this.cssHeight, false);
+    }
+
+    this.camera.aspect = this.cssWidth / Math.max(1, this.cssHeight);
+    this.camera.updateProjectionMatrix();
+  }
+
+  private updateCamera(
+    frameState: Render3DFrameState,
+    activeRider: RiderState | null,
+    dt: number
+  ): void {
+    const spline = this.courseSpline!;
+    const rawCamDistM = frameState.cameraDistanceMeters;
+    const riderKey = activeRider ? activeRider.id || activeRider.name : null;
+    const riderVisual = riderKey ? this.pelotonRenderer.getRiderVisualState(riderKey) : undefined;
+    const placement = riderKey ? this.pelotonRenderer.getRiderPlacement(riderKey) : undefined;
+
+    // Drive camera distance from active rider's smoothed distance (preserving finish-line camera clamp)
+    const targetDistM =
+      activeRider && Math.abs(rawCamDistM - activeRider.distance) < 0.75
+        ? placement
+          ? placement.visualDistM
+          : riderVisual
+          ? riderVisual.smoothDistM
+          : rawCamDistM
+        : rawCamDistM;
+
+    const riderLaneM = placement
+      ? placement.laneM
+      : riderVisual
+      ? riderVisual.smoothLaneM
+      : activeRider
+      ? Math.max(-1.0, Math.min(1.0, activeRider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS
+      : 0;
+
+    const telemetry = this.pelotonRenderer.getCameraRiderTelemetry();
+    const params = this.cameraRigParams;
+    params.spline = spline;
+    params.terrain = this.terrain;
+    params.terrainReady = this.terrainReady;
+    params.targetDistM = targetDistM;
+    params.riderLaneM = riderLaneM;
+    params.riderEyeHeightM = telemetry.eyeHeightM;
+    params.riderLeanRad = riderVisual ? riderVisual.currentLean : telemetry.leanRad;
+    params.zoom = frameState.zoom ?? 1.0;
+    params.dt = dt;
+    params.roadSurfaceElevM = ROAD_SURFACE_ELEV_M;
+
+    this.cameraRig.update(this.camera, params);
+  }
+
+  private updateGroundAndSky(cameraDistanceMeters: number): void {
+    const spline = this.courseSpline!;
+    const meshes = this.courseMeshes!;
+
+    // Only animate the temporary fallback flat ground plane while DEM terrain is still loading
+    if (!this.terrainReady && meshes.groundMesh.visible) {
+      const minAheadY = spline.getMinYInRange(cameraDistanceMeters - 40, cameraDistanceMeters + 340);
+      const groundY = Math.min(this.cameraRig.getAnchorRoadY() - 2.6, minAheadY - 2.4);
+
+      meshes.groundMesh.position.set(this.camera.position.x, groundY, this.camera.position.z);
+      const tile = meshes.groundTileSizeM;
+      meshes.groundTexture.offset.set(this.camera.position.x / tile, -this.camera.position.z / tile);
+    }
+  }
+}
