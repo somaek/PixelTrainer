@@ -4,11 +4,104 @@
  */
 
 import * as THREE from 'three';
-import type { RiderState } from '../types.ts';
+import type { CourseRoute, RiderState } from '../types.ts';
 import { resolveRiderKitColors3D, type RiderKitColors } from './teamKitPalette3d.ts';
 import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
 import { PackPositioning3D, type PackRiderPlacement3D } from './packPositioning3d.ts';
-import type { Render3DStylePreset } from './roadMeshBuilder.ts';
+import {
+  createRoadProfileSample3D,
+  sampleRoadCrownElevationOffset,
+  sampleRoadProfileAtDistance,
+  type Render3DStylePreset,
+  type RoadProfileSample3D,
+} from './roadMeshBuilder.ts';
+
+export interface RiderSurfaceRattle3D {
+  bikeLiftM: number;
+  riderLiftM: number;
+  bikePitchRad: number;
+  bikeRollRad: number;
+}
+
+export interface DustEmitterSample3D {
+  x: number;
+  y: number;
+  z: number;
+  fwdX: number;
+  fwdY: number;
+  fwdZ: number;
+  speedMps: number;
+  dirtWeight: number;
+  riderSeed: number;
+}
+
+/**
+ * Pure deterministic per-rider cobble chatter and subtle gravel washboard vibration.
+ * Spatial-frequency driven so vibration scales naturally with ground speed, stops at rest,
+ * and varies independently per rider via `riderSeed`.
+ */
+export function computeSurfaceRattle3D(
+  distM: number,
+  speedMps: number,
+  cobbleWeight: number,
+  dirtWeight: number,
+  riderSeed: number,
+  out: RiderSurfaceRattle3D
+): RiderSurfaceRattle3D {
+  const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
+  const speedScale = clamp((safeSpeed - 0.8) / 8.5, 0, 1.25);
+  const cw = clamp(cobbleWeight, 0, 1);
+  const dw = clamp(dirtWeight, 0, 1);
+
+  if (speedScale <= 0.001 || (cw <= 0.001 && dw <= 0.001)) {
+    out.bikeLiftM = 0;
+    out.riderLiftM = 0;
+    out.bikePitchRad = 0;
+    out.bikeRollRad = 0;
+    return out;
+  }
+
+  const p1 = (riderSeed & 1023) * 0.00614;
+  const p2 = ((riderSeed >>> 10) & 1023) * 0.00614;
+  const p3 = ((riderSeed >>> 20) & 1023) * 0.00614;
+
+  let bikeLiftM = 0;
+  let riderLiftM = 0;
+  let bikePitchRad = 0;
+  let bikeRollRad = 0;
+
+  if (cw > 0.001) {
+    const sFront = Math.sin(distM * 16.5 + p1) * 0.55 + Math.sin(distM * 29.2 + p2) * 0.45;
+    const rearD = distM - 1.0;
+    const sRear = Math.sin(rearD * 16.5 + p1) * 0.55 + Math.sin(rearD * 29.2 + p2) * 0.45;
+    const undulation = Math.sin(distM * 4.3 + p3) * 0.5 + 0.5;
+    const env = 0.55 + 0.45 * undulation;
+
+    const frontHop = Math.max(0, sFront) * env;
+    const rearHop = Math.max(0, sRear) * env;
+    const cScale = cw * speedScale;
+
+    bikeLiftM += (0.5 * (frontHop + rearHop) * 0.052 + 0.010 * undulation) * cScale;
+    riderLiftM += (0.38 * (frontHop + rearHop) * 0.044 + 0.008 * undulation) * cScale;
+    bikePitchRad += (frontHop - rearHop) * 0.036 * cScale;
+    bikeRollRad += Math.sin(distM * 19.7 + p3) * 0.034 * cScale;
+  }
+
+  if (dw > 0.001) {
+    const dScale = dw * speedScale;
+    const gravelHop = Math.max(0, Math.sin(distM * 11.4 + p2)) * 0.009 * dScale;
+    bikeLiftM += gravelHop;
+    riderLiftM += gravelHop * 0.55;
+    bikePitchRad += Math.sin(distM * 14.2 + p1) * 0.004 * dScale;
+    bikeRollRad += Math.sin(distM * 12.6 + p3) * 0.004 * dScale;
+  }
+
+  out.bikeLiftM = bikeLiftM;
+  out.riderLiftM = riderLiftM;
+  out.bikePitchRad = bikePitchRad;
+  out.bikeRollRad = bikeRollRad;
+  return out;
+}
 
 export const MAX_PELOTON_INSTANCES = 180;
 // Fallback compression mapping 2D laneOffset [-1..+1] to meters
@@ -465,12 +558,14 @@ function createWheelRimAndTireGeometry(): THREE.BufferGeometry {
 /**
  * Procedural 64x64 semi-transparent spoked hub disc texture with radial spokes and bright rim glint.
  */
-function createSpokeDiscTexture(): THREE.CanvasTexture {
+function createSpokeDiscTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
   const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
   const half = size / 2;
 
   ctx.clearRect(0, 0, size, size);
@@ -512,12 +607,14 @@ function createSpokeDiscTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createBlobShadowTexture(): THREE.CanvasTexture {
+function createBlobShadowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
   const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
   const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2 - 2);
   grad.addColorStop(0.0, 'rgba(8, 12, 20, 0.72)');
   grad.addColorStop(0.55, 'rgba(8, 12, 20, 0.40)');
@@ -661,7 +758,7 @@ export class PelotonRenderer3D {
   private readonly bikeFrameMesh: THREE.InstancedMesh;
   private readonly wheelRimMesh: THREE.InstancedMesh;
   private readonly wheelSpokeMesh: THREE.InstancedMesh;
-  private readonly spokeTex: THREE.CanvasTexture;
+  private readonly spokeTex: THREE.CanvasTexture | null;
 
   private readonly pelvisMesh: THREE.InstancedMesh;
   private readonly torsoMesh: THREE.InstancedMesh;
@@ -691,6 +788,7 @@ export class PelotonRenderer3D {
   private readonly tmpYawQuat = new THREE.Quaternion();
   private readonly tmpLeanQuat = new THREE.Quaternion();
   private readonly tmpRockQuat = new THREE.Quaternion();
+  private readonly tmpPitchQuat = new THREE.Quaternion();
   private readonly tmpHeadRollQuat = new THREE.Quaternion();
   private readonly tmpHeadYawQuat = new THREE.Quaternion();
   private readonly tmpRootScale = new THREE.Vector3();
@@ -706,6 +804,18 @@ export class PelotonRenderer3D {
   private readonly tmpQuatB = new THREE.Quaternion();
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpLayFlat = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+
+  // Zero-GC surface profile & rattle scratch state
+  private activeCourse: CourseRoute | null = null;
+  private readonly tmpPackProfile: RoadProfileSample3D = createRoadProfileSample3D();
+  private readonly tmpRoadProfile: RoadProfileSample3D = createRoadProfileSample3D();
+  private readonly tmpRattle: RiderSurfaceRattle3D = {
+    bikeLiftM: 0,
+    riderLiftM: 0,
+    bikePitchRad: 0,
+    bikeRollRad: 0,
+  };
+  private readonly boundUsableHalfWidthSampler: (distM: number) => number;
 
   // Reusable anatomical joint scratch vectors in rider-local space
   private readonly vHipCenter = new THREE.Vector3();
@@ -734,6 +844,8 @@ export class PelotonRenderer3D {
   private readonly tmpHeadAnchor = new THREE.Vector3();
   private readonly headAnchors: RiderHeadAnchor3D[] = [];
   private readonly headAnchorsView: { anchors: readonly RiderHeadAnchor3D[]; count: number };
+  private readonly dustEmitters: DustEmitterSample3D[] = [];
+  private readonly dustEmittersView: { emitters: readonly DustEmitterSample3D[]; count: number };
   private readonly cameraRiderTelemetry: CameraRiderTelemetry3D = {
     eyeHeightM: 1.38,
     leanRad: 0,
@@ -745,10 +857,25 @@ export class PelotonRenderer3D {
     this.root = new THREE.Group();
     this.root.name = 'peloton-3d-root';
 
+    this.boundUsableHalfWidthSampler = (distM: number) =>
+      sampleRoadProfileAtDistance(distM, this.activeCourse, this.tmpPackProfile).usableHalfWidthM;
+
     for (let i = 0; i < maxRiders; i++) {
       this.headAnchors.push({ rider: null, x: 0, y: 0, z: 0 });
+      this.dustEmitters.push({
+        x: 0,
+        y: 0,
+        z: 0,
+        fwdX: 0,
+        fwdY: 0,
+        fwdZ: 1,
+        speedMps: 0,
+        dirtWeight: 0,
+        riderSeed: 0,
+      });
     }
     this.headAnchorsView = { anchors: this.headAnchors, count: 0 };
+    this.dustEmittersView = { emitters: this.dustEmitters, count: 0 };
 
     const makeLambert = (params: THREE.MeshLambertMaterialParameters): THREE.MeshLambertMaterial => {
       const mat = new THREE.MeshLambertMaterial(params);
@@ -775,7 +902,7 @@ export class PelotonRenderer3D {
 
     // 1. Contact Blob Shadow (1x per rider)
     const shadowTex = createBlobShadowTexture();
-    this.textures.push(shadowTex);
+    if (shadowTex) this.textures.push(shadowTex);
     const shadowMat = new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
@@ -832,7 +959,7 @@ export class PelotonRenderer3D {
 
     // 5. Spinning 700c Wheels: Semi-transparent Spoked Hub Discs (2x per rider)
     this.spokeTex = createSpokeDiscTexture();
-    this.textures.push(this.spokeTex);
+    if (this.spokeTex) this.textures.push(this.spokeTex);
     const spokeGeom = new THREE.CircleGeometry(0.278, 12);
     spokeGeom.rotateY(Math.PI / 2);
     const spokeMat = new THREE.MeshBasicMaterial({
@@ -972,18 +1099,20 @@ export class PelotonRenderer3D {
       }
     }
 
-    if (isN64) {
-      this.spokeTex.magFilter = THREE.NearestFilter;
-      this.spokeTex.minFilter = THREE.NearestFilter;
-      this.spokeTex.generateMipmaps = false;
-      this.spokeTex.anisotropy = 1;
-    } else {
-      this.spokeTex.magFilter = THREE.LinearFilter;
-      this.spokeTex.minFilter = THREE.LinearMipmapLinearFilter;
-      this.spokeTex.generateMipmaps = true;
-      this.spokeTex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
+    if (this.spokeTex) {
+      if (isN64) {
+        this.spokeTex.magFilter = THREE.NearestFilter;
+        this.spokeTex.minFilter = THREE.NearestFilter;
+        this.spokeTex.generateMipmaps = false;
+        this.spokeTex.anisotropy = 1;
+      } else {
+        this.spokeTex.magFilter = THREE.LinearFilter;
+        this.spokeTex.minFilter = THREE.LinearMipmapLinearFilter;
+        this.spokeTex.generateMipmaps = true;
+        this.spokeTex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
+      }
+      this.spokeTex.needsUpdate = true;
     }
-    this.spokeTex.needsUpdate = true;
   }
 
   public getRiderVisualState(riderId: string): Readonly<RiderVisualState> | undefined {
@@ -998,6 +1127,10 @@ export class PelotonRenderer3D {
     return this.headAnchorsView;
   }
 
+  public getDustEmitters(): { emitters: readonly DustEmitterSample3D[]; count: number } {
+    return this.dustEmittersView;
+  }
+
   public getCameraRiderTelemetry(): Readonly<CameraRiderTelemetry3D> {
     return this.cameraRiderTelemetry;
   }
@@ -1005,7 +1138,9 @@ export class PelotonRenderer3D {
   public resetState(): void {
     this.riderStateMap.clear();
     this.packPositioning.reset();
+    this.activeCourse = null;
     this.headAnchorsView.count = 0;
+    this.dustEmittersView.count = 0;
     this.cameraRiderTelemetry.found = false;
     this.cameraRiderTelemetry.eyeHeightM = 1.38;
     this.cameraRiderTelemetry.leanRad = 0;
@@ -1023,7 +1158,8 @@ export class PelotonRenderer3D {
     hideRiderId?: string | null,
     courseLengthM?: number,
     bannerDistsM?: readonly number[],
-    syncedDistancesM?: Float64Array | null
+    syncedDistancesM?: Float64Array | null,
+    course?: CourseRoute | null
   ): void {
     const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
     const isPaused = rawDtFinite <= 0;
@@ -1034,6 +1170,7 @@ export class PelotonRenderer3D {
 
     const alphaLean = safeDt > 0 ? 1 - Math.exp(-LEAN_SMOOTH_RATE * safeDt) : 0;
     const neutralEndMeters = Math.min(2500, spline.totalDistanceM * 0.05);
+    this.activeCourse = course ?? null;
 
     this.packPositioning.update(
       riders,
@@ -1043,11 +1180,13 @@ export class PelotonRenderer3D {
       isNeutralized,
       bannerDistsM,
       hideRiderId,
-      syncedDistancesM
+      syncedDistancesM,
+      this.activeCourse ? this.boundUsableHalfWidthSampler : null
     );
 
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);
     this.headAnchorsView.count = count;
+    let dustEmitterCount = 0;
     this.cameraRiderTelemetry.found = false;
 
     this.shadowMesh.count = count;
@@ -1151,17 +1290,45 @@ export class PelotonRenderer3D {
         this.tmpRootQuat.multiply(this.tmpYawQuat);
       }
 
+      const profile = sampleRoadProfileAtDistance(
+        state.smoothDistM,
+        this.activeCourse,
+        this.tmpRoadProfile
+      );
+      const crownY = sampleRoadCrownElevationOffset(
+        state.smoothLaneM,
+        profile.halfWidthM,
+        profile.crownHeightM
+      );
+      const groundMidX = midX + this.tmpUpAxis.x * crownY;
+      const groundMidY = midY + this.tmpUpAxis.y * crownY;
+      const groundMidZ = midZ + this.tmpUpAxis.z * crownY;
+
       const isFocusRider = selectedRiderId ? rider.id === selectedRiderId : rider.isPlayer;
       const hideThisRider = Boolean(
         hideRiderId && (rider.id === hideRiderId || riderKey === hideRiderId)
       );
 
-      // 3. Contact blob shadow & player highlight ring flush on road plane (follows steering yaw, un-leaned)
+      // Publish rear-wheel dust emitter telemetry for moving riders on dirt/sterrato sectors
+      if (profile.dirtWeight > 0.05 && speed > 2.2 && !rider.hasFinished && dustEmitterCount < this.dustEmitters.length) {
+        const em = this.dustEmitters[dustEmitterCount++];
+        em.x = groundMidX - this.tmpFwdAxis.x * 0.62 + this.root.position.x;
+        em.y = groundMidY - this.tmpFwdAxis.y * 0.62 + this.root.position.y + 0.07;
+        em.z = groundMidZ - this.tmpFwdAxis.z * 0.62 + this.root.position.z;
+        em.fwdX = this.tmpFwdAxis.x;
+        em.fwdY = this.tmpFwdAxis.y;
+        em.fwdZ = this.tmpFwdAxis.z;
+        em.speedMps = speed;
+        em.dirtWeight = profile.dirtWeight;
+        em.riderSeed = state.riderSeed;
+      }
+
+      // 3. Contact blob shadow & player highlight ring flush on crowned road surface (follows steering yaw, un-leaned)
       if (!hideThisRider) {
         this.tmpPosA.set(
-          midX + this.tmpUpAxis.x * 0.025,
-          midY + this.tmpUpAxis.y * 0.025,
-          midZ + this.tmpUpAxis.z * 0.025
+          groundMidX + this.tmpUpAxis.x * 0.025,
+          groundMidY + this.tmpUpAxis.y * 0.025,
+          groundMidZ + this.tmpUpAxis.z * 0.025
         );
         this.tmpLocalMat.makeRotationFromQuaternion(this.tmpRootQuat).multiply(this.tmpLayFlat);
         this.tmpQuat.setFromRotationMatrix(this.tmpLocalMat);
@@ -1172,9 +1339,9 @@ export class PelotonRenderer3D {
         if (isFocusRider && !ringShown) {
           this.playerRingMesh.visible = true;
           this.playerRingMesh.position.set(
-            midX + this.tmpUpAxis.x * 0.04,
-            midY + this.tmpUpAxis.y * 0.04,
-            midZ + this.tmpUpAxis.z * 0.04
+            groundMidX + this.tmpUpAxis.x * 0.04,
+            groundMidY + this.tmpUpAxis.y * 0.04,
+            groundMidZ + this.tmpUpAxis.z * 0.04
           );
           this.playerRingMesh.quaternion.copy(this.tmpQuat);
           const pulse = 1.0 + 0.065 * Math.sin(this.pulseClockSec * 4.5);
@@ -1254,8 +1421,9 @@ export class PelotonRenderer3D {
       const bikeRockAngle = -pose.bikeRockAmpRad * sinPedal;
       const bodySwayAngle = bikeRockAngle * (1 - pose.torsoCounterRockRatio);
 
-      // Rider root transform (pinned strictly to wheelbase tire contact midpoint)
-      this.tmpRootPos.set(midX, midY, midZ);
+      // Steady rider root transform pinned strictly to road crown contact midpoint
+      // Used first to record steady HUD head anchors (zero cobble jitter on nameplates or cameras)
+      this.tmpRootPos.set(groundMidX, groundMidY, groundMidZ);
       this.tmpRootScale.set(buildScale, buildScale, buildScale);
       if (Math.abs(bodySwayAngle) > 0.0005) {
         this.tmpRockQuat.setFromAxisAngle(AXIS_Z, bodySwayAngle);
@@ -1279,14 +1447,65 @@ export class PelotonRenderer3D {
         continue;
       }
 
-      // Bike root transform (pivots strictly around road contact line y = 0)
-      if (Math.abs(bikeRockAngle) > 0.0005) {
-        this.tmpRockQuat.setFromAxisAngle(AXIS_Z, bikeRockAngle);
-        this.tmpQuatB.copy(this.tmpRootQuat).multiply(this.tmpRockQuat);
+      // Per-rider visual cobble bounce & gravel washboard chatter (isolated strictly from cameras & HUD)
+      computeSurfaceRattle3D(
+        state.smoothDistM,
+        speed,
+        profile.cobbleWeight,
+        profile.dirtWeight,
+        state.riderSeed,
+        this.tmpRattle
+      );
+      const rattleBikeLift = this.tmpRattle.bikeLiftM;
+      const rattleRiderLift = this.tmpRattle.riderLiftM;
+      const rattlePitch = this.tmpRattle.bikePitchRad;
+      const rattleRoll = this.tmpRattle.bikeRollRad;
+      const hasRattle =
+        rattleBikeLift > 1e-5 || Math.abs(rattlePitch) > 1e-5 || Math.abs(rattleRoll) > 1e-5;
+
+      // Apply damped cobble absorption to visual rider root matrix
+      if (hasRattle) {
+        this.tmpRootPos.set(
+          groundMidX + this.tmpUpAxis.x * rattleRiderLift,
+          groundMidY + this.tmpUpAxis.y * rattleRiderLift,
+          groundMidZ + this.tmpUpAxis.z * rattleRiderLift
+        );
+        const riderRoll = bodySwayAngle + rattleRoll * 0.45;
+        this.tmpQuatB.copy(this.tmpRootQuat);
+        if (Math.abs(riderRoll) > 0.0005) {
+          this.tmpRockQuat.setFromAxisAngle(AXIS_Z, riderRoll);
+          this.tmpQuatB.multiply(this.tmpRockQuat);
+        }
+        if (Math.abs(rattlePitch) > 0.0005) {
+          this.tmpPitchQuat.setFromAxisAngle(AXIS_X, rattlePitch * 0.35);
+          this.tmpQuatB.multiply(this.tmpPitchQuat);
+        }
+        this.tmpRiderRootMat.compose(this.tmpRootPos, this.tmpQuatB, this.tmpRootScale);
+      }
+
+      // Bike root transform (pivots around tire contact with full cobble wheel/frame hop + pitch/roll chatter)
+      const totalBikeRoll = bikeRockAngle + rattleRoll;
+      if (hasRattle || Math.abs(totalBikeRoll) > 0.0005) {
+        this.tmpRootPos.set(
+          groundMidX + this.tmpUpAxis.x * rattleBikeLift,
+          groundMidY + this.tmpUpAxis.y * rattleBikeLift,
+          groundMidZ + this.tmpUpAxis.z * rattleBikeLift
+        );
+        this.tmpQuatB.copy(this.tmpRootQuat);
+        if (Math.abs(totalBikeRoll) > 0.0005) {
+          this.tmpRockQuat.setFromAxisAngle(AXIS_Z, totalBikeRoll);
+          this.tmpQuatB.multiply(this.tmpRockQuat);
+        }
+        if (Math.abs(rattlePitch) > 0.0005) {
+          this.tmpPitchQuat.setFromAxisAngle(AXIS_X, rattlePitch);
+          this.tmpQuatB.multiply(this.tmpPitchQuat);
+        }
         this.tmpBikeRootMat.compose(this.tmpRootPos, this.tmpQuatB, this.tmpRootScale);
       } else {
         this.tmpBikeRootMat.copy(this.tmpRiderRootMat);
       }
+
+      const relRattleBikeY = (rattleBikeLift - rattleRiderLift) / Math.max(0.75, buildScale);
 
       // 5. Carbon Bike Frame (1x per rider)
       this.bikeFrameMesh.setMatrixAt(i, this.tmpBikeRootMat);
@@ -1411,7 +1630,7 @@ export class PelotonRenderer3D {
         );
 
         const pedalZ = BB_Z + CRANK_LEN_M * Math.sin(legPhase);
-        const pedalY = BB_Y + CRANK_LEN_M * Math.cos(legPhase);
+        const pedalY = BB_Y + CRANK_LEN_M * Math.cos(legPhase) + relRattleBikeY;
         // Apply relative bike-rock lateral shift around tire contact y=0 so feet stay locked to pedals
         const pedalX = side * 0.115 - Math.sin(relBikeRock) * pedalY;
         this.vAnkle.set(pedalX, pedalY + ANKLE_ABOVE_PEDAL_M, pedalZ);
@@ -1458,7 +1677,7 @@ export class PelotonRenderer3D {
 
         const barRockX = -Math.sin(relBikeRock) * handY;
         const clampedGripX = clamp(handX, 0.13, 0.21);
-        const clampedGripY = clamp(handY, 0.81, 0.985);
+        const clampedGripY = clamp(handY, 0.81, 0.985) + relRattleBikeY;
         const clampedGripZ = clamp(handZ, 0.385, 0.47);
         let targetHandX = side * clampedGripX + barRockX;
         let targetHandY = clampedGripY;
@@ -1498,6 +1717,8 @@ export class PelotonRenderer3D {
         );
       }
     }
+
+    this.dustEmittersView.count = dustEmitterCount;
 
     if (!ringShown) {
       this.playerRingMesh.visible = false;

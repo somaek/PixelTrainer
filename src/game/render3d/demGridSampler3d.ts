@@ -7,30 +7,30 @@ import type { CourseRoute } from '../types.ts';
 import { appHeavyStorage } from '../appStorage.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 
-export const DEM_CACHE_SCHEMA_VERSION = 3;
-const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v3:';
+export const DEM_CACHE_SCHEMA_VERSION = 4;
+const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v4:';
 
 export const NEAR_CHUNK_SIZE_M = 480;
 export const NEAR_VERTEX_STEP_M = 20;
 export const NEAR_GRID_DIM = NEAR_CHUNK_SIZE_M / NEAR_VERTEX_STEP_M + 1; // 25 x 25 vertices per chunk
-export const NEAR_CORRIDOR_HALF_WIDTH_M = 900;
+export const NEAR_CORRIDOR_HALF_WIDTH_M = 1250;
 
 export const FAR_CHUNK_SIZE_M = 6000;
-export const FAR_CHUNK_CORRIDOR_RADIUS_M = 14000;
-export const FAR_VISTA_PAD_M = 16000;
+export const FAR_CHUNK_CORRIDOR_RADIUS_M = 22000;
+export const FAR_VISTA_PAD_M = 24000;
 export const FAR_VISTA_BASE_STEP_M = 260;
-const FAR_VISTA_MAX_DIM = 210;
+const FAR_VISTA_MAX_DIM = 220;
 
-export const ULTRA_FAR_PAD_M = 42000;
-export const ULTRA_FAR_BASE_STEP_M = 700;
-export const ULTRA_FAR_MAX_DIM = 130;
-const ULTRA_FAR_Z8_SPAN_THRESHOLD_M = 130000;
+export const ULTRA_FAR_PAD_M = 85000;
+export const ULTRA_FAR_BASE_STEP_M = 800;
+export const ULTRA_FAR_MAX_DIM = 160;
+const ULTRA_FAR_Z8_SPAN_THRESHOLD_M = 110000;
 
 export const TILE_SIZE = 256;
 const TILE_FETCH_TIMEOUT_MS = 8000;
 const MAX_CONCURRENT_TILES = 10;
-const MAX_Z12_TILES_BEFORE_Z11_FALLBACK = 96;
-const MAX_CACHE_JSON_CHARS = 3_200_000;
+const MAX_Z12_TILES_BEFORE_Z11_FALLBACK = 112;
+const MAX_CACHE_JSON_CHARS = 4_500_000;
 
 export interface DemNearChunkSample {
   cx: number;
@@ -1064,7 +1064,7 @@ export async function sampleDemTerrainForCourse(
   );
 
   // Guard against degenerate world-wrapping bounds
-  if (farRange.maxTx - farRange.minTx <= 14 && farRange.maxTy - farRange.minTy <= 14) {
+  if (farRange.maxTx - farRange.minTx <= 18 && farRange.maxTy - farRange.minTy <= 18) {
     for (let tx = farRange.minTx; tx <= farRange.maxTx; tx++) {
       for (let ty = farRange.minTy; ty <= farRange.maxTy; ty++) {
         farDemTileKeys.add(`${farDemZoom}/${tx}/${ty}`);
@@ -1073,7 +1073,7 @@ export async function sampleDemTerrainForCourse(
     }
   }
 
-  // Tier 3 elevation-only tiles (Z=9, or Z=8 when padded vista exceeds ~130km across)
+  // Tier 3 elevation-only tiles (Z=9, or Z=8 when padded vista exceeds ~110km across)
   const ultraFarDemZoom = Math.max(uSpanX, uSpanZ) > ULTRA_FAR_Z8_SPAN_THRESHOLD_M ? 8 : 9;
   const ultraFarDemTileKeys = new Set<string>();
   const uRange = collectTileRangeForRect(
@@ -1085,7 +1085,7 @@ export async function sampleDemTerrainForCourse(
     ultraFarDemZoom
   );
 
-  if (uRange.maxTx - uRange.minTx <= 12 && uRange.maxTy - uRange.minTy <= 12) {
+  if (uRange.maxTx - uRange.minTx <= 18 && uRange.maxTy - uRange.minTy <= 18) {
     for (let tx = uRange.minTx; tx <= uRange.maxTx; tx++) {
       for (let ty = uRange.minTy; ty <= uRange.maxTy; ty++) {
         ultraFarDemTileKeys.add(`${ultraFarDemZoom}/${tx}/${ty}`);
@@ -1112,10 +1112,10 @@ export async function sampleDemTerrainForCourse(
   }
 
   const pool = new TileFetchPool({
-    maxConcurrent: 6,
-    timeoutMs: 6000,
-    maxRetries: 1,
-    retryDelayMs: 350,
+    maxConcurrent: 8,
+    timeoutMs: 6500,
+    maxRetries: 2,
+    retryDelayMs: 300,
   });
   await pool.fetchAll(requests, isCancelled);
   if (isCancelled?.()) {
@@ -1144,18 +1144,27 @@ export async function sampleDemTerrainForCourse(
         if (Number.isFinite(val)) return val;
       }
     }
+    if (ultraFarDemZoom !== primaryZoom && ultraFarDemZoom !== fallbackZoom) {
+      const p3 = latLonToTilePixel(lat, lon, ultraFarDemZoom);
+      const d3 = pool.get(`dem:${ultraFarDemZoom}/${p3.tx}/${p3.ty}`);
+      if (d3) {
+        const val = sampleTerrariumBilinear(d3, p3.px, p3.py);
+        if (Number.isFinite(val)) return val;
+      }
+    }
     return NaN;
   };
 
+  const bilinearRgbScratch: [number, number, number] = [0, 0, 0];
   const sampleSatAtXZ = (x: number, z: number, outRgb: Uint8Array, offset: number): boolean => {
     const { lat, lon } = spline.localXZToLatLon(x, z);
     const p = latLonToTilePixel(lat, lon, satZoom);
     const d = pool.get(`sat:${satZoom}/${p.tx}/${p.ty}`);
     if (!d) return false;
-    const idx = (Math.floor(p.py) * TILE_SIZE + Math.floor(p.px)) * 4;
-    outRgb[offset] = d[idx];
-    outRgb[offset + 1] = d[idx + 1];
-    outRgb[offset + 2] = d[idx + 2];
+    sampleRgbBilinear(d, p.px, p.py, bilinearRgbScratch);
+    outRgb[offset] = Math.round(bilinearRgbScratch[0]);
+    outRgb[offset + 1] = Math.round(bilinearRgbScratch[1]);
+    outRgb[offset + 2] = Math.round(bilinearRgbScratch[2]);
     return true;
   };
 

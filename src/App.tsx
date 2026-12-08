@@ -552,8 +552,8 @@ export default function App() {
   const useSatelliteFarRef = useRef<boolean>(true);
   const [useProceduralMid, setUseProceduralMid] = useState<boolean>(true);
   const useProceduralMidRef = useRef<boolean>(true);
-  const [use3DRenderer, setUse3DRenderer] = useState<boolean>(false);
-  const use3DRendererRef = useRef<boolean>(false);
+  const [use3DRenderer, setUse3DRenderer] = useState<boolean>(true);
+  const use3DRendererRef = useRef<boolean>(true);
   const [render3DStylePreset, setRender3DStylePreset] = useState<Render3DStylePreset>('gamecube');
   const render3DStylePresetRef = useRef<Render3DStylePreset>('gamecube');
   const use3DSatelliteTerrainRef = useRef<boolean>(true);
@@ -1644,6 +1644,8 @@ export default function App() {
   selectedRiderIdRef.current = selectedRiderId;
   const zoomRef = useRef<number>(zoom);
   zoomRef.current = zoom;
+  const gameStateRef = useRef(gameState);
+  gameStateRef.current = gameState;
 
   const [hudVisible, setHudVisible] = useState<boolean>(true);
   const hudVisibleRef = useRef<boolean>(true);
@@ -1735,7 +1737,7 @@ export default function App() {
     const next = !hudVisibleRef.current;
     hudVisibleRef.current = next;
     setHudVisible(next);
-    threeRendererRef.current?.setHudVisible(next);
+    threeRendererRef.current?.setHudVisible(next && gameStateRef.current !== 'title');
 
     if (hudHiddenToastFadeTimerRef.current !== null) {
       window.clearTimeout(hudHiddenToastFadeTimerRef.current);
@@ -6194,7 +6196,7 @@ export default function App() {
         renderer3D.setStylePreset(render3DStylePresetRef.current);
         renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
         renderer3D.setWeatherMode(weather3DModeRef.current);
-        renderer3D.setHudVisible(hudVisibleRef.current);
+        renderer3D.setHudVisible(hudVisibleRef.current && gameStateRef.current !== 'title');
         renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);
         renderer3D.setCameraMode(camera3DModeRef.current);
         renderer3D.setLookBack(false);
@@ -6223,9 +6225,18 @@ export default function App() {
           });
         }
       } catch (err) {
-        console.error('[Render3D] Failed to initialize 3D WebGL renderer:', err);
-        const reason = err instanceof Error ? err.message : String(err);
-        setSpriteModeToast(`3D Error: ${reason.slice(0, 80)}`);
+        console.error('[Render3D] Failed to initialize 3D WebGL renderer, falling back to 2D:', err);
+        use3DRendererRef.current = false;
+        setUse3DRenderer(false);
+        setIs3DRendererReady(false);
+        if (spriteModeToastTimerRef.current !== null) {
+          window.clearTimeout(spriteModeToastTimerRef.current);
+        }
+        setSpriteModeToast('WebGL unavailable — switched to 2D view');
+        spriteModeToastTimerRef.current = window.setTimeout(() => {
+          setSpriteModeToast(null);
+          spriteModeToastTimerRef.current = null;
+        }, 3200);
       }
     };
 
@@ -6234,6 +6245,11 @@ export default function App() {
       cancelled = true;
     };
   }, [use3DRenderer, activeRoute, render3DStylePreset]);
+
+  // Keep 3D projected rider tags hidden on the title screen backdrop and synced with [H] HUD toggle
+  useEffect(() => {
+    threeRendererRef.current?.setHudVisible(hudVisible && gameState !== 'title');
+  }, [hudVisible, gameState, is3DRendererReady]);
 
   // Dispose WebGL 3D renderer cleanly on unmount
   useEffect(() => {
@@ -6367,7 +6383,9 @@ export default function App() {
         <canvas
           ref={canvas3DOverlayRef}
           data-testid="race-canvas-3d-overlay"
-          className={`pointer-events-none absolute inset-0 w-full h-full block z-[5] ${use3DRenderer ? '' : 'hidden'}`}
+          className={`pointer-events-none absolute inset-0 w-full h-full block z-[5] ${
+            use3DRenderer && gameState !== 'title' ? '' : 'hidden'
+          }`}
         />
 
         {/* Unified Floating HUD Layer (toggled cleanly by global [H] hotkey) */}

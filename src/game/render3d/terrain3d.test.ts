@@ -10,11 +10,14 @@ import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import { Terrain3D } from './terrainMeshBuilder.ts';
 import {
   DEM_CACHE_SCHEMA_VERSION,
+  FAR_CHUNK_CORRIDOR_RADIUS_M,
   FAR_CHUNK_SIZE_M,
   NEAR_CHUNK_SIZE_M,
+  NEAR_CORRIDOR_HALF_WIDTH_M,
   NEAR_GRID_DIM,
   NEAR_VERTEX_STEP_M,
   TileFetchPool,
+  ULTRA_FAR_PAD_M,
   collectCorridorChunksWithWings,
   collectTier2ChunksWithWings,
   type DemTerrainDataset,
@@ -544,6 +547,60 @@ test('Terrain3D Tier 1 carves 24m/55m corridor, omits <=13m triangles, clamps <1
   );
 
   flatTerrain.dispose();
+
+  // Verify expanded 85km view distance constants and high-altitude mountain DEM (+1800m above base)
+  // never causes Tier 3 vertical exaggeration to poke through Tier 2 inside the Tier 2 footprint
+  assert.equal(ULTRA_FAR_PAD_M, 85000);
+  assert.equal(NEAR_CORRIDOR_HALF_WIDTH_M, 1250);
+  assert.equal(FAR_CHUNK_CORRIDOR_RADIUS_M, 22000);
+
+  const highDem = makeSyntheticDemDataset(flatSpline, flatCourse, () => 1800);
+  const highTerrain = new Terrain3D();
+  const okHigh = await highTerrain.buildForCourse(
+    flatSpline,
+    flatCourse,
+    'alpine',
+    'gamecube',
+    undefined,
+    {
+      satelliteOverlayEnabled: false,
+      demDatasetOverride: highDem,
+    }
+  );
+  assert.equal(okHigh, true);
+
+  let highUltraFarMesh: THREE.Mesh | null = null;
+  for (const child of highTerrain.root.children) {
+    if (child instanceof THREE.Mesh && child.name === 'terrain-ultra-far-vista') {
+      highUltraFarMesh = child;
+    }
+  }
+  assert.ok(highUltraFarMesh !== null);
+
+  const highUfPos = highUltraFarMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+  let checkedHighTier3Inner = 0;
+  for (let i = 0; i < highUfPos.count; i++) {
+    const vx = highUfPos.getX(i);
+    const vy = highUfPos.getY(i);
+    const vz = highUfPos.getZ(i);
+    const insideTier2 = tier2Chunks.some(
+      (c) =>
+        vx >= c.cx * FAR_CHUNK_SIZE_M &&
+        vx <= (c.cx + 1) * FAR_CHUNK_SIZE_M &&
+        vz >= c.cz * FAR_CHUNK_SIZE_M &&
+        vz <= (c.cz + 1) * FAR_CHUNK_SIZE_M
+    );
+    if (insideTier2) {
+      checkedHighTier3Inner++;
+      const tier2Y = highTerrain.sampleTerrainHeight(vx, vz);
+      assert.ok(
+        vy <= tier2Y - 179.0,
+        `expected high-altitude Tier 3 vertex (${vy}) at least 180m below Tier 2 surface (${tier2Y})`
+      );
+    }
+  }
+  assert.ok(checkedHighTier3Inner > 0, 'expected high-altitude Tier 3 vertices inside Tier 2');
+  highTerrain.dispose();
 });
 
 test('TileFetchPool enforces maxCacheEntries LRU eviction', async () => {

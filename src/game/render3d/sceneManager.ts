@@ -37,7 +37,11 @@ import {
   type DaytimeWeatherState,
   type WeatherPresetId,
 } from './weatherService3d.ts';
-import { SkySystem3D } from './skySystem3d.ts';
+import {
+  createAtmosphericHazeUniforms,
+  SkySystem3D,
+  type AtmosphericHazeUniforms3D,
+} from './skySystem3d.ts';
 import { OverlayHud3D, type OverlayHud3DOptions } from './overlayHud3d.ts';
 import {
   CameraRig3D,
@@ -57,6 +61,7 @@ import {
 } from './sceneryInstancer3d.ts';
 import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { PaceCarRenderer3D } from './paceCar3d.ts';
+import { DustPlumeSystem3D } from './dustPlumeSystem3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
@@ -231,8 +236,14 @@ export class ThreeSceneRenderer {
 
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
+  private fillLight: THREE.DirectionalLight;
   private fog: THREE.Fog;
   private readonly backgroundColor = new THREE.Color('#c0e1f5');
+  private readonly hazeUniforms: AtmosphericHazeUniforms3D = createAtmosphericHazeUniforms();
+  private valleyBaseY = -45;
+  private hasInitValleyBaseY = false;
+  private contextLostHandler: ((event: Event) => void) | null = null;
+  private contextRestoredHandler: (() => void) | null = null;
 
   private skySystem: SkySystem3D;
   private overlayHud: OverlayHud3D;
@@ -254,6 +265,7 @@ export class ThreeSceneRenderer {
 
   private pelotonRenderer: PelotonRenderer3D;
   private paceCarRenderer: PaceCarRenderer3D;
+  private dustPlumeSystem: DustPlumeSystem3D;
   private terrain: Terrain3D | null = null;
   private terrainReady = false;
   private terrainBuildToken = 0;
@@ -274,6 +286,7 @@ export class ThreeSceneRenderer {
 
   private courseSpline: CourseSpline3D | null = null;
   private courseMeshes: BuiltCourseMeshes | null = null;
+  private activeCourse: CourseRoute | null = null;
   private readonly bannerDistsM: number[] = [];
   private activeCourseId: string | null = null;
   private activeThemeKey: string | null = null;
@@ -322,19 +335,24 @@ export class ThreeSceneRenderer {
     this.scene = new THREE.Scene();
     this.scene.background = this.backgroundColor;
 
-    this.fog = new THREE.Fog(this.backgroundColor.getHex(), 2800, 40000);
+    this.fog = new THREE.Fog(this.backgroundColor.getHex(), 5500, 82000);
     this.scene.fog = this.fog;
 
-    // Expansive 65 km frustum to reveal 42 km mountain ranges while near=0.9 preserves 24-bit depth precision
-    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.9, 65000);
+    // Expansive 115 km frustum to reveal 85 km mountain ranges while near=0.9 preserves 24-bit depth precision
+    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.9, 115000);
 
     // Bright GameCube / N64 outdoor lighting driven by SkySystem3D
-    this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#6c925a', 1.08);
+    this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#8ea882', 1.66);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff5db', 1.46);
+    this.sunLight = new THREE.DirectionalLight('#fff5db', 2.34);
     this.sunLight.position.set(1800, 1850, 1900);
     this.scene.add(this.sunLight);
+
+    // Opposite-azimuth soft sky-scatter fill light prevents backlit riders/trees from crushing to black
+    this.fillLight = new THREE.DirectionalLight('#c7dff4', 0.58);
+    this.fillLight.position.set(-1800, 2100, -1900);
+    this.scene.add(this.fillLight);
 
     // Procedural sky dome, drifting low-poly clouds, and weather precipitation volume
     this.skySystem = new SkySystem3D();
@@ -353,6 +371,10 @@ export class ThreeSceneRenderer {
     this.paceCarRenderer = new PaceCarRenderer3D();
     this.paceCarRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
     this.scene.add(this.paceCarRenderer.root);
+
+    // Pooled instanced peloton dust clouds for dirt/gravel sectors
+    this.dustPlumeSystem = new DustPlumeSystem3D();
+    this.scene.add(this.dustPlumeSystem.root);
 
     this.draftConeTexture = createDraftConeTexture();
     this.draftConeGeometry = createDraftConeGeometry();
@@ -385,6 +407,7 @@ export class ThreeSceneRenderer {
     if (this.disposed) return;
     if (this.canvas === canvas && this.renderer) return;
 
+    this.detachContextListeners();
     if (this.renderer) {
       this.renderer.dispose();
       this.renderer = null;
@@ -409,7 +432,19 @@ export class ThreeSceneRenderer {
     }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.05 : 1.0;
+    this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.10 : 1.05;
+
+    this.contextLostHandler = (event: Event) => {
+      event.preventDefault();
+    };
+    this.contextRestoredHandler = () => {
+      if (!this.disposed) {
+        this.applyPresetSettings();
+        this.refreshCameraPreviewIfPaused();
+      }
+    };
+    canvas.addEventListener('webglcontextlost', this.contextLostHandler, false);
+    canvas.addEventListener('webglcontextrestored', this.contextRestoredHandler, false);
 
     const w = canvas.clientWidth || canvas.parentElement?.clientWidth || this.cssWidth;
     const h = canvas.clientHeight || canvas.parentElement?.clientHeight || this.cssHeight;
@@ -622,11 +657,13 @@ export class ThreeSceneRenderer {
     this.courseMeshes.groundMesh.visible = true;
     this.scene.add(this.courseMeshes.groundMesh);
 
+    this.activeCourse = course;
     this.activeCourseId = course.id;
     this.activeThemeKey = themeKey;
     this.cameraRig.reset();
     this.lastFrameState = null;
     this.pelotonRenderer.resetState();
+    this.dustPlumeSystem.reset();
     this.resetSimClockSync();
 
     // Immediately configure vibrant default daytime atmosphere for frame 1, then fetch live weather if real-geo
@@ -647,6 +684,9 @@ export class ThreeSceneRenderer {
       this.tmpFrameA.position.y + 4.2,
       this.tmpFrameA.position.z
     );
+    this.valleyBaseY = this.tmpFrameA.position.y - 45;
+    this.hasInitValleyBaseY = false;
+    this.applyResolvedAtmosphere();
 
     void nextTerrain
       .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled, {
@@ -654,6 +694,7 @@ export class ThreeSceneRenderer {
         maxAnisotropy: maxAniso,
         initialCameraPos: this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos,
         getCameraPos: () => (this.cameraRig.isInitialized() ? this.camera.position : null),
+        hazeUniforms: this.hazeUniforms,
         onTextureUpdated: () => {
           if (isCancelled() || !this.cameraRig.isInitialized() || !this.renderer) return;
           const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -829,11 +870,28 @@ export class ThreeSceneRenderer {
     this.scene.remove(this.paceCarRenderer.root);
     this.paceCarRenderer.dispose();
 
+    this.scene.remove(this.dustPlumeSystem.root);
+    this.dustPlumeSystem.dispose();
+
+    this.detachContextListeners();
     if (this.renderer) {
       this.renderer.dispose();
       this.renderer = null;
     }
     this.canvas = null;
+  }
+
+  private detachContextListeners(): void {
+    if (this.canvas) {
+      if (this.contextLostHandler) {
+        this.canvas.removeEventListener('webglcontextlost', this.contextLostHandler, false);
+      }
+      if (this.contextRestoredHandler) {
+        this.canvas.removeEventListener('webglcontextrestored', this.contextRestoredHandler, false);
+      }
+    }
+    this.contextLostHandler = null;
+    this.contextRestoredHandler = null;
   }
 
   private resetSimClockSync(): void {
@@ -957,7 +1015,8 @@ export class ThreeSceneRenderer {
       hideRiderId,
       this.courseSpline.totalDistanceM,
       this.bannerDistsM,
-      this.syncedRiderDists
+      this.syncedRiderDists,
+      this.activeCourse
     );
     this.paceCarRenderer.update(
       frameState.paceCar ?? null,
@@ -969,9 +1028,22 @@ export class ThreeSceneRenderer {
     this.updateCamera(frameState, activeRider, simVisualDt);
     this.updateDraftVisualizer(riders, hideRiderId);
     const camDistM = this.cameraRig.getSmoothedDistM();
-    this.skySystem.update(this.camera.position, simVisualDt > 0 ? simVisualDt : 0.001);
+    const safeAtmoDt = simVisualDt > 0 ? simVisualDt : 0.001;
+    this.updateValleyMistBaseline(safeAtmoDt);
+    this.skySystem.update(this.camera.position, safeAtmoDt);
     this.applyResolvedAtmosphere();
     this.updateGroundAndSky(camDistM);
+
+    const dustView = this.pelotonRenderer.getDustEmitters();
+    this.dustPlumeSystem.update(
+      dustView.emitters,
+      dustView.count,
+      this.camera.position,
+      this.camera.quaternion,
+      simVisualDt,
+      this.getActiveWeatherState().preset,
+      this.sunLight.color
+    );
 
     if (this.terrain && this.terrainReady) {
       this.terrain.updateVisibility(this.camera.position);
@@ -1157,6 +1229,7 @@ export class ThreeSceneRenderer {
     this.raceClockSec = 0;
     this.cameraRig.setLookBack(false);
     this.paceCarRenderer.reset();
+    this.dustPlumeSystem.reset();
     this.draftConeMesh.count = 0;
     this.draftConeMesh.visible = false;
     this.abortWeatherFetch();
@@ -1183,6 +1256,7 @@ export class ThreeSceneRenderer {
       this.courseMeshes = null;
     }
     this.courseSpline = null;
+    this.activeCourse = null;
     this.bannerDistsM.length = 0;
     this.activeCourseId = null;
     this.activeThemeKey = null;
@@ -1191,22 +1265,52 @@ export class ThreeSceneRenderer {
   private applyBiomeAtmosphere(course: CourseRoute, theme?: RouteTheme): void {
     const scenery = resolveCourseSceneryConfig(course, theme ?? course.theme);
     this.skySystem.setBiome(scenery.preset.id, true);
+    this.dustPlumeSystem.setBiome(scenery.preset.id);
     this.skySystem.setWeather(this.getActiveWeatherState(), true);
     this.applyResolvedAtmosphere();
+  }
+
+  private updateValleyMistBaseline(dt: number): void {
+    const anchorY = this.cameraRig.isInitialized()
+      ? this.cameraRig.getAnchorRoadY()
+      : this.camera.position.y;
+    const seaLevelY = this.terrain?.getSeaLevelSceneY();
+    const rawTargetY = anchorY - 45;
+    const targetValleyY =
+      typeof seaLevelY === 'number' && Number.isFinite(seaLevelY)
+        ? Math.max(seaLevelY - 4, rawTargetY)
+        : rawTargetY;
+
+    if (!this.hasInitValleyBaseY || Math.abs(targetValleyY - this.valleyBaseY) > 160) {
+      this.valleyBaseY = targetValleyY;
+      this.hasInitValleyBaseY = true;
+    } else {
+      const alpha = 1 - Math.exp(-0.28 * dt);
+      this.valleyBaseY += (targetValleyY - this.valleyBaseY) * alpha;
+    }
   }
 
   private applyResolvedAtmosphere(): void {
     const atmo = this.skySystem.getAtmosphere();
     this.backgroundColor.copy(atmo.horizonColor);
     this.fog.color.copy(atmo.horizonColor);
-    // Push fog back gently at ~40m helicopter altitude so distant vistas don't fog out prematurely
+    // Push fog and haze back gently at ~40m helicopter altitude so distant vistas stay expansive
     const fogScale = this.cameraRig.getEffectiveMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
     this.fog.near = atmo.fogNear * fogScale;
     this.fog.far = atmo.fogFar * fogScale;
+    this.skySystem.syncHazeUniforms(this.hazeUniforms, this.valleyBaseY, fogScale);
 
     this.sunLight.color.copy(atmo.sunColor);
     this.sunLight.intensity = atmo.sunIntensity;
     this.sunLight.position.copy(atmo.sunDirection).multiplyScalar(3200);
+
+    this.fillLight.color.copy(atmo.fillColor);
+    this.fillLight.intensity = atmo.fillIntensity;
+    this.fillLight.position.set(
+      -atmo.sunDirection.x * 3200,
+      Math.max(0.65, atmo.sunDirection.y * 1.2) * 3200,
+      -atmo.sunDirection.z * 3200
+    );
 
     this.hemiLight.color.copy(atmo.hemiSkyColor);
     this.hemiLight.groundColor.copy(atmo.hemiGroundColor);
@@ -1220,8 +1324,8 @@ export class ThreeSceneRenderer {
     this.applyResolvedAtmosphere();
 
     if (this.renderer) {
-      // Balanced exposure keeps stylized satellite terrain and vibrant sky rich without blowing out highlights
-      this.renderer.toneMappingExposure = isN64 ? 1.0 : 1.05;
+      // Balanced daytime exposure keeps riders, terrain, and sky vibrant without blowing out highlights
+      this.renderer.toneMappingExposure = isN64 ? 1.05 : 1.10;
     }
 
     if (this.canvas) {
@@ -1234,6 +1338,7 @@ export class ThreeSceneRenderer {
     }
     this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
     this.paceCarRenderer.setStylePreset(this.stylePreset);
+    this.dustPlumeSystem.setStylePreset(this.stylePreset);
     if (this.terrain) {
       this.terrain.setStylePreset(this.stylePreset, maxAniso);
     }

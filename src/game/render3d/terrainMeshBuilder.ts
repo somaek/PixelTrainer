@@ -41,7 +41,12 @@ import {
   TileFetchPool,
   ULTRA_FAR_BASE_STEP_M,
   ULTRA_FAR_MAX_DIM,
+  ULTRA_FAR_PAD_M,
 } from './demGridSampler3d.ts';
+import {
+  attachAtmosphericHazeToMaterial,
+  type AtmosphericHazeUniforms3D,
+} from './skySystem3d.ts';
 
 export type TerrainCoverKind =
   | 'forest'
@@ -81,47 +86,51 @@ const ROAD_CENTROID_CLAMP_OFFSET_M = -0.55;
 const ROAD_NO_WATER_RADIUS_M = 30.0;
 
 const FAR_DEPRESS_INNER_M = 1200;
-const FAR_DEPRESS_OUTER_M = 2000;
+const FAR_DEPRESS_OUTER_M = 1850;
 const FAR_DEPRESS_DEPTH_M = -120.0;
 
 const FAR_CHUNK_GRID_DIM = 25; // 25x25 vertices over 6000m x 6000m -> 250m vertex step
 const FAR_CHUNK_STEP_M = FAR_CHUNK_SIZE_M / (FAR_CHUNK_GRID_DIM - 1);
-const FAR_CHUNK_CULL_RADIUS_M = 36000;
+const FAR_CHUNK_CULL_RADIUS_M = 58000;
 const FAR_CHUNK_CULL_RADIUS_SQ = FAR_CHUNK_CULL_RADIUS_M * FAR_CHUNK_CULL_RADIUS_M;
 
-export const TIER3_VERTICAL_EXAGGERATION = 1.20;
+export const TIER3_VERTICAL_EXAGGERATION = 1.25;
 const TIER3_NEST_DEPRESS_M = -180.0;
-const TIER3_NEST_BLEND_M = 3500.0;
-const TIER3_RIM_TAPER_M = 5000;
-const TIER3_RIM_DROP_M = 340.0;
-const SYNTHETIC_ULTRA_FAR_PAD_M = 40000;
+const TIER3_NEST_BLEND_M = 4500.0;
+const TIER3_RIM_TAPER_M = 8000;
+const TIER3_RIM_DROP_M = 420.0;
+const SYNTHETIC_ULTRA_FAR_PAD_M = 85000;
 
-const NEAR_CHUNK_CULL_RADIUS_M = 4500;
+const NEAR_CHUNK_CULL_RADIUS_M = 6500;
 const NEAR_CHUNK_CULL_RADIUS_SQ = NEAR_CHUNK_CULL_RADIUS_M * NEAR_CHUNK_CULL_RADIUS_M;
 
 const SAT_TINT_BLEND = 0.16;
 const CLIFF_SLOPE_DEG = 28.0;
 
-// Camera-streamed chunked Tier 2 (Z=12) + LRU high-res Tier 1 (512x512, Z=14) satellite baker tuning
+// Camera-streamed chunked Tier 2 (Z=13/12, 768x768) + LRU high-res Tier 1 (512x512, Z=14) satellite baker tuning
 const NEAR_SAT_ZOOM = 14;
+const NEAR_SAT_MID_FALLBACK_ZOOM = 13;
 const NEAR_SAT_FALLBACK_ZOOM = 12;
 const NEAR_SAT_TEX_SIZE = 512;
-const NEAR_SAT_STREAM_RADIUS_M = 3500;
+const NEAR_SAT_IMMEDIATE_RADIUS_M = 1800;
+const NEAR_SAT_IMMEDIATE_RADIUS_SQ = NEAR_SAT_IMMEDIATE_RADIUS_M * NEAR_SAT_IMMEDIATE_RADIUS_M;
+const NEAR_SAT_STREAM_RADIUS_M = 5500;
 const NEAR_SAT_STREAM_RADIUS_SQ = NEAR_SAT_STREAM_RADIUS_M * NEAR_SAT_STREAM_RADIUS_M;
-const NEAR_SAT_PREVIEW_RADIUS_M = 5500;
+const NEAR_SAT_PREVIEW_RADIUS_M = 7500;
 const NEAR_SAT_PREVIEW_RADIUS_SQ = NEAR_SAT_PREVIEW_RADIUS_M * NEAR_SAT_PREVIEW_RADIUS_M;
-const NEAR_SAT_LRU_CAPACITY = 48;
-const NEAR_SAT_BATCH_SIZE = 2;
+const NEAR_SAT_LRU_CAPACITY = 96;
+const NEAR_SAT_BATCH_SIZE = 4;
 
+const FAR_SAT_LOCAL_ZOOM = 13;
 const FAR_SAT_ZOOM = 12;
 const FAR_SAT_FALLBACK_ZOOM = 11;
-const FAR_SAT_TEX_SIZE = 512;
-const FAR_SAT_LOCAL_RADIUS_M = 16000;
+const FAR_SAT_TEX_SIZE = 768;
+const FAR_SAT_LOCAL_RADIUS_M = 18000;
 const FAR_SAT_LOCAL_RADIUS_SQ = FAR_SAT_LOCAL_RADIUS_M * FAR_SAT_LOCAL_RADIUS_M;
-const FAR_SAT_STREAM_RADIUS_M = 30000;
+const FAR_SAT_STREAM_RADIUS_M = 42000;
 const FAR_SAT_STREAM_RADIUS_SQ = FAR_SAT_STREAM_RADIUS_M * FAR_SAT_STREAM_RADIUS_M;
-const FAR_SAT_LRU_CAPACITY = 64;
-const FAR_SAT_BATCH_SIZE = 2;
+const FAR_SAT_LRU_CAPACITY = 88;
+const FAR_SAT_BATCH_SIZE = 3;
 
 const SAT_GAMMA_LIFT = 1.08;
 const SAT_CONTRAST_BOOST = 1.14;
@@ -134,7 +143,7 @@ const SAT_CLIFF_SLOPE_START_DEG = 30.0;
 const SAT_CLIFF_SLOPE_FULL_DEG = 48.0;
 const FAR_SAT_CLIFF_MAX_BLEND = 0.32;
 const NEAR_SAT_CLIFF_MAX_BLEND = 0.34;
-const SAT_TILE_POOL_MAX_ENTRIES = 280;
+const SAT_TILE_POOL_MAX_ENTRIES = 640;
 
 // Precomputed sRGB [0..255] -> lifted sRGB [0..1] LUT (avoids Math.pow inside texel loops)
 const GAMMA_LIFT_LUT = new Float32Array(256);
@@ -150,6 +159,7 @@ export interface Terrain3DBuildOptions {
   getCameraPos?: () => THREE.Vector3 | null;
   onTextureUpdated?: () => void;
   demDatasetOverride?: DemTerrainDataset;
+  hazeUniforms?: AtmosphericHazeUniforms3D | null;
 }
 
 interface BiomeTerrainPalette {
@@ -388,7 +398,7 @@ function sampleSyntheticElevationM(
 }
 
 /**
- * Fast O(1) procedural mountain range heightfield out to ~40 km for synthetic / non-GPX courses.
+ * Fast O(1) procedural mountain range heightfield out to ~85 km for synthetic / non-GPX courses.
  */
 function sampleSyntheticUltraFarElevationM(
   x: number,
@@ -402,18 +412,23 @@ function sampleSyntheticUltraFarElevationM(
   const dzBox = z < bounds.minZ ? bounds.minZ - z : z > bounds.maxZ ? z - bounds.maxZ : 0;
   const distToBounds = Math.hypot(dxBox, dzBox);
 
-  const macroChain = fbm2D(x * 0.000075, z * 0.000075, seed + 211, 3);
-  const ridgeA = 1 - Math.abs(fbm2D(x * 0.00020, z * 0.00020, seed + 109, 4) * 2 - 1);
-  const ridgeB = 1 - Math.abs(fbm2D(x * 0.00042, z * 0.00042, seed + 409, 3) * 2 - 1);
+  const macroChain = fbm2D(x * 0.000055, z * 0.000055, seed + 211, 3);
+  const horizonMassif = fbm2D(x * 0.000028, z * 0.000028, seed + 523, 3);
+  const ridgeA = 1 - Math.abs(fbm2D(x * 0.00018, z * 0.00018, seed + 109, 4) * 2 - 1);
+  const ridgeB = 1 - Math.abs(fbm2D(x * 0.00038, z * 0.00038, seed + 409, 3) * 2 - 1);
   const ridgePeak = ridgeA * ridgeA * 0.72 + ridgeB * ridgeB * 0.28;
 
   const farRamp = smoothstep01((distToBounds - 1200) / 10000);
-  const massifRamp = smoothstep01((distToBounds - 7000) / 14000);
+  const massifRamp = smoothstep01((distToBounds - 7000) / 16000);
+  const alpineHorizonRamp = smoothstep01((distToBounds - 22000) / 38000);
   const boldPeaks =
-    ridgePeak * palette.syntheticRidgeScale * (1.25 + 1.05 * macroChain) * (0.45 + 0.85 * massifRamp);
+    ridgePeak *
+    palette.syntheticRidgeScale *
+    (1.25 + 1.05 * macroChain + 0.65 * horizonMassif * alpineHorizonRamp) *
+    (0.45 + 0.85 * massifRamp + 0.45 * alpineHorizonRamp);
   const baseHills =
-    (fbm2D(x * 0.00032, z * 0.00032, seed + 17, 2) - 0.45) *
-    (110 * palette.syntheticReliefScale);
+    (fbm2D(x * 0.00030, z * 0.00030, seed + 17, 2) - 0.45) *
+    (115 * palette.syntheticReliefScale);
 
   return baseElevationM + baseHills + boldPeaks * farRamp;
 }
@@ -515,6 +530,124 @@ function buildPaletteColorTable(palette: BiomeTerrainPalette): PaletteColorTable
       new THREE.Color(palette.arid),
     ],
   };
+}
+
+const _smoothSatColor = new THREE.Color();
+const _smoothSlateRockColor = new THREE.Color('#6b7b90');
+const _smoothAlpineMistColor = new THREE.Color('#8699ad');
+
+/**
+ * Computes a continuous, multi-band elevation & slope-blended vertex color (zero hard binary cover seams),
+ * eliminating jagged dark-green/orange patchwork triangles on mid-ground and ultra-far mountain meshes.
+ */
+function computeSmoothTerrainVertexColor(
+  outColor: THREE.Color,
+  cover: number,
+  absElevM: number,
+  slopeDeg: number,
+  treelineM: number,
+  snowlineM: number,
+  palette: BiomeTerrainPalette,
+  colorTable: PaletteColorTable,
+  satR: number,
+  satG: number,
+  satB: number,
+  hasSat: boolean,
+  vx: number,
+  vz: number,
+  seed: number,
+  distToRoadM: number,
+  ultraFarAtmoT = 0
+): void {
+  if (cover === COVER_WATER) {
+    outColor.copy(colorTable.colors[COVER_WATER]);
+    return;
+  }
+
+  const cForest = colorTable.colors[COVER_FOREST];
+  const cMeadow = colorTable.colors[COVER_MEADOW];
+  const cFarmland = colorTable.colors[COVER_FARMLAND];
+  const cRock = colorTable.colors[COVER_ROCK];
+  const cSnow = colorTable.colors[COVER_SNOW];
+  const cArid = colorTable.colors[COVER_ARID];
+
+  const patchNoise = fbm2D(vx * 0.0011, vz * 0.0011, seed + 311, 2);
+  const belowTreelineT = 1 - smoothstep01((absElevM - (treelineM - 220)) / 300);
+
+  if (palette.isAridRegion) {
+    // Smooth arid/scrub/meadow/forest gradient without binary step transitions
+    const meadowMix = smoothstep01((patchNoise - 0.35) / 0.42) * 0.65;
+    outColor.copy(cArid).lerp(cMeadow, meadowMix);
+    const gullyForestMix =
+      (1 - smoothstep01((patchNoise - 0.18) / 0.28)) *
+      smoothstep01((slopeDeg - 6) / 16) *
+      0.55 *
+      belowTreelineT;
+    if (gullyForestMix > 0.001) {
+      outColor.lerp(cForest, gullyForestMix);
+    }
+  } else {
+    // Smooth valley farmland -> meadow -> forested slope gradient
+    const valleyFarmT =
+      (1 - smoothstep01((absElevM - (treelineM - 320)) / 240)) *
+      (1 - smoothstep01((slopeDeg - 5) / 8)) *
+      (1 - smoothstep01((patchNoise - 0.24) / 0.28)) *
+      0.72;
+    outColor.copy(cMeadow);
+    if (valleyFarmT > 0.001) {
+      outColor.lerp(cFarmland, valleyFarmT);
+    }
+
+    const slopeForestT = smoothstep01((slopeDeg - 7) / 14);
+    const noiseForestT = smoothstep01((patchNoise - 0.34) / 0.34);
+    const forestT = clamp(Math.max(slopeForestT * 0.78, noiseForestT * 0.82) * belowTreelineT, 0, 0.88);
+    if (forestT > 0.001) {
+      outColor.lerp(cForest, forestT);
+    }
+  }
+
+  // Smooth cliff & alpine rock strata ramp across slope (18°..34°) and elevation near treeline
+  const slopeRockT = smoothstep01((slopeDeg - 18) / 16);
+  const alpineRockT = smoothstep01((absElevM - (treelineM - 140)) / 300);
+  const rockT = Math.max(slopeRockT, alpineRockT);
+  if (rockT > 0.001) {
+    outColor.lerp(cRock, rockT);
+    if (!palette.isAridRegion && absElevM >= treelineM - 280) {
+      const slateMix = clamp(rockT * 0.52 + alpineRockT * 0.22, 0, 0.64);
+      outColor.lerp(_smoothSlateRockColor, slateMix);
+    }
+  }
+
+  // Smooth alpine snowline transition
+  const snowElevT = smoothstep01((absElevM - (snowlineM - 180)) / 300);
+  const snowSlopeHold = 1 - smoothstep01((slopeDeg - 40) / 16);
+  let snowT = clamp(snowElevT * snowSlopeHold, 0, 1);
+  if (
+    hasSat &&
+    absElevM >= treelineM - 80 &&
+    satR > 182 &&
+    satG > 182 &&
+    satB > 186 &&
+    slopeDeg < 46
+  ) {
+    snowT = Math.max(snowT, smoothstep01((satR - 175) / 45) * 0.85);
+  }
+  if (snowT > 0.001) {
+    outColor.lerp(cSnow, snowT);
+  }
+
+  // Harmonize with low-zoom satellite sample when available
+  if (hasSat && snowT < 0.75 && distToRoadM > ROAD_NO_WATER_RADIUS_M) {
+    _smoothSatColor.setRGB(satR / 255, satG / 255, satB / 255, THREE.SRGBColorSpace);
+    const satBlend = SAT_TINT_BLEND * (1 - snowT) * (1 - ultraFarAtmoT * 0.5);
+    outColor.lerp(_smoothSatColor, satBlend);
+  }
+
+  // Subtle static alpine tint on outer Tier 3 rim (main depth/valley haze is computed per-pixel in shader)
+  if (ultraFarAtmoT > 0.001) {
+    const atmoMix = clamp(ultraFarAtmoT * 0.08 * (1 - snowT * 0.7), 0, 0.09);
+    outColor.lerp(_smoothAlpineMistColor, atmoMix);
+  }
 }
 
 interface BiomeStylizationRgb {
@@ -773,21 +906,23 @@ export class Terrain3D {
   private stylePreset: Render3DStylePreset = 'gamecube';
   private maxAnisotropy = 4;
   private satelliteOverlayEnabled = true;
+  private hazeUniforms: AtmosphericHazeUniforms3D | null = null;
   private disposed = false;
 
   // Camera-streamed stylized satellite baker state
   private bakeSessionToken = 0;
   private activeSpline: CourseSpline3D | null = null;
+  private activeFarGrid: DemFarGridSample | null = null;
   private activeStylization: BiomeStylizationRgb | null = null;
   private activeSeed = 0;
   private visTick = 0;
   private satPipelineRunning = false;
   private nearBakeSummaryLogged = false;
   private satTilePool = new TileFetchPool({
-    maxConcurrent: 6,
-    timeoutMs: 6000,
-    maxRetries: 1,
-    retryDelayMs: 350,
+    maxConcurrent: 8,
+    timeoutMs: 6500,
+    maxRetries: 2,
+    retryDelayMs: 300,
     maxCacheEntries: SAT_TILE_POOL_MAX_ENTRIES,
   });
   private lastCameraX = 0;
@@ -830,6 +965,7 @@ export class Terrain3D {
     }
     this.getCameraPos = options?.getCameraPos ?? null;
     this.onTextureUpdated = options?.onTextureUpdated ?? null;
+    this.hazeUniforms = options?.hazeUniforms ?? null;
     const initCam = options?.getCameraPos?.() ?? options?.initialCameraPos ?? null;
     if (initCam) {
       this.lastCameraX = initCam.x;
@@ -868,6 +1004,7 @@ export class Terrain3D {
 
     // Set activeSpline immediately (both real-geo & synthetic) so sampleVisualGroundHeight works on frame 1
     this.activeSpline = spline;
+    this.activeFarGrid = dataset.farGrid;
     const colorTable = buildPaletteColorTable(palette);
     const stylization = extractBiomeStylizationRgb(palette, colorTable);
     const biasToSceneY = dataset.demVerticalBiasM - spline.baseElevationM;
@@ -1168,7 +1305,7 @@ export class Terrain3D {
   }
 
   private createTerrainMaterial(): THREE.MeshLambertMaterial {
-    return new THREE.MeshLambertMaterial({
+    const mat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
       flatShading: this.stylePreset === 'n64',
@@ -1176,6 +1313,10 @@ export class Terrain3D {
       polygonOffsetFactor: 2,
       polygonOffsetUnits: 2,
     });
+    if (this.hazeUniforms) {
+      attachAtmosphericHazeToMaterial(mat, this.hazeUniforms);
+    }
+    return mat;
   }
 
   /**
@@ -1208,6 +1349,7 @@ export class Terrain3D {
     this.seaLevelSceneY = null;
     this.satTilePool.clear();
     this.activeSpline = null;
+    this.activeFarGrid = null;
     this.activeStylization = null;
 
     for (let i = 0; i < this.nearChunksList.length; i++) {
@@ -1335,9 +1477,10 @@ export class Terrain3D {
 
   /**
    * Coordinates camera-streamed chunked satellite baking:
-   * - Local Tier 2 (6km x 6km, Z=12, 512x512) within 16km + instant Tier 1 previews
-   * - Local Tier 1 (480m x 480m, Z=14, 512x512) within 3.5km managed by 48-slot LRU cache
-   * - Remaining Tier 2 chunks within 30km (64-slot LRU cache) while continually yielding to local Tier 1 movement
+   * - Priority 1: Immediate camera-adjacent Tier 1 chunks (<= 1.8km, Z=14, 512x512) so foreground ground is sharp immediately
+   * - Priority 2: Local Tier 2 (6km x 6km, Z=13/12, 768x768) within 18km + instant Tier 1 previews
+   * - Priority 3: Extended Tier 1 (480m x 480m, Z=14, 512x512) within 5.5km managed by 96-slot LRU cache
+   * - Priority 4: Extended Tier 2 chunks within 42km (88-slot LRU cache) while continually yielding to local Tier 1 movement
    */
   private async runProgressiveSatellitePipeline(sessionToken: number): Promise<void> {
     if (this.satPipelineRunning) return;
@@ -1360,7 +1503,19 @@ export class Terrain3D {
         const camX = this.lastCameraX;
         const camZ = this.lastCameraZ;
 
-        // Priority 1: Local Tier 2 chunks within 16km so nearby hills and Tier 1 previews appear fast
+        // Priority 1: Immediate foreground Tier 1 chunks within 1.8km of camera so nearby ground bakes at full Z=14 first
+        const immediateNear = this.collectNearSatCandidates(
+          camX,
+          camZ,
+          NEAR_SAT_IMMEDIATE_RADIUS_SQ
+        );
+        if (immediateNear.length > 0) {
+          await this.processNearSatBatch(sessionToken, immediateNear, spline, stylization);
+          if (this.isSessionStale(sessionToken)) return;
+          continue;
+        }
+
+        // Priority 2: Local Tier 2 chunks within 18km so nearby hills and Tier 1 previews appear fast
         const localFar = this.collectIdleFarCandidates(camX, camZ, FAR_SAT_LOCAL_RADIUS_SQ);
         if (localFar.length > 0) {
           await this.processFarSatBatch(sessionToken, localFar, spline, stylization);
@@ -1372,7 +1527,7 @@ export class Terrain3D {
           continue;
         }
 
-        // Priority 2: High-res Z=14 Tier 1 chunks within 3.5km of active camera
+        // Priority 3: Remaining high-res Z=14 Tier 1 chunks within 5.5km of active camera
         const nearCands = this.collectNearSatCandidates(camX, camZ, NEAR_SAT_STREAM_RADIUS_SQ);
         if (nearCands.length > 0) {
           await this.processNearSatBatch(sessionToken, nearCands, spline, stylization);
@@ -1380,7 +1535,7 @@ export class Terrain3D {
           continue;
         }
 
-        // Priority 3: Extended Tier 2 chunks out to 30km
+        // Priority 4: Extended Tier 2 chunks out to 42km
         const extendedFar = this.collectIdleFarCandidates(camX, camZ, FAR_SAT_STREAM_RADIUS_SQ);
         if (extendedFar.length > 0) {
           await this.processFarSatBatch(sessionToken, extendedFar, spline, stylization);
@@ -1483,6 +1638,29 @@ export class Terrain3D {
     return false;
   }
 
+  private chooseFarChunkPrimaryZoom(
+    spline: CourseSpline3D,
+    chunk: FarChunkRuntime,
+    distSq: number
+  ): number {
+    if (distSq <= 12000 * 12000) {
+      const range13 = this.collectTileBoundsForRect(
+        spline,
+        chunk.originX,
+        chunk.originZ,
+        chunk.originX + FAR_CHUNK_SIZE_M,
+        chunk.originZ + FAR_CHUNK_SIZE_M,
+        FAR_SAT_LOCAL_ZOOM
+      );
+      const count13 =
+        (range13.maxTx - range13.minTx + 1) * (range13.maxTy - range13.minTy + 1);
+      if (count13 <= 16) {
+        return FAR_SAT_LOCAL_ZOOM;
+      }
+    }
+    return FAR_SAT_ZOOM;
+  }
+
   private async processFarSatBatch(
     sessionToken: number,
     candidates: Array<{ chunk: FarChunkRuntime; distSq: number }>,
@@ -1490,20 +1668,21 @@ export class Terrain3D {
     stylization: BiomeStylizationRgb
   ): Promise<void> {
     const batchCount = Math.min(FAR_SAT_BATCH_SIZE, candidates.length);
-    const batch: FarChunkRuntime[] = [];
+    const batch: Array<{ chunk: FarChunkRuntime; primaryZoom: number }> = [];
     const requests: Array<{ key: string; url: string }> = [];
 
     for (let i = 0; i < batchCount; i++) {
-      const chunk = candidates[i].chunk;
+      const { chunk, distSq } = candidates[i];
+      const primaryZoom = this.chooseFarChunkPrimaryZoom(spline, chunk, distSq);
       chunk.satState = 'baking';
-      batch.push(chunk);
+      batch.push({ chunk, primaryZoom });
       this.enqueueRectTiles(
         spline,
         chunk.originX,
         chunk.originZ,
         chunk.originX + FAR_CHUNK_SIZE_M,
         chunk.originZ + FAR_CHUNK_SIZE_M,
-        FAR_SAT_ZOOM,
+        primaryZoom,
         requests
       );
     }
@@ -1511,10 +1690,10 @@ export class Terrain3D {
     await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
     if (this.isSessionStale(sessionToken)) return;
 
-    // Fallback Z=11 fetch for any batch chunk where one or more Z=12 tiles failed
+    // Multi-zoom fallback fetch (Z=12 and Z=11) for any batch chunk where one or more primary tiles failed
     const fallbackReqs: Array<{ key: string; url: string }> = [];
     for (let i = 0; i < batch.length; i++) {
-      const chunk = batch[i];
+      const { chunk, primaryZoom } = batch[i];
       if (
         this.hasMissingPrimaryTiles(
           spline,
@@ -1522,9 +1701,20 @@ export class Terrain3D {
           chunk.originZ,
           chunk.originX + FAR_CHUNK_SIZE_M,
           chunk.originZ + FAR_CHUNK_SIZE_M,
-          FAR_SAT_ZOOM
+          primaryZoom
         )
       ) {
+        if (primaryZoom !== FAR_SAT_ZOOM) {
+          this.enqueueRectTiles(
+            spline,
+            chunk.originX,
+            chunk.originZ,
+            chunk.originX + FAR_CHUNK_SIZE_M,
+            chunk.originZ + FAR_CHUNK_SIZE_M,
+            FAR_SAT_ZOOM,
+            fallbackReqs
+          );
+        }
         this.enqueueRectTiles(
           spline,
           chunk.originX,
@@ -1544,11 +1734,11 @@ export class Terrain3D {
     let attachedAny = false;
     for (let i = 0; i < batch.length; i++) {
       if (this.isSessionStale(sessionToken)) return;
-      const chunk = batch[i];
+      const { chunk, primaryZoom } = batch[i];
       const baked = await this.bakeFarChunkSatelliteTexture(
         sessionToken,
         chunk,
-        FAR_SAT_ZOOM,
+        primaryZoom,
         FAR_SAT_FALLBACK_ZOOM,
         spline,
         stylization,
@@ -1610,7 +1800,7 @@ export class Terrain3D {
     await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
     if (this.isSessionStale(sessionToken)) return;
 
-    // Fetch Z=12 fallback tiles if any Z=14 tile in the chunk failed
+    // Fetch Z=13 and Z=12 fallback tiles if any Z=14 tile in the chunk failed
     const fallbackReqs: Array<{ key: string; url: string }> = [];
     for (let i = 0; i < batch.length; i++) {
       const chunk = batch[i];
@@ -1624,6 +1814,15 @@ export class Terrain3D {
           NEAR_SAT_ZOOM
         )
       ) {
+        this.enqueueRectTiles(
+          spline,
+          chunk.originX,
+          chunk.originZ,
+          chunk.originX + NEAR_CHUNK_SIZE_M,
+          chunk.originZ + NEAR_CHUNK_SIZE_M,
+          NEAR_SAT_MID_FALLBACK_ZOOM,
+          fallbackReqs
+        );
         this.enqueueRectTiles(
           spline,
           chunk.originX,
@@ -1806,7 +2005,7 @@ export class Terrain3D {
       }
       if (!allReady) continue;
 
-      const miniSize = 64;
+      const miniSize = 256;
       const miniCanvas = document.createElement('canvas');
       miniCanvas.width = miniSize;
       miniCanvas.height = miniSize;
@@ -1907,8 +2106,41 @@ export class Terrain3D {
     }
   }
 
+  private sampleActiveFarGridRgb255(
+    wx: number,
+    wz: number,
+    outRgb: [number, number, number]
+  ): boolean {
+    const fg = this.activeFarGrid;
+    if (!fg || !fg.rgb || fg.cols < 2 || fg.rows < 2) return false;
+    const spanX = (fg.cols - 1) * fg.stepM;
+    const spanZ = (fg.rows - 1) * fg.stepM;
+    if (wx < fg.minX || wx > fg.minX + spanX || wz < fg.minZ || wz > fg.minZ + spanZ) {
+      return false;
+    }
+    const gx = clamp((wx - fg.minX) / fg.stepM, 0, fg.cols - 1.0001);
+    const gz = clamp((wz - fg.minZ) / fg.stepM, 0, fg.rows - 1.0001);
+    const c0 = Math.floor(gx);
+    const r0 = Math.floor(gz);
+    const c1 = Math.min(fg.cols - 1, c0 + 1);
+    const r1 = Math.min(fg.rows - 1, r0 + 1);
+    const fx = gx - c0;
+    const fz = gz - r0;
+    const rgb = fg.rgb;
+    const i00 = (r0 * fg.cols + c0) * 3;
+    const i10 = (r0 * fg.cols + c1) * 3;
+    const i01 = (r1 * fg.cols + c0) * 3;
+    const i11 = (r1 * fg.cols + c1) * 3;
+    for (let ch = 0; ch < 3; ch++) {
+      const top = rgb[i00 + ch] + (rgb[i10 + ch] - rgb[i00 + ch]) * fx;
+      const bot = rgb[i01 + ch] + (rgb[i11 + ch] - rgb[i01 + ch]) * fx;
+      outRgb[ch] = top + (bot - top) * fz;
+    }
+    return true;
+  }
+
   /**
-   * Bakes one 512x512 stylized ESRI Z=12 (fallback Z=11) CanvasTexture for a 6km x 6km Tier 2 chunk.
+   * Bakes one 768x768 stylized ESRI Z=13/12 (fallback Z=12/11 -> farGrid.rgb) CanvasTexture for a 6km x 6km Tier 2 chunk.
    */
   private async bakeFarChunkSatelliteTexture(
     sessionToken: number,
@@ -1951,6 +2183,12 @@ export class Terrain3D {
         let samplePx = tpPrimary.px;
         let samplePy = tpPrimary.py;
 
+        if (!tilePixels && primaryZoom !== FAR_SAT_ZOOM) {
+          const tpMid = latLonToTilePixel(lat, lon, FAR_SAT_ZOOM);
+          tilePixels = this.satTilePool.get(`sat:${FAR_SAT_ZOOM}/${tpMid.tx}/${tpMid.ty}`);
+          samplePx = tpMid.px;
+          samplePy = tpMid.py;
+        }
         if (!tilePixels && fallbackZoom !== primaryZoom) {
           const tpFb = latLonToTilePixel(lat, lon, fallbackZoom);
           tilePixels = this.satTilePool.get(`sat:${fallbackZoom}/${tpFb.tx}/${tpFb.ty}`);
@@ -1958,13 +2196,20 @@ export class Terrain3D {
           samplePy = tpFb.py;
         }
 
+        let hasSatSample = false;
+        if (tilePixels) {
+          sampleRgbBilinear(tilePixels, samplePx, samplePy, rgbSample);
+          hasSatSample = true;
+        } else if (this.sampleActiveFarGridRgb255(wx, wz, rgbSample)) {
+          hasSatSample = true;
+        }
+
         let r: number;
         let g: number;
         let b: number;
 
-        if (tilePixels) {
+        if (hasSatSample) {
           validHits++;
-          sampleRgbBilinear(tilePixels, samplePx, samplePy, rgbSample);
           r = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[0]), 0, 255)];
           g = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[1]), 0, 255)];
           b = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[2]), 0, 255)];
@@ -2046,8 +2291,8 @@ export class Terrain3D {
   }
 
   /**
-   * Bakes one high-resolution 512x512 stylized ESRI Z=14 (fallback Z=12) CanvasTexture for a 480m x 480m
-   * Tier 1 near chunk within 3.5km of the camera.
+   * Bakes one high-resolution 512x512 stylized ESRI Z=14 (fallback Z=13 -> Z=12 -> Z=11 -> farGrid.rgb)
+   * CanvasTexture for a 480m x 480m Tier 1 near chunk within 5.5km of the camera.
    */
   private async bakeNearChunkSatelliteTexture(
     sessionToken: number,
@@ -2090,6 +2335,14 @@ export class Terrain3D {
         let samplePx = tpPrimary.px;
         let samplePy = tpPrimary.py;
 
+        if (!tilePixels) {
+          const tpMid = latLonToTilePixel(lat, lon, NEAR_SAT_MID_FALLBACK_ZOOM);
+          tilePixels = this.satTilePool.get(
+            `sat:${NEAR_SAT_MID_FALLBACK_ZOOM}/${tpMid.tx}/${tpMid.ty}`
+          );
+          samplePx = tpMid.px;
+          samplePy = tpMid.py;
+        }
         if (!tilePixels && fallbackZoom !== primaryZoom) {
           const tpFb = latLonToTilePixel(lat, lon, fallbackZoom);
           tilePixels = this.satTilePool.get(`sat:${fallbackZoom}/${tpFb.tx}/${tpFb.ty}`);
@@ -2105,13 +2358,20 @@ export class Terrain3D {
           samplePy = tpTier2Fb.py;
         }
 
+        let hasSatSample = false;
+        if (tilePixels) {
+          sampleRgbBilinear(tilePixels, samplePx, samplePy, rgbSample);
+          hasSatSample = true;
+        } else if (this.sampleActiveFarGridRgb255(wx, wz, rgbSample)) {
+          hasSatSample = true;
+        }
+
         let r: number;
         let g: number;
         let b: number;
 
-        if (tilePixels) {
+        if (hasSatSample) {
           validHits++;
-          sampleRgbBilinear(tilePixels, samplePx, samplePy, rgbSample);
           r = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[0]), 0, 255)];
           g = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[1]), 0, 255)];
           b = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[2]), 0, 255)];
@@ -2351,7 +2611,6 @@ export class Terrain3D {
     const sharedIndices = buildGridIndices(NEAR_GRID_DIM, NEAR_GRID_DIM);
     const keptScratch = new Uint32Array(sharedIndices.length);
     const tmpColor = new THREE.Color();
-    const tmpSatColor = new THREE.Color();
     const dim = NEAR_GRID_DIM;
     const vertCount = dim * dim;
 
@@ -2520,17 +2779,31 @@ export class Terrain3D {
           );
           covers[idx] = cover;
 
-          tmpColor.copy(colorTable.colors[cover]);
-          if (hasSat && cover !== COVER_SNOW && distToRoadM > ROAD_NO_WATER_RADIUS_M) {
-            tmpSatColor.setRGB(satR / 255, satG / 255, satB / 255, THREE.SRGBColorSpace);
-            tmpColor.lerp(tmpSatColor, SAT_TINT_BLEND);
-          }
+          computeSmoothTerrainVertexColor(
+            tmpColor,
+            cover,
+            absElevM,
+            slopeDeg,
+            treelineM,
+            snowlineM,
+            palette,
+            colorTable,
+            satR,
+            satG,
+            satB,
+            hasSat,
+            vx,
+            vz,
+            seed,
+            distToRoadM,
+            0
+          );
 
-          // Subtle deterministic per-vertex tonal variation (+-5%)
+          // Subtle deterministic per-vertex tonal variation (+-4%)
           const tone =
-            0.95 +
+            0.96 +
             hash2D(Math.round(vx / NEAR_VERTEX_STEP_M), Math.round(vz / NEAR_VERTEX_STEP_M), seed + 701) *
-              0.10;
+              0.08;
           colors[pIdx] = clamp(tmpColor.r * tone, 0, 1);
           colors[pIdx + 1] = clamp(tmpColor.g * tone, 0, 1);
           colors[pIdx + 2] = clamp(tmpColor.b * tone, 0, 1);
@@ -2664,7 +2937,6 @@ export class Terrain3D {
     };
 
     const tmpColor = new THREE.Color();
-    const tmpSatColor = new THREE.Color();
 
     for (let i = 0; i < chunkCoords.length; i++) {
       const { cx, cz } = chunkCoords[i];
@@ -2767,20 +3039,34 @@ export class Terrain3D {
           );
           covers[idx] = cover;
 
-          tmpColor.copy(colorTable.colors[cover]);
-          if (hasSat && cover !== COVER_SNOW && distToRoadM > ROAD_NO_WATER_RADIUS_M) {
-            tmpSatColor.setRGB(satR / 255, satG / 255, satB / 255, THREE.SRGBColorSpace);
-            tmpColor.lerp(tmpSatColor, SAT_TINT_BLEND);
-          }
+          computeSmoothTerrainVertexColor(
+            tmpColor,
+            cover,
+            absElevM,
+            slopeDeg,
+            treelineM,
+            snowlineM,
+            palette,
+            colorTable,
+            satR,
+            satG,
+            satB,
+            hasSat,
+            vx,
+            vz,
+            seed,
+            distToRoadM,
+            0
+          );
 
           const tone =
-            0.94 +
+            0.95 +
             hash2D(
               Math.round(vx / FAR_CHUNK_STEP_M),
               Math.round(vz / FAR_CHUNK_STEP_M),
               seed + 919
             ) *
-              0.12;
+              0.10;
           colors[pIdx] = clamp(tmpColor.r * tone, 0, 1);
           colors[pIdx + 1] = clamp(tmpColor.g * tone, 0, 1);
           colors[pIdx + 2] = clamp(tmpColor.b * tone, 0, 1);
@@ -2823,6 +3109,31 @@ export class Terrain3D {
     }
   }
 
+  private sampleFarChunkNeighborhoodMinY(
+    fc: FarChunkRuntime,
+    nearX: number,
+    nearZ: number
+  ): number {
+    const gx = clamp((nearX - fc.originX) / FAR_CHUNK_STEP_M, 0, FAR_CHUNK_GRID_DIM - 1);
+    const gz = clamp((nearZ - fc.originZ) / FAR_CHUNK_STEP_M, 0, FAR_CHUNK_GRID_DIM - 1);
+    const cCenter = Math.round(gx);
+    const rCenter = Math.round(gz);
+    const cMin = Math.max(0, cCenter - 2);
+    const cMax = Math.min(FAR_CHUNK_GRID_DIM - 1, cCenter + 2);
+    const rMin = Math.max(0, rCenter - 2);
+    const rMax = Math.min(FAR_CHUNK_GRID_DIM - 1, rCenter + 2);
+    const h = fc.heightsY;
+    let minH = Infinity;
+    for (let r = rMin; r <= rMax; r++) {
+      const rowOff = r * FAR_CHUNK_GRID_DIM;
+      for (let c = cMin; c <= cMax; c++) {
+        const val = h[rowOff + c];
+        if (val < minH) minH = val;
+      }
+    }
+    return Number.isFinite(minH) ? minH : 0;
+  }
+
   private buildUltraFarVistaMesh(
     ultraFarGrid: DemUltraFarGridSample,
     spline: CourseSpline3D,
@@ -2839,13 +3150,15 @@ export class Terrain3D {
     const uvs = new Float32Array(vertCount * 2);
     const colors = new Float32Array(vertCount * 3);
     const heightsY = new Float32Array(vertCount);
+    const nestFactors = new Float32Array(vertCount);
 
     const maxX = minX + (cols - 1) * stepM;
     const maxZ = minZ + (rows - 1) * stepM;
     let minY = Infinity;
     let maxY = -Infinity;
 
-    // Pass 1: Vertical exaggeration, -180m nesting beneath Tier 2 chunks, and 5km soft horizon rim drop
+    // Pass 1: Seamless nesting beneath Tier 2 chunks (-180m below local Tier 2 surface, zero inflation inside Tier 2),
+    // progressive 1.25x alpine vertical exaggeration outside Tier 2, and 8km soft horizon rim drop
     for (let r = 0; r < rows; r++) {
       const vz = minZ + r * stepM;
       const v = 1 - r / (rows - 1);
@@ -2857,15 +3170,12 @@ export class Terrain3D {
         const idx = r * cols + c;
         const rawSceneY = elevationsM[idx] + biasToSceneY;
 
-        const exagT = smoothstep01(Math.max(0, rawSceneY) / 250);
-        let sceneY =
-          rawSceneY > 0
-            ? rawSceneY * (1 + (TIER3_VERTICAL_EXAGGERATION - 1) * exagT)
-            : rawSceneY;
-
-        // Compute distance to nearest active Tier 2 6km x 6km chunk
+        // Compute distance to nearest active Tier 2 6km x 6km chunk and track lowest local Tier 2 surface Y
         const baseCx = Math.floor(vx / FAR_CHUNK_SIZE_M);
         let minTier2DistSq = Infinity;
+        let nearestFc: FarChunkRuntime | null = null;
+        let nearestX = vx;
+        let nearestZ = vz;
         for (let dx = -1; dx <= 1; dx++) {
           for (let dz = -1; dz <= 1; dz++) {
             const fc = this.farChunkMap.get(packChunkKey(baseCx + dx, baseCz + dz));
@@ -2873,15 +3183,49 @@ export class Terrain3D {
             const nearX = Math.max(fc.originX, Math.min(vx, fc.originX + FAR_CHUNK_SIZE_M));
             const nearZ = Math.max(fc.originZ, Math.min(vz, fc.originZ + FAR_CHUNK_SIZE_M));
             const dSq = (vx - nearX) * (vx - nearX) + (vz - nearZ) * (vz - nearZ);
-            if (dSq < minTier2DistSq) minTier2DistSq = dSq;
+            if (dSq < minTier2DistSq) {
+              minTier2DistSq = dSq;
+              nearestFc = fc;
+              nearestX = nearX;
+              nearestZ = nearZ;
+            }
           }
         }
 
-        if (minTier2DistSq <= 0) {
-          sceneY += TIER3_NEST_DEPRESS_M;
-        } else if (minTier2DistSq < TIER3_NEST_BLEND_M * TIER3_NEST_BLEND_M) {
-          const nestT = smoothstep01(Math.sqrt(minTier2DistSq) / TIER3_NEST_BLEND_M);
-          sceneY += TIER3_NEST_DEPRESS_M * (1 - nestT);
+        const nestT =
+          minTier2DistSq <= 0
+            ? 0
+            : minTier2DistSq >= TIER3_NEST_BLEND_M * TIER3_NEST_BLEND_M
+            ? 1
+            : smoothstep01(Math.sqrt(minTier2DistSq) / TIER3_NEST_BLEND_M);
+        nestFactors[idx] = nestT;
+
+        const exagT = smoothstep01(Math.max(0, rawSceneY) / 250);
+        const exagSceneY =
+          rawSceneY > 0
+            ? rawSceneY * (1 + (TIER3_VERTICAL_EXAGGERATION - 1) * exagT * nestT)
+            : rawSceneY;
+
+        let sceneY: number;
+        if (nestT <= 0) {
+          const tier2FloorY = nearestFc
+            ? Math.min(
+                rawSceneY,
+                this.sampleFarChunkNeighborhoodMinY(nearestFc, nearestX, nearestZ)
+              )
+            : rawSceneY;
+          sceneY = tier2FloorY + TIER3_NEST_DEPRESS_M;
+        } else if (nestT < 1) {
+          const tier2EdgeY = nearestFc
+            ? Math.min(
+                rawSceneY,
+                this.sampleFarChunkNeighborhoodMinY(nearestFc, nearestX, nearestZ)
+              )
+            : rawSceneY;
+          const nestedY = tier2EdgeY + TIER3_NEST_DEPRESS_M;
+          sceneY = nestedY + (exagSceneY - nestedY) * nestT;
+        } else {
+          sceneY = exagSceneY;
         }
 
         const distFromEdgeM = Math.min(vx - minX, maxX - vx, edgeDistZ);
@@ -2905,10 +3249,10 @@ export class Terrain3D {
       }
     }
 
-    // Pass 2: 3D Normals & pure vertex-colored alpine shading (zero textures)
+    // Pass 2: 3D Normals & smooth continuous elevation/slope/satellite-harmonized alpine shading
     const normals = new Float32Array(vertCount * 3);
     const tmpColor = new THREE.Color();
-    const slateRockColor = new THREE.Color('#6b7b90');
+    const rgbSample: [number, number, number] = [0, 0, 0];
 
     for (let r = 0; r < rows; r++) {
       const rPrev = r > 0 ? r - 1 : 0;
@@ -2938,35 +3282,52 @@ export class Terrain3D {
         const slopeDeg = Math.acos(clamp(ny, 0, 1)) * (180 / Math.PI);
         const absElevM = elevationsM[idx] + biasToSceneY + spline.baseElevationM;
 
+        const hasSat = this.sampleActiveFarGridRgb255(vx, wzForRow(vz), rgbSample);
+        const satR = hasSat ? rgbSample[0] : 0;
+        const satG = hasSat ? rgbSample[1] : 0;
+        const satB = hasSat ? rgbSample[2] : 0;
+
         const cover = classifyVertexCover(
           absElevM,
           slopeDeg,
           treelineM,
           snowlineM,
           palette,
-          0,
-          0,
-          0,
-          false,
+          satR,
+          satG,
+          satB,
+          hasSat,
           vx,
           vz,
           seed,
           Infinity
         );
 
-        tmpColor.copy(colorTable.colors[cover]);
-        if (!palette.isAridRegion && cover === COVER_ROCK) {
-          tmpColor.lerp(slateRockColor, 0.55);
-        } else if (
-          !palette.isAridRegion &&
-          cover !== COVER_SNOW &&
-          slopeDeg > 20 &&
-          absElevM >= treelineM - 300
-        ) {
-          tmpColor.lerp(slateRockColor, clamp((slopeDeg - 20) / 22, 0, 0.65));
-        }
+        const distFromEdgeM = Math.min(vx - minX, maxX - vx, vz - minZ, maxZ - vz);
+        const ultraFarAtmoT =
+          nestFactors[idx] * smoothstep01(1 - distFromEdgeM / (ULTRA_FAR_PAD_M * 0.75));
 
-        const tone = 0.94 + hash2D(c, r, seed + 1223) * 0.12;
+        computeSmoothTerrainVertexColor(
+          tmpColor,
+          cover,
+          absElevM,
+          slopeDeg,
+          treelineM,
+          snowlineM,
+          palette,
+          colorTable,
+          satR,
+          satG,
+          satB,
+          hasSat,
+          vx,
+          vz,
+          seed,
+          Infinity,
+          ultraFarAtmoT
+        );
+
+        const tone = 0.95 + hash2D(c, r, seed + 1223) * 0.10;
         colors[pIdx] = clamp(tmpColor.r * tone, 0, 1);
         colors[pIdx + 1] = clamp(tmpColor.g * tone, 0, 1);
         colors[pIdx + 2] = clamp(tmpColor.b * tone, 0, 1);
@@ -2988,6 +3349,9 @@ export class Terrain3D {
       flatShading: this.stylePreset === 'n64',
       fog: true,
     });
+    if (this.hazeUniforms) {
+      attachAtmosphericHazeToMaterial(material, this.hazeUniforms);
+    }
 
     const mesh = new THREE.Mesh(geom, material);
     mesh.name = 'terrain-ultra-far-vista';
@@ -3008,8 +3372,8 @@ export class Terrain3D {
     seaLevelSceneY: number,
     waterColorHex: string
   ): void {
-    const width = Math.max(88000, (grid.cols - 1) * grid.stepM + 12000);
-    const depth = Math.max(88000, (grid.rows - 1) * grid.stepM + 12000);
+    const width = Math.max(185000, (grid.cols - 1) * grid.stepM + 16000);
+    const depth = Math.max(185000, (grid.rows - 1) * grid.stepM + 16000);
     const centerX = grid.minX + ((grid.cols - 1) * grid.stepM) * 0.5;
     const centerZ = grid.minZ + ((grid.rows - 1) * grid.stepM) * 0.5;
 
@@ -3024,6 +3388,9 @@ export class Terrain3D {
       color: new THREE.Color(waterColorHex),
       flatShading: this.stylePreset === 'n64',
     });
+    if (this.hazeUniforms) {
+      attachAtmosphericHazeToMaterial(this.waterMaterial, this.hazeUniforms);
+    }
 
     this.waterMesh = new THREE.Mesh(geom, this.waterMaterial);
     this.waterMesh.name = 'terrain-horizon-water';
@@ -3031,4 +3398,8 @@ export class Terrain3D {
     this.waterMesh.frustumCulled = false;
     this.root.add(this.waterMesh);
   }
+}
+
+function wzForRow(vz: number): number {
+  return vz;
 }

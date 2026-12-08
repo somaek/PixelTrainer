@@ -116,6 +116,7 @@ export interface PackRiderSpatialState {
   rankFromFront: number;
   rankFrac: number;
   envelopeHalfWidthM: number;
+  usableHalfWidthM: number;
   workingAheadIdx: number;
 
   apexLineM: number;
@@ -237,7 +238,8 @@ export class PackPositioning3D {
     isNeutralized?: boolean,
     bannerDistsM?: readonly number[],
     firstPersonRiderId?: string | null,
-    syncedDistancesM?: Float64Array | null
+    syncedDistancesM?: Float64Array | null,
+    sampleUsableHalfWidthM?: ((distM: number) => number) | null
   ): void {
     const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
     const isPausedFrame = rawDtFinite <= 0 && this.frameCounter > 0;
@@ -434,6 +436,19 @@ export class PackPositioning3D {
       }
       st.offsetEnvelope = env;
 
+      // Dynamic usable road half-width with 35m look-ahead so packs funnel smoothly before narrow cobbles
+      let usableHalfW = ROAD_USABLE_HALF_WIDTH_M;
+      if (sampleUsableHalfWidthM) {
+        const wNow = sampleUsableHalfWidthM(st.smoothBaseDistM);
+        const wMid = sampleUsableHalfWidthM(st.smoothBaseDistM + 18.0);
+        const wFar = sampleUsableHalfWidthM(st.smoothBaseDistM + 35.0);
+        const wMin = Math.min(wNow, wMid, wFar);
+        if (Number.isFinite(wMin)) {
+          usableHalfW = clamp(wMin, 1.35, ROAD_USABLE_HALF_WIDTH_M);
+        }
+      }
+      st.usableHalfWidthM = usableHalfW;
+
       // Force A: Sweeping 3-Point Look-Ahead Corner Apex Racing Line (Outside -> Inside -> Outside)
       const curvNear = spline.sampleCurvature(st.smoothBaseDistM + 12.0);
       const curvMid = spline.sampleCurvature(st.smoothBaseDistM + 32.0);
@@ -454,7 +469,8 @@ export class PackPositioning3D {
       const insideTerm = blendedCurv * (1 - entryWeight) * speedFactor * 60.0;
       const outerEntryOffset = clamp(-curvAhead * speedFactor * 45.0 * entryWeight, -0.60, 0.60);
 
-      st.apexLineM = 2.05 * Math.tanh((insideTerm + outerEntryOffset) / 2.05);
+      const apexCap = Math.min(2.05, usableHalfW * 0.65);
+      st.apexLineM = apexCap * Math.tanh((insideTerm + outerEntryOffset) / Math.max(0.5, apexCap));
       st.prevLaneM = st.laneM;
     }
 
@@ -535,11 +551,12 @@ export class PackPositioning3D {
 
       const frontSt = this.activeStates[frontNonRotIdx]!;
       const colLane = frontSt.apexLineM;
+      const frontLimit = Math.max(1.2, frontSt.usableHalfWidthM - 0.15);
       // Rotate off toward the outside of bends (or rider-left by default on straightaways)
       const dropSide: -1 | 1 = colLane > 0.35 ? -1 : colLane < -0.35 ? 1 : -1;
       const oppSide: -1 | 1 = dropSide === 1 ? -1 : 1;
       const col2Side: -1 | 1 =
-        Math.abs(colLane + oppSide * 0.94) <= 2.85 ? oppSide : dropSide;
+        Math.abs(colLane + oppSide * 0.94) <= frontLimit ? oppSide : dropSide;
 
       this.groupArchetypeCode[g] = archCode;
       this.groupAvgSpeed[g] = avgSpeed;
@@ -562,6 +579,7 @@ export class PackPositioning3D {
         const st = this.activeStates[idx]!;
         const rankFromFront = end - 1 - r;
         const rankFrac = size > 1 ? rankFromFront / (size - 1) : 0;
+        const widthRatio = st.usableHalfWidthM / ROAD_USABLE_HALF_WIDTH_M;
 
         st.groupIndex = g;
         st.groupSize = size;
@@ -573,16 +591,19 @@ export class PackPositioning3D {
 
         let envW = 0.45;
         if (archCode === ARCHETYPE_CODE_EASY_BUNCH) {
-          envW = 2.30;
+          envW = 2.30 * widthRatio;
         } else if (archCode === ARCHETYPE_CODE_PELOTON) {
+          const scaledNose = noseW * Math.max(0.75, widthRatio);
+          const scaledBelly = bellyW * widthRatio;
+          const scaledTail = tailW * widthRatio;
           if (rankFromFront <= 1) {
-            envW = noseW;
+            envW = scaledNose;
           } else if (rankFrac < 0.08) {
-            envW = noseW + (bellyW - noseW) * smoothstep01(rankFrac / 0.08);
+            envW = scaledNose + (scaledBelly - scaledNose) * smoothstep01(rankFrac / 0.08);
           } else if (rankFrac <= 0.68) {
-            envW = bellyW * (0.90 + 0.10 * Math.sin(((rankFrac - 0.08) / 0.60) * Math.PI));
+            envW = scaledBelly * (0.90 + 0.10 * Math.sin(((rankFrac - 0.08) / 0.60) * Math.PI));
           } else {
-            envW = bellyW + (tailW - bellyW) * smoothstep01((rankFrac - 0.68) / 0.32);
+            envW = scaledBelly + (scaledTail - scaledBelly) * smoothstep01((rankFrac - 0.68) / 0.32);
           }
         }
         st.envelopeHalfWidthM = envW;
@@ -814,16 +835,12 @@ export class PackPositioning3D {
         frontPullerIdx >= 0 ? this.activeStates[frontPullerIdx]!.riderKey : null;
       const weave = Math.sin(this.clockSec * st.weaveFreq + st.weavePhase) * 0.05;
 
-      const envMin = clamp(
-        colLane - st.envelopeHalfWidthM,
-        -ROAD_USABLE_HALF_WIDTH_M,
-        ROAD_USABLE_HALF_WIDTH_M
-      );
-      const envMax = clamp(
-        colLane + st.envelopeHalfWidthM,
-        -ROAD_USABLE_HALF_WIDTH_M,
-        ROAD_USABLE_HALF_WIDTH_M
-      );
+      const usableW = st.usableHalfWidthM;
+      const edgeSafeW = Math.min(2.85, Math.max(1.2, usableW - 0.12));
+      const socialCapW = Math.min(2.55, usableW * 0.82);
+
+      const envMin = clamp(colLane - st.envelopeHalfWidthM, -usableW, usableW);
+      const envMax = clamp(colLane + st.envelopeHalfWidthM, -usableW, usableW);
 
       let desiredLane = clamp(
         st.apexLineM + st.slotFrac * st.envelopeHalfWidthM * 0.55 + st.personalBiasM * 0.3 + weave,
@@ -842,11 +859,12 @@ export class PackPositioning3D {
         if (hasClearedWorkingTail) {
           desiredLane = clamp(
             this.groupBackWorkingLane[g] + st.personalBiasM * 0.15,
-            -ROAD_USABLE_HALF_WIDTH_M,
-            ROAD_USABLE_HALF_WIDTH_M
+            -usableW,
+            usableW
           );
         } else {
-          desiredLane = clamp(colLane + dropSide * 1.18, -2.85, 2.85);
+          const dropOffset = usableW < 2.2 ? 0.92 : 1.18;
+          desiredLane = clamp(colLane + dropSide * dropOffset, -edgeSafeW, edgeSafeW);
         }
       } else if (
         st.isPulling ||
@@ -861,26 +879,23 @@ export class PackPositioning3D {
         st.draftStickTimerSec = 0;
         desiredLane = clamp(
           st.apexLineM + st.personalBiasM * 0.25 + weave * 0.35,
-          -ROAD_USABLE_HALF_WIDTH_M,
-          ROAD_USABLE_HALF_WIDTH_M
+          -usableW,
+          usableW
         );
       } else if (st.isAttacking || st.isSprinting) {
         // Attackers & sprinters hold clean wind-facing apex line and step out cleanly via Force C
         st.draftLeaderId = null;
         st.draftStickTimerSec = 0;
-        desiredLane = clamp(
-          st.apexLineM + st.personalBiasM * 0.3,
-          -ROAD_USABLE_HALF_WIDTH_M,
-          ROAD_USABLE_HALF_WIDTH_M
-        );
+        desiredLane = clamp(st.apexLineM + st.personalBiasM * 0.3, -usableW, usableW);
       } else if (archCode === ARCHETYPE_CODE_EASY_BUNCH) {
-        // Neutralized / slow flat easy-bunch: sociable 3-5 abreast formation across [-2.3m, +2.3m]
+        // Neutralized / slow flat easy-bunch: sociable formation scaled to current road width
         st.draftLeaderId = null;
         st.draftStickTimerSec = 0;
+        const socialSpread = 2.25 * (usableW / ROAD_USABLE_HALF_WIDTH_M);
         const socialLane = clamp(
-          colLane + st.slotFrac * 2.25 + st.personalBiasM * 0.6 + weave * 0.5,
-          -2.55,
-          2.55
+          colLane + st.slotFrac * socialSpread + st.personalBiasM * 0.5 + weave * 0.5,
+          -socialCapW,
+          socialCapW
         );
         desiredLane = socialLane;
         for (let r = rank + 1; r < count; r++) {
@@ -1030,16 +1045,23 @@ export class PackPositioning3D {
           let candCount = 0;
 
           // 0: current lane, 1: apex lane inside formation envelope
-          candCount = this.pushCandidate(candCount, st.laneM, null, 0);
-          candCount = this.pushCandidate(candCount, clamp(st.apexLineM, envMin, envMax), null, 0);
+          candCount = this.pushCandidate(candCount, st.laneM, null, 0, usableW);
+          candCount = this.pushCandidate(
+            candCount,
+            clamp(st.apexLineM, envMin, envMax),
+            null,
+            0,
+            usableW
+          );
 
           // Paceline overflow Column B anchor lane when assigned to Column B
           if (archCode === ARCHETYPE_CODE_PACELINE && st.pacelineCol === 1) {
             candCount = this.pushCandidate(
               candCount,
-              clamp(colLane + col2Side * 0.94, -2.85, 2.85),
+              clamp(colLane + col2Side * 0.94, -edgeSafeW, edgeSafeW),
               null,
-              0
+              0,
+              usableW
             );
           }
 
@@ -1053,9 +1075,15 @@ export class PackPositioning3D {
               (st.rankFromFront === 1 || st.groupPosition === 2) && uIdx === frontPullerIdx;
             const candWheelLane =
               isWorkAhead || isLeaderForSecondWheel
-                ? up.laneM
+                ? clamp(up.laneM, -usableW, usableW)
                 : clamp(up.laneM, envMin, envMax);
-            candCount = this.pushCandidate(candCount, candWheelLane, up.riderKey, isWorkAhead);
+            candCount = this.pushCandidate(
+              candCount,
+              candWheelLane,
+              up.riderKey,
+              isWorkAhead,
+              usableW
+            );
           }
 
           // Midpoints between adjacent upstream riders + natural teardrop slot inside peloton
@@ -1064,7 +1092,13 @@ export class PackPositioning3D {
               const uA = this.activeStates[this.nearestUpIdx[a]]!;
               const uB = this.activeStates[this.nearestUpIdx[b]]!;
               const mid = 0.5 * (uA.laneM + uB.laneM);
-              candCount = this.pushCandidate(candCount, clamp(mid, envMin, envMax), null, 0);
+              candCount = this.pushCandidate(
+                candCount,
+                clamp(mid, envMin, envMax),
+                null,
+                0,
+                usableW
+              );
             }
           }
           if (candCount < 9) {
@@ -1076,7 +1110,8 @@ export class PackPositioning3D {
                 envMax
               ),
               null,
-              0
+              0,
+              usableW
             );
           }
 
@@ -1295,8 +1330,8 @@ export class PackPositioning3D {
           );
           desiredLane = clamp(
             chosenLaneBase + leadAnticipation + microOffset,
-            -ROAD_USABLE_HALF_WIDTH_M,
-            ROAD_USABLE_HALF_WIDTH_M
+            -usableW,
+            usableW
           );
         }
       }
@@ -1346,8 +1381,8 @@ export class PackPositioning3D {
         const clearance = st.isSprinting || passTarget.isSprinting ? 1.18 : 1.08;
         const passLane = clamp(
           passTarget.laneM + st.passSide * clearance,
-          -ROAD_USABLE_HALF_WIDTH_M,
-          ROAD_USABLE_HALF_WIDTH_M
+          -usableW,
+          usableW
         );
         const relDist = st.visualDistM - passTarget.visualDistM;
         if (relDist <= 1.0) {
@@ -1358,7 +1393,7 @@ export class PackPositioning3D {
         }
       }
 
-      st.targetLaneM = clamp(desiredLane, -ROAD_USABLE_HALF_WIDTH_M, ROAD_USABLE_HALF_WIDTH_M);
+      st.targetLaneM = clamp(desiredLane, -usableW, usableW);
     }
 
     // -------------------------------------------------------------------------
@@ -1366,9 +1401,12 @@ export class PackPositioning3D {
     // -------------------------------------------------------------------------
     for (let i = 0; i < count; i++) {
       const st = this.activeStates[i]!;
-      const isUrgent = st.isSprinting || st.isAttacking || st.passTargetId !== null;
+      const usableW = st.usableHalfWidthM;
+      const isNarrowingIn = Math.abs(st.laneM) > usableW + 0.05;
+      const isUrgent =
+        st.isSprinting || st.isAttacking || st.passTargetId !== null || isNarrowingIn;
       const maxVel = isUrgent ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
-      const steerGain = st.isSprinting ? 3.8 : st.passTargetId !== null ? 3.4 : 2.2;
+      const steerGain = st.isSprinting ? 3.8 : st.passTargetId !== null || isNarrowingIn ? 3.4 : 2.2;
       const maxAccel = isUrgent ? 6.5 : NORMAL_MAX_LAT_ACCEL_MPS2;
 
       const err = st.targetLaneM - st.laneM;
@@ -1380,7 +1418,9 @@ export class PackPositioning3D {
       if ((err > 0 && nextLane > st.targetLaneM) || (err < 0 && nextLane < st.targetLaneM)) {
         nextLane = st.targetLaneM;
       }
-      st.laneM = clamp(nextLane, -ROAD_USABLE_HALF_WIDTH_M, ROAD_USABLE_HALF_WIDTH_M);
+      // Allow smooth funnel convergence if already slightly outside narrowing threshold; clamp hard to full road max
+      const boundW = isNarrowingIn ? Math.max(usableW, Math.abs(st.laneM)) : usableW;
+      st.laneM = clamp(nextLane, -boundW, boundW);
       st.visualDistM = st.smoothBaseDistM + st.visualDistOffsetM;
       st.preSepLaneM = st.laneM;
       st.preSepDistOffsetM = st.visualDistOffsetM;
@@ -1402,7 +1442,8 @@ export class PackPositioning3D {
           if (dDist >= MIN_LONG_M) break;
 
           const isFpPair = a.isFirstPersonFocus || b.isFirstPersonFocus;
-          const baseReqLat = a.isSprinting || b.isSprinting ? MIN_LAT_SPRINT_M : MIN_LAT_M;
+          const isNarrowSector = a.usableHalfWidthM < 2.2 || b.usableHalfWidthM < 2.2;
+          const baseReqLat = a.isSprinting || b.isSprinting ? MIN_LAT_SPRINT_M : isNarrowSector ? 0.82 : MIN_LAT_M;
           const reqLat = isFpPair ? Math.max(baseReqLat, FIRST_PERSON_MIN_LAT_M) : baseReqLat;
 
           const u = clamp(dDist / MIN_LONG_M, 0, 1);
@@ -1430,7 +1471,7 @@ export class PackPositioning3D {
               dir = a.passSide === 1 ? -1 : 1;
             } else if (b.passTargetId === a.riderKey && b.passSide !== 0) {
               dir = b.passSide;
-            } else if (Math.abs(a.laneM) > 2.0) {
+            } else if (Math.abs(a.laneM) > a.usableHalfWidthM * 0.65) {
               dir = a.laneM >= 0 ? -1 : 1;
             } else {
               dir = (a.seed ^ b.seed) & 1 ? 1 : -1;
@@ -1452,21 +1493,20 @@ export class PackPositioning3D {
             const deltaA = -dir * push * wA;
             const deltaB = dir * push * wB;
 
+            const boundA = Math.max(a.usableHalfWidthM, Math.abs(a.laneM));
+            const boundB = Math.max(b.usableHalfWidthM, Math.abs(b.laneM));
+
             const prevA = a.laneM;
-            const nextA = clamp(prevA + deltaA, -ROAD_USABLE_HALF_WIDTH_M, ROAD_USABLE_HALF_WIDTH_M);
+            const nextA = clamp(prevA + deltaA, -boundA, boundA);
             const unappliedA = deltaA - (nextA - prevA);
 
             const prevB = b.laneM;
             const adjDeltaB = deltaB - unappliedA;
-            const nextB = clamp(prevB + adjDeltaB, -ROAD_USABLE_HALF_WIDTH_M, ROAD_USABLE_HALF_WIDTH_M);
+            const nextB = clamp(prevB + adjDeltaB, -boundB, boundB);
             const unappliedB = adjDeltaB - (nextB - prevB);
 
             b.laneM = nextB;
-            a.laneM = clamp(
-              nextA - unappliedB,
-              -ROAD_USABLE_HALF_WIDTH_M,
-              ROAD_USABLE_HALF_WIDTH_M
-            );
+            a.laneM = clamp(nextA - unappliedB, -boundA, boundA);
           }
 
           // Final pass elastic bumper cushion ONLY when pack crowding prevents lateral clearance
@@ -1508,10 +1548,11 @@ export class PackPositioning3D {
 
       const latDelta = st.laneM - st.preSepLaneM;
       if (latDelta > maxSepLat || latDelta < -maxSepLat) {
+        const boundW = Math.max(st.usableHalfWidthM, Math.abs(st.preSepLaneM));
         st.laneM = clamp(
           st.preSepLaneM + clamp(latDelta, -maxSepLat, maxSepLat),
-          -ROAD_USABLE_HALF_WIDTH_M,
-          ROAD_USABLE_HALF_WIDTH_M
+          -boundW,
+          boundW
         );
       }
 
@@ -1537,7 +1578,9 @@ export class PackPositioning3D {
 
     for (let i = 0; i < count; i++) {
       const st = this.activeStates[i]!;
-      const isFastLat = st.isSprinting || st.isAttacking || st.passTargetId !== null;
+      const isNarrowingRender = Math.abs(st.renderLaneM) > st.usableHalfWidthM + 0.05;
+      const isFastLat =
+        st.isSprinting || st.isAttacking || st.passTargetId !== null || isNarrowingRender;
       const maxVel = isFastLat ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
 
       const realizedVel =
@@ -1549,7 +1592,7 @@ export class PackPositioning3D {
       );
 
       if (!st.hasRenderedOnce) {
-        st.renderLaneM = st.laneM;
+        st.renderLaneM = clamp(st.laneM, -st.usableHalfWidthM, st.usableHalfWidthM);
         st.renderDistOffsetM = st.visualDistOffsetM;
         st.renderLaneVelMps = 0;
         st.hasRenderedOnce = true;
@@ -1579,11 +1622,10 @@ export class PackPositioning3D {
         if ((laneErr > 0 && nextRenderLane > st.laneM) || (laneErr < 0 && nextRenderLane < st.laneM)) {
           nextRenderLane = st.laneM;
         }
-        st.renderLaneM = clamp(
-          nextRenderLane,
-          -ROAD_USABLE_HALF_WIDTH_M,
-          ROAD_USABLE_HALF_WIDTH_M
-        );
+        const renderBoundW = isNarrowingRender
+          ? Math.max(st.usableHalfWidthM, Math.abs(st.renderLaneM))
+          : st.usableHalfWidthM;
+        st.renderLaneM = clamp(nextRenderLane, -renderBoundW, renderBoundW);
 
         const rawDistStep = (st.visualDistOffsetM - st.renderDistOffsetM) * renderDistAlpha;
         st.renderDistOffsetM = clamp(
@@ -1617,10 +1659,11 @@ export class PackPositioning3D {
     candCount: number,
     laneVal: number,
     leaderId: string | null,
-    isWorkAhead: number
+    isWorkAhead: number,
+    usableHalfWidthM = ROAD_USABLE_HALF_WIDTH_M
   ): number {
     if (candCount >= 9) return candCount;
-    const cLane = clamp(laneVal, -ROAD_USABLE_HALF_WIDTH_M, ROAD_USABLE_HALF_WIDTH_M);
+    const cLane = clamp(laneVal, -usableHalfWidthM, usableHalfWidthM);
     if (leaderId === null && isWorkAhead === 0) {
       for (let e = 0; e < candCount; e++) {
         if (Math.abs(this.candidateLanes[e] - cLane) < 0.025) {
@@ -1640,18 +1683,15 @@ export class PackPositioning3D {
     st: PackRiderSpatialState,
     target: PackRiderSpatialState
   ): 1 | -1 {
+    const usableW = st.usableHalfWidthM;
     const clearance = st.isSprinting || target.isSprinting ? 1.18 : 1.08;
     const candLeft = target.laneM - clearance;
     const candRight = target.laneM + clearance;
 
     let leftScore =
-      candLeft < -ROAD_USABLE_HALF_WIDTH_M
-        ? -100
-        : Math.min(candLeft + ROAD_USABLE_HALF_WIDTH_M, 2.0) * 0.45;
+      candLeft < -usableW ? -100 : Math.min(candLeft + usableW, 2.0) * 0.45;
     let rightScore =
-      candRight > ROAD_USABLE_HALF_WIDTH_M
-        ? -100
-        : Math.min(ROAD_USABLE_HALF_WIDTH_M - candRight, 2.0) * 0.45;
+      candRight > usableW ? -100 : Math.min(usableW - candRight, 2.0) * 0.45;
 
     let sumLane = 0;
     let centroidCount = 0;
@@ -1775,6 +1815,7 @@ export class PackPositioning3D {
         rankFromFront: 0,
         rankFrac: 0,
         envelopeHalfWidthM: 1.8,
+        usableHalfWidthM: ROAD_USABLE_HALF_WIDTH_M,
         workingAheadIdx: -1,
 
         apexLineM: 0,

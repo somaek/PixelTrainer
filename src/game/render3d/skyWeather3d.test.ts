@@ -14,7 +14,11 @@ import {
   selectDaytimeHourlyIndex,
   type WeatherPresetId,
 } from './weatherService3d.ts';
-import { SkySystem3D } from './skySystem3d.ts';
+import {
+  attachAtmosphericHazeToMaterial,
+  createAtmosphericHazeUniforms,
+  SkySystem3D,
+} from './skySystem3d.ts';
 
 test('mapWmoToWeatherPreset maps WMO codes and cloud cover cleanly', () => {
   assert.equal(mapWmoToWeatherPreset(73, 95), 'snow');
@@ -118,3 +122,111 @@ test('SkySystem3D manages sky dome, InstancedMesh clouds, weather particles, pre
   sky.dispose();
   assert.equal(scene.children.includes(sky.root), false);
 });
+
+test('Atmospheric haze uniforms sync across weather, biomes, helicopter scale, and inject cleanly into MeshLambertMaterial', () => {
+  const sky = new SkySystem3D();
+  const hazeUniforms = createAtmosphericHazeUniforms();
+
+  sky.setBiome('alpine', true);
+  sky.setWeather(createManualWeatherState('clear'), true);
+  sky.syncHazeUniforms(hazeUniforms, 320, 1.0);
+
+  const clearDensity = hazeUniforms.uHazeParams.value.x;
+  const clearValleyDensity = hazeUniforms.uHazeParams.value.y;
+  const clearStartDist = hazeUniforms.uHazeStyle.value.w;
+  assert.ok(clearDensity > 0 && Number.isFinite(clearDensity));
+  assert.ok(clearValleyDensity > 0 && Number.isFinite(clearValleyDensity));
+  assert.equal(hazeUniforms.uHazeParams.value.z, 320);
+  assert.ok(clearStartDist >= 400);
+
+  // Alpine mid-range haze tint should read cooler (higher blue channel than red)
+  assert.ok(hazeUniforms.uHazeMidColor.value.b > hazeUniforms.uHazeMidColor.value.r);
+
+  // Helicopter scale relaxes depth density and pushes haze start slightly outward
+  sky.syncHazeUniforms(hazeUniforms, 320, 1.15);
+  assert.ok(hazeUniforms.uHazeParams.value.x < clearDensity);
+  assert.ok(hazeUniforms.uHazeStyle.value.w > clearStartDist);
+
+  // Misty weather significantly deepens both distance and valley haze
+  sky.setWeather(createManualWeatherState('misty'), true);
+  sky.syncHazeUniforms(hazeUniforms, 180, 1.0);
+  assert.ok(hazeUniforms.uHazeParams.value.x > clearDensity * 4);
+  assert.ok(hazeUniforms.uHazeParams.value.y > clearValleyDensity * 3);
+
+  // Verify shader hook injects uniforms and linear-space haze math into standard Lambert chunks
+  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  attachAtmosphericHazeToMaterial(mat, hazeUniforms);
+  assert.equal(mat.customProgramCacheKey(), 'terrain-atmo-haze-v1');
+
+  const fakeShader = {
+    uniforms: {} as Record<string, THREE.IUniform>,
+    vertexShader: THREE.ShaderLib.lambert.vertexShader,
+    fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
+  };
+  mat.onBeforeCompile(fakeShader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+
+  assert.equal(fakeShader.uniforms.uHazeMidColor, hazeUniforms.uHazeMidColor);
+  assert.equal(fakeShader.uniforms.uHazeParams, hazeUniforms.uHazeParams);
+  assert.ok(fakeShader.vertexShader.includes('vAtmoWorldPos'));
+  assert.ok(fakeShader.fragmentShader.includes('uValleyMistColor'));
+  assert.ok(fakeShader.fragmentShader.includes('uHazeHorizonColor'));
+  assert.equal(fakeShader.fragmentShader.includes('#include <fog_fragment>'), false);
+
+  mat.dispose();
+  sky.dispose();
+});
+
+test('Sky cloud coverage and daytime scene lighting stay aligned across weather presets and cloudCoverPct', () => {
+  const sky = new SkySystem3D();
+  sky.setBiome('northern-classics', true);
+
+  // Clear sky: minimal cloud cover, strong direct sunlight, healthy ambient/fill light
+  sky.setWeather(createManualWeatherState('clear'), true);
+  const clearAtmo = {
+    sun: sky.getAtmosphere().sunIntensity,
+    hemi: sky.getAtmosphere().hemiIntensity,
+    fill: sky.getAtmosphere().fillIntensity,
+    cover: sky.getAtmosphere().cloudCoverage,
+  };
+  assert.ok(clearAtmo.cover < 0.2, `Expected low clear cloudCoverage, got ${clearAtmo.cover}`);
+  assert.ok(clearAtmo.sun >= 2.4, `Expected bright clear sunIntensity, got ${clearAtmo.sun}`);
+  assert.ok(clearAtmo.hemi >= 1.4 && clearAtmo.fill >= 0.45);
+
+  // Partly cloudy continuously tracks cloudCoverPct (20% sunnier & clearer than 70%)
+  sky.setWeather({ ...createManualWeatherState('partly-cloudy'), cloudCoverPct: 20 }, true);
+  const pcLightSun = sky.getAtmosphere().sunIntensity;
+  const pcLightCover = sky.getAtmosphere().cloudCoverage;
+  sky.setWeather({ ...createManualWeatherState('partly-cloudy'), cloudCoverPct: 70 }, true);
+  const pcHeavySun = sky.getAtmosphere().sunIntensity;
+  const pcHeavyCover = sky.getAtmosphere().cloudCoverage;
+  assert.ok(pcHeavyCover > pcLightCover + 0.15);
+  assert.ok(pcLightSun > pcHeavySun);
+
+  // Overcast: dense cloud deck with strong diffused omnidirectional fill (never crushed dark)
+  sky.setWeather(createManualWeatherState('overcast'), true);
+  const ocAtmo = {
+    sun: sky.getAtmosphere().sunIntensity,
+    hemi: sky.getAtmosphere().hemiIntensity,
+    fill: sky.getAtmosphere().fillIntensity,
+    cover: sky.getAtmosphere().cloudCoverage,
+  };
+  assert.ok(ocAtmo.cover >= 0.8, `Expected dense overcast cloudCoverage, got ${ocAtmo.cover}`);
+  assert.ok(ocAtmo.sun < clearAtmo.sun * 0.55);
+  assert.ok(ocAtmo.hemi > clearAtmo.hemi, 'Expected higher diffused hemisphere fill on overcast day');
+  assert.ok(ocAtmo.fill > clearAtmo.fill, 'Expected stronger sky-scatter fill on overcast day');
+
+  // Rain: full storm cloud cover and moodier than overcast while remaining legible daytime
+  sky.setWeather(createManualWeatherState('rain'), true);
+  const rainAtmo = {
+    sun: sky.getAtmosphere().sunIntensity,
+    hemi: sky.getAtmosphere().hemiIntensity,
+    fill: sky.getAtmosphere().fillIntensity,
+    cover: sky.getAtmosphere().cloudCoverage,
+  };
+  assert.ok(rainAtmo.cover >= 0.92, `Expected full storm cloudCoverage in rain, got ${rainAtmo.cover}`);
+  assert.ok(rainAtmo.sun < ocAtmo.sun && rainAtmo.hemi < ocAtmo.hemi);
+  assert.ok(rainAtmo.hemi >= 1.5 && rainAtmo.fill >= 0.55, 'Expected legible daytime fill floor in rain');
+
+  sky.dispose();
+});
+

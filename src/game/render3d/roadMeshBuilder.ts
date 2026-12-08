@@ -14,6 +14,18 @@ export type Render3DStylePreset = 'n64' | 'gamecube';
 
 export const ROAD_WIDTH_METERS = 7.5;
 export const ROAD_HALF_WIDTH_METERS = ROAD_WIDTH_METERS * 0.5; // 3.75m
+export const COBBLE_ROAD_WIDTH_METERS = 4.4;
+export const COBBLE_ROAD_HALF_WIDTH_METERS = COBBLE_ROAD_WIDTH_METERS * 0.5; // 2.20m
+export const STERRATO_ROAD_WIDTH_METERS = 7.1;
+export const STERRATO_ROAD_HALF_WIDTH_METERS = STERRATO_ROAD_WIDTH_METERS * 0.5; // 3.55m
+export const COBBLE_CROWN_HEIGHT_METERS = 0.08;
+export const STERRATO_CROWN_HEIGHT_METERS = 0.03;
+export const TARMAC_USABLE_HALF_WIDTH_M = 3.15;
+export const STERRATO_USABLE_HALF_WIDTH_M = 2.95;
+export const COBBLE_USABLE_HALF_WIDTH_M = 1.75;
+export const SURFACE_TRANSITION_APPROACH_M = 18.0;
+export const SURFACE_TRANSITION_SETTLE_M = 2.0;
+
 export const ROAD_SURFACE_ELEV_M = 0.12;
 export const VERGE_WIDTH_METERS = 12.25;
 export const VERGE_MID_HALF_WIDTH_METERS = ROAD_HALF_WIDTH_METERS + 3.25; // 7.0m
@@ -24,24 +36,152 @@ const VERGE_INNER_Y_OFFSET = ROAD_SURFACE_ELEV_M - 0.02; // +0.10m
 const VERGE_MID_Y_OFFSET = -0.34;
 const VERGE_OUTER_Y_OFFSET = -2.0;
 
+export type RoadSurfaceKind = 'tarmac' | 'cobbles' | 'sterrato';
+
+export interface RoadProfileSample3D {
+  surface: RoadSurfaceKind;
+  halfWidthM: number;
+  crownHeightM: number;
+  usableHalfWidthM: number;
+  cobbleWeight: number;
+  dirtWeight: number;
+}
+
+export function createRoadProfileSample3D(): RoadProfileSample3D {
+  return {
+    surface: 'tarmac',
+    halfWidthM: ROAD_HALF_WIDTH_METERS,
+    crownHeightM: 0,
+    usableHalfWidthM: TARMAC_USABLE_HALF_WIDTH_M,
+    cobbleWeight: 0,
+    dirtWeight: 0,
+  };
+}
+
+function smoothstep01(t: number): number {
+  const u = t < 0 ? 0 : t > 1 ? 1 : t;
+  return u * u * (3 - 2 * u);
+}
+
+/**
+ * Computes smooth arched crown elevation offset across the road cross-section.
+ * Returns 0 at both road edges (|laneM| >= halfWidthM) and +crownHeightM at centerline (laneM = 0).
+ */
+export function sampleRoadCrownElevationOffset(
+  laneM: number,
+  halfWidthM: number,
+  crownHeightM: number
+): number {
+  if (crownHeightM <= 1e-5 || halfWidthM <= 1e-5) return 0;
+  const u = 0.5 + laneM / (2 * halfWidthM);
+  if (u <= 0 || u >= 1) return 0;
+  return Math.sin(u * Math.PI) * crownHeightM;
+}
+
+/**
+ * Pure deterministic query for road surface type, smoothly tapered half-width,
+ * 3D crown height, and usable pack half-width at any distance along the course.
+ */
+export function sampleRoadProfileAtDistance(
+  distM: number,
+  course: CourseRoute | null | undefined,
+  out: RoadProfileSample3D = createRoadProfileSample3D()
+): RoadProfileSample3D {
+  if (!course || !Array.isArray(course.sectors) || course.sectors.length === 0) {
+    out.surface = 'tarmac';
+    out.halfWidthM = ROAD_HALF_WIDTH_METERS;
+    out.crownHeightM = 0;
+    out.usableHalfWidthM = TARMAC_USABLE_HALF_WIDTH_M;
+    out.cobbleWeight = 0;
+    out.dirtWeight = 0;
+    return out;
+  }
+
+  const totalM = Math.max(0, (course.totalDistanceKm || 0) * 1000);
+  const clampedDist = totalM > 0 ? Math.max(0, Math.min(totalM, distM)) : Math.max(0, distM);
+
+  let cobbleWeight = 0;
+  let dirtWeight = 0;
+  let activeSurface: RoadSurfaceKind = 'tarmac';
+
+  const sectors = course.sectors;
+  for (let i = 0; i < sectors.length; i++) {
+    const s = sectors[i];
+    const roadType: RoadSurfaceKind = s.roadType || 'tarmac';
+    const startM = s.startKm * 1000;
+    const endM = s.endKm * 1000;
+
+    if (clampedDist >= startM && clampedDist <= endM) {
+      activeSurface = roadType;
+    }
+
+    if (roadType !== 'cobbles' && roadType !== 'sterrato') continue;
+
+    const sectorLen = endM - startM;
+    if (sectorLen <= 0.1) continue;
+    const settle = Math.min(SURFACE_TRANSITION_SETTLE_M, sectorLen * 0.25);
+    const rampSpan = SURFACE_TRANSITION_APPROACH_M + settle;
+
+    let w = 0;
+    if (clampedDist >= startM + settle && clampedDist <= endM - settle) {
+      w = 1;
+    } else if (clampedDist >= startM - SURFACE_TRANSITION_APPROACH_M && clampedDist < startM + settle) {
+      w = smoothstep01((clampedDist - (startM - SURFACE_TRANSITION_APPROACH_M)) / rampSpan);
+    } else if (clampedDist > endM - settle && clampedDist <= endM + SURFACE_TRANSITION_APPROACH_M) {
+      w = smoothstep01((endM + SURFACE_TRANSITION_APPROACH_M - clampedDist) / rampSpan);
+    }
+
+    if (roadType === 'cobbles') {
+      if (w > cobbleWeight) cobbleWeight = w;
+    } else {
+      if (w > dirtWeight) dirtWeight = w;
+    }
+  }
+
+  // Normalize weights if cobbles and dirt ever touch directly
+  const weightSum = cobbleWeight + dirtWeight;
+  if (weightSum > 1) {
+    cobbleWeight /= weightSum;
+    dirtWeight /= weightSum;
+  }
+  const tarmacWeight = Math.max(0, 1 - cobbleWeight - dirtWeight);
+
+  out.surface = activeSurface;
+  out.cobbleWeight = cobbleWeight;
+  out.dirtWeight = dirtWeight;
+  out.halfWidthM =
+    tarmacWeight * ROAD_HALF_WIDTH_METERS +
+    cobbleWeight * COBBLE_ROAD_HALF_WIDTH_METERS +
+    dirtWeight * STERRATO_ROAD_HALF_WIDTH_METERS;
+  out.crownHeightM =
+    cobbleWeight * COBBLE_CROWN_HEIGHT_METERS +
+    dirtWeight * STERRATO_CROWN_HEIGHT_METERS;
+  out.usableHalfWidthM =
+    tarmacWeight * TARMAC_USABLE_HALF_WIDTH_M +
+    cobbleWeight * COBBLE_USABLE_HALF_WIDTH_M +
+    dirtWeight * STERRATO_USABLE_HALF_WIDTH_M;
+  return out;
+}
+
 /**
  * Exact elevation profile of the attached +-16m grassy/earth road verge apron
  * so clutter, barriers, and spectators sit flush on the visible shoulder surface.
  */
-export function sampleRoadVergeApronY(distToCenterM: number, roadY: number): number {
-  if (distToCenterM <= ROAD_HALF_WIDTH_METERS) {
+export function sampleRoadVergeApronY(
+  distToCenterM: number,
+  roadY: number,
+  innerHalfWidthM = ROAD_HALF_WIDTH_METERS
+): number {
+  const midHalfW = Math.min(VERGE_MID_HALF_WIDTH_METERS, innerHalfWidthM + 3.25);
+  if (distToCenterM <= innerHalfWidthM) {
     return roadY + VERGE_INNER_Y_OFFSET;
   }
-  if (distToCenterM <= VERGE_MID_HALF_WIDTH_METERS) {
-    const t =
-      (distToCenterM - ROAD_HALF_WIDTH_METERS) /
-      (VERGE_MID_HALF_WIDTH_METERS - ROAD_HALF_WIDTH_METERS);
+  if (distToCenterM <= midHalfW) {
+    const t = (distToCenterM - innerHalfWidthM) / Math.max(0.1, midHalfW - innerHalfWidthM);
     return roadY + VERGE_INNER_Y_OFFSET + (VERGE_MID_Y_OFFSET - VERGE_INNER_Y_OFFSET) * t;
   }
   if (distToCenterM <= VERGE_OUTER_HALF_WIDTH_METERS) {
-    const t =
-      (distToCenterM - VERGE_MID_HALF_WIDTH_METERS) /
-      (VERGE_OUTER_HALF_WIDTH_METERS - VERGE_MID_HALF_WIDTH_METERS);
+    const t = (distToCenterM - midHalfW) / Math.max(0.1, VERGE_OUTER_HALF_WIDTH_METERS - midHalfW);
     return roadY + VERGE_MID_Y_OFFSET + (VERGE_OUTER_Y_OFFSET - VERGE_MID_Y_OFFSET) * t;
   }
   return roadY + VERGE_OUTER_Y_OFFSET;
@@ -74,8 +214,6 @@ export interface BuiltCourseMeshes {
   applyStylePreset: (preset: Render3DStylePreset, maxAnisotropy: number) => void;
   dispose: () => void;
 }
-
-type RoadSurfaceKind = 'tarmac' | 'cobbles' | 'sterrato';
 
 function deterministicNoise(x: number, y: number, seed: number): number {
   let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
@@ -164,86 +302,261 @@ function createTarmacTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates crisp retro 128x128 Paris-Roubaix granite cobblestone pavé texture.
+ * Generates high-detail 256x256 classic Northern European crowned cobblestone pavé texture:
+ * irregular hand-laid multi-tone granite/sandstone/porphyry blocks, dark earthy-mossy mortar,
+ * worn crown highlights along the center, and damp muddy shoulder encroachment along both edges.
  */
 function createCobblesTexture(): THREE.CanvasTexture {
-  const size = 128;
+  const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
 
-  // Dark earthy mortar base
-  ctx.fillStyle = '#3b352d';
-  ctx.fillRect(0, 0, size, size);
+  // Damp earthy-mossy mortar bed
+  const bgImg = ctx.createImageData(size, size);
+  const bg = bgImg.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const n = deterministicNoise(x >> 1, y >> 1, 29) - 0.5;
+      const fine = deterministicNoise(x, y, 41) - 0.5;
+      const moss = deterministicNoise(x >> 2, y >> 2, 59) > 0.72 ? 1 : 0;
+      const idx = (y * size + x) * 4;
+      bg[idx] = clampByte(50 + n * 16 + fine * 8 - moss * 8);
+      bg[idx + 1] = clampByte(45 + n * 14 + fine * 8 + moss * 9);
+      bg[idx + 2] = clampByte(38 + n * 12 + fine * 6 - moss * 6);
+      bg[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(bgImg, 0, 0);
 
-  const rows = 16;
-  const cols = 12;
+  // Irregular hand-laid granite, slate, buff sandstone, and weathered reddish porphyry stones
+  const rows = 24;
   const rowH = size / rows;
-  const colW = size / cols;
+  const stonePalette: ReadonlyArray<[number, number, number]> = [
+    [136, 134, 128], // classic weathered grey granite
+    [122, 128, 134], // cool blue-slate cobble
+    [148, 138, 122], // warm buff sandstone
+    [142, 120, 110], // weathered reddish-brown porphyry accent
+    [114, 113, 108], // dark basaltic stone
+    [156, 152, 144], // sun-bleached crown granite
+  ];
+
+  const drawRoundedStone = (
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    rad: number
+  ) => {
+    const r = Math.min(rad, sw * 0.35, sh * 0.35);
+    ctx.beginPath();
+    ctx.moveTo(sx + r, sy);
+    ctx.lineTo(sx + sw - r, sy);
+    ctx.quadraticCurveTo(sx + sw, sy, sx + sw, sy + r);
+    ctx.lineTo(sx + sw, sy + sh - r);
+    ctx.quadraticCurveTo(sx + sw, sy + sh, sx + sw - r, sy + sh);
+    ctx.lineTo(sx + r, sy + sh);
+    ctx.quadraticCurveTo(sx, sy + sh, sx, sy + sh - r);
+    ctx.lineTo(sx, sy + r);
+    ctx.quadraticCurveTo(sx, sy, sx + r, sy);
+    ctx.closePath();
+  };
 
   for (let r = 0; r < rows; r++) {
-    const stagger = (r % 2) * (colW * 0.5);
-    for (let c = -1; c <= cols; c++) {
-      const n1 = deterministicNoise(c + 17, r, 37);
-      const n2 = deterministicNoise(c + 53, r, 73);
-      const shade = 92 + Math.floor(n1 * 48);
-      const warm = Math.floor((n2 - 0.5) * 18);
+    const yBase = r * rowH;
+    // Slight deterministic stagger per course so seams never align vertically
+    let xCursor = -((r * 7 + Math.floor(deterministicNoise(r, 3, 67) * 9)) % 18);
+    let colIdx = 0;
 
-      const x = Math.round(c * colW + stagger);
-      const y = Math.round(r * rowH);
-      const w = Math.max(2, Math.round(colW) - 2);
-      const h = Math.max(2, Math.round(rowH) - 2);
+    while (xCursor < size + 20) {
+      const nW = deterministicNoise(colIdx, r, 101);
+      const nCol = deterministicNoise(colIdx + 31, r, 109);
+      const nShade = deterministicNoise(colIdx + 71, r, 113);
+      const nY = deterministicNoise(colIdx + 19, r, 127) - 0.5;
 
-      // Stone body
-      ctx.fillStyle = `rgb(${clampByte(shade + warm)}, ${clampByte(shade + warm * 0.6)}, ${clampByte(shade - warm * 0.4)})`;
-      ctx.fillRect(x + 1, y + 1, w, h);
+      const cellW = 14 + nW * 8; // irregular 14..22px stones across the 4.4m track
+      const gapX = 2.0 + (nShade > 0.65 ? 1.0 : 0);
+      const gapY = 1.9 + (nW < 0.25 ? 0.8 : 0);
 
-      // Crisp top highlight bevel
-      ctx.fillStyle = `rgba(235, 232, 224, ${0.14 + n2 * 0.14})`;
-      ctx.fillRect(x + 1, y + 1, w, 2);
+      const sx = xCursor + gapX * 0.5;
+      const sy = yBase + gapY * 0.5 + nY * 1.1;
+      const sw = Math.max(7, cellW - gapX);
+      const sh = Math.max(5.5, rowH - gapY);
 
-      // Bottom shadow edge
-      ctx.fillStyle = 'rgba(20, 18, 15, 0.32)';
-      ctx.fillRect(x + 1, y + h - 1, w, 1);
+      const uCenter = Math.max(0, Math.min(1, (sx + sw * 0.5) / size));
+      // Worn lighter polished crown along center of the pavé, darker/dirtier near muddy gutters
+      const crownPolish = Math.sin(uCenter * Math.PI);
+      const edgeDirt = Math.max(0, 1 - Math.min(uCenter, 1 - uCenter) / 0.16);
+
+      const baseTone = stonePalette[Math.floor(nCol * stonePalette.length) % stonePalette.length];
+      const shadeJitter = (nShade - 0.5) * 28 + crownPolish * 14 - edgeDirt * 24;
+      const sr = clampByte(baseTone[0] + shadeJitter - edgeDirt * 6);
+      const sg = clampByte(baseTone[1] + shadeJitter - edgeDirt * 10);
+      const sb = clampByte(baseTone[2] + shadeJitter - edgeDirt * 16);
+
+      // Deep dark crevice drop-shadow under stone
+      drawRoundedStone(sx + 0.8, sy + 1.1, sw, sh, 2.4);
+      ctx.fillStyle = 'rgba(18, 15, 12, 0.52)';
+      ctx.fill();
+
+      // Main stone face
+      drawRoundedStone(sx, sy, sw, sh, 2.4);
+      ctx.fillStyle = `rgb(${sr}, ${sg}, ${sb})`;
+      ctx.fill();
+
+      // Top-left weathered highlight bevel catching sunlight on stone dome
+      ctx.fillStyle = `rgba(244, 240, 230, ${0.14 + crownPolish * 0.14 + nShade * 0.08})`;
+      ctx.fillRect(sx + 2, sy + 1, Math.max(2, sw - 4), Math.max(1.5, sh * 0.26));
+
+      // Inner pebble speck / mineral variation
+      ctx.fillStyle = `rgba(38, 34, 28, ${0.12 + (1 - nShade) * 0.12})`;
+      ctx.fillRect(sx + 2, sy + sh - 2.2, Math.max(2, sw - 3), 1.6);
+
+      xCursor += cellW;
+      colIdx++;
     }
   }
 
-  // Dusty earthen shoulder strips along the edges of the pavé crown
-  ctx.fillStyle = 'rgba(116, 98, 72, 0.58)';
-  ctx.fillRect(0, 0, 7, size);
-  ctx.fillRect(size - 7, 0, 7, size);
+  // Irregular damp muddy/earthy gutter encroachment along both outer edges (matches Roubaix/Flanders pavé)
+  const finalImg = ctx.getImageData(0, 0, size, size);
+  const px = finalImg.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      const edgeDist = Math.min(u, 1 - u);
+      const roughEdge =
+        0.095 +
+        (deterministicNoise(x >> 2, y >> 2, 223) - 0.5) * 0.045 +
+        (deterministicNoise(x >> 3, y >> 3, 239) - 0.5) * 0.04;
+      const mudMask = edgeDist < roughEdge ? smoothstep01(1 - edgeDist / Math.max(0.02, roughEdge)) : 0;
+      const fineNoise = (deterministicNoise(x, y, 263) - 0.5) * 14;
+      const idx = (y * size + x) * 4;
+
+      if (mudMask > 0.01) {
+        const mudR = 72 + fineNoise;
+        const mudG = 60 + fineNoise * 0.85;
+        const mudB = 46 + fineNoise * 0.65;
+        const m = mudMask * 0.86;
+        px[idx] = clampByte(px[idx] * (1 - m) + mudR * m);
+        px[idx + 1] = clampByte(px[idx + 1] * (1 - m) + mudG * m);
+        px[idx + 2] = clampByte(px[idx + 2] * (1 - m) + mudB * m);
+      } else {
+        // Subtle natural dust/grit scatter across all stones
+        px[idx] = clampByte(px[idx] + fineNoise * 0.45);
+        px[idx + 1] = clampByte(px[idx + 1] + fineNoise * 0.45);
+        px[idx + 2] = clampByte(px[idx + 2] + fineNoise * 0.42);
+      }
+    }
+  }
+  ctx.putImageData(finalImg, 0, 0);
 
   return finalizeTileTexture(canvas);
 }
 
+function valueNoise2DPeriodic(
+  x: number,
+  y: number,
+  periodX: number,
+  periodY: number,
+  seed: number
+): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+
+  const x0 = ((ix % periodX) + periodX) % periodX;
+  const x1 = (x0 + 1) % periodX;
+  const y0 = ((iy % periodY) + periodY) % periodY;
+  const y1 = (y0 + 1) % periodY;
+
+  const n00 = deterministicNoise(x0, y0, seed);
+  const n10 = deterministicNoise(x1, y0, seed);
+  const n01 = deterministicNoise(x0, y1, seed);
+  const n11 = deterministicNoise(x1, y1, seed);
+
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
 /**
- * Generates crisp retro 128x128 Strade Bianche white gravel (sterrato) texture.
+ * Generates high-detail 256x256 biome-adapted dirt & gravel road texture:
+ * - Tuscany (`tuscany`): pale sun-baked Strade Bianche chalk/limestone white-tan gravel
+ * - General / Arid / Countryside: warm tan-ochre hardpack gravel with paler compacted tire tracks,
+ *   loose sandy-terracotta center/edge aggregate, fine pebble speckles, and soft feathered shoulders.
  */
-function createSterratoTexture(): THREE.CanvasTexture {
-  const size = 128;
+function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
+  const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
   const img = ctx.createImageData(size, size);
   const data = img.data;
 
+  const isTuscany = biomeId === 'tuscany';
+  // Base compacted dirt RGB + warm loose-edge gravel tint
+  const baseR = isTuscany ? 221 : 199;
+  const baseG = isTuscany ? 211 : 168;
+  const baseB = isTuscany ? 186 : 129;
+
+  const looseR = isTuscany ? 204 : 178;
+  const looseG = isTuscany ? 189 : 141;
+  const looseB = isTuscany ? 158 : 101;
+
   for (let y = 0; y < size; y++) {
+    const v = y / size;
     for (let x = 0; x < size; x++) {
-      const gx = x >> 1;
-      const gy = y >> 1;
-      const n = deterministicNoise(gx, gy, 91) - 0.5;
-      const pebble = deterministicNoise(x, y, 131);
       const u = x / size;
 
-      // Packed lighter tire tracks & warmer dusty loose gravel center/edges
-      const rutL = Math.exp(-Math.pow((u - 0.30) / 0.10, 2));
-      const rutR = Math.exp(-Math.pow((u - 0.70) / 0.10, 2));
-      const rutBoost = (rutL + rutR) * 14;
-      const edgeDust = Math.max(0, 1 - Math.min(u, 1 - u) / 0.12) * 18;
-      const pebbleBump = pebble > 0.88 ? 16 : pebble < 0.08 ? -18 : 0;
+      // Multi-octave tileable organic soil mottling & subtle longitudinal sweep striations
+      const broadPatch = valueNoise2DPeriodic(u * 6, v * 6, 6, 6, 91) - 0.5;
+      const streak = valueNoise2DPeriodic(u * 26, v * 5, 26, 5, 107) - 0.5;
+      const grit = valueNoise2DPeriodic(u * 48, v * 48, 48, 48, 131) - 0.5;
+      const pebbleRoll = deterministicNoise(x, y, 163);
+      const fineSpeck = deterministicNoise(x >> 1, y >> 1, 181) - 0.5;
+
+      // Organic slightly wandering compacted tire tracks at ~u=0.28 and ~u=0.72
+      const wander = (valueNoise2DPeriodic(0.5, v * 3, 4, 3, 193) - 0.5) * 0.03;
+      const rutL = Math.exp(-Math.pow((u - (0.28 + wander)) / 0.115, 2));
+      const rutR = Math.exp(-Math.pow((u - (0.72 + wander)) / 0.115, 2));
+      const compactedTrack = Math.min(1, rutL + rutR);
+
+      // Loose sandy gravel collects gently along center spine & outer edges
+      const centerRidge = Math.exp(-Math.pow((u - (0.50 + wander * 0.6)) / 0.085, 2));
+      const edgeNoise = (valueNoise2DPeriodic(u * 8, v * 12, 8, 12, 211) - 0.5) * 0.04;
+      const edgeDist = Math.min(u, 1 - u) + edgeNoise;
+      const outerLoose = edgeDist < 0.15 ? smoothstep01(1 - edgeDist / 0.15) : 0;
+
+      const looseBlend = Math.min(1, outerLoose * 0.85 + centerRidge * 0.34);
+
+      // Fine gravel pebbles more pronounced in loose zones and edges
+      let pebbleShade = 0;
+      const pebbleFreq = 0.09 + looseBlend * 0.09;
+      if (pebbleRoll > 1 - pebbleFreq) {
+        pebbleShade = isTuscany ? 16 : 14;
+      } else if (pebbleRoll < pebbleFreq * 0.85) {
+        pebbleShade = isTuscany ? -18 : -17;
+      }
+
+      // Subtle paler sun-baked compaction on the tire lines, warmer mottled aggregate elsewhere
+      const trackLift = compactedTrack * (isTuscany ? 13 : 15);
+      const mottle = broadPatch * 18 + streak * 11 + grit * 13 + fineSpeck * 10 + pebbleShade;
+
+      // Slight dusty grass-edge darkening right at the outermost ~4% feather edge
+      const outerFeather = edgeDist < 0.045 ? smoothstep01(1 - edgeDist / 0.045) : 0;
+
+      const r =
+        baseR * (1 - looseBlend) + looseR * looseBlend + trackLift + mottle - outerFeather * 14;
+      const g =
+        baseG * (1 - looseBlend) + looseG * looseBlend + trackLift * 0.92 + mottle * 0.92 - outerFeather * 10;
+      const b =
+        baseB * (1 - looseBlend) + looseB * looseBlend + trackLift * 0.80 + mottle * 0.78 - outerFeather * 14;
 
       const idx = (y * size + x) * 4;
-      data[idx] = clampByte(206 + rutBoost - edgeDust * 0.4 + n * 20 + pebbleBump);
-      data[idx + 1] = clampByte(192 + rutBoost - edgeDust * 0.65 + n * 18 + pebbleBump);
-      data[idx + 2] = clampByte(162 + rutBoost - edgeDust * 0.95 + n * 16 + pebbleBump);
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
       data[idx + 3] = 255;
     }
   }
@@ -580,8 +893,27 @@ function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRout
   if (Array.isArray(course.sectors)) {
     for (let i = 0; i < course.sectors.length; i++) {
       const s = course.sectors[i];
-      if (Number.isFinite(s.startKm)) rawPins.push(s.startKm * 1000);
-      if (Number.isFinite(s.endKm)) rawPins.push(s.endKm * 1000);
+      const isOffTarmac = s.roadType === 'cobbles' || s.roadType === 'sterrato';
+      if (Number.isFinite(s.startKm)) {
+        const sm = s.startKm * 1000;
+        rawPins.push(sm);
+        if (isOffTarmac) {
+          rawPins.push(sm - SURFACE_TRANSITION_APPROACH_M);
+          rawPins.push(sm - SURFACE_TRANSITION_APPROACH_M * 0.5);
+          rawPins.push(sm - 4);
+          rawPins.push(sm + SURFACE_TRANSITION_SETTLE_M);
+        }
+      }
+      if (Number.isFinite(s.endKm)) {
+        const em = s.endKm * 1000;
+        rawPins.push(em);
+        if (isOffTarmac) {
+          rawPins.push(em - SURFACE_TRANSITION_SETTLE_M);
+          rawPins.push(em + 4);
+          rawPins.push(em + SURFACE_TRANSITION_APPROACH_M * 0.5);
+          rawPins.push(em + SURFACE_TRANSITION_APPROACH_M);
+        }
+      }
     }
   }
   rawPins.sort((a, b) => a - b);
@@ -637,129 +969,136 @@ function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRout
   return Float64Array.from(dists);
 }
 
+const ROAD_CROSS_U: readonly number[] = [0.0, 0.25, 0.5, 0.75, 1.0];
+const ROAD_CROSS_SIN: readonly number[] = [
+  0.0,
+  Math.sin(Math.PI * 0.25),
+  1.0,
+  Math.sin(Math.PI * 0.75),
+  0.0,
+];
+
 function buildRoadRibbonGeometry(
   spline: CourseSpline3D,
   course: CourseRoute,
   dists: Float64Array
 ): THREE.BufferGeometry {
   const n = dists.length;
-  const positions = new Float32Array(n * 2 * 3);
-  const normals = new Float32Array(n * 2 * 3);
-  const uvs = new Float32Array(n * 2 * 2);
+  const vertsPerRow = ROAD_CROSS_U.length; // 5 vertices across for true 3D domed crown
+  const quadsPerSeg = vertsPerRow - 1; // 4 quads = 24 indices per segment
+  const indicesPerSeg = quadsPerSeg * 6;
+
+  const positions = new Float32Array(n * vertsPerRow * 3);
+  const uvs = new Float32Array(n * vertsPerRow * 2);
 
   const frame = createRoadFrame3D();
+  const profile = createRoadProfileSample3D();
 
   for (let i = 0; i < n; i++) {
     const distM = dists[i];
     spline.sampleRoadFrame(distM, 0, frame);
+    sampleRoadProfileAtDistance(distM, course, profile);
 
-    const surfaceY = frame.position.y + ROAD_SURFACE_ELEV_M;
-    const lx = frame.position.x - frame.right.x * ROAD_HALF_WIDTH_METERS;
-    const ly = surfaceY;
-    const lz = frame.position.z - frame.right.z * ROAD_HALF_WIDTH_METERS;
-
-    const rx = frame.position.x + frame.right.x * ROAD_HALF_WIDTH_METERS;
-    const ry = surfaceY;
-    const rz = frame.position.z + frame.right.z * ROAD_HALF_WIDTH_METERS;
-
-    const baseV = i * 2;
-    const pIdx = baseV * 3;
-    positions[pIdx] = lx;
-    positions[pIdx + 1] = ly;
-    positions[pIdx + 2] = lz;
-    positions[pIdx + 3] = rx;
-    positions[pIdx + 4] = ry;
-    positions[pIdx + 5] = rz;
-
-    normals[pIdx] = frame.up.x;
-    normals[pIdx + 1] = frame.up.y;
-    normals[pIdx + 2] = frame.up.z;
-    normals[pIdx + 3] = frame.up.x;
-    normals[pIdx + 4] = frame.up.y;
-    normals[pIdx + 5] = frame.up.z;
-
+    const halfW = profile.halfWidthM;
+    const crownH = profile.crownHeightM;
+    const baseSurfaceY = frame.position.y + ROAD_SURFACE_ELEV_M;
     const vCoord = distM / ROAD_TILE_LENGTH_METERS;
-    const uvIdx = baseV * 2;
-    uvs[uvIdx] = 0;
-    uvs[uvIdx + 1] = vCoord;
-    uvs[uvIdx + 2] = 1;
-    uvs[uvIdx + 3] = vCoord;
+
+    for (let k = 0; k < vertsPerRow; k++) {
+      const u = ROAD_CROSS_U[k];
+      const lat = (u * 2 - 1) * halfW;
+      const crownY = ROAD_CROSS_SIN[k] * crownH;
+
+      const vIdx = i * vertsPerRow + k;
+      const pIdx = vIdx * 3;
+      positions[pIdx] = frame.position.x + frame.right.x * lat + frame.up.x * crownY;
+      positions[pIdx + 1] = baseSurfaceY + frame.up.y * crownY;
+      positions[pIdx + 2] = frame.position.z + frame.right.z * lat + frame.up.z * crownY;
+
+      const uvIdx = vIdx * 2;
+      uvs[uvIdx] = u;
+      uvs[uvIdx + 1] = vCoord;
+    }
   }
 
   const segCount = Math.max(0, n - 1);
-  const indices = new Uint32Array(segCount * 6);
+  const indices = new Uint32Array(segCount * indicesPerSeg);
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 
   let runStartIdx = 0;
   let runSurface =
     segCount > 0 ? resolveSurfaceIndex(0.5 * (dists[0] + dists[1]), course) : 0;
 
+  let out = 0;
   for (let i = 0; i < segCount; i++) {
     const midDist = 0.5 * (dists[i] + dists[i + 1]);
     const surface = resolveSurfaceIndex(midDist, course);
 
-    const a0 = i * 2;
-    const b0 = a0 + 1;
-    const a1 = a0 + 2;
-    const b1 = a0 + 3;
-
-    const idxOffset = i * 6;
-    // Counter-clockwise upward-facing triangles
-    indices[idxOffset] = a0;
-    indices[idxOffset + 1] = b0;
-    indices[idxOffset + 2] = b1;
-    indices[idxOffset + 3] = a0;
-    indices[idxOffset + 4] = b1;
-    indices[idxOffset + 5] = a1;
+    const row0 = i * vertsPerRow;
+    const row1 = (i + 1) * vertsPerRow;
+    for (let q = 0; q < quadsPerSeg; q++) {
+      const a0 = row0 + q;
+      const b0 = a0 + 1;
+      const a1 = row1 + q;
+      const b1 = a1 + 1;
+      // Counter-clockwise upward-facing triangles
+      indices[out++] = a0;
+      indices[out++] = b0;
+      indices[out++] = b1;
+      indices[out++] = a0;
+      indices[out++] = b1;
+      indices[out++] = a1;
+    }
 
     if (surface !== runSurface) {
-      geom.addGroup(runStartIdx * 6, (i - runStartIdx) * 6, runSurface);
+      geom.addGroup(
+        runStartIdx * indicesPerSeg,
+        (i - runStartIdx) * indicesPerSeg,
+        runSurface
+      );
       runStartIdx = i;
       runSurface = surface;
     }
   }
   if (segCount > 0) {
-    geom.addGroup(runStartIdx * 6, (segCount - runStartIdx) * 6, runSurface);
+    geom.addGroup(
+      runStartIdx * indicesPerSeg,
+      (segCount - runStartIdx) * indicesPerSeg,
+      runSurface
+    );
   }
 
   geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  geom.computeVertexNormals();
   geom.computeBoundingSphere();
   return geom;
 }
 
 /**
- * Builds wide 12.25m sloped grassy/gravel verge aprons on BOTH sides of the road (to +-16m),
- * sloping gently from road-edge height (+0.10m) down to -2.0m at the outer edge (16.0m)
- * so the road tucks seamlessly beneath the -1.6m carved terrain trench on crests and switchbacks.
+ * Builds wide sloped grassy/earth verge aprons on BOTH sides of the road (to +-16m),
+ * dynamically hugging the road's tapered edge width (3.75m tarmac, 3.55m dirt, 2.20m cobbles)
+ * with muddy/earthy gutter shading beside cobbles and dusty feathered shoulders beside dirt roads.
  */
 function buildVergeAndEmbankmentGeometry(
   spline: CourseSpline3D,
-  dists: Float64Array
+  course: CourseRoute,
+  dists: Float64Array,
+  isTuscanyDirt: boolean
 ): THREE.BufferGeometry {
   const n = dists.length;
   // 6 vertices per cross-section:
-  // Left apron (3): outer (-16.0m, -2.0m), mid (-7.0m, -0.34m), innerEdge (-3.75m, +0.10m)
-  // Right apron (3): innerEdge (+3.75m, +0.10m), mid (+7.0m, -0.34m), outer (+16.0m, -2.0m)
+  // Left apron (3): outer (-16.0m, -2.0m), mid (-midHalfW, -0.34m), innerEdge (-halfW, +0.10m)
+  // Right apron (3): innerEdge (+halfW, +0.10m), mid (+midHalfW, -0.34m), outer (+16.0m, -2.0m)
   const vertsPerRow = 6;
   const positions = new Float32Array(n * vertsPerRow * 3);
   const colors = new Float32Array(n * vertsPerRow * 3);
   const uvs = new Float32Array(n * vertsPerRow * 2);
 
-  const midHalfWidth = VERGE_MID_HALF_WIDTH_METERS; // 7.0m
-  const outerHalfWidth = VERGE_OUTER_HALF_WIDTH_METERS; // 16.0m (12.25m wide apron per side)
-  const innerEdgeY = VERGE_INNER_Y_OFFSET; // +0.10m (flush under tarmac curb, zero z-fighting)
+  const outerHalfWidth = VERGE_OUTER_HALF_WIDTH_METERS; // 16.0m
+  const innerEdgeY = VERGE_INNER_Y_OFFSET; // +0.10m (flush under road edge, zero z-fighting)
 
-  const offsets = [
-    -outerHalfWidth,
-    -midHalfWidth,
-    -ROAD_HALF_WIDTH_METERS,
-    ROAD_HALF_WIDTH_METERS,
-    midHalfWidth,
-    outerHalfWidth,
-  ];
   const yDrops = [
     VERGE_OUTER_Y_OFFSET,
     VERGE_MID_Y_OFFSET,
@@ -768,30 +1107,74 @@ function buildVergeAndEmbankmentGeometry(
     VERGE_MID_Y_OFFSET,
     VERGE_OUTER_Y_OFFSET,
   ];
-  // Clamped [0..1] U coordinates across the 12.25m apron (0 = gravel lip at tarmac, 1 = outer grass skirt)
+  // Clamped [0..1] U coordinates across the apron (0 = inner lip at road edge, 1 = outer grass skirt)
   const uCoords = [1.0, 0.265, 0.0, 0.0, 0.265, 1.0];
-  // Gentle grounding shading gradient from shoulder into the terrain seam
+  // Base grounding shading gradient from shoulder into terrain seam
   const shades = [0.84, 0.96, 1.0, 1.0, 0.96, 0.84];
 
+  // Muddy gutter tint beside narrow cobbles (rich damp earth/mud banks)
+  const cobbleInnerRGB: readonly [number, number, number] = [0.48, 0.42, 0.34];
+  const cobbleMidRGB: readonly [number, number, number] = [0.76, 0.72, 0.64];
+
+  // Dusty feathered shoulder tint beside dirt/sterrato roads
+  const dirtInnerRGB: readonly [number, number, number] = isTuscanyDirt
+    ? [1.15, 1.11, 1.01]
+    : [1.14, 0.98, 0.79];
+  const dirtMidRGB: readonly [number, number, number] = isTuscanyDirt
+    ? [1.04, 1.02, 0.97]
+    : [1.04, 0.97, 0.88];
+
   const frame = createRoadFrame3D();
+  const profile = createRoadProfileSample3D();
 
   for (let i = 0; i < n; i++) {
     const distM = dists[i];
     spline.sampleRoadFrame(distM, 0, frame);
+    sampleRoadProfileAtDistance(distM, course, profile);
     const vCoord = distM / VERGE_TILE_LENGTH_METERS;
+
+    const innerW = profile.halfWidthM;
+    const midW = Math.min(VERGE_MID_HALF_WIDTH_METERS, innerW + 3.25);
+    const cw = profile.cobbleWeight;
+    const dw = profile.dirtWeight;
+
+    const rowOffsets = [-outerHalfWidth, -midW, -innerW, innerW, midW, outerHalfWidth];
 
     for (let k = 0; k < vertsPerRow; k++) {
       const vIdx = i * vertsPerRow + k;
       const pIdx = vIdx * 3;
-      const lat = offsets[k];
+      const lat = rowOffsets[k];
       positions[pIdx] = frame.position.x + frame.right.x * lat;
       positions[pIdx + 1] = frame.position.y + yDrops[k];
       positions[pIdx + 2] = frame.position.z + frame.right.z * lat;
 
       const s = shades[k];
-      colors[pIdx] = s;
-      colors[pIdx + 1] = s;
-      colors[pIdx + 2] = s;
+      let cr = s;
+      let cg = s;
+      let cb = s;
+      const isInner = k === 2 || k === 3;
+      const isMid = k === 1 || k === 4;
+
+      if (cw > 0.001) {
+        const tRGB = isInner ? cobbleInnerRGB : isMid ? cobbleMidRGB : null;
+        if (tRGB) {
+          cr = cr * (1 - cw) + s * tRGB[0] * cw;
+          cg = cg * (1 - cw) + s * tRGB[1] * cw;
+          cb = cb * (1 - cw) + s * tRGB[2] * cw;
+        }
+      }
+      if (dw > 0.001) {
+        const dRGB = isInner ? dirtInnerRGB : isMid ? dirtMidRGB : null;
+        if (dRGB) {
+          cr = cr * (1 - dw) + s * dRGB[0] * dw;
+          cg = cg * (1 - dw) + s * dRGB[1] * dw;
+          cb = cb * (1 - dw) + s * dRGB[2] * dw;
+        }
+      }
+
+      colors[pIdx] = cr;
+      colors[pIdx + 1] = cg;
+      colors[pIdx + 2] = cb;
 
       const uvIdx = vIdx * 2;
       uvs[uvIdx] = uCoords[k];
@@ -902,6 +1285,7 @@ function collectCourseArchSpecs(course: CourseRoute): ArchSpec[] {
 function buildOverheadArchGroup(
   spec: ArchSpec,
   spline: CourseSpline3D,
+  course: CourseRoute,
   sharedPillarGeom: THREE.BoxGeometry,
   sharedCapGeom: THREE.BoxGeometry,
   sharedBannerGeom: THREE.BoxGeometry,
@@ -914,6 +1298,7 @@ function buildOverheadArchGroup(
   const group = new THREE.Group();
   const frame = createRoadFrame3D();
   spline.sampleRoadFrame(spec.distM, 0, frame);
+  const archProfile = sampleRoadProfileAtDistance(spec.distM, course);
 
   // Build plumb vertical basis aligned strictly perpendicular to road spline:
   // X = frame.right (horizontal across road), Y = worldUp (0,1,0), Z = -horizForward
@@ -1019,15 +1404,18 @@ function buildOverheadArchGroup(
   const roadBasis = new THREE.Matrix4().makeBasis(rRight, rUp, rBack);
 
   const stripMesh = new THREE.Mesh(sharedLineGeom, roadStripMat);
+  const widthScale = Math.max(0.55, Math.min(1.0, (archProfile.halfWidthM * 2 - 0.15) / (ROAD_WIDTH_METERS - 0.15)));
+  const stripLift = 0.03 + archProfile.crownHeightM;
   stripMesh.position.set(
-    frame.position.x + frame.up.x * 0.03,
-    frame.position.y + ROAD_SURFACE_ELEV_M + frame.up.y * 0.03,
-    frame.position.z + frame.up.z * 0.03
+    frame.position.x + frame.up.x * stripLift,
+    frame.position.y + ROAD_SURFACE_ELEV_M + frame.up.y * stripLift,
+    frame.position.z + frame.up.z * stripLift
   );
   // PlaneGeometry lies in XY facing +Z; rotate -90 deg around X in local road space so it lies in XZ facing +Y (road up)
   const localLayFlat = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
   roadBasis.multiply(localLayFlat);
   stripMesh.quaternion.setFromRotationMatrix(roadBasis);
+  stripMesh.scale.set(widthScale, 1, 1);
   group.add(stripMesh);
 
   void geometriesToDispose; // shared geometries disposed once by parent
@@ -1186,6 +1574,7 @@ export function buildCourseRoadMeshes(
   root.name = `course-road-${course.id}`;
 
   const scenery = resolveCourseSceneryConfig(course, themeOverride ?? course.theme);
+  const biomeId = scenery.preset.id;
   const landColorHex = scenery.preset.landColor || '#4d7c4a';
 
   const geometries: THREE.BufferGeometry[] = [];
@@ -1193,10 +1582,10 @@ export function buildCourseRoadMeshes(
   const textures: THREE.Texture[] = [];
   const archMarkers: ArchMarker3D[] = [];
 
-  // 1. Road Surface Textures & Materials (Tarmac, Cobbles, Sterrato)
+  // 1. Road Surface Textures & Materials (Tarmac, Cobbles, Biome-Adapted Sterrato)
   const tarmacTex = createTarmacTexture();
   const cobblesTex = createCobblesTexture();
-  const sterratoTex = createSterratoTexture();
+  const sterratoTex = createSterratoTexture(biomeId);
   textures.push(tarmacTex, cobblesTex, sterratoTex);
 
   const tarmacMat = new THREE.MeshLambertMaterial({
@@ -1227,7 +1616,7 @@ export function buildCourseRoadMeshes(
   roadMesh.frustumCulled = false;
   root.add(roadMesh);
 
-  // 2. Grassy/Gravel Verge Apron + Grounded Embankment Skirt
+  // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron + Grounded Embankment Skirt
   const vergeTex = createVergeTexture(landColorHex);
   textures.push(vergeTex);
   const vergeMat = new THREE.MeshLambertMaterial({
@@ -1236,7 +1625,12 @@ export function buildCourseRoadMeshes(
   });
   materials.push(vergeMat);
 
-  const vergeGeom = buildVergeAndEmbankmentGeometry(spline, roadDists);
+  const vergeGeom = buildVergeAndEmbankmentGeometry(
+    spline,
+    course,
+    roadDists,
+    biomeId === 'tuscany'
+  );
   geometries.push(vergeGeom);
   const vergeMesh = new THREE.Mesh(vergeGeom, vergeMat);
   vergeMesh.name = 'road-verge-apron';
@@ -1257,6 +1651,7 @@ export function buildCourseRoadMeshes(
     const archGroup = buildOverheadArchGroup(
       spec,
       spline,
+      course,
       sharedPillarGeom,
       sharedCapGeom,
       sharedBannerGeom,
