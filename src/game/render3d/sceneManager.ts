@@ -257,6 +257,7 @@ export class ThreeSceneRenderer {
   private lastRenderTimeMs = 0;
   private lastFrameState: Render3DFrameState | null = null;
   private readonly tmpFrameA: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpInitCamPos = new THREE.Vector3();
   private readonly cameraRigParams: CameraRig3DUpdateParams = {
     spline: null as unknown as CourseSpline3D,
     terrain: null,
@@ -568,11 +569,18 @@ export class ThreeSceneRenderer {
     const isCancelled = () => this.disposed || this.terrainBuildToken !== buildToken;
     const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
 
+    spline.sampleRoadFrame(0, 0, this.tmpFrameA);
+    this.tmpInitCamPos.set(
+      this.tmpFrameA.position.x,
+      this.tmpFrameA.position.y + 4.2,
+      this.tmpFrameA.position.z
+    );
+
     void nextTerrain
       .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled, {
         satelliteOverlayEnabled: this.satelliteOverlayEnabled,
         maxAnisotropy: maxAniso,
-        initialCameraPos: this.cameraRig.isInitialized() ? this.camera.position : null,
+        initialCameraPos: this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos,
         getCameraPos: () => (this.cameraRig.isInitialized() ? this.camera.position : null),
         onTextureUpdated: () => {
           if (isCancelled() || !this.cameraRig.isInitialized() || !this.renderer) return;
@@ -580,6 +588,7 @@ export class ThreeSceneRenderer {
           // Trigger an immediate refresh when paused (avoid duplicate renders during active 60fps loop)
           if (nowMs - this.lastRenderTimeMs > 48) {
             this.renderer.render(this.scene, this.camera);
+            this.renderOverlayHud();
           }
         },
       })
@@ -598,6 +607,9 @@ export class ThreeSceneRenderer {
         this.terrain.setSatelliteOverlayEnabled(this.satelliteOverlayEnabled);
         this.scene.add(this.terrain.root);
         this.terrainReady = true;
+        if (this.cameraRig.isInitialized()) {
+          this.terrain.updateVisibility(this.camera.position);
+        }
 
         // Remove temporary flat fallback ground plane once 3D terrain is live
         if (this.courseMeshes) {

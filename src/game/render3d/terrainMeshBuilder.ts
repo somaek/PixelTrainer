@@ -9,6 +9,8 @@ import { normalizeSceneryPresetId } from '../scenerySelector.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 import {
+  collectCorridorChunksWithWings,
+  computeExpandedTerrainBounds,
   DEM_CACHE_SCHEMA_VERSION,
   type DemFarGridSample,
   type DemNearChunkSample,
@@ -75,17 +77,15 @@ const SYNTHETIC_ULTRA_FAR_PAD_M = 40000;
 
 const NEAR_CHUNK_CULL_RADIUS_M = 4500;
 const NEAR_CHUNK_CULL_RADIUS_SQ = NEAR_CHUNK_CULL_RADIUS_M * NEAR_CHUNK_CULL_RADIUS_M;
-const NEAR_SAT_BAKE_RADIUS_M = NEAR_CHUNK_CULL_RADIUS_M + NEAR_CHUNK_SIZE_M;
-const NEAR_SAT_BAKE_RADIUS_SQ = NEAR_SAT_BAKE_RADIUS_M * NEAR_SAT_BAKE_RADIUS_M;
 
 const SAT_TINT_BLEND = 0.22;
 const CLIFF_SLOPE_DEG = 28.0;
 
-// Stylized ESRI satellite texture baker tuning
+// Progressive two-stage stylized ESRI satellite texture baker tuning
+const NEAR_SAT_ZOOM = 13;
 const NEAR_SAT_TEX_SIZE = 256;
-const FAR_SAT_TEX_SIZE_STD = 512;
-const FAR_SAT_TEX_SIZE_LARGE = 1024;
-const NEAR_SAT_BATCH_SIZE = 3;
+const FAR_SAT_TEX_SIZE = 1024;
+const NEAR_SAT_BATCH_SIZE = 4;
 const SAT_GAMMA_LIFT = 1.12;
 const SAT_SATURATION_BOOST = 1.22;
 const SAT_BIOME_TINT_BLEND = 0.15;
@@ -93,6 +93,8 @@ const GHOST_ROAD_ERASE_INNER_M = 6.2;
 const GHOST_ROAD_ERASE_OUTER_M = 13.0;
 const SAT_CLIFF_SLOPE_START_DEG = 30.0;
 const SAT_CLIFF_SLOPE_FULL_DEG = 48.0;
+const FAR_SAT_CLIFF_MAX_BLEND = 0.60;
+const NEAR_SAT_CLIFF_MAX_BLEND = 0.58;
 
 // Precomputed sRGB [0..255] -> lifted sRGB [0..1] LUT (avoids Math.pow inside texel loops)
 const GAMMA_LIFT_LUT = new Float32Array(256);
@@ -593,7 +595,7 @@ function yieldToMainThread(): Promise<void> {
   });
 }
 
-type SatelliteBakeState = 'idle' | 'baking' | 'ready' | 'failed';
+type SatelliteBakeState = 'idle' | 'overview' | 'baking' | 'ready' | 'failed';
 
 interface NearChunkRuntime {
   cx: number;
@@ -674,7 +676,7 @@ function buildGridIndices(cols: number, rows: number): Uint32Array {
  * - Tier 1: 480m x 480m corridor chunks at 20m spacing with hairpin-safe road-bed carving
  * - Tier 2: 12km-padded far vista heightfield (~260m spacing) + optional sea-level horizon water plane
  * - Tier 3: 42km-padded ultra-far mountain ring (~700m spacing, Z9/Z8 elevation-only, pure vertex colors)
- * - Optional asynchronous stylized ESRI World Imagery CanvasTexture overlay on Tiers 1 & 2
+ * - Progressive two-stage stylized ESRI World Imagery CanvasTexture overlay on Tiers 1 & 2
  * Exposes O(1) `sampleTerrainHeight(x, z)` and `sampleTerrainCover(x, z)` for Steps 4 & 5.
  */
 export class Terrain3D {
@@ -694,14 +696,22 @@ export class Terrain3D {
   private satelliteOverlayEnabled = true;
   private disposed = false;
 
-  // Async stylized satellite baker state
+  // Progressive two-stage stylized satellite baker state
   private bakeSessionToken = 0;
   private activeSpline: CourseSpline3D | null = null;
   private activeStylization: BiomeStylizationRgb | null = null;
   private activeSeed = 0;
-  private nearSatZoom = 13;
-  private satTilePool = new TileFetchPool(8);
-  private nearBakePumpRunning = false;
+  private nearSatZoom = NEAR_SAT_ZOOM;
+  private overviewSatZoom = 10;
+  private overviewApplied = false;
+  private satPipelineRunning = false;
+  private nearBakeSummaryLogged = false;
+  private satTilePool = new TileFetchPool({
+    maxConcurrent: 6,
+    timeoutMs: 6000,
+    maxRetries: 1,
+    retryDelayMs: 350,
+  });
   private lastCameraX = 0;
   private lastCameraZ = 0;
   private getCameraPos: (() => THREE.Vector3 | null) | null = null;
@@ -822,11 +832,11 @@ export class Terrain3D {
       this.buildHorizonWaterPlane(dataset.ultraFarGrid, safeSeaLevelY, palette.water);
     }
 
-    // 4. Kick off non-blocking stylized ESRI satellite texture baker prioritized around the live camera
+    // 4. Kick off sequential two-stage satellite texture pipeline (Z10/Z11 overview first -> Z13 all-chunk upgrade)
     this.activeSpline = spline;
     this.activeStylization = stylization;
     this.activeSeed = seed;
-    this.nearSatZoom = this.nearChunksList.length <= 28 && spline.totalDistanceM <= 20000 ? 14 : 13;
+    this.nearSatZoom = NEAR_SAT_ZOOM;
 
     const liveCam = this.getCameraPos?.();
     if (liveCam) {
@@ -835,9 +845,7 @@ export class Terrain3D {
     }
 
     if (spline.hasRealGeo && this.satelliteOverlayEnabled && typeof document !== 'undefined') {
-      const sessionToken = this.bakeSessionToken;
-      void this.pumpNearSatelliteBakeQueue(sessionToken);
-      void this.bakeFarVistaSatelliteTexture(sessionToken);
+      void this.runProgressiveSatellitePipeline(this.bakeSessionToken);
     }
 
     return true;
@@ -857,12 +865,8 @@ export class Terrain3D {
       this.applyMaterialTextureState(this.farVista.material, this.farVista.satTexture);
     }
     if (enabled && this.activeSpline?.hasRealGeo && typeof document !== 'undefined' && !this.disposed) {
-      const sessionToken = this.bakeSessionToken;
-      if (this.farVista && this.farVista.satState === 'idle') {
-        void this.bakeFarVistaSatelliteTexture(sessionToken);
-      }
-      if (!this.nearBakePumpRunning) {
-        void this.pumpNearSatelliteBakeQueue(sessionToken);
+      if (!this.satPipelineRunning && this.hasPendingSatelliteWork()) {
+        void this.runProgressiveSatellitePipeline(this.bakeSessionToken);
       }
     }
   }
@@ -908,7 +912,7 @@ export class Terrain3D {
 
   /**
    * Distance-culls Tier 1 near corridor chunks beyond 4500m from the camera to keep draw calls low,
-   * and triggers lazy satellite baking for newly approaching unbaked chunks (zero per-frame allocations).
+   * and ensures the progressive satellite baker resumes if work remains (zero per-frame allocations).
    */
   public updateVisibility(cameraPos: THREE.Vector3): void {
     const camX = cameraPos.x;
@@ -916,27 +920,27 @@ export class Terrain3D {
     this.lastCameraX = camX;
     this.lastCameraZ = camZ;
 
-    let hasNearbyUnbaked = false;
+    let hasPendingSat = !this.overviewApplied;
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
       const dx = chunk.centerX - camX;
       const dz = chunk.centerZ - camZ;
       const distSq = dx * dx + dz * dz;
       chunk.mesh.visible = distSq <= NEAR_CHUNK_CULL_RADIUS_SQ;
-      if (!hasNearbyUnbaked && chunk.satState === 'idle' && distSq <= NEAR_SAT_BAKE_RADIUS_SQ) {
-        hasNearbyUnbaked = true;
+      if (!hasPendingSat && (chunk.satState === 'idle' || chunk.satState === 'overview')) {
+        hasPendingSat = true;
       }
     }
 
     if (
-      hasNearbyUnbaked &&
-      !this.nearBakePumpRunning &&
+      hasPendingSat &&
+      !this.satPipelineRunning &&
       this.satelliteOverlayEnabled &&
       this.activeSpline?.hasRealGeo &&
       typeof document !== 'undefined' &&
       !this.disposed
     ) {
-      void this.pumpNearSatelliteBakeQueue(this.bakeSessionToken);
+      void this.runProgressiveSatellitePipeline(this.bakeSessionToken);
     }
   }
 
@@ -1059,7 +1063,9 @@ export class Terrain3D {
   private clearMeshes(): void {
     // Cancel any in-flight async ESRI tile fetches and texture bakes
     this.bakeSessionToken++;
-    this.nearBakePumpRunning = false;
+    this.satPipelineRunning = false;
+    this.overviewApplied = false;
+    this.nearBakeSummaryLogged = false;
     this.satTilePool.clear();
     this.activeSpline = null;
     this.activeStylization = null;
@@ -1107,11 +1113,200 @@ export class Terrain3D {
     return this.disposed || this.bakeSessionToken !== sessionToken;
   }
 
+  private hasPendingSatelliteWork(): boolean {
+    if (!this.overviewApplied && this.farVista && this.farVista.satState === 'idle') {
+      return true;
+    }
+    for (let i = 0; i < this.nearChunksList.length; i++) {
+      const s = this.nearChunksList[i].satState;
+      if (s === 'idle' || s === 'overview') return true;
+    }
+    return false;
+  }
+
+  private countReadyNearChunks(): number {
+    let count = 0;
+    for (let i = 0; i < this.nearChunksList.length; i++) {
+      if (this.nearChunksList[i].satState === 'ready') count++;
+    }
+    return count;
+  }
+
+  private logSatDiagnostics(stage: 'overview' | 'near-complete'): void {
+    if (typeof console === 'undefined') return;
+    const st = this.satTilePool.getStats();
+    console.info('[Terrain3D Sat]', {
+      stage,
+      tier2Applied: this.farVista?.satState === 'ready',
+      nearChunksTotal: this.nearChunksList.length,
+      nearChunksUpgraded: this.countReadyNearChunks(),
+      tilesLoaded: st.tilesLoaded,
+      tilesRetried: st.tilesRetried,
+      tilesFailed: st.tilesFailed,
+    });
+  }
+
+  private collectTileBoundsForRect(
+    spline: CourseSpline3D,
+    minX: number,
+    minZ: number,
+    maxX: number,
+    maxZ: number,
+    zoom: number
+  ): { minTx: number; maxTx: number; minTy: number; maxTy: number } {
+    const c00 = spline.localXZToLatLon(minX, minZ);
+    const c10 = spline.localXZToLatLon(maxX, minZ);
+    const c01 = spline.localXZToLatLon(minX, maxZ);
+    const c11 = spline.localXZToLatLon(maxX, maxZ);
+
+    const p00 = latLonToTilePixel(c00.lat, c00.lon, zoom);
+    const p10 = latLonToTilePixel(c10.lat, c10.lon, zoom);
+    const p01 = latLonToTilePixel(c01.lat, c01.lon, zoom);
+    const p11 = latLonToTilePixel(c11.lat, c11.lon, zoom);
+
+    return {
+      minTx: Math.min(p00.tx, p10.tx, p01.tx, p11.tx),
+      maxTx: Math.max(p00.tx, p10.tx, p01.tx, p11.tx),
+      minTy: Math.min(p00.ty, p10.ty, p01.ty, p11.ty),
+      maxTy: Math.max(p00.ty, p10.ty, p01.ty, p11.ty),
+    };
+  }
+
   /**
-   * Asynchronously fetches Z=10 or Z=11 ESRI tiles for the padded far vista bounds,
-   * runs the one-time retro stylization + cliff rock blend pass, and attaches a CanvasTexture.
+   * Coordinates Stage A (instant Z10/Z11 overview base across Tier 2 AND all Tier 1 previews)
+   * followed immediately by Stage B (camera-prioritized Z13 upgrades across EVERY Tier 1 chunk).
    */
-  private async bakeFarVistaSatelliteTexture(sessionToken: number): Promise<void> {
+  private async runProgressiveSatellitePipeline(sessionToken: number): Promise<void> {
+    if (this.satPipelineRunning) return;
+    const spline = this.activeSpline;
+    const stylization = this.activeStylization;
+    if (!spline || !spline.hasRealGeo || !stylization || typeof document === 'undefined') {
+      return;
+    }
+
+    this.satPipelineRunning = true;
+    try {
+      // Stage A: Overview base first (4-12 tiles) -> Tier 2 texture + immediate UV-mapped Tier 1 previews
+      if (!this.overviewApplied && this.farVista && this.farVista.satState === 'idle') {
+        await this.bakeFarVistaOverviewAndPreviewNearChunks(sessionToken);
+        if (this.isSessionStale(sessionToken)) return;
+        this.logSatDiagnostics('overview');
+      }
+
+      if (!this.satelliteOverlayEnabled || this.isSessionStale(sessionToken)) return;
+
+      // Stage B: Upgrade EVERY Tier 1 chunk along the course, prioritized dynamically by distance to camera
+      while (!this.isSessionStale(sessionToken) && this.satelliteOverlayEnabled) {
+        const liveCam = this.getCameraPos?.();
+        if (liveCam) {
+          this.lastCameraX = liveCam.x;
+          this.lastCameraZ = liveCam.z;
+        }
+
+        const candidates: Array<{ chunk: NearChunkRuntime; distSq: number }> = [];
+        const camX = this.lastCameraX;
+        const camZ = this.lastCameraZ;
+
+        for (let i = 0; i < this.nearChunksList.length; i++) {
+          const chunk = this.nearChunksList[i];
+          if (chunk.satState !== 'idle' && chunk.satState !== 'overview') continue;
+          const dx = chunk.centerX - camX;
+          const dz = chunk.centerZ - camZ;
+          candidates.push({ chunk, distSq: dx * dx + dz * dz });
+        }
+
+        if (candidates.length === 0) break;
+        candidates.sort((a, b) => a.distSq - b.distSq);
+
+        const batchCount = Math.min(NEAR_SAT_BATCH_SIZE, candidates.length);
+        const batch: NearChunkRuntime[] = [];
+        const requests: Array<{ key: string; url: string }> = [];
+        const zoom = this.nearSatZoom;
+
+        for (let i = 0; i < batchCount; i++) {
+          const chunk = candidates[i].chunk;
+          chunk.satState = 'baking';
+          batch.push(chunk);
+
+          const range = this.collectTileBoundsForRect(
+            spline,
+            chunk.originX,
+            chunk.originZ,
+            chunk.originX + NEAR_CHUNK_SIZE_M,
+            chunk.originZ + NEAR_CHUNK_SIZE_M,
+            zoom
+          );
+          for (let tx = range.minTx; tx <= range.maxTx; tx++) {
+            for (let ty = range.minTy; ty <= range.maxTy; ty++) {
+              requests.push({
+                key: `sat:${zoom}/${tx}/${ty}`,
+                url: esriSatelliteUrl(zoom, tx, ty),
+              });
+            }
+          }
+        }
+
+        await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
+        if (this.isSessionStale(sessionToken)) return;
+
+        let attachedAny = false;
+        for (let i = 0; i < batch.length; i++) {
+          if (this.isSessionStale(sessionToken)) return;
+          const chunk = batch[i];
+          const tex = this.bakeNearChunkSatelliteTexture(
+            chunk,
+            zoom,
+            this.overviewSatZoom,
+            spline,
+            stylization,
+            this.activeSeed
+          );
+          if (this.isSessionStale(sessionToken)) {
+            tex?.dispose();
+            return;
+          }
+          if (tex) {
+            const prevTex = chunk.satTexture;
+            chunk.satTexture = tex;
+            chunk.satState = 'ready';
+            this.applyMaterialTextureState(chunk.material, tex);
+            if (prevTex && prevTex !== tex) {
+              prevTex.dispose();
+            }
+            attachedAny = true;
+          } else {
+            chunk.satState = 'failed';
+            if (!chunk.satTexture) {
+              this.applyMaterialTextureState(chunk.material, null);
+            }
+          }
+          await yieldToMainThread();
+        }
+
+        if (attachedAny && !this.isSessionStale(sessionToken)) {
+          this.onTextureUpdated?.();
+        }
+      }
+
+      if (
+        !this.isSessionStale(sessionToken) &&
+        !this.nearBakeSummaryLogged &&
+        !this.hasPendingSatelliteWork()
+      ) {
+        this.nearBakeSummaryLogged = true;
+        this.logSatDiagnostics('near-complete');
+      }
+    } finally {
+      this.satPipelineRunning = false;
+    }
+  }
+
+  /**
+   * Stage A: Fetches Z=10 or Z=11 ESRI tiles for the full Tier 2 vista bounds (4-12 tiles),
+   * bakes a 1024x1024 CanvasTexture onto Tier 2, and immediately clones/UV-crops previews onto every
+   * Tier 1 chunk so zero bare vertex-colored holes appear while Z13 detail streams in.
+   */
+  private async bakeFarVistaOverviewAndPreviewNearChunks(sessionToken: number): Promise<void> {
     const fv = this.farVista;
     const spline = this.activeSpline;
     const stylization = this.activeStylization;
@@ -1126,38 +1321,32 @@ export class Terrain3D {
     const maxX = fv.minX + spanX;
     const maxZ = fv.minZ + spanZ;
 
-    const nw = spline.localXZToLatLon(fv.minX, fv.minZ);
-    const se = spline.localXZToLatLon(maxX, maxZ);
-
-    // Choose Z=11 when compact (<= 25 tiles), else Z=10 (or Z=9 on ultra-long 250km stages)
-    let zoom = 11;
+    // Choose Z=11 when compact (<= 12 tiles), else Z=10 (or Z=9 on mega 250km stages)
+    let zoom = 10;
+    let tileRange = this.collectTileBoundsForRect(spline, fv.minX, fv.minZ, maxX, maxZ, 10);
     for (const candidate of [11, 10, 9]) {
-      const t0 = latLonToTilePixel(nw.lat, nw.lon, candidate);
-      const t1 = latLonToTilePixel(se.lat, se.lon, candidate);
-      const tilesW = Math.abs(t1.tx - t0.tx) + 1;
-      const tilesH = Math.abs(t1.ty - t0.ty) + 1;
+      const r = this.collectTileBoundsForRect(spline, fv.minX, fv.minZ, maxX, maxZ, candidate);
+      const tilesW = r.maxTx - r.minTx + 1;
+      const tilesH = r.maxTy - r.minTy + 1;
       zoom = candidate;
-      const limit = candidate === 11 ? 25 : 64;
+      tileRange = r;
+      const limit = candidate === 11 ? 12 : 64;
       if (tilesW <= 12 && tilesH <= 12 && tilesW * tilesH <= limit) {
         break;
       }
     }
 
-    const t0 = latLonToTilePixel(nw.lat, nw.lon, zoom);
-    const t1 = latLonToTilePixel(se.lat, se.lon, zoom);
-    const minTx = Math.min(t0.tx, t1.tx);
-    const maxTx = Math.max(t0.tx, t1.tx);
-    const minTy = Math.min(t0.ty, t1.ty);
-    const maxTy = Math.max(t0.ty, t1.ty);
+    this.overviewSatZoom = zoom;
 
-    if (maxTx - minTx > 14 || maxTy - minTy > 14) {
+    if (tileRange.maxTx - tileRange.minTx > 14 || tileRange.maxTy - tileRange.minTy > 14) {
       fv.satState = 'failed';
+      this.overviewApplied = true;
       return;
     }
 
     const requests: Array<{ key: string; url: string }> = [];
-    for (let tx = minTx; tx <= maxTx; tx++) {
-      for (let ty = minTy; ty <= maxTy; ty++) {
+    for (let tx = tileRange.minTx; tx <= tileRange.maxTx; tx++) {
+      for (let ty = tileRange.minTy; ty <= tileRange.maxTy; ty++) {
         requests.push({
           key: `sat:${zoom}/${tx}/${ty}`,
           url: esriSatelliteUrl(zoom, tx, ty),
@@ -1168,13 +1357,14 @@ export class Terrain3D {
     await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
     if (this.isSessionStale(sessionToken)) return;
 
-    const texSize = Math.max(spanX, spanZ) > 38000 ? FAR_SAT_TEX_SIZE_LARGE : FAR_SAT_TEX_SIZE_STD;
+    const texSize = FAR_SAT_TEX_SIZE;
     const canvas = document.createElement('canvas');
     canvas.width = texSize;
     canvas.height = texSize;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       fv.satState = 'failed';
+      this.overviewApplied = true;
       return;
     }
 
@@ -1230,14 +1420,14 @@ export class Terrain3D {
           b = stylization.coverSrgb[cover * 3 + 2];
         }
 
-        // Steep-slope cliff blending (> 30 deg)
+        // Steep-slope cliff blending (> 30 deg), capped ~60% so mountain faces keep satellite ridge texture
         const slopeDeg = sampleGridBilinear(fv.slopesDeg, fv.cols, fv.rows, uFrac, vFrac);
         if (slopeDeg > SAT_CLIFF_SLOPE_START_DEG) {
           const cliffT =
             smoothstep01(
               (slopeDeg - SAT_CLIFF_SLOPE_START_DEG) /
                 (SAT_CLIFF_SLOPE_FULL_DEG - SAT_CLIFF_SLOPE_START_DEG)
-            ) * 0.82;
+            ) * FAR_SAT_CLIFF_MAX_BLEND;
           const rockGrain = 0.94 + hash2D(px, py, seed + 1451) * 0.12;
           const cr = clamp(stylization.rockR * rockGrain, 0, 1);
           const cg = clamp(stylization.rockG * rockGrain, 0, 1);
@@ -1258,148 +1448,80 @@ export class Terrain3D {
     if (this.isSessionStale(sessionToken)) return;
     if (validHits === 0) {
       fv.satState = 'failed';
+      this.overviewApplied = true;
       return;
     }
 
     ctx.putImageData(imgData, 0, 0);
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.generateMipmaps = true;
-    applyTerrainTextureFiltering(tex, this.stylePreset, this.maxAnisotropy);
+    const farTex = new THREE.CanvasTexture(canvas);
+    farTex.colorSpace = THREE.SRGBColorSpace;
+    farTex.wrapS = THREE.ClampToEdgeWrapping;
+    farTex.wrapT = THREE.ClampToEdgeWrapping;
+    farTex.generateMipmaps = true;
+    applyTerrainTextureFiltering(farTex, this.stylePreset, this.maxAnisotropy);
 
     if (this.isSessionStale(sessionToken)) {
-      tex.dispose();
+      farTex.dispose();
       return;
     }
 
-    fv.satTexture = tex;
+    fv.satTexture = farTex;
     fv.satState = 'ready';
-    this.applyMaterialTextureState(fv.material, tex);
+    this.applyMaterialTextureState(fv.material, farTex);
+
+    // Immediately drape UV-cropped previews from farTex across every idle Tier 1 chunk
+    const invSpanX = 1 / Math.max(1, spanX);
+    const invSpanZ = 1 / Math.max(1, spanZ);
+    const repeatU = NEAR_CHUNK_SIZE_M * invSpanX;
+    const repeatV = NEAR_CHUNK_SIZE_M * invSpanZ;
+
+    for (let i = 0; i < this.nearChunksList.length; i++) {
+      const chunk = this.nearChunksList[i];
+      if (chunk.satState !== 'idle') continue;
+      if (
+        chunk.originX < fv.minX ||
+        chunk.originX + NEAR_CHUNK_SIZE_M > maxX ||
+        chunk.originZ < fv.minZ ||
+        chunk.originZ + NEAR_CHUNK_SIZE_M > maxZ
+      ) {
+        continue;
+      }
+
+      const previewTex = farTex.clone() as THREE.CanvasTexture;
+      previewTex.colorSpace = THREE.SRGBColorSpace;
+      previewTex.wrapS = THREE.ClampToEdgeWrapping;
+      previewTex.wrapT = THREE.ClampToEdgeWrapping;
+      previewTex.repeat.set(repeatU, repeatV);
+      previewTex.offset.set(
+        (chunk.originX - fv.minX) * invSpanX,
+        1 - (chunk.originZ + NEAR_CHUNK_SIZE_M - fv.minZ) * invSpanZ
+      );
+      applyTerrainTextureFiltering(previewTex, this.stylePreset, this.maxAnisotropy);
+
+      const prevTex = chunk.satTexture;
+      chunk.satTexture = previewTex;
+      chunk.satState = 'overview';
+      this.applyMaterialTextureState(chunk.material, previewTex);
+      if (prevTex && prevTex !== previewTex) {
+        prevTex.dispose();
+      }
+    }
+
+    this.overviewApplied = true;
     this.onTextureUpdated?.();
   }
 
   /**
-   * Lazy-bakes stylized ESRI satellite textures for Tier 1 near chunks in bounded batches,
-   * always prioritizing chunks closest to the current camera so nearby scenery pops in quickly
-   * without flooding tile requests on long stages.
-   */
-  private async pumpNearSatelliteBakeQueue(sessionToken: number): Promise<void> {
-    if (this.nearBakePumpRunning) return;
-    const spline = this.activeSpline;
-    const stylization = this.activeStylization;
-    if (!spline || !spline.hasRealGeo || !stylization || typeof document === 'undefined') {
-      return;
-    }
-
-    this.nearBakePumpRunning = true;
-    try {
-      while (!this.isSessionStale(sessionToken) && this.satelliteOverlayEnabled) {
-        // Refresh live camera position before every batch so hillsides beside the riders always bake first
-        const liveCam = this.getCameraPos?.();
-        if (liveCam) {
-          this.lastCameraX = liveCam.x;
-          this.lastCameraZ = liveCam.z;
-        }
-
-        // Pick up to NEAR_SAT_BATCH_SIZE unbaked chunks closest to the camera within bake radius
-        const candidates: Array<{ chunk: NearChunkRuntime; distSq: number }> = [];
-        const camX = this.lastCameraX;
-        const camZ = this.lastCameraZ;
-
-        for (let i = 0; i < this.nearChunksList.length; i++) {
-          const chunk = this.nearChunksList[i];
-          if (chunk.satState !== 'idle') continue;
-          const dx = chunk.centerX - camX;
-          const dz = chunk.centerZ - camZ;
-          const distSq = dx * dx + dz * dz;
-          if (distSq <= NEAR_SAT_BAKE_RADIUS_SQ) {
-            candidates.push({ chunk, distSq });
-          }
-        }
-
-        if (candidates.length === 0) break;
-        candidates.sort((a, b) => a.distSq - b.distSq);
-        const batchCount = Math.min(NEAR_SAT_BATCH_SIZE, candidates.length);
-        const batch: NearChunkRuntime[] = [];
-        const requests: Array<{ key: string; url: string }> = [];
-        const zoom = this.nearSatZoom;
-
-        for (let i = 0; i < batchCount; i++) {
-          const chunk = candidates[i].chunk;
-          chunk.satState = 'baking';
-          batch.push(chunk);
-
-          const nw = spline.localXZToLatLon(chunk.originX, chunk.originZ);
-          const se = spline.localXZToLatLon(
-            chunk.originX + NEAR_CHUNK_SIZE_M,
-            chunk.originZ + NEAR_CHUNK_SIZE_M
-          );
-          const t0 = latLonToTilePixel(nw.lat, nw.lon, zoom);
-          const t1 = latLonToTilePixel(se.lat, se.lon, zoom);
-          const minTx = Math.min(t0.tx, t1.tx);
-          const maxTx = Math.max(t0.tx, t1.tx);
-          const minTy = Math.min(t0.ty, t1.ty);
-          const maxTy = Math.max(t0.ty, t1.ty);
-
-          for (let tx = minTx; tx <= maxTx; tx++) {
-            for (let ty = minTy; ty <= maxTy; ty++) {
-              requests.push({
-                key: `sat:${zoom}/${tx}/${ty}`,
-                url: esriSatelliteUrl(zoom, tx, ty),
-              });
-            }
-          }
-        }
-
-        await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
-        if (this.isSessionStale(sessionToken)) return;
-
-        let attachedAny = false;
-        for (let i = 0; i < batch.length; i++) {
-          if (this.isSessionStale(sessionToken)) return;
-          const chunk = batch[i];
-          const tex = this.bakeNearChunkSatelliteTexture(
-            chunk,
-            zoom,
-            spline,
-            stylization,
-            this.activeSeed
-          );
-          if (this.isSessionStale(sessionToken)) {
-            tex?.dispose();
-            return;
-          }
-          if (tex) {
-            chunk.satTexture = tex;
-            chunk.satState = 'ready';
-            this.applyMaterialTextureState(chunk.material, tex);
-            attachedAny = true;
-          } else {
-            chunk.satState = 'failed';
-          }
-          await yieldToMainThread();
-        }
-
-        if (attachedAny && !this.isSessionStale(sessionToken)) {
-          this.onTextureUpdated?.();
-        }
-      }
-    } finally {
-      this.nearBakePumpRunning = false;
-    }
-  }
-
-  /**
-   * Bakes one 256x256 stylized ESRI satellite texture for a 480m x 480m Tier 1 near chunk:
+   * Stage B: Bakes one 256x256 stylized ESRI satellite texture for a 480m x 480m Tier 1 near chunk:
+   * - Samples Z=13 primary tile with seamless Stage A Z10/Z11 per-pixel fallback if a Z13 tile fails
    * - Gamma lift (~1.12), saturation boost (~22%), and 15% biome mid-tone tint
-   * - Steep-slope cliff blending (> 30 deg) into biome cliff/rock tone
+   * - Steep-slope cliff blending (> 30 deg) capped at ~58% so valley walls preserve satellite texture
    * - Ghost-road eraser within 13m of the road centerline into clean biome roadside grass/gravel + noise
    */
   private bakeNearChunkSatelliteTexture(
     chunk: NearChunkRuntime,
-    zoom: number,
+    primaryZoom: number,
+    fallbackZoom: number,
     spline: CourseSpline3D,
     stylization: BiomeStylizationRgb,
     seed: number
@@ -1425,8 +1547,18 @@ export class Terrain3D {
         const uFrac = px / (texSize - 1);
         const wx = chunk.originX + uFrac * NEAR_CHUNK_SIZE_M;
         const { lat, lon } = spline.localXZToLatLon(wx, wz);
-        const tp = latLonToTilePixel(lat, lon, zoom);
-        const tilePixels = this.satTilePool.get(`sat:${zoom}/${tp.tx}/${tp.ty}`);
+
+        const tpPrimary = latLonToTilePixel(lat, lon, primaryZoom);
+        let tilePixels = this.satTilePool.get(`sat:${primaryZoom}/${tpPrimary.tx}/${tpPrimary.ty}`);
+        let samplePx = tpPrimary.px;
+        let samplePy = tpPrimary.py;
+
+        if (!tilePixels && fallbackZoom !== primaryZoom) {
+          const tpFallback = latLonToTilePixel(lat, lon, fallbackZoom);
+          tilePixels = this.satTilePool.get(`sat:${fallbackZoom}/${tpFallback.tx}/${tpFallback.ty}`);
+          samplePx = tpFallback.px;
+          samplePy = tpFallback.py;
+        }
 
         let r: number;
         let g: number;
@@ -1434,7 +1566,7 @@ export class Terrain3D {
 
         if (tilePixels) {
           validHits++;
-          sampleRgbBilinear(tilePixels, tp.px, tp.py, rgbSample);
+          sampleRgbBilinear(tilePixels, samplePx, samplePy, rgbSample);
           r = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[0]), 0, 255)];
           g = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[1]), 0, 255)];
           b = GAMMA_LIFT_LUT[clamp(Math.round(rgbSample[2]), 0, 255)];
@@ -1457,14 +1589,14 @@ export class Terrain3D {
           b = stylization.coverSrgb[cover * 3 + 2];
         }
 
-        // Steep-slope cliff blending (> 30 deg)
+        // Steep-slope cliff blending (> 30 deg), capped ~58% so sheer Alpine valley walls keep ridge texture
         const slopeDeg = sampleGridBilinear(chunk.slopesDeg, NEAR_GRID_DIM, NEAR_GRID_DIM, uFrac, vFrac);
         if (slopeDeg > SAT_CLIFF_SLOPE_START_DEG) {
           const cliffT =
             smoothstep01(
               (slopeDeg - SAT_CLIFF_SLOPE_START_DEG) /
                 (SAT_CLIFF_SLOPE_FULL_DEG - SAT_CLIFF_SLOPE_START_DEG)
-            ) * 0.85;
+            ) * NEAR_SAT_CLIFF_MAX_BLEND;
           const rockGrain = 0.93 + hash2D(Math.floor(wx * 0.5), Math.floor(wz * 0.5), seed + 1607) * 0.14;
           const cr = clamp(stylization.rockR * rockGrain, 0, 1);
           const cg = clamp(stylization.rockG * rockGrain, 0, 1);
@@ -1541,7 +1673,7 @@ export class Terrain3D {
     palette: BiomeTerrainPalette,
     seed: number
   ): DemTerrainDataset {
-    const chunkCoords = spline.collectCorridorChunks(NEAR_CHUNK_SIZE_M, NEAR_CORRIDOR_HALF_WIDTH_M);
+    const chunkCoords = collectCorridorChunksWithWings(spline, NEAR_CHUNK_SIZE_M, NEAR_CORRIDOR_HALF_WIDTH_M);
     const nearChunks: DemNearChunkSample[] = [];
     const chunkVerts = NEAR_GRID_DIM * NEAR_GRID_DIM;
 
@@ -1560,7 +1692,7 @@ export class Terrain3D {
       nearChunks.push({ cx, cz, elevationsM: elevs, rgb: null });
     }
 
-    const bounds = spline.getWorldBounds();
+    const bounds = computeExpandedTerrainBounds(spline, chunkCoords, NEAR_CHUNK_SIZE_M);
     const farMinX = Math.floor((bounds.minX - FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
     const farMaxX = Math.ceil((bounds.maxX + FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
     const farMinZ = Math.floor((bounds.minZ - FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;

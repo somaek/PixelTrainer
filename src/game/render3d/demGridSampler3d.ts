@@ -7,8 +7,8 @@ import type { CourseRoute } from '../types.ts';
 import { appHeavyStorage } from '../appStorage.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 
-export const DEM_CACHE_SCHEMA_VERSION = 2;
-const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v2:';
+export const DEM_CACHE_SCHEMA_VERSION = 3;
+const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v3:';
 
 export const NEAR_CHUNK_SIZE_M = 480;
 export const NEAR_VERTEX_STEP_M = 20;
@@ -222,7 +222,31 @@ function sampleTerrariumBilinear(data: Uint8ClampedArray, px: number, py: number
   return valid > 0 ? sum / valid : NaN;
 }
 
-function fetchTilePixels(url: string): Promise<Uint8ClampedArray | null> {
+export interface TileFetchPoolOptions {
+  maxConcurrent?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
+  fetcher?: (url: string, timeoutMs: number) => Promise<Uint8ClampedArray | null>;
+}
+
+export interface TileFetchStats {
+  tilesLoaded: number;
+  tilesRetried: number;
+  tilesFailed: number;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    globalThis.setTimeout(resolve, ms);
+  });
+}
+
+function fetchTilePixels(
+  url: string,
+  timeoutMs = TILE_FETCH_TIMEOUT_MS
+): Promise<Uint8ClampedArray | null> {
   if (typeof Image === 'undefined' || typeof document === 'undefined') {
     return Promise.resolve(null);
   }
@@ -234,15 +258,15 @@ function fetchTilePixels(url: string): Promise<Uint8ClampedArray | null> {
     const finish = (pixels: Uint8ClampedArray | null) => {
       if (settled) return;
       settled = true;
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
       resolve(pixels);
     };
 
-    const timer = window.setTimeout(() => {
+    const timer = globalThis.setTimeout(() => {
       img.onload = null;
       img.onerror = null;
       finish(null);
-    }, TILE_FETCH_TIMEOUT_MS);
+    }, timeoutMs);
 
     img.onload = () => {
       try {
@@ -268,15 +292,36 @@ function fetchTilePixels(url: string): Promise<Uint8ClampedArray | null> {
 }
 
 /**
- * Per-run deduplicated tile fetcher with bounded concurrency.
+ * Per-run deduplicated tile fetcher with bounded concurrency, automatic retry, and fetch diagnostics.
  */
 export class TileFetchPool {
   private readonly cache = new Map<string, Uint8ClampedArray | null>();
   private readonly inflight = new Map<string, Promise<Uint8ClampedArray | null>>();
   private readonly maxConcurrent: number;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly retryDelayMs: number;
+  private readonly fetcher: (url: string, timeoutMs: number) => Promise<Uint8ClampedArray | null>;
+  private readonly stats: TileFetchStats = {
+    tilesLoaded: 0,
+    tilesRetried: 0,
+    tilesFailed: 0,
+  };
 
-  constructor(maxConcurrent = MAX_CONCURRENT_TILES) {
-    this.maxConcurrent = Math.max(1, maxConcurrent);
+  constructor(maxConcurrentOrOptions: number | TileFetchPoolOptions = MAX_CONCURRENT_TILES) {
+    if (typeof maxConcurrentOrOptions === 'number') {
+      this.maxConcurrent = Math.max(1, maxConcurrentOrOptions);
+      this.timeoutMs = TILE_FETCH_TIMEOUT_MS;
+      this.maxRetries = 0;
+      this.retryDelayMs = 350;
+      this.fetcher = fetchTilePixels;
+    } else {
+      this.maxConcurrent = Math.max(1, maxConcurrentOrOptions.maxConcurrent ?? MAX_CONCURRENT_TILES);
+      this.timeoutMs = Math.max(250, maxConcurrentOrOptions.timeoutMs ?? TILE_FETCH_TIMEOUT_MS);
+      this.maxRetries = Math.max(0, maxConcurrentOrOptions.maxRetries ?? 0);
+      this.retryDelayMs = Math.max(0, maxConcurrentOrOptions.retryDelayMs ?? 350);
+      this.fetcher = maxConcurrentOrOptions.fetcher ?? fetchTilePixels;
+    }
   }
 
   public async fetchAll(
@@ -284,41 +329,82 @@ export class TileFetchPool {
     isCancelled?: () => boolean
   ): Promise<void> {
     const unique: Array<{ key: string; url: string }> = [];
+    const waitPromises: Array<Promise<Uint8ClampedArray | null>> = [];
     const seen = new Set<string>();
     for (let i = 0; i < requests.length; i++) {
       const req = requests[i];
       if (seen.has(req.key) || this.cache.has(req.key)) continue;
       seen.add(req.key);
-      unique.push(req);
+      const existing = this.inflight.get(req.key);
+      if (existing) {
+        waitPromises.push(existing);
+      } else {
+        unique.push(req);
+      }
     }
-    if (unique.length === 0) return;
+    if (unique.length === 0 && waitPromises.length === 0) return;
 
-    let cursor = 0;
-    const workerCount = Math.min(this.maxConcurrent, unique.length);
-    const workers: Array<Promise<void>> = [];
+    const runSingle = (req: { key: string; url: string }): Promise<Uint8ClampedArray | null> => {
+      const existing = this.inflight.get(req.key);
+      if (existing) return existing;
 
-    for (let w = 0; w < workerCount; w++) {
-      workers.push(
-        (async () => {
-          while (cursor < unique.length) {
-            if (isCancelled?.()) return;
-            const req = unique[cursor++];
-            let p = this.inflight.get(req.key);
-            if (!p) {
-              p = fetchTilePixels(req.url).then((pixels) => {
-                this.cache.set(req.key, pixels);
-                this.inflight.delete(req.key);
-                return pixels;
-              });
-              this.inflight.set(req.key, p);
+      const p = (async () => {
+        try {
+          let pixels = await this.fetcher(req.url, this.timeoutMs);
+          for (let attempt = 0; pixels === null && attempt < this.maxRetries; attempt++) {
+            if (isCancelled?.()) return null;
+            this.stats.tilesRetried++;
+            if (this.retryDelayMs > 0) {
+              await sleepMs(this.retryDelayMs);
+              if (isCancelled?.()) return null;
             }
-            await p;
+            pixels = await this.fetcher(req.url, this.timeoutMs);
           }
-        })()
-      );
+          if (isCancelled?.()) return null;
+          this.cache.set(req.key, pixels);
+          if (pixels !== null) {
+            this.stats.tilesLoaded++;
+          } else {
+            this.stats.tilesFailed++;
+          }
+          return pixels;
+        } catch {
+          if (!isCancelled?.()) {
+            this.cache.set(req.key, null);
+            this.stats.tilesFailed++;
+          }
+          return null;
+        } finally {
+          this.inflight.delete(req.key);
+        }
+      })();
+
+      this.inflight.set(req.key, p);
+      return p;
+    };
+
+    if (unique.length > 0) {
+      let cursor = 0;
+      const workerCount = Math.min(this.maxConcurrent, unique.length);
+      const workers: Array<Promise<void>> = [];
+
+      for (let w = 0; w < workerCount; w++) {
+        workers.push(
+          (async () => {
+            while (cursor < unique.length) {
+              if (isCancelled?.()) return;
+              const req = unique[cursor++];
+              await runSingle(req);
+            }
+          })()
+        );
+      }
+      await Promise.all(workers);
     }
 
-    await Promise.all(workers);
+    if (waitPromises.length > 0 && !isCancelled?.()) {
+      await Promise.all(waitPromises);
+    }
   }
 
   public has(key: string): boolean {
@@ -329,9 +415,20 @@ export class TileFetchPool {
     return this.cache.get(key) ?? null;
   }
 
+  public getStats(): TileFetchStats {
+    return {
+      tilesLoaded: this.stats.tilesLoaded,
+      tilesRetried: this.stats.tilesRetried,
+      tilesFailed: this.stats.tilesFailed,
+    };
+  }
+
   public clear(): void {
     this.cache.clear();
     this.inflight.clear();
+    this.stats.tilesLoaded = 0;
+    this.stats.tilesRetried = 0;
+    this.stats.tilesFailed = 0;
   }
 }
 
@@ -589,6 +686,186 @@ function saveCachedDemDataset(
   }
 }
 
+function addChunksAroundPoint(
+  rx: number,
+  rz: number,
+  chunkSizeM: number,
+  padChunks: number,
+  maxDistSq: number,
+  chunkSet: Set<number>,
+  out: Array<{ cx: number; cz: number }>
+): void {
+  const baseCx = Math.floor(rx / chunkSizeM);
+  const baseCz = Math.floor(rz / chunkSizeM);
+  for (let dx = -padChunks; dx <= padChunks; dx++) {
+    for (let dz = -padChunks; dz <= padChunks; dz++) {
+      const cx = baseCx + dx;
+      const cz = baseCz + dz;
+      const key = (cx + 131072) * 262144 + (cz + 131072);
+      if (chunkSet.has(key)) continue;
+
+      const minX = cx * chunkSizeM;
+      const maxX = minX + chunkSizeM;
+      const minZ = cz * chunkSizeM;
+      const maxZ = minZ + chunkSizeM;
+      const nearX = Math.max(minX, Math.min(rx, maxX));
+      const nearZ = Math.max(minZ, Math.min(rz, maxZ));
+      const dSq = (rx - nearX) * (rx - nearX) + (rz - nearZ) * (rz - nearZ);
+      if (dSq <= maxDistSq) {
+        chunkSet.add(key);
+        out.push({ cx, cz });
+      }
+    }
+  }
+}
+
+/**
+ * Extends `spline.collectCorridorChunks` across the full neutralized lead-in wing (plus 400m behind KM 0
+ * for chase/rear camera angles) and lead-out wing (plus 400m past Finish) so terrain & satellite tiles
+ * have zero uncovered wing seams.
+ */
+export function collectCorridorChunksWithWings(
+  spline: CourseSpline3D,
+  chunkSizeM = NEAR_CHUNK_SIZE_M,
+  corridorHalfWidthM = NEAR_CORRIDOR_HALF_WIDTH_M
+): Array<{ cx: number; cz: number }> {
+  const result = spline.collectCorridorChunks(chunkSizeM, corridorHalfWidthM);
+  const chunkSet = new Set<number>();
+  for (let i = 0; i < result.length; i++) {
+    const c = result[i];
+    chunkSet.add((c.cx + 131072) * 262144 + (c.cz + 131072));
+  }
+
+  const padChunks = Math.ceil(corridorHalfWidthM / chunkSizeM);
+  const maxDistSq = (corridorHalfWidthM + chunkSizeM * 0.72) ** 2;
+  const wingFrame = createRoadFrame3D();
+
+  // Walk full lead-in wing (-leadInM .. 0)
+  for (let d = spline.minDistM; d <= 0; d += 50) {
+    spline.sampleRoadFrame(d, 0, wingFrame);
+    addChunksAroundPoint(
+      wingFrame.position.x,
+      wingFrame.position.z,
+      chunkSizeM,
+      padChunks,
+      maxDistSq,
+      chunkSet,
+      result
+    );
+  }
+
+  // Project 400m behind minDistM along -startTangent so camera pullback behind KM 0 never sees missing hills
+  spline.sampleRoadFrame(spline.minDistM, 0, wingFrame);
+  const startHorizLen = Math.hypot(wingFrame.tangent.x, wingFrame.tangent.z);
+  if (startHorizLen > 1e-6) {
+    const tx = wingFrame.tangent.x / startHorizLen;
+    const tz = wingFrame.tangent.z / startHorizLen;
+    const sx = wingFrame.position.x;
+    const sz = wingFrame.position.z;
+    for (let extra = 100; extra <= 400; extra += 100) {
+      addChunksAroundPoint(
+        sx - tx * extra,
+        sz - tz * extra,
+        chunkSizeM,
+        padChunks,
+        maxDistSq,
+        chunkSet,
+        result
+      );
+    }
+  }
+
+  // Walk full lead-out wing (totalDistanceM .. maxDistM)
+  for (let d = spline.totalDistanceM; d <= spline.maxDistM; d += 50) {
+    spline.sampleRoadFrame(d, 0, wingFrame);
+    addChunksAroundPoint(
+      wingFrame.position.x,
+      wingFrame.position.z,
+      chunkSizeM,
+      padChunks,
+      maxDistSq,
+      chunkSet,
+      result
+    );
+  }
+
+  // Project 400m past maxDistM along +endTangent so post-finish vistas remain seamlessly covered
+  spline.sampleRoadFrame(spline.maxDistM, 0, wingFrame);
+  const endHorizLen = Math.hypot(wingFrame.tangent.x, wingFrame.tangent.z);
+  if (endHorizLen > 1e-6) {
+    const tx = wingFrame.tangent.x / endHorizLen;
+    const tz = wingFrame.tangent.z / endHorizLen;
+    const ex = wingFrame.position.x;
+    const ez = wingFrame.position.z;
+    for (let extra = 100; extra <= 400; extra += 100) {
+      addChunksAroundPoint(
+        ex + tx * extra,
+        ez + tz * extra,
+        chunkSizeM,
+        padChunks,
+        maxDistSq,
+        chunkSet,
+        result
+      );
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Computes world bounding box spanning the full spline plus every corridor/wing near chunk.
+ */
+export function computeExpandedTerrainBounds(
+  spline: CourseSpline3D,
+  chunkCoords: ReadonlyArray<{ cx: number; cz: number }>,
+  chunkSizeM = NEAR_CHUNK_SIZE_M
+): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  const wb = spline.getWorldBounds();
+  let minX = wb.minX;
+  let maxX = wb.maxX;
+  let minZ = wb.minZ;
+  let maxZ = wb.maxZ;
+  for (let i = 0; i < chunkCoords.length; i++) {
+    const c = chunkCoords[i];
+    const x0 = c.cx * chunkSizeM;
+    const x1 = x0 + chunkSizeM;
+    const z0 = c.cz * chunkSizeM;
+    const z1 = z0 + chunkSizeM;
+    if (x0 < minX) minX = x0;
+    if (x1 > maxX) maxX = x1;
+    if (z0 < minZ) minZ = z0;
+    if (z1 > maxZ) maxZ = z1;
+  }
+  return { minX, maxX, minZ, maxZ };
+}
+
+function collectTileRangeForRect(
+  spline: CourseSpline3D,
+  minX: number,
+  minZ: number,
+  maxX: number,
+  maxZ: number,
+  zoom: number
+): { minTx: number; maxTx: number; minTy: number; maxTy: number } {
+  const c00 = spline.localXZToLatLon(minX, minZ);
+  const c10 = spline.localXZToLatLon(maxX, minZ);
+  const c01 = spline.localXZToLatLon(minX, maxZ);
+  const c11 = spline.localXZToLatLon(maxX, maxZ);
+
+  const p00 = latLonToTilePixel(c00.lat, c00.lon, zoom);
+  const p10 = latLonToTilePixel(c10.lat, c10.lon, zoom);
+  const p01 = latLonToTilePixel(c01.lat, c01.lon, zoom);
+  const p11 = latLonToTilePixel(c11.lat, c11.lon, zoom);
+
+  return {
+    minTx: Math.min(p00.tx, p10.tx, p01.tx, p11.tx),
+    maxTx: Math.max(p00.tx, p10.tx, p01.tx, p11.tx),
+    minTy: Math.min(p00.ty, p10.ty, p01.ty, p11.ty),
+    maxTy: Math.max(p00.ty, p10.ty, p01.ty, p11.ty),
+  };
+}
+
 /**
  * Fetches Terrarium elevation + optional Esri satellite RGB tiles for a real-geo CourseSpline3D,
  * aligns DEM vertically to the GPX elevation profile via median bias, and caches compactly in IndexedDB.
@@ -607,9 +884,9 @@ export async function sampleDemTerrainForCourse(
   }
   if (isCancelled?.()) return null;
 
-  // 2. Plan Tier 1 corridor chunks & Tier 2 12km-padded vista bounds
-  const chunkCoords = spline.collectCorridorChunks(NEAR_CHUNK_SIZE_M, NEAR_CORRIDOR_HALF_WIDTH_M);
-  const bounds = spline.getWorldBounds();
+  // 2. Plan Tier 1 corridor chunks (including lead-in & lead-out wings) & Tier 2 12km-padded vista bounds
+  const chunkCoords = collectCorridorChunksWithWings(spline, NEAR_CHUNK_SIZE_M, NEAR_CORRIDOR_HALF_WIDTH_M);
+  const bounds = computeExpandedTerrainBounds(spline, chunkCoords, NEAR_CHUNK_SIZE_M);
   const farMinX = Math.floor((bounds.minX - FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
   const farMaxX = Math.ceil((bounds.maxX + FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
   const farMinZ = Math.floor((bounds.minZ - FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
@@ -650,18 +927,16 @@ export async function sampleDemTerrainForCourse(
       const { cx, cz } = chunkCoords[i];
       const x0 = cx * NEAR_CHUNK_SIZE_M;
       const z0 = cz * NEAR_CHUNK_SIZE_M;
-      const x1 = x0 + NEAR_CHUNK_SIZE_M;
-      const z1 = z0 + NEAR_CHUNK_SIZE_M;
-      const c00 = spline.localXZToLatLon(x0, z0);
-      const c11 = spline.localXZToLatLon(x1, z1);
-      const t0 = latLonToTilePixel(c00.lat, c00.lon, zoom);
-      const t1 = latLonToTilePixel(c11.lat, c11.lon, zoom);
-      const minTx = Math.min(t0.tx, t1.tx);
-      const maxTx = Math.max(t0.tx, t1.tx);
-      const minTy = Math.min(t0.ty, t1.ty);
-      const maxTy = Math.max(t0.ty, t1.ty);
-      for (let tx = minTx; tx <= maxTx; tx++) {
-        for (let ty = minTy; ty <= maxTy; ty++) {
+      const range = collectTileRangeForRect(
+        spline,
+        x0,
+        z0,
+        x0 + NEAR_CHUNK_SIZE_M,
+        z0 + NEAR_CHUNK_SIZE_M,
+        zoom
+      );
+      for (let tx = range.minTx; tx <= range.maxTx; tx++) {
+        for (let ty = range.minTy; ty <= range.maxTy; ty++) {
           keys.add(`${zoom}/${tx}/${ty}`);
         }
       }
@@ -681,19 +956,19 @@ export async function sampleDemTerrainForCourse(
 
   const farDemTileKeys = new Set<string>();
   const satTileKeys = new Set<string>();
-  const farNW = spline.localXZToLatLon(farMinX, farMinZ);
-  const farSE = spline.localXZToLatLon(farMinX + (farCols - 1) * farStepM, farMinZ + (farRows - 1) * farStepM);
-  const ft0 = latLonToTilePixel(farNW.lat, farNW.lon, farDemZoom);
-  const ft1 = latLonToTilePixel(farSE.lat, farSE.lon, farDemZoom);
-  const fMinTx = Math.min(ft0.tx, ft1.tx);
-  const fMaxTx = Math.max(ft0.tx, ft1.tx);
-  const fMinTy = Math.min(ft0.ty, ft1.ty);
-  const fMaxTy = Math.max(ft0.ty, ft1.ty);
+  const farRange = collectTileRangeForRect(
+    spline,
+    farMinX,
+    farMinZ,
+    farMinX + (farCols - 1) * farStepM,
+    farMinZ + (farRows - 1) * farStepM,
+    farDemZoom
+  );
 
   // Guard against degenerate world-wrapping bounds
-  if (fMaxTx - fMinTx <= 14 && fMaxTy - fMinTy <= 14) {
-    for (let tx = fMinTx; tx <= fMaxTx; tx++) {
-      for (let ty = fMinTy; ty <= fMaxTy; ty++) {
+  if (farRange.maxTx - farRange.minTx <= 14 && farRange.maxTy - farRange.minTy <= 14) {
+    for (let tx = farRange.minTx; tx <= farRange.maxTx; tx++) {
+      for (let ty = farRange.minTy; ty <= farRange.maxTy; ty++) {
         farDemTileKeys.add(`${farDemZoom}/${tx}/${ty}`);
         satTileKeys.add(`${satZoom}/${tx}/${ty}`);
       }
@@ -703,18 +978,18 @@ export async function sampleDemTerrainForCourse(
   // Tier 3 elevation-only tiles (Z=9, or Z=8 when padded vista exceeds ~130km across)
   const ultraFarDemZoom = Math.max(uSpanX, uSpanZ) > ULTRA_FAR_Z8_SPAN_THRESHOLD_M ? 8 : 9;
   const ultraFarDemTileKeys = new Set<string>();
-  const uNW = spline.localXZToLatLon(uMinX, uMinZ);
-  const uSE = spline.localXZToLatLon(uMinX + (uCols - 1) * uStepM, uMinZ + (uRows - 1) * uStepM);
-  const ut0 = latLonToTilePixel(uNW.lat, uNW.lon, ultraFarDemZoom);
-  const ut1 = latLonToTilePixel(uSE.lat, uSE.lon, ultraFarDemZoom);
-  const uMinTx = Math.min(ut0.tx, ut1.tx);
-  const uMaxTx = Math.max(ut0.tx, ut1.tx);
-  const uMinTy = Math.min(ut0.ty, ut1.ty);
-  const uMaxTy = Math.max(ut0.ty, ut1.ty);
+  const uRange = collectTileRangeForRect(
+    spline,
+    uMinX,
+    uMinZ,
+    uMinX + (uCols - 1) * uStepM,
+    uMinZ + (uRows - 1) * uStepM,
+    ultraFarDemZoom
+  );
 
-  if (uMaxTx - uMinTx <= 12 && uMaxTy - uMinTy <= 12) {
-    for (let tx = uMinTx; tx <= uMaxTx; tx++) {
-      for (let ty = uMinTy; ty <= uMaxTy; ty++) {
+  if (uRange.maxTx - uRange.minTx <= 12 && uRange.maxTy - uRange.minTy <= 12) {
+    for (let tx = uRange.minTx; tx <= uRange.maxTx; tx++) {
+      for (let ty = uRange.minTy; ty <= uRange.maxTy; ty++) {
         ultraFarDemTileKeys.add(`${ultraFarDemZoom}/${tx}/${ty}`);
       }
     }
@@ -738,7 +1013,12 @@ export async function sampleDemTerrainForCourse(
     requests.push({ key: `sat:${k}`, url: esriSatelliteUrl(z, x, y) });
   }
 
-  const pool = new TileFetchPool();
+  const pool = new TileFetchPool({
+    maxConcurrent: 6,
+    timeoutMs: 6000,
+    maxRetries: 1,
+    retryDelayMs: 350,
+  });
   await pool.fetchAll(requests, isCancelled);
   if (isCancelled?.()) {
     pool.clear();
