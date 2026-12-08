@@ -7,8 +7,8 @@ import type { CourseRoute } from '../types.ts';
 import { appHeavyStorage } from '../appStorage.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 
-export const DEM_CACHE_SCHEMA_VERSION = 1;
-const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v1:';
+export const DEM_CACHE_SCHEMA_VERSION = 2;
+const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v2:';
 
 export const NEAR_CHUNK_SIZE_M = 480;
 export const NEAR_VERTEX_STEP_M = 20;
@@ -19,11 +19,16 @@ export const FAR_VISTA_PAD_M = 12000;
 export const FAR_VISTA_BASE_STEP_M = 260;
 const FAR_VISTA_MAX_DIM = 210;
 
+export const ULTRA_FAR_PAD_M = 42000;
+export const ULTRA_FAR_BASE_STEP_M = 700;
+export const ULTRA_FAR_MAX_DIM = 130;
+const ULTRA_FAR_Z8_SPAN_THRESHOLD_M = 130000;
+
 export const TILE_SIZE = 256;
 const TILE_FETCH_TIMEOUT_MS = 8000;
 const MAX_CONCURRENT_TILES = 10;
 const MAX_Z12_TILES_BEFORE_Z11_FALLBACK = 96;
-const MAX_CACHE_JSON_CHARS = 2_800_000;
+const MAX_CACHE_JSON_CHARS = 3_200_000;
 
 export interface DemNearChunkSample {
   cx: number;
@@ -46,6 +51,20 @@ export interface DemFarGridSample {
   rgb: Uint8Array | null;
 }
 
+export interface DemUltraFarGridSample {
+  minX: number;
+  minZ: number;
+  stepM: number;
+  cols: number;
+  rows: number;
+  /** Raw Terrarium elevations in meters ASL (length = cols * rows) */
+  elevationsM: Float32Array;
+  /** Number of Z9/Z8 Terrarium tiles successfully loaded (0 for synthetic) */
+  tilesLoaded: number;
+  /** Terrarium zoom level used (9, 8, or 0 for synthetic) */
+  zoom: number;
+}
+
 export interface DemTerrainDataset {
   schemaVersion: number;
   courseId: string;
@@ -53,6 +72,7 @@ export interface DemTerrainDataset {
   hasCoastalWater: boolean;
   nearChunks: DemNearChunkSample[];
   farGrid: DemFarGridSample;
+  ultraFarGrid: DemUltraFarGridSample;
 }
 
 interface SerializedDemChunk {
@@ -78,6 +98,16 @@ interface SerializedDemDataset {
     rows: number;
     eleB64: string;
     rgbB64?: string;
+  };
+  ultraFar: {
+    minX: number;
+    minZ: number;
+    stepM: number;
+    cols: number;
+    rows: number;
+    eleB64: string;
+    tilesLoaded: number;
+    zoom: number;
   };
 }
 
@@ -440,7 +470,8 @@ export function loadCachedDemDataset(
       Math.abs((parsed.distKm ?? 0) - course.totalDistanceKm) > 0.2 ||
       Math.abs((parsed.baseEle ?? 0) - baseElevationM) > 5 ||
       !Array.isArray(parsed.near) ||
-      !parsed.far
+      !parsed.far ||
+      !parsed.ultraFar
     ) {
       return null;
     }
@@ -468,6 +499,10 @@ export function loadCachedDemDataset(
       if (decoded.length === farLen * 3) farRgb = decoded;
     }
 
+    const ultraFarLen = parsed.ultraFar.cols * parsed.ultraFar.rows;
+    const ultraFarElevs = decodeBase64ToElevations(parsed.ultraFar.eleB64, ultraFarLen);
+    if (!ultraFarElevs) return null;
+
     return {
       schemaVersion: DEM_CACHE_SCHEMA_VERSION,
       courseId: course.id,
@@ -482,6 +517,18 @@ export function loadCachedDemDataset(
         rows: parsed.far.rows,
         elevationsM: farElevs,
         rgb: farRgb,
+      },
+      ultraFarGrid: {
+        minX: parsed.ultraFar.minX,
+        minZ: parsed.ultraFar.minZ,
+        stepM: parsed.ultraFar.stepM,
+        cols: parsed.ultraFar.cols,
+        rows: parsed.ultraFar.rows,
+        elevationsM: ultraFarElevs,
+        tilesLoaded: Number.isFinite(parsed.ultraFar.tilesLoaded)
+          ? parsed.ultraFar.tilesLoaded
+          : 0,
+        zoom: Number.isFinite(parsed.ultraFar.zoom) ? parsed.ultraFar.zoom : 9,
       },
     };
   } catch {
@@ -517,6 +564,16 @@ function saveCachedDemDataset(
         rows: dataset.farGrid.rows,
         eleB64: encodeElevationsToBase64(dataset.farGrid.elevationsM),
         rgbB64: includeRgb && dataset.farGrid.rgb ? encodeUint8ToBase64(dataset.farGrid.rgb) : undefined,
+      },
+      ultraFar: {
+        minX: dataset.ultraFarGrid.minX,
+        minZ: dataset.ultraFarGrid.minZ,
+        stepM: dataset.ultraFarGrid.stepM,
+        cols: dataset.ultraFarGrid.cols,
+        rows: dataset.ultraFarGrid.rows,
+        eleB64: encodeElevationsToBase64(dataset.ultraFarGrid.elevationsM),
+        tilesLoaded: dataset.ultraFarGrid.tilesLoaded,
+        zoom: dataset.ultraFarGrid.zoom,
       },
     });
 
@@ -567,7 +624,26 @@ export async function sampleDemTerrainForCourse(
   const farCols = Math.max(3, Math.ceil(spanX / farStepM) + 1);
   const farRows = Math.max(3, Math.ceil(spanZ / farStepM) + 1);
 
-  // 3. Collect unique Z12 (or Z11 for ultra-long stages) Terrarium tiles for Tier 1 + Z10 for Tier 2
+  // Plan Tier 3 42km-padded ultra-far mountain grid (~700m spacing, ~110-130 vertices/axis)
+  const uMinX =
+    Math.floor((bounds.minX - ULTRA_FAR_PAD_M) / ULTRA_FAR_BASE_STEP_M) * ULTRA_FAR_BASE_STEP_M;
+  const uMaxX =
+    Math.ceil((bounds.maxX + ULTRA_FAR_PAD_M) / ULTRA_FAR_BASE_STEP_M) * ULTRA_FAR_BASE_STEP_M;
+  const uMinZ =
+    Math.floor((bounds.minZ - ULTRA_FAR_PAD_M) / ULTRA_FAR_BASE_STEP_M) * ULTRA_FAR_BASE_STEP_M;
+  const uMaxZ =
+    Math.ceil((bounds.maxZ + ULTRA_FAR_PAD_M) / ULTRA_FAR_BASE_STEP_M) * ULTRA_FAR_BASE_STEP_M;
+
+  const uSpanX = Math.max(ULTRA_FAR_BASE_STEP_M, uMaxX - uMinX);
+  const uSpanZ = Math.max(ULTRA_FAR_BASE_STEP_M, uMaxZ - uMinZ);
+  const uStepM = Math.max(
+    ULTRA_FAR_BASE_STEP_M,
+    Math.ceil(Math.max(uSpanX, uSpanZ) / (ULTRA_FAR_MAX_DIM - 1))
+  );
+  const uCols = Math.max(3, Math.ceil(uSpanX / uStepM) + 1);
+  const uRows = Math.max(3, Math.ceil(uSpanZ / uStepM) + 1);
+
+  // 3. Collect unique Z12/Z11 Terrarium tiles (Tier 1), Z10 (Tier 2), and Z9/Z8 (Tier 3)
   const collectNearTileSet = (zoom: number): Set<string> => {
     const keys = new Set<string>();
     for (let i = 0; i < chunkCoords.length; i++) {
@@ -624,12 +700,36 @@ export async function sampleDemTerrainForCourse(
     }
   }
 
+  // Tier 3 elevation-only tiles (Z=9, or Z=8 when padded vista exceeds ~130km across)
+  const ultraFarDemZoom = Math.max(uSpanX, uSpanZ) > ULTRA_FAR_Z8_SPAN_THRESHOLD_M ? 8 : 9;
+  const ultraFarDemTileKeys = new Set<string>();
+  const uNW = spline.localXZToLatLon(uMinX, uMinZ);
+  const uSE = spline.localXZToLatLon(uMinX + (uCols - 1) * uStepM, uMinZ + (uRows - 1) * uStepM);
+  const ut0 = latLonToTilePixel(uNW.lat, uNW.lon, ultraFarDemZoom);
+  const ut1 = latLonToTilePixel(uSE.lat, uSE.lon, ultraFarDemZoom);
+  const uMinTx = Math.min(ut0.tx, ut1.tx);
+  const uMaxTx = Math.max(ut0.tx, ut1.tx);
+  const uMinTy = Math.min(ut0.ty, ut1.ty);
+  const uMaxTy = Math.max(ut0.ty, ut1.ty);
+
+  if (uMaxTx - uMinTx <= 12 && uMaxTy - uMinTy <= 12) {
+    for (let tx = uMinTx; tx <= uMaxTx; tx++) {
+      for (let ty = uMinTy; ty <= uMaxTy; ty++) {
+        ultraFarDemTileKeys.add(`${ultraFarDemZoom}/${tx}/${ty}`);
+      }
+    }
+  }
+
   const requests: Array<{ key: string; url: string }> = [];
   for (const k of nearDemTileKeys) {
     const [z, x, y] = k.split('/').map(Number);
     requests.push({ key: `dem:${k}`, url: terrariumUrl(z, x, y) });
   }
   for (const k of farDemTileKeys) {
+    const [z, x, y] = k.split('/').map(Number);
+    requests.push({ key: `dem:${k}`, url: terrariumUrl(z, x, y) });
+  }
+  for (const k of ultraFarDemTileKeys) {
     const [z, x, y] = k.split('/').map(Number);
     requests.push({ key: `dem:${k}`, url: terrariumUrl(z, x, y) });
   }
@@ -643,6 +743,11 @@ export async function sampleDemTerrainForCourse(
   if (isCancelled?.()) {
     pool.clear();
     return null;
+  }
+
+  let tier3TilesLoaded = 0;
+  for (const k of ultraFarDemTileKeys) {
+    if (pool.get(`dem:${k}`) !== null) tier3TilesLoaded++;
   }
 
   const sampleDemAtXZ = (x: number, z: number, primaryZoom: number, fallbackZoom: number): number => {
@@ -784,6 +889,23 @@ export async function sampleDemTerrainForCourse(
     });
   }
 
+  // 6b. Sample Tier 3 Ultra-Far Heightfield (42km-padded Z9/Z8 elevation only, zero ESRI satellite fetches)
+  const ultraFarLen = uCols * uRows;
+  const ultraFarElevs = new Float32Array(ultraFarLen);
+  for (let r = 0; r < uRows; r++) {
+    const vz = uMinZ + r * uStepM;
+    for (let c = 0; c < uCols; c++) {
+      const vx = uMinX + c * uStepM;
+      ultraFarElevs[r * uCols + c] = sampleDemAtXZ(vx, vz, ultraFarDemZoom, farDemZoom);
+    }
+  }
+  fillMissingGridElevations(
+    ultraFarElevs,
+    uCols,
+    uRows,
+    spline.baseElevationM - demVerticalBiasM
+  );
+
   pool.clear();
 
   const dataset: DemTerrainDataset = {
@@ -800,6 +922,16 @@ export async function sampleDemTerrainForCourse(
       rows: farRows,
       elevationsM: farElevs,
       rgb: farRgb,
+    },
+    ultraFarGrid: {
+      minX: uMinX,
+      minZ: uMinZ,
+      stepM: uStepM,
+      cols: uCols,
+      rows: uRows,
+      elevationsM: ultraFarElevs,
+      tilesLoaded: tier3TilesLoaded,
+      zoom: ultraFarDemZoom,
     },
   };
 

@@ -9,9 +9,11 @@ import { normalizeSceneryPresetId } from '../scenerySelector.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 import {
+  DEM_CACHE_SCHEMA_VERSION,
   type DemFarGridSample,
   type DemNearChunkSample,
   type DemTerrainDataset,
+  type DemUltraFarGridSample,
   esriSatelliteUrl,
   FAR_VISTA_BASE_STEP_M,
   FAR_VISTA_PAD_M,
@@ -23,6 +25,8 @@ import {
   sampleDemTerrainForCourse,
   sampleRgbBilinear,
   TileFetchPool,
+  ULTRA_FAR_BASE_STEP_M,
+  ULTRA_FAR_MAX_DIM,
 } from './demGridSampler3d.ts';
 
 export type TerrainCoverKind =
@@ -60,6 +64,14 @@ const ROAD_NO_WATER_RADIUS_M = 30.0;
 const FAR_DEPRESS_INNER_M = 1100;
 const FAR_DEPRESS_OUTER_M = 1600;
 const FAR_DEPRESS_DEPTH_M = -45.0;
+
+export const TIER3_VERTICAL_EXAGGERATION = 1.20;
+const TIER3_NEST_INNER_M = 11500;
+const TIER3_NEST_OUTER_M = 15000;
+const TIER3_NEST_DEPRESS_M = -90.0;
+const TIER3_RIM_TAPER_M = 5000;
+const TIER3_RIM_DROP_M = 340.0;
+const SYNTHETIC_ULTRA_FAR_PAD_M = 40000;
 
 const NEAR_CHUNK_CULL_RADIUS_M = 4500;
 const NEAR_CHUNK_CULL_RADIUS_SQ = NEAR_CHUNK_CULL_RADIUS_M * NEAR_CHUNK_CULL_RADIUS_M;
@@ -328,6 +340,37 @@ function sampleSyntheticElevationM(
   return spline.baseElevationM + relY;
 }
 
+/**
+ * Fast O(1) procedural mountain range heightfield out to ~40 km for synthetic / non-GPX courses.
+ */
+function sampleSyntheticUltraFarElevationM(
+  x: number,
+  z: number,
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  baseElevationM: number,
+  palette: BiomeTerrainPalette,
+  seed: number
+): number {
+  const dxBox = x < bounds.minX ? bounds.minX - x : x > bounds.maxX ? x - bounds.maxX : 0;
+  const dzBox = z < bounds.minZ ? bounds.minZ - z : z > bounds.maxZ ? z - bounds.maxZ : 0;
+  const distToBounds = Math.hypot(dxBox, dzBox);
+
+  const macroChain = fbm2D(x * 0.000075, z * 0.000075, seed + 211, 3);
+  const ridgeA = 1 - Math.abs(fbm2D(x * 0.00020, z * 0.00020, seed + 109, 4) * 2 - 1);
+  const ridgeB = 1 - Math.abs(fbm2D(x * 0.00042, z * 0.00042, seed + 409, 3) * 2 - 1);
+  const ridgePeak = ridgeA * ridgeA * 0.72 + ridgeB * ridgeB * 0.28;
+
+  const farRamp = smoothstep01((distToBounds - 1200) / 10000);
+  const massifRamp = smoothstep01((distToBounds - 7000) / 14000);
+  const boldPeaks =
+    ridgePeak * palette.syntheticRidgeScale * (1.25 + 1.05 * macroChain) * (0.45 + 0.85 * massifRamp);
+  const baseHills =
+    (fbm2D(x * 0.00032, z * 0.00032, seed + 17, 2) - 0.45) *
+    (110 * palette.syntheticReliefScale);
+
+  return baseElevationM + baseHills + boldPeaks * farRamp;
+}
+
 function classifyVertexCover(
   absElevM: number,
   slopeDeg: number,
@@ -586,6 +629,14 @@ interface FarVistaRuntime {
   satState: SatelliteBakeState;
 }
 
+interface UltraFarVistaRuntime {
+  mesh: THREE.Mesh;
+  material: THREE.MeshLambertMaterial;
+  minY: number;
+  maxY: number;
+  tilesLoaded: number;
+}
+
 function buildGridIndices(cols: number, rows: number): Uint32Array {
   const quads = (cols - 1) * (rows - 1);
   const indices = new Uint32Array(quads * 6);
@@ -619,10 +670,11 @@ function buildGridIndices(cols: number, rows: number): Uint32Array {
 }
 
 /**
- * Two-tier chunked real-world / synthetic low-poly 3D terrain system:
+ * Three-tier chunked real-world / synthetic low-poly 3D terrain system:
  * - Tier 1: 480m x 480m corridor chunks at 20m spacing with hairpin-safe road-bed carving
  * - Tier 2: 12km-padded far vista heightfield (~260m spacing) + optional sea-level horizon water plane
- * - Optional asynchronous stylized ESRI World Imagery CanvasTexture overlay on both tiers
+ * - Tier 3: 42km-padded ultra-far mountain ring (~700m spacing, Z9/Z8 elevation-only, pure vertex colors)
+ * - Optional asynchronous stylized ESRI World Imagery CanvasTexture overlay on Tiers 1 & 2
  * Exposes O(1) `sampleTerrainHeight(x, z)` and `sampleTerrainCover(x, z)` for Steps 4 & 5.
  */
 export class Terrain3D {
@@ -634,6 +686,7 @@ export class Terrain3D {
   private nearChunksList: NearChunkRuntime[] = [];
   private nearChunkMap = new Map<number, NearChunkRuntime>();
   private farVista: FarVistaRuntime | null = null;
+  private ultraFarVista: UltraFarVistaRuntime | null = null;
   private geometries: THREE.BufferGeometry[] = [];
 
   private stylePreset: Render3DStylePreset = 'gamecube';
@@ -741,11 +794,32 @@ export class Terrain3D {
       seed
     );
 
+    // 2b. Build Tier 3 Ultra-Far 42km Mountain Ring (~700m spacing, pure vertex-colored alpine shading)
+    this.buildUltraFarVistaMesh(
+      dataset.ultraFarGrid,
+      spline,
+      biasToSceneY,
+      treelineM,
+      snowlineM,
+      palette,
+      colorTable,
+      seed
+    );
+
+    if (typeof console !== 'undefined') {
+      const t3Min = this.ultraFarVista ? Math.round(this.ultraFarVista.minY) : 0;
+      const t3Max = this.ultraFarVista ? Math.round(this.ultraFarVista.maxY) : 0;
+      const src = spline.hasRealGeo && dataset.ultraFarGrid.tilesLoaded > 0 ? 'dem' : 'synthetic';
+      console.log(
+        `[Terrain3D] course=${course.id} source=${src} nearChunks=${this.nearChunksList.length} far=${dataset.farGrid.cols}x${dataset.farGrid.rows} tier3=${dataset.ultraFarGrid.cols}x${dataset.ultraFarGrid.rows} tier3TilesLoaded=${dataset.ultraFarGrid.tilesLoaded} tier3YRange=[${t3Min}m..${t3Max}m]`
+      );
+    }
+
     // 3. Optional coastal horizon water plane strictly clamped below minRoadY - 2.5m so it never floods the road
     if (dataset.hasCoastalWater) {
       const minRoadY = spline.getMinYInRange(-1e9, 1e9);
       const safeSeaLevelY = Math.min(biasToSceneY - 0.15, minRoadY - 2.5);
-      this.buildHorizonWaterPlane(dataset.farGrid, safeSeaLevelY, palette.water);
+      this.buildHorizonWaterPlane(dataset.ultraFarGrid, safeSeaLevelY, palette.water);
     }
 
     // 4. Kick off non-blocking stylized ESRI satellite texture baker prioritized around the live camera
@@ -819,6 +893,11 @@ export class Terrain3D {
       if (this.farVista.satTexture) {
         applyTerrainTextureFiltering(this.farVista.satTexture, preset, this.maxAnisotropy);
       }
+    }
+
+    if (this.ultraFarVista && this.ultraFarVista.material.flatShading !== isN64) {
+      this.ultraFarVista.material.flatShading = isN64;
+      this.ultraFarVista.material.needsUpdate = true;
     }
 
     if (this.waterMaterial && this.waterMaterial.flatShading !== isN64) {
@@ -1005,6 +1084,12 @@ export class Terrain3D {
       }
       this.farVista.material.dispose();
       this.farVista = null;
+    }
+
+    if (this.ultraFarVista) {
+      this.root.remove(this.ultraFarVista.mesh);
+      this.ultraFarVista.material.dispose();
+      this.ultraFarVista = null;
     }
 
     if (this.waterMesh) {
@@ -1495,8 +1580,46 @@ export class Terrain3D {
       }
     }
 
+    // Tier 3 synthetic 40km mountain panorama
+    const uMinX =
+      Math.floor((bounds.minX - SYNTHETIC_ULTRA_FAR_PAD_M) / ULTRA_FAR_BASE_STEP_M) *
+      ULTRA_FAR_BASE_STEP_M;
+    const uMaxX =
+      Math.ceil((bounds.maxX + SYNTHETIC_ULTRA_FAR_PAD_M) / ULTRA_FAR_BASE_STEP_M) *
+      ULTRA_FAR_BASE_STEP_M;
+    const uMinZ =
+      Math.floor((bounds.minZ - SYNTHETIC_ULTRA_FAR_PAD_M) / ULTRA_FAR_BASE_STEP_M) *
+      ULTRA_FAR_BASE_STEP_M;
+    const uMaxZ =
+      Math.ceil((bounds.maxZ + SYNTHETIC_ULTRA_FAR_PAD_M) / ULTRA_FAR_BASE_STEP_M) *
+      ULTRA_FAR_BASE_STEP_M;
+    const uSpanX = Math.max(ULTRA_FAR_BASE_STEP_M, uMaxX - uMinX);
+    const uSpanZ = Math.max(ULTRA_FAR_BASE_STEP_M, uMaxZ - uMinZ);
+    const uStepM = Math.max(
+      ULTRA_FAR_BASE_STEP_M,
+      Math.ceil(Math.max(uSpanX, uSpanZ) / (ULTRA_FAR_MAX_DIM - 1))
+    );
+    const uCols = Math.max(3, Math.ceil(uSpanX / uStepM) + 1);
+    const uRows = Math.max(3, Math.ceil(uSpanZ / uStepM) + 1);
+    const uElevs = new Float32Array(uCols * uRows);
+
+    for (let r = 0; r < uRows; r++) {
+      const vz = uMinZ + r * uStepM;
+      for (let c = 0; c < uCols; c++) {
+        const vx = uMinX + c * uStepM;
+        uElevs[r * uCols + c] = sampleSyntheticUltraFarElevationM(
+          vx,
+          vz,
+          bounds,
+          spline.baseElevationM,
+          palette,
+          seed
+        );
+      }
+    }
+
     return {
-      schemaVersion: 1,
+      schemaVersion: DEM_CACHE_SCHEMA_VERSION,
       courseId: course.id,
       demVerticalBiasM: 0,
       hasCoastalWater: false,
@@ -1509,6 +1632,16 @@ export class Terrain3D {
         rows: farRows,
         elevationsM: farElevs,
         rgb: null,
+      },
+      ultraFarGrid: {
+        minX: uMinX,
+        minZ: uMinZ,
+        stepM: uStepM,
+        cols: uCols,
+        rows: uRows,
+        elevationsM: uElevs,
+        tilesLoaded: 0,
+        zoom: 0,
       },
     };
   }
@@ -1843,15 +1976,187 @@ export class Terrain3D {
     };
   }
 
+  private buildUltraFarVistaMesh(
+    ultraFarGrid: DemUltraFarGridSample,
+    spline: CourseSpline3D,
+    biasToSceneY: number,
+    treelineM: number,
+    snowlineM: number,
+    palette: BiomeTerrainPalette,
+    colorTable: PaletteColorTable,
+    seed: number
+  ): void {
+    const { minX, minZ, stepM, cols, rows, elevationsM, tilesLoaded } = ultraFarGrid;
+    const vertCount = cols * rows;
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const colors = new Float32Array(vertCount * 3);
+    const heightsY = new Float32Array(vertCount);
+
+    const bounds = spline.getWorldBounds();
+    const maxX = minX + (cols - 1) * stepM;
+    const maxZ = minZ + (rows - 1) * stepM;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    // Pass 1: Vertical exaggeration, nesting beneath Tier 2 (<11.5km..15km), and 5km soft horizon rim drop
+    for (let r = 0; r < rows; r++) {
+      const vz = minZ + r * stepM;
+      const v = 1 - r / (rows - 1);
+      const dzBox = vz < bounds.minZ ? bounds.minZ - vz : vz > bounds.maxZ ? vz - bounds.maxZ : 0;
+      const edgeDistZ = Math.min(vz - minZ, maxZ - vz);
+
+      for (let c = 0; c < cols; c++) {
+        const vx = minX + c * stepM;
+        const idx = r * cols + c;
+        const rawSceneY = elevationsM[idx] + biasToSceneY;
+
+        const exagT = smoothstep01(Math.max(0, rawSceneY) / 250);
+        let sceneY =
+          rawSceneY > 0
+            ? rawSceneY * (1 + (TIER3_VERTICAL_EXAGGERATION - 1) * exagT)
+            : rawSceneY;
+
+        const dxBox = vx < bounds.minX ? bounds.minX - vx : vx > bounds.maxX ? vx - bounds.maxX : 0;
+        const distToRouteBoundsM = Math.max(dxBox, dzBox);
+        if (distToRouteBoundsM <= TIER3_NEST_INNER_M) {
+          sceneY += TIER3_NEST_DEPRESS_M;
+        } else if (distToRouteBoundsM < TIER3_NEST_OUTER_M) {
+          const nestT = smoothstep01(
+            (distToRouteBoundsM - TIER3_NEST_INNER_M) /
+              (TIER3_NEST_OUTER_M - TIER3_NEST_INNER_M)
+          );
+          sceneY += TIER3_NEST_DEPRESS_M * (1 - nestT);
+        }
+
+        const distFromEdgeM = Math.min(vx - minX, maxX - vx, edgeDistZ);
+        if (distFromEdgeM < TIER3_RIM_TAPER_M) {
+          const rimT = smoothstep01(1 - distFromEdgeM / TIER3_RIM_TAPER_M);
+          sceneY -= rimT * TIER3_RIM_DROP_M;
+        }
+
+        if (sceneY < minY) minY = sceneY;
+        if (sceneY > maxY) maxY = sceneY;
+        heightsY[idx] = sceneY;
+
+        const pIdx = idx * 3;
+        positions[pIdx] = vx;
+        positions[pIdx + 1] = sceneY;
+        positions[pIdx + 2] = vz;
+
+        const uvIdx = idx * 2;
+        uvs[uvIdx] = c / (cols - 1);
+        uvs[uvIdx + 1] = v;
+      }
+    }
+
+    // Pass 2: 3D Normals & pure vertex-colored alpine shading (zero textures)
+    const normals = new Float32Array(vertCount * 3);
+    const tmpColor = new THREE.Color();
+    const slateRockColor = new THREE.Color('#6b7b90');
+
+    for (let r = 0; r < rows; r++) {
+      const rPrev = r > 0 ? r - 1 : 0;
+      const rNext = r < rows - 1 ? r + 1 : rows - 1;
+      const spanZ = Math.max(stepM, (rNext - rPrev) * stepM);
+      const vz = minZ + r * stepM;
+
+      for (let c = 0; c < cols; c++) {
+        const cPrev = c > 0 ? c - 1 : 0;
+        const cNext = c < cols - 1 ? c + 1 : cols - 1;
+        const spanX = Math.max(stepM, (cNext - cPrev) * stepM);
+        const vx = minX + c * stepM;
+
+        const idx = r * cols + c;
+        const dhdx = (heightsY[r * cols + cNext] - heightsY[r * cols + cPrev]) / spanX;
+        const dhdz = (heightsY[rNext * cols + c] - heightsY[rPrev * cols + c]) / spanZ;
+        const invLen = 1 / Math.hypot(-dhdx, 1, -dhdz);
+        const nx = -dhdx * invLen;
+        const ny = invLen;
+        const nz = -dhdz * invLen;
+
+        const pIdx = idx * 3;
+        normals[pIdx] = nx;
+        normals[pIdx + 1] = ny;
+        normals[pIdx + 2] = nz;
+
+        const slopeDeg = Math.acos(clamp(ny, 0, 1)) * (180 / Math.PI);
+        const absElevM = elevationsM[idx] + biasToSceneY + spline.baseElevationM;
+
+        const cover = classifyVertexCover(
+          absElevM,
+          slopeDeg,
+          treelineM,
+          snowlineM,
+          palette,
+          0,
+          0,
+          0,
+          false,
+          vx,
+          vz,
+          seed,
+          Infinity
+        );
+
+        tmpColor.copy(colorTable.colors[cover]);
+        if (!palette.isAridRegion && cover === COVER_ROCK) {
+          tmpColor.lerp(slateRockColor, 0.55);
+        } else if (
+          !palette.isAridRegion &&
+          cover !== COVER_SNOW &&
+          slopeDeg > 20 &&
+          absElevM >= treelineM - 300
+        ) {
+          tmpColor.lerp(slateRockColor, clamp((slopeDeg - 20) / 22, 0, 0.65));
+        }
+
+        const tone = 0.94 + hash2D(c, r, seed + 1223) * 0.12;
+        colors[pIdx] = clamp(tmpColor.r * tone, 0, 1);
+        colors[pIdx + 1] = clamp(tmpColor.g * tone, 0, 1);
+        colors[pIdx + 2] = clamp(tmpColor.b * tone, 0, 1);
+      }
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.setIndex(new THREE.BufferAttribute(buildGridIndices(cols, rows), 1));
+    geom.computeBoundingSphere();
+    this.geometries.push(geom);
+
+    const material = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: this.stylePreset === 'n64',
+      fog: true,
+    });
+
+    const mesh = new THREE.Mesh(geom, material);
+    mesh.name = 'terrain-ultra-far-vista';
+    mesh.frustumCulled = false;
+    this.root.add(mesh);
+
+    this.ultraFarVista = {
+      mesh,
+      material,
+      minY: Number.isFinite(minY) ? minY : 0,
+      maxY: Number.isFinite(maxY) ? maxY : 0,
+      tilesLoaded,
+    };
+  }
+
   private buildHorizonWaterPlane(
-    farGrid: DemFarGridSample,
+    grid: { minX: number; minZ: number; stepM: number; cols: number; rows: number },
     seaLevelSceneY: number,
     waterColorHex: string
   ): void {
-    const width = Math.max(24000, (farGrid.cols - 1) * farGrid.stepM + 8000);
-    const depth = Math.max(24000, (farGrid.rows - 1) * farGrid.stepM + 8000);
-    const centerX = farGrid.minX + ((farGrid.cols - 1) * farGrid.stepM) * 0.5;
-    const centerZ = farGrid.minZ + ((farGrid.rows - 1) * farGrid.stepM) * 0.5;
+    const width = Math.max(88000, (grid.cols - 1) * grid.stepM + 12000);
+    const depth = Math.max(88000, (grid.rows - 1) * grid.stepM + 12000);
+    const centerX = grid.minX + ((grid.cols - 1) * grid.stepM) * 0.5;
+    const centerZ = grid.minZ + ((grid.rows - 1) * grid.stepM) * 0.5;
 
     const geom = new THREE.PlaneGeometry(width, depth, 1, 1);
     geom.rotateX(-Math.PI / 2);

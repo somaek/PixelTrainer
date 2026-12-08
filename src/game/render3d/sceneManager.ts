@@ -75,7 +75,7 @@ export interface Render3DFrameState {
 }
 
 const N64_RENDER_SCALE = 0.55;
-const HELICOPTER_FOG_SCALE = 1.25;
+const HELICOPTER_FOG_SCALE = 1.15;
 
 function formatWeatherToastLabel(mode: WeatherMode3D, weather: DaytimeWeatherState): string {
   if (mode === 'live') {
@@ -90,7 +90,7 @@ function formatWeatherToastLabel(mode: WeatherMode3D, weather: DaytimeWeatherSta
 /**
  * Imperative Three.js 3D renderer with retro N64 / GameCube style presets,
  * broadcast chase camera damping, articulated low-poly 3D peloton cyclists,
- * two-tier real-world / synthetic DEM 3D vistas with stylized satellite overlay,
+ * three-tier real-world / synthetic DEM 3D vistas with stylized satellite overlay,
  * live daytime sky/cloud/weather atmosphere, and projected 2D HUD rider tags.
  */
 export class ThreeSceneRenderer {
@@ -159,11 +159,11 @@ export class ThreeSceneRenderer {
     this.scene = new THREE.Scene();
     this.scene.background = this.backgroundColor;
 
-    this.fog = new THREE.Fog(this.backgroundColor.getHex(), 1150, 11600);
+    this.fog = new THREE.Fog(this.backgroundColor.getHex(), 2800, 40000);
     this.scene.fog = this.fog;
 
-    // Expansive 16 km frustum to reveal sweeping 12 km mountain panoramas
-    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 16000);
+    // Expansive 65 km frustum to reveal 42 km mountain ranges while near=0.9 preserves 24-bit depth precision
+    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.9, 65000);
 
     // Bright GameCube / N64 outdoor lighting driven by SkySystem3D
     this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#6c925a', 1.08);

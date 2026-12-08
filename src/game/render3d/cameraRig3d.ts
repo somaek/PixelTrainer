@@ -52,8 +52,9 @@ const FOV_REAR_VIEW = 52;
 const FOV_SIDE_VIEW = 38;
 const FOV_HELICOPTER = 48;
 
-const NEAR_DEFAULT = 0.5;
-const NEAR_FIRST_PERSON = 0.32;
+const NEAR_DEFAULT = 0.9;
+const NEAR_FIRST_PERSON = 0.45;
+const FAR_DEFAULT = 65000;
 
 // Mode framing constants
 const CHASE_DIST_M = 11.0;
@@ -109,6 +110,7 @@ export class CameraRig3D {
   private heliClockSec = 0;
   private appliedFov = -1;
   private appliedNear = -1;
+  private appliedFar = -1;
 
   // Pre-allocated smoothed vectors & scratch objects (zero per-frame heap allocations)
   private readonly smoothedHeading = new THREE.Vector3(0, 0, -1);
@@ -227,7 +229,12 @@ export class CameraRig3D {
     this.needsCutSnap = false;
   }
 
-  private applyCameraLens(camera: THREE.PerspectiveCamera, fov: number, near: number): void {
+  private applyCameraLens(
+    camera: THREE.PerspectiveCamera,
+    fov: number,
+    near: number,
+    far = FAR_DEFAULT
+  ): void {
     let changed = false;
     if (Math.abs(this.appliedFov - fov) > 0.01 || Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov;
@@ -237,6 +244,11 @@ export class CameraRig3D {
     if (Math.abs(this.appliedNear - near) > 0.001 || Math.abs(camera.near - near) > 0.001) {
       camera.near = near;
       this.appliedNear = near;
+      changed = true;
+    }
+    if (Math.abs(this.appliedFar - far) > 1 || Math.abs(camera.far - far) > 1) {
+      camera.far = far;
+      this.appliedFar = far;
       changed = true;
     }
     if (changed) {

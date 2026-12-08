@@ -25,12 +25,12 @@ export interface ResolvedAtmosphere3D {
   hemiIntensity: number;
 }
 
-const SKY_DOME_RADIUS_M = 14000;
+const SKY_DOME_RADIUS_M = 58000;
 const CLOUD_POOL_COUNT = 140;
-const CLOUD_WRAP_SPAN_M = 5600;
+const CLOUD_WRAP_SPAN_M = 12000;
 const CLOUD_HALF_SPAN_M = CLOUD_WRAP_SPAN_M * 0.5;
-const CLOUD_MIN_ALT_M = 320;
-const CLOUD_MAX_ALT_M = 620;
+const CLOUD_MIN_ALT_M = 500;
+const CLOUD_MAX_ALT_M = 1100;
 
 const PRECIP_COUNT = 450;
 const PRECIP_BOX_W = 70;
@@ -177,10 +177,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     sunIntensityN64: 1.36,
     hemiIntensityGC: 1.04,
     hemiIntensityN64: 0.94,
-    fogNearGC: 1450,
-    fogFarGC: 13200,
-    fogNearN64: 560,
-    fogFarN64: 5600,
+    fogNearGC: 3500,
+    fogFarGC: 48000,
+    fogNearN64: 1800,
+    fogFarN64: 26000,
     sunDiscIntensity: 1.0,
     mieIntensity: 1.0,
     cloudTint: '#ffffff',
@@ -202,10 +202,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     sunIntensityN64: 1.28,
     hemiIntensityGC: 1.08,
     hemiIntensityN64: 0.96,
-    fogNearGC: 1150,
-    fogFarGC: 11600,
-    fogNearN64: 470,
-    fogFarN64: 4900,
+    fogNearGC: 2800,
+    fogFarGC: 40000,
+    fogNearN64: 1400,
+    fogFarN64: 22000,
     sunDiscIntensity: 0.88,
     mieIntensity: 0.88,
     cloudTint: '#fcfdff',
@@ -227,10 +227,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     sunIntensityN64: 0.64,
     hemiIntensityGC: 1.24,
     hemiIntensityN64: 1.12,
-    fogNearGC: 680,
-    fogFarGC: 7200,
-    fogNearN64: 340,
-    fogFarN64: 3500,
+    fogNearGC: 1800,
+    fogFarGC: 24000,
+    fogNearN64: 1000,
+    fogFarN64: 15000,
     sunDiscIntensity: 0.08,
     mieIntensity: 0.22,
     cloudTint: '#cfd6df',
@@ -252,10 +252,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     sunIntensityN64: 0.76,
     hemiIntensityGC: 1.18,
     hemiIntensityN64: 1.06,
-    fogNearGC: 280,
-    fogFarGC: 3600,
-    fogNearN64: 180,
-    fogFarN64: 2200,
+    fogNearGC: 350,
+    fogFarGC: 4200,
+    fogNearN64: 250,
+    fogFarN64: 3000,
     sunDiscIntensity: 0.24,
     mieIntensity: 0.46,
     cloudTint: '#e1e8ef',
@@ -277,10 +277,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     sunIntensityN64: 0.50,
     hemiIntensityGC: 1.14,
     hemiIntensityN64: 1.02,
-    fogNearGC: 300,
-    fogFarGC: 4300,
-    fogNearN64: 190,
-    fogFarN64: 2500,
+    fogNearGC: 600,
+    fogFarGC: 9500,
+    fogNearN64: 400,
+    fogFarN64: 6500,
     sunDiscIntensity: 0.0,
     mieIntensity: 0.06,
     cloudTint: '#a5b0be',
@@ -302,10 +302,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     sunIntensityN64: 0.70,
     hemiIntensityGC: 1.28,
     hemiIntensityN64: 1.16,
-    fogNearGC: 250,
-    fogFarGC: 3700,
-    fogNearN64: 165,
-    fogFarN64: 2250,
+    fogNearGC: 300,
+    fogFarGC: 5500,
+    fogNearN64: 220,
+    fogFarN64: 3800,
     sunDiscIntensity: 0.10,
     mieIntensity: 0.18,
     cloudTint: '#dce4ed',
@@ -344,10 +344,14 @@ void main() {
 
   vec3 sky;
   if (h >= 0.0) {
-    float tMid = smoothstep(0.0, 0.24, h);
-    float tZen = smoothstep(0.16, 0.72, h);
+    float tMid = smoothstep(0.015, 0.22, h);
+    float tZen = smoothstep(0.15, 0.68, h);
     sky = mix(uHorizonColor, uMidSkyColor, tMid);
     sky = mix(sky, uZenithColor, tZen);
+    // Crisp luminous horizon mist band so distant snow-capped peaks silhouette cleanly
+    float horizonMist = exp(-h * 22.0) * smoothstep(0.0, 0.025, h) * (0.10 + 0.08 * uMieIntensity);
+    vec3 luminousHorizon = mix(uHorizonColor, vec3(0.95, 0.98, 1.0), 0.42);
+    sky = mix(sky, luminousHorizon, clamp(horizonMist, 0.0, 0.22));
   } else {
     float tGround = smoothstep(0.0, -0.22, h);
     sky = mix(uHorizonColor, uGroundColor, tGround);
@@ -538,8 +542,8 @@ function createInternalAtmosphere(): InternalAtmosphereState {
     cloudBreadthScale: 1.05,
     sunIntensity: 1.46,
     hemiIntensity: 1.08,
-    fogNear: 1150,
-    fogFar: 11600,
+    fogNear: 2800,
+    fogFar: 40000,
     sunDiscIntensity: 0.88,
     mieIntensity: 0.88,
   };
@@ -620,8 +624,8 @@ export class SkySystem3D {
   private readonly targetAtmo: InternalAtmosphereState = createInternalAtmosphere();
   private readonly resolvedAtmo: ResolvedAtmosphere3D = {
     horizonColor: new THREE.Color('#c0e1f5'),
-    fogNear: 1150,
-    fogFar: 11600,
+    fogNear: 2800,
+    fogFar: 40000,
     sunColor: new THREE.Color('#fff5db'),
     sunIntensity: 1.46,
     sunDirection: DEFAULT_SUN_DIR.clone(),
@@ -979,7 +983,7 @@ export class SkySystem3D {
       this.cloudAltOffset[i] =
         CLOUD_MIN_ALT_M + seededUnit(seed, i * 11 + 3) * (CLOUD_MAX_ALT_M - CLOUD_MIN_ALT_M);
 
-      const baseScale = 52 + seededUnit(seed, i * 11 + 4) * 78;
+      const baseScale = 86 + seededUnit(seed, i * 11 + 4) * 124;
       this.cloudScaleX[i] = baseScale * (0.95 + seededUnit(seed, i * 11 + 5) * 0.55);
       this.cloudScaleY[i] = baseScale * (0.36 + seededUnit(seed, i * 11 + 6) * 0.24);
       this.cloudScaleZ[i] = baseScale * (0.78 + seededUnit(seed, i * 11 + 7) * 0.45);
