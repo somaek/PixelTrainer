@@ -8,11 +8,13 @@ import type { RiderState } from '../types.ts';
 import { STAGE_RACE_JERSEY_META } from '../stageRace.ts';
 import type { ArchMarker3D, Render3DStylePreset } from './roadMeshBuilder.ts';
 import type { RiderHeadAnchor3D } from './pelotonRenderer3d.ts';
+import type { CameraMode3D } from './cameraRig3d.ts';
 
 export interface OverlayHud3DOptions {
   enabled?: boolean;
   selectedRiderId?: string | null;
   stylePreset?: Render3DStylePreset;
+  cameraMode?: CameraMode3D;
 }
 
 const MAX_CANDIDATES = 200;
@@ -23,6 +25,10 @@ const MAX_TAG_DIST_M = 55;
 const MAX_PLAYER_TAG_DIST_M = 90;
 const FADE_START_DIST_M = 22;
 const FADE_END_DIST_M = 50;
+const MAX_TAG_DIST_HELI_M = 115;
+const MAX_PLAYER_TAG_DIST_HELI_M = 160;
+const HELI_FADE_START_DIST_M = 58;
+const HELI_FADE_END_DIST_M = 112;
 const MIN_FADE_ALPHA = 0.45;
 const RECT_PAD_PX = 4;
 const NUDGE_UP_PX = 14;
@@ -234,6 +240,13 @@ export class OverlayHud3D {
     const h = this.cssHeight;
     const camPos = camera.position;
     const selectedId = options?.selectedRiderId ?? null;
+    const cameraMode = options?.cameraMode ?? 'chase';
+    const isFirstPerson = cameraMode === 'first-person';
+    const isHelicopter = cameraMode === 'helicopter';
+    const baseMaxDist = isHelicopter ? MAX_TAG_DIST_HELI_M : MAX_TAG_DIST_M;
+    const primaryMaxDist = isHelicopter ? MAX_PLAYER_TAG_DIST_HELI_M : MAX_PLAYER_TAG_DIST_M;
+    const fadeStartDist = isHelicopter ? HELI_FADE_START_DIST_M : FADE_START_DIST_M;
+    const fadeEndDist = isHelicopter ? HELI_FADE_END_DIST_M : FADE_END_DIST_M;
 
     // 1. Project smoothed 3D rider head anchors and score display priority
     const limit = Math.min(riderCount, riders.length, MAX_CANDIDATES);
@@ -247,12 +260,16 @@ export class OverlayHud3D {
       const isPlayer = Boolean(rider.isPlayer);
       const isSelected = Boolean(selectedId && rider.id === selectedId);
       const isPrimary = isPlayer || isSelected;
+      const isActiveCameraRider = selectedId ? isSelected : isPlayer;
+
+      // In first-person view, suppress the active rider's own tag while keeping rivals & teammates visible
+      if (isFirstPerson && isActiveCameraRider) continue;
 
       const dx = anchor.x - camPos.x;
       const dy = anchor.y - camPos.y;
       const dz = anchor.z - camPos.z;
       const distSq = dx * dx + dy * dy + dz * dz;
-      const maxDist = isPrimary ? MAX_PLAYER_TAG_DIST_M : MAX_TAG_DIST_M;
+      const maxDist = isPrimary ? primaryMaxDist : baseMaxDist;
       if (distSq > maxDist * maxDist) continue;
 
       this.tmpProj.set(anchor.x, anchor.y, anchor.z).project(camera);
@@ -280,11 +297,11 @@ export class OverlayHud3D {
         priority = 300;
       }
 
-      // Softly fade alpha between 22m (1.0) and 50m (0.45); keep active player crisp at 1.0
+      // Softly fade alpha with distance; keep active player crisp at 1.0
       let alpha = 1.0;
-      if (!isPrimary && distM > FADE_START_DIST_M) {
+      if (!isPrimary && distM > fadeStartDist) {
         const fadeT = clamp(
-          (distM - FADE_START_DIST_M) / (FADE_END_DIST_M - FADE_START_DIST_M),
+          (distM - fadeStartDist) / (fadeEndDist - fadeStartDist),
           0,
           1
         );

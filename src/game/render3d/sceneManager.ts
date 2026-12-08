@@ -27,10 +27,19 @@ import {
 } from './weatherService3d.ts';
 import { SkySystem3D } from './skySystem3d.ts';
 import { OverlayHud3D, type OverlayHud3DOptions } from './overlayHud3d.ts';
+import {
+  CameraRig3D,
+  CAMERA_MODES_3D,
+  CAMERA_MODE_LABELS_3D,
+  type CameraMode3D,
+  type CameraRig3DUpdateParams,
+} from './cameraRig3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
 export type { DaytimeWeatherState, WeatherPresetId } from './weatherService3d.ts';
+export type { CameraMode3D } from './cameraRig3d.ts';
+export { CAMERA_MODES_3D, CAMERA_MODE_LABELS_3D };
 
 export type WeatherMode3D = 'live' | WeatherPresetId;
 
@@ -50,6 +59,12 @@ export interface WeatherCycleResult3D {
   toastLabel: string;
 }
 
+export interface CameraCycleResult3D {
+  mode: CameraMode3D;
+  label: string;
+  toastLabel: string;
+}
+
 export interface Render3DFrameState {
   riders: RiderState[];
   cameraDistanceMeters: number;
@@ -60,9 +75,7 @@ export interface Render3DFrameState {
 }
 
 const N64_RENDER_SCALE = 0.55;
-const BASE_CHASE_DISTANCE_M = 9.5;
-const BASE_CHASE_HEIGHT_M = 3.6;
-const BASE_LOOKAHEAD_M = 22.0;
+const HELICOPTER_FOG_SCALE = 1.25;
 
 function formatWeatherToastLabel(mode: WeatherMode3D, weather: DaytimeWeatherState): string {
   if (mode === 'live') {
@@ -100,6 +113,7 @@ export class ThreeSceneRenderer {
     enabled: true,
     selectedRiderId: null,
     stylePreset: 'gamecube',
+    cameraMode: 'chase',
   };
 
   private weatherMode: WeatherMode3D = 'live';
@@ -123,23 +137,23 @@ export class ThreeSceneRenderer {
   private cssHeight = 540;
   private disposed = false;
 
-  // Broadcast chase camera smoothing state
-  private hasCameraInit = false;
-  private lastCameraDistM = 0;
-  private smoothedCamDistM = 0;
-  private smoothedCamLaneM = 0;
+  // 5-angle TV broadcast camera rig (zero per-frame heap allocations)
+  private readonly cameraRig = new CameraRig3D();
   private lastRenderTimeMs = 0;
-  private smoothedHeading = new THREE.Vector3(0, 0, -1);
-  private smoothedCamPos = new THREE.Vector3(0, 3.6, 9.5);
-  private smoothedLookTarget = new THREE.Vector3(0, 1.1, -22);
-
-  // Reusable scratch objects (zero per-frame heap allocations)
+  private lastFrameState: Render3DFrameState | null = null;
   private readonly tmpFrameA: RoadFrame3D = createRoadFrame3D();
-  private readonly tmpFrameB: RoadFrame3D = createRoadFrame3D();
-  private readonly tmpFrameBehind: RoadFrame3D = createRoadFrame3D();
-  private readonly tmpVecA = new THREE.Vector3();
-  private readonly tmpTargetCamPos = new THREE.Vector3();
-  private readonly tmpTargetLook = new THREE.Vector3();
+  private readonly cameraRigParams: CameraRig3DUpdateParams = {
+    spline: null as unknown as CourseSpline3D,
+    terrain: null,
+    terrainReady: false,
+    targetDistM: 0,
+    riderLaneM: 0,
+    riderEyeHeightM: 1.38,
+    riderLeanRad: 0,
+    zoom: 1.0,
+    dt: 1 / 60,
+    roadSurfaceElevM: ROAD_SURFACE_ELEV_M,
+  };
 
   constructor() {
     this.scene = new THREE.Scene();
@@ -149,7 +163,7 @@ export class ThreeSceneRenderer {
     this.scene.fog = this.fog;
 
     // Expansive 16 km frustum to reveal sweeping 12 km mountain panoramas
-    this.camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.5, 16000);
+    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 16000);
 
     // Bright GameCube / N64 outdoor lighting driven by SkySystem3D
     this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#6c925a', 1.08);
@@ -226,9 +240,37 @@ export class ThreeSceneRenderer {
     this.showOverlayTags = visible;
     if (!visible) {
       this.overlayHud.clear();
-    } else if (this.hasCameraInit && !this.disposed) {
+    } else if (this.cameraRig.isInitialized() && !this.disposed) {
       this.renderOverlayHud();
     }
+  }
+
+  public getCameraMode(): CameraMode3D {
+    return this.cameraRig.getMode();
+  }
+
+  public setCameraMode(mode: CameraMode3D): CameraCycleResult3D {
+    this.cameraRig.setMode(mode);
+    this.applyResolvedAtmosphere();
+    this.refreshCameraPreviewIfPaused();
+    const label = this.cameraRig.getModeLabel();
+    return {
+      mode,
+      label,
+      toastLabel: `Cam: ${label}`,
+    };
+  }
+
+  public cycleCameraMode(dir: 1 | -1 = 1): CameraCycleResult3D {
+    const mode = this.cameraRig.cycleMode(dir);
+    this.applyResolvedAtmosphere();
+    this.refreshCameraPreviewIfPaused();
+    const label = this.cameraRig.getModeLabel();
+    return {
+      mode,
+      label,
+      toastLabel: `Cam: ${label}`,
+    };
   }
 
   public resize(width: number, height: number): void {
@@ -252,7 +294,7 @@ export class ThreeSceneRenderer {
     if (this.terrain) {
       this.terrain.setSatelliteOverlayEnabled(enabled);
     }
-    if (this.hasCameraInit && this.renderer && !this.disposed) {
+    if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
       this.renderer.render(this.scene, this.camera);
     }
   }
@@ -265,13 +307,13 @@ export class ThreeSceneRenderer {
     this.weatherMode = mode;
     const activeWeather = this.getActiveWeatherState();
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const isPaused = !this.hasCameraInit || nowMs - this.lastRenderTimeMs > 60;
+    const isPaused = !this.cameraRig.isInitialized() || nowMs - this.lastRenderTimeMs > 60;
 
     this.skySystem.setWeather(activeWeather, isPaused);
     if (isPaused) {
       this.skySystem.update(this.camera.position, 1 / 60);
       this.applyResolvedAtmosphere();
-      if (this.hasCameraInit && this.renderer && !this.disposed) {
+      if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
         this.renderer.render(this.scene, this.camera);
       }
     }
@@ -329,7 +371,8 @@ export class ThreeSceneRenderer {
 
     this.activeCourseId = course.id;
     this.activeThemeKey = themeKey;
-    this.hasCameraInit = false;
+    this.cameraRig.reset();
+    this.lastFrameState = null;
     this.pelotonRenderer.resetState();
 
     // Immediately configure vibrant default daytime atmosphere for frame 1, then fetch live weather if real-geo
@@ -348,10 +391,10 @@ export class ThreeSceneRenderer {
       .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled, {
         satelliteOverlayEnabled: this.satelliteOverlayEnabled,
         maxAnisotropy: maxAniso,
-        initialCameraPos: this.hasCameraInit ? this.camera.position : null,
-        getCameraPos: () => (this.hasCameraInit ? this.camera.position : null),
+        initialCameraPos: this.cameraRig.isInitialized() ? this.camera.position : null,
+        getCameraPos: () => (this.cameraRig.isInitialized() ? this.camera.position : null),
         onTextureUpdated: () => {
-          if (isCancelled() || !this.hasCameraInit || !this.renderer) return;
+          if (isCancelled() || !this.cameraRig.isInitialized() || !this.renderer) return;
           const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
           // Trigger an immediate refresh when paused (avoid duplicate renders during active 60fps loop)
           if (nowMs - this.lastRenderTimeMs > 48) {
@@ -381,7 +424,7 @@ export class ThreeSceneRenderer {
           this.scene.remove(this.courseMeshes.groundMesh);
         }
 
-        if (this.hasCameraInit) {
+        if (this.cameraRig.isInitialized()) {
           this.terrain.updateVisibility(this.camera.position);
           this.renderer?.render(this.scene, this.camera);
         }
@@ -402,42 +445,9 @@ export class ThreeSceneRenderer {
         ? Math.max(0.001, Math.min(0.1, (nowMs - this.lastRenderTimeMs) / 1000))
         : 1 / 60;
     this.lastRenderTimeMs = nowMs;
+    this.lastFrameState = frameState;
 
-    // Update rider visual kinematics first so the chase camera tracks current-frame smoothed positions
-    this.pelotonRenderer.update(
-      frameState.riders,
-      this.courseSpline,
-      frameState.selectedRiderId,
-      dt,
-      frameState.isNeutralized
-    );
-    this.updateCamera(frameState, dt);
-    this.skySystem.update(this.camera.position, dt);
-    this.applyResolvedAtmosphere();
-    this.updateGroundAndSky(this.smoothedCamDistM);
-
-    if (this.terrain && this.terrainReady) {
-      this.terrain.updateVisibility(this.camera.position);
-    }
-
-    this.renderer.render(this.scene, this.camera);
-
-    // Track active player for arch distance callouts without allocating closures/arrays
-    this.lastSelectedRiderId = frameState.selectedRiderId;
-    let activePlayer: RiderState | null = null;
-    const riders = frameState.riders;
-    for (let i = 0; i < riders.length; i++) {
-      if (riders[i].isPlayer) {
-        activePlayer = riders[i];
-        break;
-      }
-    }
-    if (!activePlayer && riders.length > 0) {
-      activePlayer = riders[0];
-    }
-    this.lastPlayerState = activePlayer;
-
-    this.renderOverlayHud();
+    this.renderFrameInternal(frameState, dt);
   }
 
   public dispose(): void {
@@ -445,6 +455,7 @@ export class ThreeSceneRenderer {
     this.disposed = true;
     this.terrainBuildToken++;
     this.abortWeatherFetch();
+    this.lastFrameState = null;
 
     this.clearCourseMeshes();
 
@@ -461,12 +472,73 @@ export class ThreeSceneRenderer {
     this.canvas = null;
   }
 
+  private renderFrameInternal(frameState: Render3DFrameState, dt: number): void {
+    if (!this.renderer || !this.courseSpline || !this.courseMeshes) return;
+
+    const riders = frameState.riders;
+    const selectedId = frameState.selectedRiderId;
+    let activeRider: RiderState | null = null;
+    let playerRider: RiderState | null = null;
+    for (let i = 0; i < riders.length; i++) {
+      const r = riders[i];
+      if (r.isPlayer && !playerRider) playerRider = r;
+      if (selectedId && r.id === selectedId) {
+        activeRider = r;
+        break;
+      }
+    }
+    if (!activeRider) {
+      activeRider = playerRider || (riders.length > 0 ? riders[0] : null);
+    }
+
+    const hideRiderId =
+      this.cameraRig.getMode() === 'first-person' && activeRider
+        ? activeRider.id || activeRider.name
+        : null;
+
+    // Update rider visual kinematics first so cameras track current-frame smoothed positions & posture
+    this.pelotonRenderer.update(
+      riders,
+      this.courseSpline,
+      selectedId,
+      dt,
+      frameState.isNeutralized,
+      hideRiderId
+    );
+    this.updateCamera(frameState, activeRider, dt);
+    this.skySystem.update(this.camera.position, dt);
+    this.applyResolvedAtmosphere();
+    this.updateGroundAndSky(this.cameraRig.getSmoothedDistM());
+
+    if (this.terrain && this.terrainReady) {
+      this.terrain.updateVisibility(this.camera.position);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    // Track active player for arch distance callouts without allocating closures/arrays
+    this.lastSelectedRiderId = selectedId;
+    this.lastPlayerState = playerRider || (riders.length > 0 ? riders[0] : null);
+    this.renderOverlayHud();
+  }
+
+  private refreshCameraPreviewIfPaused(): void {
+    if (this.disposed || !this.renderer || !this.courseSpline || !this.courseMeshes || !this.lastFrameState) {
+      return;
+    }
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastRenderTimeMs > 48) {
+      this.renderFrameInternal(this.lastFrameState, 1 / 60);
+    }
+  }
+
   private renderOverlayHud(): void {
     if (this.disposed || !this.courseMeshes) return;
     const headView = this.pelotonRenderer.getHeadAnchors();
     this.overlayOpts.enabled = this.showOverlayTags;
     this.overlayOpts.selectedRiderId = this.lastSelectedRiderId;
     this.overlayOpts.stylePreset = this.stylePreset;
+    this.overlayOpts.cameraMode = this.cameraRig.getMode();
     this.overlayHud.render(
       this.camera,
       headView.anchors,
@@ -509,12 +581,12 @@ export class ThreeSceneRenderer {
         this.liveWeather = weather;
         if (this.weatherMode === 'live') {
           const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-          const isPaused = !this.hasCameraInit || nowMs - this.lastRenderTimeMs > 60;
+          const isPaused = !this.cameraRig.isInitialized() || nowMs - this.lastRenderTimeMs > 60;
           this.skySystem.setWeather(weather, isPaused);
           if (isPaused) {
             this.skySystem.update(this.camera.position, 1 / 60);
             this.applyResolvedAtmosphere();
-            if (this.hasCameraInit && this.renderer) {
+            if (this.cameraRig.isInitialized() && this.renderer) {
               this.renderer.render(this.scene, this.camera);
             }
           }
@@ -557,8 +629,10 @@ export class ThreeSceneRenderer {
     const atmo = this.skySystem.getAtmosphere();
     this.backgroundColor.copy(atmo.horizonColor);
     this.fog.color.copy(atmo.horizonColor);
-    this.fog.near = atmo.fogNear;
-    this.fog.far = atmo.fogFar;
+    // Push fog back gently at ~40m helicopter altitude so distant vistas don't fog out prematurely
+    const fogScale = this.cameraRig.getMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
+    this.fog.near = atmo.fogNear * fogScale;
+    this.fog.far = atmo.fogFar * fogScale;
 
     this.sunLight.color.copy(atmo.sunColor);
     this.sunLight.intensity = atmo.sunIntensity;
@@ -617,107 +691,42 @@ export class ThreeSceneRenderer {
     this.camera.updateProjectionMatrix();
   }
 
-  private updateCamera(frameState: Render3DFrameState, dt: number): void {
+  private updateCamera(
+    frameState: Render3DFrameState,
+    activeRider: RiderState | null,
+    dt: number
+  ): void {
     const spline = this.courseSpline!;
     const rawCamDistM = frameState.cameraDistanceMeters;
-    const zoom = Math.max(0.65, Math.min(1.6, frameState.zoom ?? 1.0));
-    const chaseDist = BASE_CHASE_DISTANCE_M / zoom;
-    const chaseHeight = BASE_CHASE_HEIGHT_M / Math.sqrt(zoom);
-    const lookAheadM = BASE_LOOKAHEAD_M;
-
-    const activeRider =
-      (frameState.selectedRiderId
-        ? frameState.riders.find((r) => r.id === frameState.selectedRiderId)
-        : undefined) ||
-      frameState.riders.find((r) => r.isPlayer) ||
-      frameState.riders[0];
-
     const riderKey = activeRider ? activeRider.id || activeRider.name : null;
     const riderVisual = riderKey ? this.pelotonRenderer.getRiderVisualState(riderKey) : undefined;
 
     // Drive camera distance from active rider's smoothed distance (preserving finish-line camera clamp)
-    const targetCamDistM =
-      activeRider &&
-      riderVisual &&
-      Math.abs(rawCamDistM - activeRider.distance) < 0.75
+    const targetDistM =
+      activeRider && riderVisual && Math.abs(rawCamDistM - activeRider.distance) < 0.75
         ? riderVisual.smoothDistM
         : rawCamDistM;
 
-    const playerSmoothLaneM = riderVisual
+    const riderLaneM = riderVisual
       ? riderVisual.smoothLaneM
       : activeRider
       ? Math.max(-1.0, Math.min(1.0, activeRider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS
       : 0;
-    const targetCamLaneM = 0.35 * playerSmoothLaneM;
 
-    const jumped = !this.hasCameraInit || Math.abs(targetCamDistM - this.lastCameraDistM) > 20;
-    this.lastCameraDistM = targetCamDistM;
+    const telemetry = this.pelotonRenderer.getCameraRiderTelemetry();
+    const params = this.cameraRigParams;
+    params.spline = spline;
+    params.terrain = this.terrain;
+    params.terrainReady = this.terrainReady;
+    params.targetDistM = targetDistM;
+    params.riderLaneM = riderLaneM;
+    params.riderEyeHeightM = telemetry.eyeHeightM;
+    params.riderLeanRad = riderVisual ? riderVisual.currentLean : telemetry.leanRad;
+    params.zoom = frameState.zoom ?? 1.0;
+    params.dt = dt;
+    params.roadSurfaceElevM = ROAD_SURFACE_ELEV_M;
 
-    if (jumped) {
-      this.smoothedCamDistM = targetCamDistM;
-      this.smoothedCamLaneM = targetCamLaneM;
-    } else {
-      const distAlpha = 1 - Math.exp(-7.0 * dt);
-      const laneAlpha = 1 - Math.exp(-1.6 * dt);
-      this.smoothedCamDistM += (targetCamDistM - this.smoothedCamDistM) * distAlpha;
-      this.smoothedCamLaneM += (targetCamLaneM - this.smoothedCamLaneM) * laneAlpha;
-    }
-
-    spline.sampleRoadFrame(this.smoothedCamDistM, this.smoothedCamLaneM, this.tmpFrameA);
-    spline.sampleRoadFrame(this.smoothedCamDistM + lookAheadM, this.smoothedCamLaneM * 0.4, this.tmpFrameB);
-    spline.sampleRoadFrame(this.smoothedCamDistM - chaseDist, this.smoothedCamLaneM * 0.5, this.tmpFrameBehind);
-
-    // Desired horizontal heading from smoothed camera anchor toward look-ahead point along spline
-    const desiredFwd = this.tmpVecA.set(
-      this.tmpFrameB.position.x - this.tmpFrameA.position.x,
-      0,
-      this.tmpFrameB.position.z - this.tmpFrameA.position.z
-    );
-    if (desiredFwd.lengthSq() < 1e-6) {
-      desiredFwd.set(this.tmpFrameA.tangent.x, 0, this.tmpFrameA.tangent.z);
-    }
-    desiredFwd.normalize();
-
-    if (jumped) {
-      this.smoothedHeading.copy(desiredFwd);
-    } else {
-      const headingAlpha = 1 - Math.exp(-3.0 * dt);
-      this.smoothedHeading.lerp(desiredFwd, headingAlpha);
-      if (this.smoothedHeading.lengthSq() > 1e-6) {
-        this.smoothedHeading.normalize();
-      } else {
-        this.smoothedHeading.copy(desiredFwd);
-      }
-    }
-
-    const minSafeCamY = this.tmpFrameBehind.position.y + 2.2;
-    const targetCamY = Math.max(this.tmpFrameA.position.y + chaseHeight, minSafeCamY);
-
-    this.tmpTargetCamPos.set(
-      this.tmpFrameA.position.x - this.smoothedHeading.x * chaseDist,
-      targetCamY,
-      this.tmpFrameA.position.z - this.smoothedHeading.z * chaseDist
-    );
-
-    this.tmpTargetLook.set(
-      this.tmpFrameB.position.x,
-      this.tmpFrameB.position.y + 1.05,
-      this.tmpFrameB.position.z
-    );
-
-    if (jumped) {
-      this.smoothedCamPos.copy(this.tmpTargetCamPos);
-      this.smoothedLookTarget.copy(this.tmpTargetLook);
-      this.hasCameraInit = true;
-    } else {
-      const posAlpha = 1 - Math.exp(-7.0 * dt);
-      const lookAlpha = 1 - Math.exp(-4.5 * dt);
-      this.smoothedCamPos.lerp(this.tmpTargetCamPos, posAlpha);
-      this.smoothedLookTarget.lerp(this.tmpTargetLook, lookAlpha);
-    }
-
-    this.camera.position.copy(this.smoothedCamPos);
-    this.camera.lookAt(this.smoothedLookTarget);
+    this.cameraRig.update(this.camera, params);
   }
 
   private updateGroundAndSky(cameraDistanceMeters: number): void {
@@ -727,7 +736,7 @@ export class ThreeSceneRenderer {
     // Only animate the temporary fallback flat ground plane while DEM terrain is still loading
     if (!this.terrainReady && meshes.groundMesh.visible) {
       const minAheadY = spline.getMinYInRange(cameraDistanceMeters - 40, cameraDistanceMeters + 340);
-      const groundY = Math.min(this.tmpFrameA.position.y - 2.6, minAheadY - 2.4);
+      const groundY = Math.min(this.cameraRig.getAnchorRoadY() - 2.6, minAheadY - 2.4);
 
       meshes.groundMesh.position.set(this.camera.position.x, groundY, this.camera.position.z);
       const tile = meshes.groundTileSizeM;

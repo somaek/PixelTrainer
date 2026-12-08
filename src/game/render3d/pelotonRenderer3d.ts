@@ -244,6 +244,12 @@ export interface RiderHeadAnchor3D {
   z: number;
 }
 
+export interface CameraRiderTelemetry3D {
+  eyeHeightM: number;
+  leanRad: number;
+  found: boolean;
+}
+
 interface RiderKitColors {
   jersey: THREE.Color;
   accent: THREE.Color;
@@ -796,9 +802,15 @@ export class PelotonRenderer3D {
   };
 
   private readonly sunglassesColor = new THREE.Color(0x111827);
+  private readonly zeroMat4 = new THREE.Matrix4().makeScale(0, 0, 0);
   private readonly tmpHeadAnchor = new THREE.Vector3();
   private readonly headAnchors: RiderHeadAnchor3D[] = [];
   private readonly headAnchorsView: { anchors: readonly RiderHeadAnchor3D[]; count: number };
+  private readonly cameraRiderTelemetry: CameraRiderTelemetry3D = {
+    eyeHeightM: 1.38,
+    leanRad: 0,
+    found: false,
+  };
   private pulseClockSec = 0;
 
   constructor(maxRiders = MAX_PELOTON_INSTANCES) {
@@ -1049,9 +1061,16 @@ export class PelotonRenderer3D {
     return this.headAnchorsView;
   }
 
+  public getCameraRiderTelemetry(): Readonly<CameraRiderTelemetry3D> {
+    return this.cameraRiderTelemetry;
+  }
+
   public resetState(): void {
     this.riderStateMap.clear();
     this.headAnchorsView.count = 0;
+    this.cameraRiderTelemetry.found = false;
+    this.cameraRiderTelemetry.eyeHeightM = 1.38;
+    this.cameraRiderTelemetry.leanRad = 0;
     for (let i = 0; i < this.headAnchors.length; i++) {
       this.headAnchors[i].rider = null;
     }
@@ -1062,7 +1081,8 @@ export class PelotonRenderer3D {
     spline: CourseSpline3D,
     selectedRiderId: string | null | undefined,
     dtSeconds: number,
-    isNeutralized?: boolean
+    isNeutralized?: boolean,
+    hideRiderId?: string | null
   ): void {
     const safeDt = clamp(Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60, 0.001, 0.1);
     this.pulseClockSec += safeDt;
@@ -1076,6 +1096,7 @@ export class PelotonRenderer3D {
 
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);
     this.headAnchorsView.count = count;
+    this.cameraRiderTelemetry.found = false;
 
     this.shadowMesh.count = count;
     this.bikeFrameMesh.count = count;
@@ -1160,32 +1181,38 @@ export class PelotonRenderer3D {
         this.tmpRootQuat.multiply(this.tmpYawQuat);
       }
 
-      // 3. Contact blob shadow & player highlight ring flush on road plane (follows steering yaw, un-leaned)
-      this.tmpPosA.set(
-        f.position.x + this.tmpUpAxis.x * 0.025,
-        f.position.y + this.tmpUpAxis.y * 0.025,
-        f.position.z + this.tmpUpAxis.z * 0.025
-      );
-      this.tmpLocalMat.makeRotationFromQuaternion(this.tmpRootQuat).multiply(this.tmpLayFlat);
-      this.tmpQuat.setFromRotationMatrix(this.tmpLocalMat);
-      this.tmpScale.set(1, 1, 1);
-      this.tmpWorldMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
-      this.shadowMesh.setMatrixAt(i, this.tmpWorldMat);
-
       const isFocusRider = selectedRiderId ? rider.id === selectedRiderId : rider.isPlayer;
-      if (isFocusRider && !ringShown) {
-        this.playerRingMesh.visible = true;
-        this.playerRingMesh.position.set(
-          f.position.x + this.tmpUpAxis.x * 0.04,
-          f.position.y + this.tmpUpAxis.y * 0.04,
-          f.position.z + this.tmpUpAxis.z * 0.04
+      const hideThisRider = Boolean(
+        hideRiderId && (rider.id === hideRiderId || riderKey === hideRiderId)
+      );
+
+      // 3. Contact blob shadow & player highlight ring flush on road plane (follows steering yaw, un-leaned)
+      if (!hideThisRider) {
+        this.tmpPosA.set(
+          f.position.x + this.tmpUpAxis.x * 0.025,
+          f.position.y + this.tmpUpAxis.y * 0.025,
+          f.position.z + this.tmpUpAxis.z * 0.025
         );
-        this.playerRingMesh.quaternion.copy(this.tmpQuat);
-        const pulse = 1.0 + 0.065 * Math.sin(this.pulseClockSec * 4.5);
-        this.playerRingMesh.scale.set(pulse, pulse, 1);
-        (this.playerRingMesh.material as THREE.MeshBasicMaterial).opacity =
-          0.76 + 0.16 * Math.sin(this.pulseClockSec * 4.5);
-        ringShown = true;
+        this.tmpLocalMat.makeRotationFromQuaternion(this.tmpRootQuat).multiply(this.tmpLayFlat);
+        this.tmpQuat.setFromRotationMatrix(this.tmpLocalMat);
+        this.tmpScale.set(1, 1, 1);
+        this.tmpWorldMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
+        this.shadowMesh.setMatrixAt(i, this.tmpWorldMat);
+
+        if (isFocusRider && !ringShown) {
+          this.playerRingMesh.visible = true;
+          this.playerRingMesh.position.set(
+            f.position.x + this.tmpUpAxis.x * 0.04,
+            f.position.y + this.tmpUpAxis.y * 0.04,
+            f.position.z + this.tmpUpAxis.z * 0.04
+          );
+          this.playerRingMesh.quaternion.copy(this.tmpQuat);
+          const pulse = 1.0 + 0.065 * Math.sin(this.pulseClockSec * 4.5);
+          this.playerRingMesh.scale.set(pulse, pulse, 1);
+          (this.playerRingMesh.material as THREE.MeshBasicMaterial).opacity =
+            0.76 + 0.16 * Math.sin(this.pulseClockSec * 4.5);
+          ringShown = true;
+        }
       }
 
       // 4. Heavily damped macro-curvature corner lean (inward around +Z, clamped to ±0.38 rad)
@@ -1217,6 +1244,25 @@ export class PelotonRenderer3D {
       const isSuperTuck = state.activePoseState === 'superTuck';
       const sitUpBlend = state.casualSitUpBlend;
 
+      // Publish steady posture eye height & corner lean for first-person camera tracking (zero bob)
+      if (isFocusRider || (!this.cameraRiderTelemetry.found && i === 0)) {
+        const steadyTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
+        const steadySin = Math.sin(steadyTorsoPitch);
+        const steadyHeadY =
+          SEATED_HIP_Y +
+          pose.pelvisOffsetY +
+          steadySin * TORSO_LEN_M +
+          NECK_OFFSET_Y * (0.62 + 0.50 * steadySin);
+        const headTuckDrop = Math.max(0, -pose.headPitchOffsetRad) * 0.55;
+        this.cameraRiderTelemetry.eyeHeightM = clamp(
+          (steadyHeadY - 0.06 - headTuckDrop) * buildScale,
+          1.16,
+          1.54
+        );
+        this.cameraRiderTelemetry.leanRad = state.currentLean;
+        this.cameraRiderTelemetry.found = isFocusRider;
+      }
+
       // Pedals level (3 & 9 o'clock) during super-tuck; live crank phase otherwise
       const effectivePedalPhase = isSuperTuck ? Math.PI * 0.5 : pedalAngle;
       const sinPedal = Math.sin(effectivePedalPhase);
@@ -1245,6 +1291,12 @@ export class PelotonRenderer3D {
       anchor.x = this.tmpHeadAnchor.x + this.root.position.x;
       anchor.y = this.tmpHeadAnchor.y + this.root.position.y;
       anchor.z = this.tmpHeadAnchor.z + this.root.position.z;
+
+      // First-person self-hide: scale all instance matrices for the active camera rider to 0
+      if (hideThisRider) {
+        this.writeHiddenRiderInstances(i);
+        continue;
+      }
 
       // Bike root transform (pivots strictly around road contact line y = 0)
       if (Math.abs(bikeRockAngle) > 0.0005) {
@@ -1775,6 +1827,36 @@ export class PelotonRenderer3D {
     this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
     mesh.setMatrixAt(slot, this.tmpWorldMat);
     mesh.setColorAt(slot, color);
+  }
+
+  private writeHiddenRiderInstances(i: number): void {
+    const z = this.zeroMat4;
+    const s0 = i * 2;
+    const s1 = s0 + 1;
+
+    this.shadowMesh.setMatrixAt(i, z);
+    this.bikeFrameMesh.setMatrixAt(i, z);
+    this.pelvisMesh.setMatrixAt(i, z);
+    this.torsoMesh.setMatrixAt(i, z);
+    this.chestBandMesh.setMatrixAt(i, z);
+    this.headMesh.setMatrixAt(i, z);
+    this.helmetMesh.setMatrixAt(i, z);
+    this.sunglassesMesh.setMatrixAt(i, z);
+
+    this.wheelRimMesh.setMatrixAt(s0, z);
+    this.wheelRimMesh.setMatrixAt(s1, z);
+    this.wheelSpokeMesh.setMatrixAt(s0, z);
+    this.wheelSpokeMesh.setMatrixAt(s1, z);
+    this.upperArmMesh.setMatrixAt(s0, z);
+    this.upperArmMesh.setMatrixAt(s1, z);
+    this.forearmMesh.setMatrixAt(s0, z);
+    this.forearmMesh.setMatrixAt(s1, z);
+    this.thighMesh.setMatrixAt(s0, z);
+    this.thighMesh.setMatrixAt(s1, z);
+    this.calfMesh.setMatrixAt(s0, z);
+    this.calfMesh.setMatrixAt(s1, z);
+    this.sockShoeMesh.setMatrixAt(s0, z);
+    this.sockShoeMesh.setMatrixAt(s1, z);
   }
 
   private markAllBuffersDirty(): void {

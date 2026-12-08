@@ -41,6 +41,7 @@ import {
   isValidFarTerrainProfile,
 } from './game/farTerrainSampler.ts';
 import type {
+  CameraMode3D,
   Render3DStylePreset,
   ThreeSceneRenderer,
   WeatherMode3D,
@@ -545,6 +546,7 @@ export default function App() {
   const use3DSatelliteTerrainRef = useRef<boolean>(true);
   const weather3DModeRef = useRef<WeatherMode3D>('live');
   const show3DNameTagsRef = useRef<boolean>(true);
+  const camera3DModeRef = useRef<CameraMode3D>('chase');
   const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
   const spriteModeToastTimerRef = useRef<number | null>(null);
@@ -4404,6 +4406,20 @@ export default function App() {
         threeRendererRef.current?.setOverlayTagsVisible(next);
         showCornerToast(next ? '3D Tags: On' : '3D Tags: Off', 2200);
       } else if (
+        e.code === 'KeyC' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        use3DRendererRef.current
+      ) {
+        e.preventDefault();
+        const renderer3D = threeRendererRef.current;
+        if (renderer3D) {
+          const result = renderer3D.cycleCameraMode(e.shiftKey ? -1 : 1);
+          camera3DModeRef.current = result.mode;
+          showCornerToast(result.toastLabel, 2200);
+        }
+      } else if (
         e.code === 'KeyG' &&
         gameState === 'playing'
       ) {
@@ -5931,6 +5947,7 @@ export default function App() {
         renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
         renderer3D.setWeatherMode(weather3DModeRef.current);
         renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);
+        renderer3D.setCameraMode(camera3DModeRef.current);
         const liveRoute = getActiveRoute();
         renderer3D.setCourse(liveRoute, liveRoute.theme);
         setIs3DRendererReady(true);
