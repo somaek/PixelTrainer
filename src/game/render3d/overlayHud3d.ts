@@ -1,0 +1,659 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as THREE from 'three';
+import type { RiderState } from '../types.ts';
+import { STAGE_RACE_JERSEY_META } from '../stageRace.ts';
+import type { ArchMarker3D, Render3DStylePreset } from './roadMeshBuilder.ts';
+import type { RiderHeadAnchor3D } from './pelotonRenderer3d.ts';
+
+export interface OverlayHud3DOptions {
+  enabled?: boolean;
+  selectedRiderId?: string | null;
+  stylePreset?: Render3DStylePreset;
+}
+
+const MAX_CANDIDATES = 200;
+const MAX_PLACED_RECTS = 32;
+const MAX_VISIBLE_RIDER_TAGS = 16;
+
+const MAX_TAG_DIST_M = 55;
+const MAX_PLAYER_TAG_DIST_M = 90;
+const FADE_START_DIST_M = 22;
+const FADE_END_DIST_M = 50;
+const MIN_FADE_ALPHA = 0.45;
+const RECT_PAD_PX = 4;
+const NUDGE_UP_PX = 14;
+
+const FONT_PLAYER = 'bold 10px monospace';
+const FONT_RIDER = 'bold 9.5px monospace';
+const FONT_PILL = 'bold 8px monospace';
+
+const STATUS_NONE = 0;
+const STATUS_SPRINT = 1;
+const STATUS_ATTACK = 2;
+const STATUS_PULLING = 3;
+const STATUS_ROTATING = 4;
+const STATUS_BONK = 5;
+
+const STATUS_LABELS: readonly string[] = [
+  '',
+  'SPRINT',
+  'ATTACK',
+  'PULLING',
+  'ROTATING',
+  'BONK',
+];
+
+const STATUS_BG: readonly string[] = [
+  '',
+  '#16a34a',
+  '#dc2626',
+  '#ea580c',
+  '#7c2d12',
+  '#991b1b',
+];
+
+const STATUS_FG: readonly string[] = [
+  '',
+  '#ffffff',
+  '#ffffff',
+  '#ffffff',
+  '#fef08a',
+  '#fecaca',
+];
+
+interface CandidateSlot {
+  rider: RiderState | null;
+  sx: number;
+  sy: number;
+  distM: number;
+  priority: number;
+  alpha: number;
+  isPlayer: boolean;
+  isSelected: boolean;
+  isTeammate: boolean;
+  isLeader: boolean;
+  statusKind: number;
+  roleTag: string;
+}
+
+interface PlacedRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function extractLastName(fullName: string): string {
+  const trimmed = fullName.trim();
+  if (!trimmed) return 'RIDER';
+  const parts = trimmed.split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 12);
+  // Handle common European compound surnames (van, de, van der, della, etc.)
+  const last = parts[parts.length - 1];
+  const prev = parts[parts.length - 2]?.toLowerCase();
+  if (
+    prev === 'van' ||
+    prev === 'de' ||
+    prev === 'del' ||
+    prev === 'da' ||
+    prev === 'di' ||
+    prev === 'la' ||
+    prev === 'le'
+  ) {
+    return `${parts[parts.length - 2]} ${last}`.slice(0, 14);
+  }
+  return last.slice(0, 12);
+}
+
+function resolveTeammateRoleTag(rider: RiderState): string {
+  const role = rider.teamRole;
+  if (role === 'leader') return 'L1';
+  if (role === 'secondary-leader') return 'L2';
+  if (role === 'third-leader') return 'L3';
+  if (role === 'domestique') return 'DOM';
+  return 'TEAM';
+}
+
+function resolveRiderStatusKind(rider: RiderState, isPlayerOrMate: boolean): number {
+  if (rider.isBonked) return STATUS_BONK;
+  if (
+    (rider.sprintElapsedSeconds ?? 0) > 0 ||
+    (Boolean(rider.contestingBannerId) && (rider.power || 0) >= (rider.criticalPower || 300) * 1.2)
+  ) {
+    return STATUS_SPRINT;
+  }
+  if (rider.targetRole === 'attack' || (rider.attackCommitTimer ?? 0) > 0) {
+    return STATUS_ATTACK;
+  }
+  if (rider.pacelinePhase === 'pulling') {
+    return STATUS_PULLING;
+  }
+  if (isPlayerOrMate && rider.pacelinePhase === 'rotating-off') {
+    return STATUS_ROTATING;
+  }
+  return STATUS_NONE;
+}
+
+/**
+ * Lightweight 2D Canvas HUD overlay stacked directly over the WebGL 3D canvas:
+ * projects crisp retro rider name tags, status badges (YOU / PULLING / ATTACK / SPRINT),
+ * teammate/leader highlights, and upcoming arch approach callouts with strict AABB overlap culling
+ * and zero per-frame DOM or heap allocations.
+ */
+export class OverlayHud3D {
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  private cssWidth = 960;
+  private cssHeight = 540;
+  private dpr = 1;
+  private disposed = false;
+
+  // Pre-allocated pools (zero per-frame heap churn)
+  private readonly candidates: CandidateSlot[] = [];
+  private readonly order = new Int32Array(MAX_CANDIDATES);
+  private readonly placed: PlacedRect[] = [];
+  private readonly tmpProj = new THREE.Vector3();
+
+  // Read-mostly text & width caches (avoids per-frame split/measureText overhead)
+  private readonly lastNameCache = new Map<string, string>();
+  private readonly playerNameCache = new Map<string, string>();
+  private readonly widthCache = new Map<string, number>();
+
+  constructor() {
+    for (let i = 0; i < MAX_CANDIDATES; i++) {
+      this.candidates.push({
+        rider: null,
+        sx: 0,
+        sy: 0,
+        distM: 0,
+        priority: 0,
+        alpha: 1,
+        isPlayer: false,
+        isSelected: false,
+        isTeammate: false,
+        isLeader: false,
+        statusKind: STATUS_NONE,
+        roleTag: '',
+      });
+    }
+    for (let i = 0; i < MAX_PLACED_RECTS; i++) {
+      this.placed.push({ x: 0, y: 0, w: 0, h: 0 });
+    }
+  }
+
+  public mount(canvas: HTMLCanvasElement | null): void {
+    if (this.disposed) return;
+    if (this.canvas === canvas) return;
+    this.canvas = canvas;
+    this.ctx = canvas ? canvas.getContext('2d') : null;
+    if (canvas) {
+      this.applyCanvasResolution();
+    }
+  }
+
+  public resize(width: number, height: number, dpr = 1): void {
+    this.cssWidth = Math.max(1, Math.round(width));
+    this.cssHeight = Math.max(1, Math.round(height));
+    this.dpr = clamp(Number.isFinite(dpr) ? dpr : 1, 1, 2);
+    this.applyCanvasResolution();
+  }
+
+  public clear(): void {
+    if (!this.ctx || !this.canvas) return;
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  public render(
+    camera: THREE.PerspectiveCamera,
+    riders: readonly RiderHeadAnchor3D[],
+    riderCount: number,
+    playerState: RiderState | null,
+    archMarkers: readonly ArchMarker3D[],
+    options?: OverlayHud3DOptions
+  ): void {
+    if (this.disposed || !this.ctx || !this.canvas) return;
+
+    const ctx = this.ctx;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, this.cssWidth, this.cssHeight);
+
+    if (options?.enabled === false) {
+      return;
+    }
+
+    const w = this.cssWidth;
+    const h = this.cssHeight;
+    const camPos = camera.position;
+    const selectedId = options?.selectedRiderId ?? null;
+
+    // 1. Project smoothed 3D rider head anchors and score display priority
+    const limit = Math.min(riderCount, riders.length, MAX_CANDIDATES);
+    let candCount = 0;
+
+    for (let i = 0; i < limit; i++) {
+      const anchor = riders[i];
+      const rider = anchor.rider;
+      if (!rider) continue;
+
+      const isPlayer = Boolean(rider.isPlayer);
+      const isSelected = Boolean(selectedId && rider.id === selectedId);
+      const isPrimary = isPlayer || isSelected;
+
+      const dx = anchor.x - camPos.x;
+      const dy = anchor.y - camPos.y;
+      const dz = anchor.z - camPos.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      const maxDist = isPrimary ? MAX_PLAYER_TAG_DIST_M : MAX_TAG_DIST_M;
+      if (distSq > maxDist * maxDist) continue;
+
+      this.tmpProj.set(anchor.x, anchor.y, anchor.z).project(camera);
+      // Discard riders behind camera or outside clip depth
+      if (this.tmpProj.z > 1 || this.tmpProj.z < -1) continue;
+
+      const sx = (this.tmpProj.x * 0.5 + 0.5) * w;
+      const sy = (-this.tmpProj.y * 0.5 + 0.5) * h;
+      if (sx < -60 || sx > w + 60 || sy < 16 || sy > h + 20) continue;
+
+      const distM = Math.sqrt(distSq);
+      const isTeammate = Boolean(rider.isUserTeam && !isPlayer);
+      const isLeader = Boolean(rider.activeJersey);
+      const statusKind = resolveRiderStatusKind(rider, isPrimary || isTeammate);
+      const isAttacking = statusKind === STATUS_ATTACK || statusKind === STATUS_SPRINT;
+
+      let priority = 100;
+      if (isPrimary) {
+        priority = 1000;
+      } else if (isTeammate) {
+        priority = 700 + (statusKind !== STATUS_NONE ? 40 : 0);
+      } else if (isLeader || isAttacking) {
+        priority = 500 + (isLeader ? 50 : 0) + (isAttacking ? 30 : 0);
+      } else if (statusKind === STATUS_PULLING) {
+        priority = 300;
+      }
+
+      // Softly fade alpha between 22m (1.0) and 50m (0.45); keep active player crisp at 1.0
+      let alpha = 1.0;
+      if (!isPrimary && distM > FADE_START_DIST_M) {
+        const fadeT = clamp(
+          (distM - FADE_START_DIST_M) / (FADE_END_DIST_M - FADE_START_DIST_M),
+          0,
+          1
+        );
+        alpha = 1.0 - fadeT * (1.0 - MIN_FADE_ALPHA);
+      }
+
+      const slot = this.candidates[candCount];
+      slot.rider = rider;
+      slot.sx = sx;
+      slot.sy = sy;
+      slot.distM = distM;
+      slot.priority = priority;
+      slot.alpha = alpha;
+      slot.isPlayer = isPlayer;
+      slot.isSelected = isSelected;
+      slot.isTeammate = isTeammate;
+      slot.isLeader = isLeader;
+      slot.statusKind = statusKind;
+      slot.roleTag = isTeammate ? resolveTeammateRoleTag(rider) : '';
+      this.order[candCount] = candCount;
+      candCount++;
+    }
+
+    // 2. Zero-allocation insertion sort: higher priority first, then closer distance ascending
+    for (let i = 1; i < candCount; i++) {
+      const keyIdx = this.order[i];
+      const key = this.candidates[keyIdx];
+      let j = i - 1;
+      while (j >= 0) {
+        const prev = this.candidates[this.order[j]];
+        const shouldSwap =
+          key.priority > prev.priority ||
+          (key.priority === prev.priority && key.distM < prev.distM);
+        if (!shouldSwap) break;
+        this.order[j + 1] = this.order[j];
+        j--;
+      }
+      this.order[j + 1] = keyIdx;
+    }
+
+    // 3. Place and draw up to MAX_VISIBLE_RIDER_TAGS with strict AABB overlap culling
+    let placedCount = 0;
+    let drawnRiders = 0;
+
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < candCount && drawnRiders < MAX_VISIBLE_RIDER_TAGS; i++) {
+      const c = this.candidates[this.order[i]];
+      const rider = c.rider!;
+      const isPrimary = c.isPlayer || c.isSelected;
+      const jerseyMeta = rider.activeJersey ? STAGE_RACE_JERSEY_META[rider.activeJersey] : null;
+
+      const displayName = c.isPlayer
+        ? this.getPlayerDisplayName(rider.name)
+        : this.getLastName(rider.name);
+
+      const font = isPrimary ? FONT_PLAYER : FONT_RIDER;
+      const nameW = this.measureCached(ctx, font, displayName);
+      const roleW = c.roleTag ? this.measureCached(ctx, FONT_PILL, c.roleTag) + 8 : 0;
+      const dotBlockW = jerseyMeta ? 10 : 0;
+
+      const cardH = isPrimary ? 16 : 14;
+      const cardW = Math.ceil(
+        Math.max(isPrimary ? 52 : 36, nameW + dotBlockW + roleW + (roleW > 0 ? 14 : 10))
+      );
+
+      const hasStatus = c.statusKind !== STATUS_NONE;
+      const statusH = hasStatus ? 12 : 0;
+      const statusGap = hasStatus ? 2 : 0;
+      const pointerH = isPrimary ? 5 : 0;
+
+      const totalH = cardH + statusH + statusGap + pointerH;
+      const baseX = Math.round(c.sx - cardW * 0.5);
+      // Anchor bottom of card (plus pointer tick) right at projected head anchor sy
+      let cardY = Math.round(c.sy - cardH - pointerH);
+      let boxTopY = cardY - statusH - statusGap;
+
+      // Clamp gently inside viewport horizontal margins so tags don't clip off-edge
+      const clampedX = clamp(baseX, 4, Math.max(4, w - cardW - 4));
+
+      let collides = this.overlapsAny(
+        clampedX - RECT_PAD_PX,
+        boxTopY - RECT_PAD_PX,
+        cardW + RECT_PAD_PX * 2,
+        totalH + RECT_PAD_PX * 2,
+        placedCount
+      );
+
+      if (collides) {
+        if (isPrimary || c.isTeammate) {
+          // Try nudging upward by 14px once for player & teammates
+          const nudgedCardY = cardY - NUDGE_UP_PX;
+          const nudgedTopY = boxTopY - NUDGE_UP_PX;
+          const nudgedCollides = this.overlapsAny(
+            clampedX - RECT_PAD_PX,
+            nudgedTopY - RECT_PAD_PX,
+            cardW + RECT_PAD_PX * 2,
+            totalH + RECT_PAD_PX * 2,
+            placedCount
+          );
+          if (!nudgedCollides || isPrimary) {
+            cardY = nudgedCardY;
+            boxTopY = nudgedTopY;
+            collides = false;
+          }
+        }
+      }
+
+      if (collides) continue;
+
+      if (placedCount < MAX_PLACED_RECTS) {
+        const rect = this.placed[placedCount++];
+        rect.x = clampedX - RECT_PAD_PX;
+        rect.y = boxTopY - RECT_PAD_PX;
+        rect.w = cardW + RECT_PAD_PX * 2;
+        rect.h = totalH + RECT_PAD_PX * 2;
+      }
+
+      this.drawRiderTag(
+        ctx,
+        c,
+        displayName,
+        jerseyMeta,
+        clampedX,
+        cardY,
+        cardW,
+        cardH,
+        roleW,
+        dotBlockW
+      );
+      drawnRiders++;
+    }
+
+    // 4. Optional crisp upcoming arch distance callout (KOM / Sprint / 1 KM / Finish 55m–240m ahead)
+    if (archMarkers.length > 0 && playerState) {
+      const playerDistM = playerState.distance;
+      for (let i = 0; i < archMarkers.length && placedCount < MAX_PLACED_RECTS; i++) {
+        const arch = archMarkers[i];
+        if (arch.kind === 'start') continue;
+        const aheadM = arch.distM - playerDistM;
+        if (aheadM < 55 || aheadM > 240) continue;
+
+        this.tmpProj.set(arch.worldX, arch.worldY, arch.worldZ).project(camera);
+        if (this.tmpProj.z > 1 || this.tmpProj.z < -1) continue;
+
+        const sx = (this.tmpProj.x * 0.5 + 0.5) * w;
+        const sy = (-this.tmpProj.y * 0.5 + 0.5) * h;
+        if (sx < 40 || sx > w - 40 || sy < 52 || sy > h * 0.65) continue;
+
+        const roundedM = Math.max(50, Math.round(aheadM / 10) * 10);
+        const tagText = `${arch.label} · ${roundedM}m`;
+        const textW = this.measureCached(ctx, FONT_PILL, tagText);
+        const pillW = Math.ceil(textW + 12);
+        const pillH = 14;
+        const px = Math.round(clamp(sx - pillW * 0.5, 6, Math.max(6, w - pillW - 6)));
+        const py = Math.round(sy - pillH - 4);
+
+        if (
+          this.overlapsAny(
+            px - RECT_PAD_PX,
+            py - RECT_PAD_PX,
+            pillW + RECT_PAD_PX * 2,
+            pillH + RECT_PAD_PX * 2,
+            placedCount
+          )
+        ) {
+          continue;
+        }
+
+        const rect = this.placed[placedCount++];
+        rect.x = px - RECT_PAD_PX;
+        rect.y = py - RECT_PAD_PX;
+        rect.w = pillW + RECT_PAD_PX * 2;
+        rect.h = pillH + RECT_PAD_PX * 2;
+
+        const borderCol =
+          arch.kind === 'finish'
+            ? '#fde047'
+            : arch.kind === 'flamme-rouge' || arch.kind === 'kom'
+            ? '#ef4444'
+            : '#10b981';
+
+        ctx.globalAlpha = 0.88;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(px, py, pillW, pillH);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(px + 0.5, py + 0.5, pillW - 1, pillH - 1);
+
+        ctx.font = FONT_PILL;
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.fillText(tagText, px + pillW * 0.5, py + pillH * 0.5 + 0.5);
+      }
+    }
+
+    ctx.globalAlpha = 1.0;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clear();
+    for (let i = 0; i < this.candidates.length; i++) {
+      this.candidates[i].rider = null;
+    }
+    this.lastNameCache.clear();
+    this.playerNameCache.clear();
+    this.widthCache.clear();
+    this.ctx = null;
+    this.canvas = null;
+  }
+
+  private applyCanvasResolution(): void {
+    if (!this.canvas) return;
+    const targetW = Math.max(1, Math.round(this.cssWidth * this.dpr));
+    const targetH = Math.max(1, Math.round(this.cssHeight * this.dpr));
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+  }
+
+  private getLastName(fullName: string): string {
+    let cached = this.lastNameCache.get(fullName);
+    if (cached === undefined) {
+      cached = extractLastName(fullName);
+      this.lastNameCache.set(fullName, cached);
+    }
+    return cached;
+  }
+
+  private getPlayerDisplayName(fullName: string): string {
+    let cached = this.playerNameCache.get(fullName);
+    if (cached === undefined) {
+      cached = `${this.getLastName(fullName)} (YOU)`;
+      this.playerNameCache.set(fullName, cached);
+    }
+    return cached;
+  }
+
+  private measureCached(ctx: CanvasRenderingContext2D, font: string, text: string): number {
+    const key = `${font}|${text}`;
+    let w = this.widthCache.get(key);
+    if (w === undefined) {
+      ctx.font = font;
+      w = ctx.measureText(text).width;
+      this.widthCache.set(key, w);
+    }
+    return w;
+  }
+
+  private overlapsAny(x: number, y: number, w: number, h: number, count: number): boolean {
+    const x2 = x + w;
+    const y2 = y + h;
+    for (let i = 0; i < count; i++) {
+      const r = this.placed[i];
+      if (x < r.x + r.w && x2 > r.x && y < r.y + r.h && y2 > r.y) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private drawRiderTag(
+    ctx: CanvasRenderingContext2D,
+    c: CandidateSlot,
+    displayName: string,
+    jerseyMeta: { color: string; strokeColor: string } | null,
+    x: number,
+    y: number,
+    cardW: number,
+    cardH: number,
+    roleW: number,
+    dotBlockW: number
+  ): void {
+    const isPrimary = c.isPlayer || c.isSelected;
+    ctx.globalAlpha = c.alpha;
+
+    // 1. Optional live status pill badge directly above the name card
+    if (c.statusKind !== STATUS_NONE) {
+      const statusText = STATUS_LABELS[c.statusKind];
+      const stW = Math.ceil(this.measureCached(ctx, FONT_PILL, statusText) + 10);
+      const stH = 12;
+      const stX = Math.round(x + (cardW - stW) * 0.5);
+      const stY = y - stH - 2;
+
+      ctx.fillStyle = STATUS_BG[c.statusKind];
+      ctx.fillRect(stX, stY, stW, stH);
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(stX + 0.5, stY + 0.5, stW - 1, stH - 1);
+
+      ctx.font = FONT_PILL;
+      ctx.fillStyle = STATUS_FG[c.statusKind];
+      ctx.textAlign = 'center';
+      ctx.fillText(statusText, stX + stW * 0.5, stY + stH * 0.5 + 0.5);
+    }
+
+    // 2. Main retro rider name badge card (matching pixelRenderer.ts styling)
+    if (isPrimary) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.strokeStyle = c.isPlayer ? '#fbbf24' : '#38bdf8';
+      ctx.lineWidth = 1.4;
+    } else if (c.isTeammate) {
+      ctx.fillStyle = 'rgba(12, 74, 110, 0.88)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.2;
+    } else {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+      ctx.strokeStyle = jerseyMeta
+        ? jerseyMeta.color
+        : c.statusKind === STATUS_ATTACK || c.statusKind === STATUS_SPRINT
+        ? '#f87171'
+        : 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = jerseyMeta ? 1.25 : 1;
+    }
+
+    ctx.fillRect(x, y, cardW, cardH);
+    ctx.strokeRect(x + 0.5, y + 0.5, cardW - 1, cardH - 1);
+
+    let cursorX = x + 5;
+    const midY = y + cardH * 0.5 + 0.5;
+
+    // Optional GC/KOM/Points classification jersey dot
+    if (jerseyMeta && dotBlockW > 0) {
+      const r = isPrimary ? 3.2 : 2.8;
+      const cx = cursorX + r;
+      ctx.beginPath();
+      ctx.arc(cx, y + cardH * 0.5, r, 0, Math.PI * 2);
+      ctx.fillStyle = jerseyMeta.color;
+      ctx.fill();
+      ctx.strokeStyle = jerseyMeta.strokeColor;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      cursorX += dotBlockW;
+    }
+
+    // Optional teammate role tag pill (L1 / DOM / SPR / CLM / BRK)
+    if (c.roleTag && roleW > 0) {
+      const pillH = cardH - 4;
+      const pillY = y + 2;
+      const pillInnerW = roleW - 2;
+      ctx.fillStyle = c.roleTag === 'L1' || c.roleTag === 'L2' ? '#0284c7' : '#0369a1';
+      ctx.fillRect(cursorX, pillY, pillInnerW, pillH);
+      ctx.font = FONT_PILL;
+      ctx.fillStyle = '#e0f2fe';
+      ctx.textAlign = 'center';
+      ctx.fillText(c.roleTag, cursorX + pillInnerW * 0.5, midY);
+      cursorX += roleW + 2;
+    }
+
+    // Rider last name (or LASTNAME (YOU))
+    ctx.font = isPrimary ? FONT_PLAYER : FONT_RIDER;
+    ctx.fillStyle = c.isPlayer ? '#fde047' : c.isSelected || c.isTeammate ? '#e0f2fe' : '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.fillText(displayName, cursorX, midY);
+
+    // 3. Tiny 3px downward pointer tick beneath the active player / selected rider tag
+    if (isPrimary) {
+      const tipX = Math.round(clamp(c.sx, x + 5, x + cardW - 5));
+      const baseY = y + cardH;
+      ctx.fillStyle = c.isPlayer ? '#fbbf24' : '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(tipX - 3.5, baseY);
+      ctx.lineTo(tipX + 3.5, baseY);
+      ctx.lineTo(tipX, baseY + 3.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+}

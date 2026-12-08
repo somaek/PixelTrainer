@@ -24,12 +24,25 @@ const VERGE_TILE_LENGTH_METERS = 10.0;
 const GROUND_PLANE_SIZE_METERS = 1800;
 const GROUND_TILE_SIZE_METERS = 48;
 
+export type ArchKind3D = 'start' | 'kom' | 'sprint' | 'flamme-rouge' | 'finish';
+
+export interface ArchMarker3D {
+  kind: ArchKind3D;
+  distM: number;
+  label: string;
+  sublabel?: string;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+}
+
 export interface BuiltCourseMeshes {
   root: THREE.Group;
   groundMesh: THREE.Mesh;
   groundTexture: THREE.CanvasTexture;
   groundTileSizeM: number;
   textures: THREE.Texture[];
+  archMarkers: ArchMarker3D[];
   applyStylePreset: (preset: Render3DStylePreset, maxAnisotropy: number) => void;
   dispose: () => void;
 }
@@ -296,67 +309,99 @@ function createBiomeGroundTexture(landColorHex: string): THREE.CanvasTexture {
   return finalizeTileTexture(canvas);
 }
 
-type ArchKind = 'start' | 'kom' | 'sprint' | 'finish';
-
 interface ArchSpec {
-  kind: ArchKind;
+  kind: ArchKind3D;
   distM: number;
   label: string;
   sublabel?: string;
 }
 
+/**
+ * Generates crisp high-contrast 512x128 overhead arch banner textures legible from 80m+ down the road.
+ */
 function createArchBannerTexture(spec: ArchSpec): THREE.CanvasTexture {
-  const w = 256;
-  const h = 64;
+  const w = 512;
+  const h = 128;
   const canvas = createCanvas(w, h);
   const ctx = canvas.getContext('2d')!;
 
   if (spec.kind === 'start') {
-    ctx.fillStyle = '#183b7a';
+    ctx.fillStyle = '#153675';
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#f5c430';
-    ctx.fillRect(0, 0, w, 7);
-    ctx.fillRect(0, h - 7, w, 7);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(0, 0, w, 14);
+    ctx.fillRect(0, h - 14, w, 14);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(0, 14, 34, h - 28);
+    ctx.fillRect(w - 34, 14, 34, h - 28);
   } else if (spec.kind === 'kom') {
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(0, 0, w, h);
-    // Classic Tour polka dots
+    // Classic Tour polka dots framing the central dark plaque
     ctx.fillStyle = '#dc2626';
-    for (let y = 8; y < h; y += 18) {
-      const rowOffset = (Math.floor(y / 18) % 2) * 14;
-      for (let x = 8 + rowOffset; x < w; x += 28) {
+    for (let y = 14; y < h; y += 30) {
+      const rowOffset = (Math.floor(y / 30) % 2) * 24;
+      for (let x = 14 + rowOffset; x < w; x += 48) {
         ctx.beginPath();
-        ctx.arc(x, y, 5.5, 0, Math.PI * 2);
+        ctx.arc(x, y, 10.5, 0, Math.PI * 2);
         ctx.fill();
       }
     }
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-    ctx.fillRect(28, 12, w - 56, h - 24);
-    ctx.strokeStyle = '#dc2626';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(28, 12, w - 56, h - 24);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    ctx.fillRect(46, 16, w - 92, h - 32);
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(46, 16, w - 92, h - 32);
   } else if (spec.kind === 'sprint') {
-    ctx.fillStyle = '#0f8a48';
+    ctx.fillStyle = '#0d8242';
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = '#facc15';
-    ctx.fillRect(0, 0, w, 7);
-    ctx.fillRect(0, h - 7, w, 7);
-    // Diagonal speed stripes at ends
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.fillRect(0, 0, w, 14);
+    ctx.fillRect(0, h - 14, w, 14);
+    // High-contrast speed chevrons at ends
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
     for (let i = 0; i < 3; i++) {
-      ctx.fillRect(8 + i * 10, 10, 5, h - 20);
-      ctx.fillRect(w - 13 - i * 10, 10, 5, h - 20);
+      ctx.fillRect(16 + i * 20, 18, 10, h - 36);
+      ctx.fillRect(w - 26 - i * 20, 18, 10, h - 36);
     }
+  } else if (spec.kind === 'flamme-rouge') {
+    // Classic red 1 KM Flamme Rouge banner
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, w, 12);
+    ctx.fillRect(0, h - 12, w, 12);
+    // Iconic red kite diamond badges flanking the center
+    const drawKite = (cx: number) => {
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(cx, 24);
+      ctx.lineTo(cx + 24, h * 0.5);
+      ctx.lineTo(cx, h - 24);
+      ctx.lineTo(cx - 24, h * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.moveTo(cx, 32);
+      ctx.lineTo(cx + 16, h * 0.5);
+      ctx.lineTo(cx, h - 32);
+      ctx.lineTo(cx - 16, h * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawKite(62);
+    drawKite(w - 62);
   } else {
     // Finish checkered banner
-    ctx.fillStyle = '#111827';
+    ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, w, h);
-    const sq = 8;
+    const sq = 16;
     for (let x = 0; x < w; x += sq) {
       const even = (x / sq) % 2 === 0;
-      ctx.fillStyle = even ? '#f8fafc' : '#111827';
+      ctx.fillStyle = even ? '#f8fafc' : '#0f172a';
       ctx.fillRect(x, 0, sq, sq);
-      ctx.fillStyle = even ? '#111827' : '#f8fafc';
+      ctx.fillStyle = even ? '#0f172a' : '#f8fafc';
       ctx.fillRect(x, h - sq, sq, sq);
     }
     ctx.fillStyle = '#b91c1c';
@@ -365,15 +410,26 @@ function createArchBannerTexture(spec: ArchSpec): THREE.CanvasTexture {
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 22px monospace';
-  const mainY = spec.sublabel ? h * 0.41 : h * 0.52;
-  ctx.fillText(spec.label.slice(0, 20), w * 0.5, mainY);
+  ctx.lineJoin = 'round';
+
+  const mainText = spec.label.slice(0, 18);
+  ctx.font = 'bold 48px monospace';
+  const mainY = spec.sublabel ? h * 0.40 : h * 0.52;
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = 'rgba(9, 13, 22, 0.85)';
+  ctx.strokeText(mainText, w * 0.5, mainY);
+  ctx.fillStyle = spec.kind === 'flamme-rouge' ? '#fef08a' : '#ffffff';
+  ctx.fillText(mainText, w * 0.5, mainY);
 
   if (spec.sublabel) {
-    ctx.fillStyle = spec.kind === 'finish' ? '#fde047' : '#e2e8f0';
-    ctx.font = 'bold 12px monospace';
-    ctx.fillText(spec.sublabel.slice(0, 28), w * 0.5, h * 0.72);
+    const subText = spec.sublabel.toUpperCase().slice(0, 26);
+    ctx.font = 'bold 22px monospace';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(9, 13, 22, 0.85)';
+    ctx.strokeText(subText, w * 0.5, h * 0.74);
+    ctx.fillStyle =
+      spec.kind === 'finish' || spec.kind === 'sprint' ? '#fde047' : '#f1f5f9';
+    ctx.fillText(subText, w * 0.5, h * 0.74);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -384,7 +440,7 @@ function createArchBannerTexture(spec: ArchSpec): THREE.CanvasTexture {
   return tex;
 }
 
-function createRoadStripTexture(kind: ArchKind): THREE.CanvasTexture {
+function createRoadStripTexture(kind: ArchKind3D): THREE.CanvasTexture {
   const w = 128;
   const h = 32;
   const canvas = createCanvas(w, h);
@@ -399,6 +455,11 @@ function createRoadStripTexture(kind: ArchKind): THREE.CanvasTexture {
         ctx.fillRect(x, y, sq, sq);
       }
     }
+  } else if (kind === 'flamme-rouge') {
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 11, w, 10);
   } else if (kind === 'kom') {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
@@ -417,6 +478,54 @@ function createRoadStripTexture(kind: ArchKind): THREE.CanvasTexture {
     ctx.fillRect(0, 0, w, 6);
     ctx.fillRect(0, h - 6, w, 6);
   }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a single 4-row 256x256 road-chalk texture atlas for sparse climb markings
+ * (batched into 1 merged BufferGeometry = 1 draw call for the entire course).
+ */
+function createRoadChalkAtlasTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const rows = 4;
+  const rowH = size / rows;
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  const labels = ['ALLEZ!', 'VAMOS!', 'ALLEZ! ALLEZ!', 'KOM ▲'];
+  const colors = ['#f8fafc', '#fef08a', '#f8fafc', '#fecaca'];
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let r = 0; r < rows; r++) {
+    const cy = r * rowH + rowH * 0.5;
+    ctx.font = r === 2 ? 'bold 30px monospace' : 'bold 38px monospace';
+    ctx.fillStyle = colors[r];
+    ctx.fillText(labels[r], size * 0.5, cy);
+  }
+
+  // Subtle hand-painted asphalt chalk grain erosion
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      if (data[idx + 3] > 20) {
+        const grain = deterministicNoise(x >> 1, y >> 1, 977);
+        if (grain < 0.22) {
+          data[idx + 3] = Math.round(data[idx + 3] * 0.35);
+        }
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -629,7 +738,7 @@ function collectCourseArchSpecs(course: CourseRoute): ArchSpec[] {
   specs.push({
     kind: 'start',
     distM: 0,
-    label: 'START • KM 0',
+    label: 'KM 0',
     sublabel: course.startLocation || course.name,
   });
 
@@ -656,7 +765,21 @@ function collectCourseArchSpecs(course: CourseRoute): ArchSpec[] {
     }
   }
 
-  // 3. Finish Arch
+  // 3. 1 KM Flamme Rouge Arch (when stage is >= 2.5 km and clear of other arches)
+  const flammeDistM = totalM - 1000;
+  if (totalM >= 2500 && flammeDistM > 300) {
+    const conflictsWithBanner = specs.some((s) => Math.abs(s.distM - flammeDistM) < 140);
+    if (!conflictsWithBanner) {
+      specs.push({
+        kind: 'flamme-rouge',
+        distM: flammeDistM,
+        label: '1 KM',
+        sublabel: 'FLAMME ROUGE',
+      });
+    }
+  }
+
+  // 4. Finish Arch
   specs.push({
     kind: 'finish',
     distM: totalM,
@@ -664,6 +787,7 @@ function collectCourseArchSpecs(course: CourseRoute): ArchSpec[] {
     sublabel: course.finishFeature || course.finishLocation || `${course.totalDistanceKm.toFixed(1)} KM`,
   });
 
+  specs.sort((a, b) => a.distM - b.distM);
   return specs;
 }
 
@@ -676,7 +800,8 @@ function buildOverheadArchGroup(
   sharedLineGeom: THREE.PlaneGeometry,
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
-  texturesToDispose: THREE.Texture[]
+  texturesToDispose: THREE.Texture[],
+  outMarkers: ArchMarker3D[]
 ): THREE.Group {
   const group = new THREE.Group();
   const frame = createRoadFrame3D();
@@ -690,12 +815,25 @@ function buildOverheadArchGroup(
 
   const basis = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
   const gantry = new THREE.Group();
-  gantry.position.set(frame.position.x, frame.position.y + ROAD_SURFACE_ELEV_M, frame.position.z);
+  const gantryY = frame.position.y + ROAD_SURFACE_ELEV_M;
+  gantry.position.set(frame.position.x, gantryY, frame.position.z);
   gantry.quaternion.setFromRotationMatrix(basis);
+
+  outMarkers.push({
+    kind: spec.kind,
+    distM: spec.distM,
+    label: spec.label,
+    sublabel: spec.sublabel,
+    worldX: frame.position.x,
+    worldY: gantryY + 6.7,
+    worldZ: frame.position.z,
+  });
 
   const pillarColor =
     spec.kind === 'finish'
       ? 0xe2e8f0
+      : spec.kind === 'flamme-rouge'
+      ? 0xb91c1c
       : spec.kind === 'kom'
       ? 0xdc2626
       : spec.kind === 'sprint'
@@ -704,6 +842,8 @@ function buildOverheadArchGroup(
   const accentColor =
     spec.kind === 'finish'
       ? 0xfacc15
+      : spec.kind === 'flamme-rouge'
+      ? 0xf8fafc
       : spec.kind === 'kom'
       ? 0xf8fafc
       : spec.kind === 'sprint'
@@ -737,7 +877,7 @@ function buildOverheadArchGroup(
   const sideBannerMat = new THREE.MeshLambertMaterial({ color: pillarColor });
   const faceBannerMat = new THREE.MeshLambertMaterial({
     map: bannerTex,
-    emissive: new THREE.Color(0x222222),
+    emissive: new THREE.Color(0x2a2a2a),
   });
   materialsToDispose.push(sideBannerMat, faceBannerMat);
 
@@ -787,8 +927,147 @@ function buildOverheadArchGroup(
 }
 
 /**
+ * Builds one single batched BufferGeometry (1 draw call total) of sparse road-surface climb chalk decals
+ * (`ALLEZ!`, `VAMOS!`, `KOM ▲`) painted flush onto climbing tarmac stretches.
+ */
+function buildClimbChalkMesh(
+  spline: CourseSpline3D,
+  course: CourseRoute,
+  archSpecs: ArchSpec[],
+  geometriesToDispose: THREE.BufferGeometry[],
+  materialsToDispose: THREE.Material[],
+  texturesToDispose: THREE.Texture[]
+): THREE.Mesh | null {
+  const totalM = spline.totalDistanceM;
+  if (totalM < 600) return null;
+
+  const placements: Array<{ distM: number; row: number }> = [];
+  const frame = createRoadFrame3D();
+  const isClearOfArches = (d: number) => archSpecs.every((a) => Math.abs(a.distM - d) > 55);
+  const isTarmacAt = (d: number) => resolveSurfaceIndex(d, course) === 0;
+
+  // Add a crisp KOM chalk callout 180m before each KOM arch and ALLEZ! 220m before Finish
+  for (let i = 0; i < archSpecs.length; i++) {
+    const a = archSpecs[i];
+    if (a.kind === 'kom' && a.distM > 260) {
+      const d = a.distM - 180;
+      if (isClearOfArches(d) && isTarmacAt(d)) {
+        placements.push({ distM: d, row: 3 }); // KOM ▲
+      }
+    } else if (a.kind === 'finish' && a.distM > 320) {
+      const d = a.distM - 220;
+      if (isClearOfArches(d) && isTarmacAt(d)) {
+        placements.push({ distM: d, row: 2 }); // ALLEZ! ALLEZ!
+      }
+    }
+  }
+
+  // Sparse climb chalk every ~380m on steep climbing tarmac (>= 4.5% grade), capped to 40 decals
+  for (let d = 320; d < totalM - 260 && placements.length < 40; d += 380) {
+    if (!isClearOfArches(d) || !isTarmacAt(d)) continue;
+    if (placements.some((p) => Math.abs(p.distM - d) < 160)) continue;
+    spline.sampleRoadFrame(d, 0, frame);
+    if (frame.grade >= 0.045) {
+      const row = Math.floor(deterministicNoise(Math.round(d), 17, 613) * 3); // 0..2
+      placements.push({ distM: d, row });
+    }
+  }
+
+  if (placements.length === 0) return null;
+
+  const decalHalfW = 2.4;
+  const decalHalfL = 0.72;
+  const vertCount = placements.length * 4;
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const indices = new Uint32Array(placements.length * 6);
+
+  for (let i = 0; i < placements.length; i++) {
+    const { distM, row } = placements[i];
+    spline.sampleRoadFrame(distM, 0, frame);
+    const cx = frame.position.x + frame.up.x * 0.028;
+    const cy = frame.position.y + ROAD_SURFACE_ELEV_M + frame.up.y * 0.028;
+    const cz = frame.position.z + frame.up.z * 0.028;
+
+    const rx = frame.right.x * decalHalfW;
+    const ry = frame.right.y * decalHalfW;
+    const rz = frame.right.z * decalHalfW;
+    const tx = frame.tangent.x * decalHalfL;
+    const ty = frame.tangent.y * decalHalfL;
+    const tz = frame.tangent.z * decalHalfL;
+
+    // 4 corners oriented so oncoming riders read chalk right-side-up along +tangent
+    const baseV = i * 4;
+    const p = baseV * 3;
+    // v0: back-left, v1: back-right, v2: front-right, v3: front-left
+    positions[p] = cx - rx - tx;
+    positions[p + 1] = cy - ry - ty;
+    positions[p + 2] = cz - rz - tz;
+
+    positions[p + 3] = cx + rx - tx;
+    positions[p + 4] = cy + ry - ty;
+    positions[p + 5] = cz + rz - tz;
+
+    positions[p + 6] = cx + rx + tx;
+    positions[p + 7] = cy + ry + ty;
+    positions[p + 8] = cz + rz + tz;
+
+    positions[p + 9] = cx - rx + tx;
+    positions[p + 10] = cy - ry + ty;
+    positions[p + 11] = cz - rz + tz;
+
+    // Atlas row r (0 = top row -> v in [0.75..1.0] with CanvasTexture flipY = true)
+    const vTop = 1 - row * 0.25;
+    const vBot = vTop - 0.25;
+    const uv = baseV * 2;
+    uvs[uv] = 0;
+    uvs[uv + 1] = vBot;
+    uvs[uv + 2] = 1;
+    uvs[uv + 3] = vBot;
+    uvs[uv + 4] = 1;
+    uvs[uv + 5] = vTop;
+    uvs[uv + 6] = 0;
+    uvs[uv + 7] = vTop;
+
+    const idx = i * 6;
+    indices[idx] = baseV;
+    indices[idx + 1] = baseV + 1;
+    indices[idx + 2] = baseV + 2;
+    indices[idx + 3] = baseV;
+    indices[idx + 4] = baseV + 2;
+    indices[idx + 5] = baseV + 3;
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  geom.computeBoundingSphere();
+  geometriesToDispose.push(geom);
+
+  const chalkTex = createRoadChalkAtlasTexture();
+  texturesToDispose.push(chalkTex);
+
+  const chalkMat = new THREE.MeshBasicMaterial({
+    map: chalkTex,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  materialsToDispose.push(chalkMat);
+
+  const mesh = new THREE.Mesh(geom, chalkMat);
+  mesh.name = 'road-climb-chalk-decals';
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+/**
  * Builds the extruded 3D road ribbon, verge/embankment apron, overhead course arches,
- * and biome-colored base ground plane for a CourseSpline3D.
+ * sparse climb road chalk decals, and biome-colored base ground plane for a CourseSpline3D.
  */
 export function buildCourseRoadMeshes(
   spline: CourseSpline3D,
@@ -804,6 +1083,7 @@ export function buildCourseRoadMeshes(
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
+  const archMarkers: ArchMarker3D[] = [];
 
   // 1. Road Surface Textures & Materials (Tarmac, Cobbles, Sterrato)
   const tarmacTex = createTarmacTexture();
@@ -839,12 +1119,12 @@ export function buildCourseRoadMeshes(
   vergeMesh.frustumCulled = false;
   root.add(vergeMesh);
 
-  // 3. Overhead Arches (Start/KM 0, KOM, Sprint, Finish)
+  // 3. Overhead Arches (Start/KM 0, KOM, Sprint, 1 KM Flamme Rouge, Finish)
   const archesGroup = new THREE.Group();
   archesGroup.name = 'course-arches';
   const sharedPillarGeom = new THREE.BoxGeometry(0.42, 7.6, 0.42);
   const sharedCapGeom = new THREE.BoxGeometry(0.62, 0.34, 0.62);
-  const sharedBannerGeom = new THREE.BoxGeometry(ROAD_WIDTH_METERS + 2.1, 1.35, 0.48);
+  const sharedBannerGeom = new THREE.BoxGeometry(ROAD_WIDTH_METERS + 2.1, 1.45, 0.48);
   const sharedLineGeom = new THREE.PlaneGeometry(ROAD_WIDTH_METERS - 0.15, 1.45);
   geometries.push(sharedPillarGeom, sharedCapGeom, sharedBannerGeom, sharedLineGeom);
 
@@ -859,13 +1139,27 @@ export function buildCourseRoadMeshes(
       sharedLineGeom,
       geometries,
       materials,
-      textures
+      textures,
+      archMarkers
     );
     archesGroup.add(archGroup);
   }
   root.add(archesGroup);
 
-  // 4. Coarse Biome Base Ground Plane (horizon foundation before Step 3 DEM terrain)
+  // 4. Batched Climb Road-Surface Chalk Decals (1 single draw call)
+  const chalkMesh = buildClimbChalkMesh(
+    spline,
+    course,
+    archSpecs,
+    geometries,
+    materials,
+    textures
+  );
+  if (chalkMesh) {
+    root.add(chalkMesh);
+  }
+
+  // 5. Coarse Biome Base Ground Plane (horizon foundation before Step 3 DEM terrain)
   const groundTexture = createBiomeGroundTexture(landColorHex);
   groundTexture.repeat.set(
     GROUND_PLANE_SIZE_METERS / GROUND_TILE_SIZE_METERS,
@@ -922,6 +1216,7 @@ export function buildCourseRoadMeshes(
     groundTexture,
     groundTileSizeM: GROUND_TILE_SIZE_METERS,
     textures,
+    archMarkers,
     applyStylePreset,
     dispose,
   };

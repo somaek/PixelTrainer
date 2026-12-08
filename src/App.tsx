@@ -544,6 +544,7 @@ export default function App() {
   const render3DStylePresetRef = useRef<Render3DStylePreset>('gamecube');
   const use3DSatelliteTerrainRef = useRef<boolean>(true);
   const weather3DModeRef = useRef<WeatherMode3D>('live');
+  const show3DNameTagsRef = useRef<boolean>(true);
   const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
   const spriteModeToastTimerRef = useRef<number | null>(null);
@@ -1615,6 +1616,7 @@ export default function App() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvas3DRef = useRef<HTMLCanvasElement | null>(null);
+  const canvas3DOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const threeRendererRef = useRef<ThreeSceneRenderer | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
 
@@ -4390,6 +4392,18 @@ export default function App() {
           showCornerToast(result.toastLabel, 2400);
         }
       } else if (
+        e.code === 'KeyN' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        use3DRendererRef.current
+      ) {
+        e.preventDefault();
+        const next = !show3DNameTagsRef.current;
+        show3DNameTagsRef.current = next;
+        threeRendererRef.current?.setOverlayTagsVisible(next);
+        showCornerToast(next ? '3D Tags: On' : '3D Tags: Off', 2200);
+      } else if (
         e.code === 'KeyG' &&
         gameState === 'playing'
       ) {
@@ -5908,6 +5922,7 @@ export default function App() {
         const renderer3D = threeRendererRef.current;
         if (!renderer3D || cancelled) return;
 
+        renderer3D.mountOverlay(canvas3DOverlayRef.current);
         const parent = canvas3D.parentElement;
         if (parent && parent.clientWidth > 0 && parent.clientHeight > 0) {
           renderer3D.resize(parent.clientWidth, parent.clientHeight);
@@ -5915,6 +5930,7 @@ export default function App() {
         renderer3D.setStylePreset(render3DStylePresetRef.current);
         renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
         renderer3D.setWeatherMode(weather3DModeRef.current);
+        renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);
         const liveRoute = getActiveRoute();
         renderer3D.setCourse(liveRoute, liveRoute.theme);
         setIs3DRendererReady(true);
@@ -6270,6 +6286,11 @@ export default function App() {
               ref={canvas3DRef}
               data-testid="race-canvas-3d"
               className={`w-full h-full block ${render3DStylePreset === 'n64' ? 'pixelated' : ''} ${use3DRenderer ? '' : 'hidden'}`}
+            />
+            <canvas
+              ref={canvas3DOverlayRef}
+              data-testid="race-canvas-3d-overlay"
+              className={`pointer-events-none absolute inset-0 w-full h-full block z-[5] ${use3DRenderer ? '' : 'hidden'}`}
             />
 
             {spriteModeToast && (

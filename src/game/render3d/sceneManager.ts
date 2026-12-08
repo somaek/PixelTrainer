@@ -26,6 +26,7 @@ import {
   type WeatherPresetId,
 } from './weatherService3d.ts';
 import { SkySystem3D } from './skySystem3d.ts';
+import { OverlayHud3D, type OverlayHud3DOptions } from './overlayHud3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
@@ -55,6 +56,7 @@ export interface Render3DFrameState {
   selectedRiderId?: string | null;
   zoom?: number;
   dtSeconds?: number;
+  isNeutralized?: boolean;
 }
 
 const N64_RENDER_SCALE = 0.55;
@@ -76,7 +78,7 @@ function formatWeatherToastLabel(mode: WeatherMode3D, weather: DaytimeWeatherSta
  * Imperative Three.js 3D renderer with retro N64 / GameCube style presets,
  * broadcast chase camera damping, articulated low-poly 3D peloton cyclists,
  * two-tier real-world / synthetic DEM 3D vistas with stylized satellite overlay,
- * and live daytime sky/cloud/weather atmosphere.
+ * live daytime sky/cloud/weather atmosphere, and projected 2D HUD rider tags.
  */
 export class ThreeSceneRenderer {
   private canvas: HTMLCanvasElement | null = null;
@@ -90,6 +92,16 @@ export class ThreeSceneRenderer {
   private readonly backgroundColor = new THREE.Color('#c0e1f5');
 
   private skySystem: SkySystem3D;
+  private overlayHud: OverlayHud3D;
+  private showOverlayTags = true;
+  private lastSelectedRiderId: string | null | undefined = null;
+  private lastPlayerState: RiderState | null = null;
+  private readonly overlayOpts: OverlayHud3DOptions = {
+    enabled: true,
+    selectedRiderId: null,
+    stylePreset: 'gamecube',
+  };
+
   private weatherMode: WeatherMode3D = 'live';
   private liveWeather: DaytimeWeatherState = { ...DEFAULT_DAYTIME_WEATHER };
   private weatherFetchController: AbortController | null = null;
@@ -152,6 +164,9 @@ export class ThreeSceneRenderer {
     this.skySystem.attach(this.scene);
     this.applyResolvedAtmosphere();
 
+    // Projected 2D Canvas HUD overlay for rider name tags & status badges
+    this.overlayHud = new OverlayHud3D();
+
     // Step 2: Articulated low-poly InstancedMesh 3D cyclists (aligned flush with +0.12m road ribbon)
     this.pelotonRenderer = new PelotonRenderer3D();
     this.pelotonRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
@@ -194,6 +209,26 @@ export class ThreeSceneRenderer {
     this.cssHeight = Math.max(1, h);
 
     this.applyPresetSettings();
+  }
+
+  public mountOverlay(canvas: HTMLCanvasElement | null): void {
+    if (this.disposed) return;
+    this.overlayHud.mount(canvas);
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.overlayHud.resize(this.cssWidth, this.cssHeight, dpr);
+  }
+
+  public getOverlayTagsVisible(): boolean {
+    return this.showOverlayTags;
+  }
+
+  public setOverlayTagsVisible(visible: boolean): void {
+    this.showOverlayTags = visible;
+    if (!visible) {
+      this.overlayHud.clear();
+    } else if (this.hasCameraInit && !this.disposed) {
+      this.renderOverlayHud();
+    }
   }
 
   public resize(width: number, height: number): void {
@@ -373,7 +408,8 @@ export class ThreeSceneRenderer {
       frameState.riders,
       this.courseSpline,
       frameState.selectedRiderId,
-      dt
+      dt,
+      frameState.isNeutralized
     );
     this.updateCamera(frameState, dt);
     this.skySystem.update(this.camera.position, dt);
@@ -385,6 +421,23 @@ export class ThreeSceneRenderer {
     }
 
     this.renderer.render(this.scene, this.camera);
+
+    // Track active player for arch distance callouts without allocating closures/arrays
+    this.lastSelectedRiderId = frameState.selectedRiderId;
+    let activePlayer: RiderState | null = null;
+    const riders = frameState.riders;
+    for (let i = 0; i < riders.length; i++) {
+      if (riders[i].isPlayer) {
+        activePlayer = riders[i];
+        break;
+      }
+    }
+    if (!activePlayer && riders.length > 0) {
+      activePlayer = riders[0];
+    }
+    this.lastPlayerState = activePlayer;
+
+    this.renderOverlayHud();
   }
 
   public dispose(): void {
@@ -395,6 +448,7 @@ export class ThreeSceneRenderer {
 
     this.clearCourseMeshes();
 
+    this.overlayHud.dispose();
     this.skySystem.dispose();
 
     this.scene.remove(this.pelotonRenderer.root);
@@ -405,6 +459,22 @@ export class ThreeSceneRenderer {
       this.renderer = null;
     }
     this.canvas = null;
+  }
+
+  private renderOverlayHud(): void {
+    if (this.disposed || !this.courseMeshes) return;
+    const headView = this.pelotonRenderer.getHeadAnchors();
+    this.overlayOpts.enabled = this.showOverlayTags;
+    this.overlayOpts.selectedRiderId = this.lastSelectedRiderId;
+    this.overlayOpts.stylePreset = this.stylePreset;
+    this.overlayHud.render(
+      this.camera,
+      headView.anchors,
+      headView.count,
+      this.lastPlayerState,
+      this.courseMeshes.archMarkers,
+      this.overlayOpts
+    );
   }
 
   private getActiveWeatherState(): DaytimeWeatherState {
@@ -527,6 +597,9 @@ export class ThreeSceneRenderer {
   }
 
   private applyResolution(): void {
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.overlayHud.resize(this.cssWidth, this.cssHeight, dpr);
+
     if (!this.renderer) return;
     const isN64 = this.stylePreset === 'n64';
 
@@ -536,7 +609,6 @@ export class ThreeSceneRenderer {
       const internalH = Math.max(1, Math.round(this.cssHeight * N64_RENDER_SCALE));
       this.renderer.setSize(internalW, internalH, false);
     } else {
-      const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       this.renderer.setPixelRatio(dpr);
       this.renderer.setSize(this.cssWidth, this.cssHeight, false);
     }
