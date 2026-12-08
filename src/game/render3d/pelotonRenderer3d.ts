@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import type { RiderState } from '../types.ts';
-import { STAGE_RACE_JERSEY_META } from '../stageRace.ts';
+import { resolveRiderKitColors3D, type RiderKitColors } from './teamKitPalette3d.ts';
 import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
 import { PackPositioning3D, type PackRiderPlacement3D } from './packPositioning3d.ts';
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
@@ -254,16 +254,6 @@ export interface CameraRiderTelemetry3D {
   found: boolean;
 }
 
-interface RiderKitColors {
-  jersey: THREE.Color;
-  accent: THREE.Color;
-  sleeve: THREE.Color;
-  bib: THREE.Color;
-  helmet: THREE.Color;
-  skin: THREE.Color;
-  sock: THREE.Color;
-}
-
 function hashStringFNV1a(input: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < input.length; i++) {
@@ -275,14 +265,6 @@ function hashStringFNV1a(input: string): number {
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
-}
-
-function safeSetColor(target: THREE.Color, hex: string | undefined, fallback: string): void {
-  try {
-    target.set(hex || fallback);
-  } catch {
-    target.set(fallback);
-  }
 }
 
 /**
@@ -582,8 +564,9 @@ function createTorsoGeometry(): THREE.BufferGeometry {
  * Slightly expanded chest/back accent band wrapping cleanly over the mid-upper torso (zero z-fighting).
  */
 function createChestBandGeometry(): THREE.BufferGeometry {
-  const geom = new THREE.CylinderGeometry(0.184, 0.158, 0.34, 8, 1, false);
-  geom.translate(0, 0.62, 0);
+  // Match torso's 2 height segments so the curved back arch stays uniformly offset (zero z-fighting)
+  const geom = new THREE.CylinderGeometry(0.184, 0.158, 0.36, 8, 2, false);
+  geom.translate(0, 0.61, 0);
 
   const pos = geom.getAttribute('position');
   for (let i = 0; i < pos.count; i++) {
@@ -591,7 +574,7 @@ function createChestBandGeometry(): THREE.BufferGeometry {
     const y = pos.getY(i);
     const z = pos.getZ(i);
     const backArch = Math.sin(y * Math.PI) * 0.045;
-    pos.setXYZ(i, x * 1.175, y, z * 0.775 - backArch);
+    pos.setXYZ(i, x * 1.195, y, z * 0.795 - backArch);
   }
   geom.computeVertexNormals();
   return geom;
@@ -657,68 +640,6 @@ function createSockAndShoeGeometry(): THREE.BufferGeometry {
   parts.push({ geom: sole, color: 0x1e293b });
 
   return mergePartGeometries(parts);
-}
-
-/**
- * Resolves exact kit colors matching cyclistRendererV2 / stageRace leader jerseys
- * into pre-allocated THREE.Color objects (zero allocations).
- */
-function resolveRiderKitColors(rider: RiderState, out: RiderKitColors): void {
-  const skinFallback = '#e5b899';
-  safeSetColor(out.skin, rider.skinTone, skinFallback);
-
-  if (rider.activeJersey && STAGE_RACE_JERSEY_META[rider.activeJersey]) {
-    const meta = STAGE_RACE_JERSEY_META[rider.activeJersey];
-    safeSetColor(out.jersey, meta.color, '#facc15');
-    safeSetColor(out.accent, meta.strokeColor, '#0f172a');
-    out.sleeve.copy(out.jersey);
-    safeSetColor(out.helmet, rider.helmetColor || meta.color, meta.color);
-    out.bib.setHex(0x1b202b);
-    out.sock.setHex(0xf8fafc);
-    return;
-  }
-
-  const teamKey = rider.team || rider.jerseyColor || 'default';
-  const teamHash = hashStringFNV1a(teamKey);
-
-  safeSetColor(out.jersey, rider.jerseyColor, '#38bdf8');
-  safeSetColor(out.accent, rider.accentColor, '#f8fafc');
-
-  // Match cyclistRendererV2 decoupled team helmet variety (team / pro white / stealth charcoal)
-  const helmetVariant = (teamHash >>> 3) % 3;
-  if (helmetVariant === 1) {
-    out.helmet.setHex(0xf1f5f9);
-  } else if (helmetVariant === 2) {
-    out.helmet.setHex(0x262b38);
-  } else {
-    safeSetColor(out.helmet, rider.helmetColor || rider.jerseyColor, '#f1f5f9');
-  }
-
-  // Sleeve matches jersey or accent for yoke kits
-  const sleeveVariant = teamHash % 5;
-  if (sleeveVariant === 2) {
-    out.sleeve.copy(out.accent);
-  } else {
-    out.sleeve.copy(out.jersey);
-  }
-
-  // Dark charcoal / navy bib shorts with subtle team tint
-  const bibVariant = (teamHash >>> 5) % 3;
-  if (bibVariant === 1) {
-    out.bib.setHex(0x172033);
-  } else if (bibVariant === 2) {
-    out.bib.setHex(0x21242c);
-  } else {
-    out.bib.setHex(0x1b1e26);
-  }
-
-  // Pro high-sock color (crisp white or stealth charcoal)
-  const sockVariant = (teamHash >>> 6) % 4;
-  if (sockVariant === 2) {
-    out.sock.setHex(0x232938);
-  } else {
-    out.sock.setHex(0xf8fafc);
-  }
 }
 
 /**
@@ -949,7 +870,12 @@ export class PelotonRenderer3D {
     // 8. Chest Band / Accent Sash (1x per rider)
     this.chestBandMesh = makeInstanced(
       createChestBandGeometry(),
-      makeLambert({ color: 0xffffff }),
+      makeLambert({
+        color: 0xffffff,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -2,
+      }),
       maxRiders,
       'peloton-chest-band'
     );
@@ -1385,8 +1311,8 @@ export class PelotonRenderer3D {
       this.wheelRimMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
       this.wheelSpokeMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
 
-      // Resolve dynamic kit & skin colors
-      resolveRiderKitColors(rider, this.kitColors);
+      // Resolve dynamic kit & skin colors (zero-allocation cached 3D team palette)
+      resolveRiderKitColors3D(rider, this.kitColors);
 
       // 8–13. Core Posture Geometry driven continuously by blended RiderPoseDescriptor
       // Rhythmic 2x cadence heave (dips at power stroke TDC/BDC, rebounds mid-stroke)

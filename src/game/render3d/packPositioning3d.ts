@@ -5,7 +5,11 @@
 
 import type { RiderState } from '../types.ts';
 import { BIKE_LENGTH } from '../physics.ts';
-import { evalSingleRiderWake3D } from '../drafting.ts';
+import {
+  evalSingleRiderWake3D,
+  REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
+  REALISTIC_3D_WAKE_SPREAD_PER_M,
+} from '../drafting.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 
 export const ROAD_USABLE_HALF_WIDTH_M = 3.15;
@@ -894,10 +898,10 @@ export class PackPositioning3D {
         st.draftStickTimerSec = Math.max(0, st.draftStickTimerSec - dt);
         st.laneTargetCooldownSec = Math.max(0, st.laneTargetCooldownSec - dt);
 
-        // Pre-collect upstream wake contributors (1.0m to BIKE_LENGTH + 9.0m ahead) and hoist invariants
+        // Pre-collect upstream wake contributors (1.0m to BIKE_LENGTH + 11.5m ahead) and hoist invariants
         let localUpCount = 0;
         let nearestCount = 0;
-        const maxUpLong = BIKE_LENGTH + 9.0;
+        const maxUpLong = BIKE_LENGTH + 11.5;
 
         for (let r = rank + 1; r < count; r++) {
           const upIdx = this.sortedIndices[r];
@@ -913,7 +917,8 @@ export class PackPositioning3D {
           this.localUpIndices[u] = upIdx;
           this.localUpGap[u] = gapM;
           this.localUpLane[u] = up.laneM;
-          this.localUpCutoff[u] = (0.36 + 0.065 * gapM) * 2.6;
+          this.localUpCutoff[u] =
+            (REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * gapM) * 2.6;
           if (rawGap >= 0.1 && gapM <= 5.5) {
             this.localUpCanFlank[u] = 1;
             this.localUpFlankLong[u] = clamp(1 - (gapM - 0.1) / 5.4, 0.15, 1.0);
@@ -996,7 +1001,7 @@ export class PackPositioning3D {
             const up = this.activeStates[upIdx]!;
             if (up.effectiveRotatingOff) continue;
             const gapM = this.localUpGap[u];
-            if (gapM > 6.5) continue;
+            if (gapM > 11.0) continue;
             if (Math.abs(up.speedMps - st.speedMps) >= 2.5) continue;
 
             if (nearestCount < 4) {
@@ -1104,7 +1109,7 @@ export class PackPositioning3D {
             for (let u = 0; u < localUpCount; u++) {
               const signedLat = this.localUpLane[u] - candLane;
               const absLat = signedLat < 0 ? -signedLat : signedLat;
-              if (absLat > 2.0) continue;
+              if (absLat > 3.2) continue;
 
               const up = this.activeStates[this.localUpIndices[u]]!;
               if (absLat <= this.localUpCutoff[u]) {

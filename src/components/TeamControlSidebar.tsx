@@ -24,6 +24,7 @@ interface TeamControlSidebarProps {
   pullDurationSec?: number;
   domestiqueDsOrder?: DomestiqueDsOrder | null;
   pullMeterState?: PlayerPullMeterState | null;
+  bottomOffsetPx?: number;
   onSelectControlRider: (riderId: string) => void;
 }
 
@@ -58,6 +59,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   pullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
   domestiqueDsOrder = null,
   pullMeterState = null,
+  bottomOffsetPx = 142,
   onSelectControlRider,
 }) => {
   const [isHidden, setIsHidden] = useState(false);
@@ -181,7 +183,10 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   if (isHidden) {
     return (
-      <div className="absolute bottom-[118px] left-3 z-20 flex flex-col items-start gap-1.5 select-none pointer-events-none">
+      <div
+        className="absolute left-3 z-20 flex flex-col items-start gap-1.5 select-none pointer-events-none"
+        style={{ bottom: `${bottomOffsetPx}px` }}
+      >
         {domestiqueDsOrder && !isGroupRide && (
           <div className={widthClass}>{renderDsOrderBanner(domestiqueDsOrder)}</div>
         )}
@@ -206,7 +211,8 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   return (
     <div
-      className={`absolute bottom-[118px] left-3 z-20 ${widthClass} flex flex-col gap-1.5 select-none pointer-events-none`}
+      className={`absolute left-3 z-20 ${widthClass} flex flex-col gap-1.5 select-none pointer-events-none`}
+      style={{ bottom: `${bottomOffsetPx}px` }}
     >
       {domestiqueDsOrder && !isGroupRide && renderDsOrderBanner(domestiqueDsOrder)}
 

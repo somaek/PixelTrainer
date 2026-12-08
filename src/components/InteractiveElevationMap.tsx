@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { RiderState, PelotonGroup, CourseSector, TacticalRole, CourseRoute } from '../game/types.ts';
 import {
   COURSE_SECTORS,
@@ -48,11 +48,41 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
 
   const [hoveredKm, setHoveredKm] = useState<number | null>(null);
   const [isZoomed, setIsZoomed] = useState<boolean>(false);
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
+  const [chartSize, setChartSize] = useState<{ width: number; height: number }>({
+    width: 920,
+    height: 114,
+  });
 
   useEffect(() => {
     setIsZoomed(false);
     setHoveredKm(null);
   }, [currentRoute.id]);
+
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el) return;
+    const syncSize = (w: number, h: number) => {
+      const rw = Math.max(240, Math.round(w));
+      const rh = Math.max(56, Math.round(h));
+      setChartSize((prev) => (prev.width === rw && prev.height === rh ? prev : { width: rw, height: rh }));
+    };
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      syncSize(rect.width, rect.height);
+    }
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const cr = entry.contentRect;
+        if (cr.width > 0 && cr.height > 0) {
+          syncSize(cr.width, cr.height);
+        }
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const zoomRange = useMemo(
     () => computeSectorZoomRange(sectors, activeSector.id, totalKm),
@@ -69,11 +99,11 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
     [currentRoute, viewStartKm, viewEndKm]
   );
 
-  const svgWidth = 920;
-  const svgHeight = 120;
-  const paddingX = 35;
-  const paddingTop = 22;
-  const paddingBottom = 21;
+  const svgWidth = Math.max(240, Math.round(chartSize.width));
+  const svgHeight = Math.max(56, Math.round(chartSize.height));
+  const paddingX = 46;
+  const paddingTop = svgHeight <= 84 ? 18 : 24;
+  const paddingBottom = 20;
 
   const { minEle, maxEle } = useMemo(() => {
     if (profilePoints.length === 0) {
@@ -98,34 +128,43 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
   const getSvgY = (eleM: number) => {
     const range = Math.max(20, maxEle - minEle);
     const fraction = (eleM - minEle) / range;
-    return svgHeight - paddingBottom - fraction * (svgHeight - paddingTop - paddingBottom);
+    return svgHeight - paddingBottom - fraction * Math.max(8, svgHeight - paddingTop - paddingBottom);
   };
 
-  // Dynamic interior elevation grid lines
+  // Dynamic interior elevation grid lines scaling with live container height
   const gridElevations = useMemo(() => {
     const span = maxEle - minEle;
-    const step = span <= 120 ? 20 : span <= 350 ? 50 : 100;
+    const chartPlotH = Math.max(20, svgHeight - paddingTop - paddingBottom);
+    const maxLines = Math.max(2, Math.min(7, Math.floor(chartPlotH / 26)));
+    const candidateSteps = [10, 20, 25, 50, 100, 200, 250, 500];
+    let step = candidateSteps[candidateSteps.length - 1];
+    for (const s of candidateSteps) {
+      if (span / s <= maxLines + 0.5) {
+        step = s;
+        break;
+      }
+    }
     const levels: number[] = [];
-    const first = Math.ceil((minEle + step * 0.4) / step) * step;
-    for (let ele = first; ele < maxEle - step * 0.25; ele += step) {
+    const first = Math.ceil((minEle + step * 0.35) / step) * step;
+    for (let ele = first; ele < maxEle - step * 0.2; ele += step) {
       levels.push(ele);
-      if (levels.length >= 4) break;
+      if (levels.length >= maxLines) break;
     }
     return levels;
-  }, [minEle, maxEle]);
+  }, [minEle, maxEle, svgHeight, paddingTop, paddingBottom]);
 
-  // Build SVG path strings
+  // Build SVG path strings cleanly at native container resolution
   const linePath = useMemo(() => {
     return profilePoints
       .map((p, i) => `${i === 0 ? 'M' : 'L'} ${getSvgX(p.distanceKm).toFixed(1)} ${getSvgY(p.elevationM).toFixed(1)}`)
       .join(' ');
-  }, [profilePoints, minEle, maxEle, viewStartKm, viewSpanKm]);
+  }, [profilePoints, minEle, maxEle, viewStartKm, viewEndKm, svgWidth, svgHeight, paddingX, paddingTop, paddingBottom]);
 
   const fillPath = useMemo(() => {
     if (!linePath) return '';
     const baseLine = getSvgY(minEle);
     return `${linePath} L ${getSvgX(viewEndKm).toFixed(1)} ${baseLine.toFixed(1)} L ${getSvgX(viewStartKm).toFixed(1)} ${baseLine.toFixed(1)} Z`;
-  }, [linePath, viewStartKm, viewEndKm, minEle]);
+  }, [linePath, viewStartKm, viewEndKm, minEle, svgWidth, svgHeight, paddingX, paddingTop, paddingBottom]);
 
   const gradientStops = useMemo(() => {
     const relativePoints = profilePoints.map((p) => ({
@@ -212,6 +251,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
     >
       {/* Simplified Click-to-Zoom SVG Elevation Chart */}
       <div
+        ref={chartContainerRef}
         data-testid="elevation-profile-chart"
         className={`relative w-full bg-transparent overflow-hidden flex-1 min-h-0 ${
           isZoomed ? 'cursor-zoom-out' : 'cursor-zoom-in'
@@ -220,19 +260,12 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
         <svg
           data-testid="elevation-profile-svg"
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-          className="w-full h-full select-none"
-          preserveAspectRatio="none"
+          className="block w-full h-full select-none"
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const clickX = e.clientX - rect.left;
-            const fraction = Math.max(
-              0,
-              Math.min(
-                1,
-                (clickX - (paddingX / svgWidth) * rect.width) /
-                  (((svgWidth - paddingX * 2) / svgWidth) * rect.width)
-              )
-            );
+            const plotW = Math.max(1, svgWidth - paddingX * 2);
+            const fraction = Math.max(0, Math.min(1, (clickX - paddingX) / plotW));
             const km = viewStartKm + fraction * viewSpanKm;
             setHoveredKm(Math.round(km * 10) / 10);
           }}
@@ -296,13 +329,13 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                   strokeDasharray="3 3"
                 />
                 <text
-                  x={paddingX - 4}
-                  y={y + 2.5}
+                  x={paddingX - 5}
+                  y={y + 3.5}
                   fill="#cbd5e1"
                   paintOrder="stroke"
                   stroke="rgba(2, 6, 23, 0.85)"
-                  strokeWidth="2"
-                  fontSize="6.5"
+                  strokeWidth="2.5"
+                  fontSize="10"
                   textAnchor="end"
                   fontFamily="monospace"
                 >
@@ -327,12 +360,12 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                     x={x1}
                     y={paddingTop - 4}
                     width={Math.max(0, x2 - x1)}
-                    height={svgHeight - paddingTop - paddingBottom + 6}
+                    height={Math.max(4, svgHeight - paddingTop - paddingBottom + 6)}
                     fill="rgba(245, 158, 11, 0.14)"
                     stroke="#f59e0b"
                     strokeOpacity="0.55"
-                    strokeWidth="0.9"
-                    strokeDasharray="2 2"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
                   />
                 )}
                 {hasLeftBoundary && (
@@ -357,7 +390,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             d={linePath}
             fill="none"
             stroke="rgba(2, 6, 23, 0.72)"
-            strokeWidth="4.2"
+            strokeWidth="4.4"
             strokeLinejoin="round"
           />
           <path d={linePath} fill="none" stroke="url(#profileStrokeSpectrum)" strokeWidth="2.6" strokeLinejoin="round" />
@@ -369,7 +402,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             x2={svgWidth - paddingX}
             y2={svgHeight - paddingBottom}
             stroke="rgba(148, 163, 184, 0.45)"
-            strokeWidth="0.9"
+            strokeWidth="1"
           />
           {visibleSurfaceSegments.map((seg, idx) => {
             const rawX1 = getSvgX(seg.startKm);
@@ -387,7 +420,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                 height={5}
                 fill={surfaceStyle.stripColor}
                 stroke="#070B14"
-                strokeWidth="0.5"
+                strokeWidth="0.6"
               >
                 <title>
                   {`${surfaceStyle.label}: ${seg.originalStartKm.toFixed(1)}–${seg.originalEndKm.toFixed(1)} km`}
@@ -397,14 +430,18 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
           })}
 
           {/* Finish Line (only when finish falls in visible range) */}
-          {totalKm >= viewStartKm - 0.01 && totalKm <= viewEndKm + 0.01 && (
-            <g transform={`translate(${getSvgX(totalKm)}, ${getSvgY(getElevationAtDistance(totalKm * 1000, currentRoute)) - 6})`}>
-              <rect x="-26" y="-12" width="26" height="11" fill="#f59e0b" rx="1.5" stroke="#000000" strokeWidth="0.8" />
-              <text x="-13" y="-3.5" fill="#000000" fontSize="7" fontWeight="bold" textAnchor="middle" fontFamily="monospace">
-                🏁 FIN
-              </text>
-            </g>
-          )}
+          {totalKm >= viewStartKm - 0.01 && totalKm <= viewEndKm + 0.01 && (() => {
+            const rawFinY = getSvgY(getElevationAtDistance(totalKm * 1000, currentRoute)) - 6;
+            const finY = Math.max(18, Math.min(svgHeight - paddingBottom - 2, rawFinY));
+            return (
+              <g transform={`translate(${getSvgX(totalKm)}, ${finY})`}>
+                <rect x="-42" y="-14" width="42" height="14" fill="#f59e0b" rx="2" stroke="#000000" strokeWidth="1" />
+                <text x="-21" y="-4" fill="#000000" fontSize="9.5" fontWeight="bold" textAnchor="middle" fontFamily="monospace">
+                  🏁 FIN
+                </text>
+              </g>
+            );
+          })()}
 
           {/* Competitor & Teammate dots within visible range */}
           {allRiders
@@ -424,25 +461,39 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                   key={r.id}
                   cx={rx}
                   cy={ry}
-                  r={isTeammate ? '3.4' : '2.5'}
+                  r={isTeammate ? '3.8' : '2.7'}
                   fill={r.jerseyColor}
                   stroke={isTeammate ? '#38bdf8' : '#0f172a'}
-                  strokeWidth={isTeammate ? '1.3' : '0.8'}
+                  strokeWidth={isTeammate ? '1.4' : '0.9'}
                   opacity={isTeammate ? '1' : '0.85'}
                 />
               );
             })}
 
           {/* Player Pin */}
-          {playerKm >= viewStartKm - 0.05 && playerKm <= viewEndKm + 0.05 && (
-            <g transform={`translate(${playerSvgX}, ${playerSvgY})`}>
-              <circle cx="0" cy="0" r="5" fill="#2563eb" stroke="#ffffff" strokeWidth="1.5" />
-              <polygon points="0,-5 3,-9 -3,-9" fill="#fbbf24" stroke="#78350f" strokeWidth="0.8" />
-              <text x="0" y="-11" fill="#fef08a" fontSize="7.5" fontWeight="bold" textAnchor="middle" fontFamily="monospace">
-                YOU
-              </text>
-            </g>
-          )}
+          {playerKm >= viewStartKm - 0.05 && playerKm <= viewEndKm + 0.05 && (() => {
+            const safeLabelY = Math.max(12 - playerSvgY, -13);
+            return (
+              <g transform={`translate(${playerSvgX}, ${playerSvgY})`}>
+                <circle cx="0" cy="0" r="5" fill="#2563eb" stroke="#ffffff" strokeWidth="1.6" />
+                <polygon points="0,-5 3.5,-10 -3.5,-10" fill="#fbbf24" stroke="#78350f" strokeWidth="0.9" />
+                <text
+                  x="0"
+                  y={safeLabelY}
+                  fill="#fef08a"
+                  paintOrder="stroke"
+                  stroke="rgba(2, 6, 23, 0.9)"
+                  strokeWidth="2.5"
+                  fontSize="9.5"
+                  fontWeight="bold"
+                  textAnchor="middle"
+                  fontFamily="monospace"
+                >
+                  YOU
+                </text>
+              </g>
+            );
+          })()}
 
           {/* Multi-Lap Boundary Markers (L2, L3, ...) */}
           {currentRoute.lapCount &&
@@ -457,7 +508,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
               if (markerKm < viewStartKm || markerKm > viewEndKm) return null;
               const lx = getSvgX(markerKm);
               return (
-                <g key={`lap-mark-${lapNum}`} opacity={0.78}>
+                <g key={`lap-mark-${lapNum}`} opacity={0.82}>
                   <line
                     x1={lx}
                     y1={paddingTop}
@@ -469,9 +520,9 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                   />
                   <text
                     x={lx}
-                    y={paddingTop + 8}
+                    y={paddingTop + 10}
                     fill="#7dd3fc"
-                    fontSize="6.5"
+                    fontSize="9.5"
                     fontWeight="bold"
                     textAnchor="middle"
                     fontFamily="monospace"
@@ -491,6 +542,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
               const fEle = getElevationAtDistance(fsKm * 1000, currentRoute);
               const fy = getSvgY(fEle);
               const isCleared = playerKm >= fsKm;
+              const boxY = Math.max(3, fy - 20);
               return (
                 <g key={`fz-${fsKm}-${idx}`} opacity={isCleared ? 0.45 : 0.96}>
                   <line
@@ -505,26 +557,26 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                   <circle
                     cx={fx}
                     cy={fy}
-                    r="3.2"
+                    r="3.5"
                     fill={isCleared ? '#fef08a' : '#facc15'}
                     stroke="#713f12"
                     strokeWidth="1"
                   />
                   <rect
-                    x={fx - 13}
-                    y={Math.max(2, fy - 17)}
-                    width="26"
-                    height="10"
-                    rx="1.5"
+                    x={fx - 17}
+                    y={boxY}
+                    width="34"
+                    height="13"
+                    rx="2"
                     fill="#facc15"
                     stroke="#0f172a"
-                    strokeWidth="0.8"
+                    strokeWidth="0.9"
                   />
                   <text
                     x={fx}
-                    y={Math.max(9.5, fy - 9.5)}
+                    y={boxY + 9.5}
                     fill="#0f172a"
-                    fontSize="6.5"
+                    fontSize="8.5"
                     fontWeight="bold"
                     textAnchor="middle"
                     fontFamily="monospace"
@@ -550,6 +602,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                   ? KOM_CATEGORY_LABELS[b.category].toUpperCase()
                   : 'KOM'
                 : 'SPR';
+              const boxY = Math.max(2, by - 32);
               return (
                 <g key={`banner-${b.id}-${idx}`} opacity={isCleared ? 0.45 : 0.96}>
                   <line
@@ -564,26 +617,26 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                   <circle
                     cx={bx}
                     cy={by}
-                    r="3.2"
+                    r="3.5"
                     fill={isKom ? '#dc2626' : '#16a34a'}
                     stroke="#ffffff"
                     strokeWidth="1"
                   />
                   <rect
-                    x={bx - 15}
-                    y={Math.max(1, by - 27)}
-                    width="30"
-                    height="10"
-                    rx="1.5"
+                    x={bx - 19}
+                    y={boxY}
+                    width="38"
+                    height="13"
+                    rx="2"
                     fill={isKom ? '#dc2626' : '#16a34a'}
                     stroke="#ffffff"
-                    strokeWidth="0.7"
+                    strokeWidth="0.8"
                   />
                   <text
                     x={bx}
-                    y={Math.max(8.5, by - 19.5)}
+                    y={boxY + 9.5}
                     fill="#ffffff"
-                    fontSize="6"
+                    fontSize="8.5"
                     fontWeight="bold"
                     textAnchor="middle"
                     fontFamily="monospace"
@@ -600,48 +653,50 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
           {/* Dynamic Axis Labels */}
           <text
             x={paddingX}
-            y={svgHeight - 3.5}
+            y={svgHeight - 4}
             fill="#cbd5e1"
             paintOrder="stroke"
             stroke="rgba(2, 6, 23, 0.85)"
-            strokeWidth="2"
-            fontSize="7"
+            strokeWidth="2.5"
+            fontSize="10"
             fontFamily="monospace"
           >
             {formatAxisKm(viewStartKm)}
           </text>
           <text
             x={getSvgX(viewStartKm + viewSpanKm * 0.33)}
-            y={svgHeight - 3.5}
+            y={svgHeight - 4}
             fill="#cbd5e1"
             paintOrder="stroke"
             stroke="rgba(2, 6, 23, 0.85)"
-            strokeWidth="2"
-            fontSize="7"
+            strokeWidth="2.5"
+            fontSize="10"
+            textAnchor="middle"
             fontFamily="monospace"
           >
             {(viewStartKm + viewSpanKm * 0.33).toFixed(1)} km
           </text>
           <text
             x={getSvgX(viewStartKm + viewSpanKm * 0.67)}
-            y={svgHeight - 3.5}
+            y={svgHeight - 4}
             fill="#cbd5e1"
             paintOrder="stroke"
             stroke="rgba(2, 6, 23, 0.85)"
-            strokeWidth="2"
-            fontSize="7"
+            strokeWidth="2.5"
+            fontSize="10"
+            textAnchor="middle"
             fontFamily="monospace"
           >
             {(viewStartKm + viewSpanKm * 0.67).toFixed(1)} km
           </text>
           <text
             x={svgWidth - paddingX}
-            y={svgHeight - 3.5}
+            y={svgHeight - 4}
             fill="#fde047"
             paintOrder="stroke"
             stroke="rgba(2, 6, 23, 0.85)"
-            strokeWidth="2"
-            fontSize="7"
+            strokeWidth="2.5"
+            fontSize="10"
             textAnchor="end"
             fontFamily="monospace"
           >

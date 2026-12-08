@@ -438,6 +438,18 @@ type BriefingContext =
     };
 
 const TOUR_DIVISION_STORAGE_KEY = 'velopixel_tour_division_v1';
+const PROFILE_HEIGHT_STORAGE_KEY = 'cp_profile_height_px_v1';
+const PROFILE_HEIGHT_DEFAULT_PX = 124;
+const PROFILE_HEIGHT_MIN_PX = 76;
+
+function clampProfileHeightPx(rawPx: number): number {
+  const maxPx =
+    typeof window !== 'undefined'
+      ? Math.max(PROFILE_HEIGHT_MIN_PX, Math.min(340, Math.floor(window.innerHeight * 0.42)))
+      : 340;
+  const safe = Number.isFinite(rawPx) ? rawPx : PROFILE_HEIGHT_DEFAULT_PX;
+  return Math.round(Math.max(PROFILE_HEIGHT_MIN_PX, Math.min(maxPx, safe)));
+}
 const PLAYER_RIDER_KEYS: Record<TourDivision, string> = {
   mens: 'velopixel_player_rider',
   womens: 'velopixel_womens_player_rider',
@@ -1638,6 +1650,86 @@ export default function App() {
   const [hudHiddenToast, setHudHiddenToast] = useState<{ text: string; fading: boolean } | null>(null);
   const hudHiddenToastFadeTimerRef = useRef<number | null>(null);
   const hudHiddenToastClearTimerRef = useRef<number | null>(null);
+
+  const [profileHeightPx, setProfileHeightPx] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(PROFILE_HEIGHT_STORAGE_KEY);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed)) {
+          return clampProfileHeightPx(parsed);
+        }
+      }
+    } catch {}
+    return clampProfileHeightPx(PROFILE_HEIGHT_DEFAULT_PX);
+  });
+  const [isDraggingProfileHeight, setIsDraggingProfileHeight] = useState<boolean>(false);
+  const profileDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const handleWindowResizeClamp = () => {
+      setProfileHeightPx((prev) => clampProfileHeightPx(prev));
+    };
+    window.addEventListener('resize', handleWindowResizeClamp);
+    return () => {
+      window.removeEventListener('resize', handleWindowResizeClamp);
+      profileDragCleanupRef.current?.();
+      profileDragCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleProfileResizePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      profileDragCleanupRef.current?.();
+      profileDragCleanupRef.current = null;
+
+      const startY = e.clientY;
+      const startHeight = profileHeightPx;
+      let latestHeight = startHeight;
+      setIsDraggingProfileHeight(true);
+
+      const handleMove = (ev: PointerEvent) => {
+        latestHeight = clampProfileHeightPx(startHeight + (startY - ev.clientY));
+        setProfileHeightPx(latestHeight);
+      };
+
+      const finishDrag = () => {
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', finishDrag);
+        window.removeEventListener('pointercancel', finishDrag);
+        profileDragCleanupRef.current = null;
+        setIsDraggingProfileHeight(false);
+        try {
+          localStorage.setItem(PROFILE_HEIGHT_STORAGE_KEY, String(latestHeight));
+        } catch {}
+      };
+
+      profileDragCleanupRef.current = () => {
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', finishDrag);
+        window.removeEventListener('pointercancel', finishDrag);
+      };
+
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', finishDrag);
+      window.addEventListener('pointercancel', finishDrag);
+    },
+    [profileHeightPx]
+  );
+
+  const handleProfileResizeDoubleClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const resetPx = clampProfileHeightPx(PROFILE_HEIGHT_DEFAULT_PX);
+    setProfileHeightPx(resetPx);
+    try {
+      localStorage.setItem(PROFILE_HEIGHT_STORAGE_KEY, String(resetPx));
+    } catch {}
+  }, []);
 
   const toggleHudVisibility = useCallback(() => {
     const next = !hudVisibleRef.current;
@@ -6867,6 +6959,7 @@ export default function App() {
                     ? meterSmootherForOverlay.smoothedTargetProWatts
                     : undefined,
               });
+              const hudBottomOffsetPx = profileHeightPx + 18;
               return (
                 <>
                   <TeamControlSidebar
@@ -6879,6 +6972,7 @@ export default function App() {
                     pullDurationSec={groupRidePullDurationSec}
                     domestiqueDsOrder={domestiqueDsOrder}
                     pullMeterState={pullMeterState}
+                    bottomOffsetPx={hudBottomOffsetPx}
                     onSelectControlRider={handleFocusRiderCamera}
                   />
                   <RaceHudOverlays
@@ -6915,6 +7009,7 @@ export default function App() {
                     onTakeGel={handlePlayerTakeGel}
                     breakawayCoopSession={breakawayCoopSession}
                     onSelectBreakawayCoopChoice={handleSelectBreakawayCoopChoice}
+                    bottomOffsetPx={hudBottomOffsetPx}
                   />
                 </>
               );
@@ -6961,11 +7056,30 @@ export default function App() {
               </div>
             )}
 
-            {/* Floating Translucent Bottom Course Elevation Profile */}
+            {/* Floating Translucent Bottom Course Elevation Profile (Vertically Resizable) */}
             <div
               data-testid="elevation-profile-viewport"
-              className="pointer-events-auto absolute bottom-2 left-3 right-3 h-[104px] z-20"
+              className="pointer-events-auto absolute bottom-2 left-3 right-3 z-20"
+              style={{ height: `${profileHeightPx}px` }}
             >
+              <div
+                data-testid="elevation-profile-resize-handle"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize elevation profile height"
+                title="Drag up/down to resize elevation profile · Double-click to reset (124px)"
+                onPointerDown={handleProfileResizePointerDown}
+                onDoubleClick={handleProfileResizeDoubleClick}
+                className="group absolute -top-[5px] left-0 right-0 h-[10px] z-30 flex items-center justify-center cursor-ns-resize touch-none select-none"
+              >
+                <span
+                  className={`w-12 h-[3px] rounded-full transition-colors duration-150 ${
+                    isDraggingProfileHeight
+                      ? 'bg-[#00E5FF] shadow-[0_0_8px_rgba(0,229,255,0.75)]'
+                      : 'bg-white/30 group-hover:bg-white/75'
+                  }`}
+                />
+              </div>
               <InteractiveElevationMap
                 route={activeRoute}
                 playerRider={playerState}
@@ -6980,9 +7094,14 @@ export default function App() {
         {spriteModeToast && (
           <div
             data-testid="sprite-renderer-toast"
+            style={
+              hudVisible && gameState !== 'title'
+                ? { bottom: `${profileHeightPx + 18}px` }
+                : undefined
+            }
             className={`pointer-events-none absolute z-40 px-2.5 py-1 rounded-md bg-slate-950/75 backdrop-blur-[3px] border border-[#FFD700]/75 text-[#FFD700] font-mono text-[11px] font-bold tracking-wide shadow-lg select-none ${
               hudVisible && gameState !== 'title'
-                ? 'bottom-[118px] left-1/2 -translate-x-1/2'
+                ? 'left-1/2 -translate-x-1/2'
                 : 'bottom-3 right-3'
             }`}
           >

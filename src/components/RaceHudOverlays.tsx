@@ -75,6 +75,7 @@ interface RaceHudOverlaysProps {
   onTakeGel?: () => void;
   breakawayCoopSession?: BreakawayCoopSessionState | null;
   onSelectBreakawayCoopChoice?: (choice: BreakawayCoopChoice) => void;
+  bottomOffsetPx?: number;
 }
 
 const TEAM_ORDER_OPTIONS: Array<{
@@ -140,6 +141,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onTakeGel,
   breakawayCoopSession = null,
   onSelectBreakawayCoopChoice,
+  bottomOffsetPx = 142,
 }) => {
   const ladder = React.useMemo(
     () => buildGroupGapLadder(groups, player.id, 5),
@@ -430,7 +432,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       {(showTeamOrders || hasCompactUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
         <div
           data-testid="hud-trainer-commands"
-          className={`pointer-events-auto absolute bottom-[118px] right-3 z-20 ${dockWidthClass} bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded-lg px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
+          className={`pointer-events-auto absolute right-3 z-20 ${dockWidthClass} bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded-lg px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
+          style={{ bottom: `${bottomOffsetPx}px` }}
         >
           {/* Row 1: Team Orders / Training Pace (hidden for Domestiques) + Rotate Off / Yell / LAP / Focus */}
           {(showTeamOrders || hasCompactUtilityButtons) && (

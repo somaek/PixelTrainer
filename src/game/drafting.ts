@@ -53,11 +53,11 @@ export const MAX_PACK_DRAFT = 0.44;
 /**
  * Realistic 3D metric aerodynamic wake & multi-rider peloton shelter constants
  */
-export const REALISTIC_3D_MAX_GAP_M = 11.5;
-export const REALISTIC_3D_TAPER_START_M = 9.0;
+export const REALISTIC_3D_MAX_GAP_M = 15.5;
+export const REALISTIC_3D_TAPER_START_M = 11.5;
 export const REALISTIC_3D_MAX_DRAFT = 0.78;
-export const REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M = 0.36;
-export const REALISTIC_3D_WAKE_SPREAD_PER_M = 0.065;
+export const REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M = 0.38;
+export const REALISTIC_3D_WAKE_SPREAD_PER_M = 0.072;
 export const REALISTIC_3D_STACK_WEIGHT = 0.58;
 export const REALISTIC_3D_PUSHER_BONUS = 0.025;
 export const REALISTIC_3D_SMOOTH_RATE = 6.0;
@@ -417,7 +417,7 @@ export function evalSingleRiderWake3D(
     REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * clampedGap;
   if (absLat > wakeHalfWidthM * 2.6) return 0;
 
-  const rawLong = 0.42 / (1 + 0.32 * clampedGap + 0.08 * clampedGap * clampedGap);
+  const rawLong = 0.43 / (1 + 0.22 * clampedGap + 0.032 * clampedGap * clampedGap);
   const t =
     clampedGap <= REALISTIC_3D_TAPER_START_M
       ? 0
@@ -474,7 +474,7 @@ export function computeRealistic3DDraft(
 
   sortDraft3DIndicesByDist(n);
 
-  const maxCenterScanM = BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M;
+  const maxCenterScanM = Math.max(17.5, BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M);
   const maxBehindPusherCenterM = BIKE_LENGTH + 0.85;
 
   for (let rank = 0; rank < n; rank++) {
