@@ -29,6 +29,17 @@ const DIST_SMOOTH_RATE = 14.0;
 const SLOT_BREATHE_SMOOTH_RATE = 3.5;
 const SEPARATION_PASSES = 3;
 
+const SEP_MAX_LAT_VEL_MPS = 1.25;
+const SEP_MAX_LONG_VEL_MPS = 1.1;
+const RENDER_LANE_SMOOTH_RATE = 3.2;
+const RENDER_LANE_MAX_VEL_MPS = 1.15;
+const RENDER_LANE_MAX_VEL_SPRINT_MPS = 1.6;
+const RENDER_DIST_SMOOTH_RATE = 1.8;
+const RENDER_DIST_MAX_RATE_MPS = 0.85;
+const WHEEL_LOCK_MIN_SCORE_GAIN = 0.065;
+const LANE_TARGET_COOLDOWN_SEC = 0.9;
+const FIRST_PERSON_MIN_LAT_M = 0.98;
+
 const ARCHETYPE_CODE_PACELINE = 0;
 const ARCHETYPE_CODE_PELOTON = 1;
 const ARCHETYPE_CODE_EASY_BUNCH = 2;
@@ -53,6 +64,15 @@ export interface PackRiderSpatialState {
   laneM: number;
   laneVelMps: number;
   steerYawRad: number;
+
+  hasRenderedOnce: boolean;
+  isFirstPersonFocus: boolean;
+  renderLaneM: number;
+  renderLaneVelMps: number;
+  renderDistOffsetM: number;
+  laneTargetCooldownSec: number;
+  preSepLaneM: number;
+  preSepDistOffsetM: number;
 
   smoothBaseDistM: number;
   visualDistOffsetM: number;
@@ -214,7 +234,8 @@ export class PackPositioning3D {
     dtSeconds: number,
     courseLengthM: number,
     isNeutralized?: boolean,
-    bannerDistsM?: readonly number[]
+    bannerDistsM?: readonly number[],
+    firstPersonRiderId?: string | null
   ): void {
     const dt = clamp(Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60, 0.001, 0.1);
     this.clockSec += dt;
@@ -249,6 +270,9 @@ export class PackPositioning3D {
       st.lastSeenFrame = this.frameCounter;
       st.activeIdx = i;
       st.rawDistM = rawDistM;
+      st.isFirstPersonFocus = Boolean(
+        firstPersonRiderId && (rider.id === firstPersonRiderId || riderKey === firstPersonRiderId)
+      );
       this.activeStates[i] = st;
       this.sortedIndices[i] = i;
 
@@ -256,12 +280,16 @@ export class PackPositioning3D {
       if (Math.abs(distDelta) > TELEPORT_SNAP_THRESHOLD_M) {
         st.smoothBaseDistM = rawDistM;
         st.visualDistOffsetM = 0;
+        st.renderDistOffsetM = 0;
         st.laneVelMps = 0;
+        st.renderLaneVelMps = 0;
         st.steerYawRad = 0;
+        st.hasRenderedOnce = false;
         st.passTargetId = null;
         st.passSide = 0;
         st.draftLeaderId = null;
         st.draftStickTimerSec = 0;
+        st.laneTargetCooldownSec = 0;
         st.dropBackSide = 0;
         st.pacelineCol = 0;
         st.wasPullingRecentlySec = 0;
@@ -823,6 +851,7 @@ export class PackPositioning3D {
       } else {
         // Direct Aero-Gradient 9-Candidate Draft-Seeking Solver (paceline & peloton)
         st.draftStickTimerSec = Math.max(0, st.draftStickTimerSec - dt);
+        st.laneTargetCooldownSec = Math.max(0, st.laneTargetCooldownSec - dt);
 
         // Pre-collect upstream wake contributors (1.0m to BIKE_LENGTH + 9.0m ahead) and hoist invariants
         let localUpCount = 0;
@@ -1005,10 +1034,19 @@ export class PackPositioning3D {
             );
           }
 
-          // Score each candidate against exact 3D wake + pocket + overlap + travel + hysteresis
+          // Score each candidate against exact 3D wake + pocket + overlap + travel + wheel-lock hysteresis
           let bestCandIdx = 0;
           let bestScore = -Infinity;
           let bestCandWakeLeaderKey: string | null = null;
+          let currentWheelCandIdx = -1;
+          let currentWheelScore = -Infinity;
+          let currentWheelOverlap = 0;
+          let currentWakeFallbackIdx = -1;
+          let currentWakeFallbackScore = -Infinity;
+          let currentWakeFallbackOverlap = 0;
+          let fallbackLaneCandIdx = -1;
+          let fallbackLaneScore = -Infinity;
+          let fallbackLaneOverlap = 0;
           const travelScale = st.rankFromFront === 1 || st.groupPosition === 2 ? 0.04 : 0.08;
 
           for (let c = 0; c < candCount; c++) {
@@ -1064,8 +1102,10 @@ export class PackPositioning3D {
             for (let p = 0; p < localPeerCount; p++) {
               const peer = this.activeStates[this.localPeerIndices[p]]!;
               const dLatPeer = Math.abs(peer.laneM - candLane);
-              if (dLatPeer < 0.88) {
-                overlapPenalty += 0.35 + 0.85 * (1 - dLatPeer / 0.88);
+              const reqPeerLat =
+                st.isFirstPersonFocus || peer.isFirstPersonFocus ? FIRST_PERSON_MIN_LAT_M : 0.88;
+              if (dLatPeer < reqPeerLat) {
+                overlapPenalty += 0.35 + 0.85 * (1 - dLatPeer / reqPeerLat);
               }
             }
 
@@ -1108,6 +1148,26 @@ export class PackPositioning3D {
               travelPenalty -
               envPenalty;
 
+            if (c === 0) {
+              fallbackLaneCandIdx = 0;
+              fallbackLaneScore = score;
+              fallbackLaneOverlap = overlapPenalty;
+            }
+            if (st.draftLeaderId !== null) {
+              if (candLeaderId === st.draftLeaderId) {
+                currentWheelCandIdx = c;
+                currentWheelScore = score;
+                currentWheelOverlap = overlapPenalty;
+              } else if (
+                candTopWakeKey === st.draftLeaderId &&
+                score > currentWakeFallbackScore
+              ) {
+                currentWakeFallbackIdx = c;
+                currentWakeFallbackScore = score;
+                currentWakeFallbackOverlap = overlapPenalty;
+              }
+            }
+
             if (score > bestScore) {
               bestScore = score;
               bestCandIdx = c;
@@ -1115,13 +1175,59 @@ export class PackPositioning3D {
             }
           }
 
+          const curCandIdx =
+            currentWheelCandIdx >= 0
+              ? currentWheelCandIdx
+              : currentWakeFallbackIdx >= 0
+              ? currentWakeFallbackIdx
+              : fallbackLaneCandIdx;
+          const curCandScore =
+            currentWheelCandIdx >= 0
+              ? currentWheelScore
+              : currentWakeFallbackIdx >= 0
+              ? currentWakeFallbackScore
+              : fallbackLaneScore;
+          const curCandOverlap =
+            currentWheelCandIdx >= 0
+              ? currentWheelOverlap
+              : currentWakeFallbackIdx >= 0
+              ? currentWakeFallbackOverlap
+              : fallbackLaneOverlap;
+
+          const isUrgentOverride = st.isAttacking || st.isSprinting || st.passTargetId !== null;
+          if (
+            this.frameCounter > 1 &&
+            st.hasRenderedOnce &&
+            curCandIdx >= 0 &&
+            bestCandIdx !== curCandIdx &&
+            !isUrgentOverride
+          ) {
+            const hasCollisionOnCur = curCandOverlap >= 0.35;
+            const beatsMargin = bestScore >= curCandScore + WHEEL_LOCK_MIN_SCORE_GAIN;
+            const cooldownReady = st.laneTargetCooldownSec <= 0 || hasCollisionOnCur;
+            if (!cooldownReady || !beatsMargin) {
+              bestCandIdx = curCandIdx;
+              bestCandWakeLeaderKey =
+                this.candidateLeaderIds[curCandIdx] ?? st.draftLeaderId;
+            }
+          }
+
           const chosenLaneBase = this.candidateLanes[bestCandIdx];
           const chosenLeaderKey =
             this.candidateLeaderIds[bestCandIdx] ?? bestCandWakeLeaderKey;
+          if (
+            this.frameCounter > 1 &&
+            st.hasRenderedOnce &&
+            curCandIdx >= 0 &&
+            bestCandIdx !== curCandIdx &&
+            !isUrgentOverride
+          ) {
+            st.laneTargetCooldownSec = LANE_TARGET_COOLDOWN_SEC;
+          }
           if (chosenLeaderKey) {
             if (chosenLeaderKey !== st.draftLeaderId) {
               st.draftLeaderId = chosenLeaderKey;
-              st.draftStickTimerSec = 0.8;
+              st.draftStickTimerSec = LANE_TARGET_COOLDOWN_SEC;
             }
           } else {
             st.draftLeaderId = null;
@@ -1210,14 +1316,14 @@ export class PackPositioning3D {
     }
 
     // -------------------------------------------------------------------------
-    // Pass 2: Critically Damped Lateral Integration
+    // Pass 2: Critically Damped Solver Integration & Pre-Separation Snapshot
     // -------------------------------------------------------------------------
     for (let i = 0; i < count; i++) {
       const st = this.activeStates[i]!;
-      const isUrgent = st.isSprinting || st.passTargetId !== null;
+      const isUrgent = st.isSprinting || st.isAttacking || st.passTargetId !== null;
       const maxVel = isUrgent ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
       const steerGain = st.isSprinting ? 3.8 : st.passTargetId !== null ? 3.4 : 2.6;
-      const maxAccel = isUrgent ? 4.6 : 2.8;
+      const maxAccel = isUrgent ? 6.5 : 2.8;
 
       const err = st.targetLaneM - st.laneM;
       const desiredVel = clamp(err * steerGain, -maxVel, maxVel);
@@ -1230,10 +1336,12 @@ export class PackPositioning3D {
       }
       st.laneM = clamp(nextLane, -ROAD_USABLE_HALF_WIDTH_M, ROAD_USABLE_HALF_WIDTH_M);
       st.visualDistM = st.smoothBaseDistM + st.visualDistOffsetM;
+      st.preSepLaneM = st.laneM;
+      st.preSepDistOffsetM = st.visualDistOffsetM;
     }
 
     // -------------------------------------------------------------------------
-    // Pass 3: 3-Iteration Solid Elliptical Pairwise Separation Solver
+    // Pass 3: 3-Iteration Velocity-Capped Solid Elliptical Separation Solver
     // -------------------------------------------------------------------------
     for (let iter = 0; iter < SEPARATION_PASSES; iter++) {
       this.sortIndicesByVisualDist(count);
@@ -1247,7 +1355,10 @@ export class PackPositioning3D {
           const dDist = b.visualDistM - a.visualDistM;
           if (dDist >= MIN_LONG_M) break;
 
-          const reqLat = a.isSprinting || b.isSprinting ? MIN_LAT_SPRINT_M : MIN_LAT_M;
+          const isFpPair = a.isFirstPersonFocus || b.isFirstPersonFocus;
+          const baseReqLat = a.isSprinting || b.isSprinting ? MIN_LAT_SPRINT_M : MIN_LAT_M;
+          const reqLat = isFpPair ? Math.max(baseReqLat, FIRST_PERSON_MIN_LAT_M) : baseReqLat;
+
           const u = clamp(dDist / MIN_LONG_M, 0, 1);
           let longWeight = 1.0;
           if (u > 0.72) {
@@ -1255,7 +1366,10 @@ export class PackPositioning3D {
             longWeight = 1.0 - t * t * (3.0 - 2.0 * t);
           }
 
-          const effLat = reqLat * (0.62 + 0.38 * longWeight);
+          let effLat = reqLat * (0.62 + 0.38 * longWeight);
+          if (isFpPair && dDist < 1.35) {
+            effLat = Math.max(effLat, FIRST_PERSON_MIN_LAT_M);
+          }
           const tipStrength = 0.35 + 0.65 * longWeight;
 
           const dLane = b.laneM - a.laneM;
@@ -1276,10 +1390,13 @@ export class PackPositioning3D {
               dir = (a.seed ^ b.seed) & 1 ? 1 : -1;
             }
 
-            // Side-by-side: 50/50 split; rear vs front: 75% trailing / 25% leading
+            // First-person neighbors carry 75% of nudge; otherwise 50/50 side-by-side or 75/25 trailing
             let wA = 0.5;
             let wB = 0.5;
-            if (dDist > 0.5) {
+            if (isFpPair) {
+              wA = a.isFirstPersonFocus ? 0.25 : 0.75;
+              wB = b.isFirstPersonFocus ? 0.25 : 0.75;
+            } else if (dDist > 0.5) {
               const rearFrac = clamp((dDist - 0.5) / 0.5, 0, 1);
               wA = 0.5 + 0.25 * rearFrac;
               wB = 0.5 - 0.25 * rearFrac;
@@ -1336,18 +1453,46 @@ export class PackPositioning3D {
       }
     }
 
+    // Strict per-frame velocity cap on cumulative Pass 3 separation impulses (no frame-to-frame shoves)
+    const maxSepLat = SEP_MAX_LAT_VEL_MPS * dt;
+    const maxSepLong = SEP_MAX_LONG_VEL_MPS * dt;
+    for (let i = 0; i < count; i++) {
+      const st = this.activeStates[i]!;
+      if (!st.hasRenderedOnce) continue;
+
+      const latDelta = st.laneM - st.preSepLaneM;
+      if (latDelta > maxSepLat || latDelta < -maxSepLat) {
+        st.laneM = clamp(
+          st.preSepLaneM + clamp(latDelta, -maxSepLat, maxSepLat),
+          -ROAD_USABLE_HALF_WIDTH_M,
+          ROAD_USABLE_HALF_WIDTH_M
+        );
+      }
+
+      const longDelta = st.visualDistOffsetM - st.preSepDistOffsetM;
+      if (longDelta > maxSepLong || longDelta < -maxSepLong) {
+        st.visualDistOffsetM = clamp(
+          st.preSepDistOffsetM + clamp(longDelta, -maxSepLong, maxSepLong),
+          -st.maxNegOffsetM,
+          st.maxPosOffsetM
+        );
+        st.visualDistM = st.smoothBaseDistM + st.visualDistOffsetM;
+      }
+    }
+
     // -------------------------------------------------------------------------
-    // Pass 4: Finalize Realized Velocity, Smooth Steer Yaw, Placement & 3D Aero Sync
+    // Pass 4: Critically-Damped Render Output Layer, Smooth Steer Yaw & 3D Aero Sync
     // -------------------------------------------------------------------------
+    const renderLaneAlpha = 1 - Math.exp(-RENDER_LANE_SMOOTH_RATE * dt);
+    const renderDistAlpha = 1 - Math.exp(-RENDER_DIST_SMOOTH_RATE * dt);
+    const maxRenderDistStep = RENDER_DIST_MAX_RATE_MPS * dt;
     const velAlpha = 1 - Math.exp(-10.0 * dt);
     const yawAlpha = 1 - Math.exp(-8.0 * dt);
 
     for (let i = 0; i < count; i++) {
       const st = this.activeStates[i]!;
-      const maxVel =
-        st.isSprinting || st.passTargetId !== null
-          ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS
-          : MAX_LANE_VEL_MPS;
+      const isFastLat = st.isSprinting || st.isAttacking || st.passTargetId !== null;
+      const maxVel = isFastLat ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
 
       const realizedVel =
         this.frameCounter <= 1 ? 0 : clamp((st.laneM - st.prevLaneM) / dt, -maxVel, maxVel);
@@ -1357,22 +1502,68 @@ export class PackPositioning3D {
         maxVel
       );
 
+      if (!st.hasRenderedOnce) {
+        st.renderLaneM = st.laneM;
+        st.renderDistOffsetM = st.visualDistOffsetM;
+        st.renderLaneVelMps = 0;
+        st.hasRenderedOnce = true;
+      } else {
+        const maxRenderLatVel = isFastLat
+          ? RENDER_LANE_MAX_VEL_SPRINT_MPS
+          : RENDER_LANE_MAX_VEL_MPS;
+        const maxRenderAccel = isFastLat ? 4.8 : 3.0;
+        const laneErr = st.laneM - st.renderLaneM;
+        const desiredRenderVel = clamp(
+          (laneErr * renderLaneAlpha) / dt,
+          -maxRenderLatVel,
+          maxRenderLatVel
+        );
+        const dv = clamp(
+          desiredRenderVel - st.renderLaneVelMps,
+          -maxRenderAccel * dt,
+          maxRenderAccel * dt
+        );
+        st.renderLaneVelMps = clamp(
+          st.renderLaneVelMps + dv,
+          -maxRenderLatVel,
+          maxRenderLatVel
+        );
+
+        let nextRenderLane = st.renderLaneM + st.renderLaneVelMps * dt;
+        if ((laneErr > 0 && nextRenderLane > st.laneM) || (laneErr < 0 && nextRenderLane < st.laneM)) {
+          nextRenderLane = st.laneM;
+        }
+        st.renderLaneM = clamp(
+          nextRenderLane,
+          -ROAD_USABLE_HALF_WIDTH_M,
+          ROAD_USABLE_HALF_WIDTH_M
+        );
+
+        const rawDistStep = (st.visualDistOffsetM - st.renderDistOffsetM) * renderDistAlpha;
+        st.renderDistOffsetM = clamp(
+          st.renderDistOffsetM + clamp(rawDistStep, -maxRenderDistStep, maxRenderDistStep),
+          -st.maxNegOffsetM,
+          st.maxPosOffsetM
+        );
+      }
+
+      const renderVisualDistM = st.smoothBaseDistM + st.renderDistOffsetM;
       const speedBlend = clamp(st.speedMps / 2.0, 0, 1);
       const targetSteerYaw = clamp(
-        (st.laneVelMps / Math.max(4.5, st.speedMps)) * speedBlend,
+        (st.renderLaneVelMps / Math.max(4.5, st.speedMps)) * speedBlend,
         -0.15,
         0.15
       );
       st.steerYawRad += (targetSteerYaw - st.steerYawRad) * yawAlpha;
 
-      st.placement.laneM = st.laneM;
-      st.placement.visualDistM = st.visualDistM;
-      st.placement.laneVelMps = st.laneVelMps;
+      st.placement.laneM = st.renderLaneM;
+      st.placement.visualDistM = renderVisualDistM;
+      st.placement.laneVelMps = st.renderLaneVelMps;
       st.placement.steerYawRad = st.steerYawRad;
 
       // Sync exact physical lateral AND longitudinal coordinates for 3D aerodynamic drafting
-      riders[i].lane3dM = st.laneM;
-      riders[i].dist3dM = st.visualDistM;
+      riders[i].lane3dM = st.renderLaneM;
+      riders[i].dist3dM = renderVisualDistM;
     }
   }
 
@@ -1490,6 +1681,15 @@ export class PackPositioning3D {
         laneM: initialLane,
         laneVelMps: 0,
         steerYawRad: 0,
+
+        hasRenderedOnce: false,
+        isFirstPersonFocus: false,
+        renderLaneM: initialLane,
+        renderLaneVelMps: 0,
+        renderDistOffsetM: 0,
+        laneTargetCooldownSec: 0,
+        preSepLaneM: initialLane,
+        preSepDistOffsetM: 0,
 
         smoothBaseDistM: initialDistM,
         visualDistOffsetM: 0,

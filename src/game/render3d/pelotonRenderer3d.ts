@@ -18,8 +18,12 @@ export const PELOTON_LANE_OFFSET_TO_METERS = 2.3;
 const LEAN_SMOOTH_RATE = 3.2;
 const MAX_CORNER_LEAN_RAD = 0.38;
 
-// Pose state machine hysteresis & micro-gesture tuning
-const POSE_HYSTERESIS_SEC = 0.55;
+// Pose state machine hysteresis, telemetry smoothing, & micro-gesture tuning
+const TELEMETRY_SMOOTH_RATE = 2.2;
+const POSE_DWELL_MIN_SEC = 1.35;
+const SUPER_TUCK_ENTRY_DWELL_SEC = 0.85;
+const SUPER_TUCK_HOLD_MIN_SEC = 1.8;
+const SPRINT_COMMIT_SEC = 0.55;
 const EASY_GESTURE_DELAY_SEC = 3.0;
 const EASY_HEAD_GLANCE_MAX_RAD = (14.0 * Math.PI) / 180; // ±14 deg
 const DEG_TO_RAD = Math.PI / 180;
@@ -89,13 +93,13 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     torsoCounterRockRatio: 0.68,
     verticalHeaveAmpM: 0.045,
     shoulderPumpAmpM: 0.032,
-    blendSpeed: 7.8,
+    blendSpeed: 5.2,
   },
-  // 2. Standing Climb: hands on hoods, hips lifted cleanly, tall buoyant torso (~48°), rhythmic ±3.2° sway
+  // 2. Standing Climb: hands on hoods, hips lifted cleanly, tall buoyant torso (~46°), rhythmic ±3.2° sway
   standingClimb: {
-    pelvisOffsetY: 0.15,
-    pelvisOffsetZ: 0.10,
-    torsoPitchRad: 0.84,
+    pelvisOffsetY: 0.13,
+    pelvisOffsetZ: 0.11,
+    torsoPitchRad: 0.80,
     headPitchOffsetRad: -0.02,
     handAnchorX: 0.205,
     handAnchorY: 0.96,
@@ -105,23 +109,23 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     torsoCounterRockRatio: 0.56,
     verticalHeaveAmpM: 0.032,
     shoulderPumpAmpM: 0.015,
-    blendSpeed: 4.2,
+    blendSpeed: 2.4,
   },
-  // 3. Super-Tuck: fast steep descent, level pedals (3 & 9 o'clock), narrow aero tuck over top tube
+  // 3. Super-Tuck: fast steep descent, level pedals (3 & 9 o'clock), athletic ~14° aero tuck over top tube
   superTuck: {
-    pelvisOffsetY: -0.14,
-    pelvisOffsetZ: 0.19,
-    torsoPitchRad: 0.36,
-    headPitchOffsetRad: -0.15,
-    handAnchorX: 0.135,
-    handAnchorY: 0.94,
-    handAnchorZ: 0.43,
-    elbowFlare: -0.042,
+    pelvisOffsetY: -0.09,
+    pelvisOffsetZ: 0.06,
+    torsoPitchRad: 0.24,
+    headPitchOffsetRad: -0.14,
+    handAnchorX: 0.14,
+    handAnchorY: 0.955,
+    handAnchorZ: 0.44,
+    elbowFlare: -0.036,
     bikeRockAmpRad: 0,
     torsoCounterRockRatio: 0,
     verticalHeaveAmpM: 0,
     shoulderPumpAmpM: 0,
-    blendSpeed: 5.2,
+    blendSpeed: 2.2,
   },
   // 4. Hard Pulling / Aero Threshold: hands in drops, narrow tucked elbows, flat low back (~19°), rhythmic grind
   hardPull: {
@@ -137,7 +141,7 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     torsoCounterRockRatio: 0.35,
     verticalHeaveAmpM: 0.009,
     shoulderPumpAmpM: 0.018,
-    blendSpeed: 4.4,
+    blendSpeed: 2.5,
   },
   // 5. Super Easy / Sitting Up: upright (~60°), hands on narrow high bar tops, zero bike rock, relaxed glances
   easy: {
@@ -153,7 +157,7 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     torsoCounterRockRatio: 0,
     verticalHeaveAmpM: 0.002,
     shoulderPumpAmpM: 0,
-    blendSpeed: 3.4,
+    blendSpeed: 2.0,
   },
   // 6. Steady Effort (Default): hands on hoods, classic endurance torso (~41°), quiet shoulders
   steady: {
@@ -169,7 +173,7 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     torsoCounterRockRatio: 0,
     verticalHeaveAmpM: 0.004,
     shoulderPumpAmpM: 0.003,
-    blendSpeed: 3.6,
+    blendSpeed: 2.3,
   },
 };
 
@@ -221,7 +225,11 @@ export interface RiderVisualState {
   currentLean: number;
   prevTargetLaneM: number;
   activePoseState: RiderPoseStateId;
-  poseHoldTimerSec: number;
+  poseHoldTimerS: number;
+  superTuckCandidateTimerS: number;
+  telemetryInit: boolean;
+  smoothPowerW: number;
+  smoothGradePct: number;
   standingClimbActive: boolean;
   aiStandTimerSec: number;
   easyDurationSec: number;
@@ -1099,7 +1107,8 @@ export class PelotonRenderer3D {
       safeDt,
       courseLengthM ?? spline.totalDistanceM,
       isNeutralized,
-      bannerDistsM
+      bannerDistsM,
+      hideRiderId
     );
 
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);
@@ -1458,9 +1467,12 @@ export class PelotonRenderer3D {
         );
 
         const barRockX = -Math.sin(relBikeRock) * handY;
-        let targetHandX = side * handX + barRockX;
-        let targetHandY = handY;
-        let targetHandZ = handZ;
+        const clampedGripX = clamp(handX, 0.13, 0.21);
+        const clampedGripY = clamp(handY, 0.81, 0.985);
+        const clampedGripZ = clamp(handZ, 0.385, 0.47);
+        let targetHandX = side * clampedGripX + barRockX;
+        let targetHandY = clampedGripY;
+        let targetHandZ = clampedGripZ;
         let activeFlare = baseElbowFlare;
 
         // Casual sit-up micro-gesture: right arm (side === -1) smoothly rests down near right hip/lower back
@@ -1520,8 +1532,9 @@ export class PelotonRenderer3D {
 
   /**
    * Resolves the rider's target riding style across 6 states (sprint, standingClimb, superTuck,
-   * hardPull, easy, steady) with 0.55s hysteresis (instant override for sprint) and exponentially
-   * damps `state.currentPose` in place with zero allocations.
+   * hardPull, easy, steady) using pre-filtered telemetry (`smoothPowerW`, `smoothGradePct`),
+   * `0.85s`/`1.8s` superTuck entry/exit gating, `1.35s` global non-sprint dwell lock (immediate
+   * preemption only for sprint), and slow natural exponential blending with zero allocations.
    */
   private updateRiderPoseState(
     rider: RiderState,
@@ -1532,28 +1545,42 @@ export class PelotonRenderer3D {
     dt: number
   ): void {
     const cp = Math.max(120, Number.isFinite(rider.criticalPower) ? rider.criticalPower : 300);
-    const power = Math.max(0, Number.isFinite(rider.power) ? rider.power : 0);
-    const effortRatio = power / cp;
+    const rawPower = Math.max(0, Number.isFinite(rider.power) ? rider.power : 0);
+    const rawGradePct = grade * 100;
+
+    if (!state.telemetryInit) {
+      state.smoothPowerW = rawPower;
+      state.smoothGradePct = rawGradePct;
+      state.telemetryInit = true;
+    } else {
+      const telAlpha = 1 - Math.exp(-TELEMETRY_SMOOTH_RATE * dt);
+      state.smoothPowerW += (rawPower - state.smoothPowerW) * telAlpha;
+      state.smoothGradePct += (rawGradePct - state.smoothGradePct) * telAlpha;
+    }
+
+    const smoothGrade = state.smoothGradePct * 0.01;
+    const smoothEffort = state.smoothPowerW / cp;
+    const rawEffort = rawPower / cp;
     const cadence = Number.isFinite(rider.cadence) ? rider.cadence : 85;
     const curState = state.activePoseState;
 
-    // Update standing-climb eligibility (exact Player & AI hysteresis / staggered deterministic bouts)
+    // Update standing-climb eligibility against smoothed grade so 1-frame flickers never trigger standing
     if (rider.isPlayer) {
       if (state.standingClimbActive) {
-        if (grade < 0.025 || cadence >= 79 || cadence <= 18) {
+        if (smoothGrade < 0.025 || cadence >= 79 || cadence <= 18) {
           state.standingClimbActive = false;
         }
       } else if (
-        (grade > 0.03 && cadence > 20 && cadence < 75) ||
-        (rider.posture === 'standing' && grade > 0.028)
+        (smoothGrade > 0.03 && cadence > 20 && cadence < 75) ||
+        (rider.posture === 'standing' && smoothGrade > 0.028)
       ) {
         state.standingClimbActive = true;
       }
     } else {
-      if (grade >= 0.04 && cadence > 20) {
+      if (smoothGrade >= 0.04 && cadence > 20) {
         state.aiStandTimerSec -= dt;
         if (state.aiStandTimerSec <= 0) {
-          const steepFactor = clamp((grade - 0.04) / 0.06, 0, 1);
+          const steepFactor = clamp((smoothGrade - 0.04) / 0.06, 0, 1);
           const seedRoll = ((state.riderSeed ^ Math.imul(Math.floor(this.pulseClockSec * 10), 2654435761)) >>> 0) / 4294967296;
           if (state.standingClimbActive) {
             state.standingClimbActive = false;
@@ -1570,31 +1597,51 @@ export class PelotonRenderer3D {
             }
           }
         }
-      } else if (grade < 0.032 || cadence <= 18) {
+      } else if (smoothGrade < 0.032 || cadence <= 18) {
         state.standingClimbActive = false;
         state.aiStandTimerSec = Math.max(state.aiStandTimerSec, 2.0);
       }
     }
 
-    // Priority 1: All-Out Sprinting (instant override — bypasses 0.55s hysteresis!)
+    // Priority 1: All-Out Sprinting (instant override — bypasses global dwell lock)
     const isSprinting =
       (rider.sprintElapsedSeconds ?? 0) > 0 ||
-      (Boolean(rider.contestingBannerId) && speed > 13.0 && effortRatio > 1.25) ||
-      effortRatio > 1.65 ||
-      (curState === 'sprint' && effortRatio > 1.40);
+      (Boolean(rider.contestingBannerId) && speed > 13.0 && rawEffort > 1.25) ||
+      rawEffort > 1.65 ||
+      (curState === 'sprint' && rawEffort > 1.40);
+
+    // Tick global dwell timer down
+    state.poseHoldTimerS = Math.max(0, state.poseHoldTimerS - dt);
 
     // Priority 2: Standing While Climbing
     const isStandingClimb = !isSprinting && state.standingClimbActive;
 
-    // Priority 3: Super-Tuck (fast steep descent)
+    // Priority 3: Super-Tuck (strictly pre-filtered gate: 0.85s continuous qualify, 1.8s minimum hold)
+    const superTuckEnterCond =
+      state.smoothGradePct <= -5.5 &&
+      speed >= 14.5 &&
+      (state.smoothPowerW <= 0.15 * cp || cadence < 20);
+    let shouldExitSuperTuck = false;
+    if (curState === 'superTuck') {
+      state.superTuckCandidateTimerS = 0;
+      shouldExitSuperTuck =
+        state.smoothGradePct >= -3.6 ||
+        speed < 13.0 ||
+        state.smoothPowerW >= 0.35 * cp;
+    } else if (!isSprinting && !isStandingClimb && superTuckEnterCond) {
+      state.superTuckCandidateTimerS += dt;
+    } else {
+      state.superTuckCandidateTimerS = 0;
+    }
+
     const isSuperTuck =
       !isSprinting &&
       !isStandingClimb &&
-      (rider.posture === 'super-tuck' ||
-        rider.targetRole === 'super-tuck' ||
-        (grade < -0.045 && speed > 15.0 && (cadence < 28 || effortRatio < 0.35)));
+      (curState === 'superTuck'
+        ? state.poseHoldTimerS > 0 || !shouldExitSuperTuck
+        : state.superTuckCandidateTimerS >= SUPER_TUCK_ENTRY_DWELL_SEC);
 
-    // Priority 4: Hard Pulling / Aero Threshold (with 0.88 enter / 0.80 exit hysteresis)
+    // Priority 4: Hard Pulling / Aero Threshold (evaluated against smoothed power)
     const isPullingOrAttacking =
       rider.pacelinePhase === 'pulling' ||
       rider.targetRole === 'pull' ||
@@ -1603,22 +1650,20 @@ export class PelotonRenderer3D {
       rider.targetRole === 'follow-attack' ||
       (rider.attackCommitTimer ?? 0) > 0 ||
       (rider.chaseCommitTimer ?? 0) > 0 ||
-      (rider.groupPosition === 1 && effortRatio >= 0.78 && !isNeutralized);
+      (rider.groupPosition === 1 && smoothEffort >= 0.78 && !isNeutralized);
     const isHardPull =
       !isSprinting &&
       !isStandingClimb &&
       !isSuperTuck &&
       (isPullingOrAttacking ||
-        rider.posture === 'aero-tuck' ||
-        rider.posture === 'drops' ||
-        (curState === 'hardPull' ? effortRatio >= 0.80 : effortRatio >= 0.88));
+        (curState === 'hardPull' ? smoothEffort >= 0.80 : smoothEffort >= 0.88));
 
-    // Priority 5: Super Easy / Sitting Up (neutralized rollout, recover, <0.45 CP enter / >0.52 CP exit, or light deep-draft cruise)
-    const isEasyEffort = curState === 'easy' ? effortRatio <= 0.52 : effortRatio < 0.45;
+    // Priority 5: Super Easy / Sitting Up (evaluated against smoothed power & grade)
+    const isEasyEffort = curState === 'easy' ? smoothEffort <= 0.52 : smoothEffort < 0.45;
     const isLightDraftCruise =
       (rider.draftBenefit ?? 0) >= 0.25 &&
-      Math.abs(grade) < 0.03 &&
-      (curState === 'easy' ? effortRatio <= 0.65 : effortRatio < 0.58);
+      Math.abs(smoothGrade) < 0.03 &&
+      (curState === 'easy' ? smoothEffort <= 0.65 : smoothEffort < 0.58);
     const isEasy =
       !isSprinting &&
       !isStandingClimb &&
@@ -1633,24 +1678,26 @@ export class PelotonRenderer3D {
     else if (isHardPull) desiredState = 'hardPull';
     else if (isEasy) desiredState = 'easy';
 
-    // Apply 0.55s hysteresis timer (instant override when launching into sprint)
-    if (desiredState === curState) {
-      state.poseHoldTimerSec = Math.max(0, state.poseHoldTimerSec - dt);
-    } else if (desiredState === 'sprint') {
-      state.activePoseState = 'sprint';
-      state.poseHoldTimerSec = POSE_HYSTERESIS_SEC;
-    } else {
-      state.poseHoldTimerSec -= dt;
-      if (state.poseHoldTimerSec <= 0) {
-        state.activePoseState = desiredState;
-        state.poseHoldTimerSec = POSE_HYSTERESIS_SEC;
+    // Enforce global non-sprint 1.35s dwell lock (1.8s minimum hold for superTuck; sprint preempts at once)
+    if (desiredState === 'sprint') {
+      if (curState !== 'sprint') {
+        state.activePoseState = 'sprint';
+        state.superTuckCandidateTimerS = 0;
+      }
+      state.poseHoldTimerS = SPRINT_COMMIT_SEC;
+    } else if (desiredState !== curState && state.poseHoldTimerS <= 0) {
+      state.activePoseState = desiredState;
+      state.poseHoldTimerS =
+        desiredState === 'superTuck' ? SUPER_TUCK_HOLD_MIN_SEC : POSE_DWELL_MIN_SEC;
+      if (desiredState === 'superTuck') {
+        state.superTuckCandidateTimerS = 0;
       }
     }
 
     // Track Easy duration & casual sit-up right-hand-on-hip micro-gesture (~35% of riders)
     const canCasualSitUp =
       state.activePoseState === 'easy' &&
-      Math.abs(grade) < 0.03 &&
+      Math.abs(smoothGrade) < 0.03 &&
       speed > 3.5 &&
       speed < 13.5;
 
@@ -1705,7 +1752,11 @@ export class PelotonRenderer3D {
         currentLean: 0,
         prevTargetLaneM: initialLaneM,
         activePoseState: 'steady',
-        poseHoldTimerSec: 0,
+        poseHoldTimerS: 0,
+        superTuckCandidateTimerS: 0,
+        telemetryInit: false,
+        smoothPowerW: 0,
+        smoothGradePct: 0,
         standingClimbActive: false,
         aiStandTimerSec: 2 + (h % 14),
         easyDurationSec: 0,
@@ -1764,11 +1815,24 @@ export class PelotonRenderer3D {
     flareX: number,
     outElbow: THREE.Vector3
   ): void {
+    const maxReach = UPPER_ARM_LEN_M + FOREARM_LEN_M - 0.015;
+    const dx3 = hand.x - shoulder.x;
+    const dy3 = hand.y - shoulder.y;
+    const dz3 = hand.z - shoulder.z;
+    const dist3Sq = dx3 * dx3 + dy3 * dy3 + dz3 * dz3;
+    if (dist3Sq > maxReach * maxReach) {
+      const scale3 = maxReach / Math.sqrt(dist3Sq);
+      hand.set(
+        shoulder.x + dx3 * scale3,
+        shoulder.y + dy3 * scale3,
+        shoulder.z + dz3 * scale3
+      );
+    }
+
     const dz = hand.z - shoulder.z;
     const dy = hand.y - shoulder.y;
     const rawDist = Math.hypot(dz, dy);
-    const maxReach = UPPER_ARM_LEN_M + FOREARM_LEN_M - 0.005;
-    const d = clamp(rawDist, 0.10, maxReach);
+    const d = clamp(rawDist, 0.14, maxReach);
 
     const invD = rawDist > 1e-5 ? 1 / rawDist : 1;
     const uz = dz * invD;

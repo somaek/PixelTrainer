@@ -417,11 +417,11 @@ export class CameraRig3D {
       this.smoothedEyeHeightM = riderEyeHeightM;
       this.smoothedRollRad = targetRoll;
     } else {
-      this.smoothedDistM += (targetDistM - this.smoothedDistM) * (1 - Math.exp(-18.0 * dt));
-      this.smoothedLaneM += (riderLaneM - this.smoothedLaneM) * (1 - Math.exp(-12.0 * dt));
+      this.smoothedDistM += (targetDistM - this.smoothedDistM) * (1 - Math.exp(-10.0 * dt));
+      this.smoothedLaneM += (riderLaneM - this.smoothedLaneM) * (1 - Math.exp(-4.0 * dt));
       this.smoothedEyeHeightM +=
-        (riderEyeHeightM - this.smoothedEyeHeightM) * (1 - Math.exp(-7.5 * dt));
-      this.smoothedRollRad += (targetRoll - this.smoothedRollRad) * (1 - Math.exp(-2.8 * dt));
+        (riderEyeHeightM - this.smoothedEyeHeightM) * (1 - Math.exp(-2.2 * dt));
+      this.smoothedRollRad += (targetRoll - this.smoothedRollRad) * (1 - Math.exp(-2.4 * dt));
     }
 
     spline.sampleRoadFrame(this.smoothedDistM, this.smoothedLaneM, this.frameA);
@@ -448,8 +448,8 @@ export class CameraRig3D {
       this.smoothedCamPos.copy(this.tmpTargetCamPos);
       this.smoothedLookTarget.copy(this.tmpTargetLook);
     } else {
-      this.smoothedCamPos.lerp(this.tmpTargetCamPos, 1 - Math.exp(-22.0 * dt));
-      this.smoothedLookTarget.lerp(this.tmpTargetLook, 1 - Math.exp(-9.0 * dt));
+      this.smoothedCamPos.lerp(this.tmpTargetCamPos, 1 - Math.exp(-14.0 * dt));
+      this.smoothedLookTarget.lerp(this.tmpTargetLook, 1 - Math.exp(-7.0 * dt));
     }
 
     // Apply subtle horizon roll matching rider's corner lean via camera.up (zero allocations)
