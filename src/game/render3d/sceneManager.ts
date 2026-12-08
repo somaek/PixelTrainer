@@ -34,6 +34,15 @@ import {
   type CameraMode3D,
   type CameraRig3DUpdateParams,
 } from './cameraRig3d.ts';
+import {
+  createFallbackOsmSceneryDataset,
+  fetchOsmSceneryForCourse,
+  loadCachedOsmSceneryDataset,
+} from './osmLandcover3d.ts';
+import {
+  SceneryInstancer3D,
+  type SceneryBuildStats3D,
+} from './sceneryInstancer3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
@@ -125,6 +134,10 @@ export class ThreeSceneRenderer {
   private terrain: Terrain3D | null = null;
   private terrainReady = false;
   private terrainBuildToken = 0;
+
+  private scenery: SceneryInstancer3D | null = null;
+  private sceneryBuildToken = 0;
+  private raceClockSec = 0;
 
   private courseSpline: CourseSpline3D | null = null;
   private courseMeshes: BuiltCourseMeshes | null = null;
@@ -424,6 +437,61 @@ export class ThreeSceneRenderer {
           this.scene.remove(this.courseMeshes.groundMesh);
         }
 
+        const biomeId = resolveCourseSceneryConfig(course, theme ?? course.theme).preset.id;
+        const sceneryToken = ++this.sceneryBuildToken;
+        const isSceneryCancelled = () =>
+          this.disposed ||
+          this.terrainBuildToken !== buildToken ||
+          this.sceneryBuildToken !== sceneryToken;
+
+        const cachedOsm = loadCachedOsmSceneryDataset(course);
+        const initialOsm = cachedOsm ?? createFallbackOsmSceneryDataset(spline, nextTerrain, course);
+        const initialScenery = new SceneryInstancer3D();
+        const initialStats = initialScenery.buildForCourse(
+          spline,
+          nextTerrain,
+          initialOsm,
+          course,
+          biomeId,
+          this.stylePreset,
+          liveMaxAniso
+        );
+        this.mountScenery(initialScenery, initialStats);
+
+        if (!cachedOsm && spline.hasRealGeo) {
+          void fetchOsmSceneryForCourse(spline, nextTerrain, course, isSceneryCancelled)
+            .then((liveOsm) => {
+              if (isSceneryCancelled() || liveOsm.source !== 'openfreemap') {
+                return;
+              }
+              const liveScenery = new SceneryInstancer3D();
+              const aniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+              const liveStats = liveScenery.buildForCourse(
+                spline,
+                nextTerrain,
+                liveOsm,
+                course,
+                biomeId,
+                this.stylePreset,
+                aniso
+              );
+              if (isSceneryCancelled()) {
+                liveScenery.dispose();
+                return;
+              }
+              this.mountScenery(liveScenery, liveStats);
+              if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
+                const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                if (nowMs - this.lastRenderTimeMs > 48) {
+                  this.renderer.render(this.scene, this.camera);
+                }
+              }
+            })
+            .catch(() => {
+              // Keep sync fallback scenery active when OpenFreeMap fetch fails
+            });
+        }
+
         if (this.cameraRig.isInitialized()) {
           this.terrain.updateVisibility(this.camera.position);
           this.renderer?.render(this.scene, this.camera);
@@ -454,6 +522,7 @@ export class ThreeSceneRenderer {
     if (this.disposed) return;
     this.disposed = true;
     this.terrainBuildToken++;
+    this.sceneryBuildToken++;
     this.abortWeatherFetch();
     this.lastFrameState = null;
 
@@ -506,6 +575,7 @@ export class ThreeSceneRenderer {
       hideRiderId,
       this.courseSpline.totalDistanceM
     );
+    this.raceClockSec += dt;
     this.updateCamera(frameState, activeRider, dt);
     this.skySystem.update(this.camera.position, dt);
     this.applyResolvedAtmosphere();
@@ -513,6 +583,9 @@ export class ThreeSceneRenderer {
 
     if (this.terrain && this.terrainReady) {
       this.terrain.updateVisibility(this.camera.position);
+    }
+    if (this.scenery) {
+      this.scenery.update(this.camera.position, this.raceClockSec, dt);
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -598,11 +671,32 @@ export class ThreeSceneRenderer {
       });
   }
 
+  private mountScenery(nextScenery: SceneryInstancer3D, stats: SceneryBuildStats3D): void {
+    if (this.scenery) {
+      this.scene.remove(this.scenery.root);
+      this.scenery.dispose();
+      this.scenery = null;
+    }
+    this.scenery = nextScenery;
+    this.scene.add(nextScenery.root);
+    if (this.cameraRig.isInitialized()) {
+      nextScenery.update(this.camera.position, this.raceClockSec, 0);
+    }
+    console.info('[Scenery3D]', stats);
+  }
+
   private clearCourseMeshes(): void {
     this.terrainBuildToken++;
+    this.sceneryBuildToken++;
     this.terrainReady = false;
+    this.raceClockSec = 0;
     this.abortWeatherFetch();
 
+    if (this.scenery) {
+      this.scene.remove(this.scenery.root);
+      this.scenery.dispose();
+      this.scenery = null;
+    }
     if (this.terrain) {
       this.scene.remove(this.terrain.root);
       this.terrain.dispose();
@@ -666,6 +760,9 @@ export class ThreeSceneRenderer {
     this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
     if (this.terrain) {
       this.terrain.setStylePreset(this.stylePreset, maxAniso);
+    }
+    if (this.scenery) {
+      this.scenery.setStylePreset(this.stylePreset, maxAniso);
     }
 
     this.applyResolution();
