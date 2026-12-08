@@ -398,8 +398,39 @@ function sortDraft3DIndicesByDist(n: number): void {
 }
 
 /**
+ * Pure single-rider aerodynamic wake curve for 3D mode.
+ * Shared between `computeRealistic3DDraft` and `PackPositioning3D` so 3D rider
+ * positioning optimizes directly against the exact curve awarding draft savings.
+ */
+export function evalSingleRiderWake3D(
+  gapM: number,
+  dLatM: number,
+  crosswindSkew = 0
+): number {
+  if (!Number.isFinite(gapM) || !Number.isFinite(dLatM)) return 0;
+  if (gapM <= 0 || gapM > REALISTIC_3D_MAX_GAP_M) return 0;
+
+  const clampedGap = gapM < 0.05 ? 0.05 : gapM;
+  const shiftedLat = dLatM + clampedGap * crosswindSkew;
+  const absLat = shiftedLat < 0 ? -shiftedLat : shiftedLat;
+  const wakeHalfWidthM =
+    REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * clampedGap;
+  if (absLat > wakeHalfWidthM * 2.6) return 0;
+
+  const rawLong = 0.42 / (1 + 0.32 * clampedGap + 0.08 * clampedGap * clampedGap);
+  const t =
+    clampedGap <= REALISTIC_3D_TAPER_START_M
+      ? 0
+      : (clampedGap - REALISTIC_3D_TAPER_START_M) /
+        (REALISTIC_3D_MAX_GAP_M - REALISTIC_3D_TAPER_START_M);
+  const longWake = rawLong * (1 - t * t * (3 - 2 * t));
+  const latNorm = absLat / wakeHalfWidthM;
+  return longWake * Math.exp(-0.5 * latNorm * latNorm);
+}
+
+/**
  * Zero-GC metric aerodynamic wake & multi-rider peloton shelter solver for 3D mode.
- * Synchronizes directly with physical `lane3dM` coordinates from PackPositioning3D:
+ * Synchronizes directly with physical `lane3dM` and `dist3dM` coordinates from PackPositioning3D:
  *  - Narrow spreading wake cone (`0.36 + 0.065 * gapM` Gaussian half-width)
  *  - Wind-tunnel longitudinal wake curve with smooth zero-taper from 9.0m to 11.5m
  *  - Multi-rider multiplicative wake stacking (1.0x primary + 0.58x downstream wheels)
@@ -429,7 +460,12 @@ export function computeRealistic3DDraft(
   for (let i = 0; i < n; i++) {
     const r = allRiders[i];
     draft3DSortedIndices[i] = i;
-    draft3DDistScratch[i] = Number.isFinite(r.distance) ? r.distance : 0;
+    draft3DDistScratch[i] =
+      typeof r.dist3dM === 'number' && Number.isFinite(r.dist3dM)
+        ? r.dist3dM
+        : Number.isFinite(r.distance)
+        ? r.distance
+        : 0;
     draft3DLaneScratch[i] =
       typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
         ? r.lane3dM
@@ -473,25 +509,10 @@ export function computeRealistic3DDraft(
       const gapM = rawGap < 0.05 ? 0.05 : rawGap;
       if (gapM > REALISTIC_3D_MAX_GAP_M) continue;
 
-      const effectiveOtherLane = draft3DLaneScratch[otherIdx] + gapM * crosswindSkew;
-      const signedLat = effectiveOtherLane - selfLane;
+      const signedLatNoWind = draft3DLaneScratch[otherIdx] - selfLane;
+      const signedLat = signedLatNoWind + gapM * crosswindSkew;
       const dLat = signedLat < 0 ? -signedLat : signedLat;
-
-      const rawLong = 0.42 / (1 + 0.32 * gapM + 0.08 * gapM * gapM);
-      const t =
-        gapM <= REALISTIC_3D_TAPER_START_M
-          ? 0
-          : (gapM - REALISTIC_3D_TAPER_START_M) /
-            (REALISTIC_3D_MAX_GAP_M - REALISTIC_3D_TAPER_START_M);
-      const longWake = rawLong * (1 - t * t * (3 - 2 * t));
-
-      const wakeHalfWidthM =
-        REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * gapM;
-      let directWake = 0;
-      if (dLat <= wakeHalfWidthM * 2.6) {
-        const latNorm = dLat / wakeHalfWidthM;
-        directWake = longWake * Math.exp(-0.5 * latNorm * latNorm);
-      }
+      const directWake = evalSingleRiderWake3D(gapM, signedLatNoWind, crosswindSkew);
 
       if (directWake > 1e-5) {
         if (directWake > maxDirectWake) {

@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CourseRoute, GpxTrackPoint, RiderState } from '../types.ts';
 import { ALPINE_ROUTE } from '../track.ts';
+import { computeRealistic3DDraft } from '../drafting.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import {
   MAX_LANE_VEL_MPS,
@@ -539,3 +540,277 @@ test('Syncs physical lane3dM onto RiderState, tight-locks wheel for followers, a
     `attacker steps cleanly outside wake cone (|diff|=${Math.abs(conserver.lane3dM! - leader.lane3dM!).toFixed(3)}m)`
   );
 });
+
+test('9-rider Training Paceline (group-ride) organizes into tight 1-2 col train with >32% draft per follower', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  // 9 group-ride teammates tightly bunched at 1.75m spacing and initially scattered laterally;
+  // note followers mirror ai.ts by having targetRole: 'pull' alongside pacelinePhase: 'following'.
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 9; i++) {
+    riders.push(
+      makeTestRider({
+        id: `gr-${i}`,
+        distance: 2000 + (8 - i) * 1.75,
+        speed: 11.5,
+        power: i === 0 ? 310 : 210,
+        raceMode: 'group-ride',
+        groupPosition: i + 1,
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        targetRole: 'pull',
+        laneOffset: (((i * 2) % 5) - 2) * 0.45,
+      })
+    );
+  }
+
+  for (let f = 0; f < 150; f++) {
+    for (let i = 0; i < riders.length; i++) {
+      riders[i].distance += riders[i].speed * dt;
+    }
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  let minLane = Infinity;
+  let maxLane = -Infinity;
+  for (let i = 0; i < riders.length; i++) {
+    const r = riders[i];
+    const st = solver.getRiderSpatialState(r.id)!;
+    assert.equal(st.archetype, 'paceline');
+    assert.equal(typeof r.lane3dM, 'number');
+    assert.equal(typeof r.dist3dM, 'number');
+    if (r.lane3dM! < minLane) minLane = r.lane3dM!;
+    if (r.lane3dM! > maxLane) maxLane = r.lane3dM!;
+  }
+
+  const lateralSpread = maxLane - minLane;
+  assert.ok(
+    lateralSpread < 1.35,
+    `9-rider paceline should stay in tight 1-2 column line (< 1.35m), got ${lateralSpread.toFixed(3)}m`
+  );
+
+  // #2 wheel locks cleanly behind #1 puller
+  assert.ok(
+    Math.abs(riders[1].lane3dM! - riders[0].lane3dM!) <= 0.16,
+    `#2 locks tightly behind puller (${riders[1].lane3dM!.toFixed(3)} vs ${riders[0].lane3dM!.toFixed(3)})`
+  );
+
+  computeRealistic3DDraft(riders, { instant: true });
+  for (let i = 1; i < riders.length; i++) {
+    assert.ok(
+      riders[i].draftBenefit > 0.32,
+      `follower #${i + 1} expected >32% draft in 3D paceline, got ${(riders[i].draftBenefit * 100).toFixed(1)}%`
+    );
+  }
+});
+
+test('Rotating-off rider uses single consistent drop-back lane and tucks cleanly behind paceline tail', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 6; i++) {
+    riders.push(
+      makeTestRider({
+        id: `rot-${i}`,
+        distance: 2000 + (5 - i) * 2.15,
+        speed: 11.8,
+        raceMode: 'group-ride',
+        groupPosition: i + 1,
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        targetRole: 'pull',
+        laneOffset: 0,
+      })
+    );
+  }
+
+  // Stabilize working column first
+  for (let f = 0; f < 60; f++) {
+    for (let i = 0; i < riders.length; i++) riders[i].distance += 11.8 * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  // Rider 0 pulls off and rotates continuously backward down the paceline past tail (#6)
+  const rotating = riders[0];
+  rotating.pacelinePhase = 'rotating-off';
+  rotating.playerRotateOffTimer = 8.0;
+  rotating.speed = 9.5;
+  riders[1].pacelinePhase = 'pulling';
+
+  let maxAlongsideOffset = 0;
+  for (let f = 0; f < 180; f++) {
+    for (let i = 0; i < riders.length; i++) {
+      riders[i].distance += riders[i].speed * dt;
+    }
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+
+    const rotDist = rotating.dist3dM!;
+    const workFrontDist = riders[1].dist3dM!;
+    const workBackDist = riders[5].dist3dM!;
+    if (rotDist <= workFrontDist && rotDist >= workBackDist - 0.5 && f > 25) {
+      const latClearance = Math.abs(rotating.lane3dM! - riders[1].lane3dM!);
+      if (latClearance > maxAlongsideOffset) maxAlongsideOffset = latClearance;
+    }
+  }
+
+  assert.ok(
+    maxAlongsideOffset >= 0.85,
+    `rotating rider steps cleanly sideways into drop-back lane (max=${maxAlongsideOffset.toFixed(2)}m)`
+  );
+
+  // Now rotating rider is naturally > 2m behind tail; match speed and finish tucking onto tail wheel
+  rotating.speed = 11.8;
+  for (let f = 0; f < 60; f++) {
+    for (let i = 0; i < riders.length; i++) riders[i].distance += 11.8 * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+  assert.ok(
+    Math.abs(rotating.lane3dM! - riders[5].lane3dM!) < 0.35,
+    `rotating rider tucks behind tail once clear (${rotating.lane3dM!.toFixed(2)} vs ${riders[5].lane3dM!.toFixed(2)})`
+  );
+});
+
+test('Peloton archetype forms narrow nose, wide sheltered belly, and tapering tail', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  // 40-rider peloton cruising flat at 11.5 m/s across 10 dense rows
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 40; i++) {
+    const row = Math.floor(i / 4);
+    const col = i % 4;
+    riders.push(
+      makeTestRider({
+        id: `pel-${i}`,
+        distance: 2500 + (9 - row) * 2.25 + col * 0.08,
+        speed: 11.5,
+        power: i < 2 ? 330 : 220,
+        pacelinePhase: i < 2 ? 'pulling' : 'following',
+        laneOffset: ((col - 1.5) / 1.5) * 0.85,
+      })
+    );
+  }
+
+  for (let f = 0; f < 90; f++) {
+    for (let i = 0; i < riders.length; i++) riders[i].distance += 11.5 * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const measureBand = (minRank: number, maxRank: number) => {
+    let minL = Infinity;
+    let maxL = -Infinity;
+    let avgEnv = 0;
+    let count = 0;
+    for (let i = 0; i < riders.length; i++) {
+      const st = solver.getRiderSpatialState(riders[i].id)!;
+      assert.equal(st.archetype, 'peloton');
+      if (st.rankFromFront >= minRank && st.rankFromFront <= maxRank) {
+        if (st.laneM < minL) minL = st.laneM;
+        if (st.laneM > maxL) maxL = st.laneM;
+        avgEnv += st.envelopeHalfWidthM;
+        count++;
+      }
+    }
+    return { spread: maxL - minL, avgEnv: avgEnv / Math.max(1, count) };
+  };
+
+  const nose = measureBand(0, 1);
+  const belly = measureBand(10, 24);
+  const tail = measureBand(35, 39);
+
+  assert.ok(nose.avgEnv < belly.avgEnv, `nose env (${nose.avgEnv}) < belly env (${belly.avgEnv})`);
+  assert.ok(tail.avgEnv < belly.avgEnv, `tail env (${tail.avgEnv}) < belly env (${belly.avgEnv})`);
+  assert.ok(
+    belly.spread > nose.spread + 0.7,
+    `belly spread (${belly.spread.toFixed(2)}m) > nose spread (${nose.spread.toFixed(2)}m)`
+  );
+});
+
+test('Longitudinal slot breathing breathes in open road and tapers strictly to 0 at Sprint/KOM banners and finish', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const totalDistM = spline.totalDistanceM;
+  const dt = 1 / 30;
+
+  const makeTight9 = (baseDist: number): RiderState[] => {
+    const arr: RiderState[] = [];
+    for (let i = 0; i < 9; i++) {
+      arr.push(
+        makeTestRider({
+          id: `t-${i}`,
+          distance: baseDist + (8 - i) * 1.65,
+          speed: 11.5,
+          raceMode: 'group-ride',
+          pacelinePhase: i === 0 ? 'pulling' : 'following',
+          targetRole: 'pull',
+        })
+      );
+    }
+    return arr;
+  };
+
+  // 1. Open road -> slot breathing actively stretches clustered riders
+  const openPack = makeTight9(1500);
+  for (let f = 0; f < 60; f++) {
+    solver.update(openPack, spline, dt, totalDistM, false, [8000]);
+  }
+  let maxOpenOffset = 0;
+  for (let i = 0; i < openPack.length; i++) {
+    const off = Math.abs(solver.getRiderSpatialState(openPack[i].id)!.visualDistOffsetM);
+    if (off > maxOpenOffset) maxOpenOffset = off;
+  }
+  assert.ok(
+    maxOpenOffset > 0.30,
+    `tight paceline should actively breathe longitudinally in open road (max=${maxOpenOffset.toFixed(3)}m)`
+  );
+
+  // 2. Right across a Sprint/KOM banner via bannerDistsM -> offset tapers strictly to 0
+  solver.reset();
+  const bannerPack = makeTight9(2994);
+  for (let f = 0; f < 30; f++) {
+    solver.update(bannerPack, spline, dt, totalDistM, false, [3000]);
+  }
+  for (let i = 0; i < bannerPack.length; i++) {
+    const st = solver.getRiderSpatialState(bannerPack[i].id)!;
+    assert.ok(
+      Math.abs(st.visualDistOffsetM) < 0.005,
+      `banner zone tapers visualDistOffsetM to 0 (${st.visualDistOffsetM.toFixed(4)})`
+    );
+  }
+
+  // 3. Per-rider contestingBannerDistanceMeters also enforces strict banner taper
+  solver.reset();
+  const contestPack = makeTight9(4494);
+  for (let i = 0; i < contestPack.length; i++) {
+    contestPack[i].contestingBannerDistanceMeters = 4500;
+  }
+  for (let f = 0; f < 30; f++) {
+    solver.update(contestPack, spline, dt, totalDistM, false);
+  }
+  for (let i = 0; i < contestPack.length; i++) {
+    const st = solver.getRiderSpatialState(contestPack[i].id)!;
+    assert.ok(
+      Math.abs(st.visualDistOffsetM) < 0.005,
+      `contestingBannerDistanceMeters tapers offset to 0 (${st.visualDistOffsetM.toFixed(4)})`
+    );
+  }
+
+  // 4. Inside finish fade (< 15m from totalDistM) -> offset strictly 0
+  solver.reset();
+  const finPack = makeTight9(totalDistM - 12);
+  for (let i = 0; i < finPack.length; i++) finPack[i].distance = totalDistM - 4;
+  for (let f = 0; f < 30; f++) {
+    solver.update(finPack, spline, dt, totalDistM, false);
+  }
+  for (let i = 0; i < finPack.length; i++) {
+    const st = solver.getRiderSpatialState(finPack[i].id)!;
+    assert.ok(
+      Math.abs(st.visualDistOffsetM) < 0.005,
+      `finish zone tapers offset to 0 (${st.visualDistOffsetM.toFixed(4)})`
+    );
+  }
+});
+

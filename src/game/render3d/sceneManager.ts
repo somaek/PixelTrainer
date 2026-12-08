@@ -244,6 +244,7 @@ export class ThreeSceneRenderer {
 
   private courseSpline: CourseSpline3D | null = null;
   private courseMeshes: BuiltCourseMeshes | null = null;
+  private readonly bannerDistsM: number[] = [];
   private activeCourseId: string | null = null;
   private activeThemeKey: string | null = null;
 
@@ -569,6 +570,14 @@ export class ThreeSceneRenderer {
     const spline = new CourseSpline3D(course);
     this.courseSpline = spline;
     this.courseMeshes = buildCourseRoadMeshes(spline, course, theme);
+    this.bannerDistsM.length = 0;
+    const markers = this.courseMeshes.archMarkers;
+    for (let i = 0; i < markers.length; i++) {
+      const m = markers[i];
+      if ((m.kind === 'sprint' || m.kind === 'kom') && Number.isFinite(m.distM)) {
+        this.bannerDistsM.push(m.distM);
+      }
+    }
     this.scene.add(this.courseMeshes.root);
     // Keep fallback biome ground plane visible ONLY during the brief initial async DEM build
     this.courseMeshes.groundMesh.visible = true;
@@ -784,7 +793,8 @@ export class ThreeSceneRenderer {
       dt,
       frameState.isNeutralized,
       hideRiderId,
-      this.courseSpline.totalDistanceM
+      this.courseSpline.totalDistanceM,
+      this.bannerDistsM
     );
     this.raceClockSec += dt;
     this.updateCamera(frameState, activeRider, dt);
@@ -988,6 +998,7 @@ export class ThreeSceneRenderer {
       this.courseMeshes = null;
     }
     this.courseSpline = null;
+    this.bannerDistsM.length = 0;
     this.activeCourseId = null;
     this.activeThemeKey = null;
   }

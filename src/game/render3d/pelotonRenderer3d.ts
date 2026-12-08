@@ -1084,7 +1084,8 @@ export class PelotonRenderer3D {
     dtSeconds: number,
     isNeutralized?: boolean,
     hideRiderId?: string | null,
-    courseLengthM?: number
+    courseLengthM?: number,
+    bannerDistsM?: readonly number[]
   ): void {
     const safeDt = clamp(Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60, 0.001, 0.1);
     this.pulseClockSec += safeDt;
@@ -1097,7 +1098,8 @@ export class PelotonRenderer3D {
       spline,
       safeDt,
       courseLengthM ?? spline.totalDistanceM,
-      isNeutralized
+      isNeutralized,
+      bannerDistsM
     );
 
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);

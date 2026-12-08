@@ -4366,6 +4366,7 @@ export default function App() {
             const simRiders = simRef.current.riders;
             for (let i = 0; i < simRiders.length; i++) {
               simRiders[i].lane3dM = undefined;
+              simRiders[i].dist3dM = undefined;
             }
           }
           const presetLabel = render3DStylePresetRef.current === 'n64' ? 'N64' : 'GameCube';
@@ -6055,6 +6056,7 @@ export default function App() {
       const simRiders = simRef.current.riders;
       for (let i = 0; i < simRiders.length; i++) {
         simRiders[i].lane3dM = undefined;
+        simRiders[i].dist3dM = undefined;
       }
       return;
     }

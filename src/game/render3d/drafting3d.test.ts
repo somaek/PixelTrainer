@@ -13,6 +13,7 @@ import {
 import {
   calculateRiderDraft,
   computeRealistic3DDraft,
+  evalSingleRiderWake3D,
   updateAllRidersDraft,
 } from '../drafting.ts';
 
@@ -203,3 +204,50 @@ test('2D fallback regression: updateAllRidersDraft(riders, { use3D: false }) pre
   updateAllRidersDraft([a, b]);
   assert.equal(b.draftBenefit, expected);
 });
+
+test('evalSingleRiderWake3D matches narrow wake envelope, cutoff, taper, and crosswind skew', () => {
+  assert.equal(evalSingleRiderWake3D(0, 0), 0);
+  assert.equal(evalSingleRiderWake3D(-0.5, 0), 0);
+  assert.equal(evalSingleRiderWake3D(11.6, 0), 0);
+
+  const tightWake = evalSingleRiderWake3D(0.25, 0);
+  assert.ok(tightWake >= 0.35 && tightWake <= 0.42, `expected 0.35..0.42, got ${tightWake}`);
+
+  const halfWheel = evalSingleRiderWake3D(0.25, 0.5);
+  assert.ok(halfWheel > 0.05 && halfWheel < 0.19, `expected <0.19 at 0.5m, got ${halfWheel}`);
+
+  const clearStepOut = evalSingleRiderWake3D(0.25, 1.05);
+  assert.equal(clearStepOut, 0, 'outside 2.6 * wakeHalfWidthM yields strictly 0');
+
+  const centeredCross = evalSingleRiderWake3D(2.25, 0, 0);
+  const skewedEchelon = evalSingleRiderWake3D(2.25, -2.25 * 0.25, 0.25);
+  assert.ok(Math.abs(skewedEchelon - centeredCross) < 1e-9);
+});
+
+test('computeRealistic3DDraft reads dist3dM over 1D distance when populated and reverts when cleared', () => {
+  const lead = makeRider({
+    id: 'd3d-lead',
+    distance: 2000.0,
+    dist3dM: 2000.6,
+    lane3dM: 0,
+  });
+  const follow = makeRider({
+    id: 'd3d-follow',
+    distance: 2000.0,
+    dist3dM: 1998.5, // dLong3d = 2.10m => gap = 0.35m
+    lane3dM: 0,
+  });
+
+  computeRealistic3DDraft([lead, follow], { instant: true });
+  assert.ok(
+    follow.draftBenefit >= 0.35 && follow.draftBenefit <= 0.42,
+    `slot-breathed dist3dM spacing gives full draft (${(follow.draftBenefit * 100).toFixed(1)}%)`
+  );
+
+  // Clearing dist3dM reverts to raw 1D distance (where both riders sit at 2000.0)
+  lead.dist3dM = undefined;
+  follow.dist3dM = undefined;
+  computeRealistic3DDraft([lead, follow], { instant: true });
+  assert.equal(follow.draftBenefit, 0);
+});
+
