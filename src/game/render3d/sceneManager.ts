@@ -14,9 +14,14 @@ import {
   type Render3DStylePreset,
 } from './roadMeshBuilder.ts';
 import {
+  MAX_PELOTON_INSTANCES,
   PELOTON_LANE_OFFSET_TO_METERS,
   PelotonRenderer3D,
 } from './pelotonRenderer3d.ts';
+import {
+  REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
+  REALISTIC_3D_WAKE_SPREAD_PER_M,
+} from '../drafting.ts';
 import { Terrain3D, type TerrainCoverKind } from './terrainMeshBuilder.ts';
 import {
   createManualWeatherState,
@@ -85,6 +90,103 @@ export interface Render3DFrameState {
 
 const N64_RENDER_SCALE = 0.55;
 const HELICOPTER_FOG_SCALE = 1.15;
+const DRAFT_CONE_VIS_LEN_M = 7.5;
+const DRAFT_CONE_VIS_REAR_Z_M = -0.875;
+const DRAFT_CONE_VIS_RANGE_SQ = 28 * 28;
+const DRAFT_CONE_VIS_SIGMA = 1.85;
+
+function createDraftConeGeometry(): THREE.BufferGeometry {
+  const segs = 4;
+  const vertCount = (segs + 1) * 2;
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const indices: number[] = [];
+
+  for (let row = 0; row <= segs; row++) {
+    const v = row / segs;
+    const gap = v * DRAFT_CONE_VIS_LEN_M;
+    const z = DRAFT_CONE_VIS_REAR_Z_M - gap;
+    const halfW =
+      (REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * gap) *
+      DRAFT_CONE_VIS_SIGMA;
+
+    const pIdx = row * 6;
+    positions[pIdx] = -halfW;
+    positions[pIdx + 1] = 0;
+    positions[pIdx + 2] = z;
+    positions[pIdx + 3] = halfW;
+    positions[pIdx + 4] = 0;
+    positions[pIdx + 5] = z;
+
+    const uvIdx = row * 4;
+    uvs[uvIdx] = 0;
+    uvs[uvIdx + 1] = v;
+    uvs[uvIdx + 2] = 1;
+    uvs[uvIdx + 3] = v;
+  }
+
+  for (let row = 0; row < segs; row++) {
+    const a = row * 2;
+    const b = a + 1;
+    const c = a + 2;
+    const d = a + 3;
+    indices.push(a, b, c, b, d, c);
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+function createDraftConeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  for (let py = 0; py < size; py++) {
+    // CanvasTexture uses flipY = true, so py = size - 1 corresponds to v = 0 (rear tire)
+    const v = 1 - py / (size - 1);
+    const gap = v * DRAFT_CONE_VIS_LEN_M;
+    const longWake = 1 / (1 + 0.32 * gap + 0.08 * gap * gap);
+    const tailFade = Math.max(0, 1 - v);
+    const leadIn = Math.min(1, v / 0.05);
+
+    for (let px = 0; px < size; px++) {
+      const u = px / (size - 1);
+      const latFrac = Math.abs(u - 0.5) * 2;
+      const latSigma = latFrac * DRAFT_CONE_VIS_SIGMA;
+      const gauss = Math.exp(-0.5 * latSigma * latSigma);
+      const edgeFade = Math.max(0, Math.min(1, (1 - latFrac) / 0.25));
+      const intensity = Math.max(
+        0,
+        Math.min(1, gauss * edgeFade * longWake * (0.35 + 0.65 * tailFade) * leadIn)
+      );
+
+      const idx = (py * size + px) * 4;
+      data[idx] = 86;
+      data[idx + 1] = 224;
+      data[idx + 2] = 255;
+      data[idx + 3] = Math.round(intensity * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 function formatWeatherToastLabel(mode: WeatherMode3D, weather: DaytimeWeatherState): string {
   if (mode === 'live') {
@@ -168,6 +270,21 @@ export class ThreeSceneRenderer {
     roadSurfaceElevM: ROAD_SURFACE_ELEV_M,
   };
 
+  // Optional ground-projected 3D aerodynamic wake cone visualizer (default OFF, hotkey 'V')
+  private draftVisualizerEnabled = false;
+  private readonly draftConeGeometry: THREE.BufferGeometry;
+  private readonly draftConeMaterial: THREE.MeshBasicMaterial;
+  private readonly draftConeTexture: THREE.CanvasTexture | null;
+  private readonly draftConeMesh: THREE.InstancedMesh;
+  private readonly tmpDraftLeft = new THREE.Vector3();
+  private readonly tmpDraftUp = new THREE.Vector3();
+  private readonly tmpDraftFwd = new THREE.Vector3();
+  private readonly tmpDraftPos = new THREE.Vector3();
+  private readonly tmpDraftScale = new THREE.Vector3(1, 1, 1);
+  private readonly tmpDraftQuat = new THREE.Quaternion();
+  private readonly tmpDraftBasis = new THREE.Matrix4();
+  private readonly tmpDraftMat = new THREE.Matrix4();
+
   constructor() {
     this.scene = new THREE.Scene();
     this.scene.background = this.backgroundColor;
@@ -198,6 +315,32 @@ export class ThreeSceneRenderer {
     this.pelotonRenderer = new PelotonRenderer3D();
     this.pelotonRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
     this.scene.add(this.pelotonRenderer.root);
+
+    this.draftConeTexture = createDraftConeTexture();
+    this.draftConeGeometry = createDraftConeGeometry();
+    this.draftConeMaterial = new THREE.MeshBasicMaterial({
+      map: this.draftConeTexture,
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      fog: true,
+    });
+    this.draftConeMesh = new THREE.InstancedMesh(
+      this.draftConeGeometry,
+      this.draftConeMaterial,
+      MAX_PELOTON_INSTANCES
+    );
+    this.draftConeMesh.name = 'draft-cone-visualizer';
+    this.draftConeMesh.frustumCulled = false;
+    this.draftConeMesh.renderOrder = 1;
+    this.draftConeMesh.count = 0;
+    this.draftConeMesh.visible = false;
+    this.scene.add(this.draftConeMesh);
   }
 
   public mount(canvas: HTMLCanvasElement): void {
@@ -260,6 +403,31 @@ export class ThreeSceneRenderer {
 
   public getCameraMode(): CameraMode3D {
     return this.cameraRig.getMode();
+  }
+
+  public isLookBackActive(): boolean {
+    return this.cameraRig.isLookBackActive();
+  }
+
+  public setLookBack(active: boolean): void {
+    const prev = this.cameraRig.isLookBackActive();
+    this.cameraRig.setLookBack(active);
+    if (this.cameraRig.isLookBackActive() !== prev) {
+      this.applyResolvedAtmosphere();
+      this.refreshCameraPreviewIfPaused();
+    }
+  }
+
+  public getDraftVisualizerEnabled(): boolean {
+    return this.draftVisualizerEnabled;
+  }
+
+  public setDraftVisualizerEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.draftVisualizerEnabled === next) return;
+    this.draftVisualizerEnabled = next;
+    this.draftConeMesh.visible = next && this.draftConeMesh.count > 0;
+    this.refreshCameraPreviewIfPaused();
   }
 
   public setCameraMode(mode: CameraMode3D): CameraCycleResult3D {
@@ -526,10 +694,17 @@ export class ThreeSceneRenderer {
     this.abortWeatherFetch();
     this.lastFrameState = null;
 
+    this.cameraRig.setLookBack(false);
     this.clearCourseMeshes();
 
     this.overlayHud.dispose();
     this.skySystem.dispose();
+
+    this.scene.remove(this.draftConeMesh);
+    this.draftConeMesh.dispose();
+    this.draftConeGeometry.dispose();
+    this.draftConeMaterial.dispose();
+    this.draftConeTexture?.dispose();
 
     this.scene.remove(this.pelotonRenderer.root);
     this.pelotonRenderer.dispose();
@@ -560,8 +735,9 @@ export class ThreeSceneRenderer {
       activeRider = playerRider || (riders.length > 0 ? riders[0] : null);
     }
 
+    const effectiveCamMode = this.cameraRig.getEffectiveMode();
     const hideRiderId =
-      this.cameraRig.getMode() === 'first-person' && activeRider
+      effectiveCamMode === 'first-person' && activeRider
         ? activeRider.id || activeRider.name
         : null;
 
@@ -577,6 +753,7 @@ export class ThreeSceneRenderer {
     );
     this.raceClockSec += dt;
     this.updateCamera(frameState, activeRider, dt);
+    this.updateDraftVisualizer(riders, hideRiderId);
     this.skySystem.update(this.camera.position, dt);
     this.applyResolvedAtmosphere();
     this.updateGroundAndSky(this.cameraRig.getSmoothedDistM());
@@ -612,7 +789,7 @@ export class ThreeSceneRenderer {
     this.overlayOpts.enabled = this.showOverlayTags;
     this.overlayOpts.selectedRiderId = this.lastSelectedRiderId;
     this.overlayOpts.stylePreset = this.stylePreset;
-    this.overlayOpts.cameraMode = this.cameraRig.getMode();
+    this.overlayOpts.cameraMode = this.cameraRig.getEffectiveMode();
     this.overlayHud.render(
       this.camera,
       headView.anchors,
@@ -621,6 +798,70 @@ export class ThreeSceneRenderer {
       this.courseMeshes.archMarkers,
       this.overlayOpts
     );
+  }
+
+  private updateDraftVisualizer(riders: RiderState[], hideRiderId: string | null): void {
+    if (!this.draftVisualizerEnabled || !this.courseSpline) {
+      if (this.draftConeMesh.visible) {
+        this.draftConeMesh.visible = false;
+      }
+      this.draftConeMesh.count = 0;
+      return;
+    }
+
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    const spline = this.courseSpline;
+    const f = this.tmpFrameA;
+    const maxCount = Math.min(riders.length, this.draftConeMesh.instanceMatrix.count);
+
+    let emitted = 0;
+    for (let i = 0; i < maxCount; i++) {
+      const rider = riders[i];
+      if (rider.hasFinished || (rider.speed || 0) < 2.0) continue;
+      const riderKey = rider.id || rider.name || `r-${i}`;
+      if (hideRiderId && (rider.id === hideRiderId || riderKey === hideRiderId)) continue;
+
+      const placement = this.pelotonRenderer.getRiderPlacement(riderKey);
+      const distM = placement
+        ? placement.visualDistM
+        : Number.isFinite(rider.distance)
+        ? rider.distance
+        : 0;
+      const laneM = placement
+        ? placement.laneM
+        : typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)
+        ? rider.lane3dM
+        : Math.max(-1.0, Math.min(1.0, rider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS;
+
+      spline.sampleRoadFrame(distM, laneM, f);
+      const surfaceY = f.position.y + ROAD_SURFACE_ELEV_M;
+      const dx = f.position.x - camX;
+      const dy = surfaceY - camY;
+      const dz = f.position.z - camZ;
+      if (dx * dx + dy * dy + dz * dz > DRAFT_CONE_VIS_RANGE_SQ) continue;
+
+      this.tmpDraftLeft.set(-f.right.x, -f.right.y, -f.right.z).normalize();
+      this.tmpDraftUp.set(f.up.x, f.up.y, f.up.z).normalize();
+      this.tmpDraftFwd.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
+
+      this.tmpDraftBasis.makeBasis(this.tmpDraftLeft, this.tmpDraftUp, this.tmpDraftFwd);
+      this.tmpDraftQuat.setFromRotationMatrix(this.tmpDraftBasis);
+      this.tmpDraftPos.set(
+        f.position.x + this.tmpDraftUp.x * 0.03,
+        surfaceY + this.tmpDraftUp.y * 0.03,
+        f.position.z + this.tmpDraftUp.z * 0.03
+      );
+      this.tmpDraftMat.compose(this.tmpDraftPos, this.tmpDraftQuat, this.tmpDraftScale);
+      this.draftConeMesh.setMatrixAt(emitted++, this.tmpDraftMat);
+    }
+
+    this.draftConeMesh.count = emitted;
+    this.draftConeMesh.visible = emitted > 0;
+    if (emitted > 0) {
+      this.draftConeMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private getActiveWeatherState(): DaytimeWeatherState {
@@ -690,6 +931,9 @@ export class ThreeSceneRenderer {
     this.sceneryBuildToken++;
     this.terrainReady = false;
     this.raceClockSec = 0;
+    this.cameraRig.setLookBack(false);
+    this.draftConeMesh.count = 0;
+    this.draftConeMesh.visible = false;
     this.abortWeatherFetch();
 
     if (this.scenery) {
@@ -725,7 +969,7 @@ export class ThreeSceneRenderer {
     this.backgroundColor.copy(atmo.horizonColor);
     this.fog.color.copy(atmo.horizonColor);
     // Push fog back gently at ~40m helicopter altitude so distant vistas don't fog out prematurely
-    const fogScale = this.cameraRig.getMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
+    const fogScale = this.cameraRig.getEffectiveMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
     this.fog.near = atmo.fogNear * fogScale;
     this.fog.far = atmo.fogFar * fogScale;
 

@@ -547,6 +547,7 @@ export default function App() {
   const weather3DModeRef = useRef<WeatherMode3D>('live');
   const show3DNameTagsRef = useRef<boolean>(true);
   const camera3DModeRef = useRef<CameraMode3D>('chase');
+  const show3DDraftConeRef = useRef<boolean>(false);
   const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
   const spriteModeToastTimerRef = useRef<number | null>(null);
@@ -4305,6 +4306,13 @@ export default function App() {
         setUse3DRenderer((prev) => {
           const next = !prev;
           use3DRendererRef.current = next;
+          if (!next) {
+            threeRendererRef.current?.setLookBack(false);
+            const simRiders = simRef.current.riders;
+            for (let i = 0; i < simRiders.length; i++) {
+              simRiders[i].lane3dM = undefined;
+            }
+          }
           const presetLabel = render3DStylePresetRef.current === 'n64' ? 'N64' : 'GameCube';
           showCornerToast(next ? `View: 3D (${presetLabel})` : 'View: 2D (16-Bit)', 2200);
           return next;
@@ -4345,6 +4353,17 @@ export default function App() {
       ) {
         e.preventDefault();
         handleNudgeSimWatts(MANUAL_WATTS_KEYBOARD_NUDGE);
+      } else if (
+        (e.key === 'ArrowDown' || e.code === 'ArrowDown') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        use3DRendererRef.current
+      ) {
+        e.preventDefault();
+        if (!e.repeat) {
+          threeRendererRef.current?.setLookBack(true);
+        }
       } else if (
         e.code === 'ArrowDown' &&
         gameState === 'playing' &&
@@ -4444,6 +4463,18 @@ export default function App() {
         handleZoomOut();
       } else if (e.key === '0') {
         handleResetZoom();
+      } else if (
+        e.code === 'KeyV' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        use3DRendererRef.current
+      ) {
+        e.preventDefault();
+        const next = !show3DDraftConeRef.current;
+        show3DDraftConeRef.current = next;
+        threeRendererRef.current?.setDraftVisualizerEnabled(next);
+        showCornerToast(next ? 'Draft Cone: On' : 'Draft Cone: Off', 2200);
       } else if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         setUseCyclistV2((prev) => {
           const next = !prev;
@@ -4505,8 +4536,26 @@ export default function App() {
       }
     };
 
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowDown' || e.code === 'ArrowDown') {
+        threeRendererRef.current?.setLookBack(false);
+      }
+    };
+
+    const clearLookBack = () => {
+      threeRendererRef.current?.setLookBack(false);
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', clearLookBack);
+    document.addEventListener('visibilitychange', clearLookBack);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', clearLookBack);
+      document.removeEventListener('visibilitychange', clearLookBack);
+    };
   }, [
     gameState,
     wizardStep,
@@ -4640,7 +4689,10 @@ export default function App() {
           const isNeutralizedNow = !isGroupRideNow && simRef.current.paceCar.active;
 
           // 1. Batch-calculate drafting benefits and peloton groups (Virtual Timing Mats + Hysteresis)
-          updateAllRidersDraft(riders);
+          updateAllRidersDraft(
+            riders,
+            use3DRendererRef.current ? { use3D: true, dtSeconds: simDt } : { use3D: false }
+          );
 
           const groups = clusterGroupsWithHysteresis(
             simRef.current.timingState,
@@ -5928,7 +5980,14 @@ export default function App() {
 
   // Lazy-load the experimental 3D Three.js renderer only when toggled on (zero 2D startup overhead)
   useEffect(() => {
-    if (!use3DRenderer) return;
+    if (!use3DRenderer) {
+      threeRendererRef.current?.setLookBack(false);
+      const simRiders = simRef.current.riders;
+      for (let i = 0; i < simRiders.length; i++) {
+        simRiders[i].lane3dM = undefined;
+      }
+      return;
+    }
     let cancelled = false;
 
     const initOrSync3D = async () => {
@@ -5957,6 +6016,8 @@ export default function App() {
         renderer3D.setWeatherMode(weather3DModeRef.current);
         renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);
         renderer3D.setCameraMode(camera3DModeRef.current);
+        renderer3D.setLookBack(false);
+        renderer3D.setDraftVisualizerEnabled(show3DDraftConeRef.current);
         const liveRoute = getActiveRoute();
         renderer3D.setCourse(liveRoute, liveRoute.theme);
         setIs3DRendererReady(true);

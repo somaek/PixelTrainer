@@ -485,3 +485,57 @@ test('150-rider ALPINE_ROUTE simulation stays finite, bounded, and fast', () => 
   // Expect 120 frames of 150 riders well under 500ms even in un-warmed tsx JIT
   assert.ok(elapsedMs < 1000, `120 frames of 150 riders took ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('Syncs physical lane3dM onto RiderState, tight-locks wheel for followers, and steps >=1.05m clear on attack/pull', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const leader = makeTestRider({
+    id: 'front-wheel',
+    distance: 4002.4,
+    speed: 13.0,
+    power: 350,
+    pacelinePhase: 'pulling',
+    laneOffset: 0.25,
+  });
+  const conserver = makeTestRider({
+    id: 'tight-follower',
+    distance: 4000.0,
+    speed: 13.0,
+    power: 210,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: -0.5,
+  });
+
+  const riders = [leader, conserver];
+  for (let f = 0; f < 160; f++) {
+    leader.distance += leader.speed * dt;
+    conserver.distance = leader.distance - 2.4;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  assert.equal(typeof leader.lane3dM, 'number');
+  assert.equal(typeof conserver.lane3dM, 'number');
+  assert.ok(
+    Math.abs(conserver.lane3dM! - leader.lane3dM!) <= 0.14,
+    `conserving follower tightly aligns on centerline (${conserver.lane3dM!.toFixed(3)} vs ${leader.lane3dM!.toFixed(3)})`
+  );
+
+  // Transition conserver into attacking behind the upstream leader -> steers cleanly outside wake cone
+  conserver.targetRole = 'attack';
+  conserver.pacelinePhase = 'pulling';
+  conserver.attackCommitTimer = 6;
+  conserver.power = 540;
+  for (let f = 0; f < 65; f++) {
+    leader.distance += 12.5 * dt;
+    conserver.distance = leader.distance - 2.2;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  assert.ok(
+    Math.abs(conserver.lane3dM! - leader.lane3dM!) >= 1.02,
+    `attacker steps cleanly outside wake cone (|diff|=${Math.abs(conserver.lane3dM! - leader.lane3dM!).toFixed(3)}m)`
+  );
+});

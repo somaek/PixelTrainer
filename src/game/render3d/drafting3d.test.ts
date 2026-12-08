@@ -1,0 +1,205 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { RiderState } from '../types.ts';
+import {
+  BIKE_LENGTH,
+  calculateEffectiveCda,
+} from '../physics.ts';
+import {
+  calculateRiderDraft,
+  computeRealistic3DDraft,
+  updateAllRidersDraft,
+} from '../drafting.ts';
+
+function makeRider(overrides: Partial<RiderState>): RiderState {
+  return {
+    id: 'r1',
+    name: 'Rider',
+    bib: 1,
+    isPlayer: false,
+    archetype: 'all-rounder',
+    distance: 1000,
+    speed: 12.5,
+    power: 280,
+    targetPower: 280,
+    criticalPower: 350,
+    wPrimeMax: 20000,
+    wPrimeBal: 20000,
+    glycogenPercent: 100,
+    weightKg: 70,
+    bikeWeightKg: 7.5,
+    cdaBase: 0.3,
+    draftBenefit: 0,
+    currentGradient: 0,
+    heartRate: 150,
+    cadence: 90,
+    posture: 'hoods',
+    targetRole: 'draft',
+    controlMode: 'tactical',
+    laneOffset: 0,
+    jerseyColor: '#e11d48',
+    accentColor: '#ffffff',
+    helmetColor: '#111827',
+    skinTone: '#fed7aa',
+    pedalAngle: 0,
+    isBonked: false,
+    bonkTimer: 0,
+    pullTimer: 0,
+    fatigueIndex: 1,
+    harmony: 100,
+    gelsRemaining: 1,
+    gelCooldown: 0,
+    hasFinished: false,
+    maxSprintPower: 1100,
+    statusEmoji: null,
+    statusEmojiTimer: 0,
+    recentSpeech: null,
+    recentSpeechTimer: 0,
+    ...overrides,
+  };
+}
+
+test('computeRealistic3DDraft: solo = 0%, tight 2nd wheel = 35-42%, half-wheel = <20%, full step-out = 0%', () => {
+  // Solo
+  const solo = makeRider({ id: 'solo', distance: 1000, lane3dM: 0 });
+  computeRealistic3DDraft([solo], { instant: true });
+  assert.equal(solo.draftBenefit, 0, 'solo rider receives 0% draft');
+
+  // Tight 2nd wheel: gap = 0.25m (2.0m center-to-center with 1.75m bike length), aligned
+  const lead = makeRider({ id: 'lead', distance: 1002.0, lane3dM: 0 });
+  const follow = makeRider({ id: 'follow', distance: 1000.0, lane3dM: 0 });
+  computeRealistic3DDraft([lead, follow], { instant: true });
+  assert.ok(
+    follow.draftBenefit >= 0.35 && follow.draftBenefit <= 0.42,
+    `tight 2nd wheel draft expected 35-42%, got ${(follow.draftBenefit * 100).toFixed(1)}%`
+  );
+  assert.ok(
+    Math.abs(lead.draftBenefit - 0.025) < 1e-6,
+    `front rider receives +2.5% trailing pusher fill bonus, got ${(lead.draftBenefit * 100).toFixed(2)}%`
+  );
+
+  // Half-wheel lateral offset (0.5m) drops sharply below 20%
+  const halfWheel = makeRider({ id: 'half', distance: 999.95, lane3dM: 0.5 }); // gap = 0.3m at lead's distance 1002.0
+  computeRealistic3DDraft([lead, halfWheel], { instant: true });
+  assert.ok(
+    halfWheel.draftBenefit > 0.05 && halfWheel.draftBenefit < 0.20,
+    `0.5m lateral offset expected <20%, got ${(halfWheel.draftBenefit * 100).toFixed(1)}%`
+  );
+  assert.equal(lead.draftBenefit, 0, '0.5m offset behind loses tight pusher bonus');
+
+  // Clean step-out (>= 1.05m laterally) drops completely to 0%
+  const wide = makeRider({ id: 'wide', distance: 999.95, lane3dM: 1.05 });
+  computeRealistic3DDraft([lead, wide], { instant: true });
+  assert.equal(wide.draftBenefit, 0, '1.05m lateral step-out yields 0% draft');
+});
+
+test('computeRealistic3DDraft: 4-deep paceline = 48-56% and longitudinal curve tapers cleanly to 0% at 11.5m', () => {
+  const paceline: RiderState[] = [];
+  for (let i = 0; i < 4; i++) {
+    paceline.push(
+      makeRider({
+        id: `p-${i}`,
+        distance: 2000 + (3 - i) * 2.0, // 2.0m center-to-center = 0.25m wheel-to-wheel
+        lane3dM: 0.15,
+      })
+    );
+  }
+  computeRealistic3DDraft(paceline, { instant: true });
+  const tailDraft = paceline[3].draftBenefit;
+  assert.ok(
+    tailDraft >= 0.48 && tailDraft <= 0.56,
+    `4-deep paceline tail expected 48-56%, got ${(tailDraft * 100).toFixed(1)}%`
+  );
+
+  // Beyond 11.5m wheel gap tapers strictly to 0%
+  const leader = makeRider({ id: 'lon-lead', distance: 3000 + BIKE_LENGTH + 11.6, lane3dM: 0 });
+  const farFollower = makeRider({ id: 'lon-far', distance: 3000, lane3dM: 0 });
+  computeRealistic3DDraft([leader, farFollower], { instant: true });
+  assert.equal(farFollower.draftBenefit, 0, 'gap > 11.5m tapers to 0%');
+
+  // At 8.0m wheel gap (within smoothstep start 9.0m), still small ~4.8%
+  const midLeader = makeRider({ id: 'lon-mid', distance: 3000 + BIKE_LENGTH + 8.0, lane3dM: 0 });
+  computeRealistic3DDraft([midLeader, farFollower], { instant: true });
+  assert.ok(farFollower.draftBenefit > 0.03 && farFollower.draftBenefit < 0.07);
+});
+
+test('computeRealistic3DDraft: deep flanked peloton reaches 65-78% (capped 0.78) while outer flank stays more exposed', () => {
+  const pack: RiderState[] = [];
+  const laneCols = [-2.0, -1.0, 0, 1.0, 2.0];
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < laneCols.length; col++) {
+      pack.push(
+        makeRider({
+          id: `r-${row}-${col}`,
+          distance: 5000 + (4 - row) * 2.1, // row 0 is front, row 4 is back
+          lane3dM: laneCols[col],
+        })
+      );
+    }
+  }
+
+  computeRealistic3DDraft(pack, { instant: true });
+
+  const centerProtected = pack.find((r) => r.id === 'r-4-2')!;
+  const outerEdge = pack.find((r) => r.id === 'r-4-4')!;
+
+  assert.ok(
+    centerProtected.draftBenefit >= 0.65 && centerProtected.draftBenefit <= 0.78,
+    `deep mid-pack shelter expected 65-78%, got ${(centerProtected.draftBenefit * 100).toFixed(1)}%`
+  );
+  assert.ok(
+    centerProtected.draftBenefit > outerEdge.draftBenefit + 0.06,
+    `center pocket (${(centerProtected.draftBenefit * 100).toFixed(1)}%) beats outer edge (${(outerEdge.draftBenefit * 100).toFixed(1)}%)`
+  );
+
+  // Verify calculateEffectiveCda honors 0.78 max draft without clamping at 0.50
+  const baseCda = 0.30;
+  const deepCda = calculateEffectiveCda(baseCda, 0.75, 'hoods');
+  assert.ok(Math.abs(deepCda - 0.30 * 0.25) < 1e-6);
+});
+
+test('computeRealistic3DDraft: smoothing responds decisively on step-out and supports crosswindSkew', () => {
+  const lead = makeRider({ id: 'sw-lead', distance: 1002.0, lane3dM: 0 });
+  const follow = makeRider({ id: 'sw-follow', distance: 1000.0, lane3dM: 0, draftBenefit: 0.387 });
+
+  // Step cleanly out into wind: after 0.3s (18 frames at 60Hz) draft drops > 80% of initial shelter
+  follow.lane3dM = 1.25;
+  for (let f = 0; f < 18; f++) {
+    computeRealistic3DDraft([lead, follow], { dtSeconds: 1 / 60 });
+  }
+  assert.ok(
+    follow.draftBenefit < 0.075,
+    `stepping out drops draft decisively within 0.3s, got ${(follow.draftBenefit * 100).toFixed(1)}%`
+  );
+
+  // Crosswind skew test: gap = 2.25m (dLong = 4.0m), crosswindSkew = 0.25 shifts wake +0.5625m
+  const cwLead = makeRider({ id: 'cw-lead', distance: 1004.0, lane3dM: 0 });
+  const cwEchelon = makeRider({ id: 'cw-ech', distance: 1000.0, lane3dM: 2.25 * 0.25 });
+  const cwDirect = makeRider({ id: 'cw-dir', distance: 1000.0, lane3dM: 0 });
+  computeRealistic3DDraft([cwLead, cwEchelon], { instant: true, crosswindSkew: 0.25 });
+  computeRealistic3DDraft([cwLead, cwDirect], { instant: true, crosswindSkew: 0.25 });
+  assert.ok(
+    cwEchelon.draftBenefit > cwDirect.draftBenefit + 0.08,
+    `crosswind echelon wheel (${(cwEchelon.draftBenefit * 100).toFixed(1)}%) beats straight-behind (${(cwDirect.draftBenefit * 100).toFixed(1)}%)`
+  );
+});
+
+test('2D fallback regression: updateAllRidersDraft(riders, { use3D: false }) preserves wide 2D cone untouched', () => {
+  const a = makeRider({ id: '2d-a', distance: 1002.5, laneOffset: 0.0 });
+  const b = makeRider({ id: '2d-b', distance: 1000.0, laneOffset: 0.8 }); // laneDiff = 0.8 <= FULL_DRAFT_LATERAL_CONE (0.90)
+
+  const expected = calculateRiderDraft(b, [a, b]).draftBenefit;
+  updateAllRidersDraft([a, b], { use3D: false });
+  assert.equal(b.draftBenefit, expected, 'use3D: false preserves exact 2D wide-cone result');
+  assert.ok(b.draftBenefit > 0.25, `2D wide cone still shields laneOffset=0.8 (${b.draftBenefit.toFixed(3)})`);
+
+  // Auto-dispatch without lane3dM also stays 2D
+  b.draftBenefit = 0;
+  updateAllRidersDraft([a, b]);
+  assert.equal(b.draftBenefit, expected);
+});

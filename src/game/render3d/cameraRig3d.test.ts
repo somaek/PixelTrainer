@@ -78,3 +78,48 @@ test('Broadcast cut snaps immediately and terrain clearance guard holds for all 
     }
   }
 });
+
+test('setLookBack overrides effective view to rear-view with instant broadcast snap and preserves saved mode', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 16000);
+  const rig = new CameraRig3D();
+  const frame = createRoadFrame3D();
+
+  // Start in first-person looking forward along +tangent
+  rig.setMode('first-person');
+  rig.update(camera, makeParams(spline, 3000));
+  assert.equal(rig.getMode(), 'first-person');
+  assert.equal(rig.getEffectiveMode(), 'first-person');
+  assert.equal(rig.isLookBackActive(), false);
+
+  const forwardCamPos = camera.position.clone();
+  const lookDir = new THREE.Vector3();
+  camera.getWorldDirection(lookDir);
+  spline.sampleRoadFrame(3000, 0, frame);
+  const forwardDot = lookDir.x * frame.tangent.x + lookDir.z * frame.tangent.z;
+  assert.ok(forwardDot > 0.7, `first-person looks forward (dot=${forwardDot.toFixed(3)})`);
+
+  // Activate look-back: snaps immediately to rear-view ahead of rider looking backward, keeping saved mode intact
+  rig.setLookBack(true);
+  assert.equal(rig.getMode(), 'first-person');
+  assert.equal(rig.getEffectiveMode(), 'rear-view');
+  assert.equal(rig.isLookBackActive(), true);
+
+  rig.update(camera, makeParams(spline, 3000));
+  camera.getWorldDirection(lookDir);
+  const rearDot = lookDir.x * frame.tangent.x + lookDir.z * frame.tangent.z;
+  assert.ok(rearDot < -0.6, `look-back looks backward at chasing riders (dot=${rearDot.toFixed(3)})`);
+  assert.ok(camera.position.distanceTo(forwardCamPos) > 6.0, 'snapped cleanly ahead for rear moto framing');
+
+  // Release look-back: snaps back to exact saved first-person framing without lerping
+  rig.setLookBack(false);
+  assert.equal(rig.getMode(), 'first-person');
+  assert.equal(rig.getEffectiveMode(), 'first-person');
+  assert.equal(rig.isLookBackActive(), false);
+
+  rig.update(camera, makeParams(spline, 3000));
+  assert.ok(camera.position.distanceTo(forwardCamPos) < 0.25, 'snapped directly back to first-person');
+  camera.getWorldDirection(lookDir);
+  const restoredDot = lookDir.x * frame.tangent.x + lookDir.z * frame.tangent.z;
+  assert.ok(restoredDot > 0.7, `restored forward gaze (dot=${restoredDot.toFixed(3)})`);
+});

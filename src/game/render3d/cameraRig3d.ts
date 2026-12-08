@@ -98,6 +98,7 @@ function clamp(v: number, lo: number, hi: number): number {
  */
 export class CameraRig3D {
   private mode: CameraMode3D = 'chase';
+  private lookBackActive = false;
   private hasInit = false;
   private needsCutSnap = true;
   private lastTargetDistM = 0;
@@ -139,6 +140,24 @@ export class CameraRig3D {
     return CAMERA_MODE_LABELS_3D[this.mode];
   }
 
+  public isLookBackActive(): boolean {
+    return this.lookBackActive;
+  }
+
+  public getEffectiveMode(): CameraMode3D {
+    return this.lookBackActive ? 'rear-view' : this.mode;
+  }
+
+  public setLookBack(active: boolean): void {
+    const next = Boolean(active);
+    if (this.lookBackActive === next) return;
+    const prevEffective = this.getEffectiveMode();
+    this.lookBackActive = next;
+    if (this.getEffectiveMode() !== prevEffective) {
+      this.needsCutSnap = true;
+    }
+  }
+
   public getSmoothedDistM(): number {
     return this.smoothedDistM;
   }
@@ -168,6 +187,7 @@ export class CameraRig3D {
   }
 
   public reset(): void {
+    this.lookBackActive = false;
     this.hasInit = false;
     this.needsCutSnap = true;
     this.smoothedRollRad = 0;
@@ -193,11 +213,12 @@ export class CameraRig3D {
     const snap = teleported || this.needsCutSnap;
     this.lastTargetDistM = targetDistM;
 
-    if (this.mode === 'helicopter') {
+    const effectiveMode = this.getEffectiveMode();
+    if (effectiveMode === 'helicopter') {
       this.heliClockSec += dt;
     }
 
-    switch (this.mode) {
+    switch (effectiveMode) {
       case 'chase':
         this.updateChase(camera, params, zoom, roadElev, targetDistM, riderLaneM, dt, snap);
         break;

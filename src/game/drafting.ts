@@ -46,9 +46,31 @@ export const MAX_DRAFT_DISTANCE_METERS = 18.0;
 export const MAX_SINGLE_WHEEL_DRAFT = 0.32;
 
 /**
- * Maximum peloton / deep pack draft benefit (44% drag reduction)
+ * Maximum peloton / deep pack draft benefit in 2D mode (44% drag reduction)
  */
 export const MAX_PACK_DRAFT = 0.44;
+
+/**
+ * Realistic 3D metric aerodynamic wake & multi-rider peloton shelter constants
+ */
+export const REALISTIC_3D_MAX_GAP_M = 11.5;
+export const REALISTIC_3D_TAPER_START_M = 9.0;
+export const REALISTIC_3D_MAX_DRAFT = 0.78;
+export const REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M = 0.36;
+export const REALISTIC_3D_WAKE_SPREAD_PER_M = 0.065;
+export const REALISTIC_3D_STACK_WEIGHT = 0.58;
+export const REALISTIC_3D_PUSHER_BONUS = 0.025;
+export const REALISTIC_3D_SMOOTH_RATE = 6.0;
+
+export interface Realistic3DDraftOptions {
+  dtSeconds?: number;
+  crosswindSkew?: number;
+  instant?: boolean;
+}
+
+export interface UpdateAllRidersDraftOptions extends Realistic3DDraftOptions {
+  use3D?: boolean;
+}
 
 /**
  * Calculates dynamic maximum aerodynamic drafting distance (meters) based on rider speed and road gradient.
@@ -345,13 +367,228 @@ export function calculateRiderDraft(
   };
 }
 
+let draft3DCapacity = 256;
+let draft3DSortedIndices = new Int32Array(256);
+let draft3DDistScratch = new Float64Array(256);
+let draft3DLaneScratch = new Float64Array(256);
+
+function ensureDraft3DCapacity(needed: number): void {
+  if (needed <= draft3DCapacity) return;
+  let nextCap = draft3DCapacity;
+  while (nextCap < needed) nextCap *= 2;
+  draft3DSortedIndices = new Int32Array(nextCap);
+  draft3DDistScratch = new Float64Array(nextCap);
+  draft3DLaneScratch = new Float64Array(nextCap);
+  draft3DCapacity = nextCap;
+}
+
+function sortDraft3DIndicesByDist(n: number): void {
+  const indices = draft3DSortedIndices;
+  const dists = draft3DDistScratch;
+  for (let i = 1; i < n; i++) {
+    const keyIdx = indices[i];
+    const keyDist = dists[keyIdx];
+    let j = i - 1;
+    while (j >= 0 && dists[indices[j]] > keyDist) {
+      indices[j + 1] = indices[j];
+      j--;
+    }
+    indices[j + 1] = keyIdx;
+  }
+}
+
 /**
- * Batch-updates `draftBenefit` for every rider in `allRiders` using a single distance sort
- * and bounded forward window scan (`<= 19.75m`), avoiding O(N^2) full-field comparisons.
+ * Zero-GC metric aerodynamic wake & multi-rider peloton shelter solver for 3D mode.
+ * Synchronizes directly with physical `lane3dM` coordinates from PackPositioning3D:
+ *  - Narrow spreading wake cone (`0.36 + 0.065 * gapM` Gaussian half-width)
+ *  - Wind-tunnel longitudinal wake curve with smooth zero-taper from 9.0m to 11.5m
+ *  - Multi-rider multiplicative wake stacking (1.0x primary + 0.58x downstream wheels)
+ *  - Lateral flanking peloton pocket shelter up to 0.78 hard cap when boxed inside a bunch
+ *  - Subtle upstream wake-pressure pusher bonus (+2.5%) when tightly followed
  */
-export function updateAllRidersDraft(allRiders: RiderState[]): void {
+export function computeRealistic3DDraft(
+  allRiders: RiderState[],
+  options?: Realistic3DDraftOptions
+): void {
   const n = allRiders.length;
   if (n === 0) return;
+
+  ensureDraft3DCapacity(n);
+
+  const crosswindSkew =
+    typeof options?.crosswindSkew === 'number' && Number.isFinite(options.crosswindSkew)
+      ? options.crosswindSkew
+      : 0;
+  const dt = options?.dtSeconds;
+  const useSmoothing =
+    !options?.instant && typeof dt === 'number' && Number.isFinite(dt) && dt > 0;
+  const smoothAlpha = useSmoothing
+    ? 1 - Math.exp(-REALISTIC_3D_SMOOTH_RATE * Math.max(0.001, Math.min(0.1, dt!)))
+    : 1;
+
+  for (let i = 0; i < n; i++) {
+    const r = allRiders[i];
+    draft3DSortedIndices[i] = i;
+    draft3DDistScratch[i] = Number.isFinite(r.distance) ? r.distance : 0;
+    draft3DLaneScratch[i] =
+      typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
+        ? r.lane3dM
+        : Math.max(-1.0, Math.min(1.0, r.laneOffset || 0)) * 2.2;
+  }
+
+  sortDraft3DIndicesByDist(n);
+
+  const maxCenterScanM = BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M;
+  const maxBehindPusherCenterM = BIKE_LENGTH + 0.85;
+
+  for (let rank = 0; rank < n; rank++) {
+    const selfIdx = draft3DSortedIndices[rank];
+    const self = allRiders[selfIdx];
+    const prevDraft = Number.isFinite(self.draftBenefit) ? self.draftBenefit : 0;
+
+    if (self.hasFinished) {
+      self.draftBenefit = useSmoothing ? prevDraft * (1 - smoothAlpha) : 0;
+      continue;
+    }
+
+    const selfDist = draft3DDistScratch[selfIdx];
+    const selfLane = draft3DLaneScratch[selfIdx];
+
+    let maxDirectWake = 0;
+    let restExposure = 1.0;
+    let leftFlank = 0;
+    let rightFlank = 0;
+
+    // 1. Upstream scan (sorted ascending by distance)
+    for (let j = rank + 1; j < n; j++) {
+      const otherIdx = draft3DSortedIndices[j];
+      const dLong = draft3DDistScratch[otherIdx] - selfDist;
+      if (dLong > maxCenterScanM) break;
+      if (dLong < 1.0) continue;
+
+      const other = allRiders[otherIdx];
+      if (other.hasFinished || other.id === self.id) continue;
+
+      const rawGap = dLong - BIKE_LENGTH;
+      const gapM = rawGap < 0.05 ? 0.05 : rawGap;
+      if (gapM > REALISTIC_3D_MAX_GAP_M) continue;
+
+      const effectiveOtherLane = draft3DLaneScratch[otherIdx] + gapM * crosswindSkew;
+      const signedLat = effectiveOtherLane - selfLane;
+      const dLat = signedLat < 0 ? -signedLat : signedLat;
+
+      const rawLong = 0.42 / (1 + 0.32 * gapM + 0.08 * gapM * gapM);
+      const t =
+        gapM <= REALISTIC_3D_TAPER_START_M
+          ? 0
+          : (gapM - REALISTIC_3D_TAPER_START_M) /
+            (REALISTIC_3D_MAX_GAP_M - REALISTIC_3D_TAPER_START_M);
+      const longWake = rawLong * (1 - t * t * (3 - 2 * t));
+
+      const wakeHalfWidthM =
+        REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * gapM;
+      let directWake = 0;
+      if (dLat <= wakeHalfWidthM * 2.6) {
+        const latNorm = dLat / wakeHalfWidthM;
+        directWake = longWake * Math.exp(-0.5 * latNorm * latNorm);
+      }
+
+      if (directWake > 1e-5) {
+        if (directWake > maxDirectWake) {
+          if (maxDirectWake > 0) {
+            restExposure *= 1 - maxDirectWake * REALISTIC_3D_STACK_WEIGHT;
+          }
+          maxDirectWake = directWake;
+        } else {
+          restExposure *= 1 - directWake * REALISTIC_3D_STACK_WEIGHT;
+        }
+      }
+
+      // Flanking pocket shields ahead-and-to-the-side
+      if (rawGap >= 0.2 && gapM <= 5.5 && dLat >= 0.65 && dLat <= 2.2) {
+        const flankLongRaw = 1 - (gapM - 0.2) / 5.3;
+        const flankLong = flankLongRaw < 0.15 ? 0.15 : flankLongRaw > 1.0 ? 1.0 : flankLongRaw;
+        const flankLatRaw = 1 - (dLat - 0.65) / 1.55;
+        const flankLat = flankLatRaw < 0.2 ? 0.2 : flankLatRaw > 1.0 ? 1.0 : flankLatRaw;
+        const fStrength = flankLong * flankLat;
+        if (signedLat < 0) {
+          leftFlank = 1 - (1 - leftFlank) * (1 - 0.72 * fStrength);
+        } else {
+          rightFlank = 1 - (1 - rightFlank) * (1 - 0.72 * fStrength);
+        }
+      }
+    }
+
+    const airExposure = (1 - maxDirectWake) * restExposure;
+    const frontalDraft = 1 - airExposure;
+    let rawTarget = frontalDraft;
+
+    // 2. Peloton pocket trapping when already shielded in front (>= 0.22)
+    if (frontalDraft >= 0.22) {
+      const gateRaw = (frontalDraft - 0.22) / 0.16;
+      const frontalGate = gateRaw < 0 ? 0 : gateRaw > 1 ? 1 : gateRaw;
+      const minFlank = leftFlank < rightFlank ? leftFlank : rightFlank;
+      rawTarget +=
+        frontalGate * (0.095 * leftFlank + 0.095 * rightFlank + 0.05 * minFlank);
+    }
+
+    // 3. Subtle upstream wake-pressure fill bonus from tightly tucked trailing rider
+    for (let j = rank - 1; j >= 0; j--) {
+      const otherIdx = draft3DSortedIndices[j];
+      const behindLong = selfDist - draft3DDistScratch[otherIdx];
+      if (behindLong > maxBehindPusherCenterM) break;
+      if (behindLong < 1.1) continue;
+
+      const other = allRiders[otherIdx];
+      if (other.hasFinished || other.id === self.id) continue;
+
+      const rawTrailing = behindLong - BIKE_LENGTH;
+      const trailingGapM = rawTrailing < 0.05 ? 0.05 : rawTrailing;
+      if (trailingGapM > 0.85) continue;
+
+      const dLatBehind = Math.abs(
+        selfLane + trailingGapM * crosswindSkew - draft3DLaneScratch[otherIdx]
+      );
+      if (dLatBehind <= 0.42) {
+        rawTarget += REALISTIC_3D_PUSHER_BONUS;
+        break;
+      }
+    }
+
+    if (rawTarget > REALISTIC_3D_MAX_DRAFT) rawTarget = REALISTIC_3D_MAX_DRAFT;
+    if (rawTarget < 0) rawTarget = 0;
+
+    self.draftBenefit = useSmoothing
+      ? prevDraft + (rawTarget - prevDraft) * smoothAlpha
+      : rawTarget;
+  }
+}
+
+/**
+ * Batch-updates `draftBenefit` for every rider in `allRiders`:
+ *  - Uses `computeRealistic3DDraft` when 3D mode (`use3D: true` or populated `lane3dM`) is active
+ *  - Preserves the wider 2D peloton slipstream cone untouched otherwise
+ */
+export function updateAllRidersDraft(
+  allRiders: RiderState[],
+  options?: UpdateAllRidersDraftOptions
+): void {
+  const n = allRiders.length;
+  if (n === 0) return;
+
+  if (options?.use3D === true) {
+    computeRealistic3DDraft(allRiders, options);
+    return;
+  }
+  if (options?.use3D === undefined) {
+    for (let i = 0; i < n; i++) {
+      if (typeof allRiders[i].lane3dM === 'number' && Number.isFinite(allRiders[i].lane3dM)) {
+        computeRealistic3DDraft(allRiders, options);
+        return;
+      }
+    }
+  }
+
   const maxPossibleCenterGap = BIKE_LENGTH + MAX_DRAFT_DISTANCE_METERS;
   const sorted = [...allRiders].sort((a, b) => a.distance - b.distance);
 
