@@ -1,0 +1,769 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { CourseRoute } from '../types.ts';
+import { appHeavyStorage } from '../appStorage.ts';
+import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
+
+export const DEM_CACHE_SCHEMA_VERSION = 1;
+const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v1:';
+
+export const NEAR_CHUNK_SIZE_M = 480;
+export const NEAR_VERTEX_STEP_M = 20;
+export const NEAR_GRID_DIM = NEAR_CHUNK_SIZE_M / NEAR_VERTEX_STEP_M + 1; // 25 x 25 vertices per chunk
+export const NEAR_CORRIDOR_HALF_WIDTH_M = 900;
+
+export const FAR_VISTA_PAD_M = 12000;
+export const FAR_VISTA_BASE_STEP_M = 260;
+const FAR_VISTA_MAX_DIM = 210;
+
+const TILE_SIZE = 256;
+const TILE_FETCH_TIMEOUT_MS = 8000;
+const MAX_CONCURRENT_TILES = 10;
+const MAX_Z12_TILES_BEFORE_Z11_FALLBACK = 96;
+const MAX_CACHE_JSON_CHARS = 2_800_000;
+
+export interface DemNearChunkSample {
+  cx: number;
+  cz: number;
+  /** Raw Terrarium elevations in meters ASL (length = NEAR_GRID_DIM * NEAR_GRID_DIM) */
+  elevationsM: Float32Array;
+  /** Optional low-zoom Esri satellite RGB bytes (length = NEAR_GRID_DIM * NEAR_GRID_DIM * 3) */
+  rgb: Uint8Array | null;
+}
+
+export interface DemFarGridSample {
+  minX: number;
+  minZ: number;
+  stepM: number;
+  cols: number;
+  rows: number;
+  /** Raw Terrarium elevations in meters ASL (length = cols * rows) */
+  elevationsM: Float32Array;
+  /** Optional low-zoom Esri satellite RGB bytes (length = cols * rows * 3) */
+  rgb: Uint8Array | null;
+}
+
+export interface DemTerrainDataset {
+  schemaVersion: number;
+  courseId: string;
+  demVerticalBiasM: number;
+  hasCoastalWater: boolean;
+  nearChunks: DemNearChunkSample[];
+  farGrid: DemFarGridSample;
+}
+
+interface SerializedDemChunk {
+  cx: number;
+  cz: number;
+  eleB64: string;
+  rgbB64?: string;
+}
+
+interface SerializedDemDataset {
+  v: number;
+  id: string;
+  distKm: number;
+  baseEle: number;
+  biasM: number;
+  coastal: boolean;
+  near: SerializedDemChunk[];
+  far: {
+    minX: number;
+    minZ: number;
+    stepM: number;
+    cols: number;
+    rows: number;
+    eleB64: string;
+    rgbB64?: string;
+  };
+}
+
+// Single reusable 256x256 scratch canvas for zero-allocation tile pixel reads
+let scratchTileCanvas: HTMLCanvasElement | null = null;
+let scratchTileCtx: CanvasRenderingContext2D | null = null;
+
+function getScratchTileContext(): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null;
+  if (!scratchTileCanvas) {
+    scratchTileCanvas = document.createElement('canvas');
+    scratchTileCanvas.width = TILE_SIZE;
+    scratchTileCanvas.height = TILE_SIZE;
+    scratchTileCtx = scratchTileCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  return scratchTileCtx;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function latLonToTilePixel(
+  lat: number,
+  lon: number,
+  zoom: number
+): { tx: number; ty: number; px: number; py: number } {
+  const n = 1 << zoom;
+  const clampedLat = clamp(lat, -85.0511, 85.0511);
+  const latRad = (clampedLat * Math.PI) / 180;
+  const xFloat = ((lon + 180) / 360) * n;
+  const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+
+  const tx = ((Math.floor(xFloat) % n) + n) % n;
+  const ty = clamp(Math.floor(yFloat), 0, n - 1);
+  const px = clamp((xFloat - Math.floor(xFloat)) * TILE_SIZE, 0, TILE_SIZE - 1.001);
+  const py = clamp((yFloat - Math.floor(yFloat)) * TILE_SIZE, 0, TILE_SIZE - 1.001);
+  return { tx, ty, px, py };
+}
+
+function terrariumUrl(z: number, x: number, y: number): string {
+  return `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+}
+
+function esriSatelliteUrl(z: number, x: number, y: number): string {
+  // Note Esri URL uses {z}/{y}/{x} order
+  return `https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+}
+
+function decodeTerrariumPixel(data: Uint8ClampedArray, idx: number): number {
+  const r = data[idx];
+  const g = data[idx + 1];
+  const b = data[idx + 2];
+  const elev = r * 256 + g + b / 256 - 32768;
+  if (!Number.isFinite(elev) || elev < -500 || elev > 9000) {
+    return NaN;
+  }
+  return elev;
+}
+
+function sampleTerrariumBilinear(data: Uint8ClampedArray, px: number, py: number): number {
+  const x0 = Math.floor(px);
+  const y0 = Math.floor(py);
+  const x1 = Math.min(TILE_SIZE - 1, x0 + 1);
+  const y1 = Math.min(TILE_SIZE - 1, y0 + 1);
+  const fx = px - x0;
+  const fy = py - y0;
+
+  const e00 = decodeTerrariumPixel(data, (y0 * TILE_SIZE + x0) * 4);
+  const e10 = decodeTerrariumPixel(data, (y0 * TILE_SIZE + x1) * 4);
+  const e01 = decodeTerrariumPixel(data, (y1 * TILE_SIZE + x0) * 4);
+  const e11 = decodeTerrariumPixel(data, (y1 * TILE_SIZE + x1) * 4);
+
+  if (Number.isFinite(e00) && Number.isFinite(e10) && Number.isFinite(e01) && Number.isFinite(e11)) {
+    const top = e00 * (1 - fx) + e10 * fx;
+    const bot = e01 * (1 - fx) + e11 * fx;
+    return top * (1 - fy) + bot * fy;
+  }
+  let sum = 0;
+  let valid = 0;
+  if (Number.isFinite(e00)) { sum += e00; valid++; }
+  if (Number.isFinite(e10)) { sum += e10; valid++; }
+  if (Number.isFinite(e01)) { sum += e01; valid++; }
+  if (Number.isFinite(e11)) { sum += e11; valid++; }
+  return valid > 0 ? sum / valid : NaN;
+}
+
+function fetchTilePixels(url: string): Promise<Uint8ClampedArray | null> {
+  if (typeof Image === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    let settled = false;
+
+    const finish = (pixels: Uint8ClampedArray | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(pixels);
+    };
+
+    const timer = window.setTimeout(() => {
+      img.onload = null;
+      img.onerror = null;
+      finish(null);
+    }, TILE_FETCH_TIMEOUT_MS);
+
+    img.onload = () => {
+      try {
+        const ctx = getScratchTileContext();
+        if (!ctx) {
+          finish(null);
+          return;
+        }
+        ctx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+        ctx.drawImage(img, 0, 0, TILE_SIZE, TILE_SIZE);
+        const imageData = ctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE);
+        // Copy pixels out before scratch canvas is reused by the next tile
+        finish(new Uint8ClampedArray(imageData.data));
+      } catch {
+        // CORS-tainted canvas or readback failure: gracefully ignore
+        finish(null);
+      }
+    };
+
+    img.onerror = () => finish(null);
+    img.src = url;
+  });
+}
+
+/**
+ * Per-run deduplicated tile fetcher with bounded concurrency.
+ */
+class TileFetchPool {
+  private readonly cache = new Map<string, Uint8ClampedArray | null>();
+  private readonly inflight = new Map<string, Promise<Uint8ClampedArray | null>>();
+
+  public async fetchAll(
+    requests: Array<{ key: string; url: string }>,
+    isCancelled?: () => boolean
+  ): Promise<void> {
+    const unique: Array<{ key: string; url: string }> = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < requests.length; i++) {
+      const req = requests[i];
+      if (seen.has(req.key) || this.cache.has(req.key)) continue;
+      seen.add(req.key);
+      unique.push(req);
+    }
+    if (unique.length === 0) return;
+
+    let cursor = 0;
+    const workerCount = Math.min(MAX_CONCURRENT_TILES, unique.length);
+    const workers: Array<Promise<void>> = [];
+
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (cursor < unique.length) {
+            if (isCancelled?.()) return;
+            const req = unique[cursor++];
+            let p = this.inflight.get(req.key);
+            if (!p) {
+              p = fetchTilePixels(req.url).then((pixels) => {
+                this.cache.set(req.key, pixels);
+                this.inflight.delete(req.key);
+                return pixels;
+              });
+              this.inflight.set(req.key, p);
+            }
+            await p;
+          }
+        })()
+      );
+    }
+
+    await Promise.all(workers);
+  }
+
+  public get(key: string): Uint8ClampedArray | null {
+    return this.cache.get(key) ?? null;
+  }
+
+  public clear(): void {
+    this.cache.clear();
+    this.inflight.clear();
+  }
+}
+
+/**
+ * Multi-pass neighbor interpolation so missing/failed elevation tiles NEVER become 0m ocean.
+ */
+function fillMissingGridElevations(
+  grid: Float32Array,
+  cols: number,
+  rows: number,
+  fallbackElevM: number
+): boolean {
+  let validCount = 0;
+  let missingCount = 0;
+  for (let i = 0; i < grid.length; i++) {
+    if (Number.isFinite(grid[i])) validCount++;
+    else missingCount++;
+  }
+
+  if (missingCount === 0) return true;
+  if (validCount === 0) {
+    grid.fill(fallbackElevM);
+    return false;
+  }
+
+  const next = new Float32Array(grid.length);
+  const maxPasses = Math.min(Math.max(cols, rows), 48);
+
+  for (let pass = 0; pass < maxPasses && missingCount > 0; pass++) {
+    next.set(grid);
+    let filledThisPass = 0;
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c;
+        if (Number.isFinite(grid[idx])) continue;
+
+        let sum = 0;
+        let cnt = 0;
+        if (c > 0 && Number.isFinite(grid[idx - 1])) { sum += grid[idx - 1]; cnt++; }
+        if (c + 1 < cols && Number.isFinite(grid[idx + 1])) { sum += grid[idx + 1]; cnt++; }
+        if (r > 0 && Number.isFinite(grid[idx - cols])) { sum += grid[idx - cols]; cnt++; }
+        if (r + 1 < rows && Number.isFinite(grid[idx + cols])) { sum += grid[idx + cols]; cnt++; }
+
+        if (cnt > 0) {
+          next[idx] = sum / cnt;
+          filledThisPass++;
+          missingCount--;
+        }
+      }
+    }
+
+    grid.set(next);
+    if (filledThisPass === 0) break;
+  }
+
+  if (missingCount > 0) {
+    // Fallback remaining isolated pockets to average valid elevation
+    let avgSum = 0;
+    let avgCnt = 0;
+    for (let i = 0; i < grid.length; i++) {
+      if (Number.isFinite(grid[i])) {
+        avgSum += grid[i];
+        avgCnt++;
+      }
+    }
+    const fillVal = avgCnt > 0 ? avgSum / avgCnt : fallbackElevM;
+    for (let i = 0; i < grid.length; i++) {
+      if (!Number.isFinite(grid[i])) grid[i] = fillVal;
+    }
+  }
+
+  return true;
+}
+
+function encodeUint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    const sub = bytes.subarray(i, Math.min(bytes.length, i + chunk));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function decodeBase64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function encodeElevationsToBase64(elevs: Float32Array): string {
+  const int16 = new Int16Array(elevs.length);
+  for (let i = 0; i < elevs.length; i++) {
+    // Store in 0.25m units (covers -8191m .. +8191m with 25cm vertical precision)
+    const q = Math.round(clamp(elevs[i], -8000, 8000) * 4);
+    int16[i] = q;
+  }
+  return encodeUint8ToBase64(new Uint8Array(int16.buffer));
+}
+
+function decodeBase64ToElevations(b64: string, expectedLen: number): Float32Array | null {
+  try {
+    const bytes = decodeBase64ToUint8(b64);
+    if (bytes.byteLength !== expectedLen * 2) return null;
+    const int16 = new Int16Array(bytes.buffer, bytes.byteOffset, expectedLen);
+    const out = new Float32Array(expectedLen);
+    for (let i = 0; i < expectedLen; i++) {
+      out[i] = int16[i] * 0.25;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function getCacheKey(courseId: string): string {
+  return `${DEM_CACHE_KEY_PREFIX}${courseId}`;
+}
+
+export function loadCachedDemDataset(
+  course: CourseRoute,
+  baseElevationM: number
+): DemTerrainDataset | null {
+  if (!course?.id) return null;
+  try {
+    const raw = appHeavyStorage.getItem(getCacheKey(course.id));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SerializedDemDataset>;
+    if (
+      parsed.v !== DEM_CACHE_SCHEMA_VERSION ||
+      parsed.id !== course.id ||
+      Math.abs((parsed.distKm ?? 0) - course.totalDistanceKm) > 0.2 ||
+      Math.abs((parsed.baseEle ?? 0) - baseElevationM) > 5 ||
+      !Array.isArray(parsed.near) ||
+      !parsed.far
+    ) {
+      return null;
+    }
+
+    const expectedChunkLen = NEAR_GRID_DIM * NEAR_GRID_DIM;
+    const nearChunks: DemNearChunkSample[] = [];
+    for (let i = 0; i < parsed.near.length; i++) {
+      const c = parsed.near[i];
+      const elevs = decodeBase64ToElevations(c.eleB64, expectedChunkLen);
+      if (!elevs) return null;
+      let rgb: Uint8Array | null = null;
+      if (c.rgbB64) {
+        const decoded = decodeBase64ToUint8(c.rgbB64);
+        if (decoded.length === expectedChunkLen * 3) rgb = decoded;
+      }
+      nearChunks.push({ cx: c.cx, cz: c.cz, elevationsM: elevs, rgb });
+    }
+
+    const farLen = parsed.far.cols * parsed.far.rows;
+    const farElevs = decodeBase64ToElevations(parsed.far.eleB64, farLen);
+    if (!farElevs) return null;
+    let farRgb: Uint8Array | null = null;
+    if (parsed.far.rgbB64) {
+      const decoded = decodeBase64ToUint8(parsed.far.rgbB64);
+      if (decoded.length === farLen * 3) farRgb = decoded;
+    }
+
+    return {
+      schemaVersion: DEM_CACHE_SCHEMA_VERSION,
+      courseId: course.id,
+      demVerticalBiasM: Number.isFinite(parsed.biasM) ? parsed.biasM! : 0,
+      hasCoastalWater: Boolean(parsed.coastal),
+      nearChunks,
+      farGrid: {
+        minX: parsed.far.minX,
+        minZ: parsed.far.minZ,
+        stepM: parsed.far.stepM,
+        cols: parsed.far.cols,
+        rows: parsed.far.rows,
+        elevationsM: farElevs,
+        rgb: farRgb,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedDemDataset(
+  course: CourseRoute,
+  baseElevationM: number,
+  dataset: DemTerrainDataset
+): void {
+  if (!course?.id) return;
+  try {
+    const buildPayload = (includeRgb: boolean): SerializedDemDataset => ({
+      v: DEM_CACHE_SCHEMA_VERSION,
+      id: course.id,
+      distKm: course.totalDistanceKm,
+      baseEle: baseElevationM,
+      biasM: Math.round(dataset.demVerticalBiasM * 100) / 100,
+      coastal: dataset.hasCoastalWater,
+      near: dataset.nearChunks.map((c) => ({
+        cx: c.cx,
+        cz: c.cz,
+        eleB64: encodeElevationsToBase64(c.elevationsM),
+        rgbB64: includeRgb && c.rgb ? encodeUint8ToBase64(c.rgb) : undefined,
+      })),
+      far: {
+        minX: dataset.farGrid.minX,
+        minZ: dataset.farGrid.minZ,
+        stepM: dataset.farGrid.stepM,
+        cols: dataset.farGrid.cols,
+        rows: dataset.farGrid.rows,
+        eleB64: encodeElevationsToBase64(dataset.farGrid.elevationsM),
+        rgbB64: includeRgb && dataset.farGrid.rgb ? encodeUint8ToBase64(dataset.farGrid.rgb) : undefined,
+      },
+    });
+
+    let serialized = JSON.stringify(buildPayload(true));
+    if (serialized.length > MAX_CACHE_JSON_CHARS) {
+      serialized = JSON.stringify(buildPayload(false));
+    }
+    if (serialized.length <= MAX_CACHE_JSON_CHARS) {
+      appHeavyStorage.setItem(getCacheKey(course.id), serialized);
+    }
+  } catch {
+    // Non-fatal: cache write failure should never interrupt rendering
+  }
+}
+
+/**
+ * Fetches Terrarium elevation + optional Esri satellite RGB tiles for a real-geo CourseSpline3D,
+ * aligns DEM vertically to the GPX elevation profile via median bias, and caches compactly in IndexedDB.
+ */
+export async function sampleDemTerrainForCourse(
+  spline: CourseSpline3D,
+  course: CourseRoute,
+  isCancelled?: () => boolean
+): Promise<DemTerrainDataset | null> {
+  if (!spline.hasRealGeo) return null;
+
+  // 1. Instant IndexedDB cache hit
+  const cached = loadCachedDemDataset(course, spline.baseElevationM);
+  if (cached) {
+    return cached;
+  }
+  if (isCancelled?.()) return null;
+
+  // 2. Plan Tier 1 corridor chunks & Tier 2 12km-padded vista bounds
+  const chunkCoords = spline.collectCorridorChunks(NEAR_CHUNK_SIZE_M, NEAR_CORRIDOR_HALF_WIDTH_M);
+  const bounds = spline.getWorldBounds();
+  const farMinX = Math.floor((bounds.minX - FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
+  const farMaxX = Math.ceil((bounds.maxX + FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
+  const farMinZ = Math.floor((bounds.minZ - FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
+  const farMaxZ = Math.ceil((bounds.maxZ + FAR_VISTA_PAD_M) / FAR_VISTA_BASE_STEP_M) * FAR_VISTA_BASE_STEP_M;
+
+  const spanX = Math.max(FAR_VISTA_BASE_STEP_M, farMaxX - farMinX);
+  const spanZ = Math.max(FAR_VISTA_BASE_STEP_M, farMaxZ - farMinZ);
+  const farStepM = Math.max(
+    FAR_VISTA_BASE_STEP_M,
+    Math.ceil(Math.max(spanX, spanZ) / (FAR_VISTA_MAX_DIM - 1))
+  );
+  const farCols = Math.max(3, Math.ceil(spanX / farStepM) + 1);
+  const farRows = Math.max(3, Math.ceil(spanZ / farStepM) + 1);
+
+  // 3. Collect unique Z12 (or Z11 for ultra-long stages) Terrarium tiles for Tier 1 + Z10 for Tier 2
+  const collectNearTileSet = (zoom: number): Set<string> => {
+    const keys = new Set<string>();
+    for (let i = 0; i < chunkCoords.length; i++) {
+      const { cx, cz } = chunkCoords[i];
+      const x0 = cx * NEAR_CHUNK_SIZE_M;
+      const z0 = cz * NEAR_CHUNK_SIZE_M;
+      const x1 = x0 + NEAR_CHUNK_SIZE_M;
+      const z1 = z0 + NEAR_CHUNK_SIZE_M;
+      const c00 = spline.localXZToLatLon(x0, z0);
+      const c11 = spline.localXZToLatLon(x1, z1);
+      const t0 = latLonToTilePixel(c00.lat, c00.lon, zoom);
+      const t1 = latLonToTilePixel(c11.lat, c11.lon, zoom);
+      const minTx = Math.min(t0.tx, t1.tx);
+      const maxTx = Math.max(t0.tx, t1.tx);
+      const minTy = Math.min(t0.ty, t1.ty);
+      const maxTy = Math.max(t0.ty, t1.ty);
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        for (let ty = minTy; ty <= maxTy; ty++) {
+          keys.add(`${zoom}/${tx}/${ty}`);
+        }
+      }
+    }
+    return keys;
+  };
+
+  let nearDemZoom = 12;
+  let nearDemTileKeys = collectNearTileSet(12);
+  if (nearDemTileKeys.size > MAX_Z12_TILES_BEFORE_Z11_FALLBACK) {
+    nearDemZoom = 11;
+    nearDemTileKeys = collectNearTileSet(11);
+  }
+
+  const farDemZoom = 10;
+  const satZoom = 10;
+
+  const farDemTileKeys = new Set<string>();
+  const satTileKeys = new Set<string>();
+  const farNW = spline.localXZToLatLon(farMinX, farMinZ);
+  const farSE = spline.localXZToLatLon(farMinX + (farCols - 1) * farStepM, farMinZ + (farRows - 1) * farStepM);
+  const ft0 = latLonToTilePixel(farNW.lat, farNW.lon, farDemZoom);
+  const ft1 = latLonToTilePixel(farSE.lat, farSE.lon, farDemZoom);
+  const fMinTx = Math.min(ft0.tx, ft1.tx);
+  const fMaxTx = Math.max(ft0.tx, ft1.tx);
+  const fMinTy = Math.min(ft0.ty, ft1.ty);
+  const fMaxTy = Math.max(ft0.ty, ft1.ty);
+
+  // Guard against degenerate world-wrapping bounds
+  if (fMaxTx - fMinTx <= 14 && fMaxTy - fMinTy <= 14) {
+    for (let tx = fMinTx; tx <= fMaxTx; tx++) {
+      for (let ty = fMinTy; ty <= fMaxTy; ty++) {
+        farDemTileKeys.add(`${farDemZoom}/${tx}/${ty}`);
+        satTileKeys.add(`${satZoom}/${tx}/${ty}`);
+      }
+    }
+  }
+
+  const requests: Array<{ key: string; url: string }> = [];
+  for (const k of nearDemTileKeys) {
+    const [z, x, y] = k.split('/').map(Number);
+    requests.push({ key: `dem:${k}`, url: terrariumUrl(z, x, y) });
+  }
+  for (const k of farDemTileKeys) {
+    const [z, x, y] = k.split('/').map(Number);
+    requests.push({ key: `dem:${k}`, url: terrariumUrl(z, x, y) });
+  }
+  for (const k of satTileKeys) {
+    const [z, x, y] = k.split('/').map(Number);
+    requests.push({ key: `sat:${k}`, url: esriSatelliteUrl(z, x, y) });
+  }
+
+  const pool = new TileFetchPool();
+  await pool.fetchAll(requests, isCancelled);
+  if (isCancelled?.()) {
+    pool.clear();
+    return null;
+  }
+
+  const sampleDemAtXZ = (x: number, z: number, primaryZoom: number, fallbackZoom: number): number => {
+    const { lat, lon } = spline.localXZToLatLon(x, z);
+    const p1 = latLonToTilePixel(lat, lon, primaryZoom);
+    const d1 = pool.get(`dem:${primaryZoom}/${p1.tx}/${p1.ty}`);
+    if (d1) {
+      const val = sampleTerrariumBilinear(d1, p1.px, p1.py);
+      if (Number.isFinite(val)) return val;
+    }
+    if (fallbackZoom !== primaryZoom) {
+      const p2 = latLonToTilePixel(lat, lon, fallbackZoom);
+      const d2 = pool.get(`dem:${fallbackZoom}/${p2.tx}/${p2.ty}`);
+      if (d2) {
+        const val = sampleTerrariumBilinear(d2, p2.px, p2.py);
+        if (Number.isFinite(val)) return val;
+      }
+    }
+    return NaN;
+  };
+
+  const sampleSatAtXZ = (x: number, z: number, outRgb: Uint8Array, offset: number): boolean => {
+    const { lat, lon } = spline.localXZToLatLon(x, z);
+    const p = latLonToTilePixel(lat, lon, satZoom);
+    const d = pool.get(`sat:${satZoom}/${p.tx}/${p.ty}`);
+    if (!d) return false;
+    const idx = (Math.floor(p.py) * TILE_SIZE + Math.floor(p.px)) * 4;
+    outRgb[offset] = d[idx];
+    outRgb[offset + 1] = d[idx + 1];
+    outRgb[offset + 2] = d[idx + 2];
+    return true;
+  };
+
+  // 4. GPX-to-DEM vertical alignment via median bias across ~40 evenly spaced spline points
+  const alignDiffs: number[] = [];
+  const alignSamples = 40;
+  const frame = createRoadFrame3D();
+  for (let i = 0; i < alignSamples; i++) {
+    const distM = (i / Math.max(1, alignSamples - 1)) * spline.totalDistanceM;
+    spline.sampleRoadFrame(distM, 0, frame);
+    const rawDemM = sampleDemAtXZ(frame.position.x, frame.position.z, nearDemZoom, farDemZoom);
+    if (Number.isFinite(rawDemM)) {
+      const splineAbsElevM = spline.baseElevationM + frame.position.y;
+      alignDiffs.push(splineAbsElevM - rawDemM);
+    }
+  }
+
+  // If zero DEM tiles loaded at all (e.g. offline), bail gracefully so caller falls back to synthetic relief
+  if (alignDiffs.length === 0) {
+    pool.clear();
+    return null;
+  }
+
+  alignDiffs.sort((a, b) => a - b);
+  const mid = alignDiffs.length >> 1;
+  const demVerticalBiasM =
+    alignDiffs.length % 2 === 1
+      ? alignDiffs[mid]
+      : 0.5 * (alignDiffs[mid - 1] + alignDiffs[mid]);
+
+  // 5. Sample Tier 2 Far Vista Heightfield
+  const farLen = farCols * farRows;
+  const farElevs = new Float32Array(farLen);
+  const farRgbCandidate = new Uint8Array(farLen * 3);
+  let farSatValid = 0;
+  let coastalWaterHits = 0;
+
+  for (let r = 0; r < farRows; r++) {
+    const vz = farMinZ + r * farStepM;
+    for (let c = 0; c < farCols; c++) {
+      const vx = farMinX + c * farStepM;
+      const idx = r * farCols + c;
+      const rawEle = sampleDemAtXZ(vx, vz, farDemZoom, nearDemZoom);
+      farElevs[idx] = rawEle;
+
+      const hasSat = sampleSatAtXZ(vx, vz, farRgbCandidate, idx * 3);
+      if (hasSat) farSatValid++;
+
+      if (Number.isFinite(rawEle) && rawEle <= 1.2) {
+        if (hasSat) {
+          const sr = farRgbCandidate[idx * 3];
+          const sg = farRgbCandidate[idx * 3 + 1];
+          const sb = farRgbCandidate[idx * 3 + 2];
+          if (sb > sr + 10 && sb > sg - 6) {
+            coastalWaterHits++;
+          }
+        } else if (rawEle <= 0.35 && spline.baseElevationM < 450) {
+          coastalWaterHits++;
+        }
+      }
+    }
+  }
+
+  fillMissingGridElevations(farElevs, farCols, farRows, spline.baseElevationM - demVerticalBiasM);
+  const farRgb = farSatValid > farLen * 0.25 ? farRgbCandidate : null;
+
+  // 6. Sample Tier 1 Near Corridor Chunks (25x25 vertices per 480m x 480m chunk)
+  const nearChunks: DemNearChunkSample[] = [];
+  const chunkVerts = NEAR_GRID_DIM * NEAR_GRID_DIM;
+
+  for (let i = 0; i < chunkCoords.length; i++) {
+    const { cx, cz } = chunkCoords[i];
+    const originX = cx * NEAR_CHUNK_SIZE_M;
+    const originZ = cz * NEAR_CHUNK_SIZE_M;
+    const elevs = new Float32Array(chunkVerts);
+    const rgbCandidate = farRgb ? new Uint8Array(chunkVerts * 3) : null;
+    let satHits = 0;
+
+    for (let r = 0; r < NEAR_GRID_DIM; r++) {
+      const vz = originZ + r * NEAR_VERTEX_STEP_M;
+      for (let c = 0; c < NEAR_GRID_DIM; c++) {
+        const vx = originX + c * NEAR_VERTEX_STEP_M;
+        const idx = r * NEAR_GRID_DIM + c;
+        elevs[idx] = sampleDemAtXZ(vx, vz, nearDemZoom, farDemZoom);
+        if (rgbCandidate && sampleSatAtXZ(vx, vz, rgbCandidate, idx * 3)) {
+          satHits++;
+        }
+      }
+    }
+
+    const fallbackChunkElev =
+      spline.queryCorridorDistance(originX + NEAR_CHUNK_SIZE_M * 0.5, originZ + NEAR_CHUNK_SIZE_M * 0.5, 4)?.roadY ??
+      0;
+    fillMissingGridElevations(
+      elevs,
+      NEAR_GRID_DIM,
+      NEAR_GRID_DIM,
+      spline.baseElevationM + fallbackChunkElev - demVerticalBiasM
+    );
+
+    nearChunks.push({
+      cx,
+      cz,
+      elevationsM: elevs,
+      rgb: rgbCandidate && satHits > chunkVerts * 0.25 ? rgbCandidate : null,
+    });
+  }
+
+  pool.clear();
+
+  const dataset: DemTerrainDataset = {
+    schemaVersion: DEM_CACHE_SCHEMA_VERSION,
+    courseId: course.id,
+    demVerticalBiasM,
+    hasCoastalWater: coastalWaterHits >= 12,
+    nearChunks,
+    farGrid: {
+      minX: farMinX,
+      minZ: farMinZ,
+      stepM: farStepM,
+      cols: farCols,
+      rows: farRows,
+      elevationsM: farElevs,
+      rgb: farRgb,
+    },
+  };
+
+  saveCachedDemDataset(course, spline.baseElevationM, dataset);
+  return dataset;
+}

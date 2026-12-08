@@ -90,6 +90,27 @@ function smoothArrayInPlace(arr: Float64Array, startIdx: number, endIdx: number,
 }
 
 /**
+ * In-place 5-tap Gaussian smoothing filter ([1, 4, 6, 4, 1] / 16) with clamped endpoints.
+ */
+function smoothGaussian5TapInPlace(arr: Float64Array, passes: number): void {
+  const n = arr.length;
+  if (n < 3 || passes <= 0) return;
+  const scratch = new Float64Array(n);
+  const last = n - 1;
+  for (let p = 0; p < passes; p++) {
+    for (let i = 0; i < n; i++) {
+      const iM2 = i - 2 < 0 ? 0 : i - 2;
+      const iM1 = i - 1 < 0 ? 0 : i - 1;
+      const iP1 = i + 1 > last ? last : i + 1;
+      const iP2 = i + 2 > last ? last : i + 2;
+      scratch[i] =
+        (arr[iM2] + 4 * arr[iM1] + 6 * arr[i] + 4 * arr[iP1] + arr[iP2]) * 0.0625;
+    }
+    arr.set(scratch);
+  }
+}
+
+/**
  * Evaluates a uniform Catmull-Rom spline scalar coordinate at t in [0, 1].
  */
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -102,6 +123,26 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
       (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
       (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
   );
+}
+
+interface GeoProjectionParams {
+  originLat: number;
+  originLon: number;
+  meanLat: number;
+  cosMeanLat: number;
+}
+
+export interface NearestRoadQueryResult {
+  distToCenterM: number;
+  roadY: number;
+  distAlongCourseM: number;
+}
+
+export interface SplineWorldBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
 }
 
 interface PlanarPoint {
@@ -121,6 +162,10 @@ function isValidLatLon(lat: number, lon: number): boolean {
   );
 }
 
+function packCellKey(cx: number, cz: number): number {
+  return (cx + 131072) * 262144 + (cz + 131072);
+}
+
 function projectGpxTrackPoints(
   trackPoints: GpxTrackPoint[],
   courseTotalM: number,
@@ -130,7 +175,7 @@ function projectGpxTrackPoints(
   outX: Float64Array,
   outZ: Float64Array,
   offset: number
-): boolean {
+): GeoProjectionParams | null {
   const valid: GpxTrackPoint[] = [];
   let latSum = 0;
   for (let i = 0; i < trackPoints.length; i++) {
@@ -140,9 +185,10 @@ function projectGpxTrackPoints(
       latSum += pt.lat;
     }
   }
-  if (valid.length < 2) return false;
+  if (valid.length < 2) return null;
 
-  const meanLatRad = (latSum / valid.length) * DEG_TO_RAD;
+  const meanLat = latSum / valid.length;
+  const meanLatRad = meanLat * DEG_TO_RAD;
   const cosLat = Math.max(0.05, Math.cos(meanLatRad));
   const lat0 = valid[0].lat;
   const lon0 = valid[0].lon;
@@ -172,7 +218,7 @@ function projectGpxTrackPoints(
   const gpxStartM = planar[0].distM;
   const gpxEndM = planar[planar.length - 1].distM;
   const gpxSpanM = gpxEndM - gpxStartM;
-  if (gpxSpanM <= 10) return false;
+  if (gpxSpanM <= 10) return null;
 
   const wrapLapM =
     singleLapM && singleLapM > 100 && courseTotalM > gpxSpanM * 1.15
@@ -210,7 +256,7 @@ function projectGpxTrackPoints(
   // Gentle smoothing eliminates GPS jitter while keeping authentic hairpins crisp.
   smoothArrayInPlace(outX, offset, offset + coreCount - 1, 3);
   smoothArrayInPlace(outZ, offset, offset + coreCount - 1, 3);
-  return true;
+  return { originLat: lat0, originLon: lon0, meanLat, cosMeanLat: cosLat };
 }
 
 function projectGeoPointsSpine(
@@ -221,7 +267,7 @@ function projectGeoPointsSpine(
   outX: Float64Array,
   outZ: Float64Array,
   offset: number
-): boolean {
+): GeoProjectionParams | null {
   const valid: Array<[number, number]> = [];
   let latSum = 0;
   for (let i = 0; i < geoPoints.length; i++) {
@@ -231,9 +277,10 @@ function projectGeoPointsSpine(
       latSum += pair[0];
     }
   }
-  if (valid.length < 2) return false;
+  if (valid.length < 2) return null;
 
-  const meanLatRad = (latSum / valid.length) * DEG_TO_RAD;
+  const meanLat = latSum / valid.length;
+  const meanLatRad = meanLat * DEG_TO_RAD;
   const cosLat = Math.max(0.05, Math.cos(meanLatRad));
   const lat0 = valid[0][0];
   const lon0 = valid[0][1];
@@ -249,7 +296,7 @@ function projectGeoPointsSpine(
       totalPlanar += Math.hypot(ctrlX[i] - ctrlX[i - 1], ctrlZ[i] - ctrlZ[i - 1]);
     }
   }
-  if (totalPlanar <= 10) return false;
+  if (totalPlanar <= 10) return null;
 
   const n = valid.length;
   for (let i = 0; i < coreCount; i++) {
@@ -269,7 +316,7 @@ function projectGeoPointsSpine(
 
   smoothArrayInPlace(outX, offset, offset + coreCount - 1, 2);
   smoothArrayInPlace(outZ, offset, offset + coreCount - 1, 2);
-  return true;
+  return { originLat: lat0, originLon: lon0, meanLat, cosMeanLat: cosLat };
 }
 
 function generateSyntheticCurves(
@@ -339,6 +386,12 @@ export class CourseSpline3D {
   public readonly sampleCount: number;
   public readonly baseElevationM: number;
   public readonly isGpxSourced: boolean;
+  public readonly hasRealGeo: boolean;
+  public readonly meanLat: number;
+
+  private readonly originLat: number;
+  private readonly originLon: number;
+  private readonly cosMeanLat: number;
 
   private readonly posX: Float64Array;
   private readonly posY: Float64Array;
@@ -357,6 +410,21 @@ export class CourseSpline3D {
 
   private readonly gradeArr: Float32Array;
   private readonly curvatureArr: Float32Array;
+
+  // Fine 40m x 40m spatial hash for O(1) hairpin-safe road-bed carving
+  private readonly roadHashCellM = 40;
+  private readonly roadSegmentGrid = new Map<number, number[]>();
+
+  // Coarse 480m x 480m spatial hash for O(1) near-corridor chunk selection & far-vista depression
+  private readonly corridorHashCellM = 480;
+  private readonly corridorPointGrid = new Map<number, number[]>();
+
+  private readonly worldBounds: SplineWorldBounds = {
+    minX: 0,
+    maxX: 0,
+    minZ: 0,
+    maxZ: 0,
+  };
 
   constructor(course: CourseRoute, options: CourseSplineOptions = {}) {
     this.courseId = course.id;
@@ -414,9 +482,9 @@ export class CourseSpline3D {
         ? course.singleLapDistanceKm * 1000
         : null;
 
-    let projectedFromGeo = false;
+    let geoParams: GeoProjectionParams | null = null;
     if (Array.isArray(course.gpxTrackPoints) && course.gpxTrackPoints.length >= 2) {
-      projectedFromGeo = projectGpxTrackPoints(
+      geoParams = projectGpxTrackPoints(
         course.gpxTrackPoints,
         rawTotalM,
         singleLapM,
@@ -427,8 +495,8 @@ export class CourseSpline3D {
         coreStart
       );
     }
-    if (!projectedFromGeo && Array.isArray(course.geoPoints) && course.geoPoints.length >= 2) {
-      projectedFromGeo = projectGeoPointsSpine(
+    if (!geoParams && Array.isArray(course.geoPoints) && course.geoPoints.length >= 2) {
+      geoParams = projectGeoPointsSpine(
         course.geoPoints,
         rawTotalM,
         coreSamples,
@@ -438,7 +506,7 @@ export class CourseSpline3D {
         coreStart
       );
     }
-    if (!projectedFromGeo) {
+    if (!geoParams) {
       generateSyntheticCurves(
         course,
         rawTotalM,
@@ -450,7 +518,12 @@ export class CourseSpline3D {
         coreStart
       );
     }
-    this.isGpxSourced = projectedFromGeo;
+    this.hasRealGeo = geoParams !== null;
+    this.isGpxSourced = this.hasRealGeo;
+    this.originLat = geoParams ? geoParams.originLat : 45.0;
+    this.originLon = geoParams ? geoParams.originLon : 0.0;
+    this.meanLat = geoParams ? geoParams.meanLat : 45.0;
+    this.cosMeanLat = geoParams ? geoParams.cosMeanLat : Math.cos(45.0 * DEG_TO_RAD);
 
     // 3. Extend clean tangential lead-in before KM 0 and lead-out past Finish
     const startLook = Math.min(coreEnd, coreStart + 3);
@@ -505,9 +578,6 @@ export class CourseSpline3D {
     }
 
     // 4. Precompute orthonormal Frenet-like road frames (horizontal right, gravity-up surface normal)
-    const horizTx = new Float64Array(this.sampleCount);
-    const horizTz = new Float64Array(this.sampleCount);
-
     for (let i = 0; i < this.sampleCount; i++) {
       const prev = Math.max(0, i - 1);
       const next = Math.min(this.sampleCount - 1, i + 1);
@@ -518,8 +588,6 @@ export class CourseSpline3D {
       const horizLen = Math.hypot(dx, dz);
       const htx = horizLen > 1e-6 ? dx / horizLen : 0;
       const htz = horizLen > 1e-6 ? dz / horizLen : -1;
-      horizTx[i] = htx;
-      horizTz[i] = htz;
 
       const totalLen = Math.hypot(dx, dy, dz);
       const tx = totalLen > 1e-6 ? dx / totalLen : htx;
@@ -552,30 +620,293 @@ export class CourseSpline3D {
       this.gradeArr[i] = Math.max(-0.25, Math.min(0.25, grade));
     }
 
-    // 5. Compute signed horizontal curvature (rad/m; positive = turning right, negative = turning left)
+    // 5. Compute signed macro-curvature across a ±25m chord (rad/m; positive = right turn, negative = left)
     const rawCurvature = new Float64Array(this.sampleCount);
-    for (let i = 1; i < this.sampleCount - 1; i++) {
-      const px = horizTx[i - 1];
-      const pz = horizTz[i - 1];
-      const nx = horizTx[i + 1];
-      const nz = horizTz[i + 1];
-      const cross = px * nz - pz * nx;
-      const dot = px * nx + pz * nz;
-      const deltaAngle = Math.atan2(cross, dot);
-      rawCurvature[i] = deltaAngle / (2 * stepM);
+    const chordHalfM = 25;
+    const chordHalfIdx = chordHalfM / stepM;
+    const lastIdx = this.sampleCount - 1;
+
+    const sampleCoordAtFIdx = (arr: Float64Array, fIdx: number): number => {
+      const clamped = fIdx < 0 ? 0 : fIdx > lastIdx ? lastIdx : fIdx;
+      const a = Math.floor(clamped);
+      const b = a < lastIdx ? a + 1 : lastIdx;
+      const frac = clamped - a;
+      return arr[a] * (1 - frac) + arr[b] * frac;
+    };
+
+    for (let i = 0; i < this.sampleCount; i++) {
+      const backF = Math.max(0, i - chordHalfIdx);
+      const aheadF = Math.min(lastIdx, i + chordHalfIdx);
+      const bx = sampleCoordAtFIdx(this.posX, backF);
+      const bz = sampleCoordAtFIdx(this.posZ, backF);
+      const cx = this.posX[i];
+      const cz = this.posZ[i];
+      const ax = sampleCoordAtFIdx(this.posX, aheadF);
+      const az = sampleCoordAtFIdx(this.posZ, aheadF);
+
+      const inDx = cx - bx;
+      const inDz = cz - bz;
+      const outDx = ax - cx;
+      const outDz = az - cz;
+      const lenBack = Math.hypot(inDx, inDz);
+      const lenAhead = Math.hypot(outDx, outDz);
+
+      if (lenBack > 1e-4 && lenAhead > 1e-4) {
+        const invBack = 1 / lenBack;
+        const invAhead = 1 / lenAhead;
+        const inTx = inDx * invBack;
+        const inTz = inDz * invBack;
+        const outTx = outDx * invAhead;
+        const outTz = outDz * invAhead;
+
+        const cross = inTx * outTz - inTz * outTx;
+        const dot = inTx * outTx + inTz * outTz;
+        const deltaAngle = Math.atan2(cross, dot);
+        const avgSpan = 0.5 * (lenBack + lenAhead);
+        rawCurvature[i] = deltaAngle / avgSpan;
+      } else {
+        rawCurvature[i] = 0;
+      }
     }
-    if (this.sampleCount > 2) {
-      rawCurvature[0] = rawCurvature[1];
-      rawCurvature[this.sampleCount - 1] = rawCurvature[this.sampleCount - 2];
-    }
-    smoothArrayInPlace(rawCurvature, 0, this.sampleCount - 1, 2);
+
+    // 2 passes of 5-tap Gaussian smoothing across the curvature lookup table
+    smoothGaussian5TapInPlace(rawCurvature, 2);
     for (let i = 0; i < this.sampleCount; i++) {
       this.curvatureArr[i] = rawCurvature[i];
     }
+
+    // 6. Compute world XZ bounds and build O(1) spatial hash grids (including lead-in & lead-out)
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+
+    const invRoadCell = 1 / this.roadHashCellM;
+    const invCorridorCell = 1 / this.corridorHashCellM;
+    const corridorStride = Math.max(1, Math.round(80 / stepM));
+
+    for (let i = 0; i < this.sampleCount; i++) {
+      const x = this.posX[i];
+      const z = this.posZ[i];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+
+      // Index road segment [i -> i+1] into fine 40m x 40m spatial hash
+      if (i < this.sampleCount - 1) {
+        const x1 = this.posX[i + 1];
+        const z1 = this.posZ[i + 1];
+        const cx0 = Math.floor(Math.min(x, x1) * invRoadCell);
+        const cx1 = Math.floor(Math.max(x, x1) * invRoadCell);
+        const cz0 = Math.floor(Math.min(z, z1) * invRoadCell);
+        const cz1 = Math.floor(Math.max(z, z1) * invRoadCell);
+        for (let cx = cx0; cx <= cx1; cx++) {
+          for (let cz = cz0; cz <= cz1; cz++) {
+            const key = packCellKey(cx, cz);
+            let bucket = this.roadSegmentGrid.get(key);
+            if (!bucket) {
+              bucket = [];
+              this.roadSegmentGrid.set(key, bucket);
+            }
+            bucket.push(i);
+          }
+        }
+      }
+
+      // Index coarse road nodes every ~80m into 480m x 480m corridor spatial hash
+      if (i % corridorStride === 0 || i === this.sampleCount - 1) {
+        const ccx = Math.floor(x * invCorridorCell);
+        const ccz = Math.floor(z * invCorridorCell);
+        const cKey = packCellKey(ccx, ccz);
+        let cBucket = this.corridorPointGrid.get(cKey);
+        if (!cBucket) {
+          cBucket = [];
+          this.corridorPointGrid.set(cKey, cBucket);
+        }
+        cBucket.push(i);
+      }
+    }
+
+    this.worldBounds.minX = Number.isFinite(minX) ? minX : 0;
+    this.worldBounds.maxX = Number.isFinite(maxX) ? maxX : 0;
+    this.worldBounds.minZ = Number.isFinite(minZ) ? minZ : 0;
+    this.worldBounds.maxZ = Number.isFinite(maxZ) ? maxZ : 0;
   }
 
   public getSampleDistance(index: number): number {
     return this.minDistM + index * this.stepM;
+  }
+
+  public getWorldBounds(): Readonly<SplineWorldBounds> {
+    return this.worldBounds;
+  }
+
+  /**
+   * Exact inverse of the equirectangular projection used to build the 3D spline.
+   */
+  public localXZToLatLon(x: number, z: number): { lat: number; lon: number } {
+    return {
+      lat: this.originLat - z / METERS_PER_DEGREE_LAT,
+      lon: this.originLon + x / (METERS_PER_DEGREE_LAT * this.cosMeanLat),
+    };
+  }
+
+  /**
+   * O(1) hairpin-safe lookup of the closest road segment within the 3x3 neighborhood
+   * of 40m x 40m spatial hash cells around world-space (x, z).
+   */
+  public queryNearestRoad(x: number, z: number): NearestRoadQueryResult | null {
+    const cx = Math.floor(x / this.roadHashCellM);
+    const cz = Math.floor(z / this.roadHashCellM);
+
+    let bestDistSq = Infinity;
+    let bestSegIdx = -1;
+    let bestT = 0;
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const bucket = this.roadSegmentGrid.get(packCellKey(cx + dx, cz + dz));
+        if (!bucket) continue;
+
+        for (let b = 0; b < bucket.length; b++) {
+          const i = bucket[b];
+          const ax = this.posX[i];
+          const az = this.posZ[i];
+          const segDx = this.posX[i + 1] - ax;
+          const segDz = this.posZ[i + 1] - az;
+          const segLenSq = segDx * segDx + segDz * segDz;
+
+          let t = 0;
+          if (segLenSq > 1e-8) {
+            t = ((x - ax) * segDx + (z - az) * segDz) / segLenSq;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+          }
+
+          const px = ax + segDx * t;
+          const pz = az + segDz * t;
+          const dSq = (x - px) * (x - px) + (z - pz) * (z - pz);
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestSegIdx = i;
+            bestT = t;
+          }
+        }
+      }
+    }
+
+    if (bestSegIdx < 0) return null;
+    return {
+      distToCenterM: Math.sqrt(bestDistSq),
+      roadY: this.posY[bestSegIdx] * (1 - bestT) + this.posY[bestSegIdx + 1] * bestT,
+      distAlongCourseM: this.minDistM + (bestSegIdx + bestT) * this.stepM,
+    };
+  }
+
+  /**
+   * Fast O(1) coarse distance query against road corridor nodes (480m cells, configurable search radius in cells)
+   * used for near-corridor chunk selection, far-vista depression, and synthetic terrain anchoring.
+   */
+  public queryCorridorDistance(
+    x: number,
+    z: number,
+    cellRadius = 3
+  ): { distToRoadM: number; roadY: number } | null {
+    const cx = Math.floor(x / this.corridorHashCellM);
+    const cz = Math.floor(z / this.corridorHashCellM);
+
+    let bestDistSq = Infinity;
+    let bestIdx = -1;
+
+    for (let dx = -cellRadius; dx <= cellRadius; dx++) {
+      for (let dz = -cellRadius; dz <= cellRadius; dz++) {
+        const bucket = this.corridorPointGrid.get(packCellKey(cx + dx, cz + dz));
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b++) {
+          const i = bucket[b];
+          const rx = x - this.posX[i];
+          const rz = z - this.posZ[i];
+          const dSq = rx * rx + rz * rz;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestIdx = i;
+          }
+        }
+      }
+    }
+
+    if (bestIdx < 0) return null;
+    return {
+      distToRoadM: Math.sqrt(bestDistSq),
+      roadY: this.posY[bestIdx],
+    };
+  }
+
+  /**
+   * Returns an array of all unique world-space chunk coordinates `(chunkX, chunkZ)`
+   * whose bounds fall within `corridorHalfWidthM` of any road point.
+   */
+  public collectCorridorChunks(
+    chunkSizeM: number,
+    corridorHalfWidthM: number
+  ): Array<{ cx: number; cz: number }> {
+    const chunkSet = new Set<number>();
+    const result: Array<{ cx: number; cz: number }> = [];
+    const stride = Math.max(1, Math.round(60 / this.stepM));
+    const padChunks = Math.ceil(corridorHalfWidthM / chunkSizeM);
+    const maxDistSq = (corridorHalfWidthM + chunkSizeM * 0.72) ** 2;
+
+    for (let i = 0; i < this.sampleCount; i += stride) {
+      const rx = this.posX[i];
+      const rz = this.posZ[i];
+      const baseCx = Math.floor(rx / chunkSizeM);
+      const baseCz = Math.floor(rz / chunkSizeM);
+
+      for (let dx = -padChunks; dx <= padChunks; dx++) {
+        for (let dz = -padChunks; dz <= padChunks; dz++) {
+          const cx = baseCx + dx;
+          const cz = baseCz + dz;
+          const key = packCellKey(cx, cz);
+          if (chunkSet.has(key)) continue;
+
+          // Exact distance from road point to chunk AABB
+          const minX = cx * chunkSizeM;
+          const maxX = minX + chunkSizeM;
+          const minZ = cz * chunkSizeM;
+          const maxZ = minZ + chunkSizeM;
+          const nearX = Math.max(minX, Math.min(rx, maxX));
+          const nearZ = Math.max(minZ, Math.min(rz, maxZ));
+          const dSq = (rx - nearX) * (rx - nearX) + (rz - nearZ) * (rz - nearZ);
+          if (dSq <= maxDistSq) {
+            chunkSet.add(key);
+            result.push({ cx, cz });
+          }
+        }
+      }
+    }
+
+    // Ensure final sample is always covered
+    if (this.sampleCount > 0) {
+      const last = this.sampleCount - 1;
+      const rx = this.posX[last];
+      const rz = this.posZ[last];
+      const baseCx = Math.floor(rx / chunkSizeM);
+      const baseCz = Math.floor(rz / chunkSizeM);
+      for (let dx = -padChunks; dx <= padChunks; dx++) {
+        for (let dz = -padChunks; dz <= padChunks; dz++) {
+          const cx = baseCx + dx;
+          const cz = baseCz + dz;
+          const key = packCellKey(cx, cz);
+          if (!chunkSet.has(key)) {
+            chunkSet.add(key);
+            result.push({ cx, cz });
+          }
+        }
+      }
+    }
+
+    return result;
   }
 
   /**

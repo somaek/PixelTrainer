@@ -10,7 +10,20 @@ import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpl
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 
 export const MAX_PELOTON_INSTANCES = 180;
-export const PELOTON_LANE_OFFSET_TO_METERS = 2.65;
+// Compress 2D laneOffset [-1..+1] into a ~4.6m usable peloton corridor centered on 7.5m tarmac
+export const PELOTON_LANE_OFFSET_TO_METERS = 2.3;
+
+// Steering inertia, deadzone, longitudinal filter, lean & standing bike-rock constants
+const LANE_DEADZONE_METERS = 0.10;
+const MAX_LATERAL_VEL_MPS = 1.1;
+const LANE_SMOOTH_RATE = 2.8;
+const DIST_SMOOTH_RATE = 14.0;
+const DIST_SNAP_THRESHOLD_METERS = 8.0;
+const LEAN_SMOOTH_RATE = 3.2;
+const MAX_CORNER_LEAN_RAD = 0.38;
+const MAX_STEER_YAW_RAD = 0.14;
+const STANDING_CLIMB_ROCK_RAD = (3.0 * Math.PI) / 180; // ±3.0 deg
+const SPRINT_THROW_ROCK_RAD = (6.5 * Math.PI) / 180;   // ±6.5 deg
 
 // True-to-life 700c metric road bike constants (origin = road contact point between wheels)
 const WHEEL_RADIUS_M = 0.35;
@@ -30,6 +43,15 @@ const FOREARM_LEN_M = 0.30;
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+export interface RiderVisualState {
+  buildScale: number;
+  smoothDistM: number;
+  smoothLaneM: number;
+  laneVelMps: number;
+  currentLean: number;
+  prevTargetLaneM: number;
+}
 
 interface RiderKitColors {
   jersey: THREE.Color;
@@ -531,8 +553,8 @@ export class PelotonRenderer3D {
   private readonly calfMesh: THREE.InstancedMesh;
   private readonly sockShoeMesh: THREE.InstancedMesh;
 
-  // Deterministic per-rider scale cache (bounded by active roster, never recreated per frame)
-  private readonly buildScaleCache = new Map<string, number>();
+  // Per-rider smoothed visual kinematics & deterministic build scale (zero per-frame allocations)
+  private readonly riderStateMap = new Map<string, RiderVisualState>();
 
   // Pre-allocated zero-GC scratch objects
   private readonly tmpFrame: RoadFrame3D = createRoadFrame3D();
@@ -541,8 +563,10 @@ export class PelotonRenderer3D {
   private readonly tmpFwdAxis = new THREE.Vector3();
   private readonly tmpRootPos = new THREE.Vector3();
   private readonly tmpRootQuat = new THREE.Quaternion();
+  private readonly tmpYawQuat = new THREE.Quaternion();
   private readonly tmpLeanQuat = new THREE.Quaternion();
   private readonly tmpRockQuat = new THREE.Quaternion();
+  private readonly tmpHeadRollQuat = new THREE.Quaternion();
   private readonly tmpRootScale = new THREE.Vector3();
   private readonly tmpBasisMat = new THREE.Matrix4();
   private readonly tmpRiderRootMat = new THREE.Matrix4();
@@ -817,13 +841,29 @@ export class PelotonRenderer3D {
     this.spokeTex.needsUpdate = true;
   }
 
+  public getRiderVisualState(riderId: string): Readonly<RiderVisualState> | undefined {
+    return this.riderStateMap.get(riderId);
+  }
+
+  public resetState(): void {
+    this.riderStateMap.clear();
+  }
+
   public update(
     riders: RiderState[],
     spline: CourseSpline3D,
     selectedRiderId: string | null | undefined,
     dtSeconds: number
   ): void {
-    this.pulseClockSec += dtSeconds;
+    const safeDt = clamp(Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60, 0.001, 0.1);
+    this.pulseClockSec += safeDt;
+
+    const alphaDist = 1 - Math.exp(-DIST_SMOOTH_RATE * safeDt);
+    const alphaLane = 1 - Math.exp(-LANE_SMOOTH_RATE * safeDt);
+    const alphaLaneVel = 1 - Math.exp(-10.0 * safeDt);
+    const laneVelDecay = Math.exp(-12.0 * safeDt);
+    const alphaLean = 1 - Math.exp(-LEAN_SMOOTH_RATE * safeDt);
+
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);
 
     this.shadowMesh.count = count;
@@ -846,8 +886,45 @@ export class PelotonRenderer3D {
 
     for (let i = 0; i < count; i++) {
       const rider = riders[i];
-      const laneM = clamp(rider.laneOffset || 0, -1.1, 1.1) * PELOTON_LANE_OFFSET_TO_METERS;
-      spline.sampleRoadFrame(rider.distance, laneM, this.tmpFrame);
+      const riderKey = rider.id || rider.name || `r-${i}`;
+      const rawDistM = Number.isFinite(rider.distance) ? rider.distance : 0;
+      const targetLaneM = clamp(rider.laneOffset || 0, -1.0, 1.0) * PELOTON_LANE_OFFSET_TO_METERS;
+      const state = this.getOrInitRiderState(riderKey, rawDistM, targetLaneM);
+
+      // 1. Longitudinal micro-surge smoothing (snap on >8m teleports/resets)
+      const distDelta = rawDistM - state.smoothDistM;
+      const didSnap = Math.abs(distDelta) > DIST_SNAP_THRESHOLD_METERS;
+      if (didSnap) {
+        state.smoothDistM = rawDistM;
+        state.smoothLaneM = targetLaneM;
+        state.laneVelMps = 0;
+        state.currentLean = 0;
+      } else {
+        state.smoothDistM += distDelta * alphaDist;
+      }
+
+      // 2. Lateral deadzone (0.10m) + critically damped steering with ±1.1 m/s velocity cap
+      if (!didSnap) {
+        const laneDelta = targetLaneM - state.smoothLaneM;
+        if (Math.abs(laneDelta) >= LANE_DEADZONE_METERS) {
+          const desiredStep = laneDelta * alphaLane;
+          const clampedVel = clamp(desiredStep / safeDt, -MAX_LATERAL_VEL_MPS, MAX_LATERAL_VEL_MPS);
+          state.laneVelMps += (clampedVel - state.laneVelMps) * alphaLaneVel;
+          state.laneVelMps = clamp(state.laneVelMps, -MAX_LATERAL_VEL_MPS, MAX_LATERAL_VEL_MPS);
+          const nextLane = state.smoothLaneM + state.laneVelMps * safeDt;
+          if ((laneDelta > 0 && nextLane > targetLaneM) || (laneDelta < 0 && nextLane < targetLaneM)) {
+            state.smoothLaneM = targetLaneM;
+            state.laneVelMps = 0;
+          } else {
+            state.smoothLaneM = nextLane;
+          }
+        } else {
+          state.laneVelMps *= laneVelDecay;
+        }
+      }
+      state.prevTargetLaneM = targetLaneM;
+
+      spline.sampleRoadFrame(state.smoothDistM, state.smoothLaneM, this.tmpFrame);
 
       const f = this.tmpFrame;
       // Right-handed basis aligned to CourseSpline3D:
@@ -859,13 +936,26 @@ export class PelotonRenderer3D {
       this.tmpBasisMat.makeBasis(this.tmpLeftAxis, this.tmpUpAxis, this.tmpFwdAxis);
       this.tmpRootQuat.setFromRotationMatrix(this.tmpBasisMat);
 
-      // 1. Contact blob shadow & player highlight ring flush on road plane (un-leaned)
+      // Subtle forward-looking steering yaw so lane changes arc naturally instead of crab-walking
+      const speed = Math.max(0, rider.speed || 0);
+      const steerYaw = clamp(
+        state.laneVelMps / Math.max(4.5, speed),
+        -MAX_STEER_YAW_RAD,
+        MAX_STEER_YAW_RAD
+      );
+      if (Math.abs(steerYaw) > 0.0005) {
+        // Positive laneVelMps moves toward road-right (-X), which is negative rotation around +Y
+        this.tmpYawQuat.setFromAxisAngle(UP_Y, -steerYaw);
+        this.tmpRootQuat.multiply(this.tmpYawQuat);
+      }
+
+      // 3. Contact blob shadow & player highlight ring flush on road plane (follows steering yaw, un-leaned)
       this.tmpPosA.set(
         f.position.x + this.tmpUpAxis.x * 0.025,
         f.position.y + this.tmpUpAxis.y * 0.025,
         f.position.z + this.tmpUpAxis.z * 0.025
       );
-      this.tmpLocalMat.copy(this.tmpBasisMat).multiply(this.tmpLayFlat);
+      this.tmpLocalMat.makeRotationFromQuaternion(this.tmpRootQuat).multiply(this.tmpLayFlat);
       this.tmpQuat.setFromRotationMatrix(this.tmpLocalMat);
       this.tmpScale.set(1, 1, 1);
       this.tmpWorldMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
@@ -887,24 +977,36 @@ export class PelotonRenderer3D {
         ringShown = true;
       }
 
-      // 2. Corner lean from spline curvature & rider speed (lean inward into turn around +Z)
-      const speed = Math.max(0, rider.speed || 0);
-      const leanAngle = clamp(f.curvature * speed * speed * 0.036, -0.34, 0.34);
-      this.tmpLeanQuat.setFromAxisAngle(AXIS_Z, leanAngle);
-      this.tmpRootQuat.multiply(this.tmpLeanQuat);
+      // 4. Heavily damped macro-curvature corner lean (inward around +Z, clamped to ±0.38 rad)
+      const targetLean = clamp(
+        f.curvature * speed * speed * 0.036,
+        -MAX_CORNER_LEAN_RAD,
+        MAX_CORNER_LEAN_RAD
+      );
+      state.currentLean += (targetLean - state.currentLean) * alphaLean;
+      if (Math.abs(state.currentLean) > 0.0005) {
+        this.tmpLeanQuat.setFromAxisAngle(AXIS_Z, state.currentLean);
+        this.tmpRootQuat.multiply(this.tmpLeanQuat);
+      }
 
-      // Deterministic ±4% rider build scale variation so adjacent riders don't look like clones
-      const buildScale = this.getBuildScale(rider.id || rider.name || `r-${i}`);
+      const buildScale = state.buildScale;
       const pedalAngle = Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0;
       const posture: AeroPosture = rider.posture || 'hoods';
       const isStanding = posture === 'standing';
       const isSuperTuck = posture === 'super-tuck';
 
-      // Out-of-the-saddle rhythmic bike rock opposite to pushing leg
-      const bikeRockAngle = isStanding ? -0.095 * Math.sin(pedalAngle) : 0;
-      const bodySwayAngle = isStanding ? 0.025 * Math.sin(pedalAngle) : 0;
+      // Tamed out-of-the-saddle bike rock (±3.0° standing climb, ±6.5° sprint throw) pivoting around y = 0
+      const isSprintThrow =
+        isStanding &&
+        ((rider.sprintElapsedSeconds ?? 0) > 0 ||
+          speed > 13.5 ||
+          (rider.power || 0) >= Math.max(550, (rider.criticalPower || 300) * 1.45));
+      const rockAmplitude = isSprintThrow ? SPRINT_THROW_ROCK_RAD : STANDING_CLIMB_ROCK_RAD;
+      const bikeRockAngle = isStanding ? -rockAmplitude * Math.sin(pedalAngle) : 0;
+      // Keep upper torso noticeably steadier than the bike rocking beneath it
+      const bodySwayAngle = isStanding ? 0.16 * bikeRockAngle : 0;
 
-      // Rider root transform (pinned strictly to road contact point (0,0,0) between wheels)
+      // Rider root transform (pinned strictly to tire contact point (0,0,0))
       this.tmpRootPos.set(f.position.x, f.position.y, f.position.z);
       this.tmpRootScale.set(buildScale, buildScale, buildScale);
       if (Math.abs(bodySwayAngle) > 0.0005) {
@@ -915,7 +1017,7 @@ export class PelotonRenderer3D {
         this.tmpRiderRootMat.compose(this.tmpRootPos, this.tmpRootQuat, this.tmpRootScale);
       }
 
-      // Bike root transform (adds standing rock around road contact line)
+      // Bike root transform (pivots strictly around road contact line y = 0)
       if (Math.abs(bikeRockAngle) > 0.0005) {
         this.tmpRockQuat.setFromAxisAngle(AXIS_Z, bikeRockAngle);
         this.tmpQuatB.copy(this.tmpRootQuat).multiply(this.tmpRockQuat);
@@ -924,11 +1026,11 @@ export class PelotonRenderer3D {
         this.tmpBikeRootMat.copy(this.tmpRiderRootMat);
       }
 
-      // 3. Carbon Bike Frame (1x per rider)
+      // 5. Carbon Bike Frame (1x per rider)
       this.bikeFrameMesh.setMatrixAt(i, this.tmpBikeRootMat);
 
-      // 4 & 5. Front & Rear 700c Spinning Wheels (2x per rider, rotated strictly by distM / 0.35)
-      const wheelSpin = rider.distance / WHEEL_RADIUS_M;
+      // 6 & 7. Front & Rear 700c Spinning Wheels (2x per rider, locked to smoothDistM / 0.35)
+      const wheelSpin = state.smoothDistM / WHEEL_RADIUS_M;
       this.tmpQuat.setFromAxisAngle(AXIS_X, wheelSpin);
       this.tmpScale.set(1, 1, 1);
 
@@ -950,9 +1052,9 @@ export class PelotonRenderer3D {
       // Resolve dynamic kit & skin colors
       resolveRiderKitColors(rider, this.kitColors);
 
-      // 6–11. Core Posture Geometry (Pelvis, Torso, Chest Band, Head, Helmet, Sunglasses)
+      // 8–13. Core Posture Geometry (Pelvis, Torso, Chest Band, Head, Helmet, Sunglasses)
       const doubleBob = Math.cos(pedalAngle * 2);
-      const effortBob = isStanding ? 0.022 * doubleBob : 0.006 * doubleBob;
+      const effortBob = isStanding ? 0.014 * doubleBob : 0.004 * doubleBob;
 
       let handX = 0.20;
       let handY = 0.96;
@@ -961,8 +1063,8 @@ export class PelotonRenderer3D {
 
       if (isStanding) {
         this.vHipCenter.set(0, 1.13 + effortBob, -0.11);
-        this.vShoulderCenter.set(0, 1.46 + effortBob * 0.8, 0.25);
-        this.vHeadCenter.set(0, 1.58 + effortBob * 0.6, 0.36);
+        this.vShoulderCenter.set(0, 1.46 + effortBob * 0.65, 0.25);
+        this.vHeadCenter.set(0, 1.58 + effortBob * 0.4, 0.36);
         if (speed > 13.5) {
           handY = 0.83;
           handZ = 0.43;
@@ -978,7 +1080,7 @@ export class PelotonRenderer3D {
       } else if (posture === 'aero-tuck') {
         this.vHipCenter.set(0, 1.02, -0.21);
         this.vShoulderCenter.set(0, 1.22 + effortBob, 0.23);
-        this.vHeadCenter.set(0, 1.32 + effortBob, 0.36);
+        this.vHeadCenter.set(0, 1.32 + effortBob * 0.6, 0.36);
         handX = 0.16;
         handY = 0.95;
         handZ = 0.47;
@@ -986,7 +1088,7 @@ export class PelotonRenderer3D {
       } else if (posture === 'drops') {
         this.vHipCenter.set(0, 1.03, -0.22);
         this.vShoulderCenter.set(0, 1.25 + effortBob, 0.21);
-        this.vHeadCenter.set(0, 1.36 + effortBob, 0.33);
+        this.vHeadCenter.set(0, 1.36 + effortBob * 0.6, 0.33);
         handX = 0.20;
         handY = 0.82;
         handZ = 0.43;
@@ -995,7 +1097,7 @@ export class PelotonRenderer3D {
         // Default 'hoods' posture
         this.vHipCenter.set(0, 1.03, -0.24);
         this.vShoulderCenter.set(0, 1.37 + effortBob, 0.16);
-        this.vHeadCenter.set(0, 1.49 + effortBob, 0.27);
+        this.vHeadCenter.set(0, 1.49 + effortBob * 0.6, 0.27);
       }
 
       // Spine direction (pelvis -> shoulders)
@@ -1021,9 +1123,13 @@ export class PelotonRenderer3D {
       this.chestBandMesh.setMatrixAt(i, this.tmpWorldMat);
       this.chestBandMesh.setColorAt(i, this.kitColors.accent);
 
-      // Head, Aero Helmet, Sunglasses (chin slightly up so aero helmet tail rides sleek & level)
+      // Head, Aero Helmet, Sunglasses (counter-rolled against bodySway so head stays level & steady)
       const headPitch = isSuperTuck ? -0.14 : posture === 'drops' || posture === 'aero-tuck' ? -0.10 : -0.04;
       this.tmpQuat.setFromAxisAngle(AXIS_X, headPitch);
+      if (Math.abs(bodySwayAngle) > 0.0005) {
+        this.tmpHeadRollQuat.setFromAxisAngle(AXIS_Z, -bodySwayAngle);
+        this.tmpQuat.premultiply(this.tmpHeadRollQuat);
+      }
       this.tmpScale.set(1, 1, 1);
       this.tmpLocalMat.compose(this.vHeadCenter, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
@@ -1037,8 +1143,9 @@ export class PelotonRenderer3D {
       this.sunglassesMesh.setMatrixAt(i, this.tmpWorldMat);
       this.sunglassesMesh.setColorAt(i, this.sunglassesColor);
 
-      // 12–16. Articulated Left (+1) and Right (-1) Limbs via Analytical 2-Bone IK
+      // 14–18. Articulated Left (+1) and Right (-1) Limbs via Analytical 2-Bone IK
       const effectivePedalPhase = isSuperTuck ? Math.PI * 0.5 : pedalAngle;
+      const relBikeRock = bikeRockAngle - bodySwayAngle;
 
       for (let s = 0; s < 2; s++) {
         const side = s === 0 ? 1 : -1; // +1 = rider-left (+X), -1 = rider-right (-X)
@@ -1054,8 +1161,8 @@ export class PelotonRenderer3D {
 
         const pedalZ = BB_Z + CRANK_LEN_M * Math.sin(legPhase);
         const pedalY = BB_Y + CRANK_LEN_M * Math.cos(legPhase);
-        // Apply standing bike rock lateral shift slightly to crank spindle so feet stay on pedals
-        const pedalX = side * 0.115 - Math.sin(bikeRockAngle) * (pedalY - 0.20);
+        // Apply relative bike-rock lateral shift around tire contact y=0 so feet stay locked to pedals
+        const pedalX = side * 0.115 - Math.sin(relBikeRock) * pedalY;
         this.vAnkle.set(pedalX, pedalY + ANKLE_ABOVE_PEDAL_M, pedalZ);
 
         this.solveTwoBoneKnee(this.vHip, this.vAnkle, side, this.vKnee);
@@ -1094,7 +1201,7 @@ export class PelotonRenderer3D {
           this.vShoulderCenter.y - 0.02,
           this.vShoulderCenter.z
         );
-        const barRockX = -Math.sin(bikeRockAngle) * (handY - 0.20);
+        const barRockX = -Math.sin(relBikeRock) * handY;
         this.vHand.set(side * handX + barRockX, handY, handZ);
 
         this.solveTwoBoneElbow(this.vShoulder, this.vHand, side, elbowFlare, this.vElbow);
@@ -1136,17 +1243,29 @@ export class PelotonRenderer3D {
     for (let i = 0; i < this.textures.length; i++) {
       this.textures[i].dispose();
     }
-    this.buildScaleCache.clear();
+    this.riderStateMap.clear();
   }
 
-  private getBuildScale(riderId: string): number {
-    const cached = this.buildScaleCache.get(riderId);
-    if (cached !== undefined) return cached;
-    // Deterministic ±4% variation [0.96 .. 1.04]
-    const h = hashStringFNV1a(riderId);
-    const scale = 0.96 + (h % 81) / 1000;
-    this.buildScaleCache.set(riderId, scale);
-    return scale;
+  private getOrInitRiderState(
+    riderId: string,
+    initialDistM: number,
+    initialLaneM: number
+  ): RiderVisualState {
+    let state = this.riderStateMap.get(riderId);
+    if (!state) {
+      // Deterministic ±4% variation [0.96 .. 1.04]; initialize directly to actual position (no fly-in)
+      const h = hashStringFNV1a(riderId);
+      state = {
+        buildScale: 0.96 + (h % 81) / 1000,
+        smoothDistM: initialDistM,
+        smoothLaneM: initialLaneM,
+        laneVelMps: 0,
+        currentLean: 0,
+        prevTargetLaneM: initialLaneM,
+      };
+      this.riderStateMap.set(riderId, state);
+    }
+    return state;
   }
 
   /**

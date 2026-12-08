@@ -16,8 +16,10 @@ import {
   PELOTON_LANE_OFFSET_TO_METERS,
   PelotonRenderer3D,
 } from './pelotonRenderer3d.ts';
+import { Terrain3D, type TerrainCoverKind } from './terrainMeshBuilder.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
+export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
 
 export interface Render3DFrameState {
   riders: RiderState[];
@@ -57,7 +59,8 @@ function createSkyDomeTexture(topHex: string, midHex: string | undefined, bottom
 
 /**
  * Imperative Three.js 3D renderer with retro N64 / GameCube style presets,
- * broadcast chase camera damping, and articulated low-poly 3D peloton cyclists.
+ * broadcast chase camera damping, articulated low-poly 3D peloton cyclists,
+ * and two-tier real-world / synthetic DEM 3D vistas.
  */
 export class ThreeSceneRenderer {
   private canvas: HTMLCanvasElement | null = null;
@@ -75,6 +78,9 @@ export class ThreeSceneRenderer {
   private skyDomeTex: THREE.CanvasTexture | null = null;
 
   private pelotonRenderer: PelotonRenderer3D;
+  private terrain: Terrain3D | null = null;
+  private terrainReady = false;
+  private terrainBuildToken = 0;
 
   private courseSpline: CourseSpline3D | null = null;
   private courseMeshes: BuiltCourseMeshes | null = null;
@@ -89,6 +95,8 @@ export class ThreeSceneRenderer {
   // Broadcast chase camera smoothing state
   private hasCameraInit = false;
   private lastCameraDistM = 0;
+  private smoothedCamDistM = 0;
+  private smoothedCamLaneM = 0;
   private lastRenderTimeMs = 0;
   private smoothedHeading = new THREE.Vector3(0, 0, -1);
   private smoothedCamPos = new THREE.Vector3(0, 3.6, 9.5);
@@ -107,21 +115,22 @@ export class ThreeSceneRenderer {
     this.scene = new THREE.Scene();
     this.scene.background = this.horizonColor.clone();
 
-    this.fog = new THREE.Fog(this.horizonColor.getHex(), 220, 900);
+    this.fog = new THREE.Fog(this.horizonColor.getHex(), 1100, 11500);
     this.scene.fog = this.fog;
 
-    this.camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.35, 1500);
+    // Expansive 16 km frustum to reveal sweeping 12 km mountain panoramas
+    this.camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.5, 16000);
 
     // Classic bright GameCube / N64 outdoor lighting
-    this.hemiLight = new THREE.HemisphereLight('#b9e4ff', '#4b7a47', 0.88);
+    this.hemiLight = new THREE.HemisphereLight('#b9e4ff', '#4b7a47', 0.90);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff6e0', 1.35);
-    this.sunLight.position.set(120, 220, 90);
+    this.sunLight = new THREE.DirectionalLight('#fff6e0', 1.42);
+    this.sunLight.position.set(1600, 2600, 1100);
     this.scene.add(this.sunLight);
 
-    // Sky dome gradient shell (follows camera XZ, horizon blends cleanly with Fog)
-    this.skyDomeGeom = new THREE.SphereGeometry(1150, 16, 10);
+    // Sky dome gradient shell (follows camera XZ, horizon blends seamlessly with Fog)
+    this.skyDomeGeom = new THREE.SphereGeometry(14500, 18, 12);
     this.skyDomeMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       side: THREE.BackSide,
@@ -166,7 +175,7 @@ export class ThreeSceneRenderer {
     }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.08 : 1.0;
+    this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.12 : 1.0;
 
     const w = canvas.clientWidth || canvas.parentElement?.clientWidth || this.cssWidth;
     const h = canvas.clientHeight || canvas.parentElement?.clientHeight || this.cssHeight;
@@ -188,6 +197,18 @@ export class ThreeSceneRenderer {
     return this.stylePreset;
   }
 
+  public getTerrain(): Terrain3D | null {
+    return this.terrain;
+  }
+
+  public sampleTerrainHeight(x: number, z: number): number {
+    return this.terrain ? this.terrain.sampleTerrainHeight(x, z) : 0;
+  }
+
+  public sampleTerrainCover(x: number, z: number): TerrainCoverKind {
+    return this.terrain ? this.terrain.sampleTerrainCover(x, z) : 'meadow';
+  }
+
   public setStylePreset(preset: Render3DStylePreset): void {
     if (this.stylePreset === preset && this.renderer) {
       this.applyPresetSettings();
@@ -206,17 +227,57 @@ export class ThreeSceneRenderer {
 
     this.clearCourseMeshes();
 
-    this.courseSpline = new CourseSpline3D(course);
-    this.courseMeshes = buildCourseRoadMeshes(this.courseSpline, course, theme);
+    const spline = new CourseSpline3D(course);
+    this.courseSpline = spline;
+    this.courseMeshes = buildCourseRoadMeshes(spline, course, theme);
     this.scene.add(this.courseMeshes.root);
+    // Keep fallback biome ground plane visible ONLY during the brief initial async DEM build
+    this.courseMeshes.groundMesh.visible = true;
     this.scene.add(this.courseMeshes.groundMesh);
 
     this.activeCourseId = course.id;
     this.activeThemeKey = themeKey;
     this.hasCameraInit = false;
+    this.pelotonRenderer.resetState();
 
     this.applyBiomeAtmosphere(course, theme);
     this.applyPresetSettings();
+
+    // Launch race-guarded async two-tier Terrain3D build (sync-fast for cached or synthetic courses)
+    const buildToken = ++this.terrainBuildToken;
+    const nextTerrain = new Terrain3D();
+    const isCancelled = () => this.disposed || this.terrainBuildToken !== buildToken;
+
+    void nextTerrain
+      .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled)
+      .then((ok) => {
+        if (!ok || isCancelled()) {
+          nextTerrain.dispose();
+          return;
+        }
+        if (this.terrain) {
+          this.scene.remove(this.terrain.root);
+          this.terrain.dispose();
+        }
+        this.terrain = nextTerrain;
+        this.terrain.setStylePreset(this.stylePreset);
+        this.scene.add(this.terrain.root);
+        this.terrainReady = true;
+
+        // Remove temporary flat fallback ground plane once 3D terrain is live
+        if (this.courseMeshes) {
+          this.courseMeshes.groundMesh.visible = false;
+          this.scene.remove(this.courseMeshes.groundMesh);
+        }
+
+        if (this.hasCameraInit) {
+          this.terrain.updateVisibility(this.camera.position);
+          this.renderer?.render(this.scene, this.camera);
+        }
+      })
+      .catch(() => {
+        nextTerrain.dispose();
+      });
   }
 
   public render(frameState: Render3DFrameState): void {
@@ -231,14 +292,19 @@ export class ThreeSceneRenderer {
         : 1 / 60;
     this.lastRenderTimeMs = nowMs;
 
-    this.updateCamera(frameState, dt);
-    this.updateGroundAndSky(frameState.cameraDistanceMeters);
+    // Update rider visual kinematics first so the chase camera tracks current-frame smoothed positions
     this.pelotonRenderer.update(
       frameState.riders,
       this.courseSpline,
       frameState.selectedRiderId,
       dt
     );
+    this.updateCamera(frameState, dt);
+    this.updateGroundAndSky(this.smoothedCamDistM);
+
+    if (this.terrain && this.terrainReady) {
+      this.terrain.updateVisibility(this.camera.position);
+    }
 
     this.renderer.render(this.scene, this.camera);
   }
@@ -246,6 +312,7 @@ export class ThreeSceneRenderer {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.terrainBuildToken++;
 
     this.clearCourseMeshes();
 
@@ -267,6 +334,14 @@ export class ThreeSceneRenderer {
   }
 
   private clearCourseMeshes(): void {
+    this.terrainBuildToken++;
+    this.terrainReady = false;
+
+    if (this.terrain) {
+      this.scene.remove(this.terrain.root);
+      this.terrain.dispose();
+      this.terrain = null;
+    }
     if (this.courseMeshes) {
       this.scene.remove(this.courseMeshes.root);
       this.scene.remove(this.courseMeshes.groundMesh);
@@ -304,16 +379,16 @@ export class ThreeSceneRenderer {
   private applyPresetSettings(): void {
     const isN64 = this.stylePreset === 'n64';
 
-    // Fog range: closer atmospheric haze in N64 mode, sweeping vista in GameCube mode
-    this.fog.near = isN64 ? 120 : 220;
-    this.fog.far = isN64 ? 480 : 920;
+    // Expansive vista fog: N64 atmospheric horizon haze vs clear GameCube mountain panoramas
+    this.fog.near = isN64 ? 450 : 1100;
+    this.fog.far = isN64 ? 4800 : 11500;
 
     // Brighter saturation & sunlight punch in GameCube mode
-    this.sunLight.intensity = isN64 ? 1.18 : 1.42;
-    this.hemiLight.intensity = isN64 ? 0.78 : 0.92;
+    this.sunLight.intensity = isN64 ? 1.22 : 1.48;
+    this.hemiLight.intensity = isN64 ? 0.80 : 0.94;
 
     if (this.renderer) {
-      this.renderer.toneMappingExposure = isN64 ? 1.0 : 1.1;
+      this.renderer.toneMappingExposure = isN64 ? 1.0 : 1.12;
     }
 
     if (this.canvas) {
@@ -325,6 +400,9 @@ export class ThreeSceneRenderer {
       this.courseMeshes.applyStylePreset(this.stylePreset, maxAniso);
     }
     this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
+    if (this.terrain) {
+      this.terrain.setStylePreset(this.stylePreset);
+    }
 
     this.applyResolution();
   }
@@ -350,7 +428,7 @@ export class ThreeSceneRenderer {
 
   private updateCamera(frameState: Render3DFrameState, dt: number): void {
     const spline = this.courseSpline!;
-    const camDistM = frameState.cameraDistanceMeters;
+    const rawCamDistM = frameState.cameraDistanceMeters;
     const zoom = Math.max(0.65, Math.min(1.6, frameState.zoom ?? 1.0));
     const chaseDist = BASE_CHASE_DISTANCE_M / zoom;
     const chaseHeight = BASE_CHASE_HEIGHT_M / Math.sqrt(zoom);
@@ -363,33 +441,56 @@ export class ThreeSceneRenderer {
       frameState.riders.find((r) => r.isPlayer) ||
       frameState.riders[0];
 
-    const riderLaneM = activeRider
-      ? Math.max(-1.1, Math.min(1.1, activeRider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS * 0.35
+    const riderKey = activeRider ? activeRider.id || activeRider.name : null;
+    const riderVisual = riderKey ? this.pelotonRenderer.getRiderVisualState(riderKey) : undefined;
+
+    // Drive camera distance from active rider's smoothed distance (preserving finish-line camera clamp)
+    const targetCamDistM =
+      activeRider &&
+      riderVisual &&
+      Math.abs(rawCamDistM - activeRider.distance) < 0.75
+        ? riderVisual.smoothDistM
+        : rawCamDistM;
+
+    const playerSmoothLaneM = riderVisual
+      ? riderVisual.smoothLaneM
+      : activeRider
+      ? Math.max(-1.0, Math.min(1.0, activeRider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS
       : 0;
+    const targetCamLaneM = 0.35 * playerSmoothLaneM;
 
-    spline.sampleRoadFrame(camDistM, riderLaneM, this.tmpFrameA);
-    spline.sampleRoadFrame(camDistM + lookAheadM, riderLaneM * 0.4, this.tmpFrameB);
-    spline.sampleRoadFrame(camDistM - chaseDist, 0, this.tmpFrameBehind);
+    const jumped = !this.hasCameraInit || Math.abs(targetCamDistM - this.lastCameraDistM) > 20;
+    this.lastCameraDistM = targetCamDistM;
 
-    // Desired horizontal heading from rider toward look-ahead point along spline
-    const desiredFwd = this.tmpVecA
-      .set(
-        this.tmpFrameB.position.x - this.tmpFrameA.position.x,
-        0,
-        this.tmpFrameB.position.z - this.tmpFrameA.position.z
-      );
+    if (jumped) {
+      this.smoothedCamDistM = targetCamDistM;
+      this.smoothedCamLaneM = targetCamLaneM;
+    } else {
+      const distAlpha = 1 - Math.exp(-7.0 * dt);
+      const laneAlpha = 1 - Math.exp(-1.6 * dt);
+      this.smoothedCamDistM += (targetCamDistM - this.smoothedCamDistM) * distAlpha;
+      this.smoothedCamLaneM += (targetCamLaneM - this.smoothedCamLaneM) * laneAlpha;
+    }
+
+    spline.sampleRoadFrame(this.smoothedCamDistM, this.smoothedCamLaneM, this.tmpFrameA);
+    spline.sampleRoadFrame(this.smoothedCamDistM + lookAheadM, this.smoothedCamLaneM * 0.4, this.tmpFrameB);
+    spline.sampleRoadFrame(this.smoothedCamDistM - chaseDist, this.smoothedCamLaneM * 0.5, this.tmpFrameBehind);
+
+    // Desired horizontal heading from smoothed camera anchor toward look-ahead point along spline
+    const desiredFwd = this.tmpVecA.set(
+      this.tmpFrameB.position.x - this.tmpFrameA.position.x,
+      0,
+      this.tmpFrameB.position.z - this.tmpFrameA.position.z
+    );
     if (desiredFwd.lengthSq() < 1e-6) {
       desiredFwd.set(this.tmpFrameA.tangent.x, 0, this.tmpFrameA.tangent.z);
     }
     desiredFwd.normalize();
 
-    const jumped = !this.hasCameraInit || Math.abs(camDistM - this.lastCameraDistM) > 120;
-    this.lastCameraDistM = camDistM;
-
     if (jumped) {
       this.smoothedHeading.copy(desiredFwd);
     } else {
-      const headingAlpha = 1 - Math.exp(-dt * 3.8);
+      const headingAlpha = 1 - Math.exp(-3.0 * dt);
       this.smoothedHeading.lerp(desiredFwd, headingAlpha);
       if (this.smoothedHeading.lengthSq() > 1e-6) {
         this.smoothedHeading.normalize();
@@ -418,8 +519,8 @@ export class ThreeSceneRenderer {
       this.smoothedLookTarget.copy(this.tmpTargetLook);
       this.hasCameraInit = true;
     } else {
-      const posAlpha = 1 - Math.exp(-dt * 8.5);
-      const lookAlpha = 1 - Math.exp(-dt * 7.5);
+      const posAlpha = 1 - Math.exp(-7.0 * dt);
+      const lookAlpha = 1 - Math.exp(-4.5 * dt);
       this.smoothedCamPos.lerp(this.tmpTargetCamPos, posAlpha);
       this.smoothedLookTarget.lerp(this.tmpTargetLook, lookAlpha);
     }
@@ -435,12 +536,14 @@ export class ThreeSceneRenderer {
     // Keep sky dome centered on camera
     this.skyDomeMesh.position.copy(this.camera.position);
 
-    // Anchor base biome ground plane beneath local & upcoming road elevations without ever clipping descents
-    const minAheadY = spline.getMinYInRange(cameraDistanceMeters - 40, cameraDistanceMeters + 340);
-    const groundY = Math.min(this.tmpFrameA.position.y - 2.6, minAheadY - 2.4);
+    // Only animate the temporary fallback flat ground plane while DEM terrain is still loading
+    if (!this.terrainReady && meshes.groundMesh.visible) {
+      const minAheadY = spline.getMinYInRange(cameraDistanceMeters - 40, cameraDistanceMeters + 340);
+      const groundY = Math.min(this.tmpFrameA.position.y - 2.6, minAheadY - 2.4);
 
-    meshes.groundMesh.position.set(this.camera.position.x, groundY, this.camera.position.z);
-    const tile = meshes.groundTileSizeM;
-    meshes.groundTexture.offset.set(this.camera.position.x / tile, -this.camera.position.z / tile);
+      meshes.groundMesh.position.set(this.camera.position.x, groundY, this.camera.position.z);
+      const tile = meshes.groundTileSizeM;
+      meshes.groundTexture.offset.set(this.camera.position.x / tile, -this.camera.position.z / tile);
+    }
   }
 }
