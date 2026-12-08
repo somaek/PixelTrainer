@@ -1,0 +1,487 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { CourseRoute, GpxTrackPoint, RiderState } from '../types.ts';
+import { ALPINE_ROUTE } from '../track.ts';
+import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
+import {
+  MAX_LANE_VEL_MPS,
+  MAX_LANE_VEL_SPRINT_OR_EVADE_MPS,
+  MIN_LAT_M,
+  PackPositioning3D,
+  ROAD_USABLE_HALF_WIDTH_M,
+} from './packPositioning3d.ts';
+
+function makeTestRider(overrides: Partial<RiderState>): RiderState {
+  return {
+    id: 'r1',
+    name: 'Test Rider',
+    bib: 1,
+    isPlayer: false,
+    archetype: 'all-rounder',
+    distance: 1000,
+    speed: 12.0,
+    power: 280,
+    targetPower: 280,
+    criticalPower: 350,
+    wPrimeMax: 20000,
+    wPrimeBal: 20000,
+    glycogenPercent: 100,
+    weightKg: 70,
+    bikeWeightKg: 7.5,
+    cdaBase: 0.30,
+    draftBenefit: 0,
+    currentGradient: 0,
+    heartRate: 150,
+    cadence: 90,
+    posture: 'hoods',
+    targetRole: 'draft',
+    controlMode: 'tactical',
+    laneOffset: 0,
+    jerseyColor: '#e11d48',
+    accentColor: '#ffffff',
+    helmetColor: '#111827',
+    skinTone: '#fed7aa',
+    pedalAngle: 0,
+    isBonked: false,
+    bonkTimer: 0,
+    pullTimer: 0,
+    fatigueIndex: 1,
+    harmony: 100,
+    gelsRemaining: 1,
+    gelCooldown: 0,
+    hasFinished: false,
+    maxSprintPower: 1100,
+    statusEmoji: null,
+    statusEmojiTimer: 0,
+    recentSpeech: null,
+    recentSpeechTimer: 0,
+    ...overrides,
+  };
+}
+
+/**
+ * Builds a synthetic flat route with straight start -> sharp right turn (lat down / lon east->south)
+ * -> straight -> sharp left turn -> straight so spline curvature has crisp positive & negative lobes.
+ */
+function buildCornerTestCourse(): CourseRoute {
+  const gpxPoints: GpxTrackPoint[] = [];
+  const baseLat = 45.0;
+  const baseLon = 6.0;
+  const mPerDegLat = 111194.9;
+  const mPerDegLon = mPerDegLat * Math.cos((baseLat * Math.PI) / 180);
+
+  let x = 0; // east
+  let z = 0; // north
+  let dist = 0;
+
+  const pushPt = (nx: number, nz: number) => {
+    dist += Math.hypot(nx - x, nz - z);
+    x = nx;
+    z = nz;
+    gpxPoints.push({
+      lat: baseLat + z / mPerDegLat,
+      lon: baseLon + x / mPerDegLon,
+      ele: 1000,
+      cumulativeDistanceMeters: dist,
+    });
+  };
+
+  // Start point
+  gpxPoints.push({ lat: baseLat, lon: baseLon, ele: 1000, cumulativeDistanceMeters: 0 });
+  // Straight north 0 -> 450m
+  for (let d = 25; d <= 450; d += 25) pushPt(0, d);
+  // 90-degree right turn (eastward) radius 70m
+  for (let i = 1; i <= 16; i++) {
+    const a = (i / 16) * (Math.PI / 2);
+    pushPt(70 * (1 - Math.cos(a)), 450 + 70 * Math.sin(a));
+  }
+  // Straight east 450m
+  const rx = x;
+  const rz = z;
+  for (let d = 25; d <= 450; d += 25) pushPt(rx + d, rz);
+  // 90-degree left turn (back northward) radius 70m
+  const lx = x;
+  const lz = z;
+  for (let i = 1; i <= 16; i++) {
+    const a = (i / 16) * (Math.PI / 2);
+    pushPt(lx + 70 * Math.sin(a), lz + 70 * (1 - Math.cos(a)));
+  }
+  // Final straight north 450m
+  const fx = x;
+  const fz = z;
+  for (let d = 25; d <= 450; d += 25) pushPt(fx, fz + d);
+
+  return {
+    id: 'corner-apex-test',
+    name: 'Corner Apex Test',
+    description: 'Synthetic GPX corner geometry test',
+    theme: 'alpine',
+    totalDistanceKm: dist / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Circuit',
+        startKm: 0,
+        endKm: dist / 1000,
+        description: 'Flat circuit bends',
+        avgGradient: 0,
+        maxGradient: 0,
+      },
+    ],
+    gpxTrackPoints: gpxPoints,
+  };
+}
+
+test('Force A: Curvature apex line shifts strictly toward inside curb with outer-entry anticipation', () => {
+  const course = buildCornerTestCourse();
+  const spline = new CourseSpline3D(course);
+  const frame = createRoadFrame3D();
+
+  // Locate peak positive curvature (right turn) and peak negative curvature (left turn)
+  let rightApexDist = 0;
+  let rightPeakCurv = 0;
+  let leftApexDist = 0;
+  let leftPeakCurv = 0;
+  for (let d = 50; d < spline.totalDistanceM - 50; d += 5) {
+    spline.sampleRoadFrame(d, 0, frame);
+    if (frame.curvature > rightPeakCurv) {
+      rightPeakCurv = frame.curvature;
+      rightApexDist = d;
+    }
+    if (frame.curvature < leftPeakCurv) {
+      leftPeakCurv = frame.curvature;
+      leftApexDist = d;
+    }
+  }
+  assert.ok(rightPeakCurv > 0.008, `found strong right turn (${rightPeakCurv.toFixed(4)})`);
+  assert.ok(leftPeakCurv < -0.008, `found strong left turn (${leftPeakCurv.toFixed(4)})`);
+
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  // Test outer-entry anticipation just before sharp right corner (~22m before apex, while still fairly straight)
+  const entryDist = Math.max(20, rightApexDist - 36);
+  const solo = makeTestRider({
+    id: 'leader-apex',
+    distance: entryDist,
+    speed: 15.0,
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+  });
+  solver.update([solo], spline, dt, spline.totalDistanceM);
+  const stEntry = solver.getRiderSpatialState('leader-apex')!;
+  spline.sampleRoadFrame(entryDist + 8, 0, frame);
+  const nearCurvAtEntry = frame.curvature;
+  spline.sampleRoadFrame(entryDist + 30, 0, frame);
+  if (Math.abs(frame.curvature) > Math.abs(nearCurvAtEntry) * 2.3) {
+    assert.ok(
+      stEntry.apexLineM < 0,
+      `outer-entry anticipation leans outside (-laneM) before right bend (apex=${stEntry.apexLineM.toFixed(3)})`
+    );
+  }
+
+  // Advance rider smoothly through right apex
+  solver.reset();
+  const rightRider = makeTestRider({
+    id: 'right-corner-rider',
+    distance: rightApexDist - 8,
+    speed: 14.0,
+    pacelinePhase: 'pulling',
+  });
+  for (let f = 0; f < 45; f++) {
+    rightRider.distance = rightApexDist - 8;
+    solver.update([rightRider], spline, dt, spline.totalDistanceM);
+  }
+  const rightPlacement = solver.getPlacement('right-corner-rider')!;
+  const rightState = solver.getRiderSpatialState('right-corner-rider')!;
+  assert.ok(
+    rightState.apexLineM > 0.5 && rightPlacement.laneM > 0.35,
+    `right turn pulls toward inside right curb (+laneM): apex=${rightState.apexLineM.toFixed(2)}, lane=${rightPlacement.laneM.toFixed(2)}`
+  );
+  assert.ok(Math.abs(rightPlacement.laneM) <= ROAD_USABLE_HALF_WIDTH_M);
+
+  // Test left apex
+  solver.reset();
+  const leftRider = makeTestRider({
+    id: 'left-corner-rider',
+    distance: leftApexDist - 8,
+    speed: 14.0,
+    pacelinePhase: 'pulling',
+  });
+  for (let f = 0; f < 45; f++) {
+    leftRider.distance = leftApexDist - 8;
+    solver.update([leftRider], spline, dt, spline.totalDistanceM);
+  }
+  const leftPlacement = solver.getPlacement('left-corner-rider')!;
+  const leftState = solver.getRiderSpatialState('left-corner-rider')!;
+  assert.ok(
+    leftState.apexLineM < -0.5 && leftPlacement.laneM < -0.35,
+    `left turn pulls toward inside left curb (-laneM): apex=${leftState.apexLineM.toFixed(2)}, lane=${leftPlacement.laneM.toFixed(2)}`
+  );
+  assert.ok(Math.abs(leftPlacement.laneM) <= ROAD_USABLE_HALF_WIDTH_M);
+});
+
+test('Force B: Wheel-seeking draft follower tracks displaced leader & neutralized bunch rides wider than fast pace line', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+
+  // 1. Displaced pulling leader with a drafting follower 2.4m behind
+  const solver = new PackPositioning3D();
+  const leader = makeTestRider({
+    id: 'pull-leader',
+    distance: 5002.4,
+    speed: 13.5,
+    power: 360,
+    pacelinePhase: 'pulling',
+    laneOffset: 0.9,
+  });
+  const follower = makeTestRider({
+    id: 'draft-follower',
+    distance: 5000.0,
+    speed: 13.5,
+    power: 230,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: -0.9,
+  });
+  const riders = [leader, follower];
+  const dt = 1 / 30;
+  for (let f = 0; f < 160; f++) {
+    leader.distance += leader.speed * dt;
+    follower.distance = leader.distance - 2.4;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+  const pLead = solver.getPlacement('pull-leader')!;
+  const pFollow = solver.getPlacement('draft-follower')!;
+  const stFollow = solver.getRiderSpatialState('draft-follower')!;
+  assert.equal(stFollow.draftLeaderId, 'pull-leader');
+  assert.ok(
+    Math.abs(pFollow.laneM - pLead.laneM) < 0.35,
+    `follower should sit closely behind leader wheel (|${pFollow.laneM.toFixed(2)} - ${pLead.laneM.toFixed(2)}| < 0.35)`
+  );
+
+  // 2. Pack width comparison: 24 riders neutralized vs fast (16 m/s) / steep climb (8% grade)
+  const measureWidth = (speed: number, grade: number, isNeutralized: boolean): number => {
+    const s = new PackPositioning3D();
+    const pack: RiderState[] = [];
+    for (let i = 0; i < 24; i++) {
+      pack.push(
+        makeTestRider({
+          id: `pack-${i}`,
+          distance: 1200 + i * 2.5,
+          speed,
+          power: speed > 14 ? 380 : 180,
+          currentGradient: grade,
+          laneOffset: ((i % 7) - 3) / 3,
+          pacelinePhase: i === 23 ? 'pulling' : 'following',
+        })
+      );
+    }
+    for (let f = 0; f < 90; f++) {
+      for (let i = 0; i < pack.length; i++) pack[i].distance += speed * (1 / 30);
+      s.update(pack, spline, 1 / 30, spline.totalDistanceM, isNeutralized);
+    }
+    let minL = Infinity;
+    let maxL = -Infinity;
+    for (let i = 0; i < pack.length; i++) {
+      const l = s.getPlacementByIndex(i)!.laneM;
+      if (l < minL) minL = l;
+      if (l > maxL) maxL = l;
+    }
+    return maxL - minL;
+  };
+
+  const neutralizedSpread = measureWidth(9.0, 0, true);
+  const fastPaceLineSpread = measureWidth(16.0, 0, false);
+  const steepClimbSpread = measureWidth(7.0, 0.085, false);
+
+  assert.ok(
+    neutralizedSpread > fastPaceLineSpread + 0.5,
+    `neutralized bunch (${neutralizedSpread.toFixed(2)}m) spreads wider than fast line (${fastPaceLineSpread.toFixed(2)}m)`
+  );
+  assert.ok(
+    neutralizedSpread > steepClimbSpread + 0.5,
+    `neutralized bunch (${neutralizedSpread.toFixed(2)}m) spreads wider than 8.5% climb (${steepClimbSpread.toFixed(2)}m)`
+  );
+});
+
+test('Force C: Clean overtaking locks one passSide until +1.8m past slow rider and holds lateral room', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const slow = makeTestRider({
+    id: 'slow-rider',
+    distance: 1503.2,
+    speed: 9.0,
+    power: 180,
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+  });
+  const fast = makeTestRider({
+    id: 'fast-attacker',
+    distance: 1500.0,
+    speed: 14.0,
+    power: 460,
+    targetRole: 'attack',
+    attackCommitTimer: 5,
+    laneOffset: 0,
+  });
+  const riders = [slow, fast];
+  const dt = 1 / 30;
+
+  let lockedSide: -1 | 0 | 1 = 0;
+  let minAlongsideGap = Infinity;
+
+  for (let f = 0; f < 100; f++) {
+    slow.distance += slow.speed * dt;
+    fast.distance += fast.speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM);
+
+    const stFast = solver.getRiderSpatialState('fast-attacker')!;
+    const stSlow = solver.getRiderSpatialState('slow-rider')!;
+    const relDist = stFast.visualDistM - stSlow.visualDistM;
+
+    if (stFast.passTargetId === 'slow-rider') {
+      assert.ok(stFast.passSide === -1 || stFast.passSide === 1);
+      if (lockedSide === 0) lockedSide = stFast.passSide;
+      assert.equal(stFast.passSide, lockedSide, 'passSide must remain locked without oscillating');
+    }
+    if (Math.abs(relDist) < 1.2) {
+      const gap = Math.abs(stFast.laneM - stSlow.laneM);
+      if (gap < minAlongsideGap) minAlongsideGap = gap;
+    }
+    if (relDist > 2.2) {
+      assert.equal(stFast.passTargetId, null, 'passTargetId clears cleanly after +1.8m ahead');
+    }
+  }
+
+  assert.notEqual(lockedSide, 0, 'fast attacker acquired a locked overtaking side');
+  assert.ok(
+    minAlongsideGap >= MIN_LAT_M - 0.05,
+    `clean lateral room alongside passed rider (${minAlongsideGap.toFixed(2)}m)`
+  );
+});
+
+test('Force D: 60-rider dense peloton maintains road bounds & solid bike clearance and fades offset to 0 at finish', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const totalDistM = spline.totalDistanceM;
+
+  // Build 60 crowded riders distributed over ~21m depth (high pack density across road width)
+  const pack: RiderState[] = [];
+  for (let i = 0; i < 60; i++) {
+    pack.push(
+      makeTestRider({
+        id: `crowd-${i}`,
+        distance: 2000 + Math.floor(i / 6) * 2.2 + (i % 3) * 0.1,
+        speed: 12.5,
+        power: i >= 54 ? 360 : 250,
+        pacelinePhase: i >= 54 ? 'pulling' : 'following',
+        laneOffset: 0, // intentionally force initial pile-up at road center!
+      })
+    );
+  }
+
+  const dt = 1 / 30;
+  for (let f = 0; f < 45; f++) {
+    for (let i = 0; i < pack.length; i++) pack[i].distance += 12.5 * dt;
+    solver.update(pack, spline, dt, totalDistM);
+  }
+
+  // Verify road clamping and non-overlapping bike footprints in pack core
+  for (let i = 0; i < pack.length; i++) {
+    const pA = solver.getPlacementByIndex(i)!;
+    assert.ok(
+      Math.abs(pA.laneM) <= ROAD_USABLE_HALF_WIDTH_M + 1e-6,
+      `rider ${i} stays on road (${pA.laneM.toFixed(3)})`
+    );
+    for (let j = i + 1; j < pack.length; j++) {
+      const pB = solver.getPlacementByIndex(j)!;
+      const dLong = Math.abs(pB.visualDistM - pA.visualDistM);
+      const dLat = Math.abs(pB.laneM - pA.laneM);
+      if (dLong < 1.3) {
+        assert.ok(
+          dLat >= MIN_LAT_M * 0.92 - 0.05 || dLong >= 0.4,
+          `pair (${i},${j}) cleared or offset (dLong=${dLong.toFixed(2)}, dLat=${dLat.toFixed(2)})`
+        );
+      }
+    }
+  }
+
+  // Now move dense cluster right up to the finish line (< 1m remaining) and verify cushion fades strictly to 0
+  const finishSolver = new PackPositioning3D();
+  const sprintWall: RiderState[] = [];
+  for (let i = 0; i < 20; i++) {
+    sprintWall.push(
+      makeTestRider({
+        id: `fin-${i}`,
+        distance: totalDistM - 0.5,
+        speed: 17.5,
+        power: 900,
+        sprintElapsedSeconds: 2.0,
+        laneOffset: 0,
+      })
+    );
+  }
+  for (let f = 0; f < 25; f++) {
+    for (let i = 0; i < sprintWall.length; i++) {
+      sprintWall[i].distance = totalDistM - 0.1;
+    }
+    finishSolver.update(sprintWall, spline, dt, totalDistM);
+  }
+  for (let i = 0; i < sprintWall.length; i++) {
+    const st = finishSolver.getRiderSpatialState(`fin-${i}`)!;
+    assert.ok(
+      Math.abs(st.visualDistOffsetM) < 0.01,
+      `visualDistOffsetM fades to 0 near finish (${st.visualDistOffsetM.toFixed(4)})`
+    );
+  }
+});
+
+test('150-rider ALPINE_ROUTE simulation stays finite, bounded, and fast', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 150; i++) {
+    const dist = 3000 + Math.floor(i / 5) * 2.4 + (i % 5) * 0.2;
+    riders.push(
+      makeTestRider({
+        id: `peloton-${i}`,
+        distance: dist,
+        speed: 11.0 + (i % 7) * 0.5,
+        power: i > 140 ? 400 : 250,
+        pacelinePhase: i > 144 ? 'pulling' : 'following',
+        laneOffset: (((i * 37) % 200) - 100) / 100,
+      })
+    );
+  }
+
+  const t0 = performance.now();
+  const dt = 1 / 60;
+  for (let f = 0; f < 120; f++) {
+    for (let i = 0; i < riders.length; i++) {
+      riders[i].distance += riders[i].speed * dt;
+    }
+    solver.update(riders, spline, dt, spline.totalDistanceM);
+  }
+  const elapsedMs = performance.now() - t0;
+
+  for (let i = 0; i < riders.length; i++) {
+    const p = solver.getPlacementByIndex(i)!;
+    assert.ok(Number.isFinite(p.laneM));
+    assert.ok(Number.isFinite(p.visualDistM));
+    assert.ok(Number.isFinite(p.laneVelMps));
+    assert.ok(Number.isFinite(p.steerYawRad));
+    assert.ok(Math.abs(p.laneM) <= ROAD_USABLE_HALF_WIDTH_M + 1e-6);
+    assert.ok(Math.abs(p.laneVelMps) <= MAX_LANE_VEL_SPRINT_OR_EVADE_MPS + 1e-6);
+    assert.ok(Math.abs(p.steerYawRad) <= 0.15 + 1e-6);
+  }
+  assert.ok(MAX_LANE_VEL_MPS < MAX_LANE_VEL_SPRINT_OR_EVADE_MPS);
+  // Expect 120 frames of 150 riders well under 500ms even in un-warmed tsx JIT
+  assert.ok(elapsedMs < 1000, `120 frames of 150 riders took ${elapsedMs.toFixed(1)}ms`);
+});

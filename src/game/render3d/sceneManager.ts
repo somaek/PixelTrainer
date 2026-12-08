@@ -503,7 +503,8 @@ export class ThreeSceneRenderer {
       selectedId,
       dt,
       frameState.isNeutralized,
-      hideRiderId
+      hideRiderId,
+      this.courseSpline.totalDistanceM
     );
     this.updateCamera(frameState, activeRider, dt);
     this.skySystem.update(this.camera.position, dt);
@@ -700,14 +701,21 @@ export class ThreeSceneRenderer {
     const rawCamDistM = frameState.cameraDistanceMeters;
     const riderKey = activeRider ? activeRider.id || activeRider.name : null;
     const riderVisual = riderKey ? this.pelotonRenderer.getRiderVisualState(riderKey) : undefined;
+    const placement = riderKey ? this.pelotonRenderer.getRiderPlacement(riderKey) : undefined;
 
     // Drive camera distance from active rider's smoothed distance (preserving finish-line camera clamp)
     const targetDistM =
-      activeRider && riderVisual && Math.abs(rawCamDistM - activeRider.distance) < 0.75
-        ? riderVisual.smoothDistM
+      activeRider && Math.abs(rawCamDistM - activeRider.distance) < 0.75
+        ? placement
+          ? placement.visualDistM
+          : riderVisual
+          ? riderVisual.smoothDistM
+          : rawCamDistM
         : rawCamDistM;
 
-    const riderLaneM = riderVisual
+    const riderLaneM = placement
+      ? placement.laneM
+      : riderVisual
       ? riderVisual.smoothLaneM
       : activeRider
       ? Math.max(-1.0, Math.min(1.0, activeRider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS

@@ -7,21 +7,16 @@ import * as THREE from 'three';
 import type { RiderState } from '../types.ts';
 import { STAGE_RACE_JERSEY_META } from '../stageRace.ts';
 import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
+import { PackPositioning3D, type PackRiderPlacement3D } from './packPositioning3d.ts';
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 
 export const MAX_PELOTON_INSTANCES = 180;
-// Compress 2D laneOffset [-1..+1] into a ~4.6m usable peloton corridor centered on 7.5m tarmac
+// Fallback compression mapping 2D laneOffset [-1..+1] to meters
 export const PELOTON_LANE_OFFSET_TO_METERS = 2.3;
 
-// Steering inertia, deadzone, longitudinal filter & corner lean constants
-const LANE_DEADZONE_METERS = 0.10;
-const MAX_LATERAL_VEL_MPS = 1.1;
-const LANE_SMOOTH_RATE = 2.8;
-const DIST_SMOOTH_RATE = 14.0;
-const DIST_SNAP_THRESHOLD_METERS = 8.0;
+// Corner lean smoothing constants
 const LEAN_SMOOTH_RATE = 3.2;
 const MAX_CORNER_LEAN_RAD = 0.38;
-const MAX_STEER_YAW_RAD = 0.14;
 
 // Pose state machine hysteresis & micro-gesture tuning
 const POSE_HYSTERESIS_SEC = 0.55;
@@ -750,8 +745,9 @@ export class PelotonRenderer3D {
   private readonly calfMesh: THREE.InstancedMesh;
   private readonly sockShoeMesh: THREE.InstancedMesh;
 
-  // Per-rider smoothed visual kinematics & deterministic build scale (zero per-frame allocations)
+  // Per-rider smoothed visual kinematics & spatial positioning solver (zero per-frame allocations)
   private readonly riderStateMap = new Map<string, RiderVisualState>();
+  private readonly packPositioning = new PackPositioning3D();
 
   // Pre-allocated zero-GC scratch objects
   private readonly tmpFrame: RoadFrame3D = createRoadFrame3D();
@@ -1057,6 +1053,10 @@ export class PelotonRenderer3D {
     return this.riderStateMap.get(riderId);
   }
 
+  public getRiderPlacement(riderId: string): Readonly<PackRiderPlacement3D> | undefined {
+    return this.packPositioning.getPlacement(riderId);
+  }
+
   public getHeadAnchors(): { anchors: readonly RiderHeadAnchor3D[]; count: number } {
     return this.headAnchorsView;
   }
@@ -1067,6 +1067,7 @@ export class PelotonRenderer3D {
 
   public resetState(): void {
     this.riderStateMap.clear();
+    this.packPositioning.reset();
     this.headAnchorsView.count = 0;
     this.cameraRiderTelemetry.found = false;
     this.cameraRiderTelemetry.eyeHeightM = 1.38;
@@ -1082,17 +1083,22 @@ export class PelotonRenderer3D {
     selectedRiderId: string | null | undefined,
     dtSeconds: number,
     isNeutralized?: boolean,
-    hideRiderId?: string | null
+    hideRiderId?: string | null,
+    courseLengthM?: number
   ): void {
     const safeDt = clamp(Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60, 0.001, 0.1);
     this.pulseClockSec += safeDt;
 
-    const alphaDist = 1 - Math.exp(-DIST_SMOOTH_RATE * safeDt);
-    const alphaLane = 1 - Math.exp(-LANE_SMOOTH_RATE * safeDt);
-    const alphaLaneVel = 1 - Math.exp(-10.0 * safeDt);
-    const laneVelDecay = Math.exp(-12.0 * safeDt);
     const alphaLean = 1 - Math.exp(-LEAN_SMOOTH_RATE * safeDt);
     const neutralEndMeters = Math.min(2500, spline.totalDistanceM * 0.05);
+
+    this.packPositioning.update(
+      riders,
+      spline,
+      safeDt,
+      courseLengthM ?? spline.totalDistanceM,
+      isNeutralized
+    );
 
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);
     this.headAnchorsView.count = count;
@@ -1120,40 +1126,18 @@ export class PelotonRenderer3D {
       const rider = riders[i];
       const riderKey = rider.id || rider.name || `r-${i}`;
       const rawDistM = Number.isFinite(rider.distance) ? rider.distance : 0;
-      const targetLaneM = clamp(rider.laneOffset || 0, -1.0, 1.0) * PELOTON_LANE_OFFSET_TO_METERS;
-      const state = this.getOrInitRiderState(riderKey, rawDistM, targetLaneM);
+      const fallbackLaneM = clamp(rider.laneOffset || 0, -1.0, 1.0) * PELOTON_LANE_OFFSET_TO_METERS;
+      const placement = this.packPositioning.getPlacementByIndex(i);
+      const targetLaneM = placement ? placement.laneM : fallbackLaneM;
+      const visualDistM = placement ? placement.visualDistM : rawDistM;
+      const state = this.getOrInitRiderState(riderKey, visualDistM, targetLaneM);
 
-      // 1. Longitudinal micro-surge smoothing (snap on >8m teleports/resets)
-      const distDelta = rawDistM - state.smoothDistM;
-      const didSnap = Math.abs(distDelta) > DIST_SNAP_THRESHOLD_METERS;
-      if (didSnap) {
-        state.smoothDistM = rawDistM;
-        state.smoothLaneM = targetLaneM;
-        state.laneVelMps = 0;
+      if (Math.abs(visualDistM - state.smoothDistM) > 8.0) {
         state.currentLean = 0;
-      } else {
-        state.smoothDistM += distDelta * alphaDist;
       }
-
-      // 2. Lateral deadzone (0.10m) + critically damped steering with ±1.1 m/s velocity cap
-      if (!didSnap) {
-        const laneDelta = targetLaneM - state.smoothLaneM;
-        if (Math.abs(laneDelta) >= LANE_DEADZONE_METERS) {
-          const desiredStep = laneDelta * alphaLane;
-          const clampedVel = clamp(desiredStep / safeDt, -MAX_LATERAL_VEL_MPS, MAX_LATERAL_VEL_MPS);
-          state.laneVelMps += (clampedVel - state.laneVelMps) * alphaLaneVel;
-          state.laneVelMps = clamp(state.laneVelMps, -MAX_LATERAL_VEL_MPS, MAX_LATERAL_VEL_MPS);
-          const nextLane = state.smoothLaneM + state.laneVelMps * safeDt;
-          if ((laneDelta > 0 && nextLane > targetLaneM) || (laneDelta < 0 && nextLane < targetLaneM)) {
-            state.smoothLaneM = targetLaneM;
-            state.laneVelMps = 0;
-          } else {
-            state.smoothLaneM = nextLane;
-          }
-        } else {
-          state.laneVelMps *= laneVelDecay;
-        }
-      }
+      state.smoothDistM = visualDistM;
+      state.smoothLaneM = targetLaneM;
+      state.laneVelMps = placement ? placement.laneVelMps : 0;
       state.prevTargetLaneM = targetLaneM;
 
       spline.sampleRoadFrame(state.smoothDistM, state.smoothLaneM, this.tmpFrame);
@@ -1168,13 +1152,9 @@ export class PelotonRenderer3D {
       this.tmpBasisMat.makeBasis(this.tmpLeftAxis, this.tmpUpAxis, this.tmpFwdAxis);
       this.tmpRootQuat.setFromRotationMatrix(this.tmpBasisMat);
 
-      // Subtle forward-looking steering yaw so lane changes arc naturally instead of crab-walking
+      // Subtle forward-looking steering yaw from PackPositioning3D so lane changes arc naturally
       const speed = Math.max(0, rider.speed || 0);
-      const steerYaw = clamp(
-        state.laneVelMps / Math.max(4.5, speed),
-        -MAX_STEER_YAW_RAD,
-        MAX_STEER_YAW_RAD
-      );
+      const steerYaw = placement ? placement.steerYawRad : 0;
       if (Math.abs(steerYaw) > 0.0005) {
         // Positive laneVelMps moves toward road-right (-X), which is negative rotation around +Y
         this.tmpYawQuat.setFromAxisAngle(UP_Y, -steerYaw);
@@ -1533,6 +1513,7 @@ export class PelotonRenderer3D {
       this.textures[i].dispose();
     }
     this.riderStateMap.clear();
+    this.packPositioning.reset();
   }
 
   /**
