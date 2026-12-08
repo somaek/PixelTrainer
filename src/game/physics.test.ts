@@ -322,19 +322,19 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
 
   const pState = groups[0].pacelineState;
   assert.ok(pState, 'Paceline state should be created');
-  assert.equal(pState.pullDuration, 30.0, 'Small breakaway (3 riders) must have 30.0s pull duration');
+  assert.equal(pState.pullDuration, 18.0, 'Small breakaway (3 riders) must have 18.0s crisp pull duration');
   assert.equal(pState.activePullerId, 'r1', 'Rider 1 on the front should be first puller');
   assert.equal(rider1.pacelinePhase, 'pulling');
   assert.equal(rider2.pacelinePhase, 'following');
   assert.equal(rider3.pacelinePhase, 'following');
 
-  // Step 15 seconds into the pull (midway through 30s pull)
-  updateGroupPacelines(groups, riders, 15.0);
+  // Step 10 seconds into the pull (midway through 18s pull)
+  updateGroupPacelines(groups, riders, 10.0);
   assert.equal(pState.activePullerId, 'r1');
   assert.equal(rider1.pacelinePhase, 'pulling');
 
-  // Step past 30.0s pull duration (total 31s) -> Hand-off triggered!
-  updateGroupPacelines(groups, riders, 16.0);
+  // Step past 18.0s pull duration (total 19s) -> Hand-off triggered!
+  updateGroupPacelines(groups, riders, 9.0);
   assert.equal(pState.activePullerId, 'r2', 'Next rider in line takes the front');
   assert.equal(rider1.pacelinePhase, 'rotating-off', 'Rider 1 is rotating off');
   assert.equal(rider1.pacelineLaneTarget, 0.70, 'Rider 1 swings out to road shoulder');
@@ -1041,28 +1041,28 @@ test('second in line takes pull when front rider swings off; Sit-In takes 5s pul
   const pState = groups[0].pacelineState;
   assert.ok(pState, 'Paceline must exist');
   assert.equal(pState.activePullerId, 'r1', 'R1 is on the front');
-  assert.equal(pState.pullDuration, 30.0, 'R1 in Rotate & Pull takes 30s standard pull');
+  assert.equal(pState.pullDuration, 18.0, 'R1 in Rotate & Pull takes 18s standard pull in 3-rider group');
 
-  // Fast forward past 30s: R1 completes pull and swings off!
-  updateGroupPacelines(groups, riders, 31.0);
+  // Fast forward past 18s: R1 completes pull and swings off!
+  updateGroupPacelines(groups, riders, 19.0);
 
   assert.equal(r1.pacelinePhase, 'rotating-off', 'R1 swings off to road shoulder');
   assert.equal(pState.activePullerId, 'r2', 'R2 (who was second in line) takes the pull!');
   assert.equal(r2.pacelinePhase, 'pulling', 'R2 is now pulling');
-  assert.equal(pState.pullDuration, 5.0, 'R2 is in Sit In mode so takes a 5s courtesy pull!');
-  assert.equal(r2.recentSpeech, 'Taking 5s pull!');
+  assert.equal(pState.pullDuration, 3.0, 'R2 is in Sit In mode so takes a 3s token pull!');
+  assert.equal(r2.recentSpeech, 'Taking 3s token pull!');
 
-  // Check calculated watts for R2 doing courtesy pull
+  // Check calculated watts for R2 doing token pull
   const r2Watts = calculateTacticalWattage(r2 as RiderState, 'draft', riders, groups);
-  assert.equal(r2Watts.calculatedWatts, 300, 'R2 puts out 1.00 * CP during 5s courtesy pull');
-  assert.ok(r2Watts.statusText.includes('Courtesy Pull'));
+  assert.equal(r2Watts.calculatedWatts, 300, 'R2 puts out 1.00 * CP during 3s token pull');
+  assert.ok(r2Watts.statusText.includes('Token Pull'));
 
-  // Advance 5.5s: R2 completes 5s courtesy pull and swings off!
-  updateGroupPacelines(groups, riders, 5.5);
+  // Advance 3.5s: R2 completes 3s token pull and swings off!
+  updateGroupPacelines(groups, riders, 3.5);
 
-  assert.equal(r2.pacelinePhase, 'rotating-off', 'R2 swings off after 5s courtesy pull');
+  assert.equal(r2.pacelinePhase, 'rotating-off', 'R2 swings off after 3s token pull');
   assert.equal(pState.activePullerId, 'r3', 'R3 (was behind R2) now takes the pull!');
-  assert.equal(pState.pullDuration, 30.0, 'R3 in Rotate & Pull takes standard 30s pull');
+  assert.equal(pState.pullDuration, 18.0, 'R3 in Rotate & Pull takes standard 18s pull');
   assert.equal(r3.recentSpeech, 'Pulling front!');
 });
 

@@ -265,6 +265,8 @@ export interface RiderState {
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   rotatingTimer?: number; // Seconds spent rotating off before auto-slotting back in
   playerRotateOffTimer?: number; // 5.0s countdown when player rotates off into the bottom channel (auto on pull end or via [O])
+  rotateOffTargetRiderId?: string | null; // Target working wheel (or tail wheel) the rider is dropping back behind
+  rotateOffInitialGapMeters?: number; // Initial meters to drop back when rotate-off started for progress tracking
   breakawayCoopChoice?: BreakawayCoopChoice; // Explicit player cooperation stance ('pull' | 'sit-in') in 2–6 rider breakaways
   playerPullInZoneSeconds?: number; // Seconds spent inside target wattage zone during current pull
   playerPullTotalSeconds?: number; // Total seconds elapsed during current pull for in-zone mini-game score

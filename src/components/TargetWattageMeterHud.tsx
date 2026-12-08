@@ -228,13 +228,15 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
     };
   }, []);
 
-  if (!meter.visible) return null;
+  if (!meter.visible && !meter.pacelineStripVisible) return null;
 
   const isPulling = meter.mode === 'pull';
   const isUpNext = meter.mode === 'up-next';
   const isRotatingOff = meter.mode === 'rotating-off';
 
-  const outerBorderClass = isRotatingOff
+  const outerBorderClass = !meter.visible
+    ? 'border-[#2C3B59] bg-[#121824]/95'
+    : isRotatingOff
     ? 'border-[#00E5FF] bg-[#121824]/95'
     : isPulling
     ? meter.zoneStatus === 'in-zone'
@@ -246,7 +248,9 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
     ? 'border-amber-400/90 bg-[#121824]/92'
     : 'border-[#00E5FF]/90 bg-[#121824]/95';
 
-  const statusBadgeClass = isRotatingOff
+  const statusBadgeClass = !meter.visible
+    ? 'bg-[#1E293B] text-slate-200 border-[#3B4E72]'
+    : isRotatingOff
     ? 'bg-[#00E5FF] text-[#121824] border-cyan-200'
     : isPulling
     ? meter.zoneStatus === 'in-zone'
@@ -257,7 +261,9 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
     : 'bg-[#00E5FF] text-[#121824] border-cyan-200';
 
   const pullSecs = Math.max(0, Math.ceil(meter.remainingTurnSec));
-  const statusBadgeText = isRotatingOff
+  const statusBadgeText = !meter.visible
+    ? `🚴 PACELINE ROTATION · ${pullSecs}s`
+    : isRotatingOff
     ? `↩️ ROTATING OFF · ${meter.rotateOffRemainingSec.toFixed(1)}s`
     : isPulling
     ? `🚴 YOUR TURN TO PULL · ${pullSecs}s`
@@ -287,15 +293,97 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
   const shownLiveReal = Math.round(visual.liveRealWatts);
   const shownLivePro = Math.round(visual.liveProWatts);
 
+  const renderPacelineQueueStrip = () => {
+    if (!meter.pacelineStripVisible || meter.pacelineQueueStrip.length < 2) {
+      return null;
+    }
+
+    return (
+      <div
+        data-testid="hud-paceline-queue-strip"
+        className={`flex flex-col gap-1 ${
+          meter.visible ? 'mt-1 pt-1 border-t border-[#2C3B59]' : ''
+        }`}
+      >
+        <div className="flex items-center justify-between gap-1 text-[9.5px] uppercase tracking-wide tabular-nums">
+          <span className="text-slate-400 font-bold whitespace-nowrap">
+            TURN QUEUE ({meter.workingRidersCount} WORK
+            {meter.slackingRidersCount > 0 ? ` · ${meter.slackingRidersCount} SIT-IN` : ''})
+          </span>
+          {meter.slackingRidersCount > 0 && (
+            <span className="text-rose-300 font-bold whitespace-nowrap">
+              SLACKERS: 3s TOKEN PULL
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          {meter.pacelineQueueStrip.map((member) => {
+            const roleLabel =
+              member.roleTag === 'pulling'
+                ? 'PULL'
+                : member.roleTag === 'token-pull'
+                ? '3s TOKEN'
+                : member.roleTag === 'up-next'
+                ? 'NEXT'
+                : member.roleTag === 'slacking'
+                ? 'SIT-IN'
+                : member.roleTag === 'rotating-off'
+                ? 'ROT'
+                : 'WORK';
+
+            const chipClass =
+              member.roleTag === 'pulling'
+                ? 'border-[#FFD700] bg-[#FFD700]/20 text-[#FFD700]'
+                : member.roleTag === 'token-pull'
+                ? 'border-rose-400 bg-rose-950/80 text-rose-200'
+                : member.roleTag === 'up-next'
+                ? 'border-amber-400/90 bg-amber-950/60 text-amber-200'
+                : member.roleTag === 'slacking'
+                ? 'border-rose-500/80 bg-rose-950/60 text-rose-300'
+                : member.roleTag === 'rotating-off'
+                ? 'border-[#00E5FF]/80 bg-cyan-950/60 text-cyan-200'
+                : 'border-[#2C3B59] bg-[#0B101B] text-slate-200';
+
+            const playerHighlight = member.isPlayer ? 'ring-1 ring-white font-bold' : '';
+
+            return (
+              <div
+                key={member.riderId}
+                data-testid={`hud-paceline-slot-${member.queueOrder}`}
+                data-role-tag={member.roleTag}
+                className={`px-1 py-0.5 border text-[9.5px] leading-tight whitespace-nowrap tabular-nums flex items-center gap-1 ${chipClass} ${playerHighlight}`}
+              >
+                <span className="opacity-75">#{member.queueOrder}</span>
+                <span className="font-bold">
+                  {member.isPlayer ? 'YOU' : member.shortName}
+                </span>
+                <span className="text-[8.5px] px-0.5 bg-black/40 border border-current/30 uppercase">
+                  {roleLabel}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
       data-testid="hud-target-wattage-meter"
       data-turn-status={meter.mode}
       data-zone-status={meter.zoneStatus}
-      className={`pointer-events-auto w-[310px] sm:w-[345px] border-2 ${outerBorderClass} px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+      className={`pointer-events-auto w-[310px] sm:w-[355px] border-2 ${outerBorderClass} px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
     >
       {/* Top Row: Turn Status Badge + Queue Position + [O] Rotate Off Button */}
-      <div className="flex items-center justify-between gap-1 border-b border-[#2C3B59] pb-1 mb-1">
+      <div
+        className={`flex items-center justify-between gap-1 ${
+          meter.visible || meter.pacelineStripVisible
+            ? 'border-b border-[#2C3B59] pb-1 mb-1'
+            : ''
+        }`}
+      >
         <div className="flex items-center gap-1 min-w-0">
           <span
             data-testid="hud-pull-turn-badge"
@@ -319,7 +407,7 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
               title={
                 isRotatingOff
                   ? 'Press [O] to merge back into the paceline early'
-                  : 'Press [O] to rotate off into the bottom channel for 5 seconds'
+                  : 'Press [O] to rotate off and auto-slot behind the last working wheel'
               }
               className={`px-1.5 py-0.5 text-[10px] font-bold border uppercase cursor-pointer transition-colors whitespace-nowrap ${
                 isRotatingOff
@@ -333,8 +421,8 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
         </div>
       </div>
 
-      {/* Row 2: Target Scale Readout (Real Trainer Watts Primary · Pro Watts Secondary) */}
-      {!isRotatingOff ? (
+      {/* Row 2–4: Target Scale Readout & Track (when active turn / rotate-off meter is visible) */}
+      {meter.visible && !isRotatingOff ? (
         <>
           <div className="flex items-center justify-between gap-1.5 text-[10.5px] mb-1 tabular-nums">
             <div className="flex items-baseline gap-1 min-w-0">
@@ -442,13 +530,25 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
             )}
           </div>
         </>
-      ) : (
+      ) : meter.visible && isRotatingOff ? (
         <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between text-[10px] text-cyan-100 tabular-nums">
+            <span className="truncate font-bold">
+              {meter.rotateOffTargetName
+                ? `TARGET WHEEL: ${meter.rotateOffTargetName.toUpperCase()}${
+                    meter.rotateOffSlottingAheadOfSlackers ? ' (AHEAD OF SLACKERS)' : ''
+                  }`
+                : 'DROPPING IN BOTTOM CHANNEL'}
+            </span>
+            <span className="shrink-0 font-bold text-[#00E5FF]">
+              {meter.rotateOffProgressPct}%
+            </span>
+          </div>
           <div className="w-full h-2.5 bg-[#080C14] border border-[#2C3B59] overflow-hidden">
             <div
               className="h-full bg-[#00E5FF] transition-all duration-100"
               style={{
-                width: `${Math.min(100, Math.max(0, (meter.rotateOffRemainingSec / 5.0) * 100))}%`,
+                width: `${Math.min(100, Math.max(8, meter.rotateOffProgressPct))}%`,
               }}
             />
           </div>
@@ -459,7 +559,10 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
             {meter.subheadlineText}
           </div>
         </div>
-      )}
+      ) : null}
+
+      {/* Ordered Paceline Turn Queue & Slacker Visibility Strip */}
+      {renderPacelineQueueStrip()}
     </div>
   );
 };

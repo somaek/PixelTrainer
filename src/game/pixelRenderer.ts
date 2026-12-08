@@ -23,7 +23,7 @@ import {
 } from './track.ts';
 import { resolveCourseFeedStations } from './nutrition.ts';
 import { resolveRouteBanners, KOM_CATEGORY_LABELS, STAGE_RACE_JERSEY_META } from './stageRace.ts';
-import { drawCyclistV2 } from './cyclistRendererV2.ts';
+import { drawCyclistV2, resolveRiderOnRoadPacelineBadge } from './cyclistRendererV2.ts';
 import { drawCourseBuildings } from './buildingRenderer.ts';
 import { drawRoadsideCrowds } from './crowdRenderer.ts';
 import { drawFarTerrainRidges, selectDistantFarBands } from './farTerrainRenderer.ts';
@@ -1586,7 +1586,8 @@ export function renderRaceScene(renderCtx: RenderContext) {
       roadThickness,
       getRoadCenterY,
       rider,
-      rider.id === selectedRiderId
+      rider.id === selectedRiderId,
+      riders
     );
   }
 
@@ -5785,7 +5786,8 @@ function drawPixelCyclist(
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   rider: RiderState,
-  isSelected: boolean
+  isSelected: boolean,
+  allRiders?: RiderState[]
 ) {
   // Screen X position relative to camera
   const screenX = cameraX + (rider.distance - cameraDistance) * pixelsPerMeter;
@@ -5793,8 +5795,12 @@ function drawPixelCyclist(
   // Don't draw off-screen
   if (screenX < -100 || screenX > width + 100) return;
 
+  const pacelineBadge = resolveRiderOnRoadPacelineBadge(rider, allRiders);
+  const visualLaneOffset =
+    rider.laneOffset + (pacelineBadge?.isSlackerEchelon ? 0.12 : 0);
+
   const yCenter = getRoadCenterY(rider.distance);
-  const laneY = yCenter + rider.laneOffset * (roadThickness * 0.28);
+  const laneY = yCenter + visualLaneOffset * (roadThickness * 0.28);
   const deltaD = 0.5;
   const yAhead = getRoadCenterY(rider.distance + deltaD);
   const yBehind = getRoadCenterY(rider.distance - deltaD);
@@ -6087,19 +6093,19 @@ function drawPixelCyclist(
     ctx.textAlign = 'center';
     ctx.fillText(displayName, textCenterX, badgeY + 8);
 
-    // Paceline turn status for player
-    if (rider.pacelinePhase === 'pulling') {
-      ctx.fillStyle = '#ea580c';
-      ctx.fillRect(-22, headY - 43, 44, 9);
-      ctx.fillStyle = '#ffffff';
+    // Paceline turn & slacker status for player / selected rider
+    if (pacelineBadge) {
       ctx.font = 'bold 7px monospace';
-      ctx.fillText('🔥 PULLING', 0, headY - 36);
-    } else if (rider.pacelinePhase === 'rotating-off') {
-      ctx.fillStyle = '#7c2d12';
-      ctx.fillRect(-24, headY - 43, 48, 9);
-      ctx.fillStyle = '#fef08a';
-      ctx.font = 'bold 7px monospace';
-      ctx.fillText('↩️ ROTATING', 0, headY - 36);
+      const tagW = Math.max(44, ctx.measureText(pacelineBadge.label).width + 8);
+      ctx.fillStyle = pacelineBadge.bgColor;
+      ctx.fillRect(-tagW / 2, headY - 43, tagW, 9);
+      if (pacelineBadge.borderColor) {
+        ctx.strokeStyle = pacelineBadge.borderColor;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-tagW / 2, headY - 43, tagW, 9);
+      }
+      ctx.fillStyle = pacelineBadge.textColor;
+      ctx.fillText(pacelineBadge.label, 0, headY - 36);
     }
   } else {
     // Competitor Pro Rider Last Name Tag
@@ -6140,19 +6146,19 @@ function drawPixelCyclist(
     ctx.textAlign = 'center';
     ctx.fillText(lastName, textCenterX, badgeY + 7.5);
 
-    // Paceline indicator tag for AI riders (positioned above name badge)
-    if (rider.pacelinePhase === 'pulling') {
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(-14, headY - 31, 28, 8);
-      ctx.fillStyle = '#1e293b';
+    // Paceline indicator tag for AI riders (PULL, 3s TOKEN, ROTATE, or SIT-IN slacker tag)
+    if (pacelineBadge) {
       ctx.font = 'bold 6px monospace';
-      ctx.fillText('PULL', 0, headY - 25);
-    } else if (rider.pacelinePhase === 'rotating-off') {
-      ctx.fillStyle = '#ea580c';
-      ctx.fillRect(-16, headY - 31, 32, 8);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 6px monospace';
-      ctx.fillText('ROTATE', 0, headY - 25);
+      const tagW = Math.max(28, ctx.measureText(pacelineBadge.label).width + 6);
+      ctx.fillStyle = pacelineBadge.bgColor;
+      ctx.fillRect(-tagW / 2, headY - 31, tagW, 8);
+      if (pacelineBadge.borderColor) {
+        ctx.strokeStyle = pacelineBadge.borderColor;
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(-tagW / 2, headY - 31, tagW, 8);
+      }
+      ctx.fillStyle = pacelineBadge.textColor;
+      ctx.fillText(pacelineBadge.label, 0, headY - 25);
     }
   }
 

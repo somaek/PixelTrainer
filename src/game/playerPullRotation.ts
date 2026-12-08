@@ -20,10 +20,14 @@ import {
 import {
   PLAYER_FRONT_ROW_TOLERANCE_METERS,
   PLAYER_SECOND_WHEEL_MAX_GAP_METERS,
+  SLACKER_TOKEN_PULL_DURATION_SEC,
   calculateTacticalWattage,
+  findRotateOffSlotTargetRider,
   getGroupFrontRiderDistance,
+  getSmallGroupStandardPullDurationSec,
   isPlayerAtGroupFront,
   isPlayerPhysicallySecondWheel,
+  isRiderSitInSlacker,
 } from './drafting.ts';
 import {
   PowerSample,
@@ -43,6 +47,7 @@ export const PLAYER_ROTATE_OFF_DURATION_SEC = 5.0;
 export const PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE = 0.68;
 export const PLAYER_PULL_SWEET_SPOT_HALF_BAND_PCT = 0.06; // ±6% CP sweet spot window
 export const SMALL_BREAKAWAY_MAX_RIDERS = 6;
+export const SMALL_GROUP_PACELINE_STRIP_MAX_RIDERS = 8;
 export const TARGET_METER_LIVE_SMOOTH_WINDOW_SEC = 5.0;
 export const TARGET_METER_TARGET_TAU_SEC = 1.8;
 export const TARGET_METER_VISUAL_NEEDLE_TAU_SEC = 0.22;
@@ -57,10 +62,37 @@ export type PlayerRotationTurnState =
 
 export type TargetWattageZoneStatus = 'low' | 'in-zone' | 'high' | 'ease-off';
 
+export type PacelineQueueMemberRoleTag =
+  | 'pulling'
+  | 'token-pull'
+  | 'up-next'
+  | 'working'
+  | 'slacking'
+  | 'rotating-off';
+
+export interface PacelineQueueMemberSummary {
+  riderId: string;
+  shortName: string;
+  bib: number;
+  isPlayer: boolean;
+  isUserTeam: boolean;
+  queueOrder: number;
+  roleTag: PacelineQueueMemberRoleTag;
+  pullDurationSec?: number;
+}
+
 export type PlayerPullMeterState = PlayerTargetWattageMeterState;
 
 export interface PlayerTargetWattageMeterState {
   visible: boolean;
+  /** True when the ordered paceline turn/slacker strip should display (2-8 rider groups or when meter is visible) */
+  pacelineStripVisible: boolean;
+  pacelineQueueStrip: PacelineQueueMemberSummary[];
+  workingRidersCount: number;
+  slackingRidersCount: number;
+  rotateOffTargetName: string | null;
+  rotateOffSlottingAheadOfSlackers: boolean;
+  rotateOffProgressPct: number;
   mode: 'pull' | 'up-next' | 'rotating-off' | 'ds-order' | 'following';
   turnState: PlayerRotationTurnState;
   queuePosition: number | null;
@@ -135,9 +167,9 @@ export function proWattsToRealWatts(
 /**
  * Triggers or cancels a 5-second player rotation off into the bottom channel (`[O]` shortcut or HUD button).
  * - If the player is not currently rotating off:
- *   Steers the player into the bottom channel (`pacelineLaneTarget = +0.68`) for 5.0 seconds
- *   without clamping their speed (requiring the player to ease the pedals to let the line roll past),
- *   and immediately hands `activePullerId` to the next in-line rider in the group.
+ *   Steers the player into the bottom channel (`pacelineLaneTarget = +0.68`) for 5.0 seconds,
+ *   identifies the last working wheel ahead of any sit-in slackers, and immediately hands
+ *   `activePullerId` to the next in-line rider in the group.
  * - If the player is already rotating off in the 5s window:
  *   Cancels the remaining rotate-off timer early and merges back to the main line (`0.0`).
  */
@@ -160,6 +192,8 @@ export function triggerPlayerRotateOff(params: {
   ) {
     player.playerRotateOffTimer = 0;
     player.rotatingTimer = 0;
+    player.rotateOffTargetRiderId = null;
+    player.rotateOffInitialGapMeters = 0;
     player.pacelinePhase = groupRiders.length < 2 ? 'solo' : 'following';
     player.pacelineLaneTarget = 0.0;
     player.recentSpeech = 'Slotting into line!';
@@ -174,6 +208,8 @@ export function triggerPlayerRotateOff(params: {
   if (groupRiders.length < 2) {
     player.playerRotateOffTimer = 0;
     player.rotatingTimer = 0;
+    player.rotateOffTargetRiderId = null;
+    player.rotateOffInitialGapMeters = 0;
     player.pacelinePhase = 'solo';
     player.pacelineLaneTarget = 0.0;
     return {
@@ -182,10 +218,17 @@ export function triggerPlayerRotateOff(params: {
     };
   }
 
+  const isGroupRide = isGroupRideRider(player);
+  const slotInfo = findRotateOffSlotTargetRider(player, groupRiders, isGroupRide);
+
   // Enter 5-second bottom-channel rotation
   player.pacelinePhase = 'rotating-off';
   player.playerRotateOffTimer = PLAYER_ROTATE_OFF_DURATION_SEC;
   player.rotatingTimer = 0;
+  player.rotateOffTargetRiderId = slotInfo.targetRider?.id ?? null;
+  player.rotateOffInitialGapMeters = slotInfo.targetRider
+    ? Math.max(1.5, player.distance - (slotInfo.targetRider.distance - 1.5))
+    : 0;
   player.playerPullInZoneSeconds = 0;
   player.playerPullTotalSeconds = 0;
   player.pacelineLaneTarget = PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE;
@@ -205,27 +248,52 @@ export function triggerPlayerRotateOff(params: {
       const nextPuller = candidates[0];
       pState.activePullerId = nextPuller.id;
       pState.phaseTimer = 0;
-      if (isGroupRideRider(player)) {
+      if (isGroupRide) {
         pState.pullDuration = clampGroupRidePullDuration(
           groupRidePullDurationSec ?? GROUP_RIDE_PULL_DURATION_SEC
         );
+      } else if (groupRiders.length <= SMALL_GROUP_PACELINE_STRIP_MAX_RIDERS) {
+        const nextIsSlacker = isRiderSitInSlacker(nextPuller, false);
+        const allSitIn = groupRiders.every((gr) => isRiderSitInSlacker(gr, false));
+        pState.pullDuration = allSitIn
+          ? 30.0
+          : nextIsSlacker
+          ? SLACKER_TOKEN_PULL_DURATION_SEC
+          : getSmallGroupStandardPullDurationSec(groupRiders.length);
       }
       nextPuller.pacelinePhase = 'pulling';
       nextPuller.pacelineLaneTarget = 0.0;
       nextPullerLabel = ` — ${getShortRiderName(nextPuller.name)} takes the front`;
     }
 
-    // Move player to the dropping tail of the queue
+    // Slot player behind working riders (ahead of sit-in slackers) when working, or at the tail
     const inLineIds = candidates.map((r) => r.id);
     const otherDroppingIds = pState.queue.filter(
       (id) => id !== player.id && !inLineIds.includes(id)
     );
-    pState.queue = [...inLineIds, ...otherDroppingIds, player.id];
+    if (slotInfo.isBehindWorkingRotation && !slotInfo.isSitIn && slotInfo.targetRider) {
+      const targetIdx = inLineIds.indexOf(slotInfo.targetRider.id);
+      if (targetIdx >= 0) {
+        const reordered = [...inLineIds];
+        reordered.splice(targetIdx + 1, 0, player.id);
+        pState.queue = [...reordered, ...otherDroppingIds];
+      } else {
+        pState.queue = [...inLineIds, ...otherDroppingIds, player.id];
+      }
+    } else {
+      pState.queue = [...inLineIds, ...otherDroppingIds, player.id];
+    }
   }
+
+  const targetWheelNote = slotInfo.targetRider
+    ? ` behind ${getShortRiderName(slotInfo.targetRider.name)}${
+        slotInfo.isBehindWorkingRotation ? ' (ahead of slackers)' : ''
+      }`
+    : '';
 
   return {
     rotatedOff: true,
-    message: `↩️ Rotating off into bottom channel for 5s${nextPullerLabel}. Ease pedals to let the line through!`,
+    message: `↩️ Rotating off into bottom channel${targetWheelNote}${nextPullerLabel}.`,
   };
 }
 
@@ -314,6 +382,13 @@ export function evaluatePlayerPullAndMeterState(params: {
 
   const emptyState: PlayerTargetWattageMeterState = {
     visible: false,
+    pacelineStripVisible: false,
+    pacelineQueueStrip: [],
+    workingRidersCount: 0,
+    slackingRidersCount: 0,
+    rotateOffTargetName: null,
+    rotateOffSlottingAheadOfSlackers: false,
+    rotateOffProgressPct: 0,
     mode: 'following',
     turnState: 'following',
     queuePosition: null,
@@ -433,10 +508,13 @@ export function evaluatePlayerPullAndMeterState(params: {
     : null;
   const queueTotal = Math.max(groupRiders.length, orderedTurnIds.length);
 
+  const isGroupRide = isGroupRideRider(player);
   const totalTurnSec = pState
-    ? Math.max(5, pState.pullDuration)
-    : isGroupRideRider(player)
+    ? Math.max(3, pState.pullDuration)
+    : isGroupRide
     ? clampGroupRidePullDuration(groupRidePullDurationSec)
+    : groupRiders.length <= SMALL_GROUP_PACELINE_STRIP_MAX_RIDERS
+    ? getSmallGroupStandardPullDurationSec(groupRiders.length)
     : 30;
   const remainingTurnSec = pState
     ? Math.max(0, totalTurnSec - pState.phaseTimer)
@@ -463,7 +541,6 @@ export function evaluatePlayerPullAndMeterState(params: {
 
   const canRotateOffNow = groupRiders.length >= 2 || isRotatingOff;
 
-  const isGroupRide = isGroupRideRider(player);
   const isManualRotateOff =
     player.pacelinePhase === 'rotating-off' && (player.playerRotateOffTimer ?? 0) > 0;
   const isDomestiqueInTeamRace =
@@ -558,6 +635,111 @@ export function evaluatePlayerPullAndMeterState(params: {
     mode === 'up-next' ||
     mode === 'rotating-off' ||
     mode === 'ds-order';
+
+  // Build ordered paceline turn & slacker queue strip for 2-8 rider groups (or active front trains)
+  const isSmallOrMediumGroup =
+    !isNeutralized &&
+    groupRiders.length >= 2 &&
+    groupRiders.length <= SMALL_GROUP_PACELINE_STRIP_MAX_RIDERS;
+  const allSitInGroup =
+    !isGroupRide && groupRiders.every((gr) => isRiderSitInSlacker(gr, false));
+  const standardGroupTurnSec = isGroupRide
+    ? clampGroupRidePullDuration(groupRidePullDurationSec)
+    : allSitInGroup
+    ? 30
+    : getSmallGroupStandardPullDurationSec(groupRiders.length);
+
+  const orderedStripRiders: RiderState[] = [];
+  const seenStripIds = new Set<string>();
+  for (const id of orderedTurnIds) {
+    const r = groupRiders.find((gr) => gr.id === id);
+    if (r && !seenStripIds.has(r.id)) {
+      orderedStripRiders.push(r);
+      seenStripIds.add(r.id);
+    }
+  }
+  for (const r of physicalSortedInLine) {
+    if (!seenStripIds.has(r.id)) {
+      orderedStripRiders.push(r);
+      seenStripIds.add(r.id);
+    }
+  }
+  const droppingGroupRiders = groupRiders
+    .filter((r) => r.pacelinePhase === 'rotating-off' && !seenStripIds.has(r.id))
+    .sort((a, b) => b.distance - a.distance);
+  for (const r of droppingGroupRiders) {
+    orderedStripRiders.push(r);
+    seenStripIds.add(r.id);
+  }
+
+  let workingRidersCount = 0;
+  let slackingRidersCount = 0;
+  for (const r of groupRiders) {
+    if (isRiderSitInSlacker(r, isGroupRide) && !allSitInGroup) {
+      slackingRidersCount++;
+    } else {
+      workingRidersCount++;
+    }
+  }
+
+  const pacelineQueueStrip: PacelineQueueMemberSummary[] = orderedStripRiders
+    .slice(0, SMALL_GROUP_PACELINE_STRIP_MAX_RIDERS)
+    .map((r, idx) => {
+      const riderSlacking = isRiderSitInSlacker(r, isGroupRide) && !allSitInGroup;
+      let roleTag: PacelineQueueMemberRoleTag = 'working';
+      if (r.pacelinePhase === 'rotating-off') {
+        roleTag = 'rotating-off';
+      } else if (idx === 0 || r.id === activePullerId) {
+        roleTag = riderSlacking ? 'token-pull' : 'pulling';
+      } else if (idx === 1 || r.id === nextPullerId) {
+        roleTag = 'up-next';
+      } else if (riderSlacking) {
+        roleTag = 'slacking';
+      } else {
+        roleTag = 'working';
+      }
+      return {
+        riderId: r.id,
+        shortName: getShortRiderName(r.name),
+        bib: r.bib ?? idx + 1,
+        isPlayer: Boolean(r.isPlayer),
+        isUserTeam: Boolean(r.isUserTeam),
+        queueOrder: idx + 1,
+        roleTag,
+        pullDurationSec: riderSlacking
+          ? SLACKER_TOKEN_PULL_DURATION_SEC
+          : Math.round(standardGroupTurnSec),
+      };
+    });
+
+  const pacelineStripVisible =
+    !isNeutralized &&
+    pacelineQueueStrip.length >= 2 &&
+    (isSmallOrMediumGroup || visible);
+
+  // Resolve rotate-off target wheel & progress percentage
+  const rotateOffSlotInfo = findRotateOffSlotTargetRider(player, groupRiders, isGroupRide);
+  const rotateOffTargetName = rotateOffSlotInfo.targetRider
+    ? getShortRiderName(rotateOffSlotInfo.targetRider.name)
+    : null;
+  const rotateOffSlottingAheadOfSlackers =
+    rotateOffSlotInfo.isBehindWorkingRotation && !rotateOffSlotInfo.isSitIn;
+  let rotateOffProgressPct = 0;
+  if (isRotatingOff) {
+    const remGap = rotateOffSlotInfo.targetRider
+      ? Math.max(0, player.distance - (rotateOffSlotInfo.targetRider.distance - 1.5))
+      : 0;
+    const initGap = Math.max(1.5, player.rotateOffInitialGapMeters || remGap + 1.5);
+    const distPct = rotateOffSlotInfo.targetRider
+      ? Math.round((1 - Math.min(1, remGap / initGap)) * 100)
+      : 0;
+    const timePct = Math.round(
+      ((PLAYER_ROTATE_OFF_DURATION_SEC - rotateOffRemainingSec) /
+        PLAYER_ROTATE_OFF_DURATION_SEC) *
+        100
+    );
+    rotateOffProgressPct = Math.max(0, Math.min(100, Math.max(distPct, timePct)));
+  }
 
   // Target wattage calculation
   let targetProWatts = 0;
@@ -677,12 +859,15 @@ export function evaluatePlayerPullAndMeterState(params: {
   if (mode === 'rotating-off') {
     const secsText = rotateOffRemainingSec.toFixed(1);
     headlineText = `↩️ ROTATING OFF (BOTTOM CHANNEL) · ${secsText}s`;
-    subheadlineText = `Ease pedals (<${maxRealWatts}W You / <${maxProWatts}W Pro) so ${
-      activePullerName || 'the paceline'
-    } rolls through · [O] Merge Now`;
+    const slotTargetDesc = rotateOffTargetName
+      ? `Slotting onto ${rotateOffTargetName}'s wheel${
+          rotateOffSlottingAheadOfSlackers ? ' (ahead of slackers)' : ''
+        }`
+      : `Letting ${activePullerName || 'the paceline'} roll through`;
+    subheadlineText = `${slotTargetDesc} · Ease pedals (<${maxRealWatts}W You / <${maxProWatts}W Pro) · [O] Merge Now`;
     actionPromptText =
       zoneStatus === 'in-zone'
-        ? 'DROPPING BACK CLEANLY ✓'
+        ? `SLOTTING ${rotateOffProgressPct}% ✓`
         : `EASE PEDALS (-${deltaRealWatts}W) ◀`;
   } else if (mode === 'pull') {
     const secsLeft = Math.ceil(remainingTurnSec);
@@ -719,6 +904,13 @@ export function evaluatePlayerPullAndMeterState(params: {
 
   return {
     visible,
+    pacelineStripVisible,
+    pacelineQueueStrip,
+    workingRidersCount,
+    slackingRidersCount,
+    rotateOffTargetName,
+    rotateOffSlottingAheadOfSlackers,
+    rotateOffProgressPct,
     mode,
     turnState,
     queuePosition,
