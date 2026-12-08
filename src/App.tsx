@@ -541,6 +541,7 @@ export default function App() {
   const use3DRendererRef = useRef<boolean>(false);
   const [render3DStylePreset, setRender3DStylePreset] = useState<Render3DStylePreset>('gamecube');
   const render3DStylePresetRef = useRef<Render3DStylePreset>('gamecube');
+  const use3DSatelliteTerrainRef = useRef<boolean>(true);
   const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
   const spriteModeToastTimerRef = useRef<number | null>(null);
@@ -4361,6 +4362,18 @@ export default function App() {
           return next;
         });
       } else if (
+        e.code === 'KeyT' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        use3DRendererRef.current
+      ) {
+        e.preventDefault();
+        const next = !use3DSatelliteTerrainRef.current;
+        use3DSatelliteTerrainRef.current = next;
+        threeRendererRef.current?.setSatelliteOverlayEnabled(next);
+        showCornerToast(next ? 'Terrain: Satellite' : 'Terrain: Vertex Colors', 2200);
+      } else if (
         e.code === 'KeyG' &&
         gameState === 'playing'
       ) {
@@ -5884,6 +5897,7 @@ export default function App() {
           renderer3D.resize(parent.clientWidth, parent.clientHeight);
         }
         renderer3D.setStylePreset(render3DStylePresetRef.current);
+        renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
         const liveRoute = getActiveRoute();
         renderer3D.setCourse(liveRoute, liveRoute.theme);
         setIs3DRendererReady(true);

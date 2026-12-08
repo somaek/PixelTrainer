@@ -19,7 +19,7 @@ export const FAR_VISTA_PAD_M = 12000;
 export const FAR_VISTA_BASE_STEP_M = 260;
 const FAR_VISTA_MAX_DIM = 210;
 
-const TILE_SIZE = 256;
+export const TILE_SIZE = 256;
 const TILE_FETCH_TIMEOUT_MS = 8000;
 const MAX_CONCURRENT_TILES = 10;
 const MAX_Z12_TILES_BEFORE_Z11_FALLBACK = 96;
@@ -100,7 +100,7 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-function latLonToTilePixel(
+export function latLonToTilePixel(
   lat: number,
   lon: number,
   zoom: number
@@ -122,9 +122,36 @@ function terrariumUrl(z: number, x: number, y: number): string {
   return `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
 }
 
-function esriSatelliteUrl(z: number, x: number, y: number): string {
+export function esriSatelliteUrl(z: number, x: number, y: number): string {
   // Note Esri URL uses {z}/{y}/{x} order
   return `https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+}
+
+export function sampleRgbBilinear(
+  data: Uint8ClampedArray,
+  px: number,
+  py: number,
+  out: [number, number, number]
+): void {
+  const x0 = Math.floor(px);
+  const y0 = Math.floor(py);
+  const x1 = Math.min(TILE_SIZE - 1, x0 + 1);
+  const y1 = Math.min(TILE_SIZE - 1, y0 + 1);
+  const fx = px - x0;
+  const fy = py - y0;
+  const w00 = (1 - fx) * (1 - fy);
+  const w10 = fx * (1 - fy);
+  const w01 = (1 - fx) * fy;
+  const w11 = fx * fy;
+
+  const i00 = (y0 * TILE_SIZE + x0) * 4;
+  const i10 = (y0 * TILE_SIZE + x1) * 4;
+  const i01 = (y1 * TILE_SIZE + x0) * 4;
+  const i11 = (y1 * TILE_SIZE + x1) * 4;
+
+  out[0] = data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11;
+  out[1] = data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11;
+  out[2] = data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11;
 }
 
 function decodeTerrariumPixel(data: Uint8ClampedArray, idx: number): number {
@@ -213,9 +240,14 @@ function fetchTilePixels(url: string): Promise<Uint8ClampedArray | null> {
 /**
  * Per-run deduplicated tile fetcher with bounded concurrency.
  */
-class TileFetchPool {
+export class TileFetchPool {
   private readonly cache = new Map<string, Uint8ClampedArray | null>();
   private readonly inflight = new Map<string, Promise<Uint8ClampedArray | null>>();
+  private readonly maxConcurrent: number;
+
+  constructor(maxConcurrent = MAX_CONCURRENT_TILES) {
+    this.maxConcurrent = Math.max(1, maxConcurrent);
+  }
 
   public async fetchAll(
     requests: Array<{ key: string; url: string }>,
@@ -232,7 +264,7 @@ class TileFetchPool {
     if (unique.length === 0) return;
 
     let cursor = 0;
-    const workerCount = Math.min(MAX_CONCURRENT_TILES, unique.length);
+    const workerCount = Math.min(this.maxConcurrent, unique.length);
     const workers: Array<Promise<void>> = [];
 
     for (let w = 0; w < workerCount; w++) {
@@ -257,6 +289,10 @@ class TileFetchPool {
     }
 
     await Promise.all(workers);
+  }
+
+  public has(key: string): boolean {
+    return this.cache.has(key);
   }
 
   public get(key: string): Uint8ClampedArray | null {

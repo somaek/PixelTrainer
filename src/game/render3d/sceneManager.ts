@@ -34,18 +34,28 @@ const BASE_CHASE_DISTANCE_M = 9.5;
 const BASE_CHASE_HEIGHT_M = 3.6;
 const BASE_LOOKAHEAD_M = 22.0;
 
-function createSkyDomeTexture(topHex: string, midHex: string | undefined, bottomHex: string): THREE.CanvasTexture {
+function createSkyDomeTexture(
+  topHex: string,
+  midHex: string | undefined,
+  horizonHex: string
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 4;
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
+  const resolvedMid = midHex || topHex;
+
+  // Blend an upper-horizon transition stop so the visible sky band right above the mountains stays biome-tinted
+  const midColor = new THREE.Color(resolvedMid);
+  const horColor = new THREE.Color(horizonHex);
+  const upperHorColor = midColor.clone().lerp(horColor, 0.55);
+
   const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
   grad.addColorStop(0.0, topHex);
-  if (midHex) {
-    grad.addColorStop(0.32, midHex);
-  }
-  grad.addColorStop(0.50, bottomHex);
-  grad.addColorStop(1.0, bottomHex);
+  grad.addColorStop(0.26, resolvedMid);
+  grad.addColorStop(0.43, `#${upperHorColor.getHexString()}`);
+  grad.addColorStop(0.50, horizonHex);
+  grad.addColorStop(1.0, horizonHex);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -60,7 +70,7 @@ function createSkyDomeTexture(topHex: string, midHex: string | undefined, bottom
 /**
  * Imperative Three.js 3D renderer with retro N64 / GameCube style presets,
  * broadcast chase camera damping, articulated low-poly 3D peloton cyclists,
- * and two-tier real-world / synthetic DEM 3D vistas.
+ * and two-tier real-world / synthetic DEM 3D vistas with stylized satellite overlay.
  */
 export class ThreeSceneRenderer {
   private canvas: HTMLCanvasElement | null = null;
@@ -88,6 +98,7 @@ export class ThreeSceneRenderer {
   private activeThemeKey: string | null = null;
 
   private stylePreset: Render3DStylePreset = 'gamecube';
+  private satelliteOverlayEnabled = true;
   private cssWidth = 960;
   private cssHeight = 540;
   private disposed = false;
@@ -109,7 +120,9 @@ export class ThreeSceneRenderer {
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpTargetCamPos = new THREE.Vector3();
   private readonly tmpTargetLook = new THREE.Vector3();
-  private readonly horizonColor = new THREE.Color('#dff2fb');
+  private readonly horizonColor = new THREE.Color('#c2e3f5');
+  private readonly tmpColorA = new THREE.Color();
+  private readonly tmpColorB = new THREE.Color();
 
   constructor() {
     this.scene = new THREE.Scene();
@@ -121,12 +134,12 @@ export class ThreeSceneRenderer {
     // Expansive 16 km frustum to reveal sweeping 12 km mountain panoramas
     this.camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.5, 16000);
 
-    // Classic bright GameCube / N64 outdoor lighting
-    this.hemiLight = new THREE.HemisphereLight('#b9e4ff', '#4b7a47', 0.90);
+    // Bright GameCube / N64 outdoor lighting so shaded hillsides retain rich color
+    this.hemiLight = new THREE.HemisphereLight('#b9e4ff', '#658a62', 1.06);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff6e0', 1.42);
-    this.sunLight.position.set(1600, 2600, 1100);
+    this.sunLight = new THREE.DirectionalLight('#fff6e0', 1.52);
+    this.sunLight.position.set(1800, 2400, 1300);
     this.scene.add(this.sunLight);
 
     // Sky dome gradient shell (follows camera XZ, horizon blends seamlessly with Fog)
@@ -197,6 +210,20 @@ export class ThreeSceneRenderer {
     return this.stylePreset;
   }
 
+  public getSatelliteOverlayEnabled(): boolean {
+    return this.satelliteOverlayEnabled;
+  }
+
+  public setSatelliteOverlayEnabled(enabled: boolean): void {
+    this.satelliteOverlayEnabled = enabled;
+    if (this.terrain) {
+      this.terrain.setSatelliteOverlayEnabled(enabled);
+    }
+    if (this.hasCameraInit && this.renderer && !this.disposed) {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
   public getTerrain(): Terrain3D | null {
     return this.terrain;
   }
@@ -247,9 +274,22 @@ export class ThreeSceneRenderer {
     const buildToken = ++this.terrainBuildToken;
     const nextTerrain = new Terrain3D();
     const isCancelled = () => this.disposed || this.terrainBuildToken !== buildToken;
+    const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
 
     void nextTerrain
-      .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled)
+      .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled, {
+        satelliteOverlayEnabled: this.satelliteOverlayEnabled,
+        maxAnisotropy: maxAniso,
+        initialCameraPos: this.hasCameraInit ? this.camera.position : null,
+        onTextureUpdated: () => {
+          if (isCancelled() || !this.hasCameraInit || !this.renderer) return;
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          // Trigger an immediate refresh when paused (avoid duplicate renders during active 60fps loop)
+          if (nowMs - this.lastRenderTimeMs > 48) {
+            this.renderer.render(this.scene, this.camera);
+          }
+        },
+      })
       .then((ok) => {
         if (!ok || isCancelled()) {
           nextTerrain.dispose();
@@ -260,7 +300,9 @@ export class ThreeSceneRenderer {
           this.terrain.dispose();
         }
         this.terrain = nextTerrain;
-        this.terrain.setStylePreset(this.stylePreset);
+        const liveMaxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+        this.terrain.setStylePreset(this.stylePreset, liveMaxAniso);
+        this.terrain.setSatelliteOverlayEnabled(this.satelliteOverlayEnabled);
         this.scene.add(this.terrain.root);
         this.terrainReady = true;
 
@@ -357,21 +399,29 @@ export class ThreeSceneRenderer {
     const scenery = resolveCourseSceneryConfig(course, theme ?? course.theme);
     const preset = scenery.preset;
 
-    this.horizonColor.set(preset.skyBottomColor || '#dff2fb');
+    const skyTopHex = preset.skyTopColor || '#3b82f6';
+    const skyMidHex = preset.skyMidColor;
+    const skyBottomHex = preset.skyBottomColor || '#dff2fb';
+
+    // Blend pale skyBottomColor ~28% toward skyMid/skyTop so horizon & fog match the active biome sky rather than stark white
+    this.tmpColorA.set(skyBottomHex);
+    this.tmpColorB.set(skyMidHex || skyTopHex);
+    this.horizonColor.copy(this.tmpColorA).lerp(this.tmpColorB, skyMidHex ? 0.30 : 0.22);
+    const horizonHex = `#${this.horizonColor.getHexString()}`;
+
     this.scene.background = this.horizonColor.clone();
     this.fog.color.copy(this.horizonColor);
 
-    this.hemiLight.color.set(preset.skyTopColor || '#8ecae6');
-    this.hemiLight.groundColor.set(preset.landColor || '#4b7a47');
+    this.hemiLight.color.set(skyMidHex || skyTopHex);
+    // Lift ground bounce slightly toward warm neutral so shaded hillsides retain rich color
+    this.tmpColorA.set(preset.landColor || '#5c8454');
+    this.tmpColorB.set('#96a88e');
+    this.hemiLight.groundColor.copy(this.tmpColorA).lerp(this.tmpColorB, 0.28);
 
     if (this.skyDomeTex) {
       this.skyDomeTex.dispose();
     }
-    this.skyDomeTex = createSkyDomeTexture(
-      preset.skyTopColor || '#3b82f6',
-      preset.skyMidColor,
-      preset.skyBottomColor || '#dff2fb'
-    );
+    this.skyDomeTex = createSkyDomeTexture(skyTopHex, skyMidHex, horizonHex);
     this.skyDomeMat.map = this.skyDomeTex;
     this.skyDomeMat.needsUpdate = true;
   }
@@ -383,12 +433,12 @@ export class ThreeSceneRenderer {
     this.fog.near = isN64 ? 450 : 1100;
     this.fog.far = isN64 ? 4800 : 11500;
 
-    // Brighter saturation & sunlight punch in GameCube mode
-    this.sunLight.intensity = isN64 ? 1.22 : 1.48;
-    this.hemiLight.intensity = isN64 ? 0.80 : 0.94;
+    // Brighter saturation & sunlight punch in GameCube mode while keeping shaded slopes rich
+    this.sunLight.intensity = isN64 ? 1.30 : 1.52;
+    this.hemiLight.intensity = isN64 ? 0.94 : 1.06;
 
     if (this.renderer) {
-      this.renderer.toneMappingExposure = isN64 ? 1.0 : 1.12;
+      this.renderer.toneMappingExposure = isN64 ? 1.02 : 1.12;
     }
 
     if (this.canvas) {
@@ -401,7 +451,7 @@ export class ThreeSceneRenderer {
     }
     this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
     if (this.terrain) {
-      this.terrain.setStylePreset(this.stylePreset);
+      this.terrain.setStylePreset(this.stylePreset, maxAniso);
     }
 
     this.applyResolution();

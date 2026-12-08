@@ -112,6 +112,50 @@ test('Terrain3D builds two-tier synthetic terrain with road-bed carving and O(1)
   // Near-corridor chunks + far vista should be mounted under terrain.root
   assert.ok(terrain.root.children.length >= 2);
 
+  // Verify linear [0..1] UV orientation on both Tier 1 near chunks and Tier 2 far vista
+  let checkedNear = 0;
+  let checkedFar = 0;
+  for (const child of terrain.root.children) {
+    if (!(child instanceof THREE.Mesh)) continue;
+    const geom = child.geometry as THREE.BufferGeometry;
+    const pos = geom.getAttribute('position');
+    const uv = geom.getAttribute('uv');
+    assert.ok(uv !== undefined, `${child.name} must define a uv attribute`);
+    assert.equal(uv.count, pos.count);
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    const spanX = Math.max(1e-6, maxX - minX);
+    const spanZ = Math.max(1e-6, maxZ - minZ);
+    for (let i = 0; i < pos.count; i++) {
+      const expectedU = (pos.getX(i) - minX) / spanX;
+      // flipY=true canvas upload: v=1 at minZ (North/top), v=0 at maxZ (South/bottom)
+      const expectedV = 1 - (pos.getZ(i) - minZ) / spanZ;
+      assert.ok(Math.abs(uv.getX(i) - expectedU) < 1e-4, `${child.name} u mismatch at ${i}`);
+      assert.ok(Math.abs(uv.getY(i) - expectedV) < 1e-4, `${child.name} v mismatch at ${i}`);
+    }
+
+    // Synthetic / unloaded meshes stay cleanly on vertex colors with map=null
+    const mat = child.material as THREE.MeshLambertMaterial;
+    assert.equal(mat.map, null);
+    assert.equal(mat.vertexColors, true);
+
+    if (child.name.startsWith('terrain-near-')) checkedNear++;
+    if (child.name === 'terrain-far-vista') checkedFar++;
+  }
+  assert.ok(checkedNear >= 1, 'expected at least 1 Tier 1 near chunk');
+  assert.equal(checkedFar, 1, 'expected 1 Tier 2 far vista mesh');
+
   // Sample height right along the road centerline vs far ridge
   const f = createRoadFrame3D();
   spline.sampleRoadFrame(2000, 0, f);
@@ -126,8 +170,14 @@ test('Terrain3D builds two-tier synthetic terrain with road-bed carving and O(1)
   const cover = terrain.sampleTerrainCover(f.position.x + 300, f.position.z);
   assert.ok(['forest', 'meadow', 'farmland', 'rock', 'snow', 'water', 'arid'].includes(cover));
 
-  // Verify preset toggle & visibility culling & clean disposal
-  terrain.setStylePreset('gamecube');
+  // Verify live satellite overlay toggle, preset toggle, visibility culling & clean disposal
+  assert.equal(terrain.getSatelliteOverlayEnabled(), true);
+  terrain.setSatelliteOverlayEnabled(false);
+  assert.equal(terrain.getSatelliteOverlayEnabled(), false);
+  terrain.setSatelliteOverlayEnabled(true);
+  assert.equal(terrain.getSatelliteOverlayEnabled(), true);
+
+  terrain.setStylePreset('gamecube', 4);
   terrain.updateVisibility(new THREE.Vector3(f.position.x, f.position.y + 4, f.position.z));
   terrain.dispose();
   assert.equal(terrain.root.children.length, 0);
