@@ -12,6 +12,10 @@ import {
   type BuiltCourseMeshes,
   type Render3DStylePreset,
 } from './roadMeshBuilder.ts';
+import {
+  PELOTON_LANE_OFFSET_TO_METERS,
+  PelotonRenderer3D,
+} from './pelotonRenderer3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 
@@ -23,12 +27,10 @@ export interface Render3DFrameState {
   dtSeconds?: number;
 }
 
-const MAX_RIDER_INSTANCES = 240;
-const LANE_OFFSET_TO_METERS = 2.65;
 const N64_RENDER_SCALE = 0.55;
-const BASE_CHASE_DISTANCE_M = 11.0;
-const BASE_CHASE_HEIGHT_M = 4.2;
-const BASE_LOOKAHEAD_M = 28.0;
+const BASE_CHASE_DISTANCE_M = 9.5;
+const BASE_CHASE_HEIGHT_M = 3.6;
+const BASE_LOOKAHEAD_M = 22.0;
 
 function createSkyDomeTexture(topHex: string, midHex: string | undefined, bottomHex: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -53,47 +55,9 @@ function createSkyDomeTexture(topHex: string, midHex: string | undefined, bottom
   return tex;
 }
 
-function createBlobShadowTexture(): THREE.CanvasTexture {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2 - 2);
-  grad.addColorStop(0.0, 'rgba(8, 12, 18, 0.72)');
-  grad.addColorStop(0.55, 'rgba(8, 12, 18, 0.42)');
-  grad.addColorStop(1.0, 'rgba(8, 12, 18, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function resolveRiderMarkerColor(rider: RiderState, outColor: THREE.Color): void {
-  if (rider.activeJersey === 'gc') {
-    outColor.set('#facc15');
-    return;
-  }
-  if (rider.activeJersey === 'sprint') {
-    outColor.set('#16a34a');
-    return;
-  }
-  if (rider.activeJersey === 'kom') {
-    outColor.set('#ef4444');
-    return;
-  }
-  try {
-    outColor.set(rider.jerseyColor || '#38bdf8');
-  } catch {
-    outColor.set('#38bdf8');
-  }
-}
-
 /**
  * Imperative Three.js 3D renderer with retro N64 / GameCube style presets,
- * broadcast chase camera damping, and instanced peloton markers.
+ * broadcast chase camera damping, and articulated low-poly 3D peloton cyclists.
  */
 export class ThreeSceneRenderer {
   private canvas: HTMLCanvasElement | null = null;
@@ -110,18 +74,7 @@ export class ThreeSceneRenderer {
   private skyDomeMat: THREE.MeshBasicMaterial;
   private skyDomeTex: THREE.CanvasTexture | null = null;
 
-  private riderBodyGeom: THREE.CapsuleGeometry;
-  private riderBodyMat: THREE.MeshLambertMaterial;
-  private riderInstancedMesh: THREE.InstancedMesh;
-
-  private shadowGeom: THREE.PlaneGeometry;
-  private shadowTex: THREE.CanvasTexture;
-  private shadowMat: THREE.MeshBasicMaterial;
-  private shadowInstancedMesh: THREE.InstancedMesh;
-
-  private playerRingGeom: THREE.RingGeometry;
-  private playerRingMat: THREE.MeshBasicMaterial;
-  private playerRingMesh: THREE.Mesh;
+  private pelotonRenderer: PelotonRenderer3D;
 
   private courseSpline: CourseSpline3D | null = null;
   private courseMeshes: BuiltCourseMeshes | null = null;
@@ -138,28 +91,16 @@ export class ThreeSceneRenderer {
   private lastCameraDistM = 0;
   private lastRenderTimeMs = 0;
   private smoothedHeading = new THREE.Vector3(0, 0, -1);
-  private smoothedCamPos = new THREE.Vector3(0, 4.2, 11);
-  private smoothedLookTarget = new THREE.Vector3(0, 1.3, -28);
+  private smoothedCamPos = new THREE.Vector3(0, 3.6, 9.5);
+  private smoothedLookTarget = new THREE.Vector3(0, 1.1, -22);
 
   // Reusable scratch objects (zero per-frame heap allocations)
   private readonly tmpFrameA: RoadFrame3D = createRoadFrame3D();
   private readonly tmpFrameB: RoadFrame3D = createRoadFrame3D();
   private readonly tmpFrameBehind: RoadFrame3D = createRoadFrame3D();
-  private readonly tmpFrameRider: RoadFrame3D = createRoadFrame3D();
   private readonly tmpVecA = new THREE.Vector3();
-  private readonly tmpVecB = new THREE.Vector3();
-  private readonly tmpVecC = new THREE.Vector3();
   private readonly tmpTargetCamPos = new THREE.Vector3();
   private readonly tmpTargetLook = new THREE.Vector3();
-  private readonly tmpMat4 = new THREE.Matrix4();
-  private readonly tmpBasis = new THREE.Matrix4();
-  private readonly tmpScale = new THREE.Vector3();
-  private readonly tmpPos = new THREE.Vector3();
-  private readonly tmpQuat = new THREE.Quaternion();
-  private readonly tmpLeanQuat = new THREE.Quaternion();
-  private readonly tmpLeanAxis = new THREE.Vector3(0, 0, 1);
-  private readonly tmpLayFlat = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
-  private readonly tmpColor = new THREE.Color();
   private readonly horizonColor = new THREE.Color('#dff2fb');
 
   constructor() {
@@ -169,7 +110,7 @@ export class ThreeSceneRenderer {
     this.fog = new THREE.Fog(this.horizonColor.getHex(), 220, 900);
     this.scene.fog = this.fog;
 
-    this.camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.4, 1500);
+    this.camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.35, 1500);
 
     // Classic bright GameCube / N64 outdoor lighting
     this.hemiLight = new THREE.HemisphereLight('#b9e4ff', '#4b7a47', 0.88);
@@ -192,56 +133,9 @@ export class ThreeSceneRenderer {
     this.skyDomeMesh.renderOrder = -10;
     this.scene.add(this.skyDomeMesh);
 
-    // Step 1 Rider Placeholders: single InstancedMesh for color-coded low-poly capsule markers
-    this.riderBodyGeom = new THREE.CapsuleGeometry(0.28, 0.92, 3, 7);
-    this.riderBodyMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    this.riderInstancedMesh = new THREE.InstancedMesh(
-      this.riderBodyGeom,
-      this.riderBodyMat,
-      MAX_RIDER_INSTANCES
-    );
-    this.riderInstancedMesh.count = 0;
-    this.riderInstancedMesh.frustumCulled = false;
-    this.riderInstancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.scene.add(this.riderInstancedMesh);
-
-    // Instanced blob shadows flush on tarmac
-    this.shadowGeom = new THREE.PlaneGeometry(1.05, 1.85);
-    this.shadowTex = createBlobShadowTexture();
-    this.shadowMat = new THREE.MeshBasicMaterial({
-      map: this.shadowTex,
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    this.shadowInstancedMesh = new THREE.InstancedMesh(
-      this.shadowGeom,
-      this.shadowMat,
-      MAX_RIDER_INSTANCES
-    );
-    this.shadowInstancedMesh.count = 0;
-    this.shadowInstancedMesh.frustumCulled = false;
-    this.shadowInstancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.scene.add(this.shadowInstancedMesh);
-
-    // Highlight ring beneath active/player rider for immediate visual tracking in peloton
-    this.playerRingGeom = new THREE.RingGeometry(0.58, 0.84, 16);
-    this.playerRingMat = new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    this.playerRingMesh = new THREE.Mesh(this.playerRingGeom, this.playerRingMat);
-    this.playerRingMesh.visible = false;
-    this.playerRingMesh.frustumCulled = false;
-    this.scene.add(this.playerRingMesh);
+    // Step 2: Articulated low-poly InstancedMesh 3D cyclists
+    this.pelotonRenderer = new PelotonRenderer3D();
+    this.scene.add(this.pelotonRenderer.root);
   }
 
   public mount(canvas: HTMLCanvasElement): void {
@@ -339,7 +233,12 @@ export class ThreeSceneRenderer {
 
     this.updateCamera(frameState, dt);
     this.updateGroundAndSky(frameState.cameraDistanceMeters);
-    this.updateRiders(frameState.riders, frameState.selectedRiderId);
+    this.pelotonRenderer.update(
+      frameState.riders,
+      this.courseSpline,
+      frameState.selectedRiderId,
+      dt
+    );
 
     this.renderer.render(this.scene, this.camera);
   }
@@ -357,15 +256,8 @@ export class ThreeSceneRenderer {
     this.skyDomeGeom.dispose();
     this.skyDomeMat.dispose();
 
-    this.riderBodyGeom.dispose();
-    this.riderBodyMat.dispose();
-
-    this.shadowGeom.dispose();
-    this.shadowTex.dispose();
-    this.shadowMat.dispose();
-
-    this.playerRingGeom.dispose();
-    this.playerRingMat.dispose();
+    this.scene.remove(this.pelotonRenderer.root);
+    this.pelotonRenderer.dispose();
 
     if (this.renderer) {
       this.renderer.dispose();
@@ -432,6 +324,7 @@ export class ThreeSceneRenderer {
     if (this.courseMeshes) {
       this.courseMeshes.applyStylePreset(this.stylePreset, maxAniso);
     }
+    this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
 
     this.applyResolution();
   }
@@ -471,7 +364,7 @@ export class ThreeSceneRenderer {
       frameState.riders[0];
 
     const riderLaneM = activeRider
-      ? Math.max(-1.1, Math.min(1.1, activeRider.laneOffset || 0)) * LANE_OFFSET_TO_METERS * 0.35
+      ? Math.max(-1.1, Math.min(1.1, activeRider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS * 0.35
       : 0;
 
     spline.sampleRoadFrame(camDistM, riderLaneM, this.tmpFrameA);
@@ -505,7 +398,7 @@ export class ThreeSceneRenderer {
       }
     }
 
-    const minSafeCamY = this.tmpFrameBehind.position.y + 2.3;
+    const minSafeCamY = this.tmpFrameBehind.position.y + 2.2;
     const targetCamY = Math.max(this.tmpFrameA.position.y + chaseHeight, minSafeCamY);
 
     this.tmpTargetCamPos.set(
@@ -516,7 +409,7 @@ export class ThreeSceneRenderer {
 
     this.tmpTargetLook.set(
       this.tmpFrameB.position.x,
-      this.tmpFrameB.position.y + 1.35,
+      this.tmpFrameB.position.y + 1.05,
       this.tmpFrameB.position.z
     );
 
@@ -549,86 +442,5 @@ export class ThreeSceneRenderer {
     meshes.groundMesh.position.set(this.camera.position.x, groundY, this.camera.position.z);
     const tile = meshes.groundTileSizeM;
     meshes.groundTexture.offset.set(this.camera.position.x / tile, -this.camera.position.z / tile);
-  }
-
-  private updateRiders(riders: RiderState[], selectedRiderId?: string | null): void {
-    const spline = this.courseSpline!;
-    const count = Math.min(riders.length, MAX_RIDER_INSTANCES);
-    this.riderInstancedMesh.count = count;
-    this.shadowInstancedMesh.count = count;
-
-    let ringShown = false;
-
-    for (let i = 0; i < count; i++) {
-      const rider = riders[i];
-      const laneM = Math.max(-1.1, Math.min(1.1, rider.laneOffset || 0)) * LANE_OFFSET_TO_METERS;
-      spline.sampleRoadFrame(rider.distance, laneM, this.tmpFrameRider);
-
-      const f = this.tmpFrameRider;
-      const right = this.tmpVecA.set(f.right.x, f.right.y, f.right.z).normalize();
-      const up = this.tmpVecB.set(f.up.x, f.up.y, f.up.z).normalize();
-      const back = this.tmpVecC.set(-f.tangent.x, -f.tangent.y, -f.tangent.z).normalize();
-
-      // Subtle corner lean preview from spline curvature & speed
-      const speed = Math.max(0, rider.speed || 0);
-      const leanAngle = Math.max(-0.28, Math.min(0.28, f.curvature * speed * speed * 0.032));
-
-      this.tmpBasis.makeBasis(right, up, back);
-      this.tmpQuat.setFromRotationMatrix(this.tmpBasis);
-      if (Math.abs(leanAngle) > 0.002) {
-        // Lean inward into turns (positive curvature = right turn => negative roll around +Z back axis)
-        this.tmpLeanQuat.setFromAxisAngle(this.tmpLeanAxis, -leanAngle);
-        this.tmpQuat.multiply(this.tmpLeanQuat);
-      }
-
-      // Slightly elongated capsule reads immediately as cyclist + bike direction & spacing
-      this.tmpScale.set(0.95, 1.0, 1.45);
-      const centerYOffset = 0.78;
-      this.tmpPos.set(
-        f.position.x + up.x * centerYOffset,
-        f.position.y + up.y * centerYOffset,
-        f.position.z + up.z * centerYOffset
-      );
-      this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      this.riderInstancedMesh.setMatrixAt(i, this.tmpMat4);
-
-      resolveRiderMarkerColor(rider, this.tmpColor);
-      this.riderInstancedMesh.setColorAt(i, this.tmpColor);
-
-      // Blob shadow lying flush on tarmac surface
-      this.tmpBasis.makeBasis(right, up, back);
-      this.tmpBasis.multiply(this.tmpLayFlat);
-      this.tmpQuat.setFromRotationMatrix(this.tmpBasis);
-      this.tmpScale.set(1, 1, 1);
-      this.tmpPos.set(
-        f.position.x + up.x * 0.035,
-        f.position.y + up.y * 0.035,
-        f.position.z + up.z * 0.035
-      );
-      this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      this.shadowInstancedMesh.setMatrixAt(i, this.tmpMat4);
-
-      const isFocusRider = selectedRiderId ? rider.id === selectedRiderId : rider.isPlayer;
-      if (isFocusRider && !ringShown) {
-        this.playerRingMesh.visible = true;
-        this.playerRingMesh.position.set(
-          f.position.x + up.x * 0.05,
-          f.position.y + up.y * 0.05,
-          f.position.z + up.z * 0.05
-        );
-        this.playerRingMesh.quaternion.copy(this.tmpQuat);
-        ringShown = true;
-      }
-    }
-
-    if (!ringShown) {
-      this.playerRingMesh.visible = false;
-    }
-
-    this.riderInstancedMesh.instanceMatrix.needsUpdate = true;
-    if (this.riderInstancedMesh.instanceColor) {
-      this.riderInstancedMesh.instanceColor.needsUpdate = true;
-    }
-    this.shadowInstancedMesh.instanceMatrix.needsUpdate = true;
   }
 }
