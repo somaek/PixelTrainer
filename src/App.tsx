@@ -4976,10 +4976,18 @@ export default function App() {
                 isGroupRide: isGroupRideNow,
               });
 
-              rider.targetPower = manualEval.effectiveWatts;
-              rider.posture = manualEval.posture;
+              const isManualRotatingOff =
+                rider.pacelinePhase === 'rotating-off' &&
+                (rider.playerRotateOffTimer ?? 0) > 0 &&
+                manualEval.targetRole !== 'attack';
+              const effectiveManualWatts = isManualRotatingOff
+                ? Math.min(manualEval.effectiveWatts, Math.round(rider.criticalPower * 0.48))
+                : manualEval.effectiveWatts;
 
-              rider.targetRole = manualEval.targetRole;
+              rider.targetPower = effectiveManualWatts;
+              rider.posture = isManualRotatingOff ? 'hoods' : manualEval.posture;
+
+              rider.targetRole = isManualRotatingOff ? 'draft' : manualEval.targetRole;
               if (manualEval.targetRole === 'attack') {
                 rider.attackReactionTargetId = undefined;
               }
@@ -5005,18 +5013,19 @@ export default function App() {
               }
 
               const manualPowerStep =
-                (manualEval.effectiveWatts - rider.power) * Math.min(1.0, 9.0 * simDt);
+                (effectiveManualWatts - rider.power) * Math.min(1.0, 9.0 * simDt);
               rider.power =
-                manualEval.effectiveWatts === 0 && rider.power < 4
+                effectiveManualWatts === 0 && rider.power < 4
                   ? 0
                   : Math.max(0, rider.power + manualPowerStep);
 
-              simRef.current.tacticalStatusText =
-                manualEval.capReason === 'bonked'
-                  ? `Manual Sim (${effectiveSimSpeed}x): BONKED · ${Math.round(rider.power)}W`
-                  : manualEval.capReason === 'w-prime'
-                  ? `Manual Sim (${effectiveSimSpeed}x): W' CAP · ${Math.round(rider.power)}W`
-                  : `Manual Sim (${effectiveSimSpeed}x): ${Math.round(rider.power)}W (Tgt ${manualEval.requestedWatts}W)`;
+              simRef.current.tacticalStatusText = isManualRotatingOff
+                ? `Manual Sim (${effectiveSimSpeed}x): ROTATING OFF · ${Math.round(rider.power)}W`
+                : manualEval.capReason === 'bonked'
+                ? `Manual Sim (${effectiveSimSpeed}x): BONKED · ${Math.round(rider.power)}W`
+                : manualEval.capReason === 'w-prime'
+                ? `Manual Sim (${effectiveSimSpeed}x): W' CAP · ${Math.round(rider.power)}W`
+                : `Manual Sim (${effectiveSimSpeed}x): ${Math.round(rider.power)}W (Tgt ${manualEval.requestedWatts}W)`;
             } else {
               rider.isTrainerControlled = false;
               rider.realTrainerWatts = undefined;

@@ -977,6 +977,98 @@ test('Accelerating mid-pack (>3m behind group leader) never triggers PULLING bad
   assert.equal(neutralMeter.visible, false, 'Neutralized rollout must hide Target Wattage Meter');
 });
 
+test('Working player rotating off in a mixed small group auto-slots behind the last working wheel ahead of sit-in slackers and populates pacelineQueueStrip', () => {
+  const player = makeRider({
+    id: 'p-worker',
+    name: 'Alex Yates',
+    isPlayer: true,
+    isTrainerControlled: false,
+    raceMode: 'rivals',
+    teamRole: 'leader',
+    distance: 6012,
+    speed: 11.5,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+  });
+  const worker2 = makeRider({
+    id: 'w-2',
+    name: 'Marco Pantani',
+    team: 'Team B',
+    raceMode: 'rivals',
+    distance: 6009.5,
+    speed: 11.2,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const worker3 = makeRider({
+    id: 'w-3',
+    name: 'Jonas Vingegaard',
+    team: 'Team C',
+    raceMode: 'rivals',
+    distance: 6007.0,
+    speed: 11.2,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const slacker = makeRider({
+    id: 's-4',
+    name: 'Jasper WheelSucker',
+    team: 'Team D',
+    raceMode: 'rivals',
+    distance: 6002.0,
+    speed: 11.2,
+    targetRole: 'draft', // Sitting in at the back!
+    pacelinePhase: 'following',
+  });
+
+  const allRiders = [player, worker2, worker3, slacker];
+  const group = makeGroup(allRiders, 'g-mixed-break');
+  updateGroupPacelines([group], allRiders, 0);
+
+  // Verify ordered pacelineQueueStrip tags working vs slacking riders
+  const initialMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders,
+    groups: [group],
+    userPowerProfile: TEST_PROFILE,
+  });
+  assert.equal(initialMeter.pacelineStripVisible, true);
+  assert.equal(initialMeter.workingRidersCount, 3);
+  assert.equal(initialMeter.slackingRidersCount, 1);
+  assert.equal(initialMeter.pacelineQueueStrip.length, 4);
+  assert.equal(initialMeter.pacelineQueueStrip[0].roleTag, 'pulling');
+  assert.equal(initialMeter.pacelineQueueStrip[1].roleTag, 'up-next');
+  assert.equal(initialMeter.pacelineQueueStrip[2].roleTag, 'working');
+  assert.equal(initialMeter.pacelineQueueStrip[3].roleTag, 'slacking');
+  assert.equal(initialMeter.pacelineQueueStrip[3].pullDurationSec, 3);
+
+  // Player presses [O] Rotate Off: targets worker3 (last working wheel), NOT slacker!
+  const rotRes = triggerPlayerRotateOff({
+    player,
+    allRiders,
+    groups: [group],
+  });
+  assert.equal(rotRes.rotatedOff, true);
+  assert.equal(player.rotateOffTargetRiderId, worker3.id);
+  assert.ok(
+    group.pacelineState!.queue.indexOf(player.id) < group.pacelineState!.queue.indexOf(slacker.id),
+    'Rotating working player slots into queue ahead of sit-in slacker'
+  );
+
+  // Once player drops to 6005.2m (1.8m behind worker3 at 6007.0m, still 3.2m AHEAD of slacker at 6002.0m):
+  // Immediately merges back to 0.0 and matches worker3 speed!
+  player.distance = 6005.2;
+  player.laneOffset = 0.70;
+  player.speed = 10.4;
+  updateGroupPacelines([group], allRiders, 0.2);
+
+  assert.equal(player.pacelinePhase, 'following', 'Player slots in immediately behind last working wheel');
+  assert.equal(player.pacelineLaneTarget, 0.0);
+  assert.equal(player.playerRotateOffTimer, 0);
+  assert.equal(player.recentSpeech, 'Slotted behind rotation!');
+  assert.ok(player.speed >= worker3.speed, 'Non-trainer player speed matches target wheel on slot-in');
+});
+
 
 
 

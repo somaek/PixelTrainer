@@ -1659,6 +1659,95 @@ function drawSprintSpeedStreaks(
  * - 16-bit two-tone shading, 5 clipped procedural team kit patterns, decoupled accents,
  *   tire-anchored build variety, DPR-sharp two-pass compositing, hollow 700c wheels & steady HUD badges
  */
+export interface OnRoadPacelineBadgeSpec {
+  label: string;
+  bgColor: string;
+  textColor: string;
+  borderColor?: string;
+  isSlackerEchelon: boolean;
+}
+
+/**
+ * Resolves the on-road paceline turn/slacker badge and rear-echelon offset for a rider.
+ * In small/medium groups (2-8 riders) where working riders are pulling, riders who are
+ * sitting in display a high-contrast SIT-IN badge (or 3s TOKEN when taking a brief token pull)
+ * and sit half-a-wheel offset (+0.12) at the rear of the line.
+ */
+export function resolveRiderOnRoadPacelineBadge(
+  rider: RiderState,
+  allRiders?: RiderState[]
+): OnRoadPacelineBadgeSpec | null {
+  if (rider.hasFinished) return null;
+
+  const isGroupRide = rider.raceMode === 'group-ride';
+  const groupMates = allRiders
+    ? allRiders.filter(
+        (o) =>
+          !o.hasFinished &&
+          (rider.prevGroupId && o.prevGroupId
+            ? o.prevGroupId === rider.prevGroupId
+            : Math.abs(o.distance - rider.distance) <= 18)
+      )
+    : [];
+  const isSmallOrMediumGroup =
+    !isGroupRide && groupMates.length >= 2 && groupMates.length <= 8;
+  const isRiderSlacker =
+    !isGroupRide &&
+    ((rider.isPlayer && rider.breakawayCoopChoice === 'sit-in') ||
+      (!(rider.isPlayer && rider.breakawayCoopChoice === 'pull') &&
+        (rider.targetRole === 'draft' || rider.targetRole === 'recover')));
+  const hasWorkingPullersInGroup =
+    isSmallOrMediumGroup &&
+    groupMates.some(
+      (o) =>
+        o.targetRole === 'pull' || (o.isPlayer && o.breakawayCoopChoice === 'pull')
+    );
+
+  if (rider.pacelinePhase === 'pulling') {
+    if (isSmallOrMediumGroup && isRiderSlacker && hasWorkingPullersInGroup) {
+      return {
+        label: '⚡ 3s TOKEN',
+        bgColor: '#9f1239',
+        textColor: '#ffe4e6',
+        borderColor: '#fb7185',
+        isSlackerEchelon: false,
+      };
+    }
+    return {
+      label: rider.isPlayer ? '🔥 PULLING' : 'PULL',
+      bgColor: rider.isPlayer ? '#ea580c' : '#f59e0b',
+      textColor: rider.isPlayer ? '#ffffff' : '#1e293b',
+      isSlackerEchelon: false,
+    };
+  }
+
+  if (rider.pacelinePhase === 'rotating-off') {
+    return {
+      label: rider.isPlayer ? '↩️ ROTATING' : 'ROTATE',
+      bgColor: rider.isPlayer ? '#7c2d12' : '#ea580c',
+      textColor: rider.isPlayer ? '#fef08a' : '#ffffff',
+      isSlackerEchelon: false,
+    };
+  }
+
+  if (
+    rider.pacelinePhase === 'following' &&
+    isSmallOrMediumGroup &&
+    isRiderSlacker &&
+    hasWorkingPullersInGroup
+  ) {
+    return {
+      label: 'SIT-IN',
+      bgColor: '#881337',
+      textColor: '#fda4af',
+      borderColor: '#f43f5e',
+      isSlackerEchelon: Math.abs(rider.laneOffset) < 0.08,
+    };
+  }
+
+  return null;
+}
+
 export function drawCyclistV2(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -1669,7 +1758,8 @@ export function drawCyclistV2(
   roadThickness: number,
   getRoadCenterY: (dist: number) => number,
   rider: RiderState,
-  isSelected: boolean
+  isSelected: boolean,
+  allRiders?: RiderState[]
 ) {
   // Screen X position relative to camera
   const screenX = cameraX + (rider.distance - cameraDistance) * pixelsPerMeter;
@@ -1677,8 +1767,12 @@ export function drawCyclistV2(
   // Don't draw off-screen
   if (screenX < -100 || screenX > width + 100) return;
 
+  const pacelineBadge = resolveRiderOnRoadPacelineBadge(rider, allRiders);
+  const visualLaneOffset =
+    rider.laneOffset + (pacelineBadge?.isSlackerEchelon ? 0.12 : 0);
+
   const yCenter = getRoadCenterY(rider.distance);
-  const laneY = yCenter + rider.laneOffset * (roadThickness * 0.28);
+  const laneY = yCenter + visualLaneOffset * (roadThickness * 0.28);
   const deltaD = 0.5;
   const yAhead = getRoadCenterY(rider.distance + deltaD);
   const yBehind = getRoadCenterY(rider.distance - deltaD);
@@ -1855,19 +1949,19 @@ export function drawCyclistV2(
     ctx.textAlign = 'center';
     ctx.fillText(displayName, textCenterX, badgeY + 8);
 
-    // Paceline turn status for player
-    if (rider.pacelinePhase === 'pulling') {
-      ctx.fillStyle = '#ea580c';
-      ctx.fillRect(-22, badgeHeadY - 43, 44, 9);
-      ctx.fillStyle = '#ffffff';
+    // Paceline turn & slacker status for player / selected rider
+    if (pacelineBadge) {
       ctx.font = 'bold 7px monospace';
-      ctx.fillText('🔥 PULLING', 0, badgeHeadY - 36);
-    } else if (rider.pacelinePhase === 'rotating-off') {
-      ctx.fillStyle = '#7c2d12';
-      ctx.fillRect(-24, badgeHeadY - 43, 48, 9);
-      ctx.fillStyle = '#fef08a';
-      ctx.font = 'bold 7px monospace';
-      ctx.fillText('↩️ ROTATING', 0, badgeHeadY - 36);
+      const tagW = Math.max(44, ctx.measureText(pacelineBadge.label).width + 8);
+      ctx.fillStyle = pacelineBadge.bgColor;
+      ctx.fillRect(-tagW / 2, badgeHeadY - 43, tagW, 9);
+      if (pacelineBadge.borderColor) {
+        ctx.strokeStyle = pacelineBadge.borderColor;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-tagW / 2, badgeHeadY - 43, tagW, 9);
+      }
+      ctx.fillStyle = pacelineBadge.textColor;
+      ctx.fillText(pacelineBadge.label, 0, badgeHeadY - 36);
     }
   } else {
     // Competitor Pro Rider Last Name Tag
@@ -1908,19 +2002,19 @@ export function drawCyclistV2(
     ctx.textAlign = 'center';
     ctx.fillText(lastName, textCenterX, badgeY + 7.5);
 
-    // Paceline indicator tag for AI riders (positioned above name badge)
-    if (rider.pacelinePhase === 'pulling') {
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(-14, badgeHeadY - 31, 28, 8);
-      ctx.fillStyle = '#1e293b';
+    // Paceline indicator tag for AI riders (PULL, 3s TOKEN, ROTATE, or SIT-IN slacker tag)
+    if (pacelineBadge) {
       ctx.font = 'bold 6px monospace';
-      ctx.fillText('PULL', 0, badgeHeadY - 25);
-    } else if (rider.pacelinePhase === 'rotating-off') {
-      ctx.fillStyle = '#ea580c';
-      ctx.fillRect(-16, badgeHeadY - 31, 32, 8);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 6px monospace';
-      ctx.fillText('ROTATE', 0, badgeHeadY - 25);
+      const tagW = Math.max(28, ctx.measureText(pacelineBadge.label).width + 6);
+      ctx.fillStyle = pacelineBadge.bgColor;
+      ctx.fillRect(-tagW / 2, badgeHeadY - 31, tagW, 8);
+      if (pacelineBadge.borderColor) {
+        ctx.strokeStyle = pacelineBadge.borderColor;
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(-tagW / 2, badgeHeadY - 31, tagW, 8);
+      }
+      ctx.fillStyle = pacelineBadge.textColor;
+      ctx.fillText(pacelineBadge.label, 0, badgeHeadY - 25);
     }
   }
 

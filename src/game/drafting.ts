@@ -1730,6 +1730,84 @@ export function getDesignatedControllingPacerIdsForGroup(
   return pacerIds;
 }
 
+export const SLACKER_TOKEN_PULL_DURATION_SEC = 3.0;
+
+/**
+ * Returns true when a rider in a small/medium race group is sitting in (slacking)
+ * rather than contributing full Rotate & Pull turns.
+ */
+export function isRiderSitInSlacker(rider: RiderState, isGroupRide: boolean): boolean {
+  if (isGroupRide) return false;
+  if (rider.isPlayer && rider.breakawayCoopChoice === 'sit-in') return true;
+  if (rider.isPlayer && rider.breakawayCoopChoice === 'pull') return false;
+  return rider.targetRole === 'draft' || rider.targetRole === 'recover';
+}
+
+/**
+ * Resolves the target rider whose rear wheel a rotating-off rider should drop behind
+ * before merging back into the paceline:
+ * - Working pullers slot behind the LAST working puller (ahead of sit-in slackers).
+ * - Sit-in slackers (and Group Ride riders) drop all the way to the group tail.
+ */
+export function findRotateOffSlotTargetRider(
+  rider: RiderState,
+  groupRiders: RiderState[],
+  isGroupRide = false
+): {
+  targetRider: RiderState | null;
+  tailRider: RiderState | null;
+  otherInLine: RiderState[];
+  isBehindWorkingRotation: boolean;
+  isSitIn: boolean;
+} {
+  const otherInLine = groupRiders
+    .filter(
+      (o) =>
+        o.id !== rider.id &&
+        !o.hasFinished &&
+        o.pacelinePhase !== 'rotating-off' &&
+        o.targetRole !== 'attack' &&
+        o.targetRole !== 'bridge' &&
+        o.targetRole !== 'follow-attack'
+    )
+    .sort((a, b) => b.distance - a.distance);
+
+  const tailRider = otherInLine.length > 0 ? otherInLine[otherInLine.length - 1] : null;
+  const isSitIn = isRiderSitInSlacker(rider, isGroupRide);
+
+  if (isGroupRide || isSitIn) {
+    return {
+      targetRider: tailRider,
+      tailRider,
+      otherInLine,
+      isBehindWorkingRotation: false,
+      isSitIn,
+    };
+  }
+
+  const workingPullers = otherInLine.filter((o) => !isRiderSitInSlacker(o, isGroupRide));
+  const lastWorkingRider =
+    workingPullers.length > 0 ? workingPullers[workingPullers.length - 1] : null;
+
+  if (lastWorkingRider) {
+    return {
+      targetRider: lastWorkingRider,
+      tailRider,
+      otherInLine,
+      isBehindWorkingRotation: lastWorkingRider.id !== tailRider?.id,
+      isSitIn,
+    };
+  }
+
+  return {
+    targetRider: tailRider,
+    tailRider,
+    otherInLine,
+    isBehindWorkingRotation: false,
+    isSitIn,
+  };
+}
+
 /**
  * Clears a player's bottom-channel rotate-off state atomically so `pacelinePhase`
  * and `playerRotateOffTimer` never drift out of sync.
@@ -1740,36 +1818,34 @@ function clearPlayerRotateOffState(
 ): void {
   rider.playerRotateOffTimer = 0;
   rider.rotatingTimer = 0;
+  rider.rotateOffTargetRiderId = null;
+  rider.rotateOffInitialGapMeters = 0;
   rider.pacelinePhase = nextPhase;
   rider.pacelineLaneTarget = 0.0;
 }
 
 /**
- * Returns true when a rotating-off player has already dropped cleanly behind the
- * last in-line rider of their group and the center channel is clear to merge back.
+ * Returns true when a rotating-off player has already dropped cleanly behind their
+ * target slotting wheel (last working rider when pulling, or group tail when sitting in)
+ * and the center channel is clear to merge back.
  */
 function isPlayerClearBehindPackForMerge(
   player: RiderState,
   groupRiders: RiderState[]
 ): boolean {
-  const otherInLine = groupRiders.filter(
-    (o) =>
-      o.id !== player.id &&
-      !o.hasFinished &&
-      o.pacelinePhase !== 'rotating-off' &&
-      o.targetRole !== 'attack' &&
-      o.targetRole !== 'bridge' &&
-      o.targetRole !== 'follow-attack'
+  const isGroupRide = player.raceMode === 'group-ride';
+  const { targetRider, otherInLine } = findRotateOffSlotTargetRider(
+    player,
+    groupRiders,
+    isGroupRide
   );
-  if (otherInLine.length === 0) {
+  if (otherInLine.length === 0 || !targetRider) {
     return true;
   }
-  const tailDistance = otherInLine.reduce(
-    (minDist, o) => Math.min(minDist, o.distance),
-    Infinity
-  );
+  const hasDroppedBehindFront = player.distance <= otherInLine[0].distance - 1.0;
   return (
-    player.distance <= tailDistance - 1.5 &&
+    hasDroppedBehindFront &&
+    player.distance <= targetRider.distance - 1.5 &&
     canSafelyMergeToCenter(player, groupRiders)
   );
 }
@@ -1782,7 +1858,8 @@ function stepPlayerRotateOffState(
   rider: RiderState,
   groupRiders: RiderState[],
   dtSeconds: number,
-  newlyRotatedId: string | null
+  newlyRotatedId: string | null,
+  groupAvgSpeed?: number
 ): boolean {
   if (!rider.isPlayer) return false;
   const hasActiveTimer = (rider.playerRotateOffTimer ?? 0) > 0;
@@ -1794,14 +1871,45 @@ function stepPlayerRotateOffState(
     return false;
   }
 
+  const isGroupRide = rider.raceMode === 'group-ride';
+  const slotInfo = findRotateOffSlotTargetRider(rider, groupRiders, isGroupRide);
+  rider.rotateOffTargetRiderId = slotInfo.targetRider?.id ?? null;
+
   if (rider.id === newlyRotatedId) {
+    if (slotInfo.targetRider) {
+      rider.rotateOffInitialGapMeters = Math.max(
+        1.5,
+        rider.distance - (slotInfo.targetRider.distance - 1.5)
+      );
+    }
     rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], groupRiders);
     return true;
   }
 
   if (isPlayerClearBehindPackForMerge(rider, groupRiders)) {
+    if (!rider.isTrainerControlled && slotInfo.targetRider) {
+      rider.speed = Math.max(rider.speed, slotInfo.targetRider.speed);
+    }
+    if (slotInfo.isBehindWorkingRotation && !slotInfo.isSitIn) {
+      rider.recentSpeech = 'Slotted behind rotation!';
+      rider.recentSpeechTimer = 1.8;
+    }
     clearPlayerRotateOffState(rider, 'following');
     return false;
+  }
+
+  // For non-BLE-trainer players (Tactical / Manual Sim), automatically regulate drop-back speed
+  // so the rider smoothly drifts back to the last working wheel without getting stuck mid-line.
+  if (!rider.isTrainerControlled && slotInfo.targetRider) {
+    const refSpeed =
+      groupAvgSpeed ??
+      groupRiders.reduce((s, r) => s + r.speed, 0) / Math.max(1, groupRiders.length);
+    const targetDropSpeed = Math.max(5.0, refSpeed - 2.4 / 3.6);
+    if (rider.speed > targetDropSpeed) {
+      rider.speed = Math.max(targetDropSpeed, rider.speed - 1.5 * dtSeconds);
+    } else if (rider.speed < targetDropSpeed - 0.5) {
+      rider.speed = Math.min(targetDropSpeed, rider.speed + 1.2 * dtSeconds);
+    }
   }
 
   rider.pacelinePhase = 'rotating-off';
@@ -1810,12 +1918,25 @@ function stepPlayerRotateOffState(
   rider.playerRotateOffTimer = remaining;
 
   if (remaining <= 0) {
+    if (!rider.isTrainerControlled && slotInfo.targetRider) {
+      rider.speed = Math.max(rider.speed, slotInfo.targetRider.speed);
+    }
     clearPlayerRotateOffState(rider, 'following');
     return false;
   }
 
   rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], groupRiders);
   return true;
+}
+
+/**
+ * Returns crisp, group-size-scaled standard pull duration (15s to 25s) for small/medium race groups (2-8 riders).
+ */
+export function getSmallGroupStandardPullDurationSec(groupSize: number): number {
+  if (groupSize <= 2) return 15.0;
+  if (groupSize === 3) return 18.0;
+  if (groupSize <= 5) return 22.0;
+  return 25.0;
 }
 
 export const PELOTON_TWO_ABREAST_LANES = [-0.28, 0.28] as const;
@@ -2362,7 +2483,7 @@ export function updateGroupPacelines(
     // - URGENT chase coalition: 75.0s (60-90s hard turns, rotating back into draft to recover)
     // - FULL_GAS panic chase: 90.0s max sacrificial pull (peels off immediately when W' < 10% or sagging)
     // - CONTROLLED active breakaway chase: 90.0s steady turns
-    // - Small breakaways (<=4 riders): 30.0s; medium groups (5-8): 45.0s; calm peloton: 30s/60s
+    // - Small/medium race groups (2-8 riders): crisp 15s-25s turns scaled by group size
     const groupSize = group.riderIds.length;
     const dynamicStandardPullDuration = isGroupRide
       ? resolvedGroupRidePullSec
@@ -2372,10 +2493,8 @@ export function updateGroupPacelines(
       ? 75.0
       : (isActivePelotonChase || isLast10KmTrailChase) && activeWorkPullers.length >= 2
       ? 90.0
-      : groupSize <= 4
-      ? 30.0
       : groupSize <= 8
-      ? 45.0
+      ? getSmallGroupStandardPullDurationSec(groupSize)
       : isLargeTeamPeloton && activeWorkPullers.length >= 2
       ? 30.0
       : 60.0;
@@ -2393,7 +2512,7 @@ export function updateGroupPacelines(
         !(isSmallBreakawayGroup && rider.isPlayer && rider.breakawayCoopChoice === 'pull') &&
         (rider.targetRole === 'draft' || rider.targetRole === 'recover')
       ) {
-        return 5.0; // 5-second courtesy pull for sit-in riders in small mixed groups
+        return SLACKER_TOKEN_PULL_DURATION_SEC; // 3-second token pull for sit-in slackers in small mixed groups
       }
       return dynamicStandardPullDuration;
     };
@@ -2670,8 +2789,8 @@ export function updateGroupPacelines(
             }
             tryApplyDirectStatusEmoji(nextPuller, '🚴', 1.6, 25.0);
           } else if (isSitIn) {
-            if (tryClaimRaceComment(allRiders, 'Taking 5s pull!')) {
-              nextPuller.recentSpeech = 'Taking 5s pull!';
+            if (tryClaimRaceComment(allRiders, 'Taking 3s token pull!')) {
+              nextPuller.recentSpeech = 'Taking 3s token pull!';
               nextPuller.recentSpeechTimer = 2.0;
             }
             tryApplyDirectStatusEmoji(nextPuller, '⚡', 1.8, 20.0);
@@ -2731,15 +2850,6 @@ export function updateGroupPacelines(
     //    The dropper must physically clear behind the target's rear wheel (dropper.distance <= targetRider.distance - BIKE_LENGTH)
     //    before slotting into line. This guarantees they go behind ALL Rotate & Pull riders and ahead of sit-in riders.
     // 2. Sit-In riders: After their courtesy pull, drop all the way to the back (tail) of the group.
-    const inLineForDrop = groupRiders.filter(
-      (r) =>
-        r.pacelinePhase !== 'rotating-off' &&
-        r.targetRole !== 'attack' &&
-        r.targetRole !== 'bridge' &&
-        r.targetRole !== 'follow-attack'
-    );
-    const sortedInLineForDrop = [...inLineForDrop].sort((a, b) => b.distance - a.distance);
-
     const targetDropSpeed = Math.max(5.0, group.avgSpeed - (2.0 / 3.6)); // 2 km/h slower (0.556 m/s)
 
     for (const r of groupRiders) {
@@ -2748,9 +2858,7 @@ export function updateGroupPacelines(
         (r.pacelinePhase === 'rotating-off' || (r.playerRotateOffTimer ?? 0) > 0) &&
         (isManuallyPacedPlayer(r) || (r.playerRotateOffTimer ?? 0) > 0)
       ) {
-        // Human / trainer-controlled player rotating off in the bottom channel for up to 5s:
-        // Never clamp or overwrite r.speed! Hold bottom lane until 5s expires, solo, or clear behind pack.
-        stepPlayerRotateOffState(r, groupRiders, dtSeconds, newlyRotatedId);
+        stepPlayerRotateOffState(r, groupRiders, dtSeconds, newlyRotatedId, group.avgSpeed);
         continue;
       }
 
@@ -2771,35 +2879,15 @@ export function updateGroupPacelines(
           r.speed = Math.min(targetDropSpeed, r.speed + 1.2 * dtSeconds);
         }
 
-        // Other in-line riders behind whom this dropper can slot
-        const otherInLine = sortedInLineForDrop.filter((o) => o.id !== r.id);
-        const hasDroppedBehindFront = otherInLine.length > 0 && r.distance <= otherInLine[0].distance - 1.0;
-        const tailRider = otherInLine.length > 0 ? otherInLine[otherInLine.length - 1] : null;
-
-        const isSitIn = r.targetRole === 'draft' || r.targetRole === 'recover';
-
-        let targetRider: RiderState | null = null;
-        let isBehindWorkingRotation = false;
-
-        if (isGroupRide || isSitIn) {
-          // Group ride & sit-in riders drop all the way to the tail of the group
-          targetRider = tailRider;
-        } else {
-          // Rotate & Pull riders: drop past the last rider in the group who has Rotate & Pull toggled on
-          // OR the last rider overall in the group, whichever comes first in drop-back order.
-          // Check all working pullers in the group (excluding this dropper)
-          const workingPullers = groupRiders.filter((o) => o.id !== r.id && o.targetRole === 'pull');
-          const lastWorkingRider = workingPullers.length > 0
-            ? [...workingPullers].sort((a, b) => a.distance - b.distance)[0] // lowest distance = rearmost working rider
-            : null;
-
-          if (lastWorkingRider) {
-            targetRider = lastWorkingRider;
-            isBehindWorkingRotation = targetRider.id !== tailRider?.id;
-          } else {
-            targetRider = tailRider;
-          }
-        }
+        const {
+          targetRider,
+          otherInLine,
+          isBehindWorkingRotation,
+          isSitIn,
+        } = findRotateOffSlotTargetRider(r, groupRiders, isGroupRide);
+        r.rotateOffTargetRiderId = targetRider?.id ?? null;
+        const hasDroppedBehindFront =
+          otherInLine.length > 0 && r.distance <= otherInLine[0].distance - 1.0;
 
         // Clearance condition: Immediately once front wheel clears their rear wheel!
         // Dropper's front wheel is at r.distance + BIKE_LENGTH / 2.
@@ -3579,11 +3667,11 @@ export function calculateTacticalWattage(
             statusText: `🚴 Group Tempo Pull (Z3 Steady, ${timeLeft.toFixed(1)}s left in turn)`,
           };
         } else if (!isLargeTeamPeloton) {
-          // Small/medium mixed group: 5s courtesy pull at CP before swinging off
+          // Small/medium mixed group: 3s token pull at CP before swinging off
           const pullWatts = Math.round(rider.criticalPower * 1.00);
           return {
             calculatedWatts: pullWatts,
-            statusText: `⚡ Courtesy Pull (5s roll-through, ${timeLeft.toFixed(1)}s left)`,
+            statusText: `⚡ Token Pull (3s roll-through, ${timeLeft.toFixed(1)}s left)`,
           };
         }
       }
@@ -3756,6 +3844,26 @@ export function calculateTacticalWattage(
     }
 
     case 'pull': {
+      if (rider.pacelinePhase === 'rotating-off') {
+        // Speed-based drop: cruise at 2 km/h slower than group average speed to slot behind last working wheel
+        const groupSpeed = myGroup ? myGroup.avgSpeed : rider.speed;
+        const targetDropSpeed = Math.max(5.0, groupSpeed - (2.0 / 3.6));
+        const effCda = calculateEffectiveCda(rider.cdaBase || 0.31, 0.04, 'hoods');
+        const aeroForce = calculateAeroForce(effCda, targetDropSpeed, 0, 200);
+        const totalMass = (rider.weightKg || 70) + (rider.bikeWeightKg || 8);
+        const rollingForce = calculateRollingResistanceForce(totalMass, rider.currentGradient || 0);
+        const gravityForce = calculateGravityForce(totalMass, rider.currentGradient || 0);
+        const dropWatts = Math.max(
+          50,
+          Math.round(((aeroForce + rollingForce + gravityForce) * targetDropSpeed) / DRIVETRAIN_EFFICIENCY)
+        );
+        const dropKph = Math.round(targetDropSpeed * 3.6 * 10) / 10;
+        return {
+          calculatedWatts: dropWatts,
+          statusText: `↩️ Dropping at -2km/h (${dropKph} km/h)`,
+        };
+      }
+
       // Helper: physics-inverted wind-overtake watts for a chase tractor moving up outside the pack (-0.78 lane).
       // Moving up through 0% open wind alongside a 48-50 km/h chasing peloton requires a brief ~8-10s surge (~1.5x CP)
       // relative to the peloton nose speed, then immediately dropping back into the draft/steady pull once at the front.
@@ -3916,10 +4024,10 @@ export function calculateTacticalWattage(
         const breakawayMultiplier =
           wRatio >= 0.55
             ? isBreakawayFinale
-              ? 1.06
-              : 1.04
+              ? 1.045
+              : 1.025
             : wRatio >= 0.30
-            ? 1.00
+            ? 0.99
             : 0.94;
         const last10KmMixedMult =
           wRatio >= 0.45 ? (isLast5KmChase ? 1.20 : 1.15) : wRatio >= 0.25 ? 1.09 : 1.02;
@@ -3972,21 +4080,6 @@ export function calculateTacticalWattage(
         if (rider.pacelinePhase === 'pulling') {
           const timeLeft = Math.max(0, pState.pullDuration - pState.phaseTimer);
           return computeFrontPullResponse(timeLeft);
-        } else if (rider.pacelinePhase === 'rotating-off') {
-          // Speed-based drop: cruise at 2 km/h slower than group average speed
-          const groupSpeed = myGroup ? myGroup.avgSpeed : rider.speed;
-          const targetDropSpeed = Math.max(5.0, groupSpeed - (2.0 / 3.6));
-          const effCda = calculateEffectiveCda(rider.cdaBase || 0.31, 0.04, 'hoods');
-          const aeroForce = calculateAeroForce(effCda, targetDropSpeed, 0, 200);
-          const totalMass = (rider.weightKg || 70) + (rider.bikeWeightKg || 8);
-          const rollingForce = calculateRollingResistanceForce(totalMass, rider.currentGradient || 0);
-          const gravityForce = calculateGravityForce(totalMass, rider.currentGradient || 0);
-          const dropWatts = Math.max(50, Math.round(((aeroForce + rollingForce + gravityForce) * targetDropSpeed) / DRIVETRAIN_EFFICIENCY));
-          const dropKph = Math.round(targetDropSpeed * 3.6 * 10) / 10;
-          return {
-            calculatedWatts: dropWatts,
-            statusText: `↩️ Dropping at -2km/h (${dropKph} km/h)`,
-          };
         } else {
           // Queued peloton chase tractor moving up from mid-pack in the outside wind lane (-0.78)
           // so it slots directly onto 2nd/3rd wheel behind the lead tractor instead of tethering mid-pack.
@@ -4037,12 +4130,11 @@ export function calculateTacticalWattage(
           const healthyAhead = ridersAhead.filter(
             (r) => !isSlowOrDroppingPackObstacle(r, groupPaceMps, myGroup, hasFastTrafficPull)
           );
-          // For queued chase tractors already at the front, prefer tracking the tractor directly ahead in queue
+          // For queued paceline riders, prefer tracking the rider directly ahead in the rotation queue
           const prevTrainId = queueIdx > 0 ? pState.queue[queueIdx - 1] : undefined;
-          const prevTrainWheel =
-            isLargeTeamPeloton && prevTrainId
-              ? healthyAhead.find((r) => r.id === prevTrainId)
-              : undefined;
+          const prevTrainWheel = prevTrainId
+            ? healthyAhead.find((r) => r.id === prevTrainId)
+            : undefined;
           const sameCorridorAhead = healthyAhead.filter(
             (r) => Math.abs(r.laneOffset - rider.laneOffset) < (isLargeTeamPeloton ? 0.24 : 0.34)
           );
