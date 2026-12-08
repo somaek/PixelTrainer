@@ -235,18 +235,18 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
   const isRotatingOff = meter.mode === 'rotating-off';
 
   const outerBorderClass = !meter.visible
-    ? 'border-[#2C3B59] bg-[#121824]/95'
+    ? 'border-[#2C3B59] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
     : isRotatingOff
-    ? 'border-[#00E5FF] bg-[#121824]/95'
+    ? 'border-[#00E5FF] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
     : isPulling
     ? meter.zoneStatus === 'in-zone'
-      ? 'border-emerald-400 bg-[#121824]/95'
+      ? 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
       : meter.zoneStatus === 'high'
-      ? 'border-rose-400 bg-[#121824]/95'
-      : 'border-[#FFD700] bg-[#121824]/95'
+      ? 'border-rose-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+      : 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
     : isUpNext
-    ? 'border-amber-400/90 bg-[#121824]/92'
-    : 'border-[#00E5FF]/90 bg-[#121824]/95';
+    ? 'border-amber-400/90 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+    : 'border-[#00E5FF]/90 bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
 
   const statusBadgeClass = !meter.visible
     ? 'bg-[#1E293B] text-slate-200 border-[#3B4E72]'
@@ -374,7 +374,7 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
       data-testid="hud-target-wattage-meter"
       data-turn-status={meter.mode}
       data-zone-status={meter.zoneStatus}
-      className={`pointer-events-auto w-[310px] sm:w-[355px] border-2 ${outerBorderClass} px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+      className={`pointer-events-auto w-[310px] sm:w-[355px] border ${outerBorderClass} px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
     >
       {/* Top Row: Turn Status Badge + Queue Position + [O] Rotate Off Button */}
       <div

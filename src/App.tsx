@@ -155,6 +155,7 @@ import {
   resetSmoothedTilt,
   getRiderLastName,
   computeRaceCameraDistance,
+  compute2DHudRoadOffsetY,
   findClickedUserTeammateAtPoint,
   formatFarLayerToggleToast,
   formatMidLayerToggleToast,
@@ -1621,59 +1622,70 @@ export default function App() {
   const canvas3DRef = useRef<HTMLCanvasElement | null>(null);
   const canvas3DOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const threeRendererRef = useRef<ThreeSceneRenderer | null>(null);
-  const mainRef = useRef<HTMLElement | null>(null);
-
-  // Full-width Race Screen (top) vs Elevation Profile (bottom) split percentage
-  const DEFAULT_LEFT_SPLIT = 72;
-
-  const [leftSplit, setLeftSplit] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('velopixel_split_race_v2');
-      if (saved) {
-        const parsed = parseFloat(saved);
-        if (!isNaN(parsed) && parsed >= 45 && parsed <= 85) return parsed;
-      }
-    } catch {}
-    return DEFAULT_LEFT_SPLIT;
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvas2DSizeRef = useRef<{ width: number; height: number; dpr: number }>({
+    width: 960,
+    height: 540,
+    dpr: 1,
   });
+  const selectedRiderIdRef = useRef<string>(selectedRiderId);
+  selectedRiderIdRef.current = selectedRiderId;
+  const zoomRef = useRef<number>(zoom);
+  zoomRef.current = zoom;
 
-  const [activeDrag, setActiveDrag] = useState<'left' | null>(null);
+  const [hudVisible, setHudVisible] = useState<boolean>(true);
+  const hudVisibleRef = useRef<boolean>(true);
+  const [hudHiddenToast, setHudHiddenToast] = useState<{ text: string; fading: boolean } | null>(null);
+  const hudHiddenToastFadeTimerRef = useRef<number | null>(null);
+  const hudHiddenToastClearTimerRef = useRef<number | null>(null);
 
-  const resetSplit = useCallback(() => {
-    soundManager.playClick();
-    setLeftSplit(DEFAULT_LEFT_SPLIT);
-    try {
-      localStorage.removeItem('velopixel_split_race_v2');
-    } catch {}
+  const toggleHudVisibility = useCallback(() => {
+    const next = !hudVisibleRef.current;
+    hudVisibleRef.current = next;
+    setHudVisible(next);
+    threeRendererRef.current?.setHudVisible(next);
+
+    if (hudHiddenToastFadeTimerRef.current !== null) {
+      window.clearTimeout(hudHiddenToastFadeTimerRef.current);
+      hudHiddenToastFadeTimerRef.current = null;
+    }
+    if (hudHiddenToastClearTimerRef.current !== null) {
+      window.clearTimeout(hudHiddenToastClearTimerRef.current);
+      hudHiddenToastClearTimerRef.current = null;
+    }
+
+    if (!next) {
+      if (spriteModeToastTimerRef.current !== null) {
+        window.clearTimeout(spriteModeToastTimerRef.current);
+        spriteModeToastTimerRef.current = null;
+      }
+      setSpriteModeToast(null);
+      setHudHiddenToast({ text: 'HUD Hidden — Press H to show', fading: false });
+      hudHiddenToastFadeTimerRef.current = window.setTimeout(() => {
+        setHudHiddenToast((prev) => (prev ? { ...prev, fading: true } : null));
+        hudHiddenToastFadeTimerRef.current = null;
+      }, 1500);
+      hudHiddenToastClearTimerRef.current = window.setTimeout(() => {
+        setHudHiddenToast(null);
+        hudHiddenToastClearTimerRef.current = null;
+      }, 1800);
+    } else {
+      setHudHiddenToast(null);
+    }
   }, []);
 
-  // Global mouse handlers for smooth horizontal splitter dragging
-  useEffect(() => {
-    if (!activeDrag) return;
-
-    const handleMouseMove = (e: MouseEvent) => {
-      if (activeDrag === 'left' && mainRef.current) {
-        const rect = mainRef.current.getBoundingClientRect();
-        const percent = ((e.clientY - rect.top) / rect.height) * 100;
-        const clamped = Math.max(45, Math.min(85, percent));
-        setLeftSplit(clamped);
-        try {
-          localStorage.setItem('velopixel_split_race_v2', clamped.toFixed(1));
-        } catch {}
-      }
-    };
-
-    const handleMouseUp = () => {
-      setActiveDrag(null);
-    };
-
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [activeDrag]);
+  const hasSecondaryRaceModalOpen =
+    isLeaderboardOpen ||
+    isStandaloneRouteSelectOpen ||
+    isStandaloneRosterOpen ||
+    isRiderDatabaseModalOpen ||
+    isTrainerSetupOpen ||
+    isRouteEditorOpen ||
+    isPlayerGuideOpen ||
+    isCloudSyncModalOpen ||
+    isSavedRidesModalOpen ||
+    isRaceHistoryOpen ||
+    isPrivacyPolicyOpen;
 
   // Sync dataset.state on document.body for ultra mode and testing
   useEffect(() => {
@@ -2391,8 +2403,8 @@ export default function App() {
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
 
-      const canvasX = ((e.clientX - rect.left) * canvas.width) / rect.width;
-      const canvasY = ((e.clientY - rect.top) * canvas.height) / rect.height;
+      const canvasX = e.clientX - rect.left;
+      const canvasY = e.clientY - rect.top;
 
       const riders = simRef.current.riders;
       const activeRider =
@@ -2407,12 +2419,13 @@ export default function App() {
       return findClickedUserTeammateAtPoint({
         x: canvasX,
         y: canvasY,
-        width: canvas.width,
-        height: canvas.height,
+        width: rect.width,
+        height: rect.height,
         cameraDistance,
         riders,
         zoom,
         userTeamName: activeRider.team,
+        roadBaselineOffsetY: compute2DHudRoadOffsetY(rect.height, hudVisibleRef.current),
       });
     },
     [gameState, selectedRiderId, zoom]
@@ -4270,13 +4283,55 @@ export default function App() {
           !pendingSlotReplacement
         ) {
           startGame(selectedArchetype);
-        } else if (gameState === 'playing' || gameState === 'paused') {
+        } else if (
+          (gameState === 'playing' || gameState === 'paused') &&
+          !hasSecondaryRaceModalOpen &&
+          !briefingContext
+        ) {
           pauseGame();
         }
-      } else if (e.code === 'KeyP' || e.code === 'Escape') {
-        if (gameState === 'playing' || gameState === 'paused') {
+      } else if (e.code === 'Escape') {
+        if (hasSecondaryRaceModalOpen) {
+          e.preventDefault();
+          if (isPrivacyPolicyOpen) setIsPrivacyPolicyOpen(false);
+          else if (isCloudSyncModalOpen) setIsCloudSyncModalOpen(false);
+          else if (isPlayerGuideOpen) setIsPlayerGuideOpen(false);
+          else if (isRouteEditorOpen) {
+            setIsRouteEditorOpen(false);
+            setRouteToEditInBuilder(null);
+          } else if (isRiderDatabaseModalOpen) setIsRiderDatabaseModalOpen(false);
+          else if (isTrainerSetupOpen) setIsTrainerSetupOpen(false);
+          else if (isStandaloneRouteSelectOpen) setIsStandaloneRouteSelectOpen(false);
+          else if (isStandaloneRosterOpen) setIsStandaloneRosterOpen(false);
+          else if (isLeaderboardOpen) setIsLeaderboardOpen(false);
+          else if (isSavedRidesModalOpen) setIsSavedRidesModalOpen(false);
+          else if (isRaceHistoryOpen) setIsRaceHistoryOpen(false);
+        } else if ((gameState === 'playing' || gameState === 'paused') && !briefingContext) {
+          e.preventDefault();
           pauseGame();
         }
+      } else if (e.code === 'KeyP' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (
+          (gameState === 'playing' || gameState === 'paused') &&
+          !briefingContext &&
+          !hasSecondaryRaceModalOpen
+        ) {
+          e.preventDefault();
+          pauseGame();
+        }
+      } else if (
+        e.code === 'KeyH' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        gameState === 'playing' &&
+        !hasSecondaryRaceModalOpen &&
+        !briefingContext &&
+        !pendingRideLaunch &&
+        wizardStep === 'none'
+      ) {
+        e.preventDefault();
+        toggleHudVisibility();
       } else if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         setUseProceduralMid((prev) => {
           const next = !prev;
@@ -4569,12 +4624,16 @@ export default function App() {
     isRouteEditorOpen,
     isStandaloneRosterOpen,
     isStandaloneRouteSelectOpen,
+    isRiderDatabaseModalOpen,
     isTrainingCourseOverrideOpen,
     isTrainerSetupOpen,
+    isLeaderboardOpen,
+    hasSecondaryRaceModalOpen,
     pendingSlotReplacement,
     selectedArchetype,
     startGame,
     pauseGame,
+    toggleHudVisibility,
     handleSetTeamOrder,
     handleNudgeSimWatts,
     handlePlayerTakeGel,
@@ -5883,10 +5942,14 @@ export default function App() {
         if (canvas) {
           const ctx = canvas.getContext('2d');
           if (ctx) {
+            const { width: cssW, height: cssH, dpr } = canvas2DSizeRef.current;
+            const drawW = cssW > 0 ? cssW : canvas.clientWidth || canvas.width;
+            const drawH = cssH > 0 ? cssH : canvas.clientHeight || canvas.height;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             renderRaceScene({
               ctx,
-              width: canvas.width,
-              height: canvas.height,
+              width: drawW,
+              height: drawH,
               cameraDistance,
               riders: simRef.current.riders,
               selectedRiderId,
@@ -5899,6 +5962,7 @@ export default function App() {
               useCyclistV2: useCyclistV2Ref.current,
               useSatelliteFar: useSatelliteFarRef.current,
               useProceduralMid: useProceduralMidRef.current,
+              roadBaselineOffsetY: compute2DHudRoadOffsetY(drawH, hudVisibleRef.current),
             });
           }
         }
@@ -5937,10 +6001,14 @@ export default function App() {
           if (canvas) {
             const ctx = canvas.getContext('2d');
             if (ctx) {
+              const { width: cssW, height: cssH, dpr } = canvas2DSizeRef.current;
+              const drawW = cssW > 0 ? cssW : canvas.clientWidth || canvas.width;
+              const drawH = cssH > 0 ? cssH : canvas.clientHeight || canvas.height;
+              ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
               renderRaceScene({
                 ctx,
-                width: canvas.width,
-                height: canvas.height,
+                width: drawW,
+                height: drawH,
                 cameraDistance,
                 riders: simRef.current.riders,
                 selectedRiderId,
@@ -5955,6 +6023,7 @@ export default function App() {
                 useCyclistV2: useCyclistV2Ref.current,
                 useSatelliteFar: useSatelliteFarRef.current,
                 useProceduralMid: useProceduralMidRef.current,
+                roadBaselineOffsetY: compute2DHudRoadOffsetY(drawH, hudVisibleRef.current),
               });
             }
           }
@@ -5976,6 +6045,7 @@ export default function App() {
     render3DStylePreset,
     is3DRendererReady,
     activeRoute,
+    hudVisible,
   ]);
 
   // Lazy-load the experimental 3D Three.js renderer only when toggled on (zero 2D startup overhead)
@@ -6007,13 +6077,14 @@ export default function App() {
         if (!renderer3D || cancelled) return;
 
         renderer3D.mountOverlay(canvas3DOverlayRef.current);
-        const parent = canvas3D.parentElement;
-        if (parent && parent.clientWidth > 0 && parent.clientHeight > 0) {
-          renderer3D.resize(parent.clientWidth, parent.clientHeight);
+        const stage = stageRef.current ?? canvas3D.parentElement;
+        if (stage && stage.clientWidth > 0 && stage.clientHeight > 0) {
+          renderer3D.resize(stage.clientWidth, stage.clientHeight);
         }
         renderer3D.setStylePreset(render3DStylePresetRef.current);
         renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
         renderer3D.setWeatherMode(weather3DModeRef.current);
+        renderer3D.setHudVisible(hudVisibleRef.current);
         renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);
         renderer3D.setCameraMode(camera3DModeRef.current);
         renderer3D.setLookBack(false);
@@ -6023,7 +6094,7 @@ export default function App() {
         setIs3DRendererReady(true);
 
         const activeRider =
-          simRef.current.riders.find((r) => r.id === selectedRiderId) ||
+          simRef.current.riders.find((r) => r.id === selectedRiderIdRef.current) ||
           simRef.current.riders.find((r) => r.isPlayer) ||
           simRef.current.riders[0];
         if (activeRider) {
@@ -6031,8 +6102,8 @@ export default function App() {
           renderer3D.render({
             riders: simRef.current.riders,
             cameraDistanceMeters: computeRaceCameraDistance(activeRider, finishMeters),
-            selectedRiderId,
-            zoom,
+            selectedRiderId: selectedRiderIdRef.current,
+            zoom: zoomRef.current,
           });
         }
       } catch (err) {
@@ -6056,64 +6127,73 @@ export default function App() {
     };
   }, []);
 
-  // Handle Canvas Resize with ResizeObserver for ultra-smooth splitter dragging
+  // Full-Viewport ResizeObserver driving 2D native-DPR buffer and 3D WebGL/overlay canvases
   useEffect(() => {
+    const stage = stageRef.current;
     const canvas = canvasRef.current;
-    if (!canvas || !canvas.parentElement) return;
+    if (!stage || !canvas) return;
 
     const handleResize = () => {
-      if (canvas && canvas.parentElement) {
-        const nextW = canvas.parentElement.clientWidth;
-        const nextH = canvas.parentElement.clientHeight;
-        canvas.width = nextW;
-        canvas.height = nextH;
+      const nextW = stage.clientWidth;
+      const nextH = stage.clientHeight;
+      if (nextW <= 0 || nextH <= 0) return;
 
-        const renderer3D = threeRendererRef.current;
-        if (renderer3D && nextW > 0 && nextH > 0) {
-          renderer3D.resize(nextW, nextH);
-        }
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.max(1, Math.round(nextW * dpr));
+      const targetH = Math.max(1, Math.round(nextH * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      canvas2DSizeRef.current = { width: nextW, height: nextH, dpr };
 
-        const activeRider =
-          simRef.current.riders.find((r) => r.id === selectedRiderId) ||
-          simRef.current.riders.find((r) => r.isPlayer) ||
-          simRef.current.riders[0];
-        if (!activeRider) return;
+      const renderer3D = threeRendererRef.current;
+      if (renderer3D) {
+        renderer3D.resize(nextW, nextH);
+      }
 
-        const liveRoute = getActiveRoute();
-        const finishMeters = liveRoute.totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
-        const cameraDistance = computeRaceCameraDistance(activeRider, finishMeters);
+      const activeRider =
+        simRef.current.riders.find((r) => r.id === selectedRiderIdRef.current) ||
+        simRef.current.riders.find((r) => r.isPlayer) ||
+        simRef.current.riders[0];
+      if (!activeRider) return;
 
-        if (use3DRendererRef.current && renderer3D) {
-          renderer3D.setCourse(liveRoute, liveRoute.theme);
-          renderer3D.render({
+      const liveRoute = getActiveRoute();
+      const finishMeters = liveRoute.totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+      const cameraDistance = computeRaceCameraDistance(activeRider, finishMeters);
+
+      if (use3DRendererRef.current && renderer3D) {
+        renderer3D.setCourse(liveRoute, liveRoute.theme);
+        renderer3D.render({
+          riders: simRef.current.riders,
+          cameraDistanceMeters: cameraDistance,
+          selectedRiderId: selectedRiderIdRef.current,
+          zoom: zoomRef.current,
+        });
+      } else {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          renderRaceScene({
+            ctx,
+            width: nextW,
+            height: nextH,
+            cameraDistance,
             riders: simRef.current.riders,
-            cameraDistanceMeters: cameraDistance,
-            selectedRiderId,
-            zoom,
+            selectedRiderId: selectedRiderIdRef.current,
+            zoom: zoomRef.current,
+            finishLineDistance: finishMeters,
+            finishers: simRef.current.finishers,
+            sceneryScrollMultiplier: resolveSceneryScrollMultiplier(
+              bleStateRef.current.trainerStatus === 'connected'
+            ),
+            paceCar: simRef.current.paceCar,
+            neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
+            useCyclistV2: useCyclistV2Ref.current,
+            useSatelliteFar: useSatelliteFarRef.current,
+            useProceduralMid: useProceduralMidRef.current,
+            roadBaselineOffsetY: compute2DHudRoadOffsetY(nextH, hudVisibleRef.current),
           });
-        } else {
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            renderRaceScene({
-              ctx,
-              width: canvas.width,
-              height: canvas.height,
-              cameraDistance,
-              riders: simRef.current.riders,
-              selectedRiderId,
-              zoom,
-              finishLineDistance: finishMeters,
-              finishers: simRef.current.finishers,
-              sceneryScrollMultiplier: resolveSceneryScrollMultiplier(
-                bleStateRef.current.trainerStatus === 'connected'
-              ),
-              paceCar: simRef.current.paceCar,
-              neutralEndMeters: simRef.current.paceCar.neutralEndMeters,
-              useCyclistV2: useCyclistV2Ref.current,
-              useSatelliteFar: useSatelliteFarRef.current,
-              useProceduralMid: useProceduralMidRef.current,
-            });
-          }
         }
       }
     };
@@ -6121,7 +6201,7 @@ export default function App() {
     const ro = new ResizeObserver(() => {
       handleResize();
     });
-    ro.observe(canvas.parentElement);
+    ro.observe(stage);
     handleResize();
 
     window.addEventListener('resize', handleResize);
@@ -6131,266 +6211,54 @@ export default function App() {
       if (spriteModeToastTimerRef.current !== null) {
         window.clearTimeout(spriteModeToastTimerRef.current);
       }
+      if (hudHiddenToastFadeTimerRef.current !== null) {
+        window.clearTimeout(hudHiddenToastFadeTimerRef.current);
+      }
+      if (hudHiddenToastClearTimerRef.current !== null) {
+        window.clearTimeout(hudHiddenToastClearTimerRef.current);
+      }
     };
   }, []);
 
   const activeSector = getSectorAtDistance(playerState.distance);
 
   return (
-    <div className="h-screen w-screen bg-[#0B0F1A] text-slate-100 flex flex-col p-1.5 sm:p-2 select-none overflow-hidden font-sans">
-      {/* Outer Arcade Cabinet Wrapper */}
-      <div className="w-full h-full max-w-[1800px] mx-auto bg-[#121824] border-3 border-[#2C3B59] shadow-[4px_4px_0px_#070B14] p-1.5 sm:p-2 flex flex-col overflow-hidden gap-1.5">
-        {/* Top 3-Band Chasse Patate Racing Stripe */}
-        <div className="racing-stripe-bar flex-shrink-0" aria-hidden="true" />
+    <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-slate-950 text-slate-100 select-none font-sans">
+      {/* Full-Viewport Live Race Stage (100vw x 100vh) */}
+      <div
+        ref={stageRef}
+        data-testid="race-screen-viewport"
+        className="relative w-full h-full bg-slate-950 overflow-hidden"
+      >
+        <canvas
+          ref={canvasRef}
+          onClick={handleCanvasClick}
+          onMouseMove={handleCanvasMouseMove}
+          onMouseLeave={() => setIsHoveringCanvasTeammate(false)}
+          className={`absolute inset-0 w-full h-full block pixelated ${isHoveringCanvasTeammate ? 'cursor-pointer' : ''} ${use3DRenderer ? 'hidden' : ''}`}
+        />
+        <canvas
+          ref={canvas3DRef}
+          data-testid="race-canvas-3d"
+          className={`absolute inset-0 w-full h-full block ${render3DStylePreset === 'n64' ? 'pixelated' : ''} ${use3DRenderer ? '' : 'hidden'}`}
+        />
+        <canvas
+          ref={canvas3DOverlayRef}
+          data-testid="race-canvas-3d-overlay"
+          className={`pointer-events-none absolute inset-0 w-full h-full block z-[5] ${use3DRenderer ? '' : 'hidden'}`}
+        />
 
-        {/* Top Retro Banner / Game Header (flex-shrink-0) */}
-        <header className="flex flex-wrap items-center justify-between gap-1.5 border-b-2 border-[#2C3B59] pb-1.5 bg-[#1A2234] px-2 py-1.5 flex-shrink-0">
-          {/* Logo & Subtitle */}
-          <div className="flex items-center gap-2 min-w-0">
-            <img
-              src="/assets/aistudio/chassesmall_dbd3b365.png"
-              alt="Chasse Patate"
-              referrerPolicy="no-referrer"
-              className="h-9 w-9 sm:h-10 sm:w-10 rounded-full object-contain border border-[#2C3B59] bg-[#101722] pixelated shrink-0 select-none"
-            />
-            <div className="min-w-0">
-              <div className="font-pixel text-sm sm:text-base text-[#FFD700] flex items-center gap-1.5 flex-wrap leading-tight">
-                <span className="tracking-wide whitespace-nowrap">CHASSE PATATE</span>
-                <span className="hidden sm:inline text-[10px] bg-[#121824] text-[#00E5FF] border border-[#00E5FF]/50 px-1.5 py-0.5 tracking-wider">
-                  WORLD TOUR
-                </span>
-                {activeTourSave && (
-                  <span className="text-[11px] bg-[#FFD700] text-[#121824] border border-[#070B14] px-1.5 py-0.5 font-bold">
-                    {getTourBadgeEmoji(activeTourSave.tour)} STAGE {Math.min(activeTourSave.currentStageIndex + 1, activeTourSave.tour.stages.length)}/{activeTourSave.tour.stages.length} · {activeTourSave.tour.name}
-                  </span>
-                )}
-              </div>
-              <div className="text-[11px] font-mono text-slate-300 truncate">
-                {activeRoute.name}{' '}
-                <span className="text-[#00E5FF]">({activeRoute.totalDistanceKm}km</span>
-                <span className="text-slate-400"> · {activeRoute.totalAscentMeters}m D+)</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Controls Dock (1x/2x/4x/8x Speed Buttons Only in Simulation Mode) */}
-          <div className="flex items-center gap-1.5 flex-wrap font-pixel text-xs">
-            {bleState.trainerStatus !== 'connected' && (
-              <div
-                data-testid="sim-speed-controls"
-                className="flex items-center border border-[#2C3B59] bg-[#121824] p-0.5 gap-0.5 shrink-0"
-                title="Simulation Test Speed (available only when no BLE Smart Trainer is connected)"
-              >
-                <span className="text-[10px] font-mono text-[#00E5FF] px-1">SPD</span>
-                {SIM_SPEED_OPTIONS.map((spd) => (
-                  <button
-                    key={spd}
-                    type="button"
-                    data-testid={`sim-speed-${spd}x`}
-                    onClick={() => handleSetSimSpeed(spd)}
-                    aria-pressed={simSpeed === spd}
-                    className={`px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer transition-colors ${
-                      simSpeed === spd
-                        ? 'bg-[#FFD700] text-[#121824] border border-[#070B14]'
-                        : 'bg-[#1A2234] text-slate-300 hover:bg-[#25314B] hover:text-white'
-                    }`}
-                  >
-                    {spd}x
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Difficulty Badge / In-Race Switcher */}
-            <button
-              onClick={() => {
-                soundManager.playClick();
-                const nextDiff: DifficultyLevel =
-                  difficulty === 'easy'
-                    ? 'normal'
-                    : difficulty === 'normal'
-                    ? 'hard'
-                    : difficulty === 'hard'
-                    ? 'expert'
-                    : 'easy';
-                setDifficulty(nextDiff);
-                if (simRef.current) {
-                  simRef.current.difficulty = nextDiff;
-                }
-              }}
-              className={`pixel-btn px-2 py-0.5 text-[11px] font-pixel border border-[#070B14] flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
-                difficulty === 'expert'
-                  ? 'bg-purple-700 hover:bg-purple-600 text-white'
-                  : difficulty === 'hard'
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                  : difficulty === 'normal'
-                  ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824]'
-                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-              }`}
-              title="Click to cycle AI peloton difficulty: Easy (+10% AI drain) -> Normal (1.0x parity) -> Hard (-10% AI drain) -> Expert (-20% AI drain)"
-            >
-              <span>
-                {difficulty === 'expert' ? '👑' : difficulty === 'hard' ? '🔥' : difficulty === 'normal' ? '🚴' : '🌱'}
-              </span>
-              <span>{difficulty.toUpperCase()}</span>
-              <span className="text-[10px] font-mono opacity-85">
-                {difficulty === 'expert'
-                  ? '(-20% AI)'
-                  : difficulty === 'hard'
-                  ? '(-10% AI)'
-                  : difficulty === 'normal'
-                  ? '(1.0x)'
-                  : '(+10% AI)'}
-              </span>
-            </button>
-
-            {/* Route Selector & Builder Button */}
-            <button
-              onClick={() => {
-                soundManager.playClick();
-                setIsStandaloneRouteSelectOpen(true);
-              }}
-              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
-              title="View & Build Routes"
-            >
-              🗺️ ROUTES
-            </button>
-
-            {/* Smart Trainer & HRM Setup Button */}
-            <button
-              type="button"
-              data-testid="header-trainer-btn"
-              onClick={() => {
-                soundManager.playClick();
-                setIsTrainerSetupOpen(true);
-              }}
-              className={`pixel-btn px-2 py-0.5 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
-                bleState.trainerStatus === 'connected'
-                  ? 'bg-emerald-500 hover:bg-emerald-400 text-[#121824]'
-                  : 'bg-[#00E5FF] hover:bg-[#5CEFFF] text-[#121824]'
-              }`}
-              title="Pair Bluetooth Smart Trainer & Heart Rate Monitor and configure CP / Max Sprint scaling & SIM Mode"
-            >
-              <span>📡</span>
-              <span>
-                {bleState.trainerStatus === 'connected' ? 'BLE LIVE' : 'TRAINER & SIM'}
-              </span>
-            </button>
-
-            {/* Rider Selector Button */}
-            <button
-              onClick={() => {
-                soundManager.playClick();
-                setIsStandaloneRosterOpen(true);
-              }}
-              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
-              title="Browse 520+ WorldTour Pro Riders & Phenotypes"
-            >
-              🚴 RIDERS
-            </button>
-
-            {/* Leaderboard Button (hidden during non-competitive Team Group Rides) */}
-            {!isGroupRideRider(playerState) && (
-              <button
-                onClick={() => {
-                  soundManager.playClick();
-                  setIsLeaderboardOpen(true);
-                }}
-                className="pixel-btn bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] px-2 py-0.5 text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                🏆 STANDINGS [L]
-              </button>
-            )}
-
-            {/* Pause Button */}
-            <button
-              onClick={() => {
-                soundManager.playClick();
-                pauseGame();
-              }}
-              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#FFD700] border-[#3A4D73] px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {gameState === 'paused' ? '▶ RESUME' : '⏸ PAUSE [P]'}
-            </button>
-
-            {/* Quick Save & Exit Button during active race (disabled for training rides) */}
-            {gameState === 'playing' &&
-              !isGroupRideRider(playerState) &&
-              activeRideMakeupRef.current !== 'group-ride' && (
-              <button
-                type="button"
-                data-testid="header-save-exit-btn"
-                onClick={() => {
-                  soundManager.playClick();
-                  if (activeTourSave) {
-                    handleSaveAndExitTour();
-                  } else {
-                    handleSaveAndExitSingleRide();
-                  }
-                }}
-                className="pixel-btn bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
-                title="Save current progress and return to Title Screen"
-              >
-                💾 SAVE & EXIT
-              </button>
-            )}
-
-            {/* Mute Button */}
-            <button
-              onClick={() => {
-                const muted = soundManager.toggleMute();
-                setIsMuted(muted);
-              }}
-              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
-              title="Toggle Audio"
-            >
-              {isMuted ? '🔇' : '🔊'}
-            </button>
-          </div>
-        </header>
-
-        {/* Full-Width Main Area: Race Screen (Top) + Course Elevation Profile (Bottom) */}
-        <main
-          ref={mainRef}
-          className={`flex-1 min-h-0 flex flex-col overflow-hidden relative ${
-            activeDrag ? 'cursor-row-resize select-none' : ''
-          }`}
-        >
-          {/* Full-Width Live Race Screen */}
+        {/* Unified Floating HUD Layer (toggled cleanly by global [H] hotkey) */}
+        {gameState !== 'title' && (
           <div
-            data-testid="race-screen-viewport"
-            style={{ height: `${leftSplit}%` }}
-            className="min-h-[220px] relative w-full bg-[#121824] border-2 border-[#2C3B59] overflow-hidden"
+            data-testid="race-hud-layer"
+            aria-hidden={!hudVisible}
+            className={`absolute inset-0 z-10 pointer-events-none transition-opacity duration-150 ${
+              hudVisible ? 'opacity-100' : 'opacity-0 hud-layer-hidden'
+            }`}
           >
-            <canvas
-              ref={canvasRef}
-              onClick={handleCanvasClick}
-              onMouseMove={handleCanvasMouseMove}
-              onMouseLeave={() => setIsHoveringCanvasTeammate(false)}
-              className={`w-full h-full block pixelated ${isHoveringCanvasTeammate ? 'cursor-pointer' : ''} ${use3DRenderer ? 'hidden' : ''}`}
-            />
-            <canvas
-              ref={canvas3DRef}
-              data-testid="race-canvas-3d"
-              className={`w-full h-full block ${render3DStylePreset === 'n64' ? 'pixelated' : ''} ${use3DRenderer ? '' : 'hidden'}`}
-            />
-            <canvas
-              ref={canvas3DOverlayRef}
-              data-testid="race-canvas-3d-overlay"
-              className={`pointer-events-none absolute inset-0 w-full h-full block z-[5] ${use3DRenderer ? '' : 'hidden'}`}
-            />
-
-            {spriteModeToast && (
-              <div
-                data-testid="sprite-renderer-toast"
-                className="pointer-events-none absolute bottom-3 right-3 z-40 px-2.5 py-1 bg-[#121824]/92 border border-[#FFD700]/80 text-[#FFD700] font-mono text-[11px] font-bold tracking-wide shadow-lg select-none"
-              >
-                {spriteModeToast}
-              </div>
-            )}
-
-            {/* Top HUD Bar: Left (Cam/Zoom) | Center (2-Row Live Player Telemetry) | Right (Next Milestone) */}
-            {gameState !== 'title' && (() => {
+            {/* Top HUD Bar: Left (Stage Label + Cam/Zoom + Meters) | Center (Telemetry + Banners + Radio) | Right (Pause/Speed + Next Milestone) */}
+            {(() => {
               const distToGoMeters = Math.max(0, activeRoute.totalDistanceKm * 1000 - playerState.distance);
               const toGoLabel =
                 distToGoMeters <= 600
@@ -6469,12 +6337,33 @@ export default function App() {
                   ? 'bg-emerald-950/90 text-emerald-200 border-emerald-700/80'
                   : 'bg-stone-800/90 text-stone-300 border-stone-600/80';
 
+              const compactStageLabel = activeTourSave
+                ? `${getTourBadgeEmoji(activeTourSave.tour)} Stage ${Math.min(
+                    activeTourSave.currentStageIndex + 1,
+                    activeTourSave.tour.stages.length
+                  )} · ${activeRoute.name}`
+                : `${activeRoute.name} · ${activeRoute.totalDistanceKm}km`;
+
+              const cycleLiveSimSpeed = () => {
+                const idx = SIM_SPEED_OPTIONS.indexOf(simSpeed);
+                const nextSpd = SIM_SPEED_OPTIONS[(idx + 1) % SIM_SPEED_OPTIONS.length];
+                handleSetSimSpeed(nextSpd);
+              };
+
               return (
-                <div className="absolute top-1.5 inset-x-2 flex items-start justify-between gap-2 pointer-events-none z-10">
-                  {/* Left: Camera Focus & Zoom + Target Wattage Meter directly underneath */}
+                <div className="absolute top-2 inset-x-3 flex items-start justify-between gap-2 pointer-events-none z-20">
+                  {/* Left: Compact Stage Label + Camera Focus & Zoom + Meters */}
                   <div className="flex flex-col items-start gap-1.5 shrink-0">
+                    <div
+                      data-testid="hud-stage-label"
+                      title={`${activeRoute.name} (${activeRoute.totalDistanceKm}km · ${activeRoute.totalAscentMeters}m D+)`}
+                      className="bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded px-2 py-0.5 text-[11px] font-mono text-slate-200 max-w-[305px] truncate shadow-sm"
+                    >
+                      {compactStageLabel}
+                    </div>
+
                     <div className="flex items-center gap-1.5">
-                      <div className="bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-[#2C3B59] flex items-center gap-1 max-w-[215px]">
+                      <div className="bg-slate-950/65 backdrop-blur-[3px] text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-white/15 rounded flex items-center gap-1 max-w-[215px]">
                         <span className="truncate">
                           CAM:{' '}
                           <b className="text-white">
@@ -6485,13 +6374,13 @@ export default function App() {
                           <span className="text-[#00E5FF] font-bold shrink-0">(Spec)</span>
                         )}
                       </div>
-                      <div className="bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-[#2C3B59] flex items-center gap-1 shadow-md pointer-events-auto">
+                      <div className="bg-slate-950/65 backdrop-blur-[3px] text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-white/15 rounded flex items-center gap-1 shadow-md pointer-events-auto">
                         <span className="text-[10px] text-[#FFD700] font-pixel mr-0.5">ZOOM</span>
                         <button
                           onClick={handleZoomOut}
                           aria-label="Zoom Out"
                           title="Zoom Out (Mouse Wheel Down, '-' or 'X')"
-                          className="w-[22px] h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-[#2C3B59] select-none cursor-pointer"
+                          className="w-[22px] h-[22px] flex items-center justify-center bg-slate-900/75 hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-white/15 rounded-sm select-none cursor-pointer"
                         >
                           -
                         </button>
@@ -6499,7 +6388,7 @@ export default function App() {
                           onClick={handleResetZoom}
                           aria-label="Reset Zoom"
                           title="Reset Zoom to 100% ('0')"
-                          className="px-1.5 h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#25314B] text-[#00E5FF] font-bold border border-[#2C3B59] select-none text-[10.5px] cursor-pointer tabular-nums"
+                          className="px-1.5 h-[22px] flex items-center justify-center bg-slate-900/75 hover:bg-slate-800/80 text-[#00E5FF] font-bold border border-white/15 rounded-sm select-none text-[10.5px] cursor-pointer tabular-nums"
                         >
                           {Math.round(zoom * 100)}%
                         </button>
@@ -6507,7 +6396,7 @@ export default function App() {
                           onClick={handleZoomIn}
                           aria-label="Zoom In"
                           title="Zoom In (Mouse Wheel Up, '+' or 'Z')"
-                          className="w-[22px] h-[22px] flex items-center justify-center bg-[#1A2234] hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-[#2C3B59] select-none cursor-pointer"
+                          className="w-[22px] h-[22px] flex items-center justify-center bg-slate-900/75 hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-white/15 rounded-sm select-none cursor-pointer"
                         >
                           +
                         </button>
@@ -6575,29 +6464,29 @@ export default function App() {
                     })()}
                   </div>
 
-                  {/* Center: Two-Row Live Player Telemetry Bar + Neutralized Indicator */}
+                  {/* Center: Two-Row Live Player Telemetry Bar + Neutralized Indicator + Finishers + Radio */}
                   <div className="min-w-0 flex flex-col items-center gap-1 shrink">
                     <div
                       data-testid="hud-player-telemetry"
-                      className="bg-[#121824]/95 text-white font-mono px-3 py-1 border-2 border-[#FFD700]/80 flex flex-col items-center gap-0.5 shadow-lg whitespace-nowrap tabular-nums"
+                      className="bg-slate-950/65 backdrop-blur-[3px] text-white font-mono px-3 py-1 border border-[#FFD700]/70 rounded-lg flex flex-col items-center gap-0.5 shadow-lg whitespace-nowrap tabular-nums"
                     >
                       {/* Row 1: Rider Output (SPD, PRO, YOU, HR, CAD) */}
                       <div
                         data-testid="hud-telemetry-row-1"
-                        className="flex items-center justify-center gap-2 border-b border-[#2C3B59] pb-0.5 w-full"
+                        className="flex items-center justify-center gap-2 border-b border-white/10 pb-0.5 w-full"
                       >
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-[#FFD700] font-pixel">SPD</span>
                           <span className="text-[13px] font-bold text-white">{speedKph}</span>
                           <span className="text-[10px] text-slate-400">km/h</span>
                         </div>
-                        <span className="text-[#2C3B59]">|</span>
+                        <span className="text-white/20">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-[#FFD700] font-pixel">PRO</span>
                           <span className="text-[13px] font-bold text-[#FFD700]">{proWatts}W</span>
                           <span className="text-[10px] text-slate-400">({proWkg})</span>
                         </div>
-                        <span className="text-[#2C3B59]">|</span>
+                        <span className="text-white/20">|</span>
                         {isBleTrainerLive ? (
                           <div className="flex items-baseline gap-1">
                             <span className="text-[10px] text-[#00E5FF] font-pixel">YOU</span>
@@ -6619,12 +6508,12 @@ export default function App() {
                             </span>
                           </div>
                         )}
-                        <span className="text-[#2C3B59]">|</span>
+                        <span className="text-white/20">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-rose-400 font-pixel">HR</span>
                           <span className="text-[13px] font-bold text-rose-300">{hrBpm}</span>
                         </div>
-                        <span className="text-[#2C3B59]">|</span>
+                        <span className="text-white/20">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-slate-400 font-pixel">CAD</span>
                           <span className="text-[13px] font-bold text-slate-200">{cadRpm}</span>
@@ -6646,7 +6535,7 @@ export default function App() {
                             -{draftPct}%
                           </span>
                         </div>
-                        <span className="text-stone-700">|</span>
+                        <span className="text-white/20">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-amber-400 font-pixel">GRADE</span>
                           <span
@@ -6667,7 +6556,7 @@ export default function App() {
                             · {surfaceName}
                           </span>
                         </div>
-                        <span className="text-stone-700">|</span>
+                        <span className="text-white/20">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-amber-400 font-pixel">TO GO</span>
                           <span className="text-[13px] font-bold text-white">{toGoLabel}</span>
@@ -6677,7 +6566,7 @@ export default function App() {
                           if (!lapInfo) return null;
                           return (
                             <>
-                              <span className="text-stone-700">|</span>
+                              <span className="text-white/20">|</span>
                               <div data-testid="hud-active-lap" className="flex items-baseline gap-1">
                                 <span className="text-[10px] text-sky-400 font-pixel">LAP</span>
                                 <span className="text-[13px] font-bold text-sky-200">
@@ -6687,7 +6576,7 @@ export default function App() {
                             </>
                           );
                         })()}
-                        <span className="text-stone-700">|</span>
+                        <span className="text-white/20">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10px] text-amber-400 font-pixel">
                             {isGroupRideHud ? 'ZONE' : 'POS'}
@@ -6713,6 +6602,7 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+
                     {paceCarState.active && (() => {
                       const metersToKm0 = Math.max(
                         0,
@@ -6725,7 +6615,7 @@ export default function App() {
                       return (
                         <div
                           data-testid="neutralized-hud-banner"
-                          className="flex items-center gap-2 bg-rose-950/95 border-2 border-amber-400 px-3 py-0.5 text-amber-100 shadow-md whitespace-nowrap"
+                          className="flex items-center gap-2 bg-rose-950/75 backdrop-blur-[3px] border border-amber-400/80 rounded px-3 py-0.5 text-amber-100 shadow-md whitespace-nowrap"
                         >
                           <span className="font-pixel text-[10px] text-amber-300">
                             🚩 NEUTRALIZED
@@ -6744,7 +6634,7 @@ export default function App() {
 
                     {/* Live Finishers Banner & Controls (placed cleanly in center stack above radio popups) */}
                     {finishersState.length > 0 && !isGroupRideRider(playerState) && (
-                      <div className="pointer-events-auto flex items-center gap-1.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-2 border-[#070B14] px-2.5 py-0.5 text-[#121824] shadow-md whitespace-nowrap">
+                      <div className="pointer-events-auto flex items-center gap-1.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-2 border-[#070B14] rounded px-2.5 py-0.5 text-[#121824] shadow-md whitespace-nowrap">
                         <span className="font-pixel text-[11px]">🏁</span>
                         <span className="font-mono text-[11px] font-bold tabular-nums">
                           FINISH: {finishersState.length}/{allRidersState.length} OVER LINE
@@ -6781,7 +6671,7 @@ export default function App() {
                       </div>
                     )}
                     {finishersState.length > 0 && isGroupRideRider(playerState) && playerState.hasFinished && (
-                      <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700 border-2 border-[#070B14] px-3 py-0.5 text-white shadow-md whitespace-nowrap">
+                      <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700/90 backdrop-blur-[3px] border-2 border-[#070B14] rounded px-3 py-0.5 text-white shadow-md whitespace-nowrap">
                         <span className="font-pixel text-[11px]">🤝 TRAINING ROUTE COMPLETE</span>
                         {postFinishAutoFastForwardActive && (
                           <span
@@ -6814,20 +6704,20 @@ export default function App() {
                         {activeRadioState.map((item) => {
                           const accentClass =
                             item.importance === 'warning'
-                              ? 'bg-[#2A1018]/95 border-[#E52521] text-rose-100'
+                              ? 'bg-rose-950/75 border-[#E52521] text-rose-100'
                               : item.importance === 'finish'
-                              ? 'bg-[#1A2234]/95 border-[#FFD700] text-[#FFD700] font-bold'
+                              ? 'bg-slate-950/75 border-[#FFD700] text-[#FFD700] font-bold'
                               : item.importance === 'climb'
-                              ? 'bg-[#121824]/95 border-rose-400 text-slate-100'
+                              ? 'bg-slate-950/75 border-rose-400 text-slate-100'
                               : item.importance === 'attack' || item.importance === 'breakaway'
-                              ? 'bg-[#121824]/95 border-[#00E5FF] text-[#00E5FF]'
-                              : 'bg-[#121824]/92 border-[#3A4D73] text-slate-200';
+                              ? 'bg-slate-950/75 border-[#00E5FF] text-[#00E5FF]'
+                              : 'bg-slate-950/70 border-white/15 text-slate-200';
                           return (
                             <div
                               key={item.id}
                               data-testid="hud-radio-announcement-item"
                               data-remaining-sec={item.remainingSec.toFixed(1)}
-                              className={`px-2.5 py-1 border-2 font-mono text-[11px] leading-snug shadow-lg text-center ${accentClass}`}
+                              className={`backdrop-blur-[3px] px-2.5 py-1 border rounded font-mono text-[11px] leading-snug shadow-lg text-center ${accentClass}`}
                             >
                               <span>📻 {item.message}</span>
                             </div>
@@ -6837,9 +6727,35 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Right: Next Banner Countdown */}
-                  <div className="flex items-center gap-1.5 shrink-0 max-w-[310px]">
-                    <div className="bg-[#121824]/95 text-slate-200 text-[11px] font-mono px-2.5 py-1 border border-[#2C3B59] flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
+                  {/* Right: Minimal Speed/Pause Pill + Next Milestone Countdown */}
+                  <div className="flex flex-col items-end gap-1.5 shrink-0 max-w-[310px]">
+                    <div className="pointer-events-auto flex items-center gap-1">
+                      {!isBleTrainerLive && (
+                        <button
+                          type="button"
+                          data-testid="live-sim-speed-cycle-btn"
+                          onClick={cycleLiveSimSpeed}
+                          title="Cycle simulation speed (1x / 2x / 4x / 8x) — full speed selector in Pause Menu [P]"
+                          className="bg-slate-950/65 hover:bg-slate-900/80 backdrop-blur-[3px] border border-white/15 hover:border-[#00E5FF] rounded px-2 py-0.5 text-[11px] font-mono font-bold text-[#00E5FF] cursor-pointer tabular-nums shadow-sm transition-colors"
+                        >
+                          {simSpeed}x
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="live-pause-btn"
+                        onClick={() => {
+                          soundManager.playClick();
+                          pauseGame();
+                        }}
+                        title="Pause Race & Open Menu [P or Esc]"
+                        className="bg-slate-950/65 hover:bg-slate-900/80 backdrop-blur-[3px] border border-white/15 hover:border-[#FFD700] rounded px-2 py-0.5 text-[11px] font-mono font-bold text-[#FFD700] cursor-pointer shadow-sm transition-colors whitespace-nowrap"
+                      >
+                        {gameState === 'paused' ? '▶ [P]' : '⏸ [P]'}
+                      </button>
+                    </div>
+
+                    <div className="bg-slate-950/65 backdrop-blur-[3px] text-slate-200 text-[11px] font-mono px-2.5 py-1 border border-white/15 rounded flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
                       <span className="text-[#FFD700] shrink-0">NEXT:</span>
                       <span className={`font-bold shrink-0 ${nextBadgeColor}`}>
                         {nextIcon} {nextLabelType}
@@ -6856,7 +6772,7 @@ export default function App() {
                           {milestone.pointsBadgeText}
                         </span>
                       )}
-                      <span className="text-[#2C3B59] shrink-0">·</span>
+                      <span className="text-white/25 shrink-0">·</span>
                       <b className="text-[#00E5FF] tabular-nums shrink-0">{nextDistText}</b>
                     </div>
                   </div>
@@ -6864,8 +6780,8 @@ export default function App() {
               );
             })()}
 
-            {/* Underneath-the-Road Left HUD: Two-Column Squad Teammates Panel (Always Shown in Race) */}
-            {gameState !== 'title' && (() => {
+            {/* Bottom-Left Squad Teammates & Bottom-Right Group Gaps / Team Controls */}
+            {(() => {
               const userSquadRiders = allRidersState.filter(
                 (r) =>
                   r.isUserTeam ||
@@ -6976,8 +6892,8 @@ export default function App() {
 
             {/* Slide-out Live Finishers Drawer */}
             {showLiveFinishersOverlay && finishersState.length > 0 && (
-              <div className="absolute top-[6.75rem] left-1/2 -translate-x-1/2 w-72 max-h-[60%] bg-[#121824]/95 border-2 border-[#FFD700] p-2 overflow-y-auto text-slate-100 font-mono text-[11px] z-30 shadow-lg">
-                <div className="flex items-center justify-between border-b border-[#2C3B59] pb-1 mb-1.5">
+              <div className="pointer-events-auto absolute top-[6.75rem] left-1/2 -translate-x-1/2 w-72 max-h-[60%] bg-slate-950/80 backdrop-blur-[3px] border border-[#FFD700]/80 rounded-lg p-2 overflow-y-auto text-slate-100 font-mono text-[11px] z-30 shadow-lg">
+                <div className="flex items-center justify-between border-b border-white/10 pb-1 mb-1.5">
                   <span className="font-pixel text-[11px] text-[#FFD700]">🏁 STAGE FINISHERS</span>
                   <button
                     onClick={() => setShowLiveFinishersOverlay(false)}
@@ -6990,10 +6906,10 @@ export default function App() {
                   {finishersState.map((f) => (
                     <div
                       key={f.riderId}
-                      className={`flex items-center justify-between px-1.5 py-0.5 ${
+                      className={`flex items-center justify-between px-1.5 py-0.5 rounded ${
                         f.isPlayer
-                          ? 'bg-[#243049] text-[#FFD700] font-bold border border-[#FFD700]'
-                          : 'bg-[#0B0F1A]/80'
+                          ? 'bg-slate-900/80 text-[#FFD700] font-bold border border-[#FFD700]'
+                          : 'bg-slate-900/50'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 truncate">
@@ -7014,40 +6930,46 @@ export default function App() {
                 </div>
               </div>
             )}
-          </div>
 
-          {/* Resizable Horizontal Divider between Race Screen and Elevation Profile */}
-          <div
-            onMouseDown={(e) => {
-              e.preventDefault();
-              setActiveDrag('left');
-            }}
-            onDoubleClick={() => resetSplit()}
-            title="Drag to resize Race Screen vs Course Elevation Profile · Double-click to reset"
-            className="h-2.5 my-0.5 flex-shrink-0 flex items-center justify-center cursor-row-resize bg-[#1A2234] hover:bg-[#00E5FF]/35 active:bg-[#FFD700]/50 border-y border-[#2C3B59] transition-colors group select-none"
-          >
-            <div className="w-12 h-1 flex items-center justify-center gap-1 opacity-75 group-hover:opacity-100">
-              <span className="w-1.5 h-0.5 bg-[#00E5FF]"></span>
-              <span className="w-1.5 h-0.5 bg-[#E52521]"></span>
-              <span className="w-1.5 h-0.5 bg-[#FFD700]"></span>
+            {/* Floating Translucent Bottom Course Elevation Profile */}
+            <div
+              data-testid="elevation-profile-viewport"
+              className="pointer-events-auto absolute bottom-2 left-3 right-3 h-[104px] z-20"
+            >
+              <InteractiveElevationMap
+                route={activeRoute}
+                playerRider={playerState}
+                allRiders={allRidersState}
+                groups={groupsState}
+                activeSector={activeSector}
+              />
             </div>
           </div>
+        )}
 
-          {/* Full-Width Course Elevation Profile */}
+        {spriteModeToast && (
           <div
-            data-testid="elevation-profile-viewport"
-            style={{ height: `calc(${100 - leftSplit}% - 8px)` }}
-            className="min-h-[115px] w-full overflow-hidden"
+            data-testid="sprite-renderer-toast"
+            className={`pointer-events-none absolute z-40 px-2.5 py-1 rounded-md bg-slate-950/75 backdrop-blur-[3px] border border-[#FFD700]/75 text-[#FFD700] font-mono text-[11px] font-bold tracking-wide shadow-lg select-none ${
+              hudVisible && gameState !== 'title'
+                ? 'bottom-[118px] left-1/2 -translate-x-1/2'
+                : 'bottom-3 right-3'
+            }`}
           >
-            <InteractiveElevationMap
-              route={activeRoute}
-              playerRider={playerState}
-              allRiders={allRidersState}
-              groups={groupsState}
-              activeSector={activeSector}
-            />
+            {spriteModeToast}
           </div>
-        </main>
+        )}
+
+        {hudHiddenToast && (
+          <div
+            data-testid="hud-hidden-toast"
+            className={`pointer-events-none absolute bottom-3 right-3 z-40 px-2.5 py-1 rounded-md bg-slate-950/75 backdrop-blur-[3px] border border-white/15 text-slate-200 font-mono text-[11px] font-semibold tracking-wide shadow-lg select-none transition-opacity duration-300 ${
+              hudHiddenToast.fading ? 'opacity-0' : 'opacity-100'
+            }`}
+          >
+            {hudHiddenToast.text}
+          </div>
+        )}
       </div>
 
       {/* Roster & Leaderboard Modal (disabled in non-competitive Group Ride) */}
@@ -8202,7 +8124,7 @@ export default function App() {
       />
 
       {/* Pause Screen Overlay */}
-      {gameState === 'paused' && !briefingContext && (
+      {gameState === 'paused' && !briefingContext && !hasSecondaryRaceModalOpen && (
         <PauseModal
           onResume={() => setGameState('playing')}
           onRestart={() => {
@@ -8237,6 +8159,39 @@ export default function App() {
           onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
           isStageRace={Boolean(activeTourSave)}
           isGroupRide={isGroupRideRider(playerState)}
+          routeName={activeRoute.name}
+          routeDistanceKm={activeRoute.totalDistanceKm}
+          routeAscentMeters={activeRoute.totalAscentMeters}
+          stageBadgeText={
+            activeTourSave
+              ? `${getTourBadgeEmoji(activeTourSave.tour)} STAGE ${Math.min(
+                  activeTourSave.currentStageIndex + 1,
+                  activeTourSave.tour.stages.length
+                )}/${activeTourSave.tour.stages.length} · ${activeTourSave.tour.name}`
+              : null
+          }
+          onOpenRoutes={() => setIsStandaloneRouteSelectOpen(true)}
+          onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
+          onOpenRiders={() => setIsStandaloneRosterOpen(true)}
+          onOpenPlayerGuide={() => setIsPlayerGuideOpen(true)}
+          isBleTrainerConnected={bleState.trainerStatus === 'connected'}
+          difficulty={difficulty}
+          onChangeDifficulty={(nextDiff) => {
+            setDifficulty(nextDiff);
+            if (simRef.current) {
+              simRef.current.difficulty = nextDiff;
+            }
+          }}
+          simSpeed={simSpeed}
+          showSimSpeedControls={bleState.trainerStatus !== 'connected'}
+          onSetSimSpeed={handleSetSimSpeed}
+          hudVisible={hudVisible}
+          onToggleHudVisible={toggleHudVisibility}
+          isMuted={isMuted}
+          onToggleMute={() => {
+            const muted = soundManager.toggleMute();
+            setIsMuted(muted);
+          }}
           onSaveAndExitTour={handleSaveAndExitTour}
           onSaveAndExitRide={
             !activeTourSave && !isGroupRideRider(playerState)

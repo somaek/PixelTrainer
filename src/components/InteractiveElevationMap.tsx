@@ -208,12 +208,12 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
   return (
     <div
       data-testid="elevation-profile-container"
-      className="pixel-box-navy p-1 sm:p-1.5 rounded-none text-slate-100 flex flex-col h-full overflow-hidden"
+      className="bg-slate-950/48 backdrop-blur-[3px] border border-white/10 rounded-lg p-1 text-slate-100 flex flex-col h-full overflow-hidden shadow-lg"
     >
       {/* Simplified Click-to-Zoom SVG Elevation Chart */}
       <div
         data-testid="elevation-profile-chart"
-        className={`relative w-full bg-[#0B0F1A] border border-[#2C3A57] overflow-hidden flex-1 min-h-[50px] ${
+        className={`relative w-full bg-transparent overflow-hidden flex-1 min-h-0 ${
           isZoomed ? 'cursor-zoom-out' : 'cursor-zoom-in'
         }`}
       >
@@ -253,15 +253,15 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                   key={`f-${idx}`}
                   offset={`${stop.offsetPercent}%`}
                   stopColor={stop.color}
-                  stopOpacity="0.42"
+                  stopOpacity="0.48"
                 />
               ))}
             </linearGradient>
 
             <linearGradient id="profileVerticalFade" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#0f172a" stopOpacity="0" />
-              <stop offset="85%" stopColor="#0f172a" stopOpacity="0.28" />
-              <stop offset="100%" stopColor="#0f172a" stopOpacity="0.55" />
+              <stop offset="0%" stopColor="#020617" stopOpacity="0" />
+              <stop offset="85%" stopColor="#020617" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="#020617" stopOpacity="0.38" />
             </linearGradient>
 
             <linearGradient
@@ -292,13 +292,16 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                   y1={y}
                   x2={svgWidth - paddingX}
                   y2={y}
-                  stroke="#334155"
+                  stroke="rgba(148, 163, 184, 0.28)"
                   strokeDasharray="3 3"
                 />
                 <text
                   x={paddingX - 4}
                   y={y + 2.5}
-                  fill="#64748b"
+                  fill="#cbd5e1"
+                  paintOrder="stroke"
+                  stroke="rgba(2, 6, 23, 0.85)"
+                  strokeWidth="2"
                   fontSize="6.5"
                   textAnchor="end"
                   fontFamily="monospace"
@@ -338,7 +341,8 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                     y1={paddingTop}
                     x2={x1}
                     y2={svgHeight - paddingBottom}
-                    stroke="#475569"
+                    stroke="#64748b"
+                    strokeOpacity="0.65"
                     strokeWidth="1"
                   />
                 )}
@@ -346,9 +350,16 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             );
           })}
 
-          {/* Gradient-Colored Elevation Area and Stroke */}
+          {/* Gradient-Colored Elevation Area and Stroke with contrast dark halo */}
           <path d={fillPath} fill="url(#profileFillSpectrum)" />
           <path d={fillPath} fill="url(#profileVerticalFade)" />
+          <path
+            d={linePath}
+            fill="none"
+            stroke="rgba(2, 6, 23, 0.72)"
+            strokeWidth="4.2"
+            strokeLinejoin="round"
+          />
           <path d={linePath} fill="none" stroke="url(#profileStrokeSpectrum)" strokeWidth="2.6" strokeLinejoin="round" />
 
           {/* Profile Baseline & Bottom Road Surface Strip (Pavé Cobbles & Sterrato Gravel) */}
@@ -357,7 +368,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             y1={svgHeight - paddingBottom}
             x2={svgWidth - paddingX}
             y2={svgHeight - paddingBottom}
-            stroke="#334155"
+            stroke="rgba(148, 163, 184, 0.45)"
             strokeWidth="0.9"
           />
           {visibleSurfaceSegments.map((seg, idx) => {
@@ -587,16 +598,53 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             })}
 
           {/* Dynamic Axis Labels */}
-          <text x={paddingX} y={svgHeight - 3.5} fill="#94a3b8" fontSize="7" fontFamily="monospace">
+          <text
+            x={paddingX}
+            y={svgHeight - 3.5}
+            fill="#cbd5e1"
+            paintOrder="stroke"
+            stroke="rgba(2, 6, 23, 0.85)"
+            strokeWidth="2"
+            fontSize="7"
+            fontFamily="monospace"
+          >
             {formatAxisKm(viewStartKm)}
           </text>
-          <text x={getSvgX(viewStartKm + viewSpanKm * 0.33)} y={svgHeight - 3.5} fill="#94a3b8" fontSize="7" fontFamily="monospace">
+          <text
+            x={getSvgX(viewStartKm + viewSpanKm * 0.33)}
+            y={svgHeight - 3.5}
+            fill="#cbd5e1"
+            paintOrder="stroke"
+            stroke="rgba(2, 6, 23, 0.85)"
+            strokeWidth="2"
+            fontSize="7"
+            fontFamily="monospace"
+          >
             {(viewStartKm + viewSpanKm * 0.33).toFixed(1)} km
           </text>
-          <text x={getSvgX(viewStartKm + viewSpanKm * 0.67)} y={svgHeight - 3.5} fill="#94a3b8" fontSize="7" fontFamily="monospace">
+          <text
+            x={getSvgX(viewStartKm + viewSpanKm * 0.67)}
+            y={svgHeight - 3.5}
+            fill="#cbd5e1"
+            paintOrder="stroke"
+            stroke="rgba(2, 6, 23, 0.85)"
+            strokeWidth="2"
+            fontSize="7"
+            fontFamily="monospace"
+          >
             {(viewStartKm + viewSpanKm * 0.67).toFixed(1)} km
           </text>
-          <text x={svgWidth - paddingX} y={svgHeight - 3.5} fill="#fde047" fontSize="7" textAnchor="end" fontFamily="monospace">
+          <text
+            x={svgWidth - paddingX}
+            y={svgHeight - 3.5}
+            fill="#fde047"
+            paintOrder="stroke"
+            stroke="rgba(2, 6, 23, 0.85)"
+            strokeWidth="2"
+            fontSize="7"
+            textAnchor="end"
+            fontFamily="monospace"
+          >
             {viewEndKm.toFixed(1)} km
           </text>
         </svg>
@@ -604,7 +652,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
         {/* Compact Zoom / Gradient & Surface Key Corner Overlay */}
         <div
           data-testid="elevation-zoom-indicator"
-          className="absolute top-1 left-1 bg-[#121824]/90 text-slate-300 text-[10px] font-mono px-1.5 py-0.5 border border-[#2C3A57] pointer-events-none flex items-center gap-1.5 tabular-nums"
+          className="absolute top-1 left-1 bg-slate-950/65 backdrop-blur-[2px] text-slate-200 text-[10px] font-mono px-1.5 py-0.5 border border-white/15 rounded pointer-events-none flex items-center gap-1.5 tabular-nums"
         >
           {isZoomed ? (
             <>
@@ -689,7 +737,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
 
         {/* Hover Readout Tooltip */}
         {hoverData && (
-          <div className="absolute top-1 right-1 bg-[#121824]/95 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-[#00E5FF]/60 pointer-events-none shadow-sm tabular-nums">
+          <div className="absolute top-1 right-1 bg-slate-950/65 backdrop-blur-[2px] text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-white/15 rounded pointer-events-none shadow-sm tabular-nums">
             <span className="text-[#00E5FF]">{hoverData.km.toFixed(1)}km</span> · <span>{hoverData.ele}m</span> ·{' '}
             <span className={hoverData.grade > 5 ? 'text-red-400 font-bold' : hoverData.grade < 0 ? 'text-sky-400' : 'text-emerald-400'}>
               {hoverData.grade > 0 ? `+${hoverData.grade}` : hoverData.grade}%

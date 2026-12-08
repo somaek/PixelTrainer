@@ -307,9 +307,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       {/* RIGHT-HAND GROUPS & TIME GAPS LADDER */}
       <div
         data-testid="hud-group-gaps"
-        className="absolute top-14 right-2.5 z-10 w-[232px] sm:w-[260px] bg-[#121824]/95 border-2 border-[#2C3B59] px-2.5 py-2 font-mono shadow-lg select-none"
+        className="pointer-events-auto absolute top-[76px] right-3 z-10 w-[232px] sm:w-[260px] bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded-lg px-2.5 py-2 font-mono shadow-lg select-none"
       >
-        <div className="border-b border-[#2C3B59] pb-1.5 mb-1.5">
+        <div className="border-b border-white/10 pb-1.5 mb-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-[#FFD700]">
               {isGroupRide ? 'Training Paceline' : 'Groups & Time Gaps'}
@@ -375,10 +375,10 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         ? 'hud-group-row-player'
                         : `hud-group-row-${entry.groupNumber}`
                     }
-                    className={`w-full text-left px-1.5 py-1 flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
+                    className={`w-full text-left px-1.5 py-1 rounded flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
                       entry.isPlayerGroup
-                        ? 'bg-[#1A2234] border border-[#FFD700] text-[#FFD700] font-bold'
-                        : 'border border-transparent hover:border-[#2C3B59] hover:bg-[#1A2234] text-slate-200 font-normal'
+                        ? 'bg-slate-900/75 border border-[#FFD700] text-[#FFD700] font-bold'
+                        : 'border border-transparent hover:border-white/15 hover:bg-slate-900/60 text-slate-200 font-normal'
                     }`}
                   >
                     <span className="truncate">
@@ -430,7 +430,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       {(showTeamOrders || hasCompactUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
         <div
           data-testid="hud-trainer-commands"
-          className={`absolute bottom-2 right-2.5 z-20 ${dockWidthClass} bg-[#121824]/95 border-2 border-[#2C3B59] px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
+          className={`pointer-events-auto absolute bottom-[118px] right-3 z-20 ${dockWidthClass} bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded-lg px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
         >
           {/* Row 1: Team Orders / Training Pace (hidden for Domestiques) + Rotate Off / Yell / LAP / Focus */}
           {(showTeamOrders || hasCompactUtilityButtons) && (
@@ -679,7 +679,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
           {(showAiSimCockpit || showFuelingRowOnly) && (
             <div
               data-testid="sim-power-cockpit"
-              className="bg-[#0D131F] border border-[#2C3B59] px-2 py-1.5 flex flex-col gap-1.5"
+              className="bg-slate-950/50 border border-white/10 rounded px-2 py-1.5 flex flex-col gap-1.5"
             >
               {showAiSimCockpit && (
                 <>

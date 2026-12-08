@@ -170,10 +170,10 @@ export const BaroudeurMeterHud: React.FC<BaroudeurMeterHudProps> = ({ session })
     const isWon = session.outcome === 'won';
     const isCaught = session.outcome === 'caught';
     const borderClass = isWon
-      ? 'border-emerald-400 bg-[#121824]/95'
+      ? 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
       : isCaught
-      ? 'border-[#00E5FF] bg-[#121824]/95'
-      : 'border-[#FFD700] bg-[#121824]/95';
+      ? 'border-[#00E5FF] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+      : 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
     const titleColorClass = isWon
       ? 'text-emerald-300'
       : isCaught
@@ -194,7 +194,7 @@ export const BaroudeurMeterHud: React.FC<BaroudeurMeterHudProps> = ({ session })
         data-testid="hud-baroudeur-meter"
         data-baroudeur-phase="outcome"
         data-baroudeur-outcome={session.outcome ?? 'unknown'}
-        className={`pointer-events-auto w-[310px] sm:w-[345px] border-2 ${borderClass} px-2.5 py-2 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+        className={`pointer-events-auto w-[310px] sm:w-[345px] border ${borderClass} px-2.5 py-2 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
       >
         <div className="flex items-center gap-2.5 mb-1.5">
           <BaroudeurIndicatorEmblem
@@ -237,10 +237,10 @@ export const BaroudeurMeterHud: React.FC<BaroudeurMeterHudProps> = ({ session })
   const isShrinking = session.direction === 'shrinking';
 
   const outerBorderClass = isGrowing
-    ? 'border-emerald-400 bg-[#121824]/95'
+    ? 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
     : isShrinking
-    ? 'border-rose-400 bg-[#121824]/95'
-    : 'border-[#FFD700] bg-[#121824]/95';
+    ? 'border-rose-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+    : 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
 
   const directionText = isGrowing
     ? 'GROWING →'
@@ -275,7 +275,7 @@ export const BaroudeurMeterHud: React.FC<BaroudeurMeterHudProps> = ({ session })
       data-testid="hud-baroudeur-meter"
       data-baroudeur-phase="active"
       data-baroudeur-direction={session.direction}
-      className={`pointer-events-auto w-[310px] sm:w-[345px] border-2 ${outerBorderClass} px-2.5 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+      className={`pointer-events-auto w-[310px] sm:w-[345px] border ${outerBorderClass} px-2.5 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
     >
       {/* Row 1: Title · Breakaway Timer + Explicit Direction Label (zero static pills) */}
       <div className="flex items-center justify-between gap-2 border-b border-[#2C3B59] pb-1 mb-1">

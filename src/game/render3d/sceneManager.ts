@@ -218,6 +218,7 @@ export class ThreeSceneRenderer {
   private skySystem: SkySystem3D;
   private overlayHud: OverlayHud3D;
   private showOverlayTags = true;
+  private hudVisible = true;
   private lastSelectedRiderId: string | null | undefined = null;
   private lastPlayerState: RiderState | null = null;
   private readonly overlayOpts: OverlayHud3DOptions = {
@@ -389,13 +390,35 @@ export class ThreeSceneRenderer {
     this.overlayHud.resize(this.cssWidth, this.cssHeight, dpr);
   }
 
+  public getHudVisible(): boolean {
+    return this.hudVisible;
+  }
+
+  public setHudVisible(visible: boolean): void {
+    const next = Boolean(visible);
+    if (this.hudVisible === next) return;
+    this.hudVisible = next;
+    if (!next) {
+      this.overlayHud.clear();
+      this.draftConeMesh.visible = false;
+    } else {
+      this.draftConeMesh.visible = this.draftVisualizerEnabled && this.draftConeMesh.count > 0;
+    }
+    if (this.cameraRig.isInitialized() && !this.disposed) {
+      this.refreshCameraPreviewIfPaused();
+      if (this.hudVisible && this.showOverlayTags) {
+        this.renderOverlayHud();
+      }
+    }
+  }
+
   public getOverlayTagsVisible(): boolean {
     return this.showOverlayTags;
   }
 
   public setOverlayTagsVisible(visible: boolean): void {
     this.showOverlayTags = visible;
-    if (!visible) {
+    if (!visible || !this.hudVisible) {
       this.overlayHud.clear();
     } else if (this.cameraRig.isInitialized() && !this.disposed) {
       this.renderOverlayHud();
@@ -427,7 +450,7 @@ export class ThreeSceneRenderer {
     const next = Boolean(enabled);
     if (this.draftVisualizerEnabled === next) return;
     this.draftVisualizerEnabled = next;
-    this.draftConeMesh.visible = next && this.draftConeMesh.count > 0;
+    this.draftConeMesh.visible = this.hudVisible && next && this.draftConeMesh.count > 0;
     this.refreshCameraPreviewIfPaused();
   }
 
@@ -798,7 +821,7 @@ export class ThreeSceneRenderer {
   private renderOverlayHud(): void {
     if (this.disposed || !this.courseMeshes) return;
     const headView = this.pelotonRenderer.getHeadAnchors();
-    this.overlayOpts.enabled = this.showOverlayTags;
+    this.overlayOpts.enabled = this.hudVisible && this.showOverlayTags;
     this.overlayOpts.selectedRiderId = this.lastSelectedRiderId;
     this.overlayOpts.stylePreset = this.stylePreset;
     this.overlayOpts.cameraMode = this.cameraRig.getEffectiveMode();
@@ -813,7 +836,7 @@ export class ThreeSceneRenderer {
   }
 
   private updateDraftVisualizer(riders: RiderState[], hideRiderId: string | null): void {
-    if (!this.draftVisualizerEnabled || !this.courseSpline) {
+    if (!this.hudVisible || !this.draftVisualizerEnabled || !this.courseSpline) {
       if (this.draftConeMesh.visible) {
         this.draftConeMesh.visible = false;
       }
