@@ -411,8 +411,8 @@ export class CourseSpline3D {
   private readonly gradeArr: Float32Array;
   private readonly curvatureArr: Float32Array;
 
-  // Fine 40m x 40m spatial hash for O(1) hairpin-safe road-bed carving
-  private readonly roadHashCellM = 40;
+  // Fine 64m x 64m spatial hash guarantees full exact segment coverage out to >=64m (>55m carve radius) in O(1) 3x3 lookup
+  private readonly roadHashCellM = 64;
   private readonly roadSegmentGrid = new Map<number, number[]>();
 
   // Coarse 480m x 480m spatial hash for O(1) near-corridor chunk selection & far-vista depression
@@ -754,9 +754,14 @@ export class CourseSpline3D {
 
   /**
    * O(1) hairpin-safe lookup of the closest road segment within the 3x3 neighborhood
-   * of 40m x 40m spatial hash cells around world-space (x, z).
+   * of 64m x 64m spatial hash cells around world-space (x, z).
+   * Pass `out` to avoid allocating a result object inside hot paths.
    */
-  public queryNearestRoad(x: number, z: number): NearestRoadQueryResult | null {
+  public queryNearestRoad(
+    x: number,
+    z: number,
+    out?: NearestRoadQueryResult
+  ): NearestRoadQueryResult | null {
     const cx = Math.floor(x / this.roadHashCellM);
     const cz = Math.floor(z / this.roadHashCellM);
 
@@ -797,10 +802,21 @@ export class CourseSpline3D {
     }
 
     if (bestSegIdx < 0) return null;
+    const distToCenterM = Math.sqrt(bestDistSq);
+    const roadY = this.posY[bestSegIdx] * (1 - bestT) + this.posY[bestSegIdx + 1] * bestT;
+    const distAlongCourseM = this.minDistM + (bestSegIdx + bestT) * this.stepM;
+
+    if (out) {
+      out.distToCenterM = distToCenterM;
+      out.roadY = roadY;
+      out.distAlongCourseM = distAlongCourseM;
+      return out;
+    }
+
     return {
-      distToCenterM: Math.sqrt(bestDistSq),
-      roadY: this.posY[bestSegIdx] * (1 - bestT) + this.posY[bestSegIdx + 1] * bestT,
-      distAlongCourseM: this.minDistM + (bestSegIdx + bestT) * this.stepM,
+      distToCenterM,
+      roadY,
+      distAlongCourseM,
     };
   }
 

@@ -15,7 +15,9 @@ export const NEAR_VERTEX_STEP_M = 20;
 export const NEAR_GRID_DIM = NEAR_CHUNK_SIZE_M / NEAR_VERTEX_STEP_M + 1; // 25 x 25 vertices per chunk
 export const NEAR_CORRIDOR_HALF_WIDTH_M = 900;
 
-export const FAR_VISTA_PAD_M = 12000;
+export const FAR_CHUNK_SIZE_M = 6000;
+export const FAR_CHUNK_CORRIDOR_RADIUS_M = 14000;
+export const FAR_VISTA_PAD_M = 16000;
 export const FAR_VISTA_BASE_STEP_M = 260;
 const FAR_VISTA_MAX_DIM = 210;
 
@@ -227,6 +229,7 @@ export interface TileFetchPoolOptions {
   timeoutMs?: number;
   maxRetries?: number;
   retryDelayMs?: number;
+  maxCacheEntries?: number;
   fetcher?: (url: string, timeoutMs: number) => Promise<Uint8ClampedArray | null>;
 }
 
@@ -292,7 +295,7 @@ function fetchTilePixels(
 }
 
 /**
- * Per-run deduplicated tile fetcher with bounded concurrency, automatic retry, and fetch diagnostics.
+ * Per-run deduplicated tile fetcher with bounded concurrency, automatic retry, optional LRU eviction, and fetch diagnostics.
  */
 export class TileFetchPool {
   private readonly cache = new Map<string, Uint8ClampedArray | null>();
@@ -301,6 +304,7 @@ export class TileFetchPool {
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
+  private readonly maxCacheEntries: number;
   private readonly fetcher: (url: string, timeoutMs: number) => Promise<Uint8ClampedArray | null>;
   private readonly stats: TileFetchStats = {
     tilesLoaded: 0,
@@ -314,13 +318,29 @@ export class TileFetchPool {
       this.timeoutMs = TILE_FETCH_TIMEOUT_MS;
       this.maxRetries = 0;
       this.retryDelayMs = 350;
+      this.maxCacheEntries = 0;
       this.fetcher = fetchTilePixels;
     } else {
       this.maxConcurrent = Math.max(1, maxConcurrentOrOptions.maxConcurrent ?? MAX_CONCURRENT_TILES);
       this.timeoutMs = Math.max(250, maxConcurrentOrOptions.timeoutMs ?? TILE_FETCH_TIMEOUT_MS);
       this.maxRetries = Math.max(0, maxConcurrentOrOptions.maxRetries ?? 0);
       this.retryDelayMs = Math.max(0, maxConcurrentOrOptions.retryDelayMs ?? 350);
+      this.maxCacheEntries = Math.max(0, Math.floor(maxConcurrentOrOptions.maxCacheEntries ?? 0));
       this.fetcher = maxConcurrentOrOptions.fetcher ?? fetchTilePixels;
+    }
+  }
+
+  private putCacheEntry(key: string, pixels: Uint8ClampedArray | null): void {
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    }
+    this.cache.set(key, pixels);
+    if (this.maxCacheEntries > 0) {
+      while (this.cache.size > this.maxCacheEntries) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest === undefined) break;
+        this.cache.delete(oldest);
+      }
     }
   }
 
@@ -361,7 +381,7 @@ export class TileFetchPool {
             pixels = await this.fetcher(req.url, this.timeoutMs);
           }
           if (isCancelled?.()) return null;
-          this.cache.set(req.key, pixels);
+          this.putCacheEntry(req.key, pixels);
           if (pixels !== null) {
             this.stats.tilesLoaded++;
           } else {
@@ -370,7 +390,7 @@ export class TileFetchPool {
           return pixels;
         } catch {
           if (!isCancelled?.()) {
-            this.cache.set(req.key, null);
+            this.putCacheEntry(req.key, null);
             this.stats.tilesFailed++;
           }
           return null;
@@ -412,7 +432,17 @@ export class TileFetchPool {
   }
 
   public get(key: string): Uint8ClampedArray | null {
-    return this.cache.get(key) ?? null;
+    if (!this.cache.has(key)) return null;
+    const val = this.cache.get(key) ?? null;
+    if (this.maxCacheEntries > 0) {
+      this.cache.delete(key);
+      this.cache.set(key, val);
+    }
+    return val;
+  }
+
+  public getCacheSize(): number {
+    return this.cache.size;
   }
 
   public getStats(): TileFetchStats {
@@ -808,6 +838,74 @@ export function collectCorridorChunksWithWings(
         result
       );
     }
+  }
+
+  return result;
+}
+
+/**
+ * Collects unique world-space `6km x 6km` Tier 2 chunks whose exact AABB distance to
+ * at least one sampled spline point (including full lead-in/lead-out wings + 400m extensions)
+ * is within `maxDistFromSplineM` (14 km default).
+ */
+export function collectTier2ChunksWithWings(
+  spline: CourseSpline3D,
+  chunkSizeM = FAR_CHUNK_SIZE_M,
+  maxDistFromSplineM = FAR_CHUNK_CORRIDOR_RADIUS_M
+): Array<{ cx: number; cz: number }> {
+  const result: Array<{ cx: number; cz: number }> = [];
+  const chunkSet = new Set<number>();
+  const padChunks = Math.ceil(maxDistFromSplineM / chunkSizeM);
+  const maxDistSq = maxDistFromSplineM * maxDistFromSplineM;
+  const frame = createRoadFrame3D();
+
+  const includePoint = (rx: number, rz: number) => {
+    const baseCx = Math.floor(rx / chunkSizeM);
+    const baseCz = Math.floor(rz / chunkSizeM);
+    for (let dx = -padChunks; dx <= padChunks; dx++) {
+      for (let dz = -padChunks; dz <= padChunks; dz++) {
+        const cx = baseCx + dx;
+        const cz = baseCz + dz;
+        const key = (cx + 131072) * 262144 + (cz + 131072);
+        if (chunkSet.has(key)) continue;
+
+        const minX = cx * chunkSizeM;
+        const maxX = minX + chunkSizeM;
+        const minZ = cz * chunkSizeM;
+        const maxZ = minZ + chunkSizeM;
+        const nearX = Math.max(minX, Math.min(rx, maxX));
+        const nearZ = Math.max(minZ, Math.min(rz, maxZ));
+        const dSq = (rx - nearX) * (rx - nearX) + (rz - nearZ) * (rz - nearZ);
+        if (dSq <= maxDistSq) {
+          chunkSet.add(key);
+          result.push({ cx, cz });
+        }
+      }
+    }
+  };
+
+  for (let d = spline.minDistM; d <= spline.maxDistM; d += 250) {
+    spline.sampleRoadFrame(d, 0, frame);
+    includePoint(frame.position.x, frame.position.z);
+  }
+  spline.sampleRoadFrame(spline.maxDistM, 0, frame);
+  includePoint(frame.position.x, frame.position.z);
+
+  // Project 400m behind minDistM and 400m ahead of maxDistM along road tangents
+  spline.sampleRoadFrame(spline.minDistM, 0, frame);
+  const startLen = Math.hypot(frame.tangent.x, frame.tangent.z);
+  if (startLen > 1e-6) {
+    const tx = frame.tangent.x / startLen;
+    const tz = frame.tangent.z / startLen;
+    includePoint(frame.position.x - tx * 400, frame.position.z - tz * 400);
+  }
+
+  spline.sampleRoadFrame(spline.maxDistM, 0, frame);
+  const endLen = Math.hypot(frame.tangent.x, frame.tangent.z);
+  if (endLen > 1e-6) {
+    const tx = frame.tangent.x / endLen;
+    const tz = frame.tangent.z / endLen;
+    includePoint(frame.position.x + tx * 400, frame.position.z + tz * 400);
   }
 
   return result;

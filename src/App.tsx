@@ -5936,6 +5936,8 @@ export default function App() {
             cameraDistanceMeters: cameraDistance,
             selectedRiderId,
             zoom,
+            paceCar: simRef.current.paceCar,
+            isNeutralized: simRef.current.paceCar.active,
           });
         }
       } else {
@@ -5995,6 +5997,8 @@ export default function App() {
               cameraDistanceMeters: cameraDistance,
               selectedRiderId,
               zoom,
+              paceCar: simRef.current.paceCar,
+              isNeutralized: simRef.current.paceCar.active,
             });
           }
         } else {
@@ -6106,6 +6110,8 @@ export default function App() {
             cameraDistanceMeters: computeRaceCameraDistance(activeRider, finishMeters),
             selectedRiderId: selectedRiderIdRef.current,
             zoom: zoomRef.current,
+            paceCar: simRef.current.paceCar,
+            isNeutralized: simRef.current.paceCar.active,
           });
         }
       } catch (err) {
@@ -6171,6 +6177,8 @@ export default function App() {
           cameraDistanceMeters: cameraDistance,
           selectedRiderId: selectedRiderIdRef.current,
           zoom: zoomRef.current,
+          paceCar: simRef.current.paceCar,
+          isNeutralized: simRef.current.paceCar.active,
         });
       } else {
         const ctx = canvas.getContext('2d');

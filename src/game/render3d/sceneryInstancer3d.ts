@@ -13,13 +13,8 @@ import {
   createRoadFrame3D,
   type NearestRoadQueryResult,
 } from './courseSpline3d.ts';
-import type { OsmSceneryDataset3D } from './osmLandcover3d.ts';
-import {
-  ROAD_HALF_WIDTH_METERS,
-  ROAD_SURFACE_ELEV_M,
-  VERGE_OUTER_HALF_WIDTH_METERS,
-  type Render3DStylePreset,
-} from './roadMeshBuilder.ts';
+import type { OsmBuildingFootprint3D, OsmSceneryDataset3D } from './osmLandcover3d.ts';
+import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
 
 export interface SceneryBuildStats3D {
@@ -33,16 +28,19 @@ export interface SceneryBuildStats3D {
 
 const SEGMENT_LENGTH_M = 2000;
 const SEGMENT_CULL_RADIUS_M = 3400;
+const MAX_LIVE_SEGMENTS = 10;
+const STREAM_BEHIND_SEGMENTS = 1;
+const STREAM_AHEAD_SEGMENTS = 2;
 
 const MIN_CLEAR_TARMAC_M = 5.2;
 const MIN_CLEAR_TREE_M = 9.5;
 const MIN_CLEAR_BUILDING_M = 10.5;
 const MIN_CLEAR_BARRIER_M = 4.15;
 
-const MAX_TOTAL_TREES = 5400;
-const MAX_TOTAL_BUILDINGS = 900;
-const MAX_TOTAL_SPECTATORS = 3600;
-const MAX_TOTAL_ROADSIDE_PROPS = 4200;
+const PER_SEG_MAX_TREES = 900;
+const PER_SEG_MAX_BUILDINGS = 240;
+const PER_SEG_MAX_PROPS = 1100;
+const PER_SEG_MAX_SPECTATORS = 1200;
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
@@ -218,46 +216,6 @@ function hashString(input: string): number {
 
 function packCellKey(gx: number, gz: number): number {
   return (gx + 131072) * 262144 + (gz + 131072);
-}
-
-/**
- * Matches roadMeshBuilder.ts's exact 10m shoulder verge apron profile so barriers, fences, poles,
- * and spectators standing along 4.4m–13.75m sit flush on top of the visible apron rather than sinking into the terrain trench.
- */
-function sampleVergeApronY(distToCenterM: number, roadY: number): number {
-  const innerW = ROAD_HALF_WIDTH_METERS; // 3.75m
-  const midW = ROAD_HALF_WIDTH_METERS + 3.0; // 6.75m
-  const outerW = VERGE_OUTER_HALF_WIDTH_METERS; // 13.75m
-  const innerY = roadY + (ROAD_SURFACE_ELEV_M - 0.02);
-  const midY = roadY - 0.34;
-  const outerY = roadY - 2.0;
-
-  if (distToCenterM <= innerW) {
-    return innerY;
-  }
-  if (distToCenterM <= midW) {
-    const t = (distToCenterM - innerW) / (midW - innerW);
-    return innerY + (midY - innerY) * t;
-  }
-  if (distToCenterM <= outerW) {
-    const t = (distToCenterM - midW) / (outerW - midW);
-    return midY + (outerY - midY) * t;
-  }
-  return outerY;
-}
-
-function sampleVisibleGroundY(
-  x: number,
-  z: number,
-  terrain: Terrain3D,
-  roadHit: NearestRoadQueryResult | null
-): number {
-  const terrainY = terrain.sampleTerrainHeight(x, z);
-  if (roadHit && roadHit.distToCenterM <= VERGE_OUTER_HALF_WIDTH_METERS) {
-    const apronY = sampleVergeApronY(roadHit.distToCenterM, roadHit.roadY);
-    return Math.max(terrainY, apronY);
-  }
-  return terrainY;
 }
 
 function estimateTerrainSlopeDeg(x: number, z: number, terrain: Terrain3D): number {
@@ -775,66 +733,25 @@ interface PlacementBucket {
   colors: number[];
 }
 
-interface SegmentBuildData {
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  buckets: Map<string, PlacementBucket>;
-}
-
 interface SegmentRuntime {
+  segIdx: number;
   group: THREE.Group;
   centerX: number;
   centerZ: number;
   cullRadiusSq: number;
-}
-
-function pushPlacement(
-  segMap: Map<number, SegmentBuildData>,
-  segIdx: number,
-  slotKey: string,
-  mat: THREE.Matrix4,
-  color: THREE.Color,
-  x: number,
-  z: number
-): void {
-  let seg = segMap.get(segIdx);
-  if (!seg) {
-    seg = {
-      minX: x,
-      maxX: x,
-      minZ: z,
-      maxZ: z,
-      buckets: new Map(),
-    };
-    segMap.set(segIdx, seg);
-  } else {
-    if (x < seg.minX) seg.minX = x;
-    if (x > seg.maxX) seg.maxX = x;
-    if (z < seg.minZ) seg.minZ = z;
-    if (z > seg.maxZ) seg.maxZ = z;
-  }
-
-  let bucket = seg.buckets.get(slotKey);
-  if (!bucket) {
-    bucket = { matrices: [], colors: [] };
-    seg.buckets.set(slotKey, bucket);
-  }
-
-  const e = mat.elements;
-  for (let k = 0; k < 16; k++) {
-    bucket.matrices.push(e[k]);
-  }
-  bucket.colors.push(color.r, color.g, color.b);
+  trees: number;
+  buildings: number;
+  props: number;
+  spectators: number;
 }
 
 /**
- * High-performance 3-band instanced 3D scenery builder & segment culler:
+ * High-performance 3-band instanced 3D scenery builder & camera-windowed 2km streamer:
  *  - Band A: Biome trees & OpenFreeMap forest polygons
  *  - Band B: Regional houses/chalets & OpenFreeMap building footprints with -3.5m foundation skirts
- *  - Band C: Fences, stone walls, poles, streetlights, sponsor barriers, and shader-cheering spectators
- * Strictly zero per-frame allocations inside `update()`, zero overlap with tarmac/water.
+ *  - Band C: Town streetlights, sponsor barriers, and shader-cheering spectators (chutes built first)
+ * Streams at most 1 new 2km segment per frame in [camSeg - 1 .. camSeg + 2] and evicts far segments
+ * past MAX_LIVE_SEGMENTS (10) so 150km+ routes have full density at every kilometer with zero GC when idle.
  */
 export class SceneryInstancer3D {
   public readonly root: THREE.Group;
@@ -848,7 +765,40 @@ export class SceneryInstancer3D {
   private readonly sharedGeoms = new Map<string, THREE.BufferGeometry>();
   private readonly sharedMats = new Map<string, THREE.Material>();
 
-  private segments: SegmentRuntime[] = [];
+  private readonly liveSegments = new Map<number, SegmentRuntime>();
+  private segmentsList: SegmentRuntime[] = [];
+
+  // Course streaming state (populated during buildForCourse)
+  private activeSpline: CourseSpline3D | null = null;
+  private activeTerrain: Terrain3D | null = null;
+  private activeOsmData: OsmSceneryDataset3D | null = null;
+  private activeCourse: CourseRoute | null = null;
+  private activeBiomeId: SceneryBiomeId = 'french-countryside';
+  private activeSpec: BiomeScenerySpec = BIOME_SCENERY_SPECS['french-countryside'];
+  private activeSeed = 0;
+  private activeTreelineM = 2100;
+  private activeTotalDistM = 0;
+  private activeSeaLevelY: number | null = null;
+  private maxSegIdx = -1;
+  private barrierChutes: Array<{ startM: number; endM: number }> = [];
+  private osmBuildingsBySeg = new Map<number, OsmBuildingFootprint3D[]>();
+
+  // Scratch objects reused across segment builds (zero per-frame allocs during update)
+  private readonly tmpFrame = createRoadFrame3D();
+  private readonly tmpRoadHit: NearestRoadQueryResult = {
+    distToCenterM: 0,
+    roadY: 0,
+    distAlongCourseM: 0,
+  };
+  private readonly tmpPos = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpMat = new THREE.Matrix4();
+  private readonly tmpColor = new THREE.Color();
+  private readonly whiteColor = new THREE.Color(0xffffff);
+  private readonly buildMat = new THREE.Matrix4();
+  private readonly buildColor = new THREE.Color();
+
   private stylePreset: Render3DStylePreset = 'gamecube';
   private maxAnisotropy = 4;
   private disposed = false;
@@ -877,7 +827,7 @@ export class SceneryInstancer3D {
     };
 
     // 1. Tree archetypes + shared vertex-color material
-    const treeMat = makeLambert('tree', { color: 0xffffff, vertexColors: true, fog: true });
+    makeLambert('tree', { color: 0xffffff, vertexColors: true, fog: true });
     for (const v of ['pine', 'snowPine', 'deciduous', 'cypress', 'umbrella', 'aridTree'] as const) {
       const g = createTreeGeometry(v);
       this.geometries.push(g);
@@ -910,24 +860,12 @@ export class SceneryInstancer3D {
       this.sharedGeoms.set(`building:${kind}:roof`, rg);
     }
 
-    // 3. Roadside furniture & race barriers
-    const propMat = makeLambert('prop', { color: 0xffffff, vertexColors: true, fog: true });
-    for (const rk of ['fence', 'stoneWall', 'post'] as const) {
-      const fg = createRuralFenceGeometry(rk);
-      this.geometries.push(fg);
-      this.sharedGeoms.set(`rural:${rk}`, fg);
-    }
-
-    const poleG = createUtilityPoleGeometry();
+    // 3. Roadside furniture (town streetlights & sponsor barriers)
+    makeLambert('prop', { color: 0xffffff, vertexColors: true, fog: true });
     const lightG = createStreetLightGeometry();
-    const bushG = createBushBoulderGeometry(false);
-    const bushAridG = createBushBoulderGeometry(true);
     const barrierG = createRaceBarrierGeometry();
-    this.geometries.push(poleG, lightG, bushG, bushAridG, barrierG);
-    this.sharedGeoms.set('prop:pole', poleG);
+    this.geometries.push(lightG, barrierG);
     this.sharedGeoms.set('prop:streetLight', lightG);
-    this.sharedGeoms.set('prop:bush', bushG);
-    this.sharedGeoms.set('prop:bushArid', bushAridG);
     this.sharedGeoms.set('prop:barrier', barrierG);
 
     // Barrier shader preserves silver frame legs & top rail while tinting only the banner panel
@@ -979,9 +917,9 @@ export class SceneryInstancer3D {
       }
     );
 
-    // Keep reference to treeMat & propMat used below via map lookup
-    void treeMat;
-    void propMat;
+    void createRuralFenceGeometry;
+    void createUtilityPoleGeometry;
+    void createBushBoulderGeometry;
   }
 
   public buildForCourse(
@@ -1011,612 +949,72 @@ export class SceneryInstancer3D {
 
     const biomeId = resolveBiomeId(course, biome ?? course.theme);
     const spec = BIOME_SCENERY_SPECS[biomeId] ?? BIOME_SCENERY_SPECS['french-countryside'];
-    const seed = hashString(course.id || course.name || biomeId);
     const totalDistM = spline.totalDistanceM;
-    const treelineM = clamp(3900 - Math.abs(spline.meanLat) * 45, 850, 3400);
 
-    const segMap = new Map<number, SegmentBuildData>();
-    const buildingOccupancy = new Set<number>(); // 16m cells
-    const treeDedupeGrid = new Set<number>(); // 12m cells
+    this.activeSpline = spline;
+    this.activeTerrain = terrain;
+    this.activeOsmData = osmData;
+    this.activeCourse = course;
+    this.activeBiomeId = biomeId;
+    this.activeSpec = spec;
+    this.activeSeed = hashString(course.id || course.name || biomeId);
+    this.activeTreelineM = clamp(3900 - Math.abs(spline.meanLat) * 45, 850, 3400);
+    this.activeTotalDistM = totalDistM;
+    this.activeSeaLevelY = terrain.getSeaLevelSceneY();
+    this.maxSegIdx = Math.max(0, Math.floor((totalDistM + 60) / SEGMENT_LENGTH_M));
 
-    const frame = createRoadFrame3D();
-    const tmpPos = new THREE.Vector3();
-    const tmpQuat = new THREE.Quaternion();
-    const tmpScale = new THREE.Vector3();
-    const tmpMat = new THREE.Matrix4();
-    const tmpColor = new THREE.Color();
-
-    let buildingCount = 0;
-    let treeCount = 0;
-    let roadsideCount = 0;
-    let spectatorCount = 0;
-
-    const markBuildingCell = (bx: number, bz: number, wM: number, dM: number) => {
-      const spanCells = Math.max(1, Math.ceil(Math.max(wM, dM) / 16));
-      const gx0 = Math.floor(bx / 16);
-      const gz0 = Math.floor(bz / 16);
-      for (let dx = -spanCells; dx <= spanCells; dx++) {
-        for (let dz = -spanCells; dz <= spanCells; dz++) {
-          buildingOccupancy.add(packCellKey(gx0 + dx, gz0 + dz));
-        }
-      }
-    };
-
-    const addBuildingAt = (
-      x: number,
-      z: number,
-      wM: number,
-      dM: number,
-      hM: number,
-      yawRad: number,
-      salt: number
-    ): boolean => {
-      if (buildingCount >= MAX_TOTAL_BUILDINGS) return false;
-      const roadHit = spline.queryNearestRoad(x, z);
-      let bx = x;
-      let bz = z;
-      let hit = roadHit;
-
-      // Nudge buildings within 10.5m of centerline safely outward onto roadside shoulder
-      if (hit && hit.distToCenterM < MIN_CLEAR_BUILDING_M) {
-        spline.sampleRoadFrame(hit.distAlongCourseM, 0, frame);
-        const dx = bx - frame.position.x;
-        const dz = bz - frame.position.z;
-        const sideSign = dx * frame.right.x + dz * frame.right.z >= 0 ? 1 : -1;
-        const pushExtra = MIN_CLEAR_BUILDING_M - hit.distToCenterM + 1.5;
-        bx += frame.right.x * sideSign * pushExtra;
-        bz += frame.right.z * sideSign * pushExtra;
-        hit = spline.queryNearestRoad(bx, bz);
-      }
-
-      if (hit && hit.distToCenterM < MIN_CLEAR_TARMAC_M + 3.5) return false;
-      if (terrain.sampleTerrainCover(bx, bz) === 'water') return false;
-
-      const groundY = sampleVisibleGroundY(bx, bz, terrain, hit);
-      if (!Number.isFinite(groundY)) return false;
-
-      const segDist = hit
-        ? hit.distAlongCourseM
-        : clamp(((bx + 1000) / 1000) * 1000, 0, totalDistM);
-      const segIdx = Math.max(0, Math.floor(segDist / SEGMENT_LENGTH_M));
-      const archKind = seededRand(seed, salt * 13 + 1) < 0.72 || biomeId !== 'city' ? 'gable' : 'block';
-
-      tmpPos.set(bx, groundY, bz);
-      tmpQuat.setFromAxisAngle(UP_Y, yawRad);
-      tmpScale.set(wM, hM, dM);
-      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
-
-      const wallHex = spec.wallPalette[Math.floor(seededRand(seed, salt * 13 + 2) * spec.wallPalette.length)];
-      tmpColor.setHex(wallHex);
-      pushPlacement(segMap, segIdx, `building:${archKind}:wall`, tmpMat, tmpColor, bx, bz);
-
-      const roofHex = spec.roofPalette[Math.floor(seededRand(seed, salt * 13 + 3) * spec.roofPalette.length)];
-      tmpColor.setHex(roofHex);
-      pushPlacement(segMap, segIdx, `building:${archKind}:roof`, tmpMat, tmpColor, bx, bz);
-
-      markBuildingCell(bx, bz, wM, dM);
-      buildingCount++;
-      return true;
-    };
-
-    // =========================================================================
-    // Band B: Real OSM Buildings or Procedural Town / Farmstead Fallback
-    // =========================================================================
-    if (osmData.buildings.length > 0) {
-      for (let i = 0; i < osmData.buildings.length; i++) {
-        const b = osmData.buildings[i];
-        const w = clamp(b.widthM, 5.5, 22.0);
-        const d = clamp(b.depthM, 5.0, 18.0);
-        const h = clamp(b.heightM, 4.5, 16.0);
-        addBuildingAt(b.x, b.z, w, d, h, b.yawRad, i + 101);
-      }
-    } else {
-      // Procedural houses along urbanZones + scattered rural cottages along route
-      const urbanZones = Array.isArray(course.urbanZones) ? course.urbanZones : [];
-      let bIdx = 0;
-      for (let u = 0; u < urbanZones.length && buildingCount < MAX_TOTAL_BUILDINGS; u++) {
-        const zZone = urbanZones[u];
-        const spacing = zZone.density === 'city' ? 22 : zZone.density === 'town' ? 28 : 38;
-        for (let d = zZone.startM; d <= zZone.endM && buildingCount < MAX_TOTAL_BUILDINGS; d += spacing) {
-          for (const side of [-1, 1]) {
-            if (seededRand(seed, ++bIdx * 17) < 0.25) continue;
-            const latDist = side * (13.5 + seededRand(seed, bIdx * 17 + 1) * 16.0);
-            spline.sampleRoadFrame(d, latDist, frame);
-            const roadYaw = Math.atan2(frame.right.x, frame.right.z) + (side > 0 ? Math.PI : 0);
-            const w = 7.0 + seededRand(seed, bIdx * 17 + 2) * 7.0;
-            const dep = 6.0 + seededRand(seed, bIdx * 17 + 3) * 5.0;
-            const h = (zZone.density === 'city' ? 8.5 : 5.8) + seededRand(seed, bIdx * 17 + 4) * 5.2;
-            addBuildingAt(frame.position.x, frame.position.z, w, dep, h, roadYaw, bIdx + 5000);
-          }
-        }
-      }
-
-      // Scattered rural farmhouses & chalets every ~420m outside towns
-      const ruralStep = clamp(totalDistM / 180, 180, 520);
-      for (let d = 140; d < totalDistM - 140 && buildingCount < MAX_TOTAL_BUILDINGS; d += ruralStep) {
-        if (seededRand(seed, Math.round(d) + 911) < 0.38) continue;
-        const side = seededRand(seed, Math.round(d) + 912) < 0.5 ? -1 : 1;
-        const latDist = side * (18 + seededRand(seed, Math.round(d) + 913) * 42);
-        spline.sampleRoadFrame(d, latDist, frame);
-        const roadYaw = Math.atan2(frame.right.x, frame.right.z) + (seededRand(seed, Math.round(d) + 914) - 0.5) * 0.5;
-        const w = 7.5 + seededRand(seed, Math.round(d) + 915) * 5.0;
-        const dep = 6.5 + seededRand(seed, Math.round(d) + 916) * 4.0;
-        const h = 5.4 + seededRand(seed, Math.round(d) + 917) * 3.8;
-        addBuildingAt(frame.position.x, frame.position.z, w, dep, h, roadYaw, Math.round(d) + 9000);
-      }
-    }
-
-    // =========================================================================
-    // Band A: Regional Low-Poly Trees & OSM Forest Polygons (Full-Route Span)
-    // =========================================================================
-    const tryPlaceTree = (
-      tx: number,
-      tz: number,
-      approxDistM: number,
-      salt: number
-    ): boolean => {
-      if (treeCount >= MAX_TOTAL_TREES) return false;
-      const cellKey = packCellKey(Math.floor(tx / 12), Math.floor(tz / 12));
-      if (treeDedupeGrid.has(cellKey)) return false;
-
-      if (buildingOccupancy.has(packCellKey(Math.floor(tx / 16), Math.floor(tz / 16)))) {
-        return false;
-      }
-
-      const roadHit = spline.queryNearestRoad(tx, tz);
-      if (roadHit && roadHit.distToCenterM < MIN_CLEAR_TREE_M) return false;
-      if (terrain.sampleTerrainCover(tx, tz) === 'water') return false;
-
-      const groundY = sampleVisibleGroundY(tx, tz, terrain, roadHit);
-      const absElevM = spline.baseElevationM + groundY;
-      if (absElevM > treelineM) return false;
-
-      const slopeDeg = estimateTerrainSlopeDeg(tx, tz, terrain);
-      if (slopeDeg > 34) return false;
-
-      treeDedupeGrid.add(cellKey);
-
-      const variantRoll = seededRand(seed, salt * 19 + 1);
-      let variant: TreeVariantId = spec.trees[0];
-      if (spec.hasSnowPines && spec.trees[2] && absElevM > treelineM - 480 && variantRoll < 0.65) {
-        variant = spec.trees[2];
-      } else if (variantRoll > 0.56) {
-        variant = spec.trees[1];
-      }
-
-      const scaleBase = variant === 'cypress' ? 0.92 + seededRand(seed, salt * 19 + 2) * 0.55 : 0.85 + seededRand(seed, salt * 19 + 2) * 0.72;
-      const xzScale = scaleBase * (0.88 + seededRand(seed, salt * 19 + 3) * 0.24);
-      const yaw = seededRand(seed, salt * 19 + 4) * Math.PI * 2;
-
-      tmpPos.set(tx, groundY, tz);
-      tmpQuat.setFromAxisAngle(UP_Y, yaw);
-      tmpScale.set(xzScale, scaleBase, xzScale);
-      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
-
-      const tintHex = TREE_CANOPY_TINTS[Math.floor(seededRand(seed, salt * 19 + 5) * TREE_CANOPY_TINTS.length)];
-      tmpColor.setHex(tintHex);
-
-      const segIdx = Math.max(
-        0,
-        Math.floor((roadHit ? roadHit.distAlongCourseM : approxDistM) / SEGMENT_LENGTH_M)
-      );
-      pushPlacement(segMap, segIdx, `tree:${variant}`, tmpMat, tmpColor, tx, tz);
-      treeCount++;
-      return true;
-    };
-
-    // Scale longitudinal slice steps smoothly to route length so every km has forest & roadside trees
-    const closeForestStepM = clamp(totalDistM / 340, 14, 160);
-    const deepForestStepM = clamp(totalDistM / 110, 42, 420);
-    let treeSalt = 10000;
-
-    // A1. Immediate forest belts & roadside hedgerows along 10m..72m
-    for (let d = -60; d <= totalDistM + 60 && treeCount < MAX_TOTAL_TREES; d += closeForestStepM) {
-      for (const side of [-1, 1]) {
-        for (let k = 0; k < 4 && treeCount < MAX_TOTAL_TREES; k++) {
-          treeSalt++;
-          const jitterD = d + (seededRand(seed, treeSalt * 7 + 1) - 0.5) * closeForestStepM;
-          const latM = side * (10.5 + k * 15.0 + seededRand(seed, treeSalt * 7 + 2) * 12.0);
-          spline.sampleRoadFrame(jitterD, latM, frame);
-          const wx = frame.position.x;
-          const wz = frame.position.z;
-
-          const inForest = osmData.isForestAt(wx, wz);
-          const inTown = osmData.isTownAt(wx, wz);
-          if (inTown && seededRand(seed, treeSalt * 7 + 3) < 0.72) continue;
-
-          if (inForest) {
-            tryPlaceTree(wx, wz, jitterD, treeSalt);
-          } else if (k === 0 && Math.abs(latM) <= 25.0) {
-            // Rural roadside hedgerows & solitary shade trees (sparser in arid biomes)
-            const hedgeChance = spec.isArid ? 0.16 : 0.42;
-            if (seededRand(seed, treeSalt * 7 + 4) < hedgeChance) {
-              tryPlaceTree(wx, wz, jitterD, treeSalt);
-            }
-          }
-        }
-      }
-    }
-
-    // A2. Deeper forest backdrop carpet across 75m..380m off the road
-    for (let d = 0; d <= totalDistM && treeCount < MAX_TOTAL_TREES; d += deepForestStepM) {
-      for (const side of [-1, 1]) {
-        for (let latBase = 82; latBase <= 365 && treeCount < MAX_TOTAL_TREES; latBase += 52) {
-          treeSalt++;
-          const jitterD = d + (seededRand(seed, treeSalt * 11 + 1) - 0.5) * deepForestStepM;
-          const latM = side * (latBase + (seededRand(seed, treeSalt * 11 + 2) - 0.5) * 40);
-          spline.sampleRoadFrame(jitterD, latM, frame);
-          const wx = frame.position.x;
-          const wz = frame.position.z;
-          if (osmData.isForestAt(wx, wz)) {
-            tryPlaceTree(wx, wz, jitterD, treeSalt);
-          }
-        }
-      }
-    }
-
-    // =========================================================================
-    // Band C: Roadside Furniture, Race Barriers & Cheering Spectators
-    // =========================================================================
-    const whiteColor = new THREE.Color(0xffffff);
-    const propStepM = clamp(totalDistM / 550, 18, 95);
-
-    const addRoadsideProp = (
-      slotKey: string,
-      px: number,
-      pz: number,
-      yawRad: number,
-      scaleVal: number,
-      distM: number,
-      minClearM: number,
-      color: THREE.Color
-    ): boolean => {
-      const roadHit = spline.queryNearestRoad(px, pz);
-      if (roadHit && roadHit.distToCenterM < minClearM) return false;
-      if (terrain.sampleTerrainCover(px, pz) === 'water') return false;
-
-      const groundY = sampleVisibleGroundY(px, pz, terrain, roadHit);
-      if (!Number.isFinite(groundY)) return false;
-
-      tmpPos.set(px, groundY, pz);
-      tmpQuat.setFromAxisAngle(UP_Y, yawRad);
-      tmpScale.set(scaleVal, scaleVal, scaleVal);
-      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
-
-      const segIdx = Math.max(
-        0,
-        Math.floor((roadHit ? roadHit.distAlongCourseM : distM) / SEGMENT_LENGTH_M)
-      );
-      pushPlacement(segMap, segIdx, slotKey, tmpMat, color, px, pz);
-      return true;
-    };
-
-    // Compute Finish, Start, and Banner barrier chutes
+    // Precompute Finish, Start, and Sprint/KOM barrier chutes
     const banners = resolveRouteBanners(course);
-    const barrierChutes: Array<{ startM: number; endM: number }> = [
+    const chutes: Array<{ startM: number; endM: number }> = [
       { startM: -40, endM: 140 },
       { startM: Math.max(0, totalDistM - 1200), endM: totalDistM + 60 },
     ];
     for (let i = 0; i < banners.length; i++) {
       const bm = banners[i].distanceKm * 1000;
-      barrierChutes.push({ startM: bm - 65, endM: bm + 35 });
+      chutes.push({ startM: bm - 65, endM: bm + 35 });
+    }
+    this.barrierChutes = chutes;
+
+    // Pre-bucket OSM buildings once by 2km segment index so segment builds are O(local buildings)
+    this.osmBuildingsBySeg.clear();
+    for (let i = 0; i < osmData.buildings.length; i++) {
+      const b = osmData.buildings[i];
+      const hit = spline.queryNearestRoad(b.x, b.z, this.tmpRoadHit);
+      const distM = hit
+        ? hit.distAlongCourseM
+        : clamp(((b.x + 1000) / 1000) * 1000, 0, totalDistM);
+      const sIdx = clamp(Math.floor(distM / SEGMENT_LENGTH_M), 0, this.maxSegIdx);
+      let list = this.osmBuildingsBySeg.get(sIdx);
+      if (!list) {
+        list = [];
+        this.osmBuildingsBySeg.set(sIdx, list);
+      }
+      list.push(b);
     }
 
-    const isInBarrierChute = (d: number): boolean => {
-      for (let i = 0; i < barrierChutes.length; i++) {
-        if (d >= barrierChutes[i].startM && d <= barrierChutes[i].endM) return true;
+    // Build initial segments [0 .. STREAM_AHEAD_SEGMENTS] synchronously for frame 1
+    let initTrees = 0;
+    let initBuildings = 0;
+    let initProps = 0;
+    let initSpectators = 0;
+    const initMax = Math.min(this.maxSegIdx, STREAM_AHEAD_SEGMENTS);
+    for (let s = 0; s <= initMax; s++) {
+      const seg = this.buildSegment(s);
+      if (seg) {
+        initTrees += seg.trees;
+        initBuildings += seg.buildings;
+        initProps += seg.props;
+        initSpectators += seg.spectators;
       }
-      return false;
-    };
-
-    // C1. Repeating rural fences / stone walls / town streetlights / utility poles / bushes
-    let poleCounter = 0;
-    for (let d = -20; d <= totalDistM + 20 && roadsideCount < MAX_TOTAL_ROADSIDE_PROPS; d += propStepM) {
-      spline.sampleRoadFrame(d, 0, frame);
-      const forwardYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
-      const inChute = isInBarrierChute(d);
-      const inTown = osmData.isTownAt(frame.position.x, frame.position.z);
-
-      if (!inChute) {
-        if (inTown) {
-          // Streetlights along both shoulders in town zones
-          const side = poleCounter % 2 === 0 ? 1 : -1;
-          const sx = frame.position.x + frame.right.x * (side * 5.65);
-          const sz = frame.position.z + frame.right.z * (side * 5.65);
-          const lampYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-          if (
-            addRoadsideProp(
-              'prop:streetLight',
-              sx,
-              sz,
-              lampYaw,
-              1.0,
-              d,
-              MIN_CLEAR_TARMAC_M,
-              whiteColor
-            )
-          ) {
-            roadsideCount++;
-          }
-        } else {
-          // Rural repeating fence / stone wall / marker posts + occasional utility pole
-          for (const side of [-1, 1]) {
-            if (seededRand(seed, Math.round(d * 3) + side * 7) < 0.42) continue;
-            const lat = side * (6.1 + seededRand(seed, Math.round(d * 5) + side) * 0.7);
-            const fx = frame.position.x + frame.right.x * lat;
-            const fz = frame.position.z + frame.right.z * lat;
-            if (
-              addRoadsideProp(
-                `rural:${spec.ruralProp}`,
-                fx,
-                fz,
-                forwardYaw,
-                1.0,
-                d,
-                MIN_CLEAR_TARMAC_M,
-                whiteColor
-              )
-            ) {
-              roadsideCount++;
-            }
-          }
-
-          if (poleCounter % 3 === 0) {
-            const px = frame.position.x + frame.right.x * 7.6;
-            const pz = frame.position.z + frame.right.z * 7.6;
-            if (
-              addRoadsideProp(
-                'prop:pole',
-                px,
-                pz,
-                forwardYaw,
-                1.0,
-                d,
-                MIN_CLEAR_TARMAC_M,
-                whiteColor
-              )
-            ) {
-              roadsideCount++;
-            }
-          }
-        }
-      }
-
-      // Low-poly roadside boulders / bushes along embankments (6.5m..13m)
-      if (seededRand(seed, poleCounter * 29 + 3) < 0.48 && roadsideCount < MAX_TOTAL_ROADSIDE_PROPS) {
-        const bSide = seededRand(seed, poleCounter * 29 + 4) < 0.5 ? -1 : 1;
-        const bLat = bSide * (6.6 + seededRand(seed, poleCounter * 29 + 5) * 6.0);
-        const bx = frame.position.x + frame.right.x * bLat;
-        const bz = frame.position.z + frame.right.z * bLat;
-        const bScale = 0.75 + seededRand(seed, poleCounter * 29 + 6) * 0.75;
-        const bYaw = seededRand(seed, poleCounter * 29 + 7) * Math.PI * 2;
-        if (
-          addRoadsideProp(
-            spec.isArid ? 'prop:bushArid' : 'prop:bush',
-            bx,
-            bz,
-            bYaw,
-            bScale,
-            d,
-            MIN_CLEAR_TARMAC_M,
-            whiteColor
-          )
-        ) {
-          roadsideCount++;
-        }
-      }
-
-      poleCounter++;
-    }
-
-    // C2. Sponsor Race Barriers + Packed Crowd Rows along Finish / Start / KOM / Sprint Chutes
-    let chuteItemIdx = 0;
-    for (let c = 0; c < barrierChutes.length; c++) {
-      const chute = barrierChutes[c];
-      const len = chute.endM - chute.startM;
-      const barrierStep = len > 400 ? 2.6 : 2.4;
-
-      for (let d = chute.startM; d <= chute.endM; d += barrierStep) {
-        spline.sampleRoadFrame(d, 0, frame);
-        const forwardYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
-
-        for (const side of [-1, 1]) {
-          chuteItemIdx++;
-          // Barrier right along shoulder margin (4.4m)
-          if (roadsideCount < MAX_TOTAL_ROADSIDE_PROPS) {
-            const bx = frame.position.x + frame.right.x * (side * 4.4);
-            const bz = frame.position.z + frame.right.z * (side * 4.4);
-            tmpColor.setHex(BARRIER_COLORS[chuteItemIdx % BARRIER_COLORS.length]);
-            if (
-              addRoadsideProp(
-                'prop:barrier',
-                bx,
-                bz,
-                forwardYaw,
-                1.0,
-                d,
-                MIN_CLEAR_BARRIER_M,
-                tmpColor
-              )
-            ) {
-              roadsideCount++;
-            }
-          }
-
-          // Front & second row cheering spectators strictly >= 5.2m off centerline
-          if (spectatorCount < MAX_TOTAL_SPECTATORS) {
-            const specLat1 = side * (5.35 + seededRand(seed, chuteItemIdx * 11 + 1) * 0.35);
-            const sx1 = frame.position.x + frame.right.x * specLat1;
-            const sz1 = frame.position.z + frame.right.z * specLat1;
-            const faceRoadYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-            const shirt1 = SPECTATOR_SHIRT_COLORS[Math.floor(seededRand(seed, chuteItemIdx * 11 + 2) * SPECTATOR_SHIRT_COLORS.length)];
-            tmpColor.setHex(shirt1);
-            const sScale1 = 0.94 + seededRand(seed, chuteItemIdx * 11 + 3) * 0.14;
-            if (
-              addRoadsideProp(
-                'prop:spectator',
-                sx1,
-                sz1,
-                faceRoadYaw + (seededRand(seed, chuteItemIdx * 11 + 4) - 0.5) * 0.3,
-                sScale1,
-                d,
-                MIN_CLEAR_TARMAC_M,
-                tmpColor
-              )
-            ) {
-              spectatorCount++;
-            }
-          }
-
-          // Second row behind main finish/banner crowds
-          if (
-            spectatorCount < MAX_TOTAL_SPECTATORS &&
-            (d > totalDistM - 450 || len <= 120) &&
-            seededRand(seed, chuteItemIdx * 11 + 5) < 0.72
-          ) {
-            const specLat2 = side * (6.35 + seededRand(seed, chuteItemIdx * 11 + 6) * 0.55);
-            const sx2 = frame.position.x + frame.right.x * specLat2;
-            const sz2 = frame.position.z + frame.right.z * specLat2;
-            const faceRoadYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-            const shirt2 = SPECTATOR_SHIRT_COLORS[Math.floor(seededRand(seed, chuteItemIdx * 11 + 7) * SPECTATOR_SHIRT_COLORS.length)];
-            tmpColor.setHex(shirt2);
-            const sScale2 = 0.94 + seededRand(seed, chuteItemIdx * 11 + 8) * 0.14;
-            if (
-              addRoadsideProp(
-                'prop:spectator',
-                sx2,
-                sz2,
-                faceRoadYaw + (seededRand(seed, chuteItemIdx * 11 + 9) - 0.5) * 0.4,
-                sScale2,
-                d,
-                MIN_CLEAR_TARMAC_M,
-                tmpColor
-              )
-            ) {
-              spectatorCount++;
-            }
-          }
-        }
-      }
-    }
-
-    // C3. Climb-fan hotspots (grade > 5%) and town cheering pockets
-    const climbStepM = clamp(totalDistM / 360, 14, 120);
-    let pocketIdx = 0;
-    for (let d = 160; d < totalDistM - 1250 && spectatorCount < MAX_TOTAL_SPECTATORS; d += climbStepM) {
-      if (isInBarrierChute(d)) continue;
-      spline.sampleRoadFrame(d, 0, frame);
-      const sector = getSectorAtDistance(d, course);
-      const isSteep = frame.grade > 0.05 || sector.avgGradient > 0.055;
-      const inTown = osmData.isTownAt(frame.position.x, frame.position.z);
-
-      if (!isSteep && !inTown) continue;
-      const spawnProb = isSteep ? 0.58 : 0.28;
-      if (seededRand(seed, ++pocketIdx * 31 + 1) > spawnProb) continue;
-
-      const clusterCount = isSteep ? 3 : 2;
-      for (let k = 0; k < clusterCount && spectatorCount < MAX_TOTAL_SPECTATORS; k++) {
-        const sd = d + (k - 1) * 1.9 + (seededRand(seed, pocketIdx * 31 + k + 2) - 0.5) * 0.6;
-        spline.sampleRoadFrame(sd, 0, frame);
-        const side = seededRand(seed, pocketIdx * 31 + k + 6) < 0.5 ? -1 : 1;
-        const lat = side * (5.3 + seededRand(seed, pocketIdx * 31 + k + 10) * 1.1);
-        const sx = frame.position.x + frame.right.x * lat;
-        const sz = frame.position.z + frame.right.z * lat;
-        const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-        const shirt = SPECTATOR_SHIRT_COLORS[Math.floor(seededRand(seed, pocketIdx * 31 + k + 14) * SPECTATOR_SHIRT_COLORS.length)];
-        tmpColor.setHex(shirt);
-        if (
-          addRoadsideProp(
-            'prop:spectator',
-            sx,
-            sz,
-            faceYaw,
-            0.96 + seededRand(seed, pocketIdx * 31 + k + 18) * 0.12,
-            sd,
-            MIN_CLEAR_TARMAC_M,
-            tmpColor
-          )
-        ) {
-          spectatorCount++;
-        }
-      }
-    }
-
-    // =========================================================================
-    // Emit Segment-Chunked THREE.InstancedMeshes for Automatic Frustum Culling
-    // =========================================================================
-    const buildMat = new THREE.Matrix4();
-    const buildColor = new THREE.Color();
-
-    const materialForSlot = (slotKey: string): THREE.Material => {
-      if (slotKey.startsWith('tree:')) return this.sharedMats.get('tree')!;
-      if (slotKey.endsWith(':wall')) return this.sharedMats.get('buildingWall')!;
-      if (slotKey.endsWith(':roof')) return this.sharedMats.get('buildingRoof')!;
-      if (slotKey === 'prop:barrier') return this.sharedMats.get('barrier')!;
-      if (slotKey === 'prop:spectator') return this.sharedMats.get('spectator')!;
-      return this.sharedMats.get('prop')!;
-    };
-
-    const sortedSegKeys = Array.from(segMap.keys()).sort((a, b) => a - b);
-    for (let s = 0; s < sortedSegKeys.length; s++) {
-      const segIdx = sortedSegKeys[s];
-      const segData = segMap.get(segIdx)!;
-      const group = new THREE.Group();
-      group.name = `scenery-seg-${segIdx}`;
-
-      segData.buckets.forEach((bucket, slotKey) => {
-        const count = bucket.matrices.length / 16;
-        if (count === 0) return;
-        const geom = this.sharedGeoms.get(slotKey);
-        if (!geom) return;
-        const mat = materialForSlot(slotKey);
-        const mesh = new THREE.InstancedMesh(geom, mat, count);
-        mesh.name = `scenery-${segIdx}-${slotKey}`;
-
-        const usesInstanceColor =
-          slotKey.startsWith('tree:') ||
-          slotKey.endsWith(':wall') ||
-          slotKey.endsWith(':roof') ||
-          slotKey === 'prop:barrier' ||
-          slotKey === 'prop:spectator';
-
-        for (let i = 0; i < count; i++) {
-          const mOff = i * 16;
-          buildMat.fromArray(bucket.matrices, mOff);
-          mesh.setMatrixAt(i, buildMat);
-          if (usesInstanceColor) {
-            const cOff = i * 3;
-            buildColor.setRGB(bucket.colors[cOff], bucket.colors[cOff + 1], bucket.colors[cOff + 2]);
-            mesh.setColorAt(i, buildColor);
-          }
-        }
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-        mesh.computeBoundingSphere();
-        group.add(mesh);
-      });
-
-      const cx = (segData.minX + segData.maxX) * 0.5;
-      const cz = (segData.minZ + segData.maxZ) * 0.5;
-      const halfDiag = Math.hypot((segData.maxX - segData.minX) * 0.5, (segData.maxZ - segData.minZ) * 0.5);
-      const effRadius = SEGMENT_CULL_RADIUS_M + halfDiag;
-
-      this.root.add(group);
-      this.segments.push({
-        group,
-        centerX: cx,
-        centerZ: cz,
-        cullRadiusSq: effRadius * effRadius,
-      });
     }
 
     return {
       source: osmData.source,
       tilesLoaded: osmData.tilesLoaded,
-      trees: treeCount,
-      buildings: buildingCount,
-      roadsideProps: roadsideCount,
-      spectators: spectatorCount,
+      trees: initTrees,
+      buildings: initBuildings,
+      roadsideProps: initProps,
+      spectators: initSpectators,
     };
   }
 
@@ -1628,20 +1026,89 @@ export class SceneryInstancer3D {
     this.applyMaterialStylePreset();
   }
 
+  public getLiveSegmentIndices(): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < this.segmentsList.length; i++) {
+      out.push(this.segmentsList[i].segIdx);
+    }
+    out.sort((a, b) => a - b);
+    return out;
+  }
+
+  public getTotalLiveCounts(): {
+    trees: number;
+    buildings: number;
+    roadsideProps: number;
+    spectators: number;
+  } {
+    let trees = 0;
+    let buildings = 0;
+    let roadsideProps = 0;
+    let spectators = 0;
+    for (let i = 0; i < this.segmentsList.length; i++) {
+      const s = this.segmentsList[i];
+      trees += s.trees;
+      buildings += s.buildings;
+      roadsideProps += s.props;
+      spectators += s.spectators;
+    }
+    return { trees, buildings, roadsideProps, spectators };
+  }
+
   /**
-   * Zero-GC distance-visibility culling of 2km scenery segments and GPU spectator cheer clock update.
+   * Zero-GC distance-visibility culling + GPU spectator cheer clock + camera-windowed 2km streaming.
+   * Builds at most 1 missing segment per frame in [camSeg - 1 .. camSeg + 2] and evicts far segments
+   * beyond MAX_LIVE_SEGMENTS (10).
    */
-  public update(cameraPos: THREE.Vector3, raceTime: number, _dt: number): void {
+  public update(
+    cameraPos: THREE.Vector3,
+    raceTime: number,
+    _dt: number,
+    cameraDistM?: number
+  ): void {
     if (this.disposed) return;
     this.spectatorTimeUniform.value = Number.isFinite(raceTime) ? raceTime : 0;
 
     const camX = cameraPos.x;
     const camZ = cameraPos.z;
-    for (let i = 0; i < this.segments.length; i++) {
-      const seg = this.segments[i];
+    for (let i = 0; i < this.segmentsList.length; i++) {
+      const seg = this.segmentsList[i];
       const dx = seg.centerX - camX;
       const dz = seg.centerZ - camZ;
       seg.group.visible = dx * dx + dz * dz <= seg.cullRadiusSq;
+    }
+
+    if (
+      typeof cameraDistM === 'number' &&
+      Number.isFinite(cameraDistM) &&
+      this.activeSpline &&
+      this.maxSegIdx >= 0
+    ) {
+      const camSeg = clamp(Math.floor(cameraDistM / SEGMENT_LENGTH_M), 0, this.maxSegIdx);
+      const winMin = Math.max(0, camSeg - STREAM_BEHIND_SEGMENTS);
+      const winMax = Math.min(this.maxSegIdx, camSeg + STREAM_AHEAD_SEGMENTS);
+
+      // Find closest missing segment to camSeg and build at most 1 segment this frame
+      let bestMissing = -1;
+      let bestDist = Infinity;
+      for (let s = winMin; s <= winMax; s++) {
+        if (this.liveSegments.has(s)) continue;
+        const d = Math.abs(s - camSeg);
+        if (d < bestDist) {
+          bestDist = d;
+          bestMissing = s;
+        }
+      }
+
+      if (bestMissing >= 0) {
+        const built = this.buildSegment(bestMissing);
+        if (built) {
+          const dx = built.centerX - camX;
+          const dz = built.centerZ - camZ;
+          built.group.visible = dx * dx + dz * dz <= built.cullRadiusSq;
+        }
+        this.evictFarthestSegmentIfNeeded(camSeg, winMin, winMax);
+      }
     }
   }
 
@@ -1667,8 +1134,8 @@ export class SceneryInstancer3D {
   }
 
   private clearSegments(): void {
-    for (let i = 0; i < this.segments.length; i++) {
-      const seg = this.segments[i];
+    for (let i = 0; i < this.segmentsList.length; i++) {
+      const seg = this.segmentsList[i];
       for (let c = 0; c < seg.group.children.length; c++) {
         const child = seg.group.children[c];
         if (child instanceof THREE.InstancedMesh) {
@@ -1677,7 +1144,612 @@ export class SceneryInstancer3D {
       }
       this.root.remove(seg.group);
     }
-    this.segments = [];
+    this.liveSegments.clear();
+    this.segmentsList = [];
+    this.osmBuildingsBySeg.clear();
+    this.barrierChutes = [];
+    this.activeSpline = null;
+    this.activeTerrain = null;
+    this.activeOsmData = null;
+    this.activeCourse = null;
+    this.maxSegIdx = -1;
+  }
+
+  private evictFarthestSegmentIfNeeded(camSeg: number, winMin: number, winMax: number): void {
+    while (this.liveSegments.size > MAX_LIVE_SEGMENTS) {
+      let victimIdx = -1;
+      let farthestDist = -1;
+      for (let i = 0; i < this.segmentsList.length; i++) {
+        const seg = this.segmentsList[i];
+        if (seg.segIdx >= winMin && seg.segIdx <= winMax) continue;
+        const d = Math.abs(seg.segIdx - camSeg);
+        if (d > farthestDist) {
+          farthestDist = d;
+          victimIdx = i;
+        }
+      }
+      if (victimIdx < 0) break;
+
+      const victim = this.segmentsList[victimIdx];
+      for (let c = 0; c < victim.group.children.length; c++) {
+        const child = victim.group.children[c];
+        if (child instanceof THREE.InstancedMesh) {
+          child.dispose();
+        }
+      }
+      this.root.remove(victim.group);
+      this.liveSegments.delete(victim.segIdx);
+      this.segmentsList.splice(victimIdx, 1);
+    }
+  }
+
+  private isInBarrierChute(distM: number): boolean {
+    for (let i = 0; i < this.barrierChutes.length; i++) {
+      if (distM >= this.barrierChutes[i].startM && distM <= this.barrierChutes[i].endM) return true;
+    }
+    return false;
+  }
+
+  private isWaterAt(x: number, z: number, groundY: number): boolean {
+    if (this.activeTerrain && this.activeTerrain.sampleTerrainCover(x, z) === 'water') return true;
+    if (this.activeSeaLevelY !== null && groundY <= this.activeSeaLevelY + 0.35) return true;
+    return false;
+  }
+
+  private buildSegment(segIdx: number): SegmentRuntime | null {
+    if (this.liveSegments.has(segIdx)) return this.liveSegments.get(segIdx) ?? null;
+    const spline = this.activeSpline;
+    const terrain = this.activeTerrain;
+    const osmData = this.activeOsmData;
+    const course = this.activeCourse;
+    if (!spline || !terrain || !osmData || !course) return null;
+
+    const spec = this.activeSpec;
+    const biomeId = this.activeBiomeId;
+    const seed = this.activeSeed;
+    const treelineM = this.activeTreelineM;
+    const totalDistM = this.activeTotalDistM;
+
+    const segStartM = segIdx === 0 ? -60 : segIdx * SEGMENT_LENGTH_M;
+    const segEndM = Math.min(totalDistM + 60, (segIdx + 1) * SEGMENT_LENGTH_M);
+    const isLastSeg = segIdx >= this.maxSegIdx;
+
+    const buckets = new Map<string, PlacementBucket>();
+    const buildingOccupancy = new Set<number>();
+    const treeDedupeGrid = new Set<number>();
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+
+    let buildingCount = 0;
+    let treeCount = 0;
+    let propCount = 0;
+    let spectatorCount = 0;
+
+    const frame = this.tmpFrame;
+    const tmpPos = this.tmpPos;
+    const tmpQuat = this.tmpQuat;
+    const tmpScale = this.tmpScale;
+    const tmpMat = this.tmpMat;
+    const tmpColor = this.tmpColor;
+    const whiteColor = this.whiteColor;
+
+    const pushLocal = (slotKey: string, x: number, z: number) => {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+      let bucket = buckets.get(slotKey);
+      if (!bucket) {
+        bucket = { matrices: [], colors: [] };
+        buckets.set(slotKey, bucket);
+      }
+      const e = tmpMat.elements;
+      for (let k = 0; k < 16; k++) bucket.matrices.push(e[k]);
+      bucket.colors.push(tmpColor.r, tmpColor.g, tmpColor.b);
+    };
+
+    const markBuildingCell = (bx: number, bz: number, wM: number, dM: number) => {
+      const spanCells = Math.max(1, Math.ceil(Math.max(wM, dM) / 16));
+      const gx0 = Math.floor(bx / 16);
+      const gz0 = Math.floor(bz / 16);
+      for (let dx = -spanCells; dx <= spanCells; dx++) {
+        for (let dz = -spanCells; dz <= spanCells; dz++) {
+          buildingOccupancy.add(packCellKey(gx0 + dx, gz0 + dz));
+        }
+      }
+    };
+
+    const addBuildingAt = (
+      x: number,
+      z: number,
+      wM: number,
+      dM: number,
+      hM: number,
+      yawRad: number,
+      salt: number
+    ): boolean => {
+      if (buildingCount >= PER_SEG_MAX_BUILDINGS) return false;
+      let bx = x;
+      let bz = z;
+      let hit = spline.queryNearestRoad(bx, bz);
+
+      if (hit && hit.distToCenterM < MIN_CLEAR_BUILDING_M) {
+        spline.sampleRoadFrame(hit.distAlongCourseM, 0, frame);
+        const dx = bx - frame.position.x;
+        const dz = bz - frame.position.z;
+        const sideSign = dx * frame.right.x + dz * frame.right.z >= 0 ? 1 : -1;
+        const pushExtra = MIN_CLEAR_BUILDING_M - hit.distToCenterM + 1.5;
+        bx += frame.right.x * sideSign * pushExtra;
+        bz += frame.right.z * sideSign * pushExtra;
+        hit = spline.queryNearestRoad(bx, bz);
+      }
+
+      if (hit && hit.distToCenterM < MIN_CLEAR_TARMAC_M + 3.5) return false;
+      const groundY = terrain.sampleVisualGroundHeight(bx, bz, hit);
+      if (!Number.isFinite(groundY) || this.isWaterAt(bx, bz, groundY)) return false;
+
+      const archKind =
+        seededRand(seed, salt * 13 + 1) < 0.72 || biomeId !== 'city' ? 'gable' : 'block';
+
+      tmpPos.set(bx, groundY, bz);
+      tmpQuat.setFromAxisAngle(UP_Y, yawRad);
+      tmpScale.set(wM, hM, dM);
+      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+
+      const wallHex =
+        spec.wallPalette[Math.floor(seededRand(seed, salt * 13 + 2) * spec.wallPalette.length)];
+      tmpColor.setHex(wallHex);
+      pushLocal(`building:${archKind}:wall`, bx, bz);
+
+      const roofHex =
+        spec.roofPalette[Math.floor(seededRand(seed, salt * 13 + 3) * spec.roofPalette.length)];
+      tmpColor.setHex(roofHex);
+      pushLocal(`building:${archKind}:roof`, bx, bz);
+
+      markBuildingCell(bx, bz, wM, dM);
+      buildingCount++;
+      return true;
+    };
+
+    const addPropAt = (
+      slotKey: string,
+      px: number,
+      pz: number,
+      yawRad: number,
+      scaleVal: number,
+      minClearM: number,
+      color: THREE.Color
+    ): boolean => {
+      const roadHit = spline.queryNearestRoad(px, pz, this.tmpRoadHit);
+      if (roadHit && roadHit.distToCenterM < minClearM) return false;
+      const groundY = terrain.sampleVisualGroundHeight(px, pz, roadHit);
+      if (!Number.isFinite(groundY) || this.isWaterAt(px, pz, groundY)) return false;
+
+      tmpPos.set(px, groundY, pz);
+      tmpQuat.setFromAxisAngle(UP_Y, yawRad);
+      tmpScale.set(scaleVal, scaleVal, scaleVal);
+      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+      tmpColor.copy(color);
+      pushLocal(slotKey, px, pz);
+      return true;
+    };
+
+    const tryPlaceTree = (tx: number, tz: number, salt: number): boolean => {
+      if (treeCount >= PER_SEG_MAX_TREES) return false;
+      const cellKey = packCellKey(Math.floor(tx / 12), Math.floor(tz / 12));
+      if (treeDedupeGrid.has(cellKey)) return false;
+
+      if (buildingOccupancy.has(packCellKey(Math.floor(tx / 16), Math.floor(tz / 16)))) {
+        return false;
+      }
+
+      const roadHit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
+      if (roadHit && roadHit.distToCenterM < MIN_CLEAR_TREE_M) return false;
+      const groundY = terrain.sampleVisualGroundHeight(tx, tz, roadHit);
+      if (!Number.isFinite(groundY) || this.isWaterAt(tx, tz, groundY)) return false;
+
+      const absElevM = spline.baseElevationM + groundY;
+      if (absElevM > treelineM) return false;
+
+      const slopeDeg = estimateTerrainSlopeDeg(tx, tz, terrain);
+      if (slopeDeg > 34) return false;
+
+      treeDedupeGrid.add(cellKey);
+
+      const variantRoll = seededRand(seed, salt * 19 + 1);
+      let variant: TreeVariantId = spec.trees[0];
+      if (spec.hasSnowPines && spec.trees[2] && absElevM > treelineM - 480 && variantRoll < 0.65) {
+        variant = spec.trees[2];
+      } else if (variantRoll > 0.56) {
+        variant = spec.trees[1];
+      }
+
+      const scaleBase =
+        variant === 'cypress'
+          ? 0.92 + seededRand(seed, salt * 19 + 2) * 0.55
+          : 0.85 + seededRand(seed, salt * 19 + 2) * 0.72;
+      const xzScale = scaleBase * (0.88 + seededRand(seed, salt * 19 + 3) * 0.24);
+      const yaw = seededRand(seed, salt * 19 + 4) * Math.PI * 2;
+
+      tmpPos.set(tx, groundY, tz);
+      tmpQuat.setFromAxisAngle(UP_Y, yaw);
+      tmpScale.set(xzScale, scaleBase, xzScale);
+      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+
+      const tintHex =
+        TREE_CANOPY_TINTS[Math.floor(seededRand(seed, salt * 19 + 5) * TREE_CANOPY_TINTS.length)];
+      tmpColor.setHex(tintHex);
+      pushLocal(`tree:${variant}`, tx, tz);
+      treeCount++;
+      return true;
+    };
+
+    // =========================================================================
+    // 1. Band B: Real OSM Buildings or Procedural Urban/Rural Cottages in Segment
+    // =========================================================================
+    if (osmData.buildings.length > 0) {
+      const segBuildings = this.osmBuildingsBySeg.get(segIdx);
+      if (segBuildings) {
+        for (let i = 0; i < segBuildings.length && buildingCount < PER_SEG_MAX_BUILDINGS; i++) {
+          const b = segBuildings[i];
+          addBuildingAt(
+            b.x,
+            b.z,
+            clamp(b.widthM, 5.5, 22.0),
+            clamp(b.depthM, 5.0, 18.0),
+            clamp(b.heightM, 4.5, 16.0),
+            b.yawRad,
+            segIdx * 1000 + i + 101
+          );
+        }
+      }
+    } else {
+      const urbanZones = Array.isArray(course.urbanZones) ? course.urbanZones : [];
+      for (let u = 0; u < urbanZones.length && buildingCount < PER_SEG_MAX_BUILDINGS; u++) {
+        const zZone = urbanZones[u];
+        if (zZone.endM < segStartM || zZone.startM > segEndM) continue;
+        const spacing = zZone.density === 'city' ? 22 : zZone.density === 'town' ? 28 : 38;
+        const firstStep = Math.max(0, Math.ceil((segStartM - zZone.startM) / spacing));
+        for (let stepIdx = firstStep; buildingCount < PER_SEG_MAX_BUILDINGS; stepIdx++) {
+          const d = zZone.startM + stepIdx * spacing;
+          if (d > zZone.endM || (isLastSeg ? d > segEndM : d >= segEndM)) break;
+          const bSeedBase = (u + 1) * 50000 + stepIdx * 17;
+          for (const side of [-1, 1]) {
+            const bSalt = bSeedBase + (side > 0 ? 1 : 0);
+            if (seededRand(seed, bSalt * 17) < 0.25) continue;
+            const latDist = side * (13.5 + seededRand(seed, bSalt * 17 + 1) * 16.0);
+            spline.sampleRoadFrame(d, latDist, frame);
+            const roadYaw = Math.atan2(frame.right.x, frame.right.z) + (side > 0 ? Math.PI : 0);
+            const w = 7.0 + seededRand(seed, bSalt * 17 + 2) * 7.0;
+            const dep = 6.0 + seededRand(seed, bSalt * 17 + 3) * 5.0;
+            const h = (zZone.density === 'city' ? 8.5 : 5.8) + seededRand(seed, bSalt * 17 + 4) * 5.2;
+            addBuildingAt(frame.position.x, frame.position.z, w, dep, h, roadYaw, bSalt + 5000);
+          }
+        }
+      }
+
+      const ruralStep = 360;
+      const firstRuralD = Math.ceil(Math.max(140, segStartM) / ruralStep) * ruralStep;
+      const lastRuralMaxD = Math.min(totalDistM - 140, segEndM);
+      for (
+        let d = firstRuralD;
+        (isLastSeg ? d <= lastRuralMaxD : d < segEndM && d <= lastRuralMaxD) &&
+        buildingCount < PER_SEG_MAX_BUILDINGS;
+        d += ruralStep
+      ) {
+        if (seededRand(seed, Math.round(d) + 911) < 0.38) continue;
+        const side = seededRand(seed, Math.round(d) + 912) < 0.5 ? -1 : 1;
+        const latDist = side * (18 + seededRand(seed, Math.round(d) + 913) * 42);
+        spline.sampleRoadFrame(d, latDist, frame);
+        const roadYaw =
+          Math.atan2(frame.right.x, frame.right.z) +
+          (seededRand(seed, Math.round(d) + 914) - 0.5) * 0.5;
+        const w = 7.5 + seededRand(seed, Math.round(d) + 915) * 5.0;
+        const dep = 6.5 + seededRand(seed, Math.round(d) + 916) * 4.0;
+        const h = 5.4 + seededRand(seed, Math.round(d) + 917) * 3.8;
+        addBuildingAt(frame.position.x, frame.position.z, w, dep, h, roadYaw, Math.round(d) + 9000);
+      }
+    }
+
+    // =========================================================================
+    // 2. Band C1: Sponsor Barriers & Chute Crowds FIRST (never starved!)
+    // =========================================================================
+    for (let c = 0; c < this.barrierChutes.length; c++) {
+      const chute = this.barrierChutes[c];
+      if (chute.endM < segStartM || chute.startM > segEndM) continue;
+      const len = chute.endM - chute.startM;
+      const barrierStep = len > 400 ? 2.6 : 2.4;
+      const firstStep = Math.max(0, Math.ceil((segStartM - chute.startM) / barrierStep));
+
+      for (let k = firstStep; ; k++) {
+        const d = chute.startM + k * barrierStep;
+        if (d > chute.endM || (isLastSeg ? d > segEndM : d >= segEndM)) break;
+        spline.sampleRoadFrame(d, 0, frame);
+        const forwardYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
+
+        for (let sIdx = 0; sIdx < 2; sIdx++) {
+          const side = sIdx === 0 ? -1 : 1;
+          const itemSeed = (c + 1) * 100000 + k * 2 + sIdx;
+
+          if (propCount < PER_SEG_MAX_PROPS) {
+            const bx = frame.position.x + frame.right.x * (side * 4.4);
+            const bz = frame.position.z + frame.right.z * (side * 4.4);
+            tmpColor.setHex(BARRIER_COLORS[itemSeed % BARRIER_COLORS.length]);
+            if (addPropAt('prop:barrier', bx, bz, forwardYaw, 1.0, MIN_CLEAR_BARRIER_M, tmpColor)) {
+              propCount++;
+            }
+          }
+
+          if (spectatorCount < PER_SEG_MAX_SPECTATORS) {
+            const specLat1 = side * (5.35 + seededRand(seed, itemSeed * 11 + 1) * 0.35);
+            const sx1 = frame.position.x + frame.right.x * specLat1;
+            const sz1 = frame.position.z + frame.right.z * specLat1;
+            const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
+            const shirt1 =
+              SPECTATOR_SHIRT_COLORS[
+                Math.floor(seededRand(seed, itemSeed * 11 + 2) * SPECTATOR_SHIRT_COLORS.length)
+              ];
+            tmpColor.setHex(shirt1);
+            const sScale1 = 0.94 + seededRand(seed, itemSeed * 11 + 3) * 0.14;
+            if (
+              addPropAt(
+                'prop:spectator',
+                sx1,
+                sz1,
+                faceYaw + (seededRand(seed, itemSeed * 11 + 4) - 0.5) * 0.3,
+                sScale1,
+                MIN_CLEAR_TARMAC_M,
+                tmpColor
+              )
+            ) {
+              spectatorCount++;
+            }
+          }
+
+          if (
+            spectatorCount < PER_SEG_MAX_SPECTATORS &&
+            (d > totalDistM - 450 || len <= 120) &&
+            seededRand(seed, itemSeed * 11 + 5) < 0.72
+          ) {
+            const specLat2 = side * (6.35 + seededRand(seed, itemSeed * 11 + 6) * 0.55);
+            const sx2 = frame.position.x + frame.right.x * specLat2;
+            const sz2 = frame.position.z + frame.right.z * specLat2;
+            const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
+            const shirt2 =
+              SPECTATOR_SHIRT_COLORS[
+                Math.floor(seededRand(seed, itemSeed * 11 + 7) * SPECTATOR_SHIRT_COLORS.length)
+              ];
+            tmpColor.setHex(shirt2);
+            const sScale2 = 0.94 + seededRand(seed, itemSeed * 11 + 8) * 0.14;
+            if (
+              addPropAt(
+                'prop:spectator',
+                sx2,
+                sz2,
+                faceYaw + (seededRand(seed, itemSeed * 11 + 9) - 0.5) * 0.4,
+                sScale2,
+                MIN_CLEAR_TARMAC_M,
+                tmpColor
+              )
+            ) {
+              spectatorCount++;
+            }
+          }
+        }
+      }
+    }
+
+    // =========================================================================
+    // 3. Band C2 & C3: Town Streetlights & Climb Spectators in Segment
+    // =========================================================================
+    const lightStep = 36;
+    const firstLightD = Math.ceil(Math.max(-20, segStartM) / lightStep) * lightStep;
+    for (
+      let d = firstLightD;
+      (isLastSeg ? d <= segEndM : d < segEndM) && propCount < PER_SEG_MAX_PROPS;
+      d += lightStep
+    ) {
+      if (this.isInBarrierChute(d)) continue;
+      spline.sampleRoadFrame(d, 0, frame);
+      if (!osmData.isTownAt(frame.position.x, frame.position.z)) continue;
+      const side = Math.round(d / lightStep) % 2 === 0 ? 1 : -1;
+      const sx = frame.position.x + frame.right.x * (side * 5.65);
+      const sz = frame.position.z + frame.right.z * (side * 5.65);
+      const lampYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
+      if (addPropAt('prop:streetLight', sx, sz, lampYaw, 1.0, MIN_CLEAR_TARMAC_M, whiteColor)) {
+        propCount++;
+      }
+    }
+
+    const climbStep = 32;
+    const firstClimbD = Math.ceil(Math.max(160, segStartM) / climbStep) * climbStep;
+    const maxClimbD = Math.min(totalDistM - 1250, segEndM);
+    for (
+      let d = firstClimbD;
+      (isLastSeg ? d <= maxClimbD : d < segEndM && d <= maxClimbD) &&
+      spectatorCount < PER_SEG_MAX_SPECTATORS;
+      d += climbStep
+    ) {
+      if (this.isInBarrierChute(d)) continue;
+      spline.sampleRoadFrame(d, 0, frame);
+      const sector = getSectorAtDistance(d, course);
+      const isSteep = frame.grade > 0.05 || sector.avgGradient > 0.055;
+      const inTown = osmData.isTownAt(frame.position.x, frame.position.z);
+      if (!isSteep && !inTown) continue;
+
+      const pocketSeed = Math.round(d / climbStep) + 1;
+      const spawnProb = isSteep ? 0.58 : 0.28;
+      if (seededRand(seed, pocketSeed * 31 + 1) > spawnProb) continue;
+
+      const clusterCount = isSteep ? 3 : 2;
+      for (let k = 0; k < clusterCount && spectatorCount < PER_SEG_MAX_SPECTATORS; k++) {
+        const sd =
+          d + (k - 1) * 1.9 + (seededRand(seed, pocketSeed * 31 + k + 2) - 0.5) * 0.6;
+        spline.sampleRoadFrame(sd, 0, frame);
+        const side = seededRand(seed, pocketSeed * 31 + k + 6) < 0.5 ? -1 : 1;
+        const lat = side * (5.3 + seededRand(seed, pocketSeed * 31 + k + 10) * 1.1);
+        const sx = frame.position.x + frame.right.x * lat;
+        const sz = frame.position.z + frame.right.z * lat;
+        const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
+        const shirt =
+          SPECTATOR_SHIRT_COLORS[
+            Math.floor(seededRand(seed, pocketSeed * 31 + k + 14) * SPECTATOR_SHIRT_COLORS.length)
+          ];
+        tmpColor.setHex(shirt);
+        if (
+          addPropAt(
+            'prop:spectator',
+            sx,
+            sz,
+            faceYaw,
+            0.96 + seededRand(seed, pocketSeed * 31 + k + 18) * 0.12,
+            MIN_CLEAR_TARMAC_M,
+            tmpColor
+          )
+        ) {
+          spectatorCount++;
+        }
+      }
+    }
+
+    // =========================================================================
+    // 4. Band A: Constant-Density Forests & Midground Trees in Segment
+    // =========================================================================
+    const closeForestStepM = 24;
+    const firstCloseD = Math.ceil(segStartM / closeForestStepM) * closeForestStepM;
+    for (
+      let d = firstCloseD;
+      (isLastSeg ? d <= segEndM : d < segEndM) && treeCount < PER_SEG_MAX_TREES;
+      d += closeForestStepM
+    ) {
+      const stepIdx = Math.round(d / closeForestStepM) + 10000;
+      for (let sIdx = 0; sIdx < 2; sIdx++) {
+        const side = sIdx === 0 ? -1 : 1;
+        for (let k = 0; k < 4 && treeCount < PER_SEG_MAX_TREES; k++) {
+          const salt = stepIdx * 11 + sIdx * 5 + k;
+          const jitterD = d + (seededRand(seed, salt * 7 + 1) - 0.5) * closeForestStepM;
+          const latM = side * (10.5 + k * 15.0 + seededRand(seed, salt * 7 + 2) * 12.0);
+          spline.sampleRoadFrame(jitterD, latM, frame);
+          const wx = frame.position.x;
+          const wz = frame.position.z;
+
+          const inForest = osmData.isForestAt(wx, wz);
+          const inTown = osmData.isTownAt(wx, wz);
+          if (inTown && seededRand(seed, salt * 7 + 3) < 0.72) continue;
+
+          if (inForest) {
+            tryPlaceTree(wx, wz, salt);
+          } else if (k === 0 && Math.abs(latM) <= 25.0) {
+            const hedgeChance = spec.isArid ? 0.14 : 0.30;
+            if (seededRand(seed, salt * 7 + 4) < hedgeChance) {
+              tryPlaceTree(wx, wz, salt);
+            }
+          }
+        }
+      }
+    }
+
+    const deepForestStepM = 65;
+    const firstDeepD = Math.ceil(Math.max(0, segStartM) / deepForestStepM) * deepForestStepM;
+    for (
+      let d = firstDeepD;
+      (isLastSeg ? d <= totalDistM : d < segEndM && d <= totalDistM) && treeCount < PER_SEG_MAX_TREES;
+      d += deepForestStepM
+    ) {
+      const stepIdx = Math.round(d / deepForestStepM) + 50000;
+      for (let sIdx = 0; sIdx < 2; sIdx++) {
+        const side = sIdx === 0 ? -1 : 1;
+        let latSlot = 0;
+        for (let latBase = 82; latBase <= 365 && treeCount < PER_SEG_MAX_TREES; latBase += 52) {
+          const salt = stepIdx * 19 + sIdx * 8 + latSlot++;
+          const jitterD = d + (seededRand(seed, salt * 11 + 1) - 0.5) * deepForestStepM;
+          const latM = side * (latBase + (seededRand(seed, salt * 11 + 2) - 0.5) * 40);
+          spline.sampleRoadFrame(jitterD, latM, frame);
+          if (osmData.isForestAt(frame.position.x, frame.position.z)) {
+            tryPlaceTree(frame.position.x, frame.position.z, salt);
+          }
+        }
+      }
+    }
+
+    // Fallback segment center when empty (still valid frustum-culled SegmentRuntime)
+    if (!Number.isFinite(minX)) {
+      spline.sampleRoadFrame(clamp((segStartM + segEndM) * 0.5, 0, totalDistM), 0, frame);
+      minX = maxX = frame.position.x;
+      minZ = maxZ = frame.position.z;
+    }
+
+    const group = new THREE.Group();
+    group.name = `scenery-seg-${segIdx}`;
+
+    const materialForSlot = (slotKey: string): THREE.Material => {
+      if (slotKey.startsWith('tree:')) return this.sharedMats.get('tree')!;
+      if (slotKey.endsWith(':wall')) return this.sharedMats.get('buildingWall')!;
+      if (slotKey.endsWith(':roof')) return this.sharedMats.get('buildingRoof')!;
+      if (slotKey === 'prop:barrier') return this.sharedMats.get('barrier')!;
+      if (slotKey === 'prop:spectator') return this.sharedMats.get('spectator')!;
+      return this.sharedMats.get('prop')!;
+    };
+
+    buckets.forEach((bucket, slotKey) => {
+      const count = bucket.matrices.length / 16;
+      if (count === 0) return;
+      const geom = this.sharedGeoms.get(slotKey);
+      if (!geom) return;
+      const mat = materialForSlot(slotKey);
+      const mesh = new THREE.InstancedMesh(geom, mat, count);
+      mesh.name = `scenery-${segIdx}-${slotKey}`;
+
+      const usesInstanceColor =
+        slotKey.startsWith('tree:') ||
+        slotKey.endsWith(':wall') ||
+        slotKey.endsWith(':roof') ||
+        slotKey === 'prop:barrier' ||
+        slotKey === 'prop:spectator';
+
+      for (let i = 0; i < count; i++) {
+        this.buildMat.fromArray(bucket.matrices, i * 16);
+        mesh.setMatrixAt(i, this.buildMat);
+        if (usesInstanceColor) {
+          const cOff = i * 3;
+          this.buildColor.setRGB(
+            bucket.colors[cOff],
+            bucket.colors[cOff + 1],
+            bucket.colors[cOff + 2]
+          );
+          mesh.setColorAt(i, this.buildColor);
+        }
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      group.add(mesh);
+    });
+
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const halfDiag = Math.hypot((maxX - minX) * 0.5, (maxZ - minZ) * 0.5);
+    const effRadius = SEGMENT_CULL_RADIUS_M + halfDiag;
+
+    const runtime: SegmentRuntime = {
+      segIdx,
+      group,
+      centerX: cx,
+      centerZ: cz,
+      cullRadiusSq: effRadius * effRadius,
+      trees: treeCount,
+      buildings: buildingCount,
+      props: propCount,
+      spectators: spectatorCount,
+    };
+
+    this.root.add(group);
+    this.liveSegments.set(segIdx, runtime);
+    this.segmentsList.push(runtime);
+    return runtime;
   }
 
   private applyMaterialStylePreset(): void {

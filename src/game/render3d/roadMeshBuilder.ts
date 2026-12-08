@@ -15,9 +15,37 @@ export type Render3DStylePreset = 'n64' | 'gamecube';
 export const ROAD_WIDTH_METERS = 7.5;
 export const ROAD_HALF_WIDTH_METERS = ROAD_WIDTH_METERS * 0.5; // 3.75m
 export const ROAD_SURFACE_ELEV_M = 0.12;
-export const VERGE_WIDTH_METERS = 10.0;
-export const VERGE_OUTER_HALF_WIDTH_METERS = ROAD_HALF_WIDTH_METERS + VERGE_WIDTH_METERS; // 13.75m
-export const EMBANKMENT_OUTER_HALF_WIDTH_METERS = VERGE_OUTER_HALF_WIDTH_METERS; // 13.75m
+export const VERGE_WIDTH_METERS = 12.25;
+export const VERGE_MID_HALF_WIDTH_METERS = ROAD_HALF_WIDTH_METERS + 3.25; // 7.0m
+export const VERGE_OUTER_HALF_WIDTH_METERS = ROAD_HALF_WIDTH_METERS + VERGE_WIDTH_METERS; // 16.0m
+export const EMBANKMENT_OUTER_HALF_WIDTH_METERS = VERGE_OUTER_HALF_WIDTH_METERS; // 16.0m
+
+const VERGE_INNER_Y_OFFSET = ROAD_SURFACE_ELEV_M - 0.02; // +0.10m
+const VERGE_MID_Y_OFFSET = -0.34;
+const VERGE_OUTER_Y_OFFSET = -2.0;
+
+/**
+ * Exact elevation profile of the attached +-16m grassy/earth road verge apron
+ * so clutter, barriers, and spectators sit flush on the visible shoulder surface.
+ */
+export function sampleRoadVergeApronY(distToCenterM: number, roadY: number): number {
+  if (distToCenterM <= ROAD_HALF_WIDTH_METERS) {
+    return roadY + VERGE_INNER_Y_OFFSET;
+  }
+  if (distToCenterM <= VERGE_MID_HALF_WIDTH_METERS) {
+    const t =
+      (distToCenterM - ROAD_HALF_WIDTH_METERS) /
+      (VERGE_MID_HALF_WIDTH_METERS - ROAD_HALF_WIDTH_METERS);
+    return roadY + VERGE_INNER_Y_OFFSET + (VERGE_MID_Y_OFFSET - VERGE_INNER_Y_OFFSET) * t;
+  }
+  if (distToCenterM <= VERGE_OUTER_HALF_WIDTH_METERS) {
+    const t =
+      (distToCenterM - VERGE_MID_HALF_WIDTH_METERS) /
+      (VERGE_OUTER_HALF_WIDTH_METERS - VERGE_MID_HALF_WIDTH_METERS);
+    return roadY + VERGE_MID_Y_OFFSET + (VERGE_OUTER_Y_OFFSET - VERGE_MID_Y_OFFSET) * t;
+  }
+  return roadY + VERGE_OUTER_Y_OFFSET;
+}
 
 const ROAD_TILE_LENGTH_METERS = 8.0;
 const VERGE_TILE_LENGTH_METERS = 10.0;
@@ -252,8 +280,8 @@ function createVergeTexture(landColorHex: string): THREE.CanvasTexture {
       const n = deterministicNoise(x >> 1, y >> 1, 211) - 0.5;
       const speck = deterministicNoise(x, y, 251) > 0.86 ? 10 : 0;
 
-      // Narrow ~1.2m compacted gravel/dirt lip right beside the asphalt (u < 0.14)
-      const gravelBlend = Math.max(0, 1 - u / 0.14);
+      // Narrow ~1.35m compacted gravel/dirt lip right beside the asphalt (u < 0.11)
+      const gravelBlend = Math.max(0, 1 - u / 0.11);
       const gr = 144 + n * 16 + coarse * 8;
       const gg = 136 + n * 16 + coarse * 8;
       const gb = 118 + n * 12 + coarse * 6;
@@ -633,23 +661,23 @@ function buildRoadRibbonGeometry(spline: CourseSpline3D, course: CourseRoute): T
 }
 
 /**
- * Builds wide 10m sloped grassy/gravel verge aprons on BOTH sides of the road,
- * sloping gently from road-edge height (+0.10m) down to -2.0m at the outer edge (13.75m)
- * so the road tucks seamlessly into the -1.4m carved terrain trench on crests and switchbacks.
+ * Builds wide 12.25m sloped grassy/gravel verge aprons on BOTH sides of the road (to +-16m),
+ * sloping gently from road-edge height (+0.10m) down to -2.0m at the outer edge (16.0m)
+ * so the road tucks seamlessly beneath the -1.6m carved terrain trench on crests and switchbacks.
  */
 function buildVergeAndEmbankmentGeometry(spline: CourseSpline3D): THREE.BufferGeometry {
   const n = spline.sampleCount;
   // 6 vertices per cross-section:
-  // Left apron (3): outer (-13.75m, -2.0m), mid (-6.75m, -0.34m), innerEdge (-3.75m, +0.10m)
-  // Right apron (3): innerEdge (+3.75m, +0.10m), mid (+6.75m, -0.34m), outer (+13.75m, -2.0m)
+  // Left apron (3): outer (-16.0m, -2.0m), mid (-7.0m, -0.34m), innerEdge (-3.75m, +0.10m)
+  // Right apron (3): innerEdge (+3.75m, +0.10m), mid (+7.0m, -0.34m), outer (+16.0m, -2.0m)
   const vertsPerRow = 6;
   const positions = new Float32Array(n * vertsPerRow * 3);
   const colors = new Float32Array(n * vertsPerRow * 3);
   const uvs = new Float32Array(n * vertsPerRow * 2);
 
-  const midHalfWidth = ROAD_HALF_WIDTH_METERS + 3.0; // 6.75m
-  const outerHalfWidth = VERGE_OUTER_HALF_WIDTH_METERS; // 13.75m (10m wide apron per side)
-  const innerEdgeY = ROAD_SURFACE_ELEV_M - 0.02; // +0.10m (flush under tarmac curb, zero z-fighting)
+  const midHalfWidth = VERGE_MID_HALF_WIDTH_METERS; // 7.0m
+  const outerHalfWidth = VERGE_OUTER_HALF_WIDTH_METERS; // 16.0m (12.25m wide apron per side)
+  const innerEdgeY = VERGE_INNER_Y_OFFSET; // +0.10m (flush under tarmac curb, zero z-fighting)
 
   const offsets = [
     -outerHalfWidth,
@@ -659,9 +687,16 @@ function buildVergeAndEmbankmentGeometry(spline: CourseSpline3D): THREE.BufferGe
     midHalfWidth,
     outerHalfWidth,
   ];
-  const yDrops = [-2.0, -0.34, innerEdgeY, innerEdgeY, -0.34, -2.0];
-  // Clamped [0..1] U coordinates across the 10m apron (0 = gravel lip at tarmac, 1 = outer grass skirt)
-  const uCoords = [1.0, 0.30, 0.0, 0.0, 0.30, 1.0];
+  const yDrops = [
+    VERGE_OUTER_Y_OFFSET,
+    VERGE_MID_Y_OFFSET,
+    innerEdgeY,
+    innerEdgeY,
+    VERGE_MID_Y_OFFSET,
+    VERGE_OUTER_Y_OFFSET,
+  ];
+  // Clamped [0..1] U coordinates across the 12.25m apron (0 = gravel lip at tarmac, 1 = outer grass skirt)
+  const uCoords = [1.0, 0.265, 0.0, 0.0, 0.265, 1.0];
   // Gentle grounding shading gradient from shoulder into the terrain seam
   const shades = [0.84, 0.96, 1.0, 1.0, 0.96, 0.84];
 
@@ -901,7 +936,7 @@ function buildOverheadArchGroup(
     map: roadTex,
     polygonOffset: true,
     polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetUnits: -4,
   });
   materialsToDispose.push(roadStripMat);
 
@@ -1091,9 +1126,24 @@ export function buildCourseRoadMeshes(
   const sterratoTex = createSterratoTexture();
   textures.push(tarmacTex, cobblesTex, sterratoTex);
 
-  const tarmacMat = new THREE.MeshLambertMaterial({ map: tarmacTex });
-  const cobblesMat = new THREE.MeshLambertMaterial({ map: cobblesTex });
-  const sterratoMat = new THREE.MeshLambertMaterial({ map: sterratoTex });
+  const tarmacMat = new THREE.MeshLambertMaterial({
+    map: tarmacTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
+  const cobblesMat = new THREE.MeshLambertMaterial({
+    map: cobblesTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
+  const sterratoMat = new THREE.MeshLambertMaterial({
+    map: sterratoTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
   materials.push(tarmacMat, cobblesMat, sterratoMat);
 
   const roadGeom = buildRoadRibbonGeometry(spline, course);

@@ -4,7 +4,12 @@
  */
 
 import * as THREE from 'three';
-import type { CourseRoute, RiderState, RouteTheme } from '../types.ts';
+import type {
+  CourseRoute,
+  NeutralPaceCarState,
+  RiderState,
+  RouteTheme,
+} from '../types.ts';
 import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
 import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
 import {
@@ -48,6 +53,8 @@ import {
   SceneryInstancer3D,
   type SceneryBuildStats3D,
 } from './sceneryInstancer3d.ts';
+import { RoadsideClutter3D } from './roadsideClutter3d.ts';
+import { PaceCarRenderer3D } from './paceCar3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
@@ -86,6 +93,7 @@ export interface Render3DFrameState {
   zoom?: number;
   dtSeconds?: number;
   isNeutralized?: boolean;
+  paceCar?: NeutralPaceCarState | null;
 }
 
 const N64_RENDER_SCALE = 0.55;
@@ -234,11 +242,13 @@ export class ThreeSceneRenderer {
   private weatherFetchToken = 0;
 
   private pelotonRenderer: PelotonRenderer3D;
+  private paceCarRenderer: PaceCarRenderer3D;
   private terrain: Terrain3D | null = null;
   private terrainReady = false;
   private terrainBuildToken = 0;
 
   private scenery: SceneryInstancer3D | null = null;
+  private roadsideClutter: RoadsideClutter3D | null = null;
   private sceneryBuildToken = 0;
   private raceClockSec = 0;
 
@@ -318,6 +328,11 @@ export class ThreeSceneRenderer {
     this.pelotonRenderer = new PelotonRenderer3D();
     this.pelotonRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
     this.scene.add(this.pelotonRenderer.root);
+
+    // Official Commissaire Pace Car aligned cleanly to +0.12m road surface
+    this.paceCarRenderer = new PaceCarRenderer3D();
+    this.paceCarRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
+    this.scene.add(this.paceCarRenderer.root);
 
     this.draftConeTexture = createDraftConeTexture();
     this.draftConeGeometry = createDraftConeGeometry();
@@ -545,6 +560,10 @@ export class ThreeSceneRenderer {
     return this.terrain ? this.terrain.sampleTerrainHeight(x, z) : 0;
   }
 
+  public sampleVisualGroundHeight(x: number, z: number): number {
+    return this.terrain ? this.terrain.sampleVisualGroundHeight(x, z) : 0;
+  }
+
   public sampleTerrainCover(x: number, z: number): TerrainCoverKind {
     return this.terrain ? this.terrain.sampleTerrainCover(x, z) : 'meadow';
   }
@@ -670,6 +689,27 @@ export class ThreeSceneRenderer {
         );
         this.mountScenery(initialScenery, initialStats);
 
+        if (this.roadsideClutter) {
+          this.scene.remove(this.roadsideClutter.root);
+          this.roadsideClutter.dispose();
+          this.roadsideClutter = null;
+        }
+        const initialClutter = new RoadsideClutter3D();
+        initialClutter.configureForCourse(
+          spline,
+          nextTerrain,
+          initialOsm,
+          course,
+          biomeId,
+          this.stylePreset
+        );
+        this.roadsideClutter = initialClutter;
+        this.scene.add(initialClutter.root);
+        const initCamDistM = this.cameraRig.isInitialized()
+          ? this.cameraRig.getSmoothedDistM()
+          : 0;
+        initialClutter.update(initCamDistM);
+
         if (!cachedOsm && spline.hasRealGeo) {
           void fetchOsmSceneryForCourse(spline, nextTerrain, course, isSceneryCancelled)
             .then((liveOsm) => {
@@ -692,6 +732,13 @@ export class ThreeSceneRenderer {
                 return;
               }
               this.mountScenery(liveScenery, liveStats);
+              if (this.roadsideClutter) {
+                this.roadsideClutter.setOsmData(liveOsm);
+                const liveCamDistM = this.cameraRig.isInitialized()
+                  ? this.cameraRig.getSmoothedDistM()
+                  : 0;
+                this.roadsideClutter.update(liveCamDistM);
+              }
               if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
                 const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
                 if (nowMs - this.lastRenderTimeMs > 48) {
@@ -753,6 +800,9 @@ export class ThreeSceneRenderer {
     this.scene.remove(this.pelotonRenderer.root);
     this.pelotonRenderer.dispose();
 
+    this.scene.remove(this.paceCarRenderer.root);
+    this.paceCarRenderer.dispose();
+
     if (this.renderer) {
       this.renderer.dispose();
       this.renderer = null;
@@ -784,6 +834,7 @@ export class ThreeSceneRenderer {
       effectiveCamMode === 'first-person' && activeRider
         ? activeRider.id || activeRider.name
         : null;
+    const isNeutralized = frameState.isNeutralized ?? Boolean(frameState.paceCar?.active);
 
     // Update rider visual kinematics first so cameras track current-frame smoothed positions & posture
     this.pelotonRenderer.update(
@@ -791,23 +842,33 @@ export class ThreeSceneRenderer {
       this.courseSpline,
       selectedId,
       dt,
-      frameState.isNeutralized,
+      isNeutralized,
       hideRiderId,
       this.courseSpline.totalDistanceM,
       this.bannerDistsM
     );
     this.raceClockSec += dt;
+    this.paceCarRenderer.update(
+      frameState.paceCar ?? null,
+      this.courseSpline,
+      dt,
+      this.raceClockSec
+    );
     this.updateCamera(frameState, activeRider, dt);
     this.updateDraftVisualizer(riders, hideRiderId);
+    const camDistM = this.cameraRig.getSmoothedDistM();
     this.skySystem.update(this.camera.position, dt);
     this.applyResolvedAtmosphere();
-    this.updateGroundAndSky(this.cameraRig.getSmoothedDistM());
+    this.updateGroundAndSky(camDistM);
 
     if (this.terrain && this.terrainReady) {
       this.terrain.updateVisibility(this.camera.position);
     }
     if (this.scenery) {
-      this.scenery.update(this.camera.position, this.raceClockSec, dt);
+      this.scenery.update(this.camera.position, this.raceClockSec, dt, camDistM);
+    }
+    if (this.roadsideClutter) {
+      this.roadsideClutter.update(camDistM);
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -841,7 +902,8 @@ export class ThreeSceneRenderer {
       headView.count,
       this.lastPlayerState,
       this.courseMeshes.archMarkers,
-      this.overlayOpts
+      this.overlayOpts,
+      this.paceCarRenderer.getHudAnchor()
     );
   }
 
@@ -966,7 +1028,12 @@ export class ThreeSceneRenderer {
     this.scenery = nextScenery;
     this.scene.add(nextScenery.root);
     if (this.cameraRig.isInitialized()) {
-      nextScenery.update(this.camera.position, this.raceClockSec, 0);
+      nextScenery.update(
+        this.camera.position,
+        this.raceClockSec,
+        0,
+        this.cameraRig.getSmoothedDistM()
+      );
     }
     console.info('[Scenery3D]', stats);
   }
@@ -977,6 +1044,7 @@ export class ThreeSceneRenderer {
     this.terrainReady = false;
     this.raceClockSec = 0;
     this.cameraRig.setLookBack(false);
+    this.paceCarRenderer.reset();
     this.draftConeMesh.count = 0;
     this.draftConeMesh.visible = false;
     this.abortWeatherFetch();
@@ -985,6 +1053,11 @@ export class ThreeSceneRenderer {
       this.scene.remove(this.scenery.root);
       this.scenery.dispose();
       this.scenery = null;
+    }
+    if (this.roadsideClutter) {
+      this.scene.remove(this.roadsideClutter.root);
+      this.roadsideClutter.dispose();
+      this.roadsideClutter = null;
     }
     if (this.terrain) {
       this.scene.remove(this.terrain.root);
@@ -1048,11 +1121,15 @@ export class ThreeSceneRenderer {
       this.courseMeshes.applyStylePreset(this.stylePreset, maxAniso);
     }
     this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
+    this.paceCarRenderer.setStylePreset(this.stylePreset);
     if (this.terrain) {
       this.terrain.setStylePreset(this.stylePreset, maxAniso);
     }
     if (this.scenery) {
       this.scenery.setStylePreset(this.stylePreset, maxAniso);
+    }
+    if (this.roadsideClutter) {
+      this.roadsideClutter.setStylePreset(this.stylePreset);
     }
 
     this.applyResolution();

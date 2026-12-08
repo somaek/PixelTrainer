@@ -9,6 +9,7 @@ import { STAGE_RACE_JERSEY_META } from '../stageRace.ts';
 import type { ArchMarker3D, Render3DStylePreset } from './roadMeshBuilder.ts';
 import type { RiderHeadAnchor3D } from './pelotonRenderer3d.ts';
 import type { CameraMode3D } from './cameraRig3d.ts';
+import type { PaceCarHudAnchor3D } from './paceCar3d.ts';
 
 export interface OverlayHud3DOptions {
   enabled?: boolean;
@@ -224,7 +225,8 @@ export class OverlayHud3D {
     riderCount: number,
     playerState: RiderState | null,
     archMarkers: readonly ArchMarker3D[],
-    options?: OverlayHud3DOptions
+    options?: OverlayHud3DOptions,
+    paceCarAnchor?: Readonly<PaceCarHudAnchor3D> | null
   ): void {
     if (this.disposed || !this.ctx || !this.canvas) return;
 
@@ -342,12 +344,70 @@ export class OverlayHud3D {
       this.order[j + 1] = keyIdx;
     }
 
-    // 3. Place and draw up to MAX_VISIBLE_RIDER_TAGS with strict AABB overlap culling
+    // 2b. Project and draw Official Commissaire Pace Car badge first so rider tags never collide with it
     let placedCount = 0;
     let drawnRiders = 0;
-
     ctx.textBaseline = 'middle';
 
+    if (paceCarAnchor && paceCarAnchor.visible && paceCarAnchor.fadeAlpha > 0.02) {
+      const dx = paceCarAnchor.x - camPos.x;
+      const dy = paceCarAnchor.y - camPos.y;
+      const dz = paceCarAnchor.z - camPos.z;
+      const maxPaceDist = isHelicopter ? 220 : 140;
+      if (dx * dx + dy * dy + dz * dz <= maxPaceDist * maxPaceDist) {
+        this.tmpProj.set(paceCarAnchor.x, paceCarAnchor.y, paceCarAnchor.z).project(camera);
+        if (this.tmpProj.z <= 1 && this.tmpProj.z >= -1) {
+          const sx = (this.tmpProj.x * 0.5 + 0.5) * w;
+          const sy = (-this.tmpProj.y * 0.5 + 0.5) * h;
+          if (sx >= -60 && sx <= w + 60 && sy >= 14 && sy <= h + 20) {
+            const tagText = paceCarAnchor.active
+              ? `PACE CAR · ${Math.round(paceCarAnchor.powerWatts)}W`
+              : 'KM 0 · LIVE!';
+            const textW = this.measureCached(ctx, FONT_PILL, tagText);
+            const pillW = Math.ceil(Math.max(80, textW + 14));
+            const pillH = 14;
+            const pointerH = 4;
+            const px = Math.round(clamp(sx - pillW * 0.5, 4, Math.max(4, w - pillW - 4)));
+            const py = Math.round(sy - pillH - pointerH);
+
+            if (placedCount < MAX_PLACED_RECTS) {
+              const rect = this.placed[placedCount++];
+              rect.x = px - RECT_PAD_PX;
+              rect.y = py - RECT_PAD_PX;
+              rect.w = pillW + RECT_PAD_PX * 2;
+              rect.h = pillH + pointerH + RECT_PAD_PX * 2;
+            }
+
+            ctx.globalAlpha = paceCarAnchor.fadeAlpha;
+            ctx.fillStyle = paceCarAnchor.active
+              ? 'rgba(15, 23, 42, 0.88)'
+              : 'rgba(185, 28, 28, 0.92)';
+            ctx.strokeStyle = paceCarAnchor.active ? '#f59e0b' : '#fef08a';
+            ctx.lineWidth = 1.25;
+            ctx.fillRect(px, py, pillW, pillH);
+            ctx.strokeRect(px + 0.5, py + 0.5, pillW - 1, pillH - 1);
+
+            ctx.font = FONT_PILL;
+            ctx.fillStyle = '#fef08a';
+            ctx.textAlign = 'center';
+            ctx.fillText(tagText, px + pillW * 0.5, py + pillH * 0.5 + 0.5);
+
+            const tipX = Math.round(clamp(sx, px + 5, px + pillW - 5));
+            const baseY = py + pillH;
+            ctx.fillStyle = paceCarAnchor.active ? '#f59e0b' : '#fef08a';
+            ctx.beginPath();
+            ctx.moveTo(tipX - 3.5, baseY);
+            ctx.lineTo(tipX + 3.5, baseY);
+            ctx.lineTo(tipX, baseY + 3.5);
+            ctx.closePath();
+            ctx.fill();
+            ctx.globalAlpha = 1.0;
+          }
+        }
+      }
+    }
+
+    // 3. Place and draw up to MAX_VISIBLE_RIDER_TAGS with strict AABB overlap culling
     for (let i = 0; i < candCount && drawnRiders < MAX_VISIBLE_RIDER_TAGS; i++) {
       const c = this.candidates[this.order[i]];
       const rider = c.rider!;
