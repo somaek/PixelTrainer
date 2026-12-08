@@ -30,6 +30,7 @@ const DEG_TO_RAD = Math.PI / 180;
 
 // True-to-life 700c metric road bike constants (origin = road contact point between wheels)
 const WHEEL_RADIUS_M = 0.35;
+const BIKE_HALF_WHEELBASE_M = 0.55;
 const REAR_HUB_Z = -0.50;
 const FRONT_HUB_Z = 0.50;
 const HUB_Y = WHEEL_RADIUS_M; // 0.35m
@@ -759,6 +760,8 @@ export class PelotonRenderer3D {
 
   // Pre-allocated zero-GC scratch objects
   private readonly tmpFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpFrontFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpRearFrame: RoadFrame3D = createRoadFrame3D();
   private readonly tmpLeftAxis = new THREE.Vector3();
   private readonly tmpUpAxis = new THREE.Vector3();
   private readonly tmpFwdAxis = new THREE.Vector3();
@@ -1093,12 +1096,17 @@ export class PelotonRenderer3D {
     isNeutralized?: boolean,
     hideRiderId?: string | null,
     courseLengthM?: number,
-    bannerDistsM?: readonly number[]
+    bannerDistsM?: readonly number[],
+    syncedDistancesM?: Float64Array | null
   ): void {
-    const safeDt = clamp(Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60, 0.001, 0.1);
-    this.pulseClockSec += safeDt;
+    const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
+    const isPaused = rawDtFinite <= 0;
+    const safeDt = isPaused ? 0 : clamp(rawDtFinite, 0.001, 0.1);
+    if (safeDt > 0) {
+      this.pulseClockSec += safeDt;
+    }
 
-    const alphaLean = 1 - Math.exp(-LEAN_SMOOTH_RATE * safeDt);
+    const alphaLean = safeDt > 0 ? 1 - Math.exp(-LEAN_SMOOTH_RATE * safeDt) : 0;
     const neutralEndMeters = Math.min(2500, spline.totalDistanceM * 0.05);
 
     this.packPositioning.update(
@@ -1108,7 +1116,8 @@ export class PelotonRenderer3D {
       courseLengthM ?? spline.totalDistanceM,
       isNeutralized,
       bannerDistsM,
-      hideRiderId
+      hideRiderId,
+      syncedDistancesM
     );
 
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);
@@ -1136,7 +1145,12 @@ export class PelotonRenderer3D {
     for (let i = 0; i < count; i++) {
       const rider = riders[i];
       const riderKey = rider.id || rider.name || `r-${i}`;
-      const rawDistM = Number.isFinite(rider.distance) ? rider.distance : 0;
+      const rawDistM =
+        syncedDistancesM && i < syncedDistancesM.length && Number.isFinite(syncedDistancesM[i])
+          ? syncedDistancesM[i]
+          : Number.isFinite(rider.distance)
+          ? rider.distance
+          : 0;
       const fallbackLaneM = clamp(rider.laneOffset || 0, -1.0, 1.0) * PELOTON_LANE_OFFSET_TO_METERS;
       const placement = this.packPositioning.getPlacementByIndex(i);
       const targetLaneM = placement ? placement.laneM : fallbackLaneM;
@@ -1152,13 +1166,52 @@ export class PelotonRenderer3D {
       state.prevTargetLaneM = targetLaneM;
 
       spline.sampleRoadFrame(state.smoothDistM, state.smoothLaneM, this.tmpFrame);
+      spline.sampleRoadFrame(
+        state.smoothDistM + BIKE_HALF_WHEELBASE_M,
+        state.smoothLaneM,
+        this.tmpFrontFrame
+      );
+      spline.sampleRoadFrame(
+        state.smoothDistM - BIKE_HALF_WHEELBASE_M,
+        state.smoothLaneM,
+        this.tmpRearFrame
+      );
 
       const f = this.tmpFrame;
-      // Right-handed basis aligned to CourseSpline3D:
-      // local +Z = forward (tangent), local +Y = road normal (up), local +X = -right (rider-left; det = +1)
-      this.tmpLeftAxis.set(-f.right.x, -f.right.y, -f.right.z).normalize();
-      this.tmpUpAxis.set(f.up.x, f.up.y, f.up.z).normalize();
-      this.tmpFwdAxis.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
+      const ff = this.tmpFrontFrame;
+      const rf = this.tmpRearFrame;
+
+      const midX = 0.5 * (ff.position.x + rf.position.x);
+      const midY = 0.5 * (ff.position.y + rf.position.y);
+      const midZ = 0.5 * (ff.position.z + rf.position.z);
+
+      // Right-handed 1.1m wheelbase basis aligned across front & rear tire contact points:
+      // local +Z = forward (front - rear), local +Y = averaged road normal, local +X = rider-left
+      this.tmpFwdAxis.set(
+        ff.position.x - rf.position.x,
+        ff.position.y - rf.position.y,
+        ff.position.z - rf.position.z
+      );
+      if (this.tmpFwdAxis.lengthSq() > 1e-8) {
+        this.tmpFwdAxis.normalize();
+      } else {
+        this.tmpFwdAxis.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
+      }
+
+      this.tmpUpAxis.set(ff.up.x + rf.up.x, ff.up.y + rf.up.y, ff.up.z + rf.up.z);
+      if (this.tmpUpAxis.lengthSq() > 1e-8) {
+        this.tmpUpAxis.normalize();
+      } else {
+        this.tmpUpAxis.set(f.up.x, f.up.y, f.up.z).normalize();
+      }
+
+      this.tmpLeftAxis.crossVectors(this.tmpUpAxis, this.tmpFwdAxis);
+      if (this.tmpLeftAxis.lengthSq() > 1e-8) {
+        this.tmpLeftAxis.normalize();
+      } else {
+        this.tmpLeftAxis.set(-f.right.x, -f.right.y, -f.right.z).normalize();
+      }
+      this.tmpUpAxis.crossVectors(this.tmpFwdAxis, this.tmpLeftAxis).normalize();
 
       this.tmpBasisMat.makeBasis(this.tmpLeftAxis, this.tmpUpAxis, this.tmpFwdAxis);
       this.tmpRootQuat.setFromRotationMatrix(this.tmpBasisMat);
@@ -1180,9 +1233,9 @@ export class PelotonRenderer3D {
       // 3. Contact blob shadow & player highlight ring flush on road plane (follows steering yaw, un-leaned)
       if (!hideThisRider) {
         this.tmpPosA.set(
-          f.position.x + this.tmpUpAxis.x * 0.025,
-          f.position.y + this.tmpUpAxis.y * 0.025,
-          f.position.z + this.tmpUpAxis.z * 0.025
+          midX + this.tmpUpAxis.x * 0.025,
+          midY + this.tmpUpAxis.y * 0.025,
+          midZ + this.tmpUpAxis.z * 0.025
         );
         this.tmpLocalMat.makeRotationFromQuaternion(this.tmpRootQuat).multiply(this.tmpLayFlat);
         this.tmpQuat.setFromRotationMatrix(this.tmpLocalMat);
@@ -1193,9 +1246,9 @@ export class PelotonRenderer3D {
         if (isFocusRider && !ringShown) {
           this.playerRingMesh.visible = true;
           this.playerRingMesh.position.set(
-            f.position.x + this.tmpUpAxis.x * 0.04,
-            f.position.y + this.tmpUpAxis.y * 0.04,
-            f.position.z + this.tmpUpAxis.z * 0.04
+            midX + this.tmpUpAxis.x * 0.04,
+            midY + this.tmpUpAxis.y * 0.04,
+            midZ + this.tmpUpAxis.z * 0.04
           );
           this.playerRingMesh.quaternion.copy(this.tmpQuat);
           const pulse = 1.0 + 0.065 * Math.sin(this.pulseClockSec * 4.5);
@@ -1212,7 +1265,9 @@ export class PelotonRenderer3D {
         -MAX_CORNER_LEAN_RAD,
         MAX_CORNER_LEAN_RAD
       );
-      state.currentLean += (targetLean - state.currentLean) * alphaLean;
+      if (safeDt > 0) {
+        state.currentLean += (targetLean - state.currentLean) * alphaLean;
+      }
       if (Math.abs(state.currentLean) > 0.0005) {
         this.tmpLeanQuat.setFromAxisAngle(AXIS_Z, state.currentLean);
         this.tmpRootQuat.multiply(this.tmpLeanQuat);
@@ -1230,7 +1285,16 @@ export class PelotonRenderer3D {
           rider.targetRole !== 'attack');
 
       // 4b. Continuous pose state machine with hysteresis + exponential descriptor damping (zero GC)
-      this.updateRiderPoseState(rider, state, grade, speed, riderIsNeutralized, safeDt);
+      if (!isPaused || !state.telemetryInit) {
+        this.updateRiderPoseState(
+          rider,
+          state,
+          grade,
+          speed,
+          riderIsNeutralized,
+          safeDt > 0 ? safeDt : 0.001
+        );
+      }
       const pose = state.currentPose;
       const isSuperTuck = state.activePoseState === 'superTuck';
       const sitUpBlend = state.casualSitUpBlend;
@@ -1264,8 +1328,8 @@ export class PelotonRenderer3D {
       const bikeRockAngle = -pose.bikeRockAmpRad * sinPedal;
       const bodySwayAngle = bikeRockAngle * (1 - pose.torsoCounterRockRatio);
 
-      // Rider root transform (pinned strictly to tire contact point (0,0,0))
-      this.tmpRootPos.set(f.position.x, f.position.y, f.position.z);
+      // Rider root transform (pinned strictly to wheelbase tire contact midpoint)
+      this.tmpRootPos.set(midX, midY, midZ);
       this.tmpRootScale.set(buildScale, buildScale, buildScale);
       if (Math.abs(bodySwayAngle) > 0.0005) {
         this.tmpRockQuat.setFromAxisAngle(AXIS_Z, bodySwayAngle);

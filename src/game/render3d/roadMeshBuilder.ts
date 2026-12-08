@@ -572,8 +572,77 @@ function resolveSurfaceIndex(distM: number, course: CourseRoute): number {
   return 0;
 }
 
-function buildRoadRibbonGeometry(spline: CourseSpline3D, course: CourseRoute): THREE.BufferGeometry {
-  const n = spline.sampleCount;
+function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRoute): Float64Array {
+  const minD = spline.minDistM;
+  const maxD = spline.maxDistM;
+
+  const rawPins: number[] = [0, spline.totalDistanceM];
+  if (Array.isArray(course.sectors)) {
+    for (let i = 0; i < course.sectors.length; i++) {
+      const s = course.sectors[i];
+      if (Number.isFinite(s.startKm)) rawPins.push(s.startKm * 1000);
+      if (Number.isFinite(s.endKm)) rawPins.push(s.endKm * 1000);
+    }
+  }
+  rawPins.sort((a, b) => a - b);
+
+  const pins: number[] = [];
+  for (let i = 0; i < rawPins.length; i++) {
+    const p = rawPins[i];
+    if (p <= minD + 0.25 || p >= maxD - 0.25) continue;
+    if (pins.length === 0 || p - pins[pins.length - 1] >= 0.25) {
+      pins.push(p);
+    }
+  }
+
+  const dists: number[] = [minD];
+  let d = minD;
+  let pinIdx = 0;
+
+  while (d < maxD - 0.15) {
+    let maxAbsCurv = Math.abs(spline.sampleCurvature(d));
+    maxAbsCurv = Math.max(maxAbsCurv, Math.abs(spline.sampleCurvature(d + 8)));
+    maxAbsCurv = Math.max(maxAbsCurv, Math.abs(spline.sampleCurvature(d + 16)));
+    if (d - 8 > minD) {
+      maxAbsCurv = Math.max(maxAbsCurv, Math.abs(spline.sampleCurvature(d - 8)));
+    }
+
+    const step = maxAbsCurv > 0.001 ? 2.0 : 6.0;
+    let nextD = Math.min(maxD, d + step);
+
+    while (pinIdx < pins.length && pins[pinIdx] <= d + 0.15) {
+      pinIdx++;
+    }
+    if (pinIdx < pins.length && pins[pinIdx] <= nextD + 0.25) {
+      nextD = pins[pinIdx];
+      pinIdx++;
+    }
+
+    if (maxD - nextD < 0.2) {
+      nextD = maxD;
+    }
+
+    if (nextD > dists[dists.length - 1] + 0.01) {
+      dists.push(nextD);
+    }
+    d = nextD;
+  }
+
+  if (dists.length < 2) {
+    dists.push(maxD);
+  } else {
+    dists[dists.length - 1] = maxD;
+  }
+
+  return Float64Array.from(dists);
+}
+
+function buildRoadRibbonGeometry(
+  spline: CourseSpline3D,
+  course: CourseRoute,
+  dists: Float64Array
+): THREE.BufferGeometry {
+  const n = dists.length;
   const positions = new Float32Array(n * 2 * 3);
   const normals = new Float32Array(n * 2 * 3);
   const uvs = new Float32Array(n * 2 * 2);
@@ -581,7 +650,7 @@ function buildRoadRibbonGeometry(spline: CourseSpline3D, course: CourseRoute): T
   const frame = createRoadFrame3D();
 
   for (let i = 0; i < n; i++) {
-    const distM = spline.getSampleDistance(i);
+    const distM = dists[i];
     spline.sampleRoadFrame(distM, 0, frame);
 
     const surfaceY = frame.position.y + ROAD_SURFACE_ELEV_M;
@@ -625,10 +694,11 @@ function buildRoadRibbonGeometry(spline: CourseSpline3D, course: CourseRoute): T
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 
   let runStartIdx = 0;
-  let runSurface = segCount > 0 ? resolveSurfaceIndex(spline.getSampleDistance(0) + spline.stepM * 0.5, course) : 0;
+  let runSurface =
+    segCount > 0 ? resolveSurfaceIndex(0.5 * (dists[0] + dists[1]), course) : 0;
 
   for (let i = 0; i < segCount; i++) {
-    const midDist = spline.getSampleDistance(i) + spline.stepM * 0.5;
+    const midDist = 0.5 * (dists[i] + dists[i + 1]);
     const surface = resolveSurfaceIndex(midDist, course);
 
     const a0 = i * 2;
@@ -665,8 +735,11 @@ function buildRoadRibbonGeometry(spline: CourseSpline3D, course: CourseRoute): T
  * sloping gently from road-edge height (+0.10m) down to -2.0m at the outer edge (16.0m)
  * so the road tucks seamlessly beneath the -1.6m carved terrain trench on crests and switchbacks.
  */
-function buildVergeAndEmbankmentGeometry(spline: CourseSpline3D): THREE.BufferGeometry {
-  const n = spline.sampleCount;
+function buildVergeAndEmbankmentGeometry(
+  spline: CourseSpline3D,
+  dists: Float64Array
+): THREE.BufferGeometry {
+  const n = dists.length;
   // 6 vertices per cross-section:
   // Left apron (3): outer (-16.0m, -2.0m), mid (-7.0m, -0.34m), innerEdge (-3.75m, +0.10m)
   // Right apron (3): innerEdge (+3.75m, +0.10m), mid (+7.0m, -0.34m), outer (+16.0m, -2.0m)
@@ -703,7 +776,7 @@ function buildVergeAndEmbankmentGeometry(spline: CourseSpline3D): THREE.BufferGe
   const frame = createRoadFrame3D();
 
   for (let i = 0; i < n; i++) {
-    const distM = spline.getSampleDistance(i);
+    const distM = dists[i];
     spline.sampleRoadFrame(distM, 0, frame);
     const vCoord = distM / VERGE_TILE_LENGTH_METERS;
 
@@ -1146,7 +1219,8 @@ export function buildCourseRoadMeshes(
   });
   materials.push(tarmacMat, cobblesMat, sterratoMat);
 
-  const roadGeom = buildRoadRibbonGeometry(spline, course);
+  const roadDists = collectAdaptiveRoadDistances(spline, course);
+  const roadGeom = buildRoadRibbonGeometry(spline, course, roadDists);
   geometries.push(roadGeom);
   const roadMesh = new THREE.Mesh(roadGeom, [tarmacMat, cobblesMat, sterratoMat]);
   roadMesh.name = 'road-ribbon';
@@ -1162,7 +1236,7 @@ export function buildCourseRoadMeshes(
   });
   materials.push(vergeMat);
 
-  const vergeGeom = buildVergeAndEmbankmentGeometry(spline);
+  const vergeGeom = buildVergeAndEmbankmentGeometry(spline, roadDists);
   geometries.push(vergeGeom);
   const vergeMesh = new THREE.Mesh(vergeGeom, vergeMat);
   vergeMesh.name = 'road-verge-apron';

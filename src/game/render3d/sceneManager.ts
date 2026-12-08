@@ -92,6 +92,9 @@ export interface Render3DFrameState {
   selectedRiderId?: string | null;
   zoom?: number;
   dtSeconds?: number;
+  simElapsedSeconds?: number;
+  simSpeed?: number;
+  isPaused?: boolean;
   isNeutralized?: boolean;
   paceCar?: NeutralPaceCarState | null;
 }
@@ -251,6 +254,15 @@ export class ThreeSceneRenderer {
   private roadsideClutter: RoadsideClutter3D | null = null;
   private sceneryBuildToken = 0;
   private raceClockSec = 0;
+
+  // Unified zero-GC sub-tick simulation clock sync across riders, pace car, and camera
+  private readonly riderSyncMap = new Map<string, { lastSimDist: number; lastSimSpeed: number }>();
+  private readonly syncedRiderDists = new Float64Array(MAX_PELOTON_INSTANCES);
+  private lastSimPaceCarDist = 0;
+  private lastSimPaceCarSpeed = 0;
+  private hasPaceCarSync = false;
+  private lastSimElapsedSec = Number.NaN;
+  private timeSinceSimUpdateSec = 0;
 
   private courseSpline: CourseSpline3D | null = null;
   private courseMeshes: BuiltCourseMeshes | null = null;
@@ -607,6 +619,7 @@ export class ThreeSceneRenderer {
     this.cameraRig.reset();
     this.lastFrameState = null;
     this.pelotonRenderer.resetState();
+    this.resetSimClockSync();
 
     // Immediately configure vibrant default daytime atmosphere for frame 1, then fetch live weather if real-geo
     this.liveWeather = { ...DEFAULT_DAYTIME_WEATHER };
@@ -765,16 +778,20 @@ export class ThreeSceneRenderer {
     if (this.disposed || !this.renderer || !this.courseSpline || !this.courseMeshes) return;
 
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const dt =
-      typeof frameState.dtSeconds === 'number' && Number.isFinite(frameState.dtSeconds)
-        ? Math.max(0.001, Math.min(0.1, frameState.dtSeconds))
-        : this.lastRenderTimeMs > 0
-        ? Math.max(0.001, Math.min(0.1, (nowMs - this.lastRenderTimeMs) / 1000))
-        : 1 / 60;
+    const hasExplicitDt =
+      typeof frameState.dtSeconds === 'number' && Number.isFinite(frameState.dtSeconds);
+    const rawDt = hasExplicitDt
+      ? Math.max(0, Math.min(0.1, frameState.dtSeconds!))
+      : this.lastRenderTimeMs > 0
+      ? Math.max(0.001, Math.min(0.1, (nowMs - this.lastRenderTimeMs) / 1000))
+      : 1 / 60;
+    const isPaused = Boolean(frameState.isPaused) || (hasExplicitDt && rawDt <= 0);
+    const visualDt = isPaused ? 0 : Math.max(0.001, rawDt);
+
     this.lastRenderTimeMs = nowMs;
     this.lastFrameState = frameState;
 
-    this.renderFrameInternal(frameState, dt);
+    this.renderFrameInternal(frameState, visualDt);
   }
 
   public dispose(): void {
@@ -784,6 +801,7 @@ export class ThreeSceneRenderer {
     this.sceneryBuildToken++;
     this.abortWeatherFetch();
     this.lastFrameState = null;
+    this.resetSimClockSync();
 
     this.cameraRig.setLookBack(false);
     this.clearCourseMeshes();
@@ -808,6 +826,15 @@ export class ThreeSceneRenderer {
       this.renderer = null;
     }
     this.canvas = null;
+  }
+
+  private resetSimClockSync(): void {
+    this.riderSyncMap.clear();
+    this.lastSimPaceCarDist = 0;
+    this.lastSimPaceCarSpeed = 0;
+    this.hasPaceCarSync = false;
+    this.lastSimElapsedSec = Number.NaN;
+    this.timeSinceSimUpdateSec = 0;
   }
 
   private renderFrameInternal(frameState: Render3DFrameState, dt: number): void {
@@ -835,29 +862,106 @@ export class ThreeSceneRenderer {
         ? activeRider.id || activeRider.name
         : null;
     const isNeutralized = frameState.isNeutralized ?? Boolean(frameState.paceCar?.active);
+    const isPaused = Boolean(frameState.isPaused) || dt <= 0;
 
-    // Update rider visual kinematics first so cameras track current-frame smoothed positions & posture
+    // Unified sub-tick simulation clock synchronization across riders, pace car, and camera
+    const hasSimElapsed =
+      typeof frameState.simElapsedSeconds === 'number' &&
+      Number.isFinite(frameState.simElapsedSeconds);
+    let simTicked = true;
+    if (hasSimElapsed) {
+      const simElapsed = frameState.simElapsedSeconds!;
+      simTicked =
+        !Number.isFinite(this.lastSimElapsedSec) ||
+        Math.abs(simElapsed - this.lastSimElapsedSec) > 1e-7;
+      if (simTicked) {
+        this.lastSimElapsedSec = simElapsed;
+        this.timeSinceSimUpdateSec = 0;
+      } else if (!isPaused) {
+        this.timeSinceSimUpdateSec = Math.min(0.08, this.timeSinceSimUpdateSec + dt);
+      } else {
+        this.timeSinceSimUpdateSec = 0;
+      }
+    } else {
+      this.timeSinceSimUpdateSec = 0;
+    }
+
+    const simSpeedScale = Math.max(
+      0.25,
+      Math.min(
+        8,
+        typeof frameState.simSpeed === 'number' && Number.isFinite(frameState.simSpeed)
+          ? frameState.simSpeed
+          : 1
+      )
+    );
+    const extraSimSec = isPaused ? 0 : this.timeSinceSimUpdateSec * simSpeedScale;
+    const count = Math.min(riders.length, MAX_PELOTON_INSTANCES);
+
+    for (let i = 0; i < count; i++) {
+      const rider = riders[i];
+      const riderKey = rider.id || rider.name || `r-${i}`;
+      const rawDist = Number.isFinite(rider.distance) ? rider.distance : 0;
+      const rawSpeed = Math.max(0, Number.isFinite(rider.speed) ? rider.speed : 0);
+      let syncEntry = this.riderSyncMap.get(riderKey);
+      if (!syncEntry) {
+        syncEntry = { lastSimDist: rawDist, lastSimSpeed: rawSpeed };
+        this.riderSyncMap.set(riderKey, syncEntry);
+      } else if (simTicked || Math.abs(rawDist - syncEntry.lastSimDist) > 8.0) {
+        syncEntry.lastSimDist = rawDist;
+        syncEntry.lastSimSpeed = rawSpeed;
+      }
+      this.syncedRiderDists[i] =
+        syncEntry.lastSimDist + (rider.hasFinished ? 0 : syncEntry.lastSimSpeed * extraSimSec);
+    }
+
+    let syncedPaceCarDist: number | undefined;
+    if (frameState.paceCar) {
+      const rawPcDist = Number.isFinite(frameState.paceCar.distance)
+        ? frameState.paceCar.distance
+        : 0;
+      const rawPcSpeed = Math.max(
+        0,
+        Number.isFinite(frameState.paceCar.speed) ? frameState.paceCar.speed : 0
+      );
+      if (!this.hasPaceCarSync || simTicked || Math.abs(rawPcDist - this.lastSimPaceCarDist) > 8.0) {
+        this.lastSimPaceCarDist = rawPcDist;
+        this.lastSimPaceCarSpeed = rawPcSpeed;
+        this.hasPaceCarSync = true;
+      }
+      syncedPaceCarDist = this.lastSimPaceCarDist + this.lastSimPaceCarSpeed * extraSimSec;
+    } else {
+      this.hasPaceCarSync = false;
+    }
+
+    const simVisualDt = isPaused ? 0 : dt;
+    if (simVisualDt > 0) {
+      this.raceClockSec += simVisualDt;
+    }
+
+    // Update rider visual kinematics first so cameras track synchronized positions & posture
     this.pelotonRenderer.update(
       riders,
       this.courseSpline,
       selectedId,
-      dt,
+      simVisualDt,
       isNeutralized,
       hideRiderId,
       this.courseSpline.totalDistanceM,
-      this.bannerDistsM
+      this.bannerDistsM,
+      this.syncedRiderDists
     );
-    this.raceClockSec += dt;
     this.paceCarRenderer.update(
       frameState.paceCar ?? null,
       this.courseSpline,
-      dt,
-      this.raceClockSec
+      simVisualDt,
+      this.raceClockSec,
+      syncedPaceCarDist
     );
-    this.updateCamera(frameState, activeRider, dt);
+    this.updateCamera(frameState, activeRider, simVisualDt);
     this.updateDraftVisualizer(riders, hideRiderId);
     const camDistM = this.cameraRig.getSmoothedDistM();
-    this.skySystem.update(this.camera.position, dt);
+    this.skySystem.update(this.camera.position, simVisualDt > 0 ? simVisualDt : 0.001);
     this.applyResolvedAtmosphere();
     this.updateGroundAndSky(camDistM);
 
@@ -865,7 +969,7 @@ export class ThreeSceneRenderer {
       this.terrain.updateVisibility(this.camera.position);
     }
     if (this.scenery) {
-      this.scenery.update(this.camera.position, this.raceClockSec, dt, camDistM);
+      this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
     }
     if (this.roadsideClutter) {
       this.roadsideClutter.update(camDistM);
@@ -885,7 +989,7 @@ export class ThreeSceneRenderer {
     }
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (nowMs - this.lastRenderTimeMs > 48) {
-      this.renderFrameInternal(this.lastFrameState, 1 / 60);
+      this.renderFrameInternal(this.lastFrameState, 0);
     }
   }
 

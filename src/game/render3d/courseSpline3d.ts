@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as THREE from 'three';
 import type { CourseRoute, GpxTrackPoint } from '../types.ts';
 import { getElevationAtDistance } from '../track.ts';
 
-export const DEFAULT_SPLINE_STEP_METERS = 10;
+export const DEFAULT_SPLINE_STEP_METERS = 2.5;
 export const DEFAULT_LEAD_IN_METERS = 150;
 export const DEFAULT_LEAD_OUT_METERS = 200;
 
@@ -111,18 +112,118 @@ function smoothGaussian5TapInPlace(arr: Float64Array, passes: number): void {
 }
 
 /**
- * Evaluates a uniform Catmull-Rom spline scalar coordinate at t in [0, 1].
+ * Wide multi-pass Gaussian smoother across fixed-step curvature LUT samples so
+ * bend curvature ramps smoothly over 60-100m regardless of LUT spacing (`stepM`).
  */
-function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
-  const t2 = t * t;
-  const t3 = t2 * t;
-  return (
-    0.5 *
-    (2 * p1 +
-      (-p0 + p2) * t +
-      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
-  );
+function smoothWideGaussianInPlace(arr: Float64Array, stepM: number, passes: number): void {
+  const n = arr.length;
+  if (n < 3 || passes <= 0) return;
+  const scratch = new Float64Array(n);
+  const last = n - 1;
+  const stride = Math.max(1, Math.round(6 / stepM));
+
+  for (let p = 0; p < passes; p++) {
+    for (let i = 0; i < n; i++) {
+      const iM2 = i - stride * 2 < 0 ? 0 : i - stride * 2;
+      const iM1 = i - stride < 0 ? 0 : i - stride;
+      const iP1 = i + stride > last ? last : i + stride;
+      const iP2 = i + stride * 2 > last ? last : i + stride * 2;
+      scratch[i] =
+        (arr[iM2] + 4 * arr[iM1] + 6 * arr[i] + 4 * arr[iP1] + arr[iP2]) * 0.0625;
+    }
+    arr.set(scratch);
+  }
+
+  if (stride > 1) {
+    smoothGaussian5TapInPlace(arr, 1);
+  }
+}
+
+interface FittedPlanarCurve {
+  x: Float64Array;
+  z: Float64Array;
+  cumS: Float64Array;
+  totalLenM: number;
+}
+
+/**
+ * Eliminates faceted GPX/geo polygonal chord corners before spline fitting:
+ *   1. Arc-length resamples raw (x, z) polyline to uniform ~6m spacing.
+ *   2. Runs 6 passes of corner-rounding [0.25, 0.5, 0.25] filtering (endpoints pinned).
+ *   3. Fits a Three.js centripetal CatmullRomCurve3 and fast-samples its arc length in O(N).
+ */
+function fitSmoothCentripetalPolylineXZ(
+  rawX: Float64Array,
+  rawZ: Float64Array,
+  rawCount: number
+): FittedPlanarCurve {
+  const rawCumS = new Float64Array(rawCount);
+  for (let i = 1; i < rawCount; i++) {
+    rawCumS[i] = rawCumS[i - 1] + Math.hypot(rawX[i] - rawX[i - 1], rawZ[i] - rawZ[i - 1]);
+  }
+  const totalRawLenM = rawCumS[rawCount - 1];
+  if (totalRawLenM <= 1e-3 || rawCount < 2) {
+    return {
+      x: rawX.slice(0, rawCount),
+      z: rawZ.slice(0, rawCount),
+      cumS: rawCumS,
+      totalLenM: totalRawLenM,
+    };
+  }
+
+  // Step 1: Arc-length resample to uniform ~6m control spacing
+  const resampleCount = Math.max(2, Math.round(totalRawLenM / 6.0) + 1);
+  const resX = new Float64Array(resampleCount);
+  const resZ = new Float64Array(resampleCount);
+  let cursor = 0;
+  for (let i = 0; i < resampleCount; i++) {
+    const targetS =
+      i === resampleCount - 1 ? totalRawLenM : (i / (resampleCount - 1)) * totalRawLenM;
+    while (cursor < rawCount - 2 && rawCumS[cursor + 1] < targetS) {
+      cursor++;
+    }
+    const nextIdx = Math.min(rawCount - 1, cursor + 1);
+    const s0 = rawCumS[cursor];
+    const s1 = rawCumS[nextIdx];
+    const seg = s1 - s0;
+    const t = seg > 1e-6 ? Math.max(0, Math.min(1, (targetS - s0) / seg)) : 0;
+    resX[i] = rawX[cursor] + (rawX[nextIdx] - rawX[cursor]) * t;
+    resZ[i] = rawZ[cursor] + (rawZ[nextIdx] - rawZ[cursor]) * t;
+  }
+
+  // Step 2: 6 passes of corner-rounding Chaikin/Gaussian [0.25, 0.5, 0.25] filtering
+  smoothArrayInPlace(resX, 0, resampleCount - 1, 6);
+  smoothArrayInPlace(resZ, 0, resampleCount - 1, 6);
+
+  // Step 3: Centripetal Catmull-Rom curve evaluated directly in O(N)
+  const controlPts: THREE.Vector3[] = new Array(resampleCount);
+  for (let i = 0; i < resampleCount; i++) {
+    controlPts[i] = new THREE.Vector3(resX[i], 0, resZ[i]);
+  }
+  const curve = new THREE.CatmullRomCurve3(controlPts, false, 'centripetal');
+  const denseCount = Math.max(resampleCount * 3, Math.ceil(totalRawLenM / 2.0) + 1);
+  const denseX = new Float64Array(denseCount);
+  const denseZ = new Float64Array(denseCount);
+  const denseCumS = new Float64Array(denseCount);
+  const tmpPt = new THREE.Vector3();
+
+  for (let j = 0; j < denseCount; j++) {
+    const u = j === denseCount - 1 ? 1 : j / (denseCount - 1);
+    curve.getPoint(u, tmpPt);
+    denseX[j] = tmpPt.x;
+    denseZ[j] = tmpPt.z;
+    if (j > 0) {
+      denseCumS[j] =
+        denseCumS[j - 1] + Math.hypot(denseX[j] - denseX[j - 1], denseZ[j] - denseZ[j - 1]);
+    }
+  }
+
+  return {
+    x: denseX,
+    z: denseZ,
+    cumS: denseCumS,
+    totalLenM: denseCumS[denseCount - 1],
+  };
 }
 
 interface GeoProjectionParams {
@@ -220,6 +321,16 @@ function projectGpxTrackPoints(
   const gpxSpanM = gpxEndM - gpxStartM;
   if (gpxSpanM <= 10) return null;
 
+  const rawX = new Float64Array(planar.length);
+  const rawZ = new Float64Array(planar.length);
+  for (let i = 0; i < planar.length; i++) {
+    rawX[i] = planar[i].x;
+    rawZ[i] = planar[i].z;
+  }
+  const fitted = fitSmoothCentripetalPolylineXZ(rawX, rawZ, planar.length);
+  const fittedLen = fitted.cumS.length;
+  const totalCurveLenM = fitted.totalLenM;
+
   const wrapLapM =
     singleLapM && singleLapM > 100 && courseTotalM > gpxSpanM * 1.15
       ? Math.min(gpxSpanM, singleLapM)
@@ -230,32 +341,33 @@ function projectGpxTrackPoints(
   let cursor = 0;
   for (let i = 0; i < coreCount; i++) {
     const courseD = Math.min(courseTotalM, i * stepM);
-    let targetGpxD: number;
+    let frac: number;
     if (wrapLapM !== null) {
       const wrapped = courseD >= courseTotalM ? wrapLapM : courseD % wrapLapM;
-      targetGpxD = gpxStartM + wrapped;
-      if (i > 0 && targetGpxD < planar[cursor].distM) {
-        cursor = 0;
-      }
+      frac = gpxSpanM > 1e-6 ? Math.max(0, Math.min(1, wrapped / gpxSpanM)) : 0;
     } else {
-      const ratio = courseTotalM > 0 ? courseD / courseTotalM : 0;
-      targetGpxD = gpxStartM + ratio * gpxSpanM;
+      frac = courseTotalM > 0 ? Math.max(0, Math.min(1, courseD / courseTotalM)) : 0;
+    }
+    const targetS = frac * totalCurveLenM;
+    if (i > 0 && targetS < fitted.cumS[cursor]) {
+      cursor = 0;
     }
 
-    while (cursor < planar.length - 2 && planar[cursor + 1].distM < targetGpxD) {
+    while (cursor < fittedLen - 2 && fitted.cumS[cursor + 1] < targetS) {
       cursor++;
     }
-    const p0 = planar[cursor];
-    const p1 = planar[Math.min(planar.length - 1, cursor + 1)];
-    const seg = p1.distM - p0.distM;
-    const t = seg > 1e-6 ? Math.max(0, Math.min(1, (targetGpxD - p0.distM) / seg)) : 0;
-    outX[offset + i] = p0.x + (p1.x - p0.x) * t;
-    outZ[offset + i] = p0.z + (p1.z - p0.z) * t;
+    const nextIdx = Math.min(fittedLen - 1, cursor + 1);
+    const s0 = fitted.cumS[cursor];
+    const s1 = fitted.cumS[nextIdx];
+    const seg = s1 - s0;
+    const t = seg > 1e-6 ? Math.max(0, Math.min(1, (targetS - s0) / seg)) : 0;
+    outX[offset + i] = fitted.x[cursor] + (fitted.x[nextIdx] - fitted.x[cursor]) * t;
+    outZ[offset + i] = fitted.z[cursor] + (fitted.z[nextIdx] - fitted.z[cursor]) * t;
   }
 
-  // Gentle smoothing eliminates GPS jitter while keeping authentic hairpins crisp.
-  smoothArrayInPlace(outX, offset, offset + coreCount - 1, 3);
-  smoothArrayInPlace(outZ, offset, offset + coreCount - 1, 3);
+  // Light final polish preserves smooth centripetal arcs while eliminating quantization noise.
+  smoothArrayInPlace(outX, offset, offset + coreCount - 1, 1);
+  smoothArrayInPlace(outZ, offset, offset + coreCount - 1, 1);
   return { originLat: lat0, originLon: lon0, meanLat, cosMeanLat: cosLat };
 }
 
@@ -298,24 +410,31 @@ function projectGeoPointsSpine(
   }
   if (totalPlanar <= 10) return null;
 
-  const n = valid.length;
+  const fitted = fitSmoothCentripetalPolylineXZ(ctrlX, ctrlZ, valid.length);
+  const fittedLen = fitted.cumS.length;
+  const totalCurveLenM = fitted.totalLenM;
+
+  let cursor = 0;
   for (let i = 0; i < coreCount; i++) {
     const courseD = Math.min(courseTotalM, i * stepM);
-    const u = courseTotalM > 0 ? (courseD / courseTotalM) * (n - 1) : 0;
-    const segIdx = Math.min(n - 2, Math.max(0, Math.floor(u)));
-    const t = Math.max(0, Math.min(1, u - segIdx));
+    const frac = courseTotalM > 0 ? Math.max(0, Math.min(1, courseD / courseTotalM)) : 0;
+    const targetS = frac * totalCurveLenM;
 
-    const i0 = Math.max(0, segIdx - 1);
-    const i1 = segIdx;
-    const i2 = Math.min(n - 1, segIdx + 1);
-    const i3 = Math.min(n - 1, segIdx + 2);
+    while (cursor < fittedLen - 2 && fitted.cumS[cursor + 1] < targetS) {
+      cursor++;
+    }
+    const nextIdx = Math.min(fittedLen - 1, cursor + 1);
+    const s0 = fitted.cumS[cursor];
+    const s1 = fitted.cumS[nextIdx];
+    const seg = s1 - s0;
+    const t = seg > 1e-6 ? Math.max(0, Math.min(1, (targetS - s0) / seg)) : 0;
 
-    outX[offset + i] = catmullRom(ctrlX[i0], ctrlX[i1], ctrlX[i2], ctrlX[i3], t);
-    outZ[offset + i] = catmullRom(ctrlZ[i0], ctrlZ[i1], ctrlZ[i2], ctrlZ[i3], t);
+    outX[offset + i] = fitted.x[cursor] + (fitted.x[nextIdx] - fitted.x[cursor]) * t;
+    outZ[offset + i] = fitted.z[cursor] + (fitted.z[nextIdx] - fitted.z[cursor]) * t;
   }
 
-  smoothArrayInPlace(outX, offset, offset + coreCount - 1, 2);
-  smoothArrayInPlace(outZ, offset, offset + coreCount - 1, 2);
+  smoothArrayInPlace(outX, offset, offset + coreCount - 1, 1);
+  smoothArrayInPlace(outZ, offset, offset + coreCount - 1, 1);
   return { originLat: lat0, originLon: lon0, meanLat, cosMeanLat: cosLat };
 }
 
@@ -428,7 +547,7 @@ export class CourseSpline3D {
 
   constructor(course: CourseRoute, options: CourseSplineOptions = {}) {
     this.courseId = course.id;
-    const stepM = Math.max(2, options.stepMeters ?? DEFAULT_SPLINE_STEP_METERS);
+    const stepM = Math.max(1, options.stepMeters ?? DEFAULT_SPLINE_STEP_METERS);
     const leadInM = Math.max(0, Math.round((options.leadInMeters ?? DEFAULT_LEAD_IN_METERS) / stepM) * stepM);
     const leadOutM = Math.max(0, Math.round((options.leadOutMeters ?? DEFAULT_LEAD_OUT_METERS) / stepM) * stepM);
 
@@ -466,7 +585,7 @@ export class CourseSpline3D {
     this.gradeArr = new Float32Array(this.sampleCount);
     this.curvatureArr = new Float32Array(this.sampleCount);
 
-    // 1. Sample elevation profile across the core course [0 .. totalDistanceM]
+    // 1. Sample elevation profile across the core course [0 .. totalDistanceM] + gentle window pass
     const coreStart = leadInSamples;
     const coreEnd = leadInSamples + coreSamples - 1;
     for (let i = 0; i < coreSamples; i++) {
@@ -474,7 +593,8 @@ export class CourseSpline3D {
       const ele = getElevationAtDistance(distM, course);
       this.posY[coreStart + i] = (Number.isFinite(ele) ? ele : this.baseElevationM) - this.baseElevationM;
     }
-    smoothArrayInPlace(this.posY, coreStart, coreEnd, 2);
+    const elevPasses = Math.max(2, Math.round(15 / stepM));
+    smoothArrayInPlace(this.posY, coreStart, coreEnd, elevPasses);
 
     // 2. Build planar (X, Z) path from GPX trackpoints, geoPoints spine, or deterministic synthetic curves
     const singleLapM =
@@ -526,7 +646,10 @@ export class CourseSpline3D {
     this.cosMeanLat = geoParams ? geoParams.cosMeanLat : Math.cos(45.0 * DEG_TO_RAD);
 
     // 3. Extend clean tangential lead-in before KM 0 and lead-out past Finish
-    const startLook = Math.min(coreEnd, coreStart + 3);
+    const tanLookSteps = Math.max(2, Math.round(15 / stepM));
+    const elevLookSteps = Math.max(2, Math.round(25 / stepM));
+    const startLook = Math.min(coreEnd, coreStart + tanLookSteps);
+    const startElevLook = Math.min(coreEnd, coreStart + elevLookSteps);
     let startDx = this.posX[startLook] - this.posX[coreStart];
     let startDz = this.posZ[startLook] - this.posZ[coreStart];
     const startLen = Math.hypot(startDx, startDz);
@@ -539,7 +662,11 @@ export class CourseSpline3D {
     }
     const startGrade = Math.max(
       -0.06,
-      Math.min(0.06, (this.posY[startLook] - this.posY[coreStart]) / Math.max(stepM, (startLook - coreStart) * stepM))
+      Math.min(
+        0.06,
+        (this.posY[startElevLook] - this.posY[coreStart]) /
+          Math.max(stepM, (startElevLook - coreStart) * stepM)
+      )
     );
 
     for (let i = 1; i <= leadInSamples; i++) {
@@ -552,7 +679,8 @@ export class CourseSpline3D {
       this.posY[idx] = this.posY[coreStart] - startGrade * distBack * taper;
     }
 
-    const endLook = Math.max(coreStart, coreEnd - 3);
+    const endLook = Math.max(coreStart, coreEnd - tanLookSteps);
+    const endElevLook = Math.max(coreStart, coreEnd - elevLookSteps);
     let endDx = this.posX[coreEnd] - this.posX[endLook];
     let endDz = this.posZ[coreEnd] - this.posZ[endLook];
     const endLen = Math.hypot(endDx, endDz);
@@ -565,7 +693,11 @@ export class CourseSpline3D {
     }
     const endGrade = Math.max(
       -0.06,
-      Math.min(0.06, (this.posY[coreEnd] - this.posY[endLook]) / Math.max(stepM, (coreEnd - endLook) * stepM))
+      Math.min(
+        0.06,
+        (this.posY[coreEnd] - this.posY[endElevLook]) /
+          Math.max(stepM, (coreEnd - endElevLook) * stepM)
+      )
     );
 
     for (let i = 1; i <= leadOutSamples; i++) {
@@ -577,7 +709,7 @@ export class CourseSpline3D {
       this.posY[idx] = this.posY[coreEnd] + endGrade * distAhead * taper;
     }
 
-    // 4. Precompute orthonormal Frenet-like road frames (horizontal right, gravity-up surface normal)
+    // 4. Precompute orthonormal Frenet-like road frames across dense samples via central differences
     for (let i = 0; i < this.sampleCount; i++) {
       const prev = Math.max(0, i - 1);
       const next = Math.min(this.sampleCount - 1, i + 1);
@@ -599,14 +731,12 @@ export class CourseSpline3D {
       this.tanZ[i] = tz;
 
       // right = normalize(tangent x worldUp(0, 1, 0)) = (-tz, 0, tx) normalized in XZ
-      // Check: (0, 0, -1) x (0, 1, 0) = (+1, 0, 0).
       const rx = -htz;
       const rz = htx;
       this.rightX[i] = rx;
       this.rightZ[i] = rz;
 
       // up = normalize(right x tangent)
-      // Check: (1, 0, 0) x (0, 0, -1) = (0, 1, 0).
       const ux = -rz * ty;
       const uy = rz * tx - rx * tz;
       const uz = rx * ty;
@@ -620,9 +750,9 @@ export class CourseSpline3D {
       this.gradeArr[i] = Math.max(-0.25, Math.min(0.25, grade));
     }
 
-    // 5. Compute signed macro-curvature across a ±25m chord (rad/m; positive = right turn, negative = left)
+    // 5. Compute signed macro-curvature across a wide ±35m chord (rad/m; positive = right turn, negative = left)
     const rawCurvature = new Float64Array(this.sampleCount);
-    const chordHalfM = 25;
+    const chordHalfM = 35;
     const chordHalfIdx = chordHalfM / stepM;
     const lastIdx = this.sampleCount - 1;
 
@@ -669,8 +799,8 @@ export class CourseSpline3D {
       }
     }
 
-    // 2 passes of 5-tap Gaussian smoothing across the curvature lookup table
-    smoothGaussian5TapInPlace(rawCurvature, 2);
+    // 4 passes of wide Gaussian smoothing so bend curvature ramps smoothly over 60-100m
+    smoothWideGaussianInPlace(rawCurvature, stepM, 4);
     for (let i = 0; i < this.sampleCount; i++) {
       this.curvatureArr[i] = rawCurvature[i];
     }
@@ -985,6 +1115,32 @@ export class CourseSpline3D {
     outFrame.curvature = this.curvatureArr[i0] * invT + this.curvatureArr[i1] * t;
 
     return outFrame;
+  }
+
+  /**
+   * Fast O(1) scalar signed curvature lookup without full frame vector normalization.
+   */
+  public sampleCurvature(distM: number): number {
+    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const fIdx = (clamped - this.minDistM) / this.stepM;
+    const maxIdx = this.sampleCount - 1;
+    const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const t = fIdx - i0;
+    return this.curvatureArr[i0] * (1 - t) + this.curvatureArr[i1] * t;
+  }
+
+  /**
+   * Fast O(1) scalar road grade lookup without full frame vector normalization.
+   */
+  public sampleGrade(distM: number): number {
+    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const fIdx = (clamped - this.minDistM) / this.stepM;
+    const maxIdx = this.sampleCount - 1;
+    const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const t = fIdx - i0;
+    return this.gradeArr[i0] * (1 - t) + this.gradeArr[i1] * t;
   }
 
   /**

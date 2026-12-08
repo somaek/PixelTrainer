@@ -14,6 +14,7 @@ import type { Render3DStylePreset } from './roadMeshBuilder.ts';
  * maintains ~0.95m crisp daylight gap ahead of a lead cyclist's front tire at bumper ceiling (distance - 2.15m).
  */
 export const PACE_CAR_CENTER_AHEAD_M = 0.85;
+export const PACE_CAR_HALF_WHEELBASE_M = 1.45;
 export const PACE_CAR_LANE_OFFSET_TO_METERS = 3.5;
 export const PACE_CAR_WHEEL_RADIUS_M = 0.33;
 export const PACE_CAR_BEACON_PERIOD_SEC = 0.24;
@@ -329,12 +330,15 @@ export class PaceCarRenderer3D {
   private disposed = false;
 
   // Zero-GC scratch objects
-  private readonly tmpFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpFrontFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpRearFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpMidPos = new THREE.Vector3();
   private readonly tmpLeft = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3();
   private readonly tmpFwd = new THREE.Vector3();
   private readonly tmpBasisMat = new THREE.Matrix4();
   private readonly tmpYawQuat = new THREE.Quaternion();
+  private readonly tmpTargetQuat = new THREE.Quaternion();
   private readonly tmpHudLocal = new THREE.Vector3(0, 2.38, -0.20);
   private readonly tmpHudWorld = new THREE.Vector3();
 
@@ -505,7 +509,8 @@ export class PaceCarRenderer3D {
     paceCar: NeutralPaceCarState | null | undefined,
     spline: CourseSpline3D,
     dt: number,
-    clockSec: number
+    clockSec: number,
+    overrideDistM?: number
   ): void {
     if (this.disposed) return;
 
@@ -522,16 +527,23 @@ export class PaceCarRenderer3D {
       return;
     }
 
-    const safeDt = Number.isFinite(dt) ? clamp(dt, 0, 0.1) : 1 / 60;
-    const rawDistM = Number.isFinite(paceCar.distance) ? paceCar.distance : 0;
+    const rawDtFinite = Number.isFinite(dt) ? dt : 1 / 60;
+    const safeDt = rawDtFinite <= 0 ? 0 : clamp(rawDtFinite, 0, 0.1);
+    const rawDistM =
+      typeof overrideDistM === 'number' && Number.isFinite(overrideDistM)
+        ? overrideDistM
+        : Number.isFinite(paceCar.distance)
+        ? paceCar.distance
+        : 0;
     const targetLaneM = clamp(paceCar.laneOffset || 0, -1, 1) * PACE_CAR_LANE_OFFSET_TO_METERS;
 
+    const isSnap = !this.initialized || Math.abs(rawDistM - this.prevDistM) > 20;
     let laneVelMps = 0;
-    if (!this.initialized || Math.abs(rawDistM - this.prevDistM) > 20 || safeDt <= 0) {
+    if (isSnap) {
       this.smoothLaneM = targetLaneM;
       this.initialized = true;
-    } else {
-      const alpha = 1 - Math.exp(-8.5 * safeDt);
+    } else if (safeDt > 0) {
+      const alpha = 1 - Math.exp(-7.0 * safeDt);
       const prevLane = this.smoothLaneM;
       this.smoothLaneM = prevLane + (targetLaneM - prevLane) * alpha;
       laneVelMps = (this.smoothLaneM - prevLane) / Math.max(0.001, safeDt);
@@ -541,22 +553,68 @@ export class PaceCarRenderer3D {
     const speed = Math.max(4, Number.isFinite(paceCar.speed) ? paceCar.speed : 8.5);
     const steerYawRad = clamp(laneVelMps / speed, -0.22, 0.22);
 
-    // Sample road frame aligned cleanly ahead of peloton bumper gap
-    spline.sampleRoadFrame(rawDistM + PACE_CAR_CENTER_AHEAD_M, this.smoothLaneM, this.tmpFrame);
-    const f = this.tmpFrame;
+    // Two-axle sampling (±1.45m wheelbase centered ahead of peloton bumper gap)
+    const centerDistM = rawDistM + PACE_CAR_CENTER_AHEAD_M;
+    spline.sampleRoadFrame(
+      centerDistM + PACE_CAR_HALF_WHEELBASE_M,
+      this.smoothLaneM,
+      this.tmpFrontFrame
+    );
+    spline.sampleRoadFrame(
+      centerDistM - PACE_CAR_HALF_WHEELBASE_M,
+      this.smoothLaneM,
+      this.tmpRearFrame
+    );
+    const ff = this.tmpFrontFrame;
+    const rf = this.tmpRearFrame;
 
-    // Right-handed basis: local +Z = forward (tangent), +Y = road normal (up), +X = driver-left (-right)
-    this.tmpLeft.set(-f.right.x, -f.right.y, -f.right.z).normalize();
-    this.tmpUp.set(f.up.x, f.up.y, f.up.z).normalize();
-    this.tmpFwd.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
+    this.tmpMidPos.set(
+      0.5 * (ff.position.x + rf.position.x),
+      0.5 * (ff.position.y + rf.position.y),
+      0.5 * (ff.position.z + rf.position.z)
+    );
+
+    // Right-handed wheelbase basis: +Z = forward (front - rear), +Y = averaged normal, +X = driver-left
+    this.tmpFwd.set(
+      ff.position.x - rf.position.x,
+      ff.position.y - rf.position.y,
+      ff.position.z - rf.position.z
+    );
+    if (this.tmpFwd.lengthSq() > 1e-8) {
+      this.tmpFwd.normalize();
+    } else {
+      this.tmpFwd.set(ff.tangent.x, ff.tangent.y, ff.tangent.z).normalize();
+    }
+
+    this.tmpUp.set(ff.up.x + rf.up.x, ff.up.y + rf.up.y, ff.up.z + rf.up.z);
+    if (this.tmpUp.lengthSq() > 1e-8) {
+      this.tmpUp.normalize();
+    } else {
+      this.tmpUp.set(ff.up.x, ff.up.y, ff.up.z).normalize();
+    }
+
+    this.tmpLeft.crossVectors(this.tmpUp, this.tmpFwd);
+    if (this.tmpLeft.lengthSq() > 1e-8) {
+      this.tmpLeft.normalize();
+    } else {
+      this.tmpLeft.set(-ff.right.x, -ff.right.y, -ff.right.z).normalize();
+    }
+    this.tmpUp.crossVectors(this.tmpFwd, this.tmpLeft).normalize();
 
     this.tmpBasisMat.makeBasis(this.tmpLeft, this.tmpUp, this.tmpFwd);
-    this.carGroup.quaternion.setFromRotationMatrix(this.tmpBasisMat);
+    this.tmpTargetQuat.setFromRotationMatrix(this.tmpBasisMat);
     if (Math.abs(steerYawRad) > 0.0005) {
       this.tmpYawQuat.setFromAxisAngle(UP_Y, -steerYawRad);
-      this.carGroup.quaternion.multiply(this.tmpYawQuat);
+      this.tmpTargetQuat.multiply(this.tmpYawQuat);
     }
-    this.carGroup.position.set(f.position.x, f.position.y, f.position.z);
+
+    if (isSnap) {
+      this.carGroup.quaternion.copy(this.tmpTargetQuat);
+    } else if (safeDt > 0) {
+      this.carGroup.quaternion.slerp(this.tmpTargetQuat, 1 - Math.exp(-8.0 * safeDt));
+    }
+
+    this.carGroup.position.copy(this.tmpMidPos);
     this.carGroup.visible = true;
 
     // Spin 4 wheels forward around local +X matching distance / wheel radius

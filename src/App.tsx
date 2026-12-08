@@ -4657,6 +4657,8 @@ export default function App() {
       lastTime = currentTime;
 
       const isTrainerConnectedNow = bleStateRef.current.trainerStatus === 'connected';
+      let frameVisualDt = 0;
+      let frameSimSpeed = 1;
 
       if (gameState === 'playing') {
         if (isTrainerConnectedNow) {
@@ -4703,6 +4705,8 @@ export default function App() {
           autoSpeedStep.autoFastForwardActive
         );
         const effectiveSimSpeed = stepPlan.effectiveSimSpeed;
+        frameVisualDt = stepPlan.clampedFrameDt;
+        frameSimSpeed = effectiveSimSpeed;
         const liveRoute = getActiveRoute();
         const routeFinishMeters = liveRoute.totalDistanceKm * 1000;
         const routeBanners = resolveRouteBanners(liveRoute);
@@ -5936,6 +5940,10 @@ export default function App() {
             cameraDistanceMeters: cameraDistance,
             selectedRiderId,
             zoom,
+            dtSeconds: frameVisualDt,
+            simElapsedSeconds: simRef.current.elapsedSeconds,
+            simSpeed: frameSimSpeed,
+            isPaused: gameState !== 'playing',
             paceCar: simRef.current.paceCar,
             isNeutralized: simRef.current.paceCar.active,
           });
@@ -5997,6 +6005,10 @@ export default function App() {
               cameraDistanceMeters: cameraDistance,
               selectedRiderId,
               zoom,
+              dtSeconds: 0,
+              simElapsedSeconds: simRef.current.elapsedSeconds,
+              simSpeed: simSpeedRef.current,
+              isPaused: true,
               paceCar: simRef.current.paceCar,
               isNeutralized: simRef.current.paceCar.active,
             });
@@ -6110,6 +6122,10 @@ export default function App() {
             cameraDistanceMeters: computeRaceCameraDistance(activeRider, finishMeters),
             selectedRiderId: selectedRiderIdRef.current,
             zoom: zoomRef.current,
+            dtSeconds: 0,
+            simElapsedSeconds: simRef.current.elapsedSeconds,
+            simSpeed: simSpeedRef.current,
+            isPaused: true,
             paceCar: simRef.current.paceCar,
             isNeutralized: simRef.current.paceCar.active,
           });
@@ -6177,6 +6193,10 @@ export default function App() {
           cameraDistanceMeters: cameraDistance,
           selectedRiderId: selectedRiderIdRef.current,
           zoom: zoomRef.current,
+          dtSeconds: 0,
+          simElapsedSeconds: simRef.current.elapsedSeconds,
+          simSpeed: simSpeedRef.current,
+          isPaused: true,
           paceCar: simRef.current.paceCar,
           isNeutralized: simRef.current.paceCar.active,
         });

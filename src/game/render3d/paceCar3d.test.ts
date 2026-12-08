@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   PACE_CAR_CENTER_AHEAD_M,
+  PACE_CAR_HALF_WHEELBASE_M,
   PACE_CAR_LANE_OFFSET_TO_METERS,
   PACE_CAR_WHEEL_RADIUS_M,
   PaceCarRenderer3D,
@@ -92,12 +93,25 @@ test('PaceCarRenderer3D positions upright ahead of peloton bumper gap, spins 4 w
   assert.equal(vehicle.visible, true);
 
   const fCenter = createRoadFrame3D();
+  const fFront = createRoadFrame3D();
+  const fRear = createRoadFrame3D();
   spline.sampleRoadFrame(250 + PACE_CAR_CENTER_AHEAD_M, 0, fCenter);
+  spline.sampleRoadFrame(250 + PACE_CAR_CENTER_AHEAD_M + PACE_CAR_HALF_WHEELBASE_M, 0, fFront);
+  spline.sampleRoadFrame(250 + PACE_CAR_CENTER_AHEAD_M - PACE_CAR_HALF_WHEELBASE_M, 0, fRear);
+  const expectedMid = new THREE.Vector3(
+    0.5 * (fFront.position.x + fRear.position.x),
+    0.5 * (fFront.position.y + fRear.position.y),
+    0.5 * (fFront.position.z + fRear.position.z)
+  );
+  assert.ok(
+    vehicle.position.distanceTo(expectedMid) < 1e-4,
+    'expected car positioned at exact two-axle midpoint ahead of paceCar.distance'
+  );
   assert.ok(
     vehicle.position.distanceTo(
       new THREE.Vector3(fCenter.position.x, fCenter.position.y, fCenter.position.z)
-    ) < 1e-4,
-    'expected car centered cleanly ahead of paceCar.distance'
+    ) < 0.05,
+    'expected two-axle midpoint tightly aligned with center spline frame'
   );
 
   // Rear bumper at local z = -2.05m must leave clean daylight ahead of riders at paceCar.distance - 3.0m
@@ -108,7 +122,14 @@ test('PaceCarRenderer3D positions upright ahead of peloton bumper gap, spins 4 w
   );
   assert.ok(carToRiderDist > 3.2, `expected >3.2m center-to-bumper separation, got ${carToRiderDist}`);
 
-  // Upright vehicle up vector
+  // Wheelbase-aligned forward heading & upright vehicle up vector
+  const localFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(vehicle.quaternion);
+  const axleDir = new THREE.Vector3(
+    fFront.position.x - fRear.position.x,
+    fFront.position.y - fRear.position.y,
+    fFront.position.z - fRear.position.z
+  ).normalize();
+  assert.ok(localFwd.dot(axleDir) > 0.999, 'expected vehicle forward aligned with front-rear axle chord');
   const localUp = new THREE.Vector3(0, 1, 0).applyQuaternion(vehicle.quaternion);
   assert.ok(localUp.y > 0.9, `expected upright car normal, got y=${localUp.y}`);
 

@@ -6,7 +6,7 @@
 import type { RiderState } from '../types.ts';
 import { BIKE_LENGTH } from '../physics.ts';
 import { evalSingleRiderWake3D } from '../drafting.ts';
-import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
+import { CourseSpline3D } from './courseSpline3d.ts';
 
 export const ROAD_USABLE_HALF_WIDTH_M = 3.15;
 export const MIN_LONG_M = 2.00;
@@ -25,7 +25,7 @@ export const MAX_LANE_VEL_MPS = 1.35;
 export const MAX_LANE_VEL_SPRINT_OR_EVADE_MPS = 1.80;
 
 const TELEPORT_SNAP_THRESHOLD_M = 8.0;
-const DIST_SMOOTH_RATE = 14.0;
+const NORMAL_MAX_LAT_ACCEL_MPS2 = 1.4;
 const SLOT_BREATHE_SMOOTH_RATE = 3.5;
 const SEPARATION_PASSES = 3;
 
@@ -201,9 +201,6 @@ export class PackPositioning3D {
   private clockSec = 0;
   private frameCounter = 0;
 
-  private readonly tmpFrameNear: RoadFrame3D = createRoadFrame3D();
-  private readonly tmpFrameFar: RoadFrame3D = createRoadFrame3D();
-
   public reset(): void {
     this.stateMap.clear();
     for (let i = 0; i < this.activeCount; i++) {
@@ -235,11 +232,12 @@ export class PackPositioning3D {
     courseLengthM: number,
     isNeutralized?: boolean,
     bannerDistsM?: readonly number[],
-    firstPersonRiderId?: string | null
+    firstPersonRiderId?: string | null,
+    syncedDistancesM?: Float64Array | null
   ): void {
-    const dt = clamp(Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60, 0.001, 0.1);
-    this.clockSec += dt;
-    this.frameCounter++;
+    const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
+    const isPausedFrame = rawDtFinite <= 0 && this.frameCounter > 0;
+    const dt = clamp(rawDtFinite <= 0 ? 1 / 60 : rawDtFinite, 0.001, 0.1);
 
     const count = riders.length;
     this.ensureCapacity(count);
@@ -249,22 +247,65 @@ export class PackPositioning3D {
       return;
     }
 
+    if (isPausedFrame) {
+      for (let i = 0; i < count; i++) {
+        const rider = riders[i];
+        const riderKey = rider.id || rider.name || `r-${i}`;
+        const rawDistM =
+          syncedDistancesM && i < syncedDistancesM.length && Number.isFinite(syncedDistancesM[i])
+            ? syncedDistancesM[i]
+            : Number.isFinite(rider.distance)
+            ? rider.distance
+            : 0;
+        const st = this.getOrInitState(riderKey, rawDistM, rider.laneOffset || 0);
+        st.lastSeenFrame = this.frameCounter;
+        st.activeIdx = i;
+        st.rawDistM = rawDistM;
+        this.activeStates[i] = st;
+
+        if (Math.abs(rawDistM - st.smoothBaseDistM) > TELEPORT_SNAP_THRESHOLD_M) {
+          st.visualDistOffsetM = 0;
+          st.renderDistOffsetM = 0;
+          st.laneVelMps = 0;
+          st.renderLaneVelMps = 0;
+          st.steerYawRad = 0;
+        }
+        st.smoothBaseDistM = rawDistM;
+        st.visualDistM = rawDistM + st.visualDistOffsetM;
+        const renderVisualDistM = rawDistM + st.renderDistOffsetM;
+        st.placement.laneM = st.renderLaneM;
+        st.placement.visualDistM = renderVisualDistM;
+        st.placement.laneVelMps = st.renderLaneVelMps;
+        st.placement.steerYawRad = st.steerYawRad;
+        rider.lane3dM = st.renderLaneM;
+        rider.dist3dM = renderVisualDistM;
+      }
+      return;
+    }
+
+    this.clockSec += dt;
+    this.frameCounter++;
+
     const totalDistM =
       Number.isFinite(courseLengthM) && courseLengthM > 0
         ? courseLengthM
         : spline.totalDistanceM;
     const neutralEndM = Math.min(2500, totalDistM * 0.05);
-    const alphaDist = 1 - Math.exp(-DIST_SMOOTH_RATE * dt);
     const slotAlpha = 1 - Math.exp(-SLOT_BREATHE_SMOOTH_RATE * dt);
     const bannerCount = bannerDistsM ? bannerDistsM.length : 0;
 
     // -------------------------------------------------------------------------
-    // Pass 0: Sync persistent per-rider state, smooth base distance, Force A Apex & offset envelope
+    // Pass 0: Sync persistent per-rider state, lock synchronized base distance, Force A Apex & offset envelope
     // -------------------------------------------------------------------------
     for (let i = 0; i < count; i++) {
       const rider = riders[i];
       const riderKey = rider.id || rider.name || `r-${i}`;
-      const rawDistM = Number.isFinite(rider.distance) ? rider.distance : 0;
+      const rawDistM =
+        syncedDistancesM && i < syncedDistancesM.length && Number.isFinite(syncedDistancesM[i])
+          ? syncedDistancesM[i]
+          : Number.isFinite(rider.distance)
+          ? rider.distance
+          : 0;
       const st = this.getOrInitState(riderKey, rawDistM, rider.laneOffset || 0);
 
       st.lastSeenFrame = this.frameCounter;
@@ -294,7 +335,7 @@ export class PackPositioning3D {
         st.pacelineCol = 0;
         st.wasPullingRecentlySec = 0;
       } else {
-        st.smoothBaseDistM += distDelta * alphaDist;
+        st.smoothBaseDistM = rawDistM;
       }
 
       const speedMps = Math.max(0, Number.isFinite(rider.speed) ? rider.speed : 0);
@@ -389,27 +430,27 @@ export class PackPositioning3D {
       }
       st.offsetEnvelope = env;
 
-      // Force A: Look-Ahead Corner Apex Racing Line (Outside -> Inside -> Outside)
-      spline.sampleRoadFrame(st.smoothBaseDistM + 8.0, 0, this.tmpFrameNear);
-      spline.sampleRoadFrame(st.smoothBaseDistM + 30.0, 0, this.tmpFrameFar);
-
-      const curvNear = this.tmpFrameNear.curvature;
-      const curvFar = this.tmpFrameFar.curvature;
+      // Force A: Sweeping 3-Point Look-Ahead Corner Apex Racing Line (Outside -> Inside -> Outside)
+      const curvNear = spline.sampleCurvature(st.smoothBaseDistM + 12.0);
+      const curvMid = spline.sampleCurvature(st.smoothBaseDistM + 32.0);
+      const curvFar = spline.sampleCurvature(st.smoothBaseDistM + 55.0);
       st.grade = Number.isFinite(rider.currentGradient)
         ? rider.currentGradient
-        : this.tmpFrameNear.grade;
+        : spline.sampleGrade(st.smoothBaseDistM + 12.0);
 
-      const speedFactor = clamp((speedMps - 4.0) / 14.0, 0.15, 1.0);
-      const blendedCurv = 0.72 * curvNear + 0.28 * curvFar;
+      const speedFactor = clamp((speedMps - 3.0) / 12.0, 0.2, 1.0);
+      const blendedCurv = 0.45 * curvNear + 0.35 * curvMid + 0.20 * curvFar;
 
-      const absFar = Math.abs(curvFar);
+      const curvAhead = 0.65 * curvMid + 0.35 * curvFar;
+      const absAhead = Math.abs(curvAhead);
       const absNear = Math.abs(curvNear);
       const entryWeight =
-        clamp((absFar - absNear * 2.2) / Math.max(0.008, absFar), 0, 1) *
-        clamp((absFar - 0.006) / 0.012, 0, 1);
-      const outerEntryOffset = clamp(-curvFar * speedFactor * 52.0 * entryWeight, -0.85, 0.85);
+        clamp((absAhead - absNear * 1.8) / Math.max(0.005, absAhead), 0, 1) *
+        clamp((absAhead - 0.005) / 0.007, 0, 1);
+      const insideTerm = blendedCurv * (1 - entryWeight) * speedFactor * 60.0;
+      const outerEntryOffset = clamp(-curvAhead * speedFactor * 45.0 * entryWeight, -0.60, 0.60);
 
-      st.apexLineM = clamp(blendedCurv * speedFactor * 65.0 + outerEntryOffset, -2.3, 2.3);
+      st.apexLineM = 2.05 * Math.tanh((insideTerm + outerEntryOffset) / 2.05);
       st.prevLaneM = st.laneM;
     }
 
@@ -1322,8 +1363,8 @@ export class PackPositioning3D {
       const st = this.activeStates[i]!;
       const isUrgent = st.isSprinting || st.isAttacking || st.passTargetId !== null;
       const maxVel = isUrgent ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
-      const steerGain = st.isSprinting ? 3.8 : st.passTargetId !== null ? 3.4 : 2.6;
-      const maxAccel = isUrgent ? 6.5 : 2.8;
+      const steerGain = st.isSprinting ? 3.8 : st.passTargetId !== null ? 3.4 : 2.2;
+      const maxAccel = isUrgent ? 6.5 : NORMAL_MAX_LAT_ACCEL_MPS2;
 
       const err = st.targetLaneM - st.laneM;
       const desiredVel = clamp(err * steerGain, -maxVel, maxVel);

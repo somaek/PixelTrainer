@@ -105,6 +105,7 @@ export class CameraRig3D {
 
   private smoothedDistM = 0;
   private smoothedLaneM = 0;
+  private smoothedCamHeightY = 0;
   private smoothedEyeHeightM = 1.36;
   private smoothedRollRad = 0;
   private smoothedSideOffsetM = SIDE_BASE_LATERAL_M;
@@ -115,6 +116,7 @@ export class CameraRig3D {
 
   // Pre-allocated smoothed vectors & scratch objects (zero per-frame heap allocations)
   private readonly smoothedHeading = new THREE.Vector3(0, 0, -1);
+  private readonly smoothedLookDir = new THREE.Vector3(0, 0, -1);
   private readonly smoothedSideLookDir = new THREE.Vector3(-1, 0, 0);
   private readonly smoothedCamPos = new THREE.Vector3(0, CHASE_HEIGHT_M, CHASE_DIST_M);
   private readonly smoothedLookTarget = new THREE.Vector3(0, 1.1, -CHASE_LOOKAHEAD_M);
@@ -190,13 +192,14 @@ export class CameraRig3D {
     this.lookBackActive = false;
     this.hasInit = false;
     this.needsCutSnap = true;
+    this.smoothedCamHeightY = 0;
     this.smoothedRollRad = 0;
+    this.smoothedLookDir.set(0, 0, -1);
     this.smoothedSideOffsetM = SIDE_BASE_LATERAL_M;
     this.heliClockSec = 0;
   }
 
   public update(camera: THREE.PerspectiveCamera, params: CameraRig3DUpdateParams): void {
-    const dt = clamp(Number.isFinite(params.dt) ? params.dt : 1 / 60, 0.001, 0.1);
     const zoom = clamp(Number.isFinite(params.zoom) ? params.zoom : 1.0, 0.65, 1.6);
     const roadElev = params.roadSurfaceElevM;
     const targetDistM = Number.isFinite(params.targetDistM) ? params.targetDistM : 0;
@@ -211,10 +214,12 @@ export class CameraRig3D {
     const teleported =
       !this.hasInit || Math.abs(targetDistM - this.lastTargetDistM) > TELEPORT_SNAP_THRESHOLD_M;
     const snap = teleported || this.needsCutSnap;
+    const rawDtFinite = Number.isFinite(params.dt) ? params.dt : 1 / 60;
+    const dt = snap ? 1 / 60 : rawDtFinite <= 0 ? 0 : clamp(rawDtFinite, 0.001, 0.1);
     this.lastTargetDistM = targetDistM;
 
     const effectiveMode = this.getEffectiveMode();
-    if (effectiveMode === 'helicopter') {
+    if (effectiveMode === 'helicopter' && dt > 0) {
       this.heliClockSec += dt;
     }
 
@@ -342,34 +347,46 @@ export class CameraRig3D {
     const chaseHeight = CHASE_HEIGHT_M / Math.sqrt(zoom);
     const targetCamLaneM = 0.35 * riderLaneM;
 
+    // Zero longitudinal rubber-band lag against riders & pace car
+    this.smoothedDistM = targetDistM;
     if (snap) {
-      this.smoothedDistM = targetDistM;
       this.smoothedLaneM = targetCamLaneM;
-    } else {
-      this.smoothedDistM += (targetDistM - this.smoothedDistM) * (1 - Math.exp(-7.0 * dt));
-      this.smoothedLaneM += (targetCamLaneM - this.smoothedLaneM) * (1 - Math.exp(-1.6 * dt));
+    } else if (dt > 0) {
+      this.smoothedLaneM += (targetCamLaneM - this.smoothedLaneM) * (1 - Math.exp(-1.8 * dt));
     }
 
     spline.sampleRoadFrame(this.smoothedDistM, this.smoothedLaneM, this.frameA);
     spline.sampleRoadFrame(this.smoothedDistM + CHASE_LOOKAHEAD_M, this.smoothedLaneM * 0.4, this.frameB);
     spline.sampleRoadFrame(this.smoothedDistM - chaseDist, this.smoothedLaneM * 0.5, this.frameC);
 
-    this.smoothRoadHeading(this.frameA, this.frameB, 3.0, dt, snap);
+    this.smoothRoadHeading(this.frameA, this.frameB, 3.5, dt, snap);
 
     const minSafeRoadY = this.frameC.position.y + roadElev + 2.2;
     const targetCamY = Math.max(this.frameA.position.y + roadElev + chaseHeight, minSafeRoadY);
 
-    this.tmpTargetCamPos.set(
+    if (snap) {
+      this.smoothedCamHeightY = targetCamY;
+    } else if (dt > 0) {
+      this.smoothedCamHeightY += (targetCamY - this.smoothedCamHeightY) * (1 - Math.exp(-6.0 * dt));
+      if (this.smoothedCamHeightY < minSafeRoadY) {
+        this.smoothedCamHeightY = minSafeRoadY;
+      }
+    }
+
+    this.smoothedCamPos.set(
       this.frameA.position.x - this.smoothedHeading.x * chaseDist,
-      targetCamY,
+      this.smoothedCamHeightY,
       this.frameA.position.z - this.smoothedHeading.z * chaseDist
     );
     this.clampTerrainClearance(
-      this.tmpTargetCamPos,
+      this.smoothedCamPos,
       params.terrain,
       params.terrainReady,
       LOW_CAM_TERRAIN_CLEARANCE_M
     );
+    if (snap) {
+      this.smoothedCamHeightY = Math.max(this.smoothedCamHeightY, this.smoothedCamPos.y);
+    }
 
     this.tmpTargetLook.set(
       this.frameB.position.x,
@@ -377,19 +394,26 @@ export class CameraRig3D {
       this.frameB.position.z
     );
 
-    if (snap) {
-      this.smoothedCamPos.copy(this.tmpTargetCamPos);
-      this.smoothedLookTarget.copy(this.tmpTargetLook);
-    } else {
-      this.smoothedCamPos.lerp(this.tmpTargetCamPos, 1 - Math.exp(-7.0 * dt));
-      this.smoothedLookTarget.lerp(this.tmpTargetLook, 1 - Math.exp(-4.5 * dt));
-      this.clampTerrainClearance(
-        this.smoothedCamPos,
-        params.terrain,
-        params.terrainReady,
-        LOW_CAM_TERRAIN_CLEARANCE_M
-      );
+    this.tmpVecA.subVectors(this.tmpTargetLook, this.smoothedCamPos);
+    if (this.tmpVecA.lengthSq() < 1e-6) {
+      this.tmpVecA.copy(this.smoothedHeading);
     }
+    this.tmpVecA.normalize();
+
+    if (snap) {
+      this.smoothedLookDir.copy(this.tmpVecA);
+    } else if (dt > 0) {
+      this.smoothedLookDir.lerp(this.tmpVecA, 1 - Math.exp(-6.5 * dt));
+      if (this.smoothedLookDir.lengthSq() > 1e-6) {
+        this.smoothedLookDir.normalize();
+      } else {
+        this.smoothedLookDir.copy(this.tmpVecA);
+      }
+    }
+
+    this.smoothedLookTarget
+      .copy(this.smoothedCamPos)
+      .addScaledVector(this.smoothedLookDir, chaseDist + CHASE_LOOKAHEAD_M);
 
     this.applyCameraLens(camera, FOV_CHASE, NEAR_DEFAULT);
     camera.up.copy(WORLD_UP);
@@ -411,13 +435,13 @@ export class CameraRig3D {
     const spline = params.spline;
     const targetRoll = clamp(riderLeanRad * FP_ROLL_SCALE, -FP_ROLL_MAX_RAD, FP_ROLL_MAX_RAD);
 
+    // Zero longitudinal lag: camera position stays phase-locked to the active cyclist
+    this.smoothedDistM = targetDistM;
     if (snap) {
-      this.smoothedDistM = targetDistM;
       this.smoothedLaneM = riderLaneM;
       this.smoothedEyeHeightM = riderEyeHeightM;
       this.smoothedRollRad = targetRoll;
-    } else {
-      this.smoothedDistM += (targetDistM - this.smoothedDistM) * (1 - Math.exp(-10.0 * dt));
+    } else if (dt > 0) {
       this.smoothedLaneM += (riderLaneM - this.smoothedLaneM) * (1 - Math.exp(-4.0 * dt));
       this.smoothedEyeHeightM +=
         (riderEyeHeightM - this.smoothedEyeHeightM) * (1 - Math.exp(-2.2 * dt));
@@ -436,6 +460,7 @@ export class CameraRig3D {
         this.frameA.tangent.y * FP_FORWARD_OFFSET_M,
       this.frameA.position.z + this.frameA.tangent.z * FP_FORWARD_OFFSET_M
     );
+    this.smoothedCamPos.copy(this.tmpTargetCamPos);
 
     const lookEyeY = clamp(this.smoothedEyeHeightM - 0.14, 1.12, 1.42);
     this.tmpTargetLook.set(
@@ -444,13 +469,25 @@ export class CameraRig3D {
       this.frameB.position.z
     );
 
-    if (snap) {
-      this.smoothedCamPos.copy(this.tmpTargetCamPos);
-      this.smoothedLookTarget.copy(this.tmpTargetLook);
-    } else {
-      this.smoothedCamPos.lerp(this.tmpTargetCamPos, 1 - Math.exp(-14.0 * dt));
-      this.smoothedLookTarget.lerp(this.tmpTargetLook, 1 - Math.exp(-7.0 * dt));
+    this.tmpVecA.subVectors(this.tmpTargetLook, this.smoothedCamPos);
+    if (this.tmpVecA.lengthSq() < 1e-6) {
+      this.tmpVecA.set(this.frameA.tangent.x, this.frameA.tangent.y, this.frameA.tangent.z);
     }
+    this.tmpVecA.normalize();
+
+    if (snap) {
+      this.smoothedLookDir.copy(this.tmpVecA);
+    } else if (dt > 0) {
+      this.smoothedLookDir.lerp(this.tmpVecA, 1 - Math.exp(-8.0 * dt));
+      if (this.smoothedLookDir.lengthSq() > 1e-6) {
+        this.smoothedLookDir.normalize();
+      } else {
+        this.smoothedLookDir.copy(this.tmpVecA);
+      }
+    }
+    this.smoothedLookTarget
+      .copy(this.smoothedCamPos)
+      .addScaledVector(this.smoothedLookDir, FP_LOOKAHEAD_M);
 
     // Apply subtle horizon roll matching rider's corner lean via camera.up (zero allocations)
     this.tmpCamFwd.subVectors(this.smoothedLookTarget, this.smoothedCamPos);
