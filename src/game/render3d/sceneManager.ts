@@ -9,6 +9,7 @@ import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
 import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
 import {
   buildCourseRoadMeshes,
+  ROAD_SURFACE_ELEV_M,
   type BuiltCourseMeshes,
   type Render3DStylePreset,
 } from './roadMeshBuilder.ts';
@@ -151,8 +152,9 @@ export class ThreeSceneRenderer {
     this.skySystem.attach(this.scene);
     this.applyResolvedAtmosphere();
 
-    // Step 2: Articulated low-poly InstancedMesh 3D cyclists
+    // Step 2: Articulated low-poly InstancedMesh 3D cyclists (aligned flush with +0.12m road ribbon)
     this.pelotonRenderer = new PelotonRenderer3D();
+    this.pelotonRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
     this.scene.add(this.pelotonRenderer.root);
   }
 
@@ -312,6 +314,7 @@ export class ThreeSceneRenderer {
         satelliteOverlayEnabled: this.satelliteOverlayEnabled,
         maxAnisotropy: maxAniso,
         initialCameraPos: this.hasCameraInit ? this.camera.position : null,
+        getCameraPos: () => (this.hasCameraInit ? this.camera.position : null),
         onTextureUpdated: () => {
           if (isCancelled() || !this.hasCameraInit || !this.renderer) return;
           const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();

@@ -722,15 +722,18 @@ export async function sampleDemTerrainForCourse(
       if (hasSat) farSatValid++;
 
       if (Number.isFinite(rawEle) && rawEle <= 1.2) {
-        if (hasSat) {
-          const sr = farRgbCandidate[idx * 3];
-          const sg = farRgbCandidate[idx * 3 + 1];
-          const sb = farRgbCandidate[idx * 3 + 2];
-          if (sb > sr + 10 && sb > sg - 6) {
+        const roadHit = spline.queryNearestRoad(vx, vz);
+        if (!roadHit || roadHit.distToCenterM > 30) {
+          if (hasSat) {
+            const sr = farRgbCandidate[idx * 3];
+            const sg = farRgbCandidate[idx * 3 + 1];
+            const sb = farRgbCandidate[idx * 3 + 2];
+            if (sb > sr + 14 && sb > sg + 2) {
+              coastalWaterHits++;
+            }
+          } else if (rawEle <= 0.35 && spline.baseElevationM < 450) {
             coastalWaterHits++;
           }
-        } else if (rawEle <= 0.35 && spline.baseElevationM < 450) {
-          coastalWaterHits++;
         }
       }
     }

@@ -14,12 +14,13 @@ export type Render3DStylePreset = 'n64' | 'gamecube';
 
 export const ROAD_WIDTH_METERS = 7.5;
 export const ROAD_HALF_WIDTH_METERS = ROAD_WIDTH_METERS * 0.5; // 3.75m
-export const VERGE_WIDTH_METERS = 2.5;
-export const VERGE_OUTER_HALF_WIDTH_METERS = ROAD_HALF_WIDTH_METERS + VERGE_WIDTH_METERS; // 6.25m
-export const EMBANKMENT_OUTER_HALF_WIDTH_METERS = 14.0;
+export const ROAD_SURFACE_ELEV_M = 0.12;
+export const VERGE_WIDTH_METERS = 10.0;
+export const VERGE_OUTER_HALF_WIDTH_METERS = ROAD_HALF_WIDTH_METERS + VERGE_WIDTH_METERS; // 13.75m
+export const EMBANKMENT_OUTER_HALF_WIDTH_METERS = VERGE_OUTER_HALF_WIDTH_METERS; // 13.75m
 
 const ROAD_TILE_LENGTH_METERS = 8.0;
-const VERGE_TILE_LENGTH_METERS = 8.0;
+const VERGE_TILE_LENGTH_METERS = 10.0;
 const GROUND_PLANE_SIZE_METERS = 1800;
 const GROUND_TILE_SIZE_METERS = 48;
 
@@ -211,31 +212,43 @@ function createSterratoTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates crisp retro 64x64 biome-colored verge shoulder texture (gravel lip blending into grass/earth).
+ * Generates crisp retro 64x64 biome-colored verge shoulder texture (narrow gravel lip near tarmac
+ * blending smoothly into natural earthy grass/meadow across the 10m sloped apron).
  */
 function createVergeTexture(landColorHex: string): THREE.CanvasTexture {
   const size = 64;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
-  const [lr, lg, lb] = parseHexColor(landColorHex);
+  const [rawR, rawG, rawB] = parseHexColor(landColorHex);
+
+  // Soften toward natural earthy roadside foliage/grass (never harsh neon green or bright blue)
+  const earthR = 114;
+  const earthG = 118;
+  const earthB = 82;
+  const lr = rawR * 0.78 + earthR * 0.22;
+  const lg = Math.min(168, rawG * 0.78 + earthG * 0.22);
+  const lb = Math.min(rawG * 0.85, rawB * 0.78 + earthB * 0.22);
+
   const img = ctx.createImageData(size, size);
   const data = img.data;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const u = x / size; // 0 = inner edge near tarmac, 1 = outer verge
+      const u = x / (size - 1); // 0 = inner edge near tarmac, 1 = outer 10m verge edge
+      const coarse = deterministicNoise(x >> 2, y >> 2, 199) - 0.5;
       const n = deterministicNoise(x >> 1, y >> 1, 211) - 0.5;
-      const speck = deterministicNoise(x, y, 251) > 0.85 ? 14 : 0;
+      const speck = deterministicNoise(x, y, 251) > 0.86 ? 10 : 0;
 
-      // Narrow gravel shoulder transition near tarmac (u < 0.18)
-      const gravelBlend = Math.max(0, 1 - u / 0.22);
-      const gr = 148 + n * 18;
-      const gg = 140 + n * 18;
-      const gb = 122 + n * 14;
+      // Narrow ~1.2m compacted gravel/dirt lip right beside the asphalt (u < 0.14)
+      const gravelBlend = Math.max(0, 1 - u / 0.14);
+      const gr = 144 + n * 16 + coarse * 8;
+      const gg = 136 + n * 16 + coarse * 8;
+      const gb = 118 + n * 12 + coarse * 6;
 
-      const br = lr + n * 24 + speck;
-      const bg = lg + n * 26 + speck;
-      const bb = lb + n * 18 + speck * 0.6;
+      // Subtle natural earth-grass mottling across the outer 10m apron
+      const br = lr + coarse * 18 + n * 14 + speck;
+      const bg = lg + coarse * 20 + n * 16 + speck;
+      const bb = lb + coarse * 12 + n * 10 + speck * 0.5;
 
       const idx = (y * size + x) * 4;
       data[idx] = clampByte(br * (1 - gravelBlend) + gr * gravelBlend);
@@ -246,7 +259,10 @@ function createVergeTexture(landColorHex: string): THREE.CanvasTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  return finalizeTileTexture(canvas);
+  const tex = finalizeTileTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
 }
 
 /**
@@ -431,12 +447,13 @@ function buildRoadRibbonGeometry(spline: CourseSpline3D, course: CourseRoute): T
     const distM = spline.getSampleDistance(i);
     spline.sampleRoadFrame(distM, 0, frame);
 
+    const surfaceY = frame.position.y + ROAD_SURFACE_ELEV_M;
     const lx = frame.position.x - frame.right.x * ROAD_HALF_WIDTH_METERS;
-    const ly = frame.position.y;
+    const ly = surfaceY;
     const lz = frame.position.z - frame.right.z * ROAD_HALF_WIDTH_METERS;
 
     const rx = frame.position.x + frame.right.x * ROAD_HALF_WIDTH_METERS;
-    const ry = frame.position.y;
+    const ry = surfaceY;
     const rz = frame.position.z + frame.right.z * ROAD_HALF_WIDTH_METERS;
 
     const baseV = i * 2;
@@ -507,31 +524,37 @@ function buildRoadRibbonGeometry(spline: CourseSpline3D, course: CourseRoute): T
 }
 
 /**
- * Builds both left and right sloped verge aprons (~2.5m wide) plus a grounded embankment skirt
- * (~7.75m wider, dropping -2.35m) so the road always feels solidly anchored against the base ground.
+ * Builds wide 10m sloped grassy/gravel verge aprons on BOTH sides of the road,
+ * sloping gently from road-edge height (+0.10m) down to -2.0m at the outer edge (13.75m)
+ * so the road tucks seamlessly into the -1.4m carved terrain trench on crests and switchbacks.
  */
 function buildVergeAndEmbankmentGeometry(spline: CourseSpline3D): THREE.BufferGeometry {
   const n = spline.sampleCount;
   // 6 vertices per cross-section:
-  // Left strip (3): outerEmbank (-14m, -2.35m), outerVerge (-6.25m, -0.35m), innerEdge (-3.75m, -0.015m)
-  // Right strip (3): innerEdge (+3.75m, -0.015m), outerVerge (+6.25m, -0.35m), outerEmbank (+14m, -2.35m)
+  // Left apron (3): outer (-13.75m, -2.0m), mid (-6.75m, -0.34m), innerEdge (-3.75m, +0.10m)
+  // Right apron (3): innerEdge (+3.75m, +0.10m), mid (+6.75m, -0.34m), outer (+13.75m, -2.0m)
   const vertsPerRow = 6;
   const positions = new Float32Array(n * vertsPerRow * 3);
   const colors = new Float32Array(n * vertsPerRow * 3);
   const uvs = new Float32Array(n * vertsPerRow * 2);
 
+  const midHalfWidth = ROAD_HALF_WIDTH_METERS + 3.0; // 6.75m
+  const outerHalfWidth = VERGE_OUTER_HALF_WIDTH_METERS; // 13.75m (10m wide apron per side)
+  const innerEdgeY = ROAD_SURFACE_ELEV_M - 0.02; // +0.10m (flush under tarmac curb, zero z-fighting)
+
   const offsets = [
-    -EMBANKMENT_OUTER_HALF_WIDTH_METERS,
-    -VERGE_OUTER_HALF_WIDTH_METERS,
+    -outerHalfWidth,
+    -midHalfWidth,
     -ROAD_HALF_WIDTH_METERS,
     ROAD_HALF_WIDTH_METERS,
-    VERGE_OUTER_HALF_WIDTH_METERS,
-    EMBANKMENT_OUTER_HALF_WIDTH_METERS,
+    midHalfWidth,
+    outerHalfWidth,
   ];
-  const yDrops = [-2.35, -0.35, -0.015, -0.015, -0.35, -2.35];
-  const uCoords = [2.6, 1.0, 0.0, 0.0, 1.0, 2.6];
-  // Subtle AO/grounding vertex brightness gradient (brighter shoulder, deeper embankment slope)
-  const shades = [0.76, 0.94, 1.0, 1.0, 0.94, 0.76];
+  const yDrops = [-2.0, -0.34, innerEdgeY, innerEdgeY, -0.34, -2.0];
+  // Clamped [0..1] U coordinates across the 10m apron (0 = gravel lip at tarmac, 1 = outer grass skirt)
+  const uCoords = [1.0, 0.30, 0.0, 0.0, 0.30, 1.0];
+  // Gentle grounding shading gradient from shoulder into the terrain seam
+  const shades = [0.84, 0.96, 1.0, 1.0, 0.96, 0.84];
 
   const frame = createRoadFrame3D();
 
@@ -667,7 +690,7 @@ function buildOverheadArchGroup(
 
   const basis = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
   const gantry = new THREE.Group();
-  gantry.position.set(frame.position.x, frame.position.y, frame.position.z);
+  gantry.position.set(frame.position.x, frame.position.y + ROAD_SURFACE_ELEV_M, frame.position.z);
   gantry.quaternion.setFromRotationMatrix(basis);
 
   const pillarColor =
@@ -750,7 +773,7 @@ function buildOverheadArchGroup(
   const stripMesh = new THREE.Mesh(sharedLineGeom, roadStripMat);
   stripMesh.position.set(
     frame.position.x + frame.up.x * 0.03,
-    frame.position.y + frame.up.y * 0.03,
+    frame.position.y + ROAD_SURFACE_ELEV_M + frame.up.y * 0.03,
     frame.position.z + frame.up.z * 0.03
   );
   // PlaneGeometry lies in XY facing +Z; rotate -90 deg around X in local road space so it lies in XZ facing +Y (road up)

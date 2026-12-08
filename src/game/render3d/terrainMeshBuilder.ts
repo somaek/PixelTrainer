@@ -52,13 +52,14 @@ const COVER_SNOW = 4;
 const COVER_WATER = 5;
 const COVER_ARID = 6;
 
-const ROAD_CARVE_INNER_M = 5.2;
-const ROAD_CARVE_OUTER_M = 26.0;
-const ROAD_BED_OFFSET_M = -0.25;
+const ROAD_CARVE_INNER_M = 14.0;
+const ROAD_CARVE_OUTER_M = 38.0;
+const ROAD_BED_OFFSET_M = -1.4;
+const ROAD_NO_WATER_RADIUS_M = 30.0;
 
-const FAR_DEPRESS_INNER_M = 850;
-const FAR_DEPRESS_OUTER_M = 1200;
-const FAR_DEPRESS_DEPTH_M = -12.0;
+const FAR_DEPRESS_INNER_M = 1100;
+const FAR_DEPRESS_OUTER_M = 1600;
+const FAR_DEPRESS_DEPTH_M = -45.0;
 
 const NEAR_CHUNK_CULL_RADIUS_M = 4500;
 const NEAR_CHUNK_CULL_RADIUS_SQ = NEAR_CHUNK_CULL_RADIUS_M * NEAR_CHUNK_CULL_RADIUS_M;
@@ -72,7 +73,7 @@ const CLIFF_SLOPE_DEG = 28.0;
 const NEAR_SAT_TEX_SIZE = 256;
 const FAR_SAT_TEX_SIZE_STD = 512;
 const FAR_SAT_TEX_SIZE_LARGE = 1024;
-const NEAR_SAT_BATCH_SIZE = 4;
+const NEAR_SAT_BATCH_SIZE = 3;
 const SAT_GAMMA_LIFT = 1.12;
 const SAT_SATURATION_BOOST = 1.22;
 const SAT_BIOME_TINT_BLEND = 0.15;
@@ -92,6 +93,7 @@ export interface Terrain3DBuildOptions {
   satelliteOverlayEnabled?: boolean;
   maxAnisotropy?: number;
   initialCameraPos?: THREE.Vector3 | null;
+  getCameraPos?: () => THREE.Vector3 | null;
   onTextureUpdated?: () => void;
 }
 
@@ -338,11 +340,14 @@ function classifyVertexCover(
   hasSat: boolean,
   vx: number,
   vz: number,
-  seed: number
+  seed: number,
+  distToRoadM = Infinity
 ): number {
-  // 1. Coastal / low-elevation water
-  if (absElevM <= 1.2) {
-    if (hasSat && satB > satR + 10 && satB > satG - 6) {
+  const allowWater = distToRoadM > ROAD_NO_WATER_RADIUS_M;
+
+  // 1. Coastal / low-elevation water (strictly outside 30m road corridor)
+  if (allowWater && absElevM <= 1.2) {
+    if (hasSat && satB > satR + 14 && satB > satG + 2) {
       return COVER_WATER;
     }
     if (!hasSat && palette.isCoastalRegion && absElevM <= 0.4) {
@@ -369,8 +374,8 @@ function classifyVertexCover(
   // 4. Satellite-assisted landcover below treeline
   if (hasSat) {
     const lum = 0.299 * satR + 0.587 * satG + 0.114 * satB;
-    // Inland lakes / rivers
-    if (satB > satR + 14 && satB > satG + 2 && slopeDeg < 5) {
+    // Inland lakes / rivers (strictly outside 30m road corridor so shadowed road beds never turn blue)
+    if (allowWater && satB > satR + 14 && satB > satG + 2 && slopeDeg < 5) {
       return COVER_WATER;
     }
     // Dense dark forest canopy
@@ -646,6 +651,7 @@ export class Terrain3D {
   private nearBakePumpRunning = false;
   private lastCameraX = 0;
   private lastCameraZ = 0;
+  private getCameraPos: (() => THREE.Vector3 | null) | null = null;
   private onTextureUpdated: (() => void) | null = null;
 
   constructor() {
@@ -669,10 +675,12 @@ export class Terrain3D {
     if (typeof options?.maxAnisotropy === 'number' && Number.isFinite(options.maxAnisotropy)) {
       this.maxAnisotropy = Math.max(1, options.maxAnisotropy);
     }
+    this.getCameraPos = options?.getCameraPos ?? null;
     this.onTextureUpdated = options?.onTextureUpdated ?? null;
-    if (options?.initialCameraPos) {
-      this.lastCameraX = options.initialCameraPos.x;
-      this.lastCameraZ = options.initialCameraPos.z;
+    const initCam = options?.getCameraPos?.() ?? options?.initialCameraPos ?? null;
+    if (initCam) {
+      this.lastCameraX = initCam.x;
+      this.lastCameraZ = initCam.z;
     } else {
       this.lastCameraX = 0;
       this.lastCameraZ = 0;
@@ -709,7 +717,7 @@ export class Terrain3D {
     const stylization = extractBiomeStylizationRgb(palette, colorTable);
     const biasToSceneY = dataset.demVerticalBiasM - spline.baseElevationM;
 
-    // 1. Build Tier 1 Near Corridor Chunks (480m x 480m, 20m spacing, hairpin-safe road carving + UVs)
+    // 1. Build Tier 1 Near Corridor Chunks (480m x 480m, 20m spacing, hairpin-safe road trench + UVs)
     this.buildNearChunks(
       dataset.nearChunks,
       spline,
@@ -733,21 +741,29 @@ export class Terrain3D {
       seed
     );
 
-    // 3. Optional coastal horizon water plane at aligned sea level
+    // 3. Optional coastal horizon water plane strictly clamped below minRoadY - 2.5m so it never floods the road
     if (dataset.hasCoastalWater) {
-      this.buildHorizonWaterPlane(dataset.farGrid, biasToSceneY - 0.15, palette.water);
+      const minRoadY = spline.getMinYInRange(-1e9, 1e9);
+      const safeSeaLevelY = Math.min(biasToSceneY - 0.15, minRoadY - 2.5);
+      this.buildHorizonWaterPlane(dataset.farGrid, safeSeaLevelY, palette.water);
     }
 
-    // 4. Kick off non-blocking stylized ESRI satellite texture baker on real-geo GPX courses
+    // 4. Kick off non-blocking stylized ESRI satellite texture baker prioritized around the live camera
     this.activeSpline = spline;
     this.activeStylization = stylization;
     this.activeSeed = seed;
     this.nearSatZoom = this.nearChunksList.length <= 28 && spline.totalDistanceM <= 20000 ? 14 : 13;
 
+    const liveCam = this.getCameraPos?.();
+    if (liveCam) {
+      this.lastCameraX = liveCam.x;
+      this.lastCameraZ = liveCam.z;
+    }
+
     if (spline.hasRealGeo && this.satelliteOverlayEnabled && typeof document !== 'undefined') {
       const sessionToken = this.bakeSessionToken;
-      void this.bakeFarVistaSatelliteTexture(sessionToken);
       void this.pumpNearSatelliteBakeQueue(sessionToken);
+      void this.bakeFarVistaSatelliteTexture(sessionToken);
     }
 
     return true;
@@ -921,6 +937,7 @@ export class Terrain3D {
     if (this.disposed) return;
     this.disposed = true;
     this.clearMeshes();
+    this.getCameraPos = null;
     this.onTextureUpdated = null;
     if (this.waterMaterial) {
       this.waterMaterial.dispose();
@@ -1194,6 +1211,13 @@ export class Terrain3D {
     this.nearBakePumpRunning = true;
     try {
       while (!this.isSessionStale(sessionToken) && this.satelliteOverlayEnabled) {
+        // Refresh live camera position before every batch so hillsides beside the riders always bake first
+        const liveCam = this.getCameraPos?.();
+        if (liveCam) {
+          this.lastCameraX = liveCam.x;
+          this.lastCameraZ = liveCam.z;
+        }
+
         // Pick up to NEAR_SAT_BATCH_SIZE unbaked chunks closest to the camera within bake radius
         const candidates: Array<{ chunk: NearChunkRuntime; distSq: number }> = [];
         const camX = this.lastCameraX;
@@ -1526,8 +1550,10 @@ export class Terrain3D {
       const heightsY = new Float32Array(vertCount);
       const slopesDeg = new Float32Array(vertCount);
       const covers = new Uint8Array(vertCount);
+      const roadDists = new Float32Array(vertCount);
+      roadDists.fill(Infinity);
 
-      // Pass 1: Apply hairpin-safe road-bed carving for every vertex
+      // Pass 1: Bulletproof road-bed trench carving (clamp <= roadY - 1.4m within 14m, smoothstep back to demY over 14m..38m)
       for (let r = 0; r < dim; r++) {
         const vz = originZ + r * NEAR_VERTEX_STEP_M;
         for (let c = 0; c < dim; c++) {
@@ -1538,6 +1564,7 @@ export class Terrain3D {
           let finalY = demSceneY;
           const roadHit = spline.queryNearestRoad(vx, vz);
           if (roadHit) {
+            roadDists[idx] = roadHit.distToCenterM;
             const roadBedY = roadHit.roadY + ROAD_BED_OFFSET_M;
             if (roadHit.distToCenterM <= ROAD_CARVE_INNER_M) {
               finalY = roadBedY;
@@ -1592,6 +1619,7 @@ export class Terrain3D {
           const satR = hasSat ? sample.rgb![pIdx] : 0;
           const satG = hasSat ? sample.rgb![pIdx + 1] : 0;
           const satB = hasSat ? sample.rgb![pIdx + 2] : 0;
+          const distToRoadM = roadDists[idx];
 
           const cover = classifyVertexCover(
             absElevM,
@@ -1605,12 +1633,13 @@ export class Terrain3D {
             hasSat,
             vx,
             vz,
-            seed
+            seed,
+            distToRoadM
           );
           covers[idx] = cover;
 
           tmpColor.copy(colorTable.colors[cover]);
-          if (hasSat && cover !== COVER_SNOW) {
+          if (hasSat && cover !== COVER_SNOW && distToRoadM > ROAD_NO_WATER_RADIUS_M) {
             tmpSatColor.setRGB(satR / 255, satG / 255, satB / 255, THREE.SRGBColorSpace);
             tmpColor.lerp(tmpSatColor, SAT_TINT_BLEND);
           }
@@ -1675,8 +1704,10 @@ export class Terrain3D {
     const heightsY = new Float32Array(vertCount);
     const slopesDeg = new Float32Array(vertCount);
     const covers = new Uint8Array(vertCount);
+    const farRoadDists = new Float32Array(vertCount);
+    farRoadDists.fill(Infinity);
 
-    // Pass 1: Depress far vista gently beneath near-corridor footprint so it never pokes through Tier 1
+    // Pass 1: Depress far vista deeply (-45m) beneath near-corridor footprint so coarse 260m triangles never poke through
     for (let r = 0; r < rows; r++) {
       const vz = minZ + r * stepM;
       const v = 1 - r / (rows - 1);
@@ -1685,16 +1716,18 @@ export class Terrain3D {
         const idx = r * cols + c;
         let sceneY = elevationsM[idx] + biasToSceneY;
 
-        const corr = spline.queryCorridorDistance(vx, vz, 3);
+        const corr = spline.queryCorridorDistance(vx, vz, 4);
         if (corr) {
+          farRoadDists[idx] = corr.distToRoadM;
+          const depressedY = Math.min(sceneY + FAR_DEPRESS_DEPTH_M, corr.roadY + FAR_DEPRESS_DEPTH_M);
           if (corr.distToRoadM <= FAR_DEPRESS_INNER_M) {
-            sceneY += FAR_DEPRESS_DEPTH_M;
+            sceneY = depressedY;
           } else if (corr.distToRoadM < FAR_DEPRESS_OUTER_M) {
             const t = smoothstep01(
               (corr.distToRoadM - FAR_DEPRESS_INNER_M) /
                 (FAR_DEPRESS_OUTER_M - FAR_DEPRESS_INNER_M)
             );
-            sceneY += FAR_DEPRESS_DEPTH_M * (1 - t);
+            sceneY = depressedY + (sceneY - depressedY) * t;
           }
         }
 
@@ -1747,6 +1780,7 @@ export class Terrain3D {
         const satR = hasSat ? rgb![pIdx] : 0;
         const satG = hasSat ? rgb![pIdx + 1] : 0;
         const satB = hasSat ? rgb![pIdx + 2] : 0;
+        const distToRoadM = farRoadDists[idx];
 
         const cover = classifyVertexCover(
           absElevM,
@@ -1760,12 +1794,13 @@ export class Terrain3D {
           hasSat,
           vx,
           vz,
-          seed
+          seed,
+          distToRoadM
         );
         covers[idx] = cover;
 
         tmpColor.copy(colorTable.colors[cover]);
-        if (hasSat && cover !== COVER_SNOW) {
+        if (hasSat && cover !== COVER_SNOW && distToRoadM > ROAD_NO_WATER_RADIUS_M) {
           tmpSatColor.setRGB(satR / 255, satG / 255, satB / 255, THREE.SRGBColorSpace);
           tmpColor.lerp(tmpSatColor, SAT_TINT_BLEND);
         }
