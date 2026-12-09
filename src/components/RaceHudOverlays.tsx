@@ -309,7 +309,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       {/* RIGHT-HAND GROUPS & TIME GAPS LADDER */}
       <div
         data-testid="hud-group-gaps"
-        className="pointer-events-auto absolute top-[76px] right-3 z-10 w-[232px] sm:w-[260px] bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded-lg px-2.5 py-2 font-mono shadow-lg select-none"
+        className="pointer-events-auto absolute top-[76px] right-3 z-10 w-[232px] sm:w-[260px] bg-slate-950/72 border border-white/15 rounded-lg px-2.5 py-2 font-mono shadow-lg select-none"
       >
         <div className="border-b border-white/10 pb-1.5 mb-1.5">
           <div className="flex items-center justify-between gap-2">
@@ -432,7 +432,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       {(showTeamOrders || hasCompactUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
         <div
           data-testid="hud-trainer-commands"
-          className={`pointer-events-auto absolute right-3 z-20 ${dockWidthClass} bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded-lg px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
+          className={`pointer-events-auto absolute right-3 z-20 ${dockWidthClass} bg-slate-950/72 border border-white/15 rounded-lg px-2 py-1.5 font-mono shadow-lg select-none flex flex-col gap-1.5`}
           style={{ bottom: `${bottomOffsetPx}px` }}
         >
           {/* Row 1: Team Orders / Training Pace (hidden for Domestiques) + Rotate Off / Yell / LAP / Focus */}

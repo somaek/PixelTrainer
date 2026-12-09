@@ -24,6 +24,8 @@ export const REBUILDABLE_CACHE_KEYS = [
   'velopixel_github_gpx_index_v1',
   'velopixel_osm_place_cache_v1',
   'velopixel_far_terrain_cache_v1',
+  'velopixel_route_dem_cache_v1',
+  'velopixel_terrarium_tiles_v1',
 ] as const;
 
 /**
@@ -45,6 +47,8 @@ export const HEAVY_STORAGE_KEYS = [
   'velopixel_github_gpx_index_v1',
   'velopixel_osm_place_cache_v1',
   'velopixel_far_terrain_cache_v1',
+  'velopixel_route_dem_cache_v1',
+  'velopixel_terrarium_tiles_v1',
   ...LEGACY_STAGE_RACE_KEYS,
 ] as const;
 

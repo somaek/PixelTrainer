@@ -26,10 +26,12 @@ import {
   calculateSprintPower,
   clampTeamRaceCount,
   clampWorldChampionshipsPelotonSize,
+  CUSTOM_TEAM_SIZE_OPTIONS,
   demoteLeaderSlotInSelection,
   getCountryFlag,
   getDefaultTeamSizeForDivision,
   getEffectiveLeaderCount,
+  getEffectiveSquadSizeForSelection,
   getMaxEligibleTeamCount,
   getNationalTeamSummaries,
   getResolvedPlayerRiderIdInSelection,
@@ -44,6 +46,7 @@ import {
   inferDivisionFromRiderId,
   isLeaderTeamRole,
   promoteRiderSlotInSelection,
+  resizeStageRaceTeamSelection,
   resolveCanonicalRiderId,
   resolveWorldChampionshipsQualifiedField,
   setPlayerDomestiqueMode,
@@ -253,13 +256,17 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     setHighlightedBannerId(null);
   }, [route.id]);
 
+  const isSeasonMode = Boolean(teamSelection.seasonContext || seasonSaveData);
   const defaultTeamSize = getDefaultTeamSizeForDivision(activeDivision);
+  const selectedSquadSize = isSeasonMode
+    ? defaultTeamSize
+    : getEffectiveSquadSizeForSelection(teamSelection, activeDivision);
   const allTeamSummaries = useMemo(
     () =>
       isWorldChamp
         ? []
-        : getWorldTourTeamSummaries(isGroupRide ? 1 : defaultTeamSize, activeDivision),
-    [activeDivision, defaultTeamSize, isGroupRide, isWorldChamp]
+        : getWorldTourTeamSummaries(isGroupRide ? 1 : selectedSquadSize, activeDivision),
+    [activeDivision, selectedSquadSize, isGroupRide, isWorldChamp]
   );
   const filteredTeamSummaries = useMemo(() => {
     const q = teamQuery.trim().toLowerCase();
@@ -317,7 +324,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
   const maxSquadSize = isWorldChamp
     ? Math.max(1, Math.min(WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY, activeTeamRoster.length))
-    : defaultTeamSize;
+    : selectedSquadSize;
 
   const effectiveWorldChampPelotonSize = clampWorldChampionshipsPelotonSize(
     worldChampPelotonSize ?? teamSelection.worldChampPelotonSize,
@@ -368,11 +375,15 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       ? Math.min(rawLeaderCount, Math.max(1, teamSelection.riderIds.length))
       : rawLeaderCount
   ) as 1 | 2 | 3;
-  const maxTeamCount = Math.max(2, getMaxEligibleTeamCount(activeDivision));
-  const effectiveTeamCount = clampTeamRaceCount(teamSelection.teamCount, activeDivision);
+  const maxTeamCount = Math.max(2, getMaxEligibleTeamCount(activeDivision, maxSquadSize));
+  const effectiveTeamCount = clampTeamRaceCount(
+    teamSelection.teamCount,
+    activeDivision,
+    maxSquadSize
+  );
   const teamCountPresets = useMemo(
-    () => getTeamCountPresets(activeDivision),
-    [activeDivision]
+    () => getTeamCountPresets(activeDivision, maxSquadSize),
+    [activeDivision, maxSquadSize]
   );
 
   // Build ordered 5-rider squad slots (using Tour lockedRoster in stage-race mode synced with teamSelection, or live selection in single-team mode)
@@ -668,11 +679,13 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       ...teamSelection,
       division: activeDivision,
       teamName,
+      ridersPerTeam: maxSquadSize,
       riderIds: topSquad.map((p) => p.id),
       leaderCount: effectiveLeaderCount,
       leaderTarget: t0,
       secondaryLeaderTarget: t1,
       thirdLeaderTarget: t2,
+      teamCount: clampTeamRaceCount(teamSelection.teamCount, activeDivision, maxSquadSize),
     });
   };
 
@@ -1343,6 +1356,40 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {!isSeasonMode && (
+                      <div className="flex items-center justify-between gap-2 flex-wrap pb-1.5 border-b border-[#2C3B59]/70 font-mono text-[11px]">
+                        <span className="font-bold text-slate-300">Riders / Team:</span>
+                        <div className="flex flex-wrap gap-1">
+                          {CUSTOM_TEAM_SIZE_OPTIONS.map((sz) => (
+                            <button
+                              key={sz}
+                              type="button"
+                              data-testid={`briefing-squad-size-${sz}`}
+                              onClick={() => {
+                                soundManager.playClick();
+                                setJobsByRiderId({});
+                                onChangeTeamSelection(
+                                  resizeStageRaceTeamSelection(teamSelection, sz, activeDivision)
+                                );
+                              }}
+                              className={`px-1.5 py-0.5 border font-bold cursor-pointer whitespace-nowrap tabular-nums ${
+                                maxSquadSize === sz
+                                  ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
+                                  : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
+                              }`}
+                              title={
+                                sz === defaultTeamSize
+                                  ? `${sz} riders/team (Tour default)`
+                                  : `${sz} riders/team`
+                              }
+                            >
+                              {sz}{sz === defaultTeamSize ? '★' : ''}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap gap-1 font-mono text-[11px]">
                       {teamCountPresets.map((cnt) => (

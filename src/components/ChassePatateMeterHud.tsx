@@ -299,10 +299,10 @@ export const ChassePatateMeterHud: React.FC<ChassePatateMeterHudProps> = ({ sess
     const isBridged = session.outcome === 'caught-front';
     const isCaught = session.outcome === 'caught-behind';
     const borderClass = isBridged
-      ? 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+      ? 'border-emerald-400 bg-slate-950/72 rounded-lg'
       : isCaught
-      ? 'border-[#00E5FF] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
-      : 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
+      ? 'border-[#00E5FF] bg-slate-950/72 rounded-lg'
+      : 'border-[#FFD700] bg-slate-950/72 rounded-lg';
     const titleColorClass = isBridged
       ? 'text-emerald-300'
       : isCaught
@@ -368,10 +368,10 @@ export const ChassePatateMeterHud: React.FC<ChassePatateMeterHudProps> = ({ sess
   const isFading = session.direction === 'fading';
 
   const outerBorderClass = isBridging
-    ? 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+    ? 'border-emerald-400 bg-slate-950/72 rounded-lg'
     : isFading
-    ? 'border-rose-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
-    : 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
+    ? 'border-rose-400 bg-slate-950/72 rounded-lg'
+    : 'border-[#FFD700] bg-slate-950/72 rounded-lg';
 
   const directionText = isBridging
     ? 'BRIDGING →'

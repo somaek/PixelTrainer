@@ -18,10 +18,12 @@ import {
   calculateSprintPower,
   clampTeamRaceCount,
   createCustomTeamPeloton,
+  CUSTOM_TEAM_SIZE_OPTIONS,
   demoteLeaderSlotInSelection,
   getCountryFlag,
   getDefaultTeamSizeForDivision,
   getEffectiveLeaderCount,
+  getEffectiveSquadSizeForSelection,
   getMaxEligibleTeamCount,
   getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
@@ -33,6 +35,7 @@ import {
   inferCompetitionTargetFromPhenotype,
   isLeaderTeamRole,
   promoteRiderSlotInSelection,
+  resizeStageRaceTeamSelection,
   setPlayerDomestiqueMode,
   setPlayerRiderInSelection,
 } from '../game/roster.ts';
@@ -70,7 +73,8 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
 }) => {
   const [teamQuery, setTeamQuery] = useState<string>('');
 
-  const squadSize = getDefaultTeamSizeForDivision(tourDivision);
+  const defaultTeamSize = getDefaultTeamSizeForDivision(tourDivision);
+  const squadSize = getEffectiveSquadSizeForSelection(teamSelection, tourDivision);
   const divisionRoster = useMemo(() => getRosterForDivision(tourDivision), [tourDivision]);
   const allTeamSummaries = useMemo(
     () => getWorldTourTeamSummaries(squadSize, tourDivision),
@@ -140,17 +144,25 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
   }, [teamSelection, selectedSquadRiders.length, tourDivision]);
 
   const teamCountPresets = useMemo(
-    () => getTeamCountPresets(tourDivision),
-    [tourDivision]
+    () => getTeamCountPresets(tourDivision, squadSize),
+    [tourDivision, squadSize]
   );
 
   if (!isOpen) return null;
 
   const activeTeamPalette = getTeamPalette(teamSelection.teamName, tourDivision);
-  const effectiveLeaderCount = getEffectiveLeaderCount(teamSelection);
-  const maxTeamCount = Math.max(2, getMaxEligibleTeamCount(tourDivision));
-  const effectiveTeamCount = clampTeamRaceCount(teamSelection.teamCount, tourDivision);
+  const effectiveLeaderCount = Math.min(
+    getEffectiveLeaderCount(teamSelection),
+    Math.max(1, squadSize)
+  ) as 1 | 2 | 3;
+  const maxTeamCount = Math.max(2, getMaxEligibleTeamCount(tourDivision, squadSize));
+  const effectiveTeamCount = clampTeamRaceCount(teamSelection.teamCount, tourDivision, squadSize);
   const isTeamComplete = selectedSquadRiders.length === squadSize;
+
+  const handleChangeRidersPerTeam = (nextSize: number) => {
+    soundManager.playClick();
+    onChangeTeamSelection(resizeStageRaceTeamSelection(teamSelection, nextSize, tourDivision));
+  };
 
   const handleSelectTeam = (teamName: string) => {
     soundManager.playClick();
@@ -178,11 +190,13 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
       ...teamSelection,
       division: tourDivision,
       teamName,
+      ridersPerTeam: squadSize,
       riderIds: topSquad.map((p) => p.id),
       leaderCount: effectiveLeaderCount,
       leaderTarget: t0,
       secondaryLeaderTarget: t1,
       thirdLeaderTarget: t2,
+      teamCount: clampTeamRaceCount(teamSelection.teamCount, tourDivision, squadSize),
     });
   };
 
@@ -273,7 +287,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                 <span className="font-pixel text-[11px] text-[#FFD700] uppercase">
                   1. CHOOSE {tourDivision === 'womens' ? "WOMEN'S" : "MEN'S"} SQUAD ({allTeamSummaries.length})
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">Top {squadSize} Avg</span>
+                <span className="font-mono text-[11px] text-slate-400">Top {defaultTeamSize} Avg</span>
               </div>
               <input
                 type="text"
@@ -643,7 +657,35 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                   </span>
                 </div>
 
-                <div className="p-2 bg-[#1A2234] border border-[#2C3B59] space-y-1.5 font-mono">
+                <div className="p-2 bg-[#1A2234] border border-[#2C3B59] space-y-2 font-mono">
+                  <div className="flex items-center justify-between gap-2 flex-wrap pb-1.5 border-b border-[#2C3B59]/80">
+                    <span className="text-xs font-bold text-slate-200">
+                      Riders per Team:
+                    </span>
+                    <div className="flex items-center gap-1 text-xs">
+                      {CUSTOM_TEAM_SIZE_OPTIONS.map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          data-testid={`stage-race-squad-size-${sz}`}
+                          onClick={() => handleChangeRidersPerTeam(sz)}
+                          className={`px-2 py-0.5 border font-bold cursor-pointer whitespace-nowrap tabular-nums ${
+                            squadSize === sz
+                              ? 'bg-[#FFD700] text-[#121824] border-[#FFD700]'
+                              : 'bg-[#0B0F1A] hover:bg-[#243049] text-slate-300 border-[#2C3B59]'
+                          }`}
+                          title={
+                            sz === defaultTeamSize
+                              ? `${sz} riders/team (Tour default)`
+                              : `${sz} riders/team`
+                          }
+                        >
+                          {sz}{sz === defaultTeamSize ? '★' : ''}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-200">
                       Teams in Stage Race ({squadSize} riders/team):
@@ -673,7 +715,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                           if (!isNaN(parsed)) {
                             onChangeTeamSelection({
                               ...teamSelection,
-                              teamCount: clampTeamRaceCount(parsed, tourDivision),
+                              teamCount: clampTeamRaceCount(parsed, tourDivision, squadSize),
                             });
                           }
                         }}

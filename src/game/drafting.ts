@@ -604,6 +604,16 @@ export function computeRealistic3DDraft(
   }
 }
 
+export function isRiderRotatingOff(
+  rider: Pick<RiderState, 'pacelinePhase' | 'playerRotateOffTimer' | 'rotatingTimer'>
+): boolean {
+  return (
+    rider.pacelinePhase === 'rotating-off' ||
+    (rider.playerRotateOffTimer ?? 0) > 0 ||
+    (rider.rotatingTimer ?? 0) > 0
+  );
+}
+
 /**
  * Zero-GC 3D soft wheel lock & acceleration-delta breakout blocking solver.
  * Applies to ALL riders (player and AI) in 3D mode:
@@ -656,10 +666,7 @@ export function apply3DSoftWheelLockAndBlocking(
     const nextBreakoutTimer = Math.max(0, (self.wheelLockBreakoutTimer ?? 0) - dt);
     self.wheelLockBreakoutTimer = nextBreakoutTimer;
 
-    const isRotatingOff =
-      self.pacelinePhase === 'rotating-off' ||
-      (self.playerRotateOffTimer ?? 0) > 0 ||
-      (self.rotatingTimer ?? 0) > 0;
+    const isRotatingOff = isRiderRotatingOff(self);
     const isFollowingInPaceline = self.pacelinePhase === 'following';
     const isExplicitBreakout =
       self.pacelinePhase === 'pulling' ||
@@ -694,11 +701,7 @@ export function apply3DSoftWheelLockAndBlocking(
 
       const other = riders[otherIdx];
       if (other.hasFinished || other.id === self.id) continue;
-      if (
-        other.pacelinePhase === 'rotating-off' ||
-        (other.playerRotateOffTimer ?? 0) > 0 ||
-        (other.rotatingTimer ?? 0) > 0
-      ) {
+      if (isRiderRotatingOff(other)) {
         continue;
       }
 
@@ -3523,6 +3526,7 @@ export function updateGroupPacelines(
             (o) =>
               o.id !== r.id &&
               !o.hasFinished &&
+              !isRiderRotatingOff(o) &&
               o.distance > r.distance &&
               o.distance - r.distance <= 3.1 &&
               Math.abs((o.laneOffset ?? 0) - (r.laneOffset ?? 0)) < 0.34
@@ -3560,6 +3564,7 @@ export function getActiveTeamPullingDomsInGroup(
       m.teamRole === 'domestique' &&
       !m.hasFinished &&
       !m.isBonked &&
+      !isRiderRotatingOff(m) &&
       (m.targetRole === 'pull' || m.pacelinePhase === 'pulling')
   );
 }
@@ -3836,7 +3841,7 @@ function isSlowOrDroppingPackObstacle(
   hasHealthyFastAhead: boolean
 ): boolean {
   if (
-    candidate.pacelinePhase === 'rotating-off' ||
+    isRiderRotatingOff(candidate) ||
     candidate.targetRole === 'recover' ||
     candidate.isPullOrderRecovering ||
     candidate.isBonked
@@ -4007,10 +4012,13 @@ export function calculateTacticalWattage(
   // Follow Wheel Lock (lead-out, attack-marking, or wheel-surfing across race)
   if (rider.followTargetId && role !== 'attack' && role !== 'follow-attack') {
     const tCandidate = lookup.riderById.get(rider.followTargetId);
-    const followTarget = tCandidate && !tCandidate.hasFinished ? tCandidate : undefined;
+    const followTarget =
+      tCandidate && !tCandidate.hasFinished && !isRiderRotatingOff(tCandidate)
+        ? tCandidate
+        : undefined;
     if (followTarget) {
       const gap = followTarget.distance - rider.distance;
-      // If target dropped more than 80m behind or pulled > 100m ahead, release lock
+      // If target dropped more than 3m behind or pulled > 100m ahead, release lock
       if (gap < -3.0 || gap > 100.0) {
         rider.followTargetId = null;
       } else {
@@ -4089,7 +4097,7 @@ export function calculateTacticalWattage(
   let lastAddedDist = -Infinity;
   for (let i = sameGroupPool.length - 1; i >= 0; i--) {
     const r = sameGroupPool[i];
-    if (r.id !== rider.id && r.distance > rider.distance) {
+    if (r.id !== rider.id && !isRiderRotatingOff(r) && r.distance > rider.distance) {
       if (r.distance < lastAddedDist) needsAheadSort = true;
       lastAddedDist = r.distance;
       ridersAhead.push(r);
@@ -4820,7 +4828,7 @@ export function calculateTacticalWattage(
       const rawTargetRiders = lookup.groupRidersByIdx[targetGroupIdx] ?? [];
       const targetGroupRiders = rawTargetRiders.filter((r) => !r.hasFinished);
       const healthyTargetRiders = targetGroupRiders.filter(
-        (r) => !r.isBonked && r.targetRole !== 'recover' && r.pacelinePhase !== 'rotating-off'
+        (r) => !r.isBonked && r.targetRole !== 'recover' && !isRiderRotatingOff(r)
       );
       const refTargetRiders = healthyTargetRiders.length > 0 ? healthyTargetRiders : targetGroupRiders;
       let tailRider: RiderState | null = null;
@@ -4917,7 +4925,7 @@ export function calculateTacticalWattage(
       // the attacker's wheel/group, then slow down cleanly to tuck into their draft once caught.
       const targetId = rider.attackReactionTargetId || rider.followTargetId;
       let targetAttacker = targetId ? lookup.riderById.get(targetId) : undefined;
-      if (!targetAttacker || targetAttacker.hasFinished) {
+      if (!targetAttacker || targetAttacker.hasFinished || isRiderRotatingOff(targetAttacker)) {
         targetAttacker =
           ridersAhead.find(
             (r) =>
@@ -5340,7 +5348,7 @@ export function updateTacticalLanes(
         rider.laneOffset <= -0.35 || (rider.pacelineLaneTarget ?? 0) <= -0.35;
 
       const shouldHoldPassOrStartPass = localPeers.some((other) => {
-        if (other.pacelinePhase === 'rotating-off') return false;
+        if (isRiderRotatingOff(other)) return false;
         // Consider riders occupying the main / drafting corridor (outside the passing lanes)
         if (other.laneOffset <= -0.35 || other.laneOffset >= 0.45) return false;
 
@@ -5403,7 +5411,7 @@ export function updateTacticalLanes(
           const blockedInLane = localPeers.some(
             (o) =>
               o.id !== targetPullingDom.id &&
-              o.pacelinePhase !== 'rotating-off' &&
+              !isRiderRotatingOff(o) &&
               o.distance > rider.distance + 0.2 &&
               o.distance < targetPullingDom.distance - 0.35 &&
               Math.abs((o.laneOffset ?? 0) - (rider.laneOffset ?? 0)) < 0.28
@@ -5468,7 +5476,7 @@ export function updateTacticalLanes(
         const closingAhead = localPeers
           .filter(
             (o) =>
-              o.pacelinePhase !== 'rotating-off' &&
+              !isRiderRotatingOff(o) &&
               o.distance > rider.distance + 0.25 &&
               o.distance - rider.distance <= 4.60 &&
               Math.abs((o.laneOffset ?? 0) - (rider.laneOffset ?? 0)) < 0.22
@@ -5574,6 +5582,7 @@ export function updateTacticalLanes(
             Math.abs(desiredLane) >= 0.18 &&
             localPeers.some(
               (o) =>
+                !isRiderRotatingOff(o) &&
                 o.distance > rider.distance &&
                 o.distance - rider.distance <= 2.65 &&
                 Math.abs(o.laneOffset ?? 0) < 0.21
@@ -5619,7 +5628,7 @@ export function applyPacelineCollisionAutoBrake(
     // Bypassed if pulling, attacking/chasing, rotating-off, or actively steering in outer pass/drop channel
     if (
       rider.pacelinePhase === 'pulling' ||
-      rider.pacelinePhase === 'rotating-off' ||
+      isRiderRotatingOff(rider) ||
       rider.targetRole === 'attack' ||
       rider.targetRole === 'bridge' ||
       rider.targetRole === 'follow-attack' ||
@@ -5635,7 +5644,7 @@ export function applyPacelineCollisionAutoBrake(
 
     for (let j = 0; j < i; j++) {
       const ahead = sorted[j];
-      if (ahead.hasFinished) continue;
+      if (ahead.hasFinished || isRiderRotatingOff(ahead)) continue;
       const gap = ahead.distance - rider.distance;
       if (gap > 0 && gap < minGap) {
         const laneDiff = Math.abs((rider.laneOffset ?? 0) - (ahead.laneOffset ?? 0));

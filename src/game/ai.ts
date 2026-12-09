@@ -18,6 +18,7 @@ import {
   calculateTacticalWattage,
   calculateRegulatedPullWattage,
   getActiveTeamPullingDomsInGroup,
+  isRiderRotatingOff,
   isTeamPelotonGroup,
   isTopTenRatedInField,
   isLowThreatEarlyBreakawayGroup,
@@ -1650,7 +1651,13 @@ export function updateAiRiderDecisions(
         const z1Watts = Math.round(rider.criticalPower * GROUP_RIDE_REGROUP_FRONT_Z1_RATIO);
         const frontRiders = lookup.groupRidersByIdx[0] ?? [];
         const aheadInFront = frontRiders
-          .filter((r) => !r.hasFinished && r.id !== rider.id && r.distance > rider.distance)
+          .filter(
+            (r) =>
+              !r.hasFinished &&
+              !isRiderRotatingOff(r) &&
+              r.id !== rider.id &&
+              r.distance > rider.distance
+          )
           .sort((a, b) => a.distance - b.distance)[0];
         let waitWatts = z1Watts;
         if (aheadInFront && aheadInFront.distance - rider.distance <= 4.5) {
@@ -2739,6 +2746,7 @@ function computeAiDecision(
       !targetAttacker ||
       targetAttacker.hasFinished ||
       targetAttacker.isBonked ||
+      isRiderRotatingOff(targetAttacker) ||
       targetAttacker.targetRole === 'recover' ||
       targetGapMeters <= 3.6 ||
       (myGroup !== undefined &&

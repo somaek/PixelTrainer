@@ -247,7 +247,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
   return (
     <div
       data-testid="elevation-profile-container"
-      className="bg-slate-950/48 backdrop-blur-[3px] border border-white/10 rounded-lg p-1 text-slate-100 flex flex-col h-full overflow-hidden shadow-lg"
+      className="bg-slate-950/58 border border-white/10 rounded-lg p-1 text-slate-100 flex flex-col h-full overflow-hidden shadow-lg"
     >
       {/* Simplified Click-to-Zoom SVG Elevation Chart */}
       <div
@@ -707,7 +707,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
         {/* Compact Zoom / Gradient & Surface Key Corner Overlay */}
         <div
           data-testid="elevation-zoom-indicator"
-          className="absolute top-1 left-1 bg-slate-950/65 backdrop-blur-[2px] text-slate-200 text-[10px] font-mono px-1.5 py-0.5 border border-white/15 rounded pointer-events-none flex items-center gap-1.5 tabular-nums"
+          className="absolute top-1 left-1 bg-slate-950/72 text-slate-200 text-[10px] font-mono px-1.5 py-0.5 border border-white/15 rounded pointer-events-none flex items-center gap-1.5 tabular-nums"
         >
           {isZoomed ? (
             <>
@@ -792,7 +792,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
 
         {/* Hover Readout Tooltip */}
         {hoverData && (
-          <div className="absolute top-1 right-1 bg-slate-950/65 backdrop-blur-[2px] text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-white/15 rounded pointer-events-none shadow-sm tabular-nums">
+          <div className="absolute top-1 right-1 bg-slate-950/72 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-white/15 rounded pointer-events-none shadow-sm tabular-nums">
             <span className="text-[#00E5FF]">{hoverData.km.toFixed(1)}km</span> · <span>{hoverData.ele}m</span> ·{' '}
             <span className={hoverData.grade > 5 ? 'text-red-400 font-bold' : hoverData.grade < 0 ? 'text-sky-400' : 'text-emerald-400'}>
               {hoverData.grade > 0 ? `+${hoverData.grade}` : hoverData.grade}%

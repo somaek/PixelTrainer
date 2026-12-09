@@ -43,6 +43,7 @@ import {
 } from './roster.ts';
 import { PRO_ROSTER } from './rosterData.ts';
 import { assignUciBibNumbers, hasValidUciBibNumbers } from './uciBibs.ts';
+import { resolveRiderSkinToneForRender } from './riderSkinTones.ts';
 import {
   parseGpx,
   precomputeGpxTrackPoints,
@@ -1030,7 +1031,12 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
       jerseyColor: r.jerseyColor,
       accentColor: r.accentColor,
       helmetColor: r.helmetColor,
-      skinTone: r.skinTone,
+      skinTone: resolveRiderSkinToneForRender({
+        id: matchedPro?.id || r.id,
+        name: r.name,
+        nationality: r.nationality,
+        skinTone: r.skinTone,
+      }),
       weightKg: r.weightKg,
       bikeWeightKg: r.bikeWeightKg,
       criticalPower: r.criticalPower,
@@ -1236,7 +1242,12 @@ export function instantiateStagePelotonFromRoster(
       jerseyColor: def.jerseyColor,
       accentColor: def.accentColor,
       helmetColor: def.helmetColor,
-      skinTone: def.skinTone,
+      skinTone: resolveRiderSkinToneForRender({
+        id: def.proId || def.id,
+        name: def.name,
+        nationality: def.nationality,
+        skinTone: def.skinTone,
+      }),
       weightKg: def.weightKg,
       bikeWeightKg: def.bikeWeightKg,
       criticalPower: def.criticalPower,
@@ -1936,7 +1947,12 @@ export function restoreMidStageRiders(
       jerseyColor: def.jerseyColor,
       accentColor: def.accentColor,
       helmetColor: def.helmetColor,
-      skinTone: def.skinTone,
+      skinTone: resolveRiderSkinToneForRender({
+        id: def.proId || def.id,
+        name: def.name,
+        nationality: def.nationality,
+        skinTone: def.skinTone,
+      }),
       weightKg: def.weightKg,
       bikeWeightKg: def.bikeWeightKg,
       criticalPower: def.criticalPower,

@@ -22,6 +22,8 @@ import {
   MAX_PELOTON_INSTANCES,
   PELOTON_LANE_OFFSET_TO_METERS,
   PelotonRenderer3D,
+  type PelotonCameraCullingInfo3D,
+  type PelotonUpdateTimings3D,
 } from './pelotonRenderer3d.ts';
 import {
   evalSingleRiderWake3D,
@@ -105,6 +107,24 @@ export interface Render3DFrameState {
   isPaused?: boolean;
   isNeutralized?: boolean;
   paceCar?: NeutralPaceCarState | null;
+}
+
+export interface Scene3DProfilerSnapshot {
+  fps: number;
+  avgFrameMs: number;
+  p95FrameMs: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  packMs: number;
+  pelotonMs: number;
+  clutterMs: number;
+  terrainMs: number;
+  webglRenderMs: number;
+  hud2dMs: number;
+  stylePreset: Render3DStylePreset;
+  cameraMode: CameraMode3D;
 }
 
 const N64_RENDER_SCALE = 0.55;
@@ -326,6 +346,36 @@ export class ThreeSceneRenderer {
   private readonly tmpDraftBasis = new THREE.Matrix4();
   private readonly tmpDraftMat = new THREE.Matrix4();
 
+  // Zero-GC camera forward scratch + LOD culling struct + optional Shift+F performance profiler
+  private readonly tmpCamFwd = new THREE.Vector3(0, 0, -1);
+  private readonly pelotonCamInfo: PelotonCameraCullingInfo3D = {
+    posX: 0,
+    posY: 0,
+    posZ: 0,
+    fwdX: 0,
+    fwdY: 0,
+    fwdZ: -1,
+    mode: 'chase',
+    active: false,
+  };
+  private readonly pelotonTimings: PelotonUpdateTimings3D = { packMs: 0, pelotonMs: 0 };
+  private profilerEnabled = false;
+  private readonly profFrameRing = new Float32Array(60);
+  private readonly profFrameSortBuf = new Float32Array(60);
+  private profRingIdx = 0;
+  private profRingCount = 0;
+  private profLastFrameTimestampMs = 0;
+  private profPackMs = 0;
+  private profPelotonMs = 0;
+  private profClutterMs = 0;
+  private profTerrainMs = 0;
+  private profWebglMs = 0;
+  private profHud2dMs = 0;
+  private profCalls = 0;
+  private profTriangles = 0;
+  private profGeometries = 0;
+  private profTextures = 0;
+
   constructor() {
     this.scene = new THREE.Scene();
     this.scene.background = this.backgroundColor;
@@ -428,6 +478,7 @@ export class ThreeSceneRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.10 : 1.05;
+    this.renderer.shadowMap.enabled = false;
 
     this.contextLostHandler = (event: Event) => {
       event.preventDefault();
@@ -518,6 +569,77 @@ export class ThreeSceneRenderer {
     this.draftVisualizerEnabled = next;
     this.draftConeMesh.visible = this.hudVisible && next && this.draftConeMesh.count > 0;
     this.refreshCameraPreviewIfPaused();
+  }
+
+  public isProfilerEnabled(): boolean {
+    return this.profilerEnabled;
+  }
+
+  public setProfilerEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.profilerEnabled === next) return;
+    this.profilerEnabled = next;
+    this.profRingIdx = 0;
+    this.profRingCount = 0;
+    this.profLastFrameTimestampMs = 0;
+    this.profPackMs = 0;
+    this.profPelotonMs = 0;
+    this.profClutterMs = 0;
+    this.profTerrainMs = 0;
+    this.profWebglMs = 0;
+    this.profHud2dMs = 0;
+    this.profCalls = 0;
+    this.profTriangles = 0;
+    this.profGeometries = 0;
+    this.profTextures = 0;
+  }
+
+  public getProfilerSnapshot(): Scene3DProfilerSnapshot | null {
+    if (!this.profilerEnabled) return null;
+
+    const n = this.profRingCount;
+    let avgFrameMs = 0;
+    let p95FrameMs = 0;
+    if (n > 0) {
+      let sum = 0;
+      for (let i = 0; i < n; i++) {
+        const v = this.profFrameRing[i];
+        sum += v;
+        this.profFrameSortBuf[i] = v;
+      }
+      avgFrameMs = sum / n;
+      // Insertion sort on tiny <=60 element scratch Float32Array (zero heap allocations)
+      for (let i = 1; i < n; i++) {
+        const key = this.profFrameSortBuf[i];
+        let j = i - 1;
+        while (j >= 0 && this.profFrameSortBuf[j] > key) {
+          this.profFrameSortBuf[j + 1] = this.profFrameSortBuf[j];
+          j--;
+        }
+        this.profFrameSortBuf[j + 1] = key;
+      }
+      const p95Idx = Math.min(n - 1, Math.floor((n - 1) * 0.95));
+      p95FrameMs = this.profFrameSortBuf[p95Idx];
+    }
+
+    const fps = avgFrameMs > 0.01 ? 1000 / avgFrameMs : 0;
+    return {
+      fps,
+      avgFrameMs,
+      p95FrameMs,
+      drawCalls: this.profCalls,
+      triangles: this.profTriangles,
+      geometries: this.profGeometries,
+      textures: this.profTextures,
+      packMs: this.profPackMs,
+      pelotonMs: this.profPelotonMs,
+      clutterMs: this.profClutterMs,
+      terrainMs: this.profTerrainMs,
+      webglRenderMs: this.profWebglMs,
+      hud2dMs: this.profHud2dMs,
+      stylePreset: this.stylePreset,
+      cameraMode: this.cameraRig.getEffectiveMode(),
+    };
   }
 
   public setCameraMode(mode: CameraMode3D): CameraCycleResult3D {
@@ -716,7 +838,13 @@ export class ThreeSceneRenderer {
         this.scene.add(this.terrain.root);
         this.terrainReady = true;
         if (this.cameraRig.isInitialized()) {
-          this.terrain.updateVisibility(this.camera.position);
+          this.camera.getWorldDirection(this.tmpCamFwd);
+          this.terrain.updateVisibility(
+            this.camera.position,
+            this.tmpCamFwd.x,
+            this.tmpCamFwd.z,
+            this.fog.far
+          );
         }
 
         // Remove temporary flat fallback ground plane once 3D terrain is live
@@ -809,7 +937,13 @@ export class ThreeSceneRenderer {
         }
 
         if (this.cameraRig.isInitialized()) {
-          this.terrain.updateVisibility(this.camera.position);
+          this.camera.getWorldDirection(this.tmpCamFwd);
+          this.terrain.updateVisibility(
+            this.camera.position,
+            this.tmpCamFwd.x,
+            this.tmpCamFwd.z,
+            this.fog.far
+          );
           this.renderer?.render(this.scene, this.camera);
         }
       })
@@ -1000,6 +1134,43 @@ export class ThreeSceneRenderer {
       this.raceClockSec += simVisualDt;
     }
 
+    const profOn = this.profilerEnabled;
+    if (profOn) {
+      const frameNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (this.profLastFrameTimestampMs > 0) {
+        const frameDeltaMs = frameNowMs - this.profLastFrameTimestampMs;
+        if (frameDeltaMs > 0.25 && frameDeltaMs < 500) {
+          this.profFrameRing[this.profRingIdx] = frameDeltaMs;
+          this.profRingIdx = (this.profRingIdx + 1) % this.profFrameRing.length;
+          if (this.profRingCount < this.profFrameRing.length) {
+            this.profRingCount++;
+          }
+        }
+      }
+      this.profLastFrameTimestampMs = frameNowMs;
+    }
+
+    // Populate zero-GC camera culling info from active camera state for distance LOD & behind-camera skipping
+    const camCull = this.pelotonCamInfo;
+    if (this.cameraRig.isInitialized()) {
+      this.camera.getWorldDirection(this.tmpCamFwd);
+      camCull.posX = this.camera.position.x;
+      camCull.posY = this.camera.position.y;
+      camCull.posZ = this.camera.position.z;
+      camCull.fwdX = this.tmpCamFwd.x;
+      camCull.fwdY = this.tmpCamFwd.y;
+      camCull.fwdZ = this.tmpCamFwd.z;
+      camCull.mode =
+        effectiveCamMode === 'helicopter'
+          ? 'helicopter'
+          : effectiveCamMode === 'first-person'
+          ? 'first-person'
+          : 'chase';
+      camCull.active = true;
+    } else {
+      camCull.active = false;
+    }
+
     // Update rider visual kinematics first so cameras track synchronized positions & posture
     this.pelotonRenderer.update(
       riders,
@@ -1011,7 +1182,9 @@ export class ThreeSceneRenderer {
       this.courseSpline.totalDistanceM,
       this.bannerDistsM,
       this.syncedRiderDists,
-      this.activeCourse
+      this.activeCourse,
+      camCull,
+      profOn ? this.pelotonTimings : null
     );
     this.paceCarRenderer.update(
       frameState.paceCar ?? null,
@@ -1021,6 +1194,7 @@ export class ThreeSceneRenderer {
       syncedPaceCarDist
     );
     this.updateCamera(frameState, activeRider, simVisualDt);
+    this.camera.getWorldDirection(this.tmpCamFwd);
     this.updateDraftVisualizer(riders, hideRiderId);
     const camDistM = this.cameraRig.getSmoothedDistM();
     const safeAtmoDt = simVisualDt > 0 ? simVisualDt : 0.001;
@@ -1040,22 +1214,69 @@ export class ThreeSceneRenderer {
       this.sunLight.color
     );
 
-    if (this.terrain && this.terrainReady) {
-      this.terrain.updateVisibility(this.camera.position);
-    }
-    if (this.scenery) {
-      this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
-    }
-    if (this.roadsideClutter) {
-      this.roadsideClutter.update(camDistM);
-    }
+    if (profOn) {
+      const tTerrain0 = performance.now();
+      if (this.terrain && this.terrainReady) {
+        this.terrain.updateVisibility(
+          this.camera.position,
+          this.tmpCamFwd.x,
+          this.tmpCamFwd.z,
+          this.fog.far
+        );
+      }
+      const tClutter0 = performance.now();
+      if (this.scenery) {
+        this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
+      }
+      if (this.roadsideClutter) {
+        this.roadsideClutter.update(camDistM);
+      }
+      const tWebgl0 = performance.now();
+      this.renderer.render(this.scene, this.camera);
+      const tHud0 = performance.now();
 
-    this.renderer.render(this.scene, this.camera);
+      // Track active player for arch distance callouts without allocating closures/arrays
+      this.lastSelectedRiderId = selectedId;
+      this.lastPlayerState = playerRider || (riders.length > 0 ? riders[0] : null);
+      this.renderOverlayHud();
+      const tEnd = performance.now();
 
-    // Track active player for arch distance callouts without allocating closures/arrays
-    this.lastSelectedRiderId = selectedId;
-    this.lastPlayerState = playerRider || (riders.length > 0 ? riders[0] : null);
-    this.renderOverlayHud();
+      const alpha = this.profRingCount <= 2 ? 1.0 : 0.18;
+      this.profPackMs += (this.pelotonTimings.packMs - this.profPackMs) * alpha;
+      this.profPelotonMs += (this.pelotonTimings.pelotonMs - this.profPelotonMs) * alpha;
+      this.profTerrainMs += (tClutter0 - tTerrain0 - this.profTerrainMs) * alpha;
+      this.profClutterMs += (tWebgl0 - tClutter0 - this.profClutterMs) * alpha;
+      this.profWebglMs += (tHud0 - tWebgl0 - this.profWebglMs) * alpha;
+      this.profHud2dMs += (tEnd - tHud0 - this.profHud2dMs) * alpha;
+
+      const info = this.renderer.info;
+      this.profCalls = info.render.calls;
+      this.profTriangles = info.render.triangles;
+      this.profGeometries = info.memory.geometries;
+      this.profTextures = info.memory.textures;
+    } else {
+      if (this.terrain && this.terrainReady) {
+        this.terrain.updateVisibility(
+          this.camera.position,
+          this.tmpCamFwd.x,
+          this.tmpCamFwd.z,
+          this.fog.far
+        );
+      }
+      if (this.scenery) {
+        this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
+      }
+      if (this.roadsideClutter) {
+        this.roadsideClutter.update(camDistM);
+      }
+
+      this.renderer.render(this.scene, this.camera);
+
+      // Track active player for arch distance callouts without allocating closures/arrays
+      this.lastSelectedRiderId = selectedId;
+      this.lastPlayerState = playerRider || (riders.length > 0 ? riders[0] : null);
+      this.renderOverlayHud();
+    }
   }
 
   private refreshCameraPreviewIfPaused(): void {
@@ -1348,11 +1569,12 @@ export class ThreeSceneRenderer {
   }
 
   private applyResolution(): void {
-    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    const isN64 = this.stylePreset === 'n64';
+    const maxDpr = isN64 ? 1.0 : 1.5;
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, maxDpr) : 1;
     this.overlayHud.resize(this.cssWidth, this.cssHeight, dpr);
 
     if (!this.renderer) return;
-    const isN64 = this.stylePreset === 'n64';
 
     if (isN64) {
       this.renderer.setPixelRatio(1);

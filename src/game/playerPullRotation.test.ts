@@ -12,7 +12,13 @@ import {
 } from './playerPullRotation.ts';
 import { DomestiqueDsOrder } from './domestiqueOrders.ts';
 import { getLeadOutTrainRiders } from './ai.ts';
-import { updateGroupPacelines, updateTacticalLanes } from './drafting.ts';
+import {
+  applyPacelineCollisionAutoBrake,
+  calculateTacticalWattage,
+  getActiveTeamPullingDomsInGroup,
+  updateGroupPacelines,
+  updateTacticalLanes,
+} from './drafting.ts';
 import { PelotonGroup, RiderState, UserPowerProfile } from './types.ts';
 
 const TEST_PROFILE: UserPowerProfile = {
@@ -1068,6 +1074,147 @@ test('Working player rotating off in a mixed small group auto-slots behind the l
   assert.equal(player.recentSpeech, 'Slotted behind rotation!');
   assert.ok(player.speed >= worker3.speed, 'Non-trainer player speed matches target wheel on slot-in');
 });
+
+test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotating-off rider', () => {
+  // 1. Protected team leader does NOT treat a rotating-off pulling domestique as an active pulling dom
+  const rotDom = makeRider({
+    id: 'rot-dom',
+    team: 'Team A',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    targetRole: 'pull',
+    pacelinePhase: 'rotating-off',
+    rotatingTimer: 1.2,
+    distance: 5004.0,
+    speed: 10.2,
+    power: 160,
+    laneOffset: 0.65,
+  });
+  rotDom.pacelineLaneTarget = 0.70;
+  const activeDom = makeRider({
+    id: 'active-dom',
+    team: 'Team A',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    distance: 5006.5,
+    speed: 11.8,
+    power: 350,
+    laneOffset: 0.0,
+  });
+  const leader = makeRider({
+    id: 'team-leader-no-rot-follow',
+    team: 'Team A',
+    raceMode: 'team',
+    teamRole: 'leader',
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    distance: 5002.0,
+    speed: 11.8,
+    power: 260,
+    laneOffset: 0.0,
+  });
+  const teamGroup = makeGroup([activeDom, rotDom, leader], 'g-dom-rot');
+  const activeDoms = getActiveTeamPullingDomsInGroup(leader, [activeDom, rotDom, leader]);
+  assert.deepEqual(
+    activeDoms.map((d) => d.id),
+    [activeDom.id],
+    'Rotating-off domestique must be excluded from active pulling domestiques'
+  );
+  updateTacticalLanes([activeDom, rotDom, leader], [teamGroup]);
+  assert.ok(
+    Math.abs(leader.pacelineLaneTarget ?? 0) < 0.25,
+    `Team leader must stay on working line instead of following rotating-off domestique lane (got ${leader.pacelineLaneTarget})`
+  );
+
+  // 2. Follower with followTargetId releases lock immediately when target begins rotating off
+  const followed = makeRider({
+    id: 'followed-rot',
+    team: 'Team B',
+    distance: 5004.1,
+    speed: 10.3,
+    power: 150,
+    laneOffset: 0.60,
+    pacelinePhase: 'rotating-off',
+    playerRotateOffTimer: 3.5,
+  });
+  const marker = makeRider({
+    id: 'marker-follower',
+    team: 'Team C',
+    distance: 5002.0,
+    speed: 11.8,
+    power: 270,
+    laneOffset: 0.0,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+  });
+  marker.followTargetId = followed.id;
+  const followGroup = makeGroup([followed, marker], 'g-follow-rot');
+  const followEval = calculateTacticalWattage(marker, 'draft', [followed, marker], [followGroup]);
+  assert.equal(marker.followTargetId, null, 'followTargetId must clear when target starts rotating off');
+  assert.notEqual(
+    followEval.tetheredRiderName,
+    followed.name,
+    'Follower must not tether to a rotating-off rider'
+  );
+
+  // 3. 2nd-wheel puller does not match the slower drop-back speed of a rotating-off leader ahead
+  const pullerNext = makeRider({
+    id: 'puller-next',
+    team: 'Team D',
+    distance: 5002.0,
+    speed: 11.8,
+    power: 320,
+    laneOffset: 0.0,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const pullGroup = makeGroup([followed, pullerNext], 'g-pull-rot');
+  const pullEval = calculateTacticalWattage(pullerNext, 'pull', [followed, pullerNext], [pullGroup]);
+  assert.notEqual(
+    pullEval.tetheredRiderName,
+    followed.name,
+    'Next puller must not tether to rotating-off rider ahead'
+  );
+  assert.ok(
+    pullEval.calculatedWatts >= pullerNext.criticalPower * 0.75,
+    `Next puller should roll through at front pace instead of braking behind rotating-off rider (got ${pullEval.calculatedWatts}W)`
+  );
+
+  // 4. applyPacelineCollisionAutoBrake does not brake or cut power behind a rotating-off rider peeling off
+  const peelingLeader = makeRider({
+    id: 'peeling-leader',
+    distance: 5003.6,
+    speed: 10.1,
+    power: 140,
+    laneOffset: 0.08, // still inside 0.21 rail during initial peel-off frames
+    pacelinePhase: 'rotating-off',
+    rotatingTimer: 0.2,
+  });
+  const passingFollower = makeRider({
+    id: 'passing-follower',
+    distance: 5002.0,
+    speed: 11.8,
+    power: 310,
+    laneOffset: 0.0,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+  });
+  passingFollower.controlMode = 'tactical';
+  applyPacelineCollisionAutoBrake([peelingLeader, passingFollower], 1 / 30);
+  assert.equal(
+    passingFollower.speed,
+    11.8,
+    'Collision auto-brake must not slow down a rider rolling past a rotating-off rider'
+  );
+  assert.equal(
+    passingFollower.power,
+    310,
+    'Collision auto-brake must not cut power behind a rotating-off rider'
+  );
+});
+
 
 
 

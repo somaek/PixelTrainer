@@ -234,10 +234,58 @@ function parseHexColor(hex: string): [number, number, number] {
 }
 
 function createCanvas(width: number, height: number): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  return canvas;
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+  const noop = () => {};
+  return {
+    width,
+    height,
+    getContext: () => ({
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: '',
+      textBaseline: '',
+      createImageData: (w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      }),
+      putImageData: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      clearRect: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      closePath: noop,
+      fill: noop,
+      stroke: noop,
+      fillText: noop,
+      strokeText: noop,
+      measureText: () => ({ width: 0 }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      save: noop,
+      restore: noop,
+      translate: noop,
+      rotate: noop,
+      scale: noop,
+    }),
+  } as unknown as HTMLCanvasElement;
 }
 
 function finalizeTileTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
@@ -916,6 +964,21 @@ function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRout
       }
     }
   }
+  // Also pin self-overlap transitions, crossing spans, and turnaround bulb bounds
+  for (let i = 1; i < spline.sampleCount; i++) {
+    const prevCan = spline.isSampleCanonical(i - 1);
+    const currCan = spline.isSampleCanonical(i);
+    const prevOv = spline.getSampleOverlapType(i - 1);
+    const currOv = spline.getSampleOverlapType(i);
+    if (prevCan !== currCan || prevOv !== currOv) {
+      rawPins.push(spline.getSampleDistance(i));
+    }
+  }
+  for (let b = 0; b < spline.turnaroundBulbs.length; b++) {
+    const bd = spline.turnaroundBulbs[b].distM;
+    rawPins.push(bd - 28, bd, bd + 28);
+  }
+
   rawPins.sort((a, b) => a - b);
 
   const pins: number[] = [];
@@ -939,7 +1002,17 @@ function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRout
       maxAbsCurv = Math.max(maxAbsCurv, Math.abs(spline.sampleCurvature(d - 8)));
     }
 
-    const step = maxAbsCurv > 0.001 ? 2.0 : 6.0;
+    let nearBulbOrCrossing = spline.isNearCrossingAtDistance(d, 20.0);
+    if (!nearBulbOrCrossing) {
+      for (let b = 0; b < spline.turnaroundBulbs.length; b++) {
+        if (Math.abs(d - spline.turnaroundBulbs[b].distM) <= 35.0) {
+          nearBulbOrCrossing = true;
+          break;
+        }
+      }
+    }
+
+    const step = maxAbsCurv > 0.001 || nearBulbOrCrossing ? 2.0 : 6.0;
     let nextD = Math.min(maxD, d + step);
 
     while (pinIdx < pins.length && pins[pinIdx] <= d + 0.15) {
@@ -967,6 +1040,26 @@ function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRout
   }
 
   return Float64Array.from(dists);
+}
+
+/**
+ * Returns true if segment `segIdx` (`dists[segIdx] .. dists[segIdx + 1]`) lies strictly inside
+ * a secondary `'same-dir'` or `'opposite-dir'` shared-road span (`isCanonicalPass === false`
+ * with full canonical snap), leaving 1-2 boundary segments intact so there are zero hairline gaps.
+ */
+function shouldSkipSecondarySegment(
+  spline: CourseSpline3D,
+  dists: Float64Array,
+  segIdx: number
+): boolean {
+  const n = dists.length;
+  if (segIdx < 2 || segIdx + 2 >= n) return false;
+  return (
+    spline.isFullySnappedSecondaryAtDistance(dists[segIdx - 1]) &&
+    spline.isFullySnappedSecondaryAtDistance(dists[segIdx]) &&
+    spline.isFullySnappedSecondaryAtDistance(dists[segIdx + 1]) &&
+    spline.isFullySnappedSecondaryAtDistance(dists[segIdx + 2])
+  );
 }
 
 const ROAD_CROSS_U: readonly number[] = [0.0, 0.25, 0.5, 0.75, 1.0];
@@ -1001,7 +1094,8 @@ function buildRoadRibbonGeometry(
 
     const halfW = profile.halfWidthM;
     const crownH = profile.crownHeightM;
-    const baseSurfaceY = frame.position.y + ROAD_SURFACE_ELEV_M;
+    const crossingLift = spline.getCrossingSecondaryLiftAtDistance(distM);
+    const baseSurfaceY = frame.position.y + ROAD_SURFACE_ELEV_M + crossingLift;
     const vCoord = distM / ROAD_TILE_LENGTH_METERS;
 
     for (let k = 0; k < vertsPerRow; k++) {
@@ -1022,19 +1116,31 @@ function buildRoadRibbonGeometry(
   }
 
   const segCount = Math.max(0, n - 1);
-  const indices = new Uint32Array(segCount * indicesPerSeg);
+  const maxIndices = new Uint32Array(segCount * indicesPerSeg);
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 
-  let runStartIdx = 0;
+  let groupStartOut = 0;
   let runSurface =
     segCount > 0 ? resolveSurfaceIndex(0.5 * (dists[0] + dists[1]), course) : 0;
 
   let out = 0;
   for (let i = 0; i < segCount; i++) {
+    if (shouldSkipSecondarySegment(spline, dists, i)) {
+      continue;
+    }
+
     const midDist = 0.5 * (dists[i] + dists[i + 1]);
     const surface = resolveSurfaceIndex(midDist, course);
+
+    if (surface !== runSurface) {
+      if (out > groupStartOut) {
+        geom.addGroup(groupStartOut, out - groupStartOut, runSurface);
+      }
+      groupStartOut = out;
+      runSurface = surface;
+    }
 
     const row0 = i * vertsPerRow;
     const row1 = (i + 1) * vertsPerRow;
@@ -1044,33 +1150,20 @@ function buildRoadRibbonGeometry(
       const a1 = row1 + q;
       const b1 = a1 + 1;
       // Counter-clockwise upward-facing triangles
-      indices[out++] = a0;
-      indices[out++] = b0;
-      indices[out++] = b1;
-      indices[out++] = a0;
-      indices[out++] = b1;
-      indices[out++] = a1;
-    }
-
-    if (surface !== runSurface) {
-      geom.addGroup(
-        runStartIdx * indicesPerSeg,
-        (i - runStartIdx) * indicesPerSeg,
-        runSurface
-      );
-      runStartIdx = i;
-      runSurface = surface;
+      maxIndices[out++] = a0;
+      maxIndices[out++] = b0;
+      maxIndices[out++] = b1;
+      maxIndices[out++] = a0;
+      maxIndices[out++] = b1;
+      maxIndices[out++] = a1;
     }
   }
-  if (segCount > 0) {
-    geom.addGroup(
-      runStartIdx * indicesPerSeg,
-      (segCount - runStartIdx) * indicesPerSeg,
-      runSurface
-    );
+  if (out > groupStartOut) {
+    geom.addGroup(groupStartOut, out - groupStartOut, runSurface);
   }
 
-  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
+  geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
   geom.computeVertexNormals();
   geom.computeBoundingSphere();
   return geom;
@@ -1184,7 +1277,7 @@ function buildVergeAndEmbankmentGeometry(
 
   const segCount = Math.max(0, n - 1);
   // 4 quads per segment (2 left, 2 right) => 4 * 6 = 24 indices per segment
-  const indices = new Uint32Array(segCount * 24);
+  const maxIndices = new Uint32Array(segCount * 24);
   const quadPairs: ReadonlyArray<[number, number]> = [
     [0, 1],
     [1, 2],
@@ -1194,6 +1287,15 @@ function buildVergeAndEmbankmentGeometry(
 
   let out = 0;
   for (let i = 0; i < segCount; i++) {
+    if (shouldSkipSecondarySegment(spline, dists, i)) {
+      continue;
+    }
+    const midDist = 0.5 * (dists[i] + dists[i + 1]);
+    // Suppress +-16m grassy verge apron within 12m of any 'crossing' sample so neither road's verge buries the other's asphalt
+    if (spline.isNearCrossingAtDistance(midDist, 12.0)) {
+      continue;
+    }
+
     const row0 = i * vertsPerRow;
     const row1 = (i + 1) * vertsPerRow;
     for (let q = 0; q < quadPairs.length; q++) {
@@ -1202,20 +1304,21 @@ function buildVergeAndEmbankmentGeometry(
       const b0 = row0 + bOff;
       const a1 = row1 + aOff;
       const b1 = row1 + bOff;
-      indices[out++] = a0;
-      indices[out++] = b0;
-      indices[out++] = b1;
-      indices[out++] = a0;
-      indices[out++] = b1;
-      indices[out++] = a1;
+      maxIndices[out++] = a0;
+      maxIndices[out++] = b0;
+      maxIndices[out++] = b1;
+      maxIndices[out++] = a0;
+      maxIndices[out++] = b1;
+      maxIndices[out++] = a1;
     }
   }
 
+  const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
   geom.computeVertexNormals();
   geom.computeBoundingSphere();
   return geom;
@@ -1562,6 +1665,86 @@ function buildClimbChalkMesh(
 }
 
 /**
+ * Builds circular paved turnaround pads (`radius = radiusM + 4.5m`) flush with the road
+ * surface for each 180° turnaround bulb on the course.
+ */
+function buildTurnaroundPadsGroup(
+  spline: CourseSpline3D,
+  course: CourseRoute,
+  tarmacTex: THREE.Texture,
+  cobblesTex: THREE.Texture,
+  sterratoTex: THREE.Texture,
+  geometriesToDispose: THREE.BufferGeometry[],
+  materialsToDispose: THREE.Material[]
+): THREE.Group | null {
+  if (spline.turnaroundBulbs.length === 0) return null;
+
+  const group = new THREE.Group();
+  group.name = 'road-turnaround-pads';
+
+  const padTarmacMat = new THREE.MeshLambertMaterial({
+    map: tarmacTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const padCobblesMat = new THREE.MeshLambertMaterial({
+    map: cobblesTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const padSterratoMat = new THREE.MeshLambertMaterial({
+    map: sterratoTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  materialsToDispose.push(padTarmacMat, padCobblesMat, padSterratoMat);
+  const padMats = [padTarmacMat, padCobblesMat, padSterratoMat];
+
+  const frame = createRoadFrame3D();
+  for (let i = 0; i < spline.turnaroundBulbs.length; i++) {
+    const bulb = spline.turnaroundBulbs[i];
+    const padRadius = bulb.radiusM + 4.5;
+    const segments = 32;
+
+    const discGeom = new THREE.CircleGeometry(padRadius, segments);
+    discGeom.rotateX(-Math.PI / 2);
+
+    // Map UVs into the unstriped asphalt interior band [0.15 .. 0.41] so road edge/center stripes
+    // from the ribbon texture do not cut across the circular turnaround pad.
+    const posAttr = discGeom.getAttribute('position') as THREE.BufferAttribute;
+    const uvAttr = discGeom.getAttribute('uv') as THREE.BufferAttribute;
+    for (let v = 0; v < posAttr.count; v++) {
+      const lx = posAttr.getX(v);
+      const lz = posAttr.getZ(v);
+      const uNorm = 0.5 + (lx / (padRadius * 2)) * 0.95;
+      const uMapped = 0.15 + Math.max(0, Math.min(1, uNorm)) * 0.26;
+      const vMapped = lz / ROAD_TILE_LENGTH_METERS;
+      uvAttr.setXY(v, uMapped, vMapped);
+    }
+    uvAttr.needsUpdate = true;
+    discGeom.computeVertexNormals();
+    geometriesToDispose.push(discGeom);
+
+    spline.sampleRoadFrame(bulb.distM, 0, frame);
+    const surfIdx = resolveSurfaceIndex(bulb.distM, course);
+    const padMesh = new THREE.Mesh(discGeom, padMats[surfIdx] ?? padTarmacMat);
+    padMesh.name = `road-turnaround-pad-${i}`;
+    padMesh.position.set(bulb.x, bulb.y + ROAD_SURFACE_ELEV_M - 0.004, bulb.z);
+
+    // Align disc normal with the local road surface normal at the turnaround
+    const roadUp = new THREE.Vector3(frame.up.x, frame.up.y, frame.up.z).normalize();
+    padMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), roadUp);
+    padMesh.frustumCulled = false;
+    group.add(padMesh);
+  }
+
+  return group;
+}
+
+/**
  * Builds the extruded 3D road ribbon, verge/embankment apron, overhead course arches,
  * sparse climb road chalk decals, and biome-colored base ground plane for a CourseSpline3D.
  */
@@ -1615,6 +1798,20 @@ export function buildCourseRoadMeshes(
   roadMesh.name = 'road-ribbon';
   roadMesh.frustumCulled = false;
   root.add(roadMesh);
+
+  // 1B. Circular Paved Turnaround Pads for 180° Out-and-Back Bulbs
+  const turnaroundPadsGroup = buildTurnaroundPadsGroup(
+    spline,
+    course,
+    tarmacTex,
+    cobblesTex,
+    sterratoTex,
+    geometries,
+    materials
+  );
+  if (turnaroundPadsGroup) {
+    root.add(turnaroundPadsGroup);
+  }
 
   // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron + Grounded Embankment Skirt
   const vergeTex = createVergeTexture(landColorHex);

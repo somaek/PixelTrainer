@@ -17,21 +17,16 @@ import {
 } from './roadMeshBuilder.ts';
 import {
   createAeroCranksetGeometry,
-  createAeroRoadBikeAccentGeometry,
-  createAeroRoadBikeFrameGeometry,
+  createConsolidatedBikeGeometry,
+  createConsolidatedHeadHelmetGeometry,
+  createConsolidatedLowerLegAndSockGeometry,
+  createConsolidatedTorsoGeometry,
   createDeepSectionWheelGeometry,
-  createSculptedAeroHelmetGeometry,
-  createSculptedChestBandGeometry,
   createSculptedForearmGeometry,
-  createSculptedHeadAndNeckGeometry,
   createSculptedJerseyBackPatchGeometry,
-  createSculptedLowerLegGeometry,
   createSculptedPelvisGeometry,
-  createSculptedProSockGeometry,
   createSculptedSockAndShoeGeometry,
-  createSculptedSunglassesAndStrapGeometry,
   createSculptedThighGeometry,
-  createSculptedTorsoGeometry,
   createSculptedUpperArmGeometry,
 } from './cyclistGeometry3d.ts';
 import {
@@ -56,6 +51,22 @@ export interface DustEmitterSample3D {
   speedMps: number;
   dirtWeight: number;
   riderSeed: number;
+}
+
+export interface PelotonCameraCullingInfo3D {
+  posX: number;
+  posY: number;
+  posZ: number;
+  fwdX: number;
+  fwdY: number;
+  fwdZ: number;
+  mode: 'chase' | 'first-person' | 'helicopter';
+  active: boolean;
+}
+
+export interface PelotonUpdateTimings3D {
+  packMs: number;
+  pelotonMs: number;
 }
 
 /**
@@ -355,6 +366,9 @@ export interface RiderVisualState {
   casualSitUpBlend: number;
   headGlancePhase: number;
   currentPose: RiderPoseDescriptor;
+  /** Pre-allocated cached rider-local IK joints for mid-distance LOD throttling (2 sides x 19 floats). */
+  ikCache: Float32Array;
+  ikCacheValid: boolean;
 }
 
 export interface RiderHeadAnchor3D {
@@ -383,69 +397,95 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/**
- * Deterministic natural human skin tone palette (light, warm fair, warm tan, olive, medium brown, deep brown).
- * Pre-allocated at module load so PelotonRenderer3D.update() performs zero per-frame allocations.
- */
-const NATURAL_SKIN_TONES_3D: readonly THREE.Color[] = [
-  new THREE.Color(0xf2cab0),
-  new THREE.Color(0xe5b592),
-  new THREE.Color(0xd49c74),
-  new THREE.Color(0xc48b61),
-  new THREE.Color(0x9c6642),
-  new THREE.Color(0x6b422a),
-];
+function hashKitColors(c: RiderKitColors): number {
+  let h = 0x811c9dc5;
+  const mix = (col: THREE.Color): void => {
+    const r = (col.r * 255) | 0;
+    const g = (col.g * 255) | 0;
+    const b = (col.b * 255) | 0;
+    h ^= (r << 16) | (g << 8) | b;
+    h = Math.imul(h, 0x01000193);
+  };
+  mix(c.jersey);
+  mix(c.accent);
+  mix(c.sleeve);
+  mix(c.bib);
+  mix(c.helmet);
+  mix(c.skin);
+  mix(c.sock);
+  const res = h >>> 0;
+  return res === 0xffffffff ? 0xfffffffe : res;
+}
 
 /**
- * Procedural 64x64 semi-transparent spoked hub disc texture with radial spokes and bright rim glint.
+ * Patches a flat-shaded vertex-colored MeshLambertMaterial so consolidated multi-part geometries
+ * carrying `aPartMask` (0/1/2) and an instanced `aAltColor` attribute render multiple independently
+ * tinted sub-parts in a single InstancedMesh draw call.
  */
-function createSpokeDiscTexture(): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  const half = size / 2;
+function attachPartMaskColorShader(
+  mat: THREE.MeshLambertMaterial,
+  mode: 'bike' | 'dual' | 'head'
+): void {
+  mat.customProgramCacheKey = () => `peloton-partmask-${mode}-v2`;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      `#include <common>
+      attribute float aPartMask;
+      attribute vec3 aAltColor;`
+    );
 
-  ctx.clearRect(0, 0, size, size);
+    let colorChunk = '';
+    if (mode === 'bike') {
+      colorChunk = `
+      #if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA ) || defined( USE_INSTANCING_COLOR ) || defined( USE_BATCHING_COLOR )
+        vColor = vec4( 1.0 );
+      #endif
+      #if defined( USE_COLOR_ALPHA )
+        vColor *= color;
+        vColor.rgb *= mix( vec3( 1.0 ), aAltColor, step( 0.5, aPartMask ) );
+      #elif defined( USE_COLOR )
+        vColor.rgb = color.rgb * mix( vec3( 1.0 ), aAltColor, step( 0.5, aPartMask ) );
+      #endif`;
+    } else if (mode === 'dual') {
+      colorChunk = `
+      #if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA ) || defined( USE_INSTANCING_COLOR ) || defined( USE_BATCHING_COLOR )
+        vColor = vec4( 1.0 );
+      #endif
+      #if defined( USE_COLOR_ALPHA ) || defined( USE_COLOR )
+        vec3 partTint = vec3( 1.0 );
+        #ifdef USE_INSTANCING_COLOR
+          partTint = instanceColor.rgb;
+        #endif
+        partTint = mix( partTint, aAltColor, step( 0.5, aPartMask ) );
+        #ifdef USE_COLOR_ALPHA
+          vColor = vec4( color.rgb * partTint, color.a );
+        #else
+          vColor.rgb = color.rgb * partTint;
+        #endif
+      #endif`;
+    } else {
+      colorChunk = `
+      #if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA ) || defined( USE_INSTANCING_COLOR ) || defined( USE_BATCHING_COLOR )
+        vColor = vec4( 1.0 );
+      #endif
+      #if defined( USE_COLOR_ALPHA ) || defined( USE_COLOR )
+        vec3 partTint = vec3( 1.0 );
+        #ifdef USE_INSTANCING_COLOR
+          partTint = instanceColor.rgb;
+        #endif
+        partTint = mix( partTint, aAltColor, step( 0.5, aPartMask ) );
+        partTint = mix( partTint, vec3( 1.0 ), step( 1.5, aPartMask ) );
+        #ifdef USE_COLOR_ALPHA
+          vColor = vec4( color.rgb * partTint, color.a );
+        #else
+          vColor.rgb = color.rgb * partTint;
+        #endif
+      #endif`;
+    }
 
-  // Faint aero wheel fill
-  ctx.beginPath();
-  ctx.arc(half, half, half - 2, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(200, 215, 235, 0.06)';
-  ctx.fill();
-
-  // Crisp radial spokes
-  const spokeCount = 12;
-  ctx.strokeStyle = 'rgba(226, 232, 240, 0.58)';
-  ctx.lineWidth = 1.25;
-  for (let i = 0; i < spokeCount; i++) {
-    const a = (i / spokeCount) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(half + Math.cos(a) * 4, half + Math.sin(a) * 4);
-    ctx.lineTo(half + Math.cos(a) * (half - 2), half + Math.sin(a) * (half - 2));
-    ctx.stroke();
-  }
-
-  // Bright rim glint arc on one quadrant to sell rotational velocity
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  ctx.arc(half, half, half - 3.5, -0.35, 0.35);
-  ctx.stroke();
-
-  // Inner hub flange
-  ctx.beginPath();
-  ctx.arc(half, half, 5.5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
-  ctx.fill();
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+    shader.vertexShader = shader.vertexShader.replace('#include <color_vertex>', colorChunk);
+  };
 }
 
 function createBlobShadowTexture(): THREE.CanvasTexture | null {
@@ -469,8 +509,8 @@ function createBlobShadowTexture(): THREE.CanvasTexture | null {
 }
 
 /**
- * High-performance part-based InstancedMesh 3D peloton renderer (~17 draw calls for up to 180 riders).
- * Strictly zero per-frame heap allocations inside `update()`.
+ * High-performance consolidated InstancedMesh 3D peloton renderer (13 InstancedMesh draw calls for up to 256 riders).
+ * Strictly zero per-frame heap allocations inside `update()`, with static color buffer dirty-tracking and distance LOD.
  */
 export class PelotonRenderer3D {
   public readonly root: THREE.Group;
@@ -480,33 +520,41 @@ export class PelotonRenderer3D {
   private readonly lambertMaterials: THREE.MeshLambertMaterial[] = [];
   private readonly textures: THREE.Texture[] = [];
   private readonly coloredMeshes: THREE.InstancedMesh[] = [];
+  private readonly altColorAttrs: THREE.InstancedBufferAttribute[] = [];
 
-  // Instanced meshes (18 InstancedMeshes + 1 player ring = 19 total draw calls)
+  // Consolidated InstancedMeshes (13 total InstancedMeshes + 1 player highlight ring)
   private readonly shadowMesh: THREE.InstancedMesh;
   private readonly playerRingMesh: THREE.Mesh;
   private readonly bikeFrameMesh: THREE.InstancedMesh;
-  private readonly bikeAccentMesh: THREE.InstancedMesh;
+  private readonly bikeAccentColors: Float32Array;
+  private readonly bikeAccentAttr: THREE.InstancedBufferAttribute;
   private readonly cranksetMesh: THREE.InstancedMesh;
   private readonly wheelRimMesh: THREE.InstancedMesh;
-  private readonly wheelSpokeMesh: THREE.InstancedMesh;
-  private readonly spokeTex: THREE.CanvasTexture | null;
 
   private readonly pelvisMesh: THREE.InstancedMesh;
   private readonly torsoMesh: THREE.InstancedMesh;
-  private readonly chestBandMesh: THREE.InstancedMesh;
+  private readonly torsoAccentColors: Float32Array;
+  private readonly torsoAccentAttr: THREE.InstancedBufferAttribute;
   private readonly jerseyBackMesh: THREE.InstancedMesh;
   private readonly jerseyBackAtlas: JerseyBackAtlas3D;
   private readonly jerseyAtlasOffsets: Float32Array;
   private readonly jerseyAtlasOffsetAttr: THREE.InstancedBufferAttribute;
   private readonly headMesh: THREE.InstancedMesh;
-  private readonly helmetMesh: THREE.InstancedMesh;
-  private readonly sunglassesMesh: THREE.InstancedMesh;
+  private readonly headHelmetColors: Float32Array;
+  private readonly headHelmetAttr: THREE.InstancedBufferAttribute;
   private readonly upperArmMesh: THREE.InstancedMesh;
   private readonly forearmMesh: THREE.InstancedMesh;
   private readonly thighMesh: THREE.InstancedMesh;
   private readonly calfMesh: THREE.InstancedMesh;
-  private readonly sockMesh: THREE.InstancedMesh;
+  private readonly calfSockColors: Float32Array;
+  private readonly calfSockAttr: THREE.InstancedBufferAttribute;
   private readonly sockShoeMesh: THREE.InstancedMesh;
+
+  // Static per-slot color & atlas dirty tracking (prevents re-uploading static buffers every frame)
+  private readonly slotColorHashes: Uint32Array;
+  private readonly lastJerseyAtlasOffsets: Float32Array;
+  private lastActiveColorCount = -1;
+  private frameCounter = 0;
 
   // Per-rider smoothed visual kinematics & spatial positioning solver (zero per-frame allocations)
   private readonly riderStateMap = new Map<string, RiderVisualState>();
@@ -575,8 +623,6 @@ export class PelotonRenderer3D {
     sock: new THREE.Color(),
   };
 
-  // Neutral white multiplier so baked sunglasses shield visor, temples & chin strap vertex colors read accurately
-  private readonly sunglassesColor = new THREE.Color(0xffffff);
   private readonly zeroMat4 = new THREE.Matrix4().makeScale(0, 0, 0);
   private readonly tmpHeadAnchor = new THREE.Vector3();
   private readonly headAnchors: RiderHeadAnchor3D[] = [];
@@ -593,6 +639,11 @@ export class PelotonRenderer3D {
   constructor(maxRiders = MAX_PELOTON_INSTANCES) {
     this.root = new THREE.Group();
     this.root.name = 'peloton-3d-root';
+
+    this.slotColorHashes = new Uint32Array(maxRiders);
+    this.slotColorHashes.fill(0xffffffff);
+    this.lastJerseyAtlasOffsets = new Float32Array(maxRiders * 2);
+    this.lastJerseyAtlasOffsets.fill(-1);
 
     this.boundUsableHalfWidthSampler = (distM: number) =>
       sampleRoadProfileAtDistance(distM, this.activeCourse, this.tmpPackProfile).usableHalfWidthM;
@@ -676,40 +727,27 @@ export class PelotonRenderer3D {
     this.playerRingMesh.frustumCulled = false;
     this.root.add(this.playerRingMesh);
 
-    // 3. Modern Faceted Carbon Aero Road Bike Frame (1x per rider)
+    // 3. Consolidated Aero Road Bike (Carbon Frame + Team Paint Accents + Bidon, 1x per rider)
+    this.bikeAccentColors = new Float32Array(maxRiders * 3);
+    this.bikeAccentAttr = new THREE.InstancedBufferAttribute(this.bikeAccentColors, 3);
+    this.bikeAccentAttr.setUsage(THREE.StaticDrawUsage);
+    const bikeGeom = createConsolidatedBikeGeometry();
+    bikeGeom.setAttribute('aAltColor', this.bikeAccentAttr);
     const bikeMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
-    this.bikeFrameMesh = makeInstanced(
-      createAeroRoadBikeFrameGeometry(),
-      bikeMat,
-      maxRiders,
-      'peloton-bike-frames'
-    );
+    attachPartMaskColorShader(bikeMat, 'bike');
+    this.bikeFrameMesh = makeInstanced(bikeGeom, bikeMat, maxRiders, 'peloton-bike-frames');
+    this.altColorAttrs.push(this.bikeAccentAttr);
 
-    // 3b. Team-Colored Frame Paint Accents + Downtube Bidon (1x per rider)
-    const bikeAccentMat = makeLambert({
-      color: 0xffffff,
-      vertexColors: true,
-      flatShading: true,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    this.bikeAccentMesh = makeInstanced(
-      createAeroRoadBikeAccentGeometry(),
-      bikeAccentMat,
-      maxRiders,
-      'peloton-bike-accents'
-    );
-
-    // 3c. Synchronized 180°-Opposed Spinning Crankset (1x per rider, shares flat-shaded bikeMat)
+    // 3b. Synchronized 180°-Opposed Spinning Crankset (1x per rider)
+    const crankMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
     this.cranksetMesh = makeInstanced(
       createAeroCranksetGeometry(CRANK_LEN_M),
-      bikeMat,
+      crankMat,
       maxRiders,
       'peloton-cranksets'
     );
 
-    // 4. Spinning 700c Deep-Section Carbon Wheels + Tires + Disc Rotors (2x per rider)
+    // 4. Consolidated Spinning 700c Deep-Section Carbon Wheels + Tires + Hubs + Disc Rotors + 3D Spokes (2x per rider)
     const wheelRimMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
     this.wheelRimMesh = makeInstanced(
       createDeepSectionWheelGeometry(),
@@ -718,26 +756,7 @@ export class PelotonRenderer3D {
       'peloton-wheel-rims'
     );
 
-    // 5. Spinning 700c Wheels: Semi-transparent Spoked Hub Discs (2x per rider)
-    this.spokeTex = createSpokeDiscTexture();
-    if (this.spokeTex) this.textures.push(this.spokeTex);
-    const spokeGeom = new THREE.CircleGeometry(0.276, 14);
-    spokeGeom.rotateY(Math.PI / 2);
-    const spokeMat = new THREE.MeshBasicMaterial({
-      map: this.spokeTex,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.materials.push(spokeMat);
-    this.wheelSpokeMesh = makeInstanced(
-      spokeGeom,
-      spokeMat,
-      maxRiders * 2,
-      'peloton-wheel-spokes'
-    );
-
-    // 6. Sculpted Pelvis / Glutes in Bib Shorts (1x per rider)
+    // 5. Sculpted Pelvis / Glutes in Bib Shorts (1x per rider)
     this.pelvisMesh = makeInstanced(
       createSculptedPelvisGeometry(),
       makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
@@ -745,34 +764,22 @@ export class PelotonRenderer3D {
       'peloton-pelvis'
     );
 
-    // 7. Sculpted Athletic Torso / Jersey (1x per rider)
-    this.torsoMesh = makeInstanced(
-      createSculptedTorsoGeometry(),
-      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
-      maxRiders,
-      'peloton-torso'
-    );
+    // 6. Consolidated Athletic Torso / Jersey + Chest/Back Accent Band (1x per rider)
+    this.torsoAccentColors = new Float32Array(maxRiders * 3);
+    this.torsoAccentAttr = new THREE.InstancedBufferAttribute(this.torsoAccentColors, 3);
+    this.torsoAccentAttr.setUsage(THREE.StaticDrawUsage);
+    const torsoGeom = createConsolidatedTorsoGeometry();
+    torsoGeom.setAttribute('aAltColor', this.torsoAccentAttr);
+    const torsoMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
+    attachPartMaskColorShader(torsoMat, 'dual');
+    this.torsoMesh = makeInstanced(torsoGeom, torsoMat, maxRiders, 'peloton-torso');
+    this.altColorAttrs.push(this.torsoAccentAttr);
 
-    // 8. Sculpted Jersey Chest / Back Accent Stripe Band (1x per rider)
-    this.chestBandMesh = makeInstanced(
-      createSculptedChestBandGeometry(),
-      makeLambert({
-        color: 0xffffff,
-        vertexColors: true,
-        flatShading: true,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -2,
-      }),
-      maxRiders,
-      'peloton-chest-band'
-    );
-
-    // 8b. Instanced Jersey-Back Team Name, Rider Surname & Twin UCI Pocket Bibs (1x per rider)
+    // 7. Instanced Jersey-Back Team Name, Rider Surname & Twin UCI Pocket Bibs (1x per rider)
     this.jerseyBackAtlas = new JerseyBackAtlas3D();
     this.jerseyAtlasOffsets = new Float32Array(maxRiders * 2);
     this.jerseyAtlasOffsetAttr = new THREE.InstancedBufferAttribute(this.jerseyAtlasOffsets, 2);
-    this.jerseyAtlasOffsetAttr.setUsage(THREE.DynamicDrawUsage);
+    this.jerseyAtlasOffsetAttr.setUsage(THREE.StaticDrawUsage);
     const jerseyBackGeom = createSculptedJerseyBackPatchGeometry();
     jerseyBackGeom.setAttribute('aAtlasOffset', this.jerseyAtlasOffsetAttr);
     const jerseyBackMat = createInstancedJerseyBackMaterial(this.jerseyBackAtlas.texture);
@@ -785,31 +792,18 @@ export class PelotonRenderer3D {
       'peloton-jersey-backs'
     );
 
-    // 9. Sculpted Faceted Head + Neck (1x per rider)
-    this.headMesh = makeInstanced(
-      createSculptedHeadAndNeckGeometry(),
-      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
-      maxRiders,
-      'peloton-head'
-    );
+    // 8. Consolidated Head + Neck + Vented Aero Helmet + Wrap-Around Sunglasses & Chin Strap (1x per rider)
+    this.headHelmetColors = new Float32Array(maxRiders * 3);
+    this.headHelmetAttr = new THREE.InstancedBufferAttribute(this.headHelmetColors, 3);
+    this.headHelmetAttr.setUsage(THREE.StaticDrawUsage);
+    const headGeom = createConsolidatedHeadHelmetGeometry();
+    headGeom.setAttribute('aAltColor', this.headHelmetAttr);
+    const headMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
+    attachPartMaskColorShader(headMat, 'head');
+    this.headMesh = makeInstanced(headGeom, headMat, maxRiders, 'peloton-head');
+    this.altColorAttrs.push(this.headHelmetAttr);
 
-    // 10. Sculpted Ribbed Vented Aero Road Helmet (1x per rider)
-    this.helmetMesh = makeInstanced(
-      createSculptedAeroHelmetGeometry(),
-      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
-      maxRiders,
-      'peloton-helmet'
-    );
-
-    // 11. Wrap-Around Sunglasses Shield + Helmet Chin Strap (1x per rider)
-    this.sunglassesMesh = makeInstanced(
-      createSculptedSunglassesAndStrapGeometry(),
-      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
-      maxRiders,
-      'peloton-sunglasses'
-    );
-
-    // 12. Sculpted Upper Arms + Aero Jersey Sleeves (2x per rider)
+    // 9. Sculpted Upper Arms + Aero Jersey Sleeves (2x per rider)
     this.upperArmMesh = makeInstanced(
       createSculptedUpperArmGeometry(),
       makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
@@ -817,7 +811,7 @@ export class PelotonRenderer3D {
       'peloton-upper-arms'
     );
 
-    // 13. Sculpted Forearms + Elbow Caps + Fingerless Cycling Gloves (2x per rider)
+    // 10. Sculpted Forearms + Elbow Caps + Fingerless Cycling Gloves (2x per rider)
     this.forearmMesh = makeInstanced(
       createSculptedForearmGeometry(),
       makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
@@ -825,7 +819,7 @@ export class PelotonRenderer3D {
       'peloton-forearms'
     );
 
-    // 14. Sculpted Muscular Thighs + Bib Leg-Grippers (2x per rider)
+    // 11. Sculpted Muscular Thighs + Bib Leg-Grippers (2x per rider)
     this.thighMesh = makeInstanced(
       createSculptedThighGeometry(),
       makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
@@ -833,23 +827,18 @@ export class PelotonRenderer3D {
       'peloton-thighs'
     );
 
-    // 15. Sculpted Lower Legs: Rounded Knee Caps + Calves (2x per rider)
-    this.calfMesh = makeInstanced(
-      createSculptedLowerLegGeometry(),
-      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
-      maxRiders * 2,
-      'peloton-calves'
-    );
+    // 12. Consolidated Lower Legs (Knee Cap + Calf) + Shin-Aligned Pro Cycling Socks (2x per rider)
+    this.calfSockColors = new Float32Array(maxRiders * 2 * 3);
+    this.calfSockAttr = new THREE.InstancedBufferAttribute(this.calfSockColors, 3);
+    this.calfSockAttr.setUsage(THREE.StaticDrawUsage);
+    const calfGeom = createConsolidatedLowerLegAndSockGeometry();
+    calfGeom.setAttribute('aAltColor', this.calfSockAttr);
+    const calfMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
+    attachPartMaskColorShader(calfMat, 'dual');
+    this.calfMesh = makeInstanced(calfGeom, calfMat, maxRiders * 2, 'peloton-calves');
+    this.altColorAttrs.push(this.calfSockAttr);
 
-    // 15b. Shin-Aligned High Pro Cycling Socks (2x per rider, locked to vCalfMid -> vAnkle)
-    this.sockMesh = makeInstanced(
-      createSculptedProSockGeometry(),
-      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
-      maxRiders * 2,
-      'peloton-socks'
-    );
-
-    // 16. Sculpted Aero Road Shoes + Low Ankle Collars (2x per rider)
+    // 13. Sculpted Aero Road Shoes + Low Ankle Collars (2x per rider)
     this.sockShoeMesh = makeInstanced(
       createSculptedSockAndShoeGeometry(),
       makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
@@ -858,18 +847,13 @@ export class PelotonRenderer3D {
     );
 
     this.coloredMeshes.push(
-      this.bikeAccentMesh,
       this.pelvisMesh,
       this.torsoMesh,
-      this.chestBandMesh,
       this.headMesh,
-      this.helmetMesh,
-      this.sunglassesMesh,
       this.upperArmMesh,
       this.forearmMesh,
       this.thighMesh,
       this.calfMesh,
-      this.sockMesh,
       this.sockShoeMesh
     );
   }
@@ -886,24 +870,9 @@ export class PelotonRenderer3D {
       }
     }
 
-    if (this.spokeTex) {
-      if (isN64) {
-        this.spokeTex.magFilter = THREE.NearestFilter;
-        this.spokeTex.minFilter = THREE.NearestFilter;
-        this.spokeTex.generateMipmaps = false;
-        this.spokeTex.anisotropy = 1;
-      } else {
-        this.spokeTex.magFilter = THREE.LinearFilter;
-        this.spokeTex.minFilter = THREE.LinearMipmapLinearFilter;
-        this.spokeTex.generateMipmaps = true;
-        this.spokeTex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
-      }
-      this.spokeTex.needsUpdate = true;
-    }
-
     const atlasTex = this.jerseyBackAtlas.texture;
     if (atlasTex) {
-      atlasTex.anisotropy = isN64 ? 2 : Math.min(8, Math.max(1, maxAnisotropy));
+      atlasTex.anisotropy = isN64 ? 2 : Math.min(4, Math.max(1, maxAnisotropy));
       atlasTex.needsUpdate = true;
     }
   }
@@ -937,6 +906,10 @@ export class PelotonRenderer3D {
     this.cameraRiderTelemetry.found = false;
     this.cameraRiderTelemetry.eyeHeightM = 1.38;
     this.cameraRiderTelemetry.leanRad = 0;
+    this.slotColorHashes.fill(0xffffffff);
+    this.lastJerseyAtlasOffsets.fill(-1);
+    this.lastActiveColorCount = -1;
+    this.frameCounter = 0;
     for (let i = 0; i < this.headAnchors.length; i++) {
       this.headAnchors[i].rider = null;
     }
@@ -952,19 +925,23 @@ export class PelotonRenderer3D {
     courseLengthM?: number,
     bannerDistsM?: readonly number[],
     syncedDistancesM?: Float64Array | null,
-    course?: CourseRoute | null
+    course?: CourseRoute | null,
+    cameraCulling?: PelotonCameraCullingInfo3D | null,
+    timingsOut?: PelotonUpdateTimings3D | null
   ): void {
     const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
     const isPaused = rawDtFinite <= 0;
     const safeDt = isPaused ? 0 : clamp(rawDtFinite, 0.001, 0.1);
     if (safeDt > 0) {
       this.pulseClockSec += safeDt;
+      this.frameCounter++;
     }
 
     const alphaLean = safeDt > 0 ? 1 - Math.exp(-LEAN_SMOOTH_RATE * safeDt) : 0;
     const neutralEndMeters = Math.min(2500, spline.totalDistanceM * 0.05);
     this.activeCourse = course ?? null;
 
+    const tPackStart = timingsOut ? performance.now() : 0;
     this.packPositioning.update(
       riders,
       spline,
@@ -976,6 +953,10 @@ export class PelotonRenderer3D {
       syncedDistancesM,
       this.activeCourse ? this.boundUsableHalfWidthSampler : null
     );
+    const tPelotonStart = timingsOut ? performance.now() : 0;
+    if (timingsOut) {
+      timingsOut.packMs = tPelotonStart - tPackStart;
+    }
 
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);
     this.headAnchorsView.count = count;
@@ -986,23 +967,32 @@ export class PelotonRenderer3D {
 
     this.shadowMesh.count = count;
     this.bikeFrameMesh.count = count;
-    this.bikeAccentMesh.count = count;
     this.cranksetMesh.count = count;
     this.wheelRimMesh.count = count * 2;
-    this.wheelSpokeMesh.count = count * 2;
     this.pelvisMesh.count = count;
     this.torsoMesh.count = count;
-    this.chestBandMesh.count = count;
     this.jerseyBackMesh.count = count;
     this.headMesh.count = count;
-    this.helmetMesh.count = count;
-    this.sunglassesMesh.count = count;
     this.upperArmMesh.count = count * 2;
     this.forearmMesh.count = count * 2;
     this.thighMesh.count = count * 2;
     this.calfMesh.count = count * 2;
-    this.sockMesh.count = count * 2;
     this.sockShoeMesh.count = count * 2;
+
+    const countChanged = count !== this.lastActiveColorCount;
+    let colorsDirty = countChanged;
+    let atlasOffsetsDirty = countChanged;
+    const useCulling = Boolean(cameraCulling && cameraCulling.active);
+    const camPosX = useCulling ? cameraCulling!.posX : 0;
+    const camPosY = useCulling ? cameraCulling!.posY : 0;
+    const camPosZ = useCulling ? cameraCulling!.posZ : 0;
+    const camFwdX = useCulling ? cameraCulling!.fwdX : 0;
+    const camFwdY = useCulling ? cameraCulling!.fwdY : 0;
+    const camFwdZ = useCulling ? cameraCulling!.fwdZ : 1;
+    const isHelicopter = useCulling && cameraCulling!.mode === 'helicopter';
+    const rootPosX = this.root.position.x;
+    const rootPosY = this.root.position.y;
+    const rootPosZ = this.root.position.z;
 
     let ringShown = false;
 
@@ -1108,12 +1098,40 @@ export class PelotonRenderer3D {
         hideRiderId && (rider.id === hideRiderId || riderKey === hideRiderId)
       );
 
+      // Compute camera distance & frustum/behind-camera culling once per rider (zero GC)
+      let camDistSq = 0;
+      let isSilhouetteLod = false;
+      if (useCulling) {
+        const dxCam = groundMidX + rootPosX - camPosX;
+        const dyCam = groundMidY + rootPosY - camPosY;
+        const dzCam = groundMidZ + rootPosZ - camPosZ;
+        camDistSq = dxCam * dxCam + dyCam * dyCam + dzCam * dzCam;
+        const camDot = dxCam * camFwdX + dyCam * camFwdY + dzCam * camFwdZ;
+
+        if (!isFocusRider && !hideThisRider) {
+          if (isHelicopter) {
+            if (camDistSq > 420 * 420) {
+              this.headAnchors[i].rider = null;
+              this.writeHiddenRiderInstances(i);
+              continue;
+            }
+            if (camDistSq > 180 * 180) {
+              isSilhouetteLod = true;
+            }
+          } else if (camDot < -12 || camDistSq > 180 * 180) {
+            this.headAnchors[i].rider = null;
+            this.writeHiddenRiderInstances(i);
+            continue;
+          }
+        }
+      }
+
       // Publish rear-wheel dust emitter telemetry for moving riders on dirt/sterrato sectors
       if (profile.dirtWeight > 0.05 && speed > 2.2 && !rider.hasFinished && dustEmitterCount < this.dustEmitters.length) {
         const em = this.dustEmitters[dustEmitterCount++];
-        em.x = groundMidX - this.tmpFwdAxis.x * 0.62 + this.root.position.x;
-        em.y = groundMidY - this.tmpFwdAxis.y * 0.62 + this.root.position.y + 0.07;
-        em.z = groundMidZ - this.tmpFwdAxis.z * 0.62 + this.root.position.z;
+        em.x = groundMidX - this.tmpFwdAxis.x * 0.62 + rootPosX;
+        em.y = groundMidY - this.tmpFwdAxis.y * 0.62 + rootPosY + 0.07;
+        em.z = groundMidZ - this.tmpFwdAxis.z * 0.62 + rootPosZ;
         em.fwdX = this.tmpFwdAxis.x;
         em.fwdY = this.tmpFwdAxis.y;
         em.fwdZ = this.tmpFwdAxis.z;
@@ -1195,14 +1213,20 @@ export class PelotonRenderer3D {
       if (isFocusRider || (!this.cameraRiderTelemetry.found && i === 0)) {
         const steadyTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
         const steadySin = Math.sin(steadyTorsoPitch);
-        const steadyHeadY =
+        const steadyCos = Math.cos(steadyTorsoPitch);
+        const steadyNeckSocketY =
           SEATED_HIP_Y +
           pose.pelvisOffsetY +
-          steadySin * TORSO_LEN_M +
-          NECK_OFFSET_Y * (0.62 + 0.50 * steadySin);
-        const headTuckDrop = Math.max(0, -pose.headPitchOffsetRad) * 0.55;
+          steadySin * (TORSO_LEN_M * 0.96) +
+          steadyCos * 0.008;
+        const steadyHeadPitch = pose.headPitchOffsetRad;
+        const steadyHeadY =
+          steadyNeckSocketY +
+          0.148 * Math.cos(steadyHeadPitch) +
+          0.046 * Math.sin(steadyHeadPitch);
+        const headTuckDrop = Math.max(0, -pose.headPitchOffsetRad) * 0.35;
         this.cameraRiderTelemetry.eyeHeightM = clamp(
-          (steadyHeadY - 0.06 - headTuckDrop) * buildScale,
+          (steadyHeadY - 0.04 - headTuckDrop) * buildScale,
           1.16,
           1.54
         );
@@ -1247,11 +1271,16 @@ export class PelotonRenderer3D {
       const shoulderZ = hipZ + torsoCos * TORSO_LEN_M;
       this.vShoulderCenter.set(pelvisCounterX * 0.45, shoulderY, shoulderZ);
 
-      const neckForwardScale = 0.72 + 0.42 * torsoCos;
-      const neckUpScale = 0.62 + 0.50 * torsoSin;
-      const headY = shoulderY + NECK_OFFSET_Y * neckUpScale - verticalHeave * 0.20;
-      const headZ = shoulderZ + NECK_OFFSET_Z * neckForwardScale;
-      this.vHeadCenter.set(pelvisCounterX * 0.2, headY, headZ);
+      // Anchor the rotated neck base (local y = -0.148m, z = -0.046m) strictly inside the torso collar
+      // socket (96% along spine + 0.008m anterior collar offset) so leaning forward into sprint,
+      // hardPull, or superTuck never pulls the neck out of the jersey collar.
+      const collarSocketY = hipY + torsoSin * (TORSO_LEN_M * 0.96) + torsoCos * 0.008 - verticalHeave * 0.22;
+      const collarSocketZ = hipZ + torsoCos * (TORSO_LEN_M * 0.96) - torsoSin * 0.008;
+      const headPitchCos = Math.cos(pose.headPitchOffsetRad);
+      const headPitchSin = Math.sin(pose.headPitchOffsetRad);
+      const headY = collarSocketY + 0.148 * headPitchCos + 0.046 * headPitchSin;
+      const headZ = collarSocketZ - 0.148 * headPitchSin + 0.046 * headPitchCos;
+      this.vHeadCenter.set(pelvisCounterX * 0.38, headY, headZ);
 
       // Expose smoothed world-space helmet-crown anchor (+0.185m above head center ≈ 2cm above helmet)
       this.tmpHeadAnchor
@@ -1329,47 +1358,57 @@ export class PelotonRenderer3D {
 
       const relRattleBikeY = (rattleBikeLift - rattleRiderLift) / Math.max(0.75, buildScale);
 
-      // 5. Carbon Bike Frame (1x per rider)
+      // 5. Consolidated Carbon Bike Frame + Team Paint Accents + Bidon (1x per rider)
       this.bikeFrameMesh.setMatrixAt(i, this.tmpBikeRootMat);
 
-      // 5a. Synchronized 180°-Opposed Spinning Crankset (1x per rider, locked to effectivePedalPhase)
-      this.tmpPosA.set(0, BB_Y, BB_Z);
-      this.tmpQuat.setFromAxisAngle(AXIS_X, effectivePedalPhase);
-      this.tmpScale.set(1, 1, 1);
-      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
-      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
-      this.cranksetMesh.setMatrixAt(i, this.tmpWorldMat);
-
-      // 6 & 7. Front & Rear 700c Spinning Wheels (2x per rider, locked to smoothDistM / 0.35)
-      const wheelSpin = state.smoothDistM / WHEEL_RADIUS_M;
-      this.tmpQuat.setFromAxisAngle(AXIS_X, wheelSpin);
-      this.tmpScale.set(1, 1, 1);
-
-      const rearSlot = i * 2;
-      const frontSlot = rearSlot + 1;
-
-      this.tmpPosA.set(0, HUB_Y, REAR_HUB_Z);
-      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
-      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
-      this.wheelRimMesh.setMatrixAt(rearSlot, this.tmpWorldMat);
-      this.wheelSpokeMesh.setMatrixAt(rearSlot, this.tmpWorldMat);
-
-      this.tmpPosA.set(0, HUB_Y, FRONT_HUB_Z);
-      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
-      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
-      this.wheelRimMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
-      this.wheelSpokeMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
-
-      // Resolve dynamic kit colors & deterministic natural human skin tone (zero GC)
+      // Resolve dynamic kit colors & upload static color buffers ONLY when this slot's palette changes
       resolveRiderKitColors3D(rider, this.kitColors);
-      const riderSkinColor = NATURAL_SKIN_TONES_3D[state.riderSeed % NATURAL_SKIN_TONES_3D.length];
+      const colorHash = hashKitColors(this.kitColors);
+      if (colorHash !== this.slotColorHashes[i] || countChanged) {
+        this.slotColorHashes[i] = colorHash;
+        colorsDirty = true;
 
-      // 5b. Team-Colored Frame Paint Accents + Downtube Bidon (1x per rider)
-      this.bikeAccentMesh.setMatrixAt(i, this.tmpBikeRootMat);
-      this.bikeAccentMesh.setColorAt(i, this.kitColors.accent);
+        const c3 = i * 3;
+        this.bikeAccentColors[c3] = this.kitColors.accent.r;
+        this.bikeAccentColors[c3 + 1] = this.kitColors.accent.g;
+        this.bikeAccentColors[c3 + 2] = this.kitColors.accent.b;
 
-      // 8–13. Core Posture Geometry (hip, shoulder, head centers computed above from blended pose)
-      // Spine direction (pelvis -> shoulders)
+        this.torsoAccentColors[c3] = this.kitColors.accent.r;
+        this.torsoAccentColors[c3 + 1] = this.kitColors.accent.g;
+        this.torsoAccentColors[c3 + 2] = this.kitColors.accent.b;
+
+        this.headHelmetColors[c3] = this.kitColors.helmet.r;
+        this.headHelmetColors[c3 + 1] = this.kitColors.helmet.g;
+        this.headHelmetColors[c3 + 2] = this.kitColors.helmet.b;
+
+        this.pelvisMesh.setColorAt(i, this.kitColors.bib);
+        this.torsoMesh.setColorAt(i, this.kitColors.jersey);
+        this.headMesh.setColorAt(i, this.kitColors.skin);
+
+        const s0 = i * 2;
+        const s1 = s0 + 1;
+        this.upperArmMesh.setColorAt(s0, this.kitColors.sleeve);
+        this.upperArmMesh.setColorAt(s1, this.kitColors.sleeve);
+        this.forearmMesh.setColorAt(s0, this.kitColors.skin);
+        this.forearmMesh.setColorAt(s1, this.kitColors.skin);
+        this.thighMesh.setColorAt(s0, this.kitColors.bib);
+        this.thighMesh.setColorAt(s1, this.kitColors.bib);
+        this.calfMesh.setColorAt(s0, this.kitColors.skin);
+        this.calfMesh.setColorAt(s1, this.kitColors.skin);
+        this.sockShoeMesh.setColorAt(s0, this.kitColors.sock);
+        this.sockShoeMesh.setColorAt(s1, this.kitColors.sock);
+
+        const cs0 = s0 * 3;
+        const cs1 = s1 * 3;
+        this.calfSockColors[cs0] = this.kitColors.sock.r;
+        this.calfSockColors[cs0 + 1] = this.kitColors.sock.g;
+        this.calfSockColors[cs0 + 2] = this.kitColors.sock.b;
+        this.calfSockColors[cs1] = this.kitColors.sock.r;
+        this.calfSockColors[cs1 + 1] = this.kitColors.sock.g;
+        this.calfSockColors[cs1 + 2] = this.kitColors.sock.b;
+      }
+
+      // 6. Core Posture Geometry (Pelvis, Torso + Chest Band, Head + Helmet + Sunglasses)
       this.tmpDir.subVectors(this.vShoulderCenter, this.vHipCenter);
       const torsoLen = Math.max(0.32, this.tmpDir.length());
       this.tmpDir.divideScalar(torsoLen);
@@ -1380,24 +1419,30 @@ export class PelotonRenderer3D {
       this.tmpLocalMat.compose(this.vHipCenter, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.pelvisMesh.setMatrixAt(i, this.tmpWorldMat);
-      this.pelvisMesh.setColorAt(i, this.kitColors.bib);
 
-      // Torso / Primary Jersey + Secondary Accent Band + Instanced Back Print (Team / Surname / Twin UCI Bibs)
+      // Consolidated Torso / Primary Jersey + Secondary Accent Band
       this.tmpScale.set(1, torsoLen, 1);
       this.tmpLocalMat.compose(this.vHipCenter, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.torsoMesh.setMatrixAt(i, this.tmpWorldMat);
-      this.torsoMesh.setColorAt(i, this.kitColors.jersey);
 
-      this.chestBandMesh.setMatrixAt(i, this.tmpWorldMat);
-      this.chestBandMesh.setColorAt(i, this.kitColors.accent);
+      if (!isSilhouetteLod) {
+        this.jerseyBackMesh.setMatrixAt(i, this.tmpWorldMat);
+        const tileUv = this.jerseyBackAtlas.getTileOffset(rider.id);
+        const uvIdx = i * 2;
+        if (
+          this.lastJerseyAtlasOffsets[uvIdx] !== tileUv.u ||
+          this.lastJerseyAtlasOffsets[uvIdx + 1] !== tileUv.v
+        ) {
+          this.jerseyAtlasOffsets[uvIdx] = tileUv.u;
+          this.jerseyAtlasOffsets[uvIdx + 1] = tileUv.v;
+          this.lastJerseyAtlasOffsets[uvIdx] = tileUv.u;
+          this.lastJerseyAtlasOffsets[uvIdx + 1] = tileUv.v;
+          atlasOffsetsDirty = true;
+        }
+      }
 
-      this.jerseyBackMesh.setMatrixAt(i, this.tmpWorldMat);
-      const tileUv = this.jerseyBackAtlas.getTileOffset(rider.id);
-      this.jerseyAtlasOffsets[i * 2] = tileUv.u;
-      this.jerseyAtlasOffsets[i * 2 + 1] = tileUv.v;
-
-      // Head, Aero Helmet, Sunglasses (counter-rolled level + relaxed easy-riding left/right glances)
+      // Consolidated Head + Neck + Vented Aero Helmet + Sunglasses + Chin Strap
       this.tmpQuat.setFromAxisAngle(AXIS_X, pose.headPitchOffsetRad);
       if (state.activePoseState === 'easy' || sitUpBlend > 0.01) {
         const glanceWave = Math.sin(this.pulseClockSec * 0.62 + state.headGlancePhase);
@@ -1415,141 +1460,179 @@ export class PelotonRenderer3D {
       this.tmpScale.set(1, 1, 1);
       this.tmpLocalMat.compose(this.vHeadCenter, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
-
       this.headMesh.setMatrixAt(i, this.tmpWorldMat);
-      this.headMesh.setColorAt(i, riderSkinColor);
 
-      this.helmetMesh.setMatrixAt(i, this.tmpWorldMat);
-      this.helmetMesh.setColorAt(i, this.kitColors.helmet);
+      // Far helicopter silhouette LOD (> 180m): keep bike + pelvis + torso + head, skip limbs/wheels/IK
+      if (isSilhouetteLod) {
+        this.writeSilhouetteRiderZeroParts(i);
+        continue;
+      }
 
-      this.sunglassesMesh.setMatrixAt(i, this.tmpWorldMat);
-      this.sunglassesMesh.setColorAt(i, this.sunglassesColor);
+      // 7. Synchronized 180°-Opposed Spinning Crankset (1x per rider, locked to effectivePedalPhase)
+      this.tmpPosA.set(0, BB_Y, BB_Z);
+      this.tmpQuat.setFromAxisAngle(AXIS_X, effectivePedalPhase);
+      this.tmpScale.set(1, 1, 1);
+      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
+      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
+      this.cranksetMesh.setMatrixAt(i, this.tmpWorldMat);
 
-      // 14–18. Articulated Left (+1) and Right (-1) Limbs via Analytical 2-Bone IK
+      // 8. Consolidated Front & Rear 700c Spinning Wheels + Embedded 3D Spokes (2x per rider)
+      const wheelSpin = state.smoothDistM / WHEEL_RADIUS_M;
+      this.tmpQuat.setFromAxisAngle(AXIS_X, wheelSpin);
+      this.tmpScale.set(1, 1, 1);
+
+      const rearSlot = i * 2;
+      const frontSlot = rearSlot + 1;
+
+      this.tmpPosA.set(0, HUB_Y, REAR_HUB_Z);
+      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
+      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
+      this.wheelRimMesh.setMatrixAt(rearSlot, this.tmpWorldMat);
+
+      this.tmpPosA.set(0, HUB_Y, FRONT_HUB_Z);
+      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
+      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
+      this.wheelRimMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
+
+      // 9. Articulated Left (+1) and Right (-1) Limbs via Analytical 2-Bone IK
+      // Distance LOD: stagger 2-bone IK solves to every 3rd frame for riders 45m–160m away
+      // (while updating root position/lean/bike every frame for smooth motion)
+      const shouldSolveIk =
+        !useCulling ||
+        camDistSq <= 45 * 45 ||
+        !state.ikCacheValid ||
+        (i % 3) === (this.frameCounter % 3);
+
       const relBikeRock = bikeRockAngle - bodySwayAngle;
       const shoulderPump = pose.shoulderPumpAmpM * sinPedal;
       const handX = pose.handAnchorX;
       const handY = pose.handAnchorY;
       const handZ = pose.handAnchorZ;
       const baseElbowFlare = pose.elbowFlare;
+      const ikBuf = state.ikCache;
 
       for (let s = 0; s < 2; s++) {
         const side = s === 0 ? 1 : -1; // +1 = rider-left (+X), -1 = rider-right (-X)
         const limbSlot = i * 2 + s;
-        const legPhase = s === 0 ? effectivePedalPhase + Math.PI : effectivePedalPhase;
+        const baseOff = s * 19;
+        let footPitch: number;
 
-        // --- LEG 2-BONE IK (Hip -> Knee -> Ankle) ---
-        this.vHip.set(
-          this.vHipCenter.x + side * 0.105,
-          this.vHipCenter.y - 0.03,
-          this.vHipCenter.z
-        );
+        if (shouldSolveIk) {
+          const legPhase = s === 0 ? effectivePedalPhase + Math.PI : effectivePedalPhase;
 
-        const pedalZ = BB_Z + CRANK_LEN_M * Math.sin(legPhase);
-        const pedalY = BB_Y + CRANK_LEN_M * Math.cos(legPhase) + relRattleBikeY;
-        // Apply relative bike-rock lateral shift around tire contact y=0 so feet stay locked to pedals
-        const pedalX = side * 0.115 - Math.sin(relBikeRock) * pedalY;
-        this.vAnkle.set(pedalX, pedalY + ANKLE_ABOVE_PEDAL_M, pedalZ);
+          // --- LEG 2-BONE IK (Hip -> Knee -> Ankle) ---
+          this.vHip.set(
+            this.vHipCenter.x + side * 0.105,
+            this.vHipCenter.y - 0.03,
+            this.vHipCenter.z
+          );
 
-        this.solveTwoBoneKnee(this.vHip, this.vAnkle, side, this.vKnee);
+          const pedalZ = BB_Z + CRANK_LEN_M * Math.sin(legPhase);
+          const pedalY = BB_Y + CRANK_LEN_M * Math.cos(legPhase) + relRattleBikeY;
+          const pedalX = side * 0.115 - Math.sin(relBikeRock) * pedalY;
+          this.vAnkle.set(pedalX, pedalY + ANKLE_ABOVE_PEDAL_M, pedalZ);
 
-        // Thigh (Hip -> Knee) in bib color
-        this.writeLimbInstance(
-          this.thighMesh,
-          limbSlot,
-          this.vHip,
-          this.vKnee,
-          this.kitColors.bib
-        );
+          this.solveTwoBoneKnee(this.vHip, this.vAnkle, side, this.vKnee);
+          footPitch = 0.14 - 0.12 * Math.sin(legPhase);
 
-        // Calf (Knee -> Mid-Shin) in natural skin tone
-        this.vCalfMid.lerpVectors(this.vKnee, this.vAnkle, 0.62);
-        this.writeLimbInstance(
-          this.calfMesh,
-          limbSlot,
-          this.vKnee,
-          this.vCalfMid,
-          riderSkinColor
-        );
+          // --- ARM 2-BONE IK (Shoulder -> Elbow -> Handlebar Grip or Right-Hip Sit-Up Target) ---
+          const sidePumpY = -side * shoulderPump;
+          const sidePumpZ = side * shoulderPump * 0.45;
+          this.vShoulder.set(
+            this.vShoulderCenter.x + side * 0.175,
+            this.vShoulderCenter.y - 0.02 + sidePumpY,
+            this.vShoulderCenter.z + sidePumpZ
+          );
 
-        // Pro Cycling Sock aligned strictly along the shin vector (Mid-Shin -> Ankle)
-        this.writeLimbInstance(
-          this.sockMesh,
-          limbSlot,
-          this.vCalfMid,
-          this.vAnkle,
-          this.kitColors.sock
-        );
+          const barRockX = -Math.sin(relBikeRock) * handY;
+          const clampedGripX = clamp(handX, 0.13, 0.21);
+          const clampedGripY = clamp(handY, 0.81, 0.985) + relRattleBikeY;
+          const clampedGripZ = clamp(handZ, 0.385, 0.47);
+          let targetHandX = side * clampedGripX + barRockX;
+          let targetHandY = clampedGripY;
+          let targetHandZ = clampedGripZ;
+          let activeFlare = baseElbowFlare;
 
-        // Aero Road Shoe anchored at Ankle pointing forward (+Z), lightly pitched with pedal stroke
-        const footPitch = 0.14 - 0.12 * Math.sin(legPhase);
+          if (side === -1 && sitUpBlend > 0.001) {
+            const hipHandX = this.vHipCenter.x - 0.185;
+            const hipHandY = this.vHipCenter.y + 0.05;
+            const hipHandZ = this.vHipCenter.z + 0.04;
+            targetHandX += (hipHandX - targetHandX) * sitUpBlend;
+            targetHandY += (hipHandY - targetHandY) * sitUpBlend;
+            targetHandZ += (hipHandZ - targetHandZ) * sitUpBlend;
+            activeFlare += (0.045 - activeFlare) * sitUpBlend;
+          }
+
+          this.vHand.set(targetHandX, targetHandY, targetHandZ);
+          this.solveTwoBoneElbow(this.vShoulder, this.vHand, side, activeFlare, this.vElbow);
+
+          // Cache solved rider-local joints for mid-distance off-frames
+          ikBuf[baseOff] = this.vHip.x;
+          ikBuf[baseOff + 1] = this.vHip.y;
+          ikBuf[baseOff + 2] = this.vHip.z;
+          ikBuf[baseOff + 3] = this.vKnee.x;
+          ikBuf[baseOff + 4] = this.vKnee.y;
+          ikBuf[baseOff + 5] = this.vKnee.z;
+          ikBuf[baseOff + 6] = this.vAnkle.x;
+          ikBuf[baseOff + 7] = this.vAnkle.y;
+          ikBuf[baseOff + 8] = this.vAnkle.z;
+          ikBuf[baseOff + 9] = this.vShoulder.x;
+          ikBuf[baseOff + 10] = this.vShoulder.y;
+          ikBuf[baseOff + 11] = this.vShoulder.z;
+          ikBuf[baseOff + 12] = this.vElbow.x;
+          ikBuf[baseOff + 13] = this.vElbow.y;
+          ikBuf[baseOff + 14] = this.vElbow.z;
+          ikBuf[baseOff + 15] = this.vHand.x;
+          ikBuf[baseOff + 16] = this.vHand.y;
+          ikBuf[baseOff + 17] = this.vHand.z;
+          ikBuf[baseOff + 18] = footPitch;
+        } else {
+          this.vHip.set(ikBuf[baseOff], ikBuf[baseOff + 1], ikBuf[baseOff + 2]);
+          this.vKnee.set(ikBuf[baseOff + 3], ikBuf[baseOff + 4], ikBuf[baseOff + 5]);
+          this.vAnkle.set(ikBuf[baseOff + 6], ikBuf[baseOff + 7], ikBuf[baseOff + 8]);
+          this.vShoulder.set(ikBuf[baseOff + 9], ikBuf[baseOff + 10], ikBuf[baseOff + 11]);
+          this.vElbow.set(ikBuf[baseOff + 12], ikBuf[baseOff + 13], ikBuf[baseOff + 14]);
+          this.vHand.set(ikBuf[baseOff + 15], ikBuf[baseOff + 16], ikBuf[baseOff + 17]);
+          footPitch = ikBuf[baseOff + 18];
+        }
+
+        // Thigh (Hip -> Knee)
+        this.writeLimbInstance(this.thighMesh, limbSlot, this.vHip, this.vKnee);
+
+        // Consolidated Lower Leg + Pro Cycling Sock (Knee -> Ankle)
+        this.writeLimbInstance(this.calfMesh, limbSlot, this.vKnee, this.vAnkle);
+
+        // Aero Road Shoe anchored at Ankle pointing forward (+Z)
         this.tmpQuat.setFromAxisAngle(AXIS_X, footPitch);
         this.tmpScale.set(1, 1, 1);
         this.tmpLocalMat.compose(this.vAnkle, this.tmpQuat, this.tmpScale);
         this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
         this.sockShoeMesh.setMatrixAt(limbSlot, this.tmpWorldMat);
-        this.sockShoeMesh.setColorAt(limbSlot, this.kitColors.sock);
 
-        // --- ARM 2-BONE IK (Shoulder -> Elbow -> Handlebar Grip or Right-Hip Sit-Up Target) ---
-        // Alternating left/right shoulder strain synced to heavy downstrokes in hardPull & sprint
-        const sidePumpY = -side * shoulderPump;
-        const sidePumpZ = side * shoulderPump * 0.45;
-        this.vShoulder.set(
-          this.vShoulderCenter.x + side * 0.175,
-          this.vShoulderCenter.y - 0.02 + sidePumpY,
-          this.vShoulderCenter.z + sidePumpZ
-        );
+        // Upper Arm (Shoulder -> Elbow)
+        this.writeLimbInstance(this.upperArmMesh, limbSlot, this.vShoulder, this.vElbow);
 
-        const barRockX = -Math.sin(relBikeRock) * handY;
-        const clampedGripX = clamp(handX, 0.13, 0.21);
-        const clampedGripY = clamp(handY, 0.81, 0.985) + relRattleBikeY;
-        const clampedGripZ = clamp(handZ, 0.385, 0.47);
-        let targetHandX = side * clampedGripX + barRockX;
-        let targetHandY = clampedGripY;
-        let targetHandZ = clampedGripZ;
-        let activeFlare = baseElbowFlare;
+        // Forearm + Fingerless Glove (Elbow -> Hand)
+        this.writeLimbInstance(this.forearmMesh, limbSlot, this.vElbow, this.vHand);
+      }
 
-        // Casual sit-up micro-gesture: right arm (side === -1) smoothly rests down near right hip/lower back
-        if (side === -1 && sitUpBlend > 0.001) {
-          const hipHandX = this.vHipCenter.x - 0.185;
-          const hipHandY = this.vHipCenter.y + 0.05;
-          const hipHandZ = this.vHipCenter.z + 0.04;
-          targetHandX += (hipHandX - targetHandX) * sitUpBlend;
-          targetHandY += (hipHandY - targetHandY) * sitUpBlend;
-          targetHandZ += (hipHandZ - targetHandZ) * sitUpBlend;
-          activeFlare += (0.045 - activeFlare) * sitUpBlend;
-        }
-
-        this.vHand.set(targetHandX, targetHandY, targetHandZ);
-        this.solveTwoBoneElbow(this.vShoulder, this.vHand, side, activeFlare, this.vElbow);
-
-        // Upper Arm (Shoulder -> Elbow) in jersey sleeve color
-        this.writeLimbInstance(
-          this.upperArmMesh,
-          limbSlot,
-          this.vShoulder,
-          this.vElbow,
-          this.kitColors.sleeve
-        );
-
-        // Forearm + Fingerless Glove (Elbow -> Hand) in natural rider skin tone
-        this.writeLimbInstance(
-          this.forearmMesh,
-          limbSlot,
-          this.vElbow,
-          this.vHand,
-          riderSkinColor
-        );
+      if (shouldSolveIk) {
+        state.ikCacheValid = true;
       }
     }
 
+    this.lastActiveColorCount = count;
     this.dustEmittersView.count = dustEmitterCount;
 
     if (!ringShown) {
       this.playerRingMesh.visible = false;
     }
 
-    this.markAllBuffersDirty();
+    this.markBuffersDirty(colorsDirty, atlasOffsetsDirty);
+
+    if (timingsOut) {
+      timingsOut.pelotonMs = performance.now() - tPelotonStart;
+    }
   }
 
   public dispose(): void {
@@ -1802,6 +1885,8 @@ export class PelotonRenderer3D {
         casualSitUpBlend: 0,
         headGlancePhase: ((h >>> 12) % 628) * 0.01,
         currentPose: createPoseDescriptorCopy(POSE_DESCRIPTORS.steady),
+        ikCache: new Float32Array(38),
+        ikCacheValid: false,
       };
       this.riderStateMap.set(riderId, state);
     }
@@ -1898,8 +1983,7 @@ export class PelotonRenderer3D {
     mesh: THREE.InstancedMesh,
     slot: number,
     a: THREE.Vector3,
-    b: THREE.Vector3,
-    color: THREE.Color
+    b: THREE.Vector3
   ): void {
     this.tmpDir.subVectors(b, a);
     const len = Math.max(0.02, this.tmpDir.length());
@@ -1910,30 +1994,18 @@ export class PelotonRenderer3D {
     this.tmpLocalMat.compose(a, this.tmpQuat, this.tmpScale);
     this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
     mesh.setMatrixAt(slot, this.tmpWorldMat);
-    mesh.setColorAt(slot, color);
   }
 
-  private writeHiddenRiderInstances(i: number): void {
+  private writeSilhouetteRiderZeroParts(i: number): void {
     const z = this.zeroMat4;
     const s0 = i * 2;
     const s1 = s0 + 1;
 
     this.shadowMesh.setMatrixAt(i, z);
-    this.bikeFrameMesh.setMatrixAt(i, z);
-    this.bikeAccentMesh.setMatrixAt(i, z);
     this.cranksetMesh.setMatrixAt(i, z);
-    this.pelvisMesh.setMatrixAt(i, z);
-    this.torsoMesh.setMatrixAt(i, z);
-    this.chestBandMesh.setMatrixAt(i, z);
     this.jerseyBackMesh.setMatrixAt(i, z);
-    this.headMesh.setMatrixAt(i, z);
-    this.helmetMesh.setMatrixAt(i, z);
-    this.sunglassesMesh.setMatrixAt(i, z);
-
     this.wheelRimMesh.setMatrixAt(s0, z);
     this.wheelRimMesh.setMatrixAt(s1, z);
-    this.wheelSpokeMesh.setMatrixAt(s0, z);
-    this.wheelSpokeMesh.setMatrixAt(s1, z);
     this.upperArmMesh.setMatrixAt(s0, z);
     this.upperArmMesh.setMatrixAt(s1, z);
     this.forearmMesh.setMatrixAt(s0, z);
@@ -1942,26 +2014,41 @@ export class PelotonRenderer3D {
     this.thighMesh.setMatrixAt(s1, z);
     this.calfMesh.setMatrixAt(s0, z);
     this.calfMesh.setMatrixAt(s1, z);
-    this.sockMesh.setMatrixAt(s0, z);
-    this.sockMesh.setMatrixAt(s1, z);
     this.sockShoeMesh.setMatrixAt(s0, z);
     this.sockShoeMesh.setMatrixAt(s1, z);
   }
 
-  private markAllBuffersDirty(): void {
+  private writeHiddenRiderInstances(i: number): void {
+    const z = this.zeroMat4;
+    this.bikeFrameMesh.setMatrixAt(i, z);
+    this.pelvisMesh.setMatrixAt(i, z);
+    this.torsoMesh.setMatrixAt(i, z);
+    this.headMesh.setMatrixAt(i, z);
+    this.writeSilhouetteRiderZeroParts(i);
+  }
+
+  private markBuffersDirty(colorsDirty: boolean, atlasOffsetsDirty: boolean): void {
     this.shadowMesh.instanceMatrix.needsUpdate = true;
     this.bikeFrameMesh.instanceMatrix.needsUpdate = true;
     this.cranksetMesh.instanceMatrix.needsUpdate = true;
     this.jerseyBackMesh.instanceMatrix.needsUpdate = true;
-    this.jerseyAtlasOffsetAttr.needsUpdate = true;
     this.wheelRimMesh.instanceMatrix.needsUpdate = true;
-    this.wheelSpokeMesh.instanceMatrix.needsUpdate = true;
+
+    if (atlasOffsetsDirty) {
+      this.jerseyAtlasOffsetAttr.needsUpdate = true;
+    }
 
     for (let i = 0; i < this.coloredMeshes.length; i++) {
       const mesh = this.coloredMeshes[i];
       mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) {
+      if (colorsDirty && mesh.instanceColor) {
         mesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    if (colorsDirty) {
+      for (let i = 0; i < this.altColorAttrs.length; i++) {
+        this.altColorAttrs[i].needsUpdate = true;
       }
     }
   }

@@ -106,12 +106,12 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   const renderDsOrderBanner = (order: DomestiqueDsOrder) => {
     const borderClass =
       order.urgency === 'urgent'
-        ? 'border-[#E52521] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+        ? 'border-[#E52521] bg-slate-950/72 rounded-lg'
         : order.urgency === 'action'
-        ? 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+        ? 'border-[#FFD700] bg-slate-950/72 rounded-lg'
         : order.urgency === 'recover'
-        ? 'border-[#00E5FF] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
-        : 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
+        ? 'border-[#00E5FF] bg-slate-950/72 rounded-lg'
+        : 'border-emerald-400 bg-slate-950/72 rounded-lg';
 
     const badgeClass =
       order.urgency === 'urgent'
@@ -196,7 +196,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           aria-label="Show squad HUD"
           onClick={() => setIsHidden(false)}
           title="Show squad HUD"
-          className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/65 hover:bg-slate-900/80 backdrop-blur-[3px] border border-white/15 hover:border-[#FFD700] rounded-lg px-2.5 py-1 text-[#FFD700] font-mono text-xs font-bold shadow-lg cursor-pointer whitespace-nowrap select-none"
+          className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/72 hover:bg-slate-900/85 border border-white/15 hover:border-[#FFD700] rounded-lg px-2.5 py-1 text-[#FFD700] font-mono text-xs font-bold shadow-lg cursor-pointer whitespace-nowrap select-none"
         >
           <span
             className="w-2.5 h-2.5 border border-white/70 shrink-0"
@@ -219,7 +219,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
       <div
         data-testid="hud-teammates-grid"
         aria-label="Squad Teammates Panel"
-        className="w-full bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded-lg px-2 py-1.5 text-slate-100 font-mono shadow-lg pointer-events-auto"
+        className="w-full bg-slate-950/72 border border-white/15 rounded-lg px-2 py-1.5 text-slate-100 font-mono shadow-lg pointer-events-auto"
       >
         <button
           type="button"

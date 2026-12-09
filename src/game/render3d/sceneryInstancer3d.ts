@@ -1684,6 +1684,8 @@ export class SceneryInstancer3D {
 
     const group = new THREE.Group();
     group.name = `scenery-seg-${segIdx}`;
+    group.matrixAutoUpdate = false;
+    group.updateMatrix();
 
     const materialForSlot = (slotKey: string): THREE.Material => {
       if (slotKey.startsWith('tree:')) return this.sharedMats.get('tree')!;
@@ -1702,6 +1704,8 @@ export class SceneryInstancer3D {
       const mat = materialForSlot(slotKey);
       const mesh = new THREE.InstancedMesh(geom, mat, count);
       mesh.name = `scenery-${segIdx}-${slotKey}`;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
 
       const usesInstanceColor =
         slotKey.startsWith('tree:') ||

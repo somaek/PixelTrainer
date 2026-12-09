@@ -748,18 +748,19 @@ export function getElevationAtDistance(distanceMeters: number, route?: CourseRou
   const active = isValidCourseRoute(route) ? route : currentActiveRoute;
   const km = Math.max(0, Math.min(active.totalDistanceKm, distanceMeters / 1000));
 
-  // If active route is GPX-backed with direct smoothed profile points, evaluate authentic smoothed elevation directly!
+  // If active route is GPX-backed with direct smoothed profile points, evaluate C1 Cubic Hermite smoothed elevation!
   if (active.gpxProfile?.points && active.gpxProfile.points.length > 1) {
     const pts = active.gpxProfile.points;
-    const totalKm = pts[pts.length - 1].distanceKm;
+    const n = pts.length;
+    const totalKm = pts[n - 1].distanceKm;
     if (km <= pts[0].distanceKm) return pts[0].smoothedElevationM;
-    if (km >= totalKm) return pts[pts.length - 1].smoothedElevationM;
+    if (km >= totalKm) return pts[n - 1].smoothedElevationM;
 
-    // Fast indexed interpolation
+    // Fast indexed lookup + binary search refinement
     let low = 0;
-    let high = pts.length - 1;
-    const guess = Math.floor((km / (totalKm || 1)) * (pts.length - 1));
-    if (guess > 0 && guess < pts.length - 1) {
+    let high = n - 1;
+    const guess = Math.floor((km / (totalKm || 1)) * (n - 1));
+    if (guess > 0 && guess < n - 1) {
       if (pts[guess].distanceKm <= km && pts[guess + 1].distanceKm >= km) {
         low = guess;
         high = guess + 1;
@@ -775,10 +776,41 @@ export function getElevationAtDistance(distanceMeters: number, route?: CourseRou
     }
     const p0 = pts[low];
     const p1 = pts[high];
-    const span = p1.distanceKm - p0.distanceKm;
-    if (span <= 0.00001) return p0.smoothedElevationM;
-    const t = Math.max(0, Math.min(1, (km - p0.distanceKm) / span));
-    return p0.smoothedElevationM + t * (p1.smoothedElevationM - p0.smoothedElevationM);
+    const spanKm = p1.distanceKm - p0.distanceKm;
+    if (spanKm <= 0.00001) return p0.smoothedElevationM;
+
+    const t = Math.max(0, Math.min(1, (km - p0.distanceKm) / spanKm));
+    const y0 = p0.smoothedElevationM;
+    const y1 = p1.smoothedElevationM;
+    const spanM = spanKm * 1000;
+    const secantSlope = (y1 - y0) / spanM;
+
+    // C1 central-difference slopes at knots low and high (m/m)
+    let m0 = secantSlope;
+    if (low > 0) {
+      const pPrev = pts[low - 1];
+      const dSpanM = (p1.distanceKm - pPrev.distanceKm) * 1000;
+      if (dSpanM > 1e-3) {
+        m0 = (y1 - pPrev.smoothedElevationM) / dSpanM;
+      }
+    }
+    let m1 = secantSlope;
+    if (high < n - 1) {
+      const pNext = pts[high + 1];
+      const dSpanM = (pNext.distanceKm - p0.distanceKm) * 1000;
+      if (dSpanM > 1e-3) {
+        m1 = (pNext.smoothedElevationM - y0) / dSpanM;
+      }
+    }
+
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1;
+    const h10 = t3 - 2 * t2 + t;
+    const h01 = -2 * t3 + 3 * t2;
+    const h11 = t3 - t2;
+
+    return h00 * y0 + h10 * (m0 * spanM) + h01 * y1 + h11 * (m1 * spanM);
   }
 
   // If classic route, continuous analytical profile with parabolic vertical curves at grade transitions
@@ -891,19 +923,18 @@ export function getElevationAtDistance(distanceMeters: number, route?: CourseRou
 /**
  * Calculates road gradient (rise over run) at distance.
  * Returns decimal grade (e.g. 0.08 = 8% incline, -0.08 = -8% decline).
- * For GPX tracks, uses the 250m smoothing window to eliminate jitter.
+ * For GPX tracks, evaluates a centered 40m tangent on the C1-smooth, grade-rate-clamped profile.
  */
 export function getGradientAtDistance(distanceMeters: number, route?: CourseRoute): number {
   const active = route || currentActiveRoute;
   const totalMeters = active.totalDistanceKm * 1000;
 
-  // For GPX routes, calculate 250m smoothed gradient (125m back to 125m forward)
   if (active.gpxProfile?.points && active.gpxProfile.points.length > 1) {
-    const halfWin = (active.gpxProfile.smoothingWindowMeters || 250) / 2; // 125m
+    const halfWin = 20;
     const d1 = Math.max(0, distanceMeters - halfWin);
     const d2 = Math.min(totalMeters, distanceMeters + halfWin);
     const delta = d2 - d1;
-    if (delta > 5) {
+    if (delta > 2) {
       const e1 = getElevationAtDistance(d1, active);
       const e2 = getElevationAtDistance(d2, active);
       const grade = (e2 - e1) / delta;

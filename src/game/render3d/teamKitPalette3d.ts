@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { calculateRiderRating } from '../roster.ts';
 import { PRO_ROSTER, TEAM_COLOR_PALETTES } from '../rosterData.ts';
 import { WOMENS_PRO_ROSTER, WOMENS_TEAM_COLOR_PALETTES } from '../womensRosterData.ts';
+import { resolveRiderSkinToneForRender } from '../riderSkinTones.ts';
 import type { RiderState, StageRaceJerseyType, TourDivision } from '../types.ts';
 
 export interface RiderKitColors {
@@ -1201,7 +1202,7 @@ export function getRankedTeamKit3DTable(division?: TourDivision): TeamKitEntry3D
  *  4. Custom / fallback rider colors (cached on first lookup)
  */
 export function resolveRiderKitColors3D(rider: RiderState, out: RiderKitColors): void {
-  const skin = getCachedSkinColor(rider.skinTone);
+  const skin = getCachedSkinColor(resolveRiderSkinToneForRender(rider));
 
   if (rider.activeJersey && rider.activeJersey in LEADER_KIT_CACHE) {
     copyCachedKit(LEADER_KIT_CACHE[rider.activeJersey], skin, out);

@@ -3,9 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { VectorTile } from '@mapbox/vector-tile';
-import { PbfReader } from 'pbf';
 import { appHeavyStorage } from '../appStorage.ts';
+import {
+  OPENFREEMAP_MAX_CONCURRENT,
+  OPENFREEMAP_MAX_TOTAL_TILES,
+  OPENFREEMAP_MAX_Z14_TILES,
+  OPENFREEMAP_TILE_TIMEOUT_MS,
+  decodeOpenFreeMapVectorTile,
+  sharedOpenFreeMapTiles,
+  type OpenFreeMapTileCoord,
+} from '../openFreeMapTiles.ts';
 import type { CourseRoute } from '../types.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import { latLonToTilePixel } from './demGridSampler3d.ts';
@@ -14,17 +21,14 @@ import type { Terrain3D } from './terrainMeshBuilder.ts';
 export const OSM_SCENERY_CACHE_VERSION = 1;
 const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v1:';
 
-const OPENFREEMAP_TILEJSON_URL = 'https://tiles.openfreemap.org/planet';
-const TILEJSON_RETRY_COOLDOWN_MS = 60_000;
-
 const OSM_CORRIDOR_TILE_PAD_M = 350;
 export const OSM_MASK_CELL_M = 20;
 const OSM_MASK_CORRIDOR_M = 400;
 
-const MAX_Z14_TILES_BEFORE_Z13 = 60;
-const MAX_TOTAL_OSM_TILES = 96;
-const MAX_CONCURRENT_OSM_TILES = 4;
-const OSM_TILE_TIMEOUT_MS = 5000;
+const MAX_Z14_TILES_BEFORE_Z13 = OPENFREEMAP_MAX_Z14_TILES;
+const MAX_TOTAL_OSM_TILES = OPENFREEMAP_MAX_TOTAL_TILES;
+const MAX_CONCURRENT_OSM_TILES = OPENFREEMAP_MAX_CONCURRENT;
+const OSM_TILE_TIMEOUT_MS = OPENFREEMAP_TILE_TIMEOUT_MS;
 
 const MAX_OSM_BUILDINGS = 900;
 const MIN_BUILDING_ROAD_DIST_M = 12;
@@ -75,10 +79,6 @@ interface LatLonAffineTransform {
   metersPerDegLon: number;
   metersPerDegLat: number;
 }
-
-let sessionTileUrlTemplate: string | null = null;
-let sessionTileJsonInflight: Promise<string | null> | null = null;
-let sessionTileJsonLastFailMs = -Infinity;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -286,74 +286,13 @@ function saveCachedOsmSceneryDataset(course: CourseRoute, dataset: OsmSceneryDat
   }
 }
 
-async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response | null> {
-  if (typeof fetch !== 'function') return null;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer =
-    controller && typeof globalThis.setTimeout === 'function'
-      ? globalThis.setTimeout(() => controller.abort(), timeoutMs)
-      : undefined;
-  try {
-    const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
-    return res;
-  } catch {
-    return null;
-  } finally {
-    if (timer !== undefined) {
-      globalThis.clearTimeout(timer);
-    }
-  }
-}
-
-async function resolveOpenFreeMapTileTemplate(): Promise<string | null> {
-  if (sessionTileUrlTemplate) return sessionTileUrlTemplate;
-  const nowMs = Date.now();
-  if (nowMs - sessionTileJsonLastFailMs < TILEJSON_RETRY_COOLDOWN_MS) {
-    return null;
-  }
-  if (sessionTileJsonInflight) return sessionTileJsonInflight;
-
-  sessionTileJsonInflight = (async () => {
-    const res = await fetchWithTimeout(OPENFREEMAP_TILEJSON_URL, OSM_TILE_TIMEOUT_MS);
-    if (!res || !res.ok) {
-      sessionTileJsonLastFailMs = Date.now();
-      return null;
-    }
-    try {
-      const json = (await res.json()) as { tiles?: unknown };
-      if (Array.isArray(json?.tiles) && typeof json.tiles[0] === 'string') {
-        const tpl = json.tiles[0];
-        if (tpl.includes('{z}') && tpl.includes('{x}') && tpl.includes('{y}')) {
-          sessionTileUrlTemplate = tpl;
-          return tpl;
-        }
-      }
-      sessionTileJsonLastFailMs = Date.now();
-      return null;
-    } catch {
-      sessionTileJsonLastFailMs = Date.now();
-      return null;
-    } finally {
-      sessionTileJsonInflight = null;
-    }
-  })();
-
-  return sessionTileJsonInflight;
-}
-
-interface CorridorTileCoord {
-  z: number;
-  tx: number;
-  ty: number;
-}
-
 function collectCorridorOsmTiles(
   spline: CourseSpline3D,
   zoom: number,
   maxTiles: number
-): { tiles: CorridorTileCoord[]; exceeded: boolean } {
+): { tiles: OpenFreeMapTileCoord[]; exceeded: boolean } {
   const seen = new Set<string>();
-  const tiles: CorridorTileCoord[] = [];
+  const tiles: OpenFreeMapTileCoord[] = [];
   const frame = createRoadFrame3D();
   const sampleStepM = 150;
   const totalM = spline.totalDistanceM;
@@ -491,11 +430,6 @@ export async function fetchOsmSceneryForCourse(
     return createFallbackOsmSceneryDataset(spline, terrain, course);
   }
 
-  const tileTemplate = await resolveOpenFreeMapTileTemplate();
-  if (!tileTemplate || isCancelled?.()) {
-    return createFallbackOsmSceneryDataset(spline, terrain, course);
-  }
-
   // Prefer Z=14; fall back cleanly to Z=13 if corridor exceeds 60 tiles
   let selectedZoom = 14;
   let planned = collectCorridorOsmTiles(spline, 14, MAX_Z14_TILES_BEFORE_Z13);
@@ -512,39 +446,38 @@ export async function fetchOsmSceneryForCourse(
       ? planned.tiles.slice(0, MAX_TOTAL_OSM_TILES)
       : planned.tiles;
 
+  // Prefetch corridor tiles via shared session LRU (reuses tiles already fetched by pre-race brunnel detector)
+  const prefetchRes = await sharedOpenFreeMapTiles.prefetchTiles(tilesToFetch, {
+    maxConcurrent: MAX_CONCURRENT_OSM_TILES,
+    timeoutMs: OSM_TILE_TIMEOUT_MS,
+    isCancelled,
+  });
+  if (prefetchRes.cancelled || isCancelled?.() || prefetchRes.loaded === 0) {
+    return createFallbackOsmSceneryDataset(spline, terrain, course);
+  }
+
   const xf = buildAffineTransform(spline);
   const cellMasks = new Map<number, number>();
   const buildings: OsmBuildingFootprint3D[] = [];
   const buildingDedup = new Set<number>();
   const intersectionsScratch: number[] = [];
 
-  let cursor = 0;
   let tilesLoaded = 0;
-  const workerCount = Math.min(MAX_CONCURRENT_OSM_TILES, tilesToFetch.length);
 
-  const workers: Array<Promise<void>> = [];
-  for (let w = 0; w < workerCount; w++) {
-    workers.push(
-      (async () => {
-        while (cursor < tilesToFetch.length) {
-          if (isCancelled?.()) return;
-          const tile = tilesToFetch[cursor++];
-          const url = tileTemplate
-            .replace('{z}', String(tile.z))
-            .replace('{x}', String(tile.tx))
-            .replace('{y}', String(tile.ty));
+  for (let tIdx = 0; tIdx < tilesToFetch.length; tIdx++) {
+    if (isCancelled?.()) {
+      return createFallbackOsmSceneryDataset(spline, terrain, course);
+    }
+    const tile = tilesToFetch[tIdx];
+    const bytes = sharedOpenFreeMapTiles.getTileBytes(tile.z, tile.tx, tile.ty);
+    if (!bytes || bytes.byteLength === 0) continue;
 
-          const res = await fetchWithTimeout(url, OSM_TILE_TIMEOUT_MS);
-          if (!res || !res.ok || isCancelled?.()) continue;
+    try {
+      const vt = decodeOpenFreeMapVectorTile(bytes);
+      if (!vt) continue;
+      tilesLoaded++;
 
-          try {
-            const buf = await res.arrayBuffer();
-            if (isCancelled?.() || buf.byteLength === 0) continue;
-
-            const vt = new VectorTile(new PbfReader(new Uint8Array(buf)));
-            tilesLoaded++;
-
-            const powZ = Math.pow(2, tile.z);
+      const powZ = Math.pow(2, tile.z);
 
             // 1. Landcover wood polygons
             const landcover = vt.layers.landcover;
@@ -742,15 +675,10 @@ export async function fetchOsmSceneryForCourse(
                 });
               }
             }
-          } catch {
-            // Skip malformed single tile gracefully
-          }
-        }
-      })()
-    );
+    } catch {
+      // Skip malformed single tile gracefully
+    }
   }
-
-  await Promise.all(workers);
 
   if (isCancelled?.() || tilesLoaded === 0) {
     return createFallbackOsmSceneryDataset(spline, terrain, course);

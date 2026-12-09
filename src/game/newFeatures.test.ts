@@ -14,9 +14,20 @@ import {
   buildDefaultStageRaceTeamSelection,
   clampTeamRaceCount,
   createCustomTeamPeloton,
+  createRiderStateFromPro,
+  getEffectiveSquadSizeForSelection,
   getMaxEligibleTeamCount,
   getTeamCountPresets,
+  resizeStageRaceTeamSelection,
 } from './roster.ts';
+import { PRO_ROSTER } from './rosterData.ts';
+import { WOMENS_PRO_ROSTER } from './womensRosterData.ts';
+import {
+  isLegacyCartoonSkinTone,
+  REALISTIC_SKIN_PALETTE,
+  resolveRealisticRiderSkinTone,
+  resolveRiderSkinToneForRender,
+} from './riderSkinTones.ts';
 import { resolveSceneBlend } from './pixelRenderer.ts';
 import { CourseRoute } from './types.ts';
 
@@ -379,5 +390,122 @@ test('Tour de France Femmes 2026 routes resolve france biome automatically and f
   assert.equal(blend.fromTheme, 'france');
   assert.equal(blend.toTheme, 'france');
 });
+
+test('Stage Race & Single Race support user-selectable riders per team (3..8) while Season stays locked to 8 Men / 7 Women', () => {
+  const mensDefault = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens');
+  assert.equal(mensDefault.ridersPerTeam, 8);
+  assert.equal(mensDefault.riderIds.length, 8);
+
+  // Resize Men's squad down to 5 riders/team across 10 teams => 50 riders (5 per team)
+  const mens5 = resizeStageRaceTeamSelection({ ...mensDefault, teamCount: 10 }, 5, 'mens');
+  assert.equal(mens5.ridersPerTeam, 5);
+  assert.equal(mens5.riderIds.length, 5);
+  const peloton5 = createCustomTeamPeloton(mens5, 'mens');
+  assert.equal(peloton5.length, 50);
+  const counts5 = new Map<string, number>();
+  for (const r of peloton5) {
+    counts5.set(r.team || '', (counts5.get(r.team || '') || 0) + 1);
+  }
+  assert.equal(counts5.size, 10);
+  for (const cnt of counts5.values()) {
+    assert.equal(cnt, 5);
+  }
+
+  // Stage Race locked roster respects custom ridersPerTeam (e.g. Women's 4 riders/team x 6 teams = 24)
+  const womensDefault = buildDefaultStageRaceTeamSelection(undefined, 'womens');
+  assert.equal(womensDefault.ridersPerTeam, 7);
+  const womens4 = resizeStageRaceTeamSelection({ ...womensDefault, teamCount: 6 }, 4, 'womens');
+  assert.equal(womens4.riderIds.length, 4);
+  const { lockedRoster } = createTourLockedRosterFromTeamSelection(womens4, 'womens');
+  assert.equal(lockedRoster.length, 24);
+
+  // Smaller squad size unlocks more eligible teams (Women's 5 riders/team => 26 teams vs 22 at 7)
+  assert.equal(getMaxEligibleTeamCount('womens', 7), 22);
+  assert.equal(getMaxEligibleTeamCount('womens', 5), 26);
+
+  // Season Mode ALWAYS stays locked to 8 (Men's) / 7 (Women's) even if ridersPerTeam is provided
+  const fakeSeasonCtx = {
+    eventIndex: 0,
+    calendar: [],
+    fatiguedRiderIds: {},
+    aiRoleProfilesByRiderId: {},
+  };
+  assert.equal(
+    getEffectiveSquadSizeForSelection(
+      { division: 'mens', ridersPerTeam: 4, seasonContext: fakeSeasonCtx },
+      'mens'
+    ),
+    8
+  );
+  assert.equal(
+    getEffectiveSquadSizeForSelection(
+      { division: 'womens', ridersPerTeam: 4, seasonContext: fakeSeasonCtx },
+      'womens'
+    ),
+    7
+  );
+});
+
+test('Realistic per-rider skin tones cover all 927 Men & Women roster riders with zero cartoon hexes and upgrade legacy saves', () => {
+  const validPalette = new Set<string>(Object.values(REALISTIC_SKIN_PALETTE));
+  const allRiders = [...PRO_ROSTER, ...WOMENS_PRO_ROSTER];
+  assert.equal(allRiders.length, 927);
+
+  for (const pro of allRiders) {
+    const resolved = resolveRealisticRiderSkinTone(pro);
+    assert.ok(validPalette.has(resolved), `Unexpected skin tone ${resolved} for ${pro.id}`);
+    assert.equal(isLegacyCartoonSkinTone(resolved), false);
+    // Deterministic across repeated calls
+    assert.equal(resolveRealisticRiderSkinTone(pro), resolved);
+  }
+
+  // Spot-check realistic real-world rider complexions
+  assert.equal(
+    resolveRealisticRiderSkinTone({ id: 'pro-biniam-girmay', nationality: 'ERI' }),
+    REALISTIC_SKIN_PALETTE.DEEP_BROWN
+  );
+  assert.equal(
+    resolveRealisticRiderSkinTone({ id: 'pro-richard-carapaz', nationality: 'ECU' }),
+    REALISTIC_SKIN_PALETTE.ANDEAN_BRONZE
+  );
+  assert.equal(
+    resolveRealisticRiderSkinTone({ id: 'wpro-ceylin-del-carmen-alvarado', nationality: 'NED' }),
+    REALISTIC_SKIN_PALETTE.MEDIUM_BROWN
+  );
+  assert.equal(
+    resolveRealisticRiderSkinTone({ id: 'pro-su-haoyu', nationality: 'CHN' }),
+    REALISTIC_SKIN_PALETTE.EAST_ASIAN_LIGHT
+  );
+  assert.equal(
+    resolveRealisticRiderSkinTone({ id: 'pro-jonas-vingegaard', nationality: 'DEN' }),
+    REALISTIC_SKIN_PALETTE.FAIR_COOL
+  );
+
+  // createRiderStateFromPro assigns realistic skinTone regardless of bib number
+  const girmay = PRO_ROSTER.find((r) => r.id === 'pro-biniam-girmay')!;
+  const stateBib1 = createRiderStateFromPro(girmay, false, 1);
+  const stateBib42 = createRiderStateFromPro(girmay, false, 42);
+  assert.equal(stateBib1.skinTone, REALISTIC_SKIN_PALETTE.DEEP_BROWN);
+  assert.equal(stateBib42.skinTone, REALISTIC_SKIN_PALETTE.DEEP_BROWN);
+
+  // Legacy cartoonish skin tones saved in older tours are automatically upgraded on render
+  assert.equal(
+    resolveRiderSkinToneForRender({
+      id: 'pro-biniam-girmay',
+      nationality: 'ERI',
+      skinTone: '#fcd34d',
+    }),
+    REALISTIC_SKIN_PALETTE.DEEP_BROWN
+  );
+  assert.equal(
+    resolveRiderSkinToneForRender({
+      id: 'pro-jonas-vingegaard',
+      nationality: 'DEN',
+      skinTone: '#fbcfe8',
+    }),
+    REALISTIC_SKIN_PALETTE.FAIR_COOL
+  );
+});
+
 
 

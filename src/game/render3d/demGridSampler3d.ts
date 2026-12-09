@@ -5,10 +5,19 @@
 
 import type { CourseRoute } from '../types.ts';
 import { appHeavyStorage } from '../appStorage.ts';
+import {
+  TERRARIUM_MAX_CONCURRENT,
+  TERRARIUM_TILE_SIZE,
+  TERRARIUM_TILE_TIMEOUT_MS,
+  latLonToTilePixel,
+  latLonToWorldTileCoords,
+  sharedTerrariumDem,
+  type TerrariumTileCoord,
+} from '../terrariumDem.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 
-export const DEM_CACHE_SCHEMA_VERSION = 4;
-const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v4:';
+export const DEM_CACHE_SCHEMA_VERSION = 6;
+const DEM_CACHE_KEY_PREFIX = 'velopixel_3d_dem_cache_v6:';
 
 export const NEAR_CHUNK_SIZE_M = 480;
 export const NEAR_VERTEX_STEP_M = 20;
@@ -26,7 +35,7 @@ export const ULTRA_FAR_BASE_STEP_M = 800;
 export const ULTRA_FAR_MAX_DIM = 160;
 const ULTRA_FAR_Z8_SPAN_THRESHOLD_M = 110000;
 
-export const TILE_SIZE = 256;
+export const TILE_SIZE = TERRARIUM_TILE_SIZE;
 const TILE_FETCH_TIMEOUT_MS = 8000;
 const MAX_CONCURRENT_TILES = 10;
 const MAX_Z12_TILES_BEFORE_Z11_FALLBACK = 112;
@@ -132,27 +141,7 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function latLonToTilePixel(
-  lat: number,
-  lon: number,
-  zoom: number
-): { tx: number; ty: number; px: number; py: number } {
-  const n = 1 << zoom;
-  const clampedLat = clamp(lat, -85.0511, 85.0511);
-  const latRad = (clampedLat * Math.PI) / 180;
-  const xFloat = ((lon + 180) / 360) * n;
-  const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
-
-  const tx = ((Math.floor(xFloat) % n) + n) % n;
-  const ty = clamp(Math.floor(yFloat), 0, n - 1);
-  const px = clamp((xFloat - Math.floor(xFloat)) * TILE_SIZE, 0, TILE_SIZE - 1.001);
-  const py = clamp((yFloat - Math.floor(yFloat)) * TILE_SIZE, 0, TILE_SIZE - 1.001);
-  return { tx, ty, px, py };
-}
-
-function terrariumUrl(z: number, x: number, y: number): string {
-  return `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
-}
+export { latLonToWorldTileCoords, latLonToTilePixel };
 
 export function esriSatelliteUrl(z: number, x: number, y: number): string {
   // Note Esri URL uses {z}/{y}/{x} order
@@ -184,44 +173,6 @@ export function sampleRgbBilinear(
   out[0] = data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11;
   out[1] = data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11;
   out[2] = data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11;
-}
-
-function decodeTerrariumPixel(data: Uint8ClampedArray, idx: number): number {
-  const r = data[idx];
-  const g = data[idx + 1];
-  const b = data[idx + 2];
-  const elev = r * 256 + g + b / 256 - 32768;
-  if (!Number.isFinite(elev) || elev < -500 || elev > 9000) {
-    return NaN;
-  }
-  return elev;
-}
-
-function sampleTerrariumBilinear(data: Uint8ClampedArray, px: number, py: number): number {
-  const x0 = Math.floor(px);
-  const y0 = Math.floor(py);
-  const x1 = Math.min(TILE_SIZE - 1, x0 + 1);
-  const y1 = Math.min(TILE_SIZE - 1, y0 + 1);
-  const fx = px - x0;
-  const fy = py - y0;
-
-  const e00 = decodeTerrariumPixel(data, (y0 * TILE_SIZE + x0) * 4);
-  const e10 = decodeTerrariumPixel(data, (y0 * TILE_SIZE + x1) * 4);
-  const e01 = decodeTerrariumPixel(data, (y1 * TILE_SIZE + x0) * 4);
-  const e11 = decodeTerrariumPixel(data, (y1 * TILE_SIZE + x1) * 4);
-
-  if (Number.isFinite(e00) && Number.isFinite(e10) && Number.isFinite(e01) && Number.isFinite(e11)) {
-    const top = e00 * (1 - fx) + e10 * fx;
-    const bot = e01 * (1 - fx) + e11 * fx;
-    return top * (1 - fy) + bot * fy;
-  }
-  let sum = 0;
-  let valid = 0;
-  if (Number.isFinite(e00)) { sum += e00; valid++; }
-  if (Number.isFinite(e10)) { sum += e10; valid++; }
-  if (Number.isFinite(e01)) { sum += e01; valid++; }
-  if (Number.isFinite(e11)) { sum += e11; valid++; }
-  return valid > 0 ? sum / valid : NaN;
 }
 
 export interface TileFetchPoolOptions {
@@ -292,6 +243,199 @@ function fetchTilePixels(
     img.onerror = () => finish(null);
     img.src = url;
   });
+}
+
+function fetchTileImageElement(
+  url: string,
+  timeoutMs = TILE_FETCH_TIMEOUT_MS
+): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
+    let settled = false;
+
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      globalThis.clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = globalThis.setTimeout(() => {
+      img.onload = null;
+      img.onerror = null;
+      finish(null);
+    }, timeoutMs);
+
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        finish(img);
+      } else {
+        finish(null);
+      }
+    };
+    img.onerror = () => finish(null);
+    img.src = url;
+  });
+}
+
+export interface TileImageFetchPoolOptions {
+  maxConcurrent?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
+  maxCacheEntries?: number;
+}
+
+/**
+ * Deduplicated LRU image tile pool that keeps decoded HTMLImageElements for hardware-accelerated
+ * Canvas 2D drawImage compositing without triggering synchronous CPU getImageData readbacks.
+ */
+export class TileImageFetchPool {
+  private readonly cache = new Map<string, HTMLImageElement | null>();
+  private readonly inflight = new Map<string, Promise<HTMLImageElement | null>>();
+  private readonly maxConcurrent: number;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly retryDelayMs: number;
+  private readonly maxCacheEntries: number;
+  private readonly stats: TileFetchStats = {
+    tilesLoaded: 0,
+    tilesRetried: 0,
+    tilesFailed: 0,
+  };
+
+  constructor(options: TileImageFetchPoolOptions = {}) {
+    this.maxConcurrent = Math.max(1, options.maxConcurrent ?? MAX_CONCURRENT_TILES);
+    this.timeoutMs = Math.max(250, options.timeoutMs ?? TILE_FETCH_TIMEOUT_MS);
+    this.maxRetries = Math.max(0, options.maxRetries ?? 0);
+    this.retryDelayMs = Math.max(0, options.retryDelayMs ?? 350);
+    this.maxCacheEntries = Math.max(0, Math.floor(options.maxCacheEntries ?? 0));
+  }
+
+  private putCacheEntry(key: string, img: HTMLImageElement | null): void {
+    if (this.cache.has(key)) {
+      this.cache.delete(key);
+    }
+    this.cache.set(key, img);
+    if (this.maxCacheEntries > 0) {
+      while (this.cache.size > this.maxCacheEntries) {
+        const oldest = this.cache.keys().next().value;
+        if (oldest === undefined) break;
+        this.cache.delete(oldest);
+      }
+    }
+  }
+
+  public async fetchAll(
+    requests: Array<{ key: string; url: string }>,
+    isCancelled?: () => boolean
+  ): Promise<void> {
+    const unique: Array<{ key: string; url: string }> = [];
+    const waitPromises: Array<Promise<HTMLImageElement | null>> = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < requests.length; i++) {
+      const req = requests[i];
+      if (seen.has(req.key) || this.cache.has(req.key)) continue;
+      seen.add(req.key);
+      const existing = this.inflight.get(req.key);
+      if (existing) {
+        waitPromises.push(existing);
+      } else {
+        unique.push(req);
+      }
+    }
+    if (unique.length === 0 && waitPromises.length === 0) return;
+
+    const runSingle = (req: { key: string; url: string }): Promise<HTMLImageElement | null> => {
+      const existing = this.inflight.get(req.key);
+      if (existing) return existing;
+
+      const p = (async () => {
+        try {
+          let img = await fetchTileImageElement(req.url, this.timeoutMs);
+          for (let attempt = 0; img === null && attempt < this.maxRetries; attempt++) {
+            if (isCancelled?.()) return null;
+            this.stats.tilesRetried++;
+            if (this.retryDelayMs > 0) {
+              await sleepMs(this.retryDelayMs);
+              if (isCancelled?.()) return null;
+            }
+            img = await fetchTileImageElement(req.url, this.timeoutMs);
+          }
+          if (isCancelled?.()) return null;
+          this.putCacheEntry(req.key, img);
+          if (img !== null) {
+            this.stats.tilesLoaded++;
+          } else {
+            this.stats.tilesFailed++;
+          }
+          return img;
+        } catch {
+          if (!isCancelled?.()) {
+            this.putCacheEntry(req.key, null);
+            this.stats.tilesFailed++;
+          }
+          return null;
+        } finally {
+          this.inflight.delete(req.key);
+        }
+      })();
+
+      this.inflight.set(req.key, p);
+      return p;
+    };
+
+    let nextIdx = 0;
+    const workerCount = Math.min(this.maxConcurrent, unique.length);
+    const workers: Array<Promise<void>> = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (nextIdx < unique.length) {
+            if (isCancelled?.()) return;
+            const req = unique[nextIdx++];
+            await runSingle(req);
+          }
+        })()
+      );
+    }
+
+    await Promise.all([
+      ...workers,
+      waitPromises.length > 0 ? Promise.all(waitPromises) : Promise.resolve(),
+    ]);
+  }
+
+  public get(key: string): HTMLImageElement | null {
+    const val = this.cache.get(key);
+    if (val === undefined) return null;
+    if (this.maxCacheEntries > 0) {
+      this.cache.delete(key);
+      this.cache.set(key, val);
+    }
+    return val;
+  }
+
+  public getStats(): TileFetchStats {
+    return {
+      tilesLoaded: this.stats.tilesLoaded,
+      tilesRetried: this.stats.tilesRetried,
+      tilesFailed: this.stats.tilesFailed,
+    };
+  }
+
+  public clear(): void {
+    this.cache.clear();
+    this.inflight.clear();
+    this.stats.tilesLoaded = 0;
+    this.stats.tilesRetried = 0;
+    this.stats.tilesFailed = 0;
+  }
 }
 
 /**
@@ -595,7 +739,7 @@ export function loadCachedDemDataset(
       parsed.v !== DEM_CACHE_SCHEMA_VERSION ||
       parsed.id !== course.id ||
       Math.abs((parsed.distKm ?? 0) - course.totalDistanceKm) > 0.2 ||
-      Math.abs((parsed.baseEle ?? 0) - baseElevationM) > 5 ||
+      Math.abs((parsed.baseEle ?? 0) - baseElevationM) > 1.5 ||
       !Array.isArray(parsed.near) ||
       !parsed.far ||
       !parsed.ultraFar
@@ -1093,64 +1237,65 @@ export async function sampleDemTerrainForCourse(
     }
   }
 
-  const requests: Array<{ key: string; url: string }> = [];
+  const demTileCoords: TerrariumTileCoord[] = [];
   for (const k of nearDemTileKeys) {
     const [z, x, y] = k.split('/').map(Number);
-    requests.push({ key: `dem:${k}`, url: terrariumUrl(z, x, y) });
+    demTileCoords.push({ z, x, y });
   }
   for (const k of farDemTileKeys) {
     const [z, x, y] = k.split('/').map(Number);
-    requests.push({ key: `dem:${k}`, url: terrariumUrl(z, x, y) });
+    demTileCoords.push({ z, x, y });
   }
   for (const k of ultraFarDemTileKeys) {
     const [z, x, y] = k.split('/').map(Number);
-    requests.push({ key: `dem:${k}`, url: terrariumUrl(z, x, y) });
-  }
-  for (const k of satTileKeys) {
-    const [z, x, y] = k.split('/').map(Number);
-    requests.push({ key: `sat:${k}`, url: esriSatelliteUrl(z, x, y) });
+    demTileCoords.push({ z, x, y });
   }
 
-  const pool = new TileFetchPool({
-    maxConcurrent: 8,
+  const satRequests: Array<{ key: string; url: string }> = [];
+  for (const k of satTileKeys) {
+    const [z, x, y] = k.split('/').map(Number);
+    satRequests.push({ key: `sat:${k}`, url: esriSatelliteUrl(z, x, y) });
+  }
+
+  const satPool = new TileFetchPool({
+    maxConcurrent: 6,
     timeoutMs: 6500,
-    maxRetries: 2,
+    maxRetries: 1,
     retryDelayMs: 300,
   });
-  await pool.fetchAll(requests, isCancelled);
+
+  await Promise.all([
+    sharedTerrariumDem.prefetchTiles(demTileCoords, {
+      isCancelled,
+      maxConcurrent: TERRARIUM_MAX_CONCURRENT,
+      timeoutMs: TERRARIUM_TILE_TIMEOUT_MS,
+      maxRetries: 1,
+      retryDelayMs: 250,
+    }),
+    satPool.fetchAll(satRequests, isCancelled),
+  ]);
   if (isCancelled?.()) {
-    pool.clear();
+    satPool.clear();
     return null;
   }
 
   let tier3TilesLoaded = 0;
   for (const k of ultraFarDemTileKeys) {
-    if (pool.get(`dem:${k}`) !== null) tier3TilesLoaded++;
+    const [z, x, y] = k.split('/').map(Number);
+    if (sharedTerrariumDem.hasTile(z, x, y)) tier3TilesLoaded++;
   }
 
   const sampleDemAtXZ = (x: number, z: number, primaryZoom: number, fallbackZoom: number): number => {
     const { lat, lon } = spline.localXZToLatLon(x, z);
-    const p1 = latLonToTilePixel(lat, lon, primaryZoom);
-    const d1 = pool.get(`dem:${primaryZoom}/${p1.tx}/${p1.ty}`);
-    if (d1) {
-      const val = sampleTerrariumBilinear(d1, p1.px, p1.py);
-      if (Number.isFinite(val)) return val;
-    }
+    const v1 = sharedTerrariumDem.sampleElevation(lat, lon, primaryZoom);
+    if (v1 !== null && Number.isFinite(v1)) return v1;
     if (fallbackZoom !== primaryZoom) {
-      const p2 = latLonToTilePixel(lat, lon, fallbackZoom);
-      const d2 = pool.get(`dem:${fallbackZoom}/${p2.tx}/${p2.ty}`);
-      if (d2) {
-        const val = sampleTerrariumBilinear(d2, p2.px, p2.py);
-        if (Number.isFinite(val)) return val;
-      }
+      const v2 = sharedTerrariumDem.sampleElevation(lat, lon, fallbackZoom);
+      if (v2 !== null && Number.isFinite(v2)) return v2;
     }
     if (ultraFarDemZoom !== primaryZoom && ultraFarDemZoom !== fallbackZoom) {
-      const p3 = latLonToTilePixel(lat, lon, ultraFarDemZoom);
-      const d3 = pool.get(`dem:${ultraFarDemZoom}/${p3.tx}/${p3.ty}`);
-      if (d3) {
-        const val = sampleTerrariumBilinear(d3, p3.px, p3.py);
-        if (Number.isFinite(val)) return val;
-      }
+      const v3 = sharedTerrariumDem.sampleElevation(lat, lon, ultraFarDemZoom);
+      if (v3 !== null && Number.isFinite(v3)) return v3;
     }
     return NaN;
   };
@@ -1159,7 +1304,7 @@ export async function sampleDemTerrainForCourse(
   const sampleSatAtXZ = (x: number, z: number, outRgb: Uint8Array, offset: number): boolean => {
     const { lat, lon } = spline.localXZToLatLon(x, z);
     const p = latLonToTilePixel(lat, lon, satZoom);
-    const d = pool.get(`sat:${satZoom}/${p.tx}/${p.ty}`);
+    const d = satPool.get(`sat:${satZoom}/${p.tx}/${p.ty}`);
     if (!d) return false;
     sampleRgbBilinear(d, p.px, p.py, bilinearRgbScratch);
     outRgb[offset] = Math.round(bilinearRgbScratch[0]);
@@ -1184,7 +1329,7 @@ export async function sampleDemTerrainForCourse(
 
   // If zero DEM tiles loaded at all (e.g. offline), bail gracefully so caller falls back to synthetic relief
   if (alignDiffs.length === 0) {
-    pool.clear();
+    satPool.clear();
     return null;
   }
 
@@ -1293,7 +1438,7 @@ export async function sampleDemTerrainForCourse(
     spline.baseElevationM - demVerticalBiasM
   );
 
-  pool.clear();
+  satPool.clear();
 
   const dataset: DemTerrainDataset = {
     schemaVersion: DEM_CACHE_SCHEMA_VERSION,

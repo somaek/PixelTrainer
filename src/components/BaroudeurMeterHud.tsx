@@ -170,10 +170,10 @@ export const BaroudeurMeterHud: React.FC<BaroudeurMeterHudProps> = ({ session })
     const isWon = session.outcome === 'won';
     const isCaught = session.outcome === 'caught';
     const borderClass = isWon
-      ? 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+      ? 'border-emerald-400 bg-slate-950/72 rounded-lg'
       : isCaught
-      ? 'border-[#00E5FF] bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
-      : 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
+      ? 'border-[#00E5FF] bg-slate-950/72 rounded-lg'
+      : 'border-[#FFD700] bg-slate-950/72 rounded-lg';
     const titleColorClass = isWon
       ? 'text-emerald-300'
       : isCaught
@@ -237,10 +237,10 @@ export const BaroudeurMeterHud: React.FC<BaroudeurMeterHudProps> = ({ session })
   const isShrinking = session.direction === 'shrinking';
 
   const outerBorderClass = isGrowing
-    ? 'border-emerald-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
+    ? 'border-emerald-400 bg-slate-950/72 rounded-lg'
     : isShrinking
-    ? 'border-rose-400 bg-slate-950/68 backdrop-blur-[3px] rounded-lg'
-    : 'border-[#FFD700] bg-slate-950/68 backdrop-blur-[3px] rounded-lg';
+    ? 'border-rose-400 bg-slate-950/72 rounded-lg'
+    : 'border-[#FFD700] bg-slate-950/72 rounded-lg';
 
   const directionText = isGrowing
     ? 'GROWING →'

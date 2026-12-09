@@ -35,9 +35,36 @@ export type TourDivision = 'mens' | 'womens';
 
 export const MENS_DEFAULT_TEAM_SIZE = 8;
 export const WOMENS_DEFAULT_TEAM_SIZE = 7;
+export const MIN_CUSTOM_TEAM_SIZE = 3;
+export const MAX_CUSTOM_TEAM_SIZE = 8;
+export const CUSTOM_TEAM_SIZE_OPTIONS = [3, 4, 5, 6, 7, 8] as const;
 
 export function getDefaultTeamSizeForDivision(division: TourDivision = 'mens'): number {
   return division === 'womens' ? WOMENS_DEFAULT_TEAM_SIZE : MENS_DEFAULT_TEAM_SIZE;
+}
+
+export function clampCustomTeamSize(
+  ridersPerTeam: number | undefined,
+  division: TourDivision = 'mens'
+): number {
+  if (typeof ridersPerTeam !== 'number' || !Number.isFinite(ridersPerTeam)) {
+    return getDefaultTeamSizeForDivision(division);
+  }
+  return Math.max(
+    MIN_CUSTOM_TEAM_SIZE,
+    Math.min(MAX_CUSTOM_TEAM_SIZE, Math.round(ridersPerTeam))
+  );
+}
+
+export function getEffectiveSquadSizeForSelection(
+  selection?: Pick<StageRaceTeamSelection, 'division' | 'ridersPerTeam' | 'seasonContext'> | null,
+  divisionArg?: TourDivision
+): number {
+  const division: TourDivision = divisionArg ?? selection?.division ?? 'mens';
+  if (selection?.seasonContext) {
+    return getDefaultTeamSizeForDivision(division);
+  }
+  return clampCustomTeamSize(selection?.ridersPerTeam, division);
 }
 
 export type StageRaceTeamRole = 'leader' | 'secondary-leader' | 'third-leader' | 'domestique';
@@ -83,10 +110,11 @@ export interface StageRaceTeamSelection {
   teamName: string;
   countryCode?: string; // ISO-3 country code when representing a National Team (World Championships)
   worldChampPelotonSize?: number; // Chosen total peloton size (8..150) for World Championships
-  riderIds: string[]; // Up to 8 (Men's) or 7 (Women's) ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
+  ridersPerTeam?: number; // Customizable riders per team (3..8) in Single Race & Stage Race; Season always locks to 8 Men's / 7 Women's
+  riderIds: string[]; // Selected ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
   playerRiderId?: string; // Canonical ProRiderDefinition ID of the player's rider (defaults to riderIds[0] if omitted)
   leaderCount?: 1 | 2 | 3; // Defaults to 2 for backwards-compatibility
-  teamCount?: number; // Total teams in race (8 riders/team Men's, 7 Women's; defaults to 6 teams)
+  teamCount?: number; // Total teams in race (defaults to 6 teams)
   leaderTarget: CompetitionTarget;
   secondaryLeaderTarget: CompetitionTarget;
   thirdLeaderTarget?: CompetitionTarget;
@@ -491,7 +519,7 @@ export interface CourseRoute {
   singleLapDistanceKm?: number;  // Distance of a single lap in km
   gpxTrackPoints?: GpxTrackPoint[];
   gpxProfile?: {
-    smoothingWindowMeters: number; // 250m
+    smoothingWindowMeters: number; // 300m
     sampleStepMeters: number;      // e.g. 25m or 50m
     points: Array<{
       distanceKm: number;
@@ -500,6 +528,14 @@ export interface CourseRoute {
       gradient: number;
     }>;
   };
+  structureSpans?: RouteStructureSpan[];
+}
+
+export interface RouteStructureSpan {
+  type: 'bridge' | 'tunnel';
+  startM: number;
+  endM: number;
+  source: 'osm' | 'heuristic';
 }
 
 export interface StageRaceStage {

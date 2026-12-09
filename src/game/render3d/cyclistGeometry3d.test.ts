@@ -13,6 +13,10 @@ import {
   createAeroCranksetGeometry,
   createAeroRoadBikeAccentGeometry,
   createAeroRoadBikeFrameGeometry,
+  createConsolidatedBikeGeometry,
+  createConsolidatedHeadHelmetGeometry,
+  createConsolidatedLowerLegAndSockGeometry,
+  createConsolidatedTorsoGeometry,
   createDeepSectionWheelGeometry,
   createSculptedAeroHelmetGeometry,
   createSculptedChestBandGeometry,
@@ -36,7 +40,7 @@ import {
   computeAtlasTileUVOffset,
 } from './jerseyBackAtlas3d.ts';
 import { PelotonRenderer3D } from './pelotonRenderer3d.ts';
-import { CourseSpline3D } from './courseSpline3d.ts';
+import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import type { CourseRoute, RiderState } from '../types.ts';
 
 function makeTestCourse(): CourseRoute {
@@ -230,7 +234,21 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
       }
     }
   });
-  assert.equal(instancedCount, 19, 'expected 19 InstancedMeshes (including cranksetMesh, jerseyBackMesh, and shin-aligned sockMesh)');
+  assert.equal(instancedCount, 13, 'expected 13 consolidated InstancedMeshes (<= 14 draw calls for full peloton)');
+
+  // Verify consolidated geometries expose aPartMask and valid flat geometry
+  for (const [label, build] of [
+    ['consolidatedBike', createConsolidatedBikeGeometry],
+    ['consolidatedTorso', createConsolidatedTorsoGeometry],
+    ['consolidatedHeadHelmet', createConsolidatedHeadHelmetGeometry],
+    ['consolidatedLowerLegAndSock', createConsolidatedLowerLegAndSockGeometry],
+  ] as const) {
+    const geom = build();
+    assertValidFlatGeometry(geom, label);
+    const mask = geom.getAttribute('aPartMask');
+    assert.ok(mask && mask.count === geom.getAttribute('position').count, `${label} must carry aPartMask`);
+    geom.dispose();
+  }
 
   // Switching to gamecube preset must keep flatShading: true on sculpted cyclist & bike materials
   renderer.setStylePreset('gamecube', 4);
@@ -274,36 +292,87 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
 
   renderer.update(riders, spline, 'r-0', 1 / 60, false, 'r-0', spline.totalDistanceM, [], null, course);
 
-  // Confirm hidden first-person rider has zeroed matrix on bikeAccentMesh, cranksetMesh, and jerseyBackMesh
-  const bikeAccent = renderer.root.getObjectByName('peloton-bike-accents') as THREE.InstancedMesh;
+  // Confirm hidden first-person rider has zeroed matrix on consolidated bikeFrameMesh, cranksetMesh, jerseyBackMesh, and calfMesh
+  const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
   const cranksets = renderer.root.getObjectByName('peloton-cranksets') as THREE.InstancedMesh;
   const jerseyBacks = renderer.root.getObjectByName('peloton-jersey-backs') as THREE.InstancedMesh;
-  const socks = renderer.root.getObjectByName('peloton-socks') as THREE.InstancedMesh;
-  assert.ok(bikeAccent && bikeAccent.count === 100);
+  const calves = renderer.root.getObjectByName('peloton-calves') as THREE.InstancedMesh;
+  const torso = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
+  const heads = renderer.root.getObjectByName('peloton-head') as THREE.InstancedMesh;
+  assert.ok(bikeFrames && bikeFrames.count === 100);
   assert.ok(cranksets && cranksets.count === 100);
   assert.ok(jerseyBacks && jerseyBacks.count === 100);
-  assert.ok(socks && socks.count === 200);
+  assert.ok(calves && calves.count === 200);
+  assert.ok(bikeFrames.geometry.getAttribute('aAltColor'), 'consolidated bike must have instanced aAltColor');
+  assert.ok(torso.geometry.getAttribute('aAltColor'), 'consolidated torso must have instanced aAltColor');
+  assert.ok(heads.geometry.getAttribute('aAltColor'), 'consolidated head/helmet must have instanced aAltColor');
+  assert.ok(calves.geometry.getAttribute('aAltColor'), 'consolidated calf/sock must have instanced aAltColor');
+
   const m0 = new THREE.Matrix4();
-  bikeAccent.getMatrixAt(0, m0);
-  assert.equal(m0.elements[0], 0, 'hidden first-person rider bikeAccentMesh matrix must be zeroed');
+  bikeFrames.getMatrixAt(0, m0);
+  assert.equal(m0.elements[0], 0, 'hidden first-person rider bikeFrameMesh matrix must be zeroed');
   cranksets.getMatrixAt(0, m0);
   assert.equal(m0.elements[0], 0, 'hidden first-person rider cranksetMesh matrix must be zeroed');
   jerseyBacks.getMatrixAt(0, m0);
   assert.equal(m0.elements[0], 0, 'hidden first-person rider jerseyBackMesh matrix must be zeroed');
-  socks.getMatrixAt(0, m0);
-  assert.equal(m0.elements[0], 0, 'hidden first-person rider sockMesh matrix must be zeroed');
+  calves.getMatrixAt(0, m0);
+  assert.equal(m0.elements[0], 0, 'hidden first-person rider calfMesh matrix must be zeroed');
 
   const sockGeom = createSculptedProSockGeometry();
   assertValidFlatGeometry(sockGeom, 'proSock');
   sockGeom.dispose();
 
   const m1 = new THREE.Matrix4();
-  bikeAccent.getMatrixAt(1, m1);
-  assert.ok(Number.isFinite(m1.elements[12]) && Math.abs(m1.elements[0]) > 0.1, 'visible rider bikeAccentMesh must be active');
+  bikeFrames.getMatrixAt(1, m1);
+  assert.ok(Number.isFinite(m1.elements[12]) && m1.determinant() > 0.01, 'visible rider bikeFrameMesh must be active');
   cranksets.getMatrixAt(1, m1);
   assert.ok(Number.isFinite(m1.elements[12]) && m1.determinant() > 0.01, 'visible rider cranksetMesh must be active');
   jerseyBacks.getMatrixAt(1, m1);
   assert.ok(Number.isFinite(m1.elements[12]) && m1.determinant() > 0.01, 'visible rider jerseyBackMesh must be active');
+
+  // Verify static color buffers do NOT re-upload on unchanged steady frames
+  const torsoColVerBefore = torso.instanceColor!.version;
+  const torsoAltVerBefore = (torso.geometry.getAttribute('aAltColor') as THREE.InstancedBufferAttribute).version;
+  const calfColVerBefore = calves.instanceColor!.version;
+  renderer.update(riders, spline, 'r-0', 1 / 60, false, 'r-0', spline.totalDistanceM, [], null, course);
+  assert.equal(torso.instanceColor!.version, torsoColVerBefore, 'torso instanceColor must not re-upload on unchanged frame');
+  assert.equal(
+    (torso.geometry.getAttribute('aAltColor') as THREE.InstancedBufferAttribute).version,
+    torsoAltVerBefore,
+    'torso aAltColor must not re-upload on unchanged frame'
+  );
+  assert.equal(calves.instanceColor!.version, calfColVerBefore, 'calf instanceColor must not re-upload on unchanged frame');
+
+  // Verify camera-distance / behind-camera LOD culling zeroes distant/behind riders in chase view
+  const farRiders: RiderState[] = [
+    { ...riders[1], id: 'near', distance: 650 },
+    { ...riders[2], id: 'behind', distance: 600 },
+    { ...riders[3], id: 'far', distance: 920 },
+  ];
+  const camFrame = createRoadFrame3D();
+  spline.sampleRoadFrame(645, 0, camFrame);
+  renderer.update(farRiders, spline, 'near', 1 / 60, false, null, spline.totalDistanceM, [], null, course, {
+    posX: camFrame.position.x,
+    posY: camFrame.position.y + 2.4,
+    posZ: camFrame.position.z,
+    fwdX: camFrame.tangent.x,
+    fwdY: camFrame.tangent.y,
+    fwdZ: camFrame.tangent.z,
+    mode: 'chase',
+    active: true,
+  });
+  const mNear = new THREE.Matrix4();
+  const mBehind = new THREE.Matrix4();
+  const mFar = new THREE.Matrix4();
+  bikeFrames.getMatrixAt(0, mNear);
+  bikeFrames.getMatrixAt(1, mBehind);
+  bikeFrames.getMatrixAt(2, mFar);
+  assert.ok(mNear.determinant() > 0.01, 'near ahead rider must remain visible');
+  assert.equal(mBehind.elements[0], 0, 'rider >12m behind chase camera must be culled');
+  assert.equal(mFar.elements[0], 0, 'rider >180m ahead of chase camera must be culled');
+
+  // Re-run 100-rider frame so head-anchor assertion below inspects the full bunch
+  renderer.update(riders, spline, 'r-0', 1 / 60, false, 'r-0', spline.totalDistanceM, [], null, course);
 
   // Verify head anchor hugs tightly right above the crouched helmet (~1.40m..1.78m, NOT sky-floating 2.05m)
   const anchors = renderer.getHeadAnchors();

@@ -4,6 +4,8 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { FpsCounter } from './components/FpsCounter.tsx';
+import { PerfProfiler3DOverlay } from './components/PerfProfiler3DOverlay.tsx';
 import {
   BannerCrossingRecord,
   BluetoothTelemetryState,
@@ -40,11 +42,12 @@ import {
   ensureFarTerrainForCourse,
   isValidFarTerrainProfile,
 } from './game/farTerrainSampler.ts';
-import type {
-  CameraMode3D,
-  Render3DStylePreset,
+import { alignRouteElevationWithDem } from './game/routeDemElevation.ts';
+import {
   ThreeSceneRenderer,
-  WeatherMode3D,
+  type CameraMode3D,
+  type Render3DStylePreset,
+  type WeatherMode3D,
 } from './game/render3d/sceneManager.ts';
 import {
   type FitBackupRideMode,
@@ -304,11 +307,13 @@ import {
   getCountryFlag,
   getDefaultPlayerRiderId,
   getDefaultTeamSizeForDivision,
+  getEffectiveSquadSizeForSelection,
   getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
   inferDivisionFromRiderId,
   isCustomRosterActiveForDivision,
   PelotonMakeup,
+  resizeStageRaceTeamSelection,
 } from './game/roster.ts';
 import { getNationalTeamDisplayName } from './game/nationalTeams.ts';
 import {
@@ -480,11 +485,11 @@ function loadSavedTeamSelectionForDivision(
 ): StageRaceTeamSelection {
   const roster = getRosterForDivision(division);
   const rosterIds = new Set(roster.map((r) => r.id));
-  const expectedSquadSize = getDefaultTeamSizeForDivision(division);
   try {
     const savedTeam = localStorage.getItem(STAGE_TEAM_KEYS[division]);
     if (savedTeam) {
       const parsed = JSON.parse(savedTeam) as StageRaceTeamSelection;
+      const expectedSquadSize = getEffectiveSquadSizeForSelection(parsed, division);
       if (
         parsed &&
         parsed.teamName &&
@@ -495,7 +500,8 @@ function loadSavedTeamSelectionForDivision(
         return {
           ...parsed,
           division,
-          teamCount: clampTeamRaceCount(parsed.teamCount, division),
+          ridersPerTeam: expectedSquadSize,
+          teamCount: clampTeamRaceCount(parsed.teamCount, division, expectedSquadSize),
         };
       }
     }
@@ -569,6 +575,12 @@ export default function App() {
   const spriteModeToastTimerRef = useRef<number | null>(null);
   const [pendingRideLaunch, setPendingRideLaunch] = useState<PendingRideLaunch | null>(null);
   const pendingBriefingSnapshotRef = useRef<BriefingContext | null>(null);
+  const [routeDemSyncState, setRouteDemSyncState] = useState<{
+    courseName: string;
+    progressPct: number;
+  } | null>(null);
+  const routeDemSyncAbortRef = useRef<AbortController | null>(null);
+  const routeDemSyncSeqRef = useRef<number>(0);
   const [isSavedRidesModalOpen, setIsSavedRidesModalOpen] = useState<boolean>(false);
   const [isRaceHistoryOpen, setIsRaceHistoryOpen] = useState<boolean>(false);
   const [isPlayerGuideOpen, setIsPlayerGuideOpen] = useState<boolean>(false);
@@ -1652,6 +1664,21 @@ export default function App() {
 
   const [hudVisible, setHudVisible] = useState<boolean>(true);
   const hudVisibleRef = useRef<boolean>(true);
+  const [showFpsCounter, setShowFpsCounter] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('velopixel_show_fps_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [showPerfProfiler, setShowPerfProfiler] = useState<boolean>(false);
+  const showPerfProfilerRef = useRef<boolean>(false);
+  showPerfProfilerRef.current = showPerfProfiler;
+  const getPerfProfilerSnapshot = useCallback(
+    () => threeRendererRef.current?.getProfilerSnapshot() ?? null,
+    []
+  );
   const [hudHiddenToast, setHudHiddenToast] = useState<{ text: string; fading: boolean } | null>(null);
   const hudHiddenToastFadeTimerRef = useRef<number | null>(null);
   const hudHiddenToastClearTimerRef = useRef<number | null>(null);
@@ -1789,11 +1816,51 @@ export default function App() {
     document.body.dataset.state = gameState;
   }, [gameState]);
 
+  const prepareRouteWithDem = useCallback(async (route: CourseRoute): Promise<{ route: CourseRoute; stale: boolean }> => {
+    routeDemSyncAbortRef.current?.abort();
+    const controller = new AbortController();
+    routeDemSyncAbortRef.current = controller;
+    const seq = ++routeDemSyncSeqRef.current;
+
+    let overlayVisible = false;
+    let latestPct = 0;
+    const showTimer = window.setTimeout(() => {
+      if (routeDemSyncSeqRef.current !== seq || controller.signal.aborted) return;
+      overlayVisible = true;
+      setRouteDemSyncState({ courseName: route.name, progressPct: latestPct });
+    }, 120);
+
+    try {
+      const aligned = await alignRouteElevationWithDem(route, {
+        signal: controller.signal,
+        onProgress: (pct) => {
+          latestPct = pct;
+          if (overlayVisible && routeDemSyncSeqRef.current === seq && !controller.signal.aborted) {
+            setRouteDemSyncState({ courseName: route.name, progressPct: pct });
+          }
+        },
+      });
+      const stale = routeDemSyncSeqRef.current !== seq || controller.signal.aborted;
+      return { route: aligned, stale };
+    } catch {
+      const stale = routeDemSyncSeqRef.current !== seq || controller.signal.aborted;
+      return { route, stale };
+    } finally {
+      window.clearTimeout(showTimer);
+      if (routeDemSyncSeqRef.current === seq) {
+        setRouteDemSyncState(null);
+      }
+    }
+  }, []);
+
   // Check URL params for ?autostart=1
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
-      startGame('all-rounder');
+      void (async () => {
+        const { route: aligned, stale } = await prepareRouteWithDem(activeRoute);
+        if (!stale) startGame('all-rounder', undefined, aligned);
+      })();
     }
   }, []);
 
@@ -3634,23 +3701,28 @@ export default function App() {
   );
 
   const executePendingRideLaunch = useCallback(
-    (launch: PendingRideLaunch) => {
+    async (launch: PendingRideLaunch) => {
       setPendingRideLaunch(null);
       pendingBriefingSnapshotRef.current = null;
       switch (launch.kind) {
-        case 'single-individual':
+        case 'single-individual': {
+          const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
+          if (stale) return;
           startGame({
             playerRiderId: launch.playerRiderId,
-            route: launch.route,
+            route: alignedRoute,
             pelotonSize: launch.pelotonSize,
             makeup: launch.makeup,
             difficulty: launch.difficulty,
           });
           return;
-        case 'single-team':
+        }
+        case 'single-team': {
+          const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
+          if (stale) return;
           startGame({
             playerRiderId: launch.playerRiderId,
-            route: launch.route,
+            route: alignedRoute,
             pelotonSize: launch.pelotonSize,
             makeup: 'team',
             difficulty: launch.difficulty,
@@ -3658,10 +3730,13 @@ export default function App() {
             stageJobs: launch.stageJobs,
           });
           return;
-        case 'world-championships':
+        }
+        case 'world-championships': {
+          const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
+          if (stale) return;
           startGame({
             playerRiderId: launch.playerRiderId,
-            route: launch.route,
+            route: alignedRoute,
             pelotonSize: launch.pelotonSize,
             makeup: 'world-championships',
             difficulty: launch.difficulty,
@@ -3669,34 +3744,69 @@ export default function App() {
             stageJobs: launch.stageJobs,
           });
           return;
-        case 'group-ride':
+        }
+        case 'group-ride': {
+          const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
+          if (stale) return;
           startGame({
             playerRiderId: launch.playerRiderId,
-            route: launch.route,
+            route: alignedRoute,
             pelotonSize: launch.pelotonSize,
             makeup: 'group-ride',
             difficulty: launch.difficulty,
             groupRideSelection: launch.groupRideSelection,
           });
           return;
+        }
         case 'stage-race-stage':
-          launchTourStage(launch.saveData, false, launch.stageJobs);
+        case 'resume-stage-race-mid': {
+          const stageIdx = Math.min(
+            Math.max(0, launch.saveData.currentStageIndex),
+            Math.max(0, launch.saveData.tour.stages.length - 1)
+          );
+          const stageRoute = launch.saveData.tour.stages[stageIdx]?.route;
+          let alignedSaveData = launch.saveData;
+          if (stageRoute) {
+            const { route: alignedRoute, stale } = await prepareRouteWithDem(stageRoute);
+            if (stale) return;
+            if (alignedRoute !== stageRoute) {
+              alignedSaveData = {
+                ...launch.saveData,
+                tour: {
+                  ...launch.saveData.tour,
+                  stages: launch.saveData.tour.stages.map((s, idx) =>
+                    idx === stageIdx ? { ...s, route: alignedRoute } : s
+                  ),
+                },
+              };
+            }
+          }
+          launchTourStage(
+            alignedSaveData,
+            launch.kind === 'resume-stage-race-mid',
+            launch.kind === 'stage-race-stage' ? launch.stageJobs : undefined
+          );
           return;
-        case 'resume-stage-race-mid':
-          launchTourStage(launch.saveData, true);
+        }
+        case 'resume-single-ride': {
+          const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.ride.route);
+          if (stale) return;
+          const alignedRide =
+            alignedRoute !== launch.ride.route
+              ? { ...launch.ride, route: alignedRoute }
+              : launch.ride;
+          executeResumeSingleRide(alignedRide);
           return;
-        case 'resume-single-ride':
-          executeResumeSingleRide(launch.ride);
-          return;
+        }
       }
     },
-    [startGame, launchTourStage, executeResumeSingleRide]
+    [prepareRouteWithDem, startGame, launchTourStage, executeResumeSingleRide]
   );
 
   const requestRideLaunch = useCallback(
     (launch: PendingRideLaunch, briefingSnapshot?: BriefingContext | null) => {
       if (!shouldOpenStartLinePairing(bleStateRef.current)) {
-        executePendingRideLaunch(launch);
+        void executePendingRideLaunch(launch);
         return;
       }
       pendingBriefingSnapshotRef.current =
@@ -4379,9 +4489,13 @@ export default function App() {
           !isStandaloneRouteSelectOpen &&
           !isTrainingCourseOverrideOpen &&
           !isTrainerSetupOpen &&
-          !pendingSlotReplacement
+          !pendingSlotReplacement &&
+          !routeDemSyncState
         ) {
-          startGame(selectedArchetype);
+          void (async () => {
+            const { route: aligned, stale } = await prepareRouteWithDem(activeRoute);
+            if (!stale) startGame(selectedArchetype, undefined, aligned);
+          })();
         } else if (
           (gameState === 'playing' || gameState === 'paused') &&
           !hasSecondaryRaceModalOpen &&
@@ -4683,7 +4797,24 @@ export default function App() {
             return next;
           });
         }
-      } else if (e.code === 'KeyF' && e.shiftKey) {
+      } else if (e.code === 'KeyF' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setShowFpsCounter((prev) => {
+          const next = !prev;
+          try {
+            localStorage.setItem('velopixel_show_fps_v1', next ? '1' : '0');
+          } catch {}
+          return next;
+        });
+      } else if (e.code === 'KeyF' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setShowPerfProfiler((prev) => {
+          const next = !prev;
+          showPerfProfilerRef.current = next;
+          threeRendererRef.current?.setProfilerEnabled(next);
+          return next;
+        });
+      } else if (e.code === 'KeyF' && e.shiftKey && (e.ctrlKey || e.metaKey)) {
         const liveFinishMeters = getActiveRoute().totalDistanceKm * 1000;
         simRef.current.riders.forEach((r, idx) => {
           r.distance = Math.max(0, liveFinishMeters - 150 + (20 - idx) * 3);
@@ -4730,7 +4861,9 @@ export default function App() {
     isLeaderboardOpen,
     hasSecondaryRaceModalOpen,
     pendingSlotReplacement,
+    routeDemSyncState,
     selectedArchetype,
+    prepareRouteWithDem,
     startGame,
     pauseGame,
     toggleHudVisibility,
@@ -5973,27 +6106,53 @@ export default function App() {
           }
         }
 
-        // 6. Throttled React state updates for smooth HUD rendering at 1x-8x
+        // 6. Throttled React state updates (~13.3 Hz at 1x, ~8.3 Hz at 4x-8x) while WebGL & 2D HUD stay at 60fps
         throttledUiTimer += rawDt;
-        const uiSyncInterval = effectiveSimSpeed >= 4 ? 0.16 : 0.1;
-        if (throttledUiTimer > uiSyncInterval) {
+        const uiSyncInterval = effectiveSimSpeed >= 4 ? 0.12 : 0.075;
+        if (throttledUiTimer >= uiSyncInterval) {
           throttledUiTimer = 0;
           const latestRiders = simRef.current.riders;
           const player = latestRiders.find((r) => r.isPlayer);
           if (player) setPlayerState({ ...player });
           setAllRidersState([...latestRiders]);
           setGroupsState([...simRef.current.groups]);
-          setCommentaryState([...simRef.current.commentary]);
+          const latestCommentary = simRef.current.commentary;
+          setCommentaryState((prev) =>
+            prev.length === latestCommentary.length &&
+            (prev.length === 0 || prev[prev.length - 1]?.id === latestCommentary[latestCommentary.length - 1]?.id)
+              ? prev
+              : [...latestCommentary]
+          );
           setActiveRadioState((prev) =>
             prev.length === 0 && simRef.current.activeRadioAnnouncements.length === 0
               ? prev
               : [...simRef.current.activeRadioAnnouncements]
           );
-          setFinishersState([...simRef.current.finishers]);
-          setYellCooldownSec(simRef.current.yellCooldownSec);
+          const latestFinishers = simRef.current.finishers;
+          setFinishersState((prev) =>
+            prev.length === latestFinishers.length ? prev : [...latestFinishers]
+          );
+          setYellCooldownSec((prev) => {
+            const next = simRef.current.yellCooldownSec;
+            return Math.abs(prev - next) < 0.05 && next === 0 && prev === 0 ? prev : next;
+          });
           setElapsedSecondsState(simRef.current.elapsedSeconds);
-          setPaceCarState({ ...simRef.current.paceCar });
-          setFitSummary(fitRecorderRef.current.getSummary());
+          setPaceCarState((prev) => {
+            const cur = simRef.current.paceCar;
+            if (!prev.active && !cur.active) return prev;
+            return { ...cur };
+          });
+          setFitSummary((prev) => {
+            const next = fitRecorderRef.current.getSummary();
+            if (
+              prev.sampleCount === next.sampleCount &&
+              prev.lapCount === next.lapCount &&
+              prev.durationSeconds === next.durationSeconds
+            ) {
+              return prev;
+            }
+            return next;
+          });
           setBreakawayCoopSession((prev) => {
             const cur = breakawayCoopSessionRef.current;
             if (
@@ -6169,7 +6328,7 @@ export default function App() {
     hudVisible,
   ]);
 
-  // Lazy-load the experimental 3D Three.js renderer only when toggled on (zero 2D startup overhead)
+  // Initialize and synchronize the 3D Three.js renderer when 3D mode is active
   useEffect(() => {
     if (!use3DRenderer) {
       threeRendererRef.current?.setLookBack(false);
@@ -6180,80 +6339,71 @@ export default function App() {
       }
       return;
     }
-    let cancelled = false;
 
-    const initOrSync3D = async () => {
-      try {
-        const canvas3D = canvas3DRef.current;
-        if (!canvas3D) return;
+    try {
+      const canvas3D = canvas3DRef.current;
+      if (!canvas3D) return;
 
-        if (!threeRendererRef.current) {
-          const { ThreeSceneRenderer } = await import('./game/render3d/sceneManager.ts');
-          if (cancelled) return;
-          const renderer3D = new ThreeSceneRenderer();
-          renderer3D.mount(canvas3D);
-          threeRendererRef.current = renderer3D;
-        }
-
-        const renderer3D = threeRendererRef.current;
-        if (!renderer3D || cancelled) return;
-
-        renderer3D.mountOverlay(canvas3DOverlayRef.current);
-        const stage = stageRef.current ?? canvas3D.parentElement;
-        if (stage && stage.clientWidth > 0 && stage.clientHeight > 0) {
-          renderer3D.resize(stage.clientWidth, stage.clientHeight);
-        }
-        renderer3D.setStylePreset(render3DStylePresetRef.current);
-        renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
-        renderer3D.setWeatherMode(weather3DModeRef.current);
-        renderer3D.setHudVisible(hudVisibleRef.current && gameStateRef.current !== 'title');
-        renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);
-        renderer3D.setCameraMode(camera3DModeRef.current);
-        renderer3D.setLookBack(false);
-        renderer3D.setDraftVisualizerEnabled(show3DDraftConeRef.current);
-        const liveRoute = getActiveRoute();
-        renderer3D.setCourse(liveRoute, liveRoute.theme);
-        setIs3DRendererReady(true);
-
-        const activeRider =
-          simRef.current.riders.find((r) => r.id === selectedRiderIdRef.current) ||
-          simRef.current.riders.find((r) => r.isPlayer) ||
-          simRef.current.riders[0];
-        if (activeRider) {
-          const finishMeters = liveRoute.totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
-          renderer3D.render({
-            riders: simRef.current.riders,
-            cameraDistanceMeters: computeRaceCameraDistance(activeRider, finishMeters),
-            selectedRiderId: selectedRiderIdRef.current,
-            zoom: zoomRef.current,
-            dtSeconds: 0,
-            simElapsedSeconds: simRef.current.elapsedSeconds,
-            simSpeed: simSpeedRef.current,
-            isPaused: true,
-            paceCar: simRef.current.paceCar,
-            isNeutralized: simRef.current.paceCar.active,
-          });
-        }
-      } catch (err) {
-        console.error('[Render3D] Failed to initialize 3D WebGL renderer, falling back to 2D:', err);
-        use3DRendererRef.current = false;
-        setUse3DRenderer(false);
-        setIs3DRendererReady(false);
-        if (spriteModeToastTimerRef.current !== null) {
-          window.clearTimeout(spriteModeToastTimerRef.current);
-        }
-        setSpriteModeToast('WebGL unavailable — switched to 2D view');
-        spriteModeToastTimerRef.current = window.setTimeout(() => {
-          setSpriteModeToast(null);
-          spriteModeToastTimerRef.current = null;
-        }, 3200);
+      if (!threeRendererRef.current) {
+        const renderer3D = new ThreeSceneRenderer();
+        renderer3D.mount(canvas3D);
+        threeRendererRef.current = renderer3D;
       }
-    };
 
-    void initOrSync3D();
-    return () => {
-      cancelled = true;
-    };
+      const renderer3D = threeRendererRef.current;
+      if (!renderer3D) return;
+
+      renderer3D.mountOverlay(canvas3DOverlayRef.current);
+      const stage = stageRef.current ?? canvas3D.parentElement;
+      if (stage && stage.clientWidth > 0 && stage.clientHeight > 0) {
+        renderer3D.resize(stage.clientWidth, stage.clientHeight);
+      }
+      renderer3D.setStylePreset(render3DStylePresetRef.current);
+      renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
+      renderer3D.setWeatherMode(weather3DModeRef.current);
+      renderer3D.setHudVisible(hudVisibleRef.current && gameStateRef.current !== 'title');
+      renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);
+      renderer3D.setCameraMode(camera3DModeRef.current);
+      renderer3D.setLookBack(false);
+      renderer3D.setDraftVisualizerEnabled(show3DDraftConeRef.current);
+      renderer3D.setProfilerEnabled(showPerfProfilerRef.current);
+      const liveRoute = getActiveRoute();
+      renderer3D.setCourse(liveRoute, liveRoute.theme);
+      setIs3DRendererReady(true);
+
+      const activeRider =
+        simRef.current.riders.find((r) => r.id === selectedRiderIdRef.current) ||
+        simRef.current.riders.find((r) => r.isPlayer) ||
+        simRef.current.riders[0];
+      if (activeRider) {
+        const finishMeters = liveRoute.totalDistanceKm * 1000 || TRACK_TOTAL_DISTANCE_METERS;
+        renderer3D.render({
+          riders: simRef.current.riders,
+          cameraDistanceMeters: computeRaceCameraDistance(activeRider, finishMeters),
+          selectedRiderId: selectedRiderIdRef.current,
+          zoom: zoomRef.current,
+          dtSeconds: 0,
+          simElapsedSeconds: simRef.current.elapsedSeconds,
+          simSpeed: simSpeedRef.current,
+          isPaused: true,
+          paceCar: simRef.current.paceCar,
+          isNeutralized: simRef.current.paceCar.active,
+        });
+      }
+    } catch (err) {
+      console.error('[Render3D] Failed to initialize 3D WebGL renderer, falling back to 2D:', err);
+      use3DRendererRef.current = false;
+      setUse3DRenderer(false);
+      setIs3DRendererReady(false);
+      if (spriteModeToastTimerRef.current !== null) {
+        window.clearTimeout(spriteModeToastTimerRef.current);
+      }
+      setSpriteModeToast('WebGL unavailable — switched to 2D view');
+      spriteModeToastTimerRef.current = window.setTimeout(() => {
+        setSpriteModeToast(null);
+        spriteModeToastTimerRef.current = null;
+      }, 3200);
+    }
   }, [use3DRenderer, activeRoute, render3DStylePreset]);
 
   // Keep 3D projected rider tags hidden on the title screen backdrop and synced with [H] HUD toggle
@@ -6507,13 +6657,13 @@ export default function App() {
                     <div
                       data-testid="hud-stage-label"
                       title={`${activeRoute.name} (${activeRoute.totalDistanceKm}km · ${activeRoute.totalAscentMeters}m D+)`}
-                      className="bg-slate-950/65 backdrop-blur-[3px] border border-white/15 rounded px-2 py-0.5 text-[11px] font-mono text-slate-200 max-w-[305px] truncate shadow-sm"
+                      className="bg-slate-950/72 border border-white/15 rounded px-2 py-0.5 text-[11px] font-mono text-slate-200 max-w-[305px] truncate shadow-sm"
                     >
                       {compactStageLabel}
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <div className="bg-slate-950/65 backdrop-blur-[3px] text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-white/15 rounded flex items-center gap-1 max-w-[215px]">
+                      <div className="bg-slate-950/72 text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-white/15 rounded flex items-center gap-1 max-w-[215px]">
                         <span className="truncate">
                           CAM:{' '}
                           <b className="text-white">
@@ -6524,7 +6674,7 @@ export default function App() {
                           <span className="text-[#00E5FF] font-bold shrink-0">(Spec)</span>
                         )}
                       </div>
-                      <div className="bg-slate-950/65 backdrop-blur-[3px] text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-white/15 rounded flex items-center gap-1 shadow-md pointer-events-auto">
+                      <div className="bg-slate-950/72 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-white/15 rounded flex items-center gap-1 shadow-md pointer-events-auto">
                         <span className="text-[10px] text-[#FFD700] font-pixel mr-0.5">ZOOM</span>
                         <button
                           onClick={handleZoomOut}
@@ -6618,7 +6768,7 @@ export default function App() {
                   <div className="min-w-0 flex flex-col items-center gap-1 shrink">
                     <div
                       data-testid="hud-player-telemetry"
-                      className="bg-slate-950/65 backdrop-blur-[3px] text-white font-mono px-3 py-1 border border-[#FFD700]/70 rounded-lg flex flex-col items-center gap-0.5 shadow-lg whitespace-nowrap tabular-nums"
+                      className="bg-slate-950/72 text-white font-mono px-3 py-1 border border-[#FFD700]/70 rounded-lg flex flex-col items-center gap-0.5 shadow-lg whitespace-nowrap tabular-nums"
                     >
                       {/* Row 1: Rider Output (SPD, PRO, YOU, HR, CAD) */}
                       <div
@@ -6765,7 +6915,7 @@ export default function App() {
                       return (
                         <div
                           data-testid="neutralized-hud-banner"
-                          className="flex items-center gap-2 bg-rose-950/75 backdrop-blur-[3px] border border-amber-400/80 rounded px-3 py-0.5 text-amber-100 shadow-md whitespace-nowrap"
+                          className="flex items-center gap-2 bg-rose-950/82 border border-amber-400/80 rounded px-3 py-0.5 text-amber-100 shadow-md whitespace-nowrap"
                         >
                           <span className="font-pixel text-[10px] text-amber-300">
                             🚩 NEUTRALIZED
@@ -6821,7 +6971,7 @@ export default function App() {
                       </div>
                     )}
                     {finishersState.length > 0 && isGroupRideRider(playerState) && playerState.hasFinished && (
-                      <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700/90 backdrop-blur-[3px] border-2 border-[#070B14] rounded px-3 py-0.5 text-white shadow-md whitespace-nowrap">
+                      <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700/92 border-2 border-[#070B14] rounded px-3 py-0.5 text-white shadow-md whitespace-nowrap">
                         <span className="font-pixel text-[11px]">🤝 TRAINING ROUTE COMPLETE</span>
                         {postFinishAutoFastForwardActive && (
                           <span
@@ -6867,7 +7017,7 @@ export default function App() {
                               key={item.id}
                               data-testid="hud-radio-announcement-item"
                               data-remaining-sec={item.remainingSec.toFixed(1)}
-                              className={`backdrop-blur-[3px] px-2.5 py-1 border rounded font-mono text-[11px] leading-snug shadow-lg text-center ${accentClass}`}
+                              className={`px-2.5 py-1 border rounded font-mono text-[11px] leading-snug shadow-lg text-center ${accentClass}`}
                             >
                               <span>📻 {item.message}</span>
                             </div>
@@ -6886,7 +7036,7 @@ export default function App() {
                           data-testid="live-sim-speed-cycle-btn"
                           onClick={cycleLiveSimSpeed}
                           title="Cycle simulation speed (1x / 2x / 4x / 8x) — full speed selector in Pause Menu [P]"
-                          className="bg-slate-950/65 hover:bg-slate-900/80 backdrop-blur-[3px] border border-white/15 hover:border-[#00E5FF] rounded px-2 py-0.5 text-[11px] font-mono font-bold text-[#00E5FF] cursor-pointer tabular-nums shadow-sm transition-colors"
+                          className="bg-slate-950/72 hover:bg-slate-900/85 border border-white/15 hover:border-[#00E5FF] rounded px-2 py-0.5 text-[11px] font-mono font-bold text-[#00E5FF] cursor-pointer tabular-nums shadow-sm transition-colors"
                         >
                           {simSpeed}x
                         </button>
@@ -6899,13 +7049,13 @@ export default function App() {
                           pauseGame();
                         }}
                         title="Pause Race & Open Menu [P or Esc]"
-                        className="bg-slate-950/65 hover:bg-slate-900/80 backdrop-blur-[3px] border border-white/15 hover:border-[#FFD700] rounded px-2 py-0.5 text-[11px] font-mono font-bold text-[#FFD700] cursor-pointer shadow-sm transition-colors whitespace-nowrap"
+                        className="bg-slate-950/72 hover:bg-slate-900/85 border border-white/15 hover:border-[#FFD700] rounded px-2 py-0.5 text-[11px] font-mono font-bold text-[#FFD700] cursor-pointer shadow-sm transition-colors whitespace-nowrap"
                       >
                         {gameState === 'paused' ? '▶ [P]' : '⏸ [P]'}
                       </button>
                     </div>
 
-                    <div className="bg-slate-950/65 backdrop-blur-[3px] text-slate-200 text-[11px] font-mono px-2.5 py-1 border border-white/15 rounded flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
+                    <div className="bg-slate-950/72 text-slate-200 text-[11px] font-mono px-2.5 py-1 border border-white/15 rounded flex items-center gap-1 whitespace-nowrap max-w-full shadow-sm">
                       <span className="text-[#FFD700] shrink-0">NEXT:</span>
                       <span className={`font-bold shrink-0 ${nextBadgeColor}`}>
                         {nextIcon} {nextLabelType}
@@ -7045,7 +7195,7 @@ export default function App() {
 
             {/* Slide-out Live Finishers Drawer */}
             {showLiveFinishersOverlay && finishersState.length > 0 && (
-              <div className="pointer-events-auto absolute top-[6.75rem] left-1/2 -translate-x-1/2 w-72 max-h-[60%] bg-slate-950/80 backdrop-blur-[3px] border border-[#FFD700]/80 rounded-lg p-2 overflow-y-auto text-slate-100 font-mono text-[11px] z-30 shadow-lg">
+              <div className="pointer-events-auto absolute top-[6.75rem] left-1/2 -translate-x-1/2 w-72 max-h-[60%] bg-slate-950/82 border border-[#FFD700]/80 rounded-lg p-2 overflow-y-auto text-slate-100 font-mono text-[11px] z-30 shadow-lg">
                 <div className="flex items-center justify-between border-b border-white/10 pb-1 mb-1.5">
                   <span className="font-pixel text-[11px] text-[#FFD700]">🏁 STAGE FINISHERS</span>
                   <button
@@ -7127,7 +7277,7 @@ export default function App() {
                 ? { bottom: `${profileHeightPx + 18}px` }
                 : undefined
             }
-            className={`pointer-events-none absolute z-40 px-2.5 py-1 rounded-md bg-slate-950/75 backdrop-blur-[3px] border border-[#FFD700]/75 text-[#FFD700] font-mono text-[11px] font-bold tracking-wide shadow-lg select-none ${
+            className={`pointer-events-none absolute z-40 px-2.5 py-1 rounded-md bg-slate-950/78 border border-[#FFD700]/75 text-[#FFD700] font-mono text-[11px] font-bold tracking-wide shadow-lg select-none ${
               hudVisible && gameState !== 'title'
                 ? 'left-1/2 -translate-x-1/2'
                 : 'bottom-3 right-3'
@@ -7140,7 +7290,7 @@ export default function App() {
         {hudHiddenToast && (
           <div
             data-testid="hud-hidden-toast"
-            className={`pointer-events-none absolute bottom-3 right-3 z-40 px-2.5 py-1 rounded-md bg-slate-950/75 backdrop-blur-[3px] border border-white/15 text-slate-200 font-mono text-[11px] font-semibold tracking-wide shadow-lg select-none transition-opacity duration-300 ${
+            className={`pointer-events-none absolute bottom-3 right-3 z-40 px-2.5 py-1 rounded-md bg-slate-950/78 border border-white/15 text-slate-200 font-mono text-[11px] font-semibold tracking-wide shadow-lg select-none transition-opacity duration-300 ${
               hudHiddenToast.fading ? 'opacity-0' : 'opacity-100'
             }`}
           >
@@ -7524,15 +7674,31 @@ export default function App() {
           activeRoute={activeRoute}
           pelotonSize={pelotonSize}
           onChangePelotonSize={setPelotonSize}
-          teamCount={clampTeamRaceCount(stageRaceTeamSelection.teamCount, tourDivision)}
+          teamCount={clampTeamRaceCount(
+            stageRaceTeamSelection.teamCount,
+            tourDivision,
+            getEffectiveSquadSizeForSelection(stageRaceTeamSelection, tourDivision)
+          )}
           onChangeTeamCount={(nextCount) => {
-            const clamped = clampTeamRaceCount(nextCount, tourDivision);
+            const squadSz = getEffectiveSquadSizeForSelection(stageRaceTeamSelection, tourDivision);
+            const clamped = clampTeamRaceCount(nextCount, tourDivision, squadSz);
             setStageRaceTeamSelection((prev) => {
               const updated: StageRaceTeamSelection = {
                 ...prev,
                 division: tourDivision,
+                ridersPerTeam: squadSz,
                 teamCount: clamped,
               };
+              try {
+                localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(updated));
+              } catch {}
+              return updated;
+            });
+          }}
+          ridersPerTeam={getEffectiveSquadSizeForSelection(stageRaceTeamSelection, tourDivision)}
+          onChangeRidersPerTeam={(nextSize) => {
+            setStageRaceTeamSelection((prev) => {
+              const updated = resizeStageRaceTeamSelection(prev, nextSize, tourDivision);
               try {
                 localStorage.setItem(STAGE_TEAM_KEYS[tourDivision], JSON.stringify(updated));
               } catch {}
@@ -7553,13 +7719,23 @@ export default function App() {
             if (nextStep === 'briefing') {
               if (competitorMakeup === 'team') {
                 if (stageRaceTeamSelection.division !== tourDivision) {
+                  const chosenSquadSize = getEffectiveSquadSizeForSelection(
+                    stageRaceTeamSelection,
+                    tourDivision
+                  );
                   const seeded = buildDefaultStageRaceTeamSelection(
                     selectedPlayerRiderId,
-                    tourDivision
+                    tourDivision,
+                    chosenSquadSize
                   );
                   const merged: StageRaceTeamSelection = {
                     ...seeded,
-                    teamCount: clampTeamRaceCount(stageRaceTeamSelection.teamCount, tourDivision),
+                    ridersPerTeam: chosenSquadSize,
+                    teamCount: clampTeamRaceCount(
+                      stageRaceTeamSelection.teamCount,
+                      tourDivision,
+                      chosenSquadSize
+                    ),
                     opponentMode: stageRaceTeamSelection.opponentMode || seeded.opponentMode,
                   };
                   setStageRaceTeamSelection(merged);
@@ -7893,14 +8069,15 @@ export default function App() {
                 getResolvedPlayerRiderIdInSelection(withDiv) ||
                 withDiv.riderIds[0] ||
                 selectedPlayerRiderId;
+              const launchSquadSize = getEffectiveSquadSizeForSelection(withDiv, tourDivision);
               requestRideLaunch(
                 {
                   kind: 'single-team',
                   playerRiderId: resolvedPlayerId,
                   route: ctx.route,
                   pelotonSize:
-                    clampTeamRaceCount(withDiv.teamCount, tourDivision) *
-                    getDefaultTeamSizeForDivision(tourDivision),
+                    clampTeamRaceCount(withDiv.teamCount, tourDivision, launchSquadSize) *
+                    launchSquadSize,
                   difficulty: ctx.difficulty,
                   division: tourDivision,
                   customTeamSelection: withDiv,
@@ -8056,11 +8233,40 @@ export default function App() {
               bluetoothCyclingManager.disconnectHeartRateMonitor();
             }}
             onOpenFullTrainerSetup={() => setIsTrainerSetupOpen(true)}
-            onStartRide={() => executePendingRideLaunch(pendingRideLaunch)}
+            onStartRide={() => {
+              void executePendingRideLaunch(pendingRideLaunch);
+            }}
             onBack={handleBackFromStartLinePairing}
           />
         );
       })()}
+
+      {/* Brief Pre-Race Route Elevation Sync Banner (only shown when network DEM tiles are fetching) */}
+      {routeDemSyncState && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/70">
+          <div className="w-full max-w-sm rounded-xl border border-sky-400/40 bg-slate-950/95 px-6 py-5 shadow-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                Syncing route elevation with terrain...
+              </div>
+              <div className="font-mono text-xs font-semibold text-slate-300">
+                {Math.min(100, Math.max(0, Math.round(routeDemSyncState.progressPct)))}%
+              </div>
+            </div>
+            <div className="mt-1.5 truncate text-xs text-slate-400">
+              {routeDemSyncState.courseName}
+            </div>
+            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full rounded-full bg-sky-400 transition-all duration-150"
+                style={{
+                  width: `${Math.min(100, Math.max(6, Math.round(routeDemSyncState.progressPct)))}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Training Ride Course Swap Modal (opened from Training Ride Team Select "Change Course") */}
       <RouteSelectStepModal
@@ -8499,6 +8705,12 @@ export default function App() {
           }}
         />
       )}
+
+      <PerfProfiler3DOverlay
+        visible={showPerfProfiler}
+        getSnapshot={getPerfProfilerSnapshot}
+      />
+      <FpsCounter visible={showFpsCounter} />
     </div>
   );
 }

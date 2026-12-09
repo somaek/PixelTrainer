@@ -628,12 +628,14 @@ export function createSculptedSockAndShoeGeometry(): THREE.BufferGeometry {
 export function createSculptedHeadAndNeckGeometry(): THREE.BufferGeometry {
   const parts: GeometryPartInput[] = [];
 
-  // Faceted neck angled subtly downward & back (-Y, -Z) into torso collar
+  // Faceted neck with a rounded lower root dome extending deep into the torso collar
+  // so the neck never detaches or exposes a flat base cap when leaning forward into an aero tuck.
   const neck = buildLoftedProfileGeometry(
     [
-      { y: -0.168, rx: 0.056, rz: 0.056, oz: -0.056, color: 0xdfdfdf },
-      { y: -0.118, rx: 0.048, rz: 0.049, oz: -0.034, color: 0xe8e8e8 },
-      { y: -0.062, rx: 0.045, rz: 0.047, oz: -0.016, color: 0xf4f4f4 },
+      { y: -0.195, rx: 0.036, rz: 0.038, oz: -0.068, color: 0xd6d6d6 },
+      { y: -0.160, rx: 0.056, rz: 0.058, oz: -0.054, color: 0xdfdfdf },
+      { y: -0.114, rx: 0.049, rz: 0.050, oz: -0.033, color: 0xe8e8e8 },
+      { y: -0.060, rx: 0.045, rz: 0.047, oz: -0.015, color: 0xf4f4f4 },
     ],
     { radialSegments: 7, capBottom: true, capTop: false }
   );
@@ -1381,6 +1383,34 @@ export function createDeepSectionWheelGeometry(): THREE.BufferGeometry {
   rotorSpider.translate(0.036, 0, 0);
   parts.push({ geom: rotorSpider, color: 0x262d38 });
 
+  // 8 crisp low-poly 3D bladed aero spokes spanning hub flanges -> inner carbon rim
+  // (replaces separate transparent spoke-disc InstancedMesh & eliminates 200 alpha-blended quads)
+  const spokeCount = 8;
+  const spokeColorA = 0xa8b5c8;
+  const spokeColorB = 0x8594a8;
+  for (let s = 0; s < spokeCount; s++) {
+    const angle = (s / spokeCount) * Math.PI * 2;
+    const flangeX = s % 2 === 0 ? 0.024 : -0.024;
+    const sinA = Math.sin(angle);
+    const cosA = Math.cos(angle);
+    parts.push({
+      geom: makeAeroTubeBetween(
+        flangeX,
+        cosA * 0.032,
+        sinA * 0.032,
+        0,
+        cosA * 0.280,
+        sinA * 0.280,
+        0.0022,
+        0.0032,
+        0.0020,
+        0.0028,
+        3
+      ),
+      color: s % 2 === 0 ? spokeColorA : spokeColorB,
+    });
+  }
+
   return mergePartGeometries(parts);
 }
 
@@ -1613,4 +1643,162 @@ export function createSculptedJerseyBackPatchGeometry(): THREE.BufferGeometry {
   geom.computeBoundingSphere();
   return geom;
 }
+
+export interface MaskedGeometryPartInput {
+  geom: THREE.BufferGeometry;
+  /** Per-vertex part mask consumed by PelotonRenderer3D's instanced dual-tint shader (0, 1, or 2). */
+  mask: number;
+}
+
+/**
+ * Merges multiple flat-shaded BufferGeometries carrying `position`, `normal`, and `color` into a
+ * single BufferGeometry with an additional float `aPartMask` attribute so multiple independently
+ * colored sub-parts share one InstancedMesh draw call with zero visual compromise.
+ * Disposes all input geometries.
+ */
+export function mergeMaskedGeometries(parts: MaskedGeometryPartInput[]): THREE.BufferGeometry {
+  const expanded: Array<{
+    pos: Float32Array;
+    norm: Float32Array;
+    col: Float32Array;
+    mask: Float32Array;
+  }> = [];
+  let totalVerts = 0;
+
+  for (let i = 0; i < parts.length; i++) {
+    const src = parts[i].geom.index ? parts[i].geom.toNonIndexed() : parts[i].geom;
+    if (!src.getAttribute('normal')) {
+      src.computeVertexNormals();
+    }
+
+    const posAttr = src.getAttribute('position');
+    const normAttr = src.getAttribute('normal');
+    const colAttr = src.getAttribute('color');
+    const count = posAttr.count;
+    const pos = new Float32Array(count * 3);
+    const norm = new Float32Array(count * 3);
+    const col = new Float32Array(count * 3);
+    const mask = new Float32Array(count);
+    const maskVal = parts[i].mask;
+
+    for (let v = 0; v < count; v++) {
+      const k = v * 3;
+      pos[k] = posAttr.getX(v);
+      pos[k + 1] = posAttr.getY(v);
+      pos[k + 2] = posAttr.getZ(v);
+
+      norm[k] = normAttr.getX(v);
+      norm[k + 1] = normAttr.getY(v);
+      norm[k + 2] = normAttr.getZ(v);
+
+      if (colAttr) {
+        col[k] = colAttr.getX(v);
+        col[k + 1] = colAttr.getY(v);
+        col[k + 2] = colAttr.getZ(v);
+      } else {
+        col[k] = 1;
+        col[k + 1] = 1;
+        col[k + 2] = 1;
+      }
+      mask[v] = maskVal;
+    }
+
+    expanded.push({ pos, norm, col, mask });
+    totalVerts += count;
+
+    if (src !== parts[i].geom) {
+      src.dispose();
+    }
+    parts[i].geom.dispose();
+  }
+
+  const outPos = new Float32Array(totalVerts * 3);
+  const outNorm = new Float32Array(totalVerts * 3);
+  const outCol = new Float32Array(totalVerts * 3);
+  const outMask = new Float32Array(totalVerts);
+
+  let vecOffset = 0;
+  let vertOffset = 0;
+  for (let i = 0; i < expanded.length; i++) {
+    outPos.set(expanded[i].pos, vecOffset);
+    outNorm.set(expanded[i].norm, vecOffset);
+    outCol.set(expanded[i].col, vecOffset);
+    outMask.set(expanded[i].mask, vertOffset);
+    vecOffset += expanded[i].pos.length;
+    vertOffset += expanded[i].mask.length;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
+  merged.setAttribute('aPartMask', new THREE.BufferAttribute(outMask, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * Consolidated Aero Road Bike: carbon frame + fork + cockpit + saddle + drivetrain (mask 0)
+ * merged with team-tinted frame paint accents + bidon (mask 1) into a single draw call.
+ */
+export function createConsolidatedBikeGeometry(): THREE.BufferGeometry {
+  return mergeMaskedGeometries([
+    { geom: createAeroRoadBikeFrameGeometry(), mask: 0 },
+    { geom: createAeroRoadBikeAccentGeometry(), mask: 1 },
+  ]);
+}
+
+/**
+ * Consolidated Cyclist Torso: sculpted jersey (mask 0, instanceColor) merged with
+ * sculpted chest/back accent stripe band (mask 1, aAltColor) into a single draw call.
+ */
+export function createConsolidatedTorsoGeometry(): THREE.BufferGeometry {
+  return mergeMaskedGeometries([
+    { geom: createSculptedTorsoGeometry(), mask: 0 },
+    { geom: createSculptedChestBandGeometry(), mask: 1 },
+  ]);
+}
+
+/**
+ * Consolidated Cyclist Head Assembly: faceted head + neck (mask 0, skin instanceColor),
+ * ribbed vented aero helmet (mask 1, aAltColor), and wrap-around sunglasses + chin strap
+ * (mask 2, raw untinted vertex colors) merged into a single draw call.
+ */
+export function createConsolidatedHeadHelmetGeometry(): THREE.BufferGeometry {
+  return mergeMaskedGeometries([
+    { geom: createSculptedHeadAndNeckGeometry(), mask: 0 },
+    { geom: createSculptedAeroHelmetGeometry(), mask: 1 },
+    { geom: createSculptedSunglassesAndStrapGeometry(), mask: 2 },
+  ]);
+}
+
+/**
+ * Consolidated Lower Leg + Pro Cycling Sock along the unified knee->ankle unit shin axis (y = 0..1):
+ * - Knee cap + sculpted calf spans y = 0..0.62 (mask 0, rider skin instanceColor)
+ * - Ribbed pro cycling sock spans y = 0.62..1.00 (mask 1, team sock aAltColor)
+ * Cuts shin/sock draw calls in half while guaranteeing exact alignment along the shin vector.
+ */
+export function createConsolidatedLowerLegAndSockGeometry(): THREE.BufferGeometry {
+  const lowerLeg = createSculptedLowerLegGeometry();
+  const legPos = lowerLeg.getAttribute('position');
+  for (let i = 0; i < legPos.count; i++) {
+    legPos.setY(i, legPos.getY(i) * 0.62);
+  }
+  legPos.needsUpdate = true;
+  lowerLeg.computeVertexNormals();
+
+  const sock = createSculptedProSockGeometry();
+  const sockPos = sock.getAttribute('position');
+  for (let i = 0; i < sockPos.count; i++) {
+    sockPos.setY(i, 0.62 + sockPos.getY(i) * 0.38);
+  }
+  sockPos.needsUpdate = true;
+  sock.computeVertexNormals();
+
+  return mergeMaskedGeometries([
+    { geom: lowerLeg, mask: 0 },
+    { geom: sock, mask: 1 },
+  ]);
+}
+
 

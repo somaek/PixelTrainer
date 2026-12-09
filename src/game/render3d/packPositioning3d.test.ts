@@ -1054,4 +1054,81 @@ test('Overlapping rider with front wheel ahead can steal wheel when follower lea
   );
 });
 
+test('Followers immediately release wheel lock and do not steer into the drop-back lane when the rider directly ahead rotates off', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  // Build a 16-rider peloton at 11.5 m/s so we exercise the full 9-candidate wake-seeking solver
+  // (where r === rank + 1 is directly behind the rotating-off rider)
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 16; i++) {
+    riders.push(
+      makeTestRider({
+        id: `pel-rot-${i}`,
+        distance: 2500 + (15 - i) * 2.1,
+        speed: 11.5,
+        power: i === 0 ? 340 : 230,
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        targetRole: i === 0 ? 'pull' : 'draft',
+        laneOffset: 0,
+      })
+    );
+  }
+
+  // Stabilize pack so rider 2 locks onto rider 1's wheel
+  const leadWork = riders[0];
+  const rotatingRider = riders[1];
+  const followerBehind = riders[2];
+  for (let f = 0; f < 40; f++) {
+    for (let i = 0; i < riders.length; i++) riders[i].distance += 11.5 * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const startWorkLane = leadWork.lane3dM!;
+
+  // Rider 1 (immediately ahead of followerBehind) starts rotating off and peeling sideways while slowing down
+  rotatingRider.pacelinePhase = 'rotating-off';
+  rotatingRider.rotatingTimer = 0.5;
+  rotatingRider.speed = 10.6;
+
+  // Run across all 4 stagger phases and while rotatingRider peels out laterally
+  for (let f = 0; f < 55; f++) {
+    for (let i = 0; i < riders.length; i++) {
+      riders[i].distance += riders[i].speed * dt;
+    }
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+
+    const stFollower = solver.getRiderSpatialState(followerBehind.id)!;
+    assert.notEqual(
+      stFollower.draftLeaderId,
+      rotatingRider.id,
+      `frame ${f}: follower must NEVER hold draftLeaderId on rotating-off rider`
+    );
+    assert.notEqual(
+      stFollower.heldLeaderKey,
+      rotatingRider.id,
+      `frame ${f}: follower must NEVER claim heldLeaderKey on rotating-off rider`
+    );
+  }
+
+  // Rotating rider peeled sideways into the drop-back lane while follower stayed near the working line
+  const rotDelta = Math.abs(rotatingRider.lane3dM! - startWorkLane);
+  const followerDeltaFromWork = Math.abs(followerBehind.lane3dM! - leadWork.lane3dM!);
+  const followerDistFromRot = Math.abs(followerBehind.lane3dM! - rotatingRider.lane3dM!);
+  assert.ok(
+    rotDelta >= 0.75,
+    `rotating-off rider should move into drop-back channel (delta=${rotDelta.toFixed(2)}m)`
+  );
+  assert.ok(
+    followerDeltaFromWork < 0.55,
+    `follower should stay on working column rather than chasing drop-back lane (offWork=${followerDeltaFromWork.toFixed(2)}m)`
+  );
+  assert.ok(
+    followerDistFromRot >= 0.70,
+    `follower should separate cleanly from rotating-off rider (sep=${followerDistFromRot.toFixed(2)}m)`
+  );
+});
+
+
 

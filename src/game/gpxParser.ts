@@ -1088,6 +1088,16 @@ export function extractSingleLapRoute(route: CourseRoute): CourseRoute {
     ? route.feedStationsKm.filter((km) => km <= singleLapKm + 0.02)
     : undefined;
 
+  // Recover lap-1 bridge/tunnel structure spans
+  const lap1StructureSpans = Array.isArray(route.structureSpans)
+    ? route.structureSpans
+        .filter((s) => s.startM < singleLapMeters - 1)
+        .map((s) => ({
+          ...s,
+          endM: Math.min(singleLapMeters, s.endM),
+        }))
+    : undefined;
+
   return {
     ...route,
     name: baseName || route.name,
@@ -1102,6 +1112,7 @@ export function extractSingleLapRoute(route: CourseRoute): CourseRoute {
     ...(lap1TrackPoints ? { gpxTrackPoints: lap1TrackPoints } : {}),
     ...(lap1Banners !== undefined ? { banners: lap1Banners } : {}),
     ...(lap1Feeds !== undefined ? { feedStationsKm: lap1Feeds } : {}),
+    ...(lap1StructureSpans !== undefined ? { structureSpans: lap1StructureSpans } : {}),
   };
 }
 
@@ -1229,6 +1240,24 @@ export function buildMultiLapRoute(route: CourseRoute, requestedLaps: number): C
     feedStationsKm = repeatedFeeds;
   }
 
+  // Repeat bridge/tunnel structure spans cleanly across every lap
+  let structureSpans = singleLap.structureSpans;
+  if (Array.isArray(singleLap.structureSpans) && singleLap.structureSpans.length > 0) {
+    const lapMeters = lapKm * 1000;
+    const repeatedSpans: NonNullable<CourseRoute['structureSpans']> = [];
+    for (let lapIdx = 0; lapIdx < laps; lapIdx++) {
+      const offsetM = lapIdx * lapMeters;
+      for (const s of singleLap.structureSpans) {
+        repeatedSpans.push({
+          ...s,
+          startM: Math.round((offsetM + s.startM) * 10) / 10,
+          endM: Math.round((offsetM + s.endM) * 10) / 10,
+        });
+      }
+    }
+    structureSpans = repeatedSpans;
+  }
+
   const baseName = stripLapSuffix(singleLap.name);
 
   return {
@@ -1244,6 +1273,7 @@ export function buildMultiLapRoute(route: CourseRoute, requestedLaps: number): C
     ...(gpxTrackPoints ? { gpxTrackPoints } : {}),
     ...(banners !== undefined ? { banners } : {}),
     ...(feedStationsKm !== undefined ? { feedStationsKm } : {}),
+    ...(structureSpans !== undefined ? { structureSpans } : {}),
   };
 }
 

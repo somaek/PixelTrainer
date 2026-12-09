@@ -15,8 +15,10 @@ import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
   calculateRiderRating,
   calculateSprintPower,
+  clampCustomTeamSize,
   clampTeamRaceCount,
   clampWorldChampionshipsPelotonSize,
+  CUSTOM_TEAM_SIZE_OPTIONS,
   DEFAULT_TEAM_RACE_TEAM_COUNT,
   getCountryFlag,
   getCountryRiderCount,
@@ -52,6 +54,8 @@ interface RaceConditionsModalProps {
   onChangePelotonSize: (size: number) => void;
   teamCount?: number;
   onChangeTeamCount?: (count: number) => void;
+  ridersPerTeam?: number;
+  onChangeRidersPerTeam?: (size: number) => void;
   makeup: PelotonMakeup;
   onChangeMakeup: (makeup: PelotonMakeup) => void;
   difficulty: DifficultyLevel;
@@ -74,6 +78,8 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
   onChangePelotonSize,
   teamCount,
   onChangeTeamCount,
+  ridersPerTeam,
+  onChangeRidersPerTeam,
   makeup,
   onChangeMakeup,
   difficulty,
@@ -88,10 +94,11 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
 }) => {
   const [inputVal, setInputVal] = useState<string>(pelotonSize.toString());
   if (!isOpen) return null;
-  const teamSquadSize = getDefaultTeamSizeForDivision(tourDivision);
-  const maxTeams = Math.max(2, getMaxEligibleTeamCount(tourDivision));
-  const effectiveTeamCount = clampTeamRaceCount(teamCount, tourDivision);
-  const teamPresets = getTeamCountPresets(tourDivision);
+  const defaultTeamSize = getDefaultTeamSizeForDivision(tourDivision);
+  const teamSquadSize = clampCustomTeamSize(ridersPerTeam, tourDivision);
+  const maxTeams = Math.max(2, getMaxEligibleTeamCount(tourDivision, teamSquadSize));
+  const effectiveTeamCount = clampTeamRaceCount(teamCount, tourDivision, teamSquadSize);
+  const teamPresets = getTeamCountPresets(tourDivision, teamSquadSize);
   const ratingInfo = calculateRiderRating(selectedPlayerRider);
   const palette = getTeamPalette(selectedPlayerRider.team, tourDivision);
   const divisionRoster = getRosterForDivision(tourDivision);
@@ -255,7 +262,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     onChange={(e) => {
                       const parsed = parseInt(e.target.value, 10);
                       if (!isNaN(parsed)) {
-                        onChangeTeamCount?.(clampTeamRaceCount(parsed, tourDivision));
+                        onChangeTeamCount?.(clampTeamRaceCount(parsed, tourDivision, teamSquadSize));
                       }
                     }}
                     className="w-16 px-2 py-1.5 text-center font-pixel text-[15px] font-bold bg-[#0B0F1A] text-white border-2 border-[#2C3B59] focus:outline-none focus:border-[#00E5FF]"
@@ -273,6 +280,30 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {onChangeRidersPerTeam && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 pb-2 border-t border-[#2C3B59] font-mono text-[13px]">
+                  <span className="text-xs text-slate-400 font-pixel mr-1">RIDERS / TEAM:</span>
+                  {CUSTOM_TEAM_SIZE_OPTIONS.map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      data-testid={`conditions-squad-size-${sz}`}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onChangeRidersPerTeam(sz);
+                      }}
+                      className={`px-2.5 py-1 text-[13px] font-pixel border transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                        teamSquadSize === sz
+                          ? 'bg-[#FFD700] text-[#121824] border-[#070B14] font-bold shadow-xs'
+                          : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
+                      }`}
+                    >
+                      {sz} Riders{sz === defaultTeamSize ? ' ★' : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#2C3B59] font-mono text-[13px]">
                 <span className="text-xs text-slate-400 font-pixel mr-1">PRESETS:</span>

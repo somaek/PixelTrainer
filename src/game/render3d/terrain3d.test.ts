@@ -22,7 +22,9 @@ import {
   collectTier2ChunksWithWings,
   type DemTerrainDataset,
 } from './demGridSampler3d.ts';
-import { sampleRoadVergeApronY } from './roadMeshBuilder.ts';
+import { buildCourseRoadMeshes, sampleRoadVergeApronY } from './roadMeshBuilder.ts';
+import { PackPositioning3D } from './packPositioning3d.ts';
+import { syncSharedRoadElevations } from '../routeDemElevation.ts';
 import { createFallbackOsmSceneryDataset } from './osmLandcover3d.ts';
 import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { SceneryInstancer3D } from './sceneryInstancer3d.ts';
@@ -407,8 +409,8 @@ test('Terrain3D Tier 1 carves 24m/55m corridor, omits <=13m triangles, clamps <1
         checkedVertices++;
         if (hit.distToCenterM <= 24) {
           assert.ok(
-            vy <= hit.roadY - 1.6 + 0.01,
-            `expected <=24m vertex below roadY-1.6 (${hit.roadY - 1.6}), got ${vy}`
+            vy <= hit.roadY - 1.6 + 0.01 && vy >= hit.roadY - 1.6 - 0.01,
+            `expected <=24m vertex moulded to roadY-1.6 (${hit.roadY - 1.6}), got ${vy}`
           );
         } else if (hit.distToCenterM <= 55) {
           const ceiling = hit.roadY - 1.6 + (hit.distToCenterM - 24) * 0.55;
@@ -805,3 +807,295 @@ test('SceneryInstancer3D streams 120km courses around camera without late-route 
   assert.equal(scenery.root.children.length, 0);
   terrain.dispose();
 });
+
+test('Self-overlapping routes: out-and-back 180° turnaround bulb, canonical snapping, safety cones, and split-lane rider separation', () => {
+  const lat0 = 45.0;
+  const lon0 = 6.0;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+
+  // Build a 2.0km out-and-back course: 0..1000m outbound north, sharp 180° reversal at 1000m,
+  // 1000..2000m return south with +3.2m GPS drift and +4.0m elevation drift on the return leg.
+  const trackPoints: GpxTrackPoint[] = [];
+  const stepM = 20;
+  for (let d = 0; d <= 1000; d += stepM) {
+    trackPoints.push({
+      lat: lat0 + d / metersPerDegLat,
+      lon: lon0,
+      ele: 200 + d * 0.04,
+      cumulativeDistanceMeters: d,
+    });
+  }
+  for (let d = 1000 + stepM; d <= 2000; d += stepM) {
+    const northM = 2000 - d;
+    const eastDriftM = 3.2; // GPS drift well within 11m overlap snap threshold
+    trackPoints.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastDriftM / (metersPerDegLat * cosLat),
+      ele: 200 + northM * 0.04 + 4.0,
+      cumulativeDistanceMeters: d,
+    });
+  }
+
+  // 1. Verify pre-LOESS syncSharedRoadElevations unifies return-leg elevation to outbound elevation
+  const dists = Float64Array.from(trackPoints.map((p) => p.cumulativeDistanceMeters));
+  const lats = Float64Array.from(trackPoints.map((p) => p.lat));
+  const lons = Float64Array.from(trackPoints.map((p) => p.lon));
+  const rawEles = Float64Array.from(trackPoints.map((p) => p.ele));
+  const syncedEles = syncSharedRoadElevations(dists, lats, lons, rawEles, stepM);
+  // At d=400m (idx 20) vs d=1600m (idx 80, same physical location 400m north of start)
+  assert.ok(
+    Math.abs(syncedEles[80] - syncedEles[20]) < 0.05,
+    `expected return elevation at 1600m (${syncedEles[80]}) unified to outbound 400m (${syncedEles[20]})`
+  );
+
+  const course: CourseRoute = {
+    id: 'test-out-and-back-2km',
+    name: 'Out and Back Test',
+    description: '',
+    totalDistanceKm: 2.0,
+    totalAscentMeters: 40,
+    maxGradient: 0.04,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Out and Back',
+        startKm: 0,
+        endKm: 2.0,
+        description: '',
+        avgGradient: 0.04,
+        maxGradient: 0.04,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: trackPoints,
+  };
+
+  const spline = new CourseSpline3D(course);
+
+  // 2. Verify 180° turnaround bulb synthesis at ~1000m without downstream distM drift
+  assert.equal(spline.turnaroundBulbs.length, 1, 'expected 1 turnaround bulb at 1000m reversal');
+  assert.ok(Math.abs(spline.turnaroundBulbs[0].distM - 1000) < 15);
+  assert.ok(Math.abs(spline.turnaroundBulbs[0].radiusM - 7.0) < 0.5);
+  assert.equal(spline.totalDistanceM, 2000, 'expected exact downstream totalDistanceM preserved');
+
+  // Verify smooth curvature across the turnaround (no pinch cusp)
+  const fTurn = createRoadFrame3D();
+  for (let d = 975; d <= 1025; d += 2.5) {
+    spline.sampleRoadFrame(d, 0, fTurn);
+    assert.ok(
+      Math.abs(fTurn.curvature) < 0.35,
+      `expected smooth bulb curvature at d=${d}m, got ${fTurn.curvature}`
+    );
+  }
+
+  // 3. Verify 'opposite-dir' classification, canonical snapping, and exact inverted frame on return leg
+  const fOut = createRoadFrame3D();
+  const fRet = createRoadFrame3D();
+  spline.sampleRoadFrame(500, 0, fOut);
+  spline.sampleRoadFrame(1500, 0, fRet);
+
+  assert.equal(fOut.overlapType, 'opposite-dir');
+  assert.equal(fOut.isCanonicalPass, true);
+  assert.ok(fOut.twoWayBlend > 0.95, `expected twoWayBlend ~ 1.0 at 500m, got ${fOut.twoWayBlend}`);
+
+  assert.equal(fRet.overlapType, 'opposite-dir');
+  assert.equal(fRet.isCanonicalPass, false);
+  assert.ok(fRet.twoWayBlend > 0.95, `expected twoWayBlend ~ 1.0 at 1500m, got ${fRet.twoWayBlend}`);
+
+  // Return pass centerline & altitude must snap onto Pass 1's canonical centerline
+  const centerGapM = Math.hypot(
+    fRet.position.x - fOut.position.x,
+    fRet.position.z - fOut.position.z
+  );
+  assert.ok(centerGapM < 0.25, `expected return centerline snapped to outbound (<0.25m), got ${centerGapM}`);
+  assert.ok(
+    Math.abs(fRet.position.y - fOut.position.y) < 0.15,
+    `expected return altitude snapped to outbound, got ${fRet.position.y} vs ${fOut.position.y}`
+  );
+
+  // Tangent and right vectors on return pass must be strictly -canonicalTangent and -canonicalRight
+  const dotTangent =
+    fOut.tangent.x * fRet.tangent.x +
+    fOut.tangent.y * fRet.tangent.y +
+    fOut.tangent.z * fRet.tangent.z;
+  const dotRight = fOut.right.x * fRet.right.x + fOut.right.z * fRet.right.z;
+  assert.ok(dotTangent < -0.98, `expected opposite tangents (dot < -0.98), got ${dotTangent}`);
+  assert.ok(dotRight < -0.98, `expected opposite right vectors (dot < -0.98), got ${dotRight}`);
+
+  // 4. Verify PackPositioning3D keeps outbound (500m) and return (1500m) riders in separate right-hand lanes (>= 0.96m apart)
+  const pack = new PackPositioning3D();
+  const mockRiders = [
+    { id: 'out-1', name: 'Out 1', distance: 500, speed: 11, currentPower: 260, laneOffset: 0 },
+    { id: 'out-2', name: 'Out 2', distance: 498, speed: 11, currentPower: 250, laneOffset: 0 },
+    { id: 'ret-1', name: 'Ret 1', distance: 1500, speed: 11, currentPower: 260, laneOffset: 0 },
+    { id: 'ret-2', name: 'Ret 2', distance: 1498, speed: 11, currentPower: 250, laneOffset: 0 },
+  ] as unknown as Parameters<PackPositioning3D['update']>[0];
+
+  pack.update(mockRiders, spline, 0.05, 2000);
+
+  const out1 = pack.getPlacement('out-1')!;
+  const ret1 = pack.getPlacement('ret-1')!;
+  assert.ok(out1 !== undefined && ret1 !== undefined);
+  assert.ok(out1.laneM >= 0.48, `expected outbound rider in right lane >= +0.48m, got ${out1.laneM}`);
+  assert.ok(ret1.laneM >= 0.48, `expected return rider in right lane >= +0.48m, got ${ret1.laneM}`);
+
+  // World-space separation between outbound rider at 500m and oncoming return rider at 1500m
+  const fOutRider = createRoadFrame3D();
+  const fRetRider = createRoadFrame3D();
+  spline.sampleRoadFrame(out1.visualDistM, out1.laneM, fOutRider);
+  spline.sampleRoadFrame(ret1.visualDistM, ret1.laneM, fRetRider);
+  const worldSepM = Math.hypot(
+    fOutRider.position.x - fRetRider.position.x,
+    fOutRider.position.z - fRetRider.position.z
+  );
+  assert.ok(
+    worldSepM >= 0.96,
+    `expected oncoming riders separated by >= 0.96m across centerline, got ${worldSepM.toFixed(2)}m`
+  );
+
+  // 5. Verify buildCourseRoadMeshes deduplicates shared asphalt and builds turnaround pad mesh
+  const roadBuilt = buildCourseRoadMeshes(spline, course, 'alpine');
+  const padGroup = roadBuilt.root.children.find((c) => c.name === 'road-turnaround-pads');
+  assert.ok(padGroup !== undefined, 'expected turnaround pad mesh group for out-and-back bulb');
+  roadBuilt.dispose();
+});
+
+test('Self-overlapping routes: repeated same-dir section deduplicates tarmac and figure-8 crossing lifts secondary ribbon', () => {
+  const lat0 = 45.0;
+  const lon0 = 6.0;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+
+  // A. Repeated section (lollipop / partial circuit repeating 0..500m at 1500..2000m in the same direction)
+  const loopPts: GpxTrackPoint[] = [];
+  let cumD = 0;
+  let lastEastM = 0;
+  let lastNorthM = 0;
+  const pushPt = (eastM: number, northM: number, ele: number) => {
+    if (loopPts.length > 0) {
+      cumD += Math.hypot(eastM - lastEastM, northM - lastNorthM);
+    }
+    lastEastM = eastM;
+    lastNorthM = northM;
+    loopPts.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastM / (metersPerDegLat * cosLat),
+      ele,
+      cumulativeDistanceMeters: cumD,
+    });
+  };
+
+  // Pass 1 stem: (0,0) -> (0, 500)
+  for (let y = 0; y <= 500; y += 25) pushPt(0, y, 100);
+  // Loop around east: (0,500) -> (300,500) -> (300,0) -> (0,0)
+  for (let x = 25; x <= 300; x += 25) pushPt(x, 500, 100);
+  for (let y = 475; y >= 0; y -= 25) pushPt(300, y, 100);
+  for (let x = 275; x >= 0; x -= 25) pushPt(x, 0, 100);
+  // Pass 2 repeated stem in same direction: (2.0, 25) -> (2.0, 500)
+  for (let y = 25; y <= 500; y += 25) pushPt(2.0, y, 103);
+
+  const repeatedCourse: CourseRoute = {
+    id: 'test-repeated-same-dir',
+    name: 'Repeated Stem Circuit',
+    description: '',
+    totalDistanceKm: cumD / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Circuit',
+        startKm: 0,
+        endKm: cumD / 1000,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: loopPts,
+  };
+
+  const repSpline = new CourseSpline3D(repeatedCourse);
+  const fPass1 = createRoadFrame3D();
+  const fPass2 = createRoadFrame3D();
+  repSpline.sampleRoadFrame(250, 0, fPass1);
+  repSpline.sampleRoadFrame(cumD - 250, 0, fPass2);
+
+  assert.equal(fPass1.overlapType, 'same-dir');
+  assert.equal(fPass1.isCanonicalPass, true);
+  assert.equal(fPass2.overlapType, 'same-dir');
+  assert.equal(fPass2.isCanonicalPass, false);
+  // Since Pass 1 runs straight north along x = 0, Pass 2 (which had x = +2.0m GPS drift)
+  // must be snapped directly onto Pass 1's x = 0 centerline:
+  assert.ok(
+    Math.abs(fPass2.position.x - fPass1.position.x) < 0.15,
+    `expected Pass 2 same-dir stem x (${fPass2.position.x}) snapped onto Pass 1 centerline (${fPass1.position.x})`
+  );
+
+  // B. Figure-8 orthogonal crossing at (0, 0): Leg 1 South->North (-400..+400), Leg 2 West->East (-400..+400)
+  const fig8Pts: GpxTrackPoint[] = [];
+  let figD = 0;
+  const pushFig = (eastM: number, northM: number) => {
+    if (fig8Pts.length > 0) {
+      const prev = fig8Pts[fig8Pts.length - 1];
+      const dN = (lat0 + northM / metersPerDegLat - prev.lat) * metersPerDegLat;
+      const dE = (lon0 + eastM / (metersPerDegLat * cosLat) - prev.lon) * metersPerDegLat * cosLat;
+      figD += Math.hypot(dE, dN);
+    }
+    fig8Pts.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastM / (metersPerDegLat * cosLat),
+      ele: 150,
+      cumulativeDistanceMeters: figD,
+    });
+  };
+
+  for (let y = -300; y <= 300; y += 20) pushFig(0, y);
+  for (let x = 20; x <= 300; x += 20) pushFig(x, 300);
+  for (let y = 280; y >= 0; y -= 20) pushFig(300, y);
+  for (let x = 280; x >= -300; x -= 20) pushFig(x, 0);
+
+  const fig8Course: CourseRoute = {
+    id: 'test-figure-8',
+    name: 'Figure 8 Crossing',
+    description: '',
+    totalDistanceKm: figD / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Figure 8',
+        startKm: 0,
+        endKm: figD / 1000,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: fig8Pts,
+  };
+
+  const fig8Spline = new CourseSpline3D(fig8Course);
+  // Crossing occurs near d=300m (Leg 1 at (0,0)) and d=1500m (Leg 2 at (0,0))
+  const fCross1 = createRoadFrame3D();
+  const fCross2 = createRoadFrame3D();
+  fig8Spline.sampleRoadFrame(300, 0, fCross1);
+  fig8Spline.sampleRoadFrame(1500, 0, fCross2);
+
+  assert.equal(fCross1.overlapType, 'crossing');
+  assert.equal(fCross2.overlapType, 'crossing');
+  assert.equal(fCross1.isCanonicalPass, true);
+  assert.equal(fCross2.isCanonicalPass, true);
+  assert.equal(fig8Spline.getCrossingSecondaryLiftAtDistance(300), 0);
+  assert.ok(
+    fig8Spline.getCrossingSecondaryLiftAtDistance(1500) >= 0.02,
+    `expected +0.025m lift on secondary crossing leg at 1500m, got ${fig8Spline.getCrossingSecondaryLiftAtDistance(1500)}`
+  );
+  assert.equal(fig8Spline.isNearCrossingAtDistance(300, 12.0), true);
+  assert.equal(fig8Spline.isNearCrossingAtDistance(1500, 12.0), true);
+});
+
