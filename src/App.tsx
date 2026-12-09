@@ -111,6 +111,7 @@ import {
   updateGroupPacelines,
   updateTacticalLanes,
   applyPacelineCollisionAutoBrake,
+  apply3DSoftWheelLockAndBlocking,
   triggerYellToPull,
   YELL_TO_PULL_COOLDOWN_SECONDS,
 } from './game/drafting.ts';
@@ -5630,6 +5631,7 @@ export default function App() {
               crr: roadCrr,
             });
 
+            rider.lastAccelMps2 = physStep.acceleration;
             rider.speed = physStep.nextSpeedMps;
             rider.distance += physStep.distanceTraveledMeters;
 
@@ -5715,7 +5717,11 @@ export default function App() {
           }
 
           // 4b. Smooth compression & wheel-spacing regulation + pace car bumper ceiling during neutralized start
-          applyPacelineCollisionAutoBrake(riders, simDt);
+          if (use3DRendererRef.current) {
+            apply3DSoftWheelLockAndBlocking(riders, simDt);
+          } else {
+            applyPacelineCollisionAutoBrake(riders, simDt);
+          }
           enforceNeutralPaceCarCeiling(riders, simRef.current.paceCar);
 
           // 4c. Record Virtual Timing Mats (10m spatial checkpoints) & update exact live rider time gaps

@@ -263,6 +263,12 @@ export interface RiderState {
   laneOffset: number;     // -1.0 to 1.0 (road lateral lane for visual depth)
   lane3dM?: number;       // Physical 3D lateral position in meters from road center ([-3.15, +3.15]); undefined in 2D mode
   dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM); undefined in 2D mode
+  lastAccelMps2?: number; // Instantaneous longitudinal acceleration from last physics step (m/s^2)
+  isWheelLocked3D?: boolean; // True when rider is softly locked/blocked on a leader wheel in 3D mode
+  wheelLockLeaderId?: string | null; // Leader rider ID whose wheel this rider is softly locked onto in 3D mode
+  wheelLockGapM?: number; // Live wheel-to-wheel open gap in meters behind wheelLockLeaderId
+  wheelLockBreakoutTimer?: number; // Remaining seconds of breakout release cooldown after surging past threshold
+  wheelLockSurgeTimer?: number; // Sustained surge accumulator (seconds) above acceleration-delta breakout threshold
   pacelineLaneTarget?: number; // Target lateral lane offset (-0.7 to 0.7)
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   rotatingTimer?: number; // Seconds spent rotating off before auto-slotting back in

@@ -814,3 +814,244 @@ test('Longitudinal slot breathing breathes in open road and tapers strictly to 0
   }
 });
 
+test('Soft wheel lock keeps follower tucked on mild speed ripples and swings outside only after breakout surge', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const leader = makeTestRider({
+    id: 'lock-lead',
+    distance: 4002.15,
+    speed: 13.0,
+    power: 350,
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+    lastAccelMps2: 0.0,
+  });
+  const follower = makeTestRider({
+    id: 'lock-follow',
+    distance: 4000.0,
+    speed: 13.45, // mild +0.45 m/s ripple (previously triggered Force C at +0.35!)
+    power: 280,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0,
+    lastAccelMps2: 0.05,
+    isWheelLocked3D: true,
+    wheelLockLeaderId: 'lock-lead',
+    wheelLockGapM: 0.4,
+  });
+
+  const riders = [leader, follower];
+  for (let f = 0; f < 45; f++) {
+    leader.distance += 13.0 * dt;
+    follower.distance = leader.distance - 2.15;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const stFollowLocked = solver.getRiderSpatialState('lock-follow')!;
+  assert.equal(stFollowLocked.passTargetId, null, 'wheel-locked rider does not pop into wind on mild ripple');
+  assert.ok(
+    Math.abs(follower.lane3dM! - leader.lane3dM!) <= 0.25,
+    `wheel-locked rider stays tucked behind leader (|diff|=${Math.abs(follower.lane3dM! - leader.lane3dM!).toFixed(2)}m)`
+  );
+
+  // Now simulate breakout surge above threshold -> swings cleanly outside to pass
+  follower.isWheelLocked3D = false;
+  follower.wheelLockLeaderId = null;
+  follower.wheelLockBreakoutTimer = 1.4;
+  follower.lastAccelMps2 = 0.26;
+  follower.speed = 13.9;
+  for (let f = 0; f < 55; f++) {
+    leader.distance += 13.0 * dt;
+    follower.distance = leader.distance - 1.9;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  assert.ok(
+    Math.abs(follower.lane3dM! - leader.lane3dM!) >= 0.95,
+    `broken-out rider swings cleanly outside to overtake (|diff|=${Math.abs(follower.lane3dM! - leader.lane3dM!).toFixed(2)}m)`
+  );
+});
+
+test('Rider moving up from behind passes on the outside without pushing a tight wheel-holder off their wheel', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const lead = makeTestRider({
+    id: 'line-lead',
+    distance: 4504.2,
+    speed: 12.5,
+    power: 350,
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+  });
+  const holder = makeTestRider({
+    id: 'wheel-holder',
+    isPlayer: true,
+    distance: 4502.05, // 0.40m tight wheel gap (< 0.90m!)
+    speed: 12.5,
+    power: 230,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0,
+    isWheelLocked3D: true,
+    wheelLockLeaderId: 'line-lead',
+    wheelLockGapM: 0.4,
+  });
+  const passer = makeTestRider({
+    id: 'behind-passer',
+    distance: 4497.5,
+    speed: 14.3, // moving up decisively from behind (+1.8 m/s)
+    power: 460,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0, // starts directly behind the wheel-holder
+    lastAccelMps2: 0.25,
+    wheelLockBreakoutTimer: 1.4,
+  });
+
+  const riders = [lead, holder, passer];
+  // Stabilize leader + tight wheel-holder first, then let passer overtake from behind
+  for (let f = 0; f < 25; f++) {
+    lead.distance += 12.5 * dt;
+    holder.distance = lead.distance - 2.15;
+    passer.distance = holder.distance - 4.5;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  let maxHolderOffsetFromLead = 0;
+  let maxPasserOffsetFromLead = 0;
+  for (let f = 0; f < 130; f++) {
+    lead.distance += 12.5 * dt;
+    holder.distance = lead.distance - 2.15; // maintains tight 0.40m wheel gap
+    passer.distance += 14.3 * dt;
+    passer.wheelLockBreakoutTimer = 1.0;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+
+    const holderOff = Math.abs(holder.lane3dM! - lead.lane3dM!);
+    if (holderOff > maxHolderOffsetFromLead) maxHolderOffsetFromLead = holderOff;
+    if (Math.abs(passer.dist3dM! - holder.dist3dM!) < 1.5) {
+      const passerOff = Math.abs(passer.lane3dM! - lead.lane3dM!);
+      if (passerOff > maxPasserOffsetFromLead) maxPasserOffsetFromLead = passerOff;
+    }
+  }
+
+  assert.ok(
+    maxHolderOffsetFromLead < 0.32,
+    `tight wheel-holder must stay on leader wheel while passed (max off=${maxHolderOffsetFromLead.toFixed(2)}m)`
+  );
+  assert.ok(
+    maxPasserOffsetFromLead >= 0.85,
+    `approaching rider routes cleanly around the outside (max off=${maxPasserOffsetFromLead.toFixed(2)}m)`
+  );
+});
+
+test('Overlapping rider with front wheel ahead can steal wheel when follower leaves >=0.9m open gap, but not when tight', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const dt = 1 / 30;
+
+  // Scenario A: Follower leaves 1.15m open gap (> 0.90m) & overlapping stealer gets front wheel ahead
+  const solverSteal = new PackPositioning3D();
+  const leadA = makeTestRider({
+    id: 'steal-lead',
+    distance: 4603.0,
+    speed: 12.5,
+    power: 350,
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+  });
+  const gappedFollower = makeTestRider({
+    id: 'gapped-follower',
+    isPlayer: true,
+    distance: 4600.1, // center gap 2.90m => wheel-to-wheel open gap = 1.15m (>= 0.90m)
+    speed: 12.5,
+    power: 220,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0,
+    isWheelLocked3D: true,
+    wheelLockLeaderId: 'steal-lead',
+    wheelLockGapM: 1.15,
+  });
+  const stealer = makeTestRider({
+    id: 'wheel-stealer',
+    distance: 4600.85, // front wheel +0.75m AHEAD of gappedFollower, 0.40m behind leadA rear tire!
+    speed: 12.5,
+    power: 260,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.42, // initially alongside on the right
+  });
+
+  const ridersA = [leadA, gappedFollower, stealer];
+  for (let f = 0; f < 110; f++) {
+    leadA.distance += 12.5 * dt;
+    gappedFollower.distance = leadA.distance - 2.90; // keeps leaving 1.15m open gap
+    stealer.distance = leadA.distance - 2.15; // front wheel +0.75m ahead of gappedFollower
+    solverSteal.update(ridersA, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const stStealer = solverSteal.getRiderSpatialState('wheel-stealer')!;
+  const stGapped = solverSteal.getRiderSpatialState('gapped-follower')!;
+  const stealerDistFromLead = Math.abs(stealer.lane3dM! - leadA.lane3dM!);
+  const gappedDistFromLead = Math.abs(gappedFollower.lane3dM! - leadA.lane3dM!);
+  assert.ok(
+    stealerDistFromLead < 0.25 &&
+      stStealer.draftLeaderId === 'steal-lead' &&
+      (stGapped.draftLeaderId !== 'steal-lead' || gappedDistFromLead > 0.45),
+    `overlapping front-wheel-ahead rider claims open >=0.9m wheel (stealer=${stealerDistFromLead.toFixed(2)}m leader=${stStealer.draftLeaderId}, gapped=${gappedDistFromLead.toFixed(2)}m leader=${stGapped.draftLeaderId})`
+  );
+
+  // Scenario B: Same setup, except follower holds tight 0.40m gap (< 0.90m) -> rival CANNOT push them off
+  const solverTight = new PackPositioning3D();
+  const leadB = makeTestRider({
+    id: 'tight-lead',
+    distance: 4602.15,
+    speed: 12.5,
+    power: 350,
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+  });
+  const tightFollower = makeTestRider({
+    id: 'tight-follower-b',
+    isPlayer: true,
+    distance: 4600.0, // 0.40m tight gap (< 0.90m!)
+    speed: 12.5,
+    power: 240,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0,
+    isWheelLocked3D: true,
+    wheelLockLeaderId: 'tight-lead',
+    wheelLockGapM: 0.40,
+  });
+  const outsideRival = makeTestRider({
+    id: 'outside-rival',
+    distance: 4600.25, // slightly ahead on the outside, but NO 0.9m gap available
+    speed: 12.5,
+    power: 260,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.48,
+  });
+
+  const ridersB = [leadB, tightFollower, outsideRival];
+  for (let f = 0; f < 110; f++) {
+    leadB.distance += 12.5 * dt;
+    tightFollower.distance = leadB.distance - 2.15;
+    outsideRival.distance = leadB.distance - 1.90;
+    solverTight.update(ridersB, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const stTight = solverTight.getRiderSpatialState('tight-follower-b')!;
+  const tightOff = Math.abs(tightFollower.lane3dM! - leadB.lane3dM!);
+  const rivalOff = Math.abs(outsideRival.lane3dM! - leadB.lane3dM!);
+  assert.ok(
+    tightOff < 0.30 && rivalOff > 0.70 && stTight.draftLeaderId === 'tight-lead',
+    `tight <0.9m wheel-holder resists being pushed off (holder=${tightOff.toFixed(2)}m leader=${stTight.draftLeaderId}, rival=${rivalOff.toFixed(2)}m)`
+  );
+});
+
+

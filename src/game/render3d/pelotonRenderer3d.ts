@@ -15,6 +15,22 @@ import {
   type Render3DStylePreset,
   type RoadProfileSample3D,
 } from './roadMeshBuilder.ts';
+import {
+  createAeroRoadBikeAccentGeometry,
+  createAeroRoadBikeFrameGeometry,
+  createDeepSectionWheelGeometry,
+  createSculptedAeroHelmetGeometry,
+  createSculptedChestBandGeometry,
+  createSculptedForearmGeometry,
+  createSculptedHeadAndNeckGeometry,
+  createSculptedLowerLegGeometry,
+  createSculptedPelvisGeometry,
+  createSculptedSockAndShoeGeometry,
+  createSculptedSunglassesAndStrapGeometry,
+  createSculptedThighGeometry,
+  createSculptedTorsoGeometry,
+  createSculptedUpperArmGeometry,
+} from './cyclistGeometry3d.ts';
 
 export interface RiderSurfaceRattle3D {
   bikeLiftM: number;
@@ -361,199 +377,17 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /**
- * Merges an array of non-indexed or indexed BufferGeometries (with optional uniform per-part RGB vertex colors)
- * into a single BufferGeometry so multi-tube bike frames and rim+tire wheels render in 1 draw call each.
+ * Deterministic natural human skin tone palette (light, warm fair, warm tan, olive, medium brown, deep brown).
+ * Pre-allocated at module load so PelotonRenderer3D.update() performs zero per-frame allocations.
  */
-function mergePartGeometries(
-  parts: Array<{ geom: THREE.BufferGeometry; color?: number }>
-): THREE.BufferGeometry {
-  const expanded: Array<{ pos: Float32Array; norm: Float32Array; col: Float32Array }> = [];
-  let totalVerts = 0;
-  const tmpColor = new THREE.Color();
-
-  for (let i = 0; i < parts.length; i++) {
-    const src = parts[i].geom.index ? parts[i].geom.toNonIndexed() : parts[i].geom;
-    if (!src.getAttribute('normal')) {
-      src.computeVertexNormals();
-    }
-    const posAttr = src.getAttribute('position');
-    const normAttr = src.getAttribute('normal');
-    const count = posAttr.count;
-    const pos = new Float32Array(count * 3);
-    const norm = new Float32Array(count * 3);
-    const col = new Float32Array(count * 3);
-
-    const existingCol = src.getAttribute('color');
-    tmpColor.setHex(parts[i].color ?? 0xffffff);
-
-    for (let v = 0; v < count; v++) {
-      const k = v * 3;
-      pos[k] = posAttr.getX(v);
-      pos[k + 1] = posAttr.getY(v);
-      pos[k + 2] = posAttr.getZ(v);
-
-      norm[k] = normAttr.getX(v);
-      norm[k + 1] = normAttr.getY(v);
-      norm[k + 2] = normAttr.getZ(v);
-
-      if (existingCol) {
-        col[k] = existingCol.getX(v);
-        col[k + 1] = existingCol.getY(v);
-        col[k + 2] = existingCol.getZ(v);
-      } else {
-        col[k] = tmpColor.r;
-        col[k + 1] = tmpColor.g;
-        col[k + 2] = tmpColor.b;
-      }
-    }
-
-    expanded.push({ pos, norm, col });
-    totalVerts += count;
-
-    if (src !== parts[i].geom) {
-      src.dispose();
-    }
-    parts[i].geom.dispose();
-  }
-
-  const outPos = new Float32Array(totalVerts * 3);
-  const outNorm = new Float32Array(totalVerts * 3);
-  const outCol = new Float32Array(totalVerts * 3);
-
-  let offset = 0;
-  for (let i = 0; i < expanded.length; i++) {
-    outPos.set(expanded[i].pos, offset);
-    outNorm.set(expanded[i].norm, offset);
-    outCol.set(expanded[i].col, offset);
-    offset += expanded[i].pos.length;
-  }
-
-  const merged = new THREE.BufferGeometry();
-  merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
-  merged.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
-  merged.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
-  merged.computeBoundingSphere();
-  return merged;
-}
-
-/**
- * Creates a low-poly tube cylinder positioned directly from point A to point B.
- */
-function makeTubeBetween(
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  radiusTop: number,
-  radiusBottom: number,
-  radialSegments = 5
-): THREE.BufferGeometry {
-  const a = new THREE.Vector3(ax, ay, az);
-  const b = new THREE.Vector3(bx, by, bz);
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = Math.max(0.005, dir.length());
-  dir.divideScalar(len);
-
-  const geom = new THREE.CylinderGeometry(radiusTop, radiusBottom, len, radialSegments, 1, false);
-  const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
-  const quat = new THREE.Quaternion().setFromUnitVectors(UP_Y, dir);
-  const mat = new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(1, 1, 1));
-  geom.applyMatrix4(mat);
-  return geom;
-}
-
-/**
- * Builds the merged low-poly 700c carbon road bike geometry (diamond frame, twin stays, fork,
- * seatpost, saddle, stem, drop handlebars, and chainring) pinned to metric road coordinates.
- */
-function createRoadBikeFrameGeometry(): THREE.BufferGeometry {
-  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
-  const carbon = 0x2c313d;
-  const carbonDark = 0x1e222b;
-  const accentMetal = 0x64748b;
-  const saddleCol = 0x181b22;
-
-  const seatClampY = 0.86;
-  const seatClampZ = -0.20;
-  const headTopY = 0.89;
-  const headTopZ = 0.36;
-  const headBotY = 0.73;
-  const headBotZ = 0.40;
-
-  // Main front triangle (seat tube, down tube, top tube, head tube)
-  parts.push({ geom: makeTubeBetween(0, BB_Y, BB_Z, 0, seatClampY, seatClampZ, 0.019, 0.021, 5), color: carbon });
-  parts.push({ geom: makeTubeBetween(0, BB_Y, BB_Z, 0, headBotY, headBotZ, 0.024, 0.024, 5), color: carbon });
-  parts.push({ geom: makeTubeBetween(0, seatClampY - 0.02, seatClampZ, 0, headTopY - 0.02, headTopZ, 0.017, 0.018, 5), color: carbon });
-  parts.push({ geom: makeTubeBetween(0, headBotY, headBotZ, 0, headTopY, headTopZ, 0.022, 0.022, 6), color: carbonDark });
-
-  // Twin chainstays & seatstays
-  for (const side of [-1, 1]) {
-    const rearX = side * 0.055;
-    parts.push({ geom: makeTubeBetween(rearX, HUB_Y, REAR_HUB_Z, side * 0.025, BB_Y, BB_Z, 0.011, 0.013, 4), color: carbonDark });
-    parts.push({ geom: makeTubeBetween(rearX, HUB_Y, REAR_HUB_Z, side * 0.018, seatClampY - 0.04, seatClampZ, 0.009, 0.010, 4), color: carbon });
-    // Twin fork blades
-    parts.push({ geom: makeTubeBetween(side * 0.048, HUB_Y, FRONT_HUB_Z, side * 0.022, headBotY, headBotZ, 0.012, 0.014, 4), color: carbon });
-  }
-
-  // Seatpost + low-poly racing saddle at (0, 1.00, -0.24)
-  parts.push({ geom: makeTubeBetween(0, seatClampY, seatClampZ, 0, 0.99, -0.23, 0.014, 0.014, 5), color: carbonDark });
-  const saddle = new THREE.BoxGeometry(0.135, 0.035, 0.25);
-  saddle.translate(0, 1.00, -0.24);
-  parts.push({ geom: saddle, color: saddleCol });
-
-  // Stem + drop handlebars (hoods around z = +0.46, y = 0.96; drops around y = 0.82)
-  parts.push({ geom: makeTubeBetween(0, headTopY, headTopZ, 0, 0.955, 0.44, 0.016, 0.016, 5), color: carbonDark });
-  parts.push({ geom: makeTubeBetween(-0.20, 0.955, 0.44, 0.20, 0.955, 0.44, 0.014, 0.014, 5), color: carbonDark });
-  for (const side of [-1, 1]) {
-    const bx = side * 0.20;
-    // Hood reach + lever horn
-    parts.push({ geom: makeTubeBetween(bx, 0.955, 0.44, bx, 0.96, 0.51, 0.014, 0.014, 4), color: saddleCol });
-    parts.push({ geom: makeTubeBetween(bx, 0.96, 0.50, bx, 1.01, 0.51, 0.012, 0.011, 4), color: saddleCol });
-    // Curved drop hook
-    parts.push({ geom: makeTubeBetween(bx, 0.955, 0.50, bx, 0.84, 0.49, 0.012, 0.012, 4), color: saddleCol });
-    parts.push({ geom: makeTubeBetween(bx, 0.84, 0.49, bx, 0.82, 0.40, 0.012, 0.012, 4), color: saddleCol });
-  }
-
-  // Chainring & crank spider detail on right drivetrain side (-X in rider-left +X basis)
-  const chainring = new THREE.CylinderGeometry(0.095, 0.095, 0.012, 8);
-  chainring.rotateZ(Math.PI / 2);
-  chainring.translate(-0.045, BB_Y, BB_Z);
-  parts.push({ geom: chainring, color: accentMetal });
-
-  return mergePartGeometries(parts);
-}
-
-/**
- * Builds the 700c wheel tire + deep-section aero rim geometry centered at (0, 0, 0) in the YZ plane
- * (rotation axis along +X, outer tire radius strictly 0.35m).
- */
-function createWheelRimAndTireGeometry(): THREE.BufferGeometry {
-  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
-
-  // Outer rubber tire: major 0.326 + tube 0.024 = 0.350m exact outer radius
-  const tire = new THREE.TorusGeometry(0.326, 0.024, 6, 14);
-  tire.rotateY(Math.PI / 2);
-  parts.push({ geom: tire, color: 0x1a1e26 });
-
-  // Inner carbon aero rim ring
-  const rim = new THREE.TorusGeometry(0.288, 0.019, 5, 14);
-  rim.rotateY(Math.PI / 2);
-  parts.push({ geom: rim, color: 0x454f63 });
-
-  // Hub axle cylinder
-  const hub = new THREE.CylinderGeometry(0.026, 0.026, 0.095, 6);
-  hub.rotateZ(Math.PI / 2);
-  parts.push({ geom: hub, color: 0x94a3b8 });
-
-  // Tiny valve / rim glint tab so wheel rotation is unmistakably legible
-  const glint = new THREE.BoxGeometry(0.026, 0.048, 0.035);
-  glint.translate(0, 0.285, 0);
-  parts.push({ geom: glint, color: 0xe2e8f0 });
-
-  return mergePartGeometries(parts);
-}
+const NATURAL_SKIN_TONES_3D: readonly THREE.Color[] = [
+  new THREE.Color(0xf2cab0),
+  new THREE.Color(0xe5b592),
+  new THREE.Color(0xd49c74),
+  new THREE.Color(0xc48b61),
+  new THREE.Color(0x9c6642),
+  new THREE.Color(0x6b422a),
+];
 
 /**
  * Procedural 64x64 semi-transparent spoked hub disc texture with radial spokes and bright rim glint.
@@ -628,119 +462,7 @@ function createBlobShadowTexture(): THREE.CanvasTexture | null {
 }
 
 /**
- * Unit-length cylinder along +Y from y=0 to y=1 so scaling by (1, segLen, 1) connects joints cleanly.
- */
-function createUnitLimbGeometry(radiusBottom: number, radiusTop: number, radialSegments = 6): THREE.BufferGeometry {
-  const geom = new THREE.CylinderGeometry(radiusTop, radiusBottom, 1.0, radialSegments, 1, false);
-  geom.translate(0, 0.5, 0);
-  return geom;
-}
-
-/**
- * Builds the low-poly arched cyclist torso geometry centered at pelvis-to-shoulder spine (y: 0 -> 1).
- */
-function createTorsoGeometry(): THREE.BufferGeometry {
-  // 8-sided tapered athletic chest/back prism (wider across shoulders, trimmer at waist)
-  const geom = new THREE.CylinderGeometry(0.185, 0.135, 1.0, 8, 2, false);
-  geom.translate(0, 0.5, 0);
-
-  const pos = geom.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    // Flatten front-to-back slightly & add subtle arched pro-cyclist back curve along -Z
-    const backArch = Math.sin(y * Math.PI) * 0.045;
-    pos.setXYZ(i, x * 1.12, y, z * 0.72 - backArch);
-  }
-  geom.computeVertexNormals();
-  return geom;
-}
-
-/**
- * Slightly expanded chest/back accent band wrapping cleanly over the mid-upper torso (zero z-fighting).
- */
-function createChestBandGeometry(): THREE.BufferGeometry {
-  // Match torso's 2 height segments so the curved back arch stays uniformly offset (zero z-fighting)
-  const geom = new THREE.CylinderGeometry(0.184, 0.158, 0.36, 8, 2, false);
-  geom.translate(0, 0.61, 0);
-
-  const pos = geom.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const backArch = Math.sin(y * Math.PI) * 0.045;
-    pos.setXYZ(i, x * 1.195, y, z * 0.795 - backArch);
-  }
-  geom.computeVertexNormals();
-  return geom;
-}
-
-/**
- * Low-poly swept-back aero road helmet shell centered on head origin.
- */
-function createAeroHelmetGeometry(): THREE.BufferGeometry {
-  const geom = new THREE.IcosahedronGeometry(0.112, 1);
-  const pos = geom.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-
-    // Flatten underside so helmet sits snugly above eyes/brow
-    if (y < -0.015) {
-      y = -0.015 + (y + 0.015) * 0.25;
-    }
-    // Sweep rear tail backward (-Z) and taper gently for pro aero silhouette
-    if (z < 0) {
-      z *= 1.48;
-      x *= 0.88;
-      y += 0.015 * (-z / 0.16);
-    } else {
-      z *= 1.14;
-    }
-    pos.setXYZ(i, x * 0.96, y * 0.92 + 0.025, z);
-  }
-  geom.computeVertexNormals();
-  return geom;
-}
-
-/**
- * Low-poly sunglasses / visor band wrapped across the front (+Z) of the rider's head.
- */
-function createSunglassesGeometry(): THREE.BufferGeometry {
-  const geom = new THREE.BoxGeometry(0.165, 0.036, 0.065);
-  geom.translate(0, 0.006, 0.072);
-  return geom;
-}
-
-/**
- * Low-poly high aero sock + forward-pointing cycling shoe anchored at ankle (0, 0, 0) extending down to pedal.
- */
-function createSockAndShoeGeometry(): THREE.BufferGeometry {
-  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
-
-  // High aero sock cuff (from y = 0.0 up to y = 0.145 along calf axis)
-  const sock = new THREE.CylinderGeometry(0.043, 0.036, 0.15, 6);
-  sock.translate(0, 0.075, 0);
-  parts.push({ geom: sock, color: 0xffffff });
-
-  // Sculpted road cycling shoe extending forward (+Z) from ankle down to cleat
-  const shoe = new THREE.BoxGeometry(0.088, 0.062, 0.23);
-  shoe.translate(0, -0.032, 0.055);
-  parts.push({ geom: shoe, color: 0xf1f5f9 });
-
-  // Carbon sole plate
-  const sole = new THREE.BoxGeometry(0.086, 0.016, 0.235);
-  sole.translate(0, -0.066, 0.055);
-  parts.push({ geom: sole, color: 0x1e293b });
-
-  return mergePartGeometries(parts);
-}
-
-/**
- * High-performance part-based InstancedMesh 3D peloton renderer (~16 draw calls for up to 180 riders).
+ * High-performance part-based InstancedMesh 3D peloton renderer (~17 draw calls for up to 180 riders).
  * Strictly zero per-frame heap allocations inside `update()`.
  */
 export class PelotonRenderer3D {
@@ -752,10 +474,11 @@ export class PelotonRenderer3D {
   private readonly textures: THREE.Texture[] = [];
   private readonly coloredMeshes: THREE.InstancedMesh[] = [];
 
-  // Instanced meshes (15 InstancedMeshes + 1 player ring = 16 total draw calls)
+  // Instanced meshes (16 InstancedMeshes + 1 player ring = 17 total draw calls)
   private readonly shadowMesh: THREE.InstancedMesh;
   private readonly playerRingMesh: THREE.Mesh;
   private readonly bikeFrameMesh: THREE.InstancedMesh;
+  private readonly bikeAccentMesh: THREE.InstancedMesh;
   private readonly wheelRimMesh: THREE.InstancedMesh;
   private readonly wheelSpokeMesh: THREE.InstancedMesh;
   private readonly spokeTex: THREE.CanvasTexture | null;
@@ -839,7 +562,8 @@ export class PelotonRenderer3D {
     sock: new THREE.Color(),
   };
 
-  private readonly sunglassesColor = new THREE.Color(0x111827);
+  // Neutral white multiplier so baked sunglasses shield visor, temples & chin strap vertex colors read accurately
+  private readonly sunglassesColor = new THREE.Color(0xffffff);
   private readonly zeroMat4 = new THREE.Matrix4().makeScale(0, 0, 0);
   private readonly tmpHeadAnchor = new THREE.Vector3();
   private readonly headAnchors: RiderHeadAnchor3D[] = [];
@@ -939,19 +663,35 @@ export class PelotonRenderer3D {
     this.playerRingMesh.frustumCulled = false;
     this.root.add(this.playerRingMesh);
 
-    // 3. Muted Carbon Bike Frame (1x per rider)
-    const bikeMat = makeLambert({ vertexColors: true });
+    // 3. Modern Faceted Carbon Aero Road Bike Frame (1x per rider)
+    const bikeMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
     this.bikeFrameMesh = makeInstanced(
-      createRoadBikeFrameGeometry(),
+      createAeroRoadBikeFrameGeometry(),
       bikeMat,
       maxRiders,
       'peloton-bike-frames'
     );
 
-    // 4. Spinning 700c Wheels: Tires & Rims (2x per rider)
-    const wheelRimMat = makeLambert({ vertexColors: true });
+    // 3b. Team-Colored Frame Paint Accents + Downtube Bidon (1x per rider)
+    const bikeAccentMat = makeLambert({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.bikeAccentMesh = makeInstanced(
+      createAeroRoadBikeAccentGeometry(),
+      bikeAccentMat,
+      maxRiders,
+      'peloton-bike-accents'
+    );
+
+    // 4. Spinning 700c Deep-Section Carbon Wheels + Tires + Disc Rotors (2x per rider)
+    const wheelRimMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
     this.wheelRimMesh = makeInstanced(
-      createWheelRimAndTireGeometry(),
+      createDeepSectionWheelGeometry(),
       wheelRimMat,
       maxRiders * 2,
       'peloton-wheel-rims'
@@ -960,7 +700,7 @@ export class PelotonRenderer3D {
     // 5. Spinning 700c Wheels: Semi-transparent Spoked Hub Discs (2x per rider)
     this.spokeTex = createSpokeDiscTexture();
     if (this.spokeTex) this.textures.push(this.spokeTex);
-    const spokeGeom = new THREE.CircleGeometry(0.278, 12);
+    const spokeGeom = new THREE.CircleGeometry(0.276, 14);
     spokeGeom.rotateY(Math.PI / 2);
     const spokeMat = new THREE.MeshBasicMaterial({
       map: this.spokeTex,
@@ -976,29 +716,29 @@ export class PelotonRenderer3D {
       'peloton-wheel-spokes'
     );
 
-    // 6. Pelvis / Bib Shorts (1x per rider)
-    const pelvisGeom = new THREE.CylinderGeometry(0.145, 0.135, 0.21, 7);
-    pelvisGeom.scale(1.08, 1.0, 0.88);
+    // 6. Sculpted Pelvis / Glutes in Bib Shorts (1x per rider)
     this.pelvisMesh = makeInstanced(
-      pelvisGeom,
-      makeLambert({ color: 0xffffff }),
+      createSculptedPelvisGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders,
       'peloton-pelvis'
     );
 
-    // 7. Torso / Jersey (1x per rider)
+    // 7. Sculpted Athletic Torso / Jersey (1x per rider)
     this.torsoMesh = makeInstanced(
-      createTorsoGeometry(),
-      makeLambert({ color: 0xffffff }),
+      createSculptedTorsoGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders,
       'peloton-torso'
     );
 
-    // 8. Chest Band / Accent Sash (1x per rider)
+    // 8. Sculpted Jersey Chest / Back Accent Stripe Band (1x per rider)
     this.chestBandMesh = makeInstanced(
-      createChestBandGeometry(),
+      createSculptedChestBandGeometry(),
       makeLambert({
         color: 0xffffff,
+        vertexColors: true,
+        flatShading: true,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -2,
@@ -1007,73 +747,72 @@ export class PelotonRenderer3D {
       'peloton-chest-band'
     );
 
-    // 9. Head (1x per rider)
-    const headGeom = new THREE.IcosahedronGeometry(0.095, 1);
-    headGeom.scale(0.92, 1.08, 1.0);
+    // 9. Sculpted Faceted Head + Neck (1x per rider)
     this.headMesh = makeInstanced(
-      headGeom,
-      makeLambert({ color: 0xffffff }),
+      createSculptedHeadAndNeckGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders,
       'peloton-head'
     );
 
-    // 10. Aero Helmet (1x per rider)
+    // 10. Sculpted Ribbed Vented Aero Road Helmet (1x per rider)
     this.helmetMesh = makeInstanced(
-      createAeroHelmetGeometry(),
-      makeLambert({ color: 0xffffff }),
+      createSculptedAeroHelmetGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders,
       'peloton-helmet'
     );
 
-    // 11. Sunglasses Strip (1x per rider)
+    // 11. Wrap-Around Sunglasses Shield + Helmet Chin Strap (1x per rider)
     this.sunglassesMesh = makeInstanced(
-      createSunglassesGeometry(),
-      makeLambert({ color: 0xffffff }),
+      createSculptedSunglassesAndStrapGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders,
       'peloton-sunglasses'
     );
 
-    // 12. Upper Arms (2x per rider)
+    // 12. Sculpted Upper Arms + Aero Jersey Sleeves (2x per rider)
     this.upperArmMesh = makeInstanced(
-      createUnitLimbGeometry(0.048, 0.039, 6),
-      makeLambert({ color: 0xffffff }),
+      createSculptedUpperArmGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders * 2,
       'peloton-upper-arms'
     );
 
-    // 13. Forearms (2x per rider)
+    // 13. Sculpted Forearms + Elbow Caps + Fingerless Cycling Gloves (2x per rider)
     this.forearmMesh = makeInstanced(
-      createUnitLimbGeometry(0.038, 0.028, 6),
-      makeLambert({ color: 0xffffff }),
+      createSculptedForearmGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders * 2,
       'peloton-forearms'
     );
 
-    // 14. Thighs (2x per rider)
+    // 14. Sculpted Muscular Thighs + Bib Leg-Grippers (2x per rider)
     this.thighMesh = makeInstanced(
-      createUnitLimbGeometry(0.073, 0.056, 6),
-      makeLambert({ color: 0xffffff }),
+      createSculptedThighGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders * 2,
       'peloton-thighs'
     );
 
-    // 15. Calves (2x per rider)
+    // 15. Sculpted Lower Legs: Rounded Knee Caps + Calves (2x per rider)
     this.calfMesh = makeInstanced(
-      createUnitLimbGeometry(0.052, 0.037, 6),
-      makeLambert({ color: 0xffffff }),
+      createSculptedLowerLegGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders * 2,
       'peloton-calves'
     );
 
-    // 16. High Socks + Shoes (2x per rider)
+    // 16. Crisp Pro Cycling Socks + Sculpted Aero Road Shoes (2x per rider)
     this.sockShoeMesh = makeInstanced(
-      createSockAndShoeGeometry(),
-      makeLambert({ color: 0xffffff, vertexColors: true }),
+      createSculptedSockAndShoeGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
       maxRiders * 2,
       'peloton-socks-shoes'
     );
 
     this.coloredMeshes.push(
+      this.bikeAccentMesh,
       this.pelvisMesh,
       this.torsoMesh,
       this.chestBandMesh,
@@ -1091,10 +830,11 @@ export class PelotonRenderer3D {
   public setStylePreset(preset: Render3DStylePreset, maxAnisotropy: number): void {
     const isN64 = preset === 'n64';
 
+    // Always preserve crisp flat-shaded facets on sculpted low-poly cyclists & aero road bikes
     for (let i = 0; i < this.lambertMaterials.length; i++) {
       const mat = this.lambertMaterials[i];
-      if (mat.flatShading !== isN64) {
-        mat.flatShading = isN64;
+      if (!mat.flatShading) {
+        mat.flatShading = true;
         mat.needsUpdate = true;
       }
     }
@@ -1191,6 +931,7 @@ export class PelotonRenderer3D {
 
     this.shadowMesh.count = count;
     this.bikeFrameMesh.count = count;
+    this.bikeAccentMesh.count = count;
     this.wheelRimMesh.count = count * 2;
     this.wheelSpokeMesh.count = count * 2;
     this.pelvisMesh.count = count;
@@ -1530,8 +1271,13 @@ export class PelotonRenderer3D {
       this.wheelRimMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
       this.wheelSpokeMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
 
-      // Resolve dynamic kit & skin colors (zero-allocation cached 3D team palette)
+      // Resolve dynamic kit colors & deterministic natural human skin tone (zero GC)
       resolveRiderKitColors3D(rider, this.kitColors);
+      const riderSkinColor = NATURAL_SKIN_TONES_3D[state.riderSeed % NATURAL_SKIN_TONES_3D.length];
+
+      // 5b. Team-Colored Frame Paint Accents + Downtube Bidon (1x per rider)
+      this.bikeAccentMesh.setMatrixAt(i, this.tmpBikeRootMat);
+      this.bikeAccentMesh.setColorAt(i, this.kitColors.accent);
 
       // 8–13. Core Posture Geometry driven continuously by blended RiderPoseDescriptor
       // Rhythmic 2x cadence heave (dips at power stroke TDC/BDC, rebounds mid-stroke)
@@ -1601,7 +1347,7 @@ export class PelotonRenderer3D {
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
 
       this.headMesh.setMatrixAt(i, this.tmpWorldMat);
-      this.headMesh.setColorAt(i, this.kitColors.skin);
+      this.headMesh.setColorAt(i, riderSkinColor);
 
       this.helmetMesh.setMatrixAt(i, this.tmpWorldMat);
       this.helmetMesh.setColorAt(i, this.kitColors.helmet);
@@ -1646,14 +1392,14 @@ export class PelotonRenderer3D {
           this.kitColors.bib
         );
 
-        // Calf (Knee -> Lower Shin above high sock) in skin tone
+        // Calf (Knee -> Lower Shin above high sock) in natural skin tone
         this.vCalfMid.lerpVectors(this.vKnee, this.vAnkle, 0.72);
         this.writeLimbInstance(
           this.calfMesh,
           limbSlot,
           this.vKnee,
           this.vCalfMid,
-          this.kitColors.skin
+          riderSkinColor
         );
 
         // High Sock + Shoe anchored at Ankle pointing forward (+Z), lightly pitched with pedal stroke
@@ -1707,13 +1453,13 @@ export class PelotonRenderer3D {
           this.kitColors.sleeve
         );
 
-        // Forearm (Elbow -> Hand) in rider skin tone
+        // Forearm + Fingerless Glove (Elbow -> Hand) in natural rider skin tone
         this.writeLimbInstance(
           this.forearmMesh,
           limbSlot,
           this.vElbow,
           this.vHand,
-          this.kitColors.skin
+          riderSkinColor
         );
       }
     }
@@ -2094,6 +1840,7 @@ export class PelotonRenderer3D {
 
     this.shadowMesh.setMatrixAt(i, z);
     this.bikeFrameMesh.setMatrixAt(i, z);
+    this.bikeAccentMesh.setMatrixAt(i, z);
     this.pelvisMesh.setMatrixAt(i, z);
     this.torsoMesh.setMatrixAt(i, z);
     this.chestBandMesh.setMatrixAt(i, z);

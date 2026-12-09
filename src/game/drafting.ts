@@ -53,14 +53,32 @@ export const MAX_PACK_DRAFT = 0.44;
 /**
  * Realistic 3D metric aerodynamic wake & multi-rider peloton shelter constants
  */
-export const REALISTIC_3D_MAX_GAP_M = 15.5;
-export const REALISTIC_3D_TAPER_START_M = 11.5;
+export const REALISTIC_3D_MAX_GAP_M = 20.0;
+export const REALISTIC_3D_TAPER_START_M = 15.5;
 export const REALISTIC_3D_MAX_DRAFT = 0.78;
 export const REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M = 0.38;
 export const REALISTIC_3D_WAKE_SPREAD_PER_M = 0.072;
 export const REALISTIC_3D_STACK_WEIGHT = 0.58;
 export const REALISTIC_3D_PUSHER_BONUS = 0.025;
 export const REALISTIC_3D_SMOOTH_RATE = 6.0;
+export const REALISTIC_3D_WAKE_PEAK = 0.422;
+
+/**
+ * 3D soft wheel lock, acceleration-delta breakout blocking & gap-steal thresholds
+ * (applies to all riders in 3D mode; 2D mode remains untouched).
+ */
+export const WHEEL_LOCK_3D_LATERAL_M = 0.52;
+export const WHEEL_LOCK_3D_LATERAL_RETAIN_M = 0.60;
+export const WHEEL_LOCK_3D_HOLD_GAP_M = 0.34;
+export const WHEEL_LOCK_3D_BLOCK_GAP_M = 0.72;
+export const WHEEL_LOCK_3D_SOFT_TETHER_MAX_GAP_M = 1.65;
+export const WHEEL_LOCK_3D_RETAIN_GAP_M = 2.15;
+export const WHEEL_LOCK_3D_GAP_STEAL_M = 0.90; // Half a bike length open gap lets an overlapping front wheel chop in
+export const WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2 = 0.18; // Natural pro surge threshold (~+150-200W at 45 km/h)
+export const WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2 = 0.32; // Immediate release on hard jump/sprint
+export const WHEEL_LOCK_3D_SURGE_HOLD_SEC = 0.16; // Brief debounce so micro-ripples stay locked
+export const WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS = 0.95; // Clear momentum overtaking differential (~3.4 km/h)
+export const WHEEL_LOCK_3D_BREAKOUT_COOLDOWN_SEC = 1.4;
 
 export interface Realistic3DDraftOptions {
   dtSeconds?: number;
@@ -417,7 +435,8 @@ export function evalSingleRiderWake3D(
     REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * clampedGap;
   if (absLat > wakeHalfWidthM * 2.6) return 0;
 
-  const rawLong = 0.43 / (1 + 0.22 * clampedGap + 0.032 * clampedGap * clampedGap);
+  const rawLong =
+    REALISTIC_3D_WAKE_PEAK / (1 + 0.18 * clampedGap + 0.018 * clampedGap * clampedGap);
   const t =
     clampedGap <= REALISTIC_3D_TAPER_START_M
       ? 0
@@ -474,7 +493,7 @@ export function computeRealistic3DDraft(
 
   sortDraft3DIndicesByDist(n);
 
-  const maxCenterScanM = Math.max(17.5, BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M);
+  const maxCenterScanM = Math.max(22.0, BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M);
   const maxBehindPusherCenterM = BIKE_LENGTH + 0.85;
 
   for (let rank = 0; rank < n; rank++) {
@@ -582,6 +601,197 @@ export function computeRealistic3DDraft(
     self.draftBenefit = useSmoothing
       ? prevDraft + (rawTarget - prevDraft) * smoothAlpha
       : rawTarget;
+  }
+}
+
+/**
+ * Zero-GC 3D soft wheel lock & acceleration-delta breakout blocking solver.
+ * Applies to ALL riders (player and AI) in 3D mode:
+ *  - Riders aligned directly behind a leader's wheel stay softly locked and blocked behind
+ *    the rear tire unless they generate an acceleration surge above the natural-pro breakout
+ *    threshold (or have clear overtaking speed / explicit pull, attack, or sprint intent).
+ *  - Provides a gentle draft-pocket cushion against minor wattage ripples while never towing
+ *    coasting, bonked, or genuinely dropped riders (allowing open gaps >= 0.90m to form).
+ *  - Publishes `isWheelLocked3D`, `wheelLockLeaderId`, `wheelLockGapM`, and
+ *    `wheelLockBreakoutTimer` for `PackPositioning3D` outside-pass & wheel-steal protection.
+ */
+export function apply3DSoftWheelLockAndBlocking(
+  riders: RiderState[],
+  dtSeconds: number = 1 / 60
+): void {
+  const n = riders.length;
+  if (n === 0) return;
+
+  const dt = Math.max(1 / 120, Math.min(0.25, Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60));
+  ensureDraft3DCapacity(n);
+
+  for (let i = 0; i < n; i++) {
+    const r = riders[i];
+    draft3DSortedIndices[i] = i;
+    draft3DDistScratch[i] = Number.isFinite(r.distance) ? r.distance : 0;
+    draft3DLaneScratch[i] =
+      typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
+        ? r.lane3dM
+        : Math.max(-1.0, Math.min(1.0, r.laneOffset || 0)) * 2.2;
+  }
+
+  sortDraft3DIndicesByDist(n);
+
+  const maxScanCenterM = BIKE_LENGTH + WHEEL_LOCK_3D_RETAIN_GAP_M;
+
+  // Sweep front-to-back so each follower matches the already-resolved speed of the wheel ahead
+  for (let rank = n - 1; rank >= 0; rank--) {
+    const selfIdx = draft3DSortedIndices[rank];
+    const self = riders[selfIdx];
+
+    if (self.hasFinished) {
+      self.isWheelLocked3D = false;
+      self.wheelLockLeaderId = null;
+      self.wheelLockGapM = undefined;
+      self.wheelLockSurgeTimer = 0;
+      self.wheelLockBreakoutTimer = 0;
+      continue;
+    }
+
+    const nextBreakoutTimer = Math.max(0, (self.wheelLockBreakoutTimer ?? 0) - dt);
+    self.wheelLockBreakoutTimer = nextBreakoutTimer;
+
+    const isRotatingOff =
+      self.pacelinePhase === 'rotating-off' ||
+      (self.playerRotateOffTimer ?? 0) > 0 ||
+      (self.rotatingTimer ?? 0) > 0;
+    const isFollowingInPaceline = self.pacelinePhase === 'following';
+    const isExplicitBreakout =
+      self.pacelinePhase === 'pulling' ||
+      (!isFollowingInPaceline && self.targetRole === 'pull') ||
+      self.targetRole === 'attack' ||
+      self.targetRole === 'bridge' ||
+      self.targetRole === 'follow-attack' ||
+      (self.sprintElapsedSeconds ?? 0) > 0 ||
+      (self.attackCommitTimer ?? 0) > 0 ||
+      (self.chaseCommitTimer ?? 0) > 0;
+
+    if (isRotatingOff || isExplicitBreakout || nextBreakoutTimer > 0) {
+      self.isWheelLocked3D = false;
+      self.wheelLockLeaderId = null;
+      self.wheelLockGapM = undefined;
+      self.wheelLockSurgeTimer = 0;
+      continue;
+    }
+
+    const selfDist = draft3DDistScratch[selfIdx];
+    const selfLane = draft3DLaneScratch[selfIdx];
+    const prevLeaderId = self.wheelLockLeaderId ?? null;
+
+    let bestLeader: RiderState | null = null;
+    let bestCenterGap = Infinity;
+
+    for (let j = rank + 1; j < n; j++) {
+      const otherIdx = draft3DSortedIndices[j];
+      const centerGap = draft3DDistScratch[otherIdx] - selfDist;
+      if (centerGap > maxScanCenterM) break;
+      if (centerGap < 0.35) continue;
+
+      const other = riders[otherIdx];
+      if (other.hasFinished || other.id === self.id) continue;
+      if (
+        other.pacelinePhase === 'rotating-off' ||
+        (other.playerRotateOffTimer ?? 0) > 0 ||
+        (other.rotatingTimer ?? 0) > 0
+      ) {
+        continue;
+      }
+
+      const wheelGap = centerGap - BIKE_LENGTH;
+      const isExistingLeader = prevLeaderId !== null && other.id === prevLeaderId;
+      const maxGap = isExistingLeader
+        ? WHEEL_LOCK_3D_RETAIN_GAP_M
+        : WHEEL_LOCK_3D_SOFT_TETHER_MAX_GAP_M;
+      if (wheelGap > maxGap) continue;
+
+      const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
+      const maxLat = isExistingLeader
+        ? WHEEL_LOCK_3D_LATERAL_RETAIN_M
+        : WHEEL_LOCK_3D_LATERAL_M;
+      if (latDiff > maxLat) continue;
+
+      if (centerGap < bestCenterGap) {
+        bestCenterGap = centerGap;
+        bestLeader = other;
+      }
+    }
+
+    if (!bestLeader) {
+      self.isWheelLocked3D = false;
+      self.wheelLockLeaderId = null;
+      self.wheelLockGapM = undefined;
+      self.wheelLockSurgeTimer = 0;
+      continue;
+    }
+
+    const wheelGap = bestCenterGap - BIKE_LENGTH;
+    const selfAccel = Number.isFinite(self.lastAccelMps2) ? self.lastAccelMps2! : 0;
+    const leaderAccel = Number.isFinite(bestLeader.lastAccelMps2) ? bestLeader.lastAccelMps2! : 0;
+    const accelDelta = selfAccel - leaderAccel;
+    const closingSpeed = self.speed - bestLeader.speed;
+
+    if (accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2) {
+      self.wheelLockSurgeTimer = (self.wheelLockSurgeTimer ?? 0) + dt;
+    } else {
+      self.wheelLockSurgeTimer = Math.max(0, (self.wheelLockSurgeTimer ?? 0) - dt * 2.5);
+    }
+
+    const brokeOut =
+      accelDelta >= WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2 ||
+      (self.wheelLockSurgeTimer ?? 0) >= WHEEL_LOCK_3D_SURGE_HOLD_SEC ||
+      (closingSpeed >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS && accelDelta >= -0.05) ||
+      (bestLeader.isBonked && closingSpeed > 0.25);
+
+    if (brokeOut) {
+      self.wheelLockBreakoutTimer = WHEEL_LOCK_3D_BREAKOUT_COOLDOWN_SEC;
+      self.isWheelLocked3D = false;
+      self.wheelLockLeaderId = null;
+      self.wheelLockGapM = undefined;
+      self.wheelLockSurgeTimer = 0;
+      continue;
+    }
+
+    // Soft wheel lock engaged!
+    self.isWheelLocked3D = true;
+    self.wheelLockLeaderId = bestLeader.id;
+    self.wheelLockGapM = wheelGap > 0 ? wheelGap : 0;
+
+    // 1. Blocked behind the rear wheel ahead when closing without breaking out
+    if (wheelGap <= WHEEL_LOCK_3D_BLOCK_GAP_M) {
+      const gapErr = wheelGap - WHEEL_LOCK_3D_HOLD_GAP_M;
+      const speedMargin = Math.max(-0.55, Math.min(0.45, gapErr * 1.15));
+      const maxAllowedSpeed = Math.max(0, bestLeader.speed + speedMargin);
+
+      if (self.speed > maxAllowedSpeed) {
+        const blockRate = wheelGap < 0.15 ? 16.0 : 9.5;
+        const blend = 1 - Math.exp(-blockRate * dt);
+        self.speed += (maxAllowedSpeed - self.speed) * blend;
+        if (wheelGap < 0.08 && self.speed > bestLeader.speed) {
+          self.speed = bestLeader.speed;
+        }
+      }
+    }
+
+    // 2. Gentle aft draft-pocket hold to cushion minor wattage ripples without towing dropped riders
+    if (wheelGap >= 0.25 && wheelGap <= 1.45 && self.speed < bestLeader.speed) {
+      const speedDeficit = bestLeader.speed - self.speed;
+      const minPedalWatts = Math.max(80, (self.criticalPower || 300) * 0.32);
+      if (
+        !self.isBonked &&
+        self.power >= minPedalWatts &&
+        speedDeficit <= 0.48 &&
+        accelDelta > -0.22
+      ) {
+        const gapFactor = Math.max(0, Math.min(1, 1 - (wheelGap - 0.35) / 1.1));
+        const holdAssist = Math.min(speedDeficit, 0.38 * dt) * (0.45 + 0.55 * gapFactor);
+        self.speed += holdAssist;
+      }
+    }
   }
 }
 

@@ -24,9 +24,10 @@ import {
   PelotonRenderer3D,
 } from './pelotonRenderer3d.ts';
 import {
+  evalSingleRiderWake3D,
   REALISTIC_3D_MAX_GAP_M,
-  REALISTIC_3D_TAPER_START_M,
   REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
+  REALISTIC_3D_WAKE_PEAK,
   REALISTIC_3D_WAKE_SPREAD_PER_M,
 } from '../drafting.ts';
 import { Terrain3D, type TerrainCoverKind } from './terrainMeshBuilder.ts';
@@ -114,7 +115,7 @@ const DRAFT_CONE_VIS_RANGE_SQ = 36 * 36;
 const DRAFT_CONE_VIS_SIGMA = 1.85;
 
 function createDraftConeGeometry(): THREE.BufferGeometry {
-  const segs = 8;
+  const segs = 12;
   const vertCount = (segs + 1) * 2;
   const positions = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
@@ -173,16 +174,10 @@ function createDraftConeTexture(): THREE.CanvasTexture | null {
   for (let py = 0; py < size; py++) {
     // CanvasTexture uses flipY = true, so py = size - 1 corresponds to v = 0 (rear tire)
     const v = 1 - py / (size - 1);
-    const gap = v * DRAFT_CONE_VIS_LEN_M;
-    const rawLong = 1 / (1 + 0.22 * gap + 0.032 * gap * gap);
-    const t =
-      gap <= REALISTIC_3D_TAPER_START_M
-        ? 0
-        : (gap - REALISTIC_3D_TAPER_START_M) /
-          (REALISTIC_3D_MAX_GAP_M - REALISTIC_3D_TAPER_START_M);
-    const longWake = rawLong * (1 - t * t * (3 - 2 * t));
+    const gap = Math.max(0.05, v * DRAFT_CONE_VIS_LEN_M);
+    const longWake = Math.min(1, evalSingleRiderWake3D(gap, 0, 0) / REALISTIC_3D_WAKE_PEAK);
     const tailFade = Math.max(0, 1 - v);
-    const leadIn = Math.min(1, v / 0.05);
+    const leadIn = Math.min(1, v / 0.04);
 
     for (let px = 0; px < size; px++) {
       const u = px / (size - 1);

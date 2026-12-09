@@ -7,8 +7,12 @@ import type { RiderState } from '../types.ts';
 import { BIKE_LENGTH } from '../physics.ts';
 import {
   evalSingleRiderWake3D,
+  REALISTIC_3D_MAX_GAP_M,
   REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
   REALISTIC_3D_WAKE_SPREAD_PER_M,
+  WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2,
+  WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS,
+  WHEEL_LOCK_3D_GAP_STEAL_M,
 } from '../drafting.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 
@@ -86,6 +90,14 @@ export interface PackRiderSpatialState {
   passSide: -1 | 0 | 1;
   draftLeaderId: string | null;
   draftStickTimerSec: number;
+
+  isWheelLocked: boolean;
+  wheelLockLeaderId: string | null;
+  hasBrokenOut: boolean;
+  accelMps2: number;
+  draftLeaderIdx: number;
+  heldLeaderKey: string | null;
+  heldWheelOpenGapM: number;
 
   lastSeenFrame: number;
   activeIdx: number;
@@ -192,6 +204,9 @@ export class PackPositioning3D {
   // Zero-GC candidate evaluation scratch buffers
   private readonly candidateLanes = new Float64Array(9);
   private readonly candidateLeaderIds: (string | null)[] = new Array(9).fill(null);
+  private readonly candidateTopWakeKeys: (string | null)[] = new Array(9).fill(null);
+  private readonly candidateTopWakeIndices = new Int32Array(9);
+  private readonly candidateLeaderIndices = new Int32Array(9);
   private readonly candidateIsWorkingAhead = new Uint8Array(9);
   private readonly nearestUpIdx = new Int32Array(4);
   private readonly nearestUpGap = new Float64Array(4);
@@ -199,6 +214,8 @@ export class PackPositioning3D {
   private localUpGap = new Float64Array(256);
   private localUpLane = new Float64Array(256);
   private localUpCutoff = new Float64Array(256);
+  private localUpLongWake = new Float64Array(256);
+  private localUpInvHalfW = new Float64Array(256);
   private localUpFlankLong = new Float64Array(256);
   private localUpCanFlank = new Uint8Array(256);
   private localPeerIndices = new Int32Array(256);
@@ -350,6 +367,13 @@ export class PackPositioning3D {
       const effortRatio = power / cp;
 
       st.speedMps = speedMps;
+      st.accelMps2 =
+        typeof rider.lastAccelMps2 === 'number' && Number.isFinite(rider.lastAccelMps2)
+          ? rider.lastAccelMps2
+          : 0;
+      st.isWheelLocked = rider.isWheelLocked3D === true;
+      st.wheelLockLeaderId = rider.wheelLockLeaderId ?? null;
+      st.hasBrokenOut = (rider.wheelLockBreakoutTimer ?? 0) > 0;
       st.teamKey = rider.team || '';
       st.followTargetId = rider.followTargetId || null;
       st.isGroupRide = rider.raceMode === 'group-ride';
@@ -682,42 +706,87 @@ export class PackPositioning3D {
             colAIdx = idx;
             colATailDist = st.smoothBaseDistM + st.targetVisualDistOffsetM;
           } else {
-            const wantA = colATailDist - PACELINE_SLOT_SPACING_M;
-            const neededOffA = wantA - st.smoothBaseDistM;
-            if (neededOffA >= 0) {
-              // Already spaced cleanly behind Col A tail
-              st.pacelineCol = 0;
-              st.workingAheadIdx = colAIdx;
-              st.targetVisualDistOffsetM = 0;
-              colAIdx = idx;
-              colATailDist = st.smoothBaseDistM;
+            // If an outside rider is overlapping alongside a tight wheel-holder (<0.9m gap) locked
+            // directly onto colA's wheel, keep the outside rider in Column B so they cannot steal colA.
+            const colASt = this.activeStates[colAIdx]!;
+            let blockedByTightWheelHolder = false;
+            if (
+              !(st.isWheelLocked && st.wheelLockLeaderId === colASt.riderKey) &&
+              Math.abs(st.laneM - colASt.laneM) > 0.65
+            ) {
+              for (let nr = r - 1; nr >= start; nr--) {
+                const nSt = this.activeStates[this.sortedIndices[nr]]!;
+                if (colASt.smoothBaseDistM - nSt.smoothBaseDistM > BIKE_LENGTH + WHEEL_LOCK_3D_GAP_STEAL_M) {
+                  break;
+                }
+                if (
+                  nSt.isWheelLocked &&
+                  nSt.wheelLockLeaderId === colASt.riderKey &&
+                  Math.abs(nSt.laneM - colASt.laneM) <= 0.65 &&
+                  colASt.smoothBaseDistM - nSt.smoothBaseDistM - BIKE_LENGTH < WHEEL_LOCK_3D_GAP_STEAL_M
+                ) {
+                  blockedByTightWheelHolder = true;
+                  break;
+                }
+              }
+            }
+
+            if (blockedByTightWheelHolder) {
+              st.pacelineCol = 1;
+              if (colBIdx === -1) {
+                st.workingAheadIdx = -1;
+                st.targetVisualDistOffsetM = 0;
+                colBIdx = idx;
+                colBTailDist = st.smoothBaseDistM;
+              } else {
+                const wantB = colBTailDist - PACELINE_SLOT_SPACING_M;
+                const neededOffB = wantB - st.smoothBaseDistM;
+                st.workingAheadIdx = colBIdx;
+                st.targetVisualDistOffsetM =
+                  neededOffB >= 0
+                    ? 0
+                    : clamp(neededOffB, -st.maxNegOffsetM, st.maxPosOffsetM);
+                colBIdx = idx;
+                colBTailDist = st.smoothBaseDistM + st.targetVisualDistOffsetM;
+              }
             } else {
-              const fitThresholdA =
-                st.pacelineCol === 1 ? -st.maxNegOffsetM + 0.45 : -st.maxNegOffsetM;
-              if (neededOffA >= fitThresholdA && st.offsetEnvelope > 0.01) {
+              const wantA = colATailDist - PACELINE_SLOT_SPACING_M;
+              const neededOffA = wantA - st.smoothBaseDistM;
+              if (neededOffA >= 0) {
+                // Already spaced cleanly behind Col A tail
                 st.pacelineCol = 0;
                 st.workingAheadIdx = colAIdx;
-                st.targetVisualDistOffsetM = clamp(neededOffA, -st.maxNegOffsetM, st.maxPosOffsetM);
+                st.targetVisualDistOffsetM = 0;
                 colAIdx = idx;
-                colATailDist = st.smoothBaseDistM + st.targetVisualDistOffsetM;
+                colATailDist = st.smoothBaseDistM;
               } else {
-                // Column A longitudinal budget exhausted -> organize cleanly into Column B
-                st.pacelineCol = 1;
-                if (colBIdx === -1) {
+                const fitThresholdA =
+                  st.pacelineCol === 1 ? -st.maxNegOffsetM + 0.45 : -st.maxNegOffsetM;
+                if (neededOffA >= fitThresholdA && st.offsetEnvelope > 0.01) {
+                  st.pacelineCol = 0;
                   st.workingAheadIdx = colAIdx;
-                  st.targetVisualDistOffsetM = 0;
-                  colBIdx = idx;
-                  colBTailDist = st.smoothBaseDistM;
+                  st.targetVisualDistOffsetM = clamp(neededOffA, -st.maxNegOffsetM, st.maxPosOffsetM);
+                  colAIdx = idx;
+                  colATailDist = st.smoothBaseDistM + st.targetVisualDistOffsetM;
                 } else {
-                  const wantB = colBTailDist - PACELINE_SLOT_SPACING_M;
-                  const neededOffB = wantB - st.smoothBaseDistM;
-                  st.workingAheadIdx = colBIdx;
-                  st.targetVisualDistOffsetM =
-                    neededOffB >= 0
-                      ? 0
-                      : clamp(neededOffB, -st.maxNegOffsetM, st.maxPosOffsetM);
-                  colBIdx = idx;
-                  colBTailDist = st.smoothBaseDistM + st.targetVisualDistOffsetM;
+                  // Column A longitudinal budget exhausted -> organize cleanly into Column B
+                  st.pacelineCol = 1;
+                  if (colBIdx === -1) {
+                    st.workingAheadIdx = colAIdx;
+                    st.targetVisualDistOffsetM = 0;
+                    colBIdx = idx;
+                    colBTailDist = st.smoothBaseDistM;
+                  } else {
+                    const wantB = colBTailDist - PACELINE_SLOT_SPACING_M;
+                    const neededOffB = wantB - st.smoothBaseDistM;
+                    st.workingAheadIdx = colBIdx;
+                    st.targetVisualDistOffsetM =
+                      neededOffB >= 0
+                        ? 0
+                        : clamp(neededOffB, -st.maxNegOffsetM, st.maxPosOffsetM);
+                    colBIdx = idx;
+                    colBTailDist = st.smoothBaseDistM + st.targetVisualDistOffsetM;
+                  }
                 }
               }
             }
@@ -913,12 +982,13 @@ export class PackPositioning3D {
         st.draftStickTimerSec = Math.max(0, st.draftStickTimerSec - dt);
         st.laneTargetCooldownSec = Math.max(0, st.laneTargetCooldownSec - dt);
 
-        // Pre-collect upstream wake contributors (1.0m to BIKE_LENGTH + 11.5m ahead) and hoist invariants
+        // Pre-collect upstream wake contributors (1.0m to BIKE_LENGTH + 20.0m ahead, capped to 12 nearest)
         let localUpCount = 0;
         let nearestCount = 0;
-        const maxUpLong = BIKE_LENGTH + 11.5;
+        const maxUpLong = BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M;
 
         for (let r = rank + 1; r < count; r++) {
+          if (localUpCount >= 12) break;
           const upIdx = this.sortedIndices[r];
           const up = this.activeStates[upIdx]!;
           const dLong = up.visualDistM - st.visualDistM;
@@ -928,12 +998,15 @@ export class PackPositioning3D {
 
           const rawGap = dLong - BIKE_LENGTH;
           const gapM = rawGap < 0.05 ? 0.05 : rawGap;
+          const wakeHalfW =
+            REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * gapM;
           const u = localUpCount++;
           this.localUpIndices[u] = upIdx;
           this.localUpGap[u] = gapM;
           this.localUpLane[u] = up.laneM;
-          this.localUpCutoff[u] =
-            (REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * gapM) * 2.6;
+          this.localUpCutoff[u] = wakeHalfW * 2.6;
+          this.localUpInvHalfW[u] = 1 / wakeHalfW;
+          this.localUpLongWake[u] = evalSingleRiderWake3D(gapM, 0, 0);
           if (rawGap >= 0.1 && gapM <= 5.5) {
             this.localUpCanFlank[u] = 1;
             this.localUpFlankLong[u] = clamp(1 - (gapM - 0.1) / 5.4, 0.15, 1.0);
@@ -1016,7 +1089,7 @@ export class PackPositioning3D {
             const up = this.activeStates[upIdx]!;
             if (up.effectiveRotatingOff) continue;
             const gapM = this.localUpGap[u];
-            if (gapM > 11.0) continue;
+            if (gapM > 16.0) continue;
             if (Math.abs(up.speedMps - st.speedMps) >= 2.5) continue;
 
             if (nearestCount < 4) {
@@ -1082,7 +1155,8 @@ export class PackPositioning3D {
               candWheelLane,
               up.riderKey,
               isWorkAhead,
-              usableW
+              usableW,
+              uIdx
             );
           }
 
@@ -1140,15 +1214,18 @@ export class PackPositioning3D {
             let leftFlank = 0;
             let rightFlank = 0;
             let candTopWakeKey: string | null = null;
+            let candTopWakeIdx = -1;
 
             for (let u = 0; u < localUpCount; u++) {
               const signedLat = this.localUpLane[u] - candLane;
               const absLat = signedLat < 0 ? -signedLat : signedLat;
               if (absLat > 3.2) continue;
 
-              const up = this.activeStates[this.localUpIndices[u]]!;
+              const upIdx = this.localUpIndices[u];
+              const up = this.activeStates[upIdx]!;
               if (absLat <= this.localUpCutoff[u]) {
-                const wake = evalSingleRiderWake3D(this.localUpGap[u], absLat, 0);
+                const latNorm = absLat * this.localUpInvHalfW[u];
+                const wake = this.localUpLongWake[u] * Math.exp(-0.5 * latNorm * latNorm);
                 if (wake > 1e-5) {
                   if (wake > maxWake) {
                     if (maxWake > 0) {
@@ -1156,6 +1233,7 @@ export class PackPositioning3D {
                     }
                     maxWake = wake;
                     candTopWakeKey = up.riderKey;
+                    candTopWakeIdx = upIdx;
                   } else {
                     restExposure *= 1 - wake * 0.58;
                   }
@@ -1179,6 +1257,12 @@ export class PackPositioning3D {
             const pocketBonus =
               frontalGate * (0.045 * leftFlank + 0.045 * rightFlank + 0.03 * minFlank);
 
+            const candLeadIdx = this.candidateLeaderIndices[c];
+            const candLeadSt = candLeadIdx >= 0 ? this.activeStates[candLeadIdx] : null;
+            const candLeadAheadReady =
+              candLeadSt !== null &&
+              candLeadSt.visualDistM - st.visualDistM >= BIKE_LENGTH + 0.05;
+
             let overlapPenalty = 0;
             for (let p = 0; p < localPeerCount; p++) {
               const peer = this.activeStates[this.localPeerIndices[p]]!;
@@ -1186,13 +1270,36 @@ export class PackPositioning3D {
               const reqPeerLat =
                 st.isFirstPersonFocus || peer.isFirstPersonFocus ? FIRST_PERSON_MIN_LAT_M : 0.88;
               if (dLatPeer < reqPeerLat) {
-                overlapPenalty += 0.35 + 0.85 * (1 - dLatPeer / reqPeerLat);
+                let peerScale = 1.0;
+                if (candLeadAheadReady && candLeadSt) {
+                  const peerGapToLead = candLeadSt.visualDistM - peer.visualDistM - BIKE_LENGTH;
+                  const frontWheelAhead = st.visualDistM > peer.visualDistM + 0.08;
+                  if (frontWheelAhead && peerGapToLead >= WHEEL_LOCK_3D_GAP_STEAL_M) {
+                    // Open >=0.9m gap with front wheel ahead: slot cleanly in and claim the wheel
+                    peerScale = 0.15;
+                  } else if (
+                    peerGapToLead >= 0 &&
+                    peerGapToLead < WHEEL_LOCK_3D_GAP_STEAL_M &&
+                    Math.abs(peer.laneM - candLeadSt.laneM) <= 0.65
+                  ) {
+                    // Peer is tightly holding this wheel (<0.9m gap): respect their slot
+                    peerScale = 1.35;
+                  }
+                }
+                overlapPenalty += (0.35 + 0.85 * (1 - dLatPeer / reqPeerLat)) * peerScale;
               }
             }
 
             const travelPenalty = travelScale * Math.abs(candLane - st.laneM);
 
             let bonus = 0;
+            if (
+              st.isWheelLocked &&
+              st.wheelLockLeaderId !== null &&
+              (candLeaderId === st.wheelLockLeaderId || candTopWakeKey === st.wheelLockLeaderId)
+            ) {
+              bonus += 0.12;
+            }
             if (
               st.draftLeaderId !== null &&
               st.draftStickTimerSec > 0 &&
@@ -1249,10 +1356,13 @@ export class PackPositioning3D {
               }
             }
 
+            this.candidateTopWakeKeys[c] = candTopWakeKey;
+            this.candidateTopWakeIndices[c] = candTopWakeIdx;
+
             if (score > bestScore) {
               bestScore = score;
               bestCandIdx = c;
-              bestCandWakeLeaderKey = candLeaderId ?? candTopWakeKey;
+              bestCandWakeLeaderKey = candTopWakeKey ?? candLeaderId;
             }
           }
 
@@ -1289,13 +1399,19 @@ export class PackPositioning3D {
             if (!cooldownReady || !beatsMargin) {
               bestCandIdx = curCandIdx;
               bestCandWakeLeaderKey =
-                this.candidateLeaderIds[curCandIdx] ?? st.draftLeaderId;
+                this.candidateTopWakeKeys[curCandIdx] ??
+                this.candidateLeaderIds[curCandIdx] ??
+                st.draftLeaderId;
             }
           }
 
           const chosenLaneBase = this.candidateLanes[bestCandIdx];
           const chosenLeaderKey =
-            this.candidateLeaderIds[bestCandIdx] ?? bestCandWakeLeaderKey;
+            bestCandWakeLeaderKey ?? this.candidateLeaderIds[bestCandIdx];
+          const chosenLeaderIdx =
+            this.candidateTopWakeIndices[bestCandIdx] >= 0
+              ? this.candidateTopWakeIndices[bestCandIdx]
+              : this.candidateLeaderIndices[bestCandIdx];
           if (
             this.frameCounter > 1 &&
             st.hasRenderedOnce &&
@@ -1310,8 +1426,10 @@ export class PackPositioning3D {
               st.draftLeaderId = chosenLeaderKey;
               st.draftStickTimerSec = LANE_TARGET_COOLDOWN_SEC;
             }
+            st.draftLeaderIdx = chosenLeaderIdx;
           } else {
             st.draftLeaderId = null;
+            st.draftLeaderIdx = -1;
           }
 
           let leadAnticipation = 0;
@@ -1356,7 +1474,7 @@ export class PackPositioning3D {
       }
 
       if (passTarget === null && !st.effectiveRotatingOff) {
-        const scanMaxDist = isSteppingIntoWind ? 5.5 : 4.0;
+        const scanMaxDist = isSteppingIntoWind ? 5.5 : 4.5;
         const triggerLat = isSteppingIntoWind ? 1.05 : 0.95;
         for (let r = rank + 1; r < count; r++) {
           const other = this.activeStates[this.sortedIndices[r]]!;
@@ -1364,8 +1482,24 @@ export class PackPositioning3D {
           if (dLong > scanMaxDist) break;
           if (dLong < 0.4) continue;
 
-          const closing = st.speedMps > other.speedMps + 0.35 || isSteppingIntoWind;
-          if (closing && Math.abs(other.laneM - st.laneM) < triggerLat) {
+          // When softly wheel-locked behind this rider without breaking out, remain tucked behind them
+          const lockedBehindOther =
+            st.isWheelLocked &&
+            !isSteppingIntoWind &&
+            !st.hasBrokenOut &&
+            (st.wheelLockLeaderId === other.riderKey || st.draftLeaderId === other.riderKey);
+          if (lockedBehindOther) continue;
+
+          const accelDelta = st.accelMps2 - other.accelMps2;
+          const speedDelta = st.speedMps - other.speedMps;
+          const hasBreakoutSurge =
+            isSteppingIntoWind ||
+            st.hasBrokenOut ||
+            accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2 ||
+            speedDelta >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS ||
+            (other.effectiveRotatingOff && speedDelta > 0.2);
+
+          if (hasBreakoutSurge && Math.abs(other.laneM - st.laneM) < triggerLat) {
             passTarget = other;
             break;
           }
@@ -1378,7 +1512,14 @@ export class PackPositioning3D {
       }
 
       if (passTarget !== null && st.passSide !== 0) {
-        const clearance = st.isSprinting || passTarget.isSprinting ? 1.18 : 1.08;
+        const targetHolding =
+          !passTarget.isPulling &&
+          !passTarget.isAttacking &&
+          !passTarget.isSprinting &&
+          !passTarget.effectiveRotatingOff &&
+          (passTarget.wheelLockLeaderId !== null || passTarget.draftLeaderId !== null);
+        const clearance =
+          st.isSprinting || passTarget.isSprinting ? 1.18 : targetHolding ? 1.12 : 1.08;
         const passLane = clamp(
           passTarget.laneM + st.passSide * clearance,
           -usableW,
@@ -1426,6 +1567,43 @@ export class PackPositioning3D {
       st.preSepDistOffsetM = st.visualDistOffsetM;
     }
 
+    // Precompute O(1) wheel-holder status once per rider before Pass 3 (avoids map lookups in pair loops)
+    for (let i = 0; i < count; i++) {
+      const st = this.activeStates[i]!;
+      let openGap = -1;
+      let heldKey: string | null = null;
+      if (
+        !st.isPulling &&
+        !st.isAttacking &&
+        !st.isSprinting &&
+        !st.effectiveRotatingOff &&
+        st.passTargetId === null &&
+        !st.hasBrokenOut
+      ) {
+        let leadSt: PackRiderSpatialState | null = null;
+        if (st.wheelLockLeaderId && st.wheelLockLeaderId !== st.draftLeaderId) {
+          const m = this.stateMap.get(st.wheelLockLeaderId);
+          if (m && m.lastSeenFrame === this.frameCounter) leadSt = m;
+        } else if (st.draftLeaderIdx >= 0 && st.draftLeaderIdx < count) {
+          const cSt = this.activeStates[st.draftLeaderIdx];
+          if (cSt && cSt.riderKey === st.draftLeaderId) leadSt = cSt;
+        }
+        if (leadSt) {
+          const dLong = leadSt.visualDistM - st.visualDistM;
+          if (
+            dLong >= 0.5 &&
+            dLong <= BIKE_LENGTH + 4.0 &&
+            Math.abs(leadSt.laneM - st.laneM) <= 0.65
+          ) {
+            openGap = dLong > BIKE_LENGTH ? dLong - BIKE_LENGTH : 0;
+            heldKey = leadSt.riderKey;
+          }
+        }
+      }
+      st.heldLeaderKey = heldKey;
+      st.heldWheelOpenGapM = openGap;
+    }
+
     // -------------------------------------------------------------------------
     // Pass 3: 3-Iteration Velocity-Capped Solid Elliptical Separation Solver
     // -------------------------------------------------------------------------
@@ -1464,6 +1642,19 @@ export class PackPositioning3D {
           const pen = effLat - absLat;
 
           if (pen > 0.0005) {
+            const aOpenGap =
+              a.heldWheelOpenGapM >= 0 && a.heldLeaderKey !== b.riderKey
+                ? a.heldWheelOpenGapM
+                : -1;
+            const bOpenGap =
+              b.heldWheelOpenGapM >= 0 && b.heldLeaderKey !== a.riderKey
+                ? b.heldWheelOpenGapM
+                : -1;
+            const aHoldingWheel = aOpenGap >= 0;
+            const bHoldingWheel = bOpenGap >= 0;
+            const bCanStealAWheel =
+              aHoldingWheel && dDist > 0.08 && aOpenGap >= WHEEL_LOCK_3D_GAP_STEAL_M;
+
             let dir: 1 | -1;
             if (absLat > 0.02) {
               dir = dLane >= 0 ? 1 : -1;
@@ -1471,16 +1662,32 @@ export class PackPositioning3D {
               dir = a.passSide === 1 ? -1 : 1;
             } else if (b.passTargetId === a.riderKey && b.passSide !== 0) {
               dir = b.passSide;
+            } else if (bHoldingWheel && !aHoldingWheel) {
+              // Push approaching rider `a` toward whichever side of `b` has wider open road
+              dir = b.laneM >= 0 ? 1 : -1;
             } else if (Math.abs(a.laneM) > a.usableHalfWidthM * 0.65) {
               dir = a.laneM >= 0 ? -1 : 1;
             } else {
               dir = (a.seed ^ b.seed) & 1 ? 1 : -1;
             }
 
-            // First-person neighbors carry 75% of nudge; otherwise 50/50 side-by-side or 75/25 trailing
+            // Role-aware lateral priority:
+            // - Tight wheel-holders (<0.9m open gap) are protected so riders coming from behind
+            //   route around the outside without pushing them off the wheel.
+            // - If an overlapping rider gets their front wheel ahead (>0.08m) AND the follower
+            //   left >=0.9m (half a bike length) open gap, the overlapping rider can take the wheel.
             let wA = 0.5;
             let wB = 0.5;
-            if (isFpPair) {
+            if (bCanStealAWheel) {
+              wA = 0.88;
+              wB = 0.12;
+            } else if (bHoldingWheel && !aHoldingWheel) {
+              wA = 0.98;
+              wB = 0.02;
+            } else if (aHoldingWheel && !bHoldingWheel) {
+              wA = 0.04;
+              wB = 0.96;
+            } else if (isFpPair) {
               wA = a.isFirstPersonFocus ? 0.25 : 0.75;
               wB = b.isFirstPersonFocus ? 0.25 : 0.75;
             } else if (dDist > 0.5) {
@@ -1660,7 +1867,8 @@ export class PackPositioning3D {
     laneVal: number,
     leaderId: string | null,
     isWorkAhead: number,
-    usableHalfWidthM = ROAD_USABLE_HALF_WIDTH_M
+    usableHalfWidthM = ROAD_USABLE_HALF_WIDTH_M,
+    leaderIdx = -1
   ): number {
     if (candCount >= 9) return candCount;
     const cLane = clamp(laneVal, -usableHalfWidthM, usableHalfWidthM);
@@ -1673,6 +1881,7 @@ export class PackPositioning3D {
     }
     this.candidateLanes[candCount] = cLane;
     this.candidateLeaderIds[candCount] = leaderId;
+    this.candidateLeaderIndices[candCount] = leaderIdx;
     this.candidateIsWorkingAhead[candCount] = isWorkAhead;
     return candCount + 1;
   }
@@ -1725,10 +1934,12 @@ export class PackPositioning3D {
       }
     }
 
-    if ((st.isAttacking || st.isSprinting) && centroidCount > 0) {
+    if (centroidCount > 0) {
+      // Favor whichever outside side of the line/peloton is open (for all passers moving up)
       const centroidLane = sumLane / centroidCount;
-      leftScore += Math.abs(candLeft - centroidLane) * 0.55;
-      rightScore += Math.abs(candRight - centroidLane) * 0.55;
+      const outsideWeight = st.isAttacking || st.isSprinting ? 0.58 : 0.48;
+      leftScore += Math.abs(candLeft - centroidLane) * outsideWeight;
+      rightScore += Math.abs(candRight - centroidLane) * outsideWeight;
     }
 
     const latOffset = st.laneM - target.laneM;
@@ -1736,6 +1947,34 @@ export class PackPositioning3D {
     else if (latOffset > 0.05) rightScore += 0.35;
 
     return rightScore >= leftScore ? 1 : -1;
+  }
+
+  /**
+   * Returns live wheel-to-wheel open gap in meters if `rider` is actively holding
+   * a leader's wheel (not pulling/attacking/sprinting/rotating-off/passing), or -1 otherwise.
+   */
+  private getHeldWheelOpenGapM(
+    rider: PackRiderSpatialState,
+    excludeLeaderKey: string
+  ): number {
+    if (
+      rider.isPulling ||
+      rider.isAttacking ||
+      rider.isSprinting ||
+      rider.effectiveRotatingOff ||
+      rider.passTargetId !== null ||
+      rider.hasBrokenOut
+    ) {
+      return -1;
+    }
+    const leaderKey = rider.wheelLockLeaderId ?? rider.draftLeaderId;
+    if (!leaderKey || leaderKey === excludeLeaderKey) return -1;
+    const leadSt = this.stateMap.get(leaderKey);
+    if (!leadSt || leadSt.lastSeenFrame !== this.frameCounter) return -1;
+    const dLong = leadSt.visualDistM - rider.visualDistM;
+    if (dLong < 0.5 || dLong > BIKE_LENGTH + 4.0) return -1;
+    if (Math.abs(leadSt.laneM - rider.laneM) > 0.65) return -1;
+    return Math.max(0, dLong - BIKE_LENGTH);
   }
 
   private getOrInitState(
@@ -1785,6 +2024,14 @@ export class PackPositioning3D {
         passSide: 0,
         draftLeaderId: null,
         draftStickTimerSec: 0,
+
+        isWheelLocked: false,
+        wheelLockLeaderId: null,
+        hasBrokenOut: false,
+        accelMps2: 0,
+        draftLeaderIdx: -1,
+        heldLeaderKey: null,
+        heldWheelOpenGapM: -1,
 
         lastSeenFrame: 0,
         activeIdx: 0,
@@ -1870,6 +2117,8 @@ export class PackPositioning3D {
     this.localUpGap = new Float64Array(nextCap);
     this.localUpLane = new Float64Array(nextCap);
     this.localUpCutoff = new Float64Array(nextCap);
+    this.localUpLongWake = new Float64Array(nextCap);
+    this.localUpInvHalfW = new Float64Array(nextCap);
     this.localUpFlankLong = new Float64Array(nextCap);
     this.localUpCanFlank = new Uint8Array(nextCap);
     this.localPeerIndices = new Int32Array(nextCap);
