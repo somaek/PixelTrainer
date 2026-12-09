@@ -893,7 +893,7 @@ export class ThreeSceneRenderer {
         const initCamDistM = this.cameraRig.isInitialized()
           ? this.cameraRig.getSmoothedDistM()
           : 0;
-        initialClutter.update(initCamDistM);
+        initialClutter.update(initCamDistM, this.raceClockSec);
 
         if (!cachedOsm && spline.hasRealGeo) {
           void fetchOsmSceneryForCourse(spline, nextTerrain, course, isSceneryCancelled)
@@ -922,7 +922,7 @@ export class ThreeSceneRenderer {
                 const liveCamDistM = this.cameraRig.isInitialized()
                   ? this.cameraRig.getSmoothedDistM()
                   : 0;
-                this.roadsideClutter.update(liveCamDistM);
+                this.roadsideClutter.update(liveCamDistM, this.raceClockSec);
               }
               if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
                 const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -1229,7 +1229,7 @@ export class ThreeSceneRenderer {
         this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
       }
       if (this.roadsideClutter) {
-        this.roadsideClutter.update(camDistM);
+        this.roadsideClutter.update(camDistM, this.raceClockSec);
       }
       const tWebgl0 = performance.now();
       this.renderer.render(this.scene, this.camera);
@@ -1267,7 +1267,7 @@ export class ThreeSceneRenderer {
         this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
       }
       if (this.roadsideClutter) {
-        this.roadsideClutter.update(camDistM);
+        this.roadsideClutter.update(camDistM, this.raceClockSec);
       }
 
       this.renderer.render(this.scene, this.camera);

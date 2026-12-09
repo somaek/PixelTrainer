@@ -15,6 +15,12 @@ import {
 import type { OsmSceneryDataset3D } from './osmLandcover3d.ts';
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
+import {
+  attachFoliageWindShader,
+  buildPairedTreeGeometry,
+  composeNaturalTreeMatrix,
+  sampleTreeFoliageColor,
+} from './treeGeometry3d.ts';
 
 export interface RoadsideClutterStats3D {
   activeSlices: number;
@@ -55,8 +61,8 @@ const GUARDRAIL_PER_SLICE = 6; // Both sides continuous bays on drop-offs
 const POST_PER_SLICE = 4; // Reflector delineators + km milestones
 const FENCE_PER_SLICE = 4; // Rural fences / dry-stone walls
 const POLE_PER_SLICE = 1; // Utility poles every 60m
-const TREE_PRIMARY_PER_SLICE = 5; // Primary accent trees
-const TREE_SECONDARY_PER_SLICE = 3; // Secondary accent trees (~220 active)
+const TREE_PRIMARY_PER_SLICE = 8; // Primary accent trees + sapling companions
+const TREE_SECONDARY_PER_SLICE = 5; // Secondary accent trees + sapling companions
 
 const LAYER_GRASS = 0;
 const LAYER_FLOWER = 1;
@@ -68,7 +74,9 @@ const LAYER_FENCE = 6;
 const LAYER_POLE = 7;
 const LAYER_TREE_A = 8;
 const LAYER_TREE_B = 9;
-const LAYER_COUNT = 10;
+const LAYER_TREE_A_TRUNK = 10;
+const LAYER_TREE_B_TRUNK = 11;
+const LAYER_COUNT = 12;
 
 const LAYER_IS_NEAR: readonly boolean[] = [
   true, // grass
@@ -79,8 +87,10 @@ const LAYER_IS_NEAR: readonly boolean[] = [
   false, // posts
   false, // fences
   false, // poles
-  false, // trees A
-  false, // trees B
+  false, // trees A foliage
+  false, // trees B foliage
+  false, // trees A trunk
+  false, // trees B trunk
 ];
 
 const PER_SLICE_CAPS: readonly number[] = [
@@ -92,6 +102,8 @@ const PER_SLICE_CAPS: readonly number[] = [
   POST_PER_SLICE,
   FENCE_PER_SLICE,
   POLE_PER_SLICE,
+  TREE_PRIMARY_PER_SLICE,
+  TREE_SECONDARY_PER_SLICE,
   TREE_PRIMARY_PER_SLICE,
   TREE_SECONDARY_PER_SLICE,
 ];
@@ -693,90 +705,6 @@ function createUtilityPoleGeometry(): THREE.BufferGeometry {
   return mergeColoredParts(parts);
 }
 
-function createTreeArchetypeGeometry(variant: TreeArchetype): THREE.BufferGeometry {
-  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
-
-  if (variant === 'pine' || variant === 'snowPine') {
-    const trunk = new THREE.CylinderGeometry(0.24, 0.40, 3.1, 5);
-    trunk.translate(0, 0.95, 0); // anchored -0.60m
-    parts.push({ geom: trunk, color: 0x5c4028 });
-
-    const cols =
-      variant === 'snowPine' ? [0x264d36, 0x386649, 0xdbe8f0] : [0x214a2f, 0x2b5e3b, 0x357046];
-
-    const c1 = new THREE.ConeGeometry(2.15, 3.6, 6);
-    c1.translate(0, 3.3, 0);
-    parts.push({ geom: c1, color: cols[0] });
-
-    const c2 = new THREE.ConeGeometry(1.65, 3.2, 6);
-    c2.rotateY(0.5);
-    c2.translate(0, 5.1, 0);
-    parts.push({ geom: c2, color: cols[1] });
-
-    const c3 = new THREE.ConeGeometry(1.1, 2.7, 6);
-    c3.translate(0, 6.7, 0);
-    parts.push({ geom: c3, color: cols[2] });
-  } else if (variant === 'cypress') {
-    const trunk = new THREE.CylinderGeometry(0.18, 0.28, 2.1, 5);
-    trunk.translate(0, 0.45, 0);
-    parts.push({ geom: trunk, color: 0x5c4430 });
-
-    const spireLower = new THREE.ConeGeometry(0.95, 6.4, 6);
-    spireLower.translate(0, 4.4, 0);
-    parts.push({ geom: spireLower, color: 0x244729 });
-
-    const spireTip = new THREE.ConeGeometry(0.62, 3.8, 6);
-    spireTip.translate(0, 6.8, 0);
-    parts.push({ geom: spireTip, color: 0x2d5733 });
-  } else if (variant === 'umbrella') {
-    const trunk = new THREE.CylinderGeometry(0.22, 0.34, 5.1, 5);
-    trunk.translate(0, 1.95, 0);
-    parts.push({ geom: trunk, color: 0x6b4c35 });
-
-    const crownA = new THREE.CylinderGeometry(2.6, 1.2, 1.35, 7);
-    crownA.translate(0, 4.8, 0);
-    parts.push({ geom: crownA, color: 0x3b6e3c });
-
-    const crownB = new THREE.DodecahedronGeometry(1.75, 0);
-    crownB.scale(1.3, 0.55, 1.3);
-    crownB.translate(0.15, 5.5, -0.1);
-    parts.push({ geom: crownB, color: 0x488046 });
-  } else if (variant === 'aridTree') {
-    const trunk = new THREE.CylinderGeometry(0.16, 0.28, 3.3, 5);
-    trunk.translate(0, 1.05, 0);
-    parts.push({ geom: trunk, color: 0x735943 });
-
-    const p1 = new THREE.IcosahedronGeometry(1.45, 0);
-    p1.scale(1.2, 0.65, 1.1);
-    p1.translate(-0.25, 2.9, 0.15);
-    parts.push({ geom: p1, color: 0x6a804d });
-
-    const p2 = new THREE.IcosahedronGeometry(1.05, 0);
-    p2.scale(1.1, 0.6, 1.0);
-    p2.translate(0.65, 2.6, -0.25);
-    parts.push({ geom: p2, color: 0x7c9159 });
-  } else {
-    const trunk = new THREE.CylinderGeometry(0.25, 0.38, 3.5, 5);
-    trunk.translate(0, 1.15, 0);
-    parts.push({ geom: trunk, color: 0x66462e });
-
-    const c1 = new THREE.DodecahedronGeometry(1.95, 0);
-    c1.scale(1.05, 0.92, 1.05);
-    c1.translate(0, 4.2, 0);
-    parts.push({ geom: c1, color: 0x3b7338 });
-
-    const c2 = new THREE.DodecahedronGeometry(1.38, 0);
-    c2.translate(-1.05, 3.65, 0.42);
-    parts.push({ geom: c2, color: 0x498541 });
-
-    const c3 = new THREE.DodecahedronGeometry(1.32, 0);
-    c3.translate(0.95, 3.8, -0.38);
-    parts.push({ geom: c3, color: 0x54914a });
-  }
-
-  return mergeColoredParts(parts);
-}
-
 /**
  * Dense, camera-centered sliding-window roadside ground cover system (zero per-frame allocations).
  * Populates 6 instanced biome-matched layers across recycled 20m slice ring buffers (`-110m..+520m`):
@@ -811,6 +739,7 @@ export class RoadsideClutter3D {
   private spline: CourseSpline3D | null = null;
   private terrain: Terrain3D | null = null;
   private osmData: OsmSceneryDataset3D | null = null;
+  private biomeId: SceneryBiomeId = 'french-countryside';
   private spec: BiomeClutterSpec = BIOME_CLUTTER_SPECS['french-countryside'];
   private seed = 0;
   private treelineM = 2100;
@@ -825,16 +754,24 @@ export class RoadsideClutter3D {
   private bridgeSpans: Array<{ startM: number; endM: number }> = [];
 
   // Course-specific tree meshes (swapped cleanly when biome or snowline changes)
+  private readonly foliageTimeUniform = { value: 0 };
   private treePrimaryMat: THREE.MeshLambertMaterial | null = null;
+  private treeTrunkMat: THREE.MeshLambertMaterial | null = null;
   private treePrimaryGeom: THREE.BufferGeometry | null = null;
   private treeSecondaryGeom: THREE.BufferGeometry | null = null;
+  private treePrimaryTrunkGeom: THREE.BufferGeometry | null = null;
+  private treeSecondaryTrunkGeom: THREE.BufferGeometry | null = null;
   private fenceMeshGeom: THREE.BufferGeometry | null = null;
   private railMeshGeom: THREE.BufferGeometry | null = null;
   private coneGeom: THREE.BufferGeometry | null = null;
   private coneMat: THREE.MeshLambertMaterial | null = null;
   private coneMesh: THREE.InstancedMesh | null = null;
 
-  // Scratch objects for zero-GC slice updates
+  // Scratch buffers for deterministic roadside tree anchors & zero-GC slice updates
+  private readonly sliceTreeAnchorsX = new Float32Array(16);
+  private readonly sliceTreeAnchorsY = new Float32Array(16);
+  private readonly sliceTreeAnchorsZ = new Float32Array(16);
+  private readonly sliceTreeAnchorsSalt = new Int32Array(16);
   private readonly tmpFrame = createRoadFrame3D();
   private readonly tmpRoadHit: NearestRoadQueryResult = {
     distToCenterM: 0,
@@ -973,20 +910,37 @@ export class RoadsideClutter3D {
     makeRingMesh('clutter-fences', LAYER_FENCE, fenceGeom, propMat);
     makeRingMesh('clutter-poles', LAYER_POLE, poleGeom, propMat);
 
-    // 6. Accent trees (primary + secondary biome meshes)
-    const treeMat = new THREE.MeshLambertMaterial({
+    // 6. Accent trees (paired trunk + foliage meshes for primary + secondary biome archetypes)
+    const treeFoliageMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: isN64,
+      flatShading: true,
       fog: true,
     });
-    this.treePrimaryMat = treeMat;
-    this.materials.push(treeMat);
+    attachFoliageWindShader(treeFoliageMat, this.foliageTimeUniform, 'clutter-tree-foliage-wind');
+    this.treePrimaryMat = treeFoliageMat;
+    this.materials.push(treeFoliageMat);
 
-    this.treePrimaryGeom = createTreeArchetypeGeometry('deciduous');
-    this.treeSecondaryGeom = createTreeArchetypeGeometry('pine');
-    makeRingMesh('clutter-trees-a', LAYER_TREE_A, this.treePrimaryGeom, treeMat);
-    makeRingMesh('clutter-trees-b', LAYER_TREE_B, this.treeSecondaryGeom, treeMat);
+    const treeTrunkMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: true,
+      fog: true,
+    });
+    this.treeTrunkMat = treeTrunkMat;
+    this.materials.push(treeTrunkMat);
+
+    const pairA = buildPairedTreeGeometry('deciduous');
+    const pairB = buildPairedTreeGeometry('pine');
+    this.treePrimaryGeom = pairA.foliageGeo;
+    this.treeSecondaryGeom = pairB.foliageGeo;
+    this.treePrimaryTrunkGeom = pairA.trunkGeo;
+    this.treeSecondaryTrunkGeom = pairB.trunkGeo;
+
+    makeRingMesh('clutter-trees-a', LAYER_TREE_A, this.treePrimaryGeom, treeFoliageMat);
+    makeRingMesh('clutter-trees-b', LAYER_TREE_B, this.treeSecondaryGeom, treeFoliageMat);
+    makeRingMesh('clutter-trees-a-trunk', LAYER_TREE_A_TRUNK, this.treePrimaryTrunkGeom, treeTrunkMat);
+    makeRingMesh('clutter-trees-b-trunk', LAYER_TREE_B_TRUNK, this.treeSecondaryTrunkGeom, treeTrunkMat);
 
     // 7. Centerline safety cones for out-and-back / turnaround courses
     this.coneGeom = createSafetyConeGeometry();
@@ -1014,6 +968,7 @@ export class RoadsideClutter3D {
 
     this.spline = spline;
     this.terrain = terrain;
+    this.biomeId = biomeId;
     this.spec = nextSpec;
     this.seed = hashString(course.id || course.name || biomeId);
     this.treelineM = clamp(3900 - Math.abs(spline.meanLat) * 45, 850, 3400);
@@ -1046,17 +1001,22 @@ export class RoadsideClutter3D {
     }
     this.bridgeSpans = bridges;
 
-    // Swap dynamic biome-specific geometries (rail, fence, primary & secondary trees) cleanly
+    // Swap dynamic biome-specific geometries (rail, fence, primary & secondary paired trees) cleanly
     const useSnow = nextSpec.hasSnowPines && spline.baseElevationM > this.treelineM - 950;
     const treeA: TreeArchetype =
       useSnow && nextSpec.treePrimary === 'pine' ? 'snowPine' : nextSpec.treePrimary;
     const treeB: TreeArchetype =
       useSnow && nextSpec.treeSecondary === 'pine' ? 'snowPine' : nextSpec.treeSecondary;
 
+    const pairA = buildPairedTreeGeometry(treeA);
+    const pairB = buildPairedTreeGeometry(treeB);
+
     this.swapLayerGeometry(LAYER_GUARDRAIL, createGuardrailGeometry(nextSpec.railKind), 'railMeshGeom');
     this.swapLayerGeometry(LAYER_FENCE, createFenceOrWallGeometry(nextSpec.fenceKind), 'fenceMeshGeom');
-    this.swapLayerGeometry(LAYER_TREE_A, createTreeArchetypeGeometry(treeA), 'treePrimaryGeom');
-    this.swapLayerGeometry(LAYER_TREE_B, createTreeArchetypeGeometry(treeB), 'treeSecondaryGeom');
+    this.swapLayerGeometry(LAYER_TREE_A, pairA.foliageGeo, 'treePrimaryGeom');
+    this.swapLayerGeometry(LAYER_TREE_B, pairB.foliageGeo, 'treeSecondaryGeom');
+    this.swapLayerGeometry(LAYER_TREE_A_TRUNK, pairA.trunkGeo, 'treePrimaryTrunkGeom');
+    this.swapLayerGeometry(LAYER_TREE_B_TRUNK, pairB.trunkGeo, 'treeSecondaryTrunkGeom');
 
     this.buildCourseSafetyCones(spline);
     this.setOsmData(osmData);
@@ -1149,7 +1109,13 @@ export class RoadsideClutter3D {
   private swapLayerGeometry(
     layerIdx: number,
     nextGeom: THREE.BufferGeometry,
-    field: 'railMeshGeom' | 'fenceMeshGeom' | 'treePrimaryGeom' | 'treeSecondaryGeom'
+    field:
+      | 'railMeshGeom'
+      | 'fenceMeshGeom'
+      | 'treePrimaryGeom'
+      | 'treeSecondaryGeom'
+      | 'treePrimaryTrunkGeom'
+      | 'treeSecondaryTrunkGeom'
   ): void {
     const oldGeom = this[field];
     this[field] = nextGeom;
@@ -1182,12 +1148,18 @@ export class RoadsideClutter3D {
     const isN64 = preset === 'n64';
     for (let i = 0; i < this.materials.length; i++) {
       const mat = this.materials[i];
+      if (mat === this.treePrimaryMat || mat === this.treeTrunkMat) {
+        if (!mat.flatShading) {
+          mat.flatShading = true;
+          mat.needsUpdate = true;
+        }
+        continue;
+      }
       if (mat.flatShading !== isN64) {
         mat.flatShading = isN64;
         mat.needsUpdate = true;
       }
     }
-    void this.treePrimaryMat;
   }
 
   private invalidateAllSlices(): void {
@@ -1249,8 +1221,11 @@ export class RoadsideClutter3D {
    * Tall landmarks cover `-100m..+500m`; dense low grass/wildflowers/shrubs cover `-35m..+185m`.
    * During continuous riding, rebuilds at most 1 newly entered 20m slice per frame to eliminate frame spikes.
    */
-  public update(cameraDistM: number): void {
+  public update(cameraDistM: number, raceTime?: number): void {
     if (this.disposed || !this.spline || !this.terrain) return;
+    if (typeof raceTime === 'number' && Number.isFinite(raceTime)) {
+      this.foliageTimeUniform.value = raceTime;
+    }
     if (this.maxValidSlice < this.minValidSlice) return;
 
     const camSlice = Math.floor(cameraDistM / SLICE_LEN_M);
@@ -1470,6 +1445,10 @@ export class RoadsideClutter3D {
     this.treePrimaryGeom = null;
     this.treeSecondaryGeom?.dispose();
     this.treeSecondaryGeom = null;
+    this.treePrimaryTrunkGeom?.dispose();
+    this.treePrimaryTrunkGeom = null;
+    this.treeSecondaryTrunkGeom?.dispose();
+    this.treeSecondaryTrunkGeom = null;
     this.disposeCourseSafetyCones();
     this.coneGeom?.dispose();
     this.coneGeom = null;
@@ -1480,10 +1459,47 @@ export class RoadsideClutter3D {
     }
     this.materials.length = 0;
     this.treePrimaryMat = null;
+    this.treeTrunkMat = null;
 
     if (this.root.parent) {
       this.root.parent.remove(this.root);
     }
+  }
+
+  private pushSliceInstanceColor(
+    layerIdx: number,
+    slot: number,
+    mat: THREE.Matrix4,
+    color: THREE.Color
+  ): boolean {
+    const cap = PER_SLICE_CAPS[layerIdx];
+    const cursor = this.sliceWriteCursors[layerIdx];
+    if (cursor >= cap) return false;
+
+    const idx = slot * cap + cursor;
+    const mesh = this.layerMeshes[layerIdx];
+    mesh.setMatrixAt(idx, mat);
+
+    const ic = mesh.instanceColor;
+    if (ic) {
+      const cOff = idx * 3;
+      const arr = ic.array as Float32Array;
+      if (
+        Math.abs(arr[cOff] - color.r) > 1e-4 ||
+        Math.abs(arr[cOff + 1] - color.g) > 1e-4 ||
+        Math.abs(arr[cOff + 2] - color.b) > 1e-4
+      ) {
+        mesh.setColorAt(idx, color);
+        this.layerNeedsColorUpload[layerIdx] = 1;
+      }
+    } else {
+      mesh.setColorAt(idx, color);
+      this.layerNeedsColorUpload[layerIdx] = 1;
+    }
+
+    this.sliceWriteCursors[layerIdx] = cursor + 1;
+    this.layerNeedsMatrixUpload[layerIdx] = 1;
+    return true;
   }
 
   private pushSliceInstance(
@@ -1493,39 +1509,11 @@ export class RoadsideClutter3D {
     colorHex: number,
     shadeMult = 1.0
   ): boolean {
-    const cap = PER_SLICE_CAPS[layerIdx];
-    const cursor = this.sliceWriteCursors[layerIdx];
-    if (cursor >= cap) return false;
-
-    const idx = slot * cap + cursor;
-    const mesh = this.layerMeshes[layerIdx];
-    mesh.setMatrixAt(idx, mat);
     this.tmpColor.setHex(colorHex);
     if (shadeMult !== 1.0) {
       this.tmpColor.multiplyScalar(shadeMult);
     }
-
-    // Only write and flag instanceColor upload if this slot's RGB actually changed
-    const ic = mesh.instanceColor;
-    if (ic) {
-      const cOff = idx * 3;
-      const arr = ic.array as Float32Array;
-      if (
-        Math.abs(arr[cOff] - this.tmpColor.r) > 1e-4 ||
-        Math.abs(arr[cOff + 1] - this.tmpColor.g) > 1e-4 ||
-        Math.abs(arr[cOff + 2] - this.tmpColor.b) > 1e-4
-      ) {
-        mesh.setColorAt(idx, this.tmpColor);
-        this.layerNeedsColorUpload[layerIdx] = 1;
-      }
-    } else {
-      mesh.setColorAt(idx, this.tmpColor);
-      this.layerNeedsColorUpload[layerIdx] = 1;
-    }
-
-    this.sliceWriteCursors[layerIdx] = cursor + 1;
-    this.layerNeedsMatrixUpload[layerIdx] = 1;
-    return true;
+    return this.pushSliceInstanceColor(layerIdx, slot, mat, this.tmpColor);
   }
 
   private isInBarrierChute(distM: number): boolean {
@@ -1774,6 +1762,49 @@ export class RoadsideClutter3D {
       }
     }
 
+    // Precompute deterministic roadside tree anchors for this slice so both `buildFar` (trees)
+    // and `buildNear` (trunk-base undergrowth skirt bushes) share exact trunk base coordinates.
+    let sliceTreeAnchorCount = 0;
+    const primaryTreeBudget = Math.round(5 * spec.treeDensity * (inTown ? 0.28 : 1.0));
+    const pocketRoll = valueNoise1D(sliceMidM * 0.018, seed + 881);
+    if (primaryTreeBudget > 0 && pocketRoll > (spec.isArid ? 0.38 : 0.18)) {
+      const maxTries = 11;
+      for (let t = 0; t < maxTries && sliceTreeAnchorCount < primaryTreeBudget; t++) {
+        const salt = sliceSaltBase + 9000 + t * 13;
+        const tDist = sliceStartM + seededRand(seed, salt + 1) * SLICE_LEN_M;
+        const side = seededRand(seed, salt + 2) < 0.5 ? -1 : 1;
+        const tLat = side * (8.5 + seededRand(seed, salt + 3) * 56.5);
+        if (this.isOnBridgeSpan(tDist) && Math.abs(tLat) < 16.0) continue;
+
+        spline.sampleRoadFrame(tDist, tLat, this.tmpFrame);
+        const wx = this.tmpFrame.position.x;
+        const wz = this.tmpFrame.position.z;
+        if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+        if (this.osmData?.isTownAt(wx, wz) && seededRand(seed, salt + 4) < 0.72) continue;
+        if (this.osmData?.isForestAt(wx, wz) && Math.abs(tLat) > 16.0 && seededRand(seed, salt + 5) < 0.78) {
+          continue;
+        }
+
+        const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
+        if (hit && hit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+
+        const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
+        if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
+
+        const absElev = spline.baseElevationM + gy;
+        if (absElev > this.treelineM) continue;
+
+        const slopeDeg = this.estimateSlopeDeg(wx, wz);
+        if (slopeDeg > 34) continue;
+
+        this.sliceTreeAnchorsX[sliceTreeAnchorCount] = wx;
+        this.sliceTreeAnchorsY[sliceTreeAnchorCount] = gy;
+        this.sliceTreeAnchorsZ[sliceTreeAnchorCount] = wz;
+        this.sliceTreeAnchorsSalt[sliceTreeAnchorCount] = salt;
+        sliceTreeAnchorCount++;
+      }
+    }
+
     // -------------------------------------------------------------------------
     // 2 & 3. Near Ground Cover (-35m..+185m): Grass Tufts (~960–1,050 active), Wildflowers & Bushes
     // -------------------------------------------------------------------------
@@ -1853,8 +1884,40 @@ export class RoadsideClutter3D {
       }
 
       const bushTarget = Math.round(BUSH_PER_SLICE * spec.bushDensity * (inTown ? 0.32 : 1.0));
-      const numClusters = 5;
       let bushesWritten = 0;
+
+      // Bias 1-2 low roadside undergrowth skirt bushes near the base of roadside trees to hide trunk-to-ground seam
+      for (let t = 0; t < sliceTreeAnchorCount && bushesWritten < bushTarget; t++) {
+        const tx = this.sliceTreeAnchorsX[t];
+        const tz = this.sliceTreeAnchorsZ[t];
+        const tSalt = this.sliceTreeAnchorsSalt[t];
+        const skirtCount = seededRand(seed, tSalt + 41) < 0.65 ? 2 : 1;
+        for (let sb = 0; sb < skirtCount && bushesWritten < bushTarget; sb++) {
+          const bSalt = tSalt + 50 + sb * 11;
+          const bAng = seededRand(seed, bSalt + 1) * Math.PI * 2;
+          const bRad = 0.55 + seededRand(seed, bSalt + 2) * 0.85;
+          const bx = tx + Math.cos(bAng) * bRad;
+          const bz = tz + Math.sin(bAng) * bRad;
+          if (this.isBuildingBlocked(bx, bz) || spline.isNearCrossingOrTurnaroundBulb(bx, bz, 14.0)) continue;
+
+          const hit = spline.queryNearestRoad(bx, bz, this.tmpRoadHit);
+          if (hit && hit.distToCenterM < MIN_CLEAR_BUSH_ROCK_M) continue;
+          const gy = terrain.sampleVisualGroundHeight(bx, bz, hit);
+          if (!Number.isFinite(gy) || this.isSuppressedWater(bx, bz, gy)) continue;
+
+          const scaleH = 0.52 + seededRand(seed, bSalt + 3) * 0.55;
+          const scaleW = scaleH * (0.95 + seededRand(seed, bSalt + 4) * 0.35);
+          const yaw = seededRand(seed, bSalt + 5) * Math.PI * 2;
+          const hex = spec.bushPalette[Math.floor(seededRand(seed, bSalt + 6) * spec.bushPalette.length)];
+          const shade = 0.82 + seededRand(seed, bSalt + 7) * 0.22;
+          this.composeUpYawMat(bx, gy, bz, yaw, scaleW, scaleH, scaleW);
+          if (this.pushSliceInstance(LAYER_BUSH, nearSlot, this.tmpMat, hex, shade)) {
+            bushesWritten++;
+          }
+        }
+      }
+
+      const numClusters = 5;
       for (let cl = 0; cl < numClusters && bushesWritten < bushTarget; cl++) {
         const clSalt = sliceSaltBase + 4000 + cl * 37;
         const clDist = sliceStartM + seededRand(seed, clSalt + 1) * SLICE_LEN_M;
@@ -1899,103 +1962,96 @@ export class RoadsideClutter3D {
     // 4. Faceted Roadside Boulders & Cut-Bank Outcrops (Far Window)
     // -------------------------------------------------------------------------
     if (buildFar) {
-    for (let rk = 0; rk < ROCK_PER_SLICE; rk++) {
-      const salt = sliceSaltBase + 7000 + rk * 11;
-      const rDist = sliceStartM + seededRand(seed, salt + 1) * SLICE_LEN_M;
-      if (this.isOnBridgeSpan(rDist)) continue;
-      const side = seededRand(seed, salt + 2) < 0.5 ? -1 : 1;
-      const minLat = inChute ? MIN_CHUTE_CLEAR_M : 5.3;
-      const rLat = side * (minLat + seededRand(seed, salt + 3) * 29.0);
-
-      spline.sampleRoadFrame(rDist, rLat, this.tmpFrame);
-      const wx = this.tmpFrame.position.x;
-      const wz = this.tmpFrame.position.z;
-      if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
-
-      const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
-      const requiredClear = inChute && this.isInBarrierChute(rDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
-      if (hit && hit.distToCenterM < requiredClear) continue;
-
-      const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
-      if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
-
-      const slopeDeg = this.estimateSlopeDeg(wx, wz);
-      const cutBankBoost = slopeDeg > 18 ? 1.0 : 0.42;
-      if (seededRand(seed, salt + 4) > cutBankBoost * (inTown ? 0.35 : 0.92)) continue;
-
-      const sizeRoll = seededRand(seed, salt + 5);
-      const rScale = slopeDeg > 18 ? 0.62 + sizeRoll * 1.18 : 0.38 + sizeRoll * 0.72;
-      const sx = rScale * (0.85 + seededRand(seed, salt + 6) * 0.35);
-      const sz = rScale * (0.85 + seededRand(seed, salt + 7) * 0.35);
-      const yaw = seededRand(seed, salt + 8) * Math.PI * 2;
-      const hex = spec.rockPalette[Math.floor(seededRand(seed, salt + 9) * spec.rockPalette.length)];
-      const shade = 0.86 + seededRand(seed, salt + 10) * 0.24;
-
-      this.composeUpYawMat(wx, gy, wz, yaw, sx, rScale, sz);
-      this.pushSliceInstance(LAYER_ROCK, slot, this.tmpMat, hex, shade);
-    }
-
-    // -------------------------------------------------------------------------
-    // 5. Extra Near-Corridor Accent Trees & Windbreaks (~220 active)
-    // -------------------------------------------------------------------------
-    const treeBudget = Math.round(
-      (TREE_PRIMARY_PER_SLICE + TREE_SECONDARY_PER_SLICE) * spec.treeDensity * (inTown ? 0.28 : 1.0)
-    );
-    const pocketRoll = valueNoise1D(sliceMidM * 0.018, seed + 881);
-    if (treeBudget > 0 && pocketRoll > (spec.isArid ? 0.38 : 0.18)) {
-      let placedTrees = 0;
-      const maxTries = TREE_PRIMARY_PER_SLICE + TREE_SECONDARY_PER_SLICE + 4;
-      for (let t = 0; t < maxTries && placedTrees < treeBudget; t++) {
-        const salt = sliceSaltBase + 9000 + t * 13;
-        const tDist = sliceStartM + seededRand(seed, salt + 1) * SLICE_LEN_M;
+      for (let rk = 0; rk < ROCK_PER_SLICE; rk++) {
+        const salt = sliceSaltBase + 7000 + rk * 11;
+        const rDist = sliceStartM + seededRand(seed, salt + 1) * SLICE_LEN_M;
+        if (this.isOnBridgeSpan(rDist)) continue;
         const side = seededRand(seed, salt + 2) < 0.5 ? -1 : 1;
-        const tLat = side * (8.5 + seededRand(seed, salt + 3) * 56.5);
-        if (this.isOnBridgeSpan(tDist) && Math.abs(tLat) < 16.0) continue;
+        const minLat = inChute ? MIN_CHUTE_CLEAR_M : 5.3;
+        const rLat = side * (minLat + seededRand(seed, salt + 3) * 29.0);
 
-        spline.sampleRoadFrame(tDist, tLat, this.tmpFrame);
+        spline.sampleRoadFrame(rDist, rLat, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
-        if (this.isBuildingBlocked(wx, wz)) continue;
-        if (this.osmData?.isTownAt(wx, wz) && seededRand(seed, salt + 4) < 0.72) continue;
-
-        // Complement OpenFreeMap deep forests beyond 16m rather than double-stacking them
-        if (this.osmData?.isForestAt(wx, wz) && Math.abs(tLat) > 16.0 && seededRand(seed, salt + 5) < 0.78) {
-          continue;
-        }
+        if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
-        if (hit && hit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+        const requiredClear = inChute && this.isInBarrierChute(rDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
+        if (hit && hit.distToCenterM < requiredClear) continue;
 
         const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
         if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
 
-        const absElev = spline.baseElevationM + gy;
-        if (absElev > this.treelineM) continue;
-
         const slopeDeg = this.estimateSlopeDeg(wx, wz);
-        if (slopeDeg > 34) continue;
+        const cutBankBoost = slopeDeg > 18 ? 1.0 : 0.42;
+        if (seededRand(seed, salt + 4) > cutBankBoost * (inTown ? 0.35 : 0.92)) continue;
 
+        const sizeRoll = seededRand(seed, salt + 5);
+        const rScale = slopeDeg > 18 ? 0.62 + sizeRoll * 1.18 : 0.38 + sizeRoll * 0.72;
+        const sx = rScale * (0.85 + seededRand(seed, salt + 6) * 0.35);
+        const sz = rScale * (0.85 + seededRand(seed, salt + 7) * 0.35);
+        const yaw = seededRand(seed, salt + 8) * Math.PI * 2;
+        const hex = spec.rockPalette[Math.floor(seededRand(seed, salt + 9) * spec.rockPalette.length)];
+        const shade = 0.86 + seededRand(seed, salt + 10) * 0.24;
+
+        this.composeUpYawMat(wx, gy, wz, yaw, sx, rScale, sz);
+        this.pushSliceInstance(LAYER_ROCK, slot, this.tmpMat, hex, shade);
+      }
+
+      // -------------------------------------------------------------------------
+      // 5. Extra Near-Corridor Accent Trees, Companion Saplings & Windbreaks
+      // -------------------------------------------------------------------------
+      const placePairedTreeInstance = (
+        wx: number,
+        gy: number,
+        wz: number,
+        useSecondary: boolean,
+        tSalt: number,
+        ageMultiplier: number
+      ): boolean => {
+        const foliageLayer = useSecondary ? LAYER_TREE_B : LAYER_TREE_A;
+        const trunkLayer = useSecondary ? LAYER_TREE_B_TRUNK : LAYER_TREE_A_TRUNK;
+        if (this.sliceWriteCursors[foliageLayer] >= PER_SLICE_CAPS[foliageLayer]) return false;
+
+        composeNaturalTreeMatrix(wx, gy, wz, seed, tSalt, this.tmpMat, ageMultiplier);
+        sampleTreeFoliageColor(this.biomeId, seed, tSalt, this.tmpColor);
+        this.pushSliceInstanceColor(foliageLayer, slot, this.tmpMat, this.tmpColor);
+        this.pushSliceInstanceColor(trunkLayer, slot, this.tmpMat, WHITE_COLOR);
+        return true;
+      };
+
+      for (let t = 0; t < sliceTreeAnchorCount; t++) {
+        const wx = this.sliceTreeAnchorsX[t];
+        const gy = this.sliceTreeAnchorsY[t];
+        const wz = this.sliceTreeAnchorsZ[t];
+        const salt = this.sliceTreeAnchorsSalt[t];
         const useSecondary = seededRand(seed, salt + 6) > 0.62;
-        const layerIdx = useSecondary ? LAYER_TREE_B : LAYER_TREE_A;
-        if (this.sliceWriteCursors[layerIdx] >= PER_SLICE_CAPS[layerIdx]) continue;
 
-        const scaleBase = 0.85 + seededRand(seed, salt + 7) * 0.75;
-        const xzScale = scaleBase * (0.88 + seededRand(seed, salt + 8) * 0.24);
-        const yaw = seededRand(seed, salt + 9) * Math.PI * 2;
-        const tint =
-          seededRand(seed, salt + 10) < 0.35
-            ? 0xebf5e6
-            : seededRand(seed, salt + 10) < 0.7
-            ? 0xf7faeb
-            : 0xffffff;
+        if (!placePairedTreeInstance(wx, gy, wz, useSecondary, salt, 1.0)) continue;
 
-        this.composeUpYawMat(wx, gy, wz, yaw, xzScale, scaleBase, xzScale);
-        if (this.pushSliceInstance(layerIdx, slot, this.tmpMat, tint)) {
-          placedTrees++;
+        // Spawn 1-2 shorter companion saplings (0.55-0.80x height, offset 2.5-6.5m away)
+        const companionRoll = seededRand(seed, salt + 21);
+        const companionCount = companionRoll < 0.32 ? 2 : companionRoll < 0.78 ? 1 : 0;
+        for (let c = 0; c < companionCount; c++) {
+          const cSalt = salt + 100 + c * 19;
+          const cAng = seededRand(seed, cSalt + 1) * Math.PI * 2;
+          const cDist = 2.5 + seededRand(seed, cSalt + 2) * 4.0;
+          const cx = wx + Math.cos(cAng) * cDist;
+          const cz = wz + Math.sin(cAng) * cDist;
+          if (this.isBuildingBlocked(cx, cz) || spline.isNearCrossingOrTurnaroundBulb(cx, cz, 14.0)) continue;
+
+          const cHit = spline.queryNearestRoad(cx, cz, this.tmpRoadHit);
+          if (cHit && cHit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+
+          const cGy = terrain.sampleVisualGroundHeight(cx, cz, cHit);
+          if (!Number.isFinite(cGy) || this.isSuppressedWater(cx, cz, cGy)) continue;
+          if (spline.baseElevationM + cGy > this.treelineM) continue;
+          if (this.estimateSlopeDeg(cx, cz) > 34) continue;
+
+          const saplingScale = 0.55 + seededRand(seed, cSalt + 3) * 0.25;
+          placePairedTreeInstance(cx, cGy, cz, useSecondary, cSalt, saplingScale);
         }
       }
-    }
-
     }
 
     // Record exact written counts per layer so clearFarSlot / clearNearSlot clear efficiently

@@ -16,6 +16,12 @@ import {
 import type { OsmBuildingFootprint3D, OsmSceneryDataset3D } from './osmLandcover3d.ts';
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
+import {
+  attachFoliageWindShader,
+  buildPairedTreeGeometry,
+  composeNaturalTreeMatrix,
+  sampleTreeFoliageColor,
+} from './treeGeometry3d.ts';
 
 export interface SceneryBuildStats3D {
   source: 'openfreemap' | 'fallback';
@@ -138,8 +144,6 @@ const BIOME_SCENERY_SPECS: Record<SceneryBiomeId, BiomeScenerySpec> = {
     isArid: true,
   },
 };
-
-const TREE_CANOPY_TINTS: readonly number[] = [0xffffff, 0xf2fce8, 0xebf5ff, 0xfaf7df, 0xe3f2e1];
 
 const BARRIER_COLORS: readonly number[] = [
   0xfacc15, // Tour Yellow
@@ -317,93 +321,6 @@ function mergeColoredGeometries(
 // ============================================================================
 // Procedural Low-Poly N64 / GameCube Asset Geometries
 // ============================================================================
-
-function createTreeGeometry(variant: TreeVariantId): THREE.BufferGeometry {
-  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
-
-  if (variant === 'pine' || variant === 'snowPine') {
-    const trunk = new THREE.CylinderGeometry(0.24, 0.40, 2.8, 5);
-    trunk.translate(0, 0.95, 0);
-    parts.push({ geom: trunk, color: 0x5c4028 });
-
-    const tierCols =
-      variant === 'snowPine'
-        ? [0x264d36, 0x386649, 0xdbe8f0]
-        : [0x214a2f, 0x2b5e3b, 0x357046];
-
-    const c1 = new THREE.ConeGeometry(2.15, 3.6, 6);
-    c1.translate(0, 3.3, 0);
-    parts.push({ geom: c1, color: tierCols[0] });
-
-    const c2 = new THREE.ConeGeometry(1.65, 3.2, 6);
-    c2.rotateY(0.5);
-    c2.translate(0, 5.1, 0);
-    parts.push({ geom: c2, color: tierCols[1] });
-
-    const c3 = new THREE.ConeGeometry(1.10, 2.7, 6);
-    c3.translate(0, 6.7, 0);
-    parts.push({ geom: c3, color: tierCols[2] });
-  } else if (variant === 'cypress') {
-    const trunk = new THREE.CylinderGeometry(0.18, 0.28, 1.8, 5);
-    trunk.translate(0, 0.5, 0);
-    parts.push({ geom: trunk, color: 0x5c4430 });
-
-    const spireLower = new THREE.ConeGeometry(0.95, 6.4, 6);
-    spireLower.translate(0, 4.4, 0);
-    parts.push({ geom: spireLower, color: 0x244729 });
-
-    const spireTip = new THREE.ConeGeometry(0.62, 3.8, 6);
-    spireTip.translate(0, 6.8, 0);
-    parts.push({ geom: spireTip, color: 0x2d5733 });
-  } else if (variant === 'umbrella') {
-    const trunk = new THREE.CylinderGeometry(0.22, 0.34, 4.8, 5);
-    trunk.translate(0, 2.0, 0);
-    parts.push({ geom: trunk, color: 0x6b4c35 });
-
-    const crownA = new THREE.CylinderGeometry(2.6, 1.2, 1.35, 7);
-    crownA.translate(0, 4.8, 0);
-    parts.push({ geom: crownA, color: 0x3b6e3c });
-
-    const crownB = new THREE.DodecahedronGeometry(1.75, 0);
-    crownB.scale(1.3, 0.55, 1.3);
-    crownB.translate(0.15, 5.5, -0.1);
-    parts.push({ geom: crownB, color: 0x488046 });
-  } else if (variant === 'aridTree') {
-    const trunk = new THREE.CylinderGeometry(0.16, 0.28, 3.0, 5);
-    trunk.translate(0, 1.1, 0);
-    parts.push({ geom: trunk, color: 0x735943 });
-
-    const p1 = new THREE.IcosahedronGeometry(1.45, 0);
-    p1.scale(1.2, 0.65, 1.1);
-    p1.translate(-0.25, 2.9, 0.15);
-    parts.push({ geom: p1, color: 0x6a804d });
-
-    const p2 = new THREE.IcosahedronGeometry(1.05, 0);
-    p2.scale(1.1, 0.6, 1.0);
-    p2.translate(0.65, 2.6, -0.25);
-    parts.push({ geom: p2, color: 0x7c9159 });
-  } else {
-    // Deciduous oak / poplar cluster
-    const trunk = new THREE.CylinderGeometry(0.25, 0.38, 3.2, 5);
-    trunk.translate(0, 1.2, 0);
-    parts.push({ geom: trunk, color: 0x66462e });
-
-    const c1 = new THREE.DodecahedronGeometry(1.95, 0);
-    c1.scale(1.05, 0.92, 1.05);
-    c1.translate(0, 4.2, 0);
-    parts.push({ geom: c1, color: 0x3b7338 });
-
-    const c2 = new THREE.DodecahedronGeometry(1.38, 0);
-    c2.translate(-1.05, 3.65, 0.42);
-    parts.push({ geom: c2, color: 0x498541 });
-
-    const c3 = new THREE.DodecahedronGeometry(1.32, 0);
-    c3.translate(0.95, 3.8, -0.38);
-    parts.push({ geom: c3, color: 0x54914a });
-  }
-
-  return mergeColoredGeometries(parts);
-}
 
 /**
  * Low-poly building walls with a -3.5m extended stone foundation skirt below y=0
@@ -826,12 +743,31 @@ export class SceneryInstancer3D {
       return mat;
     };
 
-    // 1. Tree archetypes + shared vertex-color material
-    makeLambert('tree', { color: 0xffffff, vertexColors: true, fog: true });
+    // 1. Paired organic tree archetypes (trunk + foliage layers) + zero-CPU wind sway shader
+    const treeTrunkMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: true,
+      fog: true,
+    });
+    this.materials.push(treeTrunkMat);
+    this.sharedMats.set('treeTrunk', treeTrunkMat);
+
+    const treeFoliageMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: true,
+      fog: true,
+    });
+    attachFoliageWindShader(treeFoliageMat, this.spectatorTimeUniform, 'scenery-tree-foliage-wind');
+    this.materials.push(treeFoliageMat);
+    this.sharedMats.set('treeFoliage', treeFoliageMat);
+
     for (const v of ['pine', 'snowPine', 'deciduous', 'cypress', 'umbrella', 'aridTree'] as const) {
-      const g = createTreeGeometry(v);
-      this.geometries.push(g);
-      this.sharedGeoms.set(`tree:${v}`, g);
+      const { trunkGeo, foliageGeo } = buildPairedTreeGeometry(v);
+      this.geometries.push(trunkGeo, foliageGeo);
+      this.sharedGeoms.set(`tree:${v}:trunk`, trunkGeo);
+      this.sharedGeoms.set(`tree:${v}:foliage`, foliageGeo);
     }
 
     // 2. Building wall & roof textures/materials (both gable & block archetypes)
@@ -1337,53 +1273,79 @@ export class SceneryInstancer3D {
       return true;
     };
 
-    const tryPlaceTree = (tx: number, tz: number, salt: number): boolean => {
-      if (treeCount >= PER_SEG_MAX_TREES) return false;
-      const cellKey = packCellKey(Math.floor(tx / 12), Math.floor(tz / 12));
-      if (treeDedupeGrid.has(cellKey)) return false;
+    const placeSingleTree = (
+      tx: number,
+      tz: number,
+      salt: number,
+      forcedVariant: TreeVariantId | null,
+      ageMultiplier: number,
+      dedupeCellM: number
+    ): TreeVariantId | null => {
+      if (treeCount >= PER_SEG_MAX_TREES) return null;
+      const cellKey = packCellKey(Math.floor(tx / dedupeCellM), Math.floor(tz / dedupeCellM));
+      if (treeDedupeGrid.has(cellKey)) return null;
 
       if (buildingOccupancy.has(packCellKey(Math.floor(tx / 16), Math.floor(tz / 16)))) {
-        return false;
+        return null;
       }
 
+      if (spline.isNearCrossingOrTurnaroundBulb(tx, tz, 14.0)) return null;
       const roadHit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
-      if (roadHit && roadHit.distToCenterM < MIN_CLEAR_TREE_M) return false;
-      const groundY = terrain.sampleVisualGroundHeight(tx, tz, roadHit);
-      if (!Number.isFinite(groundY) || this.isWaterAt(tx, tz, groundY)) return false;
+      if (roadHit && roadHit.distToCenterM < MIN_CLEAR_TREE_M) return null;
+      const groundY = terrain.sampleVisualGroundHeight(tx, pzOrTz(tz), roadHit);
+      if (!Number.isFinite(groundY) || this.isWaterAt(tx, tz, groundY)) return null;
 
       const absElevM = spline.baseElevationM + groundY;
-      if (absElevM > treelineM) return false;
+      if (absElevM > treelineM) return null;
 
       const slopeDeg = estimateTerrainSlopeDeg(tx, tz, terrain);
-      if (slopeDeg > 34) return false;
+      if (slopeDeg > 34) return null;
 
       treeDedupeGrid.add(cellKey);
 
-      const variantRoll = seededRand(seed, salt * 19 + 1);
-      let variant: TreeVariantId = spec.trees[0];
-      if (spec.hasSnowPines && spec.trees[2] && absElevM > treelineM - 480 && variantRoll < 0.65) {
-        variant = spec.trees[2];
-      } else if (variantRoll > 0.56) {
-        variant = spec.trees[1];
+      let variant: TreeVariantId;
+      if (forcedVariant) {
+        variant = forcedVariant;
+      } else {
+        const variantRoll = seededRand(seed, salt * 19 + 1);
+        variant = spec.trees[0];
+        if (spec.hasSnowPines && spec.trees[2] && absElevM > treelineM - 480 && variantRoll < 0.65) {
+          variant = spec.trees[2];
+        } else if (variantRoll > 0.56) {
+          variant = spec.trees[1];
+        }
       }
 
-      const scaleBase =
-        variant === 'cypress'
-          ? 0.92 + seededRand(seed, salt * 19 + 2) * 0.55
-          : 0.85 + seededRand(seed, salt * 19 + 2) * 0.72;
-      const xzScale = scaleBase * (0.88 + seededRand(seed, salt * 19 + 3) * 0.24);
-      const yaw = seededRand(seed, salt * 19 + 4) * Math.PI * 2;
+      composeNaturalTreeMatrix(tx, groundY, tz, seed, salt, tmpMat, ageMultiplier);
+      tmpColor.copy(whiteColor);
+      pushLocal(`tree:${variant}:trunk`, tx, tz);
 
-      tmpPos.set(tx, groundY, tz);
-      tmpQuat.setFromAxisAngle(UP_Y, yaw);
-      tmpScale.set(xzScale, scaleBase, xzScale);
-      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+      sampleTreeFoliageColor(biomeId, seed, salt, tmpColor);
+      pushLocal(`tree:${variant}:foliage`, tx, tz);
 
-      const tintHex =
-        TREE_CANOPY_TINTS[Math.floor(seededRand(seed, salt * 19 + 5) * TREE_CANOPY_TINTS.length)];
-      tmpColor.setHex(tintHex);
-      pushLocal(`tree:${variant}`, tx, tz);
       treeCount++;
+      return variant;
+    };
+
+    const pzOrTz = (val: number): number => val;
+
+    const tryPlaceTree = (tx: number, tz: number, salt: number): boolean => {
+      const primaryVariant = placeSingleTree(tx, tz, salt, null, 1.0, 9);
+      if (!primaryVariant) return false;
+
+      // Spawn 1-2 shorter companion trees / saplings (0.55-0.80x height, 2.5-6.5m away)
+      // to form natural multi-age groves instead of isolated solo stalks
+      const companionRoll = seededRand(seed, salt * 23 + 1);
+      const companionCount = companionRoll < 0.35 ? 2 : companionRoll < 0.82 ? 1 : 0;
+      for (let c = 0; c < companionCount && treeCount < PER_SEG_MAX_TREES; c++) {
+        const cSalt = salt * 31 + c * 7 + 3;
+        const cAng = seededRand(seed, cSalt + 1) * Math.PI * 2;
+        const cDist = 2.5 + seededRand(seed, cSalt + 2) * 4.0;
+        const cx = tx + Math.cos(cAng) * cDist;
+        const cz = tz + Math.sin(cAng) * cDist;
+        const saplingScale = 0.55 + seededRand(seed, cSalt + 3) * 0.25;
+        placeSingleTree(cx, cz, cSalt, primaryVariant, saplingScale, 2.4);
+      }
       return true;
     };
 
@@ -1688,7 +1650,8 @@ export class SceneryInstancer3D {
     group.updateMatrix();
 
     const materialForSlot = (slotKey: string): THREE.Material => {
-      if (slotKey.startsWith('tree:')) return this.sharedMats.get('tree')!;
+      if (slotKey.endsWith(':trunk')) return this.sharedMats.get('treeTrunk')!;
+      if (slotKey.endsWith(':foliage')) return this.sharedMats.get('treeFoliage')!;
       if (slotKey.endsWith(':wall')) return this.sharedMats.get('buildingWall')!;
       if (slotKey.endsWith(':roof')) return this.sharedMats.get('buildingRoof')!;
       if (slotKey === 'prop:barrier') return this.sharedMats.get('barrier')!;
@@ -1708,7 +1671,7 @@ export class SceneryInstancer3D {
       mesh.updateMatrix();
 
       const usesInstanceColor =
-        slotKey.startsWith('tree:') ||
+        slotKey.endsWith(':foliage') ||
         slotKey.endsWith(':wall') ||
         slotKey.endsWith(':roof') ||
         slotKey === 'prop:barrier' ||

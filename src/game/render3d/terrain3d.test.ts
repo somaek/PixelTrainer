@@ -28,6 +28,15 @@ import { syncSharedRoadElevations } from '../routeDemElevation.ts';
 import { createFallbackOsmSceneryDataset } from './osmLandcover3d.ts';
 import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { SceneryInstancer3D } from './sceneryInstancer3d.ts';
+import {
+  BIOME_SATELLITE_TREE_PALETTES,
+  buildBroadleafTreeGeometry,
+  buildConiferTreeGeometry,
+  buildCypressTreeGeometry,
+  buildUmbrellaPineTreeGeometry,
+  composeNaturalTreeMatrix,
+  sampleTreeFoliageColor,
+} from './treeGeometry3d.ts';
 import { ALPINE_ROUTE } from '../track.ts';
 import type { CourseRoute, GpxTrackPoint } from '../types.ts';
 
@@ -703,7 +712,7 @@ test('RoadsideClutter3D slides cleanly, respects road/building/chute clearances,
       const hit = spline.queryNearestRoad(wx, wz, roadHit);
 
       const minClear =
-        child.name === 'clutter-trees-a' || child.name === 'clutter-trees-b'
+        child.name.startsWith('clutter-trees-')
           ? 7.5
           : child.name === 'clutter-bushes' || child.name === 'clutter-rocks'
           ? 5.2
@@ -1098,4 +1107,76 @@ test('Self-overlapping routes: repeated same-dir section deduplicates tarmac and
   assert.equal(fig8Spline.isNearCrossingAtDistance(300, 12.0), true);
   assert.equal(fig8Spline.isNearCrossingAtDistance(1500, 12.0), true);
 });
+
+test('treeGeometry3d builds paired flat-shaded trunk & foliage geometries with -1.4m root skirts, volumetric canopy AO, and natural lean', () => {
+  const archetypes = [
+    { name: 'broadleaf', pair: buildBroadleafTreeGeometry(101) },
+    { name: 'cypress', pair: buildCypressTreeGeometry(202) },
+    { name: 'umbrellaPine', pair: buildUmbrellaPineTreeGeometry(303) },
+    { name: 'conifer', pair: buildConiferTreeGeometry(404, false) },
+  ];
+
+  for (const { name, pair } of archetypes) {
+    const { trunkGeo, foliageGeo } = pair;
+    assert.equal(trunkGeo.index, null, `${name} trunkGeo must be non-indexed for crisp flat shading`);
+    assert.equal(foliageGeo.index, null, `${name} foliageGeo must be non-indexed for crisp flat shading`);
+
+    trunkGeo.computeBoundingBox();
+    foliageGeo.computeBoundingBox();
+    const trunkBox = trunkGeo.boundingBox!;
+    const foliageBox = foliageGeo.boundingBox!;
+
+    // Verify flared root skirt extends to -1.4m below y=0 so hillside trees never float
+    assert.ok(
+      Math.abs(trunkBox.min.y - -1.4) < 0.02,
+      `expected ${name} trunk root skirt at y=-1.4m, got ${trunkBox.min.y}`
+    );
+    assert.ok(trunkBox.max.y > 2.2, `expected ${name} trunk height > 2.2m, got ${trunkBox.max.y}`);
+    assert.ok(foliageBox.max.y > 5.0, `expected ${name} canopy height > 5.0m, got ${foliageBox.max.y}`);
+
+    // Verify baked volumetric canopy AO vertex colors span dark inner/bottom shadow (~0.52-0.65)
+    // up to warm sunlit crown tips (~1.05-1.14)
+    const colAttr = foliageGeo.getAttribute('color');
+    assert.ok(colAttr !== undefined, `${name} foliageGeo must have baked AO vertex colors`);
+    let minLum = Infinity;
+    let maxLum = -Infinity;
+    for (let i = 0; i < colAttr.count; i++) {
+      const lum = (colAttr.getX(i) + colAttr.getY(i) + colAttr.getZ(i)) / 3;
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
+    }
+    assert.ok(
+      minLum >= 0.48 && minLum <= 0.68,
+      `expected ${name} bottom/inner AO shadow in [0.48..0.68], got ${minLum.toFixed(3)}`
+    );
+    assert.ok(
+      maxLum >= 1.01 && maxLum <= 1.18,
+      `expected ${name} sunlit crown tip highlight in [1.01..1.18], got ${maxLum.toFixed(3)}`
+    );
+
+    trunkGeo.dispose();
+    foliageGeo.dispose();
+  }
+
+  // Verify satellite-harmonized biome color palettes & natural trunk lean matrix composition
+  assert.ok(BIOME_SATELLITE_TREE_PALETTES.tuscany.includes(0x6f7b4c));
+  assert.ok(BIOME_SATELLITE_TREE_PALETTES.alpine.includes(0x344c41));
+  assert.ok(BIOME_SATELLITE_TREE_PALETTES['french-countryside'].includes(0x4d683b));
+
+  const outColor = new THREE.Color();
+  sampleTreeFoliageColor('tuscany', 42, 7, outColor);
+  assert.ok(outColor.r > 0.1 && outColor.g > 0.1 && outColor.b > 0.05);
+
+  const outMat = new THREE.Matrix4();
+  composeNaturalTreeMatrix(10, 20, 30, 42, 7, outMat, 1.0);
+  const e = outMat.elements;
+  assert.equal(e[12], 10);
+  assert.equal(e[13], 20);
+  assert.equal(e[14], 30);
+  const scaleXZ = Math.hypot(e[0], e[1], e[2]);
+  const scaleY = Math.hypot(e[4], e[5], e[6]);
+  assert.ok(scaleXZ >= 0.77 && scaleXZ <= 1.36, `expected scaleXZ in [0.78..1.35], got ${scaleXZ}`);
+  assert.ok(scaleY >= 0.71 && scaleY <= 1.43, `expected scaleY in [0.72..1.42], got ${scaleY}`);
+});
+
 
