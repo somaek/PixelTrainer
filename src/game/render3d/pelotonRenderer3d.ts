@@ -16,6 +16,7 @@ import {
   type RoadProfileSample3D,
 } from './roadMeshBuilder.ts';
 import {
+  createAeroCranksetGeometry,
   createAeroRoadBikeAccentGeometry,
   createAeroRoadBikeFrameGeometry,
   createDeepSectionWheelGeometry,
@@ -23,14 +24,20 @@ import {
   createSculptedChestBandGeometry,
   createSculptedForearmGeometry,
   createSculptedHeadAndNeckGeometry,
+  createSculptedJerseyBackPatchGeometry,
   createSculptedLowerLegGeometry,
   createSculptedPelvisGeometry,
+  createSculptedProSockGeometry,
   createSculptedSockAndShoeGeometry,
   createSculptedSunglassesAndStrapGeometry,
   createSculptedThighGeometry,
   createSculptedTorsoGeometry,
   createSculptedUpperArmGeometry,
 } from './cyclistGeometry3d.ts';
+import {
+  JerseyBackAtlas3D,
+  createInstancedJerseyBackMaterial,
+} from './jerseyBackAtlas3d.ts';
 
 export interface RiderSurfaceRattle3D {
   bikeLiftM: number;
@@ -474,11 +481,12 @@ export class PelotonRenderer3D {
   private readonly textures: THREE.Texture[] = [];
   private readonly coloredMeshes: THREE.InstancedMesh[] = [];
 
-  // Instanced meshes (16 InstancedMeshes + 1 player ring = 17 total draw calls)
+  // Instanced meshes (18 InstancedMeshes + 1 player ring = 19 total draw calls)
   private readonly shadowMesh: THREE.InstancedMesh;
   private readonly playerRingMesh: THREE.Mesh;
   private readonly bikeFrameMesh: THREE.InstancedMesh;
   private readonly bikeAccentMesh: THREE.InstancedMesh;
+  private readonly cranksetMesh: THREE.InstancedMesh;
   private readonly wheelRimMesh: THREE.InstancedMesh;
   private readonly wheelSpokeMesh: THREE.InstancedMesh;
   private readonly spokeTex: THREE.CanvasTexture | null;
@@ -486,6 +494,10 @@ export class PelotonRenderer3D {
   private readonly pelvisMesh: THREE.InstancedMesh;
   private readonly torsoMesh: THREE.InstancedMesh;
   private readonly chestBandMesh: THREE.InstancedMesh;
+  private readonly jerseyBackMesh: THREE.InstancedMesh;
+  private readonly jerseyBackAtlas: JerseyBackAtlas3D;
+  private readonly jerseyAtlasOffsets: Float32Array;
+  private readonly jerseyAtlasOffsetAttr: THREE.InstancedBufferAttribute;
   private readonly headMesh: THREE.InstancedMesh;
   private readonly helmetMesh: THREE.InstancedMesh;
   private readonly sunglassesMesh: THREE.InstancedMesh;
@@ -493,6 +505,7 @@ export class PelotonRenderer3D {
   private readonly forearmMesh: THREE.InstancedMesh;
   private readonly thighMesh: THREE.InstancedMesh;
   private readonly calfMesh: THREE.InstancedMesh;
+  private readonly sockMesh: THREE.InstancedMesh;
   private readonly sockShoeMesh: THREE.InstancedMesh;
 
   // Per-rider smoothed visual kinematics & spatial positioning solver (zero per-frame allocations)
@@ -688,6 +701,14 @@ export class PelotonRenderer3D {
       'peloton-bike-accents'
     );
 
+    // 3c. Synchronized 180°-Opposed Spinning Crankset (1x per rider, shares flat-shaded bikeMat)
+    this.cranksetMesh = makeInstanced(
+      createAeroCranksetGeometry(CRANK_LEN_M),
+      bikeMat,
+      maxRiders,
+      'peloton-cranksets'
+    );
+
     // 4. Spinning 700c Deep-Section Carbon Wheels + Tires + Disc Rotors (2x per rider)
     const wheelRimMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
     this.wheelRimMesh = makeInstanced(
@@ -747,6 +768,23 @@ export class PelotonRenderer3D {
       'peloton-chest-band'
     );
 
+    // 8b. Instanced Jersey-Back Team Name, Rider Surname & Twin UCI Pocket Bibs (1x per rider)
+    this.jerseyBackAtlas = new JerseyBackAtlas3D();
+    this.jerseyAtlasOffsets = new Float32Array(maxRiders * 2);
+    this.jerseyAtlasOffsetAttr = new THREE.InstancedBufferAttribute(this.jerseyAtlasOffsets, 2);
+    this.jerseyAtlasOffsetAttr.setUsage(THREE.DynamicDrawUsage);
+    const jerseyBackGeom = createSculptedJerseyBackPatchGeometry();
+    jerseyBackGeom.setAttribute('aAtlasOffset', this.jerseyAtlasOffsetAttr);
+    const jerseyBackMat = createInstancedJerseyBackMaterial(this.jerseyBackAtlas.texture);
+    this.materials.push(jerseyBackMat);
+    this.lambertMaterials.push(jerseyBackMat);
+    this.jerseyBackMesh = makeInstanced(
+      jerseyBackGeom,
+      jerseyBackMat,
+      maxRiders,
+      'peloton-jersey-backs'
+    );
+
     // 9. Sculpted Faceted Head + Neck (1x per rider)
     this.headMesh = makeInstanced(
       createSculptedHeadAndNeckGeometry(),
@@ -803,7 +841,15 @@ export class PelotonRenderer3D {
       'peloton-calves'
     );
 
-    // 16. Crisp Pro Cycling Socks + Sculpted Aero Road Shoes (2x per rider)
+    // 15b. Shin-Aligned High Pro Cycling Socks (2x per rider, locked to vCalfMid -> vAnkle)
+    this.sockMesh = makeInstanced(
+      createSculptedProSockGeometry(),
+      makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
+      maxRiders * 2,
+      'peloton-socks'
+    );
+
+    // 16. Sculpted Aero Road Shoes + Low Ankle Collars (2x per rider)
     this.sockShoeMesh = makeInstanced(
       createSculptedSockAndShoeGeometry(),
       makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true }),
@@ -823,6 +869,7 @@ export class PelotonRenderer3D {
       this.forearmMesh,
       this.thighMesh,
       this.calfMesh,
+      this.sockMesh,
       this.sockShoeMesh
     );
   }
@@ -852,6 +899,12 @@ export class PelotonRenderer3D {
         this.spokeTex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
       }
       this.spokeTex.needsUpdate = true;
+    }
+
+    const atlasTex = this.jerseyBackAtlas.texture;
+    if (atlasTex) {
+      atlasTex.anisotropy = isN64 ? 2 : Math.min(8, Math.max(1, maxAnisotropy));
+      atlasTex.needsUpdate = true;
     }
   }
 
@@ -929,14 +982,18 @@ export class PelotonRenderer3D {
     let dustEmitterCount = 0;
     this.cameraRiderTelemetry.found = false;
 
+    this.jerseyBackAtlas.syncRoster(riders);
+
     this.shadowMesh.count = count;
     this.bikeFrameMesh.count = count;
     this.bikeAccentMesh.count = count;
+    this.cranksetMesh.count = count;
     this.wheelRimMesh.count = count * 2;
     this.wheelSpokeMesh.count = count * 2;
     this.pelvisMesh.count = count;
     this.torsoMesh.count = count;
     this.chestBandMesh.count = count;
+    this.jerseyBackMesh.count = count;
     this.headMesh.count = count;
     this.helmetMesh.count = count;
     this.sunglassesMesh.count = count;
@@ -944,6 +1001,7 @@ export class PelotonRenderer3D {
     this.forearmMesh.count = count * 2;
     this.thighMesh.count = count * 2;
     this.calfMesh.count = count * 2;
+    this.sockMesh.count = count * 2;
     this.sockShoeMesh.count = count * 2;
 
     let ringShown = false;
@@ -1174,8 +1232,31 @@ export class PelotonRenderer3D {
         this.tmpRiderRootMat.compose(this.tmpRootPos, this.tmpRootQuat, this.tmpRootScale);
       }
 
-      // Expose smoothed world-space head anchor (~2.05m above road contact along leaned rider up) for 3D HUD tags
-      this.tmpHeadAnchor.set(0, 2.05 / Math.max(0.75, buildScale), 0.08).applyMatrix4(this.tmpRiderRootMat);
+      // Compute rider posture centers first so steady HUD head anchor tracks the actual helmet crown
+      // (zero cobble jitter and tightly hugged right over the helmet in crouch, tuck, and standing climb)
+      const verticalHeave = -pose.verticalHeaveAmpM * cos2Pedal;
+      const pelvisCounterX = sinPedal * pose.bikeRockAmpRad * 0.22;
+      const effectiveTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
+      const hipY = SEATED_HIP_Y + pose.pelvisOffsetY + verticalHeave;
+      const hipZ = SEATED_HIP_Z + pose.pelvisOffsetZ + sitUpBlend * 0.025;
+      this.vHipCenter.set(pelvisCounterX, hipY, hipZ);
+
+      const torsoSin = Math.sin(effectiveTorsoPitch);
+      const torsoCos = Math.cos(effectiveTorsoPitch);
+      const shoulderY = hipY + torsoSin * TORSO_LEN_M - verticalHeave * 0.25;
+      const shoulderZ = hipZ + torsoCos * TORSO_LEN_M;
+      this.vShoulderCenter.set(pelvisCounterX * 0.45, shoulderY, shoulderZ);
+
+      const neckForwardScale = 0.72 + 0.42 * torsoCos;
+      const neckUpScale = 0.62 + 0.50 * torsoSin;
+      const headY = shoulderY + NECK_OFFSET_Y * neckUpScale - verticalHeave * 0.20;
+      const headZ = shoulderZ + NECK_OFFSET_Z * neckForwardScale;
+      this.vHeadCenter.set(pelvisCounterX * 0.2, headY, headZ);
+
+      // Expose smoothed world-space helmet-crown anchor (+0.185m above head center ≈ 2cm above helmet)
+      this.tmpHeadAnchor
+        .set(this.vHeadCenter.x, this.vHeadCenter.y + 0.185, this.vHeadCenter.z)
+        .applyMatrix4(this.tmpRiderRootMat);
       const anchor = this.headAnchors[i];
       anchor.rider = rider;
       anchor.x = this.tmpHeadAnchor.x + this.root.position.x;
@@ -1251,6 +1332,14 @@ export class PelotonRenderer3D {
       // 5. Carbon Bike Frame (1x per rider)
       this.bikeFrameMesh.setMatrixAt(i, this.tmpBikeRootMat);
 
+      // 5a. Synchronized 180°-Opposed Spinning Crankset (1x per rider, locked to effectivePedalPhase)
+      this.tmpPosA.set(0, BB_Y, BB_Z);
+      this.tmpQuat.setFromAxisAngle(AXIS_X, effectivePedalPhase);
+      this.tmpScale.set(1, 1, 1);
+      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
+      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
+      this.cranksetMesh.setMatrixAt(i, this.tmpWorldMat);
+
       // 6 & 7. Front & Rear 700c Spinning Wheels (2x per rider, locked to smoothDistM / 0.35)
       const wheelSpin = state.smoothDistM / WHEEL_RADIUS_M;
       this.tmpQuat.setFromAxisAngle(AXIS_X, wheelSpin);
@@ -1279,31 +1368,7 @@ export class PelotonRenderer3D {
       this.bikeAccentMesh.setMatrixAt(i, this.tmpBikeRootMat);
       this.bikeAccentMesh.setColorAt(i, this.kitColors.accent);
 
-      // 8–13. Core Posture Geometry driven continuously by blended RiderPoseDescriptor
-      // Rhythmic 2x cadence heave (dips at power stroke TDC/BDC, rebounds mid-stroke)
-      const verticalHeave = -pose.verticalHeaveAmpM * cos2Pedal;
-      // Small counter-phase lateral pelvis balance shift as the bike throws beneath the rider
-      const pelvisCounterX = sinPedal * pose.bikeRockAmpRad * 0.22;
-
-      // Casual sit-up micro-gesture lifts torso slightly taller (~67-70 deg) while right hand rests on hip
-      const effectiveTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
-      const hipY = SEATED_HIP_Y + pose.pelvisOffsetY + verticalHeave;
-      const hipZ = SEATED_HIP_Z + pose.pelvisOffsetZ + sitUpBlend * 0.025;
-      this.vHipCenter.set(pelvisCounterX, hipY, hipZ);
-
-      const torsoSin = Math.sin(effectiveTorsoPitch);
-      const torsoCos = Math.cos(effectiveTorsoPitch);
-      const shoulderY = hipY + torsoSin * TORSO_LEN_M - verticalHeave * 0.25;
-      const shoulderZ = hipZ + torsoCos * TORSO_LEN_M;
-      this.vShoulderCenter.set(pelvisCounterX * 0.45, shoulderY, shoulderZ);
-
-      // Head sits cleanly forward/up from shoulders along neck extension (chin tucked down in low aero/sprint)
-      const neckForwardScale = 0.72 + 0.42 * torsoCos;
-      const neckUpScale = 0.62 + 0.50 * torsoSin;
-      const headY = shoulderY + NECK_OFFSET_Y * neckUpScale - verticalHeave * 0.20;
-      const headZ = shoulderZ + NECK_OFFSET_Z * neckForwardScale;
-      this.vHeadCenter.set(pelvisCounterX * 0.2, headY, headZ);
-
+      // 8–13. Core Posture Geometry (hip, shoulder, head centers computed above from blended pose)
       // Spine direction (pelvis -> shoulders)
       this.tmpDir.subVectors(this.vShoulderCenter, this.vHipCenter);
       const torsoLen = Math.max(0.32, this.tmpDir.length());
@@ -1317,7 +1382,7 @@ export class PelotonRenderer3D {
       this.pelvisMesh.setMatrixAt(i, this.tmpWorldMat);
       this.pelvisMesh.setColorAt(i, this.kitColors.bib);
 
-      // Torso / Primary Jersey + Secondary Accent Band
+      // Torso / Primary Jersey + Secondary Accent Band + Instanced Back Print (Team / Surname / Twin UCI Bibs)
       this.tmpScale.set(1, torsoLen, 1);
       this.tmpLocalMat.compose(this.vHipCenter, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
@@ -1326,6 +1391,11 @@ export class PelotonRenderer3D {
 
       this.chestBandMesh.setMatrixAt(i, this.tmpWorldMat);
       this.chestBandMesh.setColorAt(i, this.kitColors.accent);
+
+      this.jerseyBackMesh.setMatrixAt(i, this.tmpWorldMat);
+      const tileUv = this.jerseyBackAtlas.getTileOffset(rider.id);
+      this.jerseyAtlasOffsets[i * 2] = tileUv.u;
+      this.jerseyAtlasOffsets[i * 2 + 1] = tileUv.v;
 
       // Head, Aero Helmet, Sunglasses (counter-rolled level + relaxed easy-riding left/right glances)
       this.tmpQuat.setFromAxisAngle(AXIS_X, pose.headPitchOffsetRad);
@@ -1392,8 +1462,8 @@ export class PelotonRenderer3D {
           this.kitColors.bib
         );
 
-        // Calf (Knee -> Lower Shin above high sock) in natural skin tone
-        this.vCalfMid.lerpVectors(this.vKnee, this.vAnkle, 0.72);
+        // Calf (Knee -> Mid-Shin) in natural skin tone
+        this.vCalfMid.lerpVectors(this.vKnee, this.vAnkle, 0.62);
         this.writeLimbInstance(
           this.calfMesh,
           limbSlot,
@@ -1402,7 +1472,16 @@ export class PelotonRenderer3D {
           riderSkinColor
         );
 
-        // High Sock + Shoe anchored at Ankle pointing forward (+Z), lightly pitched with pedal stroke
+        // Pro Cycling Sock aligned strictly along the shin vector (Mid-Shin -> Ankle)
+        this.writeLimbInstance(
+          this.sockMesh,
+          limbSlot,
+          this.vCalfMid,
+          this.vAnkle,
+          this.kitColors.sock
+        );
+
+        // Aero Road Shoe anchored at Ankle pointing forward (+Z), lightly pitched with pedal stroke
         const footPitch = 0.14 - 0.12 * Math.sin(legPhase);
         this.tmpQuat.setFromAxisAngle(AXIS_X, footPitch);
         this.tmpScale.set(1, 1, 1);
@@ -1483,6 +1562,7 @@ export class PelotonRenderer3D {
     for (let i = 0; i < this.textures.length; i++) {
       this.textures[i].dispose();
     }
+    this.jerseyBackAtlas.dispose();
     this.riderStateMap.clear();
     this.packPositioning.reset();
   }
@@ -1841,9 +1921,11 @@ export class PelotonRenderer3D {
     this.shadowMesh.setMatrixAt(i, z);
     this.bikeFrameMesh.setMatrixAt(i, z);
     this.bikeAccentMesh.setMatrixAt(i, z);
+    this.cranksetMesh.setMatrixAt(i, z);
     this.pelvisMesh.setMatrixAt(i, z);
     this.torsoMesh.setMatrixAt(i, z);
     this.chestBandMesh.setMatrixAt(i, z);
+    this.jerseyBackMesh.setMatrixAt(i, z);
     this.headMesh.setMatrixAt(i, z);
     this.helmetMesh.setMatrixAt(i, z);
     this.sunglassesMesh.setMatrixAt(i, z);
@@ -1860,6 +1942,8 @@ export class PelotonRenderer3D {
     this.thighMesh.setMatrixAt(s1, z);
     this.calfMesh.setMatrixAt(s0, z);
     this.calfMesh.setMatrixAt(s1, z);
+    this.sockMesh.setMatrixAt(s0, z);
+    this.sockMesh.setMatrixAt(s1, z);
     this.sockShoeMesh.setMatrixAt(s0, z);
     this.sockShoeMesh.setMatrixAt(s1, z);
   }
@@ -1867,6 +1951,9 @@ export class PelotonRenderer3D {
   private markAllBuffersDirty(): void {
     this.shadowMesh.instanceMatrix.needsUpdate = true;
     this.bikeFrameMesh.instanceMatrix.needsUpdate = true;
+    this.cranksetMesh.instanceMatrix.needsUpdate = true;
+    this.jerseyBackMesh.instanceMatrix.needsUpdate = true;
+    this.jerseyAtlasOffsetAttr.needsUpdate = true;
     this.wheelRimMesh.instanceMatrix.needsUpdate = true;
     this.wheelSpokeMesh.instanceMatrix.needsUpdate = true;
 

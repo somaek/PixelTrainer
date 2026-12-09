@@ -20,19 +20,19 @@ export interface OverlayHud3DOptions {
 
 const MAX_CANDIDATES = 200;
 const MAX_PLACED_RECTS = 32;
-const MAX_VISIBLE_RIDER_TAGS = 16;
+const MAX_VISIBLE_RIDER_TAGS = 6;
 
-const MAX_TAG_DIST_M = 55;
-const MAX_PLAYER_TAG_DIST_M = 90;
-const FADE_START_DIST_M = 22;
-const FADE_END_DIST_M = 50;
-const MAX_TAG_DIST_HELI_M = 115;
-const MAX_PLAYER_TAG_DIST_HELI_M = 160;
-const HELI_FADE_START_DIST_M = 58;
-const HELI_FADE_END_DIST_M = 112;
-const MIN_FADE_ALPHA = 0.45;
+const MAX_TAG_DIST_M = 38;
+const MAX_PLAYER_TAG_DIST_M = 75;
+const FADE_START_DIST_M = 18;
+const FADE_END_DIST_M = 36;
+const MAX_TAG_DIST_HELI_M = 95;
+const MAX_PLAYER_TAG_DIST_HELI_M = 150;
+const HELI_FADE_START_DIST_M = 52;
+const HELI_FADE_END_DIST_M = 92;
+const MIN_FADE_ALPHA = 0.50;
 const RECT_PAD_PX = 4;
-const NUDGE_UP_PX = 14;
+const NUDGE_UP_PX = 10;
 
 const FONT_PLAYER = 'bold 10px monospace';
 const FONT_RIDER = 'bold 9.5px monospace';
@@ -85,6 +85,7 @@ interface CandidateSlot {
   isLeader: boolean;
   statusKind: number;
   roleTag: string;
+  bibText: string;
 }
 
 interface PlacedRect {
@@ -150,6 +151,32 @@ function resolveRiderStatusKind(rider: RiderState, isPlayerOrMate: boolean): num
 }
 
 /**
+ * Minimal 3D HUD tag eligibility policy: since every rider's team name, surname, and twin UCI
+ * race bibs are printed directly on their 3D jersey back, floating tags stay reserved strictly
+ * for high-signal riders (active player/camera focus, squad teammates, classification jersey
+ * wearers, and riders actively pulling, attacking, sprinting, rotating, or bonking).
+ */
+export function shouldShowMinimalRiderTag(
+  rider: RiderState,
+  selectedRiderId: string | null | undefined,
+  cameraMode: CameraMode3D = 'chase'
+): boolean {
+  const isPlayer = Boolean(rider.isPlayer);
+  const isSelected = Boolean(selectedRiderId && rider.id === selectedRiderId);
+  const isPrimary = isPlayer || isSelected;
+  const isActiveCameraRider = selectedRiderId ? isSelected : isPlayer;
+
+  if (cameraMode === 'first-person' && isActiveCameraRider) {
+    return false;
+  }
+  if (isPrimary) return true;
+  const isTeammate = Boolean(rider.isUserTeam && !isPlayer);
+  if (isTeammate) return true;
+  if (rider.activeJersey) return true;
+  return resolveRiderStatusKind(rider, false) !== STATUS_NONE;
+}
+
+/**
  * Lightweight 2D Canvas HUD overlay stacked directly over the WebGL 3D canvas:
  * projects crisp retro rider name tags, status badges (YOU / PULLING / ATTACK / SPRINT),
  * teammate/leader highlights, and upcoming arch approach callouts with strict AABB overlap culling
@@ -172,6 +199,7 @@ export class OverlayHud3D {
   // Read-mostly text & width caches (avoids per-frame split/measureText overhead)
   private readonly lastNameCache = new Map<string, string>();
   private readonly playerNameCache = new Map<string, string>();
+  private readonly bibTextCache = new Map<number, string>();
   private readonly widthCache = new Map<string, number>();
 
   constructor() {
@@ -189,6 +217,7 @@ export class OverlayHud3D {
         isLeader: false,
         statusKind: STATUS_NONE,
         roleTag: '',
+        bibText: '',
       });
     }
     for (let i = 0; i < MAX_PLACED_RECTS; i++) {
@@ -264,8 +293,17 @@ export class OverlayHud3D {
       const isPrimary = isPlayer || isSelected;
       const isActiveCameraRider = selectedId ? isSelected : isPlayer;
 
-      // In first-person view, suppress the active rider's own tag while keeping rivals & teammates visible
+      // In first-person view, suppress the active rider's own tag while keeping key rivals & teammates visible
       if (isFirstPerson && isActiveCameraRider) continue;
+
+      const isTeammate = Boolean(rider.isUserTeam && !isPlayer);
+      const isLeader = Boolean(rider.activeJersey);
+      const statusKind = resolveRiderStatusKind(rider, isPrimary || isTeammate);
+
+      // Minimal HUD policy: regular pack riders are read straight off their 3D jersey back (team, surname, twin UCI bibs)
+      if (!isPrimary && !isTeammate && !isLeader && statusKind === STATUS_NONE) {
+        continue;
+      }
 
       const dx = anchor.x - camPos.x;
       const dy = anchor.y - camPos.y;
@@ -283,9 +321,6 @@ export class OverlayHud3D {
       if (sx < -60 || sx > w + 60 || sy < 16 || sy > h + 20) continue;
 
       const distM = Math.sqrt(distSq);
-      const isTeammate = Boolean(rider.isUserTeam && !isPlayer);
-      const isLeader = Boolean(rider.activeJersey);
-      const statusKind = resolveRiderStatusKind(rider, isPrimary || isTeammate);
       const isAttacking = statusKind === STATUS_ATTACK || statusKind === STATUS_SPRINT;
 
       let priority = 100;
@@ -323,6 +358,7 @@ export class OverlayHud3D {
       slot.isLeader = isLeader;
       slot.statusKind = statusKind;
       slot.roleTag = isTeammate ? resolveTeammateRoleTag(rider) : '';
+      slot.bibText = this.getBibText(rider.bib);
       this.order[candCount] = candCount;
       candCount++;
     }
@@ -420,23 +456,27 @@ export class OverlayHud3D {
 
       const font = isPrimary ? FONT_PLAYER : FONT_RIDER;
       const nameW = this.measureCached(ctx, font, displayName);
+      const bibPillW = c.bibText
+        ? Math.ceil(Math.max(16, this.measureCached(ctx, FONT_PILL, c.bibText) + 6))
+        : 0;
       const roleW = c.roleTag ? this.measureCached(ctx, FONT_PILL, c.roleTag) + 8 : 0;
       const dotBlockW = jerseyMeta ? 10 : 0;
 
       const cardH = isPrimary ? 16 : 14;
+      const extraPad = (bibPillW > 0 ? bibPillW + 4 : 0) + (roleW > 0 ? roleW + 4 : 0);
       const cardW = Math.ceil(
-        Math.max(isPrimary ? 52 : 36, nameW + dotBlockW + roleW + (roleW > 0 ? 14 : 10))
+        Math.max(isPrimary ? 56 : 42, nameW + dotBlockW + extraPad + 10)
       );
 
       const hasStatus = c.statusKind !== STATUS_NONE;
       const statusH = hasStatus ? 12 : 0;
       const statusGap = hasStatus ? 2 : 0;
-      const pointerH = isPrimary ? 5 : 0;
+      const pointerH = isPrimary ? 4 : 0;
 
       const totalH = cardH + statusH + statusGap + pointerH;
       const baseX = Math.round(c.sx - cardW * 0.5);
-      // Anchor bottom of card (plus pointer tick) right at projected head anchor sy
-      let cardY = Math.round(c.sy - cardH - pointerH);
+      // Anchor tightly just 2px above the rider's actual animated helmet crown
+      let cardY = Math.round(c.sy - cardH - pointerH - 2);
       let boxTopY = cardY - statusH - statusGap;
 
       // Clamp gently inside viewport horizontal margins so tags don't clip off-edge
@@ -451,22 +491,13 @@ export class OverlayHud3D {
       );
 
       if (collides) {
-        if (isPrimary || c.isTeammate) {
-          // Try nudging upward by 14px once for player & teammates
+        if (isPrimary) {
+          // Gently nudge upward once strictly for the active primary rider so rivals never stack into the sky
           const nudgedCardY = cardY - NUDGE_UP_PX;
           const nudgedTopY = boxTopY - NUDGE_UP_PX;
-          const nudgedCollides = this.overlapsAny(
-            clampedX - RECT_PAD_PX,
-            nudgedTopY - RECT_PAD_PX,
-            cardW + RECT_PAD_PX * 2,
-            totalH + RECT_PAD_PX * 2,
-            placedCount
-          );
-          if (!nudgedCollides || isPrimary) {
-            cardY = nudgedCardY;
-            boxTopY = nudgedTopY;
-            collides = false;
-          }
+          cardY = nudgedCardY;
+          boxTopY = nudgedTopY;
+          collides = false;
         }
       }
 
@@ -489,6 +520,7 @@ export class OverlayHud3D {
         cardY,
         cardW,
         cardH,
+        bibPillW,
         roleW,
         dotBlockW
       );
@@ -570,6 +602,7 @@ export class OverlayHud3D {
     }
     this.lastNameCache.clear();
     this.playerNameCache.clear();
+    this.bibTextCache.clear();
     this.widthCache.clear();
     this.ctx = null;
     this.canvas = null;
@@ -599,6 +632,17 @@ export class OverlayHud3D {
     if (cached === undefined) {
       cached = `${this.getLastName(fullName)} (YOU)`;
       this.playerNameCache.set(fullName, cached);
+    }
+    return cached;
+  }
+
+  private getBibText(bib: number): string {
+    const safeBib = Number.isFinite(bib) && bib > 0 ? Math.round(bib) : 0;
+    if (safeBib <= 0) return '';
+    let cached = this.bibTextCache.get(safeBib);
+    if (cached === undefined) {
+      cached = String(safeBib);
+      this.bibTextCache.set(safeBib, cached);
     }
     return cached;
   }
@@ -635,6 +679,7 @@ export class OverlayHud3D {
     y: number,
     cardW: number,
     cardH: number,
+    bibPillW: number,
     roleW: number,
     dotBlockW: number
   ): void {
@@ -683,8 +728,21 @@ export class OverlayHud3D {
     ctx.fillRect(x, y, cardW, cardH);
     ctx.strokeRect(x + 0.5, y + 0.5, cardW - 1, cardH - 1);
 
-    let cursorX = x + 5;
+    let cursorX = x + 4;
     const midY = y + cardH * 0.5 + 0.5;
+
+    // Miniature white UCI paper-bib badge synced with the 3D jersey pocket bibs
+    if (c.bibText && bibPillW > 0) {
+      const pillH = cardH - 4;
+      const pillY = y + 2;
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(cursorX, pillY, bibPillW, pillH);
+      ctx.font = FONT_PILL;
+      ctx.fillStyle = '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.fillText(c.bibText, cursorX + bibPillW * 0.5, midY);
+      cursorX += bibPillW + 4;
+    }
 
     // Optional GC/KOM/Points classification jersey dot
     if (jerseyMeta && dotBlockW > 0) {

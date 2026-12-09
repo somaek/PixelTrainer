@@ -7,8 +7,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
+  BIKE_CRANK_LEN_M,
   BIKE_WHEEL_RADIUS_M,
   buildLoftedProfileGeometry,
+  createAeroCranksetGeometry,
   createAeroRoadBikeAccentGeometry,
   createAeroRoadBikeFrameGeometry,
   createDeepSectionWheelGeometry,
@@ -16,14 +18,23 @@ import {
   createSculptedChestBandGeometry,
   createSculptedForearmGeometry,
   createSculptedHeadAndNeckGeometry,
+  createSculptedJerseyBackPatchGeometry,
   createSculptedLowerLegGeometry,
   createSculptedPelvisGeometry,
+  createSculptedProSockGeometry,
   createSculptedSockAndShoeGeometry,
   createSculptedSunglassesAndStrapGeometry,
   createSculptedThighGeometry,
   createSculptedTorsoGeometry,
   createSculptedUpperArmGeometry,
 } from './cyclistGeometry3d.ts';
+import {
+  JERSEY_ATLAS_CAPACITY,
+  JERSEY_ATLAS_UV_SCALE_U,
+  JERSEY_ATLAS_UV_SCALE_V,
+  JerseyBackAtlas3D,
+  computeAtlasTileUVOffset,
+} from './jerseyBackAtlas3d.ts';
 import { PelotonRenderer3D } from './pelotonRenderer3d.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 import type { CourseRoute, RiderState } from '../types.ts';
@@ -219,7 +230,7 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
       }
     }
   });
-  assert.equal(instancedCount, 16, 'expected 16 InstancedMeshes (including team bikeAccentMesh)');
+  assert.equal(instancedCount, 19, 'expected 19 InstancedMeshes (including cranksetMesh, jerseyBackMesh, and shin-aligned sockMesh)');
 
   // Switching to gamecube preset must keep flatShading: true on sculpted cyclist & bike materials
   renderer.setStylePreset('gamecube', 4);
@@ -263,16 +274,45 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
 
   renderer.update(riders, spline, 'r-0', 1 / 60, false, 'r-0', spline.totalDistanceM, [], null, course);
 
-  // Confirm hidden first-person rider has zeroed matrix on bikeAccentMesh too
+  // Confirm hidden first-person rider has zeroed matrix on bikeAccentMesh, cranksetMesh, and jerseyBackMesh
   const bikeAccent = renderer.root.getObjectByName('peloton-bike-accents') as THREE.InstancedMesh;
+  const cranksets = renderer.root.getObjectByName('peloton-cranksets') as THREE.InstancedMesh;
+  const jerseyBacks = renderer.root.getObjectByName('peloton-jersey-backs') as THREE.InstancedMesh;
+  const socks = renderer.root.getObjectByName('peloton-socks') as THREE.InstancedMesh;
   assert.ok(bikeAccent && bikeAccent.count === 100);
+  assert.ok(cranksets && cranksets.count === 100);
+  assert.ok(jerseyBacks && jerseyBacks.count === 100);
+  assert.ok(socks && socks.count === 200);
   const m0 = new THREE.Matrix4();
   bikeAccent.getMatrixAt(0, m0);
   assert.equal(m0.elements[0], 0, 'hidden first-person rider bikeAccentMesh matrix must be zeroed');
+  cranksets.getMatrixAt(0, m0);
+  assert.equal(m0.elements[0], 0, 'hidden first-person rider cranksetMesh matrix must be zeroed');
+  jerseyBacks.getMatrixAt(0, m0);
+  assert.equal(m0.elements[0], 0, 'hidden first-person rider jerseyBackMesh matrix must be zeroed');
+  socks.getMatrixAt(0, m0);
+  assert.equal(m0.elements[0], 0, 'hidden first-person rider sockMesh matrix must be zeroed');
+
+  const sockGeom = createSculptedProSockGeometry();
+  assertValidFlatGeometry(sockGeom, 'proSock');
+  sockGeom.dispose();
 
   const m1 = new THREE.Matrix4();
   bikeAccent.getMatrixAt(1, m1);
   assert.ok(Number.isFinite(m1.elements[12]) && Math.abs(m1.elements[0]) > 0.1, 'visible rider bikeAccentMesh must be active');
+  cranksets.getMatrixAt(1, m1);
+  assert.ok(Number.isFinite(m1.elements[12]) && m1.determinant() > 0.01, 'visible rider cranksetMesh must be active');
+  jerseyBacks.getMatrixAt(1, m1);
+  assert.ok(Number.isFinite(m1.elements[12]) && m1.determinant() > 0.01, 'visible rider jerseyBackMesh must be active');
+
+  // Verify head anchor hugs tightly right above the crouched helmet (~1.40m..1.78m, NOT sky-floating 2.05m)
+  const anchors = renderer.getHeadAnchors();
+  assert.equal(anchors.count, 100);
+  const a1 = anchors.anchors[1];
+  assert.ok(
+    a1.y >= 1.25 && a1.y <= 1.82,
+    `tight helmet-crown head anchor should sit near 1.45-1.72m above flat road (got y=${a1.y.toFixed(3)})`
+  );
 
   // Also test buildLoftedProfileGeometry directly with custom rings
   const custom = buildLoftedProfileGeometry(
@@ -288,3 +328,79 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
 
   renderer.dispose();
 });
+
+test('createAeroCranksetGeometry spans 180-deg opposed crank length and cleat spindle width cleanly', () => {
+  const crank = createAeroCranksetGeometry(BIKE_CRANK_LEN_M);
+  assertValidFlatGeometry(crank, 'crankset');
+  crank.computeBoundingBox();
+  const bb = crank.boundingBox!;
+  assert.ok(bb.max.y >= BIKE_CRANK_LEN_M && bb.min.y <= -BIKE_CRANK_LEN_M, 'crank arms must reach ±crankLenM along Y');
+  assert.ok(bb.max.x >= 0.115 && bb.min.x <= -0.115, 'crank spindle stubs must reach ±0.115m cleat X');
+  crank.dispose();
+});
+
+test('createSculptedJerseyBackPatchGeometry faces outward (-Z), reads left-to-right, and sits proud of chest band', () => {
+  const patch = createSculptedJerseyBackPatchGeometry();
+  const band = createSculptedChestBandGeometry();
+  assert.equal(patch.index, null, 'jersey back patch must be non-indexed');
+  const pos = patch.getAttribute('position');
+  const norm = patch.getAttribute('normal');
+  const uv = patch.getAttribute('uv');
+  assert.ok(pos && norm && uv && pos.count >= 60);
+
+  let outwardCount = 0;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const nx = norm.getX(i);
+    const nz = norm.getZ(i);
+    const u = uv.getX(i);
+    const v = uv.getY(i);
+
+    assert.ok(u >= -1e-5 && u <= 1 + 1e-5 && v >= -1e-5 && v <= 1 + 1e-5, 'UVs must be in [0, 1]');
+    // Outward normal on back patch must point generally toward -Z (away from torso centerline)
+    if (nz < -0.25 && nx * x + nz * z > 0) {
+      outwardCount++;
+    }
+    // Left-to-right text check from rear view (-Z): u < 0.25 is rider-left (+X), u > 0.75 is rider-right (-X)
+    if (u < 0.05) {
+      assert.ok(x > 0.08, `u=0 edge must be on rider-left (+X, screen-left from rear), got x=${x}`);
+    }
+    if (u > 0.95) {
+      assert.ok(x < -0.08, `u=1 edge must be on rider-right (-X, screen-right from rear), got x=${x}`);
+    }
+  }
+  assert.equal(outwardCount, pos.count, 'every jersey-back patch vertex must have outward posterior normal');
+
+  patch.computeBoundingBox();
+  band.computeBoundingBox();
+  assert.ok(
+    patch.boundingBox!.min.z < band.boundingBox!.min.z - 0.002,
+    'jersey-back patch must sit cleanly proud behind the chest band with zero Z-fighting'
+  );
+
+  patch.dispose();
+  band.dispose();
+});
+
+test('JerseyBackAtlas3D tile offsets stay strictly within [0,1] without overlap and work headlessly', () => {
+  const seen = new Set<string>();
+  for (let slot = 0; slot < JERSEY_ATLAS_CAPACITY; slot++) {
+    const t = computeAtlasTileUVOffset(slot);
+    assert.ok(t.u >= 0 && t.u + JERSEY_ATLAS_UV_SCALE_U <= 1 + 1e-6);
+    assert.ok(t.v >= 0 && t.v + JERSEY_ATLAS_UV_SCALE_V <= 1 + 1e-6);
+    const key = `${t.u.toFixed(6)},${t.v.toFixed(6)}`;
+    assert.equal(seen.has(key), false, `duplicate atlas tile offset at slot ${slot}`);
+    seen.add(key);
+  }
+
+  const atlas = new JerseyBackAtlas3D();
+  const sampleRiders = [
+    { id: 'r1', name: 'Tadej Pogacar', bib: 11, team: 'UAE Team Emirates - XRG' },
+    { id: 'r2', name: 'Jonas Vingegaard', bib: 21, team: 'Team Visma | Lease a Bike' },
+  ] as RiderState[];
+  atlas.syncRoster(sampleRiders);
+  assert.notEqual(atlas.getTileOffset('r1').slotIndex, atlas.getTileOffset('r2').slotIndex);
+  atlas.dispose();
+});
+

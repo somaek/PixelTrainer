@@ -511,7 +511,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
             : teamRole === 'third-leader'
             ? teamSelection.thirdLeaderTarget || 'kom'
             : undefined,
-        bib: idx + 1,
+        bib: 11 + idx,
       });
     }
     return resolved;

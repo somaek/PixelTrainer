@@ -43,6 +43,7 @@ import {
   WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
 } from "./nationalTeams.ts";
 import { appHeavyStorage } from "./appStorage.ts";
+import { assignUciBibNumbers } from "./uciBibs.ts";
 import {
   applySeasonFatigueToRiders,
   selectSeasonAiTeamSquad,
@@ -899,6 +900,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
       });
     }
 
+    assignUciBibNumbers(peloton);
     return randomizeStartingGrid(peloton);
   } else if (makeup === "group-ride") {
     const customIds = Array.isArray(config.groupRideRiderIds)
@@ -976,6 +978,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
       }
     }
 
+    assignUciBibNumbers(peloton);
     return randomizeStartingGrid(peloton);
   } else if (makeup === "world-championships") {
     const defaultSel = buildDefaultWorldChampionshipsTeamSelection(
@@ -1018,6 +1021,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
       peloton.push(opp);
     });
 
+    assignUciBibNumbers(peloton);
     return randomizeStartingGrid(peloton);
   } else {
     const shuffled = [...scoredOpponents];
@@ -1048,6 +1052,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
     peloton.push(opp);
   });
 
+  assignUciBibNumbers(peloton);
   return randomizeStartingGrid(peloton);
 }
 
@@ -2067,6 +2072,7 @@ export function createCustomTeamPeloton(
     applySeasonFatigueToRiders(peloton, selection.seasonContext.fatiguedRiderIds);
   }
 
+  assignUciBibNumbers(peloton);
   return randomizeStartingGrid(peloton);
 }
 
@@ -2502,6 +2508,7 @@ export function createWorldChampionshipsPeloton(
     });
   }
 
+  assignUciBibNumbers(peloton);
   return randomizeStartingGrid(peloton);
 }
 

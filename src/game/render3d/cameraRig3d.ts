@@ -58,13 +58,29 @@ const FAR_DEFAULT = 115000;
 
 // Mode framing constants
 const CHASE_DIST_M = 11.0;
-const CHASE_HEIGHT_M = 4.2;
+const CHASE_DESCENT_PULLIN_M = 3.2;
+const CHASE_HEIGHT_FLAT_M = 3.45;
+const CHASE_HEIGHT_CLIMB_BOOST_M = 1.15;
+const CHASE_HEIGHT_DESCENT_DROP_M = 0.80;
 const CHASE_LOOKAHEAD_M = 28.0;
+const CHASE_CLIMB_MAX_PITCH_DOWN_RAD = 0.225; // ~12.9 deg down at +20% -> climbing road VP near top (~93%)
+const CHASE_DESCENT_MAX_PITCH_UP_RAD = 0.105; // ~6.0 deg up at -20% -> strictly monotonic across -10%..-20%
+const CHASE_MIN_RIDER_NDC_Y = -0.62;          // Keep active rider cleanly above bottom elevation HUD
+const CHASE_MAX_ROAD_VP_NDC_Y = 0.88;         // Keep climbing road vanishing point just inside top edge
 
 const FP_FORWARD_OFFSET_M = 0.58;
 const FP_LOOKAHEAD_M = 30.0;
 const FP_ROLL_SCALE = 0.28;
 const FP_ROLL_MAX_RAD = 0.14;
+const FP_CLIMB_MAX_PITCH_DOWN_RAD = 0.255;    // ~14.6 deg down at +20% -> road VP ~88% up screen
+const FP_DESCENT_MAX_PITCH_UP_RAD = 0.220;    // ~12.6 deg up at -20% -> road VP ~15% from bottom
+const FP_MAX_ROAD_VP_NDC_Y = 0.84;            // Keep steep climbing ramp & lead riders inside top edge
+const FP_MIN_ROAD_VP_NDC_Y = -0.72;           // Keep plunging road & wheels ahead above bottom HUD
+
+// Gradient-driven horizon response constants
+export const HORIZON_MAX_GRADE = 0.20;        // Full response reached at ±20% gradient
+const HORIZON_BOOST_EXPONENT = 0.72;          // Slightly boosted so everyday 6-10% climbs already feel steep
+const HORIZON_GLIDE_RATE = 2.2;               // ~1s smooth cinematic glide (1 - e^-2.2 ≈ 89% at 1.0s)
 
 const REAR_AHEAD_DIST_M = 11.0;
 const REAR_HEIGHT_M = 2.4;
@@ -91,6 +107,18 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /**
+ * Maps a raw road gradient (rise/run, e.g. 0.10 for 10%) onto a symmetric boosted factor in [-1, +1].
+ * Returns 0 on flat roads, boosts everyday 6-10% slopes so climbs feel immediately tangible,
+ * and saturates cleanly at ±1.0 for ±20% gradients.
+ */
+export function computeBoostedHorizonFactor(grade: number): number {
+  const safeGrade = Number.isFinite(grade) ? grade : 0;
+  const normalized = clamp(safeGrade / HORIZON_MAX_GRADE, -1, 1);
+  if (Math.abs(normalized) < 1e-6) return 0;
+  return Math.sign(normalized) * Math.pow(Math.abs(normalized), HORIZON_BOOST_EXPONENT);
+}
+
+/**
  * 5-angle TV broadcast camera controller for the 3D cycling renderer.
  * Supports instant broadcast cuts (zero flying through mountains), universal
  * DEM terrain-clearance clamping, hillside auto-adaptation for side-view,
@@ -108,6 +136,7 @@ export class CameraRig3D {
   private smoothedCamHeightY = 0;
   private smoothedEyeHeightM = 1.36;
   private smoothedRollRad = 0;
+  private smoothedHorizonGrade = 0;
   private smoothedSideOffsetM = SIDE_BASE_LATERAL_M;
   private heliClockSec = 0;
   private appliedFov = -1;
@@ -118,7 +147,7 @@ export class CameraRig3D {
   private readonly smoothedHeading = new THREE.Vector3(0, 0, -1);
   private readonly smoothedLookDir = new THREE.Vector3(0, 0, -1);
   private readonly smoothedSideLookDir = new THREE.Vector3(-1, 0, 0);
-  private readonly smoothedCamPos = new THREE.Vector3(0, CHASE_HEIGHT_M, CHASE_DIST_M);
+  private readonly smoothedCamPos = new THREE.Vector3(0, CHASE_HEIGHT_FLAT_M, CHASE_DIST_M);
   private readonly smoothedLookTarget = new THREE.Vector3(0, 1.1, -CHASE_LOOKAHEAD_M);
 
   private readonly frameA: RoadFrame3D = createRoadFrame3D();
@@ -194,6 +223,7 @@ export class CameraRig3D {
     this.needsCutSnap = true;
     this.smoothedCamHeightY = 0;
     this.smoothedRollRad = 0;
+    this.smoothedHorizonGrade = 0;
     this.smoothedLookDir.set(0, 0, -1);
     this.smoothedSideOffsetM = SIDE_BASE_LATERAL_M;
     this.heliClockSec = 0;
@@ -332,6 +362,33 @@ export class CameraRig3D {
     }
   }
 
+  /**
+   * Computes a lookahead-blended road gradient between `frameFrom` and `frameTo` and updates
+   * `smoothedHorizonGrade` with a ~1-second exponential glide (snapping immediately on cuts).
+   */
+  private updateSmoothedHorizonGrade(
+    frameFrom: RoadFrame3D,
+    frameTo: RoadFrame3D,
+    dt: number,
+    snap: boolean
+  ): number {
+    const localGrade = Number.isFinite(frameFrom.grade) ? frameFrom.grade : 0;
+    const dx = frameTo.position.x - frameFrom.position.x;
+    const dz = frameTo.position.z - frameFrom.position.z;
+    const horizDist = Math.hypot(dx, dz);
+    const chordGrade =
+      horizDist > 1e-3 ? (frameTo.position.y - frameFrom.position.y) / horizDist : localGrade;
+    const blendedGrade = clamp(localGrade * 0.45 + chordGrade * 0.55, -0.32, 0.32);
+
+    if (snap) {
+      this.smoothedHorizonGrade = blendedGrade;
+    } else if (dt > 0) {
+      this.smoothedHorizonGrade +=
+        (blendedGrade - this.smoothedHorizonGrade) * (1 - Math.exp(-HORIZON_GLIDE_RATE * dt));
+    }
+    return this.smoothedHorizonGrade;
+  }
+
   private updateChase(
     camera: THREE.PerspectiveCamera,
     params: CameraRig3DUpdateParams,
@@ -343,8 +400,6 @@ export class CameraRig3D {
     snap: boolean
   ): void {
     const spline = params.spline;
-    const chaseDist = CHASE_DIST_M / zoom;
-    const chaseHeight = CHASE_HEIGHT_M / Math.sqrt(zoom);
     const targetCamLaneM = 0.35 * riderLaneM;
 
     // Zero longitudinal rubber-band lag against riders & pace car
@@ -357,11 +412,25 @@ export class CameraRig3D {
 
     spline.sampleRoadFrame(this.smoothedDistM, this.smoothedLaneM, this.frameA);
     spline.sampleRoadFrame(this.smoothedDistM + CHASE_LOOKAHEAD_M, this.smoothedLaneM * 0.4, this.frameB);
-    spline.sampleRoadFrame(this.smoothedDistM - chaseDist, this.smoothedLaneM * 0.5, this.frameC);
 
+    const smoothGrade = this.updateSmoothedHorizonGrade(this.frameA, this.frameB, dt, snap);
+    const horizonShift = computeBoostedHorizonFactor(smoothGrade);
+    const climbFactor = Math.max(0, horizonShift);
+    const descentFactor = Math.max(0, -horizonShift);
+
+    // Subtle vantage adaptation: slightly taller on climbs, tucked slightly closer/lower on steep descents
+    const chaseDist = (CHASE_DIST_M - CHASE_DESCENT_PULLIN_M * descentFactor) / zoom;
+    const chaseHeight =
+      (CHASE_HEIGHT_FLAT_M +
+        CHASE_HEIGHT_CLIMB_BOOST_M * climbFactor -
+        CHASE_HEIGHT_DESCENT_DROP_M * descentFactor) /
+      Math.sqrt(zoom);
+
+    spline.sampleRoadFrame(this.smoothedDistM - chaseDist, this.smoothedLaneM * 0.5, this.frameC);
     this.smoothRoadHeading(this.frameA, this.frameB, 3.5, dt, snap);
 
-    const minSafeRoadY = this.frameC.position.y + roadElev + 2.2;
+    const safeRoadClearance = 2.2 - 0.95 * descentFactor;
+    const minSafeRoadY = this.frameC.position.y + roadElev + safeRoadClearance;
     const targetCamY = Math.max(this.frameA.position.y + roadElev + chaseHeight, minSafeRoadY);
 
     if (snap) {
@@ -388,17 +457,54 @@ export class CameraRig3D {
       this.smoothedCamHeightY = Math.max(this.smoothedCamHeightY, this.smoothedCamPos.y);
     }
 
-    this.tmpTargetLook.set(
-      this.frameB.position.x,
-      this.frameB.position.y + roadElev + 1.05,
-      this.frameB.position.z
-    );
+    // Horizontal yaw tracks road ahead while vertical pitch drives the gradient-responsive horizon:
+    // 0% -> horizon dead center; climbs -> camera pitches down so road/horizon climbs toward top edge;
+    // descents -> camera pitches up so horizon drops toward bottom edge while keeping rider framed.
+    const yawX = this.frameB.position.x - this.smoothedCamPos.x;
+    const yawZ = this.frameB.position.z - this.smoothedCamPos.z;
+    const yawLen = Math.hypot(yawX, yawZ);
+    const hx = yawLen > 1e-4 ? yawX / yawLen : this.smoothedHeading.x;
+    const hz = yawLen > 1e-4 ? yawZ / yawLen : this.smoothedHeading.z;
 
-    this.tmpVecA.subVectors(this.tmpTargetLook, this.smoothedCamPos);
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(FOV_CHASE * 0.5));
+    const roadSlopeAngle = Math.atan(smoothGrade);
+
+    let targetPitchRad =
+      horizonShift >= 0
+        ? -climbFactor * CHASE_CLIMB_MAX_PITCH_DOWN_RAD
+        : descentFactor * CHASE_DESCENT_MAX_PITCH_UP_RAD;
+
+    // Framing safety guard 1: keep active cyclist torso cleanly visible above bottom elevation HUD
+    const riderBodyY = this.frameA.position.y + roadElev + 1.15;
+    const riderHorizDist = Math.max(
+      2.0,
+      Math.hypot(
+        this.frameA.position.x - this.smoothedCamPos.x,
+        this.frameA.position.z - this.smoothedCamPos.z
+      )
+    );
+    const angleToRider = Math.atan2(riderBodyY - this.smoothedCamPos.y, riderHorizDist);
+    const maxPitchKeepingRiderVisible =
+      angleToRider + Math.atan(-CHASE_MIN_RIDER_NDC_Y * tanHalfFov);
+    if (targetPitchRad > maxPitchKeepingRiderVisible) {
+      targetPitchRad = maxPitchKeepingRiderVisible;
+    }
+
+    // Framing safety guard 2: keep steep climbing road vanishing point cleanly inside top edge
+    const minPitchKeepingClimbVisible =
+      roadSlopeAngle - Math.atan(CHASE_MAX_ROAD_VP_NDC_Y * tanHalfFov);
+    if (targetPitchRad < minPitchKeepingClimbVisible) {
+      targetPitchRad = minPitchKeepingClimbVisible;
+    }
+
+    const cosPitch = Math.cos(targetPitchRad);
+    const sinPitch = Math.sin(targetPitchRad);
+    this.tmpVecA.set(hx * cosPitch, sinPitch, hz * cosPitch);
     if (this.tmpVecA.lengthSq() < 1e-6) {
       this.tmpVecA.copy(this.smoothedHeading);
+    } else {
+      this.tmpVecA.normalize();
     }
-    this.tmpVecA.normalize();
 
     if (snap) {
       this.smoothedLookDir.copy(this.tmpVecA);
@@ -451,6 +557,9 @@ export class CameraRig3D {
     spline.sampleRoadFrame(this.smoothedDistM, this.smoothedLaneM, this.frameA);
     spline.sampleRoadFrame(this.smoothedDistM + FP_LOOKAHEAD_M, this.smoothedLaneM * 0.65, this.frameB);
 
+    const smoothGrade = this.updateSmoothedHorizonGrade(this.frameA, this.frameB, dt, snap);
+    const horizonShift = computeBoostedHorizonFactor(smoothGrade);
+
     // Anchor slightly ahead of handlebars along road tangent so no bike/rider geometry ever clips
     this.tmpTargetCamPos.set(
       this.frameA.position.x + this.frameA.tangent.x * FP_FORWARD_OFFSET_M,
@@ -462,14 +571,42 @@ export class CameraRig3D {
     );
     this.smoothedCamPos.copy(this.tmpTargetCamPos);
 
-    const lookEyeY = clamp(this.smoothedEyeHeightM - 0.14, 1.12, 1.42);
-    this.tmpTargetLook.set(
-      this.frameB.position.x,
-      this.frameB.position.y + roadElev + lookEyeY,
-      this.frameB.position.z
-    );
+    // Horizontal road-tracking yaw + gradient-driven optical pitch:
+    // 0% -> exact midpoint horizon; climbs -> pitch down so ascending road rises toward top edge;
+    // descents -> pitch up so horizon drops toward lower band while road & wheels ahead stay visible.
+    const yawX = this.frameB.position.x - this.smoothedCamPos.x;
+    const yawZ = this.frameB.position.z - this.smoothedCamPos.z;
+    const yawLen = Math.hypot(yawX, yawZ);
+    const fallbackLen = Math.hypot(this.frameA.tangent.x, this.frameA.tangent.z);
+    const hx =
+      yawLen > 1e-4
+        ? yawX / yawLen
+        : fallbackLen > 1e-4
+        ? this.frameA.tangent.x / fallbackLen
+        : 0;
+    const hz =
+      yawLen > 1e-4
+        ? yawZ / yawLen
+        : fallbackLen > 1e-4
+        ? this.frameA.tangent.z / fallbackLen
+        : -1;
 
-    this.tmpVecA.subVectors(this.tmpTargetLook, this.smoothedCamPos);
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(FOV_FIRST_PERSON * 0.5));
+    const roadSlopeAngle = Math.atan(smoothGrade);
+
+    let targetPitchRad =
+      horizonShift >= 0
+        ? -horizonShift * FP_CLIMB_MAX_PITCH_DOWN_RAD
+        : -horizonShift * FP_DESCENT_MAX_PITCH_UP_RAD;
+
+    // Framing safety guard: keep road ahead & pack clearly visible inside top and bottom margins
+    const minPitchClimbGuard = roadSlopeAngle - Math.atan(FP_MAX_ROAD_VP_NDC_Y * tanHalfFov);
+    const maxPitchDescentGuard = roadSlopeAngle + Math.atan(-FP_MIN_ROAD_VP_NDC_Y * tanHalfFov);
+    targetPitchRad = clamp(targetPitchRad, minPitchClimbGuard, maxPitchDescentGuard);
+
+    const cosPitch = Math.cos(targetPitchRad);
+    const sinPitch = Math.sin(targetPitchRad);
+    this.tmpVecA.set(hx * cosPitch, sinPitch, hz * cosPitch);
     if (this.tmpVecA.lengthSq() < 1e-6) {
       this.tmpVecA.set(this.frameA.tangent.x, this.frameA.tangent.y, this.frameA.tangent.z);
     }

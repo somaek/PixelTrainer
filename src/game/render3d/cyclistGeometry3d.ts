@@ -17,6 +17,7 @@ export const BIKE_FRONT_HUB_Z = 0.50;
 export const BIKE_HUB_Y = 0.35;
 export const BIKE_BB_Z = -0.06;
 export const BIKE_BB_Y = 0.28;
+export const BIKE_CRANK_LEN_M = 0.175;
 
 export interface LoftRingSpec {
   /** Axial position along +Y. */
@@ -527,32 +528,50 @@ export function createSculptedLowerLegGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * 8. Crisp White Pro Cycling Sock + Sculpted Aero Cycling Shoe (~32 tris shoe + faceted sock).
- * Anchored at ankle (0, 0, 0) pointing forward (+Z) and extending down to pedal cleat.
- * Tinted by `kitColors.sock` (bright white/pastel in teamKitPalette3d.ts) so vertex-colored
- * white stays crisp white and dark carbon sole/stripe accents stay dark charcoal.
+ * 7b. Sculpted Pro Cycling Sock Shaft (8-sided loft, unit shin axis y = 0 -> 1).
+ * Aligned strictly along the rider's actual `vCalfMid -> vAnkle` shin vector via `writeLimbInstance`
+ * so the sock wraps seamlessly around the lower calf and tapers into the shoe ankle collar with
+ * zero vertical detachment at any pedal angle.
+ */
+export function createSculptedProSockGeometry(): THREE.BufferGeometry {
+  return buildLoftedProfileGeometry(
+    [
+      // Crisp white ribbed top cuff slightly proud of lower calf skin (clean overlap, zero Z-fighting)
+      { y: -0.050, rx: 0.043, rz: 0.046, color: 0xf4f6f9 },
+      { y: 0.005, rx: 0.045, rz: 0.048, color: 0xffffff },
+      // Thin dark pro sock upper accent stripe near top cuff
+      { y: 0.045, rx: 0.045, rz: 0.048, color: 0x2d3748 },
+      { y: 0.145, rx: 0.045, rz: 0.048, color: 0x2d3748 },
+      // Sleek aero sock body tapering naturally toward the Achilles & ankle
+      { y: 0.175, rx: 0.044, rz: 0.047, color: 0xffffff },
+      { y: 0.520, rx: 0.041, rz: 0.044, color: 0xffffff },
+      { y: 0.860, rx: 0.038, rz: 0.042, color: 0xf8fafc },
+      // Rounded ankle dome tucked cleanly inside the shoe's ankle collar
+      { y: 1.030, rx: 0.036, rz: 0.040, color: 0xf2f5f9 },
+      { y: 1.120, rx: 0.026, rz: 0.030, color: 0xe6ebf2 },
+    ],
+    { radialSegments: 8, capBottom: true, capTop: true, bottomCapColor: 0xdce2ea }
+  );
+}
+
+/**
+ * 8. Sculpted Aero Road Cycling Shoe (~32 tris + low ankle collar + carbon sole + cleat).
+ * Anchored at ankle `(0, 0, 0)` pointing forward (`+Z`), pitching smoothly with the pedal stroke
+ * while cradling the shin-aligned `createSculptedProSockGeometry()` at the ankle joint.
  */
 export function createSculptedSockAndShoeGeometry(): THREE.BufferGeometry {
   const parts: GeometryPartInput[] = [];
 
-  // Crisp 8-sided pro aero cycling sock rising from ankle (y = -0.012) to mid-calf (y = 0.165)
-  // with thin dark upper band stripe and subtle calf contour
-  const sock = buildLoftedProfileGeometry(
+  // Low sculpted ankle collar cradling the shin-aligned sock seamlessly at every footPitch angle
+  const ankleCollar = buildLoftedProfileGeometry(
     [
-      { y: -0.012, rx: 0.037, rz: 0.042, color: 0xffffff },
-      { y: 0.048, rx: 0.038, rz: 0.042, color: 0xffffff },
-      { y: 0.112, rx: 0.042, rz: 0.046, oz: -0.002, color: 0xffffff },
-      { y: 0.134, rx: 0.044, rz: 0.047, oz: -0.003, color: 0xffffff },
-      // Thin dark pro sock upper accent stripe
-      { y: 0.138, rx: 0.045, rz: 0.048, oz: -0.003, color: 0x2d3748 },
-      { y: 0.152, rx: 0.045, rz: 0.048, oz: -0.003, color: 0x2d3748 },
-      // Crisp white ribbed top lip
-      { y: 0.155, rx: 0.045, rz: 0.048, oz: -0.003, color: 0xffffff },
-      { y: 0.168, rx: 0.043, rz: 0.046, oz: -0.003, color: 0xf4f6f9 },
+      { y: -0.018, rx: 0.038, rz: 0.044, color: 0xf2f5f8 },
+      { y: 0.012, rx: 0.039, rz: 0.044, color: 0xffffff },
+      { y: 0.024, rx: 0.036, rz: 0.041, color: 0xf4f6f9 },
     ],
     { radialSegments: 8, capBottom: true, capTop: true, topCapColor: 0xdce2ea }
   );
-  parts.push({ geom: sock });
+  parts.push({ geom: ankleCollar });
 
   // Sculpted low-poly aero road shoe (~30 tris): lofted along Z (heel -> midfoot -> sloped toe box)
   // Built along +Y first then rotated +90 deg around X so loft axis points forward (+Z),
@@ -1364,3 +1383,234 @@ export function createDeepSectionWheelGeometry(): THREE.BufferGeometry {
 
   return mergePartGeometries(parts);
 }
+
+/**
+ * 15. Sculpted 180°-Opposed Road Crankset (Left & Right Crank Arms + BB Spindle).
+ * Centered at bottom bracket origin `(0, 0, 0)` so rotating around `+X` by `+effectivePedalPhase`
+ * places the right (`-X`) crank eye at `(y = +L cos θ, z = +L sin θ)` and the left (`+X`) crank eye
+ * at `(y = -L cos θ, z = -L sin θ)`, matching the 2-bone leg IK pedal targets identically.
+ * Uses compact spindle stubs meeting the underside of each shoe cleat without bulky pedals.
+ */
+export function createAeroCranksetGeometry(crankLenM = BIKE_CRANK_LEN_M): THREE.BufferGeometry {
+  const parts: GeometryPartInput[] = [];
+  const carbonArm = 0x1c222d;
+  const carbonCap = 0x2a3342;
+  const alloyAccent = 0x94a3b8;
+  const spindleSteel = 0x64748b;
+
+  // Bottom-bracket through-spindle axle linking both crank arms across the BB shell
+  const bbSpindle = new THREE.CylinderGeometry(0.015, 0.015, 0.140, 8);
+  bbSpindle.rotateZ(Math.PI / 2);
+  parts.push({ geom: bbSpindle, color: spindleSteel });
+
+  // Right (drivetrain, -X) arm points +Y at phase=0; Left (+X) arm points -Y (180 deg opposed)
+  const armSpecs: ReadonlyArray<{ sideX: number; dirY: number }> = [
+    { sideX: -1, dirY: 1 }, // Right crank arm (-X), outside chainring at -0.048m
+    { sideX: 1, dirY: -1 }, // Left crank arm (+X), non-drive side
+  ];
+
+  for (let a = 0; a < armSpecs.length; a++) {
+    const { sideX, dirY } = armSpecs[a];
+    const bbX = sideX * 0.068;
+    const tipX = sideX * 0.096;
+    const stubEndX = sideX * 0.122;
+    const tipY = dirY * crankLenM;
+
+    // Rounded crank-arm BB pivot boss / preload cap
+    const boss = new THREE.CylinderGeometry(0.022, 0.022, 0.016, 8);
+    boss.rotateZ(Math.PI / 2);
+    boss.translate(bbX, 0, 0);
+    parts.push({ geom: boss, color: carbonCap });
+
+    // Subtle machined alloy center cap ring
+    const boltCap = new THREE.CylinderGeometry(0.010, 0.010, 0.018, 6);
+    boltCap.rotateZ(Math.PI / 2);
+    boltCap.translate(bbX + sideX * 0.002, 0, 0);
+    parts.push({ geom: boltCap, color: alloyAccent });
+
+    // Sleek flared aero carbon crank arm tapering from BB boss out to pedal eye
+    parts.push({
+      geom: makeAeroTubeBetween(
+        bbX,
+        dirY * 0.006,
+        0,
+        tipX,
+        tipY,
+        0,
+        0.0085,
+        0.0195,
+        0.0072,
+        0.0135,
+        6
+      ),
+      color: carbonArm,
+    });
+
+    // Subtle metallic outer crank-arm graphic stripe along mid-arm for visual spin read
+    parts.push({
+      geom: makeAeroTubeBetween(
+        bbX + sideX * 0.008 + (tipX - bbX) * 0.22,
+        dirY * (crankLenM * 0.22),
+        0,
+        bbX + sideX * 0.007 + (tipX - bbX) * 0.74,
+        dirY * (crankLenM * 0.74),
+        0,
+        0.0025,
+        0.0075,
+        0.0022,
+        0.0055,
+        4
+      ),
+      color: alloyAccent,
+    });
+
+    // Rounded pedal eye at crank tip
+    const pedalEye = new THREE.CylinderGeometry(0.014, 0.014, 0.015, 6);
+    pedalEye.rotateZ(Math.PI / 2);
+    pedalEye.translate(tipX, tipY, 0);
+    parts.push({ geom: pedalEye, color: carbonCap });
+
+    // Compact pedal spindle stub extending horizontally into the cycling shoe cleat
+    const spindleStub = new THREE.CylinderGeometry(0.0065, 0.0055, Math.abs(stubEndX - tipX), 6);
+    spindleStub.rotateZ(Math.PI / 2);
+    spindleStub.translate((tipX + stubEndX) * 0.5, tipY, 0);
+    parts.push({ geom: spindleStub, color: alloyAccent });
+  }
+
+  return mergePartGeometries(parts);
+}
+
+/**
+ * Helper to linearly interpolate torso cross-section parameters at any unit spine height `y`.
+ */
+function sampleTorsoProfileAtY(y: number): { rx: number; rz: number; oz: number } {
+  const rings = TORSO_PROFILE_RINGS;
+  if (y <= rings[0].y) {
+    return { rx: rings[0].rx, rz: rings[0].rz, oz: rings[0].oz ?? 0 };
+  }
+  const last = rings[rings.length - 1];
+  if (y >= last.y) {
+    return { rx: last.rx, rz: last.rz, oz: last.oz ?? 0 };
+  }
+  for (let i = 0; i < rings.length - 1; i++) {
+    const a = rings[i];
+    const b = rings[i + 1];
+    if (y >= a.y && y <= b.y) {
+      const t = (y - a.y) / Math.max(1e-5, b.y - a.y);
+      return {
+        rx: a.rx + (b.rx - a.rx) * t,
+        rz: a.rz + (b.rz - a.rz) * t,
+        oz: (a.oz ?? 0) + ((b.oz ?? 0) - (a.oz ?? 0)) * t,
+      };
+    }
+  }
+  return { rx: last.rx, rz: last.rz, oz: last.oz ?? 0 };
+}
+
+/**
+ * 16. Sculpted Curved Jersey-Back Graphic Patch (Team Name, Rider Surname & Twin UCI Pocket Bibs).
+ * Hugs the exact posterior arc of `TORSO_PROFILE_RINGS` from lower pockets (`y = 0.175`) up to the
+ * shoulder blades (`y = 0.945`), offset radially outward by `+0.0115m` (cleanly proud of both the
+ * torso and the `+0.007m` chest band with zero Z-fighting).
+ *
+ * UV Convention (viewed from behind looking along `+Z`):
+ *   - `u = 0` = rider-left (`+X`, screen-left), `u = 1` = rider-right (`-X`, screen-right)
+ *   - `v = 0` = lower pockets (`y = 0.175`), `v = 1` = upper shoulders (`y = 0.945`)
+ *   - Outward face normals point toward `-Z` (backward toward chase camera).
+ */
+export function createSculptedJerseyBackPatchGeometry(): THREE.BufferGeometry {
+  const ySamples = [0.175, 0.285, 0.415, 0.540, 0.670, 0.790, 0.885, 0.945];
+  const yMin = ySamples[0];
+  const yMax = ySamples[ySamples.length - 1];
+  const radialOffset = 0.0115;
+  const cols = 6;
+  // Span ~122° across the back centered at theta = PI (-Z posterior centerline)
+  const halfArc = Math.PI * 0.34;
+  const thetaLeft = Math.PI - halfArc; // sin > 0 -> +X (rider-left = screen-left from rear)
+  const thetaRight = Math.PI + halfArc; // sin < 0 -> -X (rider-right = screen-right from rear)
+
+  const rows = ySamples.length;
+  const gridX: Float32Array[] = [];
+  const gridY: Float32Array[] = [];
+  const gridZ: Float32Array[] = [];
+  const gridU: Float32Array[] = [];
+  const gridV: Float32Array[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    const y = ySamples[r];
+    const profile = sampleTorsoProfileAtY(y);
+    const rx = profile.rx + radialOffset;
+    const rz = profile.rz + radialOffset;
+    const oz = profile.oz;
+    const v = (y - yMin) / (yMax - yMin);
+
+    const px = new Float32Array(cols + 1);
+    const py = new Float32Array(cols + 1);
+    const pz = new Float32Array(cols + 1);
+    const pu = new Float32Array(cols + 1);
+    const pv = new Float32Array(cols + 1);
+
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols;
+      const theta = thetaLeft + u * (thetaRight - thetaLeft);
+      px[c] = Math.sin(theta) * rx;
+      py[c] = y;
+      pz[c] = oz + Math.cos(theta) * rz;
+      pu[c] = u;
+      pv[c] = v;
+    }
+
+    gridX.push(px);
+    gridY.push(py);
+    gridZ.push(pz);
+    gridU.push(pu);
+    gridV.push(pv);
+  }
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < cols; c++) {
+      // Quad vertices viewed from behind (-Z): A=BL, B=BR, C=TR, D=TL
+      const ax = gridX[r][c];
+      const ay = gridY[r][c];
+      const az = gridZ[r][c];
+      const au = gridU[r][c];
+      const av = gridV[r][c];
+
+      const bx = gridX[r][c + 1];
+      const by = gridY[r][c + 1];
+      const bz = gridZ[r][c + 1];
+      const bu = gridU[r][c + 1];
+      const bv = gridV[r][c + 1];
+
+      const cx = gridX[r + 1][c + 1];
+      const cy = gridY[r + 1][c + 1];
+      const cz = gridZ[r + 1][c + 1];
+      const cu = gridU[r + 1][c + 1];
+      const cv = gridV[r + 1][c + 1];
+
+      const dx = gridX[r + 1][c];
+      const dy = gridY[r + 1][c];
+      const dz = gridZ[r + 1][c];
+      const du = gridU[r + 1][c];
+      const dv = gridV[r + 1][c];
+
+      // Outward CCW winding when facing the rider's back from -Z: (B-A)x(C-A) points along -Z
+      positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      uvs.push(au, av, bu, bv, cu, cv);
+
+      positions.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
+      uvs.push(au, av, cu, cv, du, dv);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
+}
+

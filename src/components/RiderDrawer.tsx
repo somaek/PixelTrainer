@@ -183,6 +183,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                 <thead className="sticky top-0 z-10">
                   <tr className="bg-[#0B0F1A] text-[#FFD700] border-b-2 border-[#2C3B59] text-left text-xs font-pixel">
                     <th className="p-1.5">POS</th>
+                    <th className="p-1.5">BIB</th>
                     <th className="p-1.5">RIDER & TEAM</th>
                     <th className="p-1.5 text-center">RATING</th>
                     <th className="p-1.5">PHENOTYPE</th>
@@ -220,6 +221,7 @@ export const RiderDrawer: React.FC<RiderDrawerProps> = ({
                         <td className="p-1.5 font-bold text-[#FFD700] tabular-nums">
                           {idx === 0 ? '🥇 1st' : idx === 1 ? '🥈 2nd' : idx === 2 ? '🥉 3rd' : `${idx + 1}th`}
                         </td>
+                        <td className="p-1.5 text-slate-300 font-bold tabular-nums">#{r.bib}</td>
                         <td className="p-1.5">
                           <div className="flex items-center gap-1.5">
                             <span className="text-[13px]">{getCountryFlag(r.nationality || '')}</span>

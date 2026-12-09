@@ -316,6 +316,15 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                     className="w-2 h-2 border border-white/70 shrink-0"
                     style={{ backgroundColor: r.jerseyColor }}
                   />
+                  {r.bib > 0 && (
+                    <span
+                      data-testid={`teammate-bib-${r.id}`}
+                      title={`UCI Race Bib #${r.bib}`}
+                      className="px-1 py-0 bg-slate-100 text-slate-950 font-black text-[9.5px] leading-tight rounded-[2px] shrink-0 tabular-nums"
+                    >
+                      {r.bib}
+                    </span>
+                  )}
                   {r.activeJersey && (
                     <span
                       data-testid={`teammate-jersey-dot-${r.activeJersey}`}

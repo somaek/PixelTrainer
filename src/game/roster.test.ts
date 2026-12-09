@@ -249,7 +249,7 @@ test('createPeloton creates exactly 20 riders with 1 player and 19 unique AI opp
   const player = peloton.find((r) => r.isPlayer);
   assert.ok(player, 'Player rider must exist');
   assert.equal(player.id, 'player');
-  assert.equal(player.bib, 1);
+  assert.equal(player.bib, 11);
   assert.ok(player.name.includes('Pogačar'));
   assert.equal(player.team, 'UAE Team Emirates - XRG');
 
@@ -258,7 +258,10 @@ test('createPeloton creates exactly 20 riders with 1 player and 19 unique AI opp
   assert.equal(aiRiders.length, 19);
 
   const uniqueBibs = new Set(peloton.map((r) => r.bib));
-  assert.equal(uniqueBibs.size, 20, 'All 20 riders must have distinct bib numbers 1..20');
+  assert.equal(uniqueBibs.size, 20, 'All 20 riders must have distinct UCI bib numbers');
+  for (const r of peloton) {
+    assert.ok(r.bib >= 11 && r.bib % 10 !== 0, `Rider ${r.name} must have valid UCI bib (${r.bib})`);
+  }
 
   const uniqueNames = new Set(peloton.map((r) => r.name));
   assert.equal(uniqueNames.size, 20, 'All 20 riders must be unique competitors');
@@ -416,26 +419,26 @@ test('createPeloton selects 10 close-ability rivals and 9 wildcards in competiti
   // Exactly 20 riders
   assert.equal(peloton.length, 20);
 
-  // Bib 1 is the player
+  // Player wears Team 1 leader bib 11
   const player = peloton[0];
-  assert.equal(player.bib, 1);
+  assert.equal(player.bib, 11);
   assert.equal(player.isPlayer, true);
   assert.ok(player.rating && player.rating > 90);
 
-  // Bibs 2-11 are the 10 matched rivals
+  // Slots 1..10 are the 10 matched rivals with valid UCI team-prefix bibs
   const rivals = peloton.slice(1, 11);
   assert.equal(rivals.length, 10);
   for (const rival of rivals) {
     assert.equal(rival.isRival, true, 'Rival must have isRival=true');
-    assert.ok(rival.bib >= 2 && rival.bib <= 11);
+    assert.ok(rival.bib >= 12 && rival.bib % 10 !== 0);
   }
 
-  // Bibs 12-20 are the 9 wildcards
+  // Slots 11..19 are the 9 wildcards with valid UCI team-prefix bibs
   const wildcards = peloton.slice(11, 20);
   assert.equal(wildcards.length, 9);
   for (const wildcard of wildcards) {
     assert.equal(wildcard.isRival, false, 'Wildcard must have isRival=false');
-    assert.ok(wildcard.bib >= 12 && wildcard.bib <= 20);
+    assert.ok(wildcard.bib >= 12 && wildcard.bib % 10 !== 0);
   }
 
   // All 20 riders have unique IDs and distinct names
@@ -463,7 +466,7 @@ test('createConfiguredPeloton: Grand Tour Stage selects top-rated racers for req
 
   assert.equal(peloton.length, 25);
   assert.equal(peloton[0].isPlayer, true);
-  assert.equal(peloton[0].bib, 1);
+  assert.equal(peloton[0].bib, 11);
 
   // In grand-tour mode, opponents are strictly sorted descending by rating
   const opponents = peloton.slice(1);
@@ -687,9 +690,14 @@ test('createConfiguredPeloton: Scales up to 150 riders with unique bibs and no d
 
   assert.equal(peloton.length, 150);
 
-  // Every bib from 1 to 150 is present
+  // All 150 riders have distinct valid UCI team-prefix bibs (never ending in 0)
+  const uniqueBibs = new Set(peloton.map((r) => r.bib));
+  assert.equal(uniqueBibs.size, 150);
   for (let i = 0; i < peloton.length; i++) {
-    assert.equal(peloton[i].bib, i + 1);
+    assert.ok(
+      peloton[i].bib >= 11 && peloton[i].bib % 10 !== 0,
+      `Rider ${i} must have valid UCI bib (got ${peloton[i].bib})`
+    );
   }
 
   // All 150 riders are completely unique

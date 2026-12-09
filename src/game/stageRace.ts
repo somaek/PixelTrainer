@@ -42,6 +42,7 @@ import {
   resolveCanonicalRiderId,
 } from './roster.ts';
 import { PRO_ROSTER } from './rosterData.ts';
+import { assignUciBibNumbers, hasValidUciBibNumbers } from './uciBibs.ts';
 import {
   parseGpx,
   precomputeGpxTrackPoints,
@@ -1007,6 +1008,9 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
   lockedRoster: TourLockedRiderDef[];
   initialStats: Record<string, RiderTourStats>;
 } {
+  if (!hasValidUciBibNumbers(riders)) {
+    assignUciBibNumbers(riders);
+  }
   // Sort deterministically by bib for clean roster presentation
   const byBib = [...riders].sort((a, b) => a.bib - b.bib);
   const lockedRoster: TourLockedRiderDef[] = byBib.map((r) => {
@@ -1297,6 +1301,10 @@ export function instantiateStagePelotonFromRoster(
       recentSpeechTimer: 0,
     };
   });
+
+  if (!hasValidUciBibNumbers(peloton)) {
+    assignUciBibNumbers(peloton);
+  }
 
   return randomizeStartingGrid(peloton);
 }

@@ -7,8 +7,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
-import { CAMERA_MODES_3D, CameraRig3D, type CameraRig3DUpdateParams } from './cameraRig3d.ts';
+import {
+  CAMERA_MODES_3D,
+  CameraRig3D,
+  computeBoostedHorizonFactor,
+  type CameraRig3DUpdateParams,
+} from './cameraRig3d.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
+import type { CourseRoute } from '../types.ts';
 import { ALPINE_ROUTE } from '../track.ts';
 
 function makeParams(spline: CourseSpline3D, distM: number, terrain: Terrain3D | null = null): CameraRig3DUpdateParams {
@@ -122,4 +128,202 @@ test('setLookBack overrides effective view to rear-view with instant broadcast s
   camera.getWorldDirection(lookDir);
   const restoredDot = lookDir.x * frame.tangent.x + lookDir.z * frame.tangent.z;
   assert.ok(restoredDot > 0.7, `restored forward gaze (dot=${restoredDot.toFixed(3)})`);
+});
+
+function makeConstantGradeCourse(grade: number): CourseRoute {
+  return {
+    id: `const-grade-${grade}`,
+    name: `Const Grade ${grade}`,
+    description: 'Synthetic constant grade test route',
+    totalDistanceKm: 2,
+    totalAscentMeters: Math.max(0, 2000 * grade),
+    maxGradient: Math.abs(grade),
+    sectors: [
+      {
+        id: 's1',
+        name: 'Constant Slope',
+        startKm: 0,
+        endKm: 2,
+        description: '',
+        avgGradient: grade,
+        maxGradient: grade,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  };
+}
+
+function measureCameraFraming(camera: THREE.PerspectiveCamera, riderWorldPos: THREE.Vector3, roadGrade: number) {
+  camera.updateMatrixWorld(true);
+  camera.updateProjectionMatrix();
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  const camPitchRad = Math.asin(Math.max(-1, Math.min(1, dir.y)));
+  const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+  const roadSlopeRad = Math.atan(roadGrade);
+
+  // Projected screen NDC Y (-1 = bottom edge, 0 = center, +1 = top edge)
+  const worldHorizonNdcY = -Math.tan(camPitchRad) / tanHalfFov;
+  const roadVpNdcY = Math.tan(roadSlopeRad - camPitchRad) / tanHalfFov;
+
+  const riderNdc = riderWorldPos.clone().project(camera);
+  return { camPitchRad, worldHorizonNdcY, roadVpNdcY, riderNdcY: riderNdc.y };
+}
+
+test('computeBoostedHorizonFactor boosts 6-10% climbs, is symmetric, and saturates at ±20%', () => {
+  assert.equal(computeBoostedHorizonFactor(0), 0);
+  assert.equal(computeBoostedHorizonFactor(0.2), 1);
+  assert.equal(computeBoostedHorizonFactor(-0.2), -1);
+  assert.equal(computeBoostedHorizonFactor(0.35), 1);
+  assert.equal(computeBoostedHorizonFactor(-0.35), -1);
+
+  const f6 = computeBoostedHorizonFactor(0.06);
+  const f10 = computeBoostedHorizonFactor(0.10);
+  // Boosted above strictly linear (0.30 at 6%, 0.50 at 10%)
+  assert.ok(f6 > 0.38 && f6 < 0.50, `6% climb should be noticeably boosted (got ${f6.toFixed(3)})`);
+  assert.ok(f10 > 0.58 && f10 < 0.68, `10% climb should feel steep (got ${f10.toFixed(3)})`);
+  assert.ok(Math.abs(f10 + computeBoostedHorizonFactor(-0.10)) < 1e-6, 'curve must be symmetric');
+});
+
+test('Chase and First-Person horizon moves monotonically across -20%..+20% while keeping rider and road framed', () => {
+  const grades = [-0.20, -0.10, 0, 0.10, 0.20];
+
+  for (const mode of ['chase', 'first-person'] as const) {
+    const worldHorizons: number[] = [];
+    const roadVps: number[] = [];
+
+    for (const g of grades) {
+      const spline = new CourseSpline3D(makeConstantGradeCourse(g));
+      const rig = new CameraRig3D();
+      const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 16000);
+      rig.setMode(mode);
+
+      const distM = 800;
+      rig.update(camera, makeParams(spline, distM));
+
+      const frame = createRoadFrame3D();
+      spline.sampleRoadFrame(distM, 0, frame);
+      const riderTorso = new THREE.Vector3(frame.position.x, frame.position.y + 0.12 + 1.15, frame.position.z);
+
+      const m = measureCameraFraming(camera, riderTorso, g);
+      worldHorizons.push(m.worldHorizonNdcY);
+      roadVps.push(m.roadVpNdcY);
+
+      if (g === 0) {
+        assert.ok(
+          Math.abs(m.worldHorizonNdcY) < 0.02 && Math.abs(m.roadVpNdcY) < 0.02,
+          `${mode} at 0% grade must place horizon at screen middle (got ${m.worldHorizonNdcY.toFixed(3)})`
+        );
+      }
+
+      if (g === 0.20) {
+        assert.ok(
+          m.roadVpNdcY > 0.70 && m.roadVpNdcY < 0.94,
+          `${mode} at +20% climb must raise road horizon near top while staying in frame (got ${m.roadVpNdcY.toFixed(3)})`
+        );
+      }
+
+      if (g === -0.20) {
+        assert.ok(
+          m.roadVpNdcY < -0.45 && m.roadVpNdcY > -0.78,
+          `${mode} at -20% descent must lower road horizon near bottom while keeping road visible (got ${m.roadVpNdcY.toFixed(3)})`
+        );
+        if (mode === 'chase') {
+          assert.ok(
+            m.riderNdcY >= -0.68 && m.riderNdcY <= 0.4,
+            `chase at -20% descent must keep active rider framed above bottom HUD (got riderNdcY=${m.riderNdcY.toFixed(3)})`
+          );
+        }
+      }
+    }
+
+    // Strictly monotonic rise from -20% -> -10% -> 0% -> +10% -> +20%
+    for (let i = 1; i < grades.length; i++) {
+      assert.ok(
+        worldHorizons[i] > worldHorizons[i - 1] + 0.03,
+        `${mode} world horizon must rise monotonically (${grades[i - 1]}->${grades[i]}: ${worldHorizons[i - 1].toFixed(3)} -> ${worldHorizons[i].toFixed(3)})`
+      );
+      assert.ok(
+        roadVps[i] > roadVps[i - 1] + 0.15,
+        `${mode} road vanishing point must rise monotonically (${grades[i - 1]}->${grades[i]}: ${roadVps[i - 1].toFixed(3)} -> ${roadVps[i].toFixed(3)})`
+      );
+    }
+  }
+});
+
+test('Gradient horizon glides smoothly over ~1 second when cresting from climb to descent', () => {
+  // Crest at 1000m: +12% climb from 0..1km, then -12% descent from 1..2km
+  const crestCourse: CourseRoute = {
+    id: 'crest-test',
+    name: 'Crest Test',
+    description: 'Synthetic crest transition route',
+    totalDistanceKm: 2,
+    totalAscentMeters: 120,
+    maxGradient: 0.12,
+    sectors: [
+      {
+        id: 'climb',
+        name: 'Climb',
+        startKm: 0,
+        endKm: 1,
+        description: '',
+        avgGradient: 0.12,
+        maxGradient: 0.12,
+        terrainStyle: 'steady',
+      },
+      {
+        id: 'descent',
+        name: 'Descent',
+        startKm: 1,
+        endKm: 2,
+        description: '',
+        avgGradient: -0.12,
+        maxGradient: -0.12,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  };
+
+  const spline = new CourseSpline3D(crestCourse);
+  const rig = new CameraRig3D();
+  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 16000);
+  rig.setMode('first-person');
+
+  // Establish steady climbing pitch at 920m
+  rig.update(camera, makeParams(spline, 920));
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  const climbPitch = Math.asin(dir.y);
+  assert.ok(climbPitch < -0.10, 'climbing pitch should tilt downward so horizon rises');
+
+  // Ride steadily over the crest from 920m -> 1010m
+  for (let f = 0; f < 60; f++) {
+    rig.update(camera, makeParams(spline, 920 + f * 1.5));
+  }
+  camera.getWorldDirection(dir);
+  const atCrestPitch = Math.asin(dir.y);
+
+  // Immediately after crest (1 frame at 1020m), pitch should glide smoothly rather than snapping
+  rig.update(camera, makeParams(spline, 1020));
+  camera.getWorldDirection(dir);
+  const oneFramePitch = Math.asin(dir.y);
+  assert.ok(
+    Math.abs(oneFramePitch - atCrestPitch) < 0.03,
+    `horizon should glide smoothly rather than snapping over a crest (delta=${Math.abs(oneFramePitch - atCrestPitch).toFixed(4)})`
+  );
+
+  // After ~1.0s (60 frames at 1/60s) on the -12% descent, pitch should settle positively (horizon lowered)
+  let distM = 1020;
+  for (let f = 0; f < 60; f++) {
+    distM += 0.25;
+    rig.update(camera, makeParams(spline, distM));
+  }
+  camera.getWorldDirection(dir);
+  const settledDescentPitch = Math.asin(dir.y);
+  assert.ok(
+    settledDescentPitch > 0.08,
+    `after ~1s on -12% descent, horizon should have glided down smoothly (pitch=${settledDescentPitch.toFixed(3)})`
+  );
 });
