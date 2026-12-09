@@ -33,6 +33,13 @@ export type CompetitionTarget = 'gc' | 'kom' | 'sprint';
 
 export type TourDivision = 'mens' | 'womens';
 
+export const MENS_DEFAULT_TEAM_SIZE = 8;
+export const WOMENS_DEFAULT_TEAM_SIZE = 7;
+
+export function getDefaultTeamSizeForDivision(division: TourDivision = 'mens'): number {
+  return division === 'womens' ? WOMENS_DEFAULT_TEAM_SIZE : MENS_DEFAULT_TEAM_SIZE;
+}
+
 export type StageRaceTeamRole = 'leader' | 'secondary-leader' | 'third-leader' | 'domestique';
 
 export type StageRaceOpponentMode = 'rival-match' | 'grand-tour-top5';
@@ -76,10 +83,10 @@ export interface StageRaceTeamSelection {
   teamName: string;
   countryCode?: string; // ISO-3 country code when representing a National Team (World Championships)
   worldChampPelotonSize?: number; // Chosen total peloton size (8..150) for World Championships
-  riderIds: string[]; // Up to 5 ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
+  riderIds: string[]; // Up to 8 (Men's) or 7 (Women's) ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
   playerRiderId?: string; // Canonical ProRiderDefinition ID of the player's rider (defaults to riderIds[0] if omitted)
   leaderCount?: 1 | 2 | 3; // Defaults to 2 for backwards-compatibility
-  teamCount?: number; // Total teams in race (5 riders per team; defaults to 6 = 30 riders)
+  teamCount?: number; // Total teams in race (8 riders/team Men's, 7 Women's; defaults to 6 teams)
   leaderTarget: CompetitionTarget;
   secondaryLeaderTarget: CompetitionTarget;
   thirdLeaderTarget?: CompetitionTarget;

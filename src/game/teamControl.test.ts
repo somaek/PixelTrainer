@@ -45,24 +45,26 @@ function createMemoryStorage(): StorageLike {
   };
 }
 
-test('getWorldTourTeamSummaries & buildDefaultStageRaceTeamSelection build valid 5-rider squads', () => {
-  const summaries = getWorldTourTeamSummaries(5);
-  assert.ok(summaries.length >= 15);
+test('getWorldTourTeamSummaries & buildDefaultStageRaceTeamSelection build valid 8-rider Men squads', () => {
+  const summaries = getWorldTourTeamSummaries();
+  assert.ok(summaries.length >= 18);
   for (const s of summaries) {
-    assert.ok(s.riderCount >= 5);
-    assert.ok(s.top5AvgRating > 25);
+    assert.ok(s.riderCount >= 8);
+    assert.equal(s.squadSize, 8);
+    assert.ok(s.teamRating > 25);
+    assert.equal(s.top5AvgRating, s.teamRating);
   }
 
   const def = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
-  assert.equal(def.riderIds.length, 5);
-  assert.equal(new Set(def.riderIds).size, 5);
+  assert.equal(def.riderIds.length, 8);
+  assert.equal(new Set(def.riderIds).size, 8);
   assert.equal(def.opponentMode, 'rival-match');
   assert.ok(def.leaderTarget);
   assert.ok(def.secondaryLeaderTarget);
 });
 
 test('createCustomTeamPeloton configures hierarchy, targets, unique IDs, and opponent modes cleanly', () => {
-  const teamSummaries = getWorldTourTeamSummaries(5);
+  const teamSummaries = getWorldTourTeamSummaries();
   const chosenTeam = teamSummaries[0].teamName;
   const teamRiders = PRO_ROSTER.filter((r) => r.team === chosenTeam)
     .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
@@ -70,17 +72,17 @@ test('createCustomTeamPeloton configures hierarchy, targets, unique IDs, and opp
 
   const selection: StageRaceTeamSelection = {
     teamName: chosenTeam,
-    riderIds: teamRiders.slice(0, 5).map((item) => item.pro.id),
+    riderIds: teamRiders.slice(0, 8).map((item) => item.pro.id),
     leaderTarget: 'gc',
     secondaryLeaderTarget: 'kom',
     opponentMode: 'rival-match',
   };
 
   const pelotonMatch = createCustomTeamPeloton(selection);
-  assert.equal(pelotonMatch.length, 30);
+  assert.equal(pelotonMatch.length, 48);
 
   const userSquad = pelotonMatch.filter((r) => r.isUserTeam);
-  assert.equal(userSquad.length, 5);
+  assert.equal(userSquad.length, 8);
   assert.equal(userSquad.filter((r) => r.isPlayer).length, 1);
 
   const slot0 = pelotonMatch.find((r) => r.id === selection.riderIds[0])!;
@@ -95,12 +97,12 @@ test('createCustomTeamPeloton configures hierarchy, targets, unique IDs, and opp
   assert.equal(slot1.teamTarget, 'kom');
   assert.equal(slot2.teamRole, 'domestique');
 
-  // Verify Grand Tour Top 5 mode selects highest-rated opponent squads' top 5 riders
+  // Verify Grand Tour Top 8 mode selects highest-rated opponent squads' top 8 riders
   const pelotonGt = createCustomTeamPeloton({
     ...selection,
     opponentMode: 'grand-tour-top5',
   });
-  assert.equal(pelotonGt.length, 30);
+  assert.equal(pelotonGt.length, 48);
   const oppTeamsGt = new Set(pelotonGt.filter((r) => !r.isUserTeam).map((r) => r.team));
   assert.equal(oppTeamsGt.size, 5);
 
@@ -313,7 +315,7 @@ test('1-3 Leader promotion/demotion, Rival Match mirroring, and Grand Tour roste
   assert.equal(user3.filter((r) => r.teamRole === 'leader').length, 1);
   assert.equal(user3.filter((r) => r.teamRole === 'secondary-leader').length, 1);
   assert.equal(user3.filter((r) => r.teamRole === 'third-leader').length, 1);
-  assert.equal(user3.filter((r) => r.teamRole === 'domestique').length, 2);
+  assert.equal(user3.filter((r) => r.teamRole === 'domestique').length, 5);
 
   // Compete Directly mirrors 3 leaders per rival squad with matching targets
   const rivalTeams = new Set(peloton3.filter((r) => !r.isUserTeam).map((r) => r.team));
@@ -323,7 +325,7 @@ test('1-3 Leader promotion/demotion, Rival Match mirroring, and Grand Tour roste
     assert.equal(sq.filter((r) => r.teamRole === 'leader').length, 1);
     assert.equal(sq.filter((r) => r.teamRole === 'secondary-leader').length, 1);
     assert.equal(sq.filter((r) => r.teamRole === 'third-leader').length, 1);
-    assert.equal(sq.filter((r) => r.teamRole === 'domestique').length, 2);
+    assert.equal(sq.filter((r) => r.teamRole === 'domestique').length, 5);
     assert.equal(sq.find((r) => r.teamRole === 'leader')?.teamTarget, 'gc');
     assert.equal(sq.find((r) => r.teamRole === 'secondary-leader')?.teamTarget, 'sprint');
     assert.equal(sq.find((r) => r.teamRole === 'third-leader')?.teamTarget, 'kom');
@@ -335,7 +337,7 @@ test('1-3 Leader promotion/demotion, Rival Match mirroring, and Grand Tour roste
   assert.equal(demotedFromL2.riderIds[1], threeLeaders.riderIds[2]);
   assert.equal(demotedFromL2.riderIds[2], threeLeaders.riderIds[1]);
 
-  // Demote L2 from 2-leader squad -> leaves 1 leader + 4 domestiques
+  // Demote L2 from 2-leader squad -> leaves 1 leader + 7 domestiques
   const oneLeader = demoteLeaderSlotInSelection(demotedFromL2, 1);
   assert.equal(oneLeader.leaderCount, 1);
 
@@ -347,12 +349,12 @@ test('1-3 Leader promotion/demotion, Rival Match mirroring, and Grand Tour roste
   assert.equal(user1.filter((r) => r.teamRole === 'leader').length, 1);
   assert.equal(user1.filter((r) => r.teamRole === 'secondary-leader').length, 0);
   assert.equal(user1.filter((r) => r.teamRole === 'third-leader').length, 0);
-  assert.equal(user1.filter((r) => r.teamRole === 'domestique').length, 4);
+  assert.equal(user1.filter((r) => r.teamRole === 'domestique').length, 7);
 
   for (const tName of new Set(peloton1.filter((r) => !r.isUserTeam).map((r) => r.team))) {
     const sq = peloton1.filter((r) => r.team === tName);
     assert.equal(sq.filter((r) => r.teamRole === 'leader').length, 1);
-    assert.equal(sq.filter((r) => r.teamRole === 'domestique').length, 4);
+    assert.equal(sq.filter((r) => r.teamRole === 'domestique').length, 7);
   }
 
   // Grand Tour Top 5 fits each AI team's own roster (1-3 leaders) independently of user count

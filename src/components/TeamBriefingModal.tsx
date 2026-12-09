@@ -28,6 +28,7 @@ import {
   clampWorldChampionshipsPelotonSize,
   demoteLeaderSlotInSelection,
   getCountryFlag,
+  getDefaultTeamSizeForDivision,
   getEffectiveLeaderCount,
   getMaxEligibleTeamCount,
   getNationalTeamSummaries,
@@ -252,9 +253,13 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     setHighlightedBannerId(null);
   }, [route.id]);
 
+  const defaultTeamSize = getDefaultTeamSizeForDivision(activeDivision);
   const allTeamSummaries = useMemo(
-    () => (isWorldChamp ? [] : getWorldTourTeamSummaries(isGroupRide ? 1 : 5, activeDivision)),
-    [activeDivision, isGroupRide, isWorldChamp]
+    () =>
+      isWorldChamp
+        ? []
+        : getWorldTourTeamSummaries(isGroupRide ? 1 : defaultTeamSize, activeDivision),
+    [activeDivision, defaultTeamSize, isGroupRide, isWorldChamp]
   );
   const filteredTeamSummaries = useMemo(() => {
     const q = teamQuery.trim().toLowerCase();
@@ -312,7 +317,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
   const maxSquadSize = isWorldChamp
     ? Math.max(1, Math.min(WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY, activeTeamRoster.length))
-    : 5;
+    : defaultTeamSize;
 
   const effectiveWorldChampPelotonSize = clampWorldChampionshipsPelotonSize(
     worldChampPelotonSize ?? teamSelection.worldChampPelotonSize,
@@ -642,18 +647,18 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       return;
     }
 
-    const top5 = roster.slice(0, 5).map((item) => item.pro);
-    const t0 = inferCompetitionTargetFromPhenotype(top5[0]?.phenotype);
-    let t1 = inferCompetitionTargetFromPhenotype(top5[1]?.phenotype);
-    if (t0 === 'gc' && t1 === 'gc' && top5[1]) {
-      const lower = top5[1].phenotype.toLowerCase();
+    const topSquad = roster.slice(0, maxSquadSize).map((item) => item.pro);
+    const t0 = inferCompetitionTargetFromPhenotype(topSquad[0]?.phenotype);
+    let t1 = inferCompetitionTargetFromPhenotype(topSquad[1]?.phenotype);
+    if (t0 === 'gc' && t1 === 'gc' && topSquad[1]) {
+      const lower = topSquad[1].phenotype.toLowerCase();
       if (lower.includes('sprinter') || lower.includes('lead-out') || lower.includes('classics')) {
         t1 = 'sprint';
       } else if (lower.includes('climber') || lower.includes('breakaway')) {
         t1 = 'kom';
       }
     }
-    let t2 = inferCompetitionTargetFromPhenotype(top5[2]?.phenotype);
+    let t2 = inferCompetitionTargetFromPhenotype(topSquad[2]?.phenotype);
     const used = new Set([t0, t1]);
     if (used.has(t2)) {
       t2 = (['kom', 'sprint', 'gc'] as CompetitionTarget[]).find((t) => !used.has(t)) || t2;
@@ -663,7 +668,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       ...teamSelection,
       division: activeDivision,
       teamName,
-      riderIds: top5.map((p) => p.id),
+      riderIds: topSquad.map((p) => p.id),
       leaderCount: effectiveLeaderCount,
       leaderTarget: t0,
       secondaryLeaderTarget: t1,
@@ -760,7 +765,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     ? chosenGroupRiders.length >= 1
     : isWorldChamp
     ? squadSlots.length === maxSquadSize && squadSlots.length >= 1
-    : squadSlots.length === 5;
+    : squadSlots.length === maxSquadSize;
   const twoColumnPickerLayout = mode === 'single-team' || isGroupRide || isWorldChamp;
 
   return (
@@ -928,9 +933,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                               </div>
                               <span
                                 className="font-mono text-xs font-bold text-[#FFD700] tabular-nums shrink-0"
-                                title={`Team Rating (Top 5 Sum): ★${team.top5SumRating.toFixed(1)} · Top 5 Avg: ★${team.top5AvgRating.toFixed(1)}`}
+                                title={`Team Rating (Top ${team.squadSize} Avg): ★${team.teamRating.toFixed(1)}`}
                               >
-                                ★{team.top5SumRating.toFixed(1)}
+                                ★{team.teamRating.toFixed(1)}
                               </span>
                             </button>
                           );
@@ -952,7 +957,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                             ? `2. PICK TEAMMATES (${chosenGroupRiders.length}/${activeTeamRoster.length})`
                             : isWorldChamp
                             ? `2. PICK NATIONAL SQUAD (${squadSlots.length}/${maxSquadSize})`
-                            : `2. PICK 5 RIDERS (${squadSlots.length}/5)`}
+                            : `2. PICK ${maxSquadSize} RIDERS (${squadSlots.length}/${maxSquadSize})`}
                         </span>
                       </div>
                       {!isGroupRide && (
@@ -1302,7 +1307,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="font-pixel text-[11px] text-[#00E5FF] uppercase">
-                        3. FIELD &amp; OPPONENTS ({effectiveTeamCount} TEAMS · {effectiveTeamCount * 5} RIDERS)
+                        3. FIELD &amp; OPPONENTS ({effectiveTeamCount} TEAMS · {effectiveTeamCount * maxSquadSize} RIDERS)
                       </span>
                       <div className="flex items-center gap-1 font-mono text-xs">
                         <button
@@ -1354,7 +1359,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                               : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
                           }`}
                         >
-                          {cnt}T ({cnt * 5})
+                          {cnt}T ({cnt * maxSquadSize})
                         </button>
                       ))}
                     </div>
@@ -1369,7 +1374,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                           },
                           {
                             id: 'grand-tour-top5' as StageRaceOpponentMode,
-                            title: '🏆 Grand Tour Top 5',
+                            title: `🏆 Grand Tour Top ${maxSquadSize}`,
                             desc: `Top ${effectiveTeamCount - 1} rival teams with roster-fit leaders.`,
                           },
                         ]
@@ -1656,7 +1661,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       <span className="font-pixel text-[11px] text-[#FFD700] uppercase">
                         {isWorldChamp
                           ? `ASSIGN RACE JOBS TO ${activeTeamName.toUpperCase()} (${squadSlots.length}/${maxSquadSize} · ${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/${Math.min(3, squadSlots.length)} LEADERS)`
-                          : `ASSIGN STAGE JOBS TO YOUR 5 RIDERS (${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/3 LEADERS)`}
+                          : `ASSIGN STAGE JOBS TO YOUR ${maxSquadSize} RIDERS (${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/3 LEADERS)`}
                       </span>
                       {squadSlots.length >= 2 && (
                         <button
@@ -1697,7 +1702,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     <div className="py-8 text-center font-mono text-[13px] text-slate-400">
                       {isWorldChamp
                         ? `Select ${maxSquadSize} ${maxSquadSize === 1 ? 'rider' : 'riders'} from ${activeTeamName} to assign race jobs.`
-                        : 'Select 5 riders from your chosen team to assign stage jobs.'}
+                        : `Select ${maxSquadSize} riders from your chosen team to assign stage jobs.`}
                     </div>
                   ) : (
                     <div className="space-y-2">

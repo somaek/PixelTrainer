@@ -121,10 +121,11 @@ test('Women roster CSV parity: all 332 CSV riders exist in WOMENS_PRO_ROSTER wit
   }
 });
 
-test('Team Rating (Top 5 Sum) works identically and sorts teams descending for both Mens and Womens divisions', () => {
+test('Team Rating (Top-8 Avg Mens / Top-7 Avg Womens) computes accurately and sorts teams descending', () => {
   for (const division of ['mens', 'womens'] as const) {
+    const squadSize = division === 'womens' ? 7 : 8;
     const roster = getRosterForDivision(division);
-    const summaries = getWorldTourTeamSummaries(5, division);
+    const summaries = getWorldTourTeamSummaries(undefined, division);
     assert.ok(summaries.length >= 18, `Expected at least 18 teams for ${division}`);
 
     for (let i = 0; i < summaries.length; i++) {
@@ -133,25 +134,29 @@ test('Team Rating (Top 5 Sum) works identically and sorts teams descending for b
         .filter((r) => r.team === s.teamName)
         .map((r) => calculateRiderRating(r).rating)
         .sort((a, b) => b - a);
-      const top5 = teamRiders.slice(0, 5);
-      const expectedSum = Math.round(top5.reduce((acc, v) => acc + v, 0) * 10) / 10;
+      const topSquad = teamRiders.slice(0, squadSize);
+      const rawSum = topSquad.reduce((acc, v) => acc + v, 0);
+      const expectedSum = Math.round(rawSum * 10) / 10;
+      const expectedAvg = Math.round((rawSum / topSquad.length) * 10) / 10;
 
-      assert.equal(s.top5SumRating, expectedSum, `Top 5 sum mismatch for ${division} team ${s.teamName}`);
+      assert.equal(s.squadSize, squadSize);
+      assert.equal(s.teamRating, expectedAvg, `Top ${squadSize} avg mismatch for ${division} team ${s.teamName}`);
+      assert.equal(s.topSquadSumRating, expectedSum, `Top ${squadSize} sum mismatch for ${division} team ${s.teamName}`);
+      assert.equal(s.top5AvgRating, expectedAvg);
       assert.equal(s.riderCount, teamRiders.length);
 
       if (i > 0) {
         assert.ok(
-          summaries[i - 1].top5SumRating >= s.top5SumRating,
-          `${division} teams not sorted desc by top5SumRating at index ${i}`
+          summaries[i - 1].teamRating >= s.teamRating,
+          `${division} teams not sorted desc by teamRating at index ${i}`
         );
       }
     }
   }
 
-  // Verify ranked #1 Women's team matches highest top-5 sum
-  const womensSummaries = getWorldTourTeamSummaries(5, 'womens');
-  assert.equal(womensSummaries[0].teamName, 'CANYON//SRAM');
-  assert.ok(womensSummaries[0].top5SumRating > 320);
+  // Verify Women's ranked #1 team has strong top-7 average rating
+  const womensSummaries = getWorldTourTeamSummaries(undefined, 'womens');
+  assert.ok(womensSummaries[0].teamRating > 60);
 });
 
 test('Womens team color palettes cover all 28 CSV teams without clashing on the road', () => {
@@ -219,15 +224,15 @@ test('Womens peloton creation and search operate strictly inside WOMENS_PRO_ROST
 
   const sel = buildDefaultStageRaceTeamSelection(defaultWomensId, 'womens');
   assert.equal(sel.division, 'womens');
-  assert.equal(sel.riderIds.length, 5);
+  assert.equal(sel.riderIds.length, 7);
   const customPeloton = createCustomTeamPeloton(sel, 'womens');
-  assert.equal(customPeloton.length, 30);
+  assert.equal(customPeloton.length, 42);
   const distinctTeams = new Set(customPeloton.map((r) => r.team));
   assert.equal(distinctTeams.size, 6);
   assert.equal(customPeloton.filter((r) => r.isPlayer).length, 1);
   assert.ok(
     customPeloton.every((r) => r.id.startsWith('wpro-')),
-    'Custom team peloton preserves wpro- IDs for all 30 riders'
+    'Custom team peloton preserves wpro- IDs for all 42 riders'
   );
   assert.ok(
     customPeloton.every((r) => womensRosterKeys.has(`${r.name}::${r.team}`)),

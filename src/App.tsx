@@ -303,6 +303,7 @@ import {
   findProRiderById,
   getCountryFlag,
   getDefaultPlayerRiderId,
+  getDefaultTeamSizeForDivision,
   getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
   inferDivisionFromRiderId,
@@ -479,6 +480,7 @@ function loadSavedTeamSelectionForDivision(
 ): StageRaceTeamSelection {
   const roster = getRosterForDivision(division);
   const rosterIds = new Set(roster.map((r) => r.id));
+  const expectedSquadSize = getDefaultTeamSizeForDivision(division);
   try {
     const savedTeam = localStorage.getItem(STAGE_TEAM_KEYS[division]);
     if (savedTeam) {
@@ -487,7 +489,7 @@ function loadSavedTeamSelectionForDivision(
         parsed &&
         parsed.teamName &&
         Array.isArray(parsed.riderIds) &&
-        parsed.riderIds.length === 5 &&
+        parsed.riderIds.length === expectedSquadSize &&
         parsed.riderIds.every((id) => rosterIds.has(id))
       ) {
         return {
@@ -3430,7 +3432,9 @@ export default function App() {
         setActiveRoute(route);
         setActiveRouteState(route);
         setCompetitorMakeup('team');
-        setPelotonSize(SEASON_TEAM_COUNT * 5);
+        setPelotonSize(
+          SEASON_TEAM_COUNT * getDefaultTeamSizeForDivision(activeSeason.division)
+        );
         setBriefingContext({
           mode: 'single-team',
           route,
@@ -7894,7 +7898,9 @@ export default function App() {
                   kind: 'single-team',
                   playerRiderId: resolvedPlayerId,
                   route: ctx.route,
-                  pelotonSize: clampTeamRaceCount(withDiv.teamCount, tourDivision) * 5,
+                  pelotonSize:
+                    clampTeamRaceCount(withDiv.teamCount, tourDivision) *
+                    getDefaultTeamSizeForDivision(tourDivision),
                   difficulty: ctx.difficulty,
                   division: tourDivision,
                   customTeamSelection: withDiv,

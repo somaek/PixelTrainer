@@ -20,6 +20,7 @@ import {
   createCustomTeamPeloton,
   demoteLeaderSlotInSelection,
   getCountryFlag,
+  getDefaultTeamSizeForDivision,
   getEffectiveLeaderCount,
   getMaxEligibleTeamCount,
   getResolvedPlayerRiderIdInSelection,
@@ -69,10 +70,11 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
 }) => {
   const [teamQuery, setTeamQuery] = useState<string>('');
 
+  const squadSize = getDefaultTeamSizeForDivision(tourDivision);
   const divisionRoster = useMemo(() => getRosterForDivision(tourDivision), [tourDivision]);
   const allTeamSummaries = useMemo(
-    () => getWorldTourTeamSummaries(5, tourDivision),
-    [tourDivision]
+    () => getWorldTourTeamSummaries(squadSize, tourDivision),
+    [squadSize, tourDivision]
   );
   const filteredTeamSummaries = useMemo(() => {
     const q = teamQuery.trim().toLowerCase();
@@ -102,7 +104,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
   }, [teamSelection.riderIds, activeTeamRoster]);
 
   const opponentPreviewSquads = useMemo(() => {
-    if (selectedSquadRiders.length < 5) return [];
+    if (selectedSquadRiders.length < squadSize) return [];
     const peloton = createCustomTeamPeloton(teamSelection, tourDivision);
     const byTeam = new Map<
       string,
@@ -148,7 +150,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
   const effectiveLeaderCount = getEffectiveLeaderCount(teamSelection);
   const maxTeamCount = Math.max(2, getMaxEligibleTeamCount(tourDivision));
   const effectiveTeamCount = clampTeamRaceCount(teamSelection.teamCount, tourDivision);
-  const isTeamComplete = selectedSquadRiders.length === 5;
+  const isTeamComplete = selectedSquadRiders.length === squadSize;
 
   const handleSelectTeam = (teamName: string) => {
     soundManager.playClick();
@@ -156,18 +158,18 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
       .filter((r) => r.team === teamName)
       .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
       .sort((a, b) => b.rating - a.rating);
-    const top5 = roster.slice(0, 5).map((item) => item.pro);
-    const t0 = inferCompetitionTargetFromPhenotype(top5[0]?.phenotype);
-    let t1 = inferCompetitionTargetFromPhenotype(top5[1]?.phenotype);
-    if (t0 === 'gc' && t1 === 'gc' && top5[1]) {
-      const lower = top5[1].phenotype.toLowerCase();
+    const topSquad = roster.slice(0, squadSize).map((item) => item.pro);
+    const t0 = inferCompetitionTargetFromPhenotype(topSquad[0]?.phenotype);
+    let t1 = inferCompetitionTargetFromPhenotype(topSquad[1]?.phenotype);
+    if (t0 === 'gc' && t1 === 'gc' && topSquad[1]) {
+      const lower = topSquad[1].phenotype.toLowerCase();
       if (lower.includes('sprinter') || lower.includes('lead-out') || lower.includes('classics')) {
         t1 = 'sprint';
       } else if (lower.includes('climber') || lower.includes('breakaway')) {
         t1 = 'kom';
       }
     }
-    let t2 = inferCompetitionTargetFromPhenotype(top5[2]?.phenotype);
+    let t2 = inferCompetitionTargetFromPhenotype(topSquad[2]?.phenotype);
     const used = new Set([t0, t1]);
     if (used.has(t2)) {
       t2 = (['kom', 'sprint', 'gc'] as CompetitionTarget[]).find((t) => !used.has(t)) || t2;
@@ -176,7 +178,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
       ...teamSelection,
       division: tourDivision,
       teamName,
-      riderIds: top5.map((p) => p.id),
+      riderIds: topSquad.map((p) => p.id),
       leaderCount: effectiveLeaderCount,
       leaderTarget: t0,
       secondaryLeaderTarget: t1,
@@ -193,18 +195,18 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
       onChangeTeamSelection({ ...teamSelection, riderIds: current });
       return;
     }
-    if (current.length < 5) {
+    if (current.length < squadSize) {
       current.push(riderId);
     } else {
-      current[4] = riderId;
+      current[squadSize - 1] = riderId;
     }
     onChangeTeamSelection({ ...teamSelection, riderIds: current });
   };
 
-  const handleAutoBestFive = () => {
+  const handleAutoBestSquad = () => {
     soundManager.playClick();
-    const top5Ids = activeTeamRoster.slice(0, 5).map((item) => item.pro.id);
-    onChangeTeamSelection({ ...teamSelection, riderIds: top5Ids });
+    const topIds = activeTeamRoster.slice(0, squadSize).map((item) => item.pro.id);
+    onChangeTeamSelection({ ...teamSelection, riderIds: topIds });
   };
 
   const handlePromoteSlot = (fromIdx: number, toIdx: 0 | 1 | 2) => {
@@ -271,7 +273,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                 <span className="font-pixel text-[11px] text-[#FFD700] uppercase">
                   1. CHOOSE {tourDivision === 'womens' ? "WOMEN'S" : "MEN'S"} SQUAD ({allTeamSummaries.length})
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">Top 5 Sum</span>
+                <span className="font-mono text-[11px] text-slate-400">Top {squadSize} Avg</span>
               </div>
               <input
                 type="text"
@@ -310,10 +312,10 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                       </div>
                       <div
                         className="text-right shrink-0 font-mono tabular-nums"
-                        title={`Team Rating (Top 5 Sum): ★${team.top5SumRating.toFixed(1)} · Top 5 Avg: ★${team.top5AvgRating.toFixed(1)}`}
+                        title={`Team Rating (Top ${team.squadSize} Avg): ★${team.teamRating.toFixed(1)}`}
                       >
                         <div className="text-[13px] font-bold text-[#FFD700]">
-                          ★{team.top5SumRating.toFixed(1)}
+                          ★{team.teamRating.toFixed(1)}
                         </div>
                         <div className="text-[11px] text-slate-400">
                           {team.riderCount} riders
@@ -334,15 +336,15 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                     style={{ backgroundColor: activeTeamPalette.jersey }}
                   />
                   <span className="font-pixel text-[11px] text-[#FFD700] uppercase truncate">
-                    2. SELECT 5 RIDERS · {teamSelection.teamName} ({selectedSquadRiders.length}/5)
+                    2. SELECT {squadSize} RIDERS · {teamSelection.teamName} ({selectedSquadRiders.length}/{squadSize})
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={handleAutoBestFive}
+                  onClick={handleAutoBestSquad}
                   className="pixel-btn text-[11px] py-1 px-2 bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
                 >
-                  ★ Auto Best 5
+                  ★ Auto Best {squadSize}
                 </button>
               </div>
 
@@ -459,7 +461,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
 
                 {selectedSquadRiders.length === 0 ? (
                   <div className="text-[13px] font-mono text-slate-400 py-3 text-center">
-                    Pick 5 riders from the team roster to assign 1–3 Leaders &amp; Domestique roles.
+                    Pick {squadSize} riders from the team roster to assign 1–3 Leaders &amp; Domestique roles.
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -637,14 +639,14 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                     4. FIELD SIZE &amp; OPPONENTS ({effectiveTeamCount - 1} RIVAL SQUADS)
                   </span>
                   <span className="font-mono text-xs font-bold text-[#00E5FF] tabular-nums">
-                    {effectiveTeamCount} × 5 = {effectiveTeamCount * 5} Riders
+                    {effectiveTeamCount} × {squadSize} = {effectiveTeamCount * squadSize} Riders
                   </span>
                 </div>
 
                 <div className="p-2 bg-[#1A2234] border border-[#2C3B59] space-y-1.5 font-mono">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-200">
-                      Teams in Stage Race (5 riders/team):
+                      Teams in Stage Race ({squadSize} riders/team):
                     </span>
                     <div className="flex items-center gap-1">
                       <button
@@ -709,7 +711,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                             : 'bg-[#0B0F1A] hover:bg-[#243049] text-slate-300 border-[#2C3B59]'
                         }`}
                       >
-                        {cnt} Teams ({cnt * 5})
+                        {cnt} Teams ({cnt * squadSize})
                       </button>
                     ))}
                   </div>
@@ -725,8 +727,8 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                       },
                       {
                         id: 'grand-tour-top5' as StageRaceOpponentMode,
-                        title: '🏆 Grand Tour Top 5',
-                        desc: `Top ${effectiveTeamCount - 1} rival teams field their strongest 5 riders with 1–3 leaders fitting each roster.`,
+                        title: `🏆 Grand Tour Top ${squadSize}`,
+                        desc: `Top ${effectiveTeamCount - 1} rival teams field their strongest ${squadSize} riders with 1–3 leaders fitting each roster.`,
                       },
                     ]
                   ).map((mode) => {
@@ -859,7 +861,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
               <span>📋</span>
               <span>
                 {!isTeamComplete
-                  ? `SELECT 5 RIDERS (${selectedSquadRiders.length}/5)`
+                  ? `SELECT ${squadSize} RIDERS (${selectedSquadRiders.length}/${squadSize})`
                   : 'NEXT: TEAM TACTICS →'}
               </span>
             </button>

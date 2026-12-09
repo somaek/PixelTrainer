@@ -95,7 +95,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   const teamTitle = orderedSquad[0]?.team || 'WorldTour Squad';
   const isGroupRide = orderedSquad.some((r) => r.raceMode === 'group-ride');
 
-  const useFourColumns = isGroupRide && orderedSquad.length > 6;
+  const useFourColumns = orderedSquad.length > 6;
   const useThreeColumns = !useFourColumns && orderedSquad.length >= 3;
   const widthClass = useFourColumns
     ? 'w-[375px] sm:w-[640px] lg:w-[700px]'

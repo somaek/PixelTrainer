@@ -18,6 +18,7 @@ import {
   createCustomTeamPeloton,
   demoteLeaderSlotInSelection,
   getCountryFlag,
+  getDefaultTeamSizeForDivision,
   getEffectiveLeaderCount,
   getResolvedPlayerRiderIdInSelection,
   getRosterForDivision,
@@ -36,8 +37,8 @@ import {
   getFatigueVisualBand,
   getRiderSeasonFatigueState,
   getSeasonEventTier,
+  getSeasonPelotonSize,
   SEASON_CALENDAR_SEQUENCE,
-  SEASON_PELOTON_SIZE,
   SEASON_SKIP_5_STAGE_RECOVERY,
   SEASON_SKIP_CLASSIC_RECOVERY,
   SEASON_STAGE_OVERNIGHT_RECOVERY,
@@ -86,6 +87,8 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
   onNextToTactics,
 }) => {
   const division = seasonSave?.division || 'mens';
+  const squadSize = getDefaultTeamSizeForDivision(division);
+  const seasonPelotonSize = getSeasonPelotonSize(division);
   const userTeamName = seasonSave?.userTeamName || teamSelection.teamName;
   const opponentMode =
     event?.slotType === 'monument' || event?.slotType === 'grand-tour'
@@ -182,14 +185,14 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
       return;
     }
 
-    if (currentIds.length < 5) {
+    if (currentIds.length < squadSize) {
       onChangeTeamSelection({
         ...normalizedSelection,
         riderIds: [...currentIds, proId],
       });
     } else {
-      // Replace the last slot (slot 4)
-      const nextIds = [...currentIds.slice(0, 4), proId];
+      // Replace the last slot
+      const nextIds = [...currentIds.slice(0, squadSize - 1), proId];
       onChangeTeamSelection({
         ...normalizedSelection,
         riderIds: nextIds,
@@ -197,7 +200,7 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
     }
   };
 
-  const handleAutoPickFreshest5 = () => {
+  const handleAutoPickFreshest = () => {
     soundManager.playClick();
     // Prioritize riders with the lowest fatigue band and highest effective rating
     const sortedByFreshness = [...teamRoster].sort((a, b) => {
@@ -209,9 +212,13 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
       return b.rating - a.rating;
     });
     const candidatePool = sortedByFreshness
-      .slice(0, Math.max(5, teamRoster.filter((r) => r.fatigue <= 25).length))
+      .slice(0, Math.max(squadSize, teamRoster.filter((r) => r.fatigue <= 25).length))
       .map((r) => ({ pro: r.pro, rating: r.rating - r.fatigue * 0.15 }));
-    const picked = selectGrandTourTop5WithSprinter(candidatePool).slice(0, 5);
+    const picked = selectGrandTourTop5WithSprinter(
+      candidatePool,
+      undefined,
+      squadSize
+    ).slice(0, squadSize);
     const nextIds = picked.map((p) => p.pro.id);
     const l1 = picked[0]?.pro;
     const l2 = picked[1]?.pro;
@@ -305,7 +312,7 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
         <div className="px-4 py-3 bg-[#1A2234] border-b-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="font-pixel text-[10px] text-[#00E5FF] uppercase">
-              ★ SEASON EVENT #{event.eventIndex + 1} OF 9 · {seq?.shortBadge} · SELECT 5-RIDER SQUAD ★
+              ★ SEASON EVENT #{event.eventIndex + 1} OF 9 · {seq?.shortBadge} · SELECT {squadSize}-RIDER SQUAD ★
             </div>
             <h2 className="font-pixel text-base sm:text-lg text-[#FFD700] mt-0.5">
               {event.title.toUpperCase()}
@@ -317,7 +324,7 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
             <div className="bg-[#121824] border border-[#2C3B59] px-2.5 py-1 flex items-center gap-1.5">
               <span className="text-slate-400">FIELD:</span>
               <span className="text-white font-bold">
-                {SEASON_TEAM_COUNT} TEAMS ({SEASON_PELOTON_SIZE} RIDERS)
+                {SEASON_TEAM_COUNT} TEAMS ({seasonPelotonSize} RIDERS)
               </span>
               <span className="text-slate-600">·</span>
               <span
@@ -361,7 +368,7 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
                 </div>
               ) : (
                 <div className="text-emerald-300 font-semibold">
-                  ✅ All 5 selected riders are in the FRESH zone (0–15 Fatigue).
+                  ✅ All {squadSize} selected riders are in the FRESH zone (0–15 Fatigue).
                 </div>
               )}
               <div className="text-[11px] text-slate-300">
@@ -372,15 +379,15 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
             <button
               type="button"
               data-testid="season-autopick-fresh-btn"
-              onClick={handleAutoPickFreshest5}
+              onClick={handleAutoPickFreshest}
               className="px-3 py-1.5 bg-[#121824] hover:bg-[#243049] border-2 border-[#00E5FF] text-[#00E5FF] hover:text-white font-pixel text-[10px] cursor-pointer"
             >
-              🔄 AUTO-PICK 5 FRESHEST RIDERS
+              🔄 AUTO-PICK {squadSize} FRESHEST RIDERS
             </button>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Left Column: Selected 5-Rider Active Squad & Roles */}
+            {/* Left Column: Selected Active Squad & Roles */}
             <div className="lg:col-span-6 bg-[#1A2234] border-2 border-[#FFD700]/80 p-3 flex flex-col">
               <div className="flex items-center justify-between border-b border-[#2C3B59] pb-2 mb-2.5">
                 <div className="flex items-center gap-2">
@@ -389,7 +396,7 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
                     style={{ backgroundColor: palette.jersey }}
                   />
                   <span className="font-pixel text-xs text-[#FFD700]">
-                    ACTIVE 5-RIDER SQUAD ({selectedSquadRows.length}/5)
+                    ACTIVE {squadSize}-RIDER SQUAD ({selectedSquadRows.length}/{squadSize})
                   </span>
                 </div>
                 <span className="text-[11px] text-slate-400">
@@ -703,7 +710,7 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
           <button
             type="button"
             data-testid="season-squad-next-tactics-btn"
-            disabled={normalizedSelection.riderIds.length < 5}
+            disabled={normalizedSelection.riderIds.length < squadSize}
             onClick={() => {
               soundManager.playClick();
               onNextToTactics(normalizedSelection);

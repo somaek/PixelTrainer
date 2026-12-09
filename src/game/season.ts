@@ -6,6 +6,8 @@
 import {
   CourseRoute,
   DifficultyLevel,
+  getDefaultTeamSizeForDivision,
+  MENS_DEFAULT_TEAM_SIZE,
   RaceFinisher,
   RiderState,
   SeasonAiLeaderTag,
@@ -62,7 +64,11 @@ import type { SavedSingleRideData } from './savedEvents.ts';
 export const SEASON_SLOT_COUNT = 3;
 export const SEASON_SLOTS_STORAGE_KEY = 'velopixel_season_slots_v1';
 export const SEASON_TEAM_COUNT = 18;
-export const SEASON_PELOTON_SIZE = SEASON_TEAM_COUNT * 5; // 90 riders (18 teams x 5 riders)
+export const SEASON_PELOTON_SIZE = SEASON_TEAM_COUNT * MENS_DEFAULT_TEAM_SIZE; // 144 riders (Men's 18 x 8)
+
+export function getSeasonPelotonSize(division: TourDivision = 'mens'): number {
+  return SEASON_TEAM_COUNT * getDefaultTeamSizeForDivision(division);
+}
 
 export const SEASON_MIN_FATIGUE = 0;
 export const SEASON_MAX_FATIGUE = 100;
@@ -607,7 +613,10 @@ export function createNewSeasonSaveData(params: {
 }): SeasonSaveData {
   const { slotIndex, division, userTeamName, difficulty, calendar } = params;
   const roster = getRosterForDivision(division);
-  const teamSummaries = getWorldTourTeamSummaries(5, division);
+  const teamSummaries = getWorldTourTeamSummaries(
+    getDefaultTeamSizeForDivision(division),
+    division
+  );
 
   const teamStandings: Record<string, SeasonTeamStanding> = {};
   for (const summary of teamSummaries) {
@@ -1676,6 +1685,7 @@ export function selectSeasonAiTeamSquad(params: {
     aiRoleProfilesByRiderId,
     division = 'mens',
   } = params;
+  const squadSize = getDefaultTeamSizeForDivision(division);
 
   const currentEvent = calendar[currentEventIndex] || calendar[0];
   const roleProfiles =
@@ -1738,9 +1748,9 @@ export function selectSeasonAiTeamSquad(params: {
     }
   }
 
-  // Fallback: if resting stars leaves fewer than 5 eligible riders on the team,
-  // pull back the rested riders with the lowest projectedArrivalFatigue until the team has 5 riders.
-  if (eligible.length < 5 && rested.length > 0) {
+  // Fallback: if resting stars leaves fewer than squadSize eligible riders on the team,
+  // pull back the rested riders with the lowest projectedArrivalFatigue until the team has squadSize riders.
+  if (eligible.length < squadSize && rested.length > 0) {
     rested.sort((a, b) => {
       if (
         Math.abs(a.gate.projectedArrivalFatigue - b.gate.projectedArrivalFatigue) >
@@ -1751,7 +1761,7 @@ export function selectSeasonAiTeamSquad(params: {
       return b.selectionScore - a.selectionScore;
     });
 
-    const needed = Math.min(5 - eligible.length, rested.length);
+    const needed = Math.min(squadSize - eligible.length, rested.length);
     const pulledBack = rested.splice(0, needed);
     for (const p of pulledBack) {
       p.pulledBackByFallback = true;
@@ -1770,7 +1780,7 @@ export function selectSeasonAiTeamSquad(params: {
     return b.rating - a.rating;
   });
 
-  const selectedRiders = eligible.slice(0, 5);
+  const selectedRiders = eligible.slice(0, squadSize);
   return {
     selectedRiders,
     restedRiders: rested,
@@ -1810,6 +1820,7 @@ export function buildDefaultSeasonEventSquadSelection(
   eventIndex: number = seasonSave.currentEventIndex
 ): StageRaceTeamSelection {
   const division = seasonSave.division;
+  const squadSize = getDefaultTeamSizeForDivision(division);
   const userTeamName = seasonSave.userTeamName;
   const event = seasonSave.calendar[eventIndex] || seasonSave.calendar[0];
   const opponentMode: StageRaceOpponentMode =
@@ -1818,11 +1829,11 @@ export function buildDefaultSeasonEventSquadSelection(
       : 'rival-match';
   const seasonContext = buildSeasonSelectionContext(seasonSave, eventIndex);
 
-  // If the user already selected a 5-rider squad for this team earlier in the season, reuse their squad order as a starting point
+  // If the user already selected a squad of the active division size earlier in the season, reuse their squad order as a starting point
   if (
     seasonSave.lastSquadSelection &&
     seasonSave.lastSquadSelection.teamName === userTeamName &&
-    seasonSave.lastSquadSelection.riderIds.length === 5
+    seasonSave.lastSquadSelection.riderIds.length === squadSize
   ) {
     return {
       ...seasonSave.lastSquadSelection,
@@ -1840,16 +1851,20 @@ export function buildDefaultSeasonEventSquadSelection(
     .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
     .sort((a, b) => b.rating - a.rating);
 
-  // Prefer fresh/low-fatigue riders (<35 fatigue) when auto-suggesting the initial 5-rider squad
+  // Prefer fresh/low-fatigue riders (<35 fatigue) when auto-suggesting the initial squad
   const freshPool = teamRiders.filter(
     (item) =>
       getRiderSeasonFatigueState(item.pro.id, seasonSave.fatiguedRiderIds).fatigue < 35
   );
-  const candidatePool = freshPool.length >= 5 ? freshPool : teamRiders;
-  const chosen5 = selectGrandTourTop5WithSprinter(candidatePool).map((item) => item.pro);
+  const candidatePool = freshPool.length >= squadSize ? freshPool : teamRiders;
+  const chosen = selectGrandTourTop5WithSprinter(
+    candidatePool,
+    undefined,
+    squadSize
+  ).map((item) => item.pro);
 
-  const slot0 = chosen5[0];
-  const slot1 = chosen5[1];
+  const slot0 = chosen[0];
+  const slot1 = chosen[1];
   const leaderTarget = inferCompetitionTargetFromPhenotype(slot0?.phenotype);
   let secondaryLeaderTarget = inferCompetitionTargetFromPhenotype(slot1?.phenotype);
   if (leaderTarget === 'gc' && secondaryLeaderTarget === 'gc') {
@@ -1863,8 +1878,8 @@ export function buildDefaultSeasonEventSquadSelection(
   return {
     division,
     teamName: userTeamName,
-    riderIds: chosen5.map((r) => r.id),
-    playerRiderId: chosen5[0]?.id,
+    riderIds: chosen.map((r) => r.id),
+    playerRiderId: chosen[0]?.id,
     leaderCount: 2,
     leaderTarget,
     secondaryLeaderTarget,

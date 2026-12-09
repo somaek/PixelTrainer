@@ -20,6 +20,7 @@ import {
   DEFAULT_TEAM_RACE_TEAM_COUNT,
   getCountryFlag,
   getCountryRiderCount,
+  getDefaultTeamSizeForDivision,
   getMaxEligibleTeamCount,
   getRosterForDivision,
   getTeamCountPresets,
@@ -87,6 +88,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
 }) => {
   const [inputVal, setInputVal] = useState<string>(pelotonSize.toString());
   if (!isOpen) return null;
+  const teamSquadSize = getDefaultTeamSizeForDivision(tourDivision);
   const maxTeams = Math.max(2, getMaxEligibleTeamCount(tourDivision));
   const effectiveTeamCount = clampTeamRaceCount(teamCount, tourDivision);
   const teamPresets = getTeamCountPresets(tourDivision);
@@ -220,13 +222,13 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   <div className="font-pixel text-sm text-[#00E5FF] flex items-center gap-1.5 flex-wrap">
                     <span>🛡️ TEAM RACE FIELD SIZE</span>
                     <span className="text-xs text-slate-400 font-mono">
-                      (2 to {maxTeams} teams · 5 riders per team)
+                      (2 to {maxTeams} teams · {teamSquadSize} riders per team)
                     </span>
                   </div>
                   <p className="font-mono text-[13px] text-slate-300">
                     Total WorldTour squads on the start line:{' '}
                     <b className="text-[#FFD700]">
-                      {effectiveTeamCount} squads × 5 riders = {effectiveTeamCount * 5} racers
+                      {effectiveTeamCount} squads × {teamSquadSize} riders = {effectiveTeamCount * teamSquadSize} racers
                     </b>
                     .
                   </p>
@@ -288,7 +290,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                         : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
                     }`}
                   >
-                    {cnt} Teams ({cnt * 5}){cnt === DEFAULT_TEAM_RACE_TEAM_COUNT ? ' ★' : ''}
+                    {cnt} Teams ({cnt * teamSquadSize}){cnt === DEFAULT_TEAM_RACE_TEAM_COUNT ? ' ★' : ''}
                   </button>
                 ))}
               </div>
@@ -553,10 +555,10 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     <span className="text-lg">🛡️</span>
                   </div>
                   <span className="inline-block text-[11px] font-pixel bg-indigo-500 text-white px-1.5 py-0.5 border border-[#070B14] font-bold mb-2">
-                    {effectiveTeamCount} SQUADS × 5 RIDERS
+                    {effectiveTeamCount} SQUADS × {teamSquadSize} RIDERS
                   </span>
                   <p className="font-mono text-[13px] text-slate-300 leading-snug">
-                    {effectiveTeamCount} teams of 5 riders ({effectiveTeamCount * 5} racers). You and {effectiveTeamCount - 1} rival squads with loyal domestiques who pull, chase attacks, and protect their leader.
+                    {effectiveTeamCount} teams of {teamSquadSize} riders ({effectiveTeamCount * teamSquadSize} racers). You and {effectiveTeamCount - 1} rival squads with loyal domestiques who pull, chase attacks, and protect their leader.
                   </p>
                 </div>
                 <div className={`mt-3 pt-2 border-t border-[#2C3B59] text-xs font-pixel font-bold ${makeup === 'team' ? 'text-[#FFD700]' : 'text-slate-400'}`}>
@@ -805,7 +807,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   ? `${worldChampPelotonCount} RIDERS · NATIONAL TEAMS (CAP 5/NATION)`
                   : makeup === 'national-championships'
                   ? `${nationalChampFieldSize} ${playerCountryName.toUpperCase()} RIDERS · INDEPENDENT`
-                  : `${makeup === 'team' ? effectiveTeamCount * 5 : competitorCount} RIDERS ON START LINE`}
+                  : `${makeup === 'team' ? effectiveTeamCount * teamSquadSize : competitorCount} RIDERS ON START LINE`}
               </span>
             </div>
 
@@ -864,7 +866,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   {makeup === 'grand-tour' && `Top ${competitorCount - 1} Pro Contenders`}
                   {makeup === 'rivals' && `10 Top Rivals + ${supportingCount} Pack`}
                   {makeup === 'random' && `${competitorCount - 1} Randomly Drawn`}
-                  {makeup === 'team' && `${effectiveTeamCount} Squads × 5 Riders (${effectiveTeamCount * 5})`}
+                  {makeup === 'team' && `${effectiveTeamCount} Squads × ${teamSquadSize} Riders (${effectiveTeamCount * teamSquadSize})`}
                   {makeup === 'world-championships' && `${playerCountryFlag} ${playerCountryName} vs World (${worldChampPelotonCount})`}
                   {makeup === 'national-championships' && `${playerCountryFlag} Top ${nationalChampFieldSize} ${playerCountryName} Pros`}
                   {makeup === 'group-ride' && `Custom Teammates · ${selectedPlayerRider.team}`}
@@ -873,7 +875,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   {makeup === 'rivals'
                     ? 'Rivals share phenotype'
                     : makeup === 'team'
-                    ? 'Pick 5 riders & stage jobs next'
+                    ? `Pick ${teamSquadSize} riders & stage jobs next`
                     : makeup === 'world-championships'
                     ? 'Pick national squad (up to 5) & tactics next'
                     : makeup === 'national-championships'

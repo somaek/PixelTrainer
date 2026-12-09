@@ -7,10 +7,13 @@ import {
   RiderState,
   RiderArchetype,
   CompetitionTarget,
+  getDefaultTeamSizeForDivision,
   GroupRideSelection,
+  MENS_DEFAULT_TEAM_SIZE,
   StageRaceTeamRole,
   StageRaceTeamSelection,
   TourDivision,
+  WOMENS_DEFAULT_TEAM_SIZE,
 } from "./types.ts";
 import {
   GEL_ABSORPTION_DURATION_SEC,
@@ -820,6 +823,8 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
       ...supportingRiders.map((r) => ({ pro: r.pro, isRival: false })),
     ];
   } else if (makeup === "team") {
+    const defaultTeamSize = getDefaultTeamSizeForDivision(division);
+    const neededDomestiques = Math.max(0, defaultTeamSize - 1);
     const teamCounts = new Map<string, number>();
     for (const item of scoredOpponents) {
       teamCounts.set(item.pro.team, (teamCounts.get(item.pro.team) || 0) + 1);
@@ -833,7 +838,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
     for (const candidate of rivalPool) {
       if (rivalLeaders.length >= 5) break;
       const teammatesAvailable = (teamCounts.get(candidate.pro.team) || 0) - 1;
-      if (!usedTeams.has(candidate.pro.team) && teammatesAvailable >= 4) {
+      if (!usedTeams.has(candidate.pro.team) && teammatesAvailable >= neededDomestiques) {
         rivalLeaders.push(candidate);
         usedTeams.add(candidate.pro.team);
         usedIds.add(candidate.pro.id);
@@ -843,7 +848,11 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
       for (const candidate of scoredOpponents) {
         if (rivalLeaders.length >= 5) break;
         const teammatesAvailable = (teamCounts.get(candidate.pro.team) || 0) - 1;
-        if (!usedIds.has(candidate.pro.id) && !usedTeams.has(candidate.pro.team) && teammatesAvailable >= 4) {
+        if (
+          !usedIds.has(candidate.pro.id) &&
+          !usedTeams.has(candidate.pro.team) &&
+          teammatesAvailable >= neededDomestiques
+        ) {
           rivalLeaders.push(candidate);
           usedTeams.add(candidate.pro.team);
           usedIds.add(candidate.pro.id);
@@ -881,7 +890,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
         .filter((item) => !usedIds.has(item.pro.id) && item.pro.team === leader.pro.team)
         .sort((a, b) => Math.abs(a.rating - leader.rating) - Math.abs(b.rating - leader.rating));
 
-      const domestiques = available.slice(0, 4);
+      const domestiques = available.slice(0, neededDomestiques);
       const attackerIdx = !leader.isPlayer && domestiques.length > 0
         ? Math.floor(Math.random() * domestiques.length)
         : -1;
@@ -1132,9 +1141,18 @@ export function searchProRiders(
   return withRatings;
 }
 
+export {
+  getDefaultTeamSizeForDivision,
+  MENS_DEFAULT_TEAM_SIZE,
+  WOMENS_DEFAULT_TEAM_SIZE,
+};
+
 export interface WorldTourTeamSummary {
   teamName: string;
   riderCount: number;
+  squadSize: number;
+  teamRating: number;
+  topSquadSumRating: number;
   top5SumRating: number;
   top5AvgRating: number;
   palette: { jersey: string; accent: string; helmet: string };
@@ -1156,9 +1174,11 @@ export function inferCompetitionTargetFromPhenotype(phenotype?: string): Competi
 }
 
 export function getWorldTourTeamSummaries(
-  minRiders: number = 5,
+  minRiders?: number,
   division: TourDivision = "mens"
 ): WorldTourTeamSummary[] {
+  const squadSize = getDefaultTeamSizeForDivision(division);
+  const effectiveMinRiders = minRiders ?? squadSize;
   const roster = getRosterForDivision(division);
   const byTeam = new Map<string, Array<{ pro: ProRiderDefinition; rating: number }>>();
   for (const pro of roster) {
@@ -1170,24 +1190,36 @@ export function getWorldTourTeamSummaries(
 
   const summaries: WorldTourTeamSummary[] = [];
   for (const [teamName, list] of byTeam.entries()) {
-    if (list.length < minRiders) continue;
+    if (list.length < effectiveMinRiders) continue;
     const sorted = [...list].sort((a, b) => b.rating - a.rating);
-    const top5 = sorted.slice(0, 5);
-    const rawSum = top5.reduce((sum, item) => sum + item.rating, 0);
-    const top5SumRating = Math.round(rawSum * 10) / 10;
-    const top5AvgRating = Math.round((rawSum / top5.length) * 10) / 10;
+    const topSquad = sorted.slice(0, squadSize);
+    const rawSum = topSquad.reduce((sum, item) => sum + item.rating, 0);
+    const topSquadSumRating = Math.round(rawSum * 10) / 10;
+    const teamRating =
+      topSquad.length > 0 ? Math.round((rawSum / topSquad.length) * 10) / 10 : 0;
     const palette = getTeamPalette(teamName, division);
     summaries.push({
       teamName,
       riderCount: sorted.length,
-      top5SumRating,
-      top5AvgRating,
+      squadSize,
+      teamRating,
+      topSquadSumRating,
+      top5SumRating: topSquadSumRating,
+      top5AvgRating: teamRating,
       palette,
-      topRiderNames: top5.slice(0, 3).map((item) => item.pro.name),
+      topRiderNames: topSquad.slice(0, 3).map((item) => item.pro.name),
     });
   }
 
-  return summaries.sort((a, b) => b.top5SumRating - a.top5SumRating);
+  return summaries.sort((a, b) => {
+    if (Math.abs(b.teamRating - a.teamRating) > 0.001) {
+      return b.teamRating - a.teamRating;
+    }
+    if (Math.abs(b.topSquadSumRating - a.topSquadSumRating) > 0.001) {
+      return b.topSquadSumRating - a.topSquadSumRating;
+    }
+    return a.teamName.localeCompare(b.teamName);
+  });
 }
 
 export function getEffectiveLeaderCount(
@@ -1440,7 +1472,7 @@ export function setPlayerDomestiqueMode(
 export const DEFAULT_TEAM_RACE_TEAM_COUNT = 6;
 
 export function getMaxEligibleTeamCount(division: TourDivision = "mens"): number {
-  return getWorldTourTeamSummaries(5, division).length;
+  return getWorldTourTeamSummaries(getDefaultTeamSizeForDivision(division), division).length;
 }
 
 export function clampTeamRaceCount(
@@ -1467,6 +1499,7 @@ export function buildDefaultStageRaceTeamSelection(
 ): StageRaceTeamSelection {
   const division: TourDivision =
     divisionArg ?? inferDivisionFromRiderId(preferredRiderId);
+  const squadSize = getDefaultTeamSizeForDivision(division);
   const roster = getRosterForDivision(division);
   const fallbackId = getDefaultPlayerRiderId(division);
   const resolvedPreferredId = preferredRiderId
@@ -1477,9 +1510,9 @@ export function buildDefaultStageRaceTeamSelection(
     roster.find((r) => r.id === fallbackId) ||
     roster[0];
 
-  const summaries = getWorldTourTeamSummaries(5, division);
-  const preferredTeamHasFive = summaries.some((s) => s.teamName === preferred.team);
-  const teamName = preferredTeamHasFive ? preferred.team : summaries[0].teamName;
+  const summaries = getWorldTourTeamSummaries(squadSize, division);
+  const preferredTeamEligible = summaries.some((s) => s.teamName === preferred.team);
+  const teamName = preferredTeamEligible ? preferred.team : summaries[0].teamName;
 
   const teamRiders = roster
     .filter((r) => r.team === teamName)
@@ -1488,7 +1521,8 @@ export function buildDefaultStageRaceTeamSelection(
 
   const chosenWithSprinter = selectGrandTourTop5WithSprinter(
     teamRiders,
-    preferredTeamHasFive ? preferred.id : undefined
+    preferredTeamEligible ? preferred.id : undefined,
+    squadSize
   );
   const chosen = chosenWithSprinter.map((item) => item.pro);
 
@@ -1599,7 +1633,8 @@ function matchCandidateTeamToUserSlots(
   leaderCount: 1 | 2 | 3
 ): MatchedRivalSquad {
   const sorted = [...teamPool].sort((a, b) => b.rating - a.rating);
-  const candidates = sorted.slice(0, Math.min(sorted.length, 9));
+  const targetSquadSize = Math.max(leaderCount, userSlots.length);
+  const candidates = sorted.slice(0, Math.min(sorted.length, Math.max(9, targetSquadSize + 3)));
   const l1Target = userSlots[0]?.target || "gc";
   const l2Target = userSlots[1]?.target || "gc";
   const l3Target = userSlots[2]?.target || "kom";
@@ -1684,7 +1719,7 @@ function matchCandidateTeamToUserSlots(
 
   const domPicked: Array<{ pro: ProRiderDefinition; rating: number }> = [];
   let domError = 0;
-  for (let k = leaderCount; k < 5; k++) {
+  for (let k = leaderCount; k < targetSquadSize; k++) {
     const targetRating = userSlots[k]?.rating ?? userSlots[0].rating - 4;
     let bestIdx = 0;
     let bestDiff = Infinity;
@@ -1728,50 +1763,52 @@ function matchCandidateTeamToUserSlots(
 
 export function selectGrandTourTop5WithSprinter(
   teamPool: Array<{ pro: ProRiderDefinition; rating: number }>,
-  preserveFirstSlotProId?: string
+  preserveFirstSlotProId?: string,
+  squadSize: number = MENS_DEFAULT_TEAM_SIZE
 ): Array<{ pro: ProRiderDefinition; rating: number }> {
+  const targetSize = Math.max(1, squadSize);
   const sorted = [...teamPool].sort((a, b) => b.rating - a.rating);
-  if (sorted.length <= 5) return sorted;
+  if (sorted.length <= targetSize) return sorted;
 
-  let base5: Array<{ pro: ProRiderDefinition; rating: number }> = [];
+  let base: Array<{ pro: ProRiderDefinition; rating: number }> = [];
 
   if (preserveFirstSlotProId) {
     const pIdx = sorted.findIndex((item) => item.pro.id === preserveFirstSlotProId);
     if (pIdx !== -1) {
-      base5.push(sorted[pIdx]);
+      base.push(sorted[pIdx]);
       for (const item of sorted) {
-        if (base5.length >= 5) break;
+        if (base.length >= targetSize) break;
         if (item.pro.id !== preserveFirstSlotProId) {
-          base5.push(item);
+          base.push(item);
         }
       }
     } else {
-      base5 = sorted.slice(0, 5);
+      base = sorted.slice(0, targetSize);
     }
   } else {
-    base5 = sorted.slice(0, 5);
+    base = sorted.slice(0, targetSize);
   }
 
-  if (base5.some((item) => hasPhenotype(item.pro, "sprinter"))) {
-    return base5;
+  if (base.some((item) => hasPhenotype(item.pro, "sprinter"))) {
+    return base;
   }
 
-  const base5Ids = new Set(base5.map((b) => b.pro.id));
+  const baseIds = new Set(base.map((b) => b.pro.id));
   const candidateSprinter = sorted.find(
-    (item) => !base5Ids.has(item.pro.id) && hasPhenotype(item.pro, "sprinter")
+    (item) => !baseIds.has(item.pro.id) && hasPhenotype(item.pro, "sprinter")
   );
 
   if (!candidateSprinter) {
     const candidateLeadout = sorted.find(
-      (item) => !base5Ids.has(item.pro.id) && hasPhenotype(item.pro, "lead-out")
+      (item) => !baseIds.has(item.pro.id) && hasPhenotype(item.pro, "lead-out")
     );
-    if (!candidateLeadout) return base5;
-    base5[4] = candidateLeadout;
-    return base5;
+    if (!candidateLeadout) return base;
+    base[targetSize - 1] = candidateLeadout;
+    return base;
   }
 
-  base5[4] = candidateSprinter;
-  return base5;
+  base[targetSize - 1] = candidateSprinter;
+  return base;
 }
 
 export function assignGrandTourLeadersForTop5(
@@ -1889,8 +1926,9 @@ export function createCustomTeamPeloton(
   divisionArg?: TourDivision
 ): RiderState[] {
   const division = divisionArg ?? selection.division ?? inferDivisionFromRiderId(selection.riderIds[0]);
+  const squadSize = getDefaultTeamSizeForDivision(division);
   const roster = getRosterForDivision(division);
-  const summaries = getWorldTourTeamSummaries(5, division);
+  const summaries = getWorldTourTeamSummaries(squadSize, division);
   const validTeamName = summaries.some((s) => s.teamName === selection.teamName)
     ? selection.teamName
     : summaries[0].teamName;
@@ -1910,11 +1948,11 @@ export function createCustomTeamPeloton(
     if (found && !userPros.some((u) => u.id === found.id)) {
       userPros.push(found);
     }
-    if (userPros.length >= 5) break;
+    if (userPros.length >= squadSize) break;
   }
 
   for (const item of teamRoster) {
-    if (userPros.length >= 5) break;
+    if (userPros.length >= squadSize) break;
     if (!userPros.some((u) => u.id === item.pro.id)) {
       userPros.push(item.pro);
     }
@@ -1969,7 +2007,9 @@ export function createCustomTeamPeloton(
     teamPools.set(pro.team, list);
   }
 
-  const eligibleTeams = Array.from(teamPools.entries()).filter(([, pool]) => pool.length >= 5);
+  const eligibleTeams = Array.from(teamPools.entries()).filter(
+    ([, pool]) => pool.length >= squadSize
+  );
   const totalTeams = clampTeamRaceCount(selection.teamCount, division);
   const opponentLimit = Math.max(1, totalTeams - 1);
 
@@ -1985,15 +2025,13 @@ export function createCustomTeamPeloton(
     } = selection.seasonContext;
 
     const sortedEligibleTeams = [...eligibleTeams].sort((a, b) => {
-      const top5SumA = [...a[1]]
-        .sort((x, y) => y.rating - x.rating)
-        .slice(0, 5)
-        .reduce((sum, item) => sum + item.rating, 0);
-      const top5SumB = [...b[1]]
-        .sort((x, y) => y.rating - x.rating)
-        .slice(0, 5)
-        .reduce((sum, item) => sum + item.rating, 0);
-      if (Math.abs(top5SumB - top5SumA) > 0.01) return top5SumB - top5SumA;
+      const topA = [...a[1]].sort((x, y) => y.rating - x.rating).slice(0, squadSize);
+      const topB = [...b[1]].sort((x, y) => y.rating - x.rating).slice(0, squadSize);
+      const avgA =
+        topA.length > 0 ? topA.reduce((sum, item) => sum + item.rating, 0) / topA.length : 0;
+      const avgB =
+        topB.length > 0 ? topB.reduce((sum, item) => sum + item.rating, 0) / topB.length : 0;
+      if (Math.abs(avgB - avgA) > 0.001) return avgB - avgA;
       return a[0].localeCompare(b[0]);
     });
 
@@ -2022,11 +2060,15 @@ export function createCustomTeamPeloton(
   } else if (selection.opponentMode === "grand-tour-top5") {
     chosenRivalSquads = eligibleTeams
       .map(([teamName, pool]) => {
-        const top5 = selectGrandTourTop5WithSprinter(pool);
+        const topSquad = selectGrandTourTop5WithSprinter(pool, undefined, squadSize);
+        const avgRating =
+          topSquad.length > 0
+            ? topSquad.reduce((sum, item) => sum + item.rating, 0) / topSquad.length
+            : 0;
         return {
           teamName,
-          totalError: -top5.reduce((sum, item) => sum + item.rating, 0),
-          slots: assignGrandTourLeadersForTop5(top5),
+          totalError: -avgRating,
+          slots: assignGrandTourLeadersForTop5(topSquad),
         };
       })
       .sort((a, b) => a.totalError - b.totalError)

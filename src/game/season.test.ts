@@ -383,7 +383,7 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
 
   const defaultSquad = buildDefaultSeasonEventSquadSelection(season, 1);
   assert.equal(defaultSquad.teamCount, SEASON_TEAM_COUNT);
-  assert.equal(defaultSquad.riderIds.length, 5);
+  assert.equal(defaultSquad.riderIds.length, 8);
 
   // Event 1 is Classic 1
   const classicSeason = {
@@ -403,7 +403,7 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
   };
 
   const peloton = createCustomTeamPeloton(defaultSquad, 'mens');
-  assert.equal(peloton.length, 90); // 18 teams * 5 riders
+  assert.equal(peloton.length, 144); // 18 teams * 8 riders
 
   peloton[0].glycogenPercent = 28;
   peloton[0].totalWPrimeBurned = 30000;
@@ -722,7 +722,7 @@ test('enforces Lookahead Fatigue Gate on Tier 2 races (+15 Classic / +40 5-stage
       criticalPower: 415,
       weightKg: 72,
     },
-    ...[1, 2, 3, 4].map((idx) => ({
+    ...[1, 2, 3, 4, 5, 6, 7].map((idx) => ({
       id: `support-${idx}`,
       name: `Support ${idx}`,
       team: 'Test Squad',
@@ -761,7 +761,7 @@ test('enforces Lookahead Fatigue Gate on Tier 2 races (+15 Classic / +40 5-stage
     fatiguedRiderIds: fatigueMapForFallback,
   });
 
-  assert.equal(selectionAtEvent2.selectedRiders.length, 5);
+  assert.equal(selectionAtEvent2.selectedRiders.length, 8);
   const selectedIds = selectionAtEvent2.selectedRiders.map((s) => s.canonicalId);
   assert.ok(
     selectedIds.includes('leader-low-fatigue'),
@@ -876,16 +876,16 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
 
   const baseSelection = buildDefaultSeasonEventSquadSelection(season, 1); // Event 1: Classic 1 (Tier 2)
 
-  // Selection A: Player brings UAE's 5 highest-rated superstars
+  // Selection A: Player brings UAE's 8 highest-rated superstars
   const starSelection = {
     ...baseSelection,
-    riderIds: uaeRiders.slice(0, 5).map((r) => r.id),
+    riderIds: uaeRiders.slice(0, 8).map((r) => r.id),
     playerRiderId: uaeRiders[0].id,
   };
-  // Selection B: Player brings UAE's 5 lowest-rated domestiques
+  // Selection B: Player brings UAE's 8 lowest-rated domestiques
   const domestiqueSelection = {
     ...baseSelection,
-    riderIds: uaeRiders.slice(-5).map((r) => r.id),
+    riderIds: uaeRiders.slice(-8).map((r) => r.id),
     playerRiderId: uaeRiders[uaeRiders.length - 1].id,
   };
 
@@ -901,11 +901,11 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
     .map((r) => r.id)
     .sort();
 
-  assert.equal(aiIdsWhenUserPicksStars.length, 85);
+  assert.equal(aiIdsWhenUserPicksStars.length, 136);
   assert.deepEqual(
     aiIdsWhenUserPicksStars,
     aiIdsWhenUserPicksDomestiques,
-    'AI teams in Season Mode must select their 85 riders independently without mirroring player squad ratings'
+    'AI teams in Season Mode must select their 136 riders independently without mirroring player squad ratings'
   );
 
   // Verify full AI fatigue tracking: AI riders who raced receive stageLoad, and rested AI riders receive -20 skip recovery

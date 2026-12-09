@@ -20,6 +20,7 @@ import {
   calculateRiderRating,
   calculateSprintPower,
   getCountryFlag,
+  getDefaultTeamSizeForDivision,
   getRosterForDivision,
   getTeamPalette,
   getWorldTourTeamSummaries,
@@ -29,6 +30,7 @@ import {
   createNewSeasonSaveData,
   getAvailableSeasonClassicRoutes,
   getAvailableSeasonStageRaces,
+  getSeasonPelotonSize,
   getSortedSeasonTeamStandings,
   resolveSeasonMidRaceResume,
   SEASON_CALENDAR_SEQUENCE,
@@ -81,9 +83,11 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
   onDeleteSeasonSlot,
   onClose,
 }) => {
+  const squadSize = getDefaultTeamSizeForDivision(tourDivision);
+  const seasonPelotonSize = getSeasonPelotonSize(tourDivision);
   const teamSummaries = useMemo(
-    () => getWorldTourTeamSummaries(5, tourDivision),
-    [tourDivision]
+    () => getWorldTourTeamSummaries(squadSize, tourDivision),
+    [squadSize, tourDivision]
   );
   const divisionRoster = useMemo(
     () => getRosterForDivision(tourDivision),
@@ -376,7 +380,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                   Race <b className="text-[#00E5FF]">6 Classics</b> (4 Classics + 2 Monuments) and{' '}
                   <b className="text-[#FFD700]">3 Stage Races</b> (2 Stage Races +{' '}
                   {tourDivision === 'womens' ? 'Tour de France Femmes' : 'Tour de France'}) with{' '}
-                  <b>{SEASON_TEAM_COUNT} Teams (90 Riders)</b>, competition-scaled points (1x–4x),
+                  <b>{SEASON_TEAM_COUNT} Teams ({seasonPelotonSize} Riders)</b>, competition-scaled points (1x–4x),
                   persistent Team &amp; Individual leaderboards, and physiology-based 0–100 fatigue &amp; glycogen carry-over.
                 </div>
               </div>
@@ -599,7 +603,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                 <div>
                   <span className="text-[#00E5FF] font-bold">TEAM SELECTION ONLY:</span>{' '}
                   Choose any WorldTour team below. You will pick your{' '}
-                  <b className="text-[#FFD700]">5-rider squad &amp; leaders</b> at the start
+                  <b className="text-[#FFD700]">{squadSize}-rider squad &amp; leaders</b> at the start
                   of each Classic and Stage Race so you can rotate fresh riders and manage{' '}
                   <b className="text-amber-300">0–100 physiology fatigue</b> (CP up to -8%, W&apos; up to -30%, Sprint up to -20%) across the 26-day calendar.
                 </div>
@@ -613,7 +617,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                       WORLDTOUR TEAMS ({teamSummaries.length})
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      Sorted by Top-5 Rating
+                      Sorted by Top-{squadSize} Avg
                     </span>
                   </div>
 
@@ -655,7 +659,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
 
                           <div className="text-right shrink-0">
                             <div className="text-xs font-bold text-[#FFD700] tabular-nums">
-                              ★ {team.top5AvgRating.toFixed(1)}
+                              ★ {team.teamRating.toFixed(1)}
                             </div>
                             <div className="text-[10px] text-slate-400 tabular-nums">
                               {team.riderCount} Riders

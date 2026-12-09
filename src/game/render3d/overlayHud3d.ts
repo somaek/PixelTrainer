@@ -18,7 +18,7 @@ export interface OverlayHud3DOptions {
   cameraMode?: CameraMode3D;
 }
 
-const MAX_CANDIDATES = 200;
+const MAX_CANDIDATES = 256;
 const MAX_PLACED_RECTS = 32;
 const MAX_VISIBLE_RIDER_TAGS = 6;
 

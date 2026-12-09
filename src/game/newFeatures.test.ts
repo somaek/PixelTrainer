@@ -141,51 +141,51 @@ test('getNextMilestoneInfo reports max available points for KOM, Sprint, Finish 
   assert.equal(finished.pointsBadgeText, '');
 });
 
-test('Team Race and Stage Race support user-selectable team counts (5 riders/team) across Men and Women divisions', () => {
+test('Team Race and Stage Race support user-selectable team counts (8 men / 7 women riders/team) across Men and Women divisions', () => {
   const mensMax = getMaxEligibleTeamCount('mens');
   const womensMax = getMaxEligibleTeamCount('womens');
-  assert.equal(mensMax, 34);
-  assert.equal(womensMax, 26);
+  assert.equal(mensMax, 30);
+  assert.equal(womensMax, 22);
 
   assert.equal(clampTeamRaceCount(undefined, 'mens'), 6);
   assert.equal(clampTeamRaceCount(1, 'mens'), 2);
-  assert.equal(clampTeamRaceCount(99, 'mens'), 34);
-  assert.equal(clampTeamRaceCount(24, 'womens'), 24);
-  assert.equal(clampTeamRaceCount(99, 'womens'), 26);
+  assert.equal(clampTeamRaceCount(99, 'mens'), 30);
+  assert.equal(clampTeamRaceCount(20, 'womens'), 20);
+  assert.equal(clampTeamRaceCount(99, 'womens'), 22);
 
   const mensPresets = getTeamCountPresets('mens');
-  assert.deepEqual(mensPresets, [6, 8, 12, 16, 34]);
+  assert.deepEqual(mensPresets, [6, 8, 12, 16, 18, 30]);
   const womensPresets = getTeamCountPresets('womens');
-  assert.deepEqual(womensPresets, [6, 8, 12, 16, 26]);
+  assert.deepEqual(womensPresets, [6, 8, 12, 16, 18, 22]);
 
-  // Men's 10 teams = 50 riders (5 per team)
+  // Men's 10 teams = 80 riders (8 per team)
   const mensSel10 = {
     ...buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens'),
     teamCount: 10,
   };
   const peloton10 = createCustomTeamPeloton(mensSel10, 'mens');
-  assert.equal(peloton10.length, 50);
+  assert.equal(peloton10.length, 80);
   const byTeam10 = new Map<string, number>();
   for (const r of peloton10) {
     byTeam10.set(r.team || '', (byTeam10.get(r.team || '') || 0) + 1);
   }
   assert.equal(byTeam10.size, 10);
   for (const cnt of byTeam10.values()) {
-    assert.equal(cnt, 5);
+    assert.equal(cnt, 8);
   }
 
-  // Stage race locked roster honors teamCount: 12 => 60 riders
+  // Stage race locked roster honors teamCount: 12 => 96 riders (12 * 8)
   const mensSel12 = { ...mensSel10, teamCount: 12 };
   const { lockedRoster } = createTourLockedRosterFromTeamSelection(mensSel12, 'mens');
-  assert.equal(lockedRoster.length, 60);
+  assert.equal(lockedRoster.length, 96);
 
-  // Women's max 26 teams => 130 riders (5 per team)
+  // Women's max 22 teams => 154 riders (7 per team)
   const womensSelMax = {
     ...buildDefaultStageRaceTeamSelection(undefined, 'womens'),
-    teamCount: 26,
+    teamCount: 22,
   };
   const womensPelotonMax = createCustomTeamPeloton(womensSelMax, 'womens');
-  assert.equal(womensPelotonMax.length, 130);
+  assert.equal(womensPelotonMax.length, 154);
 });
 
 test('Tour de Kyushu routes resolve kyushu fall theme automatically and feed pixelRenderer blend', () => {

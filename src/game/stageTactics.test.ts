@@ -102,6 +102,9 @@ test('applyStageJobsToPeloton sets player jobs, assigns hidden AI jobs, and stam
     [userSquad[2].id]: 'protect-leader',
     [userSquad[3].id]: 'protect-secondary',
     [userSquad[4].id]: 'breakaway',
+    [userSquad[5].id]: 'protect-leader',
+    [userSquad[6].id]: 'mark-gc',
+    [userSquad[7].id]: 'go-for-win',
   };
 
   applyStageJobsToPeloton(peloton, customJobs, route, undefined, banners);
@@ -112,7 +115,7 @@ test('applyStageJobsToPeloton sets player jobs, assigns hidden AI jobs, and stam
   }
 
   const aiRiders = peloton.filter((r) => !r.isUserTeam);
-  assert.equal(aiRiders.length, 25);
+  assert.equal(aiRiders.length, 40);
   for (const ai of aiRiders) {
     assert.ok(ai.stageJob, `Expected hidden stageJob on AI rider ${ai.name}`);
     assert.ok(ai.gcRank && ai.komRank && ai.sprintRank);
@@ -257,7 +260,7 @@ test('Breakaway, Mark GC/KOM, Earn Sprint Points, and Mid-Stage Snapshot persist
   const userSquad = peloton.filter((r) => r.isUserTeam);
 
   const defaults = assignDefaultJobsToSquad(userSquad, route, initialStats, peloton);
-  assert.equal(Object.keys(defaults).length, 5);
+  assert.equal(Object.keys(defaults).length, 8);
 
   const l2 = userSquad.find((r) => r.teamRole === 'secondary-leader')!;
   const domBreak = userSquad.filter((r) => r.teamRole === 'domestique')[1];
@@ -655,6 +658,11 @@ test('Lead Out Team Order forms a max 2-rider short train prioritizing Lead-out 
   dom3.phenotype = 'Climber';
   dom3.rating = 76;
   dom3.criticalPower = 350;
+  for (const extraDom of doms.slice(3)) {
+    extraDom.phenotype = 'Climber';
+    extraDom.rating = 70;
+    extraDom.criticalPower = 330;
+  }
 
   assert.equal(hasLeadOutPhenotype(dom2), true);
   assert.equal(hasLeadOutPhenotype(dom1), false);

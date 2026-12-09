@@ -126,7 +126,7 @@ export function computeSurfaceRattle3D(
   return out;
 }
 
-export const MAX_PELOTON_INSTANCES = 180;
+export const MAX_PELOTON_INSTANCES = 256;
 // Fallback compression mapping 2D laneOffset [-1..+1] to meters
 export const PELOTON_LANE_OFFSET_TO_METERS = 2.3;
 
