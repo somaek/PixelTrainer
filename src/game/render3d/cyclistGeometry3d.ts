@@ -343,20 +343,22 @@ function makeAeroTubeBetween(
 }
 
 /**
- * Shared sculpted torso profile definition so `createSculptedTorsoGeometry` and
- * `createSculptedChestBandGeometry` share the exact silhouette with clean radial offset.
- * Spans unit spine axis y = 0.138 -> 1.045 (strictly above pelvis cap at y = 0.068m!).
+ * Shared sculpted torso profile definition so `createSculptedTorsoGeometry`,
+ * `createSculptedChestBandGeometry`, and `createSculptedJerseyBackPatchGeometry`
+ * share the exact silhouette with a natural athletic cycling spine arch.
+ * Spans unit spine axis y = 0.132 -> 1.045, anchored at the shared waist/sacrum pivot.
  */
 const TORSO_PROFILE_RINGS: readonly LoftRingSpec[] = [
-  // Clean waist hem sitting just above pelvis bevel (zero coplanar waist Z-fighting)
-  { y: 0.138, rx: 0.136, rz: 0.100, oz: -0.010, color: 0xf4f4f6 },
-  { y: 0.195, rx: 0.150, rz: 0.112, oz: -0.022, color: 0xffffff },
-  // Tapered athletic obliques / lower back arch
-  { y: 0.360, rx: 0.160, rz: 0.120, oz: -0.036, color: 0xffffff },
-  // Ribcage & mid-back arch
-  { y: 0.540, rx: 0.180, rz: 0.130, oz: -0.044, color: 0xffffff },
-  // Broad chest / lats
-  { y: 0.720, rx: 0.200, rz: 0.134, oz: -0.040, color: 0xffffff },
+  // Clean lower jersey waist hem anchored at the shared hip/sacrum waist pivot
+  { y: 0.132, rx: 0.136, rz: 0.100, oz: -0.008, color: 0xf4f4f6 },
+  // Lower lumbar curve transitioning smoothly from the sacrum into the arched lower back
+  { y: 0.195, rx: 0.148, rz: 0.110, oz: -0.020, color: 0xffffff },
+  // Tapered athletic obliques & lumbar cycling arch
+  { y: 0.355, rx: 0.161, rz: 0.121, oz: -0.038, color: 0xffffff },
+  // Ribcage & curved mid-back arch apex
+  { y: 0.540, rx: 0.181, rz: 0.131, oz: -0.048, color: 0xffffff },
+  // Broad chest & lats rounding into upper thoracic back
+  { y: 0.720, rx: 0.200, rz: 0.134, oz: -0.041, color: 0xffffff },
   // Broad faceted shoulders / deltoids
   { y: 0.875, rx: 0.208, rz: 0.124, oz: -0.026, color: 0xffffff },
   // Trapezius slope into aero jersey collar
@@ -366,23 +368,24 @@ const TORSO_PROFILE_RINGS: readonly LoftRingSpec[] = [
 ];
 
 /**
- * 1. Sculpted Pelvis / Glutes (Bib Shorts) seated cleanly at hip anchor (scale 1,1,1 in meters).
- * Terminates with a tapered inward waist bevel at y = +0.070m, cleanly nested beneath the torso hem
- * so the jersey-to-bib transition is razor-sharp with zero Z-fighting from every camera angle.
+ * 1. Sculpted Pelvis / Glutes (Bib Shorts) coupled to the torso's forward pitch around the shared waist/sacrum pivot.
+ * Top waist ring (y = +0.070m, rx = 0.128, rz = 0.092) is inset ~0.008m inside the torso's bottom waist cross-section
+ * (rx = 0.136, rz = 0.100), while posterior glute vertices are pulled forward (+Z) and rounded smoothly downward into
+ * the upper hamstrings/thigh sockets so the butt never juts out behind the lower back.
  */
 export function createSculptedPelvisGeometry(): THREE.BufferGeometry {
   return buildLoftedProfileGeometry(
     [
-      // Lower saddle seat contact (slightly narrower, tucked cleanly onto saddle)
-      { y: -0.102, rx: 0.102, rz: 0.088, oz: -0.018, color: 0xe6e8ec },
-      // Sculpted glutes / lower hip fullness
-      { y: -0.056, rx: 0.148, rz: 0.116, oz: -0.024, color: 0xffffff },
-      // Full hip crest
-      { y: 0.004, rx: 0.156, rz: 0.116, oz: -0.016, color: 0xffffff },
-      // Upper hip bevel tapering cleanly into waist
-      { y: 0.048, rx: 0.144, rz: 0.105, oz: -0.010, color: 0xf4f5f8 },
-      // Clean top waist cap strictly inside torso lower hem (rx 0.124 < 0.136)
-      { y: 0.070, rx: 0.124, rz: 0.090, oz: -0.009, color: 0xe2e5ea },
+      // Underside saddle contact & perineum/sit-bones base resting flush against the saddle top
+      { y: -0.052, rx: 0.102, rz: 0.066, oz: 0.024, color: 0xe6e8ec },
+      // Rounded lower glutes curving smoothly forward into upper hamstrings & thigh sockets
+      { y: -0.024, rx: 0.136, rz: 0.084, oz: 0.014, color: 0xffffff },
+      // Mid hip & sacrum pulled forward (+Z) toward spine centerline (no protruding rear shelf)
+      { y: 0.012, rx: 0.144, rz: 0.094, oz: 0.004, color: 0xffffff },
+      // Upper hip bevel tapering cleanly into lower waist
+      { y: 0.046, rx: 0.138, rz: 0.095, oz: -0.002, color: 0xf4f5f8 },
+      // Clean top waist cap inset ~0.008m inside torso lower waist hem (rx 0.128 vs 0.136, rz 0.092 vs 0.100)
+      { y: 0.070, rx: 0.128, rz: 0.092, oz: -0.006, color: 0xe2e5ea },
     ],
     { radialSegments: 8, capBottom: true, capTop: true }
   );
@@ -390,7 +393,7 @@ export function createSculptedPelvisGeometry(): THREE.BufferGeometry {
 
 /**
  * 2. Sculpted Athletic Cyclist Torso (Jersey).
- * Unit spine axis y = 0.138..1.045 (scaled by torsoLen ≈ 0.495m by PelotonRenderer3D).
+ * Unit spine axis y = 0.132..1.045 (scaled by torsoLen ≈ 0.495m by PelotonRenderer3D).
  */
 export function createSculptedTorsoGeometry(): THREE.BufferGeometry {
   return buildLoftedProfileGeometry(TORSO_PROFILE_RINGS, {
@@ -404,18 +407,22 @@ export function createSculptedTorsoGeometry(): THREE.BufferGeometry {
 
 /**
  * 3. Sculpted Jersey Chest / Back Accent Stripe Band.
- * Built directly from the torso profile rings offset outward by +0.007m so it wraps tightly
+ * Sampled directly from `TORSO_PROFILE_RINGS` and offset outward by +0.007m so it wraps tightly
  * around the sculpted chest & arched back with zero Z-fighting from side and rear views.
  */
 export function createSculptedChestBandGeometry(): THREE.BufferGeometry {
   const radialOffset = 0.007;
-  const bandRings: LoftRingSpec[] = [
-    // Exact interpolated slice at y = 0.45 -> 0.78 matching TORSO_PROFILE_RINGS
-    { y: 0.445, rx: 0.169 + radialOffset, rz: 0.125 + radialOffset, oz: -0.040, color: 0xffffff },
-    { y: 0.540, rx: 0.180 + radialOffset, rz: 0.130 + radialOffset, oz: -0.044, color: 0xffffff },
-    { y: 0.720, rx: 0.200 + radialOffset, rz: 0.134 + radialOffset, oz: -0.040, color: 0xffffff },
-    { y: 0.775, rx: 0.203 + radialOffset, rz: 0.131 + radialOffset, oz: -0.035, color: 0xffffff },
-  ];
+  const bandYStations = [0.445, 0.540, 0.720, 0.775];
+  const bandRings: LoftRingSpec[] = bandYStations.map((y) => {
+    const p = sampleTorsoProfileAtY(y);
+    return {
+      y,
+      rx: p.rx + radialOffset,
+      rz: p.rz + radialOffset,
+      oz: p.oz,
+      color: 0xffffff,
+    };
+  });
 
   return buildLoftedProfileGeometry(bandRings, {
     radialSegments: 8,
@@ -683,7 +690,7 @@ export function createSculptedHeadAndNeckGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * 10. Wrap-Around Cycling Sunglasses (Tinted Shield Visor + Temples) + Thin Dark Helmet Chin Strap.
+ * 10. Wrap-Around Cycling Sunglasses (Tinted Shield Visor + Temples) + Thin Dark Helmet Chin & Occipital Straps.
  */
 export function createSculptedSunglassesAndStrapGeometry(): THREE.BufferGeometry {
   const parts: GeometryPartInput[] = [];
@@ -697,7 +704,7 @@ export function createSculptedSunglassesAndStrapGeometry(): THREE.BufferGeometry
   centerLens.translate(0, 0.013, 0.096);
   parts.push({ geom: centerLens, color: lensDark });
 
-  // Upper brow frame bar across shield visor
+  // Upper brow frame bar across shield visor (y = 0.034, ~1.2cm below helmet front brow lip at y = 0.046)
   const browBar = new THREE.BoxGeometry(0.112, 0.009, 0.024);
   browBar.translate(0, 0.034, 0.095);
   parts.push({ geom: browBar, color: frameCol });
@@ -709,14 +716,14 @@ export function createSculptedSunglassesAndStrapGeometry(): THREE.BufferGeometry
     wing.translate(side * 0.066, 0.014, 0.078);
     parts.push({ geom: wing, color: side === 1 ? lensSheen : lensDark });
 
-    // Slim temple arm sweeping back over ear
+    // Slim temple arm sweeping back over ear inside the helmet ear cutout
     parts.push({
       geom: makeAeroTubeBetween(
-        side * 0.086,
-        0.022,
+        side * 0.085,
+        0.021,
         0.062,
-        side * 0.087,
-        0.016,
+        side * 0.086,
+        0.014,
         -0.022,
         0.005,
         0.007,
@@ -727,15 +734,15 @@ export function createSculptedSunglassesAndStrapGeometry(): THREE.BufferGeometry
       color: frameCol,
     });
 
-    // Thin dark helmet chin strap looping from under helmet temple down under the jaw/chin
+    // Front Y-strap descending from helmet temple anchor in front of ear down to below-ear Y-junction
     parts.push({
       geom: makeAeroTubeBetween(
         side * 0.078,
-        0.024,
-        -0.006,
+        0.022,
+        0.002,
         side * 0.062,
         -0.052,
-        0.022,
+        0.020,
         0.0045,
         0.006,
         0.0045,
@@ -744,11 +751,31 @@ export function createSculptedSunglassesAndStrapGeometry(): THREE.BufferGeometry
       ),
       color: strapCol,
     });
+
+    // Rear occipital retention strap angling forward from under the rear occipital cradle to the Y-junction
+    parts.push({
+      geom: makeAeroTubeBetween(
+        side * 0.052,
+        -0.034,
+        -0.082,
+        side * 0.062,
+        -0.052,
+        0.020,
+        0.0042,
+        0.0055,
+        0.0042,
+        0.0055,
+        4
+      ),
+      color: strapCol,
+    });
+
+    // Lower chin strap looping from below-ear Y-junction down under the jaw/chin
     parts.push({
       geom: makeAeroTubeBetween(
         side * 0.062,
         -0.052,
-        0.022,
+        0.020,
         side * 0.016,
         -0.088,
         0.032,
@@ -771,11 +798,13 @@ export function createSculptedSunglassesAndStrapGeometry(): THREE.BufferGeometry
 }
 
 /**
- * 11. Sculpted Ribbed Vented Aero Road Helmet.
- * Swept-back aero tail, inner recessed dark-charcoal vent core (#1e232a) fully enclosing the
- * cranium, overlaid with 5 sculpted longitudinal faceted aero ribs (#ffffff), brow rim, and
- * swept rear Kamm-tail bridge so `kitColors.helmet` reads crisply with dark recessed vents
- * and 100% outward-facing normals from every camera angle.
+ * 11. Sculpted Modern Pro Road Aero Helmet (MET Trenta / S-Works Evade / Giro Aries profile).
+ * - Front brow lip sits snugly at y ≈ 0.046m (~1.2cm above the sunglasses brow bar at y = 0.034m).
+ * - Rear occipital shell extends downward (yBot ≈ -0.034m at z ≈ -0.086..-0.105m) to cradle the back
+ *   of the skull while curving up (yBot ≈ +0.020m at z ≈ -0.012m) to clear the ears & sunglass arms.
+ * - Fuller, rounded cranial dome (yTop ≈ 0.145m) tapering into a sleek truncated Kamm-tail rear
+ *   (z ≈ -0.142m) with crisp longitudinal aero ribs (#ffffff), recessed dark-charcoal vent channels
+ *   and rear exhaust ports (#1e232a), and a dark occipital retention cradle under the rear rim.
  */
 export function createSculptedAeroHelmetGeometry(): THREE.BufferGeometry {
   const parts: GeometryPartInput[] = [];
@@ -783,31 +812,61 @@ export function createSculptedAeroHelmetGeometry(): THREE.BufferGeometry {
   const shellMain = 0xffffff;
   const shellTrim = 0xe8ecf2;
 
-  // Helper to build a sculpted longitudinal aero rib strictly from rear tail (-Z) to front brow (+Z)
+  // Helper to build a sculpted longitudinal aero rib strictly from rear Kamm-tail (-Z) to front brow (+Z)
   // so loft ring `y` values are strictly INCREASING (guaranteed outward-facing normals!).
   const buildAeroRib = (
     xCenter: number,
     halfWidth: number,
     yTopScale: number,
-    yBotOffset: number,
+    occipitalDrop: number,
+    earCutoutLift: number,
     zInset: number,
     color: number
   ): THREE.BufferGeometry => {
     const stations = [
-      // Rear swept aero tail (-Z) -> strictly increasing z to front brow (+Z)
-      { z: -0.162 + zInset, yBot: 0.040 + yBotOffset, yTop: 0.088 * yTopScale, hw: halfWidth * 0.62 },
-      { z: -0.098, yBot: 0.022 + yBotOffset, yTop: 0.126 * yTopScale, hw: halfWidth * 0.94 },
-      { z: -0.015, yBot: 0.018 + yBotOffset, yTop: 0.136 * yTopScale, hw: halfWidth * 1.04 },
-      { z: 0.058, yBot: 0.026 + yBotOffset, yTop: 0.122 * yTopScale, hw: halfWidth * 0.98 },
-      { z: 0.114 - zInset, yBot: 0.032 + yBotOffset, yTop: 0.068 * yTopScale, hw: halfWidth * 0.78 },
+      // Sleek truncated Kamm-tail rear (-Z) -> strictly increasing z to front brow (+Z)
+      {
+        z: -0.144 + zInset,
+        yBot: -0.006 + occipitalDrop * 0.45,
+        yTop: 0.092 * yTopScale,
+        hw: halfWidth * 0.66,
+      },
+      // Deep occipital skull wrap cradling the back of the head behind the ears
+      {
+        z: -0.088,
+        yBot: -0.022 + occipitalDrop,
+        yTop: 0.132 * yTopScale,
+        hw: halfWidth * 0.96,
+      },
+      // Full cranial dome apex with side ear/sunglass-arm cutout arch
+      {
+        z: -0.012,
+        yBot: 0.020 + earCutoutLift,
+        yTop: 0.145 * yTopScale,
+        hw: halfWidth * 1.05,
+      },
+      // Forehead / forward crown sloping sleekly toward brow
+      {
+        z: 0.054,
+        yBot: 0.033 + earCutoutLift * 0.4,
+        yTop: 0.128 * yTopScale,
+        hw: halfWidth * 0.98,
+      },
+      // Low snug front brow lip sitting ~1.2cm above the sunglasses visor (y = 0.034)
+      {
+        z: 0.108 - zInset,
+        yBot: 0.045,
+        yTop: 0.080 * yTopScale,
+        hw: halfWidth * 0.78,
+      },
     ];
 
     const rings: LoftRingSpec[] = stations.map((st) => {
       const yMid = 0.5 * (st.yBot + st.yTop);
       const ry = Math.max(0.010, 0.5 * (st.yTop - st.yBot));
-      // Taper lateral X smoothly toward the swept rear tail and front brow
-      const tailTaper = st.z < -0.04 ? 1.0 - ((-st.z - 0.04) / 0.14) * 0.36 : 1.0;
-      const browTaper = st.z > 0.06 ? 1.0 - ((st.z - 0.06) / 0.08) * 0.18 : 1.0;
+      // Taper lateral X smoothly toward the truncated Kamm-tail rear and front brow
+      const tailTaper = st.z < -0.04 ? 1.0 - ((-st.z - 0.04) / 0.12) * 0.34 : 1.0;
+      const browTaper = st.z > 0.05 ? 1.0 - ((st.z - 0.05) / 0.07) * 0.20 : 1.0;
       return {
         y: st.z,
         rx: st.hw,
@@ -827,13 +886,19 @@ export function createSculptedAeroHelmetGeometry(): THREE.BufferGeometry {
     return rib;
   };
 
-  // Recessed inner dark-charcoal aero vent core fully enclosing the cranium (strictly increasing y!)
+  // Recessed inner dark-charcoal aero vent core & occipital liner fully enclosing the cranium
+  // (strictly increasing y = z before rotateX(PI/2) so normals face 100% outward!)
   const coreRings: LoftRingSpec[] = [
-    { y: -0.150, rx: 0.052, rz: 0.022, oz: -0.066, color: ventDark },
-    { y: -0.095, rx: 0.090, rz: 0.047, oz: -0.074, color: ventDark },
-    { y: -0.015, rx: 0.100, rz: 0.053, oz: -0.075, color: ventDark },
-    { y: 0.055, rx: 0.096, rz: 0.047, oz: -0.073, color: ventDark },
-    { y: 0.106, rx: 0.074, rz: 0.022, oz: -0.055, color: ventDark },
+    // Kamm-tail recessed dark exhaust port core
+    { y: -0.136, rx: 0.056, rz: 0.044, oz: -0.040, color: ventDark },
+    // Deep occipital skull liner wrapping down to y = -0.032 around the back of the head (z = -0.088)
+    { y: -0.088, rx: 0.091, rz: 0.076, oz: -0.044, color: ventDark },
+    // Mid-cranium vent core clearing the ears at yBot = +0.020
+    { y: -0.012, rx: 0.098, rz: 0.056, oz: -0.076, color: ventDark },
+    // Forehead intake vent core
+    { y: 0.054, rx: 0.093, rz: 0.043, oz: -0.076, color: ventDark },
+    // Front brow vent channel recessed behind brow bridge
+    { y: 0.102, rx: 0.072, rz: 0.016, oz: -0.061, color: ventDark },
   ];
   const ventCore = buildLoftedProfileGeometry(coreRings, {
     radialSegments: 8,
@@ -844,48 +909,68 @@ export function createSculptedAeroHelmetGeometry(): THREE.BufferGeometry {
   parts.push({ geom: ventCore });
 
   // 5 sculpted longitudinal aero shell ribs separated by crisp dark recessed vent channels:
-  // Center crown ridge + left/right upper crown ribs + left/right full sculpted side/temple shells
-  parts.push({ geom: buildAeroRib(0.0, 0.022, 1.02, 0.012, 0.0, shellMain) });
-  parts.push({ geom: buildAeroRib(-0.049, 0.020, 0.98, 0.008, 0.003, shellMain) });
-  parts.push({ geom: buildAeroRib(0.049, 0.020, 0.98, 0.008, 0.003, shellMain) });
-  parts.push({ geom: buildAeroRib(-0.088, 0.021, 0.84, -0.002, 0.008, shellMain) });
-  parts.push({ geom: buildAeroRib(0.088, 0.021, 0.84, -0.002, 0.008, shellMain) });
+  // 1. Center crown spine rib (full dome height)
+  parts.push({ geom: buildAeroRib(0.0, 0.022, 1.03, 0.004, 0.006, 0.0, shellMain) });
+  // 2 & 3. Left/right upper crown aero ribs (natural rounded lateral dome curve)
+  parts.push({ geom: buildAeroRib(-0.048, 0.020, 0.98, -0.004, 0.004, 0.003, shellMain) });
+  parts.push({ geom: buildAeroRib(0.048, 0.020, 0.98, -0.004, 0.004, 0.003, shellMain) });
+  // 4 & 5. Left/right temple & deep occipital side shells (dipping down to yBot = -0.034 in back, arching over ears)
+  parts.push({ geom: buildAeroRib(-0.087, 0.021, 0.84, -0.012, 0.002, 0.007, shellMain) });
+  parts.push({ geom: buildAeroRib(0.087, 0.021, 0.84, -0.012, 0.002, 0.007, shellMain) });
 
-  // Sculpted front brow rim connecting all ribs cleanly just above the sunglasses
+  // Sculpted front brow rim sitting snugly at yBot ≈ 0.045m (~1.1cm above sunglasses brow bar at y = 0.034m)
   const browBridge = buildLoftedProfileGeometry(
     [
-      { y: -0.092, rx: 0.014, rz: 0.016, oz: -0.044, color: shellMain },
-      { y: -0.054, rx: 0.016, rz: 0.021, oz: -0.049, color: shellMain },
-      { y: 0.0, rx: 0.018, rz: 0.023, oz: -0.051, color: shellMain },
-      { y: 0.054, rx: 0.016, rz: 0.021, oz: -0.049, color: shellMain },
-      { y: 0.092, rx: 0.014, rz: 0.016, oz: -0.044, color: shellMain },
+      { y: -0.090, rx: 0.013, rz: 0.013, oz: -0.056, color: shellMain },
+      { y: -0.052, rx: 0.015, rz: 0.016, oz: -0.060, color: shellMain },
+      { y: 0.0, rx: 0.017, rz: 0.017, oz: -0.062, color: shellMain },
+      { y: 0.052, rx: 0.015, rz: 0.016, oz: -0.060, color: shellMain },
+      { y: 0.090, rx: 0.013, rz: 0.013, oz: -0.056, color: shellMain },
     ],
     { radialSegments: 5, capBottom: true, capTop: true }
   );
   browBridge.rotateZ(Math.PI / 2);
   browBridge.rotateX(Math.PI / 2);
-  browBridge.translate(0, 0.0, 0.104);
+  browBridge.translate(0, 0.0, 0.098);
   parts.push({ geom: browBridge });
 
-  // Sculpted rear Kamm-tail aero exhaust bridge linking the ribs across the back
+  // Sculpted upper Kamm-tail aero exhaust bridge linking the crown ribs across the top of the rear tail
   const rearBridge = buildLoftedProfileGeometry(
     [
-      { y: -0.072, rx: 0.015, rz: 0.018, oz: -0.062, color: shellTrim },
-      { y: -0.036, rx: 0.018, rz: 0.024, oz: -0.068, color: shellMain },
-      { y: 0.0, rx: 0.020, rz: 0.026, oz: -0.070, color: shellMain },
-      { y: 0.036, rx: 0.018, rz: 0.024, oz: -0.068, color: shellMain },
-      { y: 0.072, rx: 0.015, rz: 0.018, oz: -0.062, color: shellTrim },
+      { y: -0.068, rx: 0.014, rz: 0.015, oz: -0.068, color: shellTrim },
+      { y: -0.034, rx: 0.016, rz: 0.019, oz: -0.076, color: shellMain },
+      { y: 0.0, rx: 0.018, rz: 0.020, oz: -0.078, color: shellMain },
+      { y: 0.034, rx: 0.016, rz: 0.019, oz: -0.076, color: shellMain },
+      { y: 0.068, rx: 0.014, rz: 0.015, oz: -0.068, color: shellTrim },
     ],
     { radialSegments: 5, capBottom: true, capTop: true }
   );
   rearBridge.rotateZ(Math.PI / 2);
   rearBridge.rotateX(Math.PI / 2);
-  rearBridge.translate(0, 0.0, -0.148);
+  rearBridge.translate(0, 0.0, -0.136);
   parts.push({ geom: rearBridge });
 
-  // Dark rear occipital retention cradle gripping the back of the head cleanly below the aero tail
-  const retention = new THREE.BoxGeometry(0.118, 0.022, 0.034);
-  retention.translate(0, 0.018, -0.088);
+  // Sculpted lower occipital shell bridge wrapping around the lower back of the skull (y ≈ -0.032..0.000)
+  // below the dark rear exhaust ports so the back of the head is cradled inside the painted shell
+  const occipitalBridge = buildLoftedProfileGeometry(
+    [
+      { y: -0.076, rx: 0.014, rz: 0.016, oz: 0.014, color: shellTrim },
+      { y: -0.040, rx: 0.016, rz: 0.018, oz: 0.018, color: shellMain },
+      { y: 0.0, rx: 0.017, rz: 0.019, oz: 0.020, color: shellMain },
+      { y: 0.040, rx: 0.016, rz: 0.018, oz: 0.018, color: shellMain },
+      { y: 0.076, rx: 0.014, rz: 0.016, oz: 0.014, color: shellTrim },
+    ],
+    { radialSegments: 5, capBottom: true, capTop: true }
+  );
+  occipitalBridge.rotateZ(Math.PI / 2);
+  occipitalBridge.rotateX(Math.PI / 2);
+  occipitalBridge.translate(0, 0.0, -0.104);
+  parts.push({ geom: occipitalBridge });
+
+  // Thin dark occipital retention cradle & fit-dial band under the rear occipital rim (y ≈ -0.035, z ≈ -0.084)
+  // connecting visually into the rear retention straps
+  const retention = new THREE.BoxGeometry(0.108, 0.014, 0.024);
+  retention.translate(0, -0.034, -0.084);
   parts.push({ geom: retention, color: ventDark });
 
   return mergePartGeometries(parts);

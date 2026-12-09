@@ -1272,14 +1272,15 @@ export class PelotonRenderer3D {
       this.vShoulderCenter.set(pelvisCounterX * 0.45, shoulderY, shoulderZ);
 
       // Anchor the rotated neck base (local y = -0.148m, z = -0.046m) strictly inside the torso collar
-      // socket (96% along spine + 0.008m anterior collar offset) so leaning forward into sprint,
-      // hardPull, or superTuck never pulls the neck out of the jersey collar.
+      // socket (96% along spine + 0.008m anterior collar offset) with a slight forward-raked helmet fit angle
+      // so the brow stays level above the sunglasses and the neck never pulls out of the jersey collar.
       const collarSocketY = hipY + torsoSin * (TORSO_LEN_M * 0.96) + torsoCos * 0.008 - verticalHeave * 0.22;
       const collarSocketZ = hipZ + torsoCos * (TORSO_LEN_M * 0.96) - torsoSin * 0.008;
-      const headPitchCos = Math.cos(pose.headPitchOffsetRad);
-      const headPitchSin = Math.sin(pose.headPitchOffsetRad);
-      const headY = collarSocketY + 0.148 * headPitchCos + 0.046 * headPitchSin;
-      const headZ = collarSocketZ - 0.148 * headPitchSin + 0.046 * headPitchCos;
+      const effectiveHeadPitch = pose.headPitchOffsetRad + 0.055;
+      const headPitchCos = Math.cos(effectiveHeadPitch);
+      const headPitchSin = Math.sin(effectiveHeadPitch);
+      const headY = collarSocketY + 0.148 * headPitchCos - 0.046 * headPitchSin;
+      const headZ = collarSocketZ + 0.148 * headPitchSin + 0.046 * headPitchCos;
       this.vHeadCenter.set(pelvisCounterX * 0.38, headY, headZ);
 
       // Expose smoothed world-space helmet-crown anchor (+0.185m above head center ≈ 2cm above helmet)
@@ -1414,9 +1415,31 @@ export class PelotonRenderer3D {
       this.tmpDir.divideScalar(torsoLen);
       this.tmpQuat.setFromUnitVectors(UP_Y, this.tmpDir);
 
-      // Pelvis / Bib Shorts
+      // Pelvis / Bib Shorts: pitch forward in sync with the rider's live torso lean (0.70x of forward
+      // lean from vertical) and anchor both the pelvis's top waist ring (y = +0.066m) and the torso's
+      // bottom waist ring (0.132 * torsoLen) to the exact same shared hip/sacrum waist pivot.
+      const torsoLeanFromVertical = Math.acos(clamp(this.tmpDir.y, -1, 1));
+      const pelvisLeanRad = torsoLeanFromVertical * 0.70;
+      const sinPelvisLean = Math.sin(pelvisLeanRad);
+      const cosPelvisLean = Math.cos(pelvisLeanRad);
+      const torsoHorizLen = Math.hypot(this.tmpDir.x, this.tmpDir.z);
+      if (torsoHorizLen > 1e-5) {
+        const invHoriz = sinPelvisLean / torsoHorizLen;
+        this.tmpPosB.set(this.tmpDir.x * invHoriz, cosPelvisLean, this.tmpDir.z * invHoriz);
+      } else {
+        this.tmpPosB.set(0, 1, 0);
+      }
+      this.tmpQuatB.setFromUnitVectors(UP_Y, this.tmpPosB);
+
+      const torsoWaistPivotDist = 0.132 * torsoLen;
+      const pelvisWaistPivotY = 0.066;
+      this.tmpPosA.set(
+        this.vHipCenter.x + this.tmpDir.x * torsoWaistPivotDist - this.tmpPosB.x * pelvisWaistPivotY,
+        this.vHipCenter.y + this.tmpDir.y * torsoWaistPivotDist - this.tmpPosB.y * pelvisWaistPivotY,
+        this.vHipCenter.z + this.tmpDir.z * torsoWaistPivotDist - this.tmpPosB.z * pelvisWaistPivotY
+      );
       this.tmpScale.set(1, 1, 1);
-      this.tmpLocalMat.compose(this.vHipCenter, this.tmpQuat, this.tmpScale);
+      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuatB, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.pelvisMesh.setMatrixAt(i, this.tmpWorldMat);
 
@@ -1443,7 +1466,7 @@ export class PelotonRenderer3D {
       }
 
       // Consolidated Head + Neck + Vented Aero Helmet + Sunglasses + Chin Strap
-      this.tmpQuat.setFromAxisAngle(AXIS_X, pose.headPitchOffsetRad);
+      this.tmpQuat.setFromAxisAngle(AXIS_X, effectiveHeadPitch);
       if (state.activePoseState === 'easy' || sitUpBlend > 0.01) {
         const glanceWave = Math.sin(this.pulseClockSec * 0.62 + state.headGlancePhase);
         const glanceEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.23 + state.headGlancePhase * 1.7));
