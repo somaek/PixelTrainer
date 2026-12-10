@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import type { SceneryBiomeId } from '../types.ts';
 
-export type TreeArchetypeId = 'broadleaf' | 'cypress' | 'umbrellaPine' | 'conifer';
+export type TreeArchetypeId = 'broadleaf' | 'cypress' | 'umbrellaPine' | 'conifer' | 'aspen';
 
 export type LegacyTreeVariantId =
   | 'pine'
@@ -14,7 +14,8 @@ export type LegacyTreeVariantId =
   | 'deciduous'
   | 'cypress'
   | 'umbrella'
-  | 'aridTree';
+  | 'aridTree'
+  | 'aspen';
 
 export interface PairedTreeGeometry {
   trunkGeo: THREE.BufferGeometry;
@@ -87,12 +88,107 @@ function hashVertex3D(qx: number, qy: number, qz: number, seed: number): number 
 }
 
 /**
- * Maps legacy 6-variant tree IDs onto the 4 canonical organic tree archetypes.
+ * Sunlit yellow-green, olive-gold, and warm spring/autumn quaking aspen palette
+ * for Western North American montane routes (1,600m-3,400m).
+ */
+export const WESTERN_NA_ASPEN_PALETTE: readonly number[] = [
+  0x8fa347,
+  0xa4b342,
+  0x788e3e,
+  0xbaa944,
+  0x99ab4b,
+];
+
+/**
+ * Rich Engelmann spruce, subalpine fir, and lodgepole pine conifer palette
+ * for Western North American montane routes.
+ */
+export const WESTERN_NA_CONIFER_PALETTE: readonly number[] = [
+  0x334d3e,
+  0x3d5942,
+  0x486243,
+  0x2c4437,
+];
+
+/**
+ * Returns true when coordinates lie inside Western North America / Rockies / Sierra
+ * (`lon >= -126 && lon <= -100 && lat >= 31 && lat <= 50`).
+ */
+export function isWesternNorthAmerica(lat: number, lon: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lon >= -126 &&
+    lon <= -100 &&
+    lat >= 31 &&
+    lat <= 50
+  );
+}
+
+/**
+ * Geographic & latitude-aware alpine treeline (meters ASL):
+ * - Western North America / Rockies / Sierra (`lon -126..-100, lat 31..50`): 3,450m
+ *   (tapers slightly lower north of 44°N).
+ * - European Alps / Pyrenees / Dolomites (`lon -10..25, lat 41..49`): 2,250m.
+ * - Nordic / Scandinavia / Scotland (`lat > 54, lon -15..35`): 1,050m.
+ * - Andes / Equatorial & Subtropical Highlands (`|lat| < 28`): 3,950m.
+ * - Fallback for other regions: `clamp(4100 - |lat| * 44, 1000, 3800)`.
+ */
+export function computeGeographicTreelineM(lat: number, lon: number): number {
+  const safeLat = Number.isFinite(lat) ? lat : 45;
+  const safeLon = Number.isFinite(lon) ? lon : 0;
+
+  if (isWesternNorthAmerica(safeLat, safeLon)) {
+    const northTaper = safeLat > 44 ? (safeLat - 44) * 115 : 0;
+    return Math.round(3450 - northTaper);
+  }
+  if (safeLon >= -10 && safeLon <= 25 && safeLat >= 41 && safeLat <= 49) {
+    return 2250;
+  }
+  if (safeLat > 54 && safeLon >= -15 && safeLon <= 35) {
+    return 1050;
+  }
+  if (Math.abs(safeLat) < 28) {
+    return 3950;
+  }
+  return Math.max(1000, Math.min(3800, Math.round(4100 - Math.abs(safeLat) * 44)));
+}
+
+/**
+ * Gradual subalpine treeline taper across `[treelineM - 350m, treelineM + 100m]`.
+ * Smoothly tapers tree density to 0 and height down to hardy low krummholz pines (`0.34x`)
+ * near the top so high mountain passes transition naturally into alpine tundra.
+ */
+export function computeSubalpineTreelineTaper(
+  absElevM: number,
+  treelineM: number
+): { densityScale: number; heightScale: number; isKrummholzZone: boolean } {
+  const startTaperM = treelineM - 350;
+  const endTaperM = treelineM + 100;
+  if (absElevM <= startTaperM) {
+    return { densityScale: 1.0, heightScale: 1.0, isKrummholzZone: false };
+  }
+  if (absElevM >= endTaperM) {
+    return { densityScale: 0.0, heightScale: 0.34, isKrummholzZone: true };
+  }
+  const u = clamp((absElevM - startTaperM) / (endTaperM - startTaperM), 0, 1);
+  const s = u * u * (3 - 2 * u);
+  return {
+    densityScale: Math.max(0, 1.0 - s),
+    heightScale: 1.0 - s * 0.66,
+    isKrummholzZone: absElevM >= treelineM - 130,
+  };
+}
+
+/**
+ * Maps legacy tree variant IDs onto the canonical organic tree archetypes.
  */
 export function mapVariantToArchetype(
   variant: LegacyTreeVariantId | TreeArchetypeId
 ): TreeArchetypeId {
   switch (variant) {
+    case 'aspen':
+      return 'aspen';
     case 'broadleaf':
     case 'deciduous':
       return 'broadleaf';
@@ -999,6 +1095,608 @@ export function buildConiferTreeGeometry(
 }
 
 /**
+ * 5. Quaking Aspen (Populus tremuloides - Western North American Montane):
+ * Tall, slender pale silver-white barked trunk with dark base scar shading,
+ * supporting an airy high-set crown of sunlit yellow-green/olive foliage lobes.
+ */
+export function buildAspenTreeGeometry(seed = 505): PairedTreeGeometry {
+  const trunkGeo = buildOrganicTrunk(
+    4.95,
+    0.22,
+    0.11,
+    0.16,
+    -0.11,
+    [
+      {
+        startFrac: 0.58,
+        length: 1.45,
+        radiusBottom: 0.10,
+        radiusTop: 0.05,
+        yawRad: 0.55,
+        tiltRad: 0.50,
+      },
+      {
+        startFrac: 0.68,
+        length: 1.35,
+        radiusBottom: 0.09,
+        radiusTop: 0.04,
+        yawRad: 2.65,
+        tiltRad: 0.46,
+      },
+      {
+        startFrac: 0.78,
+        length: 1.15,
+        radiusBottom: 0.08,
+        radiusTop: 0.04,
+        yawRad: 4.72,
+        tiltRad: 0.44,
+      },
+    ],
+    0x8b867c,
+    0xe6e2d8
+  );
+
+  const lobeSpecs: Array<{
+    rx: number;
+    ry: number;
+    rz: number;
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    rotZ: number;
+  }> = [
+    { rx: 1.36, ry: 1.38, rz: 1.30, x: 0.08, y: 5.35, z: -0.05, rotY: 0.4, rotZ: 0.05 },
+    { rx: 1.15, ry: 1.12, rz: 1.10, x: 0.82, y: 4.35, z: 0.34, rotY: 1.5, rotZ: -0.07 },
+    { rx: 1.12, ry: 1.08, rz: 1.14, x: -0.78, y: 4.22, z: 0.40, rotY: 2.6, rotZ: 0.08 },
+    { rx: 1.08, ry: 1.10, rz: 1.05, x: -0.18, y: 4.55, z: -0.84, rotY: 3.9, rotZ: -0.05 },
+    { rx: 1.04, ry: 1.14, rz: 1.00, x: 0.48, y: 5.88, z: -0.42, rotY: 4.9, rotZ: 0.06 },
+    { rx: 0.96, ry: 1.12, rz: 0.92, x: -0.22, y: 6.55, z: 0.14, rotY: 5.8, rotZ: -0.04 },
+  ];
+
+  const lobes: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < lobeSpecs.length; i++) {
+    const s = lobeSpecs[i];
+    const lobe = buildPerturbedLobe(s.rx, s.ry, s.rz, seed + i * 43, 0.16);
+    lobe.rotateZ(s.rotZ);
+    lobe.rotateY(s.rotY);
+    lobe.translate(s.x, s.y, s.z);
+    lobes.push(lobe);
+  }
+
+  const foliageGeo = applyVolumetricCanopyAO(mergeNonIndexedGeometries(lobes), seed);
+  return { trunkGeo, foliageGeo };
+}
+
+/**
+ * Ultra-lightweight single-draw-call Midground Forest Silhouette geometry (`<= 20` triangles total):
+ * - 6 triangles: 3-sided tapered dark trunk stump anchored down to `y = -1.2m` so steep slopes never float
+ * - 6 triangles: 6-sided lower conifer/montane bough skirt (`y = 1.45m..4.65m`) with baked underside AO
+ * - 6 triangles: 6-sided upper faceted crown (`y = 3.55m..7.35m`) with sunlit apex highlight
+ * Total = 18 triangles.
+ */
+export function buildMidgroundTreeSilhouetteGeo(seed = 707): THREE.BufferGeometry {
+  const tris: number[] = [];
+  const cols: number[] = [];
+
+  const pushColoredTri = (
+    ax: number,
+    ay: number,
+    az: number,
+    ar: number,
+    ag: number,
+    ab: number,
+    bx: number,
+    by: number,
+    bz: number,
+    br: number,
+    bg: number,
+    bb: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    cr: number,
+    cg: number,
+    cb: number
+  ) => {
+    tris.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    cols.push(ar, ag, ab, br, bg, bb, cr, cg, cb);
+  };
+
+  // 1. 3-sided tapered trunk stump (6 triangles, y = -1.2m .. 2.7m)
+  const trunkSides = 3;
+  const rBase = 0.28;
+  const rTop = 0.14;
+  const yBase = -1.2;
+  const yTop = 2.7;
+  const basePts: Array<{ x: number; z: number }> = [];
+  const topPts: Array<{ x: number; z: number }> = [];
+  for (let s = 0; s < trunkSides; s++) {
+    const a = (s / trunkSides) * Math.PI * 2;
+    basePts.push({ x: Math.cos(a) * rBase, z: Math.sin(a) * rBase });
+    topPts.push({ x: Math.cos(a) * rTop, z: Math.sin(a) * rTop });
+  }
+  const trkLoR = 0.28,
+    trkLoG = 0.21,
+    trkLoB = 0.16;
+  const trkHiR = 0.42,
+    trkHiG = 0.32,
+    trkHiB = 0.24;
+  for (let s = 0; s < trunkSides; s++) {
+    const n = (s + 1) % trunkSides;
+    pushColoredTri(
+      basePts[s].x,
+      yBase,
+      basePts[s].z,
+      trkLoR,
+      trkLoG,
+      trkLoB,
+      basePts[n].x,
+      yBase,
+      basePts[n].z,
+      trkLoR,
+      trkLoG,
+      trkLoB,
+      topPts[n].x,
+      yTop,
+      topPts[n].z,
+      trkHiR,
+      trkHiG,
+      trkHiB
+    );
+    pushColoredTri(
+      basePts[s].x,
+      yBase,
+      basePts[s].z,
+      trkLoR,
+      trkLoG,
+      trkLoB,
+      topPts[n].x,
+      yTop,
+      topPts[n].z,
+      trkHiR,
+      trkHiG,
+      trkHiB,
+      topPts[s].x,
+      yTop,
+      topPts[s].z,
+      trkHiR,
+      trkHiG,
+      trkHiB
+    );
+  }
+
+  // 2. Two-tier 6-sided faceted crown (6 triangles lower tier + 6 triangles upper tier = 12 triangles)
+  const crownSides = 6;
+  const tiers: Array<{
+    yRim: number;
+    yApex: number;
+    radius: number;
+    yaw: number;
+    rimLum: number;
+    apexLum: number;
+  }> = [
+    { yRim: 1.55, yApex: 4.85, radius: 2.15, yaw: 0.0, rimLum: 0.58, apexLum: 0.88 },
+    { yRim: 3.65, yApex: 7.45, radius: 1.55, yaw: 0.52, rimLum: 0.72, apexLum: 1.08 },
+  ];
+
+  for (let t = 0; t < tiers.length; t++) {
+    const spec = tiers[t];
+    const rim: Array<{ x: number; y: number; z: number; lum: number }> = [];
+    for (let s = 0; s < crownSides; s++) {
+      const ang = (s / crownSides) * Math.PI * 2 + spec.yaw;
+      const rJit = 0.88 + seededRand(seed, t * 19 + s * 3 + 1) * 0.24;
+      const yJit = (seededRand(seed, t * 19 + s * 3 + 2) - 0.5) * 0.28;
+      const lumJit = 0.95 + seededRand(seed, t * 19 + s * 3 + 3) * 0.10;
+      rim.push({
+        x: Math.cos(ang) * spec.radius * rJit,
+        y: spec.yRim + yJit,
+        z: Math.sin(ang) * spec.radius * rJit,
+        lum: spec.rimLum * lumJit,
+      });
+    }
+    const apexX = (seededRand(seed, t * 31 + 7) - 0.5) * 0.16;
+    const apexZ = (seededRand(seed, t * 31 + 11) - 0.5) * 0.16;
+    const aLum = spec.apexLum;
+
+    for (let s = 0; s < crownSides; s++) {
+      const n = (s + 1) % crownSides;
+      const p0 = rim[s];
+      const p1 = rim[n];
+      pushColoredTri(
+        p0.x,
+        p0.y,
+        p0.z,
+        p0.lum * 0.96,
+        p0.lum,
+        p0.lum * 0.94,
+        p1.x,
+        p1.y,
+        p1.z,
+        p1.lum * 0.96,
+        p1.lum,
+        p1.lum * 0.94,
+        apexX,
+        spec.yApex,
+        apexZ,
+        aLum * 1.03,
+        aLum * 1.01,
+        aLum * 0.93
+      );
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3));
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * Multi-Slab Layered Rock Outcrop (`buildLayeredOutcropGeo()`):
+ * 3 interlocking angular stone slabs (~36 triangles total) rooted down to `y = -0.26m`
+ * with darker base soil AO and sunlit flat upper facets, colored in neutral white/light-grey
+ * so `setColorAt` can tint each outcrop ~55% local Esri satellite pixel color + 45% neutral stone.
+ */
+export function buildLayeredOutcropGeo(seed = 809): THREE.BufferGeometry {
+  const slabSpecs: Array<{
+    wTop: number;
+    dTop: number;
+    wBot: number;
+    dBot: number;
+    yBot: number;
+    yTop: number;
+    cx: number;
+    cz: number;
+    yaw: number;
+    tiltX: number;
+    tiltZ: number;
+  }> = [
+    // Primary wide stratified lower ledge slab
+    {
+      wTop: 1.52,
+      dTop: 1.04,
+      wBot: 1.88,
+      dBot: 1.32,
+      yBot: -0.26,
+      yTop: 0.44,
+      cx: -0.10,
+      cz: 0.04,
+      yaw: 0.24,
+      tiltX: 0.06,
+      tiltZ: -0.09,
+    },
+    // Secondary interlocking upper tilted stone shelf
+    {
+      wTop: 1.06,
+      dTop: 0.78,
+      wBot: 1.34,
+      dBot: 0.98,
+      yBot: 0.06,
+      yTop: 0.78,
+      cx: 0.24,
+      cz: -0.14,
+      yaw: 0.88,
+      tiltX: -0.11,
+      tiltZ: 0.08,
+    },
+    // Third angular flank boulder slab
+    {
+      wTop: 0.78,
+      dTop: 0.64,
+      wBot: 1.04,
+      dBot: 0.86,
+      yBot: -0.20,
+      yTop: 0.36,
+      cx: -0.58,
+      cz: -0.26,
+      yaw: 1.92,
+      tiltX: 0.09,
+      tiltZ: 0.12,
+    },
+  ];
+
+  const tris: number[] = [];
+  const cols: number[] = [];
+
+  const pushTri = (
+    a: { x: number; y: number; z: number; lum: number },
+    b: { x: number; y: number; z: number; lum: number },
+    c: { x: number; y: number; z: number; lum: number }
+  ) => {
+    tris.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    cols.push(
+      a.lum,
+      a.lum * 0.99,
+      a.lum * 0.97,
+      b.lum,
+      b.lum * 0.99,
+      b.lum * 0.97,
+      c.lum,
+      c.lum * 0.99,
+      c.lum * 0.97
+    );
+  };
+
+  for (let s = 0; s < slabSpecs.length; s++) {
+    const sp = slabSpecs[s];
+    const ca = Math.cos(sp.yaw);
+    const sa = Math.sin(sp.yaw);
+
+    const makeCorner = (
+      sx: number,
+      sz: number,
+      isTop: boolean,
+      cornerIdx: number
+    ): { x: number; y: number; z: number; lum: number } => {
+      const jit = 0.88 + seededRand(seed, s * 31 + cornerIdx * 7 + (isTop ? 13 : 3)) * 0.24;
+      const hw = (isTop ? sp.wTop : sp.wBot) * 0.5 * jit;
+      const hd = (isTop ? sp.dTop : sp.dBot) * 0.5 * jit;
+      const lx = sx * hw;
+      const lz = sz * hd;
+      const rx = lx * ca - lz * sa;
+      const rz = lx * sa + lz * ca;
+      const yJit = isTop
+        ? (seededRand(seed, s * 31 + cornerIdx * 7 + 19) - 0.5) * 0.08
+        : 0;
+      const y = (isTop ? sp.yTop : sp.yBot) + rx * sp.tiltZ + rz * sp.tiltX + yJit;
+      const lum = isTop
+        ? clamp(0.98 + (y / 0.9) * 0.10, 0.94, 1.10)
+        : clamp(0.56 + ((y + 0.26) / 0.5) * 0.16, 0.52, 0.74);
+      return {
+        x: sp.cx + rx,
+        y,
+        z: sp.cz + rz,
+        lum,
+      };
+    };
+
+    const b0 = makeCorner(-1, -1, false, 0);
+    const b1 = makeCorner(1, -1, false, 1);
+    const b2 = makeCorner(1, 1, false, 2);
+    const b3 = makeCorner(-1, 1, false, 3);
+
+    const t0 = makeCorner(-1, -1, true, 0);
+    const t1 = makeCorner(1, -1, true, 1);
+    const t2 = makeCorner(1, 1, true, 2);
+    const t3 = makeCorner(-1, 1, true, 3);
+
+    // 4 side faces (8 triangles) + sunlit top face (2 triangles) + underside cap (2 triangles) = 12 tris/slab (36 total)
+    pushTri(b0, b1, t1);
+    pushTri(b0, t1, t0);
+    pushTri(b1, b2, t2);
+    pushTri(b1, t2, t1);
+    pushTri(b2, b3, t3);
+    pushTri(b2, t3, t2);
+    pushTri(b3, b0, t0);
+    pushTri(b3, t0, t3);
+    // Sunlit upper facet
+    pushTri(t0, t1, t2);
+    pushTri(t0, t2, t3);
+    // Underside cap
+    pushTri(b0, b2, b1);
+    pushTri(b0, b3, b2);
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3));
+  geom.computeVertexNormals();
+  geom.computeBoundingBox();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * Splayed Desert Scrub / Chaparral (`buildDesertScrubGeo(includeWarmYucca = false)`):
+ * Irregular wide low-poly desert bush cluster (`0.45m–1.2m` tall, wide splayed shape with
+ * baked inner shadow AO), plus an optional spiky yucca/agave rosette accent strictly for
+ * warm deserts (`aridityIndex < 12 && meanTempC > 13`).
+ */
+export function buildDesertScrubGeo(
+  includeWarmYucca = false,
+  seed = 853
+): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+
+  // 4 wide splayed low-profile desert scrub lobes rooted down to y = -0.16m
+  const lobeSpecs: Array<{
+    rx: number;
+    ry: number;
+    rz: number;
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+  }> = [
+    { rx: 0.92, ry: 0.44, rz: 0.86, x: 0.0, y: 0.28, z: 0.0, rotY: 0.2 },
+    { rx: 0.74, ry: 0.38, rz: 0.68, x: 0.52, y: 0.22, z: 0.28, rotY: 1.5 },
+    { rx: 0.70, ry: 0.36, rz: 0.72, x: -0.48, y: 0.20, z: 0.24, rotY: 2.9 },
+    { rx: 0.66, ry: 0.42, rz: 0.62, x: 0.06, y: 0.34, z: -0.46, rotY: 4.3 },
+  ];
+
+  for (let i = 0; i < lobeSpecs.length; i++) {
+    const s = lobeSpecs[i];
+    const lobe = buildPerturbedLobe(s.rx, s.ry, s.rz, seed + i * 29, 0.22);
+    lobe.rotateY(s.rotY);
+    lobe.translate(s.x, s.y, s.z);
+    parts.push(lobe);
+  }
+
+  if (includeWarmYucca) {
+    // Spiky yucca / agave rosette blades splaying upward from center
+    const bladeCount = 6;
+    const bladeTris: number[] = [];
+    for (let b = 0; b < bladeCount; b++) {
+      const yaw = (b / bladeCount) * Math.PI * 2 + 0.25;
+      const ca = Math.cos(yaw);
+      const sa = Math.sin(yaw);
+      const px = -sa * 0.09;
+      const pz = ca * 0.09;
+      const tipR = 0.56 + (b % 2) * 0.14;
+      const tipY = 0.74 + (b % 2) * 0.22;
+      const tipX = ca * tipR;
+      const tipZ = sa * tipR;
+      bladeTris.push(
+        -px,
+        0.05,
+        -pz,
+        px,
+        0.05,
+        pz,
+        tipX,
+        tipY,
+        tipZ,
+        px,
+        0.05,
+        pz,
+        -px,
+        0.05,
+        -pz,
+        tipX,
+        tipY,
+        tipZ
+      );
+    }
+    const yuccaGeo = new THREE.BufferGeometry();
+    yuccaGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(bladeTris), 3));
+    yuccaGeo.computeVertexNormals();
+    parts.push(yuccaGeo);
+  }
+
+  return applyVolumetricCanopyAO(mergeNonIndexedGeometries(parts), seed, false);
+}
+
+/**
+ * Midground Rock-Outcrop + Scrub Silhouette (`buildMidgroundOutcropScrubGeo()`):
+ * Ultra-cheap (18 triangles total) merged rock outcrop + low scrub silhouette for the
+ * `55m–280m` midground carpet on dry/bare/alpine-tundra slopes.
+ */
+export function buildMidgroundOutcropScrubGeo(seed = 911): THREE.BufferGeometry {
+  const tris: number[] = [];
+  const cols: number[] = [];
+
+  const pushColoredTri = (
+    ax: number,
+    ay: number,
+    az: number,
+    aLum: number,
+    bx: number,
+    by: number,
+    bz: number,
+    bLum: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    cLum: number
+  ) => {
+    tris.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    cols.push(
+      aLum,
+      aLum * 0.99,
+      aLum * 0.96,
+      bLum,
+      bLum * 0.99,
+      bLum * 0.96,
+      cLum,
+      cLum * 0.99,
+      cLum * 0.96
+    );
+  };
+
+  // 1. Primary 5-sided faceted rock outcrop pyramid + flat shelf (10 triangles, y = -0.35m..1.55m)
+  const rockSides = 5;
+  const rBase = 2.05;
+  const rTop = 0.85;
+  const yBase = -0.35;
+  const yTop = 1.45;
+  const basePts: Array<{ x: number; z: number }> = [];
+  const topPts: Array<{ x: number; y: number; z: number }> = [];
+  for (let s = 0; s < rockSides; s++) {
+    const ang = (s / rockSides) * Math.PI * 2 + 0.18;
+    const rJit = 0.86 + seededRand(seed, s * 7 + 1) * 0.28;
+    basePts.push({
+      x: Math.cos(ang) * rBase * rJit,
+      z: Math.sin(ang) * rBase * rJit,
+    });
+    topPts.push({
+      x: Math.cos(ang) * rTop * rJit + 0.12,
+      y: yTop + (seededRand(seed, s * 7 + 2) - 0.5) * 0.24,
+      z: Math.sin(ang) * rTop * rJit - 0.08,
+    });
+  }
+
+  for (let s = 0; s < rockSides; s++) {
+    const n = (s + 1) % rockSides;
+    pushColoredTri(
+      basePts[s].x,
+      yBase,
+      basePts[s].z,
+      0.62,
+      basePts[n].x,
+      yBase,
+      basePts[n].z,
+      0.62,
+      topPts[n].x,
+      topPts[n].y,
+      topPts[n].z,
+      0.96
+    );
+    pushColoredTri(
+      basePts[s].x,
+      yBase,
+      basePts[s].z,
+      0.62,
+      topPts[n].x,
+      topPts[n].y,
+      topPts[n].z,
+      0.96,
+      topPts[s].x,
+      topPts[s].y,
+      topPts[s].z,
+      1.04
+    );
+  }
+
+  // 2. Two low 4-sided scrub / boulder mounds flanking the outcrop (4 + 4 = 8 triangles, total = 18 tris)
+  const mounds: Array<{ cx: number; cz: number; rad: number; h: number; lum: number }> = [
+    { cx: 1.35, cz: 0.45, rad: 1.25, h: 0.92, lum: 0.84 },
+    { cx: -1.15, cz: -0.55, rad: 1.05, h: 0.78, lum: 0.88 },
+  ];
+  for (let m = 0; m < mounds.length; m++) {
+    const md = mounds[m];
+    const sides = 4;
+    for (let s = 0; s < sides; s++) {
+      const a0 = (s / sides) * Math.PI * 2 + m * 0.4;
+      const a1 = ((s + 1) / sides) * Math.PI * 2 + m * 0.4;
+      pushColoredTri(
+        md.cx + Math.cos(a0) * md.rad,
+        -0.22,
+        md.cz + Math.sin(a0) * md.rad,
+        md.lum * 0.72,
+        md.cx + Math.cos(a1) * md.rad,
+        -0.22,
+        md.cz + Math.sin(a1) * md.rad,
+        md.lum * 0.72,
+        md.cx,
+        md.h,
+        md.cz,
+        md.lum * 1.05
+      );
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3));
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
  * Builds paired `{ trunkGeo, foliageGeo }` for any canonical archetype or legacy variant ID.
  */
 export function buildPairedTreeGeometry(
@@ -1009,6 +1707,8 @@ export function buildPairedTreeGeometry(
   }
   const archetype = mapVariantToArchetype(variantOrArchetype);
   switch (archetype) {
+    case 'aspen':
+      return buildAspenTreeGeometry(505);
     case 'broadleaf':
       return buildBroadleafTreeGeometry(101);
     case 'cypress':
@@ -1026,19 +1726,24 @@ export function buildPairedTreeGeometry(
 // ============================================================================
 
 /**
- * Selects a base color from the biome's satellite-harmonized palette and applies
- * deterministic per-instance hue/luminance jitter (±8% brightness, subtle warm/cool shift)
+ * Selects a base color from the biome's satellite-harmonized palette (or Western North
+ * American conifer/aspen palettes) and applies deterministic per-instance hue/luminance jitter
  * into `outColor` with zero heap allocations.
  */
 export function sampleTreeFoliageColor(
   biomeId: SceneryBiomeId,
   seed: number,
   salt: number,
-  outColor: THREE.Color
+  outColor: THREE.Color,
+  isAspen = false,
+  isWesternMontane = false
 ): THREE.Color {
-  const palette =
-    BIOME_SATELLITE_TREE_PALETTES[biomeId] ??
-    BIOME_SATELLITE_TREE_PALETTES['french-countryside'];
+  const palette = isAspen
+    ? WESTERN_NA_ASPEN_PALETTE
+    : isWesternMontane
+      ? WESTERN_NA_CONIFER_PALETTE
+      : (BIOME_SATELLITE_TREE_PALETTES[biomeId] ??
+        BIOME_SATELLITE_TREE_PALETTES['french-countryside']);
   const idx = Math.floor(seededRand(seed, salt * 13 + 1) * palette.length) % palette.length;
   outColor.setHex(palette[idx]);
 

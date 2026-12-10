@@ -7,7 +7,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
-import { Terrain3D } from './terrainMeshBuilder.ts';
+import {
+  BLENDED_ROAD_SATELLITE_OUTER_M,
+  BLENDED_ROAD_VERTEX_INNER_M,
+  Terrain3D,
+  computeBlendedSatelliteWeight,
+  createSatelliteCoverSample,
+} from './terrainMeshBuilder.ts';
 import {
   DEM_CACHE_SCHEMA_VERSION,
   FAR_CHUNK_CORRIDOR_RADIUS_M,
@@ -30,11 +36,18 @@ import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { SceneryInstancer3D } from './sceneryInstancer3d.ts';
 import {
   BIOME_SATELLITE_TREE_PALETTES,
+  buildAspenTreeGeometry,
   buildBroadleafTreeGeometry,
   buildConiferTreeGeometry,
   buildCypressTreeGeometry,
+  buildDesertScrubGeo,
+  buildLayeredOutcropGeo,
+  buildMidgroundOutcropScrubGeo,
+  buildMidgroundTreeSilhouetteGeo,
   buildUmbrellaPineTreeGeometry,
   composeNaturalTreeMatrix,
+  computeGeographicTreelineM,
+  computeSubalpineTreelineTaper,
   sampleTreeFoliageColor,
 } from './treeGeometry3d.ts';
 import { ALPINE_ROUTE } from '../track.ts';
@@ -1179,4 +1192,520 @@ test('treeGeometry3d builds paired flat-shaded trunk & foliage geometries with -
   assert.ok(scaleY >= 0.71 && scaleY <= 1.43, `expected scaleY in [0.72..1.42], got ${scaleY}`);
 });
 
+test('Realistic 3D intersections: Y-fork and 4-way crossing build upward-facing aprons, European markings, fog parity, clutter exclusion, and pass-aware props', () => {
+  const lat0 = 44.5;
+  const lon0 = 8.8;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
 
+  const makeCourseFromXZ = (id: string, coords: Array<[number, number, number]>): CourseRoute => {
+    const pts: GpxTrackPoint[] = [];
+    let cumD = 0;
+    for (let i = 0; i < coords.length; i++) {
+      const [e, n, ele] = coords[i];
+      if (i > 0) {
+        const [pe, pn] = coords[i - 1];
+        cumD += Math.hypot(e - pe, n - pn);
+      }
+      pts.push({
+        lat: lat0 + n / metersPerDegLat,
+        lon: lon0 + e / (metersPerDegLat * cosLat),
+        ele,
+        cumulativeDistanceMeters: cumD,
+      });
+    }
+    return {
+      id,
+      name: id,
+      description: '',
+      totalDistanceKm: cumD / 1000,
+      totalAscentMeters: 0,
+      maxGradient: 0,
+      sectors: [
+        {
+          id: 's1',
+          name: 'Stage',
+          startKm: 0,
+          endKm: cumD / 1000,
+          description: '',
+          avgGradient: 0,
+          maxGradient: 0,
+          terrainStyle: 'steady',
+        },
+      ],
+      gpxTrackPoints: pts,
+    };
+  };
+
+  // A. Y-fork split & merge route:
+  // Pass 1 enters shared stem (0, 0) -> (0, 400), splits right toward (250, 700), loops back to (0, 0)
+  // Pass 2 re-enters shared stem (0, 0) -> (0, 400), splits LEFT toward (-220, 720)
+  const forkCoords: Array<[number, number, number]> = [];
+  for (let n = 0; n <= 400; n += 20) forkCoords.push([0, n, 120]);
+  for (let i = 1; i <= 16; i++) {
+    const t = i / 16;
+    forkCoords.push([t * 240, 400 + t * 300, 120 + t * 8]);
+  }
+  for (let n = 680; n >= 0; n -= 25) forkCoords.push([240, n, 124]);
+  for (let e = 220; e >= 0; e -= 20) forkCoords.push([e, 0, 120]);
+  for (let n = 20; n <= 400; n += 20) forkCoords.push([0.8, n, 120]);
+  for (let i = 1; i <= 16; i++) {
+    const t = i / 16;
+    forkCoords.push([-t * 210, 400 + t * 320, 120 + t * 6]);
+  }
+
+  const forkCourse = makeCourseFromXZ('test-y-fork-junction', forkCoords);
+  const forkSpline = new CourseSpline3D(forkCourse);
+  const forkJunctions = forkSpline.roadJunctions.filter((j) => j.kind === 'fork');
+  assert.ok(forkJunctions.length >= 1, `expected >=1 fork junction, got ${forkJunctions.length}`);
+
+  const fork = forkJunctions[0];
+  assert.equal(fork.legs.length, 3, 'fork junction must have exactly 3 outgoing legs');
+  assert.equal(
+    fork.legs.filter((l) => l.isTrunk).length,
+    1,
+    'fork junction must have exactly 1 shared trunk leg'
+  );
+  assert.equal(
+    forkSpline.isNearCrossingOrTurnaroundBulb(fork.x, fork.z, 12.0),
+    true,
+    'clutter exclusion must protect detected fork apron footprint'
+  );
+
+  const forkBuilt = buildCourseRoadMeshes(forkSpline, forkCourse, 'mediterranean');
+  assert.equal(forkBuilt.junctionCount, forkSpline.roadJunctions.length);
+  const interGroup = forkBuilt.root.getObjectByName('road-intersections');
+  assert.ok(interGroup !== undefined, 'expected road-intersections group on fork route');
+
+  // Verify apron, markings, verge collar, upward-facing normals, and fog: true on every intersection material
+  let apronCount = 0;
+  let markingCount = 0;
+  let collarCount = 0;
+  interGroup!.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if (obj.name.startsWith('road-junction-apron-')) {
+        apronCount++;
+        const normAttr = obj.geometry.getAttribute('normal') as THREE.BufferAttribute;
+        for (let i = 0; i < normAttr.count; i++) {
+          assert.ok(normAttr.getY(i) > 0.7, `apron normal[${i}] must face upward (y=${normAttr.getY(i)})`);
+        }
+      }
+      if (obj.name.startsWith('road-junction-markings-')) {
+        markingCount++;
+        const normAttr = obj.geometry.getAttribute('normal') as THREE.BufferAttribute;
+        for (let i = 0; i < normAttr.count; i++) {
+          assert.ok(normAttr.getY(i) > 0.7, `marking normal[${i}] must face upward (y=${normAttr.getY(i)})`);
+        }
+      }
+      if (obj.name.startsWith('road-junction-verge-collar-')) {
+        collarCount++;
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        assert.equal((m as THREE.MeshLambertMaterial).fog, true, `material on ${obj.name} must have fog: true`);
+      }
+    }
+  });
+  assert.equal(apronCount, forkBuilt.junctionCount);
+  assert.equal(markingCount, forkBuilt.junctionCount);
+  assert.equal(collarCount, forkBuilt.junctionCount);
+
+  // Verify pass-aware visibility toggle switches race arrows & light barriers between Pass 1 and Pass 2
+  const pass1Props = interGroup!.getObjectByName(`road-junction-${fork.id}-pass1-props`)!;
+  const pass2Props = interGroup!.getObjectByName(`road-junction-${fork.id}-pass2-props`)!;
+  assert.ok(pass1Props && pass2Props, 'expected pre-built Pass 1 and Pass 2 race furniture groups');
+  assert.ok(pass1Props.children.length >= 2 && pass2Props.children.length >= 2, 'each pass must include barriers and direction sign');
+
+  const nearCam = new THREE.Vector3(fork.x, fork.y + 5, fork.z);
+  forkBuilt.updateVisibility(nearCam, 3500, Math.max(0, fork.pass1DistM - 60));
+  assert.equal(pass1Props.visible, true, 'Pass 1 props visible on Pass 1');
+  assert.equal(pass2Props.visible, false, 'Pass 2 props hidden on Pass 1');
+
+  forkBuilt.updateVisibility(nearCam, 3500, fork.pass2DistM - 60);
+  assert.equal(pass1Props.visible, false, 'Pass 1 props hidden on Pass 2');
+  assert.equal(pass2Props.visible, true, 'Pass 2 props visible on Pass 2');
+
+  // Verify far camera culls the junction cleanly
+  const farCam = new THREE.Vector3(fork.x + 8000, fork.y + 5, fork.z);
+  forkBuilt.updateVisibility(farCam, 3200, fork.pass1DistM);
+  assert.equal(pass1Props.visible, false);
+  assert.equal(pass2Props.visible, false);
+  forkBuilt.dispose();
+
+  // B. 4-Way Crossing Intersection (Figure-8 orthogonal crossing at (0, 0))
+  const crossCoords: Array<[number, number, number]> = [];
+  for (let n = -300; n <= 300; n += 20) crossCoords.push([0, n, 150]);
+  for (let e = 20; e <= 300; e += 20) crossCoords.push([e, 300, 150]);
+  for (let n = 280; n >= 0; n -= 20) crossCoords.push([300, n, 150]);
+  for (let e = 280; e >= -300; e -= 20) crossCoords.push([e, 0, 150]);
+
+  const crossCourse = makeCourseFromXZ('test-4way-crossing', crossCoords);
+  const crossSpline = new CourseSpline3D(crossCourse);
+  const crossings = crossSpline.roadJunctions.filter((j) => j.kind === 'crossing');
+  assert.equal(crossings.length, 1, 'expected exactly 1 4-way crossing junction');
+  assert.equal(crossings[0].legs.length, 4, '4-way crossing must have exactly 4 legs');
+
+  const crossBuilt = buildCourseRoadMeshes(crossSpline, crossCourse, 'alpine');
+  assert.equal(crossBuilt.junctionCount, 1);
+  const crossInterGroup = crossBuilt.root.getObjectByName('road-intersections')!;
+  const cPass1 = crossInterGroup.getObjectByName(`road-junction-${crossings[0].id}-pass1-props`)!;
+  const cPass2 = crossInterGroup.getObjectByName(`road-junction-${crossings[0].id}-pass2-props`)!;
+  const cCam = new THREE.Vector3(crossings[0].x, crossings[0].y + 5, crossings[0].z);
+  crossBuilt.updateVisibility(cCam, 3500, crossings[0].pass1DistM - 40);
+  assert.equal(cPass1.visible, true);
+  assert.equal(cPass2.visible, false);
+  crossBuilt.updateVisibility(cCam, 3500, crossings[0].pass2DistM - 40);
+  assert.equal(cPass1.visible, false);
+  assert.equal(cPass2.visible, true);
+  crossBuilt.dispose();
+
+  // C. Verify zero lateral rider jump when traversing the fork intersection on Pass 2
+  const fPrev = createRoadFrame3D();
+  const fCurr = createRoadFrame3D();
+  const checkStartM = Math.max(0, fork.pass2DistM - 45);
+  const checkEndM = Math.min(forkSpline.totalDistanceM, fork.pass2DistM + 45);
+  forkSpline.sampleRoadFrame(checkStartM, 0, fPrev);
+  let maxStepDistM = 0;
+  let maxStepHeadingRad = 0;
+  for (let d = checkStartM + 1; d <= checkEndM; d += 1) {
+    forkSpline.sampleRoadFrame(d, 0, fCurr);
+    const stepDist = Math.hypot(
+      fCurr.position.x - fPrev.position.x,
+      fCurr.position.z - fPrev.position.z
+    );
+    const dotT = Math.max(
+      -1,
+      Math.min(1, fCurr.tangent.x * fPrev.tangent.x + fCurr.tangent.z * fPrev.tangent.z)
+    );
+    const stepAng = Math.acos(dotT);
+    if (stepDist > maxStepDistM) maxStepDistM = stepDist;
+    if (stepAng > maxStepHeadingRad) maxStepHeadingRad = stepAng;
+    fPrev.position.x = fCurr.position.x;
+    fPrev.position.y = fCurr.position.y;
+    fPrev.position.z = fCurr.position.z;
+    fPrev.tangent.x = fCurr.tangent.x;
+    fPrev.tangent.y = fCurr.tangent.y;
+    fPrev.tangent.z = fCurr.tangent.z;
+  }
+  assert.ok(
+    maxStepDistM < 1.25,
+    `expected smooth 1m centerline steps across fork intersection (<1.25m), got ${maxStepDistM.toFixed(3)}m`
+  );
+  assert.ok(
+    maxStepHeadingRad < 0.20,
+    `expected smooth heading transitions across fork intersection (<0.20 rad/m), got ${maxStepHeadingRad.toFixed(3)} rad`
+  );
+});
+
+test('Geographic treeline, subalpine taper, aspen & 18-tri midground silhouette geometries, Tier 1 micro-detail textures, and CO-119 2650m density', async () => {
+  // 1. Verify geographic & latitude-aware treeline helper
+  assert.equal(
+    computeGeographicTreelineM(40.0, -105.5),
+    3450,
+    'Colorado Rockies (40N, -105.5W) must have 3450m subalpine treeline'
+  );
+  assert.equal(
+    computeGeographicTreelineM(45.1, 6.1),
+    2250,
+    'European Alps (45.1N, 6.1E) must have 2250m treeline'
+  );
+  assert.equal(
+    computeGeographicTreelineM(61.0, 8.5),
+    1050,
+    'Nordic / Norway (61N, 8.5E) must have 1050m treeline'
+  );
+  assert.equal(
+    computeGeographicTreelineM(-13.5, -71.9),
+    3950,
+    'Andes / Equatorial highlands (-13.5S, -71.9W) must have 3950m treeline'
+  );
+
+  // 2. Verify gradual subalpine treeline taper across [treelineM - 350m, treelineM + 100m]
+  const below = computeSubalpineTreelineTaper(3000, 3450);
+  assert.equal(below.densityScale, 1);
+  assert.equal(below.heightScale, 1);
+
+  const midSubalpine = computeSubalpineTreelineTaper(3325, 3450);
+  assert.ok(midSubalpine.densityScale > 0.25 && midSubalpine.densityScale < 0.9);
+  assert.ok(midSubalpine.heightScale > 0.45 && midSubalpine.heightScale < 0.92);
+
+  const krummholzTop = computeSubalpineTreelineTaper(3530, 3450);
+  assert.ok(krummholzTop.densityScale > 0 && krummholzTop.densityScale < 0.25);
+  assert.ok(krummholzTop.heightScale >= 0.34 && krummholzTop.heightScale < 0.5);
+
+  const alpineTundra = computeSubalpineTreelineTaper(3600, 3450);
+  assert.equal(alpineTundra.densityScale, 0);
+
+  // 3. Verify quaking aspen geometry and 18-triangle midground silhouette geometry
+  const aspen = buildAspenTreeGeometry(505);
+  aspen.trunkGeo.computeBoundingBox();
+  assert.ok(Math.abs(aspen.trunkGeo.boundingBox!.min.y - -1.4) < 0.02);
+  aspen.trunkGeo.dispose();
+  aspen.foliageGeo.dispose();
+
+  const midGeo = buildMidgroundTreeSilhouetteGeo(707);
+  const midTriCount = midGeo.getAttribute('position').count / 3;
+  assert.ok(
+    midTriCount <= 24 && midTriCount >= 16,
+    `expected midground silhouette tree to have 16..24 triangles, got ${midTriCount}`
+  );
+  midGeo.computeBoundingBox();
+  assert.ok(
+    Math.abs(midGeo.boundingBox!.min.y - -1.2) < 0.02,
+    `expected midground tree root skirt at -1.2m, got ${midGeo.boundingBox!.min.y}`
+  );
+  midGeo.dispose();
+
+  // 4. Build a high-altitude Colorado route (~2,650m on CO-119 Peak to Peak Highway)
+  const lat0 = 39.96;
+  const lon0 = -105.51;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+  const coPts: GpxTrackPoint[] = [];
+  for (let i = 0; i <= 40; i++) {
+    const d = i * 25;
+    const eastM = d * 0.7 + Math.sin(d * 0.01) * 18;
+    const northM = d * 0.7;
+    coPts.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastM / (metersPerDegLat * cosLat),
+      ele: 2620 + d * 0.04,
+      cumulativeDistanceMeters: d,
+    });
+  }
+  const coCourse: CourseRoute = {
+    id: 'co-119-ned-rollinsville',
+    name: 'CO-119 Peak to Peak Highway',
+    description: '',
+    totalDistanceKm: 1.0,
+    totalAscentMeters: 40,
+    maxGradient: 5,
+    theme: 'front-range',
+    sectors: [
+      {
+        id: 's1',
+        name: 'CO-119',
+        startKm: 0,
+        endKm: 1.0,
+        description: '',
+        avgGradient: 0.04,
+        maxGradient: 0.05,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: coPts,
+  };
+
+  const coSpline = new CourseSpline3D(coCourse);
+  const coTerrain = new Terrain3D();
+  await coTerrain.buildForCourse(coSpline, coCourse, coCourse.theme, 'gamecube');
+
+  // Verify pre-baked 256x256 Tier 1 procedural micro-detail textures
+  const detailTex = coTerrain.getTier1DetailTextures();
+  assert.ok(detailTex.groundDetailTex !== null, 'expected groundDetailTex pre-baked at startup');
+  assert.ok(detailTex.rockBankDetailTex !== null, 'expected rockBankDetailTex pre-baked at startup');
+  assert.equal(detailTex.groundDetailTex!.image.width, 256);
+  assert.equal(detailTex.rockBankDetailTex!.image.width, 256);
+  assert.equal(detailTex.groundDetailTex!.wrapS, THREE.RepeatWrapping);
+  assert.equal(detailTex.rockBankDetailTex!.wrapS, THREE.RepeatWrapping);
+
+  // Verify gravel shoulder on road verge apron (±3.75m..±5.10m)
+  const coRoad = buildCourseRoadMeshes(coSpline, coCourse, coCourse.theme);
+  let foundVerge = false;
+  coRoad.root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.name.startsWith('road-verge-chunk-')) {
+      foundVerge = true;
+      const colAttr = obj.geometry.getAttribute('color') as THREE.BufferAttribute;
+      assert.ok(colAttr && colAttr.count >= 16, 'verge chunk must have 8-vertex cross-section colors');
+    }
+  });
+  assert.equal(foundVerge, true, 'expected road-verge-chunk mesh with gravel shoulder cross-section');
+
+  // Verify RoadsideClutter3D populates dense near-road trees (~450-550) and midground forest carpet (~1,200-1,600) at 2,650m in Colorado
+  const coOsm = createFallbackOsmSceneryDataset(coSpline, coTerrain, coCourse);
+  const coClutter = new RoadsideClutter3D();
+  coClutter.configureForCourse(coSpline, coTerrain, coOsm, coCourse, coCourse.theme, 'gamecube');
+  coClutter.update(500);
+
+  const nearTreeA = coClutter.root.getObjectByName('clutter-trees-a') as THREE.InstancedMesh;
+  const nearTreeB = coClutter.root.getObjectByName('clutter-trees-b') as THREE.InstancedMesh;
+  const midTrees = coClutter.root.getObjectByName('clutter-midground-trees') as THREE.InstancedMesh;
+  assert.ok(nearTreeA && nearTreeB && midTrees, 'expected near trees and midground tree carpet meshes');
+
+  const clutterStats = coClutter.getActiveStats();
+  assert.ok(
+    clutterStats.trees >= 280,
+    `expected dense near-corridor trees (>=280) at 2,650m in Colorado Rockies, got ${clutterStats.trees}`
+  );
+  assert.ok(
+    midTrees.count >= 800,
+    `expected dense single-draw-call midground forest carpet (>=800) at 2,650m in Colorado Rockies, got ${midTrees.count}`
+  );
+
+  // Verify SceneryInstancer3D also spawns background montane conifers & aspens at 2,650m
+  const coScenery = new SceneryInstancer3D();
+  const sceneryStats = coScenery.buildForCourse(
+    coSpline,
+    coTerrain,
+    coOsm,
+    coCourse,
+    coCourse.theme,
+    'gamecube'
+  );
+  assert.ok(
+    sceneryStats.trees > 50,
+    `expected SceneryInstancer3D background trees (>50) at 2,650m in Colorado, got ${sceneryStats.trees}`
+  );
+
+  coScenery.dispose();
+  coClutter.dispose();
+  coRoad.dispose();
+  coTerrain.dispose();
+});
+
+test('3-mode terrain coloring (Blended 500m-1000m default -> Satellite -> Vertex), low-poly arid outcrops & desert scrub, and constant-budget arid roadside clutter', async () => {
+  // 1. Verify Blended 500m-1000m road-distance satellite weight math & 3-mode cycling
+  assert.equal(BLENDED_ROAD_VERTEX_INNER_M, 500);
+  assert.equal(BLENDED_ROAD_SATELLITE_OUTER_M, 1000);
+  assert.equal(computeBlendedSatelliteWeight(0, 'blended'), 0);
+  assert.equal(computeBlendedSatelliteWeight(500, 'blended'), 0);
+  assert.equal(computeBlendedSatelliteWeight(750, 'blended'), 0.5);
+  assert.equal(computeBlendedSatelliteWeight(1000, 'blended'), 1);
+  assert.equal(computeBlendedSatelliteWeight(1500, 'blended'), 1);
+  assert.equal(computeBlendedSatelliteWeight(100, 'satellite'), 1);
+  assert.equal(computeBlendedSatelliteWeight(2500, 'vertex'), 0);
+
+  const terrain = new Terrain3D();
+  assert.equal(terrain.getTerrainColorMode(), 'blended', 'default terrain color mode must be blended');
+  assert.equal(terrain.cycleTerrainColorMode(), 'satellite');
+  assert.equal(terrain.cycleTerrainColorMode(), 'vertex');
+  assert.equal(terrain.cycleTerrainColorMode(), 'blended');
+
+  // 2. Verify low-poly layered rock outcrop, desert scrub, and 18-tri midground outcrop geometries
+  const outcropGeo = buildLayeredOutcropGeo(809);
+  outcropGeo.computeBoundingBox();
+  assert.equal(outcropGeo.index, null, 'outcropGeo must be non-indexed for crisp flat shading');
+  assert.ok(
+    outcropGeo.boundingBox!.min.y <= -0.25,
+    `expected outcrop root skirt <= -0.25m, got ${outcropGeo.boundingBox!.min.y}`
+  );
+  outcropGeo.dispose();
+
+  const scrubGeo = buildDesertScrubGeo(true, 853);
+  scrubGeo.computeBoundingBox();
+  assert.equal(scrubGeo.index, null);
+  assert.ok(
+    scrubGeo.boundingBox!.min.y <= 0.05 && scrubGeo.boundingBox!.max.y >= 0.65,
+    `expected scrubGeo vertical span [-0.3..1.1m], got [${scrubGeo.boundingBox!.min.y}..${scrubGeo.boundingBox!.max.y}]`
+  );
+  scrubGeo.dispose();
+
+  const midOutcropGeo = buildMidgroundOutcropScrubGeo(911);
+  const midOutcropTris = midOutcropGeo.getAttribute('position').count / 3;
+  assert.equal(midOutcropTris, 18, `expected 18-triangle midground outcrop silhouette, got ${midOutcropTris}`);
+  midOutcropGeo.dispose();
+
+  // 3. Build an arid Mojave desert route (~600m elevation, 36.1N, -115.2W) and verify:
+  //    - aRoadDist attribute is present on Tier 1 and Tier 2 terrain meshes
+  //    - sampleSatelliteGroundCover returns zero-allocation cover sample
+  //    - RoadsideClutter3D swaps trees for layered rock outcrops, desert scrub, and midground outcrops
+  const lat0 = 36.15;
+  const lon0 = -115.2;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+  const desertPts: GpxTrackPoint[] = [];
+  for (let i = 0; i <= 40; i++) {
+    const d = i * 25;
+    desertPts.push({
+      lat: lat0 + (d * 0.8) / metersPerDegLat,
+      lon: lon0 + (d * 0.6) / (metersPerDegLat * cosLat),
+      ele: 580 + d * 0.02,
+      cumulativeDistanceMeters: d,
+    });
+  }
+  const desertCourse: CourseRoute = {
+    id: 'mojave-arid-test',
+    name: 'Mojave Desert Stage',
+    description: '',
+    totalDistanceKm: 1.0,
+    totalAscentMeters: 20,
+    maxGradient: 3,
+    theme: 'desert',
+    sectors: [
+      {
+        id: 's1',
+        name: 'Mojave',
+        startKm: 0,
+        endKm: 1.0,
+        description: '',
+        avgGradient: 0.02,
+        maxGradient: 0.03,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: desertPts,
+  };
+
+  const desertSpline = new CourseSpline3D(desertCourse);
+  await terrain.buildForCourse(desertSpline, desertCourse, 'desert', 'gamecube');
+
+  let checkedRoadDistAttr = 0;
+  let checkedShaderCompile = 0;
+  terrain.root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.geometry.getAttribute('aRoadDist')) {
+      checkedRoadDistAttr++;
+      const mat = obj.material as THREE.MeshLambertMaterial;
+      if (mat.onBeforeCompile && checkedShaderCompile < 2) {
+        const mockShader: THREE.WebGLProgramParametersWithUniforms = {
+          uniforms: {},
+          vertexShader: THREE.ShaderChunk.meshlambert_vert,
+          fragmentShader: THREE.ShaderChunk.meshlambert_frag,
+        } as unknown as THREE.WebGLProgramParametersWithUniforms;
+        mat.onBeforeCompile(mockShader, null as unknown as THREE.WebGLRenderer);
+        assert.ok(mockShader.vertexShader.includes('attribute float aRoadDist;'));
+        assert.ok(mockShader.fragmentShader.includes('terrainVertColor = vColor.rgb;'));
+        assert.ok(!mockShader.fragmentShader.includes('terrainVertColor = vColor;'));
+        checkedShaderCompile++;
+      }
+    }
+  });
+  assert.ok(checkedRoadDistAttr >= 2, 'Tier 1 and Tier 2 terrain chunks must carry aRoadDist vertex attribute');
+  assert.equal(checkedShaderCompile, 2, 'Tier 1 and Tier 2 terrain material shaders must use vec3 vColor.rgb');
+
+  const satOut = createSatelliteCoverSample();
+  const hasSample = terrain.sampleSatelliteGroundCover(0, 0, satOut);
+  assert.equal(typeof hasSample, 'boolean');
+
+  const desertOsm = createFallbackOsmSceneryDataset(desertSpline, terrain, desertCourse);
+  const desertClutter = new RoadsideClutter3D();
+  desertClutter.configureForCourse(
+    desertSpline,
+    terrain,
+    desertOsm,
+    desertCourse,
+    'desert',
+    'gamecube'
+  );
+  desertClutter.update(500);
+
+  const stats = desertClutter.getActiveStats();
+  assert.ok(
+    stats.outcrops + stats.rocks >= 120,
+    `expected abundant rocks and layered outcrops (>=120) in arid desert corridor, got outcrops=${stats.outcrops}, rocks=${stats.rocks}`
+  );
+  assert.ok(
+    stats.desertScrub >= 100,
+    `expected abundant desert scrub (>=100) in arid desert corridor, got ${stats.desertScrub}`
+  );
+  assert.ok(
+    stats.midgroundOutcrops >= 200,
+    `expected dense midground outcrop/scrub silhouettes (>=200) in arid desert corridor, got ${stats.midgroundOutcrops}`
+  );
+  assert.ok(
+    stats.outcrops + stats.rocks + stats.desertScrub > stats.trees * 3,
+    `expected arid rock/outcrop/desert-scrub clutter to outnumber trees by >3x, got rocks+scrub=${stats.outcrops + stats.rocks + stats.desertScrub} vs trees=${stats.trees}`
+  );
+
+  desertClutter.dispose();
+  terrain.dispose();
+});

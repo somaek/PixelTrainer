@@ -90,6 +90,7 @@ import {
   updateAiRiderDecisions,
   evaluateGroupAttackPasses,
   isTopTenRatedInField,
+  stepAiPowerRamp,
   tickRiderEmojiCooldowns,
   tryApplyDirectStatusEmoji,
   tryConsumeAiGel,
@@ -714,6 +715,7 @@ export default function App() {
   const handleUpdateUserPowerProfile = useCallback((next: UserPowerProfile) => {
     const saved = saveUserPowerProfile(next);
     userPowerProfileRef.current = saved;
+    fitRecorderRef.current.setFtpWatts(saved.userCpWatts);
     setUserPowerProfile(saved);
   }, []);
 
@@ -4663,10 +4665,12 @@ export default function App() {
         use3DRendererRef.current
       ) {
         e.preventDefault();
-        const next = !use3DSatelliteTerrainRef.current;
-        use3DSatelliteTerrainRef.current = next;
-        threeRendererRef.current?.setSatelliteOverlayEnabled(next);
-        showCornerToast(next ? 'Terrain: Satellite' : 'Terrain: Vertex Colors', 2200);
+        const renderer3D = threeRendererRef.current;
+        if (renderer3D) {
+          const result = renderer3D.cycleTerrainColorMode();
+          use3DSatelliteTerrainRef.current = result.mode !== 'vertex';
+          showCornerToast(result.toastLabel, 2200);
+        }
       } else if (
         e.code === 'KeyW' &&
         !e.metaKey &&
@@ -5555,8 +5559,17 @@ export default function App() {
                 }
               }
 
-              const powerDelta = (rider.targetPower - rider.power) * Math.min(1.0, 3.0 * simDt);
-              rider.power += powerDelta;
+              rider.power = stepAiPowerRamp({
+                currentPowerWatts: rider.power,
+                targetPowerWatts: rider.targetPower,
+                dtSeconds: simDt,
+                criticalPowerWatts: rider.criticalPower,
+                maxSprintPowerWatts: rider.maxSprintPower,
+                targetRole: rider.targetRole,
+                posture: rider.posture,
+                isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0 || Boolean(rider.contestingBannerId),
+                isBonked: rider.isBonked,
+              });
             }
           }
 
@@ -5830,12 +5843,18 @@ export default function App() {
                 bleStateRef.current.hrStatus === 'connected' ||
                 (bleStateRef.current.heartRateBpm !== null &&
                   bleStateRef.current.heartRateBpm > 0);
+              const rawBleWatts = Math.max(0, Math.round(bleStateRef.current.rawPowerWatts));
               const recorded = fitRecorderRef.current.stepAndMaybeRecord({
                 elapsedSimSeconds: simRef.current.elapsedSeconds,
                 distanceMeters: rider.distance,
                 speedMps: rider.speed,
-                powerWatts: rider.realTrainerWatts ?? bleStateRef.current.rawPowerWatts,
-                cadenceRpm: rider.cadence,
+                powerWatts: rawBleWatts,
+                cadenceRpm:
+                  bleStateRef.current.cadenceRpm !== null
+                    ? bleStateRef.current.cadenceRpm
+                    : rawBleWatts <= 2
+                    ? 0
+                    : rider.cadence,
                 heartRateBpm:
                   hasConnectedHrm && bleStateRef.current.heartRateBpm !== null
                     ? bleStateRef.current.heartRateBpm
@@ -6359,7 +6378,7 @@ export default function App() {
         renderer3D.resize(stage.clientWidth, stage.clientHeight);
       }
       renderer3D.setStylePreset(render3DStylePresetRef.current);
-      renderer3D.setSatelliteOverlayEnabled(use3DSatelliteTerrainRef.current);
+      renderer3D.setTerrainColorMode(renderer3D.getTerrainColorMode());
       renderer3D.setWeatherMode(weather3DModeRef.current);
       renderer3D.setHudVisible(hudVisibleRef.current && gameStateRef.current !== 'title');
       renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);

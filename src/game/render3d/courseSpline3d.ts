@@ -30,6 +30,57 @@ export interface TurnaroundBulb3D {
   distM: number;
 }
 
+export type RoadJunctionKind3D = 'fork' | 'crossing';
+
+export interface RoadJunctionLeg3D {
+  /** World-space centerline position where this leg meets its regular road ribbon */
+  mouthX: number;
+  mouthY: number;
+  mouthZ: number;
+  /** Outward horizontal unit direction along this leg away from the junction hub */
+  dirX: number;
+  dirZ: number;
+  /** Local road vertical slope dy/ds along the outward leg direction */
+  slopeY: number;
+  /** Course distance (m) of this leg's mouth sample */
+  mouthDistM: number;
+  /** Outward distance (m) from hub center to this leg mouth */
+  reachM: number;
+  /** True if this leg is the shared trunk stem of a fork (used on both passes) */
+  isTrunk: boolean;
+  /** True if Pass 1 traverses this leg (entering or exiting) */
+  activeOnPass1: boolean;
+  /** True if Pass 2 traverses this leg (entering or exiting) */
+  activeOnPass2: boolean;
+  /** True if Pass 1 exits the junction via this leg */
+  exitOnPass1: boolean;
+  /** True if Pass 2 exits the junction via this leg */
+  exitOnPass2: boolean;
+}
+
+export interface RoadJunction3D {
+  id: number;
+  kind: RoadJunctionKind3D;
+  /** World-space hub position at spline centerline height (before ROAD_SURFACE_ELEV_M) */
+  x: number;
+  y: number;
+  z: number;
+  /** Local road surface normal at hub */
+  upX: number;
+  upY: number;
+  upZ: number;
+  /** Course distance on Pass 1 at the hub */
+  pass1DistM: number;
+  /** Course distance on Pass 2 at the hub */
+  pass2DistM: number;
+  /** Midpoint course distance used to switch Pass 1 vs Pass 2 race furniture */
+  passSwitchDistM: number;
+  /** Footprint radius (m) enclosing the flared apron and rounded fillets */
+  radiusM: number;
+  /** Outgoing legs sorted clockwise in XZ by atan2(mouthZ - z, mouthX - x) */
+  legs: RoadJunctionLeg3D[];
+}
+
 const OVERLAP_NONE = 0;
 const OVERLAP_SAME_DIR = 1;
 const OVERLAP_OPPOSITE_DIR = 2;
@@ -334,12 +385,22 @@ function detectSharpReversalIndices(
     const dot = (inDx * outDx + inDz * outDz) / (lenIn * lenOut);
     if (dot >= -0.76) continue;
 
-    // Verify entry and exit chords actually double back within 16m horizontally (dead-end reversal vs wide mountain switchback)
+    // Verify entry and exit chords actually double back along the SAME carriageway within 7.5m
+    // (dead-end out-and-back reversal vs mountain switchback where parallel hairpins are 10m-18m apart)
     const neckGap = Math.hypot(
       xArr[idx + chordSteps] - xArr[idx - chordSteps],
       zArr[idx + chordSteps] - zArr[idx - chordSteps]
     );
-    if (neckGap > 16.0) continue;
+    if (neckGap > 7.5) continue;
+
+    const farSteps = Math.min(Math.round(35.0 / stepM), localI, count - 1 - localI);
+    if (farSteps > chordSteps) {
+      const farNeckGap = Math.hypot(
+        xArr[idx + farSteps] - xArr[idx - farSteps],
+        zArr[idx + farSteps] - zArr[idx - farSteps]
+      );
+      if (farNeckGap > 8.5) continue;
+    }
 
     minDots[localI] = dot;
   }
@@ -820,9 +881,10 @@ export class CourseSpline3D {
   public readonly hasRealGeo: boolean;
   public readonly meanLat: number;
   public readonly turnaroundBulbs: TurnaroundBulb3D[] = [];
+  public readonly roadJunctions: RoadJunction3D[] = [];
 
-  private readonly originLat: number;
-  private readonly originLon: number;
+  public readonly originLat: number;
+  public readonly originLon: number;
   private readonly cosMeanLat: number;
 
   private readonly posX: Float64Array;
@@ -1072,6 +1134,9 @@ export class CourseSpline3D {
     // 5. Enforce exact canonical / anti-canonical tangents & right vectors on fully snapped secondary spans
     this.alignSnappedSecondaryFrames(coreStart, coreEnd);
 
+    // 5B. Detect realistic 3-leg fork (split/merge) and 4-leg crossing intersections
+    this.detectRoadJunctions(coreStart, coreEnd, stepM);
+
     // 6. Compute world XZ bounds and build O(1) spatial hash grids (including lead-in & lead-out)
     let minX = Infinity;
     let maxX = -Infinity;
@@ -1164,10 +1229,12 @@ export class CourseSpline3D {
       bucket.push(i);
     }
 
-    const minCourseSepSteps = Math.ceil(60.0 / stepM);
+    const minCourseSepStepsNormal = Math.ceil(160.0 / stepM);
+    const minCourseSepStepsNearBulb = Math.ceil(60.0 / stepM);
     const maxHorizDistM = 11.0;
     const maxHorizDistSq = maxHorizDistM * maxHorizDistM;
     const bulbProtectM = 24.0;
+    const maxLongitudinalSkewM = stepM * 1.25;
 
     // Standard closed-loop start/finish join protection: if start and end meet in same direction,
     // don't treat the final 12m meeting the start line as a multi-pass road unless a real span exists.
@@ -1175,6 +1242,16 @@ export class CourseSpline3D {
       const dM = (idx - coreStart) * stepM;
       for (let b = 0; b < this.turnaroundBulbs.length; b++) {
         if (Math.abs(dM - this.turnaroundBulbs[b].distM) <= bulbProtectM) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const isNearTurnaroundBulbNeck = (idx: number): boolean => {
+      const dM = (idx - coreStart) * stepM;
+      for (let b = 0; b < this.turnaroundBulbs.length; b++) {
+        if (Math.abs(dM - this.turnaroundBulbs[b].distM) <= 95.0) {
           return true;
         }
       }
@@ -1195,6 +1272,9 @@ export class CourseSpline3D {
       const tzi = htz[i];
       const cx = Math.floor(xi * invCell);
       const cz = Math.floor(zi * invCell);
+      const minSepSteps = isNearTurnaroundBulbNeck(i)
+        ? minCourseSepStepsNearBulb
+        : minCourseSepStepsNormal;
 
       let bestEarlierParIdx = -1;
       let bestEarlierParDistSq = maxHorizDistSq;
@@ -1213,7 +1293,7 @@ export class CourseSpline3D {
           if (!bucket) continue;
           for (let b = 0; b < bucket.length; b++) {
             const j = bucket[b];
-            if (Math.abs(j - i) <= minCourseSepSteps) continue;
+            if (Math.abs(j - i) <= minSepSteps) continue;
             if (isInTurnaroundBulb(j)) continue;
 
             const ddx = this.posX[j] - xi;
@@ -1223,6 +1303,15 @@ export class CourseSpline3D {
 
             const dot = txi * htx[j] + tzi * htz[j];
             if (Math.abs(dot) > 0.5) {
+              // Prevent samples behind course start (d=0m) or past course finish from collapsing onto the endpoint
+              const alongM = ddx * txi + ddz * tzi;
+              if (
+                (j <= coreStart + 1 || j >= coreEnd - 1) &&
+                Math.abs(alongM) > maxLongitudinalSkewM
+              ) {
+                continue;
+              }
+
               if (j < i) {
                 // Prefer canonical earlier passes so 3+ pass circuits all reference Pass 1
                 const candIdx =
@@ -1331,54 +1420,133 @@ export class CourseSpline3D {
       return arr[i0] * (1 - t) + arr[i1] * t;
     };
 
-    // Snap contiguous secondary ('same-dir' and 'opposite-dir') spans onto canonical centerline & altitude
-    // with a smooth ~25m cosine entry/exit ramp where the span diverges inside the course.
+    // Snap contiguous secondary ('same-dir' and 'opposite-dir') spans onto canonical centerline & altitude.
+    // Crucially: trim diverging branch tails off the entry/exit of each span back to the true fork apex
+    // where the two passes actually share the trunk road, and feather ONLY the fork-apex GPS drift offset
+    // along the diverging branch outside the span so riders never follow the wrong road into an intersection!
     const rampSteps = Math.max(2, Math.round(25.0 / stepM));
-    let sStart = coreStart;
-    while (sStart <= coreEnd) {
-      if (this.isCanonicalPassArr[sStart] !== 0) {
-        sStart++;
+    let rawStart = coreStart;
+    while (rawStart <= coreEnd) {
+      if (this.isCanonicalPassArr[rawStart] !== 0) {
+        rawStart++;
         continue;
       }
-      let sEnd = sStart;
-      const spanOverlapType = this.overlapTypeArr[sStart];
+      let rawEnd = rawStart;
+      const spanOverlapType = this.overlapTypeArr[rawStart];
       while (
-        sEnd + 1 <= coreEnd &&
-        this.isCanonicalPassArr[sEnd + 1] === 0 &&
-        this.overlapTypeArr[sEnd + 1] === spanOverlapType
+        rawEnd + 1 <= coreEnd &&
+        this.isCanonicalPassArr[rawEnd + 1] === 0 &&
+        this.overlapTypeArr[rawEnd + 1] === spanOverlapType
       ) {
-        sEnd++;
+        rawEnd++;
       }
 
-      const rampAtEntry = sStart > coreStart + 2;
-      const rampAtExit = sEnd < coreEnd - 2;
-
-      for (let i = sStart; i <= sEnd; i++) {
+      // Compute projection onto canonical pass across [rawStart .. rawEnd]
+      for (let i = rawStart; i <= rawEnd; i++) {
         const hintIdx = this.canonicalSampleIdxArr[i];
         const fCan = projectOntoCanonical(origX[i], origZ[i], hintIdx);
         this.canonicalFIdxArr[i] = fCan;
-
-        let weight = 1.0;
-        if (rampAtEntry && i - sStart < rampSteps) {
-          const u = (i - sStart + 1) / (rampSteps + 1);
-          weight = Math.min(weight, 0.5 * (1 - Math.cos(Math.PI * u)));
-        }
-        if (rampAtExit && sEnd - i < rampSteps) {
-          const u = (sEnd - i + 1) / (rampSteps + 1);
-          weight = Math.min(weight, 0.5 * (1 - Math.cos(Math.PI * u)));
-        }
-        this.canonicalSnapWeightArr[i] = weight;
-
-        const canX = sampleOrigAtFIdx(origX, fCan);
-        const canY = sampleOrigAtFIdx(origY, fCan);
-        const canZ = sampleOrigAtFIdx(origZ, fCan);
-
-        this.posX[i] = origX[i] + (canX - origX[i]) * weight;
-        this.posY[i] = origY[i] + (canY - origY[i]) * weight;
-        this.posZ[i] = origZ[i] + (canZ - origZ[i]) * weight;
       }
 
-      sStart = sEnd + 1;
+      const midIdx = Math.floor(0.5 * (rawStart + rawEnd));
+      const midFCan = this.canonicalFIdxArr[midIdx];
+      const midSepM = Math.hypot(
+        sampleOrigAtFIdx(origX, midFCan) - origX[midIdx],
+        sampleOrigAtFIdx(origZ, midFCan) - origZ[midIdx]
+      );
+      const maxTrunkSepM = Math.min(4.8, Math.max(2.2, midSepM + 1.1));
+      const minTrunkAbsDot = 0.96; // <= ~16 deg divergence on shared trunk
+      const isSharedTrunkSample = (idx: number): boolean => {
+        const fCan = this.canonicalFIdxArr[idx];
+        const canX = sampleOrigAtFIdx(origX, fCan);
+        const canZ = sampleOrigAtFIdx(origZ, fCan);
+        const sepM = Math.hypot(canX - origX[idx], canZ - origZ[idx]);
+        if (sepM > maxTrunkSepM) return false;
+        const cIdx = Math.max(coreStart, Math.min(coreEnd, Math.round(fCan)));
+        const absDot = Math.abs(htx[idx] * htx[cIdx] + htz[idx] * htz[cIdx]);
+        return absDot >= minTrunkAbsDot;
+      };
+
+      let sStart = rawStart;
+      if (rawStart > coreStart + 2) {
+        while (sStart <= rawEnd && !isSharedTrunkSample(sStart)) {
+          this.isCanonicalPassArr[sStart] = 1;
+          this.overlapTypeArr[sStart] = OVERLAP_NONE;
+          this.canonicalSampleIdxArr[sStart] = -1;
+          this.canonicalFIdxArr[sStart] = -1;
+          this.canonicalSnapWeightArr[sStart] = 0;
+          sStart++;
+        }
+      }
+
+      let sEnd = rawEnd;
+      if (rawEnd < coreEnd - 2) {
+        while (sEnd >= sStart && !isSharedTrunkSample(sEnd)) {
+          this.isCanonicalPassArr[sEnd] = 1;
+          this.overlapTypeArr[sEnd] = OVERLAP_NONE;
+          this.canonicalSampleIdxArr[sEnd] = -1;
+          this.canonicalFIdxArr[sEnd] = -1;
+          this.canonicalSnapWeightArr[sEnd] = 0;
+          sEnd--;
+        }
+      }
+
+      if (sEnd - sStart + 1 < 4) {
+        for (let k = sStart; k <= sEnd; k++) {
+          this.isCanonicalPassArr[k] = 1;
+          this.overlapTypeArr[k] = OVERLAP_NONE;
+          this.canonicalSampleIdxArr[k] = -1;
+          this.canonicalFIdxArr[k] = -1;
+          this.canonicalSnapWeightArr[k] = 0;
+        }
+        rawStart = rawEnd + 1;
+        continue;
+      }
+
+      // Snap shared trunk [sStart .. sEnd] 100% onto canonical centerline & altitude
+      for (let i = sStart; i <= sEnd; i++) {
+        const fCan = this.canonicalFIdxArr[i];
+        this.canonicalSnapWeightArr[i] = 1.0;
+        this.posX[i] = sampleOrigAtFIdx(origX, fCan);
+        this.posY[i] = sampleOrigAtFIdx(origY, fCan);
+        this.posZ[i] = sampleOrigAtFIdx(origZ, fCan);
+      }
+
+      // Feather ONLY the constant fork-apex GPS drift offset over rampSteps OUTSIDE [sStart .. sEnd]
+      // along the diverging branch's own trajectory so there is zero kink at the fork apex and zero jump!
+      if (sStart > coreStart + 2) {
+        const fCanEntry = this.canonicalFIdxArr[sStart];
+        const entryDx = sampleOrigAtFIdx(origX, fCanEntry) - origX[sStart];
+        const entryDy = sampleOrigAtFIdx(origY, fCanEntry) - origY[sStart];
+        const entryDz = sampleOrigAtFIdx(origZ, fCanEntry) - origZ[sStart];
+        for (let step = 1; step <= rampSteps; step++) {
+          const idx = sStart - step;
+          if (idx < coreStart || this.isCanonicalPassArr[idx] === 0) break;
+          const u = (rampSteps - step + 1) / (rampSteps + 1);
+          const w = 0.5 * (1 - Math.cos(Math.PI * u));
+          this.posX[idx] = origX[idx] + entryDx * w;
+          this.posY[idx] = origY[idx] + entryDy * w;
+          this.posZ[idx] = origZ[idx] + entryDz * w;
+        }
+      }
+
+      if (sEnd < coreEnd - 2) {
+        const fCanExit = this.canonicalFIdxArr[sEnd];
+        const exitDx = sampleOrigAtFIdx(origX, fCanExit) - origX[sEnd];
+        const exitDy = sampleOrigAtFIdx(origY, fCanExit) - origY[sEnd];
+        const exitDz = sampleOrigAtFIdx(origZ, fCanExit) - origZ[sEnd];
+        for (let step = 1; step <= rampSteps; step++) {
+          const idx = sEnd + step;
+          if (idx > coreEnd || this.isCanonicalPassArr[idx] === 0) break;
+          const u = (rampSteps - step + 1) / (rampSteps + 1);
+          const w = 0.5 * (1 - Math.cos(Math.PI * u));
+          this.posX[idx] = origX[idx] + exitDx * w;
+          this.posY[idx] = origY[idx] + exitDy * w;
+          this.posZ[idx] = origZ[idx] + exitDz * w;
+        }
+      }
+
+      rawStart = rawEnd + 1;
     }
 
     // Precompute twoWayBlend (0.0 normal road -> smoothly ramped over 40m to 1.0 inside 'opposite-dir' spans)
@@ -1624,6 +1792,386 @@ export class CourseSpline3D {
     }
   }
 
+  /**
+   * Detects 3-leg fork (split/merge) and 4-leg crossing intersections from classified
+   * self-overlap transitions and crossing clusters so roadMeshBuilder can construct
+   * seamless flared asphalt aprons, European road markings, and pass-aware race props.
+   */
+  private detectRoadJunctions(coreStart: number, coreEnd: number, stepM: number): void {
+    const isNearTurnaround = (x: number, z: number): boolean => {
+      for (let b = 0; b < this.turnaroundBulbs.length; b++) {
+        const bulb = this.turnaroundBulbs[b];
+        const r = bulb.radiusM + 18.0;
+        const dx = x - bulb.x;
+        const dz = z - bulb.z;
+        if (dx * dx + dz * dz <= r * r) return true;
+      }
+      return false;
+    };
+
+    const hasNearbyJunction = (x: number, z: number, minDistM: number): boolean => {
+      const minSq = minDistM * minDistM;
+      for (let i = 0; i < this.roadJunctions.length; i++) {
+        const j = this.roadJunctions[i];
+        const dx = x - j.x;
+        const dz = z - j.z;
+        if (dx * dx + dz * dz <= minSq) return true;
+      }
+      return false;
+    };
+
+    const sampleOutwardLeg = (
+      sampleIdx: number,
+      outwardSign: 1 | -1,
+      hubX: number,
+      hubZ: number,
+      flags: {
+        isTrunk: boolean;
+        activeOnPass1: boolean;
+        activeOnPass2: boolean;
+        exitOnPass1: boolean;
+        exitOnPass2: boolean;
+      }
+    ): RoadJunctionLeg3D => {
+      const idx = Math.max(coreStart, Math.min(coreEnd, sampleIdx));
+      const mouthX = this.posX[idx];
+      const mouthY = this.posY[idx];
+      const mouthZ = this.posZ[idx];
+      const rawTx = this.tanX[idx] * outwardSign;
+      const rawTz = this.tanZ[idx] * outwardSign;
+      const rawTy = this.tanY[idx] * outwardSign;
+      const hLen = Math.hypot(rawTx, rawTz);
+      let dirX = hLen > 1e-5 ? rawTx / hLen : 0;
+      let dirZ = hLen > 1e-5 ? rawTz / hLen : -1;
+      const toMouthX = mouthX - hubX;
+      const toMouthZ = mouthZ - hubZ;
+      const reachM = Math.max(4.0, Math.hypot(toMouthX, toMouthZ));
+      if (toMouthX * dirX + toMouthZ * dirZ < 0.2 * reachM) {
+        dirX = toMouthX / reachM;
+        dirZ = toMouthZ / reachM;
+      }
+      const slopeY = hLen > 1e-5 ? Math.max(-0.22, Math.min(0.22, rawTy / hLen)) : 0;
+
+      return {
+        mouthX,
+        mouthY,
+        mouthZ,
+        dirX,
+        dirZ,
+        slopeY,
+        mouthDistM: this.minDistM + idx * stepM,
+        reachM,
+        isTrunk: flags.isTrunk,
+        activeOnPass1: flags.activeOnPass1,
+        activeOnPass2: flags.activeOnPass2,
+        exitOnPass1: flags.exitOnPass1,
+        exitOnPass2: flags.exitOnPass2,
+      };
+    };
+
+    const findClosestCanonicalNear = (secIdx: number, hintCanIdx: number): { canIdx: number; sepM: number } => {
+      const searchSpan = Math.max(10, Math.ceil(40.0 / stepM));
+      const c0 = Math.max(coreStart, hintCanIdx - searchSpan);
+      const c1 = Math.min(coreEnd, hintCanIdx + searchSpan);
+      const sx = this.posX[secIdx];
+      const sz = this.posZ[secIdx];
+      let bestIdx = Math.max(coreStart, Math.min(coreEnd, hintCanIdx));
+      let bestDSq = Infinity;
+      for (let c = c0; c <= c1; c++) {
+        const dx = sx - this.posX[c];
+        const dz = sz - this.posZ[c];
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDSq) {
+          bestDSq = dSq;
+          bestIdx = c;
+        }
+      }
+      return { canIdx: bestIdx, sepM: Math.sqrt(bestDSq) };
+    };
+
+    const buildForkBoundary = (
+      sAnchor: number,
+      secOutwardSign: 1 | -1,
+      spanOverlapType: number
+    ) => {
+      const canStepSign: 1 | -1 = spanOverlapType === OVERLAP_OPPOSITE_DIR ? -1 : 1;
+      const canOutwardSign: 1 | -1 = (secOutwardSign * canStepSign) as 1 | -1;
+      const fCanAnchor = this.canonicalFIdxArr[sAnchor];
+      if (fCanAnchor < coreStart) return;
+      const cAnchor = Math.max(coreStart, Math.min(coreEnd, Math.round(fCanAnchor)));
+
+      const maxSearchSteps = Math.ceil(75.0 / stepM);
+      let hubSecIdx = -1;
+      let hubCanIdx = cAnchor;
+      let clearSecIdx = -1;
+      let clearCanIdx = cAnchor;
+      let maxObservedSep = 0;
+
+      let prevCanHint = cAnchor;
+      for (let k = 1; k <= maxSearchSteps; k++) {
+        const secIdx = sAnchor + k * secOutwardSign;
+        if (secIdx < coreStart + 2 || secIdx > coreEnd - 2) break;
+        const expectedCan = prevCanHint + canOutwardSign;
+        const { canIdx, sepM } = findClosestCanonicalNear(secIdx, expectedCan);
+        prevCanHint = canIdx;
+        if (sepM > maxObservedSep) maxObservedSep = sepM;
+
+        if (hubSecIdx < 0 && sepM >= 1.55) {
+          hubSecIdx = secIdx;
+          hubCanIdx = canIdx;
+        }
+        if (hubSecIdx >= 0 && clearSecIdx < 0 && sepM >= 10.6) {
+          clearSecIdx = secIdx;
+          clearCanIdx = canIdx;
+          break;
+        }
+      }
+
+      if (hubSecIdx < 0 || maxObservedSep < 6.5) return;
+
+      const hubX = this.posX[hubCanIdx] * 0.65 + this.posX[hubSecIdx] * 0.35;
+      const hubY = this.posY[hubCanIdx] * 0.65 + this.posY[hubSecIdx] * 0.35;
+      const hubZ = this.posZ[hubCanIdx] * 0.65 + this.posZ[hubSecIdx] * 0.35;
+
+      if (isNearTurnaround(hubX, hubZ) || hasNearbyJunction(hubX, hubZ, 26.0)) return;
+
+      const minBranchSteps = Math.max(4, Math.round(13.0 / stepM));
+      const maxBranchSteps = Math.max(minBranchSteps + 2, Math.round(30.0 / stepM));
+      const rawBranchSteps =
+        clearSecIdx >= 0 ? Math.abs(clearSecIdx - hubSecIdx) + 1 : Math.round(18.0 / stepM);
+      const branchSteps = Math.max(minBranchSteps, Math.min(maxBranchSteps, rawBranchSteps));
+
+      const secMouthIdx = Math.max(
+        coreStart,
+        Math.min(coreEnd, hubSecIdx + secOutwardSign * branchSteps)
+      );
+      const canBranchFromClear =
+        clearSecIdx >= 0 ? Math.abs(clearCanIdx - hubCanIdx) + 1 : branchSteps;
+      const canBranchSteps = Math.max(minBranchSteps, Math.min(maxBranchSteps, canBranchFromClear));
+      const canMouthIdx = Math.max(
+        coreStart,
+        Math.min(coreEnd, hubCanIdx + canOutwardSign * canBranchSteps)
+      );
+
+      const trunkSteps = Math.max(4, Math.round(12.5 / stepM));
+      const trunkMouthIdx = Math.max(
+        coreStart,
+        Math.min(coreEnd, hubCanIdx - canOutwardSign * trunkSteps)
+      );
+      const trunkOutwardSign: 1 | -1 = (canOutwardSign * -1) as 1 | -1;
+
+      const pass1DistM = this.minDistM + hubCanIdx * stepM;
+      const pass2DistM = this.minDistM + hubSecIdx * stepM;
+      const passSwitchDistM = 0.5 * (pass1DistM + pass2DistM);
+
+      const canMouthDist = this.minDistM + canMouthIdx * stepM;
+      const secMouthDist = this.minDistM + secMouthIdx * stepM;
+      const trunkMouthDist = this.minDistM + trunkMouthIdx * stepM;
+
+      const trunkExitOnPass1 = trunkMouthDist > pass1DistM;
+      const trunkExitOnPass2 =
+        spanOverlapType === OVERLAP_OPPOSITE_DIR ? !trunkExitOnPass1 : trunkExitOnPass1;
+
+      const legTrunk = sampleOutwardLeg(trunkMouthIdx, trunkOutwardSign, hubX, hubZ, {
+        isTrunk: true,
+        activeOnPass1: true,
+        activeOnPass2: true,
+        exitOnPass1: trunkExitOnPass1,
+        exitOnPass2: trunkExitOnPass2,
+      });
+      const legCanonical = sampleOutwardLeg(canMouthIdx, canOutwardSign, hubX, hubZ, {
+        isTrunk: false,
+        activeOnPass1: true,
+        activeOnPass2: false,
+        exitOnPass1: canMouthDist > pass1DistM,
+        exitOnPass2: false,
+      });
+      const legSecondary = sampleOutwardLeg(secMouthIdx, secOutwardSign, hubX, hubZ, {
+        isTrunk: false,
+        activeOnPass1: false,
+        activeOnPass2: true,
+        exitOnPass1: false,
+        exitOnPass2: secMouthDist > pass2DistM,
+      });
+
+      const branchDot = legCanonical.dirX * legSecondary.dirX + legCanonical.dirZ * legSecondary.dirZ;
+      if (branchDot > 0.996) return;
+
+      const legs = [legTrunk, legCanonical, legSecondary];
+      legs.sort(
+        (a, b) =>
+          Math.atan2(a.mouthZ - hubZ, a.mouthX - hubX) -
+          Math.atan2(b.mouthZ - hubZ, b.mouthX - hubX)
+      );
+
+      let maxReach = 14.0;
+      for (let i = 0; i < legs.length; i++) {
+        if (legs[i].reachM > maxReach) maxReach = legs[i].reachM;
+      }
+
+      this.roadJunctions.push({
+        id: this.roadJunctions.length,
+        kind: 'fork',
+        x: hubX,
+        y: hubY,
+        z: hubZ,
+        upX: this.upX[hubCanIdx],
+        upY: this.upY[hubCanIdx],
+        upZ: this.upZ[hubCanIdx],
+        pass1DistM,
+        pass2DistM,
+        passSwitchDistM,
+        radiusM: maxReach + 4.5,
+        legs,
+      });
+    };
+
+    // A. Detect 3-leg fork junctions at entry/exit boundaries of every contiguous secondary span
+    let sStart = coreStart;
+    while (sStart <= coreEnd) {
+      if (this.isCanonicalPassArr[sStart] !== 0) {
+        sStart++;
+        continue;
+      }
+      let sEnd = sStart;
+      const spanOverlapType = this.overlapTypeArr[sStart];
+      while (
+        sEnd + 1 <= coreEnd &&
+        this.isCanonicalPassArr[sEnd + 1] === 0 &&
+        this.overlapTypeArr[sEnd + 1] === spanOverlapType
+      ) {
+        sEnd++;
+      }
+
+      if (sStart > coreStart + 2) {
+        buildForkBoundary(sStart, -1, spanOverlapType);
+      }
+      if (sEnd < coreEnd - 2) {
+        buildForkBoundary(sEnd, 1, spanOverlapType);
+      }
+
+      sStart = sEnd + 1;
+    }
+
+    // B. Detect 4-leg crossing intersections by clustering secondary OVERLAP_CROSSING runs
+    let cStart = coreStart;
+    while (cStart <= coreEnd) {
+      if (
+        this.overlapTypeArr[cStart] !== OVERLAP_CROSSING ||
+        this.canonicalSampleIdxArr[cStart] < 0 ||
+        this.canonicalSampleIdxArr[cStart] >= cStart
+      ) {
+        cStart++;
+        continue;
+      }
+      let cEnd = cStart;
+      while (
+        cEnd + 1 <= coreEnd &&
+        this.overlapTypeArr[cEnd + 1] === OVERLAP_CROSSING &&
+        this.canonicalSampleIdxArr[cEnd + 1] >= 0 &&
+        this.canonicalSampleIdxArr[cEnd + 1] < cEnd + 1
+      ) {
+        cEnd++;
+      }
+
+      let bestIdx2 = Math.round(0.5 * (cStart + cEnd));
+      let bestIdx1 = this.canonicalSampleIdxArr[bestIdx2];
+      let bestDistSq = Infinity;
+      for (let i = cStart; i <= cEnd; i++) {
+        const partner = this.canonicalSampleIdxArr[i];
+        if (partner < coreStart || partner > coreEnd) continue;
+        const dx = this.posX[i] - this.posX[partner];
+        const dz = this.posZ[i] - this.posZ[partner];
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx2 = i;
+          bestIdx1 = partner;
+        }
+      }
+
+      const hubX = 0.5 * (this.posX[bestIdx1] + this.posX[bestIdx2]);
+      const hubY = 0.5 * (this.posY[bestIdx1] + this.posY[bestIdx2]);
+      const hubZ = 0.5 * (this.posZ[bestIdx1] + this.posZ[bestIdx2]);
+
+      if (!isNearTurnaround(hubX, hubZ) && !hasNearbyJunction(hubX, hubZ, 24.0)) {
+        const crossDot = Math.abs(
+          this.tanX[bestIdx1] * this.tanX[bestIdx2] + this.tanZ[bestIdx1] * this.tanZ[bestIdx2]
+        );
+        const reachM = crossDot > 0.45 ? 16.5 : 13.5;
+        const reachSteps = Math.max(4, Math.round(reachM / stepM));
+
+        const p1Back = Math.max(coreStart, bestIdx1 - reachSteps);
+        const p1Fwd = Math.min(coreEnd, bestIdx1 + reachSteps);
+        const p2Back = Math.max(coreStart, bestIdx2 - reachSteps);
+        const p2Fwd = Math.min(coreEnd, bestIdx2 + reachSteps);
+
+        const pass1DistM = this.minDistM + bestIdx1 * stepM;
+        const pass2DistM = this.minDistM + bestIdx2 * stepM;
+
+        const legs: RoadJunctionLeg3D[] = [
+          sampleOutwardLeg(p1Back, -1, hubX, hubZ, {
+            isTrunk: false,
+            activeOnPass1: true,
+            activeOnPass2: false,
+            exitOnPass1: false,
+            exitOnPass2: false,
+          }),
+          sampleOutwardLeg(p1Fwd, 1, hubX, hubZ, {
+            isTrunk: false,
+            activeOnPass1: true,
+            activeOnPass2: false,
+            exitOnPass1: true,
+            exitOnPass2: false,
+          }),
+          sampleOutwardLeg(p2Back, -1, hubX, hubZ, {
+            isTrunk: false,
+            activeOnPass1: false,
+            activeOnPass2: true,
+            exitOnPass1: false,
+            exitOnPass2: false,
+          }),
+          sampleOutwardLeg(p2Fwd, 1, hubX, hubZ, {
+            isTrunk: false,
+            activeOnPass1: false,
+            activeOnPass2: true,
+            exitOnPass1: false,
+            exitOnPass2: true,
+          }),
+        ];
+
+        legs.sort(
+          (a, b) =>
+            Math.atan2(a.mouthZ - hubZ, a.mouthX - hubX) -
+            Math.atan2(b.mouthZ - hubZ, b.mouthX - hubX)
+        );
+
+        let maxReach = reachM;
+        for (let i = 0; i < legs.length; i++) {
+          if (legs[i].reachM > maxReach) maxReach = legs[i].reachM;
+        }
+
+        this.roadJunctions.push({
+          id: this.roadJunctions.length,
+          kind: 'crossing',
+          x: hubX,
+          y: hubY,
+          z: hubZ,
+          upX: this.upX[bestIdx1],
+          upY: this.upY[bestIdx1],
+          upZ: this.upZ[bestIdx1],
+          pass1DistM,
+          pass2DistM,
+          passSwitchDistM: 0.5 * (pass1DistM + pass2DistM),
+          radiusM: maxReach + 4.0,
+          legs,
+        });
+      }
+
+      cStart = cEnd + 1;
+    }
+  }
+
   public getSampleDistance(index: number): number {
     return this.minDistM + index * this.stepM;
   }
@@ -1706,6 +2254,18 @@ export class CourseSpline3D {
         distToCenterM = effectiveDist;
         roadY = bulb.y;
         distAlongCourseM = bulb.distM;
+      }
+    }
+
+    // Also include paved intersection aprons (forks & 4-way crossings) so terrain stays smoothly seated beneath flared fillets
+    for (let j = 0; j < this.roadJunctions.length; j++) {
+      const junc = this.roadJunctions[j];
+      const dJunc = Math.hypot(x - junc.x, z - junc.z);
+      const effectiveDist = Math.max(0, dJunc - junc.radiusM * 0.45);
+      if (dJunc <= junc.radiusM + 30.0 && effectiveDist < distToCenterM) {
+        distToCenterM = effectiveDist;
+        roadY = junc.y;
+        distAlongCourseM = junc.pass1DistM;
       }
     }
 
@@ -1961,8 +2521,8 @@ export class CourseSpline3D {
   }
 
   /**
-   * Returns true if world position `(x, z)` falls within `clearanceM` of any `'crossing'` junction
-   * or inside any turnaround bulb pad (`radiusM + 4.5m` + margin).
+   * Returns true if world position `(x, z)` falls within `clearanceM` of any `'crossing'` junction,
+   * any detected fork/4-way intersection apron, or inside any turnaround bulb pad.
    */
   public isNearCrossingOrTurnaroundBulb(x: number, z: number, clearanceM = 14.0): boolean {
     const clearSq = clearanceM * clearanceM;
@@ -1978,6 +2538,41 @@ export class CourseSpline3D {
       const dx = x - bulb.x;
       const dz = z - bulb.z;
       if (dx * dx + dz * dz <= padClearance * padClearance) return true;
+    }
+    for (let j = 0; j < this.roadJunctions.length; j++) {
+      const junc = this.roadJunctions[j];
+      const jClear = Math.max(clearanceM, junc.radiusM + 3.0);
+      const dx = x - junc.x;
+      const dz = z - junc.z;
+      if (dx * dx + dz * dz <= jClear * jClear) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Returns true if course distance `distM` lies within any detected fork or 4-way intersection span.
+   */
+  public isNearJunctionAtDistance(distM: number, padM = 3.0): boolean {
+    for (let j = 0; j < this.roadJunctions.length; j++) {
+      const junc = this.roadJunctions[j];
+      const r = junc.radiusM + padM;
+      if (Math.abs(distM - junc.pass1DistM) <= r || Math.abs(distM - junc.pass2DistM) <= r) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns true if world position `(x, z)` lies inside any detected junction's paved apron footprint.
+   */
+  public isPointInJunctionFootprint(x: number, z: number, padM = 0): boolean {
+    for (let j = 0; j < this.roadJunctions.length; j++) {
+      const junc = this.roadJunctions[j];
+      const r = junc.radiusM + padM;
+      const dx = x - junc.x;
+      const dz = z - junc.z;
+      if (dx * dx + dz * dz <= r * r) return true;
     }
     return false;
   }

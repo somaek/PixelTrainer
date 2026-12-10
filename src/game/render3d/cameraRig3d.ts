@@ -400,18 +400,19 @@ export class CameraRig3D {
     snap: boolean
   ): void {
     const spline = params.spline;
-    const targetCamLaneM = 0.35 * riderLaneM;
+    // Center chase camera horizontally on the selected rider's actual lane
+    const targetCamLaneM = riderLaneM;
 
-    // Zero longitudinal rubber-band lag against riders & pace car
+    // Zero longitudinal rubber-band lag against riders & pace car; smooth cinematic glide across lane shifts
     this.smoothedDistM = targetDistM;
     if (snap) {
       this.smoothedLaneM = targetCamLaneM;
     } else if (dt > 0) {
-      this.smoothedLaneM += (targetCamLaneM - this.smoothedLaneM) * (1 - Math.exp(-1.8 * dt));
+      this.smoothedLaneM += (targetCamLaneM - this.smoothedLaneM) * (1 - Math.exp(-2.8 * dt));
     }
 
     spline.sampleRoadFrame(this.smoothedDistM, this.smoothedLaneM, this.frameA);
-    spline.sampleRoadFrame(this.smoothedDistM + CHASE_LOOKAHEAD_M, this.smoothedLaneM * 0.4, this.frameB);
+    spline.sampleRoadFrame(this.smoothedDistM + CHASE_LOOKAHEAD_M, this.smoothedLaneM, this.frameB);
 
     const smoothGrade = this.updateSmoothedHorizonGrade(this.frameA, this.frameB, dt, snap);
     const horizonShift = computeBoostedHorizonFactor(smoothGrade);
@@ -426,7 +427,7 @@ export class CameraRig3D {
         CHASE_HEIGHT_DESCENT_DROP_M * descentFactor) /
       Math.sqrt(zoom);
 
-    spline.sampleRoadFrame(this.smoothedDistM - chaseDist, this.smoothedLaneM * 0.5, this.frameC);
+    spline.sampleRoadFrame(this.smoothedDistM - chaseDist, this.smoothedLaneM, this.frameC);
     this.smoothRoadHeading(this.frameA, this.frameB, 3.5, dt, snap);
 
     const safeRoadClearance = 2.2 - 0.95 * descentFactor;

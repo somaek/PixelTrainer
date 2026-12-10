@@ -212,10 +212,19 @@ test('FitRecorder encodes a valid Garmin FIT binary with @garmin/fitsdk, manual 
   assert.equal(fileIdMesgs.length, 1);
   assert.equal(fileIdMesgs[0].type, 'activity');
 
-  // Creator + BLE Trainer + BLE HRM = 3 device_info entries
+  // Creator + BLE Power Meter (bikePower) + BLE Trainer (bikeTrainer) + BLE HRM = 4 device_info entries
   const deviceInfoMesgs = messages.deviceInfoMesgs ?? [];
-  assert.equal(deviceInfoMesgs.length, 3);
+  assert.equal(deviceInfoMesgs.length, 4);
   assert.equal(deviceInfoMesgs[0].deviceIndex, 'creator');
+  const powerMeterDevice = deviceInfoMesgs.find((d) => d.bleDeviceType === 'bikePower');
+  assert.ok(powerMeterDevice, 'Must declare a BLE bikePower power-meter device_info entry');
+  assert.equal(powerMeterDevice.manufacturer, 'wahooFitness');
+  assert.ok(Number(powerMeterDevice.serialNumber) > 0);
+  const trainerDevice = deviceInfoMesgs.find((d) => d.bleDeviceType === 'bikeTrainer');
+  assert.ok(trainerDevice, 'Must declare a BLE bikeTrainer device_info entry');
+  const hrmDevice = deviceInfoMesgs.find((d) => d.bleDeviceType === 'heartRate');
+  assert.ok(hrmDevice, 'Must declare a BLE heartRate device_info entry');
+  assert.equal(hrmDevice.manufacturer, 'garmin');
 
   // Start & StopAll timer events
   const eventMesgs = messages.eventMesgs ?? [];
@@ -229,6 +238,8 @@ test('FitRecorder encodes a valid Garmin FIT binary with @garmin/fitsdk, manual 
   const firstRec = recordMesgs[0];
   const lastRec = recordMesgs[39];
   assert.equal(firstRec.power, 350);
+  assert.equal(firstRec.accumulatedPower, 350);
+  assert.equal(lastRec.accumulatedPower, 20 * 350 + 20 * 280);
   assert.equal(firstRec.heartRate, 158);
   assert.equal(firstRec.cadence, 92);
   assert.ok(Math.abs((firstRec.distance ?? 0) - 10) < 0.05);
@@ -246,8 +257,10 @@ test('FitRecorder encodes a valid Garmin FIT binary with @garmin/fitsdk, manual 
   assert.equal(lapMesgs.length, 2);
   assert.equal(lapMesgs[0].lapTrigger, 'manual');
   assert.equal(lapMesgs[0].avgPower, 350);
+  assert.equal(lapMesgs[0].totalWork, 20 * 350);
   assert.equal(lapMesgs[1].lapTrigger, 'sessionEnd');
   assert.equal(lapMesgs[1].avgPower, 280);
+  assert.equal(lapMesgs[1].totalWork, 20 * 280);
   assert.ok(lapMesgs[0].startPositionLat !== undefined);
   assert.ok(lapMesgs[0].endPositionLong !== undefined);
 
@@ -342,4 +355,60 @@ test('FIT backup save/load/clear preserves ride session across simulated tab rel
 
   clearFitBackupFromStorage(storage);
   assert.equal(loadFitBackupFromStorage(storage), null);
+});
+
+test('FitRecorder records exact real trainer watts at strict 1Hz even when paired mid-ride and syncs FTP', () => {
+  const recorder = new FitRecorder();
+  const startMs = Date.UTC(2026, 6, 14, 12, 0, 0);
+  recorder.start({
+    routeId: 'mid-ride-pair',
+    routeName: 'Mid Ride Pair Test',
+    routeTotalDistanceMeters: 20000,
+    ftpWatts: 280,
+    startTimestampMs: startMs,
+    bleState: makeBleState({ trainerStatus: 'connected', trainerName: 'Tacx NEO 2T' }),
+  });
+
+  // Update FTP mid-ride
+  recorder.setFtpWatts(245);
+
+  // Simulate pairing/resuming at sim second 300.0 and stepping at 10Hz for 3.2 seconds
+  for (let i = 0; i <= 32; i++) {
+    const simSec = 300.0 + i * 0.1;
+    recorder.stepAndMaybeRecord({
+      elapsedSimSeconds: simSec,
+      distanceMeters: 3000 + i * 1.25,
+      speedMps: 12.5, // Pro peloton speed (~45 km/h)
+      powerWatts: 195, // User's actual unscaled trainer watts
+      cadenceRpm: 88,
+      fallbackAltitudeMeters: 400,
+      gradePercent: 1.5,
+    });
+  }
+
+  const exported = recorder.exportFitBinary();
+  assert.ok(exported);
+  const dec = new Decoder(Stream.fromByteArray(exported.bytes));
+  assert.equal(dec.isFIT(), true);
+  assert.equal(dec.checkIntegrity(), true);
+  const { messages, errors } = dec.read();
+  assert.equal(errors.length, 0);
+
+  // Strictly 4 samples (at 300.0, 301.0, 302.0, 303.0) — no burst backfill of 300 samples
+  const records = messages.recordMesgs ?? [];
+  assert.equal(records.length, 4);
+  for (const r of records) {
+    assert.equal(r.power, 195, 'FIT record must preserve exact user trainer watts');
+  }
+  assert.equal(records[3].accumulatedPower, 195 * 4);
+
+  const sess = messages.sessionMesgs?.[0];
+  assert.equal(sess?.avgPower, 195);
+  assert.equal(sess?.thresholdPower, 245);
+  assert.ok(
+    (messages.deviceInfoMesgs ?? []).some(
+      (d) => d.bleDeviceType === 'bikePower' && d.manufacturer === 'tacx'
+    ),
+    'Must declare BLE bikePower sensor with Tacx manufacturer'
+  );
 });

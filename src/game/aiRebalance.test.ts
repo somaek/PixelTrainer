@@ -19,6 +19,7 @@ import { partitionPelotonGroups } from './drafting.ts';
 import {
   updateAiRiderDecisions,
   triggerTacticalAttackResponse,
+  stepAiPowerRamp,
 } from './ai.ts';
 import { CLASSIC_ROUTE, ALPINE_ROUTE, setActiveRoute } from './track.ts';
 import type { RiderState } from './types.ts';
@@ -402,3 +403,108 @@ test('Trailing pursuit: riders and contenders behind with W\' > 65% rotate harde
 
   setActiveRoute(CLASSIC_ROUTE);
 });
+
+test('stepAiPowerRamp applies realistic neuromuscular pacing, sprint surge, and coasting curves', () => {
+  const dt = 1 / 60;
+
+  // 1. Steady pacing jump (220W -> 420W): smooth ~2-3s ramp, never instant
+  let steadyW = 220;
+  for (let f = 0; f < 12; f++) {
+    // 0.2s elapsed
+    steadyW = stepAiPowerRamp({
+      currentPowerWatts: steadyW,
+      targetPowerWatts: 420,
+      dtSeconds: dt,
+      criticalPowerWatts: 380,
+      maxSprintPowerWatts: 1150,
+      targetRole: 'pull',
+      posture: 'hoods',
+    });
+  }
+  assert.ok(
+    steadyW > 240 && steadyW < 290,
+    `Steady pacing at 0.2s should ramp gradually rather than snap (got ${steadyW.toFixed(1)}W)`
+  );
+
+  for (let f = 0; f < 138; f++) {
+    // total 2.5s elapsed
+    steadyW = stepAiPowerRamp({
+      currentPowerWatts: steadyW,
+      targetPowerWatts: 420,
+      dtSeconds: dt,
+      criticalPowerWatts: 380,
+      maxSprintPowerWatts: 1150,
+      targetRole: 'pull',
+      posture: 'hoods',
+    });
+  }
+  assert.ok(
+    steadyW >= 400 && steadyW <= 420,
+    `Steady pacing should reach >=90% of step within 2.5s (got ${steadyW.toFixed(1)}W)`
+  );
+
+  // 2. Standing sprint surge (300W -> 1150W): crisp ~1.0-1.5s launch, faster than steady but still non-instant
+  let sprintW = 300;
+  for (let f = 0; f < 12; f++) {
+    // 0.2s elapsed
+    sprintW = stepAiPowerRamp({
+      currentPowerWatts: sprintW,
+      targetPowerWatts: 1150,
+      dtSeconds: dt,
+      criticalPowerWatts: 380,
+      maxSprintPowerWatts: 1150,
+      targetRole: 'attack',
+      posture: 'standing',
+      isSprinting: true,
+    });
+  }
+  assert.ok(
+    sprintW > 450 && sprintW < 700,
+    `Sprint surge at 0.2s should accelerate sharply without teleporting (got ${sprintW.toFixed(1)}W)`
+  );
+
+  for (let f = 0; f < 78; f++) {
+    // total 1.5s elapsed
+    sprintW = stepAiPowerRamp({
+      currentPowerWatts: sprintW,
+      targetPowerWatts: 1150,
+      dtSeconds: dt,
+      criticalPowerWatts: 380,
+      maxSprintPowerWatts: 1150,
+      targetRole: 'attack',
+      posture: 'standing',
+      isSprinting: true,
+    });
+  }
+  assert.ok(
+    sprintW >= 1060 && sprintW <= 1150,
+    `Sprint surge should settle near full sprint within 1.5s (got ${sprintW.toFixed(1)}W)`
+  );
+
+  // 3. Ease-off into draft (420W -> 200W) and coasting to 0W stay smooth and non-negative
+  let easeW = 420;
+  for (let f = 0; f < 12; f++) {
+    easeW = stepAiPowerRamp({
+      currentPowerWatts: easeW,
+      targetPowerWatts: 200,
+      dtSeconds: dt,
+      criticalPowerWatts: 380,
+      targetRole: 'draft',
+    });
+  }
+  assert.ok(easeW > 320 && easeW < 395, `Ease-off at 0.2s should roll down smoothly (got ${easeW.toFixed(1)}W)`);
+
+  let coastW = 360;
+  for (let f = 0; f < 90; f++) {
+    coastW = stepAiPowerRamp({
+      currentPowerWatts: coastW,
+      targetPowerWatts: 0,
+      dtSeconds: dt,
+      criticalPowerWatts: 380,
+      posture: 'super-tuck',
+    });
+    assert.ok(coastW >= 0, 'Coasting wattage must never go negative');
+  }
+  assert.ok(coastW <= 15, `Coasting to 0W should decay cleanly within 1.5s (got ${coastW.toFixed(1)}W)`);
+});
+

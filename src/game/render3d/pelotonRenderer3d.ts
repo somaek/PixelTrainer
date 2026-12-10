@@ -673,7 +673,7 @@ export class PelotonRenderer3D {
     this.dustEmittersView = { emitters: this.dustEmitters, count: 0 };
 
     const makeLambert = (params: THREE.MeshLambertMaterialParameters): THREE.MeshLambertMaterial => {
-      const mat = new THREE.MeshLambertMaterial(params);
+      const mat = new THREE.MeshLambertMaterial({ ...params, fog: true });
       this.materials.push(mat);
       this.lambertMaterials.push(mat);
       return mat;
@@ -705,6 +705,7 @@ export class PelotonRenderer3D {
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
+      fog: true,
     });
     this.materials.push(shadowMat);
     this.shadowMesh = makeInstanced(
@@ -726,6 +727,7 @@ export class PelotonRenderer3D {
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
+      fog: true,
     });
     this.materials.push(ringMat);
     this.playerRingMesh = new THREE.Mesh(ringGeom, ringMat);

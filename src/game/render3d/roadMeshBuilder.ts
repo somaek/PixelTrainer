@@ -8,7 +8,12 @@ import type { CourseBanner, CourseRoute, RouteTheme } from '../types.ts';
 import { getSectorAtDistance } from '../track.ts';
 import { resolveRouteBanners } from '../stageRace.ts';
 import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
+import { getImmediateRouteClimateProfile } from '../routeClimate.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
+import {
+  buildRoadIntersectionsGroup,
+  type JunctionVisibilityEntry,
+} from './roadIntersections3d.ts';
 
 export type Render3DStylePreset = 'n64' | 'gamecube';
 
@@ -27,6 +32,9 @@ export const SURFACE_TRANSITION_APPROACH_M = 18.0;
 export const SURFACE_TRANSITION_SETTLE_M = 2.0;
 
 export const ROAD_SURFACE_ELEV_M = 0.12;
+export const VERGE_GRAVEL_SHOULDER_WIDTH_METERS = 1.35;
+export const VERGE_GRAVEL_HALF_WIDTH_METERS =
+  ROAD_HALF_WIDTH_METERS + VERGE_GRAVEL_SHOULDER_WIDTH_METERS; // 5.10m
 export const VERGE_WIDTH_METERS = 12.25;
 export const VERGE_MID_HALF_WIDTH_METERS = ROAD_HALF_WIDTH_METERS + 3.25; // 7.0m
 export const VERGE_OUTER_HALF_WIDTH_METERS = ROAD_HALF_WIDTH_METERS + VERGE_WIDTH_METERS; // 16.0m
@@ -34,6 +42,9 @@ export const EMBANKMENT_OUTER_HALF_WIDTH_METERS = VERGE_OUTER_HALF_WIDTH_METERS;
 
 const VERGE_INNER_Y_OFFSET = ROAD_SURFACE_ELEV_M - 0.02; // +0.10m
 const VERGE_MID_Y_OFFSET = -0.34;
+const VERGE_GRAVEL_Y_OFFSET =
+  VERGE_INNER_Y_OFFSET +
+  (VERGE_MID_Y_OFFSET - VERGE_INNER_Y_OFFSET) * (VERGE_GRAVEL_SHOULDER_WIDTH_METERS / 3.25);
 const VERGE_OUTER_Y_OFFSET = -2.0;
 
 export type RoadSurfaceKind = 'tarmac' | 'cobbles' | 'sterrato';
@@ -187,6 +198,8 @@ export function sampleRoadVergeApronY(
   return roadY + VERGE_OUTER_Y_OFFSET;
 }
 
+export const ROAD_CHUNK_LENGTH_M = 1600;
+
 const ROAD_TILE_LENGTH_METERS = 8.0;
 const VERGE_TILE_LENGTH_METERS = 10.0;
 const GROUND_PLANE_SIZE_METERS = 1800;
@@ -211,6 +224,13 @@ export interface BuiltCourseMeshes {
   groundTileSizeM: number;
   textures: THREE.Texture[];
   archMarkers: ArchMarker3D[];
+  roadChunkCount: number;
+  junctionCount: number;
+  updateVisibility: (
+    cameraPos: THREE.Vector3,
+    maxRoadDistM: number,
+    activeRiderDistM?: number
+  ) => void;
   applyStylePreset: (preset: Render3DStylePreset, maxAnisotropy: number) => void;
   dispose: () => void;
 }
@@ -617,22 +637,27 @@ function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
  * Generates crisp retro 64x64 biome-colored verge shoulder texture (narrow gravel lip near tarmac
  * blending smoothly into natural earthy grass/meadow across the 10m sloped apron).
  */
-function createVergeTexture(landColorHex: string): THREE.CanvasTexture {
+function createVergeTexture(landColorHex: string, isAridShoulder = false): THREE.CanvasTexture {
   const size = 64;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
   const [rawR, rawG, rawB] = parseHexColor(landColorHex);
 
   // Soften toward natural earthy roadside foliage/grass (never harsh neon green or bright blue)
-  const earthR = 114;
-  const earthG = 118;
-  const earthB = 82;
+  const earthR = isAridShoulder ? 152 : 114;
+  const earthG = isAridShoulder ? 132 : 118;
+  const earthB = isAridShoulder ? 96 : 82;
   const lr = rawR * 0.78 + earthR * 0.22;
   const lg = Math.min(168, rawG * 0.78 + earthG * 0.22);
   const lb = Math.min(rawG * 0.85, rawB * 0.78 + earthB * 0.22);
 
   const img = ctx.createImageData(size, size);
   const data = img.data;
+
+  // Arid / semi-arid routes (aridityIndex < 16) get warm sandy ochre/tan shoulder (#b89b78 = rgb(184, 155, 120))
+  const gravelBaseR = isAridShoulder ? 184 : 157;
+  const gravelBaseG = isAridShoulder ? 155 : 146;
+  const gravelBaseB = isAridShoulder ? 120 : 126;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -641,13 +666,13 @@ function createVergeTexture(landColorHex: string): THREE.CanvasTexture {
       const n = deterministicNoise(x >> 1, y >> 1, 211) - 0.5;
       const speck = deterministicNoise(x, y, 251) > 0.86 ? 10 : 0;
 
-      // Narrow ~1.35m compacted gravel/dirt lip right beside the asphalt (u < 0.11)
-      const gravelBlend = Math.max(0, 1 - u / 0.11);
-      const gr = 144 + n * 16 + coarse * 8;
-      const gg = 136 + n * 16 + coarse * 8;
-      const gb = 118 + n * 12 + coarse * 6;
+      // ~1.35m compacted dusty gravel/sand shoulder right outside white edge line (u <= 0.19)
+      const gravelBlend = u <= 0.09 ? 1.0 : Math.max(0, 1 - (u - 0.09) / 0.10);
+      const gr = gravelBaseR + n * 16 + coarse * 8;
+      const gg = gravelBaseG + n * 15 + coarse * 8;
+      const gb = gravelBaseB + n * 13 + coarse * 6;
 
-      // Subtle natural earth-grass mottling across the outer 10m apron
+      // Subtle natural earth-grass mottling across the outer 5.1m..16m apron
       const br = lr + coarse * 18 + n * 14 + speck;
       const bg = lg + coarse * 20 + n * 16 + speck;
       const bb = lb + coarse * 12 + n * 10 + speck * 0.5;
@@ -978,6 +1003,13 @@ function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRout
     const bd = spline.turnaroundBulbs[b].distM;
     rawPins.push(bd - 28, bd, bd + 28);
   }
+  for (let j = 0; j < spline.roadJunctions.length; j++) {
+    const junc = spline.roadJunctions[j];
+    rawPins.push(junc.pass1DistM, junc.pass2DistM);
+    for (let l = 0; l < junc.legs.length; l++) {
+      rawPins.push(junc.legs[l].mouthDistM);
+    }
+  }
 
   rawPins.sort((a, b) => a - b);
 
@@ -1002,7 +1034,8 @@ function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRout
       maxAbsCurv = Math.max(maxAbsCurv, Math.abs(spline.sampleCurvature(d - 8)));
     }
 
-    let nearBulbOrCrossing = spline.isNearCrossingAtDistance(d, 20.0);
+    let nearBulbOrCrossing =
+      spline.isNearCrossingAtDistance(d, 20.0) || spline.isNearJunctionAtDistance(d, 6.0);
     if (!nearBulbOrCrossing) {
       for (let b = 0; b < spline.turnaroundBulbs.length; b++) {
         if (Math.abs(d - spline.turnaroundBulbs[b].distM) <= 35.0) {
@@ -1071,79 +1104,78 @@ const ROAD_CROSS_SIN: readonly number[] = [
   0.0,
 ];
 
-function buildRoadRibbonGeometry(
+/**
+ * Partitions adaptive road distance rows into contiguous ~1.6km chunks that share
+ * boundary row indices (`endRow === nextStartRow`) so adjacent chunks stitch with zero cracks.
+ */
+function partitionRoadChunkRanges(
+  dists: Float64Array,
+  chunkLenM: number
+): Array<[number, number]> {
+  const n = dists.length;
+  if (n < 2) return [];
+  const ranges: Array<[number, number]> = [];
+  let start = 0;
+  while (start < n - 1) {
+    let end = start + 1;
+    const startDist = dists[start];
+    while (end < n - 1 && dists[end] - startDist < chunkLenM) {
+      end++;
+    }
+    ranges.push([start, end]);
+    start = end;
+  }
+  // Merge a tiny tail sliver (< 220m) into the preceding chunk to avoid micro draw calls
+  if (ranges.length >= 2) {
+    const last = ranges[ranges.length - 1];
+    if (dists[last[1]] - dists[last[0]] < 220) {
+      ranges[ranges.length - 2][1] = last[1];
+      ranges.pop();
+    }
+  }
+  return ranges;
+}
+
+function buildRoadRibbonChunkGeometry(
   spline: CourseSpline3D,
   course: CourseRoute,
-  dists: Float64Array
-): THREE.BufferGeometry {
-  const n = dists.length;
+  dists: Float64Array,
+  startRow: number,
+  endRow: number
+): THREE.BufferGeometry | null {
+  const localRows = endRow - startRow + 1;
+  if (localRows < 2) return null;
+
   const vertsPerRow = ROAD_CROSS_U.length; // 5 vertices across for true 3D domed crown
   const quadsPerSeg = vertsPerRow - 1; // 4 quads = 24 indices per segment
   const indicesPerSeg = quadsPerSeg * 6;
+  const segCount = localRows - 1;
 
-  const positions = new Float32Array(n * vertsPerRow * 3);
-  const uvs = new Float32Array(n * vertsPerRow * 2);
-
-  const frame = createRoadFrame3D();
-  const profile = createRoadProfileSample3D();
-
-  for (let i = 0; i < n; i++) {
-    const distM = dists[i];
-    spline.sampleRoadFrame(distM, 0, frame);
-    sampleRoadProfileAtDistance(distM, course, profile);
-
-    const halfW = profile.halfWidthM;
-    const crownH = profile.crownHeightM;
-    const crossingLift = spline.getCrossingSecondaryLiftAtDistance(distM);
-    const baseSurfaceY = frame.position.y + ROAD_SURFACE_ELEV_M + crossingLift;
-    const vCoord = distM / ROAD_TILE_LENGTH_METERS;
-
-    for (let k = 0; k < vertsPerRow; k++) {
-      const u = ROAD_CROSS_U[k];
-      const lat = (u * 2 - 1) * halfW;
-      const crownY = ROAD_CROSS_SIN[k] * crownH;
-
-      const vIdx = i * vertsPerRow + k;
-      const pIdx = vIdx * 3;
-      positions[pIdx] = frame.position.x + frame.right.x * lat + frame.up.x * crownY;
-      positions[pIdx + 1] = baseSurfaceY + frame.up.y * crownY;
-      positions[pIdx + 2] = frame.position.z + frame.right.z * lat + frame.up.z * crownY;
-
-      const uvIdx = vIdx * 2;
-      uvs[uvIdx] = u;
-      uvs[uvIdx + 1] = vCoord;
-    }
-  }
-
-  const segCount = Math.max(0, n - 1);
   const maxIndices = new Uint32Array(segCount * indicesPerSeg);
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-
+  const groups: Array<{ start: number; count: number; matIdx: number }> = [];
   let groupStartOut = 0;
-  let runSurface =
-    segCount > 0 ? resolveSurfaceIndex(0.5 * (dists[0] + dists[1]), course) : 0;
+  let runSurface = resolveSurfaceIndex(0.5 * (dists[startRow] + dists[startRow + 1]), course);
 
   let out = 0;
-  for (let i = 0; i < segCount; i++) {
-    if (shouldSkipSecondarySegment(spline, dists, i)) {
+  for (let localSeg = 0; localSeg < segCount; localSeg++) {
+    const globalSeg = startRow + localSeg;
+    if (shouldSkipSecondarySegment(spline, dists, globalSeg)) {
       continue;
     }
 
-    const midDist = 0.5 * (dists[i] + dists[i + 1]);
+    const midDist = 0.5 * (dists[globalSeg] + dists[globalSeg + 1]);
     const surface = resolveSurfaceIndex(midDist, course);
 
     if (surface !== runSurface) {
       if (out > groupStartOut) {
-        geom.addGroup(groupStartOut, out - groupStartOut, runSurface);
+        groups.push({ start: groupStartOut, count: out - groupStartOut, matIdx: runSurface });
       }
       groupStartOut = out;
       runSurface = surface;
     }
 
-    const row0 = i * vertsPerRow;
-    const row1 = (i + 1) * vertsPerRow;
+    const row0 = localSeg * vertsPerRow;
+    const row1 = (localSeg + 1) * vertsPerRow;
     for (let q = 0; q < quadsPerSeg; q++) {
       const a0 = row0 + q;
       const b0 = a0 + 1;
@@ -1159,9 +1191,50 @@ function buildRoadRibbonGeometry(
     }
   }
   if (out > groupStartOut) {
-    geom.addGroup(groupStartOut, out - groupStartOut, runSurface);
+    groups.push({ start: groupStartOut, count: out - groupStartOut, matIdx: runSurface });
+  }
+  if (out === 0) return null;
+
+  const positions = new Float32Array(localRows * vertsPerRow * 3);
+  const uvs = new Float32Array(localRows * vertsPerRow * 2);
+
+  const frame = createRoadFrame3D();
+  const profile = createRoadProfileSample3D();
+
+  for (let localRow = 0; localRow < localRows; localRow++) {
+    const distM = dists[startRow + localRow];
+    spline.sampleRoadFrame(distM, 0, frame);
+    sampleRoadProfileAtDistance(distM, course, profile);
+
+    const halfW = profile.halfWidthM;
+    const crownH = profile.crownHeightM;
+    const crossingLift = spline.getCrossingSecondaryLiftAtDistance(distM);
+    const baseSurfaceY = frame.position.y + ROAD_SURFACE_ELEV_M + crossingLift;
+    const vCoord = distM / ROAD_TILE_LENGTH_METERS;
+
+    for (let k = 0; k < vertsPerRow; k++) {
+      const u = ROAD_CROSS_U[k];
+      const lat = (u * 2 - 1) * halfW;
+      const crownY = ROAD_CROSS_SIN[k] * crownH;
+
+      const vIdx = localRow * vertsPerRow + k;
+      const pIdx = vIdx * 3;
+      positions[pIdx] = frame.position.x + frame.right.x * lat + frame.up.x * crownY;
+      positions[pIdx + 1] = baseSurfaceY + frame.up.y * crownY;
+      positions[pIdx + 2] = frame.position.z + frame.right.z * lat + frame.up.z * crownY;
+
+      const uvIdx = vIdx * 2;
+      uvs[uvIdx] = u;
+      uvs[uvIdx + 1] = vCoord;
+    }
   }
 
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  for (let g = 0; g < groups.length; g++) {
+    geom.addGroup(groups[g].start, groups[g].count, groups[g].matIdx);
+  }
   const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
   geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
   geom.computeVertexNormals();
@@ -1170,24 +1243,104 @@ function buildRoadRibbonGeometry(
 }
 
 /**
- * Builds wide sloped grassy/earth verge aprons on BOTH sides of the road (to +-16m),
+ * Builds wide sloped grassy/earth verge aprons on BOTH sides of the road (to +-16m) for a single chunk,
  * dynamically hugging the road's tapered edge width (3.75m tarmac, 3.55m dirt, 2.20m cobbles)
  * with muddy/earthy gutter shading beside cobbles and dusty feathered shoulders beside dirt roads.
  */
-function buildVergeAndEmbankmentGeometry(
+function buildVergeAndEmbankmentChunkGeometry(
   spline: CourseSpline3D,
   course: CourseRoute,
   dists: Float64Array,
-  isTuscanyDirt: boolean
-): THREE.BufferGeometry {
-  const n = dists.length;
-  // 6 vertices per cross-section:
-  // Left apron (3): outer (-16.0m, -2.0m), mid (-midHalfW, -0.34m), innerEdge (-halfW, +0.10m)
-  // Right apron (3): innerEdge (+halfW, +0.10m), mid (+midHalfW, -0.34m), outer (+16.0m, -2.0m)
-  const vertsPerRow = 6;
-  const positions = new Float32Array(n * vertsPerRow * 3);
-  const colors = new Float32Array(n * vertsPerRow * 3);
-  const uvs = new Float32Array(n * vertsPerRow * 2);
+  isTuscanyDirt: boolean,
+  startRow: number,
+  endRow: number
+): THREE.BufferGeometry | null {
+  const localRows = endRow - startRow + 1;
+  if (localRows < 2) return null;
+
+  // 8 vertices per cross-section:
+  // Left apron (4): outer (-16.0m), mid (-7.0m), gravelEdge (-5.10m), innerEdge (-3.75m)
+  // Right apron (4): innerEdge (+3.75m), gravelEdge (+5.10m), mid (+7.0m), outer (+16.0m)
+  const vertsPerRow = 8;
+  const segCount = localRows - 1;
+  // 6 quads per segment (3 left, 3 right) => 6 * 6 = 36 indices per segment
+  const maxIndices = new Uint32Array(segCount * 36);
+  const quadPairs: ReadonlyArray<[number, number]> = [
+    [0, 1],
+    [1, 2],
+    [2, 3],
+    [4, 5],
+    [5, 6],
+    [6, 7],
+  ];
+
+  const hasJunctions = spline.roadJunctions.length > 0;
+  const checkFrame = createRoadFrame3D();
+
+  let out = 0;
+  for (let localSeg = 0; localSeg < segCount; localSeg++) {
+    const globalSeg = startRow + localSeg;
+    if (shouldSkipSecondarySegment(spline, dists, globalSeg)) {
+      continue;
+    }
+    const midDist = 0.5 * (dists[globalSeg] + dists[globalSeg + 1]);
+    // Suppress +-16m grassy verge apron within 12m of any 'crossing' sample so neither road's verge buries the other's asphalt
+    if (spline.isNearCrossingAtDistance(midDist, 12.0)) {
+      continue;
+    }
+
+    let suppressLeft = false;
+    let suppressRight = false;
+    if (hasJunctions) {
+      spline.sampleRoadFrame(midDist, 0, checkFrame);
+      const cx = checkFrame.position.x;
+      const cz = checkFrame.position.z;
+      // Suppress ribbon verges inside a detected junction's apron footprint where the junction's
+      // curved Bezier verge collar takes over cleanly (zero grass wedges poking into tarmac!)
+      if (spline.isPointInJunctionFootprint(cx, cz, -2.5)) {
+        continue;
+      }
+      const rx = checkFrame.right.x;
+      const rz = checkFrame.right.z;
+      const sideProbeM = ROAD_HALF_WIDTH_METERS + 2.2;
+      suppressLeft = spline.isPointInJunctionFootprint(
+        cx - rx * sideProbeM,
+        cz - rz * sideProbeM,
+        -1.2
+      );
+      suppressRight = spline.isPointInJunctionFootprint(
+        cx + rx * sideProbeM,
+        cz + rz * sideProbeM,
+        -1.2
+      );
+      if (suppressLeft && suppressRight) {
+        continue;
+      }
+    }
+
+    const row0 = localSeg * vertsPerRow;
+    const row1 = (localSeg + 1) * vertsPerRow;
+    for (let q = 0; q < quadPairs.length; q++) {
+      if (q < 3 && suppressLeft) continue;
+      if (q >= 3 && suppressRight) continue;
+      const [aOff, bOff] = quadPairs[q];
+      const a0 = row0 + aOff;
+      const b0 = row0 + bOff;
+      const a1 = row1 + aOff;
+      const b1 = row1 + bOff;
+      maxIndices[out++] = a0;
+      maxIndices[out++] = b0;
+      maxIndices[out++] = b1;
+      maxIndices[out++] = a0;
+      maxIndices[out++] = b1;
+      maxIndices[out++] = a1;
+    }
+  }
+  if (out === 0) return null;
+
+  const positions = new Float32Array(localRows * vertsPerRow * 3);
+  const colors = new Float32Array(localRows * vertsPerRow * 3);
+  const uvs = new Float32Array(localRows * vertsPerRow * 2);
 
   const outerHalfWidth = VERGE_OUTER_HALF_WIDTH_METERS; // 16.0m
   const innerEdgeY = VERGE_INNER_Y_OFFSET; // +0.10m (flush under road edge, zero z-fighting)
@@ -1195,15 +1348,31 @@ function buildVergeAndEmbankmentGeometry(
   const yDrops = [
     VERGE_OUTER_Y_OFFSET,
     VERGE_MID_Y_OFFSET,
+    VERGE_GRAVEL_Y_OFFSET,
     innerEdgeY,
     innerEdgeY,
+    VERGE_GRAVEL_Y_OFFSET,
     VERGE_MID_Y_OFFSET,
     VERGE_OUTER_Y_OFFSET,
   ];
-  // Clamped [0..1] U coordinates across the apron (0 = inner lip at road edge, 1 = outer grass skirt)
-  const uCoords = [1.0, 0.265, 0.0, 0.0, 0.265, 1.0];
-  // Base grounding shading gradient from shoulder into terrain seam
-  const shades = [0.84, 0.96, 1.0, 1.0, 0.96, 0.84];
+  // Clamped [0..1] U coordinates across the apron:
+  // [0.0 .. 0.11] = ±3.75m..±5.10m dusty gravel shoulder (#9d927e)
+  // [0.11 .. 1.0] = ±5.10m..±16.0m earthy grass transition
+  const uCoords = [1.0, 0.28, 0.105, 0.0, 0.0, 0.105, 0.28, 1.0];
+
+  // Vertex color profile:
+  // - Inner gravel shoulder strip (±3.75m to ±5.10m, k=2,3,4,5): dusty gravel/sand shoulder (#9d927e)
+  // - Mid earthy grass transition (±7.0m, k=1,6) and outer skirt (±16.0m, k=0,7)
+  const baseRowRGB: ReadonlyArray<readonly [number, number, number]> = [
+    [0.84, 0.85, 0.82], // -16.0m outer grass
+    [0.95, 0.97, 0.92], // -7.0m mid earthy grass
+    [0.98, 0.94, 0.86], // -5.10m outer gravel shoulder edge
+    [1.03, 0.98, 0.89], // -3.75m inner gravel shoulder lip (#9d927e harmonized)
+    [1.03, 0.98, 0.89], // +3.75m inner gravel shoulder lip (#9d927e harmonized)
+    [0.98, 0.94, 0.86], // +5.10m outer gravel shoulder edge
+    [0.95, 0.97, 0.92], // +7.0m mid earthy grass
+    [0.84, 0.85, 0.82], // +16.0m outer grass
+  ];
 
   // Muddy gutter tint beside narrow cobbles (rich damp earth/mud banks)
   const cobbleInnerRGB: readonly [number, number, number] = [0.48, 0.42, 0.34];
@@ -1220,48 +1389,66 @@ function buildVergeAndEmbankmentGeometry(
   const frame = createRoadFrame3D();
   const profile = createRoadProfileSample3D();
 
-  for (let i = 0; i < n; i++) {
-    const distM = dists[i];
+  for (let localRow = 0; localRow < localRows; localRow++) {
+    const globalRow = startRow + localRow;
+    const distM = dists[globalRow];
     spline.sampleRoadFrame(distM, 0, frame);
     sampleRoadProfileAtDistance(distM, course, profile);
     const vCoord = distM / VERGE_TILE_LENGTH_METERS;
 
     const innerW = profile.halfWidthM;
+    const gravelW = innerW + VERGE_GRAVEL_SHOULDER_WIDTH_METERS; // 5.10m on standard 3.75m tarmac
     const midW = Math.min(VERGE_MID_HALF_WIDTH_METERS, innerW + 3.25);
     const cw = profile.cobbleWeight;
     const dw = profile.dirtWeight;
 
-    const rowOffsets = [-outerHalfWidth, -midW, -innerW, innerW, midW, outerHalfWidth];
+    const rowOffsets = [
+      -outerHalfWidth,
+      -midW,
+      -gravelW,
+      -innerW,
+      innerW,
+      gravelW,
+      midW,
+      outerHalfWidth,
+    ];
 
     for (let k = 0; k < vertsPerRow; k++) {
-      const vIdx = i * vertsPerRow + k;
+      const vIdx = localRow * vertsPerRow + k;
       const pIdx = vIdx * 3;
       const lat = rowOffsets[k];
       positions[pIdx] = frame.position.x + frame.right.x * lat;
       positions[pIdx + 1] = frame.position.y + yDrops[k];
       positions[pIdx + 2] = frame.position.z + frame.right.z * lat;
 
-      const s = shades[k];
-      let cr = s;
-      let cg = s;
-      let cb = s;
-      const isInner = k === 2 || k === 3;
-      const isMid = k === 1 || k === 4;
+      const isGravelStrip = k >= 2 && k <= 5;
+      const isInner = k === 3 || k === 4;
+      const isMid = k === 1 || k === 2 || k === 5 || k === 6;
+
+      // Subtle deterministic longitudinal grit variation along the gravel shoulder strip
+      const gritJitter = isGravelStrip
+        ? 1.0 + (deterministicNoise(globalRow, k, 313) - 0.5) * 0.08
+        : 1.0 + (deterministicNoise(globalRow, k, 317) - 0.5) * 0.04;
+
+      const baseRGB = baseRowRGB[k];
+      let cr = baseRGB[0] * gritJitter;
+      let cg = baseRGB[1] * gritJitter;
+      let cb = baseRGB[2] * gritJitter;
 
       if (cw > 0.001) {
         const tRGB = isInner ? cobbleInnerRGB : isMid ? cobbleMidRGB : null;
         if (tRGB) {
-          cr = cr * (1 - cw) + s * tRGB[0] * cw;
-          cg = cg * (1 - cw) + s * tRGB[1] * cw;
-          cb = cb * (1 - cw) + s * tRGB[2] * cw;
+          cr = cr * (1 - cw) + tRGB[0] * gritJitter * cw;
+          cg = cg * (1 - cw) + tRGB[1] * gritJitter * cw;
+          cb = cb * (1 - cw) + tRGB[2] * gritJitter * cw;
         }
       }
       if (dw > 0.001) {
         const dRGB = isInner ? dirtInnerRGB : isMid ? dirtMidRGB : null;
         if (dRGB) {
-          cr = cr * (1 - dw) + s * dRGB[0] * dw;
-          cg = cg * (1 - dw) + s * dRGB[1] * dw;
-          cb = cb * (1 - dw) + s * dRGB[2] * dw;
+          cr = cr * (1 - dw) + dRGB[0] * gritJitter * dw;
+          cg = cg * (1 - dw) + dRGB[1] * gritJitter * dw;
+          cb = cb * (1 - dw) + dRGB[2] * gritJitter * dw;
         }
       }
 
@@ -1272,44 +1459,6 @@ function buildVergeAndEmbankmentGeometry(
       const uvIdx = vIdx * 2;
       uvs[uvIdx] = uCoords[k];
       uvs[uvIdx + 1] = vCoord;
-    }
-  }
-
-  const segCount = Math.max(0, n - 1);
-  // 4 quads per segment (2 left, 2 right) => 4 * 6 = 24 indices per segment
-  const maxIndices = new Uint32Array(segCount * 24);
-  const quadPairs: ReadonlyArray<[number, number]> = [
-    [0, 1],
-    [1, 2],
-    [3, 4],
-    [4, 5],
-  ];
-
-  let out = 0;
-  for (let i = 0; i < segCount; i++) {
-    if (shouldSkipSecondarySegment(spline, dists, i)) {
-      continue;
-    }
-    const midDist = 0.5 * (dists[i] + dists[i + 1]);
-    // Suppress +-16m grassy verge apron within 12m of any 'crossing' sample so neither road's verge buries the other's asphalt
-    if (spline.isNearCrossingAtDistance(midDist, 12.0)) {
-      continue;
-    }
-
-    const row0 = i * vertsPerRow;
-    const row1 = (i + 1) * vertsPerRow;
-    for (let q = 0; q < quadPairs.length; q++) {
-      const [aOff, bOff] = quadPairs[q];
-      const a0 = row0 + aOff;
-      const b0 = row0 + bOff;
-      const a1 = row1 + aOff;
-      const b1 = row1 + bOff;
-      maxIndices[out++] = a0;
-      maxIndices[out++] = b0;
-      maxIndices[out++] = b1;
-      maxIndices[out++] = a0;
-      maxIndices[out++] = b1;
-      maxIndices[out++] = a1;
     }
   }
 
@@ -1446,8 +1595,8 @@ function buildOverheadArchGroup(
       ? 0xfacc15
       : 0xf5c430;
 
-  const pillarMat = new THREE.MeshLambertMaterial({ color: pillarColor });
-  const capMat = new THREE.MeshLambertMaterial({ color: accentColor });
+  const pillarMat = new THREE.MeshLambertMaterial({ color: pillarColor, fog: true });
+  const capMat = new THREE.MeshLambertMaterial({ color: accentColor, fog: true });
   materialsToDispose.push(pillarMat, capMat);
 
   const pillarHalfSpan = ROAD_HALF_WIDTH_METERS + 0.72; // 4.47m outside tarmac edges
@@ -1470,10 +1619,11 @@ function buildOverheadArchGroup(
   const bannerTex = createArchBannerTexture(spec);
   texturesToDispose.push(bannerTex);
 
-  const sideBannerMat = new THREE.MeshLambertMaterial({ color: pillarColor });
+  const sideBannerMat = new THREE.MeshLambertMaterial({ color: pillarColor, fog: true });
   const faceBannerMat = new THREE.MeshLambertMaterial({
     map: bannerTex,
     emissive: new THREE.Color(0x2a2a2a),
+    fog: true,
   });
   materialsToDispose.push(sideBannerMat, faceBannerMat);
 
@@ -1498,6 +1648,7 @@ function buildOverheadArchGroup(
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
+    fog: true,
   });
   materialsToDispose.push(roadStripMat);
 
@@ -1655,12 +1806,15 @@ function buildClimbChalkMesh(
     polygonOffset: true,
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
+    fog: true,
   });
   materialsToDispose.push(chalkMat);
 
   const mesh = new THREE.Mesh(geom, chalkMat);
   mesh.name = 'road-climb-chalk-decals';
-  mesh.frustumCulled = false;
+  mesh.frustumCulled = true;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
   return mesh;
 }
 
@@ -1668,6 +1822,23 @@ function buildClimbChalkMesh(
  * Builds circular paved turnaround pads (`radius = radiusM + 4.5m`) flush with the road
  * surface for each 180° turnaround bulb on the course.
  */
+interface DistanceCullEntry {
+  obj: THREE.Object3D;
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  radius: number;
+}
+
+interface RoadChunkCullEntry {
+  ribbonMesh: THREE.Mesh | null;
+  vergeMesh: THREE.Mesh | null;
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  radius: number;
+}
+
 function buildTurnaroundPadsGroup(
   spline: CourseSpline3D,
   course: CourseRoute,
@@ -1675,7 +1846,8 @@ function buildTurnaroundPadsGroup(
   cobblesTex: THREE.Texture,
   sterratoTex: THREE.Texture,
   geometriesToDispose: THREE.BufferGeometry[],
-  materialsToDispose: THREE.Material[]
+  materialsToDispose: THREE.Material[],
+  outPadCullEntries: DistanceCullEntry[]
 ): THREE.Group | null {
   if (spline.turnaroundBulbs.length === 0) return null;
 
@@ -1687,18 +1859,21 @@ function buildTurnaroundPadsGroup(
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
+    fog: true,
   });
   const padCobblesMat = new THREE.MeshLambertMaterial({
     map: cobblesTex,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
+    fog: true,
   });
   const padSterratoMat = new THREE.MeshLambertMaterial({
     map: sterratoTex,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
+    fog: true,
   });
   materialsToDispose.push(padTarmacMat, padCobblesMat, padSterratoMat);
   const padMats = [padTarmacMat, padCobblesMat, padSterratoMat];
@@ -1726,27 +1901,39 @@ function buildTurnaroundPadsGroup(
     }
     uvAttr.needsUpdate = true;
     discGeom.computeVertexNormals();
+    discGeom.computeBoundingSphere();
     geometriesToDispose.push(discGeom);
 
     spline.sampleRoadFrame(bulb.distM, 0, frame);
     const surfIdx = resolveSurfaceIndex(bulb.distM, course);
     const padMesh = new THREE.Mesh(discGeom, padMats[surfIdx] ?? padTarmacMat);
     padMesh.name = `road-turnaround-pad-${i}`;
-    padMesh.position.set(bulb.x, bulb.y + ROAD_SURFACE_ELEV_M - 0.004, bulb.z);
+    const padY = bulb.y + ROAD_SURFACE_ELEV_M - 0.004;
+    padMesh.position.set(bulb.x, padY, bulb.z);
 
     // Align disc normal with the local road surface normal at the turnaround
     const roadUp = new THREE.Vector3(frame.up.x, frame.up.y, frame.up.z).normalize();
     padMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), roadUp);
-    padMesh.frustumCulled = false;
+    padMesh.frustumCulled = true;
+    padMesh.matrixAutoUpdate = false;
+    padMesh.updateMatrix();
     group.add(padMesh);
+
+    outPadCullEntries.push({
+      obj: padMesh,
+      centerX: bulb.x,
+      centerY: padY,
+      centerZ: bulb.z,
+      radius: padRadius,
+    });
   }
 
   return group;
 }
 
 /**
- * Builds the extruded 3D road ribbon, verge/embankment apron, overhead course arches,
- * sparse climb road chalk decals, and biome-colored base ground plane for a CourseSpline3D.
+ * Builds the chunked extruded 3D road ribbon (~1.6km chunks), verge/embankment apron chunks,
+ * overhead course arches, sparse climb road chalk decals, and biome-colored base ground plane.
  */
 export function buildCourseRoadMeshes(
   spline: CourseSpline3D,
@@ -1764,6 +1951,8 @@ export function buildCourseRoadMeshes(
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
   const archMarkers: ArchMarker3D[] = [];
+  const roadChunks: RoadChunkCullEntry[] = [];
+  const extraCullEntries: DistanceCullEntry[] = [];
 
   // 1. Road Surface Textures & Materials (Tarmac, Cobbles, Biome-Adapted Sterrato)
   const tarmacTex = createTarmacTexture();
@@ -1776,28 +1965,102 @@ export function buildCourseRoadMeshes(
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
+    fog: true,
   });
   const cobblesMat = new THREE.MeshLambertMaterial({
     map: cobblesTex,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
+    fog: true,
   });
   const sterratoMat = new THREE.MeshLambertMaterial({
     map: sterratoTex,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
+    fog: true,
   });
   materials.push(tarmacMat, cobblesMat, sterratoMat);
+  const roadSurfaceMaterials = [tarmacMat, cobblesMat, sterratoMat];
 
+  // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron Material
+  const climateEst = getImmediateRouteClimateProfile(course, themeOverride ?? course.theme);
+  const isAridShoulder = climateEst.meanAridityIndex < 16 || biomeId === 'arid' || biomeId === 'desert';
+  const vergeTex = createVergeTexture(landColorHex, isAridShoulder);
+  textures.push(vergeTex);
+  const vergeMat = new THREE.MeshLambertMaterial({
+    map: vergeTex,
+    vertexColors: true,
+    fog: true,
+  });
+  materials.push(vergeMat);
+
+  // Split road ribbon and verge apron into ~1.6km frustum- & distance-culled chunks
   const roadDists = collectAdaptiveRoadDistances(spline, course);
-  const roadGeom = buildRoadRibbonGeometry(spline, course, roadDists);
-  geometries.push(roadGeom);
-  const roadMesh = new THREE.Mesh(roadGeom, [tarmacMat, cobblesMat, sterratoMat]);
-  roadMesh.name = 'road-ribbon';
-  roadMesh.frustumCulled = false;
-  root.add(roadMesh);
+  const chunkRanges = partitionRoadChunkRanges(roadDists, ROAD_CHUNK_LENGTH_M);
+  const isTuscanyDirt = biomeId === 'tuscany';
+
+  const ribbonChunksGroup = new THREE.Group();
+  ribbonChunksGroup.name = 'road-ribbon';
+  ribbonChunksGroup.matrixAutoUpdate = false;
+  ribbonChunksGroup.updateMatrix();
+
+  const vergeChunksGroup = new THREE.Group();
+  vergeChunksGroup.name = 'road-verge-apron';
+  vergeChunksGroup.matrixAutoUpdate = false;
+  vergeChunksGroup.updateMatrix();
+
+  for (let c = 0; c < chunkRanges.length; c++) {
+    const [startRow, endRow] = chunkRanges[c];
+    const ribbonGeom = buildRoadRibbonChunkGeometry(spline, course, roadDists, startRow, endRow);
+    const vergeGeom = buildVergeAndEmbankmentChunkGeometry(
+      spline,
+      course,
+      roadDists,
+      isTuscanyDirt,
+      startRow,
+      endRow
+    );
+    if (!ribbonGeom && !vergeGeom) continue;
+
+    let ribbonMesh: THREE.Mesh | null = null;
+    if (ribbonGeom) {
+      geometries.push(ribbonGeom);
+      ribbonMesh = new THREE.Mesh(ribbonGeom, roadSurfaceMaterials);
+      ribbonMesh.name = `road-ribbon-chunk-${c}`;
+      ribbonMesh.frustumCulled = true;
+      ribbonMesh.matrixAutoUpdate = false;
+      ribbonMesh.updateMatrix();
+      ribbonChunksGroup.add(ribbonMesh);
+    }
+
+    let vergeMesh: THREE.Mesh | null = null;
+    if (vergeGeom) {
+      geometries.push(vergeGeom);
+      vergeMesh = new THREE.Mesh(vergeGeom, vergeMat);
+      vergeMesh.name = `road-verge-chunk-${c}`;
+      vergeMesh.frustumCulled = true;
+      vergeMesh.matrixAutoUpdate = false;
+      vergeMesh.updateMatrix();
+      vergeChunksGroup.add(vergeMesh);
+    }
+
+    const refSphere = vergeGeom?.boundingSphere ?? ribbonGeom?.boundingSphere;
+    if (refSphere) {
+      roadChunks.push({
+        ribbonMesh,
+        vergeMesh,
+        centerX: refSphere.center.x,
+        centerY: refSphere.center.y,
+        centerZ: refSphere.center.z,
+        radius: refSphere.radius + (vergeGeom ? 0 : VERGE_OUTER_HALF_WIDTH_METERS),
+      });
+    }
+  }
+
+  root.add(ribbonChunksGroup);
+  root.add(vergeChunksGroup);
 
   // 1B. Circular Paved Turnaround Pads for 180° Out-and-Back Bulbs
   const turnaroundPadsGroup = buildTurnaroundPadsGroup(
@@ -1807,32 +2070,41 @@ export function buildCourseRoadMeshes(
     cobblesTex,
     sterratoTex,
     geometries,
-    materials
+    materials,
+    extraCullEntries
   );
   if (turnaroundPadsGroup) {
     root.add(turnaroundPadsGroup);
   }
 
-  // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron + Grounded Embankment Skirt
-  const vergeTex = createVergeTexture(landColorHex);
-  textures.push(vergeTex);
-  const vergeMat = new THREE.MeshLambertMaterial({
-    map: vergeTex,
-    vertexColors: true,
-  });
-  materials.push(vergeMat);
-
-  const vergeGeom = buildVergeAndEmbankmentGeometry(
+  // 1C. Realistic European Road Intersections (Flared Aprons, Markings & Pass-Aware Race Furniture)
+  const junctionProfileScratch = createRoadProfileSample3D();
+  const builtIntersections = buildRoadIntersectionsGroup(
     spline,
     course,
-    roadDists,
-    biomeId === 'tuscany'
+    ROAD_SURFACE_ELEV_M,
+    (distM, c) => {
+      sampleRoadProfileAtDistance(distM, c, junctionProfileScratch);
+      return {
+        halfWidthM: junctionProfileScratch.halfWidthM,
+        crownHeightM: junctionProfileScratch.crownHeightM,
+        surfaceIdx: resolveSurfaceIndex(distM, c),
+      };
+    },
+    tarmacTex,
+    cobblesTex,
+    sterratoTex,
+    vergeMat,
+    geometries,
+    materials,
+    textures
   );
-  geometries.push(vergeGeom);
-  const vergeMesh = new THREE.Mesh(vergeGeom, vergeMat);
-  vergeMesh.name = 'road-verge-apron';
-  vergeMesh.frustumCulled = false;
-  root.add(vergeMesh);
+  const junctionCullEntries: JunctionVisibilityEntry[] = builtIntersections
+    ? builtIntersections.entries
+    : [];
+  if (builtIntersections) {
+    root.add(builtIntersections.root);
+  }
 
   // 3. Overhead Arches (Start/KM 0, KOM, Sprint, 1 KM Flamme Rouge, Finish)
   const archesGroup = new THREE.Group();
@@ -1845,6 +2117,7 @@ export function buildCourseRoadMeshes(
 
   const archSpecs = collectCourseArchSpecs(course);
   for (const spec of archSpecs) {
+    const markerIdxBefore = archMarkers.length;
     const archGroup = buildOverheadArchGroup(
       spec,
       spline,
@@ -1859,6 +2132,16 @@ export function buildCourseRoadMeshes(
       archMarkers
     );
     archesGroup.add(archGroup);
+    const marker = archMarkers[markerIdxBefore];
+    if (marker) {
+      extraCullEntries.push({
+        obj: archGroup,
+        centerX: marker.worldX,
+        centerY: marker.worldY - 3.5,
+        centerZ: marker.worldZ,
+        radius: 14,
+      });
+    }
   }
   root.add(archesGroup);
 
@@ -1887,13 +2170,59 @@ export function buildCourseRoadMeshes(
   groundGeom.rotateX(-Math.PI / 2);
   geometries.push(groundGeom);
 
-  const groundMat = new THREE.MeshLambertMaterial({ map: groundTexture });
+  const groundMat = new THREE.MeshLambertMaterial({ map: groundTexture, fog: true });
   materials.push(groundMat);
 
   const groundMesh = new THREE.Mesh(groundGeom, groundMat);
   groundMesh.name = 'biome-base-ground';
   groundMesh.position.y = -3.0;
   groundMesh.frustumCulled = false;
+
+  // Zero-GC distance-visibility culling for chunked road ribbon, verge apron, arches, turnaround pads & intersections
+  const updateVisibility = (
+    cameraPos: THREE.Vector3,
+    maxRoadDistM: number,
+    activeRiderDistM = 0
+  ) => {
+    const camX = cameraPos.x;
+    const camY = cameraPos.y;
+    const camZ = cameraPos.z;
+    const safeMax = Math.max(400, Number.isFinite(maxRoadDistM) ? maxRoadDistM : 3500);
+    const safeRiderDistM = Number.isFinite(activeRiderDistM) ? activeRiderDistM : 0;
+
+    for (let i = 0; i < roadChunks.length; i++) {
+      const ch = roadChunks[i];
+      const dx = ch.centerX - camX;
+      const dy = ch.centerY - camY;
+      const dz = ch.centerZ - camZ;
+      const limit = safeMax + ch.radius;
+      const visible = dx * dx + dy * dy + dz * dz <= limit * limit;
+      if (ch.ribbonMesh) ch.ribbonMesh.visible = visible;
+      if (ch.vergeMesh) ch.vergeMesh.visible = visible;
+    }
+
+    for (let i = 0; i < extraCullEntries.length; i++) {
+      const entry = extraCullEntries[i];
+      const dx = entry.centerX - camX;
+      const dy = entry.centerY - camY;
+      const dz = entry.centerZ - camZ;
+      const limit = safeMax + entry.radius;
+      entry.obj.visible = dx * dx + dy * dy + dz * dz <= limit * limit;
+    }
+
+    for (let i = 0; i < junctionCullEntries.length; i++) {
+      const jEntry = junctionCullEntries[i];
+      const dx = jEntry.centerX - camX;
+      const dy = jEntry.centerY - camY;
+      const dz = jEntry.centerZ - camZ;
+      const limit = safeMax + jEntry.radius;
+      const visible = dx * dx + dy * dy + dz * dz <= limit * limit;
+      jEntry.apronRoot.visible = visible;
+      const onPass2 = safeRiderDistM >= jEntry.passSwitchDistM;
+      jEntry.pass1Props.visible = visible && !onPass2;
+      jEntry.pass2Props.visible = visible && onPass2;
+    }
+  };
 
   const applyStylePreset = (preset: Render3DStylePreset, maxAnisotropy: number) => {
     const isN64 = preset === 'n64';
@@ -1933,6 +2262,9 @@ export function buildCourseRoadMeshes(
     groundTileSizeM: GROUND_TILE_SIZE_METERS,
     textures,
     archMarkers,
+    roadChunkCount: roadChunks.length,
+    junctionCount: junctionCullEntries.length,
+    updateVisibility,
     applyStylePreset,
     dispose,
   };

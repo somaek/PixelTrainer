@@ -25,10 +25,19 @@ export interface AtmosphericHazeUniforms3D {
   uHazeStyle: { value: THREE.Vector4 };
 }
 
+/**
+ * Distance multipliers for Three.js FogExp2 (`fogFactor = 1 - exp(-(d * density)^2)`):
+ * - 92% haze opacity: sqrt(-ln(0.08)) ~= 1.58925
+ * - 95% haze opacity: sqrt(-ln(0.05)) ~= 1.73082
+ */
+export const FOG_EXP2_92_DIST_FACTOR = Math.sqrt(-Math.log(0.08));
+export const FOG_EXP2_95_DIST_FACTOR = Math.sqrt(-Math.log(0.05));
+
 export interface ResolvedAtmosphere3D {
   horizonColor: THREE.Color;
   fogNear: number;
   fogFar: number;
+  fogDensity: number;
   sunColor: THREE.Color;
   sunIntensity: number;
   sunDirection: THREE.Vector3;
@@ -284,6 +293,8 @@ interface WeatherAtmosphereProfile {
   fogFarGC: number;
   fogNearN64: number;
   fogFarN64: number;
+  fogDensityGC: number;
+  fogDensityN64: number;
   hazeDepthDensityGC: number;
   hazeDepthDensityN64: number;
   valleyMistDensity: number;
@@ -321,10 +332,12 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.42,
     fillIntensityGC: 0.50,
     fillIntensityN64: 0.44,
-    fogNearGC: 6500,
-    fogFarGC: 90000,
-    fogNearN64: 3800,
-    fogFarN64: 64000,
+    fogNearGC: 630,
+    fogFarGC: 4810,
+    fogNearN64: 525,
+    fogFarN64: 4025,
+    fogDensityGC: 0.00036,
+    fogDensityN64: 0.00043,
     hazeDepthDensityGC: 0.000048,
     hazeDepthDensityN64: 0.000064,
     valleyMistDensity: 0.00011,
@@ -360,10 +373,12 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.50,
     fillIntensityGC: 0.58,
     fillIntensityN64: 0.50,
-    fogNearGC: 5500,
-    fogFarGC: 82000,
-    fogNearN64: 3200,
-    fogFarN64: 56000,
+    fogNearGC: 565,
+    fogFarGC: 4330,
+    fogNearN64: 470,
+    fogFarN64: 3610,
+    fogDensityGC: 0.00040,
+    fogDensityN64: 0.00048,
     hazeDepthDensityGC: 0.000056,
     hazeDepthDensityN64: 0.000074,
     valleyMistDensity: 0.00013,
@@ -399,10 +414,12 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.88,
     fillIntensityGC: 0.78,
     fillIntensityN64: 0.70,
-    fogNearGC: 3200,
-    fogFarGC: 48000,
-    fogNearN64: 2000,
-    fogFarN64: 32000,
+    fogNearGC: 470,
+    fogFarGC: 3610,
+    fogNearN64: 390,
+    fogFarN64: 2985,
+    fogDensityGC: 0.00048,
+    fogDensityN64: 0.00058,
     hazeDepthDensityGC: 0.000088,
     hazeDepthDensityN64: 0.000115,
     valleyMistDensity: 0.00018,
@@ -438,10 +455,12 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.78,
     fillIntensityGC: 0.74,
     fillIntensityN64: 0.66,
-    fogNearGC: 350,
-    fogFarGC: 4200,
-    fogNearN64: 250,
-    fogFarN64: 3000,
+    fogNearGC: 250,
+    fogFarGC: 1925,
+    fogNearN64: 210,
+    fogFarN64: 1605,
+    fogDensityGC: 0.00090,
+    fogDensityN64: 0.00108,
     hazeDepthDensityGC: 0.00038,
     hazeDepthDensityN64: 0.00048,
     valleyMistDensity: 0.00055,
@@ -477,10 +496,12 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.52,
     fillIntensityGC: 0.62,
     fillIntensityN64: 0.56,
-    fogNearGC: 600,
-    fogFarGC: 9500,
-    fogNearN64: 400,
-    fogFarN64: 6500,
+    fogNearGC: 355,
+    fogFarGC: 2705,
+    fogNearN64: 300,
+    fogFarN64: 2280,
+    fogDensityGC: 0.00064,
+    fogDensityN64: 0.00076,
     hazeDepthDensityGC: 0.00022,
     hazeDepthDensityN64: 0.00030,
     valleyMistDensity: 0.00032,
@@ -517,9 +538,11 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     fillIntensityGC: 0.82,
     fillIntensityN64: 0.74,
     fogNearGC: 300,
-    fogFarGC: 5500,
-    fogNearN64: 220,
-    fogFarN64: 3800,
+    fogFarGC: 2280,
+    fogNearN64: 250,
+    fogFarN64: 1925,
+    fogDensityGC: 0.00076,
+    fogDensityN64: 0.00090,
     hazeDepthDensityGC: 0.00032,
     hazeDepthDensityN64: 0.00042,
     valleyMistDensity: 0.00045,
@@ -600,16 +623,16 @@ void main() {
 
   vec3 sky;
   if (h >= 0.0) {
-    float tMid = smoothstep(0.015, 0.22, h);
-    float tZen = smoothstep(0.15, 0.68, h);
+    float tMid = smoothstep(0.025, 0.24, h);
+    float tZen = smoothstep(0.16, 0.68, h);
     sky = mix(uHorizonColor, uMidSkyColor, tMid);
     sky = mix(sky, uZenithColor, tZen);
-    // Crisp luminous horizon mist band so distant snow-capped peaks silhouette cleanly
-    float horizonMist = exp(-h * 22.0) * smoothstep(0.0, 0.025, h) * (0.10 + 0.08 * uMieIntensity);
-    vec3 luminousHorizon = mix(uHorizonColor, vec3(0.95, 0.98, 1.0), 0.42);
-    sky = mix(sky, luminousHorizon, clamp(horizonMist, 0.0, 0.22));
+    // Soft luminous mist lift strictly above the horizon seam so FogExp2 blends seamlessly at h = 0
+    float horizonMist = exp(-h * 20.0) * smoothstep(0.012, 0.055, h) * (0.08 + 0.06 * uMieIntensity);
+    vec3 luminousHorizon = mix(uHorizonColor, vec3(0.95, 0.98, 1.0), 0.36);
+    sky = mix(sky, luminousHorizon, clamp(horizonMist, 0.0, 0.14));
   } else {
-    float tGround = smoothstep(0.0, -0.22, h);
+    float tGround = smoothstep(-0.01, -0.24, h);
     sky = mix(uHorizonColor, uGroundColor, tGround);
   }
 
@@ -812,6 +835,7 @@ interface InternalAtmosphereState {
   fillIntensity: number;
   fogNear: number;
   fogFar: number;
+  fogDensity: number;
   hazeDepthDensity: number;
   valleyMistDensity: number;
   valleyFalloffM: number;
@@ -846,8 +870,9 @@ function createInternalAtmosphere(): InternalAtmosphereState {
     sunIntensity: 2.34,
     hemiIntensity: 1.66,
     fillIntensity: 0.58,
-    fogNear: 5500,
-    fogFar: 82000,
+    fogNear: 565,
+    fogFar: 4330,
+    fogDensity: 0.00040,
     hazeDepthDensity: 0.000056,
     valleyMistDensity: 0.00013,
     valleyFalloffM: 310,
@@ -887,6 +912,7 @@ function copyInternalAtmosphere(
   dst.fillIntensity = src.fillIntensity;
   dst.fogNear = src.fogNear;
   dst.fogFar = src.fogFar;
+  dst.fogDensity = src.fogDensity;
   dst.hazeDepthDensity = src.hazeDepthDensity;
   dst.valleyMistDensity = src.valleyMistDensity;
   dst.valleyFalloffM = src.valleyFalloffM;
@@ -950,8 +976,9 @@ export class SkySystem3D {
   private readonly targetAtmo: InternalAtmosphereState = createInternalAtmosphere();
   private readonly resolvedAtmo: ResolvedAtmosphere3D = {
     horizonColor: new THREE.Color('#c0e1f5'),
-    fogNear: 5500,
-    fogFar: 82000,
+    fogNear: 565,
+    fogFar: 4330,
+    fogDensity: 0.00040,
     sunColor: new THREE.Color('#fff5db'),
     sunIntensity: 2.34,
     sunDirection: DEFAULT_SUN_DIR.clone(),
@@ -1483,8 +1510,16 @@ export class SkySystem3D {
     this.targetAtmo.fillIntensity =
       baseFill + (ocFill - baseFill) * overcastBlend - sunBoost * 0.06;
 
-    this.targetAtmo.fogNear = isN64 ? profile.fogNearN64 : profile.fogNearGC;
-    this.targetAtmo.fogFar = isN64 ? profile.fogFarN64 : profile.fogFarGC;
+    const baseFogNear = isN64 ? profile.fogNearN64 : profile.fogNearGC;
+    const baseFogFar = isN64 ? profile.fogFarN64 : profile.fogFarGC;
+    const baseFogDensity = isN64 ? profile.fogDensityN64 : profile.fogDensityGC;
+    const ocFogNear = isN64 ? overcastProfile.fogNearN64 : overcastProfile.fogNearGC;
+    const ocFogFar = isN64 ? overcastProfile.fogFarN64 : overcastProfile.fogFarGC;
+    const ocFogDensity = isN64 ? overcastProfile.fogDensityN64 : overcastProfile.fogDensityGC;
+
+    this.targetAtmo.fogNear = baseFogNear + (ocFogNear - baseFogNear) * overcastBlend;
+    this.targetAtmo.fogFar = baseFogFar + (ocFogFar - baseFogFar) * overcastBlend;
+    this.targetAtmo.fogDensity = baseFogDensity + (ocFogDensity - baseFogDensity) * overcastBlend;
     this.targetAtmo.hazeDepthDensity = isN64
       ? profile.hazeDepthDensityN64
       : profile.hazeDepthDensityGC;
@@ -1567,6 +1602,7 @@ export class SkySystem3D {
     cur.fillIntensity += (tgt.fillIntensity - cur.fillIntensity) * alpha;
     cur.fogNear += (tgt.fogNear - cur.fogNear) * alpha;
     cur.fogFar += (tgt.fogFar - cur.fogFar) * alpha;
+    cur.fogDensity += (tgt.fogDensity - cur.fogDensity) * alpha;
     cur.hazeDepthDensity += (tgt.hazeDepthDensity - cur.hazeDepthDensity) * alpha;
     cur.valleyMistDensity += (tgt.valleyMistDensity - cur.valleyMistDensity) * alpha;
     cur.valleyFalloffM += (tgt.valleyFalloffM - cur.valleyFalloffM) * alpha;
@@ -1601,6 +1637,7 @@ export class SkySystem3D {
     this.resolvedAtmo.horizonColor.copy(cur.horizonColor);
     this.resolvedAtmo.fogNear = cur.fogNear;
     this.resolvedAtmo.fogFar = cur.fogFar;
+    this.resolvedAtmo.fogDensity = cur.fogDensity;
     this.resolvedAtmo.sunColor.copy(cur.sunColor);
     this.resolvedAtmo.sunIntensity = cur.sunIntensity;
     this.resolvedAtmo.sunDirection.copy(DEFAULT_SUN_DIR);

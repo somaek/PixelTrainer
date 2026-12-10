@@ -230,3 +230,193 @@ test('Sky cloud coverage and daytime scene lighting stay aligned across weather 
   sky.dispose();
 });
 
+test('Unified FogExp2 density keeps 0-300m crisp, ramps midground, and blends 3.5-5.5km into horizon haze across weather presets', () => {
+  const sky = new SkySystem3D();
+  sky.setBiome('alpine', true);
+  sky.setStylePreset('gamecube');
+
+  const fogFactor = (distM: number, density: number) => 1 - Math.exp(-((distM * density) ** 2));
+  const ordered: WeatherPresetId[] = ['clear', 'partly-cloudy', 'overcast', 'rain', 'snow', 'misty'];
+  const densities: number[] = [];
+
+  for (const preset of ordered) {
+    sky.setWeather(createManualWeatherState(preset), true);
+    const a = sky.getAtmosphere();
+    densities.push(a.fogDensity);
+    assert.ok(a.fogDensity > 0 && Number.isFinite(a.fogDensity));
+    // Foreground 0-300m stays crisp and vivid
+    assert.ok(
+      fogFactor(300, a.fogDensity) < 0.08,
+      `expected crisp foreground at 300m for ${preset}, got ${fogFactor(300, a.fogDensity).toFixed(3)}`
+    );
+    // Far horizon 5,500m merges smoothly into horizon mist (>= 95%)
+    assert.ok(
+      fogFactor(5500, a.fogDensity) >= 0.95,
+      `expected >=95% horizon blend at 5.5km for ${preset}, got ${fogFactor(5500, a.fogDensity).toFixed(3)}`
+    );
+  }
+
+  // Strictly increasing fog density from clear -> partly-cloudy -> overcast -> rain -> snow -> misty
+  for (let i = 1; i < densities.length; i++) {
+    assert.ok(
+      densities[i] > densities[i - 1],
+      `expected ${ordered[i]} density (${densities[i]}) > ${ordered[i - 1]} (${densities[i - 1]})`
+    );
+  }
+
+  // Clear preset preserves crisp foreground (< 2% at 300m) and ~80-95% blend by 3.5-4.8km
+  assert.ok(fogFactor(300, densities[0]) < 0.02);
+  assert.ok(fogFactor(4500, densities[0]) >= 0.90 && fogFactor(4500, densities[0]) <= 0.97);
+
+  sky.dispose();
+});
+
+test('All 3D world materials explicitly enable fog, preserve fog shader chunks, and terrain omits conflicting haze override', async () => {
+  const { CourseSpline3D } = await import('./courseSpline3d.ts');
+  const { buildCourseRoadMeshes, ROAD_CHUNK_LENGTH_M } = await import('./roadMeshBuilder.ts');
+  const { Terrain3D } = await import('./terrainMeshBuilder.ts');
+  const { SceneryInstancer3D, BUILDING_CULL_RADIUS_M, FOREST_CULL_RADIUS_M } = await import('./sceneryInstancer3d.ts');
+  const { RoadsideClutter3D } = await import('./roadsideClutter3d.ts');
+  const { PelotonRenderer3D } = await import('./pelotonRenderer3d.ts');
+  const { PaceCarRenderer3D } = await import('./paceCar3d.ts');
+  const { DustPlumeSystem3D } = await import('./dustPlumeSystem3d.ts');
+  const { createFallbackOsmSceneryDataset } = await import('./osmLandcover3d.ts');
+
+  const course = {
+    id: 'test-fog-audit-12km',
+    name: 'Fog Audit 12km',
+    description: '',
+    totalDistanceKm: 12.0,
+    totalAscentMeters: 120,
+    maxGradient: 0.05,
+    urbanZones: [{ startM: 0, endM: 12000, density: 'town' as const }],
+    sectors: [
+      {
+        id: 's1',
+        name: 'Valley',
+        startKm: 0,
+        endKm: 12.0,
+        description: '',
+        avgGradient: 0.01,
+        maxGradient: 0.05,
+        terrainStyle: 'steady' as const,
+      },
+    ],
+  };
+
+  const spline = new CourseSpline3D(course);
+  const road = buildCourseRoadMeshes(spline, course, 'alpine');
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, course, 'alpine', 'gamecube', undefined, {
+    satelliteOverlayEnabled: false,
+    hazeUniforms: createAtmosphericHazeUniforms(),
+  });
+  const osm = createFallbackOsmSceneryDataset(spline, terrain, course);
+  const scenery = new SceneryInstancer3D();
+  scenery.buildForCourse(spline, terrain, osm, course, 'alpine', 'gamecube', 2);
+  const clutter = new RoadsideClutter3D();
+  clutter.configureForCourse(spline, terrain, osm, course, 'alpine', 'gamecube');
+  const peloton = new PelotonRenderer3D(8);
+  const paceCar = new PaceCarRenderer3D();
+  const dust = new DustPlumeSystem3D();
+  const sky = new SkySystem3D();
+
+  const checkedMats = new Set<THREE.Material>();
+  const assertFogEnabled = (rootObj: THREE.Object3D, label: string, forbidTerrainHaze = false) => {
+    rootObj.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.material) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (checkedMats.has(mat)) continue;
+        checkedMats.add(mat);
+        const fogFlag = (mat as THREE.MeshLambertMaterial).fog;
+        assert.equal(fogFlag, true, `${label} (${obj.name || mat.type}) must have fog: true`);
+        if (forbidTerrainHaze && typeof mat.customProgramCacheKey === 'function') {
+          assert.notEqual(
+            mat.customProgramCacheKey(),
+            'terrain-atmo-haze-v1',
+            `${label} (${obj.name}) must not attach conflicting terrain-only haze shader`
+          );
+        }
+        // Verify custom onBeforeCompile shaders preserve #include <fog_fragment>
+        if (mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) {
+          const lib =
+            mat instanceof THREE.MeshBasicMaterial
+              ? THREE.ShaderLib.basic
+              : THREE.ShaderLib.lambert;
+          const fakeShader = {
+            uniforms: {} as Record<string, THREE.IUniform>,
+            vertexShader: lib.vertexShader,
+            fragmentShader: lib.fragmentShader,
+          };
+          mat.onBeforeCompile(
+            fakeShader as unknown as THREE.WebGLProgramParametersWithUniforms,
+            {} as THREE.WebGLRenderer
+          );
+          assert.ok(
+            fakeShader.fragmentShader.includes('#include <fog_fragment>'),
+            `${label} (${obj.name}) custom shader must preserve #include <fog_fragment>`
+          );
+        }
+      }
+    });
+  };
+
+  assertFogEnabled(road.root, 'road');
+  assertFogEnabled(road.groundMesh, 'road-ground');
+  assertFogEnabled(terrain.root, 'terrain', true);
+  assertFogEnabled(scenery.root, 'scenery');
+  assertFogEnabled(clutter.root, 'clutter');
+  assertFogEnabled(peloton.root, 'peloton');
+  assertFogEnabled(paceCar.root, 'paceCar');
+  assertFogEnabled(dust.root, 'dust');
+  assert.ok(checkedMats.size >= 30, `expected >=30 unique world materials audited, got ${checkedMats.size}`);
+
+  // Sky dome explicitly exempt (fog: false); clouds/rain/snow receive fog (fog: true)
+  const skyDome = sky.root.getObjectByName('sky-dome-3d') as THREE.Mesh;
+  const skyClouds = sky.root.getObjectByName('sky-clouds-3d') as THREE.Mesh;
+  assert.equal((skyDome.material as THREE.ShaderMaterial).fog, false);
+  assert.equal((skyClouds.material as THREE.MeshLambertMaterial).fog, true);
+
+  // Verify road chunking (~1.6km chunks) and zero-GC distance culling
+  assert.equal(ROAD_CHUNK_LENGTH_M, 1600);
+  assert.ok(road.roadChunkCount >= 6, `expected >=6 road chunks for 12km course, got ${road.roadChunkCount}`);
+  const ribbonGroup = road.root.getObjectByName('road-ribbon')!;
+  const firstChunk = ribbonGroup.children[0] as THREE.Mesh;
+  const lastChunk = ribbonGroup.children[ribbonGroup.children.length - 1] as THREE.Mesh;
+  assert.equal(firstChunk.frustumCulled, true);
+  assert.equal(firstChunk.matrixAutoUpdate, false);
+  assert.ok(firstChunk.geometry.boundingSphere !== null);
+
+  const startPos = firstChunk.geometry.boundingSphere!.center.clone();
+  road.updateVisibility(startPos, 3500);
+  assert.equal(firstChunk.visible, true, 'near road chunk should remain visible');
+  assert.equal(lastChunk.visible, false, 'far road chunk (>8km away) should be hidden');
+
+  // Verify tightened SceneryInstancer3D per-category culling (buildings ~2.6km, forests ~3.2km)
+  assert.equal(BUILDING_CULL_RADIUS_M, 2600);
+  assert.equal(FOREST_CULL_RADIUS_M, 3200);
+  scenery.update(new THREE.Vector3(0, 0, 0), 0, 0, 0, 4000);
+  const seg0 = scenery.root.getObjectByName('scenery-seg-0')!;
+  const seg0Town = seg0.getObjectByName('scenery-seg-0-town')!;
+  const seg0Forest = seg0.getObjectByName('scenery-seg-0-forest')!;
+  assert.equal(seg0.visible, true);
+
+  // Move camera 6km perpendicular so both town (>2.6km) and forest (>3.2km) hide cleanly
+  scenery.update(new THREE.Vector3(6000, 0, 6000), 1, 0.016, 0, 4000);
+  assert.equal(seg0Town.visible, false, 'distant buildings >2.6km away must hide');
+  assert.equal(seg0Forest.visible, false, 'distant trees >3.2km away must hide');
+  assert.equal(seg0.visible, false);
+
+  road.dispose();
+  terrain.dispose();
+  scenery.dispose();
+  clutter.dispose();
+  peloton.dispose();
+  paceCar.dispose();
+  dust.dispose();
+  sky.dispose();
+});
+
+

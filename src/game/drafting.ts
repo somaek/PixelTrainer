@@ -2471,6 +2471,78 @@ export function getPelotonFormationLaneOffset(
 }
 
 /**
+ * Finds an available teammate riding directly within drafting distance ahead in the
+ * same group so pack riders softly prefer tucking onto a teammate's wheel (improving
+ * lead-out trains and team cohesion) while never leaving real draft for a distant or
+ * blocked teammate.
+ */
+export function findPreferredTeammateWheelAhead(
+  rider: RiderState,
+  groupRiders: RiderState[],
+  localPeers: RiderState[],
+  groupPaceMps: number
+): RiderState | null {
+  if (!rider.team || rider.raceMode === 'group-ride' || groupRiders.length < 2) {
+    return null;
+  }
+
+  let closestAnyAheadGap = Infinity;
+  for (let i = 0; i < groupRiders.length; i++) {
+    const o = groupRiders[i];
+    if (o.id === rider.id || o.hasFinished || isRiderRotatingOff(o)) continue;
+    const gap = o.distance - rider.distance;
+    if (gap >= 1.4 && gap < closestAnyAheadGap) {
+      closestAnyAheadGap = gap;
+    }
+  }
+
+  let bestTeammate: RiderState | null = null;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < groupRiders.length; i++) {
+    const tm = groupRiders[i];
+    if (tm.id === rider.id || tm.hasFinished || tm.team !== rider.team) continue;
+    if (
+      isRiderRotatingOff(tm) ||
+      tm.isBonked ||
+      tm.targetRole === 'recover' ||
+      tm.isPullOrderRecovering
+    ) {
+      continue;
+    }
+
+    const gap = tm.distance - rider.distance;
+    // Must be inside genuine drafting contact (1.6m–6.2m ahead) and holding pack speed
+    if (gap < 1.6 || gap > 6.2) continue;
+    if (tm.speed < groupPaceMps - 0.35) continue;
+
+    // Soft preference only: do not abandon a much closer drafting wheel to chase a far teammate
+    if (closestAnyAheadGap < Infinity && gap - closestAnyAheadGap > 2.4) continue;
+
+    const tmLane = Math.max(-0.56, Math.min(0.56, tm.pacelineLaneTarget ?? tm.laneOffset ?? 0));
+    if (isLaneOccupied(rider, tmLane, localPeers, 1.35, 1.75, 0.18)) continue;
+
+    const isLeadOutOrPull =
+      tm.targetRole === 'pull' ||
+      tm.pacelinePhase === 'pulling' ||
+      tm.targetRole === 'attack' ||
+      tm.targetRole === 'bridge';
+    const laneShift = Math.abs(tmLane - (rider.laneOffset ?? 0));
+    const score =
+      (isLeadOutOrPull ? 2.2 : 0.8) -
+      gap * 0.45 -
+      laneShift * 0.9;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestTeammate = tm;
+    }
+  }
+
+  return bestTeammate;
+}
+
+/**
  * Front-row proximity threshold (meters behind group's foremost active rider)
  * required for the human player to be considered taking a pull on the front.
  */
@@ -5563,34 +5635,50 @@ export function updateTacticalLanes(
               }
             }
           }
-        } else if (usePelotonFormation) {
-          // Peloton body rider: glide smoothly into preferred 2- or 3-abreast formation rail when open
-          const prefBlocked = isLaneOccupied(rider, preferredFormationLane, localPeers, 1.5, 2.1, 0.20);
-          if (!prefBlocked) {
-            rider.pacelineLaneTarget = preferredFormationLane;
-          } else if (isLaneOccupied(rider, desiredLane, localPeers, 1.4, 1.9, 0.19)) {
-            const openRails = [
-              preferredFormationLane,
-              ...formationRails.filter((l) => l !== preferredFormationLane),
-            ];
-            rider.pacelineLaneTarget = pickClearLaneOffset(rider, openRails, localPeers, 1.5, 2.0, 0.19);
-          }
         } else {
-          // Small groups / front-train / player: hold half-wheel cushion gently until clear, then return to 0.0
-          const centerBlocked = !canSafelyMergeToCenter(rider, localPeers, 0.21);
-          const holdingHalfWheel =
-            Math.abs(desiredLane) >= 0.18 &&
-            localPeers.some(
-              (o) =>
-                !isRiderRotatingOff(o) &&
-                o.distance > rider.distance &&
-                o.distance - rider.distance <= 2.65 &&
-                Math.abs(o.laneOffset ?? 0) < 0.21
+          const preferredTeammateWheel =
+            !rider.isPlayer && !isGroupRidePeloton && rider.targetRole === 'draft'
+              ? findPreferredTeammateWheelAhead(rider, myGroupRiders, localPeers, groupPaceMps)
+              : null;
+
+          if (preferredTeammateWheel) {
+            const tmLane = Math.max(
+              -0.56,
+              Math.min(
+                0.56,
+                preferredTeammateWheel.pacelineLaneTarget ?? preferredTeammateWheel.laneOffset ?? 0
+              )
             );
-          if (desiredLane === 0 && Math.abs(rider.laneOffset ?? 0) >= 0.22 && centerBlocked) {
-            rider.pacelineLaneTarget = rider.laneOffset < 0 ? -0.28 : 0.28;
-          } else if (desiredLane !== 0 && !centerBlocked && !holdingHalfWheel) {
-            rider.pacelineLaneTarget = 0.0;
+            rider.pacelineLaneTarget = tmLane;
+          } else if (usePelotonFormation) {
+            // Peloton body rider: glide smoothly into preferred 2- or 3-abreast formation rail when open
+            const prefBlocked = isLaneOccupied(rider, preferredFormationLane, localPeers, 1.5, 2.1, 0.20);
+            if (!prefBlocked) {
+              rider.pacelineLaneTarget = preferredFormationLane;
+            } else if (isLaneOccupied(rider, desiredLane, localPeers, 1.4, 1.9, 0.19)) {
+              const openRails = [
+                preferredFormationLane,
+                ...formationRails.filter((l) => l !== preferredFormationLane),
+              ];
+              rider.pacelineLaneTarget = pickClearLaneOffset(rider, openRails, localPeers, 1.5, 2.0, 0.19);
+            }
+          } else {
+            // Small groups / front-train / player: hold half-wheel cushion gently until clear, then return to 0.0
+            const centerBlocked = !canSafelyMergeToCenter(rider, localPeers, 0.21);
+            const holdingHalfWheel =
+              Math.abs(desiredLane) >= 0.18 &&
+              localPeers.some(
+                (o) =>
+                  !isRiderRotatingOff(o) &&
+                  o.distance > rider.distance &&
+                  o.distance - rider.distance <= 2.65 &&
+                  Math.abs(o.laneOffset ?? 0) < 0.21
+              );
+            if (desiredLane === 0 && Math.abs(rider.laneOffset ?? 0) >= 0.22 && centerBlocked) {
+              rider.pacelineLaneTarget = rider.laneOffset < 0 ? -0.28 : 0.28;
+            } else if (desiredLane !== 0 && !centerBlocked && !holdingHalfWheel) {
+              rider.pacelineLaneTarget = 0.0;
+            }
           }
         }
       }

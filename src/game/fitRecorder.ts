@@ -291,6 +291,28 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function inferSensorManufacturer(sensorName: string): DeviceInfoMesg['manufacturer'] {
+  const n = (sensorName || '').toLowerCase();
+  if (n.includes('wahoo') || n.includes('kickr') || n.includes('tickr')) return 'wahooFitness';
+  if (n.includes('tacx') || n.includes('neo') || n.includes('flux')) return 'tacx';
+  if (n.includes('elite') || n.includes('direto') || n.includes('suito') || n.includes('justo')) {
+    return 'elite';
+  }
+  if (n.includes('saris') || n.includes('hammer') || n.includes('cycleops')) return 'saris';
+  if (n.includes('stages')) return 'stagesCycling';
+  if (n.includes('favero') || n.includes('assioma')) return 'faveroElectronics';
+  if (n.includes('garmin') || n.includes('rally') || n.includes('vector') || n.includes('hrm-')) {
+    return 'garmin';
+  }
+  if (n.includes('zwift')) return 'zwift';
+  if (n.includes('wattbike')) return 'wattbike';
+  if (n.includes('quarq')) return 'quarq';
+  if (n.includes('srm')) return 'srm';
+  if (n.includes('bkool')) return 'bkool';
+  if (n.includes('kinetic')) return 'kinetic';
+  return 'development';
+}
+
 function buildLapRanges(session: FitRideSession): FitLapRange[] {
   const n = session.records.length;
   if (n === 0) return [];
@@ -379,19 +401,46 @@ export function encodeFitSessionToBytes(session: FitRideSession): Uint8Array {
   };
   encoder.onMesg(Profile.MesgNum.DEVICE_INFO, creatorDeviceMesg);
 
+  // Ensure a dedicated BLE bikePower (power_meter) sensor is always declared alongside
+  // any smart trainer (or whenever power samples are present) so platforms like Strava
+  // and Garmin Connect trust the recorded real power stream instead of estimating watts
+  // from pro-scaled speed/distance/grade.
+  const effectiveSensors: FitDeviceSensorInfo[] = [...(session.sensors || [])];
+  const hasPowerMeterSensor = effectiveSensors.some((s) => s.role === 'power_meter');
+  if (!hasPowerMeterSensor) {
+    const trainerSensor = effectiveSensors.find((s) => s.role === 'trainer');
+    const hasRecordedPower = records.some((r) => r.powerWatts > 0);
+    if (trainerSensor) {
+      effectiveSensors.unshift({
+        role: 'power_meter',
+        name: trainerSensor.name,
+        batteryPercent: trainerSensor.batteryPercent,
+        batteryStatus: trainerSensor.batteryStatus,
+      });
+    } else if (hasRecordedPower) {
+      effectiveSensors.unshift({
+        role: 'power_meter',
+        name: 'BLE Power Meter',
+      });
+    }
+  }
+
   const seenSensorKeys = new Set<string>();
   let nextSensorIndex = 1;
-  for (const sensor of session.sensors || []) {
+  for (const sensor of effectiveSensors) {
     const key = `${sensor.role}:${sensor.name}`;
     if (seenSensorKeys.has(key)) continue;
     seenSensorKeys.add(key);
 
+    const sensorIndex = nextSensorIndex++;
     const bleDeviceTypeNum =
       sensor.role === 'hrm' ? 1 : sensor.role === 'power_meter' ? 2 : 7; // 1=heartRate, 2=bikePower, 7=bikeTrainer
+    const sensorSerial = ((serialNumber + sensorIndex) >>> 0) || sensorIndex;
     const sensorDeviceMesg: DeviceInfoMesg = {
-      deviceIndex: nextSensorIndex++,
+      deviceIndex: sensorIndex,
       deviceType: bleDeviceTypeNum,
-      manufacturer: 'development',
+      manufacturer: inferSensorManufacturer(sensor.name),
+      serialNumber: sensorSerial,
       sourceType: 'bluetoothLowEnergy',
       productName: sensor.name.slice(0, 24),
       ...(sensor.batteryStatus ? { batteryStatus: sensor.batteryStatus } : {}),
@@ -413,6 +462,7 @@ export function encodeFitSessionToBytes(session: FitRideSession): Uint8Array {
   encoder.onMesg(Profile.MesgNum.EVENT, startEventMesg);
 
   // 4. RECORD messages (1Hz telemetry)
+  let accumulatedPower = 0;
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
     const recTime = toFitTimestamp(r.timestampMs);
@@ -421,6 +471,7 @@ export function encodeFitSessionToBytes(session: FitRideSession): Uint8Array {
     const gradeClamped = clamp(r.gradePercent, -99.9, 99.9);
     const powerClamped = clamp(Math.round(r.powerWatts), 0, 65000);
     const cadenceClamped = clamp(Math.round(r.cadenceRpm), 0, 254);
+    accumulatedPower = (accumulatedPower + powerClamped) >>> 0;
 
     const mesg: RecordMesg = {
       timestamp: recTime,
@@ -428,6 +479,7 @@ export function encodeFitSessionToBytes(session: FitRideSession): Uint8Array {
       speed: Math.round(speedClamped * 1000) / 1000,
       enhancedSpeed: Math.round(Math.max(0, r.speedMps) * 1000) / 1000,
       power: powerClamped,
+      accumulatedPower,
       cadence: cadenceClamped,
       altitude: Math.round(altClamped * 10) / 10,
       enhancedAltitude: Math.round(altClamped * 10) / 10,
@@ -497,6 +549,7 @@ export function encodeFitSessionToBytes(session: FitRideSession): Uint8Array {
       totalElapsedTime: Math.round(lapElapsedSec * 1000) / 1000,
       totalTimerTime: slice.length,
       totalDistance: Math.round(lapStats.distanceMeters * 100) / 100,
+      totalWork: lapStats.totalWorkJoules,
       totalCalories: clamp(lapStats.totalCalories, 0, 65534),
       avgSpeed: Math.round(clamp(lapStats.avgSpeedMps, 0, 65) * 1000) / 1000,
       enhancedAvgSpeed: Math.round(Math.max(0, lapStats.avgSpeedMps) * 1000) / 1000,
@@ -797,12 +850,22 @@ export class FitRecorder {
     }
   }
 
+  public setFtpWatts(ftpWatts: number): void {
+    if (!this.session || !Number.isFinite(ftpWatts)) return;
+    this.session.ftpWatts = Math.max(0, Math.round(ftpWatts));
+  }
+
   public syncSensors(bleState: BluetoothTelemetryState): void {
     if (!this.session) return;
     if (bleState.trainerStatus === 'connected') {
+      const trainerName = bleState.trainerName || 'BLE Smart Trainer';
+      this.addOrKeepSensor({
+        role: 'power_meter',
+        name: trainerName,
+      });
       this.addOrKeepSensor({
         role: 'trainer',
-        name: bleState.trainerName || 'BLE Smart Trainer',
+        name: trainerName,
       });
     }
     if (bleState.hrStatus === 'connected') {
@@ -875,8 +938,13 @@ export class FitRecorder {
       this.session.records.length,
       Math.round(params.elapsedSimSeconds)
     );
-    this.session.endTimestampMs = Math.max(Date.now(), timestampMs + 1000);
-    this.nextSampleSimSec += 1.0;
+    this.session.endTimestampMs = Math.max(this.session.endTimestampMs, timestampMs + 1000);
+    // Avoid burst-backfilling duplicate samples when pairing mid-ride or resuming a saved ride
+    if (sampleIndex === 0 || params.elapsedSimSeconds - this.nextSampleSimSec > 1.5) {
+      this.nextSampleSimSec = Math.floor(params.elapsedSimSeconds) + 1.0;
+    } else {
+      this.nextSampleSimSec += 1.0;
+    }
     return true;
   }
 
@@ -931,7 +999,7 @@ export class FitRecorder {
     if (!this.session || this.session.records.length === 0) return null;
     const finalized: FitRideSession = {
       ...this.session,
-      endTimestampMs: endTimestampMs ?? Math.max(Date.now(), this.session.endTimestampMs),
+      endTimestampMs: endTimestampMs ?? this.session.endTimestampMs,
     };
     const bytes = encodeFitSessionToBytes(finalized);
     const filename = buildFitFilename(finalized.routeName, finalized.startTimestampMs);

@@ -9,17 +9,30 @@ import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
 import { resolveRouteBanners } from '../stageRace.ts';
 import type { CourseRoute, RouteTheme, SceneryBiomeId, SceneryPresetId } from '../types.ts';
 import {
+  getImmediateRouteClimateProfile,
+  sampleRouteClimateAt,
+  type RouteClimateInterpolated,
+  type RouteClimateProfile,
+} from '../routeClimate.ts';
+import {
   CourseSpline3D,
   createRoadFrame3D,
   type NearestRoadQueryResult,
 } from './courseSpline3d.ts';
 import type { OsmBuildingFootprint3D, OsmSceneryDataset3D } from './osmLandcover3d.ts';
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
-import type { Terrain3D } from './terrainMeshBuilder.ts';
+import {
+  createSatelliteCoverSample,
+  type SatelliteCoverSample,
+  type Terrain3D,
+} from './terrainMeshBuilder.ts';
 import {
   attachFoliageWindShader,
   buildPairedTreeGeometry,
   composeNaturalTreeMatrix,
+  computeGeographicTreelineM,
+  computeSubalpineTreelineTaper,
+  isWesternNorthAmerica,
   sampleTreeFoliageColor,
 } from './treeGeometry3d.ts';
 
@@ -33,7 +46,8 @@ export interface SceneryBuildStats3D {
 }
 
 const SEGMENT_LENGTH_M = 2000;
-const SEGMENT_CULL_RADIUS_M = 3400;
+export const BUILDING_CULL_RADIUS_M = 2600;
+export const FOREST_CULL_RADIUS_M = 3200;
 const MAX_LIVE_SEGMENTS = 10;
 const STREAM_BEHIND_SEGMENTS = 1;
 const STREAM_AHEAD_SEGMENTS = 2;
@@ -50,7 +64,7 @@ const PER_SEG_MAX_SPECTATORS = 1200;
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
-type TreeVariantId = 'pine' | 'snowPine' | 'deciduous' | 'cypress' | 'umbrella' | 'aridTree';
+type TreeVariantId = 'pine' | 'snowPine' | 'deciduous' | 'aspen' | 'cypress' | 'umbrella' | 'aridTree';
 type RuralPropKind = 'fence' | 'stoneWall' | 'post';
 
 interface BiomeScenerySpec {
@@ -167,8 +181,7 @@ const SPECTATOR_SHIRT_COLORS: readonly number[] = [
 ];
 
 function mapPresetToBiomeId(presetId: string): SceneryBiomeId {
-  if (presetId === 'alpine-foothills') return 'alpine';
-  if (presetId === 'front-range') return 'arid';
+  if (presetId === 'alpine-foothills' || presetId === 'front-range') return 'alpine';
   if (presetId === 'ardennes') return 'northern-classics';
   if (presetId in BIOME_SCENERY_SPECS) return presetId as SceneryBiomeId;
   return 'french-countryside';
@@ -653,9 +666,16 @@ interface PlacementBucket {
 interface SegmentRuntime {
   segIdx: number;
   group: THREE.Group;
-  centerX: number;
-  centerZ: number;
-  cullRadiusSq: number;
+  townGroup: THREE.Group;
+  forestGroup: THREE.Group;
+  townCenterX: number;
+  townCenterZ: number;
+  townRadius: number;
+  hasTown: boolean;
+  forestCenterX: number;
+  forestCenterZ: number;
+  forestRadius: number;
+  hasForest: boolean;
   trees: number;
   buildings: number;
   props: number;
@@ -693,9 +713,11 @@ export class SceneryInstancer3D {
   private activeBiomeId: SceneryBiomeId = 'french-countryside';
   private activeSpec: BiomeScenerySpec = BIOME_SCENERY_SPECS['french-countryside'];
   private activeSeed = 0;
-  private activeTreelineM = 2100;
+  private activeTreelineM = 2250;
+  private activeIsWesternMontane = false;
   private activeTotalDistM = 0;
   private activeSeaLevelY: number | null = null;
+  private activeClimateProfile: RouteClimateProfile | null = null;
   private maxSegIdx = -1;
   private barrierChutes: Array<{ startM: number; endM: number }> = [];
   private osmBuildingsBySeg = new Map<number, OsmBuildingFootprint3D[]>();
@@ -706,6 +728,13 @@ export class SceneryInstancer3D {
     distToCenterM: 0,
     roadY: 0,
     distAlongCourseM: 0,
+  };
+  private readonly tmpSatSample: SatelliteCoverSample = createSatelliteCoverSample();
+  private readonly tmpClimate: RouteClimateInterpolated = {
+    aridityIndex: 37,
+    meanTempC: 11,
+    precipMm: 780,
+    band: 'humid',
   };
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -763,7 +792,15 @@ export class SceneryInstancer3D {
     this.materials.push(treeFoliageMat);
     this.sharedMats.set('treeFoliage', treeFoliageMat);
 
-    for (const v of ['pine', 'snowPine', 'deciduous', 'cypress', 'umbrella', 'aridTree'] as const) {
+    for (const v of [
+      'pine',
+      'snowPine',
+      'deciduous',
+      'aspen',
+      'cypress',
+      'umbrella',
+      'aridTree',
+    ] as const) {
       const { trunkGeo, foliageGeo } = buildPairedTreeGeometry(v);
       this.geometries.push(trunkGeo, foliageGeo);
       this.sharedGeoms.set(`tree:${v}:trunk`, trunkGeo);
@@ -858,14 +895,15 @@ export class SceneryInstancer3D {
     void createBushBoulderGeometry;
   }
 
-  public buildForCourse(
+    public buildForCourse(
     spline: CourseSpline3D,
     terrain: Terrain3D,
     osmData: OsmSceneryDataset3D,
     course: CourseRoute,
     biome: RouteTheme | string | undefined,
     stylePreset: Render3DStylePreset,
-    maxAnisotropy = 4
+    maxAnisotropy = 4,
+    climateProfile?: RouteClimateProfile
   ): SceneryBuildStats3D {
     if (this.disposed) {
       return {
@@ -883,7 +921,11 @@ export class SceneryInstancer3D {
     this.maxAnisotropy = Math.max(1, maxAnisotropy);
     this.applyMaterialStylePreset();
 
-    const biomeId = resolveBiomeId(course, biome ?? course.theme);
+    let biomeId = resolveBiomeId(course, biome ?? course.theme);
+    const isWesternNA = isWesternNorthAmerica(spline.meanLat, spline.originLon);
+    if (isWesternNA && (biomeId === 'arid' || biomeId === 'desert') && spline.baseElevationM >= 1600) {
+      biomeId = 'alpine';
+    }
     const spec = BIOME_SCENERY_SPECS[biomeId] ?? BIOME_SCENERY_SPECS['french-countryside'];
     const totalDistM = spline.totalDistanceM;
 
@@ -894,9 +936,12 @@ export class SceneryInstancer3D {
     this.activeBiomeId = biomeId;
     this.activeSpec = spec;
     this.activeSeed = hashString(course.id || course.name || biomeId);
-    this.activeTreelineM = clamp(3900 - Math.abs(spline.meanLat) * 45, 850, 3400);
+    this.activeTreelineM = computeGeographicTreelineM(spline.meanLat, spline.originLon);
+    this.activeIsWesternMontane = isWesternNA && !spec.isArid && spline.baseElevationM >= 1450;
     this.activeTotalDistM = totalDistM;
     this.activeSeaLevelY = terrain.getSeaLevelSceneY();
+    this.activeClimateProfile =
+      climateProfile ?? getImmediateRouteClimateProfile(course, biome ?? course.theme);
     this.maxSegIdx = Math.max(0, Math.floor((totalDistM + 60) / SEGMENT_LENGTH_M));
 
     // Precompute Finish, Start, and Sprint/KOM barrier chutes
@@ -992,7 +1037,8 @@ export class SceneryInstancer3D {
   }
 
   /**
-   * Zero-GC distance-visibility culling + GPU spectator cheer clock + camera-windowed 2km streaming.
+   * Zero-GC per-category distance-visibility culling (buildings/town ~2.6km, trees ~3.2km,
+   * clamped dynamically to live fog range), GPU spectator cheer clock, and camera-windowed 2km streaming.
    * Builds at most 1 missing segment per frame in [camSeg - 1 .. camSeg + 2] and evicts far segments
    * beyond MAX_LIVE_SEGMENTS (10).
    */
@@ -1000,18 +1046,24 @@ export class SceneryInstancer3D {
     cameraPos: THREE.Vector3,
     raceTime: number,
     _dt: number,
-    cameraDistM?: number
+    cameraDistM?: number,
+    maxFogDistM?: number
   ): void {
     if (this.disposed) return;
     this.spectatorTimeUniform.value = Number.isFinite(raceTime) ? raceTime : 0;
 
     const camX = cameraPos.x;
     const camZ = cameraPos.z;
+    const hasFogCap = typeof maxFogDistM === 'number' && Number.isFinite(maxFogDistM);
+    const effTownDist = hasFogCap
+      ? Math.min(BUILDING_CULL_RADIUS_M, Math.max(900, maxFogDistM!))
+      : BUILDING_CULL_RADIUS_M;
+    const effForestDist = hasFogCap
+      ? Math.min(FOREST_CULL_RADIUS_M, Math.max(1100, maxFogDistM!))
+      : FOREST_CULL_RADIUS_M;
+
     for (let i = 0; i < this.segmentsList.length; i++) {
-      const seg = this.segmentsList[i];
-      const dx = seg.centerX - camX;
-      const dz = seg.centerZ - camZ;
-      seg.group.visible = dx * dx + dz * dz <= seg.cullRadiusSq;
+      this.applySegmentVisibility(this.segmentsList[i], camX, camZ, effTownDist, effForestDist);
     }
 
     if (
@@ -1039,13 +1091,38 @@ export class SceneryInstancer3D {
       if (bestMissing >= 0) {
         const built = this.buildSegment(bestMissing);
         if (built) {
-          const dx = built.centerX - camX;
-          const dz = built.centerZ - camZ;
-          built.group.visible = dx * dx + dz * dz <= built.cullRadiusSq;
+          this.applySegmentVisibility(built, camX, camZ, effTownDist, effForestDist);
         }
         this.evictFarthestSegmentIfNeeded(camSeg, winMin, winMax);
       }
     }
+  }
+
+  private applySegmentVisibility(
+    seg: SegmentRuntime,
+    camX: number,
+    camZ: number,
+    effTownDist: number,
+    effForestDist: number
+  ): void {
+    let townVis = false;
+    if (seg.hasTown) {
+      const dx = seg.townCenterX - camX;
+      const dz = seg.townCenterZ - camZ;
+      const lim = effTownDist + seg.townRadius;
+      townVis = dx * dx + dz * dz <= lim * lim;
+    }
+    seg.townGroup.visible = townVis;
+
+    let forestVis = false;
+    if (seg.hasForest) {
+      const dx = seg.forestCenterX - camX;
+      const dz = seg.forestCenterZ - camZ;
+      const lim = effForestDist + seg.forestRadius;
+      forestVis = dx * dx + dz * dz <= lim * lim;
+    }
+    seg.forestGroup.visible = forestVis;
+    seg.group.visible = townVis || forestVis;
   }
 
   public dispose(): void {
@@ -1069,15 +1146,23 @@ export class SceneryInstancer3D {
     }
   }
 
-  private clearSegments(): void {
-    for (let i = 0; i < this.segmentsList.length; i++) {
-      const seg = this.segmentsList[i];
-      for (let c = 0; c < seg.group.children.length; c++) {
-        const child = seg.group.children[c];
+  private disposeSegmentMeshes(seg: SegmentRuntime): void {
+    const groups = [seg.townGroup, seg.forestGroup, seg.group];
+    for (let g = 0; g < groups.length; g++) {
+      const children = groups[g].children;
+      for (let c = 0; c < children.length; c++) {
+        const child = children[c];
         if (child instanceof THREE.InstancedMesh) {
           child.dispose();
         }
       }
+    }
+  }
+
+  private clearSegments(): void {
+    for (let i = 0; i < this.segmentsList.length; i++) {
+      const seg = this.segmentsList[i];
+      this.disposeSegmentMeshes(seg);
       this.root.remove(seg.group);
     }
     this.liveSegments.clear();
@@ -1107,12 +1192,7 @@ export class SceneryInstancer3D {
       if (victimIdx < 0) break;
 
       const victim = this.segmentsList[victimIdx];
-      for (let c = 0; c < victim.group.children.length; c++) {
-        const child = victim.group.children[c];
-        if (child instanceof THREE.InstancedMesh) {
-          child.dispose();
-        }
-      }
+      this.disposeSegmentMeshes(victim);
       this.root.remove(victim.group);
       this.liveSegments.delete(victim.segIdx);
       this.segmentsList.splice(victimIdx, 1);
@@ -1144,6 +1224,7 @@ export class SceneryInstancer3D {
     const biomeId = this.activeBiomeId;
     const seed = this.activeSeed;
     const treelineM = this.activeTreelineM;
+    const isWesternMontane = this.activeIsWesternMontane;
     const totalDistM = this.activeTotalDistM;
 
     const segStartM = segIdx === 0 ? -60 : segIdx * SEGMENT_LENGTH_M;
@@ -1154,10 +1235,15 @@ export class SceneryInstancer3D {
     const buildingOccupancy = new Set<number>();
     const treeDedupeGrid = new Set<number>();
 
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
+    let townMinX = Infinity;
+    let townMaxX = -Infinity;
+    let townMinZ = Infinity;
+    let townMaxZ = -Infinity;
+
+    let forestMinX = Infinity;
+    let forestMaxX = -Infinity;
+    let forestMinZ = Infinity;
+    let forestMaxZ = -Infinity;
 
     let buildingCount = 0;
     let treeCount = 0;
@@ -1173,10 +1259,17 @@ export class SceneryInstancer3D {
     const whiteColor = this.whiteColor;
 
     const pushLocal = (slotKey: string, x: number, z: number) => {
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (z < minZ) minZ = z;
-      if (z > maxZ) maxZ = z;
+      if (slotKey.startsWith('tree:')) {
+        if (x < forestMinX) forestMinX = x;
+        if (x > forestMaxX) forestMaxX = x;
+        if (z < forestMinZ) forestMinZ = z;
+        if (z > forestMaxZ) forestMaxZ = z;
+      } else {
+        if (x < townMinX) townMinX = x;
+        if (x > townMaxX) townMaxX = x;
+        if (z < townMinZ) townMinZ = z;
+        if (z > townMaxZ) townMaxZ = z;
+      }
       let bucket = buckets.get(slotKey);
       if (!bucket) {
         bucket = { matrices: [], colors: [] };
@@ -1296,10 +1389,14 @@ export class SceneryInstancer3D {
       if (!Number.isFinite(groundY) || this.isWaterAt(tx, tz, groundY)) return null;
 
       const absElevM = spline.baseElevationM + groundY;
-      if (absElevM > treelineM) return null;
+      const taper = computeSubalpineTreelineTaper(absElevM, treelineM);
+      if (taper.densityScale <= 0.01) return null;
+      if (taper.densityScale < 0.999 && seededRand(seed, salt * 37 + 11) > taper.densityScale) {
+        return null;
+      }
 
       const slopeDeg = estimateTerrainSlopeDeg(tx, tz, terrain);
-      if (slopeDeg > 34) return null;
+      if (slopeDeg > 36) return null;
 
       treeDedupeGrid.add(cellKey);
 
@@ -1308,19 +1405,51 @@ export class SceneryInstancer3D {
         variant = forcedVariant;
       } else {
         const variantRoll = seededRand(seed, salt * 19 + 1);
-        variant = spec.trees[0];
-        if (spec.hasSnowPines && spec.trees[2] && absElevM > treelineM - 480 && variantRoll < 0.65) {
-          variant = spec.trees[2];
-        } else if (variantRoll > 0.56) {
-          variant = spec.trees[1];
+        if (isWesternMontane && absElevM >= 1550 && absElevM <= treelineM - 80) {
+          // Western North American montane mix (~72% conifer, ~28% quaking aspen clusters)
+          if (variantRoll < 0.72) {
+            variant =
+              spec.hasSnowPines && spec.trees[2] && absElevM > treelineM - 520 && variantRoll < 0.42
+                ? spec.trees[2]
+                : 'pine';
+          } else {
+            variant = 'aspen';
+          }
+        } else {
+          variant = spec.trees[0];
+          if (
+            spec.hasSnowPines &&
+            spec.trees[2] &&
+            absElevM > treelineM - 480 &&
+            variantRoll < 0.65
+          ) {
+            variant = spec.trees[2];
+          } else if (variantRoll > 0.56) {
+            variant = spec.trees[1];
+          }
         }
       }
 
-      composeNaturalTreeMatrix(tx, groundY, tz, seed, salt, tmpMat, ageMultiplier);
+      composeNaturalTreeMatrix(
+        tx,
+        groundY,
+        tz,
+        seed,
+        salt,
+        tmpMat,
+        ageMultiplier * taper.heightScale
+      );
       tmpColor.copy(whiteColor);
       pushLocal(`tree:${variant}:trunk`, tx, tz);
 
-      sampleTreeFoliageColor(biomeId, seed, salt, tmpColor);
+      sampleTreeFoliageColor(
+        biomeId,
+        seed,
+        salt,
+        tmpColor,
+        variant === 'aspen',
+        isWesternMontane
+      );
       pushLocal(`tree:${variant}:foliage`, tx, tz);
 
       treeCount++;
@@ -1587,6 +1716,16 @@ export class SceneryInstancer3D {
       (isLastSeg ? d <= segEndM : d < segEndM) && treeCount < PER_SEG_MAX_TREES;
       d += closeForestStepM
     ) {
+      let localAridityI = spec.isArid ? 9.5 : 32;
+      if (this.activeClimateProfile) {
+        sampleRouteClimateAt(
+          this.activeClimateProfile,
+          clamp(d / Math.max(1, totalDistM), 0, 1),
+          this.tmpClimate
+        );
+        localAridityI = this.tmpClimate.aridityIndex;
+      }
+      const aridityTreeScale = clamp((localAridityI - 6) / 22, 0.04, 1.0);
       const stepIdx = Math.round(d / closeForestStepM) + 10000;
       for (let sIdx = 0; sIdx < 2; sIdx++) {
         const side = sIdx === 0 ? -1 : 1;
@@ -1604,9 +1743,24 @@ export class SceneryInstancer3D {
 
           if (inForest) {
             tryPlaceTree(wx, wz, salt);
-          } else if (k === 0 && Math.abs(latM) <= 25.0) {
-            const hedgeChance = spec.isArid ? 0.14 : 0.30;
-            if (seededRand(seed, salt * 7 + 4) < hedgeChance) {
+          } else if (!inTown) {
+            const hasSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
+            if (hasSat && this.tmpSatSample.cover === 'bare' && localAridityI < 20) {
+              continue;
+            }
+            const baseChance = spec.isArid
+              ? k === 0
+                ? 0.14
+                : 0.04
+              : biomeId === 'alpine' || biomeId === 'nordic' || isWesternMontane
+                ? 0.68
+                : k === 0
+                  ? 0.42
+                  : 0.24;
+            const satForestBoost =
+              hasSat && this.tmpSatSample.cover === 'forest' ? 1.35 : 1.0;
+            const naturalChance = baseChance * aridityTreeScale * satForestBoost;
+            if (seededRand(seed, salt * 7 + 4) < naturalChance) {
               tryPlaceTree(wx, wz, salt);
             }
           }
@@ -1621,6 +1775,16 @@ export class SceneryInstancer3D {
       (isLastSeg ? d <= totalDistM : d < segEndM && d <= totalDistM) && treeCount < PER_SEG_MAX_TREES;
       d += deepForestStepM
     ) {
+      let localAridityI = spec.isArid ? 9.5 : 32;
+      if (this.activeClimateProfile) {
+        sampleRouteClimateAt(
+          this.activeClimateProfile,
+          clamp(d / Math.max(1, totalDistM), 0, 1),
+          this.tmpClimate
+        );
+        localAridityI = this.tmpClimate.aridityIndex;
+      }
+      const aridityTreeScale = clamp((localAridityI - 6) / 22, 0.03, 1.0);
       const stepIdx = Math.round(d / deepForestStepM) + 50000;
       for (let sIdx = 0; sIdx < 2; sIdx++) {
         const side = sIdx === 0 ? -1 : 1;
@@ -1630,24 +1794,46 @@ export class SceneryInstancer3D {
           const jitterD = d + (seededRand(seed, salt * 11 + 1) - 0.5) * deepForestStepM;
           const latM = side * (latBase + (seededRand(seed, salt * 11 + 2) - 0.5) * 40);
           spline.sampleRoadFrame(jitterD, latM, frame);
-          if (osmData.isForestAt(frame.position.x, frame.position.z)) {
-            tryPlaceTree(frame.position.x, frame.position.z, salt);
+          const wx = frame.position.x;
+          const wz = frame.position.z;
+          const inForest = osmData.isForestAt(wx, wz);
+          const inTown = osmData.isTownAt(wx, wz);
+          const hasSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
+          const isBareDry = hasSat && this.tmpSatSample.cover === 'bare' && localAridityI < 20;
+          const deepNaturalProb =
+            (biomeId === 'alpine' || biomeId === 'nordic' || isWesternMontane ? 0.58 : 0.28) *
+            aridityTreeScale *
+            (hasSat && this.tmpSatSample.cover === 'forest' ? 1.3 : 1.0);
+          if (
+            inForest ||
+            (!inTown &&
+              !spec.isArid &&
+              !isBareDry &&
+              localAridityI >= 10 &&
+              seededRand(seed, salt * 11 + 5) < deepNaturalProb)
+          ) {
+            tryPlaceTree(wx, wz, salt);
           }
         }
       }
-    }
-
-    // Fallback segment center when empty (still valid frustum-culled SegmentRuntime)
-    if (!Number.isFinite(minX)) {
-      spline.sampleRoadFrame(clamp((segStartM + segEndM) * 0.5, 0, totalDistM), 0, frame);
-      minX = maxX = frame.position.x;
-      minZ = maxZ = frame.position.z;
     }
 
     const group = new THREE.Group();
     group.name = `scenery-seg-${segIdx}`;
     group.matrixAutoUpdate = false;
     group.updateMatrix();
+
+    const townGroup = new THREE.Group();
+    townGroup.name = `scenery-seg-${segIdx}-town`;
+    townGroup.matrixAutoUpdate = false;
+    townGroup.updateMatrix();
+    group.add(townGroup);
+
+    const forestGroup = new THREE.Group();
+    forestGroup.name = `scenery-seg-${segIdx}-forest`;
+    forestGroup.matrixAutoUpdate = false;
+    forestGroup.updateMatrix();
+    group.add(forestGroup);
 
     const materialForSlot = (slotKey: string): THREE.Material => {
       if (slotKey.endsWith(':trunk')) return this.sharedMats.get('treeTrunk')!;
@@ -1693,20 +1879,39 @@ export class SceneryInstancer3D {
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
-      group.add(mesh);
+      if (slotKey.startsWith('tree:')) {
+        forestGroup.add(mesh);
+      } else {
+        townGroup.add(mesh);
+      }
     });
 
-    const cx = (minX + maxX) * 0.5;
-    const cz = (minZ + maxZ) * 0.5;
-    const halfDiag = Math.hypot((maxX - minX) * 0.5, (maxZ - minZ) * 0.5);
-    const effRadius = SEGMENT_CULL_RADIUS_M + halfDiag;
+    const hasTown = Number.isFinite(townMinX);
+    const hasForest = Number.isFinite(forestMinX);
+    const townCenterX = hasTown ? (townMinX + townMaxX) * 0.5 : 0;
+    const townCenterZ = hasTown ? (townMinZ + townMaxZ) * 0.5 : 0;
+    const townRadius = hasTown
+      ? Math.hypot((townMaxX - townMinX) * 0.5, (townMaxZ - townMinZ) * 0.5)
+      : 0;
+    const forestCenterX = hasForest ? (forestMinX + forestMaxX) * 0.5 : 0;
+    const forestCenterZ = hasForest ? (forestMinZ + forestMaxZ) * 0.5 : 0;
+    const forestRadius = hasForest
+      ? Math.hypot((forestMaxX - forestMinX) * 0.5, (forestMaxZ - forestMinZ) * 0.5)
+      : 0;
 
     const runtime: SegmentRuntime = {
       segIdx,
       group,
-      centerX: cx,
-      centerZ: cz,
-      cullRadiusSq: effRadius * effRadius,
+      townGroup,
+      forestGroup,
+      townCenterX,
+      townCenterZ,
+      townRadius,
+      hasTown,
+      forestCenterX,
+      forestCenterZ,
+      forestRadius,
+      hasForest,
       trees: treeCount,
       buildings: buildingCount,
       props: propCount,

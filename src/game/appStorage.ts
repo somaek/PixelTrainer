@@ -161,7 +161,11 @@ export function formatStorageBytes(bytes: number): string {
 }
 
 export function isHeavyStorageKey(key: string): boolean {
-  return HEAVY_KEY_SET.has(key);
+  return (
+    HEAVY_KEY_SET.has(key) ||
+    key.startsWith('cp_climate_v1_') ||
+    key.startsWith('velopixel_3d_dem_cache_')
+  );
 }
 
 function getBrowserLocalStorage(): StorageLike | null {

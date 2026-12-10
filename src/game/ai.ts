@@ -78,6 +78,102 @@ import {
   getGroupRidePullMultiplier,
 } from './groupRide.ts';
 
+export interface AiPowerRampParams {
+  currentPowerWatts: number;
+  targetPowerWatts: number;
+  dtSeconds: number;
+  criticalPowerWatts: number;
+  maxSprintPowerWatts?: number;
+  targetRole?: TacticalRole;
+  posture?: AeroPosture;
+  isSprinting?: boolean;
+  isBonked?: boolean;
+}
+
+/**
+ * Steps an AI cyclist's applied wattage toward `targetPowerWatts` using realistic
+ * human neuromuscular & metabolic ramp physiology:
+ * - Steady pacing / drafting adjustments: smooth ~2–3s ramp (prevents robotic instant lurches)
+ * - Attacks / bridges / lead-outs: crisp ~1.2–1.6s neuromuscular surge
+ * - Full sprints / standing accelerations: explosive ~1.0–1.4s launch
+ * - Easing off / coasting / bonking: natural cadence roll-off & freewheel disengagement
+ */
+export function stepAiPowerRamp(params: AiPowerRampParams): number {
+  const current = Math.max(0, Number.isFinite(params.currentPowerWatts) ? params.currentPowerWatts : 0);
+  const target = Math.max(0, Number.isFinite(params.targetPowerWatts) ? params.targetPowerWatts : 0);
+  const dt = Math.max(0, Number.isFinite(params.dtSeconds) ? params.dtSeconds : 0);
+  if (dt <= 0) return current;
+
+  const diff = target - current;
+  if (Math.abs(diff) < 0.25) {
+    return target;
+  }
+
+  const cp = Math.max(150, Number.isFinite(params.criticalPowerWatts) ? params.criticalPowerWatts : 320);
+  const maxSprint = Math.max(
+    cp * 1.8,
+    Number.isFinite(params.maxSprintPowerWatts ?? NaN) ? (params.maxSprintPowerWatts as number) : cp * 2.5
+  );
+
+  let tauSec: number;
+  let maxRateWps: number;
+
+  if (diff > 0) {
+    // Ramping power UP
+    const isSprintSurge =
+      params.isSprinting === true ||
+      params.posture === 'standing' ||
+      target >= maxSprint * 0.72 ||
+      target >= cp * 1.75;
+    const isAttackSurge =
+      !isSprintSurge &&
+      (params.targetRole === 'attack' ||
+        params.targetRole === 'bridge' ||
+        params.targetRole === 'follow-attack' ||
+        target >= cp * 1.25);
+
+    if (isSprintSurge) {
+      // Explosive standing sprint / banner launch: ~1.0–1.4s neuromuscular ramp
+      tauSec = 0.38;
+      maxRateWps = Math.max(780, maxSprint * 0.85);
+    } else if (isAttackSurge) {
+      // Attack, counter-attack, bridge, or sharp lead-out acceleration: ~1.2–1.6s ramp
+      tauSec = 0.48;
+      maxRateWps = Math.max(520, cp * 1.65);
+    } else {
+      // Steady peloton pacing, draft closing, rotating onto front: ~2.0–3.0s smooth ramp
+      tauSec = 0.90;
+      maxRateWps = Math.max(175, cp * 0.62);
+    }
+  } else {
+    // Ramping power DOWN
+    const isCoasting = target <= 25 || params.posture === 'super-tuck';
+    if (isCoasting) {
+      // Stopping pedaling / tucking into descent freewheel: quick ~0.8–1.2s decay
+      tauSec = 0.35;
+      maxRateWps = Math.max(550, cp * 1.65);
+    } else if (params.isBonked) {
+      // Bonk / acute glycogen depletion fade
+      tauSec = 0.45;
+      maxRateWps = Math.max(450, cp * 1.35);
+    } else {
+      // Normal easing off into draft or rotating off the front: ~1.8–2.5s smooth roll-off
+      tauSec = 0.72;
+      maxRateWps = Math.max(240, cp * 0.82);
+    }
+  }
+
+  const expFactor = 1 - Math.exp(-dt / tauSec);
+  const rawStep = diff * expFactor;
+  const maxStep = maxRateWps * dt;
+  const clampedStep =
+    diff > 0 ? Math.min(rawStep, maxStep, diff) : Math.max(rawStep, -maxStep, diff);
+
+  const next = Math.max(0, current + clampedStep);
+  if (target === 0 && next < 2.0) return 0;
+  return Math.abs(target - next) < 0.25 ? target : next;
+}
+
 export function createInitialRiders(playerRiderId?: string): RiderState[] {
   return createPeloton(playerRiderId || "pro-tadej-pogacar");
 }

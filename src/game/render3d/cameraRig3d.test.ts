@@ -327,3 +327,56 @@ test('Gradient horizon glides smoothly over ~1 second when cresting from climb t
     `after ~1s on -12% descent, horizon should have glided down smoothly (pitch=${settledDescentPitch.toFixed(3)})`
   );
 });
+
+test('Chase camera centers horizontally on the selected rider across lane changes with smooth cinematic glide', () => {
+  const spline = new CourseSpline3D(makeConstantGradeCourse(0));
+  const rig = new CameraRig3D();
+  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 16000);
+  rig.setMode('chase');
+
+  const frame = createRoadFrame3D();
+  const distM = 700;
+
+  // Initialize on left passing lane (-2.2m) -> initial snap places rider dead-center horizontally
+  rig.update(camera, { ...makeParams(spline, distM), riderLaneM: -2.2 });
+  spline.sampleRoadFrame(distM, -2.2, frame);
+  const leftRiderPos = new THREE.Vector3(frame.position.x, frame.position.y + 0.12 + 1.15, frame.position.z);
+  camera.updateMatrixWorld(true);
+  camera.updateProjectionMatrix();
+  const leftNdc = leftRiderPos.clone().project(camera);
+  assert.ok(
+    Math.abs(leftNdc.x) < 0.04,
+    `Chase camera must horizontally center rider on left lane (ndc.x=${leftNdc.x.toFixed(4)})`
+  );
+  const leftHorizon = measureCameraFraming(camera, leftRiderPos, 0);
+  assert.ok(
+    Math.abs(leftHorizon.worldHorizonNdcY) < 0.02,
+    `0% grade horizon stays centered while tracking off-center rider (y=${leftHorizon.worldHorizonNdcY.toFixed(3)})`
+  );
+
+  // Shift rider across road to right edge (+2.4m): first frame should glide smoothly (not snap instantaneously)
+  const camBeforeShift = camera.position.clone();
+  rig.update(camera, { ...makeParams(spline, distM + 0.2), riderLaneM: 2.4 });
+  const oneFrameLateralStep = camera.position.distanceTo(camBeforeShift);
+  assert.ok(
+    oneFrameLateralStep < 0.65,
+    `Chase lateral glide should be smooth rather than instant snap (1-frame step=${oneFrameLateralStep.toFixed(3)}m)`
+  );
+
+  // After ~1.8s of smooth gliding, camera locks cleanly behind the rider on the +2.4m lane
+  let d = distM + 0.2;
+  for (let f = 0; f < 110; f++) {
+    d += 0.2;
+    rig.update(camera, { ...makeParams(spline, d), riderLaneM: 2.4 });
+  }
+  spline.sampleRoadFrame(d, 2.4, frame);
+  const rightRiderPos = new THREE.Vector3(frame.position.x, frame.position.y + 0.12 + 1.15, frame.position.z);
+  camera.updateMatrixWorld(true);
+  camera.updateProjectionMatrix();
+  const rightNdc = rightRiderPos.clone().project(camera);
+  assert.ok(
+    Math.abs(rightNdc.x) < 0.04,
+    `Chase camera must settle centered on rider at +2.4m lane (ndc.x=${rightNdc.x.toFixed(4)})`
+  );
+});
+

@@ -105,6 +105,7 @@ export interface PackRiderSpatialState {
   speedMps: number;
   grade: number;
   teamKey: string;
+  isTeamLeader: boolean;
   followTargetId: string | null;
 
   isGroupRide: boolean;
@@ -380,6 +381,10 @@ export class PackPositioning3D {
       st.wheelLockLeaderId = rider.wheelLockLeaderId ?? null;
       st.hasBrokenOut = (rider.wheelLockBreakoutTimer ?? 0) > 0;
       st.teamKey = rider.team || '';
+      st.isTeamLeader =
+        rider.teamRole === 'leader' ||
+        rider.teamRole === 'secondary-leader' ||
+        rider.teamRole === 'third-leader';
       st.followTargetId = rider.followTargetId || null;
       st.isGroupRide = rider.raceMode === 'group-ride';
       st.groupPosition =
@@ -1449,6 +1454,29 @@ export class PackPositioning3D {
             ) {
               bonus += 0.055;
             }
+            // Soft teammate wheel preference: naturally aligns sprint lead-outs & team trains
+            // while remaining gated on genuine draft (frontalWake >= 0.14) so draft always wins.
+            if (!st.isGroupRide && st.teamKey !== '' && frontalWake >= 0.14) {
+              const candTopWakeSt =
+                candTopWakeIdx >= 0 ? this.activeStates[candTopWakeIdx] : null;
+              const teammateWheelSt =
+                candLeadSt && candLeadSt.teamKey === st.teamKey
+                  ? candLeadSt
+                  : candTopWakeSt && candTopWakeSt.teamKey === st.teamKey
+                  ? candTopWakeSt
+                  : null;
+              if (
+                teammateWheelSt &&
+                !teammateWheelSt.effectiveRotatingOff &&
+                teammateWheelSt.speedMps >= st.speedMps - 0.85
+              ) {
+                const isLeadOutWork =
+                  teammateWheelSt.isPulling ||
+                  teammateWheelSt.isAttacking ||
+                  teammateWheelSt.isSprinting;
+                bonus += isLeadOutWork ? (st.isTeamLeader ? 0.095 : 0.08) : 0.055;
+              }
+            }
 
             let envPenalty = 0;
             if (!(archCode === ARCHETYPE_CODE_PACELINE && isWorkAhead)) {
@@ -2201,6 +2229,7 @@ export class PackPositioning3D {
         speedMps: 0,
         grade: 0,
         teamKey: '',
+        isTeamLeader: false,
         followTargetId: null,
 
         isGroupRide: false,

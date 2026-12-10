@@ -1130,5 +1130,160 @@ test('Followers immediately release wheel lock and do not steer into the drop-ba
   );
 });
 
+test('Soft teammate wheel preference selects an equal-draft teammate wheel while real draft always wins over distant teammates', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-teammate-test',
+    name: 'Straight Teammate Test',
+    description: 'Flat straight course for symmetric wheel preference test',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Flat Straight',
+        startKm: 0,
+        endKm: 10,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const dt = 1 / 30;
+
+  // Scenario A: Real 16-rider peloton on straight road — rival on left (-0.9m) and teammate on right (+0.9m)
+  // are symmetrically placed directly ahead of our team leader in the peloton belly.
+  const solverEqual = new PackPositioning3D();
+  const ridersEqual: RiderState[] = [];
+  // Front 4 riders ahead of our target row so the pack is a full peloton
+  for (let i = 0; i < 4; i++) {
+    ridersEqual.push(
+      makeTestRider({
+        id: `front-pel-${i}`,
+        team: `Team Front ${i}`,
+        distance: 3206.8 - Math.floor(i / 2) * 2.2,
+        speed: 13.0,
+        power: 350,
+        pacelinePhase: i < 2 ? 'pulling' : 'following',
+        targetRole: i < 2 ? 'pull' : 'draft',
+        laneOffset: i % 2 === 0 ? -0.35 : 0.35,
+      })
+    );
+  }
+  const rivalLeft = makeTestRider({
+    id: 'rival-left',
+    team: 'Team Rival',
+    distance: 3202.3,
+    speed: 13.0,
+    power: 330,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    laneOffset: -0.35,
+  });
+  const teammateRight = makeTestRider({
+    id: 'teammate-right',
+    team: 'Team Blue',
+    distance: 3202.3,
+    speed: 13.0,
+    power: 330,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    laneOffset: 0.35,
+  });
+  const follower = makeTestRider({
+    id: 'team-follower',
+    team: 'Team Blue',
+    teamRole: 'leader',
+    distance: 3200.0,
+    speed: 13.0,
+    power: 230,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0,
+  });
+  ridersEqual.push(rivalLeft, teammateRight, follower);
+  // Trailing 9 riders behind so packSize === 16 (peloton archetype)
+  for (let i = 0; i < 9; i++) {
+    ridersEqual.push(
+      makeTestRider({
+        id: `tail-pel-${i}`,
+        team: `Team Tail ${i}`,
+        distance: 3197.4 - Math.floor(i / 3) * 2.2,
+        speed: 13.0,
+        power: 220,
+        pacelinePhase: 'following',
+        targetRole: 'draft',
+        laneOffset: ((i % 3) - 1) * 0.45,
+      })
+    );
+  }
+
+  for (let f = 0; f < 110; f++) {
+    for (let i = 0; i < ridersEqual.length; i++) {
+      ridersEqual[i].distance += 13.0 * dt;
+    }
+    solverEqual.update(ridersEqual, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const stEqual = solverEqual.getRiderSpatialState('team-follower')!;
+  assert.equal(
+    stEqual.draftLeaderId,
+    'teammate-right',
+    `Follower should softly prefer equal-draft teammate wheel (got ${stEqual.draftLeaderId})`
+  );
+
+  // Scenario B: Draft is draft — rival directly ahead (+2.2m) in strong wake, teammate far ahead (+10m) out of wake
+  const solverDraftWins = new PackPositioning3D();
+  const farTeammate = makeTestRider({
+    id: 'far-teammate',
+    team: 'Team Blue',
+    distance: 3210.0,
+    speed: 13.0,
+    power: 360,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    laneOffset: 0.75,
+  });
+  const closeRival = makeTestRider({
+    id: 'close-rival',
+    team: 'Team Rival',
+    distance: 3202.2,
+    speed: 13.0,
+    power: 350,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    laneOffset: -0.45,
+  });
+  const pragmaticFollower = makeTestRider({
+    id: 'pragmatic-follower',
+    team: 'Team Blue',
+    distance: 3200.0,
+    speed: 13.0,
+    power: 230,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0,
+  });
+
+  const ridersDraft = [farTeammate, closeRival, pragmaticFollower];
+  for (let f = 0; f < 100; f++) {
+    farTeammate.distance += 13.0 * dt;
+    closeRival.distance = farTeammate.distance - 7.8;
+    pragmaticFollower.distance = closeRival.distance - 2.2;
+    solverDraftWins.update(ridersDraft, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const stPragmatic = solverDraftWins.getRiderSpatialState('pragmatic-follower')!;
+  assert.equal(
+    stPragmatic.draftLeaderId,
+    'close-rival',
+    `Real draft must always beat a distant teammate (got ${stPragmatic.draftLeaderId})`
+  );
+});
+
 
 

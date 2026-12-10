@@ -287,6 +287,7 @@ export function createInstancedJerseyBackMaterial(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
     side: THREE.FrontSide,
+    fog: true,
   });
 
   mat.customProgramCacheKey = () => 'jersey-back-atlas-lambert-v1';

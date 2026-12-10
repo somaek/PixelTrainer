@@ -44,10 +44,33 @@ import {
   ULTRA_FAR_MAX_DIM,
   ULTRA_FAR_PAD_M,
 } from './demGridSampler3d.ts';
+import type { AtmosphericHazeUniforms3D } from './skySystem3d.ts';
 import {
-  attachAtmosphericHazeToMaterial,
-  type AtmosphericHazeUniforms3D,
-} from './skySystem3d.ts';
+  computeGeographicTreelineM,
+  isWesternNorthAmerica,
+} from './treeGeometry3d.ts';
+import {
+  classifySatelliteRgbGroundCover,
+  type SatelliteGroundCoverKind,
+} from '../routeClimate.ts';
+
+export type { SatelliteGroundCoverKind };
+
+export interface SatelliteCoverSample {
+  r: number;
+  g: number;
+  b: number;
+  cover: SatelliteGroundCoverKind;
+}
+
+export function createSatelliteCoverSample(): SatelliteCoverSample {
+  return {
+    r: 0,
+    g: 0,
+    b: 0,
+    cover: 'unknown',
+  };
+}
 
 export type TerrainCoverKind =
   | 'forest'
@@ -184,12 +207,163 @@ function getSharedMicroGrainCanvas(): HTMLCanvasElement | null {
   return canvas;
 }
 
+const TIER1_DETAIL_TEX_SIZE = 256;
+
+function periodicValueNoise2D(
+  u: number,
+  v: number,
+  periodX: number,
+  periodY: number,
+  seed: number
+): number {
+  const x = u * periodX;
+  const y = v * periodY;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+
+  const x0 = ((ix % periodX) + periodX) % periodX;
+  const x1 = (x0 + 1) % periodX;
+  const y0 = ((iy % periodY) + periodY) % periodY;
+  const y1 = (y0 + 1) % periodY;
+
+  const n00 = hash2D(x0, y0, seed);
+  const n10 = hash2D(x1, y0, seed);
+  const n01 = hash2D(x0, y1, seed);
+  const n11 = hash2D(x1, y1, seed);
+
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+/**
+ * Pre-bakes a tileable 256x256 procedural meadow/grass/pine-duff detail texture
+ * once at startup (zero network calls).
+ */
+function buildGroundDetailTexture(): THREE.DataTexture {
+  const size = TIER1_DETAIL_TEX_SIZE;
+  const data = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const macroMottle = periodicValueNoise2D(u, v, 6, 6, 3101) - 0.5;
+      const clumpNoise = periodicValueNoise2D(u, v, 18, 18, 3217) - 0.5;
+      const duffGrain = periodicValueNoise2D(u, v, 48, 48, 3343) - 0.5;
+      const fineBlade = hash2D(x, y, 3499) - 0.5;
+
+      // Warm earthy meadow / pine-needle duff micro-patches centered around sRGB ~(104, 120, 76)
+      const dryDuffT = smoothstep01((macroMottle + 0.18) * 1.6);
+      const baseR = 92 + dryDuffT * 26;
+      const baseG = 118 - dryDuffT * 8;
+      const baseB = 72 + dryDuffT * 10;
+
+      const delta = macroMottle * 24 + clumpNoise * 22 + duffGrain * 18 + fineBlade * 16;
+      const idx = (y * size + x) * 4;
+      data[idx] = clamp(Math.round(baseR + delta * 1.05), 24, 235);
+      data[idx + 1] = clamp(Math.round(baseG + delta * 1.12), 28, 240);
+      data[idx + 2] = clamp(Math.round(baseB + delta * 0.85), 18, 215);
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Pre-bakes a tileable 256x256 procedural cut-bank rock, stratified soil, and scree
+ * detail texture once at startup (zero network calls).
+ */
+function buildRockBankDetailTexture(): THREE.DataTexture {
+  const size = TIER1_DETAIL_TEX_SIZE;
+  const data = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      // Stratified horizontal/diagonal rock ledges + scree pockets + mineral grit
+      const strataWarp = (periodicValueNoise2D(u, v, 5, 5, 4111) - 0.5) * 0.08;
+      const strataBand =
+        periodicValueNoise2D(u, (v + strataWarp + 1) % 1, 8, 28, 4219) - 0.5;
+      const screePocket = periodicValueNoise2D(u, v, 20, 20, 4337) - 0.5;
+      const gritNoise = periodicValueNoise2D(u, v, 56, 56, 4451) - 0.5;
+      const pebbleSpeck = hash2D(x, y, 4591) - 0.5;
+
+      // Stratified tan/grey cut-bank soil & granite scree centered around ~(136, 124, 104)
+      const slateMix = smoothstep01((screePocket + 0.12) * 1.8);
+      const baseR = 142 - slateMix * 18;
+      const baseG = 128 - slateMix * 12;
+      const baseB = 104 - slateMix * 4;
+
+      const delta =
+        strataBand * 34 + screePocket * 22 + gritNoise * 18 + pebbleSpeck * 18;
+      const idx = (y * size + x) * 4;
+      data[idx] = clamp(Math.round(baseR + delta), 32, 240);
+      data[idx + 1] = clamp(Math.round(baseG + delta * 0.96), 30, 235);
+      data[idx + 2] = clamp(Math.round(baseB + delta * 0.88), 26, 225);
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export type TerrainColorMode3D = 'blended' | 'satellite' | 'vertex';
+
+export const BLENDED_ROAD_VERTEX_INNER_M = 500.0;
+export const BLENDED_ROAD_SATELLITE_OUTER_M = 1000.0;
+
+/**
+ * Computes the satellite texture blend weight in [0..1] at a given perpendicular
+ * distance (`distToRoadM`) from the road centerline for the active `TerrainColorMode3D`:
+ * - `'vertex'`: always `0` (100% biome vertex color)
+ * - `'satellite'`: always `1` (100% satellite imagery)
+ * - `'blended'` (default): `0` inside `<= 500m`, smooth Hermite blend across `500m..1000m`, `1` at `>= 1000m`.
+ */
+export function computeBlendedSatelliteWeight(
+  distToRoadM: number,
+  mode: TerrainColorMode3D
+): number {
+  if (mode === 'vertex') return 0;
+  if (mode === 'satellite') return 1;
+  if (!Number.isFinite(distToRoadM) || distToRoadM >= BLENDED_ROAD_SATELLITE_OUTER_M) return 1;
+  if (distToRoadM <= BLENDED_ROAD_VERTEX_INNER_M) return 0;
+  return smoothstep01(
+    (distToRoadM - BLENDED_ROAD_VERTEX_INNER_M) /
+      (BLENDED_ROAD_SATELLITE_OUTER_M - BLENDED_ROAD_VERTEX_INNER_M)
+  );
+}
+
 export interface Terrain3DBuildOptions {
+  terrainColorMode?: TerrainColorMode3D;
   satelliteOverlayEnabled?: boolean;
   maxAnisotropy?: number;
   initialCameraPos?: THREE.Vector3 | null;
   getCameraPos?: () => THREE.Vector3 | null;
   onTextureUpdated?: () => void;
+  onOverviewPixelsReady?: () => void;
   demDatasetOverride?: DemTerrainDataset;
   hazeUniforms?: AtmosphericHazeUniforms3D | null;
 }
@@ -326,11 +500,25 @@ const BIOME_TERRAIN_PALETTES: Record<SceneryBiomeId, BiomeTerrainPalette> = {
   },
 };
 
-function resolveBiomeId(theme?: RouteTheme | string | null): SceneryBiomeId {
+function resolveBiomeId(
+  theme?: RouteTheme | string | null,
+  lat?: number,
+  lon?: number,
+  baseElevM?: number
+): SceneryBiomeId {
   const preset = normalizeSceneryPresetId(theme);
   if (preset === 'alpine-foothills') return 'alpine';
-  if (preset === 'front-range') return 'arid';
+  if (preset === 'front-range') return 'alpine';
   if (preset === 'ardennes') return 'northern-classics';
+  if (
+    (preset === 'arid' || preset === 'desert') &&
+    typeof lat === 'number' &&
+    typeof lon === 'number' &&
+    isWesternNorthAmerica(lat, lon) &&
+    (baseElevM ?? 0) >= 1650
+  ) {
+    return 'alpine';
+  }
   return preset;
 }
 
@@ -833,12 +1021,15 @@ interface NearChunkRuntime {
   satState: SatelliteBakeState;
   lastUsedTick: number;
   hasRoadNearby: boolean;
+  maxRoadDistM: number;
   /** Final carved scene Y heights (NEAR_GRID_DIM * NEAR_GRID_DIM) for O(1) queries */
   heightsY: Float32Array;
   /** Surface slope in degrees (NEAR_GRID_DIM * NEAR_GRID_DIM) for cliff rock blending */
   slopesDeg: Float32Array;
   /** Cover IDs (NEAR_GRID_DIM * NEAR_GRID_DIM) for O(1) queries */
   covers: Uint8Array;
+  /** Optional DEM-stage low-zoom satellite RGB samples (NEAR_GRID_DIM * NEAR_GRID_DIM * 3) */
+  rgb: Uint8Array | null;
 }
 
 interface FarChunkRuntime {
@@ -852,6 +1043,8 @@ interface FarChunkRuntime {
   material: THREE.MeshLambertMaterial;
   satTexture: THREE.CanvasTexture | null;
   satCanvas: HTMLCanvasElement | null;
+  satPixels: Uint8ClampedArray | null;
+  satPixelsDim: number;
   satState: SatelliteBakeState;
   lastUsedTick: number;
   heightsY: Float32Array;
@@ -950,7 +1143,9 @@ export class Terrain3D {
 
   private stylePreset: Render3DStylePreset = 'gamecube';
   private maxAnisotropy = 4;
+  private terrainColorMode: TerrainColorMode3D = 'blended';
   private satelliteOverlayEnabled = true;
+  private readonly terrainColorModeUniform = { value: 0 };
   private hazeUniforms: AtmosphericHazeUniforms3D | null = null;
   private disposed = false;
 
@@ -975,19 +1170,38 @@ export class Terrain3D {
   private lastCameraZ = 0;
   private getCameraPos: (() => THREE.Vector3 | null) | null = null;
   private onTextureUpdated: (() => void) | null = null;
+  private onOverviewPixelsReady: (() => void) | null = null;
 
-  // Pre-allocated scratch buffer for zero-GC nearest-road queries
+  // Pre-baked repeatable 256x256 procedural micro-detail textures for Tier 1 close-up terrain
+  private groundDetailTex: THREE.DataTexture;
+  private rockBankDetailTex: THREE.DataTexture;
+  private readonly detailCamPosUniform = { value: new THREE.Vector3() };
+
+  // Pre-allocated scratch buffers for zero-GC nearest-road & satellite RGB queries
   private readonly scratchRoadHit: NearestRoadQueryResult = {
     distToCenterM: 0,
     roadY: 0,
     distAlongCourseM: 0,
   };
+  private readonly scratchRgb255: [number, number, number] = [0, 0, 0];
 
   constructor() {
     this.root = new THREE.Group();
     this.root.name = 'terrain-3d-root';
     this.root.matrixAutoUpdate = false;
     this.root.updateMatrix();
+    this.groundDetailTex = buildGroundDetailTexture();
+    this.rockBankDetailTex = buildRockBankDetailTexture();
+  }
+
+  public getTier1DetailTextures(): {
+    groundDetailTex: THREE.DataTexture;
+    rockBankDetailTex: THREE.DataTexture;
+  } {
+    return {
+      groundDetailTex: this.groundDetailTex,
+      rockBankDetailTex: this.rockBankDetailTex,
+    };
   }
 
   public async buildForCourse(
@@ -1000,30 +1214,48 @@ export class Terrain3D {
   ): Promise<boolean> {
     if (this.disposed) return false;
     this.stylePreset = stylePreset;
-    if (typeof options?.satelliteOverlayEnabled === 'boolean') {
+    if (options?.terrainColorMode) {
+      this.terrainColorMode = options.terrainColorMode;
+      this.satelliteOverlayEnabled = options.terrainColorMode !== 'vertex';
+    } else if (typeof options?.satelliteOverlayEnabled === 'boolean') {
       this.satelliteOverlayEnabled = options.satelliteOverlayEnabled;
+      this.terrainColorMode = options.satelliteOverlayEnabled
+        ? this.terrainColorMode === 'vertex'
+          ? 'blended'
+          : this.terrainColorMode
+        : 'vertex';
     }
+    this.terrainColorModeUniform.value =
+      this.terrainColorMode === 'blended' ? 0 : this.terrainColorMode === 'satellite' ? 1 : 2;
     if (typeof options?.maxAnisotropy === 'number' && Number.isFinite(options.maxAnisotropy)) {
       this.maxAnisotropy = Math.max(1, options.maxAnisotropy);
     }
     this.getCameraPos = options?.getCameraPos ?? null;
     this.onTextureUpdated = options?.onTextureUpdated ?? null;
+    this.onOverviewPixelsReady = options?.onOverviewPixelsReady ?? null;
     this.hazeUniforms = options?.hazeUniforms ?? null;
     const initCam = options?.getCameraPos?.() ?? options?.initialCameraPos ?? null;
     if (initCam) {
       this.lastCameraX = initCam.x;
       this.lastCameraZ = initCam.z;
+      this.detailCamPosUniform.value.copy(initCam);
     } else {
       this.lastCameraX = 0;
       this.lastCameraZ = 0;
+      this.detailCamPosUniform.value.set(0, 0, 0);
     }
 
-    const biomeId = resolveBiomeId(biome ?? course.theme);
+    const biomeId = resolveBiomeId(
+      biome ?? course.theme,
+      spline.meanLat,
+      spline.originLon,
+      spline.baseElevationM
+    );
     const palette = BIOME_TERRAIN_PALETTES[biomeId];
     const seed = hashString(course.id || course.name || biomeId);
 
-    // Latitude-aware regional treeline and snowline (meters ASL)
-    const treelineM = clamp(3900 - Math.abs(spline.meanLat) * 45, 850, 3400);
+    // Geographic & latitude-aware regional treeline and snowline (meters ASL)
+    const treelineM = computeGeographicTreelineM(spline.meanLat, spline.originLon);
     const snowlineM = treelineM + 750;
 
     let dataset: DemTerrainDataset | null = options?.demDatasetOverride ?? null;
@@ -1122,6 +1354,10 @@ export class Terrain3D {
     return true;
   }
 
+  public getTerrainColorMode(): TerrainColorMode3D {
+    return this.terrainColorMode;
+  }
+
   public getSatelliteOverlayEnabled(): boolean {
     return this.satelliteOverlayEnabled;
   }
@@ -1130,8 +1366,11 @@ export class Terrain3D {
     return this.seaLevelSceneY;
   }
 
-  public setSatelliteOverlayEnabled(enabled: boolean): void {
-    this.satelliteOverlayEnabled = enabled;
+  public setTerrainColorMode(mode: TerrainColorMode3D): void {
+    this.terrainColorMode = mode;
+    this.satelliteOverlayEnabled = mode !== 'vertex';
+    this.terrainColorModeUniform.value =
+      mode === 'blended' ? 0 : mode === 'satellite' ? 1 : 2;
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
       this.applyMaterialTextureState(chunk.material, chunk.satTexture);
@@ -1140,10 +1379,36 @@ export class Terrain3D {
       const chunk = this.farChunksList[i];
       this.applyMaterialTextureState(chunk.material, chunk.satTexture);
     }
-    if (enabled && this.activeSpline?.hasRealGeo && typeof document !== 'undefined' && !this.disposed) {
+    if (
+      this.satelliteOverlayEnabled &&
+      this.activeSpline?.hasRealGeo &&
+      typeof document !== 'undefined' &&
+      !this.disposed
+    ) {
       if (!this.satPipelineRunning && this.hasPendingSatelliteWork()) {
         void this.runProgressiveSatellitePipeline(this.bakeSessionToken);
       }
+    }
+  }
+
+  public cycleTerrainColorMode(): TerrainColorMode3D {
+    const next: TerrainColorMode3D =
+      this.terrainColorMode === 'blended'
+        ? 'satellite'
+        : this.terrainColorMode === 'satellite'
+          ? 'vertex'
+          : 'blended';
+    this.setTerrainColorMode(next);
+    return next;
+  }
+
+  public setSatelliteOverlayEnabled(enabled: boolean): void {
+    if (enabled) {
+      this.setTerrainColorMode(
+        this.terrainColorMode === 'vertex' ? 'blended' : this.terrainColorMode
+      );
+    } else {
+      this.setTerrainColorMode('vertex');
     }
   }
 
@@ -1201,6 +1466,7 @@ export class Terrain3D {
     const camZ = cameraPos.z;
     this.lastCameraX = camX;
     this.lastCameraZ = camZ;
+    this.detailCamPosUniform.value.copy(cameraPos);
     this.visTick++;
 
     const hasFwd =
@@ -1220,7 +1486,7 @@ export class Terrain3D {
 
     const effectiveFarCullR =
       typeof fogFarM === 'number' && Number.isFinite(fogFarM)
-        ? Math.min(FAR_CHUNK_CULL_RADIUS_M, fogFarM + FAR_CHUNK_SIZE_M * 0.75)
+        ? Math.min(FAR_CHUNK_CULL_RADIUS_M, fogFarM * 1.45 + FAR_CHUNK_SIZE_M * 0.75)
         : FAR_CHUNK_CULL_RADIUS_M;
     const effectiveFarCullSq = effectiveFarCullR * effectiveFarCullR;
 
@@ -1241,7 +1507,15 @@ export class Terrain3D {
       chunk.mesh.visible = visible;
       if (visible && distSq <= NEAR_SAT_STREAM_RADIUS_SQ) {
         chunk.lastUsedTick = this.visTick;
-        if (!hasPendingSat && (chunk.satState === 'idle' || chunk.satState === 'overview')) {
+        const needsSatInMode =
+          this.terrainColorMode === 'satellite' ||
+          (this.terrainColorMode === 'blended' &&
+            chunk.maxRoadDistM > BLENDED_ROAD_VERTEX_INNER_M);
+        if (
+          !hasPendingSat &&
+          needsSatInMode &&
+          (chunk.satState === 'idle' || chunk.satState === 'overview')
+        ) {
           hasPendingSat = true;
         }
       }
@@ -1377,19 +1651,89 @@ export class Terrain3D {
     return 'meadow';
   }
 
+  /**
+   * Zero-allocation O(1) local Esri satellite pixel ground-cover sampler.
+   * Samples baked Stage A Tier 2 overview pixel buffers (`satPixels`) first, falling back to
+   * DEM-stage Tier 1/Tier 2 satellite RGB arrays before canvas textures finish baking.
+   * Writes `{ r, g, b, cover }` into `out` and returns `true` when satellite RGB data is available.
+   */
+  public sampleSatelliteGroundCover(
+    x: number,
+    z: number,
+    out: SatelliteCoverSample
+  ): boolean {
+    const fcx = Math.floor(x / FAR_CHUNK_SIZE_M);
+    const fcz = Math.floor(z / FAR_CHUNK_SIZE_M);
+    const farChunk = this.farChunkMap.get(packChunkKey(fcx, fcz));
+    if (farChunk && farChunk.satPixels && farChunk.satPixelsDim > 0) {
+      const dim = farChunk.satPixelsDim;
+      const u = clamp((x - farChunk.originX) / FAR_CHUNK_SIZE_M, 0, 0.999999);
+      const v = clamp((z - farChunk.originZ) / FAR_CHUNK_SIZE_M, 0, 0.999999);
+      const px = Math.floor(u * dim);
+      const py = Math.floor(v * dim);
+      const idx = (py * dim + px) * 4;
+      const data = farChunk.satPixels;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      out.r = r;
+      out.g = g;
+      out.b = b;
+      out.cover = classifySatelliteRgbGroundCover(r, g, b);
+      return true;
+    }
+
+    const cx = Math.floor(x / NEAR_CHUNK_SIZE_M);
+    const cz = Math.floor(z / NEAR_CHUNK_SIZE_M);
+    const nearChunk = this.nearChunkMap.get(packChunkKey(cx, cz));
+    if (nearChunk && nearChunk.rgb) {
+      const c = clamp(Math.round((x - nearChunk.originX) / NEAR_VERTEX_STEP_M), 0, NEAR_GRID_DIM - 1);
+      const rIdx = clamp(Math.round((z - nearChunk.originZ) / NEAR_VERTEX_STEP_M), 0, NEAR_GRID_DIM - 1);
+      const off = (rIdx * NEAR_GRID_DIM + c) * 3;
+      const r = nearChunk.rgb[off];
+      const g = nearChunk.rgb[off + 1];
+      const b = nearChunk.rgb[off + 2];
+      out.r = r;
+      out.g = g;
+      out.b = b;
+      out.cover = classifySatelliteRgbGroundCover(r, g, b);
+      return true;
+    }
+
+    if (this.sampleActiveFarGridRgb255(x, z, this.scratchRgb255)) {
+      const r = Math.round(this.scratchRgb255[0]);
+      const g = Math.round(this.scratchRgb255[1]);
+      const b = Math.round(this.scratchRgb255[2]);
+      out.r = r;
+      out.g = g;
+      out.b = b;
+      out.cover = classifySatelliteRgbGroundCover(r, g, b);
+      return true;
+    }
+
+    out.r = 0;
+    out.g = 0;
+    out.b = 0;
+    out.cover = 'unknown';
+    return false;
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.clearMeshes();
     this.getCameraPos = null;
     this.onTextureUpdated = null;
+    this.onOverviewPixelsReady = null;
     if (this.waterMaterial) {
       this.waterMaterial.dispose();
       this.waterMaterial = null;
     }
+    this.groundDetailTex.dispose();
+    this.rockBankDetailTex.dispose();
   }
 
-  private createTerrainMaterial(): THREE.MeshLambertMaterial {
+  private createTerrainMaterial(isNearTier1 = false): THREE.MeshLambertMaterial {
     const mat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -1397,32 +1741,125 @@ export class Terrain3D {
       polygonOffset: true,
       polygonOffsetFactor: 2,
       polygonOffsetUnits: 2,
+      fog: true,
     });
-    if (this.hazeUniforms) {
-      attachAtmosphericHazeToMaterial(mat, this.hazeUniforms);
-    }
+
+    const groundTex = this.groundDetailTex;
+    const rockTex = this.rockBankDetailTex;
+    const camPosUni = this.detailCamPosUniform;
+    const colorModeUni = this.terrainColorModeUniform;
+
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTerrainColorMode = colorModeUni;
+      if (isNearTier1) {
+        shader.uniforms.uGroundDetailTex = { value: groundTex };
+        shader.uniforms.uRockBankDetailTex = { value: rockTex };
+        shader.uniforms.uDetailCamPos = camPosUni;
+      }
+
+      const nearVertHeader = isNearTier1
+        ? `varying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n`
+        : '';
+      shader.vertexShader =
+        `attribute float aRoadDist;\nvarying float vRoadDist;\n${nearVertHeader}` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vRoadDist = aRoadDist;`
+        );
+
+      if (isNearTier1) {
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`
+        );
+      }
+
+      const nearFragHeader = isNearTier1
+        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nuniform vec3 uDetailCamPos;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n`
+        : '';
+      const nearMicroDetailBlock = isNearTier1
+        ? `
+          float camDist = distance(vTerrainWorldPos, uDetailCamPos);
+          float nearDetailFade = 1.0 - smoothstep(75.0, 230.0, camDist);
+          if (nearDetailFade > 0.001) {
+            float steepness = clamp(1.0 - abs(normalize(vTerrainWorldNormal).y), 0.0, 1.0);
+            float rockBankMix = smoothstep(0.055, 0.22, steepness);
+            vec2 groundUv = vTerrainWorldPos.xz * 0.12;
+            vec2 bankUv = vTerrainWorldPos.xz * 0.12 + vec2(vTerrainWorldPos.y * 0.22, -vTerrainWorldPos.y * 0.18);
+            vec3 groundSample = texture2D(uGroundDetailTex, groundUv).rgb;
+            vec3 rockSample = texture2D(uRockBankDetailTex, bankUv).rgb;
+            vec3 detailSample = mix(groundSample, rockSample, rockBankMix);
+            vec3 detailMod = (detailSample - vec3(0.5)) * 1.45;
+            vec3 harmonized = mix(diffuseColor.rgb, detailSample, 0.26 + rockBankMix * 0.28);
+            vec3 crispSurface = clamp(harmonized + detailMod * 0.34, 0.02, 1.0);
+            diffuseColor.rgb = mix(diffuseColor.rgb, crispSurface, nearDetailFade);
+          }`
+        : '';
+
+      shader.fragmentShader =
+        `uniform float uTerrainColorMode;\nvarying float vRoadDist;\n${nearFragHeader}` +
+        shader.fragmentShader
+          .replace(
+            '#include <map_fragment>',
+            `vec3 terrainSatSample = vec3(1.0);
+            bool hasTerrainSatMap = false;
+            #ifdef USE_MAP
+              vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+              #ifdef DECODE_VIDEO_TEXTURE
+                sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
+              #endif
+              terrainSatSample = sampledDiffuseColor.rgb;
+              hasTerrainSatMap = true;
+            #endif`
+          )
+          .replace(
+            '#include <color_fragment>',
+            `vec3 terrainVertColor = vec3(1.0);
+            #if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA )
+              terrainVertColor = vColor.rgb;
+              diffuseColor.a *= vColor.a;
+            #endif
+            if (hasTerrainSatMap) {
+              float satBlendWeight = 1.0;
+              if (uTerrainColorMode < 0.5) {
+                satBlendWeight = smoothstep(${BLENDED_ROAD_VERTEX_INNER_M.toFixed(1)}, ${BLENDED_ROAD_SATELLITE_OUTER_M.toFixed(1)}, vRoadDist);
+              } else if (uTerrainColorMode > 1.5) {
+                satBlendWeight = 0.0;
+              }
+              diffuseColor.rgb *= mix(terrainVertColor, terrainSatSample, satBlendWeight);
+            } else {
+              diffuseColor.rgb *= terrainVertColor;
+            }
+            ${nearMicroDetailBlock}`
+          );
+    };
+
+    mat.customProgramCacheKey = () =>
+      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v3-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
+
     return mat;
   }
 
   /**
-   * Cleanly switches a chunk material between stylized satellite texture and vertex colors,
-   * preventing double-darkening from vertex colors multiplying the satellite map.
+   * Binds or clears the chunk's satellite texture while keeping `vertexColors = true`
+   * so the shader can mix smoothly between `vColor` (0–500m) and `map` (500–1000m+)
+   * without double-darkening.
    */
   private applyMaterialTextureState(
     mat: THREE.MeshLambertMaterial,
     tex: THREE.CanvasTexture | null
   ): void {
-    const useSat = this.satelliteOverlayEnabled && tex !== null;
-    if (useSat) {
-      mat.map = tex;
-      mat.color.setHex(0xffffff);
-      mat.vertexColors = false;
-    } else {
-      mat.map = null;
+    const useSat = this.terrainColorMode !== 'vertex' && tex !== null;
+    const nextMap = useSat ? tex : null;
+    if (mat.map !== nextMap || !mat.vertexColors) {
+      mat.map = nextMap;
       mat.color.setHex(0xffffff);
       mat.vertexColors = true;
+      mat.needsUpdate = true;
     }
-    mat.needsUpdate = true;
   }
 
   private clearMeshes(): void {
@@ -1458,6 +1895,8 @@ export class Terrain3D {
         fc.satTexture = null;
       }
       fc.satCanvas = null;
+      fc.satPixels = null;
+      fc.satPixelsDim = 0;
       fc.material.dispose();
     }
     this.farChunksList = [];
@@ -1485,11 +1924,18 @@ export class Terrain3D {
   }
 
   private hasPendingSatelliteWork(): boolean {
+    if (this.terrainColorMode === 'vertex') return false;
     const camX = this.lastCameraX;
     const camZ = this.lastCameraZ;
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
       if (chunk.satState !== 'idle' && chunk.satState !== 'overview') continue;
+      if (
+        this.terrainColorMode === 'blended' &&
+        chunk.maxRoadDistM <= BLENDED_ROAD_VERTEX_INNER_M
+      ) {
+        continue;
+      }
       const dx = chunk.centerX - camX;
       const dz = chunk.centerZ - camZ;
       if (dx * dx + dz * dz <= NEAR_SAT_STREAM_RADIUS_SQ) return true;
@@ -1609,6 +2055,7 @@ export class Terrain3D {
           if (!loggedOverview) {
             loggedOverview = true;
             this.logSatDiagnostics('overview');
+            this.onOverviewPixelsReady?.();
           }
           continue;
         }
@@ -1674,6 +2121,12 @@ export class Terrain3D {
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
       if (chunk.satState !== 'idle' && chunk.satState !== 'overview') continue;
+      if (
+        this.terrainColorMode === 'blended' &&
+        chunk.maxRoadDistM <= BLENDED_ROAD_VERTEX_INNER_M
+      ) {
+        continue;
+      }
       const dx = chunk.centerX - camX;
       const dz = chunk.centerZ - camZ;
       const distSq = dx * dx + dz * dz;
@@ -1845,6 +2298,8 @@ export class Terrain3D {
         const prevTex = chunk.satTexture;
         chunk.satTexture = baked.tex;
         chunk.satCanvas = baked.canvas;
+        chunk.satPixels = baked.pixels;
+        chunk.satPixelsDim = baked.texSize;
         chunk.satState = 'ready';
         chunk.lastUsedTick = ++this.visTick;
         this.applyMaterialTextureState(chunk.material, baked.tex);
@@ -2052,6 +2507,8 @@ export class Terrain3D {
       const oldTex = victim.satTexture;
       victim.satTexture = null;
       victim.satCanvas = null;
+      victim.satPixels = null;
+      victim.satPixelsDim = 0;
       victim.satState = 'idle';
       this.applyMaterialTextureState(victim.material, null);
       oldTex?.dispose();
@@ -2396,7 +2853,12 @@ export class Terrain3D {
     texSize: number,
     spline: CourseSpline3D,
     stylization: BiomeStylizationRgb
-  ): { tex: THREE.CanvasTexture; canvas: HTMLCanvasElement } | null {
+  ): {
+    tex: THREE.CanvasTexture;
+    canvas: HTMLCanvasElement;
+    pixels: Uint8ClampedArray | null;
+    texSize: number;
+  } | null {
     const canvas = document.createElement('canvas');
     canvas.width = texSize;
     canvas.height = texSize;
@@ -2420,13 +2882,20 @@ export class Terrain3D {
     );
     if (drawn === 0) return null;
 
+    let pixels: Uint8ClampedArray | null = null;
+    try {
+      pixels = ctx.getImageData(0, 0, texSize, texSize).data;
+    } catch {
+      pixels = null;
+    }
+
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.generateMipmaps = true;
     applyTerrainTextureFiltering(tex, this.stylePreset, this.maxAnisotropy);
-    return { tex, canvas };
+    return { tex, canvas, pixels, texSize };
   }
 
   /**
@@ -2701,8 +3170,9 @@ export class Terrain3D {
       const slopesDeg = new Float32Array(vertCount);
       const covers = new Uint8Array(vertCount);
       const roadDists = new Float32Array(vertCount);
-      roadDists.fill(Infinity);
+      roadDists.fill(2000);
       let hasRoadNearby = false;
+      let maxRoadDistM = 0;
 
       // Pass 1: Bidirectional road-bed moulding (solid raised embankments + carved cut-banks)
       // - dist <= 24m: lock road-bed shelf at roadY - 1.6m (sealing under the 16m verge apron at roadY - 2.0m)
@@ -2720,6 +3190,7 @@ export class Terrain3D {
           if (roadHit) {
             const d = roadHit.distToCenterM;
             roadDists[idx] = d;
+            if (d > maxRoadDistM) maxRoadDistM = d;
             if (d <= 32.0) hasRoadNearby = true;
 
             const datumDelta = sampleCorridorDatumDelta(roadHit.distAlongCourseM);
@@ -2762,6 +3233,11 @@ export class Terrain3D {
                 finalY = alignedDemY;
               }
             }
+          } else {
+            const corr = spline.queryCorridorDistance(vx, vz, 3);
+            const d = corr ? corr.distToRoadM : 2000;
+            roadDists[idx] = d;
+            if (d > maxRoadDistM) maxRoadDistM = d;
           }
 
           heightsY[idx] = finalY;
@@ -2912,11 +3388,12 @@ export class Terrain3D {
       geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
       geom.setAttribute('uv', new THREE.BufferAttribute(sharedUvs, 2));
       geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geom.setAttribute('aRoadDist', new THREE.BufferAttribute(roadDists, 1));
       geom.setIndex(new THREE.BufferAttribute(finalIndices, 1));
       geom.computeBoundingSphere();
       this.geometries.push(geom);
 
-      const material = this.createTerrainMaterial();
+      const material = this.createTerrainMaterial(true);
       const mesh = new THREE.Mesh(geom, material);
       mesh.name = `terrain-near-${sample.cx}-${sample.cz}`;
       mesh.matrixAutoUpdate = false;
@@ -2936,9 +3413,11 @@ export class Terrain3D {
         satState: 'idle',
         lastUsedTick: 0,
         hasRoadNearby,
+        maxRoadDistM,
         heightsY,
         slopesDeg,
         covers,
+        rgb: sample.rgb ?? null,
       };
       this.nearChunksList.push(runtime);
       this.nearChunkMap.set(packChunkKey(sample.cx, sample.cz), runtime);
@@ -3118,6 +3597,9 @@ export class Terrain3D {
           }
 
           const distToRoadM = roadDists[idx];
+          if (!Number.isFinite(distToRoadM)) {
+            roadDists[idx] = 10000;
+          }
           const cover = classifyVertexCover(
             absElevM,
             slopeDeg,
@@ -3174,11 +3656,12 @@ export class Terrain3D {
       geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
       geom.setAttribute('uv', new THREE.BufferAttribute(sharedUvs, 2));
       geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geom.setAttribute('aRoadDist', new THREE.BufferAttribute(roadDists, 1));
       geom.setIndex(new THREE.BufferAttribute(sharedIndices, 1));
       geom.computeBoundingSphere();
       this.geometries.push(geom);
 
-      const material = this.createTerrainMaterial();
+      const material = this.createTerrainMaterial(false);
       const mesh = new THREE.Mesh(geom, material);
       mesh.name = `terrain-far-${cx}-${cz}`;
       mesh.matrixAutoUpdate = false;
@@ -3196,6 +3679,8 @@ export class Terrain3D {
         material,
         satTexture: null,
         satCanvas: null,
+        satPixels: null,
+        satPixelsDim: 0,
         satState: 'idle',
         lastUsedTick: 0,
         heightsY,
@@ -3401,9 +3886,8 @@ export class Terrain3D {
           Infinity
         );
 
-        const distFromEdgeM = Math.min(vx - minX, maxX - vx, vz - minZ, maxZ - vz);
-        const ultraFarAtmoT =
-          nestFactors[idx] * smoothstep01(1 - distFromEdgeM / (ULTRA_FAR_PAD_M * 0.75));
+        // Keep Tier 3 vertex coloring free of duplicate baked haze so scene.fog applies uniformly across all tiers
+        const ultraFarAtmoT = 0;
 
         computeSmoothTerrainVertexColor(
           tmpColor,
@@ -3447,9 +3931,6 @@ export class Terrain3D {
       flatShading: this.stylePreset === 'n64',
       fog: true,
     });
-    if (this.hazeUniforms) {
-      attachAtmosphericHazeToMaterial(material, this.hazeUniforms);
-    }
 
     const mesh = new THREE.Mesh(geom, material);
     mesh.name = 'terrain-ultra-far-vista';
@@ -3487,10 +3968,8 @@ export class Terrain3D {
     this.waterMaterial = new THREE.MeshLambertMaterial({
       color: new THREE.Color(waterColorHex),
       flatShading: this.stylePreset === 'n64',
+      fog: true,
     });
-    if (this.hazeUniforms) {
-      attachAtmosphericHazeToMaterial(this.waterMaterial, this.hazeUniforms);
-    }
 
     this.waterMesh = new THREE.Mesh(geom, this.waterMaterial);
     this.waterMesh.name = 'terrain-horizon-water';

@@ -16,6 +16,7 @@ import {
   getControllingTeamsForGroup,
   getDesignatedControllingPacerIdsForGroup,
   getPelotonFormationLaneOffset,
+  findPreferredTeammateWheelAhead,
   partitionPelotonGroups,
   updateAllRidersDraft,
   updateGroupPacelines,
@@ -1438,5 +1439,64 @@ test('Race Radio emits clear escalation alerts for URGENT and FULL_GAS chase mod
     setActiveRoute(CLASSIC_ROUTE);
   }
 });
+
+test('findPreferredTeammateWheelAhead favors close lead-out teammates without abandoning real draft', () => {
+  const rider = makeTeamRider({
+    id: 'blue-leader',
+    bib: 1,
+    team: 'Team Blue',
+    distance: 10000,
+    speed: 12.5,
+    laneOffset: 0,
+    targetRole: 'draft',
+  });
+  const rivalClose = makeTeamRider({
+    id: 'red-rival',
+    bib: 11,
+    team: 'Team Red',
+    distance: 10002.4,
+    speed: 12.5,
+    laneOffset: -0.25,
+    targetRole: 'pull',
+  });
+  const teammateDraft = makeTeamRider({
+    id: 'blue-dom-draft',
+    bib: 2,
+    team: 'Team Blue',
+    distance: 10003.0,
+    speed: 12.5,
+    laneOffset: 0.25,
+    targetRole: 'draft',
+  });
+  const teammatePulling = makeTeamRider({
+    id: 'blue-dom-pull',
+    bib: 3,
+    team: 'Team Blue',
+    distance: 10003.4,
+    speed: 12.5,
+    laneOffset: 0.22,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+  });
+
+  // 1. Prefers the pulling/lead-out teammate over a drafting teammate or rival in range
+  const group1 = [teammatePulling, teammateDraft, rivalClose, rider];
+  const preferred1 = findPreferredTeammateWheelAhead(rider, group1, group1, 12.5);
+  assert.equal(preferred1?.id, 'blue-dom-pull', 'Should prioritize pulling/lead-out teammate wheel');
+
+  // 2. Ignores a rotating-off or stalling teammate and falls back to the active teammate
+  teammatePulling.pacelinePhase = 'rotating-off';
+  const preferred2 = findPreferredTeammateWheelAhead(rider, group1, group1, 12.5);
+  assert.equal(preferred2?.id, 'blue-dom-draft', 'Must ignore rotating-off teammate wheel');
+
+  // 3. Soft preference guard: if closest rival wheel is 2.0m ahead and teammate is 5.2m ahead (> 2.4m extra),
+  // return null so the rider stays in real draft rather than chasing a far teammate
+  rivalClose.distance = 10002.0;
+  teammateDraft.distance = 10005.2;
+  const group3 = [teammateDraft, rivalClose, rider];
+  const preferred3 = findPreferredTeammateWheelAhead(rider, group3, group3, 12.5);
+  assert.equal(preferred3, null, 'Must not leave close real draft for a teammate >2.4m further ahead');
+});
+
 
 

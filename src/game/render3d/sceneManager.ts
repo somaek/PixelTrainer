@@ -32,7 +32,15 @@ import {
   REALISTIC_3D_WAKE_PEAK,
   REALISTIC_3D_WAKE_SPREAD_PER_M,
 } from '../drafting.ts';
-import { Terrain3D, type TerrainCoverKind } from './terrainMeshBuilder.ts';
+import {
+  Terrain3D,
+  type TerrainColorMode3D,
+  type TerrainCoverKind,
+} from './terrainMeshBuilder.ts';
+import {
+  getImmediateRouteClimateProfile,
+  resolveRouteClimateProfile,
+} from '../routeClimate.ts';
 import {
   createManualWeatherState,
   DEFAULT_DAYTIME_WEATHER,
@@ -42,6 +50,7 @@ import {
 } from './weatherService3d.ts';
 import {
   createAtmosphericHazeUniforms,
+  FOG_EXP2_92_DIST_FACTOR,
   SkySystem3D,
   type AtmosphericHazeUniforms3D,
 } from './skySystem3d.ts';
@@ -67,10 +76,15 @@ import { PaceCarRenderer3D } from './paceCar3d.ts';
 import { DustPlumeSystem3D } from './dustPlumeSystem3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
-export type { TerrainCoverKind } from './terrainMeshBuilder.ts';
+export type { TerrainColorMode3D, TerrainCoverKind } from './terrainMeshBuilder.ts';
 export type { DaytimeWeatherState, WeatherPresetId } from './weatherService3d.ts';
 export type { CameraMode3D } from './cameraRig3d.ts';
 export { CAMERA_MODES_3D, CAMERA_MODE_LABELS_3D };
+
+export interface TerrainColorCycleResult3D {
+  mode: TerrainColorMode3D;
+  toastLabel: string;
+}
 
 export type WeatherMode3D = 'live' | WeatherPresetId;
 
@@ -252,7 +266,14 @@ export class ThreeSceneRenderer {
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
   private fillLight: THREE.DirectionalLight;
-  private fog: THREE.Fog;
+  private fog: THREE.FogExp2;
+  private activeFogFarM = 4330;
+  private activeFog92M = 3973;
+  private roadCullFrameCounter = 0;
+  private lastRoadCullCamX = Number.NaN;
+  private lastRoadCullCamY = Number.NaN;
+  private lastRoadCullCamZ = Number.NaN;
+  private lastRoadCullDistM = Number.NaN;
   private readonly backgroundColor = new THREE.Color('#c0e1f5');
   private readonly hazeUniforms: AtmosphericHazeUniforms3D = createAtmosphericHazeUniforms();
   private valleyBaseY = -45;
@@ -307,6 +328,7 @@ export class ThreeSceneRenderer {
   private activeThemeKey: string | null = null;
 
   private stylePreset: Render3DStylePreset = 'gamecube';
+  private terrainColorMode: TerrainColorMode3D = 'blended';
   private satelliteOverlayEnabled = true;
   private cssWidth = 960;
   private cssHeight = 540;
@@ -380,7 +402,7 @@ export class ThreeSceneRenderer {
     this.scene = new THREE.Scene();
     this.scene.background = this.backgroundColor;
 
-    this.fog = new THREE.Fog(this.backgroundColor.getHex(), 5500, 82000);
+    this.fog = new THREE.FogExp2(this.backgroundColor.getHex(), 0.00040);
     this.scene.fog = this.fog;
 
     // Expansive 115 km frustum to reveal 85 km mountain ranges while near=0.9 preserves 24-bit depth precision
@@ -678,18 +700,44 @@ export class ThreeSceneRenderer {
     return this.stylePreset;
   }
 
+  public getTerrainColorMode(): TerrainColorMode3D {
+    return this.terrainColorMode;
+  }
+
+  public setTerrainColorMode(mode: TerrainColorMode3D): TerrainColorCycleResult3D {
+    this.terrainColorMode = mode;
+    this.satelliteOverlayEnabled = mode !== 'vertex';
+    if (this.terrain) {
+      this.terrain.setTerrainColorMode(mode);
+    }
+    if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
+      this.renderer.render(this.scene, this.camera);
+    }
+    const toastLabel =
+      mode === 'blended'
+        ? 'Terrain: Blended (500m–1km)'
+        : mode === 'satellite'
+          ? 'Terrain: Satellite'
+          : 'Terrain: Vertex Colors';
+    return { mode, toastLabel };
+  }
+
+  public cycleTerrainColorMode(): TerrainColorCycleResult3D {
+    const next: TerrainColorMode3D =
+      this.terrainColorMode === 'blended'
+        ? 'satellite'
+        : this.terrainColorMode === 'satellite'
+          ? 'vertex'
+          : 'blended';
+    return this.setTerrainColorMode(next);
+  }
+
   public getSatelliteOverlayEnabled(): boolean {
     return this.satelliteOverlayEnabled;
   }
 
   public setSatelliteOverlayEnabled(enabled: boolean): void {
-    this.satelliteOverlayEnabled = enabled;
-    if (this.terrain) {
-      this.terrain.setSatelliteOverlayEnabled(enabled);
-    }
-    if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
-      this.renderer.render(this.scene, this.camera);
-    }
+    this.setTerrainColorMode(enabled ? 'satellite' : 'vertex');
   }
 
   public getWeatherMode(): WeatherMode3D {
@@ -706,6 +754,7 @@ export class ThreeSceneRenderer {
     if (isPaused) {
       this.skySystem.update(this.camera.position, 1 / 60);
       this.applyResolvedAtmosphere();
+      this.updateRoadChunkVisibility(true);
       if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
         this.renderer.render(this.scene, this.camera);
       }
@@ -804,14 +853,27 @@ export class ThreeSceneRenderer {
     this.valleyBaseY = this.tmpFrameA.position.y - 45;
     this.hasInitValleyBaseY = false;
     this.applyResolvedAtmosphere();
+    this.courseMeshes.updateVisibility(
+      this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos,
+      this.computeRoadCullDistM()
+    );
+    this.roadCullFrameCounter = 0;
+    this.lastRoadCullCamX = Number.NaN;
+
+    const immediateClimate = getImmediateRouteClimateProfile(course, theme ?? course.theme);
 
     void nextTerrain
       .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled, {
         satelliteOverlayEnabled: this.satelliteOverlayEnabled,
+        terrainColorMode: this.terrainColorMode,
         maxAnisotropy: maxAniso,
         initialCameraPos: this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos,
         getCameraPos: () => (this.cameraRig.isInitialized() ? this.camera.position : null),
         hazeUniforms: this.hazeUniforms,
+        onOverviewPixelsReady: () => {
+          if (isCancelled()) return;
+          this.roadsideClutter?.notifySatelliteOverviewReady();
+        },
         onTextureUpdated: () => {
           if (isCancelled() || !this.cameraRig.isInitialized() || !this.renderer) return;
           const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -834,7 +896,7 @@ export class ThreeSceneRenderer {
         this.terrain = nextTerrain;
         const liveMaxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
         this.terrain.setStylePreset(this.stylePreset, liveMaxAniso);
-        this.terrain.setSatelliteOverlayEnabled(this.satelliteOverlayEnabled);
+        this.terrain.setTerrainColorMode(this.terrainColorMode);
         this.scene.add(this.terrain.root);
         this.terrainReady = true;
         if (this.cameraRig.isInitialized()) {
@@ -843,7 +905,7 @@ export class ThreeSceneRenderer {
             this.camera.position,
             this.tmpCamFwd.x,
             this.tmpCamFwd.z,
-            this.fog.far
+            this.activeFogFarM
           );
         }
 
@@ -870,7 +932,8 @@ export class ThreeSceneRenderer {
           course,
           biomeId,
           this.stylePreset,
-          liveMaxAniso
+          liveMaxAniso,
+          immediateClimate
         );
         this.mountScenery(initialScenery, initialStats);
 
@@ -886,7 +949,8 @@ export class ThreeSceneRenderer {
           initialOsm,
           course,
           biomeId,
-          this.stylePreset
+          this.stylePreset,
+          immediateClimate
         );
         this.roadsideClutter = initialClutter;
         this.scene.add(initialClutter.root);
@@ -894,6 +958,18 @@ export class ThreeSceneRenderer {
           ? this.cameraRig.getSmoothedDistM()
           : 0;
         initialClutter.update(initCamDistM, this.raceClockSec);
+
+        // Kick off cached / Open-Meteo trailing-365-day aridity lookup in parallel without blocking launch
+        void resolveRouteClimateProfile(course, {
+          biomeOrTheme: theme ?? course.theme,
+        })
+          .then((resolvedClimate) => {
+            if (isSceneryCancelled()) return;
+            this.roadsideClutter?.setClimateProfile(resolvedClimate);
+          })
+          .catch(() => {
+            // Immediate climate fallback remains active
+          });
 
         if (!cachedOsm && spline.hasRealGeo) {
           void fetchOsmSceneryForCourse(spline, nextTerrain, course, isSceneryCancelled)
@@ -903,6 +979,8 @@ export class ThreeSceneRenderer {
               }
               const liveScenery = new SceneryInstancer3D();
               const aniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+              const liveClimate =
+                this.roadsideClutter?.getClimateProfile() ?? immediateClimate;
               const liveStats = liveScenery.buildForCourse(
                 spline,
                 nextTerrain,
@@ -910,7 +988,8 @@ export class ThreeSceneRenderer {
                 course,
                 biomeId,
                 this.stylePreset,
-                aniso
+                aniso,
+                liveClimate
               );
               if (isSceneryCancelled()) {
                 liveScenery.dispose();
@@ -942,8 +1021,9 @@ export class ThreeSceneRenderer {
             this.camera.position,
             this.tmpCamFwd.x,
             this.tmpCamFwd.z,
-            this.fog.far
+            this.activeFogFarM
           );
+          this.updateRoadChunkVisibility(true);
           this.renderer?.render(this.scene, this.camera);
         }
       })
@@ -1216,17 +1296,24 @@ export class ThreeSceneRenderer {
 
     if (profOn) {
       const tTerrain0 = performance.now();
+      this.updateRoadChunkVisibility(false);
       if (this.terrain && this.terrainReady) {
         this.terrain.updateVisibility(
           this.camera.position,
           this.tmpCamFwd.x,
           this.tmpCamFwd.z,
-          this.fog.far
+          this.activeFogFarM
         );
       }
       const tClutter0 = performance.now();
       if (this.scenery) {
-        this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
+        this.scenery.update(
+          this.camera.position,
+          this.raceClockSec,
+          simVisualDt,
+          camDistM,
+          this.activeFog92M
+        );
       }
       if (this.roadsideClutter) {
         this.roadsideClutter.update(camDistM, this.raceClockSec);
@@ -1255,16 +1342,23 @@ export class ThreeSceneRenderer {
       this.profGeometries = info.memory.geometries;
       this.profTextures = info.memory.textures;
     } else {
+      this.updateRoadChunkVisibility(false);
       if (this.terrain && this.terrainReady) {
         this.terrain.updateVisibility(
           this.camera.position,
           this.tmpCamFwd.x,
           this.tmpCamFwd.z,
-          this.fog.far
+          this.activeFogFarM
         );
       }
       if (this.scenery) {
-        this.scenery.update(this.camera.position, this.raceClockSec, simVisualDt, camDistM);
+        this.scenery.update(
+          this.camera.position,
+          this.raceClockSec,
+          simVisualDt,
+          camDistM,
+          this.activeFog92M
+        );
       }
       if (this.roadsideClutter) {
         this.roadsideClutter.update(camDistM, this.raceClockSec);
@@ -1432,7 +1526,8 @@ export class ThreeSceneRenderer {
         this.camera.position,
         this.raceClockSec,
         0,
-        this.cameraRig.getSmoothedDistM()
+        this.cameraRig.getSmoothedDistM(),
+        this.activeFog92M
       );
     }
     console.info('[Scenery3D]', stats);
@@ -1506,14 +1601,53 @@ export class ThreeSceneRenderer {
     }
   }
 
+  private computeRoadCullDistM(): number {
+    const maxCap = this.cameraRig.getEffectiveMode() === 'helicopter' ? 3800 : 3500;
+    return Math.min(maxCap, Math.max(1200, this.activeFog92M * 0.96));
+  }
+
+  private updateRoadChunkVisibility(force: boolean): void {
+    if (!this.courseMeshes) return;
+    const camPos = this.camera.position;
+    const roadCullDistM = this.computeRoadCullDistM();
+
+    if (!force) {
+      this.roadCullFrameCounter++;
+      const dx = camPos.x - this.lastRoadCullCamX;
+      const dy = camPos.y - this.lastRoadCullCamY;
+      const dz = camPos.z - this.lastRoadCullCamZ;
+      const movedSq = dx * dx + dy * dy + dz * dz;
+      const rangeDelta = Math.abs(roadCullDistM - this.lastRoadCullDistM);
+      if (
+        this.roadCullFrameCounter < 16 &&
+        Number.isFinite(movedSq) &&
+        movedSq <= 6400 &&
+        Number.isFinite(rangeDelta) &&
+        rangeDelta <= 120
+      ) {
+        return;
+      }
+    }
+
+    this.roadCullFrameCounter = 0;
+    this.lastRoadCullCamX = camPos.x;
+    this.lastRoadCullCamY = camPos.y;
+    this.lastRoadCullCamZ = camPos.z;
+    this.lastRoadCullDistM = roadCullDistM;
+    const activeRiderDistM = this.lastFrameState?.cameraDistanceMeters ?? 0;
+    this.courseMeshes.updateVisibility(camPos, roadCullDistM, activeRiderDistM);
+  }
+
   private applyResolvedAtmosphere(): void {
     const atmo = this.skySystem.getAtmosphere();
     this.backgroundColor.copy(atmo.horizonColor);
     this.fog.color.copy(atmo.horizonColor);
-    // Push fog and haze back gently at ~40m helicopter altitude so distant vistas stay expansive
+    // Push fog back gently at ~40m helicopter altitude so distant vistas stay expansive
     const fogScale = this.cameraRig.getEffectiveMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
-    this.fog.near = atmo.fogNear * fogScale;
-    this.fog.far = atmo.fogFar * fogScale;
+    const effectiveDensity = Math.max(1e-5, atmo.fogDensity / fogScale);
+    this.fog.density = effectiveDensity;
+    this.activeFogFarM = atmo.fogFar * fogScale;
+    this.activeFog92M = FOG_EXP2_92_DIST_FACTOR / effectiveDensity;
     this.skySystem.syncHazeUniforms(this.hazeUniforms, this.valleyBaseY, fogScale);
 
     this.sunLight.color.copy(atmo.sunColor);

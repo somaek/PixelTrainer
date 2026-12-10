@@ -237,6 +237,8 @@ export function buildTelemetrySummary(params: {
 
   const avgPowerWatts = hasFitSamples
     ? Math.max(0, Math.round(fit!.avgPowerWatts))
+    : params.player.isTrainerControlled
+    ? Math.max(0, Math.round(params.player.realTrainerWatts ?? 0))
     : Math.max(0, Math.round(params.player.realTrainerWatts ?? params.player.power ?? 0));
 
   const normalizedPowerWatts = hasFitSamples
