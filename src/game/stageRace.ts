@@ -44,6 +44,7 @@ import {
 import { PRO_ROSTER } from './rosterData.ts';
 import { assignUciBibNumbers, hasValidUciBibNumbers } from './uciBibs.ts';
 import { resolveRiderSkinToneForRender } from './riderSkinTones.ts';
+import { getRiderHeightCm } from './riderPhysique.ts';
 import {
   parseGpx,
   precomputeGpxTrackPoints,
@@ -1038,6 +1039,7 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
         skinTone: r.skinTone,
       }),
       weightKg: r.weightKg,
+      heightCm: r.heightCm ?? getRiderHeightCm(matchedPro ?? r),
       bikeWeightKg: r.bikeWeightKg,
       criticalPower: r.criticalPower,
       baseCriticalPower: r.baseCriticalPower ?? r.criticalPower,
@@ -1249,6 +1251,7 @@ export function instantiateStagePelotonFromRoster(
         skinTone: def.skinTone,
       }),
       weightKg: def.weightKg,
+      heightCm: getRiderHeightCm(def),
       bikeWeightKg: def.bikeWeightKg,
       criticalPower: def.criticalPower,
       baseCriticalPower: def.baseCriticalPower ?? def.criticalPower,
@@ -1954,6 +1957,7 @@ export function restoreMidStageRiders(
         skinTone: def.skinTone,
       }),
       weightKg: def.weightKg,
+      heightCm: getRiderHeightCm(def),
       bikeWeightKg: def.bikeWeightKg,
       criticalPower: def.criticalPower,
       baseCriticalPower: def.baseCriticalPower ?? def.criticalPower,

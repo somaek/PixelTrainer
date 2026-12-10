@@ -13,6 +13,7 @@ export interface ProRiderDefinition {
   phenotype: string;
   criticalPower: number;
   weightKg: number;
+  heightCm?: number;
   rating?: number;
   compoundScore?: number;
   fiveMinutePower?: number;
@@ -411,7 +412,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "GC/Climber/Puncheur/Classics",
     "criticalPower": 434,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-remco-evenepoel",
@@ -422,7 +424,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "GC/Time Trialist/Climber/Classics",
     "criticalPower": 406,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 171
   },
   {
     "id": "pro-isaac-del-toro",
@@ -433,7 +436,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "GC/Climber/Puncheur",
     "criticalPower": 412,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 180
   },
   {
     "id": "pro-paul-seixas",
@@ -444,7 +448,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 19,
     "phenotype": "GC/Climber/Time Trialist/Puncheur",
     "criticalPower": 416,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 186
   },
   {
     "id": "pro-tom-pidcock",
@@ -455,7 +460,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/MTB/Classics/Cross",
     "criticalPower": 375,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 170
   },
   {
     "id": "pro-jasper-philipsen",
@@ -466,7 +472,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 422,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 176
   },
   {
     "id": "pro-jonas-vingegaard",
@@ -477,7 +484,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "GC/Climber/Time Trialist",
     "criticalPower": 390,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 175
   },
   {
     "id": "pro-christian-scaroni",
@@ -488,7 +496,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Puncheur/Climber/Breakaway",
     "criticalPower": 406,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 175
   },
   {
     "id": "pro-tobias-halland-johannessen",
@@ -499,7 +508,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur/Cross",
     "criticalPower": 388,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 176
   },
   {
     "id": "pro-mathieu-van-der-poel",
@@ -510,7 +520,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Classics/Cross/MTB/Puncheur",
     "criticalPower": 460,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 184
   },
   {
     "id": "pro-wout-van-aert",
@@ -521,7 +532,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics/Cross/Time Trialist/Sprinter",
     "criticalPower": 455,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 187
   },
   {
     "id": "pro-paul-magnier",
@@ -532,7 +544,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Sprinter/Classics/Puncheur/MTB",
     "criticalPower": 425,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 188
   },
   {
     "id": "pro-richard-carapaz",
@@ -543,7 +556,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "GC/Climber/Puncheur",
     "criticalPower": 392,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 170
   },
   {
     "id": "pro-mauro-schmid",
@@ -554,7 +568,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway/Time Trialist/Track",
     "criticalPower": 412,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 187
   },
   {
     "id": "pro-felix-gall",
@@ -565,7 +580,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Climber/GC",
     "criticalPower": 386,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 180
   },
   {
     "id": "pro-lenny-martinez",
@@ -576,7 +592,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 335,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 167
   },
   {
     "id": "pro-mattias-skjelmose",
@@ -587,7 +604,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "GC/Puncheur/Climber/Time Trialist",
     "criticalPower": 402,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 180
   },
   {
     "id": "pro-giulio-ciccone",
@@ -598,7 +616,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Climber/GC/Breakaway",
     "criticalPower": 366,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 176
   },
   {
     "id": "pro-brandon-mcnulty",
@@ -609,7 +628,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Time Trialist/GC/Climber/Domestique",
     "criticalPower": 428,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 183
   },
   {
     "id": "pro-giulio-pellizzari",
@@ -620,7 +640,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Climber/GC",
     "criticalPower": 378,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 183
   },
   {
     "id": "pro-beno-t-cosnefroy",
@@ -631,7 +652,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Puncheur/Classics/Breakaway",
     "criticalPower": 400,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-florian-lipowitz",
@@ -642,7 +664,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "GC/Climber/Time Trialist",
     "criticalPower": 416,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 181
   },
   {
     "id": "pro-laurence-pithie",
@@ -653,7 +676,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Classics/Sprinter/Puncheur",
     "criticalPower": 422,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 187
   },
   {
     "id": "pro-romain-gr-goire",
@@ -664,7 +688,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Puncheur/Classics/Climber",
     "criticalPower": 392,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 177
   },
   {
     "id": "pro-mads-pedersen",
@@ -675,7 +700,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Classics/Sprinter/Rouleur",
     "criticalPower": 448,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 179
   },
   {
     "id": "pro-davide-piganzoli",
@@ -686,7 +712,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "GC/Climber",
     "criticalPower": 388,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 174
   },
   {
     "id": "pro-tobias-lund-andresen",
@@ -697,7 +724,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Sprinter/Classics/Lead-out",
     "criticalPower": 414,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 180
   },
   {
     "id": "pro-matteo-jorgenson",
@@ -708,7 +736,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Classics/Climber",
     "criticalPower": 432,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 190
   },
   {
     "id": "pro-enric-mas",
@@ -719,7 +748,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "GC/Climber",
     "criticalPower": 384,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 177
   },
   {
     "id": "pro-juan-ayuso",
@@ -730,7 +760,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "GC/Climber/Time Trialist",
     "criticalPower": 412,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 183
   },
   {
     "id": "pro-tim-merlier",
@@ -741,7 +772,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Sprinter/Cross",
     "criticalPower": 408,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 185
   },
   {
     "id": "pro-jordi-meeus",
@@ -752,7 +784,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Sprinter",
     "criticalPower": 424,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 190
   },
   {
     "id": "pro-olav-kooij",
@@ -763,7 +796,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Sprinter",
     "criticalPower": 412,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 184
   },
   {
     "id": "pro-matthew-brennan",
@@ -774,7 +808,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Sprinter/Classics/Track",
     "criticalPower": 422,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-alex-aranburu",
@@ -785,7 +820,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Sprinter",
     "criticalPower": 406,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 178
   },
   {
     "id": "pro-jenno-berckmoes",
@@ -796,7 +832,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur/Classics/Sprinter",
     "criticalPower": 408,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 177
   },
   {
     "id": "pro-dorian-godon",
@@ -807,7 +844,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Puncheur/Sprinter/Classics",
     "criticalPower": 422,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 190
   },
   {
     "id": "pro-primo-rogli-",
@@ -818,7 +856,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 36,
     "phenotype": "GC/Climber/Puncheur",
     "criticalPower": 405,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 177
   },
   {
     "id": "pro-guillermo-thomas-silva",
@@ -829,7 +868,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur/Sprinter/Climber",
     "criticalPower": 408,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 175
   },
   {
     "id": "pro-quinn-simmons",
@@ -840,7 +880,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Classics/Breakaway/Puncheur",
     "criticalPower": 432,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 182
   },
   {
     "id": "pro-filippo-ganna",
@@ -851,7 +892,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Time Trialist/Track/Classics",
     "criticalPower": 480,
-    "weightKg": 82
+    "weightKg": 82,
+    "heightCm": 193
   },
   {
     "id": "pro-dylan-groenewegen",
@@ -862,7 +904,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 402,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 177
   },
   {
     "id": "pro-ion-izagirre",
@@ -873,7 +916,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Climber/Time Trialist",
     "criticalPower": 394,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 173
   },
   {
     "id": "pro-marco-brenner",
@@ -884,7 +928,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/Time Trialist",
     "criticalPower": 386,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 178
   },
   {
     "id": "pro-sepp-kuss",
@@ -895,7 +940,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Climber/GC/Domestique",
     "criticalPower": 378,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 180
   },
   {
     "id": "pro-mathys-rondel",
@@ -906,7 +952,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 382,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-jasper-stuyven",
@@ -917,7 +964,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Classics/Sprinter/Lead-out",
     "criticalPower": 436,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 186
   },
   {
     "id": "pro-thymen-arensman",
@@ -928,7 +976,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Time Trialist/Climber",
     "criticalPower": 420,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 190
   },
   {
     "id": "pro-milan-fretin",
@@ -939,7 +988,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Track/Classics",
     "criticalPower": 414,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 182
   },
   {
     "id": "pro-k-vin-vauquelin",
@@ -950,7 +1000,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur/GC/Time Trialist",
     "criticalPower": 422,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 176
   },
   {
     "id": "pro-oscar-onley",
@@ -961,7 +1012,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 382,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 173
   },
   {
     "id": "pro-christophe-laporte",
@@ -972,7 +1024,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Classics/Sprinter/Lead-out",
     "criticalPower": 438,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 189
   },
   {
     "id": "pro-jan-christen",
@@ -983,7 +1036,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Puncheur/Climber/Classics",
     "criticalPower": 398,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 183
   },
   {
     "id": "pro-alessandro-fancellu",
@@ -994,7 +1048,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/GC",
     "criticalPower": 368,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 172
   },
   {
     "id": "pro-jonathan-milan",
@@ -1005,7 +1060,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter/Track",
     "criticalPower": 472,
-    "weightKg": 84
+    "weightKg": 84,
+    "heightCm": 194
   },
   {
     "id": "pro-paul-lapeira",
@@ -1016,7 +1072,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Puncheur/Classics/Sprinter",
     "criticalPower": 408,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 176
   },
   {
     "id": "pro-s-ren-w-renskjold",
@@ -1027,7 +1084,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter/Time Trialist/Classics",
     "criticalPower": 466,
-    "weightKg": 83
+    "weightKg": 83,
+    "heightCm": 191
   },
   {
     "id": "pro-natnael-tesfatsion",
@@ -1038,7 +1096,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Sprinter/Climber",
     "criticalPower": 394,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 175
   },
   {
     "id": "pro-max-kanter",
@@ -1049,7 +1108,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 402,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 176
   },
   {
     "id": "pro-jarno-widar",
@@ -1060,7 +1120,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 354,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 166
   },
   {
     "id": "pro-antonio-tiberi",
@@ -1071,7 +1132,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "GC/Time Trialist/Climber",
     "criticalPower": 406,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 182
   },
   {
     "id": "pro-jai-hindley",
@@ -1082,7 +1144,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "GC/Climber",
     "criticalPower": 376,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 175
   },
   {
     "id": "pro-harold-tejada",
@@ -1093,7 +1156,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Climber/GC/Breakaway",
     "criticalPower": 386,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 180
   },
   {
     "id": "pro-anthon-charmig",
@@ -1104,7 +1168,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Puncheur/Climber/Breakaway",
     "criticalPower": 392,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 182
   },
   {
     "id": "pro-santiago-buitrago",
@@ -1115,7 +1180,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 370,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 174
   },
   {
     "id": "pro-alex-baudin",
@@ -1126,7 +1192,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur/Climber/Breakaway",
     "criticalPower": 398,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 183
   },
   {
     "id": "pro-biniam-girmay",
@@ -1137,7 +1204,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter/Classics/Puncheur",
     "criticalPower": 402,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 184
   },
   {
     "id": "pro-luk-kubi-",
@@ -1148,7 +1216,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics/Puncheur",
     "criticalPower": 406,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 175
   },
   {
     "id": "pro-pello-bilbao",
@@ -1159,7 +1228,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "GC/Climber/Puncheur",
     "criticalPower": 374,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 169
   },
   {
     "id": "pro-igor-arrieta",
@@ -1170,7 +1240,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Climber/Puncheur/Domestique",
     "criticalPower": 398,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 182
   },
   {
     "id": "pro-jordan-jegat",
@@ -1181,7 +1252,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 376,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 176
   },
   {
     "id": "pro-iv-n-romeo",
@@ -1192,7 +1264,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Time Trialist/Puncheur/Climber",
     "criticalPower": 436,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 193
   },
   {
     "id": "pro-matthew-riccitello",
@@ -1203,7 +1276,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Climber/GC",
     "criticalPower": 342,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 172
   },
   {
     "id": "pro-egan-bernal",
@@ -1214,7 +1288,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "GC/Climber/MTB",
     "criticalPower": 372,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 175
   },
   {
     "id": "pro-filippo-zana",
@@ -1225,7 +1300,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Breakaway",
     "criticalPower": 388,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 185
   },
   {
     "id": "pro-louis-barr-",
@@ -1236,7 +1312,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Puncheur/Climber/Breakaway",
     "criticalPower": 386,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 184
   },
   {
     "id": "pro-cl-ment-venturini",
@@ -1247,7 +1324,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Sprinter/Cross",
     "criticalPower": 392,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 165
   },
   {
     "id": "pro-adam-yates",
@@ -1258,7 +1336,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "GC/Climber",
     "criticalPower": 368,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 172
   },
   {
     "id": "pro-lewis-askey",
@@ -1269,7 +1348,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Classics/Sprinter/Cross",
     "criticalPower": 416,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 187
   },
   {
     "id": "pro-derek-gee-west",
@@ -1280,7 +1360,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Breakaway/Time Trialist",
     "criticalPower": 410,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 186
   },
   {
     "id": "pro-afonso-eul-lio",
@@ -1291,7 +1372,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Climber/Puncheur/GC",
     "criticalPower": 384,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 174
   },
   {
     "id": "pro-lennert-van-eetvelt",
@@ -1302,7 +1384,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Climber/Puncheur/GC",
     "criticalPower": 386,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 175
   },
   {
     "id": "pro-ben-tulett",
@@ -1313,7 +1396,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Climber/Puncheur/GC",
     "criticalPower": 368,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 169
   },
   {
     "id": "pro-florian-vermeersch",
@@ -1324,7 +1408,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Time Trialist/Gravel",
     "criticalPower": 438,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 193
   },
   {
     "id": "pro-michael-storer",
@@ -1335,7 +1420,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Breakaway",
     "criticalPower": 380,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 177
   },
   {
     "id": "pro-andreas-leknessund",
@@ -1346,7 +1432,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Climber/GC",
     "criticalPower": 418,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 185
   },
   {
     "id": "pro-mathias-vacek",
@@ -1357,7 +1444,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Classics/Time Trialist/Puncheur",
     "criticalPower": 434,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 188
   },
   {
     "id": "pro-ant-nio-morgado",
@@ -1368,7 +1456,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Classics/Puncheur/Sprinter",
     "criticalPower": 412,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-alexandre-delettre",
@@ -1379,7 +1468,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Sprinter/Breakaway",
     "criticalPower": 396,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 170
   },
   {
     "id": "pro-michael-matthews",
@@ -1390,7 +1480,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Sprinter/Puncheur/Classics",
     "criticalPower": 414,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-bryan-coquard",
@@ -1401,7 +1492,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Track/Puncheur",
     "criticalPower": 350,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 169
   },
   {
     "id": "pro-jhonatan-narv-ez",
@@ -1412,7 +1504,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Puncheur/Classics/Sprinter",
     "criticalPower": 402,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 174
   },
   {
     "id": "pro-jakob-omrzel",
@@ -1423,7 +1516,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 19,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 388,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-finn-fisher-black",
@@ -1434,7 +1528,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur/Climber/Time Trialist",
     "criticalPower": 388,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 189
   },
   {
     "id": "pro-quinten-hermans",
@@ -1445,7 +1540,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Cross",
     "criticalPower": 396,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 174
   },
   {
     "id": "pro-luke-plapp",
@@ -1456,7 +1552,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Time Trialist/GC/Climber",
     "criticalPower": 435,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 181
   },
   {
     "id": "pro-l-o-bisiaux",
@@ -1467,7 +1564,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Cross/Climber/GC",
     "criticalPower": 376,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 181
   },
   {
     "id": "pro-per-strand-hagenes",
@@ -1478,7 +1576,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Classics/Puncheur/Time Trialist",
     "criticalPower": 424,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 186
   },
   {
     "id": "pro-mike-teunissen",
@@ -1489,7 +1588,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Classics/Lead-out/Sprinter",
     "criticalPower": 418,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 184
   },
   {
     "id": "pro-alec-segaert",
@@ -1500,7 +1600,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Time Trialist/Classics/Rouleur",
     "criticalPower": 442,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 188
   },
   {
     "id": "pro-andrea-vendrame",
@@ -1511,7 +1612,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 396,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 168
   },
   {
     "id": "pro-cristi-n-rodr-guez",
@@ -1522,7 +1624,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Climber/GC",
     "criticalPower": 364,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 177
   },
   {
     "id": "pro-ludovico-crescioli",
@@ -1533,7 +1636,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 382,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 175
   },
   {
     "id": "pro-tim-wellens",
@@ -1544,7 +1648,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 34,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 414,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 183
   },
   {
     "id": "pro-noa-isidore",
@@ -1555,7 +1660,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 406,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 180
   },
   {
     "id": "pro-anthony-turgis",
@@ -1566,7 +1672,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 422,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 179
   },
   {
     "id": "pro-frits-biesterbos",
@@ -1577,7 +1684,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Cross/Puncheur",
     "criticalPower": 396,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 179
   },
   {
     "id": "pro-valentin-paret-peintre",
@@ -1588,7 +1696,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Climber/GC",
     "criticalPower": 348,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 178
   },
   {
     "id": "pro-aleksandr-vlasov",
@@ -1599,7 +1708,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "GC/Climber",
     "criticalPower": 392,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 186
   },
   {
     "id": "pro-pavel-bittner",
@@ -1610,7 +1720,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 412,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 186
   },
   {
     "id": "pro-alexis-renard",
@@ -1621,7 +1732,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 418,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 186
   },
   {
     "id": "pro-thibaud-gruel",
@@ -1632,7 +1744,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 402,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-jon-barrenetxea",
@@ -1643,7 +1756,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 404,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 188
   },
   {
     "id": "pro-ethan-vernon",
@@ -1654,7 +1768,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter/Track",
     "criticalPower": 414,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 188
   },
   {
     "id": "pro-j-rgen-nordhagen",
@@ -1665,7 +1780,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Climber/GC",
     "criticalPower": 380,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 177
   },
   {
     "id": "pro-ben-healy",
@@ -1676,7 +1792,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 398,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 175
   },
   {
     "id": "pro-sebastian-berwick",
@@ -1687,7 +1804,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 374,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 175
   },
   {
     "id": "pro-henok-mulubrhan",
@@ -1698,7 +1816,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 384,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 176
   },
   {
     "id": "pro-corbin-strong",
@@ -1709,7 +1828,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter/Puncheur",
     "criticalPower": 404,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 173
   },
   {
     "id": "pro-matteo-malucelli",
@@ -1720,7 +1840,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 398,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 171
   },
   {
     "id": "pro-jakob-s-derqvist",
@@ -1731,7 +1852,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 450,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 191
   },
   {
     "id": "pro-andrew-august",
@@ -1742,7 +1864,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 376,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 171
   },
   {
     "id": "pro-matteo-moschetti",
@@ -1753,7 +1876,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 398,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 179
   },
   {
     "id": "pro-giovanni-lonardi",
@@ -1764,7 +1888,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 404,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 180
   },
   {
     "id": "pro-rick-pluimers",
@@ -1775,7 +1900,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 412,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 179
   },
   {
     "id": "pro-arnaud-de-lie",
@@ -1786,7 +1912,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 442,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 182
   },
   {
     "id": "pro-ramses-debruyne",
@@ -1797,7 +1924,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 395,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 179
   },
   {
     "id": "pro-matteo-trentin",
@@ -1808,7 +1936,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 420,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 179
   },
   {
     "id": "pro-eric-antonio-fag-ndez",
@@ -1819,7 +1948,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 372,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-daniel-felipe-mart-nez",
@@ -1830,7 +1960,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Climber",
     "criticalPower": 372,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 174
   },
   {
     "id": "pro-axel-laurance",
@@ -1841,7 +1972,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 402,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 179
   },
   {
     "id": "pro-yevgeniy-fedorov",
@@ -1852,7 +1984,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Time Trialist/Breakaway",
     "criticalPower": 424,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 193
   },
   {
     "id": "pro-maxim-van-gils",
@@ -1863,7 +1996,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 384,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 174
   },
   {
     "id": "pro-yannis-voisard",
@@ -1874,7 +2008,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 368,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 176
   },
   {
     "id": "pro-jan-castellon",
@@ -1885,7 +2020,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 362,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 176
   },
   {
     "id": "pro-cl-ment-berthet",
@@ -1896,7 +2032,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Climber/GC",
     "criticalPower": 388,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 184
   },
   {
     "id": "pro-guillaume-martin",
@@ -1907,7 +2044,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Climber/GC",
     "criticalPower": 352,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 173
   },
   {
     "id": "pro-anders-foldager",
@@ -1918,7 +2056,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 402,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 181
   },
   {
     "id": "pro-alessandro-pinarello",
@@ -1929,7 +2068,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 384,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 175
   },
   {
     "id": "pro-xabier-berasategi",
@@ -1940,7 +2080,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 388,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 179
   },
   {
     "id": "pro-riley-sheehan",
@@ -1951,7 +2092,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 414,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 182
   },
   {
     "id": "pro-nicolas-vinokurov",
@@ -1962,7 +2104,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 394,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 184
   },
   {
     "id": "pro-luca-mozzato",
@@ -1973,7 +2116,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 404,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 178
   },
   {
     "id": "pro-ben-o-connor",
@@ -1984,7 +2128,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "GC/Climber",
     "criticalPower": 403,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 188
   },
   {
     "id": "pro-matys-grisel",
@@ -1995,7 +2140,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 408,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-steffen-de-schuyteneer",
@@ -2006,7 +2152,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 406,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 180
   },
   {
     "id": "pro-andrea-raccagni-noviero",
@@ -2017,7 +2164,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Time Trialist/Classics",
     "criticalPower": 418,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 183
   },
   {
     "id": "pro-diego-ulissi",
@@ -2028,7 +2176,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 36,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 384,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 175
   },
   {
     "id": "pro-luke-mudgway",
@@ -2039,7 +2188,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 396,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 171
   },
   {
     "id": "pro-tim-van-dijke",
@@ -2050,7 +2200,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Classics/Lead-out",
     "criticalPower": 428,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 190
   },
   {
     "id": "pro-max-walscheid",
@@ -2061,7 +2212,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Sprinter/Time Trialist",
     "criticalPower": 455,
-    "weightKg": 89
+    "weightKg": 89,
+    "heightCm": 199
   },
   {
     "id": "pro-jay-vine",
@@ -2072,7 +2224,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Climber/Time Trialist",
     "criticalPower": 404,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 184
   },
   {
     "id": "pro-marc-hirschi",
@@ -2083,7 +2236,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 388,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 173
   },
   {
     "id": "pro-cl-ment-champoussin",
@@ -2094,7 +2248,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 368,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 180
   },
   {
     "id": "pro-alessandro-romele",
@@ -2105,7 +2260,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 404,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 186
   },
   {
     "id": "pro-domenico-pozzovivo",
@@ -2116,7 +2272,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 312,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 165
   },
   {
     "id": "pro-arvid-de-kleijn",
@@ -2127,7 +2284,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 402,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 171
   },
   {
     "id": "pro-matt-o-vercher",
@@ -2138,7 +2296,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Puncheur",
     "criticalPower": 388,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 171
   },
   {
     "id": "pro-axel-huens",
@@ -2149,7 +2308,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 404,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-aim-de-gendt",
@@ -2160,7 +2320,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Breakaway",
     "criticalPower": 412,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-ewen-costiou",
@@ -2171,7 +2332,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 392,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-stanis-aw-anio-kowski",
@@ -2182,7 +2344,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 398,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 181
   },
   {
     "id": "pro-pau-miquel",
@@ -2193,7 +2356,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 392,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 180
   },
   {
     "id": "pro-michael-valgren",
@@ -2204,7 +2368,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 422,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 179
   },
   {
     "id": "pro-du-an-rajovi-",
@@ -2215,7 +2380,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 396,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 183
   },
   {
     "id": "pro-georg-zimmermann",
@@ -2226,7 +2392,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Breakaway/Climber",
     "criticalPower": 394,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 181
   },
   {
     "id": "pro-jason-tesson",
@@ -2237,7 +2404,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 396,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 166
   },
   {
     "id": "pro-robert-donaldson",
@@ -2248,7 +2416,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 404,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 177
   },
   {
     "id": "pro-luke-tuckwell",
@@ -2259,7 +2428,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Climber/GC",
     "criticalPower": 378,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-cl-ment-braz-afonso",
@@ -2270,7 +2440,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 380,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-stefan-k-ng",
@@ -2281,7 +2452,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics",
     "criticalPower": 472,
-    "weightKg": 83
+    "weightKg": 83,
+    "heightCm": 193
   },
   {
     "id": "pro-ra-l-garc-a-pierna",
@@ -2292,7 +2464,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Time Trialist/Climber",
     "criticalPower": 406,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 175
   },
   {
     "id": "pro-andreas-kron",
@@ -2303,7 +2476,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 388,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 177
   },
   {
     "id": "pro-bart-lemmen",
@@ -2314,7 +2488,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Climber/GC",
     "criticalPower": 404,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-kevin-vermaerke",
@@ -2325,7 +2500,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 402,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 179
   },
   {
     "id": "pro-nils-politt",
@@ -2336,7 +2512,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 452,
-    "weightKg": 80
+    "weightKg": 80,
+    "heightCm": 192
   },
   {
     "id": "pro-ibon-ruiz",
@@ -2347,7 +2524,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Climber",
     "criticalPower": 376,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 178
   },
   {
     "id": "pro-alexander-kamp",
@@ -2358,7 +2536,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 402,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-jonas-abrahamsen",
@@ -2369,7 +2548,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Breakaway/Classics",
     "criticalPower": 434,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 183
   },
   {
     "id": "pro-simone-gualdi",
@@ -2380,7 +2560,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 382,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 175
   },
   {
     "id": "pro-alexey-lutsenko",
@@ -2391,7 +2572,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 412,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 175
   },
   {
     "id": "pro-pierre-gautherat",
@@ -2402,7 +2584,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 412,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 177
   },
   {
     "id": "pro-orluis-aular",
@@ -2413,7 +2596,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Sprinter/Puncheur",
     "criticalPower": 402,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 176
   },
   {
     "id": "pro-alberto-bettiol",
@@ -2424,7 +2608,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 416,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 180
   },
   {
     "id": "pro-lennart-jasch",
@@ -2435,7 +2620,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 394,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 185
   },
   {
     "id": "pro-cian-uijtdebroeks",
@@ -2446,7 +2632,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "GC/Climber",
     "criticalPower": 398,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 185
   },
   {
     "id": "pro-jan-hirt",
@@ -2457,7 +2644,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 34,
     "phenotype": "Climber/GC",
     "criticalPower": 368,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 181
   },
   {
     "id": "pro-urko-berrade",
@@ -2468,7 +2656,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Puncheur",
     "criticalPower": 386,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 184
   },
   {
     "id": "pro-noah-hobbs",
@@ -2479,7 +2668,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Sprinter/Track",
     "criticalPower": 396,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-georg-steinhauser",
@@ -2490,7 +2680,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 404,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 185
   },
   {
     "id": "pro-iv-n-ramiro-sosa",
@@ -2501,7 +2692,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 332,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 168
   },
   {
     "id": "pro-hugo-hofstetter",
@@ -2512,7 +2704,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 402,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 170
   },
   {
     "id": "pro-emilien-jeanni-re",
@@ -2523,7 +2716,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Puncheur",
     "criticalPower": 392,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-paul-penho-t",
@@ -2534,7 +2728,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 396,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 174
   },
   {
     "id": "pro-maxime-decomble",
@@ -2545,7 +2740,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Time Trialist/Climber",
     "criticalPower": 398,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 172
   },
   {
     "id": "pro-sergio-higuita",
@@ -2556,7 +2752,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 346,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 163
   },
   {
     "id": "pro-lorenzo-fortunato",
@@ -2567,7 +2764,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Climber/GC",
     "criticalPower": 352,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 170
   },
   {
     "id": "pro-magnus-cort",
@@ -2578,7 +2776,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Breakaway/Sprinter",
     "criticalPower": 414,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-luke-lamperti",
@@ -2589,7 +2788,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 402,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 180
   },
   {
     "id": "pro-markel-beloki",
@@ -2600,7 +2800,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Climber/GC",
     "criticalPower": 386,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 183
   },
   {
     "id": "pro-felix-gro-schartner",
@@ -2611,7 +2812,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Climber/Domestique",
     "criticalPower": 396,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 184
   },
   {
     "id": "pro-carlos-canal",
@@ -2622,7 +2824,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 396,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 179
   },
   {
     "id": "pro-nicolas-breuillard",
@@ -2633,7 +2836,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 372,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-tim-torn-teutenberg",
@@ -2644,7 +2848,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Sprinter/Track",
     "criticalPower": 412,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 183
   },
   {
     "id": "pro-matteo-sobrero",
@@ -2655,7 +2860,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Time Trialist/Climber",
     "criticalPower": 412,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 177
   },
   {
     "id": "pro-antoine-l-hote",
@@ -2666,7 +2872,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 398,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 173
   },
   {
     "id": "pro-tobias-foss",
@@ -2677,7 +2884,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Time Trialist/GC",
     "criticalPower": 436,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 184
   },
   {
     "id": "pro-mauri-vansevenant",
@@ -2688,7 +2896,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 362,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 175
   },
   {
     "id": "pro-brady-gilmore",
@@ -2699,7 +2908,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Sprinter/Track",
     "criticalPower": 396,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 172
   },
   {
     "id": "pro-lander-loockx",
@@ -2710,7 +2920,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Puncheur",
     "criticalPower": 398,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 182
   },
   {
     "id": "pro-gerben-thijssen",
@@ -2721,7 +2932,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Sprinter/Track",
     "criticalPower": 394,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 174
   },
   {
     "id": "pro-gianni-vermeersch",
@@ -2732,7 +2944,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Classics/Cross",
     "criticalPower": 414,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 173
   },
   {
     "id": "pro-embret-svestad-b-rdseng",
@@ -2743,7 +2956,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Climber/GC",
     "criticalPower": 384,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 185
   },
   {
     "id": "pro-emiel-verstrynge",
@@ -2754,7 +2968,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Cross/Climber",
     "criticalPower": 392,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 189
   },
   {
     "id": "pro-s-ren-kragh-andersen",
@@ -2765,7 +2980,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics/Time Trialist",
     "criticalPower": 424,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 178
   },
   {
     "id": "pro-filippo-fiorelli",
@@ -2776,7 +2992,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Sprinter/Puncheur",
     "criticalPower": 398,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 177
   },
   {
     "id": "pro-sam-welsford",
@@ -2787,7 +3004,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Sprinter/Track",
     "criticalPower": 432,
-    "weightKg": 80
+    "weightKg": 80,
+    "heightCm": 180
   },
   {
     "id": "pro-edoardo-zambanini",
@@ -2798,7 +3016,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 388,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 180
   },
   {
     "id": "pro-aubin-sparfel",
@@ -2809,7 +3028,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Puncheur",
     "criticalPower": 398,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 176
   },
   {
     "id": "pro-jo-o-almeida",
@@ -2820,7 +3040,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "GC/Climber/Time Trialist",
     "criticalPower": 402,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 178
   },
   {
     "id": "pro-ilan-van-wilder",
@@ -2831,7 +3052,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "GC/Climber",
     "criticalPower": 388,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 171
   },
   {
     "id": "pro-mark-donovan",
@@ -2842,7 +3064,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 386,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 182
   },
   {
     "id": "pro-carlos-rodr-guez",
@@ -2853,7 +3076,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "GC/Climber",
     "criticalPower": 398,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 183
   },
   {
     "id": "pro-johannes-kulset",
@@ -2864,7 +3088,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Climber/GC",
     "criticalPower": 374,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 175
   },
   {
     "id": "pro-marcel-camprub-",
@@ -2875,7 +3100,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 380,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 178
   },
   {
     "id": "pro-pepijn-reinderink",
@@ -2886,7 +3112,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 402,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 181
   },
   {
     "id": "pro-jenthe-biermans",
@@ -2897,7 +3124,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 414,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 184
   },
   {
     "id": "pro-maty-kopeck-",
@@ -2908,7 +3136,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 398,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 177
   },
   {
     "id": "pro-damiano-caruso",
@@ -2919,7 +3148,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 38,
     "phenotype": "GC/Climber",
     "criticalPower": 395,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 179
   },
   {
     "id": "pro-henrik-pedersen",
@@ -2930,7 +3160,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 408,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 181
   },
   {
     "id": "pro-bruno-armirail",
@@ -2941,7 +3172,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 442,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 190
   },
   {
     "id": "pro-adri-pericas",
@@ -2952,7 +3184,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 19,
     "phenotype": "Climber/GC",
     "criticalPower": 380,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-cl-ment-izquierdo",
@@ -2963,7 +3196,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 382,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 175
   },
   {
     "id": "pro-ivo-oliveira",
@@ -2974,7 +3208,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Time Trialist/Track",
     "criticalPower": 418,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 185
   },
   {
     "id": "pro-chris-harper",
@@ -2985,7 +3220,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 382,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 185
   },
   {
     "id": "pro-stefano-oldani",
@@ -2996,7 +3232,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 390,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 178
   },
   {
     "id": "pro-iv-n-cobo",
@@ -3007,7 +3244,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 366,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-jos-manuel-d-az",
@@ -3018,7 +3256,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 360,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 177
   },
   {
     "id": "pro-javier-romo",
@@ -3029,7 +3268,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 404,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 184
   },
   {
     "id": "pro-tobias-m-ller",
@@ -3040,7 +3280,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Puncheur",
     "criticalPower": 390,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 174
   },
   {
     "id": "pro-huub-artz",
@@ -3051,7 +3292,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 416,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 186
   },
   {
     "id": "pro-rasmus-tiller",
@@ -3062,7 +3304,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 430,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 174
   },
   {
     "id": "pro-pablo-castrillo",
@@ -3073,7 +3316,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 396,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 183
   },
   {
     "id": "pro-tibor-del-grosso",
@@ -3084,7 +3328,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Cross/Classics",
     "criticalPower": 425,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 180
   },
   {
     "id": "pro-gregor-m-hlberger",
@@ -3095,7 +3340,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Climber/Domestique",
     "criticalPower": 388,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 180
   },
   {
     "id": "pro-nairo-quintana",
@@ -3106,7 +3352,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Climber/GC",
     "criticalPower": 355,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 166
   },
   {
     "id": "pro-josh-burnett",
@@ -3117,7 +3364,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 374,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-gotzon-mart-n",
@@ -3128,7 +3376,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 380,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 178
   },
   {
     "id": "pro-roger-adri-",
@@ -3139,7 +3388,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 392,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 179
   },
   {
     "id": "pro-martin-tj-tta",
@@ -3150,7 +3400,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 386,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 182
   },
   {
     "id": "pro-kim-heiduk",
@@ -3161,7 +3412,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Lead-out/Classics",
     "criticalPower": 414,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 184
   },
   {
     "id": "pro-toms-skuji-",
@@ -3172,7 +3424,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 34,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 416,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 178
   },
   {
     "id": "pro-fred-wright",
@@ -3183,7 +3436,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 418,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 184
   },
   {
     "id": "pro-daan-hoole",
@@ -3194,7 +3448,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 478,
-    "weightKg": 85
+    "weightKg": 85,
+    "heightCm": 198
   },
   {
     "id": "pro-alessandro-borgo",
@@ -3205,7 +3460,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 402,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 175
   },
   {
     "id": "pro-alessandro-covi",
@@ -3216,7 +3472,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 388,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 176
   },
   {
     "id": "pro-eduardo-sep-lveda",
@@ -3227,7 +3484,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 358,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 173
   },
   {
     "id": "pro-c-sar-mac-as",
@@ -3238,7 +3496,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Track",
     "criticalPower": 384,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-lukas-nerurkar",
@@ -3249,7 +3508,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 388,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-victor-campenaerts",
@@ -3260,7 +3520,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 34,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 424,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 173
   },
   {
     "id": "pro-artem-shmidt",
@@ -3271,7 +3532,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 416,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 191
   },
   {
     "id": "pro-cees-bol",
@@ -3282,7 +3544,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 432,
-    "weightKg": 80
+    "weightKg": 80,
+    "heightCm": 194
   },
   {
     "id": "pro-sam-maisonobe",
@@ -3293,7 +3556,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 370,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-bastien-tronchon",
@@ -3304,7 +3568,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 398,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 185
   },
   {
     "id": "pro-marijn-van-den-berg",
@@ -3315,7 +3580,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Puncheur",
     "criticalPower": 402,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 183
   },
   {
     "id": "pro-danny-van-poppel",
@@ -3326,7 +3592,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Lead-out/Sprinter",
     "criticalPower": 418,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 183
   },
   {
     "id": "pro-dylan-teuns",
@@ -3337,7 +3604,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 388,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 181
   },
   {
     "id": "pro-matej-mohori-",
@@ -3348,7 +3616,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics/Breakaway",
     "criticalPower": 426,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 185
   },
   {
     "id": "pro-brent-van-moer",
@@ -3359,7 +3628,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Rouleur",
     "criticalPower": 424,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 182
   },
   {
     "id": "pro-liam-slock",
@@ -3370,7 +3640,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Classics/Breakaway",
     "criticalPower": 412,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 188
   },
   {
     "id": "pro-jefferson-alveiro-cepeda",
@@ -3381,7 +3652,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Climber/GC",
     "criticalPower": 350,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 170
   },
   {
     "id": "pro-jamie-meehan",
@@ -3392,7 +3664,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 376,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-wout-poels",
@@ -3403,7 +3676,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 382,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 183
   },
   {
     "id": "pro-juan-sebasti-n-molano",
@@ -3414,7 +3688,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Sprinter/Track",
     "criticalPower": 402,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 180
   },
   {
     "id": "pro-nicolas-prodhomme",
@@ -3425,7 +3700,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 372,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 174
   },
   {
     "id": "pro-magnus-sheffield",
@@ -3436,7 +3712,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Classics/Time Trialist",
     "criticalPower": 424,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 183
   },
   {
     "id": "pro-adrien-boichis",
@@ -3447,7 +3724,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "MTB/Puncheur",
     "criticalPower": 386,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-stan-dewulf",
@@ -3458,7 +3736,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 418,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 174
   },
   {
     "id": "pro-thomas-pesenti",
@@ -3469,7 +3748,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 378,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-fernando-gaviria",
@@ -3480,7 +3760,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Track",
     "criticalPower": 390,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 180
   },
   {
     "id": "pro-emil-herzog",
@@ -3491,7 +3772,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Puncheur/Time Trialist",
     "criticalPower": 396,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 184
   },
   {
     "id": "pro-carter-bettles",
@@ -3502,7 +3784,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 388,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 184
   },
   {
     "id": "pro-alex-tolio",
@@ -3513,7 +3796,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 356,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 176
   },
   {
     "id": "pro-mick-van-dijke",
@@ -3524,7 +3808,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Classics/Time Trialist",
     "criticalPower": 424,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 190
   },
   {
     "id": "pro-joshua-giddings",
@@ -3535,7 +3820,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Track/Sprinter",
     "criticalPower": 404,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 181
   },
   {
     "id": "pro-tord-gudmestad",
@@ -3546,7 +3832,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 404,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 181
   },
   {
     "id": "pro-erlend-blikra",
@@ -3557,7 +3844,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Sprinter/Lead-out",
     "criticalPower": 400,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 186
   },
   {
     "id": "pro-felix-engelhardt",
@@ -3568,7 +3856,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Puncheur/Sprinter",
     "criticalPower": 396,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-cl-ment-russo",
@@ -3579,7 +3868,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Lead-out/Classics",
     "criticalPower": 414,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 186
   },
   {
     "id": "pro-davide-ballerini",
@@ -3590,7 +3880,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 414,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 183
   },
   {
     "id": "pro-florian-stork",
@@ -3601,7 +3892,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 378,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 185
   },
   {
     "id": "pro-fredrik-dversnes-lavik",
@@ -3612,7 +3904,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 408,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 186
   },
   {
     "id": "pro-vito-braet",
@@ -3623,7 +3916,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 402,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 184
   },
   {
     "id": "pro-rasmus-s-jberg-pedersen",
@@ -3634,7 +3928,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 418,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 180
   },
   {
     "id": "pro-joris-delbove",
@@ -3645,7 +3940,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 376,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-baptiste-vadic",
@@ -3656,7 +3952,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 394,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 182
   },
   {
     "id": "pro-ben-turner",
@@ -3667,7 +3964,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Cross",
     "criticalPower": 438,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 194
   },
   {
     "id": "pro-r-mi-cavagna",
@@ -3678,7 +3976,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 448,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 186
   },
   {
     "id": "pro-diego-pescador",
@@ -3689,7 +3988,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Climber/GC",
     "criticalPower": 356,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 173
   },
   {
     "id": "pro-alex-molenaar",
@@ -3700,7 +4000,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Climber",
     "criticalPower": 382,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 184
   },
   {
     "id": "pro-pau-mart-",
@@ -3711,7 +4012,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 380,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-filippo-turconi",
@@ -3722,7 +4024,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 366,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 174
   },
   {
     "id": "pro-tobias-svarre",
@@ -3733,7 +4036,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Climber",
     "criticalPower": 388,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 178
   },
   {
     "id": "pro-gianmarco-garofoli",
@@ -3744,7 +4048,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Climber",
     "criticalPower": 376,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 180
   },
   {
     "id": "pro-sandy-dujardin",
@@ -3755,7 +4060,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 396,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 178
   },
   {
     "id": "pro-pascal-ackermann",
@@ -3766,7 +4072,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Sprinter",
     "criticalPower": 412,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 180
   },
   {
     "id": "pro-joshua-tarling",
@@ -3777,7 +4084,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Time Trialist",
     "criticalPower": 474,
-    "weightKg": 79
+    "weightKg": 79,
+    "heightCm": 194
   },
   {
     "id": "pro-martin-marcellusi",
@@ -3788,7 +4096,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 384,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 172
   },
   {
     "id": "pro-abel-balderstone",
@@ -3799,7 +4108,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 354,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 180
   },
   {
     "id": "pro-callum-thornley",
@@ -3810,7 +4120,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Time Trialist",
     "criticalPower": 404,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 190
   },
   {
     "id": "pro-alexander-salby",
@@ -3821,7 +4132,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 404,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 176
   },
   {
     "id": "pro-tiesj-benoot",
@@ -3832,7 +4144,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics",
     "criticalPower": 418,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 190
   },
   {
     "id": "pro-lionel-taminiaux",
@@ -3843,7 +4156,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Sprinter",
     "criticalPower": 402,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 173
   },
   {
     "id": "pro-pierre-thierry",
@@ -3854,7 +4168,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 396,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-sakarias-koller-l-land",
@@ -3865,7 +4180,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Puncheur",
     "criticalPower": 402,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 180
   },
   {
     "id": "pro-simone-velasco",
@@ -3876,7 +4192,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Puncheur",
     "criticalPower": 388,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 170
   },
   {
     "id": "pro-daniel-cavia",
@@ -3887,7 +4204,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 368,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 175
   },
   {
     "id": "pro-su-haoyu",
@@ -3898,7 +4216,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Time Trialist",
     "criticalPower": 394,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-i-ri-leit-o",
@@ -3909,7 +4228,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track",
     "criticalPower": 396,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 175
   },
   {
     "id": "pro-sean-quinn",
@@ -3920,7 +4240,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Puncheur",
     "criticalPower": 390,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 187
   },
   {
     "id": "pro-mats-wenzel",
@@ -3931,7 +4252,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 372,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-hugo-page",
@@ -3942,7 +4264,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 404,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 185
   },
   {
     "id": "pro-santiago-umba",
@@ -3953,7 +4276,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 342,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 170
   },
   {
     "id": "pro-carlos-verona",
@@ -3964,7 +4288,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Climber",
     "criticalPower": 392,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 186
   },
   {
     "id": "pro-luca-covili",
@@ -3975,7 +4300,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 352,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 180
   },
   {
     "id": "pro-alexandre-balmer",
@@ -3986,7 +4312,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 388,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 192
   },
   {
     "id": "pro-junior-lecerf",
@@ -3997,7 +4324,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Climber",
     "criticalPower": 356,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 169
   },
   {
     "id": "pro-mario-aparicio",
@@ -4008,7 +4336,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 358,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-maximilian-schachmann",
@@ -4019,7 +4348,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Puncheur",
     "criticalPower": 406,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 183
   },
   {
     "id": "pro-mattia-cattaneo",
@@ -4030,7 +4360,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Time Trialist",
     "criticalPower": 402,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 184
   },
   {
     "id": "pro-samuel-watson",
@@ -4041,7 +4372,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Classics",
     "criticalPower": 418,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 188
   },
   {
     "id": "pro-mikkel-fr-lich-honor-",
@@ -4052,7 +4384,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Puncheur",
     "criticalPower": 390,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 185
   },
   {
     "id": "pro-tom-kopeck-",
@@ -4063,7 +4396,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics",
     "criticalPower": 394,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 191
   },
   {
     "id": "pro-iv-n-garc-a-cortina",
@@ -4074,7 +4408,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Classics",
     "criticalPower": 418,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 183
   },
   {
     "id": "pro-laurenz-rex",
@@ -4085,7 +4420,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics",
     "criticalPower": 434,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 193
   },
   {
     "id": "pro-george-bennett",
@@ -4096,7 +4432,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Climber",
     "criticalPower": 360,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 180
   },
   {
     "id": "pro-arne-marit",
@@ -4107,7 +4444,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 398,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 185
   },
   {
     "id": "pro-jambaljamts-sainbayar",
@@ -4118,7 +4456,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 376,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 172
   },
   {
     "id": "pro-toon-aerts",
@@ -4129,7 +4468,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Cross",
     "criticalPower": 408,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 188
   },
   {
     "id": "pro-aaron-gate",
@@ -4140,7 +4480,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Track",
     "criticalPower": 418,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 181
   },
   {
     "id": "pro-mathis-le-berre",
@@ -4151,7 +4492,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 398,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 184
   },
   {
     "id": "pro-marc-soler",
@@ -4162,7 +4504,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Climber",
     "criticalPower": 404,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 186
   },
   {
     "id": "pro-axel-van-der-tuuk",
@@ -4173,7 +4516,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur",
     "criticalPower": 404,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 183
   },
   {
     "id": "pro-paul-double",
@@ -4184,7 +4528,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Climber",
     "criticalPower": 368,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 171
   },
   {
     "id": "pro-kasper-asgreen",
@@ -4195,7 +4540,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Classics",
     "criticalPower": 444,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 192
   },
   {
     "id": "pro-cameron-scott",
@@ -4206,7 +4552,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 396,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 183
   },
   {
     "id": "pro-andrea-bagioli",
@@ -4217,7 +4564,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 382,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 176
   },
   {
     "id": "pro-jes-s-herrada",
@@ -4228,7 +4576,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 390,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 183
   },
   {
     "id": "pro-thomas-gachignard",
@@ -4239,7 +4588,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 388,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-axel-zingle",
@@ -4250,7 +4600,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Puncheur",
     "criticalPower": 398,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 173
   },
   {
     "id": "pro-milan-menten",
@@ -4261,7 +4612,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Sprinter",
     "criticalPower": 394,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 174
   },
   {
     "id": "pro-fernando-barcel-",
@@ -4272,7 +4624,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 376,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 173
   },
   {
     "id": "pro-jefferson-alexander-cepeda",
@@ -4283,7 +4636,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Climber",
     "criticalPower": 348,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 164
   },
   {
     "id": "pro-albert-withen-philipsen",
@@ -4294,7 +4648,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 19,
     "phenotype": "Classics",
     "criticalPower": 404,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 184
   },
   {
     "id": "pro-marco-frigo",
@@ -4305,7 +4660,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Breakaway",
     "criticalPower": 404,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 188
   },
   {
     "id": "pro-vincenzo-albanese",
@@ -4316,7 +4672,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Puncheur",
     "criticalPower": 386,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 175
   },
   {
     "id": "pro-jelle-johannink",
@@ -4327,7 +4684,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 408,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 187
   },
   {
     "id": "pro-cedrik-bakke-christophersen",
@@ -4338,7 +4696,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 384,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 184
   },
   {
     "id": "pro-enrico-zanoncello",
@@ -4349,7 +4708,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 170
   },
   {
     "id": "pro-jos-f-lix-parra",
@@ -4360,7 +4720,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 348,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 171
   },
   {
     "id": "pro-mikel-landa",
@@ -4371,7 +4732,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 36,
     "phenotype": "Climber",
     "criticalPower": 364,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 173
   },
   {
     "id": "pro-jon-agirre",
@@ -4382,7 +4744,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 356,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 176
   },
   {
     "id": "pro-wessel-mouris",
@@ -4393,7 +4756,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 426,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 183
   },
   {
     "id": "pro-henri-uhlig",
@@ -4404,7 +4768,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Sprinter",
     "criticalPower": 402,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 181
   },
   {
     "id": "pro--ak-er-en",
@@ -4415,7 +4780,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 180
   },
   {
     "id": "pro-lorenzo-quartucci",
@@ -4426,7 +4792,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 380,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 170
   },
   {
     "id": "pro-juan-felipe-rodr-guez",
@@ -4437,7 +4804,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 364,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 176
   },
   {
     "id": "pro-harry-sweeny",
@@ -4448,7 +4816,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Rouleur",
     "criticalPower": 418,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 186
   },
   {
     "id": "pro-francesco-busatto",
@@ -4459,7 +4828,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur",
     "criticalPower": 388,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 172
   },
   {
     "id": "pro-julius-johansen",
@@ -4470,7 +4840,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 424,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 188
   },
   {
     "id": "pro-joren-bloem",
@@ -4481,7 +4852,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 402,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 180
   },
   {
     "id": "pro-tijmen-graat",
@@ -4492,7 +4864,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Climber",
     "criticalPower": 376,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-walter-calzoni",
@@ -4503,7 +4876,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 382,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 172
   },
   {
     "id": "pro-madis-mihkels",
@@ -4514,7 +4888,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Sprinter",
     "criticalPower": 414,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 184
   },
   {
     "id": "pro-wilco-kelderman",
@@ -4525,7 +4900,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 34,
     "phenotype": "GC",
     "criticalPower": 388,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 185
   },
   {
     "id": "pro-nikita-tsvetkov",
@@ -4536,7 +4912,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 382,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-davide-toneatti",
@@ -4547,7 +4924,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Cross",
     "criticalPower": 382,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 181
   },
   {
     "id": "pro-mirco-maestri",
@@ -4558,7 +4936,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 394,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 182
   },
   {
     "id": "pro-thomas-bonnet",
@@ -4569,7 +4948,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track",
     "criticalPower": 390,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 175
   },
   {
     "id": "pro-anton-schiffer",
@@ -4580,7 +4960,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 382,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-alan-hatherly",
@@ -4591,7 +4972,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "MTB",
     "criticalPower": 394,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 178
   },
   {
     "id": "pro-phil-bauhaus",
@@ -4602,7 +4984,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Sprinter",
     "criticalPower": 406,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 184
   },
   {
     "id": "pro-aur-lien-paret-peintre",
@@ -4613,7 +4996,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Climber",
     "criticalPower": 378,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 184
   },
   {
     "id": "pro-ethan-hayter",
@@ -4624,7 +5008,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Puncheur",
     "criticalPower": 414,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 178
   },
   {
     "id": "pro-fabio-christen",
@@ -4635,7 +5020,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 394,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 184
   },
   {
     "id": "pro-adne-van-engelen",
@@ -4646,7 +5032,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 366,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-xandro-meurisse",
@@ -4657,7 +5044,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 398,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 181
   },
   {
     "id": "pro-sam-oomen",
@@ -4668,7 +5056,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Climber",
     "criticalPower": 374,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 177
   },
   {
     "id": "pro-david-de-la-cruz",
@@ -4679,7 +5068,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 378,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 182
   },
   {
     "id": "pro-nicola-conci",
@@ -4690,7 +5080,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Climber",
     "criticalPower": 378,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 184
   },
   {
     "id": "pro-niklas-larsen",
@@ -4701,7 +5092,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 416,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 180
   },
   {
     "id": "pro-jensen-plowright",
@@ -4712,7 +5104,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter",
     "criticalPower": 398,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 176
   },
   {
     "id": "pro-raman-tsishkou",
@@ -4723,7 +5116,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track",
     "criticalPower": 402,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 189
   },
   {
     "id": "pro-benjamin-thomas",
@@ -4734,7 +5128,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track",
     "criticalPower": 424,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 179
   },
   {
     "id": "pro-mathias-bregnh-j",
@@ -4745,7 +5140,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 380,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 185
   },
   {
     "id": "pro-marc-brustenga",
@@ -4756,7 +5152,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 190
   },
   {
     "id": "pro-micha-kwiatkowski",
@@ -4767,7 +5164,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Classics",
     "criticalPower": 402,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 176
   },
   {
     "id": "pro-bjorn-koerdt",
@@ -4778,7 +5176,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 372,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-matteo-fabbro",
@@ -4789,7 +5188,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 356,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 167
   },
   {
     "id": "pro-markus-hoelgaard",
@@ -4800,7 +5200,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics",
     "criticalPower": 406,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 187
   },
   {
     "id": "pro-robin-froidevaux",
@@ -4811,7 +5212,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track",
     "criticalPower": 402,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 182
   },
   {
     "id": "pro-jonas-rutsch",
@@ -4822,7 +5224,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Classics",
     "criticalPower": 448,
-    "weightKg": 81
+    "weightKg": 81,
+    "heightCm": 197
   },
   {
     "id": "pro-gleb-syritsa",
@@ -4833,7 +5236,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter",
     "criticalPower": 436,
-    "weightKg": 82
+    "weightKg": 82,
+    "heightCm": 190
   },
   {
     "id": "pro-lorenzo-milesi",
@@ -4844,7 +5248,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Time Trialist",
     "criticalPower": 422,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 180
   },
   {
     "id": "pro-rui-oliveira",
@@ -4855,7 +5260,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Lead-out",
     "criticalPower": 410,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 183
   },
   {
     "id": "pro-alessandro-verre",
@@ -4866,7 +5272,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 360,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-pavel-sivakov",
@@ -4877,7 +5284,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Climber",
     "criticalPower": 396,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 188
   },
   {
     "id": "pro-tom-van-asbroeck",
@@ -4888,7 +5296,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Classics",
     "criticalPower": 408,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 182
   },
   {
     "id": "pro-matthew-fox",
@@ -4899,7 +5308,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Sprinter",
     "criticalPower": 400,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 180
   },
   {
     "id": "pro-mikkel-bjerg",
@@ -4910,7 +5320,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Time Trialist",
     "criticalPower": 436,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 191
   },
   {
     "id": "pro-marcin-budzi-ski",
@@ -4921,7 +5332,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 380,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 178
   },
   {
     "id": "pro-alexandre-mayer",
@@ -4932,7 +5344,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur",
     "criticalPower": 390,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 177
   },
   {
     "id": "pro-harold-mart-n-l-pez",
@@ -4943,7 +5356,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Climber",
     "criticalPower": 358,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 160
   },
   {
     "id": "pro-carl-frederik-b-vort",
@@ -4954,7 +5368,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Time Trialist",
     "criticalPower": 424,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 182
   },
   {
     "id": "pro-florian-dauphin",
@@ -4965,7 +5380,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics",
     "criticalPower": 404,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 180
   },
   {
     "id": "pro-brandon-smith-rivera",
@@ -4976,7 +5392,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 380,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-rudy-molard",
@@ -4987,7 +5404,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 36,
     "phenotype": "Puncheur",
     "criticalPower": 386,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 178
   },
   {
     "id": "pro-manuel-pe-alver",
@@ -4998,7 +5416,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 390,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 177
   },
   {
     "id": "pro-julien-bernard",
@@ -5009,7 +5428,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Climber",
     "criticalPower": 390,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 176
   },
   {
     "id": "pro-jorge-guti-rrez",
@@ -5020,7 +5440,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 374,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 182
   },
   {
     "id": "pro-matev-govekar",
@@ -5031,7 +5452,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Sprinter",
     "criticalPower": 396,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 180
   },
   {
     "id": "pro-einer-rubio",
@@ -5042,7 +5464,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Climber",
     "criticalPower": 338,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 164
   },
   {
     "id": "pro-jack-haig",
@@ -5053,7 +5476,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "GC",
     "criticalPower": 396,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 190
   },
   {
     "id": "pro-gorka-sorarrain",
@@ -5064,7 +5488,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 382,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-hodei-mu-oz",
@@ -5075,7 +5500,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 382,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 173
   },
   {
     "id": "pro-nelson-oliveira",
@@ -5086,7 +5512,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 36,
     "phenotype": "Time Trialist",
     "criticalPower": 402,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-gal-glivar",
@@ -5097,7 +5524,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Climber",
     "criticalPower": 384,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 171
   },
   {
     "id": "pro-cristian-raileanu",
@@ -5108,7 +5536,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 360,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 176
   },
   {
     "id": "pro-floris-van-tricht",
@@ -5119,7 +5548,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Classics",
     "criticalPower": 402,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-oded-kogut",
@@ -5130,7 +5560,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Sprinter",
     "criticalPower": 394,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 171
   },
   {
     "id": "pro-finlay-pickering",
@@ -5141,7 +5572,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Climber",
     "criticalPower": 366,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-rune-herregodts",
@@ -5152,7 +5584,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Time Trialist",
     "criticalPower": 422,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 181
   },
   {
     "id": "pro-dario-igor-belletta",
@@ -5163,7 +5596,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 388,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-jasha-s-tterlin",
@@ -5174,7 +5608,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Time Trialist",
     "criticalPower": 436,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 184
   },
   {
     "id": "pro-andrea-mifsud",
@@ -5185,7 +5620,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 364,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-thibau-nys",
@@ -5196,7 +5632,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur/Cross",
     "criticalPower": 390,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 176
   },
   {
     "id": "pro-luca-colnaghi",
@@ -5207,7 +5644,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 394,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 171
   },
   {
     "id": "pro-koen-bouwman",
@@ -5218,7 +5656,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Climber",
     "criticalPower": 368,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-krists-neilands",
@@ -5229,7 +5668,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Puncheur",
     "criticalPower": 396,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 189
   },
   {
     "id": "pro-vadim-pronskiy",
@@ -5240,7 +5680,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 354,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 173
   },
   {
     "id": "pro-stefan-bissegger",
@@ -5251,7 +5692,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Time Trialist",
     "criticalPower": 454,
-    "weightKg": 79
+    "weightKg": 79,
+    "heightCm": 178
   },
   {
     "id": "pro-athit-poulard",
@@ -5262,7 +5704,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 358,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-em-ls-liepi-",
@@ -5273,7 +5716,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 402,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 175
   },
   {
     "id": "pro-michael-leonard",
@@ -5284,7 +5728,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Time Trialist",
     "criticalPower": 396,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 170
   },
   {
     "id": "pro-nickolas-zukowsky",
@@ -5295,7 +5740,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics",
     "criticalPower": 396,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 185
   },
   {
     "id": "pro-joel-nicolau",
@@ -5306,7 +5752,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 364,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 176
   },
   {
     "id": "pro-kamiel-bonneu",
@@ -5317,7 +5764,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 364,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 178
   },
   {
     "id": "pro-eduard-prades",
@@ -5328,7 +5776,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 376,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 178
   },
   {
     "id": "pro-mathieu-burgaudeau",
@@ -5339,7 +5788,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 374,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 168
   },
   {
     "id": "pro-paul-hennequin",
@@ -5350,7 +5800,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 390,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-cl-ment-alleno",
@@ -5361,7 +5812,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 368,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-louis-vervaeke",
@@ -5372,7 +5824,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Climber",
     "criticalPower": 380,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 180
   },
   {
     "id": "pro-louis-rouland",
@@ -5383,7 +5836,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 376,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-frank-van-den-broek",
@@ -5394,7 +5848,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Breakaway",
     "criticalPower": 404,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 178
   },
   {
     "id": "pro-baptiste-veistroffer",
@@ -5405,7 +5860,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Breakaway",
     "criticalPower": 402,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 184
   },
   {
     "id": "pro-filippo-magli",
@@ -5416,7 +5872,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 388,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 177
   },
   {
     "id": "pro-francisco-mu-oz",
@@ -5427,7 +5884,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 382,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 181
   },
   {
     "id": "pro-dylan-hopkins",
@@ -5438,7 +5896,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 376,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-giovanni-aleotti",
@@ -5449,7 +5908,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 374,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 180
   },
   {
     "id": "pro-eddie-dunbar",
@@ -5460,7 +5920,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 354,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 170
   },
   {
     "id": "pro-thomas-gloag",
@@ -5471,7 +5932,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 374,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 175
   },
   {
     "id": "pro-attila-valter",
@@ -5482,7 +5944,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Climber",
     "criticalPower": 386,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 186
   },
   {
     "id": "pro-moritz-kretschy",
@@ -5493,7 +5956,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 390,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 183
   },
   {
     "id": "pro-jordan-labrosse",
@@ -5504,7 +5968,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Puncheur",
     "criticalPower": 388,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 178
   },
   {
     "id": "pro-robbe-dhondt",
@@ -5515,7 +5980,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Climber",
     "criticalPower": 388,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 185
   },
   {
     "id": "pro-samuel-fern-ndez",
@@ -5526,7 +5992,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 358,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-merhawi-kudus",
@@ -5537,7 +6004,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 338,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 173
   },
   {
     "id": "pro-christian-bagatin",
@@ -5548,7 +6016,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 388,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 183
   },
   {
     "id": "pro-diego-pablo-sevilla",
@@ -5559,7 +6028,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 372,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-fergus-browning",
@@ -5570,7 +6040,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 368,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "pro-edward-theuns",
@@ -5581,7 +6052,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 34,
     "phenotype": "Lead-out",
     "criticalPower": 412,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 183
   },
   {
     "id": "pro-quentin-pacher",
@@ -5592,7 +6064,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Puncheur",
     "criticalPower": 386,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 179
   },
   {
     "id": "pro-txomin-juaristi",
@@ -5603,7 +6076,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 380,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 172
   },
   {
     "id": "pro-nico-denz",
@@ -5614,7 +6088,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Breakaway",
     "criticalPower": 430,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 183
   },
   {
     "id": "pro-valentin-madouas",
@@ -5625,7 +6100,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Classics",
     "criticalPower": 412,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 178
   },
   {
     "id": "pro-dries-de-bondt",
@@ -5636,7 +6112,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 34,
     "phenotype": "Breakaway",
     "criticalPower": 418,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 184
   },
   {
     "id": "pro-alberto-dainese",
@@ -5647,7 +6124,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 176
   },
   {
     "id": "pro-pier-andr-c-t-",
@@ -5658,7 +6136,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Sprinter",
     "criticalPower": 406,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 183
   },
   {
     "id": "pro-jordi-l-pez",
@@ -5669,7 +6148,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 382,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 170
   },
   {
     "id": "pro-oliver-naesen",
@@ -5680,7 +6160,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Classics",
     "criticalPower": 422,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 184
   },
   {
     "id": "pro-davide-persico",
@@ -5691,7 +6172,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 175
   },
   {
     "id": "pro-itamar-einhorn",
@@ -5702,7 +6184,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 172
   },
   {
     "id": "pro--dne-holter",
@@ -5713,7 +6196,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Climber",
     "criticalPower": 378,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-steff-cras",
@@ -5724,7 +6208,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Climber",
     "criticalPower": 374,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 183
   },
   {
     "id": "pro-xabier-mikel-azparren",
@@ -5735,7 +6220,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 408,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-oscar-chamberlain",
@@ -5746,7 +6232,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Time Trialist",
     "criticalPower": 416,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 194
   },
   {
     "id": "pro-jokin-murguialday",
@@ -5757,7 +6244,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 354,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 173
   },
   {
     "id": "pro-luca-paletti",
@@ -5768,7 +6256,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 358,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-emanuel-buchmann",
@@ -5779,7 +6268,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC",
     "criticalPower": 358,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 181
   },
   {
     "id": "pro-mikel-bizkarra",
@@ -5790,7 +6280,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 334,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 165
   },
   {
     "id": "pro-sergio-geovani-chumil",
@@ -5801,7 +6292,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 344,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 173
   },
   {
     "id": "pro-jan-jackowiak",
@@ -5812,7 +6304,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 392,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 173
   },
   {
     "id": "pro-dries-van-gestel",
@@ -5823,7 +6316,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics",
     "criticalPower": 408,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 187
   },
   {
     "id": "pro-wan-yau-vincent-lau",
@@ -5834,7 +6328,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 380,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 175
   },
   {
     "id": "pro-pierre-barbier",
@@ -5845,7 +6340,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 166
   },
   {
     "id": "pro-chris-hamilton",
@@ -5856,7 +6352,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Climber",
     "criticalPower": 372,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 178
   },
   {
     "id": "pro-jan-tratnik",
@@ -5867,7 +6364,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 35,
     "phenotype": "Classics",
     "criticalPower": 406,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 173
   },
   {
     "id": "pro-hugo-de-la-calle",
@@ -5878,7 +6376,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 362,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-anders-skaarseth",
@@ -5889,7 +6388,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Classics",
     "criticalPower": 404,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-john-degenkolb",
@@ -5900,7 +6400,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 36,
     "phenotype": "Classics",
     "criticalPower": 416,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 179
   },
   {
     "id": "pro-torstein-tr-en",
@@ -5911,7 +6412,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Climber",
     "criticalPower": 368,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 180
   },
   {
     "id": "pro-odd-christian-eiking",
@@ -5922,7 +6424,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 376,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 180
   },
   {
     "id": "pro-julius-van-den-berg",
@@ -5933,7 +6436,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Breakaway",
     "criticalPower": 412,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 189
   },
   {
     "id": "pro-fabrizio-crozzolo",
@@ -5944,7 +6448,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 384,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 175
   },
   {
     "id": "pro-sergi-darder",
@@ -5955,7 +6460,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 384,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-bauke-mollema",
@@ -5966,7 +6472,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 39,
     "phenotype": "Climber",
     "criticalPower": 380,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 183
   },
   {
     "id": "pro-david-gonz-lez",
@@ -5977,7 +6484,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 392,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 180
   },
   {
     "id": "pro-matis-louvel",
@@ -5988,7 +6496,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics",
     "criticalPower": 404,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 187
   },
   {
     "id": "pro-fernando-tercero",
@@ -5999,7 +6508,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 350,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 182
   },
   {
     "id": "pro-brieuc-rolland",
@@ -6010,7 +6520,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Climber",
     "criticalPower": 376,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-lars-craps",
@@ -6021,7 +6532,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Climber",
     "criticalPower": 384,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 184
   },
   {
     "id": "pro-francisco-joel-pe-uela",
@@ -6032,7 +6544,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 380,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 175
   },
   {
     "id": "pro-marco-haller",
@@ -6043,7 +6556,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Lead-out",
     "criticalPower": 416,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 178
   },
   {
     "id": "pro-elmar-reinders",
@@ -6054,7 +6568,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Lead-out",
     "criticalPower": 410,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 190
   },
   {
     "id": "pro-gijs-leemreize",
@@ -6065,7 +6580,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 376,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 190
   },
   {
     "id": "pro-edoardo-affini",
@@ -6076,7 +6592,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Time Trialist",
     "criticalPower": 465,
-    "weightKg": 82
+    "weightKg": 82,
+    "heightCm": 192
   },
   {
     "id": "pro-arthur-kluckers",
@@ -6087,7 +6604,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 412,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 192
   },
   {
     "id": "pro-simon-dehairs",
@@ -6098,7 +6616,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 181
   },
   {
     "id": "pro-fausto-masnada",
@@ -6109,7 +6628,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 366,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 181
   },
   {
     "id": "pro-mattia-bais",
@@ -6120,7 +6640,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 384,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 175
   },
   {
     "id": "pro-anders-halland-johannessen",
@@ -6131,7 +6652,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 374,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 176
   },
   {
     "id": "pro-lorenzo-rota",
@@ -6142,7 +6664,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Puncheur",
     "criticalPower": 382,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 172
   },
   {
     "id": "pro-joan-bou",
@@ -6153,7 +6676,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 348,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 182
   },
   {
     "id": "pro-johan-jacobs",
@@ -6164,7 +6688,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Classics",
     "criticalPower": 418,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 192
   },
   {
     "id": "pro-samuel-leroux",
@@ -6175,7 +6700,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur",
     "criticalPower": 406,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 189
   },
   {
     "id": "pro-gari-ugarte",
@@ -6186,7 +6712,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 366,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-gianni-moscon",
@@ -6197,7 +6724,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics",
     "criticalPower": 414,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 182
   },
   {
     "id": "pro-tommaso-bessega",
@@ -6208,7 +6736,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 386,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 176
   },
   {
     "id": "pro-james-shaw",
@@ -6219,7 +6748,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Breakaway",
     "criticalPower": 392,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 179
   },
   {
     "id": "pro-connor-swift",
@@ -6230,7 +6760,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Classics",
     "criticalPower": 428,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 190
   },
   {
     "id": "pro-aliaksei-shnyrko",
@@ -6241,7 +6772,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 392,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 181
   },
   {
     "id": "pro-iker-mintegi",
@@ -6252,7 +6784,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 362,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 179
   },
   {
     "id": "pro-fabio-van-den-bossche",
@@ -6263,7 +6796,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Track",
     "criticalPower": 414,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 176
   },
   {
     "id": "pro-larry-warbasse",
@@ -6274,7 +6808,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 384,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 183
   },
   {
     "id": "pro-jonas-geens",
@@ -6285,7 +6820,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 396,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 182
   },
   {
     "id": "pro-nil-gimeno",
@@ -6296,7 +6832,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 366,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-tim-marsman",
@@ -6307,7 +6844,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Rouleur",
     "criticalPower": 408,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 190
   },
   {
     "id": "pro-edward-planckaert",
@@ -6318,7 +6856,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Classics",
     "criticalPower": 412,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 175
   },
   {
     "id": "pro-tom-donnenwirth",
@@ -6329,7 +6868,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Climber",
     "criticalPower": 386,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 185
   },
   {
     "id": "pro-marco-manenti",
@@ -6340,7 +6880,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 380,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 180
   },
   {
     "id": "pro-will-barta",
@@ -6351,7 +6892,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 406,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 175
   },
   {
     "id": "pro-haimar-etxeberria",
@@ -6362,7 +6904,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Puncheur",
     "criticalPower": 388,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 179
   },
   {
     "id": "pro-michel-hessmann",
@@ -6373,7 +6916,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Time Trialist",
     "criticalPower": 416,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 190
   },
   {
     "id": "pro-florian-s-n-chal",
@@ -6384,7 +6928,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Classics",
     "criticalPower": 415,
-    "weightKg": 75
+    "weightKg": 75,
+    "heightCm": 179
   },
   {
     "id": "pro-robert-stannard",
@@ -6395,7 +6940,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Puncheur",
     "criticalPower": 402,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 179
   },
   {
     "id": "pro-mathieu-kockelmann",
@@ -6406,7 +6952,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Time Trialist",
     "criticalPower": 404,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 180
   },
   {
     "id": "pro-arjen-livyns",
@@ -6417,7 +6964,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Classics",
     "criticalPower": 404,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 170
   },
   {
     "id": "pro-milan-vader",
@@ -6428,7 +6976,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 376,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 173
   },
   {
     "id": "pro-jonathan-lastra",
@@ -6439,7 +6988,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 368,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 172
   },
   {
     "id": "pro-kyrylo-tsarenko",
@@ -6450,7 +7000,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 374,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 178
   },
   {
     "id": "pro-gabriele-bessega",
@@ -6461,7 +7012,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 382,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 175
   },
   {
     "id": "pro-vlad-van-mechelen",
@@ -6472,7 +7024,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Sprinter",
     "criticalPower": 404,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 172
   },
   {
     "id": "pro-warren-barguil",
@@ -6483,7 +7036,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 34,
     "phenotype": "Climber",
     "criticalPower": 362,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 183
   },
   {
     "id": "pro-xabier-isasa",
@@ -6494,7 +7048,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 384,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 182
   },
   {
     "id": "pro-tegshbayar-batsaikhan",
@@ -6505,7 +7060,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 370,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 179
   },
   {
     "id": "pro-jake-stewart",
@@ -6516,7 +7072,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 402,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 179
   },
   {
     "id": "pro-mattia-gaffuri",
@@ -6527,7 +7084,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 380,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 182
   },
   {
     "id": "pro-casper-pedersen",
@@ -6538,7 +7096,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Classics",
     "criticalPower": 404,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 186
   },
   {
     "id": "pro-dylan-van-baarle",
@@ -6549,7 +7108,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 33,
     "phenotype": "Classics",
     "criticalPower": 430,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 187
   },
   {
     "id": "pro-sander-de-pestel",
@@ -6560,7 +7120,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 27,
     "phenotype": "Classics",
     "criticalPower": 412,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 184
   },
   {
     "id": "pro-valentin-ferron",
@@ -6571,7 +7132,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 384,
-    "weightKg": 67
+    "weightKg": 67,
+    "heightCm": 174
   },
   {
     "id": "pro-luca-van-boven",
@@ -6582,7 +7144,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Classics",
     "criticalPower": 394,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 179
   },
   {
     "id": "pro-nicol-buratti",
@@ -6593,7 +7156,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur",
     "criticalPower": 380,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 176
   },
   {
     "id": "pro-pablo-torres",
@@ -6604,7 +7168,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 20,
     "phenotype": "Climber",
     "criticalPower": 356,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 174
   },
   {
     "id": "pro-luca-vergallito",
@@ -6615,7 +7180,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Climber",
     "criticalPower": 375,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 190
   },
   {
     "id": "pro-eivind-broholt-fougner",
@@ -6626,7 +7192,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 380,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 184
   },
   {
     "id": "pro-lorenzo-germani",
@@ -6637,7 +7204,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Rouleur",
     "criticalPower": 396,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 179
   },
   {
     "id": "pro-william-blume-levy",
@@ -6648,7 +7216,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 24,
     "phenotype": "Classics",
     "criticalPower": 412,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 192
   },
   {
     "id": "pro-piet-allegaert",
@@ -6659,7 +7228,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics",
     "criticalPower": 414,
-    "weightKg": 76
+    "weightKg": 76,
+    "heightCm": 181
   },
   {
     "id": "pro-simon-carr",
@@ -6670,7 +7240,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 378,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 182
   },
   {
     "id": "pro-senna-remijn",
@@ -6681,7 +7252,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 19,
     "phenotype": "Cross",
     "criticalPower": 394,
-    "weightKg": 69
+    "weightKg": 69,
+    "heightCm": 182
   },
   {
     "id": "pro-jacopo-mosca",
@@ -6692,7 +7264,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Domestique",
     "criticalPower": 404,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 186
   },
   {
     "id": "pro-sergio-meris",
@@ -6703,7 +7276,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 376,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 182
   },
   {
     "id": "pro-henri-fran-ois-renard-haquin",
@@ -6714,7 +7288,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Breakaway",
     "criticalPower": 390,
-    "weightKg": 68
+    "weightKg": 68,
+    "heightCm": 185
   },
   {
     "id": "pro-christopher-juul-jensen",
@@ -6725,7 +7300,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 36,
     "phenotype": "Domestique",
     "criticalPower": 402,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 183
   },
   {
     "id": "pro-cyril-barthe",
@@ -6736,7 +7312,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Sprinter",
     "criticalPower": 396,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 184
   },
   {
     "id": "pro-simon-dalby",
@@ -6747,7 +7324,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Climber",
     "criticalPower": 376,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-filippo-baroncini",
@@ -6758,7 +7336,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 25,
     "phenotype": "Classics",
     "criticalPower": 404,
-    "weightKg": 71
+    "weightKg": 71,
+    "heightCm": 188
   },
   {
     "id": "pro-ronan-aug-",
@@ -6769,7 +7348,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 394,
-    "weightKg": 72
+    "weightKg": 72,
+    "heightCm": 178
   },
   {
     "id": "pro-michael-gogl",
@@ -6780,7 +7360,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 32,
     "phenotype": "Classics",
     "criticalPower": 398,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 186
   },
   {
     "id": "pro-loe-van-belle",
@@ -6791,7 +7372,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 23,
     "phenotype": "Classics",
     "criticalPower": 410,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 184
   },
   {
     "id": "pro-domen-novak",
@@ -6802,7 +7384,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 30,
     "phenotype": "Climber",
     "criticalPower": 380,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-dario-giuliano",
@@ -6813,7 +7396,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 366,
-    "weightKg": 64
+    "weightKg": 64,
+    "heightCm": 181
   },
   {
     "id": "pro-callum-scotson",
@@ -6824,7 +7408,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 29,
     "phenotype": "Time Trialist",
     "criticalPower": 416,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 184
   },
   {
     "id": "pro-thibault-guernalec",
@@ -6835,7 +7420,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 412,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 185
   },
   {
     "id": "pro-ryan-mullen",
@@ -6846,7 +7432,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 31,
     "phenotype": "Time Trialist",
     "criticalPower": 434,
-    "weightKg": 78
+    "weightKg": 78,
+    "heightCm": 189
   },
   {
     "id": "pro-ming-xue",
@@ -6857,7 +7444,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 368,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 171
   },
   {
     "id": "pro-juan-pedro-lozano",
@@ -6868,7 +7456,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 354,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 178
   },
   {
     "id": "pro-luca-giaimi",
@@ -6879,7 +7468,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist",
     "criticalPower": 418,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 181
   },
   {
     "id": "pro-tim-rex",
@@ -6890,7 +7480,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 21,
     "phenotype": "Classics",
     "criticalPower": 412,
-    "weightKg": 74
+    "weightKg": 74,
+    "heightCm": 181
   },
   {
     "id": "pro-pascal-eenkhoorn",
@@ -6901,7 +7492,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 28,
     "phenotype": "Classics",
     "criticalPower": 406,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 185
   },
   {
     "id": "pro-nils-sinschek",
@@ -6912,7 +7504,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 382,
-    "weightKg": 70
+    "weightKg": 70,
+    "heightCm": 183
   },
   {
     "id": "pro-hartthijs-de-vries",
@@ -6923,7 +7516,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway",
     "criticalPower": 402,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 184
   },
   {
     "id": "pro-matteo-milan",
@@ -6934,7 +7528,8 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 22,
     "phenotype": "Sprinter",
     "criticalPower": 412,
-    "weightKg": 77
+    "weightKg": 77,
+    "heightCm": 185
   },
   {
     "id": "pro-timo-kielich",
@@ -6945,6 +7540,7 @@ export const PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics",
     "criticalPower": 404,
-    "weightKg": 73
+    "weightKg": 73,
+    "heightCm": 185
   }
 ];

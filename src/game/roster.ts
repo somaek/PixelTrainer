@@ -57,6 +57,7 @@ import {
   selectSeasonAiTeamSquad,
 } from "./season.ts";
 import { resolveRealisticRiderSkinTone } from "./riderSkinTones.ts";
+import { getRiderHeightCm } from "./riderPhysique.ts";
 
 export const DEFAULT_PLAYER_RIDER_IDS: Record<TourDivision, string> = {
   mens: "pro-tadej-poga-ar",
@@ -580,6 +581,7 @@ export function createRiderStateFromPro(
     skinTone,
 
     weightKg: pro.weightKg,
+    heightCm: getRiderHeightCm(pro),
     bikeWeightKg: 7.8,
     criticalPower: pro.criticalPower,
     baseCriticalPower: pro.criticalPower,

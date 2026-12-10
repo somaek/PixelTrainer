@@ -17,6 +17,7 @@ import {
 } from '../game/roster.ts';
 import { getNationalTeamDisplayName } from '../game/nationalTeams.ts';
 import { getRiderLastName } from '../game/pixelRenderer.ts';
+import { getRiderHeightCm } from '../game/riderPhysique.ts';
 import { soundManager } from '../game/audio.ts';
 
 interface RiderSelectModalProps {
@@ -355,10 +356,13 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 </div>
 
                 <div className="bg-[#1A2234] p-1.5 border border-[#2C3B59]">
-                  <div className="text-[10px] font-pixel text-[#00E5FF]">WEIGHT</div>
+                  <div className="text-[10px] font-pixel text-[#00E5FF]">WEIGHT / HEIGHT</div>
                   <div className="text-[17px] font-black text-white leading-none mt-0.5">
                     {inspectedRider.weightKg}
                     <span className="text-[11px] font-normal text-slate-300">kg</span>
+                    <span className="text-slate-500 mx-0.5">·</span>
+                    {getRiderHeightCm(inspectedRider)}
+                    <span className="text-[11px] font-normal text-slate-300">cm</span>
                   </div>
                   <div className="text-[10px] text-slate-400 mt-0.5">7.8kg Bike</div>
                 </div>

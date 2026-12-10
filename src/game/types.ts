@@ -186,6 +186,7 @@ export interface RiderState {
 
   // Physiological specifications
   weightKg: number;      // Body weight (e.g. 68 kg)
+  heightCm?: number;     // Rider height in cm (e.g. 178 cm)
   bikeWeightKg: number;  // Bike + bottles + kit (e.g. 8.2 kg)
   criticalPower: number; // CP in Watts (aerobic threshold)
   baseCriticalPower?: number; // Unmodified phenotype CP in Watts before Season fatigue penalty (max -8%)
@@ -341,6 +342,7 @@ export interface RaceFinisher {
   phenotype?: string;
   criticalPower?: number;
   weightKg?: number;
+  heightCm?: number;
 }
 
 export type SceneryBiomeId =
@@ -587,6 +589,7 @@ export interface TourLockedRiderDef {
   helmetColor: string;
   skinTone: string;
   weightKg: number;
+  heightCm?: number;
   bikeWeightKg: number;
   criticalPower: number;
   baseCriticalPower?: number;
@@ -972,6 +975,8 @@ export interface UserPowerProfile {
   powerSmoothingSeconds: 1 | 3;
   maxChainringTeeth?: number; // Real-world largest chainring (36-60T, default 50)
   minCogTeeth?: number; // Real-world smallest cassette cog (9-14T, default 11)
+  heightCm?: number; // Player height in cm (145-210 cm, default 178)
+  weightKg?: number; // Player weight in kg (35-140 kg, default 70)
   intervalsEstimate?: IntervalsEstimateSnapshot; // Optional provenance from last Intervals.icu performance estimate sync
 }
 

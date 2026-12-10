@@ -10,6 +10,10 @@ import {
   clampMaxChainringTeeth,
   clampMinCogTeeth,
 } from './drivetrain.ts';
+import {
+  DEFAULT_PLAYER_HEIGHT_CM,
+  clampPlayerHeightCm,
+} from './riderPhysique.ts';
 
 export const USER_POWER_PROFILE_STORAGE_KEY = 'velopixel_trainer_profile_v1';
 
@@ -21,6 +25,8 @@ export const DEFAULT_USER_POWER_PROFILE: UserPowerProfile = {
   powerSmoothingSeconds: 1,
   maxChainringTeeth: DEFAULT_MAX_CHAINRING_TEETH,
   minCogTeeth: DEFAULT_MIN_COG_TEETH,
+  heightCm: DEFAULT_PLAYER_HEIGHT_CM,
+  weightKg: 70,
 };
 
 export const BASE_PRO_W_PRIME_JOULES = 20000;
@@ -91,6 +97,11 @@ export function sanitizeUserPowerProfile(
   const powerSmoothingSeconds: 1 | 3 = raw?.powerSmoothingSeconds === 3 ? 3 : 1;
   const maxChainringTeeth = clampMaxChainringTeeth(raw?.maxChainringTeeth);
   const minCogTeeth = clampMinCogTeeth(raw?.minCogTeeth);
+  const heightCm = clampPlayerHeightCm(raw?.heightCm, DEFAULT_PLAYER_HEIGHT_CM);
+  const weightRaw = Number(raw?.weightKg);
+  const weightKg = Number.isFinite(weightRaw)
+    ? Math.max(35, Math.min(140, Math.round(weightRaw * 10) / 10))
+    : (DEFAULT_USER_POWER_PROFILE.weightKg ?? 70);
 
   const rawEst = raw?.intervalsEstimate;
   const validWindows = new Set(['42d', '84d', 's0', '1y', 'all']);
@@ -134,6 +145,8 @@ export function sanitizeUserPowerProfile(
     powerSmoothingSeconds,
     maxChainringTeeth,
     minCogTeeth,
+    heightCm,
+    weightKg,
     ...(intervalsEstimate ? { intervalsEstimate } : {}),
   };
 }

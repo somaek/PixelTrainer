@@ -15,6 +15,10 @@ import {
   getTeamPalette,
   TeamKitPalette,
 } from "./roster.ts";
+import {
+  estimateRiderHeightCm,
+  getRiderHeightCm,
+} from "./riderPhysique.ts";
 
 export const RIDER_CSV_HEADERS = [
   "id",
@@ -34,6 +38,7 @@ export const RIDER_CSV_HEADERS = [
   "compound_score",
   "max_sprint_w",
   "w_prime_j",
+  "height_cm",
 ] as const;
 
 export interface VerifiedTeamSummary {
@@ -177,6 +182,7 @@ export function serializeDivisionRosterToCsv(
       ratingInfo.compoundScore.toFixed(1),
       sprintWatts,
       bonuses.wPrimeMax,
+      getRiderHeightCm(rider),
     ].map(escapeCsvCell);
 
     lines.push(row.join(","));
@@ -322,6 +328,7 @@ export function verifyAndParseRiderCsv(
   const colPhenotype = findCol(["phenotype", "archetype", "type", "role", "specialty"]);
   const colCp = findCol(["critical_power", "cp", "criticalpower", "ftp", "watts", "cp_w"]);
   const colWeight = findCol(["weight_kg", "weight", "weightkg", "mass_kg", "kg"]);
+  const colHeight = findCol(["height_cm", "height", "heightcm", "cm"]);
   const colJersey = findCol(["team_jersey_hex", "jersey_hex", "jersey_color", "jersey"]);
   const colAccent = findCol(["team_accent_hex", "accent_hex", "accent_color", "accent"]);
   const colHelmet = findCol(["team_helmet_hex", "helmet_hex", "helmet_color", "helmet"]);
@@ -497,6 +504,13 @@ export function verifyAndParseRiderCsv(
     };
     customPalettes[team] = resolvedPalette;
 
+    const rawHeight = getCell(colHeight);
+    const parsedHeightNum = rawHeight ? Number(rawHeight) : NaN;
+    const heightCm =
+      Number.isFinite(parsedHeightNum) && parsedHeightNum >= 140 && parsedHeightNum <= 220
+        ? Math.round(parsedHeightNum)
+        : estimateRiderHeightCm(weightNum, phenotype);
+
     const proRider: ProRiderDefinition = {
       id: riderId,
       name,
@@ -507,6 +521,7 @@ export function verifyAndParseRiderCsv(
       phenotype,
       criticalPower: Math.round(cpNum),
       weightKg: Math.round(weightNum * 10) / 10,
+      heightCm,
     };
     const ratingInfo = calculateRiderRating(proRider);
     proRider.rating = ratingInfo.rating;

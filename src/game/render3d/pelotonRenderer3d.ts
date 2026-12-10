@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import type { CourseRoute, RiderState } from '../types.ts';
+import { computeRiderPhysiqueScales, type RiderPhysiqueScales } from '../riderPhysique.ts';
 import { resolveRiderKitColors3D, type RiderKitColors } from './teamKitPalette3d.ts';
 import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
 import { PackPositioning3D, type PackRiderPlacement3D } from './packPositioning3d.ts';
@@ -174,8 +175,8 @@ const NECK_OFFSET_Z = 0.105;
 
 const THIGH_LEN_M = 0.48;
 const CALF_LEN_M = 0.47;
-const UPPER_ARM_LEN_M = 0.32;
-const FOREARM_LEN_M = 0.31;
+const UPPER_ARM_LEN_M = 0.325;
+const FOREARM_LEN_M = 0.315;
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
@@ -347,6 +348,9 @@ function dampPoseInPlace(
 export interface RiderVisualState {
   riderSeed: number;
   buildScale: number;
+  physique: RiderPhysiqueScales;
+  cachedRawHeightCm: number;
+  cachedRawWeightKg: number;
   smoothDistM: number;
   smoothLaneM: number;
   laneVelMps: number;
@@ -584,6 +588,9 @@ export class PelotonRenderer3D {
   private readonly tmpPosA = new THREE.Vector3();
   private readonly tmpPosB = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpTorsoDir = new THREE.Vector3();
+  private readonly tmpTorsoRight = new THREE.Vector3();
+  private readonly tmpTorsoAnt = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpQuatB = new THREE.Quaternion();
   private readonly tmpScale = new THREE.Vector3();
@@ -1009,7 +1016,7 @@ export class PelotonRenderer3D {
       const placement = this.packPositioning.getPlacementByIndex(i);
       const targetLaneM = placement ? placement.laneM : fallbackLaneM;
       const visualDistM = placement ? placement.visualDistM : rawDistM;
-      const state = this.getOrInitRiderState(riderKey, visualDistM, targetLaneM);
+      const state = this.getOrInitRiderState(rider, riderKey, visualDistM, targetLaneM);
 
       if (Math.abs(visualDistM - state.smoothDistM) > 8.0) {
         state.currentLean = 0;
@@ -1183,7 +1190,16 @@ export class PelotonRenderer3D {
         this.tmpRootQuat.multiply(this.tmpLeanQuat);
       }
 
-      const buildScale = state.buildScale;
+      const physique = state.physique;
+      const heightScale = physique.heightScale;
+      const girthScale = physique.girthScale;
+      const headScale = physique.headScale;
+      const frameHeightScale = physique.frameHeightScale;
+      const frameReachScale = physique.frameReachScale;
+      const thighGirthScale = physique.thighGirthScale;
+      const armGirthScale = physique.armGirthScale;
+      const shoeLengthScale = physique.shoeLengthScale;
+
       const pedalAngle = Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0;
       const grade = Number.isFinite(rider.currentGradient) ? rider.currentGradient : f.grade;
       const riderIsNeutralized =
@@ -1209,26 +1225,32 @@ export class PelotonRenderer3D {
       const isSuperTuck = state.activePoseState === 'superTuck';
       const sitUpBlend = state.casualSitUpBlend;
 
+      // Scaled seated saddle/hip anchor relative to the fixed bottom bracket (BB_Y, BB_Z)
+      const scaledSeatedHipY = BB_Y + (SEATED_HIP_Y - BB_Y) * frameHeightScale;
+      const scaledSeatedHipZ = BB_Z + (SEATED_HIP_Z - BB_Z) * frameReachScale;
+      const scaledPelvisOffsetY = pose.pelvisOffsetY * heightScale;
+      const scaledPelvisOffsetZ = pose.pelvisOffsetZ * heightScale;
+      const scaledTorsoLen = TORSO_LEN_M * heightScale;
+
       // Publish steady posture eye height & corner lean for first-person camera tracking (zero bob)
       if (isFocusRider || (!this.cameraRiderTelemetry.found && i === 0)) {
         const steadyTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
         const steadySin = Math.sin(steadyTorsoPitch);
         const steadyCos = Math.cos(steadyTorsoPitch);
         const steadyNeckSocketY =
-          SEATED_HIP_Y +
-          pose.pelvisOffsetY +
-          steadySin * (TORSO_LEN_M * 0.96) +
-          steadyCos * 0.008;
+          scaledSeatedHipY +
+          scaledPelvisOffsetY +
+          steadySin * (scaledTorsoLen * 0.96) +
+          steadyCos * (0.008 * girthScale);
         const steadyHeadPitch = pose.headPitchOffsetRad;
         const steadyHeadY =
           steadyNeckSocketY +
-          0.148 * Math.cos(steadyHeadPitch) +
-          0.046 * Math.sin(steadyHeadPitch);
-        const headTuckDrop = Math.max(0, -pose.headPitchOffsetRad) * 0.35;
+          (0.148 * Math.cos(steadyHeadPitch) + 0.046 * Math.sin(steadyHeadPitch)) * headScale;
+        const headTuckDrop = Math.max(0, -pose.headPitchOffsetRad) * 0.35 * headScale;
         this.cameraRiderTelemetry.eyeHeightM = clamp(
-          (steadyHeadY - 0.04 - headTuckDrop) * buildScale,
-          1.16,
-          1.54
+          steadyHeadY - 0.04 * headScale - headTuckDrop,
+          1.04,
+          1.72
         );
         this.cameraRiderTelemetry.leanRad = state.currentLean;
         this.cameraRiderTelemetry.found = isFocusRider;
@@ -1244,10 +1266,10 @@ export class PelotonRenderer3D {
       const bikeRockAngle = -pose.bikeRockAmpRad * sinPedal;
       const bodySwayAngle = bikeRockAngle * (1 - pose.torsoCounterRockRatio);
 
-      // Steady rider root transform pinned strictly to road crown contact midpoint
-      // Used first to record steady HUD head anchors (zero cobble jitter on nameplates or cameras)
+      // Steady rider root transform pinned strictly to road crown contact midpoint with 1:1 scale
+      // so 700c wheel diameter, bottom bracket height, and crank length stay 100% invariant
       this.tmpRootPos.set(groundMidX, groundMidY, groundMidZ);
-      this.tmpRootScale.set(buildScale, buildScale, buildScale);
+      this.tmpRootScale.set(1, 1, 1);
       if (Math.abs(bodySwayAngle) > 0.0005) {
         this.tmpRockQuat.setFromAxisAngle(AXIS_Z, bodySwayAngle);
         this.tmpQuatB.copy(this.tmpRootQuat).multiply(this.tmpRockQuat);
@@ -1258,34 +1280,35 @@ export class PelotonRenderer3D {
 
       // Compute rider posture centers first so steady HUD head anchor tracks the actual helmet crown
       // (zero cobble jitter and tightly hugged right over the helmet in crouch, tuck, and standing climb)
-      const verticalHeave = -pose.verticalHeaveAmpM * cos2Pedal;
-      const pelvisCounterX = sinPedal * pose.bikeRockAmpRad * 0.22;
+      const verticalHeave = -pose.verticalHeaveAmpM * heightScale * cos2Pedal;
+      const pelvisCounterX = sinPedal * pose.bikeRockAmpRad * 0.22 * heightScale;
       const effectiveTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
-      const hipY = SEATED_HIP_Y + pose.pelvisOffsetY + verticalHeave;
-      const hipZ = SEATED_HIP_Z + pose.pelvisOffsetZ + sitUpBlend * 0.025;
+      const hipY = scaledSeatedHipY + scaledPelvisOffsetY + verticalHeave;
+      const hipZ = scaledSeatedHipZ + scaledPelvisOffsetZ + sitUpBlend * 0.025 * heightScale;
       this.vHipCenter.set(pelvisCounterX, hipY, hipZ);
 
       const torsoSin = Math.sin(effectiveTorsoPitch);
       const torsoCos = Math.cos(effectiveTorsoPitch);
-      const shoulderY = hipY + torsoSin * TORSO_LEN_M - verticalHeave * 0.25;
-      const shoulderZ = hipZ + torsoCos * TORSO_LEN_M;
+      const shoulderY = hipY + torsoSin * scaledTorsoLen - verticalHeave * 0.25;
+      const shoulderZ = hipZ + torsoCos * scaledTorsoLen;
       this.vShoulderCenter.set(pelvisCounterX * 0.45, shoulderY, shoulderZ);
 
-      // Anchor the rotated neck base (local y = -0.148m, z = -0.046m) strictly inside the torso collar
-      // socket (96% along spine + 0.008m anterior collar offset) with a slight forward-raked helmet fit angle
-      // so the brow stays level above the sunglasses and the neck never pulls out of the jersey collar.
-      const collarSocketY = hipY + torsoSin * (TORSO_LEN_M * 0.96) + torsoCos * 0.008 - verticalHeave * 0.22;
-      const collarSocketZ = hipZ + torsoCos * (TORSO_LEN_M * 0.96) - torsoSin * 0.008;
+      // Anchor the rotated neck base (local y = -0.148m * headScale, z = -0.046m * headScale) strictly
+      // inside the scaled torso collar socket (96% along spine + 0.008m anterior collar offset)
+      const collarSocketY =
+        hipY + torsoSin * (scaledTorsoLen * 0.96) + torsoCos * (0.008 * girthScale) - verticalHeave * 0.22;
+      const collarSocketZ =
+        hipZ + torsoCos * (scaledTorsoLen * 0.96) - torsoSin * (0.008 * girthScale);
       const effectiveHeadPitch = pose.headPitchOffsetRad + 0.055;
       const headPitchCos = Math.cos(effectiveHeadPitch);
       const headPitchSin = Math.sin(effectiveHeadPitch);
-      const headY = collarSocketY + 0.148 * headPitchCos - 0.046 * headPitchSin;
-      const headZ = collarSocketZ + 0.148 * headPitchSin + 0.046 * headPitchCos;
+      const headY = collarSocketY + (0.148 * headPitchCos - 0.046 * headPitchSin) * headScale;
+      const headZ = collarSocketZ + (0.148 * headPitchSin + 0.046 * headPitchCos) * headScale;
       this.vHeadCenter.set(pelvisCounterX * 0.38, headY, headZ);
 
-      // Expose smoothed world-space helmet-crown anchor (+0.185m above head center ≈ 2cm above helmet)
+      // Expose smoothed world-space helmet-crown anchor (+0.185m * headScale above head center)
       this.tmpHeadAnchor
-        .set(this.vHeadCenter.x, this.vHeadCenter.y + 0.185, this.vHeadCenter.z)
+        .set(this.vHeadCenter.x, this.vHeadCenter.y + 0.185 * headScale, this.vHeadCenter.z)
         .applyMatrix4(this.tmpRiderRootMat);
       const anchor = this.headAnchors[i];
       anchor.rider = rider;
@@ -1357,10 +1380,16 @@ export class PelotonRenderer3D {
         this.tmpBikeRootMat.copy(this.tmpRiderRootMat);
       }
 
-      const relRattleBikeY = (rattleBikeLift - rattleRiderLift) / Math.max(0.75, buildScale);
+      const relRattleBikeY = rattleBikeLift - rattleRiderLift;
 
       // 5. Consolidated Carbon Bike Frame + Team Paint Accents + Bidon (1x per rider)
-      this.bikeFrameMesh.setMatrixAt(i, this.tmpBikeRootMat);
+      // Scaled around bottom bracket (0, BB_Y, BB_Z) by (1.0, frameHeightScale, frameReachScale)
+      this.tmpPosA.set(0, BB_Y * (1 - frameHeightScale), BB_Z * (1 - frameReachScale));
+      this.tmpQuat.identity();
+      this.tmpScale.set(1.0, frameHeightScale, frameReachScale);
+      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
+      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
+      this.bikeFrameMesh.setMatrixAt(i, this.tmpWorldMat);
 
       // Resolve dynamic kit colors & upload static color buffers ONLY when this slot's palette changes
       resolveRiderKitColors3D(rider, this.kitColors);
@@ -1415,6 +1444,12 @@ export class PelotonRenderer3D {
       this.tmpDir.divideScalar(torsoLen);
       this.tmpQuat.setFromUnitVectors(UP_Y, this.tmpDir);
 
+      // Cache torso orthonormal basis (+X rider-left, +Y spine axis, +Z anterior chest)
+      // before tmpDir/tmpQuat are reused by head, wheels, and limb IK
+      this.tmpTorsoDir.copy(this.tmpDir);
+      this.tmpTorsoRight.set(1, 0, 0).applyQuaternion(this.tmpQuat);
+      this.tmpTorsoAnt.set(0, 0, 1).applyQuaternion(this.tmpQuat);
+
       // Pelvis / Bib Shorts: pitch forward in sync with the rider's live torso lean (0.70x of forward
       // lean from vertical) and anchor both the pelvis's top waist ring (y = +0.066m) and the torso's
       // bottom waist ring (0.132 * torsoLen) to the exact same shared hip/sacrum waist pivot.
@@ -1432,19 +1467,19 @@ export class PelotonRenderer3D {
       this.tmpQuatB.setFromUnitVectors(UP_Y, this.tmpPosB);
 
       const torsoWaistPivotDist = 0.132 * torsoLen;
-      const pelvisWaistPivotY = 0.066;
+      const pelvisWaistPivotY = 0.066 * heightScale;
       this.tmpPosA.set(
         this.vHipCenter.x + this.tmpDir.x * torsoWaistPivotDist - this.tmpPosB.x * pelvisWaistPivotY,
         this.vHipCenter.y + this.tmpDir.y * torsoWaistPivotDist - this.tmpPosB.y * pelvisWaistPivotY,
         this.vHipCenter.z + this.tmpDir.z * torsoWaistPivotDist - this.tmpPosB.z * pelvisWaistPivotY
       );
-      this.tmpScale.set(1, 1, 1);
+      this.tmpScale.set(girthScale, heightScale, girthScale);
       this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuatB, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.pelvisMesh.setMatrixAt(i, this.tmpWorldMat);
 
       // Consolidated Torso / Primary Jersey + Secondary Accent Band
-      this.tmpScale.set(1, torsoLen, 1);
+      this.tmpScale.set(girthScale, torsoLen, girthScale);
       this.tmpLocalMat.compose(this.vHipCenter, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.torsoMesh.setMatrixAt(i, this.tmpWorldMat);
@@ -1480,7 +1515,7 @@ export class PelotonRenderer3D {
         this.tmpHeadRollQuat.setFromAxisAngle(AXIS_Z, -bodySwayAngle);
         this.tmpQuat.premultiply(this.tmpHeadRollQuat);
       }
-      this.tmpScale.set(1, 1, 1);
+      this.tmpScale.set(headScale, headScale, headScale);
       this.tmpLocalMat.compose(this.vHeadCenter, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.headMesh.setMatrixAt(i, this.tmpWorldMat);
@@ -1491,7 +1526,7 @@ export class PelotonRenderer3D {
         continue;
       }
 
-      // 7. Synchronized 180°-Opposed Spinning Crankset (1x per rider, locked to effectivePedalPhase)
+      // 7. Synchronized 180°-Opposed Spinning Crankset (1x per rider, locked to effectivePedalPhase, invariant 175mm crank)
       this.tmpPosA.set(0, BB_Y, BB_Z);
       this.tmpQuat.setFromAxisAngle(AXIS_X, effectivePedalPhase);
       this.tmpScale.set(1, 1, 1);
@@ -1499,20 +1534,22 @@ export class PelotonRenderer3D {
       this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
       this.cranksetMesh.setMatrixAt(i, this.tmpWorldMat);
 
-      // 8. Consolidated Front & Rear 700c Spinning Wheels + Embedded 3D Spokes (2x per rider)
+      // 8. Consolidated Front & Rear 700c Spinning Wheels + Embedded 3D Spokes (2x per rider, invariant 700c diameter)
       const wheelSpin = state.smoothDistM / WHEEL_RADIUS_M;
       this.tmpQuat.setFromAxisAngle(AXIS_X, wheelSpin);
       this.tmpScale.set(1, 1, 1);
 
       const rearSlot = i * 2;
       const frontSlot = rearSlot + 1;
+      const scaledRearHubZ = BB_Z + (REAR_HUB_Z - BB_Z) * frameReachScale;
+      const scaledFrontHubZ = BB_Z + (FRONT_HUB_Z - BB_Z) * frameReachScale;
 
-      this.tmpPosA.set(0, HUB_Y, REAR_HUB_Z);
+      this.tmpPosA.set(0, HUB_Y, scaledRearHubZ);
       this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
       this.wheelRimMesh.setMatrixAt(rearSlot, this.tmpWorldMat);
 
-      this.tmpPosA.set(0, HUB_Y, FRONT_HUB_Z);
+      this.tmpPosA.set(0, HUB_Y, scaledFrontHubZ);
       this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
       this.wheelRimMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
@@ -1527,12 +1564,16 @@ export class PelotonRenderer3D {
         (i % 3) === (this.frameCounter % 3);
 
       const relBikeRock = bikeRockAngle - bodySwayAngle;
-      const shoulderPump = pose.shoulderPumpAmpM * sinPedal;
+      const shoulderPump = pose.shoulderPumpAmpM * heightScale * sinPedal;
       const handX = pose.handAnchorX;
       const handY = pose.handAnchorY;
       const handZ = pose.handAnchorZ;
       const baseElbowFlare = pose.elbowFlare;
       const ikBuf = state.ikCache;
+      const scaledThighLen = THIGH_LEN_M * heightScale;
+      const scaledCalfLen = CALF_LEN_M * heightScale;
+      const scaledUpperArmLen = UPPER_ARM_LEN_M * heightScale;
+      const scaledForearmLen = FOREARM_LEN_M * heightScale;
 
       for (let s = 0; s < 2; s++) {
         const side = s === 0 ? 1 : -1; // +1 = rider-left (+X), -1 = rider-right (-X)
@@ -1545,8 +1586,8 @@ export class PelotonRenderer3D {
 
           // --- LEG 2-BONE IK (Hip -> Knee -> Ankle) ---
           this.vHip.set(
-            this.vHipCenter.x + side * 0.105,
-            this.vHipCenter.y - 0.03,
+            this.vHipCenter.x + side * 0.105 * girthScale,
+            this.vHipCenter.y - 0.03 * heightScale,
             this.vHipCenter.z
           );
 
@@ -1555,31 +1596,57 @@ export class PelotonRenderer3D {
           const pedalX = side * 0.115 - Math.sin(relBikeRock) * pedalY;
           this.vAnkle.set(pedalX, pedalY + ANKLE_ABOVE_PEDAL_M, pedalZ);
 
-          this.solveTwoBoneKnee(this.vHip, this.vAnkle, side, this.vKnee);
+          this.solveTwoBoneKnee(
+            this.vHip,
+            this.vAnkle,
+            side,
+            scaledThighLen,
+            scaledCalfLen,
+            this.vKnee
+          );
           footPitch = 0.14 - 0.12 * Math.sin(legPhase);
 
           // --- ARM 2-BONE IK (Shoulder -> Elbow -> Handlebar Grip or Right-Hip Sit-Up Target) ---
+          // Place shoulder socket strictly inside the torso's anatomical deltoid ring (ly=0.850,
+          // lx=±0.158, lz=-0.022 in torso-local coords) so arms emerge smoothly from the lateral
+          // shoulder slope rather than jutting forward past the collar/chest.
           const sidePumpY = -side * shoulderPump;
           const sidePumpZ = side * shoulderPump * 0.45;
+          const sxLocal = side * 0.158 * girthScale;
+          const syLocal = 0.850 * torsoLen;
+          const szLocal = -0.022 * girthScale;
           this.vShoulder.set(
-            this.vShoulderCenter.x + side * 0.175,
-            this.vShoulderCenter.y - 0.02 + sidePumpY,
-            this.vShoulderCenter.z + sidePumpZ
+            this.vHipCenter.x +
+              this.tmpTorsoRight.x * sxLocal +
+              this.tmpTorsoDir.x * syLocal +
+              this.tmpTorsoAnt.x * szLocal,
+            this.vHipCenter.y +
+              this.tmpTorsoRight.y * sxLocal +
+              this.tmpTorsoDir.y * syLocal +
+              this.tmpTorsoAnt.y * szLocal +
+              sidePumpY,
+            this.vHipCenter.z +
+              this.tmpTorsoRight.z * sxLocal +
+              this.tmpTorsoDir.z * syLocal +
+              this.tmpTorsoAnt.z * szLocal +
+              sidePumpZ
           );
 
-          const barRockX = -Math.sin(relBikeRock) * handY;
-          const clampedGripX = clamp(handX, 0.13, 0.21);
-          const clampedGripY = clamp(handY, 0.81, 0.985) + relRattleBikeY;
-          const clampedGripZ = clamp(handZ, 0.385, 0.47);
-          let targetHandX = side * clampedGripX + barRockX;
-          let targetHandY = clampedGripY;
-          let targetHandZ = clampedGripZ;
+          const baseGripX = clamp(handX, 0.13, 0.21);
+          const baseGripY = clamp(handY, 0.81, 0.985);
+          const baseGripZ = clamp(handZ, 0.385, 0.47);
+          const scaledHandY = BB_Y + (baseGripY - BB_Y) * frameHeightScale;
+          const scaledHandZ = BB_Z + (baseGripZ - BB_Z) * frameReachScale;
+          const barRockX = -Math.sin(relBikeRock) * scaledHandY;
+          let targetHandX = side * baseGripX + barRockX;
+          let targetHandY = scaledHandY + relRattleBikeY;
+          let targetHandZ = scaledHandZ;
           let activeFlare = baseElbowFlare;
 
           if (side === -1 && sitUpBlend > 0.001) {
-            const hipHandX = this.vHipCenter.x - 0.185;
-            const hipHandY = this.vHipCenter.y + 0.05;
-            const hipHandZ = this.vHipCenter.z + 0.04;
+            const hipHandX = this.vHipCenter.x - 0.185 * girthScale;
+            const hipHandY = this.vHipCenter.y + 0.05 * heightScale;
+            const hipHandZ = this.vHipCenter.z + 0.04 * girthScale;
             targetHandX += (hipHandX - targetHandX) * sitUpBlend;
             targetHandY += (hipHandY - targetHandY) * sitUpBlend;
             targetHandZ += (hipHandZ - targetHandZ) * sitUpBlend;
@@ -1587,7 +1654,15 @@ export class PelotonRenderer3D {
           }
 
           this.vHand.set(targetHandX, targetHandY, targetHandZ);
-          this.solveTwoBoneElbow(this.vShoulder, this.vHand, side, activeFlare, this.vElbow);
+          this.solveTwoBoneElbow(
+            this.vShoulder,
+            this.vHand,
+            side,
+            activeFlare,
+            scaledUpperArmLen,
+            scaledForearmLen,
+            this.vElbow
+          );
 
           // Cache solved rider-local joints for mid-distance off-frames
           ikBuf[baseOff] = this.vHip.x;
@@ -1619,24 +1694,24 @@ export class PelotonRenderer3D {
           footPitch = ikBuf[baseOff + 18];
         }
 
-        // Thigh (Hip -> Knee)
-        this.writeLimbInstance(this.thighMesh, limbSlot, this.vHip, this.vKnee);
+        // Thigh (Hip -> Knee, muscular cross-section scaled by thighGirthScale)
+        this.writeLimbInstance(this.thighMesh, limbSlot, this.vHip, this.vKnee, thighGirthScale);
 
-        // Consolidated Lower Leg + Pro Cycling Sock (Knee -> Ankle)
-        this.writeLimbInstance(this.calfMesh, limbSlot, this.vKnee, this.vAnkle);
+        // Consolidated Lower Leg + Pro Cycling Sock (Knee -> Ankle, cross-section scaled by girthScale)
+        this.writeLimbInstance(this.calfMesh, limbSlot, this.vKnee, this.vAnkle, girthScale);
 
-        // Aero Road Shoe anchored at Ankle pointing forward (+Z)
+        // Aero Road Shoe anchored at Ankle pointing forward (+Z, scaled gently along local Z only)
         this.tmpQuat.setFromAxisAngle(AXIS_X, footPitch);
-        this.tmpScale.set(1, 1, 1);
+        this.tmpScale.set(1, 1, shoeLengthScale);
         this.tmpLocalMat.compose(this.vAnkle, this.tmpQuat, this.tmpScale);
         this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
         this.sockShoeMesh.setMatrixAt(limbSlot, this.tmpWorldMat);
 
-        // Upper Arm (Shoulder -> Elbow)
-        this.writeLimbInstance(this.upperArmMesh, limbSlot, this.vShoulder, this.vElbow);
+        // Upper Arm (Shoulder -> Elbow, cross-section scaled by armGirthScale)
+        this.writeLimbInstance(this.upperArmMesh, limbSlot, this.vShoulder, this.vElbow, armGirthScale);
 
-        // Forearm + Fingerless Glove (Elbow -> Hand)
-        this.writeLimbInstance(this.forearmMesh, limbSlot, this.vElbow, this.vHand);
+        // Forearm + Fingerless Glove (Elbow -> Hand, cross-section scaled by armGirthScale)
+        this.writeLimbInstance(this.forearmMesh, limbSlot, this.vElbow, this.vHand, armGirthScale);
       }
 
       if (shouldSolveIk) {
@@ -1878,17 +1953,23 @@ export class PelotonRenderer3D {
   }
 
   private getOrInitRiderState(
+    rider: RiderState,
     riderId: string,
     initialDistM: number,
     initialLaneM: number
   ): RiderVisualState {
     let state = this.riderStateMap.get(riderId);
+    const rawHeightCm = typeof rider.heightCm === 'number' && Number.isFinite(rider.heightCm) ? rider.heightCm : -1;
+    const rawWeightKg = typeof rider.weightKg === 'number' && Number.isFinite(rider.weightKg) ? rider.weightKg : -1;
     if (!state) {
-      // Deterministic ±4% variation [0.96 .. 1.04]; initialize directly to actual position (no fly-in)
       const h = hashStringFNV1a(riderId);
+      const physique = computeRiderPhysiqueScales(rider);
       state = {
         riderSeed: h,
-        buildScale: 0.96 + (h % 81) / 1000,
+        buildScale: physique.heightScale,
+        physique,
+        cachedRawHeightCm: rawHeightCm,
+        cachedRawWeightKg: rawWeightKg,
         smoothDistM: initialDistM,
         smoothLaneM: initialLaneM,
         laneVelMps: 0,
@@ -1912,6 +1993,15 @@ export class PelotonRenderer3D {
         ikCacheValid: false,
       };
       this.riderStateMap.set(riderId, state);
+    } else if (
+      state.cachedRawHeightCm !== rawHeightCm ||
+      state.cachedRawWeightKg !== rawWeightKg
+    ) {
+      computeRiderPhysiqueScales(rider, state.physique);
+      state.buildScale = state.physique.heightScale;
+      state.cachedRawHeightCm = rawHeightCm;
+      state.cachedRawWeightKg = rawWeightKg;
+      state.ikCacheValid = false;
     }
     return state;
   }
@@ -1923,12 +2013,14 @@ export class PelotonRenderer3D {
     hip: THREE.Vector3,
     ankle: THREE.Vector3,
     side: number,
+    thighLen: number,
+    calfLen: number,
     outKnee: THREE.Vector3
   ): void {
     const dz = ankle.z - hip.z;
     const dy = ankle.y - hip.y;
     const rawDist = Math.hypot(dz, dy);
-    const maxReach = THIGH_LEN_M + CALF_LEN_M - 0.005;
+    const maxReach = thighLen + calfLen - 0.005;
     const d = clamp(rawDist, 0.14, maxReach);
 
     const invD = rawDist > 1e-5 ? 1 / rawDist : 1;
@@ -1936,15 +2028,15 @@ export class PelotonRenderer3D {
     const uy = dy * invD;
 
     const cosAlpha = clamp(
-      (THIGH_LEN_M * THIGH_LEN_M + d * d - CALF_LEN_M * CALF_LEN_M) / (2 * THIGH_LEN_M * d),
+      (thighLen * thighLen + d * d - calfLen * calfLen) / (2 * thighLen * d),
       -1,
       1
     );
     const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
 
     // Forward perpendicular to downward hip->ankle vector is (-uy, uz) in (z, y)
-    const kz = hip.z + (uz * cosAlpha - uy * sinAlpha) * THIGH_LEN_M;
-    const ky = hip.y + (uy * cosAlpha + uz * sinAlpha) * THIGH_LEN_M;
+    const kz = hip.z + (uz * cosAlpha - uy * sinAlpha) * thighLen;
+    const ky = hip.y + (uy * cosAlpha + uz * sinAlpha) * thighLen;
     const kx = (hip.x + ankle.x) * 0.5 + side * 0.016;
 
     outKnee.set(kx, ky, kz);
@@ -1958,9 +2050,11 @@ export class PelotonRenderer3D {
     hand: THREE.Vector3,
     side: number,
     flareX: number,
+    upperArmLen: number,
+    forearmLen: number,
     outElbow: THREE.Vector3
   ): void {
-    const maxReach = UPPER_ARM_LEN_M + FOREARM_LEN_M - 0.015;
+    const maxReach = upperArmLen + forearmLen - 0.015;
     const dx3 = hand.x - shoulder.x;
     const dy3 = hand.y - shoulder.y;
     const dz3 = hand.z - shoulder.z;
@@ -1984,35 +2078,37 @@ export class PelotonRenderer3D {
     const uy = dy * invD;
 
     const cosAlpha = clamp(
-      (UPPER_ARM_LEN_M * UPPER_ARM_LEN_M + d * d - FOREARM_LEN_M * FOREARM_LEN_M) /
-        (2 * UPPER_ARM_LEN_M * d),
+      (upperArmLen * upperArmLen + d * d - forearmLen * forearmLen) /
+        (2 * upperArmLen * d),
       -1,
       1
     );
     const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
 
     // Backward-downward perpendicular to forward-down shoulder->hand vector is (uy, -uz) in (z, y)
-    const ez = shoulder.z + (uz * cosAlpha + uy * sinAlpha) * UPPER_ARM_LEN_M;
-    const ey = shoulder.y + (uy * cosAlpha - uz * sinAlpha) * UPPER_ARM_LEN_M;
+    const ez = shoulder.z + (uz * cosAlpha + uy * sinAlpha) * upperArmLen;
+    const ey = shoulder.y + (uy * cosAlpha - uz * sinAlpha) * upperArmLen;
     const ex = (shoulder.x + hand.x) * 0.5 + side * flareX;
 
     outElbow.set(ex, ey, ez);
   }
 
   /**
-   * Positions a unit-Y limb InstancedMesh slot strictly from joint A to joint B in rider-local space.
+   * Positions a unit-Y limb InstancedMesh slot strictly from joint A to joint B in rider-local space,
+   * scaling cross-section width/depth (X, Z) by `girthScale`.
    */
   private writeLimbInstance(
     mesh: THREE.InstancedMesh,
     slot: number,
     a: THREE.Vector3,
-    b: THREE.Vector3
+    b: THREE.Vector3,
+    girthScale: number = 1
   ): void {
     this.tmpDir.subVectors(b, a);
     const len = Math.max(0.02, this.tmpDir.length());
     this.tmpDir.divideScalar(len);
     this.tmpQuat.setFromUnitVectors(UP_Y, this.tmpDir);
-    this.tmpScale.set(1, len, 1);
+    this.tmpScale.set(girthScale, len, girthScale);
 
     this.tmpLocalMat.compose(a, this.tmpQuat, this.tmpScale);
     this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);

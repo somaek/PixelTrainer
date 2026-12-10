@@ -185,7 +185,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 292,
-    "weightKg": 49
+    "weightKg": 49,
+    "heightCm": 163
   },
   {
     "id": "wpro-kim-le-court-pienaar",
@@ -196,7 +197,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/GC",
     "criticalPower": 325,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 160
   },
   {
     "id": "wpro-urska-zigart",
@@ -207,7 +209,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Time Trialist",
     "criticalPower": 298,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-lore-de-schepper",
@@ -218,7 +221,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 292,
-    "weightKg": 51
+    "weightKg": 51,
+    "heightCm": 161
   },
   {
     "id": "wpro-justine-ghekiere",
@@ -229,7 +233,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 298,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-mireia-benito",
@@ -240,7 +245,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Climber/Breakaway",
     "criticalPower": 305,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 160
   },
   {
     "id": "wpro-shari-bossuyt",
@@ -251,7 +257,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 315,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-letizia-borghesi",
@@ -262,7 +269,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Gravel/Breakaway",
     "criticalPower": 302,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 160
   },
   {
     "id": "wpro-alexandra-manly",
@@ -273,7 +281,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 308,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-gladys-verhulst-wild",
@@ -284,7 +293,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Domestique",
     "criticalPower": 300,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-julie-van-de-velde",
@@ -295,7 +305,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Breakaway",
     "criticalPower": 312,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 164
   },
   {
     "id": "wpro-marthe-goossens",
@@ -306,7 +317,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 298,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-megan-arens",
@@ -317,7 +329,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Classics",
     "criticalPower": 305,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-ilse-pluimers",
@@ -328,7 +341,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 305,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-amandine-fouquenet",
@@ -339,7 +353,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Classics",
     "criticalPower": 278,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 160
   },
   {
     "id": "wpro-anya-louw",
@@ -350,7 +365,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Domestique",
     "criticalPower": 300,
-    "weightKg": 61.5
+    "weightKg": 61.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-nicole-steigenga",
@@ -361,7 +377,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Classics/Domestique",
     "criticalPower": 302,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 166
   },
   {
     "id": "wpro-tess-moerman",
@@ -372,7 +389,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Domestique",
     "criticalPower": 285,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-fauve-bastiaenssen",
@@ -383,7 +401,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 280,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 176
   },
   {
     "id": "wpro-emma-siegers",
@@ -394,7 +413,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 262,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-kasia-niewiadoma",
@@ -405,7 +425,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Climber/Puncheur/Gravel",
     "criticalPower": 308,
-    "weightKg": 50
+    "weightKg": 50,
+    "heightCm": 165
   },
   {
     "id": "wpro-neve-bradbury",
@@ -416,7 +437,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 295,
-    "weightKg": 49
+    "weightKg": 49,
+    "heightCm": 160
   },
   {
     "id": "wpro-antonia-niedermaier",
@@ -427,7 +449,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Climber/Time Trialist",
     "criticalPower": 315,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 163
   },
   {
     "id": "wpro-chloe-dygert",
@@ -438,7 +461,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Track/Classics",
     "criticalPower": 378,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 176
   },
   {
     "id": "wpro-zoe-backstedt",
@@ -449,7 +473,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics/Cross/Track",
     "criticalPower": 368,
-    "weightKg": 65
+    "weightKg": 65,
+    "heightCm": 173
   },
   {
     "id": "wpro-shirin-van-anrooij",
@@ -460,7 +485,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Cross/Climber/GC",
     "criticalPower": 322,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 160
   },
   {
     "id": "wpro-cecilie-uttrup-ludwig",
@@ -471,7 +497,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/GC",
     "criticalPower": 305,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 168
   },
   {
     "id": "wpro-chiara-consonni",
@@ -482,7 +509,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 318,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-soraya-paladin",
@@ -493,7 +521,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Domestique",
     "criticalPower": 302,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 166
   },
   {
     "id": "wpro-agnieszka-skalniak-sojka",
@@ -504,7 +533,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Classics",
     "criticalPower": 322,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 167
   },
   {
     "id": "wpro-rosa-maria-kloser",
@@ -515,7 +545,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Gravel/Breakaway/Rouleur",
     "criticalPower": 305,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-maike-van-der-duin",
@@ -526,7 +557,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 310,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 165
   },
   {
     "id": "wpro-justyna-czapla",
@@ -537,7 +569,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Domestique",
     "criticalPower": 315,
-    "weightKg": 61.5
+    "weightKg": 61.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-tiffany-cromwell",
@@ -548,7 +581,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Gravel/Classics/Domestique",
     "criticalPower": 295,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 166
   },
   {
     "id": "wpro-maria-martins",
@@ -559,7 +593,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 292,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 164
   },
   {
     "id": "wpro-wilma-aintila",
@@ -570,7 +605,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Domestique",
     "criticalPower": 295,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-anastasiya-kolesava",
@@ -581,7 +617,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Domestique",
     "criticalPower": 282,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-jony-van-den-eijnden",
@@ -592,7 +629,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 286,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-senne-knaven",
@@ -603,7 +641,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Classics",
     "criticalPower": 265,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 160
   },
   {
     "id": "wpro-femke-van-goethem",
@@ -614,7 +653,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 276,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-cleo-kiekens",
@@ -625,7 +665,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 264,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-julie-stockman",
@@ -636,7 +677,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 265,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-ilse-grit",
@@ -647,7 +689,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 271,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-julie-bego",
@@ -658,7 +701,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 294,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-nikola-noskova",
@@ -669,7 +713,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Cross",
     "criticalPower": 290,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 156
   },
   {
     "id": "wpro-victorie-guilman",
@@ -680,7 +725,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 284,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-amalie-dideriksen",
@@ -691,7 +737,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 314,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 175
   },
   {
     "id": "wpro-ema-comte",
@@ -702,7 +749,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 284,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 166
   },
   {
     "id": "wpro-marion-borras",
@@ -713,7 +761,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Rouleur",
     "criticalPower": 312,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-nadia-quagliotto",
@@ -724,7 +773,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Domestique",
     "criticalPower": 292,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 164
   },
   {
     "id": "wpro-victoire-berteau",
@@ -735,7 +785,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Track",
     "criticalPower": 310,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-martina-alzini",
@@ -746,7 +797,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 304,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 185
   },
   {
     "id": "wpro-mijntje-geurts",
@@ -757,7 +809,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Domestique",
     "criticalPower": 288,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 164
   },
   {
     "id": "wpro-hannah-ludwig",
@@ -768,7 +821,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 318,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 165
   },
   {
     "id": "wpro-malwina-mul",
@@ -779,7 +833,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 292,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-kristyna-burlova",
@@ -790,7 +845,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 294,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-katie-scott",
@@ -801,7 +857,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Classics",
     "criticalPower": 258,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 160
   },
   {
     "id": "wpro-morven-yeoman",
@@ -812,7 +869,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Domestique",
     "criticalPower": 268,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-tiffany-keep",
@@ -823,7 +881,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 271,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-lucy-lee",
@@ -834,7 +893,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 261,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-noemie-thomson",
@@ -845,7 +905,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Domestique",
     "criticalPower": 261,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-cedrine-kerbaol",
@@ -856,7 +917,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Time Trialist/Climber",
     "criticalPower": 330,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 166
   },
   {
     "id": "wpro-noemi-ruegg",
@@ -867,7 +929,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 318,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 162
   },
   {
     "id": "wpro-kristen-faulkner",
@@ -878,7 +941,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics/Breakaway/Rouleur",
     "criticalPower": 352,
-    "weightKg": 61.5
+    "weightKg": 61.5,
+    "heightCm": 168
   },
   {
     "id": "wpro-magdeleine-vallieres",
@@ -889,7 +953,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/Breakaway",
     "criticalPower": 306,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 161
   },
   {
     "id": "wpro-axelle-dubau-prevot",
@@ -900,7 +965,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Cross/Domestique",
     "criticalPower": 292,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-alice-towers",
@@ -911,7 +977,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway/Domestique",
     "criticalPower": 298,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-henrietta-christie",
@@ -922,7 +989,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Time Trialist",
     "criticalPower": 296,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-solbjork-minke-anderson",
@@ -933,7 +1001,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/Domestique",
     "criticalPower": 292,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 166
   },
   {
     "id": "wpro-nina-berton",
@@ -944,7 +1013,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Breakaway",
     "criticalPower": 304,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 174
   },
   {
     "id": "wpro-alexandra-volstad",
@@ -955,7 +1025,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 302,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-babette-van-der-wolf",
@@ -966,7 +1037,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 306,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-stina-kagevi",
@@ -977,7 +1049,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 308,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-alexis-magner",
@@ -988,7 +1061,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique/Rouleur",
     "criticalPower": 306,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 165
   },
   {
     "id": "wpro-mirre-knaven",
@@ -999,7 +1073,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Cross/Rouleur",
     "criticalPower": 298,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-auke-de-buysser",
@@ -1010,7 +1085,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 294,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-caoimhe-o-brien",
@@ -1021,7 +1097,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 284,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 160
   },
   {
     "id": "wpro-demi-vollering",
@@ -1032,7 +1109,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Climber/Puncheur/Time Trialist",
     "criticalPower": 348,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 172
   },
   {
     "id": "wpro-evita-muzic",
@@ -1043,7 +1121,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 302,
-    "weightKg": 50
+    "weightKg": 50,
+    "heightCm": 170
   },
   {
     "id": "wpro-juliette-berthet",
@@ -1054,7 +1133,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Climber/Time Trialist",
     "criticalPower": 316,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 165
   },
   {
     "id": "wpro-elise-chabbey",
@@ -1065,7 +1145,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Breakaway/Climber",
     "criticalPower": 320,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-lauren-dickson",
@@ -1076,7 +1157,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 302,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-celia-gery",
@@ -1087,7 +1169,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Puncheur/Classics",
     "criticalPower": 305,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-vittoria-guazzini",
@@ -1098,7 +1181,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Track/Classics/Rouleur",
     "criticalPower": 342,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 176
   },
   {
     "id": "wpro-lea-curinier",
@@ -1109,7 +1193,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/Domestique",
     "criticalPower": 292,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 170
   },
   {
     "id": "wpro-eglantine-rayer",
@@ -1120,7 +1205,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 286,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-kate-courtney",
@@ -1131,7 +1217,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "MTB/Gravel/Climber",
     "criticalPower": 298,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-franziska-koch",
@@ -1142,7 +1229,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 332,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 164
   },
   {
     "id": "wpro-eva-van-agt",
@@ -1153,7 +1241,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/Domestique",
     "criticalPower": 302,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-amber-kraak",
@@ -1164,7 +1253,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Breakaway/Rouleur/Domestique",
     "criticalPower": 340,
-    "weightKg": 62.5
+    "weightKg": 62.5,
+    "heightCm": 166
   },
   {
     "id": "wpro-ally-wollaston",
@@ -1175,7 +1265,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 320,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-marie-le-net",
@@ -1186,7 +1277,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Classics/Rouleur/Domestique",
     "criticalPower": 310,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-puck-pieterse",
@@ -1197,7 +1289,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/MTB/Cross/Puncheur/Climber",
     "criticalPower": 330,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 170
   },
   {
     "id": "wpro-yara-kastelijn",
@@ -1208,7 +1301,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Cross/Breakaway",
     "criticalPower": 308,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-lotte-claes",
@@ -1219,7 +1313,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Breakaway/Climber",
     "criticalPower": 312,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 160
   },
   {
     "id": "wpro-christina-schweinberger",
@@ -1230,7 +1325,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics/Rouleur",
     "criticalPower": 342,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 166
   },
   {
     "id": "wpro-sara-casasola",
@@ -1241,7 +1337,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Climber",
     "criticalPower": 294,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-ceylin-del-carmen-alvarado",
@@ -1252,7 +1349,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Classics",
     "criticalPower": 298,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-charlotte-kool",
@@ -1263,7 +1361,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 332,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 164
   },
   {
     "id": "wpro-millie-couzens",
@@ -1274,7 +1373,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Cross/Classics",
     "criticalPower": 308,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 172
   },
   {
     "id": "wpro-flora-perkins",
@@ -1285,7 +1385,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Track/Domestique",
     "criticalPower": 300,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-marthe-truyen",
@@ -1296,7 +1397,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Cross/Domestique",
     "criticalPower": 302,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 166
   },
   {
     "id": "wpro-aniek-van-alphen",
@@ -1307,7 +1409,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross",
     "criticalPower": 286,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 168
   },
   {
     "id": "wpro-julie-de-wilde",
@@ -1318,7 +1421,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 302,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-mylene-de-zoete",
@@ -1329,7 +1433,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 304,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-xaydee-van-sinaey",
@@ -1340,7 +1445,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Classics",
     "criticalPower": 288,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-evy-kuijpers",
@@ -1351,7 +1457,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 316,
-    "weightKg": 62.5
+    "weightKg": 62.5,
+    "heightCm": 183
   },
   {
     "id": "wpro-fien-van-eynde",
@@ -1362,7 +1469,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 292,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-julia-borgstrom",
@@ -1373,7 +1481,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 281,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-kaja-rysz",
@@ -1384,7 +1493,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 243,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-magdalene-lind",
@@ -1395,7 +1505,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 231,
-    "weightKg": 51.5
+    "weightKg": 51.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-laura-lizette-sander",
@@ -1406,7 +1517,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 263,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-stine-marie-snortheim",
@@ -1417,7 +1529,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 260,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-oda-aune-gissinger",
@@ -1428,7 +1541,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 257,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-mona-mitterwallner",
@@ -1439,7 +1553,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "MTB/Climber",
     "criticalPower": 294,
-    "weightKg": 49
+    "weightKg": 49,
+    "heightCm": 158
   },
   {
     "id": "wpro-petra-stiasny",
@@ -1450,7 +1565,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 288,
-    "weightKg": 49.5
+    "weightKg": 49.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-barbara-malcotti",
@@ -1461,7 +1577,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 294,
-    "weightKg": 51
+    "weightKg": 51,
+    "heightCm": 161
   },
   {
     "id": "wpro-titia-ryo",
@@ -1472,7 +1589,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 292,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-nina-buijsman",
@@ -1483,7 +1601,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/Breakaway",
     "criticalPower": 300,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-thalita-de-jong",
@@ -1494,7 +1613,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Cross/Climber",
     "criticalPower": 318,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 173
   },
   {
     "id": "wpro-iurani-blanco",
@@ -1505,7 +1625,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 284,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-lily-williams",
@@ -1516,7 +1637,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Classics/Rouleur",
     "criticalPower": 322,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 170
   },
   {
     "id": "wpro-maggie-coles-lyster",
@@ -1527,7 +1649,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 312,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-marta-jaskulska",
@@ -1538,7 +1661,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Domestique",
     "criticalPower": 312,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 161
   },
   {
     "id": "wpro-silvia-zanardi",
@@ -1549,7 +1673,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 304,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-katia-ragusa",
@@ -1560,7 +1685,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Breakaway/Domestique",
     "criticalPower": 296,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-kathrin-schweinberger",
@@ -1571,7 +1697,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 310,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 172
   },
   {
     "id": "wpro-marit-raaijmakers",
@@ -1582,7 +1709,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Rouleur/Domestique",
     "criticalPower": 310,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-carlotta-cipressi",
@@ -1593,7 +1721,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Domestique",
     "criticalPower": 298,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-jente-koops",
@@ -1604,7 +1733,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Domestique",
     "criticalPower": 282,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-usoa-ostolaza",
@@ -1615,7 +1745,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 306,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-paula-patino",
@@ -1626,7 +1757,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 286,
-    "weightKg": 49.5
+    "weightKg": 49.5,
+    "heightCm": 155
   },
   {
     "id": "wpro-debora-silvestri",
@@ -1637,7 +1769,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 294,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 164
   },
   {
     "id": "wpro-yuliia-biriukova",
@@ -1648,7 +1781,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Climber/Breakaway",
     "criticalPower": 302,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-arianna-fidanza",
@@ -1659,7 +1793,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 304,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-tiril-jorgensen",
@@ -1670,7 +1805,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 292,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-idoia-eraso",
@@ -1681,7 +1817,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Domestique",
     "criticalPower": 284,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 170
   },
   {
     "id": "wpro-cristina-tonetti",
@@ -1692,7 +1829,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 294,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 160
   },
   {
     "id": "wpro-marjolein-van-t-geloof",
@@ -1703,7 +1841,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 312,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-sara-fiorin",
@@ -1714,7 +1853,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 290,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-catalina-anais-soto",
@@ -1725,7 +1865,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Classics",
     "criticalPower": 288,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-gaia-realini",
@@ -1736,7 +1877,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 272,
-    "weightKg": 44
+    "weightKg": 44,
+    "heightCm": 150
   },
   {
     "id": "wpro-niamh-fisher-black",
@@ -1747,7 +1889,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 298,
-    "weightKg": 49
+    "weightKg": 49,
+    "heightCm": 160
   },
   {
     "id": "wpro-isabella-holmgren",
@@ -1758,7 +1901,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/MTB/Cross",
     "criticalPower": 308,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 164
   },
   {
     "id": "wpro-ricarda-bauernfeind",
@@ -1769,7 +1913,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Time Trialist",
     "criticalPower": 298,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 166
   },
   {
     "id": "wpro-riejanne-markus",
@@ -1780,7 +1925,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/GC",
     "criticalPower": 356,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 181
   },
   {
     "id": "wpro-amanda-spratt",
@@ -1791,7 +1937,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Domestique",
     "criticalPower": 296,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-blanka-vas",
@@ -1802,7 +1949,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Cross/MTB",
     "criticalPower": 308,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 162
   },
   {
     "id": "wpro-anna-henderson",
@@ -1813,7 +1961,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics/Rouleur",
     "criticalPower": 346,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 162
   },
   {
     "id": "wpro-elisa-balsamo",
@@ -1824,7 +1973,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 322,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 165
   },
   {
     "id": "wpro-lucinda-brand",
@@ -1835,7 +1985,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Classics/Rouleur/Domestique",
     "criticalPower": 330,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 168
   },
   {
     "id": "wpro-loes-adegeest",
@@ -1846,7 +1997,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Time Trialist/Classics",
     "criticalPower": 324,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 169
   },
   {
     "id": "wpro-fleur-moors",
@@ -1857,7 +2009,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Cross/Puncheur",
     "criticalPower": 304,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 160
   },
   {
     "id": "wpro-margot-vanpachtenbeke",
@@ -1868,7 +2021,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Breakaway",
     "criticalPower": 308,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 165
   },
   {
     "id": "wpro-ava-holmgren",
@@ -1879,7 +2033,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/MTB/Climber",
     "criticalPower": 284,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 164
   },
   {
     "id": "wpro-emma-norsgaard-bjerg",
@@ -1890,7 +2045,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics/Rouleur",
     "criticalPower": 332,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 172
   },
   {
     "id": "wpro-felicity-wilson-haffenden",
@@ -1901,7 +2057,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 314,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-clara-copponi",
@@ -1912,7 +2069,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 312,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-lauretta-hanson",
@@ -1923,7 +2081,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 318,
-    "weightKg": 61.5
+    "weightKg": 61.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-monica-trinca-colonel",
@@ -1934,7 +2093,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 304,
-    "weightKg": 51.5
+    "weightKg": 51.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-nadia-gontova",
@@ -1945,7 +2105,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 294,
-    "weightKg": 51
+    "weightKg": 51,
+    "heightCm": 161
   },
   {
     "id": "wpro-ella-wyllie",
@@ -1956,7 +2117,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Time Trialist",
     "criticalPower": 302,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 164
   },
   {
     "id": "wpro-silke-smulders",
@@ -1967,7 +2129,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 302,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-mackenzie-coupland",
@@ -1978,7 +2141,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 296,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-caroline-andersson",
@@ -1989,7 +2153,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/Classics",
     "criticalPower": 306,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-talia-appleton",
@@ -2000,7 +2165,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 288,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-letizia-paternoster",
@@ -2011,7 +2177,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 314,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 164
   },
   {
     "id": "wpro-ruby-roseman-gannon",
@@ -2022,7 +2189,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 316,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-georgia-baker",
@@ -2033,7 +2201,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "lead-out/Classics/Rouleur",
     "criticalPower": 320,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 179
   },
   {
     "id": "wpro-quinty-ton",
@@ -2044,7 +2213,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 312,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-jeanne-korevaar",
@@ -2055,7 +2225,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 314,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 178
   },
   {
     "id": "wpro-noa-jansen",
@@ -2066,7 +2237,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 304,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-josie-talbot",
@@ -2077,7 +2249,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Classics/Domestique",
     "criticalPower": 304,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-matilde-vitillo",
@@ -2088,7 +2261,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Classics",
     "criticalPower": 296,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-helene-hesters",
@@ -2099,7 +2273,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Track/Time Trialist",
     "criticalPower": 302,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 168
   },
   {
     "id": "wpro-anabelle-thomas",
@@ -2110,7 +2285,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 258,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-katrijn-de-clercq",
@@ -2121,7 +2297,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 304,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-lea-lin-teutenberg",
@@ -2132,7 +2309,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 308,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-sandrine-tas",
@@ -2143,7 +2321,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 320,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 166
   },
   {
     "id": "wpro-linda-riedmann",
@@ -2154,7 +2333,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 296,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-anna-van-wersch",
@@ -2165,7 +2345,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 286,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 164
   },
   {
     "id": "wpro-annelies-nijssen",
@@ -2176,7 +2357,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber",
     "criticalPower": 288,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-marieke-meert",
@@ -2187,7 +2369,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 288,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-dina-boels",
@@ -2198,7 +2381,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 248,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 166
   },
   {
     "id": "wpro-lani-wittevrongel",
@@ -2209,7 +2393,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 235,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 152
   },
   {
     "id": "wpro-ilken-seynave",
@@ -2220,7 +2405,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 263,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-sterre-vervloet",
@@ -2231,7 +2417,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 245,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-romina-hinojosa",
@@ -2242,7 +2429,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 262,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-morgane-coston",
@@ -2253,7 +2441,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber",
     "criticalPower": 284,
-    "weightKg": 51.5
+    "weightKg": 51.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-clemence-latimier",
@@ -2264,7 +2453,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 292,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 166
   },
   {
     "id": "wpro-laura-asencio",
@@ -2275,7 +2465,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 288,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 157
   },
   {
     "id": "wpro-celia-le-mouel",
@@ -2286,7 +2477,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 294,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-oceane-mahe",
@@ -2297,7 +2489,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 262,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 162
   },
   {
     "id": "wpro-lea-stern",
@@ -2308,7 +2501,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 255,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-alison-avoine",
@@ -2319,7 +2513,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 258,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-karolina-perekitko",
@@ -2330,7 +2525,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 294,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-marine-allione",
@@ -2341,7 +2537,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 284,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-fiona-mangan",
@@ -2352,7 +2549,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics",
     "criticalPower": 294,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-natalie-quinn",
@@ -2363,7 +2561,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 279,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-francesca-hall",
@@ -2374,7 +2573,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 273,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-alice-coutinho",
@@ -2385,7 +2585,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 272,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-justine-gegu",
@@ -2396,7 +2597,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 254,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 160
   },
   {
     "id": "wpro-kiara-lylyk",
@@ -2407,7 +2609,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 247,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 164
   },
   {
     "id": "wpro-lea-rondel",
@@ -2418,7 +2621,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 235,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 166
   },
   {
     "id": "wpro-marlen-reusser",
@@ -2429,7 +2633,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics/GC/Rouleur",
     "criticalPower": 384,
-    "weightKg": 66
+    "weightKg": 66,
+    "heightCm": 180
   },
   {
     "id": "wpro-liane-lippert",
@@ -2440,7 +2645,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Climber",
     "criticalPower": 322,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 168
   },
   {
     "id": "wpro-paula-ostiz",
@@ -2451,7 +2657,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/GC",
     "criticalPower": 294,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-cat-ferguson",
@@ -2462,7 +2669,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Time Trialist/Cross/Puncheur",
     "criticalPower": 314,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-olivia-baril",
@@ -2473,7 +2681,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/Time Trialist",
     "criticalPower": 306,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-claire-steels",
@@ -2484,7 +2693,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 294,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-francesca-barale",
@@ -2495,7 +2705,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/Domestique",
     "criticalPower": 292,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-mareille-meijer",
@@ -2506,7 +2717,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Gravel/Domestique",
     "criticalPower": 292,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 166
   },
   {
     "id": "wpro-arlenis-sierra",
@@ -2517,7 +2729,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 314,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-carys-lloyd",
@@ -2528,7 +2741,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 308,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-floortje-mackaij",
@@ -2539,7 +2753,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 322,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 171
   },
   {
     "id": "wpro-ana-vitoria-magalhaes",
@@ -2550,7 +2765,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Rouleur/Domestique",
     "criticalPower": 302,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-laura-ruiz-perez",
@@ -2561,7 +2777,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 286,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-sara-martin",
@@ -2572,7 +2789,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Domestique",
     "criticalPower": 312,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 169
   },
   {
     "id": "wpro-aude-biannic",
@@ -2583,7 +2801,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique/Rouleur",
     "criticalPower": 316,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 175
   },
   {
     "id": "wpro-lucia-ruiz-perez",
@@ -2594,7 +2813,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 290,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 160
   },
   {
     "id": "wpro-kaia-schmid",
@@ -2605,7 +2825,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 292,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-karlijn-koops",
@@ -2616,7 +2837,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 281,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 164
   },
   {
     "id": "wpro-maurene-tregouet",
@@ -2627,7 +2849,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Classics",
     "criticalPower": 261,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-maaike-brandwagt",
@@ -2638,7 +2861,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Cross/Classics",
     "criticalPower": 250,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-mathilde-cramer",
@@ -2649,7 +2873,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Domestique",
     "criticalPower": 261,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-clara-emond",
@@ -2660,7 +2885,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 292,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-emilie-morier",
@@ -2671,7 +2897,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/Breakaway",
     "criticalPower": 298,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 172
   },
   {
     "id": "wpro-alison-jackson",
@@ -2682,7 +2909,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Breakaway/Gravel/Rouleur",
     "criticalPower": 336,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 168
   },
   {
     "id": "wpro-solene-muller",
@@ -2693,7 +2921,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 288,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 162
   },
   {
     "id": "wpro-india-grangier",
@@ -2704,7 +2933,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 284,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-alicia-gonzalez",
@@ -2715,7 +2945,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 294,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-karolina-kumiega",
@@ -2726,7 +2957,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics",
     "criticalPower": 292,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 169
   },
   {
     "id": "wpro-heidi-franz",
@@ -2737,7 +2969,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Breakaway/Domestique",
     "criticalPower": 296,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-caroline-wreszin",
@@ -2748,7 +2981,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 267,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-clemence-chereau",
@@ -2759,7 +2993,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 274,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-elyne-roussel",
@@ -2770,7 +3005,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 243,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-eleonora-ciabocco",
@@ -2781,7 +3017,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/GC",
     "criticalPower": 298,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-josie-nelson",
@@ -2792,7 +3029,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Cross",
     "criticalPower": 312,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 160
   },
   {
     "id": "wpro-pfeiffer-georgi",
@@ -2803,7 +3041,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 334,
-    "weightKg": 61.5
+    "weightKg": 61.5,
+    "heightCm": 173
   },
   {
     "id": "wpro-dilyxine-miermont",
@@ -2814,7 +3053,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 282,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-becky-storrie",
@@ -2825,7 +3065,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 288,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 171
   },
   {
     "id": "wpro-gaia-masetti",
@@ -2836,7 +3077,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Puncheur/Domestique",
     "criticalPower": 294,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 164
   },
   {
     "id": "wpro-rachele-barbieri",
@@ -2847,7 +3089,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 306,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 167
   },
   {
     "id": "wpro-juliana-londono",
@@ -2858,7 +3101,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 298,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-audrey-de-keersmaeker",
@@ -2869,7 +3113,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 298,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-mia-griffin",
@@ -2880,7 +3125,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Rouleur",
     "criticalPower": 308,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-lucie-fityus",
@@ -2891,7 +3137,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 296,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-robyn-clay",
@@ -2902,7 +3149,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 286,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-daniela-hezinova",
@@ -2913,7 +3161,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Domestique",
     "criticalPower": 280,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-anna-van-der-breggen",
@@ -2924,7 +3173,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Climber/Time Trialist/Puncheur",
     "criticalPower": 342,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-nienke-vinke",
@@ -2935,7 +3185,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 295,
-    "weightKg": 50
+    "weightKg": 50,
+    "heightCm": 160
   },
   {
     "id": "wpro-valentina-cavallar",
@@ -2946,7 +3197,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 302,
-    "weightKg": 51.5
+    "weightKg": 51.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-lotte-kopecky",
@@ -2957,7 +3209,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Time Trialist",
     "criticalPower": 356,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 171
   },
   {
     "id": "wpro-mischa-bredewold",
@@ -2968,7 +3221,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Time Trialist",
     "criticalPower": 338,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 181
   },
   {
     "id": "wpro-steffi-haberlin",
@@ -2979,7 +3233,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/MTB",
     "criticalPower": 306,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 162
   },
   {
     "id": "wpro-mikayla-harvey",
@@ -2990,7 +3245,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Time Trialist/Domestique",
     "criticalPower": 292,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 171
   },
   {
     "id": "wpro-lorena-wiebes",
@@ -3001,7 +3257,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Track/Sprinter",
     "criticalPower": 342,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 171
   },
   {
     "id": "wpro-femke-gerritse",
@@ -3012,7 +3269,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Domestique",
     "criticalPower": 305,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-marta-lach",
@@ -3023,7 +3281,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Domestique",
     "criticalPower": 310,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 171
   },
   {
     "id": "wpro-femke-markus",
@@ -3034,7 +3293,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 320,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 164
   },
   {
     "id": "wpro-julia-kopecky",
@@ -3045,7 +3305,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics/Cross",
     "criticalPower": 312,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-carina-schrempf",
@@ -3056,7 +3317,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Domestique",
     "criticalPower": 292,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 164
   },
   {
     "id": "wpro-elena-cecchini",
@@ -3067,7 +3329,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique/Rouleur",
     "criticalPower": 302,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 168
   },
   {
     "id": "wpro-barbara-guarischi",
@@ -3078,7 +3341,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 308,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 167
   },
   {
     "id": "wpro-marion-bunel",
@@ -3089,7 +3353,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC",
     "criticalPower": 294,
-    "weightKg": 48.5
+    "weightKg": 48.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-pauline-ferrand-prevot",
@@ -3100,7 +3365,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "MTB/Classics/Climber/Cross/Gravel",
     "criticalPower": 314,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 165
   },
   {
     "id": "wpro-femke-de-vries",
@@ -3111,7 +3377,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Puncheur",
     "criticalPower": 312,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-marianne-vos",
@@ -3122,7 +3389,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Cross/Sprinter",
     "criticalPower": 330,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 168
   },
   {
     "id": "wpro-viktoria-chladonova",
@@ -3133,7 +3401,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Time Trialist/Cross/MTB",
     "criticalPower": 298,
-    "weightKg": 52.5
+    "weightKg": 52.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-sarah-van-dam",
@@ -3144,7 +3413,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Climber",
     "criticalPower": 312,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-lieke-nooijen",
@@ -3155,7 +3425,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Classics",
     "criticalPower": 340,
-    "weightKg": 62
+    "weightKg": 62,
+    "heightCm": 166
   },
   {
     "id": "wpro-maud-oudeman",
@@ -3166,7 +3437,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Domestique",
     "criticalPower": 296,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 166
   },
   {
     "id": "wpro-katharina-sadnik",
@@ -3177,7 +3449,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "MTB/Climber",
     "criticalPower": 286,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 164
   },
   {
     "id": "wpro-rosita-reijnhout",
@@ -3188,7 +3461,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur",
     "criticalPower": 310,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-daniek-hengeveld",
@@ -3199,7 +3473,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Breakaway/Rouleur",
     "criticalPower": 325,
-    "weightKg": 61.5
+    "weightKg": 61.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-imogen-wolff",
@@ -3210,7 +3485,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Cross/Classics",
     "criticalPower": 306,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-martina-fidanza",
@@ -3221,7 +3497,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 310,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 170
   },
   {
     "id": "wpro-nienke-veenhoven",
@@ -3232,7 +3509,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Sprinter",
     "criticalPower": 315,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-margaux-vigie",
@@ -3243,7 +3521,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 312,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 163
   },
   {
     "id": "wpro-paula-blasi",
@@ -3254,7 +3533,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur/GC",
     "criticalPower": 314,
-    "weightKg": 51.5
+    "weightKg": 51.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-elisa-longo-borghini",
@@ -3265,7 +3545,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "GC/Classics/Climber/Time Trialist",
     "criticalPower": 334,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 170
   },
   {
     "id": "wpro-mavi-garcia",
@@ -3276,7 +3557,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Time Trialist",
     "criticalPower": 305,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 173
   },
   {
     "id": "wpro-dominika-wlodarczyk",
@@ -3287,7 +3569,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/Classics",
     "criticalPower": 316,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 172
   },
   {
     "id": "wpro-erica-magnaldi",
@@ -3298,7 +3581,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 288,
-    "weightKg": 50
+    "weightKg": 50,
+    "heightCm": 172
   },
   {
     "id": "wpro-silvia-persico",
@@ -3309,7 +3593,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Climber/Cross",
     "criticalPower": 312,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-maeva-squiban",
@@ -3320,7 +3605,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Breakaway/Climber/Time Trialist",
     "criticalPower": 304,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-karlijn-swinkels",
@@ -3331,7 +3617,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Rouleur",
     "criticalPower": 328,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 173
   },
   {
     "id": "wpro-greta-marturano",
@@ -3342,7 +3629,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 282,
-    "weightKg": 51
+    "weightKg": 51,
+    "heightCm": 161
   },
   {
     "id": "wpro-eleonora-camilla-gasparrini",
@@ -3353,7 +3641,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 312,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-alena-ivanchenko",
@@ -3364,7 +3653,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Climber",
     "criticalPower": 302,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-brodie-chapman",
@@ -3375,7 +3665,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Domestique/Climber",
     "criticalPower": 315,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-lara-gillespie",
@@ -3386,7 +3677,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter/Classics",
     "criticalPower": 320,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 170
   },
   {
     "id": "wpro-federica-venturelli",
@@ -3397,7 +3689,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Track",
     "criticalPower": 312,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 180
   },
   {
     "id": "wpro-megan-jastrab",
@@ -3408,7 +3701,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 308,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 173
   },
   {
     "id": "wpro-alena-amialiusik",
@@ -3419,7 +3713,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Domestique/Rouleur/Climber",
     "criticalPower": 298,
-    "weightKg": 57
+    "weightKg": 57,
+    "heightCm": 169
   },
   {
     "id": "wpro-febe-jooris",
@@ -3430,7 +3725,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Classics",
     "criticalPower": 310,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-sigrid-ytterhus-haugset",
@@ -3441,7 +3737,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/GC/Time Trialist",
     "criticalPower": 308,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-katrine-aalerud",
@@ -3452,7 +3749,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Time Trialist/GC",
     "criticalPower": 304,
-    "weightKg": 54
+    "weightKg": 54,
+    "heightCm": 168
   },
   {
     "id": "wpro-ingvild-gaskjenn",
@@ -3463,7 +3761,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Climber/Classics",
     "criticalPower": 312,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 163
   },
   {
     "id": "wpro-mie-bjorndal-ottestad",
@@ -3474,7 +3773,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Puncheur/Climber",
     "criticalPower": 320,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-linda-zanetti",
@@ -3485,7 +3785,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/MTB",
     "criticalPower": 310,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-kamilla-aasebo",
@@ -3496,7 +3797,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Climber",
     "criticalPower": 302,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-marte-berg-edseth",
@@ -3507,7 +3809,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 294,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 168
   },
   {
     "id": "wpro-anouska-koster",
@@ -3518,7 +3821,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Puncheur/Breakaway",
     "criticalPower": 308,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 165
   },
   {
     "id": "wpro-alessia-vigilia",
@@ -3529,7 +3833,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur/Domestique",
     "criticalPower": 322,
-    "weightKg": 61
+    "weightKg": 61,
+    "heightCm": 164
   },
   {
     "id": "wpro-susanne-andersen",
@@ -3540,7 +3845,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 312,
-    "weightKg": 60
+    "weightKg": 60,
+    "heightCm": 164
   },
   {
     "id": "wpro-alberte-greve",
@@ -3551,7 +3857,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Classics",
     "criticalPower": 308,
-    "weightKg": 59.5
+    "weightKg": 59.5,
+    "heightCm": 162
   },
   {
     "id": "wpro-teuntje-beekhuis",
@@ -3562,7 +3869,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur/Domestique",
     "criticalPower": 312,
-    "weightKg": 60.5
+    "weightKg": 60.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-laura-tomasi",
@@ -3573,7 +3881,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Domestique",
     "criticalPower": 294,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-gaia-segato",
@@ -3584,7 +3893,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Puncheur",
     "criticalPower": 294,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-fariba-hashimi",
@@ -3595,7 +3905,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 276,
-    "weightKg": 53.5
+    "weightKg": 53.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-sofia-arici",
@@ -3606,7 +3917,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 254,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 167
   },
   {
     "id": "wpro-elena-de-laurentiis",
@@ -3617,7 +3929,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 241,
-    "weightKg": 52
+    "weightKg": 52,
+    "heightCm": 163
   },
   {
     "id": "wpro-linda-laporta",
@@ -3628,7 +3941,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 243,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 164
   },
   {
     "id": "wpro-andrea-casagranda",
@@ -3639,7 +3953,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 229,
-    "weightKg": 50.5
+    "weightKg": 50.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-sonia-rossetti",
@@ -3650,7 +3965,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Time Trialist/Rouleur",
     "criticalPower": 284,
-    "weightKg": 63
+    "weightKg": 63,
+    "heightCm": 167
   },
   {
     "id": "wpro-marina-garau",
@@ -3661,7 +3977,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 245,
-    "weightKg": 54.5
+    "weightKg": 54.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-vittoria-grassi",
@@ -3672,7 +3989,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics",
     "criticalPower": 253,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-delfina-dibella",
@@ -3683,7 +4001,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 250,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 162
   },
   {
     "id": "wpro-eline-jansen",
@@ -3694,7 +4013,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Classics/Climber",
     "criticalPower": 308,
-    "weightKg": 56
+    "weightKg": 56,
+    "heightCm": 164
   },
   {
     "id": "wpro-esmee-peperkamp",
@@ -3705,7 +4025,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Domestique",
     "criticalPower": 288,
-    "weightKg": 53
+    "weightKg": 53,
+    "heightCm": 164
   },
   {
     "id": "wpro-sophie-von-berswordt",
@@ -3716,7 +4037,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "MTB/Classics",
     "criticalPower": 292,
-    "weightKg": 55
+    "weightKg": 55,
+    "heightCm": 160
   },
   {
     "id": "wpro-anneke-dijkstra",
@@ -3727,7 +4049,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 290,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 168
   },
   {
     "id": "wpro-quinty-schoens",
@@ -3738,7 +4061,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Climber/Breakaway",
     "criticalPower": 286,
-    "weightKg": 55.5
+    "weightKg": 55.5,
+    "heightCm": 168
   },
   {
     "id": "wpro-lonneke-uneken",
@@ -3749,7 +4073,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 316,
-    "weightKg": 61.5
+    "weightKg": 61.5,
+    "heightCm": 165
   },
   {
     "id": "wpro-laura-molenaar",
@@ -3760,7 +4085,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Breakaway",
     "criticalPower": 288,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-florien-bolks",
@@ -3771,7 +4097,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 288,
-    "weightKg": 57.5
+    "weightKg": 57.5,
+    "heightCm": 160
   },
   {
     "id": "wpro-maud-rijnbeek",
@@ -3782,7 +4109,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 290,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   },
   {
     "id": "wpro-bodine-vollering",
@@ -3793,7 +4121,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Puncheur/Domestique",
     "criticalPower": 282,
-    "weightKg": 56.5
+    "weightKg": 56.5,
+    "heightCm": 164
   },
   {
     "id": "wpro-amber-van-der-hulst",
@@ -3804,7 +4133,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Sprinter",
     "criticalPower": 292,
-    "weightKg": 59
+    "weightKg": 59,
+    "heightCm": 173
   },
   {
     "id": "wpro-malou-eisen",
@@ -3815,7 +4145,8 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Rouleur/Domestique",
     "criticalPower": 286,
-    "weightKg": 58.5
+    "weightKg": 58.5,
+    "heightCm": 161
   },
   {
     "id": "wpro-anne-knijnenburg",
@@ -3826,6 +4157,7 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "age": 26,
     "phenotype": "Classics/Rouleur",
     "criticalPower": 282,
-    "weightKg": 58
+    "weightKg": 58,
+    "heightCm": 160
   }
 ];

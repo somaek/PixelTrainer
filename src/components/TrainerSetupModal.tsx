@@ -36,6 +36,13 @@ import {
   clampMaxChainringTeeth,
   clampMinCogTeeth,
 } from '../game/drivetrain.ts';
+import {
+  DEFAULT_PLAYER_HEIGHT_CM,
+  MAX_PLAYER_HEIGHT_CM,
+  MIN_PLAYER_HEIGHT_CM,
+  clampPlayerHeightCm,
+  getRiderHeightCm,
+} from '../game/riderPhysique.ts';
 import { soundManager } from '../game/audio.ts';
 import {
   computeEffectivePhysiologyForFatigue,
@@ -117,6 +124,12 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
 }) => {
   const [cpDraft, setCpDraft] = useState<string>(String(profile.userCpWatts));
   const [sprintDraft, setSprintDraft] = useState<string>(String(profile.userMaxSprintWatts));
+  const [heightDraft, setHeightDraft] = useState<string>(
+    String(clampPlayerHeightCm(profile.heightCm, DEFAULT_PLAYER_HEIGHT_CM))
+  );
+  const [weightDraft, setWeightDraft] = useState<string>(
+    String(profile.weightKg ?? 70)
+  );
   const [chainringDraft, setChainringDraft] = useState<string>(
     String(clampMaxChainringTeeth(profile.maxChainringTeeth))
   );
@@ -134,11 +147,15 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   useEffect(() => {
     setCpDraft(String(profile.userCpWatts));
     setSprintDraft(String(profile.userMaxSprintWatts));
+    setHeightDraft(String(clampPlayerHeightCm(profile.heightCm, DEFAULT_PLAYER_HEIGHT_CM)));
+    setWeightDraft(String(profile.weightKg ?? 70));
     setChainringDraft(String(clampMaxChainringTeeth(profile.maxChainringTeeth)));
     setCogDraft(String(clampMinCogTeeth(profile.minCogTeeth)));
   }, [
     profile.userCpWatts,
     profile.userMaxSprintWatts,
+    profile.heightCm,
+    profile.weightKg,
     profile.maxChainringTeeth,
     profile.minCogTeeth,
     isOpen,
@@ -959,6 +976,169 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                   </div>
                 </div>
 
+                {/* Player Weight (kg) & Height (cm) Profile Inputs */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                  {/* Player Weight (kg) Input */}
+                  <div className="p-2 bg-[#161E2E] border border-[#2C3B59]">
+                    <label
+                      htmlFor="user-weight-kg-input"
+                      className="block font-pixel text-[11px] text-[#00E5FF] mb-1"
+                    >
+                      WEIGHT (KG)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          const currentW = profile.weightKg ?? 70;
+                          const nextW = Math.max(35, Math.min(140, Math.round(currentW - 1)));
+                          const next = sanitizeUserPowerProfile({ ...profile, weightKg: nextW });
+                          setWeightDraft(String(next.weightKg ?? 70));
+                          onChangeProfile(next);
+                        }}
+                        className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] font-bold text-[13px] px-2 py-1 cursor-pointer"
+                      >
+                        -1
+                      </button>
+                      <input
+                        id="user-weight-kg-input"
+                        data-testid="input-user-weight-kg"
+                        type="number"
+                        min={35}
+                        max={140}
+                        value={weightDraft}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setWeightDraft(val);
+                          const parsed = parseFloat(val);
+                          if (Number.isFinite(parsed) && parsed >= 35 && parsed <= 140) {
+                            onChangeProfile(
+                              sanitizeUserPowerProfile({
+                                ...profile,
+                                weightKg: parsed,
+                              })
+                            );
+                          }
+                        }}
+                        onBlur={() => {
+                          const parsed = parseFloat(weightDraft);
+                          const next = sanitizeUserPowerProfile({
+                            ...profile,
+                            weightKg: Number.isFinite(parsed) ? parsed : (profile.weightKg ?? 70),
+                          });
+                          setWeightDraft(String(next.weightKg ?? 70));
+                          onChangeProfile(next);
+                        }}
+                        className="w-full px-2 py-1 text-center font-pixel text-[15px] font-bold bg-[#0B0F1A] text-[#00E5FF] border-2 border-[#2C3B59] focus:border-[#00E5FF] focus:outline-none tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          const currentW = profile.weightKg ?? 70;
+                          const nextW = Math.max(35, Math.min(140, Math.round(currentW + 1)));
+                          const next = sanitizeUserPowerProfile({ ...profile, weightKg: nextW });
+                          setWeightDraft(String(next.weightKg ?? 70));
+                          onChangeProfile(next);
+                        }}
+                        className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] font-bold text-[13px] px-2 py-1 cursor-pointer"
+                      >
+                        +1
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                      Pro Weight: <b className="text-slate-200">{selectedPlayerRider.weightKg} kg</b>
+                    </div>
+                  </div>
+
+                  {/* Player Height (cm) Input */}
+                  <div className="p-2 bg-[#161E2E] border border-[#2C3B59]">
+                    <label
+                      htmlFor="user-height-cm-input"
+                      className="block font-pixel text-[11px] text-[#00E5FF] mb-1"
+                    >
+                      HEIGHT (CM)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          const currentH = clampPlayerHeightCm(
+                            profile.heightCm,
+                            DEFAULT_PLAYER_HEIGHT_CM
+                          );
+                          const nextH = clampPlayerHeightCm(currentH - 1);
+                          const next = sanitizeUserPowerProfile({ ...profile, heightCm: nextH });
+                          setHeightDraft(String(next.heightCm ?? DEFAULT_PLAYER_HEIGHT_CM));
+                          onChangeProfile(next);
+                        }}
+                        className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] font-bold text-[13px] px-2 py-1 cursor-pointer"
+                      >
+                        -1
+                      </button>
+                      <input
+                        id="user-height-cm-input"
+                        data-testid="input-user-height-cm"
+                        type="number"
+                        min={MIN_PLAYER_HEIGHT_CM}
+                        max={MAX_PLAYER_HEIGHT_CM}
+                        value={heightDraft}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setHeightDraft(val);
+                          const parsed = parseInt(val, 10);
+                          if (
+                            Number.isFinite(parsed) &&
+                            parsed >= MIN_PLAYER_HEIGHT_CM &&
+                            parsed <= MAX_PLAYER_HEIGHT_CM
+                          ) {
+                            onChangeProfile(
+                              sanitizeUserPowerProfile({
+                                ...profile,
+                                heightCm: parsed,
+                              })
+                            );
+                          }
+                        }}
+                        onBlur={() => {
+                          const parsed = parseInt(heightDraft, 10);
+                          const next = sanitizeUserPowerProfile({
+                            ...profile,
+                            heightCm: Number.isFinite(parsed)
+                              ? parsed
+                              : (profile.heightCm ?? DEFAULT_PLAYER_HEIGHT_CM),
+                          });
+                          setHeightDraft(String(next.heightCm ?? DEFAULT_PLAYER_HEIGHT_CM));
+                          onChangeProfile(next);
+                        }}
+                        className="w-full px-2 py-1 text-center font-pixel text-[15px] font-bold bg-[#0B0F1A] text-[#00E5FF] border-2 border-[#2C3B59] focus:border-[#00E5FF] focus:outline-none tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          const currentH = clampPlayerHeightCm(
+                            profile.heightCm,
+                            DEFAULT_PLAYER_HEIGHT_CM
+                          );
+                          const nextH = clampPlayerHeightCm(currentH + 1);
+                          const next = sanitizeUserPowerProfile({ ...profile, heightCm: nextH });
+                          setHeightDraft(String(next.heightCm ?? DEFAULT_PLAYER_HEIGHT_CM));
+                          onChangeProfile(next);
+                        }}
+                        className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] font-bold text-[13px] px-2 py-1 cursor-pointer"
+                      >
+                        +1
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                      Pro Height: <b className="text-slate-200">{getRiderHeightCm(selectedPlayerRider)} cm</b> (Range {MIN_PLAYER_HEIGHT_CM}–{MAX_PLAYER_HEIGHT_CM} cm)
+                    </div>
+                  </div>
+                </div>
+
                 {/* Optional User W' Reserve (Anaerobic Curve Shape Above CP) */}
                 <div className="mb-3 p-2 bg-[#161E2E] border border-[#2C3B59]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1343,7 +1523,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         )}
                       </div>
                       <div className="text-xs text-slate-300 truncate">
-                        {selectedPlayerRider.team} · {selectedPlayerRider.phenotype} · ★{' '}
+                        {selectedPlayerRider.team} · {selectedPlayerRider.phenotype} · {selectedPlayerRider.weightKg}kg / {getRiderHeightCm(selectedPlayerRider)}cm · ★{' '}
                         {ratingInfo.ratingDisplay}
                       </div>
                     </div>

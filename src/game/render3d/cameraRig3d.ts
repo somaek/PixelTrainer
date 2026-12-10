@@ -236,8 +236,8 @@ export class CameraRig3D {
     const riderLaneM = Number.isFinite(params.riderLaneM) ? params.riderLaneM : 0;
     const riderEyeHeightM = clamp(
       Number.isFinite(params.riderEyeHeightM) ? params.riderEyeHeightM : 1.36,
-      1.12,
-      1.62
+      1.04,
+      1.72
     );
     const riderLeanRad = Number.isFinite(params.riderLeanRad) ? params.riderLeanRad : 0;
 

@@ -28,6 +28,8 @@ import {
   createSculptedProSockGeometry,
   createSculptedSockAndShoeGeometry,
   createSculptedSunglassesAndStrapGeometry,
+  createSculptedSunglassesFrameGeometry,
+  createSculptedSunglassesLensAndStrapGeometry,
   createSculptedThighGeometry,
   createSculptedTorsoGeometry,
   createSculptedUpperArmGeometry,
@@ -99,6 +101,8 @@ test('all sculpted cyclist anatomy & aero road bike geometries are valid flat-sh
     ['sockAndShoe', createSculptedSockAndShoeGeometry],
     ['headAndNeck', createSculptedHeadAndNeckGeometry],
     ['sunglassesAndStrap', createSculptedSunglassesAndStrapGeometry],
+    ['sunglassesFrame', createSculptedSunglassesFrameGeometry],
+    ['sunglassesLensAndStrap', createSculptedSunglassesLensAndStrapGeometry],
     ['aeroHelmet', createSculptedAeroHelmetGeometry],
     ['bikeFrame', createAeroRoadBikeFrameGeometry],
     ['bikeAccent', createAeroRoadBikeAccentGeometry],
@@ -472,4 +476,316 @@ test('JerseyBackAtlas3D tile offsets stay strictly within [0,1] without overlap 
   assert.notEqual(atlas.getTileOffset('r1').slotIndex, atlas.getTileOffset('r2').slotIndex);
   atlas.dispose();
 });
+
+test('PelotonRenderer3D scales bike frames, limbs, girths, and first-person eyeHeightM by heightCm/weightKg while keeping 700c wheels fixed', () => {
+  const flatCourse: CourseRoute = {
+    id: 'test-flat-zero',
+    name: 'Test Flat Zero',
+    country: 'FR',
+    totalDistance: 2000,
+    elevationGain: 0,
+    points: [
+      { dist: 0, ele: 0 },
+      { dist: 1000, ele: 0 },
+      { dist: 2000, ele: 0 },
+    ],
+    sectors: [],
+    banners: [],
+  } as unknown as CourseRoute;
+
+  const renderer = new PelotonRenderer3D(16);
+  const spline = new CourseSpline3D(flatCourse);
+
+  const twoRiders: RiderState[] = [
+    {
+      id: 'climber-162',
+      name: 'Wiry Climber',
+      teamId: 't1',
+      teamName: 'Team 1',
+      teamColor: '#eab308',
+      isPlayer: true,
+      heightCm: 162,
+      weightKg: 51,
+      phenotype: 'Climber',
+      distance: 500,
+      speed: 10,
+      power: 220,
+      criticalPower: 360,
+      cadence: 90,
+      pedalAngle: 0,
+      laneOffset: 0,
+      currentGradient: 0,
+      posture: 'seated',
+    } as unknown as RiderState,
+    {
+      id: 'rouleur-195',
+      name: 'Tall Rouleur',
+      teamId: 't2',
+      teamName: 'Team 2',
+      teamColor: '#2563eb',
+      isPlayer: false,
+      heightCm: 195,
+      weightKg: 85,
+      phenotype: 'Sprinter',
+      distance: 510,
+      speed: 10,
+      power: 250,
+      criticalPower: 410,
+      cadence: 90,
+      pedalAngle: 0,
+      laneOffset: 0,
+      currentGradient: 0,
+      posture: 'seated',
+    } as unknown as RiderState,
+  ];
+
+  // Focus on 162 cm climber first
+  renderer.update(twoRiders, spline, 'climber-162', 1 / 60, false, null, spline.totalDistanceM, [], null, flatCourse);
+  const eyeClimber = renderer.getCameraRiderTelemetry().eyeHeightM;
+
+  // Focus on 195 cm rouleur next
+  renderer.update(twoRiders, spline, 'rouleur-195', 1 / 60, false, null, spline.totalDistanceM, [], null, flatCourse);
+  const eyeRouleur = renderer.getCameraRiderTelemetry().eyeHeightM;
+
+  assert.ok(
+    eyeRouleur > eyeClimber + 0.14,
+    `195 cm rouleur first-person eyeHeightM (${eyeRouleur.toFixed(3)}m) must sit >14 cm higher than 162 cm climber (${eyeClimber.toFixed(3)}m)`
+  );
+
+  // Verify head anchors reflect proportional height difference
+  const headAnchors = renderer.getHeadAnchors().anchors;
+  assert.ok(
+    headAnchors[1].y > headAnchors[0].y + 0.16,
+    `195 cm rouleur helmet crown (${headAnchors[1].y.toFixed(3)}m) must sit >16 cm above 162 cm climber (${headAnchors[0].y.toFixed(3)}m)`
+  );
+
+  // Verify 700c wheel diameter is 100% invariant (scale === 1,1,1) while wheelbase scales with frameReachScale
+  const wheels = renderer.root.getObjectByName('peloton-wheel-rims') as THREE.InstancedMesh;
+  const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+  const torso = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
+  const thighs = renderer.root.getObjectByName('peloton-thighs') as THREE.InstancedMesh;
+
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+
+  const wheelPos: THREE.Vector3[] = [];
+  for (let slot = 0; slot < 4; slot++) {
+    wheels.getMatrixAt(slot, mat);
+    mat.decompose(pos, quat, scale);
+    assert.ok(
+      Math.abs(scale.x - 1) < 1e-5 && Math.abs(scale.y - 1) < 1e-5 && Math.abs(scale.z - 1) < 1e-5,
+      `700c wheel slot ${slot} must have unscaled (1,1,1) radius (got ${scale.x},${scale.y},${scale.z})`
+    );
+    wheelPos.push(pos.clone());
+  }
+
+  // Wheel hub centers sit at exact identical HUB_Y above the crowned tarmac for both 162 cm and 195 cm riders
+  assert.ok(
+    Math.abs(wheelPos[0].y - wheelPos[2].y) < 1e-3 && Math.abs(wheelPos[1].y - wheelPos[3].y) < 1e-3,
+    `700c wheel hub Y must remain constant across rider heights (${wheelPos[0].y.toFixed(4)} vs ${wheelPos[2].y.toFixed(4)})`
+  );
+
+  const climberWheelbase = wheelPos[0].distanceTo(wheelPos[1]);
+  const rouleurWheelbase = wheelPos[2].distanceTo(wheelPos[3]);
+  assert.ok(
+    rouleurWheelbase > climberWheelbase + 0.08,
+    `60cm rouleur frame wheelbase (${rouleurWheelbase.toFixed(3)}m) must exceed 50cm climber frame (${climberWheelbase.toFixed(3)}m)`
+  );
+
+  // Bike frame keeps X tube thickness at 1.0 while scaling Y by frameHeightScale and Z by frameReachScale
+  const scaleFrameClimber = new THREE.Vector3();
+  const scaleFrameRouleur = new THREE.Vector3();
+  bikeFrames.getMatrixAt(0, mat);
+  mat.decompose(pos, quat, scaleFrameClimber);
+  bikeFrames.getMatrixAt(1, mat);
+  mat.decompose(pos, quat, scaleFrameRouleur);
+  assert.ok(Math.abs(scaleFrameClimber.x - 1.0) < 1e-5 && Math.abs(scaleFrameRouleur.x - 1.0) < 1e-5);
+  assert.ok(scaleFrameRouleur.y > scaleFrameClimber.y + 0.12);
+  assert.ok(scaleFrameRouleur.z > scaleFrameClimber.z + 0.08);
+
+  // Torso and thigh cross-sections reflect girthScale / thighGirthScale
+  const scaleTorsoClimber = new THREE.Vector3();
+  const scaleTorsoRouleur = new THREE.Vector3();
+  torso.getMatrixAt(0, mat);
+  mat.decompose(pos, quat, scaleTorsoClimber);
+  torso.getMatrixAt(1, mat);
+  mat.decompose(pos, quat, scaleTorsoRouleur);
+  assert.ok(
+    scaleTorsoRouleur.x > scaleTorsoClimber.x + 0.08,
+    `85 kg rouleur torso girth (${scaleTorsoRouleur.x.toFixed(3)}) must be broader than 51 kg climber (${scaleTorsoClimber.x.toFixed(3)})`
+  );
+  assert.ok(
+    scaleTorsoRouleur.y > scaleTorsoClimber.y + 0.07,
+    `195 cm rouleur torso length (${scaleTorsoRouleur.y.toFixed(3)}m) must exceed 162 cm climber (${scaleTorsoClimber.y.toFixed(3)}m)`
+  );
+
+  const scaleThighClimber = new THREE.Vector3();
+  const scaleThighRouleur = new THREE.Vector3();
+  thighs.getMatrixAt(0, mat);
+  mat.decompose(pos, quat, scaleThighClimber);
+  thighs.getMatrixAt(2, mat);
+  mat.decompose(pos, quat, scaleThighRouleur);
+  assert.ok(scaleThighRouleur.x > scaleThighClimber.x + 0.08);
+  assert.ok(scaleThighRouleur.y > scaleThighClimber.y + 0.06);
+
+  renderer.dispose();
+});
+
+test('Tadej-style half-rim shield sunglasses have keyhole nose cutout, tight temples/straps, and helmet-tinted frame mask', () => {
+  const frame = createSculptedSunglassesFrameGeometry();
+  const lensAndStraps = createSculptedSunglassesLensAndStrapGeometry();
+  const consolidated = createConsolidatedHeadHelmetGeometry();
+
+  frame.computeBoundingBox();
+  lensAndStraps.computeBoundingBox();
+  assert.ok(frame.boundingBox && lensAndStraps.boundingBox);
+
+  // Tight temple & strap bounds so nothing pokes out past the cheeks/helmet
+  assert.ok(
+    frame.boundingBox.max.x <= 0.088 && frame.boundingBox.min.x >= -0.088,
+    `sunglasses frame width must hug temples tightly (got x=[${frame.boundingBox.min.x.toFixed(4)}, ${frame.boundingBox.max.x.toFixed(4)}])`
+  );
+  assert.ok(
+    lensAndStraps.boundingBox.max.x <= 0.088 && lensAndStraps.boundingBox.min.x >= -0.088,
+    `shield lens and helmet straps must hug cheeks tightly (got x=[${lensAndStraps.boundingBox.min.x.toFixed(4)}, ${lensAndStraps.boundingBox.max.x.toFixed(4)}])`
+  );
+
+  // Keyhole nose-bridge cutout: front lens vertices (z > 0.085) near centerline (|x| < 0.005) must sit above y = 0.012
+  // while side shield cheeks (0.025 < |x| < 0.065) drop down below y = -0.015
+  const lensPos = lensAndStraps.getAttribute('position');
+  let centerLensVerts = 0;
+  let cheekLensLowVerts = 0;
+  for (let i = 0; i < lensPos.count; i++) {
+    const x = lensPos.getX(i);
+    const y = lensPos.getY(i);
+    const z = lensPos.getZ(i);
+    if (z > 0.085) {
+      if (Math.abs(x) < 0.005) {
+        centerLensVerts++;
+        assert.ok(
+          y >= 0.012,
+          `center keyhole bridge cutout must keep lens bottom above nose (got y=${y.toFixed(4)} at x=${x.toFixed(4)})`
+        );
+      }
+      if (Math.abs(x) > 0.025 && Math.abs(x) < 0.065 && y < -0.015) {
+        cheekLensLowVerts++;
+      }
+    }
+  }
+  assert.ok(centerLensVerts >= 6, 'expected front shield lens vertices across center brow above keyhole');
+  assert.ok(cheekLensLowVerts >= 12, 'expected deep wrap-around shield cheeks extending below nose bridge');
+
+  // Verify consolidated head/helmet routes sunglasses brow/keyhole frame to aPartMask = 1 (helmet tint)
+  // and dark shield lens to aPartMask = 2 (untinted raw vertex color)
+  const cPos = consolidated.getAttribute('position');
+  const cMask = consolidated.getAttribute('aPartMask');
+  let frontMask1Verts = 0;
+  let frontMask2Verts = 0;
+  for (let i = 0; i < cPos.count; i++) {
+    const y = cPos.getY(i);
+    const z = cPos.getZ(i);
+    if (z > 0.095 && y >= -0.025 && y <= 0.055) {
+      const m = cMask.getX(i);
+      if (Math.abs(m - 1) < 0.01) frontMask1Verts++;
+      if (Math.abs(m - 2) < 0.01) frontMask2Verts++;
+    }
+  }
+  assert.ok(frontMask1Verts >= 30, `sunglasses half-rim frame must use aPartMask=1 for helmet color tinting (got ${frontMask1Verts})`);
+  assert.ok(frontMask2Verts >= 30, `dark smoke shield lens must use aPartMask=2 untinted raw color (got ${frontMask2Verts})`);
+
+  frame.dispose();
+  lensAndStraps.dispose();
+  consolidated.dispose();
+});
+
+test('PelotonRenderer3D anchors upper-arm shoulder sockets strictly inside the torso deltoid ring across poses', () => {
+  const flatCourse: CourseRoute = {
+    id: 'test-shoulder-flat',
+    name: 'Test Shoulder Flat',
+    country: 'FR',
+    totalDistance: 2000,
+    elevationGain: 0,
+    points: [
+      { dist: 0, ele: 0 },
+      { dist: 1000, ele: 0 },
+      { dist: 2000, ele: 0 },
+    ],
+    sectors: [],
+    banners: [],
+  } as unknown as CourseRoute;
+
+  const renderer = new PelotonRenderer3D(8);
+  const spline = new CourseSpline3D(flatCourse);
+
+  const poses: Array<{ label: string; power: number; posture: 'seated' | 'standing'; gradient: number }> = [
+    { label: 'steady', power: 240, posture: 'seated', gradient: 0 },
+    { label: 'hardPull', power: 440, posture: 'seated', gradient: 0 },
+    { label: 'sprint', power: 920, posture: 'standing', gradient: 0 },
+    { label: 'standingClimb', power: 420, posture: 'standing', gradient: 0.08 },
+  ];
+
+  const torsoMesh = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
+  const upperArmMesh = renderer.root.getObjectByName('peloton-upper-arms') as THREE.InstancedMesh;
+  const torsoMat = new THREE.Matrix4();
+  const invTorsoMat = new THREE.Matrix4();
+  const armMat = new THREE.Matrix4();
+  const armOriginWorld = new THREE.Vector3();
+  const armOriginTorsoLocal = new THREE.Vector3();
+
+  for (const cfg of poses) {
+    const rider: RiderState = {
+      id: `rider-${cfg.label}`,
+      name: `Rider ${cfg.label}`,
+      teamId: 't1',
+      teamName: 'Team 1',
+      teamColor: '#2563eb',
+      isPlayer: true,
+      heightCm: 178,
+      weightKg: 67,
+      distance: 500,
+      speed: 12,
+      power: cfg.power,
+      criticalPower: 380,
+      cadence: 92,
+      pedalAngle: 0.4,
+      laneOffset: 0,
+      currentGradient: cfg.gradient,
+      posture: cfg.posture,
+    } as unknown as RiderState;
+
+    // Step enough frames for pose blending to settle
+    for (let step = 0; step < 30; step++) {
+      renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, flatCourse);
+    }
+
+    torsoMesh.getMatrixAt(0, torsoMat);
+    invTorsoMat.copy(torsoMat).invert();
+
+    for (let s = 0; s < 2; s++) {
+      upperArmMesh.getMatrixAt(s, armMat);
+      armOriginWorld.setFromMatrixPosition(armMat);
+      armOriginTorsoLocal.copy(armOriginWorld).applyMatrix4(invTorsoMat);
+
+      // In torso-local coords: deltoid ring sits around ly=0.85, |lx|=0.158 (inside rx=0.184), lz≈-0.022 (never jutting anterior > +0.015)
+      assert.ok(
+        armOriginTorsoLocal.y >= 0.78 && armOriginTorsoLocal.y <= 0.91,
+        `${cfg.label} arm ${s} shoulder ly must sit inside torso deltoid ring (got ${armOriginTorsoLocal.y.toFixed(3)})`
+      );
+      assert.ok(
+        Math.abs(armOriginTorsoLocal.x) >= 0.135 && Math.abs(armOriginTorsoLocal.x) <= 0.175,
+        `${cfg.label} arm ${s} shoulder |lx| must nest cleanly inside torso lateral edge (got ${armOriginTorsoLocal.x.toFixed(3)})`
+      );
+      assert.ok(
+        armOriginTorsoLocal.z >= -0.065 && armOriginTorsoLocal.z <= 0.015,
+        `${cfg.label} arm ${s} shoulder lz must not protrude anterior to chest/collar (got ${armOriginTorsoLocal.z.toFixed(3)})`
+      );
+    }
+  }
+
+  renderer.dispose();
+});
+
+
 

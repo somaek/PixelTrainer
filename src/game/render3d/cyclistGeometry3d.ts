@@ -357,14 +357,16 @@ const TORSO_PROFILE_RINGS: readonly LoftRingSpec[] = [
   { y: 0.355, rx: 0.161, rz: 0.121, oz: -0.038, color: 0xffffff },
   // Ribcage & curved mid-back arch apex
   { y: 0.540, rx: 0.181, rz: 0.131, oz: -0.048, color: 0xffffff },
-  // Broad chest & lats rounding into upper thoracic back
-  { y: 0.720, rx: 0.200, rz: 0.134, oz: -0.041, color: 0xffffff },
-  // Broad faceted shoulders / deltoids
-  { y: 0.875, rx: 0.208, rz: 0.124, oz: -0.026, color: 0xffffff },
-  // Trapezius slope into aero jersey collar
-  { y: 0.985, rx: 0.138, rz: 0.098, oz: -0.010, color: 0xf0f2f5 },
+  // Broad chest & lats rounding smoothly into upper thoracic back & deltoid cradle
+  { y: 0.720, rx: 0.190, rz: 0.128, oz: -0.039, color: 0xffffff },
+  // Sculpted lateral deltoid shoulder ring (smoothly receives upper-arm socket at ly=0.850)
+  { y: 0.845, rx: 0.184, rz: 0.116, oz: -0.026, color: 0xffffff },
+  // Athletic trapezius taper sloping naturally inward toward neck
+  { y: 0.935, rx: 0.146, rz: 0.098, oz: -0.015, color: 0xf4f6f9 },
+  // Upper trapezius / base of aero jersey collar
+  { y: 0.995, rx: 0.108, rz: 0.086, oz: -0.004, color: 0xecf0f4 },
   // Crisp short aero collar rim
-  { y: 1.045, rx: 0.082, rz: 0.080, oz: 0.004, color: 0xe2e6ec },
+  { y: 1.045, rx: 0.080, rz: 0.078, oz: 0.004, color: 0xe2e6ec },
 ];
 
 /**
@@ -439,18 +441,18 @@ export function createSculptedChestBandGeometry(): THREE.BufferGeometry {
 export function createSculptedUpperArmGeometry(): THREE.BufferGeometry {
   return buildLoftedProfileGeometry(
     [
-      // Faceted shoulder cap dome nested inside torso deltoid
-      { y: -0.105, rx: 0.022, rz: 0.024, color: 0xf4f5f8 },
-      { y: -0.048, rx: 0.050, rz: 0.052, color: 0xffffff },
-      { y: 0.050, rx: 0.058, rz: 0.060, color: 0xffffff },
+      // Smooth tapered deltoid cap tucked cleanly inside the torso's lateral shoulder cradle
+      { y: -0.088, rx: 0.020, rz: 0.022, color: 0xf4f5f8 },
+      { y: -0.036, rx: 0.042, rz: 0.044, color: 0xffffff },
+      { y: 0.055, rx: 0.051, rz: 0.053, color: 0xffffff },
       // Athletic bicep / tricep taper
-      { y: 0.340, rx: 0.053, rz: 0.056, color: 0xffffff },
-      { y: 0.640, rx: 0.047, rz: 0.049, color: 0xffffff },
+      { y: 0.340, rx: 0.048, rz: 0.051, color: 0xffffff },
+      { y: 0.640, rx: 0.044, rz: 0.046, color: 0xffffff },
       // Subtle contrasting aero sleeve cuff gripper band
-      { y: 0.760, rx: 0.046, rz: 0.047, color: 0xd0d6e0 },
-      { y: 0.895, rx: 0.044, rz: 0.045, color: 0xc2cad6 },
+      { y: 0.760, rx: 0.043, rz: 0.045, color: 0xd0d6e0 },
+      { y: 0.895, rx: 0.042, rz: 0.043, color: 0xc2cad6 },
       // Slight inward bevel at cuff opening
-      { y: 0.935, rx: 0.039, rz: 0.040, color: 0xb8c0cc },
+      { y: 0.935, rx: 0.037, rz: 0.039, color: 0xb8c0cc },
     ],
     { radialSegments: 7, capBottom: true, capTop: true, topCapColor: 0x9aa3b2 }
   );
@@ -690,111 +692,356 @@ export function createSculptedHeadAndNeckGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * 10. Wrap-Around Cycling Sunglasses (Tinted Shield Visor + Temples) + Thin Dark Helmet Chin & Occipital Straps.
+ * Shared wrap-around panoramic shield curve (left -> right across X) modeled on Tadej Pogačar's
+ * modern half-rim pro cycling shield sunglasses (Scicon Aeroshade / Oakley Sutro Lite silhouette):
+ *   - Tall brow-hugging upper edge (~7mm below the helmet front brow lip at y = 0.045m)
+ *   - Deep rimless cheek sweep down to y = -0.020m
+ *   - Crisp inverted-V keyhole nose-bridge cutout at center (x = 0, yBot = +0.015m) so the nose sits cleanly underneath
+ *   - Tight wrap curvature staying strictly inside ±0.082m lateral temple width
  */
-export function createSculptedSunglassesAndStrapGeometry(): THREE.BufferGeometry {
+interface ShieldStationSpec {
+  x: number;
+  zFront: number;
+  yTop: number;
+  yBot: number;
+}
+
+const SHIELD_LENS_STATIONS: readonly ShieldStationSpec[] = [
+  { x: -0.082, zFront: 0.050, yTop: 0.032, yBot: -0.001 },
+  { x: -0.074, zFront: 0.070, yTop: 0.035, yBot: -0.010 },
+  { x: -0.058, zFront: 0.087, yTop: 0.037, yBot: -0.017 },
+  { x: -0.036, zFront: 0.100, yTop: 0.038, yBot: -0.020 },
+  { x: -0.016, zFront: 0.1055, yTop: 0.038, yBot: -0.014 },
+  { x: 0.0, zFront: 0.107, yTop: 0.0385, yBot: 0.015 },
+  { x: 0.016, zFront: 0.1055, yTop: 0.038, yBot: -0.014 },
+  { x: 0.036, zFront: 0.100, yTop: 0.038, yBot: -0.020 },
+  { x: 0.058, zFront: 0.087, yTop: 0.037, yBot: -0.017 },
+  { x: 0.074, zFront: 0.070, yTop: 0.035, yBot: -0.010 },
+  { x: 0.082, zFront: 0.050, yTop: 0.032, yBot: -0.001 },
+];
+
+/**
+ * Builds a thin (~4.5mm), watertight, flat-shaded curved multi-panel dark smoke shield lens
+ * directly from `SHIELD_LENS_STATIONS` with guaranteed outward normals and subtle polycarbonate sheen.
+ */
+function buildCurvedShieldLensGeometry(): THREE.BufferGeometry {
+  const thickness = 0.0045;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const cDark = new THREE.Color(0x111824);
+  const cMid = new THREE.Color(0x182232);
+  const cSheen = new THREE.Color(0x273954);
+  const cEdge = new THREE.Color(0x0d131d);
+
+  // Precompute front and inward-offset back vertices at each station
+  const n = SHIELD_LENS_STATIONS.length;
+  const fx = new Float32Array(n);
+  const fz = new Float32Array(n);
+  const bx = new Float32Array(n);
+  const bz = new Float32Array(n);
+  const yt = new Float32Array(n);
+  const yb = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const st = SHIELD_LENS_STATIONS[i];
+    fx[i] = st.x;
+    fz[i] = st.zFront;
+    yt[i] = st.yTop;
+    yb[i] = st.yBot;
+
+    // Approximate outward radial direction in XZ from head center (0, 0.012)
+    const rx = st.x;
+    const rz = st.zFront - 0.012;
+    const rLen = Math.max(1e-5, Math.hypot(rx, rz));
+    bx[i] = st.x - (rx / rLen) * thickness;
+    bz[i] = st.zFront - (rz / rLen) * thickness;
+  }
+
+  const pushTri = (
+    ax: number,
+    ay: number,
+    az: number,
+    bxp: number,
+    byp: number,
+    bzp: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    col: THREE.Color
+  ) => {
+    positions.push(ax, ay, az, bxp, byp, bzp, cx, cy, cz);
+    colors.push(col.r, col.g, col.b, col.r, col.g, col.b, col.r, col.g, col.b);
+  };
+
+  for (let i = 0; i < n - 1; i++) {
+    const x0 = fx[i];
+    const z0 = fz[i];
+    const x1 = fx[i + 1];
+    const z1 = fz[i + 1];
+
+    const ix0 = bx[i];
+    const iz0 = bz[i];
+    const ix1 = bx[i + 1];
+    const iz1 = bz[i + 1];
+
+    const yt0 = yt[i];
+    const yb0 = yb[i];
+    const yt1 = yt[i + 1];
+    const yb1 = yb[i + 1];
+
+    // Subtle angled polycarbonate sheen across rider-left upper-mid cheek panels
+    const panelCol = i === 6 || i === 7 ? cSheen : i === 2 || i === 3 || i === 5 ? cMid : cDark;
+
+    // Front face (outward normal +Z/+X: CCW when viewed from +Z -> BL, BR, TR and BL, TR, TL)
+    pushTri(x0, yb0, z0, x1, yb1, z1, x1, yt1, z1, panelCol);
+    pushTri(x0, yb0, z0, x1, yt1, z1, x0, yt0, z0, panelCol);
+
+    // Back face (facing inward toward face)
+    pushTri(ix1, yb1, iz1, ix0, yb0, iz0, ix0, yt0, iz0, cEdge);
+    pushTri(ix1, yb1, iz1, ix0, yt0, iz0, ix1, yt1, iz1, cEdge);
+
+    // Top rim edge (outward normal +Y)
+    pushTri(x0, yt0, z0, x1, yt1, z1, ix1, yt1, iz1, cEdge);
+    pushTri(x0, yt0, z0, ix1, yt1, iz1, ix0, yt0, iz0, cEdge);
+
+    // Bottom rimless bevel edge (outward normal -Y)
+    pushTri(ix0, yb0, iz0, ix1, yb1, iz1, x1, yb1, z1, cEdge);
+    pushTri(ix0, yb0, iz0, x1, yb1, z1, x0, yb0, z0, cEdge);
+  }
+
+  // Left cap (i = 0, outward normal -X)
+  pushTri(bx[0], yb[0], bz[0], fx[0], yb[0], fz[0], fx[0], yt[0], fz[0], cEdge);
+  pushTri(bx[0], yb[0], bz[0], fx[0], yt[0], fz[0], bx[0], yt[0], bz[0], cEdge);
+
+  // Right cap (i = n - 1, outward normal +X)
+  const last = n - 1;
+  pushTri(fx[last], yb[last], fz[last], bx[last], yb[last], bz[last], bx[last], yt[last], bz[last], cEdge);
+  pushTri(fx[last], yb[last], fz[last], bx[last], yt[last], bz[last], fx[last], yt[last], fz[last], cEdge);
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * 10a. Tadej-Style Half-Rim Sunglasses Frame (Helmet-Matched via `aPartMask = 1`):
+ * Sculpted curved upper brow bar, signature inverted-V keyhole nose-bridge arch, and slim
+ * temple arms tucked tightly along the sides of the head. Bright neutral vertex colors so
+ * each rider's helmet color (`aAltColor`) tints the frame cleanly.
+ */
+export function createSculptedSunglassesFrameGeometry(): THREE.BufferGeometry {
   const parts: GeometryPartInput[] = [];
-  const lensDark = 0x141b26;
-  const lensSheen = 0x24344c;
-  const frameCol = 0x262d3a;
+  const frameBright = 0xffffff;
+  const frameShade = 0xe8edf4;
+
+  // 1. Curved segmented half-rim top brow bar tracing SHIELD_LENS_STATIONS upper arc
+  for (let i = 0; i < SHIELD_LENS_STATIONS.length - 1; i++) {
+    const a = SHIELD_LENS_STATIONS[i];
+    const b = SHIELD_LENS_STATIONS[i + 1];
+    const isOuter = i === 0 || i === SHIELD_LENS_STATIONS.length - 2;
+    const radH = isOuter ? 0.0028 : 0.0033;
+    const radD = isOuter ? 0.0030 : 0.0034;
+    parts.push({
+      geom: makeAeroTubeBetween(
+        a.x,
+        a.yTop + 0.0014,
+        a.zFront - 0.0012,
+        b.x,
+        b.yTop + 0.0014,
+        b.zFront - 0.0012,
+        radH,
+        radD,
+        radH,
+        radD,
+        4
+      ),
+      color: frameBright,
+    });
+  }
+
+  // 2. Signature inverted-V keyhole nose-bridge frame arch framing the center cutout over the nose
+  for (const side of [-1, 1]) {
+    // Upper-to-lower diagonal bridge arm flanking the nose
+    parts.push({
+      geom: makeAeroTubeBetween(
+        0,
+        0.0175,
+        0.1072,
+        side * 0.0155,
+        -0.0125,
+        0.1055,
+        0.0026,
+        0.0028,
+        0.0022,
+        0.0024,
+        4
+      ),
+      color: frameBright,
+    });
+
+    // Subtle vertical center brow-to-keyhole bridge strut connecting top rim to keyhole apex
+    parts.push({
+      geom: makeAeroTubeBetween(
+        side * 0.0025,
+        0.0385,
+        0.1072,
+        side * 0.0025,
+        0.0175,
+        0.1072,
+        0.0020,
+        0.0022,
+        0.0020,
+        0.0022,
+        4
+      ),
+      color: frameShade,
+    });
+
+    // 3. Slim temple arm sweeping tightly back from outer shield corner over ear inside helmet cutout
+    // Stays strictly within ±0.085m so temples never stick out wide past the cheeks/helmet
+    parts.push({
+      geom: makeAeroTubeBetween(
+        side * 0.082,
+        0.025,
+        0.049,
+        side * 0.0815,
+        0.021,
+        0.004,
+        0.0026,
+        0.0038,
+        0.0024,
+        0.0034,
+        4
+      ),
+      color: frameShade,
+    });
+    parts.push({
+      geom: makeAeroTubeBetween(
+        side * 0.0815,
+        0.021,
+        0.004,
+        side * 0.077,
+        0.014,
+        -0.028,
+        0.0024,
+        0.0034,
+        0.0020,
+        0.0028,
+        4
+      ),
+      color: frameShade,
+    });
+  }
+
+  return mergePartGeometries(parts);
+}
+
+/**
+ * 10b. Curved Dark Smoke Wrap-Around Shield Lens + Tight Cheek-Hugging Helmet Y-Straps
+ * (Routed to `aPartMask = 2` so lens & straps preserve crisp untinted raw dark vertex colors).
+ */
+export function createSculptedSunglassesLensAndStrapGeometry(): THREE.BufferGeometry {
+  const parts: GeometryPartInput[] = [];
   const strapCol = 0x1b2029;
 
-  // Center shield lens over nose bridge (+Z)
-  const centerLens = new THREE.BoxGeometry(0.096, 0.042, 0.020);
-  centerLens.translate(0, 0.013, 0.096);
-  parts.push({ geom: centerLens, color: lensDark });
+  // Curved panoramic dark smoke wrap-around shield lens with keyhole nose cutout
+  parts.push({ geom: buildCurvedShieldLensGeometry() });
 
-  // Upper brow frame bar across shield visor (y = 0.034, ~1.2cm below helmet front brow lip at y = 0.046)
-  const browBar = new THREE.BoxGeometry(0.112, 0.009, 0.024);
-  browBar.translate(0, 0.034, 0.095);
-  parts.push({ geom: browBar, color: frameCol });
-
-  // Subtle angled wrap-around side shield wings + slim temple arms back over ears
+  // Tight cheek-hugging helmet Y-straps (2-segment front contour follows cheek/jaw surface tightly
+  // so straps neither clip into the cheek nor stick out past the helmet silhouette)
   for (const side of [-1, 1]) {
-    const wing = new THREE.BoxGeometry(0.056, 0.040, 0.016);
-    wing.rotateY(side * -0.58);
-    wing.translate(side * 0.066, 0.014, 0.078);
-    parts.push({ geom: wing, color: side === 1 ? lensSheen : lensDark });
-
-    // Slim temple arm sweeping back over ear inside the helmet ear cutout
+    // Upper front Y-strap from helmet temple anchor hugging cheek down to mid-cheek
     parts.push({
       geom: makeAeroTubeBetween(
-        side * 0.085,
-        0.021,
-        0.062,
-        side * 0.086,
-        0.014,
-        -0.022,
-        0.005,
-        0.007,
+        side * 0.080,
+        0.024,
         0.004,
-        0.006,
-        4
-      ),
-      color: frameCol,
-    });
-
-    // Front Y-strap descending from helmet temple anchor in front of ear down to below-ear Y-junction
-    parts.push({
-      geom: makeAeroTubeBetween(
-        side * 0.078,
-        0.022,
-        0.002,
-        side * 0.062,
-        -0.052,
-        0.020,
-        0.0045,
-        0.006,
-        0.0045,
-        0.006,
+        side * 0.0785,
+        -0.018,
+        0.012,
+        0.0030,
+        0.0042,
+        0.0030,
+        0.0042,
         4
       ),
       color: strapCol,
     });
 
-    // Rear occipital retention strap angling forward from under the rear occipital cradle to the Y-junction
+    // Lower front Y-strap angling cleanly along jawline to below-ear Y-junction
     parts.push({
       geom: makeAeroTubeBetween(
-        side * 0.052,
+        side * 0.0785,
+        -0.018,
+        0.012,
+        side * 0.065,
+        -0.056,
+        0.020,
+        0.0030,
+        0.0042,
+        0.0030,
+        0.0042,
+        4
+      ),
+      color: strapCol,
+    });
+
+    // Rear occipital retention strap from under occipital cradle forward to below-ear Y-junction
+    parts.push({
+      geom: makeAeroTubeBetween(
+        side * 0.050,
         -0.034,
-        -0.082,
-        side * 0.062,
-        -0.052,
+        -0.078,
+        side * 0.065,
+        -0.056,
         0.020,
-        0.0042,
-        0.0055,
-        0.0042,
-        0.0055,
+        0.0028,
+        0.0038,
+        0.0028,
+        0.0038,
         4
       ),
       color: strapCol,
     });
 
-    // Lower chin strap looping from below-ear Y-junction down under the jaw/chin
+    // Lower chin strap hugging tightly under the jaw to the chin buckle
     parts.push({
       geom: makeAeroTubeBetween(
-        side * 0.062,
-        -0.052,
+        side * 0.065,
+        -0.056,
         0.020,
-        side * 0.016,
-        -0.088,
-        0.032,
-        0.0045,
-        0.0055,
-        0.0045,
-        0.0055,
+        side * 0.014,
+        -0.090,
+        0.030,
+        0.0030,
+        0.0040,
+        0.0030,
+        0.0040,
         4
       ),
       color: strapCol,
     });
   }
 
-  // Chin strap buckle bridge under jaw
-  const buckle = new THREE.BoxGeometry(0.034, 0.009, 0.014);
-  buckle.translate(0, -0.089, 0.032);
+  // Compact chin strap buckle under jaw
+  const buckle = new THREE.BoxGeometry(0.028, 0.007, 0.011);
+  buckle.translate(0, -0.090, 0.030);
   parts.push({ geom: buckle, color: strapCol });
 
   return mergePartGeometries(parts);
+}
+
+/**
+ * 10. Combined Wrap-Around Half-Rim Shield Sunglasses + Helmet Y-Straps (backward-compatible helper).
+ */
+export function createSculptedSunglassesAndStrapGeometry(): THREE.BufferGeometry {
+  return mergePartGeometries([
+    { geom: createSculptedSunglassesFrameGeometry() },
+    { geom: createSculptedSunglassesLensAndStrapGeometry() },
+  ]);
 }
 
 /**
@@ -1846,14 +2093,16 @@ export function createConsolidatedTorsoGeometry(): THREE.BufferGeometry {
 
 /**
  * Consolidated Cyclist Head Assembly: faceted head + neck (mask 0, skin instanceColor),
- * ribbed vented aero helmet (mask 1, aAltColor), and wrap-around sunglasses + chin strap
- * (mask 2, raw untinted vertex colors) merged into a single draw call.
+ * ribbed vented aero helmet + half-rim sunglasses frame/brow/temples (mask 1, helmet aAltColor),
+ * and curved dark smoke shield lens + cheek-hugging Y-straps (mask 2, raw untinted vertex colors)
+ * merged into a single draw call.
  */
 export function createConsolidatedHeadHelmetGeometry(): THREE.BufferGeometry {
   return mergeMaskedGeometries([
     { geom: createSculptedHeadAndNeckGeometry(), mask: 0 },
     { geom: createSculptedAeroHelmetGeometry(), mask: 1 },
-    { geom: createSculptedSunglassesAndStrapGeometry(), mask: 2 },
+    { geom: createSculptedSunglassesFrameGeometry(), mask: 1 },
+    { geom: createSculptedSunglassesLensAndStrapGeometry(), mask: 2 },
   ]);
 }
 
