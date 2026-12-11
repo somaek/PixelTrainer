@@ -26,12 +26,42 @@ export interface AtmosphericHazeUniforms3D {
 }
 
 /**
- * Distance multipliers for Three.js FogExp2 (`fogFactor = 1 - exp(-(d * density)^2)`):
- * - 92% haze opacity: sqrt(-ln(0.08)) ~= 1.58925
- * - 95% haze opacity: sqrt(-ln(0.05)) ~= 1.73082
+ * Distance multipliers for Beer-Lambert exponential aerial perspective
+ * (`fogFactor = 1 - exp(-max(0, d - FOG_ONSET_DIST_M) * density)`):
+ * - 92% haze opacity: -ln(0.08) ~= 2.52573
+ * - 95% haze opacity: -ln(0.05) ~= 2.99573
  */
-export const FOG_EXP2_92_DIST_FACTOR = Math.sqrt(-Math.log(0.08));
-export const FOG_EXP2_95_DIST_FACTOR = Math.sqrt(-Math.log(0.05));
+export const FOG_ONSET_DIST_M = 220;
+export const FOG_EXP2_92_DIST_FACTOR = -Math.log(0.08);
+export const FOG_EXP2_95_DIST_FACTOR = -Math.log(0.05);
+
+let beerLambertFogChunkInstalled = false;
+
+/**
+ * Replaces Three.js's squared FogExp2 fragment falloff with a physical Beer-Lambert
+ * linear-exponential aerial perspective curve + subtle atmospheric desaturation.
+ * Keeps 0-220m crisp, gently softens 2-6km midground hills so they harmonize with
+ * the sky, and preserves multi-layered 10-30km mountain silhouettes fading into
+ * the horizon mist uniformly across terrain, trees, buildings, and roads.
+ */
+export function installAtmosphericBeerLambertFogChunk(): void {
+  if (beerLambertFogChunkInstalled) return;
+  beerLambertFogChunkInstalled = true;
+  THREE.ShaderChunk.fog_fragment = /* glsl */ `
+#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    // Beer-Lambert aerial perspective: gradual midground softness + long layered mountain vistas
+    float fogEffDepth = max( 0.0, vFogDepth - ${FOG_ONSET_DIST_M.toFixed(1)} );
+    float fogFactor = clamp( 1.0 - exp( - fogDensity * fogEffDepth ), 0.0, 1.0 );
+    float fogLuma = dot( gl_FragColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+    gl_FragColor.rgb = mix( gl_FragColor.rgb, vec3( fogLuma ), fogFactor * 0.28 );
+  #else
+    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+  #endif
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+#endif
+`;
+}
 
 export interface ResolvedAtmosphere3D {
   horizonColor: THREE.Color;
@@ -128,8 +158,8 @@ export function createAtmosphericHazeUniforms(): AtmosphericHazeUniforms3D {
     uValleyMistColor: { value: new THREE.Color('#d2e7f6') },
     uSunDir: { value: new THREE.Vector3(0.56, 0.58, 0.59).normalize() },
     uSunColor: { value: new THREE.Color('#fff5db') },
-    uHazeParams: { value: new THREE.Vector4(0.000056, 0.00013, -40, 310) },
-    uHazeStyle: { value: new THREE.Vector4(0.62, 0.87, 0.15, 500) },
+    uHazeParams: { value: new THREE.Vector4(0.000024, 0.000084, -40, 310) },
+    uHazeStyle: { value: new THREE.Vector4(0.54, 0.80, 0.14, 800) },
   };
 }
 
@@ -162,7 +192,7 @@ export function attachAtmosphericHazeToMaterial(
   };
 }
 
-const SKY_DOME_RADIUS_M = 105000;
+const SKY_DOME_RADIUS_M = 195000;
 const CLOUD_POOL_COUNT = 180;
 const CLOUD_WRAP_SPAN_M = 9600;
 const CLOUD_HALF_SPAN_M = CLOUD_WRAP_SPAN_M * 0.5;
@@ -194,81 +224,81 @@ interface BiomeSkyPalette {
 
 const BIOME_SKY_PALETTES: Record<SceneryBiomeId, BiomeSkyPalette> = {
   alpine: {
-    zenith: '#1854b8',
-    mid: '#4ca1eb',
-    horizon: '#b5def8',
-    ground: '#7fa8c4',
+    zenith: '#1b55b8',
+    mid: '#4a8ee0',
+    horizon: '#d8e6f0',
+    ground: '#8aa9be',
     sun: '#fff8e6',
     hemiGround: '#6e9462',
   },
   mediterranean: {
-    zenith: '#144fb8',
-    mid: '#3e9ce8',
-    horizon: '#b3e0f7',
-    ground: '#7ea8c4',
+    zenith: '#174fb4',
+    mid: '#448ae0',
+    horizon: '#d8e6f0',
+    ground: '#8aa9be',
     sun: '#fff3d4',
     hemiGround: '#829558',
   },
   tuscany: {
-    zenith: '#2160ba',
-    mid: '#5ea7e5',
-    horizon: '#d8e6e2',
+    zenith: '#205ab6',
+    mid: '#5492dd',
+    horizon: '#dfe7e6',
     ground: '#a9b39d',
     sun: '#ffefc4',
     hemiGround: '#989458',
   },
   arid: {
-    zenith: '#1d5eb5',
-    mid: '#5ba4e0',
-    horizon: '#e0dcc6',
+    zenith: '#1e58b4',
+    mid: '#5491dc',
+    horizon: '#e4e4d8',
     ground: '#b8aa8d',
     sun: '#ffebc0',
     hemiGround: '#af9964',
   },
   desert: {
-    zenith: '#1c5ab2',
-    mid: '#64a7de',
-    horizon: '#e8dac0',
+    zenith: '#1c54b0',
+    mid: '#5a94db',
+    horizon: '#e8e2d3',
     ground: '#c0a985',
     sun: '#ffe6b0',
     hemiGround: '#bd9a66',
   },
   'northern-classics': {
-    zenith: '#2c62ab',
-    mid: '#6a9ed4',
-    horizon: '#c5dce8',
+    zenith: '#285ca8',
+    mid: '#6090ce',
+    horizon: '#d8e3eb',
     ground: '#8da2ad',
     sun: '#fff5df',
     hemiGround: '#64855a',
   },
   nordic: {
-    zenith: '#245ca6',
-    mid: '#5f98d1',
-    horizon: '#bdd8e9',
+    zenith: '#2256a4',
+    mid: '#568bc9',
+    horizon: '#d4e2ec',
     ground: '#839db0',
     sun: '#f8f6e8',
     hemiGround: '#5c7c5c',
   },
   'french-countryside': {
-    zenith: '#2060bc',
-    mid: '#58a3e6',
-    horizon: '#c0e1f5',
+    zenith: '#1e58b6',
+    mid: '#4e8fde',
+    horizon: '#d9e7f0',
     ground: '#88adc4',
     sun: '#fff5db',
     hemiGround: '#6c925a',
   },
   'east-asia': {
-    zenith: '#1c5cb8',
-    mid: '#509ee3',
-    horizon: '#bcdef3',
+    zenith: '#1c56b4',
+    mid: '#4c8edd',
+    horizon: '#d7e5ef',
     ground: '#85a9bf',
     sun: '#fff4dc',
     hemiGround: '#678e5c',
   },
   city: {
-    zenith: '#2662b6',
-    mid: '#5fa0de',
-    horizon: '#c4def0',
+    zenith: '#235ab0',
+    mid: '#5790d7',
+    horizon: '#d8e4ed',
     ground: '#8ca3b3',
     sun: '#fff5df',
     hemiGround: '#73856e',
@@ -319,9 +349,9 @@ interface WeatherAtmosphereProfile {
 
 const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
   clear: {
-    zenithOverride: '#1a5ec4',
-    midOverride: '#55aaf0',
-    horizonOverride: '#c2e6fa',
+    zenithOverride: '#1b57bd',
+    midOverride: '#4d92e2',
+    horizonOverride: '#d8e7f2',
     groundOverride: '#93b6cc',
     biomeRetention: 1.0,
     sunColorOverride: '#fff8e6',
@@ -332,20 +362,20 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.42,
     fillIntensityGC: 0.50,
     fillIntensityN64: 0.44,
-    fogNearGC: 630,
-    fogFarGC: 4810,
-    fogNearN64: 525,
-    fogFarN64: 4025,
-    fogDensityGC: 0.00036,
-    fogDensityN64: 0.00043,
-    hazeDepthDensityGC: 0.000048,
-    hazeDepthDensityN64: 0.000064,
-    valleyMistDensity: 0.00011,
+    fogNearGC: 1200,
+    fogFarGC: 24500,
+    fogNearN64: 1000,
+    fogFarN64: 20500,
+    fogDensityGC: 0.000105,
+    fogDensityN64: 0.000125,
+    hazeDepthDensityGC: 0.000018,
+    hazeDepthDensityN64: 0.000024,
+    valleyMistDensity: 0.000055,
     valleyFalloffM: 280,
-    hazeDesatStrength: 0.56,
-    hazeMaxDepth: 0.84,
-    hazeMieStrength: 0.17,
-    hazeStartDistM: 550,
+    hazeDesatStrength: 0.42,
+    hazeMaxDepth: 0.78,
+    hazeMieStrength: 0.14,
+    hazeStartDistM: 900,
     sunDiscIntensity: 1.0,
     mieIntensity: 1.0,
     cloudTint: '#ffffff',
@@ -353,16 +383,16 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     cloudEmissiveIntensity: 0.66,
     cloudDeckColor: '#ffffff',
     cloudShadowColor: '#d9e7f5',
-    minCloudCoverage: 0.0,
-    maxCloudCoverage: 0.16,
+    minCloudCoverage: 0.10,
+    maxCloudCoverage: 0.24,
     cloudBreadthScale: 0.86,
     minClouds: 5,
     maxClouds: 16,
   },
   'partly-cloudy': {
-    zenithOverride: '#286bc8',
-    midOverride: '#6ab0ee',
-    horizonOverride: '#cae6f7',
+    zenithOverride: '#225ec0',
+    midOverride: '#5596e2',
+    horizonOverride: '#dce8f2',
     groundOverride: '#98b8ce',
     biomeRetention: 0.90,
     sunColorOverride: '#fff6e2',
@@ -373,20 +403,20 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.50,
     fillIntensityGC: 0.58,
     fillIntensityN64: 0.50,
-    fogNearGC: 565,
-    fogFarGC: 4330,
-    fogNearN64: 470,
-    fogFarN64: 3610,
-    fogDensityGC: 0.00040,
-    fogDensityN64: 0.00048,
-    hazeDepthDensityGC: 0.000056,
-    hazeDepthDensityN64: 0.000074,
-    valleyMistDensity: 0.00013,
+    fogNearGC: 1050,
+    fogFarGC: 21500,
+    fogNearN64: 880,
+    fogFarN64: 18000,
+    fogDensityGC: 0.000120,
+    fogDensityN64: 0.000142,
+    hazeDepthDensityGC: 0.000022,
+    hazeDepthDensityN64: 0.000028,
+    valleyMistDensity: 0.000068,
     valleyFalloffM: 310,
-    hazeDesatStrength: 0.62,
-    hazeMaxDepth: 0.87,
-    hazeMieStrength: 0.15,
-    hazeStartDistM: 500,
+    hazeDesatStrength: 0.48,
+    hazeMaxDepth: 0.82,
+    hazeMieStrength: 0.12,
+    hazeStartDistM: 820,
     sunDiscIntensity: 0.88,
     mieIntensity: 0.88,
     cloudTint: '#ffffff',
@@ -401,9 +431,9 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     maxClouds: 88,
   },
   overcast: {
-    zenithOverride: '#8f9fb2',
-    midOverride: '#aebcc9',
-    horizonOverride: '#d2dce4',
+    zenithOverride: '#8899ae',
+    midOverride: '#a9b8c7',
+    horizonOverride: '#d4dee6',
     groundOverride: '#aab6c2',
     biomeRetention: 0.16,
     sunColorOverride: '#edf2f8',
@@ -414,20 +444,20 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.88,
     fillIntensityGC: 0.78,
     fillIntensityN64: 0.70,
-    fogNearGC: 470,
-    fogFarGC: 3610,
-    fogNearN64: 390,
-    fogFarN64: 2985,
-    fogDensityGC: 0.00048,
-    fogDensityN64: 0.00058,
-    hazeDepthDensityGC: 0.000088,
-    hazeDepthDensityN64: 0.000115,
-    valleyMistDensity: 0.00018,
+    fogNearGC: 820,
+    fogFarGC: 15500,
+    fogNearN64: 680,
+    fogFarN64: 13000,
+    fogDensityGC: 0.000165,
+    fogDensityN64: 0.000196,
+    hazeDepthDensityGC: 0.000034,
+    hazeDepthDensityN64: 0.000044,
+    valleyMistDensity: 0.000095,
     valleyFalloffM: 380,
-    hazeDesatStrength: 0.72,
-    hazeMaxDepth: 0.92,
+    hazeDesatStrength: 0.58,
+    hazeMaxDepth: 0.86,
     hazeMieStrength: 0.04,
-    hazeStartDistM: 400,
+    hazeStartDistM: 680,
     sunDiscIntensity: 0.06,
     mieIntensity: 0.22,
     cloudTint: '#e2e8ef',
@@ -442,9 +472,9 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     maxClouds: 180,
   },
   misty: {
-    zenithOverride: '#95adc2',
-    midOverride: '#b8cad8',
-    horizonOverride: '#d9e4ec',
+    zenithOverride: '#8fa8be',
+    midOverride: '#b4c7d6',
+    horizonOverride: '#dce6ee',
     groundOverride: '#b5c4d0',
     biomeRetention: 0.22,
     sunColorOverride: '#f4f6f2',
@@ -455,20 +485,20 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.78,
     fillIntensityGC: 0.74,
     fillIntensityN64: 0.66,
-    fogNearGC: 250,
-    fogFarGC: 1925,
-    fogNearN64: 210,
-    fogFarN64: 1605,
-    fogDensityGC: 0.00090,
-    fogDensityN64: 0.00108,
-    hazeDepthDensityGC: 0.00038,
-    hazeDepthDensityN64: 0.00048,
-    valleyMistDensity: 0.00055,
+    fogNearGC: 420,
+    fogFarGC: 6600,
+    fogNearN64: 350,
+    fogFarN64: 5500,
+    fogDensityGC: 0.000400,
+    fogDensityN64: 0.000475,
+    hazeDepthDensityGC: 0.000130,
+    hazeDepthDensityN64: 0.000165,
+    valleyMistDensity: 0.000280,
     valleyFalloffM: 520,
-    hazeDesatStrength: 0.78,
-    hazeMaxDepth: 0.96,
-    hazeMieStrength: 0.09,
-    hazeStartDistM: 180,
+    hazeDesatStrength: 0.68,
+    hazeMaxDepth: 0.92,
+    hazeMieStrength: 0.08,
+    hazeStartDistM: 320,
     sunDiscIntensity: 0.20,
     mieIntensity: 0.44,
     cloudTint: '#e9eff5',
@@ -485,7 +515,7 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
   rain: {
     zenithOverride: '#657689',
     midOverride: '#8293a5',
-    horizonOverride: '#aab8c6',
+    horizonOverride: '#b0becb',
     groundOverride: '#8796a6',
     biomeRetention: 0.08,
     sunColorOverride: '#d9e3ee',
@@ -496,20 +526,20 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.52,
     fillIntensityGC: 0.62,
     fillIntensityN64: 0.56,
-    fogNearGC: 355,
-    fogFarGC: 2705,
-    fogNearN64: 300,
-    fogFarN64: 2280,
-    fogDensityGC: 0.00064,
-    fogDensityN64: 0.00076,
-    hazeDepthDensityGC: 0.00022,
-    hazeDepthDensityN64: 0.00030,
-    valleyMistDensity: 0.00032,
+    fogNearGC: 600,
+    fogFarGC: 10800,
+    fogNearN64: 500,
+    fogFarN64: 9000,
+    fogDensityGC: 0.000240,
+    fogDensityN64: 0.000285,
+    hazeDepthDensityGC: 0.000075,
+    hazeDepthDensityN64: 0.000098,
+    valleyMistDensity: 0.000165,
     valleyFalloffM: 460,
-    hazeDesatStrength: 0.80,
-    hazeMaxDepth: 0.95,
+    hazeDesatStrength: 0.70,
+    hazeMaxDepth: 0.90,
     hazeMieStrength: 0.01,
-    hazeStartDistM: 240,
+    hazeStartDistM: 420,
     sunDiscIntensity: 0.0,
     mieIntensity: 0.05,
     cloudTint: '#b4bfcc',
@@ -526,7 +556,7 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
   snow: {
     zenithOverride: '#96a9be',
     midOverride: '#bac9d8',
-    horizonOverride: '#dde7f0',
+    horizonOverride: '#e0e9f1',
     groundOverride: '#bac8d5',
     biomeRetention: 0.12,
     sunColorOverride: '#f4f8fc',
@@ -537,20 +567,20 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hemiIntensityN64: 1.96,
     fillIntensityGC: 0.82,
     fillIntensityN64: 0.74,
-    fogNearGC: 300,
-    fogFarGC: 2280,
-    fogNearN64: 250,
-    fogFarN64: 1925,
-    fogDensityGC: 0.00076,
-    fogDensityN64: 0.00090,
-    hazeDepthDensityGC: 0.00032,
-    hazeDepthDensityN64: 0.00042,
-    valleyMistDensity: 0.00045,
+    fogNearGC: 520,
+    fogFarGC: 9000,
+    fogNearN64: 440,
+    fogFarN64: 7500,
+    fogDensityGC: 0.000290,
+    fogDensityN64: 0.000345,
+    hazeDepthDensityGC: 0.000105,
+    hazeDepthDensityN64: 0.000138,
+    valleyMistDensity: 0.000220,
     valleyFalloffM: 500,
-    hazeDesatStrength: 0.76,
-    hazeMaxDepth: 0.96,
+    hazeDesatStrength: 0.66,
+    hazeMaxDepth: 0.90,
     hazeMieStrength: 0.04,
-    hazeStartDistM: 180,
+    hazeStartDistM: 360,
     sunDiscIntensity: 0.08,
     mieIntensity: 0.18,
     cloudTint: '#e8eff6',
@@ -623,46 +653,46 @@ void main() {
 
   vec3 sky;
   if (h >= 0.0) {
-    float tMid = smoothstep(0.025, 0.24, h);
-    float tZen = smoothstep(0.16, 0.68, h);
+    // Thin luminous horizon mist band transitioning briskly into rich cerulean sky right above mountain crests
+    float tMid = smoothstep(0.008, 0.115, h);
+    float tZen = smoothstep(0.085, 0.38, h);
     sky = mix(uHorizonColor, uMidSkyColor, tMid);
     sky = mix(sky, uZenithColor, tZen);
-    // Soft luminous mist lift strictly above the horizon seam so FogExp2 blends seamlessly at h = 0
-    float horizonMist = exp(-h * 20.0) * smoothstep(0.012, 0.055, h) * (0.08 + 0.06 * uMieIntensity);
-    vec3 luminousHorizon = mix(uHorizonColor, vec3(0.95, 0.98, 1.0), 0.36);
-    sky = mix(sky, luminousHorizon, clamp(horizonMist, 0.0, 0.14));
+    float horizonMist = exp(-h * 34.0) * smoothstep(0.005, 0.032, h) * (0.06 + 0.05 * uMieIntensity);
+    vec3 luminousHorizon = mix(uHorizonColor, vec3(0.96, 0.98, 1.0), 0.30);
+    sky = mix(sky, luminousHorizon, clamp(horizonMist, 0.0, 0.11));
   } else {
-    float tGround = smoothstep(-0.01, -0.24, h);
+    float tGround = smoothstep(-0.01, -0.22, h);
     sky = mix(uHorizonColor, uGroundColor, tGround);
   }
 
   // Directional sun disc + warm horizon / Mie scattering glow
   float aboveHorizon = smoothstep(-0.04, 0.07, dir.y);
   float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-  float mieWide = pow(sunDot, 6.0) * 0.24 * uMieIntensity;
-  float mieTight = pow(sunDot, 48.0) * 0.42 * uSunDiscIntensity;
+  float mieWide = pow(sunDot, 6.0) * 0.22 * uMieIntensity;
+  float mieTight = pow(sunDot, 48.0) * 0.40 * uSunDiscIntensity;
   float sunDisc = smoothstep(0.9985, 0.99935, sunDot) * 1.35 * uSunDiscIntensity;
   sky += uSunColor * (mieWide + mieTight + sunDisc) * aboveHorizon;
 
   // Cohesive procedural cloud canopy aligned with uCloudCover (0 = clear blue, 1 = full overcast/storm deck)
-  if (h > 0.01 && uCloudCover > 0.14) {
-    vec2 domeUv = dir.xz / (h + 0.22) * 1.35 + uCloudDrift;
+  if (h > 0.012 && uCloudCover > 0.08) {
+    vec2 domeUv = dir.xz / (h + 0.18) * 1.28 + uCloudDrift;
     float f1 = skyFbm(domeUv);
     float f2 = skyNoise(domeUv * 2.4 - uCloudDrift * 0.55);
     float pattern = f1 * 0.72 + f2 * 0.28;
 
-    float horizonFade = smoothstep(0.015, 0.16, h);
-    float coverNorm = smoothstep(0.14, 0.98, uCloudCover);
+    float horizonFade = smoothstep(0.022, 0.11, h);
+    float coverNorm = smoothstep(0.08, 0.98, uCloudCover);
 
-    // High-altitude wispy clouds on partly-cloudy days thickening smoothly into a full textured overcast ceiling
-    float threshold = mix(0.68, 0.10, coverNorm);
-    float cloudMask = smoothstep(threshold, threshold + 0.34, pattern);
+    // High-altitude wispy sunlit clouds thickening smoothly into a full textured overcast ceiling
+    float threshold = mix(0.66, 0.10, coverNorm);
+    float cloudMask = smoothstep(threshold, threshold + 0.30, pattern);
     float blanketFloor = smoothstep(0.62, 0.95, uCloudCover) * 0.74;
-    float deckAlpha = clamp(max(cloudMask * mix(0.32, 0.96, coverNorm), blanketFloor), 0.0, 0.96) * horizonFade;
+    float deckAlpha = clamp(max(cloudMask * mix(0.42, 0.96, coverNorm), blanketFloor), 0.0, 0.96) * horizonFade;
 
     // Subtle sunlit silver breaks & darker cloud bellies for natural atmospheric depth
     float bellyShade = smoothstep(0.24, 0.78, pattern);
-    vec3 cloudCol = mix(uCloudDeckColor, uCloudShadowColor, bellyShade * (0.45 + 0.45 * coverNorm));
+    vec3 cloudCol = mix(uCloudDeckColor, uCloudShadowColor, bellyShade * (0.42 + 0.45 * coverNorm));
     float sunBreak = pow(sunDot, 3.0) * (1.0 - coverNorm * 0.78) * 0.14;
     cloudCol += uSunColor * sunBreak;
 
@@ -870,16 +900,16 @@ function createInternalAtmosphere(): InternalAtmosphereState {
     sunIntensity: 2.34,
     hemiIntensity: 1.66,
     fillIntensity: 0.58,
-    fogNear: 565,
-    fogFar: 4330,
-    fogDensity: 0.00040,
-    hazeDepthDensity: 0.000056,
-    valleyMistDensity: 0.00013,
+    fogNear: 1050,
+    fogFar: 21500,
+    fogDensity: 0.000120,
+    hazeDepthDensity: 0.000022,
+    valleyMistDensity: 0.000068,
     valleyFalloffM: 310,
-    hazeDesatStrength: 0.62,
-    hazeMaxDepth: 0.87,
-    hazeMieStrength: 0.15,
-    hazeStartDistM: 500,
+    hazeDesatStrength: 0.48,
+    hazeMaxDepth: 0.82,
+    hazeMieStrength: 0.12,
+    hazeStartDistM: 820,
     sunDiscIntensity: 0.88,
     mieIntensity: 0.88,
   };
@@ -975,10 +1005,10 @@ export class SkySystem3D {
   private readonly currentAtmo: InternalAtmosphereState = createInternalAtmosphere();
   private readonly targetAtmo: InternalAtmosphereState = createInternalAtmosphere();
   private readonly resolvedAtmo: ResolvedAtmosphere3D = {
-    horizonColor: new THREE.Color('#c0e1f5'),
-    fogNear: 565,
-    fogFar: 4330,
-    fogDensity: 0.00040,
+    horizonColor: new THREE.Color('#d9e7f0'),
+    fogNear: 1050,
+    fogFar: 21500,
+    fogDensity: 0.000120,
     sunColor: new THREE.Color('#fff5db'),
     sunIntensity: 2.34,
     sunDirection: DEFAULT_SUN_DIR.clone(),
@@ -989,15 +1019,15 @@ export class SkySystem3D {
     fillIntensity: 0.58,
     cloudCoverage: 0.36,
     hazeMidColor: new THREE.Color('#7fa9d4'),
-    hazeHorizonColor: new THREE.Color('#c0e1f5'),
-    valleyMistColor: new THREE.Color('#d2e7f6'),
-    hazeDepthDensity: 0.000056,
-    valleyMistDensity: 0.00013,
+    hazeHorizonColor: new THREE.Color('#d9e7f0'),
+    valleyMistColor: new THREE.Color('#dceaf4'),
+    hazeDepthDensity: 0.000022,
+    valleyMistDensity: 0.000068,
     valleyFalloffM: 310,
-    hazeDesatStrength: 0.62,
-    hazeMaxDepth: 0.87,
-    hazeMieStrength: 0.15,
-    hazeStartDistM: 500,
+    hazeDesatStrength: 0.48,
+    hazeMaxDepth: 0.82,
+    hazeMieStrength: 0.12,
+    hazeStartDistM: 820,
   };
 
   private targetCloudCount = 56;
@@ -1018,6 +1048,7 @@ export class SkySystem3D {
   private readonly tmpColorB = new THREE.Color();
 
   constructor() {
+    installAtmosphericBeerLambertFogChunk();
     this.root = new THREE.Group();
     this.root.name = 'sky-system-3d-root';
 

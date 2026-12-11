@@ -318,6 +318,26 @@ export interface NearestRoadQueryResult {
   distAlongCourseM: number;
 }
 
+export interface SwitchbackSideSample3D {
+  /** Minimum horizontal edge-to-edge gap (m) to any elevation-separated road leg on this side (`Infinity` if none). */
+  clearanceM: number;
+  /** Elevation (spline Y, m) of the lowest nearby stacked road leg (`y[j] <= y[i] - 1.4m`) on this side (`NaN` if none). */
+  lowerRoadY: number;
+  /** True when a higher stacked road leg (`y[j] >= y[i] + 1.4m`) sits above this side. */
+  hasUpperRoad: boolean;
+  /** True when this side requires a stacked switchback retaining wall (smoothly padded ±10m along the spline). */
+  hasRetainingWall: boolean;
+}
+
+export function createSwitchbackSideSample3D(): SwitchbackSideSample3D {
+  return {
+    clearanceM: Infinity,
+    lowerRoadY: NaN,
+    hasUpperRoad: false,
+    hasRetainingWall: false,
+  };
+}
+
 export interface SplineWorldBounds {
   minX: number;
   maxX: number;
@@ -915,6 +935,16 @@ export class CourseSpline3D {
   private readonly distToNearestCrossingArr: Float32Array;
   private readonly crossingWorldPoints: Array<{ x: number; z: number }> = [];
 
+  // Per-sample, per-side stacked switchback adjacency metadata (computed once at course load)
+  private readonly leftNeighborClearanceArr: Float32Array;
+  private readonly rightNeighborClearanceArr: Float32Array;
+  private readonly leftLowerRoadYArr: Float32Array;
+  private readonly rightLowerRoadYArr: Float32Array;
+  private readonly leftHasUpperRoadArr: Uint8Array;
+  private readonly rightHasUpperRoadArr: Uint8Array;
+  private readonly leftRetainingWallArr: Uint8Array;
+  private readonly rightRetainingWallArr: Uint8Array;
+
   // Fine 64m x 64m spatial hash guarantees full exact segment coverage out to >=64m (>55m carve radius) in O(1) 3x3 lookup
   private readonly roadHashCellM = 64;
   private readonly roadSegmentGrid = new Map<number, number[]>();
@@ -982,6 +1012,19 @@ export class CourseSpline3D {
     this.crossingSecondaryLiftArr = new Float32Array(this.sampleCount);
     this.distToNearestCrossingArr = new Float32Array(this.sampleCount);
     this.distToNearestCrossingArr.fill(1e6);
+
+    this.leftNeighborClearanceArr = new Float32Array(this.sampleCount);
+    this.leftNeighborClearanceArr.fill(Infinity);
+    this.rightNeighborClearanceArr = new Float32Array(this.sampleCount);
+    this.rightNeighborClearanceArr.fill(Infinity);
+    this.leftLowerRoadYArr = new Float32Array(this.sampleCount);
+    this.leftLowerRoadYArr.fill(NaN);
+    this.rightLowerRoadYArr = new Float32Array(this.sampleCount);
+    this.rightLowerRoadYArr.fill(NaN);
+    this.leftHasUpperRoadArr = new Uint8Array(this.sampleCount);
+    this.rightHasUpperRoadArr = new Uint8Array(this.sampleCount);
+    this.leftRetainingWallArr = new Uint8Array(this.sampleCount);
+    this.rightRetainingWallArr = new Uint8Array(this.sampleCount);
 
     // 1. Sample elevation profile across the core course [0 .. totalDistanceM] + gentle window pass
     const coreStart = leadInSamples;
@@ -1194,6 +1237,231 @@ export class CourseSpline3D {
     this.worldBounds.maxX = Number.isFinite(maxX) ? maxX : 0;
     this.worldBounds.minZ = Number.isFinite(minZ) ? minZ : 0;
     this.worldBounds.maxZ = Number.isFinite(maxZ) ? maxZ : 0;
+
+    // 7. Detect stacked switchback road legs using the fine spatial hash & pad retaining-wall metadata
+    this.detectStackedSwitchbacks(stepM);
+  }
+
+  /**
+   * One-time switchback adjacency pass over the uniform road lookup table.
+   * For every sample `i`, queries all non-adjacent segments `j` (`|dist[j] - dist[i]| > 28m`)
+   * within `28.0m` horizontally that are vertically separated (`|y[i] - y[j]| >= 1.4m`),
+   * classifies left vs right via local `right[i]`, records edge-to-edge clearance / lowerRoadY /
+   * hasUpperRoad, and pads retaining-wall flags ±10m so walls tuck cleanly into hillsides.
+   */
+  private detectStackedSwitchbacks(stepM: number): void {
+    const n = this.sampleCount;
+    if (n < 4) return;
+
+    const minCourseSepM = 28.0;
+    const maxHorizDistM = 36.0;
+    const maxHorizDistSq = maxHorizDistM * maxHorizDistM;
+    const minElevSepM = 1.4;
+    const combinedRoadWidthM = 7.5; // two 3.75m half-widths
+    const invRoadCell = 1 / this.roadHashCellM;
+
+    for (let i = 0; i < n; i++) {
+      const xi = this.posX[i];
+      const yi = this.posY[i];
+      const zi = this.posZ[i];
+      const rx = this.rightX[i];
+      const rz = this.rightZ[i];
+      const distI = i * stepM;
+
+      const cx = Math.floor(xi * invRoadCell);
+      const cz = Math.floor(zi * invRoadCell);
+
+      let leftClear = Infinity;
+      let rightClear = Infinity;
+      let leftClosestLowerGap = Infinity;
+      let rightClosestLowerGap = Infinity;
+      let leftLowerY = NaN;
+      let rightLowerY = NaN;
+      let leftUpper = 0;
+      let rightUpper = 0;
+
+      for (let dcx = -1; dcx <= 1; dcx++) {
+        for (let dcz = -1; dcz <= 1; dcz++) {
+          const bucket = this.roadSegmentGrid.get(packCellKey(cx + dcx, cz + dcz));
+          if (!bucket) continue;
+
+          for (let b = 0; b < bucket.length; b++) {
+            const j = bucket[b];
+            if (Math.abs(j * stepM - distI) <= minCourseSepM) continue;
+
+            const ax = this.posX[j];
+            const az = this.posZ[j];
+            const segDx = this.posX[j + 1] - ax;
+            const segDz = this.posZ[j + 1] - az;
+            const segLenSq = segDx * segDx + segDz * segDz;
+
+            let t = 0;
+            if (segLenSq > 1e-8) {
+              t = ((xi - ax) * segDx + (zi - az) * segDz) / segLenSq;
+              if (t < 0) t = 0;
+              else if (t > 1) t = 1;
+            }
+
+            // Re-check exact course separation at projected point on segment [j, j+1]
+            if (Math.abs((j + t) * stepM - distI) <= minCourseSepM) continue;
+
+            const px = ax + segDx * t;
+            const pz = az + segDz * t;
+            const ddx = px - xi;
+            const ddz = pz - zi;
+            const dSq = ddx * ddx + ddz * ddz;
+            if (dSq > maxHorizDistSq || dSq < 1e-6) continue;
+
+            const py = this.posY[j] * (1 - t) + this.posY[j + 1] * t;
+            const dy = py - yi;
+            if (Math.abs(dy) < minElevSepM) continue;
+
+            const centerDist = Math.sqrt(dSq);
+            const lat = ddx * rx + ddz * rz;
+            // Require neighbor to be genuinely laterally adjacent (not strictly straight ahead/behind)
+            if (Math.abs(lat) < centerDist * 0.35) continue;
+
+            const edgeGapM = Math.max(0, centerDist - combinedRoadWidthM);
+            if (lat < 0) {
+              if (edgeGapM < leftClear) leftClear = edgeGapM;
+              if (dy <= -minElevSepM) {
+                // Record the CLOSEST lower road directly across the gap (not a distant 3rd switchback 35m down!)
+                if (
+                  edgeGapM < leftClosestLowerGap - 1.0 ||
+                  (Math.abs(edgeGapM - leftClosestLowerGap) <= 1.0 &&
+                    (Number.isNaN(leftLowerY) || py < leftLowerY))
+                ) {
+                  leftClosestLowerGap = edgeGapM;
+                  leftLowerY = py;
+                }
+              } else if (dy >= minElevSepM) {
+                leftUpper = 1;
+              }
+            } else {
+              if (edgeGapM < rightClear) rightClear = edgeGapM;
+              if (dy <= -minElevSepM) {
+                if (
+                  edgeGapM < rightClosestLowerGap - 1.0 ||
+                  (Math.abs(edgeGapM - rightClosestLowerGap) <= 1.0 &&
+                    (Number.isNaN(rightLowerY) || py < rightLowerY))
+                ) {
+                  rightClosestLowerGap = edgeGapM;
+                  rightLowerY = py;
+                }
+              } else if (dy >= minElevSepM) {
+                rightUpper = 1;
+              }
+            }
+          }
+        }
+      }
+
+      this.leftNeighborClearanceArr[i] = leftClear;
+      this.rightNeighborClearanceArr[i] = rightClear;
+      this.leftLowerRoadYArr[i] = leftLowerY;
+      this.rightLowerRoadYArr[i] = rightLowerY;
+      this.leftHasUpperRoadArr[i] = leftUpper;
+      this.rightHasUpperRoadArr[i] = rightUpper;
+    }
+
+    // Activate stone retaining walls ONLY on tight or genuinely steep stacked switchbacks
+    // (gentle wide hairpins stay natural sloped grassy alpine hillsides!), pad by ±10m so walls
+    // tuck cleanly into the hillside, and bridge tiny (<=16m) same-side wall flickers.
+    const padSteps = Math.max(1, Math.round(10.0 / stepM));
+    const maxBridgeGapSteps = Math.max(1, Math.round(16.0 / stepM));
+    const padSide = (
+      lowerYArr: Float32Array,
+      clearanceArr: Float32Array,
+      wallArr: Uint8Array
+    ): void => {
+      const rawNeedsWall = new Uint8Array(n);
+      const rawLowerY = new Float32Array(lowerYArr);
+      const rawClear = new Float32Array(clearanceArr);
+      for (let i = 0; i < n; i++) {
+        if (Number.isNaN(rawLowerY[i])) continue;
+        const dropM = this.posY[i] - rawLowerY[i];
+        const gapM = rawClear[i];
+        const isTightStacked = gapM <= 13.5 && dropM >= 1.8;
+        const isSteepStacked = gapM <= 24.0 && dropM >= 3.5 && dropM / Math.max(1.0, gapM) >= 0.45;
+        if (isTightStacked || isSteepStacked) {
+          rawNeedsWall[i] = 1;
+        }
+      }
+
+      for (let i = 0; i < n; i++) {
+        if (rawNeedsWall[i] === 1) {
+          wallArr[i] = 1;
+          continue;
+        }
+        // Search nearest raw wall sample within ±padSteps
+        let nearestDelta = padSteps + 1;
+        let nearestIdx = -1;
+        const lo = Math.max(0, i - padSteps);
+        const hi = Math.min(n - 1, i + padSteps);
+        for (let k = lo; k <= hi; k++) {
+          if (rawNeedsWall[k] === 1) {
+            const delta = Math.abs(k - i);
+            if (delta < nearestDelta) {
+              nearestDelta = delta;
+              nearestIdx = k;
+            }
+          }
+        }
+        if (nearestIdx >= 0) {
+          wallArr[i] = 1;
+          // Propagate nearest lower-road Y across the ±10m transition pad so wall depth stays anchored
+          if (Number.isNaN(lowerYArr[i])) {
+            lowerYArr[i] = rawLowerY[nearestIdx];
+          }
+          // Preserve tight clearance awareness along the pad shoulder without over-clamping distant legs
+          if (!Number.isFinite(clearanceArr[i])) {
+            clearanceArr[i] = rawClear[nearestIdx] + nearestDelta * stepM * 0.5;
+          }
+        }
+      }
+
+      // Bridge short (<=16m) inactive gaps between two active wall runs on the same side
+      let i = 0;
+      while (i < n) {
+        if (wallArr[i] === 1) {
+          i++;
+          continue;
+        }
+        const gapStart = i;
+        while (i < n && wallArr[i] === 0) {
+          i++;
+        }
+        const gapEnd = i - 1;
+        const gapLen = gapEnd - gapStart + 1;
+        if (gapStart > 0 && i < n && gapLen <= maxBridgeGapSteps) {
+          const leftY = lowerYArr[gapStart - 1];
+          const rightY = lowerYArr[i];
+          const leftClr = clearanceArr[gapStart - 1];
+          const rightClr = clearanceArr[i];
+          for (let k = gapStart; k <= gapEnd; k++) {
+            const t = (k - gapStart + 1) / (gapLen + 1);
+            wallArr[k] = 1;
+            if (Number.isNaN(lowerYArr[k])) {
+              if (!Number.isNaN(leftY) && !Number.isNaN(rightY)) {
+                lowerYArr[k] = leftY + (rightY - leftY) * t;
+              } else if (!Number.isNaN(leftY)) {
+                lowerYArr[k] = leftY;
+              } else if (!Number.isNaN(rightY)) {
+                lowerYArr[k] = rightY;
+              }
+            }
+            if (!Number.isFinite(clearanceArr[k])) {
+              if (Number.isFinite(leftClr) && Number.isFinite(rightClr)) {
+                clearanceArr[k] = leftClr + (rightClr - leftClr) * t;
+              }
+            }
+          }
+        }
+      }
+    };
+
+    padSide(this.leftLowerRoadYArr, this.leftNeighborClearanceArr, this.leftRetainingWallArr);
+    padSide(this.rightLowerRoadYArr, this.rightNeighborClearanceArr, this.rightRetainingWallArr);
   }
 
   private classifyAndSnapOverlaps(coreStart: number, coreEnd: number, stepM: number): void {
@@ -2281,6 +2549,205 @@ export class CourseSpline3D {
       roadY,
       distAlongCourseM,
     };
+  }
+
+  /**
+   * O(1) multi-leg road query returning the **lowest** road leg (`minimum roadY`) whose
+   * centerline lies within `maxRadiusM` of world-space `(x, z)` (including turnaround pads
+   * and junction aprons). Used by Tier 1 terrain carving so stacked switchback triangles
+   * clamp strictly to the lowest leg and never poke up through lower asphalt.
+   */
+  public queryLowestCarveRoad(
+    x: number,
+    z: number,
+    maxRadiusM: number,
+    out?: NearestRoadQueryResult
+  ): NearestRoadQueryResult | null {
+    const cx = Math.floor(x / this.roadHashCellM);
+    const cz = Math.floor(z / this.roadHashCellM);
+    const maxRadiusSq = maxRadiusM * maxRadiusM;
+
+    let found = false;
+    let lowestY = Infinity;
+    let lowestDistM = Infinity;
+    let lowestCourseDistM = 0;
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const bucket = this.roadSegmentGrid.get(packCellKey(cx + dx, cz + dz));
+        if (!bucket) continue;
+
+        for (let b = 0; b < bucket.length; b++) {
+          const i = bucket[b];
+          const ax = this.posX[i];
+          const az = this.posZ[i];
+          const segDx = this.posX[i + 1] - ax;
+          const segDz = this.posZ[i + 1] - az;
+          const segLenSq = segDx * segDx + segDz * segDz;
+
+          let t = 0;
+          if (segLenSq > 1e-8) {
+            t = ((x - ax) * segDx + (z - az) * segDz) / segLenSq;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+          }
+
+          const px = ax + segDx * t;
+          const pz = az + segDz * t;
+          const dSq = (x - px) * (x - px) + (z - pz) * (z - pz);
+          if (dSq > maxRadiusSq) continue;
+
+          const py = this.posY[i] * (1 - t) + this.posY[i + 1] * t;
+          if (!found || py < lowestY - 0.02 || (Math.abs(py - lowestY) <= 0.02 && dSq < lowestDistM * lowestDistM)) {
+            found = true;
+            lowestY = py;
+            lowestDistM = Math.sqrt(dSq);
+            lowestCourseDistM = this.minDistM + (i + t) * this.stepM;
+          }
+        }
+      }
+    }
+
+    for (let b = 0; b < this.turnaroundBulbs.length; b++) {
+      const bulb = this.turnaroundBulbs[b];
+      const dBulb = Math.hypot(x - bulb.x, z - bulb.z);
+      const effectiveDist = Math.max(0, dBulb - bulb.radiusM * 0.65);
+      if (effectiveDist <= maxRadiusM && (!found || bulb.y < lowestY)) {
+        found = true;
+        lowestY = bulb.y;
+        lowestDistM = effectiveDist;
+        lowestCourseDistM = bulb.distM;
+      }
+    }
+
+    for (let j = 0; j < this.roadJunctions.length; j++) {
+      const junc = this.roadJunctions[j];
+      const dJunc = Math.hypot(x - junc.x, z - junc.z);
+      const effectiveDist = Math.max(0, dJunc - junc.radiusM * 0.45);
+      if (effectiveDist <= maxRadiusM && (!found || junc.y < lowestY)) {
+        found = true;
+        lowestY = junc.y;
+        lowestDistM = effectiveDist;
+        lowestCourseDistM = junc.pass1DistM;
+      }
+    }
+
+    if (!found) return null;
+
+    if (out) {
+      out.distToCenterM = lowestDistM;
+      out.roadY = lowestY;
+      out.distAlongCourseM = lowestCourseDistM;
+      return out;
+    }
+
+    return {
+      distToCenterM: lowestDistM,
+      roadY: lowestY,
+      distAlongCourseM: lowestCourseDistM,
+    };
+  }
+
+  /**
+   * Zero-allocation per-side switchback metadata lookup at course distance `distM`.
+   * `side = -1` for left of centerline, `+1` for right of centerline.
+   */
+  public sampleSwitchbackSideAtDistance(
+    distM: number,
+    side: -1 | 1,
+    out: SwitchbackSideSample3D
+  ): SwitchbackSideSample3D {
+    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const idx = Math.max(
+      0,
+      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+    );
+    if (side < 0) {
+      out.clearanceM = this.leftNeighborClearanceArr[idx];
+      out.lowerRoadY = this.leftLowerRoadYArr[idx];
+      out.hasUpperRoad = this.leftHasUpperRoadArr[idx] === 1;
+      out.hasRetainingWall = this.leftRetainingWallArr[idx] === 1;
+    } else {
+      out.clearanceM = this.rightNeighborClearanceArr[idx];
+      out.lowerRoadY = this.rightLowerRoadYArr[idx];
+      out.hasUpperRoad = this.rightHasUpperRoadArr[idx] === 1;
+      out.hasRetainingWall = this.rightRetainingWallArr[idx] === 1;
+    }
+    return out;
+  }
+
+  public getSwitchbackNeighborClearanceAtDistance(distM: number, side: -1 | 1): number {
+    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const idx = Math.max(
+      0,
+      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+    );
+    return side < 0 ? this.leftNeighborClearanceArr[idx] : this.rightNeighborClearanceArr[idx];
+  }
+
+  public hasRetainingWallAtDistance(distM: number, side: -1 | 1): boolean {
+    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const idx = Math.max(
+      0,
+      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+    );
+    return side < 0 ? this.leftRetainingWallArr[idx] === 1 : this.rightRetainingWallArr[idx] === 1;
+  }
+
+  public hasSwitchbackDropZoneAtDistance(
+    distM: number,
+    side: -1 | 1,
+    maxClearanceM = 18.0
+  ): boolean {
+    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const idx = Math.max(
+      0,
+      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+    );
+    if (side < 0) {
+      return (
+        this.leftRetainingWallArr[idx] === 1 ||
+        this.leftNeighborClearanceArr[idx] < maxClearanceM
+      );
+    }
+    return (
+      this.rightRetainingWallArr[idx] === 1 ||
+      this.rightNeighborClearanceArr[idx] < maxClearanceM
+    );
+  }
+
+  /**
+   * Returns true if world position `(x, z)` sits inside the narrow vertical drop zone
+   * between stacked switchback legs (or directly along a retaining-wall face), so trees,
+   * bushes, grass, fences, and buildings never spawn floating between upper and lower roads.
+   */
+  public isPointInSwitchbackDropZone(
+    x: number,
+    z: number,
+    roadHit?: NearestRoadQueryResult | null,
+    maxClearanceM = 18.0
+  ): boolean {
+    const hit = roadHit ?? this.queryNearestRoad(x, z);
+    if (!hit || hit.distToCenterM > 26.0) return false;
+    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, hit.distAlongCourseM));
+    const idx = Math.max(
+      0,
+      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+    );
+    const lat = (x - this.posX[idx]) * this.rightX[idx] + (z - this.posZ[idx]) * this.rightZ[idx];
+    const isLeft = lat < 0;
+    const hasWall = isLeft ? this.leftRetainingWallArr[idx] === 1 : this.rightRetainingWallArr[idx] === 1;
+    const clearance = isLeft ? this.leftNeighborClearanceArr[idx] : this.rightNeighborClearanceArr[idx];
+    const hasUpper = isLeft ? this.leftHasUpperRoadArr[idx] === 1 : this.rightHasUpperRoadArr[idx] === 1;
+    if (!hasWall && clearance >= maxClearanceM && !hasUpper) return false;
+
+    // Candidate lies on the switchback-facing side of the nearest road:
+    // if within the gap toward the stacked leg (or within 10m of the wall shoulder), suppress!
+    const absLat = Math.abs(lat);
+    const zoneOuterM = Number.isFinite(clearance)
+      ? Math.max(10.0, 3.75 + clearance + 1.5)
+      : 10.5;
+    return absLat <= zoneOuterM;
   }
 
   /**

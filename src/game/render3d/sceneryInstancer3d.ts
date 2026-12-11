@@ -17,10 +17,11 @@ import {
 import {
   CourseSpline3D,
   createRoadFrame3D,
+  createSwitchbackSideSample3D,
   type NearestRoadQueryResult,
 } from './courseSpline3d.ts';
 import type { OsmBuildingFootprint3D, OsmSceneryDataset3D } from './osmLandcover3d.ts';
-import type { Render3DStylePreset } from './roadMeshBuilder.ts';
+import { ROAD_SURFACE_ELEV_M, type Render3DStylePreset } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
   type SatelliteCoverSample,
@@ -46,11 +47,11 @@ export interface SceneryBuildStats3D {
 }
 
 const SEGMENT_LENGTH_M = 2000;
-export const BUILDING_CULL_RADIUS_M = 2600;
-export const FOREST_CULL_RADIUS_M = 3200;
+export const BUILDING_CULL_RADIUS_M = 5200;
+export const FOREST_CULL_RADIUS_M = 6400;
 const MAX_LIVE_SEGMENTS = 10;
-const STREAM_BEHIND_SEGMENTS = 1;
-const STREAM_AHEAD_SEGMENTS = 2;
+const STREAM_BEHIND_SEGMENTS = 2;
+const STREAM_AHEAD_SEGMENTS = 4;
 
 const MIN_CLEAR_TARMAC_M = 5.2;
 const MIN_CLEAR_TREE_M = 9.5;
@@ -744,6 +745,7 @@ export class SceneryInstancer3D {
   private readonly whiteColor = new THREE.Color(0xffffff);
   private readonly buildMat = new THREE.Matrix4();
   private readonly buildColor = new THREE.Color();
+  private readonly tmpSwitchback = createSwitchbackSideSample3D();
 
   private stylePreset: Render3DStylePreset = 'gamecube';
   private maxAnisotropy = 4;
@@ -1317,6 +1319,7 @@ export class SceneryInstancer3D {
       }
 
       if (hit && hit.distToCenterM < MIN_CLEAR_TARMAC_M + 3.5) return false;
+      if (spline.isPointInSwitchbackDropZone(bx, bz, hit, 28.0)) return false;
       const groundY = terrain.sampleVisualGroundHeight(bx, bz, hit);
       if (!Number.isFinite(groundY) || this.isWaterAt(bx, bz, groundY)) return false;
 
@@ -1350,11 +1353,15 @@ export class SceneryInstancer3D {
       yawRad: number,
       scaleVal: number,
       minClearM: number,
-      color: THREE.Color
+      color: THREE.Color,
+      overrideGroundY?: number
     ): boolean => {
       const roadHit = spline.queryNearestRoad(px, pz, this.tmpRoadHit);
       if (roadHit && roadHit.distToCenterM < minClearM) return false;
-      const groundY = terrain.sampleVisualGroundHeight(px, pz, roadHit);
+      const groundY =
+        overrideGroundY !== undefined
+          ? overrideGroundY
+          : terrain.sampleVisualGroundHeight(px, pz, roadHit);
       if (!Number.isFinite(groundY) || this.isWaterAt(px, pz, groundY)) return false;
 
       tmpPos.set(px, groundY, pz);
@@ -1385,6 +1392,7 @@ export class SceneryInstancer3D {
       if (spline.isNearCrossingOrTurnaroundBulb(tx, tz, 14.0)) return null;
       const roadHit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
       if (roadHit && roadHit.distToCenterM < MIN_CLEAR_TREE_M) return null;
+      if (spline.isPointInSwitchbackDropZone(tx, tz, roadHit, 28.0)) return null;
       const groundY = terrain.sampleVisualGroundHeight(tx, pzOrTz(tz), roadHit);
       if (!Number.isFinite(groundY) || this.isWaterAt(tx, tz, groundY)) return null;
 
@@ -1562,10 +1570,16 @@ export class SceneryInstancer3D {
         const forwardYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
 
         for (let sIdx = 0; sIdx < 2; sIdx++) {
-          const side = sIdx === 0 ? -1 : 1;
+          const side: -1 | 1 = sIdx === 0 ? -1 : 1;
           const itemSeed = (c + 1) * 100000 + k * 2 + sIdx;
+          const sb = spline.sampleSwitchbackSideAtDistance(d, side, this.tmpSwitchback);
+          const onRetainingWall = sb.hasRetainingWall;
+          const facingUpperWall = !onRetainingWall && (sb.hasUpperRoad || sb.clearanceM < 18.0);
 
-          if (propCount < PER_SEG_MAX_PROPS) {
+          // Skip sponsor barriers on top of a stone retaining-wall parapet (the parapet is the barrier)
+          // and on tight lower-switchback inner shoulders facing an upper battered retaining wall.
+          const tightFacingWall = facingUpperWall && sb.clearanceM < 12.0;
+          if (!onRetainingWall && !tightFacingWall && propCount < PER_SEG_MAX_PROPS) {
             const bx = frame.position.x + frame.right.x * (side * 4.4);
             const bz = frame.position.z + frame.right.z * (side * 4.4);
             tmpColor.setHex(BARRIER_COLORS[itemSeed % BARRIER_COLORS.length]);
@@ -1574,8 +1588,10 @@ export class SceneryInstancer3D {
             }
           }
 
-          if (spectatorCount < PER_SEG_MAX_SPECTATORS) {
-            const specLat1 = side * (5.35 + seededRand(seed, itemSeed * 11 + 1) * 0.35);
+          if (spectatorCount < PER_SEG_MAX_SPECTATORS && !tightFacingWall) {
+            const specLat1 = onRetainingWall
+              ? side * 4.12
+              : side * (5.35 + seededRand(seed, itemSeed * 11 + 1) * 0.35);
             const sx1 = frame.position.x + frame.right.x * specLat1;
             const sz1 = frame.position.z + frame.right.z * specLat1;
             const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
@@ -1585,6 +1601,8 @@ export class SceneryInstancer3D {
               ];
             tmpColor.setHex(shirt1);
             const sScale1 = 0.94 + seededRand(seed, itemSeed * 11 + 3) * 0.14;
+            const overrideY = onRetainingWall ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined;
+            const minClear1 = onRetainingWall ? 3.95 : MIN_CLEAR_TARMAC_M;
             if (
               addPropAt(
                 'prop:spectator',
@@ -1592,8 +1610,9 @@ export class SceneryInstancer3D {
                 sz1,
                 faceYaw + (seededRand(seed, itemSeed * 11 + 4) - 0.5) * 0.3,
                 sScale1,
-                MIN_CLEAR_TARMAC_M,
-                tmpColor
+                minClear1,
+                tmpColor,
+                overrideY
               )
             ) {
               spectatorCount++;
@@ -1601,6 +1620,8 @@ export class SceneryInstancer3D {
           }
 
           if (
+            !onRetainingWall &&
+            !tightFacingWall &&
             spectatorCount < PER_SEG_MAX_SPECTATORS &&
             (d > totalDistM - 450 || len <= 120) &&
             seededRand(seed, itemSeed * 11 + 5) < 0.72
@@ -1646,9 +1667,11 @@ export class SceneryInstancer3D {
       if (this.isInBarrierChute(d)) continue;
       spline.sampleRoadFrame(d, 0, frame);
       if (!osmData.isTownAt(frame.position.x, frame.position.z)) continue;
-      const side = Math.round(d / lightStep) % 2 === 0 ? 1 : -1;
+      const side: -1 | 1 = Math.round(d / lightStep) % 2 === 0 ? 1 : -1;
+      if (spline.hasSwitchbackDropZoneAtDistance(d, side, 28.0)) continue;
       const sx = frame.position.x + frame.right.x * (side * 5.65);
       const sz = frame.position.z + frame.right.z * (side * 5.65);
+      if (spline.isPointInSwitchbackDropZone(sx, sz, null, 28.0)) continue;
       const lampYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
       if (addPropAt('prop:streetLight', sx, sz, lampYaw, 1.0, MIN_CLEAR_TARMAC_M, whiteColor)) {
         propCount++;
@@ -1680,16 +1703,37 @@ export class SceneryInstancer3D {
         const sd =
           d + (k - 1) * 1.9 + (seededRand(seed, pocketSeed * 31 + k + 2) - 0.5) * 0.6;
         spline.sampleRoadFrame(sd, 0, frame);
-        const side = seededRand(seed, pocketSeed * 31 + k + 6) < 0.5 ? -1 : 1;
-        const lat = side * (5.3 + seededRand(seed, pocketSeed * 31 + k + 10) * 1.1);
+        let side: -1 | 1 = seededRand(seed, pocketSeed * 31 + k + 6) < 0.5 ? -1 : 1;
+        let sb = spline.sampleSwitchbackSideAtDistance(sd, side, this.tmpSwitchback);
+
+        // On lower switchback leg facing an upper retaining wall, move spectator to the solid outside shoulder
+        if (!sb.hasRetainingWall && (sb.hasUpperRoad || sb.clearanceM < 12.0)) {
+          const oppSide: -1 | 1 = side < 0 ? 1 : -1;
+          const oppSb = spline.sampleSwitchbackSideAtDistance(sd, oppSide, this.tmpSwitchback);
+          if (!oppSb.hasUpperRoad && oppSb.clearanceM >= 12.0) {
+            side = oppSide;
+            sb = oppSb;
+          } else {
+            continue;
+          }
+        }
+
+        const onRetainingWall = sb.hasRetainingWall;
+        const lat = onRetainingWall
+          ? side * 4.12
+          : side * (5.3 + seededRand(seed, pocketSeed * 31 + k + 10) * 1.1);
         const sx = frame.position.x + frame.right.x * lat;
         const sz = frame.position.z + frame.right.z * lat;
+        if (!onRetainingWall && spline.isPointInSwitchbackDropZone(sx, sz, null, 28.0)) continue;
+
         const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
         const shirt =
           SPECTATOR_SHIRT_COLORS[
             Math.floor(seededRand(seed, pocketSeed * 31 + k + 14) * SPECTATOR_SHIRT_COLORS.length)
           ];
         tmpColor.setHex(shirt);
+        const overrideY = onRetainingWall ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined;
+        const minClearSpec = onRetainingWall ? 3.95 : MIN_CLEAR_TARMAC_M;
         if (
           addPropAt(
             'prop:spectator',
@@ -1697,8 +1741,9 @@ export class SceneryInstancer3D {
             sz,
             faceYaw,
             0.96 + seededRand(seed, pocketSeed * 31 + k + 18) * 0.12,
-            MIN_CLEAR_TARMAC_M,
-            tmpColor
+            minClearSpec,
+            tmpColor,
+            overrideY
           )
         ) {
           spectatorCount++;

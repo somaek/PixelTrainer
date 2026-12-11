@@ -787,5 +787,86 @@ test('PelotonRenderer3D anchors upper-arm shoulder sockets strictly inside the t
   renderer.dispose();
 });
 
+test('PelotonRenderer3D keeps player seated at 85 rpm on steep climbs (no standing/seated flicker) and stands only below 75 rpm', () => {
+  const steepClimbCourse: CourseRoute = {
+    id: 'steep-climb-85rpm',
+    name: 'Steep Climb Test',
+    totalDistance: 2000,
+    elevationGain: 180,
+    points: [
+      { dist: 0, ele: 0 },
+      { dist: 1000, ele: 90 },
+      { dist: 2000, ele: 180 },
+    ],
+    sectors: [],
+    banners: [],
+  } as unknown as CourseRoute;
+
+  const renderer = new PelotonRenderer3D(4);
+  const spline = new CourseSpline3D(steepClimbCourse);
+
+  const rider: RiderState = {
+    id: 'player-climber',
+    name: 'Player Climber',
+    teamId: 't1',
+    teamName: 'Team 1',
+    teamColor: '#2563eb',
+    isPlayer: true,
+    heightCm: 178,
+    weightKg: 67,
+    distance: 500,
+    speed: 4.5,
+    power: 320,
+    criticalPower: 350,
+    cadence: 85,
+    pedalAngle: 0.4,
+    laneOffset: 0,
+    currentGradient: 0.09,
+    posture: 'standing',
+  } as unknown as RiderState;
+
+  const stateMap = (renderer as unknown as { riderStateMap: Map<string, { activePoseState: string; standingClimbActive: boolean }> }).riderStateMap;
+
+  // 1. Holding ~85 rpm on a 9% climb (even with rider.posture === 'standing') must stay seated for 10 full seconds
+  let standingFramesAt85 = 0;
+  for (let step = 0; step < 300; step++) {
+    rider.cadence = 85 + Math.sin(step * 0.2) * 1.5;
+    rider.distance = 500 + step * 0.15;
+    renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, steepClimbCourse);
+    const st = stateMap.get(rider.id);
+    if (st?.standingClimbActive || st?.activePoseState === 'standingClimb') {
+      standingFramesAt85++;
+    }
+  }
+  assert.equal(standingFramesAt85, 0, 'Player holding ~85 rpm on a 9% climb must stay seated without flickering into standingClimb');
+
+  // 2. Dropping cadence to 68 rpm on the 9% climb should smoothly stand out of the saddle
+  rider.cadence = 68;
+  for (let step = 0; step < 90; step++) {
+    rider.distance += 0.12;
+    renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, steepClimbCourse);
+  }
+  assert.equal(stateMap.get(rider.id)?.activePoseState, 'standingClimb', 'Low-cadence (<75 rpm) steep climbing should enter standingClimb');
+
+  // 3. Raising cadence into hysteresis band (77 rpm) keeps standingClimb stable
+  rider.cadence = 77;
+  for (let step = 0; step < 60; step++) {
+    rider.distance += 0.12;
+    renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, steepClimbCourse);
+  }
+  assert.equal(stateMap.get(rider.id)?.activePoseState, 'standingClimb', 'Cadence in 75-79 rpm hysteresis band should remain standing without chatter');
+
+  // 4. Spinning back up to 85 rpm sits cleanly back down and stays seated
+  rider.cadence = 85;
+  for (let step = 0; step < 90; step++) {
+    rider.distance += 0.15;
+    renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, steepClimbCourse);
+  }
+  assert.notEqual(stateMap.get(rider.id)?.activePoseState, 'standingClimb', 'Spinning back up to 85 rpm should return cleanly to seated');
+  assert.equal(stateMap.get(rider.id)?.standingClimbActive, false);
+
+  renderer.dispose();
+});
+
 
 

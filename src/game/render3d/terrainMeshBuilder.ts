@@ -9,9 +9,11 @@ import { normalizeSceneryPresetId } from '../scenerySelector.ts';
 import {
   CourseSpline3D,
   createRoadFrame3D,
+  createSwitchbackSideSample3D,
   type NearestRoadQueryResult,
 } from './courseSpline3d.ts';
 import {
+  RETAINING_WALL_CLIPPED_VERGE_REACH_M,
   ROAD_HALF_WIDTH_METERS,
   ROAD_SURFACE_ELEV_M,
   sampleRoadVergeApronY,
@@ -118,7 +120,7 @@ const FAR_DEPRESS_DEPTH_M = -120.0;
 
 const FAR_CHUNK_GRID_DIM = 25; // 25x25 vertices over 6000m x 6000m -> 250m vertex step
 const FAR_CHUNK_STEP_M = FAR_CHUNK_SIZE_M / (FAR_CHUNK_GRID_DIM - 1);
-const FAR_CHUNK_CULL_RADIUS_M = 58000;
+const FAR_CHUNK_CULL_RADIUS_M = 116000;
 const FAR_CHUNK_CULL_RADIUS_SQ = FAR_CHUNK_CULL_RADIUS_M * FAR_CHUNK_CULL_RADIUS_M;
 
 export const TIER3_VERTICAL_EXAGGERATION = 1.25;
@@ -128,11 +130,11 @@ const TIER3_RIM_TAPER_M = 8000;
 const TIER3_RIM_DROP_M = 420.0;
 const SYNTHETIC_ULTRA_FAR_PAD_M = 85000;
 
-const NEAR_CHUNK_CULL_RADIUS_M = 4500;
+const NEAR_CHUNK_CULL_RADIUS_M = 9000;
 const NEAR_CHUNK_CULL_RADIUS_SQ = NEAR_CHUNK_CULL_RADIUS_M * NEAR_CHUNK_CULL_RADIUS_M;
-const NEAR_CHUNK_CULL_BEHIND_M = 2500;
-const NEAR_CHUNK_CULL_AHEAD_M = 4500;
-const NEAR_CHUNK_CULL_LATERAL_M = 3400;
+const NEAR_CHUNK_CULL_BEHIND_M = 5000;
+const NEAR_CHUNK_CULL_AHEAD_M = 9000;
+const NEAR_CHUNK_CULL_LATERAL_M = 6800;
 const NEAR_CHUNK_HALF_DIAG_M = Math.ceil(NEAR_CHUNK_SIZE_M * 0.72);
 
 const SAT_TINT_BLEND = 0.16;
@@ -146,13 +148,13 @@ const NEAR_SAT_TEX_SIZE = 512;
 const NEAR_SAT_DISTANT_TEX_SIZE = 256;
 const NEAR_SAT_HIGH_RES_RADIUS_M = 1200;
 const NEAR_SAT_HIGH_RES_RADIUS_SQ = NEAR_SAT_HIGH_RES_RADIUS_M * NEAR_SAT_HIGH_RES_RADIUS_M;
-const NEAR_SAT_IMMEDIATE_RADIUS_M = 1800;
+const NEAR_SAT_IMMEDIATE_RADIUS_M = 2000;
 const NEAR_SAT_IMMEDIATE_RADIUS_SQ = NEAR_SAT_IMMEDIATE_RADIUS_M * NEAR_SAT_IMMEDIATE_RADIUS_M;
-const NEAR_SAT_STREAM_RADIUS_M = 4800;
+const NEAR_SAT_STREAM_RADIUS_M = 9200;
 const NEAR_SAT_STREAM_RADIUS_SQ = NEAR_SAT_STREAM_RADIUS_M * NEAR_SAT_STREAM_RADIUS_M;
-const NEAR_SAT_PREVIEW_RADIUS_M = 6000;
+const NEAR_SAT_PREVIEW_RADIUS_M = 10500;
 const NEAR_SAT_PREVIEW_RADIUS_SQ = NEAR_SAT_PREVIEW_RADIUS_M * NEAR_SAT_PREVIEW_RADIUS_M;
-const NEAR_SAT_LRU_CAPACITY = 96;
+const NEAR_SAT_LRU_CAPACITY = 160;
 const NEAR_SAT_BATCH_SIZE = 1;
 
 const FAR_SAT_LOCAL_ZOOM = 13;
@@ -160,11 +162,11 @@ const FAR_SAT_ZOOM = 12;
 const FAR_SAT_FALLBACK_ZOOM = 11;
 const FAR_SAT_LOCAL_TEX_SIZE = 512;
 const FAR_SAT_DISTANT_TEX_SIZE = 256;
-const FAR_SAT_LOCAL_RADIUS_M = 18000;
+const FAR_SAT_LOCAL_RADIUS_M = 30000;
 const FAR_SAT_LOCAL_RADIUS_SQ = FAR_SAT_LOCAL_RADIUS_M * FAR_SAT_LOCAL_RADIUS_M;
-const FAR_SAT_STREAM_RADIUS_M = 42000;
+const FAR_SAT_STREAM_RADIUS_M = 84000;
 const FAR_SAT_STREAM_RADIUS_SQ = FAR_SAT_STREAM_RADIUS_M * FAR_SAT_STREAM_RADIUS_M;
-const FAR_SAT_LRU_CAPACITY = 88;
+const FAR_SAT_LRU_CAPACITY = 128;
 const FAR_SAT_BATCH_SIZE = 1;
 
 // Strict frame pacing: bake/upload at most 1 chunk every 4 rendered frames so 150km stages never hitch
@@ -332,27 +334,29 @@ function buildRockBankDetailTexture(): THREE.DataTexture {
 
 export type TerrainColorMode3D = 'blended' | 'satellite' | 'vertex';
 
-export const BLENDED_ROAD_VERTEX_INNER_M = 500.0;
-export const BLENDED_ROAD_SATELLITE_OUTER_M = 1000.0;
+export const BLENDED_CAMERA_VERTEX_INNER_M = 500.0;
+export const BLENDED_CAMERA_SATELLITE_OUTER_M = 1000.0;
+export const BLENDED_ROAD_VERTEX_INNER_M = BLENDED_CAMERA_VERTEX_INNER_M;
+export const BLENDED_ROAD_SATELLITE_OUTER_M = BLENDED_CAMERA_SATELLITE_OUTER_M;
 
 /**
- * Computes the satellite texture blend weight in [0..1] at a given perpendicular
- * distance (`distToRoadM`) from the road centerline for the active `TerrainColorMode3D`:
+ * Computes the satellite texture blend weight in [0..1] at a given distance
+ * (`distFromCameraM`) from the active camera for the active `TerrainColorMode3D`:
  * - `'vertex'`: always `0` (100% biome vertex color)
  * - `'satellite'`: always `1` (100% satellite imagery)
  * - `'blended'` (default): `0` inside `<= 500m`, smooth Hermite blend across `500m..1000m`, `1` at `>= 1000m`.
  */
 export function computeBlendedSatelliteWeight(
-  distToRoadM: number,
+  distFromCameraM: number,
   mode: TerrainColorMode3D
 ): number {
   if (mode === 'vertex') return 0;
   if (mode === 'satellite') return 1;
-  if (!Number.isFinite(distToRoadM) || distToRoadM >= BLENDED_ROAD_SATELLITE_OUTER_M) return 1;
-  if (distToRoadM <= BLENDED_ROAD_VERTEX_INNER_M) return 0;
+  if (!Number.isFinite(distFromCameraM) || distFromCameraM >= BLENDED_CAMERA_SATELLITE_OUTER_M) return 1;
+  if (distFromCameraM <= BLENDED_CAMERA_VERTEX_INNER_M) return 0;
   return smoothstep01(
-    (distToRoadM - BLENDED_ROAD_VERTEX_INNER_M) /
-      (BLENDED_ROAD_SATELLITE_OUTER_M - BLENDED_ROAD_VERTEX_INNER_M)
+    (distFromCameraM - BLENDED_CAMERA_VERTEX_INNER_M) /
+      (BLENDED_CAMERA_SATELLITE_OUTER_M - BLENDED_CAMERA_VERTEX_INNER_M)
   );
 }
 
@@ -1024,6 +1028,8 @@ interface NearChunkRuntime {
   maxRoadDistM: number;
   /** Final carved scene Y heights (NEAR_GRID_DIM * NEAR_GRID_DIM) for O(1) queries */
   heightsY: Float32Array;
+  /** Uncarved datum-aligned DEM scene Y heights before road-bed carving (for true cliff detection) */
+  rawHeightsY: Float32Array;
   /** Surface slope in degrees (NEAR_GRID_DIM * NEAR_GRID_DIM) for cliff rock blending */
   slopesDeg: Float32Array;
   /** Cover IDs (NEAR_GRID_DIM * NEAR_GRID_DIM) for O(1) queries */
@@ -1092,9 +1098,13 @@ function buildGridIndices(cols: number, rows: number): Uint32Array {
   return indices;
 }
 
+const visualGroundFrameScratch = createRoadFrame3D();
+const visualGroundSbScratch = createSwitchbackSideSample3D();
+
 /**
  * Unified visible ground-height query combining road tarmac (`<=3.75m`), attached road verge apron
- * (`3.75m..16m`), and carved terrain height beyond `16m` so clutter and scenery sit flush everywhere.
+ * (`3.75m..16m`, respecting dynamic switchback clipping), and carved terrain height beyond the apron
+ * so clutter and scenery sit flush everywhere without floating on clipped switchback shelves.
  */
 export function sampleVisualGroundHeight(
   x: number,
@@ -1115,7 +1125,38 @@ export function sampleVisualGroundHeight(
     if (hit.distToCenterM <= ROAD_HALF_WIDTH_METERS) {
       return Math.max(terrainY, hit.roadY + ROAD_SURFACE_ELEV_M);
     }
-    return Math.max(terrainY, sampleRoadVergeApronY(hit.distToCenterM, hit.roadY));
+    if (spline) {
+      spline.sampleRoadFrame(hit.distAlongCourseM, 0, visualGroundFrameScratch);
+      const lat =
+        (x - visualGroundFrameScratch.position.x) * visualGroundFrameScratch.right.x +
+        (z - visualGroundFrameScratch.position.z) * visualGroundFrameScratch.right.z;
+      const side: -1 | 1 = lat < 0 ? -1 : 1;
+      spline.sampleSwitchbackSideAtDistance(hit.distAlongCourseM, side, visualGroundSbScratch);
+      if (visualGroundSbScratch.hasRetainingWall) {
+        if (hit.distToCenterM > ROAD_HALF_WIDTH_METERS + RETAINING_WALL_CLIPPED_VERGE_REACH_M) {
+          return terrainY;
+        }
+      } else if (visualGroundSbScratch.clearanceM < 38.0) {
+        const clippedOuter =
+          ROAD_HALF_WIDTH_METERS + Math.max(0.0, visualGroundSbScratch.clearanceM - 1.2);
+        if (hit.distToCenterM > clippedOuter) {
+          return terrainY;
+        }
+      }
+    }
+    const nominalVergeY = sampleRoadVergeApronY(hit.distToCenterM, hit.roadY);
+    // Beyond the gravel shoulder (>5.1m), non-wall embankments drape smoothly down onto genuine
+    // downhill hillsides (checked against uncarved DEM so flat roads stay flush over the carved road trench)
+    if (hit.distToCenterM > 5.1) {
+      const uncarvedY = terrain.sampleUncarvedTerrainHeight(x, z);
+      if (Number.isFinite(uncarvedY) && uncarvedY < nominalVergeY - 0.35) {
+        const drapeT = clamp((hit.distToCenterM - 5.1) / (VERGE_OUTER_HALF_WIDTH_METERS - 5.1), 0, 1);
+        const targetSlopeY = Math.min(uncarvedY, terrainY);
+        const drapedY = nominalVergeY + (targetSlopeY - nominalVergeY) * drapeT;
+        return Math.max(terrainY, drapedY);
+      }
+    }
+    return Math.max(terrainY, nominalVergeY);
   }
   return terrainY;
 }
@@ -1177,8 +1218,13 @@ export class Terrain3D {
   private rockBankDetailTex: THREE.DataTexture;
   private readonly detailCamPosUniform = { value: new THREE.Vector3() };
 
-  // Pre-allocated scratch buffers for zero-GC nearest-road & satellite RGB queries
+  // Pre-allocated scratch buffers for zero-GC nearest-road, lowest-leg & satellite RGB queries
   private readonly scratchRoadHit: NearestRoadQueryResult = {
+    distToCenterM: 0,
+    roadY: 0,
+    distAlongCourseM: 0,
+  };
+  private readonly scratchLowRoadHit: NearestRoadQueryResult = {
     distToCenterM: 0,
     roadY: 0,
     distAlongCourseM: 0,
@@ -1508,9 +1554,7 @@ export class Terrain3D {
       if (visible && distSq <= NEAR_SAT_STREAM_RADIUS_SQ) {
         chunk.lastUsedTick = this.visTick;
         const needsSatInMode =
-          this.terrainColorMode === 'satellite' ||
-          (this.terrainColorMode === 'blended' &&
-            chunk.maxRoadDistM > BLENDED_ROAD_VERTEX_INNER_M);
+          this.terrainColorMode === 'satellite' || this.terrainColorMode === 'blended';
         if (
           !hasPendingSat &&
           needsSatInMode &&
@@ -1604,6 +1648,37 @@ export class Terrain3D {
     }
 
     return 0;
+  }
+
+  /**
+   * O(1) uncarved mountain DEM elevation query (in 3D scene Y meters) prior to road-bed carving.
+   * Used by cliffside retaining-wall detection so the artificial -3.6m road trench never triggers
+   * false walls on flat roads while genuine steep mountain cuts are detected accurately.
+   */
+  public sampleUncarvedTerrainHeight(x: number, z: number): number {
+    const cx = Math.floor(x / NEAR_CHUNK_SIZE_M);
+    const cz = Math.floor(z / NEAR_CHUNK_SIZE_M);
+    const chunk = this.nearChunkMap.get(packChunkKey(cx, cz));
+    if (chunk) {
+      const lx = clamp((x - chunk.originX) / NEAR_VERTEX_STEP_M, 0, NEAR_GRID_DIM - 1.0001);
+      const lz = clamp((z - chunk.originZ) / NEAR_VERTEX_STEP_M, 0, NEAR_GRID_DIM - 1.0001);
+      const c0 = Math.floor(lx);
+      const r0 = Math.floor(lz);
+      const c1 = Math.min(NEAR_GRID_DIM - 1, c0 + 1);
+      const r1 = Math.min(NEAR_GRID_DIM - 1, r0 + 1);
+      const fx = lx - c0;
+      const fz = lz - r0;
+      const h = chunk.rawHeightsY;
+      const h00 = h[r0 * NEAR_GRID_DIM + c0];
+      const h10 = h[r0 * NEAR_GRID_DIM + c1];
+      const h01 = h[r1 * NEAR_GRID_DIM + c0];
+      const h11 = h[r1 * NEAR_GRID_DIM + c1];
+      const top = h00 + (h10 - h00) * fx;
+      const bot = h01 + (h11 - h01) * fx;
+      return top + (bot - top) * fz;
+    }
+
+    return this.sampleTerrainHeight(x, z);
   }
 
   /**
@@ -1751,38 +1826,30 @@ export class Terrain3D {
 
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTerrainColorMode = colorModeUni;
+      shader.uniforms.uDetailCamPos = camPosUni;
       if (isNearTier1) {
         shader.uniforms.uGroundDetailTex = { value: groundTex };
         shader.uniforms.uRockBankDetailTex = { value: rockTex };
-        shader.uniforms.uDetailCamPos = camPosUni;
       }
 
-      const nearVertHeader = isNearTier1
-        ? `varying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n`
-        : '';
+      const nearVertHeader = isNearTier1 ? `varying vec3 vTerrainWorldNormal;\n` : '';
       shader.vertexShader =
-        `attribute float aRoadDist;\nvarying float vRoadDist;\n${nearVertHeader}` +
+        `varying vec3 vTerrainWorldPos;\n${nearVertHeader}` +
         shader.vertexShader.replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-          vRoadDist = aRoadDist;`
-        );
-
-      if (isNearTier1) {
-        shader.vertexShader = shader.vertexShader.replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>
-          vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-          vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`
+          vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;${
+            isNearTier1
+              ? '\n          vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);'
+              : ''
+          }`
         );
-      }
 
       const nearFragHeader = isNearTier1
-        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nuniform vec3 uDetailCamPos;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n`
+        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nvarying vec3 vTerrainWorldNormal;\n`
         : '';
       const nearMicroDetailBlock = isNearTier1
         ? `
-          float camDist = distance(vTerrainWorldPos, uDetailCamPos);
           float nearDetailFade = 1.0 - smoothstep(75.0, 230.0, camDist);
           if (nearDetailFade > 0.001) {
             float steepness = clamp(1.0 - abs(normalize(vTerrainWorldNormal).y), 0.0, 1.0);
@@ -1800,7 +1867,7 @@ export class Terrain3D {
         : '';
 
       shader.fragmentShader =
-        `uniform float uTerrainColorMode;\nvarying float vRoadDist;\n${nearFragHeader}` +
+        `uniform float uTerrainColorMode;\nuniform vec3 uDetailCamPos;\nvarying vec3 vTerrainWorldPos;\n${nearFragHeader}` +
         shader.fragmentShader
           .replace(
             '#include <map_fragment>',
@@ -1822,10 +1889,11 @@ export class Terrain3D {
               terrainVertColor = vColor.rgb;
               diffuseColor.a *= vColor.a;
             #endif
+            float camDist = distance(vTerrainWorldPos, uDetailCamPos);
             if (hasTerrainSatMap) {
               float satBlendWeight = 1.0;
               if (uTerrainColorMode < 0.5) {
-                satBlendWeight = smoothstep(${BLENDED_ROAD_VERTEX_INNER_M.toFixed(1)}, ${BLENDED_ROAD_SATELLITE_OUTER_M.toFixed(1)}, vRoadDist);
+                satBlendWeight = smoothstep(${BLENDED_CAMERA_VERTEX_INNER_M.toFixed(1)}, ${BLENDED_CAMERA_SATELLITE_OUTER_M.toFixed(1)}, camDist);
               } else if (uTerrainColorMode > 1.5) {
                 satBlendWeight = 0.0;
               }
@@ -1838,7 +1906,7 @@ export class Terrain3D {
     };
 
     mat.customProgramCacheKey = () =>
-      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v3-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
+      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v4-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
 
     return mat;
   }
@@ -1930,12 +1998,6 @@ export class Terrain3D {
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
       if (chunk.satState !== 'idle' && chunk.satState !== 'overview') continue;
-      if (
-        this.terrainColorMode === 'blended' &&
-        chunk.maxRoadDistM <= BLENDED_ROAD_VERTEX_INNER_M
-      ) {
-        continue;
-      }
       const dx = chunk.centerX - camX;
       const dz = chunk.centerZ - camZ;
       if (dx * dx + dz * dz <= NEAR_SAT_STREAM_RADIUS_SQ) return true;
@@ -2121,12 +2183,6 @@ export class Terrain3D {
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
       if (chunk.satState !== 'idle' && chunk.satState !== 'overview') continue;
-      if (
-        this.terrainColorMode === 'blended' &&
-        chunk.maxRoadDistM <= BLENDED_ROAD_VERTEX_INNER_M
-      ) {
-        continue;
-      }
       const dx = chunk.centerX - camX;
       const dz = chunk.centerZ - camZ;
       const distSq = dx * dx + dz * dz;
@@ -3167,6 +3223,7 @@ export class Terrain3D {
       const positions = new Float32Array(vertCount * 3);
       const colors = new Float32Array(vertCount * 3);
       const heightsY = new Float32Array(vertCount);
+      const rawHeightsY = new Float32Array(vertCount);
       const slopesDeg = new Float32Array(vertCount);
       const covers = new Uint8Array(vertCount);
       const roadDists = new Float32Array(vertCount);
@@ -3186,6 +3243,7 @@ export class Terrain3D {
           const demSceneY = sample.elevationsM[idx] + biasToSceneY;
 
           let finalY = demSceneY;
+          let rawSceneY = demSceneY;
           const roadHit = spline.queryNearestRoad(vx, vz, this.scratchRoadHit);
           if (roadHit) {
             const d = roadHit.distToCenterM;
@@ -3204,6 +3262,7 @@ export class Terrain3D {
                       (d - ROAD_CARVE_INNER_M) / (ROAD_CORRIDOR_DATUM_OUTER_M - ROAD_CARVE_INNER_M)
                     );
             const alignedDemY = demSceneY + datumDelta * datumWeight;
+            rawSceneY = alignedDemY;
             const roadBedY = roadHit.roadY + ROAD_BED_OFFSET_M;
 
             if (d <= ROAD_CARVE_INNER_M) {
@@ -3233,6 +3292,26 @@ export class Terrain3D {
                 finalY = alignedDemY;
               }
             }
+
+            // Multi-leg stacked switchback safety: if a genuinely distinct lower road leg (>45m away along
+            // the course) sits within 21m horizontally, clamp to that lower leg's road-bed elevation so
+            // 20m Tier 1 triangles NEVER poke up through lower switchback asphalt—without ever self-carving
+            // deep pits along normal steep climbs or around the outside of hairpins.
+            const lowestCarveHit = spline.queryLowestCarveRoad(
+              vx,
+              vz,
+              21.0,
+              this.scratchLowRoadHit
+            );
+            if (
+              lowestCarveHit &&
+              Math.abs(lowestCarveHit.distAlongCourseM - roadHit.distAlongCourseM) > 45.0
+            ) {
+              const lowestBedY = lowestCarveHit.roadY + ROAD_BED_OFFSET_M;
+              if (finalY > lowestBedY) {
+                finalY = lowestBedY;
+              }
+            }
           } else {
             const corr = spline.queryCorridorDistance(vx, vz, 3);
             const d = corr ? corr.distToRoadM : 2000;
@@ -3241,6 +3320,7 @@ export class Terrain3D {
           }
 
           heightsY[idx] = finalY;
+          rawHeightsY[idx] = rawSceneY;
           const pIdx = idx * 3;
           positions[pIdx] = vx;
           positions[pIdx + 1] = finalY;
@@ -3250,7 +3330,8 @@ export class Terrain3D {
 
       // Pass 1b: Post-Build Triangle Safety Pass
       // - Omit any triangle completely inside +-13m (hidden under tarmac & verge apron)
-      // - Guard triangle centroids within 10m of road center so diagonal edges never bridge tarmac
+      // - Guard triangle centroids within ROAD_CENTROID_GUARD_RADIUS_M against the LOWEST nearby road leg
+      //   so diagonal edges never poke up through lower stacked switchback asphalt
       let keptCount = 0;
       for (let t = 0; t < sharedIndices.length; t += 3) {
         const v0 = sharedIndices[t];
@@ -3273,7 +3354,19 @@ export class Terrain3D {
           const cx = (positions[v0 * 3] + positions[v1 * 3] + positions[v2 * 3]) / 3;
           const cz = (positions[v0 * 3 + 2] + positions[v1 * 3 + 2] + positions[v2 * 3 + 2]) / 3;
           const cy = (heightsY[v0] + heightsY[v1] + heightsY[v2]) / 3;
-          const cHit = spline.queryNearestRoad(cx, cz, this.scratchRoadHit);
+          const nearestHit = spline.queryNearestRoad(cx, cz, this.scratchRoadHit);
+          const lowHit = spline.queryLowestCarveRoad(
+            cx,
+            cz,
+            ROAD_CENTROID_GUARD_RADIUS_M,
+            this.scratchLowRoadHit
+          );
+          const cHit =
+            lowHit &&
+            nearestHit &&
+            Math.abs(lowHit.distAlongCourseM - nearestHit.distAlongCourseM) > 45.0
+              ? lowHit
+              : nearestHit ?? lowHit;
           if (
             cHit &&
             cHit.distToCenterM < ROAD_CENTROID_GUARD_RADIUS_M &&
@@ -3415,6 +3508,7 @@ export class Terrain3D {
         hasRoadNearby,
         maxRoadDistM,
         heightsY,
+        rawHeightsY,
         slopesDeg,
         covers,
         rgb: sample.rgb ?? null,

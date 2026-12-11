@@ -10,6 +10,7 @@ import type { CourseRoute, RouteTheme, SceneryBiomeId, SceneryPresetId } from '.
 import {
   CourseSpline3D,
   createRoadFrame3D,
+  createSwitchbackSideSample3D,
   type NearestRoadQueryResult,
 } from './courseSpline3d.ts';
 import {
@@ -21,7 +22,7 @@ import {
   type RouteClimateProfile,
 } from '../routeClimate.ts';
 import type { OsmSceneryDataset3D } from './osmLandcover3d.ts';
-import type { Render3DStylePreset } from './roadMeshBuilder.ts';
+import { isSteepCliffDrop, type Render3DStylePreset } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
   type SatelliteCoverSample,
@@ -856,6 +857,7 @@ export class RoadsideClutter3D {
   private readonly sliceTreeAnchorsSalt = new Int32Array(32);
   private readonly sliceTreeAnchorsScale = new Float32Array(32);
   private readonly tmpFrame = createRoadFrame3D();
+  private readonly tmpSwitchback = createSwitchbackSideSample3D();
   private readonly tmpRoadHit: NearestRoadQueryResult = {
     distToCenterM: 0,
     roadY: 0,
@@ -1929,7 +1931,8 @@ export class RoadsideClutter3D {
     // 1. Road Furniture & Edge Rhythm (Far Window: Guardrails, Mileposts/Snow Poles, Sparse Fences, Poles)
     // -------------------------------------------------------------------------
     if (buildFar && !inChute) {
-      // Metal guardrails strictly on bridges and steep downhill drop-offs (downhill slope > 18°)
+      // Metal guardrails strictly on bridges and steep downhill drop-offs (downhill slope > 18°),
+      // NEVER on top of a stone retaining-wall parapet (the parapet itself is the barrier!)
       const railBays = 3;
       const bayStepM = SLICE_LEN_M / railBays;
       for (const side of [-1, 1] as const) {
@@ -1938,12 +1941,29 @@ export class RoadsideClutter3D {
         for (let b = 0; b < railBays; b++) {
           const distM = sliceStartM + (b + 0.5) * bayStepM;
           const bayOnBridge = this.isOnBridgeSpan(distM);
+          if (!bayOnBridge && spline.hasSwitchbackDropZoneAtDistance(distM, side, 22.0)) continue;
           spline.sampleRoadFrame(distM, side * 4.45, this.tmpFrame);
           const rx = this.tmpFrame.position.x;
           const rz = this.tmpFrame.position.z;
           if (spline.isNearCrossingOrTurnaroundBulb(rx, rz, 14.0)) continue;
           const hit = spline.queryNearestRoad(rx, rz, this.tmpRoadHit);
           if (hit && hit.distToCenterM < MIN_CLEAR_FURNITURE_M) continue;
+          if (!bayOnBridge && spline.isPointInSwitchbackDropZone(rx, rz, hit, 22.0)) continue;
+          // Skip metal guardrails wherever the stone cliffside retaining-wall parapet activates
+          // (checked against uncarved DEM so the carved road trench never triggers false positives)
+          if (!bayOnBridge) {
+            const uNear = terrain.sampleUncarvedTerrainHeight(
+              rx + this.tmpFrame.right.x * (side * 0.55),
+              rz + this.tmpFrame.right.z * (side * 0.55)
+            );
+            const uFar = terrain.sampleUncarvedTerrainHeight(
+              rx + this.tmpFrame.right.x * (side * 9.55),
+              rz + this.tmpFrame.right.z * (side * 9.55)
+            );
+            if (isSteepCliffDrop(this.tmpFrame.position.y, uNear, uFar)) {
+              continue;
+            }
+          }
           const gy = bayOnBridge
             ? this.tmpFrame.position.y - 0.04
             : terrain.sampleVisualGroundHeight(rx, rz, hit);
@@ -1963,23 +1983,28 @@ export class RoadsideClutter3D {
           ? Math.floor((sliceStartM + SLICE_LEN_M) / 1000) * 1000
           : sliceMidM;
         const kmOnBridge = this.isOnBridgeSpan(markerDistM);
-        spline.sampleRoadFrame(markerDistM, 4.75, this.tmpFrame);
-        const kx = this.tmpFrame.position.x;
-        const kz = this.tmpFrame.position.z;
-        if (!spline.isNearCrossingOrTurnaroundBulb(kx, kz, 14.0)) {
-          const hit = spline.queryNearestRoad(kx, kz, this.tmpRoadHit);
-          if (!hit || hit.distToCenterM >= MIN_CLEAR_FURNITURE_M) {
-            const gy = kmOnBridge
-              ? this.tmpFrame.position.y - 0.04
-              : terrain.sampleVisualGroundHeight(kx, kz, hit);
-            if (Number.isFinite(gy) && (kmOnBridge || !this.isSuppressedWater(kx, kz, gy))) {
-              if (kmCrossed) {
-                this.composeGradeAlignedMat(kx, gy, kz, 2.2, 1.25, 2.2, 1);
-                this.pushSliceInstance(LAYER_POST, slot, this.tmpMat, 0xfef08a);
-              } else {
-                // Realistic green highway milepost sign
-                this.composeGradeAlignedMat(kx, gy, kz, 1.35, 1.35, 1.35, 1);
-                this.pushSliceInstance(LAYER_POST, slot, this.tmpMat, 0x228b4e);
+        if (kmOnBridge || !spline.hasSwitchbackDropZoneAtDistance(markerDistM, 1, 28.0)) {
+          spline.sampleRoadFrame(markerDistM, 4.75, this.tmpFrame);
+          const kx = this.tmpFrame.position.x;
+          const kz = this.tmpFrame.position.z;
+          if (!spline.isNearCrossingOrTurnaroundBulb(kx, kz, 14.0)) {
+            const hit = spline.queryNearestRoad(kx, kz, this.tmpRoadHit);
+            if (
+              (!hit || hit.distToCenterM >= MIN_CLEAR_FURNITURE_M) &&
+              (kmOnBridge || !spline.isPointInSwitchbackDropZone(kx, kz, hit, 28.0))
+            ) {
+              const gy = kmOnBridge
+                ? this.tmpFrame.position.y - 0.04
+                : terrain.sampleVisualGroundHeight(kx, kz, hit);
+              if (Number.isFinite(gy) && (kmOnBridge || !this.isSuppressedWater(kx, kz, gy))) {
+                if (kmCrossed) {
+                  this.composeGradeAlignedMat(kx, gy, kz, 2.2, 1.25, 2.2, 1);
+                  this.pushSliceInstance(LAYER_POST, slot, this.tmpMat, 0xfef08a);
+                } else {
+                  // Realistic green highway milepost sign
+                  this.composeGradeAlignedMat(kx, gy, kz, 1.35, 1.35, 1.35, 1);
+                  this.pushSliceInstance(LAYER_POST, slot, this.tmpMat, 0x228b4e);
+                }
               }
             }
           }
@@ -1997,12 +2022,14 @@ export class RoadsideClutter3D {
           const isDrop = side < 0 ? leftIsDropOff : rightIsDropOff;
           if (isDrop) continue;
           const pDist = sliceStartM + (side > 0 ? 6.0 : 14.0);
+          if (spline.hasSwitchbackDropZoneAtDistance(pDist, side, 28.0)) continue;
           spline.sampleRoadFrame(pDist, side * 4.65, this.tmpFrame);
           const px = this.tmpFrame.position.x;
           const pz = this.tmpFrame.position.z;
           if (spline.isNearCrossingOrTurnaroundBulb(px, pz, 14.0)) continue;
           const hit = spline.queryNearestRoad(px, pz, this.tmpRoadHit);
           if (hit && hit.distToCenterM < MIN_CLEAR_FURNITURE_M) continue;
+          if (spline.isPointInSwitchbackDropZone(px, pz, hit, 28.0)) continue;
           const gy = terrain.sampleVisualGroundHeight(px, pz, hit);
           if (!Number.isFinite(gy) || this.isSuppressedWater(px, pz, gy)) continue;
 
@@ -2036,12 +2063,14 @@ export class RoadsideClutter3D {
             // Broken gap on ~25% of sub-bays for natural weathered pastoral fencing
             if (sub === 1 && seededRand(seed, sliceSaltBase + 523) < 0.25) continue;
             const fDist = sliceStartM + (sub === 0 ? 5.0 : 15.0);
+            if (spline.hasSwitchbackDropZoneAtDistance(fDist, singleSide, 28.0)) continue;
             spline.sampleRoadFrame(fDist, fLat, this.tmpFrame);
             const fx = this.tmpFrame.position.x;
             const fz = this.tmpFrame.position.z;
             if (this.isBuildingBlocked(fx, fz) || spline.isNearCrossingOrTurnaroundBulb(fx, fz, 14.0)) continue;
             const hit = spline.queryNearestRoad(fx, fz, this.tmpRoadHit);
             if (hit && hit.distToCenterM < MIN_CLEAR_BUSH_ROCK_M) continue;
+            if (spline.isPointInSwitchbackDropZone(fx, fz, hit, 28.0)) continue;
             const gy = terrain.sampleVisualGroundHeight(fx, fz, hit);
             if (!Number.isFinite(gy) || this.isSuppressedWater(fx, fz, gy)) continue;
             if (this.estimateSlopeDeg(fx, fz) > 10.5) continue;
@@ -2053,13 +2082,21 @@ export class RoadsideClutter3D {
       }
 
       // Utility pole every 60m outside towns & bridges
-      if (!inTown && !onBridgeMid && ((sliceIdx % 3) + 3) % 3 === 0) {
+      if (
+        !inTown &&
+        !onBridgeMid &&
+        ((sliceIdx % 3) + 3) % 3 === 0 &&
+        !spline.hasSwitchbackDropZoneAtDistance(sliceMidM, 1, 28.0)
+      ) {
         spline.sampleRoadFrame(sliceMidM, 7.6, this.tmpFrame);
         const ux = this.tmpFrame.position.x;
         const uz = this.tmpFrame.position.z;
         if (!this.isBuildingBlocked(ux, uz) && !spline.isNearCrossingOrTurnaroundBulb(ux, uz, 14.0)) {
           const hit = spline.queryNearestRoad(ux, uz, this.tmpRoadHit);
-          if (!hit || hit.distToCenterM >= MIN_CLEAR_BUSH_ROCK_M) {
+          if (
+            (!hit || hit.distToCenterM >= MIN_CLEAR_BUSH_ROCK_M) &&
+            !spline.isPointInSwitchbackDropZone(ux, uz, hit, 28.0)
+          ) {
             const gy = terrain.sampleVisualGroundHeight(ux, uz, hit);
             if (Number.isFinite(gy) && !this.isSuppressedWater(ux, uz, gy)) {
               const fwdYaw = Math.atan2(this.tmpFrame.tangent.x, this.tmpFrame.tangent.z);
@@ -2110,6 +2147,7 @@ export class RoadsideClutter3D {
         }
         const tLat = side * latAbs;
         if (this.isOnBridgeSpan(tDist) && Math.abs(tLat) < 16.0) continue;
+        if (latAbs <= 34.0 && spline.hasSwitchbackDropZoneAtDistance(tDist, side, 28.0)) continue;
 
         spline.sampleRoadFrame(tDist, tLat, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
@@ -2119,6 +2157,7 @@ export class RoadsideClutter3D {
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         if (hit && hit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+        if (spline.isPointInSwitchbackDropZone(wx, wz, hit, 28.0)) continue;
 
         const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
         if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
@@ -2185,6 +2224,7 @@ export class RoadsideClutter3D {
         const latAbs = ditchRibbon
           ? minLat + seededRand(seed, salt + 5) * (14.0 - 4.85)
           : 14.0 + seededRand(seed, salt + 5) * 14.0;
+        if (latAbs <= 28.0 && spline.hasSwitchbackDropZoneAtDistance(distM, side, 22.0)) continue;
 
         spline.sampleRoadFrame(distM, side * latAbs, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
@@ -2194,6 +2234,7 @@ export class RoadsideClutter3D {
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
         if (hit && hit.distToCenterM < requiredClear) continue;
+        if (spline.isPointInSwitchbackDropZone(wx, wz, hit, 22.0)) continue;
 
         const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
         if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
@@ -2227,6 +2268,7 @@ export class RoadsideClutter3D {
         const side = seededRand(seed, salt + 2) < 0.5 ? -1 : 1;
         const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : 4.95;
         const latAbs = minLat + seededRand(seed, salt + 3) * 16.0;
+        if (latAbs <= 28.0 && spline.hasSwitchbackDropZoneAtDistance(distM, side, 22.0)) continue;
 
         spline.sampleRoadFrame(distM, side * latAbs, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
@@ -2236,6 +2278,7 @@ export class RoadsideClutter3D {
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
         if (hit && hit.distToCenterM < requiredClear) continue;
+        if (spline.isPointInSwitchbackDropZone(wx, wz, hit, 22.0)) continue;
 
         const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
         if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
@@ -2281,6 +2324,7 @@ export class RoadsideClutter3D {
 
           const hit = spline.queryNearestRoad(bx, bz, this.tmpRoadHit);
           if (hit && hit.distToCenterM < MIN_CLEAR_BUSH_ROCK_M) continue;
+          if (spline.isPointInSwitchbackDropZone(bx, bz, hit, 28.0)) continue;
           const gy = terrain.sampleVisualGroundHeight(bx, bz, hit);
           if (!Number.isFinite(gy) || this.isSuppressedWater(bx, bz, gy)) continue;
 
@@ -2309,7 +2353,13 @@ export class RoadsideClutter3D {
           const salt = clSalt + 5 + k * 7;
           const bDist = clDist + (seededRand(seed, salt + 1) - 0.5) * 6.5;
           if (this.isOnBridgeSpan(bDist)) continue;
-          const bLat = clSide * clamp(clBaseLat + (seededRand(seed, salt + 2) - 0.5) * 5.2, 6.0, 42.0);
+          const bLatAbs = clamp(clBaseLat + (seededRand(seed, salt + 2) - 0.5) * 5.2, 6.0, 42.0);
+          spline.sampleSwitchbackSideAtDistance(bDist, clSide, this.tmpSwitchback);
+          // Tight switchback drop zones (<14m) and immediate retaining wall ledges (<7.8m) stay 100% clear
+          if (this.tmpSwitchback.clearanceM < 14.0 && bLatAbs <= 22.0) continue;
+          if (this.tmpSwitchback.hasRetainingWall && bLatAbs < 7.8) continue;
+
+          const bLat = clSide * bLatAbs;
           spline.sampleRoadFrame(bDist, bLat, this.tmpFrame);
           const wx = this.tmpFrame.position.x;
           const wz = this.tmpFrame.position.z;
@@ -2319,20 +2369,45 @@ export class RoadsideClutter3D {
           const requiredClear = inChute && this.isInBarrierChute(bDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
           if (hit && hit.distToCenterM < requiredClear) continue;
 
-          const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
+          // Inspect whether this shrub sits inside a between-leg switchback slope
+          let inWideSwitchbackSlope = false;
+          if (hit && hit.distToCenterM <= 26.0) {
+            spline.sampleRoadFrame(hit.distAlongCourseM, 0, this.tmpFrame);
+            const hitLat =
+              (wx - this.tmpFrame.position.x) * this.tmpFrame.right.x +
+              (wz - this.tmpFrame.position.z) * this.tmpFrame.right.z;
+            const hitSide: -1 | 1 = hitLat < 0 ? -1 : 1;
+            const hitSb = spline.sampleSwitchbackSideAtDistance(hit.distAlongCourseM, hitSide, this.tmpSwitchback);
+            if (hitSb.hasRetainingWall || hitSb.hasUpperRoad || hitSb.clearanceM < 36.0) {
+              // Suppress 100% inside tight drop chutes (<14m) or directly along retaining walls (<7.8m)
+              if (hitSb.clearanceM < 14.0 || (hitSb.hasRetainingWall && hit.distToCenterM < 7.8)) {
+                continue;
+              }
+              // Wider between-leg switchback hillside (14m..36m): sparse low alpine scrub only
+              inWideSwitchbackSlope = true;
+              if (seededRand(seed, salt + 19) > 0.30) continue;
+            }
+          }
+
+          // Ground wide switchback hillside scrub directly on carved terrain so it never floats on a clipped verge
+          const gy = inWideSwitchbackSlope
+            ? terrain.sampleTerrainHeight(wx, wz)
+            : terrain.sampleVisualGroundHeight(wx, wz, hit);
           if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
 
           const absElev = spline.baseElevationM + gy;
           if (absElev > this.treelineM + 520) continue;
 
           const useDesertScrub =
-            seededRand(seed, salt + 8) < desertScrubShare &&
+            (inWideSwitchbackSlope || seededRand(seed, salt + 8) < desertScrubShare) &&
             this.sliceWriteCursors[LAYER_DESERT_SCRUB] < DESERT_SCRUB_PER_SLICE;
           const targetLayer = useDesertScrub ? LAYER_DESERT_SCRUB : LAYER_BUSH;
 
-          const scaleH = useDesertScrub
-            ? 0.50 + seededRand(seed, salt + 3) * 0.72 // 0.45m..1.2m splayed desert scrub
-            : 0.70 + seededRand(seed, salt + 3) * 1.10;
+          const scaleH = inWideSwitchbackSlope
+            ? 0.44 + seededRand(seed, salt + 3) * 0.38 // low alpine scrub on switchback slopes
+            : useDesertScrub
+              ? 0.50 + seededRand(seed, salt + 3) * 0.72 // 0.45m..1.2m splayed desert scrub
+              : 0.70 + seededRand(seed, salt + 3) * 1.10;
           const scaleW = useDesertScrub
             ? scaleH * (1.15 + seededRand(seed, salt + 4) * 0.55)
             : scaleH * (0.90 + seededRand(seed, salt + 4) * 0.45);
@@ -2382,7 +2457,9 @@ export class RoadsideClutter3D {
         if (this.isOnBridgeSpan(rDist)) continue;
         const side = seededRand(seed, salt + 2) < 0.5 ? -1 : 1;
         const minLat = inChute ? MIN_CHUTE_CLEAR_M : 5.4;
-        const rLat = side * (minLat + seededRand(seed, salt + 3) * 34.0);
+        const rLatAbs = minLat + seededRand(seed, salt + 3) * 34.0;
+        if (rLatAbs <= 34.0 && spline.hasSwitchbackDropZoneAtDistance(rDist, side, 28.0)) continue;
+        const rLat = side * rLatAbs;
 
         spline.sampleRoadFrame(rDist, rLat, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
@@ -2392,6 +2469,7 @@ export class RoadsideClutter3D {
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = inChute && this.isInBarrierChute(rDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
         if (hit && hit.distToCenterM < requiredClear) continue;
+        if (spline.isPointInSwitchbackDropZone(wx, wz, hit, 28.0)) continue;
 
         const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
         if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
@@ -2435,7 +2513,9 @@ export class RoadsideClutter3D {
         if (this.isOnBridgeSpan(oDist)) continue;
         const side = seededRand(seed, salt + 2) < 0.5 ? -1 : 1;
         const minLat = inChute ? MIN_CHUTE_CLEAR_M + 0.5 : 5.6;
-        const oLat = side * (minLat + seededRand(seed, salt + 3) * 44.0);
+        const oLatAbs = minLat + seededRand(seed, salt + 3) * 44.0;
+        if (oLatAbs <= 34.0 && spline.hasSwitchbackDropZoneAtDistance(oDist, side, 28.0)) continue;
+        const oLat = side * oLatAbs;
 
         spline.sampleRoadFrame(oDist, oLat, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
@@ -2445,6 +2525,7 @@ export class RoadsideClutter3D {
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = inChute && this.isInBarrierChute(oDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
         if (hit && hit.distToCenterM < requiredClear) continue;
+        if (spline.isPointInSwitchbackDropZone(wx, wz, hit, 28.0)) continue;
 
         const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
         if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
@@ -2516,6 +2597,7 @@ export class RoadsideClutter3D {
 
           const cHit = spline.queryNearestRoad(cx, cz, this.tmpRoadHit);
           if (cHit && cHit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+          if (spline.isPointInSwitchbackDropZone(cx, cz, cHit, 28.0)) continue;
 
           const cGy = terrain.sampleVisualGroundHeight(cx, cz, cHit);
           if (!Number.isFinite(cGy) || this.isSuppressedWater(cx, cz, cGy)) continue;
@@ -2566,6 +2648,7 @@ export class RoadsideClutter3D {
 
         const mHit = spline.queryNearestRoad(mx, mz, this.tmpRoadHit);
         if (mHit && mHit.distToCenterM < 52.0) continue;
+        if (spline.isPointInSwitchbackDropZone(mx, mz, mHit, 28.0)) continue;
 
         const mGy = terrain.sampleVisualGroundHeight(mx, mz, mHit);
         if (!Number.isFinite(mGy) || this.isSuppressedWater(mx, mz, mGy)) continue;

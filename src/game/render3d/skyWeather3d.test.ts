@@ -17,6 +17,7 @@ import {
 import {
   attachAtmosphericHazeToMaterial,
   createAtmosphericHazeUniforms,
+  FOG_ONSET_DIST_M,
   SkySystem3D,
 } from './skySystem3d.ts';
 
@@ -230,12 +231,18 @@ test('Sky cloud coverage and daytime scene lighting stay aligned across weather 
   sky.dispose();
 });
 
-test('Unified FogExp2 density keeps 0-300m crisp, ramps midground, and blends 3.5-5.5km into horizon haze across weather presets', () => {
+test('Unified Beer-Lambert aerial perspective keeps 0-220m crisp, gently softens 2-6km midground, and preserves 15-30km mountain silhouettes', () => {
   const sky = new SkySystem3D();
   sky.setBiome('alpine', true);
   sky.setStylePreset('gamecube');
 
-  const fogFactor = (distM: number, density: number) => 1 - Math.exp(-((distM * density) ** 2));
+  assert.ok(
+    THREE.ShaderChunk.fog_fragment.includes('Beer-Lambert aerial perspective'),
+    'SkySystem3D must install the Beer-Lambert fog_fragment curve'
+  );
+
+  const fogFactor = (distM: number, density: number) =>
+    1 - Math.exp(-density * Math.max(0, distM - FOG_ONSET_DIST_M));
   const ordered: WeatherPresetId[] = ['clear', 'partly-cloudy', 'overcast', 'rain', 'snow', 'misty'];
   const densities: number[] = [];
 
@@ -244,15 +251,12 @@ test('Unified FogExp2 density keeps 0-300m crisp, ramps midground, and blends 3.
     const a = sky.getAtmosphere();
     densities.push(a.fogDensity);
     assert.ok(a.fogDensity > 0 && Number.isFinite(a.fogDensity));
-    // Foreground 0-300m stays crisp and vivid
+    // Foreground 0-220m stays completely crisp across every preset
+    assert.equal(fogFactor(220, a.fogDensity), 0);
+    // Far horizon 40km merges smoothly into horizon mist (>= 98%) well inside the 85km Tier 3 rim
     assert.ok(
-      fogFactor(300, a.fogDensity) < 0.08,
-      `expected crisp foreground at 300m for ${preset}, got ${fogFactor(300, a.fogDensity).toFixed(3)}`
-    );
-    // Far horizon 5,500m merges smoothly into horizon mist (>= 95%)
-    assert.ok(
-      fogFactor(5500, a.fogDensity) >= 0.95,
-      `expected >=95% horizon blend at 5.5km for ${preset}, got ${fogFactor(5500, a.fogDensity).toFixed(3)}`
+      fogFactor(40000, a.fogDensity) >= 0.98,
+      `expected >=98% horizon blend at 40km for ${preset}, got ${fogFactor(40000, a.fogDensity).toFixed(3)}`
     );
   }
 
@@ -264,9 +268,10 @@ test('Unified FogExp2 density keeps 0-300m crisp, ramps midground, and blends 3.
     );
   }
 
-  // Clear preset preserves crisp foreground (< 2% at 300m) and ~80-95% blend by 3.5-4.8km
-  assert.ok(fogFactor(300, densities[0]) < 0.02);
-  assert.ok(fogFactor(4500, densities[0]) >= 0.90 && fogFactor(4500, densities[0]) <= 0.97);
+  // Clear preset: gentle midground atmospheric softness at 3-4km (~25-35%) while preserving 15-22km mountain layers (~78-90%)
+  assert.ok(fogFactor(3500, densities[0]) >= 0.24 && fogFactor(3500, densities[0]) <= 0.36);
+  assert.ok(fogFactor(15000, densities[0]) >= 0.72 && fogFactor(15000, densities[0]) <= 0.84);
+  assert.ok(fogFactor(25000, densities[0]) >= 0.90 && fogFactor(25000, densities[0]) <= 0.96);
 
   sky.dispose();
 });
@@ -394,19 +399,19 @@ test('All 3D world materials explicitly enable fog, preserve fog shader chunks, 
   assert.equal(firstChunk.visible, true, 'near road chunk should remain visible');
   assert.equal(lastChunk.visible, false, 'far road chunk (>8km away) should be hidden');
 
-  // Verify tightened SceneryInstancer3D per-category culling (buildings ~2.6km, forests ~3.2km)
-  assert.equal(BUILDING_CULL_RADIUS_M, 2600);
-  assert.equal(FOREST_CULL_RADIUS_M, 3200);
-  scenery.update(new THREE.Vector3(0, 0, 0), 0, 0, 0, 4000);
+  // Verify doubled SceneryInstancer3D per-category culling (buildings ~5.2km, forests ~6.4km)
+  assert.equal(BUILDING_CULL_RADIUS_M, 5200);
+  assert.equal(FOREST_CULL_RADIUS_M, 6400);
+  scenery.update(new THREE.Vector3(0, 0, 0), 0, 0, 0, 8000);
   const seg0 = scenery.root.getObjectByName('scenery-seg-0')!;
   const seg0Town = seg0.getObjectByName('scenery-seg-0-town')!;
   const seg0Forest = seg0.getObjectByName('scenery-seg-0-forest')!;
   assert.equal(seg0.visible, true);
 
-  // Move camera 6km perpendicular so both town (>2.6km) and forest (>3.2km) hide cleanly
-  scenery.update(new THREE.Vector3(6000, 0, 6000), 1, 0.016, 0, 4000);
-  assert.equal(seg0Town.visible, false, 'distant buildings >2.6km away must hide');
-  assert.equal(seg0Forest.visible, false, 'distant trees >3.2km away must hide');
+  // Move camera ~14km away so both town (>5.2km) and forest (>6.4km) hide cleanly
+  scenery.update(new THREE.Vector3(10000, 0, 10000), 1, 0.016, 0, 8000);
+  assert.equal(seg0Town.visible, false, 'distant buildings >5.2km away must hide');
+  assert.equal(seg0Forest.visible, false, 'distant trees >6.4km away must hide');
   assert.equal(seg0.visible, false);
 
   road.dispose();

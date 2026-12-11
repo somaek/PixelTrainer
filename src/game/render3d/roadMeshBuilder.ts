@@ -9,7 +9,11 @@ import { getSectorAtDistance } from '../track.ts';
 import { resolveRouteBanners } from '../stageRace.ts';
 import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
 import { getImmediateRouteClimateProfile } from '../routeClimate.ts';
-import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
+import {
+  CourseSpline3D,
+  createRoadFrame3D,
+  createSwitchbackSideSample3D,
+} from './courseSpline3d.ts';
 import {
   buildRoadIntersectionsGroup,
   type JunctionVisibilityEntry,
@@ -46,6 +50,40 @@ const VERGE_GRAVEL_Y_OFFSET =
   VERGE_INNER_Y_OFFSET +
   (VERGE_MID_Y_OFFSET - VERGE_INNER_Y_OFFSET) * (VERGE_GRAVEL_SHOULDER_WIDTH_METERS / 3.25);
 const VERGE_OUTER_Y_OFFSET = -2.0;
+
+export const RETAINING_WALL_SHOULDER_OFFSET_M = 0.2; // 3.75 + 0.20 = 3.95m on standard tarmac
+export const RETAINING_WALL_PARAPET_WIDTH_M = 0.38;
+export const RETAINING_WALL_PARAPET_HEIGHT_M = 0.62;
+export const RETAINING_WALL_CLIFF_PARAPET_HEIGHT_M = 0.48;
+export const RETAINING_WALL_BATTER_TAN = Math.tan((10 * Math.PI) / 180); // ~0.1763
+export const RETAINING_WALL_BASE_ANCHOR_DEPTH_M = 3.5;
+export const RETAINING_WALL_CLIFF_DROP_THRESHOLD_M = 4.0;
+export const RETAINING_WALL_MAX_EXPOSED_SWITCHBACK_M = 6.0;
+export const RETAINING_WALL_MAX_EXPOSED_CLIFF_M = 5.5;
+export const RETAINING_WALL_CLIPPED_VERGE_REACH_M = 0.35; // terminates flush at ~4.10m on 3.75m tarmac
+
+/**
+ * Shared predicate identifying genuine steep mountain cliff drops from UNCARVED DEM heights
+ * (never triggered by the artificial Tier 1 road-bed carve trench or gentle grassy meadows).
+ */
+export function isSteepCliffDrop(
+  roadY: number,
+  uncarvedNearY: number,
+  uncarvedFarY: number
+): boolean {
+  if (!Number.isFinite(uncarvedNearY)) return false;
+  if (uncarvedNearY < roadY - RETAINING_WALL_CLIFF_DROP_THRESHOLD_M) {
+    return true;
+  }
+  if (
+    Number.isFinite(uncarvedFarY) &&
+    uncarvedFarY < roadY - 8.5 &&
+    uncarvedNearY < roadY - 2.5
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export type RoadSurfaceKind = 'tarmac' | 'cobbles' | 'sterrato';
 
@@ -225,7 +263,12 @@ export interface BuiltCourseMeshes {
   textures: THREE.Texture[];
   archMarkers: ArchMarker3D[];
   roadChunkCount: number;
+  retainingWallChunkCount: number;
   junctionCount: number;
+  rebuildRetainingWalls: (
+    carvedTerrainSampler: (x: number, z: number) => number,
+    uncarvedTerrainSampler?: (x: number, z: number) => number
+  ) => void;
   updateVisibility: (
     cameraPos: THREE.Vector3,
     maxRoadDistM: number,
@@ -715,6 +758,78 @@ function createBiomeGroundTexture(landColorHex: string): THREE.CanvasTexture {
       data[idx] = clampByte(lr * 0.94 + patchShift + fine);
       data[idx + 1] = clampByte(lg * 0.96 + patchShift + fine);
       data[idx + 2] = clampByte(lb * 0.92 + patchShift * 0.7 + fine * 0.7);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  return finalizeTileTexture(canvas);
+}
+
+/**
+ * Generates a tileable 256x256 weathered alpine stone-masonry / concrete retaining wall texture
+ * with staggered stone courses, recessed dark mortar joints, natural warm/cool grey stone variation,
+ * and subtle weathering streaks (zero network calls).
+ */
+export function createRetainingWallTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  const courses = 8; // 32px per stone course
+  const courseH = size / courses;
+  const mortarPx = 2;
+
+  for (let y = 0; y < size; y++) {
+    const courseIdx = Math.floor(y / courseH);
+    const localY = y - courseIdx * courseH;
+    const staggerPx = (courseIdx % 2) * 32 + ((courseIdx * 19) % 23);
+
+    for (let x = 0; x < size; x++) {
+      // Deterministic variable block widths (56-72px) that wrap cleanly at 256px
+      const blocksPerCourse = courseIdx % 3 === 0 ? 4 : 5;
+      const blockW = size / blocksPerCourse;
+      const sx = (x + staggerPx) % size;
+      const blockIdx = Math.floor(sx / blockW);
+      const localX = sx - blockIdx * blockW;
+
+      const isHorizMortar = localY < mortarPx || localY >= courseH - 1;
+      const isVertMortar = localX < mortarPx || localX >= blockW - 1;
+      const isMortar = isHorizMortar || isVertMortar;
+
+      const fine = (deterministicNoise(x, y, 701) - 0.5) * 14;
+      const med = (deterministicNoise(x >> 2, y >> 2, 709) - 0.5) * 10;
+      // Subtle vertical alpine rain-wash weathering streaks
+      const streak = (deterministicNoise(x >> 3, 13, 719) - 0.5) * 12;
+
+      let r: number;
+      let g: number;
+      let b: number;
+
+      if (isMortar) {
+        r = 78 + fine * 0.5;
+        g = 76 + fine * 0.5;
+        b = 71 + fine * 0.5;
+      } else {
+        const blockHash = deterministicNoise(blockIdx + 17, courseIdx + 31, 733);
+        const warmTint = (deterministicNoise(blockIdx + 41, courseIdx + 7, 739) - 0.5) * 16;
+        const baseLuma = 128 + (blockHash - 0.5) * 34;
+
+        // Crisp bevel: sunlit top edge & subtle shadow near bottom mortar joint
+        const bevel =
+          localY < mortarPx + 3 ? 11 : localY > courseH - 4 ? -12 : 0;
+
+        r = baseLuma + warmTint * 0.75 + bevel + fine + med + streak * 0.5;
+        g = baseLuma + warmTint * 0.35 + bevel + fine + med + streak * 0.45;
+        b = baseLuma - warmTint * 0.45 + bevel + fine + med + streak * 0.35;
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
       data[idx + 3] = 255;
     }
   }
@@ -1242,18 +1357,296 @@ function buildRoadRibbonChunkGeometry(
   return geom;
 }
 
+interface RetainingWallSideRowState {
+  active: Uint8Array;
+  isSwitchback: Uint8Array;
+  bottomY: Float32Array;
+  lowerRoadY: Float32Array;
+  toeFootY: Float32Array;
+  toeReachM: Float32Array;
+  clearanceM: Float32Array;
+  maxBatterM: Float32Array;
+  vergeReachM: Float32Array;
+}
+
+interface RetainingWallRowState {
+  left: RetainingWallSideRowState;
+  right: RetainingWallSideRowState;
+}
+
+/**
+ * Evaluates the normal verge Y offset for an arbitrary lateral offset `reachFromEdgeM`
+ * measured outward from the road's inner shoulder edge (`innerW`).
+ */
+function sampleVergeDropForReach(reachFromEdgeM: number): number {
+  if (reachFromEdgeM <= 0) return VERGE_INNER_Y_OFFSET;
+  const midSpan = 3.25;
+  if (reachFromEdgeM <= midSpan) {
+    const t = reachFromEdgeM / midSpan;
+    return VERGE_INNER_Y_OFFSET + (VERGE_MID_Y_OFFSET - VERGE_INNER_Y_OFFSET) * t;
+  }
+  const outerSpan = Math.max(0.1, VERGE_WIDTH_METERS - midSpan);
+  const t = Math.min(1, (reachFromEdgeM - midSpan) / outerSpan);
+  return VERGE_MID_Y_OFFSET + (VERGE_OUTER_Y_OFFSET - VERGE_MID_Y_OFFSET) * t;
+}
+
+/**
+ * Computes per-row, per-side retaining wall activation, anchored base depth, batter limits,
+ * and dynamically clipped verge reach across all adaptive road rows.
+ */
+function computeRetainingWallRowState(
+  spline: CourseSpline3D,
+  course: CourseRoute,
+  dists: Float64Array,
+  carvedTerrainSampler?: (x: number, z: number) => number,
+  uncarvedTerrainSampler?: (x: number, z: number) => number
+): RetainingWallRowState {
+  const rowCount = dists.length;
+  const makeSide = (): RetainingWallSideRowState => {
+    const lowerRoadY = new Float32Array(rowCount);
+    const toeFootY = new Float32Array(rowCount);
+    lowerRoadY.fill(NaN);
+    toeFootY.fill(NaN);
+    return {
+      active: new Uint8Array(rowCount),
+      isSwitchback: new Uint8Array(rowCount),
+      bottomY: new Float32Array(rowCount),
+      lowerRoadY,
+      toeFootY,
+      toeReachM: new Float32Array(rowCount),
+      clearanceM: new Float32Array(rowCount),
+      maxBatterM: new Float32Array(rowCount),
+      vergeReachM: new Float32Array(rowCount),
+    };
+  };
+  const left = makeSide();
+  const right = makeSide();
+  left.clearanceM.fill(Infinity);
+  right.clearanceM.fill(Infinity);
+
+  const frame = createRoadFrame3D();
+  const profile = createRoadProfileSample3D();
+  const sb = createSwitchbackSideSample3D();
+  const hasJunctions = spline.roadJunctions.length > 0;
+  const cliffSampler = uncarvedTerrainSampler ?? carvedTerrainSampler;
+
+  const rawCliffLeft = new Uint8Array(rowCount);
+  const rawCliffRight = new Uint8Array(rowCount);
+  const cliffFootLeft = new Float32Array(rowCount);
+  const cliffFootRight = new Float32Array(rowCount);
+  cliffFootLeft.fill(NaN);
+  cliffFootRight.fill(NaN);
+  const roadYArr = new Float32Array(rowCount);
+  const innerWArr = new Float32Array(rowCount);
+  const suppressedRow = new Uint8Array(rowCount);
+
+  for (let row = 0; row < rowCount; row++) {
+    const d = dists[row];
+    spline.sampleRoadFrame(d, 0, frame);
+    sampleRoadProfileAtDistance(d, course, profile);
+    const roadY = frame.position.y;
+    const innerW = profile.halfWidthM;
+    roadYArr[row] = roadY;
+    innerWArr[row] = innerW;
+
+    const skipWall =
+      spline.isFullySnappedSecondaryAtDistance(d) ||
+      spline.isNearCrossingAtDistance(d, 12.0) ||
+      (hasJunctions && spline.isPointInJunctionFootprint(frame.position.x, frame.position.z, -1.0));
+    if (skipWall) {
+      suppressedRow[row] = 1;
+    }
+
+    for (let sIdx = 0; sIdx < 2; sIdx++) {
+      const side: -1 | 1 = sIdx === 0 ? -1 : 1;
+      const sideState = side < 0 ? left : right;
+      spline.sampleSwitchbackSideAtDistance(d, side, sb);
+      sideState.clearanceM[row] = sb.clearanceM;
+      sideState.lowerRoadY[row] = sb.lowerRoadY;
+
+      let carvedNearY = NaN;
+      if (carvedTerrainSampler) {
+        const pxNear = frame.position.x + frame.right.x * (side * 4.6);
+        const pzNear = frame.position.z + frame.right.z * (side * 4.6);
+        const sNear = carvedTerrainSampler(pxNear, pzNear);
+        if (Number.isFinite(sNear)) carvedNearY = sNear;
+      }
+
+      let uncarvedNearY = NaN;
+      let uncarvedFarY = NaN;
+      if (cliffSampler) {
+        const uxNear = frame.position.x + frame.right.x * (side * 5.0);
+        const uzNear = frame.position.z + frame.right.z * (side * 5.0);
+        const uxFar = frame.position.x + frame.right.x * (side * 14.0);
+        const uzFar = frame.position.z + frame.right.z * (side * 14.0);
+        const uN = cliffSampler(uxNear, uzNear);
+        const uF = cliffSampler(uxFar, uzFar);
+        if (Number.isFinite(uN)) uncarvedNearY = uN;
+        if (Number.isFinite(uF)) uncarvedFarY = uF;
+      }
+
+      const cliffRefY = Number.isFinite(uncarvedNearY)
+        ? uncarvedNearY
+        : Number.isFinite(carvedNearY)
+          ? carvedNearY
+          : roadY - 4.5;
+      const cappedCliffFootY = Math.max(
+        cliffRefY - 0.35,
+        roadY - RETAINING_WALL_MAX_EXPOSED_CLIFF_M
+      );
+      if (side < 0) cliffFootLeft[row] = cappedCliffFootY;
+      else cliffFootRight[row] = cappedCliffFootY;
+
+      const hasLowerWall = sb.hasRetainingWall;
+      const isCliffDrop =
+        !sb.hasUpperRoad && isSteepCliffDrop(roadY, uncarvedNearY, uncarvedFarY);
+
+      if (!skipWall && hasLowerWall) {
+        sideState.active[row] = 1;
+        sideState.isSwitchback[row] = 1;
+        const localLowY = !Number.isNaN(sb.lowerRoadY) ? sb.lowerRoadY : roadY - 5.0;
+        if (sb.clearanceM <= 9.5) {
+          // Tight stacked switchback: full wall down to lower road + deep anchor (zero sky leakage)
+          const anchorRef = Math.min(
+            localLowY,
+            Number.isFinite(carvedNearY) ? carvedNearY : localLowY
+          );
+          sideState.bottomY[row] = anchorRef - RETAINING_WALL_BASE_ANCHOR_DEPTH_M;
+        } else {
+          // Medium switchback (>9.5m gap): handsome capped alpine masonry wall + grassy toe-slope skirt below
+          const visibleFootY = Math.max(
+            localLowY - 0.15,
+            roadY - RETAINING_WALL_MAX_EXPOSED_SWITCHBACK_M
+          );
+          sideState.toeFootY[row] = visibleFootY;
+          sideState.bottomY[row] = visibleFootY - 2.4;
+        }
+      } else if (!skipWall && isCliffDrop) {
+        if (side < 0) rawCliffLeft[row] = 1;
+        else rawCliffRight[row] = 1;
+        sideState.toeFootY[row] = cappedCliffFootY;
+        sideState.bottomY[row] = cappedCliffFootY - 2.4;
+      } else {
+        sideState.bottomY[row] = roadY - 4.0;
+      }
+
+      // Clamp horizontal batter so wall base NEVER encroaches within 0.60m of a lower road's edge
+      if (Number.isFinite(sb.clearanceM)) {
+        const wallOuterFromRoadEdge =
+          RETAINING_WALL_SHOULDER_OFFSET_M + RETAINING_WALL_PARAPET_WIDTH_M; // 0.58m
+        sideState.maxBatterM[row] = Math.max(0.0, sb.clearanceM - wallOuterFromRoadEdge - 0.6);
+      } else {
+        sideState.maxBatterM[row] = 12.0;
+      }
+    }
+  }
+
+  // Smoothly pad cliffside cut-out walls by ±10m along roadDists so cliff walls tuck cleanly into hillsides
+  const padCliffSide = (
+    rawCliff: Uint8Array,
+    cliffFoot: Float32Array,
+    sideState: RetainingWallSideRowState
+  ): void => {
+    const padDistM = 10.0;
+    for (let row = 0; row < rowCount; row++) {
+      if (rawCliff[row] !== 1) continue;
+      const centerD = dists[row];
+      const footY = Number.isFinite(cliffFoot[row])
+        ? cliffFoot[row]
+        : roadYArr[row] - RETAINING_WALL_MAX_EXPOSED_CLIFF_M;
+      const anchorY = footY - 2.4;
+      // Forward pad
+      for (let k = row; k < rowCount && dists[k] - centerD <= padDistM; k++) {
+        if (suppressedRow[k] === 1) break;
+        sideState.active[k] = 1;
+        if (sideState.isSwitchback[k] === 0) {
+          const localFootY = Math.max(footY, roadYArr[k] - RETAINING_WALL_MAX_EXPOSED_CLIFF_M);
+          if (Number.isNaN(sideState.toeFootY[k]) || localFootY < sideState.toeFootY[k]) {
+            sideState.toeFootY[k] = localFootY;
+          }
+          if (anchorY < sideState.bottomY[k]) {
+            sideState.bottomY[k] = Math.max(anchorY, localFootY - 2.4);
+          }
+        }
+      }
+      // Backward pad
+      for (let k = row - 1; k >= 0 && centerD - dists[k] <= padDistM; k--) {
+        if (suppressedRow[k] === 1) break;
+        sideState.active[k] = 1;
+        if (sideState.isSwitchback[k] === 0) {
+          const localFootY = Math.max(footY, roadYArr[k] - RETAINING_WALL_MAX_EXPOSED_CLIFF_M);
+          if (Number.isNaN(sideState.toeFootY[k]) || localFootY < sideState.toeFootY[k]) {
+            sideState.toeFootY[k] = localFootY;
+          }
+          if (anchorY < sideState.bottomY[k]) {
+            sideState.bottomY[k] = Math.max(anchorY, localFootY - 2.4);
+          }
+        }
+      }
+    }
+  };
+
+  padCliffSide(rawCliffLeft, cliffFootLeft, left);
+  padCliffSide(rawCliffRight, cliffFootRight, right);
+
+  // Compute dynamic verge apron outer reach and wall toe-skirt reach per row and per side
+  for (let row = 0; row < rowCount; row++) {
+    const normalOuterReach = Math.max(
+      RETAINING_WALL_CLIPPED_VERGE_REACH_M,
+      VERGE_OUTER_HALF_WIDTH_METERS - innerWArr[row]
+    );
+    for (let sIdx = 0; sIdx < 2; sIdx++) {
+      const sideState = sIdx === 0 ? left : right;
+      if (sideState.active[row] === 1) {
+        // Retaining wall active: terminate upper shoulder strip cleanly inside stone parapet (~4.10m)
+        sideState.vergeReachM[row] = RETAINING_WALL_CLIPPED_VERGE_REACH_M;
+        // On cliffs and wider (>9.5m) switchbacks, emit a grassy toe-slope skirt from the buried
+        // wall foot out to visible terrain / lower shoulder so the <=13m omitted terrain ring NEVER shows as a pit!
+        if (!Number.isNaN(sideState.toeFootY[row])) {
+          if (sideState.clearanceM[row] < 36.0) {
+            sideState.toeReachM[row] = Math.max(
+              0.0,
+              Math.min(normalOuterReach, sideState.clearanceM[row] - 0.8)
+            );
+          } else {
+            sideState.toeReachM[row] = normalOuterReach;
+          }
+        } else {
+          sideState.toeReachM[row] = 0.0;
+        }
+      } else if (sideState.clearanceM[row] < 36.0) {
+        // Nearby stacked lower/upper leg within 36m (gentle non-wall switchback): clip verge apron cleanly
+        sideState.vergeReachM[row] = Math.max(
+          0.0,
+          Math.min(normalOuterReach, sideState.clearanceM[row] - 0.9)
+        );
+        sideState.toeReachM[row] = 0.0;
+      } else {
+        sideState.vergeReachM[row] = normalOuterReach;
+        sideState.toeReachM[row] = 0.0;
+      }
+    }
+  }
+
+  return { left, right };
+}
+
 /**
  * Builds wide sloped grassy/earth verge aprons on BOTH sides of the road (to +-16m) for a single chunk,
- * dynamically hugging the road's tapered edge width (3.75m tarmac, 3.55m dirt, 2.20m cobbles)
- * with muddy/earthy gutter shading beside cobbles and dusty feathered shoulders beside dirt roads.
+ * dynamically hugging the road's tapered edge width (3.75m tarmac, 3.55m dirt, 2.20m cobbles),
+ * clipping cleanly against stacked switchback legs, and terminating at the shoulder edge whenever
+ * a battered retaining wall is active.
  */
 function buildVergeAndEmbankmentChunkGeometry(
   spline: CourseSpline3D,
   course: CourseRoute,
   dists: Float64Array,
   isTuscanyDirt: boolean,
+  wallState: RetainingWallRowState,
   startRow: number,
-  endRow: number
+  endRow: number,
+  carvedTerrainSampler?: (x: number, z: number) => number,
+  uncarvedTerrainSampler?: (x: number, z: number) => number
 ): THREE.BufferGeometry | null {
   const localRows = endRow - startRow + 1;
   if (localRows < 2) return null;
@@ -1289,8 +1682,13 @@ function buildVergeAndEmbankmentChunkGeometry(
       continue;
     }
 
-    let suppressLeft = false;
-    let suppressRight = false;
+    let suppressLeft =
+      wallState.left.vergeReachM[globalSeg] <= 0.02 &&
+      wallState.left.vergeReachM[globalSeg + 1] <= 0.02;
+    let suppressRight =
+      wallState.right.vergeReachM[globalSeg] <= 0.02 &&
+      wallState.right.vergeReachM[globalSeg + 1] <= 0.02;
+
     if (hasJunctions) {
       spline.sampleRoadFrame(midDist, 0, checkFrame);
       const cx = checkFrame.position.x;
@@ -1303,26 +1701,42 @@ function buildVergeAndEmbankmentChunkGeometry(
       const rx = checkFrame.right.x;
       const rz = checkFrame.right.z;
       const sideProbeM = ROAD_HALF_WIDTH_METERS + 2.2;
-      suppressLeft = spline.isPointInJunctionFootprint(
-        cx - rx * sideProbeM,
-        cz - rz * sideProbeM,
-        -1.2
-      );
-      suppressRight = spline.isPointInJunctionFootprint(
-        cx + rx * sideProbeM,
-        cz + rz * sideProbeM,
-        -1.2
-      );
-      if (suppressLeft && suppressRight) {
-        continue;
-      }
+      suppressLeft =
+        suppressLeft ||
+        spline.isPointInJunctionFootprint(cx - rx * sideProbeM, cz - rz * sideProbeM, -1.2);
+      suppressRight =
+        suppressRight ||
+        spline.isPointInJunctionFootprint(cx + rx * sideProbeM, cz + rz * sideProbeM, -1.2);
     }
+
+    if (suppressLeft && suppressRight) {
+      continue;
+    }
+
+    const leftWallSeg =
+      wallState.left.active[globalSeg] === 1 || wallState.left.active[globalSeg + 1] === 1;
+    const rightWallSeg =
+      wallState.right.active[globalSeg] === 1 || wallState.right.active[globalSeg + 1] === 1;
+    const leftHasToe =
+      wallState.left.active[globalSeg] === 1 &&
+      wallState.left.active[globalSeg + 1] === 1 &&
+      wallState.left.toeReachM[globalSeg] > 1.2 &&
+      wallState.left.toeReachM[globalSeg + 1] > 1.2;
+    const rightHasToe =
+      wallState.right.active[globalSeg] === 1 &&
+      wallState.right.active[globalSeg + 1] === 1 &&
+      wallState.right.toeReachM[globalSeg] > 1.2 &&
+      wallState.right.toeReachM[globalSeg + 1] > 1.2;
 
     const row0 = localSeg * vertsPerRow;
     const row1 = (localSeg + 1) * vertsPerRow;
     for (let q = 0; q < quadPairs.length; q++) {
       if (q < 3 && suppressLeft) continue;
       if (q >= 3 && suppressRight) continue;
+      // When a retaining wall is active, skip the vertical mid-quad behind the wall face;
+      // emit the outer quad as a grassy toe-slope skirt whenever toeReachM > 1.2m!
+      if (leftWallSeg && (q === 1 || (q === 0 && !leftHasToe))) continue;
+      if (rightWallSeg && (q === 4 || (q === 5 && !rightHasToe))) continue;
       const [aOff, bOff] = quadPairs[q];
       const a0 = row0 + aOff;
       const b0 = row0 + bOff;
@@ -1342,19 +1756,6 @@ function buildVergeAndEmbankmentChunkGeometry(
   const colors = new Float32Array(localRows * vertsPerRow * 3);
   const uvs = new Float32Array(localRows * vertsPerRow * 2);
 
-  const outerHalfWidth = VERGE_OUTER_HALF_WIDTH_METERS; // 16.0m
-  const innerEdgeY = VERGE_INNER_Y_OFFSET; // +0.10m (flush under road edge, zero z-fighting)
-
-  const yDrops = [
-    VERGE_OUTER_Y_OFFSET,
-    VERGE_MID_Y_OFFSET,
-    VERGE_GRAVEL_Y_OFFSET,
-    innerEdgeY,
-    innerEdgeY,
-    VERGE_GRAVEL_Y_OFFSET,
-    VERGE_MID_Y_OFFSET,
-    VERGE_OUTER_Y_OFFSET,
-  ];
   // Clamped [0..1] U coordinates across the apron:
   // [0.0 .. 0.11] = ±3.75m..±5.10m dusty gravel shoulder (#9d927e)
   // [0.11 .. 1.0] = ±5.10m..±16.0m earthy grass transition
@@ -1397,29 +1798,139 @@ function buildVergeAndEmbankmentChunkGeometry(
     const vCoord = distM / VERGE_TILE_LENGTH_METERS;
 
     const innerW = profile.halfWidthM;
-    const gravelW = innerW + VERGE_GRAVEL_SHOULDER_WIDTH_METERS; // 5.10m on standard 3.75m tarmac
-    const midW = Math.min(VERGE_MID_HALF_WIDTH_METERS, innerW + 3.25);
+    const normalMidSpan = Math.max(0.1, Math.min(VERGE_MID_HALF_WIDTH_METERS, innerW + 3.25) - innerW);
+
+    const leftReach = wallState.left.vergeReachM[globalRow];
+    const leftGravelSpan = Math.min(VERGE_GRAVEL_SHOULDER_WIDTH_METERS, leftReach * 0.45);
+    const leftMidSpan = Math.min(normalMidSpan, leftReach * 0.72);
+
+    const rightReach = wallState.right.vergeReachM[globalRow];
+    const rightGravelSpan = Math.min(VERGE_GRAVEL_SHOULDER_WIDTH_METERS, rightReach * 0.45);
+    const rightMidSpan = Math.min(normalMidSpan, rightReach * 0.72);
+
     const cw = profile.cobbleWeight;
     const dw = profile.dirtWeight;
 
     const rowOffsets = [
-      -outerHalfWidth,
-      -midW,
-      -gravelW,
+      -(innerW + leftReach),
+      -(innerW + leftMidSpan),
+      -(innerW + leftGravelSpan),
       -innerW,
       innerW,
-      gravelW,
-      midW,
-      outerHalfWidth,
+      innerW + rightGravelSpan,
+      innerW + rightMidSpan,
+      innerW + rightReach,
     ];
+    const rowDrops = [
+      sampleVergeDropForReach(leftReach),
+      sampleVergeDropForReach(leftMidSpan),
+      sampleVergeDropForReach(leftGravelSpan),
+      VERGE_INNER_Y_OFFSET,
+      VERGE_INNER_Y_OFFSET,
+      sampleVergeDropForReach(rightGravelSpan),
+      sampleVergeDropForReach(rightMidSpan),
+      sampleVergeDropForReach(rightReach),
+    ];
+
+    const leftHasWall = wallState.left.active[globalRow] === 1;
+    const rightHasWall = wallState.right.active[globalRow] === 1;
+    const leftHasToe = leftHasWall && wallState.left.toeReachM[globalRow] > 1.2 && !Number.isNaN(wallState.left.toeFootY[globalRow]);
+    const rightHasToe = rightHasWall && wallState.right.toeReachM[globalRow] > 1.2 && !Number.isNaN(wallState.right.toeFootY[globalRow]);
+
+    // When a retaining wall has a grassy toe-skirt, position k=1/6 tucked inside the wall foot
+    // and k=0/7 reaching out to visible Tier 1 terrain / lower shoulder so the <=13m omitted hole is sealed.
+    if (leftHasToe) {
+      const toeFootY = wallState.left.toeFootY[globalRow];
+      const dropToFoot = Math.max(0.5, frame.position.y + 0.55 - toeFootY);
+      const batterM = Math.min(dropToFoot * RETAINING_WALL_BATTER_TAN, wallState.left.maxBatterM[globalRow]);
+      const wallFootReach =
+        RETAINING_WALL_SHOULDER_OFFSET_M + RETAINING_WALL_PARAPET_WIDTH_M + batterM;
+      const toeInnerReach = Math.max(0.45, wallFootReach - 0.35);
+      const toeOuterReach = Math.max(wallFootReach + 0.65, wallState.left.toeReachM[globalRow]);
+      rowOffsets[1] = -(innerW + toeInnerReach);
+      rowOffsets[0] = -(innerW + toeOuterReach);
+      rowDrops[1] = toeFootY + 0.12 - frame.position.y;
+      rowDrops[0] = toeFootY - 0.55 - frame.position.y;
+    }
+    if (rightHasToe) {
+      const toeFootY = wallState.right.toeFootY[globalRow];
+      const dropToFoot = Math.max(0.5, frame.position.y + 0.55 - toeFootY);
+      const batterM = Math.min(dropToFoot * RETAINING_WALL_BATTER_TAN, wallState.right.maxBatterM[globalRow]);
+      const wallFootReach =
+        RETAINING_WALL_SHOULDER_OFFSET_M + RETAINING_WALL_PARAPET_WIDTH_M + batterM;
+      const toeInnerReach = Math.max(0.45, wallFootReach - 0.35);
+      const toeOuterReach = Math.max(wallFootReach + 0.65, wallState.right.toeReachM[globalRow]);
+      rowOffsets[6] = innerW + toeInnerReach;
+      rowOffsets[7] = innerW + toeOuterReach;
+      rowDrops[6] = toeFootY + 0.12 - frame.position.y;
+      rowDrops[7] = toeFootY - 0.55 - frame.position.y;
+    }
 
     for (let k = 0; k < vertsPerRow; k++) {
       const vIdx = localRow * vertsPerRow + k;
       const pIdx = vIdx * 3;
       const lat = rowOffsets[k];
-      positions[pIdx] = frame.position.x + frame.right.x * lat;
-      positions[pIdx + 1] = frame.position.y + yDrops[k];
-      positions[pIdx + 2] = frame.position.z + frame.right.z * lat;
+      const vx = frame.position.x + frame.right.x * lat;
+      const vz = frame.position.z + frame.right.z * lat;
+      let vy = frame.position.y + rowDrops[k];
+
+      const isLeft = k < 4;
+      const sideState = isLeft ? wallState.left : wallState.right;
+      const sideHasWall = isLeft ? leftHasWall : rightHasWall;
+      const sideHasToe = isLeft ? leftHasToe : rightHasToe;
+      const isOuter = k === 0 || k === 7;
+      const isMidVert = k === 1 || k === 6;
+
+      if (sideHasToe && isOuter) {
+        // Drape outer edge of wall toe-skirt cleanly into lower switchback shoulder or visible terrain
+        const lowerY = sideState.lowerRoadY[globalRow];
+        let targetY = vy;
+        if (!Number.isNaN(lowerY) && sideState.clearanceM[globalRow] < 36.0) {
+          targetY = Math.min(targetY, lowerY - 0.25);
+        }
+        if (carvedTerrainSampler) {
+          const cY = carvedTerrainSampler(vx, vz);
+          if (Number.isFinite(cY) && cY < targetY) {
+            targetY = Math.min(targetY, cY - 0.65);
+          }
+        }
+        vy = Math.max(frame.position.y - 26.0, targetY);
+      } else if (!sideHasWall && (isOuter || isMidVert)) {
+        // Non-wall embankments:
+        // - Wider gentle switchbacks slope cleanly toward lowerRoadY.
+        // - Outer edge (k=0,7 at ±16m, nominal -2.0m): on flat ground & uphill cut-banks carvedY ≈ -1.6m > -2.0m
+        //   so zero pit is created; whenever visible carved terrain actually drops below vy, tuck -0.65m into it.
+        // - Mid edge (k=1,6 at ±7m, inside <=13m hole): follow uncarved mountainside so flat/uphill stays flush.
+        const lowerY = sideState.lowerRoadY[globalRow];
+        const hasLowerSlope = !Number.isNaN(lowerY) && sideState.clearanceM[globalRow] < 36.0;
+        const uncarvedY = uncarvedTerrainSampler ? uncarvedTerrainSampler(vx, vz) : NaN;
+        const carvedY = carvedTerrainSampler ? carvedTerrainSampler(vx, vz) : NaN;
+
+        if (hasLowerSlope) {
+          if (isOuter) {
+            let targetY = Math.min(vy, lowerY - 0.25);
+            if (Number.isFinite(carvedY) && carvedY < targetY) {
+              targetY = Math.min(targetY, carvedY - 0.65);
+            }
+            vy = Math.max(frame.position.y - 26.0, targetY);
+          } else {
+            const slopeTarget = frame.position.y + (lowerY - 0.25 - frame.position.y) * 0.42;
+            vy = Math.max(frame.position.y - 12.0, Math.min(vy, slopeTarget));
+          }
+        } else if (isOuter) {
+          if (Number.isFinite(carvedY) && carvedY < vy) {
+            vy = Math.max(frame.position.y - 26.0, Math.min(vy, carvedY - 0.65));
+          } else if (Number.isFinite(uncarvedY) && uncarvedY < vy - 0.25) {
+            vy = Math.max(frame.position.y - 26.0, Math.min(vy, uncarvedY - 0.65));
+          }
+        } else if (Number.isFinite(uncarvedY) && uncarvedY < vy - 0.25) {
+          vy = Math.max(frame.position.y - 12.0, Math.min(vy, uncarvedY - 0.15));
+        }
+      }
+
+      positions[pIdx] = vx;
+      positions[pIdx + 1] = vy;
+      positions[pIdx + 2] = vz;
 
       const isGravelStrip = k >= 2 && k <= 5;
       const isInner = k === 3 || k === 4;
@@ -1468,6 +1979,307 @@ function buildVergeAndEmbankmentChunkGeometry(
   geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * Builds chunked battered alpine stone/concrete retaining walls with crisp top parapet curbs
+ * and closed vertical end-caps along every stacked switchback and steep cliffside drop-off.
+ * Uses world-meter UVs (`u = distM * 0.25`, `v = worldY * 0.35`), vertical AO vertex colors,
+ * and strictly verified outward-facing `FrontSide` normals on both left and right sides.
+ */
+function buildRetainingWallChunkGeometry(
+  spline: CourseSpline3D,
+  course: CourseRoute,
+  dists: Float64Array,
+  wallState: RetainingWallRowState,
+  startRow: number,
+  endRow: number
+): THREE.BufferGeometry | null {
+  const localRows = endRow - startRow + 1;
+  if (localRows < 2) return null;
+
+  const posOut: number[] = [];
+  const colOut: number[] = [];
+  const uvOut: number[] = [];
+  const idxOut: number[] = [];
+
+  const frame = createRoadFrame3D();
+  const profile = createRoadProfileSample3D();
+
+  const pushVert = (
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    g: number,
+    b: number,
+    u: number,
+    v: number
+  ): number => {
+    const idx = posOut.length / 3;
+    posOut.push(x, y, z);
+    colOut.push(r, g, b);
+    uvOut.push(u, v);
+    return idx;
+  };
+
+  // Helper emitting a triangle strictly oriented toward expected outward normal (nx, ny, nz)
+  const pushOrientedTri = (
+    a: number,
+    b: number,
+    c: number,
+    enx: number,
+    eny: number,
+    enz: number
+  ): void => {
+    const ax = posOut[a * 3];
+    const ay = posOut[a * 3 + 1];
+    const az = posOut[a * 3 + 2];
+    const abx = posOut[b * 3] - ax;
+    const aby = posOut[b * 3 + 1] - ay;
+    const abz = posOut[b * 3 + 2] - az;
+    const acx = posOut[c * 3] - ax;
+    const acy = posOut[c * 3 + 1] - ay;
+    const acz = posOut[c * 3 + 2] - az;
+    const cx = aby * acz - abz * acy;
+    const cy = abz * acx - abx * acz;
+    const cz = abx * acy - aby * acx;
+    if (cx * enx + cy * eny + cz * enz >= 0) {
+      idxOut.push(a, b, c);
+    } else {
+      idxOut.push(a, c, b);
+    }
+  };
+
+  // Vertical AO vertex-color tints (dark weathered stone base -> warm sunlit stone parapet cap)
+  const colBaseR = 0.62;
+  const colBaseG = 0.60;
+  const colBaseB = 0.57;
+  const colMidR = 0.90;
+  const colMidG = 0.89;
+  const colMidB = 0.86;
+  const colCapR = 1.02;
+  const colCapG = 1.00;
+  const colCapB = 0.96;
+  const colInnerR = 0.84;
+  const colInnerG = 0.83;
+  const colInnerB = 0.80;
+
+  const uScale = 0.25;
+  const vScale = 0.35;
+  const parapetTaperM = 6.0;
+
+  interface WallCrossSection {
+    distM: number;
+    tanX: number;
+    tanY: number;
+    tanZ: number;
+    p0x: number;
+    p0y: number;
+    p0z: number;
+    p1x: number;
+    p1y: number;
+    p1z: number;
+    p2x: number;
+    p2y: number;
+    p2z: number;
+    p3x: number;
+    p3y: number;
+    p3z: number;
+    p4x: number;
+    p4y: number;
+    p4z: number;
+    ibx: number;
+    iby: number;
+    ibz: number;
+  }
+
+  for (let sIdx = 0; sIdx < 2; sIdx++) {
+    const side: -1 | 1 = sIdx === 0 ? -1 : 1;
+    const sideState = side < 0 ? wallState.left : wallState.right;
+
+    let row = startRow;
+    while (row < endRow) {
+      if (sideState.active[row] !== 1) {
+        row++;
+        continue;
+      }
+
+      // Find contiguous active span [spanStart .. spanEnd] within this chunk
+      const spanStart = row;
+      let spanEnd = row;
+      while (spanEnd + 1 <= endRow && sideState.active[spanEnd + 1] === 1) {
+        spanEnd++;
+      }
+      row = spanEnd + 1;
+      if (spanEnd <= spanStart) continue;
+
+      // Check whether span continues across chunk boundaries so parapet doesn't dip mid-wall at 1.6km chunk seams
+      let fullStartRow = spanStart;
+      while (fullStartRow > 0 && sideState.active[fullStartRow - 1] === 1 && dists[spanStart] - dists[fullStartRow - 1] <= parapetTaperM + 1.0) {
+        fullStartRow--;
+      }
+      let fullEndRow = spanEnd;
+      while (fullEndRow < dists.length - 1 && sideState.active[fullEndRow + 1] === 1 && dists[fullEndRow + 1] - dists[spanEnd] <= parapetTaperM + 1.0) {
+        fullEndRow++;
+      }
+      const fullStartD = dists[fullStartRow];
+      const fullEndD = dists[fullEndRow];
+      const closeStartCap = spanStart === fullStartRow;
+      const closeEndCap = spanEnd === fullEndRow;
+
+      const spanLen = spanEnd - spanStart + 1;
+      const sections: WallCrossSection[] = new Array(spanLen);
+
+      for (let i = 0; i < spanLen; i++) {
+        const gRow = spanStart + i;
+        const d = dists[gRow];
+        spline.sampleRoadFrame(d, 0, frame);
+        sampleRoadProfileAtDistance(d, course, profile);
+
+        const rx = frame.right.x;
+        const rz = frame.right.z;
+        const cx = frame.position.x;
+        const cy = frame.position.y;
+        const cz = frame.position.z;
+
+        const shoulderW = profile.halfWidthM + RETAINING_WALL_SHOULDER_OFFSET_M; // 3.95m on standard tarmac
+        const outerTopW = shoulderW + RETAINING_WALL_PARAPET_WIDTH_M; // 4.33m
+        const shoulderY = cy + 0.02;
+        const bottomY = Math.min(shoulderY - 0.6, sideState.bottomY[gRow]);
+        const wallDrop = Math.max(0.6, shoulderY - bottomY);
+        const batterOutM = Math.min(wallDrop * RETAINING_WALL_BATTER_TAN, sideState.maxBatterM[gRow]);
+        const baseOuterW = outerTopW + batterOutM;
+
+        // Smoothly taper parapet height down to ground level over the first & last 6m of the full span
+        const tStart = smoothstep01((d - fullStartD) / parapetTaperM);
+        const tEnd = smoothstep01((fullEndD - d) / parapetTaperM);
+        const taperT = tStart * tEnd;
+        const maxParapetH =
+          sideState.isSwitchback[gRow] === 1
+            ? RETAINING_WALL_PARAPET_HEIGHT_M
+            : RETAINING_WALL_CLIFF_PARAPET_HEIGHT_M;
+        const parapetH = maxParapetH * taperT;
+
+        const innerLat = side * shoulderW;
+        const outerTopLat = side * outerTopW;
+        const baseLat = side * baseOuterW;
+
+        sections[i] = {
+          distM: d,
+          tanX: frame.tangent.x,
+          tanY: frame.tangent.y,
+          tanZ: frame.tangent.z,
+          p0x: cx + rx * innerLat,
+          p0y: cy - 0.12,
+          p0z: cz + rz * innerLat,
+          p1x: cx + rx * innerLat,
+          p1y: shoulderY + parapetH,
+          p1z: cz + rz * innerLat,
+          p2x: cx + rx * outerTopLat,
+          p2y: shoulderY + parapetH,
+          p2z: cz + rz * outerTopLat,
+          p3x: cx + rx * outerTopLat,
+          p3y: shoulderY,
+          p3z: cz + rz * outerTopLat,
+          p4x: cx + rx * baseLat,
+          p4y: bottomY,
+          p4z: cz + rz * baseLat,
+          ibx: cx + rx * innerLat,
+          iby: bottomY,
+          ibz: cz + rz * innerLat,
+        };
+      }
+
+      // Emit 4 separate-normal quad strips so 90° parapet corners stay razor crisp:
+      // Strip 0: P0 -> P1 (inner parapet face, facing road)
+      // Strip 1: P1 -> P2 (parapet top cap, facing +Y)
+      // Strip 2: P2 -> P3 (outer parapet face, facing valley)
+      // Strip 3: P3 -> P4 (battered retaining wall face, facing valley & slightly up)
+      const emitStrip = (
+        getA: (s: WallCrossSection) => [number, number, number, number, number, number, number],
+        getB: (s: WallCrossSection) => [number, number, number, number, number, number, number]
+      ): void => {
+        const baseV = posOut.length / 3;
+        for (let i = 0; i < spanLen; i++) {
+          const s = sections[i];
+          const u = s.distM * uScale;
+          const a = getA(s);
+          const b = getB(s);
+          pushVert(a[0], a[1], a[2], a[3], a[4], a[5], u, a[6]);
+          pushVert(b[0], b[1], b[2], b[3], b[4], b[5], u, b[6]);
+        }
+        for (let i = 0; i < spanLen - 1; i++) {
+          const a0 = baseV + i * 2;
+          const b0 = a0 + 1;
+          const a1 = a0 + 2;
+          const b1 = a0 + 3;
+          if (side > 0) {
+            // Verified FrontSide CCW for right side (+1): E_prof x E_fwd points strictly outward
+            idxOut.push(a0, b0, b1, a0, b1, a1);
+          } else {
+            // Verified FrontSide CCW for left side (-1): E_fwd x E_prof points strictly outward
+            idxOut.push(a0, b1, b0, a0, a1, b1);
+          }
+        }
+      };
+
+      emitStrip(
+        (s) => [s.p0x, s.p0y, s.p0z, colInnerR, colInnerG, colInnerB, s.p0y * vScale],
+        (s) => [s.p1x, s.p1y, s.p1z, colCapR, colCapG, colCapB, s.p1y * vScale]
+      );
+      emitStrip(
+        (s) => [s.p1x, s.p1y, s.p1z, colCapR, colCapG, colCapB, 0],
+        (s) => [s.p2x, s.p2y, s.p2z, colCapR, colCapG, colCapB, RETAINING_WALL_PARAPET_WIDTH_M * vScale]
+      );
+      emitStrip(
+        (s) => [s.p2x, s.p2y, s.p2z, colCapR, colCapG, colCapB, s.p2y * vScale],
+        (s) => [s.p3x, s.p3y, s.p3z, colMidR, colMidG, colMidB, s.p3y * vScale]
+      );
+      emitStrip(
+        (s) => [s.p3x, s.p3y, s.p3z, colMidR, colMidG, colMidB, s.p3y * vScale],
+        (s) => [s.p4x, s.p4y, s.p4z, colBaseR, colBaseG, colBaseB, s.p4y * vScale]
+      );
+
+      // Closed vertical end-caps (solid polygon sealing front & back ends of every wall span)
+      const emitEndCap = (s: WallCrossSection, normalSign: -1 | 1): void => {
+        const nx = s.tanX * normalSign;
+        const ny = s.tanY * normalSign;
+        const nz = s.tanZ * normalSign;
+        const uInner = 0;
+        const uOuter = RETAINING_WALL_PARAPET_WIDTH_M * uScale;
+        const uBase = Math.hypot(s.p4x - s.ibx, s.p4z - s.ibz) * uScale;
+
+        const vIB = pushVert(s.ibx, s.iby, s.ibz, colBaseR, colBaseG, colBaseB, uInner, s.iby * vScale);
+        const vP1 = pushVert(s.p1x, s.p1y, s.p1z, colCapR, colCapG, colCapB, uInner, s.p1y * vScale);
+        const vP2 = pushVert(s.p2x, s.p2y, s.p2z, colCapR, colCapG, colCapB, uOuter, s.p2y * vScale);
+        const vP3 = pushVert(s.p3x, s.p3y, s.p3z, colMidR, colMidG, colMidB, uOuter, s.p3y * vScale);
+        const vP4 = pushVert(s.p4x, s.p4y, s.p4z, colBaseR, colBaseG, colBaseB, uBase, s.p4y * vScale);
+
+        pushOrientedTri(vIB, vP4, vP3, nx, ny, nz);
+        pushOrientedTri(vIB, vP3, vP2, nx, ny, nz);
+        pushOrientedTri(vIB, vP2, vP1, nx, ny, nz);
+      };
+
+      if (closeStartCap) {
+        emitEndCap(sections[0], -1);
+      }
+      if (closeEndCap) {
+        emitEndCap(sections[spanLen - 1], 1);
+      }
+    }
+  }
+
+  if (idxOut.length === 0) return null;
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(posOut, 3));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(colOut, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvOut, 2));
+  geom.setIndex(idxOut);
   geom.computeVertexNormals();
   geom.computeBoundingSphere();
   return geom;
@@ -1831,8 +2643,10 @@ interface DistanceCullEntry {
 }
 
 interface RoadChunkCullEntry {
+  chunkIndex: number;
   ribbonMesh: THREE.Mesh | null;
   vergeMesh: THREE.Mesh | null;
+  wallMesh: THREE.Mesh | null;
   centerX: number;
   centerY: number;
   centerZ: number;
@@ -1938,7 +2752,9 @@ function buildTurnaroundPadsGroup(
 export function buildCourseRoadMeshes(
   spline: CourseSpline3D,
   course: CourseRoute,
-  themeOverride?: RouteTheme
+  themeOverride?: RouteTheme,
+  carvedTerrainSampler?: (x: number, z: number) => number,
+  uncarvedTerrainSampler?: (x: number, z: number) => number
 ): BuiltCourseMeshes {
   const root = new THREE.Group();
   root.name = `course-road-${course.id}`;
@@ -1948,6 +2764,7 @@ export function buildCourseRoadMeshes(
   const landColorHex = scenery.preset.landColor || '#4d7c4a';
 
   const geometries: THREE.BufferGeometry[] = [];
+  const dynamicVergeAndWallGeometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
   const archMarkers: ArchMarker3D[] = [];
@@ -1996,10 +2813,28 @@ export function buildCourseRoadMeshes(
   });
   materials.push(vergeMat);
 
-  // Split road ribbon and verge apron into ~1.6km frustum- & distance-culled chunks
+  // 2B. Weathered Alpine Stone/Concrete Retaining Wall Material (fog: true, FrontSide)
+  const wallTex = createRetainingWallTexture();
+  textures.push(wallTex);
+  const wallMat = new THREE.MeshLambertMaterial({
+    map: wallTex,
+    vertexColors: true,
+    side: THREE.FrontSide,
+    fog: true,
+  });
+  materials.push(wallMat);
+
+  // Split road ribbon, clipped verge apron, and retaining walls into ~1.6km frustum- & distance-culled chunks
   const roadDists = collectAdaptiveRoadDistances(spline, course);
   const chunkRanges = partitionRoadChunkRanges(roadDists, ROAD_CHUNK_LENGTH_M);
   const isTuscanyDirt = biomeId === 'tuscany';
+  let wallState = computeRetainingWallRowState(
+    spline,
+    course,
+    roadDists,
+    carvedTerrainSampler,
+    uncarvedTerrainSampler
+  );
 
   const ribbonChunksGroup = new THREE.Group();
   ribbonChunksGroup.name = 'road-ribbon';
@@ -2011,6 +2846,13 @@ export function buildCourseRoadMeshes(
   vergeChunksGroup.matrixAutoUpdate = false;
   vergeChunksGroup.updateMatrix();
 
+  const wallChunksGroup = new THREE.Group();
+  wallChunksGroup.name = 'road-retaining-walls';
+  wallChunksGroup.matrixAutoUpdate = false;
+  wallChunksGroup.updateMatrix();
+
+  let retainingWallChunkCount = 0;
+
   for (let c = 0; c < chunkRanges.length; c++) {
     const [startRow, endRow] = chunkRanges[c];
     const ribbonGeom = buildRoadRibbonChunkGeometry(spline, course, roadDists, startRow, endRow);
@@ -2019,10 +2861,21 @@ export function buildCourseRoadMeshes(
       course,
       roadDists,
       isTuscanyDirt,
+      wallState,
+      startRow,
+      endRow,
+      carvedTerrainSampler,
+      uncarvedTerrainSampler
+    );
+    const wallGeom = buildRetainingWallChunkGeometry(
+      spline,
+      course,
+      roadDists,
+      wallState,
       startRow,
       endRow
     );
-    if (!ribbonGeom && !vergeGeom) continue;
+    if (!ribbonGeom && !vergeGeom && !wallGeom) continue;
 
     let ribbonMesh: THREE.Mesh | null = null;
     if (ribbonGeom) {
@@ -2037,7 +2890,7 @@ export function buildCourseRoadMeshes(
 
     let vergeMesh: THREE.Mesh | null = null;
     if (vergeGeom) {
-      geometries.push(vergeGeom);
+      dynamicVergeAndWallGeometries.push(vergeGeom);
       vergeMesh = new THREE.Mesh(vergeGeom, vergeMat);
       vergeMesh.name = `road-verge-chunk-${c}`;
       vergeMesh.frustumCulled = true;
@@ -2046,11 +2899,26 @@ export function buildCourseRoadMeshes(
       vergeChunksGroup.add(vergeMesh);
     }
 
-    const refSphere = vergeGeom?.boundingSphere ?? ribbonGeom?.boundingSphere;
+    let wallMesh: THREE.Mesh | null = null;
+    if (wallGeom) {
+      dynamicVergeAndWallGeometries.push(wallGeom);
+      wallMesh = new THREE.Mesh(wallGeom, wallMat);
+      wallMesh.name = `road-retaining-wall-chunk-${c}`;
+      wallMesh.frustumCulled = true;
+      wallMesh.matrixAutoUpdate = false;
+      wallMesh.updateMatrix();
+      wallChunksGroup.add(wallMesh);
+      retainingWallChunkCount++;
+    }
+
+    const refSphere =
+      vergeGeom?.boundingSphere ?? ribbonGeom?.boundingSphere ?? wallGeom?.boundingSphere;
     if (refSphere) {
       roadChunks.push({
+        chunkIndex: c,
         ribbonMesh,
         vergeMesh,
+        wallMesh,
         centerX: refSphere.center.x,
         centerY: refSphere.center.y,
         centerZ: refSphere.center.z,
@@ -2061,6 +2929,7 @@ export function buildCourseRoadMeshes(
 
   root.add(ribbonChunksGroup);
   root.add(vergeChunksGroup);
+  root.add(wallChunksGroup);
 
   // 1B. Circular Paved Turnaround Pads for 180° Out-and-Back Bulbs
   const turnaroundPadsGroup = buildTurnaroundPadsGroup(
@@ -2199,6 +3068,7 @@ export function buildCourseRoadMeshes(
       const visible = dx * dx + dy * dy + dz * dz <= limit * limit;
       if (ch.ribbonMesh) ch.ribbonMesh.visible = visible;
       if (ch.vergeMesh) ch.vergeMesh.visible = visible;
+      if (ch.wallMesh) ch.wallMesh.visible = visible;
     }
 
     for (let i = 0; i < extraCullEntries.length; i++) {
@@ -2247,6 +3117,10 @@ export function buildCourseRoadMeshes(
     for (let i = 0; i < geometries.length; i++) {
       geometries[i].dispose();
     }
+    for (let i = 0; i < dynamicVergeAndWallGeometries.length; i++) {
+      dynamicVergeAndWallGeometries[i].dispose();
+    }
+    dynamicVergeAndWallGeometries.length = 0;
     for (let i = 0; i < materials.length; i++) {
       materials[i].dispose();
     }
@@ -2255,7 +3129,7 @@ export function buildCourseRoadMeshes(
     }
   };
 
-  return {
+  const result: BuiltCourseMeshes = {
     root,
     groundMesh,
     groundTexture,
@@ -2263,9 +3137,88 @@ export function buildCourseRoadMeshes(
     textures,
     archMarkers,
     roadChunkCount: roadChunks.length,
+    retainingWallChunkCount,
     junctionCount: junctionCullEntries.length,
+    rebuildRetainingWalls(
+      nextCarvedSampler: (x: number, z: number) => number,
+      nextUncarvedSampler?: (x: number, z: number) => number
+    ) {
+      wallState = computeRetainingWallRowState(
+        spline,
+        course,
+        roadDists,
+        nextCarvedSampler,
+        nextUncarvedSampler
+      );
+
+      // Cleanly dispose previous verge & wall chunk geometries before rebuilding
+      vergeChunksGroup.clear();
+      wallChunksGroup.clear();
+      for (let i = 0; i < dynamicVergeAndWallGeometries.length; i++) {
+        dynamicVergeAndWallGeometries[i].dispose();
+      }
+      dynamicVergeAndWallGeometries.length = 0;
+
+      let nextWallChunkCount = 0;
+      for (let i = 0; i < roadChunks.length; i++) {
+        const ch = roadChunks[i];
+        const [startRow, endRow] = chunkRanges[ch.chunkIndex];
+        const wasVisible = ch.ribbonMesh ? ch.ribbonMesh.visible : true;
+
+        const vergeGeom = buildVergeAndEmbankmentChunkGeometry(
+          spline,
+          course,
+          roadDists,
+          isTuscanyDirt,
+          wallState,
+          startRow,
+          endRow,
+          nextCarvedSampler,
+          nextUncarvedSampler
+        );
+        if (vergeGeom) {
+          dynamicVergeAndWallGeometries.push(vergeGeom);
+          const vergeMesh = new THREE.Mesh(vergeGeom, vergeMat);
+          vergeMesh.name = `road-verge-chunk-${ch.chunkIndex}`;
+          vergeMesh.frustumCulled = true;
+          vergeMesh.visible = wasVisible;
+          vergeMesh.matrixAutoUpdate = false;
+          vergeMesh.updateMatrix();
+          vergeChunksGroup.add(vergeMesh);
+          ch.vergeMesh = vergeMesh;
+        } else {
+          ch.vergeMesh = null;
+        }
+
+        const wallGeom = buildRetainingWallChunkGeometry(
+          spline,
+          course,
+          roadDists,
+          wallState,
+          startRow,
+          endRow
+        );
+        if (wallGeom) {
+          dynamicVergeAndWallGeometries.push(wallGeom);
+          const wallMesh = new THREE.Mesh(wallGeom, wallMat);
+          wallMesh.name = `road-retaining-wall-chunk-${ch.chunkIndex}`;
+          wallMesh.frustumCulled = true;
+          wallMesh.visible = wasVisible;
+          wallMesh.matrixAutoUpdate = false;
+          wallMesh.updateMatrix();
+          wallChunksGroup.add(wallMesh);
+          ch.wallMesh = wallMesh;
+          nextWallChunkCount++;
+        } else {
+          ch.wallMesh = null;
+        }
+      }
+      result.retainingWallChunkCount = nextWallChunkCount;
+    },
     updateVisibility,
     applyStylePreset,
     dispose,
   };
+
+  return result;
 }

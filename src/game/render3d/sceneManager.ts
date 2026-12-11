@@ -51,6 +51,8 @@ import {
 import {
   createAtmosphericHazeUniforms,
   FOG_EXP2_92_DIST_FACTOR,
+  FOG_ONSET_DIST_M,
+  installAtmosphericBeerLambertFogChunk,
   SkySystem3D,
   type AtmosphericHazeUniforms3D,
 } from './skySystem3d.ts';
@@ -267,14 +269,14 @@ export class ThreeSceneRenderer {
   private sunLight: THREE.DirectionalLight;
   private fillLight: THREE.DirectionalLight;
   private fog: THREE.FogExp2;
-  private activeFogFarM = 4330;
-  private activeFog92M = 3973;
+  private activeFogFarM = 21500;
+  private activeFog92M = 21267;
   private roadCullFrameCounter = 0;
   private lastRoadCullCamX = Number.NaN;
   private lastRoadCullCamY = Number.NaN;
   private lastRoadCullCamZ = Number.NaN;
   private lastRoadCullDistM = Number.NaN;
-  private readonly backgroundColor = new THREE.Color('#c0e1f5');
+  private readonly backgroundColor = new THREE.Color('#d9e7f0');
   private readonly hazeUniforms: AtmosphericHazeUniforms3D = createAtmosphericHazeUniforms();
   private valleyBaseY = -45;
   private hasInitValleyBaseY = false;
@@ -399,14 +401,15 @@ export class ThreeSceneRenderer {
   private profTextures = 0;
 
   constructor() {
+    installAtmosphericBeerLambertFogChunk();
     this.scene = new THREE.Scene();
     this.scene.background = this.backgroundColor;
 
-    this.fog = new THREE.FogExp2(this.backgroundColor.getHex(), 0.00040);
+    this.fog = new THREE.FogExp2(this.backgroundColor.getHex(), 0.000120);
     this.scene.fog = this.fog;
 
-    // Expansive 115 km frustum to reveal 85 km mountain ranges while near=0.9 preserves 24-bit depth precision
-    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.9, 115000);
+    // Expansive 220 km frustum to match doubled view distance & 195 km sky dome while near=0.9 preserves depth precision
+    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.9, 220000);
 
     // Bright GameCube / N64 outdoor lighting driven by SkySystem3D
     this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#8ea882', 1.66);
@@ -909,10 +912,14 @@ export class ThreeSceneRenderer {
           );
         }
 
-        // Remove temporary flat fallback ground plane once 3D terrain is live
+        // Remove temporary flat fallback ground plane once 3D terrain is live & anchor retaining walls to DEM
         if (this.courseMeshes) {
           this.courseMeshes.groundMesh.visible = false;
           this.scene.remove(this.courseMeshes.groundMesh);
+          this.courseMeshes.rebuildRetainingWalls(
+            (x, z) => nextTerrain.sampleTerrainHeight(x, z),
+            (x, z) => nextTerrain.sampleUncarvedTerrainHeight(x, z)
+          );
         }
 
         const biomeId = resolveCourseSceneryConfig(course, theme ?? course.theme).preset.id;
@@ -1602,8 +1609,8 @@ export class ThreeSceneRenderer {
   }
 
   private computeRoadCullDistM(): number {
-    const maxCap = this.cameraRig.getEffectiveMode() === 'helicopter' ? 3800 : 3500;
-    return Math.min(maxCap, Math.max(1200, this.activeFog92M * 0.96));
+    const maxCap = this.cameraRig.getEffectiveMode() === 'helicopter' ? 14000 : 12000;
+    return Math.min(maxCap, Math.max(3000, this.activeFog92M * 0.96));
   }
 
   private updateRoadChunkVisibility(force: boolean): void {
@@ -1647,7 +1654,7 @@ export class ThreeSceneRenderer {
     const effectiveDensity = Math.max(1e-5, atmo.fogDensity / fogScale);
     this.fog.density = effectiveDensity;
     this.activeFogFarM = atmo.fogFar * fogScale;
-    this.activeFog92M = FOG_EXP2_92_DIST_FACTOR / effectiveDensity;
+    this.activeFog92M = FOG_ONSET_DIST_M + FOG_EXP2_92_DIST_FACTOR / effectiveDensity;
     this.skySystem.syncHazeUniforms(this.hazeUniforms, this.valleyBaseY, fogScale);
 
     this.sunLight.color.copy(atmo.sunColor);

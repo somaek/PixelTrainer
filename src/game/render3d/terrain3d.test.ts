@@ -1649,28 +1649,40 @@ test('3-mode terrain coloring (Blended 500m-1000m default -> Satellite -> Vertex
   const desertSpline = new CourseSpline3D(desertCourse);
   await terrain.buildForCourse(desertSpline, desertCourse, 'desert', 'gamecube');
 
-  let checkedRoadDistAttr = 0;
-  let checkedShaderCompile = 0;
+  let checkedTier1Shader = false;
+  let checkedTier2Shader = false;
   terrain.root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh && obj.geometry.getAttribute('aRoadDist')) {
-      checkedRoadDistAttr++;
-      const mat = obj.material as THREE.MeshLambertMaterial;
-      if (mat.onBeforeCompile && checkedShaderCompile < 2) {
-        const mockShader: THREE.WebGLProgramParametersWithUniforms = {
-          uniforms: {},
-          vertexShader: THREE.ShaderChunk.meshlambert_vert,
-          fragmentShader: THREE.ShaderChunk.meshlambert_frag,
-        } as unknown as THREE.WebGLProgramParametersWithUniforms;
-        mat.onBeforeCompile(mockShader, null as unknown as THREE.WebGLRenderer);
-        assert.ok(mockShader.vertexShader.includes('attribute float aRoadDist;'));
-        assert.ok(mockShader.fragmentShader.includes('terrainVertColor = vColor.rgb;'));
-        assert.ok(!mockShader.fragmentShader.includes('terrainVertColor = vColor;'));
-        checkedShaderCompile++;
-      }
+    if (!(obj instanceof THREE.Mesh)) return;
+    const isTier1 = obj.name.startsWith('terrain-near-');
+    const isTier2 = obj.name.startsWith('terrain-far-');
+    if (!isTier1 && !isTier2) return;
+    if ((isTier1 && checkedTier1Shader) || (isTier2 && checkedTier2Shader)) return;
+    const mat = obj.material as THREE.MeshLambertMaterial;
+    if (mat.onBeforeCompile) {
+      const mockShader: THREE.WebGLProgramParametersWithUniforms = {
+        uniforms: {},
+        vertexShader: THREE.ShaderChunk.meshlambert_vert,
+        fragmentShader: THREE.ShaderChunk.meshlambert_frag,
+      } as unknown as THREE.WebGLProgramParametersWithUniforms;
+      mat.onBeforeCompile(mockShader, null as unknown as THREE.WebGLRenderer);
+      assert.ok(mockShader.uniforms.uDetailCamPos !== undefined, `${obj.name} must bind uDetailCamPos`);
+      assert.ok(mockShader.vertexShader.includes('varying vec3 vTerrainWorldPos;'));
+      assert.ok(mockShader.fragmentShader.includes('float camDist = distance(vTerrainWorldPos, uDetailCamPos);'));
+      assert.ok(mockShader.fragmentShader.includes('smoothstep(500.0, 1000.0, camDist)'));
+      assert.equal(
+        mockShader.fragmentShader.split('float camDist =').length - 1,
+        1,
+        `${obj.name} must declare camDist exactly once`
+      );
+      assert.ok(mockShader.fragmentShader.includes('terrainVertColor = vColor.rgb;'));
+      assert.ok(!mockShader.fragmentShader.includes('terrainVertColor = vColor;'));
+      assert.ok(mockShader.fragmentShader.includes('#include <fog_fragment>'));
+      if (isTier1) checkedTier1Shader = true;
+      if (isTier2) checkedTier2Shader = true;
     }
   });
-  assert.ok(checkedRoadDistAttr >= 2, 'Tier 1 and Tier 2 terrain chunks must carry aRoadDist vertex attribute');
-  assert.equal(checkedShaderCompile, 2, 'Tier 1 and Tier 2 terrain material shaders must use vec3 vColor.rgb');
+  assert.equal(checkedTier1Shader, true, 'Tier 1 terrain material must compile camera-distance blended shader');
+  assert.equal(checkedTier2Shader, true, 'Tier 2 terrain material must compile camera-distance blended shader');
 
   const satOut = createSatelliteCoverSample();
   const hasSample = terrain.sampleSatelliteGroundCover(0, 0, satOut);

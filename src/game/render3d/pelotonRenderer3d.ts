@@ -362,6 +362,7 @@ export interface RiderVisualState {
   telemetryInit: boolean;
   smoothPowerW: number;
   smoothGradePct: number;
+  smoothCadenceRpm: number;
   standingClimbActive: boolean;
   aiStandTimerSec: number;
   easyDurationSec: number;
@@ -1768,33 +1769,47 @@ export class PelotonRenderer3D {
     const rawPower = Math.max(0, Number.isFinite(rider.power) ? rider.power : 0);
     const rawGradePct = grade * 100;
 
+    const hasCadence = typeof rider.cadence === 'number' && Number.isFinite(rider.cadence);
+    const rawCadence = hasCadence ? Math.max(0, rider.cadence) : 85;
+
     if (!state.telemetryInit) {
       state.smoothPowerW = rawPower;
       state.smoothGradePct = rawGradePct;
+      state.smoothCadenceRpm = rawCadence;
       state.telemetryInit = true;
     } else {
       const telAlpha = 1 - Math.exp(-TELEMETRY_SMOOTH_RATE * dt);
       state.smoothPowerW += (rawPower - state.smoothPowerW) * telAlpha;
       state.smoothGradePct += (rawGradePct - state.smoothGradePct) * telAlpha;
+      state.smoothCadenceRpm += (rawCadence - state.smoothCadenceRpm) * telAlpha;
     }
 
     const smoothGrade = state.smoothGradePct * 0.01;
     const smoothEffort = state.smoothPowerW / cp;
     const rawEffort = rawPower / cp;
-    const cadence = Number.isFinite(rider.cadence) ? rider.cadence : 85;
+    const cadence = state.smoothCadenceRpm;
     const curState = state.activePoseState;
 
-    // Update standing-climb eligibility against smoothed grade so 1-frame flickers never trigger standing
+    // Update standing-climb eligibility against smoothed grade & cadence so 1-frame flickers
+    // or steep-grade aero posture flags never override seated high-cadence climbing (~80+ RPM).
     if (rider.isPlayer) {
-      if (state.standingClimbActive) {
-        if (smoothGrade < 0.025 || cadence >= 79 || cadence <= 18) {
-          state.standingClimbActive = false;
+      if (hasCadence) {
+        if (state.standingClimbActive) {
+          if (smoothGrade < 0.025 || cadence >= 79 || cadence <= 18) {
+            state.standingClimbActive = false;
+          }
+        } else if (smoothGrade > 0.03 && cadence > 20 && cadence < 75) {
+          state.standingClimbActive = true;
         }
-      } else if (
-        (smoothGrade > 0.03 && cadence > 20 && cadence < 75) ||
-        (rider.posture === 'standing' && smoothGrade > 0.028)
-      ) {
-        state.standingClimbActive = true;
+      } else {
+        // Fallback only when no cadence telemetry exists at all
+        if (state.standingClimbActive) {
+          if (smoothGrade < 0.025 || rider.posture !== 'standing') {
+            state.standingClimbActive = false;
+          }
+        } else if (rider.posture === 'standing' && smoothGrade > 0.028) {
+          state.standingClimbActive = true;
+        }
       }
     } else {
       if (smoothGrade >= 0.04 && cadence > 20) {
@@ -1983,6 +1998,7 @@ export class PelotonRenderer3D {
         telemetryInit: false,
         smoothPowerW: 0,
         smoothGradePct: 0,
+        smoothCadenceRpm: 85,
         standingClimbActive: false,
         aiStandTimerSec: 2 + (h % 14),
         easyDurationSec: 0,

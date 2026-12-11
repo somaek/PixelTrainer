@@ -18,8 +18,8 @@ import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import { latLonToTilePixel } from './demGridSampler3d.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
 
-export const OSM_SCENERY_CACHE_VERSION = 1;
-const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v1:';
+export const OSM_SCENERY_CACHE_VERSION = 2;
+const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v2:';
 
 const OSM_CORRIDOR_TILE_PAD_M = 350;
 export const OSM_MASK_CELL_M = 20;
@@ -30,14 +30,16 @@ const MAX_TOTAL_OSM_TILES = OPENFREEMAP_MAX_TOTAL_TILES;
 const MAX_CONCURRENT_OSM_TILES = OPENFREEMAP_MAX_CONCURRENT;
 const OSM_TILE_TIMEOUT_MS = OPENFREEMAP_TILE_TIMEOUT_MS;
 
-const MAX_OSM_BUILDINGS = 900;
-const MIN_BUILDING_ROAD_DIST_M = 12;
+const MAX_OSM_BUILDINGS = 2400;
+const MIN_BUILDING_ROAD_DIST_M = 11.5;
 const MAX_BUILDING_ROAD_DIST_M = 340;
 const METERS_PER_DEGREE_LAT = 111194.92664455873;
 
 const MASK_FOREST = 1;
 const MASK_TOWN = 2;
-const MAX_CACHE_JSON_CHARS = 1_400_000;
+const MASK_PARK = 4;
+const MASK_WATER = 8;
+const MAX_CACHE_JSON_CHARS = 1_800_000;
 
 export interface OsmBuildingFootprint3D {
   x: number;
@@ -58,6 +60,8 @@ export interface OsmSceneryDataset3D {
   buildings: OsmBuildingFootprint3D[];
   isForestAt(x: number, z: number): boolean;
   isTownAt(x: number, z: number): boolean;
+  isParkAt(x: number, z: number): boolean;
+  isWaterAt(x: number, z: number): boolean;
 }
 
 interface SerializedOsmSceneryDataset {
@@ -147,6 +151,18 @@ function createMaskBackedDataset(
       const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
       return (mask & MASK_TOWN) !== 0;
     },
+    isParkAt(x: number, z: number): boolean {
+      const gx = Math.floor(x * invCell);
+      const gz = Math.floor(z * invCell);
+      const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
+      return (mask & MASK_PARK) !== 0;
+    },
+    isWaterAt(x: number, z: number): boolean {
+      const gx = Math.floor(x * invCell);
+      const gz = Math.floor(z * invCell);
+      const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
+      return (mask & MASK_WATER) !== 0;
+    },
   };
 }
 
@@ -171,9 +187,9 @@ export function createFallbackOsmSceneryDataset(
       return terrain.sampleTerrainCover(x, z) === 'forest';
     },
     isTownAt(x: number, z: number): boolean {
-      if (urbanZones.length === 0) return false;
       const hit = spline.queryNearestRoad(x, z);
-      if (!hit || hit.distToCenterM > 260) return false;
+      if (!hit || hit.distToCenterM > 280) return false;
+      if (urbanZones.length === 0) return false;
       const d = hit.distAlongCourseM;
       for (let i = 0; i < urbanZones.length; i++) {
         if (d >= urbanZones[i].startM && d <= urbanZones[i].endM) {
@@ -181,6 +197,12 @@ export function createFallbackOsmSceneryDataset(
         }
       }
       return false;
+    },
+    isParkAt(_x: number, _z: number): boolean {
+      return false;
+    },
+    isWaterAt(x: number, z: number): boolean {
+      return terrain.sampleTerrainCover(x, z) === 'water';
     },
   };
 }
@@ -479,7 +501,7 @@ export async function fetchOsmSceneryForCourse(
 
       const powZ = Math.pow(2, tile.z);
 
-            // 1. Landcover wood polygons
+            // 1. Landcover wood, grass & park polygons
             const landcover = vt.layers.landcover;
             if (landcover) {
               const extent = landcover.extent || 4096;
@@ -489,7 +511,19 @@ export async function fetchOsmSceneryForCourse(
 
               for (let i = 0; i < landcover.length; i++) {
                 const feat = landcover.feature(i);
-                if (feat.type !== 3 || feat.properties.class !== 'wood') continue;
+                if (feat.type !== 3) continue;
+                const cls = feat.properties.class;
+                const sub = feat.properties.subclass;
+                let maskFlag = 0;
+                if (cls === 'wood') {
+                  maskFlag = MASK_FOREST;
+                } else if (
+                  cls === 'grass' &&
+                  (sub === 'park' || sub === 'garden' || sub === 'grass' || sub === 'recreation_ground')
+                ) {
+                  maskFlag = MASK_PARK;
+                }
+                if (maskFlag === 0) continue;
                 const rawRings = feat.loadGeometry();
                 const localRings: Array<Array<{ x: number; z: number }>> = [];
                 for (let r = 0; r < rawRings.length; r++) {
@@ -502,7 +536,7 @@ export async function fetchOsmSceneryForCourse(
                 }
                 rasterizePolygonRingsToMask(
                   localRings,
-                  MASK_FOREST,
+                  maskFlag,
                   OSM_MASK_CELL_M,
                   spline,
                   cellMasks,
@@ -511,7 +545,7 @@ export async function fetchOsmSceneryForCourse(
               }
             }
 
-            // 2. Landuse forest & urban/town polygons
+            // 2. Landuse forest, urban/town & park/garden polygons
             const landuse = vt.layers.landuse;
             if (landuse) {
               const extent = landuse.extent || 4096;
@@ -530,9 +564,21 @@ export async function fetchOsmSceneryForCourse(
                   cls === 'residential' ||
                   cls === 'commercial' ||
                   cls === 'retail' ||
-                  cls === 'industrial'
+                  cls === 'industrial' ||
+                  cls === 'neighbourhood' ||
+                  cls === 'suburb'
                 ) {
                   maskFlag = MASK_TOWN;
+                } else if (
+                  cls === 'park' ||
+                  cls === 'garden' ||
+                  cls === 'recreation_ground' ||
+                  cls === 'village_green' ||
+                  cls === 'cemetery' ||
+                  cls === 'stadium' ||
+                  cls === 'pitch'
+                ) {
+                  maskFlag = MASK_PARK;
                 }
                 if (maskFlag === 0) continue;
 
@@ -549,6 +595,67 @@ export async function fetchOsmSceneryForCourse(
                 rasterizePolygonRingsToMask(
                   localRings,
                   maskFlag,
+                  OSM_MASK_CELL_M,
+                  spline,
+                  cellMasks,
+                  intersectionsScratch
+                );
+              }
+            }
+
+            // 2B. Park & water layers (preserve famous city gardens, Tuileries, rivers & basins)
+            const parkLayer = vt.layers.park;
+            if (parkLayer) {
+              const extent = parkLayer.extent || 4096;
+              const size = extent * powZ;
+              const x0 = extent * tile.tx;
+              const y0 = extent * tile.ty;
+              for (let i = 0; i < parkLayer.length; i++) {
+                const feat = parkLayer.feature(i);
+                if (feat.type !== 3) continue;
+                const rawRings = feat.loadGeometry();
+                const localRings: Array<Array<{ x: number; z: number }>> = [];
+                for (let r = 0; r < rawRings.length; r++) {
+                  const rr = rawRings[r];
+                  const lr: Array<{ x: number; z: number }> = [];
+                  for (let p = 0; p < rr.length; p++) {
+                    lr.push(tileCoordToLocalXZ(rr[p].x, rr[p].y, x0, y0, size, xf));
+                  }
+                  localRings.push(lr);
+                }
+                rasterizePolygonRingsToMask(
+                  localRings,
+                  MASK_PARK,
+                  OSM_MASK_CELL_M,
+                  spline,
+                  cellMasks,
+                  intersectionsScratch
+                );
+              }
+            }
+
+            const waterLayer = vt.layers.water;
+            if (waterLayer) {
+              const extent = waterLayer.extent || 4096;
+              const size = extent * powZ;
+              const x0 = extent * tile.tx;
+              const y0 = extent * tile.ty;
+              for (let i = 0; i < waterLayer.length; i++) {
+                const feat = waterLayer.feature(i);
+                if (feat.type !== 3) continue;
+                const rawRings = feat.loadGeometry();
+                const localRings: Array<Array<{ x: number; z: number }>> = [];
+                for (let r = 0; r < rawRings.length; r++) {
+                  const rr = rawRings[r];
+                  const lr: Array<{ x: number; z: number }> = [];
+                  for (let p = 0; p < rr.length; p++) {
+                    lr.push(tileCoordToLocalXZ(rr[p].x, rr[p].y, x0, y0, size, xf));
+                  }
+                  localRings.push(lr);
+                }
+                rasterizePolygonRingsToMask(
+                  localRings,
+                  MASK_WATER,
                   OSM_MASK_CELL_M,
                   spline,
                   cellMasks,
@@ -650,18 +757,18 @@ export async function fetchOsmSceneryForCourse(
                   if (v > maxV) maxV = v;
                 }
 
-                const widthM = clamp(maxU - minU, 5.0, 26.0);
-                const depthM = clamp(maxV - minV, 5.0, 26.0);
+                const widthM = clamp(maxU - minU, 5.0, 34.0);
+                const depthM = clamp(maxV - minV, 5.0, 34.0);
 
                 const rawH =
                   Number(feat.properties.render_height) ||
                   Number(feat.properties.height) ||
-                  (Number(feat.properties['building:levels']) || 0) * 3.2;
+                  (Number(feat.properties['building:levels']) || 0) * 3.3;
                 const hashVar = Math.abs(Math.imul(Math.round(cx * 13) ^ Math.round(cz * 31), 2654435761)) % 100;
                 const heightM = clamp(
-                  Number.isFinite(rawH) && rawH > 1.5 ? rawH : 6.2 + (hashVar / 100) * 4.4,
+                  Number.isFinite(rawH) && rawH > 1.5 ? rawH : 7.0 + (hashVar / 100) * 5.2,
                   4.5,
-                  28.0
+                  140.0
                 );
 
                 buildings.push({
