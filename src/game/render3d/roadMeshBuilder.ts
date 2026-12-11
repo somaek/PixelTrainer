@@ -267,7 +267,8 @@ export interface BuiltCourseMeshes {
   junctionCount: number;
   rebuildRetainingWalls: (
     carvedTerrainSampler: (x: number, z: number) => number,
-    uncarvedTerrainSampler?: (x: number, z: number) => number
+    uncarvedTerrainSampler?: (x: number, z: number) => number,
+    urbanIntensitySampler?: (distM: number) => number
   ) => void;
   updateVisibility: (
     cameraPos: THREE.Vector3,
@@ -733,6 +734,85 @@ function createVergeTexture(landColorHex: string, isAridShoulder = false): THREE
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   return tex;
+}
+
+/**
+ * Generates a crisp 64x64 procedural concrete/limestone urban sidewalk texture:
+ * dark granite gutter shadow -> raised granite curb stone -> warm Parisian concrete paving slabs.
+ */
+function createUrbanSidewalkTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1); // 0 = gutter edge, 0.08..0.14 = granite curb, 0.14..1.0 = paving slabs
+      const grain = (deterministicNoise(x, y, 419) - 0.5) * 10;
+      const coarse = (deterministicNoise(x >> 2, y >> 2, 431) - 0.5) * 8;
+
+      let r = 186 + grain + coarse;
+      let g = 183 + grain + coarse;
+      let b = 176 + grain + coarse;
+
+      if (u < 0.055) {
+        // Gutter shadow line right beside tarmac
+        r = 128 + grain * 0.7;
+        g = 131 + grain * 0.7;
+        b = 135 + grain * 0.7;
+      } else if (u < 0.135) {
+        // Raised granite curb stone with crisp curbstone joints every 16px
+        const joint = (y & 15) === 0 ? -24 : 0;
+        r = 198 + grain * 0.8 + joint;
+        g = 199 + grain * 0.8 + joint;
+        b = 200 + grain * 0.8 + joint;
+      } else {
+        // Warm concrete/limestone paving slabs with subtle longitudinal & transverse joints
+        const seamY = (y & 15) === 0 ? -16 : 0;
+        const seamX = (x & 15) === 0 && u < 0.65 ? -12 : 0;
+        const outerFade = u > 0.68 ? ((u - 0.68) / 0.32) * -14 : 0;
+        r = 185 + grain + coarse + seamY + seamX + outerFade;
+        g = 182 + grain + coarse + seamY + seamX + outerFade;
+        b = 175 + grain + coarse + seamY + seamX + outerFade;
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = finalizeTileTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function defaultCourseUrbanIntensityAtDistance(course: CourseRoute, distM: number): number {
+  const distKm = distM / 1000;
+  if (Array.isArray(course.sectors)) {
+    for (let i = 0; i < course.sectors.length; i++) {
+      const s = course.sectors[i];
+      if (distKm >= s.startKm && distKm <= s.endKm) {
+        if (s.theme === 'city') return 0.90;
+        break;
+      }
+    }
+  }
+  if (Array.isArray(course.urbanZones)) {
+    for (let i = 0; i < course.urbanZones.length; i++) {
+      const z = course.urbanZones[i];
+      if (distM >= z.startM && distM <= z.endM) {
+        return z.density === 'city' ? 0.92 : z.density === 'town' ? 0.66 : 0.36;
+      }
+    }
+  }
+  return course.theme === 'city' ? 0.90 : 0.0;
 }
 
 /**
@@ -1646,7 +1726,8 @@ function buildVergeAndEmbankmentChunkGeometry(
   startRow: number,
   endRow: number,
   carvedTerrainSampler?: (x: number, z: number) => number,
-  uncarvedTerrainSampler?: (x: number, z: number) => number
+  uncarvedTerrainSampler?: (x: number, z: number) => number,
+  urbanIntensitySampler?: (distM: number) => number
 ): THREE.BufferGeometry | null {
   const localRows = endRow - startRow + 1;
   if (localRows < 2) return null;
@@ -1837,6 +1918,37 @@ function buildVergeAndEmbankmentChunkGeometry(
     const leftHasToe = leftHasWall && wallState.left.toeReachM[globalRow] > 1.2 && !Number.isNaN(wallState.left.toeFootY[globalRow]);
     const rightHasToe = rightHasWall && wallState.right.toeReachM[globalRow] > 1.2 && !Number.isNaN(wallState.right.toeFootY[globalRow]);
 
+    const urbanIntensity = urbanIntensitySampler
+      ? urbanIntensitySampler(distM)
+      : defaultCourseUrbanIntensityAtDistance(course, distM);
+    const urbanWeight = Math.max(0, Math.min(1, (urbanIntensity - 0.36) / 0.34));
+    const leftUrbanSidewalk = !leftHasWall && urbanWeight > 0.05 && leftReach >= 1.8;
+    const rightUrbanSidewalk = !rightHasWall && urbanWeight > 0.05 && rightReach >= 1.8;
+
+    // Raised granite curb (+0.14m) + flat concrete sidewalk deck on urban boulevards & town streets
+    if (leftUrbanSidewalk) {
+      const curbOffset = Math.min(0.32, leftReach * 0.25);
+      const walkSpan = Math.min(Math.max(curbOffset + 0.6, 4.4), leftReach * 0.72);
+      const curbRise = ROAD_SURFACE_ELEV_M + 0.14 * urbanWeight;
+      rowOffsets[2] = -(innerW + curbOffset);
+      rowOffsets[1] = -(innerW + walkSpan);
+      rowDrops[3] = ROAD_SURFACE_ELEV_M - 0.015;
+      rowDrops[2] = curbRise;
+      rowDrops[1] = curbRise;
+      rowDrops[0] = Math.min(curbRise - 0.12, sampleVergeDropForReach(leftReach) * (1 - urbanWeight * 0.72));
+    }
+    if (rightUrbanSidewalk) {
+      const curbOffset = Math.min(0.32, rightReach * 0.25);
+      const walkSpan = Math.min(Math.max(curbOffset + 0.6, 4.4), rightReach * 0.72);
+      const curbRise = ROAD_SURFACE_ELEV_M + 0.14 * urbanWeight;
+      rowOffsets[5] = innerW + curbOffset;
+      rowOffsets[6] = innerW + walkSpan;
+      rowDrops[4] = ROAD_SURFACE_ELEV_M - 0.015;
+      rowDrops[5] = curbRise;
+      rowDrops[6] = curbRise;
+      rowDrops[7] = Math.min(curbRise - 0.12, sampleVergeDropForReach(rightReach) * (1 - urbanWeight * 0.72));
+    }
+
     // When a retaining wall has a grassy toe-skirt, position k=1/6 tucked inside the wall foot
     // and k=0/7 reaching out to visible Tier 1 terrain / lower shoulder so the <=13m omitted hole is sealed.
     if (leftHasToe) {
@@ -1878,6 +1990,7 @@ function buildVergeAndEmbankmentChunkGeometry(
       const sideState = isLeft ? wallState.left : wallState.right;
       const sideHasWall = isLeft ? leftHasWall : rightHasWall;
       const sideHasToe = isLeft ? leftHasToe : rightHasToe;
+      const sideUrban = isLeft ? leftUrbanSidewalk : rightUrbanSidewalk;
       const isOuter = k === 0 || k === 7;
       const isMidVert = k === 1 || k === 6;
 
@@ -1895,7 +2008,7 @@ function buildVergeAndEmbankmentChunkGeometry(
           }
         }
         vy = Math.max(frame.position.y - 26.0, targetY);
-      } else if (!sideHasWall && (isOuter || isMidVert)) {
+      } else if (!sideHasWall && (isOuter || (isMidVert && !sideUrban))) {
         // Non-wall embankments:
         // - Wider gentle switchbacks slope cleanly toward lowerRoadY.
         // - Outer edge (k=0,7 at ±16m, nominal -2.0m): on flat ground & uphill cut-banks carvedY ≈ -1.6m > -2.0m
@@ -1946,7 +2059,7 @@ function buildVergeAndEmbankmentChunkGeometry(
       let cg = baseRGB[1] * gritJitter;
       let cb = baseRGB[2] * gritJitter;
 
-      if (cw > 0.001) {
+      if (cw > 0.001 && !sideUrban) {
         const tRGB = isInner ? cobbleInnerRGB : isMid ? cobbleMidRGB : null;
         if (tRGB) {
           cr = cr * (1 - cw) + tRGB[0] * gritJitter * cw;
@@ -1954,13 +2067,23 @@ function buildVergeAndEmbankmentChunkGeometry(
           cb = cb * (1 - cw) + tRGB[2] * gritJitter * cw;
         }
       }
-      if (dw > 0.001) {
+      if (dw > 0.001 && !sideUrban) {
         const dRGB = isInner ? dirtInnerRGB : isMid ? dirtMidRGB : null;
         if (dRGB) {
           cr = cr * (1 - dw) + dRGB[0] * gritJitter * dw;
           cg = cg * (1 - dw) + dRGB[1] * gritJitter * dw;
           cb = cb * (1 - dw) + dRGB[2] * gritJitter * dw;
         }
+      }
+
+      if (sideUrban) {
+        // Warm Parisian limestone / concrete sidewalk tones harmonized with createUrbanSidewalkTexture
+        const urbanR = isInner ? 0.78 : k === 2 || k === 5 ? 1.02 : isMidVert ? 0.98 : 0.88;
+        const urbanG = isInner ? 0.80 : k === 2 || k === 5 ? 1.02 : isMidVert ? 0.97 : 0.88;
+        const urbanB = isInner ? 0.82 : k === 2 || k === 5 ? 1.01 : isMidVert ? 0.95 : 0.87;
+        cr = cr * (1 - urbanWeight) + urbanR * gritJitter * urbanWeight;
+        cg = cg * (1 - urbanWeight) + urbanG * gritJitter * urbanWeight;
+        cb = cb * (1 - urbanWeight) + urbanB * gritJitter * urbanWeight;
       }
 
       colors[pIdx] = cr;
@@ -2813,6 +2936,31 @@ export function buildCourseRoadMeshes(
   });
   materials.push(vergeMat);
 
+  // 2A-urban. Crisp Parisian Concrete/Limestone Sidewalk & Granite Curb Material
+  const sidewalkTex = createUrbanSidewalkTexture();
+  textures.push(sidewalkTex);
+  const sidewalkMat = new THREE.MeshLambertMaterial({
+    map: sidewalkTex,
+    vertexColors: true,
+    fog: true,
+  });
+  materials.push(sidewalkMat);
+
+  const pickVergeMatForRange = (
+    sRow: number,
+    eRow: number,
+    uSampler?: (distM: number) => number
+  ): THREE.MeshLambertMaterial => {
+    let sumU = 0;
+    const samples = 5;
+    for (let k = 0; k < samples; k++) {
+      const r = Math.min(eRow, Math.round(sRow + ((eRow - sRow) * k) / (samples - 1)));
+      const d = roadDists[r];
+      sumU += uSampler ? uSampler(d) : defaultCourseUrbanIntensityAtDistance(course, d);
+    }
+    return sumU / samples >= 0.45 ? sidewalkMat : vergeMat;
+  };
+
   // 2B. Weathered Alpine Stone/Concrete Retaining Wall Material (fog: true, FrontSide)
   const wallTex = createRetainingWallTexture();
   textures.push(wallTex);
@@ -2891,7 +3039,7 @@ export function buildCourseRoadMeshes(
     let vergeMesh: THREE.Mesh | null = null;
     if (vergeGeom) {
       dynamicVergeAndWallGeometries.push(vergeGeom);
-      vergeMesh = new THREE.Mesh(vergeGeom, vergeMat);
+      vergeMesh = new THREE.Mesh(vergeGeom, pickVergeMatForRange(startRow, endRow));
       vergeMesh.name = `road-verge-chunk-${c}`;
       vergeMesh.frustumCulled = true;
       vergeMesh.matrixAutoUpdate = false;
@@ -3141,7 +3289,8 @@ export function buildCourseRoadMeshes(
     junctionCount: junctionCullEntries.length,
     rebuildRetainingWalls(
       nextCarvedSampler: (x: number, z: number) => number,
-      nextUncarvedSampler?: (x: number, z: number) => number
+      nextUncarvedSampler?: (x: number, z: number) => number,
+      urbanIntensitySampler?: (distM: number) => number
     ) {
       wallState = computeRetainingWallRowState(
         spline,
@@ -3174,11 +3323,15 @@ export function buildCourseRoadMeshes(
           startRow,
           endRow,
           nextCarvedSampler,
-          nextUncarvedSampler
+          nextUncarvedSampler,
+          urbanIntensitySampler
         );
         if (vergeGeom) {
           dynamicVergeAndWallGeometries.push(vergeGeom);
-          const vergeMesh = new THREE.Mesh(vergeGeom, vergeMat);
+          const vergeMesh = new THREE.Mesh(
+            vergeGeom,
+            pickVergeMatForRange(startRow, endRow, urbanIntensitySampler)
+          );
           vergeMesh.name = `road-verge-chunk-${ch.chunkIndex}`;
           vergeMesh.frustumCulled = true;
           vergeMesh.visible = wasVisible;

@@ -912,16 +912,6 @@ export class ThreeSceneRenderer {
           );
         }
 
-        // Remove temporary flat fallback ground plane once 3D terrain is live & anchor retaining walls to DEM
-        if (this.courseMeshes) {
-          this.courseMeshes.groundMesh.visible = false;
-          this.scene.remove(this.courseMeshes.groundMesh);
-          this.courseMeshes.rebuildRetainingWalls(
-            (x, z) => nextTerrain.sampleTerrainHeight(x, z),
-            (x, z) => nextTerrain.sampleUncarvedTerrainHeight(x, z)
-          );
-        }
-
         const biomeId = resolveCourseSceneryConfig(course, theme ?? course.theme).preset.id;
         const sceneryToken = ++this.sceneryBuildToken;
         const isSceneryCancelled = () =>
@@ -929,8 +919,21 @@ export class ThreeSceneRenderer {
           this.terrainBuildToken !== buildToken ||
           this.sceneryBuildToken !== sceneryToken;
 
-        const cachedOsm = loadCachedOsmSceneryDataset(course);
+        const cachedOsm = loadCachedOsmSceneryDataset(course, spline);
         const initialOsm = cachedOsm ?? createFallbackOsmSceneryDataset(spline, nextTerrain, course);
+        nextTerrain.applyUrbanGroundCover(initialOsm);
+
+        // Remove temporary flat fallback ground plane once 3D terrain is live & anchor retaining walls / sidewalks to DEM
+        if (this.courseMeshes) {
+          this.courseMeshes.groundMesh.visible = false;
+          this.scene.remove(this.courseMeshes.groundMesh);
+          this.courseMeshes.rebuildRetainingWalls(
+            (x, z) => nextTerrain.sampleTerrainHeight(x, z),
+            (x, z) => nextTerrain.sampleUncarvedTerrainHeight(x, z),
+            (d) => initialOsm.sampleUrbanIntensityAtDistance(d)
+          );
+        }
+
         const initialScenery = new SceneryInstancer3D();
         const initialStats = initialScenery.buildForCourse(
           spline,
@@ -983,6 +986,14 @@ export class ThreeSceneRenderer {
             .then((liveOsm) => {
               if (isSceneryCancelled() || liveOsm.source !== 'openfreemap') {
                 return;
+              }
+              nextTerrain.applyUrbanGroundCover(liveOsm);
+              if (this.courseMeshes) {
+                this.courseMeshes.rebuildRetainingWalls(
+                  (x, z) => nextTerrain.sampleTerrainHeight(x, z),
+                  (x, z) => nextTerrain.sampleUncarvedTerrainHeight(x, z),
+                  (d) => liveOsm.sampleUrbanIntensityAtDistance(d)
+                );
               }
               const liveScenery = new SceneryInstancer3D();
               const aniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;

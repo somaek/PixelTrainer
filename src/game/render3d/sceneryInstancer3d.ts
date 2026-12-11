@@ -36,6 +36,14 @@ import {
   isWesternNorthAmerica,
   sampleTreeFoliageColor,
 } from './treeGeometry3d.ts';
+import {
+  buildUrbanArchetypeGeometries,
+  createUrbanFacadeTexture,
+  inferRegionalCityStyle,
+  REGIONAL_CITY_PALETTES,
+  type RegionalCityPalette,
+  type UrbanArchetypeId,
+} from './urbanGeometry3d.ts';
 
 export interface SceneryBuildStats3D {
   source: 'openfreemap' | 'fallback';
@@ -58,8 +66,8 @@ const MIN_CLEAR_TREE_M = 9.5;
 const MIN_CLEAR_BUILDING_M = 10.5;
 const MIN_CLEAR_BARRIER_M = 4.15;
 
-const PER_SEG_MAX_TREES = 900;
-const PER_SEG_MAX_BUILDINGS = 240;
+const PER_SEG_MAX_TREES = 1200;
+const PER_SEG_MAX_BUILDINGS = 1200;
 const PER_SEG_MAX_PROPS = 1100;
 const PER_SEG_MAX_SPECTATORS = 1200;
 
@@ -111,9 +119,9 @@ const BIOME_SCENERY_SPECS: Record<SceneryBiomeId, BiomeScenerySpec> = {
     isArid: false,
   },
   city: {
-    trees: ['deciduous', 'pine'],
-    wallPalette: [0xd9d3c7, 0xb8b2a8, 0xc99c80, 0x9aa3ad],
-    roofPalette: [0x363c47, 0x4b525e, 0x5c3e36],
+    trees: ['deciduous', 'deciduous'],
+    wallPalette: [0xe3dac9, 0xd4cbb9, 0xc7bfb2, 0xb8b2a8],
+    roofPalette: [0x475361, 0x3b4552, 0x56606d],
     ruralProp: 'fence',
     hasSnowPines: false,
     isArid: false,
@@ -713,6 +721,7 @@ export class SceneryInstancer3D {
   private activeCourse: CourseRoute | null = null;
   private activeBiomeId: SceneryBiomeId = 'french-countryside';
   private activeSpec: BiomeScenerySpec = BIOME_SCENERY_SPECS['french-countryside'];
+  private activeRegionalPalette: RegionalCityPalette = REGIONAL_CITY_PALETTES['european-classic'];
   private activeSeed = 0;
   private activeTreelineM = 2250;
   private activeIsWesternMontane = false;
@@ -835,6 +844,22 @@ export class SceneryInstancer3D {
       this.sharedGeoms.set(`building:${kind}:roof`, rg);
     }
 
+    // 2B. Regional urban architectural archetypes (Haussmann, townhouse, commercial mid-rise, skyline tower)
+    for (const urbanKind of ['haussmann', 'townhouse', 'commercial', 'tower'] as const) {
+      const facadeTex = createUrbanFacadeTexture(urbanKind, this.stylePreset, this.maxAnisotropy);
+      if (facadeTex) this.textures.push(facadeTex);
+      makeLambert(`buildingWall:${urbanKind}`, {
+        color: 0xffffff,
+        map: facadeTex,
+        vertexColors: false,
+        fog: true,
+      });
+      const { wall, roof } = buildUrbanArchetypeGeometries(urbanKind);
+      this.geometries.push(wall, roof);
+      this.sharedGeoms.set(`building:${urbanKind}:wall`, wall);
+      this.sharedGeoms.set(`building:${urbanKind}:roof`, roof);
+    }
+
     // 3. Roadside furniture (town streetlights & sponsor barriers)
     makeLambert('prop', { color: 0xffffff, vertexColors: true, fog: true });
     const lightG = createStreetLightGeometry();
@@ -937,6 +962,8 @@ export class SceneryInstancer3D {
     this.activeCourse = course;
     this.activeBiomeId = biomeId;
     this.activeSpec = spec;
+    this.activeRegionalPalette =
+      REGIONAL_CITY_PALETTES[inferRegionalCityStyle(spline.meanLat, spline.originLon, biomeId)];
     this.activeSeed = hashString(course.id || course.name || biomeId);
     this.activeTreelineM = computeGeographicTreelineM(spline.meanLat, spline.originLon);
     this.activeIsWesternMontane = isWesternNA && !spec.isArid && spline.baseElevationM >= 1450;
@@ -1236,6 +1263,11 @@ export class SceneryInstancer3D {
     const buckets = new Map<string, PlacementBucket>();
     const buildingOccupancy = new Set<number>();
     const treeDedupeGrid = new Set<number>();
+    const placedBldgX: number[] = [];
+    const placedBldgZ: number[] = [];
+    const placedBldgR: number[] = [];
+    const placedBldgHash = new Map<number, number[]>();
+    const regionalPalette = this.activeRegionalPalette;
 
     let townMinX = Infinity;
     let townMaxX = -Infinity;
@@ -1283,14 +1315,51 @@ export class SceneryInstancer3D {
     };
 
     const markBuildingCell = (bx: number, bz: number, wM: number, dM: number) => {
-      const spanCells = Math.max(1, Math.ceil(Math.max(wM, dM) / 16));
-      const gx0 = Math.floor(bx / 16);
-      const gz0 = Math.floor(bz / 16);
-      for (let dx = -spanCells; dx <= spanCells; dx++) {
-        for (let dz = -spanCells; dz <= spanCells; dz++) {
-          buildingOccupancy.add(packCellKey(gx0 + dx, gz0 + dz));
+      const halfSpan = Math.max(wM, dM) * 0.5 + 2.0;
+      const gxMin = Math.floor((bx - halfSpan) / 12);
+      const gxMax = Math.floor((bx + halfSpan) / 12);
+      const gzMin = Math.floor((bz - halfSpan) / 12);
+      const gzMax = Math.floor((bz + halfSpan) / 12);
+      for (let gx = gxMin; gx <= gxMax; gx++) {
+        for (let gz = gzMin; gz <= gzMax; gz++) {
+          buildingOccupancy.add(packCellKey(gx, gz));
         }
       }
+    };
+
+    const overlapsExistingBuilding = (bx: number, bz: number, footAvgR: number): boolean => {
+      const cgx = Math.floor(bx / 28);
+      const cgz = Math.floor(bz / 28);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const list = placedBldgHash.get(packCellKey(cgx + dx, cgz + dz));
+          if (!list) continue;
+          for (let i = 0; i < list.length; i++) {
+            const idx = list[i];
+            const minSep = (footAvgR + placedBldgR[idx]) * 0.90;
+            const ddx = bx - placedBldgX[idx];
+            const ddz = bz - placedBldgZ[idx];
+            if (ddx * ddx + ddz * ddz < minSep * minSep) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
+    const recordPlacedBuilding = (bx: number, bz: number, footAvgR: number): void => {
+      const idx = placedBldgX.length;
+      placedBldgX.push(bx);
+      placedBldgZ.push(bz);
+      placedBldgR.push(footAvgR);
+      const key = packCellKey(Math.floor(bx / 28), Math.floor(bz / 28));
+      let list = placedBldgHash.get(key);
+      if (!list) {
+        list = [];
+        placedBldgHash.set(key, list);
+      }
+      list.push(idx);
     };
 
     const addBuildingAt = (
@@ -1300,48 +1369,110 @@ export class SceneryInstancer3D {
       dM: number,
       hM: number,
       yawRad: number,
-      salt: number
+      salt: number,
+      forcedArch?: UrbanArchetypeId,
+      allowPush = true
     ): boolean => {
       if (buildingCount >= PER_SEG_MAX_BUILDINGS) return false;
       let bx = x;
       let bz = z;
+
+      // Footprint-aware clearance against ALL legs of the spline so wide buildings
+      // NEVER overhang parallel/return carriageways (e.g. Champs-Élysées circuit).
+      const cornerRadius = Math.hypot(wM, dM) * 0.5;
+      const minCenterClear = Math.max(MIN_CLEAR_BUILDING_M, cornerRadius + 5.8);
       let hit = spline.queryNearestRoad(bx, bz);
 
-      if (hit && hit.distToCenterM < MIN_CLEAR_BUILDING_M) {
+      if (allowPush && hit && hit.distToCenterM < minCenterClear) {
         spline.sampleRoadFrame(hit.distAlongCourseM, 0, frame);
         const dx = bx - frame.position.x;
         const dz = bz - frame.position.z;
         const sideSign = dx * frame.right.x + dz * frame.right.z >= 0 ? 1 : -1;
-        const pushExtra = MIN_CLEAR_BUILDING_M - hit.distToCenterM + 1.5;
+        const pushExtra = minCenterClear - hit.distToCenterM + 1.4;
         bx += frame.right.x * sideSign * pushExtra;
         bz += frame.right.z * sideSign * pushExtra;
         hit = spline.queryNearestRoad(bx, bz);
       }
 
-      if (hit && hit.distToCenterM < MIN_CLEAR_TARMAC_M + 3.5) return false;
+      if (hit && hit.distToCenterM < minCenterClear - 0.1) return false;
+      if (spline.isNearCrossingOrTurnaroundBulb(bx, bz, Math.max(15.0, cornerRadius + 7.2))) {
+        return false;
+      }
+      if (osmData.isParkAt(bx, bz)) return false;
       if (spline.isPointInSwitchbackDropZone(bx, bz, hit, 28.0)) return false;
+
+      const footAvgR = (wM + dM) * 0.25;
+      if (overlapsExistingBuilding(bx, bz, footAvgR)) return false;
+
       const groundY = terrain.sampleVisualGroundHeight(bx, bz, hit);
       if (!Number.isFinite(groundY) || this.isWaterAt(bx, bz, groundY)) return false;
 
-      const archKind =
-        seededRand(seed, salt * 13 + 1) < 0.72 || biomeId !== 'city' ? 'gable' : 'block';
+      const distToRoadM = hit ? hit.distToCenterM : 60;
+      const localUrban = hit
+        ? osmData.sampleUrbanIntensityAtDistance(hit.distAlongCourseM)
+        : osmData.isTownAt(bx, bz)
+          ? 0.65
+          : 0;
+
+      let archKind: UrbanArchetypeId;
+      if (forcedArch) {
+        archKind = forcedArch;
+      } else if (hM >= 38.0) {
+        archKind = 'tower';
+      } else if (hM >= 22.0) {
+        archKind =
+          regionalPalette.style === 'european-classic' && distToRoadM < 56
+            ? 'haussmann'
+            : seededRand(seed, salt * 13 + 1) < 0.56
+              ? 'haussmann'
+              : 'commercial';
+      } else if (hM >= 13.5 && localUrban >= 0.35) {
+        archKind =
+          localUrban >= 0.56
+            ? 'haussmann'
+            : seededRand(seed, salt * 13 + 1) < 0.55
+              ? 'townhouse'
+              : 'commercial';
+      } else if (localUrban >= 0.34) {
+        archKind = seededRand(seed, salt * 13 + 1) < 0.74 ? 'townhouse' : 'gable';
+      } else {
+        archKind = seededRand(seed, salt * 13 + 1) < 0.76 ? 'gable' : 'block';
+      }
 
       tmpPos.set(bx, groundY, bz);
       tmpQuat.setFromAxisAngle(UP_Y, yawRad);
       tmpScale.set(wM, hM, dM);
       tmpMat.compose(tmpPos, tmpQuat, tmpScale);
 
-      const wallHex =
-        spec.wallPalette[Math.floor(seededRand(seed, salt * 13 + 2) * spec.wallPalette.length)];
+      let wallPal: readonly number[];
+      let roofPal: readonly number[];
+      if (archKind === 'haussmann') {
+        wallPal = regionalPalette.streetwallWallPalette;
+        roofPal = regionalPalette.streetwallRoofPalette;
+      } else if (archKind === 'townhouse') {
+        wallPal = regionalPalette.townhouseWallPalette;
+        roofPal = regionalPalette.townhouseRoofPalette;
+      } else if (archKind === 'commercial') {
+        wallPal = regionalPalette.commercialWallPalette;
+        roofPal = regionalPalette.commercialRoofPalette;
+      } else if (archKind === 'tower') {
+        wallPal = regionalPalette.towerWallPalette;
+        roofPal = regionalPalette.towerRoofPalette;
+      } else {
+        wallPal = spec.wallPalette;
+        roofPal = spec.roofPalette;
+      }
+
+      const wallHex = wallPal[Math.floor(seededRand(seed, salt * 13 + 2) * wallPal.length)];
       tmpColor.setHex(wallHex);
       pushLocal(`building:${archKind}:wall`, bx, bz);
 
-      const roofHex =
-        spec.roofPalette[Math.floor(seededRand(seed, salt * 13 + 3) * spec.roofPalette.length)];
+      const roofHex = roofPal[Math.floor(seededRand(seed, salt * 13 + 3) * roofPal.length)];
       tmpColor.setHex(roofHex);
       pushLocal(`building:${archKind}:roof`, bx, bz);
 
       markBuildingCell(bx, bz, wM, dM);
+      recordPlacedBuilding(bx, bz, footAvgR);
       buildingCount++;
       return true;
     };
@@ -1379,19 +1510,20 @@ export class SceneryInstancer3D {
       salt: number,
       forcedVariant: TreeVariantId | null,
       ageMultiplier: number,
-      dedupeCellM: number
+      dedupeCellM: number,
+      minRoadClearM = MIN_CLEAR_TREE_M
     ): TreeVariantId | null => {
       if (treeCount >= PER_SEG_MAX_TREES) return null;
       const cellKey = packCellKey(Math.floor(tx / dedupeCellM), Math.floor(tz / dedupeCellM));
       if (treeDedupeGrid.has(cellKey)) return null;
 
-      if (buildingOccupancy.has(packCellKey(Math.floor(tx / 16), Math.floor(tz / 16)))) {
+      if (buildingOccupancy.has(packCellKey(Math.floor(tx / 12), Math.floor(tz / 12)))) {
         return null;
       }
 
       if (spline.isNearCrossingOrTurnaroundBulb(tx, tz, 14.0)) return null;
       const roadHit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
-      if (roadHit && roadHit.distToCenterM < MIN_CLEAR_TREE_M) return null;
+      if (roadHit && roadHit.distToCenterM < minRoadClearM) return null;
       if (spline.isPointInSwitchbackDropZone(tx, tz, roadHit, 28.0)) return null;
       const groundY = terrain.sampleVisualGroundHeight(tx, pzOrTz(tz), roadHit);
       if (!Number.isFinite(groundY) || this.isWaterAt(tx, tz, groundY)) return null;
@@ -1466,8 +1598,13 @@ export class SceneryInstancer3D {
 
     const pzOrTz = (val: number): number => val;
 
-    const tryPlaceTree = (tx: number, tz: number, salt: number): boolean => {
-      const primaryVariant = placeSingleTree(tx, tz, salt, null, 1.0, 9);
+    const tryPlaceTree = (
+      tx: number,
+      tz: number,
+      salt: number,
+      forcedVariant: TreeVariantId | null = null
+    ): boolean => {
+      const primaryVariant = placeSingleTree(tx, tz, salt, forcedVariant, 1.0, 9);
       if (!primaryVariant) return false;
 
       // Spawn 1-2 shorter companion trees / saplings (0.55-0.80x height, 2.5-6.5m away)
@@ -1487,49 +1624,214 @@ export class SceneryInstancer3D {
     };
 
     // =========================================================================
-    // 1. Band B: Real OSM Buildings or Procedural Urban/Rural Cottages in Segment
+    // 1. Band B: Real OSM Footprints + 3-Band Regional Urban Streetwall / Blocks / Skyline Towers
     // =========================================================================
-    if (osmData.buildings.length > 0) {
-      const segBuildings = this.osmBuildingsBySeg.get(segIdx);
-      if (segBuildings) {
-        for (let i = 0; i < segBuildings.length && buildingCount < PER_SEG_MAX_BUILDINGS; i++) {
-          const b = segBuildings[i];
+    const segBuildings = this.osmBuildingsBySeg.get(segIdx);
+    if (segBuildings && segBuildings.length > 0) {
+      for (let i = 0; i < segBuildings.length && buildingCount < PER_SEG_MAX_BUILDINGS; i++) {
+        const b = segBuildings[i];
+        const bHit = spline.queryNearestRoad(b.x, b.z, this.tmpRoadHit);
+        const bUrban = bHit ? osmData.sampleUrbanIntensityAtDistance(bHit.distAlongCourseM) : 0.4;
+        let resolvedH = clamp(b.heightM, 4.5, 140.0);
+        // When OSM footprint lacks explicit render_height in a dense metropolis, lift a share to authentic mid-rise height
+        if (resolvedH <= 9.5 && bUrban >= 0.72) {
+          const liftRoll = seededRand(seed, segIdx * 4099 + i * 7 + 3);
+          if (liftRoll < 0.68) {
+            resolvedH =
+              regionalPalette.streetwallHeightMinM +
+              seededRand(seed, segIdx * 4099 + i * 7 + 5) *
+                (regionalPalette.streetwallHeightMaxM - regionalPalette.streetwallHeightMinM);
+          }
+        }
+        addBuildingAt(
+          b.x,
+          b.z,
+          clamp(b.widthM, 6.0, 34.0),
+          clamp(b.depthM, 5.5, 28.0),
+          resolvedH,
+          b.yawRad,
+          segIdx * 2000 + i + 101
+        );
+      }
+    }
+
+    // 1B. Dense 3-Band Regional Urban Infill (runs seamlessly alongside OSM footprints & offline fallbacks,
+    // skipping any spot already occupied by an OSM building, a park, or any leg of the course spline)
+    const streetwallStepM = 17;
+    const firstUrbanD = Math.ceil(Math.max(-40, segStartM) / streetwallStepM) * streetwallStepM;
+    for (
+      let d = firstUrbanD;
+      (isLastSeg ? d <= segEndM : d < segEndM) && buildingCount < PER_SEG_MAX_BUILDINGS;
+      d += streetwallStepM
+    ) {
+      const urbanU = osmData.sampleUrbanIntensityAtDistance(d);
+      if (urbanU < 0.30) continue;
+      const stepIdx = Math.round(d / streetwallStepM) + 20000;
+      const isMajorCity = urbanU >= 0.62;
+
+      for (let sIdx = 0; sIdx < 2 && buildingCount < PER_SEG_MAX_BUILDINGS; sIdx++) {
+        const side: -1 | 1 = sIdx === 0 ? -1 : 1;
+        const bSalt = stepIdx * 29 + sIdx * 13;
+        const frontChance = isMajorCity ? 0.94 : 0.72;
+        if (seededRand(seed, bSalt + 1) > frontChance) continue;
+
+        const wM = isMajorCity
+          ? 13.5 + seededRand(seed, bSalt + 2) * 5.2
+          : 9.0 + seededRand(seed, bSalt + 2) * 4.5;
+        const dM = isMajorCity
+          ? 11.0 + seededRand(seed, bSalt + 3) * 4.0
+          : 8.0 + seededRand(seed, bSalt + 3) * 3.5;
+        const hM = isMajorCity
+          ? regionalPalette.streetwallHeightMinM +
+            seededRand(seed, bSalt + 4) *
+              (regionalPalette.streetwallHeightMaxM - regionalPalette.streetwallHeightMinM)
+          : 7.5 + seededRand(seed, bSalt + 4) * 7.2;
+
+        // Place facade front cleanly behind sidewalk + boulevard trees (~16.5m..24m center offset)
+        const latAbs = isMajorCity
+          ? 18.2 + dM * 0.45 + (seededRand(seed, bSalt + 5) - 0.5) * 2.2
+          : 15.5 + dM * 0.45 + seededRand(seed, bSalt + 5) * 6.5;
+        spline.sampleRoadFrame(d, side * latAbs, frame);
+        // Point +Z (front facade/dormers) directly toward the cyclists on the avenue
+        const faceRoadYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
+        const frontArch: UrbanArchetypeId = isMajorCity
+          ? seededRand(seed, bSalt + 6) < 0.80
+            ? 'haussmann'
+            : 'commercial'
+          : 'townhouse';
+
+        addBuildingAt(
+          frame.position.x,
+          frame.position.z,
+          wM,
+          dM,
+          hM,
+          faceRoadYaw,
+          bSalt + 5000,
+          frontArch,
+          false
+        );
+      }
+    }
+
+    // Band 2: Secondary Mid-Rise Urban Blocks (38m..145m lateral) for deep architectural fabric
+    const midBlockStepM = 25;
+    const firstMidBlockD = Math.ceil(Math.max(-20, segStartM) / midBlockStepM) * midBlockStepM;
+    for (
+      let d = firstMidBlockD;
+      (isLastSeg ? d <= segEndM : d < segEndM) && buildingCount < PER_SEG_MAX_BUILDINGS;
+      d += midBlockStepM
+    ) {
+      const urbanU = osmData.sampleUrbanIntensityAtDistance(d);
+      if (urbanU < 0.44) continue;
+      const stepIdx = Math.round(d / midBlockStepM) + 40000;
+      const rowLats = urbanU >= 0.70 ? [44, 76, 114] : [42, 74];
+
+      for (let sIdx = 0; sIdx < 2 && buildingCount < PER_SEG_MAX_BUILDINGS; sIdx++) {
+        const side: -1 | 1 = sIdx === 0 ? -1 : 1;
+        for (let rIdx = 0; rIdx < rowLats.length && buildingCount < PER_SEG_MAX_BUILDINGS; rIdx++) {
+          const bSalt = stepIdx * 43 + sIdx * 17 + rIdx * 7;
+          const blockChance = urbanU >= 0.68 ? 0.84 : 0.56;
+          if (seededRand(seed, bSalt + 1) > blockChance) continue;
+
+          const latAbs = rowLats[rIdx] + (seededRand(seed, bSalt + 2) - 0.5) * 16.0;
+          const jitterD = d + (seededRand(seed, bSalt + 3) - 0.5) * 14.0;
+          spline.sampleRoadFrame(jitterD, side * latAbs, frame);
+
+          const isCloseTower =
+            urbanU >= 0.72 &&
+            rIdx >= 1 &&
+            seededRand(seed, bSalt + 4) < regionalPalette.closeTowerShare;
+          const wM = isCloseTower
+            ? 17.0 + seededRand(seed, bSalt + 5) * 9.0
+            : 13.5 + seededRand(seed, bSalt + 5) * 9.0;
+          const dM = isCloseTower
+            ? 16.0 + seededRand(seed, bSalt + 6) * 8.0
+            : 12.0 + seededRand(seed, bSalt + 6) * 7.5;
+          const hM = isCloseTower
+            ? regionalPalette.towerHeightMinM * 0.82 +
+              seededRand(seed, bSalt + 7) * 28.0
+            : urbanU >= 0.65
+              ? 16.5 + seededRand(seed, bSalt + 7) * 19.0
+              : 9.0 + seededRand(seed, bSalt + 7) * 9.0;
+
+          const baseYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
+          const rot90 = seededRand(seed, bSalt + 8) < 0.32 ? Math.PI * 0.5 : 0;
+          const arch: UrbanArchetypeId = isCloseTower
+            ? 'tower'
+            : urbanU >= 0.65
+              ? seededRand(seed, bSalt + 9) < 0.55
+                ? 'haussmann'
+                : 'commercial'
+              : 'townhouse';
+
           addBuildingAt(
-            b.x,
-            b.z,
-            clamp(b.widthM, 5.5, 22.0),
-            clamp(b.depthM, 5.0, 18.0),
-            clamp(b.heightM, 4.5, 16.0),
-            b.yawRad,
-            segIdx * 1000 + i + 101
+            frame.position.x,
+            frame.position.z,
+            wM,
+            dM,
+            hM,
+            baseYaw + rot90,
+            bSalt + 12000,
+            arch,
+            false
           );
         }
       }
-    } else {
-      const urbanZones = Array.isArray(course.urbanZones) ? course.urbanZones : [];
-      for (let u = 0; u < urbanZones.length && buildingCount < PER_SEG_MAX_BUILDINGS; u++) {
-        const zZone = urbanZones[u];
-        if (zZone.endM < segStartM || zZone.startM > segEndM) continue;
-        const spacing = zZone.density === 'city' ? 22 : zZone.density === 'town' ? 28 : 38;
-        const firstStep = Math.max(0, Math.ceil((segStartM - zZone.startM) / spacing));
-        for (let stepIdx = firstStep; buildingCount < PER_SEG_MAX_BUILDINGS; stepIdx++) {
-          const d = zZone.startM + stepIdx * spacing;
-          if (d > zZone.endM || (isLastSeg ? d > segEndM : d >= segEndM)) break;
-          const bSeedBase = (u + 1) * 50000 + stepIdx * 17;
-          for (const side of [-1, 1]) {
-            const bSalt = bSeedBase + (side > 0 ? 1 : 0);
-            if (seededRand(seed, bSalt * 17) < 0.25) continue;
-            const latDist = side * (13.5 + seededRand(seed, bSalt * 17 + 1) * 16.0);
-            spline.sampleRoadFrame(d, latDist, frame);
-            const roadYaw = Math.atan2(frame.right.x, frame.right.z) + (side > 0 ? Math.PI : 0);
-            const w = 7.0 + seededRand(seed, bSalt * 17 + 2) * 7.0;
-            const dep = 6.0 + seededRand(seed, bSalt * 17 + 3) * 5.0;
-            const h = (zZone.density === 'city' ? 8.5 : 5.8) + seededRand(seed, bSalt * 17 + 4) * 5.2;
-            addBuildingAt(frame.position.x, frame.position.z, w, dep, h, roadYaw, bSalt + 5000);
-          }
+    }
+
+    // Band 3: Distant Skyline Towers (96m..315m lateral) in major cities (e.g. La Défense / Montparnasse / downtown cores)
+    const skylineStepM = 46;
+    const firstSkylineD = Math.ceil(Math.max(0, segStartM) / skylineStepM) * skylineStepM;
+    for (
+      let d = firstSkylineD;
+      (isLastSeg ? d <= segEndM : d < segEndM) && buildingCount < PER_SEG_MAX_BUILDINGS;
+      d += skylineStepM
+    ) {
+      const urbanU = osmData.sampleUrbanIntensityAtDistance(d);
+      if (urbanU < 0.66) continue;
+      const localMaxH = osmData.sampleUrbanMaxHeightAtDistance(d);
+      const stepIdx = Math.round(d / skylineStepM) + 60000;
+      // Cluster skyline districts organically so towers form dramatic business-district silhouettes
+      const districtWave = 0.5 + 0.5 * Math.sin(d * 0.0028 + (seed % 97));
+      const towersPerSide = districtWave > 0.35 ? 2 : 1;
+
+      for (let sIdx = 0; sIdx < 2 && buildingCount < PER_SEG_MAX_BUILDINGS; sIdx++) {
+        const side: -1 | 1 = sIdx === 0 ? -1 : 1;
+        for (let tIdx = 0; tIdx < towersPerSide && buildingCount < PER_SEG_MAX_BUILDINGS; tIdx++) {
+          const bSalt = stepIdx * 53 + sIdx * 19 + tIdx * 11;
+          if (seededRand(seed, bSalt + 1) > 0.78) continue;
+
+          const latAbs = 104 + tIdx * 78 + seededRand(seed, bSalt + 2) * 84;
+          const jitterD = d + (seededRand(seed, bSalt + 3) - 0.5) * 34.0;
+          spline.sampleRoadFrame(jitterD, side * latAbs, frame);
+
+          const wM = 19.0 + seededRand(seed, bSalt + 4) * 13.0;
+          const dM = 18.0 + seededRand(seed, bSalt + 5) * 12.0;
+          const minTowerH = Math.max(46, regionalPalette.towerHeightMinM);
+          const maxTowerH = Math.min(138, Math.max(regionalPalette.towerHeightMaxM, localMaxH * 1.05));
+          const hM = minTowerH + seededRand(seed, bSalt + 6) * Math.max(12, maxTowerH - minTowerH);
+          const towerYaw =
+            Math.atan2(-side * frame.right.x, -side * frame.right.z) +
+            (seededRand(seed, bSalt + 7) - 0.5) * 0.35;
+
+          addBuildingAt(
+            frame.position.x,
+            frame.position.z,
+            wM,
+            dM,
+            hM,
+            towerYaw,
+            bSalt + 24000,
+            'tower',
+            false
+          );
         }
       }
+    }
 
+    // 1C. Rural roadside farmhouses / cottages ONLY outside urban segments when OSM is empty
+    if (osmData.buildings.length === 0) {
       const ruralStep = 360;
       const firstRuralD = Math.ceil(Math.max(140, segStartM) / ruralStep) * ruralStep;
       const lastRuralMaxD = Math.min(totalDistM - 140, segEndM);
@@ -1539,6 +1841,7 @@ export class SceneryInstancer3D {
         buildingCount < PER_SEG_MAX_BUILDINGS;
         d += ruralStep
       ) {
+        if (osmData.sampleUrbanIntensityAtDistance(d) >= 0.28) continue;
         if (seededRand(seed, Math.round(d) + 911) < 0.38) continue;
         const side = seededRand(seed, Math.round(d) + 912) < 0.5 ? -1 : 1;
         const latDist = side * (18 + seededRand(seed, Math.round(d) + 913) * 42);
@@ -1655,9 +1958,47 @@ export class SceneryInstancer3D {
     }
 
     // =========================================================================
-    // 3. Band C2 & C3: Town Streetlights & Climb Spectators in Segment
+    // 3. Band C2 & C3: Urban Boulevard Trees, Streetlights & Spectators in Segment
     // =========================================================================
-    const lightStep = 36;
+    const blvdStep = 19;
+    const firstBlvdD = Math.ceil(Math.max(-20, segStartM) / blvdStep) * blvdStep;
+    for (
+      let d = firstBlvdD;
+      (isLastSeg ? d <= segEndM : d < segEndM) && treeCount < PER_SEG_MAX_TREES;
+      d += blvdStep
+    ) {
+      const urbanU = osmData.sampleUrbanIntensityAtDistance(d);
+      if (urbanU < 0.40) continue;
+      if (this.isInBarrierChute(d)) continue;
+      const stepIdx = Math.round(d / blvdStep) + 70000;
+      const isGrandBoulevard = urbanU >= 0.65;
+      for (let sIdx = 0; sIdx < 2 && treeCount < PER_SEG_MAX_TREES; sIdx++) {
+        const side: -1 | 1 = sIdx === 0 ? -1 : 1;
+        const salt = stepIdx * 17 + sIdx * 7;
+        if (!isGrandBoulevard && seededRand(seed, salt + 1) > 0.68) continue;
+        if (spline.hasSwitchbackDropZoneAtDistance(d, side, 22.0)) continue;
+        const latAbs = 8.4 + (seededRand(seed, salt + 2) - 0.5) * 0.8;
+        spline.sampleRoadFrame(d, side * latAbs, frame);
+        const ageScale = 0.86 + seededRand(seed, salt + 3) * 0.22;
+        const blvdVariant: TreeVariantId =
+          biomeId === 'mediterranean' || biomeId === 'tuscany'
+            ? seededRand(seed, salt + 4) < 0.65
+              ? 'deciduous'
+              : 'umbrella'
+            : 'deciduous';
+        placeSingleTree(
+          frame.position.x,
+          frame.position.z,
+          salt + 31,
+          blvdVariant,
+          ageScale,
+          6.5,
+          7.4
+        );
+      }
+    }
+
+    const lightStep = 24;
     const firstLightD = Math.ceil(Math.max(-20, segStartM) / lightStep) * lightStep;
     for (
       let d = firstLightD;
@@ -1665,8 +2006,9 @@ export class SceneryInstancer3D {
       d += lightStep
     ) {
       if (this.isInBarrierChute(d)) continue;
+      const urbanU = osmData.sampleUrbanIntensityAtDistance(d);
       spline.sampleRoadFrame(d, 0, frame);
-      if (!osmData.isTownAt(frame.position.x, frame.position.z)) continue;
+      if (urbanU < 0.35 && !osmData.isTownAt(frame.position.x, frame.position.z)) continue;
       const side: -1 | 1 = Math.round(d / lightStep) % 2 === 0 ? 1 : -1;
       if (spline.hasSwitchbackDropZoneAtDistance(d, side, 28.0)) continue;
       const sx = frame.position.x + frame.right.x * (side * 5.65);
@@ -1783,12 +2125,22 @@ export class SceneryInstancer3D {
           const wz = frame.position.z;
 
           const inForest = osmData.isForestAt(wx, wz);
+          const inPark = osmData.isParkAt(wx, wz);
           const inTown = osmData.isTownAt(wx, wz);
-          if (inTown && seededRand(seed, salt * 7 + 3) < 0.72) continue;
 
-          if (inForest) {
+          if (inPark) {
+            // Lush multi-age deciduous city park groves (e.g. Tuileries & Champs-Élysées gardens)
+            if (seededRand(seed, salt * 7 + 3) < 0.78) {
+              tryPlaceTree(wx, wz, salt, biomeId === 'city' ? 'deciduous' : null);
+            }
+          } else if (inForest) {
             tryPlaceTree(wx, wz, salt);
-          } else if (!inTown) {
+          } else if (inTown) {
+            // Courtyard & urban plaza deciduous trees tucked between blocks
+            if (seededRand(seed, salt * 7 + 3) < 0.24) {
+              tryPlaceTree(wx, wz, salt, biomeId === 'city' ? 'deciduous' : null);
+            }
+          } else {
             const hasSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
             if (hasSat && this.tmpSatSample.cover === 'bare' && localAridityI < 20) {
               continue;
@@ -1842,6 +2194,7 @@ export class SceneryInstancer3D {
           const wx = frame.position.x;
           const wz = frame.position.z;
           const inForest = osmData.isForestAt(wx, wz);
+          const inPark = osmData.isParkAt(wx, wz);
           const inTown = osmData.isTownAt(wx, wz);
           const hasSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
           const isBareDry = hasSat && this.tmpSatSample.cover === 'bare' && localAridityI < 20;
@@ -1849,7 +2202,11 @@ export class SceneryInstancer3D {
             (biomeId === 'alpine' || biomeId === 'nordic' || isWesternMontane ? 0.58 : 0.28) *
             aridityTreeScale *
             (hasSat && this.tmpSatSample.cover === 'forest' ? 1.3 : 1.0);
-          if (
+          if (inPark) {
+            if (seededRand(seed, salt * 11 + 5) < 0.72) {
+              tryPlaceTree(wx, wz, salt, biomeId === 'city' ? 'deciduous' : null);
+            }
+          } else if (
             inForest ||
             (!inTown &&
               !spec.isArid &&
@@ -1883,6 +2240,10 @@ export class SceneryInstancer3D {
     const materialForSlot = (slotKey: string): THREE.Material => {
       if (slotKey.endsWith(':trunk')) return this.sharedMats.get('treeTrunk')!;
       if (slotKey.endsWith(':foliage')) return this.sharedMats.get('treeFoliage')!;
+      if (slotKey === 'building:haussmann:wall') return this.sharedMats.get('buildingWall:haussmann')!;
+      if (slotKey === 'building:townhouse:wall') return this.sharedMats.get('buildingWall:townhouse')!;
+      if (slotKey === 'building:commercial:wall') return this.sharedMats.get('buildingWall:commercial')!;
+      if (slotKey === 'building:tower:wall') return this.sharedMats.get('buildingWall:tower')!;
       if (slotKey.endsWith(':wall')) return this.sharedMats.get('buildingWall')!;
       if (slotKey.endsWith(':roof')) return this.sharedMats.get('buildingRoof')!;
       if (slotKey === 'prop:barrier') return this.sharedMats.get('barrier')!;

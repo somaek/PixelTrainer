@@ -382,6 +382,7 @@ interface BiomeTerrainPalette {
   arid: string;
   isAridRegion?: boolean;
   isCoastalRegion?: boolean;
+  isCityRegion?: boolean;
   syntheticReliefScale: number;
   syntheticRidgeScale: number;
 }
@@ -411,13 +412,14 @@ const BIOME_TERRAIN_PALETTES: Record<SceneryBiomeId, BiomeTerrainPalette> = {
     syntheticRidgeScale: 260,
   },
   city: {
-    meadow: '#58854c',
-    forest: '#385e3e',
-    farmland: '#6e8c55',
-    rock: '#78808a',
+    meadow: '#5b8a49',
+    forest: '#3d6640',
+    farmland: '#8c8d89',
+    rock: '#83878c',
     snow: '#e8eef5',
     water: '#33658a',
-    arid: '#8c897d',
+    arid: '#94938b',
+    isCityRegion: true,
     syntheticReliefScale: 0.32,
     syntheticRidgeScale: 90,
   },
@@ -759,6 +761,10 @@ function buildPaletteColorTable(palette: BiomeTerrainPalette): PaletteColorTable
 const _smoothSatColor = new THREE.Color();
 const _smoothSlateRockColor = new THREE.Color('#6b7b90');
 const _smoothAlpineMistColor = new THREE.Color('#8699ad');
+const _smoothUrbanConcreteColor = new THREE.Color('#8b8d8e');
+const _smoothUrbanPlazaColor = new THREE.Color('#a3a098');
+const _smoothUrbanParkColor = new THREE.Color('#538843');
+const _smoothUrbanWorkColor = new THREE.Color();
 
 /**
  * Computes a continuous, multi-band elevation & slope-blended vertex color (zero hard binary cover seams),
@@ -798,7 +804,20 @@ function computeSmoothTerrainVertexColor(
   const patchNoise = fbm2D(vx * 0.0011, vz * 0.0011, seed + 311, 2);
   const belowTreelineT = 1 - smoothstep01((absElevM - (treelineM - 220)) / 300);
 
-  if (palette.isAridRegion) {
+  const cConcreteBase = _smoothUrbanConcreteColor;
+  const cPlazaTone = _smoothUrbanPlazaColor;
+  if (palette.isCityRegion) {
+    // Urban city biome: warm paved concrete/limestone city blocks near the route, green parks in patches
+    const cityCorridorT = 1 - smoothstep01((distToRoadM - 220) / 360);
+    const parkPatchT = smoothstep01((patchNoise - 0.68) / 0.24) * 0.72;
+    const concreteMix = clamp(cityCorridorT * (1 - parkPatchT) * 0.88, 0, 0.90);
+    outColor.copy(cMeadow).lerp(cForest, smoothstep01((patchNoise - 0.48) / 0.32) * 0.45);
+    if (concreteMix > 0.001) {
+      const plazaVar = smoothstep01((fbm2D(vx * 0.0045, vz * 0.0045, seed + 809, 2) - 0.32) / 0.42);
+      _smoothUrbanWorkColor.copy(cConcreteBase).lerp(cPlazaTone, plazaVar);
+      outColor.lerp(_smoothUrbanWorkColor, concreteMix);
+    }
+  } else if (palette.isAridRegion) {
     // Smooth arid/scrub/meadow/forest gradient without binary step transitions
     const meadowMix = smoothstep01((patchNoise - 0.35) / 0.42) * 0.65;
     outColor.copy(cArid).lerp(cMeadow, meadowMix);
@@ -1036,6 +1055,8 @@ interface NearChunkRuntime {
   covers: Uint8Array;
   /** Optional DEM-stage low-zoom satellite RGB samples (NEAR_GRID_DIM * NEAR_GRID_DIM * 3) */
   rgb: Uint8Array | null;
+  /** Original pre-OSM vertex colors so urban concrete/park updates are idempotent */
+  baseColors: Float32Array;
 }
 
 interface FarChunkRuntime {
@@ -1248,6 +1269,81 @@ export class Terrain3D {
       groundDetailTex: this.groundDetailTex,
       rockBankDetailTex: this.rockBankDetailTex,
     };
+  }
+
+  /**
+   * Paints paved concrete/stone ground cover across built-up town/city cells while restoring
+   * vibrant meadow green inside mapped urban parks (e.g. Tuileries / Champs-Élysées gardens).
+   * Idempotent: always blends from each chunk's immutable `baseColors` buffer.
+   */
+  public applyUrbanGroundCover(osmData: {
+    isParkAt(x: number, z: number): boolean;
+    sampleUrbanIntensityAtXZ(x: number, z: number): number;
+  }): void {
+    if (this.disposed || this.nearChunksList.length === 0) return;
+    const dim = NEAR_GRID_DIM;
+    const seed = this.activeSeed;
+
+    for (let ci = 0; ci < this.nearChunksList.length; ci++) {
+      const chunk = this.nearChunksList[ci];
+      if (!chunk.hasRoadNearby) continue;
+      const colorAttr = chunk.mesh.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
+      if (!colorAttr) continue;
+      const outArr = colorAttr.array as Float32Array;
+      const base = chunk.baseColors;
+      let dirty = false;
+
+      for (let r = 0; r < dim; r++) {
+        const vz = chunk.originZ + r * NEAR_VERTEX_STEP_M;
+        for (let c = 0; c < dim; c++) {
+          const vx = chunk.originX + c * NEAR_VERTEX_STEP_M;
+          const idx = r * dim + c;
+          const pIdx = idx * 3;
+          let cr = base[pIdx];
+          let cg = base[pIdx + 1];
+          let cb = base[pIdx + 2];
+
+          if (chunk.covers[idx] !== COVER_WATER && chunk.slopesDeg[idx] < 18) {
+            if (osmData.isParkAt(vx, vz)) {
+              const parkTone = 0.92 + hash2D(Math.round(vx * 0.05), Math.round(vz * 0.05), seed + 911) * 0.16;
+              cr = _smoothUrbanParkColor.r * parkTone;
+              cg = _smoothUrbanParkColor.g * parkTone;
+              cb = _smoothUrbanParkColor.b * parkTone;
+              dirty = true;
+            } else {
+              const u = osmData.sampleUrbanIntensityAtXZ(vx, vz);
+              if (u > 0.34) {
+                const mix = clamp(((u - 0.34) / 0.42) * 0.88, 0, 0.90);
+                const plazaTone =
+                  hash2D(Math.round(vx / 40), Math.round(vz / 40), seed + 947);
+                _smoothUrbanWorkColor
+                  .copy(_smoothUrbanConcreteColor)
+                  .lerp(_smoothUrbanPlazaColor, plazaTone);
+                const grit = 0.94 + hash2D(Math.round(vx * 0.05), Math.round(vz * 0.05), seed + 971) * 0.12;
+                cr = cr * (1 - mix) + _smoothUrbanWorkColor.r * grit * mix;
+                cg = cg * (1 - mix) + _smoothUrbanWorkColor.g * grit * mix;
+                cb = cb * (1 - mix) + _smoothUrbanWorkColor.b * grit * mix;
+                dirty = true;
+              }
+            }
+          }
+
+          if (
+            Math.abs(outArr[pIdx] - cr) > 1e-4 ||
+            Math.abs(outArr[pIdx + 1] - cg) > 1e-4 ||
+            Math.abs(outArr[pIdx + 2] - cb) > 1e-4
+          ) {
+            outArr[pIdx] = clamp(cr, 0, 1);
+            outArr[pIdx + 1] = clamp(cg, 0, 1);
+            outArr[pIdx + 2] = clamp(cb, 0, 1);
+            dirty = true;
+          }
+        }
+      }
+      if (dirty) {
+        colorAttr.needsUpdate = true;
+      }
+    }
   }
 
   public async buildForCourse(
@@ -3511,6 +3607,7 @@ export class Terrain3D {
         rawHeightsY,
         slopesDeg,
         covers,
+        baseColors: new Float32Array(colors),
         rgb: sample.rgb ?? null,
       };
       this.nearChunksList.push(runtime);

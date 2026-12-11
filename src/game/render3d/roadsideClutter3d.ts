@@ -252,7 +252,7 @@ const BIOME_CLUTTER_SPECS: Record<SceneryBiomeId, BiomeClutterSpec> = {
     bushPalette: [0x3e6b38, 0x4c7a43, 0x355c30],
     rockPalette: [0x7a8087, 0x6d7278, 0x8a9096],
     treePrimary: 'deciduous',
-    treeSecondary: 'pine',
+    treeSecondary: 'deciduous',
     hasSnowPines: false,
     fenceKind: 'fence',
     railKind: 'metal',
@@ -1883,7 +1883,9 @@ export class RoadsideClutter3D {
 
     const inChute = this.isInBarrierChute(sliceMidM);
     const onBridgeMid = this.isOnBridgeSpan(sliceMidM);
-    const inTown = this.osmData ? this.osmData.isTownAt(roadMidX, roadMidZ) : false;
+    const urbanU = this.osmData ? this.osmData.sampleUrbanIntensityAtDistance(sliceMidM) : 0;
+    const inDenseCity = urbanU >= 0.45;
+    const inTown = urbanU >= 0.36 || (this.osmData ? this.osmData.isTownAt(roadMidX, roadMidZ) : false);
 
     // Sample local De Martonne Aridity Index & Esri satellite ground cover for constant-budget clutter recipe
     const distFrac = clamp(sliceMidM / Math.max(1, spline.totalDistanceM), 0, 1);
@@ -2153,7 +2155,10 @@ export class RoadsideClutter3D {
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
         if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
-        if (this.osmData?.isTownAt(wx, wz) && seededRand(seed, salt + 4) < 0.72) continue;
+        const ptInPark = this.osmData ? this.osmData.isParkAt(wx, wz) : false;
+        // Keep rhythmic boulevard tree rows on concrete sidewalks crisp while letting city parks burst with trees
+        if (inDenseCity && !ptInPark && latAbs < 12.5) continue;
+        if (!ptInPark && this.osmData?.isTownAt(wx, wz) && seededRand(seed, salt + 4) < 0.72) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         if (hit && hit.distToCenterM < MIN_CLEAR_TREE_M) continue;
@@ -2230,6 +2235,7 @@ export class RoadsideClutter3D {
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
         if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+        if (inDenseCity && !(this.osmData && this.osmData.isParkAt(wx, wz))) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
@@ -2274,6 +2280,7 @@ export class RoadsideClutter3D {
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
         if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+        if (inDenseCity && !(this.osmData && this.osmData.isParkAt(wx, wz))) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
@@ -2364,6 +2371,7 @@ export class RoadsideClutter3D {
           const wx = this.tmpFrame.position.x;
           const wz = this.tmpFrame.position.z;
           if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+          if (inDenseCity && !(this.osmData && this.osmData.isParkAt(wx, wz))) continue;
 
           const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
           const requiredClear = inChute && this.isInBarrierChute(bDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
@@ -2450,7 +2458,9 @@ export class RoadsideClutter3D {
       };
 
       const climateRockScale = clamp(sliceRockWeight / 0.12, 0.65, 3.0);
-      const boulderTries = Math.min(ROCK_PER_SLICE + 6, Math.round(ROCK_PER_SLICE * climateRockScale));
+      const boulderTries = inDenseCity
+        ? 0
+        : Math.min(ROCK_PER_SLICE + 6, Math.round(ROCK_PER_SLICE * climateRockScale));
       for (let rk = 0; rk < boulderTries && this.sliceWriteCursors[LAYER_ROCK] < ROCK_PER_SLICE; rk++) {
         const salt = sliceSaltBase + 7000 + rk * 11;
         const rDist = sliceStartM + seededRand(seed, salt + 1) * SLICE_LEN_M;
@@ -2496,13 +2506,15 @@ export class RoadsideClutter3D {
 
       // Multi-Slab Layered Rock Outcrops (`LAYER_OUTCROP`, 5.6m..52m):
       // Scales up strongly in dry/semi-arid climates (`rockWeight 0.30..0.55`), on steep cut-banks, and above treeline
-      const outcropTarget = Math.min(
-        OUTCROP_PER_SLICE,
-        Math.round(
-          (sliceRockWeight * 36 + (leftIsCutBank || rightIsCutBank ? 4 : 0)) * (inTown ? 0.25 : 1.0)
-        )
-      );
-      const outcropMaxTries = outcropTarget + 10;
+      const outcropTarget = inDenseCity
+        ? 0
+        : Math.min(
+            OUTCROP_PER_SLICE,
+            Math.round(
+              (sliceRockWeight * 36 + (leftIsCutBank || rightIsCutBank ? 4 : 0)) * (inTown ? 0.25 : 1.0)
+            )
+          );
+      const outcropMaxTries = outcropTarget > 0 ? outcropTarget + 10 : 0;
       for (
         let oc = 0;
         oc < outcropMaxTries && this.sliceWriteCursors[LAYER_OUTCROP] < outcropTarget;
@@ -2642,7 +2654,8 @@ export class RoadsideClutter3D {
         ) {
           continue;
         }
-        if (this.osmData?.isTownAt(mx, mz) && seededRand(seed, mSalt + 4) < 0.75) {
+        const mInPark = this.osmData ? this.osmData.isParkAt(mx, mz) : false;
+        if (!mInPark && this.osmData?.isTownAt(mx, mz) && seededRand(seed, mSalt + 4) < 0.72) {
           continue;
         }
 
@@ -2664,7 +2677,7 @@ export class RoadsideClutter3D {
           mAbsElev,
           this.treelineM,
           this.tmpSatSample.cover,
-          mInForest,
+          mInForest || mInPark,
           this.tmpWeights
         );
 
@@ -2680,7 +2693,7 @@ export class RoadsideClutter3D {
 
         const spawnMidTree =
           mTaper.densityScale > 0.01 &&
-          seededRand(seed, mSalt + 5) < midTreeProb &&
+          (mInPark || seededRand(seed, mSalt + 5) < midTreeProb) &&
           this.sliceWriteCursors[LAYER_MIDGROUND_TREE] < MIDGROUND_TREE_PER_SLICE;
 
         if (spawnMidTree) {
@@ -2708,6 +2721,7 @@ export class RoadsideClutter3D {
             midPlaced++;
           }
         } else if (
+          !inDenseCity &&
           this.sliceWriteCursors[LAYER_MIDGROUND_OUTCROP] < MIDGROUND_OUTCROP_PER_SLICE
         ) {
           const midOutcropScale = 0.85 + seededRand(seed, mSalt + 8) * 1.15;

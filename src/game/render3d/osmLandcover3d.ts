@@ -14,32 +14,37 @@ import {
   type OpenFreeMapTileCoord,
 } from '../openFreeMapTiles.ts';
 import type { CourseRoute } from '../types.ts';
-import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
+import {
+  CourseSpline3D,
+  createRoadFrame3D,
+  type NearestRoadQueryResult,
+} from './courseSpline3d.ts';
 import { latLonToTilePixel } from './demGridSampler3d.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
 
-export const OSM_SCENERY_CACHE_VERSION = 2;
-const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v2:';
+export const OSM_SCENERY_CACHE_VERSION = 3;
+const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v3:';
 
 const OSM_CORRIDOR_TILE_PAD_M = 350;
 export const OSM_MASK_CELL_M = 20;
 const OSM_MASK_CORRIDOR_M = 400;
+export const URBAN_PROFILE_SLICE_STEP_M = 20;
 
 const MAX_Z14_TILES_BEFORE_Z13 = OPENFREEMAP_MAX_Z14_TILES;
 const MAX_TOTAL_OSM_TILES = OPENFREEMAP_MAX_TOTAL_TILES;
 const MAX_CONCURRENT_OSM_TILES = OPENFREEMAP_MAX_CONCURRENT;
 const OSM_TILE_TIMEOUT_MS = OPENFREEMAP_TILE_TIMEOUT_MS;
 
-const MAX_OSM_BUILDINGS = 2400;
-const MIN_BUILDING_ROAD_DIST_M = 11.5;
-const MAX_BUILDING_ROAD_DIST_M = 340;
+const MAX_OSM_BUILDINGS = 7500;
+const MIN_BUILDING_ROAD_DIST_M = 11.0;
+const MAX_BUILDING_ROAD_DIST_M = 360;
 const METERS_PER_DEGREE_LAT = 111194.92664455873;
 
-const MASK_FOREST = 1;
-const MASK_TOWN = 2;
-const MASK_PARK = 4;
-const MASK_WATER = 8;
-const MAX_CACHE_JSON_CHARS = 1_800_000;
+export const MASK_FOREST = 1;
+export const MASK_TOWN = 2;
+export const MASK_PARK = 4;
+export const MASK_WATER = 8;
+const MAX_CACHE_JSON_CHARS = 2_800_000;
 
 export interface OsmBuildingFootprint3D {
   x: number;
@@ -58,10 +63,16 @@ export interface OsmSceneryDataset3D {
   cellSizeM: number;
   cellMasks: Map<number, number>;
   buildings: OsmBuildingFootprint3D[];
+  urbanSliceStepM: number;
+  urbanIntensity: Float32Array;
+  urbanMaxHeightM: Float32Array;
   isForestAt(x: number, z: number): boolean;
   isTownAt(x: number, z: number): boolean;
   isParkAt(x: number, z: number): boolean;
   isWaterAt(x: number, z: number): boolean;
+  sampleUrbanIntensityAtDistance(distM: number): number;
+  sampleUrbanMaxHeightAtDistance(distM: number): number;
+  sampleUrbanIntensityAtXZ(x: number, z: number, nearHit?: NearestRoadQueryResult | null): number;
 }
 
 interface SerializedOsmSceneryDataset {
@@ -88,7 +99,7 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-function packMaskCell(gx: number, gz: number): number {
+export function packMaskCell(gx: number, gz: number): number {
   return (gx + 131072) * 262144 + (gz + 131072);
 }
 
@@ -123,15 +134,221 @@ function tileCoordToLocalXZ(
   };
 }
 
-function createMaskBackedDataset(
+function isCityThemedCourse(course: CourseRoute): boolean {
+  if (course.theme === 'city') return true;
+  if (Array.isArray(course.sectors) && course.sectors.length > 0) {
+    let cityKm = 0;
+    let totalKm = 0;
+    for (let i = 0; i < course.sectors.length; i++) {
+      const sec = course.sectors[i];
+      const len = Math.max(0, sec.lengthKm || (sec.endKm ?? 0) - (sec.startKm ?? 0));
+      totalKm += len;
+      if (sec.theme === 'city') cityKm += len;
+    }
+    if (totalKm > 0 && cityKm / totalKm >= 0.45) return true;
+  }
+  return false;
+}
+
+function getCourseSectorCityFloor(course: CourseRoute, distM: number): number {
+  const distKm = distM / 1000;
+  if (Array.isArray(course.sectors)) {
+    for (let i = 0; i < course.sectors.length; i++) {
+      const s = course.sectors[i];
+      if (distKm >= s.startKm && distKm <= s.endKm) {
+        if (s.theme === 'city') return 0.90;
+        break;
+      }
+    }
+  }
+  if (Array.isArray(course.urbanZones)) {
+    for (let i = 0; i < course.urbanZones.length; i++) {
+      const z = course.urbanZones[i];
+      if (distM >= z.startM && distM <= z.endM) {
+        return z.density === 'city' ? 0.92 : z.density === 'town' ? 0.66 : 0.36;
+      }
+    }
+  }
+  return course.theme === 'city' ? 0.90 : 0.0;
+}
+
+function defaultRegionalHeightsForCourse(
+  course: CourseRoute,
+  spline?: CourseSpline3D | null
+): { midM: number; tallM: number } {
+  let lat: number | undefined = course.startCoord?.lat;
+  let lon: number | undefined = course.startCoord?.lon;
+  if ((lat === undefined || lon === undefined) && spline && spline.hasRealGeo) {
+    const p = spline.localXZToLatLon(0, 0);
+    lat = p.lat;
+    lon = p.lon;
+  }
+  if (typeof lat === 'number' && typeof lon === 'number' && Number.isFinite(lat) && Number.isFinite(lon)) {
+    if (lon < -50 && lon > -145 && lat > 18 && lat < 64) {
+      return { midM: 32, tallM: 122 };
+    }
+    if (lon > 98 && lon < 152 && lat > 16 && lat < 52) {
+      return { midM: 34, tallM: 120 };
+    }
+  }
+  return { midM: 25, tallM: 92 };
+}
+
+function smoothFloatArray(src: Float32Array, radius: number): Float32Array {
+  const n = src.length;
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    let wSum = 0;
+    const lo = Math.max(0, i - radius);
+    const hi = Math.min(n - 1, i + radius);
+    for (let j = lo; j <= hi; j++) {
+      const w = radius + 1 - Math.abs(j - i);
+      sum += src[j] * w;
+      wSum += w;
+    }
+    out[i] = wSum > 0 ? sum / wSum : src[i];
+  }
+  return out;
+}
+
+function sampleFloatArrayLinear(arr: Float32Array, stepM: number, distM: number): number {
+  const n = arr.length;
+  if (n === 0) return 0;
+  if (n === 1) return arr[0];
+  const fIdx = clamp(distM / stepM, 0, n - 1);
+  const i0 = Math.floor(fIdx);
+  const i1 = Math.min(n - 1, i0 + 1);
+  const t = fIdx - i0;
+  return arr[i0] + (arr[i1] - arr[i0]) * t;
+}
+
+function buildUrbanProfileArrays(
+  course: CourseRoute,
+  spline: CourseSpline3D | null | undefined,
+  cellSizeM: number,
+  cellMasks: Map<number, number>,
+  buildings: OsmBuildingFootprint3D[]
+): { urbanIntensity: Float32Array; urbanMaxHeightM: Float32Array } {
+  const totalM = spline ? spline.totalDistanceM : Math.max(1000, (course.totalDistanceKm || 10) * 1000);
+  const sliceCount = Math.max(2, Math.ceil(totalM / URBAN_PROFILE_SLICE_STEP_M) + 1);
+  const rawIntensity = new Float32Array(sliceCount);
+  const rawMaxH = new Float32Array(sliceCount);
+  const regionalDefaults = defaultRegionalHeightsForCourse(course, spline);
+
+  // Bucket OSM building counts and height samples onto nearby 20m spline slices (within 130m of road)
+  const sliceCounts = new Uint16Array(sliceCount);
+  const sliceHeights: number[][] | null = spline && buildings.length > 0 ? Array.from({ length: sliceCount }, () => []) : null;
+
+  if (spline && buildings.length > 0) {
+    const scratchHit: NearestRoadQueryResult = {
+      distAlongCourseM: 0,
+      distToCenterM: 0,
+      roadY: 0,
+    };
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (b.distToRoadM > 150) continue;
+      const hit = spline.queryNearestRoad(b.x, b.z, scratchHit);
+      if (!hit || hit.distToCenterM > 145) continue;
+      const centerSlice = clamp(Math.round(hit.distAlongCourseM / URBAN_PROFILE_SLICE_STEP_M), 0, sliceCount - 1);
+      // Spread influence ±60m (±3 slices) so avenue blocks read continuously
+      const lo = Math.max(0, centerSlice - 3);
+      const hi = Math.min(sliceCount - 1, centerSlice + 3);
+      for (let s = lo; s <= hi; s++) {
+        sliceCounts[s]++;
+        if (sliceHeights && s === centerSlice) {
+          sliceHeights[s].push(b.heightM);
+        }
+      }
+    }
+  }
+
+  const invCell = 1 / Math.max(1, cellSizeM);
+  const frame = spline ? createRoadFrame3D() : null;
+  const probeOffsets = [-100, -55, -24, 24, 55, 100];
+
+  for (let s = 0; s < sliceCount; s++) {
+    const dM = s * URBAN_PROFILE_SLICE_STEP_M;
+    const courseFloor = getCourseSectorCityFloor(course, dM);
+
+    let osmScore = 0;
+    if (spline && frame && cellMasks.size > 0) {
+      let townHits = 0;
+      let parkHits = 0;
+      spline.sampleRoadFrame(dM, 0, frame);
+      for (let p = 0; p < probeOffsets.length; p++) {
+        const off = probeOffsets[p];
+        const px = frame.position.x + frame.right.x * off;
+        const pz = frame.position.z + frame.right.z * off;
+        const m = cellMasks.get(packMaskCell(Math.floor(px * invCell), Math.floor(pz * invCell))) ?? 0;
+        if ((m & MASK_TOWN) !== 0) townHits++;
+        if ((m & MASK_PARK) !== 0) parkHits++;
+      }
+      const townFrac = townHits / probeOffsets.length;
+      const bldgScore = clamp(sliceCounts[s] / 26, 0, 1);
+      // Combine building footprint density + urban landuse coverage
+      osmScore = clamp(Math.max(bldgScore, townFrac * 0.72 + bldgScore * 0.45), 0, 1);
+      // Parks along a city boulevard still sit inside the city, so keep moderate floor if buildings exist
+      if (parkHits >= 4 && bldgScore < 0.2 && courseFloor < 0.5) {
+        osmScore *= 0.45;
+      }
+    } else if (sliceCounts[s] > 0) {
+      osmScore = clamp(sliceCounts[s] / 24, 0, 1);
+    }
+
+    const intensity = clamp(Math.max(courseFloor, osmScore), 0, 1);
+    rawIntensity[s] = intensity;
+
+    // Estimate 90th-percentile building height in slice or fall back to regional city profile
+    let estH = 0;
+    if (sliceHeights && sliceHeights[s].length > 0) {
+      const arr = sliceHeights[s];
+      arr.sort((a, b) => a - b);
+      const p90 = arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.9))];
+      estH = p90;
+    }
+    const regionalEst =
+      intensity >= 0.72
+        ? regionalDefaults.tallM
+        : intensity >= 0.45
+          ? regionalDefaults.midM
+          : intensity >= 0.22
+            ? 12.0
+            : 8.0;
+    rawMaxH[s] = clamp(Math.max(estH, regionalEst * clamp(intensity * 1.15, 0.25, 1.0)), 6.0, 140.0);
+  }
+
+  return {
+    urbanIntensity: smoothFloatArray(rawIntensity, 3),
+    urbanMaxHeightM: smoothFloatArray(rawMaxH, 3),
+  };
+}
+
+export function createMaskBackedDataset(
   source: 'openfreemap' | 'fallback',
   tilesLoaded: number,
   zoom: number,
   cellSizeM: number,
   cellMasks: Map<number, number>,
-  buildings: OsmBuildingFootprint3D[]
+  buildings: OsmBuildingFootprint3D[],
+  course?: CourseRoute,
+  spline?: CourseSpline3D | null
 ): OsmSceneryDataset3D {
   const invCell = 1 / cellSizeM;
+  const { urbanIntensity, urbanMaxHeightM } = course
+    ? buildUrbanProfileArrays(course, spline, cellSizeM, cellMasks, buildings)
+    : {
+        urbanIntensity: new Float32Array([0, 0]),
+        urbanMaxHeightM: new Float32Array([10, 10]),
+      };
+  const fallbackCityCourse = course ? isCityThemedCourse(course) : false;
+  const scratchHit: NearestRoadQueryResult = {
+    distAlongCourseM: 0,
+    distToCenterM: 0,
+    roadY: 0,
+  };
+
   return {
     source,
     tilesLoaded,
@@ -139,6 +356,9 @@ function createMaskBackedDataset(
     cellSizeM,
     cellMasks,
     buildings,
+    urbanSliceStepM: URBAN_PROFILE_SLICE_STEP_M,
+    urbanIntensity,
+    urbanMaxHeightM,
     isForestAt(x: number, z: number): boolean {
       const gx = Math.floor(x * invCell);
       const gz = Math.floor(z * invCell);
@@ -149,7 +369,20 @@ function createMaskBackedDataset(
       const gx = Math.floor(x * invCell);
       const gz = Math.floor(z * invCell);
       const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
-      return (mask & MASK_TOWN) !== 0;
+      if ((mask & MASK_PARK) !== 0 || (mask & MASK_WATER) !== 0) return false;
+      if ((mask & MASK_TOWN) !== 0) return true;
+      if (spline) {
+        const hit = spline.queryNearestRoad(x, z, scratchHit);
+        if (hit && hit.distToCenterM <= 320) {
+          const u = sampleFloatArrayLinear(
+            urbanIntensity,
+            URBAN_PROFILE_SLICE_STEP_M,
+            hit.distAlongCourseM
+          );
+          if (u >= 0.42) return true;
+        }
+      }
+      return fallbackCityCourse && (mask & MASK_FOREST) === 0;
     },
     isParkAt(x: number, z: number): boolean {
       const gx = Math.floor(x * invCell);
@@ -163,12 +396,38 @@ function createMaskBackedDataset(
       const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
       return (mask & MASK_WATER) !== 0;
     },
+    sampleUrbanIntensityAtDistance(distM: number): number {
+      return sampleFloatArrayLinear(urbanIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
+    },
+    sampleUrbanMaxHeightAtDistance(distM: number): number {
+      return sampleFloatArrayLinear(urbanMaxHeightM, URBAN_PROFILE_SLICE_STEP_M, distM);
+    },
+    sampleUrbanIntensityAtXZ(
+      x: number,
+      z: number,
+      nearHit?: NearestRoadQueryResult | null
+    ): number {
+      const gx = Math.floor(x * invCell);
+      const gz = Math.floor(z * invCell);
+      const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
+      if ((mask & MASK_PARK) !== 0 || (mask & MASK_WATER) !== 0) return 0;
+      const hit = nearHit ?? (spline ? spline.queryNearestRoad(x, z, scratchHit) : null);
+      const dist = hit ? hit.distToCenterM : 9999;
+      if (dist > 360) return (mask & MASK_TOWN) !== 0 ? 0.55 : 0;
+      const sliceU = hit
+        ? sampleFloatArrayLinear(urbanIntensity, URBAN_PROFILE_SLICE_STEP_M, hit.distAlongCourseM)
+        : 0;
+      const lateralFade = dist <= 180 ? 1.0 : clamp(1 - (dist - 180) / 180, 0, 1);
+      const maskBoost = (mask & MASK_TOWN) !== 0 ? 0.72 : 0;
+      return clamp(Math.max(sliceU * lateralFade, maskBoost), 0, 1);
+    },
   };
 }
 
 /**
- * Instant, zero-network fallback dataset backed by Terrain3D's procedural/DEM landcover mask
- * and CourseRoute.urbanZones so roadsides always populate cleanly offline or on non-GPX stages.
+ * Instant, zero-network fallback dataset backed by Terrain3D's procedural/DEM landcover mask,
+ * CourseRoute.urbanZones, and city-biome awareness so urban stages (like Paris Champs-Élysées)
+ * always populate densely on frame 1 even offline.
  */
 export function createFallbackOsmSceneryDataset(
   spline: CourseSpline3D,
@@ -176,6 +435,32 @@ export function createFallbackOsmSceneryDataset(
   course: CourseRoute
 ): OsmSceneryDataset3D {
   const urbanZones = Array.isArray(course.urbanZones) ? course.urbanZones : [];
+  const cityCourse = isCityThemedCourse(course);
+  const { urbanIntensity, urbanMaxHeightM } = buildUrbanProfileArrays(
+    course,
+    spline,
+    OSM_MASK_CELL_M,
+    new Map(),
+    []
+  );
+  const scratchHit: NearestRoadQueryResult = {
+    distAlongCourseM: 0,
+    distToCenterM: 0,
+    roadY: 0,
+  };
+
+  // Deterministic procedural city park pockets on offline city stages so avenues still breathe with green parks
+  const isFallbackParkAt = (x: number, z: number): boolean => {
+    if (!cityCourse) return false;
+    const hit = spline.queryNearestRoad(x, z, scratchHit);
+    if (!hit || hit.distToCenterM < 22 || hit.distToCenterM > 260) return false;
+    // Create occasional 140m-long park pockets (e.g., Champs-Élysées gardens / Tuileries feel) on one side
+    const block = Math.floor(hit.distAlongCourseM / 560);
+    const localD = hit.distAlongCourseM - block * 560;
+    if (localD < 260 || localD > 410) return false;
+    return (Math.abs(block * 17 + Math.floor((x + z) / 220)) % 3) === 0;
+  };
+
   return {
     source: 'fallback',
     tilesLoaded: 0,
@@ -183,12 +468,18 @@ export function createFallbackOsmSceneryDataset(
     cellSizeM: OSM_MASK_CELL_M,
     cellMasks: new Map(),
     buildings: [],
+    urbanSliceStepM: URBAN_PROFILE_SLICE_STEP_M,
+    urbanIntensity,
+    urbanMaxHeightM,
     isForestAt(x: number, z: number): boolean {
+      if (cityCourse) return false;
       return terrain.sampleTerrainCover(x, z) === 'forest';
     },
     isTownAt(x: number, z: number): boolean {
-      const hit = spline.queryNearestRoad(x, z);
-      if (!hit || hit.distToCenterM > 280) return false;
+      if (isFallbackParkAt(x, z)) return false;
+      const hit = spline.queryNearestRoad(x, z, scratchHit);
+      if (!hit || hit.distToCenterM > 320) return false;
+      if (cityCourse) return true;
       if (urbanZones.length === 0) return false;
       const d = hit.distAlongCourseM;
       for (let i = 0; i < urbanZones.length; i++) {
@@ -198,11 +489,29 @@ export function createFallbackOsmSceneryDataset(
       }
       return false;
     },
-    isParkAt(_x: number, _z: number): boolean {
-      return false;
+    isParkAt(x: number, z: number): boolean {
+      return isFallbackParkAt(x, z);
     },
     isWaterAt(x: number, z: number): boolean {
       return terrain.sampleTerrainCover(x, z) === 'water';
+    },
+    sampleUrbanIntensityAtDistance(distM: number): number {
+      return sampleFloatArrayLinear(urbanIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
+    },
+    sampleUrbanMaxHeightAtDistance(distM: number): number {
+      return sampleFloatArrayLinear(urbanMaxHeightM, URBAN_PROFILE_SLICE_STEP_M, distM);
+    },
+    sampleUrbanIntensityAtXZ(
+      x: number,
+      z: number,
+      nearHit?: NearestRoadQueryResult | null
+    ): number {
+      if (isFallbackParkAt(x, z)) return 0;
+      const hit = nearHit ?? spline.queryNearestRoad(x, z, scratchHit);
+      if (!hit || hit.distToCenterM > 340) return 0;
+      const u = sampleFloatArrayLinear(urbanIntensity, URBAN_PROFILE_SLICE_STEP_M, hit.distAlongCourseM);
+      const lateralFade = hit.distToCenterM <= 190 ? 1.0 : clamp(1 - (hit.distToCenterM - 190) / 150, 0, 1);
+      return clamp(u * lateralFade, 0, 1);
     },
   };
 }
@@ -211,7 +520,10 @@ function getCacheKey(courseId: string): string {
   return `${OSM_SCENERY_CACHE_KEY_PREFIX}${courseId}`;
 }
 
-export function loadCachedOsmSceneryDataset(course: CourseRoute): OsmSceneryDataset3D | null {
+export function loadCachedOsmSceneryDataset(
+  course: CourseRoute,
+  spline?: CourseSpline3D | null
+): OsmSceneryDataset3D | null {
   if (!course?.id) return null;
   try {
     const raw = appHeavyStorage.getItem(getCacheKey(course.id));
@@ -257,7 +569,9 @@ export function loadCachedOsmSceneryDataset(course: CourseRoute): OsmSceneryData
       typeof parsed.zoom === 'number' ? parsed.zoom : 14,
       cellSizeM,
       cellMasks,
-      buildings
+      buildings,
+      course,
+      spline
     );
   } catch {
     return null;
@@ -444,7 +758,7 @@ export async function fetchOsmSceneryForCourse(
     return createFallbackOsmSceneryDataset(spline, terrain, course);
   }
 
-  const cached = loadCachedOsmSceneryDataset(course);
+  const cached = loadCachedOsmSceneryDataset(course, spline);
   if (cached) {
     return cached;
   }
@@ -803,7 +1117,9 @@ export async function fetchOsmSceneryForCourse(
     selectedZoom,
     OSM_MASK_CELL_M,
     cellMasks,
-    buildings
+    buildings,
+    course,
+    spline
   );
   saveCachedOsmSceneryDataset(course, dataset);
   return dataset;
