@@ -37,7 +37,7 @@ test('urbanGeometry3d regional style inference & composite archetype geometry in
   assert.equal(inferRegionalCityStyle(35.68, 139.76, 'city'), 'east-asian-metro');
   assert.equal(inferRegionalCityStyle(43.32, 11.33, 'tuscany'), 'mediterranean-town');
 
-  for (const kind of ['haussmann', 'townhouse', 'commercial', 'tower'] as const) {
+  for (const kind of ['haussmann', 'townhouse', 'commercial', 'tower', 'towerBroad'] as const) {
     const { wall, roof } = buildUrbanArchetypeGeometries(kind);
     const wPos = wall.getAttribute('position') as THREE.BufferAttribute;
     const rPos = roof.getAttribute('position') as THREE.BufferAttribute;
@@ -60,6 +60,12 @@ test('urbanGeometry3d regional style inference & composite archetype geometry in
     }
     assert.ok(minWallY < 0, `${kind} wall must have buried foundation skirt below y=0`);
     assert.ok(maxRoofY >= 0.95, `${kind} roof must crown above y=0.95`);
+    if (kind === 'tower' || kind === 'towerBroad') {
+      assert.ok(
+        maxRoofY <= 1.07,
+        `${kind} must have a clean flat-top silhouette without ornate spire spikes (maxRoofY=${maxRoofY.toFixed(3)})`
+      );
+    }
     wall.dispose();
     roof.dispose();
   }
@@ -79,6 +85,10 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
   assert.ok(
     fallbackOsm.sampleUrbanIntensityAtDistance(500) >= 0.8,
     'Paris city fallback must report high urbanIntensity even without urbanZones'
+  );
+  assert.ok(
+    fallbackOsm.sampleMetroIntensityAtDistance(500) >= 0.8,
+    'Paris city fallback must report high metroIntensity on city stages'
   );
   assert.ok(
     fallbackOsm.sampleUrbanMaxHeightAtDistance(500) >= 60,
@@ -106,7 +116,8 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
   );
 
   let haussmannCount = 0;
-  let towerCount = 0;
+  let towerGlassCount = 0;
+  let towerBroadCount = 0;
   let maxTowerHeightM = 0;
   let deciduousTreeCount = 0;
   let pineTreeCount = 0;
@@ -124,7 +135,10 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
       haussmannCount += obj.count;
     }
     if (obj.name.includes('building:tower:wall')) {
-      towerCount += obj.count;
+      towerGlassCount += obj.count;
+    }
+    if (obj.name.includes('building:towerBroad:wall')) {
+      towerBroadCount += obj.count;
     }
     if (obj.name.includes('tree:deciduous:foliage')) {
       deciduousTreeCount += obj.count;
@@ -134,10 +148,12 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
     }
 
     if (obj.name.includes('building:') && obj.name.endsWith(':wall')) {
+      const isTowerMesh =
+        obj.name.includes('building:tower:wall') || obj.name.includes('building:towerBroad:wall');
       for (let i = 0; i < obj.count; i++) {
         obj.getMatrixAt(i, mat);
         mat.decompose(pos, quat, scale);
-        if (obj.name.includes('building:tower:wall') && scale.y > maxTowerHeightM) {
+        if (isTowerMesh && scale.y > maxTowerHeightM) {
           maxTowerHeightM = scale.y;
         }
         const hit = spline.queryNearestRoad(pos.x, pos.z);
@@ -161,8 +177,13 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
     }
   });
 
+  const totalTowers = towerGlassCount + towerBroadCount;
   assert.ok(haussmannCount >= 120, `Expected >= 120 Haussmann streetwall buildings, got ${haussmannCount}`);
-  assert.ok(towerCount >= 25, `Expected >= 25 distant skyline towers, got ${towerCount}`);
+  assert.ok(totalTowers >= 25, `Expected >= 25 distant skyline towers, got ${totalTowers}`);
+  assert.ok(
+    towerGlassCount >= 6 && towerBroadCount >= 6,
+    `Expected varied flat-top skyline towers across both tower (${towerGlassCount}) and towerBroad (${towerBroadCount})`
+  );
   assert.ok(maxTowerHeightM >= 55, `Expected tall skyline towers >= 55m, got ${maxTowerHeightM.toFixed(1)}m`);
   assert.ok(deciduousTreeCount >= 150, `Expected >= 150 deciduous trees, got ${deciduousTreeCount}`);
   assert.equal(pineTreeCount, 0, 'City avenues must NOT spawn alpine pine trees');
@@ -184,33 +205,36 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
   assert.equal(clutterStats.outcrops, 0, 'Dense city avenues should not spawn rocky outcrops');
   assert.equal(clutterStats.midgroundOutcrops, 0, 'Dense city midground should not spawn rock outcrops');
 
-  // Verify raised concrete sidewalks appear on Paris road verge chunks
+  // Verify wide raised concrete sidewalks appear on Paris road verge chunks
   const roadMeshes = buildCourseRoadMeshes(spline, parisCourse, 'city');
   roadMeshes.rebuildRetainingWalls(
     (x, z) => terrain.sampleTerrainHeight(x, z),
     (x, z) => terrain.sampleUncarvedTerrainHeight(x, z),
-    (d) => fallbackOsm.sampleUrbanIntensityAtDistance(d)
+    (d) => fallbackOsm.sampleUrbanIntensityAtDistance(d),
+    (d) => fallbackOsm.sampleMetroIntensityAtDistance(d)
   );
-  let foundRaisedCurb = false;
+  let maxRaisedCurbDistM = 0;
   let urbanChunkCount = 0;
   roadMeshes.root.traverse((obj) => {
     if (obj instanceof THREE.Mesh && obj.name.startsWith('road-verge-')) {
       urbanChunkCount++;
       const posAttr = obj.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < Math.min(posAttr.count, 300); i++) {
+      for (let i = 0; i < Math.min(posAttr.count, 500); i++) {
         const vx = posAttr.getX(i);
         const vy = posAttr.getY(i);
         const vz = posAttr.getZ(i);
         const hit = spline.queryNearestRoad(vx, vz);
-        if (hit && hit.distToCenterM >= 4.0 && hit.distToCenterM <= 7.5 && vy > hit.roadY + 0.08) {
-          foundRaisedCurb = true;
-          break;
+        if (hit && hit.distToCenterM >= 4.0 && hit.distToCenterM <= 9.0 && vy > hit.roadY + 0.08) {
+          if (hit.distToCenterM > maxRaisedCurbDistM) maxRaisedCurbDistM = hit.distToCenterM;
         }
       }
     }
   });
   assert.ok(urbanChunkCount > 0, 'Road verge chunks should exist');
-  assert.equal(foundRaisedCurb, true, 'Urban Paris verge chunks must form raised +0.14m concrete sidewalks');
+  assert.ok(
+    maxRaisedCurbDistM >= 7.4,
+    `Paris boulevards must keep wide raised concrete sidewalks (>= 7.4m from centerline, got ${maxRaisedCurbDistM.toFixed(2)}m)`
+  );
 
   clutter.dispose();
   scenery.dispose();
@@ -339,7 +363,10 @@ test('Rural alpine route (Alpe d Huez) stays uncluttered with rural cottages ins
 
   let towerCount = 0;
   scenery.root.traverse((obj) => {
-    if (obj instanceof THREE.InstancedMesh && obj.name.includes('building:tower:wall')) {
+    if (
+      obj instanceof THREE.InstancedMesh &&
+      (obj.name.includes('building:tower:wall') || obj.name.includes('building:towerBroad:wall'))
+    ) {
       towerCount += obj.count;
     }
   });
@@ -349,6 +376,325 @@ test('Rural alpine route (Alpe d Huez) stays uncluttered with rural cottages ins
     stats.buildings < 120,
     `Rural mountain climb should keep sparse alpine villages, got ${stats.buildings}`
   );
+
+  scenery.dispose();
+  terrain.dispose();
+});
+
+test('Dense small European town (Oudenaarde-style) gets narrow sidewalks, close-set 2-3 story townhouses, ZERO skyscrapers/Haussmann blocks, and trees only in parks/backyards', async () => {
+  const townCourse = loadCourseJson('src/courses/classic-fleche-wallone.route.json');
+  const spline = new CourseSpline3D(townCourse);
+  const terrain = new Terrain3D();
+  const ok = await terrain.buildForCourse(spline, townCourse, 'ardennes', 'gamecube', () => false, {
+    satelliteOverlayEnabled: false,
+    terrainColorMode: 'vertex',
+  });
+  assert.equal(ok, true);
+
+  const cellSizeM = 16;
+  const cellMasks = new Map<number, number>();
+  const osmBuildings: Array<{
+    x: number;
+    z: number;
+    widthM: number;
+    depthM: number;
+    heightM: number;
+    yawRad: number;
+    distToRoadM: number;
+    hasExplicitHeight?: boolean;
+  }> = [];
+
+  const frame = createRoadFrame3D();
+  // Create a dense 1.4km Oudenaarde-style low-rise town center along [100m..1500m] plus a mapped town park at 720m
+  spline.sampleRoadFrame(720, 32, frame);
+  const parkCenterX = frame.position.x;
+  const parkCenterZ = frame.position.z;
+
+  for (let d = 100; d <= 1500; d += 20) {
+    spline.sampleRoadFrame(d, 0, frame);
+    const gxCenter = Math.floor(frame.position.x / cellSizeM);
+    const gzCenter = Math.floor(frame.position.z / cellSizeM);
+    for (let dz = -5; dz <= 5; dz++) {
+      for (let dx = -5; dx <= 5; dx++) {
+        const gx = gxCenter + dx;
+        const gz = gzCenter + dz;
+        const wx = (gx + 0.5) * cellSizeM;
+        const wz = (gz + 0.5) * cellSizeM;
+        const isPark = Math.hypot(wx - parkCenterX, wz - parkCenterZ) <= 46;
+        cellMasks.set(packMaskCell(gx, gz), isPark ? MASK_PARK : MASK_TOWN);
+      }
+    }
+    for (const side of [-1, 1] as const) {
+      for (const latAbs of [12.0, 28.0]) {
+        spline.sampleRoadFrame(d, side * latAbs, frame);
+        if (Math.hypot(frame.position.x - parkCenterX, frame.position.z - parkCenterZ) <= 46) continue;
+        osmBuildings.push({
+          x: frame.position.x,
+          z: frame.position.z,
+          widthM: 9.2,
+          depthM: 8.2,
+          heightM: 8.4,
+          yawRad: Math.atan2(-side * frame.right.x, -side * frame.right.z),
+          distToRoadM: latAbs,
+          hasExplicitHeight: false,
+        });
+      }
+    }
+  }
+
+  const townOsm = createMaskBackedDataset(
+    'openfreemap',
+    1,
+    14,
+    cellSizeM,
+    cellMasks,
+    osmBuildings,
+    townCourse,
+    spline
+  );
+
+  assert.ok(
+    townOsm.sampleUrbanIntensityAtDistance(500) >= 0.7,
+    `Dense small town should have high urbanIntensity, got ${townOsm.sampleUrbanIntensityAtDistance(500).toFixed(2)}`
+  );
+  assert.ok(
+    townOsm.sampleMetroIntensityAtDistance(500) < 0.15,
+    `Small town without tall OSM buildings must stay low metroIntensity, got ${townOsm.sampleMetroIntensityAtDistance(500).toFixed(2)}`
+  );
+  assert.ok(
+    townOsm.sampleUrbanMaxHeightAtDistance(500) <= 16,
+    `Small town urbanMaxHeightM must stay low-rise, got ${townOsm.sampleUrbanMaxHeightAtDistance(500).toFixed(1)}m`
+  );
+
+  const scenery = new SceneryInstancer3D();
+  const stats = scenery.buildForCourse(
+    spline,
+    terrain,
+    townOsm,
+    townCourse,
+    'ardennes',
+    'gamecube',
+    1
+  );
+
+  assert.ok(stats.buildings >= 140, `Expected dense small-town street fabric (>= 140), got ${stats.buildings}`);
+
+  let haussmannCount = 0;
+  let towerCount = 0;
+  let townhouseOrGableCount = 0;
+  let maxTownBuildingH = 0;
+  let minTownCenterDistM = Infinity;
+  let minTownFrontWallDistM = Infinity;
+  let streetTreeCount = 0;
+  let parkTreeCount = 0;
+
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  scenery.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    if (obj.name.includes('building:haussmann:wall')) haussmannCount += obj.count;
+    if (obj.name.includes('building:tower:wall') || obj.name.includes('building:towerBroad:wall')) {
+      towerCount += obj.count;
+    }
+    if (obj.name.includes('building:townhouse:wall') || obj.name.includes('building:gable:wall')) {
+      townhouseOrGableCount += obj.count;
+    }
+
+    if (obj.name.includes('building:') && obj.name.endsWith(':wall')) {
+      for (let i = 0; i < obj.count; i++) {
+        obj.getMatrixAt(i, mat);
+        mat.decompose(pos, quat, scale);
+        const hit = spline.queryNearestRoad(pos.x, pos.z);
+        if (hit && hit.distAlongCourseM >= 200 && hit.distAlongCourseM <= 1400) {
+          if (scale.y > maxTownBuildingH) maxTownBuildingH = scale.y;
+          if (hit.distToCenterM < minTownCenterDistM) minTownCenterDistM = hit.distToCenterM;
+          spline.sampleRoadFrame(hit.distAlongCourseM, 0, frame);
+          let nx = pos.x - frame.position.x;
+          let nz = pos.z - frame.position.z;
+          const nLen = Math.hypot(nx, nz);
+          if (nLen > 1e-4) {
+            nx /= nLen;
+            nz /= nLen;
+          }
+          euler.setFromQuaternion(quat, 'YXZ');
+          const cosY = Math.cos(euler.y);
+          const sinY = Math.sin(euler.y);
+          const projHalf =
+            Math.abs(cosY * nx - sinY * nz) * (scale.x * 0.5) +
+            Math.abs(sinY * nx + cosY * nz) * (scale.z * 0.5);
+          const frontWallDist = hit.distToCenterM - projHalf;
+          if (frontWallDist < minTownFrontWallDistM) minTownFrontWallDistM = frontWallDist;
+        }
+      }
+    }
+
+    if (obj.name.includes('tree:') && obj.name.endsWith(':foliage')) {
+      for (let i = 0; i < obj.count; i++) {
+        obj.getMatrixAt(i, mat);
+        mat.decompose(pos, quat, scale);
+        const hit = spline.queryNearestRoad(pos.x, pos.z);
+        if (hit && hit.distAlongCourseM >= 200 && hit.distAlongCourseM <= 1400) {
+          if (townOsm.isParkAt(pos.x, pos.z)) {
+            parkTreeCount++;
+          } else if (hit.distToCenterM < 14.0) {
+            streetTreeCount++;
+          }
+        }
+      }
+    }
+  });
+
+  assert.equal(towerCount, 0, 'Small towns like Oudenaarde must NEVER spawn skyscrapers');
+  assert.equal(haussmannCount, 0, 'Small towns like Oudenaarde must NEVER spawn 6-story Haussmann blocks');
+  assert.ok(townhouseOrGableCount >= 120, `Small town must be lined with townhouses/gables, got ${townhouseOrGableCount}`);
+  assert.ok(maxTownBuildingH <= 14.5, `Small-town buildings should stay 2-4 stories (<= 14.5m), got ${maxTownBuildingH.toFixed(1)}m`);
+  assert.ok(
+    minTownCenterDistM <= 12.2,
+    `Small-town rowhouses must hug the narrow sidewalk closely (min center dist ${minTownCenterDistM.toFixed(2)}m)`
+  );
+  assert.ok(
+    minTownFrontWallDistM >= 5.5,
+    `Close-set small-town rowhouse facades must stay safely behind the narrow sidewalk curb (>= 5.5m, got ${minTownFrontWallDistM.toFixed(2)}m)`
+  );
+  assert.equal(
+    streetTreeCount,
+    0,
+    `Narrow small-town sidewalks must have ZERO street trees outside parks (got ${streetTreeCount})`
+  );
+  assert.ok(
+    parkTreeCount >= 3,
+    `Small-town parks must still spawn lush trees (got ${parkTreeCount})`
+  );
+
+  // Verify small-town raised concrete sidewalks are narrower than Paris boulevards (~2.25m walk -> outer edge ~6.0m vs ~8.1m)
+  const roadMeshes = buildCourseRoadMeshes(spline, townCourse, 'ardennes');
+  roadMeshes.rebuildRetainingWalls(
+    (x, z) => terrain.sampleTerrainHeight(x, z),
+    (x, z) => terrain.sampleUncarvedTerrainHeight(x, z),
+    (d) => townOsm.sampleUrbanIntensityAtDistance(d),
+    (d) => townOsm.sampleMetroIntensityAtDistance(d)
+  );
+  let maxTownRaisedCurbDistM = 0;
+  let foundTownRaisedCurb = false;
+  roadMeshes.root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.name.startsWith('road-verge-')) {
+      const posAttr = obj.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vy = posAttr.getY(i);
+        const vz = posAttr.getZ(i);
+        const hit = spline.queryNearestRoad(vx, vz);
+        if (
+          hit &&
+          hit.distAlongCourseM >= 300 &&
+          hit.distAlongCourseM <= 1200 &&
+          hit.distToCenterM >= 4.0 &&
+          hit.distToCenterM <= 9.0 &&
+          vy > hit.roadY + 0.08
+        ) {
+          foundTownRaisedCurb = true;
+          if (hit.distToCenterM > maxTownRaisedCurbDistM) {
+            maxTownRaisedCurbDistM = hit.distToCenterM;
+          }
+        }
+      }
+    }
+  });
+  assert.equal(foundTownRaisedCurb, true, 'Small town streets must still have raised concrete sidewalks');
+  assert.ok(
+    maxTownRaisedCurbDistM <= 6.8,
+    `Small-town sidewalks must be distinctly narrower than Paris boulevards (<= 6.8m from centerline, got ${maxTownRaisedCurbDistM.toFixed(2)}m)`
+  );
+
+  scenery.dispose();
+  roadMeshes.dispose();
+  terrain.dispose();
+});
+
+test('Non-city route with explicit tall OSM buildings promotes that district to major-city mid-rises and flat-top towers', async () => {
+  const course = loadCourseJson('src/courses/classic-fleche-wallone.route.json');
+  const spline = new CourseSpline3D(course);
+  const terrain = new Terrain3D();
+  const ok = await terrain.buildForCourse(spline, course, 'ardennes', 'gamecube', () => false, {
+    satelliteOverlayEnabled: false,
+    terrainColorMode: 'vertex',
+  });
+  assert.equal(ok, true);
+
+  const cellSizeM = 16;
+  const cellMasks = new Map<number, number>();
+  const tallBuildings: Array<{
+    x: number;
+    z: number;
+    widthM: number;
+    depthM: number;
+    heightM: number;
+    yawRad: number;
+    distToRoadM: number;
+    hasExplicitHeight?: boolean;
+  }> = [];
+  const frame = createRoadFrame3D();
+
+  for (let d = 250; d <= 950; d += 30) {
+    spline.sampleRoadFrame(d, 0, frame);
+    const gxCenter = Math.floor(frame.position.x / cellSizeM);
+    const gzCenter = Math.floor(frame.position.z / cellSizeM);
+    for (let dz = -5; dz <= 5; dz++) {
+      for (let dx = -5; dx <= 5; dx++) {
+        cellMasks.set(packMaskCell(gxCenter + dx, gzCenter + dz), MASK_TOWN);
+      }
+    }
+    for (const side of [-1, 1] as const) {
+      spline.sampleRoadFrame(d, side * 32, frame);
+      tallBuildings.push({
+        x: frame.position.x,
+        z: frame.position.z,
+        widthM: 18,
+        depthM: 16,
+        heightM: d % 60 === 0 ? 46 : 24,
+        yawRad: 0,
+        distToRoadM: 32,
+        hasExplicitHeight: true,
+      });
+    }
+  }
+
+  const osmWithTallCore = createMaskBackedDataset(
+    'openfreemap',
+    1,
+    14,
+    cellSizeM,
+    cellMasks,
+    tallBuildings,
+    course,
+    spline
+  );
+
+  assert.ok(
+    osmWithTallCore.sampleMetroIntensityAtDistance(600) >= 0.55,
+    `Explicit tall OSM cluster must promote metroIntensity >= 0.55, got ${osmWithTallCore.sampleMetroIntensityAtDistance(600).toFixed(2)}`
+  );
+
+  const scenery = new SceneryInstancer3D();
+  scenery.buildForCourse(spline, terrain, osmWithTallCore, course, 'ardennes', 'gamecube', 1);
+
+  let promotedTowers = 0;
+  let promotedHaussmann = 0;
+  scenery.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    if (obj.name.includes('building:tower:wall') || obj.name.includes('building:towerBroad:wall')) {
+      promotedTowers += obj.count;
+    }
+    if (obj.name.includes('building:haussmann:wall')) {
+      promotedHaussmann += obj.count;
+    }
+  });
+  assert.ok(promotedTowers >= 6, `Tall OSM core should spawn flat-top skyline towers, got ${promotedTowers}`);
+  assert.ok(promotedHaussmann >= 10, `Tall OSM core should spawn city mid-rise streetwall, got ${promotedHaussmann}`);
 
   scenery.dispose();
   terrain.dispose();

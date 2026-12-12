@@ -22,6 +22,8 @@ export interface Vec3 {
 
 export type RoadOverlapType3D = 'none' | 'same-dir' | 'opposite-dir' | 'crossing';
 
+export type CircuitMode3D = 'point-to-point' | 'closed-loop' | 'approach-circuit';
+
 export interface TurnaroundBulb3D {
   x: number;
   y: number;
@@ -902,6 +904,13 @@ export class CourseSpline3D {
   public readonly meanLat: number;
   public readonly turnaroundBulbs: TurnaroundBulb3D[] = [];
   public readonly roadJunctions: RoadJunction3D[] = [];
+  public readonly circuitMode: CircuitMode3D;
+  public readonly hasWrappedLeadIn: boolean;
+  public readonly hasWrappedLeadOut: boolean;
+  public readonly isStartFinishShared: boolean;
+  public readonly circuitRejoinDistM: number;
+  public readonly circuitLoopLengthM: number;
+  public readonly finalLapStartDistM: number;
 
   public readonly originLat: number;
   public readonly originLon: number;
@@ -963,24 +972,136 @@ export class CourseSpline3D {
   constructor(course: CourseRoute, options: CourseSplineOptions = {}) {
     this.courseId = course.id;
     const stepM = Math.max(1, options.stepMeters ?? DEFAULT_SPLINE_STEP_METERS);
-    const leadInM = Math.max(0, Math.round((options.leadInMeters ?? DEFAULT_LEAD_IN_METERS) / stepM) * stepM);
-    const leadOutM = Math.max(0, Math.round((options.leadOutMeters ?? DEFAULT_LEAD_OUT_METERS) / stepM) * stepM);
+    const requestedLeadInM = Math.max(
+      0,
+      Math.round((options.leadInMeters ?? DEFAULT_LEAD_IN_METERS) / stepM) * stepM
+    );
+    const requestedLeadOutM = Math.max(
+      0,
+      Math.round((options.leadOutMeters ?? DEFAULT_LEAD_OUT_METERS) / stepM) * stepM
+    );
 
     const rawTotalM = Math.max(100, (course.totalDistanceKm || 10) * 1000);
-    const leadInSamples = Math.round(leadInM / stepM);
     const coreSamples = Math.max(2, Math.ceil(rawTotalM / stepM) + 1);
-    const leadOutSamples = Math.round(leadOutM / stepM);
 
     this.stepM = stepM;
     this.totalDistanceM = rawTotalM;
+
+    const baseEle = getElevationAtDistance(0, course);
+    this.baseElevationM = Number.isFinite(baseEle) ? baseEle : 0;
+
+    // 1. Sample elevation & planar (X, Z) path into temporary core arrays first so we can
+    //    detect closed-loop / approach-circuit topology before allocating any lead-in/lead-out wings.
+    const coreX = new Float64Array(coreSamples);
+    const coreY = new Float64Array(coreSamples);
+    const coreZ = new Float64Array(coreSamples);
+    for (let i = 0; i < coreSamples; i++) {
+      const distM = Math.min(rawTotalM, i * stepM);
+      const ele = getElevationAtDistance(distM, course);
+      coreY[i] = (Number.isFinite(ele) ? ele : this.baseElevationM) - this.baseElevationM;
+    }
+    const elevPasses = Math.max(4, Math.round(25 / stepM));
+    smoothArrayInPlace(coreY, 0, coreSamples - 1, elevPasses);
+
+    // 2. Build planar (X, Z) path from GPX trackpoints, geoPoints spine, or deterministic synthetic curves
+    const singleLapM =
+      typeof course.singleLapDistanceKm === 'number' && course.singleLapDistanceKm > 0
+        ? course.singleLapDistanceKm * 1000
+        : null;
+
+    const detectedReversals: ReversalCandidate[] = [];
+    let geoParams: GeoProjectionParams | null = null;
+    if (Array.isArray(course.gpxTrackPoints) && course.gpxTrackPoints.length >= 2) {
+      geoParams = projectGpxTrackPoints(
+        course.gpxTrackPoints,
+        rawTotalM,
+        singleLapM,
+        coreSamples,
+        stepM,
+        coreX,
+        coreZ,
+        0,
+        detectedReversals
+      );
+    }
+    if (!geoParams && Array.isArray(course.geoPoints) && course.geoPoints.length >= 2) {
+      geoParams = projectGeoPointsSpine(
+        course.geoPoints,
+        rawTotalM,
+        coreSamples,
+        stepM,
+        coreX,
+        coreZ,
+        0,
+        detectedReversals
+      );
+    }
+    if (!geoParams) {
+      generateSyntheticCurves(
+        course,
+        rawTotalM,
+        coreSamples,
+        stepM,
+        coreY,
+        coreX,
+        coreZ,
+        0
+      );
+    }
+    this.hasRealGeo = geoParams !== null;
+    this.isGpxSourced = this.hasRealGeo;
+    this.originLat = geoParams ? geoParams.originLat : 45.0;
+    this.originLon = geoParams ? geoParams.originLon : 0.0;
+    this.meanLat = geoParams ? geoParams.meanLat : 45.0;
+    this.cosMeanLat = geoParams ? geoParams.cosMeanLat : Math.cos(45.0 * DEG_TO_RAD);
+
+    // 2B. Synthesize smooth 180° turnaround bulbs across detected dead-end reversals
+    if (detectedReversals.length > 0) {
+      const bulbs = synthesizeTurnaroundBulbsInPlace(
+        coreX,
+        coreY,
+        coreZ,
+        0,
+        coreSamples - 1,
+        stepM,
+        detectedReversals
+      );
+      for (let i = 0; i < bulbs.length; i++) {
+        this.turnaroundBulbs.push(bulbs[i]);
+      }
+    }
+
+    // 2C. Detect circuit topology (closed-loop vs approach-circuit vs point-to-point) and
+    //     smoothly close small GPS closure offsets onto the canonical loop seam.
+    const circuitInfo = this.detectAndCloseCircuitSeam(
+      coreX,
+      coreY,
+      coreZ,
+      coreSamples,
+      rawTotalM,
+      stepM,
+      singleLapM,
+      course
+    );
+    this.circuitMode = circuitInfo.mode;
+    this.hasWrappedLeadIn = circuitInfo.mode === 'closed-loop';
+    this.hasWrappedLeadOut = circuitInfo.mode === 'closed-loop' || circuitInfo.mode === 'approach-circuit';
+    this.isStartFinishShared = circuitInfo.mode === 'closed-loop';
+    this.circuitRejoinDistM = circuitInfo.rejoinDistM;
+    this.circuitLoopLengthM = circuitInfo.loopLengthM;
+    this.finalLapStartDistM = circuitInfo.finalLapStartDistM;
+
+    // Suppress phantom straight lead-in on closed loops and phantom straight lead-out on all circuits
+    const leadInM = this.hasWrappedLeadIn ? 0 : requestedLeadInM;
+    const leadOutM = this.hasWrappedLeadOut ? 0 : requestedLeadOutM;
+    const leadInSamples = Math.round(leadInM / stepM);
+    const leadOutSamples = Math.round(leadOutM / stepM);
+
     this.leadInM = leadInSamples * stepM;
     this.leadOutM = leadOutSamples * stepM;
     this.minDistM = -this.leadInM;
     this.sampleCount = leadInSamples + coreSamples + leadOutSamples;
     this.maxDistM = this.minDistM + (this.sampleCount - 1) * stepM;
-
-    const baseEle = getElevationAtDistance(0, course);
-    this.baseElevationM = Number.isFinite(baseEle) ? baseEle : 0;
 
     this.posX = new Float64Array(this.sampleCount);
     this.posY = new Float64Array(this.sampleCount);
@@ -1026,153 +1147,84 @@ export class CourseSpline3D {
     this.leftRetainingWallArr = new Uint8Array(this.sampleCount);
     this.rightRetainingWallArr = new Uint8Array(this.sampleCount);
 
-    // 1. Sample elevation profile across the core course [0 .. totalDistanceM] + gentle window pass
     const coreStart = leadInSamples;
     const coreEnd = leadInSamples + coreSamples - 1;
-    for (let i = 0; i < coreSamples; i++) {
-      const distM = Math.min(rawTotalM, i * stepM);
-      const ele = getElevationAtDistance(distM, course);
-      this.posY[coreStart + i] = (Number.isFinite(ele) ? ele : this.baseElevationM) - this.baseElevationM;
-    }
-    const elevPasses = Math.max(4, Math.round(25 / stepM));
-    smoothArrayInPlace(this.posY, coreStart, coreEnd, elevPasses);
+    this.posX.set(coreX, coreStart);
+    this.posY.set(coreY, coreStart);
+    this.posZ.set(coreZ, coreStart);
 
-    // 2. Build planar (X, Z) path from GPX trackpoints, geoPoints spine, or deterministic synthetic curves
-    const singleLapM =
-      typeof course.singleLapDistanceKm === 'number' && course.singleLapDistanceKm > 0
-        ? course.singleLapDistanceKm * 1000
-        : null;
+    // 2D. Classify self-overlaps using spatial hash and snap secondary passes onto canonical centerline & altitude
+    this.classifyAndSnapOverlaps(coreStart, coreEnd, stepM);
 
-    const detectedReversals: ReversalCandidate[] = [];
-    let geoParams: GeoProjectionParams | null = null;
-    if (Array.isArray(course.gpxTrackPoints) && course.gpxTrackPoints.length >= 2) {
-      geoParams = projectGpxTrackPoints(
-        course.gpxTrackPoints,
-        rawTotalM,
-        singleLapM,
-        coreSamples,
-        stepM,
-        this.posX,
-        this.posZ,
-        coreStart,
-        detectedReversals
+    // 3. Extend clean tangential lead-in before KM 0 and lead-out past Finish ONLY when non-wrapped
+    const tanLookSteps = Math.max(2, Math.round(15 / stepM));
+    const elevLookSteps = Math.max(2, Math.round(25 / stepM));
+    if (leadInSamples > 0) {
+      const startLook = Math.min(coreEnd, coreStart + tanLookSteps);
+      const startElevLook = Math.min(coreEnd, coreStart + elevLookSteps);
+      let startDx = this.posX[startLook] - this.posX[coreStart];
+      let startDz = this.posZ[startLook] - this.posZ[coreStart];
+      const startLen = Math.hypot(startDx, startDz);
+      if (startLen > 1e-6) {
+        startDx /= startLen;
+        startDz /= startLen;
+      } else {
+        startDx = 0;
+        startDz = -1;
+      }
+      const startGrade = Math.max(
+        -0.06,
+        Math.min(
+          0.06,
+          (this.posY[startElevLook] - this.posY[coreStart]) /
+            Math.max(stepM, (startElevLook - coreStart) * stepM)
+        )
       );
-    }
-    if (!geoParams && Array.isArray(course.geoPoints) && course.geoPoints.length >= 2) {
-      geoParams = projectGeoPointsSpine(
-        course.geoPoints,
-        rawTotalM,
-        coreSamples,
-        stepM,
-        this.posX,
-        this.posZ,
-        coreStart,
-        detectedReversals
-      );
-    }
-    if (!geoParams) {
-      generateSyntheticCurves(
-        course,
-        rawTotalM,
-        coreSamples,
-        stepM,
-        this.posY,
-        this.posX,
-        this.posZ,
-        coreStart
-      );
-    }
-    this.hasRealGeo = geoParams !== null;
-    this.isGpxSourced = this.hasRealGeo;
-    this.originLat = geoParams ? geoParams.originLat : 45.0;
-    this.originLon = geoParams ? geoParams.originLon : 0.0;
-    this.meanLat = geoParams ? geoParams.meanLat : 45.0;
-    this.cosMeanLat = geoParams ? geoParams.cosMeanLat : Math.cos(45.0 * DEG_TO_RAD);
 
-    // 2B. Synthesize smooth 180° turnaround bulbs across detected dead-end reversals
-    if (detectedReversals.length > 0) {
-      const bulbs = synthesizeTurnaroundBulbsInPlace(
-        this.posX,
-        this.posY,
-        this.posZ,
-        coreStart,
-        coreEnd,
-        stepM,
-        detectedReversals
-      );
-      for (let i = 0; i < bulbs.length; i++) {
-        this.turnaroundBulbs.push(bulbs[i]);
+      for (let i = 1; i <= leadInSamples; i++) {
+        const idx = coreStart - i;
+        const distBack = i * stepM;
+        this.posX[idx] = this.posX[coreStart] - startDx * distBack;
+        this.posZ[idx] = this.posZ[coreStart] - startDz * distBack;
+        const taper = 1 - Math.min(1, distBack / Math.max(stepM, this.leadInM)) * 0.5;
+        this.posY[idx] = this.posY[coreStart] - startGrade * distBack * taper;
       }
     }
 
-    // 2C. Classify self-overlaps using spatial hash and snap secondary passes onto canonical centerline & altitude
-    this.classifyAndSnapOverlaps(coreStart, coreEnd, stepM);
+    if (leadOutSamples > 0) {
+      const endLook = Math.max(coreStart, coreEnd - tanLookSteps);
+      const endElevLook = Math.max(coreStart, coreEnd - elevLookSteps);
+      let endDx = this.posX[coreEnd] - this.posX[endLook];
+      let endDz = this.posZ[coreEnd] - this.posZ[endLook];
+      const endLen = Math.hypot(endDx, endDz);
+      if (endLen > 1e-6) {
+        endDx /= endLen;
+        endDz /= endLen;
+      } else {
+        endDx = 0;
+        endDz = -1;
+      }
+      const endGrade = Math.max(
+        -0.06,
+        Math.min(
+          0.06,
+          (this.posY[coreEnd] - this.posY[endElevLook]) /
+            Math.max(stepM, (coreEnd - endElevLook) * stepM)
+        )
+      );
 
-    // 3. Extend clean tangential lead-in before KM 0 and lead-out past Finish
-    const tanLookSteps = Math.max(2, Math.round(15 / stepM));
-    const elevLookSteps = Math.max(2, Math.round(25 / stepM));
-    const startLook = Math.min(coreEnd, coreStart + tanLookSteps);
-    const startElevLook = Math.min(coreEnd, coreStart + elevLookSteps);
-    let startDx = this.posX[startLook] - this.posX[coreStart];
-    let startDz = this.posZ[startLook] - this.posZ[coreStart];
-    const startLen = Math.hypot(startDx, startDz);
-    if (startLen > 1e-6) {
-      startDx /= startLen;
-      startDz /= startLen;
-    } else {
-      startDx = 0;
-      startDz = -1;
-    }
-    const startGrade = Math.max(
-      -0.06,
-      Math.min(
-        0.06,
-        (this.posY[startElevLook] - this.posY[coreStart]) /
-          Math.max(stepM, (startElevLook - coreStart) * stepM)
-      )
-    );
-
-    for (let i = 1; i <= leadInSamples; i++) {
-      const idx = coreStart - i;
-      const distBack = i * stepM;
-      this.posX[idx] = this.posX[coreStart] - startDx * distBack;
-      this.posZ[idx] = this.posZ[coreStart] - startDz * distBack;
-      const taper = 1 - Math.min(1, distBack / Math.max(stepM, this.leadInM)) * 0.5;
-      this.posY[idx] = this.posY[coreStart] - startGrade * distBack * taper;
+      for (let i = 1; i <= leadOutSamples; i++) {
+        const idx = coreEnd + i;
+        const distAhead = i * stepM;
+        this.posX[idx] = this.posX[coreEnd] + endDx * distAhead;
+        this.posZ[idx] = this.posZ[coreEnd] + endDz * distAhead;
+        const taper = 1 - Math.min(1, distAhead / Math.max(stepM, this.leadOutM)) * 0.5;
+        this.posY[idx] = this.posY[coreEnd] + endGrade * distAhead * taper;
+      }
     }
 
-    const endLook = Math.max(coreStart, coreEnd - tanLookSteps);
-    const endElevLook = Math.max(coreStart, coreEnd - elevLookSteps);
-    let endDx = this.posX[coreEnd] - this.posX[endLook];
-    let endDz = this.posZ[coreEnd] - this.posZ[endLook];
-    const endLen = Math.hypot(endDx, endDz);
-    if (endLen > 1e-6) {
-      endDx /= endLen;
-      endDz /= endLen;
-    } else {
-      endDx = 0;
-      endDz = -1;
-    }
-    const endGrade = Math.max(
-      -0.06,
-      Math.min(
-        0.06,
-        (this.posY[coreEnd] - this.posY[endElevLook]) /
-          Math.max(stepM, (coreEnd - endElevLook) * stepM)
-      )
-    );
-
-    for (let i = 1; i <= leadOutSamples; i++) {
-      const idx = coreEnd + i;
-      const distAhead = i * stepM;
-      this.posX[idx] = this.posX[coreEnd] + endDx * distAhead;
-      this.posZ[idx] = this.posZ[coreEnd] + endDz * distAhead;
-      const taper = 1 - Math.min(1, distAhead / Math.max(stepM, this.leadOutM)) * 0.5;
-      this.posY[idx] = this.posY[coreEnd] + endGrade * distAhead * taper;
-    }
-
-    // 4. Precompute orthonormal Frenet-like road frames across dense samples via central differences
-    this.computeFramesAndCurvature(stepM);
+    // 4. Precompute orthonormal Frenet-like road frames across dense samples (cyclic across circuit seams)
+    this.computeFramesAndCurvature(stepM, coreStart, coreEnd);
 
     // 5. Enforce exact canonical / anti-canonical tangents & right vectors on fully snapped secondary spans
     this.alignSnappedSecondaryFrames(coreStart, coreEnd);
@@ -1895,10 +1947,312 @@ export class CourseSpline3D {
     }
   }
 
-  private computeFramesAndCurvature(stepM: number): void {
+  /**
+   * Detects whether the core GPX course forms a pure closed loop (`start ≈ finish` in same
+   * direction), an approach-into-finishing-circuit (`finish ≈ earlier same-direction pass`),
+   * or a standard point-to-point route, and smoothly closes any small GPS seam gap so
+   * crossing `totalDistanceM` wraps with exact positional and directional continuity.
+   */
+  private detectAndCloseCircuitSeam(
+    coreX: Float64Array,
+    coreY: Float64Array,
+    coreZ: Float64Array,
+    coreSamples: number,
+    rawTotalM: number,
+    stepM: number,
+    singleLapM: number | null,
+    course: CourseRoute
+  ): {
+    mode: CircuitMode3D;
+    rejoinDistM: number;
+    loopLengthM: number;
+    finalLapStartDistM: number;
+  } {
+    const none = {
+      mode: 'point-to-point' as CircuitMode3D,
+      rejoinDistM: -1,
+      loopLengthM: 0,
+      finalLapStartDistM: 0,
+    };
+    if (coreSamples < 16 || rawTotalM < 300) return none;
+
+    const last = coreSamples - 1;
+    const tanSpan = Math.max(2, Math.round(14 / stepM));
+
+    const unitHorizTan = (idx: number): { x: number; z: number } => {
+      const a = Math.max(0, idx - tanSpan);
+      const b = Math.min(last, idx + tanSpan);
+      const dx = coreX[b] - coreX[a];
+      const dz = coreZ[b] - coreZ[a];
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-6) return { x: dx / len, z: dz / len };
+      return { x: 0, z: -1 };
+    };
+
+    const isNearTurnaroundBulb = (distM: number): boolean => {
+      for (let b = 0; b < this.turnaroundBulbs.length; b++) {
+        if (Math.abs(distM - this.turnaroundBulbs[b].distM) <= 45) return true;
+      }
+      return false;
+    };
+
+    const sampleCoreAtFIdx = (arr: Float64Array, fIdx: number): number => {
+      const c = Math.max(0, Math.min(last, fIdx));
+      const i0 = Math.floor(c);
+      const i1 = Math.min(last, i0 + 1);
+      const t = c - i0;
+      return arr[i0] * (1 - t) + arr[i1] * t;
+    };
+
+    const featherEndToTarget = (
+      endFIdx: number,
+      targetFIdx: number,
+      maxRampM: number
+    ): void => {
+      const targetX = sampleCoreAtFIdx(coreX, targetFIdx);
+      const targetY = sampleCoreAtFIdx(coreY, targetFIdx);
+      const targetZ = sampleCoreAtFIdx(coreZ, targetFIdx);
+
+      const i0 = Math.min(last, Math.max(0, Math.floor(endFIdx)));
+      const i1 = Math.min(last, i0 + 1);
+      const frac = endFIdx - i0;
+
+      // Align the exact interpolated point at `endFIdx` onto `(targetX, targetY, targetZ)`
+      // and place the final overhanging sample `i1` (when `rawTotalM` isn't a multiple of `stepM`)
+      // naturally along the loop continuation past `targetFIdx`.
+      if (i1 > i0 && frac > 1e-4 && frac <= 0.85) {
+        const overhangSteps = 1 - frac;
+        const contFIdx = Math.min(last, targetFIdx + overhangSteps);
+        const contX = sampleCoreAtFIdx(coreX, contFIdx);
+        const contY = sampleCoreAtFIdx(coreY, contFIdx);
+        const contZ = sampleCoreAtFIdx(coreZ, contFIdx);
+        coreX[i1] = contX;
+        coreY[i1] = contY;
+        coreZ[i1] = contZ;
+
+        const curEndX = coreX[i0] * (1 - frac) + contX * frac;
+        const curEndY = coreY[i0] * (1 - frac) + contY * frac;
+        const curEndZ = coreZ[i0] * (1 - frac) + contZ * frac;
+        const needDx = (targetX - curEndX) / (1 - frac);
+        const needDy = (targetY - curEndY) / (1 - frac);
+        const needDz = (targetZ - curEndZ) / (1 - frac);
+        const gapM = Math.hypot(needDx, needDz);
+        const rampSteps = Math.min(
+          Math.max(4, Math.floor(i0 * 0.25)),
+          Math.max(8, Math.round(Math.min(maxRampM, Math.max(30, gapM * 3.2)) / stepM))
+        );
+        for (let k = 0; k <= rampSteps; k++) {
+          const idx = i0 - k;
+          if (idx <= 0) break;
+          const u = (rampSteps - k) / rampSteps;
+          const w = 0.5 * (1 - Math.cos(Math.PI * u));
+          coreX[idx] += needDx * w;
+          coreY[idx] += needDy * w;
+          coreZ[idx] += needDz * w;
+        }
+      } else {
+        const anchorIdx = frac > 0.5 ? i1 : i0;
+        const needDx = targetX - coreX[anchorIdx];
+        const needDy = targetY - coreY[anchorIdx];
+        const needDz = targetZ - coreZ[anchorIdx];
+        const gapM = Math.hypot(needDx, needDz);
+        const rampSteps = Math.min(
+          Math.max(4, Math.floor(anchorIdx * 0.25)),
+          Math.max(8, Math.round(Math.min(maxRampM, Math.max(30, gapM * 3.2)) / stepM))
+        );
+        for (let k = 0; k <= rampSteps; k++) {
+          const idx = anchorIdx - k;
+          if (idx <= 0) break;
+          const u = (rampSteps - k) / rampSteps;
+          const w = 0.5 * (1 - Math.cos(Math.PI * u));
+          coreX[idx] += needDx * w;
+          coreY[idx] += needDy * w;
+          coreZ[idx] += needDz * w;
+        }
+        if (i1 > i0 && frac > 0.85) {
+          // Ensure exact linear interpolation at `endFIdx` equals `target`
+          coreX[i1] = (targetX - (1 - frac) * coreX[i0]) / frac;
+          coreY[i1] = (targetY - (1 - frac) * coreY[i0]) / frac;
+          coreZ[i1] = (targetZ - (1 - frac) * coreZ[i0]) / frac;
+        } else if (i1 > i0 && frac <= 1e-4) {
+          const contFIdx = Math.min(last, targetFIdx + 1);
+          coreX[i1] = sampleCoreAtFIdx(coreX, contFIdx);
+          coreY[i1] = sampleCoreAtFIdx(coreY, contFIdx);
+          coreZ[i1] = sampleCoreAtFIdx(coreZ, contFIdx);
+        }
+      }
+    };
+
+    const endFIdx = Math.min(last, rawTotalM / stepM);
+    const endX = sampleCoreAtFIdx(coreX, endFIdx);
+    const endY = sampleCoreAtFIdx(coreY, endFIdx);
+    const endZ = sampleCoreAtFIdx(coreZ, endFIdx);
+    const startTan = unitHorizTan(0);
+    const endTan = unitHorizTan(Math.min(last, Math.round(endFIdx)));
+    const startEndDot = startTan.x * endTan.x + startTan.z * endTan.z;
+    const startEndGapM = Math.hypot(endX - coreX[0], endZ - coreZ[0]);
+    const startEndElevDiffM = Math.abs(endY - coreY[0]);
+
+    // Helper: scan earlier same-direction passes near `(endX, endZ)` separated by >= 550m
+    const findEarlierFinishPassClusters = (maxGapM: number, minDot: number): number[] => {
+      const minSepSteps = Math.max(20, Math.ceil(550 / stepM));
+      const scanEnd = Math.min(last, Math.round(endFIdx)) - minSepSteps;
+      const maxGapSq = maxGapM * maxGapM;
+      const matches: number[] = [];
+      let j = 0;
+      while (j <= scanEnd) {
+        const dx = coreX[j] - endX;
+        const dz = coreZ[j] - endZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= maxGapSq && Math.abs(coreY[j] - endY) <= 22 && !isNearTurnaroundBulb(j * stepM)) {
+          const jTan = unitHorizTan(j);
+          const dot = jTan.x * endTan.x + jTan.z * endTan.z;
+          if (dot >= minDot) {
+            let bestJ = j;
+            let bestDSq = dSq;
+            let k = j + 1;
+            while (k <= scanEnd) {
+              const kdx = coreX[k] - endX;
+              const kdz = coreZ[k] - endZ;
+              const kDSq = kdx * kdx + kdz * kdz;
+              if (kDSq > maxGapSq * 1.4) break;
+              const kTan = unitHorizTan(k);
+              if (kTan.x * endTan.x + kTan.z * endTan.z >= minDot && kDSq < bestDSq) {
+                bestDSq = kDSq;
+                bestJ = k;
+              }
+              k++;
+            }
+            matches.push(bestJ);
+            j = Math.max(k, bestJ + Math.ceil(250 / stepM));
+            continue;
+          }
+        }
+        j++;
+      }
+      return matches;
+    };
+
+    const explicitLoop = Boolean(course.isLoop) || (typeof course.lapCount === 'number' && course.lapCount > 1);
+    const allowGeoLoopCheck = this.hasRealGeo || explicitLoop;
+    const isStrongClosedLoop =
+      allowGeoLoopCheck &&
+      startEndGapM <= 85 &&
+      startEndDot >= 0.35 &&
+      startEndElevDiffM <= 25;
+    const maxExplicitGapM = Math.max(110, Math.min(240, (singleLapM ?? rawTotalM) * 0.04));
+    const isExplicitClosedLoop =
+      explicitLoop &&
+      startEndGapM <= maxExplicitGapM &&
+      startEndDot >= 0.15 &&
+      startEndElevDiffM <= 30;
+
+    if (isStrongClosedLoop || isExplicitClosedLoop) {
+      let loopLengthM = rawTotalM;
+      let finalLapStartDistM = rawTotalM * 0.5;
+
+      if (singleLapM !== null && singleLapM >= 300 && rawTotalM >= singleLapM * 1.35) {
+        loopLengthM = singleLapM;
+        finalLapStartDistM = Math.max(0, rawTotalM - loopLengthM);
+      } else {
+        const clusters = findEarlierFinishPassClusters(35, 0.5);
+        // Ignore cluster at j ≈ 0 (start itself) when checking for multi-lap repeats
+        const midLapClusters = clusters.filter((idx) => idx * stepM >= 450);
+        if (midLapClusters.length > 0) {
+          const prevFinishIdx = midLapClusters[midLapClusters.length - 1];
+          loopLengthM = Math.max(300, rawTotalM - prevFinishIdx * stepM);
+          finalLapStartDistM = prevFinishIdx * stepM;
+        }
+      }
+
+      // If multi-lap closed loop, ensure Lap 1 itself closes cleanly onto core[0]
+      if (rawTotalM >= loopLengthM * 1.35) {
+        const lap1FIdx = Math.min(last, loopLengthM / stepM);
+        const lap1Gap = Math.hypot(
+          sampleCoreAtFIdx(coreX, lap1FIdx) - coreX[0],
+          sampleCoreAtFIdx(coreZ, lap1FIdx) - coreZ[0]
+        );
+        if (lap1Gap > 1e-4 && lap1Gap <= maxExplicitGapM) {
+          const lap1Idx = Math.min(last, Math.round(lap1FIdx));
+          const needDx = coreX[0] - coreX[lap1Idx];
+          const needDy = coreY[0] - coreY[lap1Idx];
+          const needDz = coreZ[0] - coreZ[lap1Idx];
+          const rampSteps = Math.min(
+            Math.max(4, Math.floor(lap1Idx * 0.2)),
+            Math.max(8, Math.round(Math.min(120, Math.max(30, lap1Gap * 3.0)) / stepM))
+          );
+          for (let k = 0; k <= rampSteps; k++) {
+            const idx = lap1Idx - k;
+            if (idx <= 0) break;
+            const u = (rampSteps - k) / rampSteps;
+            const w = 0.5 * (1 - Math.cos(Math.PI * u));
+            coreX[idx] += needDx * w;
+            coreY[idx] += needDy * w;
+            coreZ[idx] += needDz * w;
+          }
+        }
+      }
+
+      featherEndToTarget(endFIdx, 0, 140);
+
+      return {
+        mode: 'closed-loop',
+        rejoinDistM: 0,
+        loopLengthM,
+        finalLapStartDistM,
+      };
+    }
+
+    // Check for approach-into-finishing-circuit (start is external, finish rejoins earlier same-direction pass)
+    if (this.hasRealGeo && rawTotalM >= 1000) {
+      const clusters = findEarlierFinishPassClusters(38, 0.55);
+      if (clusters.length > 0) {
+        const firstPassIdx = clusters[0];
+        const prevPassIdx = clusters[clusters.length - 1];
+        const rejoinDistM = firstPassIdx * stepM;
+        const loopLengthM = Math.max(550, rawTotalM - prevPassIdx * stepM);
+        const finalLapStartDistM = prevPassIdx * stepM;
+
+        featherEndToTarget(endFIdx, firstPassIdx, 120);
+
+        return {
+          mode: 'approach-circuit',
+          rejoinDistM,
+          loopLengthM,
+          finalLapStartDistM,
+        };
+      }
+    }
+
+    return none;
+  }
+
+  private computeFramesAndCurvature(stepM: number, coreStart: number, coreEnd: number): void {
+    const isClosedLoop = this.circuitMode === 'closed-loop' && this.circuitLoopLengthM > 0;
+    const isApproachCircuit = this.circuitMode === 'approach-circuit' && this.circuitLoopLengthM > 0;
+    const loopSteps = Math.max(
+      4,
+      Math.min(coreEnd - coreStart, Math.round(this.circuitLoopLengthM / stepM))
+    );
+    const rejoinIdx = Math.max(
+      coreStart,
+      Math.min(coreEnd, coreStart + Math.round(this.circuitRejoinDistM / stepM))
+    );
+    const endCoreIdx = Math.min(coreEnd, coreStart + Math.round(this.totalDistanceM / stepM));
+
     for (let i = 0; i < this.sampleCount; i++) {
-      const prev = Math.max(0, i - 1);
-      const next = Math.min(this.sampleCount - 1, i + 1);
+      let prev = Math.max(0, i - 1);
+      let next = Math.min(this.sampleCount - 1, i + 1);
+      if (isClosedLoop) {
+        if (i === coreStart) {
+          prev = Math.max(coreStart, Math.min(coreEnd, coreStart + loopSteps - 1));
+        } else if (i >= endCoreIdx) {
+          next = Math.min(coreEnd, coreStart + 1 + (i - endCoreIdx));
+        }
+      } else if (isApproachCircuit && i >= endCoreIdx) {
+        next = Math.min(coreEnd, rejoinIdx + 1 + (i - endCoreIdx));
+      }
+
       const dx = this.posX[next] - this.posX[prev];
       const dy = this.posY[next] - this.posY[prev];
       const dz = this.posZ[next] - this.posZ[prev];
@@ -1931,7 +2285,7 @@ export class CourseSpline3D {
       this.upY[i] = uy / uLen;
       this.upZ[i] = uz / uLen;
 
-      const spanM = Math.max(stepM, (next - prev) * stepM);
+      const spanM = Math.max(stepM, 2 * stepM);
       const grade = horizLen > 1e-4 ? dy / horizLen : dy / spanM;
       this.gradeArr[i] = Math.max(-0.25, Math.min(0.25, grade));
     }
@@ -1942,9 +2296,25 @@ export class CourseSpline3D {
     const chordHalfM = 35;
     const chordHalfIdx = chordHalfM / stepM;
     const lastIdx = this.sampleCount - 1;
+    const loopStepsF = this.circuitLoopLengthM / stepM;
+    const rejoinFIdx = coreStart + this.circuitRejoinDistM / stepM;
+    const endFIdx = coreStart + this.totalDistanceM / stepM;
 
     const sampleCoordAtFIdx = (arr: Float64Array, fIdx: number): number => {
-      const clamped = fIdx < 0 ? 0 : fIdx > lastIdx ? lastIdx : fIdx;
+      let mapped = fIdx;
+      if (isClosedLoop && loopStepsF > 1) {
+        if (mapped < coreStart) {
+          const offset = ((mapped - coreStart) % loopStepsF + loopStepsF) % loopStepsF;
+          mapped = coreStart + offset;
+        } else if (mapped > endFIdx) {
+          const offset = (mapped - endFIdx) % loopStepsF;
+          mapped = coreStart + offset;
+        }
+      } else if (isApproachCircuit && loopStepsF > 1 && mapped > endFIdx) {
+        const offset = (mapped - endFIdx) % loopStepsF;
+        mapped = rejoinFIdx + offset;
+      }
+      const clamped = mapped < 0 ? 0 : mapped > lastIdx ? lastIdx : mapped;
       const a = Math.floor(clamped);
       const b = a < lastIdx ? a + 1 : lastIdx;
       const frac = clamped - a;
@@ -1952,8 +2322,9 @@ export class CourseSpline3D {
     };
 
     for (let i = 0; i < this.sampleCount; i++) {
-      const backF = Math.max(0, i - chordHalfIdx);
-      const aheadF = Math.min(lastIdx, i + chordHalfIdx);
+      const backF = isClosedLoop ? i - chordHalfIdx : Math.max(0, i - chordHalfIdx);
+      const aheadF =
+        isClosedLoop || isApproachCircuit ? i + chordHalfIdx : Math.min(lastIdx, i + chordHalfIdx);
       const bx = sampleCoordAtFIdx(this.posX, backF);
       const bz = sampleCoordAtFIdx(this.posZ, backF);
       const cx = this.posX[i];
@@ -1990,6 +2361,25 @@ export class CourseSpline3D {
     smoothWideGaussianInPlace(rawCurvature, stepM, 4);
     for (let i = 0; i < this.sampleCount; i++) {
       this.curvatureArr[i] = rawCurvature[i];
+    }
+
+    // Match seam end frames & scalars cleanly to canonical target so crossing finish has zero hitch
+    if (isClosedLoop || isApproachCircuit) {
+      const targetIdx = isClosedLoop ? coreStart : rejoinIdx;
+      const copyEnd = Math.min(coreEnd, endCoreIdx + 1);
+      for (let i = endCoreIdx; i <= copyEnd; i++) {
+        const src = Math.min(coreEnd, targetIdx + (i - endCoreIdx));
+        this.tanX[i] = this.tanX[src];
+        this.tanY[i] = this.tanY[src];
+        this.tanZ[i] = this.tanZ[src];
+        this.rightX[i] = this.rightX[src];
+        this.rightZ[i] = this.rightZ[src];
+        this.upX[i] = this.upX[src];
+        this.upY[i] = this.upY[src];
+        this.upZ[i] = this.upZ[src];
+        this.gradeArr[i] = this.gradeArr[src];
+        this.curvatureArr[i] = this.curvatureArr[src];
+      }
     }
   }
 
@@ -2167,6 +2557,14 @@ export class CourseSpline3D {
       const fCanAnchor = this.canonicalFIdxArr[sAnchor];
       if (fCanAnchor < coreStart) return;
       const cAnchor = Math.max(coreStart, Math.min(coreEnd, Math.round(fCanAnchor)));
+      // Ignore the continuous lap-wrap boundary at KM 0 on closed loops (it is a straight continuation, not a fork)
+      if (
+        this.circuitMode === 'closed-loop' &&
+        ((cAnchor <= coreStart + 4 && canOutwardSign < 0) ||
+          (cAnchor >= coreEnd - 4 && canOutwardSign > 0))
+      ) {
+        return;
+      }
 
       const maxSearchSteps = Math.ceil(75.0 / stepM);
       let hubSecIdx = -1;
@@ -2657,10 +3055,10 @@ export class CourseSpline3D {
     side: -1 | 1,
     out: SwitchbackSideSample3D
   ): SwitchbackSideSample3D {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const wrapped = this.wrapCourseDistance(distM);
     const idx = Math.max(
       0,
-      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+      Math.min(this.sampleCount - 1, Math.round((wrapped - this.minDistM) / this.stepM))
     );
     if (side < 0) {
       out.clearanceM = this.leftNeighborClearanceArr[idx];
@@ -2677,19 +3075,19 @@ export class CourseSpline3D {
   }
 
   public getSwitchbackNeighborClearanceAtDistance(distM: number, side: -1 | 1): number {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const wrapped = this.wrapCourseDistance(distM);
     const idx = Math.max(
       0,
-      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+      Math.min(this.sampleCount - 1, Math.round((wrapped - this.minDistM) / this.stepM))
     );
     return side < 0 ? this.leftNeighborClearanceArr[idx] : this.rightNeighborClearanceArr[idx];
   }
 
   public hasRetainingWallAtDistance(distM: number, side: -1 | 1): boolean {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const wrapped = this.wrapCourseDistance(distM);
     const idx = Math.max(
       0,
-      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+      Math.min(this.sampleCount - 1, Math.round((wrapped - this.minDistM) / this.stepM))
     );
     return side < 0 ? this.leftRetainingWallArr[idx] === 1 : this.rightRetainingWallArr[idx] === 1;
   }
@@ -2699,10 +3097,10 @@ export class CourseSpline3D {
     side: -1 | 1,
     maxClearanceM = 18.0
   ): boolean {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const wrapped = this.wrapCourseDistance(distM);
     const idx = Math.max(
       0,
-      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+      Math.min(this.sampleCount - 1, Math.round((wrapped - this.minDistM) / this.stepM))
     );
     if (side < 0) {
       return (
@@ -2856,12 +3254,56 @@ export class CourseSpline3D {
   }
 
   /**
-   * Allocation-free road frame lookup at any course distance `distM` (including lead-in/lead-out)
+   * Maps any monotonic course distance `distM` (including `d < 0` behind KM 0 on closed loops
+   * and `d > totalDistanceM` post-finish rollout on closed loops and approach-circuits)
+   * onto the physical spline domain `[minDistM, maxDistM]`.
+   */
+  public wrapCourseDistance(distM: number): number {
+    if (distM >= 0 && distM <= this.totalDistanceM) {
+      return distM;
+    }
+    if (distM < 0) {
+      if (this.hasWrappedLeadIn && this.circuitLoopLengthM > 0) {
+        const m =
+          ((distM % this.circuitLoopLengthM) + this.circuitLoopLengthM) %
+          this.circuitLoopLengthM;
+        return Math.max(this.minDistM, Math.min(this.maxDistM, this.circuitRejoinDistM + m));
+      }
+      return Math.max(this.minDistM, distM);
+    }
+    if (this.hasWrappedLeadOut && this.circuitLoopLengthM > 0) {
+      const overflow = distM - this.totalDistanceM;
+      const m = overflow % this.circuitLoopLengthM;
+      return Math.max(this.minDistM, Math.min(this.maxDistM, this.circuitRejoinDistM + m));
+    }
+    return Math.min(this.maxDistM, distM);
+  }
+
+  /**
+   * Maps any course distance (including multi-lap secondary passes or post-finish rollout)
+   * onto its canonical Pass-1 road distance for scenery streaming and surface/grade queries.
+   */
+  public mapToCanonicalCircuitDistance(distM: number): number {
+    const wrapped = this.wrapCourseDistance(distM);
+    if (
+      this.circuitLoopLengthM > 0 &&
+      this.circuitRejoinDistM >= 0 &&
+      wrapped >= this.circuitRejoinDistM + this.circuitLoopLengthM
+    ) {
+      const offset = (wrapped - this.circuitRejoinDistM) % this.circuitLoopLengthM;
+      return this.circuitRejoinDistM + offset;
+    }
+    return wrapped;
+  }
+
+  /**
+   * Allocation-free road frame lookup at any course distance `distM` (including lead-in/lead-out
+   * and continuous modular circuit wrapping past finish or behind KM 0)
    * with lateral offset `laneOffsetM` in meters (+ = right of centerline, - = left).
    */
   public sampleRoadFrame(distM: number, laneOffsetM: number, outFrame: RoadFrame3D): RoadFrame3D {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
-    const fIdx = (clamped - this.minDistM) / this.stepM;
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
     const maxIdx = this.sampleCount - 1;
     const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
     const i1 = Math.min(maxIdx, i0 + 1);
@@ -2926,8 +3368,8 @@ export class CourseSpline3D {
    * Fast O(1) scalar two-way lane split blend (`0.0` normal road -> `1.0` inside opposite-dir spans).
    */
   public sampleTwoWayBlend(distM: number): number {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
-    const fIdx = (clamped - this.minDistM) / this.stepM;
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
     const maxIdx = this.sampleCount - 1;
     const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
     const i1 = Math.min(maxIdx, i0 + 1);
@@ -2941,8 +3383,8 @@ export class CourseSpline3D {
   }
 
   public getOverlapTypeAtDistance(distM: number): RoadOverlapType3D {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
-    const idx = Math.round((clamped - this.minDistM) / this.stepM);
+    const wrapped = this.wrapCourseDistance(distM);
+    const idx = Math.round((wrapped - this.minDistM) / this.stepM);
     return this.getSampleOverlapType(idx);
   }
 
@@ -2952,8 +3394,8 @@ export class CourseSpline3D {
   }
 
   public isCanonicalAtDistance(distM: number): boolean {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
-    const idx = Math.round((clamped - this.minDistM) / this.stepM);
+    const wrapped = this.wrapCourseDistance(distM);
+    const idx = Math.round((wrapped - this.minDistM) / this.stepM);
     return this.isSampleCanonical(idx);
   }
 
@@ -2963,17 +3405,17 @@ export class CourseSpline3D {
    * duplicate tarmac/verge triangles can be safely omitted.
    */
   public isFullySnappedSecondaryAtDistance(distM: number): boolean {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
+    const wrapped = this.wrapCourseDistance(distM);
     const idx = Math.max(
       0,
-      Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM))
+      Math.min(this.sampleCount - 1, Math.round((wrapped - this.minDistM) / this.stepM))
     );
     return this.isCanonicalPassArr[idx] === 0 && this.canonicalSnapWeightArr[idx] >= 0.96;
   }
 
   public getCrossingSecondaryLiftAtDistance(distM: number): number {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
-    const fIdx = (clamped - this.minDistM) / this.stepM;
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
     const maxIdx = this.sampleCount - 1;
     const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
     const i1 = Math.min(maxIdx, i0 + 1);
@@ -2982,8 +3424,8 @@ export class CourseSpline3D {
   }
 
   public isNearCrossingAtDistance(distM: number, radiusM = 12.0): boolean {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
-    const idx = Math.max(0, Math.min(this.sampleCount - 1, Math.round((clamped - this.minDistM) / this.stepM)));
+    const wrapped = this.wrapCourseDistance(distM);
+    const idx = Math.max(0, Math.min(this.sampleCount - 1, Math.round((wrapped - this.minDistM) / this.stepM)));
     return this.distToNearestCrossingArr[idx] <= radiusM;
   }
 
@@ -3048,8 +3490,8 @@ export class CourseSpline3D {
    * Fast O(1) scalar signed curvature lookup without full frame vector normalization.
    */
   public sampleCurvature(distM: number): number {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
-    const fIdx = (clamped - this.minDistM) / this.stepM;
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
     const maxIdx = this.sampleCount - 1;
     const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
     const i1 = Math.min(maxIdx, i0 + 1);
@@ -3061,8 +3503,8 @@ export class CourseSpline3D {
    * Fast O(1) scalar road grade lookup without full frame vector normalization.
    */
   public sampleGrade(distM: number): number {
-    const clamped = Math.max(this.minDistM, Math.min(this.maxDistM, distM));
-    const fIdx = (clamped - this.minDistM) / this.stepM;
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
     const maxIdx = this.sampleCount - 1;
     const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
     const i1 = Math.min(maxIdx, i0 + 1);
@@ -3075,6 +3517,18 @@ export class CourseSpline3D {
    * so the base ground plane can track beneath steep descents without clipping the road.
    */
   public getMinYInRange(startDistM: number, endDistM: number): number {
+    if (this.hasWrappedLeadIn || this.hasWrappedLeadOut) {
+      const span = Math.max(this.stepM, endDistM - startDistM);
+      const steps = Math.min(2000, Math.max(1, Math.ceil(span / this.stepM)));
+      let minY = Infinity;
+      for (let i = 0; i <= steps; i++) {
+        const d = this.wrapCourseDistance(startDistM + (span * i) / steps);
+        const idx = Math.max(0, Math.min(this.sampleCount - 1, Math.round((d - this.minDistM) / this.stepM)));
+        const y = this.posY[idx];
+        if (y < minY) minY = y;
+      }
+      return Number.isFinite(minY) ? minY : 0;
+    }
     const s0 = Math.max(0, Math.floor((startDistM - this.minDistM) / this.stepM));
     const s1 = Math.min(this.sampleCount - 1, Math.ceil((endDistM - this.minDistM) / this.stepM));
     let minY = Infinity;

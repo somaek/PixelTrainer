@@ -54,7 +54,7 @@ export function installAtmosphericBeerLambertFogChunk(): void {
     float fogEffDepth = max( 0.0, vFogDepth - ${FOG_ONSET_DIST_M.toFixed(1)} );
     float fogFactor = clamp( 1.0 - exp( - fogDensity * fogEffDepth ), 0.0, 1.0 );
     float fogLuma = dot( gl_FragColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-    gl_FragColor.rgb = mix( gl_FragColor.rgb, vec3( fogLuma ), fogFactor * 0.28 );
+    gl_FragColor.rgb = mix( gl_FragColor.rgb, vec3( fogLuma ), fogFactor * 0.20 );
   #else
     float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
   #endif
@@ -192,12 +192,14 @@ export function attachAtmosphericHazeToMaterial(
   };
 }
 
-const SKY_DOME_RADIUS_M = 195000;
+// Render sky dome well inside [camera.near, camera.far] with depthTest/depthWrite disabled
+// and renderOrder = -1000 so it can never be frustum-clipped and never occludes distant terrain
+const SKY_DOME_RADIUS_M = 1000;
 const CLOUD_POOL_COUNT = 180;
 const CLOUD_WRAP_SPAN_M = 9600;
 const CLOUD_HALF_SPAN_M = CLOUD_WRAP_SPAN_M * 0.5;
-const CLOUD_MIN_ALT_M = 480;
-const CLOUD_MAX_ALT_M = 1040;
+const CLOUD_MIN_ALT_M = 700;
+const CLOUD_MAX_ALT_M = 1320;
 
 const PRECIP_COUNT = 450;
 const PRECIP_BOX_W = 70;
@@ -224,82 +226,82 @@ interface BiomeSkyPalette {
 
 const BIOME_SKY_PALETTES: Record<SceneryBiomeId, BiomeSkyPalette> = {
   alpine: {
-    zenith: '#1b55b8',
-    mid: '#4a8ee0',
-    horizon: '#d8e6f0',
-    ground: '#8aa9be',
+    zenith: '#144cb4',
+    mid: '#3b84df',
+    horizon: '#94c7f2',
+    ground: '#7fa4c2',
     sun: '#fff8e6',
     hemiGround: '#6e9462',
   },
   mediterranean: {
-    zenith: '#174fb4',
-    mid: '#448ae0',
-    horizon: '#d8e6f0',
-    ground: '#8aa9be',
+    zenith: '#1248b0',
+    mid: '#3680de',
+    horizon: '#90c4f0',
+    ground: '#7ea2bf',
     sun: '#fff3d4',
     hemiGround: '#829558',
   },
   tuscany: {
-    zenith: '#205ab6',
-    mid: '#5492dd',
-    horizon: '#dfe7e6',
-    ground: '#a9b39d',
+    zenith: '#1850b4',
+    mid: '#4288de',
+    horizon: '#9ccaf0',
+    ground: '#95aebf',
     sun: '#ffefc4',
     hemiGround: '#989458',
   },
   arid: {
-    zenith: '#1e58b4',
-    mid: '#5491dc',
-    horizon: '#e4e4d8',
-    ground: '#b8aa8d',
+    zenith: '#1249b0',
+    mid: '#3b84de',
+    horizon: '#98c7ee',
+    ground: '#9eb2c4',
     sun: '#ffebc0',
     hemiGround: '#af9964',
   },
   desert: {
-    zenith: '#1c54b0',
-    mid: '#5a94db',
-    horizon: '#e8e2d3',
-    ground: '#c0a985',
+    zenith: '#144aad',
+    mid: '#4289dd',
+    horizon: '#a0cbe9',
+    ground: '#a6b5c2',
     sun: '#ffe6b0',
     hemiGround: '#bd9a66',
   },
   'northern-classics': {
-    zenith: '#285ca8',
-    mid: '#6090ce',
-    horizon: '#d8e3eb',
-    ground: '#8da2ad',
+    zenith: '#1c53aa',
+    mid: '#4a86d6',
+    horizon: '#99c4ea',
+    ground: '#83a0b8',
     sun: '#fff5df',
     hemiGround: '#64855a',
   },
   nordic: {
-    zenith: '#2256a4',
-    mid: '#568bc9',
-    horizon: '#d4e2ec',
-    ground: '#839db0',
+    zenith: '#174ca4',
+    mid: '#4280d2',
+    horizon: '#92c0e8',
+    ground: '#7c9cb8',
     sun: '#f8f6e8',
     hemiGround: '#5c7c5c',
   },
   'french-countryside': {
-    zenith: '#1e58b6',
-    mid: '#4e8fde',
-    horizon: '#d9e7f0',
-    ground: '#88adc4',
+    zenith: '#164eb4',
+    mid: '#3f86dd',
+    horizon: '#95c6ef',
+    ground: '#81a4be',
     sun: '#fff5db',
     hemiGround: '#6c925a',
   },
   'east-asia': {
-    zenith: '#1c56b4',
-    mid: '#4c8edd',
-    horizon: '#d7e5ef',
-    ground: '#85a9bf',
+    zenith: '#154db2',
+    mid: '#3d84dc',
+    horizon: '#94c5ee',
+    ground: '#7ea2bd',
     sun: '#fff4dc',
     hemiGround: '#678e5c',
   },
   city: {
-    zenith: '#235ab0',
-    mid: '#5790d7',
-    horizon: '#d8e4ed',
-    ground: '#8ca3b3',
+    zenith: '#1a51af',
+    mid: '#4687d8',
+    horizon: '#99c6ec',
+    ground: '#84a2ba',
     sun: '#fff5df',
     hemiGround: '#73856e',
   },
@@ -349,10 +351,10 @@ interface WeatherAtmosphereProfile {
 
 const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
   clear: {
-    zenithOverride: '#1b57bd',
-    midOverride: '#4d92e2',
-    horizonOverride: '#d8e7f2',
-    groundOverride: '#93b6cc',
+    zenithOverride: '#134ab4',
+    midOverride: '#3c84df',
+    horizonOverride: '#94c7f2',
+    groundOverride: '#82a5c2',
     biomeRetention: 1.0,
     sunColorOverride: '#fff8e6',
     sunColorMix: 0.0,
@@ -366,37 +368,37 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     fogFarGC: 24500,
     fogNearN64: 1000,
     fogFarN64: 20500,
-    fogDensityGC: 0.000105,
-    fogDensityN64: 0.000125,
-    hazeDepthDensityGC: 0.000018,
-    hazeDepthDensityN64: 0.000024,
-    valleyMistDensity: 0.000055,
-    valleyFalloffM: 280,
-    hazeDesatStrength: 0.42,
-    hazeMaxDepth: 0.78,
-    hazeMieStrength: 0.14,
-    hazeStartDistM: 900,
+    fogDensityGC: 0.000100,
+    fogDensityN64: 0.000120,
+    hazeDepthDensityGC: 0.000016,
+    hazeDepthDensityN64: 0.000022,
+    valleyMistDensity: 0.000042,
+    valleyFalloffM: 260,
+    hazeDesatStrength: 0.34,
+    hazeMaxDepth: 0.72,
+    hazeMieStrength: 0.12,
+    hazeStartDistM: 920,
     sunDiscIntensity: 1.0,
-    mieIntensity: 1.0,
+    mieIntensity: 0.92,
     cloudTint: '#ffffff',
     cloudEmissive: '#f1f6fc',
-    cloudEmissiveIntensity: 0.66,
+    cloudEmissiveIntensity: 0.68,
     cloudDeckColor: '#ffffff',
     cloudShadowColor: '#d9e7f5',
-    minCloudCoverage: 0.10,
-    maxCloudCoverage: 0.24,
-    cloudBreadthScale: 0.86,
-    minClouds: 5,
-    maxClouds: 16,
+    minCloudCoverage: 0.0,
+    maxCloudCoverage: 0.08,
+    cloudBreadthScale: 0.78,
+    minClouds: 0,
+    maxClouds: 6,
   },
   'partly-cloudy': {
-    zenithOverride: '#225ec0',
-    midOverride: '#5596e2',
-    horizonOverride: '#dce8f2',
-    groundOverride: '#98b8ce',
-    biomeRetention: 0.90,
+    zenithOverride: '#1b55ba',
+    midOverride: '#478ce0',
+    horizonOverride: '#a4cef0',
+    groundOverride: '#8aa9c4',
+    biomeRetention: 0.92,
     sunColorOverride: '#fff6e2',
-    sunColorMix: 0.06,
+    sunColorMix: 0.05,
     sunIntensityGC: 2.34,
     sunIntensityN64: 2.08,
     hemiIntensityGC: 1.66,
@@ -407,28 +409,28 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     fogFarGC: 21500,
     fogNearN64: 880,
     fogFarN64: 18000,
-    fogDensityGC: 0.000120,
-    fogDensityN64: 0.000142,
-    hazeDepthDensityGC: 0.000022,
-    hazeDepthDensityN64: 0.000028,
-    valleyMistDensity: 0.000068,
-    valleyFalloffM: 310,
-    hazeDesatStrength: 0.48,
-    hazeMaxDepth: 0.82,
-    hazeMieStrength: 0.12,
-    hazeStartDistM: 820,
+    fogDensityGC: 0.000116,
+    fogDensityN64: 0.000138,
+    hazeDepthDensityGC: 0.000020,
+    hazeDepthDensityN64: 0.000026,
+    valleyMistDensity: 0.000056,
+    valleyFalloffM: 300,
+    hazeDesatStrength: 0.42,
+    hazeMaxDepth: 0.78,
+    hazeMieStrength: 0.11,
+    hazeStartDistM: 840,
     sunDiscIntensity: 0.88,
-    mieIntensity: 0.88,
+    mieIntensity: 0.84,
     cloudTint: '#ffffff',
     cloudEmissive: '#eaf1fa',
-    cloudEmissiveIntensity: 0.62,
+    cloudEmissiveIntensity: 0.64,
     cloudDeckColor: '#f7faff',
     cloudShadowColor: '#cbd8e8',
-    minCloudCoverage: 0.20,
-    maxCloudCoverage: 0.62,
-    cloudBreadthScale: 1.12,
-    minClouds: 36,
-    maxClouds: 88,
+    minCloudCoverage: 0.16,
+    maxCloudCoverage: 0.56,
+    cloudBreadthScale: 0.96,
+    minClouds: 10,
+    maxClouds: 44,
   },
   overcast: {
     zenithOverride: '#8899ae',
@@ -653,14 +655,12 @@ void main() {
 
   vec3 sky;
   if (h >= 0.0) {
-    // Thin luminous horizon mist band transitioning briskly into rich cerulean sky right above mountain crests
-    float tMid = smoothstep(0.008, 0.115, h);
-    float tZen = smoothstep(0.085, 0.38, h);
+    // Smooth Rayleigh sky gradient across chase-camera vertical FOV (~0..25 deg):
+    // light blue horizon matching distant mountain haze -> vivid azure mid-sky -> deep cobalt zenith
+    float tMid = smoothstep(0.0, 0.14, h);
+    float tZen = smoothstep(0.08, 0.42, h);
     sky = mix(uHorizonColor, uMidSkyColor, tMid);
     sky = mix(sky, uZenithColor, tZen);
-    float horizonMist = exp(-h * 34.0) * smoothstep(0.005, 0.032, h) * (0.06 + 0.05 * uMieIntensity);
-    vec3 luminousHorizon = mix(uHorizonColor, vec3(0.96, 0.98, 1.0), 0.30);
-    sky = mix(sky, luminousHorizon, clamp(horizonMist, 0.0, 0.11));
   } else {
     float tGround = smoothstep(-0.01, -0.22, h);
     sky = mix(uHorizonColor, uGroundColor, tGround);
@@ -669,26 +669,27 @@ void main() {
   // Directional sun disc + warm horizon / Mie scattering glow
   float aboveHorizon = smoothstep(-0.04, 0.07, dir.y);
   float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-  float mieWide = pow(sunDot, 6.0) * 0.22 * uMieIntensity;
-  float mieTight = pow(sunDot, 48.0) * 0.40 * uSunDiscIntensity;
+  float mieWide = pow(sunDot, 6.0) * 0.18 * uMieIntensity;
+  float mieTight = pow(sunDot, 48.0) * 0.38 * uSunDiscIntensity;
   float sunDisc = smoothstep(0.9985, 0.99935, sunDot) * 1.35 * uSunDiscIntensity;
   sky += uSunColor * (mieWide + mieTight + sunDisc) * aboveHorizon;
 
-  // Cohesive procedural cloud canopy aligned with uCloudCover (0 = clear blue, 1 = full overcast/storm deck)
-  if (h > 0.012 && uCloudCover > 0.08) {
-    vec2 domeUv = dir.xz / (h + 0.18) * 1.28 + uCloudDrift;
+  // Cohesive procedural cloud canopy aligned with uCloudCover (0..0.14 = spotless blue sky, 1 = full overcast/storm deck)
+  if (h > 0.018 && uCloudCover > 0.14) {
+    vec2 domeUv = dir.xz / (h + 0.20) * 1.28 + uCloudDrift;
     float f1 = skyFbm(domeUv);
     float f2 = skyNoise(domeUv * 2.4 - uCloudDrift * 0.55);
     float pattern = f1 * 0.72 + f2 * 0.28;
 
-    float horizonFade = smoothstep(0.022, 0.11, h);
-    float coverNorm = smoothstep(0.08, 0.98, uCloudCover);
+    float coverNorm = smoothstep(0.14, 0.98, uCloudCover);
+    // Keep light scattered clouds cleanly above the horizon band; let dense overcast/storm decks fill low
+    float horizonFade = smoothstep(mix(0.058, 0.018, coverNorm), mix(0.175, 0.095, coverNorm), h);
 
     // High-altitude wispy sunlit clouds thickening smoothly into a full textured overcast ceiling
-    float threshold = mix(0.66, 0.10, coverNorm);
-    float cloudMask = smoothstep(threshold, threshold + 0.30, pattern);
+    float threshold = mix(0.68, 0.10, coverNorm);
+    float cloudMask = smoothstep(threshold, threshold + 0.28, pattern);
     float blanketFloor = smoothstep(0.62, 0.95, uCloudCover) * 0.74;
-    float deckAlpha = clamp(max(cloudMask * mix(0.42, 0.96, coverNorm), blanketFloor), 0.0, 0.96) * horizonFade;
+    float deckAlpha = clamp(max(cloudMask * mix(0.36, 0.96, coverNorm), blanketFloor), 0.0, 0.96) * horizonFade;
 
     // Subtle sunlit silver breaks & darker cloud bellies for natural atmospheric depth
     float bellyShade = smoothstep(0.24, 0.78, pattern);
@@ -1058,6 +1059,7 @@ export class SkySystem3D {
       vertexShader: SKY_VERTEX_SHADER,
       fragmentShader: SKY_FRAGMENT_SHADER,
       side: THREE.BackSide,
+      depthTest: false,
       depthWrite: false,
       fog: false,
       uniforms: {
@@ -1079,7 +1081,7 @@ export class SkySystem3D {
     this.skyMesh = new THREE.Mesh(this.skyGeom, this.skyMat);
     this.skyMesh.name = 'sky-dome-3d';
     this.skyMesh.frustumCulled = false;
-    this.skyMesh.renderOrder = -20;
+    this.skyMesh.renderOrder = -1000;
     this.root.add(this.skyMesh);
 
     // 2. Drifting Low-Poly 3D Clouds (InstancedMesh pool of 140)
@@ -1090,7 +1092,7 @@ export class SkySystem3D {
       emissive: new THREE.Color('#dde7f5'),
       emissiveIntensity: 0.38,
       flatShading: false,
-      fog: true,
+      fog: false,
     });
     this.cloudMesh = new THREE.InstancedMesh(this.cloudGeom, this.cloudMat, CLOUD_POOL_COUNT);
     this.cloudMesh.name = 'sky-clouds-3d';
@@ -1420,10 +1422,10 @@ export class SkySystem3D {
       this.cloudAltOffset[i] =
         CLOUD_MIN_ALT_M + seededUnit(seed, i * 11 + 3) * (CLOUD_MAX_ALT_M - CLOUD_MIN_ALT_M);
 
-      const baseScale = 86 + seededUnit(seed, i * 11 + 4) * 124;
-      this.cloudScaleX[i] = baseScale * (0.95 + seededUnit(seed, i * 11 + 5) * 0.55);
-      this.cloudScaleY[i] = baseScale * (0.36 + seededUnit(seed, i * 11 + 6) * 0.24);
-      this.cloudScaleZ[i] = baseScale * (0.78 + seededUnit(seed, i * 11 + 7) * 0.45);
+      const baseScale = 68 + seededUnit(seed, i * 11 + 4) * 94;
+      this.cloudScaleX[i] = baseScale * (0.92 + seededUnit(seed, i * 11 + 5) * 0.50);
+      this.cloudScaleY[i] = baseScale * (0.34 + seededUnit(seed, i * 11 + 6) * 0.22);
+      this.cloudScaleZ[i] = baseScale * (0.76 + seededUnit(seed, i * 11 + 7) * 0.42);
       this.cloudRotY[i] = seededUnit(seed, i * 11 + 8) * Math.PI * 2;
       this.cloudSpeedMul[i] = 0.72 + seededUnit(seed, i * 11 + 9) * 0.56;
     }
@@ -1554,7 +1556,11 @@ export class SkySystem3D {
     this.targetAtmo.hazeDepthDensity = isN64
       ? profile.hazeDepthDensityN64
       : profile.hazeDepthDensityGC;
-    this.targetAtmo.valleyMistDensity = profile.valleyMistDensity;
+    const isDryAridBiome = this.biomeId === 'arid' || this.biomeId === 'desert';
+    const isSunnyPreset =
+      this.weather.preset === 'clear' || this.weather.preset === 'partly-cloudy';
+    this.targetAtmo.valleyMistDensity =
+      profile.valleyMistDensity * (isDryAridBiome && isSunnyPreset ? 0.32 : 1.0);
     this.targetAtmo.valleyFalloffM = profile.valleyFalloffM;
     this.targetAtmo.hazeDesatStrength = profile.hazeDesatStrength;
     this.targetAtmo.hazeMaxDepth = profile.hazeMaxDepth;
@@ -1571,32 +1577,31 @@ export class SkySystem3D {
       1
     );
 
-    // Layered alpine blue-mist aerial perspective palette derived dynamically from active biome & weather
-    const isWarmAridBiome =
-      this.biomeId === 'arid' || this.biomeId === 'desert' || this.biomeId === 'tuscany';
-    this.tmpColorA.set(isWarmAridBiome ? '#9fb2c2' : '#7ca4cc');
+    // Light blue-tinted mountain aerial perspective derived dynamically from active biome & weather
+    const isWarmAridBiome = isDryAridBiome || this.biomeId === 'tuscany';
+    this.tmpColorA.set(isWarmAridBiome ? '#7aaed9' : '#6ca2de');
     this.targetAtmo.hazeMidColor
       .copy(this.targetAtmo.midSkyColor)
-      .lerp(this.targetAtmo.horizonColor, isWarmAridBiome ? 0.56 : 0.42)
-      .lerp(this.tmpColorA, 0.30 * profile.biomeRetention);
+      .lerp(this.targetAtmo.horizonColor, isWarmAridBiome ? 0.46 : 0.38)
+      .lerp(this.tmpColorA, 0.34 * profile.biomeRetention);
     this.targetAtmo.hazeMidColor.lerp(this.targetAtmo.horizonColor, wMix * 0.45);
 
-    // Match the sky dome's geometric horizon color with a soft luminous mist lift
-    this.tmpColorB.set('#f2f8ff');
+    // Match the sky dome's crisp blue horizon color without white wash
+    this.tmpColorB.set('#c8e4fb');
     this.targetAtmo.hazeHorizonColor
       .copy(this.targetAtmo.horizonColor)
-      .lerp(this.tmpColorB, 0.06 * profile.mieIntensity);
+      .lerp(this.tmpColorB, 0.04 * profile.mieIntensity);
 
-    // Low-lying valley mist: luminous pale silver-blue mist (slightly warmer in arid/tuscany)
-    this.tmpColorA.set(isWarmAridBiome ? '#eaeae2' : '#e4f1fc');
+    // Low-lying valley mist: clean light sky-blue mist (never chalk-white wash in sunny weather)
+    this.tmpColorA.set(isWarmAridBiome ? '#c4ddf2' : '#bdddf7');
     this.targetAtmo.valleyMistColor
       .copy(this.targetAtmo.horizonColor)
-      .lerp(this.tmpColorA, 0.34 * (0.45 + 0.55 * profile.biomeRetention));
+      .lerp(this.tmpColorA, 0.30 * (0.45 + 0.55 * profile.biomeRetention));
 
     const scaledCount = Math.round(
       profile.minClouds + (profile.maxClouds - profile.minClouds) * coverT
     );
-    this.targetCloudCount = clamp(scaledCount, 4, CLOUD_POOL_COUNT);
+    this.targetCloudCount = clamp(scaledCount, 0, CLOUD_POOL_COUNT);
   }
 
   private snapToTargetAtmosphere(): void {

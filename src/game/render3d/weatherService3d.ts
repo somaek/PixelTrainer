@@ -43,7 +43,7 @@ export const DEFAULT_DAYTIME_WEATHER: DaytimeWeatherState = {
 const MANUAL_WEATHER_DEFAULTS: Record<WeatherPresetId, DaytimeWeatherState> = {
   clear: {
     preset: 'clear',
-    cloudCoverPct: 10,
+    cloudCoverPct: 5,
     windSpeedKmh: 8,
     tempC: null,
     wmoCode: 0,
@@ -101,7 +101,7 @@ export function createManualWeatherState(preset: WeatherPresetId): DaytimeWeathe
   return { ...MANUAL_WEATHER_DEFAULTS[preset] };
 }
 
-const WEATHER_CACHE_PREFIX = 'cp_weather3d_v1_';
+const WEATHER_CACHE_PREFIX = 'cp_weather3d_v2_';
 const WEATHER_CACHE_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
 const WEATHER_FETCH_TIMEOUT_MS = 3500;
 
@@ -172,7 +172,8 @@ export function mapWmoToWeatherPreset(
     if (wmoCode === 3) return 'overcast';
   }
   if (cloudCoverPct >= 80) return 'overcast';
-  if (wmoCode === 0 && cloudCoverPct < 18) return 'clear';
+  if ((wmoCode === 0 || wmoCode === 1) && cloudCoverPct <= 30) return 'clear';
+  if (wmoCode === null && cloudCoverPct < 22) return 'clear';
   return 'partly-cloudy';
 }
 
@@ -277,7 +278,9 @@ export function parseOpenMeteoDaytimeWeather(
     rawCloud !== null && Number.isFinite(rawCloud)
       ? Math.round(rawCloud)
       : rawWmo === 0
-      ? 10
+      ? 5
+      : rawWmo === 1
+      ? 15
       : rawWmo === 3
       ? 88
       : 42,

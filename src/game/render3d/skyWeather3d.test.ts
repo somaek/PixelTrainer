@@ -31,7 +31,9 @@ test('mapWmoToWeatherPreset maps WMO codes and cloud cover cleanly', () => {
   assert.equal(mapWmoToWeatherPreset(3, 60), 'overcast');
   assert.equal(mapWmoToWeatherPreset(2, 85), 'overcast');
   assert.equal(mapWmoToWeatherPreset(0, 12), 'clear');
-  assert.equal(mapWmoToWeatherPreset(0, 25), 'partly-cloudy');
+  assert.equal(mapWmoToWeatherPreset(0, 25), 'clear');
+  assert.equal(mapWmoToWeatherPreset(1, 28), 'clear');
+  assert.equal(mapWmoToWeatherPreset(0, 35), 'partly-cloudy');
   assert.equal(mapWmoToWeatherPreset(2, 42), 'partly-cloudy');
 });
 
@@ -378,11 +380,11 @@ test('All 3D world materials explicitly enable fog, preserve fog shader chunks, 
   assertFogEnabled(dust.root, 'dust');
   assert.ok(checkedMats.size >= 30, `expected >=30 unique world materials audited, got ${checkedMats.size}`);
 
-  // Sky dome explicitly exempt (fog: false); clouds/rain/snow receive fog (fog: true)
+  // Sky dome and high-altitude clouds explicitly exempt (fog: false) so sunlit clouds stay crisp white above blue haze
   const skyDome = sky.root.getObjectByName('sky-dome-3d') as THREE.Mesh;
   const skyClouds = sky.root.getObjectByName('sky-clouds-3d') as THREE.Mesh;
   assert.equal((skyDome.material as THREE.ShaderMaterial).fog, false);
-  assert.equal((skyClouds.material as THREE.MeshLambertMaterial).fog, true);
+  assert.equal((skyClouds.material as THREE.MeshLambertMaterial).fog, false);
 
   // Verify road chunking (~1.6km chunks) and zero-GC distance culling
   assert.equal(ROAD_CHUNK_LENGTH_M, 1600);
@@ -423,5 +425,70 @@ test('All 3D world materials explicitly enable fog, preserve fog shader chunks, 
   dust.dispose();
   sky.dispose();
 });
+
+test('Sky dome renders strictly inside camera frustum without depth clipping or fog interference', async () => {
+  const { CameraRig3D } = await import('./cameraRig3d.ts');
+  const { CourseSpline3D } = await import('./courseSpline3d.ts');
+  const sky = new SkySystem3D();
+  const skyDome = sky.root.getObjectByName('sky-dome-3d') as THREE.Mesh;
+  assert.ok(skyDome, 'sky-dome-3d mesh must exist');
+
+  skyDome.geometry.computeBoundingSphere();
+  const domeRadius = skyDome.geometry.boundingSphere?.radius ?? Infinity;
+  assert.ok(
+    domeRadius >= 100 && domeRadius <= 5000,
+    `sky dome radius (${domeRadius}m) must sit safely between camera.near and camera.far`
+  );
+
+  const skyMat = skyDome.material as THREE.ShaderMaterial;
+  assert.equal(skyMat.depthTest, false, 'sky dome must disable depthTest so it renders cleanly behind all terrain');
+  assert.equal(skyMat.depthWrite, false, 'sky dome must disable depthWrite so distant mountains draw over it');
+  assert.equal(skyMat.fog, false, 'sky dome must be exempt from scene fog');
+  assert.ok(skyDome.renderOrder <= -100, `sky dome renderOrder (${skyDome.renderOrder}) must draw before world meshes`);
+
+  // Verify camera far plane stays well beyond both sky dome and distant Tier 3 terrain peaks
+  const spline = new CourseSpline3D({
+    id: 'sky-frustum-test',
+    name: 'Sky Frustum Test',
+    description: '',
+    totalDistanceKm: 2.0,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Flat',
+        startKm: 0,
+        endKm: 2.0,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+  });
+  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.9, 220000);
+  const rig = new CameraRig3D();
+  rig.update(camera, {
+    spline,
+    terrain: null,
+    terrainReady: false,
+    targetDistM: 100,
+    riderLaneM: 0,
+    riderEyeHeightM: 1.45,
+    riderLeanRad: 0,
+    zoom: 1,
+    dt: 1 / 60,
+    roadSurfaceElevM: 100,
+  });
+  assert.ok(
+    camera.far > domeRadius * 10,
+    `camera.far (${camera.far}m) must stay far beyond sky dome radius (${domeRadius}m)`
+  );
+  assert.ok(camera.far >= 200000, `camera.far (${camera.far}m) must preserve distant Tier 3 peaks`);
+
+  sky.dispose();
+});
+
 
 

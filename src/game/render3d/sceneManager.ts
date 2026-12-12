@@ -276,6 +276,7 @@ export class ThreeSceneRenderer {
   private lastRoadCullCamY = Number.NaN;
   private lastRoadCullCamZ = Number.NaN;
   private lastRoadCullDistM = Number.NaN;
+  private lastRoadCullFinalLap = false;
   private readonly backgroundColor = new THREE.Color('#d9e7f0');
   private readonly hazeUniforms: AtmosphericHazeUniforms3D = createAtmosphericHazeUniforms();
   private valleyBaseY = -45;
@@ -919,7 +920,7 @@ export class ThreeSceneRenderer {
           this.terrainBuildToken !== buildToken ||
           this.sceneryBuildToken !== sceneryToken;
 
-        const cachedOsm = loadCachedOsmSceneryDataset(course, spline);
+        const cachedOsm = loadCachedOsmSceneryDataset(course, spline, nextTerrain);
         const initialOsm = cachedOsm ?? createFallbackOsmSceneryDataset(spline, nextTerrain, course);
         nextTerrain.applyUrbanGroundCover(initialOsm);
 
@@ -930,7 +931,8 @@ export class ThreeSceneRenderer {
           this.courseMeshes.rebuildRetainingWalls(
             (x, z) => nextTerrain.sampleTerrainHeight(x, z),
             (x, z) => nextTerrain.sampleUncarvedTerrainHeight(x, z),
-            (d) => initialOsm.sampleUrbanIntensityAtDistance(d)
+            (d) => initialOsm.sampleUrbanIntensityAtDistance(d),
+            (d) => initialOsm.sampleMetroIntensityAtDistance(d)
           );
         }
 
@@ -992,7 +994,8 @@ export class ThreeSceneRenderer {
                 this.courseMeshes.rebuildRetainingWalls(
                   (x, z) => nextTerrain.sampleTerrainHeight(x, z),
                   (x, z) => nextTerrain.sampleUncarvedTerrainHeight(x, z),
-                  (d) => liveOsm.sampleUrbanIntensityAtDistance(d)
+                  (d) => liveOsm.sampleUrbanIntensityAtDistance(d),
+                  (d) => liveOsm.sampleMetroIntensityAtDistance(d)
                 );
               }
               const liveScenery = new SceneryInstancer3D();
@@ -1330,7 +1333,8 @@ export class ThreeSceneRenderer {
           this.raceClockSec,
           simVisualDt,
           camDistM,
-          this.activeFog92M
+          this.activeFog92M,
+          camDistM
         );
       }
       if (this.roadsideClutter) {
@@ -1375,7 +1379,8 @@ export class ThreeSceneRenderer {
           this.raceClockSec,
           simVisualDt,
           camDistM,
-          this.activeFog92M
+          this.activeFog92M,
+          camDistM
         );
       }
       if (this.roadsideClutter) {
@@ -1540,12 +1545,14 @@ export class ThreeSceneRenderer {
     this.scenery = nextScenery;
     this.scene.add(nextScenery.root);
     if (this.cameraRig.isInitialized()) {
+      const liveDistM = this.cameraRig.getSmoothedDistM();
       nextScenery.update(
         this.camera.position,
         this.raceClockSec,
         0,
-        this.cameraRig.getSmoothedDistM(),
-        this.activeFog92M
+        liveDistM,
+        this.activeFog92M,
+        liveDistM
       );
     }
     console.info('[Scenery3D]', stats);
@@ -1628,8 +1635,20 @@ export class ThreeSceneRenderer {
     if (!this.courseMeshes) return;
     const camPos = this.camera.position;
     const roadCullDistM = this.computeRoadCullDistM();
+    const activeRiderDistM = this.cameraRig.isInitialized()
+      ? this.cameraRig.getSmoothedDistM()
+      : (this.lastFrameState?.cameraDistanceMeters ?? 0);
+    const spline = this.courseSpline;
+    const finalLapSwitchM = spline
+      ? spline.finalLapStartDistM > 0
+        ? Math.max(120, spline.finalLapStartDistM)
+        : spline.hasWrappedLeadIn
+          ? Math.max(120, spline.totalDistanceM * 0.45)
+          : Math.max(120, spline.circuitRejoinDistM)
+      : 0;
+    const inFinalLap = Boolean(spline?.hasWrappedLeadOut && activeRiderDistM >= finalLapSwitchM);
 
-    if (!force) {
+    if (!force && inFinalLap === this.lastRoadCullFinalLap) {
       this.roadCullFrameCounter++;
       const dx = camPos.x - this.lastRoadCullCamX;
       const dy = camPos.y - this.lastRoadCullCamY;
@@ -1652,7 +1671,7 @@ export class ThreeSceneRenderer {
     this.lastRoadCullCamY = camPos.y;
     this.lastRoadCullCamZ = camPos.z;
     this.lastRoadCullDistM = roadCullDistM;
-    const activeRiderDistM = this.lastFrameState?.cameraDistanceMeters ?? 0;
+    this.lastRoadCullFinalLap = inFinalLap;
     this.courseMeshes.updateVisibility(camPos, roadCullDistM, activeRiderDistM);
   }
 

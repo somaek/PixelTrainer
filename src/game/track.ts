@@ -744,9 +744,23 @@ function getSectorEntryElevations(route: CourseRoute): number[] {
 /**
  * Continuous spline elevation formula supporting dynamic routes & procedural noise hills
  */
+function wrapPostFinishLoopDistanceM(distanceMeters: number, active: CourseRoute): number {
+  const totalMeters = active.totalDistanceKm * 1000;
+  if (!active.isLoop || totalMeters <= 1 || distanceMeters <= totalMeters) {
+    return distanceMeters;
+  }
+  const lapMeters =
+    typeof active.singleLapDistanceKm === 'number' && active.singleLapDistanceKm > 0
+      ? Math.min(totalMeters, active.singleLapDistanceKm * 1000)
+      : totalMeters;
+  const excess = distanceMeters - totalMeters;
+  return ((excess % lapMeters) + lapMeters) % lapMeters;
+}
+
 export function getElevationAtDistance(distanceMeters: number, route?: CourseRoute): number {
   const active = isValidCourseRoute(route) ? route : currentActiveRoute;
-  const km = Math.max(0, Math.min(active.totalDistanceKm, distanceMeters / 1000));
+  const effDistM = wrapPostFinishLoopDistanceM(distanceMeters, active);
+  const km = Math.max(0, Math.min(active.totalDistanceKm, effDistM / 1000));
 
   // If active route is GPX-backed with direct smoothed profile points, evaluate C1 Cubic Hermite smoothed elevation!
   if (active.gpxProfile?.points && active.gpxProfile.points.length > 1) {
@@ -928,11 +942,12 @@ export function getElevationAtDistance(distanceMeters: number, route?: CourseRou
 export function getGradientAtDistance(distanceMeters: number, route?: CourseRoute): number {
   const active = route || currentActiveRoute;
   const totalMeters = active.totalDistanceKm * 1000;
+  const effDistM = wrapPostFinishLoopDistanceM(distanceMeters, active);
 
   if (active.gpxProfile?.points && active.gpxProfile.points.length > 1) {
     const halfWin = 20;
-    const d1 = Math.max(0, distanceMeters - halfWin);
-    const d2 = Math.min(totalMeters, distanceMeters + halfWin);
+    const d1 = Math.max(0, effDistM - halfWin);
+    const d2 = Math.min(totalMeters, effDistM + halfWin);
     const delta = d2 - d1;
     if (delta > 2) {
       const e1 = getElevationAtDistance(d1, active);
@@ -943,8 +958,8 @@ export function getGradientAtDistance(distanceMeters: number, route?: CourseRout
   }
 
   const delta = 20; // 40-meter baseline for smooth gradient transitions
-  const e1 = getElevationAtDistance(Math.max(0, distanceMeters - delta), active);
-  const e2 = getElevationAtDistance(Math.min(totalMeters, distanceMeters + delta), active);
+  const e1 = getElevationAtDistance(Math.max(0, effDistM - delta), active);
+  const e2 = getElevationAtDistance(Math.min(totalMeters, effDistM + delta), active);
   const grade = (e2 - e1) / (2 * delta);
   // Clamp realistic road gradient between -0.14 (-14%) and +0.16 (+16%)
   return Math.max(-0.14, Math.min(0.16, grade));
@@ -959,7 +974,8 @@ export function getSectorAtDistance(distanceMeters: number, route?: CourseRoute)
     Array.isArray(active?.sectors) && active.sectors.length > 0
       ? active.sectors
       : CLASSIC_SECTORS;
-  const km = distanceMeters / 1000;
+  const effDistM = wrapPostFinishLoopDistanceM(distanceMeters, active);
+  const km = effDistM / 1000;
   for (const sector of sectors) {
     if (km >= sector.startKm && km <= sector.endKm) {
       return sector;

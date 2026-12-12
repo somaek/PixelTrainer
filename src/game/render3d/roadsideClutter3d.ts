@@ -1110,13 +1110,31 @@ export class RoadsideClutter3D {
 
     // Precompute barrier chutes so Start, Sprint, KOM, and Finish chutes keep crisp clean shoulders
     const totalM = spline.totalDistanceM;
+    const isCircuit = spline.hasWrappedLeadOut && spline.circuitLoopLengthM > 0;
+    const canonicalEndM = isCircuit
+      ? Math.min(totalM, spline.circuitRejoinDistM + spline.circuitLoopLengthM)
+      : totalM;
     const banners = resolveRouteBanners(course);
-    const chutes: Array<{ startM: number; endM: number }> = [
-      { startM: -40, endM: 140 },
-      { startM: Math.max(0, totalM - 1200), endM: totalM + 60 },
-    ];
+    const chutes: Array<{ startM: number; endM: number }> = [];
+    if (!spline.hasWrappedLeadIn) {
+      chutes.push({ startM: -40, endM: 140 });
+    }
+    if (!isCircuit) {
+      chutes.push({ startM: Math.max(0, totalM - 1200), endM: totalM + 60 });
+    } else {
+      const finishChuteLenM = Math.min(1200, Math.max(250, spline.circuitLoopLengthM * 0.45));
+      chutes.push({
+        startM: Math.max(spline.circuitRejoinDistM, canonicalEndM - finishChuteLenM),
+        endM: canonicalEndM,
+      });
+      chutes.push({
+        startM: spline.circuitRejoinDistM,
+        endM: Math.min(canonicalEndM, spline.circuitRejoinDistM + 60),
+      });
+    }
     for (let i = 0; i < banners.length; i++) {
-      const bm = banners[i].distanceKm * 1000;
+      const rawBm = banners[i].distanceKm * 1000;
+      const bm = isCircuit ? spline.mapToCanonicalCircuitDistance(rawBm) : rawBm;
       chutes.push({ startM: bm - 65, endM: bm + 35 });
     }
     this.barrierChutes = chutes;
@@ -1177,7 +1195,10 @@ export class RoadsideClutter3D {
     this.disposeCourseSafetyCones();
     if (!this.coneGeom || !this.coneMat) return;
 
-    const totalM = spline.totalDistanceM;
+    const totalM =
+      spline.hasWrappedLeadOut && spline.circuitLoopLengthM > 0
+        ? Math.min(spline.totalDistanceM, spline.circuitRejoinDistM + spline.circuitLoopLengthM)
+        : spline.totalDistanceM;
     const bulbs = spline.turnaroundBulbs;
     const coneCoords: number[] = [];
     const CONE_STEP_M = 18.0;
@@ -1442,22 +1463,23 @@ export class RoadsideClutter3D {
     if (this.maxValidSlice < this.minValidSlice) return;
 
     const camSlice = Math.floor(cameraDistM / SLICE_LEN_M);
-    const minFarSlice = Math.max(
-      this.minValidSlice,
-      Math.floor((cameraDistM - WINDOW_BEHIND_M) / SLICE_LEN_M)
-    );
-    const maxFarSlice = Math.min(
-      this.maxValidSlice,
-      Math.floor((cameraDistM + WINDOW_AHEAD_M) / SLICE_LEN_M)
-    );
-    const minNearSlice = Math.max(
-      this.minValidSlice,
-      Math.floor((cameraDistM - NEAR_WINDOW_BEHIND_M) / SLICE_LEN_M)
-    );
-    const maxNearSlice = Math.min(
-      this.maxValidSlice,
-      Math.floor((cameraDistM + NEAR_WINDOW_AHEAD_M) / SLICE_LEN_M)
-    );
+    const rawMinFar = Math.floor((cameraDistM - WINDOW_BEHIND_M) / SLICE_LEN_M);
+    const rawMaxFar = Math.floor((cameraDistM + WINDOW_AHEAD_M) / SLICE_LEN_M);
+    const rawMinNear = Math.floor((cameraDistM - NEAR_WINDOW_BEHIND_M) / SLICE_LEN_M);
+    const rawMaxNear = Math.floor((cameraDistM + NEAR_WINDOW_AHEAD_M) / SLICE_LEN_M);
+
+    const minFarSlice = this.spline.hasWrappedLeadIn
+      ? rawMinFar
+      : Math.max(this.minValidSlice, rawMinFar);
+    const maxFarSlice = this.spline.hasWrappedLeadOut
+      ? rawMaxFar
+      : Math.min(this.maxValidSlice, rawMaxFar);
+    const minNearSlice = this.spline.hasWrappedLeadIn
+      ? rawMinNear
+      : Math.max(this.minValidSlice, rawMinNear);
+    const maxNearSlice = this.spline.hasWrappedLeadOut
+      ? rawMaxNear
+      : Math.min(this.maxValidSlice, rawMaxNear);
 
     if (
       this.hasInitializedWindow &&
@@ -1764,17 +1786,25 @@ export class RoadsideClutter3D {
   }
 
   private isInBarrierChute(distM: number): boolean {
+    const checkM =
+      this.spline && this.spline.hasWrappedLeadOut
+        ? this.spline.mapToCanonicalCircuitDistance(distM)
+        : distM;
     for (let i = 0; i < this.barrierChutes.length; i++) {
       const c = this.barrierChutes[i];
-      if (distM >= c.startM && distM <= c.endM) return true;
+      if (checkM >= c.startM && checkM <= c.endM) return true;
     }
     return false;
   }
 
   private isOnBridgeSpan(distM: number): boolean {
+    const checkM =
+      this.spline && this.spline.hasWrappedLeadOut
+        ? this.spline.mapToCanonicalCircuitDistance(distM)
+        : distM;
     for (let i = 0; i < this.bridgeSpans.length; i++) {
       const b = this.bridgeSpans[i];
-      if (distM >= b.startM && distM <= b.endM) return true;
+      if (checkM >= b.startM && checkM <= b.endM) return true;
     }
     return false;
   }
@@ -1872,7 +1902,13 @@ export class RoadsideClutter3D {
 
     const sliceStartM = sliceIdx * SLICE_LEN_M;
     const sliceMidM = sliceStartM + SLICE_LEN_M * 0.5;
-    const sliceSaltBase = (sliceIdx + 131072) * 397;
+    const canonicalMidM = spline.hasWrappedLeadOut
+      ? spline.mapToCanonicalCircuitDistance(sliceMidM)
+      : sliceMidM;
+    const canonicalSliceIdx = spline.hasWrappedLeadOut
+      ? Math.floor(canonicalMidM / SLICE_LEN_M)
+      : sliceIdx;
+    const sliceSaltBase = (canonicalSliceIdx + 131072) * 397;
 
     spline.sampleRoadFrame(sliceMidM, 0, this.tmpFrame);
     const roadMidX = this.tmpFrame.position.x;
@@ -1881,14 +1917,15 @@ export class RoadsideClutter3D {
     const midRightX = this.tmpFrame.right.x;
     const midRightZ = this.tmpFrame.right.z;
 
-    const inChute = this.isInBarrierChute(sliceMidM);
-    const onBridgeMid = this.isOnBridgeSpan(sliceMidM);
-    const urbanU = this.osmData ? this.osmData.sampleUrbanIntensityAtDistance(sliceMidM) : 0;
+    const inChute = this.isInBarrierChute(canonicalMidM);
+    const onBridgeMid = this.isOnBridgeSpan(canonicalMidM);
+    const urbanU = this.osmData ? this.osmData.sampleUrbanIntensityAtDistance(canonicalMidM) : 0;
+    const metroU = this.osmData ? this.osmData.sampleMetroIntensityAtDistance(canonicalMidM) : 0;
     const inDenseCity = urbanU >= 0.45;
     const inTown = urbanU >= 0.36 || (this.osmData ? this.osmData.isTownAt(roadMidX, roadMidZ) : false);
 
     // Sample local De Martonne Aridity Index & Esri satellite ground cover for constant-budget clutter recipe
-    const distFrac = clamp(sliceMidM / Math.max(1, spline.totalDistanceM), 0, 1);
+    const distFrac = clamp(canonicalMidM / Math.max(1, spline.totalDistanceM), 0, 1);
     sampleRouteClimateAt(this.climateProfile, distFrac, this.tmpClimate);
     const localAridityI = this.tmpClimate.aridityIndex;
     const localMeanTempC = this.tmpClimate.meanTempC;
@@ -2156,8 +2193,12 @@ export class RoadsideClutter3D {
         const wz = this.tmpFrame.position.z;
         if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
         const ptInPark = this.osmData ? this.osmData.isParkAt(wx, wz) : false;
-        // Keep rhythmic boulevard tree rows on concrete sidewalks crisp while letting city parks burst with trees
-        if (inDenseCity && !ptInPark && latAbs < 12.5) continue;
+        // Keep wide city boulevard sidewalks clear of stray clutter trees (< 12.5m),
+        // and keep narrow small-town sidewalks & front-row houses clear (< 22.0m) while letting parks burst with trees
+        if (!ptInPark) {
+          if (inTown && metroU < 0.52 && latAbs < 22.0) continue;
+          if (inDenseCity && latAbs < 12.5) continue;
+        }
         if (!ptInPark && this.osmData?.isTownAt(wx, wz) && seededRand(seed, salt + 4) < 0.72) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
@@ -2174,8 +2215,14 @@ export class RoadsideClutter3D {
           continue;
         }
 
-        // Local satellite pixel & OpenFreeMap wood check: suppress trees on bare rock/sand in arid/semi-arid zones
+        // Local satellite pixel & OpenFreeMap wood/farmland check:
+        // Keep open cropped fields unobstructed (only ~5% solitary windbreak trees) and suppress trees on bare arid rock
         const ptInForest = this.osmData ? this.osmData.isForestAt(wx, wz) : false;
+        const ptInFarmland =
+          !ptInForest && !ptInPark && this.osmData ? this.osmData.isFarmlandAt(wx, wz) : false;
+        if (ptInFarmland && seededRand(seed, salt + 13) > 0.05) {
+          continue;
+        }
         const hasPtSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
         if (!ptInForest && hasPtSat) {
           if (localAridityI < 10 && this.tmpSatSample.cover !== 'forest') {
@@ -2216,6 +2263,7 @@ export class RoadsideClutter3D {
         Math.round(GRASS_PER_SLICE * spec.grassDensity * climateGrassScale * townFactor)
       );
       const dryGrassPalette = BIOME_CLUTTER_SPECS.arid.grassPalette;
+      const farmStubblePalette = [0xb59c4a, 0x9fa34a, 0x799f44, 0xc4ad56, 0x8d9746];
       const useDryBunchgrass = localAridityI < 18;
       for (let g = 0; g < grassCount; g++) {
         const salt = sliceSaltBase + g * 13;
@@ -2236,6 +2284,9 @@ export class RoadsideClutter3D {
         const wz = this.tmpFrame.position.z;
         if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
         if (inDenseCity && !(this.osmData && this.osmData.isParkAt(wx, wz))) continue;
+        const grassInFarm = this.osmData ? this.osmData.isFarmlandAt(wx, wz) : false;
+        // Along open farmland, keep crop stubble/grass in the immediate roadside ditch (<13m) so plowed rows stay clean
+        if (grassInFarm && latAbs > 13.0) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
@@ -2250,12 +2301,16 @@ export class RoadsideClutter3D {
 
         // Thicker, taller multi-tone ditch grass tufts (0.45m-0.95m tall golden-green/sage)
         const wScale = 0.65 + seededRand(seed, salt + 6) * 0.85;
-        const hScale = 0.45 + seededRand(seed, salt + 7) * 0.50;
+        const hScale = (0.45 + seededRand(seed, salt + 7) * 0.50) * (grassInFarm ? 0.85 : 1.0);
         const yaw = seededRand(seed, salt + 8) * Math.PI * 2;
         const tiltX = (seededRand(seed, salt + 9) - 0.5) * 0.22;
         const tiltZ = (seededRand(seed, salt + 10) - 0.5) * 0.22;
 
-        const activeGrassPal = useDryBunchgrass ? dryGrassPalette : spec.grassPalette;
+        const activeGrassPal = grassInFarm
+          ? farmStubblePalette
+          : useDryBunchgrass
+            ? dryGrassPalette
+            : spec.grassPalette;
         const hex = activeGrassPal[Math.floor(seededRand(seed, salt + 11) * activeGrassPal.length)];
         const shade = 0.88 + seededRand(seed, salt + 12) * 0.24;
         this.composeUpYawMat(wx, gy, wz, yaw, wScale, hScale, wScale, tiltX, tiltZ);
@@ -2372,6 +2427,7 @@ export class RoadsideClutter3D {
           const wz = this.tmpFrame.position.z;
           if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
           if (inDenseCity && !(this.osmData && this.osmData.isParkAt(wx, wz))) continue;
+          if (bLatAbs > 9.5 && this.osmData?.isFarmlandAt(wx, wz) && seededRand(seed, salt + 17) > 0.10) continue;
 
           const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
           const requiredClear = inChute && this.isInBarrierChute(bDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
@@ -2475,6 +2531,7 @@ export class RoadsideClutter3D {
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
         if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+        if (this.osmData?.isFarmlandAt(wx, wz)) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = inChute && this.isInBarrierChute(rDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
@@ -2533,6 +2590,7 @@ export class RoadsideClutter3D {
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
         if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+        if (this.osmData?.isFarmlandAt(wx, wz)) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = inChute && this.isInBarrierChute(oDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
@@ -2670,6 +2728,38 @@ export class RoadsideClutter3D {
         const mAbsElev = spline.baseElevationM + mGy;
         const mTaper = computeSubalpineTreelineTaper(mAbsElev, this.treelineM);
         const mInForest = this.osmData ? this.osmData.isForestAt(mx, mz) : false;
+        const mInFarmland =
+          !mInForest && !mInPark && this.osmData ? this.osmData.isFarmlandAt(mx, mz) : false;
+        if (mInFarmland) {
+          // Keep midground agricultural plains wide open (rare solitary windbreak trees only; zero wild rock outcrops)
+          if (
+            mTaper.densityScale > 0.01 &&
+            seededRand(seed, mSalt + 15) < 0.04 &&
+            this.sliceWriteCursors[LAYER_MIDGROUND_TREE] < MIDGROUND_TREE_PER_SLICE
+          ) {
+            const midAgeScale = (0.85 + seededRand(seed, mSalt + 7) * 0.35) * mTaper.heightScale;
+            composeNaturalTreeMatrix(mx, mGy, mz, seed, mSalt, this.tmpMat, midAgeScale);
+            sampleTreeFoliageColor(
+              this.biomeId,
+              seed,
+              mSalt,
+              this.tmpColor,
+              false,
+              this.isWesternMontane
+            );
+            if (
+              this.pushSliceInstanceColor(
+                LAYER_MIDGROUND_TREE,
+                slot,
+                this.tmpMat,
+                this.tmpColor
+              )
+            ) {
+              midPlaced++;
+            }
+          }
+          continue;
+        }
         terrain.sampleSatelliteGroundCover(mx, mz, this.tmpSatSample);
         solveClimateClutterWeights(
           localAridityI,

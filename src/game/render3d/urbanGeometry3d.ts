@@ -18,6 +18,7 @@ export type UrbanArchetypeId =
   | 'townhouse'
   | 'commercial'
   | 'tower'
+  | 'towerBroad'
   | 'gable'
   | 'block';
 
@@ -52,9 +53,9 @@ export const REGIONAL_CITY_PALETTES: Record<RegionalCityStyle, RegionalCityPalet
     townhouseRoofPalette: [0x3d4450, 0x6b3f33, 0x4b5360, 0x7a4838, 0x333942],
     commercialWallPalette: [0xd4d6d9, 0xc3c8ce, 0xdedbd4, 0xb5bcc4, 0xcac6bc],
     commercialRoofPalette: [0x47505c, 0x3b434f, 0x58606b],
-    // La Défense / Montparnasse steel-and-glass skyline towers
-    towerWallPalette: [0x8ea3b8, 0x7b93ab, 0xa2b3c4, 0x99a5b0, 0x6d849c, 0xb4bcc4],
-    towerRoofPalette: [0x384654, 0x4b5c6e, 0x2f3b47],
+    // La Défense / Montparnasse steel-and-glass & modern stone/concrete skyline towers in varied tones
+    towerWallPalette: [0x8ea3b8, 0x7b93ab, 0xa8b5c2, 0xc4c7cc, 0x6f8396, 0xb8b5ae, 0x8e99a6, 0xd0cec8],
+    towerRoofPalette: [0x384654, 0x4b5c6e, 0x2f3b47, 0x545b63],
     streetwallHeightMinM: 17.5,
     streetwallHeightMaxM: 28.0,
     towerHeightMinM: 52.0,
@@ -70,9 +71,9 @@ export const REGIONAL_CITY_PALETTES: Record<RegionalCityStyle, RegionalCityPalet
     townhouseRoofPalette: [0x343a42, 0x474e57, 0x523930],
     commercialWallPalette: [0xbec5cc, 0xa9b2bc, 0xd1d4d8, 0x9ea5ad, 0xc4bfb6],
     commercialRoofPalette: [0x39424d, 0x4a5460, 0x2e3640],
-    // Tall downtown glass-and-steel skyscrapers
-    towerWallPalette: [0x7e99b3, 0x6b88a6, 0x97aec4, 0x899aa8, 0x5c7794, 0xaebbc7],
-    towerRoofPalette: [0x2e3b4a, 0x425263, 0x394857],
+    // Clean downtown glass, silver-slate, warm concrete, and charcoal skyscrapers
+    towerWallPalette: [0x7e99b3, 0x6b88a6, 0x9fb0bf, 0xc2c5ca, 0x5c738a, 0xb5b1a8, 0x8894a1, 0xcfcac2],
+    towerRoofPalette: [0x2e3b4a, 0x425263, 0x394857, 0x4c5259],
     streetwallHeightMinM: 18.0,
     streetwallHeightMaxM: 34.0,
     towerHeightMinM: 56.0,
@@ -88,8 +89,8 @@ export const REGIONAL_CITY_PALETTES: Record<RegionalCityStyle, RegionalCityPalet
     townhouseRoofPalette: [0x2c3440, 0x3a4452, 0x232a34],
     commercialWallPalette: [0xd0d7de, 0xbec7d1, 0xe1e5e8, 0xaab5c2],
     commercialRoofPalette: [0x36414f, 0x465261, 0x2b3440],
-    towerWallPalette: [0x8aa4bd, 0x7691ad, 0xa6bad0, 0x94a6b8, 0xb8c5d1],
-    towerRoofPalette: [0x334152, 0x445569, 0x2a3542],
+    towerWallPalette: [0x8aa4bd, 0x7691ad, 0xafbfd0, 0xcdd2d8, 0x94a6b8, 0xd6d3cc, 0x708399],
+    towerRoofPalette: [0x334152, 0x445569, 0x2a3542, 0x4e5863],
     streetwallHeightMinM: 19.0,
     streetwallHeightMaxM: 36.0,
     towerHeightMinM: 58.0,
@@ -105,8 +106,8 @@ export const REGIONAL_CITY_PALETTES: Record<RegionalCityStyle, RegionalCityPalet
     townhouseRoofPalette: [0xa85236, 0x94462d, 0xbd6242],
     commercialWallPalette: [0xe3dcd0, 0xd4cbc0, 0xc9c5bc, 0xdfd4c3],
     commercialRoofPalette: [0x755343, 0x525760, 0x8c553d],
-    towerWallPalette: [0xa2b0bd, 0x8d9fae, 0xb8c1c9, 0xc2b9ac],
-    towerRoofPalette: [0x444e59, 0x56616e],
+    towerWallPalette: [0xa2b0bd, 0x8d9fae, 0xc4c8cc, 0xc9c0b3, 0x7c8e9e, 0xd4cdc2],
+    towerRoofPalette: [0x444e59, 0x56616e, 0x4b5159],
     streetwallHeightMinM: 14.0,
     streetwallHeightMaxM: 23.0,
     towerHeightMinM: 44.0,
@@ -194,7 +195,7 @@ function mergeSimpleGeometries(geoms: THREE.BufferGeometry[]): THREE.BufferGeome
  * Works cleanly in both browser and headless Node tests (returns null if no 2D canvas context).
  */
 export function createUrbanFacadeTexture(
-  kind: 'haussmann' | 'townhouse' | 'commercial' | 'tower',
+  kind: 'haussmann' | 'townhouse' | 'commercial' | 'tower' | 'towerBroad',
   stylePreset: Render3DStylePreset,
   maxAnisotropy: number
 ): THREE.CanvasTexture | null {
@@ -384,6 +385,56 @@ export function createUrbanFacadeTexture(
         ctx.fillRect(px, gy, 2, gh);
       }
     }
+  } else if (kind === 'towerBroad') {
+    // Clean modern precast concrete / stone-frame & ribbon-glass high-rise office tower
+    ctx.fillStyle = '#dde1e5';
+    ctx.fillRect(0, 0, 256, 512);
+
+    const floors = 16;
+    const floorH = 512 / floors;
+    for (let f = 0; f < floors; f++) {
+      const fy = f * floorH;
+      const isMechFloor = f === 0 || f === 15;
+      if (isMechFloor) {
+        ctx.fillStyle = '#535e6b';
+        ctx.fillRect(0, fy, 256, floorH);
+        ctx.fillStyle = '#8b95a1';
+        for (let lx = 4; lx < 256; lx += 10) {
+          ctx.fillRect(lx, fy + 4, 3, floorH - 8);
+        }
+        continue;
+      }
+
+      // Crisp light precast concrete spandrel band
+      ctx.fillStyle = '#d3d7dc';
+      ctx.fillRect(0, fy, 256, floorH * 0.42);
+      ctx.fillStyle = 'rgba(40, 48, 58, 0.14)';
+      ctx.fillRect(0, fy + floorH * 0.42, 256, 1.5);
+
+      // Clean dark-tinted horizontal ribbon glazing
+      const gy = fy + floorH * 0.44;
+      const gh = floorH * 0.56;
+      ctx.fillStyle = '#3c5064';
+      ctx.fillRect(0, gy, 256, gh);
+
+      for (let col = 0; col < 8; col++) {
+        const px = col * 32;
+        const hash = (f * 19 + col * 29) % 23;
+        if (hash < 3) {
+          ctx.fillStyle = '#dcd1b0';
+          ctx.fillRect(px + 3, gy + 1.5, 24, gh - 3);
+        } else if (hash < 10) {
+          ctx.fillStyle = '#738ea8';
+          ctx.fillRect(px + 3, gy + 1.5, 24, gh * 0.55);
+        }
+      }
+    }
+
+    // Architectural concrete vertical piers (clean modern grid)
+    ctx.fillStyle = '#cfd4da';
+    for (let col = 0; col <= 8; col++) {
+      ctx.fillRect(col * 32 - 2.5, 0, 5, 512);
+    }
   } else {
     // High-rise glass & steel curtain-wall skyline tower
     ctx.fillStyle = '#486078';
@@ -451,7 +502,9 @@ export function createUrbanFacadeTexture(
  * Builds paired unit-scale (1x1x1, bottom-center pivoted with -0.06 unit buried foundation skirt)
  * composite geometries for each urban architectural archetype.
  */
-export function buildUrbanArchetypeGeometries(kind: 'haussmann' | 'townhouse' | 'commercial' | 'tower'): {
+export function buildUrbanArchetypeGeometries(
+  kind: 'haussmann' | 'townhouse' | 'commercial' | 'tower' | 'towerBroad'
+): {
   wall: THREE.BufferGeometry;
   roof: THREE.BufferGeometry;
 } {
@@ -534,27 +587,44 @@ export function buildUrbanArchetypeGeometries(kind: 'haussmann' | 'townhouse' | 
     };
   }
 
-  // Skyline high-rise tower: podium base + tapered main tower + slender setback upper shaft + crown & spire
-  const podium = new THREE.BoxGeometry(1.12, 0.14, 1.12);
-  podium.translate(0, 0.02, 0);
+  if (kind === 'towerBroad') {
+    // Clean flat-top modern precast/concrete & glass high-rise slab (zero spire)
+    const plinth = new THREE.BoxGeometry(1.03, 0.14, 1.03);
+    plinth.translate(0, 0.01, 0);
 
-  const lowerShaft = new THREE.BoxGeometry(0.96, 0.56, 0.96);
-  lowerShaft.translate(0, 0.36, 0);
+    const shaft = new THREE.BoxGeometry(1.0, 0.94, 1.0);
+    shaft.translate(0, 0.51, 0);
 
-  const upperShaft = new THREE.BoxGeometry(0.76, 0.26, 0.76);
-  upperShaft.translate(0, 0.77, 0);
+    const topTrim = new THREE.BoxGeometry(1.025, 0.026, 1.025);
+    topTrim.translate(0, 0.967, 0);
 
-  const crownShaft = new THREE.BoxGeometry(0.56, 0.09, 0.56);
-  crownShaft.translate(0, 0.945, 0);
+    const parapet = new THREE.BoxGeometry(1.02, 0.032, 1.02);
+    parapet.translate(0, 0.996, 0);
 
-  const crownTrim = new THREE.BoxGeometry(0.62, 0.03, 0.62);
-  crownTrim.translate(0, 0.995, 0);
+    const hvacBox = new THREE.BoxGeometry(0.54, 0.038, 0.42);
+    hvacBox.translate(-0.06, 1.026, 0.04);
 
-  const spire = new THREE.CylinderGeometry(0.015, 0.045, 0.15, 5);
-  spire.translate(0, 1.08, 0);
+    return {
+      wall: mergeSimpleGeometries([plinth, shaft, topTrim]),
+      roof: mergeSimpleGeometries([parapet, hvacBox]),
+    };
+  }
+
+  // Clean flat-top rectangular glass curtain-wall skyscraper slab (zero spire, understated silhouette)
+  const podium = new THREE.BoxGeometry(1.02, 0.14, 1.02);
+  podium.translate(0, 0.01, 0);
+
+  const mainShaft = new THREE.BoxGeometry(0.98, 0.94, 0.98);
+  mainShaft.translate(0, 0.51, 0);
+
+  const roofParapet = new THREE.BoxGeometry(1.00, 0.032, 1.00);
+  roofParapet.translate(0, 0.996, 0);
+
+  const mechPenthouse = new THREE.BoxGeometry(0.38, 0.048, 0.32);
+  mechPenthouse.translate(0.10, 1.032, -0.08);
 
   return {
-    wall: mergeSimpleGeometries([podium, lowerShaft, upperShaft, crownShaft]),
-    roof: mergeSimpleGeometries([crownTrim, spire]),
+    wall: mergeSimpleGeometries([podium, mainShaft]),
+    roof: mergeSimpleGeometries([roofParapet, mechPenthouse]),
   };
 }

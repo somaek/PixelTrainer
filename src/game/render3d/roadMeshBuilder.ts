@@ -262,13 +262,15 @@ export interface BuiltCourseMeshes {
   groundTileSizeM: number;
   textures: THREE.Texture[];
   archMarkers: ArchMarker3D[];
+  physicalArchCount: number;
   roadChunkCount: number;
   retainingWallChunkCount: number;
   junctionCount: number;
   rebuildRetainingWalls: (
     carvedTerrainSampler: (x: number, z: number) => number,
     uncarvedTerrainSampler?: (x: number, z: number) => number,
-    urbanIntensitySampler?: (distM: number) => number
+    urbanIntensitySampler?: (distM: number) => number,
+    metroIntensitySampler?: (distM: number) => number
   ) => void;
   updateVisibility: (
     cameraPos: THREE.Vector3,
@@ -815,6 +817,28 @@ function defaultCourseUrbanIntensityAtDistance(course: CourseRoute, distM: numbe
   return course.theme === 'city' ? 0.90 : 0.0;
 }
 
+function defaultCourseMetroIntensityAtDistance(course: CourseRoute, distM: number): number {
+  const distKm = distM / 1000;
+  if (Array.isArray(course.sectors)) {
+    for (let i = 0; i < course.sectors.length; i++) {
+      const s = course.sectors[i];
+      if (distKm >= s.startKm && distKm <= s.endKm) {
+        if (s.theme === 'city') return 0.95;
+        break;
+      }
+    }
+  }
+  if (Array.isArray(course.urbanZones)) {
+    for (let i = 0; i < course.urbanZones.length; i++) {
+      const z = course.urbanZones[i];
+      if (distM >= z.startM && distM <= z.endM) {
+        return z.density === 'city' ? 0.95 : 0.0;
+      }
+    }
+  }
+  return course.theme === 'city' ? 0.95 : 0.0;
+}
+
 /**
  * Generates a coarse retro 128x128 biome-colored patchwork terrain texture for the base ground plane.
  */
@@ -923,6 +947,28 @@ interface ArchSpec {
   distM: number;
   label: string;
   sublabel?: string;
+  isSharedStartFinish?: boolean;
+  finishSublabel?: string;
+  totalDistM?: number;
+  finalLapOnly?: boolean;
+}
+
+interface SharedStartFinishController {
+  bannerBoard: THREE.Mesh;
+  stripMesh: THREE.Mesh;
+  pillarMat: THREE.MeshLambertMaterial;
+  capMat: THREE.MeshLambertMaterial;
+  startBannerMats: THREE.Material[];
+  finishBannerMats: THREE.Material[];
+  startStripMat: THREE.MeshLambertMaterial;
+  finishStripMat: THREE.MeshLambertMaterial;
+  marker: ArchMarker3D;
+  startLabel: string;
+  startSublabel?: string;
+  finishSublabel?: string;
+  totalDistM: number;
+  switchDistM: number;
+  isFinishMode: boolean;
 }
 
 /**
@@ -1155,7 +1201,7 @@ function resolveSurfaceIndex(distM: number, course: CourseRoute): number {
 
 function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRoute): Float64Array {
   const minD = spline.minDistM;
-  const maxD = spline.maxDistM;
+  const maxD = spline.hasWrappedLeadOut ? spline.totalDistanceM : spline.maxDistM;
 
   const rawPins: number[] = [0, spline.totalDistanceM];
   if (Array.isArray(course.sectors)) {
@@ -1281,6 +1327,20 @@ function shouldSkipSecondarySegment(
   segIdx: number
 ): boolean {
   const n = dists.length;
+  // On multi-lap circuits, skip every fully snapped secondary segment past Pass 1's closed loop
+  // (including seam boundary rows) so repeated laps never z-fight over Pass 1's Start/Finish line.
+  if (
+    spline.hasWrappedLeadOut &&
+    spline.circuitLoopLengthM > 0 &&
+    spline.circuitRejoinDistM >= 0 &&
+    segIdx >= 0 &&
+    segIdx + 1 < n &&
+    dists[segIdx] >= spline.circuitRejoinDistM + spline.circuitLoopLengthM - 0.05 &&
+    spline.isFullySnappedSecondaryAtDistance(dists[segIdx]) &&
+    spline.isFullySnappedSecondaryAtDistance(dists[segIdx + 1])
+  ) {
+    return true;
+  }
   if (segIdx < 2 || segIdx + 2 >= n) return false;
   return (
     spline.isFullySnappedSecondaryAtDistance(dists[segIdx - 1]) &&
@@ -1727,7 +1787,8 @@ function buildVergeAndEmbankmentChunkGeometry(
   endRow: number,
   carvedTerrainSampler?: (x: number, z: number) => number,
   uncarvedTerrainSampler?: (x: number, z: number) => number,
-  urbanIntensitySampler?: (distM: number) => number
+  urbanIntensitySampler?: (distM: number) => number,
+  metroIntensitySampler?: (distM: number) => number
 ): THREE.BufferGeometry | null {
   const localRows = endRow - startRow + 1;
   if (localRows < 2) return null;
@@ -1739,6 +1800,9 @@ function buildVergeAndEmbankmentChunkGeometry(
   const segCount = localRows - 1;
   // 6 quads per segment (3 left, 3 right) => 6 * 6 = 36 indices per segment
   const maxIndices = new Uint32Array(segCount * 36);
+  const groups: Array<{ start: number; count: number; matIdx: number }> = [];
+  let groupStartOut = 0;
+  let runMatIdx = -1;
   const quadPairs: ReadonlyArray<[number, number]> = [
     [0, 1],
     [1, 2],
@@ -1809,6 +1873,21 @@ function buildVergeAndEmbankmentChunkGeometry(
       wallState.right.toeReachM[globalSeg] > 1.2 &&
       wallState.right.toeReachM[globalSeg + 1] > 1.2;
 
+    const segUrbanU = urbanIntensitySampler
+      ? urbanIntensitySampler(midDist)
+      : defaultCourseUrbanIntensityAtDistance(course, midDist);
+    const segMatIdx = segUrbanU >= 0.42 ? 1 : 0;
+    if (runMatIdx === -1) {
+      runMatIdx = segMatIdx;
+      groupStartOut = out;
+    } else if (segMatIdx !== runMatIdx) {
+      if (out > groupStartOut) {
+        groups.push({ start: groupStartOut, count: out - groupStartOut, matIdx: runMatIdx });
+      }
+      groupStartOut = out;
+      runMatIdx = segMatIdx;
+    }
+
     const row0 = localSeg * vertsPerRow;
     const row1 = (localSeg + 1) * vertsPerRow;
     for (let q = 0; q < quadPairs.length; q++) {
@@ -1830,6 +1909,9 @@ function buildVergeAndEmbankmentChunkGeometry(
       maxIndices[out++] = b1;
       maxIndices[out++] = a1;
     }
+  }
+  if (out > groupStartOut && runMatIdx >= 0) {
+    groups.push({ start: groupStartOut, count: out - groupStartOut, matIdx: runMatIdx });
   }
   if (out === 0) return null;
 
@@ -1921,14 +2003,20 @@ function buildVergeAndEmbankmentChunkGeometry(
     const urbanIntensity = urbanIntensitySampler
       ? urbanIntensitySampler(distM)
       : defaultCourseUrbanIntensityAtDistance(course, distM);
+    const metroIntensity = metroIntensitySampler
+      ? metroIntensitySampler(distM)
+      : defaultCourseMetroIntensityAtDistance(course, distM);
     const urbanWeight = Math.max(0, Math.min(1, (urbanIntensity - 0.36) / 0.34));
+    const metroWeight = Math.max(0, Math.min(1, (metroIntensity - 0.35) / 0.30));
     const leftUrbanSidewalk = !leftHasWall && urbanWeight > 0.05 && leftReach >= 1.8;
     const rightUrbanSidewalk = !rightHasWall && urbanWeight > 0.05 && rightReach >= 1.8;
 
-    // Raised granite curb (+0.14m) + flat concrete sidewalk deck on urban boulevards & town streets
+    // Raised granite curb (+0.14m) + flat concrete sidewalk deck:
+    // Narrower (~2.25m) sidewalks on small-town streets (e.g. Oudenaarde) vs grand ~4.4m Parisian boulevards.
+    const targetWalkSpan = 2.25 + 2.15 * metroWeight;
     if (leftUrbanSidewalk) {
-      const curbOffset = Math.min(0.32, leftReach * 0.25);
-      const walkSpan = Math.min(Math.max(curbOffset + 0.6, 4.4), leftReach * 0.72);
+      const curbOffset = Math.min(0.26, leftReach * 0.22);
+      const walkSpan = Math.min(Math.max(curbOffset + 0.6, targetWalkSpan), leftReach * 0.72);
       const curbRise = ROAD_SURFACE_ELEV_M + 0.14 * urbanWeight;
       rowOffsets[2] = -(innerW + curbOffset);
       rowOffsets[1] = -(innerW + walkSpan);
@@ -1938,8 +2026,8 @@ function buildVergeAndEmbankmentChunkGeometry(
       rowDrops[0] = Math.min(curbRise - 0.12, sampleVergeDropForReach(leftReach) * (1 - urbanWeight * 0.72));
     }
     if (rightUrbanSidewalk) {
-      const curbOffset = Math.min(0.32, rightReach * 0.25);
-      const walkSpan = Math.min(Math.max(curbOffset + 0.6, 4.4), rightReach * 0.72);
+      const curbOffset = Math.min(0.26, rightReach * 0.22);
+      const walkSpan = Math.min(Math.max(curbOffset + 0.6, targetWalkSpan), rightReach * 0.72);
       const curbRise = ROAD_SURFACE_ELEV_M + 0.14 * urbanWeight;
       rowOffsets[5] = innerW + curbOffset;
       rowOffsets[6] = innerW + walkSpan;
@@ -2101,6 +2189,9 @@ function buildVergeAndEmbankmentChunkGeometry(
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  for (let g = 0; g < groups.length; g++) {
+    geom.addGroup(groups[g].start, groups[g].count, groups[g].matIdx);
+  }
   geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
   geom.computeVertexNormals();
   geom.computeBoundingSphere();
@@ -2408,17 +2499,31 @@ function buildRetainingWallChunkGeometry(
   return geom;
 }
 
-function collectCourseArchSpecs(course: CourseRoute): ArchSpec[] {
+function collectCourseArchSpecs(course: CourseRoute, spline: CourseSpline3D): ArchSpec[] {
   const specs: ArchSpec[] = [];
   const totalM = Math.max(100, (course.totalDistanceKm || 10) * 1000);
+  const finishSublabel =
+    course.finishFeature || course.finishLocation || `${course.totalDistanceKm.toFixed(1)} KM`;
 
-  // 1. Start / KM 0 Arch
-  specs.push({
-    kind: 'start',
-    distM: 0,
-    label: 'KM 0',
-    sublabel: course.startLocation || course.name,
-  });
+  // 1. Start / KM 0 Arch (or Shared Start/Finish Gantry on Closed Loops)
+  if (spline.isStartFinishShared) {
+    specs.push({
+      kind: 'start',
+      distM: 0,
+      label: 'START / FINISH',
+      sublabel: course.startLocation || course.name,
+      isSharedStartFinish: true,
+      finishSublabel,
+      totalDistM: totalM,
+    });
+  } else {
+    specs.push({
+      kind: 'start',
+      distM: 0,
+      label: 'KM 0',
+      sublabel: course.startLocation || course.name,
+    });
+  }
 
   // 2. Intermediate KOM & Sprint arches from course data
   const banners: CourseBanner[] = resolveRouteBanners(course);
@@ -2443,7 +2548,8 @@ function collectCourseArchSpecs(course: CourseRoute): ArchSpec[] {
     }
   }
 
-  // 3. 1 KM Flamme Rouge Arch (when stage is >= 2.5 km and clear of other arches)
+  // 3. 1 KM Flamme Rouge Arch (when stage is >= 2.5 km and clear of other arches;
+  //    on circuits, gated to the final lap so early laps stay clean)
   const flammeDistM = totalM - 1000;
   if (totalM >= 2500 && flammeDistM > 300) {
     const conflictsWithBanner = specs.some((s) => Math.abs(s.distM - flammeDistM) < 140);
@@ -2453,17 +2559,20 @@ function collectCourseArchSpecs(course: CourseRoute): ArchSpec[] {
         distM: flammeDistM,
         label: '1 KM',
         sublabel: 'FLAMME ROUGE',
+        finalLapOnly: spline.hasWrappedLeadOut,
       });
     }
   }
 
-  // 4. Finish Arch
-  specs.push({
-    kind: 'finish',
-    distM: totalM,
-    label: 'FINISH',
-    sublabel: course.finishFeature || course.finishLocation || `${course.totalDistanceKm.toFixed(1)} KM`,
-  });
+  // 4. Separate Finish Arch ONLY when Start and Finish are not the same shared closed-loop line
+  if (!spline.isStartFinishShared) {
+    specs.push({
+      kind: 'finish',
+      distM: totalM,
+      label: 'FINISH',
+      sublabel: finishSublabel,
+    });
+  }
 
   specs.sort((a, b) => a.distM - b.distM);
   return specs;
@@ -2480,7 +2589,8 @@ function buildOverheadArchGroup(
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
   texturesToDispose: THREE.Texture[],
-  outMarkers: ArchMarker3D[]
+  outMarkers: ArchMarker3D[],
+  outSharedControllers: SharedStartFinishController[]
 ): THREE.Group {
   const group = new THREE.Group();
   const frame = createRoadFrame3D();
@@ -2499,7 +2609,7 @@ function buildOverheadArchGroup(
   gantry.position.set(frame.position.x, gantryY, frame.position.z);
   gantry.quaternion.setFromRotationMatrix(basis);
 
-  outMarkers.push({
+  const marker: ArchMarker3D = {
     kind: spec.kind,
     distM: spec.distM,
     label: spec.label,
@@ -2507,7 +2617,8 @@ function buildOverheadArchGroup(
     worldX: frame.position.x,
     worldY: gantryY + 6.7,
     worldZ: frame.position.z,
-  });
+  };
+  outMarkers.push(marker);
 
   const pillarColor =
     spec.kind === 'finish'
@@ -2562,15 +2673,17 @@ function buildOverheadArchGroup(
   });
   materialsToDispose.push(sideBannerMat, faceBannerMat);
 
+  const startBannerMats: THREE.Material[] = [
+    sideBannerMat,
+    sideBannerMat,
+    sideBannerMat,
+    sideBannerMat,
+    faceBannerMat,
+    faceBannerMat,
+  ];
+
   // BoxGeometry material order: +X, -X, +Y, -Y, +Z (facing oncoming riders), -Z (rear)
-  const bannerBoard = new THREE.Mesh(sharedBannerGeom, [
-    sideBannerMat,
-    sideBannerMat,
-    sideBannerMat,
-    sideBannerMat,
-    faceBannerMat,
-    faceBannerMat,
-  ]);
+  const bannerBoard = new THREE.Mesh(sharedBannerGeom, startBannerMats);
   bannerBoard.position.set(0, 5.25, 0);
   gantry.add(bannerBoard);
   group.add(gantry);
@@ -2606,6 +2719,60 @@ function buildOverheadArchGroup(
   stripMesh.quaternion.setFromRotationMatrix(roadBasis);
   stripMesh.scale.set(widthScale, 1, 1);
   group.add(stripMesh);
+
+  // On closed loops, pre-build Finish-mode banner & checkered strip materials so the single shared
+  // Start/Finish gantry transitions cleanly to FINISH styling on the final lap with zero overlapping meshes.
+  if (spec.isSharedStartFinish) {
+    const finishSpec: ArchSpec = {
+      kind: 'finish',
+      distM: spec.totalDistM ?? spline.totalDistanceM,
+      label: 'FINISH',
+      sublabel: spec.finishSublabel,
+    };
+    const finishBannerTex = createArchBannerTexture(finishSpec);
+    const finishStripTex = createRoadStripTexture('finish');
+    texturesToDispose.push(finishBannerTex, finishStripTex);
+
+    const finishSideMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0, fog: true });
+    const finishFaceMat = new THREE.MeshLambertMaterial({
+      map: finishBannerTex,
+      emissive: new THREE.Color(0x2a2a2a),
+      fog: true,
+    });
+    const finishStripMat = new THREE.MeshLambertMaterial({
+      map: finishStripTex,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+      fog: true,
+    });
+    materialsToDispose.push(finishSideMat, finishFaceMat, finishStripMat);
+
+    outSharedControllers.push({
+      bannerBoard,
+      stripMesh,
+      pillarMat,
+      capMat,
+      startBannerMats,
+      finishBannerMats: [
+        finishSideMat,
+        finishSideMat,
+        finishSideMat,
+        finishSideMat,
+        finishFaceMat,
+        finishFaceMat,
+      ],
+      startStripMat: roadStripMat,
+      finishStripMat,
+      marker,
+      startLabel: spec.label,
+      startSublabel: spec.sublabel,
+      finishSublabel: spec.finishSublabel,
+      totalDistM: spec.totalDistM ?? spline.totalDistanceM,
+      switchDistM: Math.max(120, spline.finalLapStartDistM),
+      isFinishMode: false,
+    });
+  }
 
   void geometriesToDispose; // shared geometries disposed once by parent
   return group;
@@ -2763,6 +2930,7 @@ interface DistanceCullEntry {
   centerY: number;
   centerZ: number;
   radius: number;
+  minActiveRiderDistM?: number;
 }
 
 interface RoadChunkCullEntry {
@@ -2936,7 +3104,7 @@ export function buildCourseRoadMeshes(
   });
   materials.push(vergeMat);
 
-  // 2A-urban. Crisp Parisian Concrete/Limestone Sidewalk & Granite Curb Material
+  // 2A-urban. Crisp Concrete/Limestone Sidewalk & Granite Curb Material
   const sidewalkTex = createUrbanSidewalkTexture();
   textures.push(sidewalkTex);
   const sidewalkMat = new THREE.MeshLambertMaterial({
@@ -2945,21 +3113,7 @@ export function buildCourseRoadMeshes(
     fog: true,
   });
   materials.push(sidewalkMat);
-
-  const pickVergeMatForRange = (
-    sRow: number,
-    eRow: number,
-    uSampler?: (distM: number) => number
-  ): THREE.MeshLambertMaterial => {
-    let sumU = 0;
-    const samples = 5;
-    for (let k = 0; k < samples; k++) {
-      const r = Math.min(eRow, Math.round(sRow + ((eRow - sRow) * k) / (samples - 1)));
-      const d = roadDists[r];
-      sumU += uSampler ? uSampler(d) : defaultCourseUrbanIntensityAtDistance(course, d);
-    }
-    return sumU / samples >= 0.45 ? sidewalkMat : vergeMat;
-  };
+  const vergeMaterials: THREE.Material[] = [vergeMat, sidewalkMat];
 
   // 2B. Weathered Alpine Stone/Concrete Retaining Wall Material (fog: true, FrontSide)
   const wallTex = createRetainingWallTexture();
@@ -3039,7 +3193,7 @@ export function buildCourseRoadMeshes(
     let vergeMesh: THREE.Mesh | null = null;
     if (vergeGeom) {
       dynamicVergeAndWallGeometries.push(vergeGeom);
-      vergeMesh = new THREE.Mesh(vergeGeom, pickVergeMatForRange(startRow, endRow));
+      vergeMesh = new THREE.Mesh(vergeGeom, vergeMaterials);
       vergeMesh.name = `road-verge-chunk-${c}`;
       vergeMesh.frustumCulled = true;
       vergeMesh.matrixAutoUpdate = false;
@@ -3132,8 +3286,36 @@ export function buildCourseRoadMeshes(
   const sharedLineGeom = new THREE.PlaneGeometry(ROAD_WIDTH_METERS - 0.15, 1.45);
   geometries.push(sharedPillarGeom, sharedCapGeom, sharedBannerGeom, sharedLineGeom);
 
-  const archSpecs = collectCourseArchSpecs(course);
+  const archSpecs = collectCourseArchSpecs(course, spline);
+  const sharedStartFinishControllers: SharedStartFinishController[] = [];
+  const placedPhysicalArches: Array<{ kind: ArchKind3D; x: number; z: number }> = [];
+  const archProbeFrame = createRoadFrame3D();
+  let physicalArchCount = 0;
+
+  const archDedupeRadiusM = spline.hasWrappedLeadOut ? 65.0 : 14.0;
   for (const spec of archSpecs) {
+    spline.sampleRoadFrame(spec.distM, 0, archProbeFrame);
+    // Avoid stacking duplicate physical gantries at identical world coordinates across multi-lap repeats
+    const duplicatePhysical =
+      !spec.isSharedStartFinish &&
+      placedPhysicalArches.some(
+        (p) =>
+          p.kind === spec.kind &&
+          Math.hypot(p.x - archProbeFrame.position.x, p.z - archProbeFrame.position.z) < archDedupeRadiusM
+      );
+    if (duplicatePhysical) {
+      archMarkers.push({
+        kind: spec.kind,
+        distM: spec.distM,
+        label: spec.label,
+        sublabel: spec.sublabel,
+        worldX: archProbeFrame.position.x,
+        worldY: archProbeFrame.position.y + ROAD_SURFACE_ELEV_M + 6.7,
+        worldZ: archProbeFrame.position.z,
+      });
+      continue;
+    }
+
     const markerIdxBefore = archMarkers.length;
     const archGroup = buildOverheadArchGroup(
       spec,
@@ -3146,17 +3328,24 @@ export function buildCourseRoadMeshes(
       geometries,
       materials,
       textures,
-      archMarkers
+      archMarkers,
+      sharedStartFinishControllers
     );
+    archGroup.name = spec.isSharedStartFinish ? 'arch-shared-start-finish' : `arch-${spec.kind}`;
     archesGroup.add(archGroup);
+    physicalArchCount++;
     const marker = archMarkers[markerIdxBefore];
     if (marker) {
+      placedPhysicalArches.push({ kind: spec.kind, x: marker.worldX, z: marker.worldZ });
       extraCullEntries.push({
         obj: archGroup,
         centerX: marker.worldX,
         centerY: marker.worldY - 3.5,
         centerZ: marker.worldZ,
         radius: 14,
+        minActiveRiderDistM: spec.finalLapOnly
+          ? Math.max(120, spline.finalLapStartDistM)
+          : undefined,
       });
     }
   }
@@ -3221,11 +3410,35 @@ export function buildCourseRoadMeshes(
 
     for (let i = 0; i < extraCullEntries.length; i++) {
       const entry = extraCullEntries[i];
+      if (
+        entry.minActiveRiderDistM !== undefined &&
+        safeRiderDistM < entry.minActiveRiderDistM
+      ) {
+        entry.obj.visible = false;
+        continue;
+      }
       const dx = entry.centerX - camX;
       const dy = entry.centerY - camY;
       const dz = entry.centerZ - camZ;
       const limit = safeMax + entry.radius;
       entry.obj.visible = dx * dx + dy * dy + dz * dz <= limit * limit;
+    }
+
+    // Update closed-loop shared Start/Finish gantry appearance when transitioning to Final Lap
+    for (let i = 0; i < sharedStartFinishControllers.length; i++) {
+      const ctrl = sharedStartFinishControllers[i];
+      const nextFinishMode = safeRiderDistM >= ctrl.switchDistM;
+      if (nextFinishMode !== ctrl.isFinishMode) {
+        ctrl.isFinishMode = nextFinishMode;
+        ctrl.bannerBoard.material = nextFinishMode ? ctrl.finishBannerMats : ctrl.startBannerMats;
+        ctrl.stripMesh.material = nextFinishMode ? ctrl.finishStripMat : ctrl.startStripMat;
+        ctrl.pillarMat.color.setHex(nextFinishMode ? 0xe2e8f0 : 0x2563eb);
+        ctrl.capMat.color.setHex(nextFinishMode ? 0xfacc15 : 0xf5c430);
+        ctrl.marker.kind = nextFinishMode ? 'finish' : 'start';
+        ctrl.marker.distM = nextFinishMode ? ctrl.totalDistM : 0;
+        ctrl.marker.label = nextFinishMode ? 'FINISH' : ctrl.startLabel;
+        ctrl.marker.sublabel = nextFinishMode ? ctrl.finishSublabel : ctrl.startSublabel;
+      }
     }
 
     for (let i = 0; i < junctionCullEntries.length; i++) {
@@ -3284,13 +3497,15 @@ export function buildCourseRoadMeshes(
     groundTileSizeM: GROUND_TILE_SIZE_METERS,
     textures,
     archMarkers,
+    physicalArchCount,
     roadChunkCount: roadChunks.length,
     retainingWallChunkCount,
     junctionCount: junctionCullEntries.length,
     rebuildRetainingWalls(
       nextCarvedSampler: (x: number, z: number) => number,
       nextUncarvedSampler?: (x: number, z: number) => number,
-      urbanIntensitySampler?: (distM: number) => number
+      urbanIntensitySampler?: (distM: number) => number,
+      metroIntensitySampler?: (distM: number) => number
     ) {
       wallState = computeRetainingWallRowState(
         spline,
@@ -3324,14 +3539,12 @@ export function buildCourseRoadMeshes(
           endRow,
           nextCarvedSampler,
           nextUncarvedSampler,
-          urbanIntensitySampler
+          urbanIntensitySampler,
+          metroIntensitySampler
         );
         if (vergeGeom) {
           dynamicVergeAndWallGeometries.push(vergeGeom);
-          const vergeMesh = new THREE.Mesh(
-            vergeGeom,
-            pickVergeMatForRange(startRow, endRow, urbanIntensitySampler)
-          );
+          const vergeMesh = new THREE.Mesh(vergeGeom, vergeMaterials);
           vergeMesh.name = `road-verge-chunk-${ch.chunkIndex}`;
           vergeMesh.frustumCulled = true;
           vergeMesh.visible = wasVisible;

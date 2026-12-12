@@ -13,6 +13,7 @@ import {
   sharedOpenFreeMapTiles,
   type OpenFreeMapTileCoord,
 } from '../openFreeMapTiles.ts';
+import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
 import type { CourseRoute } from '../types.ts';
 import {
   CourseSpline3D,
@@ -22,8 +23,8 @@ import {
 import { latLonToTilePixel } from './demGridSampler3d.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
 
-export const OSM_SCENERY_CACHE_VERSION = 3;
-const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v3:';
+export const OSM_SCENERY_CACHE_VERSION = 5;
+const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v5:';
 
 const OSM_CORRIDOR_TILE_PAD_M = 350;
 export const OSM_MASK_CELL_M = 20;
@@ -36,7 +37,7 @@ const MAX_CONCURRENT_OSM_TILES = OPENFREEMAP_MAX_CONCURRENT;
 const OSM_TILE_TIMEOUT_MS = OPENFREEMAP_TILE_TIMEOUT_MS;
 
 const MAX_OSM_BUILDINGS = 7500;
-const MIN_BUILDING_ROAD_DIST_M = 11.0;
+const MIN_BUILDING_ROAD_DIST_M = 8.0;
 const MAX_BUILDING_ROAD_DIST_M = 360;
 const METERS_PER_DEGREE_LAT = 111194.92664455873;
 
@@ -44,6 +45,7 @@ export const MASK_FOREST = 1;
 export const MASK_TOWN = 2;
 export const MASK_PARK = 4;
 export const MASK_WATER = 8;
+export const MASK_FARMLAND = 16;
 const MAX_CACHE_JSON_CHARS = 2_800_000;
 
 export interface OsmBuildingFootprint3D {
@@ -54,6 +56,8 @@ export interface OsmBuildingFootprint3D {
   heightM: number;
   yawRad: number;
   distToRoadM: number;
+  /** True when OSM tile explicitly provided render_height / height / building:levels. */
+  hasExplicitHeight?: boolean;
 }
 
 export interface OsmSceneryDataset3D {
@@ -65,13 +69,20 @@ export interface OsmSceneryDataset3D {
   buildings: OsmBuildingFootprint3D[];
   urbanSliceStepM: number;
   urbanIntensity: Float32Array;
+  /** 0.0..1.0 major-metropolis signal (city-themed stage OR real OSM tall-building clusters >= 18m). */
+  metroIntensity: Float32Array;
   urbanMaxHeightM: Float32Array;
+  /** 0.0..1.0 open agricultural farmland signal along the course corridor. */
+  farmlandIntensity: Float32Array;
   isForestAt(x: number, z: number): boolean;
   isTownAt(x: number, z: number): boolean;
   isParkAt(x: number, z: number): boolean;
   isWaterAt(x: number, z: number): boolean;
+  isFarmlandAt(x: number, z: number): boolean;
   sampleUrbanIntensityAtDistance(distM: number): number;
+  sampleMetroIntensityAtDistance(distM: number): number;
   sampleUrbanMaxHeightAtDistance(distM: number): number;
+  sampleFarmlandIntensityAtDistance(distM: number): number;
   sampleUrbanIntensityAtXZ(x: number, z: number, nearHit?: NearestRoadQueryResult | null): number;
 }
 
@@ -150,6 +161,171 @@ function isCityThemedCourse(course: CourseRoute): boolean {
   return false;
 }
 
+const AGRICULTURAL_FALLBACK_PRESETS = new Set([
+  'northern-classics',
+  'ardennes',
+  'french-countryside',
+  'tuscany',
+]);
+
+const LANDCOVER_FARM_SUBCLASSES = new Set([
+  'farmland',
+  'farm',
+  'meadow',
+  'pasture',
+  'orchard',
+  'vineyard',
+  'allotments',
+  'plant_nursery',
+]);
+
+const LANDUSE_FARM_CLASSES = new Set([
+  'farmland',
+  'farm',
+  'farmyard',
+  'meadow',
+  'pasture',
+  'orchard',
+  'vineyard',
+  'allotments',
+  'agriculture',
+]);
+
+/**
+ * Classifies an OpenMapTiles `landcover` or `landuse` polygon feature into a corridor bitmask flag.
+ */
+export function classifyOpenMapTilesLandcoverFlag(
+  layer: 'landcover' | 'landuse',
+  cls: unknown,
+  sub?: unknown
+): number {
+  if (typeof cls !== 'string') return 0;
+  if (layer === 'landcover') {
+    if (cls === 'wood') return MASK_FOREST;
+    if (cls === 'farmland' || cls === 'crop') return MASK_FARMLAND;
+    if (cls === 'grass') {
+      if (typeof sub === 'string' && LANDCOVER_FARM_SUBCLASSES.has(sub)) {
+        return MASK_FARMLAND;
+      }
+      if (
+        sub === 'park' ||
+        sub === 'garden' ||
+        sub === 'grass' ||
+        sub === 'recreation_ground' ||
+        sub === 'village_green'
+      ) {
+        return MASK_PARK;
+      }
+    }
+    return 0;
+  }
+
+  // layer === 'landuse'
+  if (cls === 'forest') return MASK_FOREST;
+  if (
+    cls === 'residential' ||
+    cls === 'commercial' ||
+    cls === 'retail' ||
+    cls === 'industrial' ||
+    cls === 'neighbourhood' ||
+    cls === 'suburb'
+  ) {
+    return MASK_TOWN;
+  }
+  if (
+    cls === 'park' ||
+    cls === 'garden' ||
+    cls === 'recreation_ground' ||
+    cls === 'village_green' ||
+    cls === 'cemetery' ||
+    cls === 'stadium' ||
+    cls === 'pitch'
+  ) {
+    return MASK_PARK;
+  }
+  if (LANDUSE_FARM_CLASSES.has(cls)) {
+    return MASK_FARMLAND;
+  }
+  return 0;
+}
+
+/**
+ * Returns whether a course's biome is an agricultural European classics / countryside region
+ * eligible for lowland farmland fallback when OSM agricultural polygons are sparse or offline.
+ * Strictly false for arid, desert, alpine, nordic, and city biomes so wilderness stays wild.
+ */
+export function isAgriculturalFallbackCourse(course?: CourseRoute | null): boolean {
+  if (!course || isCityThemedCourse(course)) return false;
+  const presetId = resolveCourseSceneryConfig(course, course.theme).preset.id;
+  return AGRICULTURAL_FALLBACK_PRESETS.has(presetId);
+}
+
+function hashCourseSeed(input: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function hash2DUnit(ix: number, iz: number, seed: number): number {
+  let h = (Math.imul(ix, 374761393) ^ Math.imul(iz, 668265263) ^ Math.imul(seed + 17, 1442695041)) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 1274126177) >>> 0;
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function valueNoise2D(x: number, z: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sz = fz * fz * (3 - 2 * fz);
+  const n00 = hash2DUnit(ix, iz, seed);
+  const n10 = hash2DUnit(ix + 1, iz, seed);
+  const n01 = hash2DUnit(ix, iz + 1, seed);
+  const n11 = hash2DUnit(ix + 1, iz + 1, seed);
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sz;
+}
+
+function isGentleLowlandForFallbackFarm(
+  x: number,
+  z: number,
+  terrain: Terrain3D | null | undefined,
+  spline: CourseSpline3D | null | undefined,
+  maxFarmElevM: number,
+  seed: number
+): boolean {
+  if (terrain) {
+    const cover = terrain.sampleTerrainCover(x, z);
+    if (cover === 'water' || cover === 'forest' || cover === 'rock' || cover === 'snow') {
+      return false;
+    }
+    const hC = terrain.sampleTerrainHeight(x, z);
+    if (!Number.isFinite(hC)) return false;
+    const absElevM = (spline ? spline.baseElevationM : 0) + hC;
+    if (absElevM > maxFarmElevM) return false;
+    const step = 8.0;
+    const gx = (terrain.sampleTerrainHeight(x + step, z) - terrain.sampleTerrainHeight(x - step, z)) / (step * 2);
+    const gz = (terrain.sampleTerrainHeight(x, z + step) - terrain.sampleTerrainHeight(x, z - step)) / (step * 2);
+    const slopeDeg = Math.atan(Math.hypot(gx, gz)) * (180 / Math.PI);
+    if (slopeDeg > 8.5) return false;
+  } else if (spline && spline.baseElevationM > maxFarmElevM) {
+    return false;
+  }
+
+  // Macro open agricultural plain mask (~68% of flat European lowlands become open crop fields;
+  // ~32% stay natural hedgerow pockets / meadows so countryside feels organic)
+  const macro = valueNoise2D(x * 0.0024, z * 0.0024, seed + 419);
+  const parcel = hash2DUnit(Math.floor(x / 150), Math.floor(z / 150), seed + 613);
+  return macro * 0.65 + parcel * 0.35 > 0.31;
+}
+
 function getCourseSectorCityFloor(course: CourseRoute, distM: number): number {
   const distKm = distM / 1000;
   if (Array.isArray(course.sectors)) {
@@ -170,6 +346,28 @@ function getCourseSectorCityFloor(course: CourseRoute, distM: number): number {
     }
   }
   return course.theme === 'city' ? 0.90 : 0.0;
+}
+
+function getCourseSectorMetroFloor(course: CourseRoute, distM: number): number {
+  const distKm = distM / 1000;
+  if (Array.isArray(course.sectors)) {
+    for (let i = 0; i < course.sectors.length; i++) {
+      const s = course.sectors[i];
+      if (distKm >= s.startKm && distKm <= s.endKm) {
+        if (s.theme === 'city') return 0.95;
+        break;
+      }
+    }
+  }
+  if (Array.isArray(course.urbanZones)) {
+    for (let i = 0; i < course.urbanZones.length; i++) {
+      const z = course.urbanZones[i];
+      if (distM >= z.startM && distM <= z.endM) {
+        return z.density === 'city' ? 0.95 : 0.0;
+      }
+    }
+  }
+  return course.theme === 'city' ? 0.95 : 0.0;
 }
 
 function defaultRegionalHeightsForCourse(
@@ -229,16 +427,20 @@ function buildUrbanProfileArrays(
   cellSizeM: number,
   cellMasks: Map<number, number>,
   buildings: OsmBuildingFootprint3D[]
-): { urbanIntensity: Float32Array; urbanMaxHeightM: Float32Array } {
+): { urbanIntensity: Float32Array; metroIntensity: Float32Array; urbanMaxHeightM: Float32Array } {
   const totalM = spline ? spline.totalDistanceM : Math.max(1000, (course.totalDistanceKm || 10) * 1000);
   const sliceCount = Math.max(2, Math.ceil(totalM / URBAN_PROFILE_SLICE_STEP_M) + 1);
   const rawIntensity = new Float32Array(sliceCount);
+  const rawMetro = new Float32Array(sliceCount);
   const rawMaxH = new Float32Array(sliceCount);
   const regionalDefaults = defaultRegionalHeightsForCourse(course, spline);
 
-  // Bucket OSM building counts and height samples onto nearby 20m spline slices (within 130m of road)
+  // Bucket OSM building counts, real tall-building clusters, and height samples onto 20m spline slices
   const sliceCounts = new Uint16Array(sliceCount);
-  const sliceHeights: number[][] | null = spline && buildings.length > 0 ? Array.from({ length: sliceCount }, () => []) : null;
+  const sliceTallMidCounts = new Uint16Array(sliceCount);
+  const sliceHighriseCounts = new Uint16Array(sliceCount);
+  const sliceHeights: number[][] | null =
+    spline && buildings.length > 0 ? Array.from({ length: sliceCount }, () => []) : null;
 
   if (spline && buildings.length > 0) {
     const scratchHit: NearestRoadQueryResult = {
@@ -248,17 +450,37 @@ function buildUrbanProfileArrays(
     };
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i];
-      if (b.distToRoadM > 150) continue;
       const hit = spline.queryNearestRoad(b.x, b.z, scratchHit);
-      if (!hit || hit.distToCenterM > 145) continue;
-      const centerSlice = clamp(Math.round(hit.distAlongCourseM / URBAN_PROFILE_SLICE_STEP_M), 0, sliceCount - 1);
-      // Spread influence ±60m (±3 slices) so avenue blocks read continuously
-      const lo = Math.max(0, centerSlice - 3);
-      const hi = Math.min(sliceCount - 1, centerSlice + 3);
-      for (let s = lo; s <= hi; s++) {
-        sliceCounts[s]++;
-        if (sliceHeights && s === centerSlice) {
-          sliceHeights[s].push(b.heightM);
+      if (!hit) continue;
+      const centerSlice = clamp(
+        Math.round(hit.distAlongCourseM / URBAN_PROFILE_SLICE_STEP_M),
+        0,
+        sliceCount - 1
+      );
+
+      if (b.distToRoadM <= 150 && hit.distToCenterM <= 145) {
+        // Spread urban density influence ±60m (±3 slices) so streetwall blocks read continuously
+        const lo = Math.max(0, centerSlice - 3);
+        const hi = Math.min(sliceCount - 1, centerSlice + 3);
+        for (let s = lo; s <= hi; s++) {
+          sliceCounts[s]++;
+          if (sliceHeights && s === centerSlice) {
+            sliceHeights[s].push(b.heightM);
+          }
+        }
+      }
+
+      // Count genuine tall OSM buildings (>=18m mid-rises & >=30m high-rises) within 320m of corridor
+      // so real downtowns/metropolises activate metro scale even on user-imported GPX routes,
+      // while dense low-rise European towns (like Oudenaarde) remain strictly at town scale.
+      const hasRealHeight = b.hasExplicitHeight !== false;
+      if (hasRealHeight && hit.distToCenterM <= 320 && b.heightM >= 18.0) {
+        const loM = Math.max(0, centerSlice - 8);
+        const hiM = Math.min(sliceCount - 1, centerSlice + 8);
+        const isHighrise = b.heightM >= 30.0;
+        for (let s = loM; s <= hiM; s++) {
+          sliceTallMidCounts[s]++;
+          if (isHighrise) sliceHighriseCounts[s]++;
         }
       }
     }
@@ -271,6 +493,7 @@ function buildUrbanProfileArrays(
   for (let s = 0; s < sliceCount; s++) {
     const dM = s * URBAN_PROFILE_SLICE_STEP_M;
     const courseFloor = getCourseSectorCityFloor(course, dM);
+    const courseMetroFloor = getCourseSectorMetroFloor(course, dM);
 
     let osmScore = 0;
     if (spline && frame && cellMasks.size > 0) {
@@ -300,7 +523,14 @@ function buildUrbanProfileArrays(
     const intensity = clamp(Math.max(courseFloor, osmScore), 0, 1);
     rawIntensity[s] = intensity;
 
-    // Estimate 90th-percentile building height in slice or fall back to regional city profile
+    // Major-city signal requires either a city-themed route/zone OR multiple real tall OSM buildings (>=18m / >=30m)
+    const osmMidMetro = clamp((sliceTallMidCounts[s] - 3) / 10, 0, 1);
+    const osmHighMetro = clamp((sliceHighriseCounts[s] - 1) / 4, 0, 1);
+    const osmMetro = clamp(Math.max(osmMidMetro, osmHighMetro), 0, 1);
+    const metro = clamp(Math.max(courseMetroFloor, osmMetro), 0, 1);
+    rawMetro[s] = metro;
+
+    // Estimate 90th-percentile building height in slice; only project skyline tower heights inside major metros
     let estH = 0;
     if (sliceHeights && sliceHeights[s].length > 0) {
       const arr = sliceHeights[s];
@@ -309,20 +539,53 @@ function buildUrbanProfileArrays(
       estH = p90;
     }
     const regionalEst =
-      intensity >= 0.72
+      metro >= 0.55
         ? regionalDefaults.tallM
-        : intensity >= 0.45
+        : metro >= 0.30
           ? regionalDefaults.midM
-          : intensity >= 0.22
-            ? 12.0
-            : 8.0;
-    rawMaxH[s] = clamp(Math.max(estH, regionalEst * clamp(intensity * 1.15, 0.25, 1.0)), 6.0, 140.0);
+          : intensity >= 0.45
+            ? 12.5
+            : intensity >= 0.22
+              ? 10.5
+              : 8.0;
+    const scaleBoost = metro >= 0.30 ? clamp(metro * 1.12, 0.45, 1.0) : 1.0;
+    rawMaxH[s] = clamp(Math.max(estH, regionalEst * scaleBoost), 6.0, 140.0);
   }
 
   return {
     urbanIntensity: smoothFloatArray(rawIntensity, 3),
+    metroIntensity: smoothFloatArray(rawMetro, 4),
     urbanMaxHeightM: smoothFloatArray(rawMaxH, 3),
   };
+}
+
+function buildFarmlandProfileArray(
+  course: CourseRoute | undefined,
+  spline: CourseSpline3D | null | undefined,
+  isFarmlandFn: (x: number, z: number) => boolean
+): Float32Array {
+  const totalM = spline
+    ? spline.totalDistanceM
+    : Math.max(1000, (course?.totalDistanceKm || 10) * 1000);
+  const sliceCount = Math.max(2, Math.ceil(totalM / URBAN_PROFILE_SLICE_STEP_M) + 1);
+  const raw = new Float32Array(sliceCount);
+  if (!spline) return raw;
+
+  const frame = createRoadFrame3D();
+  const probeOffsets = [-110, -60, -24, 24, 60, 110];
+  for (let s = 0; s < sliceCount; s++) {
+    const dM = s * URBAN_PROFILE_SLICE_STEP_M;
+    spline.sampleRoadFrame(dM, 0, frame);
+    let hits = 0;
+    for (let p = 0; p < probeOffsets.length; p++) {
+      const off = probeOffsets[p];
+      if (isFarmlandFn(frame.position.x + frame.right.x * off, frame.position.z + frame.right.z * off)) {
+        hits++;
+      }
+    }
+    raw[s] = hits / probeOffsets.length;
+  }
+  return smoothFloatArray(raw, 3);
 }
 
 export function createMaskBackedDataset(
@@ -333,21 +596,66 @@ export function createMaskBackedDataset(
   cellMasks: Map<number, number>,
   buildings: OsmBuildingFootprint3D[],
   course?: CourseRoute,
-  spline?: CourseSpline3D | null
+  spline?: CourseSpline3D | null,
+  terrain?: Terrain3D | null
 ): OsmSceneryDataset3D {
   const invCell = 1 / cellSizeM;
-  const { urbanIntensity, urbanMaxHeightM } = course
+  const { urbanIntensity, metroIntensity, urbanMaxHeightM } = course
     ? buildUrbanProfileArrays(course, spline, cellSizeM, cellMasks, buildings)
     : {
         urbanIntensity: new Float32Array([0, 0]),
+        metroIntensity: new Float32Array([0, 0]),
         urbanMaxHeightM: new Float32Array([10, 10]),
       };
   const fallbackCityCourse = course ? isCityThemedCourse(course) : false;
+  const agriFallbackEligible = isAgriculturalFallbackCourse(course);
+  const courseSeed = hashCourseSeed(course?.id || course?.name || 'farmland');
+  const maxFarmElevM =
+    course && resolveCourseSceneryConfig(course, course.theme).preset.id === 'tuscany' ? 680 : 540;
+
+  // Count explicitly mapped OSM farmland polygons; if sparse (< 20 cells), allow rural classics lowland fallback
+  let osmFarmlandCellCount = 0;
+  cellMasks.forEach((m) => {
+    if ((m & MASK_FARMLAND) !== 0) osmFarmlandCellCount++;
+  });
+  const enableLowlandFallback = agriFallbackEligible && (source === 'fallback' || osmFarmlandCellCount < 20);
+
   const scratchHit: NearestRoadQueryResult = {
     distAlongCourseM: 0,
     distToCenterM: 0,
     roadY: 0,
   };
+
+  const isFarmlandAt = (x: number, z: number): boolean => {
+    const gx = Math.floor(x * invCell);
+    const gz = Math.floor(z * invCell);
+    const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
+    // Strict priority: WATER > TOWN > PARK > FOREST > FARMLAND > wilderness
+    if ((mask & (MASK_WATER | MASK_TOWN | MASK_PARK | MASK_FOREST)) !== 0) {
+      return false;
+    }
+    if (fallbackCityCourse) return false;
+    if (spline) {
+      const hit = spline.queryNearestRoad(x, z, scratchHit);
+      if (hit && hit.distToCenterM <= 320) {
+        const u = sampleFloatArrayLinear(
+          urbanIntensity,
+          URBAN_PROFILE_SLICE_STEP_M,
+          hit.distAlongCourseM
+        );
+        if (u >= 0.34) return false;
+      }
+    }
+    if ((mask & MASK_FARMLAND) !== 0) {
+      return true;
+    }
+    if (enableLowlandFallback) {
+      return isGentleLowlandForFallbackFarm(x, z, terrain, spline, maxFarmElevM, courseSeed);
+    }
+    return false;
+  };
+
+  const farmlandIntensity = buildFarmlandProfileArray(course, spline, isFarmlandAt);
 
   return {
     source,
@@ -358,7 +666,9 @@ export function createMaskBackedDataset(
     buildings,
     urbanSliceStepM: URBAN_PROFILE_SLICE_STEP_M,
     urbanIntensity,
+    metroIntensity,
     urbanMaxHeightM,
+    farmlandIntensity,
     isForestAt(x: number, z: number): boolean {
       const gx = Math.floor(x * invCell);
       const gz = Math.floor(z * invCell);
@@ -396,11 +706,18 @@ export function createMaskBackedDataset(
       const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
       return (mask & MASK_WATER) !== 0;
     },
+    isFarmlandAt,
     sampleUrbanIntensityAtDistance(distM: number): number {
       return sampleFloatArrayLinear(urbanIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
     },
+    sampleMetroIntensityAtDistance(distM: number): number {
+      return sampleFloatArrayLinear(metroIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
+    },
     sampleUrbanMaxHeightAtDistance(distM: number): number {
       return sampleFloatArrayLinear(urbanMaxHeightM, URBAN_PROFILE_SLICE_STEP_M, distM);
+    },
+    sampleFarmlandIntensityAtDistance(distM: number): number {
+      return sampleFloatArrayLinear(farmlandIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
     },
     sampleUrbanIntensityAtXZ(
       x: number,
@@ -436,7 +753,7 @@ export function createFallbackOsmSceneryDataset(
 ): OsmSceneryDataset3D {
   const urbanZones = Array.isArray(course.urbanZones) ? course.urbanZones : [];
   const cityCourse = isCityThemedCourse(course);
-  const { urbanIntensity, urbanMaxHeightM } = buildUrbanProfileArrays(
+  const { urbanIntensity, metroIntensity, urbanMaxHeightM } = buildUrbanProfileArrays(
     course,
     spline,
     OSM_MASK_CELL_M,
@@ -461,6 +778,43 @@ export function createFallbackOsmSceneryDataset(
     return (Math.abs(block * 17 + Math.floor((x + z) / 220)) % 3) === 0;
   };
 
+  const agriFallbackEligible = isAgriculturalFallbackCourse(course);
+  const courseSeed = hashCourseSeed(course.id || course.name || 'fallback-farm');
+  const maxFarmElevM =
+    resolveCourseSceneryConfig(course, course.theme).preset.id === 'tuscany' ? 680 : 540;
+
+  const isFallbackTownAt = (x: number, z: number): boolean => {
+    if (isFallbackParkAt(x, z)) return false;
+    const hit = spline.queryNearestRoad(x, z, scratchHit);
+    if (!hit || hit.distToCenterM > 320) return false;
+    if (cityCourse) return true;
+    if (urbanZones.length === 0) return false;
+    const d = hit.distAlongCourseM;
+    for (let i = 0; i < urbanZones.length; i++) {
+      if (d >= urbanZones[i].startM && d <= urbanZones[i].endM) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const isFallbackFarmlandAt = (x: number, z: number): boolean => {
+    if (!agriFallbackEligible) return false;
+    if (isFallbackParkAt(x, z) || isFallbackTownAt(x, z)) return false;
+    const hit = spline.queryNearestRoad(x, z, scratchHit);
+    if (hit && hit.distToCenterM <= 320) {
+      const u = sampleFloatArrayLinear(
+        urbanIntensity,
+        URBAN_PROFILE_SLICE_STEP_M,
+        hit.distAlongCourseM
+      );
+      if (u >= 0.34) return false;
+    }
+    return isGentleLowlandForFallbackFarm(x, z, terrain, spline, maxFarmElevM, courseSeed);
+  };
+
+  const farmlandIntensity = buildFarmlandProfileArray(course, spline, isFallbackFarmlandAt);
+
   return {
     source: 'fallback',
     tilesLoaded: 0,
@@ -470,36 +824,32 @@ export function createFallbackOsmSceneryDataset(
     buildings: [],
     urbanSliceStepM: URBAN_PROFILE_SLICE_STEP_M,
     urbanIntensity,
+    metroIntensity,
     urbanMaxHeightM,
+    farmlandIntensity,
     isForestAt(x: number, z: number): boolean {
       if (cityCourse) return false;
       return terrain.sampleTerrainCover(x, z) === 'forest';
     },
-    isTownAt(x: number, z: number): boolean {
-      if (isFallbackParkAt(x, z)) return false;
-      const hit = spline.queryNearestRoad(x, z, scratchHit);
-      if (!hit || hit.distToCenterM > 320) return false;
-      if (cityCourse) return true;
-      if (urbanZones.length === 0) return false;
-      const d = hit.distAlongCourseM;
-      for (let i = 0; i < urbanZones.length; i++) {
-        if (d >= urbanZones[i].startM && d <= urbanZones[i].endM) {
-          return true;
-        }
-      }
-      return false;
-    },
+    isTownAt: isFallbackTownAt,
     isParkAt(x: number, z: number): boolean {
       return isFallbackParkAt(x, z);
     },
     isWaterAt(x: number, z: number): boolean {
       return terrain.sampleTerrainCover(x, z) === 'water';
     },
+    isFarmlandAt: isFallbackFarmlandAt,
     sampleUrbanIntensityAtDistance(distM: number): number {
       return sampleFloatArrayLinear(urbanIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
     },
+    sampleMetroIntensityAtDistance(distM: number): number {
+      return sampleFloatArrayLinear(metroIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
+    },
     sampleUrbanMaxHeightAtDistance(distM: number): number {
       return sampleFloatArrayLinear(urbanMaxHeightM, URBAN_PROFILE_SLICE_STEP_M, distM);
+    },
+    sampleFarmlandIntensityAtDistance(distM: number): number {
+      return sampleFloatArrayLinear(farmlandIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
     },
     sampleUrbanIntensityAtXZ(
       x: number,
@@ -522,7 +872,8 @@ function getCacheKey(courseId: string): string {
 
 export function loadCachedOsmSceneryDataset(
   course: CourseRoute,
-  spline?: CourseSpline3D | null
+  spline?: CourseSpline3D | null,
+  terrain?: Terrain3D | null
 ): OsmSceneryDataset3D | null {
   if (!course?.id) return null;
   try {
@@ -551,7 +902,7 @@ export function loadCachedOsmSceneryDataset(
 
     const buildings: OsmBuildingFootprint3D[] = [];
     const flatB = parsed.buildings;
-    for (let i = 0; i + 6 < flatB.length; i += 7) {
+    for (let i = 0; i + 7 < flatB.length; i += 8) {
       buildings.push({
         x: flatB[i],
         z: flatB[i + 1],
@@ -560,6 +911,7 @@ export function loadCachedOsmSceneryDataset(
         heightM: flatB[i + 4],
         yawRad: flatB[i + 5],
         distToRoadM: flatB[i + 6],
+        hasExplicitHeight: flatB[i + 7] === 1,
       });
     }
 
@@ -571,7 +923,8 @@ export function loadCachedOsmSceneryDataset(
       cellMasks,
       buildings,
       course,
-      spline
+      spline,
+      terrain
     );
   } catch {
     return null;
@@ -598,7 +951,8 @@ function saveCachedOsmSceneryDataset(course: CourseRoute, dataset: OsmSceneryDat
         Math.round(b.depthM * 100) / 100,
         Math.round(b.heightM * 100) / 100,
         Math.round(b.yawRad * 1000) / 1000,
-        Math.round(b.distToRoadM * 100) / 100
+        Math.round(b.distToRoadM * 100) / 100,
+        b.hasExplicitHeight ? 1 : 0
       );
     }
 
@@ -758,7 +1112,7 @@ export async function fetchOsmSceneryForCourse(
     return createFallbackOsmSceneryDataset(spline, terrain, course);
   }
 
-  const cached = loadCachedOsmSceneryDataset(course, spline);
+  const cached = loadCachedOsmSceneryDataset(course, spline, terrain);
   if (cached) {
     return cached;
   }
@@ -815,7 +1169,7 @@ export async function fetchOsmSceneryForCourse(
 
       const powZ = Math.pow(2, tile.z);
 
-            // 1. Landcover wood, grass & park polygons
+            // 1. Landcover wood, farmland/meadow & park polygons
             const landcover = vt.layers.landcover;
             if (landcover) {
               const extent = landcover.extent || 4096;
@@ -826,17 +1180,11 @@ export async function fetchOsmSceneryForCourse(
               for (let i = 0; i < landcover.length; i++) {
                 const feat = landcover.feature(i);
                 if (feat.type !== 3) continue;
-                const cls = feat.properties.class;
-                const sub = feat.properties.subclass;
-                let maskFlag = 0;
-                if (cls === 'wood') {
-                  maskFlag = MASK_FOREST;
-                } else if (
-                  cls === 'grass' &&
-                  (sub === 'park' || sub === 'garden' || sub === 'grass' || sub === 'recreation_ground')
-                ) {
-                  maskFlag = MASK_PARK;
-                }
+                const maskFlag = classifyOpenMapTilesLandcoverFlag(
+                  'landcover',
+                  feat.properties.class,
+                  feat.properties.subclass
+                );
                 if (maskFlag === 0) continue;
                 const rawRings = feat.loadGeometry();
                 const localRings: Array<Array<{ x: number; z: number }>> = [];
@@ -859,7 +1207,7 @@ export async function fetchOsmSceneryForCourse(
               }
             }
 
-            // 2. Landuse forest, urban/town & park/garden polygons
+            // 2. Landuse forest, urban/town, park/garden & farmland/meadow polygons
             const landuse = vt.layers.landuse;
             if (landuse) {
               const extent = landuse.extent || 4096;
@@ -870,30 +1218,11 @@ export async function fetchOsmSceneryForCourse(
               for (let i = 0; i < landuse.length; i++) {
                 const feat = landuse.feature(i);
                 if (feat.type !== 3) continue;
-                const cls = feat.properties.class;
-                let maskFlag = 0;
-                if (cls === 'forest') {
-                  maskFlag = MASK_FOREST;
-                } else if (
-                  cls === 'residential' ||
-                  cls === 'commercial' ||
-                  cls === 'retail' ||
-                  cls === 'industrial' ||
-                  cls === 'neighbourhood' ||
-                  cls === 'suburb'
-                ) {
-                  maskFlag = MASK_TOWN;
-                } else if (
-                  cls === 'park' ||
-                  cls === 'garden' ||
-                  cls === 'recreation_ground' ||
-                  cls === 'village_green' ||
-                  cls === 'cemetery' ||
-                  cls === 'stadium' ||
-                  cls === 'pitch'
-                ) {
-                  maskFlag = MASK_PARK;
-                }
+                const maskFlag = classifyOpenMapTilesLandcoverFlag(
+                  'landuse',
+                  feat.properties.class,
+                  feat.properties.subclass
+                );
                 if (maskFlag === 0) continue;
 
                 const rawRings = feat.loadGeometry();
@@ -1078,9 +1407,10 @@ export async function fetchOsmSceneryForCourse(
                   Number(feat.properties.render_height) ||
                   Number(feat.properties.height) ||
                   (Number(feat.properties['building:levels']) || 0) * 3.3;
+                const hasExplicitHeight = Number.isFinite(rawH) && rawH > 1.5;
                 const hashVar = Math.abs(Math.imul(Math.round(cx * 13) ^ Math.round(cz * 31), 2654435761)) % 100;
                 const heightM = clamp(
-                  Number.isFinite(rawH) && rawH > 1.5 ? rawH : 7.0 + (hashVar / 100) * 5.2,
+                  hasExplicitHeight ? rawH : 7.0 + (hashVar / 100) * 4.8,
                   4.5,
                   140.0
                 );
@@ -1093,6 +1423,7 @@ export async function fetchOsmSceneryForCourse(
                   heightM,
                   yawRad,
                   distToRoadM,
+                  hasExplicitHeight,
                 });
               }
             }
@@ -1119,7 +1450,8 @@ export async function fetchOsmSceneryForCourse(
     cellMasks,
     buildings,
     course,
-    spline
+    spline,
+    terrain
   );
   saveCachedOsmSceneryDataset(course, dataset);
   return dataset;

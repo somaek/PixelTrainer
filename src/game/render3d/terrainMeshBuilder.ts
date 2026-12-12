@@ -765,6 +765,13 @@ const _smoothUrbanConcreteColor = new THREE.Color('#8b8d8e');
 const _smoothUrbanPlazaColor = new THREE.Color('#a3a098');
 const _smoothUrbanParkColor = new THREE.Color('#538843');
 const _smoothUrbanWorkColor = new THREE.Color();
+const _farmlandCropPalette: readonly THREE.Color[] = [
+  new THREE.Color('#b89c4d'), // harvested golden wheat stubble
+  new THREE.Color('#649539'), // young spring winter wheat
+  new THREE.Color('#74563a'), // freshly tilled dark loam
+  new THREE.Color('#79a145'), // mown clover / lowland pasture
+  new THREE.Color('#c3ab54'), // pale barley / warm canola gold
+];
 
 /**
  * Computes a continuous, multi-band elevation & slope-blended vertex color (zero hard binary cover seams),
@@ -1272,26 +1279,31 @@ export class Terrain3D {
   }
 
   /**
-   * Paints paved concrete/stone ground cover across built-up town/city cells while restoring
-   * vibrant meadow green inside mapped urban parks (e.g. Tuileries / Champs-Élysées gardens).
-   * Idempotent: always blends from each chunk's immutable `baseColors` buffer.
+   * Paints paved concrete/stone ground cover across built-up town/city cells, vibrant meadow green
+   * inside mapped urban parks, and rectangular cropped parcels + plowed row attributes across
+   * detected agricultural farmland. Idempotent: always blends from each chunk's immutable `baseColors`.
    */
   public applyUrbanGroundCover(osmData: {
     isParkAt(x: number, z: number): boolean;
     sampleUrbanIntensityAtXZ(x: number, z: number): number;
+    isFarmlandAt?(x: number, z: number): boolean;
   }): void {
     if (this.disposed || this.nearChunksList.length === 0) return;
     const dim = NEAR_GRID_DIM;
     const seed = this.activeSeed;
+    const hasFarmlandFn = typeof osmData.isFarmlandAt === 'function';
 
     for (let ci = 0; ci < this.nearChunksList.length; ci++) {
       const chunk = this.nearChunksList[ci];
       if (!chunk.hasRoadNearby) continue;
       const colorAttr = chunk.mesh.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
       if (!colorAttr) continue;
+      const farmlandAttr = chunk.mesh.geometry.getAttribute('aFarmland') as THREE.BufferAttribute | undefined;
+      const farmlandArr = farmlandAttr ? (farmlandAttr.array as Float32Array) : null;
       const outArr = colorAttr.array as Float32Array;
       const base = chunk.baseColors;
       let dirty = false;
+      let farmDirty = false;
 
       for (let r = 0; r < dim; r++) {
         const vz = chunk.originZ + r * NEAR_VERTEX_STEP_M;
@@ -1302,6 +1314,7 @@ export class Terrain3D {
           let cr = base[pIdx];
           let cg = base[pIdx + 1];
           let cb = base[pIdx + 2];
+          let farmWeight = 0.0;
 
           if (chunk.covers[idx] !== COVER_WATER && chunk.slopesDeg[idx] < 18) {
             if (osmData.isParkAt(vx, vz)) {
@@ -1324,8 +1337,36 @@ export class Terrain3D {
                 cg = cg * (1 - mix) + _smoothUrbanWorkColor.g * grit * mix;
                 cb = cb * (1 - mix) + _smoothUrbanWorkColor.b * grit * mix;
                 dirty = true;
+              } else if (hasFarmlandFn && chunk.slopesDeg[idx] < 14 && osmData.isFarmlandAt!(vx, vz)) {
+                // Distinct rectangular European agricultural parcels (~135m x 135m blocks)
+                // with oriented crop tones and subtle furrow modulation
+                const px = Math.floor(vx / 135);
+                const pz = Math.floor(vz / 135);
+                const parcelRoll = hash2D(px, pz, seed + 1231);
+                const cropIdx = Math.min(
+                  _farmlandCropPalette.length - 1,
+                  Math.floor(parcelRoll * _farmlandCropPalette.length)
+                );
+                const cropCol = _farmlandCropPalette[cropIdx];
+                const orientIdx = Math.floor(hash2D(px, pz, seed + 1297) * 4);
+                const ang =
+                  orientIdx === 0 ? 0.0 : orientIdx === 1 ? Math.PI * 0.5 : orientIdx === 2 ? 0.52 : -0.48;
+                const rowWave = Math.sin((vx * Math.cos(ang) + vz * Math.sin(ang)) * 0.24);
+                const rowShade = 0.95 + rowWave * 0.06;
+                const cropTone = 0.94 + hash2D(px + 11, pz - 7, seed + 1327) * 0.14;
+                const farmMix = 0.84;
+                cr = cr * (1 - farmMix) + cropCol.r * cropTone * rowShade * farmMix;
+                cg = cg * (1 - farmMix) + cropCol.g * cropTone * rowShade * farmMix;
+                cb = cb * (1 - farmMix) + cropCol.b * cropTone * rowShade * farmMix;
+                farmWeight = 1.0;
+                dirty = true;
               }
             }
+          }
+
+          if (farmlandArr && Math.abs(farmlandArr[idx] - farmWeight) > 1e-4) {
+            farmlandArr[idx] = farmWeight;
+            farmDirty = true;
           }
 
           if (
@@ -1342,6 +1383,9 @@ export class Terrain3D {
       }
       if (dirty) {
         colorAttr.needsUpdate = true;
+      }
+      if (farmDirty && farmlandAttr) {
+        farmlandAttr.needsUpdate = true;
       }
     }
   }
@@ -1928,7 +1972,9 @@ export class Terrain3D {
         shader.uniforms.uRockBankDetailTex = { value: rockTex };
       }
 
-      const nearVertHeader = isNearTier1 ? `varying vec3 vTerrainWorldNormal;\n` : '';
+      const nearVertHeader = isNearTier1
+        ? `attribute float aFarmland;\nvarying vec3 vTerrainWorldNormal;\nvarying float vFarmland;\n`
+        : '';
       shader.vertexShader =
         `varying vec3 vTerrainWorldPos;\n${nearVertHeader}` +
         shader.vertexShader.replace(
@@ -1936,29 +1982,48 @@ export class Terrain3D {
           `#include <worldpos_vertex>
           vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;${
             isNearTier1
-              ? '\n          vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);'
+              ? '\n          vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);\n          vFarmland = aFarmland;'
               : ''
           }`
         );
 
       const nearFragHeader = isNearTier1
-        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nvarying vec3 vTerrainWorldNormal;\n`
+        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nvarying vec3 vTerrainWorldNormal;\nvarying float vFarmland;\n`
         : '';
       const nearMicroDetailBlock = isNearTier1
         ? `
           float nearDetailFade = 1.0 - smoothstep(75.0, 230.0, camDist);
+          float farmMask = clamp(vFarmland, 0.0, 1.0);
           if (nearDetailFade > 0.001) {
             float steepness = clamp(1.0 - abs(normalize(vTerrainWorldNormal).y), 0.0, 1.0);
-            float rockBankMix = smoothstep(0.055, 0.22, steepness);
+            float rockBankMix = smoothstep(0.055, 0.22, steepness) * (1.0 - farmMask * 0.85);
             vec2 groundUv = vTerrainWorldPos.xz * 0.12;
             vec2 bankUv = vTerrainWorldPos.xz * 0.12 + vec2(vTerrainWorldPos.y * 0.22, -vTerrainWorldPos.y * 0.18);
             vec3 groundSample = texture2D(uGroundDetailTex, groundUv).rgb;
             vec3 rockSample = texture2D(uRockBankDetailTex, bankUv).rgb;
             vec3 detailSample = mix(groundSample, rockSample, rockBankMix);
             vec3 detailMod = (detailSample - vec3(0.5)) * 1.45;
-            vec3 harmonized = mix(diffuseColor.rgb, detailSample, 0.26 + rockBankMix * 0.28);
-            vec3 crispSurface = clamp(harmonized + detailMod * 0.34, 0.02, 1.0);
+            vec3 harmonized = mix(diffuseColor.rgb, detailSample, (0.26 + rockBankMix * 0.28) * (1.0 - farmMask * 0.55));
+            vec3 crispSurface = clamp(harmonized + detailMod * (0.34 * (1.0 - farmMask * 0.50)), 0.02, 1.0);
             diffuseColor.rgb = mix(diffuseColor.rgb, crispSurface, nearDetailFade);
+          }
+          float farmRowFade = (1.0 - smoothstep(140.0, 440.0, camDist)) * farmMask;
+          if (farmRowFade > 0.01) {
+            vec2 pCoord = vTerrainWorldPos.xz / 135.0;
+            vec2 pCell = floor(pCoord);
+            vec2 pFrac = fract(pCoord);
+            float pHash = fract(sin(dot(pCell, vec2(127.1, 311.7))) * 43758.5453);
+            float fAng = pHash < 0.25 ? 0.0 : (pHash < 0.50 ? 1.5707963 : (pHash < 0.75 ? 0.52 : -0.48));
+            float proj = vTerrainWorldPos.x * cos(fAng) + vTerrainWorldPos.z * sin(fAng);
+            float furrowPrimary = sin(proj * 2.15);
+            float furrowFine = sin(proj * 6.45) * 0.22;
+            float furrowSignal = clamp(furrowPrimary * 0.78 + furrowFine, -1.0, 1.0);
+            float edgeDist = min(min(pFrac.x, 1.0 - pFrac.x), min(pFrac.y, 1.0 - pFrac.y));
+            float borderBand = 1.0 - smoothstep(0.014, 0.042, edgeDist);
+            vec3 furrowTinted = diffuseColor.rgb * (1.0 + furrowSignal * 0.13);
+            vec3 troughSoil = mix(furrowTinted, vec3(0.24, 0.18, 0.11), max(0.0, -furrowSignal) * 0.22);
+            vec3 bordered = mix(troughSoil, diffuseColor.rgb * 0.74, borderBand * 0.45);
+            diffuseColor.rgb = mix(diffuseColor.rgb, clamp(bordered, 0.02, 1.0), farmRowFade);
           }`
         : '';
 
@@ -2002,7 +2067,7 @@ export class Terrain3D {
     };
 
     mat.customProgramCacheKey = () =>
-      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v4-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
+      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v5-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
 
     return mat;
   }
@@ -3578,6 +3643,7 @@ export class Terrain3D {
       geom.setAttribute('uv', new THREE.BufferAttribute(sharedUvs, 2));
       geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
       geom.setAttribute('aRoadDist', new THREE.BufferAttribute(roadDists, 1));
+      geom.setAttribute('aFarmland', new THREE.BufferAttribute(new Float32Array(dim * dim), 1));
       geom.setIndex(new THREE.BufferAttribute(finalIndices, 1));
       geom.computeBoundingSphere();
       this.geometries.push(geom);

@@ -54,7 +54,7 @@ const FOV_HELICOPTER = 48;
 
 const NEAR_DEFAULT = 0.9;
 const NEAR_FIRST_PERSON = 0.45;
-const FAR_DEFAULT = 115000;
+const FAR_DEFAULT = 220000;
 
 // Mode framing constants
 const CHASE_DIST_M = 11.0;
