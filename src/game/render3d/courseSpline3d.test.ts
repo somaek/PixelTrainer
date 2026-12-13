@@ -653,3 +653,108 @@ test('Smooth longitudinal normals, sharp cross-section creases, lifted markings,
     built.dispose();
   }
 });
+
+test('CourseSpline3D maintains C1 vertical/heading continuity across knots and computes smooth lookahead turn curvature', () => {
+  const radiusM = 120;
+  const arcHalfLen = radiusM * (Math.PI / 2); // ~188.5m right arc followed by ~188.5m left arc
+  const totalDistM = arcHalfLen * 2;
+  const metersPerDegLat = 111195;
+  const lat0 = 45.0;
+  const lon0 = 6.0;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+
+  const trackPoints: GpxTrackPoint[] = [];
+  const ptCount = 120;
+  for (let i = 0; i <= ptCount; i++) {
+    const s = (i / ptCount) * totalDistM;
+    let eastM: number;
+    let northM: number;
+    if (s <= arcHalfLen) {
+      const th = s / radiusM;
+      eastM = radiusM * (1 - Math.cos(th));
+      northM = radiusM * Math.sin(th);
+    } else {
+      const th = (s - arcHalfLen) / radiusM;
+      eastM = radiusM + radiusM * Math.sin(th);
+      northM = radiusM + radiusM * (1 - Math.cos(th));
+    }
+    const ele = 400 + 25 * Math.sin((s / totalDistM) * Math.PI * 4);
+    trackPoints.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastM / (metersPerDegLat * cosLat),
+      ele,
+      cumulativeDistanceMeters: s,
+    });
+  }
+
+  const course: CourseRoute = {
+    id: 'test-c1-s-curve',
+    name: 'Test C1 S-Curve',
+    description: 'Rolling right-left S-curve',
+    totalDistanceKm: totalDistM / 1000,
+    totalAscentMeters: 80,
+    maxGradient: 0.12,
+    sectors: [
+      {
+        id: 's1',
+        name: 'S-Bend',
+        startKm: 0,
+        endKm: totalDistM / 1000,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0.12,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: trackPoints,
+  };
+
+  const spline = new CourseSpline3D(course, { stepMeters: 2.5, leadInMeters: 0, leadOutMeters: 0 });
+  const fMinus = createRoadFrame3D();
+  const fPlus = createRoadFrame3D();
+
+  // Verify C1 continuity of both horizontal heading and vertical elevation tangent across 2.5m knots
+  for (let k = 10; k * 2.5 < totalDistM - 25; k++) {
+    const knotDist = k * 2.5;
+    spline.sampleRoadFrame(knotDist - 0.002, 0, fMinus);
+    spline.sampleRoadFrame(knotDist + 0.002, 0, fPlus);
+
+    assert.ok(
+      Math.abs(fPlus.position.y - fMinus.position.y) < 0.005,
+      `Y position must stay continuous across knot ${knotDist}m`
+    );
+    assert.ok(
+      Math.abs(fPlus.tangent.y - fMinus.tangent.y) < 0.002,
+      `vertical tangent.y must stay C1-continuous across knot ${knotDist}m (delta=${Math.abs(fPlus.tangent.y - fMinus.tangent.y)})`
+    );
+    const hDot = fPlus.tangent.x * fMinus.tangent.x + fPlus.tangent.z * fMinus.tangent.z;
+    assert.ok(hDot > 0.9999, `horizontal tangent must stay C1-continuous across knot ${knotDist}m`);
+  }
+
+  // Verify smoothed ±6.5m lookahead turn curvature reports accurate signed curvature for right (+1/R) & left (-1/R) turns
+  const rightMidCurv = spline.sampleSmoothedTurnCurvature(arcHalfLen * 0.5, 6.5);
+  const leftMidCurv = spline.sampleSmoothedTurnCurvature(arcHalfLen * 1.5, 6.5);
+  assert.ok(
+    rightMidCurv > 0.0055 && rightMidCurv < 0.011,
+    `expected right-arc curvature ~${(1 / radiusM).toFixed(4)} rad/m, got ${rightMidCurv.toFixed(5)}`
+  );
+  assert.ok(
+    leftMidCurv < -0.0055 && leftMidCurv > -0.011,
+    `expected left-arc curvature ~${(-1 / radiusM).toFixed(4)} rad/m, got ${leftMidCurv.toFixed(5)}`
+  );
+
+  // Sample curvature continuously at 0.25m steps across 2.5m sample knots: no step ticks
+  let maxCurvStepDelta = 0;
+  let prevCurv = spline.sampleSmoothedTurnCurvature(40, 6.5);
+  for (let d = 40.25; d <= totalDistM - 40; d += 0.25) {
+    const c = spline.sampleSmoothedTurnCurvature(d, 6.5);
+    const delta = Math.abs(c - prevCurv);
+    if (delta > maxCurvStepDelta) maxCurvStepDelta = delta;
+    prevCurv = c;
+  }
+  assert.ok(
+    maxCurvStepDelta < 0.0005,
+    `smoothed lookahead curvature must change continuously across knots (maxDelta=${maxCurvStepDelta.toFixed(6)})`
+  );
+});
+

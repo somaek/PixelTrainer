@@ -1737,7 +1737,7 @@ export function createDeepSectionWheelGeometry(options?: { includeSpokes?: boole
   const tireDark = 0x14171e;
   const carbonRim = 0x1f2531;
   const carbonRimEdge = 0x2d3546;
-  const rimDecal = 0xa8b6c8;
+  const rimDecal = 0x5a687e;
 
   const crossSection: Array<{ x: number; r: number }> = [
     { x: 0.0, r: 0.350 },     // Tire outer crown (strictly 0.350m!)

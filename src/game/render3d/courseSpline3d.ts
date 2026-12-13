@@ -368,8 +368,10 @@ function smoothWideGaussianInPlace(arr: Float64Array, stepM: number, passes: num
 
 interface CentripetalEvalResult {
   x: number;
+  y: number;
   z: number;
   dx: number;
+  dy: number;
   dz: number;
 }
 
@@ -597,7 +599,7 @@ function fitSmoothCentripetalPolylineXZ(
 
   const denseXList: number[] = [ctrlXList[0]];
   const denseZList: number[] = [ctrlZList[0]];
-  const scratchEval: CentripetalEvalResult = { x: 0, z: 0, dx: 0, dz: 0 };
+  const scratchEval: CentripetalEvalResult = { x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0 };
 
   const loopClosed =
     closedLoop &&
@@ -1436,8 +1438,10 @@ export class CourseSpline3D {
   private readonly endCoreSampleIdx: number;
   private readonly circuitLoopSteps: number;
   private readonly circuitRejoinSampleIdx: number;
-  private readonly tmpEvalXZ: CentripetalEvalResult = { x: 0, z: 0, dx: 0, dz: 0 };
+  private readonly tmpEvalXZ: CentripetalEvalResult = { x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0 };
   private readonly tmpPointFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpCurvBehindFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpCurvAheadFrame: RoadFrame3D = createRoadFrame3D();
 
   constructor(course: CourseRoute, options: CourseSplineOptions = {}) {
     this.courseId = course.id;
@@ -3793,8 +3797,11 @@ export class CourseSpline3D {
     const maxIdx = this.sampleCount - 1;
     if (i0 === i1) {
       out.x = this.posX[i0];
+      out.y = this.posY[i0];
       out.z = this.posZ[i0];
       out.dx = this.tanX[i0];
+      const tY = this.tanY[i0];
+      out.dy = tY / Math.sqrt(Math.max(1e-6, 1 - tY * tY));
       out.dz = this.tanZ[i0];
       return out;
     }
@@ -3827,6 +3834,21 @@ export class CourseSpline3D {
     const p3x = iNext === i1 ? 2 * p2x - p1x : this.posX[iNext];
     const p3z = iNext === i1 ? 2 * p2z - p1z : this.posZ[iNext];
 
+    // Evaluate smooth C1 cubic Catmull-Rom along vertical elevation Y & slope dy/ds
+    const y1 = this.posY[i0];
+    const y2 = this.posY[i1];
+    const y0 = iPrev === i0 ? 2 * y1 - y2 : this.posY[iPrev];
+    const y3 = iNext === i1 ? 2 * y2 - y1 : this.posY[iNext];
+    const uc = t < 0 ? 0 : t > 1 ? 1 : t;
+    const c0 = 2 * y1;
+    const c1 = -y0 + y2;
+    const c2 = 2 * y0 - 5 * y1 + 4 * y2 - y3;
+    const c3 = -y0 + 3 * y1 - 3 * y2 + y3;
+    const uc2 = uc * uc;
+    out.y = 0.5 * (c0 + c1 * uc + c2 * uc2 + c3 * uc2 * uc);
+    const dyDt = 0.5 * (c1 + 2 * c2 * uc + 3 * c3 * uc2);
+    out.dy = dyDt / this.stepM;
+
     return evalCentripetalCatmullRomXZ(p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z, t, out);
   }
 
@@ -3835,7 +3857,7 @@ export class CourseSpline3D {
    * and continuous modular circuit wrapping past finish or behind KM 0)
    * with lateral offset `laneOffsetM` in meters (+ = right of centerline, - = left).
    * Horizontal `(X, Z)` coordinates and tangents use C1 centripetal Catmull-Rom interpolation
-   * (`alpha = 0.5`), while `Y` follows the smoothed elevation profile.
+   * (`alpha = 0.5`), and vertical `Y` / `tangent.y` use smooth C1 Catmull-Rom interpolation.
    */
   public sampleRoadFrame(distM: number, laneOffsetM: number, outFrame: RoadFrame3D): RoadFrame3D {
     const wrapped = this.wrapCourseDistance(distM);
@@ -3849,7 +3871,7 @@ export class CourseSpline3D {
 
     const xzEval = this.sampleSmoothXZAndTangent(i0, i1, t, this.tmpEvalXZ);
     const px = xzEval.x;
-    const py = this.posY[i0] * invT + this.posY[i1] * t;
+    const py = xzEval.y;
     const pz = xzEval.z;
 
     const inSnapTransition =
@@ -3875,7 +3897,10 @@ export class CourseSpline3D {
       }
     }
 
-    const ty = Math.max(-0.35, Math.min(0.35, this.tanY[i0] * invT + this.tanY[i1] * t));
+    const smoothTy = !inSnapTransition
+      ? xzEval.dy / Math.sqrt(1 + xzEval.dy * xzEval.dy)
+      : this.tanY[i0] * invT + this.tanY[i1] * t;
+    const ty = Math.max(-0.35, Math.min(0.35, smoothTy));
     const horizScale = Math.sqrt(Math.max(1e-6, 1 - ty * ty));
     const tx = htx * horizScale;
     const tz = htz * horizScale;
@@ -3949,6 +3974,39 @@ export class CourseSpline3D {
       this.tmpPointFrame.tangent.z
     );
     return out;
+  }
+
+  /**
+   * Allocation-free smoothed local turn curvature (rad/m; positive = right, negative = left)
+   * computed across interpolated spline tangents `halfWindowM` behind and ahead of `distM`
+   * (default ±6.5m, ~13m total lookahead window) so bike lean and front-wheel steer track
+   * sweeping curves continuously with zero segment-boundary ticking.
+   */
+  public sampleSmoothedTurnCurvature(distM: number, halfWindowM = 6.5): number {
+    const h = Math.max(1.0, Math.min(25.0, Number.isFinite(halfWindowM) ? halfWindowM : 6.5));
+    const dBehind = this.hasWrappedLeadIn ? distM - h : Math.max(this.minDistM, distM - h);
+    const dAhead = this.hasWrappedLeadOut ? distM + h : Math.min(this.maxDistM, distM + h);
+    const span = dAhead - dBehind;
+    if (span < 0.5) return 0;
+
+    this.sampleRoadFrame(dBehind, 0, this.tmpCurvBehindFrame);
+    this.sampleRoadFrame(dAhead, 0, this.tmpCurvAheadFrame);
+
+    const bTx = this.tmpCurvBehindFrame.tangent.x;
+    const bTz = this.tmpCurvBehindFrame.tangent.z;
+    const aTx = this.tmpCurvAheadFrame.tangent.x;
+    const aTz = this.tmpCurvAheadFrame.tangent.z;
+    const bLen = Math.hypot(bTx, bTz);
+    const aLen = Math.hypot(aTx, aTz);
+    if (bLen < 1e-6 || aLen < 1e-6) return 0;
+
+    const inTx = bTx / bLen;
+    const inTz = bTz / bLen;
+    const outTx = aTx / aLen;
+    const outTz = aTz / aLen;
+    const cross = inTx * outTz - inTz * outTx;
+    const dot = inTx * outTx + inTz * outTz;
+    return Math.atan2(cross, dot) / span;
   }
 
   /**

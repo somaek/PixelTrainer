@@ -56,6 +56,9 @@ import {
   computeArmSegmentQuaternion,
   computeDynamicAnklingRad,
   computeWheelSpokeBlurFactor,
+  composeForkSteerPivotMatrix,
+  composeFrontWheelWorldMatrix,
+  composeRearWheelWorldMatrix,
   resolveRiderAnimationDetailLevel,
   solveArmTwoBoneIK,
 } from './pelotonRenderer3d.ts';
@@ -1942,4 +1945,189 @@ test('PelotonRenderer3D aligns arms without elbow flare or axial twist across te
 
   renderer.dispose();
 });
+
+test('PelotonRenderer3D decouples front wheel steer from spin, smooths corner heading/lean/steer, drives render-dt wheel spin, and preserves oblique spoke blur AA', () => {
+  // 1. Strict parent-child forkSteerPivot -> frontWheelSpin hierarchy: axle vector is 100% invariant to spinAngle
+  const idBikeMat = new THREE.Matrix4().identity();
+  const steerTestRad = 0.22;
+  const pivotMat = new THREE.Matrix4();
+  composeForkSteerPivotMatrix(0.35, 0.50, steerTestRad, pivotMat);
+  const expectedAxle = new THREE.Vector3(Math.cos(steerTestRad), 0, Math.sin(steerTestRad)).normalize();
+  const frontMat = new THREE.Matrix4();
+  const rearMat = new THREE.Matrix4();
+  const fPos = new THREE.Vector3();
+  const fQuat = new THREE.Quaternion();
+  const fScale = new THREE.Vector3();
+  const axleTmp = new THREE.Vector3();
+
+  for (let k = 0; k < 24; k++) {
+    const spin = (k / 24) * Math.PI * 2;
+    composeFrontWheelWorldMatrix(idBikeMat, 0.35, 0.50, steerTestRad, spin, frontMat);
+    frontMat.decompose(fPos, fQuat, fScale);
+    assert.ok(Math.abs(fPos.y - 0.35) < 1e-6 && Math.abs(fPos.z - 0.50) < 1e-6);
+    axleTmp.set(1, 0, 0).applyQuaternion(fQuat).normalize();
+    const dotExpected = axleTmp.dot(expectedAxle);
+    assert.ok(
+      dotExpected > 0.999999,
+      `front wheel axle must remain invariant across wheel spin (spin=${spin.toFixed(2)}, dot=${dotExpected.toFixed(7)})`
+    );
+
+    composeRearWheelWorldMatrix(idBikeMat, 0.35, -0.50, spin, rearMat);
+    rearMat.decompose(fPos, fQuat, fScale);
+    axleTmp.set(1, 0, 0).applyQuaternion(fQuat).normalize();
+    assert.ok(
+      Math.abs(axleTmp.z) < 1e-6 && axleTmp.x > 0.999999,
+      `rear wheel axle must never experience steering yaw (axle.z=${axleTmp.z.toFixed(7)})`
+    );
+  }
+
+  // 2. Smooth sweeping-turn cornering on PelotonRenderer3D: verify front wheel steer, zero rear steer, & smooth per-frame heading transitions
+  const curvedCourse = makeCurvedCornerCourse(48);
+  const curvedSpline = new CourseSpline3D(curvedCourse, { stepMeters: 2.5, leadInMeters: 0, leadOutMeters: 0 });
+  const renderer = new PelotonRenderer3D(4);
+  const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+  const wheelRims = renderer.root.getObjectByName('peloton-wheel-rims') as THREE.InstancedMesh;
+
+  const cornerRider = makeProTestRider({
+    id: 'smooth-corner-rider',
+    distance: 20,
+    speed: 12.0,
+    power: 320,
+    targetRole: 'pull',
+    posture: 'hoods',
+  });
+
+  const bikeMat = new THREE.Matrix4();
+  const invBikeMat = new THREE.Matrix4();
+  const localWheel = new THREE.Matrix4();
+  const wPos = new THREE.Vector3();
+  const wQ = new THREE.Quaternion();
+  const wS = new THREE.Vector3();
+  const bPos = new THREE.Vector3();
+  const bQ = new THREE.Quaternion();
+  const bS = new THREE.Vector3();
+
+  let prevYawRad: number | null = null;
+  let prevLeanRad: number | null = null;
+  let prevSteerRad: number | null = null;
+  let maxYawStepDelta = 0;
+  let maxLeanStepDelta = 0;
+  let maxSteerStepDelta = 0;
+
+  const cornerDt = 1 / 60;
+  for (let frame = 0; frame < 90; frame++) {
+    cornerRider.distance += cornerRider.speed * cornerDt;
+    renderer.update([cornerRider], curvedSpline, cornerRider.id, cornerDt, false, null, curvedSpline.totalDistanceM, [], null, curvedCourse);
+    const st = renderer.getRiderVisualState(cornerRider.id)!;
+
+    bikeFrames.getMatrixAt(0, bikeMat);
+    bikeMat.decompose(bPos, bQ, bS);
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(bQ);
+    const yawRad = Math.atan2(fwd.x, fwd.z);
+
+    if (prevYawRad !== null && prevLeanRad !== null && prevSteerRad !== null) {
+      let yawDelta = yawRad - prevYawRad;
+      while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+      while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+      maxYawStepDelta = Math.max(maxYawStepDelta, Math.abs(yawDelta));
+      maxLeanStepDelta = Math.max(maxLeanStepDelta, Math.abs(st.currentLean - prevLeanRad));
+      maxSteerStepDelta = Math.max(maxSteerStepDelta, Math.abs(st.smoothSteerAngleRad - prevSteerRad));
+    }
+    prevYawRad = yawRad;
+    prevLeanRad = st.currentLean;
+    prevSteerRad = st.smoothSteerAngleRad;
+  }
+
+  const finalCornerState = renderer.getRiderVisualState(cornerRider.id)!;
+  assert.ok(
+    Math.abs(finalCornerState.smoothSteerAngleRad) > 0.015,
+    `sweeping bend must produce non-zero smoothed front wheel steer angle (got ${finalCornerState.smoothSteerAngleRad.toFixed(4)} rad)`
+  );
+  assert.ok(
+    maxYawStepDelta < 0.025 && maxLeanStepDelta < 0.02 && maxSteerStepDelta < 0.015,
+    `sweeping bend kinematics must transition smoothly across spline segments (yaw=${maxYawStepDelta.toFixed(5)}, lean=${maxLeanStepDelta.toFixed(5)}, steer=${maxSteerStepDelta.toFixed(5)})`
+  );
+
+  // Verify live rear vs front wheel matrices in bike-local space
+  bikeFrames.getMatrixAt(0, bikeMat);
+  invBikeMat.copy(bikeMat).invert();
+  wheelRims.getMatrixAt(0, rearMat); // rear slot
+  localWheel.multiplyMatrices(invBikeMat, rearMat);
+  localWheel.decompose(wPos, wQ, wS);
+  const liveRearAxle = new THREE.Vector3(1, 0, 0).applyQuaternion(wQ).normalize();
+  assert.ok(Math.abs(liveRearAxle.z) < 1e-5, `live rear wheel must have zero steering yaw (z=${liveRearAxle.z})`);
+
+  wheelRims.getMatrixAt(1, frontMat); // front slot
+  localWheel.multiplyMatrices(invBikeMat, frontMat);
+  localWheel.decompose(wPos, wQ, wS);
+  const liveFrontAxle = new THREE.Vector3(1, 0, 0).applyQuaternion(wQ).normalize();
+  const measuredSteerYaw = Math.atan2(liveFrontAxle.z, liveFrontAxle.x);
+  assert.ok(
+    Math.abs(measuredSteerYaw - finalCornerState.smoothSteerAngleRad) < 1e-4,
+    `live front wheel steer (${measuredSteerYaw.toFixed(4)}) must match smoothed steer angle (${finalCornerState.smoothSteerAngleRad.toFixed(4)})`
+  );
+
+  // 3. Render-framerate wheel spin advances monotonically even while rider.distance is fixed between sim ticks
+  renderer.resetState();
+  const flatCourse = makeFlatZeroCourse();
+  const flatSpline = new CourseSpline3D(flatCourse);
+  const quantRider = makeProTestRider({ id: 'quantized-spin', distance: 600, speed: 10.0 });
+  renderer.update([quantRider], flatSpline, quantRider.id, cornerDt, false, null, flatSpline.totalDistanceM, [], null, flatCourse);
+
+  const expectedStepRad = (10.0 / BIKE_WHEEL_RADIUS_M) * cornerDt;
+  let prevSpin = renderer.getRiderVisualState(quantRider.id)!.wheelSpinAngle;
+  for (let fIdx = 0; fIdx < 10; fIdx++) {
+    // Deliberately keep quantRider.distance untouched between simulation ticks
+    renderer.update([quantRider], flatSpline, quantRider.id, cornerDt, false, null, flatSpline.totalDistanceM, [], null, flatCourse);
+    const curSpin = renderer.getRiderVisualState(quantRider.id)!.wheelSpinAngle;
+    let delta = curSpin - prevSpin;
+    if (delta < 0) delta += Math.PI * 2;
+    assert.ok(
+      Math.abs(delta - expectedStepRad) < 1e-4,
+      `wheel spin must advance smoothly at render framerate without sim-tick stalling (got ${delta.toFixed(5)}, expected ${expectedStepRad.toFixed(5)})`
+    );
+    prevSpin = curSpin;
+  }
+
+  // Verify dt > 0.05s hiccup clamping and dt = 0 pause freeze
+  renderer.update([quantRider], flatSpline, quantRider.id, 0.25, false, null, flatSpline.totalDistanceM, [], null, flatCourse);
+  const afterSpikeSpin = renderer.getRiderVisualState(quantRider.id)!.wheelSpinAngle;
+  let spikeDelta = afterSpikeSpin - prevSpin;
+  if (spikeDelta < 0) spikeDelta += Math.PI * 2;
+  const maxAllowedSpike = (10.0 / BIKE_WHEEL_RADIUS_M) * 0.05 + 1e-4;
+  assert.ok(
+    spikeDelta <= maxAllowedSpike && spikeDelta > maxAllowedSpike - 0.05,
+    `wheel spin dt must clamp at 0.05s on frame spikes (got ${spikeDelta.toFixed(4)}, max ${maxAllowedSpike.toFixed(4)})`
+  );
+
+  renderer.update([quantRider], flatSpline, quantRider.id, 0, false, null, flatSpline.totalDistanceM, [], null, flatCourse);
+  const pausedSpin = renderer.getRiderVisualState(quantRider.id)!.wheelSpinAngle;
+  assert.equal(pausedSpin, afterSpikeSpin, 'paused frame (dt=0) must freeze wheel spin');
+
+  // 4. Verify v2 oblique spoke blur shader preserves fwidth AA, view-angle attenuation, and fog
+  const wheelSpokes = renderer.root.getObjectByName('peloton-wheel-spokes') as THREE.InstancedMesh;
+  const spokeMat = wheelSpokes.material as THREE.MeshBasicMaterial;
+  const fakeShader = {
+    vertexShader: THREE.ShaderLib.basic.vertexShader,
+    fragmentShader: THREE.ShaderLib.basic.fragmentShader,
+    uniforms: {},
+  };
+  spokeMat.onBeforeCompile(
+    fakeShader as unknown as THREE.WebGLProgramParametersWithUniforms,
+    {} as THREE.WebGLRenderer
+  );
+  assert.ok(fakeShader.vertexShader.includes('vWheelNormalView'), 'vertex shader must export view-space wheel axle normal');
+  assert.ok(fakeShader.fragmentShader.includes('fwidth('), 'fragment shader must apply fwidth AA for oblique views');
+  assert.ok(fakeShader.fragmentShader.includes('obliqueSpokeAtten'), 'fragment shader must attenuate grazing oblique spokes');
+  assert.ok(fakeShader.fragmentShader.includes('#include <fog_fragment>'), 'fragment shader must preserve fog');
+
+  let instancedCount = 0;
+  renderer.root.traverse((obj) => {
+    if ((obj as THREE.InstancedMesh).isInstancedMesh) instancedCount++;
+  });
+  assert.equal(instancedCount, 14, 'must preserve strict 14-InstancedMesh budget');
+
+  renderer.dispose();
+});
+
 

@@ -145,8 +145,14 @@ export const MAX_PELOTON_INSTANCES = 256;
 // Fallback compression mapping 2D laneOffset [-1..+1] to meters
 export const PELOTON_LANE_OFFSET_TO_METERS = 2.3;
 
-// Corner lean smoothing constants
+// Corner lean, heading yaw, front-wheel steer, and render-framerate wheel spin smoothing constants
+const TWO_PI = Math.PI * 2;
 const LEAN_SMOOTH_RATE = 3.2;
+const YAW_SMOOTH_RATE = 14.0;
+const STEER_SMOOTH_RATE = 10.0;
+const SPEED_SMOOTH_RATE = 10.0;
+const MAX_WHEEL_SPIN_DT_SEC = 0.05;
+const TURN_CURVATURE_LOOKAHEAD_M = 6.5;
 const MAX_CORNER_LEAN_RAD = 0.38;
 
 // Pose state machine hysteresis, telemetry smoothing, & micro-gesture tuning
@@ -175,9 +181,9 @@ const ANKLING_BASE_RAD = 12.0 * DEG_TO_RAD;
 const ANKLING_AMP_RAD = 10.0 * DEG_TO_RAD;
 const ANKLING_PHASE_SHIFT_RAD = 110.0 * DEG_TO_RAD;
 
-// High-speed spoke motion blur crossfade thresholds (~22 -> 36 km/h)
-const WHEEL_BLUR_START_MPS = 22 / 3.6;
-const WHEEL_BLUR_END_MPS = 36 / 3.6;
+// High-speed spoke motion blur crossfade thresholds (~21 -> 33 km/h)
+const WHEEL_BLUR_START_MPS = 21 / 3.6;
+const WHEEL_BLUR_END_MPS = 33 / 3.6;
 
 /**
  * Pure crank-phase dynamic ankling angle in radians (positive = toe-down).
@@ -189,7 +195,7 @@ export function computeDynamicAnklingRad(legPhaseRad: number): number {
 }
 
 /**
- * Smoothstep crossfade [0..1] for wheel spoke motion blur above ~25 km/h.
+ * Smoothstep crossfade [0..1] for wheel spoke motion blur above ~21 km/h.
  */
 export function computeWheelSpokeBlurFactor(speedMps: number): number {
   const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
@@ -234,6 +240,10 @@ const WHEEL_RADIUS_M = 0.35;
 const BIKE_HALF_WHEELBASE_M = 0.55;
 const REAR_HUB_Z = -0.50;
 const FRONT_HUB_Z = 0.50;
+const BIKE_WHEELBASE_M = FRONT_HUB_Z - REAR_HUB_Z;
+const FRONT_STEER_CURVATURE_GAIN = 1.35;
+const FRONT_STEER_LANE_GAIN = 0.65;
+const MAX_FRONT_STEER_RAD = 0.34;
 const HUB_Y = WHEEL_RADIUS_M; // 0.35m
 const BB_Z = -0.06;
 const BB_Y = 0.28;
@@ -270,6 +280,16 @@ const _segBone = new THREE.Vector3();
 const _segFront = new THREE.Vector3();
 const _segRight = new THREE.Vector3();
 const _segBasis = new THREE.Matrix4();
+
+// Module-level zero-GC scratch objects for strict parent-child forkSteerPivot -> wheelSpin composition
+const _forkPivotPos = new THREE.Vector3();
+const _forkPivotQuat = new THREE.Quaternion();
+const _forkPivotMat = new THREE.Matrix4();
+const _wheelSpinQuat = new THREE.Quaternion();
+const _wheelSpinMat = new THREE.Matrix4();
+const _wheelLocalMat = new THREE.Matrix4();
+const _wheelUnitScale = new THREE.Vector3(1, 1, 1);
+const _wheelOrigin = new THREE.Vector3(0, 0, 0);
 
 /**
  * Analytical 3D 2-bone arm IK solver driven by an explicit pole vector in rider-local space.
@@ -386,6 +406,58 @@ export function computeArmSegmentQuaternion(
   _segBasis.makeBasis(_segRight, _segBone, _segFront);
   outQuat.setFromRotationMatrix(_segBasis);
   return len;
+}
+
+/**
+ * Composes a bike-local `forkSteerPivot` matrix at the front axle anchor `(0, hubY, frontHubZ)`,
+ * rotating strictly around the local steering axis (`+Y`) by `-steerAngleRad` (positive steer = right turn)
+ * with zero wheel-spin mixing. Allocation-free per frame.
+ */
+export function composeForkSteerPivotMatrix(
+  hubY: number,
+  frontHubZ: number,
+  steerAngleRad: number,
+  outMat: THREE.Matrix4
+): THREE.Matrix4 {
+  _forkPivotPos.set(0, hubY, frontHubZ);
+  _forkPivotQuat.setFromAxisAngle(UP_Y, -steerAngleRad);
+  return outMat.compose(_forkPivotPos, _forkPivotQuat, _wheelUnitScale);
+}
+
+/**
+ * Composes the world matrix for the front wheel via strict parent-child decoupling:
+ * `world = bikeRoot * forkSteerPivot(steerAngle around +Y) * frontWheel(spinAngle around local +X axle)`.
+ * Guarantees zero off-axis rim wobble at any steer angle or spin phase. Allocation-free per frame.
+ */
+export function composeFrontWheelWorldMatrix(
+  bikeRootMat: THREE.Matrix4,
+  hubY: number,
+  frontHubZ: number,
+  steerAngleRad: number,
+  spinAngleRad: number,
+  outWorldMat: THREE.Matrix4
+): THREE.Matrix4 {
+  composeForkSteerPivotMatrix(hubY, frontHubZ, steerAngleRad, _forkPivotMat);
+  _wheelSpinQuat.setFromAxisAngle(AXIS_X, spinAngleRad);
+  _wheelSpinMat.compose(_wheelOrigin, _wheelSpinQuat, _wheelUnitScale);
+  _wheelLocalMat.multiplyMatrices(_forkPivotMat, _wheelSpinMat);
+  return outWorldMat.multiplyMatrices(bikeRootMat, _wheelLocalMat);
+}
+
+/**
+ * Composes the world matrix for the rear wheel rotating strictly on its local `+X` axle with zero steer yaw.
+ */
+export function composeRearWheelWorldMatrix(
+  bikeRootMat: THREE.Matrix4,
+  hubY: number,
+  rearHubZ: number,
+  spinAngleRad: number,
+  outWorldMat: THREE.Matrix4
+): THREE.Matrix4 {
+  _forkPivotPos.set(0, hubY, rearHubZ);
+  _wheelSpinQuat.setFromAxisAngle(AXIS_X, spinAngleRad);
+  _wheelLocalMat.compose(_forkPivotPos, _wheelSpinQuat, _wheelUnitScale);
+  return outWorldMat.multiplyMatrices(bikeRootMat, _wheelLocalMat);
 }
 
 export type RiderPoseStateId =
@@ -640,6 +712,12 @@ export interface RiderVisualState {
   smoothLaneM: number;
   laneVelMps: number;
   currentLean: number;
+  smoothBaseQuat: THREE.Quaternion;
+  headingInit: boolean;
+  steerInit: boolean;
+  smoothSteerAngleRad: number;
+  smoothSpeedMps: number;
+  wheelSpinAngle: number;
   prevTargetLaneM: number;
   activePoseState: RiderPoseStateId;
   poseHoldTimerS: number;
@@ -786,7 +864,7 @@ function attachPartMaskColorShader(
  * spokes smoothly crossfade into a low-opacity radial blur disc above ~25 km/h while preserving fog.
  */
 function attachWheelSpokeBlurShader(mat: THREE.MeshBasicMaterial): void {
-  mat.customProgramCacheKey = () => 'peloton-wheel-spoke-blur-v1';
+  mat.customProgramCacheKey = () => 'peloton-wheel-spoke-blur-v2';
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -794,13 +872,25 @@ function attachWheelSpokeBlurShader(mat: THREE.MeshBasicMaterial): void {
         `#include <common>
         attribute float aSpokeBlur;
         varying vec2 vWheelLocalYZ;
-        varying float vSpokeBlur;`
+        varying float vSpokeBlur;
+        varying vec3 vWheelNormalView;
+        varying vec3 vWheelViewDir;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vWheelLocalYZ = position.yz;
         vSpokeBlur = aSpokeBlur;`
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vec3 wheelAxleDir = vec3( 1.0, 0.0, 0.0 );
+        #ifdef USE_INSTANCING
+          wheelAxleDir = mat3( instanceMatrix ) * wheelAxleDir;
+        #endif
+        vWheelNormalView = normalize( ( modelViewMatrix * vec4( wheelAxleDir, 0.0 ) ).xyz );
+        vWheelViewDir = normalize( -mvPosition.xyz );`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -808,7 +898,9 @@ function attachWheelSpokeBlurShader(mat: THREE.MeshBasicMaterial): void {
         '#include <common>',
         `#include <common>
         varying vec2 vWheelLocalYZ;
-        varying float vSpokeBlur;`
+        varying float vSpokeBlur;
+        varying vec3 vWheelNormalView;
+        varying vec3 vWheelViewDir;`
       )
       .replace(
         '#include <alphamap_fragment>',
@@ -818,14 +910,20 @@ function attachWheelSpokeBlurShader(mat: THREE.MeshBasicMaterial): void {
         float spokePeriod = 6.28318530718 / 10.0;
         float sectorPhase = mod( spokeAngle + 3.14159265359, spokePeriod ) - 0.5 * spokePeriod;
         float arcDist = abs( sectorPhase ) * max( 0.030, wheelR );
-        float spokeLine = 1.0 - smoothstep( 0.0016, 0.0036, arcDist );
+        float aaWidth = max( 0.0014, fwidth( arcDist ) * 1.15 );
+        float energyPreserve = clamp( 0.0022 / aaWidth, 0.28, 1.0 );
+        float spokeLine = ( 1.0 - smoothstep( 0.0012, 0.0012 + aaWidth * 1.6, arcDist ) ) * energyPreserve;
         float spokeMask = spokeLine * smoothstep( 0.030, 0.040, wheelR ) * ( 1.0 - smoothstep( 0.258, 0.268, wheelR ) );
+        float ndotv = abs( dot( normalize( vWheelNormalView ), normalize( vWheelViewDir ) ) );
+        float obliqueSpokeAtten = smoothstep( 0.14, 0.62, ndotv );
         float radialT = clamp( ( wheelR - 0.030 ) / ( 0.268 - 0.030 ), 0.0, 1.0 );
-        float blurDiscAlpha = ( 0.22 - 0.08 * radialT ) * smoothstep( 0.030, 0.055, wheelR ) * ( 1.0 - smoothstep( 0.238, 0.268, wheelR ) );
+        float innerRimSheen = 0.05 * smoothstep( 0.215, 0.260, wheelR ) * ( 1.0 - smoothstep( 0.262, 0.268, wheelR ) );
+        float blurDiscAlpha = ( ( 0.16 - 0.06 * radialT ) * smoothstep( 0.030, 0.055, wheelR ) * ( 1.0 - smoothstep( 0.240, 0.268, wheelR ) ) + innerRimSheen );
         float blurBlend = clamp( vSpokeBlur, 0.0, 1.0 );
-        float combinedAlpha = mix( spokeMask * 0.92, blurDiscAlpha, blurBlend );
+        float spokeFade = pow( 1.0 - blurBlend, 1.75 ) * mix( 0.22, 1.0, obliqueSpokeAtten );
+        float combinedAlpha = clamp( spokeMask * 0.88 * spokeFade + blurDiscAlpha * smoothstep( 0.08, 0.85, blurBlend ), 0.0, 1.0 );
         if ( combinedAlpha < 0.01 ) discard;
-        diffuseColor.rgb = mix( vec3( 0.68, 0.73, 0.80 ), vec3( 0.54, 0.60, 0.69 ), blurBlend );
+        diffuseColor.rgb = mix( vec3( 0.64, 0.69, 0.76 ), vec3( 0.52, 0.58, 0.67 ), blurBlend );
         diffuseColor.a *= combinedAlpha;`
       );
   };
@@ -917,6 +1015,7 @@ export class PelotonRenderer3D {
   private readonly tmpFwdAxis = new THREE.Vector3();
   private readonly tmpRootPos = new THREE.Vector3();
   private readonly tmpRootQuat = new THREE.Quaternion();
+  private readonly tmpTargetRootQuat = new THREE.Quaternion();
   private readonly tmpYawQuat = new THREE.Quaternion();
   private readonly tmpLeanQuat = new THREE.Quaternion();
   private readonly tmpRockQuat = new THREE.Quaternion();
@@ -1340,7 +1439,11 @@ export class PelotonRenderer3D {
       this.frameCounter++;
     }
 
+    const wheelDt = isPaused ? 0 : Math.min(safeDt, MAX_WHEEL_SPIN_DT_SEC);
     const alphaLean = safeDt > 0 ? 1 - Math.exp(-LEAN_SMOOTH_RATE * safeDt) : 0;
+    const alphaYaw = safeDt > 0 ? 1 - Math.exp(-YAW_SMOOTH_RATE * safeDt) : 0;
+    const alphaSteer = safeDt > 0 ? 1 - Math.exp(-STEER_SMOOTH_RATE * safeDt) : 0;
+    const alphaSpeed = safeDt > 0 ? 1 - Math.exp(-SPEED_SMOOTH_RATE * safeDt) : 0;
     const neutralEndMeters = Math.min(2500, spline.totalDistanceM * 0.05);
     this.activeCourse = course ?? null;
 
@@ -1418,6 +1521,10 @@ export class PelotonRenderer3D {
 
       if (Math.abs(visualDistM - state.smoothDistM) > 8.0) {
         state.currentLean = 0;
+        state.headingInit = false;
+        state.steerInit = false;
+        state.smoothSteerAngleRad = 0;
+        state.wheelSpinAngle = (((visualDistM / WHEEL_RADIUS_M) % TWO_PI) + TWO_PI) % TWO_PI;
       }
       state.smoothDistM = visualDistM;
       state.smoothLaneM = targetLaneM;
@@ -1473,15 +1580,33 @@ export class PelotonRenderer3D {
       this.tmpUpAxis.crossVectors(this.tmpFwdAxis, this.tmpLeftAxis).normalize();
 
       this.tmpBasisMat.makeBasis(this.tmpLeftAxis, this.tmpUpAxis, this.tmpFwdAxis);
-      this.tmpRootQuat.setFromRotationMatrix(this.tmpBasisMat);
+      this.tmpTargetRootQuat.setFromRotationMatrix(this.tmpBasisMat);
 
       // Subtle forward-looking steering yaw from PackPositioning3D so lane changes arc naturally
       const speed = Math.max(0, rider.speed || 0);
+      const rollingSpeedMps = rider.hasFinished ? 0 : speed;
       const steerYaw = placement ? placement.steerYawRad : 0;
       if (Math.abs(steerYaw) > 0.0005) {
         // Positive laneVelMps moves toward road-right (-X), which is negative rotation around +Y
         this.tmpYawQuat.setFromAxisAngle(UP_Y, -steerYaw);
-        this.tmpRootQuat.multiply(this.tmpYawQuat);
+        this.tmpTargetRootQuat.multiply(this.tmpYawQuat);
+      }
+
+      // Exponentially smooth visual heading quaternion and integrate wheel spin at render framerate
+      if (!state.headingInit) {
+        state.smoothBaseQuat.copy(this.tmpTargetRootQuat);
+        state.smoothSpeedMps = rollingSpeedMps;
+        state.headingInit = true;
+      } else if (safeDt > 0) {
+        state.smoothBaseQuat.slerp(this.tmpTargetRootQuat, alphaYaw);
+        state.smoothBaseQuat.normalize();
+        state.smoothSpeedMps += (rollingSpeedMps - state.smoothSpeedMps) * alphaSpeed;
+      }
+      this.tmpRootQuat.copy(state.smoothBaseQuat);
+      if (wheelDt > 0) {
+        state.wheelSpinAngle =
+          (state.wheelSpinAngle + (state.smoothSpeedMps / WHEEL_RADIUS_M) * wheelDt) % TWO_PI;
+        if (state.wheelSpinAngle < 0) state.wheelSpinAngle += TWO_PI;
       }
 
       const profile = sampleRoadProfileAtDistance(
@@ -1587,14 +1712,30 @@ export class PelotonRenderer3D {
         }
       }
 
-      // 4. Heavily damped macro-curvature corner lean (inward around +Z, clamped to ±0.38 rad)
+      // 4. Smoothed lookahead corner lean & decoupled front-wheel steering angle
+      const turnCurvature = spline.sampleSmoothedTurnCurvature(
+        state.smoothDistM,
+        TURN_CURVATURE_LOOKAHEAD_M
+      );
       const targetLean = clamp(
-        f.curvature * speed * speed * 0.036,
+        turnCurvature * speed * speed * 0.036,
         -MAX_CORNER_LEAN_RAD,
         MAX_CORNER_LEAN_RAD
       );
+      const targetSteerAngle = clamp(
+        Math.atan(BIKE_WHEELBASE_M * turnCurvature) * FRONT_STEER_CURVATURE_GAIN +
+          steerYaw * FRONT_STEER_LANE_GAIN,
+        -MAX_FRONT_STEER_RAD,
+        MAX_FRONT_STEER_RAD
+      );
       if (safeDt > 0) {
         state.currentLean += (targetLean - state.currentLean) * alphaLean;
+      }
+      if (!state.steerInit) {
+        state.smoothSteerAngleRad = targetSteerAngle;
+        state.steerInit = true;
+      } else if (safeDt > 0) {
+        state.smoothSteerAngleRad += (targetSteerAngle - state.smoothSteerAngleRad) * alphaSteer;
       }
       if (Math.abs(state.currentLean) > 0.0005) {
         this.tmpLeanQuat.setFromAxisAngle(AXIS_Z, state.currentLean);
@@ -2004,24 +2145,31 @@ export class PelotonRenderer3D {
       this.cranksetMesh.setMatrixAt(i, this.tmpWorldMat);
 
       // 8. Consolidated Front & Rear 700c Spinning Deep-Section Wheels + Motion-Blurred Spokes (2x per rider)
-      const wheelSpin = state.smoothDistM / WHEEL_RADIUS_M;
-      this.tmpQuat.setFromAxisAngle(AXIS_X, wheelSpin);
-      this.tmpScale.set(1, 1, 1);
-
+      // Strict hierarchy: rear wheel spins strictly on local +X axle; front wheel nests under forkSteerPivot (+Y yaw only) -> child spin (+X axle only).
+      const wheelSpin = state.wheelSpinAngle;
       const rearSlot = i * 2;
       const frontSlot = rearSlot + 1;
       const scaledRearHubZ = BB_Z + (REAR_HUB_Z - BB_Z) * frameReachScale;
       const scaledFrontHubZ = BB_Z + (FRONT_HUB_Z - BB_Z) * frameReachScale;
 
-      this.tmpPosA.set(0, HUB_Y, scaledRearHubZ);
-      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
-      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
+      composeRearWheelWorldMatrix(
+        this.tmpBikeRootMat,
+        HUB_Y,
+        scaledRearHubZ,
+        wheelSpin,
+        this.tmpWorldMat
+      );
       this.wheelRimMesh.setMatrixAt(rearSlot, this.tmpWorldMat);
       this.wheelSpokeBlurMesh.setMatrixAt(rearSlot, this.tmpWorldMat);
 
-      this.tmpPosA.set(0, HUB_Y, scaledFrontHubZ);
-      this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
-      this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
+      composeFrontWheelWorldMatrix(
+        this.tmpBikeRootMat,
+        HUB_Y,
+        scaledFrontHubZ,
+        state.smoothSteerAngleRad,
+        wheelSpin,
+        this.tmpWorldMat
+      );
       this.wheelRimMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
       this.wheelSpokeBlurMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
 
@@ -2523,6 +2671,8 @@ export class PelotonRenderer3D {
     if (!state) {
       const h = hashStringFNV1a(riderId);
       const physique = computeRiderPhysiqueScales(rider);
+      const initSpeed = Math.max(0, Number.isFinite(rider.speed) ? rider.speed : 0);
+      const initWheelSpin = (((initialDistM / WHEEL_RADIUS_M) % TWO_PI) + TWO_PI) % TWO_PI;
       state = {
         riderSeed: h,
         buildScale: physique.heightScale,
@@ -2533,6 +2683,12 @@ export class PelotonRenderer3D {
         smoothLaneM: initialLaneM,
         laneVelMps: 0,
         currentLean: 0,
+        smoothBaseQuat: new THREE.Quaternion(),
+        headingInit: false,
+        steerInit: false,
+        smoothSteerAngleRad: 0,
+        smoothSpeedMps: initSpeed,
+        wheelSpinAngle: initWheelSpin,
         prevTargetLaneM: initialLaneM,
         activePoseState: 'steady',
         poseHoldTimerS: 0,
