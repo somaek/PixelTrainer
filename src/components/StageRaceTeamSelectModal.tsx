@@ -676,7 +676,7 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
                           }`}
                           title={
                             sz === defaultTeamSize
-                              ? `${sz} riders/team (Tour default)`
+                              ? `${sz} riders/team (Default)`
                               : `${sz} riders/team`
                           }
                         >

@@ -74,7 +74,7 @@ test('selectDaytimeHourlyIndex strictly skips nighttime hours and targets 13:00â
   assert.equal(parsed.label, 'Partly Cloudy');
 });
 
-test('SkySystem3D manages sky dome, InstancedMesh clouds, weather particles, presets, and disposal', () => {
+test('SkySystem3D manages sky dome, atmospheric shader clouds, weather particles, presets, and disposal', () => {
   const scene = new THREE.Scene();
   const sky = new SkySystem3D();
   sky.attach(scene);
@@ -380,11 +380,15 @@ test('All 3D world materials explicitly enable fog, preserve fog shader chunks, 
   assertFogEnabled(dust.root, 'dust');
   assert.ok(checkedMats.size >= 30, `expected >=30 unique world materials audited, got ${checkedMats.size}`);
 
-  // Sky dome and high-altitude clouds explicitly exempt (fog: false) so sunlit clouds stay crisp white above blue haze
+  // Sky dome explicitly exempt (fog: false); cartoon InstancedMesh clouds removed in favor of atmospheric shader clouds
   const skyDome = sky.root.getObjectByName('sky-dome-3d') as THREE.Mesh;
-  const skyClouds = sky.root.getObjectByName('sky-clouds-3d') as THREE.Mesh;
-  assert.equal((skyDome.material as THREE.ShaderMaterial).fog, false);
-  assert.equal((skyClouds.material as THREE.MeshLambertMaterial).fog, false);
+  const skyDomeMat = skyDome.material as THREE.ShaderMaterial;
+  assert.equal(sky.root.getObjectByName('sky-clouds-3d'), undefined);
+  assert.equal(skyDomeMat.fog, false);
+  assert.ok('uCloudCover' in skyDomeMat.uniforms);
+  assert.ok('uCloudDrift' in skyDomeMat.uniforms);
+  assert.ok('uCloudDeckColor' in skyDomeMat.uniforms);
+  assert.ok('uCloudShadowColor' in skyDomeMat.uniforms);
 
   // Verify road chunking (~1.6km chunks) and zero-GC distance culling
   assert.equal(ROAD_CHUNK_LENGTH_M, 1600);
@@ -489,6 +493,42 @@ test('Sky dome renders strictly inside camera frustum without depth clipping or 
 
   sky.dispose();
 });
+
+test('SkySystem3D renders atmospheric shader clouds only with spotless clear sky and drifting weather decks', () => {
+  const sky = new SkySystem3D();
+  const skyDome = sky.root.getObjectByName('sky-dome-3d') as THREE.Mesh;
+  const skyMat = skyDome.material as THREE.ShaderMaterial;
+  const cam = new THREE.Vector3(0, 200, 0);
+
+  // Zero cartoon InstancedMesh cloud objects anywhere in sky.root
+  let instancedCloudChildren = 0;
+  sky.root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh || obj.name === 'sky-clouds-3d') {
+      instancedCloudChildren++;
+    }
+  });
+  assert.equal(instancedCloudChildren, 0);
+
+  sky.setWeather(createManualWeatherState('clear'), true);
+  sky.update(cam, 1 / 60);
+  assert.ok(skyMat.uniforms.uCloudCover.value <= 0.08);
+
+  const initialDrift = (skyMat.uniforms.uCloudDrift.value as THREE.Vector2).clone();
+  sky.setWeather(createManualWeatherState('partly-cloudy'), true);
+  sky.update(cam, 1 / 20);
+  assert.ok(
+    skyMat.uniforms.uCloudCover.value >= 0.16 && skyMat.uniforms.uCloudCover.value <= 0.56
+  );
+  const laterDrift = skyMat.uniforms.uCloudDrift.value as THREE.Vector2;
+  assert.ok(laterDrift.length() > initialDrift.length());
+
+  sky.setWeather(createManualWeatherState('overcast'), true);
+  sky.update(cam, 1 / 60);
+  assert.ok(skyMat.uniforms.uCloudCover.value >= 0.78);
+
+  sky.dispose();
+});
+
 
 
 

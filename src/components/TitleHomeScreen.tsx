@@ -364,7 +364,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   STAGE RACE
                 </h2>
                 <p className="font-mono text-[13px] text-slate-300 leading-snug">
-                  Build or load a multi-stage tour with GC, Sprint &amp; KOM jerseys, overnight fatigue, and full Tour squads (8 men / 7 women).
+                  Build or load a multi-stage tour with GC, Sprint &amp; KOM jerseys, overnight fatigue, and customizable squads (default 4 riders/team).
                 </p>
               </div>
               <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#FFD700] font-bold">

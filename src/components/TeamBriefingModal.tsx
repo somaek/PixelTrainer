@@ -258,9 +258,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
   const isSeasonMode = Boolean(teamSelection.seasonContext || seasonSaveData);
   const defaultTeamSize = getDefaultTeamSizeForDivision(activeDivision);
-  const selectedSquadSize = isSeasonMode
-    ? defaultTeamSize
-    : getEffectiveSquadSizeForSelection(teamSelection, activeDivision);
+  const selectedSquadSize = getEffectiveSquadSizeForSelection(teamSelection, activeDivision);
   const allTeamSummaries = useMemo(
     () =>
       isWorldChamp
@@ -1380,7 +1378,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                               }`}
                               title={
                                 sz === defaultTeamSize
-                                  ? `${sz} riders/team (Tour default)`
+                                  ? `${sz} riders/team (Default)`
                                   : `${sz} riders/team`
                               }
                             >

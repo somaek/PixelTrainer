@@ -128,11 +128,13 @@ test('SkySystem3D renders vivid crisp blue sunny skies and light blue mountain h
       `${biome} clear cloudCoverage must be <= 0.08, got ${atmo.cloudCoverage.toFixed(3)}`
     );
 
-    const cloudsMesh = sky.root.getObjectByName('sky-clouds-3d') as THREE.InstancedMesh;
-    assert.ok(cloudsMesh, 'sky-clouds-3d mesh must exist');
+    const cloudsMesh = sky.root.getObjectByName('sky-clouds-3d');
+    assert.equal(cloudsMesh, undefined, 'cartoon sky-clouds-3d InstancedMesh must not exist');
+    const skyDome = sky.root.getObjectByName('sky-dome-3d') as THREE.Mesh;
+    const skyMat = skyDome.material as THREE.ShaderMaterial;
     assert.ok(
-      cloudsMesh.count <= 6,
-      `${biome} clear active cloud count must stay sparse (<= 6), got ${cloudsMesh.count}`
+      skyMat.uniforms.uCloudCover.value <= 0.08,
+      `${biome} clear sky shader uCloudCover must stay <= 0.08, got ${skyMat.uniforms.uCloudCover.value}`
     );
 
     if (biome === 'arid') aridValleyMist = atmo.valleyMistDensity;
@@ -144,15 +146,19 @@ test('SkySystem3D renders vivid crisp blue sunny skies and light blue mountain h
     `Arid clear valley mist (${aridValleyMist.toFixed(6)}) must be less than half of alpine (${alpineValleyMist.toFixed(6)})`
   );
 
-  // Overcast & rain still keep dense cloudy ceilings
+  // Overcast & rain still keep dense atmospheric shader cloudy ceilings
+  const skyDome = sky.root.getObjectByName('sky-dome-3d') as THREE.Mesh;
+  const skyMat = skyDome.material as THREE.ShaderMaterial;
   sky.setBiome('northern-classics', true);
   sky.setWeather(createManualWeatherState('overcast'), true);
   sky.update(cam, 1 / 60);
   assert.ok(sky.getAtmosphere().cloudCoverage >= 0.8);
+  assert.ok(skyMat.uniforms.uCloudCover.value >= 0.8);
 
   sky.setWeather(createManualWeatherState('rain'), true);
   sky.update(cam, 1 / 60);
   assert.ok(sky.getAtmosphere().cloudCoverage >= 0.9);
+  assert.ok(skyMat.uniforms.uCloudCover.value >= 0.9);
 
   sky.dispose();
 });

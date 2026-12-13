@@ -272,6 +272,7 @@ import {
   buildSeasonSelectionContext,
   countActiveSeasonSlots,
   getRiderSeasonFatigueState,
+  getSeasonPelotonSize,
   loadSeasonSlots,
   resolveSeasonMidRaceResume,
   saveSeasonToSlot,
@@ -3465,13 +3466,18 @@ export default function App() {
         ];
       if (!currentEvent) return;
 
-      const seasonContext = buildSeasonSelectionContext(
-        activeSeason,
-        currentEvent.eventIndex
+      const configuredSquadSize = getEffectiveSquadSizeForSelection(
+        chosenSquad,
+        activeSeason.division
       );
+      const seasonContext = {
+        ...buildSeasonSelectionContext(activeSeason, currentEvent.eventIndex),
+        ridersPerTeam: configuredSquadSize,
+      };
       const lockedSquadPersisted: StageRaceTeamSelection = {
         ...chosenSquad,
         division: activeSeason.division,
+        ridersPerTeam: configuredSquadSize,
         teamName: activeSeason.userTeamName,
         teamCount: SEASON_TEAM_COUNT,
         opponentMode: currentEvent.opponentMode,
@@ -3484,6 +3490,7 @@ export default function App() {
 
       const updatedSeasonWithSquad: SeasonSaveData = {
         ...activeSeason,
+        ridersPerTeam: configuredSquadSize,
         lastSquadSelection: lockedSquadPersisted,
         updatedAt: Date.now(),
       };
@@ -3501,9 +3508,7 @@ export default function App() {
         setActiveRoute(route);
         setActiveRouteState(route);
         setCompetitorMakeup('team');
-        setPelotonSize(
-          SEASON_TEAM_COUNT * getDefaultTeamSizeForDivision(activeSeason.division)
-        );
+        setPelotonSize(getSeasonPelotonSize(updatedSeasonWithSquad, configuredSquadSize));
         setBriefingContext({
           mode: 'single-team',
           route,

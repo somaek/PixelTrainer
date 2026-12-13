@@ -195,11 +195,6 @@ export function attachAtmosphericHazeToMaterial(
 // Render sky dome well inside [camera.near, camera.far] with depthTest/depthWrite disabled
 // and renderOrder = -1000 so it can never be frustum-clipped and never occludes distant terrain
 const SKY_DOME_RADIUS_M = 1000;
-const CLOUD_POOL_COUNT = 180;
-const CLOUD_WRAP_SPAN_M = 9600;
-const CLOUD_HALF_SPAN_M = CLOUD_WRAP_SPAN_M * 0.5;
-const CLOUD_MIN_ALT_M = 700;
-const CLOUD_MAX_ALT_M = 1320;
 
 const PRECIP_COUNT = 450;
 const PRECIP_BOX_W = 70;
@@ -337,16 +332,10 @@ interface WeatherAtmosphereProfile {
   hazeStartDistM: number;
   sunDiscIntensity: number;
   mieIntensity: number;
-  cloudTint: string;
-  cloudEmissive: string;
-  cloudEmissiveIntensity: number;
   cloudDeckColor: string;
   cloudShadowColor: string;
   minCloudCoverage: number;
   maxCloudCoverage: number;
-  cloudBreadthScale: number;
-  minClouds: number;
-  maxClouds: number;
 }
 
 const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
@@ -380,16 +369,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hazeStartDistM: 920,
     sunDiscIntensity: 1.0,
     mieIntensity: 0.92,
-    cloudTint: '#ffffff',
-    cloudEmissive: '#f1f6fc',
-    cloudEmissiveIntensity: 0.68,
     cloudDeckColor: '#ffffff',
     cloudShadowColor: '#d9e7f5',
     minCloudCoverage: 0.0,
     maxCloudCoverage: 0.08,
-    cloudBreadthScale: 0.78,
-    minClouds: 0,
-    maxClouds: 6,
   },
   'partly-cloudy': {
     zenithOverride: '#1b55ba',
@@ -421,16 +404,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hazeStartDistM: 840,
     sunDiscIntensity: 0.88,
     mieIntensity: 0.84,
-    cloudTint: '#ffffff',
-    cloudEmissive: '#eaf1fa',
-    cloudEmissiveIntensity: 0.64,
     cloudDeckColor: '#f7faff',
     cloudShadowColor: '#cbd8e8',
     minCloudCoverage: 0.16,
     maxCloudCoverage: 0.56,
-    cloudBreadthScale: 0.96,
-    minClouds: 10,
-    maxClouds: 44,
   },
   overcast: {
     zenithOverride: '#8899ae',
@@ -462,16 +439,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hazeStartDistM: 680,
     sunDiscIntensity: 0.06,
     mieIntensity: 0.22,
-    cloudTint: '#e2e8ef',
-    cloudEmissive: '#c4ceda',
-    cloudEmissiveIntensity: 0.60,
     cloudDeckColor: '#dce3eb',
     cloudShadowColor: '#98a6b6',
     minCloudCoverage: 0.78,
     maxCloudCoverage: 0.96,
-    cloudBreadthScale: 1.95,
-    minClouds: 132,
-    maxClouds: 180,
   },
   misty: {
     zenithOverride: '#8fa8be',
@@ -503,16 +474,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hazeStartDistM: 320,
     sunDiscIntensity: 0.20,
     mieIntensity: 0.44,
-    cloudTint: '#e9eff5',
-    cloudEmissive: '#ccd7e2',
-    cloudEmissiveIntensity: 0.62,
     cloudDeckColor: '#e4ecf2',
     cloudShadowColor: '#b0c0cf',
     minCloudCoverage: 0.62,
     maxCloudCoverage: 0.86,
-    cloudBreadthScale: 1.65,
-    minClouds: 92,
-    maxClouds: 146,
   },
   rain: {
     zenithOverride: '#657689',
@@ -544,16 +509,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hazeStartDistM: 420,
     sunDiscIntensity: 0.0,
     mieIntensity: 0.05,
-    cloudTint: '#b4bfcc',
-    cloudEmissive: '#8f9cab',
-    cloudEmissiveIntensity: 0.52,
     cloudDeckColor: '#a6b3c1',
     cloudShadowColor: '#697888',
     minCloudCoverage: 0.90,
     maxCloudCoverage: 1.0,
-    cloudBreadthScale: 2.15,
-    minClouds: 152,
-    maxClouds: 180,
   },
   snow: {
     zenithOverride: '#96a9be',
@@ -585,16 +544,10 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     hazeStartDistM: 360,
     sunDiscIntensity: 0.08,
     mieIntensity: 0.18,
-    cloudTint: '#e8eff6',
-    cloudEmissive: '#ccd6e2',
-    cloudEmissiveIntensity: 0.64,
     cloudDeckColor: '#e5edf4',
     cloudShadowColor: '#abb9c8',
     minCloudCoverage: 0.84,
     maxCloudCoverage: 0.98,
-    cloudBreadthScale: 2.02,
-    minClouds: 142,
-    maxClouds: 180,
   },
 };
 
@@ -640,11 +593,11 @@ float skyNoise(vec2 p) {
 
 float skyFbm(vec2 p) {
   float v = 0.0;
-  float amp = 0.54;
-  for (int i = 0; i < 3; i++) {
+  float amp = 0.50;
+  for (int i = 0; i < 4; i++) {
     v += amp * skyNoise(p);
     p = p * 2.07 + vec2(17.3, 9.1);
-    amp *= 0.48;
+    amp *= 0.50;
   }
   return v;
 }
@@ -674,27 +627,28 @@ void main() {
   float sunDisc = smoothstep(0.9985, 0.99935, sunDot) * 1.35 * uSunDiscIntensity;
   sky += uSunColor * (mieWide + mieTight + sunDisc) * aboveHorizon;
 
-  // Cohesive procedural cloud canopy aligned with uCloudCover (0..0.14 = spotless blue sky, 1 = full overcast/storm deck)
-  if (h > 0.018 && uCloudCover > 0.14) {
-    vec2 domeUv = dir.xz / (h + 0.20) * 1.28 + uCloudDrift;
+  // Cohesive procedural atmospheric clouds aligned with uCloudCover (0..0.12 = spotless blue sky, 1 = full overcast/storm deck)
+  if (h > 0.015 && uCloudCover > 0.12) {
+    vec2 domeUv = dir.xz / (h + 0.18) * 1.24 + uCloudDrift;
     float f1 = skyFbm(domeUv);
-    float f2 = skyNoise(domeUv * 2.4 - uCloudDrift * 0.55);
-    float pattern = f1 * 0.72 + f2 * 0.28;
+    float f2 = skyFbm(domeUv * 2.25 - uCloudDrift * 0.55 + vec2(f1 * 0.45, -f1 * 0.30));
+    float pattern = f1 * 0.68 + f2 * 0.32;
 
-    float coverNorm = smoothstep(0.14, 0.98, uCloudCover);
-    // Keep light scattered clouds cleanly above the horizon band; let dense overcast/storm decks fill low
-    float horizonFade = smoothstep(mix(0.058, 0.018, coverNorm), mix(0.175, 0.095, coverNorm), h);
+    float coverNorm = smoothstep(0.12, 0.98, uCloudCover);
+    // Keep scattered clouds fading gracefully into horizon haze; let dense overcast/storm decks fill low
+    float horizonFade = smoothstep(mix(0.052, 0.015, coverNorm), mix(0.165, 0.090, coverNorm), h);
 
-    // High-altitude wispy sunlit clouds thickening smoothly into a full textured overcast ceiling
-    float threshold = mix(0.68, 0.10, coverNorm);
-    float cloudMask = smoothstep(threshold, threshold + 0.28, pattern);
-    float blanketFloor = smoothstep(0.62, 0.95, uCloudCover) * 0.74;
-    float deckAlpha = clamp(max(cloudMask * mix(0.36, 0.96, coverNorm), blanketFloor), 0.0, 0.96) * horizonFade;
+    // High-altitude wispy atmospheric clouds thickening smoothly into a textured overcast ceiling
+    float threshold = mix(0.66, 0.12, coverNorm);
+    float cloudMask = smoothstep(threshold, threshold + 0.27, pattern);
+    float blanketFloor = smoothstep(0.62, 0.95, uCloudCover) * 0.72;
+    float deckAlpha = clamp(max(cloudMask * mix(0.42, 0.96, coverNorm), blanketFloor), 0.0, 0.96) * horizonFade;
 
-    // Subtle sunlit silver breaks & darker cloud bellies for natural atmospheric depth
-    float bellyShade = smoothstep(0.24, 0.78, pattern);
-    vec3 cloudCol = mix(uCloudDeckColor, uCloudShadowColor, bellyShade * (0.42 + 0.45 * coverNorm));
-    float sunBreak = pow(sunDot, 3.0) * (1.0 - coverNorm * 0.78) * 0.14;
+    // Subtle sunlit silver breaks & soft cool cloud bellies for natural atmospheric depth
+    float bellyShade = smoothstep(0.22, 0.78, pattern);
+    vec3 cloudCol = mix(uCloudDeckColor, uCloudShadowColor, bellyShade * (0.40 + 0.46 * coverNorm));
+    float rim = cloudMask * (1.0 - smoothstep(0.32, 0.88, cloudMask));
+    float sunBreak = pow(sunDot, 3.0) * (1.0 - coverNorm * 0.72) * (0.14 + 0.16 * rim);
     cloudCol += uSunColor * sunBreak;
 
     sky = mix(sky, cloudCol, deckAlpha);
@@ -741,78 +695,6 @@ function wrapSigned(val: number, span: number, halfSpan: number): number {
   return m - halfSpan;
 }
 
-/**
- * Builds a single charming N64/GameCube multi-puff low-poly cloud BufferGeometry
- * (5 flattened icosahedron puffs with a flat cloud base and vertex-shaded sunlit top / cool underside).
- */
-function buildLowPolyCloudGeometry(): THREE.BufferGeometry {
-  const puffs: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [
-    { x: 0.0, y: 0.18, z: 0.0, sx: 1.25, sy: 0.85, sz: 0.95 },
-    { x: -1.05, y: 0.0, z: 0.14, sx: 0.92, sy: 0.62, sz: 0.80 },
-    { x: 1.08, y: 0.04, z: -0.08, sx: 0.96, sy: 0.66, sz: 0.84 },
-    { x: -0.45, y: 0.05, z: -0.62, sx: 0.78, sy: 0.56, sz: 0.72 },
-    { x: 0.52, y: -0.02, z: 0.60, sx: 0.82, sy: 0.52, sz: 0.74 },
-  ];
-
-  const basePuff = new THREE.IcosahedronGeometry(1, 1);
-  const baseNonIndexed = basePuff.index ? basePuff.toNonIndexed() : basePuff;
-  const basePos = baseNonIndexed.getAttribute('position');
-  const vertsPerPuff = basePos.count;
-  const totalVerts = vertsPerPuff * puffs.length;
-
-  const positions = new Float32Array(totalVerts * 3);
-  const colors = new Float32Array(totalVerts * 3);
-
-  const topCol = new THREE.Color('#ffffff');
-  const midCol = new THREE.Color('#f4f8fd');
-  const botCol = new THREE.Color('#cfdcec');
-  const tmpCol = new THREE.Color();
-
-  let cursor = 0;
-  for (let p = 0; p < puffs.length; p++) {
-    const puff = puffs[p];
-    for (let i = 0; i < vertsPerPuff; i++) {
-      const lx = basePos.getX(i) * puff.sx + puff.x;
-      let ly = basePos.getY(i) * puff.sy + puff.y;
-      const lz = basePos.getZ(i) * puff.sz + puff.z;
-
-      // Gently flatten cloud base so clouds sit on an authentic flat atmospheric condensation level
-      if (ly < -0.18) {
-        ly = -0.18 + (ly + 0.18) * 0.25;
-      }
-
-      const o = cursor * 3;
-      positions[o] = lx;
-      positions[o + 1] = ly;
-      positions[o + 2] = lz;
-
-      // Vertical sunlit-top to cool-periwinkle-base vertex shading
-      const hNorm = clamp((ly + 0.32) / 1.32, 0, 1);
-      if (hNorm < 0.45) {
-        tmpCol.copy(botCol).lerp(midCol, hNorm / 0.45);
-      } else {
-        tmpCol.copy(midCol).lerp(topCol, (hNorm - 0.45) / 0.55);
-      }
-      colors[o] = tmpCol.r;
-      colors[o + 1] = tmpCol.g;
-      colors[o + 2] = tmpCol.b;
-      cursor++;
-    }
-  }
-
-  basePuff.dispose();
-  if (baseNonIndexed !== basePuff) {
-    baseNonIndexed.dispose();
-  }
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geom.computeVertexNormals();
-  geom.computeBoundingSphere();
-  return geom;
-}
-
 function createSnowflakeTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const size = 16;
@@ -854,12 +736,8 @@ interface InternalAtmosphereState {
   hazeMidColor: THREE.Color;
   hazeHorizonColor: THREE.Color;
   valleyMistColor: THREE.Color;
-  cloudTint: THREE.Color;
-  cloudEmissive: THREE.Color;
   cloudDeckColor: THREE.Color;
   cloudShadowColor: THREE.Color;
-  cloudEmissiveIntensity: number;
-  cloudBreadthScale: number;
   cloudCoverage: number;
   sunIntensity: number;
   hemiIntensity: number;
@@ -891,12 +769,8 @@ function createInternalAtmosphere(): InternalAtmosphereState {
     hazeMidColor: new THREE.Color('#7fa9d4'),
     hazeHorizonColor: new THREE.Color('#c0e1f5'),
     valleyMistColor: new THREE.Color('#d2e7f6'),
-    cloudTint: new THREE.Color('#ffffff'),
-    cloudEmissive: new THREE.Color('#eaf1fa'),
     cloudDeckColor: new THREE.Color('#f7faff'),
     cloudShadowColor: new THREE.Color('#cbd8e8'),
-    cloudEmissiveIntensity: 0.62,
-    cloudBreadthScale: 1.12,
     cloudCoverage: 0.36,
     sunIntensity: 2.34,
     hemiIntensity: 1.66,
@@ -931,12 +805,8 @@ function copyInternalAtmosphere(
   dst.hazeMidColor.copy(src.hazeMidColor);
   dst.hazeHorizonColor.copy(src.hazeHorizonColor);
   dst.valleyMistColor.copy(src.valleyMistColor);
-  dst.cloudTint.copy(src.cloudTint);
-  dst.cloudEmissive.copy(src.cloudEmissive);
   dst.cloudDeckColor.copy(src.cloudDeckColor);
   dst.cloudShadowColor.copy(src.cloudShadowColor);
-  dst.cloudEmissiveIntensity = src.cloudEmissiveIntensity;
-  dst.cloudBreadthScale = src.cloudBreadthScale;
   dst.cloudCoverage = src.cloudCoverage;
   dst.sunIntensity = src.sunIntensity;
   dst.hemiIntensity = src.hemiIntensity;
@@ -956,7 +826,7 @@ function copyInternalAtmosphere(
 }
 
 /**
- * Vibrant N64 / GameCube 3D sky dome, drifting low-poly InstancedMesh clouds,
+ * Procedural N64 / GameCube 3D atmospheric sky dome with procedural FBM shader clouds,
  * dynamic daytime weather atmosphere, and lightweight camera-centered rain/snow particles.
  */
 export class SkySystem3D {
@@ -965,20 +835,6 @@ export class SkySystem3D {
   private readonly skyGeom: THREE.SphereGeometry;
   private readonly skyMat: THREE.ShaderMaterial;
   private readonly skyMesh: THREE.Mesh;
-
-  private readonly cloudGeom: THREE.BufferGeometry;
-  private readonly cloudMat: THREE.MeshLambertMaterial;
-  private readonly cloudMesh: THREE.InstancedMesh;
-
-  // Fixed cloud pool typed arrays (zero per-frame allocations)
-  private readonly cloudBaseX = new Float32Array(CLOUD_POOL_COUNT);
-  private readonly cloudBaseZ = new Float32Array(CLOUD_POOL_COUNT);
-  private readonly cloudAltOffset = new Float32Array(CLOUD_POOL_COUNT);
-  private readonly cloudScaleX = new Float32Array(CLOUD_POOL_COUNT);
-  private readonly cloudScaleY = new Float32Array(CLOUD_POOL_COUNT);
-  private readonly cloudScaleZ = new Float32Array(CLOUD_POOL_COUNT);
-  private readonly cloudRotY = new Float32Array(CLOUD_POOL_COUNT);
-  private readonly cloudSpeedMul = new Float32Array(CLOUD_POOL_COUNT);
 
   // Camera-centered lightweight rain/snow volumes
   private readonly rainGeom: THREE.BufferGeometry;
@@ -1031,20 +887,12 @@ export class SkySystem3D {
     hazeStartDistM: 820,
   };
 
-  private targetCloudCount = 56;
-  private currentCloudCount = 56;
   private driftElapsedSec = 0;
-  private cloudBaselineY = 0;
   private hasInitCamera = false;
   private disposed = false;
 
   // Scratch objects (zero per-frame heap allocations)
   private readonly prevCamPos = new THREE.Vector3();
-  private readonly tmpPos = new THREE.Vector3();
-  private readonly tmpScale = new THREE.Vector3();
-  private readonly tmpQuat = new THREE.Quaternion();
-  private readonly tmpEuler = new THREE.Euler();
-  private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpColorA = new THREE.Color();
   private readonly tmpColorB = new THREE.Color();
 
@@ -1053,7 +901,7 @@ export class SkySystem3D {
     this.root = new THREE.Group();
     this.root.name = 'sky-system-3d-root';
 
-    // 1. Procedural Sky Dome Shader
+    // 1. Procedural Atmospheric Sky Dome & Shader Clouds
     this.skyGeom = new THREE.SphereGeometry(SKY_DOME_RADIUS_M, 24, 16);
     this.skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERTEX_SHADER,
@@ -1084,24 +932,7 @@ export class SkySystem3D {
     this.skyMesh.renderOrder = -1000;
     this.root.add(this.skyMesh);
 
-    // 2. Drifting Low-Poly 3D Clouds (InstancedMesh pool of 140)
-    this.cloudGeom = buildLowPolyCloudGeometry();
-    this.cloudMat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      emissive: new THREE.Color('#dde7f5'),
-      emissiveIntensity: 0.38,
-      flatShading: false,
-      fog: false,
-    });
-    this.cloudMesh = new THREE.InstancedMesh(this.cloudGeom, this.cloudMat, CLOUD_POOL_COUNT);
-    this.cloudMesh.name = 'sky-clouds-3d';
-    this.cloudMesh.frustumCulled = false;
-    this.cloudMesh.count = this.currentCloudCount;
-    this.initCloudPool();
-    this.root.add(this.cloudMesh);
-
-    // 3. Lightweight Weather Particles (Rain LineSegments & Snow Points)
+    // 2. Lightweight Weather Particles (Rain LineSegments & Snow Points)
     this.initPrecipPool();
 
     this.rainPositions = new Float32Array(PRECIP_COUNT * 2 * 3);
@@ -1180,11 +1011,6 @@ export class SkySystem3D {
 
     this.skyMat.uniforms.uBandingSteps.value = isN64 ? 28.0 : 0.0;
 
-    if (this.cloudMat.flatShading !== isN64) {
-      this.cloudMat.flatShading = isN64;
-      this.cloudMat.needsUpdate = true;
-    }
-
     // Crisp retro square pixels in N64 snow vs soft radial flakes in GameCube
     const desiredSnowMap = isN64 ? null : this.snowTex;
     if (this.snowMat.map !== desiredSnowMap) {
@@ -1244,15 +1070,12 @@ export class SkySystem3D {
     // 1. Center sky dome strictly on cameraPos
     this.skyMesh.position.copy(cameraPos);
 
-    // 2. Smoothly track cloud baseline altitude without bobbing on local hills
-    const jumped = !this.hasInitCamera || Math.abs(cameraPos.y - this.cloudBaselineY) > 160;
+    // 2. Detect large camera teleports so precipitation wraps cleanly without streaks
+    const jumped =
+      !this.hasInitCamera || this.prevCamPos.distanceToSquared(cameraPos) > 160 * 160;
     if (jumped) {
-      this.cloudBaselineY = cameraPos.y;
       this.prevCamPos.copy(cameraPos);
       this.hasInitCamera = true;
-    } else {
-      const altAlpha = 1 - Math.exp(-0.25 * safeDt);
-      this.cloudBaselineY += (cameraPos.y - this.cloudBaselineY) * altAlpha;
     }
 
     // 3. Smoothly transition atmosphere colors, lighting, and fog toward target weather/biome
@@ -1260,42 +1083,13 @@ export class SkySystem3D {
     this.blendCurrentTowardTarget(blendAlpha);
     this.syncUniformsAndResolved();
 
-    // 4. Drift & modulo-wrap low-poly 3D cloud deck around cameraPos
+    // 4. Advance atmospheric shader cloud drift
     const windSpeedMps = clamp(this.weather.windSpeedKmh, 2, 70) * 0.48;
     this.driftElapsedSec += safeDt * Math.max(2.0, windSpeedMps);
     (this.skyMat.uniforms.uCloudDrift.value as THREE.Vector2).set(
       this.driftElapsedSec * WIND_DIR_X * 0.00028,
       this.driftElapsedSec * WIND_DIR_Z * 0.00028
     );
-
-    const activeCount = Math.round(this.currentCloudCount);
-    this.cloudMesh.count = activeCount;
-    const breadth = this.currentAtmo.cloudBreadthScale;
-
-    for (let i = 0; i < activeCount; i++) {
-      const travel = this.driftElapsedSec * this.cloudSpeedMul[i];
-      const worldX = this.cloudBaseX[i] + travel * WIND_DIR_X;
-      const worldZ = this.cloudBaseZ[i] + travel * WIND_DIR_Z;
-
-      const relX = wrapSigned(worldX - cameraPos.x, CLOUD_WRAP_SPAN_M, CLOUD_HALF_SPAN_M);
-      const relZ = wrapSigned(worldZ - cameraPos.z, CLOUD_WRAP_SPAN_M, CLOUD_HALF_SPAN_M);
-
-      this.tmpPos.set(
-        cameraPos.x + relX,
-        this.cloudBaselineY + this.cloudAltOffset[i],
-        cameraPos.z + relZ
-      );
-      this.tmpEuler.set(0, this.cloudRotY[i], 0);
-      this.tmpQuat.setFromEuler(this.tmpEuler);
-      this.tmpScale.set(
-        this.cloudScaleX[i] * breadth,
-        this.cloudScaleY[i],
-        this.cloudScaleZ[i] * breadth
-      );
-      this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      this.cloudMesh.setMatrixAt(i, this.tmpMat4);
-    }
-    this.cloudMesh.instanceMatrix.needsUpdate = true;
 
     // 5. Update camera-centered rain/snow precipitation volume only when active
     const preset = this.weather.preset;
@@ -1390,9 +1184,6 @@ export class SkySystem3D {
 
     this.skyGeom.dispose();
     this.skyMat.dispose();
-    this.cloudGeom.dispose();
-    this.cloudMat.dispose();
-    this.cloudMesh.dispose();
 
     this.rainGeom.dispose();
     this.rainMat.dispose();
@@ -1400,34 +1191,6 @@ export class SkySystem3D {
     this.snowMat.dispose();
     if (this.snowTex) {
       this.snowTex.dispose();
-    }
-  }
-
-  private initCloudPool(): void {
-    const seed = 0x51a7c3d1;
-    // Stratified jittered grid so clouds spread evenly across the sky without clumping
-    const gridSide = Math.ceil(Math.sqrt(CLOUD_POOL_COUNT));
-    const cellSpan = CLOUD_WRAP_SPAN_M / gridSide;
-
-    for (let i = 0; i < CLOUD_POOL_COUNT; i++) {
-      // Shuffle index deterministically so lower instance counts (e.g. 16 on 'clear') still span the whole sky evenly
-      const slot = (i * 47 + 13) % CLOUD_POOL_COUNT;
-      const gx = slot % gridSide;
-      const gz = Math.floor(slot / gridSide);
-      const jx = seededUnit(seed, i * 11 + 1);
-      const jz = seededUnit(seed, i * 11 + 2);
-
-      this.cloudBaseX[i] = -CLOUD_HALF_SPAN_M + (gx + jx) * cellSpan;
-      this.cloudBaseZ[i] = -CLOUD_HALF_SPAN_M + (gz + jz) * cellSpan;
-      this.cloudAltOffset[i] =
-        CLOUD_MIN_ALT_M + seededUnit(seed, i * 11 + 3) * (CLOUD_MAX_ALT_M - CLOUD_MIN_ALT_M);
-
-      const baseScale = 68 + seededUnit(seed, i * 11 + 4) * 94;
-      this.cloudScaleX[i] = baseScale * (0.92 + seededUnit(seed, i * 11 + 5) * 0.50);
-      this.cloudScaleY[i] = baseScale * (0.34 + seededUnit(seed, i * 11 + 6) * 0.22);
-      this.cloudScaleZ[i] = baseScale * (0.76 + seededUnit(seed, i * 11 + 7) * 0.42);
-      this.cloudRotY[i] = seededUnit(seed, i * 11 + 8) * Math.PI * 2;
-      this.cloudSpeedMul[i] = 0.72 + seededUnit(seed, i * 11 + 9) * 0.56;
     }
   }
 
@@ -1512,22 +1275,15 @@ export class SkySystem3D {
       .copy(this.targetAtmo.horizonColor)
       .lerp(this.targetAtmo.sunColor, 0.22 * (1 - cloudCoverage));
 
-    this.targetAtmo.cloudTint.set(profile.cloudTint);
-    this.targetAtmo.cloudEmissive.set(profile.cloudEmissive);
     this.targetAtmo.cloudDeckColor.set(profile.cloudDeckColor);
     this.targetAtmo.cloudShadowColor.set(profile.cloudShadowColor);
     if (overcastBlend > 0.001) {
-      this.tmpColorB.set(overcastProfile.cloudTint);
-      this.targetAtmo.cloudTint.lerp(this.tmpColorB, overcastBlend);
       this.tmpColorB.set(overcastProfile.cloudDeckColor);
       this.targetAtmo.cloudDeckColor.lerp(this.tmpColorB, overcastBlend);
       this.tmpColorB.set(overcastProfile.cloudShadowColor);
       this.targetAtmo.cloudShadowColor.lerp(this.tmpColorB, overcastBlend);
     }
-    this.targetAtmo.cloudEmissiveIntensity = profile.cloudEmissiveIntensity;
     this.targetAtmo.cloudCoverage = cloudCoverage;
-    this.targetAtmo.cloudBreadthScale =
-      profile.cloudBreadthScale * (0.90 + 0.24 * coverT + overcastBlend * 0.35);
 
     const baseSun = isN64 ? profile.sunIntensityN64 : profile.sunIntensityGC;
     const baseHemi = isN64 ? profile.hemiIntensityN64 : profile.hemiIntensityGC;
@@ -1597,16 +1353,10 @@ export class SkySystem3D {
     this.targetAtmo.valleyMistColor
       .copy(this.targetAtmo.horizonColor)
       .lerp(this.tmpColorA, 0.30 * (0.45 + 0.55 * profile.biomeRetention));
-
-    const scaledCount = Math.round(
-      profile.minClouds + (profile.maxClouds - profile.minClouds) * coverT
-    );
-    this.targetCloudCount = clamp(scaledCount, 0, CLOUD_POOL_COUNT);
   }
 
   private snapToTargetAtmosphere(): void {
     copyInternalAtmosphere(this.currentAtmo, this.targetAtmo);
-    this.currentCloudCount = this.targetCloudCount;
     this.syncUniformsAndResolved();
   }
 
@@ -1625,13 +1375,9 @@ export class SkySystem3D {
     cur.hazeMidColor.lerp(tgt.hazeMidColor, alpha);
     cur.hazeHorizonColor.lerp(tgt.hazeHorizonColor, alpha);
     cur.valleyMistColor.lerp(tgt.valleyMistColor, alpha);
-    cur.cloudTint.lerp(tgt.cloudTint, alpha);
-    cur.cloudEmissive.lerp(tgt.cloudEmissive, alpha);
     cur.cloudDeckColor.lerp(tgt.cloudDeckColor, alpha);
     cur.cloudShadowColor.lerp(tgt.cloudShadowColor, alpha);
 
-    cur.cloudEmissiveIntensity += (tgt.cloudEmissiveIntensity - cur.cloudEmissiveIntensity) * alpha;
-    cur.cloudBreadthScale += (tgt.cloudBreadthScale - cur.cloudBreadthScale) * alpha;
     cur.cloudCoverage += (tgt.cloudCoverage - cur.cloudCoverage) * alpha;
     cur.sunIntensity += (tgt.sunIntensity - cur.sunIntensity) * alpha;
     cur.hemiIntensity += (tgt.hemiIntensity - cur.hemiIntensity) * alpha;
@@ -1648,7 +1394,6 @@ export class SkySystem3D {
     cur.hazeStartDistM += (tgt.hazeStartDistM - cur.hazeStartDistM) * alpha;
     cur.sunDiscIntensity += (tgt.sunDiscIntensity - cur.sunDiscIntensity) * alpha;
     cur.mieIntensity += (tgt.mieIntensity - cur.mieIntensity) * alpha;
-    this.currentCloudCount += (this.targetCloudCount - this.currentCloudCount) * alpha;
   }
 
   private syncUniformsAndResolved(): void {
@@ -1665,10 +1410,6 @@ export class SkySystem3D {
     u.uCloudCover.value = cur.cloudCoverage;
     (u.uCloudDeckColor.value as THREE.Color).copy(cur.cloudDeckColor);
     (u.uCloudShadowColor.value as THREE.Color).copy(cur.cloudShadowColor);
-
-    this.cloudMat.color.copy(cur.cloudTint);
-    this.cloudMat.emissive.copy(cur.cloudEmissive);
-    this.cloudMat.emissiveIntensity = cur.cloudEmissiveIntensity;
 
     this.resolvedAtmo.horizonColor.copy(cur.horizonColor);
     this.resolvedAtmo.fogNear = cur.fogNear;

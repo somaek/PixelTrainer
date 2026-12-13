@@ -45,19 +45,19 @@ function createMemoryStorage(): StorageLike {
   };
 }
 
-test('getWorldTourTeamSummaries & buildDefaultStageRaceTeamSelection build valid 8-rider Men squads', () => {
+test('getWorldTourTeamSummaries & buildDefaultStageRaceTeamSelection build valid 4-rider default Men squads', () => {
   const summaries = getWorldTourTeamSummaries();
   assert.ok(summaries.length >= 18);
   for (const s of summaries) {
-    assert.ok(s.riderCount >= 8);
-    assert.equal(s.squadSize, 8);
+    assert.ok(s.riderCount >= 4);
+    assert.equal(s.squadSize, 4);
     assert.ok(s.teamRating > 25);
     assert.equal(s.top5AvgRating, s.teamRating);
   }
 
   const def = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
-  assert.equal(def.riderIds.length, 8);
-  assert.equal(new Set(def.riderIds).size, 8);
+  assert.equal(def.riderIds.length, 4);
+  assert.equal(new Set(def.riderIds).size, 4);
   assert.equal(def.opponentMode, 'rival-match');
   assert.ok(def.leaderTarget);
   assert.ok(def.secondaryLeaderTarget);
@@ -72,17 +72,17 @@ test('createCustomTeamPeloton configures hierarchy, targets, unique IDs, and opp
 
   const selection: StageRaceTeamSelection = {
     teamName: chosenTeam,
-    riderIds: teamRiders.slice(0, 8).map((item) => item.pro.id),
+    riderIds: teamRiders.slice(0, 4).map((item) => item.pro.id),
     leaderTarget: 'gc',
     secondaryLeaderTarget: 'kom',
     opponentMode: 'rival-match',
   };
 
   const pelotonMatch = createCustomTeamPeloton(selection);
-  assert.equal(pelotonMatch.length, 48);
+  assert.equal(pelotonMatch.length, 24);
 
   const userSquad = pelotonMatch.filter((r) => r.isUserTeam);
-  assert.equal(userSquad.length, 8);
+  assert.equal(userSquad.length, 4);
   assert.equal(userSquad.filter((r) => r.isPlayer).length, 1);
 
   const slot0 = pelotonMatch.find((r) => r.id === selection.riderIds[0])!;
@@ -97,12 +97,12 @@ test('createCustomTeamPeloton configures hierarchy, targets, unique IDs, and opp
   assert.equal(slot1.teamTarget, 'kom');
   assert.equal(slot2.teamRole, 'domestique');
 
-  // Verify Grand Tour Top 8 mode selects highest-rated opponent squads' top 8 riders
+  // Verify Grand Tour mode selects highest-rated opponent squads' top 4 riders (6 teams * 4 = 24)
   const pelotonGt = createCustomTeamPeloton({
     ...selection,
     opponentMode: 'grand-tour-top5',
   });
-  assert.equal(pelotonGt.length, 48);
+  assert.equal(pelotonGt.length, 24);
   const oppTeamsGt = new Set(pelotonGt.filter((r) => !r.isUserTeam).map((r) => r.team));
   assert.equal(oppTeamsGt.size, 5);
 
@@ -295,7 +295,7 @@ test('Mid-stage Save & Resume preserves switched focusedRiderId and custom teamS
 });
 
 test('1-3 Leader promotion/demotion, Rival Match mirroring, and Grand Tour roster-fit opponent assignment work cleanly', () => {
-  const base = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const base = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 8);
   assert.equal(base.leaderCount, 2);
 
   // Promote slot 3 domestique -> L3 => 3 leaders + 2 domestiques

@@ -121,9 +121,9 @@ test('Women roster CSV parity: all 332 CSV riders exist in WOMENS_PRO_ROSTER wit
   }
 });
 
-test('Team Rating (Top-8 Avg Mens / Top-7 Avg Womens) computes accurately and sorts teams descending', () => {
+test('Team Rating (Top-4 Default Avg for Mens & Womens, plus explicit squad sizes) computes accurately and sorts teams descending', () => {
   for (const division of ['mens', 'womens'] as const) {
-    const squadSize = division === 'womens' ? 7 : 8;
+    const squadSize = 4;
     const roster = getRosterForDivision(division);
     const summaries = getWorldTourTeamSummaries(undefined, division);
     assert.ok(summaries.length >= 18, `Expected at least 18 teams for ${division}`);
@@ -154,9 +154,11 @@ test('Team Rating (Top-8 Avg Mens / Top-7 Avg Womens) computes accurately and so
     }
   }
 
-  // Verify Women's ranked #1 team has strong top-7 average rating
-  const womensSummaries = getWorldTourTeamSummaries(undefined, 'womens');
-  assert.ok(womensSummaries[0].teamRating > 60);
+  // Explicit 7-rider Women's summary calculation still computes Top-7 averages accurately
+  const womens7Summaries = getWorldTourTeamSummaries(7, 'womens');
+  assert.ok(womens7Summaries.length >= 18);
+  assert.equal(womens7Summaries[0].squadSize, 7);
+  assert.ok(womens7Summaries[0].teamRating > 60);
 });
 
 test('Womens team color palettes cover all 28 CSV teams without clashing on the road', () => {
@@ -209,7 +211,7 @@ test('Womens peloton creation and search operate strictly inside WOMENS_PRO_ROST
       makeup,
       division: 'womens',
     });
-    assert.ok(peloton.length >= 25);
+    assert.ok(peloton.length >= (makeup === 'team' ? 24 : 25));
     assert.ok(
       peloton.every((r) => (r.isPlayer ? r.id === 'player' : r.id.startsWith('wpro-'))),
       `Non-women AI rider in ${makeup} peloton`
@@ -224,15 +226,15 @@ test('Womens peloton creation and search operate strictly inside WOMENS_PRO_ROST
 
   const sel = buildDefaultStageRaceTeamSelection(defaultWomensId, 'womens');
   assert.equal(sel.division, 'womens');
-  assert.equal(sel.riderIds.length, 7);
+  assert.equal(sel.riderIds.length, 4);
   const customPeloton = createCustomTeamPeloton(sel, 'womens');
-  assert.equal(customPeloton.length, 42);
+  assert.equal(customPeloton.length, 24);
   const distinctTeams = new Set(customPeloton.map((r) => r.team));
   assert.equal(distinctTeams.size, 6);
   assert.equal(customPeloton.filter((r) => r.isPlayer).length, 1);
   assert.ok(
     customPeloton.every((r) => r.id.startsWith('wpro-')),
-    'Custom team peloton preserves wpro- IDs for all 42 riders'
+    'Custom team peloton preserves wpro- IDs for all 24 riders'
   );
   assert.ok(
     customPeloton.every((r) => womensRosterKeys.has(`${r.name}::${r.team}`)),

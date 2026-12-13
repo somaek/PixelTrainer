@@ -1498,5 +1498,60 @@ test('findPreferredTeammateWheelAhead favors close lead-out teammates without ab
   assert.equal(preferred3, null, 'Must not leave close real draft for a teammate >2.4m further ahead');
 });
 
+test('Wind-exposed drafter riding side-by-side with a pulling teammate eases power to drop into draft', () => {
+  try {
+    setActiveRoute(FLAT_TEST_ROUTE);
+    const puller = makeTeamRider({
+      id: 'puller-nose',
+      bib: 1,
+      team: 'Team Blue',
+      distance: 5001.2,
+      speed: 12.4,
+      power: 375,
+      criticalPower: 370,
+      targetRole: 'pull',
+      pacelinePhase: 'pulling',
+      laneOffset: -0.25,
+    });
+    const exposedDrafter = makeTeamRider({
+      id: 'exposed-side-drafter',
+      bib: 2,
+      team: 'Team Blue',
+      distance: 5000.0, // gap = 1.2m (< BIKE_LENGTH + 0.10 = 1.8m), side by side!
+      speed: 12.4,
+      power: 290,
+      criticalPower: 360,
+      draftBenefit: 0.0, // sitting beside in full wind
+      lane3dM: 1.0,
+      dist3dM: 5000.0,
+      targetRole: 'draft',
+      pacelinePhase: 'following',
+      laneOffset: 0.85,
+    });
+    const trailingTail = makeTeamRider({
+      id: 'tail-drafter',
+      bib: 3,
+      team: 'Team Blue',
+      distance: 4997.5,
+      speed: 12.4,
+      power: 240,
+      criticalPower: 350,
+      draftBenefit: 0.34,
+      targetRole: 'draft',
+      pacelinePhase: 'following',
+    });
+
+    const allRiders = [puller, exposedDrafter, trailingTail];
+    const groups = partitionPelotonGroups(allRiders);
+    const evalOut = calculateTacticalWattage(exposedDrafter, 'draft', allRiders, groups);
+    assert.ok(
+      evalOut.calculatedWatts < exposedDrafter.criticalPower * 0.65,
+      `Expected side-by-side exposed drafter to ease power below 65% CP to drop into draft, got ${evalOut.calculatedWatts}W`
+    );
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
 
 

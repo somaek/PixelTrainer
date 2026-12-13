@@ -52,6 +52,7 @@ export {
 };
 import {
   calculateDraftFollowWattage,
+  calculateRequiredPowerForSpeed,
   calculateSprintPower,
   computeDynamicSprintLaunchDistance,
   computeFinishLineWPrimeBudgetPower,
@@ -3704,11 +3705,32 @@ function computeAiDecision(
       const signedGap = rider.distance - targetLeader.distance;
       const groupAvgSpeed = myGroup.avgSpeed || targetLeader.speed || rider.speed;
       const isAtPackNose = rider.distance >= myGroup.leadDistance - 3.0;
-      rider.pacelineLaneTarget = pickClearLaneOffset(
-        rider,
-        [-0.25, 0.25, -0.42],
-        myGroupRiders
-      );
+      const targetLeaderPulling =
+        targetLeader.targetRole === 'pull' ||
+        (targetLeader.pacelinePhase === 'pulling' &&
+          (!targetLeader.isPlayer || targetLeader.power >= targetLeader.criticalPower * 0.85));
+      const abreastAtNoseIn3D =
+        typeof rider.lane3dM === 'number' &&
+        Math.abs(signedGap) <= 1.8 &&
+        rider.distance >= myGroup.leadDistance - 2.2 &&
+        (rider.draftBenefit ?? 0) < 0.12;
+      const shouldTuckBehindLeader =
+        (targetLeaderPulling && signedGap <= 2.2) || abreastAtNoseIn3D;
+
+      if (shouldTuckBehindLeader) {
+        const leaderLane = targetLeader.pacelineLaneTarget ?? targetLeader.laneOffset ?? 0.0;
+        rider.pacelineLaneTarget = pickClearLaneOffset(
+          rider,
+          [leaderLane, 0.0, -0.25, 0.25],
+          myGroupRiders
+        );
+      } else {
+        rider.pacelineLaneTarget = pickClearLaneOffset(
+          rider,
+          [-0.25, 0.25, -0.42],
+          myGroupRiders
+        );
+      }
 
       const leaderSurging =
         targetLeader.targetRole === 'attack' ||
@@ -3741,6 +3763,27 @@ function computeAiDecision(
           draftEval.calculatedWatts,
           packMatchEval.targetWatts,
           Math.round(rider.criticalPower * 0.90)
+        );
+      } else if (shouldTuckBehindLeader && signedGap > -1.8) {
+        const refPace = Math.min(targetLeader.speed || groupAvgSpeed, groupAvgSpeed);
+        const targetEaseSpeed = Math.max(4.0, refPace - 0.55);
+        const slotWatts = calculateRequiredPowerForSpeed({
+          currentSpeedMps: rider.speed || targetEaseSpeed,
+          targetSpeedMps: targetEaseSpeed,
+          totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+          gradient: rider.currentGradient || 0,
+          cdaBase: rider.cdaBase || 0.31,
+          draftReduction: rider.draftBenefit || 0,
+          posture: 'hoods',
+          accelTimeConstantSec: 2.5,
+          maxAccelMps2: 0.45,
+        });
+        const floorWatts =
+          (rider.currentGradient || 0) < -0.015 ? 0 : Math.round(rider.criticalPower * 0.48);
+        escortWatts = Math.min(
+          draftEval.calculatedWatts,
+          Math.round(rider.criticalPower * 0.62),
+          Math.max(floorWatts, slotWatts)
         );
       } else if (signedGap > 1.5) {
         // Slightly ahead of protected leader inside same group: ease gently inside corridor

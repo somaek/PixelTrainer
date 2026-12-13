@@ -4,6 +4,7 @@
  */
 
 import {
+  clampCustomTeamSize,
   CourseRoute,
   DifficultyLevel,
   getDefaultTeamSizeForDivision,
@@ -64,10 +65,41 @@ import type { SavedSingleRideData } from './savedEvents.ts';
 export const SEASON_SLOT_COUNT = 3;
 export const SEASON_SLOTS_STORAGE_KEY = 'velopixel_season_slots_v1';
 export const SEASON_TEAM_COUNT = 18;
-export const SEASON_PELOTON_SIZE = SEASON_TEAM_COUNT * MENS_DEFAULT_TEAM_SIZE; // 144 riders (Men's 18 x 8)
+export const SEASON_PELOTON_SIZE = SEASON_TEAM_COUNT * MENS_DEFAULT_TEAM_SIZE; // 72 riders (18 x 4 default)
 
-export function getSeasonPelotonSize(division: TourDivision = 'mens'): number {
-  return SEASON_TEAM_COUNT * getDefaultTeamSizeForDivision(division);
+export function getSeasonRidersPerTeam(
+  seasonSaveOrSelection?: Pick<SeasonSaveData, 'division' | 'ridersPerTeam' | 'lastSquadSelection'> | null,
+  divisionArg?: TourDivision
+): number {
+  const division = divisionArg ?? seasonSaveOrSelection?.division ?? 'mens';
+  const configured =
+    seasonSaveOrSelection?.ridersPerTeam ??
+    seasonSaveOrSelection?.lastSquadSelection?.ridersPerTeam;
+  if (configured !== undefined && Number.isFinite(configured)) {
+    return clampCustomTeamSize(configured, division);
+  }
+  return getDefaultTeamSizeForDivision(division);
+}
+
+export function getSeasonPelotonSize(
+  divisionOrSave:
+    | TourDivision
+    | Pick<SeasonSaveData, 'division' | 'ridersPerTeam' | 'lastSquadSelection'> = 'mens',
+  ridersPerTeamArg?: number
+): number {
+  if (typeof divisionOrSave === 'string') {
+    const squadSize =
+      ridersPerTeamArg !== undefined
+        ? clampCustomTeamSize(ridersPerTeamArg, divisionOrSave)
+        : getDefaultTeamSizeForDivision(divisionOrSave);
+    return SEASON_TEAM_COUNT * squadSize;
+  }
+  const division = divisionOrSave?.division ?? 'mens';
+  const squadSize =
+    ridersPerTeamArg !== undefined
+      ? clampCustomTeamSize(ridersPerTeamArg, division)
+      : getSeasonRidersPerTeam(divisionOrSave, division);
+  return SEASON_TEAM_COUNT * squadSize;
 }
 
 export const SEASON_MIN_FATIGUE = 0;
@@ -610,13 +642,15 @@ export function createNewSeasonSaveData(params: {
   userTeamName: string;
   difficulty: DifficultyLevel;
   calendar: SeasonCalendarEvent[];
+  ridersPerTeam?: number;
 }): SeasonSaveData {
   const { slotIndex, division, userTeamName, difficulty, calendar } = params;
+  const squadSize =
+    params.ridersPerTeam !== undefined
+      ? clampCustomTeamSize(params.ridersPerTeam, division)
+      : getDefaultTeamSizeForDivision(division);
   const roster = getRosterForDivision(division);
-  const teamSummaries = getWorldTourTeamSummaries(
-    getDefaultTeamSizeForDivision(division),
-    division
-  );
+  const teamSummaries = getWorldTourTeamSummaries(squadSize, division);
 
   const teamStandings: Record<string, SeasonTeamStanding> = {};
   for (const summary of teamSummaries) {
@@ -721,6 +755,7 @@ export function createNewSeasonSaveData(params: {
     difficulty,
     currentEventIndex: 0,
     status: 'in-progress',
+    ridersPerTeam: squadSize,
     calendar: normalizedCalendar,
     activeStageRaceSave: null,
     activeClassicMidRideId: null,
@@ -1672,6 +1707,7 @@ export function selectSeasonAiTeamSquad(params: {
   fatiguedRiderIds: Record<string, SeasonRiderFatigueState> | undefined;
   aiRoleProfilesByRiderId?: Record<string, SeasonAiRiderRoleProfile>;
   division?: TourDivision;
+  ridersPerTeam?: number;
 }): {
   selectedRiders: SeasonAiEvaluatedTeamRider[];
   restedRiders: SeasonAiEvaluatedTeamRider[];
@@ -1684,8 +1720,12 @@ export function selectSeasonAiTeamSquad(params: {
     fatiguedRiderIds,
     aiRoleProfilesByRiderId,
     division = 'mens',
+    ridersPerTeam,
   } = params;
-  const squadSize = getDefaultTeamSizeForDivision(division);
+  const squadSize =
+    ridersPerTeam !== undefined
+      ? clampCustomTeamSize(ridersPerTeam, division)
+      : getDefaultTeamSizeForDivision(division);
 
   const currentEvent = calendar[currentEventIndex] || calendar[0];
   const roleProfiles =
@@ -1807,11 +1847,12 @@ export function buildSeasonSelectionContext(
     calendar: seasonSave.calendar,
     fatiguedRiderIds: seasonSave.fatiguedRiderIds,
     aiRoleProfilesByRiderId,
+    ridersPerTeam: getSeasonRidersPerTeam(seasonSave),
   };
 }
 
 /**
- * Builds the default 5-rider StageRaceTeamSelection for the user's Season team
+ * Builds the default StageRaceTeamSelection (4 riders/team default, configurable 3..8) for the user's Season team
  * prior to starting a Classic, Monument, or Stage Race.
  * Locks teamCount to 18 teams and attaches `seasonContext` for independent AI lookahead squad selection.
  */
@@ -1820,7 +1861,7 @@ export function buildDefaultSeasonEventSquadSelection(
   eventIndex: number = seasonSave.currentEventIndex
 ): StageRaceTeamSelection {
   const division = seasonSave.division;
-  const squadSize = getDefaultTeamSizeForDivision(division);
+  const squadSize = getSeasonRidersPerTeam(seasonSave, division);
   const userTeamName = seasonSave.userTeamName;
   const event = seasonSave.calendar[eventIndex] || seasonSave.calendar[0];
   const opponentMode: StageRaceOpponentMode =
@@ -1829,7 +1870,7 @@ export function buildDefaultSeasonEventSquadSelection(
       : 'rival-match';
   const seasonContext = buildSeasonSelectionContext(seasonSave, eventIndex);
 
-  // If the user already selected a squad of the active division size earlier in the season, reuse their squad order as a starting point
+  // If the user already selected a squad of the active configured size earlier in the season, reuse their squad order as a starting point
   if (
     seasonSave.lastSquadSelection &&
     seasonSave.lastSquadSelection.teamName === userTeamName &&
@@ -1838,6 +1879,7 @@ export function buildDefaultSeasonEventSquadSelection(
     return {
       ...seasonSave.lastSquadSelection,
       division,
+      ridersPerTeam: squadSize,
       teamName: userTeamName,
       teamCount: SEASON_TEAM_COUNT,
       opponentMode,
@@ -1877,6 +1919,7 @@ export function buildDefaultSeasonEventSquadSelection(
 
   return {
     division,
+    ridersPerTeam: squadSize,
     teamName: userTeamName,
     riderIds: chosen.map((r) => r.id),
     playerRiderId: chosen[0]?.id,

@@ -152,51 +152,53 @@ test('getNextMilestoneInfo reports max available points for KOM, Sprint, Finish 
   assert.equal(finished.pointsBadgeText, '');
 });
 
-test('Team Race and Stage Race support user-selectable team counts (8 men / 7 women riders/team) across Men and Women divisions', () => {
+test('Team Race and Stage Race support user-selectable team counts (default 4 riders/team, custom squad sizes) across Men and Women divisions', () => {
   const mensMax = getMaxEligibleTeamCount('mens');
   const womensMax = getMaxEligibleTeamCount('womens');
-  assert.equal(mensMax, 30);
-  assert.equal(womensMax, 22);
+  assert.equal(mensMax, 34);
+  assert.equal(womensMax, 26);
+  assert.equal(getMaxEligibleTeamCount('mens', 8), 30);
+  assert.equal(getMaxEligibleTeamCount('womens', 7), 22);
 
   assert.equal(clampTeamRaceCount(undefined, 'mens'), 6);
   assert.equal(clampTeamRaceCount(1, 'mens'), 2);
-  assert.equal(clampTeamRaceCount(99, 'mens'), 30);
+  assert.equal(clampTeamRaceCount(99, 'mens'), 34);
   assert.equal(clampTeamRaceCount(20, 'womens'), 20);
-  assert.equal(clampTeamRaceCount(99, 'womens'), 22);
+  assert.equal(clampTeamRaceCount(99, 'womens'), 26);
 
   const mensPresets = getTeamCountPresets('mens');
-  assert.deepEqual(mensPresets, [6, 8, 12, 16, 18, 30]);
+  assert.deepEqual(mensPresets, [6, 8, 12, 16, 18, 34]);
   const womensPresets = getTeamCountPresets('womens');
-  assert.deepEqual(womensPresets, [6, 8, 12, 16, 18, 22]);
+  assert.deepEqual(womensPresets, [6, 8, 12, 16, 18, 26]);
 
-  // Men's 10 teams = 80 riders (8 per team)
+  // Men's 10 teams with default 4 riders/team = 40 riders (4 per team)
   const mensSel10 = {
     ...buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens'),
     teamCount: 10,
   };
   const peloton10 = createCustomTeamPeloton(mensSel10, 'mens');
-  assert.equal(peloton10.length, 80);
+  assert.equal(peloton10.length, 40);
   const byTeam10 = new Map<string, number>();
   for (const r of peloton10) {
     byTeam10.set(r.team || '', (byTeam10.get(r.team || '') || 0) + 1);
   }
   assert.equal(byTeam10.size, 10);
   for (const cnt of byTeam10.values()) {
-    assert.equal(cnt, 8);
+    assert.equal(cnt, 4);
   }
 
-  // Stage race locked roster honors teamCount: 12 => 96 riders (12 * 8)
+  // Stage race locked roster honors teamCount: 12 => 48 riders (12 * 4)
   const mensSel12 = { ...mensSel10, teamCount: 12 };
   const { lockedRoster } = createTourLockedRosterFromTeamSelection(mensSel12, 'mens');
-  assert.equal(lockedRoster.length, 96);
+  assert.equal(lockedRoster.length, 48);
 
-  // Women's max 22 teams => 154 riders (7 per team)
+  // Women's max 22 teams with default 4 riders/team => 88 riders (4 per team)
   const womensSelMax = {
     ...buildDefaultStageRaceTeamSelection(undefined, 'womens'),
     teamCount: 22,
   };
   const womensPelotonMax = createCustomTeamPeloton(womensSelMax, 'womens');
-  assert.equal(womensPelotonMax.length, 154);
+  assert.equal(womensPelotonMax.length, 88);
 });
 
 test('Tour de Kyushu routes resolve kyushu fall theme automatically and feed pixelRenderer blend', () => {
@@ -391,12 +393,12 @@ test('Tour de France Femmes 2026 routes resolve france biome automatically and f
   assert.equal(blend.toTheme, 'france');
 });
 
-test('Stage Race & Single Race support user-selectable riders per team (3..8) while Season stays locked to 8 Men / 7 Women', () => {
+test('Single Race, Stage Race, and Season Mode default to 4 riders/team and support user-selectable riders per team (3..8)', () => {
   const mensDefault = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens');
-  assert.equal(mensDefault.ridersPerTeam, 8);
-  assert.equal(mensDefault.riderIds.length, 8);
+  assert.equal(mensDefault.ridersPerTeam, 4);
+  assert.equal(mensDefault.riderIds.length, 4);
 
-  // Resize Men's squad down to 5 riders/team across 10 teams => 50 riders (5 per team)
+  // Resize Men's squad to 5 riders/team across 10 teams => 50 riders (5 per team)
   const mens5 = resizeStageRaceTeamSelection({ ...mensDefault, teamCount: 10 }, 5, 'mens');
   assert.equal(mens5.ridersPerTeam, 5);
   assert.equal(mens5.riderIds.length, 5);
@@ -411,9 +413,9 @@ test('Stage Race & Single Race support user-selectable riders per team (3..8) wh
     assert.equal(cnt, 5);
   }
 
-  // Stage Race locked roster respects custom ridersPerTeam (e.g. Women's 4 riders/team x 6 teams = 24)
+  // Stage race locked roster respects custom ridersPerTeam (e.g. Women's 4 riders/team x 6 teams = 24)
   const womensDefault = buildDefaultStageRaceTeamSelection(undefined, 'womens');
-  assert.equal(womensDefault.ridersPerTeam, 7);
+  assert.equal(womensDefault.ridersPerTeam, 4);
   const womens4 = resizeStageRaceTeamSelection({ ...womensDefault, teamCount: 6 }, 4, 'womens');
   assert.equal(womens4.riderIds.length, 4);
   const { lockedRoster } = createTourLockedRosterFromTeamSelection(womens4, 'womens');
@@ -423,7 +425,7 @@ test('Stage Race & Single Race support user-selectable riders per team (3..8) wh
   assert.equal(getMaxEligibleTeamCount('womens', 7), 22);
   assert.equal(getMaxEligibleTeamCount('womens', 5), 26);
 
-  // Season Mode ALWAYS stays locked to 8 (Men's) / 7 (Women's) even if ridersPerTeam is provided
+  // Season Mode respects custom ridersPerTeam (defaulting to 4 when unspecified, or using 3..8 when configured)
   const fakeSeasonCtx = {
     eventIndex: 0,
     calendar: [],
@@ -432,18 +434,33 @@ test('Stage Race & Single Race support user-selectable riders per team (3..8) wh
   };
   assert.equal(
     getEffectiveSquadSizeForSelection(
-      { division: 'mens', ridersPerTeam: 4, seasonContext: fakeSeasonCtx },
+      { division: 'mens', seasonContext: fakeSeasonCtx },
       'mens'
     ),
-    8
+    4
   );
   assert.equal(
     getEffectiveSquadSizeForSelection(
-      { division: 'womens', ridersPerTeam: 4, seasonContext: fakeSeasonCtx },
+      { division: 'mens', ridersPerTeam: 6, seasonContext: fakeSeasonCtx },
+      'mens'
+    ),
+    6
+  );
+  assert.equal(
+    getEffectiveSquadSizeForSelection(
+      { division: 'womens', ridersPerTeam: 3, seasonContext: { ...fakeSeasonCtx, ridersPerTeam: 3 } },
       'womens'
     ),
-    7
+    3
   );
+  const resizedSeason = resizeStageRaceTeamSelection(
+    { ...mensDefault, seasonContext: fakeSeasonCtx, teamCount: 18 },
+    6,
+    'mens'
+  );
+  assert.equal(resizedSeason.ridersPerTeam, 6);
+  assert.equal(resizedSeason.riderIds.length, 6);
+  assert.equal(resizedSeason.seasonContext?.ridersPerTeam, 6);
 });
 
 test('Realistic per-rider skin tones cover all 927 Men & Women roster riders with zero cartoon hexes and upgrade legacy saves', () => {

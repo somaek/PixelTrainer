@@ -705,18 +705,18 @@ test('createConfiguredPeloton: Scales up to 150 riders with unique bibs and no d
   assert.equal(allIds.size, 150);
 });
 
-test('createConfiguredPeloton: Team Race builds 6 teams of 5 riders from each leader actual team', () => {
+test('createConfiguredPeloton: Team Race builds 6 teams of 4 riders from each leader actual team', () => {
   const peloton = createConfiguredPeloton({
     playerRiderId: 'pro-tadej-pogacar',
     makeup: 'team',
   });
 
-  assert.equal(peloton.length, 30, 'Team Race must have 6 teams x 5 riders = 30 riders');
+  assert.equal(peloton.length, 24, 'Team Race must have 6 teams x 4 riders = 24 riders');
 
   const leaders = peloton.filter((r) => r.teamRole === 'leader');
   const domestiques = peloton.filter((r) => r.teamRole === 'domestique');
   assert.equal(leaders.length, 6, 'Must have 6 team leaders');
-  assert.equal(domestiques.length, 24, 'Must have 24 domestiques');
+  assert.equal(domestiques.length, 18, 'Must have 18 domestiques');
 
   const teamCounts = new Map<string, number>();
   for (const r of peloton) {
@@ -729,7 +729,7 @@ test('createConfiguredPeloton: Team Race builds 6 teams of 5 riders from each le
 
   assert.equal(teamCounts.size, 6, 'Must have 6 distinct teams');
   for (const [team, count] of teamCounts.entries()) {
-    assert.equal(count, 5, `Team ${team} must have exactly 5 riders`);
+    assert.equal(count, 4, `Team ${team} must have exactly 4 riders`);
   }
 });
 

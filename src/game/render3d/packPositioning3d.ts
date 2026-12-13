@@ -23,6 +23,7 @@ export const MIN_LAT_SPRINT_M = 1.05;
 export const MAX_VISUAL_DIST_OFFSET_M = 2.60;
 export const PACELINE_MAX_NEG_OFFSET_M = 2.60;
 export const PACELINE_MAX_POS_OFFSET_M = 0.60;
+export const PELOTON_NOSE_MAX_NEG_OFFSET_M = 2.35;
 export const PELOTON_MAX_NEG_OFFSET_M = 1.20;
 export const PELOTON_MAX_POS_OFFSET_M = 0.40;
 export const FINISH_OFFSET_FADE_M = 250;
@@ -47,6 +48,7 @@ const RENDER_DIST_MAX_RATE_MPS = 0.85;
 const WHEEL_LOCK_MIN_SCORE_GAIN = 0.065;
 const LANE_TARGET_COOLDOWN_SEC = 0.9;
 const FIRST_PERSON_MIN_LAT_M = 0.98;
+const MAX_DRAFT_CANDIDATES = 15;
 
 const ARCHETYPE_CODE_PACELINE = 0;
 const ARCHETYPE_CODE_PELOTON = 1;
@@ -208,14 +210,16 @@ export class PackPositioning3D {
   private groupFrontPullerIdx = new Int32Array(256);
 
   // Zero-GC candidate evaluation scratch buffers
-  private readonly candidateLanes = new Float64Array(9);
-  private readonly candidateLeaderIds: (string | null)[] = new Array(9).fill(null);
-  private readonly candidateTopWakeKeys: (string | null)[] = new Array(9).fill(null);
-  private readonly candidateTopWakeIndices = new Int32Array(9);
-  private readonly candidateLeaderIndices = new Int32Array(9);
-  private readonly candidateIsWorkingAhead = new Uint8Array(9);
-  private readonly nearestUpIdx = new Int32Array(4);
-  private readonly nearestUpGap = new Float64Array(4);
+  private readonly candidateLanes = new Float64Array(MAX_DRAFT_CANDIDATES);
+  private readonly candidateLeaderIds: (string | null)[] = new Array(MAX_DRAFT_CANDIDATES).fill(null);
+  private readonly candidateTopWakeKeys: (string | null)[] = new Array(MAX_DRAFT_CANDIDATES).fill(null);
+  private readonly candidateTopWakeIndices = new Int32Array(MAX_DRAFT_CANDIDATES);
+  private readonly candidateLeaderIndices = new Int32Array(MAX_DRAFT_CANDIDATES);
+  private readonly candidateIsWorkingAhead = new Uint8Array(MAX_DRAFT_CANDIDATES);
+  private readonly candidateFrontalWake = new Float64Array(MAX_DRAFT_CANDIDATES);
+  private readonly candidateOverlap = new Float64Array(MAX_DRAFT_CANDIDATES);
+  private readonly nearestUpIdx = new Int32Array(8);
+  private readonly nearestUpGap = new Float64Array(8);
   private localUpIndices = new Int32Array(256);
   private localUpGap = new Float64Array(256);
   private localUpLane = new Float64Array(256);
@@ -438,6 +442,8 @@ export class PackPositioning3D {
           (!isFollowingInPaceline && rider.targetRole === 'pull') ||
           (!isFollowingInPaceline &&
             rider.groupPosition === 1 &&
+            rider.targetRole !== 'draft' &&
+            rider.targetRole !== 'recover' &&
             effortRatio >= 0.78 &&
             !st.isNeutralized));
 
@@ -609,7 +615,7 @@ export class PackPositioning3D {
         archCode = ARCHETYPE_CODE_EASY_BUNCH;
       } else if (anyGroupRide) {
         archCode = ARCHETYPE_CODE_PACELINE;
-      } else if (avgSpeed < 8.5 && avgGrade < 0.02 && size >= 4) {
+      } else if (avgSpeed < 5.5 && avgGrade < 0.02 && size >= 4) {
         archCode = ARCHETYPE_CODE_EASY_BUNCH;
       } else if (
         size <= 12 ||
@@ -711,7 +717,11 @@ export class PackPositioning3D {
           maxNeg = PACELINE_MAX_NEG_OFFSET_M * env;
           maxPos = PACELINE_MAX_POS_OFFSET_M * env;
         } else if (archCode === ARCHETYPE_CODE_PELOTON) {
-          maxNeg = PELOTON_MAX_NEG_OFFSET_M * env;
+          const noseMaxNeg =
+            st.rankFromFront >= 1 && st.rankFromFront <= 2 && !st.isPulling
+              ? PELOTON_NOSE_MAX_NEG_OFFSET_M
+              : PELOTON_MAX_NEG_OFFSET_M;
+          maxNeg = noseMaxNeg * env;
           maxPos = PELOTON_MAX_POS_OFFSET_M * env;
         }
         st.maxNegOffsetM = maxNeg;
@@ -870,7 +880,7 @@ export class PackPositioning3D {
               const dBase = noseLastDist - st.smoothBaseDistM;
               if (dBase < PACELINE_SLOT_SPACING_M) {
                 const needed = noseLastDist - PACELINE_SLOT_SPACING_M - st.smoothBaseDistM;
-                if (needed >= -st.maxNegOffsetM - 0.35 && st.offsetEnvelope > 0.01) {
+                if (needed >= -st.maxNegOffsetM - 0.65 && st.offsetEnvelope > 0.01) {
                   st.targetVisualDistOffsetM = clamp(needed, -st.maxNegOffsetM, st.maxPosOffsetM);
                 }
               }
@@ -1000,7 +1010,10 @@ export class PackPositioning3D {
       } else if (
         st.isPulling ||
         (archCode === ARCHETYPE_CODE_PACELINE &&
+          st.pacelineCol === 0 &&
           st.workingAheadIdx === -1 &&
+          st.rankFromFront === 0 &&
+          (frontPullerIdx < 0 || frontPullerIdx === idx) &&
           !st.isAttacking &&
           !st.isSprinting &&
           !st.isNeutralized)
@@ -1102,13 +1115,13 @@ export class PackPositioning3D {
           }
           desiredLane = heldLane;
         } else {
-        // Pre-collect upstream wake contributors (1.0m to BIKE_LENGTH + 20.0m ahead, capped to 12 nearest)
+        // Pre-collect upstream wake contributors (1.0m to BIKE_LENGTH + 20.0m ahead, capped to 18 nearest)
         let localUpCount = 0;
         let nearestCount = 0;
         const maxUpLong = BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M;
 
         for (let r = rank + 1; r < count; r++) {
-          if (localUpCount >= 12) break;
+          if (localUpCount >= 18) break;
           const upIdx = this.sortedIndices[r];
           const up = this.activeStates[upIdx]!;
           const dLong = up.visualDistM - st.visualDistM;
@@ -1162,8 +1175,8 @@ export class PackPositioning3D {
             envMax
           );
         } else {
-          // Select up to 4 top upstream riders in gap [0.05m, 6.5m] (prioritizing workingAheadIdx / #1 puller)
-          for (let k = 0; k < 4; k++) {
+          // Select up to 8 top upstream riders in gap [0.05m, 16.0m] (prioritizing workingAheadIdx / #1 puller)
+          for (let k = 0; k < 8; k++) {
             this.nearestUpIdx[k] = -1;
             this.nearestUpGap[k] = Infinity;
           }
@@ -1180,11 +1193,11 @@ export class PackPositioning3D {
           }
 
           if (
-            (st.rankFromFront === 1 || st.groupPosition === 2) &&
+            (st.rankFromFront <= 2 || st.groupPosition <= 2) &&
             frontPullerIdx >= 0 &&
             frontPullerIdx !== idx &&
             frontPullerIdx !== this.nearestUpIdx[0] &&
-            nearestCount < 4
+            nearestCount < 8
           ) {
             const pSt = this.activeStates[frontPullerIdx]!;
             const pLong = pSt.visualDistM - st.visualDistM;
@@ -1218,7 +1231,7 @@ export class PackPositioning3D {
             if (gapM > 16.0) continue;
             if (Math.abs(up.speedMps - st.speedMps) >= 2.5) continue;
 
-            if (nearestCount < 4) {
+            if (nearestCount < 8) {
               this.nearestUpIdx[nearestCount] = upIdx;
               this.nearestUpGap[nearestCount] = gapM;
               nearestCount++;
@@ -1227,7 +1240,7 @@ export class PackPositioning3D {
               let worstGap = gapM;
               const startSlot =
                 archCode === ARCHETYPE_CODE_PACELINE && st.workingAheadIdx >= 0 ? 1 : 0;
-              for (let k = startSlot; k < 4; k++) {
+              for (let k = startSlot; k < 8; k++) {
                 if (this.nearestUpGap[k] > worstGap) {
                   worstGap = this.nearestUpGap[k];
                   worstSlot = k;
@@ -1240,7 +1253,7 @@ export class PackPositioning3D {
             }
           }
 
-          // Populate up to 9 deduplicated candidate lanes
+          // Populate up to MAX_DRAFT_CANDIDATES (15) deduplicated candidate lanes
           let candCount = 0;
 
           // 0: current lane, 1: apex lane inside formation envelope
@@ -1267,14 +1280,15 @@ export class PackPositioning3D {
             );
           }
 
-          // Direct wheels of up to 4 nearest upstream riders
-          for (let k = 0; k < nearestCount && candCount < 9; k++) {
+          // Direct wheels of up to 8 nearest upstream riders
+          for (let k = 0; k < nearestCount && candCount < MAX_DRAFT_CANDIDATES; k++) {
             const uIdx = this.nearestUpIdx[k];
             const up = this.activeStates[uIdx]!;
             const isWorkAhead =
               archCode === ARCHETYPE_CODE_PACELINE && uIdx === st.workingAheadIdx ? 1 : 0;
             const isLeaderForSecondWheel =
-              (st.rankFromFront === 1 || st.groupPosition === 2) && uIdx === frontPullerIdx;
+              (st.rankFromFront <= 2 || st.groupPosition <= 2) &&
+              (uIdx === frontPullerIdx || up.isPulling || up.isAttacking);
             const candWheelLane =
               isWorkAhead || isLeaderForSecondWheel
                 ? clamp(up.laneM, minLane, maxLane)
@@ -1290,9 +1304,9 @@ export class PackPositioning3D {
             );
           }
 
-          // Midpoints between adjacent upstream riders + natural teardrop slot inside peloton
-          for (let a = 0; a < nearestCount && candCount < 9; a++) {
-            for (let b = a + 1; b < nearestCount && candCount < 9; b++) {
+          // Midpoints between adjacent upstream riders + natural teardrop slot + diagonal shoulder pockets
+          for (let a = 0; a < nearestCount && candCount < MAX_DRAFT_CANDIDATES; a++) {
+            for (let b = a + 1; b < nearestCount && candCount < MAX_DRAFT_CANDIDATES; b++) {
               const uA = this.activeStates[this.nearestUpIdx[a]]!;
               const uB = this.activeStates[this.nearestUpIdx[b]]!;
               const mid = 0.5 * (uA.laneM + uB.laneM);
@@ -1306,7 +1320,7 @@ export class PackPositioning3D {
               );
             }
           }
-          if (candCount < 9) {
+          if (candCount < MAX_DRAFT_CANDIDATES) {
             candCount = this.pushCandidate(
               candCount,
               clamp(
@@ -1319,6 +1333,20 @@ export class PackPositioning3D {
               minLane,
               maxLane
             );
+          }
+          if (nearestCount >= 1 && candCount < MAX_DRAFT_CANDIDATES) {
+            const u0Idx = this.nearestUpIdx[0];
+            const u0 = this.activeStates[u0Idx]!;
+            for (let s = -1; s <= 1 && candCount < MAX_DRAFT_CANDIDATES; s += 2) {
+              candCount = this.pushCandidate(
+                candCount,
+                clamp(u0.laneM + s * 0.55, envMin, envMax),
+                null,
+                0,
+                minLane,
+                maxLane
+              );
+            }
           }
 
           // Score each candidate against exact 3D wake + pocket + overlap + travel + wheel-lock hysteresis
@@ -1334,7 +1362,7 @@ export class PackPositioning3D {
           let fallbackLaneCandIdx = -1;
           let fallbackLaneScore = -Infinity;
           let fallbackLaneOverlap = 0;
-          const travelScale = st.rankFromFront === 1 || st.groupPosition === 2 ? 0.04 : 0.08;
+          const travelScale = st.rankFromFront <= 2 || st.groupPosition <= 2 ? 0.03 : 0.05;
 
           for (let c = 0; c < candCount; c++) {
             const candLane = this.candidateLanes[c];
@@ -1484,6 +1512,9 @@ export class PackPositioning3D {
               else if (candLane > envMax) envPenalty = (candLane - envMax) * 0.20;
             }
 
+            this.candidateFrontalWake[c] = frontalWake;
+            this.candidateOverlap[c] = overlapPenalty;
+
             const score =
               frontalWake +
               pocketBonus +
@@ -1541,11 +1572,19 @@ export class PackPositioning3D {
               ? currentWakeFallbackOverlap
               : fallbackLaneOverlap;
 
+          const curFrontalWake = curCandIdx >= 0 ? this.candidateFrontalWake[curCandIdx] : 0;
+          const bestFrontalWake = this.candidateFrontalWake[bestCandIdx];
+          const bestOverlap = this.candidateOverlap[bestCandIdx];
+          const escapingOpenWind =
+            curFrontalWake < 0.14 &&
+            bestFrontalWake >= curFrontalWake + 0.12 &&
+            bestOverlap < 0.35;
           const isUrgentOverride =
             st.isAttacking ||
             st.isSprinting ||
             st.passTargetId !== null ||
-            prevLeaderRotatedOff;
+            prevLeaderRotatedOff ||
+            escapingOpenWind;
           if (
             this.frameCounter > 1 &&
             st.hasRenderedOnce &&
@@ -2047,7 +2086,7 @@ export class PackPositioning3D {
     maxLaneM = ROAD_USABLE_HALF_WIDTH_M,
     leaderIdx = -1
   ): number {
-    if (candCount >= 9) return candCount;
+    if (candCount >= MAX_DRAFT_CANDIDATES) return candCount;
     const cLane = clamp(laneVal, minLaneM, maxLaneM);
     if (leaderId === null && isWorkAhead === 0) {
       for (let e = 0; e < candCount; e++) {

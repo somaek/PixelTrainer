@@ -186,16 +186,16 @@ test('computeReplenishedGlycogen scales linearly from 80% at 0% remaining to 100
   assert.equal(computeReplenishedGlycogen(0), 80);
 
   const { lockedRoster, initialStats } = createTourLockedRoster('pro-tadej-pogacar');
-  assert.equal(lockedRoster.length, 30);
+  assert.equal(lockedRoster.length, 24);
 
-  // Verify 6 distinct teams with 5 riders each
+  // Verify 6 distinct teams with 4 riders each
   const teamCounts = new Map<string, number>();
   for (const r of lockedRoster) {
     teamCounts.set(r.team || '', (teamCounts.get(r.team || '') || 0) + 1);
   }
   assert.equal(teamCounts.size, 6);
   for (const count of teamCounts.values()) {
-    assert.equal(count, 5);
+    assert.equal(count, 4);
   }
 
   const playerDef = lockedRoster.find((r) => r.isPlayer)!;
@@ -312,7 +312,7 @@ test('tallyStageBannerAndFinishScores and finalizeStageForTour compute categoriz
 
   // Virtual live stats check for Stage 2
   const virtual = computeLiveVirtualTourStats(updatedStats, riders, [], []);
-  assert.equal(virtual.length, 30);
+  assert.equal(virtual.length, 24);
 });
 
 test('saveStageRace and loadStageRace round-trip between-stages and mid-stage snapshots accurately', () => {

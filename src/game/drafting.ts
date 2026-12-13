@@ -4302,6 +4302,47 @@ export function calculateTacticalWattage(
         (hasNonAttacking215 ? nonAttackingAhead[0] : undefined);
 
       if (!wheelToDraft) {
+        const hasWorkingRiderInGroup =
+          Boolean(myGroup && myGroupRiders.length >= 2) &&
+          groupPaceMps >= 8.0 &&
+          myGroupRiders.some(
+            (o) =>
+              o.id !== rider.id &&
+              !o.hasFinished &&
+              !o.isBonked &&
+              !isRiderRotatingOff(o) &&
+              (o.pacelinePhase === 'pulling' ||
+                o.targetRole === 'pull' ||
+                o.targetRole === 'bridge' ||
+                o.targetRole === 'attack' ||
+                typeof rider.lane3dM === 'number')
+          );
+        if (hasWorkingRiderInGroup) {
+          const calmTargetSpeed = Math.max(5.0, groupPaceMps - 0.35);
+          const easeWatts = calculateRequiredPowerForSpeed({
+            currentSpeedMps: rider.speed || calmTargetSpeed,
+            targetSpeedMps: calmTargetSpeed,
+            totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+            gradient: rider.currentGradient || 0,
+            cdaBase: rider.cdaBase || 0.31,
+            draftReduction: rider.draftBenefit || 0,
+            posture: 'hoods',
+            accelTimeConstantSec: 2.5,
+            maxAccelMps2: 0.45,
+          });
+          const floorRatio = (rider.currentGradient || 0) < -0.015 ? 0 : 0.48;
+          const capRatio = hasPullingDomTeammate ? 0.60 : 0.65;
+          const slotWatts = Math.min(
+            Math.round(rider.criticalPower * capRatio),
+            Math.max(Math.round(rider.criticalPower * floorRatio), easeWatts)
+          );
+          return {
+            calculatedWatts: slotWatts,
+            statusText: hasPullingDomTeammate
+              ? 'Easing behind teammate into draft'
+              : 'Easing into pack draft',
+          };
+        }
         // Nobody clearly ahead in group (or only an attacker jumping off the front): cruise calmly so pacers set tempo
         const calmRatio = hasPullingDomTeammate ? 0.68 : 0.72;
         return {
@@ -4369,19 +4410,88 @@ export function calculateTacticalWattage(
             rider.criticalPower *
               (gap > 4.5 ? 1.26 : gap > 3.0 || isTrailingGroupPace ? 1.18 : isLargeTeamPeloton && myGroupIdx > 0 ? 1.16 : 0.98)
           );
-      const regulatedDraftWatts =
+      let regulatedDraftWatts =
         myGroup && myGroup.riderIds.length >= 2
           ? Math.min(followResult.targetWatts, inPackDraftCap)
           : followResult.targetWatts;
 
+      const activeRouteNow = getActiveRoute();
+      const totalRouteDistM = activeRouteNow
+        ? Math.max(1000, activeRouteNow.totalDistanceKm * 1000)
+        : Infinity;
+      const distRemainingM = totalRouteDistM - rider.distance;
+      let easingIntoDraft = false;
+
+      if (
+        myGroup &&
+        myGroupRiders.length >= 2 &&
+        groupPaceMps >= 8.0 &&
+        !wheelIsAttacking &&
+        rider.speed >= groupPaceMps - 0.20 &&
+        distRemainingM > 1200
+      ) {
+        let activeGroupTailDist = Infinity;
+        for (let i = 0; i < myGroupRiders.length; i++) {
+          const m = myGroupRiders[i];
+          if (!m.hasFinished && !m.isBonked && !isRiderRotatingOff(m) && m.distance < activeGroupTailDist) {
+            activeGroupTailDist = m.distance;
+          }
+        }
+        const curDraft = rider.draftBenefit || 0;
+        const wheelIsWorking =
+          wheelToDraft.pacelinePhase === 'pulling' ||
+          wheelToDraft.targetRole === 'pull' ||
+          wheelToDraft.targetRole === 'bridge';
+        const abreastOfPuller =
+          wheelIsWorking && gap < BIKE_LENGTH + 0.15 && curDraft < 0.14;
+        const cond2OpenWindFlank =
+          typeof rider.lane3dM === 'number' &&
+          curDraft < 0.08 &&
+          myGroupRiders.length >= 3 &&
+          gap <= 3.5 &&
+          myGroup.leadDistance - rider.distance <= 6.0 &&
+          rider.distance > activeGroupTailDist + 2.0;
+
+        if (abreastOfPuller || cond2OpenWindFlank) {
+          const dropOffsetMps = abreastOfPuller ? 0.55 : 0.40;
+          const easeSpeedTarget = Math.max(
+            4.0,
+            Math.min(wheelToDraft.speed, groupPaceMps) - dropOffsetMps
+          );
+          const slotBackWatts = calculateRequiredPowerForSpeed({
+            currentSpeedMps: rider.speed || easeSpeedTarget,
+            targetSpeedMps: easeSpeedTarget,
+            totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+            gradient: rider.currentGradient || 0,
+            cdaBase: rider.cdaBase || 0.31,
+            draftReduction: curDraft,
+            posture: 'hoods',
+            accelTimeConstantSec: 2.2,
+            maxAccelMps2: 0.45,
+          });
+          const floorWatts =
+            (rider.currentGradient || 0) < -0.015 ? 0 : Math.round(rider.criticalPower * 0.45);
+          const capWatts = Math.round(rider.criticalPower * 0.62);
+          const clampedSlotBackWatts = Math.min(capWatts, Math.max(floorWatts, slotBackWatts));
+          if (clampedSlotBackWatts < regulatedDraftWatts) {
+            regulatedDraftWatts = clampedSlotBackWatts;
+            easingIntoDraft = true;
+          }
+        }
+      }
+
       const leaderShortName = wheelToDraft.name ? wheelToDraft.name.split(' ')[0] : (wheelToDraft.id || 'Leader');
-      let statusDesc = `Drafting #${wheelToDraft.bib ?? ''} ${leaderShortName} (${gap.toFixed(1)}m gap)`;
-      if (followResult.status === 'freewheeling') {
-        statusDesc = `Coasting behind #${wheelToDraft.bib ?? ''} (${gap.toFixed(1)}m)`;
-      } else if (followResult.status === 'braking') {
-        statusDesc = `Soft-braking behind #${wheelToDraft.bib ?? ''}`;
-      } else if (followResult.status === 'surging') {
-        statusDesc = `Closing wheel on #${wheelToDraft.bib ?? ''} (${gap.toFixed(1)}m)`;
+      let statusDesc = easingIntoDraft
+        ? `Easing into draft behind #${wheelToDraft.bib ?? ''} ${leaderShortName}`
+        : `Drafting #${wheelToDraft.bib ?? ''} ${leaderShortName} (${gap.toFixed(1)}m gap)`;
+      if (!easingIntoDraft) {
+        if (followResult.status === 'freewheeling') {
+          statusDesc = `Coasting behind #${wheelToDraft.bib ?? ''} (${gap.toFixed(1)}m)`;
+        } else if (followResult.status === 'braking') {
+          statusDesc = `Soft-braking behind #${wheelToDraft.bib ?? ''}`;
+        } else if (followResult.status === 'surging') {
+          statusDesc = `Closing wheel on #${wheelToDraft.bib ?? ''} (${gap.toFixed(1)}m)`;
+        }
       }
 
       return {
@@ -5453,6 +5563,20 @@ export function updateTacticalLanes(
 
       const desiredLane = rider.pacelineLaneTarget ?? 0;
       const isSquadEscort = Boolean(!rider.isPlayer && rider.isUserTeam && rider.stageJob?.startsWith('protect-'));
+      const isExposedEscortBesidePuller = Boolean(
+        isSquadEscort &&
+          (rider.draftBenefit ?? 0) < 0.12 &&
+          myGroupRiders.some(
+            (m) =>
+              m.id !== rider.id &&
+              m.team === rider.team &&
+              !m.hasFinished &&
+              !isRiderRotatingOff(m) &&
+              (m.pacelinePhase === 'pulling' || m.targetRole === 'pull') &&
+              m.distance >= rider.distance - 1.5 &&
+              m.distance <= rider.distance + 8.0
+          )
+      );
       const leaderPullingDomsAhead =
         rider.targetRole === 'draft'
           ? getActiveTeamPullingDomsInGroup(rider, myGroupRiders)
@@ -5527,7 +5651,7 @@ export function updateTacticalLanes(
             0.18
           );
         }
-      } else if (!isSquadEscort && rider.pacelinePhase !== 'pulling' && desiredLane > -0.62 && desiredLane < 0.62) {
+      } else if ((!isSquadEscort || isExposedEscortBesidePuller) && rider.pacelinePhase !== 'pulling' && desiredLane > -0.62 && desiredLane < 0.62) {
         const isGroupRidePeloton = myGroupRiders.some((m) => m.raceMode === 'group-ride');
         const isFrontTrainPacer = Boolean(
           myGroupIdx >= 0 &&

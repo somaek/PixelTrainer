@@ -383,7 +383,7 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
 
   const defaultSquad = buildDefaultSeasonEventSquadSelection(season, 1);
   assert.equal(defaultSquad.teamCount, SEASON_TEAM_COUNT);
-  assert.equal(defaultSquad.riderIds.length, 8);
+  assert.equal(defaultSquad.riderIds.length, 4);
 
   // Event 1 is Classic 1
   const classicSeason = {
@@ -403,7 +403,7 @@ test('settles a Classic (finish-line points only) and a Stage Race (Stage Top 10
   };
 
   const peloton = createCustomTeamPeloton(defaultSquad, 'mens');
-  assert.equal(peloton.length, 144); // 18 teams * 8 riders
+  assert.equal(peloton.length, 72); // 18 teams * 4 riders default
 
   peloton[0].glycogenPercent = 28;
   peloton[0].totalWPrimeBurned = 30000;
@@ -759,6 +759,7 @@ test('enforces Lookahead Fatigue Gate on Tier 2 races (+15 Classic / +40 5-stage
     currentEventIndex: 2, // Classic 2 (1 event before Monument 1)
     calendar,
     fatiguedRiderIds: fatigueMapForFallback,
+    ridersPerTeam: 8,
   });
 
   assert.equal(selectionAtEvent2.selectedRiders.length, 8);
@@ -876,16 +877,16 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
 
   const baseSelection = buildDefaultSeasonEventSquadSelection(season, 1); // Event 1: Classic 1 (Tier 2)
 
-  // Selection A: Player brings UAE's 8 highest-rated superstars
+  // Selection A: Player brings UAE's 4 highest-rated superstars
   const starSelection = {
     ...baseSelection,
-    riderIds: uaeRiders.slice(0, 8).map((r) => r.id),
+    riderIds: uaeRiders.slice(0, 4).map((r) => r.id),
     playerRiderId: uaeRiders[0].id,
   };
-  // Selection B: Player brings UAE's 8 lowest-rated domestiques
+  // Selection B: Player brings UAE's 4 lowest-rated domestiques
   const domestiqueSelection = {
     ...baseSelection,
-    riderIds: uaeRiders.slice(-8).map((r) => r.id),
+    riderIds: uaeRiders.slice(-4).map((r) => r.id),
     playerRiderId: uaeRiders[uaeRiders.length - 1].id,
   };
 
@@ -901,11 +902,11 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
     .map((r) => r.id)
     .sort();
 
-  assert.equal(aiIdsWhenUserPicksStars.length, 136);
+  assert.equal(aiIdsWhenUserPicksStars.length, 68);
   assert.deepEqual(
     aiIdsWhenUserPicksStars,
     aiIdsWhenUserPicksDomestiques,
-    'AI teams in Season Mode must select their 136 riders independently without mirroring player squad ratings'
+    'AI teams in Season Mode must select their 68 riders independently without mirroring player squad ratings'
   );
 
   // Verify full AI fatigue tracking: AI riders who raced receive stageLoad, and rested AI riders receive -20 skip recovery
@@ -1210,6 +1211,50 @@ test('resolveSeasonMidRaceResume detects mid-stage Stage Race and mid-race Class
     finalSaved.rides.some((r) => r.id === savedClassicRide.id),
     'Season-linked mid-race save must be retained ahead of non-season single rides'
   );
+});
+
+test('Season Mode supports configurable ridersPerTeam (3..8) for user, AI lookahead squads, and peloton creation', () => {
+  const calendar = buildDefaultSeasonCalendar('mens', [], []);
+  const custom6Season = createNewSeasonSaveData({
+    slotIndex: 1,
+    division: 'mens',
+    userTeamName: 'UAE Team Emirates - XRG',
+    difficulty: 'normal',
+    calendar,
+    ridersPerTeam: 6,
+  });
+  assert.equal(custom6Season.ridersPerTeam, 6);
+
+  const squadSel6 = buildDefaultSeasonEventSquadSelection(custom6Season, 1);
+  assert.equal(squadSel6.ridersPerTeam, 6);
+  assert.equal(squadSel6.riderIds.length, 6);
+  assert.equal(squadSel6.seasonContext?.ridersPerTeam, 6);
+
+  const peloton6 = createCustomTeamPeloton(squadSel6, 'mens');
+  assert.equal(peloton6.length, 108); // 18 teams * 6 riders
+
+  const teamCounts6 = new Map<string, number>();
+  for (const r of peloton6) {
+    teamCounts6.set(r.team || '', (teamCounts6.get(r.team || '') || 0) + 1);
+  }
+  assert.equal(teamCounts6.size, 18);
+  for (const cnt of teamCounts6.values()) {
+    assert.equal(cnt, 6);
+  }
+
+  // AI lookahead squad selection also honors custom ridersPerTeam (e.g., 3 riders/team)
+  const rosterWomens = getRosterForDivision('womens');
+  const firstWomensTeam = rosterWomens[0].team;
+  const teamRiders = rosterWomens.filter((r) => r.team === firstWomensTeam);
+  const ai3 = selectSeasonAiTeamSquad({
+    teamRiders,
+    currentEventIndex: 1,
+    calendar,
+    fatiguedRiderIds: {},
+    division: 'womens',
+    ridersPerTeam: 3,
+  });
+  assert.equal(ai3.selectedRiders.length, 3);
 });
 
 

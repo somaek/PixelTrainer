@@ -1285,5 +1285,86 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
   );
 });
 
+test('Non-pulling teammate starting nearly abreast in open wind drops behind puller into 3D slipstream', () => {
+  const spline = new CourseSpline3D({
+    id: 'straight-draft-test',
+    name: 'Straight Draft Test',
+    description: '',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Flat',
+        startKm: 0,
+        endKm: 10,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  });
+  const solver = new PackPositioning3D();
+  const puller = makeTestRider({
+    id: 'nose-puller',
+    team: 'Team Blue',
+    distance: 4000.0,
+    speed: 12.2,
+    power: 370,
+    groupPosition: 1,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: -0.2,
+  });
+  const freeloader = makeTestRider({
+    id: 'abreast-drafter',
+    team: 'Team Blue',
+    distance: 3999.7,
+    speed: 12.2,
+    power: 210,
+    groupPosition: 2,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 1.0,
+  });
+  const thirdRider = makeTestRider({
+    id: 'tail-drafter',
+    team: 'Team Blue',
+    distance: 3997.4,
+    speed: 12.2,
+    power: 205,
+    groupPosition: 3,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.4,
+  });
+
+  const riders = [puller, freeloader, thirdRider];
+  const dt = 1 / 30;
+  for (let f = 0; f < 240; f++) {
+    puller.distance += 12.2 * dt;
+    freeloader.distance = puller.distance - 0.3;
+    thirdRider.distance = puller.distance - 4.3;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const pDist = puller.dist3dM ?? puller.distance;
+  const fDist = freeloader.dist3dM ?? freeloader.distance;
+  const pLane = puller.lane3dM ?? 0;
+  const fLane = freeloader.lane3dM ?? 0;
+
+  assert.ok(
+    pDist - fDist >= 1.5,
+    `Expected drafting teammate to drop >= 1.5m behind puller, got gap ${(pDist - fDist).toFixed(2)}m`
+  );
+  assert.ok(
+    Math.abs(fLane - pLane) < 0.5,
+    `Expected drafting teammate to tuck laterally into puller wake (< 0.5m), got |dLane|=${Math.abs(fLane - pLane).toFixed(2)}m`
+  );
+});
+
 
 

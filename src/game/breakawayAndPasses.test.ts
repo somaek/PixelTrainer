@@ -207,7 +207,7 @@ test('Pass-based attack reaction: only riders passed by position number react, a
 test('First 25% of Stage 1 / Team Race: only breakaway riders attack/follow non-top-10 moves, peloton lets breakaway establish a real gap', () => {
   setActiveRoute(CLASSIC_ROUTE);
   const route = CLASSIC_ROUTE;
-  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 8);
   const peloton = createCustomTeamPeloton(selection);
 
   // Assign realistic stage jobs on Stage 1 (gcTimeGapSeconds = 0 everywhere!)
@@ -446,7 +446,7 @@ test('selectGrandTourTop5WithSprinter swaps top-rated sprinter into slot 4 when 
     { pro: makePro('sprinter-7', 'Sprinter'), rating: 48 },
   ];
 
-  const selected = selectGrandTourTop5WithSprinter(pool);
+  const selected = selectGrandTourTop5WithSprinter(pool, undefined, 5);
   assert.equal(selected.length, 5);
   assert.ok(selected.some((item) => item.pro.id === 'sprinter-6'), 'Must bring highest-rated sprinter');
   assert.equal(selected[4].pro.id, 'sprinter-6', 'Top sprinter replaces 5th slot');
@@ -599,7 +599,7 @@ test('Final 10km breakaway pursuit chases hard in both non-team and team races a
   const finishMeters = route.totalDistanceKm * 1000;
 
   for (const mode of ['random', 'team'] as const) {
-    const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+    const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 8);
     const peloton = createCustomTeamPeloton(selection);
     if (mode === 'team') {
       applyStageJobsToPeloton(peloton, {}, route);

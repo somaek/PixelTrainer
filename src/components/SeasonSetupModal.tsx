@@ -5,7 +5,9 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  clampCustomTeamSize,
   CourseRoute,
+  CUSTOM_TEAM_SIZE_OPTIONS,
   DIFFICULTY_PRESETS,
   DifficultyLevel,
   SeasonCalendarEvent,
@@ -31,6 +33,7 @@ import {
   getAvailableSeasonClassicRoutes,
   getAvailableSeasonStageRaces,
   getSeasonPelotonSize,
+  getSeasonRidersPerTeam,
   getSortedSeasonTeamStandings,
   resolveSeasonMidRaceResume,
   SEASON_CALENDAR_SEQUENCE,
@@ -83,8 +86,10 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
   onDeleteSeasonSlot,
   onClose,
 }) => {
-  const squadSize = getDefaultTeamSizeForDivision(tourDivision);
-  const seasonPelotonSize = getSeasonPelotonSize(tourDivision);
+  const defaultSquadSize = getDefaultTeamSizeForDivision(tourDivision);
+  const [ridersPerTeam, setRidersPerTeam] = useState<number>(defaultSquadSize);
+  const squadSize = clampCustomTeamSize(ridersPerTeam, tourDivision);
+  const seasonPelotonSize = getSeasonPelotonSize(tourDivision, squadSize);
   const teamSummaries = useMemo(
     () => getWorldTourTeamSummaries(squadSize, tourDivision),
     [squadSize, tourDivision]
@@ -115,6 +120,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setRidersPerTeam(defaultSquadSize);
     const validTeam =
       defaultTeamName && teamSummaries.some((t) => t.teamName === defaultTeamName)
         ? defaultTeamName
@@ -131,7 +137,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
     } else {
       setWizardPhase('slots');
     }
-  }, [isOpen, tourDivision]);
+  }, [isOpen, tourDivision, defaultSquadSize]);
 
   const availableClassicRoutes = useMemo(
     () => getAvailableSeasonClassicRoutes(savedRoutes),
@@ -286,6 +292,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
       userTeamName: selectedTeamSummary.teamName,
       difficulty,
       calendar: calendarDraft,
+      ridersPerTeam: squadSize,
     });
     onStartNewSeason(newSave);
   };
@@ -455,7 +462,8 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                         <div className="flex items-center justify-between gap-1 mb-2">
                           <span className="font-pixel text-[10px] text-[#FFD700] bg-[#121824] border border-[#FFD700]/50 px-2 py-0.5">
                             SLOT {slotIdx + 1} ·{' '}
-                            {save.division === 'womens' ? "WOMEN'S" : "MEN'S"}
+                            {save.division === 'womens' ? "WOMEN'S" : "MEN'S"} ·{' '}
+                            {getSeasonRidersPerTeam(save)}/TEAM
                           </span>
                           <span
                             className={`font-pixel text-[10px] px-1.5 py-0.5 border ${
@@ -599,13 +607,52 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
 
           {wizardPhase === 'team' && (
             <>
-              <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 text-xs text-slate-200 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[#00E5FF] font-bold">TEAM SELECTION ONLY:</span>{' '}
-                  Choose any WorldTour team below. You will pick your{' '}
+              <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 text-xs text-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex-1 min-w-[240px]">
+                  <span className="text-[#00E5FF] font-bold">TEAM SELECTION &amp; SQUAD SIZE:</span>{' '}
+                  Choose any WorldTour team and racing squad size below. You will pick your{' '}
                   <b className="text-[#FFD700]">{squadSize}-rider squad &amp; leaders</b> at the start
-                  of each Classic and Stage Race so you can rotate fresh riders and manage{' '}
-                  <b className="text-amber-300">0–100 physiology fatigue</b> (CP up to -8%, W&apos; up to -30%, Sprint up to -20%) across the 26-day calendar.
+                  of each Classic and Stage Race ({SEASON_TEAM_COUNT} Teams · {seasonPelotonSize} Riders) to manage{' '}
+                  <b className="text-amber-300">0–100 physiology fatigue</b> across the 26-day calendar.
+                </div>
+
+                <div className="bg-[#121824] border border-[#2C3B59] px-2.5 py-2 shrink-0">
+                  <div className="text-[10px] font-pixel text-[#FFD700] uppercase mb-1">
+                    RIDERS / TEAM (PELOTON: {seasonPelotonSize})
+                  </div>
+                  <div className="flex items-center gap-1 font-mono text-xs">
+                    {CUSTOM_TEAM_SIZE_OPTIONS.map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        data-testid={`season-setup-squad-size-${sz}`}
+                        onClick={() => {
+                          soundManager.playClick();
+                          setRidersPerTeam(sz);
+                          const nextSummaries = getWorldTourTeamSummaries(sz, tourDivision);
+                          if (
+                            selectedTeamName &&
+                            !nextSummaries.some((t) => t.teamName === selectedTeamName) &&
+                            nextSummaries[0]
+                          ) {
+                            setSelectedTeamName(nextSummaries[0].teamName);
+                          }
+                        }}
+                        className={`px-2 py-0.5 border font-bold cursor-pointer whitespace-nowrap tabular-nums ${
+                          squadSize === sz
+                            ? 'bg-[#FFD700] text-[#121824] border-[#FFD700]'
+                            : 'bg-[#1A2234] hover:bg-[#243049] text-slate-300 border-[#2C3B59]'
+                        }`}
+                        title={
+                          sz === defaultSquadSize
+                            ? `${sz} riders/team (Default)`
+                            : `${sz} riders/team`
+                        }
+                      >
+                        {sz}{sz === defaultSquadSize ? '★' : ''}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -726,7 +773,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                         </span>
                       </div>
                       <span className="text-[11px] text-[#00E5FF]">
-                        Pick 5 before each race
+                        Pick {squadSize} before each race
                       </span>
                     </div>
 

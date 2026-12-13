@@ -6,6 +6,8 @@
 import React, { useMemo } from 'react';
 import {
   CompetitionTarget,
+  CUSTOM_TEAM_SIZE_OPTIONS,
+  getEffectiveSquadSizeForSelection,
   SeasonCalendarEvent,
   SeasonSaveData,
   StageRaceTeamRole,
@@ -27,6 +29,7 @@ import {
   inferCompetitionTargetFromPhenotype,
   isLeaderTeamRole,
   promoteRiderSlotInSelection,
+  resizeStageRaceTeamSelection,
   selectGrandTourTop5WithSprinter,
   setPlayerRiderInSelection,
 } from '../game/roster.ts';
@@ -38,6 +41,7 @@ import {
   getRiderSeasonFatigueState,
   getSeasonEventTier,
   getSeasonPelotonSize,
+  getSeasonRidersPerTeam,
   SEASON_CALENDAR_SEQUENCE,
   SEASON_SKIP_5_STAGE_RECOVERY,
   SEASON_SKIP_CLASSIC_RECOVERY,
@@ -87,8 +91,12 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
   onNextToTactics,
 }) => {
   const division = seasonSave?.division || 'mens';
-  const squadSize = getDefaultTeamSizeForDivision(division);
-  const seasonPelotonSize = getSeasonPelotonSize(division);
+  const defaultTeamSize = getDefaultTeamSizeForDivision(division);
+  const squadSize =
+    teamSelection.ridersPerTeam !== undefined
+      ? getEffectiveSquadSizeForSelection(teamSelection, division)
+      : getSeasonRidersPerTeam(seasonSave, division);
+  const seasonPelotonSize = getSeasonPelotonSize(division, squadSize);
   const userTeamName = seasonSave?.userTeamName || teamSelection.teamName;
   const opponentMode =
     event?.slotType === 'monument' || event?.slotType === 'grand-tour'
@@ -99,21 +107,25 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
   const seasonContext = useMemo(
     () =>
       seasonSave && event
-        ? buildSeasonSelectionContext(seasonSave, event.eventIndex)
+        ? {
+            ...buildSeasonSelectionContext(seasonSave, event.eventIndex),
+            ridersPerTeam: squadSize,
+          }
         : undefined,
-    [seasonSave, event]
+    [seasonSave, event, squadSize]
   );
 
   const normalizedSelection: StageRaceTeamSelection = useMemo(
     () => ({
       ...teamSelection,
       division,
+      ridersPerTeam: squadSize,
       teamName: userTeamName,
       teamCount: SEASON_TEAM_COUNT,
       opponentMode,
       seasonContext,
     }),
-    [teamSelection, division, userTeamName, opponentMode, seasonContext]
+    [teamSelection, division, squadSize, userTeamName, opponentMode, seasonContext]
   );
 
   const teamRoster = useMemo(() => {
@@ -376,14 +388,45 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="season-autopick-fresh-btn"
-              onClick={handleAutoPickFreshest}
-              className="px-3 py-1.5 bg-[#121824] hover:bg-[#243049] border-2 border-[#00E5FF] text-[#00E5FF] hover:text-white font-pixel text-[10px] cursor-pointer"
-            >
-              🔄 AUTO-PICK {squadSize} FRESHEST RIDERS
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 bg-[#121824] border border-[#2C3B59] px-2 py-1 text-xs">
+                <span className="text-slate-400 text-[11px] mr-1">SQUAD SIZE:</span>
+                {CUSTOM_TEAM_SIZE_OPTIONS.map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    data-testid={`season-squad-size-${sz}`}
+                    onClick={() => {
+                      soundManager.playClick();
+                      onChangeTeamSelection(
+                        resizeStageRaceTeamSelection(normalizedSelection, sz, division)
+                      );
+                    }}
+                    className={`px-1.5 py-0.5 border font-bold cursor-pointer whitespace-nowrap tabular-nums ${
+                      squadSize === sz
+                        ? 'bg-[#FFD700] text-[#121824] border-[#FFD700]'
+                        : 'bg-[#1A2234] hover:bg-[#243049] text-slate-300 border-[#2C3B59]'
+                    }`}
+                    title={
+                      sz === defaultTeamSize
+                        ? `${sz} riders/team (Default)`
+                        : `${sz} riders/team`
+                    }
+                  >
+                    {sz}{sz === defaultTeamSize ? '★' : ''}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                data-testid="season-autopick-fresh-btn"
+                onClick={handleAutoPickFreshest}
+                className="px-3 py-1.5 bg-[#121824] hover:bg-[#243049] border-2 border-[#00E5FF] text-[#00E5FF] hover:text-white font-pixel text-[10px] cursor-pointer"
+              >
+                🔄 AUTO-PICK {squadSize} FRESHEST RIDERS
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">

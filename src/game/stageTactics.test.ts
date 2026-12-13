@@ -92,7 +92,7 @@ test('analyzeStageProfile identifies biggest climb sector and last KOM/Sprint di
 
 test('applyStageJobsToPeloton sets player jobs, assigns hidden AI jobs, and stamps rank metadata', () => {
   const { route, banners } = buildMountainStageWithBanners();
-  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 8);
   const peloton = createCustomTeamPeloton(selection);
 
   const userSquad = peloton.filter((r) => r.isUserTeam);
@@ -260,11 +260,11 @@ test('Breakaway, Mark GC/KOM, Earn Sprint Points, and Mid-Stage Snapshot persist
   const userSquad = peloton.filter((r) => r.isUserTeam);
 
   const defaults = assignDefaultJobsToSquad(userSquad, route, initialStats, peloton);
-  assert.equal(Object.keys(defaults).length, 8);
+  assert.equal(Object.keys(defaults).length, 4);
 
   const l2 = userSquad.find((r) => r.teamRole === 'secondary-leader')!;
-  const domBreak = userSquad.filter((r) => r.teamRole === 'domestique')[1];
-  const domMarker = userSquad.filter((r) => r.teamRole === 'domestique')[2];
+  const domBreak = userSquad.filter((r) => r.teamRole === 'domestique')[0];
+  const domMarker = userSquad.filter((r) => r.teamRole === 'domestique')[1];
 
   l2.stageJob = 'earn-sprint-points';
   domBreak.stageJob = 'breakaway';
@@ -327,7 +327,7 @@ test('Domestique drop-back clears front riders of trailing group before pedaling
   setActiveRoute(route);
 
   const selection = {
-    ...buildDefaultStageRaceTeamSelection('pro-tadej-pogacar'),
+    ...buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 5),
     leaderCount: 3 as const,
     thirdLeaderTarget: 'kom' as const,
   };
@@ -555,7 +555,7 @@ test('60-second physics soak of 30-rider Team peloton stays cohesive with zero d
   const route = CLASSIC_ROUTE;
 
   for (const order of ['sit-in', 'work', 'chase'] as const) {
-    const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+    const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 5);
     const peloton = createCustomTeamPeloton(selection);
     applyStageJobsToPeloton(peloton, {}, route);
 
@@ -638,7 +638,7 @@ test('Lead Out Team Order forms a max 2-rider short train prioritizing Lead-out 
   const { route, banners } = buildMountainStageWithBanners();
   setActiveRoute(route);
 
-  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 5);
   const peloton = createCustomTeamPeloton(selection);
   const userSquad = peloton.filter((r) => r.isUserTeam);
   const player = userSquad.find((r) => r.isPlayer)!;

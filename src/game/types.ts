@@ -33,8 +33,8 @@ export type CompetitionTarget = 'gc' | 'kom' | 'sprint';
 
 export type TourDivision = 'mens' | 'womens';
 
-export const MENS_DEFAULT_TEAM_SIZE = 8;
-export const WOMENS_DEFAULT_TEAM_SIZE = 7;
+export const MENS_DEFAULT_TEAM_SIZE = 4;
+export const WOMENS_DEFAULT_TEAM_SIZE = 4;
 export const MIN_CUSTOM_TEAM_SIZE = 3;
 export const MAX_CUSTOM_TEAM_SIZE = 8;
 export const CUSTOM_TEAM_SIZE_OPTIONS = [3, 4, 5, 6, 7, 8] as const;
@@ -61,10 +61,9 @@ export function getEffectiveSquadSizeForSelection(
   divisionArg?: TourDivision
 ): number {
   const division: TourDivision = divisionArg ?? selection?.division ?? 'mens';
-  if (selection?.seasonContext) {
-    return getDefaultTeamSizeForDivision(division);
-  }
-  return clampCustomTeamSize(selection?.ridersPerTeam, division);
+  const configuredSize =
+    selection?.ridersPerTeam ?? selection?.seasonContext?.ridersPerTeam;
+  return clampCustomTeamSize(configuredSize, division);
 }
 
 export type StageRaceTeamRole = 'leader' | 'secondary-leader' | 'third-leader' | 'domestique';
@@ -110,7 +109,7 @@ export interface StageRaceTeamSelection {
   teamName: string;
   countryCode?: string; // ISO-3 country code when representing a National Team (World Championships)
   worldChampPelotonSize?: number; // Chosen total peloton size (8..150) for World Championships
-  ridersPerTeam?: number; // Customizable riders per team (3..8) in Single Race & Stage Race; Season always locks to 8 Men's / 7 Women's
+  ridersPerTeam?: number; // Customizable riders per team (3..8, default 4) in Single Race, Stage Race & Season Mode
   riderIds: string[]; // Selected ProRiderDefinition IDs: [L1, L2?, L3?, ...Doms]
   playerRiderId?: string; // Canonical ProRiderDefinition ID of the player's rider (defaults to riderIds[0] if omitted)
   leaderCount?: 1 | 2 | 3; // Defaults to 2 for backwards-compatibility
@@ -1040,6 +1039,7 @@ export interface SeasonSelectionContext {
   calendar: SeasonCalendarEvent[];
   fatiguedRiderIds: Record<string, SeasonRiderFatigueState>;
   aiRoleProfilesByRiderId?: Record<string, SeasonAiRiderRoleProfile>;
+  ridersPerTeam?: number;
 }
 
 export type SeasonCompetitionMultiplier = 1 | 1.5 | 2 | 4;
@@ -1164,6 +1164,7 @@ export interface SeasonSaveData {
   difficulty: DifficultyLevel;
   currentEventIndex: number; // 0..8
   status: 'in-progress' | 'completed';
+  ridersPerTeam?: number;
   calendar: SeasonCalendarEvent[];
   activeStageRaceSave: StageRaceSaveData | null;
   activeClassicMidRideId?: string | null;

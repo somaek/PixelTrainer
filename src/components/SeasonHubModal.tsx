@@ -19,6 +19,7 @@ import {
   getFatigueVisualBand,
   getRiderSeasonFatigueState,
   getSeasonEventTier,
+  getSeasonRidersPerTeam,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
   resolveSeasonMidRaceResume,
@@ -135,6 +136,7 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
               <div className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-wider">
                 ★ SEASON SLOT {seasonSave.slotIndex + 1} ·{' '}
                 {seasonSave.division === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} ·{' '}
+                {getSeasonRidersPerTeam(seasonSave)} RIDERS/TEAM ·{' '}
                 {seasonSave.difficulty.toUpperCase()} ★
               </div>
               <h2 className="font-pixel text-base sm:text-lg text-[#FFD700] truncate">
