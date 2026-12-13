@@ -246,13 +246,147 @@ const TORSO_LEN_M = 0.505;
 
 const THIGH_LEN_M = 0.452;
 const CALF_LEN_M = 0.442;
-const UPPER_ARM_LEN_M = 0.348;
-const FOREARM_LEN_M = 0.322;
+const UPPER_ARM_LEN_M = 0.340;
+const FOREARM_LEN_M = 0.312;
+
+// Fixed bike-local arm IK pole vector pointing down & back (decoupled from torso roll)
+export const ARM_IK_POLE_X = 0.08;
+export const ARM_IK_POLE_Y = -1.0;
+export const ARM_IK_POLE_Z = -0.45;
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+// Module-level zero-GC scratch objects for arm IK & orthonormal arm-plane basis construction
+const _armSpan = new THREE.Vector3();
+const _armDir = new THREE.Vector3();
+const _armBendAxis = new THREE.Vector3();
+const _planeUpper = new THREE.Vector3();
+const _planeFore = new THREE.Vector3();
+const _planeSpan = new THREE.Vector3();
+const _segBone = new THREE.Vector3();
+const _segFront = new THREE.Vector3();
+const _segRight = new THREE.Vector3();
+const _segBasis = new THREE.Matrix4();
+
+/**
+ * Analytical 3D 2-bone arm IK solver driven by an explicit pole vector in rider-local space.
+ * Locks elbow bending onto the plane defined by `shoulder -> hand` and `poleDir` so elbows track
+ * smoothly downward and back toward the ribs without lateral flaring. Allocation-free per frame.
+ */
+export function solveArmTwoBoneIK(
+  shoulder: THREE.Vector3,
+  hand: THREE.Vector3,
+  poleDir: THREE.Vector3,
+  upperArmLen: number,
+  forearmLen: number,
+  outElbow: THREE.Vector3
+): void {
+  _armSpan.subVectors(hand, shoulder);
+  const rawDist = _armSpan.length();
+  const maxReach = Math.max(0.16, upperArmLen + forearmLen - 0.008);
+  const minReach = Math.max(0.14, Math.abs(upperArmLen - forearmLen) + 0.015);
+
+  if (rawDist > maxReach && rawDist > 1e-6) {
+    const scale = maxReach / rawDist;
+    hand.set(
+      shoulder.x + _armSpan.x * scale,
+      shoulder.y + _armSpan.y * scale,
+      shoulder.z + _armSpan.z * scale
+    );
+  }
+
+  const clampedDist = clamp(rawDist, minReach, maxReach);
+  if (rawDist > 1e-5) {
+    _armDir.copy(_armSpan).divideScalar(rawDist);
+  } else {
+    _armDir.set(0, 0, 1);
+  }
+
+  _armBendAxis.copy(poleDir).addScaledVector(_armDir, -poleDir.dot(_armDir));
+  if (_armBendAxis.lengthSq() < 1e-8) {
+    _armBendAxis.set(0, -1, 0).addScaledVector(_armDir, _armDir.y);
+    if (_armBendAxis.lengthSq() < 1e-8) {
+      _armBendAxis.set(0, 0, -1).addScaledVector(_armDir, _armDir.z);
+    }
+  }
+  _armBendAxis.normalize();
+
+  const cosAlpha = clamp(
+    (upperArmLen * upperArmLen + clampedDist * clampedDist - forearmLen * forearmLen) /
+      (2 * upperArmLen * clampedDist),
+    -1,
+    1
+  );
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+
+  outElbow
+    .copy(shoulder)
+    .addScaledVector(_armDir, upperArmLen * cosAlpha)
+    .addScaledVector(_armBendAxis, upperArmLen * sinAlpha);
+}
+
+/**
+ * Computes a shared unit plane normal for an articulated arm (`shoulder -> elbow -> hand`).
+ * Oriented so both upper arm and forearm share an identical lateral axis (`+X` on a down/back bend),
+ * falling back cleanly when straight so limbs never snap or twist around their length axis.
+ */
+export function computeArmPlaneNormal(
+  shoulder: THREE.Vector3,
+  elbow: THREE.Vector3,
+  hand: THREE.Vector3,
+  fallbackPoleDir: THREE.Vector3 | null,
+  outPlaneNormal: THREE.Vector3
+): THREE.Vector3 {
+  _planeUpper.subVectors(elbow, shoulder);
+  _planeFore.subVectors(hand, elbow);
+  // Equivalent to normalize(-cross(shoulderToElbow, elbowToHand)) so +X aligns consistently with rider-left
+  outPlaneNormal.crossVectors(_planeFore, _planeUpper);
+  if (outPlaneNormal.lengthSq() > 1e-8) {
+    return outPlaneNormal.normalize();
+  }
+
+  if (fallbackPoleDir) {
+    _planeSpan.subVectors(hand, shoulder);
+    outPlaneNormal.crossVectors(_planeSpan, fallbackPoleDir);
+    if (outPlaneNormal.lengthSq() > 1e-8) {
+      return outPlaneNormal.normalize();
+    }
+  }
+
+  return outPlaneNormal.set(1, 0, 0);
+}
+
+/**
+ * Builds an allocation-free orthonormal rotation quaternion (`local +Y = a -> b`, `local +X = planeNormal`,
+ * `local +Z = cross(planeNormal, boneAxis)`) and returns the clamped segment length.
+ */
+export function computeArmSegmentQuaternion(
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  planeNormal: THREE.Vector3,
+  outQuat: THREE.Quaternion
+): number {
+  _segBone.subVectors(b, a);
+  const len = Math.max(0.02, _segBone.length());
+  _segBone.divideScalar(len);
+
+  _segFront.crossVectors(planeNormal, _segBone);
+  if (_segFront.lengthSq() < 1e-8) {
+    _segFront.crossVectors(AXIS_X, _segBone);
+    if (_segFront.lengthSq() < 1e-8) {
+      _segFront.crossVectors(AXIS_Z, _segBone);
+    }
+  }
+  _segFront.normalize();
+
+  _segRight.crossVectors(_segBone, _segFront).normalize();
+  _segBasis.makeBasis(_segRight, _segBone, _segFront);
+  outQuat.setFromRotationMatrix(_segBasis);
+  return len;
+}
 
 export type RiderPoseStateId =
   | 'sprint'
@@ -293,9 +427,9 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     neckUpOffsetM: 0.072,
     neckFwdOffsetM: 0.086,
     handAnchorX: 0.196,
-    handAnchorY: 0.768,
-    handAnchorZ: 0.500,
-    elbowFlare: 0.048,
+    handAnchorY: 0.772,
+    handAnchorZ: 0.508,
+    elbowFlare: 0,
     bikeRockAmpRad: 7.5 * DEG_TO_RAD,
     torsoCounterRockRatio: 0.68,
     verticalHeaveAmpM: 0.035,
@@ -312,10 +446,10 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     headPitchOffsetRad: -0.08,
     neckUpOffsetM: 0.100,
     neckFwdOffsetM: 0.066,
-    handAnchorX: 0.190,
-    handAnchorY: 0.914,
-    handAnchorZ: 0.546,
-    elbowFlare: 0.028,
+    handAnchorX: 0.184,
+    handAnchorY: 0.920,
+    handAnchorZ: 0.550,
+    elbowFlare: 0,
     bikeRockAmpRad: 3.8 * DEG_TO_RAD,
     torsoCounterRockRatio: 0.60,
     verticalHeaveAmpM: 0.028,
@@ -332,10 +466,10 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     headPitchOffsetRad: -0.19,
     neckUpOffsetM: 0.066,
     neckFwdOffsetM: 0.086,
-    handAnchorX: 0.135,
+    handAnchorX: 0.140,
     handAnchorY: 0.896,
     handAnchorZ: 0.495,
-    elbowFlare: -0.034,
+    elbowFlare: 0,
     bikeRockAmpRad: 0,
     torsoCounterRockRatio: 0,
     verticalHeaveAmpM: 0,
@@ -353,9 +487,9 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     neckUpOffsetM: 0.072,
     neckFwdOffsetM: 0.086,
     handAnchorX: 0.180,
-    handAnchorY: 0.910,
-    handAnchorZ: 0.550,
-    elbowFlare: -0.024,
+    handAnchorY: 0.916,
+    handAnchorZ: 0.556,
+    elbowFlare: 0,
     bikeRockAmpRad: 0.9 * DEG_TO_RAD,
     torsoCounterRockRatio: 0.35,
     verticalHeaveAmpM: 0.008,
@@ -372,10 +506,10 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     headPitchOffsetRad: -0.10,
     neckUpOffsetM: 0.094,
     neckFwdOffsetM: 0.070,
-    handAnchorX: 0.188,
-    handAnchorY: 0.914,
-    handAnchorZ: 0.540,
-    elbowFlare: 0.004,
+    handAnchorX: 0.184,
+    handAnchorY: 0.920,
+    handAnchorZ: 0.548,
+    elbowFlare: 0,
     bikeRockAmpRad: 0.2 * DEG_TO_RAD,
     torsoCounterRockRatio: 0.30,
     verticalHeaveAmpM: 0.003,
@@ -392,10 +526,10 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     headPitchOffsetRad: -0.03,
     neckUpOffsetM: 0.104,
     neckFwdOffsetM: 0.062,
-    handAnchorX: 0.140,
+    handAnchorX: 0.144,
     handAnchorY: 0.896,
-    handAnchorZ: 0.482,
-    elbowFlare: 0.012,
+    handAnchorZ: 0.484,
+    elbowFlare: 0,
     bikeRockAmpRad: 0,
     torsoCounterRockRatio: 0,
     verticalHeaveAmpM: 0.002,
@@ -404,7 +538,7 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     elbowFlexAmpM: 0.003,
     blendSpeed: 2.0,
   },
-  // 7. Steady Cruising (Default): WorldTour aero hoods (~20.5° torso, ~90° elbows, horizontal forearms)
+  // 7. Steady Cruising (Default): WorldTour aero hoods (~20.5° torso, ~95° elbows, horizontal forearms)
   steady: {
     pelvisOffsetY: 0.0,
     pelvisOffsetZ: 0.0,
@@ -412,10 +546,10 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     headPitchOffsetRad: -0.14,
     neckUpOffsetM: 0.084,
     neckFwdOffsetM: 0.078,
-    handAnchorX: 0.185,
-    handAnchorY: 0.912,
-    handAnchorZ: 0.546,
-    elbowFlare: -0.012,
+    handAnchorX: 0.182,
+    handAnchorY: 0.922,
+    handAnchorZ: 0.554,
+    elbowFlare: 0,
     bikeRockAmpRad: 0.35 * DEG_TO_RAD,
     torsoCounterRockRatio: 0.30,
     verticalHeaveAmpM: 0.003,
@@ -832,6 +966,8 @@ export class PelotonRenderer3D {
   private readonly vShoulder = new THREE.Vector3();
   private readonly vElbow = new THREE.Vector3();
   private readonly vHand = new THREE.Vector3();
+  private readonly vArmPole = new THREE.Vector3();
+  private readonly vArmPlaneNormal = new THREE.Vector3();
   private readonly vCalfMid = new THREE.Vector3();
 
   private readonly kitColors: RiderKitColors = {
@@ -1910,12 +2046,13 @@ export class PelotonRenderer3D {
           : (i % 3) === (this.frameCounter % 3));
 
       const relBikeRock = bikeRockAngle - bodySwayAngle;
+      const cosRelBikeRock = Math.cos(relBikeRock);
+      const sinRelBikeRock = Math.sin(relBikeRock);
       const shoulderPump =
         detailLevel === 0 ? 0 : pose.shoulderPumpAmpM * heightScale * cadenceActiveBlend * sinPedal;
       const handX = pose.handAnchorX;
       const handY = pose.handAnchorY;
       const handZ = pose.handAnchorZ;
-      const baseElbowFlare = pose.elbowFlare;
       const ikBuf = state.ikCache;
       const scaledThighLen = THIGH_LEN_M * heightScale;
       const scaledCalfLen = CALF_LEN_M * heightScale;
@@ -1927,6 +2064,14 @@ export class PelotonRenderer3D {
         const limbSlot = i * 2 + s;
         const baseOff = s * 19;
         let footPitch: number;
+
+        // Fixed bike-local arm IK pole vector pointing down and back (decoupled from torso roll)
+        const poleBikeX = side * (ARM_IK_POLE_X + (side === -1 ? 0.24 * sitUpBlend : 0));
+        this.vArmPole.set(
+          poleBikeX * cosRelBikeRock - ARM_IK_POLE_Y * sinRelBikeRock,
+          poleBikeX * sinRelBikeRock + ARM_IK_POLE_Y * cosRelBikeRock,
+          ARM_IK_POLE_Z
+        );
 
         if (shouldSolveIk) {
           const legPhase = s === 0 ? effectivePedalPhase + Math.PI : effectivePedalPhase;
@@ -1970,11 +2115,15 @@ export class PelotonRenderer3D {
           );
 
           // --- ARM 2-BONE IK (Shoulder -> Elbow -> Handlebar Grip or Right-Hip Sit-Up Target) ---
-          const sidePumpY = side * shoulderPump;
+          const elbowFlexDropY =
+            detailLevel === 2
+              ? -side * pose.elbowFlexAmpM * 0.4 * cadenceActiveBlend * effortRollScale * sinPedal
+              : 0;
+          const sidePumpY = side * shoulderPump + elbowFlexDropY;
           const sidePumpZ = -side * shoulderPump * 0.35;
-          const sxLocal = side * 0.154 * girthScale;
-          const syLocal = 0.850 * torsoLen;
-          const szLocal = -0.012 * girthScale;
+          const sxLocal = side * 0.144 * armGirthScale;
+          const syLocal = 0.825 * torsoLen;
+          const szLocal = 0.002 * girthScale;
           this.vShoulder.set(
             this.vHipCenter.x +
               this.tmpTorsoRight.x * sxLocal +
@@ -2001,11 +2150,6 @@ export class PelotonRenderer3D {
           let targetHandX = side * baseGripX + barRockX;
           let targetHandY = scaledHandY + relRattleBikeY;
           let targetHandZ = scaledHandZ;
-          const elbowFlexOffset =
-            detailLevel === 2
-              ? -side * pose.elbowFlexAmpM * cadenceActiveBlend * effortRollScale * sinPedal
-              : 0;
-          let activeFlare = baseElbowFlare + elbowFlexOffset;
 
           if (side === -1 && sitUpBlend > 0.001) {
             const hipHandX = this.vHipCenter.x - 0.185 * girthScale;
@@ -2014,15 +2158,13 @@ export class PelotonRenderer3D {
             targetHandX += (hipHandX - targetHandX) * sitUpBlend;
             targetHandY += (hipHandY - targetHandY) * sitUpBlend;
             targetHandZ += (hipHandZ - targetHandZ) * sitUpBlend;
-            activeFlare += (0.045 - activeFlare) * sitUpBlend;
           }
 
           this.vHand.set(targetHandX, targetHandY, targetHandZ);
-          this.solveTwoBoneElbow(
+          solveArmTwoBoneIK(
             this.vShoulder,
             this.vHand,
-            side,
-            activeFlare,
+            this.vArmPole,
             scaledUpperArmLen,
             scaledForearmLen,
             this.vElbow
@@ -2071,11 +2213,34 @@ export class PelotonRenderer3D {
         this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
         this.sockShoeMesh.setMatrixAt(limbSlot, this.tmpWorldMat);
 
+        // Orient Upper Arm & Forearm using shared arm IK bend-plane basis (zero axial twist)
+        computeArmPlaneNormal(
+          this.vShoulder,
+          this.vElbow,
+          this.vHand,
+          this.vArmPole,
+          this.vArmPlaneNormal
+        );
+
         // Upper Arm (Shoulder -> Elbow, cross-section scaled by armGirthScale)
-        this.writeLimbInstance(this.upperArmMesh, limbSlot, this.vShoulder, this.vElbow, armGirthScale);
+        this.writeArmLimbInstance(
+          this.upperArmMesh,
+          limbSlot,
+          this.vShoulder,
+          this.vElbow,
+          this.vArmPlaneNormal,
+          armGirthScale
+        );
 
         // Forearm + Fingerless Glove (Elbow -> Hand, cross-section scaled by armGirthScale)
-        this.writeLimbInstance(this.forearmMesh, limbSlot, this.vElbow, this.vHand, armGirthScale);
+        this.writeArmLimbInstance(
+          this.forearmMesh,
+          limbSlot,
+          this.vElbow,
+          this.vHand,
+          this.vArmPlaneNormal,
+          armGirthScale
+        );
       }
 
       if (shouldSolveIk) {
@@ -2337,9 +2502,9 @@ export class PelotonRenderer3D {
       copyPoseDescriptorInPlace(this.tmpTargetPose, POSE_DESCRIPTORS.hardPull);
       this.tmpTargetPose.torsoPitchRad = 14.0 * DEG_TO_RAD;
       this.tmpTargetPose.handAnchorX = 0.195;
-      this.tmpTargetPose.handAnchorY = 0.768;
-      this.tmpTargetPose.handAnchorZ = 0.500;
-      this.tmpTargetPose.elbowFlare = -0.014;
+      this.tmpTargetPose.handAnchorY = 0.772;
+      this.tmpTargetPose.handAnchorZ = 0.508;
+      this.tmpTargetPose.elbowFlare = 0;
       dampPoseInPlace(state.currentPose, this.tmpTargetPose, dt);
     } else {
       dampPoseInPlace(state.currentPose, POSE_DESCRIPTORS[state.activePoseState], dt);
@@ -2441,57 +2606,6 @@ export class PelotonRenderer3D {
   }
 
   /**
-   * Analytical 2-bone arm IK in sagittal (Y-Z) plane bending elbow cleanly downward & back.
-   */
-  private solveTwoBoneElbow(
-    shoulder: THREE.Vector3,
-    hand: THREE.Vector3,
-    side: number,
-    flareX: number,
-    upperArmLen: number,
-    forearmLen: number,
-    outElbow: THREE.Vector3
-  ): void {
-    const maxReach = upperArmLen + forearmLen - 0.015;
-    const dx3 = hand.x - shoulder.x;
-    const dy3 = hand.y - shoulder.y;
-    const dz3 = hand.z - shoulder.z;
-    const dist3Sq = dx3 * dx3 + dy3 * dy3 + dz3 * dz3;
-    if (dist3Sq > maxReach * maxReach) {
-      const scale3 = maxReach / Math.sqrt(dist3Sq);
-      hand.set(
-        shoulder.x + dx3 * scale3,
-        shoulder.y + dy3 * scale3,
-        shoulder.z + dz3 * scale3
-      );
-    }
-
-    const dz = hand.z - shoulder.z;
-    const dy = hand.y - shoulder.y;
-    const rawDist = Math.hypot(dz, dy);
-    const d = clamp(rawDist, 0.14, maxReach);
-
-    const invD = rawDist > 1e-5 ? 1 / rawDist : 1;
-    const uz = dz * invD;
-    const uy = dy * invD;
-
-    const cosAlpha = clamp(
-      (upperArmLen * upperArmLen + d * d - forearmLen * forearmLen) /
-        (2 * upperArmLen * d),
-      -1,
-      1
-    );
-    const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
-
-    // Backward-downward perpendicular to forward-down shoulder->hand vector is (uy, -uz) in (z, y)
-    const ez = shoulder.z + (uz * cosAlpha + uy * sinAlpha) * upperArmLen;
-    const ey = shoulder.y + (uy * cosAlpha - uz * sinAlpha) * upperArmLen;
-    const ex = (shoulder.x + hand.x) * 0.5 + side * flareX;
-
-    outElbow.set(ex, ey, ez);
-  }
-
-  /**
    * Positions a unit-Y limb InstancedMesh slot strictly from joint A to joint B in rider-local space,
    * scaling cross-section width/depth (X, Z) by `girthScale`.
    */
@@ -2506,6 +2620,26 @@ export class PelotonRenderer3D {
     const len = Math.max(0.02, this.tmpDir.length());
     this.tmpDir.divideScalar(len);
     this.tmpQuat.setFromUnitVectors(UP_Y, this.tmpDir);
+    this.tmpScale.set(girthScale, len, girthScale);
+
+    this.tmpLocalMat.compose(a, this.tmpQuat, this.tmpScale);
+    this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
+    mesh.setMatrixAt(slot, this.tmpWorldMat);
+  }
+
+  /**
+   * Positions and orients a unit-Y arm segment using the shared IK bend-plane orthonormal basis,
+   * avoiding antiparallel `-Y` singularities and eliminating axial twisting across elbow seams.
+   */
+  private writeArmLimbInstance(
+    mesh: THREE.InstancedMesh,
+    slot: number,
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    planeNormal: THREE.Vector3,
+    girthScale: number = 1
+  ): void {
+    const len = computeArmSegmentQuaternion(a, b, planeNormal, this.tmpQuat);
     this.tmpScale.set(girthScale, len, girthScale);
 
     this.tmpLocalMat.compose(a, this.tmpQuat, this.tmpScale);

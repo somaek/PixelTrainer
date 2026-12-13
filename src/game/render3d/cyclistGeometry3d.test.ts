@@ -45,16 +45,22 @@ import {
   computeAtlasTileUVOffset,
 } from './jerseyBackAtlas3d.ts';
 import {
+  ARM_IK_POLE_X,
+  ARM_IK_POLE_Y,
+  ARM_IK_POLE_Z,
   BIKE_GROUND_CLEARANCE_Y_M,
   PLAYER_RING_SURFACE_OFFSET_M,
   PelotonRenderer3D,
   SHADOW_SURFACE_OFFSET_M,
+  computeArmPlaneNormal,
+  computeArmSegmentQuaternion,
   computeDynamicAnklingRad,
   computeWheelSpokeBlurFactor,
   resolveRiderAnimationDetailLevel,
+  solveArmTwoBoneIK,
 } from './pelotonRenderer3d.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
-import type { CourseRoute, RiderState } from '../types.ts';
+import type { CourseRoute, GpxTrackPoint, RiderState } from '../types.ts';
 
 function makeTestCourse(): CourseRoute {
   return {
@@ -1591,3 +1597,349 @@ test('PelotonRenderer3D keeps angled cervical neck seated cleanly inside torso c
   renderer.dispose();
   headNeckGeom.dispose();
 });
+
+test('solveArmTwoBoneIK and shared arm-plane basis eliminate antiparallel -Y twist and lock segment lengths', () => {
+  const L1 = 0.340;
+  const L2 = 0.312;
+  const shoulder = new THREE.Vector3(0.144, 1.23, 0.20);
+  const hand = new THREE.Vector3();
+  const elbow = new THREE.Vector3();
+  const pole = new THREE.Vector3(ARM_IK_POLE_X, ARM_IK_POLE_Y, ARM_IK_POLE_Z);
+  const planeNormal = new THREE.Vector3();
+  const qUpper = new THREE.Quaternion();
+  const qFore = new THREE.Quaternion();
+  const uX = new THREE.Vector3();
+  const uY = new THREE.Vector3();
+  const uZ = new THREE.Vector3();
+  const fX = new THREE.Vector3();
+  const fY = new THREE.Vector3();
+  const fZ = new THREE.Vector3();
+  const basisMat = new THREE.Matrix4();
+  const prevUX = new THREE.Vector3();
+  let hasPrev = false;
+  let sawForwardZ = false;
+  let sawBackwardZ = false;
+
+  // Sweep hand Z so the upper arm crosses smoothly through exact vertical -Y while staying ahead of pole
+  for (let step = 0; step <= 24; step++) {
+    const t = step / 24;
+    const hz = 0.62 - t * 0.28;
+    hand.set(0.180, 0.895, hz);
+    solveArmTwoBoneIK(shoulder, hand, pole, L1, L2, elbow);
+
+    const upperLen = elbow.distanceTo(shoulder);
+    const foreLen = hand.distanceTo(elbow);
+    assert.ok(Math.abs(upperLen - L1) < 1e-4, `upper arm length must lock to ${L1}m (got ${upperLen.toFixed(5)})`);
+    assert.ok(Math.abs(foreLen - L2) < 1e-4, `forearm length must lock to ${L2}m (got ${foreLen.toFixed(5)})`);
+
+    computeArmPlaneNormal(shoulder, elbow, hand, pole, planeNormal);
+    computeArmSegmentQuaternion(shoulder, elbow, planeNormal, qUpper);
+    computeArmSegmentQuaternion(elbow, hand, planeNormal, qFore);
+
+    uX.set(1, 0, 0).applyQuaternion(qUpper);
+    uY.set(0, 1, 0).applyQuaternion(qUpper);
+    uZ.set(0, 0, 1).applyQuaternion(qUpper);
+    if (uY.z > 0.05) sawForwardZ = true;
+    if (uY.z < -0.03) sawBackwardZ = true;
+    basisMat.makeBasis(uX, uY, uZ);
+    assert.ok(basisMat.determinant() > 0.999, 'upper arm basis must be strictly right-handed');
+
+    fX.set(1, 0, 0).applyQuaternion(qFore);
+    fY.set(0, 1, 0).applyQuaternion(qFore);
+    fZ.set(0, 0, 1).applyQuaternion(qFore);
+    basisMat.makeBasis(fX, fY, fZ);
+    assert.ok(basisMat.determinant() > 0.999, 'forearm basis must be strictly right-handed');
+
+    assert.ok(
+      uX.dot(fX) > 0.99999,
+      `upper arm and forearm must share exact plane normal across sweep step ${step} (dot=${uX.dot(fX).toFixed(6)})`
+    );
+
+    if (hasPrev) {
+      const stepDot = prevUX.dot(uX);
+      assert.ok(stepDot > 0.995, `arm basis must remain continuous across vertical -Y singularity (step=${step}, dot=${stepDot.toFixed(5)})`);
+    }
+    prevUX.copy(uX);
+    hasPrev = true;
+  }
+  assert.ok(sawForwardZ && sawBackwardZ, 'sweep must traverse upper arm across vertical -Y (+Z -> 0 -> -Z)');
+
+  // Straight-arm collinear fallback must still align lateral normal cleanly with rider +X
+  hand.set(0.16, 0.90, 0.72);
+  solveArmTwoBoneIK(shoulder, hand, pole, L1, L2, elbow);
+  computeArmPlaneNormal(shoulder, elbow, hand, pole, planeNormal);
+  assert.ok(
+    Math.abs(planeNormal.length() - 1) < 1e-4 && planeNormal.x > 0.75,
+    `straight-arm fallback plane normal must stay unit and lateral +X (got ${planeNormal.toArray().map((v) => v.toFixed(3)).join(',')})`
+  );
+});
+
+function makeCurvedCornerCourse(radiusM = 95): CourseRoute {
+  const lat0 = 45.0;
+  const lon0 = 6.0;
+  const metersPerDegLat = 111194.92664455873;
+  const cos45 = Math.cos((lat0 * Math.PI) / 180);
+  const trackPoints: GpxTrackPoint[] = [];
+  const totalSteps = 80;
+  const arcRad = Math.PI * 1.6;
+  for (let i = 0; i <= totalSteps; i++) {
+    const theta = (i / totalSteps) * arcRad;
+    const eastM = radiusM * (1 - Math.cos(theta));
+    const northM = radiusM * Math.sin(theta);
+    const distM = radiusM * theta;
+    trackPoints.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastM / (metersPerDegLat * cos45),
+      ele: 100,
+      cumulativeDistanceMeters: distM,
+    });
+  }
+  const totalDistKm = (radiusM * arcRad) / 1000;
+  return {
+    id: 'test-curved-corner',
+    name: 'Test Curved Corner',
+    description: 'Sweeping curve for lean test',
+    totalDistanceKm: totalDistKm,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'c1',
+        name: 'Sweep',
+        startKm: 0,
+        endKm: totalDistKm,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: trackPoints,
+  } as unknown as CourseRoute;
+}
+
+test('PelotonRenderer3D aligns arms without elbow flare or axial twist across tempo, pulling, standing, cornering, and rear 3/4 chase view', () => {
+  const flatCourse = makeFlatZeroCourse();
+  const flatSpline = new CourseSpline3D(flatCourse);
+  const curvedCourse = makeCurvedCornerCourse(48);
+  const curvedSpline = new CourseSpline3D(curvedCourse);
+  const renderer = new PelotonRenderer3D(4);
+
+  const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+  const upperArms = renderer.root.getObjectByName('peloton-upper-arms') as THREE.InstancedMesh;
+  const forearms = renderer.root.getObjectByName('peloton-forearms') as THREE.InstancedMesh;
+
+  const bikeMat = new THREE.Matrix4();
+  const invBikeMat = new THREE.Matrix4();
+  const mUpper = new THREE.Matrix4();
+  const mFore = new THREE.Matrix4();
+  const mLocal = new THREE.Matrix4();
+  const pUpper = new THREE.Vector3();
+  const qUpper = new THREE.Quaternion();
+  const sUpper = new THREE.Vector3();
+  const pFore = new THREE.Vector3();
+  const qFore = new THREE.Quaternion();
+  const sFore = new THREE.Vector3();
+  const upperX = new THREE.Vector3();
+  const foreX = new THREE.Vector3();
+  const upperDir = new THREE.Vector3();
+  const foreDir = new THREE.Vector3();
+  const elbowCalc = new THREE.Vector3();
+  const handPos = new THREE.Vector3();
+
+  const inspectArmsBikeLocal = (spline: CourseSpline3D, course: CourseRoute, rider: RiderState, steps: number) => {
+    renderer.resetState();
+    for (let st = 0; st < steps; st++) {
+      rider.distance += (rider.speed || 10) / 30;
+      renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, course);
+    }
+    bikeFrames.getMatrixAt(0, bikeMat);
+    invBikeMat.copy(bikeMat).invert();
+
+    const sides: Array<{
+      side: number;
+      seamDot: number;
+      shoulder: THREE.Vector3;
+      elbow: THREE.Vector3;
+      hand: THREE.Vector3;
+      uDir: THREE.Vector3;
+      fDir: THREE.Vector3;
+      uWorldX: THREE.Vector3;
+      fWorldX: THREE.Vector3;
+      elbowWorld: THREE.Vector3;
+      handWorld: THREE.Vector3;
+    }> = [];
+
+    for (let s = 0; s < 2; s++) {
+      const side = s === 0 ? 1 : -1;
+      upperArms.getMatrixAt(s, mUpper);
+      forearms.getMatrixAt(s, mFore);
+
+      mLocal.multiplyMatrices(invBikeMat, mUpper);
+      mLocal.decompose(pUpper, qUpper, sUpper);
+      mLocal.multiplyMatrices(invBikeMat, mFore);
+      mLocal.decompose(pFore, qFore, sFore);
+
+      upperX.set(1, 0, 0).applyQuaternion(qUpper).normalize();
+      foreX.set(1, 0, 0).applyQuaternion(qFore).normalize();
+      const seamDot = upperX.dot(foreX);
+
+      upperDir.set(0, 1, 0).applyQuaternion(qUpper).normalize();
+      foreDir.set(0, 1, 0).applyQuaternion(qFore).normalize();
+      elbowCalc.copy(pUpper).addScaledVector(upperDir, sUpper.y);
+      handPos.copy(pFore).addScaledVector(foreDir, sFore.y);
+
+      const uWPos = new THREE.Vector3();
+      const uWQ = new THREE.Quaternion();
+      const uWS = new THREE.Vector3();
+      mUpper.decompose(uWPos, uWQ, uWS);
+      const fWPos = new THREE.Vector3();
+      const fWQ = new THREE.Quaternion();
+      const fWS = new THREE.Vector3();
+      mFore.decompose(fWPos, fWQ, fWS);
+      const fWDir = new THREE.Vector3(0, 1, 0).applyQuaternion(fWQ).normalize();
+
+      sides.push({
+        side,
+        seamDot,
+        shoulder: pUpper.clone(),
+        elbow: elbowCalc.clone(),
+        hand: handPos.clone(),
+        uDir: upperDir.clone(),
+        fDir: foreDir.clone(),
+        uWorldX: new THREE.Vector3(1, 0, 0).applyQuaternion(uWQ).normalize(),
+        fWorldX: new THREE.Vector3(1, 0, 0).applyQuaternion(fWQ).normalize(),
+        elbowWorld: fWPos.clone(),
+        handWorld: fWPos.clone().addScaledVector(fWDir, fWS.y),
+      });
+    }
+    return sides;
+  };
+
+  const poseConfigs: Array<{ label: string; expected: string; steps: number; overrides: Partial<RiderState> }> = [
+    { label: 'steady', expected: 'steady', steps: 90, overrides: { power: 260, targetRole: 'auto', posture: 'hoods' } },
+    { label: 'hardPullHoods', expected: 'hardPull', steps: 90, overrides: { power: 410, targetRole: 'pull', posture: 'hoods' } },
+    { label: 'hardPullDrops', expected: 'hardPull', steps: 90, overrides: { power: 420, targetRole: 'pull', posture: 'drops' } },
+    { label: 'drafting', expected: 'drafting', steps: 90, overrides: { power: 220, draftBenefit: 0.45, targetRole: 'draft' } },
+    { label: 'sprint', expected: 'sprint', steps: 60, overrides: { power: 720, sprintElapsedSeconds: 1.0 } },
+    { label: 'standingClimb', expected: 'standingClimb', steps: 90, overrides: { power: 360, cadence: 66, speed: 4.5, currentGradient: 0.09, posture: 'standing' } },
+  ];
+
+  for (const cfg of poseConfigs) {
+    const rider = makeProTestRider({ id: `arm-${cfg.label}`, ...cfg.overrides });
+    const res = inspectArmsBikeLocal(flatSpline, flatCourse, rider, cfg.steps);
+    assert.equal(renderer.getRiderVisualState(rider.id)?.activePoseState, cfg.expected);
+
+    for (const s of res) {
+      assert.ok(
+        s.seamDot > 0.9999,
+        `${cfg.label} side=${s.side} elbow seam axial alignment must stay locked (dot=${s.seamDot.toFixed(6)})`
+      );
+      assert.ok(
+        Math.abs(s.elbow.x) >= 0.115 &&
+          Math.abs(s.elbow.x) <= Math.abs(s.hand.x) + 0.008,
+        `${cfg.label} side=${s.side} elbow must tuck cleanly inside ribs/bar without flaring past grip (|Ex|=${Math.abs(s.elbow.x).toFixed(3)}, |Hx|=${Math.abs(s.hand.x).toFixed(3)})`
+      );
+
+      if (cfg.label === 'steady' || cfg.label === 'hardPullHoods') {
+        assert.ok(
+          Math.abs(s.shoulder.x) < Math.abs(s.hand.x) - 0.01,
+          `${cfg.label} shoulders (${Math.abs(s.shoulder.x).toFixed(3)}) must stay narrower than hoods (${Math.abs(s.hand.x).toFixed(3)})`
+        );
+        const uFwdDeg = (Math.atan2(s.uDir.z, -s.uDir.y) * 180) / Math.PI;
+        const fYawDeg = Math.abs((Math.atan2(s.fDir.x, s.fDir.z) * 180) / Math.PI);
+        assert.ok(uFwdDeg > 3.0, `${cfg.label} upper arm must angle forward toward stem (got ${uFwdDeg.toFixed(1)}°)`);
+        assert.ok(fYawDeg < 5.0, `${cfg.label} forearm must run straight inline to hoods without inward hook (got ${fYawDeg.toFixed(1)}°)`);
+      }
+    }
+  }
+
+  // Hard pull full pedal cycle: cadence torso roll must NOT cause lateral elbow chicken-wing excursion
+  renderer.resetState();
+  const pullCycleRider = makeProTestRider({ id: 'pull-cycle', power: 420, targetRole: 'pull', posture: 'hoods', pedalAngle: 0 });
+  for (let warmup = 0; warmup < 75; warmup++) {
+    pullCycleRider.distance += 0.3;
+    renderer.update([pullCycleRider], flatSpline, pullCycleRider.id, 1 / 30, false, null, flatSpline.totalDistanceM, [], null, flatCourse);
+  }
+  let minLeftEx = Infinity;
+  let maxLeftEx = -Infinity;
+  for (let k = 0; k < 8; k++) {
+    pullCycleRider.pedalAngle = (k / 8) * Math.PI * 2;
+    pullCycleRider.distance += 0.1;
+    renderer.update([pullCycleRider], flatSpline, pullCycleRider.id, 1 / 60, false, null, flatSpline.totalDistanceM, [], null, flatCourse);
+    bikeFrames.getMatrixAt(0, bikeMat);
+    invBikeMat.copy(bikeMat).invert();
+    forearms.getMatrixAt(0, mFore);
+    mLocal.multiplyMatrices(invBikeMat, mFore);
+    mLocal.decompose(pFore, qFore, sFore);
+    if (pFore.x < minLeftEx) minLeftEx = pFore.x;
+    if (pFore.x > maxLeftEx) maxLeftEx = pFore.x;
+  }
+  assert.ok(
+    maxLeftEx - minLeftEx < 0.015,
+    `locked bike-local pole must isolate elbows from cadence torso roll (excursion=${((maxLeftEx - minLeftEx) * 1000).toFixed(1)}mm)`
+  );
+
+  // Sweeping curve cornering + Rear 3/4 Chase Camera verification
+  const cornerRider = makeProTestRider({ id: 'corner-chase', distance: 35, speed: 14.0, power: 340, targetRole: 'pull', posture: 'hoods' });
+  const cornerArms = inspectArmsBikeLocal(curvedSpline, curvedCourse, cornerRider, 75);
+  const cornerState = renderer.getRiderVisualState(cornerRider.id)!;
+  assert.ok(
+    Math.abs(cornerState.currentLean) > 0.08,
+    `sweeping curve must induce genuine corner lean (got ${cornerState.currentLean.toFixed(3)} rad)`
+  );
+
+  const chaseCam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 1000);
+  const bikePos = new THREE.Vector3();
+  const bikeQ = new THREE.Quaternion();
+  const bikeS = new THREE.Vector3();
+  bikeFrames.getMatrixAt(0, bikeMat);
+  bikeMat.decompose(bikePos, bikeQ, bikeS);
+  const bikeFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(bikeQ).normalize();
+  const bikeRight = new THREE.Vector3(-1, 0, 0).applyQuaternion(bikeQ).normalize();
+  chaseCam.position
+    .copy(bikePos)
+    .addScaledVector(bikeFwd, -4.2)
+    .addScaledVector(bikeRight, 1.45)
+    .addScaledVector(new THREE.Vector3(0, 1, 0), 1.65);
+  chaseCam.lookAt(bikePos.x, bikePos.y + 1.0, bikePos.z);
+  chaseCam.updateMatrixWorld();
+
+  const camNormal = chaseCam.matrixWorldInverse;
+  for (const arm of cornerArms) {
+    const viewUpperX = arm.uWorldX.clone().transformDirection(camNormal);
+    const viewForeX = arm.fWorldX.clone().transformDirection(camNormal);
+    assert.ok(
+      viewUpperX.dot(viewForeX) > 0.9999,
+      `rear 3/4 chase view side=${arm.side} must render sleeve and forearm aligned without seam twist`
+    );
+    assert.ok(arm.seamDot > 0.9999, `cornering side=${arm.side} elbow seam must stay aligned`);
+    assert.ok(
+      Math.abs(arm.elbow.x) <= Math.abs(arm.hand.x) + 0.008,
+      `cornering side=${arm.side} elbow must stay tucked inline with bar width`
+    );
+  }
+
+  // Dead-behind chase camera NDC projection confirms elbows stay strictly inside handlebar silhouette
+  const rearCam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 1000);
+  rearCam.position
+    .copy(bikePos)
+    .addScaledVector(bikeFwd, -4.2)
+    .addScaledVector(new THREE.Vector3(0, 1, 0), 1.65);
+  rearCam.lookAt(bikePos.x, bikePos.y + 1.0, bikePos.z);
+  rearCam.updateMatrixWorld();
+  const leftHandProj = cornerArms[0].handWorld.clone().project(rearCam);
+  const rightHandProj = cornerArms[1].handWorld.clone().project(rearCam);
+  const minHandNdcX = Math.min(leftHandProj.x, rightHandProj.x);
+  const maxHandNdcX = Math.max(leftHandProj.x, rightHandProj.x);
+  for (const arm of cornerArms) {
+    const elbowProj = arm.elbowWorld.clone().project(rearCam);
+    assert.ok(
+      elbowProj.x >= minHandNdcX - 0.004 && elbowProj.x <= maxHandNdcX + 0.004,
+      `dead-behind chase camera elbow NDC X (${elbowProj.x.toFixed(4)}) must stay tucked within bar grip span [${minHandNdcX.toFixed(4)}, ${maxHandNdcX.toFixed(4)}]`
+    );
+  }
+
+  renderer.dispose();
+});
+
