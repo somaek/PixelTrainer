@@ -66,9 +66,11 @@ import {
   type CameraRig3DUpdateParams,
 } from './cameraRig3d.ts';
 import {
+  collectBridgeAndWaterCausewaySpans,
   createFallbackOsmSceneryDataset,
   fetchOsmSceneryForCourse,
   loadCachedOsmSceneryDataset,
+  type OsmSceneryDataset3D,
 } from './osmLandcover3d.ts';
 import {
   SceneryInstancer3D,
@@ -112,6 +114,29 @@ export interface CameraCycleResult3D {
   mode: CameraMode3D;
   label: string;
   toastLabel: string;
+}
+
+function createBridgeSpanChecker(
+  spline: CourseSpline3D,
+  osm: OsmSceneryDataset3D,
+  terrain: Terrain3D,
+  course: CourseRoute
+): (distM: number) => boolean {
+  const spans = collectBridgeAndWaterCausewaySpans(spline, osm, terrain, course);
+  if (spans.length === 0) {
+    return () => false;
+  }
+  const isCircuit = spline.hasWrappedLeadOut;
+  return (distM: number) => {
+    const checkM = isCircuit ? spline.mapToCanonicalCircuitDistance(distM) : distM;
+    for (let i = 0; i < spans.length; i++) {
+      const span = spans[i];
+      if (checkM >= span.startM && checkM <= span.endM) {
+        return true;
+      }
+    }
+    return false;
+  };
 }
 
 export interface Render3DFrameState {
@@ -807,6 +832,16 @@ export class ThreeSceneRenderer {
   public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
     this.pelotonRenderer.setGraphicsQualityTier(tier);
     this.scenery?.setGraphicsQualityTier(tier);
+    if (this.courseMeshes) {
+      this.courseMeshes.setGraphicsQualityTier(tier);
+      if (this.cameraRig.isInitialized()) {
+        this.courseMeshes.updateVisibility(
+          this.camera.position,
+          this.computeRoadCullDistM(),
+          this.cameraRig.getSmoothedDistM()
+        );
+      }
+    }
   }
 
   public getGraphicsQualityTier(): PelotonGraphicsQualityTier {
@@ -824,7 +859,9 @@ export class ThreeSceneRenderer {
 
     const spline = new CourseSpline3D(course);
     this.courseSpline = spline;
-    this.courseMeshes = buildCourseRoadMeshes(spline, course, theme);
+    this.courseMeshes = buildCourseRoadMeshes(spline, course, theme, undefined, undefined, {
+      qualityTier: this.pelotonRenderer.getGraphicsQualityTier(),
+    });
     this.bannerDistsM.length = 0;
     const markers = this.courseMeshes.archMarkers;
     for (let i = 0; i < markers.length; i++) {
@@ -943,7 +980,8 @@ export class ThreeSceneRenderer {
             (x, z) => nextTerrain.sampleTerrainHeight(x, z),
             (x, z) => nextTerrain.sampleUncarvedTerrainHeight(x, z),
             (d) => initialOsm.sampleUrbanIntensityAtDistance(d),
-            (d) => initialOsm.sampleMetroIntensityAtDistance(d)
+            (d) => initialOsm.sampleMetroIntensityAtDistance(d),
+            createBridgeSpanChecker(spline, initialOsm, nextTerrain, course)
           );
         }
 
@@ -1006,7 +1044,8 @@ export class ThreeSceneRenderer {
                   (x, z) => nextTerrain.sampleTerrainHeight(x, z),
                   (x, z) => nextTerrain.sampleUncarvedTerrainHeight(x, z),
                   (d) => liveOsm.sampleUrbanIntensityAtDistance(d),
-                  (d) => liveOsm.sampleMetroIntensityAtDistance(d)
+                  (d) => liveOsm.sampleMetroIntensityAtDistance(d),
+                  createBridgeSpanChecker(spline, liveOsm, nextTerrain, course)
                 );
               }
               const liveScenery = new SceneryInstancer3D();
@@ -1734,6 +1773,7 @@ export class ThreeSceneRenderer {
     const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
     if (this.courseMeshes) {
       this.courseMeshes.applyStylePreset(this.stylePreset, maxAniso);
+      this.courseMeshes.setGraphicsQualityTier(this.pelotonRenderer.getGraphicsQualityTier());
     }
     this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
     this.paceCarRenderer.setStylePreset(this.stylePreset);

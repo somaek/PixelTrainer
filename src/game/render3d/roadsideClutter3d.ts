@@ -31,7 +31,13 @@ import {
   type OsmBuildingFootprint3D,
   type OsmSceneryDataset3D,
 } from './osmLandcover3d.ts';
-import { isSteepCliffDrop, type Render3DStylePreset } from './roadMeshBuilder.ts';
+import {
+  createRoadProfileSample3D,
+  GUARDRAIL_SHOULDER_OFFSET_M,
+  isSteepCliffDrop,
+  sampleRoadProfileAtDistance,
+  type Render3DStylePreset,
+} from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
   type SatelliteCoverSample,
@@ -90,7 +96,7 @@ const GRASS_PER_SLICE = 96; // Thicker multi-tone ditch grass ribbons outside gr
 const FLOWER_PER_SLICE = 12; // ~130 active wildflower clusters
 const BUSH_PER_SLICE = 42; // Dense multi-scale scrub bushes & chaparral across embankments (6m-42m)
 const ROCK_PER_SLICE = 16; // Faceted boulders & shale ledges embedded into steep cut-banks
-const GUARDRAIL_PER_SLICE = 6; // Strictly on steep downhill drop-offs (>18 deg) & bridges
+const GUARDRAIL_PER_SLICE = 10; // Support posts every 3m on steep downhill drop-offs (>18 deg) & bridges
 const POST_PER_SLICE = 4; // Sparse highway signs / green mileposts / orange-white snow poles
 const FENCE_PER_SLICE = 2; // Occasional broken pastoral segments (~15-20% flat/rolling, one side only)
 const POLE_PER_SLICE = 1; // Utility poles every 60m
@@ -669,21 +675,15 @@ function createGuardrailGeometry(kind: RailArchetype): THREE.BufferGeometry {
   const beamCol = kind === 'timber' ? 0x916a46 : 0xd0d7e0;
   const postCol = kind === 'timber' ? 0x6b4b32 : 0x64748b;
 
-  for (const pz of [-1.65, 0.0, 1.65]) {
-    const post = new THREE.BoxGeometry(0.11, 1.24, 0.12);
-    post.translate(0, 0.17, pz); // extends down to -0.45m
-    parts.push({ geom: post, color: postCol });
-  }
+  // Vertical support post placed just behind the continuous extruded rail beam (local -X points outward)
+  const post = new THREE.BoxGeometry(0.11, 1.24, 0.12);
+  post.translate(-0.08, 0.17, 0); // extends down to -0.45m and rises to +0.79m
+  parts.push({ geom: post, color: postCol });
 
-  const rail = new THREE.BoxGeometry(0.12, 0.22, 4.95);
-  rail.translate(0, 0.64, 0);
-  parts.push({ geom: rail, color: beamCol });
-
-  if (kind === 'timber') {
-    const lowerRail = new THREE.BoxGeometry(0.10, 0.14, 4.95);
-    lowerRail.translate(0, 0.34, 0);
-    parts.push({ geom: lowerRail, color: beamCol });
-  }
+  // Offset blockout bracket bridging the support post to the back face of the continuous beam
+  const bracket = new THREE.BoxGeometry(0.08, 0.22, 0.14);
+  bracket.translate(-0.03, 0.64, 0);
+  parts.push({ geom: bracket, color: beamCol });
 
   return mergeColoredParts(parts);
 }
@@ -874,6 +874,7 @@ export class RoadsideClutter3D {
   ];
   private readonly tmpFrame = createRoadFrame3D();
   private readonly tmpSwitchback = createSwitchbackSideSample3D();
+  private readonly tmpRoadProfile = createRoadProfileSample3D();
   private readonly tmpRoadHit: NearestRoadQueryResult = {
     distToCenterM: 0,
     roadY: 0,
@@ -2059,9 +2060,9 @@ export class RoadsideClutter3D {
     // 1. Road Furniture & Edge Rhythm (Far Window: Guardrails, Mileposts/Snow Poles, Sparse Fences, Poles)
     // -------------------------------------------------------------------------
     if (buildFar && !inChute) {
-      // Metal guardrails strictly on bridges and steep downhill drop-offs (downhill slope > 18°),
-      // NEVER on top of a stone retaining-wall parapet (the parapet itself is the barrier!)
-      const railBays = 3;
+      // Support posts every ~3m along steep downhill drop-offs (>18°) and bridges
+      // supporting the smooth continuous extruded W-beam rails in roadMeshBuilder.ts
+      const railBays = 5;
       const bayStepM = SLICE_LEN_M / railBays;
       for (const side of [-1, 1] as const) {
         const isDrop = side < 0 ? leftIsDropOff : rightIsDropOff;
@@ -2070,13 +2071,16 @@ export class RoadsideClutter3D {
           const distM = sliceStartM + (b + 0.5) * bayStepM;
           const bayOnBridge = this.isOnBridgeSpan(distM);
           if (!bayOnBridge && spline.hasSwitchbackDropZoneAtDistance(distM, side, 22.0)) continue;
-          spline.sampleRoadFrame(distM, side * 4.45, this.tmpFrame);
+          const profile = sampleRoadProfileAtDistance(distM, this.course, this.tmpRoadProfile);
+          const railLatM = profile.halfWidthM + GUARDRAIL_SHOULDER_OFFSET_M;
+          spline.sampleRoadFrame(distM, side * railLatM, this.tmpFrame);
           const rx = this.tmpFrame.position.x;
           const rz = this.tmpFrame.position.z;
           if (spline.isNearCrossingOrTurnaroundBulb(rx, rz, 14.0)) continue;
           if (!bayOnBridge && this.isSuppressedWaterXZ(rx, rz, 3.0)) continue;
           const hit = spline.queryNearestRoad(rx, rz, this.tmpRoadHit);
-          if (hit && hit.distToCenterM < MIN_CLEAR_FURNITURE_M) continue;
+          const minRailClearM = Math.min(MIN_CLEAR_FURNITURE_M, railLatM - 0.12);
+          if (hit && hit.distToCenterM < minRailClearM) continue;
           if (!bayOnBridge && spline.isPointInSwitchbackDropZone(rx, rz, hit, 22.0)) continue;
           // Skip metal guardrails wherever the stone cliffside retaining-wall parapet activates
           // (checked against uncarved DEM so the carved road trench never triggers false positives)
@@ -2098,7 +2102,7 @@ export class RoadsideClutter3D {
             : terrain.sampleVisualGroundHeight(rx, rz, hit);
           if (!Number.isFinite(gy) || (!bayOnBridge && this.isSuppressedWater(rx, rz, gy))) continue;
 
-          this.composeGradeAlignedMat(rx, gy, rz, 1.0, 1.0, bayStepM / 4.9, side);
+          this.composeGradeAlignedMat(rx, gy, rz, 1.0, 1.0, 1.0, side);
           this.pushSliceInstance(LAYER_GUARDRAIL, slot, this.tmpMat, 0xffffff);
         }
       }

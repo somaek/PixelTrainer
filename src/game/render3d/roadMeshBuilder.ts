@@ -10,9 +10,13 @@ import { resolveRouteBanners } from '../stageRace.ts';
 import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
 import { getImmediateRouteClimateProfile } from '../routeClimate.ts';
 import {
+  computeHairpinCrossSectionLimits,
   CourseSpline3D,
+  createHairpinCrossSectionLimits,
   createRoadFrame3D,
   createSwitchbackSideSample3D,
+  type AdaptiveRoadStations3D,
+  type RoadSubdivisionQuality,
 } from './courseSpline3d.ts';
 import {
   buildRoadIntersectionsGroup,
@@ -36,6 +40,16 @@ export const SURFACE_TRANSITION_APPROACH_M = 18.0;
 export const SURFACE_TRANSITION_SETTLE_M = 2.0;
 
 export const ROAD_SURFACE_ELEV_M = 0.12;
+export const ROAD_MARKING_Y_OFFSET_M = 0.015;
+export const ROAD_EDGE_LINE_INSET_M = 0.24;
+export const ROAD_EDGE_LINE_WIDTH_M = 0.15;
+export const ROAD_CENTER_LINE_WIDTH_M = 0.14;
+export const CENTER_DASH_CYCLE_M = 8.0;
+export const GUARDRAIL_SHOULDER_OFFSET_M = 0.65; // inner rail face at 3.75 + 0.65 = 4.40m on standard tarmac
+export const GUARDRAIL_BEAM_THICKNESS_M = 0.11;
+export const GUARDRAIL_BEAM_CENTER_Y_M = 0.64;
+export const GUARDRAIL_BEAM_HALF_HEIGHT_M = 0.12;
+
 export const VERGE_GRAVEL_SHOULDER_WIDTH_METERS = 1.35;
 export const VERGE_GRAVEL_HALF_WIDTH_METERS =
   ROAD_HALF_WIDTH_METERS + VERGE_GRAVEL_SHOULDER_WIDTH_METERS; // 5.10m
@@ -255,6 +269,13 @@ export interface ArchMarker3D {
   worldZ: number;
 }
 
+export interface BuildCourseRoadOptions {
+  qualityTier?: RoadSubdivisionQuality;
+  bridgeSpanChecker?: (distM: number) => boolean;
+  urbanIntensitySampler?: (distM: number) => number;
+  metroIntensitySampler?: (distM: number) => number;
+}
+
 export interface BuiltCourseMeshes {
   root: THREE.Group;
   groundMesh: THREE.Mesh;
@@ -265,13 +286,18 @@ export interface BuiltCourseMeshes {
   physicalArchCount: number;
   roadChunkCount: number;
   retainingWallChunkCount: number;
+  guardrailChunkCount: number;
   junctionCount: number;
   rebuildRetainingWalls: (
     carvedTerrainSampler: (x: number, z: number) => number,
     uncarvedTerrainSampler?: (x: number, z: number) => number,
     urbanIntensitySampler?: (distM: number) => number,
-    metroIntensitySampler?: (distM: number) => number
+    metroIntensitySampler?: (distM: number) => number,
+    bridgeSpanChecker?: (distM: number) => boolean
   ) => void;
+  setGraphicsQualityTier: (tier: RoadSubdivisionQuality) => void;
+  getGraphicsQualityTier: () => RoadSubdivisionQuality;
+  getRoadStationCount: () => number;
   updateVisibility: (
     cameraPos: THREE.Vector3,
     maxRoadDistM: number,
@@ -364,8 +390,9 @@ function finalizeTileTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
 }
 
 /**
- * Generates crisp retro 128x128 tarmac texture with subtle pixel grain,
- * solid white edge lines, and a classic dashed center line.
+ * Generates crisp 128x128 asphalt surface texture with subtle aggregate grain,
+ * tire-track wear, and edge border darkening (white edge lines & center dashes are
+ * extruded smoothly as dedicated arc-length UV ribbons in buildRoadMarkingsChunkGeometry).
  */
 function createTarmacTexture(): THREE.CanvasTexture {
   const size = 128;
@@ -402,16 +429,85 @@ function createTarmacTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, 4, size);
   ctx.fillRect(size - 4, 0, 4, size);
 
-  // Crisp solid edge lines
-  ctx.fillStyle = '#e8ecf0';
-  ctx.fillRect(6, 0, 3, size);
-  ctx.fillRect(size - 9, 0, 3, size);
+  return finalizeTileTexture(canvas);
+}
 
-  // Classic dashed centerline
-  ctx.fillStyle = '#f2e8b8';
-  ctx.fillRect(size / 2 - 2, 16, 4, 48);
-  ctx.fillRect(size / 2 - 2, 80, 4, 32);
+/**
+ * Generates a dedicated 128x128 RGBA texture for road-surface markings:
+ *   - Left band  (u in [0.00..0.44]): continuous solid edge paint (#edf1f5)
+ *   - Right band (u in [0.56..1.00]): dashed centerline stripe (#f3eccb), 37.5% duty cycle along V
+ */
+function createRoadMarkingsTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
 
+  const dashRows = Math.round(size * 0.375); // 3.0m painted dash per 8.0m cycle
+  for (let y = 0; y < size; y++) {
+    const inDash = y < dashRows;
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const grain = (deterministicNoise(x >> 1, y >> 1, 19) - 0.5) * 6;
+      if (x <= 56) {
+        data[idx] = clampByte(237 + grain);
+        data[idx + 1] = clampByte(241 + grain);
+        data[idx + 2] = clampByte(245 + grain);
+        data[idx + 3] = 255;
+      } else if (x >= 72 && inDash) {
+        data[idx] = clampByte(243 + grain);
+        data[idx + 1] = clampByte(236 + grain);
+        data[idx + 2] = clampByte(203 + grain);
+        data[idx + 3] = 255;
+      } else {
+        data[idx] = 0;
+        data[idx + 1] = 0;
+        data[idx + 2] = 0;
+        data[idx + 3] = 0;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return finalizeTileTexture(canvas);
+}
+
+/**
+ * Generates a tileable 128x128 corrugated galvanized steel W-beam (or weathered timber)
+ * guardrail texture parameterized across beam height U and arc length V.
+ */
+function createGuardrailTexture(isTimber: boolean): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      // Double W-beam corrugation profile across height (U) vs longitudinal wood plank grain
+      const wave = isTimber
+        ? Math.sin(u * Math.PI * 5.0) * 8
+        : Math.cos((u - 0.5) * Math.PI * 3.0) * 18;
+      const noise = (deterministicNoise(x >> 1, y >> 1, 419) - 0.5) * (isTimber ? 18 : 10);
+      const boltSpot =
+        !isTimber && y % 64 >= 29 && y % 64 <= 34 && Math.abs(u - 0.5) < 0.08 ? -26 : 0;
+      const idx = (y * size + x) * 4;
+      if (isTimber) {
+        data[idx] = clampByte(142 + wave + noise);
+        data[idx + 1] = clampByte(106 + wave * 0.8 + noise);
+        data[idx + 2] = clampByte(72 + wave * 0.6 + noise);
+      } else {
+        const lum = 204 + wave + noise + boltSpot;
+        data[idx] = clampByte(lum - 4);
+        data[idx + 1] = clampByte(lum + 1);
+        data[idx + 2] = clampByte(lum + 8);
+      }
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
   return finalizeTileTexture(canvas);
 }
 
@@ -1199,121 +1295,35 @@ function resolveSurfaceIndex(distM: number, course: CourseRoute): number {
   return 0;
 }
 
-function collectAdaptiveRoadDistances(spline: CourseSpline3D, course: CourseRoute): Float64Array {
-  const minD = spline.minDistM;
-  const maxD = spline.hasWrappedLeadOut ? spline.totalDistanceM : spline.maxDistM;
-
-  const rawPins: number[] = [0, spline.totalDistanceM];
+function collectCoursePinDistances(course: CourseRoute): number[] {
+  const pins: number[] = [];
   if (Array.isArray(course.sectors)) {
     for (let i = 0; i < course.sectors.length; i++) {
       const s = course.sectors[i];
       const isOffTarmac = s.roadType === 'cobbles' || s.roadType === 'sterrato';
       if (Number.isFinite(s.startKm)) {
         const sm = s.startKm * 1000;
-        rawPins.push(sm);
+        pins.push(sm);
         if (isOffTarmac) {
-          rawPins.push(sm - SURFACE_TRANSITION_APPROACH_M);
-          rawPins.push(sm - SURFACE_TRANSITION_APPROACH_M * 0.5);
-          rawPins.push(sm - 4);
-          rawPins.push(sm + SURFACE_TRANSITION_SETTLE_M);
+          pins.push(sm - SURFACE_TRANSITION_APPROACH_M);
+          pins.push(sm - SURFACE_TRANSITION_APPROACH_M * 0.5);
+          pins.push(sm - 4);
+          pins.push(sm + SURFACE_TRANSITION_SETTLE_M);
         }
       }
       if (Number.isFinite(s.endKm)) {
         const em = s.endKm * 1000;
-        rawPins.push(em);
+        pins.push(em);
         if (isOffTarmac) {
-          rawPins.push(em - SURFACE_TRANSITION_SETTLE_M);
-          rawPins.push(em + 4);
-          rawPins.push(em + SURFACE_TRANSITION_APPROACH_M * 0.5);
-          rawPins.push(em + SURFACE_TRANSITION_APPROACH_M);
+          pins.push(em - SURFACE_TRANSITION_SETTLE_M);
+          pins.push(em + 4);
+          pins.push(em + SURFACE_TRANSITION_APPROACH_M * 0.5);
+          pins.push(em + SURFACE_TRANSITION_APPROACH_M);
         }
       }
     }
   }
-  // Also pin self-overlap transitions, crossing spans, and turnaround bulb bounds
-  for (let i = 1; i < spline.sampleCount; i++) {
-    const prevCan = spline.isSampleCanonical(i - 1);
-    const currCan = spline.isSampleCanonical(i);
-    const prevOv = spline.getSampleOverlapType(i - 1);
-    const currOv = spline.getSampleOverlapType(i);
-    if (prevCan !== currCan || prevOv !== currOv) {
-      rawPins.push(spline.getSampleDistance(i));
-    }
-  }
-  for (let b = 0; b < spline.turnaroundBulbs.length; b++) {
-    const bd = spline.turnaroundBulbs[b].distM;
-    rawPins.push(bd - 28, bd, bd + 28);
-  }
-  for (let j = 0; j < spline.roadJunctions.length; j++) {
-    const junc = spline.roadJunctions[j];
-    rawPins.push(junc.pass1DistM, junc.pass2DistM);
-    for (let l = 0; l < junc.legs.length; l++) {
-      rawPins.push(junc.legs[l].mouthDistM);
-    }
-  }
-
-  rawPins.sort((a, b) => a - b);
-
-  const pins: number[] = [];
-  for (let i = 0; i < rawPins.length; i++) {
-    const p = rawPins[i];
-    if (p <= minD + 0.25 || p >= maxD - 0.25) continue;
-    if (pins.length === 0 || p - pins[pins.length - 1] >= 0.25) {
-      pins.push(p);
-    }
-  }
-
-  const dists: number[] = [minD];
-  let d = minD;
-  let pinIdx = 0;
-
-  while (d < maxD - 0.15) {
-    let maxAbsCurv = Math.abs(spline.sampleCurvature(d));
-    maxAbsCurv = Math.max(maxAbsCurv, Math.abs(spline.sampleCurvature(d + 8)));
-    maxAbsCurv = Math.max(maxAbsCurv, Math.abs(spline.sampleCurvature(d + 16)));
-    if (d - 8 > minD) {
-      maxAbsCurv = Math.max(maxAbsCurv, Math.abs(spline.sampleCurvature(d - 8)));
-    }
-
-    let nearBulbOrCrossing =
-      spline.isNearCrossingAtDistance(d, 20.0) || spline.isNearJunctionAtDistance(d, 6.0);
-    if (!nearBulbOrCrossing) {
-      for (let b = 0; b < spline.turnaroundBulbs.length; b++) {
-        if (Math.abs(d - spline.turnaroundBulbs[b].distM) <= 35.0) {
-          nearBulbOrCrossing = true;
-          break;
-        }
-      }
-    }
-
-    const step = maxAbsCurv > 0.001 || nearBulbOrCrossing ? 2.0 : 6.0;
-    let nextD = Math.min(maxD, d + step);
-
-    while (pinIdx < pins.length && pins[pinIdx] <= d + 0.15) {
-      pinIdx++;
-    }
-    if (pinIdx < pins.length && pins[pinIdx] <= nextD + 0.25) {
-      nextD = pins[pinIdx];
-      pinIdx++;
-    }
-
-    if (maxD - nextD < 0.2) {
-      nextD = maxD;
-    }
-
-    if (nextD > dists[dists.length - 1] + 0.01) {
-      dists.push(nextD);
-    }
-    d = nextD;
-  }
-
-  if (dists.length < 2) {
-    dists.push(maxD);
-  } else {
-    dists[dists.length - 1] = maxD;
-  }
-
-  return Float64Array.from(dists);
+  return pins;
 }
 
 /**
@@ -1358,6 +1368,13 @@ const ROAD_CROSS_SIN: readonly number[] = [
   Math.sin(Math.PI * 0.75),
   0.0,
 ];
+const ROAD_CROSS_COS: readonly number[] = [
+  1.0,
+  Math.cos(Math.PI * 0.25),
+  0.0,
+  Math.cos(Math.PI * 0.75),
+  -1.0,
+];
 
 /**
  * Partitions adaptive road distance rows into contiguous ~1.6km chunks that share
@@ -1394,10 +1411,11 @@ function partitionRoadChunkRanges(
 function buildRoadRibbonChunkGeometry(
   spline: CourseSpline3D,
   course: CourseRoute,
-  dists: Float64Array,
+  stations: AdaptiveRoadStations3D,
   startRow: number,
   endRow: number
 ): THREE.BufferGeometry | null {
+  const dists = stations.distM;
   const localRows = endRow - startRow + 1;
   if (localRows < 2) return null;
 
@@ -1451,32 +1469,65 @@ function buildRoadRibbonChunkGeometry(
   if (out === 0) return null;
 
   const positions = new Float32Array(localRows * vertsPerRow * 3);
+  const normals = new Float32Array(localRows * vertsPerRow * 3);
   const uvs = new Float32Array(localRows * vertsPerRow * 2);
 
-  const frame = createRoadFrame3D();
   const profile = createRoadProfileSample3D();
+  const hairpinLimits = createHairpinCrossSectionLimits();
 
   for (let localRow = 0; localRow < localRows; localRow++) {
-    const distM = dists[startRow + localRow];
-    spline.sampleRoadFrame(distM, 0, frame);
-    sampleRoadProfileAtDistance(distM, course, profile);
+    const gRow = startRow + localRow;
+    const distM = dists[gRow];
+    const px = stations.posX[gRow];
+    const py = stations.posY[gRow];
+    const pz = stations.posZ[gRow];
+    const rx = stations.rightX[gRow];
+    const rz = stations.rightZ[gRow];
+    const ux = stations.upX[gRow];
+    const uy = stations.upY[gRow];
+    const uz = stations.upZ[gRow];
 
-    const halfW = profile.halfWidthM;
+    sampleRoadProfileAtDistance(distM, course, profile);
+    computeHairpinCrossSectionLimits(
+      stations.localCurvature[gRow],
+      profile.halfWidthM,
+      ROAD_EDGE_LINE_INSET_M,
+      GUARDRAIL_SHOULDER_OFFSET_M,
+      VERGE_WIDTH_METERS,
+      hairpinLimits
+    );
+
+    const leftHalfW = hairpinLimits.leftRoadHalfW;
+    const rightHalfW = hairpinLimits.rightRoadHalfW;
     const crownH = profile.crownHeightM;
     const crossingLift = spline.getCrossingSecondaryLiftAtDistance(distM);
-    const baseSurfaceY = frame.position.y + ROAD_SURFACE_ELEV_M + crossingLift;
-    const vCoord = distM / ROAD_TILE_LENGTH_METERS;
+    const baseSurfaceY = py + ROAD_SURFACE_ELEV_M + crossingLift;
+    const vCoord = stations.arcLengthM[gRow] / ROAD_TILE_LENGTH_METERS;
 
     for (let k = 0; k < vertsPerRow; k++) {
       const u = ROAD_CROSS_U[k];
-      const lat = (u * 2 - 1) * halfW;
+      const lat =
+        k <= 2
+          ? -leftHalfW * (1 - k * 0.5)
+          : rightHalfW * ((k - 2) * 0.5);
       const crownY = ROAD_CROSS_SIN[k] * crownH;
 
       const vIdx = localRow * vertsPerRow + k;
       const pIdx = vIdx * 3;
-      positions[pIdx] = frame.position.x + frame.right.x * lat + frame.up.x * crownY;
-      positions[pIdx + 1] = baseSurfaceY + frame.up.y * crownY;
-      positions[pIdx + 2] = frame.position.z + frame.right.z * lat + frame.up.z * crownY;
+      positions[pIdx] = px + rx * lat + ux * crownY;
+      positions[pIdx + 1] = baseSurfaceY + uy * crownY;
+      positions[pIdx + 2] = pz + rz * lat + uz * crownY;
+
+      // Analytical surface normal tilted by crown slope along right axis (zero segment seam jumps)
+      const sideW = k < 2 ? leftHalfW : k > 2 ? rightHalfW : 0.5 * (leftHalfW + rightHalfW);
+      const dYdLat = crownH > 1e-5 ? ROAD_CROSS_COS[k] * crownH * (Math.PI * 0.5 / Math.max(0.5, sideW)) : 0;
+      let nx = ux - rx * dYdLat;
+      let ny = uy;
+      let nz = uz - rz * dYdLat;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      normals[pIdx] = nx / nLen;
+      normals[pIdx + 1] = ny / nLen;
+      normals[pIdx + 2] = nz / nLen;
 
       const uvIdx = vIdx * 2;
       uvs[uvIdx] = u;
@@ -1486,13 +1537,157 @@ function buildRoadRibbonChunkGeometry(
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   for (let g = 0; g < groups.length; g++) {
     geom.addGroup(groups[g].start, groups[g].count, groups[g].matIdx);
   }
   const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
   geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
-  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * Builds crisp white edge lines and dashed centerline strips from the EXACT same
+ * adaptive station array as the tarmac ribbon (`+ROAD_MARKING_Y_OFFSET_M` vertical lift
+ * plus `polygonOffset`, strict arc-length `V` UVs so dashes never squish on curves).
+ */
+function buildRoadMarkingsChunkGeometry(
+  spline: CourseSpline3D,
+  course: CourseRoute,
+  stations: AdaptiveRoadStations3D,
+  startRow: number,
+  endRow: number
+): THREE.BufferGeometry | null {
+  const dists = stations.distM;
+  const localRows = endRow - startRow + 1;
+  if (localRows < 2) return null;
+
+  const vertsPerRow = 6; // [leftEdgeL, leftEdgeR, centerL, centerR, rightEdgeL, rightEdgeR]
+  const stripsPerSeg = 3;
+  const segCount = localRows - 1;
+  const maxIndices = new Uint32Array(segCount * stripsPerSeg * 6);
+  const hasJunctions = spline.roadJunctions.length > 0;
+
+  let out = 0;
+  for (let localSeg = 0; localSeg < segCount; localSeg++) {
+    const globalSeg = startRow + localSeg;
+    if (shouldSkipSecondarySegment(spline, dists, globalSeg)) {
+      continue;
+    }
+    const midDist = 0.5 * (dists[globalSeg] + dists[globalSeg + 1]);
+    if (resolveSurfaceIndex(midDist, course) !== 0) {
+      continue; // tarmac markings only (skip cobbles & sterrato)
+    }
+    if (spline.isNearCrossingAtDistance(midDist, 10.0)) {
+      continue;
+    }
+    if (hasJunctions) {
+      const mx = 0.5 * (stations.posX[globalSeg] + stations.posX[globalSeg + 1]);
+      const mz = 0.5 * (stations.posZ[globalSeg] + stations.posZ[globalSeg + 1]);
+      if (spline.isPointInJunctionFootprint(mx, mz, -0.5)) {
+        continue;
+      }
+    }
+
+    const row0 = localSeg * vertsPerRow;
+    const row1 = (localSeg + 1) * vertsPerRow;
+    for (let s = 0; s < stripsPerSeg; s++) {
+      const a0 = row0 + s * 2;
+      const b0 = a0 + 1;
+      const a1 = row1 + s * 2;
+      const b1 = a1 + 1;
+      maxIndices[out++] = a0;
+      maxIndices[out++] = b0;
+      maxIndices[out++] = b1;
+      maxIndices[out++] = a0;
+      maxIndices[out++] = b1;
+      maxIndices[out++] = a1;
+    }
+  }
+
+  if (out === 0) return null;
+
+  const positions = new Float32Array(localRows * vertsPerRow * 3);
+  const normals = new Float32Array(localRows * vertsPerRow * 3);
+  const uvs = new Float32Array(localRows * vertsPerRow * 2);
+
+  const profile = createRoadProfileSample3D();
+  const hairpinLimits = createHairpinCrossSectionLimits();
+  const edgeHalfW = ROAD_EDGE_LINE_WIDTH_M * 0.5;
+  const centerHalfW = ROAD_CENTER_LINE_WIDTH_M * 0.5;
+  const latOffsets = new Float64Array(vertsPerRow);
+  const stripUCoords: readonly number[] = [0.08, 0.36, 0.64, 0.92, 0.08, 0.36];
+
+  for (let localRow = 0; localRow < localRows; localRow++) {
+    const gRow = startRow + localRow;
+    const distM = dists[gRow];
+    const px = stations.posX[gRow];
+    const py = stations.posY[gRow];
+    const pz = stations.posZ[gRow];
+    const rx = stations.rightX[gRow];
+    const rz = stations.rightZ[gRow];
+    const ux = stations.upX[gRow];
+    const uy = stations.upY[gRow];
+    const uz = stations.upZ[gRow];
+
+    sampleRoadProfileAtDistance(distM, course, profile);
+    computeHairpinCrossSectionLimits(
+      stations.localCurvature[gRow],
+      profile.halfWidthM,
+      ROAD_EDGE_LINE_INSET_M,
+      GUARDRAIL_SHOULDER_OFFSET_M,
+      VERGE_WIDTH_METERS,
+      hairpinLimits
+    );
+
+    const leftCenter = -(hairpinLimits.leftRoadHalfW - hairpinLimits.leftEdgeInsetM);
+    const rightCenter = hairpinLimits.rightRoadHalfW - hairpinLimits.rightEdgeInsetM;
+    const scaledLeftHalf =
+      edgeHalfW * (hairpinLimits.leftRoadHalfW / Math.max(0.5, profile.halfWidthM));
+    const scaledRightHalf =
+      edgeHalfW * (hairpinLimits.rightRoadHalfW / Math.max(0.5, profile.halfWidthM));
+
+    latOffsets[0] = leftCenter - scaledLeftHalf;
+    latOffsets[1] = leftCenter + scaledLeftHalf;
+    latOffsets[2] = -centerHalfW;
+    latOffsets[3] = centerHalfW;
+    latOffsets[4] = rightCenter - scaledRightHalf;
+    latOffsets[5] = rightCenter + scaledRightHalf;
+
+    const crossingLift = spline.getCrossingSecondaryLiftAtDistance(distM);
+    const baseSurfaceY = py + ROAD_SURFACE_ELEV_M + crossingLift + ROAD_MARKING_Y_OFFSET_M;
+    const vCoord = stations.arcLengthM[gRow] / CENTER_DASH_CYCLE_M;
+    const crownH = profile.crownHeightM;
+
+    for (let k = 0; k < vertsPerRow; k++) {
+      const lat = latOffsets[k];
+      const sideW = lat < 0 ? hairpinLimits.leftRoadHalfW : hairpinLimits.rightRoadHalfW;
+      const crownY = sampleRoadCrownElevationOffset(lat, sideW, crownH);
+
+      const vIdx = localRow * vertsPerRow + k;
+      const pIdx = vIdx * 3;
+      positions[pIdx] = px + rx * lat + ux * crownY;
+      positions[pIdx + 1] = baseSurfaceY + uy * crownY;
+      positions[pIdx + 2] = pz + rz * lat + uz * crownY;
+
+      normals[pIdx] = ux;
+      normals[pIdx + 1] = uy;
+      normals[pIdx + 2] = uz;
+
+      const uvIdx = vIdx * 2;
+      uvs[uvIdx] = stripUCoords[k];
+      uvs[uvIdx + 1] = vCoord;
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
+  geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
   geom.computeBoundingSphere();
   return geom;
 }
@@ -1537,10 +1732,11 @@ function sampleVergeDropForReach(reachFromEdgeM: number): number {
 function computeRetainingWallRowState(
   spline: CourseSpline3D,
   course: CourseRoute,
-  dists: Float64Array,
+  stations: AdaptiveRoadStations3D,
   carvedTerrainSampler?: (x: number, z: number) => number,
   uncarvedTerrainSampler?: (x: number, z: number) => number
 ): RetainingWallRowState {
+  const dists = stations.distM;
   const rowCount = dists.length;
   const makeSide = (): RetainingWallSideRowState => {
     const lowerRoadY = new Float32Array(rowCount);
@@ -1564,9 +1760,9 @@ function computeRetainingWallRowState(
   left.clearanceM.fill(Infinity);
   right.clearanceM.fill(Infinity);
 
-  const frame = createRoadFrame3D();
   const profile = createRoadProfileSample3D();
   const sb = createSwitchbackSideSample3D();
+  const hairpinLimits = createHairpinCrossSectionLimits();
   const hasJunctions = spline.roadJunctions.length > 0;
   const cliffSampler = uncarvedTerrainSampler ?? carvedTerrainSampler;
 
@@ -1582,9 +1778,12 @@ function computeRetainingWallRowState(
 
   for (let row = 0; row < rowCount; row++) {
     const d = dists[row];
-    spline.sampleRoadFrame(d, 0, frame);
+    const px = stations.posX[row];
+    const roadY = stations.posY[row];
+    const pz = stations.posZ[row];
+    const rx = stations.rightX[row];
+    const rz = stations.rightZ[row];
     sampleRoadProfileAtDistance(d, course, profile);
-    const roadY = frame.position.y;
     const innerW = profile.halfWidthM;
     roadYArr[row] = roadY;
     innerWArr[row] = innerW;
@@ -1592,7 +1791,7 @@ function computeRetainingWallRowState(
     const skipWall =
       spline.isFullySnappedSecondaryAtDistance(d) ||
       spline.isNearCrossingAtDistance(d, 12.0) ||
-      (hasJunctions && spline.isPointInJunctionFootprint(frame.position.x, frame.position.z, -1.0));
+      (hasJunctions && spline.isPointInJunctionFootprint(px, pz, -1.0));
     if (skipWall) {
       suppressedRow[row] = 1;
     }
@@ -1606,8 +1805,8 @@ function computeRetainingWallRowState(
 
       let carvedNearY = NaN;
       if (carvedTerrainSampler) {
-        const pxNear = frame.position.x + frame.right.x * (side * 4.6);
-        const pzNear = frame.position.z + frame.right.z * (side * 4.6);
+        const pxNear = px + rx * (side * 4.6);
+        const pzNear = pz + rz * (side * 4.6);
         const sNear = carvedTerrainSampler(pxNear, pzNear);
         if (Number.isFinite(sNear)) carvedNearY = sNear;
       }
@@ -1615,10 +1814,10 @@ function computeRetainingWallRowState(
       let uncarvedNearY = NaN;
       let uncarvedFarY = NaN;
       if (cliffSampler) {
-        const uxNear = frame.position.x + frame.right.x * (side * 5.0);
-        const uzNear = frame.position.z + frame.right.z * (side * 5.0);
-        const uxFar = frame.position.x + frame.right.x * (side * 14.0);
-        const uzFar = frame.position.z + frame.right.z * (side * 14.0);
+        const uxNear = px + rx * (side * 5.0);
+        const uzNear = pz + rz * (side * 5.0);
+        const uxFar = px + rx * (side * 14.0);
+        const uzFar = pz + rz * (side * 14.0);
         const uN = cliffSampler(uxNear, uzNear);
         const uF = cliffSampler(uxFar, uzFar);
         if (Number.isFinite(uN)) uncarvedNearY = uN;
@@ -1731,15 +1930,30 @@ function computeRetainingWallRowState(
 
   // Compute dynamic verge apron outer reach and wall toe-skirt reach per row and per side
   for (let row = 0; row < rowCount; row++) {
-    const normalOuterReach = Math.max(
+    const nominalOuterReach = Math.max(
       RETAINING_WALL_CLIPPED_VERGE_REACH_M,
       VERGE_OUTER_HALF_WIDTH_METERS - innerWArr[row]
     );
+    computeHairpinCrossSectionLimits(
+      stations.localCurvature[row],
+      innerWArr[row],
+      ROAD_EDGE_LINE_INSET_M,
+      RETAINING_WALL_SHOULDER_OFFSET_M,
+      nominalOuterReach,
+      hairpinLimits
+    );
+
     for (let sIdx = 0; sIdx < 2; sIdx++) {
       const sideState = sIdx === 0 ? left : right;
+      const sideMaxVergeReach =
+        sIdx === 0 ? hairpinLimits.leftMaxVergeReachM : hairpinLimits.rightMaxVergeReachM;
+      const normalOuterReach = Math.min(nominalOuterReach, sideMaxVergeReach);
       if (sideState.active[row] === 1) {
         // Retaining wall active: terminate upper shoulder strip cleanly inside stone parapet (~4.10m)
-        sideState.vergeReachM[row] = RETAINING_WALL_CLIPPED_VERGE_REACH_M;
+        sideState.vergeReachM[row] = Math.min(
+          RETAINING_WALL_CLIPPED_VERGE_REACH_M,
+          sideMaxVergeReach
+        );
         // On cliffs and wider (>9.5m) switchbacks, emit a grassy toe-slope skirt from the buried
         // wall foot out to visible terrain / lower shoulder so the <=13m omitted terrain ring NEVER shows as a pit!
         if (!Number.isNaN(sideState.toeFootY[row])) {
@@ -1771,16 +1985,64 @@ function computeRetainingWallRowState(
   return { left, right };
 }
 
+function computeCrossSectionSegmentNormal(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  tx: number,
+  ty: number,
+  tz: number,
+  fbx: number,
+  fby: number,
+  fbz: number
+): [number, number, number] {
+  const ex = bx - ax;
+  const ey = by - ay;
+  const ez = bz - az;
+  const nx = ey * tz - ez * ty;
+  const ny = ez * tx - ex * tz;
+  const nz = ex * ty - ey * tx;
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-6) {
+    return [fbx, fby, fbz];
+  }
+  return [nx / len, ny / len, nz / len];
+}
+
+function normalizeNormalPair(
+  nx0: number,
+  ny0: number,
+  nz0: number,
+  nx1: number,
+  ny1: number,
+  nz1: number,
+  fbx: number,
+  fby: number,
+  fbz: number
+): [number, number, number] {
+  const nx = nx0 + nx1;
+  const ny = ny0 + ny1;
+  const nz = nz0 + nz1;
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-6) {
+    return [fbx, fby, fbz];
+  }
+  return [nx / len, ny / len, nz / len];
+}
+
 /**
  * Builds wide sloped grassy/earth verge aprons on BOTH sides of the road (to +-16m) for a single chunk,
- * dynamically hugging the road's tapered edge width (3.75m tarmac, 3.55m dirt, 2.20m cobbles),
- * clipping cleanly against stacked switchback legs, and terminating at the shoulder edge whenever
- * a battered retaining wall is active.
+ * dynamically hugging the road's tapered (and hairpin-clamped) edge width, using the exact same
+ * AdaptiveRoadStations3D cross-section as the tarmac ribbon, split urban curb crest normals,
+ * arc-length UVs, and smooth analytical curve normals.
  */
 function buildVergeAndEmbankmentChunkGeometry(
   spline: CourseSpline3D,
   course: CourseRoute,
-  dists: Float64Array,
+  stations: AdaptiveRoadStations3D,
   isTuscanyDirt: boolean,
   wallState: RetainingWallRowState,
   startRow: number,
@@ -1790,13 +2052,14 @@ function buildVergeAndEmbankmentChunkGeometry(
   urbanIntensitySampler?: (distM: number) => number,
   metroIntensitySampler?: (distM: number) => number
 ): THREE.BufferGeometry | null {
+  const dists = stations.distM;
   const localRows = endRow - startRow + 1;
   if (localRows < 2) return null;
 
-  // 8 vertices per cross-section:
-  // Left apron (4): outer (-16.0m), mid (-7.0m), gravelEdge (-5.10m), innerEdge (-3.75m)
-  // Right apron (4): innerEdge (+3.75m), gravelEdge (+5.10m), mid (+7.0m), outer (+16.0m)
-  const vertsPerRow = 8;
+  // 10 vertices per cross-section (split curb top crest so urban deck & curb riser never smear normals):
+  // Left apron (5):  0=outer (-16m), 1=mid (-7m), 2=curbTopDeck, 3=curbTopRiser, 4=innerEdge
+  // Right apron (5): 5=innerEdge, 6=curbTopRiser, 7=curbTopDeck, 8=mid (+7m), 9=outer (+16m)
+  const vertsPerRow = 10;
   const segCount = localRows - 1;
   // 6 quads per segment (3 left, 3 right) => 6 * 6 = 36 indices per segment
   const maxIndices = new Uint32Array(segCount * 36);
@@ -1806,10 +2069,10 @@ function buildVergeAndEmbankmentChunkGeometry(
   const quadPairs: ReadonlyArray<[number, number]> = [
     [0, 1],
     [1, 2],
-    [2, 3],
-    [4, 5],
+    [3, 4],
     [5, 6],
-    [6, 7],
+    [7, 8],
+    [8, 9],
   ];
 
   const hasJunctions = spline.roadJunctions.length > 0;
@@ -1916,26 +2179,28 @@ function buildVergeAndEmbankmentChunkGeometry(
   if (out === 0) return null;
 
   const positions = new Float32Array(localRows * vertsPerRow * 3);
+  const normals = new Float32Array(localRows * vertsPerRow * 3);
   const colors = new Float32Array(localRows * vertsPerRow * 3);
   const uvs = new Float32Array(localRows * vertsPerRow * 2);
 
   // Clamped [0..1] U coordinates across the apron:
-  // [0.0 .. 0.11] = ±3.75m..±5.10m dusty gravel shoulder (#9d927e)
+  // [0.0 .. 0.11] = ±roadEdge..±5.10m dusty gravel shoulder (#9d927e)
   // [0.11 .. 1.0] = ±5.10m..±16.0m earthy grass transition
-  const uCoords = [1.0, 0.28, 0.105, 0.0, 0.0, 0.105, 0.28, 1.0];
+  const uCoords = [1.0, 0.28, 0.105, 0.105, 0.0, 0.0, 0.105, 0.105, 0.28, 1.0];
+  // Map split curb vertices back to the 8 logical color bands so non-urban gravel/grass stays 100% seamless
+  const logicalColorBand = [0, 1, 2, 2, 3, 4, 5, 5, 6, 7];
 
-  // Vertex color profile:
-  // - Inner gravel shoulder strip (±3.75m to ±5.10m, k=2,3,4,5): dusty gravel/sand shoulder (#9d927e)
-  // - Mid earthy grass transition (±7.0m, k=1,6) and outer skirt (±16.0m, k=0,7)
   const baseRowRGB: ReadonlyArray<readonly [number, number, number]> = [
-    [0.84, 0.85, 0.82], // -16.0m outer grass
-    [0.95, 0.97, 0.92], // -7.0m mid earthy grass
-    [0.98, 0.94, 0.86], // -5.10m outer gravel shoulder edge
-    [1.03, 0.98, 0.89], // -3.75m inner gravel shoulder lip (#9d927e harmonized)
-    [1.03, 0.98, 0.89], // +3.75m inner gravel shoulder lip (#9d927e harmonized)
-    [0.98, 0.94, 0.86], // +5.10m outer gravel shoulder edge
-    [0.95, 0.97, 0.92], // +7.0m mid earthy grass
-    [0.84, 0.85, 0.82], // +16.0m outer grass
+    [0.84, 0.85, 0.82], // outer grass
+    [0.95, 0.97, 0.92], // mid earthy grass
+    [0.98, 0.94, 0.86], // curb top deck (split)
+    [0.98, 0.94, 0.86], // curb top riser (split)
+    [1.03, 0.98, 0.89], // left inner lip
+    [1.03, 0.98, 0.89], // right inner lip
+    [0.98, 0.94, 0.86], // right curb top riser (split)
+    [0.98, 0.94, 0.86], // right curb top deck (split)
+    [0.95, 0.97, 0.92], // mid earthy grass
+    [0.84, 0.85, 0.82], // outer grass
   ];
 
   // Muddy gutter tint beside narrow cobbles (rich damp earth/mud banks)
@@ -1950,46 +2215,80 @@ function buildVergeAndEmbankmentChunkGeometry(
     ? [1.04, 1.02, 0.97]
     : [1.04, 0.97, 0.88];
 
-  const frame = createRoadFrame3D();
   const profile = createRoadProfileSample3D();
+  const hairpinLimits = createHairpinCrossSectionLimits();
+  const rowPosX = new Float64Array(vertsPerRow);
+  const rowPosY = new Float64Array(vertsPerRow);
+  const rowPosZ = new Float64Array(vertsPerRow);
 
   for (let localRow = 0; localRow < localRows; localRow++) {
     const globalRow = startRow + localRow;
     const distM = dists[globalRow];
-    spline.sampleRoadFrame(distM, 0, frame);
+    const px = stations.posX[globalRow];
+    const py = stations.posY[globalRow];
+    const pz = stations.posZ[globalRow];
+    const rx = stations.rightX[globalRow];
+    const rz = stations.rightZ[globalRow];
+    const tx = stations.tanX[globalRow];
+    const ty = stations.tanY[globalRow];
+    const tz = stations.tanZ[globalRow];
+    const ux = stations.upX[globalRow];
+    const uy = stations.upY[globalRow];
+    const uz = stations.upZ[globalRow];
+
     sampleRoadProfileAtDistance(distM, course, profile);
-    const vCoord = distM / VERGE_TILE_LENGTH_METERS;
+    computeHairpinCrossSectionLimits(
+      stations.localCurvature[globalRow],
+      profile.halfWidthM,
+      ROAD_EDGE_LINE_INSET_M,
+      GUARDRAIL_SHOULDER_OFFSET_M,
+      VERGE_WIDTH_METERS,
+      hairpinLimits
+    );
 
-    const innerW = profile.halfWidthM;
-    const normalMidSpan = Math.max(0.1, Math.min(VERGE_MID_HALF_WIDTH_METERS, innerW + 3.25) - innerW);
+    const vCoord = stations.arcLengthM[globalRow] / VERGE_TILE_LENGTH_METERS;
+    const leftInnerW = hairpinLimits.leftRoadHalfW;
+    const rightInnerW = hairpinLimits.rightRoadHalfW;
+    const leftNormalMidSpan = Math.max(
+      0.1,
+      Math.min(VERGE_MID_HALF_WIDTH_METERS, profile.halfWidthM + 3.25) - profile.halfWidthM
+    );
+    const rightNormalMidSpan = leftNormalMidSpan;
 
-    const leftReach = wallState.left.vergeReachM[globalRow];
+    const leftReach = Math.min(wallState.left.vergeReachM[globalRow], hairpinLimits.leftMaxVergeReachM);
     const leftGravelSpan = Math.min(VERGE_GRAVEL_SHOULDER_WIDTH_METERS, leftReach * 0.45);
-    const leftMidSpan = Math.min(normalMidSpan, leftReach * 0.72);
+    const leftMidSpan = Math.min(leftNormalMidSpan, leftReach * 0.72);
 
-    const rightReach = wallState.right.vergeReachM[globalRow];
+    const rightReach = Math.min(
+      wallState.right.vergeReachM[globalRow],
+      hairpinLimits.rightMaxVergeReachM
+    );
     const rightGravelSpan = Math.min(VERGE_GRAVEL_SHOULDER_WIDTH_METERS, rightReach * 0.45);
-    const rightMidSpan = Math.min(normalMidSpan, rightReach * 0.72);
+    const rightMidSpan = Math.min(rightNormalMidSpan, rightReach * 0.72);
 
     const cw = profile.cobbleWeight;
     const dw = profile.dirtWeight;
 
     const rowOffsets = [
-      -(innerW + leftReach),
-      -(innerW + leftMidSpan),
-      -(innerW + leftGravelSpan),
-      -innerW,
-      innerW,
-      innerW + rightGravelSpan,
-      innerW + rightMidSpan,
-      innerW + rightReach,
+      -(leftInnerW + leftReach),
+      -(leftInnerW + leftMidSpan),
+      -(leftInnerW + leftGravelSpan),
+      -(leftInnerW + leftGravelSpan),
+      -leftInnerW,
+      rightInnerW,
+      rightInnerW + rightGravelSpan,
+      rightInnerW + rightGravelSpan,
+      rightInnerW + rightMidSpan,
+      rightInnerW + rightReach,
     ];
     const rowDrops = [
       sampleVergeDropForReach(leftReach),
       sampleVergeDropForReach(leftMidSpan),
       sampleVergeDropForReach(leftGravelSpan),
+      sampleVergeDropForReach(leftGravelSpan),
       VERGE_INNER_Y_OFFSET,
       VERGE_INNER_Y_OFFSET,
+      sampleVergeDropForReach(rightGravelSpan),
       sampleVergeDropForReach(rightGravelSpan),
       sampleVergeDropForReach(rightMidSpan),
       sampleVergeDropForReach(rightReach),
@@ -1997,8 +2296,14 @@ function buildVergeAndEmbankmentChunkGeometry(
 
     const leftHasWall = wallState.left.active[globalRow] === 1;
     const rightHasWall = wallState.right.active[globalRow] === 1;
-    const leftHasToe = leftHasWall && wallState.left.toeReachM[globalRow] > 1.2 && !Number.isNaN(wallState.left.toeFootY[globalRow]);
-    const rightHasToe = rightHasWall && wallState.right.toeReachM[globalRow] > 1.2 && !Number.isNaN(wallState.right.toeFootY[globalRow]);
+    const leftHasToe =
+      leftHasWall &&
+      wallState.left.toeReachM[globalRow] > 1.2 &&
+      !Number.isNaN(wallState.left.toeFootY[globalRow]);
+    const rightHasToe =
+      rightHasWall &&
+      wallState.right.toeReachM[globalRow] > 1.2 &&
+      !Number.isNaN(wallState.right.toeFootY[globalRow]);
 
     const urbanIntensity = urbanIntensitySampler
       ? urbanIntensitySampler(distM)
@@ -2012,75 +2317,103 @@ function buildVergeAndEmbankmentChunkGeometry(
     const rightUrbanSidewalk = !rightHasWall && urbanWeight > 0.05 && rightReach >= 1.8;
 
     // Raised granite curb (+0.14m) + flat concrete sidewalk deck:
-    // Narrower (~2.25m) sidewalks on small-town streets (e.g. Oudenaarde) vs grand ~4.4m Parisian boulevards.
+    // Narrower (~2.25m) sidewalks on small-town streets vs grand ~4.4m Parisian boulevards.
     const targetWalkSpan = 2.25 + 2.15 * metroWeight;
     if (leftUrbanSidewalk) {
       const curbOffset = Math.min(0.26, leftReach * 0.22);
       const walkSpan = Math.min(Math.max(curbOffset + 0.6, targetWalkSpan), leftReach * 0.72);
       const curbRise = ROAD_SURFACE_ELEV_M + 0.14 * urbanWeight;
-      rowOffsets[2] = -(innerW + curbOffset);
-      rowOffsets[1] = -(innerW + walkSpan);
-      rowDrops[3] = ROAD_SURFACE_ELEV_M - 0.015;
+      rowOffsets[3] = -(leftInnerW + curbOffset);
+      rowOffsets[2] = -(leftInnerW + curbOffset);
+      rowOffsets[1] = -(leftInnerW + walkSpan);
+      rowDrops[4] = ROAD_SURFACE_ELEV_M - 0.015;
+      rowDrops[3] = curbRise;
       rowDrops[2] = curbRise;
       rowDrops[1] = curbRise;
-      rowDrops[0] = Math.min(curbRise - 0.12, sampleVergeDropForReach(leftReach) * (1 - urbanWeight * 0.72));
+      rowDrops[0] = Math.min(
+        curbRise - 0.12,
+        sampleVergeDropForReach(leftReach) * (1 - urbanWeight * 0.72)
+      );
     }
     if (rightUrbanSidewalk) {
       const curbOffset = Math.min(0.26, rightReach * 0.22);
       const walkSpan = Math.min(Math.max(curbOffset + 0.6, targetWalkSpan), rightReach * 0.72);
       const curbRise = ROAD_SURFACE_ELEV_M + 0.14 * urbanWeight;
-      rowOffsets[5] = innerW + curbOffset;
-      rowOffsets[6] = innerW + walkSpan;
-      rowDrops[4] = ROAD_SURFACE_ELEV_M - 0.015;
-      rowDrops[5] = curbRise;
+      rowOffsets[6] = rightInnerW + curbOffset;
+      rowOffsets[7] = rightInnerW + curbOffset;
+      rowOffsets[8] = rightInnerW + walkSpan;
+      rowDrops[5] = ROAD_SURFACE_ELEV_M - 0.015;
       rowDrops[6] = curbRise;
-      rowDrops[7] = Math.min(curbRise - 0.12, sampleVergeDropForReach(rightReach) * (1 - urbanWeight * 0.72));
+      rowDrops[7] = curbRise;
+      rowDrops[8] = curbRise;
+      rowDrops[9] = Math.min(
+        curbRise - 0.12,
+        sampleVergeDropForReach(rightReach) * (1 - urbanWeight * 0.72)
+      );
     }
 
-    // When a retaining wall has a grassy toe-skirt, position k=1/6 tucked inside the wall foot
-    // and k=0/7 reaching out to visible Tier 1 terrain / lower shoulder so the <=13m omitted hole is sealed.
+    // When a retaining wall has a grassy toe-skirt, position k=1/8 tucked inside the wall foot
+    // and k=0/9 reaching out to visible Tier 1 terrain / lower shoulder so the <=13m omitted hole is sealed.
     if (leftHasToe) {
       const toeFootY = wallState.left.toeFootY[globalRow];
-      const dropToFoot = Math.max(0.5, frame.position.y + 0.55 - toeFootY);
-      const batterM = Math.min(dropToFoot * RETAINING_WALL_BATTER_TAN, wallState.left.maxBatterM[globalRow]);
+      const dropToFoot = Math.max(0.5, py + 0.55 - toeFootY);
+      const batterM = Math.min(
+        dropToFoot * RETAINING_WALL_BATTER_TAN,
+        wallState.left.maxBatterM[globalRow]
+      );
       const wallFootReach =
         RETAINING_WALL_SHOULDER_OFFSET_M + RETAINING_WALL_PARAPET_WIDTH_M + batterM;
-      const toeInnerReach = Math.max(0.45, wallFootReach - 0.35);
-      const toeOuterReach = Math.max(wallFootReach + 0.65, wallState.left.toeReachM[globalRow]);
-      rowOffsets[1] = -(innerW + toeInnerReach);
-      rowOffsets[0] = -(innerW + toeOuterReach);
-      rowDrops[1] = toeFootY + 0.12 - frame.position.y;
-      rowDrops[0] = toeFootY - 0.55 - frame.position.y;
+      const toeOuterReach = Math.min(
+        hairpinLimits.leftMaxVergeReachM,
+        Math.max(wallFootReach + 0.65, wallState.left.toeReachM[globalRow])
+      );
+      const toeInnerReach = Math.min(
+        Math.max(0.25, toeOuterReach - 0.25),
+        Math.max(0.45, wallFootReach - 0.35)
+      );
+      rowOffsets[1] = -(leftInnerW + toeInnerReach);
+      rowOffsets[0] = -(leftInnerW + toeOuterReach);
+      rowDrops[1] = toeFootY + 0.12 - py;
+      rowDrops[0] = toeFootY - 0.55 - py;
     }
     if (rightHasToe) {
       const toeFootY = wallState.right.toeFootY[globalRow];
-      const dropToFoot = Math.max(0.5, frame.position.y + 0.55 - toeFootY);
-      const batterM = Math.min(dropToFoot * RETAINING_WALL_BATTER_TAN, wallState.right.maxBatterM[globalRow]);
+      const dropToFoot = Math.max(0.5, py + 0.55 - toeFootY);
+      const batterM = Math.min(
+        dropToFoot * RETAINING_WALL_BATTER_TAN,
+        wallState.right.maxBatterM[globalRow]
+      );
       const wallFootReach =
         RETAINING_WALL_SHOULDER_OFFSET_M + RETAINING_WALL_PARAPET_WIDTH_M + batterM;
-      const toeInnerReach = Math.max(0.45, wallFootReach - 0.35);
-      const toeOuterReach = Math.max(wallFootReach + 0.65, wallState.right.toeReachM[globalRow]);
-      rowOffsets[6] = innerW + toeInnerReach;
-      rowOffsets[7] = innerW + toeOuterReach;
-      rowDrops[6] = toeFootY + 0.12 - frame.position.y;
-      rowDrops[7] = toeFootY - 0.55 - frame.position.y;
+      const toeOuterReach = Math.min(
+        hairpinLimits.rightMaxVergeReachM,
+        Math.max(wallFootReach + 0.65, wallState.right.toeReachM[globalRow])
+      );
+      const toeInnerReach = Math.min(
+        Math.max(0.25, toeOuterReach - 0.25),
+        Math.max(0.45, wallFootReach - 0.35)
+      );
+      rowOffsets[8] = rightInnerW + toeInnerReach;
+      rowOffsets[9] = rightInnerW + toeOuterReach;
+      rowDrops[8] = toeFootY + 0.12 - py;
+      rowDrops[9] = toeFootY - 0.55 - py;
     }
 
     for (let k = 0; k < vertsPerRow; k++) {
       const vIdx = localRow * vertsPerRow + k;
       const pIdx = vIdx * 3;
       const lat = rowOffsets[k];
-      const vx = frame.position.x + frame.right.x * lat;
-      const vz = frame.position.z + frame.right.z * lat;
-      let vy = frame.position.y + rowDrops[k];
+      const vx = px + rx * lat;
+      const vz = pz + rz * lat;
+      let vy = py + rowDrops[k];
 
-      const isLeft = k < 4;
+      const isLeft = k < 5;
       const sideState = isLeft ? wallState.left : wallState.right;
       const sideHasWall = isLeft ? leftHasWall : rightHasWall;
       const sideHasToe = isLeft ? leftHasToe : rightHasToe;
       const sideUrban = isLeft ? leftUrbanSidewalk : rightUrbanSidewalk;
-      const isOuter = k === 0 || k === 7;
-      const isMidVert = k === 1 || k === 6;
+      const isOuter = k === 0 || k === 9;
+      const isMidVert = k === 1 || k === 8;
 
       if (sideHasToe && isOuter) {
         // Drape outer edge of wall toe-skirt cleanly into lower switchback shoulder or visible terrain
@@ -2095,13 +2428,8 @@ function buildVergeAndEmbankmentChunkGeometry(
             targetY = Math.min(targetY, cY - 0.65);
           }
         }
-        vy = Math.max(frame.position.y - 26.0, targetY);
+        vy = Math.max(py - 38.0, targetY);
       } else if (!sideHasWall && (isOuter || (isMidVert && !sideUrban))) {
-        // Non-wall embankments:
-        // - Wider gentle switchbacks slope cleanly toward lowerRoadY.
-        // - Outer edge (k=0,7 at ±16m, nominal -2.0m): on flat ground & uphill cut-banks carvedY ≈ -1.6m > -2.0m
-        //   so zero pit is created; whenever visible carved terrain actually drops below vy, tuck -0.65m into it.
-        // - Mid edge (k=1,6 at ±7m, inside <=13m hole): follow uncarved mountainside so flat/uphill stays flush.
         const lowerY = sideState.lowerRoadY[globalRow];
         const hasLowerSlope = !Number.isNaN(lowerY) && sideState.clearanceM[globalRow] < 36.0;
         const uncarvedY = uncarvedTerrainSampler ? uncarvedTerrainSampler(vx, vz) : NaN;
@@ -2113,34 +2441,38 @@ function buildVergeAndEmbankmentChunkGeometry(
             if (Number.isFinite(carvedY) && carvedY < targetY) {
               targetY = Math.min(targetY, carvedY - 0.65);
             }
-            vy = Math.max(frame.position.y - 26.0, targetY);
+            vy = Math.max(py - 38.0, targetY);
           } else {
-            const slopeTarget = frame.position.y + (lowerY - 0.25 - frame.position.y) * 0.42;
-            vy = Math.max(frame.position.y - 12.0, Math.min(vy, slopeTarget));
+            const slopeTarget = py + (lowerY - 0.25 - py) * 0.42;
+            vy = Math.max(py - 12.0, Math.min(vy, slopeTarget));
           }
         } else if (isOuter) {
           if (Number.isFinite(carvedY) && carvedY < vy) {
-            vy = Math.max(frame.position.y - 26.0, Math.min(vy, carvedY - 0.65));
+            vy = Math.max(py - 38.0, Math.min(vy, carvedY - 0.65));
           } else if (Number.isFinite(uncarvedY) && uncarvedY < vy - 0.25) {
-            vy = Math.max(frame.position.y - 26.0, Math.min(vy, uncarvedY - 0.65));
+            vy = Math.max(py - 38.0, Math.min(vy, uncarvedY - 0.65));
           }
         } else if (Number.isFinite(uncarvedY) && uncarvedY < vy - 0.25) {
-          vy = Math.max(frame.position.y - 12.0, Math.min(vy, uncarvedY - 0.15));
+          vy = Math.max(py - 12.0, Math.min(vy, uncarvedY - 0.15));
         }
       }
 
+      rowPosX[k] = vx;
+      rowPosY[k] = vy;
+      rowPosZ[k] = vz;
       positions[pIdx] = vx;
       positions[pIdx + 1] = vy;
       positions[pIdx + 2] = vz;
 
-      const isGravelStrip = k >= 2 && k <= 5;
-      const isInner = k === 3 || k === 4;
-      const isMid = k === 1 || k === 2 || k === 5 || k === 6;
+      const isGravelStrip = k >= 2 && k <= 7;
+      const isInner = k === 4 || k === 5;
+      const isMid = k === 1 || k === 2 || k === 3 || k === 6 || k === 7 || k === 8;
+      const bandK = logicalColorBand[k];
 
       // Subtle deterministic longitudinal grit variation along the gravel shoulder strip
       const gritJitter = isGravelStrip
-        ? 1.0 + (deterministicNoise(globalRow, k, 313) - 0.5) * 0.08
-        : 1.0 + (deterministicNoise(globalRow, k, 317) - 0.5) * 0.04;
+        ? 1.0 + (deterministicNoise(globalRow, bandK, 313) - 0.5) * 0.08
+        : 1.0 + (deterministicNoise(globalRow, bandK, 317) - 0.5) * 0.04;
 
       const baseRGB = baseRowRGB[k];
       let cr = baseRGB[0] * gritJitter;
@@ -2166,9 +2498,9 @@ function buildVergeAndEmbankmentChunkGeometry(
 
       if (sideUrban) {
         // Warm Parisian limestone / concrete sidewalk tones harmonized with createUrbanSidewalkTexture
-        const urbanR = isInner ? 0.78 : k === 2 || k === 5 ? 1.02 : isMidVert ? 0.98 : 0.88;
-        const urbanG = isInner ? 0.80 : k === 2 || k === 5 ? 1.02 : isMidVert ? 0.97 : 0.88;
-        const urbanB = isInner ? 0.82 : k === 2 || k === 5 ? 1.01 : isMidVert ? 0.95 : 0.87;
+        const urbanR = isInner ? 0.78 : k === 2 || k === 3 || k === 6 || k === 7 ? 1.02 : isMidVert ? 0.98 : 0.88;
+        const urbanG = isInner ? 0.80 : k === 2 || k === 3 || k === 6 || k === 7 ? 1.02 : isMidVert ? 0.97 : 0.88;
+        const urbanB = isInner ? 0.82 : k === 2 || k === 3 || k === 6 || k === 7 ? 1.01 : isMidVert ? 0.95 : 0.87;
         cr = cr * (1 - urbanWeight) + urbanR * gritJitter * urbanWeight;
         cg = cg * (1 - urbanWeight) + urbanG * gritJitter * urbanWeight;
         cb = cb * (1 - urbanWeight) + urbanB * gritJitter * urbanWeight;
@@ -2182,18 +2514,80 @@ function buildVergeAndEmbankmentChunkGeometry(
       uvs[uvIdx] = uCoords[k];
       uvs[uvIdx + 1] = vCoord;
     }
+
+    // Analytical smooth curve normals per cross-section strip:
+    // keeps longitudinal shading continuous around curves while holding crisp urban curb edges.
+    const n01 = computeCrossSectionSegmentNormal(
+      rowPosX[0], rowPosY[0], rowPosZ[0],
+      rowPosX[1], rowPosY[1], rowPosZ[1],
+      tx, ty, tz, ux, uy, uz
+    );
+    const n12 = computeCrossSectionSegmentNormal(
+      rowPosX[1], rowPosY[1], rowPosZ[1],
+      rowPosX[2], rowPosY[2], rowPosZ[2],
+      tx, ty, tz, ux, uy, uz
+    );
+    const n34: readonly [number, number, number] = leftUrbanSidewalk
+      ? [rx, 0, rz]
+      : computeCrossSectionSegmentNormal(
+          rowPosX[3], rowPosY[3], rowPosZ[3],
+          rowPosX[4], rowPosY[4], rowPosZ[4],
+          tx, ty, tz, ux, uy, uz
+        );
+    const n56: readonly [number, number, number] = rightUrbanSidewalk
+      ? [-rx, 0, -rz]
+      : computeCrossSectionSegmentNormal(
+          rowPosX[5], rowPosY[5], rowPosZ[5],
+          rowPosX[6], rowPosY[6], rowPosZ[6],
+          tx, ty, tz, ux, uy, uz
+        );
+    const n78 = computeCrossSectionSegmentNormal(
+      rowPosX[7], rowPosY[7], rowPosZ[7],
+      rowPosX[8], rowPosY[8], rowPosZ[8],
+      tx, ty, tz, ux, uy, uz
+    );
+    const n89 = computeCrossSectionSegmentNormal(
+      rowPosX[8], rowPosY[8], rowPosZ[8],
+      rowPosX[9], rowPosY[9], rowPosZ[9],
+      tx, ty, tz, ux, uy, uz
+    );
+
+    const n0 = n01;
+    const n1 = leftHasWall ? n01 : normalizeNormalPair(n01[0], n01[1], n01[2], n12[0], n12[1], n12[2], ux, uy, uz);
+    const n2 = leftUrbanSidewalk || leftHasWall
+      ? n12
+      : normalizeNormalPair(n12[0], n12[1], n12[2], n34[0], n34[1], n34[2], ux, uy, uz);
+    const n3 = leftUrbanSidewalk || leftHasWall ? n34 : n2;
+    const n4 = n34;
+
+    const n5 = n56;
+    const n7 = rightUrbanSidewalk || rightHasWall
+      ? n78
+      : normalizeNormalPair(n56[0], n56[1], n56[2], n78[0], n78[1], n78[2], ux, uy, uz);
+    const n6 = rightUrbanSidewalk || rightHasWall ? n56 : n7;
+    const n8 = rightHasWall ? n89 : normalizeNormalPair(n78[0], n78[1], n78[2], n89[0], n89[1], n89[2], ux, uy, uz);
+    const n9 = n89;
+
+    const rowNorms = [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9];
+    const rowBase = localRow * vertsPerRow * 3;
+    for (let k = 0; k < vertsPerRow; k++) {
+      const pIdx = rowBase + k * 3;
+      normals[pIdx] = rowNorms[k][0];
+      normals[pIdx + 1] = rowNorms[k][1];
+      normals[pIdx + 2] = rowNorms[k][2];
+    }
   }
 
   const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   for (let g = 0; g < groups.length; g++) {
     geom.addGroup(groups[g].start, groups[g].count, groups[g].matIdx);
   }
   geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
-  geom.computeVertexNormals();
   geom.computeBoundingSphere();
   return geom;
 }
@@ -2201,32 +2595,38 @@ function buildVergeAndEmbankmentChunkGeometry(
 /**
  * Builds chunked battered alpine stone/concrete retaining walls with crisp top parapet curbs
  * and closed vertical end-caps along every stacked switchback and steep cliffside drop-off.
- * Uses world-meter UVs (`u = distM * 0.25`, `v = worldY * 0.35`), vertical AO vertex colors,
- * and strictly verified outward-facing `FrontSide` normals on both left and right sides.
+ * Uses arc-length UVs (`u = arcLengthM * 0.25`, `v = worldY * 0.35`), vertical AO vertex colors,
+ * hairpin inner-radius clamping, and smooth analytical longitudinal curve normals with sharp
+ * cross-section creases (`FrontSide`).
  */
 function buildRetainingWallChunkGeometry(
-  spline: CourseSpline3D,
+  _spline: CourseSpline3D,
   course: CourseRoute,
-  dists: Float64Array,
+  stations: AdaptiveRoadStations3D,
   wallState: RetainingWallRowState,
   startRow: number,
   endRow: number
 ): THREE.BufferGeometry | null {
+  const dists = stations.distM;
   const localRows = endRow - startRow + 1;
   if (localRows < 2) return null;
 
   const posOut: number[] = [];
+  const normOut: number[] = [];
   const colOut: number[] = [];
   const uvOut: number[] = [];
   const idxOut: number[] = [];
 
-  const frame = createRoadFrame3D();
   const profile = createRoadProfileSample3D();
+  const hairpinLimits = createHairpinCrossSectionLimits();
 
   const pushVert = (
     x: number,
     y: number,
     z: number,
+    nx: number,
+    ny: number,
+    nz: number,
     r: number,
     g: number,
     b: number,
@@ -2235,6 +2635,7 @@ function buildRetainingWallChunkGeometry(
   ): number => {
     const idx = posOut.length / 3;
     posOut.push(x, y, z);
+    normOut.push(nx, ny, nz);
     colOut.push(r, g, b);
     uvOut.push(u, v);
     return idx;
@@ -2288,9 +2689,19 @@ function buildRetainingWallChunkGeometry(
 
   interface WallCrossSection {
     distM: number;
+    arcLengthM: number;
+    parapetW: number;
     tanX: number;
     tanY: number;
     tanZ: number;
+    rx: number;
+    rz: number;
+    upX: number;
+    upY: number;
+    upZ: number;
+    batterNormX: number;
+    batterNormY: number;
+    batterNormZ: number;
     p0x: number;
     p0y: number;
     p0z: number;
@@ -2351,22 +2762,46 @@ function buildRetainingWallChunkGeometry(
       for (let i = 0; i < spanLen; i++) {
         const gRow = spanStart + i;
         const d = dists[gRow];
-        spline.sampleRoadFrame(d, 0, frame);
+        const cx = stations.posX[gRow];
+        const cy = stations.posY[gRow];
+        const cz = stations.posZ[gRow];
+        const rx = stations.rightX[gRow];
+        const rz = stations.rightZ[gRow];
+        const tx = stations.tanX[gRow];
+        const ty = stations.tanY[gRow];
+        const tz = stations.tanZ[gRow];
+        const ux = stations.upX[gRow];
+        const uy = stations.upY[gRow];
+        const uz = stations.upZ[gRow];
+
         sampleRoadProfileAtDistance(d, course, profile);
+        computeHairpinCrossSectionLimits(
+          stations.localCurvature[gRow],
+          profile.halfWidthM,
+          ROAD_EDGE_LINE_INSET_M,
+          RETAINING_WALL_SHOULDER_OFFSET_M,
+          VERGE_WIDTH_METERS,
+          hairpinLimits
+        );
 
-        const rx = frame.right.x;
-        const rz = frame.right.z;
-        const cx = frame.position.x;
-        const cy = frame.position.y;
-        const cz = frame.position.z;
+        const roadHalfW = side < 0 ? hairpinLimits.leftRoadHalfW : hairpinLimits.rightRoadHalfW;
+        const wallScale = side < 0 ? hairpinLimits.leftWallScale : hairpinLimits.rightWallScale;
+        const innerTurnRadius = stations.innerTurnRadiusM[gRow];
+        const isInsideTurn =
+          (side < 0 && stations.localCurvature[gRow] < -1e-4) ||
+          (side > 0 && stations.localCurvature[gRow] > 1e-4);
 
-        const shoulderW = profile.halfWidthM + RETAINING_WALL_SHOULDER_OFFSET_M; // 3.95m on standard tarmac
-        const outerTopW = shoulderW + RETAINING_WALL_PARAPET_WIDTH_M; // 4.33m
+        const shoulderW = roadHalfW + RETAINING_WALL_SHOULDER_OFFSET_M * wallScale;
+        const parapetW = RETAINING_WALL_PARAPET_WIDTH_M * wallScale;
+        const outerTopW = shoulderW + parapetW;
         const shoulderY = cy + 0.02;
         const bottomY = Math.min(shoulderY - 0.6, sideState.bottomY[gRow]);
         const wallDrop = Math.max(0.6, shoulderY - bottomY);
         const batterOutM = Math.min(wallDrop * RETAINING_WALL_BATTER_TAN, sideState.maxBatterM[gRow]);
-        const baseOuterW = outerTopW + batterOutM;
+        let baseOuterW = outerTopW + batterOutM;
+        if (isInsideTurn && Number.isFinite(innerTurnRadius)) {
+          baseOuterW = Math.min(baseOuterW, Math.max(outerTopW + 0.02, innerTurnRadius - 0.35));
+        }
 
         // Smoothly taper parapet height down to ground level over the first & last 6m of the full span
         const tStart = smoothstep01((d - fullStartD) / parapetTaperM);
@@ -2382,11 +2817,46 @@ function buildRetainingWallChunkGeometry(
         const outerTopLat = side * outerTopW;
         const baseLat = side * baseOuterW;
 
+        const p3x = cx + rx * outerTopLat;
+        const p3y = shoulderY;
+        const p3z = cz + rz * outerTopLat;
+        const p4x = cx + rx * baseLat;
+        const p4y = bottomY;
+        const p4z = cz + rz * baseLat;
+
+        // Analytical outward curve normal on battered slope face: normalize(side * cross(P4 - P3, T))
+        const svx = p4x - p3x;
+        const svy = p4y - p3y;
+        const svz = p4z - p3z;
+        let bnx = side * (svy * tz - svz * ty);
+        let bny = side * (svz * tx - svx * tz);
+        let bnz = side * (svx * ty - svy * tx);
+        const bnLen = Math.hypot(bnx, bny, bnz);
+        if (bnLen > 1e-6) {
+          bnx /= bnLen;
+          bny /= bnLen;
+          bnz /= bnLen;
+        } else {
+          bnx = side * rx;
+          bny = 0;
+          bnz = side * rz;
+        }
+
         sections[i] = {
           distM: d,
-          tanX: frame.tangent.x,
-          tanY: frame.tangent.y,
-          tanZ: frame.tangent.z,
+          arcLengthM: stations.arcLengthM[gRow],
+          parapetW,
+          tanX: tx,
+          tanY: ty,
+          tanZ: tz,
+          rx,
+          rz,
+          upX: ux,
+          upY: uy,
+          upZ: uz,
+          batterNormX: bnx,
+          batterNormY: bny,
+          batterNormZ: bnz,
           p0x: cx + rx * innerLat,
           p0y: cy - 0.12,
           p0z: cz + rz * innerLat,
@@ -2396,35 +2866,38 @@ function buildRetainingWallChunkGeometry(
           p2x: cx + rx * outerTopLat,
           p2y: shoulderY + parapetH,
           p2z: cz + rz * outerTopLat,
-          p3x: cx + rx * outerTopLat,
-          p3y: shoulderY,
-          p3z: cz + rz * outerTopLat,
-          p4x: cx + rx * baseLat,
-          p4y: bottomY,
-          p4z: cz + rz * baseLat,
+          p3x,
+          p3y,
+          p3z,
+          p4x,
+          p4y,
+          p4z,
           ibx: cx + rx * innerLat,
           iby: bottomY,
           ibz: cz + rz * innerLat,
         };
       }
 
-      // Emit 4 separate-normal quad strips so 90° parapet corners stay razor crisp:
+      // Emit 4 separate-normal quad strips so 90° parapet corners stay razor crisp while
+      // longitudinal shading flows smoothly around bends with zero vertical segment seams:
       // Strip 0: P0 -> P1 (inner parapet face, facing road)
-      // Strip 1: P1 -> P2 (parapet top cap, facing +Y)
+      // Strip 1: P1 -> P2 (parapet top cap, facing road up)
       // Strip 2: P2 -> P3 (outer parapet face, facing valley)
       // Strip 3: P3 -> P4 (battered retaining wall face, facing valley & slightly up)
       const emitStrip = (
+        getNorm: (s: WallCrossSection) => [number, number, number],
         getA: (s: WallCrossSection) => [number, number, number, number, number, number, number],
         getB: (s: WallCrossSection) => [number, number, number, number, number, number, number]
       ): void => {
         const baseV = posOut.length / 3;
         for (let i = 0; i < spanLen; i++) {
           const s = sections[i];
-          const u = s.distM * uScale;
+          const u = s.arcLengthM * uScale;
+          const n = getNorm(s);
           const a = getA(s);
           const b = getB(s);
-          pushVert(a[0], a[1], a[2], a[3], a[4], a[5], u, a[6]);
-          pushVert(b[0], b[1], b[2], b[3], b[4], b[5], u, b[6]);
+          pushVert(a[0], a[1], a[2], n[0], n[1], n[2], a[3], a[4], a[5], u, a[6]);
+          pushVert(b[0], b[1], b[2], n[0], n[1], n[2], b[3], b[4], b[5], u, b[6]);
         }
         for (let i = 0; i < spanLen - 1; i++) {
           const a0 = baseV + i * 2;
@@ -2442,18 +2915,22 @@ function buildRetainingWallChunkGeometry(
       };
 
       emitStrip(
+        (s) => [-side * s.rx, 0, -side * s.rz],
         (s) => [s.p0x, s.p0y, s.p0z, colInnerR, colInnerG, colInnerB, s.p0y * vScale],
         (s) => [s.p1x, s.p1y, s.p1z, colCapR, colCapG, colCapB, s.p1y * vScale]
       );
       emitStrip(
+        (s) => [s.upX, s.upY, s.upZ],
         (s) => [s.p1x, s.p1y, s.p1z, colCapR, colCapG, colCapB, 0],
-        (s) => [s.p2x, s.p2y, s.p2z, colCapR, colCapG, colCapB, RETAINING_WALL_PARAPET_WIDTH_M * vScale]
+        (s) => [s.p2x, s.p2y, s.p2z, colCapR, colCapG, colCapB, s.parapetW * vScale]
       );
       emitStrip(
+        (s) => [side * s.rx, 0, side * s.rz],
         (s) => [s.p2x, s.p2y, s.p2z, colCapR, colCapG, colCapB, s.p2y * vScale],
         (s) => [s.p3x, s.p3y, s.p3z, colMidR, colMidG, colMidB, s.p3y * vScale]
       );
       emitStrip(
+        (s) => [s.batterNormX, s.batterNormY, s.batterNormZ],
         (s) => [s.p3x, s.p3y, s.p3z, colMidR, colMidG, colMidB, s.p3y * vScale],
         (s) => [s.p4x, s.p4y, s.p4z, colBaseR, colBaseG, colBaseB, s.p4y * vScale]
       );
@@ -2464,14 +2941,14 @@ function buildRetainingWallChunkGeometry(
         const ny = s.tanY * normalSign;
         const nz = s.tanZ * normalSign;
         const uInner = 0;
-        const uOuter = RETAINING_WALL_PARAPET_WIDTH_M * uScale;
+        const uOuter = s.parapetW * uScale;
         const uBase = Math.hypot(s.p4x - s.ibx, s.p4z - s.ibz) * uScale;
 
-        const vIB = pushVert(s.ibx, s.iby, s.ibz, colBaseR, colBaseG, colBaseB, uInner, s.iby * vScale);
-        const vP1 = pushVert(s.p1x, s.p1y, s.p1z, colCapR, colCapG, colCapB, uInner, s.p1y * vScale);
-        const vP2 = pushVert(s.p2x, s.p2y, s.p2z, colCapR, colCapG, colCapB, uOuter, s.p2y * vScale);
-        const vP3 = pushVert(s.p3x, s.p3y, s.p3z, colMidR, colMidG, colMidB, uOuter, s.p3y * vScale);
-        const vP4 = pushVert(s.p4x, s.p4y, s.p4z, colBaseR, colBaseG, colBaseB, uBase, s.p4y * vScale);
+        const vIB = pushVert(s.ibx, s.iby, s.ibz, nx, ny, nz, colBaseR, colBaseG, colBaseB, uInner, s.iby * vScale);
+        const vP1 = pushVert(s.p1x, s.p1y, s.p1z, nx, ny, nz, colCapR, colCapG, colCapB, uInner, s.p1y * vScale);
+        const vP2 = pushVert(s.p2x, s.p2y, s.p2z, nx, ny, nz, colCapR, colCapG, colCapB, uOuter, s.p2y * vScale);
+        const vP3 = pushVert(s.p3x, s.p3y, s.p3z, nx, ny, nz, colMidR, colMidG, colMidB, uOuter, s.p3y * vScale);
+        const vP4 = pushVert(s.p4x, s.p4y, s.p4z, nx, ny, nz, colBaseR, colBaseG, colBaseB, uBase, s.p4y * vScale);
 
         pushOrientedTri(vIB, vP4, vP3, nx, ny, nz);
         pushOrientedTri(vIB, vP3, vP2, nx, ny, nz);
@@ -2491,10 +2968,450 @@ function buildRetainingWallChunkGeometry(
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(posOut, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normOut, 3));
   geom.setAttribute('color', new THREE.Float32BufferAttribute(colOut, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvOut, 2));
   geom.setIndex(idxOut);
-  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+interface GuardrailSideRowState {
+  active: Uint8Array;
+  beamCenterY: Float32Array;
+}
+
+interface GuardrailRowState {
+  left: GuardrailSideRowState;
+  right: GuardrailSideRowState;
+}
+
+/**
+ * Computes per-row, per-side continuous guardrail activation along steep downhill drop-offs (>18°)
+ * and bridges/causeways, keeping retaining walls, Start/Finish/KOM/Sprint chutes, junctions,
+ * crossings, turnaround bulbs, and town centers clear.
+ */
+function computeGuardrailRowState(
+  spline: CourseSpline3D,
+  course: CourseRoute,
+  stations: AdaptiveRoadStations3D,
+  wallState: RetainingWallRowState,
+  carvedTerrainSampler?: (x: number, z: number) => number,
+  uncarvedTerrainSampler?: (x: number, z: number) => number,
+  urbanIntensitySampler?: (distM: number) => number,
+  bridgeSpanChecker?: (distM: number) => boolean
+): GuardrailRowState {
+  const dists = stations.distM;
+  const rowCount = dists.length;
+  const left: GuardrailSideRowState = {
+    active: new Uint8Array(rowCount),
+    beamCenterY: new Float32Array(rowCount),
+  };
+  const right: GuardrailSideRowState = {
+    active: new Uint8Array(rowCount),
+    beamCenterY: new Float32Array(rowCount),
+  };
+
+  // Precompute barrier chutes matching roadsideClutter3d so rails never clip Start/Finish/KOM/Sprint gantries
+  const totalM = spline.totalDistanceM;
+  const isCircuit = spline.hasWrappedLeadOut && spline.circuitLoopLengthM > 0;
+  const canonicalEndM = isCircuit
+    ? Math.min(totalM, spline.circuitRejoinDistM + spline.circuitLoopLengthM)
+    : totalM;
+  const banners = resolveRouteBanners(course);
+  const chutes: Array<{ startM: number; endM: number }> = [];
+  if (!spline.hasWrappedLeadIn) {
+    chutes.push({ startM: -40, endM: 140 });
+  }
+  if (!isCircuit) {
+    chutes.push({ startM: Math.max(0, totalM - 1200), endM: totalM + 60 });
+  } else {
+    const finishChuteLenM = Math.min(1200, Math.max(250, spline.circuitLoopLengthM * 0.45));
+    chutes.push({
+      startM: Math.max(spline.circuitRejoinDistM, canonicalEndM - finishChuteLenM),
+      endM: canonicalEndM,
+    });
+    chutes.push({
+      startM: spline.circuitRejoinDistM,
+      endM: Math.min(canonicalEndM, spline.circuitRejoinDistM + 60),
+    });
+  }
+  for (let i = 0; i < banners.length; i++) {
+    const rawBm = banners[i].distanceKm * 1000;
+    const bm = isCircuit ? spline.mapToCanonicalCircuitDistance(rawBm) : rawBm;
+    chutes.push({ startM: bm - 65, endM: bm + 35 });
+  }
+
+  const isInChute = (canonicalD: number): boolean => {
+    for (let i = 0; i < chutes.length; i++) {
+      if (canonicalD >= chutes[i].startM && canonicalD <= chutes[i].endM) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const hasJunctions = spline.roadJunctions.length > 0;
+  const slopeSampler = carvedTerrainSampler ?? uncarvedTerrainSampler;
+  const roadHit = { distAlongCourseM: 0, distToCenterM: 0, roadY: 0 };
+
+  for (let row = 0; row < rowCount; row++) {
+    const d = dists[row];
+    const canonicalD = isCircuit ? spline.mapToCanonicalCircuitDistance(d) : d;
+    const px = stations.posX[row];
+    const roadY = stations.posY[row];
+    const pz = stations.posZ[row];
+    const rx = stations.rightX[row];
+    const rz = stations.rightZ[row];
+
+    const onBridge = bridgeSpanChecker ? bridgeSpanChecker(canonicalD) : false;
+    const baseShoulderY = onBridge
+      ? roadY - 0.04
+      : roadY + sampleVergeDropForReach(GUARDRAIL_SHOULDER_OFFSET_M);
+    const railY = baseShoulderY + GUARDRAIL_BEAM_CENTER_Y_M;
+    left.beamCenterY[row] = railY;
+    right.beamCenterY[row] = railY;
+
+    if (
+      spline.isFullySnappedSecondaryAtDistance(d) ||
+      spline.isNearCrossingAtDistance(d, 14.0) ||
+      isInChute(canonicalD) ||
+      (hasJunctions && spline.isPointInJunctionFootprint(px, pz, 1.5)) ||
+      spline.isNearCrossingOrTurnaroundBulb(px, pz, 14.0)
+    ) {
+      continue;
+    }
+
+    const urbanU = urbanIntensitySampler
+      ? urbanIntensitySampler(canonicalD)
+      : defaultCourseUrbanIntensityAtDistance(course, canonicalD);
+    const inTown = urbanU >= 0.36;
+
+    for (let sIdx = 0; sIdx < 2; sIdx++) {
+      const side: -1 | 1 = sIdx === 0 ? -1 : 1;
+      const wallSide = side < 0 ? wallState.left : wallState.right;
+      const outSide = side < 0 ? left : right;
+      if (wallSide.active[row] === 1) continue;
+
+      if (!onBridge) {
+        if (inTown) continue;
+        if (spline.hasSwitchbackDropZoneAtDistance(d, side, 22.0)) continue;
+        if (!slopeSampler) continue;
+
+        const sideX = px + rx * (side * 4.4);
+        const sideZ = pz + rz * (side * 4.4);
+        const hit = spline.queryNearestRoad(sideX, sideZ, roadHit);
+        if (hit && hit.distToCenterM < 2.2) continue;
+        if (spline.isPointInSwitchbackDropZone(sideX, sideZ, hit, 22.0)) continue;
+
+        const h18 = slopeSampler(px + rx * (side * 18.0), pz + rz * (side * 18.0));
+        if (!Number.isFinite(h18)) continue;
+        const downSlopeDeg = Math.atan2(Math.max(0, roadY - h18), 14.0) * (180 / Math.PI);
+        if (downSlopeDeg <= 18.0) continue;
+      }
+
+      if (hasJunctions) {
+        const probeX = px + rx * (side * 4.4);
+        const probeZ = pz + rz * (side * 4.4);
+        if (spline.isPointInJunctionFootprint(probeX, probeZ, 1.0)) continue;
+      }
+
+      outSide.active[row] = 1;
+    }
+  }
+
+  return { left, right };
+}
+
+/**
+ * Builds continuous extruded horizontal steel W-beam (or Nordic timber) guardrail spans
+ * sharing the exact same adaptive road stations (`AdaptiveRoadStations3D`), hairpin clamping,
+ * arc-length UVs (`v = arcLengthM / 4.0`), 3m flared end terminals, and smooth analytical
+ * longitudinal curve normals with sharp cross-section creases.
+ */
+function buildGuardrailChunkGeometry(
+  _spline: CourseSpline3D,
+  course: CourseRoute,
+  stations: AdaptiveRoadStations3D,
+  guardrailState: GuardrailRowState,
+  startRow: number,
+  endRow: number
+): THREE.BufferGeometry | null {
+  const dists = stations.distM;
+  const localRows = endRow - startRow + 1;
+  if (localRows < 2) return null;
+
+  const posOut: number[] = [];
+  const normOut: number[] = [];
+  const colOut: number[] = [];
+  const uvOut: number[] = [];
+  const idxOut: number[] = [];
+
+  const profile = createRoadProfileSample3D();
+  const hairpinLimits = createHairpinCrossSectionLimits();
+  const halfThickM = GUARDRAIL_BEAM_THICKNESS_M * 0.5;
+  const railTileLengthM = 4.0;
+  const maxTaperM = 3.0;
+
+  const pushVert = (
+    x: number,
+    y: number,
+    z: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    r: number,
+    g: number,
+    b: number,
+    u: number,
+    v: number
+  ): number => {
+    const idx = posOut.length / 3;
+    posOut.push(x, y, z);
+    normOut.push(nx, ny, nz);
+    colOut.push(r, g, b);
+    uvOut.push(u, v);
+    return idx;
+  };
+
+  const pushOrientedTri = (
+    a: number,
+    b: number,
+    c: number,
+    enx: number,
+    eny: number,
+    enz: number
+  ): void => {
+    const ax = posOut[a * 3];
+    const ay = posOut[a * 3 + 1];
+    const az = posOut[a * 3 + 2];
+    const abx = posOut[b * 3] - ax;
+    const aby = posOut[b * 3 + 1] - ay;
+    const abz = posOut[b * 3 + 2] - az;
+    const acx = posOut[c * 3] - ax;
+    const acy = posOut[c * 3 + 1] - ay;
+    const acz = posOut[c * 3 + 2] - az;
+    const cx = aby * acz - abz * acy;
+    const cy = abz * acx - abx * acz;
+    const cz = abx * acy - aby * acx;
+    if (cx * enx + cy * eny + cz * enz >= 0) {
+      idxOut.push(a, b, c);
+    } else {
+      idxOut.push(a, c, b);
+    }
+  };
+
+  interface RailSection {
+    arcLengthM: number;
+    tanX: number;
+    tanY: number;
+    tanZ: number;
+    rx: number;
+    rz: number;
+    upX: number;
+    upY: number;
+    upZ: number;
+    ibx: number;
+    iby: number;
+    ibz: number;
+    itx: number;
+    ity: number;
+    itz: number;
+    otx: number;
+    oty: number;
+    otz: number;
+    obx: number;
+    oby: number;
+    obz: number;
+  }
+
+  for (let sIdx = 0; sIdx < 2; sIdx++) {
+    const side: -1 | 1 = sIdx === 0 ? -1 : 1;
+    const sideState = side < 0 ? guardrailState.left : guardrailState.right;
+
+    let row = startRow;
+    while (row < endRow) {
+      if (sideState.active[row] !== 1) {
+        row++;
+        continue;
+      }
+
+      const spanStart = row;
+      let spanEnd = row;
+      while (spanEnd + 1 <= endRow && sideState.active[spanEnd + 1] === 1) {
+        spanEnd++;
+      }
+      row = spanEnd + 1;
+      if (spanEnd <= spanStart) continue;
+
+      let fullStartRow = spanStart;
+      while (
+        fullStartRow > 0 &&
+        sideState.active[fullStartRow - 1] === 1 &&
+        dists[spanStart] - dists[fullStartRow - 1] <= maxTaperM + 1.0
+      ) {
+        fullStartRow--;
+      }
+      let fullEndRow = spanEnd;
+      while (
+        fullEndRow < dists.length - 1 &&
+        sideState.active[fullEndRow + 1] === 1 &&
+        dists[fullEndRow + 1] - dists[spanEnd] <= maxTaperM + 1.0
+      ) {
+        fullEndRow++;
+      }
+      const fullStartD = dists[fullStartRow];
+      const fullEndD = dists[fullEndRow];
+      const taperLen = Math.min(maxTaperM, Math.max(0.5, 0.25 * (fullEndD - fullStartD)));
+      const closeStartCap = spanStart === fullStartRow;
+      const closeEndCap = spanEnd === fullEndRow;
+
+      const spanLen = spanEnd - spanStart + 1;
+      const sections: RailSection[] = new Array(spanLen);
+
+      for (let i = 0; i < spanLen; i++) {
+        const gRow = spanStart + i;
+        const d = dists[gRow];
+        const px = stations.posX[gRow];
+        const pz = stations.posZ[gRow];
+        const rx = stations.rightX[gRow];
+        const rz = stations.rightZ[gRow];
+
+        sampleRoadProfileAtDistance(d, course, profile);
+        computeHairpinCrossSectionLimits(
+          stations.localCurvature[gRow],
+          profile.halfWidthM,
+          ROAD_EDGE_LINE_INSET_M,
+          GUARDRAIL_SHOULDER_OFFSET_M,
+          VERGE_WIDTH_METERS,
+          hairpinLimits
+        );
+
+        const baseLatAbs =
+          side < 0 ? hairpinLimits.leftBarrierLatM : hairpinLimits.rightBarrierLatM;
+        const tStart = smoothstep01((d - fullStartD) / taperLen);
+        const tEnd = smoothstep01((fullEndD - d) / taperLen);
+        const endTaper = tStart * tEnd;
+
+        // 3m tapered end terminals dip slightly downward and flare outward cleanly into shoulder
+        const centerLatAbs = baseLatAbs + (1.0 - endTaper) * 0.16;
+        const centerY = sideState.beamCenterY[gRow] - (1.0 - endTaper) * 0.24;
+        const halfH = GUARDRAIL_BEAM_HALF_HEIGHT_M * (0.45 + 0.55 * endTaper);
+
+        const latIn = side * (centerLatAbs - halfThickM);
+        const latOut = side * (centerLatAbs + halfThickM);
+        const yBot = centerY - halfH;
+        const yTop = centerY + halfH;
+
+        sections[i] = {
+          arcLengthM: stations.arcLengthM[gRow],
+          tanX: stations.tanX[gRow],
+          tanY: stations.tanY[gRow],
+          tanZ: stations.tanZ[gRow],
+          rx,
+          rz,
+          upX: stations.upX[gRow],
+          upY: stations.upY[gRow],
+          upZ: stations.upZ[gRow],
+          ibx: px + rx * latIn,
+          iby: yBot,
+          ibz: pz + rz * latIn,
+          itx: px + rx * latIn,
+          ity: yTop,
+          itz: pz + rz * latIn,
+          otx: px + rx * latOut,
+          oty: yTop,
+          otz: pz + rz * latOut,
+          obx: px + rx * latOut,
+          oby: yBot,
+          obz: pz + rz * latOut,
+        };
+      }
+
+      const emitStrip = (
+        getNorm: (s: RailSection) => [number, number, number],
+        getA: (s: RailSection) => [number, number, number, number, number],
+        getB: (s: RailSection) => [number, number, number, number, number]
+      ): void => {
+        const baseV = posOut.length / 3;
+        for (let i = 0; i < spanLen; i++) {
+          const s = sections[i];
+          const v = s.arcLengthM / railTileLengthM;
+          const n = getNorm(s);
+          const a = getA(s);
+          const b = getB(s);
+          pushVert(a[0], a[1], a[2], n[0], n[1], n[2], a[3], a[3] * 0.99, a[3] * 0.97, a[4], v);
+          pushVert(b[0], b[1], b[2], n[0], n[1], n[2], b[3], b[3] * 0.99, b[3] * 0.97, b[4], v);
+        }
+        for (let i = 0; i < spanLen - 1; i++) {
+          const a0 = baseV + i * 2;
+          const b0 = a0 + 1;
+          const a1 = a0 + 2;
+          const b1 = a0 + 3;
+          if (side > 0) {
+            idxOut.push(a0, b0, b1, a0, b1, a1);
+          } else {
+            idxOut.push(a0, b1, b0, a0, a1, b1);
+          }
+        }
+      };
+
+      // 4 closed beam faces with sharp cross-section creases and smooth longitudinal curve normals:
+      // Strip 0: inner corrugated beam face (I_bot -> I_top)
+      emitStrip(
+        (s) => [-side * s.rx, 0, -side * s.rz],
+        (s) => [s.ibx, s.iby, s.ibz, 0.90, 0.0],
+        (s) => [s.itx, s.ity, s.itz, 1.04, 1.0]
+      );
+      // Strip 1: top rail flange (I_top -> O_top)
+      emitStrip(
+        (s) => [s.upX, s.upY, s.upZ],
+        (s) => [s.itx, s.ity, s.itz, 1.06, 0.48],
+        (s) => [s.otx, s.oty, s.otz, 1.04, 0.52]
+      );
+      // Strip 2: outer beam face (O_top -> O_bot)
+      emitStrip(
+        (s) => [side * s.rx, 0, side * s.rz],
+        (s) => [s.otx, s.oty, s.otz, 0.98, 1.0],
+        (s) => [s.obx, s.oby, s.obz, 0.84, 0.0]
+      );
+      // Strip 3: bottom rail underside (O_bot -> I_bot)
+      emitStrip(
+        (s) => [-s.upX, -s.upY, -s.upZ],
+        (s) => [s.obx, s.oby, s.obz, 0.72, 0.48],
+        (s) => [s.ibx, s.iby, s.ibz, 0.72, 0.52]
+      );
+
+      const emitEndCap = (s: RailSection, normalSign: -1 | 1): void => {
+        const nx = s.tanX * normalSign;
+        const ny = s.tanY * normalSign;
+        const nz = s.tanZ * normalSign;
+        const vTex = s.arcLengthM / railTileLengthM;
+        const vIB = pushVert(s.ibx, s.iby, s.ibz, nx, ny, nz, 0.82, 0.82, 0.82, 0.48, vTex);
+        const vIT = pushVert(s.itx, s.ity, s.itz, nx, ny, nz, 0.96, 0.96, 0.96, 0.52, vTex);
+        const vOT = pushVert(s.otx, s.oty, s.otz, nx, ny, nz, 0.96, 0.96, 0.96, 0.52, vTex);
+        const vOB = pushVert(s.obx, s.oby, s.obz, nx, ny, nz, 0.82, 0.82, 0.82, 0.48, vTex);
+        pushOrientedTri(vIB, vIT, vOT, nx, ny, nz);
+        pushOrientedTri(vIB, vOT, vOB, nx, ny, nz);
+      };
+
+      if (closeStartCap) {
+        emitEndCap(sections[0], -1);
+      }
+      if (closeEndCap) {
+        emitEndCap(sections[spanLen - 1], 1);
+      }
+    }
+  }
+
+  if (idxOut.length === 0) return null;
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(posOut, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normOut, 3));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(colOut, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvOut, 2));
+  geom.setIndex(idxOut);
   geom.computeBoundingSphere();
   return geom;
 }
@@ -2936,8 +3853,10 @@ interface DistanceCullEntry {
 interface RoadChunkCullEntry {
   chunkIndex: number;
   ribbonMesh: THREE.Mesh | null;
+  markingsMesh: THREE.Mesh | null;
   vergeMesh: THREE.Mesh | null;
   wallMesh: THREE.Mesh | null;
+  guardrailMesh: THREE.Mesh | null;
   centerX: number;
   centerY: number;
   centerZ: number;
@@ -3037,15 +3956,17 @@ function buildTurnaroundPadsGroup(
 }
 
 /**
- * Builds the chunked extruded 3D road ribbon (~1.6km chunks), verge/embankment apron chunks,
- * overhead course arches, sparse climb road chalk decals, and biome-colored base ground plane.
+ * Builds the chunked extruded 3D road ribbon (~1.6km chunks), lifted edge/center road markings,
+ * verge/embankment apron chunks, battered retaining walls, continuous guardrails, overhead course
+ * arches, sparse climb road chalk decals, and biome-colored base ground plane.
  */
 export function buildCourseRoadMeshes(
   spline: CourseSpline3D,
   course: CourseRoute,
   themeOverride?: RouteTheme,
   carvedTerrainSampler?: (x: number, z: number) => number,
-  uncarvedTerrainSampler?: (x: number, z: number) => number
+  uncarvedTerrainSampler?: (x: number, z: number) => number,
+  options?: BuildCourseRoadOptions
 ): BuiltCourseMeshes {
   const root = new THREE.Group();
   root.name = `course-road-${course.id}`;
@@ -3055,6 +3976,7 @@ export function buildCourseRoadMeshes(
   const landColorHex = scenery.preset.landColor || '#4d7c4a';
 
   const geometries: THREE.BufferGeometry[] = [];
+  const dynamicRibbonAndMarkingsGeometries: THREE.BufferGeometry[] = [];
   const dynamicVergeAndWallGeometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
@@ -3066,7 +3988,9 @@ export function buildCourseRoadMeshes(
   const tarmacTex = createTarmacTexture();
   const cobblesTex = createCobblesTexture();
   const sterratoTex = createSterratoTexture(biomeId);
-  textures.push(tarmacTex, cobblesTex, sterratoTex);
+  const markingsTex = createRoadMarkingsTexture();
+  const guardrailTex = createGuardrailTexture(biomeId === 'nordic');
+  textures.push(tarmacTex, cobblesTex, sterratoTex, markingsTex, guardrailTex);
 
   const tarmacMat = new THREE.MeshLambertMaterial({
     map: tarmacTex,
@@ -3089,7 +4013,16 @@ export function buildCourseRoadMeshes(
     polygonOffsetUnits: -2,
     fog: true,
   });
-  materials.push(tarmacMat, cobblesMat, sterratoMat);
+  const markingsMat = new THREE.MeshLambertMaterial({
+    map: markingsTex,
+    alphaTest: 0.5,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
+    fog: true,
+  });
+  materials.push(tarmacMat, cobblesMat, sterratoMat, markingsMat);
   const roadSurfaceMaterials = [tarmacMat, cobblesMat, sterratoMat];
 
   // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron Material
@@ -3124,24 +4057,23 @@ export function buildCourseRoadMeshes(
     side: THREE.FrontSide,
     fog: true,
   });
-  materials.push(wallMat);
-
-  // Split road ribbon, clipped verge apron, and retaining walls into ~1.6km frustum- & distance-culled chunks
-  const roadDists = collectAdaptiveRoadDistances(spline, course);
-  const chunkRanges = partitionRoadChunkRanges(roadDists, ROAD_CHUNK_LENGTH_M);
-  const isTuscanyDirt = biomeId === 'tuscany';
-  let wallState = computeRetainingWallRowState(
-    spline,
-    course,
-    roadDists,
-    carvedTerrainSampler,
-    uncarvedTerrainSampler
-  );
+  const guardrailMat = new THREE.MeshLambertMaterial({
+    map: guardrailTex,
+    vertexColors: true,
+    side: THREE.FrontSide,
+    fog: true,
+  });
+  materials.push(wallMat, guardrailMat);
 
   const ribbonChunksGroup = new THREE.Group();
   ribbonChunksGroup.name = 'road-ribbon';
   ribbonChunksGroup.matrixAutoUpdate = false;
   ribbonChunksGroup.updateMatrix();
+
+  const markingsChunksGroup = new THREE.Group();
+  markingsChunksGroup.name = 'road-markings';
+  markingsChunksGroup.matrixAutoUpdate = false;
+  markingsChunksGroup.updateMatrix();
 
   const vergeChunksGroup = new THREE.Group();
   vergeChunksGroup.name = 'road-verge-apron';
@@ -3153,85 +4085,358 @@ export function buildCourseRoadMeshes(
   wallChunksGroup.matrixAutoUpdate = false;
   wallChunksGroup.updateMatrix();
 
-  let retainingWallChunkCount = 0;
+  const guardrailChunksGroup = new THREE.Group();
+  guardrailChunksGroup.name = 'road-guardrails';
+  guardrailChunksGroup.matrixAutoUpdate = false;
+  guardrailChunksGroup.updateMatrix();
 
-  for (let c = 0; c < chunkRanges.length; c++) {
-    const [startRow, endRow] = chunkRanges[c];
-    const ribbonGeom = buildRoadRibbonChunkGeometry(spline, course, roadDists, startRow, endRow);
-    const vergeGeom = buildVergeAndEmbankmentChunkGeometry(
+  // Split road ribbon, markings, verge apron, retaining walls, and guardrails into ~1.6km culled chunks
+  const pinDists = collectCoursePinDistances(course);
+  const isTuscanyDirt = biomeId === 'tuscany';
+  let currentQualityTier: RoadSubdivisionQuality = options?.qualityTier ?? 'full';
+  let activeCarvedSampler = carvedTerrainSampler;
+  let activeUncarvedSampler = uncarvedTerrainSampler;
+  let activeUrbanSampler = options?.urbanIntensitySampler;
+  let activeMetroSampler = options?.metroIntensitySampler;
+  let activeBridgeSpanChecker = options?.bridgeSpanChecker;
+
+  let roadStations = spline.buildAdaptiveStations({
+    qualityTier: currentQualityTier,
+    pinnedDistances: pinDists,
+  });
+  let chunkRanges = partitionRoadChunkRanges(roadStations.distM, ROAD_CHUNK_LENGTH_M);
+  let wallState = computeRetainingWallRowState(
+    spline,
+    course,
+    roadStations,
+    activeCarvedSampler,
+    activeUncarvedSampler
+  );
+  let guardrailState = computeGuardrailRowState(
+    spline,
+    course,
+    roadStations,
+    wallState,
+    activeCarvedSampler,
+    activeUncarvedSampler,
+    activeUrbanSampler,
+    activeBridgeSpanChecker
+  );
+
+  const chunkCounts = {
+    road: 0,
+    wall: 0,
+    rail: 0,
+  };
+  let liveResult: BuiltCourseMeshes | null = null;
+
+  const syncResultCounts = () => {
+    if (liveResult) {
+      liveResult.roadChunkCount = chunkCounts.road;
+      liveResult.retainingWallChunkCount = chunkCounts.wall;
+      liveResult.guardrailChunkCount = chunkCounts.rail;
+    }
+  };
+
+  const rebuildDynamicShoulderChunks = () => {
+    wallState = computeRetainingWallRowState(
       spline,
       course,
-      roadDists,
-      isTuscanyDirt,
-      wallState,
-      startRow,
-      endRow,
-      carvedTerrainSampler,
-      uncarvedTerrainSampler
+      roadStations,
+      activeCarvedSampler,
+      activeUncarvedSampler
     );
-    const wallGeom = buildRetainingWallChunkGeometry(
+    guardrailState = computeGuardrailRowState(
       spline,
       course,
-      roadDists,
+      roadStations,
       wallState,
-      startRow,
-      endRow
+      activeCarvedSampler,
+      activeUncarvedSampler,
+      activeUrbanSampler,
+      activeBridgeSpanChecker
     );
-    if (!ribbonGeom && !vergeGeom && !wallGeom) continue;
 
-    let ribbonMesh: THREE.Mesh | null = null;
-    if (ribbonGeom) {
-      geometries.push(ribbonGeom);
-      ribbonMesh = new THREE.Mesh(ribbonGeom, roadSurfaceMaterials);
-      ribbonMesh.name = `road-ribbon-chunk-${c}`;
-      ribbonMesh.frustumCulled = true;
-      ribbonMesh.matrixAutoUpdate = false;
-      ribbonMesh.updateMatrix();
-      ribbonChunksGroup.add(ribbonMesh);
+    vergeChunksGroup.clear();
+    wallChunksGroup.clear();
+    guardrailChunksGroup.clear();
+    for (let i = 0; i < dynamicVergeAndWallGeometries.length; i++) {
+      dynamicVergeAndWallGeometries[i].dispose();
+    }
+    dynamicVergeAndWallGeometries.length = 0;
+
+    let nextWallChunkCount = 0;
+    let nextGuardrailChunkCount = 0;
+    for (let i = 0; i < roadChunks.length; i++) {
+      const ch = roadChunks[i];
+      const [startRow, endRow] = chunkRanges[ch.chunkIndex];
+      const wasVisible = ch.ribbonMesh
+        ? ch.ribbonMesh.visible
+        : ch.vergeMesh
+          ? ch.vergeMesh.visible
+          : true;
+
+      const vergeGeom = buildVergeAndEmbankmentChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        isTuscanyDirt,
+        wallState,
+        startRow,
+        endRow,
+        activeCarvedSampler,
+        activeUncarvedSampler,
+        activeUrbanSampler,
+        activeMetroSampler
+      );
+      if (vergeGeom) {
+        dynamicVergeAndWallGeometries.push(vergeGeom);
+        const vergeMesh = new THREE.Mesh(vergeGeom, vergeMaterials);
+        vergeMesh.name = `road-verge-chunk-${ch.chunkIndex}`;
+        vergeMesh.frustumCulled = true;
+        vergeMesh.visible = wasVisible;
+        vergeMesh.matrixAutoUpdate = false;
+        vergeMesh.updateMatrix();
+        vergeChunksGroup.add(vergeMesh);
+        ch.vergeMesh = vergeMesh;
+      } else {
+        ch.vergeMesh = null;
+      }
+
+      const wallGeom = buildRetainingWallChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        wallState,
+        startRow,
+        endRow
+      );
+      if (wallGeom) {
+        dynamicVergeAndWallGeometries.push(wallGeom);
+        const wallMesh = new THREE.Mesh(wallGeom, wallMat);
+        wallMesh.name = `road-retaining-wall-chunk-${ch.chunkIndex}`;
+        wallMesh.frustumCulled = true;
+        wallMesh.visible = wasVisible;
+        wallMesh.matrixAutoUpdate = false;
+        wallMesh.updateMatrix();
+        wallChunksGroup.add(wallMesh);
+        ch.wallMesh = wallMesh;
+        nextWallChunkCount++;
+      } else {
+        ch.wallMesh = null;
+      }
+
+      const guardrailGeom = buildGuardrailChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        guardrailState,
+        startRow,
+        endRow
+      );
+      if (guardrailGeom) {
+        dynamicVergeAndWallGeometries.push(guardrailGeom);
+        const guardrailMesh = new THREE.Mesh(guardrailGeom, guardrailMat);
+        guardrailMesh.name = `road-guardrail-chunk-${ch.chunkIndex}`;
+        guardrailMesh.frustumCulled = true;
+        guardrailMesh.visible = wasVisible;
+        guardrailMesh.matrixAutoUpdate = false;
+        guardrailMesh.updateMatrix();
+        guardrailChunksGroup.add(guardrailMesh);
+        ch.guardrailMesh = guardrailMesh;
+        nextGuardrailChunkCount++;
+      } else {
+        ch.guardrailMesh = null;
+      }
     }
 
-    let vergeMesh: THREE.Mesh | null = null;
-    if (vergeGeom) {
-      dynamicVergeAndWallGeometries.push(vergeGeom);
-      vergeMesh = new THREE.Mesh(vergeGeom, vergeMaterials);
-      vergeMesh.name = `road-verge-chunk-${c}`;
-      vergeMesh.frustumCulled = true;
-      vergeMesh.matrixAutoUpdate = false;
-      vergeMesh.updateMatrix();
-      vergeChunksGroup.add(vergeMesh);
+    chunkCounts.wall = nextWallChunkCount;
+    chunkCounts.rail = nextGuardrailChunkCount;
+    syncResultCounts();
+  };
+
+  const rebuildAllRoadChunks = () => {
+    ribbonChunksGroup.clear();
+    markingsChunksGroup.clear();
+    vergeChunksGroup.clear();
+    wallChunksGroup.clear();
+    guardrailChunksGroup.clear();
+    for (let i = 0; i < dynamicRibbonAndMarkingsGeometries.length; i++) {
+      dynamicRibbonAndMarkingsGeometries[i].dispose();
+    }
+    dynamicRibbonAndMarkingsGeometries.length = 0;
+    for (let i = 0; i < dynamicVergeAndWallGeometries.length; i++) {
+      dynamicVergeAndWallGeometries[i].dispose();
+    }
+    dynamicVergeAndWallGeometries.length = 0;
+    roadChunks.length = 0;
+
+    roadStations = spline.buildAdaptiveStations({
+      qualityTier: currentQualityTier,
+      pinnedDistances: pinDists,
+    });
+    chunkRanges = partitionRoadChunkRanges(roadStations.distM, ROAD_CHUNK_LENGTH_M);
+    wallState = computeRetainingWallRowState(
+      spline,
+      course,
+      roadStations,
+      activeCarvedSampler,
+      activeUncarvedSampler
+    );
+    guardrailState = computeGuardrailRowState(
+      spline,
+      course,
+      roadStations,
+      wallState,
+      activeCarvedSampler,
+      activeUncarvedSampler,
+      activeUrbanSampler,
+      activeBridgeSpanChecker
+    );
+
+    let nextWallChunkCount = 0;
+    let nextGuardrailChunkCount = 0;
+
+    for (let c = 0; c < chunkRanges.length; c++) {
+      const [startRow, endRow] = chunkRanges[c];
+      const ribbonGeom = buildRoadRibbonChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        startRow,
+        endRow
+      );
+      const markingsGeom = buildRoadMarkingsChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        startRow,
+        endRow
+      );
+      const vergeGeom = buildVergeAndEmbankmentChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        isTuscanyDirt,
+        wallState,
+        startRow,
+        endRow,
+        activeCarvedSampler,
+        activeUncarvedSampler,
+        activeUrbanSampler,
+        activeMetroSampler
+      );
+      const wallGeom = buildRetainingWallChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        wallState,
+        startRow,
+        endRow
+      );
+      const guardrailGeom = buildGuardrailChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        guardrailState,
+        startRow,
+        endRow
+      );
+      if (!ribbonGeom && !markingsGeom && !vergeGeom && !wallGeom && !guardrailGeom) continue;
+
+      let ribbonMesh: THREE.Mesh | null = null;
+      if (ribbonGeom) {
+        dynamicRibbonAndMarkingsGeometries.push(ribbonGeom);
+        ribbonMesh = new THREE.Mesh(ribbonGeom, roadSurfaceMaterials);
+        ribbonMesh.name = `road-ribbon-chunk-${c}`;
+        ribbonMesh.frustumCulled = true;
+        ribbonMesh.matrixAutoUpdate = false;
+        ribbonMesh.updateMatrix();
+        ribbonChunksGroup.add(ribbonMesh);
+      }
+
+      let markingsMesh: THREE.Mesh | null = null;
+      if (markingsGeom) {
+        dynamicRibbonAndMarkingsGeometries.push(markingsGeom);
+        markingsMesh = new THREE.Mesh(markingsGeom, markingsMat);
+        markingsMesh.name = `road-markings-chunk-${c}`;
+        markingsMesh.renderOrder = 1;
+        markingsMesh.frustumCulled = true;
+        markingsMesh.matrixAutoUpdate = false;
+        markingsMesh.updateMatrix();
+        markingsChunksGroup.add(markingsMesh);
+      }
+
+      let vergeMesh: THREE.Mesh | null = null;
+      if (vergeGeom) {
+        dynamicVergeAndWallGeometries.push(vergeGeom);
+        vergeMesh = new THREE.Mesh(vergeGeom, vergeMaterials);
+        vergeMesh.name = `road-verge-chunk-${c}`;
+        vergeMesh.frustumCulled = true;
+        vergeMesh.matrixAutoUpdate = false;
+        vergeMesh.updateMatrix();
+        vergeChunksGroup.add(vergeMesh);
+      }
+
+      let wallMesh: THREE.Mesh | null = null;
+      if (wallGeom) {
+        dynamicVergeAndWallGeometries.push(wallGeom);
+        wallMesh = new THREE.Mesh(wallGeom, wallMat);
+        wallMesh.name = `road-retaining-wall-chunk-${c}`;
+        wallMesh.frustumCulled = true;
+        wallMesh.matrixAutoUpdate = false;
+        wallMesh.updateMatrix();
+        wallChunksGroup.add(wallMesh);
+        nextWallChunkCount++;
+      }
+
+      let guardrailMesh: THREE.Mesh | null = null;
+      if (guardrailGeom) {
+        dynamicVergeAndWallGeometries.push(guardrailGeom);
+        guardrailMesh = new THREE.Mesh(guardrailGeom, guardrailMat);
+        guardrailMesh.name = `road-guardrail-chunk-${c}`;
+        guardrailMesh.frustumCulled = true;
+        guardrailMesh.matrixAutoUpdate = false;
+        guardrailMesh.updateMatrix();
+        guardrailChunksGroup.add(guardrailMesh);
+        nextGuardrailChunkCount++;
+      }
+
+      const refSphere =
+        vergeGeom?.boundingSphere ??
+        ribbonGeom?.boundingSphere ??
+        markingsGeom?.boundingSphere ??
+        wallGeom?.boundingSphere ??
+        guardrailGeom?.boundingSphere;
+      if (refSphere) {
+        roadChunks.push({
+          chunkIndex: c,
+          ribbonMesh,
+          markingsMesh,
+          vergeMesh,
+          wallMesh,
+          guardrailMesh,
+          centerX: refSphere.center.x,
+          centerY: refSphere.center.y,
+          centerZ: refSphere.center.z,
+          radius: refSphere.radius + (vergeGeom ? 0 : VERGE_OUTER_HALF_WIDTH_METERS),
+        });
+      }
     }
 
-    let wallMesh: THREE.Mesh | null = null;
-    if (wallGeom) {
-      dynamicVergeAndWallGeometries.push(wallGeom);
-      wallMesh = new THREE.Mesh(wallGeom, wallMat);
-      wallMesh.name = `road-retaining-wall-chunk-${c}`;
-      wallMesh.frustumCulled = true;
-      wallMesh.matrixAutoUpdate = false;
-      wallMesh.updateMatrix();
-      wallChunksGroup.add(wallMesh);
-      retainingWallChunkCount++;
-    }
+    chunkCounts.road = roadChunks.length;
+    chunkCounts.wall = nextWallChunkCount;
+    chunkCounts.rail = nextGuardrailChunkCount;
+    syncResultCounts();
+  };
 
-    const refSphere =
-      vergeGeom?.boundingSphere ?? ribbonGeom?.boundingSphere ?? wallGeom?.boundingSphere;
-    if (refSphere) {
-      roadChunks.push({
-        chunkIndex: c,
-        ribbonMesh,
-        vergeMesh,
-        wallMesh,
-        centerX: refSphere.center.x,
-        centerY: refSphere.center.y,
-        centerZ: refSphere.center.z,
-        radius: refSphere.radius + (vergeGeom ? 0 : VERGE_OUTER_HALF_WIDTH_METERS),
-      });
-    }
-  }
+  rebuildAllRoadChunks();
 
   root.add(ribbonChunksGroup);
+  root.add(markingsChunksGroup);
   root.add(vergeChunksGroup);
   root.add(wallChunksGroup);
+  root.add(guardrailChunksGroup);
 
   // 1B. Circular Paved Turnaround Pads for 180° Out-and-Back Bulbs
   const turnaroundPadsGroup = buildTurnaroundPadsGroup(
@@ -3384,7 +4589,7 @@ export function buildCourseRoadMeshes(
   groundMesh.position.y = -3.0;
   groundMesh.frustumCulled = false;
 
-  // Zero-GC distance-visibility culling for chunked road ribbon, verge apron, arches, turnaround pads & intersections
+  // Zero-GC distance-visibility culling for chunked road ribbon, markings, verge apron, walls, guardrails, arches & intersections
   const updateVisibility = (
     cameraPos: THREE.Vector3,
     maxRoadDistM: number,
@@ -3404,8 +4609,10 @@ export function buildCourseRoadMeshes(
       const limit = safeMax + ch.radius;
       const visible = dx * dx + dy * dy + dz * dz <= limit * limit;
       if (ch.ribbonMesh) ch.ribbonMesh.visible = visible;
+      if (ch.markingsMesh) ch.markingsMesh.visible = visible;
       if (ch.vergeMesh) ch.vergeMesh.visible = visible;
       if (ch.wallMesh) ch.wallMesh.visible = visible;
+      if (ch.guardrailMesh) ch.guardrailMesh.visible = visible;
     }
 
     for (let i = 0; i < extraCullEntries.length; i++) {
@@ -3478,6 +4685,10 @@ export function buildCourseRoadMeshes(
     for (let i = 0; i < geometries.length; i++) {
       geometries[i].dispose();
     }
+    for (let i = 0; i < dynamicRibbonAndMarkingsGeometries.length; i++) {
+      dynamicRibbonAndMarkingsGeometries[i].dispose();
+    }
+    dynamicRibbonAndMarkingsGeometries.length = 0;
     for (let i = 0; i < dynamicVergeAndWallGeometries.length; i++) {
       dynamicVergeAndWallGeometries[i].dispose();
     }
@@ -3498,93 +4709,42 @@ export function buildCourseRoadMeshes(
     textures,
     archMarkers,
     physicalArchCount,
-    roadChunkCount: roadChunks.length,
-    retainingWallChunkCount,
+    roadChunkCount: chunkCounts.road,
+    retainingWallChunkCount: chunkCounts.wall,
+    guardrailChunkCount: chunkCounts.rail,
     junctionCount: junctionCullEntries.length,
     rebuildRetainingWalls(
       nextCarvedSampler: (x: number, z: number) => number,
       nextUncarvedSampler?: (x: number, z: number) => number,
       urbanIntensitySampler?: (distM: number) => number,
-      metroIntensitySampler?: (distM: number) => number
+      metroIntensitySampler?: (distM: number) => number,
+      bridgeSpanChecker?: (distM: number) => boolean
     ) {
-      wallState = computeRetainingWallRowState(
-        spline,
-        course,
-        roadDists,
-        nextCarvedSampler,
-        nextUncarvedSampler
-      );
-
-      // Cleanly dispose previous verge & wall chunk geometries before rebuilding
-      vergeChunksGroup.clear();
-      wallChunksGroup.clear();
-      for (let i = 0; i < dynamicVergeAndWallGeometries.length; i++) {
-        dynamicVergeAndWallGeometries[i].dispose();
+      activeCarvedSampler = nextCarvedSampler;
+      activeUncarvedSampler = nextUncarvedSampler;
+      activeUrbanSampler = urbanIntensitySampler;
+      activeMetroSampler = metroIntensitySampler;
+      if (bridgeSpanChecker !== undefined) {
+        activeBridgeSpanChecker = bridgeSpanChecker;
       }
-      dynamicVergeAndWallGeometries.length = 0;
-
-      let nextWallChunkCount = 0;
-      for (let i = 0; i < roadChunks.length; i++) {
-        const ch = roadChunks[i];
-        const [startRow, endRow] = chunkRanges[ch.chunkIndex];
-        const wasVisible = ch.ribbonMesh ? ch.ribbonMesh.visible : true;
-
-        const vergeGeom = buildVergeAndEmbankmentChunkGeometry(
-          spline,
-          course,
-          roadDists,
-          isTuscanyDirt,
-          wallState,
-          startRow,
-          endRow,
-          nextCarvedSampler,
-          nextUncarvedSampler,
-          urbanIntensitySampler,
-          metroIntensitySampler
-        );
-        if (vergeGeom) {
-          dynamicVergeAndWallGeometries.push(vergeGeom);
-          const vergeMesh = new THREE.Mesh(vergeGeom, vergeMaterials);
-          vergeMesh.name = `road-verge-chunk-${ch.chunkIndex}`;
-          vergeMesh.frustumCulled = true;
-          vergeMesh.visible = wasVisible;
-          vergeMesh.matrixAutoUpdate = false;
-          vergeMesh.updateMatrix();
-          vergeChunksGroup.add(vergeMesh);
-          ch.vergeMesh = vergeMesh;
-        } else {
-          ch.vergeMesh = null;
-        }
-
-        const wallGeom = buildRetainingWallChunkGeometry(
-          spline,
-          course,
-          roadDists,
-          wallState,
-          startRow,
-          endRow
-        );
-        if (wallGeom) {
-          dynamicVergeAndWallGeometries.push(wallGeom);
-          const wallMesh = new THREE.Mesh(wallGeom, wallMat);
-          wallMesh.name = `road-retaining-wall-chunk-${ch.chunkIndex}`;
-          wallMesh.frustumCulled = true;
-          wallMesh.visible = wasVisible;
-          wallMesh.matrixAutoUpdate = false;
-          wallMesh.updateMatrix();
-          wallChunksGroup.add(wallMesh);
-          ch.wallMesh = wallMesh;
-          nextWallChunkCount++;
-        } else {
-          ch.wallMesh = null;
-        }
-      }
-      result.retainingWallChunkCount = nextWallChunkCount;
+      rebuildDynamicShoulderChunks();
+    },
+    setGraphicsQualityTier(tier: RoadSubdivisionQuality) {
+      if (tier === currentQualityTier) return;
+      currentQualityTier = tier;
+      rebuildAllRoadChunks();
+    },
+    getGraphicsQualityTier() {
+      return currentQualityTier;
+    },
+    getRoadStationCount() {
+      return roadStations.count;
     },
     updateVisibility,
     applyStylePreset,
     dispose,
   };
+  liveResult = result;
 
   return result;
 }

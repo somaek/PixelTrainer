@@ -127,6 +127,152 @@ export interface CourseSplineOptions {
   leadOutMeters?: number;
 }
 
+export type RoadSubdivisionQuality = 'full' | 'medium' | 'low';
+
+export interface AdaptiveSubdivisionConfig {
+  maxStepM: number;
+  minStepM: number;
+  maxHeadingDeltaRad: number;
+  maxChordErrorM: number;
+}
+
+export function getAdaptiveSubdivisionConfig(
+  quality: RoadSubdivisionQuality = 'full'
+): AdaptiveSubdivisionConfig {
+  if (quality === 'low') {
+    return {
+      maxStepM: 15.0,
+      minStepM: 5.0,
+      maxHeadingDeltaRad: 4.0 * DEG_TO_RAD,
+      maxChordErrorM: 0.14,
+    };
+  }
+  if (quality === 'medium') {
+    return {
+      maxStepM: 13.5,
+      minStepM: 3.0,
+      maxHeadingDeltaRad: 2.5 * DEG_TO_RAD,
+      maxChordErrorM: 0.08,
+    };
+  }
+  return {
+    maxStepM: 12.0,
+    minStepM: 1.5,
+    maxHeadingDeltaRad: 1.5 * DEG_TO_RAD,
+    maxChordErrorM: 0.05,
+  };
+}
+
+export interface AdaptiveRoadStations3D {
+  count: number;
+  qualityTier: RoadSubdivisionQuality;
+  distM: Float64Array;
+  arcLengthM: Float64Array;
+  posX: Float64Array;
+  posY: Float64Array;
+  posZ: Float64Array;
+  tanX: Float32Array;
+  tanY: Float32Array;
+  tanZ: Float32Array;
+  rightX: Float32Array;
+  rightZ: Float32Array;
+  upX: Float32Array;
+  upY: Float32Array;
+  upZ: Float32Array;
+  localCurvature: Float32Array;
+  innerTurnRadiusM: Float32Array;
+}
+
+export interface AdaptiveStationOptions {
+  qualityTier?: RoadSubdivisionQuality;
+  pinnedDistances?: readonly number[];
+}
+
+export interface HairpinCrossSectionLimits {
+  leftRoadHalfW: number;
+  rightRoadHalfW: number;
+  leftEdgeInsetM: number;
+  rightEdgeInsetM: number;
+  leftBarrierLatM: number;
+  rightBarrierLatM: number;
+  leftWallScale: number;
+  rightWallScale: number;
+  leftMaxVergeReachM: number;
+  rightMaxVergeReachM: number;
+}
+
+export function createHairpinCrossSectionLimits(): HairpinCrossSectionLimits {
+  return {
+    leftRoadHalfW: 3.75,
+    rightRoadHalfW: 3.75,
+    leftEdgeInsetM: 0.35,
+    rightEdgeInsetM: 0.35,
+    leftBarrierLatM: 4.4,
+    rightBarrierLatM: 4.4,
+    leftWallScale: 1.0,
+    rightWallScale: 1.0,
+    leftMaxVergeReachM: 12.25,
+    rightMaxVergeReachM: 12.25,
+  };
+}
+
+/**
+ * Clamps cross-section lateral offsets on the inside of tight switchbacks/hairpins
+ * so inner road edges, white lines, guardrails, retaining walls, and verge aprons
+ * never self-intersect or fold past the local turn center.
+ */
+export function computeHairpinCrossSectionLimits(
+  localCurvature: number,
+  nominalHalfWidthM: number,
+  nominalEdgeInsetM: number,
+  barrierOffsetM: number,
+  nominalVergeReachM: number,
+  out: HairpinCrossSectionLimits
+): HairpinCrossSectionLimits {
+  const absCurv = Math.abs(localCurvature);
+  const turnRadiusM = absCurv > 1e-4 ? 1.0 / absCurv : Infinity;
+  const leftIsInside = localCurvature < -1e-4;
+  const rightIsInside = localCurvature > 1e-4;
+
+  const evalSide = (isInside: boolean) => {
+    if (!isInside || !Number.isFinite(turnRadiusM)) {
+      return {
+        roadHalfW: nominalHalfWidthM,
+        edgeInsetM: nominalEdgeInsetM,
+        barrierLatM: nominalHalfWidthM + barrierOffsetM,
+        wallScale: 1.0,
+        maxVergeReachM: nominalVergeReachM,
+      };
+    }
+    const safeRoadHalfW = Math.min(nominalHalfWidthM, Math.max(1.45, turnRadiusM - 1.35));
+    const widthRatio = safeRoadHalfW / Math.max(0.5, nominalHalfWidthM);
+    const edgeInsetM = nominalEdgeInsetM * widthRatio;
+    const maxBarrierAbsLat = Math.max(safeRoadHalfW + 0.16, turnRadiusM - 0.65);
+    const barrierLatM = Math.min(safeRoadHalfW + barrierOffsetM, maxBarrierAbsLat);
+    const wallRaw = (turnRadiusM - safeRoadHalfW - 0.55) / 1.0;
+    const wallScale = wallRaw < 0.25 ? 0.25 : wallRaw > 1.0 ? 1.0 : wallRaw;
+    const maxVergeReachM = Math.max(
+      0.35,
+      Math.min(nominalVergeReachM, turnRadiusM - safeRoadHalfW - 0.55)
+    );
+    return { roadHalfW: safeRoadHalfW, edgeInsetM, barrierLatM, wallScale, maxVergeReachM };
+  };
+
+  const l = evalSide(leftIsInside);
+  const r = evalSide(rightIsInside);
+  out.leftRoadHalfW = l.roadHalfW;
+  out.rightRoadHalfW = r.roadHalfW;
+  out.leftEdgeInsetM = l.edgeInsetM;
+  out.rightEdgeInsetM = r.edgeInsetM;
+  out.leftBarrierLatM = l.barrierLatM;
+  out.rightBarrierLatM = r.barrierLatM;
+  out.leftWallScale = l.wallScale;
+  out.rightWallScale = r.wallScale;
+  out.leftMaxVergeReachM = l.maxVergeReachM;
+  out.rightMaxVergeReachM = r.maxVergeReachM;
+  return out;
+}
+
 /**
  * Deterministic 32-bit FNV-1a string hash for repeatable synthetic S-curves per course ID.
  */
@@ -220,6 +366,112 @@ function smoothWideGaussianInPlace(arr: Float64Array, stepM: number, passes: num
   }
 }
 
+interface CentripetalEvalResult {
+  x: number;
+  z: number;
+  dx: number;
+  dz: number;
+}
+
+/**
+ * Allocation-free Barry-Goldman centripetal Catmull-Rom (`alpha = 0.5`) evaluator in (X, Z)
+ * with analytical derivatives (`dx`, `dz`) for exact C1 horizontal tangents on uneven point spacings.
+ */
+function evalCentripetalCatmullRomXZ(
+  p0x: number,
+  p0z: number,
+  p1x: number,
+  p1z: number,
+  p2x: number,
+  p2z: number,
+  p3x: number,
+  p3z: number,
+  u: number,
+  out: CentripetalEvalResult
+): CentripetalEvalResult {
+  const uc = u < 0 ? 0 : u > 1 ? 1 : u;
+
+  const d01 = Math.hypot(p1x - p0x, p1z - p0z);
+  const d12 = Math.hypot(p2x - p1x, p2z - p1z);
+  const d23 = Math.hypot(p3x - p2x, p3z - p2z);
+
+  if (d12 < 1e-6) {
+    out.x = p1x;
+    out.z = p1z;
+    out.dx = p3x - p0x;
+    out.dz = p3z - p0z;
+    return out;
+  }
+
+  // Alpha = 0.5 centripetal knot intervals (reflect degenerate boundary spans cleanly)
+  const dt12 = Math.sqrt(d12);
+  const dt01 = d01 >= 1e-4 ? Math.sqrt(d01) : dt12;
+  const dt23 = d23 >= 1e-4 ? Math.sqrt(d23) : dt12;
+
+  const r0x = d01 >= 1e-4 ? p0x : 2 * p1x - p2x;
+  const r0z = d01 >= 1e-4 ? p0z : 2 * p1z - p2z;
+  const r3x = d23 >= 1e-4 ? p3x : 2 * p2x - p1x;
+  const r3z = d23 >= 1e-4 ? p3z : 2 * p2z - p1z;
+
+  const t0 = -dt01;
+  const t1 = 0;
+  const t2 = dt12;
+  const t3 = dt12 + dt23;
+  const t = uc * dt12;
+
+  const inv10 = 1 / dt01;
+  const inv21 = 1 / dt12;
+  const inv32 = 1 / dt23;
+  const inv20 = 1 / (dt01 + dt12);
+  const inv31 = 1 / (dt12 + dt23);
+
+  const w10a = (t1 - t) * inv10;
+  const w10b = (t - t0) * inv10;
+  const w21a = (t2 - t) * inv21;
+  const w21b = (t - t1) * inv21;
+  const w32a = (t3 - t) * inv32;
+  const w32b = (t - t2) * inv32;
+
+  const w20a = (t2 - t) * inv20;
+  const w20b = (t - t0) * inv20;
+  const w31a = (t3 - t) * inv31;
+  const w31b = (t - t1) * inv31;
+
+  // X coordinate + derivative wrt t
+  const a1x = w10a * r0x + w10b * p1x;
+  const a2x = w21a * p1x + w21b * p2x;
+  const a3x = w32a * p2x + w32b * r3x;
+  const da1x = (p1x - r0x) * inv10;
+  const da2x = (p2x - p1x) * inv21;
+  const da3x = (r3x - p2x) * inv32;
+
+  const b1x = w20a * a1x + w20b * a2x;
+  const b2x = w31a * a2x + w31b * a3x;
+  const db1x = (a2x - a1x) * inv20 + w20a * da1x + w20b * da2x;
+  const db2x = (a3x - a2x) * inv31 + w31a * da2x + w31b * da3x;
+
+  out.x = w21a * b1x + w21b * b2x;
+  out.dx = (b2x - b1x) * inv21 + w21a * db1x + w21b * db2x;
+
+  // Z coordinate + derivative wrt t
+  const a1z = w10a * r0z + w10b * p1z;
+  const a2z = w21a * p1z + w21b * p2z;
+  const a3z = w32a * p2z + w32b * r3z;
+  const da1z = (p1z - r0z) * inv10;
+  const da2z = (p2z - p1z) * inv21;
+  const da3z = (r3z - p2z) * inv32;
+
+  const b1z = w20a * a1z + w20b * a2z;
+  const b2z = w31a * a2z + w31b * a3z;
+  const db1z = (a2z - a1z) * inv20 + w20a * da1z + w20b * da2z;
+  const db2z = (a3z - a2z) * inv31 + w31a * da2z + w31b * da3z;
+
+  out.z = w21a * b1z + w21b * b2z;
+  out.dz = (b2z - b1z) * inv21 + w21a * db1z + w21b * db2z;
+
+  return out;
+}
+
 interface FittedPlanarCurve {
   x: Float64Array;
   z: Float64Array;
@@ -228,15 +480,15 @@ interface FittedPlanarCurve {
 }
 
 /**
- * Eliminates faceted GPX/geo polygonal chord corners before spline fitting:
- *   1. Arc-length resamples raw (x, z) polyline to uniform ~6m spacing.
- *   2. Runs 6 passes of corner-rounding [0.25, 0.5, 0.25] filtering (endpoints pinned).
- *   3. Fits a Three.js centripetal CatmullRomCurve3 and fast-samples its arc length in O(N).
+ * Fits a continuous centripetal Catmull-Rom (`alpha = 0.5`) spline directly across raw
+ * planar `(x, z)` control points without pre-linearizing chords, guaranteeing zero overshoot
+ * or cusps on unevenly spaced GPX coordinates while tracking true arc length `cumS`.
  */
 function fitSmoothCentripetalPolylineXZ(
   rawX: Float64Array,
   rawZ: Float64Array,
-  rawCount: number
+  rawCount: number,
+  closedLoop = false
 ): FittedPlanarCurve {
   const rawCumS = new Float64Array(rawCount);
   for (let i = 1; i < rawCount; i++) {
@@ -252,51 +504,154 @@ function fitSmoothCentripetalPolylineXZ(
     };
   }
 
-  // Step 1: Arc-length resample to uniform ~6m control spacing
-  const resampleCount = Math.max(2, Math.round(totalRawLenM / 6.0) + 1);
-  const resX = new Float64Array(resampleCount);
-  const resZ = new Float64Array(resampleCount);
-  let cursor = 0;
-  for (let i = 0; i < resampleCount; i++) {
-    const targetS =
-      i === resampleCount - 1 ? totalRawLenM : (i / (resampleCount - 1)) * totalRawLenM;
-    while (cursor < rawCount - 2 && rawCumS[cursor + 1] < targetS) {
-      cursor++;
+  // Deduplicate only near-coincident GPX micro-jitter (< 0.45m, always pinning endpoints)
+  const minSpacingM = Math.min(0.45, totalRawLenM * 0.004);
+  const ctrlXList: number[] = [rawX[0]];
+  const ctrlZList: number[] = [rawZ[0]];
+  for (let i = 1; i < rawCount - 1; i++) {
+    const lastX = ctrlXList[ctrlXList.length - 1];
+    const lastZ = ctrlZList[ctrlZList.length - 1];
+    if (Math.hypot(rawX[i] - lastX, rawZ[i] - lastZ) >= minSpacingM) {
+      ctrlXList.push(rawX[i]);
+      ctrlZList.push(rawZ[i]);
     }
-    const nextIdx = Math.min(rawCount - 1, cursor + 1);
-    const s0 = rawCumS[cursor];
-    const s1 = rawCumS[nextIdx];
-    const seg = s1 - s0;
-    const t = seg > 1e-6 ? Math.max(0, Math.min(1, (targetS - s0) / seg)) : 0;
-    resX[i] = rawX[cursor] + (rawX[nextIdx] - rawX[cursor]) * t;
-    resZ[i] = rawZ[cursor] + (rawZ[nextIdx] - rawZ[cursor]) * t;
+  }
+  if (rawCount >= 2) {
+    const endX = rawX[rawCount - 1];
+    const endZ = rawZ[rawCount - 1];
+    const lastX = ctrlXList[ctrlXList.length - 1];
+    const lastZ = ctrlZList[ctrlZList.length - 1];
+    if (ctrlXList.length >= 2 && Math.hypot(endX - lastX, endZ - lastZ) < minSpacingM * 0.5) {
+      ctrlXList[ctrlXList.length - 1] = endX;
+      ctrlZList[ctrlZList.length - 1] = endZ;
+    } else {
+      ctrlXList.push(endX);
+      ctrlZList.push(endZ);
+    }
   }
 
-  // Step 2: 6 passes of corner-rounding Chaikin/Gaussian [0.25, 0.5, 0.25] filtering
-  smoothArrayInPlace(resX, 0, resampleCount - 1, 6);
-  smoothArrayInPlace(resZ, 0, resampleCount - 1, 6);
-
-  // Step 3: Centripetal Catmull-Rom curve evaluated directly in O(N)
-  const controlPts: THREE.Vector3[] = new Array(resampleCount);
-  for (let i = 0; i < resampleCount; i++) {
-    controlPts[i] = new THREE.Vector3(resX[i], 0, resZ[i]);
+  const rawCtrlLen = ctrlXList.length;
+  if (rawCtrlLen === 2) {
+    const c = new Float64Array(2);
+    c[1] = Math.hypot(ctrlXList[1] - ctrlXList[0], ctrlZList[1] - ctrlZList[0]);
+    return {
+      x: Float64Array.from(ctrlXList),
+      z: Float64Array.from(ctrlZList),
+      cumS: c,
+      totalLenM: c[1],
+    };
   }
-  const curve = new THREE.CatmullRomCurve3(controlPts, false, 'centripetal');
-  const denseCount = Math.max(resampleCount * 3, Math.ceil(totalRawLenM / 2.0) + 1);
-  const denseX = new Float64Array(denseCount);
-  const denseZ = new Float64Array(denseCount);
+
+  // Softly bevel sharp GPX polygonal corners (> 12 deg) symmetrically within 0.36 * minAdjacentChord
+  // so abrupt intersection/switchback vertices curve smoothly instead of spiking angular velocity,
+  // while leaving smooth bends (<= 12 deg per vertex) untouched.
+  const smoothXList: number[] = [ctrlXList[0]];
+  const smoothZList: number[] = [ctrlZList[0]];
+  const cornerThreshCos = Math.cos(12 * DEG_TO_RAD);
+  for (let i = 1; i < rawCtrlLen - 1; i++) {
+    const px = ctrlXList[i];
+    const pz = ctrlZList[i];
+    const dxIn = px - ctrlXList[i - 1];
+    const dzIn = pz - ctrlZList[i - 1];
+    const dxOut = ctrlXList[i + 1] - px;
+    const dzOut = ctrlZList[i + 1] - pz;
+    const lenIn = Math.hypot(dxIn, dzIn);
+    const lenOut = Math.hypot(dxOut, dzOut);
+    if (lenIn > 1.5 && lenOut > 1.5) {
+      const cosAng = (dxIn * dxOut + dzIn * dzOut) / (lenIn * lenOut);
+      if (cosAng < cornerThreshCos) {
+        const turnRad = Math.acos(cosAng < -1 ? -1 : cosAng > 1 ? 1 : cosAng);
+        const weight = Math.min(1, Math.max(0, (turnRad - 12 * DEG_TO_RAD) / (18 * DEG_TO_RAD)));
+        const reach = Math.min(9.0 * weight, 0.36 * Math.min(lenIn, lenOut));
+        if (reach >= 0.4) {
+          const ax = px - (dxIn / lenIn) * reach;
+          const az = pz - (dzIn / lenIn) * reach;
+          const bx = px + (dxOut / lenOut) * reach;
+          const bz = pz + (dzOut / lenOut) * reach;
+          const lastX = smoothXList[smoothXList.length - 1];
+          const lastZ = smoothZList[smoothZList.length - 1];
+          if (Math.hypot(ax - lastX, az - lastZ) >= 0.25) {
+            smoothXList.push(ax);
+            smoothZList.push(az);
+          }
+          smoothXList.push(bx);
+          smoothZList.push(bz);
+          continue;
+        }
+      }
+    }
+    smoothXList.push(px);
+    smoothZList.push(pz);
+  }
+  smoothXList.push(ctrlXList[rawCtrlLen - 1]);
+  smoothZList.push(ctrlZList[rawCtrlLen - 1]);
+
+  // Swap smoothed control list into ctrlXList/ctrlZList cleanly
+  ctrlXList.length = 0;
+  ctrlZList.length = 0;
+  for (let i = 0; i < smoothXList.length; i++) {
+    ctrlXList.push(smoothXList[i]);
+    ctrlZList.push(smoothZList[i]);
+  }
+  const n = ctrlXList.length;
+
+  const denseXList: number[] = [ctrlXList[0]];
+  const denseZList: number[] = [ctrlZList[0]];
+  const scratchEval: CentripetalEvalResult = { x: 0, z: 0, dx: 0, dz: 0 };
+
+  const loopClosed =
+    closedLoop &&
+    n >= 4 &&
+    Math.hypot(ctrlXList[n - 1] - ctrlXList[0], ctrlZList[n - 1] - ctrlZList[0]) < 25.0;
+
+  for (let seg = 0; seg < n - 1; seg++) {
+    const p1x = ctrlXList[seg];
+    const p1z = ctrlZList[seg];
+    const p2x = ctrlXList[seg + 1];
+    const p2z = ctrlZList[seg + 1];
+
+    const p0x =
+      seg > 0
+        ? ctrlXList[seg - 1]
+        : loopClosed
+          ? ctrlXList[n - 2]
+          : 2 * p1x - p2x;
+    const p0z =
+      seg > 0
+        ? ctrlZList[seg - 1]
+        : loopClosed
+          ? ctrlZList[n - 2]
+          : 2 * p1z - p2z;
+    const p3x =
+      seg + 2 < n
+        ? ctrlXList[seg + 2]
+        : loopClosed
+          ? ctrlXList[1]
+          : 2 * p2x - p1x;
+    const p3z =
+      seg + 2 < n
+        ? ctrlZList[seg + 2]
+        : loopClosed
+          ? ctrlZList[1]
+          : 2 * p2z - p1z;
+
+    const chordM = Math.hypot(p2x - p1x, p2z - p1z);
+    const subSteps = Math.max(2, Math.min(80, Math.ceil(chordM / 1.0)));
+    for (let s = 1; s <= subSteps; s++) {
+      const u = s / subSteps;
+      evalCentripetalCatmullRomXZ(p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z, u, scratchEval);
+      denseXList.push(scratchEval.x);
+      denseZList.push(scratchEval.z);
+    }
+  }
+
+  const denseCount = denseXList.length;
+  const denseX = Float64Array.from(denseXList);
+  const denseZ = Float64Array.from(denseZList);
   const denseCumS = new Float64Array(denseCount);
-  const tmpPt = new THREE.Vector3();
-
-  for (let j = 0; j < denseCount; j++) {
-    const u = j === denseCount - 1 ? 1 : j / (denseCount - 1);
-    curve.getPoint(u, tmpPt);
-    denseX[j] = tmpPt.x;
-    denseZ[j] = tmpPt.z;
-    if (j > 0) {
-      denseCumS[j] =
-        denseCumS[j - 1] + Math.hypot(denseX[j] - denseX[j - 1], denseZ[j] - denseZ[j - 1]);
-    }
+  for (let j = 1; j < denseCount; j++) {
+    denseCumS[j] =
+      denseCumS[j - 1] + Math.hypot(denseX[j] - denseX[j - 1], denseZ[j] - denseZ[j - 1]);
   }
 
   return {
@@ -471,18 +826,84 @@ function detectSharpReversalIndices(
   return candidates;
 }
 
+function interpolatePlanarAtDistance(
+  rawX: Float64Array,
+  rawZ: Float64Array,
+  rawDist: Float64Array,
+  rawCount: number,
+  targetD: number,
+  hintIdx: number
+): { x: number; z: number; idx: number } {
+  let cursor = Math.max(0, Math.min(rawCount - 2, hintIdx));
+  if (targetD < rawDist[cursor]) cursor = 0;
+  while (cursor < rawCount - 2 && rawDist[cursor + 1] < targetD) {
+    cursor++;
+  }
+  const nextIdx = Math.min(rawCount - 1, cursor + 1);
+  const d0 = rawDist[cursor];
+  const d1 = rawDist[nextIdx];
+  const seg = d1 - d0;
+  const t = seg > 1e-6 ? Math.max(0, Math.min(1, (targetD - d0) / seg)) : 0;
+  return {
+    x: rawX[cursor] + (rawX[nextIdx] - rawX[cursor]) * t,
+    z: rawZ[cursor] + (rawZ[nextIdx] - rawZ[cursor]) * t,
+    idx: cursor,
+  };
+}
+
 /**
- * Fits a smooth centripetal polyline across each leg between pinned 180° reversal vertices
- * so downstream `distM` stays 100% synchronized with original course distances.
+ * Fits centripetal Catmull-Rom (`alpha = 0.5`) directly across raw unevenly-spaced
+ * GPX/geoPoints planar legs between detected 180° reversals, then arc-length maps
+ * onto the dense course lookup table `outX, outZ`.
  */
-function smoothPolylineBetweenReversals(
-  xArr: Float64Array,
-  zArr: Float64Array,
-  startIdx: number,
-  endIdx: number,
+function sampleSmoothRawLegsToUniform(
+  rawX: Float64Array,
+  rawZ: Float64Array,
+  rawDist: Float64Array,
+  rawCount: number,
+  rawSpanStart: number,
+  rawSpanLen: number,
+  courseTotalM: number,
+  wrapLapM: number | null,
+  outX: Float64Array,
+  outZ: Float64Array,
+  offset: number,
+  coreCount: number,
   stepM: number,
   reversals: ReversalCandidate[]
 ): void {
+  if (rawCount < 2 || rawSpanLen <= 1e-3 || coreCount < 2) return;
+
+  if (wrapLapM !== null) {
+    const fittedLap = fitSmoothCentripetalPolylineXZ(rawX, rawZ, rawCount, true);
+    const fittedLen = fittedLap.cumS.length;
+    if (fittedLen < 2 || fittedLap.totalLenM <= 1e-3) return;
+
+    let cursor = 0;
+    for (let i = 0; i < coreCount; i++) {
+      const courseD = Math.min(courseTotalM, i * stepM);
+      const wrapped = courseD >= courseTotalM ? wrapLapM : courseD % wrapLapM;
+      const frac = rawSpanLen > 1e-6 ? Math.max(0, Math.min(1, wrapped / rawSpanLen)) : 0;
+      const targetS = frac * fittedLap.totalLenM;
+      if (i > 0 && targetS < fittedLap.cumS[cursor]) {
+        cursor = 0;
+      }
+      while (cursor < fittedLen - 2 && fittedLap.cumS[cursor + 1] < targetS) {
+        cursor++;
+      }
+      const nextIdx = Math.min(fittedLen - 1, cursor + 1);
+      const s0 = fittedLap.cumS[cursor];
+      const s1 = fittedLap.cumS[nextIdx];
+      const seg = s1 - s0;
+      const t = seg > 1e-6 ? Math.max(0, Math.min(1, (targetS - s0) / seg)) : 0;
+      outX[offset + i] = fittedLap.x[cursor] + (fittedLap.x[nextIdx] - fittedLap.x[cursor]) * t;
+      outZ[offset + i] = fittedLap.z[cursor] + (fittedLap.z[nextIdx] - fittedLap.z[cursor]) * t;
+    }
+    return;
+  }
+
+  const startIdx = offset;
+  const endIdx = offset + coreCount - 1;
   const legBounds: number[] = [startIdx];
   for (let i = 0; i < reversals.length; i++) {
     const rIdx = reversals[i].sampleIdx;
@@ -492,27 +913,47 @@ function smoothPolylineBetweenReversals(
   }
   legBounds.push(endIdx);
 
+  let rawCursorHint = 0;
   for (let leg = 0; leg < legBounds.length - 1; leg++) {
     const sIdx = legBounds[leg];
     const eIdx = legBounds[leg + 1];
-    const legCount = eIdx - sIdx + 1;
-    if (legCount < 4) continue;
+    const legSampleCount = eIdx - sIdx + 1;
+    if (legSampleCount < 2) continue;
 
-    const rawX = new Float64Array(legCount);
-    const rawZ = new Float64Array(legCount);
-    for (let i = 0; i < legCount; i++) {
-      rawX[i] = xArr[sIdx + i];
-      rawZ[i] = zArr[sIdx + i];
+    const sCourse = Math.min(courseTotalM, (sIdx - offset) * stepM);
+    const eCourse = Math.min(courseTotalM, (eIdx - offset) * stepM);
+    const sRawD = rawSpanStart + (courseTotalM > 0 ? sCourse / courseTotalM : 0) * rawSpanLen;
+    const eRawD = rawSpanStart + (courseTotalM > 0 ? eCourse / courseTotalM : 1) * rawSpanLen;
+
+    const pStart = interpolatePlanarAtDistance(rawX, rawZ, rawDist, rawCount, sRawD, rawCursorHint);
+    rawCursorHint = pStart.idx;
+    const pEnd = interpolatePlanarAtDistance(rawX, rawZ, rawDist, rawCount, eRawD, rawCursorHint);
+
+    const legPtsX: number[] = [pStart.x];
+    const legPtsZ: number[] = [pStart.z];
+    for (let k = pStart.idx; k < rawCount; k++) {
+      const dk = rawDist[k];
+      if (dk <= sRawD + 1e-4) continue;
+      if (dk >= eRawD - 1e-4) break;
+      legPtsX.push(rawX[k]);
+      legPtsZ.push(rawZ[k]);
     }
+    legPtsX.push(pEnd.x);
+    legPtsZ.push(pEnd.z);
 
-    const fitted = fitSmoothCentripetalPolylineXZ(rawX, rawZ, legCount);
+    const fitted = fitSmoothCentripetalPolylineXZ(
+      Float64Array.from(legPtsX),
+      Float64Array.from(legPtsZ),
+      legPtsX.length,
+      false
+    );
     const fittedLen = fitted.cumS.length;
     const totalLegCurveLenM = fitted.totalLenM;
-    if (totalLegCurveLenM <= 1e-3) continue;
+    if (fittedLen < 2 || totalLegCurveLenM <= 1e-3) continue;
 
     let cursor = 0;
-    for (let i = 0; i < legCount; i++) {
-      const frac = i === legCount - 1 ? 1 : i / (legCount - 1);
+    for (let i = 0; i < legSampleCount; i++) {
+      const frac = i === legSampleCount - 1 ? 1 : i / (legSampleCount - 1);
       const targetS = frac * totalLegCurveLenM;
       while (cursor < fittedLen - 2 && fitted.cumS[cursor + 1] < targetS) {
         cursor++;
@@ -522,12 +963,9 @@ function smoothPolylineBetweenReversals(
       const s1 = fitted.cumS[nextIdx];
       const seg = s1 - s0;
       const t = seg > 1e-6 ? Math.max(0, Math.min(1, (targetS - s0) / seg)) : 0;
-      xArr[sIdx + i] = fitted.x[cursor] + (fitted.x[nextIdx] - fitted.x[cursor]) * t;
-      zArr[sIdx + i] = fitted.z[cursor] + (fitted.z[nextIdx] - fitted.z[cursor]) * t;
+      outX[sIdx + i] = fitted.x[cursor] + (fitted.x[nextIdx] - fitted.x[cursor]) * t;
+      outZ[sIdx + i] = fitted.z[cursor] + (fitted.z[nextIdx] - fitted.z[cursor]) * t;
     }
-
-    smoothArrayInPlace(xArr, sIdx, eIdx, 1);
-    smoothArrayInPlace(zArr, sIdx, eIdx, 1);
   }
 }
 
@@ -699,7 +1137,7 @@ function projectGpxTrackPoints(
       ? gpxSpanM
       : null;
 
-  // Step 1: Sample raw planar coordinates directly at each sample's exact `courseD`
+  // Step 1: Sample raw coordinates uniformly first solely to detect any 180° dead-end reversals
   let rawCursor = 0;
   for (let i = 0; i < coreCount; i++) {
     const courseD = Math.min(courseTotalM, i * stepM);
@@ -726,7 +1164,7 @@ function projectGpxTrackPoints(
     outZ[offset + i] = planar[rawCursor].z + (planar[nextIdx].z - planar[rawCursor].z) * t;
   }
 
-  // Step 2: Detect 180° dead-end reversals BEFORE spline smoothing
+  // Step 2: Detect 180° dead-end reversals BEFORE spline fitting
   const detected = detectSharpReversalIndices(
     outX,
     outZ,
@@ -738,12 +1176,28 @@ function projectGpxTrackPoints(
     outReversals.push(detected[i]);
   }
 
-  // Step 3: Fit smooth centripetal curves on each leg between reversals so downstream distM never drifts
-  smoothPolylineBetweenReversals(
+  // Step 3: Fit centripetal Catmull-Rom directly through the raw GPX vertices per leg
+  const rawXArr = new Float64Array(planar.length);
+  const rawZArr = new Float64Array(planar.length);
+  const rawDistArr = new Float64Array(planar.length);
+  for (let i = 0; i < planar.length; i++) {
+    rawXArr[i] = planar[i].x;
+    rawZArr[i] = planar[i].z;
+    rawDistArr[i] = planar[i].distM;
+  }
+  sampleSmoothRawLegsToUniform(
+    rawXArr,
+    rawZArr,
+    rawDistArr,
+    planar.length,
+    gpxStartM,
+    gpxSpanM,
+    courseTotalM,
+    wrapLapM,
     outX,
     outZ,
     offset,
-    offset + coreCount - 1,
+    coreCount,
     stepM,
     detected
   );
@@ -821,11 +1275,19 @@ function projectGeoPointsSpine(
     outReversals.push(detected[i]);
   }
 
-  smoothPolylineBetweenReversals(
+  sampleSmoothRawLegsToUniform(
+    ctrlX,
+    ctrlZ,
+    cumPlanar,
+    valid.length,
+    0,
+    totalPlanar,
+    courseTotalM,
+    null,
     outX,
     outZ,
     offset,
-    offset + coreCount - 1,
+    coreCount,
     stepM,
     detected
   );
@@ -968,6 +1430,14 @@ export class CourseSpline3D {
     minZ: 0,
     maxZ: 0,
   };
+
+  private readonly coreStartIdx: number;
+  private readonly coreEndIdx: number;
+  private readonly endCoreSampleIdx: number;
+  private readonly circuitLoopSteps: number;
+  private readonly circuitRejoinSampleIdx: number;
+  private readonly tmpEvalXZ: CentripetalEvalResult = { x: 0, z: 0, dx: 0, dz: 0 };
+  private readonly tmpPointFrame: RoadFrame3D = createRoadFrame3D();
 
   constructor(course: CourseRoute, options: CourseSplineOptions = {}) {
     this.courseId = course.id;
@@ -1149,6 +1619,21 @@ export class CourseSpline3D {
 
     const coreStart = leadInSamples;
     const coreEnd = leadInSamples + coreSamples - 1;
+    this.coreStartIdx = coreStart;
+    this.coreEndIdx = coreEnd;
+    this.endCoreSampleIdx = Math.min(coreEnd, coreStart + Math.round(this.totalDistanceM / stepM));
+    this.circuitLoopSteps =
+      this.circuitLoopLengthM > 0
+        ? Math.max(4, Math.min(coreEnd - coreStart, Math.round(this.circuitLoopLengthM / stepM)))
+        : 0;
+    this.circuitRejoinSampleIdx =
+      this.circuitLoopLengthM > 0
+        ? Math.max(
+            coreStart,
+            Math.min(coreEnd, coreStart + Math.round(this.circuitRejoinDistM / stepM))
+          )
+        : coreStart;
+
     this.posX.set(coreX, coreStart);
     this.posY.set(coreY, coreStart);
     this.posZ.set(coreZ, coreStart);
@@ -1306,7 +1791,7 @@ export class CourseSpline3D {
     if (n < 4) return;
 
     const minCourseSepM = 28.0;
-    const maxHorizDistM = 36.0;
+    const maxHorizDistM = 38.0;
     const maxHorizDistSq = maxHorizDistM * maxHorizDistM;
     const minElevSepM = 1.4;
     const combinedRoadWidthM = 7.5; // two 3.75m half-widths
@@ -1433,8 +1918,11 @@ export class CourseSpline3D {
         if (Number.isNaN(rawLowerY[i])) continue;
         const dropM = this.posY[i] - rawLowerY[i];
         const gapM = rawClear[i];
-        const isTightStacked = gapM <= 13.5 && dropM >= 1.8;
-        const isSteepStacked = gapM <= 24.0 && dropM >= 3.5 && dropM / Math.max(1.0, gapM) >= 0.45;
+        const isTightStacked =
+          (gapM <= 13.5 && dropM >= 1.8) || (gapM <= 15.0 && dropM >= 3.5);
+        const isSteepStacked =
+          (gapM <= 24.0 && dropM >= 3.5 && dropM / Math.max(1.0, gapM) >= 0.45) ||
+          (gapM <= 30.5 && dropM >= 12.0 && dropM / Math.max(1.0, gapM) >= 0.85);
         if (isTightStacked || isSteepStacked) {
           rawNeedsWall[i] = 1;
         }
@@ -3296,10 +3784,58 @@ export class CourseSpline3D {
     return wrapped;
   }
 
+  private sampleSmoothXZAndTangent(
+    i0: number,
+    i1: number,
+    t: number,
+    out: CentripetalEvalResult
+  ): CentripetalEvalResult {
+    const maxIdx = this.sampleCount - 1;
+    if (i0 === i1) {
+      out.x = this.posX[i0];
+      out.z = this.posZ[i0];
+      out.dx = this.tanX[i0];
+      out.dz = this.tanZ[i0];
+      return out;
+    }
+
+    const isClosedLoop = this.circuitMode === 'closed-loop' && this.circuitLoopSteps >= 4;
+    const isApproachCircuit = this.circuitMode === 'approach-circuit' && this.circuitLoopSteps >= 4;
+
+    let iPrev = i0 > 0 ? i0 - 1 : 0;
+    let iNext = i1 < maxIdx ? i1 + 1 : maxIdx;
+    if (isClosedLoop) {
+      if (i0 === this.coreStartIdx) {
+        iPrev = Math.max(
+          this.coreStartIdx,
+          Math.min(this.coreEndIdx, this.coreStartIdx + this.circuitLoopSteps - 1)
+        );
+      }
+      if (i1 >= this.endCoreSampleIdx) {
+        iNext = Math.min(this.coreEndIdx, this.coreStartIdx + 1 + (i1 - this.endCoreSampleIdx));
+      }
+    } else if (isApproachCircuit && i1 >= this.endCoreSampleIdx) {
+      iNext = Math.min(this.coreEndIdx, this.circuitRejoinSampleIdx + 1 + (i1 - this.endCoreSampleIdx));
+    }
+
+    const p1x = this.posX[i0];
+    const p1z = this.posZ[i0];
+    const p2x = this.posX[i1];
+    const p2z = this.posZ[i1];
+    const p0x = iPrev === i0 ? 2 * p1x - p2x : this.posX[iPrev];
+    const p0z = iPrev === i0 ? 2 * p1z - p2z : this.posZ[iPrev];
+    const p3x = iNext === i1 ? 2 * p2x - p1x : this.posX[iNext];
+    const p3z = iNext === i1 ? 2 * p2z - p1z : this.posZ[iNext];
+
+    return evalCentripetalCatmullRomXZ(p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z, t, out);
+  }
+
   /**
    * Allocation-free road frame lookup at any course distance `distM` (including lead-in/lead-out
    * and continuous modular circuit wrapping past finish or behind KM 0)
    * with lateral offset `laneOffsetM` in meters (+ = right of centerline, - = left).
+   * Horizontal `(X, Z)` coordinates and tangents use C1 centripetal Catmull-Rom interpolation
+   * (`alpha = 0.5`), while `Y` follows the smoothed elevation profile.
    */
   public sampleRoadFrame(distM: number, laneOffsetM: number, outFrame: RoadFrame3D): RoadFrame3D {
     const wrapped = this.wrapCourseDistance(distM);
@@ -3311,25 +3847,44 @@ export class CourseSpline3D {
     const invT = 1 - t;
     const nearestIdx = t < 0.5 ? i0 : i1;
 
-    const px = this.posX[i0] * invT + this.posX[i1] * t;
+    const xzEval = this.sampleSmoothXZAndTangent(i0, i1, t, this.tmpEvalXZ);
+    const px = xzEval.x;
     const py = this.posY[i0] * invT + this.posY[i1] * t;
-    const pz = this.posZ[i0] * invT + this.posZ[i1] * t;
+    const pz = xzEval.z;
 
-    let tx = this.tanX[i0] * invT + this.tanX[i1] * t;
-    let ty = this.tanY[i0] * invT + this.tanY[i1] * t;
-    let tz = this.tanZ[i0] * invT + this.tanZ[i1] * t;
-    const tLen = Math.hypot(tx, ty, tz) || 1;
-    tx /= tLen;
-    ty /= tLen;
-    tz /= tLen;
+    const inSnapTransition =
+      (this.isCanonicalPassArr[i0] === 0 && this.canonicalSnapWeightArr[i0] < 0.96) ||
+      (this.isCanonicalPassArr[i1] === 0 && this.canonicalSnapWeightArr[i1] < 0.96);
 
-    let rx = this.rightX[i0] * invT + this.rightX[i1] * t;
-    let rz = this.rightZ[i0] * invT + this.rightZ[i1] * t;
-    const rLen = Math.hypot(rx, rz) || 1;
-    rx /= rLen;
-    rz /= rLen;
+    let htx: number;
+    let htz: number;
+    const dLen = Math.hypot(xzEval.dx, xzEval.dz);
+    if (!inSnapTransition && dLen > 1e-6) {
+      htx = xzEval.dx / dLen;
+      htz = xzEval.dz / dLen;
+    } else {
+      const lx = this.tanX[i0] * invT + this.tanX[i1] * t;
+      const lz = this.tanZ[i0] * invT + this.tanZ[i1] * t;
+      const lLen = Math.hypot(lx, lz);
+      if (lLen > 1e-6) {
+        htx = lx / lLen;
+        htz = lz / lLen;
+      } else {
+        htx = 0;
+        htz = -1;
+      }
+    }
 
-    // Re-orthogonalize surface normal from interpolated right & tangent
+    const ty = Math.max(-0.35, Math.min(0.35, this.tanY[i0] * invT + this.tanY[i1] * t));
+    const horizScale = Math.sqrt(Math.max(1e-6, 1 - ty * ty));
+    const tx = htx * horizScale;
+    const tz = htz * horizScale;
+
+    // Clean horizontal lateral vector: right = normalize(cross(tangent, WORLD_UP))
+    const rx = -htz;
+    const rz = htx;
+
+    // Re-orthogonalize surface normal from horizontal right & tangent
     let ux = -rz * ty;
     let uy = rz * tx - rx * tz;
     let uz = rx * ty;
@@ -3362,6 +3917,301 @@ export class CourseSpline3D {
     outFrame.twoWayBlend = this.twoWayBlendArr[i0] * invT + this.twoWayBlendArr[i1] * t;
 
     return outFrame;
+  }
+
+  /**
+   * Fast arc-length lookup of the smooth 3D centerline point at course distance `s` (meters).
+   */
+  public getPointAtDistance(
+    distM: number,
+    out: THREE.Vector3 = new THREE.Vector3()
+  ): THREE.Vector3 {
+    this.sampleRoadFrame(distM, 0, this.tmpPointFrame);
+    out.set(
+      this.tmpPointFrame.position.x,
+      this.tmpPointFrame.position.y,
+      this.tmpPointFrame.position.z
+    );
+    return out;
+  }
+
+  /**
+   * Fast arc-length lookup of the smooth unit 3D forward tangent at course distance `s` (meters).
+   */
+  public getTangentAtDistance(
+    distM: number,
+    out: THREE.Vector3 = new THREE.Vector3()
+  ): THREE.Vector3 {
+    this.sampleRoadFrame(distM, 0, this.tmpPointFrame);
+    out.set(
+      this.tmpPointFrame.tangent.x,
+      this.tmpPointFrame.tangent.y,
+      this.tmpPointFrame.tangent.z
+    );
+    return out;
+  }
+
+  /**
+   * Generates a curvature-adaptive sequence of road cross-section stations driven by
+   * the graphics quality preset (`full` | `medium` | `low`): keeps coarse ~12-15m spacing
+   * on straightaways while subdividing bends and tight hairpins dynamically down to ~1.5-5m
+   * whenever heading delta or chord deviation exceeds quality tolerances.
+   */
+  public buildAdaptiveStations(options: AdaptiveStationOptions = {}): AdaptiveRoadStations3D {
+    const qualityTier: RoadSubdivisionQuality = options.qualityTier ?? 'full';
+    const cfg = getAdaptiveSubdivisionConfig(qualityTier);
+    const minD = this.minDistM;
+    const maxD = this.hasWrappedLeadOut ? this.totalDistanceM : this.maxDistM;
+
+    const rawPins: number[] = [0, this.totalDistanceM];
+    if (options.pinnedDistances) {
+      for (let i = 0; i < options.pinnedDistances.length; i++) {
+        const pd = options.pinnedDistances[i];
+        if (Number.isFinite(pd)) rawPins.push(pd);
+      }
+    }
+    for (let i = 1; i < this.sampleCount; i++) {
+      const prevCan = this.isSampleCanonical(i - 1);
+      const currCan = this.isSampleCanonical(i);
+      const prevOv = this.getSampleOverlapType(i - 1);
+      const currOv = this.getSampleOverlapType(i);
+      if (prevCan !== currCan || prevOv !== currOv) {
+        rawPins.push(this.getSampleDistance(i));
+      }
+    }
+    for (let b = 0; b < this.turnaroundBulbs.length; b++) {
+      const bd = this.turnaroundBulbs[b].distM;
+      rawPins.push(bd - 28, bd, bd + 28);
+    }
+    for (let j = 0; j < this.roadJunctions.length; j++) {
+      const junc = this.roadJunctions[j];
+      rawPins.push(junc.pass1DistM, junc.pass2DistM);
+      for (let l = 0; l < junc.legs.length; l++) {
+        rawPins.push(junc.legs[l].mouthDistM);
+      }
+    }
+    rawPins.sort((a, b) => a - b);
+
+    const anchors: number[] = [minD];
+    let pinCursor = 0;
+    while (pinCursor < rawPins.length && rawPins[pinCursor] <= minD + 0.2) {
+      pinCursor++;
+    }
+
+    let cursorD = minD;
+    while (cursorD < maxD - 0.15) {
+      let nextD = Math.min(maxD, cursorD + cfg.maxStepM);
+      if (pinCursor < rawPins.length && rawPins[pinCursor] <= nextD + 0.25) {
+        const p = rawPins[pinCursor++];
+        if (p < maxD - 0.15) {
+          nextD = p;
+        }
+      }
+      if (maxD - nextD < 0.2) {
+        nextD = maxD;
+      }
+      if (nextD > anchors[anchors.length - 1] + 0.15) {
+        anchors.push(nextD);
+      }
+      cursorD = nextD;
+    }
+    if (anchors.length < 2) {
+      anchors.push(maxD);
+    } else {
+      anchors[anchors.length - 1] = maxD;
+    }
+
+    const fA = createRoadFrame3D();
+    const fB = createRoadFrame3D();
+    const fM = createRoadFrame3D();
+    const distList: number[] = [anchors[0]];
+    const stackD0: number[] = [];
+    const stackD1: number[] = [];
+    const stackDepth: number[] = [];
+
+    const horizAngleDelta = (a: RoadFrame3D, b: RoadFrame3D): number => {
+      const la = Math.hypot(a.tangent.x, a.tangent.z) || 1;
+      const lb = Math.hypot(b.tangent.x, b.tangent.z) || 1;
+      const dot = (a.tangent.x * b.tangent.x + a.tangent.z * b.tangent.z) / (la * lb);
+      const clamped = dot < -1 ? -1 : dot > 1 ? 1 : dot;
+      return Math.acos(clamped);
+    };
+
+    const isNearTurnaroundBulb = (distM: number): boolean => {
+      for (let b = 0; b < this.turnaroundBulbs.length; b++) {
+        if (Math.abs(distM - this.turnaroundBulbs[b].distM) <= 32.0) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (let a = 0; a < anchors.length - 1; a++) {
+      stackD0.push(anchors[a]);
+      stackD1.push(anchors[a + 1]);
+      stackDepth.push(0);
+
+      while (stackD0.length > 0) {
+        const d0 = stackD0.pop()!;
+        const d1 = stackD1.pop()!;
+        const depth = stackDepth.pop()!;
+        const span = d1 - d0;
+
+        let shouldSplit = false;
+        const dMid = 0.5 * (d0 + d1);
+        if (depth < 6 && span * 0.5 >= cfg.minStepM * 0.72) {
+          this.sampleRoadFrame(d0, 0, fA);
+          this.sampleRoadFrame(d1, 0, fB);
+          this.sampleRoadFrame(dMid, 0, fM);
+
+          const ang01 = horizAngleDelta(fA, fB);
+          const ang0M = horizAngleDelta(fA, fM);
+          const angM1 = horizAngleDelta(fM, fB);
+          const maxAng = Math.max(ang01, ang0M, angM1);
+
+          const chordMidX = 0.5 * (fA.position.x + fB.position.x);
+          const chordMidY = 0.5 * (fA.position.y + fB.position.y);
+          const chordMidZ = 0.5 * (fA.position.z + fB.position.z);
+          const chordErrXZ = Math.hypot(fM.position.x - chordMidX, fM.position.z - chordMidZ);
+          const chordErrY = Math.abs(fM.position.y - chordMidY);
+
+          const inSharpFeature =
+            this.isNearCrossingAtDistance(dMid, 16.0) || isNearTurnaroundBulb(dMid);
+          const featureRefine = inSharpFeature && span > Math.max(cfg.minStepM * 1.4, 3.0);
+
+          if (
+            maxAng > cfg.maxHeadingDeltaRad ||
+            chordErrXZ > cfg.maxChordErrorM ||
+            chordErrY > cfg.maxChordErrorM * 1.5 ||
+            featureRefine
+          ) {
+            shouldSplit = true;
+          }
+        }
+
+        if (shouldSplit) {
+          stackD0.push(dMid);
+          stackD1.push(d1);
+          stackDepth.push(depth + 1);
+          stackD0.push(d0);
+          stackD1.push(dMid);
+          stackDepth.push(depth + 1);
+        } else {
+          if (d1 > distList[distList.length - 1] + 1e-4) {
+            distList.push(d1);
+          }
+        }
+      }
+    }
+
+    const count = distList.length;
+    const distM = Float64Array.from(distList);
+    const arcLengthM = new Float64Array(count);
+    const posX = new Float64Array(count);
+    const posY = new Float64Array(count);
+    const posZ = new Float64Array(count);
+    const tanX = new Float32Array(count);
+    const tanY = new Float32Array(count);
+    const tanZ = new Float32Array(count);
+    const rightX = new Float32Array(count);
+    const rightZ = new Float32Array(count);
+    const upX = new Float32Array(count);
+    const upY = new Float32Array(count);
+    const upZ = new Float32Array(count);
+    const localCurvature = new Float32Array(count);
+    const innerTurnRadiusM = new Float32Array(count);
+
+    for (let i = 0; i < count; i++) {
+      this.sampleRoadFrame(distM[i], 0, fM);
+      posX[i] = fM.position.x;
+      posY[i] = fM.position.y;
+      posZ[i] = fM.position.z;
+      tanX[i] = fM.tangent.x;
+      tanY[i] = fM.tangent.y;
+      tanZ[i] = fM.tangent.z;
+      rightX[i] = fM.right.x;
+      rightZ[i] = fM.right.z;
+      upX[i] = fM.up.x;
+      upY[i] = fM.up.y;
+      upZ[i] = fM.up.z;
+
+      if (i > 0) {
+        arcLengthM[i] =
+          arcLengthM[i - 1] +
+          Math.hypot(posX[i] - posX[i - 1], posY[i] - posY[i - 1], posZ[i] - posZ[i - 1]);
+      }
+    }
+
+    // Anchor arc length s = 0 cleanly at distM = 0 so road/dash UVs start evenly at KM 0
+    if (distM[0] < 0 && distM[count - 1] >= 0) {
+      let arcAtZero = 0;
+      for (let i = 0; i < count - 1; i++) {
+        if (distM[i] <= 0 && distM[i + 1] >= 0) {
+          const span = distM[i + 1] - distM[i];
+          const alpha = span > 1e-6 ? -distM[i] / span : 0;
+          arcAtZero = arcLengthM[i] + (arcLengthM[i + 1] - arcLengthM[i]) * alpha;
+          break;
+        }
+      }
+      if (Math.abs(arcAtZero) > 1e-6) {
+        for (let i = 0; i < count; i++) {
+          arcLengthM[i] -= arcAtZero;
+        }
+      }
+    }
+
+    // Compute per-segment horizontal curvature (+ = right, - = left) and assign each station
+    // the tighter incident segment curvature so BOTH endpoints of a bend stay inside turnRadius - 0.55.
+    const segCount = Math.max(1, count - 1);
+    const segCurv = new Float64Array(segCount);
+    for (let s = 0; s < count - 1; s++) {
+      const dsXZ = Math.max(
+        0.25,
+        Math.hypot(posX[s + 1] - posX[s], posZ[s + 1] - posZ[s])
+      );
+      const hax = tanX[s];
+      const haz = tanZ[s];
+      const hbx = tanX[s + 1];
+      const hbz = tanZ[s + 1];
+      const la = Math.hypot(hax, haz) || 1;
+      const lb = Math.hypot(hbx, hbz) || 1;
+      const nax = hax / la;
+      const naz = haz / la;
+      const nbx = hbx / lb;
+      const nbz = hbz / lb;
+      const cross = nax * nbz - naz * nbx;
+      const dot = nax * nbx + naz * nbz;
+      segCurv[s] = Math.atan2(cross, dot) / dsXZ;
+    }
+
+    for (let i = 0; i < count; i++) {
+      const kPrev = i > 0 ? segCurv[i - 1] : segCurv[0];
+      const kNext = i < count - 1 ? segCurv[i] : segCurv[segCount - 1];
+      const k = Math.abs(kPrev) >= Math.abs(kNext) ? kPrev : kNext;
+      localCurvature[i] = k;
+      const absK = Math.abs(k);
+      innerTurnRadiusM[i] = absK > 1e-4 ? 1.0 / absK : Infinity;
+    }
+
+    return {
+      count,
+      qualityTier,
+      distM,
+      arcLengthM,
+      posX,
+      posY,
+      posZ,
+      tanX,
+      tanY,
+      tanZ,
+      rightX,
+      rightZ,
+      upX,
+      upY,
+      upZ,
+      localCurvature,
+      innerTurnRadiusM,
+    };
   }
 
   /**

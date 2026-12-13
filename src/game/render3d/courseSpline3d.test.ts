@@ -5,12 +5,21 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import {
+  computeHairpinCrossSectionLimits,
   CourseSpline3D,
+  createHairpinCrossSectionLimits,
   createRoadFrame3D,
   DEFAULT_LEAD_IN_METERS,
   DEFAULT_LEAD_OUT_METERS,
 } from './courseSpline3d.ts';
+import {
+  buildCourseRoadMeshes,
+  CENTER_DASH_CYCLE_M,
+  ROAD_MARKING_Y_OFFSET_M,
+  ROAD_SURFACE_ELEV_M,
+} from './roadMeshBuilder.ts';
 import { ALPINE_ROUTE, CLASSIC_ROUTE } from '../track.ts';
 import { CourseRoute, GpxTrackPoint } from '../types.ts';
 
@@ -172,4 +181,475 @@ test('CourseSpline3D smoothly interpolates coarse geoPoints spines via Catmull-R
   spline.sampleRoadFrame(1000, 0, f);
   assert.ok(Number.isFinite(f.position.x) && Number.isFinite(f.position.z));
   assert.ok(Math.abs(mag(f.tangent) - 1) < 1e-4);
+});
+
+function buildLocalMetersGpxCourse(
+  id: string,
+  ptsMeters: Array<{ eastM: number; northM: number; eleM?: number }>
+): CourseRoute {
+  const lat0 = 45.0;
+  const lon0 = 6.0;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+
+  let cumM = 0;
+  const gpxTrackPoints: GpxTrackPoint[] = ptsMeters.map((p, idx) => {
+    if (idx > 0) {
+      const prev = ptsMeters[idx - 1];
+      cumM += Math.hypot(p.eastM - prev.eastM, p.northM - prev.northM);
+    }
+    return {
+      lat: lat0 + p.northM / metersPerDegLat,
+      lon: lon0 + p.eastM / (metersPerDegLat * cosLat),
+      ele: p.eleM ?? 500,
+      cumulativeDistanceMeters: cumM,
+    };
+  });
+
+  const totalDistanceKm = cumM / 1000;
+  return {
+    id,
+    name: id,
+    description: 'Synthetic GPX test course',
+    totalDistanceKm,
+    totalAscentMeters: 20,
+    maxGradient: 0.06,
+    sectors: [
+      {
+        id: 'tarmac-all',
+        name: 'Road',
+        startKm: 0,
+        endKm: totalDistanceKm,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0.06,
+        terrainStyle: 'steady',
+        roadType: 'tarmac',
+      },
+    ],
+    gpxTrackPoints,
+  };
+}
+
+function collectGroupMeshes(group: THREE.Object3D | undefined): THREE.Mesh[] {
+  const out: THREE.Mesh[] = [];
+  if (!group) return out;
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) out.push(obj);
+  });
+  return out;
+}
+
+function countGroupTriangles(group: THREE.Object3D | undefined): number {
+  let tris = 0;
+  for (const m of collectGroupMeshes(group)) {
+    const idx = m.geometry.getIndex();
+    tris += idx ? idx.count / 3 : m.geometry.getAttribute('position').count / 3;
+  }
+  return tris;
+}
+
+test('CourseSpline3D centripetal Catmull-Rom resists uneven GPX overshoot and matches arc-length queries', () => {
+  const course = buildLocalMetersGpxCourse('test-uneven-catmull-rom', [
+    { eastM: 0, northM: 0, eleM: 400 },
+    { eastM: 0, northM: 110, eleM: 402 },
+    { eastM: 0, northM: 115, eleM: 402.2 },
+    { eastM: 4, northM: 121, eleM: 402.5 },
+    { eastM: 14, northM: 127, eleM: 403 },
+    { eastM: 32, northM: 132, eleM: 404 },
+    { eastM: 140, northM: 135, eleM: 406 },
+  ]);
+
+  const spline = new CourseSpline3D(course);
+  const frame = createRoadFrame3D();
+  const pt = new THREE.Vector3();
+  const tan = new THREE.Vector3();
+
+  for (let d = 0; d <= spline.totalDistanceM; d += 2.5) {
+    spline.sampleRoadFrame(d, 0, frame);
+    assert.ok(Math.abs(frame.curvature) < 0.25, `expected bounded curvature at ${d}m, got ${frame.curvature}`);
+    assert.ok(Math.abs(frame.right.y) < 1e-6, `expected horizontal right vector at ${d}m`);
+
+    spline.getPointAtDistance(d, pt);
+    spline.getTangentAtDistance(d, tan);
+    assert.ok(Math.hypot(pt.x - frame.position.x, pt.y - frame.position.y, pt.z - frame.position.z) < 1e-4);
+    assert.ok(Math.hypot(tan.x - frame.tangent.x, tan.y - frame.tangent.y, tan.z - frame.tangent.z) < 1e-4);
+  }
+});
+
+test('Adaptive road subdivision scales by quality preset while keeping straightaways coarse', () => {
+  const pts: Array<{ eastM: number; northM: number; eleM: number }> = [];
+  for (let n = 0; n <= 480; n += 30) {
+    pts.push({ eastM: 0, northM: n, eleM: 500 });
+  }
+  const curveRadius = 18;
+  const curveSteps = 32;
+  for (let i = 1; i <= curveSteps; i++) {
+    const theta = (i / curveSteps) * Math.PI;
+    pts.push({
+      eastM: curveRadius * (1 - Math.cos(theta)),
+      northM: 480 + curveRadius * Math.sin(theta),
+      eleM: 500 + (i / curveSteps) * 4,
+    });
+  }
+  for (let n = 450; n >= 0; n -= 30) {
+    pts.push({ eastM: curveRadius * 2, northM: n, eleM: 504 });
+  }
+
+  const course = buildLocalMetersGpxCourse('test-adaptive-quality', pts);
+  const spline = new CourseSpline3D(course);
+
+  const stFull = spline.buildAdaptiveStations({ qualityTier: 'full' });
+  const stMed = spline.buildAdaptiveStations({ qualityTier: 'medium' });
+  const stLow = spline.buildAdaptiveStations({ qualityTier: 'low' });
+
+  assert.ok(stFull.count > stMed.count && stMed.count > stLow.count, `expected full (${stFull.count}) > medium (${stMed.count}) > low (${stLow.count})`);
+
+  // Verify straightaway spacing stays coarse (~10-15m) even on 'full'
+  const straightSteps: number[] = [];
+  const curveStepsFull: number[] = [];
+  for (let i = 1; i < stFull.count; i++) {
+    const d0 = stFull.distM[i - 1];
+    const d1 = stFull.distM[i];
+    const step = d1 - d0;
+    if (d0 >= 80 && d1 <= 420) straightSteps.push(step);
+    if (d0 >= 485 && d1 <= 535) curveStepsFull.push(step);
+  }
+  const avgStraight = straightSteps.reduce((a, b) => a + b, 0) / Math.max(1, straightSteps.length);
+  const minCurve = Math.min(...curveStepsFull);
+  assert.ok(avgStraight >= 9.0, `expected coarse straightaway spacing >= 9m, got ${avgStraight.toFixed(2)}m`);
+  assert.ok(minCurve <= 3.5, `expected subdivided bend spacing <= 3.5m on full, got ${minCurve.toFixed(2)}m`);
+
+  const built = buildCourseRoadMeshes(spline, course, undefined, undefined, undefined, {
+    qualityTier: 'full',
+  });
+  try {
+    const ribbonGroup = built.root.getObjectByName('road-ribbon');
+    const fullTris = countGroupTriangles(ribbonGroup);
+    const fullStations = built.getRoadStationCount();
+    assert.equal(built.getGraphicsQualityTier(), 'full');
+
+    built.setGraphicsQualityTier('medium');
+    const medTris = countGroupTriangles(ribbonGroup);
+    const medStations = built.getRoadStationCount();
+    assert.equal(built.getGraphicsQualityTier(), 'medium');
+
+    built.setGraphicsQualityTier('low');
+    const lowTris = countGroupTriangles(ribbonGroup);
+    const lowStations = built.getRoadStationCount();
+    assert.equal(built.getGraphicsQualityTier(), 'low');
+
+    assert.ok(fullStations > medStations && medStations > lowStations);
+    assert.ok(fullTris > medTris && medTris > lowTris, `expected ribbon tris full (${fullTris}) > medium (${medTris}) > low (${lowTris})`);
+  } finally {
+    built.dispose();
+  }
+});
+
+test('Hairpin inner-radius clamp prevents self-intersection across ribbon, markings, walls, guardrails, and verge', () => {
+  const limits = createHairpinCrossSectionLimits();
+  computeHairpinCrossSectionLimits(0.2, 3.75, 0.24, 0.65, 12.25, limits);
+  assert.ok(limits.rightRoadHalfW < 3.75, 'expected inner road edge clamped on R=5m turn');
+  assert.ok(limits.rightBarrierLatM <= 5.0 - 0.5, 'expected inner guardrail lat clamped inside R=5m');
+  assert.ok(limits.rightWallScale < 1.0, 'expected inner retaining wall parapet scaled down on R=5m turn');
+  assert.ok(limits.rightMaxVergeReachM < 12.25, 'expected inner verge reach clamped on R=5m turn');
+
+  // 2.8km course so the R=5.0m hairpin (~850m) sits well outside Start [0..140] and Finish [1600..2800] chutes
+  const pts: Array<{ eastM: number; northM: number; eleM: number }> = [];
+  for (let n = 0; n <= 850; n += 50) {
+    pts.push({ eastM: 0, northM: n, eleM: 600 + n * 0.04 });
+  }
+  const rHairpin = 5.0;
+  for (let i = 1; i <= 24; i++) {
+    const theta = (i / 24) * Math.PI;
+    pts.push({
+      eastM: rHairpin * (1 - Math.cos(theta)),
+      northM: 850 + rHairpin * Math.sin(theta),
+      eleM: 634 + (i / 24) * 1.2,
+    });
+  }
+  for (let n = 800; n >= -1100; n -= 50) {
+    pts.push({
+      eastM: rHairpin * 2,
+      northM: n,
+      eleM: 635.2 + ((850 - n) / 1950) * 60,
+    });
+  }
+
+  const course = buildLocalMetersGpxCourse('test-hairpin-clamp', pts);
+  const spline = new CourseSpline3D(course);
+  const stations = spline.buildAdaptiveStations({ qualityTier: 'full' });
+
+  const assertStripForwardProgression = (
+    geom: THREE.BufferGeometry | null | undefined,
+    rowStride: number,
+    innerColOffset: number,
+    label: string
+  ) => {
+    assert.ok(geom, `expected geometry for ${label}`);
+    const pos = geom.getAttribute('position') as THREE.BufferAttribute;
+    let backwardCount = 0;
+    const rows = Math.floor(pos.count / rowStride);
+    assert.ok(rows >= 8);
+    for (let r = 1; r < rows && r < stations.count; r++) {
+      const i0 = (r - 1) * rowStride + innerColOffset;
+      const i1 = r * rowStride + innerColOffset;
+      const dx = pos.getX(i1) - pos.getX(i0);
+      const dz = pos.getZ(i1) - pos.getZ(i0);
+      if (Math.hypot(dx, dz) < 1e-4) continue;
+      const d = dx * stations.tanX[r - 1] + dz * stations.tanZ[r - 1];
+      if (d <= 0) backwardCount++;
+    }
+    assert.equal(backwardCount, 0, `${label} had ${backwardCount} backward-folded inner edges`);
+  };
+
+  // Case A: Retaining wall + verge on tight hairpin (Chunk 0 spans -180..~1420m covering the 850m hairpin)
+  const wallBuilt = buildCourseRoadMeshes(
+    spline,
+    course,
+    undefined,
+    (x, z) => {
+      const hit = spline.queryNearestRoad(x, z);
+      if (!hit) return 0;
+      return hit.distAlongCourseM >= 820 && hit.distAlongCourseM <= 900 && hit.distToCenterM > 4.2
+        ? hit.roadY - 8.0
+        : hit.roadY - 0.1;
+    },
+    (x, z) => {
+      const hit = spline.queryNearestRoad(x, z);
+      if (!hit) return 0;
+      return hit.distAlongCourseM >= 820 && hit.distAlongCourseM <= 900 && hit.distToCenterM > 4.2
+        ? hit.roadY - 8.0
+        : hit.roadY;
+    },
+    { qualityTier: 'full' }
+  );
+  try {
+    const ribbonMesh = collectGroupMeshes(wallBuilt.root.getObjectByName('road-ribbon'))[0];
+    const markingsMesh = collectGroupMeshes(wallBuilt.root.getObjectByName('road-markings'))[0];
+    const vergeMesh = collectGroupMeshes(wallBuilt.root.getObjectByName('road-verge-apron'))[0];
+    const wallMeshes = collectGroupMeshes(wallBuilt.root.getObjectByName('road-retaining-walls'));
+    assertStripForwardProgression(ribbonMesh?.geometry, 5, 4, 'ribbon-inner-right');
+    assertStripForwardProgression(markingsMesh?.geometry, 6, 5, 'markings-inner-right');
+    assertStripForwardProgression(vergeMesh?.geometry, 10, 5, 'verge-inner-right');
+    assertStripForwardProgression(vergeMesh?.geometry, 10, 9, 'verge-outer-right');
+    assert.ok(wallMeshes.length >= 1, 'expected retaining wall mesh on steep hairpin');
+    for (const wm of wallMeshes) {
+      const idx = wm.geometry.getIndex()!;
+      const pos = wm.geometry.getAttribute('position') as THREE.BufferAttribute;
+      assert.ok(idx.count > 0 && pos.count > 0);
+      for (let i = 0; i < pos.count; i++) {
+        assert.ok(Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)));
+      }
+    }
+  } finally {
+    wallBuilt.dispose();
+  }
+
+  // Case B: Bridge guardrail on tight hairpin
+  const railBuilt = buildCourseRoadMeshes(spline, course, undefined, undefined, undefined, {
+    qualityTier: 'full',
+    bridgeSpanChecker: (d) => d >= 820 && d <= 900,
+  });
+  try {
+    assert.ok(railBuilt.guardrailChunkCount >= 1, 'expected continuous guardrail chunk on hairpin bridge');
+    const railMeshes = collectGroupMeshes(railBuilt.root.getObjectByName('road-guardrails'));
+    assert.ok(railMeshes.length >= 1);
+    for (const rm of railMeshes) {
+      const pos = rm.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const norm = rm.geometry.getAttribute('normal') as THREE.BufferAttribute;
+      assert.ok(pos.count > 0 && norm.count === pos.count);
+      for (let i = 0; i < pos.count; i++) {
+        assert.ok(Number.isFinite(norm.getX(i)) && Number.isFinite(norm.getY(i)) && Number.isFinite(norm.getZ(i)));
+      }
+    }
+  } finally {
+    railBuilt.dispose();
+  }
+});
+
+test('Smooth longitudinal normals, sharp cross-section creases, lifted markings, and uniform arc-length UVs', () => {
+  // ~2.84km course with Curve 1 (~800..869m, bridge guardrail) & Curve 2 (~1169..1238m, cliff retaining wall)
+  // Both curves sit cleanly outside Start [0..140] and Finish [1638..2838] chutes.
+  const pts: Array<{ eastM: number; northM: number; eleM: number }> = [];
+  for (let n = 0; n <= 800; n += 50) {
+    pts.push({ eastM: 0, northM: n, eleM: 500 + n * 0.03 });
+  }
+  const rCurve = 22;
+  const curveSteps = 32;
+  for (let i = 1; i <= curveSteps; i++) {
+    const theta = (i / curveSteps) * Math.PI;
+    pts.push({
+      eastM: rCurve * (1 - Math.cos(theta)),
+      northM: 800 + rCurve * Math.sin(theta),
+      eleM: 524 + (i / curveSteps) * 2,
+    });
+  }
+  for (let n = 750; n >= 500; n -= 50) {
+    pts.push({ eastM: rCurve * 2, northM: n, eleM: 526 + ((800 - n) / 300) * 6 });
+  }
+  for (let i = 1; i <= curveSteps; i++) {
+    const theta = (i / curveSteps) * Math.PI;
+    pts.push({
+      eastM: rCurve * 2 + rCurve * (1 - Math.cos(theta)),
+      northM: 500 - rCurve * Math.sin(theta),
+      eleM: 532 + (i / curveSteps) * 2,
+    });
+  }
+  for (let n = 550; n <= 2100; n += 50) {
+    pts.push({ eastM: rCurve * 4, northM: n, eleM: 534 + ((n - 500) / 1600) * 30 });
+  }
+
+  const course = buildLocalMetersGpxCourse('test-normals-uv-markings', pts);
+  const spline = new CourseSpline3D(course);
+  const stations = spline.buildAdaptiveStations({ qualityTier: 'full' });
+
+  const built = buildCourseRoadMeshes(
+    spline,
+    course,
+    undefined,
+    (x, z) => {
+      const hit = spline.queryNearestRoad(x, z);
+      if (!hit) return 0;
+      if (hit.distAlongCourseM >= 1140 && hit.distAlongCourseM <= 1280 && hit.distToCenterM > 4.0) {
+        return hit.roadY - 12.0;
+      }
+      return hit.roadY;
+    },
+    (x, z) => {
+      const hit = spline.queryNearestRoad(x, z);
+      if (!hit) return 0;
+      if (hit.distAlongCourseM >= 1140 && hit.distAlongCourseM <= 1280 && hit.distToCenterM > 4.0) {
+        return hit.roadY - 12.0;
+      }
+      return hit.roadY;
+    },
+    {
+      qualityTier: 'full',
+      bridgeSpanChecker: (d) => d >= 770 && d <= 895,
+    }
+  );
+
+  try {
+    // 1. Lifted markings & arc-length dash UV uniformity across straightaways & bends across all chunks
+    const markingsMeshes = collectGroupMeshes(built.root.getObjectByName('road-markings'));
+    assert.ok(markingsMeshes.length >= 1, 'expected road-markings meshes');
+    const markingsMat = markingsMeshes[0].material as THREE.MeshLambertMaterial;
+    assert.equal(markingsMat.polygonOffset, true);
+    assert.equal(markingsMat.fog, true);
+
+    let stationCursor = 0;
+    for (const markingsMesh of markingsMeshes) {
+      const markingsGeom = markingsMesh.geometry;
+      const mPos = markingsGeom.getAttribute('position') as THREE.BufferAttribute;
+      const mUv = markingsGeom.getAttribute('uv') as THREE.BufferAttribute;
+      const mRows = mPos.count / 6;
+
+      for (let r = 0; r < mRows; r++) {
+        const gRow = stationCursor + r;
+        const markingCenterY = mPos.getY(r * 6 + 2);
+        const tarmacCenterY = stations.posY[gRow] + ROAD_SURFACE_ELEV_M;
+        const lift = markingCenterY - tarmacCenterY;
+        assert.ok(
+          lift >= ROAD_MARKING_Y_OFFSET_M - 0.002 && lift <= ROAD_MARKING_Y_OFFSET_M + 0.005,
+          `expected lifted road marking at global row ${gRow}, got lift=${lift}`
+        );
+      }
+
+      for (let r = 1; r < mRows; r++) {
+        const gRow = stationCursor + r;
+        const ds = stations.arcLengthM[gRow] - stations.arcLengthM[gRow - 1];
+        if (ds < 0.25) continue;
+        const dv = mUv.getY(r * 6 + 2) - mUv.getY((r - 1) * 6 + 2);
+        const uvRate = dv / ds;
+        const expectedRate = 1.0 / CENTER_DASH_CYCLE_M;
+        assert.ok(
+          Math.abs(uvRate - expectedRate) < 1e-4,
+          `expected constant arc-length dash UV rate ${expectedRate}, got ${uvRate} at row ${gRow}`
+        );
+      }
+
+      stationCursor += mRows - 1;
+    }
+
+    // 2. Smooth curve normals + sharp cross-section creases on guardrails & retaining walls
+    const assertCreasesAndCurveSmoothness = (meshes: THREE.Mesh[], label: string) => {
+      assert.ok(meshes.length >= 1, `expected ${label} meshes`);
+      let sharpCreaseCount = 0;
+      let smoothCurvingEdges = 0;
+
+      for (const mesh of meshes) {
+        const mat = mesh.material as THREE.MeshLambertMaterial;
+        assert.equal(mat.fog, true, `${label} material must use scene fog`);
+        const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const norm = mesh.geometry.getAttribute('normal') as THREE.BufferAttribute;
+        const idx = mesh.geometry.getIndex()!;
+
+        const buckets = new Map<string, number[]>();
+        for (let i = 0; i < pos.count; i++) {
+          const key = `${Math.round(pos.getX(i) * 100)},${Math.round(pos.getY(i) * 100)},${Math.round(pos.getZ(i) * 100)}`;
+          let arr = buckets.get(key);
+          if (!arr) {
+            arr = [];
+            buckets.set(key, arr);
+          }
+          arr.push(i);
+        }
+        for (const indices of buckets.values()) {
+          if (indices.length < 2) continue;
+          for (let a = 0; a < indices.length; a++) {
+            for (let b = a + 1; b < indices.length; b++) {
+              const ia = indices[a];
+              const ib = indices[b];
+              const d =
+                norm.getX(ia) * norm.getX(ib) +
+                norm.getY(ia) * norm.getY(ib) +
+                norm.getZ(ia) * norm.getZ(ib);
+              if (Math.abs(d) < 0.25) {
+                sharpCreaseCount++;
+              }
+            }
+          }
+        }
+
+        for (let t = 0; t < idx.count; t += 3) {
+          const va = idx.getX(t);
+          const vb = idx.getX(t + 1);
+          const vc = idx.getX(t + 2);
+          const pairs: Array<[number, number]> = [
+            [va, vb],
+            [vb, vc],
+            [vc, va],
+          ];
+          for (const [u, v] of pairs) {
+            const dNorm =
+              norm.getX(u) * norm.getX(v) +
+              norm.getY(u) * norm.getY(v) +
+              norm.getZ(u) * norm.getZ(v);
+            const sep = Math.hypot(
+              pos.getX(u) - pos.getX(v),
+              pos.getY(u) - pos.getY(v),
+              pos.getZ(u) - pos.getZ(v)
+            );
+            if (sep > 0.6 && dNorm > 0.9 && dNorm < 0.99999) {
+              smoothCurvingEdges++;
+            }
+          }
+        }
+      }
+
+      assert.ok(sharpCreaseCount > 10, `${label} expected sharp cross-section creases, got ${sharpCreaseCount}`);
+      assert.ok(
+        smoothCurvingEdges > 5,
+        `${label} expected smooth longitudinal curve normal transitions, got ${smoothCurvingEdges}`
+      );
+    };
+
+    const railMeshes = collectGroupMeshes(built.root.getObjectByName('road-guardrails'));
+    const wallMeshes = collectGroupMeshes(built.root.getObjectByName('road-retaining-walls'));
+    assertCreasesAndCurveSmoothness(railMeshes, 'road-guardrails');
+    assertCreasesAndCurveSmoothness(wallMeshes, 'road-retaining-walls');
+  } finally {
+    built.dispose();
+  }
 });
