@@ -396,6 +396,7 @@ const TORSO_LEN_M = 0.505;
 
 const THIGH_LEN_M = 0.452;
 const CALF_LEN_M = 0.442;
+export const LEG_IK_MAX_REACH_RATIO = 0.985;
 const UPPER_ARM_LEN_M = 0.340;
 const FOREARM_LEN_M = 0.312;
 
@@ -409,7 +410,7 @@ const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
-// Module-level zero-GC scratch objects for arm IK & orthonormal arm-plane basis construction
+// Module-level zero-GC scratch objects for arm IK & orthonormal limb basis construction
 const _armSpan = new THREE.Vector3();
 const _armDir = new THREE.Vector3();
 const _armBendAxis = new THREE.Vector3();
@@ -420,6 +421,10 @@ const _segBone = new THREE.Vector3();
 const _segFront = new THREE.Vector3();
 const _segRight = new THREE.Vector3();
 const _segBasis = new THREE.Matrix4();
+const _limbQuat = new THREE.Quaternion();
+const _limbScale = new THREE.Vector3();
+const _limbLocalMat = new THREE.Matrix4();
+const _limbWorldMat = new THREE.Matrix4();
 
 // Module-level zero-GC scratch objects for 3D analytical 2-bone leg IK with apex knee flare
 const _legSpan = new THREE.Vector3();
@@ -438,9 +443,10 @@ const _wheelUnitScale = new THREE.Vector3(1, 1, 1);
 const _wheelOrigin = new THREE.Vector3(0, 0, 0);
 
 /**
- * Analytical 3D 2-bone leg IK solver (hip -> knee -> ankle) preserving exact thigh/calf lengths
- * while allowing the knee pole vector to flare laterally toward `side` (`apexFlareM > 0` opens
- * the inside knee toward the corner apex while keeping the foot anchored to the raised inside pedal).
+ * Analytical 3D 2-bone leg IK solver (hip -> knee -> ankle) clamped slightly below full
+ * extension (`<= LEG_IK_MAX_REACH_RATIO * totalLegLen`) to prevent hyperextension or NaN/zero-angle
+ * knee snaps during standing climbs & sprints. Knee-bend hint points strictly forward (+Z) in the
+ * bike's sagittal plane unless `apexFlareM > 0` explicitly opens an inside cornering knee.
  * Allocation-free per frame.
  */
 export function solveLegTwoBoneIK(
@@ -454,8 +460,10 @@ export function solveLegTwoBoneIK(
 ): void {
   _legSpan.subVectors(ankle, hip);
   const rawDist = _legSpan.length();
-  const maxReach = Math.max(0.14, thighLen + calfLen - 0.005);
-  const d = clamp(rawDist, 0.14, maxReach);
+  const totalLegLen = Math.max(0.16, thighLen + calfLen);
+  const minReach = Math.max(0.14, Math.abs(thighLen - calfLen) + 0.015);
+  const maxReach = Math.max(minReach + 0.01, totalLegLen * LEG_IK_MAX_REACH_RATIO);
+  const d = clamp(rawDist, minReach, maxReach);
 
   if (rawDist > 1e-5) {
     _legDir.copy(_legSpan).divideScalar(rawDist);
@@ -475,6 +483,9 @@ export function solveLegTwoBoneIK(
   _legFwdOrtho.set(0, 0, 1).addScaledVector(_legDir, -_legDir.z);
   if (_legFwdOrtho.lengthSq() < 1e-8) {
     _legFwdOrtho.set(0, 1, 0).addScaledVector(_legDir, -_legDir.y);
+    if (_legFwdOrtho.lengthSq() < 1e-8) {
+      _legFwdOrtho.set(0, 0, 1);
+    }
   }
   _legFwdOrtho.normalize();
 
@@ -488,7 +499,7 @@ export function solveLegTwoBoneIK(
     }
   }
 
-  const desiredLatM = 0.016 + Math.max(0, apexFlareM);
+  const desiredLatM = Math.max(0, apexFlareM);
   const sinFlare = kneePerpReach > 1e-4 ? clamp(desiredLatM / kneePerpReach, 0, 0.72) : 0;
   const cosFlare = Math.sqrt(Math.max(0, 1 - sinFlare * sinFlare));
 
@@ -588,20 +599,27 @@ export function computeArmPlaneNormal(
 }
 
 /**
- * Builds an allocation-free orthonormal rotation quaternion (`local +Y = a -> b`, `local +X = planeNormal`,
- * `local +Z = cross(planeNormal, boneAxis)`) and returns the clamped segment length.
+ * Builds an allocation-free orthonormal rotation quaternion (`local +Y = startPos -> endPos`,
+ * `local +Z = normalize(cross(lateralAxis, boneAxis))`, `local +X = cross(boneAxis, localZ)`)
+ * using a fixed/stable lateral reference axis so vertical `-Y` segments never flip or twist.
+ * Returns the clamped segment length (`>= 0.02`).
  */
-export function computeArmSegmentQuaternion(
-  a: THREE.Vector3,
-  b: THREE.Vector3,
-  planeNormal: THREE.Vector3,
+export function computeLimbSegmentQuaternion(
+  startPos: THREE.Vector3,
+  endPos: THREE.Vector3,
+  lateralAxis: THREE.Vector3,
   outQuat: THREE.Quaternion
 ): number {
-  _segBone.subVectors(b, a);
-  const len = Math.max(0.02, _segBone.length());
-  _segBone.divideScalar(len);
+  _segBone.subVectors(endPos, startPos);
+  const rawLen = _segBone.length();
+  const len = Math.max(0.02, rawLen);
+  if (rawLen > 1e-6) {
+    _segBone.divideScalar(rawLen);
+  } else {
+    _segBone.set(0, -1, 0);
+  }
 
-  _segFront.crossVectors(planeNormal, _segBone);
+  _segFront.crossVectors(lateralAxis, _segBone);
   if (_segFront.lengthSq() < 1e-8) {
     _segFront.crossVectors(AXIS_X, _segBone);
     if (_segFront.lengthSq() < 1e-8) {
@@ -614,6 +632,63 @@ export function computeArmSegmentQuaternion(
   _segBasis.makeBasis(_segRight, _segBone, _segFront);
   outQuat.setFromRotationMatrix(_segBasis);
   return len;
+}
+
+/**
+ * Shared singularity-free limb orientation helper for thighs, calves, upper arms, and forearms.
+ * Reuses module-level scratch math (zero per-frame heap allocations) and supports both standalone
+ * `THREE.Object3D` meshes and consolidated `THREE.InstancedMesh` slots.
+ */
+export function orientLimbSegment(
+  mesh: THREE.InstancedMesh,
+  startPos: THREE.Vector3,
+  endPos: THREE.Vector3,
+  lateralAxis: THREE.Vector3,
+  slot: number,
+  parentWorldMat: THREE.Matrix4,
+  girthScale?: number
+): number;
+export function orientLimbSegment(
+  mesh: THREE.Object3D,
+  startPos: THREE.Vector3,
+  endPos: THREE.Vector3,
+  lateralAxis: THREE.Vector3,
+  girthScale?: number
+): number;
+export function orientLimbSegment(
+  mesh: THREE.Object3D | THREE.InstancedMesh,
+  startPos: THREE.Vector3,
+  endPos: THREE.Vector3,
+  lateralAxis: THREE.Vector3,
+  slotOrGirthScale?: number,
+  parentWorldMat?: THREE.Matrix4,
+  girthScale: number = 1
+): number {
+  const len = computeLimbSegmentQuaternion(startPos, endPos, lateralAxis, _limbQuat);
+  if (parentWorldMat !== undefined && slotOrGirthScale !== undefined) {
+    _limbScale.set(girthScale, len, girthScale);
+    _limbLocalMat.compose(startPos, _limbQuat, _limbScale);
+    _limbWorldMat.multiplyMatrices(parentWorldMat, _limbLocalMat);
+    (mesh as THREE.InstancedMesh).setMatrixAt(slotOrGirthScale, _limbWorldMat);
+  } else {
+    const scaleXZ = slotOrGirthScale ?? 1;
+    mesh.position.copy(startPos);
+    mesh.quaternion.copy(_limbQuat);
+    mesh.scale.set(scaleXZ, len, scaleXZ);
+  }
+  return len;
+}
+
+/**
+ * Backward-compatible alias delegating to `computeLimbSegmentQuaternion`.
+ */
+export function computeArmSegmentQuaternion(
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  planeNormal: THREE.Vector3,
+  outQuat: THREE.Quaternion
+): number {
+  return computeLimbSegmentQuaternion(a, b, planeNormal, outQuat);
 }
 
 /**
@@ -1287,6 +1362,7 @@ export class PelotonRenderer3D {
   private readonly vHand = new THREE.Vector3();
   private readonly vArmPole = new THREE.Vector3();
   private readonly vArmPlaneNormal = new THREE.Vector3();
+  private readonly vLegLateralAxis = new THREE.Vector3();
   private readonly vCalfMid = new THREE.Vector3();
 
   private readonly kitColors: RiderKitColors = {
@@ -2603,6 +2679,9 @@ export class PelotonRenderer3D {
       const relBikeRock = bikeRockAngle - bodySwayAngle;
       const cosRelBikeRock = Math.cos(relBikeRock);
       const sinRelBikeRock = Math.sin(relBikeRock);
+      // Fixed bike-local lateral reference axis (-X rotated into rider-root space) so quads/kneecaps
+      // stay anterior (+Z) and calves stay posterior (-Z) cleanly through exact vertical (-Y)
+      this.vLegLateralAxis.set(-cosRelBikeRock, -sinRelBikeRock, 0);
       const shoulderPump =
         detailLevel === 0 ? 0 : pose.shoulderPumpAmpM * heightScale * cadenceActiveBlend * sinPedal;
       // Smoothly blend hand IK targets toward brake levers on hoods/drops during braking,
@@ -2782,11 +2861,27 @@ export class PelotonRenderer3D {
           footPitch = ikBuf[baseOff + 18];
         }
 
-        // Thigh (Hip -> Knee, muscular cross-section scaled by thighGirthScale)
-        this.writeLimbInstance(this.thighMesh, limbSlot, this.vHip, this.vKnee, thighGirthScale);
+        // Thigh (Hip -> Knee, fixed bike-local lateral reference avoids -Y twist & collinear flips)
+        orientLimbSegment(
+          this.thighMesh,
+          this.vHip,
+          this.vKnee,
+          this.vLegLateralAxis,
+          limbSlot,
+          this.tmpRiderRootMat,
+          thighGirthScale
+        );
 
-        // Consolidated Lower Leg + Pro Cycling Sock (Knee -> Ankle, cross-section scaled by girthScale)
-        this.writeLimbInstance(this.calfMesh, limbSlot, this.vKnee, this.vAnkle, girthScale);
+        // Consolidated Lower Leg + Pro Cycling Sock (Knee -> Ankle, aligned to identical leg lateral axis)
+        orientLimbSegment(
+          this.calfMesh,
+          this.vKnee,
+          this.vAnkle,
+          this.vLegLateralAxis,
+          limbSlot,
+          this.tmpRiderRootMat,
+          girthScale
+        );
 
         // Aero Road Shoe anchored at Ankle pointing forward (+Z, scaled gently along local Z only)
         this.tmpQuat.setFromAxisAngle(AXIS_X, footPitch);
@@ -2805,22 +2900,24 @@ export class PelotonRenderer3D {
         );
 
         // Upper Arm (Shoulder -> Elbow, cross-section scaled by armGirthScale)
-        this.writeArmLimbInstance(
+        orientLimbSegment(
           this.upperArmMesh,
-          limbSlot,
           this.vShoulder,
           this.vElbow,
           this.vArmPlaneNormal,
+          limbSlot,
+          this.tmpRiderRootMat,
           armGirthScale
         );
 
         // Forearm + Fingerless Glove (Elbow -> Hand, cross-section scaled by armGirthScale)
-        this.writeArmLimbInstance(
+        orientLimbSegment(
           this.forearmMesh,
-          limbSlot,
           this.vElbow,
           this.vHand,
           this.vArmPlaneNormal,
+          limbSlot,
+          this.tmpRiderRootMat,
           armGirthScale
         );
       }
@@ -3164,48 +3261,6 @@ export class PelotonRenderer3D {
       state.ikCacheValid = false;
     }
     return state;
-  }
-
-  /**
-   * Positions a unit-Y limb InstancedMesh slot strictly from joint A to joint B in rider-local space,
-   * scaling cross-section width/depth (X, Z) by `girthScale`.
-   */
-  private writeLimbInstance(
-    mesh: THREE.InstancedMesh,
-    slot: number,
-    a: THREE.Vector3,
-    b: THREE.Vector3,
-    girthScale: number = 1
-  ): void {
-    this.tmpDir.subVectors(b, a);
-    const len = Math.max(0.02, this.tmpDir.length());
-    this.tmpDir.divideScalar(len);
-    this.tmpQuat.setFromUnitVectors(UP_Y, this.tmpDir);
-    this.tmpScale.set(girthScale, len, girthScale);
-
-    this.tmpLocalMat.compose(a, this.tmpQuat, this.tmpScale);
-    this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
-    mesh.setMatrixAt(slot, this.tmpWorldMat);
-  }
-
-  /**
-   * Positions and orients a unit-Y arm segment using the shared IK bend-plane orthonormal basis,
-   * avoiding antiparallel `-Y` singularities and eliminating axial twisting across elbow seams.
-   */
-  private writeArmLimbInstance(
-    mesh: THREE.InstancedMesh,
-    slot: number,
-    a: THREE.Vector3,
-    b: THREE.Vector3,
-    planeNormal: THREE.Vector3,
-    girthScale: number = 1
-  ): void {
-    const len = computeArmSegmentQuaternion(a, b, planeNormal, this.tmpQuat);
-    this.tmpScale.set(girthScale, len, girthScale);
-
-    this.tmpLocalMat.compose(a, this.tmpQuat, this.tmpScale);
-    this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
-    mesh.setMatrixAt(slot, this.tmpWorldMat);
   }
 
   private writeSilhouetteRiderZeroParts(i: number): void {

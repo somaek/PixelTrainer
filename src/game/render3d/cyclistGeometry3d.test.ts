@@ -54,6 +54,7 @@ import {
   CORNER_HIP_SHIFT_MAX_M,
   CORNER_TUCK_ENTER_LEAN_RAD,
   CORNER_TUCK_EXIT_LEAN_RAD,
+  LEG_IK_MAX_REACH_RATIO,
   MAX_CORNER_LEAN_RAD,
   PLAYER_RING_SURFACE_OFFSET_M,
   PelotonRenderer3D,
@@ -61,11 +62,13 @@ import {
   computeArmPlaneNormal,
   computeArmSegmentQuaternion,
   computeDynamicAnklingRad,
+  computeLimbSegmentQuaternion,
   computePhysicsTargetLeanRad,
   computeWheelSpokeBlurFactor,
   composeForkSteerPivotMatrix,
   composeFrontWheelWorldMatrix,
   composeRearWheelWorldMatrix,
+  orientLimbSegment,
   resolveCorneringDetailScales,
   resolveRiderAnimationDetailLevel,
   solveArmTwoBoneIK,
@@ -2850,6 +2853,260 @@ test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock,
 
   renderer.dispose();
 });
+
+test('orientLimbSegment eliminates vertical -Y twist and hardens leg IK against hyperextension across 360deg seated tempo, standing climbs, and sprints', () => {
+  // 1. Singularity-free sweep through exact vertical -Y on both standalone THREE.Mesh and InstancedMesh
+  const dummyGeom = new THREE.BoxGeometry(0.1, 1, 0.1);
+  const dummyMat = new THREE.MeshBasicMaterial();
+  const standMesh = new THREE.Mesh(dummyGeom, dummyMat);
+  const instMesh = new THREE.InstancedMesh(dummyGeom, dummyMat, 2);
+  const identityParent = new THREE.Matrix4().identity();
+  const legLatAxis = new THREE.Vector3(-1, 0, 0);
+  const startJoint = new THREE.Vector3(0.105, 1.07, -0.18);
+  const endJoint = new THREE.Vector3();
+  const qCheck = new THREE.Quaternion();
+  const bX = new THREE.Vector3();
+  const bY = new THREE.Vector3();
+  const bZ = new THREE.Vector3();
+  const prevBX = new THREE.Vector3();
+  const basisMat = new THREE.Matrix4();
+  const mInst = new THREE.Matrix4();
+  const iPos = new THREE.Vector3();
+  const iQ = new THREE.Quaternion();
+  const iS = new THREE.Vector3();
+
+  for (let step = 0; step <= 24; step++) {
+    const t = step / 24;
+    const zOffset = 0.14 - t * 0.28; // crosses zOffset === 0 -> exact (0, -1, 0) vertical
+    endJoint.set(0.105, 0.62, -0.18 + zOffset);
+
+    const expectedLen = startJoint.distanceTo(endJoint);
+    const lenMesh = orientLimbSegment(standMesh, startJoint, endJoint, legLatAxis, 1.05);
+    const lenInst = orientLimbSegment(instMesh, startJoint, endJoint, legLatAxis, 0, identityParent, 1.05);
+    computeLimbSegmentQuaternion(startJoint, endJoint, legLatAxis, qCheck);
+
+    assert.ok(Math.abs(lenMesh - expectedLen) < 1e-5 && Math.abs(lenInst - expectedLen) < 1e-5);
+    assert.ok(standMesh.position.distanceTo(startJoint) < 1e-6);
+    assert.ok(Math.abs(standMesh.scale.y - expectedLen) < 1e-5 && Math.abs(standMesh.scale.x - 1.05) < 1e-5);
+
+    instMesh.getMatrixAt(0, mInst);
+    mInst.decompose(iPos, iQ, iS);
+    assert.ok(Math.abs(iQ.dot(qCheck)) > 0.999999, 'InstancedMesh and standalone Mesh quaternions must match');
+
+    bX.set(1, 0, 0).applyQuaternion(standMesh.quaternion).normalize();
+    bY.set(0, 1, 0).applyQuaternion(standMesh.quaternion).normalize();
+    bZ.set(0, 0, 1).applyQuaternion(standMesh.quaternion).normalize();
+    basisMat.makeBasis(bX, bY, bZ);
+    assert.ok(basisMat.determinant() > 0.999, 'limb basis must remain strictly right-handed');
+    assert.ok(bZ.z > 0.94, `quad/patella +Z must face cleanly forward through vertical -Y (bZ.z=${bZ.z.toFixed(4)})`);
+    if (step > 0) {
+      assert.ok(prevBX.dot(bX) > 0.999999, `limb roll must stay continuous through -Y singularity (step=${step}, dot=${prevBX.dot(bX).toFixed(7)})`);
+    }
+    prevBX.copy(bX);
+  }
+  dummyGeom.dispose();
+  dummyMat.dispose();
+
+  // 2. Leg IK hyperextension reach clamp (<= 0.985 * totalLegLen) & strict sagittal pole lock
+  const hipTest = new THREE.Vector3(0.105, 1.07, -0.06);
+  const L1 = 0.452;
+  const L2 = 0.442;
+  const totalLeg = L1 + L2;
+  const kneeOut = new THREE.Vector3();
+  for (const mult of [1.0, 1.05, 1.15]) {
+    const ankleOver = new THREE.Vector3(0.115, hipTest.y - totalLeg * mult, -0.055);
+    solveLegTwoBoneIK(hipTest, ankleOver, 1, L1, L2, 0, kneeOut);
+    assert.ok(Number.isFinite(kneeOut.x) && Number.isFinite(kneeOut.y) && Number.isFinite(kneeOut.z), 'knee must stay finite');
+    assert.ok(
+      hipTest.distanceTo(ankleOver) > totalLeg * LEG_IK_MAX_REACH_RATIO,
+      'test target must trigger hyperextension clamp'
+    );
+    const vThigh = kneeOut.clone().sub(hipTest).normalize();
+    const vCalf = ankleOver.clone().sub(kneeOut).normalize();
+    const flexDeg = (Math.acos(Math.max(-1, Math.min(1, vThigh.dot(vCalf)))) * 180) / Math.PI;
+    assert.ok(flexDeg >= 15, `hyperextension clamp must preserve >=15deg knee bend (got ${flexDeg.toFixed(1)}deg)`);
+
+    // Strictly inside sagittal plane spanned by (hip->ankle) and +Z forward pole (minimal lateral flare)
+    const span = ankleOver.clone().sub(hipTest);
+    const planeN = new THREE.Vector3().crossVectors(span, new THREE.Vector3(0, 0, 1)).normalize();
+    const offPlaneDist = Math.abs(kneeOut.clone().sub(hipTest).dot(planeN));
+    assert.ok(offPlaneDist < 1e-5, `standing leg IK pole must stay strictly sagittal (offPlane=${offPlaneDist.toFixed(6)}m)`);
+  }
+
+  // 3. Full 360-degree stroke across steady tempo, standing climb, and sprint + rear 3/4, side, front camera inspection
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D(4);
+  const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+  const thighs = renderer.root.getObjectByName('peloton-thighs') as THREE.InstancedMesh;
+  const calves = renderer.root.getObjectByName('peloton-calves') as THREE.InstancedMesh;
+  const upperArms = renderer.root.getObjectByName('peloton-upper-arms') as THREE.InstancedMesh;
+  const forearms = renderer.root.getObjectByName('peloton-forearms') as THREE.InstancedMesh;
+
+  const bikeMat = new THREE.Matrix4();
+  const invBikeMat = new THREE.Matrix4();
+  const mThigh = new THREE.Matrix4();
+  const mCalf = new THREE.Matrix4();
+  const mUpper = new THREE.Matrix4();
+  const mFore = new THREE.Matrix4();
+  const lMat = new THREE.Matrix4();
+  const pT = new THREE.Vector3();
+  const qT = new THREE.Quaternion();
+  const sT = new THREE.Vector3();
+  const pC = new THREE.Vector3();
+  const qC = new THREE.Quaternion();
+  const sC = new THREE.Vector3();
+  const qU = new THREE.Quaternion();
+  const qF = new THREE.Quaternion();
+  const dt = 1 / 60;
+
+  const modes: Array<{ label: string; expectedPose: string; overrides: Partial<RiderState> }> = [
+    { label: 'seated-tempo', expectedPose: 'steady', overrides: { power: 260, cadence: 90, currentGradient: 0, posture: 'hoods' } },
+    { label: 'standing-climb', expectedPose: 'standingClimb', overrides: { power: 370, cadence: 64, speed: 4.5, currentGradient: 0.09, posture: 'standing' } },
+    { label: 'sprint', expectedPose: 'sprint', overrides: { power: 760, cadence: 108, speed: 15.0, sprintElapsedSeconds: 1.2 } },
+  ];
+
+  for (const mode of modes) {
+    renderer.resetState();
+    const rider = makeProTestRider({ id: `limb-${mode.label}`, ...mode.overrides, pedalAngle: 0 });
+    for (let warm = 0; warm < 90; warm++) {
+      rider.distance += rider.speed * dt;
+      renderer.update([rider], spline, rider.id, dt, false, null, spline.totalDistanceM, [], null, course);
+    }
+    assert.equal(renderer.getRiderVisualState(rider.id)?.activePoseState, mode.expectedPose);
+
+    const prevTX = [new THREE.Vector3(), new THREE.Vector3()];
+    const prevCX = [new THREE.Vector3(), new THREE.Vector3()];
+    let bdcThighXSnap: [THREE.Vector3, THREE.Vector3] | null = null;
+    let bdcThighZSnap: [THREE.Vector3, THREE.Vector3] | null = null;
+
+    // 36 steps across full 360deg rotation (step 18 is exact Math.PI 6 o'clock BDC for right leg)
+    for (let step = 0; step <= 36; step++) {
+      rider.pedalAngle = ((step % 36) / 36) * Math.PI * 2;
+      rider.distance += rider.speed * dt;
+      renderer.update([rider], spline, rider.id, dt, false, null, spline.totalDistanceM, [], null, course);
+
+      bikeFrames.getMatrixAt(0, bikeMat);
+      invBikeMat.copy(bikeMat).invert();
+
+      for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+        thighs.getMatrixAt(sideIdx, mThigh);
+        calves.getMatrixAt(sideIdx, mCalf);
+
+        lMat.multiplyMatrices(invBikeMat, mThigh);
+        lMat.decompose(pT, qT, sT);
+        const tX = new THREE.Vector3(1, 0, 0).applyQuaternion(qT).normalize();
+        const tY = new THREE.Vector3(0, 1, 0).applyQuaternion(qT).normalize();
+        const tZ = new THREE.Vector3(0, 0, 1).applyQuaternion(qT).normalize();
+
+        lMat.multiplyMatrices(invBikeMat, mCalf);
+        lMat.decompose(pC, qC, sC);
+        const cX = new THREE.Vector3(1, 0, 0).applyQuaternion(qC).normalize();
+        const cY = new THREE.Vector3(0, 1, 0).applyQuaternion(qC).normalize();
+        const cZ = new THREE.Vector3(0, 0, 1).applyQuaternion(qC).normalize();
+
+        // Knee seam alignment (zero axial twist / 180deg flip between thigh & calf)
+        const kneeSeamDot = tX.dot(cX);
+        assert.ok(
+          kneeSeamDot > 0.99,
+          `${mode.label} side=${sideIdx} step=${step} knee seam must stay aligned (dot=${kneeSeamDot.toFixed(6)})`
+        );
+
+        // No hyperextension / collinear snap
+        const bendDeg = (Math.acos(Math.max(-1, Math.min(1, tY.dot(cY)))) * 180) / Math.PI;
+        assert.ok(bendDeg >= 15, `${mode.label} side=${sideIdx} step=${step} knee must retain >=15deg flexion (got ${bendDeg.toFixed(1)}deg)`);
+
+        // Continuous lateral facet roll step-to-step (zero 180deg flip)
+        if (step > 0) {
+          assert.ok(
+            prevTX[sideIdx].dot(tX) > 0.99,
+            `${mode.label} side=${sideIdx} step=${step} thigh flipped axially (dot=${prevTX[sideIdx].dot(tX).toFixed(4)})`
+          );
+          assert.ok(
+            prevCX[sideIdx].dot(cX) > 0.99,
+            `${mode.label} side=${sideIdx} step=${step} calf flipped axially (dot=${prevCX[sideIdx].dot(cX).toFixed(4)})`
+          );
+        }
+        prevTX[sideIdx].copy(tX);
+        prevCX[sideIdx].copy(cX);
+
+        // At 6 o'clock BDC (step 18 -> right leg s=1 down, step 0 -> left leg s=0 down), verify anterior quad/kneecap faces forward
+        if ((step === 18 && sideIdx === 1) || (step === 0 && sideIdx === 0)) {
+          assert.ok(tZ.z > 0.75, `${mode.label} BDC side=${sideIdx} thigh quad +Z must face forward (got ${tZ.z.toFixed(3)})`);
+          assert.ok(cZ.z > 0.75, `${mode.label} BDC side=${sideIdx} kneecap +Z must face forward (got ${cZ.z.toFixed(3)})`);
+          // Sagittal knee pole check in bike-local space: knee tracks linearly between hip & ankle X
+          const endAnkle = pC.clone().addScaledVector(cY, sC.y);
+          const span = endAnkle.clone().sub(pT);
+          const sagN = new THREE.Vector3().crossVectors(span, new THREE.Vector3(0, 0, 1)).normalize();
+          const offSag = Math.abs(pC.clone().sub(pT).dot(sagN));
+          assert.ok(offSag < 0.002, `${mode.label} BDC side=${sideIdx} knee must track bike sagittal plane (offSag=${offSag.toFixed(5)}m)`);
+        }
+
+        // Arms also run through unified orientLimbSegment with aligned elbow seams
+        upperArms.getMatrixAt(sideIdx, mUpper);
+        forearms.getMatrixAt(sideIdx, mFore);
+        lMat.multiplyMatrices(invBikeMat, mUpper).decompose(new THREE.Vector3(), qU, new THREE.Vector3());
+        lMat.multiplyMatrices(invBikeMat, mFore).decompose(new THREE.Vector3(), qF, new THREE.Vector3());
+        const armSeamDot = new THREE.Vector3(1, 0, 0).applyQuaternion(qU).dot(new THREE.Vector3(1, 0, 0).applyQuaternion(qF));
+        assert.ok(armSeamDot > 0.9999, `${mode.label} side=${sideIdx} arm elbow seam must stay aligned`);
+
+        if (step === 17 && sideIdx === 1) {
+          bdcThighXSnap = [
+            new THREE.Vector3(1, 0, 0).applyMatrix4(new THREE.Matrix4().extractRotation(mThigh)).normalize(),
+            tX.clone(),
+          ];
+          bdcThighZSnap = [
+            new THREE.Vector3(0, 0, 1).applyMatrix4(new THREE.Matrix4().extractRotation(mThigh)).normalize(),
+            tZ.clone(),
+          ];
+        }
+      }
+
+      // At BDC (step 18), verify across rear 3/4, side, and front camera angles that view-space thigh/calf alignment holds with zero facet flip
+      if (step === 18 && bdcThighXSnap && bdcThighZSnap) {
+        const bikePos = new THREE.Vector3();
+        const bikeQ = new THREE.Quaternion();
+        const bikeS = new THREE.Vector3();
+        bikeFrames.getMatrixAt(0, bikeMat);
+        bikeMat.decompose(bikePos, bikeQ, bikeS);
+        const bFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(bikeQ).normalize();
+        const bRight = new THREE.Vector3(-1, 0, 0).applyQuaternion(bikeQ).normalize();
+
+        thighs.getMatrixAt(1, mThigh);
+        calves.getMatrixAt(1, mCalf);
+        const wThighX = new THREE.Vector3(1, 0, 0).applyMatrix4(new THREE.Matrix4().extractRotation(mThigh)).normalize();
+        const wCalfX = new THREE.Vector3(1, 0, 0).applyMatrix4(new THREE.Matrix4().extractRotation(mCalf)).normalize();
+
+        const viewConfigs = [
+          { name: 'rear-3/4', offset: bFwd.clone().multiplyScalar(-4.0).addScaledVector(bRight, 1.8).add(new THREE.Vector3(0, 1.5, 0)) },
+          { name: 'side', offset: bRight.clone().multiplyScalar(4.2).add(new THREE.Vector3(0, 1.1, 0)) },
+          { name: 'front', offset: bFwd.clone().multiplyScalar(4.2).addScaledVector(bRight, 0.9).add(new THREE.Vector3(0, 1.2, 0)) },
+        ];
+        for (const vc of viewConfigs) {
+          const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 500);
+          cam.position.copy(bikePos).add(vc.offset);
+          cam.lookAt(bikePos.x, bikePos.y + 0.9, bikePos.z);
+          cam.updateMatrixWorld();
+
+          const vThighX = wThighX.clone().transformDirection(cam.matrixWorldInverse).normalize();
+          const vCalfX = wCalfX.clone().transformDirection(cam.matrixWorldInverse).normalize();
+          const vPrevThighX = bdcThighXSnap[0].clone().transformDirection(cam.matrixWorldInverse).normalize();
+          assert.ok(
+            vThighX.dot(vCalfX) > 0.995,
+            `${mode.label} ${vc.name} camera at BDC must show aligned thigh/calf facets (dot=${vThighX.dot(vCalfX).toFixed(5)})`
+          );
+          assert.ok(
+            vThighX.dot(vPrevThighX) > 0.985,
+            `${mode.label} ${vc.name} camera must show smooth BDC transition without 180deg facet pop (dot=${vThighX.dot(vPrevThighX).toFixed(5)})`
+          );
+        }
+      }
+    }
+  }
+
+  renderer.dispose();
+});
+
 
 
 
