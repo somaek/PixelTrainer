@@ -2245,7 +2245,7 @@ export class PelotonRenderer3D {
 
       // Blend torso pitch into braced braking posture, then low aero crouch during tight cornering
       const baseTorsoPitch =
-        pose.torsoPitchRad + sitUpBlend * 0.13 + BRAKE_TORSO_BRACE_PITCH_RAD * brakePoseW;
+        pose.torsoPitchRad + sitUpBlend * 0.20 + BRAKE_TORSO_BRACE_PITCH_RAD * brakePoseW;
       const cornerCrouchPitch = Math.min(baseTorsoPitch, CORNER_CROUCH_TORSO_PITCH_RAD);
       const effectiveTorsoPitch = baseTorsoPitch + (cornerCrouchPitch - baseTorsoPitch) * tuckW;
       const cornerHeadPitchTarget = Math.min(pose.headPitchOffsetRad, -0.18);
@@ -2726,14 +2726,18 @@ export class PelotonRenderer3D {
         const isInsideLeg = cornerTurnDir !== 0 && side === -cornerTurnDir;
         let footPitch: number;
 
-        // Fixed bike-local arm IK pole vector pointing down and back (tucks elbows cleanly in corner tuck)
+        // Fixed bike-local arm IK pole vector pointing down and back on bars; during sit-up hand-on-hip,
+        // steer the right-arm pole vector up/back past the spine (-X, +Y, -Z) so the elbow never inverts forward.
         const cornerPoleTuck = 1 - 0.85 * tuckW;
+        const sitUpArmW = side === -1 ? sitUpBlend : 0;
         const poleBikeX =
-          side * (ARM_IK_POLE_X * cornerPoleTuck + (side === -1 ? 0.24 * sitUpBlend : 0));
+          side * (ARM_IK_POLE_X * cornerPoleTuck + 0.34 * sitUpArmW);
+        const poleBikeY = ARM_IK_POLE_Y + (0.25 - ARM_IK_POLE_Y) * sitUpArmW;
+        const poleBikeZ = ARM_IK_POLE_Z + (-1.0 - ARM_IK_POLE_Z) * sitUpArmW;
         this.vArmPole.set(
-          poleBikeX * cosRelBikeRock - ARM_IK_POLE_Y * sinRelBikeRock,
-          poleBikeX * sinRelBikeRock + ARM_IK_POLE_Y * cosRelBikeRock,
-          ARM_IK_POLE_Z
+          poleBikeX * cosRelBikeRock - poleBikeY * sinRelBikeRock,
+          poleBikeX * sinRelBikeRock + poleBikeY * cosRelBikeRock,
+          poleBikeZ
         );
 
         if (shouldSolveIk) {
@@ -2826,12 +2830,12 @@ export class PelotonRenderer3D {
           const barRockX = -Math.sin(relBikeRock) * scaledHandY;
           let targetHandX = side * baseGripX + barRockX;
           let targetHandY = scaledHandY + relRattleBikeY;
-          let targetHandZ = scaledHandZ;
+          let targetHandZ = scaledHandZ - (side === 1 ? 0.025 * sitUpBlend : 0);
 
           if (side === -1 && sitUpBlend > 0.001) {
-            const hipHandX = this.vHipCenter.x - 0.185 * girthScale;
-            const hipHandY = this.vHipCenter.y + 0.05 * heightScale;
-            const hipHandZ = this.vHipCenter.z + 0.04 * girthScale;
+            const hipHandX = this.vHipCenter.x - 0.19 * girthScale;
+            const hipHandY = this.vHipCenter.y + 0.085 * heightScale;
+            const hipHandZ = this.vHipCenter.z - 0.01 * girthScale;
             targetHandX += (hipHandX - targetHandX) * sitUpBlend;
             targetHandY += (hipHandY - targetHandY) * sitUpBlend;
             targetHandZ += (hipHandZ - targetHandZ) * sitUpBlend;

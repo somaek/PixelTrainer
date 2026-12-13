@@ -3107,6 +3107,117 @@ test('orientLimbSegment eliminates vertical -Y twist and hardens leg IK against 
   renderer.dispose();
 });
 
+test('casual sit-up right-hand-on-hip swings elbow backward past the back without inverting forward', () => {
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D();
+
+  // Pick a rider id whose deterministic seed qualifies for casual sit-up (seed % 100 < 35)
+  let sitUpId = 'situp-0';
+  for (let idx = 0; idx < 200; idx++) {
+    const candidate = `situp-${idx}`;
+    renderer.resetState();
+    const probe = makeProTestRider({
+      id: candidate,
+      distance: 100,
+      speed: 8.5,
+      power: 75,
+      criticalPower: 350,
+      cadence: 72,
+    });
+    renderer.update([probe], spline, candidate, 0.016, false, null, course.totalDistanceKm * 1000, [], undefined, course);
+    const st = renderer.getRiderVisualState(candidate)!;
+    if (st.riderSeed % 100 < 35) {
+      sitUpId = candidate;
+      break;
+    }
+  }
+
+  renderer.resetState();
+  const rider = makeProTestRider({
+    id: sitUpId,
+    isPlayer: true,
+    distance: 100,
+    speed: 8.5,
+    power: 75, // ~0.21 CP -> easy pose
+    criticalPower: 350,
+    cadence: 72,
+  });
+
+  // Advance in easy recovery cruise until casualSitUpBlend activates (> 0.95)
+  let peakBlend = 0;
+  let rightShoulderZ = 0;
+  let rightElbowX = 0;
+  let rightElbowY = 0;
+  let rightElbowZ = 0;
+  let rightHandY = 0;
+  let rightHandZ = 0;
+  let hipZ = 0;
+  let minBlendStepDot = 1;
+  let prevArmXAxis: THREE.Vector3 | null = null;
+
+  const upperArms = renderer.root.getObjectByName('peloton-upper-arms') as THREE.InstancedMesh;
+  const mat = new THREE.Matrix4();
+  const rotMat = new THREE.Matrix4();
+  const armRightAxis = new THREE.Vector3();
+
+  for (let step = 0; step < 300; step++) {
+    rider.distance += rider.speed * 0.1;
+    rider.pedalAngle = (rider.pedalAngle + 0.7) % (Math.PI * 2);
+    renderer.update([rider], spline, sitUpId, 0.1, false, null, course.totalDistanceKm * 1000, [], undefined, course);
+    const st = renderer.getRiderVisualState(sitUpId)!;
+
+    // Check right arm (limbSlot = 1) upper-arm X-axis orientation continuity across entire blend
+    upperArms.getMatrixAt(1, mat);
+    rotMat.extractRotation(mat);
+    armRightAxis.set(1, 0, 0).applyMatrix4(rotMat).normalize();
+    if (prevArmXAxis && st.casualSitUpBlend > 0.02) {
+      minBlendStepDot = Math.min(minBlendStepDot, armRightAxis.dot(prevArmXAxis));
+    }
+    prevArmXAxis = (prevArmXAxis ?? new THREE.Vector3()).copy(armRightAxis);
+
+    if (st.casualSitUpBlend > peakBlend) {
+      peakBlend = st.casualSitUpBlend;
+      // Right arm ikCache occupies baseOff = 19 ([9..11]=shoulder, [12..14]=elbow, [15..17]=hand)
+      const ik = st.ikCache;
+      const baseOff = 19;
+      hipZ = -0.198;
+      rightShoulderZ = ik[baseOff + 11];
+      rightElbowX = ik[baseOff + 12];
+      rightElbowY = ik[baseOff + 13];
+      rightElbowZ = ik[baseOff + 14];
+      rightHandY = ik[baseOff + 16];
+      rightHandZ = ik[baseOff + 17];
+    }
+    if (peakBlend > 0.96) break;
+  }
+
+  assert.ok(peakBlend > 0.95, `rider should enter full casual sit-up pose (peakBlend=${peakBlend.toFixed(3)})`);
+  assert.ok(
+    minBlendStepDot > 0.75,
+    `right arm orientation must transition smoothly without 180° flip (minDot=${minBlendStepDot.toFixed(3)})`
+  );
+  assert.ok(
+    rightElbowZ < rightShoulderZ - 0.15 && rightElbowZ < hipZ,
+    `right elbow must sweep backward past the back (elbowZ=${rightElbowZ.toFixed(3)}, hipZ=${hipZ.toFixed(3)}, shoulderZ=${rightShoulderZ.toFixed(3)})`
+  );
+  assert.ok(
+    rightElbowY > rightHandY + 0.08,
+    `right elbow must sit naturally above hip hand instead of drooping below arm line (elbowY=${rightElbowY.toFixed(3)}, handY=${rightHandY.toFixed(3)})`
+  );
+  assert.ok(
+    rightElbowZ < rightHandZ,
+    `right elbow must bend behind hip hand (elbowZ=${rightElbowZ.toFixed(3)}, handZ=${rightHandZ.toFixed(3)})`
+  );
+  assert.ok(
+    rightElbowX < -0.16,
+    `right elbow must clear outer ribcage cleanly (elbowX=${rightElbowX.toFixed(3)})`
+  );
+
+  renderer.dispose();
+});
+
+
 
 
 
