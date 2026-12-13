@@ -19,6 +19,11 @@ import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
 import { SIM_SPEED_OPTIONS, SimSpeedMultiplier } from '../game/simulationMode.ts';
 import {
+  GRAPHICS_QUALITY_PRESETS_3D,
+  GRAPHICS_QUALITY_TIERS_ORDERED,
+  type GraphicsQualityTier3D,
+} from '../game/render3d/graphicsQuality3d.ts';
+import {
   AlertTriangle,
   CheckCircle2,
   CloudUpload,
@@ -62,6 +67,8 @@ interface PauseModalProps {
   isUploadingFitToIntervals?: boolean;
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
+  graphicsQualityTier?: GraphicsQualityTier3D;
+  onChangeGraphicsQualityTier?: (next: GraphicsQualityTier3D) => void;
 }
 
 const DIFFICULTY_OPTIONS: Array<{
@@ -110,6 +117,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   isUploadingFitToIntervals = false,
   onUploadActiveFitToIntervals,
   onConnectIntervals,
+  graphicsQualityTier = 'full',
+  onChangeGraphicsQualityTier,
 }) => {
   const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
   const hasFitData = (fitSummary?.sampleCount ?? 0) > 0;
@@ -223,11 +232,55 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             )}
           </div>
 
-          {/* Difficulty / Realism & Sim Speed Controls */}
-          {(onChangeDifficulty || (showSimSpeedControls && onSetSimSpeed)) && (
+          {/* Difficulty / Realism, Graphics Quality & Sim Speed Controls */}
+          {(onChangeDifficulty || (showSimSpeedControls && onSetSimSpeed) || onChangeGraphicsQualityTier) && (
             <div className="bg-[#121824]/85 border border-[#2C3B59] rounded p-2.5 space-y-2 text-left">
-              {onChangeDifficulty && (
+              {onChangeGraphicsQualityTier && (
                 <div>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
+                    <span className="uppercase tracking-wider font-bold text-[#00E5FF]">
+                      Graphics Quality
+                    </span>
+                    <span className="text-slate-300">
+                      {GRAPHICS_QUALITY_PRESETS_3D[graphicsQualityTier].label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1" data-testid="pause-graphics-quality-group">
+                    {GRAPHICS_QUALITY_TIERS_ORDERED.map((tier) => {
+                      const cfg = GRAPHICS_QUALITY_PRESETS_3D[tier];
+                      const active = graphicsQualityTier === tier;
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          data-testid={`pause-graphics-quality-${tier}`}
+                          aria-pressed={active}
+                          title={cfg.description}
+                          onClick={() => {
+                            if (graphicsQualityTier !== tier) {
+                              soundManager.playClick();
+                              onChangeGraphicsQualityTier(tier);
+                            }
+                          }}
+                          className={`px-1 py-1 text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#00E5FF] text-[#121824] border-[#070B14]'
+                              : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:bg-[#25314B] hover:text-white'
+                          }`}
+                        >
+                          <div>{cfg.label.toUpperCase()}</div>
+                          <div className={`text-[9px] ${active ? 'text-[#121824]/80' : 'text-slate-400'}`}>
+                            {tier === 'full' ? '2048px' : tier === 'medium' ? '1024px' : 'Potato'}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {onChangeDifficulty && (
+                <div className={onChangeGraphicsQualityTier ? 'pt-1.5 border-t border-[#2C3B59]' : ''}>
                   <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
                     <span className="uppercase tracking-wider font-bold text-[#FFD700]">
                       Difficulty / Realism
@@ -266,7 +319,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               )}
 
               {showSimSpeedControls && onSetSimSpeed && (
-                <div className={onChangeDifficulty ? 'pt-1.5 border-t border-[#2C3B59]' : ''}>
+                <div className={onChangeDifficulty || onChangeGraphicsQualityTier ? 'pt-1.5 border-t border-[#2C3B59]' : ''}>
                   <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
                     <span className="uppercase tracking-wider font-bold text-[#00E5FF]">
                       Sim Speed

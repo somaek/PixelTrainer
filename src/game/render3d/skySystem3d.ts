@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type { RouteTheme, SceneryBiomeId } from '../types.ts';
 import { normalizeSceneryPresetId } from '../scenerySelector.ts';
 import type { Render3DStylePreset } from './roadMeshBuilder.ts';
+import type { SkyCloudQuality3D } from './graphicsQuality3d.ts';
 import {
   DEFAULT_DAYTIME_WEATHER,
   type DaytimeWeatherState,
@@ -570,6 +571,7 @@ uniform float uSunDiscIntensity;
 uniform float uMieIntensity;
 uniform float uBandingSteps;
 uniform float uCloudCover;
+uniform float uCloudDetailLevel;
 uniform vec3 uCloudDeckColor;
 uniform vec3 uCloudShadowColor;
 uniform vec2 uCloudDrift;
@@ -627,12 +629,16 @@ void main() {
   float sunDisc = smoothstep(0.9985, 0.99935, sunDot) * 1.35 * uSunDiscIntensity;
   sky += uSunColor * (mieWide + mieTight + sunDisc) * aboveHorizon;
 
-  // Cohesive procedural atmospheric clouds aligned with uCloudCover (0..0.12 = spotless blue sky, 1 = full overcast/storm deck)
-  if (h > 0.015 && uCloudCover > 0.12) {
+  // Cohesive procedural atmospheric clouds aligned with uCloudCover and uCloudDetailLevel
+  // (2 = full multi-octave clouds, 1 = simplified single-FBM layer, 0 = flat horizon gradient)
+  if (h > 0.015 && uCloudCover > 0.12 && uCloudDetailLevel > 0.5) {
     vec2 domeUv = dir.xz / (h + 0.18) * 1.24 + uCloudDrift;
     float f1 = skyFbm(domeUv);
-    float f2 = skyFbm(domeUv * 2.25 - uCloudDrift * 0.55 + vec2(f1 * 0.45, -f1 * 0.30));
-    float pattern = f1 * 0.68 + f2 * 0.32;
+    float pattern = f1;
+    if (uCloudDetailLevel > 1.5) {
+      float f2 = skyFbm(domeUv * 2.25 - uCloudDrift * 0.55 + vec2(f1 * 0.45, -f1 * 0.30));
+      pattern = f1 * 0.68 + f2 * 0.32;
+    }
 
     float coverNorm = smoothstep(0.12, 0.98, uCloudCover);
     // Keep scattered clouds fading gracefully into horizon haze; let dense overcast/storm decks fill low
@@ -858,6 +864,7 @@ export class SkySystem3D {
   private biomeId: SceneryBiomeId = 'french-countryside';
   private weather: DaytimeWeatherState = { ...DEFAULT_DAYTIME_WEATHER };
   private stylePreset: Render3DStylePreset = 'gamecube';
+  private cloudQuality: SkyCloudQuality3D = 'full';
 
   private readonly currentAtmo: InternalAtmosphereState = createInternalAtmosphere();
   private readonly targetAtmo: InternalAtmosphereState = createInternalAtmosphere();
@@ -921,6 +928,7 @@ export class SkySystem3D {
         uMieIntensity: { value: this.currentAtmo.mieIntensity },
         uBandingSteps: { value: 0.0 },
         uCloudCover: { value: this.currentAtmo.cloudCoverage },
+        uCloudDetailLevel: { value: 2.0 },
         uCloudDeckColor: { value: this.currentAtmo.cloudDeckColor.clone() },
         uCloudShadowColor: { value: this.currentAtmo.cloudShadowColor.clone() },
         uCloudDrift: { value: new THREE.Vector2(0, 0) },
@@ -980,6 +988,16 @@ export class SkySystem3D {
     // Initialize default atmosphere immediately so frame 1 is always vibrant
     this.recomputeTargetAtmosphere();
     this.snapToTargetAtmosphere();
+  }
+
+  public setCloudQuality(quality: SkyCloudQuality3D): void {
+    this.cloudQuality = quality;
+    this.skyMat.uniforms.uCloudDetailLevel.value =
+      quality === 'full' ? 2.0 : quality === 'simplified' ? 1.0 : 0.0;
+  }
+
+  public getCloudQuality(): SkyCloudQuality3D {
+    return this.cloudQuality;
   }
 
   public attach(scene: THREE.Scene): void {

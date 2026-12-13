@@ -25,6 +25,11 @@ import {
   getTeamPalette,
 } from '../game/roster.ts';
 import { soundManager } from '../game/audio.ts';
+import {
+  GRAPHICS_QUALITY_PRESETS_3D,
+  GRAPHICS_QUALITY_TIERS_ORDERED,
+  type GraphicsQualityTier3D,
+} from '../game/render3d/graphicsQuality3d.ts';
 import logoImg from '../assets/logo.png';
 
 interface TitleHomeScreenProps {
@@ -57,6 +62,8 @@ interface TitleHomeScreenProps {
   cloudSyncStatus?: CloudSyncStatusState;
   onGoogleSignIn?: () => void;
   onOpenCloudSync?: () => void;
+  graphicsQualityTier?: GraphicsQualityTier3D;
+  onChangeGraphicsQualityTier?: (tier: GraphicsQualityTier3D) => void;
 }
 
 export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
@@ -89,6 +96,8 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   cloudSyncStatus = 'signed-out',
   onGoogleSignIn,
   onOpenCloudSync,
+  graphicsQualityTier = 'full',
+  onChangeGraphicsQualityTier,
 }) => {
   const ratingInfo = calculateRiderRating(selectedPlayerRider);
   const proSprintWatts = calculateSprintPower(
@@ -111,6 +120,48 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
         <div className="racing-stripe-bar" />
 
         <div className="p-3.5 sm:p-5 relative">
+          {/* Top-left Graphics Quality selector */}
+          {onChangeGraphicsQualityTier && (
+            <div className="flex flex-wrap items-center gap-1.5 mb-2 sm:mb-0 sm:absolute sm:top-4 sm:left-4 z-20">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                3D Quality
+              </span>
+              <div
+                role="group"
+                aria-label="3D Graphics Quality"
+                data-testid="title-graphics-quality-group"
+                className="inline-flex border-2 border-[#2C3B59] bg-[#1A2234] p-0.5 shadow-[2px_2px_0px_#070B14]"
+              >
+                {GRAPHICS_QUALITY_TIERS_ORDERED.map((tier) => {
+                  const cfg = GRAPHICS_QUALITY_PRESETS_3D[tier];
+                  const active = graphicsQualityTier === tier;
+                  return (
+                    <button
+                      key={tier}
+                      type="button"
+                      data-testid={`title-graphics-quality-${tier}`}
+                      aria-pressed={active}
+                      title={`${cfg.label}: ${cfg.description}`}
+                      onClick={() => {
+                        if (graphicsQualityTier !== tier) {
+                          soundManager.playClick();
+                          onChangeGraphicsQualityTier(tier);
+                        }
+                      }}
+                      className={`px-2 py-0.5 font-mono text-[10px] font-bold cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#00E5FF] text-[#121824]'
+                          : 'text-slate-300 hover:text-white hover:bg-[#243049]'
+                      }`}
+                    >
+                      {cfg.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Top-right compact Player Guide & Privacy Policy stack */}
           {(onOpenPlayerGuide || onOpenPrivacyPolicy) && (
             <div className="flex flex-col items-end gap-1.5 mb-2 sm:mb-0 sm:absolute sm:top-4 sm:right-4 z-20">

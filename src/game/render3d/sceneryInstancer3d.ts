@@ -31,6 +31,7 @@ import {
   type OsmSceneryDataset3D,
 } from './osmLandcover3d.ts';
 import type { PelotonGraphicsQualityTier } from './pelotonRenderer3d.ts';
+import { getGraphicsQualityPresetConfig } from './graphicsQuality3d.ts';
 import { ROAD_SURFACE_ELEV_M, type Render3DStylePreset } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
@@ -928,11 +929,45 @@ export class SceneryInstancer3D {
     this.initSharedAssets();
   }
 
+  private computeScaledInstanceCount(fullCount: number, slotKey?: string): number {
+    if (fullCount <= 0) return 0;
+    if (this.graphicsQualityTier === 'full') return fullCount;
+    const density = getGraphicsQualityPresetConfig(this.graphicsQualityTier).sceneryDensityScale;
+    if (this.graphicsQualityTier === 'low' && slotKey) {
+      // On Low (Potato Mode), keep sparse landmark trees & buildings (~22%) and suppress dense roadside clutter props
+      if (
+        slotKey === 'prop:cafetable' ||
+        slotKey === 'prop:spectator' ||
+        slotKey === 'prop:bannerboard' ||
+        slotKey === 'prop:streetlight'
+      ) {
+        return Math.min(fullCount, Math.floor(fullCount * 0.12));
+      }
+    }
+    return Math.min(fullCount, Math.max(1, Math.round(fullCount * density)));
+  }
+
+  private applyDensityScalingToGroup(group: THREE.Group): void {
+    const children = group.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child instanceof THREE.InstancedMesh) {
+        const fullCount =
+          typeof child.userData.fullCount === 'number' ? child.userData.fullCount : child.count;
+        const slotKey =
+          typeof child.userData.slotKey === 'string' ? child.userData.slotKey : undefined;
+        child.count = this.computeScaledInstanceCount(fullCount, slotKey);
+      }
+    }
+  }
+
   public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
     this.graphicsQualityTier = tier;
     const showFarmHero = tier !== 'low';
     for (let i = 0; i < this.segmentsList.length; i++) {
       const seg = this.segmentsList[i];
+      this.applyDensityScalingToGroup(seg.townGroup);
+      this.applyDensityScalingToGroup(seg.forestGroup);
       seg.farmHeroGroup.visible = showFarmHero && seg.hasFarmHero;
       seg.group.visible =
         seg.townGroup.visible || seg.forestGroup.visible || seg.farmHeroGroup.visible;
@@ -1353,23 +1388,44 @@ export class SceneryInstancer3D {
     _dt: number,
     cameraDistM?: number,
     maxFogDistM?: number,
-    activeRiderDistM?: number
+    activeRiderDistM?: number,
+    camFwdX?: number,
+    camFwdZ?: number
   ): void {
     if (this.disposed) return;
     this.spectatorTimeUniform.value = Number.isFinite(raceTime) ? raceTime : 0;
 
+    const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const drawScale = qualityCfg.drawDistanceScale;
     const camX = cameraPos.x;
     const camZ = cameraPos.z;
     const hasFogCap = typeof maxFogDistM === 'number' && Number.isFinite(maxFogDistM);
+    const scaledTownBase = BUILDING_CULL_RADIUS_M * drawScale;
+    const scaledForestBase = FOREST_CULL_RADIUS_M * drawScale;
     const effTownDist = hasFogCap
-      ? Math.min(BUILDING_CULL_RADIUS_M, Math.max(900, maxFogDistM!))
-      : BUILDING_CULL_RADIUS_M;
+      ? Math.min(scaledTownBase, Math.max(600, maxFogDistM!))
+      : scaledTownBase;
     const effForestDist = hasFogCap
-      ? Math.min(FOREST_CULL_RADIUS_M, Math.max(1100, maxFogDistM!))
-      : FOREST_CULL_RADIUS_M;
+      ? Math.min(scaledForestBase, Math.max(700, maxFogDistM!))
+      : scaledForestBase;
+
+    const hasDir =
+      typeof camFwdX === 'number' &&
+      typeof camFwdZ === 'number' &&
+      Number.isFinite(camFwdX) &&
+      Number.isFinite(camFwdZ);
 
     for (let i = 0; i < this.segmentsList.length; i++) {
-      this.applySegmentVisibility(this.segmentsList[i], camX, camZ, effTownDist, effForestDist);
+      this.applySegmentVisibility(
+        this.segmentsList[i],
+        camX,
+        camZ,
+        effTownDist,
+        effForestDist,
+        hasDir,
+        camFwdX ?? 0,
+        camFwdZ ?? 0
+      );
     }
 
     // Toggle dedicated circuit final-lap finish chute based on active rider progress & camera distance
@@ -1386,7 +1442,9 @@ export class SceneryInstancer3D {
         const dx = this.finishChuteCenterX - camX;
         const dz = this.finishChuteCenterZ - camZ;
         const lim = effTownDist + this.finishChuteRadius;
-        this.finishChuteGroup.visible = dx * dx + dz * dz <= lim * lim;
+        const inRange = dx * dx + dz * dz <= lim * lim;
+        this.finishChuteGroup.visible =
+          inRange && (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(this.finishChuteRadius + 95));
       }
     }
 
@@ -1402,8 +1460,9 @@ export class SceneryInstancer3D {
         ? spline.mapToCanonicalCircuitDistance(cameraDistM)
         : cameraDistM;
       const camSeg = clamp(Math.floor(canonicalCamDistM / SEGMENT_LENGTH_M), 0, this.maxSegIdx);
+      const streamAheadSegs = this.graphicsQualityTier === 'low' ? 1 : STREAM_AHEAD_SEGMENTS;
       const winMin = Math.max(0, camSeg - STREAM_BEHIND_SEGMENTS);
-      const winMax = Math.min(this.maxSegIdx, camSeg + STREAM_AHEAD_SEGMENTS);
+      const winMax = Math.min(this.maxSegIdx, camSeg + streamAheadSegs);
 
       const wanted = this.wantedSegScratch;
       wanted.length = 0;
@@ -1412,7 +1471,7 @@ export class SceneryInstancer3D {
       }
       if (isCircuit) {
         // Wrap ahead across the circuit finish seam into the loop rejoin segments
-        const overflowAhead = camSeg + STREAM_AHEAD_SEGMENTS - this.maxSegIdx;
+        const overflowAhead = camSeg + streamAheadSegs - this.maxSegIdx;
         if (overflowAhead > 0) {
           for (let k = 0; k < overflowAhead; k++) {
             const ws = this.circuitRejoinSegIdx + k;
@@ -1456,7 +1515,16 @@ export class SceneryInstancer3D {
       if (bestMissing >= 0) {
         const built = this.buildSegment(bestMissing);
         if (built) {
-          this.applySegmentVisibility(built, camX, camZ, effTownDist, effForestDist);
+          this.applySegmentVisibility(
+            built,
+            camX,
+            camZ,
+            effTownDist,
+            effForestDist,
+            hasDir,
+            camFwdX ?? 0,
+            camFwdZ ?? 0
+          );
         }
         this.evictFarthestSegmentIfNeeded(camSeg, wanted);
       }
@@ -1468,14 +1536,19 @@ export class SceneryInstancer3D {
     camX: number,
     camZ: number,
     effTownDist: number,
-    effForestDist: number
+    effForestDist: number,
+    hasDir: boolean,
+    camFwdX: number,
+    camFwdZ: number
   ): void {
     let townVis = false;
     if (seg.hasTown) {
       const dx = seg.townCenterX - camX;
       const dz = seg.townCenterZ - camZ;
       const lim = effTownDist + seg.townRadius;
-      townVis = dx * dx + dz * dz <= lim * lim;
+      townVis =
+        dx * dx + dz * dz <= lim * lim &&
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.townRadius + 95));
     }
     seg.townGroup.visible = townVis;
 
@@ -1484,7 +1557,9 @@ export class SceneryInstancer3D {
       const dx = seg.forestCenterX - camX;
       const dz = seg.forestCenterZ - camZ;
       const lim = effForestDist + seg.forestRadius;
-      forestVis = dx * dx + dz * dz <= lim * lim;
+      forestVis =
+        dx * dx + dz * dz <= lim * lim &&
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.forestRadius + 95));
     }
     seg.forestGroup.visible = forestVis;
 
@@ -1493,7 +1568,9 @@ export class SceneryInstancer3D {
       const dx = seg.farmHeroCenterX - camX;
       const dz = seg.farmHeroCenterZ - camZ;
       const lim = effTownDist + seg.farmHeroRadius;
-      farmHeroVis = dx * dx + dz * dz <= lim * lim;
+      farmHeroVis =
+        dx * dx + dz * dz <= lim * lim &&
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.farmHeroRadius + 95));
     }
     seg.farmHeroGroup.visible = farmHeroVis;
     seg.group.visible = townVis || forestVis || farmHeroVis;
@@ -3449,6 +3526,17 @@ export class SceneryInstancer3D {
       return this.sharedMats.get('prop')!;
     };
 
+    const gcd = (a: number, b: number): number => {
+      let x = a;
+      let y = b;
+      while (y !== 0) {
+        const t = x % y;
+        x = y;
+        y = t;
+      }
+      return x;
+    };
+
     buckets.forEach((bucket, slotKey) => {
       const count = bucket.matrices.length / 16;
       if (count === 0) return;
@@ -3462,6 +3550,8 @@ export class SceneryInstancer3D {
       mesh.name = `scenery-${segIdx}-${slotKey}`;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
+      mesh.userData.fullCount = count;
+      mesh.userData.slotKey = baseSlotKey;
 
       const usesInstanceColor =
         baseSlotKey.endsWith(':foliage') ||
@@ -3471,11 +3561,18 @@ export class SceneryInstancer3D {
         baseSlotKey === 'prop:spectator' ||
         baseSlotKey === 'prop:tractor';
 
+      // Coprime golden-ratio stride distributes thinned counts evenly over the entire 2km segment
+      let stride = count > 2 ? Math.max(1, Math.floor(count * 0.6180339)) : 1;
+      while (stride > 1 && gcd(stride, count) !== 1) {
+        stride--;
+      }
+
       for (let i = 0; i < count; i++) {
-        this.buildMat.fromArray(bucket.matrices, i * 16);
+        const srcIdx = count > 2 ? (i * stride) % count : i;
+        this.buildMat.fromArray(bucket.matrices, srcIdx * 16);
         mesh.setMatrixAt(i, this.buildMat);
         if (usesInstanceColor) {
-          const cOff = i * 3;
+          const cOff = srcIdx * 3;
           this.buildColor.setRGB(
             bucket.colors[cOff],
             bucket.colors[cOff + 1],
@@ -3487,6 +3584,9 @@ export class SceneryInstancer3D {
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
+      mesh.count = slotKey.startsWith('farmHero:')
+        ? count
+        : this.computeScaledInstanceCount(count, baseSlotKey);
       if (slotKey.startsWith('tree:')) {
         forestGroup.add(mesh);
       } else if (slotKey.startsWith('farmHero:')) {

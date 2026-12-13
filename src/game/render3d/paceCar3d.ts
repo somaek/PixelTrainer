@@ -442,8 +442,10 @@ export class PaceCarRenderer3D {
 
     this.bodyMesh = new THREE.Mesh(bodyGeom, this.bodyMat);
     this.bodyMesh.name = 'pace-car-body';
+    this.bodyMesh.castShadow = true;
     this.glassMesh = new THREE.Mesh(glassGeom, this.glassMat);
     this.glassMesh.name = 'pace-car-glass';
+    this.glassMesh.castShadow = true;
     this.lightsMesh = new THREE.Mesh(lightsGeom, this.lightsMat);
     this.lightsMesh.name = 'pace-car-lights';
 
@@ -460,6 +462,7 @@ export class PaceCarRenderer3D {
     this.flagPivot.position.set(0.52, 1.85, -1.56);
     this.flagMesh = new THREE.Mesh(flagGeom, this.flagMat);
     this.flagMesh.name = 'pace-car-flag';
+    this.flagMesh.castShadow = true;
     this.flagPivot.add(this.flagMesh);
 
     this.shadowMesh = new THREE.Mesh(shadowGeom, this.shadowMat);
@@ -487,18 +490,22 @@ export class PaceCarRenderer3D {
 
     const wheelFL = new THREE.Mesh(wheelGeom, this.wheelMat);
     wheelFL.name = 'pace-car-wheel-fl';
+    wheelFL.castShadow = true;
     this.frontLeftSteerPivot.add(wheelFL);
 
     const wheelFR = new THREE.Mesh(wheelGeom, this.wheelMat);
     wheelFR.name = 'pace-car-wheel-fr';
+    wheelFR.castShadow = true;
     this.frontRightSteerPivot.add(wheelFR);
 
     const wheelRL = new THREE.Mesh(wheelGeom, this.wheelMat);
     wheelRL.name = 'pace-car-wheel-rl';
+    wheelRL.castShadow = true;
     wheelRL.position.set(0.78, PACE_CAR_WHEEL_RADIUS_M, -1.32);
 
     const wheelRR = new THREE.Mesh(wheelGeom, this.wheelMat);
     wheelRR.name = 'pace-car-wheel-rr';
+    wheelRR.castShadow = true;
     wheelRR.position.set(-0.78, PACE_CAR_WHEEL_RADIUS_M, -1.32);
 
     this.wheelMeshes = [wheelFL, wheelFR, wheelRL, wheelRR];

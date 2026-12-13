@@ -33,6 +33,11 @@ import {
   clampMinCogTeeth,
 } from '../game/drivetrain.ts';
 import {
+  GRAPHICS_QUALITY_PRESETS_3D,
+  GRAPHICS_QUALITY_TIERS_ORDERED,
+  type GraphicsQualityTier3D,
+} from '../game/render3d/graphicsQuality3d.ts';
+import {
   PendingRideLaunch,
   resolvePendingLaunchSummary,
 } from '../game/preRideFlow.ts';
@@ -70,6 +75,8 @@ interface StartLinePairingModalProps {
   onOpenFullTrainerSetup: () => void;
   onStartRide: () => void;
   onBack: () => void;
+  graphicsQualityTier?: GraphicsQualityTier3D;
+  onChangeGraphicsQualityTier?: (tier: GraphicsQualityTier3D) => void;
 }
 
 const CP_PRESETS = [
@@ -95,6 +102,8 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
   onOpenFullTrainerSetup,
   onStartRide,
   onBack,
+  graphicsQualityTier = 'full',
+  onChangeGraphicsQualityTier,
 }) => {
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [cpDraft, setCpDraft] = useState<string>(String(profile.userCpWatts));
@@ -996,6 +1005,44 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {onChangeGraphicsQualityTier && (
+                  <div className="p-2.5 bg-[#161E2E] border border-[#2C3B59]">
+                    <div className="flex items-center justify-between text-[10px] font-mono mb-1.5">
+                      <span className="font-pixel text-[#00E5FF]">3D GRAPHICS QUALITY</span>
+                      <span className="text-slate-300">
+                        {GRAPHICS_QUALITY_PRESETS_3D[graphicsQualityTier].description}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5" data-testid="startline-graphics-quality-group">
+                      {GRAPHICS_QUALITY_TIERS_ORDERED.map((tier) => {
+                        const cfg = GRAPHICS_QUALITY_PRESETS_3D[tier];
+                        const active = graphicsQualityTier === tier;
+                        return (
+                          <button
+                            key={tier}
+                            type="button"
+                            data-testid={`startline-graphics-quality-${tier}`}
+                            aria-pressed={active}
+                            onClick={() => {
+                              if (graphicsQualityTier !== tier) {
+                                soundManager.playClick();
+                                onChangeGraphicsQualityTier(tier);
+                              }
+                            }}
+                            className={`py-1 font-pixel text-[10.5px] border cursor-pointer ${
+                              active
+                                ? 'bg-[#00E5FF] text-[#121824] border-[#070B14] font-bold'
+                                : 'bg-[#121824] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
+                            }`}
+                          >
+                            {cfg.label.toUpperCase()}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Compact Physical Bike Gearing + Full Power Curve Lab Link */}
                 <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-[#2C3B59] text-xs">

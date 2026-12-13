@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import type { CourseRoute } from '../types.ts';
 import type { CourseSpline3D, RoadJunction3D, RoadJunctionLeg3D } from './courseSpline3d.ts';
+import { mergePartGeometries, type GeometryPartInput } from './cyclistGeometry3d.ts';
 
 export interface JunctionSurfaceProfileSampler {
   (distM: number, course: CourseRoute): {
@@ -584,6 +585,7 @@ function buildSingleJunctionSurfaceMeshes(
 
   const apronMesh = new THREE.Mesh(apronGeom, apronMats[dominantSurfIdx] ?? apronMats[0]);
   apronMesh.name = `road-junction-apron-${junc.id}`;
+  apronMesh.receiveShadow = true;
   apronMesh.frustumCulled = true;
   apronMesh.matrixAutoUpdate = false;
   apronMesh.updateMatrix();
@@ -899,6 +901,7 @@ function buildSingleJunctionSurfaceMeshes(
 
       const paintMesh = new THREE.Mesh(paintGeom, paintMat);
       paintMesh.name = `road-junction-markings-${junc.id}`;
+      paintMesh.receiveShadow = true;
       paintMesh.frustumCulled = true;
       paintMesh.matrixAutoUpdate = false;
       paintMesh.updateMatrix();
@@ -910,19 +913,11 @@ function buildSingleJunctionSurfaceMeshes(
 }
 
 interface SharedPropAssets {
-  poleGeom: THREE.CylinderGeometry;
-  basePlateGeom: THREE.CylinderGeometry;
+  signFrameGeom: THREE.BufferGeometry;
   boardGeom: THREE.BoxGeometry;
-  bracketGeom: THREE.BoxGeometry;
-  capGeom: THREE.BoxGeometry;
-  barrierFootGeom: THREE.BoxGeometry;
-  barrierTopRailGeom: THREE.BoxGeometry;
-  barrierLegGeom: THREE.BoxGeometry;
-  barrierPicketGeom: THREE.BoxGeometry;
+  barrierFrameGeom: THREE.BufferGeometry;
   barrierPanelGeom: THREE.BoxGeometry;
-  steelMat: THREE.MeshLambertMaterial;
-  darkSteelMat: THREE.MeshLambertMaterial;
-  capMat: THREE.MeshLambertMaterial;
+  propFrameMat: THREE.MeshLambertMaterial;
   arrowRightMats: THREE.Material[];
   arrowLeftMats: THREE.Material[];
   barrierPanelMat: THREE.MeshLambertMaterial;
@@ -934,33 +929,70 @@ function createSharedPropAssets(
   texturesToDispose: THREE.Texture[]
 ): SharedPropAssets {
   const poleGeom = new THREE.CylinderGeometry(0.042, 0.048, 2.35, 8);
+  poleGeom.translate(0, 1.18, 0);
   const basePlateGeom = new THREE.CylinderGeometry(0.18, 0.21, 0.06, 8);
-  const boardGeom = new THREE.BoxGeometry(1.52, 0.56, 0.06);
-  const bracketGeom = new THREE.BoxGeometry(0.24, 0.08, 0.09);
+  basePlateGeom.translate(0, 0.03, 0);
+  const bracketTopGeom = new THREE.BoxGeometry(0.24, 0.08, 0.09);
+  bracketTopGeom.translate(0, 2.08, -0.04);
+  const bracketBotGeom = new THREE.BoxGeometry(0.24, 0.08, 0.09);
+  bracketBotGeom.translate(0, 1.72, -0.04);
   const capGeom = new THREE.BoxGeometry(1.56, 0.07, 0.08);
+  capGeom.translate(0, 2.21, 0.03);
 
-  const barrierFootGeom = new THREE.BoxGeometry(0.10, 0.05, 0.58);
-  const barrierTopRailGeom = new THREE.BoxGeometry(2.12, 0.055, 0.055);
-  const barrierLegGeom = new THREE.BoxGeometry(0.055, 1.02, 0.055);
-  const barrierPicketGeom = new THREE.BoxGeometry(0.032, 0.92, 0.032);
+  const signFrameGeom = mergePartGeometries([
+    { geom: basePlateGeom, color: 0x334155 },
+    { geom: poleGeom, color: 0xb6c0cb },
+    { geom: bracketTopGeom, color: 0x334155 },
+    { geom: bracketBotGeom, color: 0x334155 },
+    { geom: capGeom, color: 0xea580c },
+  ]);
+
+  const boardGeom = new THREE.BoxGeometry(1.52, 0.56, 0.06);
+  boardGeom.translate(0, 1.90, 0.03);
+
+  const barrierParts: GeometryPartInput[] = [];
+  const leftFoot = new THREE.BoxGeometry(0.10, 0.05, 0.58);
+  leftFoot.translate(-0.96, 0.025, 0);
+  barrierParts.push({ geom: leftFoot, color: 0x334155 });
+
+  const rightFoot = new THREE.BoxGeometry(0.10, 0.05, 0.58);
+  rightFoot.translate(0.96, 0.025, 0);
+  barrierParts.push({ geom: rightFoot, color: 0x334155 });
+
+  const leftLeg = new THREE.BoxGeometry(0.055, 1.02, 0.055);
+  leftLeg.translate(-1.02, 0.52, 0);
+  barrierParts.push({ geom: leftLeg, color: 0xb6c0cb });
+
+  const rightLeg = new THREE.BoxGeometry(0.055, 1.02, 0.055);
+  rightLeg.translate(1.02, 0.52, 0);
+  barrierParts.push({ geom: rightLeg, color: 0xb6c0cb });
+
+  const topRail = new THREE.BoxGeometry(2.12, 0.055, 0.055);
+  topRail.translate(0, 1.03, 0);
+  barrierParts.push({ geom: topRail, color: 0xb6c0cb });
+
+  const botRail = new THREE.BoxGeometry(2.12, 0.055, 0.055);
+  botRail.translate(0, 0.16, 0);
+  barrierParts.push({ geom: botRail, color: 0xb6c0cb });
+
+  for (let p = -2; p <= 2; p++) {
+    const picket = new THREE.BoxGeometry(0.032, 0.92, 0.032);
+    picket.translate(p * 0.36, 0.56, 0);
+    barrierParts.push({ geom: picket, color: 0xb6c0cb });
+  }
+
+  const barrierFrameGeom = mergePartGeometries(barrierParts);
   const barrierPanelGeom = new THREE.BoxGeometry(1.94, 0.46, 0.038);
+  barrierPanelGeom.translate(0, 0.64, 0.03);
 
-  geometriesToDispose.push(
-    poleGeom,
-    basePlateGeom,
-    boardGeom,
-    bracketGeom,
-    capGeom,
-    barrierFootGeom,
-    barrierTopRailGeom,
-    barrierLegGeom,
-    barrierPicketGeom,
-    barrierPanelGeom
-  );
+  geometriesToDispose.push(signFrameGeom, boardGeom, barrierFrameGeom, barrierPanelGeom);
 
-  const steelMat = new THREE.MeshLambertMaterial({ color: 0xb6c0cb, fog: true });
-  const darkSteelMat = new THREE.MeshLambertMaterial({ color: 0x334155, fog: true });
-  const capMat = new THREE.MeshLambertMaterial({ color: 0xea580c, fog: true });
+  const propFrameMat = new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    flatShading: true,
+    fog: true,
+  });
   const boardSideMat = new THREE.MeshLambertMaterial({ color: 0x1f2937, fog: true });
 
   const arrowRightTex = createRaceArrowTexture(true);
@@ -973,9 +1005,7 @@ function createSharedPropAssets(
   const barrierPanelMat = new THREE.MeshLambertMaterial({ map: barrierTex, fog: true });
 
   materialsToDispose.push(
-    steelMat,
-    darkSteelMat,
-    capMat,
+    propFrameMat,
     boardSideMat,
     arrowRightFaceMat,
     arrowLeftFaceMat,
@@ -1001,19 +1031,11 @@ function createSharedPropAssets(
   ];
 
   return {
-    poleGeom,
-    basePlateGeom,
+    signFrameGeom,
     boardGeom,
-    bracketGeom,
-    capGeom,
-    barrierFootGeom,
-    barrierTopRailGeom,
-    barrierLegGeom,
-    barrierPicketGeom,
+    barrierFrameGeom,
     barrierPanelGeom,
-    steelMat,
-    darkSteelMat,
-    capMat,
+    propFrameMat,
     arrowRightMats,
     arrowLeftMats,
     barrierPanelMat,
@@ -1021,7 +1043,7 @@ function createSharedPropAssets(
 }
 
 /**
- * Builds a composite 5-part European Grand Tour yellow/black directional arrow signpost.
+ * Builds a consolidated 2-part European Grand Tour yellow/black directional arrow signpost.
  * Pivot is at bottom-center (y = 0) so it sits flush on the road/verge surface.
  */
 function buildDirectionArrowSign(
@@ -1030,83 +1052,29 @@ function buildDirectionArrowSign(
 ): THREE.Group {
   const sign = new THREE.Group();
 
-  const basePlate = new THREE.Mesh(assets.basePlateGeom, assets.darkSteelMat);
-  basePlate.position.y = 0.03;
-  sign.add(basePlate);
-
-  const pole = new THREE.Mesh(assets.poleGeom, assets.steelMat);
-  pole.position.y = 1.18;
-  sign.add(pole);
-
-  const bracketTop = new THREE.Mesh(assets.bracketGeom, assets.darkSteelMat);
-  bracketTop.position.set(0, 2.08, -0.04);
-  sign.add(bracketTop);
-
-  const bracketBot = new THREE.Mesh(assets.bracketGeom, assets.darkSteelMat);
-  bracketBot.position.set(0, 1.72, -0.04);
-  sign.add(bracketBot);
+  const frameMesh = new THREE.Mesh(assets.signFrameGeom, assets.propFrameMat);
+  frameMesh.castShadow = true;
+  sign.add(frameMesh);
 
   const board = new THREE.Mesh(
     assets.boardGeom,
     pointRight ? assets.arrowRightMats : assets.arrowLeftMats
   );
-  board.position.set(0, 1.90, 0.03);
+  board.castShadow = true;
   sign.add(board);
-
-  const topCap = new THREE.Mesh(assets.capGeom, assets.capMat);
-  topCap.position.set(0, 2.21, 0.03);
-  sign.add(topCap);
 
   return sign;
 }
 
-/**
- * Builds a composite multi-part galvanized light race barrier (2.12m wide x 1.04m tall).
- * Pivot is at bottom-center (y = 0).
- */
-function buildLightRaceBarrier(assets: SharedPropAssets): THREE.Group {
-  const barrier = new THREE.Group();
-
-  const leftFoot = new THREE.Mesh(assets.barrierFootGeom, assets.darkSteelMat);
-  leftFoot.position.set(-0.96, 0.025, 0);
-  barrier.add(leftFoot);
-
-  const rightFoot = new THREE.Mesh(assets.barrierFootGeom, assets.darkSteelMat);
-  rightFoot.position.set(0.96, 0.025, 0);
-  barrier.add(rightFoot);
-
-  const leftLeg = new THREE.Mesh(assets.barrierLegGeom, assets.steelMat);
-  leftLeg.position.set(-1.02, 0.52, 0);
-  barrier.add(leftLeg);
-
-  const rightLeg = new THREE.Mesh(assets.barrierLegGeom, assets.steelMat);
-  rightLeg.position.set(1.02, 0.52, 0);
-  barrier.add(rightLeg);
-
-  const topRail = new THREE.Mesh(assets.barrierTopRailGeom, assets.steelMat);
-  topRail.position.set(0, 1.03, 0);
-  barrier.add(topRail);
-
-  const botRail = new THREE.Mesh(assets.barrierTopRailGeom, assets.steelMat);
-  botRail.position.set(0, 0.16, 0);
-  barrier.add(botRail);
-
-  for (let p = -2; p <= 2; p++) {
-    const picket = new THREE.Mesh(assets.barrierPicketGeom, assets.steelMat);
-    picket.position.set(p * 0.36, 0.56, 0);
-    barrier.add(picket);
-  }
-
-  const panel = new THREE.Mesh(assets.barrierPanelGeom, assets.barrierPanelMat);
-  panel.position.set(0, 0.64, 0.03);
-  barrier.add(panel);
-
-  return barrier;
-}
+const TMP_BARRIER_MAT = new THREE.Matrix4();
+const TMP_BARRIER_POS = new THREE.Vector3();
+const TMP_BARRIER_QUAT = new THREE.Quaternion();
+const TMP_BARRIER_SCALE = new THREE.Vector3(1, 1, 1);
+const BARRIER_UP_Y = new THREE.Vector3(0, 1, 0);
 
 /**
- * Builds the pass-specific race furniture sub-group (light barriers across closed legs +
- * yellow/black Grand Tour direction arrow pointing down the active exit leg).
+ * Builds the pass-specific race furniture sub-group (instanced light barriers across closed legs +
+ * consolidated Grand Tour direction arrow pointing down the active exit leg).
  */
 function buildPassFurnitureGroup(
   junc: RoadJunction3D,
@@ -1127,7 +1095,8 @@ function buildPassFurnitureGroup(
   const entryLeg = junc.legs.find((l) => isLegActive(l) && !isLegExit(l)) ?? null;
   const exitLeg = junc.legs.find((l) => isLegExit(l)) ?? null;
 
-  // 1. Place light race barriers neatly across the mouth of every CLOSED leg
+  // 1. Collect closed-leg barrier transforms and batch them into 2 InstancedMeshes (frame + panel)
+  const barrierPlacements: Array<{ x: number; y: number; z: number; yaw: number }> = [];
   for (let i = 0; i < junc.legs.length; i++) {
     const leg = junc.legs[i];
     if (isLegActive(leg)) continue;
@@ -1152,14 +1121,42 @@ function buildPassFurnitureGroup(
       const bx = rowCx + lr.rx * lat;
       const bz = rowCz + lr.rz * lat;
       const by = evalJunctionBaseY(junc, bx, bz) + roadSurfaceElevM + 0.015;
-
-      const barrier = buildLightRaceBarrier(assets);
-      barrier.position.set(bx, by, bz);
-      barrier.rotation.y = yaw;
-      barrier.matrixAutoUpdate = false;
-      barrier.updateMatrix();
-      group.add(barrier);
+      barrierPlacements.push({ x: bx, y: by, z: bz, yaw });
     }
+  }
+
+  if (barrierPlacements.length > 0) {
+    const frameInst = new THREE.InstancedMesh(
+      assets.barrierFrameGeom,
+      assets.propFrameMat,
+      barrierPlacements.length
+    );
+    const panelInst = new THREE.InstancedMesh(
+      assets.barrierPanelGeom,
+      assets.barrierPanelMat,
+      barrierPlacements.length
+    );
+    frameInst.name = `road-junction-${junc.id}-pass${passIndex}-barrier-frames`;
+    panelInst.name = `road-junction-${junc.id}-pass${passIndex}-barrier-panels`;
+    frameInst.castShadow = true;
+    panelInst.castShadow = true;
+    frameInst.matrixAutoUpdate = false;
+    panelInst.matrixAutoUpdate = false;
+
+    for (let k = 0; k < barrierPlacements.length; k++) {
+      const bp = barrierPlacements[k];
+      TMP_BARRIER_POS.set(bp.x, bp.y, bp.z);
+      TMP_BARRIER_QUAT.setFromAxisAngle(BARRIER_UP_Y, bp.yaw);
+      TMP_BARRIER_MAT.compose(TMP_BARRIER_POS, TMP_BARRIER_QUAT, TMP_BARRIER_SCALE);
+      frameInst.setMatrixAt(k, TMP_BARRIER_MAT);
+      panelInst.setMatrixAt(k, TMP_BARRIER_MAT);
+    }
+    frameInst.instanceMatrix.needsUpdate = true;
+    panelInst.instanceMatrix.needsUpdate = true;
+    frameInst.computeBoundingSphere();
+    panelInst.computeBoundingSphere();
+    group.add(frameInst);
+    group.add(panelInst);
   }
 
   // 2. Place a crisp yellow/black Grand Tour direction arrow board facing approaching riders

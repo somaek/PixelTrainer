@@ -46,9 +46,15 @@ import { alignRouteElevationWithDem } from './game/routeDemElevation.ts';
 import {
   ThreeSceneRenderer,
   type CameraMode3D,
+  type GraphicsQualityTier3D,
   type Render3DStylePreset,
   type WeatherMode3D,
 } from './game/render3d/sceneManager.ts';
+import {
+  GRAPHICS_QUALITY_PRESETS_3D,
+  resolveDefaultGraphicsQualityTier,
+  saveGraphicsQualityPreference,
+} from './game/render3d/graphicsQuality3d.ts';
 import {
   type FitBackupRideMode,
   type FitBackupSummaryRecord,
@@ -571,6 +577,41 @@ export default function App() {
   const use3DRendererRef = useRef<boolean>(true);
   const [render3DStylePreset, setRender3DStylePreset] = useState<Render3DStylePreset>('gamecube');
   const render3DStylePresetRef = useRef<Render3DStylePreset>('gamecube');
+  const [graphicsQualityTier, setGraphicsQualityTier] = useState<GraphicsQualityTier3D>(() =>
+    resolveDefaultGraphicsQualityTier()
+  );
+  const graphicsQualityTierRef = useRef<GraphicsQualityTier3D>(graphicsQualityTier);
+  const render3DAntialiasEnabled =
+    render3DStylePreset === 'gamecube' &&
+    GRAPHICS_QUALITY_PRESETS_3D[graphicsQualityTier].antialias;
+  const handleChangeGraphicsQualityTier = useCallback(
+    (nextTier: GraphicsQualityTier3D) => {
+      const prevTier = graphicsQualityTierRef.current;
+      graphicsQualityTierRef.current = nextTier;
+      setGraphicsQualityTier(nextTier);
+      saveGraphicsQualityPreference(nextTier);
+      const prevAa = GRAPHICS_QUALITY_PRESETS_3D[prevTier].antialias;
+      const nextAa = GRAPHICS_QUALITY_PRESETS_3D[nextTier].antialias;
+      if (prevAa !== nextAa && render3DStylePresetRef.current === 'gamecube') {
+        // Antialiasing is a WebGL context attribute: cleanly dispose & recreate renderer on new canvas key
+        threeRendererRef.current?.dispose();
+        threeRendererRef.current = null;
+        setIs3DRendererReady(false);
+      } else {
+        threeRendererRef.current?.setGraphicsQualityTier(nextTier);
+      }
+      const cfg = GRAPHICS_QUALITY_PRESETS_3D[nextTier];
+      if (spriteModeToastTimerRef.current !== null) {
+        window.clearTimeout(spriteModeToastTimerRef.current);
+      }
+      setSpriteModeToast(`3D Graphics: ${cfg.label}`);
+      spriteModeToastTimerRef.current = window.setTimeout(() => {
+        setSpriteModeToast(null);
+        spriteModeToastTimerRef.current = null;
+      }, 2200);
+    },
+    []
+  );
   const use3DSatelliteTerrainRef = useRef<boolean>(true);
   const weather3DModeRef = useRef<WeatherMode3D>('live');
   const show3DNameTagsRef = useRef<boolean>(true);
@@ -6527,7 +6568,7 @@ export default function App() {
 
       if (!threeRendererRef.current) {
         const renderer3D = new ThreeSceneRenderer();
-        renderer3D.mount(canvas3D);
+        renderer3D.mount(canvas3D, graphicsQualityTierRef.current);
         threeRendererRef.current = renderer3D;
       }
 
@@ -6539,6 +6580,7 @@ export default function App() {
       if (stage && stage.clientWidth > 0 && stage.clientHeight > 0) {
         renderer3D.resize(stage.clientWidth, stage.clientHeight);
       }
+      renderer3D.setGraphicsQualityTier(graphicsQualityTierRef.current);
       renderer3D.setStylePreset(render3DStylePresetRef.current);
       renderer3D.setTerrainColorMode(renderer3D.getTerrainColorMode());
       renderer3D.setWeatherMode(weather3DModeRef.current);
@@ -6585,7 +6627,7 @@ export default function App() {
         spriteModeToastTimerRef.current = null;
       }, 3200);
     }
-  }, [use3DRenderer, activeRoute, render3DStylePreset]);
+  }, [use3DRenderer, activeRoute, render3DStylePreset, render3DAntialiasEnabled]);
 
   // Keep 3D projected rider tags hidden on the title screen backdrop and synced with [H] HUD toggle
   useEffect(() => {
@@ -6717,6 +6759,7 @@ export default function App() {
           className={`absolute inset-0 w-full h-full block pixelated ${isHoveringCanvasTeammate ? 'cursor-pointer' : ''} ${use3DRenderer ? 'hidden' : ''}`}
         />
         <canvas
+          key={render3DAntialiasEnabled ? 'canvas-3d-aa-on' : 'canvas-3d-aa-off'}
           ref={canvas3DRef}
           data-testid="race-canvas-3d"
           className={`absolute inset-0 w-full h-full block ${render3DStylePreset === 'n64' ? 'pixelated' : ''} ${use3DRenderer ? '' : 'hidden'}`}
@@ -7580,6 +7623,8 @@ export default function App() {
                 void handleGoogleSignIn();
               }}
               onOpenCloudSync={() => setIsCloudSyncModalOpen(true)}
+              graphicsQualityTier={graphicsQualityTier}
+              onChangeGraphicsQualityTier={handleChangeGraphicsQualityTier}
             />
           );
         })()}
@@ -8418,6 +8463,8 @@ export default function App() {
               void executePendingRideLaunch(pendingRideLaunch);
             }}
             onBack={handleBackFromStartLinePairing}
+            graphicsQualityTier={graphicsQualityTier}
+            onChangeGraphicsQualityTier={handleChangeGraphicsQualityTier}
           />
         );
       })()}
@@ -8758,6 +8805,8 @@ export default function App() {
             const muted = soundManager.toggleMute();
             setIsMuted(muted);
           }}
+          graphicsQualityTier={graphicsQualityTier}
+          onChangeGraphicsQualityTier={handleChangeGraphicsQualityTier}
           onSaveAndExitTour={handleSaveAndExitTour}
           onSaveAndExitRide={
             !activeTourSave && !isGroupRideRider(playerState)

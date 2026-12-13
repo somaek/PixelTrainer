@@ -80,9 +80,16 @@ import {
 import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { PaceCarRenderer3D } from './paceCar3d.ts';
 import { DustPlumeSystem3D } from './dustPlumeSystem3d.ts';
+import {
+  computeEffectivePixelRatio3D,
+  getGraphicsQualityPresetConfig,
+  resolveDefaultGraphicsQualityTier,
+  type GraphicsQualityTier3D,
+} from './graphicsQuality3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { PelotonGraphicsQualityTier } from './pelotonRenderer3d.ts';
+export type { GraphicsQualityTier3D } from './graphicsQuality3d.ts';
 export type { TerrainColorMode3D, TerrainCoverKind } from './terrainMeshBuilder.ts';
 export type { DaytimeWeatherState, WeatherPresetId } from './weatherService3d.ts';
 export type { CameraMode3D } from './cameraRig3d.ts';
@@ -360,11 +367,18 @@ export class ThreeSceneRenderer {
   private activeThemeKey: string | null = null;
 
   private stylePreset: Render3DStylePreset = 'gamecube';
+  private graphicsQualityTier: GraphicsQualityTier3D = resolveDefaultGraphicsQualityTier();
   private terrainColorMode: TerrainColorMode3D = 'satellite';
   private satelliteOverlayEnabled = true;
   private cssWidth = 960;
   private cssHeight = 540;
   private disposed = false;
+
+  // Tight peloton-tracking directional shadow state (zero per-frame allocations)
+  private readonly sunDirScratch = new THREE.Vector3(0.54, 0.56, 0.57).normalize();
+  private lastShadowMapSize = -1;
+  private lastShadowHalfExtent = -1;
+  private lastShadowsEnabled = false;
 
   // 5-angle TV broadcast camera rig (zero per-frame heap allocations)
   private readonly cameraRig = new CameraRig3D();
@@ -447,7 +461,12 @@ export class ThreeSceneRenderer {
 
     this.sunLight = new THREE.DirectionalLight('#fff5db', 2.34);
     this.sunLight.position.set(1800, 1850, 1900);
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 260;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     // Opposite-azimuth soft sky-scatter fill light prevents backlit riders/trees from crushing to black
     this.fillLight = new THREE.DirectionalLight('#c7dff4', 0.58);
@@ -457,6 +476,9 @@ export class ThreeSceneRenderer {
     // Procedural sky dome, drifting low-poly clouds, and weather precipitation volume
     this.skySystem = new SkySystem3D();
     this.skySystem.attach(this.scene);
+    this.skySystem.setCloudQuality(
+      getGraphicsQualityPresetConfig(this.graphicsQualityTier).cloudQuality
+    );
     this.applyResolvedAtmosphere();
 
     // Projected 2D Canvas HUD overlay for rider name tags & status badges
@@ -464,6 +486,7 @@ export class ThreeSceneRenderer {
 
     // Step 2: Articulated low-poly InstancedMesh 3D cyclists (aligned flush with +0.12m road ribbon)
     this.pelotonRenderer = new PelotonRenderer3D();
+    this.pelotonRenderer.setGraphicsQualityTier(this.graphicsQualityTier);
     this.pelotonRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
     this.scene.add(this.pelotonRenderer.root);
 
@@ -503,8 +526,13 @@ export class ThreeSceneRenderer {
     this.scene.add(this.draftConeMesh);
   }
 
-  public mount(canvas: HTMLCanvasElement): void {
+  public mount(canvas: HTMLCanvasElement, initialQualityTier?: GraphicsQualityTier3D): void {
     if (this.disposed) return;
+    if (initialQualityTier) {
+      this.graphicsQualityTier = initialQualityTier;
+      this.pelotonRenderer.setGraphicsQualityTier(initialQualityTier);
+      this.skySystem.setCloudQuality(getGraphicsQualityPresetConfig(initialQualityTier).cloudQuality);
+    }
     if (this.canvas === canvas && this.renderer) return;
 
     this.detachContextListeners();
@@ -514,10 +542,12 @@ export class ThreeSceneRenderer {
     }
 
     this.canvas = canvas;
+    const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const wantAntialias = this.stylePreset === 'gamecube' && qualityCfg.antialias;
     try {
       this.renderer = new THREE.WebGLRenderer({
         canvas,
-        antialias: this.stylePreset === 'gamecube',
+        antialias: wantAntialias,
         powerPreference: 'high-performance',
         alpha: false,
       });
@@ -533,7 +563,9 @@ export class ThreeSceneRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.10 : 1.05;
-    this.renderer.shadowMap.enabled = false;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.lastShadowsEnabled = !qualityCfg.shadowsEnabled; // force initial shadow sync
+    this.applyShadowQualitySettings();
 
     this.contextLostHandler = (event: Event) => {
       event.preventDefault();
@@ -843,23 +875,53 @@ export class ThreeSceneRenderer {
     this.applyPresetSettings();
   }
 
-  public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
+  public setGraphicsQualityTier(tier: GraphicsQualityTier3D): void {
+    this.graphicsQualityTier = tier;
+    const cfg = getGraphicsQualityPresetConfig(tier);
     this.pelotonRenderer.setGraphicsQualityTier(tier);
+    this.skySystem.setCloudQuality(cfg.cloudQuality);
     this.scenery?.setGraphicsQualityTier(tier);
+    this.roadsideClutter?.setGraphicsQualityTier(tier);
+    this.terrain?.setGraphicsQualityTier(tier);
     if (this.courseMeshes) {
       this.courseMeshes.setGraphicsQualityTier(tier);
-      if (this.cameraRig.isInitialized()) {
-        this.courseMeshes.updateVisibility(
+    }
+    this.applyShadowQualitySettings();
+    this.applyResolvedAtmosphere();
+    this.applyResolution();
+    if (this.cameraRig.isInitialized()) {
+      this.camera.getWorldDirection(this.tmpCamFwd);
+      this.updateRoadChunkVisibility(true);
+      if (this.terrain && this.terrainReady) {
+        this.terrain.updateVisibility(
           this.camera.position,
-          this.computeRoadCullDistM(),
-          this.cameraRig.getSmoothedDistM()
+          this.tmpCamFwd.x,
+          this.tmpCamFwd.z,
+          this.activeFogFarM
         );
       }
+      if (this.scenery) {
+        const distM = this.cameraRig.getSmoothedDistM();
+        this.scenery.update(
+          this.camera.position,
+          this.raceClockSec,
+          0,
+          distM,
+          this.activeFog92M,
+          distM,
+          this.tmpCamFwd.x,
+          this.tmpCamFwd.z
+        );
+      }
+      if (this.roadsideClutter) {
+        this.roadsideClutter.update(this.cameraRig.getSmoothedDistM(), this.raceClockSec);
+      }
+      this.refreshCameraPreviewIfPaused();
     }
   }
 
-  public getGraphicsQualityTier(): PelotonGraphicsQualityTier {
-    return this.pelotonRenderer.getGraphicsQualityTier();
+  public getGraphicsQualityTier(): GraphicsQualityTier3D {
+    return this.graphicsQualityTier;
   }
 
   public setCourse(course: CourseRoute, theme?: RouteTheme): void {
@@ -874,7 +936,7 @@ export class ThreeSceneRenderer {
     const spline = new CourseSpline3D(course);
     this.courseSpline = spline;
     this.courseMeshes = buildCourseRoadMeshes(spline, course, theme, undefined, undefined, {
-      qualityTier: this.pelotonRenderer.getGraphicsQualityTier(),
+      qualityTier: this.graphicsQualityTier,
     });
     this.bannerDistsM.length = 0;
     const markers = this.courseMeshes.archMarkers;
@@ -907,6 +969,7 @@ export class ThreeSceneRenderer {
     // Launch race-guarded async two-tier Terrain3D build (sync-fast for cached or synthetic courses)
     const buildToken = ++this.terrainBuildToken;
     const nextTerrain = new Terrain3D();
+    nextTerrain.setGraphicsQualityTier(this.graphicsQualityTier);
     const isCancelled = () => this.disposed || this.terrainBuildToken !== buildToken;
     const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
 
@@ -961,6 +1024,7 @@ export class ThreeSceneRenderer {
         }
         this.terrain = nextTerrain;
         const liveMaxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
+        this.terrain.setGraphicsQualityTier(this.graphicsQualityTier);
         this.terrain.setStylePreset(this.stylePreset, liveMaxAniso);
         this.terrain.setTerrainColorMode(this.terrainColorMode);
         this.scene.add(this.terrain.root);
@@ -1018,6 +1082,7 @@ export class ThreeSceneRenderer {
           this.roadsideClutter = null;
         }
         const initialClutter = new RoadsideClutter3D();
+        initialClutter.setGraphicsQualityTier(this.graphicsQualityTier);
         initialClutter.configureForCourse(
           spline,
           nextTerrain,
@@ -1374,6 +1439,7 @@ export class ThreeSceneRenderer {
     );
     this.updateCamera(frameState, activeRider, simVisualDt);
     this.camera.getWorldDirection(this.tmpCamFwd);
+    this.updateSunShadowFrustum();
     this.updateDraftVisualizer(riders, hideRiderId);
     const camDistM = this.cameraRig.getSmoothedDistM();
     const safeAtmoDt = simVisualDt > 0 ? simVisualDt : 0.001;
@@ -1412,7 +1478,9 @@ export class ThreeSceneRenderer {
           simVisualDt,
           camDistM,
           this.activeFog92M,
-          camDistM
+          camDistM,
+          this.tmpCamFwd.x,
+          this.tmpCamFwd.z
         );
       }
       if (this.roadsideClutter) {
@@ -1458,7 +1526,9 @@ export class ThreeSceneRenderer {
           simVisualDt,
           camDistM,
           this.activeFog92M,
-          camDistM
+          camDistM,
+          this.tmpCamFwd.x,
+          this.tmpCamFwd.z
         );
       }
       if (this.roadsideClutter) {
@@ -1706,8 +1776,11 @@ export class ThreeSceneRenderer {
   }
 
   private computeRoadCullDistM(): number {
-    const maxCap = this.cameraRig.getEffectiveMode() === 'helicopter' ? 14000 : 12000;
-    return Math.min(maxCap, Math.max(3000, this.activeFog92M * 0.96));
+    const drawScale = getGraphicsQualityPresetConfig(this.graphicsQualityTier).drawDistanceScale;
+    const baseCap = this.cameraRig.getEffectiveMode() === 'helicopter' ? 14000 : 12000;
+    const maxCap = baseCap * drawScale;
+    const minFloor = 1400 * drawScale;
+    return Math.min(maxCap, Math.max(minFloor, this.activeFog92M * 0.96));
   }
 
   private updateRoadChunkVisibility(force: boolean): void {
@@ -1751,24 +1824,114 @@ export class ThreeSceneRenderer {
     this.lastRoadCullCamZ = camPos.z;
     this.lastRoadCullDistM = roadCullDistM;
     this.lastRoadCullFinalLap = inFinalLap;
-    this.courseMeshes.updateVisibility(camPos, roadCullDistM, activeRiderDistM);
+    this.courseMeshes.updateVisibility(
+      camPos,
+      roadCullDistM,
+      activeRiderDistM,
+      this.tmpCamFwd.x,
+      this.tmpCamFwd.z
+    );
+  }
+
+  private applyShadowQualitySettings(): void {
+    const cfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const shadowsEnabled = cfg.shadowsEnabled;
+    this.sunLight.castShadow = shadowsEnabled;
+
+    if (shadowsEnabled) {
+      const mapSize = cfg.shadowMapSize;
+      const halfExtent = cfg.shadowFrustumHalfExtentM;
+      if (this.lastShadowMapSize !== mapSize) {
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+        this.sunLight.shadow.mapSize.set(mapSize, mapSize);
+        this.lastShadowMapSize = mapSize;
+      }
+      if (this.lastShadowHalfExtent !== halfExtent) {
+        const cam = this.sunLight.shadow.camera;
+        cam.left = -halfExtent;
+        cam.right = halfExtent;
+        cam.top = halfExtent;
+        cam.bottom = -halfExtent;
+        cam.near = 10;
+        cam.far = 260;
+        cam.updateProjectionMatrix();
+        this.lastShadowHalfExtent = halfExtent;
+      }
+    }
+
+    if (this.renderer) {
+      this.renderer.shadowMap.enabled = shadowsEnabled;
+      this.renderer.shadowMap.autoUpdate = shadowsEnabled;
+      if (this.lastShadowsEnabled !== shadowsEnabled) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.scene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh || !mesh.material) return;
+          if (Array.isArray(mesh.material)) {
+            for (let i = 0; i < mesh.material.length; i++) {
+              mesh.material[i].needsUpdate = true;
+            }
+          } else {
+            mesh.material.needsUpdate = true;
+          }
+        });
+      }
+    }
+    this.lastShadowsEnabled = shadowsEnabled;
+  }
+
+  private updateSunShadowFrustum(): void {
+    if (!this.sunLight.castShadow) return;
+    const cfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const mapSize = Math.max(256, cfg.shadowMapSize);
+    const halfExtent = Math.max(12, cfg.shadowFrustumHalfExtentM);
+    const texelWorld = (halfExtent * 2) / mapSize;
+    const aheadOffset = this.cameraRig.getEffectiveMode() === 'helicopter' ? 8 : 16;
+    const rawTargetX = this.camera.position.x + this.tmpCamFwd.x * aheadOffset;
+    const rawTargetZ = this.camera.position.z + this.tmpCamFwd.z * aheadOffset;
+    const anchorY = this.cameraRig.isInitialized()
+      ? this.cameraRig.getAnchorRoadY()
+      : this.camera.position.y - 3.0;
+    const snapX = Math.round(rawTargetX / texelWorld) * texelWorld;
+    const snapZ = Math.round(rawTargetZ / texelWorld) * texelWorld;
+    const snapY = Math.round(anchorY / texelWorld) * texelWorld;
+    this.sunLight.target.position.set(snapX, snapY, snapZ);
+    this.sunLight.target.updateMatrixWorld();
+    this.sunLight.position.set(
+      snapX + this.sunDirScratch.x * 110,
+      snapY + this.sunDirScratch.y * 110,
+      snapZ + this.sunDirScratch.z * 110
+    );
   }
 
   private applyResolvedAtmosphere(): void {
     const atmo = this.skySystem.getAtmosphere();
+    const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
     this.backgroundColor.copy(atmo.horizonColor);
     this.fog.color.copy(atmo.horizonColor);
-    // Push fog back gently at ~40m helicopter altitude so distant vistas stay expansive
+    // Push fog back gently at ~40m helicopter altitude so distant vistas stay expansive,
+    // and pull fog closer on Medium/Low presets to mask shortened draw distances
     const fogScale = this.cameraRig.getEffectiveMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
-    const effectiveDensity = Math.max(1e-5, atmo.fogDensity / fogScale);
+    const effectiveDensity = Math.max(
+      1e-5,
+      (atmo.fogDensity * qualityCfg.fogDensityScale) / fogScale
+    );
     this.fog.density = effectiveDensity;
-    this.activeFogFarM = atmo.fogFar * fogScale;
+    this.activeFogFarM = atmo.fogFar * fogScale * qualityCfg.drawDistanceScale;
     this.activeFog92M = FOG_ONSET_DIST_M + FOG_EXP2_92_DIST_FACTOR / effectiveDensity;
-    this.skySystem.syncHazeUniforms(this.hazeUniforms, this.valleyBaseY, fogScale);
+    this.skySystem.syncHazeUniforms(
+      this.hazeUniforms,
+      this.valleyBaseY,
+      fogScale / qualityCfg.fogDensityScale
+    );
 
     this.sunLight.color.copy(atmo.sunColor);
     this.sunLight.intensity = atmo.sunIntensity;
-    this.sunLight.position.copy(atmo.sunDirection).multiplyScalar(3200);
+    this.sunDirScratch.copy(atmo.sunDirection).normalize();
+    if (!this.sunLight.castShadow) {
+      this.sunLight.position.copy(this.sunDirScratch).multiplyScalar(3200);
+    }
 
     this.fillLight.color.copy(atmo.fillColor);
     this.fillLight.intensity = atmo.fillIntensity;
@@ -1787,6 +1950,10 @@ export class ThreeSceneRenderer {
     const isN64 = this.stylePreset === 'n64';
 
     this.skySystem.setStylePreset(this.stylePreset);
+    this.skySystem.setCloudQuality(
+      getGraphicsQualityPresetConfig(this.graphicsQualityTier).cloudQuality
+    );
+    this.applyShadowQualitySettings();
     this.applyResolvedAtmosphere();
 
     if (this.renderer) {
@@ -1801,20 +1968,23 @@ export class ThreeSceneRenderer {
     const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
     if (this.courseMeshes) {
       this.courseMeshes.applyStylePreset(this.stylePreset, maxAniso);
-      this.courseMeshes.setGraphicsQualityTier(this.pelotonRenderer.getGraphicsQualityTier());
+      this.courseMeshes.setGraphicsQualityTier(this.graphicsQualityTier);
     }
     this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
+    this.pelotonRenderer.setGraphicsQualityTier(this.graphicsQualityTier);
     this.paceCarRenderer.setStylePreset(this.stylePreset);
     this.dustPlumeSystem.setStylePreset(this.stylePreset);
     if (this.terrain) {
+      this.terrain.setGraphicsQualityTier(this.graphicsQualityTier);
       this.terrain.setStylePreset(this.stylePreset, maxAniso);
     }
     if (this.scenery) {
       this.scenery.setStylePreset(this.stylePreset, maxAniso);
-      this.scenery.setGraphicsQualityTier(this.pelotonRenderer.getGraphicsQualityTier());
+      this.scenery.setGraphicsQualityTier(this.graphicsQualityTier);
     }
     if (this.roadsideClutter) {
       this.roadsideClutter.setStylePreset(this.stylePreset);
+      this.roadsideClutter.setGraphicsQualityTier(this.graphicsQualityTier);
     }
 
     this.applyResolution();
@@ -1822,9 +1992,10 @@ export class ThreeSceneRenderer {
 
   private applyResolution(): void {
     const isN64 = this.stylePreset === 'n64';
-    const maxDpr = isN64 ? 1.0 : 1.5;
-    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, maxDpr) : 1;
-    this.overlayHud.resize(this.cssWidth, this.cssHeight, dpr);
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    // Keep 2D name tags & HUD crisp across all graphics presets
+    const overlayDpr = Math.min(rawDpr, isN64 ? 1.0 : 2.0);
+    this.overlayHud.resize(this.cssWidth, this.cssHeight, overlayDpr);
 
     if (!this.renderer) return;
 
@@ -1834,7 +2005,8 @@ export class ThreeSceneRenderer {
       const internalH = Math.max(1, Math.round(this.cssHeight * N64_RENDER_SCALE));
       this.renderer.setSize(internalW, internalH, false);
     } else {
-      this.renderer.setPixelRatio(dpr);
+      const webglDpr = computeEffectivePixelRatio3D(this.graphicsQualityTier, rawDpr, false);
+      this.renderer.setPixelRatio(webglDpr);
       this.renderer.setSize(this.cssWidth, this.cssHeight, false);
     }
 

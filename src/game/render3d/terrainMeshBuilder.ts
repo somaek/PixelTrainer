@@ -21,6 +21,10 @@ import {
   type Render3DStylePreset,
 } from './roadMeshBuilder.ts';
 import {
+  getGraphicsQualityPresetConfig,
+  type GraphicsQualityTier3D,
+} from './graphicsQuality3d.ts';
+import {
   collectCorridorChunksWithWings,
   collectTier2ChunksWithWings,
   computeExpandedTerrainBounds,
@@ -1246,6 +1250,8 @@ export class Terrain3D {
   private groundDetailTex: THREE.DataTexture;
   private rockBankDetailTex: THREE.DataTexture;
   private readonly detailCamPosUniform = { value: new THREE.Vector3() };
+  private readonly nearDetailEnabledUniform = { value: 1.0 };
+  private graphicsQualityTier: GraphicsQualityTier3D = 'full';
 
   // Pre-allocated scratch buffers for zero-GC nearest-road, lowest-leg & satellite RGB queries
   private readonly scratchRoadHit: NearestRoadQueryResult = {
@@ -1604,12 +1610,44 @@ export class Terrain3D {
     }
   }
 
+  public setGraphicsQualityTier(tier: GraphicsQualityTier3D): void {
+    this.graphicsQualityTier = tier;
+    const cfg = getGraphicsQualityPresetConfig(tier);
+    this.nearDetailEnabledUniform.value = cfg.terrainNearDetailEnabled ? 1.0 : 0.0;
+    const effAniso =
+      this.stylePreset === 'n64'
+        ? 1
+        : Math.min(this.maxAnisotropy, cfg.terrainMaxAnisotropy);
+    for (let i = 0; i < this.nearChunksList.length; i++) {
+      const chunk = this.nearChunksList[i];
+      if (chunk.satTexture) {
+        applyTerrainTextureFiltering(chunk.satTexture, this.stylePreset, effAniso);
+      }
+    }
+    for (let i = 0; i < this.farChunksList.length; i++) {
+      const chunk = this.farChunksList[i];
+      if (chunk.satTexture) {
+        applyTerrainTextureFiltering(chunk.satTexture, this.stylePreset, effAniso);
+      }
+    }
+  }
+
+  public getGraphicsQualityTier(): GraphicsQualityTier3D {
+    return this.graphicsQualityTier;
+  }
+
   public setStylePreset(preset: Render3DStylePreset, maxAnisotropy?: number): void {
     this.stylePreset = preset;
     if (typeof maxAnisotropy === 'number' && Number.isFinite(maxAnisotropy)) {
       this.maxAnisotropy = Math.max(1, maxAnisotropy);
     }
     const isN64 = preset === 'n64';
+    const effAniso = isN64
+      ? 1
+      : Math.min(
+          this.maxAnisotropy,
+          getGraphicsQualityPresetConfig(this.graphicsQualityTier).terrainMaxAnisotropy
+        );
 
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
@@ -1618,7 +1656,7 @@ export class Terrain3D {
         chunk.material.needsUpdate = true;
       }
       if (chunk.satTexture) {
-        applyTerrainTextureFiltering(chunk.satTexture, preset, this.maxAnisotropy);
+        applyTerrainTextureFiltering(chunk.satTexture, preset, effAniso);
       }
     }
 
@@ -1629,7 +1667,7 @@ export class Terrain3D {
         chunk.material.needsUpdate = true;
       }
       if (chunk.satTexture) {
-        applyTerrainTextureFiltering(chunk.satTexture, preset, this.maxAnisotropy);
+        applyTerrainTextureFiltering(chunk.satTexture, preset, effAniso);
       }
     }
 
@@ -1661,6 +1699,7 @@ export class Terrain3D {
     this.detailCamPosUniform.value.copy(cameraPos);
     this.visTick++;
 
+    const drawScale = getGraphicsQualityPresetConfig(this.graphicsQualityTier).drawDistanceScale;
     const hasFwd =
       typeof cameraFwdX === 'number' &&
       typeof cameraFwdZ === 'number' &&
@@ -1670,16 +1709,18 @@ export class Terrain3D {
     const useDirectionalCull = fwdLen > 1e-4;
     const fx = useDirectionalCull ? cameraFwdX! / fwdLen : 0;
     const fz = useDirectionalCull ? cameraFwdZ! / fwdLen : 0;
-    const minAlong = -(NEAR_CHUNK_CULL_BEHIND_M + NEAR_CHUNK_HALF_DIAG_M);
-    const maxAlong = NEAR_CHUNK_CULL_AHEAD_M + NEAR_CHUNK_HALF_DIAG_M;
-    const maxLatSq =
-      (NEAR_CHUNK_CULL_LATERAL_M + NEAR_CHUNK_HALF_DIAG_M) *
-      (NEAR_CHUNK_CULL_LATERAL_M + NEAR_CHUNK_HALF_DIAG_M);
+    const minAlong = -(NEAR_CHUNK_CULL_BEHIND_M * drawScale + NEAR_CHUNK_HALF_DIAG_M);
+    const maxAlong = NEAR_CHUNK_CULL_AHEAD_M * drawScale + NEAR_CHUNK_HALF_DIAG_M;
+    const nearLatLimit = NEAR_CHUNK_CULL_LATERAL_M * drawScale + NEAR_CHUNK_HALF_DIAG_M;
+    const maxLatSq = nearLatLimit * nearLatLimit;
+    const nearRadiusSq =
+      (NEAR_CHUNK_CULL_RADIUS_M * drawScale) * (NEAR_CHUNK_CULL_RADIUS_M * drawScale);
 
+    const scaledFarBase = FAR_CHUNK_CULL_RADIUS_M * drawScale;
     const effectiveFarCullR =
       typeof fogFarM === 'number' && Number.isFinite(fogFarM)
-        ? Math.min(FAR_CHUNK_CULL_RADIUS_M, fogFarM * 1.45 + FAR_CHUNK_SIZE_M * 0.75)
-        : FAR_CHUNK_CULL_RADIUS_M;
+        ? Math.min(scaledFarBase, fogFarM * 1.45 + FAR_CHUNK_SIZE_M * 0.75)
+        : scaledFarBase;
     const effectiveFarCullSq = effectiveFarCullR * effectiveFarCullR;
 
     let hasPendingSat = false;
@@ -1694,7 +1735,7 @@ export class Terrain3D {
         const perpSq = distSq - along * along;
         visible = along >= minAlong && along <= maxAlong && perpSq <= maxLatSq;
       } else {
-        visible = distSq <= NEAR_CHUNK_CULL_RADIUS_SQ;
+        visible = distSq <= nearRadiusSq;
       }
       chunk.mesh.visible = visible;
       if (visible && distSq <= NEAR_SAT_STREAM_RADIUS_SQ) {
@@ -1968,6 +2009,7 @@ export class Terrain3D {
     const groundTex = this.groundDetailTex;
     const rockTex = this.rockBankDetailTex;
     const camPosUni = this.detailCamPosUniform;
+    const nearDetailUni = this.nearDetailEnabledUniform;
     const colorModeUni = this.terrainColorModeUniform;
 
     mat.onBeforeCompile = (shader) => {
@@ -1976,6 +2018,7 @@ export class Terrain3D {
       if (isNearTier1) {
         shader.uniforms.uGroundDetailTex = { value: groundTex };
         shader.uniforms.uRockBankDetailTex = { value: rockTex };
+        shader.uniforms.uNearDetailEnabled = nearDetailUni;
       }
 
       const nearVertHeader = isNearTier1
@@ -1994,49 +2037,51 @@ export class Terrain3D {
         );
 
       const nearFragHeader = isNearTier1
-        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nvarying vec3 vTerrainWorldNormal;\nvarying float vFarmland;\n`
+        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nuniform float uNearDetailEnabled;\nvarying vec3 vTerrainWorldNormal;\nvarying float vFarmland;\n`
         : '';
       const nearMicroDetailBlock = isNearTier1
         ? `
-          float nearDetailFade = 1.0 - smoothstep(75.0, 230.0, camDist);
-          float farmMask = clamp(vFarmland, 0.0, 1.0);
-          if (nearDetailFade > 0.001) {
-            float steepness = clamp(1.0 - abs(normalize(vTerrainWorldNormal).y), 0.0, 1.0);
-            float rockBankMix = smoothstep(0.055, 0.22, steepness) * (1.0 - farmMask * 0.85);
-            vec2 groundUv = vTerrainWorldPos.xz * 0.12;
-            vec2 bankUv = vTerrainWorldPos.xz * 0.12 + vec2(vTerrainWorldPos.y * 0.22, -vTerrainWorldPos.y * 0.18);
-            vec3 groundSample = texture2D(uGroundDetailTex, groundUv).rgb;
-            vec3 rockSample = texture2D(uRockBankDetailTex, bankUv).rgb;
-            vec3 detailSample = mix(groundSample, rockSample, rockBankMix);
-            vec3 detailMod = (detailSample - vec3(0.5)) * 1.45;
-            vec3 harmonized = mix(diffuseColor.rgb, detailSample, (0.26 + rockBankMix * 0.28) * (1.0 - farmMask * 0.55));
-            vec3 crispSurface = clamp(harmonized + detailMod * (0.34 * (1.0 - farmMask * 0.50)), 0.02, 1.0);
-            float detailLum = dot(detailSample, vec3(0.299, 0.587, 0.114)) - 0.45;
-            float satGrainStrength = (0.24 + rockBankMix * 0.16) * (1.0 - farmMask * 0.35);
-            vec3 satMicroSurface = clamp(diffuseColor.rgb * (1.0 + detailLum * satGrainStrength), 0.02, 1.0);
-            vec3 blendedNearSurface = mix(crispSurface, satMicroSurface, satBlendWeight);
-            diffuseColor.rgb = mix(diffuseColor.rgb, blendedNearSurface, nearDetailFade);
-          }
-          float farmRowFade = (1.0 - smoothstep(140.0, 440.0, camDist)) * farmMask;
-          if (farmRowFade > 0.01) {
-            vec2 pCoord = vTerrainWorldPos.xz / 135.0;
-            vec2 pCell = floor(pCoord);
-            vec2 pFrac = fract(pCoord);
-            float pHash = fract(sin(dot(pCell, vec2(127.1, 311.7))) * 43758.5453);
-            float fAng = pHash < 0.25 ? 0.0 : (pHash < 0.50 ? 1.5707963 : (pHash < 0.75 ? 0.52 : -0.48));
-            float proj = vTerrainWorldPos.x * cos(fAng) + vTerrainWorldPos.z * sin(fAng);
-            float furrowPrimary = sin(proj * 2.15);
-            float furrowFine = sin(proj * 6.45) * 0.22;
-            float furrowSignal = clamp(furrowPrimary * 0.78 + furrowFine, -1.0, 1.0);
-            float edgeDist = min(min(pFrac.x, 1.0 - pFrac.x), min(pFrac.y, 1.0 - pFrac.y));
-            float borderBand = 1.0 - smoothstep(0.014, 0.042, edgeDist);
-            float furrowStrength = mix(0.13, 0.085, satBlendWeight);
-            float troughStrength = mix(0.22, 0.10, satBlendWeight);
-            float borderStrength = mix(0.45, 0.0, satBlendWeight);
-            vec3 furrowTinted = diffuseColor.rgb * (1.0 + furrowSignal * furrowStrength);
-            vec3 troughSoil = mix(furrowTinted, vec3(0.24, 0.18, 0.11), max(0.0, -furrowSignal) * troughStrength);
-            vec3 bordered = mix(troughSoil, diffuseColor.rgb * 0.74, borderBand * borderStrength);
-            diffuseColor.rgb = mix(diffuseColor.rgb, clamp(bordered, 0.02, 1.0), farmRowFade);
+          if (uNearDetailEnabled > 0.5) {
+            float nearDetailFade = 1.0 - smoothstep(75.0, 230.0, camDist);
+            float farmMask = clamp(vFarmland, 0.0, 1.0);
+            if (nearDetailFade > 0.001) {
+              float steepness = clamp(1.0 - abs(normalize(vTerrainWorldNormal).y), 0.0, 1.0);
+              float rockBankMix = smoothstep(0.055, 0.22, steepness) * (1.0 - farmMask * 0.85);
+              vec2 groundUv = vTerrainWorldPos.xz * 0.12;
+              vec2 bankUv = vTerrainWorldPos.xz * 0.12 + vec2(vTerrainWorldPos.y * 0.22, -vTerrainWorldPos.y * 0.18);
+              vec3 groundSample = texture2D(uGroundDetailTex, groundUv).rgb;
+              vec3 rockSample = texture2D(uRockBankDetailTex, bankUv).rgb;
+              vec3 detailSample = mix(groundSample, rockSample, rockBankMix);
+              vec3 detailMod = (detailSample - vec3(0.5)) * 1.45;
+              vec3 harmonized = mix(diffuseColor.rgb, detailSample, (0.26 + rockBankMix * 0.28) * (1.0 - farmMask * 0.55));
+              vec3 crispSurface = clamp(harmonized + detailMod * (0.34 * (1.0 - farmMask * 0.50)), 0.02, 1.0);
+              float detailLum = dot(detailSample, vec3(0.299, 0.587, 0.114)) - 0.45;
+              float satGrainStrength = (0.24 + rockBankMix * 0.16) * (1.0 - farmMask * 0.35);
+              vec3 satMicroSurface = clamp(diffuseColor.rgb * (1.0 + detailLum * satGrainStrength), 0.02, 1.0);
+              vec3 blendedNearSurface = mix(crispSurface, satMicroSurface, satBlendWeight);
+              diffuseColor.rgb = mix(diffuseColor.rgb, blendedNearSurface, nearDetailFade);
+            }
+            float farmRowFade = (1.0 - smoothstep(140.0, 440.0, camDist)) * farmMask;
+            if (farmRowFade > 0.01) {
+              vec2 pCoord = vTerrainWorldPos.xz / 135.0;
+              vec2 pCell = floor(pCoord);
+              vec2 pFrac = fract(pCoord);
+              float pHash = fract(sin(dot(pCell, vec2(127.1, 311.7))) * 43758.5453);
+              float fAng = pHash < 0.25 ? 0.0 : (pHash < 0.50 ? 1.5707963 : (pHash < 0.75 ? 0.52 : -0.48));
+              float proj = vTerrainWorldPos.x * cos(fAng) + vTerrainWorldPos.z * sin(fAng);
+              float furrowPrimary = sin(proj * 2.15);
+              float furrowFine = sin(proj * 6.45) * 0.22;
+              float furrowSignal = clamp(furrowPrimary * 0.78 + furrowFine, -1.0, 1.0);
+              float edgeDist = min(min(pFrac.x, 1.0 - pFrac.x), min(pFrac.y, 1.0 - pFrac.y));
+              float borderBand = 1.0 - smoothstep(0.014, 0.042, edgeDist);
+              float furrowStrength = mix(0.13, 0.085, satBlendWeight);
+              float troughStrength = mix(0.22, 0.10, satBlendWeight);
+              float borderStrength = mix(0.45, 0.0, satBlendWeight);
+              vec3 furrowTinted = diffuseColor.rgb * (1.0 + furrowSignal * furrowStrength);
+              vec3 troughSoil = mix(furrowTinted, vec3(0.24, 0.18, 0.11), max(0.0, -furrowSignal) * troughStrength);
+              vec3 bordered = mix(troughSoil, diffuseColor.rgb * 0.74, borderBand * borderStrength);
+              diffuseColor.rgb = mix(diffuseColor.rgb, clamp(bordered, 0.02, 1.0), farmRowFade);
+            }
           }`
         : '';
 
@@ -2509,10 +2554,14 @@ export class Terrain3D {
       const { chunk, primaryZoom } = batch[i];
       const dx = chunk.centerX - this.lastCameraX;
       const dz = chunk.centerZ - this.lastCameraZ;
-      const texSize =
+      const rawFarTexSize =
         dx * dx + dz * dz <= FAR_SAT_LOCAL_RADIUS_SQ
           ? FAR_SAT_LOCAL_TEX_SIZE
           : FAR_SAT_DISTANT_TEX_SIZE;
+      const texSize = Math.min(
+        rawFarTexSize,
+        getGraphicsQualityPresetConfig(this.graphicsQualityTier).terrainSatMaxResFar
+      );
       const baked = this.bakeFarChunkSatelliteTexture(
         chunk,
         primaryZoom,
@@ -2623,9 +2672,13 @@ export class Terrain3D {
       await this.waitForBakeBudget(sessionToken);
       if (this.isSessionStale(sessionToken)) return;
       const { chunk, distSq } = batch[i];
-      // Use crisp 512x512 on closest chunks (<= 1.2 km), 256x256 beyond 1.2 km
-      const texSize =
+      // Use crisp 512x512 on Full closest chunks (<= 1.2 km), capped at 256x256 on Medium/Low
+      const rawNearTexSize =
         distSq <= NEAR_SAT_HIGH_RES_RADIUS_SQ ? NEAR_SAT_TEX_SIZE : NEAR_SAT_DISTANT_TEX_SIZE;
+      const texSize = Math.min(
+        rawNearTexSize,
+        getGraphicsQualityPresetConfig(this.graphicsQualityTier).terrainSatMaxResNear
+      );
       const tex = this.bakeNearChunkSatelliteTexture(
         chunk,
         NEAR_SAT_ZOOM,
@@ -3692,6 +3745,7 @@ export class Terrain3D {
       const material = this.createTerrainMaterial(true);
       const mesh = new THREE.Mesh(geom, material);
       mesh.name = `terrain-near-${sample.cx}-${sample.cz}`;
+      mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       this.root.add(mesh);

@@ -32,6 +32,10 @@ import {
   type OsmSceneryDataset3D,
 } from './osmLandcover3d.ts';
 import {
+  getGraphicsQualityPresetConfig,
+  type GraphicsQualityTier3D,
+} from './graphicsQuality3d.ts';
+import {
   createRoadProfileSample3D,
   GUARDRAIL_SHOULDER_OFFSET_M,
   isSteepCliffDrop,
@@ -906,6 +910,7 @@ export class RoadsideClutter3D {
   private readonly tmpZ = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
   private readonly tmpSatColor = new THREE.Color();
+  private graphicsQualityTier: GraphicsQualityTier3D = 'full';
 
   constructor() {
     this.root = new THREE.Group();
@@ -1408,6 +1413,16 @@ export class RoadsideClutter3D {
     this.invalidateAllSlices();
   }
 
+  public setGraphicsQualityTier(tier: GraphicsQualityTier3D): void {
+    if (this.graphicsQualityTier === tier) return;
+    this.graphicsQualityTier = tier;
+    this.invalidateAllSlices();
+  }
+
+  public getGraphicsQualityTier(): GraphicsQualityTier3D {
+    return this.graphicsQualityTier;
+  }
+
   public setStylePreset(preset: Render3DStylePreset): void {
     this.stylePreset = preset;
     const isN64 = preset === 'n64';
@@ -1497,11 +1512,18 @@ export class RoadsideClutter3D {
     }
     if (this.maxValidSlice < this.minValidSlice) return;
 
+    const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const drawScale = qualityCfg.drawDistanceScale;
+    const farBehind = WINDOW_BEHIND_M * drawScale;
+    const farAhead = WINDOW_AHEAD_M * drawScale;
+    const nearBehind = NEAR_WINDOW_BEHIND_M * drawScale;
+    const nearAhead = NEAR_WINDOW_AHEAD_M * drawScale;
+
     const camSlice = Math.floor(cameraDistM / SLICE_LEN_M);
-    const rawMinFar = Math.floor((cameraDistM - WINDOW_BEHIND_M) / SLICE_LEN_M);
-    const rawMaxFar = Math.floor((cameraDistM + WINDOW_AHEAD_M) / SLICE_LEN_M);
-    const rawMinNear = Math.floor((cameraDistM - NEAR_WINDOW_BEHIND_M) / SLICE_LEN_M);
-    const rawMaxNear = Math.floor((cameraDistM + NEAR_WINDOW_AHEAD_M) / SLICE_LEN_M);
+    const rawMinFar = Math.floor((cameraDistM - farBehind) / SLICE_LEN_M);
+    const rawMaxFar = Math.floor((cameraDistM + farAhead) / SLICE_LEN_M);
+    const rawMinNear = Math.floor((cameraDistM - nearBehind) / SLICE_LEN_M);
+    const rawMaxNear = Math.floor((cameraDistM + nearAhead) / SLICE_LEN_M);
 
     const minFarSlice = this.spline.hasWrappedLeadIn
       ? rawMinFar
@@ -2262,12 +2284,14 @@ export class RoadsideClutter3D {
     const climateTreeScale = clamp(sliceTreeWeight / 0.42, 0, 1.35);
     const effectiveTreeDensity =
       isAridClimate || spec.isArid ? spec.treeDensity : Math.max(spec.treeDensity, 0.55);
+    const clutterDensityScale = getGraphicsQualityPresetConfig(this.graphicsQualityTier).clutterDensityScale;
     let baseTreeBudget = Math.min(
       14,
       Math.round(
         (this.isWesternMontane ? 13 : 11) *
           effectiveTreeDensity *
           climateTreeScale *
+          clutterDensityScale *
           (inTown ? 0.25 : 1.0)
       )
     );
@@ -2386,10 +2410,12 @@ export class RoadsideClutter3D {
     // -------------------------------------------------------------------------
     if (buildNear) {
       const townFactor = inTown ? 0.30 : 1.0;
+      const isLowQuality = this.graphicsQualityTier === 'low';
+      const nearFoliageScale = isLowQuality ? 0.14 : clutterDensityScale;
       const climateGrassScale = clamp(sliceGrassWeight / 0.15, 0.32, 1.18);
       const grassCount = Math.min(
         GRASS_PER_SLICE,
-        Math.round(GRASS_PER_SLICE * spec.grassDensity * climateGrassScale * townFactor)
+        Math.round(GRASS_PER_SLICE * spec.grassDensity * climateGrassScale * townFactor * nearFoliageScale)
       );
       const dryGrassPalette = BIOME_CLUTTER_SPECS.arid.grassPalette;
       const farmStubblePalette = [0xb59c4a, 0x9fa34a, 0x799f44, 0xc4ad56, 0x8d9746];
@@ -2453,9 +2479,11 @@ export class RoadsideClutter3D {
       }
 
       const flowerScale = localAridityI < 12 ? 0.35 : localAridityI < 22 ? 0.65 : 1.0;
-      const flowerCount = Math.round(
-        FLOWER_PER_SLICE * spec.flowerDensity * flowerScale * townFactor
-      );
+      const flowerCount = isLowQuality
+        ? 0
+        : Math.round(
+            FLOWER_PER_SLICE * spec.flowerDensity * flowerScale * townFactor * nearFoliageScale
+          );
       for (let fl = 0; fl < flowerCount; fl++) {
         const salt = sliceSaltBase + 2000 + fl * 11;
         const distM = sliceStartM + seededRand(seed, salt + 1) * SLICE_LEN_M;
@@ -2504,9 +2532,16 @@ export class RoadsideClutter3D {
         isAridClimate || spec.isArid
           ? clamp(sliceShrubWeight / 0.20, 0.55, 2.75)
           : clamp(sliceShrubWeight / 0.22, 0.55, 2.05);
+      const shrubQualityScale = isLowQuality ? 0.18 : clutterDensityScale;
       const totalShrubTarget = Math.min(
         BUSH_PER_SLICE + DESERT_SCRUB_PER_SLICE,
-        Math.round(BUSH_PER_SLICE * Math.max(spec.bushDensity, 0.78) * climateShrubScale * (inTown ? 0.32 : 1.0))
+        Math.round(
+          BUSH_PER_SLICE *
+            Math.max(spec.bushDensity, 0.78) *
+            climateShrubScale *
+            shrubQualityScale *
+            (inTown ? 0.32 : 1.0)
+        )
       );
       const desertScrubShare =
         midAbsElevM > this.treelineM
@@ -2699,7 +2734,10 @@ export class RoadsideClutter3D {
       const climateRockScale = clamp(sliceRockWeight / 0.12, 0.65, 3.0);
       const boulderTries = inDenseCity
         ? 0
-        : Math.min(ROCK_PER_SLICE + 6, Math.round(ROCK_PER_SLICE * climateRockScale));
+        : Math.min(
+            ROCK_PER_SLICE + 6,
+            Math.round(ROCK_PER_SLICE * climateRockScale * clutterDensityScale)
+          );
       for (let rk = 0; rk < boulderTries && this.sliceWriteCursors[LAYER_ROCK] < ROCK_PER_SLICE; rk++) {
         const salt = sliceSaltBase + 7000 + rk * 11;
         const rDist = sliceStartM + seededRand(seed, salt + 1) * SLICE_LEN_M;
@@ -3026,7 +3064,7 @@ export class RoadsideClutter3D {
       // -------------------------------------------------------------------------
       const midCarpetBudget = Math.min(
         MIDGROUND_TREE_PER_SLICE,
-        Math.round(MIDGROUND_TREE_PER_SLICE * (inTown ? 0.38 : 0.96))
+        Math.round(MIDGROUND_TREE_PER_SLICE * (inTown ? 0.38 : 0.96) * clutterDensityScale)
       );
       const midMaxTries = midCarpetBudget + 20;
       let midPlaced = 0;

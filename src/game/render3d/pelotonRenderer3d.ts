@@ -1255,6 +1255,7 @@ export class PelotonRenderer3D {
 
   // Consolidated InstancedMeshes (14 total InstancedMeshes + 1 player highlight ring)
   private readonly shadowMesh: THREE.InstancedMesh;
+  private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly playerRingMesh: THREE.Mesh;
   private readonly bikeFrameMesh: THREE.InstancedMesh;
   private readonly bikeAccentColors: Float32Array;
@@ -1435,6 +1436,10 @@ export class PelotonRenderer3D {
       mesh.name = name;
       mesh.count = 0;
       mesh.frustumCulled = false;
+      mesh.castShadow =
+        !name.includes('shadow') &&
+        !name.includes('spoke') &&
+        !name.includes('jersey-back');
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.root.add(mesh);
       return mesh;
@@ -1446,12 +1451,14 @@ export class PelotonRenderer3D {
     const shadowMat = new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
+      opacity: 0.72,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
       fog: true,
     });
+    this.shadowMat = shadowMat;
     this.materials.push(shadowMat);
     this.shadowMesh = makeInstanced(
       new THREE.PlaneGeometry(0.95, 1.85),
@@ -1663,6 +1670,7 @@ export class PelotonRenderer3D {
     const changed = this.graphicsQualityTier !== tier;
     this.graphicsQualityOverride = tier;
     this.graphicsQualityTier = tier;
+    this.shadowMat.opacity = tier === 'low' ? 1.0 : 0.72;
     if (changed) {
       this.riderStateMap.forEach((st) => {
         st.ikCacheValid = false;
@@ -1906,11 +1914,6 @@ export class PelotonRenderer3D {
         state.smoothSpeedMps += (rollingSpeedMps - state.smoothSpeedMps) * alphaSpeed;
       }
       this.tmpRootQuat.copy(state.smoothBaseQuat);
-      if (wheelDt > 0) {
-        state.wheelSpinAngle =
-          (state.wheelSpinAngle + (state.smoothSpeedMps / WHEEL_RADIUS_M) * wheelDt) % TWO_PI;
-        if (state.wheelSpinAngle < 0) state.wheelSpinAngle += TWO_PI;
-      }
 
       const profile = sampleRoadProfileAtDistance(
         state.smoothDistM,
@@ -2080,6 +2083,16 @@ export class PelotonRenderer3D {
         useCulling,
         isFocusRider
       );
+      const skipDistantWheelUpdate =
+        this.graphicsQualityTier === 'low' &&
+        useCulling &&
+        !isFocusRider &&
+        camDistSq > 40 * 40;
+      if (wheelDt > 0 && !skipDistantWheelUpdate) {
+        state.wheelSpinAngle =
+          (state.wheelSpinAngle + (state.smoothSpeedMps / WHEEL_RADIUS_M) * wheelDt) % TWO_PI;
+        if (state.wheelSpinAngle < 0) state.wheelSpinAngle += TWO_PI;
+      }
 
       // Publish rear-wheel dust emitter telemetry for moving riders on dirt/sterrato sectors
       if (profile.dirtWeight > 0.05 && speed > 2.2 && !rider.hasFinished && dustEmitterCount < this.dustEmitters.length) {
@@ -2656,10 +2669,13 @@ export class PelotonRenderer3D {
       this.wheelRimMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
       this.wheelSpokeBlurMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
 
-      const blurFactor = computeWheelSpokeBlurFactor(speed);
+      const blurFactor = skipDistantWheelUpdate
+        ? this.wheelBlurValues[rearSlot]
+        : computeWheelSpokeBlurFactor(speed);
       if (
-        this.wheelBlurValues[rearSlot] !== blurFactor ||
-        this.wheelBlurValues[frontSlot] !== blurFactor
+        !skipDistantWheelUpdate &&
+        (this.wheelBlurValues[rearSlot] !== blurFactor ||
+          this.wheelBlurValues[frontSlot] !== blurFactor)
       ) {
         this.wheelBlurValues[rearSlot] = blurFactor;
         this.wheelBlurValues[frontSlot] = blurFactor;

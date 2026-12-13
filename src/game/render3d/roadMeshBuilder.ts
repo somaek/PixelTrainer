@@ -22,6 +22,7 @@ import {
   buildRoadIntersectionsGroup,
   type JunctionVisibilityEntry,
 } from './roadIntersections3d.ts';
+import { mergePartGeometries } from './cyclistGeometry3d.ts';
 
 export type Render3DStylePreset = 'n64' | 'gamecube';
 
@@ -301,7 +302,9 @@ export interface BuiltCourseMeshes {
   updateVisibility: (
     cameraPos: THREE.Vector3,
     maxRoadDistM: number,
-    activeRiderDistM?: number
+    activeRiderDistM?: number,
+    camFwdX?: number,
+    camFwdZ?: number
   ) => void;
   applyStylePreset: (preset: Render3DStylePreset, maxAnisotropy: number) => void;
   dispose: () => void;
@@ -3939,10 +3942,11 @@ function buildOverheadArchGroup(
   spec: ArchSpec,
   spline: CourseSpline3D,
   course: CourseRoute,
-  sharedPillarGeom: THREE.BoxGeometry,
-  sharedCapGeom: THREE.BoxGeometry,
+  sharedDualPillarGeom: THREE.BufferGeometry,
+  sharedDualCapGeom: THREE.BufferGeometry,
   sharedBannerGeom: THREE.BoxGeometry,
   sharedLineGeom: THREE.PlaneGeometry,
+  sharedSolidColorMats: Map<number, THREE.MeshLambertMaterial>,
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
   texturesToDispose: THREE.Texture[],
@@ -3998,43 +4002,56 @@ function buildOverheadArchGroup(
       ? 0xfacc15
       : 0xf5c430;
 
-  const pillarMat = new THREE.MeshLambertMaterial({ color: pillarColor, fog: true });
-  const capMat = new THREE.MeshLambertMaterial({ color: accentColor, fog: true });
-  materialsToDispose.push(pillarMat, capMat);
+  const getCachedSolidMat = (hex: number): THREE.MeshLambertMaterial => {
+    let mat = sharedSolidColorMats.get(hex);
+    if (!mat) {
+      mat = new THREE.MeshLambertMaterial({ color: hex, fog: true });
+      sharedSolidColorMats.set(hex, mat);
+      materialsToDispose.push(mat);
+    }
+    return mat;
+  };
 
-  const pillarHalfSpan = ROAD_HALF_WIDTH_METERS + 0.72; // 4.47m outside tarmac edges
-  const leftPillar = new THREE.Mesh(sharedPillarGeom, pillarMat);
-  leftPillar.position.set(-pillarHalfSpan, 2.3, 0);
-  gantry.add(leftPillar);
+  let pillarMat: THREE.MeshLambertMaterial;
+  let capMat: THREE.MeshLambertMaterial;
+  if (spec.isSharedStartFinish) {
+    // Shared Start/Finish arch mutates pillar/cap colors live on the final lap
+    pillarMat = new THREE.MeshLambertMaterial({ color: pillarColor, fog: true });
+    capMat = new THREE.MeshLambertMaterial({ color: accentColor, fog: true });
+    materialsToDispose.push(pillarMat, capMat);
+  } else {
+    pillarMat = getCachedSolidMat(pillarColor);
+    capMat = getCachedSolidMat(accentColor);
+  }
 
-  const rightPillar = new THREE.Mesh(sharedPillarGeom, pillarMat);
-  rightPillar.position.set(pillarHalfSpan, 2.3, 0);
-  gantry.add(rightPillar);
+  const dualPillars = new THREE.Mesh(sharedDualPillarGeom, pillarMat);
+  dualPillars.castShadow = true;
+  dualPillars.matrixAutoUpdate = false;
+  dualPillars.updateMatrix();
+  gantry.add(dualPillars);
 
-  const leftCap = new THREE.Mesh(sharedCapGeom, capMat);
-  leftCap.position.set(-pillarHalfSpan, 6.22, 0);
-  gantry.add(leftCap);
-
-  const rightCap = new THREE.Mesh(sharedCapGeom, capMat);
-  rightCap.position.set(pillarHalfSpan, 6.22, 0);
-  gantry.add(rightCap);
+  const dualCaps = new THREE.Mesh(sharedDualCapGeom, capMat);
+  dualCaps.castShadow = true;
+  dualCaps.matrixAutoUpdate = false;
+  dualCaps.updateMatrix();
+  gantry.add(dualCaps);
 
   const bannerTex = createArchBannerTexture(spec);
   texturesToDispose.push(bannerTex);
 
-  const sideBannerMat = new THREE.MeshLambertMaterial({ color: pillarColor, fog: true });
   const faceBannerMat = new THREE.MeshLambertMaterial({
     map: bannerTex,
     emissive: new THREE.Color(0x2a2a2a),
     fog: true,
   });
-  materialsToDispose.push(sideBannerMat, faceBannerMat);
+  materialsToDispose.push(faceBannerMat);
 
+  // Reuse pillarMat for banner sides (identical color) to save material switches
   const startBannerMats: THREE.Material[] = [
-    sideBannerMat,
-    sideBannerMat,
-    sideBannerMat,
-    sideBannerMat,
+    pillarMat,
+    pillarMat,
+    pillarMat,
+    pillarMat,
     faceBannerMat,
     faceBannerMat,
   ];
@@ -4042,6 +4059,7 @@ function buildOverheadArchGroup(
   // BoxGeometry material order: +X, -X, +Y, -Y, +Z (facing oncoming riders), -Z (rear)
   const bannerBoard = new THREE.Mesh(sharedBannerGeom, startBannerMats);
   bannerBoard.position.set(0, 5.25, 0);
+  bannerBoard.castShadow = true;
   gantry.add(bannerBoard);
   group.add(gantry);
 
@@ -4075,6 +4093,7 @@ function buildOverheadArchGroup(
   roadBasis.multiply(localLayFlat);
   stripMesh.quaternion.setFromRotationMatrix(roadBasis);
   stripMesh.scale.set(widthScale, 1, 1);
+  stripMesh.receiveShadow = true;
   group.add(stripMesh);
 
   // On closed loops, pre-build Finish-mode banner & checkered strip materials so the single shared
@@ -4640,6 +4659,7 @@ export function buildCourseRoadMeshes(
         dynamicVergeAndWallGeometries.push(vergeGeom);
         const vergeMesh = new THREE.Mesh(vergeGeom, vergeMaterials);
         vergeMesh.name = `road-verge-chunk-${ch.chunkIndex}`;
+        vergeMesh.receiveShadow = true;
         vergeMesh.frustumCulled = true;
         vergeMesh.visible = wasVisible;
         vergeMesh.matrixAutoUpdate = false;
@@ -4662,6 +4682,7 @@ export function buildCourseRoadMeshes(
         dynamicVergeAndWallGeometries.push(wallGeom);
         const wallMesh = new THREE.Mesh(wallGeom, wallMat);
         wallMesh.name = `road-retaining-wall-chunk-${ch.chunkIndex}`;
+        wallMesh.receiveShadow = true;
         wallMesh.frustumCulled = true;
         wallMesh.visible = wasVisible;
         wallMesh.matrixAutoUpdate = false;
@@ -4689,6 +4710,7 @@ export function buildCourseRoadMeshes(
         dynamicVergeAndWallGeometries.push(wallSkirtGeom);
         const wallSkirtMesh = new THREE.Mesh(wallSkirtGeom, vergeMaterials);
         wallSkirtMesh.name = `road-wall-skirt-chunk-${ch.chunkIndex}`;
+        wallSkirtMesh.receiveShadow = true;
         wallSkirtMesh.frustumCulled = true;
         wallSkirtMesh.visible = wasVisible;
         wallSkirtMesh.matrixAutoUpdate = false;
@@ -4711,6 +4733,7 @@ export function buildCourseRoadMeshes(
         dynamicVergeAndWallGeometries.push(guardrailGeom);
         const guardrailMesh = new THREE.Mesh(guardrailGeom, guardrailMat);
         guardrailMesh.name = `road-guardrail-chunk-${ch.chunkIndex}`;
+        guardrailMesh.receiveShadow = true;
         guardrailMesh.frustumCulled = true;
         guardrailMesh.visible = wasVisible;
         guardrailMesh.matrixAutoUpdate = false;
@@ -4835,6 +4858,7 @@ export function buildCourseRoadMeshes(
         dynamicRibbonAndMarkingsGeometries.push(ribbonGeom);
         ribbonMesh = new THREE.Mesh(ribbonGeom, roadSurfaceMaterials);
         ribbonMesh.name = `road-ribbon-chunk-${c}`;
+        ribbonMesh.receiveShadow = true;
         ribbonMesh.frustumCulled = true;
         ribbonMesh.matrixAutoUpdate = false;
         ribbonMesh.updateMatrix();
@@ -4847,6 +4871,7 @@ export function buildCourseRoadMeshes(
         markingsMesh = new THREE.Mesh(markingsGeom, markingsMat);
         markingsMesh.name = `road-markings-chunk-${c}`;
         markingsMesh.renderOrder = 1;
+        markingsMesh.receiveShadow = true;
         markingsMesh.frustumCulled = true;
         markingsMesh.matrixAutoUpdate = false;
         markingsMesh.updateMatrix();
@@ -4858,6 +4883,7 @@ export function buildCourseRoadMeshes(
         dynamicVergeAndWallGeometries.push(vergeGeom);
         vergeMesh = new THREE.Mesh(vergeGeom, vergeMaterials);
         vergeMesh.name = `road-verge-chunk-${c}`;
+        vergeMesh.receiveShadow = true;
         vergeMesh.frustumCulled = true;
         vergeMesh.matrixAutoUpdate = false;
         vergeMesh.updateMatrix();
@@ -4869,6 +4895,7 @@ export function buildCourseRoadMeshes(
         dynamicVergeAndWallGeometries.push(wallGeom);
         wallMesh = new THREE.Mesh(wallGeom, wallMat);
         wallMesh.name = `road-retaining-wall-chunk-${c}`;
+        wallMesh.receiveShadow = true;
         wallMesh.frustumCulled = true;
         wallMesh.matrixAutoUpdate = false;
         wallMesh.updateMatrix();
@@ -4881,6 +4908,7 @@ export function buildCourseRoadMeshes(
         dynamicVergeAndWallGeometries.push(wallSkirtGeom);
         wallSkirtMesh = new THREE.Mesh(wallSkirtGeom, vergeMaterials);
         wallSkirtMesh.name = `road-wall-skirt-chunk-${c}`;
+        wallSkirtMesh.receiveShadow = true;
         wallSkirtMesh.frustumCulled = true;
         wallSkirtMesh.matrixAutoUpdate = false;
         wallSkirtMesh.updateMatrix();
@@ -4892,6 +4920,7 @@ export function buildCourseRoadMeshes(
         dynamicVergeAndWallGeometries.push(guardrailGeom);
         guardrailMesh = new THREE.Mesh(guardrailGeom, guardrailMat);
         guardrailMesh.name = `road-guardrail-chunk-${c}`;
+        guardrailMesh.receiveShadow = true;
         guardrailMesh.frustumCulled = true;
         guardrailMesh.matrixAutoUpdate = false;
         guardrailMesh.updateMatrix();
@@ -4985,11 +5014,23 @@ export function buildCourseRoadMeshes(
   // 3. Overhead Arches (Start/KM 0, KOM, Sprint, 1 KM Flamme Rouge, Finish)
   const archesGroup = new THREE.Group();
   archesGroup.name = 'course-arches';
-  const sharedPillarGeom = new THREE.BoxGeometry(0.42, 7.6, 0.42);
-  const sharedCapGeom = new THREE.BoxGeometry(0.62, 0.34, 0.62);
+  const pillarHalfSpan = ROAD_HALF_WIDTH_METERS + 0.72;
+  const leftPillarG = new THREE.BoxGeometry(0.42, 7.6, 0.42);
+  leftPillarG.translate(-pillarHalfSpan, 2.3, 0);
+  const rightPillarG = new THREE.BoxGeometry(0.42, 7.6, 0.42);
+  rightPillarG.translate(pillarHalfSpan, 2.3, 0);
+  const sharedDualPillarGeom = mergePartGeometries([{ geom: leftPillarG }, { geom: rightPillarG }]);
+
+  const leftCapG = new THREE.BoxGeometry(0.62, 0.34, 0.62);
+  leftCapG.translate(-pillarHalfSpan, 6.22, 0);
+  const rightCapG = new THREE.BoxGeometry(0.62, 0.34, 0.62);
+  rightCapG.translate(pillarHalfSpan, 6.22, 0);
+  const sharedDualCapGeom = mergePartGeometries([{ geom: leftCapG }, { geom: rightCapG }]);
+
   const sharedBannerGeom = new THREE.BoxGeometry(ROAD_WIDTH_METERS + 2.1, 1.45, 0.48);
   const sharedLineGeom = new THREE.PlaneGeometry(ROAD_WIDTH_METERS - 0.15, 1.45);
-  geometries.push(sharedPillarGeom, sharedCapGeom, sharedBannerGeom, sharedLineGeom);
+  const sharedSolidColorMats = new Map<number, THREE.MeshLambertMaterial>();
+  geometries.push(sharedDualPillarGeom, sharedDualCapGeom, sharedBannerGeom, sharedLineGeom);
 
   const archSpecs = collectCourseArchSpecs(course, spline);
   const sharedStartFinishControllers: SharedStartFinishController[] = [];
@@ -5026,10 +5067,11 @@ export function buildCourseRoadMeshes(
       spec,
       spline,
       course,
-      sharedPillarGeom,
-      sharedCapGeom,
+      sharedDualPillarGeom,
+      sharedDualCapGeom,
       sharedBannerGeom,
       sharedLineGeom,
+      sharedSolidColorMats,
       geometries,
       materials,
       textures,
@@ -5066,6 +5108,7 @@ export function buildCourseRoadMeshes(
     textures
   );
   if (chalkMesh) {
+    chalkMesh.receiveShadow = true;
     root.add(chalkMesh);
   }
 
@@ -5087,19 +5130,27 @@ export function buildCourseRoadMeshes(
   const groundMesh = new THREE.Mesh(groundGeom, groundMat);
   groundMesh.name = 'biome-base-ground';
   groundMesh.position.y = -3.0;
+  groundMesh.receiveShadow = true;
   groundMesh.frustumCulled = false;
 
-  // Zero-GC distance-visibility culling for chunked road ribbon, markings, verge apron, walls, guardrails, arches & intersections
+  // Zero-GC distance & behind-camera directional culling for chunked road ribbon, markings, verge apron, walls, guardrails, arches & intersections
   const updateVisibility = (
     cameraPos: THREE.Vector3,
     maxRoadDistM: number,
-    activeRiderDistM = 0
+    activeRiderDistM = 0,
+    camFwdX?: number,
+    camFwdZ?: number
   ) => {
     const camX = cameraPos.x;
     const camY = cameraPos.y;
     const camZ = cameraPos.z;
     const safeMax = Math.max(400, Number.isFinite(maxRoadDistM) ? maxRoadDistM : 3500);
     const safeRiderDistM = Number.isFinite(activeRiderDistM) ? activeRiderDistM : 0;
+    const hasDir =
+      typeof camFwdX === 'number' &&
+      typeof camFwdZ === 'number' &&
+      Number.isFinite(camFwdX) &&
+      Number.isFinite(camFwdZ);
 
     for (let i = 0; i < roadChunks.length; i++) {
       const ch = roadChunks[i];
@@ -5107,7 +5158,9 @@ export function buildCourseRoadMeshes(
       const dy = ch.centerY - camY;
       const dz = ch.centerZ - camZ;
       const limit = safeMax + ch.radius;
-      const visible = dx * dx + dy * dy + dz * dz <= limit * limit;
+      const inRange = dx * dx + dy * dy + dz * dz <= limit * limit;
+      const visible =
+        inRange && (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(ch.radius + 85));
       if (ch.ribbonMesh) ch.ribbonMesh.visible = visible;
       if (ch.markingsMesh) ch.markingsMesh.visible = visible;
       if (ch.vergeMesh) ch.vergeMesh.visible = visible;
@@ -5129,7 +5182,9 @@ export function buildCourseRoadMeshes(
       const dy = entry.centerY - camY;
       const dz = entry.centerZ - camZ;
       const limit = safeMax + entry.radius;
-      entry.obj.visible = dx * dx + dy * dy + dz * dz <= limit * limit;
+      const inRange = dx * dx + dy * dy + dz * dz <= limit * limit;
+      entry.obj.visible =
+        inRange && (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(entry.radius + 45));
     }
 
     // Update closed-loop shared Start/Finish gantry appearance when transitioning to Final Lap
@@ -5155,7 +5210,9 @@ export function buildCourseRoadMeshes(
       const dy = jEntry.centerY - camY;
       const dz = jEntry.centerZ - camZ;
       const limit = safeMax + jEntry.radius;
-      const visible = dx * dx + dy * dy + dz * dz <= limit * limit;
+      const inRange = dx * dx + dy * dy + dz * dz <= limit * limit;
+      const visible =
+        inRange && (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(jEntry.radius + 65));
       jEntry.apronRoot.visible = visible;
       const onPass2 = safeRiderDistM >= jEntry.passSwitchDistM;
       jEntry.pass1Props.visible = visible && !onPass2;
