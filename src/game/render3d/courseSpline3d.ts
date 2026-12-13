@@ -124,6 +124,23 @@ export function createTurnCurvatureSample3D(): TurnCurvatureSample3D {
   };
 }
 
+export interface RacingLineSample3D {
+  /** Signed road centerline curvature at local cornering resolution (rad/m; + = right, - = left). */
+  roadCurvature: number;
+  /** Signed curvature along the precomputed minimum-curvature racing line (rad/m; + = right, - = left). */
+  idealCurvature: number;
+  /** Optimal lateral offset of the racing line from road centerline (meters; + = right, - = left). */
+  idealOffset: number;
+}
+
+export function createRacingLineSample3D(): RacingLineSample3D {
+  return {
+    roadCurvature: 0,
+    idealCurvature: 0,
+    idealOffset: 0,
+  };
+}
+
 export function createRoadFrame3D(): RoadFrame3D {
   return {
     position: { x: 0, y: 0, z: 0 },
@@ -1414,6 +1431,9 @@ export class CourseSpline3D {
 
   private readonly gradeArr: Float32Array;
   private readonly curvatureArr: Float32Array;
+  private readonly roadCurvatureArr: Float32Array;
+  private readonly idealCurvatureArr: Float32Array;
+  private readonly idealOffsetArr: Float32Array;
 
   private readonly overlapTypeArr: Uint8Array;
   private readonly isCanonicalPassArr: Uint8Array;
@@ -1611,6 +1631,9 @@ export class CourseSpline3D {
 
     this.gradeArr = new Float32Array(this.sampleCount);
     this.curvatureArr = new Float32Array(this.sampleCount);
+    this.roadCurvatureArr = new Float32Array(this.sampleCount);
+    this.idealCurvatureArr = new Float32Array(this.sampleCount);
+    this.idealOffsetArr = new Float32Array(this.sampleCount);
 
     this.overlapTypeArr = new Uint8Array(this.sampleCount);
     this.isCanonicalPassArr = new Uint8Array(this.sampleCount);
@@ -1661,6 +1684,12 @@ export class CourseSpline3D {
 
     // 2D. Classify self-overlaps using spatial hash and snap secondary passes onto canonical centerline & altitude
     this.classifyAndSnapOverlaps(coreStart, coreEnd, stepM);
+
+    // 2E. Re-enforce exact circuit seam alignment after overlap snapping so multi-lap & 1-lap
+    //     closed loops never develop a vertical/lateral step or crossing-lift jump at totalDistanceM.
+    if (this.hasWrappedLeadOut && this.circuitLoopLengthM > 0) {
+      this.recloseCircuitSeamAfterSnap(coreStart, coreEnd, stepM);
+    }
 
     // 3. Extend clean tangential lead-in before KM 0 and lead-out past Finish ONLY when non-wrapped
     const tanLookSteps = Math.max(2, Math.round(15 / stepM));
@@ -1734,6 +1763,10 @@ export class CourseSpline3D {
 
     // 5. Enforce exact canonical / anti-canonical tangents & right vectors on fully snapped secondary spans
     this.alignSnappedSecondaryFrames(coreStart, coreEnd);
+
+    // 5A. Precompute minimum-curvature ideal racing line (outside -> inside apex -> outside)
+    //     plus local centerline & racing-line signed curvatures once at route load.
+    this.computeIdealRacingLine(course, stepM, coreStart, coreEnd);
 
     // 5B. Detect realistic 3-leg fork (split/merge) and 4-leg crossing intersections
     this.detectRoadJunctions(coreStart, coreEnd, stepM);
@@ -2736,6 +2769,116 @@ export class CourseSpline3D {
     return none;
   }
 
+  /**
+   * Re-enforces exact positional, vertical, and crossing-lift alignment at the finish wrap seam
+   * (`totalDistanceM` -> `circuitRejoinDistM`) after `classifyAndSnapOverlaps` has modified
+   * secondary multi-lap samples.
+   */
+  private recloseCircuitSeamAfterSnap(coreStart: number, coreEnd: number, stepM: number): void {
+    const sampleArr = (arr: Float64Array, fIdx: number): number => {
+      const clamped = Math.max(coreStart, Math.min(coreEnd, fIdx));
+      const a = Math.floor(clamped);
+      const b = Math.min(coreEnd, a + 1);
+      const t = clamped - a;
+      return arr[a] * (1 - t) + arr[b] * t;
+    };
+
+    const endFIdx = Math.min(coreEnd, Math.max(coreStart, coreStart + this.totalDistanceM / stepM));
+    const rejoinFIdx = Math.min(
+      coreEnd,
+      Math.max(coreStart, coreStart + Math.max(0, this.circuitRejoinDistM) / stepM)
+    );
+    const targetX = sampleArr(this.posX, rejoinFIdx);
+    const targetY = sampleArr(this.posY, rejoinFIdx);
+    const targetZ = sampleArr(this.posZ, rejoinFIdx);
+
+    const i0 = Math.min(coreEnd, Math.max(coreStart, Math.floor(endFIdx)));
+    const i1 = Math.min(coreEnd, i0 + 1);
+    const frac = endFIdx - i0;
+
+    if (frac <= 1e-4) {
+      const needDx = targetX - this.posX[i0];
+      const needDy = targetY - this.posY[i0];
+      const needDz = targetZ - this.posZ[i0];
+      const gapM = Math.hypot(needDx, needDy, needDz);
+      if (gapM > 1e-4) {
+        const rampSteps = Math.min(
+          Math.max(4, Math.floor((i0 - coreStart) * 0.25)),
+          Math.max(8, Math.round(Math.min(80, Math.max(28, gapM * 4.0)) / stepM))
+        );
+        for (let k = 0; k <= rampSteps; k++) {
+          const idx = i0 - k;
+          if (idx <= coreStart) break;
+          const u = (rampSteps - k) / rampSteps;
+          const w = 0.5 * (1 - Math.cos(Math.PI * u));
+          this.posX[idx] += needDx * w;
+          this.posY[idx] += needDy * w;
+          this.posZ[idx] += needDz * w;
+        }
+      }
+      if (i1 > i0) {
+        const contFIdx = Math.min(coreEnd, rejoinFIdx + 1);
+        this.posX[i1] = sampleArr(this.posX, contFIdx);
+        this.posY[i1] = sampleArr(this.posY, contFIdx);
+        this.posZ[i1] = sampleArr(this.posZ, contFIdx);
+      }
+    } else if (i1 > i0) {
+      // Place overhanging sample i1 smoothly along the post-rejoin continuation and feather i0
+      // toward the exact natural point `frac * stepM` behind the rejoin seam.
+      const contFIdx = Math.min(coreEnd, rejoinFIdx + (1 - frac));
+      const contX = sampleArr(this.posX, contFIdx);
+      const contY = sampleArr(this.posY, contFIdx);
+      const contZ = sampleArr(this.posZ, contFIdx);
+      this.posX[i1] = contX;
+      this.posY[i1] = contY;
+      this.posZ[i1] = contZ;
+
+      const aheadFIdx = Math.min(coreEnd, rejoinFIdx + 1);
+      const stepDx = sampleArr(this.posX, aheadFIdx) - targetX;
+      const stepDy = sampleArr(this.posY, aheadFIdx) - targetY;
+      const stepDz = sampleArr(this.posZ, aheadFIdx) - targetZ;
+      const desiredI0X = targetX - stepDx * frac;
+      const desiredI0Y = targetY - stepDy * frac;
+      const desiredI0Z = targetZ - stepDz * frac;
+
+      const needDx = desiredI0X - this.posX[i0];
+      const needDy = desiredI0Y - this.posY[i0];
+      const needDz = desiredI0Z - this.posZ[i0];
+      const gapM = Math.hypot(needDx, needDy, needDz);
+      if (gapM > 1e-4) {
+        const rampSteps = Math.min(
+          Math.max(4, Math.floor((i0 - coreStart) * 0.25)),
+          Math.max(8, Math.round(Math.min(80, Math.max(28, gapM * 4.0)) / stepM))
+        );
+        for (let k = 0; k <= rampSteps; k++) {
+          const idx = i0 - k;
+          if (idx <= coreStart) break;
+          const u = (rampSteps - k) / rampSteps;
+          const w = 0.5 * (1 - Math.cos(Math.PI * u));
+          this.posX[idx] += needDx * w;
+          this.posY[idx] += needDy * w;
+          this.posZ[idx] += needDz * w;
+        }
+      }
+    }
+
+    // Match crossingSecondaryLiftArr across the finish wrap seam to prevent any 2.5cm step jump
+    const rejoinIdx = Math.min(coreEnd, Math.max(coreStart, Math.round(rejoinFIdx)));
+    const rejoinLift = this.crossingSecondaryLiftArr[rejoinIdx];
+    const liftRamp = Math.max(2, Math.round(12 / stepM));
+    for (let k = 0; k <= liftRamp; k++) {
+      const idx = i0 - k;
+      if (idx <= coreStart) break;
+      const u = (liftRamp - k) / liftRamp;
+      const w = 0.5 * (1 - Math.cos(Math.PI * u));
+      this.crossingSecondaryLiftArr[idx] =
+        this.crossingSecondaryLiftArr[idx] * (1 - w) + rejoinLift * w;
+    }
+    if (i1 > i0) {
+      this.crossingSecondaryLiftArr[i1] = rejoinLift;
+    }
+  }
+
   private computeFramesAndCurvature(stepM: number, coreStart: number, coreEnd: number): void {
     const isClosedLoop = this.circuitMode === 'closed-loop' && this.circuitLoopLengthM > 0;
     const isApproachCircuit = this.circuitMode === 'approach-circuit' && this.circuitLoopLengthM > 0;
@@ -2957,6 +3100,299 @@ export class CourseSpline3D {
       this.gradeArr[i] = this.gradeArr[i] * (1 - w) + canGrade * w;
       this.curvatureArr[i] = this.curvatureArr[i] * (1 - w) + canCurv * w;
     }
+  }
+
+  /**
+   * Precomputes the optimal minimum-curvature racing line (`idealOffsetArr`, `idealCurvatureArr`)
+   * and local centerline cornering curvature (`roadCurvatureArr`) once at route load.
+   *
+   * Uses a damped multi-scale biharmonic + elastic-band 2D world smoother clamped laterally to
+   * usable road width (`[-halfWidth + 0.60m, +halfWidth - 0.60m]`, respecting cobbles/sterrato
+   * width and two-way split lanes) so single corners, hairpins, and linked S-bends form smooth
+   * outside -> inside apex -> outside minimum-curvature trajectories.
+   */
+  private computeIdealRacingLine(
+    course: CourseRoute,
+    stepM: number,
+    coreStart: number,
+    coreEnd: number
+  ): void {
+    const n = this.sampleCount;
+    if (n < 3) return;
+
+    const isClosedLoop = this.circuitMode === 'closed-loop' && this.circuitLoopLengthM > 0;
+    const isApproachCircuit =
+      this.circuitMode === 'approach-circuit' && this.circuitLoopLengthM > 0;
+    const lastIdx = n - 1;
+    const loopStepsF = this.circuitLoopLengthM / stepM;
+    const rejoinFIdx = coreStart + this.circuitRejoinDistM / stepM;
+    const endFIdx = coreStart + this.totalDistanceM / stepM;
+    const endCoreIdx = Math.min(coreEnd, coreStart + Math.round(this.totalDistanceM / stepM));
+    const rejoinIdx = Math.max(
+      coreStart,
+      Math.min(coreEnd, coreStart + Math.round(this.circuitRejoinDistM / stepM))
+    );
+
+    const wrapSampleIdx = (rawIdx: number): number => {
+      if (isClosedLoop && loopStepsF > 1) {
+        if (rawIdx < coreStart) {
+          const off = (((rawIdx - coreStart) % loopStepsF) + loopStepsF) % loopStepsF;
+          return Math.min(lastIdx, Math.max(0, Math.round(coreStart + off)));
+        }
+        if (rawIdx > endCoreIdx) {
+          const off = (rawIdx - endCoreIdx) % loopStepsF;
+          return Math.min(lastIdx, Math.max(0, Math.round(coreStart + off)));
+        }
+      } else if (isApproachCircuit && loopStepsF > 1 && rawIdx > endCoreIdx) {
+        const off = (rawIdx - endCoreIdx) % loopStepsF;
+        return Math.min(lastIdx, Math.max(0, Math.round(rejoinIdx + off)));
+      }
+      return rawIdx < 0 ? 0 : rawIdx > lastIdx ? lastIdx : rawIdx;
+    };
+
+    const samplePathAtFIdx = (arr: Float64Array, fIdx: number): number => {
+      let mapped = fIdx;
+      if (isClosedLoop && loopStepsF > 1) {
+        if (mapped < coreStart) {
+          const off = (((mapped - coreStart) % loopStepsF) + loopStepsF) % loopStepsF;
+          mapped = coreStart + off;
+        } else if (mapped > endFIdx) {
+          const off = (mapped - endFIdx) % loopStepsF;
+          mapped = coreStart + off;
+        }
+      } else if (isApproachCircuit && loopStepsF > 1 && mapped > endFIdx) {
+        const off = (mapped - endFIdx) % loopStepsF;
+        mapped = rejoinFIdx + off;
+      }
+      const clamped = mapped < 0 ? 0 : mapped > lastIdx ? lastIdx : mapped;
+      const a = Math.floor(clamped);
+      const b = a < lastIdx ? a + 1 : lastIdx;
+      const frac = clamped - a;
+      return arr[a] * (1 - frac) + arr[b] * frac;
+    };
+
+    // Helper: compute local signed curvature along any 2D path (xArr, zArr) across ±5.0m chord
+    const computeSignedPathCurvature = (
+      xArr: Float64Array,
+      zArr: Float64Array,
+      outArr: Float32Array
+    ): void => {
+      const chordHalfM = 5.0;
+      const chordHalfIdx = Math.max(1.0, chordHalfM / stepM);
+      for (let i = 0; i < n; i++) {
+        const backF = isClosedLoop ? i - chordHalfIdx : Math.max(0, i - chordHalfIdx);
+        const aheadF =
+          isClosedLoop || isApproachCircuit
+            ? i + chordHalfIdx
+            : Math.min(lastIdx, i + chordHalfIdx);
+        const bx = samplePathAtFIdx(xArr, backF);
+        const bz = samplePathAtFIdx(zArr, backF);
+        const cx = xArr[i];
+        const cz = zArr[i];
+        const ax = samplePathAtFIdx(xArr, aheadF);
+        const az = samplePathAtFIdx(zArr, aheadF);
+
+        const inDx = cx - bx;
+        const inDz = cz - bz;
+        const outDx = ax - cx;
+        const outDz = az - cz;
+        const lenBack = Math.hypot(inDx, inDz);
+        const lenAhead = Math.hypot(outDx, outDz);
+
+        if (lenBack > 1e-4 && lenAhead > 1e-4) {
+          const inTx = inDx / lenBack;
+          const inTz = inDz / lenBack;
+          const outTx = outDx / lenAhead;
+          const outTz = outDz / lenAhead;
+          const cross = inTx * outTz - inTz * outTx;
+          const dot = inTx * outTx + inTz * outTz;
+          const deltaAngle = Math.atan2(cross, dot);
+          const avgSpan = 0.5 * (lenBack + lenAhead);
+          outArr[i] = deltaAngle / avgSpan;
+        } else {
+          outArr[i] = 0;
+        }
+      }
+      smoothGaussian5TapInPlace(outArr, 1);
+      if (isClosedLoop || isApproachCircuit) {
+        const targetIdx = isClosedLoop ? coreStart : rejoinIdx;
+        const copyEnd = Math.min(coreEnd, endCoreIdx + 1);
+        for (let i = endCoreIdx; i <= copyEnd; i++) {
+          const src = Math.min(coreEnd, targetIdx + (i - endCoreIdx));
+          outArr[i] = outArr[src];
+        }
+      }
+    };
+
+    // 1. Precompute local signed centerline curvature (preserves tight hairpin radii accurately)
+    computeSignedPathCurvature(this.posX, this.posZ, this.roadCurvatureArr);
+
+    // 2. Compute usable lateral corridor bounds [-halfWidth + 0.60m, +halfWidth - 0.60m] per station
+    const EDGE_MARGIN_M = 0.60;
+    const minOff = new Float32Array(n);
+    const maxOff = new Float32Array(n);
+    const rawUsableHalfW = new Float32Array(n);
+    const sectors = course.sectors;
+    const sectorCount = sectors ? sectors.length : 0;
+    let sectorCursor = 0;
+
+    for (let i = 0; i < n; i++) {
+      const distKm = Math.max(0, Math.min(this.totalDistanceM, this.minDistM + i * stepM)) * 0.001;
+      let roadHalfW = 3.75; // Standard tarmac half-width
+      if (sectorCount > 0) {
+        while (sectorCursor < sectorCount - 1 && distKm > sectors[sectorCursor].endKm) {
+          sectorCursor++;
+        }
+        while (sectorCursor > 0 && distKm < sectors[sectorCursor].startKm) {
+          sectorCursor--;
+        }
+        const rt = sectors[sectorCursor]?.roadType;
+        if (rt === 'cobbles') roadHalfW = 2.20;
+        else if (rt === 'sterrato') roadHalfW = 3.55;
+      }
+      rawUsableHalfW[i] = Math.max(1.25, roadHalfW - EDGE_MARGIN_M);
+    }
+    smoothGaussian5TapInPlace(rawUsableHalfW, 3);
+
+    for (let i = 0; i < n; i++) {
+      const usableW = rawUsableHalfW[i];
+      const twoWay = this.twoWayBlendArr[i];
+      const widthScale = usableW / 3.15;
+      const minL = (-3.15 + (0.48 - -3.15) * twoWay) * widthScale;
+      const maxL = usableW;
+      minOff[i] = Math.min(minL, maxL - 0.1);
+      maxOff[i] = maxL;
+    }
+
+    // Detect pure straightaway stations (>55m from any bend) so straight sections stay cleanly centered
+    const bendProximity = new Float32Array(n);
+    const straightWinSteps = Math.max(2, Math.round(55 / stepM));
+    for (let i = 0; i < n; i++) {
+      const c = Math.abs(this.roadCurvatureArr[i]);
+      if (c > 0.0018) {
+        const startJ = Math.max(0, i - straightWinSteps);
+        const endJ = Math.min(lastIdx, i + straightWinSteps);
+        for (let j = startJ; j <= endJ; j++) {
+          if (c > bendProximity[j]) bendProximity[j] = c;
+        }
+      }
+    }
+
+    // 3. Multi-scale curvilinear projected FISTA minimum-curvature racing-line solver (O(N) at route load)
+    // Minimizes E(o) = 0.5 * ∑ κ_i(o)² with exact offset-curve arc-length scaling:
+    //   d_i = max(0.45, 1 - κ_r,i * o_i)
+    //   κ_i = (κ_r,i * d_i + o''_i) / d_i²
+    // Adaptive-restart Nesterov momentum converges cleanly on 90° bends, linked S-bends, and
+    // 180° Alpine hairpins into true outside -> single-point apex kiss -> outside trajectories.
+    const off = new Float64Array(n);
+    const prevOff = new Float64Array(n);
+    const yOff = new Float64Array(n);
+    const curKappa = new Float64Array(n);
+    const lineX = new Float64Array(n);
+    const lineZ = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const initO = Math.max(minOff[i], Math.min(maxOff[i], 0));
+      off[i] = initO;
+      prevOff[i] = initO;
+      yOff[i] = initO;
+    }
+
+    const strideCoarse = Math.max(3, Math.round(18 / stepM));
+    const strideMed = Math.max(2, Math.round(9 / stepM));
+    const stages: Array<{ h: number; passes: number }> = [
+      { h: strideCoarse, passes: 30 },
+      { h: strideMed, passes: 35 },
+      { h: 1, passes: 50 },
+    ];
+
+    for (let stg = 0; stg < stages.length; stg++) {
+      const { h, passes } = stages[stg];
+      const L = h * stepM;
+      const L2 = L * L;
+      const invL2 = 1.0 / L2;
+      const alpha = (L2 * L2) / 22.0;
+      let tNest = 1.0;
+      for (let i = 0; i < n; i++) {
+        prevOff[i] = off[i];
+        yOff[i] = off[i];
+      }
+
+      for (let pass = 0; pass < passes; pass++) {
+        for (let i = 0; i < n; i++) {
+          const iM1 = wrapSampleIdx(i - h);
+          const iP1 = wrapSampleIdx(i + h);
+          const kr = this.roadCurvatureArr[i];
+          const o = yOff[i];
+          const d = Math.max(0.45, 1.0 - kr * o);
+          const oDD = (yOff[iM1] - 2.0 * o + yOff[iP1]) * invL2;
+          curKappa[i] = (kr * d + oDD) / (d * d);
+        }
+
+        let restartDot = 0;
+        for (let i = 0; i < n; i++) {
+          const iM1 = wrapSampleIdx(i - h);
+          const iP1 = wrapSampleIdx(i + h);
+          const d = Math.max(0.45, 1.0 - this.roadCurvatureArr[i] * yOff[i]);
+          const dM = Math.max(0.45, 1.0 - this.roadCurvatureArr[iM1] * yOff[iM1]);
+          const dP = Math.max(0.45, 1.0 - this.roadCurvatureArr[iP1] * yOff[iP1]);
+          const grad =
+            (curKappa[iM1] / (dM * dM) -
+              (2.0 * curKappa[i]) / (d * d) +
+              curKappa[iP1] / (dP * dP)) *
+            invL2;
+          let candidateOff = yOff[i] - alpha * grad;
+
+          // Gentle centering decay only on pure straightaways far from any bend
+          if (bendProximity[i] < 0.0018) {
+            const centerO = 0.5 * (minOff[i] + maxOff[i]);
+            candidateOff = candidateOff + (centerO - candidateOff) * 0.08;
+          }
+
+          if (candidateOff < minOff[i]) candidateOff = minOff[i];
+          else if (candidateOff > maxOff[i]) candidateOff = maxOff[i];
+
+          restartDot += (yOff[i] - candidateOff) * (candidateOff - off[i]);
+          prevOff[i] = off[i];
+          off[i] = candidateOff;
+        }
+
+        if (restartDot > 0) {
+          tNest = 1.0;
+          for (let i = 0; i < n; i++) yOff[i] = off[i];
+        } else {
+          const tNext = 0.5 * (1.0 + Math.sqrt(1.0 + 4.0 * tNest * tNest));
+          const beta = Math.min(0.90, (tNest - 1.0) / tNext);
+          tNest = tNext;
+          for (let i = 0; i < n; i++) {
+            const extrap = off[i] + beta * (off[i] - prevOff[i]);
+            yOff[i] = extrap < minOff[i] ? minOff[i] : extrap > maxOff[i] ? maxOff[i] : extrap;
+          }
+        }
+      }
+    }
+
+    // Store clamped ideal lateral offset directly (C² smooth from fine stage without blunting apex)
+    for (let i = 0; i < n; i++) {
+      const clamped = Math.max(minOff[i], Math.min(maxOff[i], off[i]));
+      this.idealOffsetArr[i] = clamped;
+      lineX[i] = this.posX[i] + clamped * this.rightX[i];
+      lineZ[i] = this.posZ[i] + clamped * this.rightZ[i];
+    }
+
+    // Match closed-loop / approach-circuit seam cleanly on idealOffsetArr
+    if (isClosedLoop || isApproachCircuit) {
+      const targetIdx = isClosedLoop ? coreStart : rejoinIdx;
+      const copyEnd = Math.min(coreEnd, endCoreIdx + 1);
+      for (let i = endCoreIdx; i <= copyEnd; i++) {
+        const src = Math.min(coreEnd, targetIdx + (i - endCoreIdx));
+        this.idealOffsetArr[i] = this.idealOffsetArr[src];
+        lineX[i] = this.posX[i] + this.idealOffsetArr[i] * this.rightX[i];
+        lineZ[i] = this.posZ[i] + this.idealOffsetArr[i] * this.rightZ[i];
+      }
+    }
+
+    // 4. Compute signed curvature along the final smoothed 2D racing line
+    computeSignedPathCurvature(lineX, lineZ, this.idealCurvatureArr);
   }
 
   /**
@@ -3826,14 +4262,87 @@ export class CourseSpline3D {
     const isClosedLoop = this.circuitMode === 'closed-loop' && this.circuitLoopSteps >= 4;
     const isApproachCircuit = this.circuitMode === 'approach-circuit' && this.circuitLoopSteps >= 4;
 
+    // Exact C0+C1 wrap evaluation on the final fractional interval [endI0*stepM, totalDistanceM]
+    // for closed-loop and approach-circuit routes when totalDistanceM is not a multiple of stepM.
+    if (this.hasWrappedLeadOut && this.circuitLoopLengthM > 0) {
+      const endFIdx = Math.min(
+        this.coreEndIdx,
+        Math.max(this.coreStartIdx, this.coreStartIdx + this.totalDistanceM / this.stepM)
+      );
+      const endI0 = Math.floor(endFIdx);
+      const endFrac = endFIdx - endI0;
+      if (endFrac > 1e-4 && i0 === endI0 && t <= endFrac + 1e-6) {
+        const u = Math.max(0, Math.min(1, t / endFrac));
+        const spanM = endFrac * this.stepM;
+
+        const rejoinFIdx = Math.min(
+          this.coreEndIdx,
+          Math.max(this.coreStartIdx, this.coreStartIdx + Math.max(0, this.circuitRejoinDistM) / this.stepM)
+        );
+        const r0 = Math.floor(rejoinFIdx);
+        const r1 = Math.min(this.coreEndIdx, r0 + 1);
+        const rFrac = rejoinFIdx - r0;
+        const p2x = this.posX[r0] * (1 - rFrac) + this.posX[r1] * rFrac;
+        const p2y = this.posY[r0] * (1 - rFrac) + this.posY[r1] * rFrac;
+        const p2z = this.posZ[r0] * (1 - rFrac) + this.posZ[r1] * rFrac;
+
+        const nextFIdx = Math.min(this.coreEndIdx, rejoinFIdx + 1);
+        const n0 = Math.floor(nextFIdx);
+        const n1 = Math.min(this.coreEndIdx, n0 + 1);
+        const nFrac = nextFIdx - n0;
+        const p3x = this.posX[n0] * (1 - nFrac) + this.posX[n1] * nFrac;
+        const p3y = this.posY[n0] * (1 - nFrac) + this.posY[n1] * nFrac;
+        const p3z = this.posZ[n0] * (1 - nFrac) + this.posZ[n1] * nFrac;
+
+        const p1x = this.posX[i0];
+        const p1y = this.posY[i0];
+        const p1z = this.posZ[i0];
+        const iPrevEnd = i0 > this.coreStartIdx ? i0 - 1 : i0;
+        const p0x = iPrevEnd === i0 ? 2 * p1x - p2x : this.posX[iPrevEnd];
+        const p0y = iPrevEnd === i0 ? 2 * p1y - p2y : this.posY[iPrevEnd];
+        const p0z = iPrevEnd === i0 ? 2 * p1z - p2z : this.posZ[iPrevEnd];
+
+        // Chord-length-normalized C1 cubic Hermite for elevation Y so y(1) === rejoinY identically
+        const dy1 = (p2y - p0y) / (this.stepM + spanM);
+        const dy2 = (p3y - p1y) / (this.stepM + spanM);
+        const m1 = dy1 * spanM;
+        const m2 = dy2 * spanM;
+        const u2 = u * u;
+        const u3 = u2 * u;
+        out.y =
+          (2 * u3 - 3 * u2 + 1) * p1y +
+          (u3 - 2 * u2 + u) * m1 +
+          (-2 * u3 + 3 * u2) * p2y +
+          (u3 - u2) * m2;
+        const dyDu =
+          (6 * u2 - 6 * u) * p1y +
+          (3 * u2 - 4 * u + 1) * m1 +
+          (-6 * u2 + 6 * u) * p2y +
+          (3 * u2 - 2 * u) * m2;
+        out.dy = spanM > 1e-4 ? dyDu / spanM : dy2;
+
+        return evalCentripetalCatmullRomXZ(p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z, u, out);
+      }
+    }
+
     let iPrev = i0 > 0 ? i0 - 1 : 0;
     let iNext = i1 < maxIdx ? i1 + 1 : maxIdx;
     if (isClosedLoop) {
       if (i0 === this.coreStartIdx) {
-        iPrev = Math.max(
-          this.coreStartIdx,
-          Math.min(this.coreEndIdx, this.coreStartIdx + this.circuitLoopSteps - 1)
+        const endFIdx = Math.min(
+          this.coreEndIdx,
+          Math.max(this.coreStartIdx, this.coreStartIdx + this.totalDistanceM / this.stepM)
         );
+        const endI0 = Math.floor(endFIdx);
+        const endFrac = endFIdx - endI0;
+        const seamPrev = endFrac > 0.25 ? endI0 : Math.max(this.coreStartIdx, endI0 - 1);
+        iPrev =
+          seamPrev > this.coreStartIdx
+            ? seamPrev
+            : Math.max(
+                this.coreStartIdx,
+                Math.min(this.coreEndIdx, this.coreStartIdx + this.circuitLoopSteps - 1)
+              );
       }
       if (i1 >= this.endCoreSampleIdx) {
         iNext = Math.min(this.coreEndIdx, this.coreStartIdx + 1 + (i1 - this.endCoreSampleIdx));
@@ -4457,6 +4966,62 @@ export class CourseSpline3D {
     const i1 = Math.min(maxIdx, i0 + 1);
     const t = fIdx - i0;
     return this.curvatureArr[i0] * (1 - t) + this.curvatureArr[i1] * t;
+  }
+
+  /**
+   * Fast O(1) precomputed local signed centerline curvature κ_road(s) (rad/m; + = right, - = left).
+   */
+  public sampleRoadCurvature(distM: number): number {
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
+    const maxIdx = this.sampleCount - 1;
+    const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const t = fIdx - i0;
+    return this.roadCurvatureArr[i0] * (1 - t) + this.roadCurvatureArr[i1] * t;
+  }
+
+  /**
+   * Fast O(1) precomputed signed curvature along the optimal minimum-curvature racing line κ_ideal(s).
+   */
+  public sampleIdealCurvature(distM: number): number {
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
+    const maxIdx = this.sampleCount - 1;
+    const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const t = fIdx - i0;
+    return this.idealCurvatureArr[i0] * (1 - t) + this.idealCurvatureArr[i1] * t;
+  }
+
+  /**
+   * Fast O(1) precomputed ideal lateral racing-line offset from road centerline (meters; + = right, - = left).
+   */
+  public sampleIdealLateralOffset(distM: number): number {
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
+    const maxIdx = this.sampleCount - 1;
+    const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const t = fIdx - i0;
+    return this.idealOffsetArr[i0] * (1 - t) + this.idealOffsetArr[i1] * t;
+  }
+
+  /**
+   * Allocation-free single-lookup query of all three precomputed racing-line station values.
+   */
+  public sampleRacingLineData(distM: number, out: RacingLineSample3D): RacingLineSample3D {
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / this.stepM;
+    const maxIdx = this.sampleCount - 1;
+    const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const t = fIdx - i0;
+    const invT = 1 - t;
+    out.roadCurvature = this.roadCurvatureArr[i0] * invT + this.roadCurvatureArr[i1] * t;
+    out.idealCurvature = this.idealCurvatureArr[i0] * invT + this.idealCurvatureArr[i1] * t;
+    out.idealOffset = this.idealOffsetArr[i0] * invT + this.idealOffsetArr[i1] * t;
+    return out;
   }
 
   /**

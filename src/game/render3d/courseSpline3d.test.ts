@@ -758,3 +758,234 @@ test('CourseSpline3D maintains C1 vertical/heading continuity across knots and c
   );
 });
 
+test('Multi-lap closed loop with fractional finish sample wraps across totalDistanceM with zero bunny-hop or seam step', () => {
+  const lapLenM = 2001.35; // Intentionally non-multiple of stepM=4.0m
+  const laps = 2;
+  const totalDistM = lapLenM * laps; // 4002.7m -> fractional end sample
+  const radiusM = lapLenM / (2 * Math.PI);
+  const centerLat = 34.8697;
+  const centerLon = -111.761;
+  const mPerDegLat = 111132.954;
+  const mPerDegLon = 111319.488 * Math.cos((centerLat * Math.PI) / 180);
+
+  const trackPoints: GpxTrackPoint[] = [];
+  const totalPts = 360;
+  for (let i = 0; i <= totalPts; i++) {
+    const frac = i / totalPts;
+    const distM = frac * totalDistM;
+    const theta = (distM / lapLenM) * Math.PI * 2;
+    const x = radiusM * Math.cos(theta);
+    const z = radiusM * Math.sin(theta);
+    const ele = 1200 + Math.sin(theta) * 18 + Math.cos(2 * theta) * 6;
+    trackPoints.push({
+      lat: centerLat + z / mPerDegLat,
+      lon: centerLon + x / mPerDegLon,
+      ele,
+      cumulativeDistanceMeters: distM,
+    });
+  }
+
+  const course: CourseRoute = {
+    id: 'multi-lap-fractional-loop-test',
+    name: 'Multi-Lap Fractional Loop',
+    description: '2-lap closed loop testing exact C0/C1 continuity at finish wrap',
+    totalDistanceKm: totalDistM / 1000,
+    totalAscentMeters: 60,
+    maxGradient: 0.06,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Circuit',
+        startKm: 0,
+        endKm: totalDistM / 1000,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0.06,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: trackPoints,
+  };
+
+  const spline = new CourseSpline3D(course, { stepMeters: 4.0, leadInMeters: 0, leadOutMeters: 0 });
+  assert.equal(spline.circuitMode, 'closed-loop');
+
+  const fBefore = createRoadFrame3D();
+  const fAfter = createRoadFrame3D();
+  spline.sampleRoadFrame(totalDistM - 0.002, 0, fBefore);
+  spline.sampleRoadFrame(totalDistM + 0.002, 0, fAfter);
+
+  const seamDistM = Math.hypot(
+    fAfter.position.x - fBefore.position.x,
+    fAfter.position.y - fBefore.position.y,
+    fAfter.position.z - fBefore.position.z
+  );
+  assert.ok(
+    seamDistM < 0.02,
+    `Position across totalDistanceM wrap must be continuous (got ${seamDistM.toFixed(4)}m jump)`
+  );
+  assert.ok(
+    Math.abs(fAfter.position.y - fBefore.position.y) < 0.005,
+    `Elevation across totalDistanceM wrap must be continuous (got dY=${Math.abs(fAfter.position.y - fBefore.position.y).toFixed(4)}m)`
+  );
+
+  // Sweep a 1.1m wheelbase across the finish seam and assert zero bunny-hop crestLift spike
+  const fMid = createRoadFrame3D();
+  const fFront = createRoadFrame3D();
+  const fRear = createRoadFrame3D();
+  let maxCrestLift = 0;
+  let maxStepDY = 0;
+  let prevY = NaN;
+  for (let d = totalDistM - 6.0; d <= totalDistM + 6.0; d += 0.1) {
+    spline.sampleRoadFrame(d, 0, fMid);
+    spline.sampleRoadFrame(d + 0.55, 0, fFront);
+    spline.sampleRoadFrame(d - 0.55, 0, fRear);
+    const midY = 0.5 * (fFront.position.y + fRear.position.y);
+    const crestLift = Math.max(0, fMid.position.y - midY);
+    if (crestLift > maxCrestLift) maxCrestLift = crestLift;
+    if (Number.isFinite(prevY)) {
+      const stepDY = Math.abs(fMid.position.y - prevY);
+      if (stepDY > maxStepDY) maxStepDY = stepDY;
+    }
+    prevY = fMid.position.y;
+  }
+
+  assert.ok(
+    maxCrestLift < 0.015,
+    `Wheelbase crestLift across closed-loop finish seam must stay negligible (got ${maxCrestLift.toFixed(4)}m)`
+  );
+  assert.ok(
+    maxStepDY < 0.025,
+    `Per-0.1m elevation step across closed-loop finish seam must stay smooth (got ${maxStepDY.toFixed(4)}m)`
+  );
+});
+
+test('Urban corner retaining walls emit sealed toe-skirts, end-curtains, zero transition verge gaps, and grounded sidewalk outer lips', () => {
+  const pts: Array<{ eastM: number; northM: number; eleM: number }> = [];
+  for (let n = 0; n <= 400; n += 25) {
+    pts.push({ eastM: 0, northM: n, eleM: 120 + n * 0.04 });
+  }
+  const rTurn = 16;
+  const turnSteps = 24;
+  for (let i = 1; i <= turnSteps; i++) {
+    const theta = (i / turnSteps) * (Math.PI * 0.5);
+    pts.push({
+      eastM: -rTurn * (1 - Math.cos(theta)),
+      northM: 400 + rTurn * Math.sin(theta),
+      eleM: 136 + (i / turnSteps) * 3.0,
+    });
+  }
+  for (let e = 25; e <= 400; e += 25) {
+    pts.push({ eastM: -rTurn - e, northM: 400 + rTurn, eleM: 139 + e * 0.02 });
+  }
+
+  const course = buildLocalMetersGpxCourse('urban-corner-wall-seam', pts);
+  course.theme = 'city';
+  const spline = new CourseSpline3D(course);
+  const stations = spline.buildAdaptiveStations({ qualityTier: 'full' });
+
+  // Steep drop on the inside of the left corner (~370..450m) triggering a corner retaining wall
+  // surrounded by raised urban concrete sidewalks before and after the corner.
+  const carvedSampler = (x: number, z: number): number => {
+    const hit = spline.queryNearestRoad(x, z);
+    if (!hit) return 0;
+    if (hit.distAlongCourseM >= 380 && hit.distAlongCourseM <= 445 && hit.distToCenterM > 4.2) {
+      return hit.roadY - 7.5;
+    }
+    return hit.roadY - 1.6;
+  };
+  const uncarvedSampler = (x: number, z: number): number => {
+    const hit = spline.queryNearestRoad(x, z);
+    if (!hit) return 0;
+    if (hit.distAlongCourseM >= 380 && hit.distAlongCourseM <= 445 && hit.distToCenterM > 4.2) {
+      return hit.roadY - 7.5;
+    }
+    return hit.roadY;
+  };
+
+  const built = buildCourseRoadMeshes(spline, course, 'city', carvedSampler, uncarvedSampler, {
+    qualityTier: 'full',
+    urbanIntensitySampler: () => 0.92,
+    metroIntensitySampler: () => 0.90,
+  });
+
+  try {
+    const wallMeshes = collectGroupMeshes(built.root.getObjectByName('road-retaining-walls'));
+    const skirtMeshes = collectGroupMeshes(built.root.getObjectByName('road-wall-skirts'));
+    const vergeMeshes = collectGroupMeshes(built.root.getObjectByName('road-verge-apron'));
+
+    assert.ok(wallMeshes.length >= 1, 'expected retaining wall around steep urban corner');
+    assert.ok(skirtMeshes.length >= 1, 'expected dedicated road-wall-skirts mesh for toe-skirt & transition curtains');
+    assert.ok(vergeMeshes.length >= 1, 'expected urban sidewalk verge mesh');
+
+    let skirtTriCount = 0;
+    for (const sm of skirtMeshes) {
+      const pos = sm.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const norm = sm.geometry.getAttribute('normal') as THREE.BufferAttribute;
+      const idx = sm.geometry.getIndex()!;
+      assert.ok(idx.count > 0 && pos.count > 0 && norm.count === pos.count);
+      skirtTriCount += idx.count / 3;
+      for (let i = 0; i < pos.count; i++) {
+        assert.ok(
+          Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)),
+          'wall skirt vertex positions must be finite'
+        );
+        assert.ok(
+          Number.isFinite(norm.getX(i)) && Number.isFinite(norm.getY(i)) && Number.isFinite(norm.getZ(i)),
+          'wall skirt vertex normals must be finite'
+        );
+      }
+    }
+    assert.ok(skirtTriCount >= 16, `expected sealed toe-skirt & transition curtain triangles, got ${skirtTriCount}`);
+
+    // Verify urban sidewalk outer vertices (k=0 and k=9) plunge strictly below carved terrain Y
+    // on non-wall sidewalk rows (no floating sidewalk lips above the -1.6m carved shelf).
+    const vergeMesh = vergeMeshes[0];
+    const vPos = vergeMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const vIdx = vergeMesh.geometry.getIndex()!;
+    const emittedRowsLeftOuter = new Set<number>();
+    const emittedRowsLeftMid = new Set<number>();
+    for (let t = 0; t < vIdx.count; t += 3) {
+      const i0 = vIdx.getX(t);
+      const i1 = vIdx.getX(t + 1);
+      const i2 = vIdx.getX(t + 2);
+      const cols = [i0 % 10, i1 % 10, i2 % 10];
+      const segRow = Math.min(Math.floor(i0 / 10), Math.floor(i1 / 10), Math.floor(i2 / 10));
+      if (cols.includes(0) && cols.includes(1)) emittedRowsLeftOuter.add(segRow);
+      if (cols.includes(1) && cols.includes(2)) emittedRowsLeftMid.add(segRow);
+    }
+
+    // Outside the retaining wall span, every sidewalk outer vertex must plunge below carved terrain
+    let checkedSidewalkOuterVerts = 0;
+    const rows = Math.min(Math.floor(vPos.count / 10), stations.count);
+    for (let r = 0; r < rows; r++) {
+      const d = stations.distM[r];
+      if (d < 50 || (d > 355 && d < 470) || d > 750) continue;
+      for (const k of [0, 9]) {
+        const vi = r * 10 + k;
+        const vx = vPos.getX(vi);
+        const vy = vPos.getY(vi);
+        const vz = vPos.getZ(vi);
+        const carvedY = carvedSampler(vx, vz);
+        assert.ok(
+          vy <= carvedY - 0.85,
+          `expected urban sidewalk outer lip k=${k} at d=${d.toFixed(1)}m to plunge below carvedY (${carvedY.toFixed(2)}), got ${vy.toFixed(2)}`
+        );
+        checkedSidewalkOuterVerts++;
+      }
+    }
+    assert.ok(checkedSidewalkOuterVerts >= 20, 'expected to verify >=20 urban sidewalk outer vertices');
+
+    // Verify transition segments adjacent to wall start/end were NOT skipped:
+    // the gap in emitted left mid/outer quads must match only strictly interior wall segments
+    // (never leaving a non-wall row disconnected from the wall boundary row).
+    assert.ok(emittedRowsLeftOuter.size > 0 && emittedRowsLeftMid.size > 0);
+    assert.equal(
+      emittedRowsLeftOuter.size,
+      emittedRowsLeftMid.size,
+      'outer and mid left sidewalk quads must stay in exact 1:1 lockstep with zero orphaned half-segments'
+    );
+  } finally {
+    built.dispose();
+  }
+});

@@ -2651,8 +2651,206 @@ test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock,
   );
   assert.ok(CORNER_TUCK_ENTER_LEAN_RAD > CORNER_TUCK_EXIT_LEAN_RAD, 'hysteresis enter threshold must exceed exit threshold');
 
+  // F. Frame-exact isCornerCoasting sync: true while cranks are parked (even for culled off-camera riders), false on straight exit
+  renderer.resetState();
+  renderer.setGraphicsQualityTier('full');
+  const syncRiders = [
+    makeProTestRider({
+      id: 'visible-rider',
+      isPlayer: true,
+      distance: 120,
+      speed: 15.5,
+      power: 240,
+      cadence: 90,
+      targetRole: 'auto',
+      posture: 'hoods',
+      pedalAngle: 1.4,
+    }),
+    makeProTestRider({
+      id: 'offscreen-rider',
+      isPlayer: false,
+      distance: 122,
+      speed: 15.5,
+      power: 240,
+      cadence: 90,
+      targetRole: 'auto',
+      posture: 'hoods',
+      pedalAngle: 1.4,
+    }),
+  ];
+  // Set up camera culling that keeps visible-rider in view (as focus) while culling offscreen-rider far behind camera
+  const cullingBehind = {
+    active: true,
+    mode: 'chase' as const,
+    posX: 0,
+    posY: 5,
+    posZ: -5000,
+    fwdX: 0,
+    fwdY: 0,
+    fwdZ: -1,
+  };
+  let sawVisibleCornerCoast = false;
+  let sawOffscreenCornerCoast = false;
+  for (let f = 0; f < 220; f++) {
+    syncRiders[0].distance += syncRiders[0].speed * dt;
+    syncRiders[1].distance += syncRiders[1].speed * dt;
+    renderer.update(
+      syncRiders,
+      rightSpline,
+      syncRiders[0].id,
+      dt,
+      false,
+      null,
+      rightSpline.totalDistanceM,
+      [],
+      null,
+      rightCourse,
+      cullingBehind
+    );
+    if (syncRiders[0].isCornerCoasting) sawVisibleCornerCoast = true;
+    if (syncRiders[1].isCornerCoasting) sawOffscreenCornerCoast = true;
+  }
+  assert.equal(sawVisibleCornerCoast, true, 'visible rider must set isCornerCoasting=true during tight corner tuck');
+  assert.equal(sawOffscreenCornerCoast, true, 'culled off-camera rider must also set isCornerCoasting=true during tight corner tuck');
+
+  // Continue onto exit straight and verify isCornerCoasting clears as pedaling resumes
+  for (let f = 0; f < 420; f++) {
+    syncRiders[0].distance += syncRiders[0].speed * dt;
+    syncRiders[1].distance += syncRiders[1].speed * dt;
+    renderer.update(
+      syncRiders,
+      rightSpline,
+      syncRiders[0].id,
+      dt,
+      false,
+      null,
+      rightSpline.totalDistanceM,
+      [],
+      null,
+      rightCourse,
+      cullingBehind
+    );
+  }
+  assert.equal(syncRiders[0].isCornerCoasting, false, 'visible rider must clear isCornerCoasting once pedaling resumes on exit straight');
+  assert.equal(syncRiders[1].isCornerCoasting, false, 'off-camera rider must clear isCornerCoasting once pedaling resumes on exit straight');
+
+  // G. High-speed tight corner on a climb (>= +2.0% grade) must NEVER trigger tight-cornering tuck or 0W coasting
+  renderer.resetState();
+  const fastClimber = makeProTestRider({
+    id: 'fast-climb-corner',
+    isPlayer: true,
+    distance: 120,
+    speed: 10.5, // ~37.8 km/h (>6.5 m/s) into R=26m bend (~23.4° lean > 19° enter threshold!)
+    power: 420,
+    cadence: 92,
+    currentGradient: 0.045, // +4.5% climb
+    pedalAngle: 0.7,
+  });
+  let climberEverTucked = false;
+  let climberEverCornerCoasted = false;
+  let prevClimbCrank = fastClimber.pedalAngle;
+  let crankAdvancedFrames = 0;
+  for (let f = 0; f < 220; f++) {
+    fastClimber.distance += fastClimber.speed * dt;
+    fastClimber.pedalAngle = (fastClimber.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    renderer.update(
+      [fastClimber],
+      rightSpline,
+      fastClimber.id,
+      dt,
+      false,
+      null,
+      rightSpline.totalDistanceM,
+      [],
+      null,
+      rightCourse
+    );
+    const st = renderer.getRiderVisualState(fastClimber.id)!;
+    if (st.cornerTuckActive || st.cornerTuckWeight > 0) climberEverTucked = true;
+    if (fastClimber.isCornerCoasting) climberEverCornerCoasted = true;
+    if (Math.abs(st.visualCrankAngle - prevClimbCrank) > 0.01) crankAdvancedFrames++;
+    prevClimbCrank = st.visualCrankAngle;
+  }
+  assert.equal(
+    climberEverTucked,
+    false,
+    'fast rider on a +4.5% climb must NEVER enter tight-cornering tuck animation'
+  );
+  assert.equal(
+    climberEverCornerCoasted,
+    false,
+    'fast rider on a +4.5% climb must NEVER set isCornerCoasting=true'
+  );
+  assert.ok(
+    crankAdvancedFrames > 180,
+    `climber cranks must keep pedaling smoothly through uphill bends (advanced on ${crankAdvancedFrames}/220 frames)`
+  );
+
+  // H. Rider already tucked on a flat corner immediately exits tuck when hitting a climb (>= +2.8% grade)
+  renderer.resetState();
+  const flatToClimbRider = makeProTestRider({
+    id: 'flat-to-climb-corner',
+    isPlayer: true,
+    distance: 130,
+    speed: 14.0,
+    power: 300,
+    cadence: 90,
+    currentGradient: 0.0,
+    pedalAngle: 0.5,
+  });
+  for (let f = 0; f < 90; f++) {
+    flatToClimbRider.distance += flatToClimbRider.speed * dt;
+    flatToClimbRider.pedalAngle = (flatToClimbRider.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    renderer.update(
+      [flatToClimbRider],
+      rightSpline,
+      flatToClimbRider.id,
+      dt,
+      false,
+      null,
+      rightSpline.totalDistanceM,
+      [],
+      null,
+      rightCourse
+    );
+  }
+  assert.equal(
+    renderer.getRiderVisualState(flatToClimbRider.id)!.cornerTuckActive,
+    true,
+    'flat high-speed corner should enter corner tuck before climb starts'
+  );
+  flatToClimbRider.currentGradient = 0.04; // hit a 4% uphill kick mid-corner
+  for (let f = 0; f < 40; f++) {
+    flatToClimbRider.distance += flatToClimbRider.speed * dt;
+    flatToClimbRider.pedalAngle = (flatToClimbRider.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    renderer.update(
+      [flatToClimbRider],
+      rightSpline,
+      flatToClimbRider.id,
+      dt,
+      false,
+      null,
+      rightSpline.totalDistanceM,
+      [],
+      null,
+      rightCourse
+    );
+  }
+  const exitedState = renderer.getRiderVisualState(flatToClimbRider.id)!;
+  assert.equal(
+    exitedState.cornerTuckActive,
+    false,
+    'entering a +4% climb mid-corner must immediately exit tight-cornering tuck'
+  );
+  assert.equal(
+    flatToClimbRider.isCornerCoasting,
+    false,
+    'entering a +4% climb mid-corner must clear isCornerCoasting so power resumes'
+  );
+
   renderer.dispose();
 });
+
 
 
 

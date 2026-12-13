@@ -13,9 +13,13 @@ import {
 import { DomestiqueDsOrder } from './domestiqueOrders.ts';
 import { getLeadOutTrainRiders } from './ai.ts';
 import {
+  ROTATE_OFF_MAX_DROP_POSITIONS,
   applyPacelineCollisionAutoBrake,
   calculateTacticalWattage,
+  computeRotateOffSpeedPlan,
+  findRotateOffSlotTargetRider,
   getActiveTeamPullingDomsInGroup,
+  resolveRotateOffSide,
   updateGroupPacelines,
   updateTacticalLanes,
 } from './drafting.ts';
@@ -59,9 +63,9 @@ function makeRider(overrides: Partial<RiderState> & { id: string }): RiderState 
     glycogenPercent: 95,
     hydrationPercent: 95,
     fatigue: 0,
-    draftBenefit: 0,
-    currentGradient: 0,
-    laneOffset: 0,
+    draftBenefit: overrides.draftBenefit ?? 0,
+    currentGradient: overrides.currentGradient ?? 0,
+    laneOffset: overrides.laneOffset ?? 0,
     targetLaneOffset: 0,
     targetRole: overrides.targetRole ?? 'draft',
     pacelinePhase: overrides.pacelinePhase ?? 'following',
@@ -73,7 +77,8 @@ function makeRider(overrides: Partial<RiderState> & { id: string }): RiderState 
     bottlesRemaining: 2,
     harmony: 100,
     rating: 85,
-    weightKg: 68,
+    weightKg: overrides.weightKg ?? 68,
+    bikeWeightKg: overrides.bikeWeightKg ?? 8,
     heightCm: 178,
     cda: 0.28,
     crr: 0.004,
@@ -453,7 +458,7 @@ test('Neutralized rollout hides the watt target meter across all modes, and non-
   assert.equal(neutralMeter.visible, false, 'Watt target meter must stay hidden behind the Official Pace Car');
 });
 
-test('Domestique Sit-In rotate-off in a single-puller peloton counts down cleanly and returns to middle channel (0.0) without sticking', () => {
+test('Domestique Sit-In rotate-off in a single-puller peloton swings wide without 5s timer and slots in cleanly behind target wheel', () => {
   const player = makeRider({
     id: 'dom-sitin',
     isPlayer: true,
@@ -463,6 +468,7 @@ test('Domestique Sit-In rotate-off in a single-puller peloton counts down cleanl
     teamRole: 'domestique',
     stageJob: 'protect-leader',
     distance: 4008,
+    speed: 12.0,
     targetRole: 'draft',
     pacelinePhase: 'following',
   });
@@ -470,6 +476,7 @@ test('Domestique Sit-In rotate-off in a single-puller peloton counts down cleanl
     id: 'rival-puller',
     team: 'Team B',
     distance: 4010,
+    speed: 12.0,
     targetRole: 'pull',
   });
   const sitInPack = Array.from({ length: 10 }, (_, i) =>
@@ -477,6 +484,7 @@ test('Domestique Sit-In rotate-off in a single-puller peloton counts down cleanl
       id: `sit-${i}`,
       team: `Team ${i + 3}`,
       distance: 4006 - i * 1.4,
+      speed: 12.0,
       targetRole: 'draft',
     })
   );
@@ -486,17 +494,20 @@ test('Domestique Sit-In rotate-off in a single-puller peloton counts down cleanl
   // Trigger rotate-off while riding near the front of a <2 puller peloton under sit-in
   const rotRes = triggerPlayerRotateOff({ player, allRiders, groups: [group] });
   assert.equal(rotRes.rotatedOff, true);
-  assert.equal(player.playerRotateOffTimer, 5.0);
+  assert.equal(player.playerRotateOffTimer, 0, 'No fixed 5-second timer should be armed');
+  assert.equal(player.pacelinePhase, 'rotating-off');
 
-  // Mid-countdown: holds bottom channel and timer decrements even though pacelineRiders.length < 2
+  // While still ahead of target wheel (even past 2s), holds wide channel cleanly
   updateGroupPacelines([group], allRiders, 2.0, 'sit-in');
   updateTacticalLanes(allRiders, [group]);
   assert.equal(player.pacelinePhase, 'rotating-off');
-  assert.equal(player.playerRotateOffTimer, 3.0);
-  assert.ok((player.pacelineLaneTarget ?? 0) >= 0.40);
+  assert.ok(Math.abs(player.pacelineLaneTarget ?? 0) >= 0.70, 'Holds wide peel-off lane while dropping back');
 
-  // After remaining 3.5s: clears timer, merges back to middle line (0.0); once dropped back into pack, DS Sit-In meter stays hidden
-  updateGroupPacelines([group], allRiders, 3.5, 'sit-in');
+  // Once dropped behind the tail of the group (sit-9 at 3993.4m), slots cleanly back to middle line (0.0)
+  const tailRider = sitInPack[sitInPack.length - 1];
+  player.distance = tailRider.distance - 1.9;
+  player.speed = tailRider.speed;
+  updateGroupPacelines([group], allRiders, 0.2, 'sit-in');
   updateTacticalLanes(allRiders, [group]);
   assert.equal(player.playerRotateOffTimer, 0);
   assert.equal(player.pacelinePhase, 'following');
@@ -1212,6 +1223,408 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     passingFollower.power,
     310,
     'Collision auto-brake must not cut power behind a rotating-off rider'
+  );
+});
+
+test('Position-based rotate-off continues past 5s in a 6-rider breakaway, feathers brakes safely, never gets dropped, and slots ahead of slackers', () => {
+  const player = makeRider({
+    id: 'p-break-rot',
+    name: 'Alex Leader',
+    isPlayer: true,
+    isUserTeam: true,
+    distance: 8010.0,
+    speed: 13.0,
+    power: 380,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: 0.0,
+  });
+  const w2 = makeRider({
+    id: 'w2',
+    name: 'Rider Two',
+    team: 'Team B',
+    distance: 8008.2,
+    speed: 13.0,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const w3 = makeRider({
+    id: 'w3',
+    name: 'Rider Three',
+    team: 'Team C',
+    distance: 8006.4,
+    speed: 13.0,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const w4 = makeRider({
+    id: 'w4',
+    name: 'Rider Four',
+    team: 'Team D',
+    distance: 8004.6,
+    speed: 13.0,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+  });
+  const s1 = makeRider({
+    id: 's1',
+    name: 'Slacker One',
+    team: 'Team E',
+    distance: 8002.8,
+    speed: 13.0,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+  });
+  const s2 = makeRider({
+    id: 's2',
+    name: 'Slacker Two',
+    team: 'Team F',
+    distance: 8001.0,
+    speed: 13.0,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+  });
+
+  const allRiders = [player, w2, w3, w4, s1, s2];
+  const group = makeGroup(allRiders, 'g-6-break');
+  const crosswindSkew = 0.14; // echelon to +lane -> peel-off to -1 (away from wind/line)
+
+  updateGroupPacelines([group], allRiders, 0, 'work', undefined, false, true, crosswindSkew);
+
+  const rotRes = triggerPlayerRotateOff({
+    player,
+    allRiders,
+    groups: [group],
+    crosswindSkew,
+  });
+  assert.equal(rotRes.rotatedOff, true);
+  assert.equal(player.rotateOffSide, resolveRotateOffSide(crosswindSkew, 0));
+  assert.equal(player.rotateOffSide, -1, 'Positive crosswindSkew peels off to -1 (opposite working echelon)');
+  assert.equal(player.rotateOffTargetRiderId, w4.id, 'Targets last working rider w4 ahead of slackers');
+
+  // Verify live meter reports meters & stage (no 5.0s countdown text)
+  const startMeter = evaluatePlayerPullAndMeterState({
+    player,
+    allRiders,
+    groups: [group],
+    userPowerProfile: TEST_PROFILE,
+  });
+  assert.equal(startMeter.mode, 'rotating-off');
+  assert.ok(startMeter.rotateOffRemainingMeters > 5.0, 'Tracks live remaining meters to target wheel');
+  assert.ok(!startMeter.headlineText.includes('5.0s'), `No 5.0s timer in headline: ${startMeter.headlineText}`);
+
+  // Simulate realistic 0.1s physics steps where the group holds 13.0 m/s and player drops via brake feathering
+  const dt = 0.1;
+  let elapsed = 0;
+  let minSpeedObserved = player.speed;
+  let sawBrakingStage = false;
+  let stillRotatingPastHalfway = false;
+  let completedAtSec = -1;
+
+  for (let step = 0; step < 120; step++) {
+    elapsed += dt;
+    for (const r of [w2, w3, w4, s1, s2]) {
+      r.distance += r.speed * dt;
+    }
+    const plan = computeRotateOffSpeedPlan(player, w4, 13.0);
+    if (plan.stage === 'braking') sawBrakingStage = true;
+    player.distance += player.speed * dt;
+
+    updateGroupPacelines([group], allRiders, dt, 'work', undefined, false, true, crosswindSkew);
+
+    if (player.speed < minSpeedObserved) minSpeedObserved = player.speed;
+    if (elapsed >= 3.0 && player.distance > w4.distance - 1.75 && player.pacelinePhase === 'rotating-off') {
+      stillRotatingPastHalfway = true;
+    }
+    if (player.pacelinePhase === 'following') {
+      completedAtSec = elapsed;
+      break;
+    }
+  }
+
+  assert.ok(sawBrakingStage, 'Entered brake-feathering stage while ahead of target wheel');
+  assert.ok(completedAtSec > 0 && completedAtSec < 12.0, `Completed slot-in smoothly in ${completedAtSec.toFixed(1)}s`);
+  assert.ok(
+    stillRotatingPastHalfway || completedAtSec > 2.0,
+    'Rotation took realistic time to clear working line'
+  );
+  assert.ok(
+    player.distance <= w4.distance - 1.5,
+    `Slotted cleanly behind w4 (gap=${(w4.distance - player.distance).toFixed(2)}m)`
+  );
+  assert.ok(
+    player.distance > s2.distance - 1.5,
+    'Slotted ahead of tail slackers rather than dropping off the back of the group'
+  );
+  assert.ok(
+    player.speed >= w4.speed - 0.35,
+    `Matched pace upon slot-in without getting dropped (player=${player.speed.toFixed(2)} vs w4=${w4.speed.toFixed(2)})`
+  );
+  assert.ok(
+    minSpeedObserved >= w4.speed - 2.0,
+    `Anti-drop floor prevented excessive braking (minSpeed=${minSpeedObserved.toFixed(2)} m/s)`
+  );
+
+  // Also explicitly verify NO 5-second cutoff: if rider drifts slowly so still ahead of w4 at t=5.5s, they keep rotating
+  const slowPlayer = makeRider({
+    id: 'slow-rot-player',
+    isPlayer: true,
+    distance: 9012.0,
+    speed: 12.6,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+  });
+  const slowW2 = makeRider({ id: 'sw2', distance: 9010.0, speed: 12.6, targetRole: 'pull' });
+  const slowW3 = makeRider({ id: 'sw3', distance: 9006.0, speed: 12.6, targetRole: 'pull' });
+  const slowW4 = makeRider({ id: 'sw4', distance: 9002.0, speed: 12.6, targetRole: 'pull' });
+  const slowGroup = makeGroup([slowPlayer, slowW2, slowW3, slowW4], 'g-no-5s-cutoff');
+  updateGroupPacelines([slowGroup], [slowPlayer, slowW2, slowW3, slowW4], 0);
+  triggerPlayerRotateOff({ player: slowPlayer, allRiders: [slowPlayer, slowW2, slowW3, slowW4], groups: [slowGroup] });
+
+  for (let s = 0; s < 55; s++) {
+    slowPlayer.distance = slowW4.distance + 3.0;
+    slowPlayer.speed = 12.0;
+    updateGroupPacelines([slowGroup], [slowPlayer, slowW2, slowW3, slowW4], 0.1);
+  }
+  assert.equal(
+    slowPlayer.pacelinePhase,
+    'rotating-off',
+    'Must NOT cut off at 5.0s while still 3m ahead of target wheel'
+  );
+});
+
+test('2-rider paceline follower sitting abreast of active puller eases back to tuck onto puller wheel instead of riding side-by-side', () => {
+  const bluePuller = makeRider({
+    id: 'blue-21',
+    name: 'Blue Puller',
+    bib: 21,
+    team: 'Team Blue',
+    distance: 5000.0,
+    speed: 12.4,
+    power: 370,
+    groupPosition: 1,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: -0.25,
+    draftBenefit: 0,
+  });
+  const redFollower = makeRider({
+    id: 'red-61',
+    name: 'Red Follower',
+    bib: 61,
+    team: 'Team Red',
+    distance: 4999.6,
+    speed: 12.4,
+    power: 310,
+    groupPosition: 2,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+    laneOffset: 0.45,
+    draftBenefit: 0.02,
+  });
+  const group = makeGroup([bluePuller, redFollower], 'g-two-up');
+  group.pacelineState = {
+    activePullerId: bluePuller.id,
+    phase: 'pulling',
+    phaseTimer: 4.0,
+    pullDuration: 22.0,
+    dropDuration: 0,
+    queue: [bluePuller.id, redFollower.id],
+  };
+
+  const pullRoleEval = calculateTacticalWattage(
+    redFollower,
+    'pull',
+    [bluePuller, redFollower],
+    [group]
+  );
+  assert.ok(
+    pullRoleEval.calculatedWatts < bluePuller.power - 40,
+    `Queued 2nd-wheel follower abreast of puller should ease watts to tuck in (got ${pullRoleEval.calculatedWatts}W vs puller ${bluePuller.power}W)`
+  );
+
+  const draftRoleEval = calculateTacticalWattage(
+    redFollower,
+    'draft',
+    [bluePuller, redFollower],
+    [group]
+  );
+  assert.ok(
+    draftRoleEval.calculatedWatts < bluePuller.power - 40,
+    `Drafting 2nd-wheel follower in 2-rider group floating in wind should ease into draft (got ${draftRoleEval.calculatedWatts}W)`
+  );
+});
+
+test('Big-group rotate-off caps drop depth to a handful of riders instead of dropping to the back of the pack', () => {
+  const buildBigPack = (isGroupRide: boolean) => {
+    const riders: RiderState[] = [];
+    for (let i = 0; i < 18; i++) {
+      riders.push(
+        makeRider({
+          id: i === 0 ? 'player' : `r-${i}`,
+          isPlayer: i === 0,
+          name: i === 0 ? 'You' : `Rider ${i}`,
+          team: `Team ${i % 6}`,
+          distance: 10050 - i * 1.9,
+          speed: 12.8,
+          currentGradient: 0.0,
+          raceMode: isGroupRide ? 'group-ride' : 'rivals',
+          targetRole: i < 12 ? 'pull' : 'draft',
+          breakawayCoopChoice: i === 0 ? 'pull' : undefined,
+          pacelinePhase: i === 0 ? 'pulling' : 'following',
+        })
+      );
+    }
+    return riders;
+  };
+
+  // 1. Large race pack (12 working riders + 6 drafters): cap at ROTATE_OFF_MAX_DROP_POSITIONS (5th passing rider)
+  const racePack = buildBigPack(false);
+  const raceSlot = findRotateOffSlotTargetRider(racePack[0], racePack, false);
+  assert.equal(
+    raceSlot.targetRider?.id,
+    `r-${ROTATE_OFF_MAX_DROP_POSITIONS}`,
+    `Expected target to cap at rider #${ROTATE_OFF_MAX_DROP_POSITIONS} instead of dropping behind all 12 pullers (got ${raceSlot.targetRider?.id})`
+  );
+
+  // 2. Large Group Ride (18 riders): cap at 5th passing rider and verify full simulation slots near the front (~6th wheel)
+  const grPack = buildBigPack(true);
+  const grGroup = makeGroup(grPack, 'g-big-gr');
+  updateGroupPacelines([grGroup], grPack, 0, 'work');
+
+  const rotRes = triggerPlayerRotateOff({
+    player: grPack[0],
+    allRiders: grPack,
+    groups: [grGroup],
+  });
+  assert.equal(rotRes.rotatedOff, true);
+  assert.equal(
+    grPack[0].rotateOffTargetRiderId,
+    `r-${ROTATE_OFF_MAX_DROP_POSITIONS}`,
+    'Big group ride rotate-off must latch onto the 5th passing rider, not rider #17 at the tail'
+  );
+
+  const dt = 0.1;
+  let merged = false;
+  for (let step = 0; step < 120; step++) {
+    for (let i = 1; i < grPack.length; i++) {
+      grPack[i].distance += grPack[i].speed * dt;
+    }
+    grPack[0].distance += grPack[0].speed * dt;
+    updateGroupPacelines([grGroup], grPack, dt, 'work');
+    if (grPack[0].pacelinePhase === 'following') {
+      merged = true;
+      break;
+    }
+  }
+  assert.equal(merged, true, 'Player completed capped rotate-off smoothly in big group');
+  const ridersAheadAfterMerge = grPack.filter(
+    (r) => r.id !== grPack[0].id && r.distance > grPack[0].distance
+  ).length;
+  assert.ok(
+    ridersAheadAfterMerge >= 4 && ridersAheadAfterMerge <= 7,
+    `Player should slot back in after ~5 riders passed, not drop to the back (riders ahead: ${ridersAheadAfterMerge} of 17)`
+  );
+  assert.ok(
+    grPack[0].distance > grPack[grPack.length - 1].distance + 12,
+    'Player remained near the front of the 18-rider pack rather than dropping to the tail'
+  );
+});
+
+test('Climbing rotate-off slots cleanly behind the immediate next rider while preserving climbing speed and power', () => {
+  const climbRiders: RiderState[] = [];
+  for (let i = 0; i < 10; i++) {
+    climbRiders.push(
+      makeRider({
+        id: i === 0 ? 'player' : `c-${i}`,
+        isPlayer: i === 0,
+        name: i === 0 ? 'You' : `Climber ${i}`,
+        team: `Team ${i % 5}`,
+        distance: 6025 - i * 1.9,
+        speed: 6.2, // ~22.3 km/h on a 6% climb
+        currentGradient: 0.06,
+        criticalPower: 380,
+        weightKg: 66,
+        bikeWeightKg: 7.5,
+        targetRole: 'pull',
+        breakawayCoopChoice: i === 0 ? 'pull' : undefined,
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+      })
+    );
+  }
+
+  const climbGroup = makeGroup(climbRiders, 'g-climb-10');
+  updateGroupPacelines([climbGroup], climbRiders, 0, 'work');
+
+  const rotRes = triggerPlayerRotateOff({
+    player: climbRiders[0],
+    allRiders: climbRiders,
+    groups: [climbGroup],
+  });
+  assert.equal(rotRes.rotatedOff, true);
+  assert.equal(
+    climbRiders[0].rotateOffTargetRiderId,
+    'c-1',
+    `On a 6% climb, rotating rider must target the rider immediately behind (c-1), got ${climbRiders[0].rotateOffTargetRiderId}`
+  );
+
+  // Speed plan on a climb must never feather brakes, must keep speed delta small, and must keep solid climbing watts
+  const climbPlan = computeRotateOffSpeedPlan(climbRiders[0], climbRiders[1], 6.2);
+  assert.equal(climbPlan.shouldFeatherBrakes, false, 'Must not feather brakes while rotating off uphill');
+  assert.ok(
+    climbPlan.targetSpeedMps >= 6.2 - 0.65,
+    `Climb rotate-off must avoid harsh speed deltas (target=${climbPlan.targetSpeedMps.toFixed(2)} m/s vs 6.20 m/s)`
+  );
+  assert.ok(
+    climbPlan.targetWatts >= 190,
+    `Climb rotate-off must keep steady climbing power instead of cutting to coast (got ${climbPlan.targetWatts}W)`
+  );
+
+  // HUD meter should reflect climb ease rather than Z1 flat coasting
+  const climbMeter = evaluatePlayerPullAndMeterState({
+    player: climbRiders[0],
+    allRiders: climbRiders,
+    groups: [climbGroup],
+    userPowerProfile: TEST_PROFILE,
+  });
+  assert.equal(climbMeter.mode, 'rotating-off');
+  assert.ok(
+    climbMeter.targetProWatts >= 200,
+    `Climb rotate-off HUD target must stay at steady climbing ease (got ${climbMeter.targetProWatts}W)`
+  );
+  assert.ok(
+    !climbMeter.subheadlineText.includes('FEATHERING BRAKES'),
+    `Climb rotate-off HUD should not tell player to feather brakes (${climbMeter.subheadlineText})`
+  );
+
+  // Simulate slotting directly behind c-1 and verify minimal speed dip & immediate 2nd-wheel tuck
+  const dt = 0.1;
+  let minClimbSpeed = climbRiders[0].speed;
+  let merged = false;
+  for (let step = 0; step < 160; step++) {
+    for (let i = 1; i < climbRiders.length; i++) {
+      climbRiders[i].distance += climbRiders[i].speed * dt;
+    }
+    climbRiders[0].distance += climbRiders[0].speed * dt;
+    updateGroupPacelines([climbGroup], climbRiders, dt, 'work');
+    if (climbRiders[0].speed < minClimbSpeed) minClimbSpeed = climbRiders[0].speed;
+    if (climbRiders[0].pacelinePhase === 'following') {
+      merged = true;
+      break;
+    }
+  }
+
+  assert.equal(merged, true, 'Climber cleanly slotted behind immediate next rider');
+  assert.ok(
+    minClimbSpeed >= 5.5,
+    `Climber kept strong climbing speed without crashing pace (minSpeed=${minClimbSpeed.toFixed(2)} m/s vs 6.20 m/s)`
+  );
+  const aheadCount = climbRiders.filter(
+    (r) => r.id !== climbRiders[0].id && r.distance > climbRiders[0].distance
+  ).length;
+  assert.ok(
+    aheadCount <= 2,
+    `Climber slotted right behind the rider behind them instead of dropping deep (riders ahead: ${aheadCount})`
   );
 });
 

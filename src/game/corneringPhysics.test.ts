@@ -1,0 +1,771 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import type { CourseRoute, GpxTrackPoint, RiderState } from './types.ts';
+import { stepPhysics } from './physics.ts';
+import { CourseSpline3D } from './render3d/courseSpline3d.ts';
+import { PackPositioning3D } from './render3d/packPositioning3d.ts';
+import {
+  PelotonRenderer3D,
+  BRAKE_HAND_Y,
+  BRAKE_HAND_Z,
+} from './render3d/pelotonRenderer3d.ts';
+import {
+  CorneringPhysicsSolver,
+  CORNER_GRIP_DRY_TARMAC,
+  CORNER_GRIP_WET_TARMAC,
+  CORNER_GRIP_COBBLES_GRAVEL,
+  CORNER_MAX_BRAKE_DRY_MPS2,
+  CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2,
+  computeEffectiveCurvature,
+  computeMaxCornerSpeedMps,
+  computeProgressiveBrakeDecelMps2,
+  computeRiderHandlingMultiplier,
+  resolveCornerGripMu,
+} from './corneringPhysics.ts';
+
+function buildBendCourse(params: {
+  id: string;
+  radiusM: number;
+  arcAngleRad: number;
+  sBend?: boolean;
+  roadType?: 'tarmac' | 'cobbles' | 'sterrato';
+  grade?: number;
+}): CourseRoute {
+  const { id, radiusM, arcAngleRad, sBend = false, roadType = 'tarmac', grade = 0 } = params;
+  const metersPerDegLat = 111195;
+  const lat0 = 45.0;
+  const lon0 = 6.0;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+
+  const pts: GpxTrackPoint[] = [];
+  let x = 0;
+  let z = 0;
+  let dist = 0;
+  let heading = 0; // 0 = north (+z), positive = clockwise toward +x (right turn)
+  const step = 3.0;
+
+  const pushPt = () => {
+    pts.push({
+      lat: lat0 + z / metersPerDegLat,
+      lon: lon0 + x / (metersPerDegLat * cosLat),
+      ele: 500 + dist * grade,
+      cumulativeDistanceMeters: dist,
+    });
+  };
+
+  pushPt();
+
+  const addStraight = (lenM: number) => {
+    const steps = Math.max(1, Math.round(lenM / step));
+    const ds = lenM / steps;
+    for (let i = 0; i < steps; i++) {
+      x += Math.sin(heading) * ds;
+      z += Math.cos(heading) * ds;
+      dist += ds;
+      pushPt();
+    }
+  };
+
+  const addArc = (rM: number, angleRad: number, dir: 1 | -1) => {
+    const arcLen = rM * angleRad;
+    const steps = Math.max(8, Math.round(arcLen / step));
+    const ds = arcLen / steps;
+    const dHeading = (dir * angleRad) / steps;
+    for (let i = 0; i < steps; i++) {
+      heading += dHeading * 0.5;
+      x += Math.sin(heading) * ds;
+      z += Math.cos(heading) * ds;
+      heading += dHeading * 0.5;
+      dist += ds;
+      pushPt();
+    }
+  };
+
+  addStraight(180);
+  addArc(radiusM, arcAngleRad, 1); // Right turn
+  if (sBend) {
+    addStraight(16);
+    addArc(radiusM, arcAngleRad, -1); // Linked left turn
+  }
+  addStraight(180);
+
+  return {
+    id,
+    name: id,
+    description: 'Synthetic cornering test route',
+    theme: 'alpine',
+    totalDistanceKm: dist / 1000,
+    totalAscentMeters: 0,
+    maxGradient: Math.abs(grade),
+    sectors: [
+      {
+        id: 's1',
+        name: 'Corner Sector',
+        startKm: 0,
+        endKm: dist / 1000,
+        description: '',
+        avgGradient: grade,
+        maxGradient: grade,
+        roadType,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: pts,
+  };
+}
+
+function makeCornerTestRider(overrides: Partial<RiderState> & { id: string }): RiderState {
+  return {
+    bib: 11,
+    archetype: 'all-rounder',
+    jerseyColor: '#2563eb',
+    accentColor: '#f8fafc',
+    helmetColor: '#1e293b',
+    skinTone: '#e8be9e',
+    name: overrides.name ?? overrides.id,
+    team: overrides.team ?? 'Test Team',
+    isPlayer: overrides.isPlayer ?? false,
+    phenotype: overrides.phenotype ?? 'all-rounder',
+    weightKg: overrides.weightKg ?? 68,
+    heightCm: overrides.heightCm ?? 179,
+    bikeWeightKg: 6.8,
+    cdaBase: 0.30,
+    criticalPower: overrides.criticalPower ?? 400,
+    wPrimeMax: 22000,
+    maxSprintPower: 1150,
+    glycogenMultiplier: 1.0,
+    distance: overrides.distance ?? 100,
+    speed: overrides.speed ?? 15.0,
+    power: overrides.power ?? 280,
+    targetPower: overrides.targetPower ?? 280,
+    cadence: overrides.cadence ?? 90,
+    heartRate: 150,
+    wPrimeBal: 22000,
+    glycogenPercent: 95,
+    isBonked: false,
+    bonkTimer: 0,
+    posture: overrides.posture ?? 'hoods',
+    draftBenefit: 0,
+    currentGradient: overrides.currentGradient ?? 0,
+    targetRole: overrides.targetRole ?? 'auto',
+    pullTimer: 0,
+    fatigueIndex: 0,
+    gelsRemaining: 2,
+    controlMode: 'tactical',
+    gelCooldown: 0,
+    harmony: 80,
+    pedalAngle: overrides.pedalAngle ?? 1.2,
+    laneOffset: overrides.laneOffset ?? 0,
+    lane3dM: overrides.lane3dM,
+    dist3dM: overrides.dist3dM,
+    statusEmoji: null,
+    statusEmojiTimer: 0,
+    recentSpeech: null,
+    recentSpeechTimer: 0,
+    ...overrides,
+  };
+}
+
+test('CourseSpline3D precomputes minimum-curvature outside-in-outside racing line bounded within road margins (single bend, S-bend & cobbles)', () => {
+  const rightCourse = buildBendCourse({
+    id: 'single-right-32m',
+    radiusM: 32,
+    arcAngleRad: Math.PI / 2,
+    roadType: 'tarmac',
+  });
+  const spline = new CourseSpline3D(rightCourse, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+
+  let maxAbsIdealOffset = 0;
+  let peakRoadCurv = 0;
+  let peakIdealCurv = 0;
+  let apexDist = 0;
+
+  for (let d = 0; d <= spline.totalDistanceM; d += 2.0) {
+    const roadK = spline.sampleRoadCurvature(d);
+    const idealK = spline.sampleIdealCurvature(d);
+    const idealOff = spline.sampleIdealLateralOffset(d);
+    if (Math.abs(idealOff) > maxAbsIdealOffset) maxAbsIdealOffset = Math.abs(idealOff);
+    if (roadK > peakRoadCurv) {
+      peakRoadCurv = roadK;
+      apexDist = d;
+    }
+    if (Math.abs(idealK) > peakIdealCurv) peakIdealCurv = Math.abs(idealK);
+  }
+
+  // Strictly bounded inside [-halfWidth + 0.60, +halfWidth - 0.60] = [-3.15, +3.15]
+  assert.ok(
+    maxAbsIdealOffset <= 3.16,
+    `tarmac idealOffset must stay inside ±3.15m margin (got ${maxAbsIdealOffset.toFixed(3)}m)`
+  );
+  // Outside-entry -> inside-apex -> outside-exit for right turn (+offset = inside right, -offset = outside left)
+  const entryOff = spline.sampleIdealLateralOffset(Math.max(10, apexDist - 40));
+  const apexOff = spline.sampleIdealLateralOffset(apexDist);
+  const exitOff = spline.sampleIdealLateralOffset(Math.min(spline.totalDistanceM - 10, apexDist + 40));
+  assert.ok(
+    entryOff < -0.35,
+    `right-turn entry should swing outside (-offset) before turn-in (got ${entryOff.toFixed(3)}m)`
+  );
+  assert.ok(
+    apexOff > 1.5,
+    `right-turn apex should cut sharply to inside (+offset) (got ${apexOff.toFixed(3)}m)`
+  );
+  assert.ok(
+    exitOff < -0.35,
+    `right-turn exit should sweep back outside (-offset) (got ${exitOff.toFixed(3)}m)`
+  );
+  // Minimum-curvature smoother strictly reduces peak curvature relative to road centerline
+  assert.ok(
+    peakIdealCurv < peakRoadCurv * 0.90,
+    `ideal racing line peak curvature (${peakIdealCurv.toFixed(4)}) must be significantly lower than centerline (${peakRoadCurv.toFixed(4)})`
+  );
+
+  // Linked S-bend also lowers peak curvature and transitions smoothly across inflection
+  const sCourse = buildBendCourse({
+    id: 'linked-s-bend',
+    radiusM: 35,
+    arcAngleRad: Math.PI * 0.45,
+    sBend: true,
+    roadType: 'tarmac',
+  });
+  const sSpline = new CourseSpline3D(sCourse, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+  let sPeakRoad = 0;
+  let sPeakIdeal = 0;
+  let sawPosOffset = false;
+  let sawNegOffset = false;
+  for (let d = 0; d <= sSpline.totalDistanceM; d += 2.0) {
+    sPeakRoad = Math.max(sPeakRoad, Math.abs(sSpline.sampleRoadCurvature(d)));
+    sPeakIdeal = Math.max(sPeakIdeal, Math.abs(sSpline.sampleIdealCurvature(d)));
+    const off = sSpline.sampleIdealLateralOffset(d);
+    if (off > 1.2) sawPosOffset = true;
+    if (off < -1.2) sawNegOffset = true;
+  }
+  assert.ok(sawPosOffset && sawNegOffset, 'S-bend racing line must clip both right and left apexes');
+  assert.ok(
+    sPeakIdeal < sPeakRoad * 0.92,
+    `S-bend ideal peak curvature (${sPeakIdeal.toFixed(4)}) must be lower than road centerline (${sPeakRoad.toFixed(4)})`
+  );
+
+  // Narrow cobbles sector bounds idealOffset tightly inside ±1.60m (2.20m half-width - 0.60m margin)
+  const cobbleCourse = buildBendCourse({
+    id: 'cobble-bend',
+    radiusM: 32,
+    arcAngleRad: Math.PI / 2,
+    roadType: 'cobbles',
+  });
+  const cobbleSpline = new CourseSpline3D(cobbleCourse, {
+    stepMeters: 3.0,
+    leadInMeters: 0,
+    leadOutMeters: 0,
+  });
+  let maxCobbleOff = 0;
+  for (let d = 0; d <= cobbleSpline.totalDistanceM; d += 2.0) {
+    maxCobbleOff = Math.max(maxCobbleOff, Math.abs(cobbleSpline.sampleIdealLateralOffset(d)));
+  }
+  assert.ok(
+    maxCobbleOff <= 1.62,
+    `cobbles idealOffset must stay inside ±1.60m corridor margin (got ${maxCobbleOff.toFixed(3)}m)`
+  );
+});
+
+test('Cornering physics: surface/weather/skill/traffic grip, lane-constrained effective curvature, and progressive braking curve', () => {
+  // Base grip hierarchy: Dry tarmac (0.78) > Wet tarmac (0.55) > Cobbles/Gravel (0.46)
+  const muDry = resolveCornerGripMu('tarmac', false, 1.0, 0);
+  const muWet = resolveCornerGripMu('tarmac', true, 1.0, 0);
+  const muCobbles = resolveCornerGripMu('cobbles', false, 1.0, 0);
+  const muGravel = resolveCornerGripMu('sterrato', false, 1.0, 0);
+  assert.ok(Math.abs(muDry - CORNER_GRIP_DRY_TARMAC) < 1e-6);
+  assert.ok(Math.abs(muWet - CORNER_GRIP_WET_TARMAC) < 1e-6);
+  assert.ok(Math.abs(muCobbles - CORNER_GRIP_COBBLES_GRAVEL) < 1e-6);
+  assert.ok(Math.abs(muGravel - CORNER_GRIP_COBBLES_GRAVEL) < 1e-6);
+
+  // Heavy traffic reduces μ_eff by ~5–8%
+  const muPack = resolveCornerGripMu('tarmac', false, 1.0, 1.0);
+  const trafficReduction = 1 - muPack / muDry;
+  assert.ok(
+    trafficReduction >= 0.05 && trafficReduction <= 0.085,
+    `heavy traffic should reduce grip by ~5-8% (got ${(trafficReduction * 100).toFixed(1)}%)`
+  );
+
+  // Per-rider skill multiplier bounded in [0.94, 1.06] and deterministic
+  const rA = makeCornerTestRider({ id: 'classics-ace', phenotype: 'classics', criticalPower: 430 });
+  const rB = makeCornerTestRider({ id: 'light-climber', phenotype: 'climber', criticalPower: 380 });
+  const mA = computeRiderHandlingMultiplier(rA);
+  const mB = computeRiderHandlingMultiplier(rB);
+  assert.ok(mA >= 0.94 && mA <= 1.06 && mB >= 0.94 && mB <= 1.06);
+  assert.equal(mA, computeRiderHandlingMultiplier(rA));
+  assert.notEqual(mA, mB);
+
+  // Effective curvature: inside rail boxed-in > centerline > outside boxed-in > ideal racing line
+  const roadK = 0.04; // R = 25m right bend
+  const idealK = 0.028; // Chord-cut racing line
+  const idealOff = -2.0; // Entry swinging wide left before apex
+  const openIdeal = computeEffectiveCurvature(roadK, idealK, idealOff, -2.0, 14, 10, 0);
+  const insideBlocked = computeEffectiveCurvature(roadK, idealK, idealOff, 2.8, 14, 10, 1.0);
+  const outsideBlocked = computeEffectiveCurvature(roadK, idealK, 2.6, -2.8, 14, 10, 1.0);
+
+  assert.ok(openIdeal.lineQuality > 0.95);
+  assert.ok(Math.abs(openIdeal.effectiveKappa - idealK) < 0.002);
+  assert.ok(
+    insideBlocked.effectiveKappa > roadK,
+    `boxed-in inside rail must increase effective curvature above centerline (${insideBlocked.effectiveKappa.toFixed(4)} vs ${roadK})`
+  );
+  assert.ok(
+    outsideBlocked.effectiveKappa > idealK && outsideBlocked.effectiveKappa < roadK,
+    `outside rail slightly eases centerline curvature without matching full racing-line chord cut (${outsideBlocked.effectiveKappa.toFixed(4)})`
+  );
+  assert.ok(
+    computeMaxCornerSpeedMps(openIdeal.effectiveKappa, muDry) >
+      computeMaxCornerSpeedMps(insideBlocked.effectiveKappa, muDry) + 2.0,
+    'open ideal racing line must carry substantially higher safe corner speed than blocked inside rail'
+  );
+
+  // Progressive feathered braking curve: 0 at <=0, 0.8..2.0 on small overshoot, ramps up to max cap
+  assert.equal(computeProgressiveBrakeDecelMps2(0, CORNER_MAX_BRAKE_DRY_MPS2), 0);
+  const featherMid = computeProgressiveBrakeDecelMps2(0.75, CORNER_MAX_BRAKE_DRY_MPS2);
+  assert.ok(featherMid >= 0.8 && featherMid <= 2.0, `small overshoot should feather 0.8..2.0 m/s² (got ${featherMid.toFixed(2)})`);
+  const hardDry = computeProgressiveBrakeDecelMps2(6.0, CORNER_MAX_BRAKE_DRY_MPS2);
+  const hardWet = computeProgressiveBrakeDecelMps2(6.0, CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2);
+  assert.ok(Math.abs(hardDry - CORNER_MAX_BRAKE_DRY_MPS2) < 1e-6);
+  assert.ok(Math.abs(hardWet - CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2) < 1e-6);
+});
+
+test('Lookahead braking envelope, accordion pack braking, player brake scrubbing, and post-corner gap creation on compromised lines', () => {
+  const hairpinCourse = buildBendCourse({
+    id: 'steep-hairpin-18m',
+    radiusM: 18,
+    arcAngleRad: Math.PI * 0.85,
+    roadType: 'tarmac',
+    grade: -0.06,
+  });
+  const spline = new CourseSpline3D(hairpinCourse, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+  const solver = new CorneringPhysicsSolver();
+
+  // 1. High-speed rider approaching tight 18m hairpin starts feathered braking well before apex (no instant speed clamp)
+  const playerFast = makeCornerTestRider({
+    id: 'player-hairpin',
+    isPlayer: true,
+    distance: 158, // 22m before hairpin entry at 180m
+    speed: 19.0, // ~68 km/h descending into 18m hairpin
+    power: 650, // Player keeps pedaling hard into hairpin!
+    lane3dM: spline.sampleIdealLateralOffset(158),
+    dist3dM: 158,
+  });
+
+  solver.evaluateRiders({
+    riders: [playerFast],
+    spline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+  });
+  const decelDry = solver.getBrakeDecelAt(0);
+  assert.ok(decelDry > 0.5, `high-speed approach to hairpin must trigger lookahead braking (got ${decelDry.toFixed(2)} m/s²)`);
+  assert.equal(playerFast.isBraking, true);
+  assert.ok((playerFast.brakeIntensity ?? 0) > 0.10);
+
+  // Even while pedaling at 650W on -6% grade, stepPhysics scrubs excess drive and smoothly decelerates
+  const stepRes = stepPhysics({
+    speedMps: playerFast.speed,
+    powerWatts: 650,
+    totalMassKg: 74.8,
+    gradient: -0.06,
+    cdaBase: 0.30,
+    draftReduction: 0,
+    posture: 'drops',
+    dtSeconds: 0.05,
+    crr: 0.0045,
+    brakeDecelMps2: decelDry,
+  });
+  assert.ok(stepRes.acceleration <= -decelDry + 1e-4, 'braking must scrub player drive and decelerate cleanly');
+  assert.ok(
+    playerFast.speed - stepRes.nextSpeedMps < 0.35,
+    'braking must decelerate progressively over dt, never snapping speed instantaneously'
+  );
+
+  // Wet road forces stricter corner limit & stronger braking than dry road at same approach
+  const wetLimitRider = makeCornerTestRider({
+    id: 'player-hairpin',
+    distance: 158,
+    speed: 19.0,
+    lane3dM: spline.sampleIdealLateralOffset(158),
+    dist3dM: 158,
+  });
+  solver.evaluateRiders({
+    riders: [wetLimitRider],
+    spline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: true,
+  });
+  const wetSafeLimit = solver.getSafeSpeedLimitAt(0);
+  solver.evaluateRiders({
+    riders: [playerFast],
+    spline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+  });
+  const drySafeLimit = solver.getSafeSpeedLimitAt(0);
+  assert.ok(
+    wetSafeLimit < drySafeLimit - 1.0,
+    `wet tarmac must impose lower safe corner speed than dry tarmac (wet=${wetSafeLimit.toFixed(2)}, dry=${drySafeLimit.toFixed(2)})`
+  );
+
+  // 2. Longitudinal Pack Braking (Accordion Effect): trailing rider in same lateral corridor brakes behind slower leader
+  const straightLead = makeCornerTestRider({
+    id: 'lead-braker',
+    distance: 70,
+    speed: 9.0,
+    lane3dM: 0.2,
+    dist3dM: 70,
+    brakeIntensity: 0.45,
+    isBraking: true,
+  });
+  const trailingSameLane = makeCornerTestRider({
+    id: 'trail-accordion',
+    distance: 62, // 8m behind in same corridor (|dx| = 0.2m < 0.65m)
+    speed: 15.0,
+    lane3dM: 0.4,
+    dist3dM: 62,
+  });
+  const trailingClearLane = makeCornerTestRider({
+    id: 'trail-clear',
+    distance: 62, // 8m behind but in clear lane (|dx| = 1.6m > 0.65m)
+    speed: 15.0,
+    lane3dM: 1.8,
+    dist3dM: 62,
+  });
+  solver.evaluateRiders({
+    riders: [straightLead, trailingSameLane, trailingClearLane],
+    spline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+  });
+  assert.ok(
+    solver.getFollowLimitAt(1) < 13.5 && solver.getBrakeDecelAt(1) > 1.0,
+    `rider directly behind slower braking rider in same lane must trigger accordion braking (limit=${solver.getFollowLimitAt(1).toFixed(2)}, brake=${solver.getBrakeDecelAt(1).toFixed(2)})`
+  );
+  assert.ok(
+    solver.getFollowLimitAt(2) > 50,
+    'rider in clear adjacent lateral corridor must not be slowed by longitudinal accordion check'
+  );
+
+  // 3. Compromised inside-rail blocked rider brakes earlier and exits corner behind an apex leader
+  const leader = makeCornerTestRider({
+    id: 'apex-leader',
+    distance: 135,
+    speed: 16.5,
+    lane3dM: spline.sampleIdealLateralOffset(135),
+    dist3dM: 135,
+  });
+  const boxedInside = makeCornerTestRider({
+    id: 'boxed-inside',
+    distance: 135,
+    speed: 16.5,
+    lane3dM: 2.8, // Trapped on inside right rail approaching right hairpin
+    dist3dM: 135,
+  });
+  const blocker = makeCornerTestRider({
+    id: 'side-blocker',
+    distance: 135.2,
+    speed: 16.0,
+    lane3dM: 1.9, // Blocks boxedInside from steering left toward idealOffset
+    dist3dM: 135.2,
+  });
+
+  const simDt = 0.05;
+  for (let tick = 0; tick < 160; tick++) {
+    // Leader smoothly tracks the ideal racing line; boxedInside stays trapped on inside rail alongside blocker
+    leader.lane3dM = spline.sampleIdealLateralOffset(leader.distance);
+    leader.dist3dM = leader.distance;
+    boxedInside.lane3dM = 2.8;
+    boxedInside.dist3dM = boxedInside.distance;
+    blocker.distance = boxedInside.distance + 0.2;
+    blocker.dist3dM = blocker.distance;
+    blocker.lane3dM = 1.9;
+    blocker.speed = boxedInside.speed;
+
+    solver.evaluateRiders({
+      riders: [leader, boxedInside, blocker],
+      spline,
+      getRoadTypeAtDistance: () => 'tarmac',
+      isWetRoad: false,
+    });
+
+    for (let idx = 0; idx < 2; idx++) {
+      const r = idx === 0 ? leader : boxedInside;
+      const bDecel = solver.getBrakeDecelAt(idx);
+      const step = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: bDecel > 0.1 ? 0 : 260,
+        totalMassKg: 74.8,
+        gradient: -0.06,
+        cdaBase: 0.30,
+        draftReduction: 0,
+        posture: 'drops',
+        dtSeconds: simDt,
+        crr: 0.0045,
+        brakeDecelMps2: bDecel,
+      });
+      r.speed = step.nextSpeedMps;
+      r.distance += step.distanceTraveledMeters;
+    }
+  }
+
+  assert.ok(
+    leader.distance > boxedInside.distance + 2.0,
+    `apex leader must open a natural post-corner gap over blocked inside-rail rider (leader=${leader.distance.toFixed(1)}m vs inside=${boxedInside.distance.toFixed(1)}m)`
+  );
+
+  // 4. Coarse low-quality / distant scan remains deterministic and still brakes safely
+  const farRider = makeCornerTestRider({
+    id: 'far-coarse',
+    distance: 158,
+    speed: 19.0,
+    lane3dM: 0,
+    dist3dM: 158,
+  });
+  solver.evaluateRiders({
+    riders: [farRider],
+    spline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+    focusDistM: 600,
+    lowQuality: true,
+  });
+  const coarseDecelA = solver.getBrakeDecelAt(0);
+  solver.evaluateRiders({
+    riders: [farRider],
+    spline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+    focusDistM: 600,
+    lowQuality: true,
+  });
+  const coarseDecelB = solver.getBrakeDecelAt(0);
+  assert.equal(coarseDecelA, coarseDecelB, 'coarse lookahead scan must be strictly deterministic');
+  assert.ok(coarseDecelA > 0.5, `coarse lookahead scan must still detect tight hairpin braking (got ${coarseDecelA.toFixed(2)})`);
+});
+
+test('PackPositioning3D biases open-road leader onto ideal racing line in bends while respecting lateral peer blocking', () => {
+  const bendCourse = buildBendCourse({
+    id: 'pack-line-test',
+    radiusM: 32,
+    arcAngleRad: Math.PI / 2,
+    roadType: 'tarmac',
+  });
+  const spline = new CourseSpline3D(bendCourse, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+  const pack = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  // Solo open-road leader approaching right bend swings wide on entry then claims inside apex
+  const leader = makeCornerTestRider({
+    id: 'open-leader',
+    distance: 150,
+    speed: 14.0,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    laneOffset: 0,
+  });
+
+  let minEntryLane = 0;
+  let maxApexLane = -99;
+  for (let f = 0; f < 130; f++) {
+    leader.distance += leader.speed * dt;
+    pack.update([leader], spline, dt, spline.totalDistanceM);
+    const l = leader.lane3dM ?? 0;
+    if (leader.distance < 180 && l < minEntryLane) minEntryLane = l;
+    if (leader.distance >= 195 && leader.distance <= 218 && l > maxApexLane) maxApexLane = l;
+  }
+  assert.ok(
+    minEntryLane < -0.5,
+    `open-road leader should swing outside before right-turn entry (minEntryLane=${minEntryLane.toFixed(2)}m)`
+  );
+  assert.ok(
+    maxApexLane > 1.8,
+    `open-road leader should claim inside apex racing line (maxApexLane=${maxApexLane.toFixed(2)}m)`
+  );
+
+  // Side-by-side riders entering corner abreast preserve lateral clearance (blocked rider cannot cross peer)
+  const pack2 = new PackPositioning3D();
+  const sideRiders = [
+    makeCornerTestRider({ id: 'side-inside', distance: 175, speed: 13.0, laneOffset: 0.75, targetRole: 'pull' }),
+    makeCornerTestRider({ id: 'side-mid', distance: 175, speed: 13.0, laneOffset: 0.25, targetRole: 'pull' }),
+    makeCornerTestRider({ id: 'side-outside', distance: 175, speed: 13.0, laneOffset: -0.35, targetRole: 'pull' }),
+  ];
+  for (let f = 0; f < 45; f++) {
+    for (const r of sideRiders) r.distance += r.speed * dt;
+    pack2.update(sideRiders, spline, dt, spline.totalDistanceM);
+  }
+  for (let i = 0; i < sideRiders.length; i++) {
+    for (let j = i + 1; j < sideRiders.length; j++) {
+      const dLong = Math.abs((sideRiders[i].dist3dM ?? 0) - (sideRiders[j].dist3dM ?? 0));
+      const dLat = Math.abs((sideRiders[i].lane3dM ?? 0) - (sideRiders[j].lane3dM ?? 0));
+      if (dLong < 1.50) {
+        assert.ok(
+          dLat >= 0.80,
+          `lateral blocking must remain active through bends (dLong=${dLong.toFixed(2)}m, dLat=${dLat.toFixed(2)}m)`
+        );
+      }
+    }
+  }
+});
+
+test('PelotonRenderer3D couples realized effectiveKappa to lean/tuck and brakeIntensity > 0.15 to pedaling pause, brake-lever hand shift, and rearward weight shift', () => {
+  const bendCourse = buildBendCourse({
+    id: 'renderer-coupling-test',
+    radiusM: 35,
+    arcAngleRad: Math.PI / 2,
+    roadType: 'tarmac',
+  });
+  const spline = new CourseSpline3D(bendCourse, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+  const renderer = new PelotonRenderer3D(8);
+  const dt = 1 / 60;
+  const simCadenceStep = (90 / 60) * Math.PI * 2 * dt;
+
+  // 1. Two riders at identical speed & road position, one on racing line (lower |κ_eff|), one pinched inside (higher |κ_eff|)
+  const apexRider = makeCornerTestRider({
+    id: 'ideal-line-rider',
+    distance: 200,
+    speed: 14.0,
+    effectiveCurvatureRadPerM: 0.022,
+    effectiveCurvatureAheadRadPerM: 0.022,
+    brakeIntensity: 0,
+  });
+  const tightInsideRider = makeCornerTestRider({
+    id: 'tight-inside-rider',
+    distance: 200,
+    speed: 14.0,
+    effectiveCurvatureRadPerM: 0.042,
+    effectiveCurvatureAheadRadPerM: 0.042,
+    brakeIntensity: 0,
+  });
+
+  for (let f = 0; f < 60; f++) {
+    apexRider.pedalAngle = (apexRider.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    tightInsideRider.pedalAngle = (tightInsideRider.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    renderer.update(
+      [apexRider, tightInsideRider],
+      spline,
+      apexRider.id,
+      dt,
+      false,
+      null,
+      spline.totalDistanceM,
+      [],
+      null,
+      bendCourse
+    );
+  }
+  const apexSt = renderer.getRiderVisualState(apexRider.id)!;
+  const tightSt = renderer.getRiderVisualState(tightInsideRider.id)!;
+  assert.ok(
+    tightSt.currentLean > apexSt.currentLean + 0.15,
+    `tighter effectiveKappa must visibly lean bike harder (tight=${(tightSt.currentLean * 180 / Math.PI).toFixed(1)}° vs ideal=${(apexSt.currentLean * 180 / Math.PI).toFixed(1)}°)`
+  );
+
+  // 2. Braking pose coupling on straight approach (brakeIntensity = 0.65 > 0.15, κ_eff = 0):
+  //    pauses pedaling, shifts hands toward brake levers, and shifts pelvis rearward along -Z
+  const readPelvisAndHand = (riderToInspect: RiderState, frames: number) => {
+    renderer.resetState();
+    for (let f = 0; f < frames; f++) {
+      renderer.update(
+        [riderToInspect],
+        spline,
+        riderToInspect.id,
+        dt,
+        false,
+        null,
+        spline.totalDistanceM,
+        [],
+        null,
+        bendCourse
+      );
+      riderToInspect.pedalAngle = (riderToInspect.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    }
+    const meshes = renderer.root.children.filter(
+      (c): c is THREE.InstancedMesh => c instanceof THREE.InstancedMesh
+    );
+    const bikeFrames = meshes.find((m) => m.name === 'peloton-bike-frames')!;
+    const pelvisMesh = meshes.find((m) => m.name === 'peloton-pelvis')!;
+    const forearms = meshes.find((m) => m.name === 'peloton-forearms')!;
+    const bikeMat = new THREE.Matrix4();
+    const invBikeMat = new THREE.Matrix4();
+    const m = new THREE.Matrix4();
+    const localM = new THREE.Matrix4();
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3();
+
+    bikeFrames.getMatrixAt(0, bikeMat);
+    invBikeMat.copy(bikeMat).invert();
+
+    pelvisMesh.getMatrixAt(0, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const pelvisZ = p.z;
+
+    forearms.getMatrixAt(0, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const fY = new THREE.Vector3(0, 1, 0).applyQuaternion(q).normalize();
+    const handPos = p.clone().addScaledVector(fY, s.y);
+
+    return {
+      st: renderer.getRiderVisualState(riderToInspect.id)!,
+      pelvisZ,
+      handPos,
+    };
+  };
+
+  const normalCruiser = makeCornerTestRider({
+    id: 'brake-compare',
+    distance: 60,
+    speed: 14.0,
+    power: 240,
+    cadence: 90,
+    posture: 'hoods',
+    pedalAngle: 1.1,
+    effectiveCurvatureRadPerM: 0,
+    effectiveCurvatureAheadRadPerM: 0,
+    brakeIntensity: 0,
+  });
+  const normalPose = readPelvisAndHand(normalCruiser, 45);
+
+  const brakingRider = makeCornerTestRider({
+    id: 'brake-compare',
+    distance: 60,
+    speed: 14.0,
+    power: 240,
+    cadence: 90,
+    posture: 'hoods',
+    pedalAngle: 1.1,
+    effectiveCurvatureRadPerM: 0,
+    effectiveCurvatureAheadRadPerM: 0,
+    brakeIntensity: 0.65,
+    isBraking: true,
+  });
+  const brakingPose = readPelvisAndHand(brakingRider, 45);
+
+  // Crank pauses immediately under braking (stays pinned at initial 1.1 rad despite pedalAngle advancing)
+  assert.ok(
+    Math.abs(brakingPose.st.visualCrankAngle - 1.1) < 0.02,
+    `braking (brakeIntensity > 0.15) must pause pedaling (crank=${brakingPose.st.visualCrankAngle.toFixed(3)} rad)`
+  );
+  // Subtle rearward weight shift (-Z) compared to normal cruising posture
+  assert.ok(
+    brakingPose.pelvisZ < normalPose.pelvisZ - 0.02,
+    `braking must apply rearward pelvis weight shift (brakingZ=${brakingPose.pelvisZ.toFixed(3)}m vs normalZ=${normalPose.pelvisZ.toFixed(3)}m)`
+  );
+  // Hands shift cleanly toward hoods/drops brake levers
+  assert.ok(
+    Math.abs(brakingPose.handPos.y - BRAKE_HAND_Y) < 0.045 &&
+      Math.abs(brakingPose.handPos.z - BRAKE_HAND_Z) < 0.045,
+    `braking hands should shift toward brake levers (got y=${brakingPose.handPos.y.toFixed(3)}, z=${brakingPose.handPos.z.toFixed(3)})`
+  );
+
+  renderer.dispose();
+});

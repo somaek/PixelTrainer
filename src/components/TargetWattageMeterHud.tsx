@@ -264,7 +264,9 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
   const statusBadgeText = !meter.visible
     ? `🚴 PACELINE ROTATION · ${pullSecs}s`
     : isRotatingOff
-    ? `↩️ ROTATING OFF · ${meter.rotateOffRemainingSec.toFixed(1)}s`
+    ? meter.rotateOffRemainingMeters > 0.2
+      ? `↩️ ROTATING OFF · ${meter.rotateOffRemainingMeters.toFixed(1)}m`
+      : '↩️ ROTATING OFF · SLOTTING'
     : isPulling
     ? `🚴 YOUR TURN TO PULL · ${pullSecs}s`
     : isUpNext
@@ -538,7 +540,7 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
                 ? `TARGET WHEEL: ${meter.rotateOffTargetName.toUpperCase()}${
                     meter.rotateOffSlottingAheadOfSlackers ? ' (AHEAD OF SLACKERS)' : ''
                   }`
-                : 'DROPPING IN BOTTOM CHANNEL'}
+                : 'SWINGING WIDE TO SLOT IN'}
             </span>
             <span className="shrink-0 font-bold text-[#00E5FF]">
               {meter.rotateOffProgressPct}%

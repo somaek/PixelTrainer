@@ -16,6 +16,7 @@ import {
   DRIVETRAIN_EFFICIENCY,
   BIKE_LENGTH,
 } from './physics.ts';
+export { BIKE_LENGTH };
 import {
   advanceRaceCommentTime,
   tryClaimRaceComment,
@@ -79,6 +80,74 @@ export const WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2 = 0.32; // Immediate rele
 export const WHEEL_LOCK_3D_SURGE_HOLD_SEC = 0.16; // Brief debounce so micro-ripples stay locked
 export const WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS = 0.95; // Clear momentum overtaking differential (~3.4 km/h)
 export const WHEEL_LOCK_3D_BREAKOUT_COOLDOWN_SEC = 1.4;
+
+/**
+ * Minimum crosswind wake skew (meters of lateral drift per meter of longitudinal gap)
+ * before working pacelines shift from strict single-file into a gentle echelon stagger.
+ */
+export const CROSSWIND_ECHELON_MIN_SKEW = 0.035;
+export const ROTATE_OFF_EMERGENCY_TIMEOUT_SEC = 25.0;
+export const ROTATE_OFF_WIDE_LANE_2D = 0.84;
+export const ROTATE_OFF_CLIMB_LANE_2D = 0.56;
+/** Maximum riders allowed to roll past before a rotating-off rider looks to slot back in (caps big-group drops). */
+export const ROTATE_OFF_MAX_DROP_POSITIONS = 5;
+/** Uphill grade threshold (decimal) where riders switch to low-delta climbing rotation (slot behind next wheel). */
+export const ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD = 0.035;
+/** On climbs, slot cleanly behind the rider directly behind instead of dropping deep through the group. */
+export const ROTATE_OFF_CLIMB_MAX_DROP_POSITIONS = 1;
+
+/**
+ * Converts wind speed (km/h) and signed crosswind projection (-1..+1) into
+ * lateral wake skew (m per m of gap) shared between 3D aero wake and 3D paceline alignment.
+ * Below 18 km/h effective crosswind, returns 0 so pacelines stay strictly single-file.
+ */
+export function computeCrosswindSkew(
+  windSpeedKmh: number,
+  crosswindProjection: number = 0
+): number {
+  if (!Number.isFinite(windSpeedKmh) || !Number.isFinite(crosswindProjection)) return 0;
+  const effCrossKmh = Math.abs(windSpeedKmh * crosswindProjection);
+  if (effCrossKmh < 18.0) return 0;
+  const strength = Math.min(1.0, (effCrossKmh - 18.0) / 22.0);
+  const sign = crosswindProjection >= 0 ? 1 : -1;
+  return sign * (0.04 + 0.20 * strength);
+}
+
+/**
+ * Projects a prevailing wind bearing (radians) onto the local course heading (radians)
+ * so crosswind echelons appear only on exposed crosswind stretches and return to strict
+ * single-file on calm, headwind, or tailwind roads.
+ */
+export function computeCourseCrosswindSkew(
+  windSpeedKmh: number,
+  roadHeadingRad: number,
+  prevailingWindRad: number = 0.65
+): number {
+  if (!Number.isFinite(windSpeedKmh) || windSpeedKmh < 18.0) return 0;
+  if (!Number.isFinite(roadHeadingRad)) return 0;
+  const crossProj = Math.sin(prevailingWindRad - roadHeadingRad);
+  return computeCrosswindSkew(windSpeedKmh, crossProj);
+}
+
+/**
+ * Resolves the decisive peel-off side (-1 left, +1 right) away from the wind/working echelon
+ * or opposite the working line relative to road center.
+ */
+export function resolveRotateOffSide(
+  crosswindSkew: number = 0,
+  workingLaneOffset: number = 0
+): -1 | 1 {
+  if (Number.isFinite(crosswindSkew) && Math.abs(crosswindSkew) >= CROSSWIND_ECHELON_MIN_SKEW) {
+    // When crosswindSkew > 0, the sheltered echelon steps toward +lane (right),
+    // so the open peel-off corridor opposite the working line is -1 (left), and vice versa.
+    return crosswindSkew > 0 ? -1 : 1;
+  }
+  if (Number.isFinite(workingLaneOffset)) {
+    if (workingLaneOffset > 0.12) return -1;
+    if (workingLaneOffset < -0.12) return 1;
+  }
+  return 1;
+}
 
 export interface Realistic3DDraftOptions {
   dtSeconds?: number;
@@ -508,6 +577,16 @@ export function computeRealistic3DDraft(
 
     const selfDist = draft3DDistScratch[selfIdx];
     const selfLane = draft3DLaneScratch[selfIdx];
+    const selfSpeed = Number.isFinite(self.speed) ? self.speed : 0;
+    const selfGrad = Number.isFinite(self.currentGradient) ? self.currentGradient : 0;
+    // On fast descents (>13.5 m/s or <-2% grade), aerodynamic wake cones stretch farther behind
+    // riders & packs so real-world 65-85 km/h descending groups hold wheels cleanly across 2-6m gaps.
+    // On flats & climbs (speed <= 13.5 m/s, grade >= -2%), wakeStretch is strictly 1.0.
+    const descentSpeedBoost = selfSpeed > 13.5 ? Math.min(0.28, (selfSpeed - 13.5) * 0.032) : 0;
+    const descentGradBoost = selfGrad < -0.02 ? Math.min(0.24, (-selfGrad - 0.02) * 4.0) : 0;
+    const wakeStretch = 1 + descentSpeedBoost + descentGradBoost;
+    const invWakeStretch = 1 / wakeStretch;
+    const maxFlankGapM = 5.5 * wakeStretch;
 
     let maxDirectWake = 0;
     let restExposure = 1.0;
@@ -531,7 +610,11 @@ export function computeRealistic3DDraft(
       const signedLatNoWind = draft3DLaneScratch[otherIdx] - selfLane;
       const signedLat = signedLatNoWind + gapM * crosswindSkew;
       const dLat = signedLat < 0 ? -signedLat : signedLat;
-      const directWake = evalSingleRiderWake3D(gapM, signedLatNoWind, crosswindSkew);
+      const directWake = evalSingleRiderWake3D(
+        gapM * invWakeStretch,
+        signedLatNoWind,
+        crosswindSkew
+      );
 
       if (directWake > 1e-5) {
         if (directWake > maxDirectWake) {
@@ -545,8 +628,8 @@ export function computeRealistic3DDraft(
       }
 
       // Flanking pocket shields ahead-and-to-the-side
-      if (rawGap >= 0.2 && gapM <= 5.5 && dLat >= 0.65 && dLat <= 2.2) {
-        const flankLongRaw = 1 - (gapM - 0.2) / 5.3;
+      if (rawGap >= 0.2 && gapM <= maxFlankGapM && dLat >= 0.65 && dLat <= 2.2) {
+        const flankLongRaw = 1 - (gapM - 0.2) / Math.max(1.0, maxFlankGapM - 0.2);
         const flankLong = flankLongRaw < 0.15 ? 0.15 : flankLongRaw > 1.0 ? 1.0 : flankLongRaw;
         const flankLatRaw = 1 - (dLat - 0.65) / 1.55;
         const flankLat = flankLatRaw < 0.2 ? 0.2 : flankLatRaw > 1.0 ? 1.0 : flankLatRaw;
@@ -570,6 +653,19 @@ export function computeRealistic3DDraft(
       const minFlank = leftFlank < rightFlank ? leftFlank : rightFlank;
       rawTarget +=
         frontalGate * (0.095 * leftFlank + 0.095 * rightFlank + 0.05 * minFlank);
+    }
+
+    // 2b. Smaller-framed riders tucked inside a pack's slipstream on fast descents experience
+    //     deeper fractional wake envelopment (0 bonus solo or on flats/climbs; capped at 0.78).
+    if (selfGrad < -0.025 && selfSpeed > 13.5 && rawTarget >= 0.20) {
+      const riderWeightKg = Number.isFinite(self.weightKg) ? self.weightKg : 70;
+      const lightFactor = Math.max(0, Math.min(1, (72 - riderWeightKg) / 16));
+      if (lightFactor > 0) {
+        const gradTerm = Math.min(1, (-selfGrad - 0.025) / 0.045);
+        const spdTerm = Math.min(1, (selfSpeed - 13.5) / 8.0);
+        const descentFactor = 0.65 * gradTerm + 0.35 * spdTerm;
+        rawTarget += lightFactor * descentFactor * 0.095;
+      }
     }
 
     // 3. Subtle upstream wake-pressure fill bonus from tightly tucked trailing rider
@@ -781,17 +877,24 @@ export function apply3DSoftWheelLockAndBlocking(
     }
 
     // 2. Gentle aft draft-pocket hold to cushion minor wattage ripples without towing dropped riders
-    if (wheelGap >= 0.25 && wheelGap <= 1.45 && self.speed < bestLeader.speed) {
+    const isFastDescentLock = (self.currentGradient ?? 0) < -0.025 && self.speed > 13.0;
+    const maxHoldGapM = isFastDescentLock ? 1.95 : 1.45;
+    if (wheelGap >= 0.25 && wheelGap <= maxHoldGapM && self.speed < bestLeader.speed) {
       const speedDeficit = bestLeader.speed - self.speed;
-      const minPedalWatts = Math.max(80, (self.criticalPower || 300) * 0.32);
+      const minPedalWatts = isFastDescentLock
+        ? 0
+        : Math.max(80, (self.criticalPower || 300) * 0.32);
+      const maxDeficitMps = isFastDescentLock ? 0.68 : 0.48;
+      const minAccelDelta = isFastDescentLock ? -0.35 : -0.22;
       if (
         !self.isBonked &&
         self.power >= minPedalWatts &&
-        speedDeficit <= 0.48 &&
-        accelDelta > -0.22
+        speedDeficit <= maxDeficitMps &&
+        accelDelta > minAccelDelta
       ) {
-        const gapFactor = Math.max(0, Math.min(1, 1 - (wheelGap - 0.35) / 1.1));
-        const holdAssist = Math.min(speedDeficit, 0.38 * dt) * (0.45 + 0.55 * gapFactor);
+        const gapFactor = Math.max(0, Math.min(1, 1 - (wheelGap - 0.35) / (maxHoldGapM - 0.35)));
+        const assistRate = isFastDescentLock ? 0.55 : 0.38;
+        const holdAssist = Math.min(speedDeficit, assistRate * dt) * (0.45 + 0.55 * gapFactor);
         self.speed += holdAssist;
       }
     }
@@ -2217,8 +2320,11 @@ export function isRiderSitInSlacker(rider: RiderState, isGroupRide: boolean): bo
 /**
  * Resolves the target rider whose rear wheel a rotating-off rider should drop behind
  * before merging back into the paceline:
- * - Working pullers slot behind the LAST working puller (ahead of sit-in slackers).
- * - Sit-in slackers (and Group Ride riders) drop all the way to the group tail.
+ * - On climbs (>= 3.5% grade): slots directly behind the immediate rider behind to avoid big speed deltas.
+ * - Working pullers slot behind the last working puller (ahead of sit-in slackers), capped at a handful
+ *   of positions (`ROTATE_OFF_MAX_DROP_POSITIONS`) so riders in large groups don't give up 15-40 places.
+ * - Sit-in slackers and Group Ride riders also cap drop depth at `ROTATE_OFF_MAX_DROP_POSITIONS` in big groups.
+ * - Honors a valid latched `rotateOffTargetRiderId` mid-rotation so shuffling behind doesn't push the target deeper.
  */
 export function findRotateOffSlotTargetRider(
   rider: RiderState,
@@ -2245,45 +2351,76 @@ export function findRotateOffSlotTargetRider(
 
   const tailRider = otherInLine.length > 0 ? otherInLine[otherInLine.length - 1] : null;
   const isSitIn = isRiderSitInSlacker(rider, isGroupRide);
+  const isClimbing = (rider.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
+  const workingPullers = isGroupRide
+    ? otherInLine
+    : otherInLine.filter((o) => !isRiderSitInSlacker(o, isGroupRide));
 
-  if (isGroupRide || isSitIn) {
-    return {
-      targetRider: tailRider,
-      tailRider,
-      otherInLine,
-      isBehindWorkingRotation: false,
-      isSitIn,
-    };
+  const isBehindWorkingLine = (candidate: RiderState | null): boolean =>
+    !isGroupRide &&
+    !isSitIn &&
+    !isClimbing &&
+    candidate !== null &&
+    workingPullers.length > 0 &&
+    workingPullers.length < otherInLine.length &&
+    candidate.id === workingPullers[workingPullers.length - 1].id;
+
+  // Honor latched target mid-rotation if still active in line & within sensible longitudinal range
+  if (rider.pacelinePhase === 'rotating-off' && rider.rotateOffTargetRiderId) {
+    const latchedIdx = otherInLine.findIndex((o) => o.id === rider.rotateOffTargetRiderId);
+    if (latchedIdx >= 0) {
+      const latched = otherInLine[latchedIdx];
+      const deltaDist = rider.distance - latched.distance;
+      const climbStillImmediate =
+        !isClimbing ||
+        otherInLine.filter((o) => o.distance <= rider.distance + 0.8 && o.distance > latched.distance)
+          .length <= 1;
+      if (deltaDist >= -24 && deltaDist <= 24 && climbStillImmediate) {
+        return {
+          targetRider: latched,
+          tailRider,
+          otherInLine,
+          isBehindWorkingRotation: isBehindWorkingLine(latched),
+          isSitIn,
+        };
+      }
+    }
   }
 
-  const workingPullers = otherInLine.filter((o) => !isRiderSitInSlacker(o, isGroupRide));
-  const lastWorkingRider =
-    workingPullers.length > 0 ? workingPullers[workingPullers.length - 1] : null;
+  const candidatePool = isClimbing
+    ? otherInLine
+    : isGroupRide || isSitIn
+    ? otherInLine
+    : workingPullers.length > 0
+    ? workingPullers
+    : otherInLine;
 
-  if (lastWorkingRider) {
-    return {
-      targetRider: lastWorkingRider,
-      tailRider,
-      otherInLine,
-      isBehindWorkingRotation: lastWorkingRider.id !== tailRider?.id,
-      isSitIn,
-    };
+  const maxDropPositions = isClimbing
+    ? ROTATE_OFF_CLIMB_MAX_DROP_POSITIONS
+    : ROTATE_OFF_MAX_DROP_POSITIONS;
+
+  const behindOrNear = candidatePool.filter((o) => o.distance <= rider.distance + 0.8);
+  let targetRider: RiderState | null = null;
+  if (behindOrNear.length > 0) {
+    targetRider = behindOrNear[Math.min(behindOrNear.length - 1, maxDropPositions - 1)];
+  } else if (candidatePool.length > 0) {
+    targetRider = candidatePool[Math.min(candidatePool.length - 1, maxDropPositions - 1)];
   }
 
   return {
-    targetRider: tailRider,
+    targetRider,
     tailRider,
     otherInLine,
-    isBehindWorkingRotation: false,
+    isBehindWorkingRotation: isBehindWorkingLine(targetRider),
     isSitIn,
   };
 }
 
 /**
- * Clears a player's bottom-channel rotate-off state atomically so `pacelinePhase`
- * and `playerRotateOffTimer` never drift out of sync.
+ * Clears a rider's rotate-off state atomically so `pacelinePhase`, stage, side,
+ * and target references never drift out of sync.
  */
-function clearPlayerRotateOffState(
+export function clearRotateOffState(
   rider: RiderState,
   nextPhase: 'solo' | 'following'
 ): void {
@@ -2291,113 +2428,337 @@ function clearPlayerRotateOffState(
   rider.rotatingTimer = 0;
   rider.rotateOffTargetRiderId = null;
   rider.rotateOffInitialGapMeters = 0;
+  rider.rotateOffStage = null;
+  rider.rotateOffSide = 0;
   rider.pacelinePhase = nextPhase;
   rider.pacelineLaneTarget = 0.0;
 }
 
+function clearPlayerRotateOffState(
+  rider: RiderState,
+  nextPhase: 'solo' | 'following'
+): void {
+  clearRotateOffState(rider, nextPhase);
+}
+
 /**
- * Returns true when a rotating-off player has already dropped cleanly behind their
- * target slotting wheel (last working rider when pulling, or group tail when sitting in)
- * and the center channel is clear to merge back.
+ * Computes live distance-tapered target speed & watts for a rider currently swinging wide
+ * and slotting behind their chosen wheel (gentle brake feathering on flats/descents,
+ * and low-delta momentum-preserving ease on climbs).
  */
-function isPlayerClearBehindPackForMerge(
-  player: RiderState,
+export function computeRotateOffSpeedPlan(
+  rider: RiderState,
+  targetRider: RiderState | null,
+  groupAvgSpeed: number
+): {
+  slotDistM: number;
+  gapToSlotM: number;
+  targetSpeedMps: number;
+  shouldFeatherBrakes: boolean;
+  stage: 'swing-out' | 'braking' | 'matching' | 'tucking';
+  targetWatts: number;
+} {
+  const isClimbing = (rider.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
+  const minSpeedFloor = isClimbing ? 2.0 : 4.0;
+  const refSpeed = Math.max(
+    isClimbing ? 2.0 : 4.5,
+    targetRider ? targetRider.speed : Number.isFinite(groupAvgSpeed) ? groupAvgSpeed : rider.speed || 10.0
+  );
+  const slotDistM = targetRider
+    ? targetRider.distance - (BIKE_LENGTH + 0.35)
+    : rider.distance - 2.0;
+  const gapToSlotM = rider.distance - slotDistM;
+
+  let targetSpeedMps: number;
+  let shouldFeatherBrakes = false;
+  let stage: 'swing-out' | 'braking' | 'matching' | 'tucking';
+
+  if (isClimbing) {
+    // On climbs, avoid harsh speed deltas or braking: keep strong climbing speed and ease just
+    // enough (~1.6-2.2 km/h, tapering smoothly to ~0.7 km/h) for the rider directly behind to roll past cleanly.
+    if (gapToSlotM > 1.2) {
+      const dropDeltaMps = Math.min(0.62, 0.45 + (gapToSlotM - 1.2) * 0.06);
+      targetSpeedMps = Math.max(minSpeedFloor, refSpeed - dropDeltaMps);
+      shouldFeatherBrakes = false;
+      stage = (rider.rotatingTimer ?? 0) < 0.35 ? 'swing-out' : 'matching';
+    } else if (gapToSlotM > 0.0) {
+      const frac = gapToSlotM / 1.2;
+      const dropDeltaMps = 0.18 + 0.27 * frac;
+      targetSpeedMps = Math.max(minSpeedFloor, refSpeed - dropDeltaMps);
+      shouldFeatherBrakes = false;
+      stage = 'matching';
+    } else {
+      const overshootM = -gapToSlotM;
+      const catchUpBoostMps =
+        overshootM > 0.35 ? Math.min(1.1, 0.20 + (overshootM - 0.35) * 0.5) : 0.0;
+      targetSpeedMps = Math.max(minSpeedFloor, refSpeed + catchUpBoostMps);
+      shouldFeatherBrakes = false;
+      stage = 'tucking';
+    }
+  } else if (gapToSlotM > 2.2) {
+    // Well ahead of the target wheel: drop crisply (-3.6 to -5.6 km/h) so we clear the line cleanly
+    const dropDeltaMps = Math.min(1.55, 1.0 + (gapToSlotM - 2.2) * 0.08);
+    targetSpeedMps = Math.max(minSpeedFloor, refSpeed - dropDeltaMps);
+    shouldFeatherBrakes = rider.speed > targetSpeedMps + 0.12;
+    stage = (rider.rotatingTimer ?? 0) < 0.45 ? 'swing-out' : 'braking';
+  } else if (gapToSlotM > 0.0) {
+    // Approaching target rear wheel: smoothly taper drop speed back to 0 so arrival matches pace
+    const frac = gapToSlotM / 2.2;
+    const dropDeltaMps = 1.0 * frac;
+    targetSpeedMps = Math.max(minSpeedFloor, refSpeed - dropDeltaMps);
+    shouldFeatherBrakes = rider.speed > targetSpeedMps + 0.18 && gapToSlotM > 0.65;
+    stage = gapToSlotM <= 0.65 ? 'matching' : 'braking';
+  } else {
+    // Cleared behind the target rear wheel: anti-drop match / gentle catch-up so we NEVER get dropped
+    const overshootM = -gapToSlotM;
+    const catchUpBoostMps =
+      overshootM > 0.45 ? Math.min(1.45, 0.25 + (overshootM - 0.45) * 0.55) : 0.0;
+    targetSpeedMps = Math.max(minSpeedFloor, refSpeed + catchUpBoostMps);
+    shouldFeatherBrakes = false;
+    stage = 'tucking';
+  }
+
+  let targetWatts = 0;
+  if (!isClimbing && (shouldFeatherBrakes || gapToSlotM > 1.6)) {
+    // Soft-pedal / coast while feathering brakes on flat/rolling/descents
+    targetWatts = (rider.currentGradient || 0) > 0.025 ? Math.round((rider.criticalPower || 300) * 0.3) : 0;
+  } else {
+    const effCda = calculateEffectiveCda(rider.cdaBase || 0.31, rider.draftBenefit || 0.04, 'hoods');
+    const aeroForce = calculateAeroForce(effCda, targetSpeedMps, 0, 200);
+    const totalMass = (rider.weightKg || 70) + (rider.bikeWeightKg || 8);
+    const rollingForce = calculateRollingResistanceForce(totalMass, rider.currentGradient || 0);
+    const gravityForce = calculateGravityForce(totalMass, rider.currentGradient || 0);
+    const steadyWatts = Math.max(
+      0,
+      Math.round(((aeroForce + rollingForce + gravityForce) * targetSpeedMps) / DRIVETRAIN_EFFICIENCY)
+    );
+    const speedDelta = targetSpeedMps - rider.speed;
+    let adjustedWatts = steadyWatts;
+    if (speedDelta > 0.1) {
+      adjustedWatts += Math.round(speedDelta * totalMass * 3.0);
+    } else if (isClimbing && speedDelta < -0.08) {
+      // Gentle gravity-assisted ease on climbs — never slash power to a crawl
+      adjustedWatts = Math.max(
+        Math.round(steadyWatts * 0.68),
+        steadyWatts + Math.round(speedDelta * totalMass * 1.4)
+      );
+    }
+    targetWatts = Math.min(
+      Math.round((rider.criticalPower || 300) * 1.15),
+      Math.max(0, adjustedWatts)
+    );
+  }
+
+  return {
+    slotDistM,
+    gapToSlotM,
+    targetSpeedMps,
+    shouldFeatherBrakes,
+    stage,
+    targetWatts,
+  };
+}
+
+/**
+ * Returns true when a rotating-off rider has dropped cleanly behind their target
+ * slotting wheel (last working rider when pulling, or group tail when sitting in)
+ * and matched pace so they tuck in without getting dropped.
+ */
+function isRiderClearBehindTargetForMerge(
+  rider: RiderState,
   groupRiders: RiderState[]
 ): boolean {
-  const isGroupRide = player.raceMode === 'group-ride';
-  const { targetRider, otherInLine } = findRotateOffSlotTargetRider(
-    player,
+  const isGroupRide = rider.raceMode === 'group-ride';
+  const { targetRider, tailRider, otherInLine } = findRotateOffSlotTargetRider(
+    rider,
     groupRiders,
     isGroupRide
   );
   if (otherInLine.length === 0 || !targetRider) {
     return true;
   }
-  const hasDroppedBehindFront = player.distance <= otherInLine[0].distance - 1.0;
-  return (
-    hasDroppedBehindFront &&
-    player.distance <= targetRider.distance - 1.5 &&
-    canSafelyMergeToCenter(player, groupRiders)
-  );
+  const hasDroppedBehindFront = rider.distance <= otherInLine[0].distance - 1.0;
+  const hasClearedTargetRear = rider.distance <= targetRider.distance - BIKE_LENGTH;
+  if (!hasDroppedBehindFront || !hasClearedTargetRear) {
+    return false;
+  }
+  // When slotting mid-pack (behind a capped big-group wheel, climbing 2nd wheel, or ahead of slackers),
+  // riders directly behind targetRider occupy the tight ~1.9m draft line so requiring a 3.5m empty corridor
+  // would block merging and force dropping all the way to the tail. Let the pack engine open the slot smoothly.
+  const isMidPackSlot = tailRider !== null && targetRider.id !== tailRider.id;
+  if (isMidPackSlot) {
+    return true;
+  }
+  return canSafelyMergeToCenter(rider, groupRiders);
 }
 
 /**
- * Advances or exits a player's bottom-channel rotate-off state across any group size.
- * Returns true while still holding the bottom channel, or false once merged to center.
+ * Advances or completes position-driven wide rotate-off for ANY rider (player or AI):
+ * - No fixed 5-second cutoff: stays wide until physically clearing the last working wheel.
+ * - Dynamically feathers brakes on flats/descents to drop crisply without hanging beside the puller.
+ * - Enforces an anti-drop speed floor & smooth pace match so rotating riders NEVER get dropped off the back.
  */
-function stepPlayerRotateOffState(
+function stepPositionBasedRotateOff(
   rider: RiderState,
   groupRiders: RiderState[],
+  allRiders: RiderState[],
   dtSeconds: number,
   newlyRotatedId: string | null,
-  groupAvgSpeed?: number
+  groupAvgSpeed?: number,
+  crosswindSkew: number = 0
 ): boolean {
-  if (!rider.isPlayer) return false;
-  const hasActiveTimer = (rider.playerRotateOffTimer ?? 0) > 0;
+  const hasLegacyTimer = (rider.playerRotateOffTimer ?? 0) > 0;
   const isRotatingPhase = rider.pacelinePhase === 'rotating-off';
-  if (!hasActiveTimer && !isRotatingPhase) return false;
+  if (!hasLegacyTimer && !isRotatingPhase) return false;
 
   if (groupRiders.length < 2) {
-    clearPlayerRotateOffState(rider, 'solo');
+    clearRotateOffState(rider, 'solo');
+    return false;
+  }
+
+  // Player attacking immediately cancels rotate-off
+  if (rider.isPlayer && rider.targetRole === 'attack') {
+    clearRotateOffState(rider, 'following');
     return false;
   }
 
   const isGroupRide = rider.raceMode === 'group-ride';
   const slotInfo = findRotateOffSlotTargetRider(rider, groupRiders, isGroupRide);
-  rider.rotateOffTargetRiderId = slotInfo.targetRider?.id ?? null;
+  const targetRider = slotInfo.targetRider;
+  rider.rotateOffTargetRiderId = targetRider?.id ?? null;
+
+  // Latch a decisive peel-off side away from wind / opposite the working line
+  if (!rider.rotateOffSide) {
+    const workLane = targetRider?.laneOffset ?? rider.laneOffset ?? 0;
+    rider.rotateOffSide = resolveRotateOffSide(crosswindSkew, workLane);
+  }
+  const isClimbing = (rider.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
+  const side = rider.rotateOffSide;
+  const wideCandidates = isClimbing
+    ? side >= 0
+      ? [ROTATE_OFF_CLIMB_LANE_2D, 0.48, 0.68]
+      : [-ROTATE_OFF_CLIMB_LANE_2D, -0.48, -0.68]
+    : side >= 0
+    ? [ROTATE_OFF_WIDE_LANE_2D, 0.72, 0.58]
+    : [-ROTATE_OFF_WIDE_LANE_2D, -0.72, -0.58];
 
   if (rider.id === newlyRotatedId) {
-    if (slotInfo.targetRider) {
+    if (targetRider) {
       rider.rotateOffInitialGapMeters = Math.max(
         1.5,
-        rider.distance - (slotInfo.targetRider.distance - 1.5)
+        rider.distance - (targetRider.distance - (BIKE_LENGTH + 0.35))
       );
     }
-    rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], groupRiders);
+    rider.pacelinePhase = 'rotating-off';
+    rider.playerRotateOffTimer = 0;
+    rider.rotatingTimer = 0;
+    rider.rotateOffStage = 'swing-out';
+    rider.pacelineLaneTarget = pickClearLaneOffset(rider, wideCandidates, groupRiders);
     return true;
   }
 
-  if (isPlayerClearBehindPackForMerge(rider, groupRiders)) {
-    if (!rider.isTrainerControlled && slotInfo.targetRider) {
-      rider.speed = Math.max(rider.speed, slotInfo.targetRider.speed);
+  // Ensure initial gap is populated if entered directly (e.g. from triggerPlayerRotateOff or tests)
+  if ((rider.rotateOffInitialGapMeters ?? 0) <= 0 && targetRider) {
+    rider.rotateOffInitialGapMeters = Math.max(
+      1.5,
+      rider.distance - (targetRider.distance - (BIKE_LENGTH + 0.35))
+    );
+  }
+
+  const refGroupSpeed =
+    groupAvgSpeed ??
+    groupRiders.reduce((s, r) => s + r.speed, 0) / Math.max(1, groupRiders.length);
+  const plan = computeRotateOffSpeedPlan(rider, targetRider, refGroupSpeed);
+
+  // Check position-based completion (rear wheel cleared & clear to merge) or 25s emergency timeout FIRST
+  // so riders already safely behind their slot merge cleanly at group speed instead of surging into the passing lane.
+  const nextRotatingTimer = (rider.rotatingTimer || 0) + dtSeconds;
+  const emergencyTimedOut = nextRotatingTimer >= ROTATE_OFF_EMERGENCY_TIMEOUT_SEC;
+  if (isRiderClearBehindTargetForMerge(rider, groupRiders) || emergencyTimedOut) {
+    if (targetRider && !rider.isTrainerControlled) {
+      rider.speed = Math.max(rider.speed, targetRider.speed);
     }
     if (slotInfo.isBehindWorkingRotation && !slotInfo.isSitIn) {
-      rider.recentSpeech = 'Slotted behind rotation!';
-      rider.recentSpeechTimer = 1.8;
+      if (rider.isPlayer) {
+        rider.recentSpeech = 'Slotted behind rotation!';
+        rider.recentSpeechTimer = 1.8;
+      } else if (tryClaimRaceComment(allRiders, 'Slotted behind rotation!')) {
+        rider.recentSpeech = 'Slotted behind rotation!';
+        rider.recentSpeechTimer = 1.8;
+      }
+      tryApplyDirectStatusEmoji(rider, '🚴', 1.6, 25.0);
+    } else if (!rider.isPlayer) {
+      rider.recentSpeech = null;
+      rider.recentSpeechTimer = 0;
+      tryApplyDirectStatusEmoji(rider, '🚴', 1.2, 25.0);
     }
-    clearPlayerRotateOffState(rider, 'following');
+    clearRotateOffState(rider, 'following');
     return false;
   }
 
-  // For non-BLE-trainer players (Tactical / Manual Sim), automatically regulate drop-back speed
-  // so the rider smoothly drifts back to the last working wheel without getting stuck mid-line.
-  if (!rider.isTrainerControlled && slotInfo.targetRider) {
-    const refSpeed =
-      groupAvgSpeed ??
-      groupRiders.reduce((s, r) => s + r.speed, 0) / Math.max(1, groupRiders.length);
-    const targetDropSpeed = Math.max(5.0, refSpeed - 2.4 / 3.6);
-    if (rider.speed > targetDropSpeed) {
-      rider.speed = Math.max(targetDropSpeed, rider.speed - 1.5 * dtSeconds);
-    } else if (rider.speed < targetDropSpeed - 0.5) {
-      rider.speed = Math.min(targetDropSpeed, rider.speed + 1.2 * dtSeconds);
+  // Anti-drop emergency guard: if rider drifted too far behind target wheel while still unable to merge,
+  // immediately abort rotate-off and accelerate back onto the wheel so they NEVER get dropped off the back.
+  const emergencyOvershootM = isClimbing ? -1.8 : -2.6;
+  if (targetRider && plan.gapToSlotM < emergencyOvershootM) {
+    rider.speed = Math.max(rider.speed, targetRider.speed + (isClimbing ? 0.3 : 0.45));
+    clearRotateOffState(rider, 'following');
+    return false;
+  }
+
+  // Active speed regulation: gentle brake feathering on flats/descents, subtle gravity ease on climbs,
+  // and an anti-drop speed floor near/past the target rear wheel (applies to BOTH AI and Player).
+  if (dtSeconds > 0) {
+    const speedErr = plan.targetSpeedMps - rider.speed;
+    if (speedErr < -0.04) {
+      const decelRate = isClimbing
+        ? Math.min(0.85, Math.max(0.35, -speedErr * 1.1))
+        : Math.min(2.4, Math.max(1.25, -speedErr * 2.2));
+      rider.speed = Math.max(plan.targetSpeedMps, rider.speed - decelRate * dtSeconds);
+    } else if (speedErr > 0.06) {
+      // Anti-drop pace match / gentle acceleration back up to group speed
+      const matchRate = Math.min(2.3, Math.max(1.1, speedErr * 2.4));
+      rider.speed = Math.min(plan.targetSpeedMps, rider.speed + matchRate * dtSeconds);
+    }
+
+    // Hard anti-drop floor near the target wheel: tighter on climbs to protect climbing momentum
+    const floorRangeM = isClimbing ? 1.5 : 1.2;
+    if (targetRider && plan.gapToSlotM <= floorRangeM) {
+      const antiDropFloor = isClimbing
+        ? Math.max(2.0, targetRider.speed - 0.2)
+        : Math.max(4.0, targetRider.speed - 0.35);
+      if (rider.speed < antiDropFloor) {
+        rider.speed = Math.min(antiDropFloor, rider.speed + 2.5 * dtSeconds);
+      }
     }
   }
 
   rider.pacelinePhase = 'rotating-off';
+  rider.playerRotateOffTimer = 0;
   rider.rotatingTimer = (rider.rotatingTimer || 0) + dtSeconds;
-  const remaining = Math.max(0, (rider.playerRotateOffTimer ?? 5.0) - dtSeconds);
-  rider.playerRotateOffTimer = remaining;
-
-  if (remaining <= 0) {
-    if (!rider.isTrainerControlled && slotInfo.targetRider) {
-      rider.speed = Math.max(rider.speed, slotInfo.targetRider.speed);
-    }
-    clearPlayerRotateOffState(rider, 'following');
-    return false;
-  }
-
-  rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], groupRiders);
+  rider.rotateOffStage = plan.stage;
+  rider.pacelineLaneTarget = pickClearLaneOffset(rider, wideCandidates, groupRiders);
   return true;
+}
+
+function stepPlayerRotateOffState(
+  rider: RiderState,
+  groupRiders: RiderState[],
+  dtSeconds: number,
+  newlyRotatedId: string | null,
+  groupAvgSpeed?: number,
+  allRiders: RiderState[] = groupRiders,
+  crosswindSkew: number = 0
+): boolean {
+  if (!rider.isPlayer) return false;
+  return stepPositionBasedRotateOff(
+    rider,
+    groupRiders,
+    allRiders,
+    dtSeconds,
+    newlyRotatedId,
+    groupAvgSpeed,
+    crosswindSkew
+  );
 }
 
 /**
@@ -2665,7 +3026,8 @@ export function updateGroupPacelines(
   playerTeamOrder?: TeamOrder,
   groupRidePullDurationSec: number = GROUP_RIDE_PULL_DURATION_SEC,
   isNeutralized: boolean = false,
-  hasExplicitPlayerTeamOrder?: boolean
+  hasExplicitPlayerTeamOrder?: boolean,
+  crosswindSkew: number = 0
 ): void {
   const allowUserTeamAutoCoalition =
     hasExplicitPlayerTeamOrder !== undefined
@@ -2942,10 +3304,10 @@ export function updateGroupPacelines(
     if (pacelineRiders.length < 2) {
       for (const r of groupRiders) {
         if (
-          r.isPlayer &&
-          (r.pacelinePhase === 'rotating-off' || (r.playerRotateOffTimer ?? 0) > 0)
+          r.pacelinePhase === 'rotating-off' ||
+          (r.playerRotateOffTimer ?? 0) > 0
         ) {
-          stepPlayerRotateOffState(r, groupRiders, dtSeconds, null);
+          stepPositionBasedRotateOff(r, groupRiders, allRiders, dtSeconds, null, group.avgSpeed, crosswindSkew);
           continue;
         }
         if (isSquadOrderManagedDom(r)) {
@@ -3255,19 +3617,42 @@ export function updateGroupPacelines(
       if (keepAnchoredInLargePack || keepTeamDomAnchored) {
         pState.phaseTimer = 0;
       } else {
-        // Active puller's turn is complete: swing off to the shoulder!
+        // Active puller's turn is complete: swing wide away from wind / opposite the working line!
         newlyRotatedId = currentPullerId;
         if (finishedPuller) {
+          const rotSlot = findRotateOffSlotTargetRider(finishedPuller, groupRiders, isGroupRide);
+          const peelSide = resolveRotateOffSide(
+            crosswindSkew,
+            rotSlot.targetRider?.laneOffset ?? finishedPuller.laneOffset ?? 0
+          );
+          const finishedClimbing =
+            (finishedPuller.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
+          const wideCandidates = finishedClimbing
+            ? peelSide >= 0
+              ? [ROTATE_OFF_CLIMB_LANE_2D, 0.48, 0.68]
+              : [-ROTATE_OFF_CLIMB_LANE_2D, -0.48, -0.68]
+            : peelSide >= 0
+            ? [ROTATE_OFF_WIDE_LANE_2D, 0.72, 0.58]
+            : [-ROTATE_OFF_WIDE_LANE_2D, -0.72, -0.58];
           finishedPuller.pacelinePhase = 'rotating-off';
           finishedPuller.rotatingTimer = 0;
+          finishedPuller.playerRotateOffTimer = 0;
+          finishedPuller.rotateOffStage = 'swing-out';
+          finishedPuller.rotateOffSide = peelSide;
+          finishedPuller.rotateOffTargetRiderId = rotSlot.targetRider?.id ?? null;
+          finishedPuller.rotateOffInitialGapMeters = rotSlot.targetRider
+            ? Math.max(
+                1.5,
+                finishedPuller.distance - (rotSlot.targetRider.distance - (BIKE_LENGTH + 0.35))
+              )
+            : 0;
           if (finishedPuller.isPlayer) {
-            finishedPuller.playerRotateOffTimer = 5.0;
             finishedPuller.playerPullInZoneSeconds = 0;
             finishedPuller.playerPullTotalSeconds = 0;
           }
           finishedPuller.pacelineLaneTarget = pickClearLaneOffset(
             finishedPuller,
-            [0.70, 0.55, 0.42],
+            wideCandidates,
             groupRiders
           );
           if (tryClaimRaceComment(allRiders, 'Rotating off!')) {
@@ -3385,87 +3770,20 @@ export function updateGroupPacelines(
       ...sortedActiveDropping.map((r) => r.id),
     ];
 
-    // Speed-based drop and slotting for any rider rotating off along the shoulder:
-    // Dropping riders cruise at 2 km/h slower than the group average speed.
-    // Slotting Rules:
-    // 1. Rotate & Pull riders: Drop back past the last rider in the group who has Rotate & Pull
-    //    toggled on, OR the last rider overall in the group, whichever comes first in drop-back order.
-    //    The dropper must physically clear behind the target's rear wheel (dropper.distance <= targetRider.distance - BIKE_LENGTH)
-    //    before slotting into line. This guarantees they go behind ALL Rotate & Pull riders and ahead of sit-in riders.
-    // 2. Sit-In riders: After their courtesy pull, drop all the way to the back (tail) of the group.
-    const targetDropSpeed = Math.max(5.0, group.avgSpeed - (2.0 / 3.6)); // 2 km/h slower (0.556 m/s)
-
+    // Position-driven wide peel-off & brake-feathering drop-back for ALL rotating-off riders (player & AI):
+    // Swings really wide away from wind / opposite the working line, feathers brakes smoothly when ahead
+    // of the last working rider, and matches pace on arrival so no rider ever gets dropped off the back.
     for (const r of groupRiders) {
-      if (
-        r.isPlayer &&
-        (r.pacelinePhase === 'rotating-off' || (r.playerRotateOffTimer ?? 0) > 0) &&
-        (isManuallyPacedPlayer(r) || (r.playerRotateOffTimer ?? 0) > 0)
-      ) {
-        stepPlayerRotateOffState(r, groupRiders, dtSeconds, newlyRotatedId, group.avgSpeed);
-        continue;
-      }
-
-      if (r.pacelinePhase === 'rotating-off') {
-
-        if (r.id === newlyRotatedId) {
-          // Just completed turn and swung to clearest shoulder on this tick; begins drop-back
-          r.pacelineLaneTarget = pickClearLaneOffset(r, [0.70, 0.55, 0.42], groupRiders);
-          continue;
-        }
-
-        r.rotatingTimer = (r.rotatingTimer || 0) + dtSeconds;
-
-        // Speed-based regulation: govern dropping speed to group.avgSpeed - 2.0 km/h
-        if (r.speed > targetDropSpeed) {
-          r.speed = Math.max(targetDropSpeed, r.speed - 1.2 * dtSeconds);
-        } else if (r.speed < targetDropSpeed - 0.5) {
-          r.speed = Math.min(targetDropSpeed, r.speed + 1.2 * dtSeconds);
-        }
-
-        const {
-          targetRider,
-          otherInLine,
-          isBehindWorkingRotation,
-          isSitIn,
-        } = findRotateOffSlotTargetRider(r, groupRiders, isGroupRide);
-        r.rotateOffTargetRiderId = targetRider?.id ?? null;
-        const hasDroppedBehindFront =
-          otherInLine.length > 0 && r.distance <= otherInLine[0].distance - 1.0;
-
-        // Clearance condition: Immediately once front wheel clears their rear wheel!
-        // Dropper's front wheel is at r.distance + BIKE_LENGTH / 2.
-        // Target's rear wheel is at targetRider.distance - BIKE_LENGTH / 2.
-        // Front wheel clears rear wheel when: r.distance <= targetRider.distance - BIKE_LENGTH
-        const isAtOrPastTarget = targetRider && r.distance <= targetRider.distance - BIKE_LENGTH;
-        const timedOut = (r.rotatingTimer || 0) >= 15.0;
-
-        if ((hasDroppedBehindFront && isAtOrPastTarget) || timedOut) {
-          r.pacelinePhase = 'following';
-          r.rotatingTimer = 0;
-          if (canSafelyMergeToCenter(r, groupRiders)) {
-            r.pacelineLaneTarget = 0.0;
-          }
-
-          if (isSitIn) {
-            // Quiet slot into pack tail without banner/speech bubble
-            r.recentSpeech = null;
-            r.recentSpeechTimer = 0;
-            tryApplyDirectStatusEmoji(r, '🚴', 1.2, 25.0);
-          } else if (isBehindWorkingRotation) {
-            if (tryClaimRaceComment(allRiders, 'Slotted behind rotation!')) {
-              r.recentSpeech = 'Slotted behind rotation!';
-              r.recentSpeechTimer = 1.8;
-            }
-            tryApplyDirectStatusEmoji(r, '🚴', 1.6, 25.0);
-          } else {
-            // Quiet slot onto tail without banner
-            r.recentSpeech = null;
-            r.recentSpeechTimer = 0;
-            tryApplyDirectStatusEmoji(r, '🚴', 1.2, 25.0);
-          }
-        } else {
-          r.pacelineLaneTarget = pickClearLaneOffset(r, [0.70, 0.55, 0.42], groupRiders);
-        }
+      if (r.pacelinePhase === 'rotating-off' || (r.playerRotateOffTimer ?? 0) > 0) {
+        stepPositionBasedRotateOff(
+          r,
+          groupRiders,
+          allRiders,
+          dtSeconds,
+          newlyRotatedId,
+          group.avgSpeed,
+          crosswindSkew
+        );
       }
     }
 
@@ -4224,20 +4542,24 @@ export function calculateTacticalWattage(
         }
       }
 
-      // If rotating off along shoulder after courtesy pull
+      // If rotating off wide after a courtesy pull: coast/feather brakes down to the tail, then match pace
       if (!hasPullingDomTeammate && rider.pacelinePhase === 'rotating-off') {
         const groupSpeed = myGroup ? myGroup.avgSpeed : rider.speed;
-        const targetDropSpeed = Math.max(5.0, groupSpeed - (2.0 / 3.6));
-        const effCda = calculateEffectiveCda(rider.cdaBase || 0.31, 0.04, 'hoods');
-        const aeroForce = calculateAeroForce(effCda, targetDropSpeed, 0, 200);
-        const totalMass = (rider.weightKg || 70) + (rider.bikeWeightKg || 8);
-        const rollingForce = calculateRollingResistanceForce(totalMass, rider.currentGradient || 0);
-        const gravityForce = calculateGravityForce(totalMass, rider.currentGradient || 0);
-        const dropWatts = Math.max(50, Math.round(((aeroForce + rollingForce + gravityForce) * targetDropSpeed) / DRIVETRAIN_EFFICIENCY));
-        const dropKph = Math.round(targetDropSpeed * 3.6 * 10) / 10;
+        const slotInfo = findRotateOffSlotTargetRider(
+          rider,
+          myGroupRiders,
+          rider.raceMode === 'group-ride'
+        );
+        const plan = computeRotateOffSpeedPlan(rider, slotInfo.targetRider, groupSpeed);
+        const dropKph = Math.round(plan.targetSpeedMps * 3.6 * 10) / 10;
+        const isClimbRot = (rider.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
         return {
-          calculatedWatts: dropWatts,
-          statusText: `↩️ Dropping at -2km/h (${dropKph} km/h)`,
+          calculatedWatts: plan.targetWatts,
+          statusText: plan.shouldFeatherBrakes
+            ? `↩️ Feathering brakes (${dropKph} km/h)`
+            : isClimbRot
+            ? `↩️ Easing to slot wheel (${dropKph} km/h)`
+            : `↩️ Matching wheel pace (${dropKph} km/h)`,
         };
       }
 
@@ -4443,17 +4765,17 @@ export function calculateTacticalWattage(
           wheelToDraft.targetRole === 'pull' ||
           wheelToDraft.targetRole === 'bridge';
         const abreastOfPuller =
-          wheelIsWorking && gap < BIKE_LENGTH + 0.15 && curDraft < 0.14;
+          wheelIsWorking && gap < BIKE_LENGTH + 0.25 && curDraft < 0.16;
         const cond2OpenWindFlank =
           typeof rider.lane3dM === 'number' &&
-          curDraft < 0.08 &&
-          myGroupRiders.length >= 3 &&
-          gap <= 3.5 &&
+          curDraft < 0.12 &&
+          myGroupRiders.length >= 2 &&
+          gap <= 3.6 &&
           myGroup.leadDistance - rider.distance <= 6.0 &&
-          rider.distance > activeGroupTailDist + 2.0;
+          (myGroupRiders.length === 2 || rider.distance > activeGroupTailDist + 1.5);
 
         if (abreastOfPuller || cond2OpenWindFlank) {
-          const dropOffsetMps = abreastOfPuller ? 0.55 : 0.40;
+          const dropOffsetMps = abreastOfPuller ? 0.65 : 0.45;
           const easeSpeedTarget = Math.max(
             4.0,
             Math.min(wheelToDraft.speed, groupPaceMps) - dropOffsetMps
@@ -4466,12 +4788,12 @@ export function calculateTacticalWattage(
             cdaBase: rider.cdaBase || 0.31,
             draftReduction: curDraft,
             posture: 'hoods',
-            accelTimeConstantSec: 2.2,
-            maxAccelMps2: 0.45,
+            accelTimeConstantSec: 2.0,
+            maxAccelMps2: 0.55,
           });
           const floorWatts =
-            (rider.currentGradient || 0) < -0.015 ? 0 : Math.round(rider.criticalPower * 0.45);
-          const capWatts = Math.round(rider.criticalPower * 0.62);
+            (rider.currentGradient || 0) < -0.015 ? 0 : Math.round(rider.criticalPower * 0.32);
+          const capWatts = Math.round(rider.criticalPower * 0.58);
           const clampedSlotBackWatts = Math.min(capWatts, Math.max(floorWatts, slotBackWatts));
           if (clampedSlotBackWatts < regulatedDraftWatts) {
             regulatedDraftWatts = clampedSlotBackWatts;
@@ -4503,22 +4825,24 @@ export function calculateTacticalWattage(
 
     case 'pull': {
       if (rider.pacelinePhase === 'rotating-off') {
-        // Speed-based drop: cruise at 2 km/h slower than group average speed to slot behind last working wheel
+        // Position-driven wide peel-off: coast/feather brakes while ahead of the last working wheel,
+        // then smoothly match target pace on arrival so the rider never gets dropped.
         const groupSpeed = myGroup ? myGroup.avgSpeed : rider.speed;
-        const targetDropSpeed = Math.max(5.0, groupSpeed - (2.0 / 3.6));
-        const effCda = calculateEffectiveCda(rider.cdaBase || 0.31, 0.04, 'hoods');
-        const aeroForce = calculateAeroForce(effCda, targetDropSpeed, 0, 200);
-        const totalMass = (rider.weightKg || 70) + (rider.bikeWeightKg || 8);
-        const rollingForce = calculateRollingResistanceForce(totalMass, rider.currentGradient || 0);
-        const gravityForce = calculateGravityForce(totalMass, rider.currentGradient || 0);
-        const dropWatts = Math.max(
-          50,
-          Math.round(((aeroForce + rollingForce + gravityForce) * targetDropSpeed) / DRIVETRAIN_EFFICIENCY)
+        const slotInfo = findRotateOffSlotTargetRider(
+          rider,
+          myGroupRiders,
+          rider.raceMode === 'group-ride'
         );
-        const dropKph = Math.round(targetDropSpeed * 3.6 * 10) / 10;
+        const plan = computeRotateOffSpeedPlan(rider, slotInfo.targetRider, groupSpeed);
+        const dropKph = Math.round(plan.targetSpeedMps * 3.6 * 10) / 10;
+        const isClimbRot = (rider.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
         return {
-          calculatedWatts: dropWatts,
-          statusText: `↩️ Dropping at -2km/h (${dropKph} km/h)`,
+          calculatedWatts: plan.targetWatts,
+          statusText: plan.shouldFeatherBrakes
+            ? `↩️ Feathering brakes (${dropKph} km/h)`
+            : isClimbRot
+            ? `↩️ Easing to slot wheel (${dropKph} km/h)`
+            : `↩️ Matching wheel pace (${dropKph} km/h)`,
         };
       }
 
@@ -4810,6 +5134,36 @@ export function calculateTacticalWattage(
           const turnMsg = queueIdx === 1 ? 'Next to pull!' : `${queueIdx} turns away`;
 
           if (!wheelToDraft) {
+            // If an active puller is riding level with or just behind this queued follower,
+            // ease smoothly behind the active puller's wheel instead of pulling side-by-side!
+            if (
+              activePullerRider &&
+              activePullerRider.id !== rider.id &&
+              !activePullerRider.hasFinished &&
+              !isRiderRotatingOff(activePullerRider) &&
+              rider.distance - activePullerRider.distance <= 3.0
+            ) {
+              const easeSpeedTarget = Math.max(4.0, activePullerRider.speed - 0.65);
+              const tuckBehindWatts = calculateRequiredPowerForSpeed({
+                currentSpeedMps: rider.speed || easeSpeedTarget,
+                targetSpeedMps: easeSpeedTarget,
+                totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+                gradient: rider.currentGradient || 0,
+                cdaBase: rider.cdaBase || 0.31,
+                draftReduction: rider.draftBenefit || 0,
+                posture: 'hoods',
+                accelTimeConstantSec: 2.0,
+                maxAccelMps2: 0.55,
+              });
+              const floorWatts =
+                (rider.currentGradient || 0) < -0.015 ? 0 : Math.round(rider.criticalPower * 0.30);
+              const capWatts = Math.round(rider.criticalPower * 0.58);
+              return {
+                calculatedWatts: Math.min(capWatts, Math.max(floorWatts, tuckBehindWatts)),
+                statusText: `Easing onto #${activePullerRider.bib} wheel (${turnMsg})`,
+                tetheredRiderName: activePullerRider.name,
+              };
+            }
             const rawNoseQueueWatts = Math.round(rider.criticalPower * (isLargeTeamPeloton ? 0.84 : 0.85));
             const regulatedNoseQueue = calculateRegulatedPullWattage({
               rider,
@@ -4851,7 +5205,7 @@ export function calculateTacticalWattage(
             criticalPower: rider.criticalPower || 300,
             wPrimeBal: rider.wPrimeBal ?? 15000,
             isBonked: !!rider.isBonked,
-            targetGapMeters: isLargeTeamPeloton ? BIKE_LENGTH + 0.50 : BIKE_LENGTH + 0.65,
+            targetGapMeters: isLargeTeamPeloton ? BIKE_LENGTH + 0.50 : BIKE_LENGTH + 0.55,
           });
 
           const wheelIsAttacking =
@@ -4866,10 +5220,45 @@ export function calculateTacticalWattage(
                 rider.criticalPower *
                   (gap > 4.5 ? 1.26 : gap > 3.0 || isTrailingGroupPace ? 1.20 : isLargeTeamPeloton && myGroupIdx > 0 ? 1.16 : 0.96)
               );
-          const regulatedFollowWatts =
+          let regulatedFollowWatts =
             myGroup && myGroup.riderIds.length >= 2
               ? Math.min(followResult.targetWatts, inPackPullFollowCap)
               : followResult.targetWatts;
+
+          // Prevent queued paceline followers from hanging abreast of the active puller in open wind:
+          // if overlapping (< 2.0m center gap) or exposed sideways with low draft, ease smoothly onto their wheel.
+          const curDraftPullFollow = rider.draftBenefit || 0;
+          const isAbreastOfPullWheel =
+            !wheelIsAttacking &&
+            groupPaceMps >= 7.5 &&
+            rider.speed >= groupPaceMps - 0.25 &&
+            ((gap < BIKE_LENGTH + 0.25 && curDraftPullFollow < 0.16) ||
+              (typeof rider.lane3dM === 'number' && curDraftPullFollow < 0.12 && gap <= 3.4));
+          if (isAbreastOfPullWheel) {
+            const dropOffsetMps = gap < BIKE_LENGTH + 0.25 ? 0.65 : 0.45;
+            const easeSpeedTarget = Math.max(
+              4.0,
+              Math.min(wheelToDraft.speed, groupPaceMps) - dropOffsetMps
+            );
+            const tuckWatts = calculateRequiredPowerForSpeed({
+              currentSpeedMps: rider.speed || easeSpeedTarget,
+              targetSpeedMps: easeSpeedTarget,
+              totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+              gradient: rider.currentGradient || 0,
+              cdaBase: rider.cdaBase || 0.31,
+              draftReduction: curDraftPullFollow,
+              posture: 'hoods',
+              accelTimeConstantSec: 2.0,
+              maxAccelMps2: 0.55,
+            });
+            const floorWatts =
+              (rider.currentGradient || 0) < -0.015 ? 0 : Math.round(rider.criticalPower * 0.30);
+            const capWatts = Math.round(rider.criticalPower * 0.58);
+            const clampedTuckWatts = Math.min(capWatts, Math.max(floorWatts, tuckWatts));
+            if (clampedTuckWatts < regulatedFollowWatts) {
+              regulatedFollowWatts = clampedTuckWatts;
+            }
+          }
 
           return {
             calculatedWatts: regulatedFollowWatts,
@@ -5519,8 +5908,17 @@ export function updateTacticalLanes(
       if (myGroupRiders.length < 2) {
         clearPlayerRotateOffState(rider, 'solo');
       } else {
-        // Hold bottom-channel drop-back lane (+0.68 / +0.70) while player is rotating off
-        rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.70, 0.55, 0.42], localPeers);
+        // Hold wind-aware peel-off lane while player is rotating off (tighter step-aside on climbs)
+        const side = rider.rotateOffSide ? rider.rotateOffSide : 1;
+        const isClimbRot = (rider.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
+        const wideCandidates = isClimbRot
+          ? side >= 0
+            ? [ROTATE_OFF_CLIMB_LANE_2D, 0.48, 0.68]
+            : [-ROTATE_OFF_CLIMB_LANE_2D, -0.48, -0.68]
+          : side >= 0
+          ? [ROTATE_OFF_WIDE_LANE_2D, 0.72, 0.58]
+          : [-ROTATE_OFF_WIDE_LANE_2D, -0.72, -0.58];
+        rider.pacelineLaneTarget = pickClearLaneOffset(rider, wideCandidates, localPeers);
       }
     } else if (
       rider.controlMode === 'manual' ||

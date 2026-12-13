@@ -191,6 +191,8 @@ export function resolveManualSimPower(
   let posture: AeroPosture = 'hoods';
   if (effectiveWatts <= 5 && gradient < -0.03) {
     posture = 'super-tuck';
+  } else if (gradient < -0.03 && speedMps > 13.5 && effectiveWatts <= cp * 0.85) {
+    posture = 'aero-tuck';
   } else if (gradient > 0.08 || effectiveWatts >= maxSprint * 0.85) {
     posture = 'standing';
   } else if (effectiveWatts >= cp * 1.15 || speedMps > 13.0) {

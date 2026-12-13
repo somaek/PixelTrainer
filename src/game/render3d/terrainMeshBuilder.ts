@@ -3404,6 +3404,7 @@ export class Terrain3D {
       const covers = new Uint8Array(vertCount);
       const roadDists = new Float32Array(vertCount);
       roadDists.fill(2000);
+      const vertexSafeToOmit = new Uint8Array(vertCount);
       let hasRoadNearby = false;
       let maxRoadDistM = 0;
 
@@ -3479,13 +3480,38 @@ export class Terrain3D {
               21.0,
               this.scratchLowRoadHit
             );
-            if (
+            const hasDistinctLowerLeg = Boolean(
               lowestCarveHit &&
-              Math.abs(lowestCarveHit.distAlongCourseM - roadHit.distAlongCourseM) > 45.0
-            ) {
+                Math.abs(lowestCarveHit.distAlongCourseM - roadHit.distAlongCourseM) > 45.0
+            );
+            if (hasDistinctLowerLeg && lowestCarveHit) {
               const lowestBedY = lowestCarveHit.roadY + ROAD_BED_OFFSET_M;
               if (finalY > lowestBedY) {
                 finalY = lowestBedY;
+              }
+            }
+
+            // Only omit <=13m Tier 1 triangles on straight/gentle single-leg corridors where the +-16m
+            // road verge/sidewalk apron is unclipped. Keep the carved safety-floor triangles under
+            // corners, switchbacks, retaining walls, crossings, and junctions so clipped shoulders
+            // and corner walls never expose an open underground void.
+            if (d <= ROAD_TRIANGLE_OMIT_RADIUS_M && !hasDistinctLowerLeg) {
+              const distCourse = roadHit.distAlongCourseM;
+              const absCurv = Math.max(
+                Math.abs(spline.sampleCurvature(distCourse)),
+                Math.abs(spline.sampleCurvature(distCourse - 16.0)),
+                Math.abs(spline.sampleCurvature(distCourse + 16.0))
+              );
+              const hasSwitchbackOrWall =
+                spline.hasRetainingWallAtDistance(distCourse, -1) ||
+                spline.hasRetainingWallAtDistance(distCourse, 1) ||
+                spline.getSwitchbackNeighborClearanceAtDistance(distCourse, -1) < 36.0 ||
+                spline.getSwitchbackNeighborClearanceAtDistance(distCourse, 1) < 36.0;
+              const nearCrossingOrJunction =
+                spline.isNearCrossingAtDistance(distCourse, 18.0) ||
+                spline.isNearJunctionAtDistance(distCourse, 18.0);
+              if (absCurv <= 0.014 && !hasSwitchbackOrWall && !nearCrossingOrJunction) {
+                vertexSafeToOmit[idx] = 1;
               }
             }
           } else {
@@ -3505,7 +3531,7 @@ export class Terrain3D {
       }
 
       // Pass 1b: Post-Build Triangle Safety Pass
-      // - Omit any triangle completely inside +-13m (hidden under tarmac & verge apron)
+      // - Omit triangles completely inside +-13m ONLY on straight/gentle single-leg corridors
       // - Guard triangle centroids within ROAD_CENTROID_GUARD_RADIUS_M against the LOWEST nearby road leg
       //   so diagonal edges never poke up through lower stacked switchback asphalt
       let keptCount = 0;
@@ -3515,9 +3541,9 @@ export class Terrain3D {
         const v2 = sharedIndices[t + 2];
 
         if (
-          roadDists[v0] <= ROAD_TRIANGLE_OMIT_RADIUS_M &&
-          roadDists[v1] <= ROAD_TRIANGLE_OMIT_RADIUS_M &&
-          roadDists[v2] <= ROAD_TRIANGLE_OMIT_RADIUS_M
+          vertexSafeToOmit[v0] === 1 &&
+          vertexSafeToOmit[v1] === 1 &&
+          vertexSafeToOmit[v2] === 1
         ) {
           continue;
         }

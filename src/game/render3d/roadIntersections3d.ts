@@ -636,7 +636,7 @@ function buildSingleJunctionSurfaceMeshes(
       const yDrops = [
         VERGE_INNER_Y_OFFSET,
         VERGE_MID_Y_OFFSET,
-        fillet.isForkGorePocket ? -0.85 : VERGE_OUTER_Y_OFFSET,
+        fillet.isForkGorePocket ? -2.15 : VERGE_OUTER_Y_OFFSET,
       ];
       const uVals = [0.0, 0.265, 1.0];
       const shades = [1.0, 0.96, 0.84];

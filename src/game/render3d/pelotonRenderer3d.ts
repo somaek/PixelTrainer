@@ -169,6 +169,8 @@ export const CORNER_TUCK_ENTER_LEAN_RAD = 19.0 * DEG_TO_RAD;
 export const CORNER_TUCK_EXIT_LEAN_RAD = 14.0 * DEG_TO_RAD;
 export const CORNER_TUCK_MIN_SPEED_MPS = 6.5; // ~23.4 km/h
 export const CORNER_TUCK_EXIT_SPEED_MPS = 5.6; // ~20.2 km/h (hysteresis)
+export const CORNER_TUCK_MAX_ENTER_GRADIENT = 0.02; // Disable tight-cornering tuck on climbs >= +2.0% grade
+export const CORNER_TUCK_FORCE_EXIT_GRADIENT = 0.028; // Hysteresis exit when entering a climb >= +2.8% grade
 export const CORNER_TUCK_BLEND_IN_RATE = 6.5;
 export const CORNER_TUCK_BLEND_OUT_RATE = 4.5;
 export const CRANK_PARK_DAMP_RATE = 10.0;
@@ -184,6 +186,16 @@ export const CORNER_SHOULDER_YAW_RAD = 5.0 * DEG_TO_RAD; // 5° shoulder rotatio
 export const CORNER_HEAD_YAW_MIN_RAD = 15.0 * DEG_TO_RAD;
 export const CORNER_HEAD_YAW_MAX_RAD = 25.0 * DEG_TO_RAD;
 export const CORNER_HEAD_COUNTER_ROLL_RATIO = 0.55; // 55% of bikeLeanAngle horizon leveling
+
+// Feathered corner braking pose coupling (triggers at brakeIntensity > 0.15 before apex tuck)
+export const BRAKE_POSE_THRESHOLD = 0.15;
+export const BRAKE_SMOOTH_RATE = 9.0;
+export const BRAKE_HAND_X = 0.194;
+export const BRAKE_HAND_Y = 0.818;
+export const BRAKE_HAND_Z = 0.522;
+export const BRAKE_PELVIS_SHIFT_Z_M = -0.042; // 4.2 cm rearward weight shift under braking
+export const BRAKE_PELVIS_DROP_Y_M = -0.010;
+export const BRAKE_TORSO_BRACE_PITCH_RAD = 0.08;
 
 // Pose state machine hysteresis, telemetry smoothing, & micro-gesture tuning
 const TELEMETRY_SMOOTH_RATE = 2.2;
@@ -911,6 +923,7 @@ export interface RiderVisualState {
   cornerTuckActive: boolean;
   cornerTuckWeight: number;
   cornerTurnDir: number;
+  smoothBrakeIntensity: number;
   visualCrankAngle: number;
   prevSimPedalAngle: number;
   crankAngleInit: boolean;
@@ -1636,7 +1649,8 @@ export class PelotonRenderer3D {
     syncedDistancesM?: Float64Array | null,
     course?: CourseRoute | null,
     cameraCulling?: PelotonCameraCullingInfo3D | null,
-    timingsOut?: PelotonUpdateTimings3D | null
+    timingsOut?: PelotonUpdateTimings3D | null,
+    crosswindSkew?: number
   ): void {
     const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
     const isPaused = rawDtFinite <= 0;
@@ -1664,7 +1678,8 @@ export class PelotonRenderer3D {
       bannerDistsM,
       hideRiderId,
       syncedDistancesM,
-      this.activeCourse ? this.boundUsableHalfWidthSampler : null
+      this.activeCourse ? this.boundUsableHalfWidthSampler : null,
+      crosswindSkew ?? 0
     );
     const tPelotonStart = timingsOut ? performance.now() : 0;
     if (timingsOut) {
@@ -1731,6 +1746,7 @@ export class PelotonRenderer3D {
         state.cornerTuckActive = false;
         state.cornerTuckWeight = 0;
         state.cornerTurnDir = 0;
+        state.smoothBrakeIntensity = 0;
         state.crankAngleInit = false;
         state.headingInit = false;
         state.steerInit = false;
@@ -1795,7 +1811,7 @@ export class PelotonRenderer3D {
 
       // Subtle forward-looking steering yaw from PackPositioning3D so lane changes arc naturally
       const speed = Math.max(0, rider.speed || 0);
-      const rollingSpeedMps = rider.hasFinished ? 0 : speed;
+      const rollingSpeedMps = speed;
       const steerYaw = placement ? placement.steerYawRad : 0;
       if (Math.abs(steerYaw) > 0.0005) {
         // Positive laneVelMps moves toward road-right (-X), which is negative rotation around +Y
@@ -1844,6 +1860,115 @@ export class PelotonRenderer3D {
       const hideThisRider = Boolean(
         hideRiderId && (rider.id === hideRiderId || riderKey === hideRiderId)
       );
+
+      // Update lookahead corner-tuck & braking state for ALL riders (even off-camera) before culling
+      // so simulation 0W power cutoff stays in frame-exact sync with the parked-crank animation.
+      let turnCurvature: number;
+      let aheadCurvature: number;
+      let anticipatedCurvature: number;
+      if (
+        typeof rider.effectiveCurvatureRadPerM === 'number' &&
+        Number.isFinite(rider.effectiveCurvatureRadPerM)
+      ) {
+        // Drive lean & corner tuck from the rider's realized line-adjusted effective curvature κ_eff
+        turnCurvature = rider.effectiveCurvatureRadPerM;
+        aheadCurvature =
+          typeof rider.effectiveCurvatureAheadRadPerM === 'number' &&
+          Number.isFinite(rider.effectiveCurvatureAheadRadPerM)
+            ? rider.effectiveCurvatureAheadRadPerM
+            : turnCurvature;
+        if (turnCurvature * aheadCurvature >= 0) {
+          anticipatedCurvature =
+            Math.abs(aheadCurvature) > Math.abs(turnCurvature)
+              ? 0.42 * turnCurvature + 0.58 * aheadCurvature
+              : 0.78 * turnCurvature + 0.22 * aheadCurvature;
+        } else {
+          anticipatedCurvature = 0.72 * turnCurvature + 0.28 * aheadCurvature;
+        }
+      } else {
+        anticipatedCurvature = spline.sampleAnticipatedTurnCurvature(
+          state.smoothDistM,
+          CORNER_TUCK_LOOKAHEAD_M,
+          TURN_CURVATURE_LOOKAHEAD_M,
+          this.tmpTurnCurv
+        );
+        turnCurvature = this.tmpTurnCurv.current;
+        aheadCurvature = this.tmpTurnCurv.ahead;
+      }
+
+      const rawBrakeIntensity =
+        typeof rider.brakeIntensity === 'number' && Number.isFinite(rider.brakeIntensity)
+          ? clamp(rider.brakeIntensity, 0, 1)
+          : 0;
+      if (safeDt > 0) {
+        const alphaBrake = 1 - Math.exp(-BRAKE_SMOOTH_RATE * safeDt);
+        state.smoothBrakeIntensity += (rawBrakeIntensity - state.smoothBrakeIntensity) * alphaBrake;
+        if (state.smoothBrakeIntensity < 0.002 && rawBrakeIntensity <= 0.001) {
+          state.smoothBrakeIntensity = 0;
+        }
+      } else {
+        state.smoothBrakeIntensity = rawBrakeIntensity;
+      }
+
+      const targetLean = computePhysicsTargetLeanRad(speed, anticipatedCurvature);
+      const nowLean = computePhysicsTargetLeanRad(speed, turnCurvature);
+      const aheadLean = computePhysicsTargetLeanRad(speed, aheadCurvature);
+      // Anticipation lean starts preparing the rider ~10–15m before hitting a sharp apex
+      const triggerLean =
+        Math.abs(aheadLean) > Math.abs(nowLean)
+          ? 0.35 * nowLean + 0.65 * aheadLean
+          : nowLean;
+      const absTriggerLean = Math.abs(triggerLean);
+
+      const simGrade =
+        typeof rider.currentGradient === 'number' && Number.isFinite(rider.currentGradient)
+          ? rider.currentGradient
+          : 0;
+      const climbGrade = Math.max(simGrade, this.tmpFwdAxis.y);
+
+      // Hysteresis gate: enter tight-corner tuck above ~19° (>6.5 m/s) on flats/descents only (< +2.0% climb),
+      // exit below ~14° (<5.6 m/s) or on climbs (>= +2.8% grade) so riders keep pedaling uphill.
+      if (state.cornerTuckActive) {
+        if (
+          speed < CORNER_TUCK_EXIT_SPEED_MPS ||
+          absTriggerLean < CORNER_TUCK_EXIT_LEAN_RAD ||
+          climbGrade >= CORNER_TUCK_FORCE_EXIT_GRADIENT
+        ) {
+          state.cornerTuckActive = false;
+        }
+      } else if (
+        speed > CORNER_TUCK_MIN_SPEED_MPS &&
+        absTriggerLean >= CORNER_TUCK_ENTER_LEAN_RAD &&
+        climbGrade < CORNER_TUCK_MAX_ENTER_GRADIENT
+      ) {
+        state.cornerTuckActive = true;
+      }
+
+      if (state.cornerTuckActive) {
+        const dirSource = Math.abs(triggerLean) > 0.02 ? triggerLean : targetLean;
+        if (dirSource > 0.005) state.cornerTurnDir = 1;
+        else if (dirSource < -0.005) state.cornerTurnDir = -1;
+      }
+
+      const targetCornerTuckWeight = state.cornerTuckActive ? 1 : 0;
+      if (safeDt > 0) {
+        const tuckRate =
+          targetCornerTuckWeight > state.cornerTuckWeight
+            ? CORNER_TUCK_BLEND_IN_RATE
+            : CORNER_TUCK_BLEND_OUT_RATE;
+        const alphaTuck = 1 - Math.exp(-tuckRate * safeDt);
+        state.cornerTuckWeight += (targetCornerTuckWeight - state.cornerTuckWeight) * alphaTuck;
+        if (state.cornerTuckWeight < 0.001 && targetCornerTuckWeight === 0) {
+          state.cornerTuckWeight = 0;
+          state.cornerTurnDir = 0;
+        }
+      }
+
+      const isCornerCrankParked = state.cornerTuckWeight > 0.1 && state.cornerTurnDir !== 0;
+      const isBrakeCoasting =
+        rawBrakeIntensity > BRAKE_POSE_THRESHOLD ||
+        state.smoothBrakeIntensity > BRAKE_POSE_THRESHOLD;
+      rider.isCornerCoasting = isCornerCrankParked;
 
       // Compute camera distance & frustum/behind-camera culling once per rider (zero GC)
       let camDistSq = 0;
@@ -1923,53 +2048,7 @@ export class PelotonRenderer3D {
         }
       }
 
-      // 4. Smoothed lookahead corner lean, tight-cornering tuck state, & decoupled front-wheel steering
-      const anticipatedCurvature = spline.sampleAnticipatedTurnCurvature(
-        state.smoothDistM,
-        CORNER_TUCK_LOOKAHEAD_M,
-        TURN_CURVATURE_LOOKAHEAD_M,
-        this.tmpTurnCurv
-      );
-      const turnCurvature = this.tmpTurnCurv.current;
-      const targetLean = computePhysicsTargetLeanRad(speed, anticipatedCurvature);
-      const nowLean = computePhysicsTargetLeanRad(speed, this.tmpTurnCurv.current);
-      const aheadLean = computePhysicsTargetLeanRad(speed, this.tmpTurnCurv.ahead);
-      // Anticipation lean starts preparing the rider ~10–15m before hitting a sharp apex
-      const triggerLean =
-        Math.abs(aheadLean) > Math.abs(nowLean)
-          ? 0.35 * nowLean + 0.65 * aheadLean
-          : nowLean;
-      const absTriggerLean = Math.abs(triggerLean);
-
-      // Hysteresis gate: enter tight-corner tuck above ~19° (>6.5 m/s), exit below ~14° (<5.6 m/s)
-      if (state.cornerTuckActive) {
-        if (speed < CORNER_TUCK_EXIT_SPEED_MPS || absTriggerLean < CORNER_TUCK_EXIT_LEAN_RAD) {
-          state.cornerTuckActive = false;
-        }
-      } else if (speed > CORNER_TUCK_MIN_SPEED_MPS && absTriggerLean >= CORNER_TUCK_ENTER_LEAN_RAD) {
-        state.cornerTuckActive = true;
-      }
-
-      if (state.cornerTuckActive) {
-        const dirSource = Math.abs(triggerLean) > 0.02 ? triggerLean : targetLean;
-        if (dirSource > 0.005) state.cornerTurnDir = 1;
-        else if (dirSource < -0.005) state.cornerTurnDir = -1;
-      }
-
-      const targetCornerTuckWeight = state.cornerTuckActive ? 1 : 0;
-      if (safeDt > 0) {
-        const tuckRate =
-          targetCornerTuckWeight > state.cornerTuckWeight
-            ? CORNER_TUCK_BLEND_IN_RATE
-            : CORNER_TUCK_BLEND_OUT_RATE;
-        const alphaTuck = 1 - Math.exp(-tuckRate * safeDt);
-        state.cornerTuckWeight += (targetCornerTuckWeight - state.cornerTuckWeight) * alphaTuck;
-        if (state.cornerTuckWeight < 0.001 && targetCornerTuckWeight === 0) {
-          state.cornerTuckWeight = 0;
-          state.cornerTurnDir = 0;
-        }
-      }
-
+      // 4. Decoupled front-wheel steering & smoothed bike lean (corner-tuck updated pre-culling)
       const targetSteerAngle = clamp(
         Math.atan(BIKE_WHEELBASE_M * turnCurvature) * FRONT_STEER_CURVATURE_GAIN +
           steerYaw * FRONT_STEER_LANE_GAIN,
@@ -2026,11 +2105,14 @@ export class PelotonRenderer3D {
       const tuckW = state.cornerTuckWeight;
       const cornerTurnDir = state.cornerTurnDir;
       const cornerDetail = resolveCorneringDetailScales(detailLevel);
-      const sitUpBlend = state.casualSitUpBlend * (1 - tuckW);
+      // Braking pose ramps smoothly above brakeIntensity > 0.15, yielding smoothly as apex corner tuck engages
+      const brakePoseW =
+        clamp((state.smoothBrakeIntensity - 0.10) / 0.55, 0, 1) * (1 - tuckW * 0.55);
+      const sitUpBlend = state.casualSitUpBlend * (1 - tuckW) * (1 - brakePoseW);
       const cp = Math.max(120, Number.isFinite(rider.criticalPower) ? rider.criticalPower : 300);
       const smoothEffort = state.smoothPowerW / cp;
 
-      // 4c. Smooth shortest-path crank parking (outside foot 6 o'clock, inside 12 o'clock) & seamless cadence resume
+      // 4c. Smooth shortest-path crank parking (outside foot 6 o'clock, inside 12 o'clock) & braking pause
       if (!state.crankAngleInit) {
         state.visualCrankAngle = normalizeAngleRad(pedalAngle);
         state.prevSimPedalAngle = pedalAngle;
@@ -2038,9 +2120,11 @@ export class PelotonRenderer3D {
       } else {
         const simDelta = wrapShortestAngleDelta(pedalAngle - state.prevSimPedalAngle);
         state.prevSimPedalAngle = pedalAngle;
+        // Automatically pause pedaling when brakeIntensity > 0.15 before transitioning into outside-foot-down tuck
+        const effectiveSimDelta = isBrakeCoasting && !isCornerCrankParked ? 0 : simDelta;
         state.visualCrankAngle = stepCornerCrankAngle(
           state.visualCrankAngle,
-          simDelta,
+          effectiveSimDelta,
           tuckW,
           cornerTurnDir,
           safeDt
@@ -2048,10 +2132,9 @@ export class PelotonRenderer3D {
       }
 
       // Corner-tuck vertical crank parking takes precedence over straight-line super-tuck level pedals
-      const isCornerCrankParked = tuckW > 0.1 && cornerTurnDir !== 0;
       const effectivePedalPhase = isCornerCrankParked
         ? state.visualCrankAngle
-        : isSuperTuck
+        : isSuperTuck && !isBrakeCoasting
           ? Math.PI * 0.5
           : state.visualCrankAngle;
       const sinPedal = Math.sin(effectivePedalPhase);
@@ -2061,16 +2144,19 @@ export class PelotonRenderer3D {
       const hipHeightScale = 0.3 * frameHeightScale + 0.7 * heightScale;
       const scaledSeatedHipY = BB_Y + (SEATED_HIP_Y - BB_Y) * hipHeightScale;
       const scaledSeatedHipZ = BB_Z + (SEATED_HIP_Z - BB_Z) * frameReachScale;
-      const basePelvisOffsetY = pose.pelvisOffsetY * heightScale;
-      const basePelvisOffsetZ = pose.pelvisOffsetZ * heightScale;
+      const basePelvisOffsetY =
+        pose.pelvisOffsetY * heightScale + BRAKE_PELVIS_DROP_Y_M * heightScale * brakePoseW;
+      const basePelvisOffsetZ =
+        pose.pelvisOffsetZ * heightScale + BRAKE_PELVIS_SHIFT_Z_M * heightScale * brakePoseW;
       const cornerPelvisY = Math.min(basePelvisOffsetY, -0.014 * heightScale);
       const cornerPelvisZ = 0.010 * heightScale;
       const scaledPelvisOffsetY = basePelvisOffsetY + (cornerPelvisY - basePelvisOffsetY) * tuckW;
       const scaledPelvisOffsetZ = basePelvisOffsetZ + (cornerPelvisZ - basePelvisOffsetZ) * tuckW;
       const scaledTorsoLen = TORSO_LEN_M * heightScale;
 
-      // Blend torso pitch into low aero crouch & head sightline forward during tight cornering
-      const baseTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
+      // Blend torso pitch into braced braking posture, then low aero crouch during tight cornering
+      const baseTorsoPitch =
+        pose.torsoPitchRad + sitUpBlend * 0.13 + BRAKE_TORSO_BRACE_PITCH_RAD * brakePoseW;
       const cornerCrouchPitch = Math.min(baseTorsoPitch, CORNER_CROUCH_TORSO_PITCH_RAD);
       const effectiveTorsoPitch = baseTorsoPitch + (cornerCrouchPitch - baseTorsoPitch) * tuckW;
       const cornerHeadPitchTarget = Math.min(pose.headPitchOffsetRad, -0.18);
@@ -2519,10 +2605,14 @@ export class PelotonRenderer3D {
       const sinRelBikeRock = Math.sin(relBikeRock);
       const shoulderPump =
         detailLevel === 0 ? 0 : pose.shoulderPumpAmpM * heightScale * cadenceActiveBlend * sinPedal;
-      // Smoothly blend hand IK targets from hoods/tops down to the drops as cornerTuckWeight rises
-      const handX = pose.handAnchorX + (CORNER_DROPS_HAND_X - pose.handAnchorX) * tuckW;
-      const handY = pose.handAnchorY + (CORNER_DROPS_HAND_Y - pose.handAnchorY) * tuckW;
-      const handZ = pose.handAnchorZ + (CORNER_DROPS_HAND_Z - pose.handAnchorZ) * tuckW;
+      // Smoothly blend hand IK targets toward brake levers on hoods/drops during braking,
+      // then down into the drops as cornerTuckWeight rises into the apex.
+      const brakeHandX = pose.handAnchorX + (BRAKE_HAND_X - pose.handAnchorX) * brakePoseW;
+      const brakeHandY = pose.handAnchorY + (BRAKE_HAND_Y - pose.handAnchorY) * brakePoseW;
+      const brakeHandZ = pose.handAnchorZ + (BRAKE_HAND_Z - pose.handAnchorZ) * brakePoseW;
+      const handX = brakeHandX + (CORNER_DROPS_HAND_X - brakeHandX) * tuckW;
+      const handY = brakeHandY + (CORNER_DROPS_HAND_Y - brakeHandY) * tuckW;
+      const handZ = brakeHandZ + (CORNER_DROPS_HAND_Z - brakeHandZ) * tuckW;
       const shoulderYawRad =
         -cornerTurnDir * CORNER_SHOULDER_YAW_RAD * tuckW * cornerDetail.shoulderAsymScale;
       const cosShoulderYaw = Math.cos(shoulderYawRad);
@@ -3030,6 +3120,7 @@ export class PelotonRenderer3D {
         cornerTuckActive: false,
         cornerTuckWeight: 0,
         cornerTurnDir: 0,
+        smoothBrakeIntensity: 0,
         visualCrankAngle: normalizeAngleRad(Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0),
         prevSimPedalAngle: Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0,
         crankAngleInit: false,

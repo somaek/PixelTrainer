@@ -1,0 +1,602 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { RiderState } from './types.ts';
+import { BIKE_LENGTH } from './physics.ts';
+import {
+  CourseSpline3D,
+  createRacingLineSample3D,
+  type RacingLineSample3D,
+} from './render3d/courseSpline3d.ts';
+
+export const CORNER_GRAVITY_MPS2 = 9.81;
+
+/** Base lateral tire grip coefficients by road surface & wetness. */
+export const CORNER_GRIP_DRY_TARMAC = 0.78;
+export const CORNER_GRIP_WET_TARMAC = 0.55;
+export const CORNER_GRIP_COBBLES_GRAVEL = 0.46;
+export const CORNER_GRIP_WET_COBBLES_GRAVEL = 0.42;
+
+/** Lookahead braking & accordion traffic constants. */
+export const CORNER_COMFORT_DECEL_MPS2 = 2.5;
+export const CORNER_FOLLOW_DECEL_MPS2 = 3.2;
+export const CORNER_MAX_BRAKE_DRY_MPS2 = 5.5;
+export const CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2 = 4.0;
+export const CORNER_MAX_BRAKE_WET_ROUGH_MPS2 = 3.8;
+
+export const CORNER_CORRIDOR_LATERAL_M = 0.65;
+export const CORNER_CORRIDOR_MAX_DS_M = 14.0;
+export const CORNER_CORRIDOR_MIN_GAP_M = BIKE_LENGTH + 0.35; // 2.10m center-to-center
+
+export const CORNER_LOOKAHEAD_MIN_M = 35.0;
+export const CORNER_LOOKAHEAD_MAX_M = 120.0;
+export const CORNER_STEP_FINE_M = 5.0;
+export const CORNER_STEP_COARSE_M = 9.0;
+export const CORNER_ANTICIPATION_DIST_M = 12.5;
+
+const RIDER_STEER_RATE_MPS = 1.15;
+const FALLBACK_LANE_TO_METERS = 2.3;
+
+export type CornerRoadSurface = 'tarmac' | 'cobbles' | 'sterrato';
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function hashStringFNV1a(input: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Deterministic per-rider descending / bike-handling grip multiplier in [0.94, 1.06].
+ * Combines rider archetype/phenotype aptitude with a small deterministic hash variation
+ * so riders in a group do not all brake at the exact same meter.
+ */
+export function computeRiderHandlingMultiplier(
+  rider: Pick<RiderState, 'id' | 'name' | 'phenotype' | 'weightKg' | 'criticalPower'>
+): number {
+  let base = 1.0;
+  switch (rider.phenotype) {
+    case 'classics':
+    case 'puncheur':
+      base = 1.028;
+      break;
+    case 'all-rounder':
+    case 'gc':
+      base = 1.012;
+      break;
+    case 'sprinter':
+      base = 1.005;
+      break;
+    case 'climber':
+      base = 0.992;
+      break;
+    case 'tt':
+      base = 0.996;
+      break;
+    case 'domestique':
+    default:
+      base = 0.998;
+      break;
+  }
+
+  // Slight natural bike-handling bonus for elite high-CP riders
+  const cpBonus = clamp(((rider.criticalPower || 360) - 380) / 2500, -0.015, 0.018);
+
+  // Small deterministic per-rider jitter (±0.024)
+  const key = rider.id || rider.name || 'rider';
+  const h = hashStringFNV1a(key);
+  const jitter = ((h & 1023) / 1023 - 0.5) * 0.048;
+
+  return clamp(base + cpBonus + jitter, 0.94, 1.06);
+}
+
+/**
+ * Resolves effective lateral cornering friction μ_eff from road surface, weather wetness,
+ * rider bike-handling skill multiplier, and pack traffic density (5–8% caution in heavy pack).
+ */
+export function resolveCornerGripMu(
+  roadType: CornerRoadSurface | undefined,
+  isWet: boolean,
+  handlingMult: number,
+  trafficDensity: number
+): number {
+  let muBase: number;
+  if (roadType === 'cobbles' || roadType === 'sterrato') {
+    muBase = isWet ? CORNER_GRIP_WET_COBBLES_GRAVEL : CORNER_GRIP_COBBLES_GRAVEL;
+  } else {
+    muBase = isWet ? CORNER_GRIP_WET_TARMAC : CORNER_GRIP_DRY_TARMAC;
+  }
+  const clampedTraffic = clamp(trafficDensity, 0, 1);
+  // 5–8% grip reduction when tightly packed in heavy traffic for cautious pack cornering
+  const trafficCautionMult = 1 - 0.075 * clampedTraffic;
+  return muBase * clamp(handlingMult, 0.94, 1.06) * trafficCautionMult;
+}
+
+/**
+ * Resolves maximum braking deceleration cap (m/s²) for surface and wetness.
+ */
+export function resolveMaxBrakeDecelMps2(
+  roadType: CornerRoadSurface | undefined,
+  isWet: boolean
+): number {
+  if (roadType === 'cobbles' || roadType === 'sterrato') {
+    return isWet ? CORNER_MAX_BRAKE_WET_ROUGH_MPS2 : CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2;
+  }
+  return isWet ? CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2 : CORNER_MAX_BRAKE_DRY_MPS2;
+}
+
+export interface EffectiveCurvatureResult {
+  effectiveKappa: number;
+  laneKappa: number;
+  lineQuality: number;
+  achievableX: number;
+}
+
+/**
+ * Computes a rider's effective curvature κ_eff at an upcoming corner station by blending
+ * their lane-constrained curvature with the precomputed minimum-curvature racing line:
+ *   laneKappa = roadCurvature / Math.max(0.25, 1 - roadCurvature * achievableX)
+ *   effectiveKappa = lerp(laneKappa, idealCurvature, lineQuality)
+ */
+export function computeEffectiveCurvature(
+  roadCurvature: number,
+  idealCurvature: number,
+  idealOffset: number,
+  riderX: number,
+  speedMps: number,
+  distAheadM: number,
+  blockedTowardIdeal: number,
+  out?: EffectiveCurvatureResult
+): EffectiveCurvatureResult {
+  const safeSpeed = Math.max(4.0, speedMps);
+  const blocked = clamp(blockedTowardIdeal, 0, 1);
+  const timeAvail = Math.max(0, distAheadM) / safeSpeed;
+  // Unblocked rider can steer laterally toward idealOffset before reaching station;
+  // laterally boxed-in rider cannot cross occupied lanes and stays near current X.
+  const maxShift = RIDER_STEER_RATE_MPS * timeAvail * (1 - 0.88 * blocked);
+  const neededShift = idealOffset - riderX;
+  const clampedShift = clamp(neededShift, -maxShift, maxShift);
+  const achievableX = riderX + clampedShift;
+
+  const latGap = Math.abs(idealOffset - achievableX);
+  const rawQuality = clamp(1 - latGap / 2.2, 0, 1);
+  // Penalize line quality when boxed in on the side toward idealOffset
+  const lineQuality = rawQuality * (1 - 0.55 * blocked);
+
+  const denom = Math.max(0.25, 1 - roadCurvature * achievableX);
+  const laneKappa = roadCurvature / denom;
+  const effectiveKappa = laneKappa + (idealCurvature - laneKappa) * lineQuality;
+
+  if (out) {
+    out.effectiveKappa = effectiveKappa;
+    out.laneKappa = laneKappa;
+    out.lineQuality = lineQuality;
+    out.achievableX = achievableX;
+    return out;
+  }
+  return { effectiveKappa, laneKappa, lineQuality, achievableX };
+}
+
+/**
+ * Physics-based maximum safe cornering speed:
+ *   vMax = sqrt((muEff * g) / max(1e-4, |effectiveKappa|))
+ */
+export function computeMaxCornerSpeedMps(effectiveKappa: number, muEff: number): number {
+  const absK = Math.abs(effectiveKappa);
+  if (absK <= 1e-4) return 99.0;
+  return Math.sqrt((Math.max(0.15, muEff) * CORNER_GRAVITY_MPS2) / absK);
+}
+
+/**
+ * Progressive feathered braking deceleration curve (m/s²):
+ * - Overshoot <= 0: 0 m/s²
+ * - Small overshoot (0 < dv <= 1.5 m/s): gentle feathered braking (0.8..2.0 m/s², with smooth ramp-in over first 0.15 m/s)
+ * - Larger overshoot (dv > 1.5 m/s): ramps smoothly from 2.0 m/s² up to aMaxBrake (5.5 dry / 3.8–4.0 wet or rough)
+ */
+export function computeProgressiveBrakeDecelMps2(
+  overshootMps: number,
+  aMaxBrake: number
+): number {
+  if (overshootMps <= 0 || aMaxBrake <= 0) return 0;
+  if (overshootMps <= 1.5) {
+    const featherBase = 0.8 + (overshootMps / 1.5) * 1.2; // 0.8 -> 2.0 m/s²
+    const rampIn = clamp(overshootMps / 0.15, 0, 1);
+    return Math.min(aMaxBrake, featherBase * rampIn);
+  }
+  const hardT = clamp((overshootMps - 1.5) / 4.0, 0, 1);
+  return 2.0 + (Math.max(2.0, aMaxBrake) - 2.0) * hardT;
+}
+
+export interface CorneringEvaluationParams {
+  riders: RiderState[];
+  spline: CourseSpline3D;
+  getRoadTypeAtDistance: (distM: number) => CornerRoadSurface | undefined;
+  isWetRoad: boolean;
+  /** Optional longitudinal distance of focus/camera rider for deterministic far-rider coarse stepping. */
+  focusDistM?: number;
+  /** When true (Low graphics preset), uses coarser ~9m lookahead steps while staying deterministic. */
+  lowQuality?: boolean;
+  /** Riders beyond this distance from focusDistM use coarser ~9m lookahead steps (default 200m). */
+  coarseHorizonDistM?: number;
+}
+
+/**
+ * Zero-GC per-tick cornering speed-limit, traffic blocking, and progressive feathered braking solver.
+ */
+export class CorneringPhysicsSolver {
+  private capacity = 64;
+  private sortedIdx = new Int32Array(64);
+  private riderDist = new Float64Array(64);
+  private riderLane = new Float64Array(64);
+  private riderSpeed = new Float64Array(64);
+  private brakeDecelOut = new Float64Array(64);
+  private safeLimitOut = new Float64Array(64);
+  private cornerLimitOut = new Float64Array(64);
+  private followLimitOut = new Float64Array(64);
+  private handlingCache = new Map<string, number>();
+
+  private readonly tmpLine: RacingLineSample3D = createRacingLineSample3D();
+  private readonly tmpEff: EffectiveCurvatureResult = {
+    effectiveKappa: 0,
+    laneKappa: 0,
+    lineQuality: 1,
+    achievableX: 0,
+  };
+
+  private ensureCapacity(n: number): void {
+    if (n <= this.capacity) return;
+    let next = this.capacity;
+    while (next < n) next *= 2;
+    this.sortedIdx = new Int32Array(next);
+    this.riderDist = new Float64Array(next);
+    this.riderLane = new Float64Array(next);
+    this.riderSpeed = new Float64Array(next);
+    this.brakeDecelOut = new Float64Array(next);
+    this.safeLimitOut = new Float64Array(next);
+    this.cornerLimitOut = new Float64Array(next);
+    this.followLimitOut = new Float64Array(next);
+    this.capacity = next;
+  }
+
+  private getHandlingMult(rider: RiderState): number {
+    const key = rider.id || rider.name;
+    let cached = this.handlingCache.get(key);
+    if (cached === undefined) {
+      cached = computeRiderHandlingMultiplier(rider);
+      this.handlingCache.set(key, cached);
+    }
+    return cached;
+  }
+
+  public getBrakeDecelAt(index: number): number {
+    return index >= 0 && index < this.capacity ? this.brakeDecelOut[index] : 0;
+  }
+
+  public getSafeSpeedLimitAt(index: number): number {
+    return index >= 0 && index < this.capacity ? this.safeLimitOut[index] : 99;
+  }
+
+  public getCornerLimitAt(index: number): number {
+    return index >= 0 && index < this.capacity ? this.cornerLimitOut[index] : 99;
+  }
+
+  public getFollowLimitAt(index: number): number {
+    return index >= 0 && index < this.capacity ? this.followLimitOut[index] : 99;
+  }
+
+  /**
+   * Clears cornering & braking telemetry on all riders (used when running in 2D mode).
+   */
+  public clearRiders(riders: RiderState[]): void {
+    const count = riders.length;
+    this.ensureCapacity(count);
+    for (let i = 0; i < count; i++) {
+      const r = riders[i];
+      r.isBraking = false;
+      r.brakeIntensity = 0;
+      r.effectiveCurvatureRadPerM = undefined;
+      r.effectiveCurvatureAheadRadPerM = undefined;
+      r.cornerLineQuality = 1;
+      this.brakeDecelOut[i] = 0;
+      this.safeLimitOut[i] = 99;
+      this.cornerLimitOut[i] = 99;
+      this.followLimitOut[i] = 99;
+    }
+  }
+
+  /**
+   * Evaluates line-constrained effective curvature, lookahead corner speed limits,
+   * longitudinal accordion pack braking, and progressive feathered brake deceleration
+   * for every rider in one allocation-free pass.
+   */
+  public evaluateRiders(params: CorneringEvaluationParams): void {
+    const {
+      riders,
+      spline,
+      getRoadTypeAtDistance,
+      isWetRoad,
+      focusDistM,
+      lowQuality = false,
+      coarseHorizonDistM = 200.0,
+    } = params;
+    const count = riders.length;
+    if (count === 0) return;
+
+    this.ensureCapacity(count);
+
+    // 1. Snapshot coordinates & sort rider indices ascending by longitudinal distance (O(N) insertion sort)
+    for (let i = 0; i < count; i++) {
+      const r = riders[i];
+      this.sortedIdx[i] = i;
+      this.riderDist[i] =
+        typeof r.dist3dM === 'number' && Number.isFinite(r.dist3dM)
+          ? r.dist3dM
+          : Number.isFinite(r.distance)
+          ? r.distance
+          : 0;
+      this.riderLane[i] =
+        typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
+          ? r.lane3dM
+          : (Number.isFinite(r.laneOffset) ? r.laneOffset : 0) * FALLBACK_LANE_TO_METERS;
+      this.riderSpeed[i] = Math.max(0, Number.isFinite(r.speed) ? r.speed : 0);
+      this.brakeDecelOut[i] = 0;
+      this.safeLimitOut[i] = 99;
+      this.cornerLimitOut[i] = 99;
+      this.followLimitOut[i] = 99;
+    }
+
+    for (let i = 1; i < count; i++) {
+      const keyIdx = this.sortedIdx[i];
+      const keyDist = this.riderDist[keyIdx];
+      let j = i - 1;
+      while (j >= 0 && this.riderDist[this.sortedIdx[j]] > keyDist) {
+        this.sortedIdx[j + 1] = this.sortedIdx[j];
+        j--;
+      }
+      this.sortedIdx[j + 1] = keyIdx;
+    }
+
+    const hasFocus = typeof focusDistM === 'number' && Number.isFinite(focusDistM);
+
+    // 2. Evaluate each rider in sorted rank order (O(k) local neighbor scans)
+    for (let rank = 0; rank < count; rank++) {
+      const idx = this.sortedIdx[rank];
+      const rider = riders[idx];
+      if (rider.hasFinished) {
+        rider.isBraking = false;
+        rider.brakeIntensity = 0;
+        rider.effectiveCurvatureRadPerM = undefined;
+        rider.effectiveCurvatureAheadRadPerM = undefined;
+        rider.cornerLineQuality = 1;
+        continue;
+      }
+
+      const dist = this.riderDist[idx];
+      const lane = this.riderLane[idx];
+      const speed = this.riderSpeed[idx];
+
+      // 2A. Local traffic scan: lateral blocking left/right, pack traffic density, & ahead corridor speed
+      let blockedLeft = 0;
+      let blockedRight = 0;
+      let nearbyTrafficCount = 0;
+      let vFollowLimit = 99.0;
+      let anyAheadBrakingInCorridor = false;
+
+      // Scan behind within 4.5m for lateral peers & traffic density
+      for (let pr = rank - 1; pr >= 0; pr--) {
+        const oIdx = this.sortedIdx[pr];
+        const ds = this.riderDist[oIdx] - dist; // <= 0
+        if (ds < -4.5) break;
+        if (riders[oIdx].hasFinished) continue;
+        const dx = this.riderLane[oIdx] - lane;
+        const absDx = dx < 0 ? -dx : dx;
+        if (absDx < 2.2) {
+          nearbyTrafficCount++;
+          if (ds > -2.25 && absDx >= 0.30 && absDx <= 1.40) {
+            const blockW = clamp(1 - (absDx - 0.85) / 0.55, 0.35, 1.0);
+            if (dx < 0) {
+              if (blockW > blockedLeft) blockedLeft = blockW;
+            } else if (blockW > blockedRight) {
+              blockedRight = blockW;
+            }
+          }
+        }
+      }
+
+      // Scan ahead within 14.0m for lateral peers, traffic density, & longitudinal corridor braking
+      for (let nr = rank + 1; nr < count; nr++) {
+        const oIdx = this.sortedIdx[nr];
+        const ds = this.riderDist[oIdx] - dist; // >= 0
+        if (ds > CORNER_CORRIDOR_MAX_DS_M) break;
+        const aheadRider = riders[oIdx];
+        if (aheadRider.hasFinished) continue;
+
+        const dx = this.riderLane[oIdx] - lane;
+        const absDx = dx < 0 ? -dx : dx;
+
+        if (ds <= 4.5 && absDx < 2.2) {
+          nearbyTrafficCount++;
+          if (ds < 2.25 && absDx >= 0.30 && absDx <= 1.40) {
+            const blockW = clamp(1 - (absDx - 0.85) / 0.55, 0.35, 1.0);
+            if (dx < 0) {
+              if (blockW > blockedLeft) blockedLeft = blockW;
+            } else if (blockW > blockedRight) {
+              blockedRight = blockW;
+            }
+          }
+        }
+
+        // Longitudinal Pack Braking (Accordion Effect): same lateral corridor (|dx| < 0.65m, 0 < ds < 14m)
+        if (ds > 0.05 && absDx < CORNER_CORRIDOR_LATERAL_M) {
+          const vAhead = this.riderSpeed[oIdx];
+          if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
+            anyAheadBrakingInCorridor = true;
+          }
+          const availGap = Math.max(0, ds - CORNER_CORRIDOR_MIN_GAP_M);
+          const candidateFollowLimit = Math.sqrt(
+            Math.max(0, vAhead * vAhead + 2.0 * CORNER_FOLLOW_DECEL_MPS2 * availGap)
+          );
+          if (candidateFollowLimit < vFollowLimit) {
+            vFollowLimit = candidateFollowLimit;
+          }
+        }
+      }
+
+      const trafficDensity = clamp(nearbyTrafficCount / 4.0, 0, 1);
+      const handlingMult = this.getHandlingMult(rider);
+
+      // 2B. Current station effective curvature (d = 0) & anticipation station (d = 12.5m) for 3D rig lean/tuck
+      const lineNow = spline.sampleRacingLineData(dist, this.tmpLine);
+      const blockedNow =
+        lineNow.idealOffset < lane - 0.12
+          ? blockedLeft
+          : lineNow.idealOffset > lane + 0.12
+          ? blockedRight
+          : 0;
+      computeEffectiveCurvature(
+        lineNow.roadCurvature,
+        lineNow.idealCurvature,
+        lineNow.idealOffset,
+        lane,
+        speed,
+        0,
+        blockedNow,
+        this.tmpEff
+      );
+      const currentEffKappa = this.tmpEff.effectiveKappa;
+      const currentLineQuality = this.tmpEff.lineQuality;
+
+      const curRoadType = getRoadTypeAtDistance(dist);
+      const muNow = resolveCornerGripMu(curRoadType, isWetRoad, handlingMult, trafficDensity);
+
+      // Track whether the rider is properly aligned with the entry/approach of the racing line
+      // (a rider trapped on the inside rail entering a bend cannot claim full outside-in-outside
+      // idealCurvature when passing the apex).
+      const entryLatGap = Math.abs(lineNow.idealOffset - lane);
+      const entryBlockPenalty = Math.max(blockedNow, (blockedLeft + blockedRight) * 0.35);
+      const entryAlignQuality =
+        clamp(1 - entryLatGap / 2.6, 0.12, 1.0) * (1 - 0.45 * clamp(entryBlockPenalty, 0, 1));
+      const nowEffKappa =
+        this.tmpEff.laneKappa +
+        (lineNow.idealCurvature - this.tmpEff.laneKappa) *
+          Math.min(currentLineQuality, entryAlignQuality);
+      let vCornerLimit = computeMaxCornerSpeedMps(nowEffKappa, muNow);
+
+      // Anticipation station ~12.5m ahead for visual lean/tuck coupling
+      const lineAnticip = spline.sampleRacingLineData(
+        dist + CORNER_ANTICIPATION_DIST_M,
+        this.tmpLine
+      );
+      const blockedAnticip =
+        lineAnticip.idealOffset < lane - 0.12
+          ? blockedLeft
+          : lineAnticip.idealOffset > lane + 0.12
+          ? blockedRight
+          : 0;
+      computeEffectiveCurvature(
+        lineAnticip.roadCurvature,
+        lineAnticip.idealCurvature,
+        lineAnticip.idealOffset,
+        lane,
+        speed,
+        CORNER_ANTICIPATION_DIST_M,
+        blockedAnticip,
+        this.tmpEff
+      );
+      const anticipEntryW = clamp(CORNER_ANTICIPATION_DIST_M / 45.0, 0, 1);
+      const anticipQuality = Math.min(
+        this.tmpEff.lineQuality,
+        entryAlignQuality + (1 - entryAlignQuality) * anticipEntryW
+      );
+      const aheadEffKappa =
+        this.tmpEff.laneKappa + (lineAnticip.idealCurvature - this.tmpEff.laneKappa) * anticipQuality;
+
+      rider.effectiveCurvatureRadPerM = nowEffKappa;
+      rider.effectiveCurvatureAheadRadPerM = aheadEffKappa;
+      rider.cornerLineQuality = Math.min(currentLineQuality, entryAlignQuality);
+
+      // 2C. Lookahead Corner Braking Envelope: d = 5m .. lookaheadDist
+      const lookaheadDist = clamp((speed * speed) / 3.5, CORNER_LOOKAHEAD_MIN_M, CORNER_LOOKAHEAD_MAX_M);
+      const isFarFromCamera = hasFocus && Math.abs(dist - focusDistM!) > coarseHorizonDistM;
+      const scanStepM = lowQuality || isFarFromCamera ? CORNER_STEP_COARSE_M : CORNER_STEP_FINE_M;
+
+      for (let d = 5.0; d <= lookaheadDist + 0.01; d += scanStepM) {
+        const sampleDist = dist + (d > lookaheadDist ? lookaheadDist : d);
+        const effD = sampleDist - dist;
+        const stLine = spline.sampleRacingLineData(sampleDist, this.tmpLine);
+        if (Math.abs(stLine.roadCurvature) <= 1e-4 && Math.abs(stLine.idealCurvature) <= 1e-4) {
+          continue;
+        }
+        const blockedForStation =
+          stLine.idealOffset < lane - 0.12
+            ? blockedLeft
+            : stLine.idealOffset > lane + 0.12
+            ? blockedRight
+            : 0;
+        computeEffectiveCurvature(
+          stLine.roadCurvature,
+          stLine.idealCurvature,
+          stLine.idealOffset,
+          lane,
+          speed,
+          effD,
+          blockedForStation,
+          this.tmpEff
+        );
+        // Within 45m of the bend, compromised entry alignment degrades achievable apex lineQuality
+        const entryRelax = clamp(effD / 45.0, 0, 1);
+        const effLineQuality = Math.min(
+          this.tmpEff.lineQuality,
+          entryAlignQuality + (1 - entryAlignQuality) * entryRelax
+        );
+        const stationEffKappa =
+          this.tmpEff.laneKappa +
+          (stLine.idealCurvature - this.tmpEff.laneKappa) * effLineQuality;
+
+        const stRoadType = getRoadTypeAtDistance(sampleDist);
+        const stMu = resolveCornerGripMu(stRoadType, isWetRoad, handlingMult, trafficDensity);
+        const vMaxStation = computeMaxCornerSpeedMps(stationEffKappa, stMu);
+        const vAllowable = Math.sqrt(
+          vMaxStation * vMaxStation + 2.0 * CORNER_COMFORT_DECEL_MPS2 * effD
+        );
+        if (vAllowable < vCornerLimit) {
+          vCornerLimit = vAllowable;
+        }
+      }
+
+      // Combine corner limit + longitudinal corridor follow limit.
+      // Allow an attacking rider on a straight road to initiate a lateral overtake past a
+      // steady (non-braking) wheel ahead without false braking, while strictly enforcing
+      // accordion braking whenever approaching a corner or behind any braking rider.
+      const approachingCorner = vCornerLimit < speed + 3.5 || Math.abs(lineNow.roadCurvature) > 0.006;
+      const enforceFollowLimit =
+        anyAheadBrakingInCorridor ||
+        approachingCorner ||
+        rider.targetRole !== 'attack';
+      const activeFollowLimit = enforceFollowLimit ? vFollowLimit : 99.0;
+      const vSafeLimit = vCornerLimit < activeFollowLimit ? vCornerLimit : activeFollowLimit;
+
+      this.cornerLimitOut[idx] = vCornerLimit;
+      this.followLimitOut[idx] = activeFollowLimit;
+      this.safeLimitOut[idx] = vSafeLimit;
+
+      // 2D. Progressive Feathered Braking whenever v > vSafeLimit
+      const overshoot = speed - vSafeLimit;
+      const aMaxBrake = resolveMaxBrakeDecelMps2(curRoadType, isWetRoad);
+      const brakeDecel = computeProgressiveBrakeDecelMps2(overshoot, aMaxBrake);
+      const brakeIntensity = aMaxBrake > 0 ? clamp(brakeDecel / aMaxBrake, 0, 1) : 0;
+
+      this.brakeDecelOut[idx] = brakeDecel;
+      rider.brakeIntensity = brakeIntensity;
+      rider.isBraking = brakeIntensity > 0.05;
+    }
+  }
+}

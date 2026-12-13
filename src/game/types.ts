@@ -299,17 +299,25 @@ export interface RiderState {
   lane3dM?: number;       // Physical 3D lateral position in meters from road center ([-3.15, +3.15]); undefined in 2D mode
   dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM); undefined in 2D mode
   lastAccelMps2?: number; // Instantaneous longitudinal acceleration from last physics step (m/s^2)
+  isCornerCoasting?: boolean; // True while 3D tight-cornering animation has parked cranks and paused pedaling (0W cutoff)
+  isBraking?: boolean; // True when corner/traffic braking envelope is actively decelerating the rider
+  brakeIntensity?: number; // 0..1 progressive feathered braking intensity
+  effectiveCurvatureRadPerM?: number; // Rider's realized line-adjusted signed curvature κ_eff at current station (rad/m)
+  effectiveCurvatureAheadRadPerM?: number; // Rider's realized line-adjusted signed curvature ~12m ahead (rad/m)
+  cornerLineQuality?: number; // 0..1 alignment with optimal minimum-curvature racing line (penalized when boxed in)
   isWheelLocked3D?: boolean; // True when rider is softly locked/blocked on a leader wheel in 3D mode
   wheelLockLeaderId?: string | null; // Leader rider ID whose wheel this rider is softly locked onto in 3D mode
   wheelLockGapM?: number; // Live wheel-to-wheel open gap in meters behind wheelLockLeaderId
   wheelLockBreakoutTimer?: number; // Remaining seconds of breakout release cooldown after surging past threshold
   wheelLockSurgeTimer?: number; // Sustained surge accumulator (seconds) above acceleration-delta breakout threshold
-  pacelineLaneTarget?: number; // Target lateral lane offset (-0.7 to 0.7)
+  pacelineLaneTarget?: number; // Target lateral lane offset (-0.85 to 0.85)
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
-  rotatingTimer?: number; // Seconds spent rotating off before auto-slotting back in
-  playerRotateOffTimer?: number; // 5.0s countdown when player rotates off into the bottom channel (auto on pull end or via [O])
+  rotatingTimer?: number; // Elapsed seconds spent rotating off (emergency stuck failsafe only; completion is position-driven)
+  playerRotateOffTimer?: number; // Legacy optional timer (kept at 0; rotate-off completes by position behind last working wheel)
   rotateOffTargetRiderId?: string | null; // Target working wheel (or tail wheel) the rider is dropping back behind
   rotateOffInitialGapMeters?: number; // Initial meters to drop back when rotate-off started for progress tracking
+  rotateOffStage?: 'swing-out' | 'braking' | 'matching' | 'tucking' | null; // Live stage of position-based wide rotate-off
+  rotateOffSide?: -1 | 0 | 1; // Latched peel-off side (-1 left, +1 right) away from wind / opposite working line
   breakawayCoopChoice?: BreakawayCoopChoice; // Explicit player cooperation stance ('pull' | 'sit-in') in 2–6 rider breakaways
   playerPullInZoneSeconds?: number; // Seconds spent inside target wattage zone during current pull
   playerPullTotalSeconds?: number; // Total seconds elapsed during current pull for in-zone mini-game score

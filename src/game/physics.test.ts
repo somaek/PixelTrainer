@@ -337,7 +337,7 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
   updateGroupPacelines(groups, riders, 9.0);
   assert.equal(pState.activePullerId, 'r2', 'Next rider in line takes the front');
   assert.equal(rider1.pacelinePhase, 'rotating-off', 'Rider 1 is rotating off');
-  assert.equal(rider1.pacelineLaneTarget, 0.70, 'Rider 1 swings out to road shoulder');
+  assert.equal(Math.abs(rider1.pacelineLaneTarget ?? 0), 0.84, 'Rider 1 swings wide to peel-off channel');
   assert.equal(rider1.recentSpeech, 'Rotating off!');
 
   // Check calculated watts for both riders during hand-off
@@ -346,8 +346,11 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
   assert.ok(r2Watts.statusText.includes('Pulling Front'));
 
   const r1Watts = calculateTacticalWattage(rider1 as RiderState, 'pull', riders, groups);
-  assert.ok(r1Watts.calculatedWatts > 100 && r1Watts.calculatedWatts < 250, 'Rotating rider regulates watts to cruise at group avg speed - 2 km/h');
-  assert.ok(r1Watts.statusText.includes('Dropping at -2km/h'));
+  assert.ok(r1Watts.calculatedWatts < 220, 'Rotating rider eases/coasts while swinging wide to drop behind working line');
+  assert.ok(
+    r1Watts.statusText.includes('Feathering brakes') || r1Watts.statusText.includes('Matching wheel pace'),
+    `Expected brake-feathering or pace-matching status text, got "${r1Watts.statusText}"`
+  );
 
   // Rider 1 drops back until clearing the group tail rear wheel (rider 3 is at 97.6m; rider 1 drops to 95.5m <= 97.6 - 1.75m)
   rider1.distance = 95.5;
@@ -357,7 +360,7 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
   assert.equal(rider1.recentSpeech, null, 'Tail slotting speech banner must be quiet/suppressed');
 });
 
-test('Rider rotating off slots back in after 15 seconds even if distance threshold not reached', () => {
+test('Rider rotating off slots back in after 25s emergency timeout even if distance threshold not reached', () => {
   const r1: Partial<RiderState> = {
     id: 'r1',
     distance: 105,
@@ -366,7 +369,7 @@ test('Rider rotating off slots back in after 15 seconds even if distance thresho
     targetRole: 'pull',
     pacelinePhase: 'rotating-off',
     rotatingTimer: 0,
-    laneOffset: 0.70,
+    laneOffset: 0.84,
     wPrimeBal: 20000,
     wPrimeMax: 20000,
     isBonked: false,
@@ -405,9 +408,11 @@ test('Rider rotating off slots back in after 15 seconds even if distance thresho
     dropDuration: 0,
   };
 
-  // r1 distance is still 105m (ahead of tail by 7m > 2m). Advance time 15.5 seconds:
-  updateGroupPacelines(groups, riders, 15.5);
-  assert.equal(r1.pacelinePhase, 'following', 'Rider 1 slots back in after 15 second timeout');
+  // r1 distance is still 105m (ahead of tail by 7m > 2m). Advance time past 25s emergency timeout:
+  updateGroupPacelines(groups, riders, 13.0);
+  assert.equal(r1.pacelinePhase, 'rotating-off', 'Still rotating off at 13s while ahead of target');
+  updateGroupPacelines(groups, riders, 12.5);
+  assert.equal(r1.pacelinePhase, 'following', 'Rider 1 slots back in after 25 second emergency timeout');
   assert.equal(r1.pacelineLaneTarget, 0.0);
 });
 
@@ -665,7 +670,7 @@ test('small group paceline rotation requires dropping behind at least 1 in-line 
 
   // Rider A is still ahead of Rider B, so cannot slot in! Must remain rotating-off
   assert.equal(riderA.pacelinePhase, 'rotating-off');
-  assert.equal(riderA.pacelineLaneTarget, 0.70);
+  assert.equal(Math.abs(riderA.pacelineLaneTarget ?? 0), 0.84);
 
   // Rider B pulls ahead to 105.0m. At 103.5m (1.5m behind B < 1.75m BIKE_LENGTH),
   // Rider A's front wheel has not yet cleared Rider B's rear wheel:
@@ -797,7 +802,7 @@ test('AI pullers show angry emoji badge below 50 harmony and launch attack or st
   assert.ok(strikeDecision.speech?.includes("sitting in"), 'Speech should reflect refusal to pull');
 });
 
-test('dropping rider cruises at 2 km/h slower than group average speed', () => {
+test('dropping rider feathers brakes dynamically below group speed while ahead of target wheel', () => {
   const leader: Partial<RiderState> = {
     id: 'lead',
     distance: 100,
@@ -810,7 +815,7 @@ test('dropping rider cruises at 2 km/h slower than group average speed', () => {
   };
   const droppingRider: Partial<RiderState> = {
     id: 'dropper',
-    distance: 98,
+    distance: 102.5, // ahead of leader so rider needs to drop back behind leader's rear wheel
     speed: 11.0,
     targetRole: 'pull',
     pacelinePhase: 'rotating-off',
@@ -823,12 +828,13 @@ test('dropping rider cruises at 2 km/h slower than group average speed', () => {
   const riders = [leader, droppingRider] as RiderState[];
   const groups = partitionPelotonGroups(riders);
 
-  // Group average speed is 11.0 m/s (39.6 km/h).
-  // Target drop speed is 11.0 - (2.0 / 3.6) = 10.444 m/s (37.6 km/h)
   updateGroupPacelines(groups, riders, 1.0);
 
-  const expectedTargetSpeed = groups[0].avgSpeed - (2.0 / 3.6);
-  assert.ok(Math.abs(droppingRider.speed! - expectedTargetSpeed) < 0.2, 'Dropping rider should regulate speed towards group.avgSpeed - 2km/h');
+  // Feathers brakes decisively (~3.6-5.6 km/h slower) while remaining well above anti-drop floor
+  assert.ok(
+    droppingRider.speed! < leader.speed! - 0.7 && droppingRider.speed! >= leader.speed! - 2.0,
+    `Dropping rider should feather brakes cleanly below leader speed (got ${droppingRider.speed?.toFixed(2)} vs ${leader.speed})`
+  );
 });
 
 test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind rotation ahead of sit-in riders', () => {
@@ -906,7 +912,7 @@ test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind
   dropper.distance = 121.0;
   updateGroupPacelines(groups, riders, 0.1);
   assert.equal(dropper.pacelinePhase, 'rotating-off');
-  assert.equal(dropper.pacelineLaneTarget, 0.70);
+  assert.equal(Math.abs(dropper.pacelineLaneTarget ?? 0), 0.84);
 
   // Now dropper drops to 120.0m (2.0m behind r2 >= 1.75m BIKE_LENGTH, ahead of sitIn1 at 115m)
   dropper.distance = 120.0;
@@ -980,7 +986,7 @@ test('Sit-In rider drops all the way to the back (tail) of the group after court
 
   // Sit-In dropper must NOT stop at r2; must continue dropping to the tail
   assert.equal(sitInDropper.pacelinePhase, 'rotating-off', 'Sit-in rider must keep dropping past working riders');
-  assert.equal(sitInDropper.pacelineLaneTarget, 0.70);
+  assert.equal(Math.abs(sitInDropper.pacelineLaneTarget ?? 0), 0.84);
 
   // At 109.0m (1.0m behind tail at 110m < 1.75m BIKE_LENGTH), front wheel not cleared yet
   sitInDropper.distance = 109.0;

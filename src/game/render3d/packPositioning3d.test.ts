@@ -1366,5 +1366,328 @@ test('Non-pulling teammate starting nearly abreast in open wind drops behind pul
   );
 });
 
+test('2-rider breakaway screenshot scenario: queued follower in pull role locks single-file onto active puller wheel with high 3D draft', () => {
+  const spline = new CourseSpline3D({
+    id: 'flat-two-up',
+    name: 'Flat Two-Up',
+    theme: 'alpine',
+    description: '',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'flat-0',
+        name: 'Flat',
+        startKm: 0,
+        endKm: 10,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  });
+  const solver = new PackPositioning3D();
+  const blue21 = makeTestRider({
+    id: 'blue-21',
+    bib: 21,
+    team: 'Team Blue',
+    distance: 4000.0,
+    speed: 12.2,
+    power: 365,
+    groupPosition: 1,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: -0.35,
+  });
+  const red61 = makeTestRider({
+    id: 'red-61',
+    bib: 61,
+    team: 'Team Red',
+    distance: 3999.2,
+    speed: 12.2,
+    power: 240,
+    groupPosition: 2,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+    laneOffset: 0.45,
+  });
+
+  const riders = [blue21, red61];
+  const dt = 1 / 30;
+  for (let f = 0; f < 180; f++) {
+    blue21.distance += 12.2 * dt;
+    const targetDist = blue21.distance - Math.min(1.85, 0.8 + f * 0.025);
+    red61.distance = targetDist;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0);
+  }
+
+  const pBlue = solver.getPlacementByIndex(0)!;
+  const pRed = solver.getPlacementByIndex(1)!;
+  const latDelta = Math.abs(pRed.laneM - pBlue.laneM);
+  const longGap = pBlue.visualDistM - pRed.visualDistM;
+  computeRealistic3DDraft(riders, { crosswindSkew: 0, instant: true });
+  const draft = red61.draftBenefit;
+
+  assert.ok(
+    latDelta < 0.20,
+    `Red #61 must tuck strictly single-file onto Blue #21's wheel in calm air (got |dLane|=${latDelta.toFixed(3)}m)`
+  );
+  assert.ok(
+    longGap >= 1.55,
+    `Red #61 must stay cleanly behind Blue #21's rear wheel (got gap=${longGap.toFixed(2)}m)`
+  );
+  assert.ok(
+    draft >= 0.25,
+    `Red #61 must receive real 3D draft on Blue #21's wheel (got draft=${draft.toFixed(3)})`
+  );
+});
+
+test('5-rider paceline holds strict single-file in calm air and forms gentle diagonal echelon only in crosswind', () => {
+  const spline = new CourseSpline3D({
+    id: 'flat-echelon',
+    name: 'Flat Echelon',
+    theme: 'alpine',
+    description: '',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'flat-0',
+        name: 'Flat',
+        startKm: 0,
+        endKm: 10,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  });
+
+  const makeFive = () =>
+    Array.from({ length: 5 }, (_, idx) =>
+      makeTestRider({
+        id: `p-${idx}`,
+        team: `Team ${idx}`,
+        distance: 4000 - idx * 2.0,
+        speed: 12.5,
+        power: idx === 0 ? 375 : 235,
+        groupPosition: idx + 1,
+        targetRole: 'pull',
+        pacelinePhase: idx === 0 ? 'pulling' : 'following',
+        laneOffset: 0,
+      })
+    );
+
+  // 1. Calm air (crosswindSkew = 0): strict single-file (no 2nd column)
+  const calmSolver = new PackPositioning3D();
+  const calmRiders = makeFive();
+  const dt = 1 / 30;
+  for (let f = 0; f < 180; f++) {
+    for (const r of calmRiders) r.distance += 12.5 * dt;
+    calmSolver.update(calmRiders, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0);
+  }
+  const calmLeadLane = calmSolver.getPlacementByIndex(0)!.laneM;
+  for (let i = 1; i < calmRiders.length; i++) {
+    const lane = calmSolver.getPlacementByIndex(i)!.laneM;
+    assert.ok(
+      Math.abs(lane - calmLeadLane) < 0.22,
+      `Calm air rider #${i + 1} must hold strict single-file (|dLane|=${Math.abs(lane - calmLeadLane).toFixed(3)}m)`
+    );
+  }
+
+  // 2. Crosswind (crosswindSkew = +0.18): followers step gently toward +lane (sheltered side)
+  const windSolver = new PackPositioning3D();
+  const windRiders = makeFive();
+  for (let f = 0; f < 180; f++) {
+    for (const r of windRiders) r.distance += 12.5 * dt;
+    windSolver.update(windRiders, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0.18);
+  }
+  const windLeadLane = windSolver.getPlacementByIndex(0)!.laneM;
+  const windTailLane = windSolver.getPlacementByIndex(4)!.laneM;
+  assert.ok(
+    windTailLane - windLeadLane > 0.30,
+    `Crosswind (+0.18) should produce gentle diagonal echelon toward +lane (delta=${(windTailLane - windLeadLane).toFixed(3)}m)`
+  );
+});
+
+test('Rotating-off rider swings wide (>= 1.8m) away from crosswind and tucks onto last working wheel once cleared', () => {
+  const spline = new CourseSpline3D({
+    id: 'flat-peel',
+    name: 'Flat Peel',
+    theme: 'alpine',
+    description: '',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'flat-0',
+        name: 'Flat',
+        startKm: 0,
+        endKm: 10,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  });
+
+  const solver = new PackPositioning3D();
+  const rotRider = makeTestRider({
+    id: 'rot-front',
+    distance: 4004.0,
+    speed: 11.4,
+    power: 90,
+    groupPosition: 1,
+    targetRole: 'draft',
+    pacelinePhase: 'rotating-off',
+    rotateOffSide: -1,
+    rotateOffTargetRiderId: 'work-3',
+    laneOffset: 0,
+  });
+  const w1 = makeTestRider({
+    id: 'work-1',
+    distance: 4003.0,
+    speed: 12.5,
+    power: 370,
+    groupPosition: 1,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+  });
+  const w2 = makeTestRider({
+    id: 'work-2',
+    distance: 4001.0,
+    speed: 12.5,
+    power: 240,
+    groupPosition: 2,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+    laneOffset: 0,
+  });
+  const w3 = makeTestRider({
+    id: 'work-3',
+    distance: 3999.0,
+    speed: 12.5,
+    power: 235,
+    groupPosition: 3,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+    laneOffset: 0,
+  });
+  const riders = [rotRider, w1, w2, w3];
+  const dt = 1 / 30;
+  const crosswindSkew = 0.16;
+
+  let peakWideOffsetM = 0;
+  for (let f = 0; f < 260; f++) {
+    w1.distance += 12.5 * dt;
+    w2.distance += 12.5 * dt;
+    w3.distance += 12.5 * dt;
+    if (rotRider.distance > w3.distance - 1.95) {
+      rotRider.distance += 11.1 * dt;
+    } else {
+      rotRider.distance = w3.distance - 1.95;
+      rotRider.speed = 12.5;
+    }
+    solver.update(riders, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, crosswindSkew);
+
+    const pRot = solver.getPlacementByIndex(0)!;
+    const pW1 = solver.getPlacementByIndex(1)!;
+    if (rotRider.distance > w3.distance - 0.5) {
+      const signedOffset = pW1.laneM - pRot.laneM;
+      if (signedOffset > peakWideOffsetM) peakWideOffsetM = signedOffset;
+    }
+  }
+
+  assert.ok(
+    peakWideOffsetM >= 1.80,
+    `Rotating-off rider must swing genuinely wide away from crosswind/working line (got ${peakWideOffsetM.toFixed(2)}m)`
+  );
+
+  const pRotEnd = solver.getPlacementByIndex(0)!;
+  const pW3End = solver.getPlacementByIndex(3)!;
+  assert.ok(
+    Math.abs(pRotEnd.laneM - pW3End.laneM) < 0.75,
+    `Once behind target rider w3, rotating-off rider tucks back toward w3's wheel (|dLane|=${Math.abs(pRotEnd.laneM - pW3End.laneM).toFixed(2)}m)`
+  );
+});
+
+test('Moving up in a group and transitioning to attack/pull smoothly glides longitudinal offset with zero frame-to-frame teleporting', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 60;
+
+  // 8-rider tight paceline where rear riders accumulate significant negative slot-breathing offsets
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 8; i++) {
+    riders.push(
+      makeTestRider({
+        id: `moveup-${i}`,
+        distance: 4200 - i * 1.15, // Tightly bunched so followers accumulate large negative visualDistOffsetM
+        speed: 12.5,
+        power: i === 0 ? 350 : 240,
+        groupPosition: i + 1,
+        targetRole: i === 0 ? 'pull' : 'draft',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        laneOffset: 0,
+      })
+    );
+  }
+
+  // Stabilize for 90 frames so follower #4 sits with a substantial negative visualDistOffsetM
+  for (let f = 0; f < 90; f++) {
+    for (let i = 0; i < riders.length; i++) riders[i].distance += riders[i].speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const mover = riders[4];
+  const beforeState = solver.getRiderSpatialState(mover.id)!;
+  assert.ok(
+    beforeState.renderDistOffsetM < -0.6,
+    `Precondition: bunched follower should carry noticeable negative offset (got ${beforeState.renderDistOffsetM.toFixed(2)}m)`
+  );
+
+  // Now mover surges up through the group (switching to attack -> maxNegOffsetM shrinks abruptly from ~2.6m to 0.20m!)
+  mover.targetRole = 'attack';
+  mover.attackCommitTimer = 6.0;
+  mover.power = 540;
+  mover.speed = 14.2;
+
+  let prevRenderOffset = beforeState.renderDistOffsetM;
+  let maxSingleFrameOffsetJumpM = 0;
+
+  for (let f = 0; f < 240; f++) {
+    for (let i = 0; i < riders.length; i++) {
+      riders[i].distance += riders[i].speed * dt;
+    }
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    const curState = solver.getRiderSpatialState(mover.id)!;
+    const jump = Math.abs(curState.renderDistOffsetM - prevRenderOffset);
+    if (jump > maxSingleFrameOffsetJumpM) maxSingleFrameOffsetJumpM = jump;
+    prevRenderOffset = curState.renderDistOffsetM;
+  }
+
+  // Must NEVER teleport several feet in a single frame; strictly bounded by RENDER_DIST_MAX_RATE_MPS * dt (~0.014m at 60fps)
+  assert.ok(
+    maxSingleFrameOffsetJumpM <= 0.02,
+    `Moving up in the group must never teleport longitudinally (max frame jump=${maxSingleFrameOffsetJumpM.toFixed(4)}m)`
+  );
+  // And after moving cleanly past the front, the offset smoothly converged into the tighter attack budget
+  assert.ok(
+    Math.abs(prevRenderOffset) <= 0.25,
+    `Longitudinal offset should smoothly settle into tighter budget (final=${prevRenderOffset.toFixed(2)}m)`
+  );
+});
+
+
 
 

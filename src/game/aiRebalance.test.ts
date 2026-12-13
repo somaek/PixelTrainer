@@ -508,3 +508,149 @@ test('stepAiPowerRamp applies realistic neuromuscular pacing, sprint surge, and 
   assert.ok(coastW <= 15, `Coasting to 0W should decay cleanly within 1.5s (got ${coastW.toFixed(1)}W)`);
 });
 
+test('Steep descent group dynamics: 58kg Jonas Vingegaard holds wheels in a heavier peloton group instead of getting dropped', async () => {
+  const { stepPhysics } = await import('./physics.ts');
+  const { computeRealistic3DDraft, apply3DSoftWheelLockAndBlocking } = await import('./drafting.ts');
+
+  const descentRoute = {
+    id: 'test-steep-descent',
+    name: 'Alpine Steep Descent Test',
+    description: 'Continuous -6.5% descent for 6 km',
+    totalDistanceKm: 6,
+    totalAscentMeters: 0,
+    maxGradient: -0.065,
+    sectors: [
+      {
+        id: 's4',
+        name: 'Fast Mountain Descent',
+        startKm: 0,
+        endKm: 6,
+        description: '',
+        avgGradient: -0.065,
+        maxGradient: -0.065,
+        terrainStyle: 'steady' as const,
+      },
+    ],
+    banners: [],
+  };
+  setActiveRoute(descentRoute);
+
+  const vingegaardDef = PRO_ROSTER.find((r) => r.id === 'pro-jonas-vingegaard')!;
+  assert.ok(vingegaardDef, 'Jonas Vingegaard must exist in PRO_ROSTER');
+
+  const heavyDefs = PRO_ROSTER.filter((r) => r.weightKg >= 74 && r.weightKg <= 79 && r.criticalPower >= 400).slice(0, 5);
+  assert.equal(heavyDefs.length, 5, 'Should find 5 heavier WorldTour riders (74-79kg)');
+
+  const riders: RiderState[] = [
+    ...heavyDefs.map((def, idx) => {
+      const r = createRiderStateFromPro(def, false, idx + 1, 500 - idx * 2.2, false);
+      r.speed = 15.0;
+      r.currentGradient = -0.065;
+      r.lane3dM = 0;
+      r.dist3dM = r.distance;
+      return r;
+    }),
+    (() => {
+      const v = createRiderStateFromPro(vingegaardDef, true, 6, 500 - 5 * 2.2, false);
+      v.speed = 15.0;
+      v.currentGradient = -0.065;
+      v.lane3dM = 0;
+      v.dist3dM = v.distance;
+      return v;
+    })(),
+  ];
+
+  const vingegaard = riders[riders.length - 1];
+  const dt = 0.05; // 20Hz simulation step
+  let maxGapToLeadM = 0;
+
+  for (let tick = 0; tick < 2000; tick++) {
+    // 100 seconds (~2 km) of steep -6.5% descending
+    for (const r of riders) {
+      r.currentGradient = -0.065;
+      r.dist3dM = r.distance;
+    }
+    computeRealistic3DDraft(riders, { dtSeconds: dt });
+    const groups = partitionPelotonGroups(riders);
+
+    for (const r of riders) {
+      const dec = updateAiRiderDecisions(r, riders, groups, dt);
+      r.targetPower = dec.targetPower;
+      r.posture = dec.posture;
+      r.targetRole = dec.role;
+      r.power = stepAiPowerRamp({
+        currentPowerWatts: r.power,
+        targetPowerWatts: r.targetPower,
+        dtSeconds: dt,
+        criticalPowerWatts: r.criticalPower,
+        maxSprintPowerWatts: r.maxSprintPower,
+        targetRole: r.targetRole,
+        posture: r.posture,
+      });
+      const step = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: r.power,
+        totalMassKg: r.weightKg + r.bikeWeightKg,
+        gradient: -0.065,
+        cdaBase: r.cdaBase,
+        draftReduction: r.draftBenefit,
+        posture: r.posture,
+        dtSeconds: dt,
+      });
+      r.lastAccelMps2 = step.acceleration;
+      r.speed = step.nextSpeedMps;
+      r.distance += step.distanceTraveledMeters;
+    }
+    apply3DSoftWheelLockAndBlocking(riders, dt);
+
+    const leadDist = Math.max(...riders.map((r) => r.distance));
+    const gap = leadDist - vingegaard.distance;
+    if (gap > maxGapToLeadM) maxGapToLeadM = gap;
+  }
+
+  const finalGroups = partitionPelotonGroups(riders);
+  const finalLeadDist = Math.max(...riders.map((r) => r.distance));
+  const finalGap = finalLeadDist - vingegaard.distance;
+
+  assert.equal(
+    finalGroups.length,
+    1,
+    `Jonas Vingegaard must stay in the descending group (groups=${finalGroups.length}, finalGap=${finalGap.toFixed(1)}m, maxGap=${maxGapToLeadM.toFixed(1)}m)`
+  );
+  assert.ok(
+    finalGap < 18,
+    `Jonas Vingegaard must hold wheels cleanly down a -6.5% descent (finalGap=${finalGap.toFixed(1)}m, maxGap=${maxGapToLeadM.toFixed(1)}m)`
+  );
+
+  // Sanity check: solo (0% draft, 0W coasting in super-tuck) heavier rider still descends faster than lighter rider
+  let soloHeavySpd = 15.0;
+  let soloLightSpd = 15.0;
+  for (let t = 0; t < 400; t++) {
+    soloHeavySpd = stepPhysics({
+      speedMps: soloHeavySpd,
+      powerWatts: 0,
+      totalMassKg: heavyDefs[0].weightKg + 7.8,
+      gradient: -0.065,
+      cdaBase: riders[0].cdaBase,
+      draftReduction: 0,
+      posture: 'super-tuck',
+      dtSeconds: dt,
+    }).nextSpeedMps;
+    soloLightSpd = stepPhysics({
+      speedMps: soloLightSpd,
+      powerWatts: 0,
+      totalMassKg: vingegaard.weightKg + 7.8,
+      gradient: -0.065,
+      cdaBase: vingegaard.cdaBase,
+      draftReduction: 0,
+      posture: 'super-tuck',
+      dtSeconds: dt,
+    }).nextSpeedMps;
+  }
+  assert.ok(
+    soloHeavySpd > soloLightSpd,
+    `Solo downhill physics remains realistic: heavier rider (${soloHeavySpd.toFixed(2)} m/s) still coasts faster solo than 58kg climber (${soloLightSpd.toFixed(2)} m/s)`
+  );
+});
+
+

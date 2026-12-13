@@ -27,6 +27,7 @@ import {
   type PelotonUpdateTimings3D,
 } from './pelotonRenderer3d.ts';
 import {
+  computeCourseCrosswindSkew,
   evalSingleRiderWake3D,
   REALISTIC_3D_MAX_GAP_M,
   REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
@@ -328,6 +329,7 @@ export class ThreeSceneRenderer {
   private liveWeather: DaytimeWeatherState = { ...DEFAULT_DAYTIME_WEATHER };
   private weatherFetchController: AbortController | null = null;
   private weatherFetchToken = 0;
+  private activeCrosswindSkew = 0;
 
   private pelotonRenderer: PelotonRenderer3D;
   private paceCarRenderer: PaceCarRenderer3D;
@@ -773,6 +775,18 @@ export class ThreeSceneRenderer {
 
   public getWeatherMode(): WeatherMode3D {
     return this.weatherMode;
+  }
+
+  public getCourseSpline(): CourseSpline3D | null {
+    return this.courseSpline;
+  }
+
+  public isRoadWet(): boolean {
+    return this.getActiveWeatherState().preset === 'rain';
+  }
+
+  public getActiveCrosswindSkew(): number {
+    return this.activeCrosswindSkew;
   }
 
   public setWeatherMode(mode: WeatherMode3D): WeatherCycleResult3D {
@@ -1257,8 +1271,7 @@ export class ThreeSceneRenderer {
         syncEntry.lastSimDist = rawDist;
         syncEntry.lastSimSpeed = rawSpeed;
       }
-      this.syncedRiderDists[i] =
-        syncEntry.lastSimDist + (rider.hasFinished ? 0 : syncEntry.lastSimSpeed * extraSimSec);
+      this.syncedRiderDists[i] = syncEntry.lastSimDist + syncEntry.lastSimSpeed * extraSimSec;
     }
 
     let syncedPaceCarDist: number | undefined;
@@ -1322,6 +1335,20 @@ export class ThreeSceneRenderer {
       camCull.active = false;
     }
 
+    // Compute live crosswind skew from weather wind speed + local road heading (0 when calm/head/tail)
+    const windSpeedKmh = this.getActiveWeatherState().windSpeedKmh;
+    if (windSpeedKmh >= 18.0 && activeRider) {
+      this.courseSpline.sampleRoadFrame(
+        Number.isFinite(activeRider.distance) ? activeRider.distance : 0,
+        0,
+        this.tmpFrameA
+      );
+      const roadHeadingRad = Math.atan2(this.tmpFrameA.tangent.x, this.tmpFrameA.tangent.z);
+      this.activeCrosswindSkew = computeCourseCrosswindSkew(windSpeedKmh, roadHeadingRad);
+    } else {
+      this.activeCrosswindSkew = 0;
+    }
+
     // Update rider visual kinematics first so cameras track synchronized positions & posture
     this.pelotonRenderer.update(
       riders,
@@ -1335,7 +1362,8 @@ export class ThreeSceneRenderer {
       this.syncedRiderDists,
       this.activeCourse,
       camCull,
-      profOn ? this.pelotonTimings : null
+      profOn ? this.pelotonTimings : null,
+      this.activeCrosswindSkew
     );
     this.paceCarRenderer.update(
       frameState.paceCar ?? null,

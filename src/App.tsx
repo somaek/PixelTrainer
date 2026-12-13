@@ -102,6 +102,7 @@ import {
   getCrrForRoadType,
   getRoadSurfaceLabel,
 } from './game/physics.ts';
+import { CorneringPhysicsSolver } from './game/corneringPhysics.ts';
 import {
   updateWPrimeBalance,
   updateMetabolism,
@@ -116,6 +117,9 @@ import {
   updateTacticalLanes,
   applyPacelineCollisionAutoBrake,
   apply3DSoftWheelLockAndBlocking,
+  clearRotateOffState,
+  computeRotateOffSpeedPlan,
+  findRotateOffSlotTargetRider,
   triggerYellToPull,
   YELL_TO_PULL_COOLDOWN_SECONDS,
 } from './game/drafting.ts';
@@ -572,6 +576,7 @@ export default function App() {
   const show3DNameTagsRef = useRef<boolean>(true);
   const camera3DModeRef = useRef<CameraMode3D>('chase');
   const show3DDraftConeRef = useRef<boolean>(false);
+  const corneringSolverRef = useRef<CorneringPhysicsSolver | null>(null);
   const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
   const spriteModeToastTimerRef = useRef<number | null>(null);
@@ -4355,6 +4360,9 @@ export default function App() {
       allRiders: simRef.current.riders,
       groups: simRef.current.groups,
       groupRidePullDurationSec: groupRidePullDurationRef.current,
+      crosswindSkew: use3DRendererRef.current
+        ? (threeRendererRef.current?.getActiveCrosswindSkew() ?? 0)
+        : 0,
     });
 
     soundManager.playClick();
@@ -5003,10 +5011,16 @@ export default function App() {
           }
           const isNeutralizedNow = !isGroupRideNow && simRef.current.paceCar.active;
 
+          const activeCrosswindSkew = use3DRendererRef.current
+            ? (threeRendererRef.current?.getActiveCrosswindSkew() ?? 0)
+            : 0;
+
           // 1. Batch-calculate drafting benefits and peloton groups (Virtual Timing Mats + Hysteresis)
           updateAllRidersDraft(
             riders,
-            use3DRendererRef.current ? { use3D: true, dtSeconds: simDt } : { use3D: false }
+            use3DRendererRef.current
+              ? { use3D: true, dtSeconds: simDt, crosswindSkew: activeCrosswindSkew }
+              : { use3D: false }
           );
 
           const groups = clusterGroupsWithHysteresis(
@@ -5163,7 +5177,8 @@ export default function App() {
             playerTeamOrderRef.current,
             groupRidePullDurationRef.current,
             !isGroupRideNow && isNeutralizedNow,
-            hasExplicitPlayerTeamOrderRef.current
+            hasExplicitPlayerTeamOrderRef.current,
+            activeCrosswindSkew
           );
           const simPlayerForPull = riders.find((r) => r.isPlayer);
           if (simPlayerForPull && !simPlayerForPull.hasFinished) {
@@ -5311,6 +5326,30 @@ export default function App() {
             riderSectors[rIdx] = getSectorAtDistance(r.distance);
           }
 
+          // Evaluate coupled racing-line effective curvature, physics-based corner speed limits,
+          // longitudinal pack accordion braking, and progressive feathered brake deceleration.
+          if (!corneringSolverRef.current) {
+            corneringSolverRef.current = new CorneringPhysicsSolver();
+          }
+          const corneringSolver = corneringSolverRef.current;
+          const active3DRenderer = use3DRendererRef.current ? threeRendererRef.current : null;
+          const activeCourseSpline = active3DRenderer?.getCourseSpline() ?? null;
+          if (active3DRenderer && activeCourseSpline) {
+            const focusRiderForCorner =
+              riders.find((r) => r.id === selectedRiderIdRef.current) ??
+              riders.find((r) => r.isPlayer);
+            corneringSolver.evaluateRiders({
+              riders,
+              spline: activeCourseSpline,
+              getRoadTypeAtDistance: (dM) => getSectorAtDistance(dM).roadType,
+              isWetRoad: active3DRenderer.isRoadWet(),
+              focusDistM: focusRiderForCorner?.distance,
+              lowQuality: active3DRenderer.getGraphicsQualityTier() === 'low',
+            });
+          } else {
+            corneringSolver.clearRiders(riders);
+          }
+
           for (let rIdx = 0; rIdx < riders.length; rIdx++) {
             const rider = riders[rIdx];
             const currentSector = riderSectors[rIdx];
@@ -5321,8 +5360,25 @@ export default function App() {
             }
 
             const isTrainerRiderNow = Boolean(rider.isPlayer && isTrainerConnectedNow);
+            if (!use3DRendererRef.current) {
+              rider.isCornerCoasting = false;
+            }
 
-            if (isTrainerRiderNow) {
+            if (rider.hasFinished) {
+              // Post-finish smooth rollout: coast down calmly from finish speed without re-triggering
+              // AI final-km sprint logic or abrupt stop-and-restart spikes.
+              rider.sprintElapsedSeconds = 0;
+              rider.posture = 'hoods';
+              rider.targetRole = 'recover';
+              rider.targetPower =
+                rider.currentGradient < -0.015 || rider.speed > 10.5 ? 0 : 85;
+              const finishRamp =
+                (rider.targetPower - rider.power) * Math.min(1.0, 3.5 * simDt);
+              rider.power =
+                rider.targetPower === 0 && rider.power < 4
+                  ? 0
+                  : Math.max(0, rider.power + finishRamp);
+            } else if (isTrainerRiderNow) {
               const trainerProfile = userPowerProfileRef.current;
               const liveBle = bleStateRef.current;
 
@@ -5351,14 +5407,44 @@ export default function App() {
                 wPrimeMax: rider.wPrimeMax,
               });
 
-              rider.targetPower = scaledProWatts;
+              const isTrainerAttacking =
+                !isGroupRideNow && scaledProWatts >= rider.criticalPower * 1.28;
+              if (isTrainerAttacking && rider.pacelinePhase === 'rotating-off') {
+                clearRotateOffState(rider, 'following');
+              }
+
+              const isTrainerRotatingOff =
+                rider.pacelinePhase === 'rotating-off' && !isTrainerAttacking;
+              let effectiveTrainerProWatts = scaledProWatts;
+              if (isTrainerRotatingOff) {
+                const rotGrpIdx = groupLookup.groupIdxByRiderId.get(rider.id);
+                const rotGrp = rotGrpIdx !== undefined ? groups[rotGrpIdx] : undefined;
+                const rotGrpRiders = rotGrp
+                  ? riders.filter((r) => !r.hasFinished && rotGrp.riderIds.includes(r.id))
+                  : [];
+                const liveTarget =
+                  (rider.rotateOffTargetRiderId
+                    ? rotGrpRiders.find((r) => r.id === rider.rotateOffTargetRiderId)
+                    : null) ??
+                  findRotateOffSlotTargetRider(rider, rotGrpRiders, isGroupRideNow).targetRider;
+                const grpRefSpeed =
+                  rotGrpRiders.length > 0
+                    ? rotGrpRiders.reduce((s, r) => s + r.speed, 0) / rotGrpRiders.length
+                    : rider.speed;
+                const rotPlan = computeRotateOffSpeedPlan(rider, liveTarget, grpRefSpeed);
+                effectiveTrainerProWatts = rotPlan.targetWatts;
+              }
+
+              rider.targetPower = effectiveTrainerProWatts;
               rider.sprintElapsedSeconds = 0;
 
               if ((rider.attackCooldown ?? 0) > 0) {
                 rider.attackCooldown = Math.max(0, (rider.attackCooldown ?? 0) - simDt);
               }
 
-              if (!isGroupRideNow && scaledProWatts >= rider.criticalPower * 1.28) {
+              if (isTrainerRotatingOff) {
+                rider.targetRole = 'draft';
+              } else if (isTrainerAttacking) {
                 rider.targetRole = 'attack';
                 rider.attackReactionTargetId = undefined;
               } else if (scaledProWatts >= rider.criticalPower * 0.88 || isGroupRideNow) {
@@ -5389,8 +5475,16 @@ export default function App() {
               }
 
               // Posture driven by scaled effort & road gradient
-              if (smoothedRealWatts <= 5 && rider.currentGradient < -0.03) {
+              if (isTrainerRotatingOff) {
+                rider.posture = 'hoods';
+              } else if (smoothedRealWatts <= 5 && rider.currentGradient < -0.03) {
                 rider.posture = 'super-tuck';
+              } else if (
+                rider.currentGradient < -0.03 &&
+                rider.speed > 13.5 &&
+                scaledProWatts <= rider.criticalPower * 0.85
+              ) {
+                rider.posture = 'aero-tuck';
               } else if (
                 rider.currentGradient > 0.08 ||
                 scaledProWatts >= rider.maxSprintPower * 0.85
@@ -5402,11 +5496,16 @@ export default function App() {
                 rider.posture = 'hoods';
               }
 
-              const powerStep = (scaledProWatts - rider.power) * Math.min(1.0, 10.0 * simDt);
+              const powerStep =
+                (effectiveTrainerProWatts - rider.power) * Math.min(1.0, 10.0 * simDt);
               rider.power =
-                smoothedRealWatts === 0 && rider.power < 4 ? 0 : Math.max(0, rider.power + powerStep);
+                effectiveTrainerProWatts === 0 && rider.power < 4
+                  ? 0
+                  : Math.max(0, rider.power + powerStep);
 
-              simRef.current.tacticalStatusText = `Smart Trainer: ${smoothedRealWatts}W You → ${Math.round(rider.power)}W Pro`;
+              simRef.current.tacticalStatusText = isTrainerRotatingOff
+                ? `Smart Trainer: ROTATING OFF · Auto-slotting (${Math.round(rider.power)}W Pro)`
+                : `Smart Trainer: ${smoothedRealWatts}W You → ${Math.round(rider.power)}W Pro`;
 
               // Send live Indoor Bike Simulation (FTMS 0x11 SIM Mode) parameters
               const drivetrain = buildDrivetrainScalingSummary(
@@ -5449,13 +5548,32 @@ export default function App() {
                 isGroupRide: isGroupRideNow,
               });
 
+              if (manualEval.targetRole === 'attack' && rider.pacelinePhase === 'rotating-off') {
+                clearRotateOffState(rider, 'following');
+              }
+
               const isManualRotatingOff =
                 rider.pacelinePhase === 'rotating-off' &&
-                (rider.playerRotateOffTimer ?? 0) > 0 &&
                 manualEval.targetRole !== 'attack';
-              const effectiveManualWatts = isManualRotatingOff
-                ? Math.min(manualEval.effectiveWatts, Math.round(rider.criticalPower * 0.48))
-                : manualEval.effectiveWatts;
+              let effectiveManualWatts = manualEval.effectiveWatts;
+              if (isManualRotatingOff) {
+                const rotGrpIdx = groupLookup.groupIdxByRiderId.get(rider.id);
+                const rotGrp = rotGrpIdx !== undefined ? groups[rotGrpIdx] : undefined;
+                const rotGrpRiders = rotGrp
+                  ? riders.filter((r) => !r.hasFinished && rotGrp.riderIds.includes(r.id))
+                  : [];
+                const liveTarget =
+                  (rider.rotateOffTargetRiderId
+                    ? rotGrpRiders.find((r) => r.id === rider.rotateOffTargetRiderId)
+                    : null) ??
+                  findRotateOffSlotTargetRider(rider, rotGrpRiders, isGroupRideNow).targetRider;
+                const grpRefSpeed =
+                  rotGrpRiders.length > 0
+                    ? rotGrpRiders.reduce((s, r) => s + r.speed, 0) / rotGrpRiders.length
+                    : rider.speed;
+                const rotPlan = computeRotateOffSpeedPlan(rider, liveTarget, grpRefSpeed);
+                effectiveManualWatts = rotPlan.targetWatts;
+              }
 
               rider.targetPower = effectiveManualWatts;
               rider.posture = isManualRotatingOff ? 'hoods' : manualEval.posture;
@@ -5585,6 +5703,29 @@ export default function App() {
                 isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0 || Boolean(rider.contestingBannerId),
                 isBonked: rider.isBonked,
               });
+            }
+
+            // Tight-cornering animation power cutoff & feathered corner braking drive cutoff:
+            // - While cranks are parked in corner tuck, cut both AI and human power to 0W.
+            // - While actively braking (brakeIntensity > 0.15), AI riders coast at 0W; for player/trainer
+            //   riders, mechanical drive is scrubbed by the brakes in stepPhysics while exposing clean status.
+            if (rider.isCornerCoasting && !rider.hasFinished) {
+              rider.targetPower = 0;
+              rider.power = 0;
+              if (rider.isPlayer && isTrainerRiderNow) {
+                simRef.current.tacticalStatusText = 'Smart Trainer: CORNERING · 0W (Coasting)';
+              } else if (rider.isPlayer && simPowerModeRef.current === 'manual') {
+                simRef.current.tacticalStatusText = `Manual Sim (${effectiveSimSpeed}x): CORNERING · 0W`;
+              }
+            } else if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15 && !rider.hasFinished) {
+              if (!rider.isPlayer || (!isTrainerRiderNow && simPowerModeRef.current !== 'manual')) {
+                rider.targetPower = 0;
+                rider.power = 0;
+              } else if (isTrainerRiderNow) {
+                simRef.current.tacticalStatusText = `Smart Trainer: BRAKING · ${rider.realTrainerWatts ?? 0}W Scrubbed`;
+              } else if (simPowerModeRef.current === 'manual') {
+                simRef.current.tacticalStatusText = `Manual Sim (${effectiveSimSpeed}x): BRAKING · 0W Drive`;
+              }
             }
           }
 
@@ -5783,6 +5924,7 @@ export default function App() {
             // 4. Step Mechanical Physics (Acceleration, Speed, Distance)
             const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
             const roadCrr = getCrrForRoadType(currentSector.roadType);
+            const cornerBrakeDecel = corneringSolver.getBrakeDecelAt(rIdx);
             const physStep = stepPhysics({
               speedMps: rider.speed,
               powerWatts: rider.power,
@@ -5792,8 +5934,9 @@ export default function App() {
               draftReduction: rider.draftBenefit,
               posture: rider.posture,
               dtSeconds: simDt,
-              isHairpinZone: isHairpin,
+              isHairpinZone: !activeCourseSpline && isHairpin,
               crr: roadCrr,
+              brakeDecelMps2: cornerBrakeDecel,
             });
 
             rider.lastAccelMps2 = physStep.acceleration;
@@ -5831,15 +5974,19 @@ export default function App() {
             }
 
             // Cadence & pedal animation (uses real BLE cadence if available when trainer connected)
-            if (isTrainerRiderNow) {
+            if (rider.isCornerCoasting || ((rider.brakeIntensity ?? 0) > 0.15 && !isTrainerRiderNow)) {
+              rider.cadence = 0;
+            } else if (isTrainerRiderNow) {
               const bleCad = bleStateRef.current.cadenceRpm;
               if (bleCad !== null) {
                 rider.cadence = bleCad;
-              } else if ((rider.realTrainerWatts ?? 0) <= 2) {
+              } else if ((rider.realTrainerWatts ?? 0) <= 2 || rider.power <= 2) {
                 rider.cadence = 0;
               } else {
                 rider.cadence = Math.min(125, Math.max(65, (rider.speed / 10.0) * 90));
               }
+            } else if (rider.power <= 2) {
+              rider.cadence = 0;
             } else {
               rider.cadence = Math.min(125, Math.max(65, (rider.speed / 10.0) * 90));
             }
@@ -5976,9 +6123,9 @@ export default function App() {
               crossingCandidates.push({ rider, exactFinishTime });
             }
 
-            // Once finished, drop effort to coasting pace
+            // Once finished, keep target effort capped to gentle rollout
             if (rider.hasFinished) {
-              rider.targetPower = Math.min(rider.targetPower, 160);
+              rider.targetPower = Math.min(rider.targetPower, 85);
             }
           }
 

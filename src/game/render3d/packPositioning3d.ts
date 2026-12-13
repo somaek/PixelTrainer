@@ -6,10 +6,12 @@
 import type { RiderState } from '../types.ts';
 import { BIKE_LENGTH } from '../physics.ts';
 import {
+  CROSSWIND_ECHELON_MIN_SKEW,
   evalSingleRiderWake3D,
   REALISTIC_3D_MAX_GAP_M,
   REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
   REALISTIC_3D_WAKE_SPREAD_PER_M,
+  resolveRotateOffSide,
   WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2,
   WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS,
   WHEEL_LOCK_3D_GAP_STEAL_M,
@@ -17,6 +19,7 @@ import {
 import { CourseSpline3D } from './courseSpline3d.ts';
 
 export const ROAD_USABLE_HALF_WIDTH_M = 3.15;
+export const ROTATE_OFF_WIDE_OFFSET_M = 2.15;
 export const MIN_LONG_M = 2.00;
 export const MIN_LAT_M = 0.88;
 export const MIN_LAT_SPRINT_M = 1.05;
@@ -123,6 +126,8 @@ export interface PackRiderSpatialState {
 
   wasPullingRecentlySec: number;
   dropBackSide: -1 | 0 | 1;
+  preferredRotateOffSide: -1 | 0 | 1;
+  rotateOffTargetRiderId: string | null;
   pacelineCol: 0 | 1;
 
   archetype: PackFormationArchetype3D;
@@ -140,6 +145,8 @@ export interface PackRiderSpatialState {
   workingAheadIdx: number;
 
   apexLineM: number;
+  idealLineOffsetM: number;
+  cornerSeverity: number;
   targetLaneM: number;
   prevLaneM: number;
   maxOffsetM: number;
@@ -266,8 +273,13 @@ export class PackPositioning3D {
     bannerDistsM?: readonly number[],
     firstPersonRiderId?: string | null,
     syncedDistancesM?: Float64Array | null,
-    sampleUsableHalfWidthM?: ((distM: number) => number) | null
+    sampleUsableHalfWidthM?: ((distM: number) => number) | null,
+    crosswindSkew: number = 0
   ): void {
+    const safeCrosswindSkew = Number.isFinite(crosswindSkew)
+      ? clamp(crosswindSkew, -0.30, 0.30)
+      : 0;
+    const echelonActive = Math.abs(safeCrosswindSkew) >= CROSSWIND_ECHELON_MIN_SKEW;
     const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
     const isPausedFrame = rawDtFinite <= 0 && this.frameCounter > 0;
     const dt = clamp(rawDtFinite <= 0 ? 1 / 60 : rawDtFinite, 0.001, 0.1);
@@ -430,16 +442,20 @@ export class PackPositioning3D {
         (rider.pacelinePhase === 'rotating-off' ||
           (rider.playerRotateOffTimer ?? 0) > 0 ||
           (rider.rotatingTimer ?? 0) > 0);
+      st.rotateOffTargetRiderId = rider.rotateOffTargetRiderId ?? null;
+      st.preferredRotateOffSide = rider.rotateOffSide ?? 0;
 
       // In ai.ts, queued paceline followers carry `targetRole: 'pull'` with `pacelinePhase: 'following'`.
-      // Only treat actively pulling riders (or non-following pullers) as exposed wind-facing pullers.
+      // Strictly mark only the active front puller (never a 2nd+ wheel follower) as exposed wind-facing.
       const isFollowingInPaceline = rider.pacelinePhase === 'following';
       st.isPulling =
         !st.isSprinting &&
         !st.isAttacking &&
         !st.isRotatingOff &&
         (rider.pacelinePhase === 'pulling' ||
-          (!isFollowingInPaceline && rider.targetRole === 'pull') ||
+          (!isFollowingInPaceline &&
+            (rider.groupPosition ?? 1) <= 1 &&
+            rider.targetRole === 'pull') ||
           (!isFollowingInPaceline &&
             rider.groupPosition === 1 &&
             rider.targetRole !== 'draft' &&
@@ -516,31 +532,37 @@ export class PackPositioning3D {
         st.targetLaneM = mappedInit;
       }
 
-      // Force A: Sweeping 3-Point Look-Ahead Corner Apex Racing Line (Outside -> Inside -> Outside)
-      const curvNear = spline.sampleCurvature(st.smoothBaseDistM + 12.0);
-      const curvMid = spline.sampleCurvature(st.smoothBaseDistM + 32.0);
-      const curvFar = spline.sampleCurvature(st.smoothBaseDistM + 55.0);
+      // Force A: Precomputed Minimum-Curvature Racing Line (Outside -> Inside Apex -> Outside)
+      const lineLookaheadM = clamp(speedMps * 0.85, 6.0, 15.0);
+      const roadCurvNow = spline.sampleRoadCurvature(st.smoothBaseDistM);
+      const roadCurvAhead = spline.sampleRoadCurvature(st.smoothBaseDistM + lineLookaheadM);
+      const roadCurvFar = spline.sampleRoadCurvature(st.smoothBaseDistM + 26.0);
+      const idealOffAhead = spline.sampleIdealLateralOffset(st.smoothBaseDistM + lineLookaheadM);
       st.grade = Number.isFinite(rider.currentGradient)
         ? rider.currentGradient
         : spline.sampleGrade(st.smoothBaseDistM + 12.0);
 
-      const speedFactor = clamp((speedMps - 3.0) / 12.0, 0.2, 1.0);
-      const blendedCurv = 0.45 * curvNear + 0.35 * curvMid + 0.20 * curvFar;
-
-      const curvAhead = 0.65 * curvMid + 0.35 * curvFar;
-      const absAhead = Math.abs(curvAhead);
-      const absNear = Math.abs(curvNear);
-      const entryWeight =
-        clamp((absAhead - absNear * 1.8) / Math.max(0.005, absAhead), 0, 1) *
-        clamp((absAhead - 0.005) / 0.007, 0, 1);
-      const insideTerm = blendedCurv * (1 - entryWeight) * speedFactor * 60.0;
-      const outerEntryOffset = clamp(-curvAhead * speedFactor * 45.0 * entryWeight, -0.60, 0.60);
-
-      const apexCap = Math.min(2.05, usableHalfW * 0.65);
-      const rawApex = apexCap * Math.tanh((insideTerm + outerEntryOffset) / Math.max(0.5, apexCap));
+      const speedFactor = clamp((speedMps - 3.0) / 11.0, 0.25, 1.0);
+      const peakBendCurv = Math.max(
+        Math.abs(roadCurvNow),
+        Math.abs(roadCurvAhead),
+        Math.abs(roadCurvFar)
+      );
+      // Activates strongly when approaching bends (|roadCurvature| > 0.008), scaling with severity & speed
+      const cornerSeverity = clamp((peakBendCurv - 0.008) / 0.016, 0, 1) * speedFactor;
+      const gentleBendScale = clamp((peakBendCurv - 0.0015) / 0.0065, 0, 1) * speedFactor;
+      const racingLineScale = Math.max(cornerSeverity, gentleBendScale * 0.85);
       const corridorRatio = corridorHalfSpanM / Math.max(0.5, usableHalfW);
+
+      const clampedIdealLine = clamp(
+        corridorCenterM + idealOffAhead * corridorRatio,
+        minLaneM + 0.12,
+        maxLaneM - 0.12
+      );
+      st.idealLineOffsetM = clampedIdealLine;
+      st.cornerSeverity = cornerSeverity;
       st.apexLineM = clamp(
-        corridorCenterM + rawApex * corridorRatio,
+        corridorCenterM + (clampedIdealLine - corridorCenterM) * racingLineScale,
         minLaneM + 0.12,
         maxLaneM - 0.12
       );
@@ -629,8 +651,11 @@ export class PackPositioning3D {
       const relCol = colLane - frontSt.corridorCenterM;
       const colMinLimit = frontSt.minLaneM + 0.12;
       const colMaxLimit = frontSt.maxLaneM - 0.12;
-      // Rotate off toward the open side of the active lane corridor
-      const dropSide: -1 | 1 = relCol > 0.25 ? -1 : relCol < -0.25 ? 1 : -1;
+      // Peel off decisively away from wind/echelon or opposite the working line
+      const dropSide: -1 | 1 = resolveRotateOffSide(
+        safeCrosswindSkew,
+        relCol / Math.max(0.5, frontSt.corridorHalfSpanM)
+      );
       const oppSide: -1 | 1 = dropSide === 1 ? -1 : 1;
       const col2Step = frontSt.twoWayBlend > 0.5 ? 0.80 : 0.94;
       const candCol2 = colLane + oppSide * col2Step;
@@ -702,7 +727,11 @@ export class PackPositioning3D {
           frontSt.speedMps - st.speedMps > 0.6;
         st.effectiveRotatingOff = st.isRotatingOff || implicitRotateOff;
         if (st.effectiveRotatingOff) {
-          if (st.dropBackSide === 0) st.dropBackSide = dropSide;
+          if (st.preferredRotateOffSide !== 0) {
+            st.dropBackSide = st.preferredRotateOffSide;
+          } else if (st.dropBackSide === 0) {
+            st.dropBackSide = dropSide;
+          }
         } else {
           st.dropBackSide = 0;
         }
@@ -825,14 +854,22 @@ export class PackPositioning3D {
               } else {
                 const fitThresholdA =
                   st.pacelineCol === 1 ? -st.maxNegOffsetM + 0.45 : -st.maxNegOffsetM;
-                if (neededOffA >= fitThresholdA && st.offsetEnvelope > 0.01) {
+                const forceSingleFile = size <= 8;
+                if (
+                  forceSingleFile ||
+                  (neededOffA >= fitThresholdA && st.offsetEnvelope > 0.01)
+                ) {
+                  // Keep 2-8 rider working pacelines strictly single-file on Column A (never split side-by-side)
                   st.pacelineCol = 0;
                   st.workingAheadIdx = colAIdx;
-                  st.targetVisualDistOffsetM = clamp(neededOffA, -st.maxNegOffsetM, st.maxPosOffsetM);
+                  st.targetVisualDistOffsetM =
+                    st.offsetEnvelope > 0.01
+                      ? clamp(neededOffA, -st.maxNegOffsetM, st.maxPosOffsetM)
+                      : 0;
                   colAIdx = idx;
                   colATailDist = st.smoothBaseDistM + st.targetVisualDistOffsetM;
                 } else {
-                  // Column A longitudinal budget exhausted -> organize cleanly into Column B
+                  // Dense 9+ rider Column A longitudinal budget exhausted -> organize cleanly into Column B
                   st.pacelineCol = 1;
                   if (colBIdx === -1) {
                     st.workingAheadIdx = colAIdx;
@@ -927,7 +964,9 @@ export class PackPositioning3D {
       this.groupWorkingCount[g] = workingCount;
     }
 
-    // Apply damped longitudinal slot breathing offset and update visualDistM for all riders
+    // Apply damped longitudinal slot breathing offset and update visualDistM for all riders.
+    // Never hard-clamp current visualDistOffsetM to a suddenly tightened budget (e.g. moving up to
+    // the front, starting a surge/pull, or shifting formation); let it glide smoothly into bounds.
     for (let i = 0; i < count; i++) {
       const st = this.activeStates[i]!;
       const clampedTarget = clamp(
@@ -935,10 +974,12 @@ export class PackPositioning3D {
         -st.maxNegOffsetM,
         st.maxPosOffsetM
       );
+      const minBound = Math.min(-st.maxNegOffsetM, st.visualDistOffsetM);
+      const maxBound = Math.max(st.maxPosOffsetM, st.visualDistOffsetM);
       st.visualDistOffsetM = clamp(
         st.visualDistOffsetM + (clampedTarget - st.visualDistOffsetM) * slotAlpha,
-        -st.maxNegOffsetM,
-        st.maxPosOffsetM
+        minBound,
+        maxBound
       );
       st.visualDistM = st.smoothBaseDistM + st.visualDistOffsetM;
     }
@@ -974,8 +1015,8 @@ export class PackPositioning3D {
       const usableW = st.usableHalfWidthM;
       const minLane = st.minLaneM;
       const maxLane = st.maxLaneM;
-      const edgeSafeMin = Math.min(maxLane - 0.1, minLane + 0.12);
-      const edgeSafeMax = Math.max(edgeSafeMin, Math.min(2.85, maxLane - 0.12));
+      const edgeSafeMin = Math.min(maxLane - 0.14, minLane + 0.14);
+      const edgeSafeMax = Math.max(edgeSafeMin, maxLane - 0.14);
       const socialHalfW = Math.min(2.55, st.corridorHalfSpanM * 0.84);
       const socialMin = clamp(st.corridorCenterM - socialHalfW, minLane, maxLane);
       const socialMax = clamp(st.corridorCenterM + socialHalfW, minLane, maxLane);
@@ -990,22 +1031,46 @@ export class PackPositioning3D {
       );
 
       if (st.effectiveRotatingOff) {
-        // Dedicated single-side drop-back channel, tucking smoothly back behind working tail once clear
+        // Wide decisive peel-off channel away from wind / opposite working line,
+        // tucking smoothly directly behind the target working rider once their rear wheel is cleared.
         st.draftLeaderId = null;
         st.draftStickTimerSec = 0;
         const dropSide = st.dropBackSide !== 0 ? st.dropBackSide : this.groupDropSide[g];
+        const targetSt =
+          st.rotateOffTargetRiderId !== null
+            ? this.stateMap.get(st.rotateOffTargetRiderId) ?? null
+            : null;
+        const hasValidTarget =
+          targetSt !== null &&
+          targetSt.lastSeenFrame === this.frameCounter &&
+          !targetSt.effectiveRotatingOff;
+        const clearDistM = hasValidTarget
+          ? targetSt!.visualDistM - BIKE_LENGTH + 0.15
+          : this.groupBackWorkingDist[g] - 1.5;
+        const clearLaneM = hasValidTarget
+          ? targetSt!.laneM +
+            (echelonActive ? clamp(0.45 * safeCrosswindSkew, -0.35, 0.35) : 0)
+          : this.groupBackWorkingLane[g];
         const hasClearedWorkingTail =
-          this.groupWorkingCount[g] >= 2 && st.visualDistM < this.groupBackWorkingDist[g] - 1.5;
+          (hasValidTarget || this.groupWorkingCount[g] >= 2) &&
+          st.visualDistM <= clearDistM;
 
         if (hasClearedWorkingTail) {
-          desiredLane = clamp(
-            this.groupBackWorkingLane[g] + st.personalBiasM * 0.15,
-            minLane,
-            maxLane
-          );
+          desiredLane = clamp(clearLaneM, minLane, maxLane);
         } else {
-          const dropOffset = usableW < 2.2 || st.twoWayBlend > 0.5 ? 0.86 : 1.18;
-          desiredLane = clamp(colLane + dropSide * dropOffset, edgeSafeMin, edgeSafeMax);
+          // On climbs, step one clean lane aside (~1.25m) to let the next rider glide past without big lateral swings;
+          // on flats/descents, swing wide (~2.15m on full-width tarmac, scaling safely on narrow/two-way lanes).
+          const isClimbingRot = st.grade >= 0.035;
+          const wideOffset = isClimbingRot
+            ? usableW < 2.1 || st.twoWayBlend > 0.5
+              ? 1.05
+              : 1.25
+            : usableW < 2.1 || st.twoWayBlend > 0.5
+            ? 1.15
+            : usableW < 2.6
+            ? 1.65
+            : ROTATE_OFF_WIDE_OFFSET_M;
+          desiredLane = clamp(colLane + dropSide * wideOffset, edgeSafeMin, edgeSafeMax);
         }
       } else if (
         st.isPulling ||
@@ -1097,16 +1162,21 @@ export class PackPositioning3D {
             const leadSt = this.stateMap.get(st.draftLeaderId);
             if (leadSt && leadSt.lastSeenFrame === this.frameCounter) {
               const dLead = leadSt.visualDistM - st.visualDistM;
-              if (dLead >= 0.9 && dLead <= BIKE_LENGTH + 14.0 && !leadSt.effectiveRotatingOff) {
+              const minHoldLong = archCode === ARCHETYPE_CODE_PACELINE ? 0.35 : 0.9;
+              if (dLead >= minHoldLong && dLead <= BIKE_LENGTH + 14.0 && !leadSt.effectiveRotatingOff) {
                 const leadAnticipation = clamp(leadSt.laneVelMps * 0.28, -0.25, 0.25);
-                const tightLimit = archCode === ARCHETYPE_CODE_PACELINE ? 0.05 : 0.07;
+                const echelonOff = echelonActive
+                  ? clamp(Math.max(0.15, dLead - BIKE_LENGTH) * safeCrosswindSkew, -0.55, 0.55)
+                  : 0;
+                const tightLimit =
+                  archCode === ARCHETYPE_CODE_PACELINE ? (echelonActive ? 0.04 : 0.02) : 0.07;
                 const microOffset = clamp(
-                  st.personalBiasM * 0.20 + weave * 0.40,
+                  st.personalBiasM * 0.12 + weave * 0.25,
                   -tightLimit,
                   tightLimit
                 );
                 heldLane = clamp(
-                  leadSt.laneM + leadAnticipation + microOffset,
+                  leadSt.laneM + echelonOff + leadAnticipation + microOffset,
                   minLane,
                   maxLane
                 );
@@ -1115,10 +1185,11 @@ export class PackPositioning3D {
           }
           desiredLane = heldLane;
         } else {
-        // Pre-collect upstream wake contributors (1.0m to BIKE_LENGTH + 20.0m ahead, capped to 18 nearest)
+        // Pre-collect upstream wake contributors (capped to 18 nearest; pacelines detect puller down to 0.30m ahead)
         let localUpCount = 0;
         let nearestCount = 0;
         const maxUpLong = BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M;
+        const minUpLong = archCode === ARCHETYPE_CODE_PACELINE ? 0.30 : 0.90;
 
         for (let r = rank + 1; r < count; r++) {
           if (localUpCount >= 18) break;
@@ -1126,7 +1197,7 @@ export class PackPositioning3D {
           const up = this.activeStates[upIdx]!;
           const dLong = up.visualDistM - st.visualDistM;
           if (dLong > maxUpLong) break;
-          if (dLong < 1.0) continue;
+          if (dLong < minUpLong) continue;
           // Never seek or lock onto the wake of a rider who is rotating off
           if (up.effectiveRotatingOff) continue;
 
@@ -1184,7 +1255,7 @@ export class PackPositioning3D {
           if (archCode === ARCHETYPE_CODE_PACELINE && st.workingAheadIdx >= 0) {
             const wSt = this.activeStates[st.workingAheadIdx]!;
             const wLong = wSt.visualDistM - st.visualDistM;
-            if (wLong >= 1.0 && wLong <= maxUpLong && !wSt.effectiveRotatingOff) {
+            if (wLong >= 0.30 && wLong <= maxUpLong && !wSt.effectiveRotatingOff) {
               const wGap = Math.max(0.05, wLong - BIKE_LENGTH);
               this.nearestUpIdx[0] = st.workingAheadIdx;
               this.nearestUpGap[0] = wGap;
@@ -1203,7 +1274,7 @@ export class PackPositioning3D {
             const pLong = pSt.visualDistM - st.visualDistM;
             if (
               !pSt.effectiveRotatingOff &&
-              pLong >= 1.0 &&
+              pLong >= 0.30 &&
               pLong <= maxUpLong &&
               Math.abs(pSt.speedMps - st.speedMps) < 2.5
             ) {
@@ -1256,7 +1327,7 @@ export class PackPositioning3D {
           // Populate up to MAX_DRAFT_CANDIDATES (15) deduplicated candidate lanes
           let candCount = 0;
 
-          // 0: current lane, 1: apex lane inside formation envelope
+          // 0: current lane, 1: apex lane inside formation envelope (+ full racing line in sharp bends)
           candCount = this.pushCandidate(candCount, st.laneM, null, 0, minLane, maxLane);
           candCount = this.pushCandidate(
             candCount,
@@ -1266,6 +1337,16 @@ export class PackPositioning3D {
             minLane,
             maxLane
           );
+          if (st.cornerSeverity > 0.05) {
+            candCount = this.pushCandidate(
+              candCount,
+              st.idealLineOffsetM,
+              null,
+              0,
+              minLane,
+              maxLane
+            );
+          }
 
           // Paceline overflow Column B anchor lane when assigned to Column B
           if (archCode === ARCHETYPE_CODE_PACELINE && st.pacelineCol === 1) {
@@ -1280,10 +1361,15 @@ export class PackPositioning3D {
             );
           }
 
-          // Direct wheels of up to 8 nearest upstream riders
+          // Direct wheels of up to 8 nearest upstream riders (strict single-file normally, slight echelon stagger only in crosswinds)
           for (let k = 0; k < nearestCount && candCount < MAX_DRAFT_CANDIDATES; k++) {
             const uIdx = this.nearestUpIdx[k];
             const up = this.activeStates[uIdx]!;
+            const upGap = this.nearestUpGap[k];
+            const echelonLaneShift = echelonActive
+              ? clamp(Math.max(0.35, upGap) * safeCrosswindSkew, -0.55, 0.55)
+              : 0;
+            const optimalWheelLane = up.laneM + echelonLaneShift;
             const isWorkAhead =
               archCode === ARCHETYPE_CODE_PACELINE && uIdx === st.workingAheadIdx ? 1 : 0;
             const isLeaderForSecondWheel =
@@ -1291,8 +1377,8 @@ export class PackPositioning3D {
               (uIdx === frontPullerIdx || up.isPulling || up.isAttacking);
             const candWheelLane =
               isWorkAhead || isLeaderForSecondWheel
-                ? clamp(up.laneM, minLane, maxLane)
-                : clamp(up.laneM, envMin, envMax);
+                ? clamp(optimalWheelLane, minLane, maxLane)
+                : clamp(optimalWheelLane, envMin, envMax);
             candCount = this.pushCandidate(
               candCount,
               candWheelLane,
@@ -1377,7 +1463,8 @@ export class PackPositioning3D {
             let candTopWakeIdx = -1;
 
             for (let u = 0; u < localUpCount; u++) {
-              const signedLat = this.localUpLane[u] - candLane;
+              const signedLat =
+                this.localUpLane[u] - candLane + this.localUpGap[u] * safeCrosswindSkew;
               const absLat = signedLat < 0 ? -signedLat : signedLat;
               if (absLat > 3.2) continue;
 
@@ -1425,7 +1512,17 @@ export class PackPositioning3D {
 
             let overlapPenalty = 0;
             for (let p = 0; p < localPeerCount; p++) {
-              const peer = this.activeStates[this.localPeerIndices[p]]!;
+              const peerIdx = this.localPeerIndices[p];
+              const peer = this.activeStates[peerIdx]!;
+              // Never penalize a follower for targeting the wheel of the upstream leader directly ahead!
+              if (
+                peer.visualDistM >= st.visualDistM + 0.35 &&
+                (peerIdx === candLeadIdx ||
+                  (candLeaderId !== null && peer.riderKey === candLeaderId) ||
+                  (archCode === ARCHETYPE_CODE_PACELINE && peerIdx === st.workingAheadIdx))
+              ) {
+                continue;
+              }
               const dLatPeer = Math.abs(peer.laneM - candLane);
               const reqPeerLat =
                 st.isFirstPersonFocus || peer.isFirstPersonFocus ? FIRST_PERSON_MIN_LAT_M : 0.88;
@@ -1473,14 +1570,14 @@ export class PackPositioning3D {
               }
             }
             if (archCode === ARCHETYPE_CODE_PACELINE && isWorkAhead) {
-              bonus += 0.045;
+              bonus += 0.10;
             }
             if (
               (st.rankFromFront === 1 || st.groupPosition === 2) &&
               frontPullerKey &&
               (candLeaderId === frontPullerKey || candTopWakeKey === frontPullerKey)
             ) {
-              bonus += 0.055;
+              bonus += 0.085;
             }
             // Soft teammate wheel preference: naturally aligns sprint lead-outs & team trains
             // while remaining gated on genuine draft (frontalWake >= 0.14) so draft always wins.
@@ -1506,10 +1603,20 @@ export class PackPositioning3D {
               }
             }
 
+            // Racing-line pull bonus when approaching bends (|roadCurvature| > 0.008),
+            // scaled by corner severity & speed while still respecting peer overlap blocking.
+            const racingLineBonus =
+              st.cornerSeverity > 0.01
+                ? st.cornerSeverity *
+                  0.26 *
+                  Math.max(0, 1 - Math.abs(candLane - st.idealLineOffsetM) / 2.4)
+                : 0;
+
             let envPenalty = 0;
             if (!(archCode === ARCHETYPE_CODE_PACELINE && isWorkAhead)) {
-              if (candLane < envMin) envPenalty = (envMin - candLane) * 0.20;
-              else if (candLane > envMax) envPenalty = (candLane - envMax) * 0.20;
+              const cornerEnvRelax = 1 - st.cornerSeverity * 0.65;
+              if (candLane < envMin) envPenalty = (envMin - candLane) * 0.20 * cornerEnvRelax;
+              else if (candLane > envMax) envPenalty = (candLane - envMax) * 0.20 * cornerEnvRelax;
             }
 
             this.candidateFrontalWake[c] = frontalWake;
@@ -1518,7 +1625,8 @@ export class PackPositioning3D {
             const score =
               frontalWake +
               pocketBonus +
-              bonus -
+              bonus +
+              racingLineBonus -
               overlapPenalty -
               travelPenalty -
               envPenalty;
@@ -1576,8 +1684,8 @@ export class PackPositioning3D {
           const bestFrontalWake = this.candidateFrontalWake[bestCandIdx];
           const bestOverlap = this.candidateOverlap[bestCandIdx];
           const escapingOpenWind =
-            curFrontalWake < 0.14 &&
-            bestFrontalWake >= curFrontalWake + 0.12 &&
+            curFrontalWake < 0.18 &&
+            bestFrontalWake >= curFrontalWake + 0.10 &&
             bestOverlap < 0.35;
           const isUrgentOverride =
             st.isAttacking ||
@@ -1643,9 +1751,10 @@ export class PackPositioning3D {
             }
           }
 
-          const tightLimit = archCode === ARCHETYPE_CODE_PACELINE ? 0.05 : 0.07;
+          const tightLimit =
+            archCode === ARCHETYPE_CODE_PACELINE ? (echelonActive ? 0.04 : 0.02) : 0.07;
           const microOffset = clamp(
-            st.personalBiasM * 0.20 + weave * 0.40,
+            st.personalBiasM * 0.12 + weave * 0.25,
             -tightLimit,
             tightLimit
           );
@@ -1755,10 +1864,20 @@ export class PackPositioning3D {
       const maxL = st.maxLaneM;
       const isNarrowingIn = st.laneM < minL - 0.05 || st.laneM > maxL + 0.05;
       const isUrgent =
-        st.isSprinting || st.isAttacking || st.passTargetId !== null || isNarrowingIn;
-      const maxVel = isUrgent ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
-      const steerGain = st.isSprinting ? 3.8 : st.passTargetId !== null || isNarrowingIn ? 3.4 : 2.2;
-      const maxAccel = isUrgent ? 6.5 : NORMAL_MAX_LAT_ACCEL_MPS2;
+        st.isSprinting ||
+        st.isAttacking ||
+        st.effectiveRotatingOff ||
+        st.passTargetId !== null ||
+        isNarrowingIn;
+      const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.095, 0, 1.45);
+      const baseMaxVel = isUrgent ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
+      const maxVel = Math.max(baseMaxVel, MAX_LANE_VEL_MPS + cornerLatBoost);
+      const steerGain = st.isSprinting
+        ? 3.8
+        : st.effectiveRotatingOff || st.passTargetId !== null || isNarrowingIn
+        ? 3.4
+        : 2.4 + st.cornerSeverity * 1.4;
+      const maxAccel = Math.max(isUrgent ? 6.5 : NORMAL_MAX_LAT_ACCEL_MPS2, 3.8 + st.cornerSeverity * 3.6);
 
       const err = st.targetLaneM - st.laneM;
       const desiredVel = clamp(err * steerGain, -maxVel, maxVel);
@@ -1856,6 +1975,30 @@ export class PackPositioning3D {
           const pen = effLat - absLat;
 
           if (pen > 0.0005) {
+            // If `a` is a single-file paceline follower actively tucking directly behind `b`
+            // (and not overlapping hubs side-by-side), space them longitudinally instead of shoving `a` sideways!
+            const isSingleFileFollowerBehindLeader =
+              dDist >= 0.70 &&
+              a.archetype === 'paceline' &&
+              !a.isPulling &&
+              !a.isAttacking &&
+              !a.isSprinting &&
+              !a.effectiveRotatingOff &&
+              !b.effectiveRotatingOff &&
+              (a.workingAheadIdx === b.activeIdx ||
+                a.draftLeaderId === b.riderKey ||
+                a.wheelLockLeaderId === b.riderKey);
+            if (isSingleFileFollowerBehindLeader && a.maxNegOffsetM > 0) {
+              const neededBack = Math.min(0.32, MIN_LONG_M - dDist + 0.04);
+              a.visualDistOffsetM = clamp(
+                a.visualDistOffsetM - neededBack,
+                -a.maxNegOffsetM,
+                a.maxPosOffsetM
+              );
+              a.visualDistM = a.smoothBaseDistM + a.visualDistOffsetM;
+              continue;
+            }
+
             const aOpenGap =
               a.heldWheelOpenGapM >= 0 && a.heldLeaderKey !== b.riderKey
                 ? a.heldWheelOpenGapM
@@ -1935,18 +2078,18 @@ export class PackPositioning3D {
             ) {
               const neededPush = Math.min(0.18, (MIN_LONG_M - dDist) * 0.5);
               if (a.maxNegOffsetM > 0) {
-                a.visualDistOffsetM = clamp(
-                  a.visualDistOffsetM - neededPush,
-                  -a.maxNegOffsetM,
-                  a.maxPosOffsetM
-                );
+                const aMin = Math.min(-a.maxNegOffsetM, a.visualDistOffsetM);
+                const aMax = Math.max(a.maxPosOffsetM, a.visualDistOffsetM);
+                a.visualDistOffsetM = clamp(a.visualDistOffsetM - neededPush, aMin, aMax);
                 a.visualDistM = a.smoothBaseDistM + a.visualDistOffsetM;
               }
               if (dDist < 1.5 && b.maxPosOffsetM > 0) {
+                const bMin = Math.min(-b.maxNegOffsetM, b.visualDistOffsetM);
+                const bMax = Math.max(b.maxPosOffsetM, b.visualDistOffsetM);
                 b.visualDistOffsetM = clamp(
                   b.visualDistOffsetM + Math.min(0.08, (1.5 - dDist) * 0.25),
-                  -b.maxNegOffsetM,
-                  b.maxPosOffsetM
+                  bMin,
+                  bMax
                 );
                 b.visualDistM = b.smoothBaseDistM + b.visualDistOffsetM;
               }
@@ -1976,10 +2119,12 @@ export class PackPositioning3D {
 
       const longDelta = st.visualDistOffsetM - st.preSepDistOffsetM;
       if (longDelta > maxSepLong || longDelta < -maxSepLong) {
+        const minLongB = Math.min(-st.maxNegOffsetM, st.preSepDistOffsetM);
+        const maxLongB = Math.max(st.maxPosOffsetM, st.preSepDistOffsetM);
         st.visualDistOffsetM = clamp(
           st.preSepDistOffsetM + clamp(longDelta, -maxSepLong, maxSepLong),
-          -st.maxNegOffsetM,
-          st.maxPosOffsetM
+          minLongB,
+          maxLongB
         );
         st.visualDistM = st.smoothBaseDistM + st.visualDistOffsetM;
       }
@@ -1999,8 +2144,14 @@ export class PackPositioning3D {
       const isNarrowingRender =
         st.renderLaneM < st.minLaneM - 0.05 || st.renderLaneM > st.maxLaneM + 0.05;
       const isFastLat =
-        st.isSprinting || st.isAttacking || st.passTargetId !== null || isNarrowingRender;
-      const maxVel = isFastLat ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
+        st.isSprinting ||
+        st.isAttacking ||
+        st.effectiveRotatingOff ||
+        st.passTargetId !== null ||
+        isNarrowingRender;
+      const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.095, 0, 1.45);
+      const baseMaxVel = isFastLat ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
+      const maxVel = Math.max(baseMaxVel, MAX_LANE_VEL_MPS + cornerLatBoost);
 
       const realizedVel =
         this.frameCounter <= 1 ? 0 : clamp((st.laneM - st.prevLaneM) / dt, -maxVel, maxVel);
@@ -2016,10 +2167,11 @@ export class PackPositioning3D {
         st.renderLaneVelMps = 0;
         st.hasRenderedOnce = true;
       } else {
-        const maxRenderLatVel = isFastLat
+        const baseRenderVel = isFastLat
           ? RENDER_LANE_MAX_VEL_SPRINT_MPS
           : RENDER_LANE_MAX_VEL_MPS;
-        const maxRenderAccel = isFastLat ? 4.8 : 3.0;
+        const maxRenderLatVel = Math.max(baseRenderVel, RENDER_LANE_MAX_VEL_MPS + cornerLatBoost);
+        const maxRenderAccel = Math.max(isFastLat ? 4.8 : 3.0, 3.0 + st.cornerSeverity * 3.4);
         const laneErr = st.laneM - st.renderLaneM;
         const desiredRenderVel = clamp(
           (laneErr * renderLaneAlpha) / dt,
@@ -2050,11 +2202,11 @@ export class PackPositioning3D {
         st.renderLaneM = clamp(nextRenderLane, renderMinB, renderMaxB);
 
         const rawDistStep = (st.visualDistOffsetM - st.renderDistOffsetM) * renderDistAlpha;
-        st.renderDistOffsetM = clamp(
-          st.renderDistOffsetM + clamp(rawDistStep, -maxRenderDistStep, maxRenderDistStep),
-          -st.maxNegOffsetM,
-          st.maxPosOffsetM
-        );
+        const nextRenderDistOffset =
+          st.renderDistOffsetM + clamp(rawDistStep, -maxRenderDistStep, maxRenderDistStep);
+        const minRenderDistB = Math.min(-st.maxNegOffsetM, st.renderDistOffsetM);
+        const maxRenderDistB = Math.max(st.maxPosOffsetM, st.renderDistOffsetM);
+        st.renderDistOffsetM = clamp(nextRenderDistOffset, minRenderDistB, maxRenderDistB);
       }
 
       const renderVisualDistM = st.smoothBaseDistM + st.renderDistOffsetM;
@@ -2284,6 +2436,8 @@ export class PackPositioning3D {
 
         wasPullingRecentlySec: 0,
         dropBackSide: 0,
+        preferredRotateOffSide: 0,
+        rotateOffTargetRiderId: null,
         pacelineCol: 0,
 
         archetype: 'peloton',
@@ -2301,6 +2455,8 @@ export class PackPositioning3D {
         workingAheadIdx: -1,
 
         apexLineM: 0,
+        idealLineOffsetM: 0,
+        cornerSeverity: 0,
         targetLaneM: initialLane,
         prevLaneM: initialLane,
         maxOffsetM: MAX_VISUAL_DIST_OFFSET_M,

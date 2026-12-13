@@ -1964,3 +1964,119 @@ test('Arid juniper archetype, Dry-Forest Scrub Override in Sedona woodland polyg
   dryClutter.dispose();
   sedonaTerrain.dispose();
 });
+
+test('Terrain3D Tier 1 keeps carved safety-floor triangles under tight corners while preventing road bleed-through', async () => {
+  // Build a route with a tight 16m-radius 90° left corner where hairpinLimits clips the inside verge short of 13m
+  const pts: Array<{ eastM: number; northM: number; eleM: number }> = [];
+  for (let n = 0; n <= 400; n += 20) {
+    pts.push({ eastM: 0, northM: n, eleM: 200 + n * 0.02 });
+  }
+  const rTurn = 16;
+  const turnSteps = 20;
+  for (let i = 1; i <= turnSteps; i++) {
+    const theta = (i / turnSteps) * (Math.PI * 0.5);
+    pts.push({
+      eastM: -rTurn * (1 - Math.cos(theta)),
+      northM: 400 + rTurn * Math.sin(theta),
+      eleM: 208 + (i / turnSteps) * 1.5,
+    });
+  }
+  for (let e = 20; e <= 400; e += 20) {
+    pts.push({ eastM: -rTurn - e, northM: 400 + rTurn, eleM: 209.5 + e * 0.02 });
+  }
+
+  const originLat = 45.8;
+  const originLon = 6.2;
+  const metersPerDegLat = 111320;
+  const metersPerDegLon = 111320 * Math.cos((originLat * Math.PI) / 180);
+  let distM = 0;
+  const gpxTrackPoints: GpxTrackPoint[] = pts.map((p, i) => {
+    if (i > 0) {
+      distM += Math.hypot(p.eastM - pts[i - 1].eastM, p.northM - pts[i - 1].northM);
+    }
+    return {
+      lat: originLat + p.northM / metersPerDegLat,
+      lon: originLon + p.eastM / metersPerDegLon,
+      ele: p.eleM,
+      cumulativeDistanceMeters: distM,
+    };
+  });
+
+  const course: CourseRoute = {
+    id: 'tight-corner-floor',
+    name: 'Tight Corner Floor Test',
+    description: '',
+    totalDistanceKm: distM / 1000,
+    totalAscentMeters: 20,
+    maxGradient: 0.05,
+    theme: 'city',
+    sectors: [
+      {
+        id: 'corner-1',
+        name: 'Corner',
+        startKm: 0,
+        endKm: distM / 1000,
+        description: '',
+        avgGradient: 0.02,
+        maxGradient: 0.05,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints,
+  };
+
+  const spline = new CourseSpline3D(course);
+  const dem = makeSyntheticDemDataset(spline, course, () => 0);
+  const terrain = new Terrain3D();
+  const ok = await terrain.buildForCourse(spline, course, 'city', 'gamecube', undefined, {
+    satelliteOverlayEnabled: false,
+    demDatasetOverride: dem,
+  });
+  assert.equal(ok, true);
+
+  const cornerCenter = createRoadFrame3D();
+  spline.sampleRoadFrame(412, 0, cornerCenter);
+  let keptCornerInteriorTris = 0;
+  const hitScratch = { distToCenterM: 0, roadY: 0, distAlongCourseM: 0 };
+
+  for (const child of terrain.root.children) {
+    if (!(child instanceof THREE.Mesh) || !child.name.startsWith('terrain-near-')) continue;
+    const pos = child.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const idx = child.geometry.getIndex();
+    if (!idx) continue;
+    const arr = idx.array;
+    for (let t = 0; t < arr.length; t += 3) {
+      const i0 = arr[t];
+      const i1 = arr[t + 1];
+      const i2 = arr[t + 2];
+      const cx = (pos.getX(i0) + pos.getX(i1) + pos.getX(i2)) / 3;
+      const cy = (pos.getY(i0) + pos.getY(i1) + pos.getY(i2)) / 3;
+      const cz = (pos.getZ(i0) + pos.getZ(i1) + pos.getZ(i2)) / 3;
+
+      const d0 = spline.queryNearestRoad(pos.getX(i0), pos.getZ(i0))?.distToCenterM ?? Infinity;
+      const d1 = spline.queryNearestRoad(pos.getX(i1), pos.getZ(i1))?.distToCenterM ?? Infinity;
+      const d2 = spline.queryNearestRoad(pos.getX(i2), pos.getZ(i2))?.distToCenterM ?? Infinity;
+      const distToCornerApex = Math.hypot(cx - cornerCenter.position.x, cz - cornerCenter.position.z);
+
+      if (d0 <= 13 && d1 <= 13 && d2 <= 13 && distToCornerApex < 45) {
+        keptCornerInteriorTris++;
+      }
+
+      const cHit = spline.queryNearestRoad(cx, cz, hitScratch);
+      if (cHit && cHit.distToCenterM < 10) {
+        assert.ok(
+          cy <= cHit.roadY - 0.35 + 0.02,
+          `kept corner safety-floor triangle must stay below roadY-0.35 (got ${cy} vs ${cHit.roadY})`
+        );
+      }
+    }
+  }
+
+  assert.ok(
+    keptCornerInteriorTris >= 1,
+    `expected Tier 1 terrain to preserve <=13m safety-floor triangles under tight corner (got ${keptCornerInteriorTris})`
+  );
+
+  terrain.dispose();
+});
+

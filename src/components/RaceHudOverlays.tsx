@@ -545,7 +545,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   title={
                     pullMeterState.mode === 'rotating-off'
                       ? 'Shortcut [O]: Merge back into paceline early'
-                      : 'Shortcut [O]: Rotate off down into the drop-back channel for 5s'
+                      : 'Shortcut [O]: Swing wide, ease pace, and auto-slot behind the last working wheel'
                   }
                   className={`flex-1 px-1.5 py-1 text-[11px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap tabular-nums flex items-center justify-center gap-1 ${
                     pullMeterState.mode === 'rotating-off'
@@ -557,7 +557,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 >
                   <span>
                     {pullMeterState.mode === 'rotating-off'
-                      ? `Rot ${pullMeterState.rotateOffRemainingSec.toFixed(1)}s`
+                      ? pullMeterState.rotateOffRemainingMeters > 0.2
+                        ? `Slot ${pullMeterState.rotateOffRemainingMeters.toFixed(0)}m`
+                        : `Slot ${pullMeterState.rotateOffProgressPct}%`
                       : 'Rotate Off'}
                   </span>
                   <span className="text-[9.5px] opacity-75">O</span>

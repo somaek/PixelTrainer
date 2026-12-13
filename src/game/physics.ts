@@ -240,16 +240,26 @@ export function stepPhysics(params: {
   dtSeconds: number;
   isHairpinZone?: boolean;
   crr?: number;
+  brakeDecelMps2?: number;
 }): { nextSpeedMps: number; acceleration: number; distanceTraveledMeters: number } {
-  const { speedMps, dtSeconds, isHairpinZone = false } = params;
+  const { speedMps, dtSeconds, isHairpinZone = false, brakeDecelMps2 = 0 } = params;
 
-  let accel = calculateInstantaneousAcceleration(params);
+  let accel: number;
+  if (brakeDecelMps2 > 1e-4) {
+    // Progressive feathered braking: scrub positive propulsive drive and apply net brake deceleration
+    const coastAccel = calculateInstantaneousAcceleration({
+      ...params,
+      powerWatts: 0,
+    });
+    accel = Math.min(coastAccel, -brakeDecelMps2);
+  } else {
+    accel = calculateInstantaneousAcceleration(params);
 
-  // If in technical hairpin corner on a high-speed descent, apply brake deceleration
-  const maxSafeCornerSpeed = isHairpinZone ? 11.1 : 25.0; // 40 km/h vs 90 km/h
-  if (speedMps > maxSafeCornerSpeed && isHairpinZone) {
-    // Braking deceleration
-    accel = Math.min(accel, -2.5);
+    // Legacy 2D fallback hairpin clamp when 3D spline cornering envelope is inactive
+    const maxSafeCornerSpeed = isHairpinZone ? 11.1 : 25.0; // 40 km/h vs 90 km/h
+    if (speedMps > maxSafeCornerSpeed && isHairpinZone) {
+      accel = Math.min(accel, -2.5);
+    }
   }
 
   // Update speed

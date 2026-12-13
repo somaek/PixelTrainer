@@ -3155,11 +3155,115 @@ function computeAiDecision(
   let triggerEmoji: string | undefined;
   let speech: string | undefined;
 
-  // 1. Extreme Descent: Super-Tuck! (steep descent gradient or sector s4)
-  const isExtremeDescent = sector.avgGradient < -0.045 || sector.id === 's4';
+  // 1. Steep Descent: Realistic Aero-Tuck / Super-Tuck Wheel-Holding
+  // Avoid capping lighter climbers to a fixed 180W when they need to pedal to hold a heavier group's wheel.
+  const localGrad = Number.isFinite(rider.currentGradient) ? rider.currentGradient : sector.avgGradient;
+  const isExtremeDescent =
+    sector.avgGradient < -0.045 || sector.id === 's4' || (localGrad < -0.045 && rider.speed > 13.0);
   if (isExtremeDescent) {
+    const myGroupRiders = myGroup ? lookup.groupRidersByIdx[myGroupIdxGlobal] ?? [] : [];
+    let aheadInGroup: RiderState | null = null;
+    let aheadInGroupGap = Infinity;
+    let groupSpeedSum = 0;
+    let groupActiveCount = 0;
+    for (let i = 0; i < myGroupRiders.length; i++) {
+      const m = myGroupRiders[i];
+      if (m.hasFinished) continue;
+      groupSpeedSum += m.speed;
+      groupActiveCount++;
+      if (m.id === rider.id) continue;
+      const g = m.distance - rider.distance;
+      if (g > 0.4 && g < aheadInGroupGap) {
+        aheadInGroupGap = g;
+        aheadInGroup = m;
+      }
+    }
+    const groupAvgSpeed = groupActiveCount > 0 ? groupSpeedSum / groupActiveCount : rider.speed;
+
+    // Check if just gapped off the tail of a faster group ahead (within 65m) on the descent
+    let groupAheadTail: RiderState | null = null;
+    let groupAheadGap = Infinity;
+    if (!aheadInGroup && myGroupIdxGlobal > 0 && !rider.isBonked && wPrimeRatio > 0.14) {
+      const prevGrpRiders = lookup.groupRidersByIdx[myGroupIdxGlobal - 1] ?? [];
+      for (let i = 0; i < prevGrpRiders.length; i++) {
+        const m = prevGrpRiders[i];
+        if (m.hasFinished) continue;
+        const g = m.distance - rider.distance;
+        if (g > 1.0 && g < groupAheadGap) {
+          groupAheadGap = g;
+          groupAheadTail = m;
+        }
+      }
+    }
+
+    if (aheadInGroup) {
+      // Sitting in a descending group: compute exact aero-tuck watts needed to stay glued to the wheel.
+      // Heavier riders coast at 0W in super-tuck; lighter climbers smoothly spin in aero-tuck/drops to hold the group.
+      const follow = calculateDraftFollowWattage({
+        followerSpeedMps: rider.speed,
+        leaderSpeedMps: aheadInGroup.speed,
+        leaderAvgSpeedMps: groupAvgSpeed,
+        groupAvgSpeedMps: groupAvgSpeed,
+        isPackDraftMode: myGroupRiders.length >= 4,
+        gapMeters: aheadInGroupGap,
+        targetGapMeters: BIKE_LENGTH + 0.85,
+        totalMassKg: rider.weightKg + rider.bikeWeightKg,
+        gradient: localGrad,
+        cdaBase: rider.cdaBase || 0.30,
+        draftReduction: rider.draftBenefit,
+        posture: 'aero-tuck',
+        criticalPower: rider.criticalPower,
+        wPrimeBal: rider.wPrimeBal,
+        isBonked: rider.isBonked,
+      });
+      const maxHoldWatts = Math.round(
+        rider.criticalPower * (wPrimeRatio > 0.25 ? 1.15 : 0.96)
+      );
+      targetPower = Math.max(0, Math.min(maxHoldWatts, follow.targetWatts));
+      if (targetPower <= 12) {
+        posture = 'super-tuck';
+        role = 'super-tuck';
+      } else if (targetPower <= rider.criticalPower * 0.88 && aheadInGroupGap <= 5.5) {
+        posture = 'aero-tuck';
+        role = 'draft';
+      } else {
+        posture = 'drops';
+        role = 'draft';
+      }
+      return { targetPower, posture, role };
+    }
+
+    if (groupAheadTail && groupAheadGap <= 65) {
+      // Briefly gapped on a descent: fight back onto the slipstream instead of surrendering at 180W
+      const bridgeFollow = calculateDraftFollowWattage({
+        followerSpeedMps: rider.speed,
+        leaderSpeedMps: groupAheadTail.speed,
+        leaderAvgSpeedMps: groupAheadTail.speed,
+        gapMeters: groupAheadGap,
+        targetGapMeters: BIKE_LENGTH + 0.8,
+        totalMassKg: rider.weightKg + rider.bikeWeightKg,
+        gradient: localGrad,
+        cdaBase: rider.cdaBase || 0.30,
+        draftReduction: rider.draftBenefit,
+        posture: 'aero-tuck',
+        criticalPower: rider.criticalPower,
+        wPrimeBal: rider.wPrimeBal,
+        isBonked: rider.isBonked,
+      });
+      const maxBridgeWatts = Math.round(
+        rider.criticalPower * (wPrimeRatio > 0.28 ? 1.14 : 0.95)
+      );
+      targetPower = Math.max(0, Math.min(maxBridgeWatts, bridgeFollow.targetWatts));
+      posture = targetPower <= 12 ? 'super-tuck' : targetPower <= rider.criticalPower * 0.88 ? 'aero-tuck' : 'drops';
+      role = targetPower <= 12 ? 'super-tuck' : 'bridge';
+      return { targetPower, posture, role };
+    }
+
+    // Front of group or solo leader on a steep descent: super-tuck with realistic 54x11 high-speed spin-out
+    const spinOutScale =
+      rider.speed <= 17.5 ? 1.0 : Math.max(0, 1 - (rider.speed - 17.5) / 3.2);
     posture = 'super-tuck';
-    targetPower = Math.min(180, rider.criticalPower * 0.50);
+    targetPower = Math.round(Math.min(155, rider.criticalPower * 0.44) * spinOutScale);
     role = 'super-tuck';
     return { targetPower, posture, role };
   }

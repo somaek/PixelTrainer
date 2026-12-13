@@ -18,16 +18,24 @@ import {
   isGroupRideRider,
 } from './groupRide.ts';
 import {
+  BIKE_LENGTH,
   PLAYER_FRONT_ROW_TOLERANCE_METERS,
   PLAYER_SECOND_WHEEL_MAX_GAP_METERS,
+  ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD,
+  ROTATE_OFF_CLIMB_LANE_2D,
+  ROTATE_OFF_EMERGENCY_TIMEOUT_SEC,
+  ROTATE_OFF_WIDE_LANE_2D,
   SLACKER_TOKEN_PULL_DURATION_SEC,
   calculateTacticalWattage,
+  clearRotateOffState,
+  computeRotateOffSpeedPlan,
   findRotateOffSlotTargetRider,
   getGroupFrontRiderDistance,
   getSmallGroupStandardPullDurationSec,
   isPlayerAtGroupFront,
   isPlayerPhysicallySecondWheel,
   isRiderSitInSlacker,
+  resolveRotateOffSide,
 } from './drafting.ts';
 import {
   PowerSample,
@@ -43,8 +51,8 @@ export {
   isPlayerPhysicallySecondWheel,
 };
 
-export const PLAYER_ROTATE_OFF_DURATION_SEC = 5.0;
-export const PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE = 0.68;
+export const PLAYER_ROTATE_OFF_DURATION_SEC = 5.0; // Legacy export kept for compatibility; rotation is now position-based
+export const PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE = ROTATE_OFF_WIDE_LANE_2D;
 export const PLAYER_PULL_SWEET_SPOT_HALF_BAND_PCT = 0.06; // ±6% CP sweet spot window
 export const SMALL_BREAKAWAY_MAX_RIDERS = 6;
 export const SMALL_GROUP_PACELINE_STRIP_MAX_RIDERS = 8;
@@ -93,6 +101,8 @@ export interface PlayerTargetWattageMeterState {
   rotateOffTargetName: string | null;
   rotateOffSlottingAheadOfSlackers: boolean;
   rotateOffProgressPct: number;
+  rotateOffRemainingMeters: number;
+  rotateOffStage: 'swing-out' | 'braking' | 'matching' | 'tucking' | null;
   mode: 'pull' | 'up-next' | 'rotating-off' | 'ds-order' | 'following';
   turnState: PlayerRotationTurnState;
   queuePosition: number | null;
@@ -165,53 +175,44 @@ export function proWattsToRealWatts(
 }
 
 /**
- * Triggers or cancels a 5-second player rotation off into the bottom channel (`[O]` shortcut or HUD button).
+ * Triggers or cancels a position-based player rotation off (`[O]` shortcut or HUD button).
  * - If the player is not currently rotating off:
- *   Steers the player into the bottom channel (`pacelineLaneTarget = +0.68`) for 5.0 seconds,
- *   identifies the last working wheel ahead of any sit-in slackers, and immediately hands
- *   `activePullerId` to the next in-line rider in the group.
- * - If the player is already rotating off in the 5s window:
- *   Cancels the remaining rotate-off timer early and merges back to the main line (`0.0`).
+ *   Swings the player wide away from the wind / opposite the working line, identifies the
+ *   last working wheel ahead of any sit-in slackers, immediately hands `activePullerId` to
+ *   the next in-line rider, and lets physics feather brakes and auto-slot behind that wheel.
+ * - If the player is already rotating off:
+ *   Cancels the rotation early and merges smoothly back into the main line (`0.0`).
  */
 export function triggerPlayerRotateOff(params: {
   player: RiderState;
   allRiders: RiderState[];
   groups: PelotonGroup[];
   groupRidePullDurationSec?: number;
+  crosswindSkew?: number;
 }): { rotatedOff: boolean; message: string } {
-  const { player, allRiders, groups, groupRidePullDurationSec } = params;
+  const { player, allRiders, groups, groupRidePullDurationSec, crosswindSkew = 0 } = params;
   const myGroup = groups.find((g) => g.riderIds.includes(player.id));
   const groupRiders = myGroup
     ? allRiders.filter((r) => !r.hasFinished && myGroup.riderIds.includes(r.id))
     : [player];
 
-  // If already rotating off or timer is active, pressing [O] again slots back in early
+  // If already rotating off, pressing [O] again slots back in early
   if (
     player.pacelinePhase === 'rotating-off' ||
     (player.playerRotateOffTimer ?? 0) > 0
   ) {
-    player.playerRotateOffTimer = 0;
-    player.rotatingTimer = 0;
-    player.rotateOffTargetRiderId = null;
-    player.rotateOffInitialGapMeters = 0;
-    player.pacelinePhase = groupRiders.length < 2 ? 'solo' : 'following';
-    player.pacelineLaneTarget = 0.0;
+    clearRotateOffState(player, groupRiders.length < 2 ? 'solo' : 'following');
     player.recentSpeech = 'Slotting into line!';
     player.recentSpeechTimer = 1.8;
     return {
       rotatedOff: false,
-      message: '🚴 Merged back into paceline from bottom channel.',
+      message: '🚴 Merged back into paceline.',
     };
   }
 
-  // Never arm a bottom-channel rotate-off when riding solo
+  // Never arm a rotate-off when riding solo
   if (groupRiders.length < 2) {
-    player.playerRotateOffTimer = 0;
-    player.rotatingTimer = 0;
-    player.rotateOffTargetRiderId = null;
-    player.rotateOffInitialGapMeters = 0;
-    player.pacelinePhase = 'solo';
-    player.pacelineLaneTarget = 0.0;
+    clearRotateOffState(player, 'solo');
     return {
       rotatedOff: false,
       message: '🚴 Riding solo — staying centered on the road.',
@@ -219,19 +220,24 @@ export function triggerPlayerRotateOff(params: {
   }
 
   const isGroupRide = isGroupRideRider(player);
+  const isClimbing = (player.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
   const slotInfo = findRotateOffSlotTargetRider(player, groupRiders, isGroupRide);
+  const peelSide = resolveRotateOffSide(crosswindSkew, player.laneOffset ?? 0);
 
-  // Enter 5-second bottom-channel rotation
+  // Enter position-based peel-off rotation (tighter step-aside on climbs, wide peel-off on flats/descents)
   player.pacelinePhase = 'rotating-off';
-  player.playerRotateOffTimer = PLAYER_ROTATE_OFF_DURATION_SEC;
+  player.playerRotateOffTimer = 0;
   player.rotatingTimer = 0;
+  player.rotateOffStage = 'swing-out';
+  player.rotateOffSide = peelSide;
   player.rotateOffTargetRiderId = slotInfo.targetRider?.id ?? null;
   player.rotateOffInitialGapMeters = slotInfo.targetRider
-    ? Math.max(1.5, player.distance - (slotInfo.targetRider.distance - 1.5))
+    ? Math.max(1.5, player.distance - (slotInfo.targetRider.distance - BIKE_LENGTH))
     : 0;
   player.playerPullInZoneSeconds = 0;
   player.playerPullTotalSeconds = 0;
-  player.pacelineLaneTarget = PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE;
+  player.pacelineLaneTarget =
+    peelSide * (isClimbing ? ROTATE_OFF_CLIMB_LANE_2D : ROTATE_OFF_WIDE_LANE_2D);
   player.recentSpeech = 'Rotating off!';
   player.recentSpeechTimer = 2.2;
   player.statusEmoji = '↩️';
@@ -293,7 +299,9 @@ export function triggerPlayerRotateOff(params: {
 
   return {
     rotatedOff: true,
-    message: `↩️ Rotating off into bottom channel${targetWheelNote}${nextPullerLabel}.`,
+    message: isClimbing
+      ? `↩️ Easing slightly to slot in${targetWheelNote}${nextPullerLabel}.`
+      : `↩️ Swinging wide to slot in${targetWheelNote}${nextPullerLabel}.`,
   };
 }
 
@@ -389,6 +397,8 @@ export function evaluatePlayerPullAndMeterState(params: {
     rotateOffTargetName: null,
     rotateOffSlottingAheadOfSlackers: false,
     rotateOffProgressPct: 0,
+    rotateOffRemainingMeters: 0,
+    rotateOffStage: null,
     mode: 'following',
     turnState: 'following',
     queuePosition: null,
@@ -492,13 +502,8 @@ export function evaluatePlayerPullAndMeterState(params: {
 
   const isRotatingOff =
     player.pacelinePhase === 'rotating-off' &&
-    ((player.playerRotateOffTimer ?? 0) > 0 || (player.rotatingTimer ?? 0) < 15.0);
-  const rotateOffRemainingSec =
-    (player.playerRotateOffTimer ?? 0) > 0
-      ? Math.max(0, player.playerRotateOffTimer!)
-      : isRotatingOff
-      ? Math.max(0, PLAYER_ROTATE_OFF_DURATION_SEC - (player.rotatingTimer ?? 0))
-      : 0;
+    (player.rotatingTimer ?? 0) < ROTATE_OFF_EMERGENCY_TIMEOUT_SEC;
+  const rotateOffRemainingSec = 0;
 
   const playerTurnIdx = orderedTurnIds.indexOf(player.id);
   const queuePosition = isRotatingOff
@@ -541,8 +546,7 @@ export function evaluatePlayerPullAndMeterState(params: {
 
   const canRotateOffNow = groupRiders.length >= 2 || isRotatingOff;
 
-  const isManualRotateOff =
-    player.pacelinePhase === 'rotating-off' && (player.playerRotateOffTimer ?? 0) > 0;
+  const isManualRotateOff = isRotatingOff;
   const isDomestiqueInTeamRace =
     !isGroupRide && player.raceMode === 'team' && player.teamRole === 'domestique';
   const isSmallBreakawayPaceline =
@@ -717,29 +721,43 @@ export function evaluatePlayerPullAndMeterState(params: {
     pacelineQueueStrip.length >= 2 &&
     (isSmallOrMediumGroup || visible);
 
-  // Resolve rotate-off target wheel & progress percentage
+  // Resolve rotate-off target wheel, remaining meters, live stage, and pure distance progress
   const rotateOffSlotInfo = findRotateOffSlotTargetRider(player, groupRiders, isGroupRide);
-  const rotateOffTargetName = rotateOffSlotInfo.targetRider
-    ? getShortRiderName(rotateOffSlotInfo.targetRider.name)
+  const liveRotateOffTarget =
+    (player.rotateOffTargetRiderId
+      ? groupRiders.find((r) => r.id === player.rotateOffTargetRiderId && !r.hasFinished)
+      : null) ?? rotateOffSlotInfo.targetRider;
+  const rotateOffTargetName = liveRotateOffTarget
+    ? getShortRiderName(liveRotateOffTarget.name)
     : null;
   const rotateOffSlottingAheadOfSlackers =
     rotateOffSlotInfo.isBehindWorkingRotation && !rotateOffSlotInfo.isSitIn;
+  const rotateOffRemainingMeters =
+    isRotatingOff && liveRotateOffTarget
+      ? Math.max(0, player.distance - (liveRotateOffTarget.distance - BIKE_LENGTH))
+      : 0;
+  const rotateOffStage: PlayerTargetWattageMeterState['rotateOffStage'] = isRotatingOff
+    ? player.rotateOffStage ?? (rotateOffRemainingMeters > 1.2 ? 'braking' : 'matching')
+    : null;
   let rotateOffProgressPct = 0;
   if (isRotatingOff) {
-    const remGap = rotateOffSlotInfo.targetRider
-      ? Math.max(0, player.distance - (rotateOffSlotInfo.targetRider.distance - 1.5))
-      : 0;
-    const initGap = Math.max(1.5, player.rotateOffInitialGapMeters || remGap + 1.5);
-    const distPct = rotateOffSlotInfo.targetRider
-      ? Math.round((1 - Math.min(1, remGap / initGap)) * 100)
-      : 0;
-    const timePct = Math.round(
-      ((PLAYER_ROTATE_OFF_DURATION_SEC - rotateOffRemainingSec) /
-        PLAYER_ROTATE_OFF_DURATION_SEC) *
-        100
-    );
-    rotateOffProgressPct = Math.max(0, Math.min(100, Math.max(distPct, timePct)));
+    if (liveRotateOffTarget) {
+      const initGap = Math.max(
+        BIKE_LENGTH,
+        player.rotateOffInitialGapMeters || rotateOffRemainingMeters + BIKE_LENGTH
+      );
+      rotateOffProgressPct = Math.max(
+        0,
+        Math.min(100, Math.round((1 - Math.min(1, rotateOffRemainingMeters / initGap)) * 100))
+      );
+    } else {
+      rotateOffProgressPct = 100;
+    }
   }
+
+  const isClimbRotatingOff =
+    mode === 'rotating-off' &&
+    (player.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
 
   // Target wattage calculation
   let targetProWatts = 0;
@@ -747,10 +765,24 @@ export function evaluatePlayerPullAndMeterState(params: {
   let zoneLabel = '';
 
   if (mode === 'rotating-off') {
-    // During 5s bottom-channel drop-back, target is an easy coast / soft-pedal (< 55% CP) so the line rolls past
-    targetProWatts = Math.round(proCp * 0.45);
-    pctCp = 45;
-    zoneLabel = 'Z1 Soft-Pedal / Coast';
+    if (isClimbRotatingOff) {
+      const grpRefSpeed =
+        groupRiders.length > 0
+          ? groupRiders.reduce((s, r) => s + r.speed, 0) / groupRiders.length
+          : player.speed;
+      const climbPlan = computeRotateOffSpeedPlan(player, liveRotateOffTarget, grpRefSpeed);
+      targetProWatts = Math.max(
+        Math.round(proCp * 0.55),
+        Math.min(Math.round(proCp * 1.05), climbPlan.targetWatts || Math.round(proCp * 0.8))
+      );
+      pctCp = Math.round((targetProWatts / proCp) * 100);
+      zoneLabel = 'Climb Ease (Keep Pace)';
+    } else {
+      // Flat/descent drop-back: easy coast / soft-pedal (< 55% CP) so the line rolls past cleanly
+      targetProWatts = Math.round(proCp * 0.45);
+      pctCp = 45;
+      zoneLabel = 'Z1 Soft-Pedal / Coast';
+    }
   } else if (mode === 'ds-order' && domestiqueDsOrder) {
     targetProWatts =
       typeof smoothedTargetProWatts === 'number' &&
@@ -786,9 +818,11 @@ export function evaluatePlayerPullAndMeterState(params: {
     Math.round(proCp * PLAYER_PULL_SWEET_SPOT_HALF_BAND_PCT)
   );
   const minProWatts =
-    mode === 'rotating-off' ? 0 : Math.max(40, targetProWatts - halfBandPro);
+    mode === 'rotating-off' && !isClimbRotatingOff
+      ? 0
+      : Math.max(40, targetProWatts - halfBandPro);
   const maxProWatts =
-    mode === 'rotating-off'
+    mode === 'rotating-off' && !isClimbRotatingOff
       ? Math.round(proCp * 0.62)
       : targetProWatts + halfBandPro;
 
@@ -798,9 +832,11 @@ export function evaluatePlayerPullAndMeterState(params: {
     Math.round(userCp * PLAYER_PULL_SWEET_SPOT_HALF_BAND_PCT)
   );
   const minRealWatts =
-    mode === 'rotating-off' ? 0 : Math.max(30, targetRealWatts - halfBandReal);
+    mode === 'rotating-off' && !isClimbRotatingOff
+      ? 0
+      : Math.max(30, targetRealWatts - halfBandReal);
   const maxRealWatts =
-    mode === 'rotating-off'
+    mode === 'rotating-off' && !isClimbRotatingOff
       ? Math.round(userCp * 0.62)
       : targetRealWatts + halfBandReal;
 
@@ -857,24 +893,38 @@ export function evaluatePlayerPullAndMeterState(params: {
   let actionPromptText = '';
 
   if (mode === 'rotating-off') {
-    const secsText = rotateOffRemainingSec.toFixed(1);
-    headlineText = `↩️ ROTATING OFF (BOTTOM CHANNEL) · ${secsText}s`;
+    const stageLabel =
+      rotateOffStage === 'swing-out'
+        ? isClimbRotatingOff
+          ? 'STEPPING ASIDE'
+          : 'SWINGING WIDE'
+        : rotateOffStage === 'braking'
+        ? isClimbRotatingOff
+          ? 'EASING SLIGHTLY'
+          : 'FEATHERING BRAKES'
+        : rotateOffStage === 'tucking'
+        ? 'TUCKING IN'
+        : 'MATCHING PACE';
+    headlineText =
+      rotateOffRemainingMeters > 0.2
+        ? `↩️ ROTATING OFF · ${rotateOffRemainingMeters.toFixed(1)}m`
+        : '↩️ ROTATING OFF · SLOTTING IN';
     const slotTargetDesc = rotateOffTargetName
-      ? `Slotting onto ${rotateOffTargetName}'s wheel${
+      ? `Auto-slotting behind ${rotateOffTargetName}${
           rotateOffSlottingAheadOfSlackers ? ' (ahead of slackers)' : ''
         }`
       : `Letting ${activePullerName || 'the paceline'} roll through`;
-    subheadlineText = `${slotTargetDesc} · Ease pedals (<${maxRealWatts}W You / <${maxProWatts}W Pro) · [O] Merge Now`;
+    subheadlineText = `${slotTargetDesc} · ${stageLabel} · [O] Merge Now`;
     actionPromptText =
-      zoneStatus === 'in-zone'
-        ? `SLOTTING ${rotateOffProgressPct}% ✓`
-        : `EASE PEDALS (-${deltaRealWatts}W) ◀`;
+      rotateOffStage === 'tucking'
+        ? 'TUCKING IN ✓'
+        : `${stageLabel} · ${rotateOffProgressPct}%`;
   } else if (mode === 'pull') {
     const secsLeft = Math.ceil(remainingTurnSec);
     headlineText = `🚴 YOUR TURN TO PULL · ${secsLeft}s LEFT`;
     subheadlineText = nextPullerName
       ? `Next in line: ${nextPullerName} · Auto-rotates at 0s or press [O] to pull off now`
-      : `Setting front pace · Press [O] anytime to rotate off for 5s`;
+      : `Setting front pace · Press [O] anytime to rotate off`;
     actionPromptText =
       zoneStatus === 'in-zone'
         ? `SWEET SPOT LOCKED ✓${inZoneCompliancePct !== null ? ` (${inZoneCompliancePct}%)` : ''}`
@@ -911,6 +961,8 @@ export function evaluatePlayerPullAndMeterState(params: {
     rotateOffTargetName,
     rotateOffSlottingAheadOfSlackers,
     rotateOffProgressPct,
+    rotateOffRemainingMeters,
+    rotateOffStage,
     mode,
     turnState,
     queuePosition,
