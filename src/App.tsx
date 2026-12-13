@@ -4548,24 +4548,34 @@ export default function App() {
         e.preventDefault();
         toggleHudVisibility();
       } else if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        setUseProceduralMid((prev) => {
-          const next = !prev;
-          useProceduralMidRef.current = next;
-          const currentRoute = getActiveRoute();
-          if (next && currentRoute && !isValidFarTerrainProfile(currentRoute.farTerrain)) {
-            void ensureFarTerrainForCourse(currentRoute).then((profile) => {
-              if (!profile) return;
-              setActiveRouteState((prevRoute) => {
-                if (!prevRoute || prevRoute.id !== currentRoute.id) return prevRoute;
-                const nextRoute = { ...prevRoute, farTerrain: profile };
-                setActiveRoute(nextRoute);
-                return nextRoute;
-              });
-            });
+        if (use3DRendererRef.current) {
+          e.preventDefault();
+          const renderer3D = threeRendererRef.current;
+          if (renderer3D) {
+            const result = renderer3D.cycleTerrainColorMode();
+            use3DSatelliteTerrainRef.current = result.mode !== 'vertex';
+            showCornerToast(result.toastLabel, 2200);
           }
-          showCornerToast(formatMidLayerToggleToast(next), 2200);
-          return next;
-        });
+        } else {
+          setUseProceduralMid((prev) => {
+            const next = !prev;
+            useProceduralMidRef.current = next;
+            const currentRoute = getActiveRoute();
+            if (next && currentRoute && !isValidFarTerrainProfile(currentRoute.farTerrain)) {
+              void ensureFarTerrainForCourse(currentRoute).then((profile) => {
+                if (!profile) return;
+                setActiveRouteState((prevRoute) => {
+                  if (!prevRoute || prevRoute.id !== currentRoute.id) return prevRoute;
+                  const nextRoute = { ...prevRoute, farTerrain: profile };
+                  setActiveRoute(nextRoute);
+                  return nextRoute;
+                });
+              });
+            }
+            showCornerToast(formatMidLayerToggleToast(next), 2200);
+            return next;
+          });
+        }
       } else if (
         (e.code === 'Digit9' || e.key === '9') &&
         !e.metaKey &&

@@ -1202,6 +1202,7 @@ export class Terrain3D {
   private waterMaterial: THREE.MeshLambertMaterial | null = null;
   private waterMesh: THREE.Mesh | null = null;
   private seaLevelSceneY: number | null = null;
+  private coastalWaterDetected = false;
 
   private nearChunksList: NearChunkRuntime[] = [];
   private nearChunkMap = new Map<number, NearChunkRuntime>();
@@ -1212,9 +1213,9 @@ export class Terrain3D {
 
   private stylePreset: Render3DStylePreset = 'gamecube';
   private maxAnisotropy = 4;
-  private terrainColorMode: TerrainColorMode3D = 'blended';
+  private terrainColorMode: TerrainColorMode3D = 'satellite';
   private satelliteOverlayEnabled = true;
-  private readonly terrainColorModeUniform = { value: 0 };
+  private readonly terrainColorModeUniform = { value: 1 };
   private hazeUniforms: AtmosphericHazeUniforms3D | null = null;
   private disposed = false;
 
@@ -1407,7 +1408,7 @@ export class Terrain3D {
       this.satelliteOverlayEnabled = options.satelliteOverlayEnabled;
       this.terrainColorMode = options.satelliteOverlayEnabled
         ? this.terrainColorMode === 'vertex'
-          ? 'blended'
+          ? 'satellite'
           : this.terrainColorMode
         : 'vertex';
     }
@@ -1519,6 +1520,7 @@ export class Terrain3D {
     }
 
     // 3. Optional coastal horizon water plane strictly clamped below minRoadY - 2.5m
+    this.coastalWaterDetected = Boolean(dataset.hasCoastalWater);
     if (dataset.hasCoastalWater) {
       const minRoadY = spline.getMinYInRange(-1e9, 1e9);
       const safeSeaLevelY = Math.min(biasToSceneY - 0.15, minRoadY - 2.5);
@@ -1552,6 +1554,10 @@ export class Terrain3D {
     return this.seaLevelSceneY;
   }
 
+  public hasCoastalWater(): boolean {
+    return this.coastalWaterDetected || this.seaLevelSceneY !== null;
+  }
+
   public setTerrainColorMode(mode: TerrainColorMode3D): void {
     this.terrainColorMode = mode;
     this.satelliteOverlayEnabled = mode !== 'vertex';
@@ -1579,11 +1585,11 @@ export class Terrain3D {
 
   public cycleTerrainColorMode(): TerrainColorMode3D {
     const next: TerrainColorMode3D =
-      this.terrainColorMode === 'blended'
-        ? 'satellite'
-        : this.terrainColorMode === 'satellite'
+      this.terrainColorMode === 'satellite'
+        ? 'blended'
+        : this.terrainColorMode === 'blended'
           ? 'vertex'
-          : 'blended';
+          : 'satellite';
     this.setTerrainColorMode(next);
     return next;
   }
@@ -1591,7 +1597,7 @@ export class Terrain3D {
   public setSatelliteOverlayEnabled(enabled: boolean): void {
     if (enabled) {
       this.setTerrainColorMode(
-        this.terrainColorMode === 'vertex' ? 'blended' : this.terrainColorMode
+        this.terrainColorMode === 'vertex' ? 'satellite' : this.terrainColorMode
       );
     } else {
       this.setTerrainColorMode('vertex');
@@ -2005,7 +2011,11 @@ export class Terrain3D {
             vec3 detailMod = (detailSample - vec3(0.5)) * 1.45;
             vec3 harmonized = mix(diffuseColor.rgb, detailSample, (0.26 + rockBankMix * 0.28) * (1.0 - farmMask * 0.55));
             vec3 crispSurface = clamp(harmonized + detailMod * (0.34 * (1.0 - farmMask * 0.50)), 0.02, 1.0);
-            diffuseColor.rgb = mix(diffuseColor.rgb, crispSurface, nearDetailFade);
+            float detailLum = dot(detailSample, vec3(0.299, 0.587, 0.114)) - 0.45;
+            float satGrainStrength = (0.24 + rockBankMix * 0.16) * (1.0 - farmMask * 0.35);
+            vec3 satMicroSurface = clamp(diffuseColor.rgb * (1.0 + detailLum * satGrainStrength), 0.02, 1.0);
+            vec3 blendedNearSurface = mix(crispSurface, satMicroSurface, satBlendWeight);
+            diffuseColor.rgb = mix(diffuseColor.rgb, blendedNearSurface, nearDetailFade);
           }
           float farmRowFade = (1.0 - smoothstep(140.0, 440.0, camDist)) * farmMask;
           if (farmRowFade > 0.01) {
@@ -2020,9 +2030,12 @@ export class Terrain3D {
             float furrowSignal = clamp(furrowPrimary * 0.78 + furrowFine, -1.0, 1.0);
             float edgeDist = min(min(pFrac.x, 1.0 - pFrac.x), min(pFrac.y, 1.0 - pFrac.y));
             float borderBand = 1.0 - smoothstep(0.014, 0.042, edgeDist);
-            vec3 furrowTinted = diffuseColor.rgb * (1.0 + furrowSignal * 0.13);
-            vec3 troughSoil = mix(furrowTinted, vec3(0.24, 0.18, 0.11), max(0.0, -furrowSignal) * 0.22);
-            vec3 bordered = mix(troughSoil, diffuseColor.rgb * 0.74, borderBand * 0.45);
+            float furrowStrength = mix(0.13, 0.085, satBlendWeight);
+            float troughStrength = mix(0.22, 0.10, satBlendWeight);
+            float borderStrength = mix(0.45, 0.0, satBlendWeight);
+            vec3 furrowTinted = diffuseColor.rgb * (1.0 + furrowSignal * furrowStrength);
+            vec3 troughSoil = mix(furrowTinted, vec3(0.24, 0.18, 0.11), max(0.0, -furrowSignal) * troughStrength);
+            vec3 bordered = mix(troughSoil, diffuseColor.rgb * 0.74, borderBand * borderStrength);
             diffuseColor.rgb = mix(diffuseColor.rgb, clamp(bordered, 0.02, 1.0), farmRowFade);
           }`
         : '';
@@ -2051,8 +2064,9 @@ export class Terrain3D {
               diffuseColor.a *= vColor.a;
             #endif
             float camDist = distance(vTerrainWorldPos, uDetailCamPos);
+            float satBlendWeight = 0.0;
             if (hasTerrainSatMap) {
-              float satBlendWeight = 1.0;
+              satBlendWeight = 1.0;
               if (uTerrainColorMode < 0.5) {
                 satBlendWeight = smoothstep(${BLENDED_CAMERA_VERTEX_INNER_M.toFixed(1)}, ${BLENDED_CAMERA_SATELLITE_OUTER_M.toFixed(1)}, camDist);
               } else if (uTerrainColorMode > 1.5) {
@@ -2067,7 +2081,7 @@ export class Terrain3D {
     };
 
     mat.customProgramCacheKey = () =>
-      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v5-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
+      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v6-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
 
     return mat;
   }
@@ -2099,6 +2113,7 @@ export class Terrain3D {
     this.visTick = 0;
     this.nextAllowedBakeTick = 0;
     this.seaLevelSceneY = null;
+    this.coastalWaterDetected = false;
     this.satTilePool.clear();
     this.activeSpline = null;
     this.activeFarGrid = null;

@@ -9,7 +9,10 @@ import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
 import { resolveRouteBanners } from '../stageRace.ts';
 import type { CourseRoute, RouteTheme, SceneryBiomeId, SceneryPresetId } from '../types.ts';
 import {
+  computeBuildingYardTreeOffsets,
+  computeWildAridTreeAllowance,
   getImmediateRouteClimateProfile,
+  isAridOrSemiAridClimate,
   sampleRouteClimateAt,
   type RouteClimateInterpolated,
   type RouteClimateProfile,
@@ -20,7 +23,14 @@ import {
   createSwitchbackSideSample3D,
   type NearestRoadQueryResult,
 } from './courseSpline3d.ts';
-import type { OsmBuildingFootprint3D, OsmSceneryDataset3D } from './osmLandcover3d.ts';
+import {
+  FARMLAND_ROADSIDE_CORRIDOR_MAX_M,
+  WATER_SHORELINE_BUFFER_M,
+  collectBridgeAndWaterCausewaySpans,
+  type OsmBuildingFootprint3D,
+  type OsmSceneryDataset3D,
+} from './osmLandcover3d.ts';
+import type { PelotonGraphicsQualityTier } from './pelotonRenderer3d.ts';
 import { ROAD_SURFACE_ELEV_M, type Render3DStylePreset } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
@@ -151,7 +161,7 @@ const BIOME_SCENERY_SPECS: Record<SceneryBiomeId, BiomeScenerySpec> = {
     isArid: false,
   },
   arid: {
-    trees: ['aridTree', 'umbrella'],
+    trees: ['aridTree', 'aridTree'],
     wallPalette: [0xd9be96, 0xc79e72, 0xe3d1b4, 0xb8865c],
     roofPalette: [0x8c6345, 0xa87754, 0x73523b],
     ruralProp: 'post',
@@ -159,7 +169,7 @@ const BIOME_SCENERY_SPECS: Record<SceneryBiomeId, BiomeScenerySpec> = {
     isArid: true,
   },
   desert: {
-    trees: ['aridTree', 'umbrella'],
+    trees: ['aridTree', 'aridTree'],
     wallPalette: [0xe0c094, 0xc9986b, 0xebd3af, 0xb37f56],
     roofPalette: [0x9c6e4b, 0x82593d, 0xb0805c],
     ruralProp: 'post',
@@ -187,6 +197,27 @@ const SPECTATOR_SHIRT_COLORS: readonly number[] = [
   0xf8fafc,
   0x2563eb,
   0xf43f5e,
+];
+
+const FARM_BARN_WALL_PALETTE: readonly number[] = [
+  0x9e7d62,
+  0xb8a48c,
+  0x8d5244,
+  0xc7b9a2,
+  0x7d766b,
+];
+
+const FARM_BARN_ROOF_PALETTE: readonly number[] = [
+  0x4d4642,
+  0x6b3e33,
+  0x3b424c,
+  0x5c4f44,
+];
+
+const FARM_TRACTOR_PALETTE: readonly number[] = [
+  0x9c3d35, // Muted Barn Red
+  0x3f6b3c, // Muted Tractor Green
+  0x3b5c85, // Muted Utility Blue
 ];
 
 function mapPresetToBiomeId(presetId: string): SceneryBiomeId {
@@ -257,18 +288,27 @@ function estimateTerrainSlopeDeg(x: number, z: number, terrain: Terrain3D): numb
 }
 
 /**
- * Merges indexed/non-indexed sub-geometries into a single colored BufferGeometry (with normalized UVs).
+ * Merges indexed/non-indexed sub-geometries into a single colored BufferGeometry (with normalized UVs
+ * and an optional per-vertex `aTintMask` attribute when any part specifies `tint`).
  */
 function mergeColoredGeometries(
-  parts: Array<{ geom: THREE.BufferGeometry; color: number }>
+  parts: Array<{ geom: THREE.BufferGeometry; color: number; tint?: number }>
 ): THREE.BufferGeometry {
   const expanded: Array<{
     pos: Float32Array;
     norm: Float32Array;
     uv: Float32Array;
     col: Float32Array;
+    tint: Float32Array | null;
   }> = [];
   let totalVerts = 0;
+  let hasAnyTint = false;
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].tint !== undefined) {
+      hasAnyTint = true;
+      break;
+    }
+  }
   const tmpColor = new THREE.Color();
 
   for (let i = 0; i < parts.length; i++) {
@@ -285,6 +325,8 @@ function mergeColoredGeometries(
     const norm = new Float32Array(count * 3);
     const uv = new Float32Array(count * 2);
     const col = new Float32Array(count * 3);
+    const tint = hasAnyTint ? new Float32Array(count) : null;
+    if (tint) tint.fill(parts[i].tint ?? 0);
     tmpColor.setHex(parts[i].color);
 
     for (let v = 0; v < count; v++) {
@@ -308,7 +350,7 @@ function mergeColoredGeometries(
       col[k + 2] = tmpColor.b;
     }
 
-    expanded.push({ pos, norm, uv, col });
+    expanded.push({ pos, norm, uv, col, tint });
     totalVerts += count;
 
     if (src !== parts[i].geom) src.dispose();
@@ -319,16 +361,22 @@ function mergeColoredGeometries(
   const outNorm = new Float32Array(totalVerts * 3);
   const outUv = new Float32Array(totalVerts * 2);
   const outCol = new Float32Array(totalVerts * 3);
+  const outTint = hasAnyTint ? new Float32Array(totalVerts) : null;
 
   let off3 = 0;
   let off2 = 0;
+  let off1 = 0;
   for (let i = 0; i < expanded.length; i++) {
     outPos.set(expanded[i].pos, off3);
     outNorm.set(expanded[i].norm, off3);
     outCol.set(expanded[i].col, off3);
     outUv.set(expanded[i].uv, off2);
+    if (outTint && expanded[i].tint) {
+      outTint.set(expanded[i].tint!, off1);
+    }
     off3 += expanded[i].pos.length;
     off2 += expanded[i].uv.length;
+    off1 += expanded[i].pos.length / 3;
   }
 
   const merged = new THREE.BufferGeometry();
@@ -336,8 +384,101 @@ function mergeColoredGeometries(
   merged.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
   merged.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
   merged.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
+  if (outTint) {
+    merged.setAttribute('aTintMask', new THREE.BufferAttribute(outTint, 1));
+  }
   merged.computeBoundingSphere();
   return merged;
+}
+
+/**
+ * Low-poly galvanized grain silo placed sparingly beside rural farmhouses/barns.
+ * Includes a -1.6m foundation skirt so hillside bases never float.
+ */
+export function createFarmSiloGeometry(): THREE.BufferGeometry {
+  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
+
+  const body = new THREE.CylinderGeometry(1.65, 1.68, 7.4, 8);
+  body.translate(0, 2.1, 0);
+  parts.push({ geom: body, color: 0xb5b3aa });
+
+  for (const bandY of [2.0, 4.2]) {
+    const band = new THREE.CylinderGeometry(1.72, 1.72, 0.22, 8);
+    band.translate(0, bandY, 0);
+    parts.push({ geom: band, color: 0x7f858d });
+  }
+
+  const dome = new THREE.ConeGeometry(1.85, 1.65, 8);
+  dome.translate(0, 6.625, 0);
+  parts.push({ geom: dome, color: 0x8c939c });
+
+  return mergeColoredGeometries(parts);
+}
+
+/**
+ * Low-poly agricultural tractor with blocky engine hood/chassis (`aTintMask = 1.0`),
+ * cab glass & stack (`aTintMask = 0.0`), oversized rear tires (0.78m radius), and smaller front wheels (0.44m radius).
+ */
+export function createFarmTractorGeometry(): THREE.BufferGeometry {
+  const parts: Array<{ geom: THREE.BufferGeometry; color: number; tint?: number }> = [];
+
+  // Blocky main engine hood + lower frame (tinted per instance in muted red/green/blue)
+  const chassis = new THREE.BoxGeometry(1.10, 0.52, 2.55);
+  chassis.translate(0, 0.72, 0.15);
+  parts.push({ geom: chassis, color: 0xffffff, tint: 1.0 });
+
+  const hood = new THREE.BoxGeometry(0.92, 0.56, 1.38);
+  hood.translate(0, 1.18, 0.72);
+  parts.push({ geom: hood, color: 0xffffff, tint: 1.0 });
+
+  // Rear wheel mudguard fenders & cab roof cap (tinted)
+  for (const side of [-1, 1] as const) {
+    const fender = new THREE.BoxGeometry(0.48, 0.22, 1.24);
+    fender.translate(side * 0.86, 1.56, -0.68);
+    parts.push({ geom: fender, color: 0xffffff, tint: 1.0 });
+  }
+  const cabRoof = new THREE.BoxGeometry(1.26, 0.18, 1.24);
+  cabRoof.translate(0, 2.50, -0.58);
+  parts.push({ geom: cabRoof, color: 0xffffff, tint: 1.0 });
+
+  // Dark tinted cab cabin, front grille & exhaust pipe (untinted)
+  const cabGlass = new THREE.BoxGeometry(1.08, 0.94, 1.08);
+  cabGlass.translate(0, 1.94, -0.58);
+  parts.push({ geom: cabGlass, color: 0x2f3b4a, tint: 0.0 });
+
+  const grille = new THREE.BoxGeometry(0.84, 0.48, 0.12);
+  grille.translate(0, 1.16, 1.42);
+  parts.push({ geom: grille, color: 0x252a30, tint: 0.0 });
+
+  const stack = new THREE.CylinderGeometry(0.06, 0.07, 1.05, 5);
+  stack.translate(0.32, 1.88, 0.58);
+  parts.push({ geom: stack, color: 0x343a42, tint: 0.0 });
+
+  // Oversized rear tires (r = 0.78m) & wheel hubs
+  for (const side of [-1, 1] as const) {
+    const rearTire = new THREE.CylinderGeometry(0.78, 0.78, 0.42, 8);
+    rearTire.rotateZ(Math.PI * 0.5);
+    rearTire.translate(side * 0.88, 0.72, -0.68);
+    parts.push({ geom: rearTire, color: 0x22262b, tint: 0.0 });
+
+    const rearHub = new THREE.CylinderGeometry(0.36, 0.36, 0.46, 6);
+    rearHub.rotateZ(Math.PI * 0.5);
+    rearHub.translate(side * 0.88, 0.72, -0.68);
+    parts.push({ geom: rearHub, color: 0xd2c8b4, tint: 0.0 });
+
+    // Smaller front wheels (r = 0.44m) & wheel hubs
+    const frontTire = new THREE.CylinderGeometry(0.44, 0.44, 0.26, 8);
+    frontTire.rotateZ(Math.PI * 0.5);
+    frontTire.translate(side * 0.72, 0.38, 1.12);
+    parts.push({ geom: frontTire, color: 0x22262b, tint: 0.0 });
+
+    const frontHub = new THREE.CylinderGeometry(0.20, 0.20, 0.30, 6);
+    frontHub.rotateZ(Math.PI * 0.5);
+    frontHub.translate(side * 0.72, 0.38, 1.12);
+    parts.push({ geom: frontHub, color: 0xd2c8b4, tint: 0.0 });
+  }
+
+  return mergeColoredGeometries(parts);
 }
 
 // ============================================================================
@@ -677,6 +818,7 @@ interface SegmentRuntime {
   group: THREE.Group;
   townGroup: THREE.Group;
   forestGroup: THREE.Group;
+  farmHeroGroup: THREE.Group;
   townCenterX: number;
   townCenterZ: number;
   townRadius: number;
@@ -685,6 +827,10 @@ interface SegmentRuntime {
   forestCenterZ: number;
   forestRadius: number;
   hasForest: boolean;
+  farmHeroCenterX: number;
+  farmHeroCenterZ: number;
+  farmHeroRadius: number;
+  hasFarmHero: boolean;
   trees: number;
   buildings: number;
   props: number;
@@ -733,6 +879,7 @@ export class SceneryInstancer3D {
   private circuitRejoinSegIdx = -1;
   private barrierChutes: Array<{ startM: number; endM: number }> = [];
   private reservedChuteClearances: Array<{ startM: number; endM: number }> = [];
+  private bridgeSpans: Array<{ startM: number; endM: number }> = [];
   private osmBuildingsBySeg = new Map<number, OsmBuildingFootprint3D[]>();
 
   // Dedicated toggleable final-lap finish chute for closed loops and approach-into-circuit finishes
@@ -753,6 +900,7 @@ export class SceneryInstancer3D {
     distAlongCourseM: 0,
   };
   private readonly tmpSatSample: SatelliteCoverSample = createSatelliteCoverSample();
+  private readonly tmpWaterSatSample: SatelliteCoverSample = createSatelliteCoverSample();
   private readonly tmpClimate: RouteClimateInterpolated = {
     aridityIndex: 37,
     meanTempC: 11,
@@ -770,6 +918,7 @@ export class SceneryInstancer3D {
   private readonly tmpSwitchback = createSwitchbackSideSample3D();
 
   private stylePreset: Render3DStylePreset = 'gamecube';
+  private graphicsQualityTier: PelotonGraphicsQualityTier = 'full';
   private maxAnisotropy = 4;
   private disposed = false;
 
@@ -777,6 +926,21 @@ export class SceneryInstancer3D {
     this.root = new THREE.Group();
     this.root.name = 'scenery-3d-root';
     this.initSharedAssets();
+  }
+
+  public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
+    this.graphicsQualityTier = tier;
+    const showFarmHero = tier !== 'low';
+    for (let i = 0; i < this.segmentsList.length; i++) {
+      const seg = this.segmentsList[i];
+      seg.farmHeroGroup.visible = showFarmHero && seg.hasFarmHero;
+      seg.group.visible =
+        seg.townGroup.visible || seg.forestGroup.visible || seg.farmHeroGroup.visible;
+    }
+  }
+
+  public getGraphicsQualityTier(): PelotonGraphicsQualityTier {
+    return this.graphicsQualityTier;
   }
 
   private initSharedAssets(): void {
@@ -873,13 +1037,31 @@ export class SceneryInstancer3D {
       this.sharedGeoms.set(`building:${urbanKind}:roof`, roof);
     }
 
-    // 3. Roadside furniture (town streetlights & sponsor barriers)
+    // 3. Roadside furniture & farmland hero props (streetlights, race barriers, farm silos, tractors)
     makeLambert('prop', { color: 0xffffff, vertexColors: true, fog: true });
     const lightG = createStreetLightGeometry();
     const barrierG = createRaceBarrierGeometry();
-    this.geometries.push(lightG, barrierG);
+    const farmSiloG = createFarmSiloGeometry();
+    const tractorG = createFarmTractorGeometry();
+    this.geometries.push(lightG, barrierG, farmSiloG, tractorG);
     this.sharedGeoms.set('prop:streetLight', lightG);
     this.sharedGeoms.set('prop:barrier', barrierG);
+    this.sharedGeoms.set('prop:farmSilo', farmSiloG);
+    this.sharedGeoms.set('prop:tractor', tractorG);
+
+    makeLambert(
+      'tractor',
+      { color: 0xffffff, vertexColors: true, fog: true },
+      (shader) => {
+        shader.vertexShader = `attribute float aTintMask;\n${shader.vertexShader}`.replace(
+          '#include <color_vertex>',
+          `#include <color_vertex>
+          #if defined( USE_COLOR ) && defined( USE_INSTANCING_COLOR )
+            vColor.rgb = mix(color.rgb, color.rgb * instanceColor.rgb, aTintMask);
+          #endif`
+        );
+      }
+    );
 
     // Barrier shader preserves silver frame legs & top rail while tinting only the banner panel
     makeLambert(
@@ -996,6 +1178,8 @@ export class SceneryInstancer3D {
     this.circuitRejoinSegIdx = isCircuit
       ? clamp(Math.floor(spline.circuitRejoinDistM / SEGMENT_LENGTH_M), 0, this.maxSegIdx)
       : -1;
+
+    this.bridgeSpans = collectBridgeAndWaterCausewaySpans(spline, osmData, terrain, course);
 
     // Precompute Start, Sprint/KOM, and Finish barrier chutes.
     // On circuits, the finish chute lives in a dedicated toggleable group revealed only on the final lap,
@@ -1303,7 +1487,16 @@ export class SceneryInstancer3D {
       forestVis = dx * dx + dz * dz <= lim * lim;
     }
     seg.forestGroup.visible = forestVis;
-    seg.group.visible = townVis || forestVis;
+
+    let farmHeroVis = false;
+    if (this.graphicsQualityTier !== 'low' && seg.hasFarmHero) {
+      const dx = seg.farmHeroCenterX - camX;
+      const dz = seg.farmHeroCenterZ - camZ;
+      const lim = effTownDist + seg.farmHeroRadius;
+      farmHeroVis = dx * dx + dz * dz <= lim * lim;
+    }
+    seg.farmHeroGroup.visible = farmHeroVis;
+    seg.group.visible = townVis || forestVis || farmHeroVis;
   }
 
   public dispose(): void {
@@ -1328,7 +1521,7 @@ export class SceneryInstancer3D {
   }
 
   private disposeSegmentMeshes(seg: SegmentRuntime): void {
-    const groups = [seg.townGroup, seg.forestGroup, seg.group];
+    const groups = [seg.townGroup, seg.forestGroup, seg.farmHeroGroup, seg.group];
     for (let g = 0; g < groups.length; g++) {
       const children = groups[g].children;
       for (let c = 0; c < children.length; c++) {
@@ -1398,15 +1591,19 @@ export class SceneryInstancer3D {
       scaleVal: number,
       minClearM: number,
       color: THREE.Color,
-      overrideGroundY?: number
+      overrideGroundY?: number,
+      allowOnBridge = false
     ): boolean => {
+      if (!allowOnBridge && this.isWaterAtXZ(px, pz)) return false;
       const roadHit = spline.queryNearestRoad(px, pz, this.tmpRoadHit);
       if (roadHit && roadHit.distToCenterM < minClearM) return false;
       const groundY =
         overrideGroundY !== undefined
           ? overrideGroundY
           : terrain.sampleVisualGroundHeight(px, pz, roadHit);
-      if (!Number.isFinite(groundY) || this.isWaterAt(px, pz, groundY)) return false;
+      if (!Number.isFinite(groundY) || (!allowOnBridge && this.isWaterAt(px, pz, groundY))) {
+        return false;
+      }
 
       tmpPos.set(px, groundY, pz);
       tmpQuat.setFromAxisAngle(UP_Y, yawRad);
@@ -1432,6 +1629,7 @@ export class SceneryInstancer3D {
     for (let k = 0; ; k++) {
       const d = chuteStartM + k * barrierStep;
       if (d > chuteEndM) break;
+      const onBridge = this.isOnBridgeSpan(d);
       spline.sampleRoadFrame(d, 0, frame);
       const forwardYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
 
@@ -1447,12 +1645,24 @@ export class SceneryInstancer3D {
           const bx = frame.position.x + frame.right.x * (side * 4.4);
           const bz = frame.position.z + frame.right.z * (side * 4.4);
           tmpColor.setHex(BARRIER_COLORS[itemSeed % BARRIER_COLORS.length]);
-          if (tryPushChuteProp(true, bx, bz, forwardYaw, 1.0, MIN_CLEAR_BARRIER_M, tmpColor)) {
+          if (
+            tryPushChuteProp(
+              true,
+              bx,
+              bz,
+              forwardYaw,
+              1.0,
+              MIN_CLEAR_BARRIER_M,
+              tmpColor,
+              onBridge ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined,
+              onBridge
+            )
+          ) {
             propCount++;
           }
         }
 
-        if (spectatorCount < 1600 && !tightFacingWall) {
+        if (!onBridge && spectatorCount < 1600 && !tightFacingWall) {
           const specLat1 = onRetainingWall
             ? side * 4.12
             : side * (5.35 + seededRand(seed, itemSeed * 11 + 1) * 0.35);
@@ -1484,6 +1694,7 @@ export class SceneryInstancer3D {
         }
 
         if (
+          !onBridge &&
           !onRetainingWall &&
           !tightFacingWall &&
           spectatorCount < 1600 &&
@@ -1579,6 +1790,7 @@ export class SceneryInstancer3D {
     this.osmBuildingsBySeg.clear();
     this.barrierChutes = [];
     this.reservedChuteClearances = [];
+    this.bridgeSpans = [];
     this.activeSpline = null;
     this.activeTerrain = null;
     this.activeOsmData = null;
@@ -1621,9 +1833,53 @@ export class SceneryInstancer3D {
     return false;
   }
 
-  private isWaterAt(x: number, z: number, groundY: number): boolean {
-    if (this.activeTerrain && this.activeTerrain.sampleTerrainCover(x, z) === 'water') return true;
-    if (this.activeSeaLevelY !== null && groundY <= this.activeSeaLevelY + 0.35) return true;
+  private isOnBridgeSpan(distM: number): boolean {
+    const checkM =
+      this.activeSpline && this.activeSpline.hasWrappedLeadOut
+        ? this.activeSpline.mapToCanonicalCircuitDistance(distM)
+        : distM;
+    for (let i = 0; i < this.bridgeSpans.length; i++) {
+      const b = this.bridgeSpans[i];
+      if (checkM >= b.startM && checkM <= b.endM) return true;
+    }
+    return false;
+  }
+
+  private isWaterAtXZ(
+    x: number,
+    z: number,
+    bufferM = WATER_SHORELINE_BUFFER_M
+  ): boolean {
+    if (this.activeOsmData && this.activeOsmData.isWaterNear(x, z, bufferM)) return true;
+    if (this.activeTerrain) {
+      if (this.activeTerrain.sampleTerrainCover(x, z) === 'water') return true;
+      if (
+        this.activeTerrain.sampleSatelliteGroundCover(x, z, this.tmpWaterSatSample) &&
+        this.tmpWaterSatSample.cover === 'water'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isWaterAt(
+    x: number,
+    z: number,
+    groundY: number,
+    bufferM = WATER_SHORELINE_BUFFER_M
+  ): boolean {
+    if (this.isWaterAtXZ(x, z, bufferM)) return true;
+    if (this.activeSeaLevelY !== null && groundY <= this.activeSeaLevelY + 0.45) return true;
+    if (
+      (this.activeTerrain?.hasCoastalWater() || this.activeOsmData?.hasCoastalWater) &&
+      this.activeSpline &&
+      this.activeTerrain
+    ) {
+      const absUncarvedM =
+        this.activeSpline.baseElevationM + this.activeTerrain.sampleUncarvedTerrainHeight(x, z);
+      if (absUncarvedM <= 0.15) return true;
+    }
     return false;
   }
 
@@ -1653,6 +1909,10 @@ export class SceneryInstancer3D {
     const placedBldgX: number[] = [];
     const placedBldgZ: number[] = [];
     const placedBldgR: number[] = [];
+    const placedBldgW: number[] = [];
+    const placedBldgD: number[] = [];
+    const placedBldgH: number[] = [];
+    const placedBldgYaw: number[] = [];
     const placedBldgHash = new Map<number, number[]>();
     const regionalPalette = this.activeRegionalPalette;
 
@@ -1665,6 +1925,11 @@ export class SceneryInstancer3D {
     let forestMaxX = -Infinity;
     let forestMinZ = Infinity;
     let forestMaxZ = -Infinity;
+
+    let farmHeroMinX = Infinity;
+    let farmHeroMaxX = -Infinity;
+    let farmHeroMinZ = Infinity;
+    let farmHeroMaxZ = -Infinity;
 
     let buildingCount = 0;
     let treeCount = 0;
@@ -1685,6 +1950,11 @@ export class SceneryInstancer3D {
         if (x > forestMaxX) forestMaxX = x;
         if (z < forestMinZ) forestMinZ = z;
         if (z > forestMaxZ) forestMaxZ = z;
+      } else if (slotKey.startsWith('farmHero:')) {
+        if (x < farmHeroMinX) farmHeroMinX = x;
+        if (x > farmHeroMaxX) farmHeroMaxX = x;
+        if (z < farmHeroMinZ) farmHeroMinZ = z;
+        if (z > farmHeroMaxZ) farmHeroMaxZ = z;
       } else {
         if (x < townMinX) townMinX = x;
         if (x > townMaxX) townMaxX = x;
@@ -1735,11 +2005,23 @@ export class SceneryInstancer3D {
       return false;
     };
 
-    const recordPlacedBuilding = (bx: number, bz: number, footAvgR: number): void => {
+    const recordPlacedBuilding = (
+      bx: number,
+      bz: number,
+      footAvgR: number,
+      wM: number,
+      dM: number,
+      hM: number,
+      yawRad: number
+    ): void => {
       const idx = placedBldgX.length;
       placedBldgX.push(bx);
       placedBldgZ.push(bz);
       placedBldgR.push(footAvgR);
+      placedBldgW.push(wM);
+      placedBldgD.push(dM);
+      placedBldgH.push(hM);
+      placedBldgYaw.push(yawRad);
       const key = packCellKey(Math.floor(bx / 28), Math.floor(bz / 28));
       let list = placedBldgHash.get(key);
       if (!list) {
@@ -1758,7 +2040,10 @@ export class SceneryInstancer3D {
       yawRad: number,
       salt: number,
       forcedArch?: UrbanArchetypeId,
-      allowPush = true
+      allowPush = true,
+      customWallPal?: readonly number[],
+      customRoofPal?: readonly number[],
+      bucketPrefix = ''
     ): boolean => {
       if (buildingCount >= PER_SEG_MAX_BUILDINGS) return false;
       let bx = x;
@@ -1847,8 +2132,11 @@ export class SceneryInstancer3D {
       const footAvgR = (wM + dM) * 0.25;
       if (overlapsExistingBuilding(bx, bz, footAvgR)) return false;
 
+      const waterBufM = Math.max(WATER_SHORELINE_BUFFER_M, footAvgR + 2.5);
+      if (this.isWaterAtXZ(bx, bz, waterBufM)) return false;
+
       const groundY = terrain.sampleVisualGroundHeight(bx, bz, hit);
-      if (!Number.isFinite(groundY) || this.isWaterAt(bx, bz, groundY)) return false;
+      if (!Number.isFinite(groundY) || this.isWaterAt(bx, bz, groundY, waterBufM)) return false;
 
       const distToRoadM = hit ? hit.distToCenterM : 60;
       const { localUrban, localMetro } = clearInfo;
@@ -1901,17 +2189,19 @@ export class SceneryInstancer3D {
         wallPal = spec.wallPalette;
         roofPal = spec.roofPalette;
       }
+      if (customWallPal) wallPal = customWallPal;
+      if (customRoofPal) roofPal = customRoofPal;
 
       const wallHex = wallPal[Math.floor(seededRand(seed, salt * 13 + 2) * wallPal.length)];
       tmpColor.setHex(wallHex);
-      pushLocal(`building:${archKind}:wall`, bx, bz);
+      pushLocal(`${bucketPrefix}building:${archKind}:wall`, bx, bz);
 
       const roofHex = roofPal[Math.floor(seededRand(seed, salt * 13 + 3) * roofPal.length)];
       tmpColor.setHex(roofHex);
-      pushLocal(`building:${archKind}:roof`, bx, bz);
+      pushLocal(`${bucketPrefix}building:${archKind}:roof`, bx, bz);
 
       markBuildingCell(bx, bz, wM, dM);
-      recordPlacedBuilding(bx, bz, footAvgR);
+      recordPlacedBuilding(bx, bz, footAvgR, wM, dM, hM, yawRad);
       buildingCount++;
       return true;
     };
@@ -1924,15 +2214,19 @@ export class SceneryInstancer3D {
       scaleVal: number,
       minClearM: number,
       color: THREE.Color,
-      overrideGroundY?: number
+      overrideGroundY?: number,
+      allowOnBridge = false
     ): boolean => {
+      if (!allowOnBridge && this.isWaterAtXZ(px, pz)) return false;
       const roadHit = spline.queryNearestRoad(px, pz, this.tmpRoadHit);
       if (roadHit && roadHit.distToCenterM < minClearM) return false;
       const groundY =
         overrideGroundY !== undefined
           ? overrideGroundY
           : terrain.sampleVisualGroundHeight(px, pz, roadHit);
-      if (!Number.isFinite(groundY) || this.isWaterAt(px, pz, groundY)) return false;
+      if (!Number.isFinite(groundY) || (!allowOnBridge && this.isWaterAt(px, pz, groundY))) {
+        return false;
+      }
 
       tmpPos.set(px, groundY, pz);
       tmpQuat.setFromAxisAngle(UP_Y, yawRad);
@@ -1950,13 +2244,18 @@ export class SceneryInstancer3D {
       forcedVariant: TreeVariantId | null,
       ageMultiplier: number,
       dedupeCellM: number,
-      minRoadClearM = MIN_CLEAR_TREE_M
+      minRoadClearM = MIN_CLEAR_TREE_M,
+      isIrrigatedYard = false,
+      skipCoarseBuildingGrid = false
     ): TreeVariantId | null => {
       if (treeCount >= PER_SEG_MAX_TREES) return null;
       const cellKey = packCellKey(Math.floor(tx / dedupeCellM), Math.floor(tz / dedupeCellM));
       if (treeDedupeGrid.has(cellKey)) return null;
+      if (this.isWaterAtXZ(tx, tz)) return null;
 
-      if (buildingOccupancy.has(packCellKey(Math.floor(tx / 12), Math.floor(tz / 12)))) {
+      if (skipCoarseBuildingGrid) {
+        if (overlapsExistingBuilding(tx, tz, 2.0)) return null;
+      } else if (buildingOccupancy.has(packCellKey(Math.floor(tx / 12), Math.floor(tz / 12)))) {
         return null;
       }
 
@@ -2027,7 +2326,8 @@ export class SceneryInstancer3D {
         salt,
         tmpColor,
         variant === 'aspen',
-        isWesternMontane
+        isWesternMontane,
+        isIrrigatedYard
       );
       pushLocal(`tree:${variant}:foliage`, tx, tz);
 
@@ -2041,9 +2341,19 @@ export class SceneryInstancer3D {
       tx: number,
       tz: number,
       salt: number,
-      forcedVariant: TreeVariantId | null = null
+      forcedVariant: TreeVariantId | null = null,
+      isIrrigatedYard = false
     ): boolean => {
-      const primaryVariant = placeSingleTree(tx, tz, salt, forcedVariant, 1.0, 9);
+      const primaryVariant = placeSingleTree(
+        tx,
+        tz,
+        salt,
+        forcedVariant,
+        1.0,
+        9,
+        MIN_CLEAR_TREE_M,
+        isIrrigatedYard
+      );
       if (!primaryVariant) return false;
 
       // Spawn 1-2 shorter companion trees / saplings (0.55-0.80x height, 2.5-6.5m away)
@@ -2057,7 +2367,16 @@ export class SceneryInstancer3D {
         const cx = tx + Math.cos(cAng) * cDist;
         const cz = tz + Math.sin(cAng) * cDist;
         const saplingScale = 0.55 + seededRand(seed, cSalt + 3) * 0.25;
-        placeSingleTree(cx, cz, cSalt, primaryVariant, saplingScale, 2.4);
+        placeSingleTree(
+          cx,
+          cz,
+          cSalt,
+          primaryVariant,
+          saplingScale,
+          2.4,
+          MIN_CLEAR_TREE_M,
+          isIrrigatedYard
+        );
       }
       return true;
     };
@@ -2105,6 +2424,11 @@ export class SceneryInstancer3D {
       const metroU = osmData.sampleMetroIntensityAtDistance(dUrban);
       const isMajorCity = metroU >= 0.52;
       const stepAdv = isMajorCity ? 17 : 12;
+
+      if (this.isOnBridgeSpan(dUrban)) {
+        dUrban += stepAdv;
+        continue;
+      }
 
       if (urbanU >= 0.30) {
         const stepIdx = Math.round(dUrban) + 20000;
@@ -2308,46 +2632,269 @@ export class SceneryInstancer3D {
       }
     }
 
-    // 1C. Rural roadside farmhouses / cottages outside urban segments (when OSM is empty OR along open farmland corridors)
+    // 1C. Sparse Farmland Hero Farmhouses/Barns + Silos (hidden on Low preset) and Non-Farmland Offline Cottages
     {
       const osmEmpty = osmData.buildings.length === 0;
-      const ruralStep = osmEmpty ? 360 : 400;
-      const firstRuralD = Math.ceil(Math.max(spline.hasWrappedLeadIn ? 0 : 140, segStartM) / ruralStep) * ruralStep;
       const lastRuralMaxD = Math.min(
         spline.hasWrappedLeadOut ? canonicalEndDistM : totalDistM - 140,
         segEndM
       );
+
+      // 1C-a. Sparse weathered barns/farmhouses (+ optional companion silo) set back 25m..60m in farmland
+      const farmBarnStep = 480;
+      const firstFarmBarnD =
+        Math.ceil(Math.max(spline.hasWrappedLeadIn ? 0 : 140, segStartM) / farmBarnStep) * farmBarnStep;
       for (
-        let d = firstRuralD;
+        let d = firstFarmBarnD;
         (isLastSeg ? d <= lastRuralMaxD : d < segEndM && d <= lastRuralMaxD) &&
         buildingCount < PER_SEG_MAX_BUILDINGS;
-        d += ruralStep
+        d += farmBarnStep
       ) {
+        if (this.isOnBridgeSpan(d)) continue;
         if (osmData.sampleUrbanIntensityAtDistance(d) >= 0.28) continue;
         const farmU = osmData.sampleFarmlandIntensityAtDistance(d);
-        if (!osmEmpty && farmU < 0.35) continue;
-        const skipThreshold = osmEmpty ? 0.38 : 0.46;
-        if (seededRand(seed, Math.round(d) + 911) < skipThreshold) continue;
+        if (farmU < 0.35) continue;
+        const stepSalt = Math.round(d);
+        if (seededRand(seed, stepSalt + 911) < 0.15) continue;
 
-        const side = seededRand(seed, Math.round(d) + 912) < 0.5 ? -1 : 1;
-        const latDist = osmEmpty
-          ? side * (18 + seededRand(seed, Math.round(d) + 913) * 42)
-          : side * (32 + seededRand(seed, Math.round(d) + 913) * 64);
-        spline.sampleRoadFrame(d, latDist, frame);
-        const fx = frame.position.x;
-        const fz = frame.position.z;
-        if (!osmEmpty) {
-          if (!osmData.isFarmlandAt(fx, fz)) continue;
-          // Never crowd real OSM farmhouses nearby
-          if (overlapsExistingBuilding(fx, fz, 26)) continue;
+        const primarySide: -1 | 1 = seededRand(seed, stepSalt + 912) < 0.5 ? -1 : 1;
+        const latAbs = 25 + seededRand(seed, stepSalt + 913) * 35;
+        spline.sampleRoadFrame(d, primarySide * latAbs, frame);
+        let fx = frame.position.x;
+        let fz = frame.position.z;
+        if (!osmData.isFarmlandAt(fx, fz)) {
+          spline.sampleRoadFrame(d, -primarySide * latAbs, frame);
+          fx = frame.position.x;
+          fz = frame.position.z;
         }
+        if (
+          !osmData.isFarmlandAt(fx, fz) ||
+          osmData.isForestAt(fx, fz) ||
+          osmData.isParkAt(fx, fz) ||
+          osmData.isTownAt(fx, fz) ||
+          this.isWaterAtXZ(fx, fz, 12.0) ||
+          overlapsExistingBuilding(fx, fz, 26)
+        ) {
+          continue;
+        }
+
         const roadYaw =
-          Math.atan2(frame.right.x, frame.right.z) +
-          (seededRand(seed, Math.round(d) + 914) - 0.5) * 0.42;
-        const w = 8.2 + seededRand(seed, Math.round(d) + 915) * 5.2;
-        const dep = 6.8 + seededRand(seed, Math.round(d) + 916) * 4.2;
-        const h = 5.4 + seededRand(seed, Math.round(d) + 917) * 3.6;
-        addBuildingAt(fx, fz, w, dep, h, roadYaw, Math.round(d) + 9000, 'gable');
+          Math.atan2(frame.tangent.x, frame.tangent.z) +
+          (seededRand(seed, stepSalt + 914) - 0.5) * 0.24;
+        const w = 9.2 + seededRand(seed, stepSalt + 915) * 5.2;
+        const dep = 7.2 + seededRand(seed, stepSalt + 916) * 4.0;
+        const h = 5.6 + seededRand(seed, stepSalt + 917) * 3.2;
+        const placed = addBuildingAt(
+          fx,
+          fz,
+          w,
+          dep,
+          h,
+          roadYaw,
+          stepSalt + 9000,
+          'gable',
+          true,
+          FARM_BARN_WALL_PALETTE,
+          FARM_BARN_ROOF_PALETTE,
+          'farmHero:'
+        );
+        if (
+          placed &&
+          propCount < PER_SEG_MAX_PROPS &&
+          seededRand(seed, stepSalt + 918) < 0.55
+        ) {
+          const siloOffset = w * 0.5 + 2.4;
+          const siloSideSign = seededRand(seed, stepSalt + 919) < 0.5 ? -1 : 1;
+          const cosY = Math.cos(roadYaw);
+          const sinY = Math.sin(roadYaw);
+          const sx = fx + cosY * siloOffset * siloSideSign;
+          const sz = fz - sinY * siloOffset * siloSideSign;
+          if (
+            !this.isWaterAtXZ(sx, sz, 6.0) &&
+            osmData.isFarmlandAt(sx, sz) &&
+            addPropAt(
+              'farmHero:prop:farmSilo',
+              sx,
+              sz,
+              roadYaw,
+              0.88 + seededRand(seed, stepSalt + 920) * 0.28,
+              20.0,
+              whiteColor
+            )
+          ) {
+            propCount++;
+          }
+        }
+      }
+
+      // 1C-b. Offline rural cottages outside farmland (when no OSM buildings exist)
+      if (osmEmpty) {
+        const ruralStep = 360;
+        const firstRuralD =
+          Math.ceil(Math.max(spline.hasWrappedLeadIn ? 0 : 140, segStartM) / ruralStep) * ruralStep;
+        for (
+          let d = firstRuralD;
+          (isLastSeg ? d <= lastRuralMaxD : d < segEndM && d <= lastRuralMaxD) &&
+          buildingCount < PER_SEG_MAX_BUILDINGS;
+          d += ruralStep
+        ) {
+          if (this.isOnBridgeSpan(d)) continue;
+          if (osmData.sampleUrbanIntensityAtDistance(d) >= 0.28) continue;
+          if (osmData.sampleFarmlandIntensityAtDistance(d) >= 0.35) continue;
+          if (seededRand(seed, Math.round(d) + 911) < 0.38) continue;
+
+          const side = seededRand(seed, Math.round(d) + 912) < 0.5 ? -1 : 1;
+          const latDist = side * (18 + seededRand(seed, Math.round(d) + 913) * 42);
+          spline.sampleRoadFrame(d, latDist, frame);
+          const fx = frame.position.x;
+          const fz = frame.position.z;
+          if (osmData.isFarmlandAt(fx, fz) || this.isWaterAtXZ(fx, fz, 12.0)) continue;
+          const roadYaw =
+            Math.atan2(frame.right.x, frame.right.z) +
+            (seededRand(seed, Math.round(d) + 914) - 0.5) * 0.42;
+          const w = 8.2 + seededRand(seed, Math.round(d) + 915) * 5.2;
+          const dep = 6.8 + seededRand(seed, Math.round(d) + 916) * 4.2;
+          const h = 5.4 + seededRand(seed, Math.round(d) + 917) * 3.6;
+          addBuildingAt(fx, fz, w, dep, h, roadYaw, Math.round(d) + 9000, 'gable');
+        }
+      }
+    }
+
+    // 1D. Irrigated Building-Edge & Rural Yard Shade Trees in Arid/Semi-Arid Climates
+    // Clusters watered broadleaf/evergreen shade trees snugly around homes, ranches & town buildings.
+    {
+      let segMidAridityI = spec.isArid ? 9.5 : 32;
+      if (this.activeClimateProfile) {
+        const segMidDistM = clamp((segStartM + segEndM) * 0.5, 0, Math.max(1, totalDistM));
+        sampleRouteClimateAt(
+          this.activeClimateProfile,
+          clamp(segMidDistM / Math.max(1, totalDistM), 0, 1),
+          this.tmpClimate
+        );
+        segMidAridityI = this.tmpClimate.aridityIndex;
+      }
+      if ((isAridOrSemiAridClimate(segMidAridityI) || spec.isArid) && placedBldgX.length > 0) {
+        const yardOffsets = [
+          { dx: 0, dz: 0 },
+          { dx: 0, dz: 0 },
+          { dx: 0, dz: 0 },
+        ];
+        for (let bIdx = 0; bIdx < placedBldgX.length && treeCount < PER_SEG_MAX_TREES; bIdx++) {
+          if (placedBldgH[bIdx] >= 25.0) continue;
+          const bSalt = segIdx * 9001 + bIdx * 37;
+          const yardCount = computeBuildingYardTreeOffsets(
+            placedBldgW[bIdx],
+            placedBldgD[bIdx],
+            placedBldgYaw[bIdx],
+            seed,
+            bSalt,
+            yardOffsets
+          );
+          for (let yk = 0; yk < yardCount && treeCount < PER_SEG_MAX_TREES; yk++) {
+            const tSalt = bSalt + 101 + yk * 13;
+            const tx = placedBldgX[bIdx] + yardOffsets[yk].dx;
+            const tz = placedBldgZ[bIdx] + yardOffsets[yk].dz;
+            const hit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
+            if (
+              hit &&
+              this.isInBarrierChute(hit.distAlongCourseM) &&
+              hit.distToCenterM < MIN_CLEAR_TREE_M + 1.5
+            ) {
+              continue;
+            }
+            if (
+              osmData.isFarmlandAt(tx, tz) &&
+              !osmData.isForestAt(tx, tz) &&
+              !osmData.isParkAt(tx, tz) &&
+              (!hit || hit.distToCenterM > FARMLAND_ROADSIDE_CORRIDOR_MAX_M)
+            ) {
+              continue;
+            }
+            const shadeVariant: TreeVariantId = seededRand(seed, tSalt + 1) < 0.75 ? 'deciduous' : 'pine';
+            const shadeScale = 0.78 + seededRand(seed, tSalt + 2) * 0.34;
+            placeSingleTree(
+              tx,
+              tz,
+              tSalt,
+              shadeVariant,
+              shadeScale,
+              3.6,
+              MIN_CLEAR_TREE_M,
+              true,
+              true
+            );
+          }
+        }
+      }
+    }
+
+    // 1E. Sparse Low-Poly Agricultural Tractors in Open Farmland Interiors (hidden on Low preset)
+    {
+      const tractorStep = 600;
+      const firstTractorD =
+        Math.ceil(Math.max(spline.hasWrappedLeadIn ? 0 : 180, segStartM) / tractorStep) *
+        tractorStep;
+      const maxTractorD = Math.min(
+        spline.hasWrappedLeadOut ? canonicalEndDistM : totalDistM - 140,
+        segEndM
+      );
+      for (
+        let d = firstTractorD;
+        (isLastSeg ? d <= maxTractorD : d < segEndM && d <= maxTractorD) &&
+        propCount < PER_SEG_MAX_PROPS;
+        d += tractorStep
+      ) {
+        if (this.isOnBridgeSpan(d)) continue;
+        if (osmData.sampleUrbanIntensityAtDistance(d) >= 0.25) continue;
+        if (osmData.sampleFarmlandIntensityAtDistance(d) < 0.30) continue;
+        const tSalt = Math.round(d) + 1900;
+        if (seededRand(seed, tSalt + 1) > 0.85) continue;
+
+        const primarySide: -1 | 1 = seededRand(seed, tSalt + 2) < 0.5 ? -1 : 1;
+        const latAbs = 26 + seededRand(seed, tSalt + 3) * 56;
+        spline.sampleRoadFrame(d, primarySide * latAbs, frame);
+        let tx = frame.position.x;
+        let tz = frame.position.z;
+        if (!osmData.isFarmlandAt(tx, tz)) {
+          spline.sampleRoadFrame(d, -primarySide * latAbs, frame);
+          tx = frame.position.x;
+          tz = frame.position.z;
+        }
+        if (
+          !osmData.isFarmlandAt(tx, tz) ||
+          osmData.isForestAt(tx, tz) ||
+          osmData.isParkAt(tx, tz) ||
+          osmData.isTownAt(tx, tz) ||
+          this.isWaterAtXZ(tx, tz, 6.0) ||
+          overlapsExistingBuilding(tx, tz, 8.0) ||
+          spline.isNearCrossingOrTurnaroundBulb(tx, tz, 18.0)
+        ) {
+          continue;
+        }
+
+        const tHit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
+        if (tHit && tHit.distToCenterM < 22.0) continue;
+        if (spline.isPointInSwitchbackDropZone(tx, tz, tHit, 28.0)) continue;
+        const groundY = terrain.sampleVisualGroundHeight(tx, tz, tHit);
+        if (!Number.isFinite(groundY) || this.isWaterAt(tx, tz, groundY, 6.0)) continue;
+        if (estimateTerrainSlopeDeg(tx, tz, terrain) > 12.0) continue;
+
+        const baseYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
+        const rot90 = seededRand(seed, tSalt + 4) < 0.5 ? 0 : Math.PI * 0.5;
+        const tYaw = baseYaw + rot90 + (seededRand(seed, tSalt + 5) - 0.5) * 0.16;
+        const tScale = 0.95 + seededRand(seed, tSalt + 6) * 0.15;
+        const tractorHex =
+          FARM_TRACTOR_PALETTE[
+            Math.floor(seededRand(seed, tSalt + 7) * FARM_TRACTOR_PALETTE.length)
+          ];
+
+        tmpPos.set(tx, groundY, tz);
+        tmpQuat.setFromAxisAngle(UP_Y, tYaw);
+        tmpScale.set(tScale, tScale, tScale);
+        tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+        tmpColor.setHex(tractorHex);
+        pushLocal('farmHero:prop:tractor', tx, tz);
+        propCount++;
       }
     }
 
@@ -2364,6 +2911,7 @@ export class SceneryInstancer3D {
       for (let k = firstStep; ; k++) {
         const d = chute.startM + k * barrierStep;
         if (d > chute.endM || (isLastSeg ? d > segEndM : d >= segEndM)) break;
+        const onBridge = this.isOnBridgeSpan(d);
         spline.sampleRoadFrame(d, 0, frame);
         const forwardYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
 
@@ -2381,12 +2929,24 @@ export class SceneryInstancer3D {
             const bx = frame.position.x + frame.right.x * (side * 4.4);
             const bz = frame.position.z + frame.right.z * (side * 4.4);
             tmpColor.setHex(BARRIER_COLORS[itemSeed % BARRIER_COLORS.length]);
-            if (addPropAt('prop:barrier', bx, bz, forwardYaw, 1.0, MIN_CLEAR_BARRIER_M, tmpColor)) {
+            if (
+              addPropAt(
+                'prop:barrier',
+                bx,
+                bz,
+                forwardYaw,
+                1.0,
+                MIN_CLEAR_BARRIER_M,
+                tmpColor,
+                onBridge ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined,
+                onBridge
+              )
+            ) {
               propCount++;
             }
           }
 
-          if (spectatorCount < PER_SEG_MAX_SPECTATORS && !tightFacingWall) {
+          if (!onBridge && spectatorCount < PER_SEG_MAX_SPECTATORS && !tightFacingWall) {
             const specLat1 = onRetainingWall
               ? side * 4.12
               : side * (5.35 + seededRand(seed, itemSeed * 11 + 1) * 0.35);
@@ -2418,6 +2978,7 @@ export class SceneryInstancer3D {
           }
 
           if (
+            !onBridge &&
             !onRetainingWall &&
             !tightFacingWall &&
             spectatorCount < PER_SEG_MAX_SPECTATORS &&
@@ -2462,6 +3023,7 @@ export class SceneryInstancer3D {
       (isLastSeg ? d <= segEndM : d < segEndM) && treeCount < PER_SEG_MAX_TREES;
       d += blvdStep
     ) {
+      if (this.isOnBridgeSpan(d)) continue;
       // Rhythmic boulevard sidewalk trees ONLY on wide major-city avenues (narrow small-town sidewalks stay tree-free)
       const metroU = osmData.sampleMetroIntensityAtDistance(d);
       if (metroU < 0.52) continue;
@@ -2490,7 +3052,8 @@ export class SceneryInstancer3D {
           blvdVariant,
           ageScale,
           6.5,
-          7.4
+          7.4,
+          spec.isArid
         );
       }
     }
@@ -2502,7 +3065,7 @@ export class SceneryInstancer3D {
       (isLastSeg ? d <= segEndM : d < segEndM) && propCount < PER_SEG_MAX_PROPS;
       d += lightStep
     ) {
-      if (this.isInBarrierChute(d)) continue;
+      if (this.isOnBridgeSpan(d) || this.isInBarrierChute(d)) continue;
       const urbanU = osmData.sampleUrbanIntensityAtDistance(d);
       const metroU = osmData.sampleMetroIntensityAtDistance(d);
       spline.sampleRoadFrame(d, 0, frame);
@@ -2533,7 +3096,7 @@ export class SceneryInstancer3D {
       spectatorCount < PER_SEG_MAX_SPECTATORS;
       d += climbStep
     ) {
-      if (this.isInBarrierChute(d)) continue;
+      if (this.isOnBridgeSpan(d) || this.isInBarrierChute(d)) continue;
       spline.sampleRoadFrame(d, 0, frame);
       const sector = getSectorAtDistance(d, course);
       const isSteep = frame.grade > 0.05 || sector.avgGradient > 0.055;
@@ -2548,6 +3111,7 @@ export class SceneryInstancer3D {
       for (let k = 0; k < clusterCount && spectatorCount < PER_SEG_MAX_SPECTATORS; k++) {
         const sd =
           d + (k - 1) * 1.9 + (seededRand(seed, pocketSeed * 31 + k + 2) - 0.5) * 0.6;
+        if (this.isOnBridgeSpan(sd)) continue;
         spline.sampleRoadFrame(sd, 0, frame);
         let side: -1 | 1 = seededRand(seed, pocketSeed * 31 + k + 6) < 0.5 ? -1 : 1;
         let sb = spline.sampleSwitchbackSideAtDistance(sd, side, this.tmpSwitchback);
@@ -2616,6 +3180,7 @@ export class SceneryInstancer3D {
         );
         localAridityI = this.tmpClimate.aridityIndex;
       }
+      const isAridSlice = isAridOrSemiAridClimate(localAridityI);
       const aridityTreeScale = clamp((localAridityI - 6) / 22, 0.04, 1.0);
       const stepIdx = Math.round(d / closeForestStepM) + 10000;
       for (let sIdx = 0; sIdx < 2; sIdx++) {
@@ -2624,9 +3189,11 @@ export class SceneryInstancer3D {
           const salt = stepIdx * 11 + sIdx * 5 + k;
           const jitterD = d + (seededRand(seed, salt * 7 + 1) - 0.5) * closeForestStepM;
           const latM = side * (10.5 + k * 15.0 + seededRand(seed, salt * 7 + 2) * 12.0);
+          if (this.isOnBridgeSpan(jitterD) && Math.abs(latM) < 22.0) continue;
           spline.sampleRoadFrame(jitterD, latM, frame);
           const wx = frame.position.x;
           const wz = frame.position.z;
+          if (this.isWaterAtXZ(wx, wz)) continue;
 
           const inForest = osmData.isForestAt(wx, wz);
           const inPark = osmData.isParkAt(wx, wz);
@@ -2638,44 +3205,99 @@ export class SceneryInstancer3D {
             !inPark && !inForest && (inTown || localUrbanU >= 0.34) && localMetroU < 0.52 && Math.abs(latM) < 22.0;
 
           if (inPark) {
-            // Lush multi-age deciduous park groves in both major cities and small towns
+            // Lush multi-age deciduous/evergreen park groves in both major cities and small towns (irrigated in arid zones)
             if (seededRand(seed, salt * 7 + 3) < 0.78) {
-              tryPlaceTree(wx, wz, salt, biomeId === 'city' ? 'deciduous' : null);
+              const aridPark = isAridSlice || spec.isArid;
+              const parkVariant: TreeVariantId | null = aridPark
+                ? seededRand(seed, salt * 7 + 5) < 0.78
+                  ? 'deciduous'
+                  : 'pine'
+                : biomeId === 'city'
+                  ? 'deciduous'
+                  : null;
+              tryPlaceTree(wx, wz, salt, parkVariant, aridPark);
             }
           } else if (inSmallTownStreetBand) {
             // Narrow small-town streets keep sidewalks & rowhouse frontages tree-free; trees live in parks & backyards
             continue;
           } else if (inForest) {
-            tryPlaceTree(wx, wz, salt);
+            if (isAridSlice) {
+              const hasSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
+              const satCover = hasSat ? this.tmpSatSample.cover : 'unknown';
+              const dryAllow = computeWildAridTreeAllowance(localAridityI, satCover, true);
+              if (seededRand(seed, salt * 7 + 4) < dryAllow * 0.45) {
+                placeSingleTree(
+                  wx,
+                  wz,
+                  salt,
+                  'aridTree',
+                  0.68 + seededRand(seed, salt * 7 + 5) * 0.26,
+                  12
+                );
+              }
+            } else {
+              tryPlaceTree(wx, wz, salt);
+            }
           } else if (inTown) {
-            // Courtyard & backyard deciduous trees tucked behind blocks
-            if (seededRand(seed, salt * 7 + 3) < 0.24) {
-              tryPlaceTree(wx, wz, salt, biomeId === 'city' ? 'deciduous' : null);
+            // Courtyard & backyard irrigated shade trees tucked behind blocks
+            const aridTown = isAridSlice || spec.isArid;
+            const townProb = aridTown ? 0.36 : 0.24;
+            if (seededRand(seed, salt * 7 + 3) < townProb) {
+              const townVariant: TreeVariantId | null = aridTown
+                ? seededRand(seed, salt * 7 + 5) < 0.78
+                  ? 'deciduous'
+                  : 'pine'
+                : biomeId === 'city'
+                  ? 'deciduous'
+                  : null;
+              tryPlaceTree(wx, wz, salt, townVariant, aridTown);
             }
           } else if (inFarmland) {
-            // Keep open cropped fields unobstructed; allow only rare solitary windbreak trees (~4%)
-            if (seededRand(seed, salt * 7 + 4) < 0.04) {
+            // Keep open agricultural interiors 100% clear; allow occasional roadside corridor or rare boundary framing trees
+            if (Math.abs(latM) <= FARMLAND_ROADSIDE_CORRIDOR_MAX_M && !this.isOnBridgeSpan(jitterD)) {
+              if (seededRand(seed, salt * 7 + 4) < 0.12) {
+                placeSingleTree(wx, wz, salt, 'deciduous', 0.90, 14);
+              }
+            } else if (
+              osmData.isFarmlandBoundaryAt(wx, wz) &&
+              seededRand(seed, salt * 7 + 4) < 0.04
+            ) {
               placeSingleTree(wx, wz, salt, 'deciduous', 0.92, 18);
             }
           } else {
             const hasSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
-            if (hasSat && this.tmpSatSample.cover === 'bare' && localAridityI < 20) {
-              continue;
-            }
-            const baseChance = spec.isArid
-              ? k === 0
-                ? 0.14
-                : 0.04
-              : biomeId === 'alpine' || biomeId === 'nordic' || isWesternMontane
-                ? 0.68
-                : k === 0
-                  ? 0.42
-                  : 0.24;
-            const satForestBoost =
-              hasSat && this.tmpSatSample.cover === 'forest' ? 1.35 : 1.0;
-            const naturalChance = baseChance * aridityTreeScale * satForestBoost;
-            if (seededRand(seed, salt * 7 + 4) < naturalChance) {
-              tryPlaceTree(wx, wz, salt);
+            const satCover = hasSat ? this.tmpSatSample.cover : 'unknown';
+            if (isAridSlice) {
+              const wildAllow = computeWildAridTreeAllowance(localAridityI, satCover, false);
+              if (wildAllow > 0 && seededRand(seed, salt * 7 + 4) < wildAllow * 0.35) {
+                placeSingleTree(
+                  wx,
+                  wz,
+                  salt,
+                  'aridTree',
+                  0.65 + seededRand(seed, salt * 7 + 5) * 0.25,
+                  14
+                );
+              }
+            } else {
+              if (hasSat && satCover === 'bare' && localAridityI < 20) {
+                continue;
+              }
+              const baseChance = spec.isArid
+                ? k === 0
+                  ? 0.14
+                  : 0.04
+                : biomeId === 'alpine' || biomeId === 'nordic' || isWesternMontane
+                  ? 0.68
+                  : k === 0
+                    ? 0.42
+                    : 0.24;
+              const satForestBoost =
+                hasSat && satCover === 'forest' ? 1.35 : 1.0;
+              const naturalChance = baseChance * aridityTreeScale * satForestBoost;
+              if (seededRand(seed, salt * 7 + 4) < naturalChance) {
+                tryPlaceTree(wx, wz, salt);
+              }
             }
           }
         }
@@ -2699,6 +3321,7 @@ export class SceneryInstancer3D {
         );
         localAridityI = this.tmpClimate.aridityIndex;
       }
+      const isAridSlice = isAridOrSemiAridClimate(localAridityI);
       const aridityTreeScale = clamp((localAridityI - 6) / 22, 0.03, 1.0);
       const stepIdx = Math.round(d / deepForestStepM) + 50000;
       for (let sIdx = 0; sIdx < 2; sIdx++) {
@@ -2711,34 +3334,76 @@ export class SceneryInstancer3D {
           spline.sampleRoadFrame(jitterD, latM, frame);
           const wx = frame.position.x;
           const wz = frame.position.z;
+          if (this.isWaterAtXZ(wx, wz)) continue;
+
           const inForest = osmData.isForestAt(wx, wz);
           const inPark = osmData.isParkAt(wx, wz);
           const inTown = osmData.isTownAt(wx, wz);
           const inFarmland = !inForest && !inPark && !inTown && osmData.isFarmlandAt(wx, wz);
-          const hasSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
-          const isBareDry = hasSat && this.tmpSatSample.cover === 'bare' && localAridityI < 20;
-          const deepNaturalProb =
-            (biomeId === 'alpine' || biomeId === 'nordic' || isWesternMontane ? 0.58 : 0.28) *
-            aridityTreeScale *
-            (hasSat && this.tmpSatSample.cover === 'forest' ? 1.3 : 1.0);
           if (inPark) {
             if (seededRand(seed, salt * 11 + 5) < 0.72) {
-              tryPlaceTree(wx, wz, salt, biomeId === 'city' ? 'deciduous' : null);
+              const aridPark = isAridSlice || spec.isArid;
+              const parkVariant: TreeVariantId | null = aridPark
+                ? seededRand(seed, salt * 11 + 6) < 0.78
+                  ? 'deciduous'
+                  : 'pine'
+                : biomeId === 'city'
+                  ? 'deciduous'
+                  : null;
+              tryPlaceTree(wx, wz, salt, parkVariant, aridPark);
             }
           } else if (inFarmland) {
-            // Wide open agricultural fields: only rare solitary distant windbreak trees (~3%)
-            if (seededRand(seed, salt * 11 + 5) < 0.03) {
+            // Wide open agricultural fields: zero interior trees; rare boundary trees only
+            if (osmData.isFarmlandBoundaryAt(wx, wz) && seededRand(seed, salt * 11 + 5) < 0.03) {
               placeSingleTree(wx, wz, salt, 'deciduous', 0.95, 22);
             }
-          } else if (
-            inForest ||
-            (!inTown &&
+          } else {
+            const hasSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
+            const satCover = hasSat ? this.tmpSatSample.cover : 'unknown';
+            const isBareDry = hasSat && satCover === 'bare' && localAridityI < 20;
+            const deepNaturalProb =
+              (biomeId === 'alpine' || biomeId === 'nordic' || isWesternMontane ? 0.58 : 0.28) *
+              aridityTreeScale *
+              (hasSat && satCover === 'forest' ? 1.3 : 1.0);
+            if (inForest) {
+              if (isAridSlice) {
+                const dryAllow = computeWildAridTreeAllowance(localAridityI, satCover, true);
+                if (seededRand(seed, salt * 11 + 5) < dryAllow * 0.28) {
+                  placeSingleTree(
+                    wx,
+                    wz,
+                    salt,
+                    'aridTree',
+                    0.65 + seededRand(seed, salt * 11 + 6) * 0.25,
+                    18
+                  );
+                }
+              } else {
+                tryPlaceTree(wx, wz, salt);
+              }
+            } else if (isAridSlice) {
+              if (!inTown && satCover === 'forest') {
+                const wildAllow = computeWildAridTreeAllowance(localAridityI, satCover, false);
+                if (wildAllow > 0 && seededRand(seed, salt * 11 + 5) < wildAllow * 0.25) {
+                  placeSingleTree(
+                    wx,
+                    wz,
+                    salt,
+                    'aridTree',
+                    0.62 + seededRand(seed, salt * 11 + 6) * 0.24,
+                    22
+                  );
+                }
+              }
+            } else if (
+              !inTown &&
               !spec.isArid &&
               !isBareDry &&
               localAridityI >= 10 &&
-              seededRand(seed, salt * 11 + 5) < deepNaturalProb)
-          ) {
-            tryPlaceTree(wx, wz, salt);
+              seededRand(seed, salt * 11 + 5) < deepNaturalProb
+            ) {
+              tryPlaceTree(wx, wz, salt);
+            }
           }
         }
       }
@@ -2761,6 +3426,13 @@ export class SceneryInstancer3D {
     forestGroup.updateMatrix();
     group.add(forestGroup);
 
+    const farmHeroGroup = new THREE.Group();
+    farmHeroGroup.name = `scenery-seg-${segIdx}-farmHero`;
+    farmHeroGroup.visible = this.graphicsQualityTier !== 'low';
+    farmHeroGroup.matrixAutoUpdate = false;
+    farmHeroGroup.updateMatrix();
+    group.add(farmHeroGroup);
+
     const materialForSlot = (slotKey: string): THREE.Material => {
       if (slotKey.endsWith(':trunk')) return this.sharedMats.get('treeTrunk')!;
       if (slotKey.endsWith(':foliage')) return this.sharedMats.get('treeFoliage')!;
@@ -2773,26 +3445,31 @@ export class SceneryInstancer3D {
       if (slotKey.endsWith(':roof')) return this.sharedMats.get('buildingRoof')!;
       if (slotKey === 'prop:barrier') return this.sharedMats.get('barrier')!;
       if (slotKey === 'prop:spectator') return this.sharedMats.get('spectator')!;
+      if (slotKey === 'prop:tractor') return this.sharedMats.get('tractor')!;
       return this.sharedMats.get('prop')!;
     };
 
     buckets.forEach((bucket, slotKey) => {
       const count = bucket.matrices.length / 16;
       if (count === 0) return;
-      const geom = this.sharedGeoms.get(slotKey);
+      const baseSlotKey = slotKey.startsWith('farmHero:')
+        ? slotKey.slice('farmHero:'.length)
+        : slotKey;
+      const geom = this.sharedGeoms.get(baseSlotKey);
       if (!geom) return;
-      const mat = materialForSlot(slotKey);
+      const mat = materialForSlot(baseSlotKey);
       const mesh = new THREE.InstancedMesh(geom, mat, count);
       mesh.name = `scenery-${segIdx}-${slotKey}`;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
 
       const usesInstanceColor =
-        slotKey.endsWith(':foliage') ||
-        slotKey.endsWith(':wall') ||
-        slotKey.endsWith(':roof') ||
-        slotKey === 'prop:barrier' ||
-        slotKey === 'prop:spectator';
+        baseSlotKey.endsWith(':foliage') ||
+        baseSlotKey.endsWith(':wall') ||
+        baseSlotKey.endsWith(':roof') ||
+        baseSlotKey === 'prop:barrier' ||
+        baseSlotKey === 'prop:spectator' ||
+        baseSlotKey === 'prop:tractor';
 
       for (let i = 0; i < count; i++) {
         this.buildMat.fromArray(bucket.matrices, i * 16);
@@ -2812,6 +3489,8 @@ export class SceneryInstancer3D {
       mesh.computeBoundingSphere();
       if (slotKey.startsWith('tree:')) {
         forestGroup.add(mesh);
+      } else if (slotKey.startsWith('farmHero:')) {
+        farmHeroGroup.add(mesh);
       } else {
         townGroup.add(mesh);
       }
@@ -2819,6 +3498,7 @@ export class SceneryInstancer3D {
 
     const hasTown = Number.isFinite(townMinX);
     const hasForest = Number.isFinite(forestMinX);
+    const hasFarmHero = Number.isFinite(farmHeroMinX);
     const townCenterX = hasTown ? (townMinX + townMaxX) * 0.5 : 0;
     const townCenterZ = hasTown ? (townMinZ + townMaxZ) * 0.5 : 0;
     const townRadius = hasTown
@@ -2829,12 +3509,18 @@ export class SceneryInstancer3D {
     const forestRadius = hasForest
       ? Math.hypot((forestMaxX - forestMinX) * 0.5, (forestMaxZ - forestMinZ) * 0.5)
       : 0;
+    const farmHeroCenterX = hasFarmHero ? (farmHeroMinX + farmHeroMaxX) * 0.5 : 0;
+    const farmHeroCenterZ = hasFarmHero ? (farmHeroMinZ + farmHeroMaxZ) * 0.5 : 0;
+    const farmHeroRadius = hasFarmHero
+      ? Math.hypot((farmHeroMaxX - farmHeroMinX) * 0.5, (farmHeroMaxZ - farmHeroMinZ) * 0.5)
+      : 0;
 
     const runtime: SegmentRuntime = {
       segIdx,
       group,
       townGroup,
       forestGroup,
+      farmHeroGroup,
       townCenterX,
       townCenterZ,
       townRadius,
@@ -2843,6 +3529,10 @@ export class SceneryInstancer3D {
       forestCenterZ,
       forestRadius,
       hasForest,
+      farmHeroCenterX,
+      farmHeroCenterZ,
+      farmHeroRadius,
+      hasFarmHero,
       trees: treeCount,
       buildings: buildingCount,
       props: propCount,

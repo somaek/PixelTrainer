@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import type { SceneryBiomeId } from '../types.ts';
 
-export type TreeArchetypeId = 'broadleaf' | 'cypress' | 'umbrellaPine' | 'conifer' | 'aspen';
+export type TreeArchetypeId = 'broadleaf' | 'cypress' | 'umbrellaPine' | 'conifer' | 'aspen' | 'juniper';
 
 export type LegacyTreeVariantId =
   | 'pine'
@@ -50,8 +50,8 @@ export const BIOME_SATELLITE_TREE_PALETTES: Record<SceneryBiomeId, readonly numb
   'northern-classics': [0x4d683b, 0x667d44, 0x3a5235, 0x7a8245],
   city: [0x4d683b, 0x667d44, 0x3a5235, 0x7a8245],
   'east-asia': [0x3a5640, 0x4b6446, 0x6d804c],
-  arid: [0x6e7754, 0x7c7c52, 0x888c6b],
-  desert: [0x6e7754, 0x7c7c52, 0x888c6b],
+  arid: [0x66724c, 0x767a50, 0x5b6745, 0x808560],
+  desert: [0x66724c, 0x767a50, 0x5b6745, 0x808560],
 };
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -108,6 +108,17 @@ export const WESTERN_NA_CONIFER_PALETTE: readonly number[] = [
   0x3d5942,
   0x486243,
   0x2c4437,
+];
+
+/**
+ * Richer watered green palette for irrigated yard, residential, and town-park shade trees
+ * inside arid and semi-arid climates.
+ */
+export const IRRIGATED_YARD_TREE_PALETTE: readonly number[] = [
+  0x4c703c,
+  0x5c8044,
+  0x3e6134,
+  0x67884a,
 ];
 
 /**
@@ -196,8 +207,10 @@ export function mapVariantToArchetype(
       return 'cypress';
     case 'umbrellaPine':
     case 'umbrella':
-    case 'aridTree':
       return 'umbrellaPine';
+    case 'juniper':
+    case 'aridTree':
+      return 'juniper';
     case 'conifer':
     case 'pine':
     case 'snowPine':
@@ -1169,6 +1182,89 @@ export function buildAspenTreeGeometry(seed = 505): PairedTreeGeometry {
 }
 
 /**
+ * 5b. Compact Arid Juniper / Scrub Tree (`buildAridJuniperTreeGeometry()`):
+ * Low-stature (~3.0–3.4m), gnarled multi-stemmed juniper or pinyon scrub tree built for arid
+ * and semi-arid deserts (replaces tall savanna/Mediterranean umbrella canopies in open desert).
+ * Keeps the `-1.4m` flared root skirt so trees on red-rock cut-banks never float.
+ */
+export function buildAridJuniperTreeGeometry(seed = 606): PairedTreeGeometry {
+  const trunkGeo = buildOrganicTrunk(
+    1.65,
+    0.24,
+    0.11,
+    0.28,
+    -0.16,
+    [
+      {
+        startFrac: 0.28,
+        length: 1.25,
+        radiusBottom: 0.12,
+        radiusTop: 0.05,
+        yawRad: 0.35,
+        tiltRad: 0.92,
+      },
+      {
+        startFrac: 0.38,
+        length: 1.18,
+        radiusBottom: 0.11,
+        radiusTop: 0.05,
+        yawRad: 2.15,
+        tiltRad: 0.85,
+      },
+      {
+        startFrac: 0.50,
+        length: 1.12,
+        radiusBottom: 0.10,
+        radiusTop: 0.04,
+        yawRad: 3.95,
+        tiltRad: 0.78,
+      },
+      {
+        startFrac: 0.64,
+        length: 0.96,
+        radiusBottom: 0.09,
+        radiusTop: 0.04,
+        yawRad: 5.40,
+        tiltRad: 0.62,
+      },
+    ],
+    0x635549,
+    0x7d6e5f
+  );
+
+  // 7 compact, asymmetrical juniper foliage tufts clustered low between y = 1.2m and ~3.3m
+  const tuftSpecs: Array<{
+    rx: number;
+    ry: number;
+    rz: number;
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+  }> = [
+    { rx: 1.02, ry: 0.58, rz: 0.94, x: 0.78, y: 1.48, z: 0.28, rotY: 0.3 },
+    { rx: 0.96, ry: 0.54, rz: 0.88, x: -0.58, y: 1.38, z: 0.64, rotY: 1.6 },
+    { rx: 0.92, ry: 0.52, rz: 0.86, x: -0.62, y: 1.62, z: -0.52, rotY: 2.8 },
+    { rx: 0.84, ry: 0.48, rz: 0.80, x: 0.46, y: 1.85, z: -0.66, rotY: 4.1 },
+    { rx: 0.98, ry: 0.64, rz: 0.92, x: 0.08, y: 2.18, z: 0.06, rotY: 0.9 },
+    { rx: 0.72, ry: 0.46, rz: 0.68, x: -0.34, y: 2.48, z: 0.22, rotY: 3.4 },
+    { rx: 0.66, ry: 0.52, rz: 0.62, x: 0.22, y: 2.68, z: -0.14, rotY: 5.0 },
+  ];
+
+  const tufts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < tuftSpecs.length; i++) {
+    const s = tuftSpecs[i];
+    const tuft = buildPerturbedLobe(s.rx, s.ry, s.rz, seed + i * 37, 0.24);
+    tuft.rotateY(s.rotY);
+    tuft.translate(s.x, s.y, s.z);
+    tufts.push(tuft);
+  }
+
+  const foliageGeo = applyVolumetricCanopyAO(mergeNonIndexedGeometries(tufts), seed);
+  return { trunkGeo, foliageGeo };
+}
+
+/**
  * Ultra-lightweight single-draw-call Midground Forest Silhouette geometry (`<= 20` triangles total):
  * - 6 triangles: 3-sided tapered dark trunk stump anchored down to `y = -1.2m` so steep slopes never float
  * - 6 triangles: 6-sided lower conifer/montane bough skirt (`y = 1.45m..4.65m`) with baked underside AO
@@ -1715,6 +1811,8 @@ export function buildPairedTreeGeometry(
       return buildCypressTreeGeometry(202);
     case 'umbrellaPine':
       return buildUmbrellaPineTreeGeometry(303);
+    case 'juniper':
+      return buildAridJuniperTreeGeometry(606);
     case 'conifer':
     default:
       return buildConiferTreeGeometry(404, false);
@@ -1727,8 +1825,8 @@ export function buildPairedTreeGeometry(
 
 /**
  * Selects a base color from the biome's satellite-harmonized palette (or Western North
- * American conifer/aspen palettes) and applies deterministic per-instance hue/luminance jitter
- * into `outColor` with zero heap allocations.
+ * American conifer/aspen or irrigated yard palettes) and applies deterministic per-instance
+ * hue/luminance jitter into `outColor` with zero heap allocations.
  */
 export function sampleTreeFoliageColor(
   biomeId: SceneryBiomeId,
@@ -1736,14 +1834,17 @@ export function sampleTreeFoliageColor(
   salt: number,
   outColor: THREE.Color,
   isAspen = false,
-  isWesternMontane = false
+  isWesternMontane = false,
+  isIrrigatedYard = false
 ): THREE.Color {
   const palette = isAspen
     ? WESTERN_NA_ASPEN_PALETTE
-    : isWesternMontane
-      ? WESTERN_NA_CONIFER_PALETTE
-      : (BIOME_SATELLITE_TREE_PALETTES[biomeId] ??
-        BIOME_SATELLITE_TREE_PALETTES['french-countryside']);
+    : isIrrigatedYard
+      ? IRRIGATED_YARD_TREE_PALETTE
+      : isWesternMontane
+        ? WESTERN_NA_CONIFER_PALETTE
+        : (BIOME_SATELLITE_TREE_PALETTES[biomeId] ??
+          BIOME_SATELLITE_TREE_PALETTES['french-countryside']);
   const idx = Math.floor(seededRand(seed, salt * 13 + 1) * palette.length) % palette.length;
   outColor.setHex(palette[idx]);
 

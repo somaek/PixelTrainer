@@ -23,13 +23,15 @@ import {
 import { latLonToTilePixel } from './demGridSampler3d.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
 
-export const OSM_SCENERY_CACHE_VERSION = 5;
-const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v5:';
+export const OSM_SCENERY_CACHE_VERSION = 6;
+const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v6:';
 
 const OSM_CORRIDOR_TILE_PAD_M = 350;
 export const OSM_MASK_CELL_M = 20;
 const OSM_MASK_CORRIDOR_M = 400;
 export const URBAN_PROFILE_SLICE_STEP_M = 20;
+export const FARMLAND_ROADSIDE_CORRIDOR_MAX_M = 16.5;
+export const WATER_SHORELINE_BUFFER_M = 4.5;
 
 const MAX_Z14_TILES_BEFORE_Z13 = OPENFREEMAP_MAX_Z14_TILES;
 const MAX_TOTAL_OSM_TILES = OPENFREEMAP_MAX_TOTAL_TILES;
@@ -67,6 +69,7 @@ export interface OsmSceneryDataset3D {
   cellSizeM: number;
   cellMasks: Map<number, number>;
   buildings: OsmBuildingFootprint3D[];
+  hasCoastalWater: boolean;
   urbanSliceStepM: number;
   urbanIntensity: Float32Array;
   /** 0.0..1.0 major-metropolis signal (city-themed stage OR real OSM tall-building clusters >= 18m). */
@@ -78,7 +81,9 @@ export interface OsmSceneryDataset3D {
   isTownAt(x: number, z: number): boolean;
   isParkAt(x: number, z: number): boolean;
   isWaterAt(x: number, z: number): boolean;
+  isWaterNear(x: number, z: number, bufferM?: number): boolean;
   isFarmlandAt(x: number, z: number): boolean;
+  isFarmlandBoundaryAt(x: number, z: number): boolean;
   sampleUrbanIntensityAtDistance(distM: number): number;
   sampleMetroIntensityAtDistance(distM: number): number;
   sampleUrbanMaxHeightAtDistance(distM: number): number;
@@ -93,6 +98,7 @@ interface SerializedOsmSceneryDataset {
   tilesLoaded: number;
   zoom: number;
   cellSizeM: number;
+  coastal?: boolean;
   /** Packed triplets [gx, gz, mask, ...] */
   cells: number[];
   /** Packed tuples [x, z, widthM, depthM, heightM, yawRad, distToRoadM, ...] */
@@ -171,8 +177,10 @@ const AGRICULTURAL_FALLBACK_PRESETS = new Set([
 const LANDCOVER_FARM_SUBCLASSES = new Set([
   'farmland',
   'farm',
+  'farmyard',
   'meadow',
   'pasture',
+  'grass',
   'orchard',
   'vineyard',
   'allotments',
@@ -185,42 +193,86 @@ const LANDUSE_FARM_CLASSES = new Set([
   'farmyard',
   'meadow',
   'pasture',
+  'grass',
   'orchard',
   'vineyard',
   'allotments',
   'agriculture',
 ]);
 
+const LANDUSE_WATER_CLASSES = new Set([
+  'reservoir',
+  'basin',
+  'salt_pond',
+  'water',
+]);
+
+const WATERWAY_WATER_CLASSES = new Set([
+  'river',
+  'canal',
+  'riverbank',
+  'stream',
+]);
+
+const LANDCOVER_WATER_SUBCLASSES = new Set([
+  'water',
+  'reservoir',
+  'basin',
+  'riverbank',
+  'pond',
+  'lake',
+  'canal',
+  'river',
+]);
+
 /**
- * Classifies an OpenMapTiles `landcover` or `landuse` polygon feature into a corridor bitmask flag.
+ * Classifies an OpenMapTiles `landcover`, `landuse`, `water`, `waterway`, or `natural` feature into a corridor bitmask flag.
  */
 export function classifyOpenMapTilesLandcoverFlag(
-  layer: 'landcover' | 'landuse',
+  layer: 'landcover' | 'landuse' | 'water' | 'waterway' | 'natural',
   cls: unknown,
   sub?: unknown
 ): number {
+  if (layer === 'water') {
+    return cls === undefined || typeof cls === 'string' ? MASK_WATER : 0;
+  }
   if (typeof cls !== 'string') return 0;
+
+  if (layer === 'waterway') {
+    return WATERWAY_WATER_CLASSES.has(cls) ? MASK_WATER : 0;
+  }
+  if (layer === 'natural') {
+    return cls === 'water' || cls === 'coastline' || cls === 'bay' || cls === 'strait'
+      ? MASK_WATER
+      : 0;
+  }
+
   if (layer === 'landcover') {
+    if (cls === 'water' || (typeof sub === 'string' && LANDCOVER_WATER_SUBCLASSES.has(sub))) {
+      return MASK_WATER;
+    }
     if (cls === 'wood') return MASK_FOREST;
     if (cls === 'farmland' || cls === 'crop') return MASK_FARMLAND;
     if (cls === 'grass') {
-      if (typeof sub === 'string' && LANDCOVER_FARM_SUBCLASSES.has(sub)) {
-        return MASK_FARMLAND;
-      }
       if (
         sub === 'park' ||
         sub === 'garden' ||
-        sub === 'grass' ||
         sub === 'recreation_ground' ||
         sub === 'village_green'
       ) {
         return MASK_PARK;
+      }
+      if (sub === undefined || (typeof sub === 'string' && LANDCOVER_FARM_SUBCLASSES.has(sub))) {
+        return MASK_FARMLAND;
       }
     }
     return 0;
   }
 
   // layer === 'landuse'
+  if (LANDUSE_WATER_CLASSES.has(cls)) {
+    return MASK_WATER;
+  }
   if (cls === 'forest') return MASK_FOREST;
   if (
     cls === 'residential' ||
@@ -597,7 +649,8 @@ export function createMaskBackedDataset(
   buildings: OsmBuildingFootprint3D[],
   course?: CourseRoute,
   spline?: CourseSpline3D | null,
-  terrain?: Terrain3D | null
+  terrain?: Terrain3D | null,
+  hasCoastalWater = false
 ): OsmSceneryDataset3D {
   const invCell = 1 / cellSizeM;
   const { urbanIntensity, metroIntensity, urbanMaxHeightM } = course
@@ -624,6 +677,34 @@ export function createMaskBackedDataset(
     distAlongCourseM: 0,
     distToCenterM: 0,
     roadY: 0,
+  };
+
+  const isWaterNear = (x: number, z: number, bufferM = WATER_SHORELINE_BUFFER_M): boolean => {
+    const b = bufferM > 0 ? bufferM : 0;
+    const gxMin = Math.floor((x - b) * invCell);
+    const gxMax = Math.floor((x + b) * invCell);
+    const gzMin = Math.floor((z - b) * invCell);
+    const gzMax = Math.floor((z + b) * invCell);
+    for (let gx = gxMin; gx <= gxMax; gx++) {
+      for (let gz = gzMin; gz <= gzMax; gz++) {
+        if (((cellMasks.get(packMaskCell(gx, gz)) ?? 0) & MASK_WATER) !== 0) {
+          return true;
+        }
+      }
+    }
+    if (terrain) {
+      if (terrain.sampleTerrainCover(x, z) === 'water') return true;
+      if (
+        b > 0 &&
+        (terrain.sampleTerrainCover(x - b, z) === 'water' ||
+          terrain.sampleTerrainCover(x + b, z) === 'water' ||
+          terrain.sampleTerrainCover(x, z - b) === 'water' ||
+          terrain.sampleTerrainCover(x, z + b) === 'water')
+      ) {
+        return true;
+      }
+    }
+    return false;
   };
 
   const isFarmlandAt = (x: number, z: number): boolean => {
@@ -655,7 +736,36 @@ export function createMaskBackedDataset(
     return false;
   };
 
+  const isFarmlandBoundaryAt = (x: number, z: number): boolean => {
+    if (!isFarmlandAt(x, z)) return false;
+    const gx = Math.floor(x * invCell);
+    const gz = Math.floor(z * invCell);
+    const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
+    if ((mask & MASK_FARMLAND) !== 0) {
+      const mL = cellMasks.get(packMaskCell(gx - 1, gz)) ?? 0;
+      const mR = cellMasks.get(packMaskCell(gx + 1, gz)) ?? 0;
+      const mD = cellMasks.get(packMaskCell(gx, gz - 1)) ?? 0;
+      const mU = cellMasks.get(packMaskCell(gx, gz + 1)) ?? 0;
+      return (
+        (mL & (MASK_FARMLAND | MASK_WATER)) === 0 ||
+        (mR & (MASK_FARMLAND | MASK_WATER)) === 0 ||
+        (mD & (MASK_FARMLAND | MASK_WATER)) === 0 ||
+        (mU & (MASK_FARMLAND | MASK_WATER)) === 0
+      );
+    }
+    if (enableLowlandFallback) {
+      return (
+        (!isWaterNear(x - cellSizeM, z, 1.0) && !isFarmlandAt(x - cellSizeM, z)) ||
+        (!isWaterNear(x + cellSizeM, z, 1.0) && !isFarmlandAt(x + cellSizeM, z)) ||
+        (!isWaterNear(x, z - cellSizeM, 1.0) && !isFarmlandAt(x, z - cellSizeM)) ||
+        (!isWaterNear(x, z + cellSizeM, 1.0) && !isFarmlandAt(x, z + cellSizeM))
+      );
+    }
+    return false;
+  };
+
   const farmlandIntensity = buildFarmlandProfileArray(course, spline, isFarmlandAt);
+  const resolvedCoastal = Boolean(hasCoastalWater || terrain?.hasCoastalWater());
 
   return {
     source,
@@ -664,6 +774,7 @@ export function createMaskBackedDataset(
     cellSizeM,
     cellMasks,
     buildings,
+    hasCoastalWater: resolvedCoastal,
     urbanSliceStepM: URBAN_PROFILE_SLICE_STEP_M,
     urbanIntensity,
     metroIntensity,
@@ -706,7 +817,9 @@ export function createMaskBackedDataset(
       const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
       return (mask & MASK_WATER) !== 0;
     },
+    isWaterNear,
     isFarmlandAt,
+    isFarmlandBoundaryAt,
     sampleUrbanIntensityAtDistance(distM: number): number {
       return sampleFloatArrayLinear(urbanIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
     },
@@ -798,6 +911,21 @@ export function createFallbackOsmSceneryDataset(
     return false;
   };
 
+  const isFallbackWaterNear = (
+    x: number,
+    z: number,
+    bufferM = WATER_SHORELINE_BUFFER_M
+  ): boolean => {
+    if (terrain.sampleTerrainCover(x, z) === 'water') return true;
+    if (bufferM <= 0) return false;
+    return (
+      terrain.sampleTerrainCover(x - bufferM, z) === 'water' ||
+      terrain.sampleTerrainCover(x + bufferM, z) === 'water' ||
+      terrain.sampleTerrainCover(x, z - bufferM) === 'water' ||
+      terrain.sampleTerrainCover(x, z + bufferM) === 'water'
+    );
+  };
+
   const isFallbackFarmlandAt = (x: number, z: number): boolean => {
     if (!agriFallbackEligible) return false;
     if (isFallbackParkAt(x, z) || isFallbackTownAt(x, z)) return false;
@@ -813,6 +941,20 @@ export function createFallbackOsmSceneryDataset(
     return isGentleLowlandForFallbackFarm(x, z, terrain, spline, maxFarmElevM, courseSeed);
   };
 
+  const isFallbackFarmlandBoundaryAt = (x: number, z: number): boolean => {
+    if (!isFallbackFarmlandAt(x, z)) return false;
+    return (
+      (!isFallbackWaterNear(x - OSM_MASK_CELL_M, z, 1.0) &&
+        !isFallbackFarmlandAt(x - OSM_MASK_CELL_M, z)) ||
+      (!isFallbackWaterNear(x + OSM_MASK_CELL_M, z, 1.0) &&
+        !isFallbackFarmlandAt(x + OSM_MASK_CELL_M, z)) ||
+      (!isFallbackWaterNear(x, z - OSM_MASK_CELL_M, 1.0) &&
+        !isFallbackFarmlandAt(x, z - OSM_MASK_CELL_M)) ||
+      (!isFallbackWaterNear(x, z + OSM_MASK_CELL_M, 1.0) &&
+        !isFallbackFarmlandAt(x, z + OSM_MASK_CELL_M))
+    );
+  };
+
   const farmlandIntensity = buildFarmlandProfileArray(course, spline, isFallbackFarmlandAt);
 
   return {
@@ -822,6 +964,7 @@ export function createFallbackOsmSceneryDataset(
     cellSizeM: OSM_MASK_CELL_M,
     cellMasks: new Map(),
     buildings: [],
+    hasCoastalWater: terrain.hasCoastalWater(),
     urbanSliceStepM: URBAN_PROFILE_SLICE_STEP_M,
     urbanIntensity,
     metroIntensity,
@@ -838,7 +981,9 @@ export function createFallbackOsmSceneryDataset(
     isWaterAt(x: number, z: number): boolean {
       return terrain.sampleTerrainCover(x, z) === 'water';
     },
+    isWaterNear: isFallbackWaterNear,
     isFarmlandAt: isFallbackFarmlandAt,
+    isFarmlandBoundaryAt: isFallbackFarmlandBoundaryAt,
     sampleUrbanIntensityAtDistance(distM: number): number {
       return sampleFloatArrayLinear(urbanIntensity, URBAN_PROFILE_SLICE_STEP_M, distM);
     },
@@ -924,7 +1069,8 @@ export function loadCachedOsmSceneryDataset(
       buildings,
       course,
       spline,
-      terrain
+      terrain,
+      Boolean(parsed.coastal)
     );
   } catch {
     return null;
@@ -963,6 +1109,7 @@ function saveCachedOsmSceneryDataset(course: CourseRoute, dataset: OsmSceneryDat
       tilesLoaded: dataset.tilesLoaded,
       zoom: dataset.zoom,
       cellSizeM: dataset.cellSizeM,
+      coastal: dataset.hasCoastalWater,
       cells,
       buildings,
     };
@@ -1098,6 +1245,182 @@ function rasterizePolygonRingsToMask(
   }
 }
 
+function stampCorridorWaterDisk(
+  cx: number,
+  cz: number,
+  radiusM: number,
+  maskFlag: number,
+  cellSizeM: number,
+  spline: CourseSpline3D,
+  cellMasks: Map<number, number>
+): void {
+  const corr = spline.queryCorridorDistance(cx, cz, 2);
+  if (!corr || corr.distToRoadM > OSM_MASK_CORRIDOR_M + cellSizeM) return;
+  const invCell = 1 / cellSizeM;
+  const gxMin = Math.floor((cx - radiusM) * invCell);
+  const gxMax = Math.floor((cx + radiusM) * invCell);
+  const gzMin = Math.floor((cz - radiusM) * invCell);
+  const gzMax = Math.floor((cz + radiusM) * invCell);
+  for (let gx = gxMin; gx <= gxMax; gx++) {
+    for (let gz = gzMin; gz <= gzMax; gz++) {
+      const key = packMaskCell(gx, gz);
+      const existing = cellMasks.get(key) ?? 0;
+      if ((existing & maskFlag) === 0) {
+        cellMasks.set(key, existing | maskFlag);
+      }
+    }
+  }
+}
+
+function rasterizePolylineToMask(
+  points: Array<{ x: number; z: number }>,
+  halfWidthM: number,
+  maskFlag: number,
+  cellSizeM: number,
+  spline: CourseSpline3D,
+  cellMasks: Map<number, number>
+): void {
+  if (points.length < 2) return;
+  const stepMaxM = Math.max(2.0, cellSizeM * 0.4);
+  for (let i = 0; i + 1 < points.length; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const dx = p1.x - p0.x;
+    const dz = p1.z - p0.z;
+    const segLen = Math.hypot(dx, dz);
+    if (segLen < 0.1) continue;
+    const steps = Math.max(1, Math.ceil(segLen / stepMaxM));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const sx = p0.x + dx * t;
+      const sz = p0.z + dz * t;
+      stampCorridorWaterDisk(sx, sz, halfWidthM, maskFlag, cellSizeM, spline, cellMasks);
+    }
+  }
+}
+
+function rasterizeCoastlineToMask(
+  points: Array<{ x: number; z: number }>,
+  cellSizeM: number,
+  spline: CourseSpline3D,
+  cellMasks: Map<number, number>
+): void {
+  if (points.length < 2) return;
+  rasterizePolylineToMask(points, 6.0, MASK_WATER, cellSizeM, spline, cellMasks);
+  const stepMaxM = Math.max(4.0, cellSizeM * 0.6);
+  const oceanDepthOffsets = [15, 35, 60, 95, 130];
+  for (let i = 0; i + 1 < points.length; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const dx = p1.x - p0.x;
+    const dz = p1.z - p0.z;
+    const segLen = Math.hypot(dx, dz);
+    if (segLen < 0.5) continue;
+    // OSM natural=coastline keeps land on left and ocean on right: with +X East, +Z South, right normal is (-dz, dx)
+    const nx = -dz / segLen;
+    const nz = dx / segLen;
+    const steps = Math.max(1, Math.ceil(segLen / stepMaxM));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const sx = p0.x + dx * t;
+      const sz = p0.z + dz * t;
+      const shoreCorr = spline.queryCorridorDistance(sx, sz, 2);
+      if (!shoreCorr || shoreCorr.distToRoadM > OSM_MASK_CORRIDOR_M + 140) continue;
+      for (let dIdx = 0; dIdx < oceanDepthOffsets.length; dIdx++) {
+        const off = oceanDepthOffsets[dIdx];
+        stampCorridorWaterDisk(
+          sx + nx * off,
+          sz + nz * off,
+          cellSizeM * 0.85,
+          MASK_WATER,
+          cellSizeM,
+          spline,
+          cellMasks
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Collects merged bridge and water-crossing causeway distance intervals `[startM, endM]` along the route
+ * so roadside vegetation and utility poles are disabled on bridges while road-attached guardrails stay intact.
+ */
+export function collectBridgeAndWaterCausewaySpans(
+  spline: CourseSpline3D,
+  osmData: OsmSceneryDataset3D | null,
+  terrain: Terrain3D | null,
+  course: CourseRoute
+): Array<{ startM: number; endM: number }> {
+  const rawSpans: Array<{ startM: number; endM: number }> = [];
+  if (Array.isArray(course.structureSpans)) {
+    for (let i = 0; i < course.structureSpans.length; i++) {
+      const s = course.structureSpans[i];
+      if (s.type === 'bridge' && s.endM > s.startM) {
+        rawSpans.push({ startM: s.startM, endM: s.endM });
+      }
+    }
+  }
+
+  if (spline && (osmData || terrain)) {
+    const isCircuit = spline.hasWrappedLeadOut && spline.circuitLoopLengthM > 0;
+    const maxDistM = isCircuit
+      ? Math.min(spline.totalDistanceM, spline.circuitRejoinDistM + spline.circuitLoopLengthM)
+      : spline.totalDistanceM;
+    const frame = createRoadFrame3D();
+    const stepM = 10;
+    let activeStart = -1;
+
+    for (let d = 0; d <= maxDistM + 0.5; d += stepM) {
+      spline.sampleRoadFrame(d, 0, frame);
+      const cx = frame.position.x;
+      const cz = frame.position.z;
+      const lx = cx - frame.right.x * 4.5;
+      const lz = cz - frame.right.z * 4.5;
+      const rx = cx + frame.right.x * 4.5;
+      const rz = cz + frame.right.z * 4.5;
+
+      const hitsWater =
+        Boolean(
+          osmData &&
+            (osmData.isWaterNear(cx, cz, 2.5) ||
+              osmData.isWaterNear(lx, lz, 2.5) ||
+              osmData.isWaterNear(rx, rz, 2.5))
+        ) ||
+        Boolean(
+          terrain &&
+            (terrain.sampleTerrainCover(cx, cz) === 'water' ||
+              terrain.sampleTerrainCover(lx, lz) === 'water' ||
+              terrain.sampleTerrainCover(rx, rz) === 'water')
+        );
+
+      if (hitsWater) {
+        if (activeStart < 0) activeStart = Math.max(0, d - 6);
+      } else if (activeStart >= 0) {
+        rawSpans.push({ startM: activeStart, endM: Math.min(maxDistM, d - stepM + 6) });
+        activeStart = -1;
+      }
+    }
+    if (activeStart >= 0) {
+      rawSpans.push({ startM: activeStart, endM: maxDistM });
+    }
+  }
+
+  if (rawSpans.length <= 1) return rawSpans;
+  rawSpans.sort((a, b) => a.startM - b.startM);
+  const merged: Array<{ startM: number; endM: number }> = [rawSpans[0]];
+  for (let i = 1; i < rawSpans.length; i++) {
+    const cur = rawSpans[i];
+    const prev = merged[merged.length - 1];
+    if (cur.startM <= prev.endM + 4.0) {
+      if (cur.endM > prev.endM) prev.endM = cur.endM;
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
 /**
  * Fetches OpenFreeMap OpenMapTiles vector tiles along the course corridor with concurrency cap (4),
  * 5000ms timeouts, and IndexedDB caching, falling back seamlessly offline or on non-GPX stages.
@@ -1153,6 +1476,7 @@ export async function fetchOsmSceneryForCourse(
   const intersectionsScratch: number[] = [];
 
   let tilesLoaded = 0;
+  let hasCoastalWater = false;
 
   for (let tIdx = 0; tIdx < tilesToFetch.length; tIdx++) {
     if (isCancelled?.()) {
@@ -1246,7 +1570,7 @@ export async function fetchOsmSceneryForCourse(
               }
             }
 
-            // 2B. Park & water layers (preserve famous city gardens, Tuileries, rivers & basins)
+            // 2B. Park & water layers (preserve famous city gardens, Tuileries, rivers, basins & coastlines)
             const parkLayer = vt.layers.park;
             if (parkLayer) {
               const extent = parkLayer.extent || 4096;
@@ -1285,25 +1609,149 @@ export async function fetchOsmSceneryForCourse(
               const y0 = extent * tile.ty;
               for (let i = 0; i < waterLayer.length; i++) {
                 const feat = waterLayer.feature(i);
-                if (feat.type !== 3) continue;
-                const rawRings = feat.loadGeometry();
-                const localRings: Array<Array<{ x: number; z: number }>> = [];
-                for (let r = 0; r < rawRings.length; r++) {
-                  const rr = rawRings[r];
-                  const lr: Array<{ x: number; z: number }> = [];
-                  for (let p = 0; p < rr.length; p++) {
-                    lr.push(tileCoordToLocalXZ(rr[p].x, rr[p].y, x0, y0, size, xf));
-                  }
-                  localRings.push(lr);
+                if (feat.properties.class === 'ocean' || feat.properties.class === 'sea') {
+                  hasCoastalWater = true;
                 }
-                rasterizePolygonRingsToMask(
-                  localRings,
-                  MASK_WATER,
-                  OSM_MASK_CELL_M,
-                  spline,
-                  cellMasks,
-                  intersectionsScratch
+                if (feat.type === 3) {
+                  const rawRings = feat.loadGeometry();
+                  const localRings: Array<Array<{ x: number; z: number }>> = [];
+                  for (let r = 0; r < rawRings.length; r++) {
+                    const rr = rawRings[r];
+                    const lr: Array<{ x: number; z: number }> = [];
+                    for (let p = 0; p < rr.length; p++) {
+                      lr.push(tileCoordToLocalXZ(rr[p].x, rr[p].y, x0, y0, size, xf));
+                    }
+                    localRings.push(lr);
+                  }
+                  rasterizePolygonRingsToMask(
+                    localRings,
+                    MASK_WATER,
+                    OSM_MASK_CELL_M,
+                    spline,
+                    cellMasks,
+                    intersectionsScratch
+                  );
+                  for (let r = 0; r < localRings.length; r++) {
+                    rasterizePolylineToMask(
+                      localRings[r],
+                      WATER_SHORELINE_BUFFER_M,
+                      MASK_WATER,
+                      OSM_MASK_CELL_M,
+                      spline,
+                      cellMasks
+                    );
+                  }
+                } else if (
+                  feat.type === 2 &&
+                  (feat.properties.class === 'coastline' || feat.properties.natural === 'coastline')
+                ) {
+                  hasCoastalWater = true;
+                  const rawLines = feat.loadGeometry();
+                  for (let r = 0; r < rawLines.length; r++) {
+                    const rr = rawLines[r];
+                    const pts: Array<{ x: number; z: number }> = [];
+                    for (let p = 0; p < rr.length; p++) {
+                      pts.push(tileCoordToLocalXZ(rr[p].x, rr[p].y, x0, y0, size, xf));
+                    }
+                    rasterizeCoastlineToMask(pts, OSM_MASK_CELL_M, spline, cellMasks);
+                  }
+                }
+              }
+            }
+
+            // 2C. Linear & polygonal waterways (rivers, canals, riverbanks, streams)
+            const waterwayLayer = vt.layers.waterway;
+            if (waterwayLayer) {
+              const extent = waterwayLayer.extent || 4096;
+              const size = extent * powZ;
+              const x0 = extent * tile.tx;
+              const y0 = extent * tile.ty;
+              for (let i = 0; i < waterwayLayer.length; i++) {
+                const feat = waterwayLayer.feature(i);
+                if (
+                  feat.properties.brunnel === 'tunnel' ||
+                  Number(feat.properties.intermittent) === 1
+                ) {
+                  continue;
+                }
+                const wFlag = classifyOpenMapTilesLandcoverFlag(
+                  'waterway',
+                  feat.properties.class,
+                  feat.properties.subclass
                 );
+                if (wFlag === 0) continue;
+                const rawGeoms = feat.loadGeometry();
+                if (feat.type === 3) {
+                  const localRings: Array<Array<{ x: number; z: number }>> = [];
+                  for (let r = 0; r < rawGeoms.length; r++) {
+                    const rr = rawGeoms[r];
+                    const lr: Array<{ x: number; z: number }> = [];
+                    for (let p = 0; p < rr.length; p++) {
+                      lr.push(tileCoordToLocalXZ(rr[p].x, rr[p].y, x0, y0, size, xf));
+                    }
+                    localRings.push(lr);
+                  }
+                  rasterizePolygonRingsToMask(
+                    localRings,
+                    MASK_WATER,
+                    OSM_MASK_CELL_M,
+                    spline,
+                    cellMasks,
+                    intersectionsScratch
+                  );
+                  for (let r = 0; r < localRings.length; r++) {
+                    rasterizePolylineToMask(
+                      localRings[r],
+                      WATER_SHORELINE_BUFFER_M,
+                      MASK_WATER,
+                      OSM_MASK_CELL_M,
+                      spline,
+                      cellMasks
+                    );
+                  }
+                } else if (feat.type === 2) {
+                  const cls = feat.properties.class;
+                  const halfW =
+                    cls === 'river' ? 10.0 : cls === 'riverbank' ? 8.0 : cls === 'canal' ? 7.0 : 4.0;
+                  for (let r = 0; r < rawGeoms.length; r++) {
+                    const rr = rawGeoms[r];
+                    const pts: Array<{ x: number; z: number }> = [];
+                    for (let p = 0; p < rr.length; p++) {
+                      pts.push(tileCoordToLocalXZ(rr[p].x, rr[p].y, x0, y0, size, xf));
+                    }
+                    rasterizePolylineToMask(pts, halfW, MASK_WATER, OSM_MASK_CELL_M, spline, cellMasks);
+                  }
+                }
+              }
+            }
+
+            // 2D. Dedicated coastline / maritime boundary fallback polylines
+            for (const cLayer of [vt.layers.coastline, vt.layers.boundary]) {
+              if (!cLayer) continue;
+              const extent = cLayer.extent || 4096;
+              const size = extent * powZ;
+              const x0 = extent * tile.tx;
+              const y0 = extent * tile.ty;
+              for (let i = 0; i < cLayer.length; i++) {
+                const feat = cLayer.feature(i);
+                if (feat.type !== 2) continue;
+                const isCoast =
+                  feat.properties.class === 'coastline' ||
+                  feat.properties.natural === 'coastline' ||
+                  Boolean(feat.properties.maritime);
+                if (!isCoast) continue;
+                hasCoastalWater = true;
+                if (feat.properties.class === 'coastline' || feat.properties.natural === 'coastline') {
+                  const rawLines = feat.loadGeometry();
+                  for (let r = 0; r < rawLines.length; r++) {
+                    const rr = rawLines[r];
+                    const pts: Array<{ x: number; z: number }> = [];
+                    for (let p = 0; p < rr.length; p++) {
+                      pts.push(tileCoordToLocalXZ(rr[p].x, rr[p].y, x0, y0, size, xf));
+                    }
+                    rasterizeCoastlineToMask(pts, OSM_MASK_CELL_M, spline, cellMasks);
+                  }
+                }
               }
             }
 
@@ -1451,7 +1899,8 @@ export async function fetchOsmSceneryForCourse(
     buildings,
     course,
     spline,
-    terrain
+    terrain,
+    hasCoastalWater
   );
   saveCachedOsmSceneryDataset(course, dataset);
   return dataset;

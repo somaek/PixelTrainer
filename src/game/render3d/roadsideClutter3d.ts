@@ -14,14 +14,23 @@ import {
   type NearestRoadQueryResult,
 } from './courseSpline3d.ts';
 import {
+  computeBuildingYardTreeOffsets,
+  computeWildAridTreeAllowance,
   getImmediateRouteClimateProfile,
+  isAridOrSemiAridClimate,
   sampleRouteClimateAt,
   solveClimateClutterWeights,
   type ClimateClutterWeights,
   type RouteClimateInterpolated,
   type RouteClimateProfile,
 } from '../routeClimate.ts';
-import type { OsmSceneryDataset3D } from './osmLandcover3d.ts';
+import {
+  FARMLAND_ROADSIDE_CORRIDOR_MAX_M,
+  WATER_SHORELINE_BUFFER_M,
+  collectBridgeAndWaterCausewaySpans,
+  type OsmBuildingFootprint3D,
+  type OsmSceneryDataset3D,
+} from './osmLandcover3d.ts';
 import { isSteepCliffDrop, type Render3DStylePreset } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
@@ -79,17 +88,17 @@ const MIN_CHUTE_CLEAR_M = 8.5;
 
 const GRASS_PER_SLICE = 96; // Thicker multi-tone ditch grass ribbons outside gravel shoulder
 const FLOWER_PER_SLICE = 12; // ~130 active wildflower clusters
-const BUSH_PER_SLICE = 30; // Dense low scrub bushes across embankments (6m-38m)
+const BUSH_PER_SLICE = 42; // Dense multi-scale scrub bushes & chaparral across embankments (6m-42m)
 const ROCK_PER_SLICE = 16; // Faceted boulders & shale ledges embedded into steep cut-banks
 const GUARDRAIL_PER_SLICE = 6; // Strictly on steep downhill drop-offs (>18 deg) & bridges
 const POST_PER_SLICE = 4; // Sparse highway signs / green mileposts / orange-white snow poles
 const FENCE_PER_SLICE = 2; // Occasional broken pastoral segments (~15-20% flat/rolling, one side only)
 const POLE_PER_SLICE = 1; // Utility poles every 60m
 const TREE_PRIMARY_PER_SLICE = 15; // Primary near-corridor accent trees + sapling companions
-const TREE_SECONDARY_PER_SLICE = 8; // Secondary near-corridor accent trees (e.g. ~28% quaking aspen)
+const TREE_SECONDARY_PER_SLICE = 8; // Secondary near-corridor accent trees (aspen or watered desert yard trees)
 const MIDGROUND_TREE_PER_SLICE = 52; // ~1,200-1,600 single-draw-call midground forest carpet (55m-280m)
 const OUTCROP_PER_SLICE = 24; // Multi-slab layered rock outcrops for dry/semi-arid/cut-bank/tundra slopes
-const DESERT_SCRUB_PER_SLICE = 34; // Splayed low desert scrub / chaparral / yucca clusters
+const DESERT_SCRUB_PER_SLICE = 56; // Rich splayed desert scrub / creosote / sagebrush / yucca clusters
 const MIDGROUND_OUTCROP_PER_SLICE = 52; // Single-draw-call midground rock-outcrop + scrub silhouette carpet (55m-280m)
 
 const LAYER_GRASS = 0;
@@ -313,33 +322,33 @@ const BIOME_CLUTTER_SPECS: Record<SceneryBiomeId, BiomeClutterSpec> = {
   arid: {
     grassPalette: [0xa39752, 0xb5a25b, 0x8d874b, 0xbfa360, 0x8f7e49],
     flowerPalette: [0xd9be6c, 0xf59e0b, 0xc7a354, 0xe5d38c],
-    bushPalette: [0x6e7844, 0x7d854d, 0x8c874f, 0x626b3e],
+    bushPalette: [0x6b7748, 0x7b8352, 0x898956, 0x5d6a3e, 0x747b4a],
     rockPalette: [0x9e7a5a, 0x8a684b, 0xb08a68, 0x7d6149],
     treePrimary: 'aridTree',
-    treeSecondary: 'umbrella',
+    treeSecondary: 'deciduous',
     hasSnowPines: false,
     fenceKind: 'postFence',
     railKind: 'metal',
     grassDensity: 0.82,
     flowerDensity: 0.55,
-    bushDensity: 0.80,
-    treeDensity: 0.34,
+    bushDensity: 1.0,
+    treeDensity: 0.16,
     isArid: true,
   },
   desert: {
     grassPalette: [0xb39b59, 0xc2a765, 0x99874e, 0xc9af6f],
     flowerPalette: [0xd9b86c, 0xe09f3e, 0xe6cfa1],
-    bushPalette: [0x7d7e4a, 0x8c8852, 0x6e7043],
+    bushPalette: [0x787d4c, 0x888754, 0x6b7044, 0x8e8b5c],
     rockPalette: [0xb07c54, 0x9c6b46, 0xc28c61, 0x8a5f40],
     treePrimary: 'aridTree',
-    treeSecondary: 'aridTree',
+    treeSecondary: 'deciduous',
     hasSnowPines: false,
     fenceKind: 'postFence',
     railKind: 'metal',
     grassDensity: 0.65,
     flowerDensity: 0.35,
-    bushDensity: 0.62,
-    treeDensity: 0.16,
+    bushDensity: 0.92,
+    treeDensity: 0.08,
     isArid: true,
   },
 };
@@ -829,8 +838,10 @@ export class RoadsideClutter3D {
   private disposed = false;
 
   private readonly buildingCells = new Set<number>();
+  private readonly buildingsBySlice = new Map<number, OsmBuildingFootprint3D[]>();
   private barrierChutes: Array<{ startM: number; endM: number }> = [];
   private bridgeSpans: Array<{ startM: number; endM: number }> = [];
+  private course: CourseRoute | null = null;
 
   // Course-specific tree & scrub meshes (swapped cleanly when biome, climate, or snowline changes)
   private readonly foliageTimeUniform = { value: 0 };
@@ -856,6 +867,11 @@ export class RoadsideClutter3D {
   private readonly sliceTreeAnchorsZ = new Float32Array(32);
   private readonly sliceTreeAnchorsSalt = new Int32Array(32);
   private readonly sliceTreeAnchorsScale = new Float32Array(32);
+  private readonly tmpYardOffsets: Array<{ dx: number; dz: number }> = [
+    { dx: 0, dz: 0 },
+    { dx: 0, dz: 0 },
+    { dx: 0, dz: 0 },
+  ];
   private readonly tmpFrame = createRoadFrame3D();
   private readonly tmpSwitchback = createSwitchbackSideSample3D();
   private readonly tmpRoadHit: NearestRoadQueryResult = {
@@ -878,6 +894,7 @@ export class RoadsideClutter3D {
     isAboveTreeline: false,
   };
   private readonly tmpSatSample: SatelliteCoverSample = createSatelliteCoverSample();
+  private readonly tmpWaterSatSample: SatelliteCoverSample = createSatelliteCoverSample();
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpScale = new THREE.Vector3();
@@ -1093,6 +1110,7 @@ export class RoadsideClutter3D {
 
     this.spline = spline;
     this.terrain = terrain;
+    this.course = course;
     this.biomeId = biomeId;
     this.spec = nextSpec;
     this.climateProfile =
@@ -1101,6 +1119,7 @@ export class RoadsideClutter3D {
     this.seed = hashString(course.id || course.name || biomeId);
     this.treelineM = computeGeographicTreelineM(spline.meanLat, spline.originLon);
     this.isWesternMontane =
+      !nextSpec.isArid &&
       isWesternNorthAmerica(spline.meanLat, spline.originLon) &&
       spline.baseElevationM >= 1500 &&
       spline.baseElevationM <= 3550;
@@ -1138,18 +1157,6 @@ export class RoadsideClutter3D {
       chutes.push({ startM: bm - 65, endM: bm + 35 });
     }
     this.barrierChutes = chutes;
-
-    // Cache detected bridge spans so vegetation/rocks are suppressed while guardrails stay continuous
-    const bridges: Array<{ startM: number; endM: number }> = [];
-    if (Array.isArray(course.structureSpans)) {
-      for (let i = 0; i < course.structureSpans.length; i++) {
-        const s = course.structureSpans[i];
-        if (s.type === 'bridge' && s.endM > s.startM) {
-          bridges.push({ startM: s.startM, endM: s.endM });
-        }
-      }
-    }
-    this.bridgeSpans = bridges;
 
     // Swap dynamic biome-specific geometries (rail, fence, primary & secondary paired trees) cleanly
     const useSnow = nextSpec.hasSnowPines && spline.baseElevationM > this.treelineM - 550;
@@ -1358,7 +1365,17 @@ export class RoadsideClutter3D {
   public setOsmData(osmData: OsmSceneryDataset3D): void {
     this.osmData = osmData;
     this.buildingCells.clear();
+    this.buildingsBySlice.clear();
+    if (this.spline && this.course) {
+      this.bridgeSpans = collectBridgeAndWaterCausewaySpans(
+        this.spline,
+        osmData,
+        this.terrain,
+        this.course
+      );
+    }
     const buildings = osmData.buildings;
+    const spline = this.spline;
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i];
       const span = Math.max(1, Math.ceil(Math.max(b.widthM, b.depthM) / 22));
@@ -1367,6 +1384,23 @@ export class RoadsideClutter3D {
       for (let dx = -span; dx <= span; dx++) {
         for (let dz = -span; dz <= span; dz++) {
           this.buildingCells.add(packCellKey(gx0 + dx, gz0 + dz));
+        }
+      }
+      if (spline && b.distToRoadM <= 75) {
+        const hit = spline.queryNearestRoad(b.x, b.z, this.tmpRoadHit);
+        const distM = hit
+          ? spline.hasWrappedLeadOut
+            ? spline.mapToCanonicalCircuitDistance(hit.distAlongCourseM)
+            : hit.distAlongCourseM
+          : -1;
+        if (distM >= 0) {
+          const bSlice = Math.floor(distM / SLICE_LEN_M);
+          let list = this.buildingsBySlice.get(bSlice);
+          if (!list) {
+            list = [];
+            this.buildingsBySlice.set(bSlice, list);
+          }
+          list.push(b);
         }
       }
     }
@@ -1683,8 +1717,10 @@ export class RoadsideClutter3D {
     if (this.disposed) return;
     this.disposed = true;
     this.buildingCells.clear();
+    this.buildingsBySlice.clear();
     this.barrierChutes = [];
     this.bridgeSpans = [];
+    this.course = null;
     this.spline = null;
     this.terrain = null;
     this.osmData = null;
@@ -1809,16 +1845,69 @@ export class RoadsideClutter3D {
     return false;
   }
 
-  private isSuppressedWater(wx: number, wz: number, groundY: number): boolean {
-    if (!this.terrain) return false;
-    if (this.terrain.sampleTerrainCover(wx, wz) === 'water') return true;
-    if (this.seaLevelY !== null && groundY <= this.seaLevelY + 0.35) return true;
+  private isSuppressedWaterXZ(
+    wx: number,
+    wz: number,
+    bufferM = WATER_SHORELINE_BUFFER_M
+  ): boolean {
+    if (this.osmData && this.osmData.isWaterNear(wx, wz, bufferM)) return true;
+    if (this.terrain) {
+      if (this.terrain.sampleTerrainCover(wx, wz) === 'water') return true;
+      if (
+        this.terrain.sampleSatelliteGroundCover(wx, wz, this.tmpWaterSatSample) &&
+        this.tmpWaterSatSample.cover === 'water'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isSuppressedWater(
+    wx: number,
+    wz: number,
+    groundY: number,
+    bufferM = WATER_SHORELINE_BUFFER_M
+  ): boolean {
+    if (this.isSuppressedWaterXZ(wx, wz, bufferM)) return true;
+    if (this.seaLevelY !== null && groundY <= this.seaLevelY + 0.45) return true;
+    if (
+      (this.terrain?.hasCoastalWater() || this.osmData?.hasCoastalWater) &&
+      this.spline &&
+      this.terrain
+    ) {
+      const absUncarvedM = this.spline.baseElevationM + this.terrain.sampleUncarvedTerrainHeight(wx, wz);
+      if (absUncarvedM <= 0.15) return true;
+    }
     return false;
   }
 
   private isBuildingBlocked(wx: number, wz: number): boolean {
     if (this.buildingCells.size === 0) return false;
     return this.buildingCells.has(packCellKey(Math.floor(wx / 12), Math.floor(wz / 12)));
+  }
+
+  private isInsideAnyBuildingFootprint(
+    wx: number,
+    wz: number,
+    canonicalSliceIdx: number,
+    marginM = 1.8
+  ): boolean {
+    if (this.buildingsBySlice.size === 0) return false;
+    for (let ds = -2; ds <= 2; ds++) {
+      const list = this.buildingsBySlice.get(canonicalSliceIdx + ds);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        const minClear = Math.hypot(b.widthM, b.depthM) * 0.5 + marginM;
+        const dx = wx - b.x;
+        const dz = wz - b.z;
+        if (dx * dx + dz * dz < minClear * minClear) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private estimateSlopeDeg(wx: number, wz: number): number {
@@ -1985,6 +2074,7 @@ export class RoadsideClutter3D {
           const rx = this.tmpFrame.position.x;
           const rz = this.tmpFrame.position.z;
           if (spline.isNearCrossingOrTurnaroundBulb(rx, rz, 14.0)) continue;
+          if (!bayOnBridge && this.isSuppressedWaterXZ(rx, rz, 3.0)) continue;
           const hit = spline.queryNearestRoad(rx, rz, this.tmpRoadHit);
           if (hit && hit.distToCenterM < MIN_CLEAR_FURNITURE_M) continue;
           if (!bayOnBridge && spline.isPointInSwitchbackDropZone(rx, rz, hit, 22.0)) continue;
@@ -2021,21 +2111,18 @@ export class RoadsideClutter3D {
         const markerDistM = kmCrossed
           ? Math.floor((sliceStartM + SLICE_LEN_M) / 1000) * 1000
           : sliceMidM;
-        const kmOnBridge = this.isOnBridgeSpan(markerDistM);
-        if (kmOnBridge || !spline.hasSwitchbackDropZoneAtDistance(markerDistM, 1, 28.0)) {
+        if (!this.isOnBridgeSpan(markerDistM) && !spline.hasSwitchbackDropZoneAtDistance(markerDistM, 1, 28.0)) {
           spline.sampleRoadFrame(markerDistM, 4.75, this.tmpFrame);
           const kx = this.tmpFrame.position.x;
           const kz = this.tmpFrame.position.z;
-          if (!spline.isNearCrossingOrTurnaroundBulb(kx, kz, 14.0)) {
+          if (!spline.isNearCrossingOrTurnaroundBulb(kx, kz, 14.0) && !this.isSuppressedWaterXZ(kx, kz)) {
             const hit = spline.queryNearestRoad(kx, kz, this.tmpRoadHit);
             if (
               (!hit || hit.distToCenterM >= MIN_CLEAR_FURNITURE_M) &&
-              (kmOnBridge || !spline.isPointInSwitchbackDropZone(kx, kz, hit, 28.0))
+              !spline.isPointInSwitchbackDropZone(kx, kz, hit, 28.0)
             ) {
-              const gy = kmOnBridge
-                ? this.tmpFrame.position.y - 0.04
-                : terrain.sampleVisualGroundHeight(kx, kz, hit);
-              if (Number.isFinite(gy) && (kmOnBridge || !this.isSuppressedWater(kx, kz, gy))) {
+              const gy = terrain.sampleVisualGroundHeight(kx, kz, hit);
+              if (Number.isFinite(gy) && !this.isSuppressedWater(kx, kz, gy)) {
                 if (kmCrossed) {
                   this.composeGradeAlignedMat(kx, gy, kz, 2.2, 1.25, 2.2, 1);
                   this.pushSliceInstance(LAYER_POST, slot, this.tmpMat, 0xfef08a);
@@ -2061,11 +2148,11 @@ export class RoadsideClutter3D {
           const isDrop = side < 0 ? leftIsDropOff : rightIsDropOff;
           if (isDrop) continue;
           const pDist = sliceStartM + (side > 0 ? 6.0 : 14.0);
-          if (spline.hasSwitchbackDropZoneAtDistance(pDist, side, 28.0)) continue;
+          if (this.isOnBridgeSpan(pDist) || spline.hasSwitchbackDropZoneAtDistance(pDist, side, 28.0)) continue;
           spline.sampleRoadFrame(pDist, side * 4.65, this.tmpFrame);
           const px = this.tmpFrame.position.x;
           const pz = this.tmpFrame.position.z;
-          if (spline.isNearCrossingOrTurnaroundBulb(px, pz, 14.0)) continue;
+          if (spline.isNearCrossingOrTurnaroundBulb(px, pz, 14.0) || this.isSuppressedWaterXZ(px, pz)) continue;
           const hit = spline.queryNearestRoad(px, pz, this.tmpRoadHit);
           if (hit && hit.distToCenterM < MIN_CLEAR_FURNITURE_M) continue;
           if (spline.isPointInSwitchbackDropZone(px, pz, hit, 28.0)) continue;
@@ -2081,7 +2168,7 @@ export class RoadsideClutter3D {
         }
       }
 
-      // Occasional broken pastoral fence segments (~15-20% of flat/rolling countryside sections,
+      // Occasional broken pastoral fence segments (~15-28% of flat/rolling countryside sections,
       // strictly on one side only, NEVER on steep mountain forest cuts)
       const isMountainForestCut =
         leftIsCutBank ||
@@ -2095,18 +2182,28 @@ export class RoadsideClutter3D {
         const singleSide: -1 | 1 =
           valueNoise1D(sliceMidM * 0.007, seed + 503) < 0.5 ? -1 : 1;
         const stretchNoise = valueNoise1D(sliceMidM * 0.013 + singleSide * 71.3, seed + 511);
-        // ~17% of flat/rolling countryside slices get a broken pastoral fence segment on one side
-        if (stretchNoise >= 0.82) {
+        const midInFarmland = this.osmData
+          ? this.osmData.isFarmlandAt(roadMidX + midRightX * 22, roadMidZ + midRightZ * 22) ||
+            this.osmData.isFarmlandAt(roadMidX - midRightX * 22, roadMidZ - midRightZ * 22)
+          : false;
+        // ~18% (or ~28% beside farmland) of flat/rolling countryside slices get a broken pastoral fence segment
+        if (stretchNoise >= (midInFarmland ? 0.72 : 0.82)) {
           const fLat = singleSide * (6.2 + (singleSide > 0 ? 0.25 : 0.0));
           for (let sub = 0; sub < 2; sub++) {
             // Broken gap on ~25% of sub-bays for natural weathered pastoral fencing
             if (sub === 1 && seededRand(seed, sliceSaltBase + 523) < 0.25) continue;
             const fDist = sliceStartM + (sub === 0 ? 5.0 : 15.0);
-            if (spline.hasSwitchbackDropZoneAtDistance(fDist, singleSide, 28.0)) continue;
+            if (this.isOnBridgeSpan(fDist) || spline.hasSwitchbackDropZoneAtDistance(fDist, singleSide, 28.0)) continue;
             spline.sampleRoadFrame(fDist, fLat, this.tmpFrame);
             const fx = this.tmpFrame.position.x;
             const fz = this.tmpFrame.position.z;
-            if (this.isBuildingBlocked(fx, fz) || spline.isNearCrossingOrTurnaroundBulb(fx, fz, 14.0)) continue;
+            if (
+              this.isBuildingBlocked(fx, fz) ||
+              spline.isNearCrossingOrTurnaroundBulb(fx, fz, 14.0) ||
+              this.isSuppressedWaterXZ(fx, fz)
+            ) {
+              continue;
+            }
             const hit = spline.queryNearestRoad(fx, fz, this.tmpRoadHit);
             if (hit && hit.distToCenterM < MIN_CLEAR_BUSH_ROCK_M) continue;
             if (spline.isPointInSwitchbackDropZone(fx, fz, hit, 28.0)) continue;
@@ -2124,13 +2221,18 @@ export class RoadsideClutter3D {
       if (
         !inTown &&
         !onBridgeMid &&
+        !this.isOnBridgeSpan(sliceMidM) &&
         ((sliceIdx % 3) + 3) % 3 === 0 &&
         !spline.hasSwitchbackDropZoneAtDistance(sliceMidM, 1, 28.0)
       ) {
         spline.sampleRoadFrame(sliceMidM, 7.6, this.tmpFrame);
         const ux = this.tmpFrame.position.x;
         const uz = this.tmpFrame.position.z;
-        if (!this.isBuildingBlocked(ux, uz) && !spline.isNearCrossingOrTurnaroundBulb(ux, uz, 14.0)) {
+        if (
+          !this.isBuildingBlocked(ux, uz) &&
+          !spline.isNearCrossingOrTurnaroundBulb(ux, uz, 14.0) &&
+          !this.isSuppressedWaterXZ(ux, uz)
+        ) {
           const hit = spline.queryNearestRoad(ux, uz, this.tmpRoadHit);
           if (
             (!hit || hit.distToCenterM >= MIN_CLEAR_BUSH_ROCK_M) &&
@@ -2149,21 +2251,28 @@ export class RoadsideClutter3D {
 
     // -------------------------------------------------------------------------
     // Precompute Near-Road Forest & Cut-Bank Ridge Tree Anchors (6.8m..55m)
-    // Driven by constant-budget `sliceTreeWeight` + per-instance satellite pixel cover check.
+    // Driven by constant-budget `sliceTreeWeight`, arid cutoff & satellite pixel checks.
     // -------------------------------------------------------------------------
+    const isAridClimate = isAridOrSemiAridClimate(localAridityI);
     let sliceTreeAnchorCount = 0;
     const climateTreeScale = clamp(sliceTreeWeight / 0.42, 0, 1.35);
-    const baseTreeBudget = Math.min(
+    const effectiveTreeDensity =
+      isAridClimate || spec.isArid ? spec.treeDensity : Math.max(spec.treeDensity, 0.55);
+    let baseTreeBudget = Math.min(
       14,
       Math.round(
         (this.isWesternMontane ? 13 : 11) *
-          Math.max(spec.treeDensity, 0.55) *
+          effectiveTreeDensity *
           climateTreeScale *
           (inTown ? 0.25 : 1.0)
       )
     );
+    if (isAridClimate) {
+      baseTreeBudget = Math.min(baseTreeBudget, localAridityI < 12 ? 1 : 2);
+    }
     const pocketRoll = valueNoise1D(sliceMidM * 0.018, seed + 881);
-    if (baseTreeBudget > 0 && pocketRoll > (localAridityI < 16 ? 0.24 : 0.04)) {
+    const pocketThreshold = isAridClimate ? (localAridityI < 12 ? 0.74 : 0.58) : 0.04;
+    if (baseTreeBudget > 0 && pocketRoll > pocketThreshold) {
       const maxTries = 28;
       for (let t = 0; t < maxTries && sliceTreeAnchorCount < baseTreeBudget; t++) {
         const salt = sliceSaltBase + 9000 + t * 13;
@@ -2185,13 +2294,19 @@ export class RoadsideClutter3D {
               : 22.0 + seededRand(seed, salt + 11) * 32.0; // 22m..54m outer corridor grove
         }
         const tLat = side * latAbs;
-        if (this.isOnBridgeSpan(tDist) && Math.abs(tLat) < 16.0) continue;
+        if (this.isOnBridgeSpan(tDist) && latAbs < 22.0) continue;
         if (latAbs <= 34.0 && spline.hasSwitchbackDropZoneAtDistance(tDist, side, 28.0)) continue;
 
         spline.sampleRoadFrame(tDist, tLat, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
-        if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+        if (
+          this.isBuildingBlocked(wx, wz) ||
+          spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0) ||
+          this.isSuppressedWaterXZ(wx, wz)
+        ) {
+          continue;
+        }
         const ptInPark = this.osmData ? this.osmData.isParkAt(wx, wz) : false;
         // Keep wide city boulevard sidewalks clear of stray clutter trees (< 12.5m),
         // and keep narrow small-town sidewalks & front-row houses clear (< 22.0m) while letting parks burst with trees
@@ -2200,6 +2315,22 @@ export class RoadsideClutter3D {
           if (inDenseCity && latAbs < 12.5) continue;
         }
         if (!ptInPark && this.osmData?.isTownAt(wx, wz) && seededRand(seed, salt + 4) < 0.72) continue;
+
+        // OpenFreeMap wood/farmland check prior to expensive terrain/road queries:
+        // Keep roadside framing strip active (<= FARMLAND_ROADSIDE_CORRIDOR_MAX_M) and suppress interior field trees
+        const ptInForest = this.osmData ? this.osmData.isForestAt(wx, wz) : false;
+        const ptInFarmland =
+          !ptInForest && !ptInPark && this.osmData ? this.osmData.isFarmlandAt(wx, wz) : false;
+        if (ptInFarmland) {
+          if (latAbs <= FARMLAND_ROADSIDE_CORRIDOR_MAX_M) {
+            if (seededRand(seed, salt + 13) > 0.22) continue;
+          } else if (
+            !this.osmData?.isFarmlandBoundaryAt(wx, wz) ||
+            seededRand(seed, salt + 13) > 0.05
+          ) {
+            continue;
+          }
+        }
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         if (hit && hit.distToCenterM < MIN_CLEAR_TREE_M) continue;
@@ -2215,22 +2346,14 @@ export class RoadsideClutter3D {
           continue;
         }
 
-        // Local satellite pixel & OpenFreeMap wood/farmland check:
-        // Keep open cropped fields unobstructed (only ~5% solitary windbreak trees) and suppress trees on bare arid rock
-        const ptInForest = this.osmData ? this.osmData.isForestAt(wx, wz) : false;
-        const ptInFarmland =
-          !ptInForest && !ptInPark && this.osmData ? this.osmData.isFarmlandAt(wx, wz) : false;
-        if (ptInFarmland && seededRand(seed, salt + 13) > 0.05) {
-          continue;
-        }
         const hasPtSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
-        if (!ptInForest && hasPtSat) {
-          if (localAridityI < 10 && this.tmpSatSample.cover !== 'forest') {
+        if (isAridClimate && !ptInPark) {
+          const satCover = hasPtSat ? this.tmpSatSample.cover : 'unknown';
+          const wildAllow = computeWildAridTreeAllowance(localAridityI, satCover, ptInForest);
+          if (wildAllow <= 0.001 || seededRand(seed, salt + 14) > wildAllow * 2.2) {
             continue;
           }
-          if (localAridityI < 20 && this.tmpSatSample.cover === 'bare') {
-            continue;
-          }
+        } else if (!ptInForest && hasPtSat) {
           if (
             localAridityI >= 20 &&
             this.tmpSatSample.cover === 'bare' &&
@@ -2247,7 +2370,9 @@ export class RoadsideClutter3D {
         this.sliceTreeAnchorsY[sliceTreeAnchorCount] = gy;
         this.sliceTreeAnchorsZ[sliceTreeAnchorCount] = wz;
         this.sliceTreeAnchorsSalt[sliceTreeAnchorCount] = salt;
-        this.sliceTreeAnchorsScale[sliceTreeAnchorCount] = taper.heightScale;
+        this.sliceTreeAnchorsScale[sliceTreeAnchorCount] =
+          taper.heightScale *
+          (isAridClimate && !ptInPark ? 0.72 + seededRand(seed, salt + 15) * 0.24 : 1.0);
         sliceTreeAnchorCount++;
       }
     }
@@ -2282,11 +2407,17 @@ export class RoadsideClutter3D {
         spline.sampleRoadFrame(distM, side * latAbs, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
-        if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+        if (
+          this.isBuildingBlocked(wx, wz) ||
+          spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0) ||
+          this.isSuppressedWaterXZ(wx, wz)
+        ) {
+          continue;
+        }
         if (inDenseCity && !(this.osmData && this.osmData.isParkAt(wx, wz))) continue;
         const grassInFarm = this.osmData ? this.osmData.isFarmlandAt(wx, wz) : false;
-        // Along open farmland, keep crop stubble/grass in the immediate roadside ditch (<13m) so plowed rows stay clean
-        if (grassInFarm && latAbs > 13.0) continue;
+        // Along open farmland, keep crop stubble/grass in the immediate roadside ditch (<=14.5m) so plowed rows stay clean
+        if (grassInFarm && latAbs > 14.5) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
@@ -2334,8 +2465,15 @@ export class RoadsideClutter3D {
         spline.sampleRoadFrame(distM, side * latAbs, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
-        if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+        if (
+          this.isBuildingBlocked(wx, wz) ||
+          spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0) ||
+          this.isSuppressedWaterXZ(wx, wz)
+        ) {
+          continue;
+        }
         if (inDenseCity && !(this.osmData && this.osmData.isParkAt(wx, wz))) continue;
+        if (latAbs > 14.5 && this.osmData?.isFarmlandAt(wx, wz)) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
@@ -2357,8 +2495,11 @@ export class RoadsideClutter3D {
       }
 
       // Constant-budget shrub & splayed desert scrub allocation:
-      // Swaps excess trees for low desert scrub / chaparral / alpine tundra shrubs in dry or high-altitude regions
-      const climateShrubScale = clamp(sliceShrubWeight / 0.22, 0.55, 2.05);
+      // Reinvests arid tree suppression into multi-scale desert bushes, sagebrush & splayed scrub across embankments
+      const climateShrubScale =
+        isAridClimate || spec.isArid
+          ? clamp(sliceShrubWeight / 0.20, 0.55, 2.75)
+          : clamp(sliceShrubWeight / 0.22, 0.55, 2.05);
       const totalShrubTarget = Math.min(
         BUSH_PER_SLICE + DESERT_SCRUB_PER_SLICE,
         Math.round(BUSH_PER_SLICE * Math.max(spec.bushDensity, 0.78) * climateShrubScale * (inTown ? 0.32 : 1.0))
@@ -2366,7 +2507,9 @@ export class RoadsideClutter3D {
       const desertScrubShare =
         midAbsElevM > this.treelineM
           ? 0.62
-          : clamp((28 - localAridityI) / 18, 0.0, 0.88);
+          : isAridClimate || spec.isArid
+            ? clamp((26 - localAridityI) / 14, 0.0, 0.76)
+            : clamp((28 - localAridityI) / 18, 0.0, 0.88);
       const desertScrubPal = BIOME_CLUTTER_SPECS.arid.bushPalette;
       let bushesWritten = 0;
 
@@ -2382,10 +2525,22 @@ export class RoadsideClutter3D {
           const bRad = 0.55 + seededRand(seed, bSalt + 2) * 0.85;
           const bx = tx + Math.cos(bAng) * bRad;
           const bz = tz + Math.sin(bAng) * bRad;
-          if (this.isBuildingBlocked(bx, bz) || spline.isNearCrossingOrTurnaroundBulb(bx, bz, 14.0)) continue;
+          if (
+            this.isBuildingBlocked(bx, bz) ||
+            spline.isNearCrossingOrTurnaroundBulb(bx, bz, 14.0) ||
+            this.isSuppressedWaterXZ(bx, bz)
+          ) {
+            continue;
+          }
 
           const hit = spline.queryNearestRoad(bx, bz, this.tmpRoadHit);
           if (hit && hit.distToCenterM < MIN_CLEAR_BUSH_ROCK_M) continue;
+          if (
+            this.osmData?.isFarmlandAt(bx, bz) &&
+            (!hit || hit.distToCenterM > FARMLAND_ROADSIDE_CORRIDOR_MAX_M)
+          ) {
+            continue;
+          }
           if (spline.isPointInSwitchbackDropZone(bx, bz, hit, 28.0)) continue;
           const gy = terrain.sampleVisualGroundHeight(bx, bz, hit);
           if (!Number.isFinite(gy) || this.isSuppressedWater(bx, bz, gy)) continue;
@@ -2402,20 +2557,33 @@ export class RoadsideClutter3D {
         }
       }
 
-      // Organic patches of low scrub bushes & splayed desert scrub across embankments (6m-42m)
-      const numClusters = 10;
+      // Organic patches of low scrub bushes & splayed desert scrub across embankments (5.5m-48m)
+      const numClusters = isAridClimate || spec.isArid ? 18 : 10;
+      const latBandSpan = isAridClimate || spec.isArid ? 40.0 : 35.0;
+      const latMax = isAridClimate || spec.isArid ? 48.0 : 42.0;
+      const midFarmU = this.osmData ? this.osmData.sampleFarmlandIntensityAtDistance(canonicalMidM) : 0;
+      const farmlandHedgerowBias = midFarmU >= 0.35 && !isAridClimate && !spec.isArid;
       for (let cl = 0; cl < numClusters && bushesWritten < totalShrubTarget; cl++) {
         const clSalt = sliceSaltBase + 4000 + cl * 37;
         const clDist = sliceStartM + seededRand(seed, clSalt + 1) * SLICE_LEN_M;
         const clSide = seededRand(seed, clSalt + 2) < 0.5 ? -1 : 1;
-        const clBaseLat = (inChute ? MIN_CHUTE_CLEAR_M + 1.0 : 6.0) + seededRand(seed, clSalt + 3) * 35.0;
-        const clSize = 3 + Math.floor(seededRand(seed, clSalt + 4) * 4);
+        const clMinBase = inChute
+          ? MIN_CHUTE_CLEAR_M + 1.0
+          : farmlandHedgerowBias
+            ? 5.6
+            : isAridClimate || spec.isArid
+              ? 5.5
+              : 6.0;
+        const clBaseLat = farmlandHedgerowBias
+          ? 5.6 + seededRand(seed, clSalt + 3) * (14.8 - 5.6)
+          : clMinBase + seededRand(seed, clSalt + 3) * latBandSpan;
+        const clSize = (isAridClimate || spec.isArid ? 4 : 3) + Math.floor(seededRand(seed, clSalt + 4) * 4);
 
         for (let k = 0; k < clSize && bushesWritten < totalShrubTarget; k++) {
           const salt = clSalt + 5 + k * 7;
           const bDist = clDist + (seededRand(seed, salt + 1) - 0.5) * 6.5;
           if (this.isOnBridgeSpan(bDist)) continue;
-          const bLatAbs = clamp(clBaseLat + (seededRand(seed, salt + 2) - 0.5) * 5.2, 6.0, 42.0);
+          const bLatAbs = clamp(clBaseLat + (seededRand(seed, salt + 2) - 0.5) * 5.8, clMinBase, latMax);
           spline.sampleSwitchbackSideAtDistance(bDist, clSide, this.tmpSwitchback);
           // Tight switchback drop zones (<14m) and immediate retaining wall ledges (<7.8m) stay 100% clear
           if (this.tmpSwitchback.clearanceM < 14.0 && bLatAbs <= 22.0) continue;
@@ -2425,9 +2593,17 @@ export class RoadsideClutter3D {
           spline.sampleRoadFrame(bDist, bLat, this.tmpFrame);
           const wx = this.tmpFrame.position.x;
           const wz = this.tmpFrame.position.z;
-          if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
+          if (
+            this.isBuildingBlocked(wx, wz) ||
+            spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0) ||
+            this.isSuppressedWaterXZ(wx, wz)
+          ) {
+            continue;
+          }
           if (inDenseCity && !(this.osmData && this.osmData.isParkAt(wx, wz))) continue;
-          if (bLatAbs > 9.5 && this.osmData?.isFarmlandAt(wx, wz) && seededRand(seed, salt + 17) > 0.10) continue;
+          if (bLatAbs > FARMLAND_ROADSIDE_CORRIDOR_MAX_M && this.osmData?.isFarmlandAt(wx, wz)) {
+            continue;
+          }
 
           const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
           const requiredClear = inChute && this.isInBarrierChute(bDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
@@ -2469,12 +2645,15 @@ export class RoadsideClutter3D {
 
           const scaleH = inWideSwitchbackSlope
             ? 0.44 + seededRand(seed, salt + 3) * 0.38 // low alpine scrub on switchback slopes
-            : useDesertScrub
-              ? 0.50 + seededRand(seed, salt + 3) * 0.72 // 0.45m..1.2m splayed desert scrub
-              : 0.70 + seededRand(seed, salt + 3) * 1.10;
-          const scaleW = useDesertScrub
-            ? scaleH * (1.15 + seededRand(seed, salt + 4) * 0.55)
-            : scaleH * (0.90 + seededRand(seed, salt + 4) * 0.45);
+            : isAridClimate || spec.isArid
+              ? 0.42 + seededRand(seed, salt + 3) * 0.93 // multi-scale desert creosote, sagebrush & chaparral
+              : useDesertScrub
+                ? 0.50 + seededRand(seed, salt + 3) * 0.72
+                : 0.70 + seededRand(seed, salt + 3) * 1.10;
+          const scaleW =
+            useDesertScrub || isAridClimate || spec.isArid
+              ? scaleH * (1.10 + seededRand(seed, salt + 4) * 0.65)
+              : scaleH * (0.90 + seededRand(seed, salt + 4) * 0.45);
           const yaw = seededRand(seed, salt + 5) * Math.PI * 2;
           const pal = useDesertScrub ? desertScrubPal : spec.bushPalette;
           const hex = pal[Math.floor(seededRand(seed, salt + 6) * pal.length)];
@@ -2530,8 +2709,14 @@ export class RoadsideClutter3D {
         spline.sampleRoadFrame(rDist, rLat, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
-        if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
-        if (this.osmData?.isFarmlandAt(wx, wz)) continue;
+        if (
+          this.isBuildingBlocked(wx, wz) ||
+          spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0) ||
+          this.isSuppressedWaterXZ(wx, wz) ||
+          this.osmData?.isFarmlandAt(wx, wz)
+        ) {
+          continue;
+        }
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = inChute && this.isInBarrierChute(rDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
@@ -2589,8 +2774,14 @@ export class RoadsideClutter3D {
         spline.sampleRoadFrame(oDist, oLat, this.tmpFrame);
         const wx = this.tmpFrame.position.x;
         const wz = this.tmpFrame.position.z;
-        if (this.isBuildingBlocked(wx, wz) || spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0)) continue;
-        if (this.osmData?.isFarmlandAt(wx, wz)) continue;
+        if (
+          this.isBuildingBlocked(wx, wz) ||
+          spline.isNearCrossingOrTurnaroundBulb(wx, wz, 14.0) ||
+          this.isSuppressedWaterXZ(wx, wz) ||
+          this.osmData?.isFarmlandAt(wx, wz)
+        ) {
+          continue;
+        }
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
         const requiredClear = inChute && this.isInBarrierChute(oDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
@@ -2612,7 +2803,7 @@ export class RoadsideClutter3D {
       }
 
       // -------------------------------------------------------------------------
-      // 5. Dense Near-Corridor Accent Trees, Cut-Bank Ridge Groves & Companion Saplings (6.8m-55m)
+      // 5. Dense Near-Corridor Accent Trees, Cut-Bank Ridge Groves & Arid Irrigated Yard Pass (6.8m-55m)
       // -------------------------------------------------------------------------
       const placePairedTreeInstance = (
         wx: number,
@@ -2620,7 +2811,8 @@ export class RoadsideClutter3D {
         wz: number,
         useSecondary: boolean,
         tSalt: number,
-        ageMultiplier: number
+        ageMultiplier: number,
+        isIrrigatedYard = false
       ): boolean => {
         const foliageLayer = useSecondary ? LAYER_TREE_B : LAYER_TREE_A;
         const trunkLayer = useSecondary ? LAYER_TREE_B_TRUNK : LAYER_TREE_A_TRUNK;
@@ -2634,14 +2826,16 @@ export class RoadsideClutter3D {
           tSalt,
           this.tmpColor,
           isAspenInstance,
-          this.isWesternMontane
+          this.isWesternMontane,
+          isIrrigatedYard
         );
         this.pushSliceInstanceColor(foliageLayer, slot, this.tmpMat, this.tmpColor);
         this.pushSliceInstanceColor(trunkLayer, slot, this.tmpMat, WHITE_COLOR);
         return true;
       };
 
-      // ~72% conifer (primary) / ~28% quaking aspen (secondary) on Western NA mountain routes
+      // ~72% conifer (primary) / ~28% quaking aspen (secondary) on Western NA mountain routes;
+      // in arid/semi-arid biomes, LAYER_TREE_A = wild juniper and LAYER_TREE_B = irrigated broadleaf yard trees
       const secondaryThreshold = this.isWesternMontane ? 0.72 : 0.62;
 
       for (let t = 0; t < sliceTreeAnchorCount; t++) {
@@ -2650,23 +2844,63 @@ export class RoadsideClutter3D {
         const wz = this.sliceTreeAnchorsZ[t];
         const salt = this.sliceTreeAnchorsSalt[t];
         const taperHeightScale = this.sliceTreeAnchorsScale[t];
-        const useSecondary = seededRand(seed, salt + 6) > secondaryThreshold;
+        const anchorInPark = this.osmData ? this.osmData.isParkAt(wx, wz) : false;
+        const useSecondary =
+          isAridClimate || spec.isArid
+            ? anchorInPark
+            : seededRand(seed, salt + 6) > secondaryThreshold;
 
-        if (!placePairedTreeInstance(wx, gy, wz, useSecondary, salt, taperHeightScale)) continue;
+        if (
+          !placePairedTreeInstance(
+            wx,
+            gy,
+            wz,
+            useSecondary,
+            salt,
+            taperHeightScale,
+            (isAridClimate || spec.isArid) && anchorInPark
+          )
+        ) {
+          continue;
+        }
 
-        // Spawn 1-2 multi-age companion saplings (0.55-0.82x height, offset 2.5-6.5m away)
+        // Spawn 1-2 multi-age companion saplings (restricted to sparse 0-1 small junipers in open desert)
         const companionRoll = seededRand(seed, salt + 21);
-        const companionCount = companionRoll < 0.42 ? 2 : companionRoll < 0.85 ? 1 : 0;
+        const companionCount =
+          (isAridClimate || spec.isArid) && !anchorInPark
+            ? companionRoll < 0.32
+              ? 1
+              : 0
+            : companionRoll < 0.42
+              ? 2
+              : companionRoll < 0.85
+                ? 1
+                : 0;
         for (let c = 0; c < companionCount; c++) {
           const cSalt = salt + 100 + c * 19;
           const cAng = seededRand(seed, cSalt + 1) * Math.PI * 2;
           const cDist = 2.5 + seededRand(seed, cSalt + 2) * 4.0;
           const cx = wx + Math.cos(cAng) * cDist;
           const cz = wz + Math.sin(cAng) * cDist;
-          if (this.isBuildingBlocked(cx, cz) || spline.isNearCrossingOrTurnaroundBulb(cx, cz, 14.0)) continue;
+          if (
+            this.isBuildingBlocked(cx, cz) ||
+            spline.isNearCrossingOrTurnaroundBulb(cx, cz, 14.0) ||
+            this.isSuppressedWaterXZ(cx, cz)
+          ) {
+            continue;
+          }
 
           const cHit = spline.queryNearestRoad(cx, cz, this.tmpRoadHit);
           if (cHit && cHit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+          if (
+            this.osmData?.isFarmlandAt(cx, cz) &&
+            !this.osmData.isForestAt(cx, cz) &&
+            !this.osmData.isParkAt(cx, cz) &&
+            (!cHit || cHit.distToCenterM > FARMLAND_ROADSIDE_CORRIDOR_MAX_M) &&
+            !this.osmData.isFarmlandBoundaryAt(cx, cz)
+          ) {
+            continue;
+          }
           if (spline.isPointInSwitchbackDropZone(cx, cz, cHit, 28.0)) continue;
 
           const cGy = terrain.sampleVisualGroundHeight(cx, cz, cHit);
@@ -2679,8 +2913,105 @@ export class RoadsideClutter3D {
           if (this.estimateSlopeDeg(cx, cz) > 37) continue;
 
           const saplingScale =
-            (0.55 + seededRand(seed, cSalt + 3) * 0.27) * cTaper.heightScale;
-          placePairedTreeInstance(cx, cGy, cz, useSecondary, cSalt, saplingScale);
+            (isAridClimate || spec.isArid) && !anchorInPark
+              ? (0.50 + seededRand(seed, cSalt + 3) * 0.24) * cTaper.heightScale * 0.85
+              : (0.55 + seededRand(seed, cSalt + 3) * 0.27) * cTaper.heightScale;
+          placePairedTreeInstance(
+            cx,
+            cGy,
+            cz,
+            useSecondary,
+            cSalt,
+            saplingScale,
+            (isAridClimate || spec.isArid) && anchorInPark
+          );
+        }
+      }
+
+      // 5B. Irrigated Settlement & Building-Edge Yard Shade Trees in Arid/Semi-Arid Climates
+      // Clusters watered broadleaf shade trees snugly around homes, desert ranches, yards, and town parks.
+      if (isAridClimate || spec.isArid) {
+        const sliceBuildings = this.buildingsBySlice.get(canonicalSliceIdx);
+        if (sliceBuildings && sliceBuildings.length > 0) {
+          for (
+            let bIdx = 0;
+            bIdx < sliceBuildings.length &&
+            this.sliceWriteCursors[LAYER_TREE_B] < PER_SLICE_CAPS[LAYER_TREE_B];
+            bIdx++
+          ) {
+            const b = sliceBuildings[bIdx];
+            if (b.heightM >= 25.0) continue;
+            const yardSalt = sliceSaltBase + 13000 + bIdx * 31;
+            const yardCount = computeBuildingYardTreeOffsets(
+              b.widthM,
+              b.depthM,
+              b.yawRad,
+              seed,
+              yardSalt,
+              this.tmpYardOffsets
+            );
+            for (let yk = 0; yk < yardCount; yk++) {
+              const tSalt = yardSalt + 100 + yk * 17;
+              const tx = b.x + this.tmpYardOffsets[yk].dx;
+              const tz = b.z + this.tmpYardOffsets[yk].dz;
+              if (this.isInsideAnyBuildingFootprint(tx, tz, canonicalSliceIdx, 1.8)) continue;
+              if (spline.isNearCrossingOrTurnaroundBulb(tx, tz, 14.0) || this.isSuppressedWaterXZ(tx, tz)) continue;
+
+              const hit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
+              const hitDistM = hit ? hit.distAlongCourseM : canonicalMidM;
+              const reqClear = this.isInBarrierChute(hitDistM) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_TREE_M;
+              if (hit && hit.distToCenterM < reqClear) continue;
+              if (spline.isPointInSwitchbackDropZone(tx, tz, hit, 28.0)) continue;
+
+              const gy = terrain.sampleVisualGroundHeight(tx, tz, hit);
+              if (!Number.isFinite(gy) || this.isSuppressedWater(tx, tz, gy)) continue;
+              const taper = computeSubalpineTreelineTaper(
+                spline.baseElevationM + gy,
+                this.treelineM
+              );
+              if (taper.densityScale <= 0.01) continue;
+              if (this.estimateSlopeDeg(tx, tz) > 34) continue;
+
+              const shadeScale = (0.78 + seededRand(seed, tSalt + 3) * 0.36) * taper.heightScale;
+              placePairedTreeInstance(tx, gy, tz, true, tSalt, shadeScale, true);
+            }
+          }
+        } else if (inTown && this.osmData) {
+          // Sparse OSM town / park yard fallback inside arid settlements without building footprints
+          for (
+            let tw = 0;
+            tw < 4 && this.sliceWriteCursors[LAYER_TREE_B] < PER_SLICE_CAPS[LAYER_TREE_B];
+            tw++
+          ) {
+            const tSalt = sliceSaltBase + 13700 + tw * 23;
+            const tDist = sliceStartM + seededRand(seed, tSalt + 1) * SLICE_LEN_M;
+            const tSide: -1 | 1 = seededRand(seed, tSalt + 2) < 0.5 ? -1 : 1;
+            const tLatAbs = 22.0 + seededRand(seed, tSalt + 3) * 26.0;
+            spline.sampleRoadFrame(tDist, tSide * tLatAbs, this.tmpFrame);
+            const tx = this.tmpFrame.position.x;
+            const tz = this.tmpFrame.position.z;
+            const inYardOrPark = this.osmData.isParkAt(tx, tz) || this.osmData.isTownAt(tx, tz);
+            if (!inYardOrPark) continue;
+            if (
+              this.isBuildingBlocked(tx, tz) ||
+              spline.isNearCrossingOrTurnaroundBulb(tx, tz, 14.0) ||
+              this.isSuppressedWaterXZ(tx, tz)
+            ) {
+              continue;
+            }
+
+            const hit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
+            if (hit && hit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+            if (spline.isPointInSwitchbackDropZone(tx, tz, hit, 28.0)) continue;
+
+            const gy = terrain.sampleVisualGroundHeight(tx, tz, hit);
+            if (!Number.isFinite(gy) || this.isSuppressedWater(tx, tz, gy)) continue;
+            const taper = computeSubalpineTreelineTaper(spline.baseElevationM + gy, this.treelineM);
+            if (taper.densityScale <= 0.01 || this.estimateSlopeDeg(tx, tz) > 34) continue;
+
+            const shadeScale = (0.76 + seededRand(seed, tSalt + 4) * 0.34) * taper.heightScale;
+            placePairedTreeInstance(tx, gy, tz, true, tSalt, shadeScale, true);
+          }
         }
       }
 
@@ -2695,6 +3026,7 @@ export class RoadsideClutter3D {
       );
       const midMaxTries = midCarpetBudget + 20;
       let midPlaced = 0;
+      const aridScrubOutcropPal = BIOME_CLUTTER_SPECS.arid.bushPalette;
       for (let m = 0; m < midMaxTries && midPlaced < midCarpetBudget; m++) {
         const mSalt = sliceSaltBase + 15000 + m * 17;
         const mDist = sliceStartM + seededRand(seed, mSalt + 1) * SLICE_LEN_M;
@@ -2708,12 +3040,24 @@ export class RoadsideClutter3D {
         const mz = this.tmpFrame.position.z;
         if (
           this.isBuildingBlocked(mx, mz) ||
-          spline.isNearCrossingOrTurnaroundBulb(mx, mz, 18.0)
+          spline.isNearCrossingOrTurnaroundBulb(mx, mz, 18.0) ||
+          this.isSuppressedWaterXZ(mx, mz)
         ) {
           continue;
         }
         const mInPark = this.osmData ? this.osmData.isParkAt(mx, mz) : false;
-        if (!mInPark && this.osmData?.isTownAt(mx, mz) && seededRand(seed, mSalt + 4) < 0.72) {
+        const mInTown = this.osmData ? this.osmData.isTownAt(mx, mz) : false;
+        if (!mInPark && mInTown && seededRand(seed, mSalt + 4) < 0.72) {
+          continue;
+        }
+        const mInForest = this.osmData ? this.osmData.isForestAt(mx, mz) : false;
+        const mInFarmland =
+          !mInForest && !mInPark && this.osmData ? this.osmData.isFarmlandAt(mx, mz) : false;
+        // Keep open agricultural field interiors 100% clear; allow only rare outer boundary framing trees before terrain queries
+        if (
+          mInFarmland &&
+          (!this.osmData?.isFarmlandBoundaryAt(mx, mz) || seededRand(seed, mSalt + 15) >= 0.05)
+        ) {
           continue;
         }
 
@@ -2727,14 +3071,9 @@ export class RoadsideClutter3D {
 
         const mAbsElev = spline.baseElevationM + mGy;
         const mTaper = computeSubalpineTreelineTaper(mAbsElev, this.treelineM);
-        const mInForest = this.osmData ? this.osmData.isForestAt(mx, mz) : false;
-        const mInFarmland =
-          !mInForest && !mInPark && this.osmData ? this.osmData.isFarmlandAt(mx, mz) : false;
         if (mInFarmland) {
-          // Keep midground agricultural plains wide open (rare solitary windbreak trees only; zero wild rock outcrops)
           if (
             mTaper.densityScale > 0.01 &&
-            seededRand(seed, mSalt + 15) < 0.04 &&
             this.sliceWriteCursors[LAYER_MIDGROUND_TREE] < MIDGROUND_TREE_PER_SLICE
           ) {
             const midAgeScale = (0.85 + seededRand(seed, mSalt + 7) * 0.35) * mTaper.heightScale;
@@ -2779,8 +3118,10 @@ export class RoadsideClutter3D {
                 this.tmpWeights.rockWeight +
                 this.tmpWeights.shrubWeight * 0.65
             )) *
-          mTaper.densityScale;
+          mTaper.densityScale *
+          (isAridClimate && !mInPark && !mInTown ? 0.55 : 1.0);
 
+        const isIrrigatedMid = (isAridClimate || spec.isArid) && (mInPark || mInTown);
         const spawnMidTree =
           mTaper.densityScale > 0.01 &&
           (mInPark || seededRand(seed, mSalt + 5) < midTreeProb) &&
@@ -2790,7 +3131,9 @@ export class RoadsideClutter3D {
           const isAspenMid =
             this.isWesternMontane && seededRand(seed, mSalt + 6) > 0.72;
           const midAgeScale =
-            (0.85 + seededRand(seed, mSalt + 7) * 0.45) * mTaper.heightScale;
+            isAridClimate && !isIrrigatedMid
+              ? (0.42 + seededRand(seed, mSalt + 7) * 0.26) * mTaper.heightScale
+              : (0.85 + seededRand(seed, mSalt + 7) * 0.45) * mTaper.heightScale;
           composeNaturalTreeMatrix(mx, mGy, mz, seed, mSalt, this.tmpMat, midAgeScale);
           sampleTreeFoliageColor(
             this.biomeId,
@@ -2798,7 +3141,8 @@ export class RoadsideClutter3D {
             mSalt,
             this.tmpColor,
             isAspenMid,
-            this.isWesternMontane
+            this.isWesternMontane,
+            isIrrigatedMid
           );
           if (
             this.pushSliceInstanceColor(
@@ -2825,7 +3169,16 @@ export class RoadsideClutter3D {
             midOutcropScale,
             midOutcropScale * (0.95 + seededRand(seed, mSalt + 11) * 0.35)
           );
-          tintRockColorAt(mx, mz, mSalt);
+          if ((isAridClimate || spec.isArid) && seededRand(seed, mSalt + 12) < 0.45) {
+            const scrubHex =
+              aridScrubOutcropPal[
+                Math.floor(seededRand(seed, mSalt + 13) * aridScrubOutcropPal.length)
+              ];
+            const shade = 0.86 + seededRand(seed, mSalt + 14) * 0.22;
+            this.tmpColor.setHex(scrubHex).multiplyScalar(shade);
+          } else {
+            tintRockColorAt(mx, mz, mSalt);
+          }
           if (
             this.pushSliceInstanceColor(
               LAYER_MIDGROUND_OUTCROP,

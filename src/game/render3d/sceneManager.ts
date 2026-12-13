@@ -333,7 +333,7 @@ export class ThreeSceneRenderer {
   private activeThemeKey: string | null = null;
 
   private stylePreset: Render3DStylePreset = 'gamecube';
-  private terrainColorMode: TerrainColorMode3D = 'blended';
+  private terrainColorMode: TerrainColorMode3D = 'satellite';
   private satelliteOverlayEnabled = true;
   private cssWidth = 960;
   private cssHeight = 540;
@@ -723,18 +723,18 @@ export class ThreeSceneRenderer {
       mode === 'blended'
         ? 'Terrain: Blended (500m–1km)'
         : mode === 'satellite'
-          ? 'Terrain: Satellite'
+          ? 'Terrain: Full Satellite'
           : 'Terrain: Vertex Colors';
     return { mode, toastLabel };
   }
 
   public cycleTerrainColorMode(): TerrainColorCycleResult3D {
     const next: TerrainColorMode3D =
-      this.terrainColorMode === 'blended'
-        ? 'satellite'
-        : this.terrainColorMode === 'satellite'
+      this.terrainColorMode === 'satellite'
+        ? 'blended'
+        : this.terrainColorMode === 'blended'
           ? 'vertex'
-          : 'blended';
+          : 'satellite';
     return this.setTerrainColorMode(next);
   }
 
@@ -806,6 +806,7 @@ export class ThreeSceneRenderer {
 
   public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
     this.pelotonRenderer.setGraphicsQualityTier(tier);
+    this.scenery?.setGraphicsQualityTier(tier);
   }
 
   public getGraphicsQualityTier(): PelotonGraphicsQualityTier {
@@ -1553,6 +1554,7 @@ export class ThreeSceneRenderer {
       this.scenery = null;
     }
     this.scenery = nextScenery;
+    nextScenery.setGraphicsQualityTier(this.pelotonRenderer.getGraphicsQualityTier());
     this.scene.add(nextScenery.root);
     if (this.cameraRig.isInitialized()) {
       const liveDistM = this.cameraRig.getSmoothedDistM();
@@ -1741,6 +1743,7 @@ export class ThreeSceneRenderer {
     }
     if (this.scenery) {
       this.scenery.setStylePreset(this.stylePreset, maxAniso);
+      this.scenery.setGraphicsQualityTier(this.pelotonRenderer.getGraphicsQualityTier());
     }
     if (this.roadsideClutter) {
       this.roadsideClutter.setStylePreset(this.stylePreset);

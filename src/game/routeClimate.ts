@@ -97,11 +97,52 @@ export function computeDeMartonneAridityIndex(annualPrecipMm: number, meanTempC:
  * - `mediterranean`: `20 <= I < 30`
  * - `humid`: `I >= 30`
  */
+export const ARID_SCRUB_CUTOFF_INDEX = 12;
+export const SEMI_ARID_SCRUB_CUTOFF_INDEX = 20;
+
 export function classifyClimateAridityBand(aridityIndex: number): ClimateAridityBand {
   if (!Number.isFinite(aridityIndex) || aridityIndex < 10) return 'arid';
   if (aridityIndex < 20) return 'semi-arid';
   if (aridityIndex < 30) return 'mediterranean';
   return 'humid';
+}
+
+/**
+ * Returns true for arid (`I < 12`) and semi-arid (`12 <= I < 20`, e.g. Sedona) climates where
+ * wild terrain transitions from tall forest canopies to desert scrubland & compact juniper pockets.
+ */
+export function isAridOrSemiAridClimate(aridityIndex: number): boolean {
+  return Number.isFinite(aridityIndex) && aridityIndex < SEMI_ARID_SCRUB_CUTOFF_INDEX;
+}
+
+/**
+ * Computes the wild tree spawn multiplier `[0..1]` from De Martonne Aridity Index,
+ * applying a strict scrub override even inside dry OSM `wood`/`forest` polygons.
+ */
+export function computeWildAridTreeAllowance(
+  aridityIndex: number,
+  pixelCover: SatelliteGroundCoverKind = 'unknown',
+  hasOsmWood = false
+): number {
+  const safeI = clamp(Number.isFinite(aridityIndex) ? aridityIndex : 30, 0, 80);
+  if (safeI < ARID_SCRUB_CUTOFF_INDEX) {
+    return hasOsmWood || pixelCover === 'forest' ? 0.06 : 0.0;
+  }
+  if (safeI < SEMI_ARID_SCRUB_CUTOFF_INDEX) {
+    const t = (safeI - ARID_SCRUB_CUTOFF_INDEX) / (SEMI_ARID_SCRUB_CUTOFF_INDEX - ARID_SCRUB_CUTOFF_INDEX);
+    if (hasOsmWood || pixelCover === 'forest') {
+      return 0.08 + 0.14 * t;
+    }
+    if (pixelCover === 'bare') {
+      return 0.0;
+    }
+    return 0.02 + 0.06 * t;
+  }
+  if (safeI < 28) {
+    const t = (safeI - SEMI_ARID_SCRUB_CUTOFF_INDEX) / 8;
+    return hasOsmWood || pixelCover === 'forest' ? 0.55 + 0.45 * t : 0.30 + 0.70 * t;
+  }
+  return 1.0;
 }
 
 /**
@@ -691,7 +732,7 @@ const defaultWeightsScratch: ClimateClutterWeights = {
  * Constant-Budget Clutter Weight Solver:
  * Keeps total visual density constant (`treeWeight + shrubWeight + rockWeight + grassWeight === 1.0`)
  * across all aridity bands, local satellite ground-cover pixels, and subalpine/alpine elevations,
- * smoothly swapping trees for layered rock outcrops and low desert/alpine scrub in dry or high-altitude terrain.
+ * smoothly swapping wild trees for dense desert scrubland and rock outcrops across arid & semi-arid zones.
  */
 export function solveClimateClutterWeights(
   aridityIndex: number,
@@ -704,74 +745,79 @@ export function solveClimateClutterWeights(
 ): ClimateClutterWeights {
   const safeI = clamp(Number.isFinite(aridityIndex) ? aridityIndex : 30, 0, 80);
 
-  // 1. Continuous piecewise-linear interpolation across the 4 De Martonne aridity bands:
-  //    - Arid (I <= 5):         tree=0.02, shrub=0.43, rock=0.50, grass=0.05
-  //    - Semi-Arid (I = 15):    tree=0.08, shrub=0.47, rock=0.33, grass=0.12
-  //    - Mediterranean (I = 25):tree=0.25, shrub=0.40, rock=0.20, grass=0.15
-  //    - Humid (I >= 35):       tree=0.55, shrub=0.20, rock=0.10, grass=0.15
+  // 1. Continuous piecewise-linear interpolation across the De Martonne aridity bands:
+  //    - Arid (I <= 5):          tree=0.005, shrub=0.475, rock=0.47, grass=0.05
+  //    - Arid Cutoff (I = 12):   tree=0.015, shrub=0.565, rock=0.32, grass=0.10
+  //    - Semi-Arid (I = 20):     tree=0.055, shrub=0.545, rock=0.27, grass=0.13
+  //    - Mediterranean (I = 25): tree=0.25,  shrub=0.40,  rock=0.20, grass=0.15
+  //    - Humid (I >= 35):        tree=0.55,  shrub=0.20,  rock=0.10, grass=0.15
   let treeW: number;
   let shrubW: number;
   let rockW: number;
   let grassW: number;
 
   if (safeI <= 5) {
-    treeW = 0.02;
-    shrubW = 0.43;
-    rockW = 0.5;
+    treeW = 0.005;
+    shrubW = 0.475;
+    rockW = 0.47;
     grassW = 0.05;
-  } else if (safeI < 15) {
-    const t = (safeI - 5) / 10;
-    treeW = 0.02 + (0.08 - 0.02) * t;
-    shrubW = 0.43 + (0.47 - 0.43) * t;
-    rockW = 0.5 + (0.33 - 0.5) * t;
-    grassW = 0.05 + (0.12 - 0.05) * t;
+  } else if (safeI < ARID_SCRUB_CUTOFF_INDEX) {
+    const t = (safeI - 5) / (ARID_SCRUB_CUTOFF_INDEX - 5);
+    treeW = 0.005 + (0.015 - 0.005) * t;
+    shrubW = 0.475 + (0.565 - 0.475) * t;
+    rockW = 0.47 + (0.32 - 0.47) * t;
+    grassW = 0.05 + (0.10 - 0.05) * t;
+  } else if (safeI < SEMI_ARID_SCRUB_CUTOFF_INDEX) {
+    const t = (safeI - ARID_SCRUB_CUTOFF_INDEX) / (SEMI_ARID_SCRUB_CUTOFF_INDEX - ARID_SCRUB_CUTOFF_INDEX);
+    treeW = 0.015 + (0.055 - 0.015) * t;
+    shrubW = 0.565 + (0.545 - 0.565) * t;
+    rockW = 0.32 + (0.27 - 0.32) * t;
+    grassW = 0.10 + (0.13 - 0.10) * t;
   } else if (safeI < 25) {
-    const t = (safeI - 15) / 10;
-    treeW = 0.08 + (0.25 - 0.08) * t;
-    shrubW = 0.47 + (0.4 - 0.47) * t;
-    rockW = 0.33 + (0.2 - 0.33) * t;
-    grassW = 0.12 + (0.15 - 0.12) * t;
+    const t = (safeI - SEMI_ARID_SCRUB_CUTOFF_INDEX) / (25 - SEMI_ARID_SCRUB_CUTOFF_INDEX);
+    treeW = 0.055 + (0.25 - 0.055) * t;
+    shrubW = 0.545 + (0.40 - 0.545) * t;
+    rockW = 0.27 + (0.20 - 0.27) * t;
+    grassW = 0.13 + (0.15 - 0.13) * t;
   } else if (safeI < 35) {
     const t = (safeI - 25) / 10;
     treeW = 0.25 + (0.55 - 0.25) * t;
-    shrubW = 0.4 + (0.2 - 0.4) * t;
-    rockW = 0.2 + (0.1 - 0.2) * t;
+    shrubW = 0.40 + (0.20 - 0.40) * t;
+    rockW = 0.20 + (0.10 - 0.20) * t;
     grassW = 0.15;
   } else {
     treeW = 0.55;
-    shrubW = 0.2;
-    rockW = 0.1;
+    shrubW = 0.20;
+    rockW = 0.10;
     grassW = 0.15;
   }
 
-  // 2. Local satellite pixel ground-cover modulation (preserving constant sum = 1.0)
+  // 2. Local satellite pixel & dry-forest scrub override modulation (preserving constant sum = 1.0)
   if (!hasOsmWood) {
-    if (safeI < 10) {
-      // Arid desert: trees ONLY on genuinely dark-green riparian/oasis pixels or OSM wood
+    if (safeI < ARID_SCRUB_CUTOFF_INDEX) {
+      // Arid desert: zero wild trees except tiny localized juniper/riparian pockets
       if (pixelCover !== 'forest') {
         const freed = treeW;
         treeW = 0;
-        rockW += freed * 0.58;
-        shrubW += freed * 0.42;
+        shrubW += freed * 0.55;
+        rockW += freed * 0.45;
       } else {
-        // Riparian / oasis pocket in desert
-        const boost = 0.14;
-        treeW += boost;
-        rockW = Math.max(0.15, rockW - boost * 0.6);
-        shrubW = Math.max(0.15, shrubW - boost * 0.4);
+        const nextTree = Math.min(0.06, treeW + 0.045);
+        treeW = nextTree;
+        shrubW += 0.08;
+        rockW = Math.max(0.18, rockW - 0.125);
       }
-    } else if (safeI < 20) {
-      // Semi-arid: pinyon/juniper/scrub pine only on 'forest'/'meadow' pixels or OSM wood
+    } else if (safeI < SEMI_ARID_SCRUB_CUTOFF_INDEX) {
+      // Semi-arid: scrubland & rare gnarled juniper pockets
       if (pixelCover === 'bare') {
         const freed = treeW;
         treeW = 0;
-        rockW += freed * 0.6;
-        shrubW += freed * 0.4;
+        shrubW += freed * 0.40;
+        rockW += freed * 0.60;
       } else if (pixelCover === 'forest') {
-        const boost = 0.12;
-        treeW += boost;
-        rockW = Math.max(0.12, rockW - boost * 0.5);
-        shrubW = Math.max(0.2, shrubW - boost * 0.5);
+        treeW = Math.min(0.11, treeW + 0.045);
+        shrubW += 0.08;
+        rockW = Math.max(0.16, rockW - 0.125);
       }
     } else {
       // Mediterranean & Humid: suppress trees on bare rock / open meadow pastures
@@ -795,8 +841,18 @@ export function solveClimateClutterWeights(
       }
     }
   } else {
-    // Explicit OpenFreeMap wood/forest polygon
-    if (treeW < 0.38) {
+    // Dry-Forest Scrub Override inside arid / semi-arid OSM wood polygons (e.g. Coconino NF -> juniper scrubland)
+    if (safeI < ARID_SCRUB_CUTOFF_INDEX) {
+      treeW = Math.min(0.06, Math.max(treeW, 0.045));
+      shrubW = Math.max(shrubW, 0.58);
+      rockW = Math.max(0.20, rockW - 0.10);
+    } else if (safeI < SEMI_ARID_SCRUB_CUTOFF_INDEX) {
+      const t = (safeI - ARID_SCRUB_CUTOFF_INDEX) / (SEMI_ARID_SCRUB_CUTOFF_INDEX - ARID_SCRUB_CUTOFF_INDEX);
+      const dryCap = 0.06 + 0.08 * t;
+      treeW = Math.min(dryCap, Math.max(treeW, dryCap * 0.85));
+      shrubW = Math.min(0.72, shrubW + 0.14);
+      rockW = Math.max(0.14, rockW - 0.12);
+    } else if (treeW < 0.38) {
       const boost = 0.38 - treeW;
       treeW = 0.38;
       rockW = Math.max(0.06, rockW - boost * 0.55);
@@ -833,4 +889,48 @@ export function solveClimateClutterWeights(
     !isAboveTreeline && safeI < 12 && meanTempC > 13 && absElevM < 2100;
 
   return out;
+}
+
+function climateSeededRand(seed: number, salt: number): number {
+  let x = (seed ^ Math.imul(salt + 1, 0x9e3779b1)) >>> 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x85ebca6b) >>> 0;
+  x ^= x >>> 13;
+  x = Math.imul(x, 0xc2b2ae35) >>> 0;
+  x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+
+/**
+ * Computes 1–3 deterministic yard-tree perimeter offsets around a building footprint `(widthM x depthM)`
+ * rotated by `yawRad`, placing irrigated shade trees snugly outside the walls without overlapping the roof.
+ * Strictly zero heap allocations when `outOffsets` is reused across calls.
+ */
+export function computeBuildingYardTreeOffsets(
+  widthM: number,
+  depthM: number,
+  yawRad: number,
+  seed: number,
+  salt: number,
+  outOffsets: Array<{ dx: number; dz: number }>
+): number {
+  const maxSlots = Math.min(3, outOffsets.length);
+  if (maxSlots <= 0) return 0;
+
+  const safeW = Number.isFinite(widthM) ? Math.max(2, widthM) : 8;
+  const safeD = Number.isFinite(depthM) ? Math.max(2, depthM) : 8;
+  const baseRadius = Math.hypot(safeW, safeD) * 0.5;
+  const targetCount = Math.min(maxSlots, 1 + Math.floor(climateSeededRand(seed, salt + 1) * 3));
+
+  let angle = yawRad + climateSeededRand(seed, salt + 2) * Math.PI * 2;
+  for (let i = 0; i < targetCount; i++) {
+    if (i > 0) {
+      angle += 1.45 + climateSeededRand(seed, salt + 10 + i * 7) * 1.15;
+    }
+    const radialDist = baseRadius + 2.4 + climateSeededRand(seed, salt + 20 + i * 7) * 3.6;
+    outOffsets[i].dx = Math.cos(angle) * radialDist;
+    outOffsets[i].dz = Math.sin(angle) * radialDist;
+  }
+
+  return targetCount;
 }

@@ -31,11 +31,19 @@ import {
 import { buildCourseRoadMeshes, sampleRoadVergeApronY } from './roadMeshBuilder.ts';
 import { PackPositioning3D } from './packPositioning3d.ts';
 import { syncSharedRoadElevations } from '../routeDemElevation.ts';
-import { createFallbackOsmSceneryDataset } from './osmLandcover3d.ts';
+import {
+  MASK_FOREST,
+  createFallbackOsmSceneryDataset,
+  createMaskBackedDataset,
+  packMaskCell,
+  type OsmBuildingFootprint3D,
+} from './osmLandcover3d.ts';
 import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { SceneryInstancer3D } from './sceneryInstancer3d.ts';
 import {
   BIOME_SATELLITE_TREE_PALETTES,
+  IRRIGATED_YARD_TREE_PALETTE,
+  buildAridJuniperTreeGeometry,
   buildAspenTreeGeometry,
   buildBroadleafTreeGeometry,
   buildConiferTreeGeometry,
@@ -48,6 +56,7 @@ import {
   composeNaturalTreeMatrix,
   computeGeographicTreelineM,
   computeSubalpineTreelineTaper,
+  mapVariantToArchetype,
   sampleTreeFoliageColor,
 } from './treeGeometry3d.ts';
 import { ALPINE_ROUTE } from '../track.ts';
@@ -1563,7 +1572,7 @@ test('Geographic treeline, subalpine taper, aspen & 18-tri midground silhouette 
   coTerrain.dispose();
 });
 
-test('3-mode terrain coloring (Blended 500m-1000m default -> Satellite -> Vertex), low-poly arid outcrops & desert scrub, and constant-budget arid roadside clutter', async () => {
+test('3-mode terrain coloring (Full Satellite default -> Blended 500m-1000m -> Vertex), low-poly arid outcrops & desert scrub, and constant-budget arid roadside clutter', async () => {
   // 1. Verify Blended 500m-1000m road-distance satellite weight math & 3-mode cycling
   assert.equal(BLENDED_ROAD_VERTEX_INNER_M, 500);
   assert.equal(BLENDED_ROAD_SATELLITE_OUTER_M, 1000);
@@ -1576,10 +1585,10 @@ test('3-mode terrain coloring (Blended 500m-1000m default -> Satellite -> Vertex
   assert.equal(computeBlendedSatelliteWeight(2500, 'vertex'), 0);
 
   const terrain = new Terrain3D();
-  assert.equal(terrain.getTerrainColorMode(), 'blended', 'default terrain color mode must be blended');
-  assert.equal(terrain.cycleTerrainColorMode(), 'satellite');
-  assert.equal(terrain.cycleTerrainColorMode(), 'vertex');
+  assert.equal(terrain.getTerrainColorMode(), 'satellite', 'default terrain color mode must be satellite');
   assert.equal(terrain.cycleTerrainColorMode(), 'blended');
+  assert.equal(terrain.cycleTerrainColorMode(), 'vertex');
+  assert.equal(terrain.cycleTerrainColorMode(), 'satellite');
 
   // 2. Verify low-poly layered rock outcrop, desert scrub, and 18-tri midground outcrop geometries
   const outcropGeo = buildLayeredOutcropGeo(809);
@@ -1666,6 +1675,11 @@ test('3-mode terrain coloring (Blended 500m-1000m default -> Satellite -> Vertex
       } as unknown as THREE.WebGLProgramParametersWithUniforms;
       mat.onBeforeCompile(mockShader, null as unknown as THREE.WebGLRenderer);
       assert.ok(mockShader.uniforms.uDetailCamPos !== undefined, `${obj.name} must bind uDetailCamPos`);
+      assert.equal(
+        mockShader.uniforms.uTerrainColorMode?.value,
+        1,
+        `${obj.name} must bind default Full Satellite uTerrainColorMode === 1`
+      );
       assert.ok(mockShader.vertexShader.includes('varying vec3 vTerrainWorldPos;'));
       assert.ok(mockShader.fragmentShader.includes('float camDist = distance(vTerrainWorldPos, uDetailCamPos);'));
       assert.ok(mockShader.fragmentShader.includes('smoothstep(500.0, 1000.0, camDist)'));
@@ -1677,7 +1691,12 @@ test('3-mode terrain coloring (Blended 500m-1000m default -> Satellite -> Vertex
       assert.ok(mockShader.fragmentShader.includes('terrainVertColor = vColor.rgb;'));
       assert.ok(!mockShader.fragmentShader.includes('terrainVertColor = vColor;'));
       assert.ok(mockShader.fragmentShader.includes('#include <fog_fragment>'));
-      if (isTier1) checkedTier1Shader = true;
+      if (isTier1) {
+        assert.ok(mockShader.fragmentShader.includes('satMicroSurface'), 'Tier 1 must preserve hue-neutral satellite micro-grain');
+        assert.ok(mockShader.fragmentShader.includes('furrowStrength'), 'Tier 1 must modulate farmland furrow strength by satBlendWeight');
+        assert.ok(mockShader.fragmentShader.includes('vFarmland'), 'Tier 1 must preserve vFarmland varying');
+        checkedTier1Shader = true;
+      }
       if (isTier2) checkedTier2Shader = true;
     }
   });
@@ -1720,4 +1739,228 @@ test('3-mode terrain coloring (Blended 500m-1000m default -> Satellite -> Vertex
 
   desertClutter.dispose();
   terrain.dispose();
+});
+
+test('Arid juniper archetype, Dry-Forest Scrub Override in Sedona woodland polygons, and irrigated building-edge yard shade trees', async () => {
+  // 1. Verify compact gnarled juniper geometry, variant mapping, and irrigated foliage tinting
+  assert.equal(mapVariantToArchetype('aridTree'), 'juniper');
+  assert.equal(mapVariantToArchetype('juniper'), 'juniper');
+  assert.equal(mapVariantToArchetype('umbrella'), 'umbrellaPine');
+
+  const juniper = buildAridJuniperTreeGeometry(606);
+  juniper.trunkGeo.computeBoundingBox();
+  juniper.foliageGeo.computeBoundingBox();
+  assert.ok(
+    juniper.trunkGeo.boundingBox!.min.y <= -1.2,
+    `expected juniper trunk root skirt <= -1.2m, got ${juniper.trunkGeo.boundingBox!.min.y}`
+  );
+  assert.ok(
+    juniper.foliageGeo.boundingBox!.max.y >= 2.6 && juniper.foliageGeo.boundingBox!.max.y <= 3.9,
+    `expected compact juniper crown height in [2.6m..3.9m], got ${juniper.foliageGeo.boundingBox!.max.y}`
+  );
+  assert.ok(
+    juniper.foliageGeo.getAttribute('color') !== undefined,
+    'juniper foliage must include baked AO vertex colors'
+  );
+  juniper.trunkGeo.dispose();
+  juniper.foliageGeo.dispose();
+
+  const wildCol = new THREE.Color();
+  const yardCol = new THREE.Color();
+  let sumWildGreenExcess = 0;
+  let sumYardGreenExcess = 0;
+  for (let i = 0; i < IRRIGATED_YARD_TREE_PALETTE.length * 2; i++) {
+    sampleTreeFoliageColor('arid', 777, i + 1, wildCol, false, false, false);
+    sampleTreeFoliageColor('arid', 777, i + 1, yardCol, false, false, true);
+    sumWildGreenExcess += wildCol.g - wildCol.r;
+    sumYardGreenExcess += yardCol.g - yardCol.r;
+  }
+  assert.ok(
+    sumYardGreenExcess > sumWildGreenExcess + 0.08,
+    `expected irrigated yard palette to yield healthier green excess over wild arid scrub (yard=${sumYardGreenExcess.toFixed(3)}, wild=${sumWildGreenExcess.toFixed(3)})`
+  );
+
+  // 2. Synthetic Sedona AZ-179 semi-arid corridor (34.85N, -111.76W, 1300m)
+  const lat0 = 34.85;
+  const lon0 = -111.76;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+  const sedonaPts: GpxTrackPoint[] = [];
+  for (let i = 0; i <= 80; i++) {
+    const d = i * 25;
+    sedonaPts.push({
+      lat: lat0 + (d * 0.85) / metersPerDegLat,
+      lon: lon0 + (d * 0.5268) / (metersPerDegLat * cosLat),
+      ele: 1300 + d * 0.01,
+      cumulativeDistanceMeters: d,
+    });
+  }
+  const sedonaCourse: CourseRoute = {
+    id: 'sedona-az179-scrub-test',
+    name: 'Sedona AZ-179 Red Rock Corridor',
+    description: '',
+    totalDistanceKm: 2.0,
+    totalAscentMeters: 20,
+    maxGradient: 2,
+    theme: 'desert',
+    sectors: [
+      {
+        id: 's1',
+        name: 'AZ-179',
+        startKm: 0,
+        endKm: 2.0,
+        description: '',
+        avgGradient: 0.01,
+        maxGradient: 0.02,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: sedonaPts,
+  };
+
+  const sedonaSpline = new CourseSpline3D(sedonaCourse);
+  const sedonaTerrain = new Terrain3D();
+  await sedonaTerrain.buildForCourse(sedonaSpline, sedonaCourse, 'desert', 'gamecube', () => false, {
+    terrainColorMode: 'vertex',
+    satelliteOverlayEnabled: false,
+  });
+
+  // Paint corridor with OSM MASK_FOREST (simulating Coconino National Forest woodland tag in semi-arid zone)
+  const cellSizeM = 20;
+  const forestMasks = new Map<number, number>();
+  const frame = createRoadFrame3D();
+  for (let d = -40; d <= 2040; d += 40) {
+    sedonaSpline.sampleRoadFrame(d, 0, frame);
+    const gx0 = Math.floor(frame.position.x / cellSizeM);
+    const gz0 = Math.floor(frame.position.z / cellSizeM);
+    for (let dz = -18; dz <= 18; dz++) {
+      for (let dx = -18; dx <= 18; dx++) {
+        forestMasks.set(packMaskCell(gx0 + dx, gz0 + dz), MASK_FOREST);
+      }
+    }
+  }
+
+  const countActiveRingInstances = (mesh: THREE.InstancedMesh): number => {
+    const arr = mesh.instanceMatrix.array as Float32Array;
+    let active = 0;
+    for (let i = 0; i < mesh.count; i++) {
+      const o = i * 16;
+      if (Math.hypot(arr[o], arr[o + 1], arr[o + 2]) > 1e-4) {
+        active++;
+      }
+    }
+    return active;
+  };
+
+  // 2A. Open dry-forest scrubland (NO buildings): suppresses umbrella trees & keeps scrub >> junipers
+  const dryForestOsm = createMaskBackedDataset(
+    'openfreemap',
+    1,
+    14,
+    cellSizeM,
+    forestMasks,
+    [],
+    sedonaCourse,
+    sedonaSpline,
+    sedonaTerrain
+  );
+  const dryClutter = new RoadsideClutter3D();
+  dryClutter.configureForCourse(sedonaSpline, sedonaTerrain, dryForestOsm, sedonaCourse, 'arid', 'gamecube');
+  dryClutter.update(700);
+  const dryStats = dryClutter.getActiveStats();
+  const dryTreesB = dryClutter.root.getObjectByName('clutter-trees-b') as THREE.InstancedMesh;
+  const dryTreesBCount = countActiveRingInstances(dryTreesB);
+  assert.equal(dryTreesBCount, 0, 'open arid forest without parks/homes must not spawn irrigated shade trees');
+  assert.ok(
+    dryStats.bushes > dryStats.trees * 4,
+    `expected Sedona dry-forest scrub override to keep bushes+scrub (>4x) above wild junipers (bushes=${dryStats.bushes}, trees=${dryStats.trees})`
+  );
+
+  const dryScenery = new SceneryInstancer3D();
+  const drySceneryStats = dryScenery.buildForCourse(sedonaSpline, sedonaTerrain, dryForestOsm, sedonaCourse, 'arid', 'gamecube');
+  let dryUmbrellaCount = 0;
+  let dryShadeCount = 0;
+  dryScenery.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    if (obj.name.endsWith(':umbrella:foliage')) dryUmbrellaCount += obj.count;
+    if (obj.name.endsWith(':deciduous:foliage') || obj.name.endsWith(':pine:foliage')) {
+      dryShadeCount += obj.count;
+    }
+  });
+  assert.equal(dryUmbrellaCount, 0, 'arid scenery must never spawn tall umbrella trees');
+  assert.ok(
+    dryShadeCount <= drySceneryStats.buildings * 3,
+    `irrigated shade trees in arid zone (${dryShadeCount}) must strictly stay bounded by rural cottages (${drySceneryStats.buildings * 3}) and never spawn in wild forest`
+  );
+  assert.ok(
+    drySceneryStats.trees <= 90,
+    `expected sparse localized wild junipers (<=90) inside Sedona dry-forest polygon, got ${drySceneryStats.trees}`
+  );
+  dryScenery.dispose();
+
+  // 2B. Mapped desert homes along the same corridor: irrigated shade trees cluster tightly around homes
+  const desertHomes: OsmBuildingFootprint3D[] = [];
+  for (let i = 0; i < 12; i++) {
+    const bd = 240 + i * 120;
+    const bSide = i % 2 === 0 ? -1 : 1;
+    sedonaSpline.sampleRoadFrame(bd, bSide * 26.0, frame);
+    desertHomes.push({
+      x: frame.position.x,
+      z: frame.position.z,
+      widthM: 11,
+      depthM: 9,
+      heightM: 5.5,
+      yawRad: Math.atan2(frame.right.x, frame.right.z),
+      distToRoadM: 26.0,
+      hasExplicitHeight: true,
+    });
+  }
+  const homesOsm = createMaskBackedDataset(
+    'openfreemap',
+    1,
+    14,
+    cellSizeM,
+    forestMasks,
+    desertHomes,
+    sedonaCourse,
+    sedonaSpline,
+    sedonaTerrain
+  );
+
+  const homesClutter = new RoadsideClutter3D();
+  homesClutter.configureForCourse(sedonaSpline, sedonaTerrain, homesOsm, sedonaCourse, 'arid', 'gamecube');
+  homesClutter.update(700);
+  const homesStats = homesClutter.getActiveStats();
+  const homesTreesB = homesClutter.root.getObjectByName('clutter-trees-b') as THREE.InstancedMesh;
+  const homesTreesBCount = countActiveRingInstances(homesTreesB);
+  assert.ok(
+    homesTreesBCount >= 6,
+    `expected irrigated building-edge shade trees (clutter-trees-b >= 6) around Sedona homes, got ${homesTreesBCount}`
+  );
+  assert.ok(
+    homesStats.trees > dryStats.trees,
+    `expected residential homes to raise total trees above wild desert (homes=${homesStats.trees} vs wild=${dryStats.trees})`
+  );
+
+  const homesScenery = new SceneryInstancer3D();
+  homesScenery.buildForCourse(sedonaSpline, sedonaTerrain, homesOsm, sedonaCourse, 'arid', 'gamecube');
+  let homesUmbrellaCount = 0;
+  let homesShadeCount = 0;
+  homesScenery.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    if (obj.name.endsWith(':umbrella:foliage')) homesUmbrellaCount += obj.count;
+    if (obj.name.endsWith(':deciduous:foliage') || obj.name.endsWith(':pine:foliage')) {
+      homesShadeCount += obj.count;
+    }
+  });
+  assert.equal(homesUmbrellaCount, 0, 'irrigated arid yards must not fall back to umbrella trees');
+  assert.ok(
+    homesShadeCount >= 10 && homesShadeCount > dryShadeCount,
+    `expected SceneryInstancer3D to cluster >=10 watered shade trees around 12 desert homes (> rural fallback ${dryShadeCount}), got ${homesShadeCount}`
+  );
+
+  homesScenery.dispose();
+  homesClutter.dispose();
+  dryClutter.dispose();
+  sedonaTerrain.dispose();
 });

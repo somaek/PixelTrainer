@@ -6,12 +6,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ARID_SCRUB_CUTOFF_INDEX,
+  SEMI_ARID_SCRUB_CUTOFF_INDEX,
   buildClimateCacheKey,
   classifyClimateAridityBand,
   classifySatelliteRgbGroundCover,
+  computeBuildingYardTreeOffsets,
   computeDeMartonneAridityIndex,
+  computeWildAridTreeAllowance,
   estimateFallbackClimateSample,
   getImmediateRouteClimateProfile,
+  isAridOrSemiAridClimate,
   quantizeClimateCoord,
   resolveRouteClimateProfile,
   sampleRouteClimateAt,
@@ -266,9 +271,17 @@ test('Local satellite RGB pixel ground-cover classifier and constant-budget clut
     `expected rocks/outcrops + desert scrub to dominate arid bare ground (>=0.85), got ${w.rockWeight + w.shrubWeight}`
   );
 
-  // Explicit OSM forest polygon in arid zone still preserves trees
+  // Explicit OSM forest polygon in arid/semi-arid zone applies Dry-Forest Scrub Override (dense bushes + sparse juniper pockets)
   solveClimateClutterWeights(5.0, 22, 650, 3400, 'bare', true, w);
-  assert.ok(w.treeWeight >= 0.35, 'explicit OSM forest polygon must still spawn trees in arid zone');
+  assert.ok(w.treeWeight <= 0.08, `expected arid OSM wood treeWeight <= 0.08, got ${w.treeWeight}`);
+  assert.ok(w.shrubWeight >= 0.50, `expected arid OSM wood shrubWeight >= 0.50, got ${w.shrubWeight}`);
+
+  solveClimateClutterWeights(15.0, 18, 1300, 3400, 'forest', true, w);
+  assert.ok(w.treeWeight <= 0.14, `expected semi-arid OSM wood treeWeight <= 0.14, got ${w.treeWeight}`);
+  assert.ok(w.shrubWeight >= 0.52, `expected semi-arid OSM wood shrubWeight >= 0.52, got ${w.shrubWeight}`);
+
+  solveClimateClutterWeights(28.0, 16, 400, 2400, 'forest', true, w);
+  assert.ok(w.treeWeight >= 0.38, `expected humid/mediterranean OSM wood treeWeight >= 0.38, got ${w.treeWeight}`);
 
   // 4. Above geographic treeline -> rocky alpine tundra (treeWeight = 0, rocks dominate)
   solveClimateClutterWeights(40.0, 6, 3600, 3400, 'forest', true, w);
@@ -278,4 +291,54 @@ test('Local satellite RGB pixel ground-cover classifier and constant-budget clut
     w.rockWeight >= 0.5,
     `expected rocky alpine tundra above treeline to boost rockWeight (>=0.5), got ${w.rockWeight}`
   );
+});
+
+test('isAridOrSemiAridClimate, computeWildAridTreeAllowance, and computeBuildingYardTreeOffsets', () => {
+  assert.equal(ARID_SCRUB_CUTOFF_INDEX, 12);
+  assert.equal(SEMI_ARID_SCRUB_CUTOFF_INDEX, 20);
+
+  // Arid & semi-arid (< 20) vs Mediterranean/Humid (>= 20)
+  for (const dryI of [5, 12, 18.1, 19.9]) {
+    assert.equal(isAridOrSemiAridClimate(dryI), true, `expected I=${dryI} to be arid/semi-arid`);
+  }
+  for (const moistI of [20, 24.8, 35, 60]) {
+    assert.equal(isAridOrSemiAridClimate(moistI), false, `expected I=${moistI} to be >= 20 (non-arid)`);
+  }
+
+  // Wild arid allowance suppresses bare open desert to 0, keeps forest/OSM wood tiny, and preserves moist zones at 1.0
+  assert.equal(computeWildAridTreeAllowance(5.3, 'bare', false), 0);
+  assert.equal(computeWildAridTreeAllowance(16.0, 'bare', false), 0);
+  const semiDryForest = computeWildAridTreeAllowance(16.0, 'forest', true);
+  assert.ok(semiDryForest > 0 && semiDryForest <= 0.22, `expected small dry-forest pocket allowance, got ${semiDryForest}`);
+  const hyperAridWood = computeWildAridTreeAllowance(5.3, 'unknown', true);
+  assert.ok(hyperAridWood > 0 && hyperAridWood <= 0.08, `expected tiny hyper-arid wood pocket allowance, got ${hyperAridWood}`);
+  const medBare = computeWildAridTreeAllowance(24.8, 'bare', false);
+  assert.ok(medBare > 0.70 && medBare < 0.75, `expected smooth Mediterranean transition allowance around 0.72, got ${medBare}`);
+  assert.equal(computeWildAridTreeAllowance(28.0, 'bare', false), 1.0);
+  assert.equal(computeWildAridTreeAllowance(40.0, 'forest', true), 1.0);
+
+  // Building yard tree offsets: 1-3 deterministic positions snugly outside perimeter, zero heap churn
+  const buf = [
+    { dx: 0, dz: 0 },
+    { dx: 0, dz: 0 },
+    { dx: 0, dz: 0 },
+  ];
+  const count = computeBuildingYardTreeOffsets(11, 9, 0.4, 4242, 77, buf);
+  assert.ok(count >= 1 && count <= 3, `expected 1..3 yard offsets, got ${count}`);
+  const minExpectDist = Math.hypot(11, 9) * 0.5 + 2.0;
+  for (let i = 0; i < count; i++) {
+    const r = Math.hypot(buf[i].dx, buf[i].dz);
+    assert.ok(r >= minExpectDist, `yard offset ${i} radius ${r.toFixed(2)}m must clear building corners (>=${minExpectDist.toFixed(2)}m)`);
+  }
+  const buf2 = [
+    { dx: 0, dz: 0 },
+    { dx: 0, dz: 0 },
+    { dx: 0, dz: 0 },
+  ];
+  const count2 = computeBuildingYardTreeOffsets(11, 9, 0.4, 4242, 77, buf2);
+  assert.equal(count2, count);
+  for (let i = 0; i < count; i++) {
+    assert.equal(buf2[i].dx, buf[i].dx);
+    assert.equal(buf2[i].dz, buf[i].dz);
+  }
 });

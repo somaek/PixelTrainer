@@ -630,25 +630,160 @@ export function createSculptedSockAndShoeGeometry(): THREE.BufferGeometry {
   return mergePartGeometries(parts);
 }
 
+interface AngledNeckStation {
+  cy: number;
+  cz: number;
+  rx: number;
+  rPerp: number;
+  color: number;
+}
+
+/**
+ * Lofts an elliptical neck tube perpendicular to the forward-leaning cervical spine curve
+ * so the angled neck stays sleek behind the jaw and enters the jersey collar without bulging.
+ */
+function buildAngledNeckGeometry(
+  stations: readonly AngledNeckStation[],
+  segs = 7
+): THREE.BufferGeometry {
+  const count = stations.length;
+  const angleOffset = Math.PI / segs;
+  const ringPtsX: Float32Array[] = [];
+  const ringPtsY: Float32Array[] = [];
+  const ringPtsZ: Float32Array[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const prev = stations[Math.max(0, i - 1)];
+    const next = stations[Math.min(count - 1, i + 1)];
+    let ty = next.cy - prev.cy;
+    let tz = next.cz - prev.cz;
+    const len = Math.hypot(ty, tz) || 1;
+    ty /= len;
+    tz /= len;
+    // Right-handed frame (N, +X, T): N = (0, -tz, ty) points anterior-downward
+    const ny = -tz;
+    const nz = ty;
+    const st = stations[i];
+    const px = new Float32Array(segs);
+    const py = new Float32Array(segs);
+    const pz = new Float32Array(segs);
+    for (let s = 0; s < segs; s++) {
+      const theta = angleOffset + (s / segs) * Math.PI * 2;
+      const c = Math.cos(theta) * st.rPerp;
+      px[s] = Math.sin(theta) * st.rx;
+      py[s] = st.cy + ny * c;
+      pz[s] = st.cz + nz * c;
+    }
+    ringPtsX.push(px);
+    ringPtsY.push(py);
+    ringPtsZ.push(pz);
+  }
+
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const cTmp = new THREE.Color();
+
+  const pushTri = (
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    hexColor: number
+  ): void => {
+    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    cTmp.setHex(hexColor);
+    colors.push(cTmp.r, cTmp.g, cTmp.b, cTmp.r, cTmp.g, cTmp.b, cTmp.r, cTmp.g, cTmp.b);
+  };
+
+  for (let r = 0; r < count - 1; r++) {
+    const axArr = ringPtsX[r];
+    const ayArr = ringPtsY[r];
+    const azArr = ringPtsZ[r];
+    const bxArr = ringPtsX[r + 1];
+    const byArr = ringPtsY[r + 1];
+    const bzArr = ringPtsZ[r + 1];
+    const bandColor = stations[r].color;
+
+    for (let s = 0; s < segs; s++) {
+      const sNext = (s + 1) % segs;
+      pushTri(
+        axArr[s],
+        ayArr[s],
+        azArr[s],
+        axArr[sNext],
+        ayArr[sNext],
+        azArr[sNext],
+        bxArr[sNext],
+        byArr[sNext],
+        bzArr[sNext],
+        bandColor
+      );
+      pushTri(
+        axArr[s],
+        ayArr[s],
+        azArr[s],
+        bxArr[sNext],
+        byArr[sNext],
+        bzArr[sNext],
+        bxArr[s],
+        byArr[s],
+        bzArr[s],
+        bandColor
+      );
+    }
+  }
+
+  // Cap tapered lower collar root
+  const r0 = stations[0];
+  const px0 = ringPtsX[0];
+  const py0 = ringPtsY[0];
+  const pz0 = ringPtsZ[0];
+  for (let s = 0; s < segs; s++) {
+    const sNext = (s + 1) % segs;
+    pushTri(
+      0,
+      r0.cy,
+      r0.cz,
+      px0[sNext],
+      py0[sNext],
+      pz0[sNext],
+      px0[s],
+      py0[s],
+      pz0[s],
+      r0.color
+    );
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
+  geom.computeVertexNormals();
+  return geom;
+}
+
 /**
  * 9. Sculpted Low-Poly Head + Neck (~76 tris).
- * Faceted neck connects cleanly downward/backward into the jersey collar; sculpted jawline,
+ * Angled cervical neck connects cleanly downward/backward into the jersey collar; sculpted jawline,
  * chin, cheekbones, nose bridge, and subtle ear bevels using neutral white/light-grey vertex
  * shading so the deterministic natural skin tone palette multiplies cleanly.
  */
 export function createSculptedHeadAndNeckGeometry(): THREE.BufferGeometry {
   const parts: GeometryPartInput[] = [];
 
-  // Faceted neck with a rounded lower root dome extending deep into the torso collar
-  // so the neck never detaches or exposes a flat base cap when leaning forward into an aero tuck.
-  const neck = buildLoftedProfileGeometry(
+  // Slender forward-angled cervical neck seated squarely inside the torso collar without dangling below the chin
+  const neck = buildAngledNeckGeometry(
     [
-      { y: -0.195, rx: 0.036, rz: 0.038, oz: -0.068, color: 0xd6d6d6 },
-      { y: -0.160, rx: 0.056, rz: 0.058, oz: -0.054, color: 0xdfdfdf },
-      { y: -0.114, rx: 0.049, rz: 0.050, oz: -0.033, color: 0xe8e8e8 },
-      { y: -0.060, rx: 0.045, rz: 0.047, oz: -0.015, color: 0xf4f4f4 },
+      { cy: -0.100, cz: -0.098, rx: 0.032, rPerp: 0.032, color: 0xd6d6d6 },
+      { cy: -0.084, cz: -0.072, rx: 0.041, rPerp: 0.038, color: 0xe2e2e2 },
+      { cy: -0.064, cz: -0.042, rx: 0.039, rPerp: 0.038, color: 0xebebeb },
+      { cy: -0.042, cz: -0.014, rx: 0.041, rPerp: 0.042, color: 0xf2f2f2 },
     ],
-    { radialSegments: 7, capBottom: true, capTop: false }
+    7
   );
   parts.push({ geom: neck });
 

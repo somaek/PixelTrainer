@@ -1445,6 +1445,149 @@ test('PelotonRenderer3D gates secondary motion and dynamic ankling by camera dis
   renderer.dispose();
 });
 
+test('PelotonRenderer3D keeps angled cervical neck seated cleanly inside torso collar without chin bulge across poses and builds', () => {
+  const headNeckGeom = createSculptedHeadAndNeckGeometry();
+  const hPos = headNeckGeom.getAttribute('position');
+  const hNorm = headNeckGeom.getAttribute('normal');
 
+  // Neck side triangles occupy the initial 42 triangles (3 bands * 7 segs * 2 tris = 126 vertices),
+  // followed by the 7-tri bottom root cap (vertices 126..146).
+  const neckSideVertEnd = 3 * 7 * 2 * 3;
+  const neckAllVertEnd = neckSideVertEnd + 7 * 3;
+  let minNeckSideDot = Infinity;
+  const vNormTmp = new THREE.Vector3();
+  const vOffsetTmp = new THREE.Vector3();
+  for (let v = 0; v < neckSideVertEnd; v += 3) {
+    const cx = (hPos.getX(v) + hPos.getX(v + 1) + hPos.getX(v + 2)) / 3;
+    const cy = (hPos.getY(v) + hPos.getY(v + 1) + hPos.getY(v + 2)) / 3;
+    const cz = (hPos.getZ(v) + hPos.getZ(v + 1) + hPos.getZ(v + 2)) / 3;
+    // Cervical centerline lies along x = 0, cz ~ cy * 1.44 + 0.047
+    const centerZ = ((cy + 0.100) / 0.058) * 0.084 - 0.098;
+    vOffsetTmp.set(cx, cy - cy, cz - centerZ);
+    vNormTmp.fromBufferAttribute(hNorm, v);
+    const radialDot = vOffsetTmp.x * vNormTmp.x + vOffsetTmp.z * vNormTmp.z;
+    if (radialDot < minNeckSideDot) minNeckSideDot = radialDot;
+  }
+  assert.ok(minNeckSideDot > 0, `angled neck side normals must face strictly outward (minDot=${minNeckSideDot.toFixed(5)})`);
 
+  // Sample torso silhouette envelope (matches TORSO_PROFILE_RINGS)
+  const torsoRings = [
+    { y: 0.132, rx: 0.136, rz: 0.100, oz: -0.008 },
+    { y: 0.210, rx: 0.148, rz: 0.110, oz: -0.028 },
+    { y: 0.375, rx: 0.162, rz: 0.121, oz: -0.052 },
+    { y: 0.560, rx: 0.180, rz: 0.130, oz: -0.066 },
+    { y: 0.735, rx: 0.188, rz: 0.124, oz: -0.048 },
+    { y: 0.850, rx: 0.180, rz: 0.114, oz: -0.016 },
+    { y: 0.940, rx: 0.142, rz: 0.096, oz: 0.014 },
+    { y: 0.998, rx: 0.106, rz: 0.084, oz: 0.032 },
+    { y: 1.045, rx: 0.080, rz: 0.076, oz: 0.044 },
+  ];
+  const sampleTorsoEnvelope = (ly: number) => {
+    if (ly <= torsoRings[0].y) return torsoRings[0];
+    if (ly >= torsoRings[torsoRings.length - 1].y) return torsoRings[torsoRings.length - 1];
+    for (let i = 0; i < torsoRings.length - 1; i++) {
+      const a = torsoRings[i];
+      const b = torsoRings[i + 1];
+      if (ly >= a.y && ly <= b.y) {
+        const t = (ly - a.y) / (b.y - a.y);
+        return {
+          rx: a.rx + (b.rx - a.rx) * t,
+          rz: a.rz + (b.rz - a.rz) * t,
+          oz: a.oz + (b.oz - a.oz) * t,
+        };
+      }
+    }
+    return torsoRings[torsoRings.length - 1];
+  };
 
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D(4);
+  const headMesh = renderer.root.getObjectByName('peloton-head') as THREE.InstancedMesh;
+  const torsoMesh = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
+  const headMat = new THREE.Matrix4();
+  const torsoMat = new THREE.Matrix4();
+  const relMat = new THREE.Matrix4();
+  const ptTorso = new THREE.Vector3();
+
+  const poseConfigs: Array<{ expected: string; steps: number; overrides: Partial<RiderState> }> = [
+    { expected: 'steady', steps: 90, overrides: { power: 260, targetRole: 'auto', currentGradient: 0 } },
+    { expected: 'hardPull', steps: 90, overrides: { power: 410, posture: 'drops', targetRole: 'pull', currentGradient: 0 } },
+    { expected: 'drafting', steps: 90, overrides: { power: 220, draftBenefit: 0.45, targetRole: 'draft', currentGradient: 0 } },
+    { expected: 'easy', steps: 90, overrides: { power: 100, targetRole: 'recover', currentGradient: 0 } },
+    { expected: 'sprint', steps: 60, overrides: { power: 720, sprintElapsedSeconds: 1.0, currentGradient: 0 } },
+    { expected: 'standingClimb', steps: 90, overrides: { power: 360, cadence: 66, speed: 4.5, currentGradient: 0.09, posture: 'standing' } },
+    { expected: 'superTuck', steps: 120, overrides: { power: 0, cadence: 0, speed: 17.5, currentGradient: -0.08 } },
+  ];
+
+  const builds = [
+    { label: 'climber-162', heightCm: 162, weightKg: 54 },
+    { label: 'rouleur-195', heightCm: 195, weightKg: 84 },
+  ];
+
+  for (const build of builds) {
+    for (const cfg of poseConfigs) {
+      renderer.resetState();
+      const rider = makeProTestRider({
+        id: `${build.label}-${cfg.expected}`,
+        isPlayer: true,
+        heightCm: build.heightCm,
+        weightKg: build.weightKg,
+        ...cfg.overrides,
+      });
+      for (let step = 0; step < cfg.steps; step++) {
+        rider.distance += (rider.speed || 10) / 30;
+        renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, course);
+      }
+
+      const activeState = renderer.getRiderVisualState(rider.id)?.activePoseState;
+      assert.equal(
+        activeState,
+        cfg.expected,
+        `${build.label} must reach ${cfg.expected} pose (got ${activeState})`
+      );
+
+      headMesh.getMatrixAt(0, headMat);
+      torsoMesh.getMatrixAt(0, torsoMat);
+      relMat.copy(torsoMat).invert().multiply(headMat);
+
+      let minLy = Infinity;
+      let maxPokeM = 0;
+      let lowestVisibleNeckY = Infinity;
+      for (let v = 0; v < neckAllVertEnd; v++) {
+        const localY = hPos.getY(v);
+        ptTorso.fromBufferAttribute(hPos, v).applyMatrix4(relMat);
+        if (ptTorso.y < minLy) minLy = ptTorso.y;
+        if (ptTorso.y <= 1.045) {
+          const env = sampleTorsoEnvelope(ptTorso.y);
+          const ell = Math.hypot(ptTorso.x / env.rx, (ptTorso.z - env.oz) / env.rz);
+          if (ell > 1.0) {
+            const poke = (ell - 1.0) * env.rz;
+            if (poke > maxPokeM) maxPokeM = poke;
+          }
+        } else if (localY < lowestVisibleNeckY) {
+          lowestVisibleNeckY = localY;
+        }
+      }
+
+      assert.ok(
+        minLy <= 0.99,
+        `${build.label} ${cfg.expected} neck root must seat inside jersey collar (minLy=${minLy.toFixed(3)})`
+      );
+      assert.equal(
+        maxPokeM,
+        0,
+        `${build.label} ${cfg.expected} neck must not poke out of torso collar/chest (maxPoke=${(maxPokeM * 1000).toFixed(2)}mm)`
+      );
+      if (lowestVisibleNeckY < Infinity) {
+        assert.ok(
+          lowestVisibleNeckY >= -0.105,
+          `${build.label} ${cfg.expected} exposed neck must not dangle below chin (minVisY=${lowestVisibleNeckY.toFixed(3)})`
+        );
+      }
+    }
+  }
+
+  renderer.dispose();
+  headNeckGeom.dispose();
+});

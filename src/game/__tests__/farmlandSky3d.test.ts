@@ -11,18 +11,25 @@ import type { CourseRoute } from '../types.ts';
 import { CourseSpline3D, createRoadFrame3D } from '../render3d/courseSpline3d.ts';
 import { Terrain3D } from '../render3d/terrainMeshBuilder.ts';
 import {
+  FARMLAND_ROADSIDE_CORRIDOR_MAX_M,
   MASK_FARMLAND,
   MASK_FOREST,
   MASK_PARK,
   MASK_TOWN,
   MASK_WATER,
+  WATER_SHORELINE_BUFFER_M,
   classifyOpenMapTilesLandcoverFlag,
+  collectBridgeAndWaterCausewaySpans,
   createFallbackOsmSceneryDataset,
   createMaskBackedDataset,
   isAgriculturalFallbackCourse,
   packMaskCell,
 } from '../render3d/osmLandcover3d.ts';
-import { SceneryInstancer3D } from '../render3d/sceneryInstancer3d.ts';
+import {
+  SceneryInstancer3D,
+  createFarmSiloGeometry,
+  createFarmTractorGeometry,
+} from '../render3d/sceneryInstancer3d.ts';
 import { RoadsideClutter3D } from '../render3d/roadsideClutter3d.ts';
 import {
   SkySystem3D,
@@ -158,6 +165,8 @@ test('classifyOpenMapTilesLandcoverFlag and isAgriculturalFallbackCourse accurat
   assert.equal(classifyOpenMapTilesLandcoverFlag('landcover', 'grass', 'pasture'), MASK_FARMLAND);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landcover', 'grass', 'orchard'), MASK_FARMLAND);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landcover', 'grass', 'vineyard'), MASK_FARMLAND);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('landcover', 'grass', 'grass'), MASK_FARMLAND);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('landcover', 'grass', 'farmyard'), MASK_FARMLAND);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landcover', 'wood'), MASK_FOREST);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landcover', 'grass', 'park'), MASK_PARK);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landcover', 'sand'), 0);
@@ -167,11 +176,23 @@ test('classifyOpenMapTilesLandcoverFlag and isAgriculturalFallbackCourse accurat
   assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'farmyard'), MASK_FARMLAND);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'meadow'), MASK_FARMLAND);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'pasture'), MASK_FARMLAND);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'grass'), MASK_FARMLAND);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'allotments'), MASK_FARMLAND);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'vineyard'), MASK_FARMLAND);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'agriculture'), MASK_FARMLAND);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'reservoir'), MASK_WATER);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'basin'), MASK_WATER);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'forest'), MASK_FOREST);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'residential'), MASK_TOWN);
   assert.equal(classifyOpenMapTilesLandcoverFlag('landuse', 'park'), MASK_PARK);
+
+  // OpenMapTiles water / waterway / natural layers
+  assert.equal(classifyOpenMapTilesLandcoverFlag('water', 'river'), MASK_WATER);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('waterway', 'river'), MASK_WATER);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('waterway', 'canal'), MASK_WATER);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('waterway', 'riverbank'), MASK_WATER);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('natural', 'water'), MASK_WATER);
+  assert.equal(classifyOpenMapTilesLandcoverFlag('natural', 'coastline'), MASK_WATER);
 
   // Course eligibility for agricultural fallback
   const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
@@ -471,3 +492,389 @@ test('Open farmland corridors drastically thin wilderness trees, eliminate wild 
   forestScenery.dispose();
   terrain.dispose();
 });
+
+function extractActiveInstancePositions(mesh: THREE.InstancedMesh): Array<{ x: number; y: number; z: number }> {
+  const out: Array<{ x: number; y: number; z: number }> = [];
+  const mat = new THREE.Matrix4();
+  for (let i = 0; i < mesh.count; i++) {
+    mesh.getMatrixAt(i, mat);
+    const e = mat.elements;
+    const scaleX = Math.hypot(e[0], e[1], e[2]);
+    const scaleY = Math.hypot(e[4], e[5], e[6]);
+    if (scaleX <= 1e-4 || scaleY <= 1e-4 || e[13] < -5000) continue;
+    out.push({ x: e[12], y: e[13], z: e[14] });
+  }
+  return out;
+}
+
+test('Farmland keeps immediate roadside corridor active while clearing field interiors of random trees, shrubs, flowers, and rocks', async () => {
+  const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
+  const spline = new CourseSpline3D(roubaix);
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, roubaix, 'northern-classics', 'gamecube', () => false, {
+    satelliteOverlayEnabled: false,
+    terrainColorMode: 'vertex',
+  });
+
+  const cellSizeM = 20;
+  const cellMasks = new Map<number, number>();
+  const frame = createRoadFrame3D();
+  for (let d = -80; d <= 5200; d += 40) {
+    spline.sampleRoadFrame(d, 0, frame);
+    const gx0 = Math.floor(frame.position.x / cellSizeM);
+    const gz0 = Math.floor(frame.position.z / cellSizeM);
+    for (let dz = -20; dz <= 20; dz++) {
+      for (let dx = -20; dx <= 20; dx++) {
+        cellMasks.set(packMaskCell(gx0 + dx, gz0 + dz), MASK_FARMLAND);
+      }
+    }
+  }
+  const farmlandOsm = createMaskBackedDataset(
+    'openfreemap',
+    1,
+    14,
+    cellSizeM,
+    cellMasks,
+    [],
+    roubaix,
+    spline,
+    terrain
+  );
+
+  const scenery = new SceneryInstancer3D();
+  scenery.buildForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 'gamecube', 1);
+  const clutter = new RoadsideClutter3D();
+  clutter.configureForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 'gamecube');
+  clutter.update(1200, 0);
+  clutter.update(2400, 0);
+
+  let corridorGrassAndBushes = 0;
+  let corridorPolesOrFences = 0;
+  let interiorNonBoundaryTrees = 0;
+  let interiorShrubs = 0;
+  let interiorGrassOrFlowers = 0;
+  let interiorRocks = 0;
+
+  clutter.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    const name = obj.name;
+    if (name.endsWith('-trunks')) return;
+    const pts = extractActiveInstancePositions(obj);
+    for (const p of pts) {
+      const hit = spline.queryNearestRoad(p.x, p.z);
+      const distRoad = hit ? hit.distToCenterM : Infinity;
+      const inFarm = farmlandOsm.isFarmlandAt(p.x, p.z);
+      const onBoundary = farmlandOsm.isFarmlandBoundaryAt(p.x, p.z);
+      if (distRoad <= FARMLAND_ROADSIDE_CORRIDOR_MAX_M) {
+        if (name === 'clutter-grass' || name === 'clutter-bushes') corridorGrassAndBushes++;
+        if (name === 'clutter-poles' || name === 'clutter-fences') corridorPolesOrFences++;
+      } else if (inFarm && !onBoundary && distRoad > FARMLAND_ROADSIDE_CORRIDOR_MAX_M + 1.0) {
+        if (name.includes('tree')) interiorNonBoundaryTrees++;
+        if (name === 'clutter-bushes' || name === 'clutter-desert-scrub') interiorShrubs++;
+        if (name === 'clutter-grass' || name === 'clutter-wildflowers') interiorGrassOrFlowers++;
+        if (name.includes('rock') || name.includes('outcrop')) interiorRocks++;
+      }
+    }
+  });
+
+  scenery.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh) || !obj.name.includes('tree:') || !obj.name.endsWith(':foliage')) return;
+    const pts = extractActiveInstancePositions(obj);
+    for (const p of pts) {
+      const hit = spline.queryNearestRoad(p.x, p.z);
+      const distRoad = hit ? hit.distToCenterM : Infinity;
+      if (
+        farmlandOsm.isFarmlandAt(p.x, p.z) &&
+        !farmlandOsm.isFarmlandBoundaryAt(p.x, p.z) &&
+        distRoad > FARMLAND_ROADSIDE_CORRIDOR_MAX_M + 1.0
+      ) {
+        interiorNonBoundaryTrees++;
+      }
+    }
+  });
+
+  assert.ok(
+    corridorGrassAndBushes >= 20,
+    `Farmland roadside corridor (<= ${FARMLAND_ROADSIDE_CORRIDOR_MAX_M}m) should keep dense grass & hedgerows, got ${corridorGrassAndBushes}`
+  );
+  assert.ok(
+    corridorPolesOrFences >= 1,
+    `Farmland roadside corridor should keep poles/fences active, got ${corridorPolesOrFences}`
+  );
+  assert.equal(interiorNonBoundaryTrees, 0, 'Farmland interior must contain 0 non-boundary trees');
+  assert.equal(interiorShrubs, 0, 'Farmland interior must contain 0 stray shrubs');
+  assert.equal(interiorGrassOrFlowers, 0, 'Farmland interior must contain 0 stray grass/flowers');
+  assert.equal(interiorRocks, 0, 'Farmland interior must contain 0 stray rocks/outcrops');
+
+  clutter.dispose();
+  scenery.dispose();
+  terrain.dispose();
+});
+
+test('Sparse agricultural hero props (barns, silos, tractors) respect geometry/placement rules and hide on Low quality preset', async () => {
+  const tractorGeom = createFarmTractorGeometry();
+  const posAttr = tractorGeom.getAttribute('position') as THREE.BufferAttribute;
+  const colAttr = tractorGeom.getAttribute('color') as THREE.BufferAttribute;
+  const tintAttr = tractorGeom.getAttribute('aTintMask') as THREE.BufferAttribute;
+  assert.ok(posAttr && posAttr.count > 20, 'createFarmTractorGeometry must have valid position geometry');
+  assert.ok(colAttr && colAttr.count === posAttr.count, 'Tractor geometry must include vertex colors');
+  assert.ok(tintAttr && tintAttr.count === posAttr.count, 'Tractor geometry must include aTintMask attribute');
+  let maxRearY = 0;
+  let maxFrontY = 0;
+  let hasTinted = false;
+  let hasUntinted = false;
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i);
+    const z = posAttr.getZ(i);
+    const y = posAttr.getY(i);
+    const tint = tintAttr.getX(i);
+    if (Math.abs(x) >= 0.58 && tint === 0) {
+      if (z < -0.35 && y > maxRearY) maxRearY = y;
+      if (z > 0.35 && y > maxFrontY) maxFrontY = y;
+    }
+    if (tint > 0.5) hasTinted = true;
+    else hasUntinted = true;
+  }
+  assert.ok(hasTinted && hasUntinted, 'Tractor aTintMask should separate paintable chassis from dark wheels/glass');
+  assert.ok(maxRearY > maxFrontY * 1.3, `Rear tractor wheels (${maxRearY.toFixed(2)}) must read oversized vs front (${maxFrontY.toFixed(2)})`);
+  tractorGeom.dispose();
+
+  const siloGeom = createFarmSiloGeometry();
+  siloGeom.computeBoundingBox();
+  assert.ok(siloGeom.getAttribute('position').count > 20);
+  assert.ok((siloGeom.boundingBox?.min.y ?? 0) <= -1.0, 'Farm silo should include extended foundation skirt (<= -1.0m)');
+  assert.ok((siloGeom.boundingBox?.max.y ?? 0) >= 7.0, 'Farm silo dome should stand tall (>= 7.0m)');
+  siloGeom.dispose();
+
+  const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
+  const spline = new CourseSpline3D(roubaix);
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, roubaix, 'northern-classics', 'gamecube', () => false, {
+    satelliteOverlayEnabled: false,
+    terrainColorMode: 'vertex',
+  });
+
+  const cellSizeM = 20;
+  const cellMasks = new Map<number, number>();
+  const frame = createRoadFrame3D();
+  for (let d = -80; d <= 6200; d += 40) {
+    spline.sampleRoadFrame(d, 0, frame);
+    const gx0 = Math.floor(frame.position.x / cellSizeM);
+    const gz0 = Math.floor(frame.position.z / cellSizeM);
+    for (let dz = -20; dz <= 20; dz++) {
+      for (let dx = -20; dx <= 20; dx++) {
+        cellMasks.set(packMaskCell(gx0 + dx, gz0 + dz), MASK_FARMLAND);
+      }
+    }
+  }
+  const farmlandOsm = createMaskBackedDataset(
+    'openfreemap',
+    1,
+    14,
+    cellSizeM,
+    cellMasks,
+    [],
+    roubaix,
+    spline,
+    terrain
+  );
+
+  const scenery = new SceneryInstancer3D();
+  scenery.buildForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 'gamecube', 1);
+
+  let barnCount = 0;
+  let siloCount = 0;
+  let tractorCount = 0;
+  const farmHeroGroups: THREE.Group[] = [];
+  scenery.root.traverse((obj) => {
+    if (obj instanceof THREE.Group && obj.name.endsWith('-farmHero')) {
+      farmHeroGroups.push(obj);
+    }
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    if (obj.name.includes('farmHero:building:gable:wall')) barnCount += obj.count;
+    if (obj.name.includes('farmHero:prop:farmSilo')) siloCount += obj.count;
+    if (obj.name.includes('farmHero:prop:tractor')) {
+      tractorCount += obj.count;
+      const pts = extractActiveInstancePositions(obj);
+      for (const p of pts) {
+        const hit = spline.queryNearestRoad(p.x, p.z);
+        assert.ok(!hit || hit.distToCenterM >= 22.0, 'Tractors must stay clear of road corridor');
+        assert.equal(farmlandOsm.isFarmlandAt(p.x, p.z), true, 'Tractors must sit in farmland polygons');
+        assert.equal(farmlandOsm.isWaterNear(p.x, p.z, 4.5), false, 'Tractors must stay clear of water');
+      }
+    }
+  });
+
+  assert.ok(barnCount >= 2, `Expected sparse farmland barns (>= 2), got ${barnCount}`);
+  assert.ok(siloCount >= 1, `Expected at least 1 companion farm silo, got ${siloCount}`);
+  assert.ok(tractorCount >= 1, `Expected sparse open-field tractors (>= 1), got ${tractorCount}`);
+
+  scenery.setGraphicsQualityTier('low');
+  assert.ok(farmHeroGroups.length > 0);
+  for (const grp of farmHeroGroups) {
+    assert.equal(grp.visible, false, 'Low graphics preset must hide all farmHeroGroup meshes');
+  }
+  scenery.setGraphicsQualityTier('full');
+  const anyVisibleFull = farmHeroGroups.some((grp) => grp.visible);
+  assert.equal(anyVisibleFull, true, 'Full graphics preset must restore farmHeroGroup visibility');
+
+  scenery.dispose();
+  terrain.dispose();
+});
+
+test('Bodies of water and shoreline buffer exclude scenery/clutter, bridges keep only road guardrails, and coastal <= 0.15m fallback blocks ocean props', async () => {
+  const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
+  const spline = new CourseSpline3D(roubaix);
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, roubaix, 'northern-classics', 'gamecube', () => false, {
+    satelliteOverlayEnabled: false,
+    terrainColorMode: 'vertex',
+  });
+
+  const cellSizeM = 20;
+  const cellMasks = new Map<number, number>();
+  const frame = createRoadFrame3D();
+  // Stamp river crossing across road at 760..840m
+  for (let d = 760; d <= 840; d += 15) {
+    spline.sampleRoadFrame(d, 0, frame);
+    const gx0 = Math.floor(frame.position.x / cellSizeM);
+    const gz0 = Math.floor(frame.position.z / cellSizeM);
+    for (let dz = -8; dz <= 8; dz++) {
+      for (let dx = -8; dx <= 8; dx++) {
+        cellMasks.set(packMaskCell(gx0 + dx, gz0 + dz), MASK_WATER);
+      }
+    }
+  }
+  // Stamp roadside lake/canal pond beside road at 1200..1500m (lateral +20m..+120m)
+  for (let d = 1200; d <= 1500; d += 20) {
+    for (let lat = 25; lat <= 115; lat += 15) {
+      spline.sampleRoadFrame(d, lat, frame);
+      const gx0 = Math.floor(frame.position.x / cellSizeM);
+      const gz0 = Math.floor(frame.position.z / cellSizeM);
+      cellMasks.set(packMaskCell(gx0, gz0), MASK_WATER);
+    }
+  }
+
+  const waterOsm = createMaskBackedDataset(
+    'openfreemap',
+    1,
+    14,
+    cellSizeM,
+    cellMasks,
+    [],
+    roubaix,
+    spline,
+    terrain
+  );
+  const bridges = collectBridgeAndWaterCausewaySpans(spline, waterOsm, terrain, roubaix);
+  assert.ok(
+    bridges.some((b) => b.startM <= 810 && b.endM >= 790),
+    `Expected river crossing at 760..840m to register a bridge/causeway span (got ${JSON.stringify(bridges)})`
+  );
+
+  const scenery = new SceneryInstancer3D();
+  scenery.buildForCourse(spline, terrain, waterOsm, roubaix, 'northern-classics', 'gamecube', 1);
+  const clutter = new RoadsideClutter3D();
+  clutter.configureForCourse(spline, terrain, waterOsm, roubaix, 'northern-classics', 'gamecube');
+
+  let bridgeGuardrailCount = 0;
+  let bridgeRoadsideNonRailCount = 0;
+
+  const auditActiveClutterWindow = (countRiverBridge: boolean) => {
+    clutter.root.traverse((obj) => {
+      if (!(obj instanceof THREE.InstancedMesh)) return;
+      const pts = extractActiveInstancePositions(obj);
+      for (const p of pts) {
+        const hit = spline.queryNearestRoad(p.x, p.z);
+        const d = hit ? hit.distAlongCourseM : -1;
+        const inRiverBridge = d >= 775 && d <= 825 && hit && hit.distToCenterM < 18;
+        if (obj.name === 'clutter-guardrails') {
+          if (countRiverBridge && inRiverBridge) bridgeGuardrailCount++;
+          continue;
+        }
+        assert.equal(
+          waterOsm.isWaterNear(p.x, p.z, WATER_SHORELINE_BUFFER_M - 0.1),
+          false,
+          `Clutter layer ${obj.name} placed instance inside water or ${WATER_SHORELINE_BUFFER_M}m shoreline buffer at d=${d.toFixed(1)}`
+        );
+        if (inRiverBridge) bridgeRoadsideNonRailCount++;
+      }
+    });
+  };
+
+  clutter.update(800, 0);
+  auditActiveClutterWindow(true);
+
+  clutter.update(1300, 0);
+  auditActiveClutterWindow(false);
+
+  scenery.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    if (obj.name.includes('prop:barrier')) return;
+    const pts = extractActiveInstancePositions(obj);
+    for (const p of pts) {
+      assert.equal(
+        waterOsm.isWaterNear(p.x, p.z, WATER_SHORELINE_BUFFER_M - 0.1),
+        false,
+        `Scenery ${obj.name} placed instance inside water or ${WATER_SHORELINE_BUFFER_M}m shoreline buffer`
+      );
+      const hit = spline.queryNearestRoad(p.x, p.z);
+      const d = hit ? hit.distAlongCourseM : -1;
+      if (d >= 775 && d <= 825 && hit && hit.distToCenterM < 18) {
+        bridgeRoadsideNonRailCount++;
+      }
+    }
+  });
+
+  assert.ok(
+    bridgeGuardrailCount >= 2,
+    `Road bridge over water must keep road-attached guardrails active, got ${bridgeGuardrailCount}`
+  );
+  assert.equal(
+    bridgeRoadsideNonRailCount,
+    0,
+    'Bridge over water must disable roadside vegetation, poles, fences, and spectators'
+  );
+
+  // Coastal <= 0.15m elevation fallback check: when hasCoastalWater is true and base elevation puts terrain <= 0m,
+  // coastal ocean protection suppresses assets without needing a water polygon mask at that coordinate
+  const coastalOsm = createMaskBackedDataset(
+    'openfreemap',
+    1,
+    14,
+    cellSizeM,
+    new Map<number, number>(),
+    [],
+    roubaix,
+    spline,
+    terrain
+  );
+  (coastalOsm as { hasCoastalWater: boolean }).hasCoastalWater = true;
+  (spline as { baseElevationM: number }).baseElevationM = -50;
+  const coastScenery = new SceneryInstancer3D();
+  const coastStats = coastScenery.buildForCourse(
+    spline,
+    terrain,
+    coastalOsm,
+    roubaix,
+    'northern-classics',
+    'gamecube',
+    1
+  );
+  assert.equal(coastStats.trees, 0, 'Coastal <= 0m elevation fallback must block ocean trees');
+  assert.equal(coastStats.buildings, 0, 'Coastal <= 0m elevation fallback must block ocean buildings');
+  const coastClutter = new RoadsideClutter3D();
+  coastClutter.configureForCourse(spline, terrain, coastalOsm, roubaix, 'northern-classics', 'gamecube');
+  coastClutter.update(1000, 0);
+  const coastClutterStats = coastClutter.getActiveStats();
+  assert.equal(coastClutterStats.trees, 0, 'Coastal <= 0m fallback must suppress ocean clutter trees');
+  assert.equal(coastClutterStats.bushes, 0, 'Coastal <= 0m fallback must suppress ocean bushes');
+  assert.equal(coastClutterStats.rocks, 0, 'Coastal <= 0m fallback must suppress ocean rocks');
+
+  coastClutter.dispose();
+  coastScenery.dispose();
+  clutter.dispose();
+  scenery.dispose();
+  terrain.dispose();
+});
+
