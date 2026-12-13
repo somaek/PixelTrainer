@@ -18,6 +18,8 @@ export const BIKE_HUB_Y = 0.35;
 export const BIKE_BB_Z = -0.06;
 export const BIKE_BB_Y = 0.28;
 export const BIKE_CRANK_LEN_M = 0.175;
+export const BIKE_SHOE_BALL_Z_M = 0.098;
+export const BIKE_SHOE_SOLE_DROP_Y_M = 0.068;
 
 export interface LoftRingSpec {
   /** Axial position along +Y. */
@@ -352,21 +354,21 @@ const TORSO_PROFILE_RINGS: readonly LoftRingSpec[] = [
   // Clean lower jersey waist hem anchored at the shared hip/sacrum waist pivot
   { y: 0.132, rx: 0.136, rz: 0.100, oz: -0.008, color: 0xf4f4f6 },
   // Lower lumbar curve transitioning smoothly from the sacrum into the arched lower back
-  { y: 0.195, rx: 0.148, rz: 0.110, oz: -0.020, color: 0xffffff },
+  { y: 0.210, rx: 0.148, rz: 0.110, oz: -0.028, color: 0xffffff },
   // Tapered athletic obliques & lumbar cycling arch
-  { y: 0.355, rx: 0.161, rz: 0.121, oz: -0.038, color: 0xffffff },
+  { y: 0.375, rx: 0.162, rz: 0.121, oz: -0.052, color: 0xffffff },
   // Ribcage & curved mid-back arch apex
-  { y: 0.540, rx: 0.181, rz: 0.131, oz: -0.048, color: 0xffffff },
+  { y: 0.560, rx: 0.180, rz: 0.130, oz: -0.066, color: 0xffffff },
   // Broad chest & lats rounding smoothly into upper thoracic back & deltoid cradle
-  { y: 0.720, rx: 0.190, rz: 0.128, oz: -0.039, color: 0xffffff },
-  // Sculpted lateral deltoid shoulder ring (smoothly receives upper-arm socket at ly=0.850)
-  { y: 0.845, rx: 0.184, rz: 0.116, oz: -0.026, color: 0xffffff },
-  // Athletic trapezius taper sloping naturally inward toward neck
-  { y: 0.935, rx: 0.146, rz: 0.098, oz: -0.015, color: 0xf4f6f9 },
+  { y: 0.735, rx: 0.188, rz: 0.124, oz: -0.048, color: 0xffffff },
+  // Sculpted lateral deltoid shoulder ring rolled slightly forward (receives upper-arm socket at ly=0.850)
+  { y: 0.850, rx: 0.180, rz: 0.114, oz: -0.016, color: 0xffffff },
+  // Athletic trapezius taper curving smoothly forward toward tucked neck
+  { y: 0.940, rx: 0.142, rz: 0.096, oz: 0.014, color: 0xf4f6f9 },
   // Upper trapezius / base of aero jersey collar
-  { y: 0.995, rx: 0.108, rz: 0.086, oz: -0.004, color: 0xecf0f4 },
+  { y: 0.998, rx: 0.106, rz: 0.084, oz: 0.032, color: 0xecf0f4 },
   // Crisp short aero collar rim
-  { y: 1.045, rx: 0.080, rz: 0.078, oz: 0.004, color: 0xe2e6ec },
+  { y: 1.045, rx: 0.080, rz: 0.076, oz: 0.044, color: 0xe2e6ec },
 ];
 
 /**
@@ -620,9 +622,9 @@ export function createSculptedSockAndShoeGeometry(): THREE.BufferGeometry {
   carbonSole.rotateX(Math.PI / 2);
   parts.push({ geom: carbonSole });
 
-  // Compact road cleat + pedal spindle block directly beneath ball of foot
-  const cleat = new THREE.BoxGeometry(0.054, 0.016, 0.062);
-  cleat.translate(0, -0.068, 0.046);
+  // Compact road cleat + pedal spindle block directly beneath ball of foot (forefoot)
+  const cleat = new THREE.BoxGeometry(0.054, 0.016, 0.058);
+  cleat.translate(0, -BIKE_SHOE_SOLE_DROP_Y_M, BIKE_SHOE_BALL_Z_M);
   parts.push({ geom: cleat, color: 0x11151d });
 
   return mergePartGeometries(parts);
@@ -1242,14 +1244,14 @@ export function createAeroRoadBikeFrameGeometry(): THREE.BufferGeometry {
   const alloyMid = 0x64748b;
   const racePlateWhite = 0xf4f7fb;
 
-  const seatClampY = 0.855;
-  const seatClampZ = -0.195;
-  const droppedStayY = 0.725;
-  const droppedStayZ = -0.165;
-  const headTopY = 0.892;
-  const headTopZ = 0.362;
-  const headBotY = 0.728;
-  const headBotZ = 0.404;
+  const seatClampY = 0.825;
+  const seatClampZ = -0.175;
+  const droppedStayY = 0.705;
+  const droppedStayZ = -0.150;
+  const headTopY = 0.855;
+  const headTopZ = 0.372;
+  const headBotY = 0.722;
+  const headBotZ = 0.408;
 
   // --- HYDROFORMED AERO FRONT TRIANGLE ---
   // Thick diamond/hexagonal aero downtube (deep Z profile, crisp lateral facets)
@@ -1270,11 +1272,11 @@ export function createAeroRoadBikeFrameGeometry(): THREE.BufferGeometry {
     color: carbonMain,
   });
 
-  // Gently sloping tapered aero top tube
+  // Compact sloping tapered aero top tube
   parts.push({
     geom: makeAeroTubeBetween(
       0,
-      seatClampY - 0.018,
+      seatClampY - 0.016,
       seatClampZ + 0.008,
       0,
       headTopY - 0.018,
@@ -1306,7 +1308,7 @@ export function createAeroRoadBikeFrameGeometry(): THREE.BufferGeometry {
     color: carbonMain,
   });
 
-  // Sculpted tapered aero head tube
+  // Sculpted tapered slammed aero head tube
   parts.push({
     geom: makeAeroTubeBetween(
       0,
@@ -1351,7 +1353,7 @@ export function createAeroRoadBikeFrameGeometry(): THREE.BufferGeometry {
       color: carbonDark,
     });
 
-    // Modern aero dropped seatstays meeting seat tube ~13cm below top tube
+    // Modern aero dropped seatstays meeting seat tube below top tube
     parts.push({
       geom: makeAeroTubeBetween(
         rearX,
@@ -1388,15 +1390,15 @@ export function createAeroRoadBikeFrameGeometry(): THREE.BufferGeometry {
     });
   }
 
-  // --- AERO SEATPOST, SLEEK RACING SADDLE & RACE-NUMBER PLATE ---
+  // --- EXPOSED WORLDTOUR AERO SEATPOST, SHORT-NOSE RACING SADDLE & RACE-NUMBER PLATE ---
   parts.push({
     geom: makeAeroTubeBetween(
       0,
       seatClampY,
       seatClampZ,
       0,
-      0.992,
-      -0.232,
+      1.032,
+      -0.210,
       0.010,
       0.020,
       0.010,
@@ -1406,65 +1408,66 @@ export function createAeroRoadBikeFrameGeometry(): THREE.BufferGeometry {
     color: carbonDark,
   });
 
-  // Sculpted low-poly racing saddle (wide rear wings tapering to sleek nose at y = 1.00, z = -0.24)
+  // Sculpted low-poly short-nose pro racing saddle (top ~1.054m, ~16.6cm saddle-to-bar drop)
   const saddle = buildLoftedProfileGeometry(
     [
-      { y: -0.362, rx: 0.056, rz: 0.011, oz: -1.010, color: matteBlack },
-      { y: -0.305, rx: 0.072, rz: 0.014, oz: -1.006, color: matteBlack },
-      { y: -0.225, rx: 0.042, rz: 0.013, oz: -1.002, color: matteBlack },
-      { y: -0.118, rx: 0.020, rz: 0.010, oz: -1.000, color: carbonDark },
+      { y: -0.318, rx: 0.056, rz: 0.011, oz: -1.048, color: matteBlack },
+      { y: -0.262, rx: 0.072, rz: 0.014, oz: -1.042, color: matteBlack },
+      { y: -0.188, rx: 0.042, rz: 0.013, oz: -1.038, color: matteBlack },
+      { y: -0.078, rx: 0.020, rz: 0.010, oz: -1.036, color: carbonDark },
     ],
     { radialSegments: 6, capBottom: true, capTop: true }
   );
   saddle.rotateX(Math.PI / 2);
   parts.push({ geom: saddle });
 
-  // Crisp white seatpost race-number plate tucked behind seatpost/seatstay junction
+  // Crisp white seatpost race-number plate tucked behind exposed seatpost
   const racePlate = new THREE.BoxGeometry(0.007, 0.064, 0.054);
   racePlate.rotateX(-0.18);
-  racePlate.translate(0, 0.902, -0.256);
+  racePlate.translate(0, 0.900, -0.226);
   parts.push({ geom: racePlate, color: racePlateWhite });
 
-  // --- INTEGRATED AERO COCKPIT: STEM, CURVED DROP BARS & ERGONOMIC STI HOODS ---
-  // Forward aero stem
+  // --- SLAMMED INTEGRATED AERO COCKPIT: LONG STEM, NARROW 38cm DROP BARS & STI HOODS ---
+  // Slammed long forward aero stem
   parts.push({
-    geom: makeAeroTubeBetween(0, headTopY + 0.004, headTopZ, 0, 0.955, 0.442, 0.015, 0.018, 0.015, 0.018, 4),
+    geom: makeAeroTubeBetween(0, headTopY + 0.007, headTopZ - 0.002, 0, 0.888, 0.482, 0.015, 0.018, 0.015, 0.018, 4),
     color: carbonDark,
   });
-  // Aero flat-top handlebar crossbar
+  // Narrow 38cm aero flat-top handlebar crossbar
   parts.push({
-    geom: makeAeroTubeBetween(-0.20, 0.955, 0.442, 0.20, 0.955, 0.442, 0.013, 0.018, 0.013, 0.018, 4),
+    geom: makeAeroTubeBetween(-0.190, 0.888, 0.482, 0.190, 0.888, 0.482, 0.013, 0.018, 0.013, 0.018, 4),
     color: carbonDark,
   });
 
   for (const side of [-1, 1]) {
-    const bx = side * 0.20;
+    const bx = side * 0.190;
+    const hx = side * 0.184; // Subtle inward pro hood cant
     // Forward reach ramp into hood
     parts.push({
-      geom: makeAeroTubeBetween(bx, 0.955, 0.442, bx, 0.958, 0.498, 0.013, 0.013, 0.013, 0.013, 4),
+      geom: makeAeroTubeBetween(bx, 0.888, 0.482, hx, 0.894, 0.546, 0.013, 0.013, 0.013, 0.013, 4),
       color: matteBlack,
     });
-    // Tall ergonomic STI brake hood angled upward & slightly forward
+    // Ergonomic STI brake hood angled slightly inward & forward
     parts.push({
-      geom: makeAeroTubeBetween(bx, 0.958, 0.492, bx, 1.028, 0.514, 0.014, 0.019, 0.011, 0.014, 4),
+      geom: makeAeroTubeBetween(hx, 0.894, 0.540, side * 0.180, 0.962, 0.564, 0.014, 0.019, 0.011, 0.014, 4),
       color: matteBlack,
     });
     // Metallic brake lever blade descending in front of curved drop
     parts.push({
-      geom: makeAeroTubeBetween(bx, 0.992, 0.518, bx, 0.892, 0.512, 0.005, 0.007, 0.004, 0.005, 4),
+      geom: makeAeroTubeBetween(side * 0.182, 0.930, 0.568, side * 0.186, 0.828, 0.558, 0.005, 0.007, 0.004, 0.005, 4),
       color: alloyMid,
     });
-    // Smooth 3-segment curved drop hook (matches sprint/hardPull hand anchors at y=0.82..0.85)
+    // Smooth 3-segment curved drop hook (matches sprint/drops hand anchors at y≈0.768, z≈0.500)
     parts.push({
-      geom: makeAeroTubeBetween(bx, 0.956, 0.496, bx, 0.888, 0.504, 0.012, 0.012, 0.012, 0.012, 4),
+      geom: makeAeroTubeBetween(hx, 0.892, 0.544, side * 0.194, 0.824, 0.552, 0.012, 0.012, 0.012, 0.012, 4),
       color: matteBlack,
     });
     parts.push({
-      geom: makeAeroTubeBetween(bx, 0.888, 0.504, bx, 0.826, 0.468, 0.012, 0.012, 0.012, 0.012, 4),
+      geom: makeAeroTubeBetween(side * 0.194, 0.824, 0.552, side * 0.196, 0.766, 0.514, 0.012, 0.012, 0.012, 0.012, 4),
       color: matteBlack,
     });
     parts.push({
-      geom: makeAeroTubeBetween(bx, 0.826, 0.468, bx, 0.816, 0.388, 0.012, 0.012, 0.011, 0.011, 4),
+      geom: makeAeroTubeBetween(side * 0.196, 0.766, 0.514, side * 0.196, 0.758, 0.436, 0.012, 0.012, 0.011, 0.011, 4),
       color: matteBlack,
     });
   }
@@ -1514,7 +1517,7 @@ export function createAeroRoadBikeFrameGeometry(): THREE.BufferGeometry {
 
   // Minimal downtube bottle cage cradle resting on upper face of downtube
   parts.push({
-    geom: makeAeroTubeBetween(0, 0.434, 0.056, 0, 0.566, 0.184, 0.019, 0.008, 0.019, 0.008, 4),
+    geom: makeAeroTubeBetween(0, 0.432, 0.062, 0, 0.564, 0.194, 0.019, 0.008, 0.019, 0.008, 4),
     color: matteBlack,
   });
 
@@ -1529,15 +1532,15 @@ export function createAeroRoadBikeFrameGeometry(): THREE.BufferGeometry {
 export function createAeroRoadBikeAccentGeometry(): THREE.BufferGeometry {
   const parts: GeometryPartInput[] = [];
 
-  // Top-tube paint accent band (cleanly offset outward around mid-front top tube)
+  // Top-tube paint accent band (cleanly offset outward around compact sloping top tube)
   parts.push({
-    geom: makeAeroTubeBetween(0, 0.851, -0.025, 0, 0.869, 0.235, 0.0195, 0.0235, 0.021, 0.0255, 6),
+    geom: makeAeroTubeBetween(0, 0.815, -0.020, 0, 0.830, 0.240, 0.0195, 0.0235, 0.021, 0.0255, 6),
     color: 0xffffff,
   });
 
   // Downtube pro paint panel (cleanly wraps mid-downtube sides)
   parts.push({
-    geom: makeAeroTubeBetween(0, 0.460, 0.118, 0, 0.625, 0.278, 0.023, 0.0345, 0.022, 0.0335, 6),
+    geom: makeAeroTubeBetween(0, 0.459, 0.125, 0, 0.625, 0.291, 0.023, 0.0345, 0.022, 0.0335, 6),
     color: 0xffffff,
   });
 
@@ -1546,11 +1549,11 @@ export function createAeroRoadBikeAccentGeometry(): THREE.BufferGeometry {
     parts.push({
       geom: makeAeroTubeBetween(
         side * 0.043,
-        0.420,
+        0.417,
         0.483,
-        side * 0.032,
-        0.575,
-        0.443,
+        side * 0.031,
+        0.573,
+        0.445,
         0.0105,
         0.020,
         0.0125,
@@ -1576,41 +1579,43 @@ export function createAeroRoadBikeAccentGeometry(): THREE.BufferGeometry {
     ],
     { radialSegments: 7, capBottom: true, capTop: true }
   );
-  // Align bidon parallel to downtube (~44 deg forward tilt) and seat cleanly on upper downtube cradle
-  bidon.rotateX(0.773);
-  bidon.translate(0, 0.462, 0.036);
+  // Align bidon parallel to downtube and seat cleanly on upper downtube cradle
+  bidon.rotateX(0.784);
+  bidon.translate(0, 0.460, 0.042);
   parts.push({ geom: bidon });
 
   return mergePartGeometries(parts);
 }
 
 /**
- * 14. Deep-Section (~52mm) Matte Carbon Aero Road Wheel + Tire + Hub Caps + Silver Disc Brake Rotor.
+ * 14. Deep-Section (~58mm) Matte Carbon Aero Road Wheel + Tire + Hub Caps + Silver Disc Brake Rotor.
  * Centered at (0, 0, 0) in YZ plane (spin axis = +X).
  * Outer rubber tire radius is strictly 0.350m so tires rest cleanly tangent to road y = 0.0.
  */
-export function createDeepSectionWheelGeometry(): THREE.BufferGeometry {
+export function createDeepSectionWheelGeometry(options?: { includeSpokes?: boolean }): THREE.BufferGeometry {
   const parts: GeometryPartInput[] = [];
   const segs = 16;
+  const includeSpokes = options?.includeSpokes ?? true;
 
   // Build custom 16-segment radial aero rim + rubber tire cross-section revolved around +X
-  // Profile points in (halfWidthX, radiusFromHub) around the rim/tire cross-section:
-  // Outer radius strictly = 0.350m at tire crown!
-  const tireDark = 0x161920;
-  const carbonRim = 0x212733;
-  const carbonRimEdge = 0x2e3647;
-  const rimDecal = 0x94a3b8;
+  // Outer radius strictly = 0.350m at tire crown; deep-section 58mm carbon rim spans 0.326m -> 0.268m.
+  const tireDark = 0x14171e;
+  const carbonRim = 0x1f2531;
+  const carbonRimEdge = 0x2d3546;
+  const rimDecal = 0xa8b6c8;
 
   const crossSection: Array<{ x: number; r: number }> = [
-    { x: 0.0, r: 0.350 }, // Tire outer crown (strictly 0.350m!)
-    { x: 0.014, r: 0.340 }, // Tire right shoulder
-    { x: 0.015, r: 0.328 }, // Rim/tire bead junction
-    { x: 0.014, r: 0.296 }, // Deep-section aero carbon sidewall
-    { x: 0.006, r: 0.278 }, // Inner aero rim nose (52mm deep section)
-    { x: -0.006, r: 0.278 },
-    { x: -0.014, r: 0.296 },
-    { x: -0.015, r: 0.328 },
-    { x: -0.014, r: 0.340 },
+    { x: 0.0, r: 0.350 },     // Tire outer crown (strictly 0.350m!)
+    { x: 0.0145, r: 0.339 },  // 28mm road tire right shoulder
+    { x: 0.016, r: 0.326 },   // Wide aero rim/tire bead junction
+    { x: 0.0155, r: 0.292 },  // Deep-section aero carbon sidewall bulge
+    { x: 0.010, r: 0.274 },   // Lower carbon fairing bevel
+    { x: 0.0045, r: 0.268 },  // Inner aero rim nose (58mm deep section)
+    { x: -0.0045, r: 0.268 },
+    { x: -0.010, r: 0.274 },
+    { x: -0.0155, r: 0.292 },
+    { x: -0.016, r: 0.326 },
+    { x: -0.0145, r: 0.339 },
   ];
 
   const pCount = crossSection.length;
@@ -1643,7 +1648,7 @@ export function createDeepSectionWheelGeometry(): THREE.BufferGeometry {
     const c1 = Math.cos(a1);
     const s1 = Math.sin(a1);
 
-    // Subtle rim brand glint decals on two opposing arcs so wheel spin reads unmistakably
+    // Subtle rim brand glint decals on two opposing arcs so wheel spin reads clearly
     const isDecalSeg = i === 0 || i === 8;
 
     for (let p = 0; p < pCount; p++) {
@@ -1651,13 +1656,13 @@ export function createDeepSectionWheelGeometry(): THREE.BufferGeometry {
       const ptA = crossSection[p];
       const ptB = crossSection[pNext];
 
-      // Determine strip color: tire crown/shoulders vs deep-section carbon rim wall
+      // Determine strip color: tire crown/shoulders vs 58mm deep-section carbon rim fairing
       let faceColor = carbonRim;
       if (p === 0 || p === 1 || p === pCount - 1 || p === pCount - 2) {
         faceColor = tireDark;
-      } else if (p === 2 || p === 6) {
+      } else if (p === 2 || p === 8) {
         faceColor = isDecalSeg ? rimDecal : carbonRim;
-      } else if (p === 3 || p === 5) {
+      } else if (p === 3 || p === 7) {
         faceColor = isDecalSeg ? rimDecal : carbonRimEdge;
       } else {
         faceColor = carbonRimEdge;
@@ -1715,35 +1720,98 @@ export function createDeepSectionWheelGeometry(): THREE.BufferGeometry {
   rotorSpider.translate(0.036, 0, 0);
   parts.push({ geom: rotorSpider, color: 0x262d38 });
 
-  // 8 crisp low-poly 3D bladed aero spokes spanning hub flanges -> inner carbon rim
-  // (replaces separate transparent spoke-disc InstancedMesh & eliminates 200 alpha-blended quads)
-  const spokeCount = 8;
-  const spokeColorA = 0xa8b5c8;
-  const spokeColorB = 0x8594a8;
-  for (let s = 0; s < spokeCount; s++) {
-    const angle = (s / spokeCount) * Math.PI * 2;
-    const flangeX = s % 2 === 0 ? 0.024 : -0.024;
-    const sinA = Math.sin(angle);
-    const cosA = Math.cos(angle);
-    parts.push({
-      geom: makeAeroTubeBetween(
-        flangeX,
-        cosA * 0.032,
-        sinA * 0.032,
-        0,
-        cosA * 0.280,
-        sinA * 0.280,
-        0.0022,
-        0.0032,
-        0.0020,
-        0.0028,
-        3
-      ),
-      color: s % 2 === 0 ? spokeColorA : spokeColorB,
-    });
+  if (includeSpokes) {
+    // 8 crisp low-poly 3D bladed aero spokes spanning hub flanges -> inner carbon rim
+    const spokeCount = 8;
+    const spokeColorA = 0xa8b5c8;
+    const spokeColorB = 0x8594a8;
+    for (let s = 0; s < spokeCount; s++) {
+      const angle = (s / spokeCount) * Math.PI * 2;
+      const flangeX = s % 2 === 0 ? 0.024 : -0.024;
+      const sinA = Math.sin(angle);
+      const cosA = Math.cos(angle);
+      parts.push({
+        geom: makeAeroTubeBetween(
+          flangeX,
+          cosA * 0.032,
+          sinA * 0.032,
+          0,
+          cosA * 0.270,
+          sinA * 0.270,
+          0.0022,
+          0.0032,
+          0.0020,
+          0.0028,
+          3
+        ),
+        color: s % 2 === 0 ? spokeColorA : spokeColorB,
+      });
+    }
   }
 
   return mergePartGeometries(parts);
+}
+
+/**
+ * 14b. Annular YZ Spoke / High-Speed Motion-Blur Disc (0.030m -> 0.268m inside 58mm deep-section rim).
+ * Rendered via a shader-driven InstancedMesh that smoothly crossfades discrete spokes into a subtle
+ * radial blur above ~25 km/h to eliminate stroboscopic aliasing against the road.
+ */
+export function createWheelSpokeBlurDiscGeometry(
+  innerR = 0.030,
+  outerR = 0.268,
+  segs = 20
+): THREE.BufferGeometry {
+  const positions = new Float32Array(segs * 6 * 3);
+  const normals = new Float32Array(segs * 6 * 3);
+  const colors = new Float32Array(segs * 6 * 3);
+
+  let pOff = 0;
+  const pushVert = (y: number, z: number): void => {
+    positions[pOff] = 0;
+    positions[pOff + 1] = y;
+    positions[pOff + 2] = z;
+    normals[pOff] = 1;
+    normals[pOff + 1] = 0;
+    normals[pOff + 2] = 0;
+    colors[pOff] = 1;
+    colors[pOff + 1] = 1;
+    colors[pOff + 2] = 1;
+    pOff += 3;
+  };
+
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const c0 = Math.cos(a0);
+    const s0 = Math.sin(a0);
+    const c1 = Math.cos(a1);
+    const s1 = Math.sin(a1);
+
+    const iy0 = innerR * c0;
+    const iz0 = innerR * s0;
+    const oy0 = outerR * c0;
+    const oz0 = outerR * s0;
+    const iy1 = innerR * c1;
+    const iz1 = innerR * s1;
+    const oy1 = outerR * c1;
+    const oz1 = outerR * s1;
+
+    pushVert(iy0, iz0);
+    pushVert(oy0, oz0);
+    pushVert(oy1, oz1);
+
+    pushVert(iy0, iz0);
+    pushVert(oy1, oz1);
+    pushVert(iy1, iz1);
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.computeBoundingSphere();
+  return geom;
 }
 
 /**

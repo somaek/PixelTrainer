@@ -17,6 +17,8 @@ import {
   type RoadProfileSample3D,
 } from './roadMeshBuilder.ts';
 import {
+  BIKE_SHOE_BALL_Z_M,
+  BIKE_SHOE_SOLE_DROP_Y_M,
   createAeroCranksetGeometry,
   createConsolidatedBikeGeometry,
   createConsolidatedHeadHelmetGeometry,
@@ -29,6 +31,7 @@ import {
   createSculptedSockAndShoeGeometry,
   createSculptedThighGeometry,
   createSculptedUpperArmGeometry,
+  createWheelSpokeBlurDiscGeometry,
 } from './cyclistGeometry3d.ts';
 import {
   JerseyBackAtlas3D,
@@ -153,10 +156,80 @@ const SUPER_TUCK_ENTRY_DWELL_SEC = 0.85;
 const SUPER_TUCK_HOLD_MIN_SEC = 1.8;
 const SPRINT_COMMIT_SEC = 0.55;
 const EASY_GESTURE_DELAY_SEC = 3.0;
-const EASY_HEAD_GLANCE_MAX_RAD = (14.0 * Math.PI) / 180; // ±14 deg
 const DEG_TO_RAD = Math.PI / 180;
+const EASY_HEAD_GLANCE_MAX_RAD = 14.0 * DEG_TO_RAD;
+const ACTIVE_HEAD_GLANCE_MAX_RAD = 11.0 * DEG_TO_RAD;
+const EFFORT_HEAD_DIP_MAX_RAD = 7.5 * DEG_TO_RAD;
+const LANE_HEAD_GLANCE_MAX_RAD = 10.0 * DEG_TO_RAD;
+const BIKE_ROCK_PHASE_LAG_RAD = 0.28;
 
-// True-to-life 700c metric road bike constants (origin = road contact point between wheels)
+export type PelotonGraphicsQualityTier = 'full' | 'medium' | 'low';
+
+// Road surface layering & wheel grounding clearance (zero tarmac or highlight ring clipping)
+export const SHADOW_SURFACE_OFFSET_M = 0.008;
+export const PLAYER_RING_SURFACE_OFFSET_M = 0.014;
+export const BIKE_GROUND_CLEARANCE_Y_M = 0.022;
+
+// Dynamic crank-phase ankling parameters (positive = toe-down)
+const ANKLING_BASE_RAD = 12.0 * DEG_TO_RAD;
+const ANKLING_AMP_RAD = 10.0 * DEG_TO_RAD;
+const ANKLING_PHASE_SHIFT_RAD = 110.0 * DEG_TO_RAD;
+
+// High-speed spoke motion blur crossfade thresholds (~22 -> 36 km/h)
+const WHEEL_BLUR_START_MPS = 22 / 3.6;
+const WHEEL_BLUR_END_MPS = 36 / 3.6;
+
+/**
+ * Pure crank-phase dynamic ankling angle in radians (positive = toe-down).
+ * Maintains ~15–25° toe-down from 5 o'clock through 9 o'clock and flattens toward ~0–5°
+ * neutral over top dead center (11 o'clock to 2 o'clock).
+ */
+export function computeDynamicAnklingRad(legPhaseRad: number): number {
+  return ANKLING_BASE_RAD + ANKLING_AMP_RAD * Math.sin(legPhaseRad - ANKLING_PHASE_SHIFT_RAD);
+}
+
+/**
+ * Smoothstep crossfade [0..1] for wheel spoke motion blur above ~25 km/h.
+ */
+export function computeWheelSpokeBlurFactor(speedMps: number): number {
+  const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
+  const t = clamp(
+    (safeSpeed - WHEEL_BLUR_START_MPS) / (WHEEL_BLUR_END_MPS - WHEEL_BLUR_START_MPS),
+    0,
+    1
+  );
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Gates secondary motion fidelity by camera distance and graphics preset:
+ * - 2 (Full): full secondary motion (micro head dips/glances, seated shoulder roll, opposing elbow flex, dynamic ankling)
+ * - 1 (Medium): simplified cadence shoulder roll + dynamic ankling (no micro head movements)
+ * - 0 (Low): basic crank/leg cycle only (distant or Low preset riders)
+ */
+export function resolveRiderAnimationDetailLevel(
+  camDistSq: number,
+  qualityTier: PelotonGraphicsQualityTier,
+  useCulling: boolean,
+  isFocusRider: boolean
+): 0 | 1 | 2 {
+  if (!useCulling) {
+    if (qualityTier === 'full') return 2;
+    if (qualityTier === 'medium') return 1;
+    return isFocusRider ? 1 : 0;
+  }
+  if (qualityTier === 'full') {
+    if (isFocusRider || camDistSq <= 32 * 32) return 2;
+    if (camDistSq <= 70 * 70) return 1;
+    return 0;
+  }
+  if (qualityTier === 'medium') {
+    return isFocusRider || camDistSq <= 50 * 50 ? 1 : 0;
+  }
+  return isFocusRider && camDistSq <= 15 * 15 ? 1 : 0;
+}
+
+// True-to-life 700c metric WorldTour road bike constants (origin = tire road contact midpoint)
 const WHEEL_RADIUS_M = 0.35;
 const BIKE_HALF_WHEELBASE_M = 0.55;
 const REAR_HUB_Z = -0.50;
@@ -165,18 +238,16 @@ const HUB_Y = WHEEL_RADIUS_M; // 0.35m
 const BB_Z = -0.06;
 const BB_Y = 0.28;
 const CRANK_LEN_M = 0.175;
-const ANKLE_ABOVE_PEDAL_M = 0.055;
 
-const SEATED_HIP_Y = 1.03;
-const SEATED_HIP_Z = -0.24;
-const TORSO_LEN_M = 0.495;
-const NECK_OFFSET_Y = 0.125;
-const NECK_OFFSET_Z = 0.105;
+const SEATED_HIP_Y = 1.096;
+const SEATED_HIP_Z = -0.198;
+const HIP_SOCKET_FWD_OFFSET_M = 0.015;
+const TORSO_LEN_M = 0.505;
 
-const THIGH_LEN_M = 0.48;
-const CALF_LEN_M = 0.47;
-const UPPER_ARM_LEN_M = 0.325;
-const FOREARM_LEN_M = 0.315;
+const THIGH_LEN_M = 0.452;
+const CALF_LEN_M = 0.442;
+const UPPER_ARM_LEN_M = 0.348;
+const FOREARM_LEN_M = 0.322;
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
@@ -188,6 +259,7 @@ export type RiderPoseStateId =
   | 'standingClimb'
   | 'superTuck'
   | 'hardPull'
+  | 'drafting'
   | 'easy'
   | 'steady';
 
@@ -196,6 +268,8 @@ export interface RiderPoseDescriptor {
   pelvisOffsetZ: number;
   torsoPitchRad: number;
   headPitchOffsetRad: number;
+  neckUpOffsetM: number;
+  neckFwdOffsetM: number;
   handAnchorX: number;
   handAnchorY: number;
   handAnchorZ: number;
@@ -204,107 +278,176 @@ export interface RiderPoseDescriptor {
   torsoCounterRockRatio: number;
   verticalHeaveAmpM: number;
   shoulderPumpAmpM: number;
+  torsoRollAmpRad: number;
+  elbowFlexAmpM: number;
   blendSpeed: number;
 }
 
 const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> = {
-  // 1. All-Out Sprinting: hands locked in drops, hips high & forward, flat back (~12°), explosive ±7.5° bike throw
+  // 1. All-Out Sprinting: hands locked in drops, hips forward, flat back (~11.5°), explosive ±7.5° bike throw
   sprint: {
-    pelvisOffsetY: 0.19,
-    pelvisOffsetZ: 0.18,
-    torsoPitchRad: 0.21,
-    headPitchOffsetRad: -0.14,
-    handAnchorX: 0.205,
-    handAnchorY: 0.82,
-    handAnchorZ: 0.44,
-    elbowFlare: 0.056,
+    pelvisOffsetY: 0.052,
+    pelvisOffsetZ: 0.170,
+    torsoPitchRad: 11.5 * DEG_TO_RAD,
+    headPitchOffsetRad: -0.18,
+    neckUpOffsetM: 0.072,
+    neckFwdOffsetM: 0.092,
+    handAnchorX: 0.196,
+    handAnchorY: 0.768,
+    handAnchorZ: 0.500,
+    elbowFlare: 0.048,
     bikeRockAmpRad: 7.5 * DEG_TO_RAD,
     torsoCounterRockRatio: 0.68,
-    verticalHeaveAmpM: 0.045,
-    shoulderPumpAmpM: 0.032,
+    verticalHeaveAmpM: 0.035,
+    shoulderPumpAmpM: 0.025,
+    torsoRollAmpRad: 2.4 * DEG_TO_RAD,
+    elbowFlexAmpM: 0.016,
     blendSpeed: 5.2,
   },
-  // 2. Standing Climb: hands on hoods, hips lifted cleanly, tall buoyant torso (~46°), rhythmic ±3.2° sway
+  // 2. Standing Climb: hands on hoods, hips lifted forward, athletic climb (~34°), rhythmic ±3.8° sway
   standingClimb: {
-    pelvisOffsetY: 0.13,
-    pelvisOffsetZ: 0.11,
-    torsoPitchRad: 0.80,
-    headPitchOffsetRad: -0.02,
-    handAnchorX: 0.205,
-    handAnchorY: 0.96,
-    handAnchorZ: 0.46,
-    elbowFlare: 0.034,
-    bikeRockAmpRad: 3.2 * DEG_TO_RAD,
-    torsoCounterRockRatio: 0.56,
-    verticalHeaveAmpM: 0.032,
-    shoulderPumpAmpM: 0.015,
+    pelvisOffsetY: 0.045,
+    pelvisOffsetZ: 0.130,
+    torsoPitchRad: 34.0 * DEG_TO_RAD,
+    headPitchOffsetRad: -0.08,
+    neckUpOffsetM: 0.112,
+    neckFwdOffsetM: 0.064,
+    handAnchorX: 0.190,
+    handAnchorY: 0.914,
+    handAnchorZ: 0.546,
+    elbowFlare: 0.028,
+    bikeRockAmpRad: 3.8 * DEG_TO_RAD,
+    torsoCounterRockRatio: 0.60,
+    verticalHeaveAmpM: 0.028,
+    shoulderPumpAmpM: 0.016,
+    torsoRollAmpRad: 1.8 * DEG_TO_RAD,
+    elbowFlexAmpM: 0.012,
     blendSpeed: 2.4,
   },
-  // 3. Super-Tuck: fast steep descent, level pedals (3 & 9 o'clock), athletic ~14° aero tuck over top tube
+  // 3. Super-Tuck: fast steep descent, level pedals (3 & 9 o'clock), tucked ~11.5° over top tube
   superTuck: {
-    pelvisOffsetY: -0.09,
-    pelvisOffsetZ: 0.06,
-    torsoPitchRad: 0.24,
-    headPitchOffsetRad: -0.14,
-    handAnchorX: 0.14,
-    handAnchorY: 0.955,
-    handAnchorZ: 0.44,
-    elbowFlare: -0.036,
+    pelvisOffsetY: -0.095,
+    pelvisOffsetZ: 0.070,
+    torsoPitchRad: 11.5 * DEG_TO_RAD,
+    headPitchOffsetRad: -0.19,
+    neckUpOffsetM: 0.066,
+    neckFwdOffsetM: 0.096,
+    handAnchorX: 0.135,
+    handAnchorY: 0.896,
+    handAnchorZ: 0.495,
+    elbowFlare: -0.034,
     bikeRockAmpRad: 0,
     torsoCounterRockRatio: 0,
     verticalHeaveAmpM: 0,
     shoulderPumpAmpM: 0,
+    torsoRollAmpRad: 0,
+    elbowFlexAmpM: 0,
     blendSpeed: 2.2,
   },
-  // 4. Hard Pulling / Aero Threshold: hands in drops, narrow tucked elbows, flat low back (~19°), rhythmic grind
+  // 4. Hard Pulling / Attacking / Threshold: aggressive aero hoods (~15° back, horizontal forearms, tucked helmet)
   hardPull: {
-    pelvisOffsetY: -0.01,
-    pelvisOffsetZ: 0.03,
-    torsoPitchRad: 0.33,
-    headPitchOffsetRad: -0.11,
-    handAnchorX: 0.195,
-    handAnchorY: 0.82,
-    handAnchorZ: 0.44,
-    elbowFlare: -0.028,
+    pelvisOffsetY: -0.008,
+    pelvisOffsetZ: 0.015,
+    torsoPitchRad: 15.0 * DEG_TO_RAD,
+    headPitchOffsetRad: -0.18,
+    neckUpOffsetM: 0.072,
+    neckFwdOffsetM: 0.092,
+    handAnchorX: 0.180,
+    handAnchorY: 0.910,
+    handAnchorZ: 0.550,
+    elbowFlare: -0.024,
     bikeRockAmpRad: 0.9 * DEG_TO_RAD,
     torsoCounterRockRatio: 0.35,
-    verticalHeaveAmpM: 0.009,
-    shoulderPumpAmpM: 0.018,
-    blendSpeed: 2.5,
+    verticalHeaveAmpM: 0.008,
+    shoulderPumpAmpM: 0.014,
+    torsoRollAmpRad: 2.3 * DEG_TO_RAD,
+    elbowFlexAmpM: 0.011,
+    blendSpeed: 2.6,
   },
-  // 5. Super Easy / Sitting Up: upright (~60°), hands on narrow high bar tops, zero bike rock, relaxed glances
+  // 5. Drafting / Sitting In: relaxed hoods (~27° torso, slightly straighter arms, calm cadence motion)
+  drafting: {
+    pelvisOffsetY: 0.0,
+    pelvisOffsetZ: -0.008,
+    torsoPitchRad: 27.0 * DEG_TO_RAD,
+    headPitchOffsetRad: -0.10,
+    neckUpOffsetM: 0.102,
+    neckFwdOffsetM: 0.068,
+    handAnchorX: 0.188,
+    handAnchorY: 0.914,
+    handAnchorZ: 0.540,
+    elbowFlare: 0.004,
+    bikeRockAmpRad: 0.2 * DEG_TO_RAD,
+    torsoCounterRockRatio: 0.30,
+    verticalHeaveAmpM: 0.003,
+    shoulderPumpAmpM: 0.003,
+    torsoRollAmpRad: 1.0 * DEG_TO_RAD,
+    elbowFlexAmpM: 0.005,
+    blendSpeed: 2.2,
+  },
+  // 6. Super Easy / Recovery / Neutralized: sitting up on tops (~38° torso), relaxed glances
   easy: {
     pelvisOffsetY: 0.0,
-    pelvisOffsetZ: 0.02,
-    torsoPitchRad: 1.05,
-    headPitchOffsetRad: 0.03,
-    handAnchorX: 0.135,
-    handAnchorY: 0.98,
-    handAnchorZ: 0.39,
-    elbowFlare: 0.014,
+    pelvisOffsetZ: -0.010,
+    torsoPitchRad: 38.0 * DEG_TO_RAD,
+    headPitchOffsetRad: -0.03,
+    neckUpOffsetM: 0.118,
+    neckFwdOffsetM: 0.056,
+    handAnchorX: 0.140,
+    handAnchorY: 0.896,
+    handAnchorZ: 0.482,
+    elbowFlare: 0.012,
     bikeRockAmpRad: 0,
     torsoCounterRockRatio: 0,
     verticalHeaveAmpM: 0.002,
     shoulderPumpAmpM: 0,
+    torsoRollAmpRad: 0.6 * DEG_TO_RAD,
+    elbowFlexAmpM: 0.003,
     blendSpeed: 2.0,
   },
-  // 6. Steady Effort (Default): hands on hoods, classic endurance torso (~41°), quiet shoulders
+  // 7. Steady Cruising (Default): WorldTour aero hoods (~20.5° torso, ~90° elbows, horizontal forearms)
   steady: {
     pelvisOffsetY: 0.0,
     pelvisOffsetZ: 0.0,
-    torsoPitchRad: 0.72,
-    headPitchOffsetRad: -0.03,
-    handAnchorX: 0.20,
-    handAnchorY: 0.96,
-    handAnchorZ: 0.46,
-    elbowFlare: 0.020,
-    bikeRockAmpRad: 0,
-    torsoCounterRockRatio: 0,
-    verticalHeaveAmpM: 0.004,
-    shoulderPumpAmpM: 0.003,
+    torsoPitchRad: 20.5 * DEG_TO_RAD,
+    headPitchOffsetRad: -0.14,
+    neckUpOffsetM: 0.088,
+    neckFwdOffsetM: 0.080,
+    handAnchorX: 0.185,
+    handAnchorY: 0.912,
+    handAnchorZ: 0.546,
+    elbowFlare: -0.012,
+    bikeRockAmpRad: 0.35 * DEG_TO_RAD,
+    torsoCounterRockRatio: 0.30,
+    verticalHeaveAmpM: 0.003,
+    shoulderPumpAmpM: 0.006,
+    torsoRollAmpRad: 1.5 * DEG_TO_RAD,
+    elbowFlexAmpM: 0.008,
     blendSpeed: 2.3,
   },
 };
+
+function copyPoseDescriptorInPlace(
+  dst: RiderPoseDescriptor,
+  src: Readonly<RiderPoseDescriptor>
+): void {
+  dst.pelvisOffsetY = src.pelvisOffsetY;
+  dst.pelvisOffsetZ = src.pelvisOffsetZ;
+  dst.torsoPitchRad = src.torsoPitchRad;
+  dst.headPitchOffsetRad = src.headPitchOffsetRad;
+  dst.neckUpOffsetM = src.neckUpOffsetM;
+  dst.neckFwdOffsetM = src.neckFwdOffsetM;
+  dst.handAnchorX = src.handAnchorX;
+  dst.handAnchorY = src.handAnchorY;
+  dst.handAnchorZ = src.handAnchorZ;
+  dst.elbowFlare = src.elbowFlare;
+  dst.bikeRockAmpRad = src.bikeRockAmpRad;
+  dst.torsoCounterRockRatio = src.torsoCounterRockRatio;
+  dst.verticalHeaveAmpM = src.verticalHeaveAmpM;
+  dst.shoulderPumpAmpM = src.shoulderPumpAmpM;
+  dst.torsoRollAmpRad = src.torsoRollAmpRad;
+  dst.elbowFlexAmpM = src.elbowFlexAmpM;
+  dst.blendSpeed = src.blendSpeed;
+}
 
 function createPoseDescriptorCopy(src: Readonly<RiderPoseDescriptor>): RiderPoseDescriptor {
   return {
@@ -312,6 +455,8 @@ function createPoseDescriptorCopy(src: Readonly<RiderPoseDescriptor>): RiderPose
     pelvisOffsetZ: src.pelvisOffsetZ,
     torsoPitchRad: src.torsoPitchRad,
     headPitchOffsetRad: src.headPitchOffsetRad,
+    neckUpOffsetM: src.neckUpOffsetM,
+    neckFwdOffsetM: src.neckFwdOffsetM,
     handAnchorX: src.handAnchorX,
     handAnchorY: src.handAnchorY,
     handAnchorZ: src.handAnchorZ,
@@ -320,6 +465,8 @@ function createPoseDescriptorCopy(src: Readonly<RiderPoseDescriptor>): RiderPose
     torsoCounterRockRatio: src.torsoCounterRockRatio,
     verticalHeaveAmpM: src.verticalHeaveAmpM,
     shoulderPumpAmpM: src.shoulderPumpAmpM,
+    torsoRollAmpRad: src.torsoRollAmpRad,
+    elbowFlexAmpM: src.elbowFlexAmpM,
     blendSpeed: src.blendSpeed,
   };
 }
@@ -334,6 +481,8 @@ function dampPoseInPlace(
   cur.pelvisOffsetZ += (target.pelvisOffsetZ - cur.pelvisOffsetZ) * alpha;
   cur.torsoPitchRad += (target.torsoPitchRad - cur.torsoPitchRad) * alpha;
   cur.headPitchOffsetRad += (target.headPitchOffsetRad - cur.headPitchOffsetRad) * alpha;
+  cur.neckUpOffsetM += (target.neckUpOffsetM - cur.neckUpOffsetM) * alpha;
+  cur.neckFwdOffsetM += (target.neckFwdOffsetM - cur.neckFwdOffsetM) * alpha;
   cur.handAnchorX += (target.handAnchorX - cur.handAnchorX) * alpha;
   cur.handAnchorY += (target.handAnchorY - cur.handAnchorY) * alpha;
   cur.handAnchorZ += (target.handAnchorZ - cur.handAnchorZ) * alpha;
@@ -342,6 +491,8 @@ function dampPoseInPlace(
   cur.torsoCounterRockRatio += (target.torsoCounterRockRatio - cur.torsoCounterRockRatio) * alpha;
   cur.verticalHeaveAmpM += (target.verticalHeaveAmpM - cur.verticalHeaveAmpM) * alpha;
   cur.shoulderPumpAmpM += (target.shoulderPumpAmpM - cur.shoulderPumpAmpM) * alpha;
+  cur.torsoRollAmpRad += (target.torsoRollAmpRad - cur.torsoRollAmpRad) * alpha;
+  cur.elbowFlexAmpM += (target.elbowFlexAmpM - cur.elbowFlexAmpM) * alpha;
   cur.blendSpeed = target.blendSpeed;
 }
 
@@ -370,6 +521,9 @@ export interface RiderVisualState {
   casualSitUpCooldownSec: number;
   casualSitUpBlend: number;
   headGlancePhase: number;
+  headDipPhase: number;
+  smoothHeadYawRad: number;
+  smoothHeadDipRad: number;
   currentPose: RiderPoseDescriptor;
   /** Pre-allocated cached rider-local IK joints for mid-distance LOD throttling (2 sides x 19 floats). */
   ikCache: Float32Array;
@@ -493,6 +647,56 @@ function attachPartMaskColorShader(
   };
 }
 
+/**
+ * Patches a transparent MeshBasicMaterial for the 2x-per-rider wheel spoke disc so discrete
+ * spokes smoothly crossfade into a low-opacity radial blur disc above ~25 km/h while preserving fog.
+ */
+function attachWheelSpokeBlurShader(mat: THREE.MeshBasicMaterial): void {
+  mat.customProgramCacheKey = () => 'peloton-wheel-spoke-blur-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aSpokeBlur;
+        varying vec2 vWheelLocalYZ;
+        varying float vSpokeBlur;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vWheelLocalYZ = position.yz;
+        vSpokeBlur = aSpokeBlur;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec2 vWheelLocalYZ;
+        varying float vSpokeBlur;`
+      )
+      .replace(
+        '#include <alphamap_fragment>',
+        `#include <alphamap_fragment>
+        float wheelR = length( vWheelLocalYZ );
+        float spokeAngle = atan( vWheelLocalYZ.y, vWheelLocalYZ.x );
+        float spokePeriod = 6.28318530718 / 10.0;
+        float sectorPhase = mod( spokeAngle + 3.14159265359, spokePeriod ) - 0.5 * spokePeriod;
+        float arcDist = abs( sectorPhase ) * max( 0.030, wheelR );
+        float spokeLine = 1.0 - smoothstep( 0.0016, 0.0036, arcDist );
+        float spokeMask = spokeLine * smoothstep( 0.030, 0.040, wheelR ) * ( 1.0 - smoothstep( 0.258, 0.268, wheelR ) );
+        float radialT = clamp( ( wheelR - 0.030 ) / ( 0.268 - 0.030 ), 0.0, 1.0 );
+        float blurDiscAlpha = ( 0.22 - 0.08 * radialT ) * smoothstep( 0.030, 0.055, wheelR ) * ( 1.0 - smoothstep( 0.238, 0.268, wheelR ) );
+        float blurBlend = clamp( vSpokeBlur, 0.0, 1.0 );
+        float combinedAlpha = mix( spokeMask * 0.92, blurDiscAlpha, blurBlend );
+        if ( combinedAlpha < 0.01 ) discard;
+        diffuseColor.rgb = mix( vec3( 0.68, 0.73, 0.80 ), vec3( 0.54, 0.60, 0.69 ), blurBlend );
+        diffuseColor.a *= combinedAlpha;`
+      );
+  };
+}
+
 function createBlobShadowTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const size = 64;
@@ -514,7 +718,7 @@ function createBlobShadowTexture(): THREE.CanvasTexture | null {
 }
 
 /**
- * High-performance consolidated InstancedMesh 3D peloton renderer (13 InstancedMesh draw calls for up to 256 riders).
+ * High-performance consolidated InstancedMesh 3D peloton renderer (14 InstancedMesh draw calls for up to 256 riders).
  * Strictly zero per-frame heap allocations inside `update()`, with static color buffer dirty-tracking and distance LOD.
  */
 export class PelotonRenderer3D {
@@ -527,7 +731,7 @@ export class PelotonRenderer3D {
   private readonly coloredMeshes: THREE.InstancedMesh[] = [];
   private readonly altColorAttrs: THREE.InstancedBufferAttribute[] = [];
 
-  // Consolidated InstancedMeshes (13 total InstancedMeshes + 1 player highlight ring)
+  // Consolidated InstancedMeshes (14 total InstancedMeshes + 1 player highlight ring)
   private readonly shadowMesh: THREE.InstancedMesh;
   private readonly playerRingMesh: THREE.Mesh;
   private readonly bikeFrameMesh: THREE.InstancedMesh;
@@ -535,6 +739,9 @@ export class PelotonRenderer3D {
   private readonly bikeAccentAttr: THREE.InstancedBufferAttribute;
   private readonly cranksetMesh: THREE.InstancedMesh;
   private readonly wheelRimMesh: THREE.InstancedMesh;
+  private readonly wheelSpokeBlurMesh: THREE.InstancedMesh;
+  private readonly wheelBlurValues: Float32Array;
+  private readonly wheelBlurAttr: THREE.InstancedBufferAttribute;
 
   private readonly pelvisMesh: THREE.InstancedMesh;
   private readonly torsoMesh: THREE.InstancedMesh;
@@ -560,6 +767,8 @@ export class PelotonRenderer3D {
   private readonly lastJerseyAtlasOffsets: Float32Array;
   private lastActiveColorCount = -1;
   private frameCounter = 0;
+  private graphicsQualityTier: PelotonGraphicsQualityTier = 'full';
+  private graphicsQualityOverride: PelotonGraphicsQualityTier | null = null;
 
   // Per-rider smoothed visual kinematics & spatial positioning solver (zero per-frame allocations)
   private readonly riderStateMap = new Map<string, RiderVisualState>();
@@ -578,6 +787,7 @@ export class PelotonRenderer3D {
   private readonly tmpLeanQuat = new THREE.Quaternion();
   private readonly tmpRockQuat = new THREE.Quaternion();
   private readonly tmpPitchQuat = new THREE.Quaternion();
+  private readonly tmpTorsoRollQuat = new THREE.Quaternion();
   private readonly tmpHeadRollQuat = new THREE.Quaternion();
   private readonly tmpHeadYawQuat = new THREE.Quaternion();
   private readonly tmpRootScale = new THREE.Vector3();
@@ -596,6 +806,9 @@ export class PelotonRenderer3D {
   private readonly tmpQuatB = new THREE.Quaternion();
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpLayFlat = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+  private readonly tmpTargetPose: RiderPoseDescriptor = createPoseDescriptorCopy(
+    POSE_DESCRIPTORS.steady
+  );
 
   // Zero-GC surface profile & rattle scratch state
   private activeCourse: CourseRoute | null = null;
@@ -715,6 +928,7 @@ export class PelotonRenderer3D {
       maxRiders,
       'peloton-shadows'
     );
+    this.shadowMesh.renderOrder = 1;
 
     // 2. Player Highlight Ring (1 single pulsing mesh)
     const ringGeom = new THREE.RingGeometry(0.56, 0.78, 20);
@@ -735,6 +949,7 @@ export class PelotonRenderer3D {
     this.playerRingMesh.name = 'player-highlight-ring';
     this.playerRingMesh.visible = false;
     this.playerRingMesh.frustumCulled = false;
+    this.playerRingMesh.renderOrder = 2;
     this.root.add(this.playerRingMesh);
 
     // 3. Consolidated Aero Road Bike (Carbon Frame + Team Paint Accents + Bidon, 1x per rider)
@@ -757,14 +972,37 @@ export class PelotonRenderer3D {
       'peloton-cranksets'
     );
 
-    // 4. Consolidated Spinning 700c Deep-Section Carbon Wheels + Tires + Hubs + Disc Rotors + 3D Spokes (2x per rider)
+    // 4. Consolidated Spinning 700c Deep-Section Carbon Wheels + Tires + Hubs + Disc Rotors (2x per rider)
     const wheelRimMat = makeLambert({ color: 0xffffff, vertexColors: true, flatShading: true });
     this.wheelRimMesh = makeInstanced(
-      createDeepSectionWheelGeometry(),
+      createDeepSectionWheelGeometry({ includeSpokes: false }),
       wheelRimMat,
       maxRiders * 2,
       'peloton-wheel-rims'
     );
+
+    // 4b. High-Speed Spoke & Radial Motion-Blur Disc (2x per rider, crossfades > ~25 km/h)
+    this.wheelBlurValues = new Float32Array(maxRiders * 2);
+    this.wheelBlurAttr = new THREE.InstancedBufferAttribute(this.wheelBlurValues, 1);
+    this.wheelBlurAttr.setUsage(THREE.DynamicDrawUsage);
+    const wheelSpokeGeom = createWheelSpokeBlurDiscGeometry();
+    wheelSpokeGeom.setAttribute('aSpokeBlur', this.wheelBlurAttr);
+    const wheelSpokeMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+    });
+    attachWheelSpokeBlurShader(wheelSpokeMat);
+    this.materials.push(wheelSpokeMat);
+    this.wheelSpokeBlurMesh = makeInstanced(
+      wheelSpokeGeom,
+      wheelSpokeMat,
+      maxRiders * 2,
+      'peloton-wheel-spokes'
+    );
+    this.wheelSpokeBlurMesh.renderOrder = 3;
 
     // 5. Sculpted Pelvis / Glutes in Bib Shorts (1x per rider)
     this.pelvisMesh = makeInstanced(
@@ -870,6 +1108,9 @@ export class PelotonRenderer3D {
 
   public setStylePreset(preset: Render3DStylePreset, maxAnisotropy: number): void {
     const isN64 = preset === 'n64';
+    if (this.graphicsQualityOverride === null) {
+      this.graphicsQualityTier = isN64 ? 'medium' : 'full';
+    }
 
     // Always preserve crisp flat-shaded facets on sculpted low-poly cyclists & aero road bikes
     for (let i = 0; i < this.lambertMaterials.length; i++) {
@@ -885,6 +1126,21 @@ export class PelotonRenderer3D {
       atlasTex.anisotropy = isN64 ? 2 : Math.min(4, Math.max(1, maxAnisotropy));
       atlasTex.needsUpdate = true;
     }
+  }
+
+  public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
+    const changed = this.graphicsQualityTier !== tier;
+    this.graphicsQualityOverride = tier;
+    this.graphicsQualityTier = tier;
+    if (changed) {
+      this.riderStateMap.forEach((st) => {
+        st.ikCacheValid = false;
+      });
+    }
+  }
+
+  public getGraphicsQualityTier(): PelotonGraphicsQualityTier {
+    return this.graphicsQualityTier;
   }
 
   public getRiderVisualState(riderId: string): Readonly<RiderVisualState> | undefined {
@@ -918,6 +1174,7 @@ export class PelotonRenderer3D {
     this.cameraRiderTelemetry.leanRad = 0;
     this.slotColorHashes.fill(0xffffffff);
     this.lastJerseyAtlasOffsets.fill(-1);
+    this.wheelBlurValues.fill(0);
     this.lastActiveColorCount = -1;
     this.frameCounter = 0;
     for (let i = 0; i < this.headAnchors.length; i++) {
@@ -979,6 +1236,7 @@ export class PelotonRenderer3D {
     this.bikeFrameMesh.count = count;
     this.cranksetMesh.count = count;
     this.wheelRimMesh.count = count * 2;
+    this.wheelSpokeBlurMesh.count = count * 2;
     this.pelvisMesh.count = count;
     this.torsoMesh.count = count;
     this.jerseyBackMesh.count = count;
@@ -992,6 +1250,7 @@ export class PelotonRenderer3D {
     const countChanged = count !== this.lastActiveColorCount;
     let colorsDirty = countChanged;
     let atlasOffsetsDirty = countChanged;
+    let wheelBlurDirty = countChanged;
     const useCulling = Boolean(cameraCulling && cameraCulling.active);
     const camPosX = useCulling ? cameraCulling!.posX : 0;
     const camPosY = useCulling ? cameraCulling!.posY : 0;
@@ -1099,9 +1358,15 @@ export class PelotonRenderer3D {
         profile.halfWidthM,
         profile.crownHeightM
       );
+      const crossingLift = spline.getCrossingSecondaryLiftAtDistance(state.smoothDistM);
+      const crestLift = Math.max(0, f.position.y - midY);
       const groundMidX = midX + this.tmpUpAxis.x * crownY;
-      const groundMidY = midY + this.tmpUpAxis.y * crownY;
+      const groundMidY = midY + crestLift + crossingLift + this.tmpUpAxis.y * crownY;
       const groundMidZ = midZ + this.tmpUpAxis.z * crownY;
+
+      const riderGroundX = groundMidX + this.tmpUpAxis.x * BIKE_GROUND_CLEARANCE_Y_M;
+      const riderGroundY = groundMidY + this.tmpUpAxis.y * BIKE_GROUND_CLEARANCE_Y_M;
+      const riderGroundZ = groundMidZ + this.tmpUpAxis.z * BIKE_GROUND_CLEARANCE_Y_M;
 
       const isFocusRider = selectedRiderId ? rider.id === selectedRiderId : rider.isPlayer;
       const hideThisRider = Boolean(
@@ -1136,6 +1401,13 @@ export class PelotonRenderer3D {
         }
       }
 
+      const detailLevel = resolveRiderAnimationDetailLevel(
+        camDistSq,
+        this.graphicsQualityTier,
+        useCulling,
+        isFocusRider
+      );
+
       // Publish rear-wheel dust emitter telemetry for moving riders on dirt/sterrato sectors
       if (profile.dirtWeight > 0.05 && speed > 2.2 && !rider.hasFinished && dustEmitterCount < this.dustEmitters.length) {
         const em = this.dustEmitters[dustEmitterCount++];
@@ -1150,12 +1422,12 @@ export class PelotonRenderer3D {
         em.riderSeed = state.riderSeed;
       }
 
-      // 3. Contact blob shadow & player highlight ring flush on crowned road surface (follows steering yaw, un-leaned)
+      // 3. Contact blob shadow & player highlight ring flush on crowned road surface (strictly beneath tires)
       if (!hideThisRider) {
         this.tmpPosA.set(
-          groundMidX + this.tmpUpAxis.x * 0.025,
-          groundMidY + this.tmpUpAxis.y * 0.025,
-          groundMidZ + this.tmpUpAxis.z * 0.025
+          groundMidX + this.tmpUpAxis.x * SHADOW_SURFACE_OFFSET_M,
+          groundMidY + this.tmpUpAxis.y * SHADOW_SURFACE_OFFSET_M,
+          groundMidZ + this.tmpUpAxis.z * SHADOW_SURFACE_OFFSET_M
         );
         this.tmpLocalMat.makeRotationFromQuaternion(this.tmpRootQuat).multiply(this.tmpLayFlat);
         this.tmpQuat.setFromRotationMatrix(this.tmpLocalMat);
@@ -1166,9 +1438,9 @@ export class PelotonRenderer3D {
         if (isFocusRider && !ringShown) {
           this.playerRingMesh.visible = true;
           this.playerRingMesh.position.set(
-            groundMidX + this.tmpUpAxis.x * 0.04,
-            groundMidY + this.tmpUpAxis.y * 0.04,
-            groundMidZ + this.tmpUpAxis.z * 0.04
+            groundMidX + this.tmpUpAxis.x * PLAYER_RING_SURFACE_OFFSET_M,
+            groundMidY + this.tmpUpAxis.y * PLAYER_RING_SURFACE_OFFSET_M,
+            groundMidZ + this.tmpUpAxis.z * PLAYER_RING_SURFACE_OFFSET_M
           );
           this.playerRingMesh.quaternion.copy(this.tmpQuat);
           const pulse = 1.0 + 0.065 * Math.sin(this.pulseClockSec * 4.5);
@@ -1227,9 +1499,12 @@ export class PelotonRenderer3D {
       const pose = state.currentPose;
       const isSuperTuck = state.activePoseState === 'superTuck';
       const sitUpBlend = state.casualSitUpBlend;
+      const cp = Math.max(120, Number.isFinite(rider.criticalPower) ? rider.criticalPower : 300);
+      const smoothEffort = state.smoothPowerW / cp;
 
       // Scaled seated saddle/hip anchor relative to the fixed bottom bracket (BB_Y, BB_Z)
-      const scaledSeatedHipY = BB_Y + (SEATED_HIP_Y - BB_Y) * frameHeightScale;
+      const hipHeightScale = 0.3 * frameHeightScale + 0.7 * heightScale;
+      const scaledSeatedHipY = BB_Y + (SEATED_HIP_Y - BB_Y) * hipHeightScale;
       const scaledSeatedHipZ = BB_Z + (SEATED_HIP_Z - BB_Z) * frameReachScale;
       const scaledPelvisOffsetY = pose.pelvisOffsetY * heightScale;
       const scaledPelvisOffsetZ = pose.pelvisOffsetZ * heightScale;
@@ -1240,18 +1515,20 @@ export class PelotonRenderer3D {
         const steadyTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
         const steadySin = Math.sin(steadyTorsoPitch);
         const steadyCos = Math.cos(steadyTorsoPitch);
-        const steadyNeckSocketY =
+        const steadyCollarY =
           scaledSeatedHipY +
           scaledPelvisOffsetY +
-          steadySin * (scaledTorsoLen * 0.96) +
-          steadyCos * (0.008 * girthScale);
-        const steadyHeadPitch = pose.headPitchOffsetRad;
+          steadySin * (scaledTorsoLen * 0.97) -
+          steadyCos * (0.036 * girthScale);
+        const steadyHeadPitch = pose.headPitchOffsetRad + 0.055;
         const steadyHeadY =
-          steadyNeckSocketY +
-          (0.148 * Math.cos(steadyHeadPitch) + 0.046 * Math.sin(steadyHeadPitch)) * headScale;
-        const headTuckDrop = Math.max(0, -pose.headPitchOffsetRad) * 0.35 * headScale;
+          steadyCollarY +
+          (pose.neckUpOffsetM * Math.cos(steadyHeadPitch) -
+            pose.neckFwdOffsetM * Math.sin(steadyHeadPitch)) *
+            headScale;
+        const headTuckDrop = Math.max(0, -pose.headPitchOffsetRad) * 0.25 * headScale;
         this.cameraRiderTelemetry.eyeHeightM = clamp(
-          steadyHeadY - 0.04 * headScale - headTuckDrop,
+          BIKE_GROUND_CLEARANCE_Y_M + steadyHeadY - 0.02 * headScale - headTuckDrop,
           1.04,
           1.72
         );
@@ -1264,14 +1541,14 @@ export class PelotonRenderer3D {
       const sinPedal = Math.sin(effectivePedalPhase);
       const cos2Pedal = Math.cos(effectivePedalPhase * 2);
 
-      // Bike rolls around tire contact line (y = 0) by currentLean + bikeRockAngle,
-      // while upper torso & head counter-stabilize via torsoCounterRockRatio
-      const bikeRockAngle = -pose.bikeRockAmpRad * sinPedal;
+      // Bike rolls around tire contact line (y = 0) by currentLean + bikeRockAngle (slightly out of phase
+      // with the pedal stroke), while upper torso & head counter-stabilize via torsoCounterRockRatio
+      const bikeRockAngle = -pose.bikeRockAmpRad * Math.sin(effectivePedalPhase - BIKE_ROCK_PHASE_LAG_RAD);
       const bodySwayAngle = bikeRockAngle * (1 - pose.torsoCounterRockRatio);
 
-      // Steady rider root transform pinned strictly to road crown contact midpoint with 1:1 scale
+      // Steady rider root transform pinned cleanly above road surface with 1:1 scale
       // so 700c wheel diameter, bottom bracket height, and crank length stay 100% invariant
-      this.tmpRootPos.set(groundMidX, groundMidY, groundMidZ);
+      this.tmpRootPos.set(riderGroundX, riderGroundY, riderGroundZ);
       this.tmpRootScale.set(1, 1, 1);
       if (Math.abs(bodySwayAngle) > 0.0005) {
         this.tmpRockQuat.setFromAxisAngle(AXIS_Z, bodySwayAngle);
@@ -1296,17 +1573,16 @@ export class PelotonRenderer3D {
       const shoulderZ = hipZ + torsoCos * scaledTorsoLen;
       this.vShoulderCenter.set(pelvisCounterX * 0.45, shoulderY, shoulderZ);
 
-      // Anchor the rotated neck base (local y = -0.148m * headScale, z = -0.046m * headScale) strictly
-      // inside the scaled torso collar socket (96% along spine + 0.008m anterior collar offset)
+      // Anchor the tucked neck/head pivot cleanly inline with the forward-arched upper back & shoulders
       const collarSocketY =
-        hipY + torsoSin * (scaledTorsoLen * 0.96) + torsoCos * (0.008 * girthScale) - verticalHeave * 0.22;
+        hipY + torsoSin * (scaledTorsoLen * 0.97) - torsoCos * (0.036 * girthScale) - verticalHeave * 0.22;
       const collarSocketZ =
-        hipZ + torsoCos * (scaledTorsoLen * 0.96) - torsoSin * (0.008 * girthScale);
+        hipZ + torsoCos * (scaledTorsoLen * 0.97) + torsoSin * (0.036 * girthScale);
       const effectiveHeadPitch = pose.headPitchOffsetRad + 0.055;
       const headPitchCos = Math.cos(effectiveHeadPitch);
       const headPitchSin = Math.sin(effectiveHeadPitch);
-      const headY = collarSocketY + (0.148 * headPitchCos - 0.046 * headPitchSin) * headScale;
-      const headZ = collarSocketZ + (0.148 * headPitchSin + 0.046 * headPitchCos) * headScale;
+      const headY = collarSocketY + (pose.neckUpOffsetM * headPitchCos - pose.neckFwdOffsetM * headPitchSin) * headScale;
+      const headZ = collarSocketZ + (pose.neckUpOffsetM * headPitchSin + pose.neckFwdOffsetM * headPitchCos) * headScale;
       this.vHeadCenter.set(pelvisCounterX * 0.38, headY, headZ);
 
       // Expose smoothed world-space helmet-crown anchor (+0.185m * headScale above head center)
@@ -1344,9 +1620,9 @@ export class PelotonRenderer3D {
       // Apply damped cobble absorption to visual rider root matrix
       if (hasRattle) {
         this.tmpRootPos.set(
-          groundMidX + this.tmpUpAxis.x * rattleRiderLift,
-          groundMidY + this.tmpUpAxis.y * rattleRiderLift,
-          groundMidZ + this.tmpUpAxis.z * rattleRiderLift
+          riderGroundX + this.tmpUpAxis.x * rattleRiderLift,
+          riderGroundY + this.tmpUpAxis.y * rattleRiderLift,
+          riderGroundZ + this.tmpUpAxis.z * rattleRiderLift
         );
         const riderRoll = bodySwayAngle + rattleRoll * 0.45;
         this.tmpQuatB.copy(this.tmpRootQuat);
@@ -1365,9 +1641,9 @@ export class PelotonRenderer3D {
       const totalBikeRoll = bikeRockAngle + rattleRoll;
       if (hasRattle || Math.abs(totalBikeRoll) > 0.0005) {
         this.tmpRootPos.set(
-          groundMidX + this.tmpUpAxis.x * rattleBikeLift,
-          groundMidY + this.tmpUpAxis.y * rattleBikeLift,
-          groundMidZ + this.tmpUpAxis.z * rattleBikeLift
+          riderGroundX + this.tmpUpAxis.x * rattleBikeLift,
+          riderGroundY + this.tmpUpAxis.y * rattleBikeLift,
+          riderGroundZ + this.tmpUpAxis.z * rattleBikeLift
         );
         this.tmpQuatB.copy(this.tmpRootQuat);
         if (Math.abs(totalBikeRoll) > 0.0005) {
@@ -1442,16 +1718,16 @@ export class PelotonRenderer3D {
       }
 
       // 6. Core Posture Geometry (Pelvis, Torso + Chest Band, Head + Helmet + Sunglasses)
+      const cadenceActiveBlend = isSuperTuck ? 0 : clamp((state.smoothCadenceRpm - 18) / 35, 0, 1);
+      const effortRollScale = clamp(0.75 + (smoothEffort - 0.55) * 0.65, 0.65, 1.35);
+      const rollDetailScale = detailLevel === 2 ? 1.0 : detailLevel === 1 ? 0.55 : 0.0;
+      const torsoRollRad =
+        pose.torsoRollAmpRad * cadenceActiveBlend * effortRollScale * rollDetailScale * sinPedal;
+
       this.tmpDir.subVectors(this.vShoulderCenter, this.vHipCenter);
       const torsoLen = Math.max(0.32, this.tmpDir.length());
       this.tmpDir.divideScalar(torsoLen);
       this.tmpQuat.setFromUnitVectors(UP_Y, this.tmpDir);
-
-      // Cache torso orthonormal basis (+X rider-left, +Y spine axis, +Z anterior chest)
-      // before tmpDir/tmpQuat are reused by head, wheels, and limb IK
-      this.tmpTorsoDir.copy(this.tmpDir);
-      this.tmpTorsoRight.set(1, 0, 0).applyQuaternion(this.tmpQuat);
-      this.tmpTorsoAnt.set(0, 0, 1).applyQuaternion(this.tmpQuat);
 
       // Pelvis / Bib Shorts: pitch forward in sync with the rider's live torso lean (0.70x of forward
       // lean from vertical) and anchor both the pelvis's top waist ring (y = +0.066m) and the torso's
@@ -1481,6 +1757,18 @@ export class PelotonRenderer3D {
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.pelvisMesh.setMatrixAt(i, this.tmpWorldMat);
 
+      // Apply subtle seated cadence lateral shoulder/torso roll around rider forward axis (+Z)
+      if (Math.abs(torsoRollRad) > 0.0002) {
+        this.tmpTorsoRollQuat.setFromAxisAngle(AXIS_Z, torsoRollRad);
+        this.tmpQuat.premultiply(this.tmpTorsoRollQuat);
+      }
+
+      // Cache rolled torso orthonormal basis (+X rider-left, +Y spine axis, +Z anterior chest)
+      // before tmpQuat is reused by head, wheels, and limb IK
+      this.tmpTorsoRight.set(1, 0, 0).applyQuaternion(this.tmpQuat);
+      this.tmpTorsoDir.set(0, 1, 0).applyQuaternion(this.tmpQuat);
+      this.tmpTorsoAnt.set(0, 0, 1).applyQuaternion(this.tmpQuat);
+
       // Consolidated Torso / Primary Jersey + Secondary Accent Band
       this.tmpScale.set(girthScale, torsoLen, girthScale);
       this.tmpLocalMat.compose(this.vHipCenter, this.tmpQuat, this.tmpScale);
@@ -1504,18 +1792,60 @@ export class PelotonRenderer3D {
       }
 
       // Consolidated Head + Neck + Vented Aero Helmet + Sunglasses + Chin Strap
-      this.tmpQuat.setFromAxisAngle(AXIS_X, effectiveHeadPitch);
-      if (state.activePoseState === 'easy' || sitUpBlend > 0.01) {
+      // Micro head movements (stem dips under hard effort + lateral glances on lane changes/checks) gated to detailLevel === 2
+      let targetHeadDipRad = 0;
+      let targetHeadYawRad = 0;
+      if (detailLevel === 2) {
+        const effortDipStrength = clamp((smoothEffort - 0.72) / 0.45, 0, 1);
+        if (effortDipStrength > 0.01) {
+          const dipWave = Math.sin(this.pulseClockSec * 0.43 + state.headDipPhase);
+          const dipEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.19 + state.headDipPhase * 1.3));
+          if (dipWave > 0.35 && dipEnv > 0.01) {
+            targetHeadDipRad = ((dipWave - 0.35) / 0.65) * dipEnv * effortDipStrength * EFFORT_HEAD_DIP_MAX_RAD;
+          }
+        }
+
+        if (state.activePoseState === 'easy' || sitUpBlend > 0.01) {
+          const glanceWave = Math.sin(this.pulseClockSec * 0.62 + state.headGlancePhase);
+          const glanceEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.23 + state.headGlancePhase * 1.7));
+          targetHeadYawRad += glanceWave * glanceEnv * EASY_HEAD_GLANCE_MAX_RAD;
+        } else {
+          const checkWave = Math.sin(this.pulseClockSec * 0.52 + state.headGlancePhase);
+          const checkEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.17 + state.headGlancePhase * 2.1) - 0.35) / 0.65;
+          targetHeadYawRad += checkWave * checkEnv * ACTIVE_HEAD_GLANCE_MAX_RAD;
+        }
+
+        if (Math.abs(state.laneVelMps) > 0.12) {
+          targetHeadYawRad += clamp(
+            -state.laneVelMps * 0.22,
+            -LANE_HEAD_GLANCE_MAX_RAD,
+            LANE_HEAD_GLANCE_MAX_RAD
+          );
+        }
+      } else if (detailLevel === 1 && (state.activePoseState === 'easy' || sitUpBlend > 0.01)) {
         const glanceWave = Math.sin(this.pulseClockSec * 0.62 + state.headGlancePhase);
         const glanceEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.23 + state.headGlancePhase * 1.7));
-        const glanceYaw = glanceWave * glanceEnv * EASY_HEAD_GLANCE_MAX_RAD;
-        if (Math.abs(glanceYaw) > 0.002) {
-          this.tmpHeadYawQuat.setFromAxisAngle(AXIS_Y, glanceYaw);
-          this.tmpQuat.premultiply(this.tmpHeadYawQuat);
-        }
+        targetHeadYawRad = glanceWave * glanceEnv * EASY_HEAD_GLANCE_MAX_RAD;
       }
-      if (Math.abs(bodySwayAngle) > 0.0005) {
-        this.tmpHeadRollQuat.setFromAxisAngle(AXIS_Z, -bodySwayAngle);
+
+      if (safeDt > 0) {
+        const headMotionAlpha = 1 - Math.exp(-5.0 * safeDt);
+        state.smoothHeadDipRad += (targetHeadDipRad - state.smoothHeadDipRad) * headMotionAlpha;
+        state.smoothHeadYawRad += (targetHeadYawRad - state.smoothHeadYawRad) * headMotionAlpha;
+      } else if (detailLevel < 2) {
+        state.smoothHeadDipRad = 0;
+        state.smoothHeadYawRad = targetHeadYawRad;
+      }
+
+      const finalHeadPitch = effectiveHeadPitch + state.smoothHeadDipRad;
+      this.tmpQuat.setFromAxisAngle(AXIS_X, finalHeadPitch);
+      if (Math.abs(state.smoothHeadYawRad) > 0.001) {
+        this.tmpHeadYawQuat.setFromAxisAngle(AXIS_Y, state.smoothHeadYawRad);
+        this.tmpQuat.premultiply(this.tmpHeadYawQuat);
+      }
+      const headCounterRoll = -(bodySwayAngle + torsoRollRad * 0.7);
+      if (Math.abs(headCounterRoll) > 0.0005) {
+        this.tmpHeadRollQuat.setFromAxisAngle(AXIS_Z, headCounterRoll);
         this.tmpQuat.premultiply(this.tmpHeadRollQuat);
       }
       this.tmpScale.set(headScale, headScale, headScale);
@@ -1537,7 +1867,7 @@ export class PelotonRenderer3D {
       this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
       this.cranksetMesh.setMatrixAt(i, this.tmpWorldMat);
 
-      // 8. Consolidated Front & Rear 700c Spinning Wheels + Embedded 3D Spokes (2x per rider, invariant 700c diameter)
+      // 8. Consolidated Front & Rear 700c Spinning Deep-Section Wheels + Motion-Blurred Spokes (2x per rider)
       const wheelSpin = state.smoothDistM / WHEEL_RADIUS_M;
       this.tmpQuat.setFromAxisAngle(AXIS_X, wheelSpin);
       this.tmpScale.set(1, 1, 1);
@@ -1551,23 +1881,37 @@ export class PelotonRenderer3D {
       this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
       this.wheelRimMesh.setMatrixAt(rearSlot, this.tmpWorldMat);
+      this.wheelSpokeBlurMesh.setMatrixAt(rearSlot, this.tmpWorldMat);
 
       this.tmpPosA.set(0, HUB_Y, scaledFrontHubZ);
       this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpBikeRootMat, this.tmpLocalMat);
       this.wheelRimMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
+      this.wheelSpokeBlurMesh.setMatrixAt(frontSlot, this.tmpWorldMat);
+
+      const blurFactor = computeWheelSpokeBlurFactor(speed);
+      if (
+        this.wheelBlurValues[rearSlot] !== blurFactor ||
+        this.wheelBlurValues[frontSlot] !== blurFactor
+      ) {
+        this.wheelBlurValues[rearSlot] = blurFactor;
+        this.wheelBlurValues[frontSlot] = blurFactor;
+        wheelBlurDirty = true;
+      }
 
       // 9. Articulated Left (+1) and Right (-1) Limbs via Analytical 2-Bone IK
-      // Distance LOD: stagger 2-bone IK solves to every 3rd frame for riders 45m–160m away
-      // (while updating root position/lean/bike every frame for smooth motion)
+      // Distance & quality-tier LOD: full frame-rate IK for nearby riders, staggered IK for mid/distant riders
       const shouldSolveIk =
         !useCulling ||
-        camDistSq <= 45 * 45 ||
+        detailLevel === 2 ||
         !state.ikCacheValid ||
-        (i % 3) === (this.frameCounter % 3);
+        (detailLevel === 1
+          ? camDistSq <= 35 * 35 || (i % 2) === (this.frameCounter % 2)
+          : (i % 3) === (this.frameCounter % 3));
 
       const relBikeRock = bikeRockAngle - bodySwayAngle;
-      const shoulderPump = pose.shoulderPumpAmpM * heightScale * sinPedal;
+      const shoulderPump =
+        detailLevel === 0 ? 0 : pose.shoulderPumpAmpM * heightScale * cadenceActiveBlend * sinPedal;
       const handX = pose.handAnchorX;
       const handY = pose.handAnchorY;
       const handZ = pose.handAnchorZ;
@@ -1587,17 +1931,34 @@ export class PelotonRenderer3D {
         if (shouldSolveIk) {
           const legPhase = s === 0 ? effectivePedalPhase + Math.PI : effectivePedalPhase;
 
-          // --- LEG 2-BONE IK (Hip -> Knee -> Ankle) ---
+          // --- LEG 2-BONE IK (Forward-placed Hip Acetabulum -> Knee -> Ball-of-Foot Ankle) ---
           this.vHip.set(
             this.vHipCenter.x + side * 0.105 * girthScale,
             this.vHipCenter.y - 0.03 * heightScale,
-            this.vHipCenter.z
+            this.vHipCenter.z + HIP_SOCKET_FWD_OFFSET_M * heightScale
           );
 
           const pedalZ = BB_Z + CRANK_LEN_M * Math.sin(legPhase);
           const pedalY = BB_Y + CRANK_LEN_M * Math.cos(legPhase) + relRattleBikeY;
           const pedalX = side * 0.115 - Math.sin(relBikeRock) * pedalY;
-          this.vAnkle.set(pedalX, pedalY + ANKLE_ABOVE_PEDAL_M, pedalZ);
+
+          if (isSuperTuck) {
+            footPitch = side === 1 ? 10 * DEG_TO_RAD : 4 * DEG_TO_RAD;
+          } else if (detailLevel >= 1) {
+            footPitch = computeDynamicAnklingRad(legPhase);
+          } else {
+            footPitch = ANKLING_BASE_RAD;
+          }
+
+          // Lock ball-of-foot cleat (0, -BIKE_SHOE_SOLE_DROP_Y_M, BIKE_SHOE_BALL_Z_M) strictly to pedal spindle
+          const cosFp = Math.cos(footPitch);
+          const sinFp = Math.sin(footPitch);
+          const ballZ = BIKE_SHOE_BALL_Z_M * shoeLengthScale;
+          this.vAnkle.set(
+            pedalX,
+            pedalY + BIKE_SHOE_SOLE_DROP_Y_M * cosFp + ballZ * sinFp,
+            pedalZ + BIKE_SHOE_SOLE_DROP_Y_M * sinFp - ballZ * cosFp
+          );
 
           this.solveTwoBoneKnee(
             this.vHip,
@@ -1607,17 +1968,13 @@ export class PelotonRenderer3D {
             scaledCalfLen,
             this.vKnee
           );
-          footPitch = 0.14 - 0.12 * Math.sin(legPhase);
 
           // --- ARM 2-BONE IK (Shoulder -> Elbow -> Handlebar Grip or Right-Hip Sit-Up Target) ---
-          // Place shoulder socket strictly inside the torso's anatomical deltoid ring (ly=0.850,
-          // lx=±0.158, lz=-0.022 in torso-local coords) so arms emerge smoothly from the lateral
-          // shoulder slope rather than jutting forward past the collar/chest.
-          const sidePumpY = -side * shoulderPump;
-          const sidePumpZ = side * shoulderPump * 0.45;
-          const sxLocal = side * 0.158 * girthScale;
+          const sidePumpY = side * shoulderPump;
+          const sidePumpZ = -side * shoulderPump * 0.35;
+          const sxLocal = side * 0.154 * girthScale;
           const syLocal = 0.850 * torsoLen;
-          const szLocal = -0.022 * girthScale;
+          const szLocal = -0.012 * girthScale;
           this.vShoulder.set(
             this.vHipCenter.x +
               this.tmpTorsoRight.x * sxLocal +
@@ -1635,16 +1992,20 @@ export class PelotonRenderer3D {
               sidePumpZ
           );
 
-          const baseGripX = clamp(handX, 0.13, 0.21);
-          const baseGripY = clamp(handY, 0.81, 0.985);
-          const baseGripZ = clamp(handZ, 0.385, 0.47);
+          const baseGripX = clamp(handX, 0.125, 0.21);
+          const baseGripY = clamp(handY, 0.74, 0.96);
+          const baseGripZ = clamp(handZ, 0.42, 0.565);
           const scaledHandY = BB_Y + (baseGripY - BB_Y) * frameHeightScale;
           const scaledHandZ = BB_Z + (baseGripZ - BB_Z) * frameReachScale;
           const barRockX = -Math.sin(relBikeRock) * scaledHandY;
           let targetHandX = side * baseGripX + barRockX;
           let targetHandY = scaledHandY + relRattleBikeY;
           let targetHandZ = scaledHandZ;
-          let activeFlare = baseElbowFlare;
+          const elbowFlexOffset =
+            detailLevel === 2
+              ? -side * pose.elbowFlexAmpM * cadenceActiveBlend * effortRollScale * sinPedal
+              : 0;
+          let activeFlare = baseElbowFlare + elbowFlexOffset;
 
           if (side === -1 && sitUpBlend > 0.001) {
             const hipHandX = this.vHipCenter.x - 0.185 * girthScale;
@@ -1729,7 +2090,7 @@ export class PelotonRenderer3D {
       this.playerRingMesh.visible = false;
     }
 
-    this.markBuffersDirty(colorsDirty, atlasOffsetsDirty);
+    this.markBuffersDirty(colorsDirty, atlasOffsetsDirty, wheelBlurDirty);
 
     if (timingsOut) {
       timingsOut.pelotonMs = performance.now() - tPelotonStart;
@@ -1752,10 +2113,10 @@ export class PelotonRenderer3D {
   }
 
   /**
-   * Resolves the rider's target riding style across 6 states (sprint, standingClimb, superTuck,
-   * hardPull, easy, steady) using pre-filtered telemetry (`smoothPowerW`, `smoothGradePct`),
+   * Resolves the rider's target riding style across 7 states (sprint, standingClimb, superTuck,
+   * hardPull, drafting, easy, steady) using pre-filtered telemetry (`smoothPowerW`, `smoothGradePct`),
    * `0.85s`/`1.8s` superTuck entry/exit gating, `1.35s` global non-sprint dwell lock (immediate
-   * preemption only for sprint), and slow natural exponential blending with zero allocations.
+   * preemption only for sprint), and smooth exponential blending with zero allocations.
    */
   private updateRiderPoseState(
     rider: RiderState,
@@ -1893,18 +2254,23 @@ export class PelotonRenderer3D {
       (isPullingOrAttacking ||
         (curState === 'hardPull' ? smoothEffort >= 0.80 : smoothEffort >= 0.88));
 
-    // Priority 5: Super Easy / Sitting Up (evaluated against smoothed power & grade)
-    const isEasyEffort = curState === 'easy' ? smoothEffort <= 0.52 : smoothEffort < 0.45;
-    const isLightDraftCruise =
-      (rider.draftBenefit ?? 0) >= 0.25 &&
-      Math.abs(smoothGrade) < 0.03 &&
-      (curState === 'easy' ? smoothEffort <= 0.65 : smoothEffort < 0.58);
+    // Priority 5: Super Easy / Recovery / Neutralized (very light recovery or neutralized cruise)
+    const isEasyEffort = curState === 'easy' ? smoothEffort <= 0.44 : smoothEffort < 0.38;
     const isEasy =
       !isSprinting &&
       !isStandingClimb &&
       !isSuperTuck &&
       !isHardPull &&
-      (isNeutralized || rider.targetRole === 'recover' || isEasyEffort || isLightDraftCruise);
+      (isNeutralized || rider.targetRole === 'recover' || isEasyEffort);
+
+    // Priority 6: Drafting / Sitting In (relaxed hoods on wheels)
+    const isDrafting =
+      !isSprinting &&
+      !isStandingClimb &&
+      !isSuperTuck &&
+      !isHardPull &&
+      !isEasy &&
+      ((rider.draftBenefit ?? 0) >= 0.22 || rider.targetRole === 'draft');
 
     let desiredState: RiderPoseStateId = 'steady';
     if (isSprinting) desiredState = 'sprint';
@@ -1912,6 +2278,7 @@ export class PelotonRenderer3D {
     else if (isSuperTuck) desiredState = 'superTuck';
     else if (isHardPull) desiredState = 'hardPull';
     else if (isEasy) desiredState = 'easy';
+    else if (isDrafting) desiredState = 'drafting';
 
     // Enforce global non-sprint 1.35s dwell lock (1.8s minimum hold for superTuck; sprint preempts at once)
     if (desiredState === 'sprint') {
@@ -1965,8 +2332,18 @@ export class PelotonRenderer3D {
       state.casualSitUpBlend = 0;
     }
 
-    // Smoothly damp continuous pose descriptor toward the active state's target
-    dampPoseInPlace(state.currentPose, POSE_DESCRIPTORS[state.activePoseState], dt);
+    // Smoothly damp continuous pose descriptor toward the active state's target (aero hoods vs drops tuck)
+    if (state.activePoseState === 'hardPull' && rider.posture === 'drops' && speed > 9.5) {
+      copyPoseDescriptorInPlace(this.tmpTargetPose, POSE_DESCRIPTORS.hardPull);
+      this.tmpTargetPose.torsoPitchRad = 14.0 * DEG_TO_RAD;
+      this.tmpTargetPose.handAnchorX = 0.195;
+      this.tmpTargetPose.handAnchorY = 0.768;
+      this.tmpTargetPose.handAnchorZ = 0.500;
+      this.tmpTargetPose.elbowFlare = -0.014;
+      dampPoseInPlace(state.currentPose, this.tmpTargetPose, dt);
+    } else {
+      dampPoseInPlace(state.currentPose, POSE_DESCRIPTORS[state.activePoseState], dt);
+    }
   }
 
   private getOrInitRiderState(
@@ -2006,6 +2383,9 @@ export class PelotonRenderer3D {
         casualSitUpCooldownSec: 2 + ((h >>> 4) % 9),
         casualSitUpBlend: 0,
         headGlancePhase: ((h >>> 12) % 628) * 0.01,
+        headDipPhase: ((h >>> 20) % 628) * 0.01,
+        smoothHeadYawRad: 0,
+        smoothHeadDipRad: 0,
         currentPose: createPoseDescriptorCopy(POSE_DESCRIPTORS.steady),
         ikCache: new Float32Array(38),
         ikCacheValid: false,
@@ -2143,6 +2523,8 @@ export class PelotonRenderer3D {
     this.jerseyBackMesh.setMatrixAt(i, z);
     this.wheelRimMesh.setMatrixAt(s0, z);
     this.wheelRimMesh.setMatrixAt(s1, z);
+    this.wheelSpokeBlurMesh.setMatrixAt(s0, z);
+    this.wheelSpokeBlurMesh.setMatrixAt(s1, z);
     this.upperArmMesh.setMatrixAt(s0, z);
     this.upperArmMesh.setMatrixAt(s1, z);
     this.forearmMesh.setMatrixAt(s0, z);
@@ -2164,12 +2546,21 @@ export class PelotonRenderer3D {
     this.writeSilhouetteRiderZeroParts(i);
   }
 
-  private markBuffersDirty(colorsDirty: boolean, atlasOffsetsDirty: boolean): void {
+  private markBuffersDirty(
+    colorsDirty: boolean,
+    atlasOffsetsDirty: boolean,
+    wheelBlurDirty: boolean
+  ): void {
     this.shadowMesh.instanceMatrix.needsUpdate = true;
     this.bikeFrameMesh.instanceMatrix.needsUpdate = true;
     this.cranksetMesh.instanceMatrix.needsUpdate = true;
     this.jerseyBackMesh.instanceMatrix.needsUpdate = true;
     this.wheelRimMesh.instanceMatrix.needsUpdate = true;
+    this.wheelSpokeBlurMesh.instanceMatrix.needsUpdate = true;
+
+    if (wheelBlurDirty) {
+      this.wheelBlurAttr.needsUpdate = true;
+    }
 
     if (atlasOffsetsDirty) {
       this.jerseyAtlasOffsetAttr.needsUpdate = true;

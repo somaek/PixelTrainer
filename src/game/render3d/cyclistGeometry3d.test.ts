@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   BIKE_CRANK_LEN_M,
+  BIKE_SHOE_BALL_Z_M,
+  BIKE_SHOE_SOLE_DROP_Y_M,
   BIKE_WHEEL_RADIUS_M,
   buildLoftedProfileGeometry,
   createAeroCranksetGeometry,
@@ -33,6 +35,7 @@ import {
   createSculptedThighGeometry,
   createSculptedTorsoGeometry,
   createSculptedUpperArmGeometry,
+  createWheelSpokeBlurDiscGeometry,
 } from './cyclistGeometry3d.ts';
 import {
   JERSEY_ATLAS_CAPACITY,
@@ -41,7 +44,15 @@ import {
   JerseyBackAtlas3D,
   computeAtlasTileUVOffset,
 } from './jerseyBackAtlas3d.ts';
-import { PelotonRenderer3D } from './pelotonRenderer3d.ts';
+import {
+  BIKE_GROUND_CLEARANCE_Y_M,
+  PLAYER_RING_SURFACE_OFFSET_M,
+  PelotonRenderer3D,
+  SHADOW_SURFACE_OFFSET_M,
+  computeDynamicAnklingRad,
+  computeWheelSpokeBlurFactor,
+  resolveRiderAnimationDetailLevel,
+} from './pelotonRenderer3d.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import type { CourseRoute, RiderState } from '../types.ts';
 
@@ -107,6 +118,7 @@ test('all sculpted cyclist anatomy & aero road bike geometries are valid flat-sh
     ['bikeFrame', createAeroRoadBikeFrameGeometry],
     ['bikeAccent', createAeroRoadBikeAccentGeometry],
     ['deepSectionWheel', createDeepSectionWheelGeometry],
+    ['wheelSpokeBlurDisc', createWheelSpokeBlurDiscGeometry],
   ];
 
   for (const [name, build] of builders) {
@@ -238,7 +250,7 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
       }
     }
   });
-  assert.equal(instancedCount, 13, 'expected 13 consolidated InstancedMeshes (<= 14 draw calls for full peloton)');
+  assert.equal(instancedCount, 14, 'expected 14 consolidated InstancedMeshes (<= 14 draw calls for full peloton)');
 
   // Verify consolidated geometries expose aPartMask and valid flat geometry
   for (const [label, build] of [
@@ -296,17 +308,19 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
 
   renderer.update(riders, spline, 'r-0', 1 / 60, false, 'r-0', spline.totalDistanceM, [], null, course);
 
-  // Confirm hidden first-person rider has zeroed matrix on consolidated bikeFrameMesh, cranksetMesh, jerseyBackMesh, and calfMesh
+  // Confirm hidden first-person rider has zeroed matrix on consolidated bikeFrameMesh, cranksetMesh, jerseyBackMesh, wheelSpokeBlurMesh, and calfMesh
   const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
   const cranksets = renderer.root.getObjectByName('peloton-cranksets') as THREE.InstancedMesh;
   const jerseyBacks = renderer.root.getObjectByName('peloton-jersey-backs') as THREE.InstancedMesh;
   const calves = renderer.root.getObjectByName('peloton-calves') as THREE.InstancedMesh;
   const torso = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
   const heads = renderer.root.getObjectByName('peloton-head') as THREE.InstancedMesh;
+  const wheelSpokes = renderer.root.getObjectByName('peloton-wheel-spokes') as THREE.InstancedMesh;
   assert.ok(bikeFrames && bikeFrames.count === 100);
   assert.ok(cranksets && cranksets.count === 100);
   assert.ok(jerseyBacks && jerseyBacks.count === 100);
   assert.ok(calves && calves.count === 200);
+  assert.ok(wheelSpokes && wheelSpokes.count === 200);
   assert.ok(bikeFrames.geometry.getAttribute('aAltColor'), 'consolidated bike must have instanced aAltColor');
   assert.ok(torso.geometry.getAttribute('aAltColor'), 'consolidated torso must have instanced aAltColor');
   assert.ok(heads.geometry.getAttribute('aAltColor'), 'consolidated head/helmet must have instanced aAltColor');
@@ -321,6 +335,8 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
   assert.equal(m0.elements[0], 0, 'hidden first-person rider jerseyBackMesh matrix must be zeroed');
   calves.getMatrixAt(0, m0);
   assert.equal(m0.elements[0], 0, 'hidden first-person rider calfMesh matrix must be zeroed');
+  wheelSpokes.getMatrixAt(0, m0);
+  assert.equal(m0.elements[0], 0, 'hidden first-person rider wheelSpokeBlurMesh matrix must be zeroed');
 
   const sockGeom = createSculptedProSockGeometry();
   assertValidFlatGeometry(sockGeom, 'proSock');
@@ -867,6 +883,568 @@ test('PelotonRenderer3D keeps player seated at 85 rpm on steep climbs (no standi
 
   renderer.dispose();
 });
+
+function makeFlatZeroCourse(): CourseRoute {
+  return {
+    id: 'test-flat-zero-pro',
+    name: 'Test Flat Zero Pro',
+    country: 'BE',
+    totalDistance: 4000,
+    elevationGain: 0,
+    points: [
+      { dist: 0, ele: 0 },
+      { dist: 2000, ele: 0 },
+      { dist: 4000, ele: 0 },
+    ],
+    sectors: [],
+    banners: [],
+  } as unknown as CourseRoute;
+}
+
+function makeProTestRider(overrides: Partial<RiderState> = {}): RiderState {
+  return {
+    id: 'pro-rider',
+    name: 'Pro Rider',
+    teamId: 't1',
+    teamName: 'Pro Team',
+    teamColor: '#eab308',
+    accentColor: '#1e293b',
+    helmetColor: '#f8fafc',
+    skinTone: '#e5b592',
+    isPlayer: true,
+    heightCm: 178,
+    weightKg: 67,
+    distance: 600,
+    speed: 12.0,
+    power: 260,
+    criticalPower: 380,
+    cadence: 90,
+    pedalAngle: 0,
+    laneOffset: 0,
+    currentGradient: 0,
+    posture: 'hoods',
+    draftBenefit: 0,
+    ...overrides,
+  } as unknown as RiderState;
+}
+
+test('WorldTour bike fit produces saddle-to-bar drop, low torso pitch, tucked helmet, and ~90deg horizontal forearms', () => {
+  const bikeGeom = createAeroRoadBikeFrameGeometry();
+  const pos = bikeGeom.getAttribute('position');
+  let saddleMaxY = -Infinity;
+  let crossbarMinY = Infinity;
+  let crossbarMaxY = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    if (y > 0.99 && z >= -0.32 && z <= -0.08 && Math.abs(x) <= 0.08) {
+      if (y > saddleMaxY) saddleMaxY = y;
+    }
+    if (z >= 0.46 && z <= 0.505 && y >= 0.85 && y <= 0.92 && Math.abs(x) <= 0.16) {
+      if (y < crossbarMinY) crossbarMinY = y;
+      if (y > crossbarMaxY) crossbarMaxY = y;
+    }
+  }
+  const saddleToBarDropM = saddleMaxY - 0.5 * (crossbarMinY + crossbarMaxY);
+  assert.ok(
+    saddleMaxY >= 1.045 && saddleToBarDropM >= 0.13,
+    `WorldTour saddle (${saddleMaxY.toFixed(3)}m) must sit >=13cm above bar crossbar (drop=${(saddleToBarDropM * 100).toFixed(1)}cm)`
+  );
+  bikeGeom.dispose();
+
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D(8);
+
+  const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+  const torsoMesh = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
+  const upperArmMesh = renderer.root.getObjectByName('peloton-upper-arms') as THREE.InstancedMesh;
+  const forearmMesh = renderer.root.getObjectByName('peloton-forearms') as THREE.InstancedMesh;
+
+  const bikeMat = new THREE.Matrix4();
+  const invBikeMat = new THREE.Matrix4();
+  const torsoMat = new THREE.Matrix4();
+  const armMat = new THREE.Matrix4();
+  const forearmMat = new THREE.Matrix4();
+  const localMat = new THREE.Matrix4();
+  const vecA = new THREE.Vector3();
+  const vecB = new THREE.Vector3();
+  const vecC = new THREE.Vector3();
+  const scaleTmp = new THREE.Vector3();
+  const quatTmp = new THREE.Quaternion();
+
+  const measureState = (rider: RiderState) => {
+    renderer.resetState();
+    for (let step = 0; step < 90; step++) {
+      rider.distance += 0.3;
+      renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, course);
+    }
+    bikeFrames.getMatrixAt(0, bikeMat);
+    invBikeMat.copy(bikeMat).invert();
+
+    torsoMesh.getMatrixAt(0, torsoMat);
+    localMat.multiplyMatrices(invBikeMat, torsoMat);
+    localMat.decompose(vecA, quatTmp, scaleTmp);
+    vecB.set(0, 1, 0).applyQuaternion(quatTmp).normalize();
+    const torsoPitchDeg = (Math.atan2(vecB.y, vecB.z) * 180) / Math.PI;
+
+    upperArmMesh.getMatrixAt(0, armMat);
+    localMat.multiplyMatrices(invBikeMat, armMat);
+    localMat.decompose(vecA, quatTmp, scaleTmp);
+    const upperArmVec = new THREE.Vector3(0, 1, 0).applyQuaternion(quatTmp).multiplyScalar(scaleTmp.y);
+
+    forearmMesh.getMatrixAt(0, forearmMat);
+    localMat.multiplyMatrices(invBikeMat, forearmMat);
+    localMat.decompose(vecC, quatTmp, scaleTmp);
+    const forearmVec = new THREE.Vector3(0, 1, 0).applyQuaternion(quatTmp).multiplyScalar(scaleTmp.y);
+
+    const upperBackToElbow = upperArmVec.clone().negate().normalize();
+    const forearmNorm = forearmVec.clone().normalize();
+    const elbowInteriorDeg = (Math.acos(Math.max(-1, Math.min(1, upperBackToElbow.dot(forearmNorm)))) * 180) / Math.PI;
+    const forearmPitchDeg = (Math.atan2(forearmNorm.y, forearmNorm.z) * 180) / Math.PI;
+    const helmetCrownY = renderer.getHeadAnchors().anchors[0].y;
+
+    return { torsoPitchDeg, elbowInteriorDeg, forearmPitchDeg, helmetCrownY };
+  };
+
+  // 1. Default steady cruising: 18-25° torso pitch, ~85-95° elbow bend, horizontal forearms
+  const steadyStats = measureState(makeProTestRider({ id: 'steady-pro', power: 260, draftBenefit: 0, targetRole: 'auto' }));
+  assert.ok(
+    steadyStats.torsoPitchDeg >= 18 && steadyStats.torsoPitchDeg <= 25,
+    `steady torso pitch must be 18-25° from horizontal (got ${steadyStats.torsoPitchDeg.toFixed(1)}°)`
+  );
+  assert.ok(
+    steadyStats.elbowInteriorDeg >= 84 && steadyStats.elbowInteriorDeg <= 97,
+    `steady aero hoods elbow angle must be ~85-95° (got ${steadyStats.elbowInteriorDeg.toFixed(1)}°)`
+  );
+  assert.ok(
+    Math.abs(steadyStats.forearmPitchDeg) <= 10,
+    `steady aero hoods forearm must run nearly parallel to road (got ${steadyStats.forearmPitchDeg.toFixed(1)}°)`
+  );
+
+  // 2. Hard pull / drops attack: aggressive 12-18° aero torso & lower tucked helmet
+  const pullStats = measureState(
+    makeProTestRider({ id: 'pull-pro', power: 410, posture: 'drops', targetRole: 'pull' })
+  );
+  assert.ok(
+    pullStats.torsoPitchDeg >= 12 && pullStats.torsoPitchDeg <= 18,
+    `hardPull drops torso pitch must be 12-18° (got ${pullStats.torsoPitchDeg.toFixed(1)}°)`
+  );
+  assert.ok(
+    pullStats.helmetCrownY < steadyStats.helmetCrownY - 0.04,
+    `hardPull helmet (${pullStats.helmetCrownY.toFixed(3)}m) must tuck lower than steady (${steadyStats.helmetCrownY.toFixed(3)}m)`
+  );
+
+  // 3. Drafting / sitting in: relaxed hoods 25-30° torso pitch
+  const draftStats = measureState(
+    makeProTestRider({ id: 'draft-pro', power: 220, draftBenefit: 0.45, targetRole: 'draft' })
+  );
+  assert.ok(
+    draftStats.torsoPitchDeg >= 25 && draftStats.torsoPitchDeg <= 30,
+    `drafting torso pitch must be 25-30° (got ${draftStats.torsoPitchDeg.toFixed(1)}°)`
+  );
+
+  renderer.dispose();
+});
+
+test('PelotonRenderer3D enforces 25-35deg knee bend at BDC, ball-of-foot cleat lock, and crank-phase dynamic ankling', () => {
+  // 1. Dynamic ankling curve assertions
+  for (let deg = 150; deg <= 270; deg += 10) {
+    const ankDeg = (computeDynamicAnklingRad((deg * Math.PI) / 180) * 180) / Math.PI;
+    assert.ok(
+      ankDeg >= 15 && ankDeg <= 25,
+      `5-9 o'clock (${deg}°) must maintain 15-25° toe-down ankling (got ${ankDeg.toFixed(1)}°)`
+    );
+  }
+  for (const deg of [330, 350, 0, 20, 45, 60]) {
+    const ankDeg = (computeDynamicAnklingRad((deg * Math.PI) / 180) * 180) / Math.PI;
+    assert.ok(
+      ankDeg >= 0 && ankDeg <= 7.5,
+      `11-2 o'clock (${deg}°) must flatten toward neutral ~0-7° (got ${ankDeg.toFixed(1)}°)`
+    );
+  }
+
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D(4);
+  const thighs = renderer.root.getObjectByName('peloton-thighs') as THREE.InstancedMesh;
+  const calves = renderer.root.getObjectByName('peloton-calves') as THREE.InstancedMesh;
+  const shoes = renderer.root.getObjectByName('peloton-socks-shoes') as THREE.InstancedMesh;
+  const cranksets = renderer.root.getObjectByName('peloton-cranksets') as THREE.InstancedMesh;
+
+  const thighMat = new THREE.Matrix4();
+  const calfMat = new THREE.Matrix4();
+  const shoeMat = new THREE.Matrix4();
+  const crankMat = new THREE.Matrix4();
+  const posTmp = new THREE.Vector3();
+  const quatTmp = new THREE.Quaternion();
+  const scaleTmp = new THREE.Vector3();
+
+  // 2. At 6 o'clock BDC (pedalAngle = Math.PI), right leg (slot 1) has ~25-35° knee flexion
+  const rider = makeProTestRider({ id: 'ik-pro', pedalAngle: Math.PI });
+  renderer.update([rider], spline, rider.id, 1 / 60, false, null, spline.totalDistanceM, [], null, course);
+
+  thighs.getMatrixAt(1, thighMat);
+  thighMat.decompose(posTmp, quatTmp, scaleTmp);
+  const thighDir = new THREE.Vector3(0, 1, 0).applyQuaternion(quatTmp).normalize();
+
+  calves.getMatrixAt(1, calfMat);
+  calfMat.decompose(posTmp, quatTmp, scaleTmp);
+  const calfDir = new THREE.Vector3(0, 1, 0).applyQuaternion(quatTmp).normalize();
+
+  const kneeBendDeg = (Math.acos(Math.max(-1, Math.min(1, thighDir.dot(calfDir)))) * 180) / Math.PI;
+  assert.ok(
+    kneeBendDeg >= 25 && kneeBendDeg <= 35,
+    `seated BDC knee bend must be 25-35° (got ${kneeBendDeg.toFixed(1)}°)`
+  );
+
+  // 3. Near 1 o'clock TDC, thigh drives upward toward horizontal
+  rider.pedalAngle = 0.25;
+  renderer.update([rider], spline, rider.id, 1 / 60, false, null, spline.totalDistanceM, [], null, course);
+  thighs.getMatrixAt(1, thighMat);
+  thighMat.decompose(posTmp, quatTmp, scaleTmp);
+  const tdcThighDir = new THREE.Vector3(0, 1, 0).applyQuaternion(quatTmp).normalize();
+  const tdcThighHorizDeg = (Math.asin(Math.max(-1, Math.min(1, tdcThighDir.y))) * 180) / Math.PI;
+  assert.ok(
+    tdcThighHorizDeg > -38,
+    `TDC thigh should drive up toward horizontal (got ${tdcThighHorizDeg.toFixed(1)}°)`
+  );
+
+  // 4. Across 8 crank angles, shoe ball-of-foot cleat stays locked to the crank pedal spindle
+  const cleatWorld = new THREE.Vector3();
+  const spindleWorld = new THREE.Vector3();
+  for (let k = 0; k < 8; k++) {
+    rider.pedalAngle = (k / 8) * Math.PI * 2;
+    renderer.update([rider], spline, rider.id, 1 / 60, false, null, spline.totalDistanceM, [], null, course);
+
+    shoes.getMatrixAt(1, shoeMat);
+    cranksets.getMatrixAt(0, crankMat);
+    cleatWorld.set(0, -BIKE_SHOE_SOLE_DROP_Y_M, BIKE_SHOE_BALL_Z_M).applyMatrix4(shoeMat);
+    spindleWorld.set(-0.115, BIKE_CRANK_LEN_M, 0).applyMatrix4(crankMat);
+    const err = cleatWorld.distanceTo(spindleWorld);
+    assert.ok(
+      err < 0.002,
+      `ball-of-foot cleat must lock to crank spindle at phase ${k * 45}° (err=${err.toFixed(5)}m)`
+    );
+  }
+
+  renderer.dispose();
+});
+
+test('PelotonRenderer3D adds seated cadence roll, out-of-phase standing bike rock, and staggered micro head movements', () => {
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D(8);
+
+  const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+  const torsoMesh = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
+  const headMesh = renderer.root.getObjectByName('peloton-head') as THREE.InstancedMesh;
+
+  const bikeMat = new THREE.Matrix4();
+  const invBikeMat = new THREE.Matrix4();
+  const torsoMat = new THREE.Matrix4();
+  const headMat = new THREE.Matrix4();
+  const localMat = new THREE.Matrix4();
+  const posTmp = new THREE.Vector3();
+  const quatTmp = new THREE.Quaternion();
+  const scaleTmp = new THREE.Vector3();
+
+  // 1. Seated cadence roll (~1-2° at steady, scaling up under hard effort)
+  const measureTorsoRollDeg = (powerW: number): number => {
+    renderer.resetState();
+    const rider = makeProTestRider({
+      id: `roll-${powerW}`,
+      power: powerW,
+      targetRole: powerW > 360 ? 'pull' : 'auto',
+      pedalAngle: Math.PI * 0.5,
+    });
+    for (let step = 0; step < 60; step++) {
+      rider.distance += 0.25;
+      renderer.update([rider], spline, rider.id, 1 / 30, false, null, spline.totalDistanceM, [], null, course);
+    }
+    bikeFrames.getMatrixAt(0, bikeMat);
+    invBikeMat.copy(bikeMat).invert();
+    torsoMesh.getMatrixAt(0, torsoMat);
+    localMat.multiplyMatrices(invBikeMat, torsoMat);
+    localMat.decompose(posTmp, quatTmp, scaleTmp);
+    const torsoLeft = new THREE.Vector3(1, 0, 0).applyQuaternion(quatTmp).normalize();
+    return Math.abs((Math.asin(Math.max(-1, Math.min(1, torsoLeft.y))) * 180) / Math.PI);
+  };
+
+  const steadyRollDeg = measureTorsoRollDeg(260);
+  const hardRollDeg = measureTorsoRollDeg(420);
+  assert.ok(
+    steadyRollDeg >= 0.8 && steadyRollDeg <= 2.4,
+    `seated steady torso roll should be ~1-2° (got ${steadyRollDeg.toFixed(2)}°)`
+  );
+  assert.ok(
+    hardRollDeg > steadyRollDeg + 0.3,
+    `high-power torso roll (${hardRollDeg.toFixed(2)}°) must exceed steady (${steadyRollDeg.toFixed(2)}°)`
+  );
+
+  // 2. Standing climb bike rock is slightly out of phase with crank peak (non-zero at pedalAngle = 0)
+  renderer.resetState();
+  const climber = makeProTestRider({
+    id: 'stand-rock',
+    cadence: 65,
+    power: 410,
+    currentGradient: 0.08,
+    pedalAngle: 0,
+  });
+  for (let step = 0; step < 60; step++) {
+    climber.distance += 0.12;
+    renderer.update([climber], spline, climber.id, 1 / 30, false, null, spline.totalDistanceM, [], null, course);
+  }
+  bikeFrames.getMatrixAt(0, bikeMat);
+  bikeMat.decompose(posTmp, quatTmp, scaleTmp);
+  const bikeLeft = new THREE.Vector3(1, 0, 0).applyQuaternion(quatTmp).normalize();
+  const bikeRollAtZeroDeg = Math.abs((Math.asin(Math.max(-1, Math.min(1, bikeLeft.y))) * 180) / Math.PI);
+  assert.ok(
+    bikeRollAtZeroDeg >= 0.4,
+    `standing bike rock must be out of phase with crank TDC (roll at 0° = ${bikeRollAtZeroDeg.toFixed(2)}°)`
+  );
+
+  // 3. Staggered per-rider micro head movements + lane-change lateral glance
+  renderer.resetState();
+  const riderA = makeProTestRider({ id: 'rider-alpha', power: 400, distance: 600, isPlayer: true });
+  const riderB = makeProTestRider({ id: 'rider-beta', power: 400, distance: 603, isPlayer: false });
+  let maxHeadDiff = 0;
+  for (let step = 0; step < 180; step++) {
+    riderA.distance += 0.35;
+    riderB.distance += 0.35;
+    renderer.update([riderA, riderB], spline, riderA.id, 1 / 20, false, null, spline.totalDistanceM, [], null, course);
+    headMesh.getMatrixAt(0, headMat);
+    const zA = new THREE.Vector3(0, 0, 1).applyMatrix4(
+      new THREE.Matrix4().extractRotation(headMat)
+    );
+    headMesh.getMatrixAt(1, headMat);
+    const zB = new THREE.Vector3(0, 0, 1).applyMatrix4(
+      new THREE.Matrix4().extractRotation(headMat)
+    );
+    const diff = zA.distanceTo(zB);
+    if (diff > maxHeadDiff) maxHeadDiff = diff;
+  }
+  assert.ok(maxHeadDiff > 0.01, `per-rider micro head movements must be staggered (maxDiff=${maxHeadDiff.toFixed(4)})`);
+
+  // Lane change lateral glance (triggered by a genuine Force C overtake in PackPositioning3D)
+  renderer.resetState();
+  const slowBlocker = makeProTestRider({
+    id: 'slow-blocker',
+    isPlayer: false,
+    distance: 603.2,
+    speed: 9.0,
+    power: 180,
+    pacelinePhase: 'pulling',
+    laneOffset: 0,
+  });
+  const fastPasser = makeProTestRider({
+    id: 'lane-glancer',
+    isPlayer: true,
+    distance: 600.0,
+    speed: 14.0,
+    power: 460,
+    targetRole: 'attack',
+    attackCommitTimer: 5,
+    laneOffset: 0,
+  });
+  let maxAbsLaneVel = 0;
+  let maxAbsHeadYaw = 0;
+  const passDt = 1 / 30;
+  for (let step = 0; step < 60; step++) {
+    slowBlocker.distance += slowBlocker.speed * passDt;
+    fastPasser.distance += fastPasser.speed * passDt;
+    renderer.update(
+      [slowBlocker, fastPasser],
+      spline,
+      fastPasser.id,
+      passDt,
+      false,
+      null,
+      spline.totalDistanceM,
+      [],
+      null,
+      course
+    );
+    const st = renderer.getRiderVisualState(fastPasser.id)!;
+    const absLaneVel = Math.abs(st.laneVelMps);
+    if (absLaneVel > maxAbsLaneVel) maxAbsLaneVel = absLaneVel;
+    if (absLaneVel > 0.15) {
+      const absYaw = Math.abs(st.smoothHeadYawRad);
+      if (absYaw > maxAbsHeadYaw) maxAbsHeadYaw = absYaw;
+    }
+  }
+  assert.ok(
+    maxAbsLaneVel > 0.2,
+    `2-rider overtake must induce lateral lane velocity (got maxAbsLaneVel=${maxAbsLaneVel.toFixed(3)} m/s)`
+  );
+  assert.ok(
+    maxAbsHeadYaw > 0.02,
+    `lane change must induce subtle lateral head glance (got ${(maxAbsHeadYaw * 180 / Math.PI).toFixed(2)}°)`
+  );
+
+  renderer.dispose();
+});
+
+test('PelotonRenderer3D keeps tires cleanly above road & highlight ring, deepens rim to >=55mm, and crossfades high-speed spoke blur', () => {
+  // 1. Deep-section rim depth (>=55mm) and strict 0.350m outer radius
+  const wheelGeom = createDeepSectionWheelGeometry();
+  const wPos = wheelGeom.getAttribute('position');
+  let minRimRadius = Infinity;
+  let maxRimRadius = 0;
+  for (let i = 0; i < wPos.count; i++) {
+    const r = Math.hypot(wPos.getY(i), wPos.getZ(i));
+    if (r > 0.25 && r < 0.332) {
+      if (r < minRimRadius) minRimRadius = r;
+      if (r > maxRimRadius) maxRimRadius = r;
+    }
+  }
+  const rimDepthMm = (maxRimRadius - minRimRadius) * 1000;
+  assert.ok(rimDepthMm >= 55, `aero wheel rim depth must be >=55mm (got ${rimDepthMm.toFixed(1)}mm)`);
+  wheelGeom.dispose();
+
+  // 2. Spoke motion-blur curve
+  assert.equal(computeWheelSpokeBlurFactor(20 / 3.6), 0, 'blur factor must be 0 below 22 km/h');
+  const midBlur = computeWheelSpokeBlurFactor(29 / 3.6);
+  assert.ok(midBlur > 0.2 && midBlur < 0.85, `blur factor at 29 km/h must crossfade smoothly (got ${midBlur.toFixed(3)})`);
+  assert.equal(computeWheelSpokeBlurFactor(40 / 3.6), 1, 'blur factor must saturate at 1 above 36 km/h');
+
+  // 3. Wheel grounding above road & player highlight ring + live aSpokeBlur updates
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D(4);
+
+  const riderSlow = makeProTestRider({ id: 'ground-pro', speed: 4.5, distance: 600 });
+  renderer.update([riderSlow], spline, riderSlow.id, 1 / 60, false, null, spline.totalDistanceM, [], null, course);
+
+  const wheels = renderer.root.getObjectByName('peloton-wheel-rims') as THREE.InstancedMesh;
+  const wheelSpokes = renderer.root.getObjectByName('peloton-wheel-spokes') as THREE.InstancedMesh;
+  const shadows = renderer.root.getObjectByName('peloton-shadows') as THREE.InstancedMesh;
+  const ring = renderer.root.getObjectByName('player-highlight-ring') as THREE.Mesh;
+
+  const mat = new THREE.Matrix4();
+  const wheelPos = new THREE.Vector3();
+  const shadowPos = new THREE.Vector3();
+  wheels.getMatrixAt(0, mat);
+  wheelPos.setFromMatrixPosition(mat);
+  shadows.getMatrixAt(0, mat);
+  shadowPos.setFromMatrixPosition(mat);
+
+  const tireBottomY = wheelPos.y - BIKE_WHEEL_RADIUS_M;
+  assert.ok(
+    tireBottomY >= BIKE_GROUND_CLEARANCE_Y_M - 0.002,
+    `tire bottom (${tireBottomY.toFixed(4)}m) must sit cleanly above road y=0`
+  );
+  assert.ok(
+    tireBottomY > ring.position.y + 0.004 && ring.position.y > shadowPos.y + 0.003,
+    `layering must hold: tireBottom (${tireBottomY.toFixed(4)}) > ring (${ring.position.y.toFixed(4)}) > shadow (${shadowPos.y.toFixed(4)})`
+  );
+  assert.ok(Math.abs(shadowPos.y - SHADOW_SURFACE_OFFSET_M) < 0.002);
+  assert.ok(Math.abs(ring.position.y - PLAYER_RING_SURFACE_OFFSET_M) < 0.002);
+
+  const blurAttr = wheelSpokes.geometry.getAttribute('aSpokeBlur') as THREE.InstancedBufferAttribute;
+  assert.equal(blurAttr.getX(0), 0, 'slow wheel (<22 km/h) must render crisp discrete spokes');
+
+  riderSlow.speed = 11.5; // ~41.4 km/h
+  renderer.update([riderSlow], spline, riderSlow.id, 1 / 60, false, null, spline.totalDistanceM, [], null, course);
+  assert.equal(blurAttr.getX(0), 1, 'fast wheel (>36 km/h) must crossfade fully to radial motion-blur disc');
+
+  // Verify spoke blur shader preserves #include <fog_fragment>
+  const spokeMat = wheelSpokes.material as THREE.MeshBasicMaterial;
+  assert.equal(spokeMat.fog, true);
+  const fakeShader = {
+    vertexShader: THREE.ShaderLib.basic.vertexShader,
+    fragmentShader: THREE.ShaderLib.basic.fragmentShader,
+    uniforms: {},
+  };
+  spokeMat.onBeforeCompile(
+    fakeShader as unknown as THREE.WebGLProgramParametersWithUniforms,
+    {} as THREE.WebGLRenderer
+  );
+  assert.ok(fakeShader.fragmentShader.includes('#include <fog_fragment>'));
+
+  renderer.dispose();
+});
+
+test('PelotonRenderer3D gates secondary motion and dynamic ankling by camera distance and graphics quality tier', () => {
+  assert.equal(resolveRiderAnimationDetailLevel(10 * 10, 'full', true, false), 2);
+  assert.equal(resolveRiderAnimationDetailLevel(50 * 50, 'full', true, false), 1);
+  assert.equal(resolveRiderAnimationDetailLevel(100 * 100, 'full', true, false), 0);
+  assert.equal(resolveRiderAnimationDetailLevel(10 * 10, 'medium', true, false), 1);
+  assert.equal(resolveRiderAnimationDetailLevel(80 * 80, 'medium', true, false), 0);
+  assert.equal(resolveRiderAnimationDetailLevel(30 * 30, 'low', true, false), 0);
+
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D(4);
+  const shoes = renderer.root.getObjectByName('peloton-socks-shoes') as THREE.InstancedMesh;
+
+  const camFrame = createRoadFrame3D();
+  spline.sampleRoadFrame(520, 0, camFrame);
+  const camCull = {
+    posX: camFrame.position.x,
+    posY: camFrame.position.y + 2.2,
+    posZ: camFrame.position.z,
+    fwdX: camFrame.tangent.x,
+    fwdY: camFrame.tangent.y,
+    fwdZ: camFrame.tangent.z,
+    mode: 'chase' as const,
+    active: true,
+  };
+
+  // Non-focus rider 80m ahead at 6 o'clock BDC (pedalAngle = Math.PI)
+  const distantRider = makeProTestRider({
+    id: 'distant-low',
+    isPlayer: false,
+    distance: 600,
+    pedalAngle: Math.PI,
+  });
+
+  const measureFootPitchDeg = (tier: 'full' | 'low', distM: number) => {
+    renderer.setGraphicsQualityTier(tier);
+    distantRider.distance = distM;
+    renderer.update(
+      [distantRider],
+      spline,
+      'other-focus',
+      1 / 60,
+      false,
+      null,
+      spline.totalDistanceM,
+      [],
+      null,
+      course,
+      camCull
+    );
+    const shoeMat = new THREE.Matrix4();
+    shoes.getMatrixAt(1, shoeMat);
+    // Project onto bike sagittal plane via bikeFrame matrix
+    const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+    const bikeMat = new THREE.Matrix4();
+    bikeFrames.getMatrixAt(0, bikeMat);
+    const localMat = new THREE.Matrix4().copy(bikeMat).invert().multiply(shoeMat);
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3();
+    localMat.decompose(p, q, s);
+    const fwdLocal = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    return (Math.atan2(-fwdLocal.y, fwdLocal.z) * 180) / Math.PI;
+  };
+
+  const lowFootDeg = measureFootPitchDeg('low', 600);
+  const fullNearFootDeg = measureFootPitchDeg('full', 530);
+  assert.ok(
+    Math.abs(lowFootDeg - 12.0) < 0.5,
+    `Low preset distant rider must use fixed 12° base foot angle (got ${lowFootDeg.toFixed(2)}°)`
+  );
+  assert.ok(
+    fullNearFootDeg >= 19.0 && fullNearFootDeg <= 24.0,
+    `Full preset nearby rider at BDC must use dynamic ~21.4° ankling (got ${fullNearFootDeg.toFixed(2)}°)`
+  );
+
+  renderer.dispose();
+});
+
 
 
 

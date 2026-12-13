@@ -23,6 +23,7 @@ import {
   PELOTON_LANE_OFFSET_TO_METERS,
   PelotonRenderer3D,
   type PelotonCameraCullingInfo3D,
+  type PelotonGraphicsQualityTier,
   type PelotonUpdateTimings3D,
 } from './pelotonRenderer3d.ts';
 import {
@@ -78,6 +79,7 @@ import { PaceCarRenderer3D } from './paceCar3d.ts';
 import { DustPlumeSystem3D } from './dustPlumeSystem3d.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
+export type { PelotonGraphicsQualityTier } from './pelotonRenderer3d.ts';
 export type { TerrainColorMode3D, TerrainCoverKind } from './terrainMeshBuilder.ts';
 export type { DaytimeWeatherState, WeatherPresetId } from './weatherService3d.ts';
 export type { CameraMode3D } from './cameraRig3d.ts';
@@ -800,6 +802,14 @@ export class ThreeSceneRenderer {
     }
     this.stylePreset = preset;
     this.applyPresetSettings();
+  }
+
+  public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
+    this.pelotonRenderer.setGraphicsQualityTier(tier);
+  }
+
+  public getGraphicsQualityTier(): PelotonGraphicsQualityTier {
+    return this.pelotonRenderer.getGraphicsQualityTier();
   }
 
   public setCourse(course: CourseRoute, theme?: RouteTheme): void {
