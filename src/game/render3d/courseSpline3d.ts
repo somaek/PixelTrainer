@@ -107,6 +107,23 @@ export interface RoadFrame3D {
   twoWayBlend: number;
 }
 
+export interface TurnCurvatureSample3D {
+  /** Smoothed curvature centered at the rider's current distance (rad/m; + = right, - = left). */
+  current: number;
+  /** Smoothed curvature sampled `lookaheadM` ahead of the rider (rad/m; + = right, - = left). */
+  ahead: number;
+  /** Blended anticipation curvature for bike lean & corner entry preparation (rad/m). */
+  combined: number;
+}
+
+export function createTurnCurvatureSample3D(): TurnCurvatureSample3D {
+  return {
+    current: 0,
+    ahead: 0,
+    combined: 0,
+  };
+}
+
 export function createRoadFrame3D(): RoadFrame3D {
   return {
     position: { x: 0, y: 0, z: 0 },
@@ -4007,6 +4024,41 @@ export class CourseSpline3D {
     const cross = inTx * outTz - inTz * outTx;
     const dot = inTx * outTx + inTz * outTz;
     return Math.atan2(cross, dot) / span;
+  }
+
+  /**
+   * Allocation-free lookahead turn curvature combining smoothed curvature at `distM` with
+   * an anticipation sample `lookaheadM` ahead (default 12.5m) so cyclists begin tucking,
+   * parking the outside crank, and leaning slightly before hitting a sharp apex.
+   */
+  public sampleAnticipatedTurnCurvature(
+    distM: number,
+    lookaheadM = 12.5,
+    halfWindowM = 6.5,
+    out?: TurnCurvatureSample3D
+  ): number {
+    const la = Math.max(0, Math.min(30.0, Number.isFinite(lookaheadM) ? lookaheadM : 12.5));
+    const current = this.sampleSmoothedTurnCurvature(distM, halfWindowM);
+    const ahead = la > 0.25 ? this.sampleSmoothedTurnCurvature(distM + la, halfWindowM) : current;
+
+    let combined: number;
+    if (current * ahead >= 0) {
+      // Same turn direction: lean early into building corners, hold smoothly through exit
+      combined =
+        Math.abs(ahead) > Math.abs(current)
+          ? 0.42 * current + 0.58 * ahead
+          : 0.78 * current + 0.22 * ahead;
+    } else {
+      // Inflection between opposite bends (S-curve): avoid flipping prematurely
+      combined = 0.72 * current + 0.28 * ahead;
+    }
+
+    if (out) {
+      out.current = current;
+      out.ahead = ahead;
+      out.combined = combined;
+    }
+    return combined;
   }
 
   /**

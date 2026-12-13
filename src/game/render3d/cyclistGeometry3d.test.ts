@@ -49,20 +49,35 @@ import {
   ARM_IK_POLE_Y,
   ARM_IK_POLE_Z,
   BIKE_GROUND_CLEARANCE_Y_M,
+  CORNER_DROPS_HAND_Y,
+  CORNER_DROPS_HAND_Z,
+  CORNER_HIP_SHIFT_MAX_M,
+  CORNER_TUCK_ENTER_LEAN_RAD,
+  CORNER_TUCK_EXIT_LEAN_RAD,
+  MAX_CORNER_LEAN_RAD,
   PLAYER_RING_SURFACE_OFFSET_M,
   PelotonRenderer3D,
   SHADOW_SURFACE_OFFSET_M,
   computeArmPlaneNormal,
   computeArmSegmentQuaternion,
   computeDynamicAnklingRad,
+  computePhysicsTargetLeanRad,
   computeWheelSpokeBlurFactor,
   composeForkSteerPivotMatrix,
   composeFrontWheelWorldMatrix,
   composeRearWheelWorldMatrix,
+  resolveCorneringDetailScales,
   resolveRiderAnimationDetailLevel,
   solveArmTwoBoneIK,
+  solveLegTwoBoneIK,
+  stepCornerCrankAngle,
+  wrapShortestAngleDelta,
 } from './pelotonRenderer3d.ts';
-import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
+import {
+  CourseSpline3D,
+  createRoadFrame3D,
+  createTurnCurvatureSample3D,
+} from './courseSpline3d.ts';
 import type { CourseRoute, GpxTrackPoint, RiderState } from '../types.ts';
 
 function makeTestCourse(): CourseRoute {
@@ -2129,5 +2144,515 @@ test('PelotonRenderer3D decouples front wheel steer from spin, smooths corner he
 
   renderer.dispose();
 });
+
+function makeStraightIntoCornerCourse(
+  turnSign: 1 | -1,
+  radiusM = 28,
+  leadStraightM = 140,
+  arcRad = Math.PI * 1.15,
+  exitStraightM = 160
+): CourseRoute {
+  const lat0 = 45.0;
+  const lon0 = 6.0;
+  const metersPerDegLat = 111194.92664455873;
+  const cos45 = Math.cos((lat0 * Math.PI) / 180);
+  const trackPoints: GpxTrackPoint[] = [];
+  const stepM = 4.0;
+  let cumDist = 0;
+  let eastM = 0;
+  let northM = 0;
+
+  // 1. Entry straight heading North (+northM)
+  const leadSteps = Math.round(leadStraightM / stepM);
+  for (let i = 0; i <= leadSteps; i++) {
+    northM = i * stepM;
+    cumDist = northM;
+    trackPoints.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastM / (metersPerDegLat * cos45),
+      ele: 600 - cumDist * 0.06,
+      cumulativeDistanceMeters: cumDist,
+    });
+  }
+
+  // 2. Constant-radius arc turning right (+eastM) when turnSign === +1, or left (-eastM) when turnSign === -1
+  const arcLenM = radiusM * arcRad;
+  const arcSteps = Math.max(16, Math.round(arcLenM / stepM));
+  const arcStartNorth = northM;
+  const arcStartEast = eastM;
+  for (let i = 1; i <= arcSteps; i++) {
+    const theta = (i / arcSteps) * arcRad;
+    eastM = arcStartEast + turnSign * radiusM * (1 - Math.cos(theta));
+    northM = arcStartNorth + radiusM * Math.sin(theta);
+    cumDist += arcLenM / arcSteps;
+    trackPoints.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastM / (metersPerDegLat * cos45),
+      ele: 600 - cumDist * 0.06,
+      cumulativeDistanceMeters: cumDist,
+    });
+  }
+
+  // 3. Exit straight along tangent at end of arc
+  const endTanEast = turnSign * Math.sin(arcRad);
+  const endTanNorth = Math.cos(arcRad);
+  const exitSteps = Math.round(exitStraightM / stepM);
+  const exitStartEast = eastM;
+  const exitStartNorth = northM;
+  for (let i = 1; i <= exitSteps; i++) {
+    const s = i * stepM;
+    eastM = exitStartEast + endTanEast * s;
+    northM = exitStartNorth + endTanNorth * s;
+    cumDist += stepM;
+    trackPoints.push({
+      lat: lat0 + northM / metersPerDegLat,
+      lon: lon0 + eastM / (metersPerDegLat * cos45),
+      ele: 600 - cumDist * 0.06,
+      cumulativeDistanceMeters: cumDist,
+    });
+  }
+
+  return {
+    id: `test-corner-${turnSign > 0 ? 'right' : 'left'}-r${radiusM}`,
+    name: `Test Tight Corner ${turnSign > 0 ? 'Right' : 'Left'}`,
+    description: 'Straight -> tight corner -> straight for high-speed corner tuck verification',
+    totalDistanceKm: cumDist / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'desc',
+        name: 'Descent',
+        startKm: 0,
+        endKm: cumDist / 1000,
+        description: '',
+        avgGradient: -0.06,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: trackPoints,
+  } as unknown as CourseRoute;
+}
+
+test('High-speed tight-cornering pure kinematics: physics lean, shortest-path crank parking, 3D knee apex flare, and detail gating', () => {
+  // 1. Physics lean formula atan(v^2 * k / 9.81) clamped at ±42°
+  const leanModerate = computePhysicsTargetLeanRad(14.0, 1 / 48);
+  const expectedModerate = Math.atan((14 * 14) / (48 * 9.81));
+  assert.ok(Math.abs(leanModerate - expectedModerate) < 1e-6);
+
+  const leanExtremeRight = computePhysicsTargetLeanRad(22.0, 1 / 12);
+  assert.ok(Math.abs(leanExtremeRight - MAX_CORNER_LEAN_RAD) < 1e-6);
+  const leanExtremeLeft = computePhysicsTargetLeanRad(22.0, -1 / 12);
+  assert.ok(Math.abs(leanExtremeLeft + MAX_CORNER_LEAN_RAD) < 1e-6);
+
+  // 2. Shortest angular path crank parking with exact 1 - exp(-10 * dt) damping
+  const dt = 1 / 60;
+  const expectedAlpha = 1 - Math.exp(-10 * dt);
+  // Approaching 0 (right turn) from 1.9π must rotate FORWARD across 0 (not backwards by -1.9π)
+  const startNearTwoPi = 1.9 * Math.PI;
+  const steppedFwd = stepCornerCrankAngle(startNearTwoPi, 0.25, 0.8, 1, dt);
+  const deltaFwd = wrapShortestAngleDelta(steppedFwd - startNearTwoPi);
+  assert.ok(
+    deltaFwd > 0 && Math.abs(deltaFwd - 0.1 * Math.PI * expectedAlpha) < 1e-6,
+    `right turn from 1.9π must take shortest forward path toward 0 (got delta=${deltaFwd.toFixed(5)})`
+  );
+  // Approaching 0 (right turn) from 0.1π must rotate BACKWARD toward 0
+  const steppedBack = stepCornerCrankAngle(0.1 * Math.PI, 0.25, 0.8, 1, dt);
+  const deltaBack = wrapShortestAngleDelta(steppedBack - 0.1 * Math.PI);
+  assert.ok(
+    deltaBack < 0 && Math.abs(deltaBack + 0.1 * Math.PI * expectedAlpha) < 1e-6,
+    `right turn from 0.1π must take shortest backward path toward 0 (got delta=${deltaBack.toFixed(5)})`
+  );
+  // Left turn parks at π (right/outside 6 o'clock, left/inside 12 o'clock)
+  let leftAngle = 0.2;
+  for (let k = 0; k < 60; k++) {
+    leftAngle = stepCornerCrankAngle(leftAngle, 0.18, 0.9, -1, dt);
+  }
+  assert.ok(
+    Math.abs(wrapShortestAngleDelta(leftAngle - Math.PI)) < 0.01,
+    `left turn must converge to π (got ${leftAngle.toFixed(4)})`
+  );
+  // Exit resumes directly from current angle without resetting
+  const resumed = stepCornerCrankAngle(leftAngle, 0.15, 0.05, -1, dt);
+  assert.ok(
+    Math.abs(wrapShortestAngleDelta(resumed - (leftAngle + 0.15))) < 1e-6,
+    'exiting corner tuck must resume cadence advancement directly from parked crank angle'
+  );
+
+  // 3. 3D analytical leg IK preserves exact thigh & calf lengths across 0..18cm knee flare
+  const hip = new THREE.Vector3(-0.055, 1.07, -0.18);
+  const ankle = new THREE.Vector3(-0.115, 0.525, -0.15); // 12 o'clock raised inside pedal
+  const kneeNeutral = new THREE.Vector3();
+  const kneeFlared = new THREE.Vector3();
+  const L1 = 0.452;
+  const L2 = 0.442;
+  solveLegTwoBoneIK(hip, ankle, -1, L1, L2, 0, kneeNeutral);
+  solveLegTwoBoneIK(hip, ankle, -1, L1, L2, 0.15, kneeFlared);
+
+  assert.ok(Math.abs(kneeNeutral.distanceTo(hip) - L1) < 1e-5);
+  assert.ok(Math.abs(kneeNeutral.distanceTo(ankle) - L2) < 1e-5);
+  assert.ok(Math.abs(kneeFlared.distanceTo(hip) - L1) < 1e-5);
+  assert.ok(Math.abs(kneeFlared.distanceTo(ankle) - L2) < 1e-5);
+  const flareLatDeltaM = kneeNeutral.x - kneeFlared.x; // side=-1 flares toward -X (right apex)
+  assert.ok(
+    flareLatDeltaM >= 0.12 && flareLatDeltaM <= 0.18,
+    `inside knee apex flare must open 12-18cm toward turn apex (got ${(flareLatDeltaM * 100).toFixed(1)}cm)`
+  );
+
+  // 4. Graphics detail level gating scales
+  const dFull = resolveCorneringDetailScales(2);
+  const dMed = resolveCorneringDetailScales(1);
+  const dLow = resolveCorneringDetailScales(0);
+  assert.equal(dFull.kneeFlareScale, 1.0);
+  assert.equal(dFull.heelDropScale, 1.0);
+  assert.equal(dFull.headCounterRollScale, 1.0);
+  assert.ok(dMed.kneeFlareScale > 0 && dMed.kneeFlareScale < 1);
+  assert.equal(dLow.kneeFlareScale, 0);
+  assert.equal(dLow.heelDropScale, 0);
+  assert.equal(dLow.headCounterRollScale, 0);
+});
+
+test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock, body counter-angulation, knee flare, heel drop, drops hands, gaze, exit resume & LOD gating', () => {
+  const rightCourse = makeStraightIntoCornerCourse(1, 26, 140, Math.PI * 1.15, 160);
+  const rightSpline = new CourseSpline3D(rightCourse, { stepMeters: 2.5, leadInMeters: 0, leadOutMeters: 0 });
+  const leftCourse = makeStraightIntoCornerCourse(-1, 26, 140, Math.PI * 1.15, 160);
+  const leftSpline = new CourseSpline3D(leftCourse, { stepMeters: 2.5, leadInMeters: 0, leadOutMeters: 0 });
+
+  // Verify CourseSpline3D anticipation lookahead detects upcoming sharp bend 10-15m before entry
+  const curvSample = createTurnCurvatureSample3D();
+  rightSpline.sampleAnticipatedTurnCurvature(132, 12.5, 6.5, curvSample);
+  assert.ok(
+    curvSample.ahead > curvSample.current * 1.3 && curvSample.combined > curvSample.current,
+    `lookahead must anticipate upcoming bend before apex (now=${curvSample.current.toFixed(4)}, ahead=${curvSample.ahead.toFixed(4)}, combined=${curvSample.combined.toFixed(4)})`
+  );
+
+  const renderer = new PelotonRenderer3D(4);
+  const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+  const pelvisMesh = renderer.root.getObjectByName('peloton-pelvis') as THREE.InstancedMesh;
+  const torsoMesh = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
+  const headMesh = renderer.root.getObjectByName('peloton-head') as THREE.InstancedMesh;
+  const upperArms = renderer.root.getObjectByName('peloton-upper-arms') as THREE.InstancedMesh;
+  const forearms = renderer.root.getObjectByName('peloton-forearms') as THREE.InstancedMesh;
+  const thighs = renderer.root.getObjectByName('peloton-thighs') as THREE.InstancedMesh;
+  const calves = renderer.root.getObjectByName('peloton-calves') as THREE.InstancedMesh;
+  const shoes = renderer.root.getObjectByName('peloton-socks-shoes') as THREE.InstancedMesh;
+
+  const dt = 1 / 60;
+  const simCadenceStep = (90 / 60) * Math.PI * 2 * dt;
+
+  // A. Slow uphill switchback (< 6.5 m/s) on tight 26m bend must NOT trigger corner tuck
+  const slowClimber = makeProTestRider({
+    id: 'slow-switchback',
+    distance: 155,
+    speed: 4.8,
+    power: 330,
+    cadence: 85,
+    currentGradient: 0.08,
+    pedalAngle: 0.9,
+  });
+  for (let f = 0; f < 90; f++) {
+    slowClimber.distance += slowClimber.speed * dt;
+    slowClimber.pedalAngle = (slowClimber.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    renderer.update([slowClimber], rightSpline, slowClimber.id, dt, false, null, rightSpline.totalDistanceM, [], null, rightCourse);
+  }
+  const slowState = renderer.getRiderVisualState(slowClimber.id)!;
+  assert.equal(slowState.cornerTuckActive, false, 'slow uphill switchback (<6.5 m/s) must never enter corner tuck');
+  assert.equal(slowState.cornerTuckWeight, 0, 'slow uphill switchback must keep cornerTuckWeight === 0');
+
+  // Helper to inspect full cornering posture in bike-local coordinates on right or left high-speed corner
+  const inspectCornerApex = (
+    spline: CourseSpline3D,
+    course: CourseRoute,
+    turnSign: 1 | -1,
+    qualityTier: 'full' | 'low',
+    useDistantCam: boolean
+  ) => {
+    renderer.resetState();
+    renderer.setGraphicsQualityTier(qualityTier);
+    const rider = makeProTestRider({
+      id: `fast-${turnSign > 0 ? 'right' : 'left'}-${qualityTier}`,
+      isPlayer: !useDistantCam,
+      distance: 120,
+      speed: 15.5, // ~55.8 km/h into R=26m bend -> atan(15.5^2 / (26*9.81)) = 43.3° -> clamped to 42°
+      power: 240,
+      cadence: 90,
+      targetRole: 'auto',
+      posture: 'hoods',
+      pedalAngle: 1.4,
+    });
+
+    // Advance from straight approach (120m) into middle of tight arc (~175m)
+    let triggeredBeforeEntryM: number | null = null;
+    for (let f = 0; f < 220; f++) {
+      rider.distance += rider.speed * dt;
+      rider.pedalAngle = (rider.pedalAngle + simCadenceStep) % (Math.PI * 2);
+      const camFrame = createRoadFrame3D();
+      spline.sampleRoadFrame(Math.max(0, rider.distance - (useDistantCam ? 90 : 5)), 0, camFrame);
+      const camCull = {
+        posX: camFrame.position.x,
+        posY: camFrame.position.y + 2.2,
+        posZ: camFrame.position.z,
+        fwdX: camFrame.tangent.x,
+        fwdY: camFrame.tangent.y,
+        fwdZ: camFrame.tangent.z,
+        mode: 'chase' as const,
+        active: true,
+      };
+      renderer.update(
+        [rider],
+        spline,
+        useDistantCam ? 'other-focus' : rider.id,
+        dt,
+        false,
+        null,
+        spline.totalDistanceM,
+        [],
+        null,
+        course,
+        camCull
+      );
+      const st = renderer.getRiderVisualState(rider.id)!;
+      if (triggeredBeforeEntryM === null && st.cornerTuckActive) {
+        triggeredBeforeEntryM = rider.distance;
+      }
+    }
+
+    const st = renderer.getRiderVisualState(rider.id)!;
+    const bikeMat = new THREE.Matrix4();
+    const invBikeMat = new THREE.Matrix4();
+    const m = new THREE.Matrix4();
+    const localM = new THREE.Matrix4();
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3();
+
+    bikeFrames.getMatrixAt(0, bikeMat);
+    invBikeMat.copy(bikeMat).invert();
+
+    // Pelvis lateral shift in bike-local X
+    pelvisMesh.getMatrixAt(0, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const pelvisLocalX = p.x;
+
+    // Torso counter-roll in bike-local frame (around +Z)
+    torsoMesh.getMatrixAt(0, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const torsoLocalRight = new THREE.Vector3(1, 0, 0).applyQuaternion(q).normalize();
+    const torsoLocalRollRad = Math.atan2(torsoLocalRight.y, torsoLocalRight.x);
+
+    // Head yaw & horizon counter-roll in bike-local frame
+    headMesh.getMatrixAt(0, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const headFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q).normalize();
+    const headRight = new THREE.Vector3(1, 0, 0).applyQuaternion(q).normalize();
+    const headYawRad = Math.atan2(headFwd.x, headFwd.z);
+    // Project head lateral axis onto bike XY plane to measure counter-roll around Z
+    const headRollRad = Math.atan2(headRight.y, headRight.x);
+
+    // Limbs (s=0 is left/+X, s=1 is right/-X)
+    const outsideSlot = turnSign > 0 ? 0 : 1;
+    const insideSlot = turnSign > 0 ? 1 : 0;
+
+    // Outside shoe position & pitch (negative = heel down)
+    shoes.getMatrixAt(outsideSlot, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const outsideAnkleY = p.y;
+    const outsideShoeFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q).normalize();
+    const outsideFootPitchDeg = (Math.atan2(-outsideShoeFwd.y, outsideShoeFwd.z) * 180) / Math.PI;
+
+    // Inside shoe position (should be raised at 12 o'clock)
+    shoes.getMatrixAt(insideSlot, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const insideAnkleY = p.y;
+
+    // Inside knee position (start of calf segment = knee) & inside hip (start of thigh segment)
+    thighs.getMatrixAt(insideSlot, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const insideHipPos = p.clone();
+    calves.getMatrixAt(insideSlot, m);
+    localM.multiplyMatrices(invBikeMat, m);
+    localM.decompose(p, q, s);
+    const insideKneePos = p.clone();
+
+    // Arm lengths, elbow angles, drop hand positions & seam alignment
+    const readArm = (slot: number) => {
+      upperArms.getMatrixAt(slot, m);
+      localM.multiplyMatrices(invBikeMat, m);
+      const uP = new THREE.Vector3();
+      const uQ = new THREE.Quaternion();
+      const uS = new THREE.Vector3();
+      localM.decompose(uP, uQ, uS);
+      const uX = new THREE.Vector3(1, 0, 0).applyQuaternion(uQ).normalize();
+      const uY = new THREE.Vector3(0, 1, 0).applyQuaternion(uQ).normalize();
+
+      forearms.getMatrixAt(slot, m);
+      localM.multiplyMatrices(invBikeMat, m);
+      const fP = new THREE.Vector3();
+      const fQ = new THREE.Quaternion();
+      const fS = new THREE.Vector3();
+      localM.decompose(fP, fQ, fS);
+      const fX = new THREE.Vector3(1, 0, 0).applyQuaternion(fQ).normalize();
+      const fY = new THREE.Vector3(0, 1, 0).applyQuaternion(fQ).normalize();
+      const handP = fP.clone().addScaledVector(fY, fS.y);
+      return {
+        seamDot: uX.dot(fX),
+        reachDist: uP.distanceTo(handP),
+        handPos: handP,
+      };
+    };
+
+    const outsideArm = readArm(outsideSlot);
+    const insideArm = readArm(insideSlot);
+
+    return {
+      rider,
+      st,
+      triggeredBeforeEntryM,
+      pelvisLocalX,
+      torsoLocalRollRad,
+      headYawRad,
+      headRollRad,
+      outsideAnkleY,
+      insideAnkleY,
+      outsideFootPitchDeg,
+      insideHipPos,
+      insideKneePos,
+      outsideArm,
+      insideArm,
+    };
+  };
+
+  // B. Full-quality RIGHT turn apex verification
+  const rightRes = inspectCornerApex(rightSpline, rightCourse, 1, 'full', false);
+  assert.ok(
+    rightRes.triggeredBeforeEntryM !== null && rightRes.triggeredBeforeEntryM < 142,
+    `anticipation lookahead must trigger corner tuck before hitting 140m apex entry (triggered at ${rightRes.triggeredBeforeEntryM?.toFixed(1)}m)`
+  );
+  assert.ok(rightRes.st.cornerTuckWeight > 0.95, `must reach full cornerTuckWeight (got ${rightRes.st.cornerTuckWeight.toFixed(3)})`);
+  assert.equal(rightRes.st.cornerTurnDir, 1);
+  assert.ok(
+    rightRes.st.currentLean > 0.65 && rightRes.st.currentLean <= MAX_CORNER_LEAN_RAD + 1e-4,
+    `tight right descent must lean bike ~38-42° (got ${(rightRes.st.currentLean * 180 / Math.PI).toFixed(1)}°)`
+  );
+  // Outside (left) foot down at 6 o'clock, inside (right) foot up at 12 o'clock (~35cm separation)
+  assert.ok(
+    rightRes.insideAnkleY - rightRes.outsideAnkleY > 0.30,
+    `right turn must park left/outside foot at 6 o'clock and right/inside foot at 12 o'clock (ΔY=${(rightRes.insideAnkleY - rightRes.outsideAnkleY).toFixed(3)}m)`
+  );
+  // Lateral hip shift ~4-6cm toward outside (+X on right turn)
+  assert.ok(
+    rightRes.pelvisLocalX >= 0.038 && rightRes.pelvisLocalX <= CORNER_HIP_SHIFT_MAX_M + 0.015,
+    `right turn must shift pelvis ~4-6cm toward outside +X (got ${(rightRes.pelvisLocalX * 100).toFixed(2)}cm)`
+  );
+  // Torso counter-roll ~22-28% of bikeLeanAngle back toward vertical (negative roll on +lean right turn)
+  const rightTorsoRatio = -rightRes.torsoLocalRollRad / rightRes.st.currentLean;
+  assert.ok(
+    rightTorsoRatio >= 0.21 && rightTorsoRatio <= 0.29,
+    `torso counter-roll must be ~22-28% of bikeLeanAngle (got ${(rightTorsoRatio * 100).toFixed(1)}%)`
+  );
+  // Outside heel drop ~5-8° below toe (negative foot pitch)
+  assert.ok(
+    rightRes.outsideFootPitchDeg <= -4.5 && rightRes.outsideFootPitchDeg >= -8.5,
+    `outside 6 o'clock shoe must drop heel ~5-8° below toe (got ${rightRes.outsideFootPitchDeg.toFixed(2)}°)`
+  );
+  // Inside knee apex flare toward right (-X) by ~12-18cm relative to hip
+  const rightKneeFlareM = rightRes.insideHipPos.x - rightRes.insideKneePos.x;
+  assert.ok(
+    rightKneeFlareM >= 0.12 && rightKneeFlareM <= 0.22,
+    `right turn inside knee must flare ~12-18cm toward -X apex (got ${(rightKneeFlareM * 100).toFixed(1)}cm)`
+  );
+  // Hands blended down to drops
+  assert.ok(
+    Math.abs(rightRes.outsideArm.handPos.y - CORNER_DROPS_HAND_Y) < 0.025 &&
+      Math.abs(rightRes.outsideArm.handPos.z - CORNER_DROPS_HAND_Z) < 0.025,
+    `hands must move smoothly to drops (got y=${rightRes.outsideArm.handPos.y.toFixed(3)}, z=${rightRes.outsideArm.handPos.z.toFixed(3)})`
+  );
+  // Shared arm-plane basis (zero axial twist) & inside arm straighter than outside arm
+  assert.ok(rightRes.outsideArm.seamDot > 0.9999 && rightRes.insideArm.seamDot > 0.9999);
+  assert.ok(
+    rightRes.insideArm.reachDist > rightRes.outsideArm.reachDist + 0.015,
+    `inside arm must extend straighter than outside arm (inside=${rightRes.insideArm.reachDist.toFixed(3)}m, outside=${rightRes.outsideArm.reachDist.toFixed(3)}m)`
+  );
+  // Head look-through 15-25° into right turn (negative yaw around +Y) & 45-60% horizon counter-roll
+  const rightHeadYawDeg = (-rightRes.headYawRad * 180) / Math.PI;
+  assert.ok(
+    rightHeadYawDeg >= 14.5 && rightHeadYawDeg <= 26.0,
+    `head must yaw 15-25° into right turn (got ${rightHeadYawDeg.toFixed(1)}°)`
+  );
+  const rightHeadRollRatio = -rightRes.headRollRad / rightRes.st.currentLean;
+  assert.ok(
+    rightHeadRollRatio >= 0.45 && rightHeadRollRatio <= 0.62,
+    `head must counter-roll 45-60% of bikeLeanAngle toward horizon (got ${(rightHeadRollRatio * 100).toFixed(1)}%)`
+  );
+
+  // C. Full-quality LEFT turn symmetry check (right/outside 6 o'clock, left/inside 12 o'clock & +X knee flare)
+  const leftRes = inspectCornerApex(leftSpline, leftCourse, -1, 'full', false);
+  assert.equal(leftRes.st.cornerTurnDir, -1);
+  assert.ok(leftRes.st.currentLean < -0.65);
+  assert.ok(leftRes.insideAnkleY - leftRes.outsideAnkleY > 0.30, 'left turn must park right/outside foot down and left/inside foot up');
+  assert.ok(leftRes.pelvisLocalX <= -0.038, `left turn must shift pelvis toward outside -X (got ${(leftRes.pelvisLocalX * 100).toFixed(2)}cm)`);
+  assert.ok(leftRes.outsideFootPitchDeg <= -4.5 && leftRes.outsideFootPitchDeg >= -8.5);
+  const leftKneeFlareM = leftRes.insideKneePos.x - leftRes.insideHipPos.x; // flares toward +X left apex
+  assert.ok(leftKneeFlareM >= 0.12 && leftKneeFlareM <= 0.22, `left turn inside knee must flare toward +X apex (got ${(leftKneeFlareM * 100).toFixed(1)}cm)`);
+  const leftHeadYawDeg = (leftRes.headYawRad * 180) / Math.PI;
+  assert.ok(leftHeadYawDeg >= 14.5 && leftHeadYawDeg <= 26.0, `head must yaw 15-25° into left turn (got ${leftHeadYawDeg.toFixed(1)}°)`);
+
+  // D. Seamless exit onto exit straight: cornerTuckWeight decays to 0 and crank resumes smoothly without snapping
+  const exitRider = rightRes.rider;
+  // Re-run right apex briefly on rightSpline then continue through exit straight
+  const rightAgain = inspectCornerApex(rightSpline, rightCourse, 1, 'full', false);
+  const rExit = rightAgain.rider;
+  let prevVisualCrank = rightAgain.st.visualCrankAngle;
+  let maxCrankStepRad = 0;
+  for (let f = 0; f < 420; f++) {
+    rExit.distance += rExit.speed * dt;
+    rExit.pedalAngle = (rExit.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    renderer.update([rExit], rightSpline, rExit.id, dt, false, null, rightSpline.totalDistanceM, [], null, rightCourse);
+    const curCrank = renderer.getRiderVisualState(rExit.id)!.visualCrankAngle;
+    const stepDelta = Math.abs(wrapShortestAngleDelta(curCrank - prevVisualCrank));
+    if (stepDelta > maxCrankStepRad) maxCrankStepRad = stepDelta;
+    prevVisualCrank = curCrank;
+  }
+  const exitedSt = renderer.getRiderVisualState(rExit.id)!;
+  assert.equal(exitedSt.cornerTuckActive, false, 'rider must exit corner tuck on exit straight');
+  assert.ok(exitedSt.cornerTuckWeight < 0.01, `cornerTuckWeight must decay to 0 on exit straight (got ${exitedSt.cornerTuckWeight.toFixed(4)})`);
+  assert.ok(
+    maxCrankStepRad < simCadenceStep * 2.2,
+    `resuming cadence on corner exit must never snap/reset crank phase (maxStep=${maxCrankStepRad.toFixed(4)} rad)`
+  );
+  assert.ok(exitRider.id.length > 0);
+
+  // E. Low preset distant rider: keeps core bike lean & outside-foot-down crank park, gates off fine knee flare, heel drop & head counter-roll
+  const lowRes = inspectCornerApex(rightSpline, rightCourse, 1, 'low', true);
+  assert.ok(lowRes.st.currentLean > 0.65, 'Low preset distant rider must still lean bike fully into corner');
+  assert.ok(
+    lowRes.insideAnkleY - lowRes.outsideAnkleY > 0.30,
+    'Low preset distant rider must still park outside foot down at 6 o’clock'
+  );
+  assert.ok(
+    lowRes.outsideFootPitchDeg > 8.0,
+    `Low preset distant rider must gate off fine outside heel drop (got ${lowRes.outsideFootPitchDeg.toFixed(1)}°)`
+  );
+  const lowKneeFlareM = lowRes.insideHipPos.x - lowRes.insideKneePos.x;
+  assert.ok(
+    lowKneeFlareM < 0.08,
+    `Low preset distant rider must gate off fine inside knee apex flare (got ${(lowKneeFlareM * 100).toFixed(1)}cm)`
+  );
+  assert.ok(
+    Math.abs(lowRes.headRollRad) < 0.02,
+    `Low preset distant rider must gate off head horizon counter-roll (got ${lowRes.headRollRad.toFixed(4)} rad)`
+  );
+  assert.ok(CORNER_TUCK_ENTER_LEAN_RAD > CORNER_TUCK_EXIT_LEAN_RAD, 'hysteresis enter threshold must exceed exit threshold');
+
+  renderer.dispose();
+});
+
 
 

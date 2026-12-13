@@ -7,7 +7,13 @@ import * as THREE from 'three';
 import type { CourseRoute, RiderState } from '../types.ts';
 import { computeRiderPhysiqueScales, type RiderPhysiqueScales } from '../riderPhysique.ts';
 import { resolveRiderKitColors3D, type RiderKitColors } from './teamKitPalette3d.ts';
-import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
+import {
+  CourseSpline3D,
+  createRoadFrame3D,
+  createTurnCurvatureSample3D,
+  type RoadFrame3D,
+  type TurnCurvatureSample3D,
+} from './courseSpline3d.ts';
 import { PackPositioning3D, type PackRiderPlacement3D } from './packPositioning3d.ts';
 import {
   createRoadProfileSample3D,
@@ -147,13 +153,37 @@ export const PELOTON_LANE_OFFSET_TO_METERS = 2.3;
 
 // Corner lean, heading yaw, front-wheel steer, and render-framerate wheel spin smoothing constants
 const TWO_PI = Math.PI * 2;
-const LEAN_SMOOTH_RATE = 3.2;
+const DEG_TO_RAD = Math.PI / 180;
+const LEAN_SMOOTH_RATE = 3.4;
 const YAW_SMOOTH_RATE = 14.0;
 const STEER_SMOOTH_RATE = 10.0;
 const SPEED_SMOOTH_RATE = 10.0;
 const MAX_WHEEL_SPIN_DT_SEC = 0.05;
 const TURN_CURVATURE_LOOKAHEAD_M = 6.5;
-const MAX_CORNER_LEAN_RAD = 0.38;
+const GRAVITY_MPS2 = 9.81;
+export const MAX_CORNER_LEAN_RAD = 42.0 * DEG_TO_RAD; // ~0.7330 rad (~42°)
+
+// High-speed tight-cornering tuck state (descending/cornering coasting overlay)
+export const CORNER_TUCK_LOOKAHEAD_M = 12.5;
+export const CORNER_TUCK_ENTER_LEAN_RAD = 19.0 * DEG_TO_RAD;
+export const CORNER_TUCK_EXIT_LEAN_RAD = 14.0 * DEG_TO_RAD;
+export const CORNER_TUCK_MIN_SPEED_MPS = 6.5; // ~23.4 km/h
+export const CORNER_TUCK_EXIT_SPEED_MPS = 5.6; // ~20.2 km/h (hysteresis)
+export const CORNER_TUCK_BLEND_IN_RATE = 6.5;
+export const CORNER_TUCK_BLEND_OUT_RATE = 4.5;
+export const CRANK_PARK_DAMP_RATE = 10.0;
+export const CORNER_HIP_SHIFT_MAX_M = 0.050; // 5.0 cm lateral hip shift toward outside of turn
+export const CORNER_TORSO_COUNTER_ROLL_RATIO = 0.25; // 25% of bikeLeanAngle back toward vertical
+export const CORNER_CROUCH_TORSO_PITCH_RAD = 12.5 * DEG_TO_RAD;
+export const CORNER_OUTSIDE_HEEL_DROP_RAD = -6.5 * DEG_TO_RAD; // 6.5° heel below toe on outside 6 o'clock pedal
+export const CORNER_INSIDE_KNEE_FLARE_M = 0.15; // 15 cm inside knee apex flare
+export const CORNER_DROPS_HAND_X = 0.196;
+export const CORNER_DROPS_HAND_Y = 0.772;
+export const CORNER_DROPS_HAND_Z = 0.508;
+export const CORNER_SHOULDER_YAW_RAD = 5.0 * DEG_TO_RAD; // 5° shoulder rotation toward turn
+export const CORNER_HEAD_YAW_MIN_RAD = 15.0 * DEG_TO_RAD;
+export const CORNER_HEAD_YAW_MAX_RAD = 25.0 * DEG_TO_RAD;
+export const CORNER_HEAD_COUNTER_ROLL_RATIO = 0.55; // 55% of bikeLeanAngle horizon leveling
 
 // Pose state machine hysteresis, telemetry smoothing, & micro-gesture tuning
 const TELEMETRY_SMOOTH_RATE = 2.2;
@@ -162,7 +192,6 @@ const SUPER_TUCK_ENTRY_DWELL_SEC = 0.85;
 const SUPER_TUCK_HOLD_MIN_SEC = 1.8;
 const SPRINT_COMMIT_SEC = 0.55;
 const EASY_GESTURE_DELAY_SEC = 3.0;
-const DEG_TO_RAD = Math.PI / 180;
 const EASY_HEAD_GLANCE_MAX_RAD = 14.0 * DEG_TO_RAD;
 const ACTIVE_HEAD_GLANCE_MAX_RAD = 11.0 * DEG_TO_RAD;
 const EFFORT_HEAD_DIP_MAX_RAD = 7.5 * DEG_TO_RAD;
@@ -170,6 +199,105 @@ const LANE_HEAD_GLANCE_MAX_RAD = 10.0 * DEG_TO_RAD;
 const BIKE_ROCK_PHASE_LAG_RAD = 0.28;
 
 export type PelotonGraphicsQualityTier = 'full' | 'medium' | 'low';
+
+export interface CorneringDetailScales {
+  readonly kneeFlareScale: number;
+  readonly heelDropScale: number;
+  readonly headCounterRollScale: number;
+  readonly shoulderAsymScale: number;
+  readonly headYawScale: number;
+}
+
+const CORNERING_DETAIL_LEVEL_2: Readonly<CorneringDetailScales> = Object.freeze({
+  kneeFlareScale: 1.0,
+  heelDropScale: 1.0,
+  headCounterRollScale: 1.0,
+  shoulderAsymScale: 1.0,
+  headYawScale: 1.0,
+});
+
+const CORNERING_DETAIL_LEVEL_1: Readonly<CorneringDetailScales> = Object.freeze({
+  kneeFlareScale: 0.65,
+  heelDropScale: 0.5,
+  headCounterRollScale: 0.65,
+  shoulderAsymScale: 0.5,
+  headYawScale: 0.85,
+});
+
+const CORNERING_DETAIL_LEVEL_0: Readonly<CorneringDetailScales> = Object.freeze({
+  kneeFlareScale: 0.0,
+  heelDropScale: 0.0,
+  headCounterRollScale: 0.0,
+  shoulderAsymScale: 0.0,
+  headYawScale: 0.0,
+});
+
+/**
+ * Normalizes any angle in radians into `[0, 2π)`.
+ */
+export function normalizeAngleRad(angleRad: number): number {
+  if (!Number.isFinite(angleRad)) return 0;
+  let a = angleRad % TWO_PI;
+  if (a < 0) a += TWO_PI;
+  return a;
+}
+
+/**
+ * Wraps an angular delta in radians to the shortest signed path `(-π, π]`.
+ */
+export function wrapShortestAngleDelta(deltaRad: number): number {
+  if (!Number.isFinite(deltaRad)) return 0;
+  let d = (deltaRad + Math.PI) % TWO_PI;
+  if (d < 0) d += TWO_PI;
+  return d - Math.PI;
+}
+
+/**
+ * Physics-based steady-state bicycle corner lean angle `atan(v^2 * curvature / g)` clamped to `±42°`.
+ * Positive curvature = right turn -> positive lean around local `+Z` (leaning into `-X` rider-right).
+ */
+export function computePhysicsTargetLeanRad(speedMps: number, curvatureRadPerM: number): number {
+  const v = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
+  const k = Number.isFinite(curvatureRadPerM) ? curvatureRadPerM : 0;
+  const rawLean = Math.atan((v * v * k) / GRAVITY_MPS2);
+  return clamp(rawLean, -MAX_CORNER_LEAN_RAD, MAX_CORNER_LEAN_RAD);
+}
+
+/**
+ * Steps the visual crankset phase with smooth shortest-path vertical crank parking during tight
+ * cornering (`cornerTuckWeight > 0.1`):
+ * - Right turn (`turnDir = +1`): parks phase at `0` (left/outside at 6 o'clock, right/inside at 12 o'clock).
+ * - Left turn (`turnDir = -1`): parks phase at `π` (right/outside at 6 o'clock, left/inside at 12 o'clock).
+ * On exit (`cornerTuckWeight <= 0.1`), resumes cadence advancement directly from the current angle.
+ */
+export function stepCornerCrankAngle(
+  currentAngleRad: number,
+  simDeltaRad: number,
+  cornerTuckWeight: number,
+  turnDir: number,
+  dtSec: number
+): number {
+  if (cornerTuckWeight > 0.1 && turnDir !== 0) {
+    const targetAngle = turnDir > 0 ? 0 : Math.PI;
+    const shortestDelta = wrapShortestAngleDelta(targetAngle - currentAngleRad);
+    const parkAlpha = dtSec > 0 ? 1 - Math.exp(-CRANK_PARK_DAMP_RATE * dtSec) : 0;
+    return normalizeAngleRad(currentAngleRad + shortestDelta * parkAlpha);
+  }
+  return normalizeAngleRad(currentAngleRad + simDeltaRad);
+}
+
+/**
+ * Gates fine tight-cornering animation details (inside knee apex flare, outside heel drop,
+ * shoulder asymmetry, head look-through & horizon counter-roll) by `resolveRiderAnimationDetailLevel`.
+ * Core bike lean and outside-foot-down crank parking remain active at all detail levels (0, 1, 2).
+ */
+export function resolveCorneringDetailScales(
+  detailLevel: 0 | 1 | 2
+): Readonly<CorneringDetailScales> {
+  if (detailLevel === 2) return CORNERING_DETAIL_LEVEL_2;
+  if (detailLevel === 1) return CORNERING_DETAIL_LEVEL_1;
+  return CORNERING_DETAIL_LEVEL_0;
+}
 
 // Road surface layering & wheel grounding clearance (zero tarmac or highlight ring clipping)
 export const SHADOW_SURFACE_OFFSET_M = 0.008;
@@ -281,6 +409,12 @@ const _segFront = new THREE.Vector3();
 const _segRight = new THREE.Vector3();
 const _segBasis = new THREE.Matrix4();
 
+// Module-level zero-GC scratch objects for 3D analytical 2-bone leg IK with apex knee flare
+const _legSpan = new THREE.Vector3();
+const _legDir = new THREE.Vector3();
+const _legFwdOrtho = new THREE.Vector3();
+const _legLatOrtho = new THREE.Vector3();
+
 // Module-level zero-GC scratch objects for strict parent-child forkSteerPivot -> wheelSpin composition
 const _forkPivotPos = new THREE.Vector3();
 const _forkPivotQuat = new THREE.Quaternion();
@@ -290,6 +424,68 @@ const _wheelSpinMat = new THREE.Matrix4();
 const _wheelLocalMat = new THREE.Matrix4();
 const _wheelUnitScale = new THREE.Vector3(1, 1, 1);
 const _wheelOrigin = new THREE.Vector3(0, 0, 0);
+
+/**
+ * Analytical 3D 2-bone leg IK solver (hip -> knee -> ankle) preserving exact thigh/calf lengths
+ * while allowing the knee pole vector to flare laterally toward `side` (`apexFlareM > 0` opens
+ * the inside knee toward the corner apex while keeping the foot anchored to the raised inside pedal).
+ * Allocation-free per frame.
+ */
+export function solveLegTwoBoneIK(
+  hip: THREE.Vector3,
+  ankle: THREE.Vector3,
+  side: number,
+  thighLen: number,
+  calfLen: number,
+  apexFlareM: number,
+  outKnee: THREE.Vector3
+): void {
+  _legSpan.subVectors(ankle, hip);
+  const rawDist = _legSpan.length();
+  const maxReach = Math.max(0.14, thighLen + calfLen - 0.005);
+  const d = clamp(rawDist, 0.14, maxReach);
+
+  if (rawDist > 1e-5) {
+    _legDir.copy(_legSpan).divideScalar(rawDist);
+  } else {
+    _legDir.set(0, -1, 0);
+  }
+
+  const cosAlpha = clamp(
+    (thighLen * thighLen + d * d - calfLen * calfLen) / (2 * thighLen * d),
+    -1,
+    1
+  );
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+  const kneePerpReach = thighLen * sinAlpha;
+
+  // Orthonormal forward (+Z) and lateral (toward `side`) bend axes perpendicular to hip->ankle
+  _legFwdOrtho.set(0, 0, 1).addScaledVector(_legDir, -_legDir.z);
+  if (_legFwdOrtho.lengthSq() < 1e-8) {
+    _legFwdOrtho.set(0, 1, 0).addScaledVector(_legDir, -_legDir.y);
+  }
+  _legFwdOrtho.normalize();
+
+  _legLatOrtho.crossVectors(_legFwdOrtho, _legDir);
+  if (_legLatOrtho.lengthSq() < 1e-8) {
+    _legLatOrtho.set(side >= 0 ? 1 : -1, 0, 0);
+  } else {
+    _legLatOrtho.normalize();
+    if (_legLatOrtho.x * side < 0) {
+      _legLatOrtho.negate();
+    }
+  }
+
+  const desiredLatM = 0.016 + Math.max(0, apexFlareM);
+  const sinFlare = kneePerpReach > 1e-4 ? clamp(desiredLatM / kneePerpReach, 0, 0.72) : 0;
+  const cosFlare = Math.sqrt(Math.max(0, 1 - sinFlare * sinFlare));
+
+  outKnee
+    .copy(hip)
+    .addScaledVector(_legDir, thighLen * cosAlpha)
+    .addScaledVector(_legFwdOrtho, kneePerpReach * cosFlare)
+    .addScaledVector(_legLatOrtho, kneePerpReach * sinFlare);
+}
 
 /**
  * Analytical 3D 2-bone arm IK solver driven by an explicit pole vector in rider-local space.
@@ -712,6 +908,12 @@ export interface RiderVisualState {
   smoothLaneM: number;
   laneVelMps: number;
   currentLean: number;
+  cornerTuckActive: boolean;
+  cornerTuckWeight: number;
+  cornerTurnDir: number;
+  visualCrankAngle: number;
+  prevSimPedalAngle: number;
+  crankAngleInit: boolean;
   smoothBaseQuat: THREE.Quaternion;
   headingInit: boolean;
   steerInit: boolean;
@@ -1010,6 +1212,7 @@ export class PelotonRenderer3D {
   private readonly tmpFrame: RoadFrame3D = createRoadFrame3D();
   private readonly tmpFrontFrame: RoadFrame3D = createRoadFrame3D();
   private readonly tmpRearFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpTurnCurv: TurnCurvatureSample3D = createTurnCurvatureSample3D();
   private readonly tmpLeftAxis = new THREE.Vector3();
   private readonly tmpUpAxis = new THREE.Vector3();
   private readonly tmpFwdAxis = new THREE.Vector3();
@@ -1021,6 +1224,8 @@ export class PelotonRenderer3D {
   private readonly tmpRockQuat = new THREE.Quaternion();
   private readonly tmpPitchQuat = new THREE.Quaternion();
   private readonly tmpTorsoRollQuat = new THREE.Quaternion();
+  private readonly tmpBaseTorsoQuat = new THREE.Quaternion();
+  private readonly tmpPelvisRollQuat = new THREE.Quaternion();
   private readonly tmpHeadRollQuat = new THREE.Quaternion();
   private readonly tmpHeadYawQuat = new THREE.Quaternion();
   private readonly tmpRootScale = new THREE.Vector3();
@@ -1035,6 +1240,8 @@ export class PelotonRenderer3D {
   private readonly tmpTorsoDir = new THREE.Vector3();
   private readonly tmpTorsoRight = new THREE.Vector3();
   private readonly tmpTorsoAnt = new THREE.Vector3();
+  private readonly tmpCollarSocket = new THREE.Vector3();
+  private readonly tmpHeadOffset = new THREE.Vector3();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpQuatB = new THREE.Quaternion();
   private readonly tmpScale = new THREE.Vector3();
@@ -1521,6 +1728,10 @@ export class PelotonRenderer3D {
 
       if (Math.abs(visualDistM - state.smoothDistM) > 8.0) {
         state.currentLean = 0;
+        state.cornerTuckActive = false;
+        state.cornerTuckWeight = 0;
+        state.cornerTurnDir = 0;
+        state.crankAngleInit = false;
         state.headingInit = false;
         state.steerInit = false;
         state.smoothSteerAngleRad = 0;
@@ -1712,16 +1923,53 @@ export class PelotonRenderer3D {
         }
       }
 
-      // 4. Smoothed lookahead corner lean & decoupled front-wheel steering angle
-      const turnCurvature = spline.sampleSmoothedTurnCurvature(
+      // 4. Smoothed lookahead corner lean, tight-cornering tuck state, & decoupled front-wheel steering
+      const anticipatedCurvature = spline.sampleAnticipatedTurnCurvature(
         state.smoothDistM,
-        TURN_CURVATURE_LOOKAHEAD_M
+        CORNER_TUCK_LOOKAHEAD_M,
+        TURN_CURVATURE_LOOKAHEAD_M,
+        this.tmpTurnCurv
       );
-      const targetLean = clamp(
-        turnCurvature * speed * speed * 0.036,
-        -MAX_CORNER_LEAN_RAD,
-        MAX_CORNER_LEAN_RAD
-      );
+      const turnCurvature = this.tmpTurnCurv.current;
+      const targetLean = computePhysicsTargetLeanRad(speed, anticipatedCurvature);
+      const nowLean = computePhysicsTargetLeanRad(speed, this.tmpTurnCurv.current);
+      const aheadLean = computePhysicsTargetLeanRad(speed, this.tmpTurnCurv.ahead);
+      // Anticipation lean starts preparing the rider ~10–15m before hitting a sharp apex
+      const triggerLean =
+        Math.abs(aheadLean) > Math.abs(nowLean)
+          ? 0.35 * nowLean + 0.65 * aheadLean
+          : nowLean;
+      const absTriggerLean = Math.abs(triggerLean);
+
+      // Hysteresis gate: enter tight-corner tuck above ~19° (>6.5 m/s), exit below ~14° (<5.6 m/s)
+      if (state.cornerTuckActive) {
+        if (speed < CORNER_TUCK_EXIT_SPEED_MPS || absTriggerLean < CORNER_TUCK_EXIT_LEAN_RAD) {
+          state.cornerTuckActive = false;
+        }
+      } else if (speed > CORNER_TUCK_MIN_SPEED_MPS && absTriggerLean >= CORNER_TUCK_ENTER_LEAN_RAD) {
+        state.cornerTuckActive = true;
+      }
+
+      if (state.cornerTuckActive) {
+        const dirSource = Math.abs(triggerLean) > 0.02 ? triggerLean : targetLean;
+        if (dirSource > 0.005) state.cornerTurnDir = 1;
+        else if (dirSource < -0.005) state.cornerTurnDir = -1;
+      }
+
+      const targetCornerTuckWeight = state.cornerTuckActive ? 1 : 0;
+      if (safeDt > 0) {
+        const tuckRate =
+          targetCornerTuckWeight > state.cornerTuckWeight
+            ? CORNER_TUCK_BLEND_IN_RATE
+            : CORNER_TUCK_BLEND_OUT_RATE;
+        const alphaTuck = 1 - Math.exp(-tuckRate * safeDt);
+        state.cornerTuckWeight += (targetCornerTuckWeight - state.cornerTuckWeight) * alphaTuck;
+        if (state.cornerTuckWeight < 0.001 && targetCornerTuckWeight === 0) {
+          state.cornerTuckWeight = 0;
+          state.cornerTurnDir = 0;
+        }
+      }
+
       const targetSteerAngle = clamp(
         Math.atan(BIKE_WHEELBASE_M * turnCurvature) * FRONT_STEER_CURVATURE_GAIN +
           steerYaw * FRONT_STEER_LANE_GAIN,
@@ -1775,35 +2023,78 @@ export class PelotonRenderer3D {
       }
       const pose = state.currentPose;
       const isSuperTuck = state.activePoseState === 'superTuck';
-      const sitUpBlend = state.casualSitUpBlend;
+      const tuckW = state.cornerTuckWeight;
+      const cornerTurnDir = state.cornerTurnDir;
+      const cornerDetail = resolveCorneringDetailScales(detailLevel);
+      const sitUpBlend = state.casualSitUpBlend * (1 - tuckW);
       const cp = Math.max(120, Number.isFinite(rider.criticalPower) ? rider.criticalPower : 300);
       const smoothEffort = state.smoothPowerW / cp;
+
+      // 4c. Smooth shortest-path crank parking (outside foot 6 o'clock, inside 12 o'clock) & seamless cadence resume
+      if (!state.crankAngleInit) {
+        state.visualCrankAngle = normalizeAngleRad(pedalAngle);
+        state.prevSimPedalAngle = pedalAngle;
+        state.crankAngleInit = true;
+      } else {
+        const simDelta = wrapShortestAngleDelta(pedalAngle - state.prevSimPedalAngle);
+        state.prevSimPedalAngle = pedalAngle;
+        state.visualCrankAngle = stepCornerCrankAngle(
+          state.visualCrankAngle,
+          simDelta,
+          tuckW,
+          cornerTurnDir,
+          safeDt
+        );
+      }
+
+      // Corner-tuck vertical crank parking takes precedence over straight-line super-tuck level pedals
+      const isCornerCrankParked = tuckW > 0.1 && cornerTurnDir !== 0;
+      const effectivePedalPhase = isCornerCrankParked
+        ? state.visualCrankAngle
+        : isSuperTuck
+          ? Math.PI * 0.5
+          : state.visualCrankAngle;
+      const sinPedal = Math.sin(effectivePedalPhase);
+      const cos2Pedal = Math.cos(effectivePedalPhase * 2);
 
       // Scaled seated saddle/hip anchor relative to the fixed bottom bracket (BB_Y, BB_Z)
       const hipHeightScale = 0.3 * frameHeightScale + 0.7 * heightScale;
       const scaledSeatedHipY = BB_Y + (SEATED_HIP_Y - BB_Y) * hipHeightScale;
       const scaledSeatedHipZ = BB_Z + (SEATED_HIP_Z - BB_Z) * frameReachScale;
-      const scaledPelvisOffsetY = pose.pelvisOffsetY * heightScale;
-      const scaledPelvisOffsetZ = pose.pelvisOffsetZ * heightScale;
+      const basePelvisOffsetY = pose.pelvisOffsetY * heightScale;
+      const basePelvisOffsetZ = pose.pelvisOffsetZ * heightScale;
+      const cornerPelvisY = Math.min(basePelvisOffsetY, -0.014 * heightScale);
+      const cornerPelvisZ = 0.010 * heightScale;
+      const scaledPelvisOffsetY = basePelvisOffsetY + (cornerPelvisY - basePelvisOffsetY) * tuckW;
+      const scaledPelvisOffsetZ = basePelvisOffsetZ + (cornerPelvisZ - basePelvisOffsetZ) * tuckW;
       const scaledTorsoLen = TORSO_LEN_M * heightScale;
+
+      // Blend torso pitch into low aero crouch & head sightline forward during tight cornering
+      const baseTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
+      const cornerCrouchPitch = Math.min(baseTorsoPitch, CORNER_CROUCH_TORSO_PITCH_RAD);
+      const effectiveTorsoPitch = baseTorsoPitch + (cornerCrouchPitch - baseTorsoPitch) * tuckW;
+      const cornerHeadPitchTarget = Math.min(pose.headPitchOffsetRad, -0.18);
+      const blendedHeadPitchOffset =
+        pose.headPitchOffsetRad + (cornerHeadPitchTarget - pose.headPitchOffsetRad) * tuckW;
+      const effectiveHeadPitch = blendedHeadPitchOffset + 0.055;
+      const effectiveNeckUp = pose.neckUpOffsetM + (0.072 - pose.neckUpOffsetM) * tuckW;
+      const effectiveNeckFwd = pose.neckFwdOffsetM + (0.086 - pose.neckFwdOffsetM) * tuckW;
 
       // Publish steady posture eye height & corner lean for first-person camera tracking (zero bob)
       if (isFocusRider || (!this.cameraRiderTelemetry.found && i === 0)) {
-        const steadyTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
-        const steadySin = Math.sin(steadyTorsoPitch);
-        const steadyCos = Math.cos(steadyTorsoPitch);
+        const steadySin = Math.sin(effectiveTorsoPitch);
+        const steadyCos = Math.cos(effectiveTorsoPitch);
         const steadyCollarY =
           scaledSeatedHipY +
           scaledPelvisOffsetY +
           steadySin * (scaledTorsoLen * 0.97) -
           steadyCos * (0.036 * girthScale);
-        const steadyHeadPitch = pose.headPitchOffsetRad + 0.055;
         const steadyHeadY =
           steadyCollarY +
-          (pose.neckUpOffsetM * Math.cos(steadyHeadPitch) -
-            pose.neckFwdOffsetM * Math.sin(steadyHeadPitch)) *
+          (effectiveNeckUp * Math.cos(effectiveHeadPitch) -
+            effectiveNeckFwd * Math.sin(effectiveHeadPitch)) *
             headScale;
-        const headTuckDrop = Math.max(0, -pose.headPitchOffsetRad) * 0.25 * headScale;
+        const headTuckDrop = Math.max(0, -blendedHeadPitchOffset) * 0.25 * headScale;
         this.cameraRiderTelemetry.eyeHeightM = clamp(
           BIKE_GROUND_CLEARANCE_Y_M + steadyHeadY - 0.02 * headScale - headTuckDrop,
           1.04,
@@ -1813,14 +2104,9 @@ export class PelotonRenderer3D {
         this.cameraRiderTelemetry.found = isFocusRider;
       }
 
-      // Pedals level (3 & 9 o'clock) during super-tuck; live crank phase otherwise
-      const effectivePedalPhase = isSuperTuck ? Math.PI * 0.5 : pedalAngle;
-      const sinPedal = Math.sin(effectivePedalPhase);
-      const cos2Pedal = Math.cos(effectivePedalPhase * 2);
-
-      // Bike rolls around tire contact line (y = 0) by currentLean + bikeRockAngle (slightly out of phase
-      // with the pedal stroke), while upper torso & head counter-stabilize via torsoCounterRockRatio
-      const bikeRockAngle = -pose.bikeRockAmpRad * Math.sin(effectivePedalPhase - BIKE_ROCK_PHASE_LAG_RAD);
+      // Bike rolls around tire contact line (y = 0) by currentLean + attenuated bikeRockAngle
+      const bikeRockAngle =
+        -pose.bikeRockAmpRad * (1 - tuckW) * Math.sin(effectivePedalPhase - BIKE_ROCK_PHASE_LAG_RAD);
       const bodySwayAngle = bikeRockAngle * (1 - pose.torsoCounterRockRatio);
 
       // Steady rider root transform pinned cleanly above road surface with 1:1 scale
@@ -1835,32 +2121,69 @@ export class PelotonRenderer3D {
         this.tmpRiderRootMat.compose(this.tmpRootPos, this.tmpRootQuat, this.tmpRootScale);
       }
 
-      // Compute rider posture centers first so steady HUD head anchor tracks the actual helmet crown
-      // (zero cobble jitter and tightly hugged right over the helmet in crouch, tuck, and standing climb)
-      const verticalHeave = -pose.verticalHeaveAmpM * heightScale * cos2Pedal;
-      const pelvisCounterX = sinPedal * pose.bikeRockAmpRad * 0.22 * heightScale;
-      const effectiveTorsoPitch = pose.torsoPitchRad + sitUpBlend * 0.13;
+      // Compute rider posture centers & counter-angled torso frame first so HUD head anchor tracks
+      // the actual helmet crown across normal poses AND counter-rolled tight cornering
+      const cadenceActiveBlend =
+        (isSuperTuck ? 0 : clamp((state.smoothCadenceRpm - 18) / 35, 0, 1)) * (1 - tuckW);
+      const effortRollScale = clamp(0.75 + (smoothEffort - 0.55) * 0.65, 0.65, 1.35);
+      const rollDetailScale = detailLevel === 2 ? 1.0 : detailLevel === 1 ? 0.55 : 0.0;
+      const cadenceTorsoRollRad =
+        pose.torsoRollAmpRad * cadenceActiveBlend * effortRollScale * rollDetailScale * sinPedal;
+      // Counter-roll torso back toward vertical by ~25% of bikeLeanAngle during tight cornering
+      const cornerTorsoCounterRollRad = -CORNER_TORSO_COUNTER_ROLL_RATIO * state.currentLean * tuckW;
+      const totalTorsoRollRad = cadenceTorsoRollRad + cornerTorsoCounterRollRad;
+
+      const verticalHeave = -pose.verticalHeaveAmpM * (1 - tuckW) * heightScale * cos2Pedal;
+      const pelvisCounterX = sinPedal * pose.bikeRockAmpRad * (1 - tuckW) * 0.22 * heightScale;
+      // Lateral hip shift (~5 cm toward outside of turn: +X for right turn, -X for left turn)
+      const cornerHipShiftX = cornerTurnDir * CORNER_HIP_SHIFT_MAX_M * tuckW;
+      const hipX = pelvisCounterX + cornerHipShiftX;
       const hipY = scaledSeatedHipY + scaledPelvisOffsetY + verticalHeave;
       const hipZ = scaledSeatedHipZ + scaledPelvisOffsetZ + sitUpBlend * 0.025 * heightScale;
-      this.vHipCenter.set(pelvisCounterX, hipY, hipZ);
+      this.vHipCenter.set(hipX, hipY, hipZ);
 
       const torsoSin = Math.sin(effectiveTorsoPitch);
       const torsoCos = Math.cos(effectiveTorsoPitch);
-      const shoulderY = hipY + torsoSin * scaledTorsoLen - verticalHeave * 0.25;
-      const shoulderZ = hipZ + torsoCos * scaledTorsoLen;
-      this.vShoulderCenter.set(pelvisCounterX * 0.45, shoulderY, shoulderZ);
+      const rawSpineX = pelvisCounterX * 0.45 - pelvisCounterX;
+      const rawSpineY = torsoSin * scaledTorsoLen - verticalHeave * 0.25;
+      const rawSpineZ = torsoCos * scaledTorsoLen;
+      const torsoLen = Math.max(0.32, Math.hypot(rawSpineX, rawSpineY, rawSpineZ));
+      this.tmpDir.set(rawSpineX / torsoLen, rawSpineY / torsoLen, rawSpineZ / torsoLen);
+      this.tmpBaseTorsoQuat.setFromUnitVectors(UP_Y, this.tmpDir);
 
-      // Anchor the tucked neck/head pivot cleanly inline with the forward-arched upper back & shoulders
-      const collarSocketY =
-        hipY + torsoSin * (scaledTorsoLen * 0.97) - torsoCos * (0.036 * girthScale) - verticalHeave * 0.22;
-      const collarSocketZ =
-        hipZ + torsoCos * (scaledTorsoLen * 0.97) + torsoSin * (0.036 * girthScale);
-      const effectiveHeadPitch = pose.headPitchOffsetRad + 0.055;
+      // Apply total axial roll (cadence + corner counter-roll) around rider forward axis (+Z)
+      if (Math.abs(totalTorsoRollRad) > 0.0002) {
+        this.tmpTorsoRollQuat.setFromAxisAngle(AXIS_Z, totalTorsoRollRad);
+        this.tmpBaseTorsoQuat.premultiply(this.tmpTorsoRollQuat);
+      }
+
+      // Cache rolled torso orthonormal basis (+X rider-left, +Y spine axis, +Z anterior chest)
+      this.tmpTorsoRight.set(1, 0, 0).applyQuaternion(this.tmpBaseTorsoQuat);
+      this.tmpTorsoDir.set(0, 1, 0).applyQuaternion(this.tmpBaseTorsoQuat);
+      this.tmpTorsoAnt.set(0, 0, 1).applyQuaternion(this.tmpBaseTorsoQuat);
+
+      this.vShoulderCenter
+        .copy(this.vHipCenter)
+        .addScaledVector(this.tmpTorsoDir, torsoLen);
+
+      // Anchor tucked neck/head pivot strictly inside the counter-rolled collar socket
+      this.tmpCollarSocket
+        .copy(this.vHipCenter)
+        .addScaledVector(this.tmpTorsoDir, scaledTorsoLen * 0.97)
+        .addScaledVector(this.tmpTorsoAnt, 0.036 * girthScale);
+
       const headPitchCos = Math.cos(effectiveHeadPitch);
       const headPitchSin = Math.sin(effectiveHeadPitch);
-      const headY = collarSocketY + (pose.neckUpOffsetM * headPitchCos - pose.neckFwdOffsetM * headPitchSin) * headScale;
-      const headZ = collarSocketZ + (pose.neckUpOffsetM * headPitchSin + pose.neckFwdOffsetM * headPitchCos) * headScale;
-      this.vHeadCenter.set(pelvisCounterX * 0.38, headY, headZ);
+      this.tmpHeadOffset.set(
+        0,
+        (effectiveNeckUp * headPitchCos - effectiveNeckFwd * headPitchSin) * headScale,
+        (effectiveNeckUp * headPitchSin + effectiveNeckFwd * headPitchCos) * headScale
+      );
+      if (Math.abs(cornerTorsoCounterRollRad) > 0.0002) {
+        this.tmpPelvisRollQuat.setFromAxisAngle(AXIS_Z, cornerTorsoCounterRollRad);
+        this.tmpHeadOffset.applyQuaternion(this.tmpPelvisRollQuat);
+      }
+      this.vHeadCenter.copy(this.tmpCollarSocket).add(this.tmpHeadOffset);
 
       // Expose smoothed world-space helmet-crown anchor (+0.185m * headScale above head center)
       this.tmpHeadAnchor
@@ -1914,7 +2237,7 @@ export class PelotonRenderer3D {
         this.tmpRiderRootMat.compose(this.tmpRootPos, this.tmpQuatB, this.tmpRootScale);
       }
 
-      // Bike root transform (pivots around tire contact with full cobble wheel/frame hop + pitch/roll chatter)
+      // Bike root transform (pivots around tire contact with full bikeLeanAngle + cobble wheel/frame hop)
       const totalBikeRoll = bikeRockAngle + rattleRoll;
       if (hasRattle || Math.abs(totalBikeRoll) > 0.0005) {
         this.tmpRootPos.set(
@@ -1995,20 +2318,8 @@ export class PelotonRenderer3D {
       }
 
       // 6. Core Posture Geometry (Pelvis, Torso + Chest Band, Head + Helmet + Sunglasses)
-      const cadenceActiveBlend = isSuperTuck ? 0 : clamp((state.smoothCadenceRpm - 18) / 35, 0, 1);
-      const effortRollScale = clamp(0.75 + (smoothEffort - 0.55) * 0.65, 0.65, 1.35);
-      const rollDetailScale = detailLevel === 2 ? 1.0 : detailLevel === 1 ? 0.55 : 0.0;
-      const torsoRollRad =
-        pose.torsoRollAmpRad * cadenceActiveBlend * effortRollScale * rollDetailScale * sinPedal;
-
-      this.tmpDir.subVectors(this.vShoulderCenter, this.vHipCenter);
-      const torsoLen = Math.max(0.32, this.tmpDir.length());
-      this.tmpDir.divideScalar(torsoLen);
-      this.tmpQuat.setFromUnitVectors(UP_Y, this.tmpDir);
-
-      // Pelvis / Bib Shorts: pitch forward in sync with the rider's live torso lean (0.70x of forward
-      // lean from vertical) and anchor both the pelvis's top waist ring (y = +0.066m) and the torso's
-      // bottom waist ring (0.132 * torsoLen) to the exact same shared hip/sacrum waist pivot.
+      // Pelvis / Bib Shorts: pitch forward in sync with torso lean (0.70x) + subtle counter-roll
+      // and anchor both waist rings to the exact same shared hip/sacrum waist pivot.
       const torsoLeanFromVertical = Math.acos(clamp(this.tmpDir.y, -1, 1));
       const pelvisLeanRad = torsoLeanFromVertical * 0.70;
       const sinPelvisLean = Math.sin(pelvisLeanRad);
@@ -2021,34 +2332,27 @@ export class PelotonRenderer3D {
         this.tmpPosB.set(0, 1, 0);
       }
       this.tmpQuatB.setFromUnitVectors(UP_Y, this.tmpPosB);
+      if (Math.abs(cornerTorsoCounterRollRad) > 0.0002) {
+        this.tmpPelvisRollQuat.setFromAxisAngle(AXIS_Z, cornerTorsoCounterRollRad * 0.40);
+        this.tmpQuatB.premultiply(this.tmpPelvisRollQuat);
+        this.tmpPosB.set(0, 1, 0).applyQuaternion(this.tmpQuatB);
+      }
 
       const torsoWaistPivotDist = 0.132 * torsoLen;
       const pelvisWaistPivotY = 0.066 * heightScale;
       this.tmpPosA.set(
-        this.vHipCenter.x + this.tmpDir.x * torsoWaistPivotDist - this.tmpPosB.x * pelvisWaistPivotY,
-        this.vHipCenter.y + this.tmpDir.y * torsoWaistPivotDist - this.tmpPosB.y * pelvisWaistPivotY,
-        this.vHipCenter.z + this.tmpDir.z * torsoWaistPivotDist - this.tmpPosB.z * pelvisWaistPivotY
+        this.vHipCenter.x + this.tmpTorsoDir.x * torsoWaistPivotDist - this.tmpPosB.x * pelvisWaistPivotY,
+        this.vHipCenter.y + this.tmpTorsoDir.y * torsoWaistPivotDist - this.tmpPosB.y * pelvisWaistPivotY,
+        this.vHipCenter.z + this.tmpTorsoDir.z * torsoWaistPivotDist - this.tmpPosB.z * pelvisWaistPivotY
       );
       this.tmpScale.set(girthScale, heightScale, girthScale);
       this.tmpLocalMat.compose(this.tmpPosA, this.tmpQuatB, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.pelvisMesh.setMatrixAt(i, this.tmpWorldMat);
 
-      // Apply subtle seated cadence lateral shoulder/torso roll around rider forward axis (+Z)
-      if (Math.abs(torsoRollRad) > 0.0002) {
-        this.tmpTorsoRollQuat.setFromAxisAngle(AXIS_Z, torsoRollRad);
-        this.tmpQuat.premultiply(this.tmpTorsoRollQuat);
-      }
-
-      // Cache rolled torso orthonormal basis (+X rider-left, +Y spine axis, +Z anterior chest)
-      // before tmpQuat is reused by head, wheels, and limb IK
-      this.tmpTorsoRight.set(1, 0, 0).applyQuaternion(this.tmpQuat);
-      this.tmpTorsoDir.set(0, 1, 0).applyQuaternion(this.tmpQuat);
-      this.tmpTorsoAnt.set(0, 0, 1).applyQuaternion(this.tmpQuat);
-
-      // Consolidated Torso / Primary Jersey + Secondary Accent Band
+      // Consolidated Torso / Primary Jersey + Secondary Accent Band (uses counter-rolled tmpBaseTorsoQuat)
       this.tmpScale.set(girthScale, torsoLen, girthScale);
-      this.tmpLocalMat.compose(this.vHipCenter, this.tmpQuat, this.tmpScale);
+      this.tmpLocalMat.compose(this.vHipCenter, this.tmpBaseTorsoQuat, this.tmpScale);
       this.tmpWorldMat.multiplyMatrices(this.tmpRiderRootMat, this.tmpLocalMat);
       this.torsoMesh.setMatrixAt(i, this.tmpWorldMat);
 
@@ -2069,44 +2373,57 @@ export class PelotonRenderer3D {
       }
 
       // Consolidated Head + Neck + Vented Aero Helmet + Sunglasses + Chin Strap
-      // Micro head movements (stem dips under hard effort + lateral glances on lane changes/checks) gated to detailLevel === 2
+      // Micro head movements gated to detailLevel === 2; corner look-through & horizon counter-roll gated by cornerDetail
       let targetHeadDipRad = 0;
       let targetHeadYawRad = 0;
-      if (detailLevel === 2) {
+      const idleGlanceScale = 1 - tuckW;
+      if (detailLevel === 2 && idleGlanceScale > 0.01) {
         const effortDipStrength = clamp((smoothEffort - 0.72) / 0.45, 0, 1);
         if (effortDipStrength > 0.01) {
           const dipWave = Math.sin(this.pulseClockSec * 0.43 + state.headDipPhase);
           const dipEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.19 + state.headDipPhase * 1.3));
           if (dipWave > 0.35 && dipEnv > 0.01) {
-            targetHeadDipRad = ((dipWave - 0.35) / 0.65) * dipEnv * effortDipStrength * EFFORT_HEAD_DIP_MAX_RAD;
+            targetHeadDipRad =
+              ((dipWave - 0.35) / 0.65) * dipEnv * effortDipStrength * EFFORT_HEAD_DIP_MAX_RAD * idleGlanceScale;
           }
         }
 
         if (state.activePoseState === 'easy' || sitUpBlend > 0.01) {
           const glanceWave = Math.sin(this.pulseClockSec * 0.62 + state.headGlancePhase);
           const glanceEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.23 + state.headGlancePhase * 1.7));
-          targetHeadYawRad += glanceWave * glanceEnv * EASY_HEAD_GLANCE_MAX_RAD;
+          targetHeadYawRad += glanceWave * glanceEnv * EASY_HEAD_GLANCE_MAX_RAD * idleGlanceScale;
         } else {
           const checkWave = Math.sin(this.pulseClockSec * 0.52 + state.headGlancePhase);
           const checkEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.17 + state.headGlancePhase * 2.1) - 0.35) / 0.65;
-          targetHeadYawRad += checkWave * checkEnv * ACTIVE_HEAD_GLANCE_MAX_RAD;
+          targetHeadYawRad += checkWave * checkEnv * ACTIVE_HEAD_GLANCE_MAX_RAD * idleGlanceScale;
         }
 
         if (Math.abs(state.laneVelMps) > 0.12) {
-          targetHeadYawRad += clamp(
-            -state.laneVelMps * 0.22,
-            -LANE_HEAD_GLANCE_MAX_RAD,
-            LANE_HEAD_GLANCE_MAX_RAD
-          );
+          targetHeadYawRad +=
+            clamp(-state.laneVelMps * 0.22, -LANE_HEAD_GLANCE_MAX_RAD, LANE_HEAD_GLANCE_MAX_RAD) *
+            idleGlanceScale;
         }
-      } else if (detailLevel === 1 && (state.activePoseState === 'easy' || sitUpBlend > 0.01)) {
+      } else if (
+        detailLevel === 1 &&
+        idleGlanceScale > 0.01 &&
+        (state.activePoseState === 'easy' || sitUpBlend > 0.01)
+      ) {
         const glanceWave = Math.sin(this.pulseClockSec * 0.62 + state.headGlancePhase);
         const glanceEnv = Math.max(0, Math.sin(this.pulseClockSec * 0.23 + state.headGlancePhase * 1.7));
-        targetHeadYawRad = glanceWave * glanceEnv * EASY_HEAD_GLANCE_MAX_RAD;
+        targetHeadYawRad = glanceWave * glanceEnv * EASY_HEAD_GLANCE_MAX_RAD * idleGlanceScale;
+      }
+
+      // Tight-corner head look-through: yaw 15–25° into the turn toward the exit tangent (-Y = right, +Y = left)
+      if (tuckW > 0.001 && cornerTurnDir !== 0 && cornerDetail.headYawScale > 0) {
+        const leanSeverity = clamp(Math.abs(state.currentLean) / MAX_CORNER_LEAN_RAD, 0.35, 1.0);
+        const cornerYawMag =
+          CORNER_HEAD_YAW_MIN_RAD + (CORNER_HEAD_YAW_MAX_RAD - CORNER_HEAD_YAW_MIN_RAD) * leanSeverity;
+        targetHeadYawRad += -cornerTurnDir * cornerYawMag * tuckW * cornerDetail.headYawScale;
       }
 
       if (safeDt > 0) {
-        const headMotionAlpha = 1 - Math.exp(-5.0 * safeDt);
+        const headRate = tuckW > 0.05 ? 8.5 : 5.0;
+        const headMotionAlpha = 1 - Math.exp(-headRate * safeDt);
         state.smoothHeadDipRad += (targetHeadDipRad - state.smoothHeadDipRad) * headMotionAlpha;
         state.smoothHeadYawRad += (targetHeadYawRad - state.smoothHeadYawRad) * headMotionAlpha;
       } else if (detailLevel < 2) {
@@ -2120,7 +2437,11 @@ export class PelotonRenderer3D {
         this.tmpHeadYawQuat.setFromAxisAngle(AXIS_Y, state.smoothHeadYawRad);
         this.tmpQuat.premultiply(this.tmpHeadYawQuat);
       }
-      const headCounterRoll = -(bodySwayAngle + torsoRollRad * 0.7);
+      // Horizon leveling: counter-roll head 55% of bikeLeanAngle back toward horizon (gated by detail level)
+      const cornerHeadCounterRollRad =
+        -CORNER_HEAD_COUNTER_ROLL_RATIO * state.currentLean * tuckW * cornerDetail.headCounterRollScale;
+      const headCounterRoll =
+        -(bodySwayAngle + cadenceTorsoRollRad * 0.7) + cornerHeadCounterRollRad;
       if (Math.abs(headCounterRoll) > 0.0005) {
         this.tmpHeadRollQuat.setFromAxisAngle(AXIS_Z, headCounterRoll);
         this.tmpQuat.premultiply(this.tmpHeadRollQuat);
@@ -2198,9 +2519,14 @@ export class PelotonRenderer3D {
       const sinRelBikeRock = Math.sin(relBikeRock);
       const shoulderPump =
         detailLevel === 0 ? 0 : pose.shoulderPumpAmpM * heightScale * cadenceActiveBlend * sinPedal;
-      const handX = pose.handAnchorX;
-      const handY = pose.handAnchorY;
-      const handZ = pose.handAnchorZ;
+      // Smoothly blend hand IK targets from hoods/tops down to the drops as cornerTuckWeight rises
+      const handX = pose.handAnchorX + (CORNER_DROPS_HAND_X - pose.handAnchorX) * tuckW;
+      const handY = pose.handAnchorY + (CORNER_DROPS_HAND_Y - pose.handAnchorY) * tuckW;
+      const handZ = pose.handAnchorZ + (CORNER_DROPS_HAND_Z - pose.handAnchorZ) * tuckW;
+      const shoulderYawRad =
+        -cornerTurnDir * CORNER_SHOULDER_YAW_RAD * tuckW * cornerDetail.shoulderAsymScale;
+      const cosShoulderYaw = Math.cos(shoulderYawRad);
+      const sinShoulderYaw = Math.sin(shoulderYawRad);
       const ikBuf = state.ikCache;
       const scaledThighLen = THIGH_LEN_M * heightScale;
       const scaledCalfLen = CALF_LEN_M * heightScale;
@@ -2211,10 +2537,14 @@ export class PelotonRenderer3D {
         const side = s === 0 ? 1 : -1; // +1 = rider-left (+X), -1 = rider-right (-X)
         const limbSlot = i * 2 + s;
         const baseOff = s * 19;
+        const isOutsideLeg = cornerTurnDir !== 0 && side === cornerTurnDir;
+        const isInsideLeg = cornerTurnDir !== 0 && side === -cornerTurnDir;
         let footPitch: number;
 
-        // Fixed bike-local arm IK pole vector pointing down and back (decoupled from torso roll)
-        const poleBikeX = side * (ARM_IK_POLE_X + (side === -1 ? 0.24 * sitUpBlend : 0));
+        // Fixed bike-local arm IK pole vector pointing down and back (tucks elbows cleanly in corner tuck)
+        const cornerPoleTuck = 1 - 0.85 * tuckW;
+        const poleBikeX =
+          side * (ARM_IK_POLE_X * cornerPoleTuck + (side === -1 ? 0.24 * sitUpBlend : 0));
         this.vArmPole.set(
           poleBikeX * cosRelBikeRock - ARM_IK_POLE_Y * sinRelBikeRock,
           poleBikeX * sinRelBikeRock + ARM_IK_POLE_Y * cosRelBikeRock,
@@ -2235,12 +2565,18 @@ export class PelotonRenderer3D {
           const pedalY = BB_Y + CRANK_LEN_M * Math.cos(legPhase) + relRattleBikeY;
           const pedalX = side * 0.115 - Math.sin(relBikeRock) * pedalY;
 
-          if (isSuperTuck) {
+          if (isSuperTuck && !isCornerCrankParked) {
             footPitch = side === 1 ? 10 * DEG_TO_RAD : 4 * DEG_TO_RAD;
           } else if (detailLevel >= 1) {
             footPitch = computeDynamicAnklingRad(legPhase);
           } else {
             footPitch = ANKLING_BASE_RAD;
+          }
+
+          // Outside leg (6 o'clock): drop heel ~6.5° below toe to sell downward weight transfer (gated by detail level)
+          if (isOutsideLeg && tuckW > 0.001 && cornerDetail.heelDropScale > 0) {
+            footPitch +=
+              (CORNER_OUTSIDE_HEEL_DROP_RAD - footPitch) * (tuckW * cornerDetail.heelDropScale);
           }
 
           // Lock ball-of-foot cleat (0, -BIKE_SHOE_SOLE_DROP_Y_M, BIKE_SHOE_BALL_Z_M) strictly to pedal spindle
@@ -2253,12 +2589,18 @@ export class PelotonRenderer3D {
             pedalZ + BIKE_SHOE_SOLE_DROP_Y_M * sinFp - ballZ * cosFp
           );
 
-          this.solveTwoBoneKnee(
+          // Inside leg (12 o'clock): open knee pole ~15 cm laterally toward turn apex (gated by detail level)
+          const kneeApexFlareM =
+            isInsideLeg && tuckW > 0.001 && cornerDetail.kneeFlareScale > 0
+              ? CORNER_INSIDE_KNEE_FLARE_M * tuckW * cornerDetail.kneeFlareScale
+              : 0;
+          solveLegTwoBoneIK(
             this.vHip,
             this.vAnkle,
             side,
             scaledThighLen,
             scaledCalfLen,
+            kneeApexFlareM,
             this.vKnee
           );
 
@@ -2269,8 +2611,10 @@ export class PelotonRenderer3D {
               : 0;
           const sidePumpY = side * shoulderPump + elbowFlexDropY;
           const sidePumpZ = -side * shoulderPump * 0.35;
-          const sxLocal = side * 0.144 * armGirthScale;
-          const syLocal = 0.825 * torsoLen;
+          const baseSx = side * 0.144 * armGirthScale;
+          // Subtle ~5° shoulder yaw toward the turn: outside shoulder advances forward (bends more), inside retracts (extends straighter)
+          const sxLocal = baseSx * cosShoulderYaw;
+          const syLocal = 0.825 * torsoLen - baseSx * sinShoulderYaw;
           const szLocal = 0.002 * girthScale;
           this.vShoulder.set(
             this.vHipCenter.x +
@@ -2683,6 +3027,12 @@ export class PelotonRenderer3D {
         smoothLaneM: initialLaneM,
         laneVelMps: 0,
         currentLean: 0,
+        cornerTuckActive: false,
+        cornerTuckWeight: 0,
+        cornerTurnDir: 0,
+        visualCrankAngle: normalizeAngleRad(Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0),
+        prevSimPedalAngle: Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0,
+        crankAngleInit: false,
         smoothBaseQuat: new THREE.Quaternion(),
         headingInit: false,
         steerInit: false,
@@ -2723,42 +3073,6 @@ export class PelotonRenderer3D {
       state.ikCacheValid = false;
     }
     return state;
-  }
-
-  /**
-   * Analytical 2-bone leg IK in sagittal (Y-Z) plane bending knee cleanly forward (+Z).
-   */
-  private solveTwoBoneKnee(
-    hip: THREE.Vector3,
-    ankle: THREE.Vector3,
-    side: number,
-    thighLen: number,
-    calfLen: number,
-    outKnee: THREE.Vector3
-  ): void {
-    const dz = ankle.z - hip.z;
-    const dy = ankle.y - hip.y;
-    const rawDist = Math.hypot(dz, dy);
-    const maxReach = thighLen + calfLen - 0.005;
-    const d = clamp(rawDist, 0.14, maxReach);
-
-    const invD = rawDist > 1e-5 ? 1 / rawDist : 1;
-    const uz = dz * invD;
-    const uy = dy * invD;
-
-    const cosAlpha = clamp(
-      (thighLen * thighLen + d * d - calfLen * calfLen) / (2 * thighLen * d),
-      -1,
-      1
-    );
-    const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
-
-    // Forward perpendicular to downward hip->ankle vector is (-uy, uz) in (z, y)
-    const kz = hip.z + (uz * cosAlpha - uy * sinAlpha) * thighLen;
-    const ky = hip.y + (uy * cosAlpha + uz * sinAlpha) * thighLen;
-    const kx = (hip.x + ankle.x) * 0.5 + side * 0.016;
-
-    outKnee.set(kx, ky, kz);
   }
 
   /**
