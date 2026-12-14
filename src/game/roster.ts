@@ -2679,6 +2679,8 @@ export function switchActiveUserRider(
   const current = peloton.find((r) => r.isPlayer);
   if (current) {
     current.isPlayer = false;
+    current.playerLaneSide = null;
+    current.playerLaneSideTimer = 0;
     if (current.controlMode === "manual" && current.manualOrderArmed) {
       current.manualOrderTimer = MANUAL_ORDER_HOLD_SECONDS;
     } else {

@@ -418,10 +418,13 @@ test('Pro peloton order: AI breakaway quota capped <= 2, controlling teams pace 
   assert.equal(groups.length, 1);
 
   const controllingTeams = getControllingTeamsForGroup(groups[0], peloton, groups);
-  assert.equal(controllingTeams.length, 1, 'Calm unified peloton elects 1 AI controlling team');
+  assert.ok(
+    controllingTeams.length >= 2 && controllingTeams.length <= 3,
+    `Unified no-breakaway peloton elects top 2-3 contender teams, got ${controllingTeams.length}`
+  );
 
   const pacers = getDesignatedControllingPacerIdsForGroup(groups[0], peloton, groups);
-  assert.ok(pacers.size >= 1 && pacers.size <= 2, `Expected 1-2 designated pacers, got ${pacers.size}`);
+  assert.ok(pacers.size >= 2 && pacers.size <= 6, `Expected 2-6 designated pacers (2 per team), got ${pacers.size}`);
 
   // Update AI decisions across peloton; only designated pacers pull, others draft cleanly
   for (const r of peloton) {

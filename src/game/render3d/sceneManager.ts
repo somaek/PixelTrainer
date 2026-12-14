@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type {
   CourseRoute,
   NeutralPaceCarState,
+  PelotonGroup,
   RiderState,
   RouteTheme,
 } from '../types.ts';
@@ -27,7 +28,6 @@ import {
   type PelotonUpdateTimings3D,
 } from './pelotonRenderer3d.ts';
 import {
-  computeCourseCrosswindSkew,
   evalSingleRiderWake3D,
   REALISTIC_3D_MAX_GAP_M,
   REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
@@ -149,6 +149,7 @@ function createBridgeSpanChecker(
 
 export interface Render3DFrameState {
   riders: RiderState[];
+  groups?: PelotonGroup[];
   cameraDistanceMeters: number;
   selectedRiderId?: string | null;
   zoom?: number;
@@ -337,6 +338,8 @@ export class ThreeSceneRenderer {
   private weatherFetchController: AbortController | null = null;
   private weatherFetchToken = 0;
   private activeCrosswindSkew = 0;
+  private isSoftwareGl = false;
+  private lastSoftwareWebglMs = 0;
 
   private pelotonRenderer: PelotonRenderer3D;
   private paceCarRenderer: PaceCarRenderer3D;
@@ -401,6 +404,9 @@ export class ThreeSceneRenderer {
 
   // Optional ground-projected 3D aerodynamic wake cone visualizer (default OFF, hotkey 'V')
   private draftVisualizerEnabled = false;
+  // Optional toggleable still-air paceline debug overlay (default OFF, hotkey 'D' or HUD button)
+  private pacelineDebugEnabled = false;
+  private lastGroups: PelotonGroup[] = [];
   private readonly draftConeGeometry: THREE.BufferGeometry;
   private readonly draftConeMaterial: THREE.MeshBasicMaterial;
   private readonly draftConeTexture: THREE.CanvasTexture | null;
@@ -567,6 +573,21 @@ export class ThreeSceneRenderer {
     this.lastShadowsEnabled = !qualityCfg.shadowsEnabled; // force initial shadow sync
     this.applyShadowQualitySettings();
 
+    // Detect CPU software WebGL (SwiftShader / llvmpipe) to keep rendering responsive without starving the browser compositor
+    this.isSoftwareGl = false;
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const rendererStr = dbg
+        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '')
+        : String(gl.getParameter(gl.RENDERER) || '');
+      if (/swiftshader|llvmpipe|softpipe|software/i.test(rendererStr)) {
+        this.isSoftwareGl = true;
+      }
+    } catch {
+      this.isSoftwareGl = false;
+    }
+
     this.contextLostHandler = (event: Event) => {
       event.preventDefault();
     };
@@ -655,6 +676,20 @@ export class ThreeSceneRenderer {
     if (this.draftVisualizerEnabled === next) return;
     this.draftVisualizerEnabled = next;
     this.draftConeMesh.visible = this.hudVisible && next && this.draftConeMesh.count > 0;
+    this.refreshCameraPreviewIfPaused();
+  }
+
+  public isPacelineDebugEnabled(): boolean {
+    return this.pacelineDebugEnabled;
+  }
+
+  public setPacelineDebugEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.pacelineDebugEnabled === next) return;
+    this.pacelineDebugEnabled = next;
+    if (this.cameraRig.isInitialized() && !this.disposed) {
+      this.renderOverlayHud();
+    }
     this.refreshCameraPreviewIfPaused();
   }
 
@@ -1400,19 +1435,9 @@ export class ThreeSceneRenderer {
       camCull.active = false;
     }
 
-    // Compute live crosswind skew from weather wind speed + local road heading (0 when calm/head/tail)
-    const windSpeedKmh = this.getActiveWeatherState().windSpeedKmh;
-    if (windSpeedKmh >= 18.0 && activeRider) {
-      this.courseSpline.sampleRoadFrame(
-        Number.isFinite(activeRider.distance) ? activeRider.distance : 0,
-        0,
-        this.tmpFrameA
-      );
-      const roadHeadingRad = Math.atan2(this.tmpFrameA.tangent.x, this.tmpFrameA.tangent.z);
-      this.activeCrosswindSkew = computeCourseCrosswindSkew(windSpeedKmh, roadHeadingRad);
-    } else {
-      this.activeCrosswindSkew = 0;
-    }
+    // Still-air racing: no crosswind/echelon lateral offset
+    this.activeCrosswindSkew = 0;
+    this.lastGroups = frameState.groups ?? [];
 
     // Update rider visual kinematics first so cameras track synchronized positions & posture
     this.pelotonRenderer.update(
@@ -1535,7 +1560,15 @@ export class ThreeSceneRenderer {
         this.roadsideClutter.update(camDistM, this.raceClockSec);
       }
 
-      this.renderer.render(this.scene, this.camera);
+      if (this.isSoftwareGl) {
+        const swNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (this.lastSoftwareWebglMs === 0 || swNowMs - this.lastSoftwareWebglMs >= 200) {
+          this.lastSoftwareWebglMs = swNowMs;
+          this.renderer.render(this.scene, this.camera);
+        }
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
 
       // Track active player for arch distance callouts without allocating closures/arrays
       this.lastSelectedRiderId = selectedId;
@@ -1561,6 +1594,9 @@ export class ThreeSceneRenderer {
     this.overlayOpts.selectedRiderId = this.lastSelectedRiderId;
     this.overlayOpts.stylePreset = this.stylePreset;
     this.overlayOpts.cameraMode = this.cameraRig.getEffectiveMode();
+    this.overlayOpts.pacelineDebug = this.pacelineDebugEnabled;
+    this.overlayOpts.groups = this.lastGroups;
+    this.overlayOpts.courseSpline = this.courseSpline;
     this.overlayHud.render(
       this.camera,
       headView.anchors,
@@ -1999,7 +2035,10 @@ export class ThreeSceneRenderer {
 
     if (!this.renderer) return;
 
-    if (isN64) {
+    if (this.isSoftwareGl) {
+      this.renderer.setPixelRatio(0.5);
+      this.renderer.setSize(this.cssWidth, this.cssHeight, false);
+    } else if (isN64) {
       this.renderer.setPixelRatio(1);
       const internalW = Math.max(1, Math.round(this.cssWidth * N64_RENDER_SCALE));
       const internalH = Math.max(1, Math.round(this.cssHeight * N64_RENDER_SCALE));

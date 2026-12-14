@@ -1953,6 +1953,142 @@ test('4-rider and 8-rider pacelines hold straight workingLaneX, zero false braki
   runMultiRotationPacelineVerification(8, 5, 145);
 });
 
+test('PackPositioning3D aligns eligible leader onto furthest-ahead same-group protecting domestique wheel and yields on priority overrides', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const dt = 1 / 30;
+  const solver = new PackPositioning3D();
+
+  const leader = makeTestRider({
+    id: 'alpha-leader',
+    bib: 1,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'leader',
+    targetRole: 'draft',
+    distance: 4994,
+    speed: 12.0,
+    power: 260,
+    laneOffset: 0.7,
+    lane3dM: 1.0,
+  });
+  const nonProtectTeammate = makeTestRider({
+    id: 'alpha-dom-free',
+    bib: 12,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'go-for-win',
+    targetRole: 'draft',
+    distance: 4997,
+    speed: 12.0,
+    power: 260,
+    laneOffset: 0.7,
+    lane3dM: 1.0,
+  });
+  const protCloser = makeTestRider({
+    id: 'alpha-prot-closer',
+    bib: 13,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 4998,
+    speed: 12.0,
+    power: 260,
+    laneOffset: 0.2,
+    lane3dM: 0.4,
+  });
+  const protFurthest = makeTestRider({
+    id: 'alpha-prot-furthest',
+    bib: 14,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 5002,
+    speed: 12.0,
+    power: 260,
+    laneOffset: -0.65,
+    lane3dM: -1.1,
+  });
+  const frontRivalPuller = makeTestRider({
+    id: 'beta-puller',
+    bib: 21,
+    team: 'Team Beta',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    distance: 5005,
+    speed: 12.0,
+    power: 350,
+    laneOffset: 0.0,
+    lane3dM: 0.0,
+  });
+  const separateGroupProtector = makeTestRider({
+    id: 'alpha-prot-break',
+    bib: 15,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    distance: 5055,
+    speed: 12.4,
+    power: 350,
+    laneOffset: 0.0,
+    lane3dM: 0.0,
+  });
+
+  const riders = [
+    leader,
+    nonProtectTeammate,
+    protCloser,
+    protFurthest,
+    frontRivalPuller,
+    separateGroupProtector,
+  ];
+
+  // Position leader right behind protFurthest's wheel so direct wake aligns clearly
+  leader.distance = protFurthest.distance - 2.3;
+  for (let f = 0; f < 120; f++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const stLeader = solver.getRiderSpatialState('alpha-leader')!;
+  const pLeader = solver.getPlacement('alpha-leader')!;
+  const pProtFurthest = solver.getPlacement('alpha-prot-furthest')!;
+  assert.equal(
+    stLeader.protectTargetKey,
+    'alpha-prot-furthest',
+    '3D solver should bind eligible leader to furthest-ahead same-group protect-leader domestique'
+  );
+  assert.ok(
+    Math.abs(pLeader.laneM - pProtFurthest.laneM) < 0.45,
+    `Leader should align behind furthest protector wheel (|${pLeader.laneM.toFixed(2)} - ${pProtFurthest.laneM.toFixed(2)}| < 0.45)`
+  );
+
+  // When leader switches to attacking, chasing, sprinting, or W' recovery, 3D protect target clears immediately
+  leader.targetRole = 'attack';
+  solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('alpha-leader')!.protectTargetKey, null);
+
+  leader.targetRole = 'draft';
+  leader.contestingBannerId = 'sprint-banner-1';
+  solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('alpha-leader')!.protectTargetKey, null);
+
+  leader.contestingBannerId = undefined;
+  leader.isRecoveringWPrime = true;
+  solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('alpha-leader')!.protectTargetKey, null);
+});
+
+
 
 
 

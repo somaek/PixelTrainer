@@ -4,18 +4,22 @@
  */
 
 import * as THREE from 'three';
-import type { RiderState } from '../types.ts';
+import type { PelotonGroup, RiderPacelineState, RiderState } from '../types.ts';
 import { STAGE_RACE_JERSEY_META } from '../stageRace.ts';
 import type { ArchMarker3D, Render3DStylePreset } from './roadMeshBuilder.ts';
 import type { RiderHeadAnchor3D } from './pelotonRenderer3d.ts';
 import type { CameraMode3D } from './cameraRig3d.ts';
 import type { PaceCarHudAnchor3D } from './paceCar3d.ts';
+import { createRoadFrame3D, type CourseSpline3D } from './courseSpline3d.ts';
 
 export interface OverlayHud3DOptions {
   enabled?: boolean;
   selectedRiderId?: string | null;
   stylePreset?: Render3DStylePreset;
   cameraMode?: CameraMode3D;
+  pacelineDebug?: boolean;
+  groups?: readonly PelotonGroup[];
+  courseSpline?: CourseSpline3D | null;
 }
 
 const MAX_CANDIDATES = 256;
@@ -195,6 +199,9 @@ export class OverlayHud3D {
   private readonly order = new Int32Array(MAX_CANDIDATES);
   private readonly placed: PlacedRect[] = [];
   private readonly tmpProj = new THREE.Vector3();
+  private readonly tmpDebugFrame = createRoadFrame3D();
+  private readonly tmpDebugProj = new THREE.Vector3();
+  private readonly debugGroupMemberSet = new Set<string>();
 
   // Read-mostly text & width caches (avoids per-frame split/measureText overhead)
   private readonly lastNameCache = new Map<string, string>();
@@ -263,7 +270,15 @@ export class OverlayHud3D {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.cssWidth, this.cssHeight);
 
-    if (options?.enabled === false) {
+    const showTags = options?.enabled !== false;
+    const showPacelineDebug = Boolean(options?.pacelineDebug);
+    if (!showTags && !showPacelineDebug) {
+      return;
+    }
+
+    if (!showTags && showPacelineDebug) {
+      this.renderPacelineDebugOverlay(ctx, camera, riders, riderCount, playerState, options);
+      ctx.globalAlpha = 1.0;
       return;
     }
 
@@ -590,7 +605,295 @@ export class OverlayHud3D {
       }
     }
 
+    if (showPacelineDebug) {
+      this.renderPacelineDebugOverlay(ctx, camera, riders, riderCount, playerState, options);
+    }
+
     ctx.globalAlpha = 1.0;
+  }
+
+  private renderPacelineDebugOverlay(
+    ctx: CanvasRenderingContext2D,
+    camera: THREE.PerspectiveCamera,
+    riders: readonly RiderHeadAnchor3D[],
+    riderCount: number,
+    playerState: RiderState | null,
+    options?: OverlayHud3DOptions
+  ): void {
+    const groups = options?.groups;
+    if (!groups || groups.length === 0) return;
+
+    const selectedId = options?.selectedRiderId ?? playerState?.id ?? null;
+    let focusGroup: PelotonGroup | null = null;
+    if (selectedId) {
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i].riderIds.includes(selectedId)) {
+          focusGroup = groups[i];
+          break;
+        }
+      }
+    }
+    if (!focusGroup) {
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i].pacelineState) {
+          focusGroup = groups[i];
+          break;
+        }
+      }
+    }
+    if (!focusGroup) return;
+
+    const pl = focusGroup.pacelineState;
+    const w = this.cssWidth;
+    const h = this.cssHeight;
+    const camPos = camera.position;
+    const spline = options?.courseSpline ?? null;
+
+    this.debugGroupMemberSet.clear();
+    for (let i = 0; i < focusGroup.riderIds.length; i++) {
+      this.debugGroupMemberSet.add(focusGroup.riderIds[i]);
+    }
+
+    // 1. Project straight parallel still-air workingLane & dropBackLane ribbons onto the road surface
+    if (pl && spline) {
+      const centerDistM =
+        playerState && this.debugGroupMemberSet.has(playerState.id)
+          ? playerState.distance
+          : focusGroup.leadDistance;
+      const workingLaneM = pl.workingLaneM ?? 0;
+      const dropBackLaneM = pl.dropBackLaneM ?? -1.17;
+
+      this.drawDebugRoadLaneRibbon(
+        ctx,
+        camera,
+        spline,
+        centerDistM - 22,
+        centerDistM + 34,
+        workingLaneM,
+        'rgba(16, 185, 129, 0.88)',
+        false,
+        'WORK',
+        w,
+        h
+      );
+      this.drawDebugRoadLaneRibbon(
+        ctx,
+        camera,
+        spline,
+        centerDistM - 22,
+        centerDistM + 34,
+        dropBackLaneM,
+        'rgba(245, 158, 11, 0.88)',
+        true,
+        'DROP',
+        w,
+        h
+      );
+    }
+
+    // 2. Per-rider paceline state & queue position pills for riders in the focused group
+    const limit = Math.min(riderCount, riders.length, MAX_CANDIDATES);
+    const maxDebugDistSq = 120 * 120;
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < limit; i++) {
+      const anchor = riders[i];
+      const rider = anchor.rider;
+      if (!rider || !this.debugGroupMemberSet.has(rider.id)) continue;
+
+      const dx = anchor.x - camPos.x;
+      const dy = anchor.y - camPos.y;
+      const dz = anchor.z - camPos.z;
+      if (dx * dx + dy * dy + dz * dz > maxDebugDistSq) continue;
+
+      this.tmpDebugProj.set(anchor.x, anchor.y, anchor.z).project(camera);
+      if (this.tmpDebugProj.z > 1 || this.tmpDebugProj.z < -1) continue;
+
+      const sx = (this.tmpDebugProj.x * 0.5 + 0.5) * w;
+      const sy = (-this.tmpDebugProj.y * 0.5 + 0.5) * h;
+      if (sx < -40 || sx > w + 40 || sy < 24 || sy > h + 16) continue;
+
+      const state: RiderPacelineState = rider.pacelineState ?? 'SOLO';
+      const qIdx = rider.pacelineQueueIndex ?? -1;
+      let label: string;
+      let bg: string;
+      let fg: string;
+
+      if (state === 'PULLING') {
+        label = 'W0 PULL';
+        bg = '#10b981';
+        fg = '#022c22';
+      } else if (state === 'SWINGING_OFF') {
+        label = 'SWING';
+        bg = '#f59e0b';
+        fg = '#451a03';
+      } else if (state === 'DRIFTING_BACK') {
+        label = 'DRIFT';
+        bg = '#fb923c';
+        fg = '#431407';
+      } else if (state === 'REJOINING') {
+        label = 'REJOIN';
+        bg = '#38bdf8';
+        fg = '#082f49';
+      } else if (state === 'DRAFTING') {
+        label = qIdx >= 0 ? `W${qIdx} DRAFT` : 'DRAFT';
+        bg = 'rgba(14, 165, 233, 0.9)';
+        fg = '#f0f9ff';
+      } else if (state === 'SITTING_IN') {
+        label = qIdx >= 0 ? `S${qIdx} SIT` : 'SIT';
+        bg = 'rgba(100, 116, 139, 0.9)';
+        fg = '#f8fafc';
+      } else if (state === 'ATTACKING') {
+        label = 'ATTACK';
+        bg = '#ef4444';
+        fg = '#ffffff';
+      } else {
+        label = 'SOLO';
+        bg = 'rgba(71, 85, 105, 0.85)';
+        fg = '#e2e8f0';
+      }
+
+      const textW = this.measureCached(ctx, FONT_PILL, label);
+      const pillW = Math.ceil(textW + 10);
+      const pillH = 13;
+      const px = Math.round(clamp(sx - pillW * 0.5, 4, Math.max(4, w - pillW - 4)));
+      const py = Math.round(sy - 36);
+
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = bg;
+      ctx.fillRect(px, py, pillW, pillH);
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px + 0.5, py + 0.5, pillW - 1, pillH - 1);
+
+      ctx.font = FONT_PILL;
+      ctx.fillStyle = fg;
+      ctx.textAlign = 'center';
+      ctx.fillText(label, px + pillW * 0.5, py + pillH * 0.5 + 0.5);
+    }
+
+    // 3. Compact top-center Paceline Mode, Target Speed, Harmony & Queue summary banner
+    const mode = pl?.mode ?? 'SINGLE_PACELINE';
+    const modeLabel = mode === 'THROUGH_AND_OFF' ? 'THROUGH-AND-OFF' : 'SINGLE PACELINE';
+    const targetKph = ((pl?.groupTargetSpeedMps ?? focusGroup.avgSpeed) * 3.6).toFixed(1);
+    const harmonyPct = Math.round(focusGroup.harmony ?? 100);
+    const urgencyPct = Math.round((pl?.urgency ?? 0) * 100);
+    const workCount = pl?.workingQueue?.length ?? 0;
+    const sitCount = pl?.sitInQueue?.length ?? 0;
+    const dropCount = pl?.droppingIds?.length ?? 0;
+    const hesitation = pl?.pullThroughHesitationSec ?? 0;
+
+    const summaryText =
+      `${modeLabel}  |  ${targetKph} km/h  |  HARM ${harmonyPct}%  |  URG ${urgencyPct}%  |  W:${workCount} S:${sitCount} D:${dropCount}` +
+      (hesitation > 0.05 ? `  |  HES ${hesitation.toFixed(1)}s` : '');
+
+    ctx.globalAlpha = 0.94;
+    ctx.font = FONT_PLAYER;
+    const bannerTextW = ctx.measureText(summaryText).width;
+    const bannerW = Math.min(w - 24, Math.ceil(bannerTextW + 22));
+    const bannerH = 22;
+    const bx = Math.round((w - bannerW) * 0.5);
+    const by = 128;
+
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+    ctx.fillRect(bx, by, bannerW, bannerH);
+    ctx.strokeStyle = mode === 'THROUGH_AND_OFF' ? '#10b981' : '#38bdf8';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(bx + 0.5, by + 0.5, bannerW - 1, bannerH - 1);
+
+    ctx.fillStyle = mode === 'THROUGH_AND_OFF' ? '#6ee7b7' : '#e0f2fe';
+    ctx.textAlign = 'center';
+    ctx.fillText(summaryText, bx + bannerW * 0.5, by + bannerH * 0.5 + 0.5);
+    ctx.globalAlpha = 1.0;
+  }
+
+  private drawDebugRoadLaneRibbon(
+    ctx: CanvasRenderingContext2D,
+    camera: THREE.PerspectiveCamera,
+    spline: CourseSpline3D,
+    startDistM: number,
+    endDistM: number,
+    laneM: number,
+    strokeColor: string,
+    dashed: boolean,
+    label: string,
+    w: number,
+    h: number
+  ): void {
+    const stepM = 2;
+    const totalLen = spline.totalDistanceM;
+    const clampedStart = Math.max(0, startDistM);
+    const clampedEnd = Math.min(totalLen, endDistM);
+    if (clampedEnd <= clampedStart + 1) return;
+
+    ctx.save();
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 2.4;
+    if (dashed) {
+      ctx.setLineDash([7, 5]);
+    }
+    ctx.beginPath();
+
+    let started = false;
+    let labelX = 0;
+    let labelY = 0;
+    let hasLabelPos = false;
+    const labelTargetDist = clampedStart + (clampedEnd - clampedStart) * 0.58;
+
+    for (let d = clampedStart; d <= clampedEnd; d += stepM) {
+      spline.sampleRoadFrame(d, laneM, this.tmpDebugFrame);
+      this.tmpDebugProj
+        .set(
+          this.tmpDebugFrame.position.x,
+          this.tmpDebugFrame.position.y + 0.08,
+          this.tmpDebugFrame.position.z
+        )
+        .project(camera);
+
+      if (this.tmpDebugProj.z < -1 || this.tmpDebugProj.z > 1) {
+        started = false;
+        continue;
+      }
+
+      const sx = (this.tmpDebugProj.x * 0.5 + 0.5) * w;
+      const sy = (-this.tmpDebugProj.y * 0.5 + 0.5) * h;
+
+      if (!started) {
+        ctx.moveTo(sx, sy);
+        started = true;
+      } else {
+        ctx.lineTo(sx, sy);
+      }
+
+      if (!hasLabelPos && d >= labelTargetDist && sx > 32 && sx < w - 32 && sy > 48 && sy < h - 24) {
+        labelX = sx;
+        labelY = sy;
+        hasLabelPos = true;
+      }
+    }
+
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (hasLabelPos) {
+      const tw = this.measureCached(ctx, FONT_PILL, label);
+      const pw = Math.ceil(tw + 8);
+      const ph = 12;
+      const lx = Math.round(labelX - pw * 0.5);
+      const ly = Math.round(labelY - ph * 0.5);
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.84)';
+      ctx.fillRect(lx, ly, pw, ph);
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx + 0.5, ly + 0.5, pw - 1, ph - 1);
+      ctx.font = FONT_PILL;
+      ctx.fillStyle = strokeColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, lx + pw * 0.5, ly + ph * 0.5 + 0.5);
+    }
+
+    ctx.restore();
   }
 
   public dispose(): void {

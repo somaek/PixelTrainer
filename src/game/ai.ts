@@ -1909,6 +1909,14 @@ export function updateAiRiderDecisions(
     isTeamDomestique && myGroupIdx > 0 && myGroup && lookup.isTeamPelotonByIdx[myGroupIdx]
       ? evaluateBreakawayThreatForGroup(groups[0], myGroup, allRiders, totalDistanceKm)
       : null;
+  const isFlatOrRollingChaseTop = Boolean(
+    pelotonChaseThreatTop &&
+      pelotonChaseThreatTop.gapMeters > 18 &&
+      (pelotonChaseThreatTop.terrainKind === 'flat' || pelotonChaseThreatTop.terrainKind === 'rolling')
+  );
+  const isFlatSoloChaseTop = Boolean(
+    isFlatOrRollingChaseTop && pelotonChaseThreatTop?.isSoloOrMicroBreak
+  );
   const isHighUrgencyChaseTop = Boolean(
     pelotonChaseThreatTop &&
       pelotonChaseThreatTop.gapMeters > 18 &&
@@ -1920,7 +1928,7 @@ export function updateAiRiderDecisions(
       pelotonChaseThreatTop.chaseState === 'FULL_GAS'
   );
   const isDesignatedCoalitionChaseDom = Boolean(
-    isHighUrgencyChaseTop &&
+    (isHighUrgencyChaseTop || isFlatSoloChaseTop) &&
       !rider.isPlayer &&
       (!rider.isUserTeam || allowUserTeamAutoCoalition) &&
       myGroup &&
@@ -3992,12 +4000,20 @@ function computeAiDecision(
           (squadOrderLeaderAnchor && squadAnchorGroupIdx !== -1 && myGroupIdx === squadAnchorGroupIdx))
     );
 
+    const allowUserTeamOnFlatSoloChase = Boolean(
+      allowUserTeamAutoCoalition &&
+        pelotonChaseThreatDom &&
+        pelotonChaseThreatDom.gapMeters > 18 &&
+        (pelotonChaseThreatDom.terrainKind === 'flat' || pelotonChaseThreatDom.terrainKind === 'rolling') &&
+        pelotonChaseThreatDom.isSoloOrMicroBreak
+    );
+
     // Player Team Orders (applies ONLY to the player's own managed squad when sharing a group with the focused rider/leader).
-    // When NO explicit player Team Order overrides them, player AI domestiques auto-join the URGENT / FULL_GAS chase coalition!
+    // When NO explicit player Team Order overrides them, player AI domestiques auto-join URGENT / FULL_GAS / flat solo chase coalitions!
     if (
       isUserManagedSquad &&
       allowUserTeamAutoCoalition &&
-      isHighUrgencyPelotonChase &&
+      (isHighUrgencyPelotonChase || allowUserTeamOnFlatSoloChase) &&
       isLargePack &&
       isDesignatedPacer &&
       !rider.isPlayer &&
@@ -4810,8 +4826,14 @@ function computeAiDecision(
     // JOB 4: 'go-for-win' (save matches early/mid, contest late stage moves & finish sprint)
     if (rider.stageJob === 'go-for-win') {
       const isLatePhase = raceProgress >= 0.72 || distToGoMeters <= 10000;
+      const keepPullingForUrgentChase =
+        myGroupIdx > 0 &&
+        !groupAheadIsTeammateBreak &&
+        (distToGoMeters > 5000 ||
+          (isHighUrgencyPelotonChase && distToGoMeters > 2500) ||
+          wPrimeRatio < 0.55);
       if (
-        (!isLatePhase || (myGroupIdx > 0 && !groupAheadIsTeammateBreak && (distToGoMeters > 5000 || wPrimeRatio < 0.55))) &&
+        (!isLatePhase || keepPullingForUrgentChase) &&
         isLargePack &&
         isDesignatedPacer &&
         !rider.isBonked &&

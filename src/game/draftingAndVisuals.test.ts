@@ -8,6 +8,11 @@ import assert from 'node:assert/strict';
 
 import {
   calculateRiderDraft,
+  calculateTacticalWattage,
+  getLeaderProtectDomestiqueTarget,
+  getProtectStageJobForLeaderRole,
+  isLeaderEligibleForProtectWheel,
+  partitionPelotonGroups,
   updateGroupPacelines,
   updateTacticalLanes,
   applyPacelineCollisionAutoBrake,
@@ -809,4 +814,330 @@ test('buildSpanFeatherGradientStops preserves 1.0 alpha across full span bodies 
     );
   }
 });
+
+test('Leaders follow furthest-ahead same-group matching protecting domestique and ignore invalid/other-group protectors', () => {
+  assert.equal(getProtectStageJobForLeaderRole('leader'), 'protect-leader');
+  assert.equal(getProtectStageJobForLeaderRole('secondary-leader'), 'protect-secondary');
+  assert.equal(getProtectStageJobForLeaderRole('third-leader'), 'protect-third');
+  assert.equal(getProtectStageJobForLeaderRole('domestique'), null);
+
+  const leader = makeTestRider({
+    id: 'team-leader',
+    bib: 1,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'leader',
+    targetRole: 'draft',
+    distance: 2000,
+    speed: 11.5,
+  });
+  const secondaryLeader = makeTestRider({
+    id: 'team-secondary',
+    bib: 2,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'secondary-leader',
+    targetRole: 'draft',
+    distance: 2000,
+    speed: 11.5,
+  });
+  const thirdLeader = makeTestRider({
+    id: 'team-third',
+    bib: 3,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'third-leader',
+    targetRole: 'draft',
+    distance: 2000,
+    speed: 11.5,
+  });
+
+  const protLeaderCloser = makeTestRider({
+    id: 'prot-lead-closer',
+    bib: 11,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 2003,
+    speed: 11.5,
+  });
+  const protLeaderFurthest = makeTestRider({
+    id: 'prot-lead-furthest',
+    bib: 12,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 2007,
+    speed: 11.5,
+  });
+  const protLeaderRotatingOff = makeTestRider({
+    id: 'prot-lead-rotating',
+    bib: 13,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    pacelinePhase: 'rotating-off',
+    distance: 2009,
+    speed: 11.5,
+  });
+  const protLeaderBonked = makeTestRider({
+    id: 'prot-lead-bonked',
+    bib: 14,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    isBonked: true,
+    distance: 2010,
+    speed: 10.5,
+  });
+  const protLeaderRecovering = makeTestRider({
+    id: 'prot-lead-recover',
+    bib: 15,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'recover',
+    distance: 2011,
+    speed: 11.5,
+  });
+  const protSecondary = makeTestRider({
+    id: 'prot-secondary',
+    bib: 16,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-secondary',
+    targetRole: 'draft',
+    distance: 2005,
+    speed: 11.5,
+  });
+  const protLeaderBehind = makeTestRider({
+    id: 'prot-lead-behind',
+    bib: 17,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 1997,
+    speed: 11.5,
+  });
+  const protLeaderFrontGroup = makeTestRider({
+    id: 'prot-lead-front-group',
+    bib: 18,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'pull',
+    distance: 2060,
+    speed: 12.2,
+  });
+
+  const allRiders = [
+    leader,
+    secondaryLeader,
+    thirdLeader,
+    protLeaderCloser,
+    protLeaderFurthest,
+    protLeaderRotatingOff,
+    protLeaderBonked,
+    protLeaderRecovering,
+    protSecondary,
+    protLeaderBehind,
+    protLeaderFrontGroup,
+  ];
+  const groups = partitionPelotonGroups(allRiders);
+  assert.equal(groups.length, 2, 'Front protector should be in a separate PelotonGroup');
+  const mainGroupRiders = allRiders.filter((r) => groups[1].riderIds.includes(r.id));
+
+  assert.equal(
+    getLeaderProtectDomestiqueTarget(leader, mainGroupRiders)?.id,
+    'prot-lead-furthest',
+    'Leader should target furthest-up-the-road healthy protector in same group'
+  );
+  assert.equal(
+    getLeaderProtectDomestiqueTarget(secondaryLeader, mainGroupRiders)?.id,
+    'prot-secondary',
+    'Secondary leader should only follow protect-secondary domestiques'
+  );
+  assert.equal(
+    getLeaderProtectDomestiqueTarget(thirdLeader, mainGroupRiders),
+    undefined,
+    'Third leader with no protect-third ahead has no protector wheel target'
+  );
+
+  // When all matching protectors are behind, leader holds normal pack draft (no target)
+  assert.equal(
+    getLeaderProtectDomestiqueTarget(leader, [leader, protLeaderBehind]),
+    undefined,
+    'When all matching protectors are behind, return undefined so leader holds pack draft'
+  );
+});
+
+test('Leader protect-wheel eligibility yields to attacks, chases, sprints, recovery, and human riders', () => {
+  const baseLeader = makeTestRider({
+    id: 'leader',
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'leader',
+    targetRole: 'draft',
+  });
+  assert.equal(isLeaderEligibleForProtectWheel(baseLeader), true);
+
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, targetRole: 'attack' }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, targetRole: 'bridge' }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, targetRole: 'follow-attack' }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, targetRole: 'pull' }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, targetRole: 'recover' }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, attackCommitTimer: 2.5 }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, chaseCommitTimer: 3.0 }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, attackReactionTargetId: 'rival-1' }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, contestingBannerId: 'sprint-1' }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, sprintElapsedSeconds: 0.4 }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, isRecoveringWPrime: true }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, isBonked: true }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, isPlayer: true }), false);
+  assert.equal(isLeaderEligibleForProtectWheel({ ...baseLeader, raceMode: 'group-ride' }), false);
+});
+
+test('Leader drafting moves up steadily onto furthest protector without burning W-prime and steers into protector lane', () => {
+  const leader = makeTestRider({
+    id: 'leader',
+    bib: 1,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'leader',
+    targetRole: 'draft',
+    criticalPower: 360,
+    wPrimeMax: 22000,
+    wPrimeBal: 22000,
+    distance: 2000,
+    speed: 11.5,
+    power: 220,
+    laneOffset: 0.45,
+    draftBenefit: 0.25,
+  });
+  const protCloser = makeTestRider({
+    id: 'prot-closer',
+    bib: 11,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 2003,
+    speed: 11.5,
+    laneOffset: 0.15,
+  });
+  const protFurthest = makeTestRider({
+    id: 'prot-furthest',
+    bib: 12,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 2006.5,
+    speed: 11.5,
+    laneOffset: -0.35,
+  });
+  const rivalPacer = makeTestRider({
+    id: 'rival-pacer',
+    bib: 21,
+    team: 'Team Beta',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    distance: 2010,
+    speed: 11.5,
+    laneOffset: 0.0,
+  });
+
+  const riders = [leader, protCloser, protFurthest, rivalPacer];
+  const groups = partitionPelotonGroups(riders);
+
+  const tactical = calculateTacticalWattage(leader, 'draft', riders, groups);
+  assert.ok(
+    tactical.calculatedWatts <= Math.round(leader.criticalPower * 0.98),
+    `Steady move-up must stay <= 98% CP to avoid burning W' (got ${tactical.calculatedWatts}W)`
+  );
+  assert.ok(
+    tactical.calculatedWatts >= Math.round(leader.criticalPower * 0.50),
+    `Steady move-up should actively close onto protector ahead (got ${tactical.calculatedWatts}W)`
+  );
+
+  updateTacticalLanes(riders, groups);
+  assert.ok(
+    (leader.pacelineLaneTarget ?? 0) < 0,
+    `Leader lane target should steer toward furthest protector's negative lane -0.35 (got ${leader.pacelineLaneTarget})`
+  );
+});
+
+test('Leader holds pack draft when all protecting domestiques are behind', () => {
+  const leader = makeTestRider({
+    id: 'leader',
+    bib: 1,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'leader',
+    targetRole: 'draft',
+    criticalPower: 360,
+    distance: 2007.2,
+    speed: 11.5,
+    power: 240,
+    laneOffset: 0.0,
+    draftBenefit: 0.55,
+  });
+  const protBehind = makeTestRider({
+    id: 'prot-behind',
+    bib: 11,
+    team: 'Team Alpha',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 2003,
+    speed: 11.7,
+    laneOffset: -0.35,
+  });
+  const rivalPacer = makeTestRider({
+    id: 'rival-pacer',
+    bib: 21,
+    team: 'Team Beta',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    distance: 2010,
+    speed: 11.5,
+    laneOffset: 0.0,
+  });
+
+  const riders = [leader, protBehind, rivalPacer];
+  const groups = partitionPelotonGroups(riders);
+
+  const tactical = calculateTacticalWattage(leader, 'draft', riders, groups);
+  assert.ok(
+    tactical.calculatedWatts >= 140 && tactical.calculatedWatts <= Math.round(leader.criticalPower * 0.98),
+    `Leader with protector behind should hold normal pack draft on pacer ahead (got ${tactical.calculatedWatts}W)`
+  );
+
+  updateTacticalLanes(riders, groups);
+  assert.ok(
+    Math.abs(leader.pacelineLaneTarget ?? 0) < 0.2,
+    `Leader should hold pack lane rather than pulling back toward protector behind (got ${leader.pacelineLaneTarget})`
+  );
+});
+
 

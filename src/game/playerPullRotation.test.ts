@@ -1308,8 +1308,7 @@ test('Position-based rotate-off continues past 5s in a 6-rider breakaway, feathe
     crosswindSkew,
   });
   assert.equal(rotRes.rotatedOff, true);
-  assert.equal(player.rotateOffSide, resolveRotateOffSide(crosswindSkew, 0));
-  assert.equal(player.rotateOffSide, -1, 'Positive crosswindSkew peels off to -1 (opposite working echelon)');
+  assert.equal(player.rotateOffSide, 1, 'Still-air coordinator peels off to the parallel recovery drop lane');
   assert.equal(player.rotateOffTargetRiderId, w4.id, 'Targets last working rider w4 ahead of slackers');
 
   // Verify live meter reports meters & stage (no 5.0s countdown text)

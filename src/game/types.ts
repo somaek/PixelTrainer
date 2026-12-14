@@ -29,6 +29,8 @@ export type TeamOrder = 'warmup' | 'work' | 'sit-in' | 'chase' | 'break';
 
 export type BreakawayCoopChoice = 'pull' | 'sit-in';
 
+export type PlayerLaneSide = 'left' | 'right';
+
 export type CompetitionTarget = 'gc' | 'kom' | 'sprint';
 
 export type TourDivision = 'mens' | 'womens';
@@ -326,6 +328,8 @@ export interface RiderState {
   rotateOffInitialGapMeters?: number; // Initial meters to drop back when rotate-off started for progress tracking
   rotateOffStage?: 'swing-out' | 'braking' | 'matching' | 'tucking' | null; // Live stage of position-based wide rotate-off
   rotateOffSide?: -1 | 0 | 1; // Latched peel-off side (-1 left, +1 right) away from wind / opposite working line
+  playerLaneSide?: PlayerLaneSide | null; // Tactical road-side bias ('left' | 'right' | null = center/normal AI steering)
+  playerLaneSideTimer?: number; // Remaining seconds before playerLaneSide defaults back to center (45s max)
   breakawayCoopChoice?: BreakawayCoopChoice; // Explicit player cooperation stance ('pull' | 'sit-in') in 2–6 rider breakaways
   playerPullInZoneSeconds?: number; // Seconds spent inside target wattage zone during current pull
   playerPullTotalSeconds?: number; // Total seconds elapsed during current pull for in-zone mini-game score

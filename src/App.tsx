@@ -16,6 +16,7 @@ import {
   IntervalsCurveWindow,
   NeutralPaceCarState,
   PelotonGroup,
+  PlayerLaneSide,
   RaceCommentary,
   RaceFinisher,
   RiderArchetype,
@@ -129,6 +130,11 @@ import {
   triggerYellToPull,
   YELL_TO_PULL_COOLDOWN_SECONDS,
 } from './game/drafting.ts';
+import {
+  applyPlayerLaneSideDirectionStep,
+  setPlayerLaneSideExplicit,
+  stepPlayerLaneSideTimer,
+} from './game/playerLaneSide.ts';
 import { resetRaceCommentCooldowns, setRaceCommentTime } from './game/commentCooldown.ts';
 import {
   ActiveRadioAnnouncement,
@@ -617,6 +623,8 @@ export default function App() {
   const show3DNameTagsRef = useRef<boolean>(true);
   const camera3DModeRef = useRef<CameraMode3D>('chase');
   const show3DDraftConeRef = useRef<boolean>(false);
+  const [pacelineDebugEnabled, setPacelineDebugEnabled] = useState<boolean>(false);
+  const pacelineDebugEnabledRef = useRef<boolean>(false);
   const corneringSolverRef = useRef<CorneringPhysicsSolver | null>(null);
   const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [spriteModeToast, setSpriteModeToast] = useState<string | null>(null);
@@ -4425,6 +4433,41 @@ export default function App() {
     setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
   }, [pushSimCommentary]);
 
+  const handleStepPlayerLaneSide = useCallback((direction: PlayerLaneSide) => {
+    const player = simRef.current.riders.find((r) => r.isPlayer);
+    if (!player || player.hasFinished) return;
+    applyPlayerLaneSideDirectionStep(player, direction);
+    soundManager.playClick();
+    setPlayerState({ ...player });
+    setAllRidersState([...simRef.current.riders]);
+  }, []);
+
+  const handleSetPlayerLaneSide = useCallback((side: PlayerLaneSide | null) => {
+    const player = simRef.current.riders.find((r) => r.isPlayer);
+    if (!player || player.hasFinished) return;
+    const res = setPlayerLaneSideExplicit(player, side);
+    if (res.changed) {
+      soundManager.playClick();
+    }
+    setPlayerState({ ...player });
+    setAllRidersState([...simRef.current.riders]);
+  }, []);
+
+  const handleTogglePacelineDebug = useCallback(() => {
+    const next = !pacelineDebugEnabledRef.current;
+    pacelineDebugEnabledRef.current = next;
+    setPacelineDebugEnabled(next);
+    threeRendererRef.current?.setPacelineDebugEnabled(next);
+    setSpriteModeToast(next ? 'Paceline Debug: On' : 'Paceline Debug: Off');
+    if (spriteModeToastTimerRef.current !== null) {
+      window.clearTimeout(spriteModeToastTimerRef.current);
+    }
+    spriteModeToastTimerRef.current = window.setTimeout(() => {
+      setSpriteModeToast(null);
+      spriteModeToastTimerRef.current = null;
+    }, 1800);
+  }, []);
+
   const handleSelectBreakawayCoopChoice = useCallback(
     (choice: BreakawayCoopChoice) => {
       const player = simRef.current.riders.find((r) => r.isPlayer);
@@ -4682,6 +4725,19 @@ export default function App() {
           }
         }
       } else if (
+        (e.code === 'ArrowLeft' || e.code === 'ArrowRight') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        gameState === 'playing' &&
+        !hasSecondaryRaceModalOpen &&
+        !briefingContext
+      ) {
+        e.preventDefault();
+        if (!e.repeat) {
+          handleStepPlayerLaneSide(e.code === 'ArrowLeft' ? 'left' : 'right');
+        }
+      } else if (
         e.code === 'ArrowUp' &&
         gameState === 'playing' &&
         bleStateRef.current.trainerStatus !== 'connected'
@@ -4812,6 +4868,14 @@ export default function App() {
         show3DDraftConeRef.current = next;
         threeRendererRef.current?.setDraftVisualizerEnabled(next);
         showCornerToast(next ? 'Draft Cone: On' : 'Draft Cone: Off', 2200);
+      } else if (
+        e.code === 'KeyD' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        handleTogglePacelineDebug();
       } else if (e.code === 'KeyV' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         setUseCyclistV2((prev) => {
           const next = !prev;
@@ -4941,6 +5005,8 @@ export default function App() {
     handleTriggerManualLap,
     handleYellToPull,
     handleTriggerPlayerRotateOff,
+    handleStepPlayerLaneSide,
+    handleTogglePacelineDebug,
     handleZoomIn,
     handleZoomOut,
     handleResetZoom,
@@ -5052,9 +5118,8 @@ export default function App() {
           }
           const isNeutralizedNow = !isGroupRideNow && simRef.current.paceCar.active;
 
-          const activeCrosswindSkew = use3DRendererRef.current
-            ? (threeRendererRef.current?.getActiveCrosswindSkew() ?? 0)
-            : 0;
+          // Still-air racing: zero crosswind/echelon skew
+          const activeCrosswindSkew = 0;
 
           // 1. Batch-calculate drafting benefits and peloton groups (Virtual Timing Mats + Hysteresis)
           updateAllRidersDraft(
@@ -6034,6 +6099,10 @@ export default function App() {
             const pedalRps = rider.cadence / 60;
             rider.pedalAngle = (rider.pedalAngle + pedalRps * 2 * Math.PI * simDt) % (2 * Math.PI);
 
+            if (rider.isPlayer || rider.playerLaneSide) {
+              stepPlayerLaneSideTimer(rider, simDt);
+            }
+
             // Smooth lateral steering towards lane target (e.g. 0.70 shoulder on drop-back, -0.65 on attack)
             const targetLane = rider.pacelineLaneTarget ?? 0;
             const laneDelta = (targetLane - rider.laneOffset) * Math.min(1.0, 3.5 * simDt);
@@ -6422,6 +6491,7 @@ export default function App() {
           renderer3D.setCourse(liveRoute, liveRoute.theme);
           renderer3D.render({
             riders: simRef.current.riders,
+            groups: simRef.current.groups,
             cameraDistanceMeters: cameraDistance,
             selectedRiderId,
             zoom,
@@ -6487,6 +6557,7 @@ export default function App() {
             renderer3D.setCourse(liveRoute, liveRoute.theme);
             renderer3D.render({
               riders: simRef.current.riders,
+              groups: simRef.current.groups,
               cameraDistanceMeters: cameraDistance,
               selectedRiderId,
               zoom,
@@ -6589,6 +6660,7 @@ export default function App() {
       renderer3D.setCameraMode(camera3DModeRef.current);
       renderer3D.setLookBack(false);
       renderer3D.setDraftVisualizerEnabled(show3DDraftConeRef.current);
+      renderer3D.setPacelineDebugEnabled(pacelineDebugEnabledRef.current);
       renderer3D.setProfilerEnabled(showPerfProfilerRef.current);
       const liveRoute = getActiveRoute();
       renderer3D.setCourse(liveRoute, liveRoute.theme);
@@ -7401,6 +7473,7 @@ export default function App() {
                     onChangeGroupRidePullDuration={handleChangeGroupRidePullDuration}
                     pullMeterState={pullMeterState}
                     onRotateOff={handleTriggerPlayerRotateOff}
+                    onSetPlayerLaneSide={handleSetPlayerLaneSide}
                     onTriggerLap={
                       bleState.trainerStatus === 'connected' ? handleTriggerManualLap : undefined
                     }
@@ -7411,6 +7484,8 @@ export default function App() {
                     onTakeGel={handlePlayerTakeGel}
                     breakawayCoopSession={breakawayCoopSession}
                     onSelectBreakawayCoopChoice={handleSelectBreakawayCoopChoice}
+                    pacelineDebugEnabled={pacelineDebugEnabled}
+                    onTogglePacelineDebug={handleTogglePacelineDebug}
                     bottomOffsetPx={hudBottomOffsetPx}
                   />
                 </>

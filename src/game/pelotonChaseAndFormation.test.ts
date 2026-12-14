@@ -6,7 +6,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CourseRoute, PelotonGroup, RiderState } from './types.ts';
-import { setActiveRoute, CLASSIC_ROUTE } from './track.ts';
+import { setActiveRoute, CLASSIC_ROUTE, buildRouteFromSectors, getGradientAtDistance } from './track.ts';
+import { buildDefaultStageRaceTeamSelection, createCustomTeamPeloton } from './roster.ts';
+import { applyStageJobsToPeloton } from './stageTactics.ts';
 import {
   evaluateBreakawayThreatForGroup,
   evaluatePelotonChaseState,
@@ -974,27 +976,42 @@ test('Full Virtual Timing Mat flat stage simulation: 90s breakaway is steadily r
   }
 });
 
-test('3-tier Chase Urgency & Catch-Rate Trigger respects exact kmRemaining/gapSeconds rules, fixed short-course thresholds, and 15s cadence with immediate upward escalation', () => {
-  // CONTROLLED: kmRemaining > 30 && gapSeconds <= kmRemaining * 5
+test('3-tier Chase Urgency & Catch-Rate Trigger scales with gap, remaining distance to 3-5km catch window, 5s trend, and 15s hysteresis', () => {
+  // Small gap far out (e.g. 10s @ 30 km, or 15s @ 22 km) stays CONTROLLED ("normal")
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 30, gapSeconds: 10, hasActiveBreakaway: true }).state, 'CONTROLLED');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 22, gapSeconds: 20, hasActiveBreakaway: true }).state, 'CONTROLLED');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 15, gapSeconds: 10, hasActiveBreakaway: true }).state, 'CONTROLLED');
   assert.equal(evaluatePelotonChaseState({ kmRemaining: 45, gapSeconds: 180, hasActiveBreakaway: true }).state, 'CONTROLLED');
   assert.equal(evaluatePelotonChaseState({ kmRemaining: 35, gapSeconds: 175, hasActiveBreakaway: true }).state, 'CONTROLLED');
 
-  // URGENT: kmRemaining <= 30 (with active breakaway) OR gapSeconds > kmRemaining * 5
-  assert.equal(evaluatePelotonChaseState({ kmRemaining: 30, gapSeconds: 40, hasActiveBreakaway: true }).state, 'URGENT');
+  // Escalates to URGENT when catch rate to ~4 km target exceeds threshold or opening rapidly
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 30, gapSeconds: 40, hasActiveBreakaway: true, gapDelta5s: 0 }).state, 'CONTROLLED');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 30, gapSeconds: 40, hasActiveBreakaway: true, gapDelta5s: 1.0 }).state, 'URGENT');
   assert.equal(evaluatePelotonChaseState({ kmRemaining: 22, gapSeconds: 60, hasActiveBreakaway: true }).state, 'URGENT');
-  assert.equal(evaluatePelotonChaseState({ kmRemaining: 40, gapSeconds: 205, hasActiveBreakaway: true }).state, 'URGENT'); // > 40 * 5 = 200s
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 15, gapSeconds: 25, hasActiveBreakaway: true }).state, 'URGENT');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 40, gapSeconds: 205, hasActiveBreakaway: true }).state, 'URGENT');
 
-  // FULL_GAS: kmRemaining <= 15 (with active breakaway) OR gapSeconds > kmRemaining * 6.5
-  assert.equal(evaluatePelotonChaseState({ kmRemaining: 15, gapSeconds: 25, hasActiveBreakaway: true }).state, 'FULL_GAS');
+  // Escalates to FULL_GAS when gap demands very hard closing (e.g. 60s @ 15 km left, 45s @ 12 km left)
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 15, gapSeconds: 60, hasActiveBreakaway: true }).state, 'FULL_GAS');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 12, gapSeconds: 45, hasActiveBreakaway: true }).state, 'FULL_GAS');
   assert.equal(evaluatePelotonChaseState({ kmRemaining: 12, gapSeconds: 50, hasActiveBreakaway: true }).state, 'FULL_GAS');
-  assert.equal(evaluatePelotonChaseState({ kmRemaining: 40, gapSeconds: 265, hasActiveBreakaway: true }).state, 'FULL_GAS'); // > 40 * 6.5 = 260s
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 40, gapSeconds: 265, hasActiveBreakaway: true }).state, 'FULL_GAS');
+  assert.equal(evaluatePelotonChaseState({ kmRemaining: 10, gapSeconds: 25, hasActiveBreakaway: true }).state, 'FULL_GAS');
 
   // No active breakaway -> stays CONTROLLED even inside 15 km
   assert.equal(evaluatePelotonChaseState({ kmRemaining: 10, gapSeconds: 0, hasActiveBreakaway: false }).state, 'CONTROLLED');
 
-  // Fixed 30 km / 15 km thresholds on a short 25 km course
-  assert.equal(evaluatePelotonChaseState({ kmRemaining: 22, gapSeconds: 20, hasActiveBreakaway: true }).state, 'URGENT');
-  assert.equal(evaluatePelotonChaseState({ kmRemaining: 14, gapSeconds: 20, hasActiveBreakaway: true }).state, 'FULL_GAS');
+  // Opening 5s trend blocks premature step-down; once closing/neutral & 15s elapsed, steps down cleanly
+  const heldOpening = evaluatePelotonChaseState({
+    kmRemaining: 22,
+    gapSeconds: 20,
+    hasActiveBreakaway: true,
+    gapDelta5s: 0.6,
+    prevState: 'URGENT',
+    elapsedSeconds: 120,
+    lastEvalTimeSec: 100,
+  });
+  assert.equal(heldOpening.state, 'URGENT', 'Actively opening gap (+0.6s/5s) must prevent step-down');
 
   // Periodic 15s evaluation cadence + immediate upward escalation via updatePelotonGroupChaseStates
   const LONG_ROUTE: CourseRoute = {
@@ -1553,5 +1570,732 @@ test('Wind-exposed drafter riding side-by-side with a pulling teammate eases pow
   }
 });
 
+test('No-breakaway peloton elects top 2-3 contender teams rotating 2 non-marker domestiques each, while ignorable early breakaway stays at 1 team', () => {
+  try {
+    const route100 = buildRouteFromSectors(
+      'flat-100-election',
+      'Flat 100k',
+      'Flat stage',
+      [{ id: 'f1', name: 'Flat', startKm: 0, endKm: 100, avgGradient: 0, maxGradient: 0.01 }]
+    );
+    setActiveRoute(route100);
 
+    // 1. Unified no-breakaway peloton (myGroupIdx === 0)
+    const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 5);
+    const peloton = createCustomTeamPeloton(selection);
+    applyStageJobsToPeloton(peloton, {}, route100);
+    peloton.forEach((r, idx) => {
+      r.distance = 12000 - idx * 0.4;
+      r.speed = 12.2;
+      r.wPrimeBal = r.wPrimeMax;
+    });
+
+    const unifiedGroups = partitionPelotonGroups(peloton);
+    assert.equal(unifiedGroups.length, 1);
+
+    const controllingTeams = getControllingTeamsForGroup(unifiedGroups[0], peloton, unifiedGroups);
+    assert.ok(
+      controllingTeams.length >= 2 && controllingTeams.length <= 3,
+      `Expected 2-3 top contender teams, got ${controllingTeams.length}: ${controllingTeams.join(', ')}`
+    );
+
+    const pacers = getDesignatedControllingPacerIdsForGroup(unifiedGroups[0], peloton, unifiedGroups);
+    assert.ok(pacers.size >= 4 && pacers.size <= 6, `Expected 4-6 rotating pacers across top teams, got ${pacers.size}`);
+
+    // Verify per-team cap <= 2, no mark-gc/mark-kom riders, and every team keeps a primary protect-leader if available
+    for (const team of controllingTeams) {
+      const teamPacers = peloton.filter((r) => pacers.has(r.id) && r.team === team);
+      assert.ok(teamPacers.length >= 1 && teamPacers.length <= 2, `Expected 1-2 pacers for ${team}, got ${teamPacers.length}`);
+      assert.ok(
+        teamPacers.every((r) => r.stageJob !== 'mark-gc' && r.stageJob !== 'mark-kom'),
+        `Marker domestiques should never be drafted as peloton pacers (${team})`
+      );
+    }
+
+    // Verify teams with mixed stageJobs prioritize non-breakaway domestiques over breakaway hunters
+    const mixedSquad = peloton.filter((r) => r.team === controllingTeams[0]);
+    const mixedDoms = mixedSquad.filter((r) => r.teamRole === 'domestique');
+    if (mixedDoms.length >= 4) {
+      mixedDoms[0].stageJob = 'protect-leader';
+      mixedDoms[1].stageJob = 'protect-secondary';
+      mixedDoms[2].stageJob = 'go-for-win';
+      mixedDoms[3].stageJob = 'breakaway';
+      const rechecked = getDesignatedControllingPacerIdsForGroup(unifiedGroups[0], peloton, partitionPelotonGroups(peloton));
+      assert.ok(rechecked.has(mixedDoms[2].id), 'Expected go-for-win domestique to rotate before breakaway specialist');
+      assert.ok(rechecked.has(mixedDoms[1].id), 'Expected protect-secondary domestique to rotate');
+      assert.ok(!rechecked.has(mixedDoms[3].id), 'Breakaway specialist should stay free when 2 non-breakaway pacers exist');
+      assert.ok(!rechecked.has(mixedDoms[0].id), 'Primary protect-leader should stay with leader when 2 non-primary pacers exist');
+    }
+
+    // 2. Ignorable early non-threatening breakaway ahead (myGroupIdx === 1, !hasBreakawayAhead): keeps calm 1-team control
+    const earlyBreakRider = peloton.find((r) => !!r.team && !controllingTeams.includes(r.team) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    earlyBreakRider.gcRank = 42;
+    earlyBreakRider.gcTimeGapSeconds = 600;
+    earlyBreakRider.distance = 12090;
+    const splitGroups = partitionPelotonGroups(peloton);
+    assert.equal(splitGroups.length, 2);
+    const earlyBreakTeams = getControllingTeamsForGroup(splitGroups[1], peloton, splitGroups);
+    assert.equal(earlyBreakTeams.length, 1, 'Low-threat early breakaway establishing should stay at 1 controlling team');
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('Progressive no-breakaway peloton paceline scales effort ~93% -> ~95% -> ~97% CP across stage and regulates against train without pack choke', () => {
+  try {
+    const route100 = buildRouteFromSectors(
+      'flat-100-progress',
+      'Flat 100k',
+      'Flat stage',
+      [{ id: 'f1', name: 'Flat', startKm: 0, endKm: 100, avgGradient: 0, maxGradient: 0.01 }]
+    );
+    setActiveRoute(route100);
+
+    const buildUniformPackAtKm = (km: number): { riders: RiderState[]; groups: PelotonGroup[]; frontPacer: RiderState } => {
+      const dist = km * 1000;
+      const leader1 = makeTeamRider({
+        id: 't1-leader',
+        bib: 1,
+        team: 'Team A',
+        teamRole: 'leader',
+        stageJob: 'protect-gc',
+        gcRank: 1,
+        criticalPower: 400,
+        distance: dist - 6.0, // Leader sits mid-pack behind the 2-team train
+        speed: 12.6,
+        targetRole: 'draft',
+      });
+      const frontPacer = makeTeamRider({
+        id: 't1-pacer',
+        bib: 2,
+        team: 'Team A',
+        teamRole: 'domestique',
+        stageJob: 'protect-secondary',
+        criticalPower: 400,
+        distance: dist,
+        speed: 12.65,
+        draftBenefit: 0,
+        targetRole: 'pull',
+        pacelinePhase: 'pulling',
+      });
+      const secondWheelPacer = makeTeamRider({
+        id: 't2-pacer',
+        bib: 12,
+        team: 'Team B',
+        teamRole: 'domestique',
+        stageJob: 'go-for-win',
+        criticalPower: 390,
+        distance: dist - 2.1,
+        speed: 12.65,
+        targetRole: 'pull',
+        pacelinePhase: 'following',
+      });
+      const packFollower = makeTeamRider({
+        id: 'pack-body',
+        bib: 22,
+        team: 'Team C',
+        teamRole: 'domestique',
+        stageJob: 'protect-leader',
+        criticalPower: 375,
+        distance: dist - 4.2,
+        speed: 12.6,
+        targetRole: 'draft',
+      });
+      const extraPackRiders = Array.from({ length: 5 }, (_, idx) =>
+        makeTeamRider({
+          id: `pack-extra-${idx}`,
+          bib: 30 + idx,
+          team: idx < 3 ? 'Team C' : 'Team B',
+          teamRole: idx === 0 ? 'leader' : 'domestique',
+          stageJob: idx === 0 ? 'win-stage' : 'protect-leader',
+          criticalPower: 375,
+          distance: dist - 4.6 - idx * 0.5,
+          speed: 12.6,
+          targetRole: 'draft',
+        })
+      );
+      const riders = [frontPacer, secondWheelPacer, packFollower, leader1, ...extraPackRiders];
+      const groups = partitionPelotonGroups(riders);
+      groups[0].pacelineState = {
+        queue: [frontPacer.id, secondWheelPacer.id],
+        activePullerId: frontPacer.id,
+        phase: 'pulling',
+        phaseTimer: 4,
+        pullDuration: 30,
+        dropDuration: 0,
+      };
+      return { riders, groups, frontPacer };
+    };
+
+    const early = buildUniformPackAtKm(15); // 15%
+    const mid = buildUniformPackAtKm(50);   // 50%
+    const late = buildUniformPackAtKm(80);  // 80%
+
+    const earlyWatts = calculateTacticalWattage(early.frontPacer, 'pull', early.riders, early.groups).calculatedWatts;
+    const midWatts = calculateTacticalWattage(mid.frontPacer, 'pull', mid.riders, mid.groups).calculatedWatts;
+    const lateWatts = calculateTacticalWattage(late.frontPacer, 'pull', late.riders, late.groups).calculatedWatts;
+
+    assert.ok(earlyWatts >= 360 && earlyWatts <= 378, `Expected early peloton tempo ~93% CP (~372W), got ${earlyWatts}W`);
+    assert.ok(midWatts > earlyWatts, `Expected mid peloton tempo (${midWatts}W) > early (${earlyWatts}W)`);
+    assert.ok(lateWatts > midWatts && lateWatts <= 394, `Expected late peloton tempo ~97% CP (${lateWatts}W) > mid (${midWatts}W)`);
+
+    // Train regulation stays strong even when anchor leader sits mid-pack slightly slower (12.2 vs 12.65 train),
+    // provided pack body cohesion gap is tight; yet eases cleanly if pack cohesion gap > 7.5m
+    const leaderMid = mid.riders.find((r) => r.id === 't1-leader')!;
+    leaderMid.speed = 12.2;
+    const midWithMidPackLeader = calculateRegulatedPullWattage({
+      rider: mid.frontPacer,
+      basePullWatts: Math.round(mid.frontPacer.criticalPower * 0.95),
+      myGroup: mid.groups[0],
+      myGroupRiders: mid.riders,
+      allRiders: mid.riders,
+      minPullFloorRatio: 0.91,
+      isPelotonTempoTrain: true,
+    });
+    assert.ok(
+      midWithMidPackLeader.targetWatts >= Math.round(mid.frontPacer.criticalPower * 0.91),
+      `Expected train to ignore mid-pack leader speed wobble when pack is tight, got ${midWithMidPackLeader.targetWatts}W`
+    );
+
+    // Stretch gap between train tail and nearest pack body rider > 7.5m -> eases down to keep peloton intact
+    for (const r of mid.riders) {
+      if (r.id !== mid.frontPacer.id && r.id !== 't2-pacer') {
+        r.distance = mid.frontPacer.distance - 10.5;
+        r.speed = 11.4;
+      }
+    }
+    const stretched = calculateRegulatedPullWattage({
+      rider: mid.frontPacer,
+      basePullWatts: Math.round(mid.frontPacer.criticalPower * 0.95),
+      myGroup: mid.groups[0],
+      myGroupRiders: mid.riders,
+      allRiders: mid.riders,
+      minPullFloorRatio: 0.91,
+      isPelotonTempoTrain: true,
+    });
+    assert.ok(
+      stretched.targetWatts < Math.round(mid.frontPacer.criticalPower * 0.85),
+      `Expected tempo puller to ease smoothly when pack cohesion gap > 7m, got ${stretched.targetWatts}W`
+    );
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('Unified 30-rider peloton 60s soak stays single cohesive group with cross-team paceline drive and healthy W-prime reserves', () => {
+  try {
+    const route100 = buildRouteFromSectors(
+      'flat-100-soak',
+      'Flat 100k',
+      'Flat stage',
+      [{ id: 'f1', name: 'Flat', startKm: 0, endKm: 100, avgGradient: 0, maxGradient: 0.01 }]
+    );
+    setActiveRoute(route100);
+
+    const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens', 5);
+    const peloton = createCustomTeamPeloton(selection);
+    applyStageJobsToPeloton(peloton, {}, route100);
+    peloton.forEach((r, idx) => {
+      r.distance = 50000 - idx * 0.4;
+      r.speed = 12.2;
+      r.power = 280;
+      r.wPrimeBal = r.wPrimeMax;
+      r.attackCooldown = 999; // isolate pure no-breakaway peloton pacing
+    });
+    const player = peloton.find((r) => r.isPlayer)!;
+    player.controlMode = 'tactical';
+    player.targetRole = 'draft';
+
+    let groups = partitionPelotonGroups(peloton, []);
+    const activeTeamsSeen = new Set<string>();
+    let steadyPullPctSum = 0;
+    let steadyPullCount = 0;
+
+    for (let tick = 0; tick < 750; tick++) {
+      const dt = 0.1;
+      updateAllRidersDraft(peloton);
+      for (const r of peloton) {
+        r.attackCooldown = 999;
+        r.currentGradient = getGradientAtDistance(r.distance);
+      }
+      groups = partitionPelotonGroups(peloton, groups);
+      updateGroupPacelines(groups, peloton, dt, 'sit-in');
+      updateTacticalLanes(peloton, groups);
+
+      for (const r of peloton) {
+        if (r.isPlayer) {
+          r.targetPower = calculateTacticalWattage(r, 'draft', peloton, groups).calculatedWatts;
+        } else {
+          const dec = updateAiRiderDecisions(r, peloton, groups, dt, 'sit-in', route100.banners);
+          r.targetRole = dec.role;
+          r.targetPower = dec.targetPower;
+          r.posture = dec.posture;
+          if (dec.role === 'pull' && r.pacelinePhase === 'pulling') {
+            if (r.team) activeTeamsSeen.add(r.team);
+            if (tick >= 200) {
+              steadyPullPctSum += dec.targetPower / r.criticalPower;
+              steadyPullCount++;
+            }
+          }
+        }
+        r.power += (r.targetPower - r.power) * Math.min(1, 3 * dt);
+      }
+      for (const r of peloton) {
+        const phys = stepPhysics({
+          speedMps: r.speed,
+          powerWatts: r.power,
+          totalMassKg: r.weightKg + r.bikeWeightKg,
+          gradient: r.currentGradient,
+          cdaBase: r.cdaBase,
+          draftReduction: r.draftBenefit,
+          posture: r.posture,
+          dtSeconds: dt,
+        });
+        r.speed = phys.nextSpeedMps;
+        r.distance += phys.distanceTraveledMeters;
+        r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 3);
+        const wRes = updateWPrimeBalance({
+          currentWPrime: r.wPrimeBal,
+          wPrimeMax: r.wPrimeMax,
+          criticalPower: r.criticalPower,
+          powerWatts: r.power,
+          dtSeconds: dt,
+          glycogenPercent: r.glycogenPercent,
+        });
+        r.wPrimeBal = wRes.newWPrime;
+        r.isBonked = wRes.isDepleted;
+      }
+      applyPacelineCollisionAutoBrake(peloton, dt);
+    }
+
+    assert.equal(groups.length, 1, `All 30 riders should remain in 1 cohesive group, got ${groups.length}`);
+    assert.ok(activeTeamsSeen.size >= 2, `Expected >= 2 contender teams to share front turns, got ${activeTeamsSeen.size}`);
+    const avgPullRatio = steadyPullCount > 0 ? steadyPullPctSum / steadyPullCount : 0;
+    assert.ok(
+      avgPullRatio >= 0.90 && avgPullRatio <= 1.00,
+      `Expected steady mid-stage peloton pull ratio around 93-97% CP, got ${(avgPullRatio * 100).toFixed(1)}%`
+    );
+    const pelotonKph = groups[0].avgSpeed * 3.6;
+    assert.ok(pelotonKph >= 44.5, `Expected brisk flat peloton speed >= 44.5 km/h, got ${pelotonKph.toFixed(1)} km/h`);
+    const minPacerW = Math.min(
+      ...peloton.filter((r) => !r.isPlayer && r.teamRole === 'domestique').map((r) => r.wPrimeBal / r.wPrimeMax)
+    );
+    assert.ok(minPacerW >= 0.50, `Expected rotating domestiques to keep healthy W' (>= 50%), got ${(minPacerW * 100).toFixed(0)}%`);
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('Peloton chase wattage scales by 10s@30km vs 60s@15km and boosts peloton chase output against solo breakaways without touching solo fatigue', () => {
+  try {
+    setActiveRoute(FLAT_TEST_ROUTE);
+
+    // 1) 10s gap @ 30 km left -> CONTROLLED steady pace (~92-102% CP)
+    const mildRiders = buildScenarioPelotonAndBreak(125, 10000); // 10km elapsed -> 30km remaining
+    const mildGroups = partitionPelotonGroups(mildRiders);
+    const mildBreak = mildGroups[0];
+    const mildPeloton = mildGroups[1];
+    mildPeloton.gapToLeaderSeconds = 10;
+    mildBreak.gapToLeaderSeconds = 0;
+    mildBreak.avgSpeed = 12.4;
+    const mildTractor = mildRiders.find((r) => mildPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    mildTractor.distance = mildPeloton.leadDistance;
+    mildTractor.speed = 12.5;
+    mildTractor.draftBenefit = 0;
+
+    const mildThreat = evaluateBreakawayThreatForGroup(mildBreak, mildPeloton, mildRiders, 40);
+    assert.equal(mildThreat.chaseState, 'CONTROLLED', '10s gap with 30km to go should stay CONTROLLED');
+    const mildPull = calculateClosedLoopChasePullWatts({
+      rider: mildTractor,
+      myGroup: mildPeloton,
+      leadBreakGroup: mildBreak,
+      pullThreat: mildThreat,
+      groupPaceMps: 12.5,
+    });
+    const mildRatio = mildPull.targetWatts / mildTractor.criticalPower;
+    assert.ok(
+      mildRatio >= 0.915 && mildRatio <= 1.03,
+      `10s @ 30km CONTROLLED chase should hold normal ~92-102% CP, got ${(mildRatio * 100).toFixed(1)}%`
+    );
+
+    // 2) 60s gap @ 15 km left -> FULL_GAS really hard push (>= 112% CP)
+    const crisisRiders = buildScenarioPelotonAndBreak(760, 25000); // 25km elapsed -> 15km remaining
+    const crisisGroups = partitionPelotonGroups(crisisRiders);
+    const crisisBreak = crisisGroups[0];
+    const crisisPeloton = crisisGroups[1];
+    crisisPeloton.gapToLeaderSeconds = 60;
+    crisisBreak.gapToLeaderSeconds = 0;
+    crisisBreak.avgSpeed = 12.7;
+    const crisisTractor = crisisRiders.find((r) => crisisPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    crisisTractor.distance = crisisPeloton.leadDistance;
+    crisisTractor.speed = 12.6;
+    crisisTractor.draftBenefit = 0;
+
+    const crisisThreat = evaluateBreakawayThreatForGroup(crisisBreak, crisisPeloton, crisisRiders, 40);
+    assert.equal(crisisThreat.chaseState, 'FULL_GAS', '60s gap with 15km to go should escalate to FULL_GAS');
+    const crisisPull = calculateClosedLoopChasePullWatts({
+      rider: crisisTractor,
+      myGroup: crisisPeloton,
+      leadBreakGroup: crisisBreak,
+      pullThreat: crisisThreat,
+      groupPaceMps: 12.6,
+    });
+    const crisisRatio = crisisPull.targetWatts / crisisTractor.criticalPower;
+    assert.ok(
+      crisisRatio >= 1.12,
+      `60s @ 15km FULL_GAS chase should push really hard (>= 112% CP), got ${(crisisRatio * 100).toFixed(1)}%`
+    );
+
+    // 3) Solo breakaway boosts peloton chase wattage strictly above an identical 4-rider breakaway
+    const soloRiders = buildScenarioPelotonAndBreak(650, 16000).filter(
+      (r) => !r.id.startsWith('brk-') || r.id === 'brk-1'
+    );
+    const soloGroups = partitionPelotonGroups(soloRiders);
+    const soloBreak = soloGroups[0];
+    const soloPeloton = soloGroups[1];
+    soloBreak.avgSpeed = 12.6;
+    soloPeloton.gapToLeaderSeconds = 52;
+    soloPeloton.gapDelta5s = 0.4;
+    const soloTractor = soloRiders.find((r) => soloPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    soloTractor.distance = soloPeloton.leadDistance;
+    soloTractor.speed = 12.6;
+    soloTractor.draftBenefit = 0;
+    const soloThreat = evaluateBreakawayThreatForGroup(soloBreak, soloPeloton, soloRiders, 40);
+    const soloChase = calculateClosedLoopChasePullWatts({
+      rider: soloTractor,
+      myGroup: soloPeloton,
+      leadBreakGroup: soloBreak,
+      pullThreat: soloThreat,
+      groupPaceMps: 12.6,
+    });
+
+    const multiRiders = buildScenarioPelotonAndBreak(650, 16000);
+    const multiGroups = partitionPelotonGroups(multiRiders);
+    const multiBreak = multiGroups[0];
+    const multiPeloton = multiGroups[1];
+    multiBreak.avgSpeed = 12.6;
+    multiPeloton.gapToLeaderSeconds = 52;
+    multiPeloton.gapDelta5s = 0.4;
+    const multiTractor = multiRiders.find((r) => multiPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    multiTractor.distance = multiPeloton.leadDistance;
+    multiTractor.speed = 12.6;
+    multiTractor.draftBenefit = 0;
+    const multiThreat = evaluateBreakawayThreatForGroup(multiBreak, multiPeloton, multiRiders, 40);
+    const multiChase = calculateClosedLoopChasePullWatts({
+      rider: multiTractor,
+      myGroup: multiPeloton,
+      leadBreakGroup: multiBreak,
+      pullThreat: multiThreat,
+      groupPaceMps: 12.6,
+    });
+
+    assert.ok(
+      soloChase.targetWatts > multiChase.targetWatts,
+      `Solo breakaway should draw boosted peloton chase wattage (${soloChase.targetWatts}W > ${multiChase.targetWatts}W)`
+    );
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('Full Virtual Timing Mat solo breakaway soak: strong solo attacker holding 99% CP is caught before the final 3km', () => {
+  try {
+    setActiveRoute(FLAT_TEST_ROUTE);
+    // Single strong solo breakaway rider (CP 400W, holding ~99% CP) 55s (~700m) clear at km 16 of 40km flat stage
+    const riders = buildScenarioPelotonAndBreak(700, 16000).filter(
+      (r) => !r.id.startsWith('brk-') || r.id === 'brk-1'
+    );
+    const soloAttacker = riders.find((r) => r.id === 'brk-1')!;
+    soloAttacker.criticalPower = 400;
+    soloAttacker.wPrimeMax = 24000;
+    soloAttacker.wPrimeBal = 24000;
+    soloAttacker.rating = 88;
+    soloAttacker.speed = 12.65;
+
+    const timing = createRaceTimingState(10);
+    let raceTimeSec = 16700 / 12.65;
+    seedRaceTimingFromRiders(timing, riders, raceTimeSec);
+
+    const dt = 0.25;
+    let groups: PelotonGroup[] = [];
+    let minGapSec = Infinity;
+    let catchDistToGoMeters: number | null = null;
+
+    const maxSteps = Math.round((25 * 60) / dt);
+    for (let step = 0; step <= maxSteps; step++) {
+      const prevLeadDist = riders.reduce((m, r) => Math.max(m, r.distance), 0);
+      if (step > 0) {
+        for (const r of riders) {
+          const targetLane = r.pacelineLaneTarget ?? 0;
+          r.laneOffset += (targetLane - r.laneOffset) * Math.min(1, 3.5 * dt);
+          r.power += (r.targetPower - r.power) * Math.min(1, dt * 4.0);
+          const stepRes = stepPhysics({
+            speedMps: r.speed,
+            powerWatts: r.power,
+            totalMassKg: r.weightKg + r.bikeWeightKg,
+            gradient: 0,
+            cdaBase: r.cdaBase,
+            draftReduction: r.draftBenefit,
+            posture: r.posture,
+            dtSeconds: dt,
+          });
+          r.speed = stepRes.nextSpeedMps;
+          r.distance += stepRes.distanceTraveledMeters;
+          const phys = updateWPrimeBalance({
+            currentWPrime: r.wPrimeBal,
+            wPrimeMax: r.wPrimeMax,
+            criticalPower: r.criticalPower,
+            powerWatts: r.power,
+            dtSeconds: dt,
+            glycogenPercent: r.glycogenPercent,
+          });
+          r.wPrimeBal = phys.newWPrime;
+          r.isBonked = phys.isDepleted;
+        }
+        applyPacelineCollisionAutoBrake(riders, dt);
+        raceTimeSec += dt;
+        const currLeadDist = riders.reduce((m, r) => Math.max(m, r.distance), 0);
+        recordLeaderTimingMats(timing, prevLeadDist, currLeadDist, raceTimeSec - dt, raceTimeSec);
+      }
+
+      groups = clusterGroupsWithHysteresis(timing, riders, groups, dt);
+      updatePelotonGroupChaseStates(groups, riders, raceTimeSec, FLAT_TEST_ROUTE.totalDistanceKm);
+      updateAllRidersDraft(riders);
+      updateGroupPacelines(groups, riders, dt, 'sit-in');
+      updateTacticalLanes(riders, groups);
+
+      const pelotonGroup = groups.find((g) => g.riderIds.length >= 10);
+      const breakGroup = groups[0];
+      const pelLeadDist = pelotonGroup ? pelotonGroup.leadDistance : breakGroup.leadDistance;
+      const distToGo = Math.max(0, FLAT_TEST_ROUTE.totalDistanceKm * 1000 - pelLeadDist);
+
+      const isSeparated = Boolean(breakGroup && pelotonGroup && breakGroup.id !== pelotonGroup.id);
+      const gapSec = isSeparated ? Math.max(0, pelotonGroup!.gapToLeaderSeconds ?? 0) : 0;
+      if (step > 4 && gapSec < minGapSec) minGapSec = gapSec;
+      if (catchDistToGoMeters === null && step > 4 && gapSec <= 1.5) {
+        catchDistToGoMeters = distToGo;
+      }
+
+      for (const r of riders) {
+        if (r.id === soloAttacker.id) {
+          // Strong solo rider holds steady 99% CP breakaway effort (zero extra solo fatigue penalty)
+          r.targetRole = 'pull';
+          r.targetPower = Math.round(r.criticalPower * 0.99);
+          r.posture = 'drops';
+        } else if (r.isPlayer) {
+          r.targetRole = 'draft';
+          r.targetPower = calculateTacticalWattage(r, 'draft', riders, groups).calculatedWatts;
+          r.posture = 'hoods';
+        } else {
+          const dec = updateAiRiderDecisions(r, riders, groups, dt, 'sit-in');
+          r.targetRole = dec.role;
+          r.targetPower = dec.targetPower;
+          r.posture = dec.posture;
+        }
+      }
+
+      if (distToGo <= 2500) {
+        break;
+      }
+    }
+
+    assert.ok(
+      minGapSec <= 5,
+      `Organized peloton chase should reel in strong solo attacker holding 99% CP inside catch window (minGap=${minGapSec.toFixed(1)}s, catchDistToGo=${catchDistToGoMeters?.toFixed(0) ?? 'not caught'}m)`
+    );
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('Flat terrain escalates early solo jumps faster and holds stronger early control than climb stages while preserving mountain balance', () => {
+  try {
+    // 1) Long-distance solo gap: 36s gap with 38km remaining escalates to URGENT on flat, stays CONTROLLED on mountain
+    const flatLong = evaluatePelotonChaseState({
+      gapSeconds: 36,
+      kmRemaining: 38,
+      gapDelta5s: 0.35,
+      hasActiveBreakaway: true,
+      elapsedSeconds: 300,
+      breakawaySize: 1,
+      terrainKind: 'flat',
+    });
+    const mtnLong = evaluatePelotonChaseState({
+      gapSeconds: 36,
+      kmRemaining: 38,
+      gapDelta5s: 0.35,
+      hasActiveBreakaway: true,
+      elapsedSeconds: 300,
+      breakawaySize: 1,
+      terrainKind: 'mountain',
+    });
+    assert.equal(flatLong.state, 'URGENT', 'Flat early solo jump (36s @ 38km) should escalate to URGENT');
+    assert.equal(mtnLong.state, 'CONTROLLED', 'Mountain stage should keep current climb balance (CONTROLLED at 36s @ 38km)');
+
+    // 2) Early-breakaway exemption & flat vs mountain early-control pull pace + user-team flat solo auto-coalition
+    const flatSoloRiders = buildScenarioPelotonAndBreak(280, 9500).filter(
+      (r) => !r.id.startsWith('brk-') || r.id === 'brk-1'
+    ); // ~22s gap at 23.75% of 40km stage
+    const soloGroups = partitionPelotonGroups(flatSoloRiders);
+    const soloPeloton = soloGroups[1];
+    soloPeloton.gapToLeaderSeconds = 22;
+
+    setActiveRoute(FLAT_TEST_ROUTE);
+    const flatPacerIds = getDesignatedControllingPacerIdsForGroup(soloPeloton, flatSoloRiders, soloGroups, {
+      allowUserTeamAutoCoalition: true,
+    });
+    const userDomJoinedFlatSolo = flatSoloRiders.some(
+      (r) => r.isUserTeam && !r.isPlayer && r.teamRole === 'domestique' && flatPacerIds.has(r.id)
+    );
+    assert.ok(userDomJoinedFlatSolo, 'User-team domestiques should auto-join flat solo chase coalitions');
+
+    // Early micro break (~120m = ~10s at km 4 of 40km): ignorable on both, but flat early control keeps steady >=90% CP vs 84% climb control
+    const tinyEarlyRiders = buildScenarioPelotonAndBreak(120, 4000).filter(
+      (r) => !r.id.startsWith('brk-') || r.id === 'brk-1'
+    );
+    const tinyTractor = tinyEarlyRiders.find(
+      (r) => !r.id.startsWith('brk-') && r.teamRole === 'domestique' && !r.isUserTeam
+    )!;
+    tinyTractor.distance = 4000.5;
+    tinyTractor.draftBenefit = 0;
+    tinyTractor.pacelinePhase = 'pulling';
+    const tinyGroups = partitionPelotonGroups(tinyEarlyRiders);
+
+    setActiveRoute(FLAT_TEST_ROUTE);
+    const flatEarlyControlWatts = calculateTacticalWattage(tinyTractor, 'pull', tinyEarlyRiders, tinyGroups).calculatedWatts;
+
+    setActiveRoute(MOUNTAIN_TEST_ROUTE);
+    const mtnEarlyControlWatts = calculateTacticalWattage(tinyTractor, 'pull', tinyEarlyRiders, tinyGroups).calculatedWatts;
+
+    assert.ok(
+      flatEarlyControlWatts / tinyTractor.criticalPower >= 0.90,
+      `Flat early control should stay firm (>=90% CP), got ${((flatEarlyControlWatts / tinyTractor.criticalPower) * 100).toFixed(1)}%`
+    );
+    assert.ok(
+      flatEarlyControlWatts > mtnEarlyControlWatts + 15,
+      `Flat early control (${flatEarlyControlWatts}W) should exceed mountain climb early control (${mtnEarlyControlWatts}W)`
+    );
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
+
+test('Full-roster km-0 flat stage simulation: strong solo breakaway jumping early is caught well before the finish', () => {
+  try {
+    setActiveRoute(FLAT_TEST_ROUTE);
+    const selection = buildDefaultStageRaceTeamSelection();
+    const riders = createCustomTeamPeloton(selection);
+    riders.forEach((r, idx) => {
+      r.distance = 2500 - idx * 0.4;
+      r.speed = 11.8;
+      r.power = 310;
+    });
+    applyStageJobsToPeloton(riders, {}, FLAT_TEST_ROUTE);
+
+    const soloAttacker =
+      riders.find((r) => !r.isPlayer && !r.isUserTeam && r.stageJob === 'breakaway') ??
+      riders.find((r) => !r.isPlayer && !r.isUserTeam && r.teamRole === 'domestique' && (r.gcRank ?? 99) > 20)!;
+    soloAttacker.stageJob = 'breakaway';
+    soloAttacker.criticalPower = 415;
+    soloAttacker.wPrimeMax = 24000;
+    soloAttacker.wPrimeBal = 24000;
+    soloAttacker.rating = 84;
+    // Give the solo jumper an established ~32s early gap right after rollout
+    soloAttacker.distance += 400;
+    for (const r of riders) {
+      if (r.id !== soloAttacker.id && r.stageJob === 'breakaway') {
+        r.stageJob = 'go-for-win';
+      }
+    }
+
+    const timing = createRaceTimingState(10);
+    let raceTimeSec = 2500 / 11.8;
+    seedRaceTimingFromRiders(timing, riders, raceTimeSec);
+
+    const dt = 0.25;
+    let groups: PelotonGroup[] = [];
+    let maxGapSec = 0;
+    let catchKm: number | null = null;
+    const maxSteps = Math.round((50 * 60) / dt);
+
+    for (let step = 0; step <= maxSteps; step++) {
+      const prevLead = riders.reduce((m, r) => Math.max(m, r.distance), 0);
+      if (step > 0) {
+        for (const r of riders) {
+          const tl = r.pacelineLaneTarget ?? 0;
+          r.laneOffset += (tl - r.laneOffset) * Math.min(1, 3.5 * dt);
+          r.power += (r.targetPower - r.power) * Math.min(1, 4.0 * dt);
+          r.currentGradient = getGradientAtDistance(r.distance);
+          const sr = stepPhysics({
+            speedMps: r.speed,
+            powerWatts: r.power,
+            totalMassKg: r.weightKg + r.bikeWeightKg,
+            gradient: r.currentGradient,
+            cdaBase: r.cdaBase,
+            draftReduction: r.draftBenefit,
+            posture: r.posture,
+            dtSeconds: dt,
+          });
+          r.speed = sr.nextSpeedMps;
+          r.distance += sr.distanceTraveledMeters;
+          const phys = updateWPrimeBalance({
+            currentWPrime: r.wPrimeBal,
+            wPrimeMax: r.wPrimeMax,
+            criticalPower: r.criticalPower,
+            powerWatts: r.power,
+            dtSeconds: dt,
+            glycogenPercent: r.glycogenPercent,
+          });
+          r.wPrimeBal = phys.newWPrime;
+          r.isBonked = phys.isDepleted;
+        }
+        applyPacelineCollisionAutoBrake(riders, dt);
+        raceTimeSec += dt;
+        const currLead = riders.reduce((m, r) => Math.max(m, r.distance), 0);
+        recordLeaderTimingMats(timing, prevLead, currLead, raceTimeSec - dt, raceTimeSec);
+      }
+
+      groups = clusterGroupsWithHysteresis(timing, riders, groups, dt);
+      updatePelotonGroupChaseStates(groups, riders, raceTimeSec, FLAT_TEST_ROUTE.totalDistanceKm);
+      updateAllRidersDraft(riders);
+      updateGroupPacelines(groups, riders, dt, undefined);
+      updateTacticalLanes(riders, groups);
+
+      const pelGrp = groups.find((g) => g.riderIds.length >= 10);
+      const brkGrp = groups[0];
+      const isSep = Boolean(brkGrp && pelGrp && brkGrp.id !== pelGrp.id);
+      const gapSec = isSep ? Math.max(0, pelGrp!.gapToLeaderSeconds ?? 0) : 0;
+      const pelKm = (pelGrp ? pelGrp.leadDistance : brkGrp.leadDistance) / 1000;
+
+      if (gapSec > maxGapSec) maxGapSec = gapSec;
+      if (maxGapSec > 10 && catchKm === null && (!isSep || gapSec <= 1.5)) {
+        catchKm = pelKm;
+        break;
+      }
+
+      for (const r of riders) {
+        if (r.isPlayer) {
+          r.targetRole = 'draft';
+          r.targetPower = calculateTacticalWattage(r, 'draft', riders, groups).calculatedWatts;
+          r.posture = 'hoods';
+        } else {
+          const dec = updateAiRiderDecisions(r, riders, groups, dt, undefined);
+          r.targetRole = dec.role;
+          r.targetPower = dec.targetPower;
+          r.posture = dec.posture;
+        }
+      }
+
+      if (pelKm >= FLAT_TEST_ROUTE.totalDistanceKm - 2.0) break;
+    }
+
+    assert.ok(maxGapSec >= 20, `Solo breakaway should establish a real gap (>=20s), got ${maxGapSec.toFixed(1)}s`);
+    assert.ok(
+      catchKm !== null && catchKm <= FLAT_TEST_ROUTE.totalDistanceKm - 3.0,
+      `Full-roster peloton should catch early solo jumper before 3 km to go (caught at km ${catchKm?.toFixed(1) ?? 'never'})`
+    );
+  } finally {
+    setActiveRoute(CLASSIC_ROUTE);
+  }
+});
 

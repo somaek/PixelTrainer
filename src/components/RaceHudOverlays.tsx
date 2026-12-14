@@ -9,11 +9,13 @@ import {
   BreakawayCoopChoice,
   CourseRoute,
   PelotonGroup,
+  PlayerLaneSide,
   RaceCommentary,
   RiderState,
   TeamOrder,
   UserPowerProfile,
 } from '../game/types.ts';
+import { getEffectivePlayerLaneSide } from '../game/playerLaneSide.ts';
 import { BreakawayCoopSessionState } from '../game/breakawayCoop.ts';
 import { buildGroupGapLadder, formatRaceElapsedTime } from '../game/hudGaps.ts';
 import {
@@ -75,6 +77,9 @@ interface RaceHudOverlaysProps {
   onTakeGel?: () => void;
   breakawayCoopSession?: BreakawayCoopSessionState | null;
   onSelectBreakawayCoopChoice?: (choice: BreakawayCoopChoice) => void;
+  pacelineDebugEnabled?: boolean;
+  onTogglePacelineDebug?: () => void;
+  onSetPlayerLaneSide?: (side: PlayerLaneSide | null) => void;
   bottomOffsetPx?: number;
 }
 
@@ -141,6 +146,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onTakeGel,
   breakawayCoopSession = null,
   onSelectBreakawayCoopChoice,
+  pacelineDebugEnabled = false,
+  onTogglePacelineDebug,
+  onSetPlayerLaneSide,
   bottomOffsetPx = 142,
 }) => {
   const ladder = React.useMemo(
@@ -231,13 +239,23 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   const showLapButton = Boolean(isBleTrainerConnected && onTriggerLap);
   const showYellButton = !isGroupRide;
   const showFocusButton = focusedRiderId !== player.id;
+  const showPacelineDebugButton = Boolean(onTogglePacelineDebug);
+  const showRoadSideControl = Boolean(onSetPlayerLaneSide && !player.hasFinished);
+  const rawRoadSide: PlayerLaneSide | null = player.playerLaneSide ?? null;
+  const effectiveRoadSide = getEffectivePlayerLaneSide(player);
+  const roadSideSecsLeft =
+    rawRoadSide !== null
+      ? Math.max(1, Math.ceil(player.playerLaneSideTimer ?? 45))
+      : 0;
+  const isRoadSideYielding = Boolean(rawRoadSide !== null && effectiveRoadSide === null);
 
   const hasUtilityButtons =
     showBreakawayStanceButton ||
     showRotateOffButton ||
     showLapButton ||
     showYellButton ||
-    showFocusButton;
+    showFocusButton ||
+    showPacelineDebugButton;
 
   // Compact edge-pinned right dock (~264px wide, leaving center viewport open)
   const dockWidthClass = isGroupRide
@@ -368,8 +386,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT EDGE-PINNED COMPACT DOCK: 2x2 ORDERS + ACTIONS + STREAMLINED SIM/FUELING */}
-      {(showTeamOrders || hasUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
+      {/* BOTTOM-RIGHT EDGE-PINNED COMPACT DOCK: 2x2 ORDERS + ROAD SIDE + ACTIONS + STREAMLINED SIM/FUELING */}
+      {(showTeamOrders || showRoadSideControl || hasUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
         <div
           data-testid="hud-trainer-commands"
           className={`pointer-events-auto absolute right-2.5 z-20 ${dockWidthClass} bg-slate-950/75 backdrop-blur-sm border border-white/15 rounded-lg p-2 font-mono shadow-lg select-none flex flex-col gap-1.5`}
@@ -506,6 +524,95 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             </div>
           )}
 
+          {/* Section 1B: Tactical Road Side Selector (Left / Center / Right + 45s countdown) */}
+          {showRoadSideControl && onSetPlayerLaneSide && (
+            <div
+              data-testid="hud-road-side-control"
+              className={`flex flex-col gap-1 ${
+                showTeamOrders ? 'border-t border-white/10 pt-1.5' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 leading-none text-[10.5px]">
+                <span className="font-bold uppercase tracking-wider text-slate-300">
+                  Road Side
+                </span>
+                <span
+                  data-testid="hud-road-side-timer"
+                  className={`tabular-nums font-bold ${
+                    isRoadSideYielding
+                      ? 'text-amber-300'
+                      : rawRoadSide !== null
+                      ? 'text-[#00E5FF]'
+                      : 'text-slate-400'
+                  }`}
+                  title={
+                    isRoadSideYielding
+                      ? `Temporarily yielding to rotate-off, attack, or sprint (${roadSideSecsLeft}s left)`
+                      : rawRoadSide !== null
+                      ? `Returns to Center Line automatically in ${roadSideSecsLeft}s (tap opposite arrow key to cancel)`
+                      : 'AI automatic road positioning (use ← / → keys to favor a side)'
+                  }
+                >
+                  {rawRoadSide !== null
+                    ? isRoadSideYielding
+                      ? `Yield · ${roadSideSecsLeft}s`
+                      : `${roadSideSecsLeft}s`
+                    : 'Auto'}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Tactical road side positioning"
+                className="grid grid-cols-3 gap-1"
+              >
+                <button
+                  type="button"
+                  data-testid="hud-road-side-left"
+                  aria-pressed={rawRoadSide === 'left'}
+                  onClick={() => onSetPlayerLaneSide('left')}
+                  title="Shortcut [←]: Move to left side of road (45s timer; tap → to return to center)"
+                  className={`px-1.5 py-1 text-[10.5px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
+                    rawRoadSide === 'left'
+                      ? 'bg-[#00E5FF] border-white text-[#121824]'
+                      : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                  }`}
+                >
+                  <span aria-hidden="true">←</span>
+                  <span>Left</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="hud-road-side-center"
+                  aria-pressed={rawRoadSide === null}
+                  onClick={() => onSetPlayerLaneSide(null)}
+                  title="Return to normal AI center-line steering (or tap opposite arrow key)"
+                  className={`px-1.5 py-1 text-[10.5px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
+                    rawRoadSide === null
+                      ? 'bg-slate-200 border-white text-[#121824]'
+                      : 'bg-slate-900/75 border-white/12 text-slate-300 hover:border-white/40 hover:text-white'
+                  }`}
+                >
+                  <span>Center</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="hud-road-side-right"
+                  aria-pressed={rawRoadSide === 'right'}
+                  onClick={() => onSetPlayerLaneSide('right')}
+                  title="Shortcut [→]: Move to right side of road (45s timer; tap ← to return to center)"
+                  className={`px-1.5 py-1 text-[10.5px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
+                    rawRoadSide === 'right'
+                      ? 'bg-[#00E5FF] border-white text-[#121824]'
+                      : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                  }`}
+                >
+                  <span>Right</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Section 2: Utility Action Strip directly below Orders */}
           {hasUtilityButtons && (
             <div className="flex flex-wrap items-center gap-1">
@@ -602,6 +709,23 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   🎯 Me
                 </button>
               )}
+              {showPacelineDebugButton && onTogglePacelineDebug && (
+                <button
+                  type="button"
+                  data-testid="hud-paceline-debug-toggle"
+                  onClick={onTogglePacelineDebug}
+                  aria-pressed={pacelineDebugEnabled}
+                  title="Shortcut [D]: Toggle Paceline Debug overlay (lanes, rotation mode, rider states)"
+                  className={`px-1.5 py-1 text-[10.5px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
+                    pacelineDebugEnabled
+                      ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
+                      : 'bg-slate-900/75 hover:bg-slate-800/80 border-white/15 hover:border-emerald-400/60 text-slate-300'
+                  }`}
+                >
+                  <span>PL</span>
+                  <span className="text-[9.5px] opacity-75">D</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -610,7 +734,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             <div
               data-testid="sim-power-cockpit"
               className={`flex flex-col gap-1.5 ${
-                showTeamOrders || hasUtilityButtons ? 'border-t border-white/10 pt-1.5' : ''
+                showTeamOrders || showRoadSideControl || hasUtilityButtons ? 'border-t border-white/10 pt-1.5' : ''
               }`}
             >
               {showAiSimCockpit && (
