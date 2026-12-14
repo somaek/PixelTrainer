@@ -6,6 +6,10 @@
 import type { RiderState } from './types.ts';
 import { BIKE_LENGTH } from './physics.ts';
 import {
+  getPacelineRotationState,
+  ROTATE_OFF_ADJACENT_IGNORE_DX_M,
+} from './drafting.ts';
+import {
   CourseSpline3D,
   createRacingLineSample3D,
   type RacingLineSample3D,
@@ -382,6 +386,7 @@ export class CorneringPhysicsSolver {
       const dist = this.riderDist[idx];
       const lane = this.riderLane[idx];
       const speed = this.riderSpeed[idx];
+      const selfInWorkingLine = getPacelineRotationState(rider) === 'WORKING_LINE';
 
       // 2A. Local traffic scan: lateral blocking left/right, pack traffic density, & ahead corridor speed
       let blockedLeft = 0;
@@ -395,9 +400,20 @@ export class CorneringPhysicsSolver {
         const oIdx = this.sortedIdx[pr];
         const ds = this.riderDist[oIdx] - dist; // <= 0
         if (ds < -4.5) break;
-        if (riders[oIdx].hasFinished) continue;
+        const behindRider = riders[oIdx];
+        if (behindRider.hasFinished) continue;
         const dx = this.riderLane[oIdx] - lane;
         const absDx = dx < 0 ? -dx : dx;
+        if (selfInWorkingLine) {
+          const behindRot = getPacelineRotationState(behindRider);
+          if (
+            behindRot === 'DROPPING_BACK' ||
+            ((behindRot === 'SWINGING_OFF' || behindRot === 'REJOINING') &&
+              absDx >= ROTATE_OFF_ADJACENT_IGNORE_DX_M)
+          ) {
+            continue;
+          }
+        }
         if (absDx < 2.2) {
           nearbyTrafficCount++;
           if (ds > -2.25 && absDx >= 0.30 && absDx <= 1.40) {
@@ -421,6 +437,20 @@ export class CorneringPhysicsSolver {
 
         const dx = this.riderLane[oIdx] - lane;
         const absDx = dx < 0 ? -dx : dx;
+
+        if (selfInWorkingLine) {
+          const aheadRot = getPacelineRotationState(aheadRider);
+          if (aheadRot === 'DROPPING_BACK') continue;
+          if (
+            aheadRot === 'SWINGING_OFF' &&
+            (absDx >= ROTATE_OFF_ADJACENT_IGNORE_DX_M || (aheadRider.brakeIntensity ?? 0) <= 0.05)
+          ) {
+            continue;
+          }
+          if (aheadRot === 'REJOINING' && absDx >= ROTATE_OFF_ADJACENT_IGNORE_DX_M) {
+            continue;
+          }
+        }
 
         if (ds <= 4.5 && absDx < 2.2) {
           nearbyTrafficCount++;

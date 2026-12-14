@@ -3,15 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { RiderState } from '../types.ts';
+import type { PacelineRotationState, RiderState } from '../types.ts';
 import { BIKE_LENGTH } from '../physics.ts';
 import {
   CROSSWIND_ECHELON_MIN_SKEW,
   evalSingleRiderWake3D,
+  getPacelineRotationState,
   REALISTIC_3D_MAX_GAP_M,
   REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
   REALISTIC_3D_WAKE_SPREAD_PER_M,
   resolveRotateOffSide,
+  ROTATE_OFF_TAIL_CLEAR_BUFFER_M,
   WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2,
   WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS,
   WHEEL_LOCK_3D_GAP_STEAL_M,
@@ -128,6 +130,8 @@ export interface PackRiderSpatialState {
   dropBackSide: -1 | 0 | 1;
   preferredRotateOffSide: -1 | 0 | 1;
   rotateOffTargetRiderId: string | null;
+  rotState: PacelineRotationState;
+  hasExplicitRotState: boolean;
   pacelineCol: 0 | 1;
 
   archetype: PackFormationArchetype3D;
@@ -436,12 +440,17 @@ export class PackPositioning3D {
           (rider.attackCommitTimer ?? 0) > 0 ||
           (rider.chaseCommitTimer ?? 0) > 0);
 
+      const explicitRot = rider.pacelineRotationState;
+      st.hasExplicitRotState =
+        explicitRot === 'WORKING_LINE' ||
+        explicitRot === 'SWINGING_OFF' ||
+        explicitRot === 'DROPPING_BACK' ||
+        explicitRot === 'REJOINING';
+      st.rotState = getPacelineRotationState(rider);
       st.isRotatingOff =
         !st.isSprinting &&
         !st.isAttacking &&
-        (rider.pacelinePhase === 'rotating-off' ||
-          (rider.playerRotateOffTimer ?? 0) > 0 ||
-          (rider.rotatingTimer ?? 0) > 0);
+        st.rotState !== 'WORKING_LINE';
       st.rotateOffTargetRiderId = rider.rotateOffTargetRiderId ?? null;
       st.preferredRotateOffSide = rider.rotateOffSide ?? 0;
 
@@ -617,8 +626,10 @@ export class PackPositioning3D {
         sumGrade += st.grade;
         if (st.isGroupRide) anyGroupRide = true;
         if (st.isNeutralized) neutralizedCount++;
-        if (frontNonRotIdx === -1 && !st.isRotatingOff) {
-          frontNonRotIdx = idx;
+        if (!st.isRotatingOff && st.rotState === 'WORKING_LINE') {
+          if (frontNonRotIdx === -1 || st.isPulling) {
+            frontNonRotIdx = idx;
+          }
         }
       }
       if (frontNonRotIdx === -1) {
@@ -717,6 +728,7 @@ export class PackPositioning3D {
         st.envelopeHalfWidthM = envW;
 
         const implicitRotateOff =
+          !st.hasExplicitRotState &&
           archCode === ARCHETYPE_CODE_PACELINE &&
           size >= 3 &&
           !st.isPulling &&
@@ -1032,7 +1044,7 @@ export class PackPositioning3D {
 
       if (st.effectiveRotatingOff) {
         // Wide decisive peel-off channel away from wind / opposite working line,
-        // tucking smoothly directly behind the target working rider once their rear wheel is cleared.
+        // tucking smoothly onto workingLaneX behind the target working rider once cleared.
         st.draftLeaderId = null;
         st.draftStickTimerSec = 0;
         const dropSide = st.dropBackSide !== 0 ? st.dropBackSide : this.groupDropSide[g];
@@ -1045,17 +1057,19 @@ export class PackPositioning3D {
           targetSt.lastSeenFrame === this.frameCounter &&
           !targetSt.effectiveRotatingOff;
         const clearDistM = hasValidTarget
-          ? targetSt!.visualDistM - BIKE_LENGTH + 0.15
+          ? targetSt!.visualDistM -
+            (st.hasExplicitRotState ? ROTATE_OFF_TAIL_CLEAR_BUFFER_M : BIKE_LENGTH - 0.15)
           : this.groupBackWorkingDist[g] - 1.5;
         const clearLaneM = hasValidTarget
           ? targetSt!.laneM +
             (echelonActive ? clamp(0.45 * safeCrosswindSkew, -0.35, 0.35) : 0)
-          : this.groupBackWorkingLane[g];
-        const hasClearedWorkingTail =
-          (hasValidTarget || this.groupWorkingCount[g] >= 2) &&
-          st.visualDistM <= clearDistM;
+          : colLane;
+        const shouldRejoin = st.hasExplicitRotState
+          ? st.rotState === 'REJOINING'
+          : (hasValidTarget || this.groupWorkingCount[g] >= 2) &&
+            st.visualDistM <= clearDistM;
 
-        if (hasClearedWorkingTail) {
+        if (shouldRejoin) {
           desiredLane = clamp(clearLaneM, minLane, maxLane);
         } else {
           // On climbs, step one clean lane aside (~1.25m) to let the next rider glide past without big lateral swings;
@@ -1083,14 +1097,17 @@ export class PackPositioning3D {
           !st.isSprinting &&
           !st.isNeutralized)
       ) {
-        // Front puller holds clean racing apex line
+        // Front puller holds clean racing apex / locked workingLaneX
         st.draftLeaderId = null;
         st.draftStickTimerSec = 0;
-        desiredLane = clamp(
-          st.apexLineM + st.personalBiasM * 0.25 + weave * 0.35,
-          minLane,
-          maxLane
-        );
+        desiredLane =
+          archCode === ARCHETYPE_CODE_PACELINE
+            ? clamp(colLane, minLane, maxLane)
+            : clamp(
+                st.apexLineM + st.personalBiasM * 0.25 + weave * 0.35,
+                minLane,
+                maxLane
+              );
       } else if (st.isAttacking || st.isSprinting) {
         // Attackers & sprinters hold clean wind-facing apex line and step out cleanly via Force C
         st.draftLeaderId = null;
@@ -1117,6 +1134,39 @@ export class PackPositioning3D {
             st.draftLeaderId = other.riderKey;
             break;
           }
+        }
+      } else if (
+        archCode === ARCHETYPE_CODE_PACELINE &&
+        st.pacelineCol === 0 &&
+        st.rotState === 'WORKING_LINE'
+      ) {
+        // Hard Rule for WORKING_LINE paceline followers:
+        // Lock strictly onto workingLaneX (or directly behind the WORKING_LINE rider ahead),
+        // never tracking SWINGING_OFF / DROPPING_BACK / REJOINING riders or group centroids.
+        st.laneTargetCooldownSec = 0;
+        const aheadSt =
+          st.workingAheadIdx >= 0 ? this.activeStates[st.workingAheadIdx] ?? null : null;
+        if (
+          aheadSt &&
+          aheadSt.lastSeenFrame === this.frameCounter &&
+          aheadSt.rotState === 'WORKING_LINE' &&
+          !aheadSt.effectiveRotatingOff
+        ) {
+          st.draftLeaderId = aheadSt.riderKey;
+          st.draftLeaderIdx = st.workingAheadIdx;
+          if (echelonActive) {
+            const upGap = Math.max(0.35, aheadSt.visualDistM - st.visualDistM - BIKE_LENGTH);
+            const echelonShift = clamp(upGap * safeCrosswindSkew, -0.55, 0.55);
+            desiredLane = clamp(aheadSt.laneM + echelonShift, minLane, maxLane);
+          } else if (aheadSt.passTargetId !== null) {
+            desiredLane = clamp(aheadSt.laneM, minLane, maxLane);
+          } else {
+            desiredLane = clamp(colLane, minLane, maxLane);
+          }
+        } else {
+          st.draftLeaderId = null;
+          st.draftLeaderIdx = -1;
+          desiredLane = clamp(colLane, minLane, maxLane);
         }
       } else {
         // Direct Aero-Gradient 9-Candidate Draft-Seeking Solver (paceline & peloton)
@@ -1794,6 +1844,7 @@ export class PackPositioning3D {
           const dLong = other.visualDistM - st.visualDistM;
           if (dLong > scanMaxDist) break;
           if (dLong < 0.4) continue;
+          if (other.effectiveRotatingOff && !st.isAttacking && !st.isSprinting) continue;
 
           const lockedBehindOther =
             !other.effectiveRotatingOff &&
@@ -1809,8 +1860,7 @@ export class PackPositioning3D {
             isSteppingIntoWind ||
             st.hasBrokenOut ||
             accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2 ||
-            speedDelta >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS ||
-            (other.effectiveRotatingOff && speedDelta > -0.15);
+            speedDelta >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS;
 
           if (hasBreakoutSurge && Math.abs(other.laneM - st.laneM) < triggerLat) {
             passTarget = other;
@@ -2013,7 +2063,13 @@ export class PackPositioning3D {
               aHoldingWheel && dDist > 0.08 && aOpenGap >= WHEEL_LOCK_3D_GAP_STEAL_M;
 
             let dir: 1 | -1;
-            if (absLat > 0.02) {
+            if (a.effectiveRotatingOff && !b.effectiveRotatingOff && absLat < 0.45) {
+              const ds = a.dropBackSide !== 0 ? a.dropBackSide : this.groupDropSide[a.groupIndex] || 1;
+              dir = ds >= 0 ? -1 : 1;
+            } else if (b.effectiveRotatingOff && !a.effectiveRotatingOff && absLat < 0.45) {
+              const ds = b.dropBackSide !== 0 ? b.dropBackSide : this.groupDropSide[b.groupIndex] || 1;
+              dir = ds >= 0 ? 1 : -1;
+            } else if (absLat > 0.02) {
               dir = dLane >= 0 ? 1 : -1;
             } else if (a.passTargetId === b.riderKey && a.passSide !== 0) {
               dir = a.passSide === 1 ? -1 : 1;
@@ -2029,7 +2085,13 @@ export class PackPositioning3D {
 
             let wA = 0.5;
             let wB = 0.5;
-            if (bCanStealAWheel) {
+            if (a.effectiveRotatingOff && !b.effectiveRotatingOff) {
+              wA = 1.0;
+              wB = 0.0;
+            } else if (b.effectiveRotatingOff && !a.effectiveRotatingOff) {
+              wA = 0.0;
+              wB = 1.0;
+            } else if (bCanStealAWheel) {
               wA = 0.88;
               wB = 0.12;
             } else if (bHoldingWheel && !aHoldingWheel) {
@@ -2226,6 +2288,7 @@ export class PackPositioning3D {
       // Sync exact physical lateral AND longitudinal coordinates for 3D aerodynamic drafting
       riders[i].lane3dM = st.renderLaneM;
       riders[i].dist3dM = renderVisualDistM;
+      riders[i].pacelineWorkingLane3dM = this.groupColumnLane[st.groupIndex];
     }
   }
 
@@ -2438,6 +2501,8 @@ export class PackPositioning3D {
         dropBackSide: 0,
         preferredRotateOffSide: 0,
         rotateOffTargetRiderId: null,
+        rotState: 'WORKING_LINE',
+        hasExplicitRotState: false,
         pacelineCol: 0,
 
         archetype: 'peloton',

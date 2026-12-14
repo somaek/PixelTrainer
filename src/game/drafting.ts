@@ -3,8 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RiderState, PelotonGroup, TacticalRole, TeamOrder, PelotonChaseState } from './types.ts';
-export type { PelotonChaseState };
+import {
+  RiderState,
+  PelotonGroup,
+  TacticalRole,
+  TeamOrder,
+  PelotonChaseState,
+  PacelineRotationState,
+} from './types.ts';
+export type { PelotonChaseState, PacelineRotationState };
 import { getActiveRoute } from './track.ts';
 import {
   calculateDraftFollowWattage,
@@ -95,6 +102,16 @@ export const ROTATE_OFF_MAX_DROP_POSITIONS = 5;
 export const ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD = 0.035;
 /** On climbs, slot cleanly behind the rider directly behind instead of dropping deep through the group. */
 export const ROTATE_OFF_CLIMB_MAX_DROP_POSITIONS = 1;
+/** Minimum lateral clearance (m) from workingLaneX before SWINGING_OFF transitions to DROPPING_BACK. */
+export const ROTATE_OFF_LATERAL_CLEARANCE_M = 1.0;
+/** Lateral tolerance (m) from workingLaneX for completing REJOINING -> WORKING_LINE. */
+export const ROTATE_OFF_REJOIN_LATERAL_TOLERANCE_M = 0.2;
+/** Required longitudinal gap (m) behind last working rider (bike length + buffer) before REJOINING. */
+export const ROTATE_OFF_TAIL_CLEAR_BUFFER_M = 2.2;
+/** Minimum lateral separation (m) above bike width where SWINGING_OFF/DROPPING_BACK riders are ignored in blocking/braking. */
+export const ROTATE_OFF_ADJACENT_IGNORE_DX_M = 0.75;
+/** Shared 2D normalized laneOffset -> physical meters conversion factor. */
+export const LANE_OFFSET_TO_METERS_2D = 2.2;
 
 /**
  * Converts wind speed (km/h) and signed crosswind projection (-1..+1) into
@@ -700,14 +717,136 @@ export function computeRealistic3DDraft(
   }
 }
 
-export function isRiderRotatingOff(
-  rider: Pick<RiderState, 'pacelinePhase' | 'playerRotateOffTimer' | 'rotatingTimer'>
-): boolean {
-  return (
+export function getRiderLateralMeters(
+  rider: Pick<RiderState, 'lane3dM' | 'laneOffset'>
+): number {
+  if (typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)) {
+    return rider.lane3dM;
+  }
+  const lane = Number.isFinite(rider.laneOffset) ? (rider.laneOffset ?? 0) : 0;
+  return Math.max(-1.0, Math.min(1.0, lane)) * LANE_OFFSET_TO_METERS_2D;
+}
+
+export function getPacelineWorkingLaneX(
+  rider: Pick<RiderState, 'lane3dM' | 'pacelineWorkingLane3dM'>,
+  targetRider?: Pick<RiderState, 'lane3dM' | 'laneOffset' | 'pacelineLaneTarget'> | null
+): number {
+  if (typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)) {
+    if (
+      typeof rider.pacelineWorkingLane3dM === 'number' &&
+      Number.isFinite(rider.pacelineWorkingLane3dM)
+    ) {
+      return rider.pacelineWorkingLane3dM;
+    }
+    if (
+      targetRider &&
+      typeof targetRider.lane3dM === 'number' &&
+      Number.isFinite(targetRider.lane3dM)
+    ) {
+      return targetRider.lane3dM;
+    }
+    return 0;
+  }
+  if (targetRider) {
+    const lane2d =
+      typeof targetRider.laneOffset === 'number' && Number.isFinite(targetRider.laneOffset)
+        ? targetRider.laneOffset
+        : targetRider.pacelineLaneTarget ?? 0;
+    return Math.max(-1.0, Math.min(1.0, lane2d)) * LANE_OFFSET_TO_METERS_2D;
+  }
+  return 0;
+}
+
+export function getPacelineRotationState(
+  rider: Pick<
+    RiderState,
+    | 'pacelineRotationState'
+    | 'pacelinePhase'
+    | 'playerRotateOffTimer'
+    | 'rotatingTimer'
+    | 'rotateOffStage'
+    | 'lane3dM'
+    | 'laneOffset'
+    | 'pacelineWorkingLane3dM'
+  >
+): PacelineRotationState {
+  if (
+    rider.pacelinePhase === 'pulling' ||
+    rider.pacelinePhase === 'following' ||
+    rider.pacelinePhase === 'solo'
+  ) {
+    return 'WORKING_LINE';
+  }
+  if (
+    rider.pacelineRotationState === 'SWINGING_OFF' ||
+    rider.pacelineRotationState === 'DROPPING_BACK' ||
+    rider.pacelineRotationState === 'REJOINING'
+  ) {
+    return rider.pacelineRotationState;
+  }
+  const isRotatingFlag =
     rider.pacelinePhase === 'rotating-off' ||
     (rider.playerRotateOffTimer ?? 0) > 0 ||
-    (rider.rotatingTimer ?? 0) > 0
-  );
+    (rider.rotatingTimer ?? 0) > 0;
+  if (!isRotatingFlag) {
+    return 'WORKING_LINE';
+  }
+  if (rider.rotateOffStage === 'tucking') {
+    return 'REJOINING';
+  }
+  if (rider.rotateOffStage === 'braking' || rider.rotateOffStage === 'matching') {
+    return 'DROPPING_BACK';
+  }
+  if (rider.rotateOffStage === 'swing-out') {
+    return 'SWINGING_OFF';
+  }
+  const riderX = getRiderLateralMeters(rider);
+  const workX =
+    typeof rider.lane3dM === 'number' &&
+    Number.isFinite(rider.lane3dM) &&
+    typeof rider.pacelineWorkingLane3dM === 'number' &&
+    Number.isFinite(rider.pacelineWorkingLane3dM)
+      ? rider.pacelineWorkingLane3dM
+      : 0;
+  if (
+    Math.abs(riderX - workX) >= ROTATE_OFF_LATERAL_CLEARANCE_M ||
+    (rider.rotatingTimer ?? 0) >= 0.45
+  ) {
+    return 'DROPPING_BACK';
+  }
+  return 'SWINGING_OFF';
+}
+
+export function isRiderInWorkingLine(
+  rider: Pick<
+    RiderState,
+    | 'pacelineRotationState'
+    | 'pacelinePhase'
+    | 'playerRotateOffTimer'
+    | 'rotatingTimer'
+    | 'rotateOffStage'
+    | 'lane3dM'
+    | 'laneOffset'
+    | 'pacelineWorkingLane3dM'
+  >
+): boolean {
+  return getPacelineRotationState(rider) === 'WORKING_LINE';
+}
+
+export function isRiderRotatingOff(
+  rider: Pick<
+    RiderState,
+    | 'pacelineRotationState'
+    | 'pacelinePhase'
+    | 'playerRotateOffTimer'
+    | 'rotatingTimer'
+    | 'rotateOffStage'
+    | 'lane3dM'
+    | 'laneOffset'
+    | 'pacelineWorkingLane3dM'
+  >
+): boolean {
+  return getPacelineRotationState(rider) !== 'WORKING_LINE';
 }
 
 /**
@@ -2365,8 +2504,21 @@ export function findRotateOffSlotTargetRider(
     workingPullers.length < otherInLine.length &&
     candidate.id === workingPullers[workingPullers.length - 1].id;
 
-  // Honor latched target mid-rotation if still active in line & within sensible longitudinal range
-  if (rider.pacelinePhase === 'rotating-off' && rider.rotateOffTargetRiderId) {
+  const candidatePool = isClimbing
+    ? otherInLine
+    : isGroupRide || isSitIn
+    ? otherInLine
+    : workingPullers.length > 0
+    ? workingPullers
+    : otherInLine;
+
+  // Honor latched target mid-rotation in large packs (>8) or climbs so shuffling doesn't push drop depth deeper;
+  // in <=8-rider pacelines, always slot behind the live tail of the working line even if a prior rotator just rejoined.
+  if (
+    (isClimbing || candidatePool.length > 8) &&
+    rider.pacelinePhase === 'rotating-off' &&
+    rider.rotateOffTargetRiderId
+  ) {
     const latchedIdx = otherInLine.findIndex((o) => o.id === rider.rotateOffTargetRiderId);
     if (latchedIdx >= 0) {
       const latched = otherInLine[latchedIdx];
@@ -2387,16 +2539,10 @@ export function findRotateOffSlotTargetRider(
     }
   }
 
-  const candidatePool = isClimbing
-    ? otherInLine
-    : isGroupRide || isSitIn
-    ? otherInLine
-    : workingPullers.length > 0
-    ? workingPullers
-    : otherInLine;
-
   const maxDropPositions = isClimbing
     ? ROTATE_OFF_CLIMB_MAX_DROP_POSITIONS
+    : candidatePool.length <= 8
+    ? candidatePool.length
     : ROTATE_OFF_MAX_DROP_POSITIONS;
 
   const behindOrNear = candidatePool.filter((o) => o.distance <= rider.distance + 0.8);
@@ -2431,6 +2577,7 @@ export function clearRotateOffState(
   rider.rotateOffStage = null;
   rider.rotateOffSide = 0;
   rider.pacelinePhase = nextPhase;
+  rider.pacelineRotationState = 'WORKING_LINE';
   rider.pacelineLaneTarget = 0.0;
 }
 
@@ -2442,9 +2589,10 @@ function clearPlayerRotateOffState(
 }
 
 /**
- * Computes live distance-tapered target speed & watts for a rider currently swinging wide
- * and slotting behind their chosen wheel (gentle brake feathering on flats/descents,
- * and low-delta momentum-preserving ease on climbs).
+ * Computes live distance-tapered target speed & watts for a rider currently rotating off:
+ * - SWINGING_OFF: stay matched to working line while clearing laterally (>= 1.0m) first
+ * - DROPPING_BACK: ease power / feather brakes along drop lane until <= target.distance - 2.2m
+ * - REJOINING: match paceline speed (accelerating slightly out of draft if needed) while sliding into working lane
  */
 export function computeRotateOffSpeedPlan(
   rider: RiderState,
@@ -2465,22 +2613,38 @@ export function computeRotateOffSpeedPlan(
     targetRider ? targetRider.speed : Number.isFinite(groupAvgSpeed) ? groupAvgSpeed : rider.speed || 10.0
   );
   const slotDistM = targetRider
-    ? targetRider.distance - (BIKE_LENGTH + 0.35)
-    : rider.distance - 2.0;
+    ? targetRider.distance - ROTATE_OFF_TAIL_CLEAR_BUFFER_M
+    : rider.distance - ROTATE_OFF_TAIL_CLEAR_BUFFER_M;
   const gapToSlotM = rider.distance - slotDistM;
+  const rotState = getPacelineRotationState(rider);
 
   let targetSpeedMps: number;
   let shouldFeatherBrakes = false;
   let stage: 'swing-out' | 'braking' | 'matching' | 'tucking';
 
-  if (isClimbing) {
+  if (rotState === 'SWINGING_OFF') {
+    // Step A: Clear laterally FIRST before dropping pace or braking.
+    // Hold speed matched to the working line / current pull pace so #2 never checks up behind us.
+    targetSpeedMps = Math.max(minSpeedFloor, refSpeed, rider.speed || refSpeed);
+    shouldFeatherBrakes = false;
+    stage = 'swing-out';
+  } else if (rotState === 'REJOINING') {
+    // Step C: Behind tail wheel — match paceline speed (accelerate smoothly out of draft only if gapped behind)
+    const overshootM = -gapToSlotM;
+    const catchUpBoostMps =
+      overshootM > 0.45 ? Math.min(1.35, (overshootM - 0.45) * 0.55) : 0.0;
+    const trimForwardMps = gapToSlotM > 0.15 ? -Math.min(0.45, gapToSlotM * 0.45) : 0.0;
+    targetSpeedMps = Math.max(minSpeedFloor, refSpeed + catchUpBoostMps + trimForwardMps);
+    shouldFeatherBrakes = false;
+    stage = 'tucking';
+  } else if (isClimbing) {
     // On climbs, avoid harsh speed deltas or braking: keep strong climbing speed and ease just
     // enough (~1.6-2.2 km/h, tapering smoothly to ~0.7 km/h) for the rider directly behind to roll past cleanly.
     if (gapToSlotM > 1.2) {
       const dropDeltaMps = Math.min(0.62, 0.45 + (gapToSlotM - 1.2) * 0.06);
       targetSpeedMps = Math.max(minSpeedFloor, refSpeed - dropDeltaMps);
       shouldFeatherBrakes = false;
-      stage = (rider.rotatingTimer ?? 0) < 0.35 ? 'swing-out' : 'matching';
+      stage = 'matching';
     } else if (gapToSlotM > 0.0) {
       const frac = gapToSlotM / 1.2;
       const dropDeltaMps = 0.18 + 0.27 * frac;
@@ -2496,15 +2660,16 @@ export function computeRotateOffSpeedPlan(
       stage = 'tucking';
     }
   } else if (gapToSlotM > 2.2) {
-    // Well ahead of the target wheel: drop crisply (-3.6 to -5.6 km/h) so we clear the line cleanly
+    // Step B (DROPPING_BACK): Well ahead of the target wheel after lateral clearance -> drop crisply
     const dropDeltaMps = Math.min(1.55, 1.0 + (gapToSlotM - 2.2) * 0.08);
     targetSpeedMps = Math.max(minSpeedFloor, refSpeed - dropDeltaMps);
     shouldFeatherBrakes = rider.speed > targetSpeedMps + 0.12;
-    stage = (rider.rotatingTimer ?? 0) < 0.45 ? 'swing-out' : 'braking';
+    stage = 'braking';
   } else if (gapToSlotM > 0.0) {
-    // Approaching target rear wheel: smoothly taper drop speed back to 0 so arrival matches pace
+    // Approaching target rear wheel: smoothly taper drop speed down to a gentle 0.25 m/s roll-past
+    // so the rider clears tail - 2.2m cleanly instead of lingering side-by-side
     const frac = gapToSlotM / 2.2;
-    const dropDeltaMps = 1.0 * frac;
+    const dropDeltaMps = 0.25 + 0.75 * frac;
     targetSpeedMps = Math.max(minSpeedFloor, refSpeed - dropDeltaMps);
     shouldFeatherBrakes = rider.speed > targetSpeedMps + 0.18 && gapToSlotM > 0.65;
     stage = gapToSlotM <= 0.65 ? 'matching' : 'braking';
@@ -2519,8 +2684,12 @@ export function computeRotateOffSpeedPlan(
   }
 
   let targetWatts = 0;
-  if (!isClimbing && (shouldFeatherBrakes || gapToSlotM > 1.6)) {
-    // Soft-pedal / coast while feathering brakes on flat/rolling/descents
+  if (
+    rotState === 'DROPPING_BACK' &&
+    !isClimbing &&
+    (shouldFeatherBrakes || gapToSlotM > 1.6)
+  ) {
+    // Soft-pedal / coast while feathering brakes on flat/rolling/descents AFTER clearing laterally
     targetWatts = (rider.currentGradient || 0) > 0.025 ? Math.round((rider.criticalPower || 300) * 0.3) : 0;
   } else {
     const effCda = calculateEffectiveCda(rider.cdaBase || 0.31, rider.draftBenefit || 0.04, 'hoods');
@@ -2562,7 +2731,7 @@ export function computeRotateOffSpeedPlan(
 /**
  * Returns true when a rotating-off rider has dropped cleanly behind their target
  * slotting wheel (last working rider when pulling, or group tail when sitting in)
- * and matched pace so they tuck in without getting dropped.
+ * by >= 2.2m (bike length + buffer) so they can begin REJOINING the working lane.
  */
 function isRiderClearBehindTargetForMerge(
   rider: RiderState,
@@ -2578,7 +2747,8 @@ function isRiderClearBehindTargetForMerge(
     return true;
   }
   const hasDroppedBehindFront = rider.distance <= otherInLine[0].distance - 1.0;
-  const hasClearedTargetRear = rider.distance <= targetRider.distance - BIKE_LENGTH;
+  const hasClearedTargetRear =
+    rider.distance <= targetRider.distance - ROTATE_OFF_TAIL_CLEAR_BUFFER_M;
   if (!hasDroppedBehindFront || !hasClearedTargetRear) {
     return false;
   }
@@ -2646,10 +2816,11 @@ function stepPositionBasedRotateOff(
     if (targetRider) {
       rider.rotateOffInitialGapMeters = Math.max(
         1.5,
-        rider.distance - (targetRider.distance - (BIKE_LENGTH + 0.35))
+        rider.distance - (targetRider.distance - ROTATE_OFF_TAIL_CLEAR_BUFFER_M)
       );
     }
     rider.pacelinePhase = 'rotating-off';
+    rider.pacelineRotationState = 'SWINGING_OFF';
     rider.playerRotateOffTimer = 0;
     rider.rotatingTimer = 0;
     rider.rotateOffStage = 'swing-out';
@@ -2661,22 +2832,36 @@ function stepPositionBasedRotateOff(
   if ((rider.rotateOffInitialGapMeters ?? 0) <= 0 && targetRider) {
     rider.rotateOffInitialGapMeters = Math.max(
       1.5,
-      rider.distance - (targetRider.distance - (BIKE_LENGTH + 0.35))
+      rider.distance - (targetRider.distance - ROTATE_OFF_TAIL_CLEAR_BUFFER_M)
     );
   }
 
   const refGroupSpeed =
     groupAvgSpeed ??
     groupRiders.reduce((s, r) => s + r.speed, 0) / Math.max(1, groupRiders.length);
-  const plan = computeRotateOffSpeedPlan(rider, targetRider, refGroupSpeed);
-
-  // Check position-based completion (rear wheel cleared & clear to merge) or 25s emergency timeout FIRST
-  // so riders already safely behind their slot merge cleanly at group speed instead of surging into the passing lane.
   const nextRotatingTimer = (rider.rotatingTimer || 0) + dtSeconds;
   const emergencyTimedOut = nextRotatingTimer >= ROTATE_OFF_EMERGENCY_TIMEOUT_SEC;
-  if (isRiderClearBehindTargetForMerge(rider, groupRiders) || emergencyTimedOut) {
+
+  const finalizeMergeToWorkingLine = () => {
     if (targetRider && !rider.isTrainerControlled) {
-      rider.speed = Math.max(rider.speed, targetRider.speed);
+      const gapToTarget = targetRider.distance - rider.distance;
+      rider.speed =
+        gapToTarget <= 2.5
+          ? targetRider.speed
+          : Math.max(rider.speed, targetRider.speed);
+      if (gapToTarget <= 2.75 && !isManuallyPacedPlayer(rider)) {
+        const steadyFollowWatts = calculateRequiredPowerForSpeed({
+          currentSpeedMps: rider.speed,
+          targetSpeedMps: targetRider.speed,
+          totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+          gradient: rider.currentGradient || 0,
+          cdaBase: rider.cdaBase || 0.31,
+          draftReduction: Math.max(rider.draftBenefit || 0, 0.35),
+          posture: rider.posture || 'hoods',
+        });
+        rider.power = Math.min(rider.power, Math.max(steadyFollowWatts, targetRider.power));
+        rider.targetPower = rider.power;
+      }
     }
     if (slotInfo.isBehindWorkingRotation && !slotInfo.isSitIn) {
       if (rider.isPlayer) {
@@ -2693,16 +2878,65 @@ function stepPositionBasedRotateOff(
       tryApplyDirectStatusEmoji(rider, '🚴', 1.2, 25.0);
     }
     clearRotateOffState(rider, 'following');
+  };
+
+  if (emergencyTimedOut) {
+    finalizeMergeToWorkingLine();
     return false;
   }
 
-  // Anti-drop emergency guard: if rider drifted too far behind target wheel while still unable to merge,
-  // immediately abort rotate-off and accelerate back onto the wheel so they NEVER get dropped off the back.
+  const riderX = getRiderLateralMeters(rider);
+  const workX = getPacelineWorkingLaneX(rider, targetRider);
+  const latFromWorkM = Math.abs(riderX - workX);
+  const isClearLong = isRiderClearBehindTargetForMerge(rider, groupRiders);
+
+  let rotState = getPacelineRotationState(rider);
+  if (rotState === 'SWINGING_OFF') {
+    if (isClearLong) {
+      rotState = 'REJOINING';
+    } else if (latFromWorkM >= ROTATE_OFF_LATERAL_CLEARANCE_M) {
+      rotState = 'DROPPING_BACK';
+    }
+  } else if (rotState === 'DROPPING_BACK') {
+    if (isClearLong) {
+      rotState = 'REJOINING';
+    }
+  } else if (rotState === 'REJOINING') {
+    if (
+      targetRider &&
+      rider.distance > targetRider.distance - BIKE_LENGTH &&
+      latFromWorkM >= 0.45
+    ) {
+      // Never linger side-by-side with the tail rider: drop back cleanly behind the tail first.
+      rotState = 'DROPPING_BACK';
+    }
+  }
+
+  rider.pacelineRotationState = rotState;
+
+  // Complete REJOINING -> WORKING_LINE only once cleanly behind tail wheel AND back inside workingLaneX (< 0.2m)
+  if (
+    rotState === 'REJOINING' &&
+    isClearLong &&
+    latFromWorkM < ROTATE_OFF_REJOIN_LATERAL_TOLERANCE_M
+  ) {
+    finalizeMergeToWorkingLine();
+    return false;
+  }
+
+  const plan = computeRotateOffSpeedPlan(rider, targetRider, refGroupSpeed);
+
+  // Anti-drop emergency guard: if rider drifted too far behind target wheel, accelerate onto the wheel
+  // (rejoining into workingLaneX immediately rather than dropping off the back).
   const emergencyOvershootM = isClimbing ? -1.8 : -2.6;
   if (targetRider && plan.gapToSlotM < emergencyOvershootM) {
     rider.speed = Math.max(rider.speed, targetRider.speed + (isClimbing ? 0.3 : 0.45));
-    clearRotateOffState(rider, 'following');
-    return false;
+    if (latFromWorkM < 0.55 || plan.gapToSlotM < emergencyOvershootM - 1.2) {
+      clearRotateOffState(rider, 'following');
+      return false;
+    }
+    rotState = 'REJOINING';
+    rider.pacelineRotationState = 'REJOINING';
   }
 
   // Active speed regulation: gentle brake feathering on flats/descents, subtle gravity ease on climbs,
@@ -2712,17 +2946,19 @@ function stepPositionBasedRotateOff(
     if (speedErr < -0.04) {
       const decelRate = isClimbing
         ? Math.min(0.85, Math.max(0.35, -speedErr * 1.1))
+        : rotState === 'SWINGING_OFF' || rotState === 'REJOINING'
+        ? Math.min(0.9, Math.max(0.35, -speedErr * 1.1))
         : Math.min(2.4, Math.max(1.25, -speedErr * 2.2));
       rider.speed = Math.max(plan.targetSpeedMps, rider.speed - decelRate * dtSeconds);
     } else if (speedErr > 0.06) {
       // Anti-drop pace match / gentle acceleration back up to group speed
-      const matchRate = Math.min(2.3, Math.max(1.1, speedErr * 2.4));
+      const matchRate = Math.min(2.6, Math.max(1.2, speedErr * 2.5));
       rider.speed = Math.min(plan.targetSpeedMps, rider.speed + matchRate * dtSeconds);
     }
 
     // Hard anti-drop floor near the target wheel: tighter on climbs to protect climbing momentum
     const floorRangeM = isClimbing ? 1.5 : 1.2;
-    if (targetRider && plan.gapToSlotM <= floorRangeM) {
+    if (targetRider && (rotState === 'REJOINING' || plan.gapToSlotM <= floorRangeM)) {
       const antiDropFloor = isClimbing
         ? Math.max(2.0, targetRider.speed - 0.2)
         : Math.max(4.0, targetRider.speed - 0.35);
@@ -2733,10 +2969,19 @@ function stepPositionBasedRotateOff(
   }
 
   rider.pacelinePhase = 'rotating-off';
+  rider.pacelineRotationState = rotState;
   rider.playerRotateOffTimer = 0;
-  rider.rotatingTimer = (rider.rotatingTimer || 0) + dtSeconds;
-  rider.rotateOffStage = plan.stage;
-  rider.pacelineLaneTarget = pickClearLaneOffset(rider, wideCandidates, groupRiders);
+  rider.rotatingTimer = nextRotatingTimer;
+  rider.rotateOffStage =
+    rotState === 'SWINGING_OFF'
+      ? 'swing-out'
+      : rotState === 'REJOINING'
+      ? 'tucking'
+      : plan.stage;
+  rider.pacelineLaneTarget =
+    rotState === 'REJOINING'
+      ? (targetRider?.pacelineLaneTarget ?? 0.0)
+      : pickClearLaneOffset(rider, wideCandidates, groupRiders);
   return true;
 }
 
@@ -3635,6 +3880,7 @@ export function updateGroupPacelines(
             ? [ROTATE_OFF_WIDE_LANE_2D, 0.72, 0.58]
             : [-ROTATE_OFF_WIDE_LANE_2D, -0.72, -0.58];
           finishedPuller.pacelinePhase = 'rotating-off';
+          finishedPuller.pacelineRotationState = 'SWINGING_OFF';
           finishedPuller.rotatingTimer = 0;
           finishedPuller.playerRotateOffTimer = 0;
           finishedPuller.rotateOffStage = 'swing-out';
@@ -3643,7 +3889,7 @@ export function updateGroupPacelines(
           finishedPuller.rotateOffInitialGapMeters = rotSlot.targetRider
             ? Math.max(
                 1.5,
-                finishedPuller.distance - (rotSlot.targetRider.distance - (BIKE_LENGTH + 0.35))
+                finishedPuller.distance - (rotSlot.targetRider.distance - ROTATE_OFF_TAIL_CLEAR_BUFFER_M)
               )
             : 0;
           if (finishedPuller.isPlayer) {
@@ -3697,6 +3943,8 @@ export function updateGroupPacelines(
           pState.activePullerId = nextPuller.id;
           pState.phaseTimer = 0;
           pState.pullDuration = getPullDurationForRider(nextPuller);
+          nextPuller.pacelinePhase = 'pulling';
+          nextPuller.pacelineRotationState = 'WORKING_LINE';
 
           const isSitIn = !isGroupRide && (nextPuller.targetRole === 'draft' || nextPuller.targetRole === 'recover');
           if (isGroupRide) {
@@ -3798,6 +4046,7 @@ export function updateGroupPacelines(
           (isNeutralized || !isPlayerAtGroupFront(r, groupRiders))
         ) {
           r.pacelinePhase = 'following';
+          r.pacelineRotationState = 'WORKING_LINE';
         }
         continue;
       }
@@ -3807,6 +4056,7 @@ export function updateGroupPacelines(
         (isNeutralized && r.isPlayer && r.pacelinePhase !== 'rotating-off')
       ) {
         r.pacelinePhase = 'following';
+        r.pacelineRotationState = 'WORKING_LINE';
         r.rotatingTimer = 0;
         continue;
       }
@@ -3822,6 +4072,7 @@ export function updateGroupPacelines(
             isGroupRide
           );
           r.pacelinePhase = playerPullingFront ? 'pulling' : 'following';
+          r.pacelineRotationState = 'WORKING_LINE';
           if (canSafelyMergeToCenter(r, groupRiders)) {
             r.pacelineLaneTarget = 0.0;
           }
@@ -3834,6 +4085,7 @@ export function updateGroupPacelines(
         (isGroupRide || !isLargeTeamPeloton || r.targetRole === 'pull' || isAllSitIn)
       ) {
         r.pacelinePhase = 'pulling';
+        r.pacelineRotationState = 'WORKING_LINE';
         const hasNonTractorAhead =
           isLargeTeamPeloton &&
           groupRiders.some(
@@ -3852,6 +4104,7 @@ export function updateGroupPacelines(
         }
       } else if (r.pacelinePhase !== 'rotating-off') {
         r.pacelinePhase = 'following';
+        r.pacelineRotationState = 'WORKING_LINE';
         let isTrainMemberMovingUp = false;
         if (isLargeTeamPeloton && !r.isPlayer && activeFrontTrainIds.has(r.id)) {
           const trainRank = Math.max(1, pState.queue.indexOf(r.id));
@@ -5907,8 +6160,10 @@ export function updateTacticalLanes(
     ) {
       if (myGroupRiders.length < 2) {
         clearPlayerRotateOffState(rider, 'solo');
+      } else if (getPacelineRotationState(rider) === 'REJOINING') {
+        rider.pacelineLaneTarget = 0.0;
       } else {
-        // Hold wind-aware peel-off lane while player is rotating off (tighter step-aside on climbs)
+        // Hold wind-aware peel-off lane while player is swinging off or dropping back
         const side = rider.rotateOffSide ? rider.rotateOffSide : 1;
         const isClimbRot = (rider.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
         const wideCandidates = isClimbRot

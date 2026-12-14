@@ -226,6 +226,7 @@ export function triggerPlayerRotateOff(params: {
 
   // Enter position-based peel-off rotation (tighter step-aside on climbs, wide peel-off on flats/descents)
   player.pacelinePhase = 'rotating-off';
+  player.pacelineRotationState = 'SWINGING_OFF';
   player.playerRotateOffTimer = 0;
   player.rotatingTimer = 0;
   player.rotateOffStage = 'swing-out';
@@ -268,6 +269,7 @@ export function triggerPlayerRotateOff(params: {
           : getSmallGroupStandardPullDurationSec(groupRiders.length);
       }
       nextPuller.pacelinePhase = 'pulling';
+      nextPuller.pacelineRotationState = 'WORKING_LINE';
       nextPuller.pacelineLaneTarget = 0.0;
       nextPullerLabel = ` — ${getShortRiderName(nextPuller.name)} takes the front`;
     }

@@ -219,6 +219,7 @@ test('Team Group Ride runs a steady 30s rotating paceline obeying orders 1-4 wit
       });
       r.speed = phys.nextSpeedMps;
       r.distance += phys.distanceTraveledMeters;
+      r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, 3.5 * dt);
     }
   }
 

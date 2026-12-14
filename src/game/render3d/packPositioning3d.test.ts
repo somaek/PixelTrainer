@@ -5,9 +5,20 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CourseRoute, GpxTrackPoint, RiderState } from '../types.ts';
+import type { CourseRoute, GpxTrackPoint, PacelineRotationState, RiderState } from '../types.ts';
 import { ALPINE_ROUTE } from '../track.ts';
-import { computeRealistic3DDraft } from '../drafting.ts';
+import {
+  apply3DSoftWheelLockAndBlocking,
+  calculateTacticalWattage,
+  computeRealistic3DDraft,
+  getPacelineRotationState,
+  partitionPelotonGroups,
+  ROTATE_OFF_TAIL_CLEAR_BUFFER_M,
+  updateGroupPacelines,
+  updateTacticalLanes,
+} from '../drafting.ts';
+import { CorneringPhysicsSolver } from '../corneringPhysics.ts';
+import { stepPhysics } from '../physics.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import {
   MAX_LANE_VEL_MPS,
@@ -1686,6 +1697,260 @@ test('Moving up in a group and transitioning to attack/pull smoothly glides long
     Math.abs(prevRenderOffset) <= 0.25,
     `Longitudinal offset should smoothly settle into tighter budget (final=${prevRenderOffset.toFixed(2)}m)`
   );
+});
+
+function runMultiRotationPacelineVerification(riderCount: number, playerStartIndex: number, simSeconds: number) {
+  const flatRoute: CourseRoute = {
+    id: `flat-paceline-${riderCount}`,
+    name: `Flat Paceline ${riderCount}`,
+    theme: 'alpine',
+    description: '',
+    totalDistanceKm: 20,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'flat-0',
+        name: 'Flat',
+        startKm: 0,
+        endKm: 20,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  };
+  const spline = new CourseSpline3D(flatRoute);
+  const solver = new PackPositioning3D();
+  const cornering = new CorneringPhysicsSolver();
+
+  const riders: RiderState[] = [];
+  for (let i = 0; i < riderCount; i++) {
+    const isPlayer = i === playerStartIndex;
+    riders.push(
+      makeTestRider({
+        id: isPlayer ? 'you' : `mate-${i}`,
+        name: isPlayer ? 'YOU' : `Mate ${i}`,
+        bib: i + 1,
+        isPlayer,
+        team: 'User Squad',
+        raceMode: 'group-ride',
+        distance: 2000 - i * 2.05,
+        speed: 11.2,
+        power: i === 0 ? 310 : 215,
+        targetPower: i === 0 ? 310 : 215,
+        criticalPower: 320,
+        wPrimeMax: 22000,
+        wPrimeBal: 22000,
+        targetRole: 'pull',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        pacelineRotationState: 'WORKING_LINE',
+        laneOffset: 0,
+        lane3dM: 0,
+        dist3dM: 2000 - i * 2.05,
+        pacelineWorkingLane3dM: 0,
+      })
+    );
+  }
+
+  let groups = partitionPelotonGroups(riders);
+  const dt = 1 / 30;
+  const totalSteps = Math.round(simSeconds / dt);
+  const pullDurationSec = 15; // Crisp 15s turns so multiple rotations complete cleanly
+
+  const observedStates = new Set<PacelineRotationState>();
+  const completedRotators = new Set<string>();
+  const playerPullStarted = { seen: false };
+  const playerFollowObserved = { seen: false };
+  const playerRotatedBackObserved = { seen: false };
+  const prevStateById = new Map<string, PacelineRotationState>();
+  const postRejoinSettleSec = new Map<string, number>();
+  let maxWorkingLineDeviationM = 0;
+  let maxInColumnDeviationM = 0;
+  let maxTrailingDeviationDuringPassM = 0;
+  let handoffCount = 0;
+  let lastPullerId: string | null = riders[0].id;
+
+  // Prime 3D positions for 15 frames before starting rotations
+  for (let f = 0; f < 15; f++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  for (let step = 0; step < totalSteps; step++) {
+    groups = partitionPelotonGroups(riders, groups);
+    cornering.evaluateRiders({
+      riders,
+      spline,
+      getRoadTypeAtDistance: () => 'tarmac',
+      isWetRoad: false,
+    });
+    updateGroupPacelines(groups, riders, dt, 'work', pullDurationSec, false, false, 0);
+    updateTacticalLanes(riders, groups);
+
+    const pState = groups[0].pacelineState;
+    if (pState && pState.activePullerId && pState.activePullerId !== lastPullerId) {
+      handoffCount++;
+      lastPullerId = pState.activePullerId;
+      // Newly promoted #2 puller must immediately hold WORKING_LINE / pulling
+      const promoted = riders.find((r) => r.id === pState.activePullerId)!;
+      assert.equal(promoted.pacelinePhase, 'pulling');
+      assert.equal(getPacelineRotationState(promoted), 'WORKING_LINE');
+    }
+
+    const workX = riders[0].pacelineWorkingLane3dM ?? 0;
+    const anyDroppingAlongside = riders.some(
+      (r) => getPacelineRotationState(r) === 'DROPPING_BACK'
+    );
+    const workingRiders = riders
+      .filter((r) => getPacelineRotationState(r) === 'WORKING_LINE')
+      .sort((a, b) => a.distance - b.distance);
+    const trailingWorkingRider = workingRiders[0] ?? null;
+
+    // 1. Evaluate tactical targets simultaneously before advancing rider positions
+    const tacticalById = new Map<string, ReturnType<typeof calculateTacticalWattage>>();
+    for (const r of riders) {
+      tacticalById.set(r.id, calculateTacticalWattage(r, 'pull', riders, groups));
+    }
+
+    // 2. Verify all tactical targets & brake statuses across the line and advance physics
+    for (const r of riders) {
+      const rotState = getPacelineRotationState(r);
+      observedStates.add(rotState);
+      const prev = prevStateById.get(r.id);
+
+      if (r.isPlayer) {
+        if (r.pacelinePhase === 'pulling') playerPullStarted.seen = true;
+        if (r.pacelinePhase === 'following') playerFollowObserved.seen = true;
+        if (prev === 'REJOINING' && rotState === 'WORKING_LINE') {
+          playerRotatedBackObserved.seen = true;
+        }
+      }
+      if (prev === 'REJOINING' && rotState === 'WORKING_LINE') {
+        completedRotators.add(r.id);
+        postRejoinSettleSec.set(r.id, 0.5);
+      } else {
+        const rem = postRejoinSettleSec.get(r.id) ?? 0;
+        if (rem > 0) postRejoinSettleSec.set(r.id, Math.max(0, rem - dt));
+      }
+
+      // Check two-step swing-off invariant:
+      // Must NOT transition directly SWINGING_OFF -> DROPPING_BACK unless |x - workingLaneX| >= 1.0m
+      if (prev === 'SWINGING_OFF' && rotState === 'DROPPING_BACK') {
+        const latOff = Math.abs((r.lane3dM ?? 0) - workX);
+        assert.ok(
+          latOff >= 0.99,
+          `${r.id} entered DROPPING_BACK prematurely before >=1.0m lateral clearance (lat=${latOff.toFixed(2)}m)`
+        );
+      }
+
+      // Check clean tail rejoin invariant:
+      // Before entering REJOINING from DROPPING_BACK, rider must be behind last WORKING_LINE rider by >= 2.2m
+      if (prev === 'DROPPING_BACK' && rotState === 'REJOINING' && trailingWorkingRider) {
+        assert.ok(
+          r.distance <= trailingWorkingRider.distance - (ROTATE_OFF_TAIL_CLEAR_BUFFER_M - 0.15),
+          `${r.id} entered REJOINING before clearing tail by 2.2m (gap=${(trailingWorkingRider.distance - r.distance).toFixed(2)}m)`
+        );
+      }
+
+      prevStateById.set(r.id, rotState);
+
+      const evalTactical = tacticalById.get(r.id)!;
+      r.targetPower = evalTactical.calculatedWatts;
+
+      // Invariant: WORKING_LINE riders never trigger cornering/corridor brakes or soft-braking from rotating riders!
+      if (rotState === 'WORKING_LINE') {
+        assert.equal(
+          r.isBraking,
+          false,
+          `step ${step}: WORKING_LINE rider ${r.id} falsely triggered isBraking`
+        );
+        assert.ok(
+          !evalTactical.statusText.includes('Soft-braking'),
+          `step ${step}: WORKING_LINE rider ${r.id} falsely triggered Soft-braking (${evalTactical.statusText})`
+        );
+      }
+
+      // Advance physics step + lateral lane
+      r.power += (r.targetPower - r.power) * Math.min(1, 5.0 * dt);
+      const stepRes = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: r.power,
+        totalMassKg: r.weightKg + r.bikeWeightKg,
+        gradient: 0,
+        cdaBase: r.cdaBase,
+        draftReduction: r.draftBenefit,
+        posture: r.posture,
+        dtSeconds: dt,
+        brakeDecelMps2: r.isBraking ? (r.brakeIntensity ?? 0) * 5.5 : 0,
+      });
+      r.distance += stepRes.distanceTraveledMeters;
+      if (rotState === 'WORKING_LINE') {
+        r.speed = stepRes.nextSpeedMps;
+      }
+      r.lastAccelMps2 = stepRes.acceleration;
+      r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, 3.5 * dt);
+    }
+
+    computeRealistic3DDraft(riders, { dtSeconds: dt, crosswindSkew: 0 });
+    apply3DSoftWheelLockAndBlocking(riders, dt);
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+
+    // After 3D placement update, verify WORKING_LINE lateral stability
+    for (const r of riders) {
+      if (getPacelineRotationState(r) === 'WORKING_LINE') {
+        const dev = Math.abs((r.lane3dM ?? 0) - (r.pacelineWorkingLane3dM ?? 0));
+        if (dev > maxWorkingLineDeviationM) maxWorkingLineDeviationM = dev;
+        if (step >= 30 && (postRejoinSettleSec.get(r.id) ?? 0) <= 0 && dev > maxInColumnDeviationM) {
+          maxInColumnDeviationM = dev;
+        }
+        if (
+          step >= 30 &&
+          (postRejoinSettleSec.get(r.id) ?? 0) <= 0 &&
+          anyDroppingAlongside &&
+          trailingWorkingRider &&
+          r.id === trailingWorkingRider.id
+        ) {
+          if (dev > maxTrailingDeviationDuringPassM) maxTrailingDeviationDuringPassM = dev;
+        }
+      }
+    }
+  }
+
+  assert.ok(
+    handoffCount >= riderCount,
+    `${riderCount}-rider paceline completed >=1 full rotation (handoffs=${handoffCount})`
+  );
+  assert.ok(observedStates.has('WORKING_LINE'), 'Observed WORKING_LINE');
+  assert.ok(observedStates.has('SWINGING_OFF'), 'Observed SWINGING_OFF');
+  assert.ok(observedStates.has('DROPPING_BACK'), 'Observed DROPPING_BACK');
+  assert.ok(observedStates.has('REJOINING'), 'Observed REJOINING');
+  assert.ok(playerFollowObserved.seen, 'Player rode in following working line');
+  assert.ok(playerPullStarted.seen, 'Player rotated to front to take pulls');
+  assert.ok(playerRotatedBackObserved.seen, 'Player rotated off front and rejoined tail cleanly');
+  assert.ok(
+    completedRotators.size >= riderCount,
+    `Every rider completed a full rotation back to tail (${completedRotators.size}/${riderCount})`
+  );
+  assert.ok(
+    maxWorkingLineDeviationM < 0.21,
+    `WORKING_LINE riders stayed inside <0.21m of workingLaneX even at rejoin completion (maxDev=${maxWorkingLineDeviationM.toFixed(3)}m)`
+  );
+  assert.ok(
+    maxInColumnDeviationM < 0.08,
+    `Established WORKING_LINE column stayed dead straight (<0.08m) during all peel-offs (maxDev=${maxInColumnDeviationM.toFixed(3)}m)`
+  );
+  assert.ok(
+    maxTrailingDeviationDuringPassM < 0.08,
+    `Trailing rider never twitched sideways as rotating rider passed (maxDev=${maxTrailingDeviationDuringPassM.toFixed(3)}m)`
+  );
+}
+
+test('4-rider and 8-rider pacelines hold straight workingLaneX, zero false braking, and clean tail rejoin over multiple rotations with YOU', () => {
+  runMultiRotationPacelineVerification(4, 2, 85);
+  runMultiRotationPacelineVerification(8, 5, 145);
 });
 
 

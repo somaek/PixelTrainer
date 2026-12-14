@@ -352,8 +352,8 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
     `Expected brake-feathering or pace-matching status text, got "${r1Watts.statusText}"`
   );
 
-  // Rider 1 drops back until clearing the group tail rear wheel (rider 3 is at 97.6m; rider 1 drops to 95.5m <= 97.6 - 1.75m)
-  rider1.distance = 95.5;
+  // Rider 1 drops back until clearing the group tail rear wheel (rider 3 is at 97.6m; rider 1 drops to 95.3m <= 97.6 - 2.2m)
+  rider1.distance = 95.3;
   updateGroupPacelines(groups, riders, 1.0);
   assert.equal(rider1.pacelinePhase, 'following', 'Rider 1 has slotted back into the draft line');
   assert.equal(rider1.pacelineLaneTarget, 0.0, 'Rider 1 returns to paceline drafting lane');
@@ -679,12 +679,17 @@ test('small group paceline rotation requires dropping behind at least 1 in-line 
   updateGroupPacelines(groups, riders, 0.1);
   assert.equal(riderA.pacelinePhase, 'rotating-off', 'Must remain rotating off until front wheel clears rear wheel');
 
-  // Now Rider A drops to 103.0m (2.0m behind B >= 1.75m BIKE_LENGTH):
-  riderA.distance = 103.0;
+  // Now Rider A drops to 102.7m (2.3m behind B >= 2.2m) and slides back from drop lane into working lane:
+  riderA.distance = 102.7;
+  updateGroupPacelines(groups, riders, 0.1);
+  assert.equal(riderA.pacelineRotationState, 'REJOINING');
+  assert.equal(riderA.pacelineLaneTarget, 0.0);
+  riderA.laneOffset = 0.05;
   updateGroupPacelines(groups, riders, 0.1);
 
-  // Now Rider A has cleared Rider B's rear wheel and slots in!
+  // Now Rider A has cleared Rider B's rear wheel and reached workingLaneX (< 0.2m)!
   assert.equal(riderA.pacelinePhase, 'following');
+  assert.equal(riderA.pacelineRotationState, 'WORKING_LINE');
   assert.equal(riderA.pacelineLaneTarget, 0.0);
   assert.ok(!riderA.recentSpeech, 'Tail slotting speech banner must be quiet/suppressed');
 });
@@ -914,12 +919,17 @@ test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind
   assert.equal(dropper.pacelinePhase, 'rotating-off');
   assert.equal(Math.abs(dropper.pacelineLaneTarget ?? 0), 0.84);
 
-  // Now dropper drops to 120.0m (2.0m behind r2 >= 1.75m BIKE_LENGTH, ahead of sitIn1 at 115m)
-  dropper.distance = 120.0;
+  // Now dropper drops to 119.7m (2.3m behind r2 >= 2.2m, ahead of sitIn1 at 115m) and rejoins working lane:
+  dropper.distance = 119.7;
+  updateGroupPacelines(groups, riders, 0.1);
+  assert.equal(dropper.pacelineRotationState, 'REJOINING');
+  assert.equal(dropper.pacelineLaneTarget, 0.0);
+  dropper.laneOffset = 0.05;
   updateGroupPacelines(groups, riders, 0.1);
 
   // Dropper slots directly behind r2 (in front of sit-in riders)!
   assert.equal(dropper.pacelinePhase, 'following');
+  assert.equal(dropper.pacelineRotationState, 'WORKING_LINE');
   assert.equal(dropper.pacelineLaneTarget, 0.0);
   assert.equal(dropper.recentSpeech, 'Slotted behind rotation!');
 });
@@ -993,12 +1003,17 @@ test('Sit-In rider drops all the way to the back (tail) of the group after court
   updateGroupPacelines(groups, riders, 0.1);
   assert.equal(sitInDropper.pacelinePhase, 'rotating-off');
 
-  // Now sitInDropper drops to 108.0m (2.0m behind tail >= 1.75m BIKE_LENGTH)
-  sitInDropper.distance = 108.0;
+  // Now sitInDropper drops to 107.7m (2.3m behind tail >= 2.2m) and rejoins working lane:
+  sitInDropper.distance = 107.7;
+  updateGroupPacelines(groups, riders, 0.1);
+  assert.equal(sitInDropper.pacelineRotationState, 'REJOINING');
+  assert.equal(sitInDropper.pacelineLaneTarget, 0.0);
+  sitInDropper.laneOffset = 0.05;
   updateGroupPacelines(groups, riders, 0.1);
 
   // Slots into pack tail!
   assert.equal(sitInDropper.pacelinePhase, 'following');
+  assert.equal(sitInDropper.pacelineRotationState, 'WORKING_LINE');
   assert.equal(sitInDropper.pacelineLaneTarget, 0.0);
   assert.ok(!sitInDropper.recentSpeech, 'Slotted into pack tail banner must be quiet/suppressed');
 });

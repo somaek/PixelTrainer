@@ -544,13 +544,17 @@ test('Rotating-off player merges immediately to middle line (0.0) when dropping 
   const packA = makeRider({ id: 'pack-a', team: 'Team B', distance: 3014, targetRole: 'pull' });
   const packB = makeRider({ id: 'pack-b', team: 'Team C', distance: 3011, targetRole: 'pull' });
 
-  // 1. Dropped cleanly behind the tail of the group (3008 <= 3011 - 1.5) -> merges immediately to 0.0
+  // 1. Dropped cleanly behind the tail of the group (3008 <= 3011 - 2.2) -> enters REJOINING toward 0.0, then merges to WORKING_LINE once < 0.2m
   const packGroup = makeGroup([packA, packB, player], 'g-pack');
   updateGroupPacelines([packGroup], [packA, packB, player], 0.2, 'sit-in');
   updateTacticalLanes([packA, packB, player], [packGroup]);
   assert.equal(player.playerRotateOffTimer, 0, 'Timer clears immediately when clear behind pack tail');
+  assert.equal(player.pacelineRotationState, 'REJOINING');
+  assert.equal(player.pacelineLaneTarget, 0.0, 'Rider steers immediately back to middle channel behind tail');
+  player.laneOffset = 0.05;
+  updateGroupPacelines([packGroup], [packA, packB, player], 0.2, 'sit-in');
   assert.equal(player.pacelinePhase, 'following');
-  assert.equal(player.pacelineLaneTarget, 0.0, 'Rider returns immediately to middle channel behind tail');
+  assert.equal(player.pacelineRotationState, 'WORKING_LINE');
 
   // 2. Solo rider with stale rotate-off timer -> cleared immediately to solo + 0.0
   player.pacelinePhase = 'rotating-off';
@@ -1072,14 +1076,20 @@ test('Working player rotating off in a mixed small group auto-slots behind the l
     'Rotating working player slots into queue ahead of sit-in slacker'
   );
 
-  // Once player drops to 6005.2m (1.8m behind worker3 at 6007.0m, still 3.2m AHEAD of slacker at 6002.0m):
-  // Immediately merges back to 0.0 and matches worker3 speed!
-  player.distance = 6005.2;
+  // Once player drops to 6004.7m (2.3m behind worker3 at 6007.0m >= 2.2m, still 2.7m AHEAD of slacker at 6002.0m):
+  // Enters REJOINING toward 0.0 and completes to WORKING_LINE once < 0.2m!
+  player.distance = 6004.7;
   player.laneOffset = 0.70;
   player.speed = 10.4;
   updateGroupPacelines([group], allRiders, 0.2);
+  assert.equal(player.pacelineRotationState, 'REJOINING');
+  assert.equal(player.pacelineLaneTarget, 0.0);
+
+  player.laneOffset = 0.05;
+  updateGroupPacelines([group], allRiders, 0.2);
 
   assert.equal(player.pacelinePhase, 'following', 'Player slots in immediately behind last working wheel');
+  assert.equal(player.pacelineRotationState, 'WORKING_LINE');
   assert.equal(player.pacelineLaneTarget, 0.0);
   assert.equal(player.playerRotateOffTimer, 0);
   assert.equal(player.recentSpeech, 'Slotted behind rotation!');
@@ -1326,6 +1336,7 @@ test('Position-based rotate-off continues past 5s in a 6-rider breakaway, feathe
     for (const r of [w2, w3, w4, s1, s2]) {
       r.distance += r.speed * dt;
     }
+    player.laneOffset += ((player.pacelineLaneTarget ?? 0) - player.laneOffset) * Math.min(1, 3.5 * dt);
     const plan = computeRotateOffSpeedPlan(player, w4, 13.0);
     if (plan.stage === 'braking') sawBrakingStage = true;
     player.distance += player.speed * dt;
@@ -1506,10 +1517,11 @@ test('Big-group rotate-off caps drop depth to a handful of riders instead of dro
 
   const dt = 0.1;
   let merged = false;
-  for (let step = 0; step < 120; step++) {
+  for (let step = 0; step < 160; step++) {
     for (let i = 1; i < grPack.length; i++) {
       grPack[i].distance += grPack[i].speed * dt;
     }
+    grPack[0].laneOffset += ((grPack[0].pacelineLaneTarget ?? 0) - grPack[0].laneOffset) * Math.min(1, 3.5 * dt);
     grPack[0].distance += grPack[0].speed * dt;
     updateGroupPacelines([grGroup], grPack, dt, 'work');
     if (grPack[0].pacelinePhase === 'following') {
@@ -1605,6 +1617,7 @@ test('Climbing rotate-off slots cleanly behind the immediate next rider while pr
     for (let i = 1; i < climbRiders.length; i++) {
       climbRiders[i].distance += climbRiders[i].speed * dt;
     }
+    climbRiders[0].laneOffset += ((climbRiders[0].pacelineLaneTarget ?? 0) - climbRiders[0].laneOffset) * Math.min(1, 3.5 * dt);
     climbRiders[0].distance += climbRiders[0].speed * dt;
     updateGroupPacelines([climbGroup], climbRiders, dt, 'work');
     if (climbRiders[0].speed < minClimbSpeed) minClimbSpeed = climbRiders[0].speed;

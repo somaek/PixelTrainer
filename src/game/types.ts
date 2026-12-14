@@ -169,6 +169,12 @@ export const DIFFICULTY_PRESETS: Record<DifficultyLevel, DifficultyConfig> = {
 
 export type StageRaceJerseyType = 'gc' | 'sprint' | 'kom';
 
+export type PacelineRotationState =
+  | 'WORKING_LINE'
+  | 'SWINGING_OFF'
+  | 'DROPPING_BACK'
+  | 'REJOINING';
+
 export interface RiderState {
   id: string;
   name: string;
@@ -312,6 +318,8 @@ export interface RiderState {
   wheelLockSurgeTimer?: number; // Sustained surge accumulator (seconds) above acceleration-delta breakout threshold
   pacelineLaneTarget?: number; // Target lateral lane offset (-0.85 to 0.85)
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
+  pacelineRotationState?: PacelineRotationState; // Explicit 4-state paceline rotation FSM
+  pacelineWorkingLane3dM?: number; // Locked 3D working-line lateral anchor (meters from road center)
   rotatingTimer?: number; // Elapsed seconds spent rotating off (emergency stuck failsafe only; completion is position-driven)
   playerRotateOffTimer?: number; // Legacy optional timer (kept at 0; rotate-off completes by position behind last working wheel)
   rotateOffTargetRiderId?: string | null; // Target working wheel (or tail wheel) the rider is dropping back behind
@@ -720,6 +728,7 @@ export interface MidStageRiderSnapshot {
   laneOffset: number;
   pacelineLaneTarget?: number;
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
+  pacelineRotationState?: PacelineRotationState;
   rotatingTimer?: number;
   stageJob?: StageJob;
   preBreakStageJob?: StageJob;
