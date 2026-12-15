@@ -47,10 +47,11 @@ function deriveShortSectionTitle(title: string): string {
   if (lower.startsWith('quick start')) return 'Quick Start';
   if (lower.startsWith('game modes')) return 'Game Modes';
   if (lower.startsWith('bluetooth smart trainer')) return 'Trainer & CP Curve';
-  if (lower.startsWith('in-race tactics')) return 'Tactics & Energy';
+  if (lower.startsWith('3d broadcast view')) return '3D View & Graphics';
+  if (lower.startsWith('in-race tactics')) return 'Tactics & Physiology';
   if (lower.startsWith('controls')) return 'Controls & Keys';
-  if (lower.startsWith('custom gpx')) return 'GPX & Stage Races';
-  if (lower.startsWith('race history')) return 'History & FIT Export';
+  if (lower.startsWith('custom gpx')) return 'GPX, Tours & Roster DB';
+  if (lower.startsWith('race history')) return 'History, FIT & Sync';
   return title;
 }
 
