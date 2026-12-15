@@ -40,14 +40,14 @@ import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 import { ProRiderDefinition } from './rosterData.ts';
 import {
   BASE_W_PRIME_JOULES,
-  calculatePhenotypeBonuses,
   calculateRiderRating,
-  calculateSprintPower,
+  getProRiderSprintPower,
   getRosterForDivision,
   getTeamPalette,
   getWorldTourTeamSummaries,
   inferCompetitionTargetFromPhenotype,
   resolveCanonicalRiderId,
+  resolveRiderWPrimeJoules,
   selectGrandTourTop5WithSprinter,
 } from './roster.ts';
 import {
@@ -129,7 +129,7 @@ export const SEASON_LOOKAHEAD_EXPECTED_LOAD_CLASSIC = 15;
 export const SEASON_LOOKAHEAD_EXPECTED_LOAD_5_STAGE = 40;
 export const SEASON_LOOKAHEAD_FATIGUE_GATE_THRESHOLD = 20;
 export const SEASON_MIN_GC_CALIBER_RATING_MENS = 80.0;
-export const SEASON_MIN_GC_CALIBER_RATING_WOMENS = 66.0;
+export const SEASON_MIN_GC_CALIBER_RATING_WOMENS = 78.0;
 
 /**
  * Categorizes any Season Mode calendar event into:
@@ -281,11 +281,16 @@ export const SEASON_POINTS_TOP_10: readonly number[] = [
  */
 export function computeSeasonCompetitionMultiplier(
   entrants: ReadonlyArray<{
+    id?: string;
     rating?: number;
     criticalPower: number;
     weightKg: number;
+    heightCm?: number;
     phenotype?: string;
-  }>
+    wPrimeJoules?: number;
+    cda?: number;
+  }>,
+  division?: TourDivision
 ): {
   top10AvgRating: number;
   multiplier: SeasonCompetitionMultiplier;
@@ -300,10 +305,14 @@ export function computeSeasonCompetitionMultiplier(
         return r.rating;
       }
       return calculateRiderRating({
+        id: r.id,
         criticalPower: r.criticalPower,
         weightKg: r.weightKg,
+        heightCm: r.heightCm,
         phenotype: r.phenotype || 'All-Rounder',
-      }).rating;
+        wPrimeJoules: r.wPrimeJoules,
+        cda: r.cda,
+      }, division).rating;
     })
     .sort((a, b) => b - a);
 
@@ -692,7 +701,7 @@ export function createNewSeasonSaveData(params: {
   const riderStandings: Record<string, SeasonRiderStanding> = {};
   const fatiguedRiderIds: Record<string, SeasonRiderFatigueState> = {};
   for (const pro of roster) {
-    const rating = calculateRiderRating(pro).rating;
+    const rating = calculateRiderRating(pro, division).rating;
     const pal = getTeamPalette(pro.team, division);
     riderStandings[pro.id] = {
       riderId: pro.id,
@@ -964,15 +973,17 @@ export function getEffectiveProRiderPhysiology(
     id: string;
     criticalPower: number;
     phenotype: string;
+    wPrimeJoules?: number;
+    maxSprintPower?: number;
   },
   fatiguedRiderIds: Record<string, SeasonRiderFatigueState> | undefined
 ): EffectiveFatiguePhysiology {
-  const bonuses = calculatePhenotypeBonuses(pro.phenotype);
-  const baseSprintPower = calculateSprintPower(pro.criticalPower, pro.phenotype);
+  const baseWPrimeMax = resolveRiderWPrimeJoules(pro);
+  const baseSprintPower = getProRiderSprintPower(pro);
   const state = getRiderSeasonFatigueState(pro.id, fatiguedRiderIds);
   return computeEffectivePhysiologyForFatigue({
     baseCP: pro.criticalPower,
-    baseWPrimeMax: bonuses.wPrimeMax,
+    baseWPrimeMax,
     baseSprintPower,
     fatigue: state.fatigue,
     startingGlycogenPct: state.startingGlycogenPct,
@@ -1147,23 +1158,22 @@ export function computeSeasonAiTeamRoleProfiles(
 
   for (const pro of roster) {
     const canonicalId = resolveCanonicalRiderId(pro.id);
-    const bonuses = calculatePhenotypeBonuses(pro.phenotype);
-    const rating = calculateRiderRating(pro).rating;
+    const rating = calculateRiderRating(pro, division).rating;
     const baseCP = pro.criticalPower;
-    const baseWPrimeMax = bonuses.wPrimeMax;
-    const baseSprintPower = calculateSprintPower(pro.criticalPower, pro.phenotype);
+    const baseWPrimeMax = resolveRiderWPrimeJoules(pro);
+    const baseSprintPower = getProRiderSprintPower(pro);
     const weight = Math.max(40, pro.weightKg || 68);
     const wkg = baseCP / weight;
     const lowerPheno = (pro.phenotype || '').toLowerCase();
 
     const isGcPhenotype = hasGcCaliberLeaderPhenotype(pro.phenotype);
-    const hasGcOrClimber =
-      lowerPheno.includes('gc') || lowerPheno.includes('climber');
+    const hasClimber = lowerPheno.includes('climber') || lowerPheno.includes('gc');
     const hasAllRounder = lowerPheno.includes('all-rounder');
     const hasClassicsOrPunchOrSprint =
-      lowerPheno.includes('classics') ||
       lowerPheno.includes('puncheur') ||
       lowerPheno.includes('sprinter') ||
+      lowerPheno.includes('classics') ||
+      lowerPheno.includes('rouleur') ||
       lowerPheno.includes('cross') ||
       lowerPheno.includes('mtb');
 
@@ -1172,14 +1182,16 @@ export function computeSeasonAiTeamRoleProfiles(
         (baseCP * 0.45 +
           wkg * 42 +
           rating * 0.65 +
-          (hasGcOrClimber ? 12 : hasAllRounder ? 6 : 0)) *
+          (hasAllRounder ? 10 : hasClimber ? 12 : 0)) *
           100
       ) / 100;
 
     const specialtyClassicsBonus =
-      (lowerPheno.includes('classics') ? 8 : 0) +
-      (lowerPheno.includes('puncheur') ? 6 : 0) +
+      (lowerPheno.includes('puncheur') ? 8 : 0) +
       (lowerPheno.includes('sprinter') ? 6 : 0) +
+      (lowerPheno.includes('classics') ? 8 : 0) +
+      (lowerPheno.includes('all-rounder') ? 6 : 0) +
+      (lowerPheno.includes('rouleur') ? 4 : 0) +
       (lowerPheno.includes('cross') || lowerPheno.includes('mtb') ? 4 : 0);
 
     const classicsScore =
@@ -1581,18 +1593,27 @@ export function inferSeasonEventProfileWeights(
  * match the current race's profile (flat/sprint, hilly/puncheur, mountain/GC).
  */
 export function computeSeasonCourseFitRating(
-  pro: Pick<ProRiderDefinition, 'criticalPower' | 'weightKg' | 'phenotype'>,
+  pro: Pick<
+    ProRiderDefinition,
+    'criticalPower' | 'weightKg' | 'phenotype'
+  > & {
+    id?: string;
+    heightCm?: number;
+    wPrimeJoules?: number;
+    maxSprintPower?: number;
+    cda?: number;
+  },
   eventOrProfile?:
     | SeasonCalendarEvent
     | CourseRoute
     | StageRaceDefinition
-    | SeasonCourseProfileKind
+    | SeasonCourseProfileKind,
+  division?: TourDivision
 ): number {
-  const bonuses = calculatePhenotypeBonuses(pro.phenotype);
-  const baseRating = calculateRiderRating(pro).rating;
+  const baseRating = calculateRiderRating(pro, division).rating;
   const baseCP = pro.criticalPower;
-  const baseWPrimeMax = bonuses.wPrimeMax;
-  const baseSprintPower = calculateSprintPower(pro.criticalPower, pro.phenotype);
+  const baseWPrimeMax = resolveRiderWPrimeJoules(pro);
+  const baseSprintPower = getProRiderSprintPower(pro);
   const weight = Math.max(40, pro.weightKg || 68);
   const wkg = baseCP / weight;
   const lowerPheno = (pro.phenotype || '').toLowerCase();
@@ -1608,13 +1629,15 @@ export function computeSeasonCourseFitRating(
     lowerPheno.includes('mtb') ||
     lowerPheno.includes('gravel');
   const hasClimberOrGc =
-    lowerPheno.includes('climber') || lowerPheno.includes('gc');
+    lowerPheno.includes('climber') ||
+    lowerPheno.includes('all-rounder') ||
+    lowerPheno.includes('gc');
   const hasRouleurOrTt =
     lowerPheno.includes('rouleur') ||
     lowerPheno.includes('time trialist') ||
     lowerPheno.includes('all-rounder');
 
-  // Sub-ratings normalized to approximately the same 55..100 scale as calculateRiderRating
+  // Sub-ratings normalized to approximately the same scale as calculateRiderRating
   const flatSprintScore =
     baseSprintPower * 0.052 +
     baseCP * 0.065 +
@@ -1735,7 +1758,7 @@ export function selectSeasonAiTeamSquad(params: {
 
   const evaluated: SeasonAiEvaluatedTeamRider[] = teamRiders.map((pro) => {
     const canonicalId = resolveCanonicalRiderId(pro.id);
-    const rating = calculateRiderRating(pro).rating;
+    const rating = calculateRiderRating(pro, division).rating;
     const fState = getRiderSeasonFatigueState(canonicalId, fatiguedRiderIds);
     const roleProfile = roleProfiles[canonicalId] ||
       roleProfiles[pro.id] || {
@@ -1756,7 +1779,7 @@ export function selectSeasonAiTeamSquad(params: {
       calendar,
     });
 
-    const courseFitRating = computeSeasonCourseFitRating(pro, currentEvent);
+    const courseFitRating = computeSeasonCourseFitRating(pro, currentEvent, division);
     const scoreInfo = computeSeasonRiderSelectionScore({
       courseFitRating,
       fatigue: fState.fatigue,
@@ -1890,7 +1913,7 @@ export function buildDefaultSeasonEventSquadSelection(
   const roster = getRosterForDivision(division);
   const teamRiders = roster
     .filter((r) => r.team === userTeamName)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
     .sort((a, b) => b.rating - a.rating);
 
   // Prefer fresh/low-fatigue riders (<35 fatigue) when auto-suggesting the initial squad

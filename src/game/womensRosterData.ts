@@ -183,10 +183,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "RSA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 292,
     "weightKg": 49,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 826,
+    "cda": 0.223,
+    "rating": 82.6,
+    "compoundScore": 2445.5,
+    "fiveMinutePower": 346.2
   },
   {
     "id": "wpro-kim-le-court-pienaar",
@@ -195,10 +201,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "MRI",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 325,
     "weightKg": 56,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 18500,
+    "maxSprintPower": 920,
+    "cda": 0.233,
+    "rating": 88.6,
+    "compoundScore": 2669.8,
+    "fiveMinutePower": 386.7
   },
   {
     "id": "wpro-urska-zigart",
@@ -207,10 +219,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SLO",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 298,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 843,
+    "cda": 0.229,
+    "rating": 81.5,
+    "compoundScore": 2430.4,
+    "fiveMinutePower": 355.5
   },
   {
     "id": "wpro-lore-de-schepper",
@@ -219,10 +237,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 292,
     "weightKg": 51,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 826,
+    "cda": 0.225,
+    "rating": 80.1,
+    "compoundScore": 2372.3,
+    "fiveMinutePower": 347.8
   },
   {
     "id": "wpro-justine-ghekiere",
@@ -231,10 +255,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 298,
     "weightKg": 52.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 822,
+    "cda": 0.244,
+    "rating": 76.9,
+    "compoundScore": 2328.9,
+    "fiveMinutePower": 349.7
   },
   {
     "id": "wpro-mireia-benito",
@@ -243,10 +273,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Climber/Breakaway",
+    "phenotype": "Rouleur",
     "criticalPower": 305,
     "weightKg": 54,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 14750,
+    "maxSprintPower": 885,
+    "cda": 0.223,
+    "rating": 78.8,
+    "compoundScore": 2322.9,
+    "fiveMinutePower": 354.2
   },
   {
     "id": "wpro-shari-bossuyt",
@@ -255,10 +291,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 315,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20500,
+    "maxSprintPower": 1021,
+    "cda": 0.241,
+    "rating": 83.6,
+    "compoundScore": 2533.5,
+    "fiveMinutePower": 383.3
   },
   {
     "id": "wpro-letizia-borghesi",
@@ -267,10 +309,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Gravel/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 302,
     "weightKg": 57,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20250,
+    "maxSprintPower": 978,
+    "cda": 0.239,
+    "rating": 79.5,
+    "compoundScore": 2395.3,
+    "fiveMinutePower": 369.5
   },
   {
     "id": "wpro-alexandra-manly",
@@ -279,10 +327,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 308,
     "weightKg": 59.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 893,
+    "cda": 0.235,
+    "rating": 73.9,
+    "compoundScore": 2204.4,
+    "fiveMinutePower": 362.2
   },
   {
     "id": "wpro-gladys-verhulst-wild",
@@ -291,10 +345,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 300,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 855,
+    "cda": 0.248,
+    "rating": 71.9,
+    "compoundScore": 2183.1,
+    "fiveMinutePower": 355.8
   },
   {
     "id": "wpro-julie-van-de-velde",
@@ -303,10 +363,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Breakaway",
+    "phenotype": "Rouleur",
     "criticalPower": 312,
     "weightKg": 61,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 905,
+    "cda": 0.239,
+    "rating": 73.9,
+    "compoundScore": 2218.1,
+    "fiveMinutePower": 367.8
   },
   {
     "id": "wpro-marthe-goossens",
@@ -315,10 +381,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 298,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 849,
+    "cda": 0.25,
+    "rating": 70.4,
+    "compoundScore": 2140.1,
+    "fiveMinutePower": 353.8
   },
   {
     "id": "wpro-megan-arens",
@@ -327,10 +399,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 305,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 885,
+    "cda": 0.236,
+    "rating": 72.4,
+    "compoundScore": 2160,
+    "fiveMinutePower": 360
   },
   {
     "id": "wpro-ilse-pluimers",
@@ -339,10 +417,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 305,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 869,
+    "cda": 0.255,
+    "rating": 71.4,
+    "compoundScore": 2190.1,
+    "fiveMinutePower": 362.5
   },
   {
     "id": "wpro-amandine-fouquenet",
@@ -351,10 +435,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 278,
     "weightKg": 55,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 19500,
+    "maxSprintPower": 901,
+    "cda": 0.236,
+    "rating": 71.7,
+    "compoundScore": 2139.1,
+    "fiveMinutePower": 343
   },
   {
     "id": "wpro-anya-louw",
@@ -363,10 +453,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 300,
     "weightKg": 61.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 855,
+    "cda": 0.26,
+    "rating": 68,
+    "compoundScore": 2097.6,
+    "fiveMinutePower": 359.2
   },
   {
     "id": "wpro-nicole-steigenga",
@@ -375,10 +471,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Classics/Domestique",
+    "phenotype": "Rouleur",
     "criticalPower": 302,
     "weightKg": 62,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 876,
+    "cda": 0.242,
+    "rating": 69.1,
+    "compoundScore": 2074.9,
+    "fiveMinutePower": 358.7
   },
   {
     "id": "wpro-tess-moerman",
@@ -387,10 +489,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 285,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 812,
+    "cda": 0.252,
+    "rating": 65.1,
+    "compoundScore": 1978.6,
+    "fiveMinutePower": 341.7
   },
   {
     "id": "wpro-fauve-bastiaenssen",
@@ -399,10 +507,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 280,
     "weightKg": 59,
-    "heightCm": 176
+    "heightCm": 176,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 798,
+    "cda": 0.268,
+    "rating": 61.7,
+    "compoundScore": 1921.1,
+    "fiveMinutePower": 336.7
   },
   {
     "id": "wpro-emma-siegers",
@@ -411,10 +525,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 262,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 760,
+    "cda": 0.229,
+    "rating": 58.9,
+    "compoundScore": 1705.3,
+    "fiveMinutePower": 314.5
   },
   {
     "id": "wpro-kasia-niewiadoma",
@@ -423,10 +543,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "GC/Climber/Puncheur/Gravel",
+    "phenotype": "All-Rounder",
     "criticalPower": 308,
     "weightKg": 50,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 872,
+    "cda": 0.227,
+    "rating": 88.2,
+    "compoundScore": 2635.4,
+    "fiveMinutePower": 363
   },
   {
     "id": "wpro-neve-bradbury",
@@ -435,10 +561,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 295,
     "weightKg": 49,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 835,
+    "cda": 0.22,
+    "rating": 84.3,
+    "compoundScore": 2488.1,
+    "fiveMinutePower": 349.2
   },
   {
     "id": "wpro-antonia-niedermaier",
@@ -447,10 +579,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "GC/Climber/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 315,
     "weightKg": 53,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 891,
+    "cda": 0.231,
+    "rating": 87.6,
+    "compoundScore": 2629.8,
+    "fiveMinutePower": 373.3
   },
   {
     "id": "wpro-chloe-dygert",
@@ -459,10 +597,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Track/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 378,
     "weightKg": 65,
-    "heightCm": 176
+    "heightCm": 176,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 1096,
+    "cda": 0.258,
+    "rating": 94.6,
+    "compoundScore": 2940.2,
+    "fiveMinutePower": 437.2
   },
   {
     "id": "wpro-zoe-backstedt",
@@ -471,10 +615,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics/Cross/Track",
+    "phenotype": "Rouleur",
     "criticalPower": 368,
     "weightKg": 65,
-    "heightCm": 173
+    "heightCm": 173,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 1067,
+    "cda": 0.255,
+    "rating": 90.7,
+    "compoundScore": 2807.3,
+    "fiveMinutePower": 427.2
   },
   {
     "id": "wpro-shirin-van-anrooij",
@@ -483,10 +633,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Cross/Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 322,
     "weightKg": 57,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 18750,
+    "maxSprintPower": 911,
+    "cda": 0.235,
+    "rating": 86.1,
+    "compoundScore": 2593.7,
+    "fiveMinutePower": 384.5
   },
   {
     "id": "wpro-cecilie-uttrup-ludwig",
@@ -495,10 +651,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "DEN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 305,
     "weightKg": 54.5,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 18000,
+    "maxSprintPower": 863,
+    "cda": 0.238,
+    "rating": 81.1,
+    "compoundScore": 2444.5,
+    "fiveMinutePower": 365
   },
   {
     "id": "wpro-chiara-consonni",
@@ -507,10 +669,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 318,
     "weightKg": 58.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 21500,
+    "maxSprintPower": 1240,
+    "cda": 0.248,
+    "rating": 84.8,
+    "compoundScore": 2595.6,
+    "fiveMinutePower": 389.7
   },
   {
     "id": "wpro-soraya-paladin",
@@ -519,10 +687,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 302,
     "weightKg": 56.5,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 861,
+    "cda": 0.252,
+    "rating": 73.5,
+    "compoundScore": 2245.2,
+    "fiveMinutePower": 356.2
   },
   {
     "id": "wpro-agnieszka-skalniak-sojka",
@@ -531,10 +705,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 322,
     "weightKg": 61,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 934,
+    "cda": 0.242,
+    "rating": 77.4,
+    "compoundScore": 2340.3,
+    "fiveMinutePower": 377.8
   },
   {
     "id": "wpro-rosa-maria-kloser",
@@ -543,10 +723,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Gravel/Breakaway/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 305,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 885,
+    "cda": 0.229,
+    "rating": 74.5,
+    "compoundScore": 2203.6,
+    "fiveMinutePower": 357.5
   },
   {
     "id": "wpro-maike-van-der-duin",
@@ -555,10 +741,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 310,
     "weightKg": 60,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 22000,
+    "maxSprintPower": 1209,
+    "cda": 0.25,
+    "rating": 80,
+    "compoundScore": 2449.1,
+    "fiveMinutePower": 383.3
   },
   {
     "id": "wpro-justyna-czapla",
@@ -567,10 +759,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 315,
     "weightKg": 61.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 898,
+    "cda": 0.26,
+    "rating": 73.6,
+    "compoundScore": 2276.4,
+    "fiveMinutePower": 374.2
   },
   {
     "id": "wpro-tiffany-cromwell",
@@ -579,10 +777,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Gravel/Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 295,
     "weightKg": 58,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 841,
+    "cda": 0.255,
+    "rating": 69.3,
+    "compoundScore": 2122.1,
+    "fiveMinutePower": 350.8
   },
   {
     "id": "wpro-maria-martins",
@@ -591,10 +795,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 292,
     "weightKg": 59,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 21750,
+    "maxSprintPower": 1139,
+    "cda": 0.248,
+    "rating": 74.1,
+    "compoundScore": 2251.9,
+    "fiveMinutePower": 364.5
   },
   {
     "id": "wpro-wilma-aintila",
@@ -603,10 +813,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FIN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 295,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 841,
+    "cda": 0.255,
+    "rating": 67.7,
+    "compoundScore": 2070.9,
+    "fiveMinutePower": 352.5
   },
   {
     "id": "wpro-anastasiya-kolesava",
@@ -615,10 +831,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BLR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 282,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 804,
+    "cda": 0.248,
+    "rating": 65.2,
+    "compoundScore": 1967.8,
+    "fiveMinutePower": 337.8
   },
   {
     "id": "wpro-jony-van-den-eijnden",
@@ -627,10 +849,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 286,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 815,
+    "cda": 0.253,
+    "rating": 65.2,
+    "compoundScore": 1983.1,
+    "fiveMinutePower": 343.5
   },
   {
     "id": "wpro-senne-knaven",
@@ -639,10 +867,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 265,
     "weightKg": 57,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20250,
+    "maxSprintPower": 859,
+    "cda": 0.239,
+    "rating": 65.2,
+    "compoundScore": 1939.6,
+    "fiveMinutePower": 332.5
   },
   {
     "id": "wpro-femke-van-goethem",
@@ -651,10 +885,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 276,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 800,
+    "cda": 0.236,
+    "rating": 62,
+    "compoundScore": 1826,
+    "fiveMinutePower": 331
   },
   {
     "id": "wpro-cleo-kiekens",
@@ -663,10 +903,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 264,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 752,
+    "cda": 0.25,
+    "rating": 58.1,
+    "compoundScore": 1748.6,
+    "fiveMinutePower": 319.8
   },
   {
     "id": "wpro-julie-stockman",
@@ -675,10 +921,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 265,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 755,
+    "cda": 0.252,
+    "rating": 58.1,
+    "compoundScore": 1753.7,
+    "fiveMinutePower": 321.7
   },
   {
     "id": "wpro-ilse-grit",
@@ -687,10 +939,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 271,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 786,
+    "cda": 0.238,
+    "rating": 59.6,
+    "compoundScore": 1756.6,
+    "fiveMinutePower": 326
   },
   {
     "id": "wpro-julie-bego",
@@ -699,10 +957,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 294,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 832,
+    "cda": 0.229,
+    "rating": 79.9,
+    "compoundScore": 2376,
+    "fiveMinutePower": 351.5
   },
   {
     "id": "wpro-nikola-noskova",
@@ -711,10 +975,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CZE",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Cross",
+    "phenotype": "Climber",
     "criticalPower": 290,
     "weightKg": 52.5,
-    "heightCm": 156
+    "heightCm": 156,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 800,
+    "cda": 0.236,
+    "rating": 74.4,
+    "compoundScore": 2223.5,
+    "fiveMinutePower": 341.7
   },
   {
     "id": "wpro-victorie-guilman",
@@ -723,10 +993,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 284,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 784,
+    "cda": 0.245,
+    "rating": 71.1,
+    "compoundScore": 2146.1,
+    "fiveMinutePower": 335.7
   },
   {
     "id": "wpro-amalie-dideriksen",
@@ -735,10 +1011,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "DEN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Sprinter",
+    "phenotype": "Sprinter",
     "criticalPower": 314,
     "weightKg": 59.5,
-    "heightCm": 175
+    "heightCm": 175,
+    "wPrimeJoules": 22000,
+    "maxSprintPower": 1225,
+    "cda": 0.26,
+    "rating": 81.3,
+    "compoundScore": 2521.5,
+    "fiveMinutePower": 387.3
   },
   {
     "id": "wpro-ema-comte",
@@ -747,10 +1029,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur",
+    "phenotype": "Climber",
     "criticalPower": 284,
     "weightKg": 54,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 784,
+    "cda": 0.25,
+    "rating": 69.4,
+    "compoundScore": 2107.3,
+    "fiveMinutePower": 337.3
   },
   {
     "id": "wpro-marion-borras",
@@ -759,10 +1047,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 312,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 905,
+    "cda": 0.234,
+    "rating": 75.5,
+    "compoundScore": 2253.4,
+    "fiveMinutePower": 366.2
   },
   {
     "id": "wpro-nadia-quagliotto",
@@ -771,10 +1065,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Domestique",
+    "phenotype": "Puncheur",
     "criticalPower": 292,
     "weightKg": 56,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 946,
+    "cda": 0.242,
+    "rating": 76.1,
+    "compoundScore": 2297.2,
+    "fiveMinutePower": 358.7
   },
   {
     "id": "wpro-victoire-berteau",
@@ -783,10 +1083,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Track",
+    "phenotype": "Puncheur",
     "criticalPower": 310,
     "weightKg": 59.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 21000,
+    "maxSprintPower": 1004,
+    "cda": 0.249,
+    "rating": 79.4,
+    "compoundScore": 2426.9,
+    "fiveMinutePower": 380
   },
   {
     "id": "wpro-martina-alzini",
@@ -795,10 +1101,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 304,
     "weightKg": 59,
-    "heightCm": 185
+    "heightCm": 185,
+    "wPrimeJoules": 21750,
+    "maxSprintPower": 1186,
+    "cda": 0.27,
+    "rating": 76.6,
+    "compoundScore": 2402.6,
+    "fiveMinutePower": 376.5
   },
   {
     "id": "wpro-mijntje-geurts",
@@ -807,10 +1119,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Domestique",
+    "phenotype": "Puncheur",
     "criticalPower": 288,
     "weightKg": 56,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 933,
+    "cda": 0.242,
+    "rating": 74.5,
+    "compoundScore": 2246.2,
+    "fiveMinutePower": 354.7
   },
   {
     "id": "wpro-hannah-ludwig",
@@ -819,10 +1137,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 318,
     "weightKg": 62,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 922,
+    "cda": 0.241,
+    "rating": 75.2,
+    "compoundScore": 2264.1,
+    "fiveMinutePower": 374.7
   },
   {
     "id": "wpro-malwina-mul",
@@ -831,10 +1155,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 292,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20500,
+    "maxSprintPower": 946,
+    "cda": 0.24,
+    "rating": 75.1,
+    "compoundScore": 2258.1,
+    "fiveMinutePower": 360.3
   },
   {
     "id": "wpro-kristyna-burlova",
@@ -843,10 +1173,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CZE",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 294,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 853,
+    "cda": 0.231,
+    "rating": 69.8,
+    "compoundScore": 2062.2,
+    "fiveMinutePower": 347.3
   },
   {
     "id": "wpro-katie-scott",
@@ -855,10 +1191,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 258,
     "weightKg": 56,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 836,
+    "cda": 0.238,
+    "rating": 63.5,
+    "compoundScore": 1882.3,
+    "fiveMinutePower": 324.7
   },
   {
     "id": "wpro-morven-yeoman",
@@ -867,10 +1209,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 268,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 764,
+    "cda": 0.252,
+    "rating": 59.1,
+    "compoundScore": 1786.6,
+    "fiveMinutePower": 324.7
   },
   {
     "id": "wpro-tiffany-keep",
@@ -879,10 +1227,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "RSA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 271,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 786,
+    "cda": 0.238,
+    "rating": 59.6,
+    "compoundScore": 1756.6,
+    "fiveMinutePower": 326
   },
   {
     "id": "wpro-lucy-lee",
@@ -891,10 +1245,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 261,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 744,
+    "cda": 0.255,
+    "rating": 55.8,
+    "compoundScore": 1690.7,
+    "fiveMinutePower": 318.5
   },
   {
     "id": "wpro-noemie-thomson",
@@ -903,10 +1263,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 261,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 744,
+    "cda": 0.257,
+    "rating": 55.5,
+    "compoundScore": 1685.5,
+    "fiveMinutePower": 319.3
   },
   {
     "id": "wpro-cedrine-kerbaol",
@@ -915,10 +1281,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "GC/Time Trialist/Climber",
+    "phenotype": "All-Rounder",
     "criticalPower": 330,
     "weightKg": 56,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 18500,
+    "maxSprintPower": 934,
+    "cda": 0.239,
+    "rating": 90.2,
+    "compoundScore": 2739.3,
+    "fiveMinutePower": 391.7
   },
   {
     "id": "wpro-noemi-ruegg",
@@ -927,10 +1299,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SUI",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 318,
     "weightKg": 55,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 19500,
+    "maxSprintPower": 1030,
+    "cda": 0.238,
+    "rating": 88,
+    "compoundScore": 2667.1,
+    "fiveMinutePower": 383
   },
   {
     "id": "wpro-kristen-faulkner",
@@ -939,10 +1317,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics/Breakaway/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 352,
     "weightKg": 61.5,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 1021,
+    "cda": 0.244,
+    "rating": 88.6,
+    "compoundScore": 2704.5,
+    "fiveMinutePower": 407.8
   },
   {
     "id": "wpro-magdeleine-vallieres",
@@ -951,10 +1335,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 306,
     "weightKg": 54,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 19250,
+    "maxSprintPower": 991,
+    "cda": 0.235,
+    "rating": 84.3,
+    "compoundScore": 2537.5,
+    "fiveMinutePower": 370.2
   },
   {
     "id": "wpro-axelle-dubau-prevot",
@@ -963,10 +1353,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Cross/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 292,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 806,
+    "cda": 0.245,
+    "rating": 74.3,
+    "compoundScore": 2249.7,
+    "fiveMinutePower": 343.7
   },
   {
     "id": "wpro-alice-towers",
@@ -975,10 +1371,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 298,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 822,
+    "cda": 0.252,
+    "rating": 74.4,
+    "compoundScore": 2275.6,
+    "fiveMinutePower": 352.2
   },
   {
     "id": "wpro-henrietta-christie",
@@ -987,10 +1389,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NZL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 296,
     "weightKg": 54.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 18000,
+    "maxSprintPower": 838,
+    "cda": 0.234,
+    "rating": 77.8,
+    "compoundScore": 2325.4,
+    "fiveMinutePower": 356
   },
   {
     "id": "wpro-solbjork-minke-anderson",
@@ -999,10 +1407,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "DEN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 292,
     "weightKg": 54,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 806,
+    "cda": 0.25,
+    "rating": 72.5,
+    "compoundScore": 2208.4,
+    "fiveMinutePower": 345.3
   },
   {
     "id": "wpro-nina-berton",
@@ -1011,10 +1425,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "LUX",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 304,
     "weightKg": 56.5,
-    "heightCm": 174
+    "heightCm": 174,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 985,
+    "cda": 0.253,
+    "rating": 79.2,
+    "compoundScore": 2431.7,
+    "fiveMinutePower": 370.7
   },
   {
     "id": "wpro-alexandra-volstad",
@@ -1023,10 +1443,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 302,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 876,
+    "cda": 0.229,
+    "rating": 73.3,
+    "compoundScore": 2166.7,
+    "fiveMinutePower": 354.5
   },
   {
     "id": "wpro-babette-van-der-wolf",
@@ -1035,10 +1461,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Sprinter",
+    "phenotype": "Sprinter",
     "criticalPower": 306,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 21750,
+    "maxSprintPower": 1193,
+    "cda": 0.245,
+    "rating": 79.9,
+    "compoundScore": 2428.2,
+    "fiveMinutePower": 378.5
   },
   {
     "id": "wpro-stina-kagevi",
@@ -1047,10 +1479,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SWE",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 308,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 893,
+    "cda": 0.236,
+    "rating": 73.5,
+    "compoundScore": 2196.2,
+    "fiveMinutePower": 363
   },
   {
     "id": "wpro-alexis-magner",
@@ -1059,10 +1497,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique/Rouleur",
+    "phenotype": "Domestique",
     "criticalPower": 306,
     "weightKg": 60,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 872,
+    "cda": 0.258,
+    "rating": 71.5,
+    "compoundScore": 2202.2,
+    "fiveMinutePower": 363.5
   },
   {
     "id": "wpro-mirre-knaven",
@@ -1071,10 +1515,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Cross/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 298,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 864,
+    "cda": 0.231,
+    "rating": 71.3,
+    "compoundScore": 2110,
+    "fiveMinutePower": 351.3
   },
   {
     "id": "wpro-auke-de-buysser",
@@ -1083,10 +1533,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 294,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 853,
+    "cda": 0.231,
+    "rating": 69.8,
+    "compoundScore": 2062.2,
+    "fiveMinutePower": 347.3
   },
   {
     "id": "wpro-caoimhe-o-brien",
@@ -1095,10 +1551,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "IRL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 284,
     "weightKg": 57,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 809,
+    "cda": 0.246,
+    "rating": 66.9,
+    "compoundScore": 2016.2,
+    "fiveMinutePower": 339
   },
   {
     "id": "wpro-demi-vollering",
@@ -1107,10 +1569,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "GC/Climber/Puncheur/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 348,
     "weightKg": 56,
-    "heightCm": 172
+    "heightCm": 172,
+    "wPrimeJoules": 18500,
+    "maxSprintPower": 985,
+    "cda": 0.245,
+    "rating": 97.7,
+    "compoundScore": 2996.9,
+    "fiveMinutePower": 409.7
   },
   {
     "id": "wpro-evita-muzic",
@@ -1119,10 +1587,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 302,
     "weightKg": 50,
-    "heightCm": 170
+    "heightCm": 170,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 855,
+    "cda": 0.232,
+    "rating": 85,
+    "compoundScore": 2549,
+    "fiveMinutePower": 357
   },
   {
     "id": "wpro-juliette-berthet",
@@ -1131,10 +1605,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "GC/Climber/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 316,
     "weightKg": 53,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 894,
+    "cda": 0.233,
+    "rating": 87.8,
+    "compoundScore": 2643.9,
+    "fiveMinutePower": 374.3
   },
   {
     "id": "wpro-elise-chabbey",
@@ -1143,10 +1623,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SUI",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Breakaway/Climber",
+    "phenotype": "Puncheur",
     "criticalPower": 320,
     "weightKg": 55.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 1037,
+    "cda": 0.242,
+    "rating": 88.1,
+    "compoundScore": 2682.3,
+    "fiveMinutePower": 385.8
   },
   {
     "id": "wpro-lauren-dickson",
@@ -1155,10 +1641,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 302,
     "weightKg": 53.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 855,
+    "cda": 0.233,
+    "rating": 81.4,
+    "compoundScore": 2438.2,
+    "fiveMinutePower": 361.2
   },
   {
     "id": "wpro-celia-gery",
@@ -1167,10 +1659,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Puncheur/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 305,
     "weightKg": 54.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 19250,
+    "maxSprintPower": 988,
+    "cda": 0.235,
+    "rating": 83.1,
+    "compoundScore": 2500.6,
+    "fiveMinutePower": 369.2
   },
   {
     "id": "wpro-vittoria-guazzini",
@@ -1179,10 +1677,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Track/Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 342,
     "weightKg": 62,
-    "heightCm": 176
+    "heightCm": 176,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 992,
+    "cda": 0.253,
+    "rating": 83.3,
+    "compoundScore": 2563.5,
+    "fiveMinutePower": 398.7
   },
   {
     "id": "wpro-lea-curinier",
@@ -1191,10 +1695,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 292,
     "weightKg": 53,
-    "heightCm": 170
+    "heightCm": 170,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 806,
+    "cda": 0.252,
+    "rating": 73.3,
+    "compoundScore": 2239.3,
+    "fiveMinutePower": 344.5
   },
   {
     "id": "wpro-eglantine-rayer",
@@ -1203,10 +1713,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 286,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 809,
+    "cda": 0.229,
+    "rating": 76.5,
+    "compoundScore": 2269.1,
+    "fiveMinutePower": 343.5
   },
   {
     "id": "wpro-kate-courtney",
@@ -1215,10 +1731,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "MTB/Gravel/Climber",
+    "phenotype": "Climber",
     "criticalPower": 298,
     "weightKg": 54.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 822,
+    "cda": 0.248,
+    "rating": 74.8,
+    "compoundScore": 2275.6,
+    "fiveMinutePower": 352.2
   },
   {
     "id": "wpro-franziska-koch",
@@ -1227,10 +1749,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 332,
     "weightKg": 61,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 946,
+    "cda": 0.258,
+    "rating": 80.8,
+    "compoundScore": 2497.7,
+    "fiveMinutePower": 390.3
   },
   {
     "id": "wpro-eva-van-agt",
@@ -1239,10 +1767,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/Domestique",
+    "phenotype": "Puncheur",
     "criticalPower": 302,
     "weightKg": 55.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 978,
+    "cda": 0.24,
+    "rating": 80.7,
+    "compoundScore": 2437.9,
+    "fiveMinutePower": 367.8
   },
   {
     "id": "wpro-amber-kraak",
@@ -1251,10 +1785,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Breakaway/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 340,
     "weightKg": 62.5,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 18000,
+    "maxSprintPower": 969,
+    "cda": 0.263,
+    "rating": 82.2,
+    "compoundScore": 2560,
+    "fiveMinutePower": 400
   },
   {
     "id": "wpro-ally-wollaston",
@@ -1263,10 +1803,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NZL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 320,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 21750,
+    "maxSprintPower": 1248,
+    "cda": 0.245,
+    "rating": 85.6,
+    "compoundScore": 2611.1,
+    "fiveMinutePower": 392.5
   },
   {
     "id": "wpro-marie-le-net",
@@ -1275,10 +1821,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Classics/Rouleur/Domestique",
+    "phenotype": "Rouleur",
     "criticalPower": 310,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 899,
+    "cda": 0.234,
+    "rating": 74.8,
+    "compoundScore": 2228.9,
+    "fiveMinutePower": 364.2
   },
   {
     "id": "wpro-puck-pieterse",
@@ -1287,10 +1839,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/MTB/Cross/Puncheur/Climber",
+    "phenotype": "Puncheur",
     "criticalPower": 330,
     "weightKg": 56,
-    "heightCm": 170
+    "heightCm": 170,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 1069,
+    "cda": 0.248,
+    "rating": 91.5,
+    "compoundScore": 2809.7,
+    "fiveMinutePower": 396.7
   },
   {
     "id": "wpro-yara-kastelijn",
@@ -1299,10 +1857,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Cross/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 308,
     "weightKg": 53.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 850,
+    "cda": 0.247,
+    "rating": 79.7,
+    "compoundScore": 2429.2,
+    "fiveMinutePower": 360.5
   },
   {
     "id": "wpro-lotte-claes",
@@ -1311,10 +1875,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Breakaway/Climber",
+    "phenotype": "Climber",
     "criticalPower": 312,
     "weightKg": 56,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 861,
+    "cda": 0.247,
+    "rating": 79,
+    "compoundScore": 2405.2,
+    "fiveMinutePower": 367
   },
   {
     "id": "wpro-christina-schweinberger",
@@ -1323,10 +1893,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUT",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 342,
     "weightKg": 62,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 992,
+    "cda": 0.242,
+    "rating": 84.4,
+    "compoundScore": 2563.5,
+    "fiveMinutePower": 398.7
   },
   {
     "id": "wpro-sara-casasola",
@@ -1335,10 +1911,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Climber",
+    "phenotype": "Climber",
     "criticalPower": 294,
     "weightKg": 53.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 811,
+    "cda": 0.245,
+    "rating": 74.1,
+    "compoundScore": 2244.2,
+    "fiveMinutePower": 346.5
   },
   {
     "id": "wpro-ceylin-del-carmen-alvarado",
@@ -1347,10 +1929,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 298,
     "weightKg": 54.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 19250,
+    "maxSprintPower": 966,
+    "cda": 0.235,
+    "rating": 80.2,
+    "compoundScore": 2406.7,
+    "fiveMinutePower": 362.2
   },
   {
     "id": "wpro-charlotte-kool",
@@ -1359,10 +1947,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Sprinter",
+    "phenotype": "Sprinter",
     "criticalPower": 332,
     "weightKg": 61,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 22500,
+    "maxSprintPower": 1295,
+    "cda": 0.251,
+    "rating": 88.3,
+    "compoundScore": 2715.6,
+    "fiveMinutePower": 407
   },
   {
     "id": "wpro-millie-couzens",
@@ -1371,10 +1965,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Cross/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 308,
     "weightKg": 58,
-    "heightCm": 172
+    "heightCm": 172,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 893,
+    "cda": 0.242,
+    "rating": 74.3,
+    "compoundScore": 2240.7,
+    "fiveMinutePower": 360.5
   },
   {
     "id": "wpro-flora-perkins",
@@ -1383,10 +1983,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Track/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 300,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 855,
+    "cda": 0.248,
+    "rating": 71.9,
+    "compoundScore": 2183.1,
+    "fiveMinutePower": 355.8
   },
   {
     "id": "wpro-marthe-truyen",
@@ -1395,10 +2001,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Cross/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 302,
     "weightKg": 58.5,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 861,
+    "cda": 0.256,
+    "rating": 71.3,
+    "compoundScore": 2188.8,
+    "fiveMinutePower": 357.8
   },
   {
     "id": "wpro-aniek-van-alphen",
@@ -1407,10 +2019,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross",
+    "phenotype": "Puncheur",
     "criticalPower": 286,
     "weightKg": 55.5,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 927,
+    "cda": 0.245,
+    "rating": 73.7,
+    "compoundScore": 2230.4,
+    "fiveMinutePower": 351.8
   },
   {
     "id": "wpro-julie-de-wilde",
@@ -1419,10 +2037,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 302,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 876,
+    "cda": 0.233,
+    "rating": 72.1,
+    "compoundScore": 2140,
+    "fiveMinutePower": 355.3
   },
   {
     "id": "wpro-mylene-de-zoete",
@@ -1431,10 +2055,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 304,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 22000,
+    "maxSprintPower": 1186,
+    "cda": 0.246,
+    "rating": 78.7,
+    "compoundScore": 2392.9,
+    "fiveMinutePower": 377.3
   },
   {
     "id": "wpro-xaydee-van-sinaey",
@@ -1443,10 +2073,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 288,
     "weightKg": 56.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 933,
+    "cda": 0.238,
+    "rating": 74.3,
+    "compoundScore": 2226.3,
+    "fiveMinutePower": 354.7
   },
   {
     "id": "wpro-evy-kuijpers",
@@ -1455,10 +2091,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 316,
     "weightKg": 62.5,
-    "heightCm": 183
+    "heightCm": 183,
+    "wPrimeJoules": 18000,
+    "maxSprintPower": 901,
+    "cda": 0.283,
+    "rating": 70.9,
+    "compoundScore": 2262,
+    "fiveMinutePower": 376
   },
   {
     "id": "wpro-fien-van-eynde",
@@ -1467,10 +2109,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 292,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 832,
+    "cda": 0.248,
+    "rating": 68.9,
+    "compoundScore": 2086,
+    "fiveMinutePower": 347.8
   },
   {
     "id": "wpro-julia-borgstrom",
@@ -1479,10 +2127,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SWE",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 281,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 815,
+    "cda": 0.234,
+    "rating": 64.1,
+    "compoundScore": 1888,
+    "fiveMinutePower": 335.2
   },
   {
     "id": "wpro-kaja-rysz",
@@ -1491,10 +2145,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 243,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 671,
+    "cda": 0.243,
+    "rating": 56.4,
+    "compoundScore": 1669.8,
+    "fiveMinutePower": 294.7
   },
   {
     "id": "wpro-magdalene-lind",
@@ -1503,10 +2163,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 231,
     "weightKg": 51.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 15250,
+    "maxSprintPower": 638,
+    "cda": 0.241,
+    "rating": 52.6,
+    "compoundScore": 1542.3,
+    "fiveMinutePower": 281.8
   },
   {
     "id": "wpro-laura-lizette-sander",
@@ -1515,10 +2181,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "EST",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 263,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 750,
+    "cda": 0.252,
+    "rating": 57.4,
+    "compoundScore": 1732,
+    "fiveMinutePower": 319.7
   },
   {
     "id": "wpro-stine-marie-snortheim",
@@ -1527,10 +2199,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 260,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 741,
+    "cda": 0.25,
+    "rating": 56.8,
+    "compoundScore": 1705.1,
+    "fiveMinutePower": 315.8
   },
   {
     "id": "wpro-oda-aune-gissinger",
@@ -1539,10 +2217,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 257,
     "weightKg": 58.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 20750,
+    "maxSprintPower": 833,
+    "cda": 0.25,
+    "rating": 60.3,
+    "compoundScore": 1818.5,
+    "fiveMinutePower": 326.2
   },
   {
     "id": "wpro-mona-mitterwallner",
@@ -1551,10 +2235,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUT",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "MTB/Climber",
+    "phenotype": "Climber",
     "criticalPower": 294,
     "weightKg": 49,
-    "heightCm": 158
+    "heightCm": 158,
+    "wPrimeJoules": 14500,
+    "maxSprintPower": 811,
+    "cda": 0.231,
+    "rating": 80.1,
+    "compoundScore": 2391.7,
+    "fiveMinutePower": 342.3
   },
   {
     "id": "wpro-petra-stiasny",
@@ -1563,10 +2253,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SUI",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 288,
     "weightKg": 49.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 815,
+    "cda": 0.221,
+    "rating": 80.3,
+    "compoundScore": 2365.2,
+    "fiveMinutePower": 342.2
   },
   {
     "id": "wpro-barbara-malcotti",
@@ -1575,10 +2271,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 294,
     "weightKg": 51,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 832,
+    "cda": 0.225,
+    "rating": 81,
+    "compoundScore": 2399.7,
+    "fiveMinutePower": 349.8
   },
   {
     "id": "wpro-titia-ryo",
@@ -1587,10 +2289,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 292,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 826,
+    "cda": 0.229,
+    "rating": 79,
+    "compoundScore": 2349,
+    "fiveMinutePower": 349.5
   },
   {
     "id": "wpro-nina-buijsman",
@@ -1599,10 +2307,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 300,
     "weightKg": 53.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 828,
+    "cda": 0.248,
+    "rating": 76.3,
+    "compoundScore": 2322.5,
+    "fiveMinutePower": 352.5
   },
   {
     "id": "wpro-thalita-de-jong",
@@ -1611,10 +2325,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Cross/Climber",
+    "phenotype": "Puncheur",
     "criticalPower": 318,
     "weightKg": 57.5,
-    "heightCm": 173
+    "heightCm": 173,
+    "wPrimeJoules": 20500,
+    "maxSprintPower": 1030,
+    "cda": 0.254,
+    "rating": 84.2,
+    "compoundScore": 2595.7,
+    "fiveMinutePower": 386.3
   },
   {
     "id": "wpro-iurani-blanco",
@@ -1623,10 +2343,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 284,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 784,
+    "cda": 0.245,
+    "rating": 71.1,
+    "compoundScore": 2146.1,
+    "fiveMinutePower": 335.7
   },
   {
     "id": "wpro-lily-williams",
@@ -1635,10 +2361,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 322,
     "weightKg": 61,
-    "heightCm": 170
+    "heightCm": 170,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 934,
+    "cda": 0.245,
+    "rating": 77.1,
+    "compoundScore": 2340.3,
+    "fiveMinutePower": 377.8
   },
   {
     "id": "wpro-maggie-coles-lyster",
@@ -1647,10 +2379,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 312,
     "weightKg": 59.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 22000,
+    "maxSprintPower": 1217,
+    "cda": 0.25,
+    "rating": 81.5,
+    "compoundScore": 2495.5,
+    "fiveMinutePower": 385.3
   },
   {
     "id": "wpro-marta-jaskulska",
@@ -1659,10 +2397,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 312,
     "weightKg": 60,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 889,
+    "cda": 0.253,
+    "rating": 74.3,
+    "compoundScore": 2275.5,
+    "fiveMinutePower": 369.5
   },
   {
     "id": "wpro-silvia-zanardi",
@@ -1671,10 +2415,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 304,
     "weightKg": 58.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 21500,
+    "maxSprintPower": 1186,
+    "cda": 0.248,
+    "rating": 79.1,
+    "compoundScore": 2412.4,
+    "fiveMinutePower": 375.7
   },
   {
     "id": "wpro-katia-ragusa",
@@ -1683,10 +2433,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Breakaway/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 296,
     "weightKg": 57.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 844,
+    "cda": 0.251,
+    "rating": 70.4,
+    "compoundScore": 2142.6,
+    "fiveMinutePower": 351
   },
   {
     "id": "wpro-kathrin-schweinberger",
@@ -1695,10 +2451,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUT",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 310,
     "weightKg": 60.5,
-    "heightCm": 172
+    "heightCm": 172,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 899,
+    "cda": 0.246,
+    "rating": 72.7,
+    "compoundScore": 2202.1,
+    "fiveMinutePower": 365
   },
   {
     "id": "wpro-marit-raaijmakers",
@@ -1707,10 +2469,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 310,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 884,
+    "cda": 0.257,
+    "rating": 72.9,
+    "compoundScore": 2242.5,
+    "fiveMinutePower": 368.3
   },
   {
     "id": "wpro-carlotta-cipressi",
@@ -1719,10 +2487,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 298,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 849,
+    "cda": 0.252,
+    "rating": 69.9,
+    "compoundScore": 2132,
+    "fiveMinutePower": 354.7
   },
   {
     "id": "wpro-jente-koops",
@@ -1731,10 +2505,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 282,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 804,
+    "cda": 0.253,
+    "rating": 63.7,
+    "compoundScore": 1937.1,
+    "fiveMinutePower": 339.5
   },
   {
     "id": "wpro-usoa-ostolaza",
@@ -1743,10 +2523,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 306,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 866,
+    "cda": 0.229,
+    "rating": 85,
+    "compoundScore": 2541,
+    "fiveMinutePower": 363.5
   },
   {
     "id": "wpro-paula-patino",
@@ -1755,10 +2541,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "COL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 286,
     "weightKg": 49.5,
-    "heightCm": 155
+    "heightCm": 155,
+    "wPrimeJoules": 14750,
+    "maxSprintPower": 789,
+    "cda": 0.229,
+    "rating": 76.5,
+    "compoundScore": 2269.4,
+    "fiveMinutePower": 335.2
   },
   {
     "id": "wpro-debora-silvestri",
@@ -1767,10 +2559,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur",
+    "phenotype": "Climber",
     "criticalPower": 294,
     "weightKg": 53,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 811,
+    "cda": 0.246,
+    "rating": 74.7,
+    "compoundScore": 2265.3,
+    "fiveMinutePower": 346.5
   },
   {
     "id": "wpro-yuliia-biriukova",
@@ -1779,10 +2577,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "UKR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Climber/Breakaway",
+    "phenotype": "Rouleur",
     "criticalPower": 302,
     "weightKg": 55.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15250,
+    "maxSprintPower": 876,
+    "cda": 0.225,
+    "rating": 76.1,
+    "compoundScore": 2243.1,
+    "fiveMinutePower": 352.8
   },
   {
     "id": "wpro-arianna-fidanza",
@@ -1791,10 +2595,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Sprinter",
+    "phenotype": "Sprinter",
     "criticalPower": 304,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 21500,
+    "maxSprintPower": 1186,
+    "cda": 0.243,
+    "rating": 79.6,
+    "compoundScore": 2412.4,
+    "fiveMinutePower": 375.7
   },
   {
     "id": "wpro-tiril-jorgensen",
@@ -1803,10 +2613,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 292,
     "weightKg": 56.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 946,
+    "cda": 0.243,
+    "rating": 75.4,
+    "compoundScore": 2276.8,
+    "fiveMinutePower": 358.7
   },
   {
     "id": "wpro-idoia-eraso",
@@ -1815,10 +2631,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Domestique",
+    "phenotype": "Puncheur",
     "criticalPower": 284,
     "weightKg": 55,
-    "heightCm": 170
+    "heightCm": 170,
+    "wPrimeJoules": 19500,
+    "maxSprintPower": 920,
+    "cda": 0.246,
+    "rating": 73.1,
+    "compoundScore": 2214.6,
+    "fiveMinutePower": 349
   },
   {
     "id": "wpro-cristina-tonetti",
@@ -1827,10 +2649,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 294,
     "weightKg": 57,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20250,
+    "maxSprintPower": 953,
+    "cda": 0.239,
+    "rating": 76.2,
+    "compoundScore": 2292.7,
+    "fiveMinutePower": 361.5
   },
   {
     "id": "wpro-marjolein-van-t-geloof",
@@ -1839,10 +2667,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 312,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 905,
+    "cda": 0.238,
+    "rating": 74.3,
+    "compoundScore": 2226.3,
+    "fiveMinutePower": 367
   },
   {
     "id": "wpro-sara-fiorin",
@@ -1851,10 +2685,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 290,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 21250,
+    "maxSprintPower": 1131,
+    "cda": 0.241,
+    "rating": 74.6,
+    "compoundScore": 2244.8,
+    "fiveMinutePower": 360.8
   },
   {
     "id": "wpro-catalina-anais-soto",
@@ -1863,10 +2703,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CHI",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 288,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 835,
+    "cda": 0.229,
+    "rating": 68.1,
+    "compoundScore": 1999,
+    "fiveMinutePower": 340.5
   },
   {
     "id": "wpro-gaia-realini",
@@ -1875,10 +2721,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 272,
     "weightKg": 44,
-    "heightCm": 150
+    "heightCm": 150,
+    "wPrimeJoules": 14500,
+    "maxSprintPower": 770,
+    "cda": 0.201,
+    "rating": 81.3,
+    "compoundScore": 2332.1,
+    "fiveMinutePower": 320.3
   },
   {
     "id": "wpro-niamh-fisher-black",
@@ -1887,10 +2739,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NZL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 298,
     "weightKg": 49,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 843,
+    "cda": 0.22,
+    "rating": 85.6,
+    "compoundScore": 2531,
+    "fiveMinutePower": 352.2
   },
   {
     "id": "wpro-isabella-holmgren",
@@ -1899,10 +2757,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/MTB/Cross",
+    "phenotype": "All-Rounder",
     "criticalPower": 308,
     "weightKg": 53,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 872,
+    "cda": 0.232,
+    "rating": 84.4,
+    "compoundScore": 2532.1,
+    "fiveMinutePower": 366.3
   },
   {
     "id": "wpro-ricarda-bauernfeind",
@@ -1911,10 +2775,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 298,
     "weightKg": 52.5,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 843,
+    "cda": 0.233,
+    "rating": 80.4,
+    "compoundScore": 2407.2,
+    "fiveMinutePower": 355.5
   },
   {
     "id": "wpro-riejanne-markus",
@@ -1923,10 +2793,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/GC",
+    "phenotype": "Rouleur",
     "criticalPower": 356,
     "weightKg": 63,
-    "heightCm": 181
+    "heightCm": 181,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 1032,
+    "cda": 0.26,
+    "rating": 87.3,
+    "compoundScore": 2714,
+    "fiveMinutePower": 413.5
   },
   {
     "id": "wpro-amanda-spratt",
@@ -1935,10 +2811,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 296,
     "weightKg": 52.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 817,
+    "cda": 0.242,
+    "rating": 76.2,
+    "compoundScore": 2302.3,
+    "fiveMinutePower": 347.7
   },
   {
     "id": "wpro-blanka-vas",
@@ -1947,10 +2829,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "HUN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics/Cross/MTB",
+    "phenotype": "Puncheur",
     "criticalPower": 308,
     "weightKg": 55,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 19500,
+    "maxSprintPower": 998,
+    "cda": 0.238,
+    "rating": 83.8,
+    "compoundScore": 2529.6,
+    "fiveMinutePower": 373
   },
   {
     "id": "wpro-anna-henderson",
@@ -1959,10 +2847,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 346,
     "weightKg": 62,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 1003,
+    "cda": 0.238,
+    "rating": 86.4,
+    "compoundScore": 2615.2,
+    "fiveMinutePower": 402.7
   },
   {
     "id": "wpro-elisa-balsamo",
@@ -1971,10 +2865,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Sprinter",
+    "phenotype": "Sprinter",
     "criticalPower": 322,
     "weightKg": 58,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 21250,
+    "maxSprintPower": 1256,
+    "cda": 0.247,
+    "rating": 86.9,
+    "compoundScore": 2660.7,
+    "fiveMinutePower": 392.8
   },
   {
     "id": "wpro-lucinda-brand",
@@ -1983,10 +2883,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 330,
     "weightKg": 60.5,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 941,
+    "cda": 0.262,
+    "rating": 80.2,
+    "compoundScore": 2492.6,
+    "fiveMinutePower": 388.3
   },
   {
     "id": "wpro-loes-adegeest",
@@ -1995,10 +2901,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Time Trialist/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 324,
     "weightKg": 59.5,
-    "heightCm": 169
+    "heightCm": 169,
+    "wPrimeJoules": 21000,
+    "maxSprintPower": 1050,
+    "cda": 0.254,
+    "rating": 84.6,
+    "compoundScore": 2609,
+    "fiveMinutePower": 394
   },
   {
     "id": "wpro-fleur-moors",
@@ -2007,10 +2919,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Cross/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 304,
     "weightKg": 56,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 985,
+    "cda": 0.238,
+    "rating": 81.4,
+    "compoundScore": 2453.5,
+    "fiveMinutePower": 370.7
   },
   {
     "id": "wpro-margot-vanpachtenbeke",
@@ -2019,10 +2937,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 308,
     "weightKg": 57,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 20250,
+    "maxSprintPower": 998,
+    "cda": 0.245,
+    "rating": 81.3,
+    "compoundScore": 2473.7,
+    "fiveMinutePower": 375.5
   },
   {
     "id": "wpro-ava-holmgren",
@@ -2031,10 +2955,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/MTB/Climber",
+    "phenotype": "Climber",
     "criticalPower": 284,
     "weightKg": 53,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 784,
+    "cda": 0.246,
+    "rating": 70.7,
+    "compoundScore": 2136.5,
+    "fiveMinutePower": 336.5
   },
   {
     "id": "wpro-emma-norsgaard-bjerg",
@@ -2043,10 +2973,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "DEN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 332,
     "weightKg": 62,
-    "heightCm": 172
+    "heightCm": 172,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 963,
+    "cda": 0.249,
+    "rating": 79.7,
+    "compoundScore": 2436.5,
+    "fiveMinutePower": 388.7
   },
   {
     "id": "wpro-felicity-wilson-haffenden",
@@ -2055,10 +2991,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 314,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 911,
+    "cda": 0.234,
+    "rating": 76.3,
+    "compoundScore": 2278.1,
+    "fiveMinutePower": 368.2
   },
   {
     "id": "wpro-clara-copponi",
@@ -2067,10 +3009,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 312,
     "weightKg": 59.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 22000,
+    "maxSprintPower": 1217,
+    "cda": 0.25,
+    "rating": 81.5,
+    "compoundScore": 2495.5,
+    "fiveMinutePower": 385.3
   },
   {
     "id": "wpro-lauretta-hanson",
@@ -2079,10 +3027,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 318,
     "weightKg": 61.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 906,
+    "cda": 0.26,
+    "rating": 74.8,
+    "compoundScore": 2313.1,
+    "fiveMinutePower": 377.2
   },
   {
     "id": "wpro-monica-trinca-colonel",
@@ -2091,10 +3045,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 304,
     "weightKg": 51.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 860,
+    "cda": 0.227,
+    "rating": 84.7,
+    "compoundScore": 2525.8,
+    "fiveMinutePower": 360.7
   },
   {
     "id": "wpro-nadia-gontova",
@@ -2103,10 +3063,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 294,
     "weightKg": 51,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 832,
+    "cda": 0.225,
+    "rating": 81,
+    "compoundScore": 2399.7,
+    "fiveMinutePower": 349.8
   },
   {
     "id": "wpro-ella-wyllie",
@@ -2115,10 +3081,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NZL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 302,
     "weightKg": 53,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 855,
+    "cda": 0.232,
+    "rating": 81.9,
+    "compoundScore": 2449.8,
+    "fiveMinutePower": 360.3
   },
   {
     "id": "wpro-silke-smulders",
@@ -2127,10 +3099,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 302,
     "weightKg": 53.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 855,
+    "cda": 0.231,
+    "rating": 81.6,
+    "compoundScore": 2438.2,
+    "fiveMinutePower": 361.2
   },
   {
     "id": "wpro-mackenzie-coupland",
@@ -2139,10 +3117,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 296,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 838,
+    "cda": 0.231,
+    "rating": 79.8,
+    "compoundScore": 2380.2,
+    "fiveMinutePower": 353.5
   },
   {
     "id": "wpro-caroline-andersson",
@@ -2151,10 +3135,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SWE",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 306,
     "weightKg": 55.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 991,
+    "cda": 0.24,
+    "rating": 82.3,
+    "compoundScore": 2491.2,
+    "fiveMinutePower": 371.8
   },
   {
     "id": "wpro-talia-appleton",
@@ -2163,10 +3153,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 288,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 815,
+    "cda": 0.231,
+    "rating": 76.5,
+    "compoundScore": 2273.7,
+    "fiveMinutePower": 345.5
   },
   {
     "id": "wpro-letizia-paternoster",
@@ -2175,10 +3171,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 314,
     "weightKg": 58,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 21250,
+    "maxSprintPower": 1225,
+    "cda": 0.246,
+    "rating": 83.7,
+    "compoundScore": 2553.4,
+    "fiveMinutePower": 384.8
   },
   {
     "id": "wpro-ruby-roseman-gannon",
@@ -2187,10 +3189,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 316,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 20750,
+    "maxSprintPower": 1024,
+    "cda": 0.243,
+    "rating": 83.4,
+    "compoundScore": 2536,
+    "fiveMinutePower": 385.2
   },
   {
     "id": "wpro-georgia-baker",
@@ -2199,10 +3207,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "lead-out/Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 320,
     "weightKg": 60.5,
-    "heightCm": 179
+    "heightCm": 179,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 928,
+    "cda": 0.253,
+    "rating": 75.8,
+    "compoundScore": 2324.4,
+    "fiveMinutePower": 375
   },
   {
     "id": "wpro-quinty-ton",
@@ -2211,10 +3225,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 312,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 889,
+    "cda": 0.255,
+    "rating": 74.1,
+    "compoundScore": 2275.5,
+    "fiveMinutePower": 369.5
   },
   {
     "id": "wpro-jeanne-korevaar",
@@ -2223,10 +3243,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 314,
     "weightKg": 60.5,
-    "heightCm": 178
+    "heightCm": 178,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 895,
+    "cda": 0.273,
+    "rating": 72.8,
+    "compoundScore": 2291.4,
+    "fiveMinutePower": 372.3
   },
   {
     "id": "wpro-noa-jansen",
@@ -2235,10 +3261,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 304,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 866,
+    "cda": 0.253,
+    "rating": 71.8,
+    "compoundScore": 2196.3,
+    "fiveMinutePower": 361.5
   },
   {
     "id": "wpro-josie-talbot",
@@ -2247,10 +3279,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Classics/Domestique",
+    "phenotype": "Rouleur",
     "criticalPower": 304,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 882,
+    "cda": 0.234,
+    "rating": 72.5,
+    "compoundScore": 2156,
+    "fiveMinutePower": 358.2
   },
   {
     "id": "wpro-matilde-vitillo",
@@ -2259,10 +3297,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 296,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 858,
+    "cda": 0.233,
+    "rating": 69.8,
+    "compoundScore": 2068.4,
+    "fiveMinutePower": 349.3
   },
   {
     "id": "wpro-helene-hesters",
@@ -2271,10 +3315,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Track/Time Trialist",
+    "phenotype": "Rouleur",
     "criticalPower": 302,
     "weightKg": 59,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 876,
+    "cda": 0.239,
+    "rating": 71.5,
+    "compoundScore": 2140,
+    "fiveMinutePower": 355.3
   },
   {
     "id": "wpro-anabelle-thomas",
@@ -2283,10 +3333,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 258,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 735,
+    "cda": 0.252,
+    "rating": 55.7,
+    "compoundScore": 1678.2,
+    "fiveMinutePower": 314.7
   },
   {
     "id": "wpro-katrijn-de-clercq",
@@ -2295,10 +3351,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 304,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 21500,
+    "maxSprintPower": 1186,
+    "cda": 0.243,
+    "rating": 79.6,
+    "compoundScore": 2412.4,
+    "fiveMinutePower": 375.7
   },
   {
     "id": "wpro-lea-lin-teutenberg",
@@ -2307,10 +3369,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 308,
     "weightKg": 59.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 22000,
+    "maxSprintPower": 1201,
+    "cda": 0.252,
+    "rating": 79.7,
+    "compoundScore": 2444,
+    "fiveMinutePower": 381.3
   },
   {
     "id": "wpro-sandrine-tas",
@@ -2319,10 +3387,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 320,
     "weightKg": 62,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 928,
+    "cda": 0.242,
+    "rating": 75.8,
+    "compoundScore": 2288.4,
+    "fiveMinutePower": 376.7
   },
   {
     "id": "wpro-linda-riedmann",
@@ -2331,10 +3405,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 296,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20500,
+    "maxSprintPower": 959,
+    "cda": 0.24,
+    "rating": 76.6,
+    "compoundScore": 2308.5,
+    "fiveMinutePower": 364.3
   },
   {
     "id": "wpro-anna-van-wersch",
@@ -2343,10 +3423,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 286,
     "weightKg": 56,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 927,
+    "cda": 0.242,
+    "rating": 73.7,
+    "compoundScore": 2221,
+    "fiveMinutePower": 352.7
   },
   {
     "id": "wpro-annelies-nijssen",
@@ -2355,10 +3441,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber",
+    "phenotype": "Puncheur",
     "criticalPower": 288,
     "weightKg": 56.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 933,
+    "cda": 0.243,
+    "rating": 73.8,
+    "compoundScore": 2226.3,
+    "fiveMinutePower": 354.7
   },
   {
     "id": "wpro-marieke-meert",
@@ -2367,10 +3459,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 288,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 821,
+    "cda": 0.247,
+    "rating": 67.7,
+    "compoundScore": 2046.1,
+    "fiveMinutePower": 343
   },
   {
     "id": "wpro-dina-boels",
@@ -2379,10 +3477,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 248,
     "weightKg": 54,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 684,
+    "cda": 0.25,
+    "rating": 56,
+    "compoundScore": 1681.5,
+    "fiveMinutePower": 301.3
   },
   {
     "id": "wpro-lani-wittevrongel",
@@ -2391,10 +3495,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 235,
     "weightKg": 52,
-    "heightCm": 152
+    "heightCm": 152,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 649,
+    "cda": 0.231,
+    "rating": 54.8,
+    "compoundScore": 1580.3,
+    "fiveMinutePower": 286.7
   },
   {
     "id": "wpro-ilken-seynave",
@@ -2403,10 +3513,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 263,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 750,
+    "cda": 0.25,
+    "rating": 57.8,
+    "compoundScore": 1737.7,
+    "fiveMinutePower": 318.8
   },
   {
     "id": "wpro-sterre-vervloet",
@@ -2415,10 +3531,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 245,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 676,
+    "cda": 0.252,
+    "rating": 54.6,
+    "compoundScore": 1642.2,
+    "fiveMinutePower": 299.2
   },
   {
     "id": "wpro-romina-hinojosa",
@@ -2427,10 +3549,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "MEX",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 262,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 747,
+    "cda": 0.253,
+    "rating": 56.8,
+    "compoundScore": 1715.6,
+    "fiveMinutePower": 319.5
   },
   {
     "id": "wpro-morgane-coston",
@@ -2442,7 +3570,13 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "phenotype": "Climber",
     "criticalPower": 284,
     "weightKg": 51.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 15250,
+    "maxSprintPower": 784,
+    "cda": 0.241,
+    "rating": 72.4,
+    "compoundScore": 2177,
+    "fiveMinutePower": 334.8
   },
   {
     "id": "wpro-clemence-latimier",
@@ -2451,10 +3585,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur",
+    "phenotype": "Climber",
     "criticalPower": 292,
     "weightKg": 54,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 806,
+    "cda": 0.25,
+    "rating": 72.5,
+    "compoundScore": 2208.4,
+    "fiveMinutePower": 345.3
   },
   {
     "id": "wpro-laura-asencio",
@@ -2463,10 +3603,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 288,
     "weightKg": 53.5,
-    "heightCm": 157
+    "heightCm": 157,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 795,
+    "cda": 0.239,
+    "rating": 72.3,
+    "compoundScore": 2167.1,
+    "fiveMinutePower": 340.5
   },
   {
     "id": "wpro-celia-le-mouel",
@@ -2475,10 +3621,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 294,
     "weightKg": 55.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 953,
+    "cda": 0.24,
+    "rating": 77.4,
+    "compoundScore": 2333,
+    "fiveMinutePower": 359.8
   },
   {
     "id": "wpro-oceane-mahe",
@@ -2487,10 +3639,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 262,
     "weightKg": 55,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 19500,
+    "maxSprintPower": 849,
+    "cda": 0.238,
+    "rating": 65.5,
+    "compoundScore": 1944.2,
+    "fiveMinutePower": 327
   },
   {
     "id": "wpro-lea-stern",
@@ -2499,10 +3657,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 255,
     "weightKg": 54.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 19250,
+    "maxSprintPower": 826,
+    "cda": 0.236,
+    "rating": 63.3,
+    "compoundScore": 1869.1,
+    "fiveMinutePower": 319.2
   },
   {
     "id": "wpro-alison-avoine",
@@ -2511,10 +3675,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 258,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 735,
+    "cda": 0.247,
+    "rating": 57,
+    "compoundScore": 1703.8,
+    "fiveMinutePower": 313
   },
   {
     "id": "wpro-karolina-perekitko",
@@ -2523,10 +3693,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 294,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 832,
+    "cda": 0.231,
+    "rating": 78.9,
+    "compoundScore": 2353.4,
+    "fiveMinutePower": 351.5
   },
   {
     "id": "wpro-marine-allione",
@@ -2535,10 +3711,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 284,
     "weightKg": 55.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 920,
+    "cda": 0.24,
+    "rating": 73.4,
+    "compoundScore": 2205.1,
+    "fiveMinutePower": 349.8
   },
   {
     "id": "wpro-fiona-mangan",
@@ -2547,10 +3729,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "IRL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 294,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 853,
+    "cda": 0.231,
+    "rating": 69.8,
+    "compoundScore": 2062.2,
+    "fiveMinutePower": 347.3
   },
   {
     "id": "wpro-natalie-quinn",
@@ -2559,10 +3747,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 279,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 809,
+    "cda": 0.238,
+    "rating": 62.3,
+    "compoundScore": 1843.9,
+    "fiveMinutePower": 334
   },
   {
     "id": "wpro-francesca-hall",
@@ -2571,10 +3765,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 273,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 792,
+    "cda": 0.234,
+    "rating": 61.3,
+    "compoundScore": 1799,
+    "fiveMinutePower": 327.2
   },
   {
     "id": "wpro-alice-coutinho",
@@ -2583,10 +3783,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 272,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 789,
+    "cda": 0.234,
+    "rating": 61,
+    "compoundScore": 1788,
+    "fiveMinutePower": 326.2
   },
   {
     "id": "wpro-justine-gegu",
@@ -2595,10 +3801,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 254,
     "weightKg": 57,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 724,
+    "cda": 0.246,
+    "rating": 56.2,
+    "compoundScore": 1675.1,
+    "fiveMinutePower": 309
   },
   {
     "id": "wpro-kiara-lylyk",
@@ -2607,10 +3819,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 247,
     "weightKg": 56,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 800,
+    "cda": 0.242,
+    "rating": 59.2,
+    "compoundScore": 1756.9,
+    "fiveMinutePower": 313.7
   },
   {
     "id": "wpro-lea-rondel",
@@ -2619,10 +3837,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 235,
     "weightKg": 54,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 649,
+    "cda": 0.25,
+    "rating": 51.6,
+    "compoundScore": 1539.6,
+    "fiveMinutePower": 288.3
   },
   {
     "id": "wpro-marlen-reusser",
@@ -2631,10 +3855,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SUI",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics/GC/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 384,
     "weightKg": 66,
-    "heightCm": 180
+    "heightCm": 180,
+    "wPrimeJoules": 18000,
+    "maxSprintPower": 1114,
+    "cda": 0.264,
+    "rating": 95.4,
+    "compoundScore": 2986.9,
+    "fiveMinutePower": 444
   },
   {
     "id": "wpro-liane-lippert",
@@ -2643,10 +3873,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GER",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics/Climber",
+    "phenotype": "Puncheur",
     "criticalPower": 322,
     "weightKg": 56.5,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 1043,
+    "cda": 0.247,
+    "rating": 87.4,
+    "compoundScore": 2673.7,
+    "fiveMinutePower": 388.7
   },
   {
     "id": "wpro-paula-ostiz",
@@ -2655,10 +3891,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 294,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 832,
+    "cda": 0.229,
+    "rating": 79.9,
+    "compoundScore": 2376,
+    "fiveMinutePower": 351.5
   },
   {
     "id": "wpro-cat-ferguson",
@@ -2667,10 +3909,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Time Trialist/Cross/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 314,
     "weightKg": 56.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 1017,
+    "cda": 0.238,
+    "rating": 84.8,
+    "compoundScore": 2564.7,
+    "fiveMinutePower": 380.7
   },
   {
     "id": "wpro-olivia-baril",
@@ -2679,10 +3927,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/Time Trialist",
+    "phenotype": "Puncheur",
     "criticalPower": 306,
     "weightKg": 55.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 991,
+    "cda": 0.242,
+    "rating": 82.1,
+    "compoundScore": 2491.2,
+    "fiveMinutePower": 371.8
   },
   {
     "id": "wpro-claire-steels",
@@ -2691,10 +3945,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 294,
     "weightKg": 53.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 811,
+    "cda": 0.248,
+    "rating": 73.8,
+    "compoundScore": 2244.2,
+    "fiveMinutePower": 346.5
   },
   {
     "id": "wpro-francesca-barale",
@@ -2703,10 +3963,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 292,
     "weightKg": 53.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 806,
+    "cda": 0.248,
+    "rating": 73,
+    "compoundScore": 2218.3,
+    "fiveMinutePower": 344.5
   },
   {
     "id": "wpro-mareille-meijer",
@@ -2715,10 +3981,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Gravel/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 292,
     "weightKg": 54,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 806,
+    "cda": 0.25,
+    "rating": 72.5,
+    "compoundScore": 2208.4,
+    "fiveMinutePower": 345.3
   },
   {
     "id": "wpro-arlenis-sierra",
@@ -2727,10 +3999,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CUB",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 314,
     "weightKg": 58.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 20750,
+    "maxSprintPower": 1017,
+    "cda": 0.244,
+    "rating": 82.5,
+    "compoundScore": 2509.7,
+    "fiveMinutePower": 383.2
   },
   {
     "id": "wpro-carys-lloyd",
@@ -2739,10 +4017,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 308,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 21250,
+    "maxSprintPower": 1201,
+    "cda": 0.241,
+    "rating": 81.7,
+    "compoundScore": 2474.4,
+    "fiveMinutePower": 378.8
   },
   {
     "id": "wpro-floortje-mackaij",
@@ -2751,10 +4035,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 322,
     "weightKg": 61,
-    "heightCm": 171
+    "heightCm": 171,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 918,
+    "cda": 0.266,
+    "rating": 76,
+    "compoundScore": 2371.4,
+    "fiveMinutePower": 380.3
   },
   {
     "id": "wpro-ana-vitoria-magalhaes",
@@ -2763,10 +4053,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Breakaway/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 302,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 861,
+    "cda": 0.247,
+    "rating": 73.1,
+    "compoundScore": 2216.5,
+    "fiveMinutePower": 357
   },
   {
     "id": "wpro-laura-ruiz-perez",
@@ -2775,10 +4071,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 286,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 789,
+    "cda": 0.252,
+    "rating": 69.6,
+    "compoundScore": 2123.2,
+    "fiveMinutePower": 340.2
   },
   {
     "id": "wpro-sara-martin",
@@ -2787,10 +4089,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 312,
     "weightKg": 59.5,
-    "heightCm": 169
+    "heightCm": 169,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 889,
+    "cda": 0.261,
+    "rating": 74.1,
+    "compoundScore": 2294.6,
+    "fiveMinutePower": 369.5
   },
   {
     "id": "wpro-aude-biannic",
@@ -2799,10 +4107,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique/Rouleur",
+    "phenotype": "Domestique",
     "criticalPower": 316,
     "weightKg": 60.5,
-    "heightCm": 175
+    "heightCm": 175,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 901,
+    "cda": 0.27,
+    "rating": 73.9,
+    "compoundScore": 2316.1,
+    "fiveMinutePower": 374.3
   },
   {
     "id": "wpro-lucia-ruiz-perez",
@@ -2811,10 +4125,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 290,
     "weightKg": 57,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 827,
+    "cda": 0.246,
+    "rating": 69.2,
+    "compoundScore": 2088.2,
+    "fiveMinutePower": 345
   },
   {
     "id": "wpro-kaia-schmid",
@@ -2823,10 +4143,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 292,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 21250,
+    "maxSprintPower": 1139,
+    "cda": 0.241,
+    "rating": 75.9,
+    "compoundScore": 2289.5,
+    "fiveMinutePower": 362.8
   },
   {
     "id": "wpro-karlijn-koops",
@@ -2835,10 +4161,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 281,
     "weightKg": 61,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 815,
+    "cda": 0.239,
+    "rating": 62.7,
+    "compoundScore": 1859.9,
+    "fiveMinutePower": 336.8
   },
   {
     "id": "wpro-maurene-tregouet",
@@ -2847,10 +4179,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 261,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 20750,
+    "maxSprintPower": 846,
+    "cda": 0.243,
+    "rating": 62.4,
+    "compoundScore": 1863.4,
+    "fiveMinutePower": 330.2
   },
   {
     "id": "wpro-maaike-brandwagt",
@@ -2859,10 +4197,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Cross/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 250,
     "weightKg": 56.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 810,
+    "cda": 0.238,
+    "rating": 60.2,
+    "compoundScore": 1774.8,
+    "fiveMinutePower": 316.7
   },
   {
     "id": "wpro-mathilde-cramer",
@@ -2871,10 +4215,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 261,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 744,
+    "cda": 0.253,
+    "rating": 56.5,
+    "compoundScore": 1704.9,
+    "fiveMinutePower": 318.5
   },
   {
     "id": "wpro-clara-emond",
@@ -2883,10 +4233,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 292,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 806,
+    "cda": 0.245,
+    "rating": 74.3,
+    "compoundScore": 2249.7,
+    "fiveMinutePower": 343.7
   },
   {
     "id": "wpro-emilie-morier",
@@ -2895,10 +4251,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 298,
     "weightKg": 54.5,
-    "heightCm": 172
+    "heightCm": 172,
+    "wPrimeJoules": 19250,
+    "maxSprintPower": 966,
+    "cda": 0.247,
+    "rating": 79,
+    "compoundScore": 2406.7,
+    "fiveMinutePower": 362.2
   },
   {
     "id": "wpro-alison-jackson",
@@ -2907,10 +4269,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Breakaway/Gravel/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 336,
     "weightKg": 63,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 974,
+    "cda": 0.246,
+    "rating": 80.7,
+    "compoundScore": 2457.8,
+    "fiveMinutePower": 393.5
   },
   {
     "id": "wpro-solene-muller",
@@ -2919,10 +4287,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 288,
     "weightKg": 55,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 19500,
+    "maxSprintPower": 933,
+    "cda": 0.238,
+    "rating": 75.5,
+    "compoundScore": 2265.6,
+    "fiveMinutePower": 353
   },
   {
     "id": "wpro-india-grangier",
@@ -2931,10 +4305,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 284,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 784,
+    "cda": 0.252,
+    "rating": 68.9,
+    "compoundScore": 2098.3,
+    "fiveMinutePower": 338.2
   },
   {
     "id": "wpro-alicia-gonzalez",
@@ -2943,10 +4323,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 294,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 838,
+    "cda": 0.248,
+    "rating": 69.6,
+    "compoundScore": 2110.1,
+    "fiveMinutePower": 349.8
   },
   {
     "id": "wpro-karolina-kumiega",
@@ -2955,10 +4341,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 292,
     "weightKg": 58,
-    "heightCm": 169
+    "heightCm": 169,
+    "wPrimeJoules": 20500,
+    "maxSprintPower": 946,
+    "cda": 0.251,
+    "rating": 73.4,
+    "compoundScore": 2238.6,
+    "fiveMinutePower": 360.3
   },
   {
     "id": "wpro-heidi-franz",
@@ -2967,10 +4359,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Breakaway/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 296,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 844,
+    "cda": 0.252,
+    "rating": 69.2,
+    "compoundScore": 2108,
+    "fiveMinutePower": 352.7
   },
   {
     "id": "wpro-caroline-wreszin",
@@ -2979,10 +4377,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 267,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 761,
+    "cda": 0.248,
+    "rating": 59.9,
+    "compoundScore": 1796.9,
+    "fiveMinutePower": 322.8
   },
   {
     "id": "wpro-clemence-chereau",
@@ -2991,10 +4395,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 274,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 781,
+    "cda": 0.255,
+    "rating": 60.2,
+    "compoundScore": 1831.5,
+    "fiveMinutePower": 331.5
   },
   {
     "id": "wpro-elyne-roussel",
@@ -3003,10 +4413,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 243,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 671,
+    "cda": 0.252,
+    "rating": 53.9,
+    "compoundScore": 1620.3,
+    "fiveMinutePower": 297.2
   },
   {
     "id": "wpro-eleonora-ciabocco",
@@ -3015,10 +4431,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 298,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 843,
+    "cda": 0.231,
+    "rating": 80.6,
+    "compoundScore": 2407.2,
+    "fiveMinutePower": 355.5
   },
   {
     "id": "wpro-josie-nelson",
@@ -3027,10 +4449,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Cross",
+    "phenotype": "Puncheur",
     "criticalPower": 312,
     "weightKg": 57,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20250,
+    "maxSprintPower": 1011,
+    "cda": 0.239,
+    "rating": 83.6,
+    "compoundScore": 2526.7,
+    "fiveMinutePower": 379.5
   },
   {
     "id": "wpro-pfeiffer-georgi",
@@ -3039,10 +4467,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 334,
     "weightKg": 61.5,
-    "heightCm": 173
+    "heightCm": 173,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 969,
+    "cda": 0.249,
+    "rating": 80.8,
+    "compoundScore": 2471.1,
+    "fiveMinutePower": 389.8
   },
   {
     "id": "wpro-dilyxine-miermont",
@@ -3051,10 +4485,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 282,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 778,
+    "cda": 0.243,
+    "rating": 71.1,
+    "compoundScore": 2141,
+    "fiveMinutePower": 333.7
   },
   {
     "id": "wpro-becky-storrie",
@@ -3063,10 +4503,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 288,
     "weightKg": 53.5,
-    "heightCm": 171
+    "heightCm": 171,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 795,
+    "cda": 0.254,
+    "rating": 70.8,
+    "compoundScore": 2167.1,
+    "fiveMinutePower": 340.5
   },
   {
     "id": "wpro-gaia-masetti",
@@ -3075,10 +4521,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Breakaway/Puncheur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 294,
     "weightKg": 56,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 838,
+    "cda": 0.249,
+    "rating": 71.2,
+    "compoundScore": 2164.6,
+    "fiveMinutePower": 348.2
   },
   {
     "id": "wpro-rachele-barbieri",
@@ -3087,10 +4539,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 306,
     "weightKg": 59,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 21750,
+    "maxSprintPower": 1193,
+    "cda": 0.251,
+    "rating": 79.3,
+    "compoundScore": 2428.2,
+    "fiveMinutePower": 378.5
   },
   {
     "id": "wpro-juliana-londono",
@@ -3099,10 +4557,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "COL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 298,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 21250,
+    "maxSprintPower": 1162,
+    "cda": 0.241,
+    "rating": 78.3,
+    "compoundScore": 2365.9,
+    "fiveMinutePower": 368.8
   },
   {
     "id": "wpro-audrey-de-keersmaeker",
@@ -3111,10 +4575,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 298,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 849,
+    "cda": 0.25,
+    "rating": 70.4,
+    "compoundScore": 2140.1,
+    "fiveMinutePower": 353.8
   },
   {
     "id": "wpro-mia-griffin",
@@ -3123,10 +4593,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "IRL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Rouleur",
+    "phenotype": "Sprinter",
     "criticalPower": 308,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 22250,
+    "maxSprintPower": 1201,
+    "cda": 0.25,
+    "rating": 78.9,
+    "compoundScore": 2414.1,
+    "fiveMinutePower": 382.2
   },
   {
     "id": "wpro-lucie-fityus",
@@ -3135,10 +4611,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 296,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 858,
+    "cda": 0.231,
+    "rating": 70.6,
+    "compoundScore": 2086,
+    "fiveMinutePower": 349.3
   },
   {
     "id": "wpro-robyn-clay",
@@ -3150,7 +4632,13 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "phenotype": "Sprinter",
     "criticalPower": 286,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 21250,
+    "maxSprintPower": 1115,
+    "cda": 0.241,
+    "rating": 73,
+    "compoundScore": 2195.3,
+    "fiveMinutePower": 356.8
   },
   {
     "id": "wpro-daniela-hezinova",
@@ -3159,10 +4647,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CZE",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 280,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 798,
+    "cda": 0.248,
+    "rating": 64.5,
+    "compoundScore": 1944.6,
+    "fiveMinutePower": 335.8
   },
   {
     "id": "wpro-anna-van-der-breggen",
@@ -3171,10 +4665,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "GC/Climber/Time Trialist/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 342,
     "weightKg": 56.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 18750,
+    "maxSprintPower": 968,
+    "cda": 0.241,
+    "rating": 94.9,
+    "compoundScore": 2895.9,
+    "fiveMinutePower": 404.5
   },
   {
     "id": "wpro-nienke-vinke",
@@ -3183,10 +4683,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 295,
     "weightKg": 50,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 835,
+    "cda": 0.222,
+    "rating": 82.9,
+    "compoundScore": 2450,
+    "fiveMinutePower": 350
   },
   {
     "id": "wpro-valentina-cavallar",
@@ -3195,10 +4701,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUT",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 302,
     "weightKg": 51.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 855,
+    "cda": 0.227,
+    "rating": 83.9,
+    "compoundScore": 2497.9,
+    "fiveMinutePower": 358.7
   },
   {
     "id": "wpro-lotte-kopecky",
@@ -3207,10 +4719,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Time Trialist",
+    "phenotype": "Puncheur",
     "criticalPower": 356,
     "weightKg": 61,
-    "heightCm": 171
+    "heightCm": 171,
+    "wPrimeJoules": 21750,
+    "maxSprintPower": 1153,
+    "cda": 0.258,
+    "rating": 96.8,
+    "compoundScore": 3010,
+    "fiveMinutePower": 428.5
   },
   {
     "id": "wpro-mischa-bredewold",
@@ -3219,10 +4737,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Time Trialist",
+    "phenotype": "Puncheur",
     "criticalPower": 338,
     "weightKg": 60.5,
-    "heightCm": 181
+    "heightCm": 181,
+    "wPrimeJoules": 21500,
+    "maxSprintPower": 1095,
+    "cda": 0.268,
+    "rating": 88.4,
+    "compoundScore": 2774,
+    "fiveMinutePower": 409.7
   },
   {
     "id": "wpro-steffi-haberlin",
@@ -3231,10 +4755,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SUI",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/MTB",
+    "phenotype": "Puncheur",
     "criticalPower": 306,
     "weightKg": 55,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 19500,
+    "maxSprintPower": 991,
+    "cda": 0.238,
+    "rating": 82.9,
+    "compoundScore": 2502.6,
+    "fiveMinutePower": 371
   },
   {
     "id": "wpro-mikayla-harvey",
@@ -3243,10 +4773,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NZL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Time Trialist/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 292,
     "weightKg": 52.5,
-    "heightCm": 171
+    "heightCm": 171,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 806,
+    "cda": 0.252,
+    "rating": 73.6,
+    "compoundScore": 2249.7,
+    "fiveMinutePower": 343.7
   },
   {
     "id": "wpro-lorena-wiebes",
@@ -3255,10 +4791,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Track/Sprinter",
+    "phenotype": "Sprinter",
     "criticalPower": 342,
     "weightKg": 62,
-    "heightCm": 171
+    "heightCm": 171,
+    "wPrimeJoules": 22750,
+    "maxSprintPower": 1334,
+    "cda": 0.261,
+    "rating": 90.4,
+    "compoundScore": 2815.9,
+    "fiveMinutePower": 417.8
   },
   {
     "id": "wpro-femke-gerritse",
@@ -3267,10 +4809,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics/Domestique",
+    "phenotype": "Puncheur",
     "criticalPower": 305,
     "weightKg": 56.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 988,
+    "cda": 0.243,
+    "rating": 80.6,
+    "compoundScore": 2444.9,
+    "fiveMinutePower": 371.7
   },
   {
     "id": "wpro-marta-lach",
@@ -3279,10 +4827,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 310,
     "weightKg": 58,
-    "heightCm": 171
+    "heightCm": 171,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 884,
+    "cda": 0.261,
+    "rating": 74.5,
+    "compoundScore": 2307.5,
+    "fiveMinutePower": 365.8
   },
   {
     "id": "wpro-femke-markus",
@@ -3291,10 +4845,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 320,
     "weightKg": 61,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 912,
+    "cda": 0.258,
+    "rating": 76,
+    "compoundScore": 2346.5,
+    "fiveMinutePower": 378.3
   },
   {
     "id": "wpro-julia-kopecky",
@@ -3303,10 +4863,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CZE",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics/Cross",
+    "phenotype": "Rouleur",
     "criticalPower": 312,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 905,
+    "cda": 0.234,
+    "rating": 75.5,
+    "compoundScore": 2253.4,
+    "fiveMinutePower": 366.2
   },
   {
     "id": "wpro-carina-schrempf",
@@ -3315,10 +4881,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUT",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Domestique",
+    "phenotype": "Puncheur",
     "criticalPower": 292,
     "weightKg": 56,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 946,
+    "cda": 0.242,
+    "rating": 76.1,
+    "compoundScore": 2297.2,
+    "fiveMinutePower": 358.7
   },
   {
     "id": "wpro-elena-cecchini",
@@ -3327,10 +4899,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique/Rouleur",
+    "phenotype": "Domestique",
     "criticalPower": 302,
     "weightKg": 58.5,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 861,
+    "cda": 0.258,
+    "rating": 71.1,
+    "compoundScore": 2188.8,
+    "fiveMinutePower": 357.8
   },
   {
     "id": "wpro-barbara-guarischi",
@@ -3339,10 +4917,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 308,
     "weightKg": 60,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 878,
+    "cda": 0.26,
+    "rating": 72.1,
+    "compoundScore": 2226.5,
+    "fiveMinutePower": 365.5
   },
   {
     "id": "wpro-marion-bunel",
@@ -3351,10 +4935,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 294,
     "weightKg": 48.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 832,
+    "cda": 0.219,
+    "rating": 84.3,
+    "compoundScore": 2487.4,
+    "fiveMinutePower": 347.3
   },
   {
     "id": "wpro-pauline-ferrand-prevot",
@@ -3363,10 +4953,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "MTB/Classics/Climber/Cross/Gravel",
+    "phenotype": "Climber",
     "criticalPower": 314,
     "weightKg": 53,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 867,
+    "cda": 0.247,
+    "rating": 83,
+    "compoundScore": 2534.4,
+    "fiveMinutePower": 366.5
   },
   {
     "id": "wpro-femke-de-vries",
@@ -3375,10 +4971,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Puncheur",
+    "phenotype": "All-Rounder",
     "criticalPower": 312,
     "weightKg": 53.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 883,
+    "cda": 0.233,
+    "rating": 85.7,
+    "compoundScore": 2575,
+    "fiveMinutePower": 371.2
   },
   {
     "id": "wpro-marianne-vos",
@@ -3387,10 +4989,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Cross/Sprinter",
+    "phenotype": "Sprinter",
     "criticalPower": 330,
     "weightKg": 57,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 21000,
+    "maxSprintPower": 1287,
+    "cda": 0.248,
+    "rating": 91.4,
+    "compoundScore": 2807,
+    "fiveMinutePower": 400
   },
   {
     "id": "wpro-viktoria-chladonova",
@@ -3399,10 +5007,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SVK",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Time Trialist/Cross/MTB",
+    "phenotype": "Climber",
     "criticalPower": 298,
     "weightKg": 52.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 822,
+    "cda": 0.245,
+    "rating": 76.8,
+    "compoundScore": 2328.9,
+    "fiveMinutePower": 349.7
   },
   {
     "id": "wpro-sarah-van-dam",
@@ -3411,10 +5025,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "CAN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics/Climber",
+    "phenotype": "Puncheur",
     "criticalPower": 312,
     "weightKg": 55.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 1011,
+    "cda": 0.24,
+    "rating": 84.9,
+    "compoundScore": 2572.2,
+    "fiveMinutePower": 377.8
   },
   {
     "id": "wpro-lieke-nooijen",
@@ -3423,10 +5043,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 340,
     "weightKg": 62,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 986,
+    "cda": 0.242,
+    "rating": 83.6,
+    "compoundScore": 2537.8,
+    "fiveMinutePower": 396.7
   },
   {
     "id": "wpro-maud-oudeman",
@@ -3435,10 +5061,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 296,
     "weightKg": 54,
-    "heightCm": 166
+    "heightCm": 166,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 817,
+    "cda": 0.25,
+    "rating": 74.1,
+    "compoundScore": 2259.9,
+    "fiveMinutePower": 349.3
   },
   {
     "id": "wpro-katharina-sadnik",
@@ -3447,10 +5079,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUT",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "MTB/Climber",
+    "phenotype": "Climber",
     "criticalPower": 286,
     "weightKg": 53,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 789,
+    "cda": 0.246,
+    "rating": 71.5,
+    "compoundScore": 2161.9,
+    "fiveMinutePower": 338.5
   },
   {
     "id": "wpro-rosita-reijnhout",
@@ -3459,10 +5097,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur",
+    "phenotype": "Puncheur",
     "criticalPower": 310,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20500,
+    "maxSprintPower": 1004,
+    "cda": 0.241,
+    "rating": 81.5,
+    "compoundScore": 2467.9,
+    "fiveMinutePower": 378.3
   },
   {
     "id": "wpro-daniek-hengeveld",
@@ -3471,10 +5115,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Breakaway/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 325,
     "weightKg": 61.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 943,
+    "cda": 0.241,
+    "rating": 78.1,
+    "compoundScore": 2358.3,
+    "fiveMinutePower": 380.8
   },
   {
     "id": "wpro-imogen-wolff",
@@ -3483,10 +5133,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "GBR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Cross/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 306,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 887,
+    "cda": 0.229,
+    "rating": 74.8,
+    "compoundScore": 2215.9,
+    "fiveMinutePower": 358.5
   },
   {
     "id": "wpro-martina-fidanza",
@@ -3495,10 +5151,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 310,
     "weightKg": 59.5,
-    "heightCm": 170
+    "heightCm": 170,
+    "wPrimeJoules": 22000,
+    "maxSprintPower": 1209,
+    "cda": 0.255,
+    "rating": 80.2,
+    "compoundScore": 2469.7,
+    "fiveMinutePower": 383.3
   },
   {
     "id": "wpro-nienke-veenhoven",
@@ -3507,10 +5169,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Sprinter",
+    "phenotype": "Sprinter",
     "criticalPower": 315,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 22250,
+    "maxSprintPower": 1229,
+    "cda": 0.25,
+    "rating": 81.7,
+    "compoundScore": 2503.3,
+    "fiveMinutePower": 389.2
   },
   {
     "id": "wpro-margaux-vigie",
@@ -3519,10 +5187,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 312,
     "weightKg": 60,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 889,
+    "cda": 0.255,
+    "rating": 74.1,
+    "compoundScore": 2275.5,
+    "fiveMinutePower": 369.5
   },
   {
     "id": "wpro-paula-blasi",
@@ -3531,10 +5205,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 314,
     "weightKg": 51.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 17000,
+    "maxSprintPower": 889,
+    "cda": 0.227,
+    "rating": 89.2,
+    "compoundScore": 2667.8,
+    "fiveMinutePower": 370.7
   },
   {
     "id": "wpro-elisa-longo-borghini",
@@ -3543,10 +5223,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "GC/Classics/Climber/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 334,
     "weightKg": 55,
-    "heightCm": 170
+    "heightCm": 170,
+    "wPrimeJoules": 18250,
+    "maxSprintPower": 945,
+    "cda": 0.241,
+    "rating": 93,
+    "compoundScore": 2834.4,
+    "fiveMinutePower": 394.8
   },
   {
     "id": "wpro-mavi-garcia",
@@ -3555,10 +5241,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ESP",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 305,
     "weightKg": 52,
-    "heightCm": 173
+    "heightCm": 173,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 863,
+    "cda": 0.239,
+    "rating": 83.6,
+    "compoundScore": 2527,
+    "fiveMinutePower": 362.5
   },
   {
     "id": "wpro-dominika-wlodarczyk",
@@ -3567,10 +5259,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "POL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 316,
     "weightKg": 54.5,
-    "heightCm": 172
+    "heightCm": 172,
+    "wPrimeJoules": 19250,
+    "maxSprintPower": 1024,
+    "cda": 0.247,
+    "rating": 86.7,
+    "compoundScore": 2651.9,
+    "fiveMinutePower": 380.2
   },
   {
     "id": "wpro-erica-magnaldi",
@@ -3579,10 +5277,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 288,
     "weightKg": 50,
-    "heightCm": 172
+    "heightCm": 172,
+    "wPrimeJoules": 14750,
+    "maxSprintPower": 795,
+    "cda": 0.248,
+    "rating": 74.8,
+    "compoundScore": 2273.6,
+    "fiveMinutePower": 337.2
   },
   {
     "id": "wpro-silvia-persico",
@@ -3591,10 +5295,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics/Climber/Cross",
+    "phenotype": "Puncheur",
     "criticalPower": 312,
     "weightKg": 55.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 1011,
+    "cda": 0.241,
+    "rating": 84.8,
+    "compoundScore": 2572.2,
+    "fiveMinutePower": 377.8
   },
   {
     "id": "wpro-maeva-squiban",
@@ -3603,10 +5313,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "FRA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Breakaway/Climber/Time Trialist",
+    "phenotype": "Climber",
     "criticalPower": 304,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 839,
+    "cda": 0.252,
+    "rating": 76.9,
+    "compoundScore": 2353.8,
+    "fiveMinutePower": 358.2
   },
   {
     "id": "wpro-karlijn-swinkels",
@@ -3615,10 +5331,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Rouleur",
+    "phenotype": "Puncheur",
     "criticalPower": 328,
     "weightKg": 59,
-    "heightCm": 173
+    "heightCm": 173,
+    "wPrimeJoules": 21000,
+    "maxSprintPower": 1063,
+    "cda": 0.257,
+    "rating": 86.7,
+    "compoundScore": 2684.8,
+    "fiveMinutePower": 398
   },
   {
     "id": "wpro-greta-marturano",
@@ -3627,10 +5349,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 282,
     "weightKg": 51,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 15000,
+    "maxSprintPower": 778,
+    "cda": 0.239,
+    "rating": 72.1,
+    "compoundScore": 2161.3,
+    "fiveMinutePower": 332
   },
   {
     "id": "wpro-eleonora-camilla-gasparrini",
@@ -3639,10 +5367,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 312,
     "weightKg": 56.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 1011,
+    "cda": 0.243,
+    "rating": 83.5,
+    "compoundScore": 2537.8,
+    "fiveMinutePower": 378.7
   },
   {
     "id": "wpro-alena-ivanchenko",
@@ -3651,10 +5385,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "RUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Climber",
+    "phenotype": "Rouleur",
     "criticalPower": 302,
     "weightKg": 55.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15250,
+    "maxSprintPower": 876,
+    "cda": 0.225,
+    "rating": 76.1,
+    "compoundScore": 2243.1,
+    "fiveMinutePower": 352.8
   },
   {
     "id": "wpro-brodie-chapman",
@@ -3663,10 +5403,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AUS",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Domestique/Climber",
+    "phenotype": "Domestique",
     "criticalPower": 315,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 898,
+    "cda": 0.25,
+    "rating": 77,
+    "compoundScore": 2350.7,
+    "fiveMinutePower": 370.8
   },
   {
     "id": "wpro-lara-gillespie",
@@ -3675,10 +5421,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "IRL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Sprinter/Classics",
+    "phenotype": "Sprinter",
     "criticalPower": 320,
     "weightKg": 59.5,
-    "heightCm": 170
+    "heightCm": 170,
+    "wPrimeJoules": 22000,
+    "maxSprintPower": 1248,
+    "cda": 0.255,
+    "rating": 84.3,
+    "compoundScore": 2600.2,
+    "fiveMinutePower": 393.3
   },
   {
     "id": "wpro-federica-venturelli",
@@ -3687,10 +5439,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Track",
+    "phenotype": "Rouleur",
     "criticalPower": 312,
     "weightKg": 58.5,
-    "heightCm": 180
+    "heightCm": 180,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 905,
+    "cda": 0.251,
+    "rating": 74.7,
+    "compoundScore": 2281.5,
+    "fiveMinutePower": 365.3
   },
   {
     "id": "wpro-megan-jastrab",
@@ -3699,10 +5457,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "USA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 308,
     "weightKg": 58.5,
-    "heightCm": 173
+    "heightCm": 173,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 878,
+    "cda": 0.264,
+    "rating": 72.8,
+    "compoundScore": 2262.8,
+    "fiveMinutePower": 363.8
   },
   {
     "id": "wpro-alena-amialiusik",
@@ -3711,10 +5475,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BLR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Domestique/Rouleur/Climber",
+    "phenotype": "Domestique",
     "criticalPower": 298,
     "weightKg": 57,
-    "heightCm": 169
+    "heightCm": 169,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 849,
+    "cda": 0.256,
+    "rating": 71.2,
+    "compoundScore": 2186.1,
+    "fiveMinutePower": 353
   },
   {
     "id": "wpro-febe-jooris",
@@ -3723,10 +5493,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "BEL",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 310,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 899,
+    "cda": 0.238,
+    "rating": 73.5,
+    "compoundScore": 2202.1,
+    "fiveMinutePower": 365
   },
   {
     "id": "wpro-sigrid-ytterhus-haugset",
@@ -3735,10 +5511,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/GC/Time Trialist",
+    "phenotype": "All-Rounder",
     "criticalPower": 308,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 18000,
+    "maxSprintPower": 872,
+    "cda": 0.237,
+    "rating": 82.5,
+    "compoundScore": 2484.8,
+    "fiveMinutePower": 368
   },
   {
     "id": "wpro-katrine-aalerud",
@@ -3747,10 +5529,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Time Trialist/GC",
+    "phenotype": "All-Rounder",
     "criticalPower": 304,
     "weightKg": 54,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 17750,
+    "maxSprintPower": 860,
+    "cda": 0.237,
+    "rating": 81.1,
+    "compoundScore": 2442.4,
+    "fiveMinutePower": 363.2
   },
   {
     "id": "wpro-ingvild-gaskjenn",
@@ -3759,10 +5547,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Climber/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 312,
     "weightKg": 55.5,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 19750,
+    "maxSprintPower": 1011,
+    "cda": 0.24,
+    "rating": 84.9,
+    "compoundScore": 2572.2,
+    "fiveMinutePower": 377.8
   },
   {
     "id": "wpro-mie-bjorndal-ottestad",
@@ -3771,10 +5565,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Puncheur/Climber",
+    "phenotype": "Puncheur",
     "criticalPower": 320,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20500,
+    "maxSprintPower": 1037,
+    "cda": 0.24,
+    "rating": 86.5,
+    "compoundScore": 2622.7,
+    "fiveMinutePower": 388.3
   },
   {
     "id": "wpro-linda-zanetti",
@@ -3783,10 +5583,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "SUI",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/MTB",
+    "phenotype": "Puncheur",
     "criticalPower": 310,
     "weightKg": 56.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 1004,
+    "cda": 0.238,
+    "rating": 83.2,
+    "compoundScore": 2511.1,
+    "fiveMinutePower": 376.7
   },
   {
     "id": "wpro-kamilla-aasebo",
@@ -3795,10 +5601,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Climber",
+    "phenotype": "Rouleur",
     "criticalPower": 302,
     "weightKg": 55.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15250,
+    "maxSprintPower": 876,
+    "cda": 0.225,
+    "rating": 76.1,
+    "compoundScore": 2243.1,
+    "fiveMinutePower": 352.8
   },
   {
     "id": "wpro-marte-berg-edseth",
@@ -3807,10 +5619,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 294,
     "weightKg": 55,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 811,
+    "cda": 0.254,
+    "rating": 72,
+    "compoundScore": 2204,
+    "fiveMinutePower": 348.2
   },
   {
     "id": "wpro-anouska-koster",
@@ -3819,10 +5637,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 308,
     "weightKg": 58,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 20500,
+    "maxSprintPower": 998,
+    "cda": 0.247,
+    "rating": 80.1,
+    "compoundScore": 2441.8,
+    "fiveMinutePower": 376.3
   },
   {
     "id": "wpro-alessia-vigilia",
@@ -3831,10 +5655,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 322,
     "weightKg": 61,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 918,
+    "cda": 0.258,
+    "rating": 76.8,
+    "compoundScore": 2371.4,
+    "fiveMinutePower": 380.3
   },
   {
     "id": "wpro-susanne-andersen",
@@ -3843,10 +5673,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NOR",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 312,
     "weightKg": 60,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 889,
+    "cda": 0.256,
+    "rating": 74,
+    "compoundScore": 2275.5,
+    "fiveMinutePower": 369.5
   },
   {
     "id": "wpro-alberte-greve",
@@ -3855,10 +5691,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "DEN",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Classics",
+    "phenotype": "Rouleur",
     "criticalPower": 308,
     "weightKg": 59.5,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 893,
+    "cda": 0.234,
+    "rating": 74,
+    "compoundScore": 2204.4,
+    "fiveMinutePower": 362.2
   },
   {
     "id": "wpro-teuntje-beekhuis",
@@ -3867,10 +5709,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 312,
     "weightKg": 60.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 17500,
+    "maxSprintPower": 889,
+    "cda": 0.257,
+    "rating": 73.6,
+    "compoundScore": 2266.9,
+    "fiveMinutePower": 370.3
   },
   {
     "id": "wpro-laura-tomasi",
@@ -3879,10 +5727,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 294,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 838,
+    "cda": 0.248,
+    "rating": 69.6,
+    "compoundScore": 2110.1,
+    "fiveMinutePower": 349.8
   },
   {
     "id": "wpro-gaia-segato",
@@ -3891,10 +5745,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Puncheur",
+    "phenotype": "Climber",
     "criticalPower": 294,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 811,
+    "cda": 0.252,
+    "rating": 72.8,
+    "compoundScore": 2224.2,
+    "fiveMinutePower": 348.2
   },
   {
     "id": "wpro-fariba-hashimi",
@@ -3903,10 +5763,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "AFG",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 276,
     "weightKg": 53.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 762,
+    "cda": 0.248,
+    "rating": 66.7,
+    "compoundScore": 2017.1,
+    "fiveMinutePower": 328.5
   },
   {
     "id": "wpro-sofia-arici",
@@ -3915,10 +5781,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 254,
     "weightKg": 54.5,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 16250,
+    "maxSprintPower": 701,
+    "cda": 0.252,
+    "rating": 57.8,
+    "compoundScore": 1742.5,
+    "fiveMinutePower": 308.2
   },
   {
     "id": "wpro-elena-de-laurentiis",
@@ -3927,10 +5799,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 241,
     "weightKg": 52,
-    "heightCm": 163
+    "heightCm": 163,
+    "wPrimeJoules": 15500,
+    "maxSprintPower": 665,
+    "cda": 0.243,
+    "rating": 55.7,
+    "compoundScore": 1647.2,
+    "fiveMinutePower": 292.7
   },
   {
     "id": "wpro-linda-laporta",
@@ -3939,10 +5817,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 243,
     "weightKg": 53,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 671,
+    "cda": 0.246,
+    "rating": 55.4,
+    "compoundScore": 1647.6,
+    "fiveMinutePower": 295.5
   },
   {
     "id": "wpro-andrea-casagranda",
@@ -3951,10 +5835,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 229,
     "weightKg": 50.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 15000,
+    "maxSprintPower": 632,
+    "cda": 0.238,
+    "rating": 52.9,
+    "compoundScore": 1541.4,
+    "fiveMinutePower": 279
   },
   {
     "id": "wpro-sonia-rossetti",
@@ -3963,10 +5853,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Time Trialist/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 284,
     "weightKg": 63,
-    "heightCm": 167
+    "heightCm": 167,
+    "wPrimeJoules": 17250,
+    "maxSprintPower": 824,
+    "cda": 0.245,
+    "rating": 61.8,
+    "compoundScore": 1851.1,
+    "fiveMinutePower": 341.5
   },
   {
     "id": "wpro-marina-garau",
@@ -3975,10 +5871,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 245,
     "weightKg": 54.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 19250,
+    "maxSprintPower": 794,
+    "cda": 0.236,
+    "rating": 59.7,
+    "compoundScore": 1753.8,
+    "fiveMinutePower": 309.2
   },
   {
     "id": "wpro-vittoria-grassi",
@@ -3987,10 +5889,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 253,
     "weightKg": 56.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 820,
+    "cda": 0.243,
+    "rating": 60.7,
+    "compoundScore": 1808.6,
+    "fiveMinutePower": 319.7
   },
   {
     "id": "wpro-delfina-dibella",
@@ -3999,10 +5907,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "ITA",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 250,
     "weightKg": 59,
-    "heightCm": 162
+    "heightCm": 162,
+    "wPrimeJoules": 16000,
+    "maxSprintPower": 725,
+    "cda": 0.233,
+    "rating": 53.9,
+    "compoundScore": 1559.5,
+    "fiveMinutePower": 303.3
   },
   {
     "id": "wpro-eline-jansen",
@@ -4011,10 +5925,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Classics/Climber",
+    "phenotype": "Puncheur",
     "criticalPower": 308,
     "weightKg": 56,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 998,
+    "cda": 0.242,
+    "rating": 82.6,
+    "compoundScore": 2506.7,
+    "fiveMinutePower": 374.7
   },
   {
     "id": "wpro-esmee-peperkamp",
@@ -4023,10 +5943,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Domestique",
+    "phenotype": "Climber",
     "criticalPower": 288,
     "weightKg": 53,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 795,
+    "cda": 0.246,
+    "rating": 72.3,
+    "compoundScore": 2187.6,
+    "fiveMinutePower": 340.5
   },
   {
     "id": "wpro-sophie-von-berswordt",
@@ -4035,10 +5961,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "MTB/Classics",
+    "phenotype": "Puncheur",
     "criticalPower": 292,
     "weightKg": 55,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 19500,
+    "maxSprintPower": 946,
+    "cda": 0.236,
+    "rating": 77.3,
+    "compoundScore": 2317.3,
+    "fiveMinutePower": 357
   },
   {
     "id": "wpro-anneke-dijkstra",
@@ -4047,10 +5979,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 290,
     "weightKg": 55.5,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 800,
+    "cda": 0.255,
+    "rating": 70,
+    "compoundScore": 2144.6,
+    "fiveMinutePower": 345
   },
   {
     "id": "wpro-quinty-schoens",
@@ -4059,10 +5997,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Climber/Breakaway",
+    "phenotype": "Climber",
     "criticalPower": 286,
     "weightKg": 55.5,
-    "heightCm": 168
+    "heightCm": 168,
+    "wPrimeJoules": 16500,
+    "maxSprintPower": 789,
+    "cda": 0.255,
+    "rating": 68.5,
+    "compoundScore": 2095.2,
+    "fiveMinutePower": 341
   },
   {
     "id": "wpro-lonneke-uneken",
@@ -4071,10 +6015,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 316,
     "weightKg": 61.5,
-    "heightCm": 165
+    "heightCm": 165,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 916,
+    "cda": 0.241,
+    "rating": 74.7,
+    "compoundScore": 2248.1,
+    "fiveMinutePower": 371.8
   },
   {
     "id": "wpro-laura-molenaar",
@@ -4083,10 +6033,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Breakaway",
+    "phenotype": "Puncheur",
     "criticalPower": 288,
     "weightKg": 56.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 933,
+    "cda": 0.243,
+    "rating": 73.8,
+    "compoundScore": 2226.3,
+    "fiveMinutePower": 354.7
   },
   {
     "id": "wpro-florien-bolks",
@@ -4095,10 +6051,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 288,
     "weightKg": 57.5,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 835,
+    "cda": 0.229,
+    "rating": 68.6,
+    "compoundScore": 2016.4,
+    "fiveMinutePower": 340.5
   },
   {
     "id": "wpro-maud-rijnbeek",
@@ -4107,10 +6069,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 290,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 841,
+    "cda": 0.229,
+    "rating": 68.8,
+    "compoundScore": 2022.5,
+    "fiveMinutePower": 342.5
   },
   {
     "id": "wpro-bodine-vollering",
@@ -4119,10 +6087,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Puncheur/Domestique",
+    "phenotype": "Puncheur",
     "criticalPower": 282,
     "weightKg": 56.5,
-    "heightCm": 164
+    "heightCm": 164,
+    "wPrimeJoules": 20000,
+    "maxSprintPower": 914,
+    "cda": 0.243,
+    "rating": 71.4,
+    "compoundScore": 2151.7,
+    "fiveMinutePower": 348.7
   },
   {
     "id": "wpro-amber-van-der-hulst",
@@ -4134,7 +6108,13 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "phenotype": "Sprinter",
     "criticalPower": 292,
     "weightKg": 59,
-    "heightCm": 173
+    "heightCm": 173,
+    "wPrimeJoules": 21750,
+    "maxSprintPower": 1139,
+    "cda": 0.257,
+    "rating": 73.2,
+    "compoundScore": 2251.9,
+    "fiveMinutePower": 364.5
   },
   {
     "id": "wpro-malou-eisen",
@@ -4143,10 +6123,16 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Rouleur/Domestique",
+    "phenotype": "Domestique",
     "criticalPower": 286,
     "weightKg": 58.5,
-    "heightCm": 161
+    "heightCm": 161,
+    "wPrimeJoules": 16750,
+    "maxSprintPower": 815,
+    "cda": 0.25,
+    "rating": 65.9,
+    "compoundScore": 1997.4,
+    "fiveMinutePower": 341.8
   },
   {
     "id": "wpro-anne-knijnenburg",
@@ -4155,9 +6141,15 @@ export const WOMENS_PRO_ROSTER: ProRiderDefinition[] = [
     "nationality": "NED",
     "dob": "1999-05-15",
     "age": 26,
-    "phenotype": "Classics/Rouleur",
+    "phenotype": "Rouleur",
     "criticalPower": 282,
     "weightKg": 58,
-    "heightCm": 160
+    "heightCm": 160,
+    "wPrimeJoules": 15750,
+    "maxSprintPower": 818,
+    "cda": 0.229,
+    "rating": 65.9,
+    "compoundScore": 1929.1,
+    "fiveMinutePower": 334.5
   }
 ];

@@ -24,10 +24,10 @@ import {
 import { CLASSIC_ROUTE, ALPINE_ROUTE, setActiveRoute } from './track.ts';
 import type { RiderState } from './types.ts';
 
-test('CdA rebalancing: phenotype CdA bonuses scale to 25% capped at 3% and balance Remco vs Tadej', () => {
-  const stackedExtreme = calculatePhenotypeBonuses('GC/Time Trialist/Track/Rouleur/Breakaway');
-  assert.ok(stackedExtreme.cdaReductionPercent <= 3.0, 'Phenotype CdA reduction must never exceed 3.0%');
-  assert.ok(stackedExtreme.cdaMultiplier >= 0.97, 'Phenotype CdA multiplier must be >= 0.97');
+test('CdA rebalancing: phenotype CdA bonuses are zeroed and hardcoded CSV CdA balances Remco vs Tadej', () => {
+  const zeroBonus = calculatePhenotypeBonuses('Rouleur');
+  assert.equal(zeroBonus.cdaReductionPercent, 0);
+  assert.equal(zeroBonus.cdaMultiplier, 1.0);
 
   const pogacarDef = PRO_ROSTER.find((r) => r.id === 'pro-tadej-poga-ar')!;
   const remcoDef = PRO_ROSTER.find((r) => r.id === 'pro-remco-evenepoel')!;
@@ -36,7 +36,8 @@ test('CdA rebalancing: phenotype CdA bonuses scale to 25% capped at 3% and balan
   const pogacar = createRiderStateFromPro(pogacarDef, true, 1, 0, false);
   const remco = createRiderStateFromPro(remcoDef, false, 2, 0, true);
 
-  // Tadej (GC/Puncheur/Climber -> 1.25% reduction) vs Remco (GC/TT/Classics -> 2.5% reduction)
+  assert.equal(remco.cdaBase, 0.257);
+  assert.equal(pogacar.cdaBase, 0.267);
   assert.ok(
     Math.abs(pogacar.cdaBase - remco.cdaBase) < 0.015,
     `Effective road-bike CdA gap must be small (<0.015 m^2), got ${Math.abs(pogacar.cdaBase - remco.cdaBase).toFixed(4)}`

@@ -62,7 +62,7 @@ function makeRider(overrides: Partial<RiderState>): RiderState {
 test('Tadej Pogacar roster scaling matches exact 320W->434W CP and 950W->1194W Max Sprint', () => {
   const tadej = PRO_ROSTER.find((p) => p.id === 'pro-tadej-poga-ar' || p.name.includes('Pogačar'));
   assert.ok(tadej, 'Tadej Pogacar exists in PRO_ROSTER');
-  const maxSprint = calculateSprintPower(tadej.criticalPower, tadej.phenotype);
+  const maxSprint = calculateSprintPower(tadej);
   assert.equal(tadej.criticalPower, 434);
   assert.equal(maxSprint, 1194);
 

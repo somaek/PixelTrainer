@@ -782,9 +782,12 @@ test('scores riders by Expected Value selectionScore = (courseFitRating * effect
     nationality: 'BEL',
     dob: '1998-01-01',
     age: 27,
-    phenotype: 'Sprinter/Lead-out',
+    phenotype: 'Sprinter',
     criticalPower: 395,
     weightKg: 74,
+    wPrimeJoules: 28000,
+    maxSprintPower: 1580,
+    cda: 0.292,
   };
   const climber: ProRiderDefinition = {
     id: 'test-climber',
@@ -793,9 +796,12 @@ test('scores riders by Expected Value selectionScore = (courseFitRating * effect
     nationality: 'COL',
     dob: '1998-01-01',
     age: 27,
-    phenotype: 'Climber/GC',
+    phenotype: 'Climber',
     criticalPower: 380,
     weightKg: 58,
+    wPrimeJoules: 20000,
+    maxSprintPower: 860,
+    cda: 0.270,
   };
   const puncheur: ProRiderDefinition = {
     id: 'test-puncheur',
@@ -804,9 +810,12 @@ test('scores riders by Expected Value selectionScore = (courseFitRating * effect
     nationality: 'FRA',
     dob: '1998-01-01',
     age: 27,
-    phenotype: 'Puncheur/Classics',
+    phenotype: 'Puncheur',
     criticalPower: 390,
     weightKg: 65,
+    wPrimeJoules: 25000,
+    maxSprintPower: 1250,
+    cda: 0.280,
   };
 
   // 1) Verify courseFitRating terrain differentiation

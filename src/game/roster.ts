@@ -363,8 +363,69 @@ export function computeKitDistance(
 }
 
 export const BASE_W_PRIME_JOULES = 20000;
-export const MAX_SPRINT_BONUS = 1.0;       // Caps additive sprint bonus at +100% (4.0x CP)
-export const MAX_SPRINT_MULTIPLIER = 4.0;  // Maximum sprint power multiplier (4.0x CP)
+export const BASE_CDA_REFERENCE = 0.285;
+export const RATING_COMPOUND_DIVISOR: Record<TourDivision, number> = {
+  mens: 42,
+  womens: 32,
+};
+export const OFFICIAL_PHENOTYPES = [
+  "Sprinter",
+  "Puncheur",
+  "Rouleur",
+  "All-Rounder",
+  "Domestique",
+  "Climber",
+] as const;
+export type OfficialPhenotype = (typeof OFFICIAL_PHENOTYPES)[number];
+export const MAX_SPRINT_BONUS = 0;       // Phenotype bonuses removed; riders use hardcoded base stats
+export const MAX_SPRINT_MULTIPLIER = 4.0;
+
+export function resolveRiderWPrimeJoules(rider: {
+  wPrimeJoules?: number;
+  wPrimeMax?: number;
+} | null | undefined): number {
+  const raw = rider?.wPrimeJoules ?? rider?.wPrimeMax;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.round(raw);
+  }
+  return BASE_W_PRIME_JOULES;
+}
+
+export function resolveRiderMaxSprintPower(rider: {
+  criticalPower: number;
+  maxSprintPower?: number;
+} | null | undefined): number {
+  const raw = rider?.maxSprintPower;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.round(raw);
+  }
+  const cp = typeof rider?.criticalPower === "number" && Number.isFinite(rider.criticalPower)
+    ? rider.criticalPower
+    : 300;
+  return Math.round(cp * 2.5);
+}
+
+export function resolveRiderCda(rider: {
+  cda?: number;
+  cdaBase?: number;
+  weightKg?: number;
+  heightCm?: number;
+  phenotype?: string;
+} | null | undefined): number {
+  const raw = rider?.cda ?? rider?.cdaBase;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0.12 && raw < 0.55) {
+    return Math.round(raw * 10000) / 10000;
+  }
+  const w = Math.max(35, rider?.weightKg || 68);
+  const h = getRiderHeightCm({
+    heightCm: rider?.heightCm,
+    weightKg: w,
+    phenotype: rider?.phenotype,
+  });
+  const bsa = 0.007184 * Math.pow(w, 0.425) * Math.pow(h, 0.725);
+  const estimated = Math.max(0.22, Math.min(0.36, bsa * 0.1518));
+  return Math.round(estimated * 1000) / 1000;
+}
 
 export interface PhenotypeEvaluation {
   glycogenMultiplier: number;
@@ -372,10 +433,10 @@ export interface PhenotypeEvaluation {
   sprintBonusPercent: number;
   wPrimeBonusPercent: number;
   wPrimeMax: number;
-  maxSprintMultiplier: number; // e.g. 2.0 * (1 + bonus), capped at 4.0x CP
-  cdaReductionPercent: number; // e.g. 5, 10, 15
-  cdaMultiplier: number;       // e.g. 0.95, 0.90, 0.85
-  ratingBonus: number;         // e.g. 2.5, 5.0, 7.5
+  maxSprintMultiplier: number;
+  cdaReductionPercent: number;
+  cdaMultiplier: number;
+  ratingBonus: number;
   tendencies: string[];
   matchedRules: PhenotypeRule[];
 }
@@ -383,96 +444,80 @@ export interface PhenotypeEvaluation {
 export const PHENOTYPE_POSITION_WEIGHTS = [1.0, 0.75, 0.5, 0.25] as const;
 
 /**
- * Calculates phenotype bonuses for single or multi-tag phenotypes (e.g. "GC/Puncheur", "GC/Time Trialist").
- * - All phenotype bonuses (glycogenBonus, sprintBonus, wPrimeBonus, cdaReduction, ratingBonus)
- *   use diminishing returns by tag order (100% / 75% / 50% / 25%).
- * - sprintBonus remains capped at +100% (4.0x CP), and scaled cdaReduction remains capped at 3.0%.
+ * Resolves tactical tendencies for a rider phenotype.
+ * All physiological/aero/rating bonuses are zeroed: riders operate strictly on hardcoded base stats.
  */
 export function calculatePhenotypeBonuses(phenotypeString: string): PhenotypeEvaluation {
-  if (!phenotypeString) {
-    return {
-      glycogenMultiplier: 1.0,
-      glycogenBonusPercent: 0,
-      sprintBonusPercent: 0,
-      wPrimeBonusPercent: 0,
-      wPrimeMax: BASE_W_PRIME_JOULES,
-      maxSprintMultiplier: 2.0,
-      cdaReductionPercent: 0,
-      cdaMultiplier: 1.0,
-      ratingBonus: 0,
-      tendencies: [],
-      matchedRules: [],
-    };
-  }
-
-  const tokens = phenotypeString
-    .split(/[\/,]/)
-    .map((s) => s.trim().toLowerCase())
-    .filter((s) => s.length > 0);
-
-  let glycogenBonus = 0.0;
-  let sprintBonus = 0.0;
-  let wPrimeBonus = 0.0;
-  let cdaReduction = 0.0;
-  let ratingBonus = 0.0;
   const tendencies: string[] = [];
   const matchedRules: PhenotypeRule[] = [];
 
-  for (const token of tokens) {
-    const ruleKey = token.replace(/[^a-z0-9]+/g, "-");
-    const rule = PHENOTYPE_RULES[ruleKey] || PHENOTYPE_RULES[token];
-    if (rule) {
-      const weight =
-        PHENOTYPE_POSITION_WEIGHTS[
-          Math.min(matchedRules.length, PHENOTYPE_POSITION_WEIGHTS.length - 1)
-        ];
-      matchedRules.push(rule);
-      glycogenBonus += rule.glycogenBonus * weight;
-      sprintBonus += rule.sprintBonus * weight;
-      wPrimeBonus += rule.wPrimeBonus * weight;
-      cdaReduction += (rule.cdaReduction || 0) * weight;
-      ratingBonus += (rule.ratingBonus || 0) * weight;
-      if (rule.tendency && !tendencies.includes(rule.tendency)) {
-        tendencies.push(rule.tendency);
+  if (phenotypeString) {
+    const tokens = phenotypeString
+      .split(/[\/,]/)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length > 0);
+
+    for (const token of tokens) {
+      const ruleKey = token.replace(/[^a-z0-9]+/g, "-");
+      const rule = PHENOTYPE_RULES[ruleKey] || PHENOTYPE_RULES[token];
+      if (rule) {
+        matchedRules.push(rule);
+        if (rule.tendency && !tendencies.includes(rule.tendency)) {
+          tendencies.push(rule.tendency);
+        }
       }
     }
   }
 
-  const wPrimeMax = Math.round(BASE_W_PRIME_JOULES * (1.0 + wPrimeBonus));
-  const glycogenMultiplier = Math.max(0.5, 1.0 + glycogenBonus);
-  const cappedSprintBonus = Math.min(MAX_SPRINT_BONUS, sprintBonus);
-  const maxSprintMultiplier = Math.min(MAX_SPRINT_MULTIPLIER, 2.0 * (1.0 + cappedSprintBonus));
-  const scaledCdaReduction = Math.min(0.03, Math.max(0, cdaReduction * 0.25));
-  const cdaReductionPercent = Math.round(scaledCdaReduction * 1000) / 10;
-  const cdaMultiplier = Math.round((1.0 - scaledCdaReduction) * 10000) / 10000;
-  const roundedRatingBonus = Math.round(ratingBonus * 100) / 100;
-
   return {
-    glycogenMultiplier: Number(glycogenMultiplier.toFixed(6)),
-    glycogenBonusPercent: Math.round(Number(glycogenBonus.toFixed(6)) * 100),
-    sprintBonusPercent: Math.round(Number(cappedSprintBonus.toFixed(6)) * 100),
-    wPrimeBonusPercent: Math.round(Number(wPrimeBonus.toFixed(6)) * 100),
-    wPrimeMax,
-    maxSprintMultiplier,
-    cdaReductionPercent,
-    cdaMultiplier,
-    ratingBonus: roundedRatingBonus,
+    glycogenMultiplier: 1.0,
+    glycogenBonusPercent: 0,
+    sprintBonusPercent: 0,
+    wPrimeBonusPercent: 0,
+    wPrimeMax: BASE_W_PRIME_JOULES,
+    maxSprintMultiplier: 2.0,
+    cdaReductionPercent: 0,
+    cdaMultiplier: 1.0,
+    ratingBonus: 0,
     tendencies,
     matchedRules,
   };
 }
 
-export function calculateSprintPower(criticalPower: number, phenotypeString: string): number {
-  const evalResult = calculatePhenotypeBonuses(phenotypeString);
-  return Math.round(criticalPower * Math.min(MAX_SPRINT_MULTIPLIER, evalResult.maxSprintMultiplier));
+export function getProRiderSprintPower(rider: {
+  criticalPower: number;
+  maxSprintPower?: number;
+  phenotype?: string;
+}): number {
+  return resolveRiderMaxSprintPower(rider);
+}
+
+export function calculateSprintPower(
+  riderOrCp:
+    | number
+    | {
+        criticalPower: number;
+        maxSprintPower?: number;
+        phenotype?: string;
+      },
+  _phenotypeString?: string
+): number {
+  if (typeof riderOrCp === "object" && riderOrCp !== null) {
+    return resolveRiderMaxSprintPower(riderOrCp);
+  }
+  return Math.round(riderOrCp * 2.5);
 }
 
 export interface RiderRatingEvaluation {
   fiveMinutePower: number;
   compoundScore: number;
+  compoundDivisor: number;
+  compoundComponent: number;
+  aeroBonus: number;
+  cda: number;
   baseRating: number;
   ratingBonus: number;
-  rating: number; // rounded to 1 decimal place, e.g. 40.5 or 95.2
+  rating: number; // rounded to 1 decimal place, e.g. 96.7
   ratingDisplay: string;
   ratingInt: number;
 }
@@ -481,12 +526,18 @@ export function calculateCompoundScore(
   criticalPower: number,
   wPrimeJoules: number,
   weightKg: number,
-  ratingBonus: number = 0
+  division: TourDivision = "mens",
+  cda: number = BASE_CDA_REFERENCE
 ): { fiveMinutePower: number; compoundScore: number; rating: number } {
   const weight = Math.max(30, weightKg || 70);
-  const fiveMinutePower = criticalPower + (wPrimeJoules / 300);
+  const fiveMinutePower = criticalPower + wPrimeJoules / 300;
   const compoundScore = (fiveMinutePower * fiveMinutePower) / weight;
-  const rating = (compoundScore / 45) + ratingBonus;
+  const divisor =
+    division === "womens"
+      ? RATING_COMPOUND_DIVISOR.womens
+      : RATING_COMPOUND_DIVISOR.mens;
+  const aeroBonus = (BASE_CDA_REFERENCE - cda) * 100;
+  const rating = compoundScore / divisor + aeroBonus;
 
   return {
     fiveMinutePower: Math.round(fiveMinutePower * 10) / 10,
@@ -495,27 +546,47 @@ export function calculateCompoundScore(
   };
 }
 
-export function calculateRiderRating(rider: {
-  criticalPower: number;
-  weightKg: number;
-  phenotype: string;
-}): RiderRatingEvaluation {
-  const bonuses = calculatePhenotypeBonuses(rider.phenotype);
-  const wPrime = bonuses.wPrimeMax;
+export function calculateRiderRating(
+  rider: {
+    id?: string;
+    criticalPower: number;
+    weightKg: number;
+    heightCm?: number;
+    phenotype?: string;
+    wPrimeJoules?: number;
+    wPrimeMax?: number;
+    cda?: number;
+    cdaBase?: number;
+  },
+  division?: TourDivision
+): RiderRatingEvaluation {
+  const resolvedDivision: TourDivision =
+    division ?? (rider.id ? inferDivisionFromRiderId(rider.id) : "mens");
+  const wPrime = resolveRiderWPrimeJoules(rider);
   const cp = rider.criticalPower;
   const weight = Math.max(30, rider.weightKg || 70);
+  const cda = resolveRiderCda(rider);
+  const compoundDivisor =
+    resolvedDivision === "womens"
+      ? RATING_COMPOUND_DIVISOR.womens
+      : RATING_COMPOUND_DIVISOR.mens;
 
-  const fiveMinutePower = cp + (wPrime / 300);
+  const fiveMinutePower = cp + wPrime / 300;
   const compoundScore = (fiveMinutePower * fiveMinutePower) / weight;
-  const baseRating = compoundScore / 45;
-  const finalRating = baseRating + bonuses.ratingBonus;
+  const compoundComponent = compoundScore / compoundDivisor;
+  const aeroBonus = (BASE_CDA_REFERENCE - cda) * 100;
+  const finalRating = compoundComponent + aeroBonus;
   const roundedRating = Math.round(finalRating * 10) / 10;
 
   return {
     fiveMinutePower: Math.round(fiveMinutePower * 10) / 10,
     compoundScore: Math.round(compoundScore * 10) / 10,
-    baseRating: Math.round(baseRating * 10) / 10,
-    ratingBonus: bonuses.ratingBonus,
+    compoundDivisor,
+    compoundComponent: Math.round(compoundComponent * 10) / 10,
+    aeroBonus: Math.round(aeroBonus * 10) / 10,
+    cda,
+    baseRating: Math.round(compoundComponent * 10) / 10,
+    ratingBonus: 0,
     rating: roundedRating,
     ratingDisplay: roundedRating.toFixed(1),
     ratingInt: Math.round(finalRating),
@@ -555,15 +626,12 @@ export function createRiderStateFromPro(
   preserveProId: boolean = false,
   division?: TourDivision
 ): RiderState {
-  const bonuses = calculatePhenotypeBonuses(pro.phenotype);
-  const sprintWatts = Math.round(pro.criticalPower * bonuses.maxSprintMultiplier);
-  const ratingInfo = calculateRiderRating(pro);
   const resolvedDivision = division ?? inferDivisionFromRiderId(pro.id);
+  const wPrimeMax = resolveRiderWPrimeJoules(pro);
+  const sprintWatts = resolveRiderMaxSprintPower(pro);
+  const cdaBase = resolveRiderCda(pro);
+  const ratingInfo = calculateRiderRating(pro, resolvedDivision);
   const teamPalette = getTeamPalette(pro.team, resolvedDivision);
-
-  const rawCda = Math.max(0.26, Math.min(0.35, 0.27 + (pro.weightKg - 60) * 0.0022));
-  const cdaBase = Math.round(rawCda * bonuses.cdaMultiplier * 10000) / 10000;
-
   const skinTone = resolveRealisticRiderSkinTone(pro);
 
   return {
@@ -585,27 +653,27 @@ export function createRiderStateFromPro(
     bikeWeightKg: 7.8,
     criticalPower: pro.criticalPower,
     baseCriticalPower: pro.criticalPower,
-    wPrimeMax: bonuses.wPrimeMax,
-    baseWPrimeMax: bonuses.wPrimeMax,
+    wPrimeMax,
+    baseWPrimeMax: wPrimeMax,
     seasonFatigue: 0,
     startingGlycogenPct: 1.0,
     isSeasonFatigued: false,
     cdaBase,
     maxSprintPower: sprintWatts,
     baseMaxSprintPower: sprintWatts,
-    glycogenMultiplier: bonuses.glycogenMultiplier,
+    glycogenMultiplier: 1.0,
     rating: ratingInfo.rating,
     compoundScore: ratingInfo.compoundScore,
     fiveMinutePower: ratingInfo.fiveMinutePower,
-    cdaReductionPercent: bonuses.cdaReductionPercent,
-    ratingBonus: bonuses.ratingBonus,
+    cdaReductionPercent: 0,
+    ratingBonus: 0,
     isRival,
 
     distance: startDistance,
     speed: 8.5,
     power: Math.round(pro.criticalPower * 0.72),
     cadence: 90,
-    wPrimeBal: bonuses.wPrimeMax,
+    wPrimeBal: wPrimeMax,
     totalWPrimeBurned: 0,
     glycogenPercent: 100,
     heartRate: 130,
@@ -683,10 +751,12 @@ export function selectRivalsForPlayer(
   opponentPool: ProRiderDefinition[],
   playerRating: number,
   targetCount: number = 10,
-  randomFn: () => number = Math.random
+  randomFn: () => number = Math.random,
+  division?: TourDivision
 ): Array<{ pro: ProRiderDefinition; rating: number; sharesPhenotype: boolean; ratingDiff: number }> {
+  const resolvedDivision = division ?? inferDivisionFromRiderId(playerDef.id);
   const scored: ScoredRivalCandidate[] = opponentPool.map((pro) => {
-    const ratingInfo = calculateRiderRating(pro);
+    const ratingInfo = calculateRiderRating(pro, resolvedDivision);
     const diff = Math.round(Math.abs(ratingInfo.rating - playerRating) * 10) / 10;
     const sharesPhenotype = sharesPhenotypeWith(playerDef.phenotype, pro.phenotype);
     return {
@@ -765,13 +835,13 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
     playerDef =
       roster.find((r) => r.id === getDefaultPlayerRiderId(division)) || roster[0];
   }
-  const playerRating = calculateRiderRating(playerDef).rating;
+  const playerRating = calculateRiderRating(playerDef, division).rating;
   const playerPhenotype = playerDef.phenotype;
 
   const opponentPool = roster.filter((r) => r.id !== playerDef.id);
 
   const scoredOpponents = opponentPool.map((pro) => {
-    const ratingInfo = calculateRiderRating(pro);
+    const ratingInfo = calculateRiderRating(pro, division);
     const sharesPhenotype = sharesPhenotypeWith(playerPhenotype, pro.phenotype);
     return {
       pro,
@@ -794,7 +864,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
     }));
   } else if (makeup === "rivals") {
     const targetRivalsCount = Math.min(10, totalOpponentsNeeded);
-    const top10Rivals = selectRivalsForPlayer(playerDef, opponentPool, playerRating, targetRivalsCount);
+    const top10Rivals = selectRivalsForPlayer(playerDef, opponentPool, playerRating, targetRivalsCount, Math.random, division);
 
     const rivalIdSet = new Set(top10Rivals.map((r) => r.pro.id));
     const remainingCount = totalOpponentsNeeded - top10Rivals.length;
@@ -837,7 +907,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
       teamCounts.set(item.pro.team, (teamCounts.get(item.pro.team) || 0) + 1);
     }
 
-    const rivalPool = selectRivalsForPlayer(playerDef, opponentPool, playerRating, 30);
+    const rivalPool = selectRivalsForPlayer(playerDef, opponentPool, playerRating, 30, Math.random, division);
     const rivalLeaders: { pro: ProRiderDefinition; rating: number }[] = [];
     const usedTeams = new Set<string>([playerDef.team]);
     const usedIds = new Set<string>([playerDef.id]);
@@ -972,7 +1042,7 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
       const teammates = selectClosestRatingTeammates(
         playerDef,
         roster,
-        (pro) => calculateRiderRating(pro).rating,
+        (pro) => calculateRiderRating(pro, division).rating,
         8
       );
 
@@ -1122,7 +1192,7 @@ export function searchProRiders(
   });
 
   const withRatings = filtered.map((r) => {
-    const ratingInfo = calculateRiderRating(r);
+    const ratingInfo = calculateRiderRating(r, division);
     return {
       ...r,
       rating: ratingInfo.rating,
@@ -1137,8 +1207,8 @@ export function searchProRiders(
     withRatings.sort((a, b) => b.criticalPower - a.criticalPower);
   } else if (sortBy === "sprint") {
     withRatings.sort((a, b) => {
-      const sA = calculateSprintPower(a.criticalPower, a.phenotype);
-      const sB = calculateSprintPower(b.criticalPower, b.phenotype);
+      const sA = getProRiderSprintPower(a);
+      const sB = getProRiderSprintPower(b);
       return sB - sA;
     });
   } else if (sortBy === "name") {
@@ -1176,10 +1246,7 @@ export function inferCompetitionTargetFromPhenotype(phenotype?: string): Competi
   if (lower.includes("sprinter") || lower.includes("lead-out") || lower.includes("track")) {
     return "sprint";
   }
-  if (lower.includes("climber") && !lower.includes("gc")) {
-    return "kom";
-  }
-  if (lower.includes("climber") && lower.includes("breakaway")) {
+  if (lower.includes("climber")) {
     return "kom";
   }
   return "gc";
@@ -1201,7 +1268,7 @@ export function getWorldTourTeamSummaries(
   const roster = getRosterForDivision(division);
   const byTeam = new Map<string, Array<{ pro: ProRiderDefinition; rating: number }>>();
   for (const pro of roster) {
-    const rating = calculateRiderRating(pro).rating;
+    const rating = calculateRiderRating(pro, division).rating;
     const list = byTeam.get(pro.team) || [];
     list.push({ pro, rating });
     byTeam.set(pro.team, list);
@@ -1539,7 +1606,7 @@ export function resizeStageRaceTeamSelection(
 
   const teamRoster = roster
     .filter((r) => r.team === activeTeamName)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
     .sort((a, b) => b.rating - a.rating);
   const validTeamIds = new Set(teamRoster.map((item) => item.pro.id));
 
@@ -1624,7 +1691,7 @@ export function buildDefaultStageRaceTeamSelection(
 
   const teamRiders = roster
     .filter((r) => r.team === teamName)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
     .sort((a, b) => b.rating - a.rating);
 
   const chosenWithSprinter = selectGrandTourTop5WithSprinter(
@@ -1643,10 +1710,10 @@ export function buildDefaultStageRaceTeamSelection(
     const sprinterTeammate = chosen.find((r, i) => i > 0 && hasPhenotype(r, "sprinter"));
     if (sprinterTeammate && slot1?.id === sprinterTeammate.id) {
       secondaryLeaderTarget = "sprint";
-    } else if (slot1 && (hasPhenotype(slot1, "climber") || hasPhenotype(slot1, "breakaway"))) {
+    } else if (slot1 && hasPhenotype(slot1, "climber")) {
       secondaryLeaderTarget = "kom";
-    } else if (slot1 && (hasPhenotype(slot1, "classics") || hasPhenotype(slot1, "lead-out"))) {
-      secondaryLeaderTarget = "sprint";
+    } else if (slot1 && (hasPhenotype(slot1, "puncheur") || hasPhenotype(slot1, "rouleur"))) {
+      secondaryLeaderTarget = hasPhenotype(slot1, "rouleur") ? "sprint" : "kom";
     }
   }
 
@@ -1691,7 +1758,7 @@ export function buildDefaultGroupRideSelection(
   const teammates = selectClosestRatingTeammates(
     preferred,
     roster,
-    (pro) => calculateRiderRating(pro).rating,
+    (pro) => calculateRiderRating(pro, division).rating,
     8
   );
 
@@ -1706,17 +1773,18 @@ export function buildDefaultGroupRideSelection(
 function getTargetAffinityPenalty(pro: ProRiderDefinition, target: CompetitionTarget): number {
   const p = pro.phenotype.toLowerCase();
   if (target === "sprint") {
-    if (p.includes("sprinter") || p.includes("lead-out") || p.includes("track")) return 0;
-    if (p.includes("classics") || p.includes("puncheur")) return 4.5;
+    if (p.includes("sprinter")) return 0;
+    if (p.includes("puncheur") || p.includes("rouleur")) return 4.5;
     return 11.0;
   }
   if (target === "kom") {
-    if (p.includes("climber") || p.includes("gc")) return 0;
-    if (p.includes("puncheur") || p.includes("breakaway")) return 4.0;
+    if (p.includes("climber")) return 0;
+    if (p.includes("all-rounder")) return 2.5;
+    if (p.includes("puncheur")) return 4.0;
     return 10.5;
   }
-  if (p.includes("gc") || p.includes("time trialist") || p.includes("climber")) return 0;
-  if (p.includes("puncheur") || p.includes("rouleur") || p.includes("all-rounder")) return 3.5;
+  if (p.includes("all-rounder") || p.includes("climber")) return 0;
+  if (p.includes("rouleur") || p.includes("puncheur")) return 3.5;
   return 9.5;
 }
 
@@ -1908,11 +1976,11 @@ export function selectGrandTourTop5WithSprinter(
   );
 
   if (!candidateSprinter) {
-    const candidateLeadout = sorted.find(
-      (item) => !baseIds.has(item.pro.id) && hasPhenotype(item.pro, "lead-out")
+    const candidateBackupSprint = sorted.find(
+      (item) => !baseIds.has(item.pro.id) && (hasPhenotype(item.pro, "puncheur") || hasPhenotype(item.pro, "rouleur"))
     );
-    if (!candidateLeadout) return base;
-    base[targetSize - 1] = candidateLeadout;
+    if (!candidateBackupSprint) return base;
+    base[targetSize - 1] = candidateBackupSprint;
     return base;
   }
 
@@ -1964,9 +2032,9 @@ export function assignGrandTourLeadersForTop5(
       ) {
         const chosenTarget = hasDistinctSpecialty
           ? inferred
-          : hasPhenotype(item.pro, "sprinter") || hasPhenotype(item.pro, "classics")
+          : hasPhenotype(item.pro, "sprinter") || hasPhenotype(item.pro, "rouleur")
           ? "sprint"
-          : hasPhenotype(item.pro, "climber")
+          : hasPhenotype(item.pro, "climber") || hasPhenotype(item.pro, "puncheur")
           ? "kom"
           : inferred;
         usedTargets.add(chosenTarget);
@@ -2051,7 +2119,7 @@ export function createCustomTeamPeloton(
 
   const teamRoster = roster
     .filter((r) => r.team === validTeamName)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
     .sort((a, b) => b.rating - a.rating);
 
   const userPros: ProRiderDefinition[] = [];
@@ -2082,7 +2150,7 @@ export function createCustomTeamPeloton(
       : userPros[0]?.id;
 
   const userSlotsMeta = userPros.map((pro, idx) => {
-    const rating = calculateRiderRating(pro).rating;
+    const rating = calculateRiderRating(pro, division).rating;
     const role = getTeamRoleForSlot(idx, effectiveLeaderCount);
     const target =
       role === "leader"
@@ -2114,7 +2182,7 @@ export function createCustomTeamPeloton(
   const teamPools = new Map<string, Array<{ pro: ProRiderDefinition; rating: number }>>();
   for (const pro of roster) {
     if (pro.team === validTeamName) continue;
-    const rating = calculateRiderRating(pro).rating;
+    const rating = calculateRiderRating(pro, division).rating;
     const list = teamPools.get(pro.team) || [];
     list.push({ pro, rating });
     teamPools.set(pro.team, list);
@@ -2262,7 +2330,7 @@ export function getNationalTeamSummaries(
   for (const pro of roster) {
     const code = (pro.nationality || "").toUpperCase().trim();
     if (!code) continue;
-    const rating = calculateRiderRating(pro).rating;
+    const rating = calculateRiderRating(pro, division).rating;
     const list = byCountry.get(code) || [];
     list.push({ pro, rating });
     byCountry.set(code, list);
@@ -2334,7 +2402,7 @@ export function buildWorldChampionshipsTeamSelectionForCountry(
   const roster = getRosterForDivision(division);
   const countryRiders = roster
     .filter((r) => (r.nationality || "").toUpperCase().trim() === code)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
     .sort((a, b) => {
       if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
       return b.pro.criticalPower - a.pro.criticalPower;
@@ -2365,9 +2433,9 @@ export function buildWorldChampionshipsTeamSelectionForCountry(
   const leaderTarget = inferCompetitionTargetFromPhenotype(slot0?.phenotype);
   let secondaryLeaderTarget = inferCompetitionTargetFromPhenotype(slot1?.phenotype);
   if (leaderTarget === "gc" && secondaryLeaderTarget === "gc" && slot1) {
-    if (hasPhenotype(slot1, "sprinter") || hasPhenotype(slot1, "classics") || hasPhenotype(slot1, "lead-out")) {
+    if (hasPhenotype(slot1, "sprinter") || hasPhenotype(slot1, "rouleur")) {
       secondaryLeaderTarget = "sprint";
-    } else if (hasPhenotype(slot1, "climber") || hasPhenotype(slot1, "breakaway")) {
+    } else if (hasPhenotype(slot1, "climber") || hasPhenotype(slot1, "puncheur")) {
       secondaryLeaderTarget = "kom";
     }
   }
@@ -2460,7 +2528,7 @@ export function resolveWorldChampionshipsQualifiedField(
 
   const countryRoster = roster
     .filter((r) => (r.nationality || "").toUpperCase().trim() === playerCountry)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
     .sort((a, b) => {
       if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
       return b.pro.criticalPower - a.pro.criticalPower;
@@ -2493,7 +2561,7 @@ export function resolveWorldChampionshipsQualifiedField(
   // the player's country, strictly capped at 5 riders per country.
   const otherCandidates = roster
     .filter((pro) => (pro.nationality || "").toUpperCase().trim() !== playerCountry)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
     .sort((a, b) => {
       if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
       if (b.pro.criticalPower !== a.pro.criticalPower) {

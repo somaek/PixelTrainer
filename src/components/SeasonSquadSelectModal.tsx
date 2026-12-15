@@ -14,9 +14,7 @@ import {
   StageRaceTeamSelection,
 } from '../game/types.ts';
 import {
-  calculatePhenotypeBonuses,
   calculateRiderRating,
-  calculateSprintPower,
   createCustomTeamPeloton,
   demoteLeaderSlotInSelection,
   getCountryFlag,
@@ -133,7 +131,7 @@ export const SeasonSquadSelectModal: React.FC<SeasonSquadSelectModalProps> = ({
     return roster
       .filter((r) => r.team === userTeamName)
       .map((pro) => {
-        const ratingInfo = calculateRiderRating(pro);
+        const ratingInfo = calculateRiderRating(pro, division);
         const physiology = getEffectiveProRiderPhysiology(
           pro,
           seasonSave?.fatiguedRiderIds

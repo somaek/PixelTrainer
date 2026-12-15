@@ -10,12 +10,12 @@ import {
 } from '../game/types.ts';
 import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
-  calculatePhenotypeBonuses,
   calculateRiderRating,
-  calculateSprintPower,
   getCountryFlag,
+  getProRiderSprintPower,
   getTeamPalette,
   mapPhenotypeToLegacyArchetype,
+  resolveRiderWPrimeJoules,
 } from '../game/roster.ts';
 import {
   estimateDefaultUserWPrimeJoules,
@@ -151,13 +151,13 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
     [pendingLaunch]
   );
 
-  const proBonuses = useMemo(
-    () => calculatePhenotypeBonuses(rider.phenotype),
-    [rider.phenotype]
+  const baseProWPrimeJ = useMemo(
+    () => resolveRiderWPrimeJoules(rider),
+    [rider]
   );
 
   const baseProSprintWatts = useMemo(
-    () => calculateSprintPower(rider.criticalPower, rider.phenotype),
+    () => getProRiderSprintPower(rider),
     [rider]
   );
 
@@ -165,12 +165,12 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
     () =>
       computeEffectivePhysiologyForFatigue({
         baseCP: rider.criticalPower,
-        baseWPrimeMax: proBonuses.wPrimeMax,
+        baseWPrimeMax: baseProWPrimeJ,
         baseSprintPower: baseProSprintWatts,
         fatigue: seasonFatigueState?.fatigue ?? 0,
         startingGlycogenPct: seasonFatigueState?.startingGlycogenPct ?? 1.0,
       }),
-    [rider.criticalPower, proBonuses.wPrimeMax, baseProSprintWatts, seasonFatigueState]
+    [rider.criticalPower, baseProWPrimeJ, baseProSprintWatts, seasonFatigueState]
   );
 
   const fatigueBand = useMemo(
@@ -193,7 +193,10 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
     ]
   );
 
-  const ratingInfo = useMemo(() => calculateRiderRating(rider), [rider]);
+  const ratingInfo = useMemo(
+    () => calculateRiderRating(rider, summary?.division),
+    [rider, summary?.division]
+  );
   const palette = useMemo(
     () => getTeamPalette(rider.team, summary?.division ?? 'mens'),
     [rider.team, summary?.division]

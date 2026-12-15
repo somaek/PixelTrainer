@@ -345,6 +345,7 @@ export function getLeadOutPriorityScore(rider: RiderState): number {
     score += 1000;
   } else if (
     hasPhenotype(rider, 'rouleur') ||
+    hasPhenotype(rider, 'puncheur') ||
     hasPhenotype(rider, 'classics') ||
     hasPhenotype(rider, 'sprinter')
   ) {
@@ -6199,7 +6200,7 @@ function computeAiDecision(
   const isPavéCobbles = sector.roadType === 'cobbles';
   const isFlatSector = Math.abs(sector.avgGradient) <= 0.015 && !isMountainClimb && !isRollingKicker;
 
-  const isGC = hasPhenotype(rider, 'gc');
+  const isGC = hasPhenotype(rider, 'gc') || hasPhenotype(rider, 'all-rounder');
   const isClimber = hasPhenotype(rider, 'climber') || rider.archetype === 'climber';
   const isPuncheur = hasPhenotype(rider, 'puncheur') || rider.archetype === 'puncheur';
   const isBreakaway = hasPhenotype(rider, 'breakaway');
@@ -6413,8 +6414,8 @@ function computeAiDecision(
     }
   }
 
-  // 6. CLASSICS: Smart, occasional attacks on gravel or cobbles
-  if (isClassics && isGravelOrCobbles) {
+  // 6. CLASSICS / ROUGH SURFACES: Smart, occasional attacks on gravel or cobbles (Classics or Classics-style Puncheur)
+  if ((isClassics || isPuncheur) && isGravelOrCobbles) {
     const distIntoSector = rider.distance - sector.startKm * 1000;
     const sectorLengthMeters = Math.max(500, (sector.endKm - sector.startKm) * 1000);
     // Settle into the rough sector first: require at least 1,000m (or 35% of sector)

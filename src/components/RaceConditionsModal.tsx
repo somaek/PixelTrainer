@@ -14,8 +14,8 @@ import {
 import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
   calculateRiderRating,
-  calculateSprintPower,
   clampCustomTeamSize,
+  getProRiderSprintPower,
   clampTeamRaceCount,
   clampWorldChampionshipsPelotonSize,
   CUSTOM_TEAM_SIZE_OPTIONS,
@@ -99,7 +99,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
   const maxTeams = Math.max(2, getMaxEligibleTeamCount(tourDivision, teamSquadSize));
   const effectiveTeamCount = clampTeamRaceCount(teamCount, tourDivision, teamSquadSize);
   const teamPresets = getTeamCountPresets(tourDivision, teamSquadSize);
-  const ratingInfo = calculateRiderRating(selectedPlayerRider);
+  const ratingInfo = calculateRiderRating(selectedPlayerRider, tourDivision);
   const palette = getTeamPalette(selectedPlayerRider.team, tourDivision);
   const divisionRoster = getRosterForDivision(tourDivision);
   const rosterCount = divisionRoster.length;
@@ -962,7 +962,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   <span className="font-bold text-[#00E5FF]">
                     Your {userPowerProfile.userCpWatts}W CP → {selectedPlayerRider.criticalPower}W ·{' '}
                     {userPowerProfile.userMaxSprintWatts}W Max →{' '}
-                    {calculateSprintPower(selectedPlayerRider.criticalPower, selectedPlayerRider.phenotype)}W ·{' '}
+                    {getProRiderSprintPower(selectedPlayerRider)}W ·{' '}
                     <span className="text-slate-300 font-normal">
                       {bleState?.trainerStatus === 'connected'
                         ? `BLE: ${bleState.trainerName} (SIM Ready)`

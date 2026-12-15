@@ -143,6 +143,7 @@ export function resolveProVirtualGearing(
     primaryToken === 'tt' ||
     (hasPhenotype(rider || {}, 'time trialist') &&
       !hasPhenotype(rider || {}, 'gc') &&
+      !hasPhenotype(rider || {}, 'all-rounder') &&
       !hasPhenotype(rider || {}, 'climber') &&
       !hasPhenotype(rider || {}, 'sprinter'));
 
@@ -177,11 +178,12 @@ export function resolveProVirtualGearing(
   const isPureClimber =
     (primaryToken === 'climber' || rider?.archetype === 'climber') &&
     !hasPhenotype(rider || {}, 'gc') &&
+    !hasPhenotype(rider || {}, 'all-rounder') &&
     !hasPhenotype(rider || {}, 'sprinter') &&
     !hasPhenotype(rider || {}, 'rouleur');
 
   if (courseCategory === 'flat-rolling-classics') {
-    if (isSprinter || (isRouleur && !hasPhenotype(rider || {}, 'gc') && !hasPhenotype(rider || {}, 'puncheur'))) {
+    if (isSprinter || (isRouleur && !hasPhenotype(rider || {}, 'gc') && !hasPhenotype(rider || {}, 'all-rounder') && !hasPhenotype(rider || {}, 'puncheur'))) {
       return {
         chainring: 56,
         cog: 10,

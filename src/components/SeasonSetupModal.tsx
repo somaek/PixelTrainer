@@ -18,14 +18,14 @@ import {
   TourDivision,
 } from '../game/types.ts';
 import {
-  calculatePhenotypeBonuses,
   calculateRiderRating,
-  calculateSprintPower,
   getCountryFlag,
   getDefaultTeamSizeForDivision,
+  getProRiderSprintPower,
   getRosterForDivision,
   getTeamPalette,
   getWorldTourTeamSummaries,
+  resolveRiderWPrimeJoules,
 } from '../game/roster.ts';
 import {
   buildDefaultSeasonCalendar,
@@ -162,12 +162,12 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
       .filter((r) => r.team === selectedTeamSummary.teamName)
       .map((pro) => ({
         pro,
-        ratingInfo: calculateRiderRating(pro),
-        bonuses: calculatePhenotypeBonuses(pro.phenotype),
-        sprintWatts: calculateSprintPower(pro.criticalPower, pro.phenotype),
+        ratingInfo: calculateRiderRating(pro, tourDivision),
+        wPrimeMax: resolveRiderWPrimeJoules(pro),
+        sprintWatts: getProRiderSprintPower(pro),
       }))
       .sort((a, b) => b.ratingInfo.rating - a.ratingInfo.rating);
-  }, [divisionRoster, selectedTeamSummary]);
+  }, [divisionRoster, selectedTeamSummary, tourDivision]);
 
   if (!isOpen) return null;
 
@@ -778,7 +778,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                     </div>
 
                     <div className="overflow-y-auto space-y-1 pr-1 flex-1">
-                      {selectedTeamRoster.map(({ pro, ratingInfo, bonuses, sprintWatts }) => (
+                      {selectedTeamRoster.map(({ pro, ratingInfo, wPrimeMax, sprintWatts }) => (
                         <div
                           key={pro.id}
                           className="flex items-center justify-between px-2.5 py-1.5 bg-[#121824] border border-[#2C3B59] text-xs"
@@ -797,7 +797,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                               {pro.criticalPower}W CP
                             </span>
                             <span className="text-slate-400 hidden sm:inline">
-                              {(bonuses.wPrimeMax / 1000).toFixed(1)}kJ W&apos;
+                              {(wPrimeMax / 1000).toFixed(1)}kJ W&apos;
                             </span>
                             <span className="text-slate-400 hidden md:inline">
                               {sprintWatts}W Spr

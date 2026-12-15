@@ -183,7 +183,7 @@ export interface RiderState {
   bib: number;
   isPlayer: boolean;
   archetype: RiderArchetype;
-  phenotype?: string;    // Real pro phenotype e.g. 'GC/Puncheur', 'Climber', 'Sprinter'
+  phenotype?: string;    // Single pro phenotype e.g. 'All-Rounder', 'Climber', 'Sprinter', 'Puncheur', 'Rouleur', 'Domestique'
   team?: string;         // WorldTour team e.g. 'UAE Team Emirates XRG'
   nationality?: string;  // IOC 3-letter code e.g. 'SLO', 'BEL'
   jerseyColor: string;
@@ -196,21 +196,21 @@ export interface RiderState {
   heightCm?: number;     // Rider height in cm (e.g. 178 cm)
   bikeWeightKg: number;  // Bike + bottles + kit (e.g. 8.2 kg)
   criticalPower: number; // CP in Watts (aerobic threshold)
-  baseCriticalPower?: number; // Unmodified phenotype CP in Watts before Season fatigue penalty (max -8%)
-  wPrimeMax: number;     // W' in Joules (anaerobic capacity, e.g. 20000 J)
-  baseWPrimeMax?: number;// Unmodified phenotype W' max in Joules before Season fatigue penalty (max -30%)
+  baseCriticalPower?: number; // Unmodified base CP in Watts before Season fatigue penalty (max -8%)
+  wPrimeMax: number;     // W' in Joules (anaerobic capacity, e.g. 22500 J)
+  baseWPrimeMax?: number;// Unmodified base W' max in Joules before Season fatigue penalty (max -30%)
   seasonFatigue?: number;// Persistent Season Mode fatigue score (0 to 100, default 0)
   startingGlycogenPct?: number; // Starting glycogen tank fraction (0.80 to 1.00, default 1.00)
   isSeasonFatigued?: boolean; // True when rider entered this race day with seasonFatigue > 0
-  cdaBase: number;       // Base aerodynamic drag area (e.g. 0.31 m^2)
-  maxSprintPower: number;// Peak explosive sprint power (e.g. 950 - 1700 W)
-  baseMaxSprintPower?: number; // Unmodified phenotype max sprint power in Watts before Season fatigue penalty (max -20%)
-  glycogenMultiplier?: number;// Phenotype glycogen modifier (e.g. 1.25 for +25%)
-  rating?: number;       // Rider rating from 5-min compound score (scaled by / 45)
+  cdaBase: number;       // Hardcoded base aerodynamic drag area (e.g. 0.267 m^2)
+  maxSprintPower: number;// Peak explosive sprint power (e.g. 950 - 1900 W)
+  baseMaxSprintPower?: number; // Unmodified base max sprint power in Watts before Season fatigue penalty (max -20%)
+  glycogenMultiplier?: number;// Always 1.0 (phenotype bonuses removed)
+  rating?: number;       // Rider rating: (compoundScore / 42 [or 32 Women]) + (0.285 - cda) * 100
   compoundScore?: number;// 5-min compound score: (5minWatts^2) / weightKg
   fiveMinutePower?: number;// Maximal 5-min power: CP + (W' / 300)
-  cdaReductionPercent?: number;// Aerodynamic CdA reduction % from phenotype (e.g. 10 for 10% reduction)
-  ratingBonus?: number;  // Phenotype rating boost (e.g. +5.0 for TT, +2.5 for GC/Track)
+  cdaReductionPercent?: number;// Always 0 (phenotype aero bonuses removed; CdA is hardcoded per rider)
+  ratingBonus?: number;  // Always 0 (phenotype bonuses removed)
   isRival?: boolean;     // True if selected as close-ability rival to player
 
   // Live race telemetry

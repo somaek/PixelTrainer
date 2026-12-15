@@ -15,8 +15,8 @@ import {
 import { getTourBadgeEmoji } from '../game/tourBadges.ts';
 import {
   calculateRiderRating,
-  calculateSprintPower,
   clampTeamRaceCount,
+  getProRiderSprintPower,
   createCustomTeamPeloton,
   CUSTOM_TEAM_SIZE_OPTIONS,
   demoteLeaderSlotInSelection,
@@ -95,11 +95,11 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
       .filter((r) => r.team === teamSelection.teamName)
       .map((pro) => ({
         pro,
-        rating: calculateRiderRating(pro).rating,
-        sprintWatts: calculateSprintPower(pro.criticalPower, pro.phenotype),
+        rating: calculateRiderRating(pro, tourDivision).rating,
+        sprintWatts: getProRiderSprintPower(pro),
       }))
       .sort((a, b) => b.rating - a.rating);
-  }, [divisionRoster, teamSelection.teamName]);
+  }, [divisionRoster, teamSelection.teamName, tourDivision]);
 
   const selectedSquadRiders = useMemo(() => {
     return teamSelection.riderIds
@@ -168,16 +168,16 @@ export const StageRaceTeamSelectModal: React.FC<StageRaceTeamSelectModalProps> =
     soundManager.playClick();
     const roster = divisionRoster
       .filter((r) => r.team === teamName)
-      .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+      .map((pro) => ({ pro, rating: calculateRiderRating(pro, tourDivision).rating }))
       .sort((a, b) => b.rating - a.rating);
     const topSquad = roster.slice(0, squadSize).map((item) => item.pro);
     const t0 = inferCompetitionTargetFromPhenotype(topSquad[0]?.phenotype);
     let t1 = inferCompetitionTargetFromPhenotype(topSquad[1]?.phenotype);
     if (t0 === 'gc' && t1 === 'gc' && topSquad[1]) {
       const lower = topSquad[1].phenotype.toLowerCase();
-      if (lower.includes('sprinter') || lower.includes('lead-out') || lower.includes('classics')) {
+      if (lower.includes('sprinter') || lower.includes('rouleur')) {
         t1 = 'sprint';
-      } else if (lower.includes('climber') || lower.includes('breakaway')) {
+      } else if (lower.includes('climber') || lower.includes('puncheur')) {
         t1 = 'kom';
       }
     }

@@ -7,15 +7,16 @@ import React, { useMemo, useRef, useState } from "react";
 import { TourDivision } from "../game/types.ts";
 import {
   calculateRiderRating,
-  calculateSprintPower,
   generateDeterministicTeamPalette,
   getCountryFlag,
   getCustomTeamPalettesForDivision,
   getDefaultTeamPalettesForDivision,
+  getProRiderSprintPower,
   getRosterForDivision,
   getTeamPalette,
   isCustomRosterActiveForDivision,
   resetDivisionRosterToDefault,
+  resolveRiderCda,
   setCustomRosterForDivision,
   setCustomTeamPaletteForDivision,
   TeamKitPalette,
@@ -87,7 +88,7 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
 
     for (const r of activeRoster) {
       teamCounts.set(r.team, (teamCounts.get(r.team) || 0) + 1);
-      const rt = calculateRiderRating(r).rating;
+      const rt = calculateRiderRating(r, activeDivision).rating;
       ratingSum += rt;
       if (rt > maxRating) maxRating = rt;
     }
@@ -420,7 +421,7 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
                   : "border-[#2C3B59] bg-[#121824] text-[#94A3B8] hover:text-white"
               }`}
             >
-              3. PHENOTYPE &amp; RATING GUIDE (14 TAGS)
+              3. PHENOTYPE &amp; RATING GUIDE (6 ROLES)
             </button>
           </div>
 
@@ -560,17 +561,17 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
                       <li>
                         • <strong className="text-white">Required Columns:</strong>{" "}
                         <code className="text-[#00E5FF]">name, team, phenotype, critical_power, weight_kg</code>{" "}
-                        (plus optional <code className="text-[#94A3B8]">id, nationality, dob, age</code>).
+                        (plus base stats <code className="text-[#94A3B8]">height_cm, w_prime_j, max_sprint_w, cda</code> and optional <code className="text-[#94A3B8]">id, nationality, dob, age</code>).
                       </li>
                       <li>
-                        • <strong className="text-white">Valid Phenotypes (stackable with &ldquo;/&rdquo;):</strong>{" "}
+                        • <strong className="text-white">Valid Single Phenotypes (6 roles, zero stat bonuses):</strong>{" "}
                         <span className="text-emerald-300">
-                          GC, Climber, Puncheur, Sprinter, Rouleur, Time Trialist, Classics, Breakaway, Lead-out, Track, MTB, Cross, Gravel, Domestique
+                          All-Rounder, Climber, Puncheur, Sprinter, Rouleur, Domestique
                         </span>.
                       </li>
                       <li>
-                        • <strong className="text-white">Diminishing Multi-Tag Weights:</strong>{" "}
-                        Tag order matters! 1st tag = <strong>100%</strong>, 2nd = <strong>75%</strong>, 3rd = <strong>50%</strong>, 4th = <strong>25%</strong>.
+                        • <strong className="text-white">Direct Base Stats &amp; Aero Rating:</strong>{" "}
+                        Riders race purely on hardcoded CP, W&prime;, Sprint, Weight, Height &amp; CdA — phenotypes only drive rival matching &amp; AI tactics.
                       </li>
                       <li>
                         • <strong className="text-white">New Teams &amp; Squad Size:</strong>{" "}
@@ -581,7 +582,7 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
 
                   <div className="flex items-center justify-between border-t border-[#2C3B59] pt-2">
                     <span className="text-[10px] font-mono text-[#94A3B8]">
-                       Ratings &amp; W&prime; auto-calculate from CP, Weight &amp; Phenotype
+                       ★ Rating = (Compound / {activeDivision === "womens" ? "32" : "42"}) + (0.285 − CdA) × 100
                     </span>
                     <button
                       type="button"
@@ -753,6 +754,7 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
                               <th className="px-2.5 py-1.5">Phenotype</th>
                               <th className="px-2.5 py-1.5 text-right">CP (W)</th>
                               <th className="px-2.5 py-1.5 text-right">Kg</th>
+                              <th className="px-2.5 py-1.5 text-right">CdA</th>
                               <th className="px-2.5 py-1.5 text-right">5m W</th>
                               <th className="px-2.5 py-1.5 text-right">Sprint W</th>
                               <th className="px-2.5 py-1.5 text-right">★ Rating</th>
@@ -763,11 +765,9 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
                               const palette =
                                 stagedReport.customPalettes[rider.team] ||
                                 getTeamPalette(rider.team, activeDivision);
-                              const ratingInfo = calculateRiderRating(rider);
-                              const sprintW = calculateSprintPower(
-                                rider.criticalPower,
-                                rider.phenotype
-                              );
+                              const ratingInfo = calculateRiderRating(rider, activeDivision);
+                              const sprintW = getProRiderSprintPower(rider);
+                              const cda = resolveRiderCda(rider);
                               const isNewTeam = stagedReport.teams.find(
                                 (t) => t.teamName === rider.team
                               )?.isNewTeam;
@@ -815,6 +815,9 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
                                   </td>
                                   <td className="px-2.5 py-1.5 text-right text-[#94A3B8]">
                                     {rider.weightKg}
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-right text-purple-300">
+                                    {cda.toFixed(3)}
                                   </td>
                                   <td className="px-2.5 py-1.5 text-right text-[#CBD5E1]">
                                     {ratingInfo.fiveMinutePower.toFixed(0)}W
@@ -1012,56 +1015,53 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
                     ★ HOW RIDER RATING IS CALCULATED
                   </div>
                   <p className="text-xs text-[#CBD5E1] leading-relaxed">
-                    Every rider&apos;s ★ Rating is computed automatically from their{" "}
+                    Every rider&apos;s ★ Rating is computed directly from their submitted{" "}
                     <strong className="text-white">Critical Power (CP)</strong>,{" "}
+                    <strong className="text-white">W&prime; Tank</strong>,{" "}
                     <strong className="text-white">Weight (kg)</strong>, and{" "}
-                    <strong className="text-white">Phenotype bonuses</strong> using the 5-Minute Compound Score formula:
+                    <strong className="text-white">CdA</strong> — with zero phenotype bonuses:
                   </p>
                   <div className="border border-[#2C3B59] bg-[#0B0E17] p-2.5 font-mono text-xs text-[#00E5FF] space-y-1">
-                    <div>1. W&prime; (Joules) = 20,000 × (1 + Phenotype W&prime; Bonus)</div>
-                    <div>2. 5m Power (W) = CP + (W&prime; / 300)</div>
-                    <div>3. Compound Score = (5m Power)² / Weight_kg</div>
-                    <div>4. Final ★ Rating = (Compound Score / 45) + Aero Rating Bonus</div>
+                    <div>1. 5m Power (W) = CP + (W&prime; / 300)</div>
+                    <div>2. Compound Score = (5m Power)² / Weight_kg</div>
+                    <div>3. Men&apos;s ★ Rating = (Compound / 42) + (0.285 − CdA) × 100</div>
+                    <div>4. Women&apos;s ★ Rating = (Compound / 32) + (0.285 − CdA) × 100</div>
                   </div>
                 </div>
 
                 <div className="border-2 border-[#2C3B59] bg-[#121824] p-4 space-y-2">
                   <div className="font-pixel text-[11px] text-[#00E5FF]">
-                    ⚡ MULTI-TAG PHENOTYPE STACKING &amp; CAPS
+                    🏷️ 6 SINGLE PHENOTYPES &amp; DIRECT BASE STATS
                   </div>
                   <p className="text-xs text-[#CBD5E1] leading-relaxed">
-                    Riders can combine multiple phenotypes separated by <code className="text-white">/</code> (e.g.,{" "}
-                    <code className="text-emerald-300">GC/Climber</code>,{" "}
-                    <code className="text-emerald-300">Sprinter/Lead-out</code>,{" "}
-                    <code className="text-emerald-300">Classics/Puncheur/Time Trialist</code>).
+                    Each rider carries one phenotype from the 6 official roles. Phenotypes do{" "}
+                    <strong className="text-white">not</strong> apply hidden stat bonuses — all physics depend purely on base stats:
                   </p>
                   <div className="border border-[#2C3B59] bg-[#0B0E17] p-2.5 font-mono text-xs text-[#CBD5E1] space-y-1">
                     <div>
-                      • <strong className="text-[#FFD700]">Diminishing Returns by Tag Order:</strong>
-                    </div>
-                    <div className="pl-3 text-emerald-300">
-                      1st Tag = 100% · 2nd Tag = 75% · 3rd Tag = 50% · 4th+ Tag = 25%
+                      • <strong className="text-[#FFD700]">Submitted Base Stats:</strong>{" "}
+                      <span className="text-emerald-300">height_cm, weight_kg, critical_power, w_prime_j, max_sprint_w, cda</span>
                     </div>
                     <div>
-                      • <strong className="text-white">Base Sprint Power:</strong> 2.0× CP (caps at{" "}
-                      <strong className="text-[#00E5FF]">4.0× CP</strong> with +100% Sprint Bonus)
+                      • <strong className="text-white">Outlier Aerodynamics:</strong> Custom hardcoded{" "}
+                      <strong className="text-[#00E5FF]">CdA</strong> captures aero specialists (e.g. Remco 0.257 vs 0.285 ref).
                     </div>
                     <div>
-                      • <strong className="text-white">Aero Drag Reduction:</strong> Caps at{" "}
-                      <strong className="text-[#00E5FF]">-3.0% CdA</strong> (+7.5 max ★ Rating bonus)
+                      • <strong className="text-white">Role Usage:</strong> Phenotypes guide{" "}
+                      <strong className="text-[#00E5FF]">rival matching</strong>, AI race tactics, and competition targets.
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* 14 Phenotypes Table */}
+              {/* 6 Phenotypes Table */}
               <div className="border-2 border-[#2C3B59] bg-[#121824] p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-pixel text-[11px] text-emerald-300">
-                    📖 OFFICIAL 14 PHENOTYPE TAGS &amp; PHYSIOLOGICAL BONUSES (AT 100% PRIMARY WEIGHT)
+                    📖 OFFICIAL 6 RIDER PHENOTYPES (RIVAL MATCHING &amp; AI ROLES — ZERO STAT BONUSES)
                   </div>
                   <span className="font-mono text-[11px] text-[#94A3B8]">
-                    Case-insensitive in CSV (e.g. &ldquo;Time Trialist&rdquo; or &ldquo;GC/Puncheur&rdquo;)
+                    Case-insensitive single role per rider in CSV
                   </span>
                 </div>
 
@@ -1069,63 +1069,15 @@ export const RiderDatabaseModal: React.FC<RiderDatabaseModalProps> = ({
                   <table className="w-full text-left font-mono text-xs tabular-nums">
                     <thead className="bg-[#161F30] text-[10px] text-[#94A3B8] uppercase">
                       <tr>
-                        <th className="px-3 py-2">Phenotype Tag</th>
-                        <th className="px-3 py-2 text-right">W&prime; Tank Bonus</th>
-                        <th className="px-3 py-2 text-right">Sprint Bonus</th>
-                        <th className="px-3 py-2 text-right">1st-Tag Sprint</th>
-                        <th className="px-3 py-2 text-right">Glycogen Tank</th>
-                        <th className="px-3 py-2 text-right">Aero CdA</th>
-                        <th className="px-3 py-2 text-right">★ Rating Bonus</th>
-                        <th className="px-3 py-2">AI Tactical Tendency &amp; Specialty</th>
+                        <th className="px-3 py-2">Phenotype</th>
+                        <th className="px-3 py-2">AI Tactical Tendency &amp; Role</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#1E293B]">
                       {PHENOTYPE_GUIDE_ENTRIES.map((entry) => (
                         <tr key={entry.key} className="hover:bg-[#161F30]/60">
-                          <td className="px-3 py-2 font-bold text-[#00E5FF]">
+                          <td className="px-3 py-2 font-bold text-[#00E5FF] whitespace-nowrap">
                             {entry.label}
-                          </td>
-                          <td
-                            className={`px-3 py-2 text-right ${
-                              entry.wPrimeBonusPct > 0
-                                ? "text-emerald-300"
-                                : entry.wPrimeBonusPct < 0
-                                ? "text-rose-300"
-                                : "text-[#64748B]"
-                            }`}
-                          >
-                            {entry.wPrimeBonusPct > 0
-                              ? `+${entry.wPrimeBonusPct}%`
-                              : entry.wPrimeBonusPct < 0
-                              ? `${entry.wPrimeBonusPct}%`
-                              : "—"}
-                          </td>
-                          <td className="px-3 py-2 text-right text-amber-300">
-                            {entry.sprintBonusPct > 0 ? `+${entry.sprintBonusPct}%` : "—"}
-                          </td>
-                          <td className="px-3 py-2 text-right text-white">
-                            {entry.maxSprintMultiplier.toFixed(1)}× CP
-                          </td>
-                          <td
-                            className={`px-3 py-2 text-right ${
-                              entry.glycogenBonusPct > 0
-                                ? "text-cyan-300"
-                                : entry.glycogenBonusPct < 0
-                                ? "text-rose-300"
-                                : "text-[#64748B]"
-                            }`}
-                          >
-                            {entry.glycogenBonusPct > 0
-                              ? `+${entry.glycogenBonusPct}%`
-                              : entry.glycogenBonusPct < 0
-                              ? `${entry.glycogenBonusPct}%`
-                              : "—"}
-                          </td>
-                          <td className="px-3 py-2 text-right text-purple-300">
-                            {entry.cdaReductionPct > 0 ? `-${entry.cdaReductionPct.toFixed(2)}%` : "—"}
-                          </td>
-                          <td className="px-3 py-2 text-right font-bold text-[#FFD700]">
-                            {entry.ratingBonus > 0 ? `+${entry.ratingBonus.toFixed(1)}` : "—"}
                           </td>
                           <td className="px-3 py-2 text-[#CBD5E1]">{entry.tendency}</td>
                         </tr>

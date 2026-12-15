@@ -13,6 +13,9 @@ import {
   createRiderStateFromPro,
   createPeloton,
   createConfiguredPeloton,
+  getProRiderSprintPower,
+  resolveRiderCda,
+  resolveRiderWPrimeJoules,
   selectRivalsForPlayer,
   extractPhenotypeTokens,
   sharesPhenotypeWith,
@@ -22,221 +25,136 @@ import {
   getTeamPalette,
   computeColorDeltaE,
   computeKitDistance,
+  OFFICIAL_PHENOTYPES,
 } from './roster.ts';
 import { PRO_ROSTER, PHENOTYPE_RULES, TEAM_COLOR_PALETTES } from './rosterData.ts';
 import { updateMetabolism } from './physiology.ts';
 import { updateAiRiderDecisions } from './ai.ts';
 
-test('Phenotype Rules: All 14 phenotypes from CSV are loaded with exact bonuses', () => {
+test('Phenotype Rules: Strictly 6 official phenotypes with zero physiological/aero/rating bonuses', () => {
   const expectedPhenotypes = [
-    'gc', 'climber', 'puncheur', 'breakaway', 'mtb',
-    'time-trialist', 'classics', 'rouleur', 'sprinter',
-    'cross', 'lead-out', 'track', 'domestique', 'gravel',
+    'sprinter',
+    'puncheur',
+    'rouleur',
+    'all-rounder',
+    'domestique',
+    'climber',
   ];
 
+  assert.equal(Object.keys(PHENOTYPE_RULES).length, 6);
+  assert.deepEqual(
+    [...OFFICIAL_PHENOTYPES],
+    ['Sprinter', 'Puncheur', 'Rouleur', 'All-Rounder', 'Domestique', 'Climber']
+  );
+
   for (const id of expectedPhenotypes) {
-    assert.ok(PHENOTYPE_RULES[id], `Missing phenotype rule: ${id}`);
+    const rule = PHENOTYPE_RULES[id];
+    assert.ok(rule, `Missing phenotype rule: ${id}`);
+    assert.equal(rule.glycogenBonus, 0);
+    assert.equal(rule.sprintBonus, 0);
+    assert.equal(rule.wPrimeBonus, 0);
+    assert.equal(rule.cdaReduction, 0);
+    assert.equal(rule.ratingBonus, 0);
+  }
+});
+
+test('Zero Phenotype Bonuses: calculatePhenotypeBonuses returns neutral multipliers and riders use hardcoded base stats', () => {
+  for (const pheno of OFFICIAL_PHENOTYPES) {
+    const evalRes = calculatePhenotypeBonuses(pheno);
+    assert.equal(evalRes.glycogenMultiplier, 1.0);
+    assert.equal(evalRes.glycogenBonusPercent, 0);
+    assert.equal(evalRes.sprintBonusPercent, 0);
+    assert.equal(evalRes.wPrimeBonusPercent, 0);
+    assert.equal(evalRes.wPrimeMax, 20000);
+    assert.equal(evalRes.cdaReductionPercent, 0);
+    assert.equal(evalRes.cdaMultiplier, 1.0);
+    assert.equal(evalRes.ratingBonus, 0);
+    assert.ok(evalRes.tendencies.length > 0, `${pheno} should keep AI tactical tendency`);
   }
 
-  // Verify Sprinter: 15% lower glycogen, 100% boost sprint, 10% boost W'
-  const sprinter = PHENOTYPE_RULES['sprinter'];
-  assert.equal(sprinter.glycogenBonus, -0.15);
-  assert.equal(sprinter.sprintBonus, 1.00);
-  assert.equal(sprinter.wPrimeBonus, 0.10);
-
-  // Verify Puncheur: 5% boost glycogen, 25% boost sprint, 20% boost W'
-  const puncheur = PHENOTYPE_RULES['puncheur'];
-  assert.equal(puncheur.glycogenBonus, 0.05);
-  assert.equal(puncheur.sprintBonus, 0.25);
-  assert.equal(puncheur.wPrimeBonus, 0.20);
-
-  // Verify GC: 10% boost glycogen, 25% boost sprint, 10% boost W', 0% CdA reduction, +2.5 rating bonus
-  const gc = PHENOTYPE_RULES['gc'];
-  assert.equal(gc.glycogenBonus, 0.10);
-  assert.equal(gc.sprintBonus, 0.25);
-  assert.equal(gc.wPrimeBonus, 0.10);
-  assert.equal(gc.cdaReduction, 0);
-  assert.equal(gc.ratingBonus, 2.5);
-
-  // Verify Time Trialist: 20% boost glycogen, normal sprint, 5% lower W', 5% raw CdA reduction, +2.5 rating bonus
-  const tt = PHENOTYPE_RULES['time-trialist'];
-  assert.equal(tt.glycogenBonus, 0.20);
-  assert.equal(tt.sprintBonus, 0.0);
-  assert.equal(tt.wPrimeBonus, -0.05);
-  assert.equal(tt.cdaReduction, 0.05);
-  assert.equal(tt.ratingBonus, 2.5);
-
-  // Verify Track: 50% boost sprint, 5% CdA reduction, +2.5 rating bonus
-  const track = PHENOTYPE_RULES['track'];
-  assert.equal(track.sprintBonus, 0.50);
-  assert.equal(track.cdaReduction, 0.05);
-  assert.equal(track.ratingBonus, 2.5);
+  // Raw CP fallback uses neutral 2.5x CP regardless of phenotype, while rider objects use hardcoded maxSprintPower
+  assert.equal(calculateSprintPower(350, 'Climber'), 875);
+  assert.equal(calculateSprintPower(350, 'Sprinter'), 875);
+  assert.equal(
+    getProRiderSprintPower({ criticalPower: 434, maxSprintPower: 1194, phenotype: 'All-Rounder' }),
+    1194
+  );
+  assert.equal(
+    calculateSprintPower({ criticalPower: 406, maxSprintPower: 1092, phenotype: 'All-Rounder' }),
+    1092
+  );
 });
 
-test('Sprint Power Formula: Climber with 350W CP has 700W sprint; Sprinter with 350W CP has 1400W sprint', () => {
-  const climberWatts = calculateSprintPower(350, 'Climber');
-  assert.equal(climberWatts, 700);
+test('PRO_ROSTER hardcoded base stats: single phenotypes, height, W\', maxSprintPower, and custom CdA (Remco, Tadej, MVDP, Milan, Ganna)', () => {
+  const byId = new Map(PRO_ROSTER.map((r) => [r.id, r]));
+  const officialSet = new Set<string>(OFFICIAL_PHENOTYPES);
 
-  const sprinterWatts = calculateSprintPower(350, 'Sprinter');
-  assert.equal(sprinterWatts, 1400);
-
-  const puncheurWatts = calculateSprintPower(350, 'Puncheur'); // 25% sprint bonus -> CP * 2 * 1.25 = 875W
-  assert.equal(puncheurWatts, 875);
-
-  const gcWatts = calculateSprintPower(350, 'GC'); // 25% sprint bonus -> CP * 2 * 1.25 = 875W
-  assert.equal(gcWatts, 875);
-});
-
-test('Dual Phenotype Stacking: GC/Puncheur applies diminishing tag-order bonuses (100%/75%) and zero CdA', () => {
-  // Tag 1 GC (100%): glycogen +10%, sprint +25%, W' +10%, raw CdA 0%, rating +2.5
-  // Tag 2 Puncheur (75%): glycogen +3.75%, sprint +18.75%, W' +15%, raw CdA 0%
-  // Combined: glycogen +13.75% (14%), sprint +43.75% (44%, 2.875x CP), W' +25% (25000 J), CdA 0% (1.0), rating +2.5
-  const bonuses = calculatePhenotypeBonuses('GC/Puncheur');
-
-  assert.equal(bonuses.glycogenBonusPercent, 14);
-  assert.equal(bonuses.glycogenMultiplier, 1.1375);
-  assert.equal(bonuses.sprintBonusPercent, 44);
-  assert.equal(bonuses.maxSprintMultiplier, 2.875);
-  assert.equal(bonuses.wPrimeBonusPercent, 25);
-  assert.equal(bonuses.cdaReductionPercent, 0);
-  assert.equal(bonuses.cdaMultiplier, 1.0);
-  assert.equal(bonuses.ratingBonus, 2.5);
-
-  // Base W' is 20000 J -> 20000 * 1.25 = 25000 J
-  assert.equal(bonuses.wPrimeMax, 25000);
-
-  // Diminishing sprint: 425 * 2.0 * (1 + 0.25 + 0.1875) = 425 * 2.875 = 1222W
-  const pogacarSprint = calculateSprintPower(425, 'GC/Puncheur/Climber');
-  assert.equal(pogacarSprint, 1222);
-});
-
-test('Dual Phenotype Stacking: GC/Time Trialist & Time Trialist/Track diminish CdA reduction and rating bonus by order', () => {
-  // Tag 1 GC (100%): glycogen +10%, sprint +25%, W' +10%, raw CdA 0%, rating +2.5
-  // Tag 2 Time Trialist (75%): glycogen +15%, sprint 0%, W' -3.75%, raw CdA 3.75%, rating +1.875
-  // Combined: glycogen +25%, sprint +25%, W' +6.25% (21,250 J), raw CdA 3.75% -> scaled 0.9% (0.9906), rating +4.38
-  const bonuses = calculatePhenotypeBonuses('GC/Time Trialist');
-
-  assert.equal(bonuses.glycogenBonusPercent, 25);
-  assert.equal(bonuses.sprintBonusPercent, 25);
-  assert.equal(bonuses.wPrimeBonusPercent, 6);
-  assert.equal(bonuses.cdaReductionPercent, 0.9);
-  assert.equal(bonuses.cdaMultiplier, 0.9906);
-  assert.equal(bonuses.ratingBonus, 4.38);
-  assert.equal(bonuses.wPrimeMax, 21250);
-
-  // Pure primary TT gets full 1.3% CdA & +2.5 rating, whereas secondary TT gets 75%;
-  // Time Trialist/Track/Classics gets 100% TT + 75% Track = 8.75% raw -> 2.2% scaled CdA & +4.38 rating
-  const ttPure = calculatePhenotypeBonuses('Time Trialist');
-  const gannaCombo = calculatePhenotypeBonuses('Time Trialist/Track/Classics');
-  assert.equal(ttPure.cdaReductionPercent, 1.3);
-  assert.equal(ttPure.ratingBonus, 2.5);
-  assert.ok(bonuses.cdaReductionPercent < ttPure.cdaReductionPercent);
-  assert.equal(gannaCombo.cdaReductionPercent, 2.2);
-  assert.equal(gannaCombo.cdaMultiplier, 0.9781);
-  assert.equal(gannaCombo.ratingBonus, 4.38);
-});
-
-test('Multi-Phenotype Stacking: Remco Evenepoel (GC/Time Trialist/Climber/Classics) with diminishing returns', () => {
-  // Remco Evenepoel (CP 406W, 61kg, GC/Time Trialist/Climber/Classics)
-  const remco = PRO_ROSTER.find((r) => r.name.includes('Evenepoel'))!;
-  assert.ok(remco);
-  assert.equal(remco.criticalPower, 406);
-  assert.equal(remco.phenotype, 'GC/Time Trialist/Climber/Classics');
-
-  const bonuses = calculatePhenotypeBonuses(remco.phenotype);
-  // Glycogen: +10% (1.0) + 15% (0.75) + 5% (0.50) + 6.25% (0.25) = +36.25% (36%)
-  assert.equal(bonuses.glycogenBonusPercent, 36);
-  assert.equal(bonuses.glycogenMultiplier, 1.3625);
-  // Sprint: +25% (GC) = +25%
-  assert.equal(bonuses.sprintBonusPercent, 25);
-  // W': +10% (1.0) - 3.75% (0.75) + 5% (0.50) + 3.75% (0.25) = +15% -> 23,000 J
-  assert.equal(bonuses.wPrimeBonusPercent, 15);
-  assert.equal(bonuses.wPrimeMax, 23000);
-  // CdA: 0 (1.0) + 5%*0.75 = 3.75% -> scaled 25% = 0.9% (0.9906)
-  assert.equal(bonuses.cdaReductionPercent, 0.9);
-  assert.equal(bonuses.cdaMultiplier, 0.9906);
-  // Rating bonus: 2.5 (1.0) + 2.5 (0.75) = 4.375 -> 4.38
-  assert.equal(bonuses.ratingBonus, 4.38);
-
-  const ratingInfo = calculateRiderRating(remco);
-  // 5-min power = 406 + (23000 / 300) = 482.7W
-  assert.equal(ratingInfo.fiveMinutePower, 482.7);
-  // Compound score = 482.6667^2 / 61 = 3819.1
-  assert.equal(ratingInfo.compoundScore, 3819.1);
-  // Base rating = 3819.1 / 45 = 84.9; with +4.38 rating bonus -> 89.2
-  assert.equal(ratingInfo.baseRating, 84.9);
-  assert.equal(ratingInfo.ratingBonus, 4.38);
-  assert.equal(ratingInfo.rating, 89.2);
-});
-
-test('Phenotype Stacking: Wout van Aert (Classics/Cross/Sprinter/Time Trialist) scales all bonuses by order and preserves 4x CP cap', () => {
-  const vanAert = PRO_ROSTER.find((r) => r.name.includes('van Aert'))!;
-  assert.ok(vanAert);
-  assert.equal(vanAert.phenotype, 'Classics/Cross/Sprinter/Time Trialist');
-
-  // Tag 1 Classics (1.0): glycogen +25%, W' +15%, sprint 0%
-  // Tag 2 Cross (0.75): glycogen 0%, W' +7.5%, sprint +18.75%
-  // Tag 3 Sprinter (0.50): glycogen -7.5%, W' +5%, sprint +50%
-  // Tag 4 TT (0.25): glycogen +5.0%, W' -1.25%, sprint 0%, raw CdA 1.25% (0.3% scaled), rating +0.625 (0.63)
-  // Net: glycogen +22.5% (23%), sprint +68.75% (69%, 3.375x CP), W' +26.25% (26%, 25250 J)
-  const bonuses = calculatePhenotypeBonuses(vanAert.phenotype);
-
-  assert.equal(bonuses.glycogenBonusPercent, 23);
-  assert.equal(bonuses.sprintBonusPercent, 69);
-  assert.equal(bonuses.maxSprintMultiplier, 3.375);
-  assert.equal(bonuses.wPrimeBonusPercent, 26);
-  assert.equal(bonuses.wPrimeMax, 25250);
-  assert.equal(bonuses.cdaReductionPercent, 0.3);
-  assert.equal(bonuses.cdaMultiplier, 0.9969);
-  assert.equal(bonuses.ratingBonus, 0.63);
-
-  const vanAertSprint = calculateSprintPower(vanAert.criticalPower, vanAert.phenotype);
-  assert.equal(vanAertSprint, Math.round(vanAert.criticalPower * 3.375)); // 1536W
-
-  // Pure primary sprinter still gets full 100% bonus (4.0x CP), and extreme stacks cap at 4.0x CP
-  const extremeSprint = calculatePhenotypeBonuses('Sprinter/Lead-out/Track/Puncheur/GC');
-  assert.equal(extremeSprint.sprintBonusPercent, 100);
-  assert.equal(extremeSprint.maxSprintMultiplier, 4.0);
-  assert.equal(calculateSprintPower(400, 'Sprinter/Lead-out/Track/Puncheur/GC'), 1600);
-
-  // Verify every pro in the roster stays at or below 4.0x CP
   for (const pro of PRO_ROSTER) {
-    const sp = calculateSprintPower(pro.criticalPower, pro.phenotype);
     assert.ok(
-      sp <= Math.round(pro.criticalPower * 4.0),
-      `Expected ${pro.name} sprint power (${sp}W) to be <= 4x CP (${Math.round(pro.criticalPower * 4.0)}W)`
+      officialSet.has(pro.phenotype),
+      `Rider ${pro.name} has invalid or multi-tag phenotype "${pro.phenotype}"`
+    );
+    assert.ok(
+      typeof pro.heightCm === 'number' && pro.heightCm >= 155 && pro.heightCm <= 210,
+      `Missing valid heightCm for ${pro.name}`
+    );
+    assert.ok(
+      typeof pro.wPrimeJoules === 'number' && pro.wPrimeJoules >= 14000 && pro.wPrimeJoules <= 40000,
+      `Missing valid wPrimeJoules for ${pro.name}`
+    );
+    assert.ok(
+      typeof pro.maxSprintPower === 'number' && pro.maxSprintPower > pro.criticalPower,
+      `Missing valid maxSprintPower for ${pro.name}`
+    );
+    assert.ok(
+      typeof pro.cda === 'number' && pro.cda >= 0.22 && pro.cda <= 0.36,
+      `Missing valid cda for ${pro.name}`
     );
   }
-});
 
-test('PRO_ROSTER balance updates: all 16 specified riders have exact stats and phenotypes', () => {
-  const byId = new Map(PRO_ROSTER.map((r) => [r.id, r]));
+  const pogacar = byId.get('pro-tadej-poga-ar')!;
+  assert.equal(pogacar.phenotype, 'All-Rounder');
+  assert.equal(pogacar.criticalPower, 434);
+  assert.equal(pogacar.weightKg, 65);
+  assert.equal(pogacar.heightCm, 176);
+  assert.equal(pogacar.wPrimeJoules, 22500);
+  assert.equal(pogacar.maxSprintPower, 1194);
+  assert.equal(pogacar.cda, 0.267);
 
-  assert.equal(byId.get('pro-tadej-poga-ar')?.criticalPower, 434);
-  assert.equal(byId.get('pro-mathieu-van-der-poel')?.criticalPower, 460);
-  assert.equal(byId.get('pro-remco-evenepoel')?.criticalPower, 406);
-  assert.equal(byId.get('pro-wout-van-aert')?.phenotype, 'Classics/Cross/Sprinter/Time Trialist');
-  assert.equal(byId.get('pro-matteo-jorgenson')?.criticalPower, 432);
-  assert.equal(byId.get('pro-matteo-jorgenson')?.weightKg, 70);
-  assert.equal(byId.get('pro-tobias-halland-johannessen')?.criticalPower, 388);
-  assert.equal(byId.get('pro-filippo-ganna')?.phenotype, 'Time Trialist/Track/Classics');
-  assert.equal(byId.get('pro-joshua-tarling')?.criticalPower, 474);
-  assert.equal(byId.get('pro-max-walscheid')?.criticalPower, 455);
-  assert.equal(byId.get('pro-olav-kooij')?.criticalPower, 412);
-  assert.equal(byId.get('pro-primo-rogli-')?.phenotype, 'GC/Climber/Puncheur');
-  assert.equal(byId.get('pro-jo-o-almeida')?.phenotype, 'GC/Climber/Time Trialist');
-  assert.equal(byId.get('pro-thibau-nys')?.phenotype, 'Puncheur/Cross');
+  const remco = byId.get('pro-remco-evenepoel')!;
+  assert.equal(remco.phenotype, 'All-Rounder');
+  assert.equal(remco.criticalPower, 406);
+  assert.equal(remco.weightKg, 61);
+  assert.equal(remco.heightCm, 171);
+  assert.equal(remco.wPrimeJoules, 21000);
+  assert.equal(remco.maxSprintPower, 1092);
+  assert.equal(remco.cda, 0.257);
 
-  // Pure #1 sprinters no longer carry Lead-out, preserving their -15% glycogen penalty
-  for (const [id, expectedPheno] of [
-    ['pro-jonathan-milan', 'Sprinter/Track'],
-    ['pro-tim-merlier', 'Sprinter/Cross'],
-    ['pro-dylan-groenewegen', 'Sprinter'],
-  ] as const) {
-    const rider = byId.get(id)!;
-    assert.equal(rider.phenotype, expectedPheno);
-    assert.equal(calculatePhenotypeBonuses(rider.phenotype).glycogenBonusPercent, -15);
-  }
+  const mvdp = byId.get('pro-mathieu-van-der-poel')!;
+  assert.equal(mvdp.phenotype, 'Puncheur');
+  assert.equal(mvdp.criticalPower, 460);
+  assert.equal(mvdp.wPrimeJoules, 28000);
+  assert.equal(mvdp.maxSprintPower, 1575);
+  assert.equal(mvdp.cda, 0.293);
+
+  const milan = byId.get('pro-jonathan-milan')!;
+  assert.equal(milan.phenotype, 'Sprinter');
+  assert.equal(milan.maxSprintPower, 1900);
+  assert.equal(milan.wPrimeJoules, 32250);
+
+  const ganna = byId.get('pro-filippo-ganna')!;
+  assert.equal(ganna.phenotype, 'Rouleur');
+  assert.equal(ganna.criticalPower, 480);
+  assert.equal(ganna.cda, 0.3);
+
+  // createRiderStateFromPro maps base stats verbatim with zero phenotype modifiers
+  const remcoState = createRiderStateFromPro(remco, false, 11, 0, false);
+  assert.equal(remcoState.cdaBase, 0.257);
+  assert.equal(remcoState.wPrimeMax, 21000);
+  assert.equal(remcoState.maxSprintPower, 1092);
+  assert.equal(remcoState.glycogenMultiplier, 1.0);
+  assert.equal(remcoState.cdaReductionPercent, 0);
+  assert.equal(remcoState.ratingBonus, 0);
 });
 
 test('createPeloton creates exactly 20 riders with 1 player and 19 unique AI opponents', () => {
@@ -384,33 +302,38 @@ test('Power Zone percentages reflect exact CP scale with Z4 spot on CP', () => {
   assert.equal(z5, 480, 'Z5 is 120% of CP');
 });
 
-test('5-Minute Compound Score & Rider Rating: Exactly matches physiology research and user reference example', () => {
-  // User's reference test case:
-  // "If a 75 kg rider has a CP of 300W and a total W' of 21,000J:
-  // 5-Minute Power: 300 + (21000 / 300) = 370W
-  // Compound Score: 370^2 / 75 = 1825.3
-  // Rider rating: 1825.3/45 = 40.5"
+test('5-Minute Compound Score & Rider Rating: Uses (compound / 42) + (0.285 - cda) * 100 for Mens and /32 for Womens', () => {
+  // 75kg, CP 300W, W' 21000J, CdA 0.285 (neutral aero bonus = 0):
+  // 5-min power = 300 + (21000 / 300) = 370W
+  // Compound = 370^2 / 75 = 1825.3
+  // Men's rating = 1825.333 / 42 + 0 = 43.5
+  const mensNeutral = calculateCompoundScore(300, 21000, 75, 'mens', 0.285);
+  assert.equal(mensNeutral.fiveMinutePower, 370);
+  assert.equal(mensNeutral.compoundScore, 1825.3);
+  assert.equal(mensNeutral.rating, 43.5);
 
-  const result = calculateCompoundScore(300, 21000, 75);
+  // Women's divisor (/ 32) on same physiological stats -> 1825.333 / 32 = 57.0
+  const womensNeutral = calculateCompoundScore(300, 21000, 75, 'womens', 0.285);
+  assert.equal(womensNeutral.rating, 57.0);
 
-  assert.equal(result.fiveMinutePower, 370, '5-minute power must equal 370W');
-  assert.equal(result.compoundScore, 1825.3, 'Compound score must equal 1825.3');
-  // 1825.333 / 45 = 40.56 -> rounds to 40.6 (or 40.5 depending on integer math)
-  assert.ok(
-    result.rating >= 40.5 && result.rating <= 40.6,
-    `Rider rating should be 40.5 or 40.6 (actual: ${result.rating})`
-  );
-
-  // Test Tadej Pogačar (65kg, 434W CP, GC/Climber/Puncheur/Classics:
-  // W' diminishing: +10% (1.0) + 7.5% (0.75) + 10% (0.50) + 3.75% (0.25) = +31.25% -> 26,250J)
-  // 5-min power = 434 + 26250/300 = 521.5W
-  // Compound score = 521.5^2 / 65 = 4184.0
-  // Base rating = 4184.0 / 45 = 93.0; with GC +2.5 rating bonus -> 95.5
+  // Tadej Pogačar (65kg, 434W CP, 22500J W', 0.267 CdA):
+  // 5m = 509.0W, Compound = 3985.9, Rating = (3985.86/42) + (0.285 - 0.267)*100 = 94.9 + 1.8 = 96.7
   const pogacar = PRO_ROSTER.find((r) => r.name.includes('Pogačar'))!;
-  const pogacarRating = calculateRiderRating(pogacar);
-  assert.equal(pogacarRating.fiveMinutePower, 521.5);
-  assert.equal(pogacarRating.compoundScore, 4184.0);
-  assert.equal(pogacarRating.rating, 95.5);
+  const pogacarRating = calculateRiderRating(pogacar, 'mens');
+  assert.equal(pogacarRating.fiveMinutePower, 509);
+  assert.equal(pogacarRating.compoundScore, 3985.9);
+  assert.equal(pogacarRating.aeroBonus, 1.8);
+  assert.equal(pogacarRating.ratingBonus, 0);
+  assert.equal(pogacarRating.rating, 96.7);
+
+  // Remco Evenepoel (61kg, 406W CP, 21000J W', 0.257 CdA):
+  // 5m = 476.0W, Compound = 3714.4, Rating = (3714.36/42) + (0.285 - 0.257)*100 = 88.4 + 2.8 = 91.2
+  const remco = PRO_ROSTER.find((r) => r.name.includes('Evenepoel'))!;
+  const remcoRating = calculateRiderRating(remco, 'mens');
+  assert.equal(remcoRating.fiveMinutePower, 476);
+  assert.equal(remcoRating.compoundScore, 3714.4);
+  assert.equal(remcoRating.aeroBonus, 2.8);
+  assert.equal(remcoRating.rating, 91.2);
 });
 
 test('createPeloton selects 10 close-ability rivals and 9 wildcards in competitive peloton', () => {
@@ -571,22 +494,30 @@ test('selectRivalsForPlayer: Evaluates Bracket 1 (+/- 4), Bracket 2 (+/- 10), sh
     age: 26,
     criticalPower: 350,
     weightKg: 70,
+    wPrimeJoules: 20000,
+    cda: 0.285,
     phenotype: 'Puncheur',
   };
 
-  // Case A: 15 phenotype-matching opponents all within +/- 4.0 of player rating 58.5
+  // Player rating at 350W, 70kg, 20000J, 0.285 CdA:
+  // 5m = 416.67W -> Compound = 2480.16 -> / 42 = 59.1
+  const playerRating = calculateRiderRating(dummyPlayer, 'mens').rating;
+
+  // Case A: 15 phenotype-matching opponents all within +/- 4.0 of playerRating
   const poolA = Array.from({ length: 15 }, (_, i) => ({
     id: `opp-a-${i}`,
     name: `Opponent A ${i}`,
     nationality: 'BEL',
     team: 'Team A',
     age: 25,
-    criticalPower: 340 + i, // CP 340..354 produces ratings 56.9..60.7 (diff <= 2.2 of 58.5)
+    criticalPower: 342 + i,
     weightKg: 70,
+    wPrimeJoules: 20000,
+    cda: 0.285,
     phenotype: 'Puncheur',
   }));
 
-  const rivalsA = selectRivalsForPlayer(dummyPlayer as any, poolA as any, 58.5, 10);
+  const rivalsA = selectRivalsForPlayer(dummyPlayer as any, poolA as any, playerRating, 10, Math.random, 'mens');
   assert.equal(rivalsA.length, 10);
   for (const r of rivalsA) {
     assert.ok(r.sharesPhenotype);
@@ -595,18 +526,18 @@ test('selectRivalsForPlayer: Evaluates Bracket 1 (+/- 4), Bracket 2 (+/- 10), sh
 
   // Case B: Only 4 phenotype-matching opponents within +/- 4.0, but 12 within +/- 10.0
   const poolB = [
-    // 4 within +/- 4.0 (CP 344..347, diffs <= 0.8)
     ...Array.from({ length: 4 }, (_, i) => ({
       id: `tight-${i}`,
       name: `Tight ${i}`,
       nationality: 'FRA',
       team: 'Team B',
       age: 25,
-      criticalPower: 344 + i,
+      criticalPower: 348 + i,
       weightKg: 70,
+      wPrimeJoules: 20000,
+      cda: 0.285,
       phenotype: 'Puncheur',
     })),
-    // 8 outside +/- 4.0 but within +/- 10.0 (CP 315..322, diffs 6.3..8.1)
     ...Array.from({ length: 8 }, (_, i) => ({
       id: `wide-${i}`,
       name: `Wide ${i}`,
@@ -615,9 +546,10 @@ test('selectRivalsForPlayer: Evaluates Bracket 1 (+/- 4), Bracket 2 (+/- 10), sh
       age: 25,
       criticalPower: 315 + i,
       weightKg: 70,
+      wPrimeJoules: 20000,
+      cda: 0.285,
       phenotype: 'Puncheur',
     })),
-    // 10 non-matching
     ...Array.from({ length: 10 }, (_, i) => ({
       id: `sprinter-${i}`,
       name: `Sprinter ${i}`,
@@ -626,13 +558,14 @@ test('selectRivalsForPlayer: Evaluates Bracket 1 (+/- 4), Bracket 2 (+/- 10), sh
       age: 25,
       criticalPower: 350,
       weightKg: 70,
+      wPrimeJoules: 20000,
+      cda: 0.285,
       phenotype: 'Sprinter',
     })),
   ];
 
-  const rivalsB = selectRivalsForPlayer(dummyPlayer as any, poolB as any, 58.5, 10);
+  const rivalsB = selectRivalsForPlayer(dummyPlayer as any, poolB as any, playerRating, 10, Math.random, 'mens');
   assert.equal(rivalsB.length, 10);
-  // All 10 must share phenotype because bracket 2 (total 12 riders) had >= 10
   for (const r of rivalsB) {
     assert.ok(r.sharesPhenotype, 'All 10 should share phenotype from Bracket 2');
     assert.ok(r.ratingDiff <= 10.0, 'All 10 should be within +/- 10.0');
@@ -640,11 +573,9 @@ test('selectRivalsForPlayer: Evaluates Bracket 1 (+/- 4), Bracket 2 (+/- 10), sh
 
   // Case C: Shortfall fallback when < 10 riders share phenotype even within +/- 10.0
   const poolC = [
-    // 3 riders with Gravel phenotype within +/- 10
-    { id: 'g1', name: 'Gravel 1', nationality: 'USA', team: 'T', age: 25, criticalPower: 300, weightKg: 70, phenotype: 'Gravel' },
-    { id: 'g2', name: 'Gravel 2', nationality: 'USA', team: 'T', age: 25, criticalPower: 305, weightKg: 70, phenotype: 'Gravel' },
-    { id: 'g3', name: 'Gravel 3', nationality: 'USA', team: 'T', age: 25, criticalPower: 310, weightKg: 70, phenotype: 'Gravel' },
-    // 15 non-matching riders (Climber)
+    { id: 'r1', name: 'Rouleur 1', nationality: 'USA', team: 'T', age: 25, criticalPower: 300, weightKg: 70, wPrimeJoules: 20000, cda: 0.285, phenotype: 'Rouleur' },
+    { id: 'r2', name: 'Rouleur 2', nationality: 'USA', team: 'T', age: 25, criticalPower: 305, weightKg: 70, wPrimeJoules: 20000, cda: 0.285, phenotype: 'Rouleur' },
+    { id: 'r3', name: 'Rouleur 3', nationality: 'USA', team: 'T', age: 25, criticalPower: 310, weightKg: 70, wPrimeJoules: 20000, cda: 0.285, phenotype: 'Rouleur' },
     ...Array.from({ length: 15 }, (_, i) => ({
       id: `climber-${i}`,
       name: `Climber ${i}`,
@@ -653,30 +584,29 @@ test('selectRivalsForPlayer: Evaluates Bracket 1 (+/- 4), Bracket 2 (+/- 10), sh
       age: 25,
       criticalPower: 300 + i * 2,
       weightKg: 70,
+      wPrimeJoules: 20000,
+      cda: 0.285,
       phenotype: 'Climber',
     })),
   ];
 
-  const dummyGravelPlayer = { ...dummyPlayer, phenotype: 'Gravel' };
-  const rivalsC = selectRivalsForPlayer(dummyGravelPlayer as any, poolC as any, 44.0, 10);
+  const dummyRouleurPlayer = { ...dummyPlayer, phenotype: 'Rouleur' };
+  const rivalsC = selectRivalsForPlayer(dummyRouleurPlayer as any, poolC as any, 46.0, 10, Math.random, 'mens');
   assert.equal(rivalsC.length, 10);
-  // The first 3 should be the gravel riders
-  const gravelSelected = rivalsC.filter((r) => r.sharesPhenotype);
-  assert.equal(gravelSelected.length, 3);
-  // The remaining 7 spots filled from entire roster by closest rating
-  const nonGravelSelected = rivalsC.filter((r) => !r.sharesPhenotype);
-  assert.equal(nonGravelSelected.length, 7);
+  const rouleurSelected = rivalsC.filter((r) => r.sharesPhenotype);
+  assert.equal(rouleurSelected.length, 3);
+  const nonRouleurSelected = rivalsC.filter((r) => !r.sharesPhenotype);
+  assert.equal(nonRouleurSelected.length, 7);
 
   // Case D: Tie-breaker randomization
   let tieBreakerVal = 0.2;
-  const rider1 = { id: 'r1', name: 'R1', nationality: 'NED', team: 'T', age: 25, criticalPower: 350, weightKg: 70, phenotype: 'Puncheur' };
-  const rider2 = { id: 'r2', name: 'R2', nationality: 'NED', team: 'T', age: 25, criticalPower: 350, weightKg: 70, phenotype: 'Puncheur' };
-  
-  // Custom randomFn returning deterministic values for tie-breaker testing
-  const deterministicRivals1 = selectRivalsForPlayer(dummyPlayer as any, [rider1, rider2] as any, 50.0, 1, () => {
+  const rider1 = { id: 'r1', name: 'R1', nationality: 'NED', team: 'T', age: 25, criticalPower: 350, weightKg: 70, wPrimeJoules: 20000, cda: 0.285, phenotype: 'Puncheur' };
+  const rider2 = { id: 'r2', name: 'R2', nationality: 'NED', team: 'T', age: 25, criticalPower: 350, weightKg: 70, wPrimeJoules: 20000, cda: 0.285, phenotype: 'Puncheur' };
+
+  const deterministicRivals1 = selectRivalsForPlayer(dummyPlayer as any, [rider1, rider2] as any, playerRating, 1, () => {
     tieBreakerVal += 0.3;
     return tieBreakerVal;
-  });
+  }, 'mens');
   assert.equal(deterministicRivals1.length, 1);
 });
 

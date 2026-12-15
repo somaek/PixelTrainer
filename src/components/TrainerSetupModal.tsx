@@ -12,12 +12,12 @@ import {
 } from '../game/types.ts';
 import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
-  calculatePhenotypeBonuses,
   calculateRiderRating,
-  calculateSprintPower,
   getCountryFlag,
+  getProRiderSprintPower,
   getTeamPalette,
   mapPhenotypeToLegacyArchetype,
+  resolveRiderWPrimeJoules,
 } from '../game/roster.ts';
 import {
   buildPowerCurveComparison,
@@ -175,13 +175,13 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
     }
   }, []);
 
-  const proBonuses = useMemo(
-    () => calculatePhenotypeBonuses(selectedPlayerRider.phenotype),
-    [selectedPlayerRider.phenotype]
+  const baseProWPrimeJ = useMemo(
+    () => resolveRiderWPrimeJoules(selectedPlayerRider),
+    [selectedPlayerRider]
   );
 
   const baseProSprintWatts = useMemo(
-    () => calculateSprintPower(selectedPlayerRider.criticalPower, selectedPlayerRider.phenotype),
+    () => getProRiderSprintPower(selectedPlayerRider),
     [selectedPlayerRider]
   );
 
@@ -189,14 +189,14 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
     () =>
       computeEffectivePhysiologyForFatigue({
         baseCP: selectedPlayerRider.criticalPower,
-        baseWPrimeMax: proBonuses.wPrimeMax,
+        baseWPrimeMax: baseProWPrimeJ,
         baseSprintPower: baseProSprintWatts,
         fatigue: seasonFatigueState?.fatigue ?? 0,
         startingGlycogenPct: seasonFatigueState?.startingGlycogenPct ?? 1.0,
       }),
     [
       selectedPlayerRider.criticalPower,
-      proBonuses.wPrimeMax,
+      baseProWPrimeJ,
       baseProSprintWatts,
       seasonFatigueState,
     ]
@@ -221,8 +221,8 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   );
 
   const ratingInfo = useMemo(
-    () => calculateRiderRating(selectedPlayerRider),
-    [selectedPlayerRider]
+    () => calculateRiderRating(selectedPlayerRider, tourDivision),
+    [selectedPlayerRider, tourDivision]
   );
   const palette = useMemo(
     () => getTeamPalette(selectedPlayerRider.team, tourDivision),
@@ -1149,7 +1149,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                       <div className="text-[11px] text-slate-400 tabular-nums">
                         Used to match your 5m / 2m / 1m / 15s exhaustion times to{' '}
                         <b className="text-slate-200">{selectedPlayerRider.name.split(' ').pop()}</b>&apos;s{' '}
-                        <b className="text-[#00E5FF]">{(proBonuses.wPrimeMax / 1000).toFixed(1)} kJ</b> W&apos;.
+                        <b className="text-[#00E5FF]">{(baseProWPrimeJ / 1000).toFixed(1)} kJ</b> W&apos;.
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 tabular-nums">
@@ -1570,7 +1570,7 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     </div>
                     {effectivePhysiology.wPrimePenaltyPercent > 0 && (
                       <div className="text-[10px] text-amber-300">
-                        Base {(proBonuses.wPrimeMax / 1000).toFixed(1)}kJ (-{effectivePhysiology.wPrimePenaltyPercent}%)
+                        Base {(baseProWPrimeJ / 1000).toFixed(1)}kJ (-{effectivePhysiology.wPrimePenaltyPercent}%)
                       </div>
                     )}
                   </div>

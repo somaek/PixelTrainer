@@ -10,7 +10,6 @@ import path from 'node:path';
 import {
   buildDefaultStageRaceTeamSelection,
   computeColorDeltaE,
-  calculatePhenotypeBonuses,
   calculateRiderRating,
   computeKitDistance,
   createConfiguredPeloton,
@@ -19,6 +18,9 @@ import {
   getRosterForDivision,
   getTeamPalette,
   getWorldTourTeamSummaries,
+  OFFICIAL_PHENOTYPES,
+  resolveRiderCda,
+  resolveRiderWPrimeJoules,
   searchProRiders,
 } from './roster.ts';
 import { PRO_ROSTER } from './rosterData.ts';
@@ -79,7 +81,7 @@ class MemoryStorage {
   }
 }
 
-test('Women roster CSV parity: all 332 CSV riders exist in WOMENS_PRO_ROSTER with exact CP, weight, team, and Men formula ratings', () => {
+test('Women roster CSV parity: all 332 CSV riders exist in WOMENS_PRO_ROSTER with single phenotypes, base stats, and /32 + CdA ratings', () => {
   const csvPath = path.resolve('public/assets/aistudio/Womens_tour_fa981462.csv');
   const rawCsv = fs.readFileSync(csvPath, 'utf8').trim();
   const lines = rawCsv.split(/\r?\n/).slice(1).filter((l) => l.trim().length > 0);
@@ -88,6 +90,7 @@ test('Women roster CSV parity: all 332 CSV riders exist in WOMENS_PRO_ROSTER wit
   assert.equal(WOMENS_PRO_ROSTER.length, 332);
   assert.equal(getRosterForDivision('womens').length, 332);
   assert.equal(getRosterForDivision('mens').length, PRO_ROSTER.length);
+  const officialSet = new Set<string>(OFFICIAL_PHENOTYPES);
 
   for (let i = 0; i < lines.length; i++) {
     const cols = parseCsvLine(lines[i]);
@@ -99,6 +102,23 @@ test('Women roster CSV parity: all 332 CSV riders exist in WOMENS_PRO_ROSTER wit
 
     assert.ok(rider, `Missing rider at row ${i}`);
     assert.ok(rider.id.startsWith('wpro-'), `ID ${rider.id} should begin with wpro-`);
+    assert.ok(
+      officialSet.has(rider.phenotype),
+      `Women rider ${rider.name} must carry 1 official phenotype (got "${rider.phenotype}")`
+    );
+    assert.ok(
+      typeof rider.wPrimeJoules === 'number' && rider.wPrimeJoules > 10000,
+      `Missing hardcoded wPrimeJoules for ${rider.name}`
+    );
+    assert.ok(
+      typeof rider.maxSprintPower === 'number' && rider.maxSprintPower > rider.criticalPower,
+      `Missing hardcoded maxSprintPower for ${rider.name}`
+    );
+    assert.ok(
+      typeof rider.cda === 'number' && rider.cda > 0.18 && rider.cda < 0.36,
+      `Missing hardcoded cda for ${rider.name}`
+    );
+
     // CSV stores "LASTNAME Firstname" (or "VAN DER BREGGEN Anna"); verify all name tokens match
     for (const token of csvName.toLowerCase().split(/\s+/).filter(Boolean)) {
       assert.ok(
@@ -110,13 +130,15 @@ test('Women roster CSV parity: all 332 CSV riders exist in WOMENS_PRO_ROSTER wit
     assert.equal(rider.weightKg, csvWeight);
     assert.equal(rider.team, csvTeam);
 
-    // Verify exact formula parity with Men's formula:
-    // 5-min power = CP + (W'max / 300), Compound Score = (5-min power)^2 / weightKg, Rating = Compound/45 + bonus
-    const bonuses = calculatePhenotypeBonuses(rider.phenotype);
-    const fiveMin = rider.criticalPower + bonuses.wPrimeMax / 300;
+    // Verify exact Women's formula:
+    // 5m = CP + (W'/300), Compound = (5m)^2 / weightKg, Rating = (Compound / 32) + (0.285 - CdA) * 100
+    const wPrime = resolveRiderWPrimeJoules(rider);
+    const cda = resolveRiderCda(rider);
+    const fiveMin = rider.criticalPower + wPrime / 300;
     const compound = (fiveMin * fiveMin) / rider.weightKg;
-    const expectedRating = Math.round((compound / 45 + bonuses.ratingBonus) * 10) / 10;
-    const computed = calculateRiderRating(rider);
+    const expectedRating = Math.round((compound / 32 + (0.285 - cda) * 100) * 10) / 10;
+    const computed = calculateRiderRating(rider, 'womens');
+    assert.equal(computed.compoundDivisor, 32);
     assert.equal(computed.rating, expectedRating);
   }
 });
@@ -132,7 +154,7 @@ test('Team Rating (Top-4 Default Avg for Mens & Womens, plus explicit squad size
       const s = summaries[i];
       const teamRiders = roster
         .filter((r) => r.team === s.teamName)
-        .map((r) => calculateRiderRating(r).rating)
+        .map((r) => calculateRiderRating(r, division).rating)
         .sort((a, b) => b - a);
       const topSquad = teamRiders.slice(0, squadSize);
       const rawSum = topSquad.reduce((acc, v) => acc + v, 0);

@@ -296,7 +296,7 @@ export function computeClassificationRankMaps(
     const scoreGc = (r: RiderState) => {
       const p = (r.phenotype || '').toLowerCase();
       let bonus = 0;
-      if (p.includes('gc') || p.includes('climber') || p.includes('time trialist')) bonus += 4;
+      if (p.includes('all-rounder') || p.includes('gc') || p.includes('climber') || p.includes('time trialist')) bonus += 4;
       if (r.teamTarget === 'gc') bonus += 3;
       if (r.teamRole === 'leader') bonus += 2;
       return (r.rating ?? 35) + bonus;
@@ -305,7 +305,7 @@ export function computeClassificationRankMaps(
       const p = (r.phenotype || '').toLowerCase();
       let bonus = 0;
       if (p.includes('climber')) bonus += 6;
-      if (p.includes('gc') || p.includes('puncheur')) bonus += 3;
+      if (p.includes('all-rounder') || p.includes('gc') || p.includes('puncheur')) bonus += 3;
       if (r.teamTarget === 'kom') bonus += 5;
       return (r.rating ?? 35) + bonus;
     };
@@ -313,7 +313,7 @@ export function computeClassificationRankMaps(
       const p = (r.phenotype || '').toLowerCase();
       let bonus = 0;
       if (p.includes('sprinter')) bonus += 8;
-      if (p.includes('lead-out') || p.includes('track') || p.includes('classics')) bonus += 3;
+      if (p.includes('puncheur') || p.includes('rouleur') || p.includes('lead-out') || p.includes('track') || p.includes('classics')) bonus += 3;
       if (r.teamTarget === 'sprint') bonus += 5;
       return (r.rating ?? 35) + r.maxSprintPower / 200 + bonus;
     };

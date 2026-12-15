@@ -11,8 +11,11 @@ import {
   getCountryFlag,
   getCountryRiderCount,
   getDefaultPlayerRiderId,
+  getProRiderSprintPower,
   getRosterForDivision,
   getTeamPalette,
+  resolveRiderCda,
+  resolveRiderWPrimeJoules,
   searchProRiders,
 } from '../game/roster.ts';
 import { getNationalTeamDisplayName } from '../game/nationalTeams.ts';
@@ -105,23 +108,26 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
     );
   }, [currentSelectedId, divisionRoster, defaultDivisionRiderId]);
 
-  // Calculated phenotype stats for inspected rider
+  // Calculated tendencies & base physiology specs for inspected rider (zero phenotype stat bonuses)
   const inspectedBonuses = useMemo(() => {
     return calculatePhenotypeBonuses(inspectedRider.phenotype);
   }, [inspectedRider]);
 
   const inspectedRating = useMemo(() => {
-    return calculateRiderRating(inspectedRider);
-  }, [inspectedRider]);
+    return calculateRiderRating(inspectedRider, tourDivision);
+  }, [inspectedRider, tourDivision]);
 
   const inspectedPalette = useMemo(() => {
     void rosterVersion;
     return getTeamPalette(inspectedRider.team, tourDivision);
   }, [inspectedRider, tourDivision, rosterVersion]);
 
-  const inspectedSprintWatts = Math.round(
-    inspectedRider.criticalPower * inspectedBonuses.maxSprintMultiplier
-  );
+  const inspectedWPrimeJoules = resolveRiderWPrimeJoules(inspectedRider);
+  const inspectedCda = resolveRiderCda(inspectedRider);
+  const inspectedSprintWatts = getProRiderSprintPower(inspectedRider);
+  const inspectedSprintRatio = (
+    inspectedSprintWatts / Math.max(1, inspectedRider.criticalPower)
+  ).toFixed(2);
   const inspectedWattsPerKg = (
     inspectedRider.criticalPower / inspectedRider.weightKg
   ).toFixed(2);
@@ -179,7 +185,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 {wizardSubtitle ||
                   (isWizard
                     ? `Pick your ${tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} pro cyclist. Smart Trainer pairing follows at the start line.`
-                    : `Browse ${divisionRoster.length} ${tourDivision === 'womens' ? "Women's" : "Men's"} WorldTour riders, compare 5-minute compound ratings, and inspect phenotype modifiers.`)}
+                    : `Browse ${divisionRoster.length} ${tourDivision === 'womens' ? "Women's" : "Men's"} WorldTour riders, compare 5-minute compound + aero ratings, and inspect base physiology.`)}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -335,13 +341,15 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                   </span>
                 </div>
                 <div className="text-slate-300 space-y-0.5 text-[10.5px] leading-tight tabular-nums">
-                  <div>• 5-Min Power: {inspectedRider.criticalPower}W + ({inspectedBonuses.wPrimeMax}J / 300) = <b className="text-[#FFD700]">{inspectedRating.fiveMinutePower}W</b></div>
+                  <div>• 5-Min Power: {inspectedRider.criticalPower}W + ({inspectedWPrimeJoules}J / 300) = <b className="text-[#FFD700]">{inspectedRating.fiveMinutePower}W</b></div>
                   <div>• Compound Score: {inspectedRating.fiveMinutePower}² / {inspectedRider.weightKg}kg = <b className="text-[#FFD700]">{inspectedRating.compoundScore}</b></div>
-                  {inspectedRating.ratingBonus > 0 ? (
-                    <div>• Rating: ({inspectedRating.compoundScore} / 45) + <b className="text-[#00E5FF]">+{inspectedRating.ratingBonus} Aero Bonus</b> = <b className="text-[#FFD700] font-bold">{inspectedRating.ratingDisplay}</b></div>
-                  ) : (
-                    <div>• Rating: {inspectedRating.compoundScore} / 45 = <b className="text-[#FFD700] font-bold">{inspectedRating.ratingDisplay}</b></div>
-                  )}
+                  <div>
+                    • Rating: ({inspectedRating.compoundScore} / {inspectedRating.compoundDivisor}){' '}
+                    <b className={inspectedRating.aeroBonus >= 0 ? 'text-[#00E5FF]' : 'text-rose-300'}>
+                      {inspectedRating.aeroBonus >= 0 ? `+${inspectedRating.aeroBonus.toFixed(1)}` : inspectedRating.aeroBonus.toFixed(1)} Aero
+                    </b>{' '}
+                    ({inspectedCda.toFixed(3)} CdA) = <b className="text-[#FFD700] font-bold">{inspectedRating.ratingDisplay}</b>
+                  </div>
                 </div>
               </div>
 
@@ -364,7 +372,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     {getRiderHeightCm(inspectedRider)}
                     <span className="text-[11px] font-normal text-slate-300">cm</span>
                   </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">7.8kg Bike</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">CdA {inspectedCda.toFixed(3)} m²</div>
                 </div>
 
                 <div className="bg-[#1A2234] p-1.5 border border-[#2C3B59]">
@@ -373,7 +381,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     {inspectedSprintWatts}W
                   </div>
                   <div className="text-[10px] text-emerald-400 font-bold mt-0.5">
-                    {inspectedBonuses.sprintBonusPercent >= 0 ? `+${inspectedBonuses.sprintBonusPercent}%` : `${inspectedBonuses.sprintBonusPercent}%`}
+                    {inspectedSprintRatio}× CP
                   </div>
                 </div>
               </div>
@@ -427,77 +435,41 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 </div>
               )}
 
-              {/* Phenotype Bonuses Matrix */}
-              <div className="bg-[#1A2234] p-2 border border-[#2C3B59] font-mono space-y-1.5">
+              {/* Hardcoded Base Physiology & Aero Specs Matrix */}
+              <div className="bg-[#1A2234] p-2 border border-[#2C3B59] font-mono space-y-1.5 tabular-nums">
                 <div className="text-[11px] font-pixel text-[#FFD700] border-b border-[#2C3B59] pb-1 flex justify-between">
-                  <span>⚡ PHENOTYPE MODIFIERS:</span>
-                  <span className="text-[10px] text-slate-400">(100/75/50/25% by Order)</span>
+                  <span>⚡ BASE PHYSIOLOGY &amp; AERO SPECS:</span>
+                  <span className="text-[10px] text-slate-400">Zero Phenotype Bonuses</span>
                 </div>
 
-                {/* Aerodynamics CdA Modifier */}
+                {/* Aerodynamics CdA */}
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-300">Aero Drag (CdA):</span>
-                  <span className="font-bold">
-                    {inspectedBonuses.cdaReductionPercent > 0 ? (
-                      <span className="text-[#00E5FF]">
-                        -{inspectedBonuses.cdaReductionPercent}% Drag (+{inspectedBonuses.ratingBonus} Rating)
-                      </span>
-                    ) : (
-                      <span className="text-slate-400">Standard Aero Drag</span>
-                    )}
+                  <span className={inspectedRating.aeroBonus >= 0 ? 'font-bold text-[#00E5FF]' : 'font-bold text-rose-300'}>
+                    {inspectedCda.toFixed(3)} m² ({inspectedRating.aeroBonus >= 0 ? `+${inspectedRating.aeroBonus.toFixed(1)}` : inspectedRating.aeroBonus.toFixed(1)} ★ vs 0.285)
                   </span>
                 </div>
 
-                {/* Sprint Modifier */}
+                {/* Sprint Power */}
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-300">Sprint Power:</span>
-                  <span className="font-bold">
-                    {inspectedBonuses.sprintBonusPercent > 0 ? (
-                      <span className="text-emerald-400">
-                        +{inspectedBonuses.sprintBonusPercent}% ({inspectedSprintWatts}W = {inspectedBonuses.maxSprintMultiplier.toFixed(1)}x CP)
-                      </span>
-                    ) : (
-                      <span className="text-slate-400">
-                        Normal 2.0x CP ({inspectedSprintWatts}W)
-                      </span>
-                    )}
+                  <span className="text-slate-300">Max Sprint Power:</span>
+                  <span className="font-bold text-emerald-400">
+                    {inspectedSprintWatts}W ({inspectedSprintRatio}× CP)
                   </span>
                 </div>
 
-                {/* W' Balance Modifier */}
+                {/* W' Balance Tank */}
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-300">W&apos; Balance Tank:</span>
-                  <span className="font-bold">
-                    {inspectedBonuses.wPrimeBonusPercent > 0 ? (
-                      <span className="text-[#FFD700]">
-                        +{inspectedBonuses.wPrimeBonusPercent}% ({inspectedBonuses.wPrimeMax} J)
-                      </span>
-                    ) : inspectedBonuses.wPrimeBonusPercent < 0 ? (
-                      <span className="text-orange-400">
-                        {inspectedBonuses.wPrimeBonusPercent}% ({inspectedBonuses.wPrimeMax} J)
-                      </span>
-                    ) : (
-                      <span className="text-slate-400">Base 20,000 J</span>
-                    )}
+                  <span className="font-bold text-[#FFD700]">
+                    {inspectedWPrimeJoules.toLocaleString()} J ({(inspectedWPrimeJoules / 1000).toFixed(1)} kJ)
                   </span>
                 </div>
 
-                {/* Glycogen Modifier */}
+                {/* Glycogen Capacity */}
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-300">Glycogen Carb Capacity:</span>
-                  <span className="font-bold">
-                    {inspectedBonuses.glycogenBonusPercent > 0 ? (
-                      <span className="text-[#00E5FF]">
-                        +{inspectedBonuses.glycogenBonusPercent}% Tank ({inspectedBonuses.glycogenMultiplier.toFixed(2)}x)
-                      </span>
-                    ) : inspectedBonuses.glycogenBonusPercent < 0 ? (
-                      <span className="text-red-400">
-                        {inspectedBonuses.glycogenBonusPercent}% Tank ({inspectedBonuses.glycogenMultiplier.toFixed(2)}x)
-                      </span>
-                    ) : (
-                      <span className="text-slate-400">Standard Tank (1.0x)</span>
-                    )}
-                  </span>
+                  <span className="font-bold text-slate-300">Standard Tank (1.00×)</span>
                 </div>
               </div>
 
@@ -547,14 +519,12 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 <div className="flex flex-wrap gap-1 font-mono text-[11px]">
                   {[
                     { id: 'all', label: 'All' },
-                    { id: 'gc', label: 'GC' },
+                    { id: 'all-rounder', label: 'All-Rounder' },
                     { id: 'climber', label: 'Climber' },
                     { id: 'puncheur', label: 'Puncheur' },
                     { id: 'sprinter', label: 'Sprinter' },
                     { id: 'rouleur', label: 'Rouleur' },
-                    { id: 'time trialist', label: 'Time Trial' },
-                    { id: 'classics', label: 'Classics' },
-                    { id: 'breakaway', label: 'Breakaway' },
+                    { id: 'domestique', label: 'Domestique' },
                   ].map((cat) => {
                     const isActive = activeTab === cat.id;
                     return (
@@ -625,10 +595,10 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     displayedRiders.map((rider, idx) => {
                       const isSelected = rider.id === currentSelectedId;
                       const palette = getTeamPalette(rider.team, tourDivision);
-                      const bonuses = calculatePhenotypeBonuses(rider.phenotype);
-                      const sprint = Math.round(rider.criticalPower * bonuses.maxSprintMultiplier);
+                      const sprint = getProRiderSprintPower(rider);
+                      const sprintRatio = (sprint / Math.max(1, rider.criticalPower)).toFixed(2);
                       const wkg = (rider.criticalPower / rider.weightKg).toFixed(1);
-                      const rRating = rider.rating ?? calculateRiderRating(rider).rating;
+                      const rRating = rider.rating ?? calculateRiderRating(rider, tourDivision).rating;
 
                       return (
                         <div
@@ -696,7 +666,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                           <div className="col-span-2 text-right tabular-nums">
                             <div className="text-[11px] font-bold text-emerald-400">{sprint}W</div>
                             <div className="text-[10px] text-slate-400 font-normal">
-                              {bonuses.sprintBonusPercent > 0 ? `+${bonuses.sprintBonusPercent}%` : '2x CP'}
+                              {sprintRatio}× CP
                             </div>
                           </div>
                         </div>

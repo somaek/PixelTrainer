@@ -21,10 +21,10 @@ import {
 } from '../game/types.ts';
 import {
   buildWorldChampionshipsTeamSelectionForCountry,
-  calculatePhenotypeBonuses,
   calculateRiderRating,
-  calculateSprintPower,
   clampTeamRaceCount,
+  getProRiderSprintPower,
+  resolveRiderWPrimeJoules,
   clampWorldChampionshipsPelotonSize,
   CUSTOM_TEAM_SIZE_OPTIONS,
   demoteLeaderSlotInSelection,
@@ -315,10 +315,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     return filtered
       .map((pro) => ({
         pro,
-        rating: calculateRiderRating(pro).rating,
+        rating: calculateRiderRating(pro, activeDivision).rating,
       }))
       .sort((a, b) => b.rating - a.rating);
-  }, [divisionRoster, activeTeamName, isWorldChamp, activeCountryCode]);
+  }, [divisionRoster, activeTeamName, isWorldChamp, activeCountryCode, activeDivision]);
 
   const maxSquadSize = isWorldChamp
     ? Math.max(1, Math.min(WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY, activeTeamRoster.length))
@@ -412,12 +412,11 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
           const teamRole: StageRaceTeamRole = getTeamRoleForSlot(idx, effectiveLeaderCount);
           const canonicalId = resolveCanonicalRiderId(r.proId || r.id);
           const proDef = divisionRoster.find((p) => p.id === canonicalId);
-          const baseBonuses = calculatePhenotypeBonuses(r.phenotype || proDef?.phenotype || 'All-Rounder');
           const baseCP = r.baseCriticalPower ?? proDef?.criticalPower ?? r.criticalPower;
-          const baseWPrimeMax = r.baseWPrimeMax ?? baseBonuses.wPrimeMax;
+          const baseWPrimeMax = r.baseWPrimeMax ?? resolveRiderWPrimeJoules(proDef ?? r);
           const baseMaxSprintPower =
             r.baseMaxSprintPower ??
-            (proDef ? calculateSprintPower(proDef.criticalPower, proDef.phenotype) : r.maxSprintPower);
+            (proDef ? getProRiderSprintPower(proDef) : r.maxSprintPower);
 
           const seasonState = seasonSaveData
             ? getRiderSeasonFatigueState(seasonSaveData.fatiguedRiderIds, canonicalId)
@@ -515,7 +514,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
         fatigue: eff.fatigue,
         startingGlycogenPct: eff.startingGlycogenPct,
         hasFatigueContext: Boolean(seasonSaveData || mode === 'stage-race'),
-        rating: calculateRiderRating(pro).rating,
+        rating: calculateRiderRating(pro, activeDivision).rating,
         teamRole,
         teamTarget:
           teamRole === 'leader'
@@ -642,7 +641,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     soundManager.playClick();
     const roster = divisionRoster
       .filter((r) => r.team === teamName)
-      .map((pro) => ({ pro, rating: calculateRiderRating(pro).rating }))
+      .map((pro) => ({ pro, rating: calculateRiderRating(pro, activeDivision).rating }))
       .sort((a, b) => b.rating - a.rating);
 
     if (isGroupRide && onChangeGroupRideSelection) {
@@ -661,9 +660,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     let t1 = inferCompetitionTargetFromPhenotype(topSquad[1]?.phenotype);
     if (t0 === 'gc' && t1 === 'gc' && topSquad[1]) {
       const lower = topSquad[1].phenotype.toLowerCase();
-      if (lower.includes('sprinter') || lower.includes('lead-out') || lower.includes('classics')) {
+      if (lower.includes('sprinter') || lower.includes('rouleur')) {
         t1 = 'sprint';
-      } else if (lower.includes('climber') || lower.includes('breakaway')) {
+      } else if (lower.includes('climber') || lower.includes('puncheur')) {
         t1 = 'kom';
       }
     }
@@ -1037,7 +1036,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                 const mates = selectClosestRatingTeammates(
                                   resolvedPlayer,
                                   activeTeamRoster.map((item) => item.pro),
-                                  (pro) => calculateRiderRating(pro).rating,
+                                  (pro) => calculateRiderRating(pro, activeDivision).rating,
                                   companionCount
                                 );
                                 onChangeGroupRideSelection({
@@ -1625,10 +1624,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     <div className="space-y-1.5 overflow-y-auto pr-1">
                       {chosenGroupRiders.map((item) => {
                         const isPlayer = groupRideSelection?.playerRiderId === item.pro.id;
-                        const sprintWatts = calculateSprintPower(
-                          item.pro.criticalPower,
-                          item.pro.phenotype
-                        );
+                        const sprintWatts = getProRiderSprintPower(item.pro);
                         return (
                           <div
                             key={item.pro.id}

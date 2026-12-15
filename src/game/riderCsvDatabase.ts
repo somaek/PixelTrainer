@@ -6,13 +6,15 @@
 import { TourDivision } from "./types.ts";
 import { ProRiderDefinition, PHENOTYPE_RULES, PhenotypeRule } from "./rosterData.ts";
 import {
-  calculatePhenotypeBonuses,
   calculateRiderRating,
-  calculateSprintPower,
   generateDeterministicTeamPalette,
   getDefaultTeamPalettesForDivision,
+  getProRiderSprintPower,
   getRosterForDivision,
   getTeamPalette,
+  resolveRiderCda,
+  resolveRiderMaxSprintPower,
+  resolveRiderWPrimeJoules,
   TeamKitPalette,
 } from "./roster.ts";
 import {
@@ -39,6 +41,7 @@ export const RIDER_CSV_HEADERS = [
   "max_sprint_w",
   "w_prime_j",
   "height_cm",
+  "cda",
 ] as const;
 
 export interface VerifiedTeamSummary {
@@ -66,30 +69,15 @@ export interface RiderDatabaseVerificationReport {
 export interface PhenotypeGuideEntry {
   key: string;
   label: string;
-  wPrimeBonusPct: number;
-  sprintBonusPct: number;
-  maxSprintMultiplier: number;
-  glycogenBonusPct: number;
-  cdaReductionPct: number;
-  ratingBonus: number;
   tendency: string;
 }
 
 export const PHENOTYPE_GUIDE_ENTRIES: PhenotypeGuideEntry[] = Object.values(PHENOTYPE_RULES).map(
-  (rule: PhenotypeRule) => {
-    const evalSingle = calculatePhenotypeBonuses(rule.name);
-    return {
-      key: rule.id,
-      label: rule.name,
-      wPrimeBonusPct: Math.round(rule.wPrimeBonus * 100),
-      sprintBonusPct: Math.round(rule.sprintBonus * 100),
-      maxSprintMultiplier: evalSingle.maxSprintMultiplier,
-      glycogenBonusPct: Math.round(rule.glycogenBonus * 100),
-      cdaReductionPct: evalSingle.cdaReductionPercent,
-      ratingBonus: rule.ratingBonus || 0,
-      tendency: rule.tendency || "Balanced physiological modifier without special AI override",
-    };
-  }
+  (rule: PhenotypeRule) => ({
+    key: rule.id,
+    label: rule.name,
+    tendency: rule.tendency || "Balanced tactical role; operates strictly on hardcoded base stats",
+  })
 );
 
 function escapeCsvCell(value: string | number | undefined | null): string {
@@ -160,9 +148,10 @@ export function serializeDivisionRosterToCsv(
   for (const rider of riders) {
     const palette =
       palettesOverride?.[rider.team] ?? getTeamPalette(rider.team, division);
-    const ratingInfo = calculateRiderRating(rider);
-    const bonuses = calculatePhenotypeBonuses(rider.phenotype);
-    const sprintWatts = calculateSprintPower(rider.criticalPower, rider.phenotype);
+    const ratingInfo = calculateRiderRating(rider, division);
+    const wPrimeJ = resolveRiderWPrimeJoules(rider);
+    const sprintWatts = getProRiderSprintPower(rider);
+    const cda = resolveRiderCda(rider);
 
     const row = [
       rider.id,
@@ -181,8 +170,9 @@ export function serializeDivisionRosterToCsv(
       ratingInfo.fiveMinutePower.toFixed(1),
       ratingInfo.compoundScore.toFixed(1),
       sprintWatts,
-      bonuses.wPrimeMax,
+      wPrimeJ,
       getRiderHeightCm(rider),
+      cda.toFixed(3),
     ].map(escapeCsvCell);
 
     lines.push(row.join(","));
@@ -329,6 +319,9 @@ export function verifyAndParseRiderCsv(
   const colCp = findCol(["critical_power", "cp", "criticalpower", "ftp", "watts", "cp_w"]);
   const colWeight = findCol(["weight_kg", "weight", "weightkg", "mass_kg", "kg"]);
   const colHeight = findCol(["height_cm", "height", "heightcm", "cm"]);
+  const colWPrime = findCol(["w_prime_j", "w_prime", "wprime", "w_prime_joules"]);
+  const colMaxSprint = findCol(["max_sprint_w", "max_sprint_power", "sprint_w", "sprint_power", "max_sprint"]);
+  const colCda = findCol(["cda", "cda_m2", "aero_cda"]);
   const colJersey = findCol(["team_jersey_hex", "jersey_hex", "jersey_color", "jersey"]);
   const colAccent = findCol(["team_accent_hex", "accent_hex", "accent_color", "accent"]);
   const colHelmet = findCol(["team_helmet_hex", "helmet_hex", "helmet_color", "helmet"]);
@@ -452,7 +445,7 @@ export function verifyAndParseRiderCsv(
 
     if (tokens.length === 0) {
       warnings.push(
-        `Row ${rowNum} (${name}): Empty phenotype; defaulting to base physiological stats.`
+        `Row ${rowNum} (${name}): Empty phenotype; defaulting to All-Rounder.`
       );
     } else {
       for (const tok of tokens) {
@@ -464,9 +457,9 @@ export function verifyAndParseRiderCsv(
           );
         }
       }
-      if (tokens.length > 4) {
+      if (tokens.length > 1) {
         warnings.push(
-          `Row ${rowNum} (${name}): Has ${tokens.length} phenotype tags ("${phenotype}"). Only the first 4 weight brackets (100%/75%/50%/25%) are distinct.`
+          `Row ${rowNum} (${name}): Has ${tokens.length} phenotype tags ("${phenotype}"). Each rider now uses 1 phenotype (${validPhenotypeLabels}) for rival matching.`
         );
       }
     }
@@ -511,6 +504,45 @@ export function verifyAndParseRiderCsv(
         ? Math.round(parsedHeightNum)
         : estimateRiderHeightCm(weightNum, phenotype);
 
+    const rawWPrime = getCell(colWPrime);
+    const parsedWPrime = rawWPrime ? Number(rawWPrime) : NaN;
+    let wPrimeJoules: number | undefined;
+    if (rawWPrime) {
+      if (!Number.isFinite(parsedWPrime) || parsedWPrime < 5000 || parsedWPrime > 50000) {
+        warnings.push(
+          `Row ${rowNum} (${name}): Out-of-range w_prime_j "${rawWPrime}" (expected 5000–50000 J); using neutral 20000 J.`
+        );
+      } else {
+        wPrimeJoules = Math.round(parsedWPrime);
+      }
+    }
+
+    const rawMaxSprint = getCell(colMaxSprint);
+    const parsedMaxSprint = rawMaxSprint ? Number(rawMaxSprint) : NaN;
+    let maxSprintPower: number | undefined;
+    if (rawMaxSprint) {
+      if (!Number.isFinite(parsedMaxSprint) || parsedMaxSprint < cpNum || parsedMaxSprint > 3000) {
+        warnings.push(
+          `Row ${rowNum} (${name}): Out-of-range max_sprint_w "${rawMaxSprint}" (expected ${Math.round(cpNum)}–3000 W); using neutral fallback.`
+        );
+      } else {
+        maxSprintPower = Math.round(parsedMaxSprint);
+      }
+    }
+
+    const rawCda = getCell(colCda);
+    const parsedCda = rawCda ? Number(rawCda) : NaN;
+    let cda: number | undefined;
+    if (rawCda) {
+      if (!Number.isFinite(parsedCda) || parsedCda < 0.15 || parsedCda > 0.50) {
+        warnings.push(
+          `Row ${rowNum} (${name}): Out-of-range cda "${rawCda}" (expected 0.150–0.500); using neutral fallback.`
+        );
+      } else {
+        cda = Math.round(parsedCda * 1000) / 1000;
+      }
+    }
+
     const proRider: ProRiderDefinition = {
       id: riderId,
       name,
@@ -522,8 +554,19 @@ export function verifyAndParseRiderCsv(
       criticalPower: Math.round(cpNum),
       weightKg: Math.round(weightNum * 10) / 10,
       heightCm,
+      wPrimeJoules: resolveRiderWPrimeJoules({ wPrimeJoules }),
+      maxSprintPower: resolveRiderMaxSprintPower({
+        criticalPower: Math.round(cpNum),
+        maxSprintPower,
+      }),
+      cda: resolveRiderCda({
+        cda,
+        weightKg: Math.round(weightNum * 10) / 10,
+        heightCm,
+        phenotype,
+      }),
     };
-    const ratingInfo = calculateRiderRating(proRider);
+    const ratingInfo = calculateRiderRating(proRider, division);
     proRider.rating = ratingInfo.rating;
     proRider.compoundScore = ratingInfo.compoundScore;
     proRider.fiveMinutePower = ratingInfo.fiveMinutePower;
@@ -579,7 +622,7 @@ export function verifyAndParseRiderCsv(
   let ratingSum = 0;
   let maxRating = 0;
   for (const r of riders) {
-    const rt = r.rating ?? calculateRiderRating(r).rating;
+    const rt = r.rating ?? calculateRiderRating(r, division).rating;
     ratingSum += rt;
     if (rt > maxRating) maxRating = rt;
   }

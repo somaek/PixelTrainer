@@ -8,7 +8,6 @@ import {
   SeasonSaveData,
 } from '../game/types.ts';
 import {
-  calculatePhenotypeBonuses,
   calculateRiderRating,
   getCountryFlag,
   getRosterForDivision,
@@ -68,7 +67,7 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
     return roster
       .filter((r) => r.team === seasonSave.userTeamName)
       .map((pro) => {
-        const ratingInfo = calculateRiderRating(pro);
+        const ratingInfo = calculateRiderRating(pro, seasonSave.division);
         const physiology = getEffectiveProRiderPhysiology(
           pro,
           seasonSave.fatiguedRiderIds

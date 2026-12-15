@@ -19,8 +19,8 @@ import {
 import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
   calculateRiderRating,
-  calculateSprintPower,
   getCountryFlag,
+  getProRiderSprintPower,
   getRosterForDivision,
   getTeamPalette,
 } from '../game/roster.ts';
@@ -99,11 +99,8 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   graphicsQualityTier = 'full',
   onChangeGraphicsQualityTier,
 }) => {
-  const ratingInfo = calculateRiderRating(selectedPlayerRider);
-  const proSprintWatts = calculateSprintPower(
-    selectedPlayerRider.criticalPower,
-    selectedPlayerRider.phenotype
-  );
+  const ratingInfo = calculateRiderRating(selectedPlayerRider, tourDivision);
+  const proSprintWatts = getProRiderSprintPower(selectedPlayerRider);
   const palette = getTeamPalette(selectedPlayerRider.team, tourDivision);
   const divisionRosterCount = getRosterForDivision(tourDivision).length;
   const divisionLabel = tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR";

@@ -27,7 +27,11 @@ test("serializeDivisionRosterToCsv and verifyAndParseRiderCsv round-trip Men's a
     const defaultRoster = getDefaultRosterForDivision(division);
     const csv = serializeDivisionRosterToCsv(division);
 
-    assert.ok(csv.startsWith("id,name,team,nationality,dob,age,phenotype,critical_power,weight_kg,team_jersey_hex,team_accent_hex,team_helmet_hex"));
+    assert.ok(
+      csv.startsWith(
+        "id,name,team,nationality,dob,age,phenotype,critical_power,weight_kg,team_jersey_hex,team_accent_hex,team_helmet_hex,rating,five_min_power_w,compound_score,max_sprint_w,w_prime_j,height_cm,cda"
+      )
+    );
     const report = verifyAndParseRiderCsv(csv, division);
 
     assert.equal(report.isValid, true, `Expected ${division} default CSV to verify cleanly: ${report.errors.join("; ")}`);
@@ -38,6 +42,9 @@ test("serializeDivisionRosterToCsv and verifyAndParseRiderCsv round-trip Men's a
     assert.equal(report.riders[0].id, defaultRoster[0].id);
     assert.equal(report.riders[0].name, defaultRoster[0].name);
     assert.equal(report.riders[0].criticalPower, defaultRoster[0].criticalPower);
+    assert.equal(report.riders[0].wPrimeJoules, defaultRoster[0].wPrimeJoules);
+    assert.equal(report.riders[0].maxSprintPower, defaultRoster[0].maxSprintPower);
+    assert.equal(report.riders[0].cda, defaultRoster[0].cda);
   }
 });
 
@@ -127,5 +134,5 @@ test("setCustomRosterForDivision activates custom roster and team colors, and re
   assert.equal(isCustomRosterActiveForDivision("womens"), false);
   assert.equal(getRosterForDivision("womens").length, originalCount);
   assert.equal(buildRiderCsvFilename("womens"), "womens-worldtour-riders.csv");
-  assert.equal(PHENOTYPE_GUIDE_ENTRIES.length, 14);
+  assert.equal(PHENOTYPE_GUIDE_ENTRIES.length, 6);
 });
