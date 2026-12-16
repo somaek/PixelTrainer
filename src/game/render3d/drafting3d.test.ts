@@ -9,8 +9,12 @@ import type { RiderState } from '../types.ts';
 import {
   BIKE_LENGTH,
   calculateEffectiveCda,
+  stepPhysics,
 } from '../physics.ts';
+import { updateWPrimeBalance } from '../physiology.ts';
+import { stepAiPowerRamp } from '../ai.ts';
 import {
+  applyBlockedPowerGovernor,
   apply3DSoftWheelLockAndBlocking,
   calculateRiderDraft,
   computeRealistic3DDraft,
@@ -19,6 +23,8 @@ import {
   updateAllRidersDraft,
   WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2,
 } from '../drafting.ts';
+import { PackPositioning3D } from './packPositioning3d.ts';
+import { CourseSpline3D } from './courseSpline3d.ts';
 
 function makeRider(overrides: Partial<RiderState>): RiderState {
   return {
@@ -371,5 +377,229 @@ test('apply3DSoftWheelLockAndBlocking: blocks sub-threshold acceleration behind 
   const openGap = aiLead.distance - aiCoaster.distance - BIKE_LENGTH;
   assert.ok(openGap > 1.5, `coasting rider opens a genuine gap (${openGap.toFixed(2)}m)`);
 });
+
+test('applyBlockedPowerGovernor: decouples desiredWatts from applied power inside ~1.8m/0.6m cone, preserves W\', and releases cleanly when laterally clear', () => {
+  const dt = 1 / 30;
+  const blocker = makeRider({
+    id: 'gov-blocker',
+    distance: 1002.45, // wheel gap = 2.45 - 1.75 = 0.70m <= 1.80m
+    speed: 12.0,
+    power: 280,
+    targetPower: 280,
+    lane3dM: 0.0,
+    draftBenefit: 0,
+  });
+
+  const boxedRider = makeRider({
+    id: 'gov-boxed',
+    distance: 1000.0,
+    speed: 12.0,
+    power: 920,
+    targetPower: 920,
+    criticalPower: 350,
+    wPrimeMax: 20000,
+    wPrimeBal: 20000,
+    lane3dM: 0.25, // inside +/-0.60m lateral hitbox
+    draftBenefit: 0.42,
+    targetRole: 'attack',
+  });
+
+  // 1. Inside forward cone (~1.8m ahead, ~0.6m laterally): power throttled down to match blocker, desiredPowerWatts preserved
+  for (let s = 0; s < 90; s++) {
+    boxedRider.desiredPowerWatts = boxedRider.targetPower;
+    boxedRider.power = stepAiPowerRamp({
+      currentPowerWatts: boxedRider.power,
+      targetPowerWatts: boxedRider.targetPower,
+      dtSeconds: dt,
+      criticalPowerWatts: boxedRider.criticalPower,
+      maxSprintPowerWatts: boxedRider.maxSprintPower,
+      targetRole: boxedRider.targetRole,
+      posture: boxedRider.posture,
+    });
+    applyBlockedPowerGovernor([blocker, boxedRider]);
+
+    const wRes = updateWPrimeBalance({
+      currentWPrime: boxedRider.wPrimeBal,
+      wPrimeMax: boxedRider.wPrimeMax,
+      criticalPower: boxedRider.criticalPower,
+      powerWatts: boxedRider.power,
+      dtSeconds: dt,
+      glycogenPercent: boxedRider.glycogenPercent,
+    });
+    boxedRider.wPrimeBal = wRes.newWPrime;
+  }
+
+  assert.equal(boxedRider.isBlockedPowerGoverned, true, 'governor active while inside blocker cone');
+  assert.equal(boxedRider.blockedByRiderId, 'gov-blocker');
+  assert.equal(boxedRider.desiredPowerWatts, 920, 'desired effort remains decoupled at 920W');
+  assert.ok(
+    boxedRider.power < boxedRider.criticalPower,
+    `applied power (${Math.round(boxedRider.power)}W) clamped below CP (${boxedRider.criticalPower}W) to match blocker speed`
+  );
+  assert.equal(
+    boxedRider.wPrimeBal,
+    20000,
+    `zero W' burned in the wheels while boxed in (${boxedRider.wPrimeBal} / 20000)`
+  );
+
+  // 2. Blocker far ahead (> 1.8m ahead of front wheel) -> governor does NOT trigger
+  blocker.distance = 1000.0 + BIKE_LENGTH + 2.2;
+  applyBlockedPowerGovernor([blocker, boxedRider]);
+  assert.equal(boxedRider.isBlockedPowerGoverned, false, 'blocker beyond 1.8m front-wheel cone releases governor');
+
+  // 3. Bring blocker back into cone (0.7m wheel gap), then clear laterally beyond 0.60m -> governor releases and power ramps up smoothly
+  blocker.distance = 1002.45;
+  boxedRider.lane3dM = 0.25;
+  applyBlockedPowerGovernor([blocker, boxedRider]);
+  assert.equal(boxedRider.isBlockedPowerGoverned, true);
+  const throttledWatts = boxedRider.power;
+
+  // Front wheel clears 0.60m lateral hitbox
+  boxedRider.lane3dM = 0.68;
+  applyBlockedPowerGovernor([blocker, boxedRider]);
+  assert.equal(boxedRider.isBlockedPowerGoverned, false, 'lateral clearance > 0.60m releases governor immediately');
+  assert.equal(boxedRider.blockedByRiderId, null);
+
+  for (let s = 0; s < 30; s++) {
+    boxedRider.power = stepAiPowerRamp({
+      currentPowerWatts: boxedRider.power,
+      targetPowerWatts: boxedRider.targetPower,
+      dtSeconds: dt,
+      criticalPowerWatts: boxedRider.criticalPower,
+      maxSprintPowerWatts: boxedRider.maxSprintPower,
+      targetRole: boxedRider.targetRole,
+      posture: boxedRider.posture,
+    });
+    applyBlockedPowerGovernor([blocker, boxedRider]);
+  }
+  assert.ok(
+    boxedRider.power > throttledWatts + 300,
+    `power ramps cleanly back up after lateral clearance (${Math.round(throttledWatts)}W -> ${Math.round(boxedRider.power)}W)`
+  );
+});
+
+test('Integration: boxed-in sprinter preserves W\' until PackPositioning3D clears blocker cone laterally, then breaks out and accelerates', () => {
+  const route = {
+    id: 'gov-integ',
+    name: 'Governor Integration',
+    description: 'Flat sprint straight',
+    theme: 'alpine' as const,
+    totalDistanceKm: 5,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Straight', startKm: 0, endKm: 5, description: 'Straight tarmac', avgGradient: 0, maxGradient: 0 },
+    ],
+  };
+  const spline = new CourseSpline3D(route);
+  const packSolver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const wallLeft = makeRider({
+    id: 'wall-l',
+    distance: 1002.3,
+    speed: 12.0,
+    power: 290,
+    targetPower: 290,
+    pacelinePhase: 'pulling',
+    lane3dM: -0.75,
+  });
+  const wallCenter = makeRider({
+    id: 'wall-c',
+    distance: 1002.4,
+    speed: 12.0,
+    power: 290,
+    targetPower: 290,
+    pacelinePhase: 'pulling',
+    lane3dM: 0.0,
+  });
+  const sprinter = makeRider({
+    id: 'sprinter',
+    distance: 1000.0,
+    speed: 12.0,
+    power: 240,
+    targetPower: 950,
+    desiredPowerWatts: 950,
+    criticalPower: 360,
+    wPrimeMax: 20000,
+    wPrimeBal: 20000,
+    targetRole: 'attack',
+    pacelinePhase: 'following',
+    lane3dM: 0.0,
+    sprintElapsedSeconds: 0.2,
+  });
+
+  const riders = [wallLeft, wallCenter, sprinter];
+  let wasGovernedWhileBoxed = false;
+  let clearedFrame = -1;
+  let wPrimeWhenCleared = 20000;
+
+  for (let f = 0; f < 150; f++) {
+    updateAllRidersDraft(riders, { use3D: true, dtSeconds: dt });
+
+    sprinter.targetPower = 950;
+    sprinter.desiredPowerWatts = 950;
+    sprinter.sprintElapsedSeconds = (sprinter.sprintElapsedSeconds ?? 0) + dt;
+    for (const r of riders) {
+      r.desiredPowerWatts = r.targetPower;
+      r.power = stepAiPowerRamp({
+        currentPowerWatts: r.power,
+        targetPowerWatts: r.targetPower,
+        dtSeconds: dt,
+        criticalPowerWatts: r.criticalPower,
+        maxSprintPowerWatts: r.maxSprintPower,
+        targetRole: r.targetRole,
+        posture: r.posture,
+      });
+    }
+
+    applyBlockedPowerGovernor(riders);
+    if (sprinter.isBlockedPowerGoverned) {
+      wasGovernedWhileBoxed = true;
+    } else if (wasGovernedWhileBoxed && clearedFrame === -1) {
+      clearedFrame = f;
+      wPrimeWhenCleared = sprinter.wPrimeBal;
+    }
+
+    for (const r of riders) {
+      const wRes = updateWPrimeBalance({
+        currentWPrime: r.wPrimeBal,
+        wPrimeMax: r.wPrimeMax,
+        criticalPower: r.criticalPower,
+        powerWatts: r.power,
+        dtSeconds: dt,
+        glycogenPercent: r.glycogenPercent,
+      });
+      r.wPrimeBal = wRes.newWPrime;
+      const phys = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: r.power,
+        totalMassKg: r.weightKg + r.bikeWeightKg,
+        gradient: 0,
+        cdaBase: r.cdaBase,
+        draftReduction: r.draftBenefit,
+        posture: r.posture,
+        dtSeconds: dt,
+      });
+      r.lastAccelMps2 = phys.acceleration;
+      r.speed = phys.nextSpeedMps;
+      r.distance += phys.distanceTraveledMeters;
+    }
+
+    apply3DSoftWheelLockAndBlocking(riders, dt);
+    packSolver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  assert.equal(wasGovernedWhileBoxed, true, 'sprinter was initially governed while boxed behind wallCenter');
+  assert.ok(clearedFrame > 0, `PackPositioning3D steered sprinter laterally clear by frame ${clearedFrame}`);
+  assert.ok(
+    wPrimeWhenCleared >= 19850,
+    `almost 100% of W' preserved while boxed in before clearing cone (${Math.round(wPrimeWhenCleared)} / 20000 J)`
+  );
+  assert.equal(sprinter.isBlockedPowerGoverned, false, 'governor released once clear');
+  assert.ok(sprinter.power > 750, `power ramped strongly after clearing cone (${Math.round(sprinter.power)}W)`);
+  assert.ok(sprinter.distance > wallCenter.distance + 1.0, 'sprinter surged cleanly past blocker after clearing cone');
+});
+
 
 

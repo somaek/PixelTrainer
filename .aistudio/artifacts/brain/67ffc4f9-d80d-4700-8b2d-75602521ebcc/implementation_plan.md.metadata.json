@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan to overhaul paceline discipline and position-based rotate-off behavior: enforces strict single-file wheel-locking (with crosswind-only echelon stagger), eliminates riders floating abreast of the puller, replaces the fixed 5-second rotation timer with a wide wind-aware peel-off and anti-drop brake-feathering slot behind the last working rider, and updates HUD readouts to show live slotting progress.",
+  "updatedAt":  "2026-12-13T17:31:57.905246485Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

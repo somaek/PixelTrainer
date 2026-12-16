@@ -39,7 +39,7 @@ import {
   setPlayerDomestiqueMode,
   setPlayerRiderInSelection,
 } from '../game/roster.ts';
-import { getRiderLastName } from '../game/pixelRenderer.ts';
+import { getRiderLastName } from '../game/riderNames.ts';
 import { soundManager } from '../game/audio.ts';
 
 interface StageRaceTeamSelectModalProps {

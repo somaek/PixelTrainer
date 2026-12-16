@@ -274,7 +274,7 @@ test('Rouleur phenotype keeps pulling even when harmony drops low (< 25)', () =>
 });
 
 test('getRiderLastName correctly extracts standard and compound cycling surnames', async () => {
-  const { getRiderLastName } = await import('./pixelRenderer.ts');
+  const { getRiderLastName } = await import('./riderNames.ts');
 
   assert.equal(getRiderLastName('Tadej Pogačar'), 'Pogačar');
   assert.equal(getRiderLastName('Jonas Vingegaard'), 'Vingegaard');

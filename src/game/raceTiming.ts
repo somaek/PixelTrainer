@@ -338,6 +338,7 @@ function buildGroupFromCluster(
 
   let carriedChaseState = undefined;
   let carriedLastChaseEvalTimeSec = undefined;
+  let carriedChaseCoalition: PelotonGroup['chaseCoalition'] = undefined;
 
   if (previousGroups && previousGroups.length > 0) {
     let bestOverlap = 0;
@@ -386,6 +387,17 @@ function buildGroupFromCluster(
         if (bestPrevGroup.lastChaseEvalTimeSec !== undefined) {
           carriedLastChaseEvalTimeSec = bestPrevGroup.lastChaseEvalTimeSec;
         }
+        if (bestPrevGroup.chaseCoalition !== undefined) {
+          carriedChaseCoalition = {
+            ...bestPrevGroup.chaseCoalition,
+            eligibleTeams: [...bestPrevGroup.chaseCoalition.eligibleTeams],
+            pacelineRiderIds: [...bestPrevGroup.chaseCoalition.pacelineRiderIds],
+            filteringRiderIds: [...bestPrevGroup.chaseCoalition.filteringRiderIds],
+            peelingRiderIds: [...bestPrevGroup.chaseCoalition.peelingRiderIds],
+            panicSpentRiderIds: [...bestPrevGroup.chaseCoalition.panicSpentRiderIds],
+            pacing: { ...bestPrevGroup.chaseCoalition.pacing },
+          };
+        }
       }
     }
   }
@@ -417,6 +429,7 @@ function buildGroupFromCluster(
     chatterCooldown: carriedChatterCooldown,
     chaseState: carriedChaseState,
     lastChaseEvalTimeSec: carriedLastChaseEvalTimeSec,
+    chaseCoalition: carriedChaseCoalition,
   };
 }
 

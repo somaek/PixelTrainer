@@ -11,6 +11,7 @@ import {
   getGroupHarmonyAttackFactor,
   getRaceProgressAttackMultiplier,
   getRemainingBannerPointsPlaces,
+  getRiderActiveBadgeEmoji,
   isTopTenRatedInField,
   tickRiderEmojiCooldowns,
   updateAiRiderDecisions,
@@ -24,7 +25,6 @@ import {
   updateTacticalLanes,
 } from './drafting.ts';
 import { stepPhysics } from './physics.ts';
-import { getRiderActiveBadgeEmoji, getRiderOverheadBadgeRect } from './pixelRenderer.ts';
 import { updateWPrimeBalance } from './physiology.ts';
 import {
   buildDefaultStageRaceTeamSelection,
@@ -828,26 +828,6 @@ test('Steady-state AI roles (bonked, attacking, chasing, rouleur pull) do not re
       `${scenario.label} badge must be cleared after brief display window`
     );
   }
-});
-
-test('Overhead emoji badge aligns top to name card bottom and left edge to name card left edge', () => {
-  const playerCard = { x: -34, y: -65, width: 68, height: 11 };
-  const playerBadge = getRiderOverheadBadgeRect(playerCard);
-  assert.equal(playerBadge.x, playerCard.x, 'Player badge left edge must align with name card left edge');
-  assert.equal(
-    playerBadge.y,
-    playerCard.y + playerCard.height,
-    'Player badge top edge must align with name card bottom edge'
-  );
-
-  const aiCard = { x: -18, y: -55, width: 36, height: 10 };
-  const aiBadge = getRiderOverheadBadgeRect(aiCard);
-  assert.equal(aiBadge.x, aiCard.x, 'AI badge left edge must align with name card left edge');
-  assert.equal(
-    aiBadge.y,
-    aiCard.y + aiCard.height,
-    'AI badge top edge must align with name card bottom edge'
-  );
 });
 
 

@@ -7,7 +7,6 @@ import {
   CourseRoute,
   RoadsideTextureId,
   RouteTheme,
-  SceneryBiomeId,
   SceneryPresetId,
 } from './types.ts';
 
@@ -16,8 +15,6 @@ export interface SceneryPresetConfig {
   label: string;
   shortLabel: string;
   description: string;
-  farLayer: string;
-  midLayer: string;
   roadsideTexture: RoadsideTextureId;
   skyTopColor: string;
   skyMidColor?: string;
@@ -27,111 +24,13 @@ export interface SceneryPresetConfig {
   landColor: string;
 }
 
-export interface LayerAssetOption {
-  id: SceneryBiomeId;
-  label: string;
-  path: string;
-}
-
 export interface RoadsideTextureOption {
   id: RoadsideTextureId;
   label: string;
 }
 
 /**
- * Decoupled Far Background Layer PNGs in `public/assets/far-*.png` (9 Biomes)
- */
-export const FAR_LAYER_OPTIONS: readonly LayerAssetOption[] = [
-  { id: 'alpine', label: 'Alpine Peaks (far-alpine.png)', path: '/assets/far-alpine.png' },
-  {
-    id: 'northern-classics',
-    label: 'Northern Classics Horizon (far-northern-classics.png)',
-    path: '/assets/far-northern-classics.png',
-  },
-  {
-    id: 'french-countryside',
-    label: 'French Countryside Hills (far-french-countryside.png)',
-    path: '/assets/far-french-countryside.png',
-  },
-  { id: 'tuscany', label: 'Tuscan Ridges (far-tuscany.png)', path: '/assets/far-tuscany.png' },
-  {
-    id: 'mediterranean',
-    label: 'Mediterranean Coast (far-mediterranean.png)',
-    path: '/assets/far-mediterranean.png',
-  },
-  {
-    id: 'arid',
-    label: 'Arid Western & Outback Hills (far-arid.png)',
-    path: '/assets/far-arid.png',
-  },
-  {
-    id: 'desert',
-    label: 'Desert Canyons & Distant Mesas (far-desert.png)',
-    path: '/assets/far-desert.png',
-  },
-  {
-    id: 'east-asia',
-    label: 'East Asia Coastal Bay & Headlands (far-east-asia.png)',
-    path: '/assets/far-east-asia.png',
-  },
-  { id: 'nordic', label: 'Nordic Fjords (far-nordic.png)', path: '/assets/far-nordic.png' },
-  { id: 'city', label: 'City Skyline (far-city.png)', path: '/assets/far-city.png' },
-];
-
-/**
- * Decoupled Midground Layer PNGs in `public/assets/mid-*.png` (10 Biomes, ~500-600px tall)
- */
-export const MID_LAYER_OPTIONS: readonly LayerAssetOption[] = [
-  { id: 'alpine', label: 'Alpine Conifer Forest (mid-alpine.png)', path: '/assets/mid-alpine.png' },
-  {
-    id: 'northern-classics',
-    label: 'Flemish Farmland & Brick (mid-northern-classics.png)',
-    path: '/assets/mid-northern-classics.png',
-  },
-  {
-    id: 'french-countryside',
-    label: 'French Hedgerows & Villages (mid-french-countryside.png)',
-    path: '/assets/mid-french-countryside.png',
-  },
-  {
-    id: 'tuscany',
-    label: 'Tuscan Cypress & Clay Hills (mid-tuscany.png)',
-    path: '/assets/mid-tuscany.png',
-  },
-  {
-    id: 'mediterranean',
-    label: 'Mediterranean Cliffs & Pines (mid-mediterranean.png)',
-    path: '/assets/mid-mediterranean.png',
-  },
-  {
-    id: 'arid',
-    label: 'Arid Scrubland, Ranch Fences & Eucalyptus (mid-arid.png)',
-    path: '/assets/mid-arid.png',
-  },
-  {
-    id: 'desert',
-    label: 'Desert Red-Rock Buttes, Cacti & Oasis (mid-desert.png)',
-    path: '/assets/mid-desert.png',
-  },
-  {
-    id: 'east-asia',
-    label: 'East Asia Coastal Village & Cliffs (mid-east-asia.png)',
-    path: '/assets/mid-east-asia.png',
-  },
-  {
-    id: 'nordic',
-    label: 'Nordic Spruce & Heath (mid-nordic.png)',
-    path: '/assets/mid-nordic.png',
-  },
-  {
-    id: 'city',
-    label: 'Urban Boulevards & Blocks (mid-city.png)',
-    path: '/assets/mid-city.png',
-  },
-];
-
-/**
- * All 14 preserved procedural roadside textures in `src/game/pixelTerrain.ts`
+ * All 14 roadside verge / biome classifications
  */
 export const ROADSIDE_TEXTURE_OPTIONS: readonly RoadsideTextureOption[] = [
   { id: 'france', label: 'French Countryside Verge (Grass & Hedgerow)' },
@@ -159,8 +58,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'High Alpine Peaks',
     shortLabel: 'Alpine',
     description: 'Snow-capped high peaks, deep conifer valleys & crisp alpine sky',
-    farLayer: '/assets/far-alpine.png',
-    midLayer: '/assets/mid-alpine.png',
     roadsideTexture: 'alpine',
     skyTopColor: '#2b6cb8',
     skyMidColor: '#9ecff2',
@@ -174,8 +71,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'Northern Classics (Flanders)',
     shortLabel: 'Classics',
     description: 'Overcast Flemish sky, low farmland horizon, brick villages & cobble country',
-    farLayer: '/assets/far-northern-classics.png',
-    midLayer: '/assets/mid-northern-classics.png',
     roadsideTexture: 'roubaix',
     skyTopColor: '#475569',
     skyMidColor: '#8d9bae',
@@ -189,8 +84,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'French Countryside',
     shortLabel: 'Countryside',
     description: 'Rolling green bocage hedgerows, sunflower fields, church spires & blue sky',
-    farLayer: '/assets/far-french-countryside.png',
-    midLayer: '/assets/mid-french-countryside.png',
     roadsideTexture: 'france',
     skyTopColor: '#4589d6',
     skyMidColor: '#bdddf3',
@@ -204,8 +97,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'Tuscany (Strade Bianche)',
     shortLabel: 'Tuscany',
     description: 'Golden-hour Tuscan sky, pencil cypress trees & Crete Senesi clay hills',
-    farLayer: '/assets/far-tuscany.png',
-    midLayer: '/assets/mid-tuscany.png',
     roadsideTexture: 'strade',
     skyTopColor: '#5c9ad2',
     skyMidColor: '#dbe6de',
@@ -219,8 +110,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'Mediterranean Coast',
     shortLabel: 'Mediterranean',
     description: 'Azure sea cliffs, coastal pines, terracotta hills & bright coastal sunlight',
-    farLayer: '/assets/far-mediterranean.png',
-    midLayer: '/assets/mid-mediterranean.png',
     roadsideTexture: 'coastal',
     skyTopColor: '#0284c7',
     skyBottomColor: '#e0f2fe',
@@ -234,8 +123,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     shortLabel: 'Arid',
     description:
       'Golden dry grasslands, eucalyptus & oak scrub, split-rail ranch fences & rocky foothills',
-    farLayer: '/assets/far-arid.png',
-    midLayer: '/assets/mid-arid.png',
     roadsideTexture: 'arid',
     skyTopColor: '#2874b8',
     skyMidColor: '#87c7ed',
@@ -250,8 +137,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     shortLabel: 'Desert',
     description:
       'Red-rock canyons & sandstone mesas, saguaro & prickly pear cacti, sand dunes & desert oasis washes',
-    farLayer: '/assets/far-desert.png',
-    midLayer: '/assets/mid-desert.png',
     roadsideTexture: 'middleeast',
     skyTopColor: '#1d74b8',
     skyMidColor: '#76bce0',
@@ -265,8 +150,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'East Asia Coast',
     shortLabel: 'East Asia',
     description: 'Rocky sea cliffs, coastal bays, stone seawalls, terraced hillsides & coastal pine villages',
-    farLayer: '/assets/far-east-asia.png',
-    midLayer: '/assets/mid-east-asia.png',
     roadsideTexture: 'gyeongnam',
     skyTopColor: '#2474bd',
     skyMidColor: '#87ccf2',
@@ -280,8 +163,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'Nordic Fjords & Boreal',
     shortLabel: 'Nordic',
     description: 'Glacial fjord peaks, silver birch & spruce forests, and mossy granite boreal hills',
-    farLayer: '/assets/far-nordic.png',
-    midLayer: '/assets/mid-nordic.png',
     roadsideTexture: 'poland',
     skyTopColor: '#2563a8',
     skyMidColor: '#7eb4dc',
@@ -295,8 +176,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'Urban City Circuit',
     shortLabel: 'City',
     description: 'Metropolitan skyline towers, urban boulevards & fast criterium blocks',
-    farLayer: '/assets/far-city.png',
-    midLayer: '/assets/mid-city.png',
     roadsideTexture: 'classic',
     skyTopColor: '#8ba8c4',
     skyMidColor: '#cfdce4',
@@ -305,14 +184,12 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     accentHex: '#eab308',
     landColor: '#313b47',
   },
-  // --- 3 Mix-and-Match Regional Presets ---
+  // --- 3 Regional Mix Presets ---
   'alpine-foothills': {
     id: 'alpine-foothills',
     label: 'Alpine Foothills',
     shortLabel: 'Foothills',
     description: 'Green French countryside valleys framed by towering snow-capped Alpine peaks',
-    farLayer: '/assets/far-alpine.png',
-    midLayer: '/assets/mid-french-countryside.png',
     roadsideTexture: 'france',
     skyTopColor: '#3678c8',
     skyMidColor: '#a8d4f4',
@@ -327,8 +204,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     shortLabel: 'Front Range',
     description:
       'Dry western ranchland, sagebrush & golden foothills rising beneath snow-capped Rocky Mountain peaks',
-    farLayer: '/assets/far-alpine.png',
-    midLayer: '/assets/mid-arid.png',
     roadsideTexture: 'arid',
     skyTopColor: '#1e56a0',
     skyMidColor: '#7ebce6',
@@ -342,8 +217,6 @@ export const SCENERY_PRESETS: Record<SceneryPresetId, SceneryPresetConfig> = {
     label: 'Ardennes Hills',
     shortLabel: 'Ardennes',
     description: 'Rolling green forest côtes under a cooler Northern European sky tint',
-    farLayer: '/assets/far-northern-classics.png',
-    midLayer: '/assets/mid-french-countryside.png',
     roadsideTexture: 'ardennes',
     skyTopColor: '#3b526b',
     skyBottomColor: '#b6c9d9',
@@ -417,8 +290,6 @@ export function getSceneryPreset(theme?: RouteTheme | string | null): SceneryPre
 export interface ResolvedCourseScenery {
   presetId: SceneryPresetId;
   preset: SceneryPresetConfig;
-  farLayer: string;
-  midLayer: string;
   roadsideTexture: RoadsideTextureId;
   skyTopColor: string;
   skyBottomColor: string;
@@ -426,14 +297,12 @@ export interface ResolvedCourseScenery {
 }
 
 /**
- * Resolves the effective Far Layer, Mid Layer, and Roadside Texture for a CourseRoute,
- * honoring any manual overrides configured in the Route Editor while keeping the roadside
- * texture locked to the course's Scenery Preset (or manual override).
+ * Resolves the effective Scenery Preset and Roadside Texture for a CourseRoute.
  */
 export function resolveCourseSceneryConfig(
   route?: Pick<
     CourseRoute,
-    'theme' | 'farLayerOverride' | 'midLayerOverride' | 'roadsideTextureOverride' | 'sectors'
+    'theme' | 'roadsideTextureOverride' | 'sectors'
   > | null,
   activeSectorTheme?: RouteTheme | null
 ): ResolvedCourseScenery {
@@ -446,8 +315,6 @@ export function resolveCourseSceneryConfig(
   const preset = getSceneryPreset(sectorOrCourseTheme);
   const coursePreset = getSceneryPreset(courseTheme);
 
-  // Honor explicit manual roadside override; otherwise follow the active sector's theme
-  // (falling back to the course theme) so background and roadside verge transition cohesively.
   let resolvedRoadside: RoadsideTextureId = preset.roadsideTexture;
   if (route?.roadsideTextureOverride && isRoadsideTextureId(route.roadsideTextureOverride)) {
     resolvedRoadside = route.roadsideTextureOverride;
@@ -462,8 +329,6 @@ export function resolveCourseSceneryConfig(
   return {
     presetId: preset.id,
     preset,
-    farLayer: route?.farLayerOverride?.trim() || preset.farLayer,
-    midLayer: route?.midLayerOverride?.trim() || preset.midLayer,
     roadsideTexture: resolvedRoadside,
     skyTopColor: preset.skyTopColor,
     skyBottomColor: preset.skyBottomColor,

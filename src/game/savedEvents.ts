@@ -17,6 +17,7 @@ import {
 import type { PelotonMakeup } from './roster.ts';
 import { compactRouteForStorage } from './savedRoutes.ts';
 import { restoreMidStageRiders } from './stageRace.ts';
+import { applyPreRaceSprintTrainSelectionToSquad } from './sprintTrain.ts';
 import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 
 export const SAVED_RIDES_STORAGE_KEY = 'velopixel_saved_rides_v1';
@@ -99,11 +100,27 @@ export function restoreSavedRideRiders(saved: SavedSingleRideData): RiderState[]
       ? 'team'
       : saved.makeup;
 
-  return restored.map((r) => ({
+  const result = restored.map((r) => ({
     ...r,
     raceMode: resolvedRaceMode,
     harmony: resolvedRaceMode === 'group-ride' ? 100 : r.harmony,
   }));
+  const hasSnapshotSprintFlags = result.some(
+    (r) =>
+      r.isUserTeam &&
+      (r.includeInSprintTrain !== undefined ||
+        r.isProtectedSprinter !== undefined ||
+        r.leadOutOrder !== undefined)
+  );
+  if (!hasSnapshotSprintFlags && saved.customTeamSelection) {
+    applyPreRaceSprintTrainSelectionToSquad(
+      result,
+      saved.customTeamSelection.protectedSprinterId,
+      saved.customTeamSelection.leadOutOrderIds,
+      saved.customTeamSelection.sprintTrainIncludedIds
+    );
+  }
+  return result;
 }
 
 function compactSavedSingleRide(entry: SavedSingleRideData): SavedSingleRideData {

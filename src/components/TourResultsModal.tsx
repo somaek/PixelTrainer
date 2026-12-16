@@ -22,7 +22,7 @@ import {
   getSortedTeamStandings,
 } from '../game/stageRace.ts';
 import { getCountryFlag } from '../game/roster.ts';
-import { getRiderLastName } from '../game/pixelRenderer.ts';
+import { getRiderLastName } from '../game/riderNames.ts';
 import { soundManager } from '../game/audio.ts';
 import type { FitSummaryStats } from '../game/fitRecorder.ts';
 import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';

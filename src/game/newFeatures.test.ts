@@ -28,7 +28,7 @@ import {
   resolveRealisticRiderSkinTone,
   resolveRiderSkinToneForRender,
 } from './riderSkinTones.ts';
-import { resolveSceneBlend } from './pixelRenderer.ts';
+import { resolveCourseSceneryConfig } from './scenerySelector.ts';
 import { CourseRoute } from './types.ts';
 
 test('gradientColors maps descents->blue, flat->green, moderate->yellow, steep->red along continuous spectrum', () => {
@@ -201,7 +201,7 @@ test('Team Race and Stage Race support user-selectable team counts (default 4 ri
   assert.equal(womensPelotonMax.length, 88);
 });
 
-test('Tour de Kyushu routes resolve kyushu fall theme automatically and feed pixelRenderer blend', () => {
+test('Tour de Kyushu routes resolve kyushu fall theme automatically and feed scenery config', () => {
   assert.equal(
     resolveDefaultThemeForRouteContext({ id: 'kyushu-s1', name: 'Tour de Kyushu Stage 1' }),
     'kyushu'
@@ -230,12 +230,11 @@ test('Tour de Kyushu routes resolve kyushu fall theme automatically and feed pix
   assert.ok(kyushuRoute.sectors.length > 0);
   assert.ok(kyushuRoute.sectors.every((s) => s.theme === 'kyushu'));
 
-  const blend = resolveSceneBlend(1000, kyushuRoute);
-  assert.equal(blend.fromTheme, 'kyushu');
-  assert.equal(blend.toTheme, 'kyushu');
+  const scenery = resolveCourseSceneryConfig(kyushuRoute);
+  assert.equal(scenery.presetId, 'east-asia');
 });
 
-test('CRO Race 2026 routes resolve croatia biome automatically and feed pixelRenderer blend', () => {
+test('CRO Race 2026 routes resolve croatia biome automatically and feed scenery config', () => {
   assert.equal(
     resolveDefaultThemeForRouteContext({ id: 'cro-race-s1', name: 'Stage 1 - CRO Race - Trogir' }),
     'croatia'
@@ -268,12 +267,11 @@ test('CRO Race 2026 routes resolve croatia biome automatically and feed pixelRen
   assert.ok(croRoute.sectors.length > 0);
   assert.ok(croRoute.sectors.every((s) => s.theme === 'croatia'));
 
-  const blend = resolveSceneBlend(800, croRoute);
-  assert.equal(blend.fromTheme, 'croatia');
-  assert.equal(blend.toTheme, 'croatia');
+  const scenery = resolveCourseSceneryConfig(croRoute);
+  assert.equal(scenery.presetId, 'mediterranean');
 });
 
-test('Tour of Poyang 2026 routes resolve poyang biome automatically and feed pixelRenderer blend', () => {
+test('Tour of Poyang 2026 routes resolve poyang biome automatically and feed scenery config', () => {
   assert.equal(
     resolveDefaultThemeForRouteContext({ id: 'poyang-s1', name: 'Stage 1 - Tour of Poyang - Chongyi' }),
     'poyang'
@@ -306,12 +304,11 @@ test('Tour of Poyang 2026 routes resolve poyang biome automatically and feed pix
   assert.ok(poyangRoute.sectors.length > 0);
   assert.ok(poyangRoute.sectors.every((s) => s.theme === 'poyang'));
 
-  const blend = resolveSceneBlend(800, poyangRoute);
-  assert.equal(blend.fromTheme, 'poyang');
-  assert.equal(blend.toTheme, 'poyang');
+  const scenery = resolveCourseSceneryConfig(poyangRoute);
+  assert.equal(scenery.presetId, 'east-asia');
 });
 
-test('Tour of Poland routes resolve poland biome automatically and feed pixelRenderer blend', () => {
+test('Tour of Poland routes resolve poland biome automatically and feed scenery config', () => {
   assert.equal(
     resolveDefaultThemeForRouteContext({
       id: 'poland-s1',
@@ -347,12 +344,11 @@ test('Tour of Poland routes resolve poland biome automatically and feed pixelRen
   assert.ok(polandRoute.sectors.length > 0);
   assert.ok(polandRoute.sectors.every((s) => s.theme === 'poland'));
 
-  const blend = resolveSceneBlend(800, polandRoute);
-  assert.equal(blend.fromTheme, 'poland');
-  assert.equal(blend.toTheme, 'poland');
+  const scenery = resolveCourseSceneryConfig(polandRoute);
+  assert.equal(scenery.presetId, 'nordic');
 });
 
-test('Tour de France Femmes 2026 routes resolve france biome automatically and feed pixelRenderer blend', () => {
+test('Tour de France Femmes 2026 routes resolve france biome automatically and feed scenery config', () => {
   assert.equal(
     resolveDefaultThemeForRouteContext({
       id: 'tdff26-s7',
@@ -388,9 +384,8 @@ test('Tour de France Femmes 2026 routes resolve france biome automatically and f
   assert.ok(tdffRoute.sectors.length > 0);
   assert.ok(tdffRoute.sectors.every((s) => s.theme === 'france'));
 
-  const blend = resolveSceneBlend(800, tdffRoute);
-  assert.equal(blend.fromTheme, 'france');
-  assert.equal(blend.toTheme, 'france');
+  const scenery = resolveCourseSceneryConfig(tdffRoute);
+  assert.equal(scenery.presetId, 'french-countryside');
 });
 
 test('Single Race, Stage Race, and Season Mode default to 4 riders/team and support user-selectable riders per team (3..8)', () => {

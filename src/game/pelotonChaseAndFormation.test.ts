@@ -642,64 +642,70 @@ test('calculateRequiredPowerForSpeed accurately inverts bike physics on flats an
   assert.ok(climbAccel > 0.20 && climbAccel < 0.30, `Expected ~0.25 m/s^2 climb accel, got ${climbAccel.toFixed(3)}`);
 });
 
-test('Closed-loop chase controller scales tractor power dynamically with breakaway speed, gap, and 5s trend', () => {
+test('Closed-loop chase controller scales tractor target speed and power dynamically with breakaway speed and gap under 3km catch target', () => {
   try {
     setActiveRoute(FLAT_TEST_ROUTE);
-    const riders = buildScenarioPelotonAndBreak(900, 16000); // ~72s gap, 24km to go
+    const riders = buildScenarioPelotonAndBreak(450, 16000); // 24km to go -> Phase 2 Structured Reel-In
     const groups = partitionPelotonGroups(riders);
     const breakGroup = groups[0];
     const peloton = groups[1];
     const tractor = riders.find((r) => peloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    tractor.criticalPower = 440;
     tractor.distance = peloton.leadDistance;
-    tractor.speed = 12.6;
+    tractor.speed = 12.2;
     tractor.draftBenefit = 0;
 
-    // Slow breakaway vs fast breakaway
-    breakGroup.avgSpeed = 12.2;
-    peloton.gapDelta5s = 0;
-    const threatBase = evaluateBreakawayThreatForGroup(breakGroup, peloton, riders, 40);
+    // Slow breakaway vs fast breakaway -> targetSpeed and targetWatts scale strictly upward
+    breakGroup.avgSpeed = 11.4;
+    peloton.avgSpeed = 12.0;
+    const threatSlow = evaluateBreakawayThreatForGroup(breakGroup, peloton, riders, 40);
     const slowBreakRes = calculateClosedLoopChasePullWatts({
       rider: tractor,
       myGroup: peloton,
       leadBreakGroup: breakGroup,
-      pullThreat: threatBase,
-      groupPaceMps: 12.5,
+      pullThreat: threatSlow,
+      groupPaceMps: 12.0,
     });
 
-    breakGroup.avgSpeed = 13.2;
+    breakGroup.avgSpeed = 12.8;
     const fastBreakRes = calculateClosedLoopChasePullWatts({
       rider: tractor,
       myGroup: peloton,
       leadBreakGroup: breakGroup,
-      pullThreat: threatBase,
-      groupPaceMps: 12.5,
+      pullThreat: threatSlow,
+      groupPaceMps: 12.0,
     });
+    assert.ok(
+      fastBreakRes.targetSpeedMps > slowBreakRes.targetSpeedMps + 1.0,
+      `Faster breakaway should demand higher targetChaseSpeed (slow=${slowBreakRes.targetSpeedMps.toFixed(2)}, fast=${fastBreakRes.targetSpeedMps.toFixed(2)})`
+    );
     assert.ok(
       fastBreakRes.targetWatts > slowBreakRes.targetWatts + 20,
       `Faster breakaway should demand noticeably more tractor watts (slow=${slowBreakRes.targetWatts}W, fast=${fastBreakRes.targetWatts}W)`
     );
 
-    // Gap opening (+1.0s over 5s) vs closing (-1.0s over 5s)
-    breakGroup.avgSpeed = 12.6;
-    peloton.gapDelta5s = -1.0; // closing rapidly
-    const closingRes = calculateClosedLoopChasePullWatts({
-      rider: tractor,
-      myGroup: peloton,
-      leadBreakGroup: breakGroup,
-      pullThreat: threatBase,
-      groupPaceMps: 12.5,
-    });
-    peloton.gapDelta5s = 1.0; // opening!
-    const openingRes = calculateClosedLoopChasePullWatts({
-      rider: tractor,
-      myGroup: peloton,
-      leadBreakGroup: breakGroup,
-      pullThreat: threatBase,
-      groupPaceMps: 12.5,
+    // Larger gap at the same distance to finish demands higher closing speed and wattage
+    const wideRiders = buildScenarioPelotonAndBreak(1100, 16000);
+    const wideGroups = partitionPelotonGroups(wideRiders);
+    wideGroups[0].avgSpeed = 11.4;
+    wideGroups[1].avgSpeed = 12.0;
+    const wideTractor = wideRiders.find((r) => wideGroups[1].riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    wideTractor.criticalPower = 440;
+    wideTractor.distance = wideGroups[1].leadDistance;
+    wideTractor.speed = 12.2;
+    wideTractor.draftBenefit = 0;
+    const threatWide = evaluateBreakawayThreatForGroup(wideGroups[0], wideGroups[1], wideRiders, 40);
+    const wideRes = calculateClosedLoopChasePullWatts({
+      rider: wideTractor,
+      myGroup: wideGroups[1],
+      leadBreakGroup: wideGroups[0],
+      pullThreat: threatWide,
+      groupPaceMps: 12.0,
     });
     assert.ok(
-      openingRes.targetWatts > closingRes.targetWatts + 15,
-      `Opening 5s gap trend should boost tractor chase power (closing=${closingRes.targetWatts}W, opening=${openingRes.targetWatts}W)`
+      wideRes.targetSpeedMps > slowBreakRes.targetSpeedMps + 0.25 &&
+        wideRes.targetWatts > slowBreakRes.targetWatts + 15,
+      `Larger gap should demand higher closing speed & tractor watts (450m=${slowBreakRes.targetWatts}W, 1100m=${wideRes.targetWatts}W)`
     );
   } finally {
     setActiveRoute(CLASSIC_ROUTE);
@@ -739,7 +745,7 @@ test('Mid-pack chase tractor swings into outside wind lane (-0.78) and reaches p
       updateGroupPacelines(groups, riders, dt, 'sit-in');
       updateTacticalLanes(riders, groups);
 
-      if ((buriedTractor.pacelineLaneTarget ?? 0) <= -0.68 || buriedTractor.laneOffset <= -0.64) {
+      if (Math.abs(buriedTractor.pacelineLaneTarget ?? 0) >= 0.68 || Math.abs(buriedTractor.laneOffset) >= 0.64) {
         usedOutsideWindLane = true;
       }
 
@@ -796,7 +802,7 @@ test('Mid-pack chase tractor swings into outside wind lane (-0.78) and reaches p
   }
 });
 
-test('Active URGENT peloton chase tractors execute 60-90s (75s) pulls and immediately peel off below 10% W-prime', () => {
+test('Active Phase 2 Structured Reel-In chase tractors execute 30-90s pulls and peel off at 40% W-prime', () => {
   try {
     setActiveRoute(FLAT_TEST_ROUTE);
     const riders = buildScenarioPelotonAndBreak(850, 16000);
@@ -810,35 +816,36 @@ test('Active URGENT peloton chase tractors execute 60-90s (75s) pulls and immedi
     assert.ok(tractorList.length >= 2, 'Need at least 2 team tractors for rotation test');
     tractorList.forEach((t, i) => {
       t.targetRole = 'pull';
-      t.distance = peloton.leadDistance - i * 2.2;
+      t.distance = peloton.leadDistance - i * 2.1;
+      t.laneOffset = 0;
     });
 
     updateGroupPacelines(groups, riders, 0.25, 'sit-in');
     assert.ok(peloton.pacelineState, 'Peloton chase tractors should have active pacelineState');
     assert.ok(
-      peloton.pacelineState.pullDuration >= 60.0 && peloton.pacelineState.pullDuration <= 90.0,
-      `Expected 60-90s URGENT tractor pull duration, got ${peloton.pacelineState.pullDuration}s`
+      peloton.pacelineState.pullDuration >= 30.0 && peloton.pacelineState.pullDuration <= 90.0,
+      `Expected 30-90s Phase 2 tractor pull duration, got ${peloton.pacelineState.pullDuration}s`
     );
 
     const activeId = peloton.pacelineState.activePullerId;
-    const activeTractor = tractorList.find((t) => t.id === activeId)!;
-    // At 18% W' and 30s elapsed -> should keep digging (NOT rotate off early at 22-28%)
-    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.18;
-    peloton.pacelineState.phaseTimer = 30.0;
+    const activeTractor = pelotonRiders.find((t) => t.id === activeId)!;
+    // At 55% W' and 15s elapsed -> should keep digging
+    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.55;
+    activeTractor.chasePullElapsedSec = 15.0;
     updateGroupPacelines(groups, riders, 0.25, 'sit-in');
     assert.equal(
       peloton.pacelineState.activePullerId,
       activeId,
-      'Tractor should keep digging at 18% W-prime rather than pulling off prematurely'
+      'Tractor should keep digging at 55% W-prime rather than pulling off prematurely'
     );
 
-    // Below 10% W' -> must immediately peel off to avoid bottlenecking the chase train
-    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.09;
+    // At <= 40% W' -> must immediately peel off laterally to slot into rear draft
+    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.39;
     updateGroupPacelines(groups, riders, 0.25, 'sit-in');
     assert.notEqual(
       peloton.pacelineState.activePullerId,
       activeId,
-      'Tractor digging below 10% W-prime should immediately peel off to next ready tractor'
+      'Phase 2 tractor hitting 40% W-prime should immediately peel off to next ready chaser'
     );
     assert.equal(activeTractor.pacelinePhase, 'rotating-off');
   } finally {
@@ -1106,11 +1113,11 @@ test('Multi-team Chase Coalition excludes breakaway teams, auto-joins player AI 
   }
 });
 
-test('FULL_GAS sacrificial domestiques pull at 108-115% CP down to <10% W-prime, immediately peel off on depletion/speed-sag, and leaders shelter until 0 doms & <=8km', () => {
+test('Phase 3 PANIC / FULL_GAS sacrificial domestiques pull at 115-125% CP down to 10-15% W-prime, immediately peel off on depletion/speed-sag, and leaders shelter until 0 doms & <=8km', () => {
   try {
     setActiveRoute(FLAT_TEST_ROUTE);
-    // Place peloton at km 28 (12 km remaining -> FULL_GAS) chasing a 45s breakaway
-    const riders = buildScenarioPelotonAndBreak(560, 28000);
+    // Place peloton at km 33 (7 km remaining -> Phase 3 PANIC) chasing a 45s breakaway
+    const riders = buildScenarioPelotonAndBreak(560, 33000);
     const groups = partitionPelotonGroups(riders);
     const breakGroup = groups[0];
     const peloton = groups[1];
@@ -1121,21 +1128,22 @@ test('FULL_GAS sacrificial domestiques pull at 108-115% CP down to <10% W-prime,
     const pacers = getDesignatedControllingPacerIdsForGroup(peloton, riders, groups);
     const pelotonRiders = riders.filter((r) => peloton.riderIds.includes(r.id));
     const tractors = pelotonRiders.filter((r) => pacers.has(r.id));
-    assert.ok(tractors.length >= 2, 'Need >= 2 tractors in FULL_GAS');
+    assert.ok(tractors.length >= 2, 'Need >= 2 tractors in PANIC');
 
     tractors.forEach((t, i) => {
       t.targetRole = 'pull';
-      t.distance = peloton.leadDistance - i * 2.2;
+      t.distance = peloton.leadDistance - i * 2.1;
+      t.laneOffset = 0;
       t.speed = 12.8;
     });
     peloton.avgSpeed = 12.8;
     updateGroupPacelines(groups, riders, 0.25, 'sit-in', undefined, false, false);
     const activeId = peloton.pacelineState!.activePullerId!;
-    const activeTractor = tractors.find((t) => t.id === activeId)!;
+    const activeTractor = pelotonRiders.find((t) => t.id === activeId)!;
 
-    // Verify FULL_GAS CP band (108%-115% CP) even when W' is down at 14% (ignoring W' self-preservation!)
-    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.14;
-    activeTractor.isRecoveringWPrime = true; // should be overridden in FULL_GAS!
+    // Verify Phase 3 PANIC CP band (115%-125% CP) even when W' is down at 18% (above 10-15% peel floor)
+    activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.18;
+    activeTractor.isRecoveringWPrime = true; // should be overridden in PANIC!
     const threatFullGas = evaluateBreakawayThreatForGroup(breakGroup, peloton, riders, 40);
     assert.equal(threatFullGas.chaseState, 'FULL_GAS');
 
@@ -1148,16 +1156,17 @@ test('FULL_GAS sacrificial domestiques pull at 108-115% CP down to <10% W-prime,
     });
     const cpRatio = fullGasPull.targetWatts / activeTractor.criticalPower;
     assert.ok(
-      cpRatio >= 1.075 && cpRatio <= 1.155,
-      `FULL_GAS pull must target 108-115% CP, got ${(cpRatio * 100).toFixed(1)}%`
+      cpRatio >= 1.145 && cpRatio <= 1.255,
+      `Phase 3 PANIC pull must target 115-125% CP, got ${(cpRatio * 100).toFixed(1)}%`
     );
 
     const decFullGas = updateAiRiderDecisions(activeTractor, riders, groups, 0.25, 'sit-in', undefined, undefined, 1.0, false);
-    assert.equal(decFullGas.role, 'pull', 'Sacrificial FULL_GAS domestique at 14% W-prime must keep pulling');
+    assert.equal(decFullGas.role, 'pull', 'Sacrificial PANIC domestique at 18% W-prime must keep pulling');
 
-    // Anti-bottlenecking: speed sag below group avg speed while pulling forces immediate peel-off even with W' > 10%
+    // Anti-bottlenecking: speed sag below group avg speed while pulling forces immediate peel-off even with W' > 15%
     activeTractor.wPrimeBal = activeTractor.wPrimeMax * 0.45;
     activeTractor.speed = peloton.avgSpeed - 1.5; // sagging well below peloton speed!
+    activeTractor.chasePullElapsedSec = 12.0;
     peloton.pacelineState!.phaseTimer = 12.0;
     updateGroupPacelines(groups, riders, 0.25, 'sit-in', undefined, false, false);
     assert.notEqual(
@@ -1886,11 +1895,11 @@ test('Unified 30-rider peloton 60s soak stays single cohesive group with cross-t
   }
 });
 
-test('Peloton chase wattage scales by 10s@30km vs 60s@15km and boosts peloton chase output against solo breakaways without touching solo fatigue', () => {
+test('Peloton chase wattage scales from Phase 1 Leash (10s@30km) to Phase 2 Reel-In (60s@15km) to Phase 3 Panic (95s@15km)', () => {
   try {
     setActiveRoute(FLAT_TEST_ROUTE);
 
-    // 1) 10s gap @ 30 km left -> CONTROLLED steady pace (~92-102% CP)
+    // 1) 10s gap @ 30 km left -> Phase 1 LEASH matches breakaway speed (<= 96% CP, no W' burn)
     const mildRiders = buildScenarioPelotonAndBreak(125, 10000); // 10km elapsed -> 30km remaining
     const mildGroups = partitionPelotonGroups(mildRiders);
     const mildBreak = mildGroups[0];
@@ -1914,84 +1923,60 @@ test('Peloton chase wattage scales by 10s@30km vs 60s@15km and boosts peloton ch
     });
     const mildRatio = mildPull.targetWatts / mildTractor.criticalPower;
     assert.ok(
-      mildRatio >= 0.915 && mildRatio <= 1.03,
-      `10s @ 30km CONTROLLED chase should hold normal ~92-102% CP, got ${(mildRatio * 100).toFixed(1)}%`
+      mildRatio >= 0.65 && mildRatio <= 0.965,
+      `10s @ 30km Phase 1 LEASH should match breakaway speed without burning above threshold, got ${(mildRatio * 100).toFixed(1)}%`
     );
 
-    // 2) 60s gap @ 15 km left -> FULL_GAS really hard push (>= 112% CP)
-    const crisisRiders = buildScenarioPelotonAndBreak(760, 25000); // 25km elapsed -> 15km remaining
-    const crisisGroups = partitionPelotonGroups(crisisRiders);
-    const crisisBreak = crisisGroups[0];
-    const crisisPeloton = crisisGroups[1];
-    crisisPeloton.gapToLeaderSeconds = 60;
-    crisisBreak.gapToLeaderSeconds = 0;
-    crisisBreak.avgSpeed = 12.7;
-    const crisisTractor = crisisRiders.find((r) => crisisPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
-    crisisTractor.distance = crisisPeloton.leadDistance;
-    crisisTractor.speed = 12.6;
-    crisisTractor.draftBenefit = 0;
+    // 2) 60s gap @ 15 km left -> Phase 2 Structured Reel-In pulls above threshold (105-112% CP)
+    const reelRiders = buildScenarioPelotonAndBreak(760, 25000); // 25km elapsed -> 15km remaining
+    const reelGroups = partitionPelotonGroups(reelRiders);
+    const reelBreak = reelGroups[0];
+    const reelPeloton = reelGroups[1];
+    reelPeloton.gapToLeaderSeconds = 60;
+    reelBreak.gapToLeaderSeconds = 0;
+    reelBreak.avgSpeed = 12.7;
+    const reelTractor = reelRiders.find((r) => reelPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    reelTractor.distance = reelPeloton.leadDistance;
+    reelTractor.speed = 12.6;
+    reelTractor.draftBenefit = 0;
 
-    const crisisThreat = evaluateBreakawayThreatForGroup(crisisBreak, crisisPeloton, crisisRiders, 40);
-    assert.equal(crisisThreat.chaseState, 'FULL_GAS', '60s gap with 15km to go should escalate to FULL_GAS');
-    const crisisPull = calculateClosedLoopChasePullWatts({
-      rider: crisisTractor,
-      myGroup: crisisPeloton,
-      leadBreakGroup: crisisBreak,
-      pullThreat: crisisThreat,
+    const reelThreat = evaluateBreakawayThreatForGroup(reelBreak, reelPeloton, reelRiders, 40);
+    const reelPull = calculateClosedLoopChasePullWatts({
+      rider: reelTractor,
+      myGroup: reelPeloton,
+      leadBreakGroup: reelBreak,
+      pullThreat: reelThreat,
       groupPaceMps: 12.6,
     });
-    const crisisRatio = crisisPull.targetWatts / crisisTractor.criticalPower;
+    const reelRatio = reelPull.targetWatts / reelTractor.criticalPower;
     assert.ok(
-      crisisRatio >= 1.12,
-      `60s @ 15km FULL_GAS chase should push really hard (>= 112% CP), got ${(crisisRatio * 100).toFixed(1)}%`
+      reelRatio >= 1.045 && reelRatio <= 1.125,
+      `60s @ 15km Phase 2 Structured Reel-In should pull at 105-112% CP, got ${(reelRatio * 100).toFixed(1)}%`
     );
 
-    // 3) Solo breakaway boosts peloton chase wattage strictly above an identical 4-rider breakaway
-    const soloRiders = buildScenarioPelotonAndBreak(650, 16000).filter(
-      (r) => !r.id.startsWith('brk-') || r.id === 'brk-1'
-    );
-    const soloGroups = partitionPelotonGroups(soloRiders);
-    const soloBreak = soloGroups[0];
-    const soloPeloton = soloGroups[1];
-    soloBreak.avgSpeed = 12.6;
-    soloPeloton.gapToLeaderSeconds = 52;
-    soloPeloton.gapDelta5s = 0.4;
-    const soloTractor = soloRiders.find((r) => soloPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
-    soloTractor.distance = soloPeloton.leadDistance;
-    soloTractor.speed = 12.6;
-    soloTractor.draftBenefit = 0;
-    const soloThreat = evaluateBreakawayThreatForGroup(soloBreak, soloPeloton, soloRiders, 40);
-    const soloChase = calculateClosedLoopChasePullWatts({
-      rider: soloTractor,
-      myGroup: soloPeloton,
-      leadBreakGroup: soloBreak,
-      pullThreat: soloThreat,
+    // 3) 98s gap @ 15 km left (> 6 s/km catch rate) -> Phase 3 PANIC uncaps to 115-125% CP
+    const panicRiders = buildScenarioPelotonAndBreak(1250, 25000); // 15km left, ~98s gap -> 6.5 s/km > 6
+    const panicGroups = partitionPelotonGroups(panicRiders);
+    const panicBreak = panicGroups[0];
+    const panicPeloton = panicGroups[1];
+    panicBreak.avgSpeed = 12.8;
+    panicPeloton.gapToLeaderSeconds = 98;
+    const panicTractor = panicRiders.find((r) => panicPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
+    panicTractor.distance = panicPeloton.leadDistance;
+    panicTractor.speed = 12.6;
+    panicTractor.draftBenefit = 0;
+    const panicThreat = evaluateBreakawayThreatForGroup(panicBreak, panicPeloton, panicRiders, 40);
+    const panicChase = calculateClosedLoopChasePullWatts({
+      rider: panicTractor,
+      myGroup: panicPeloton,
+      leadBreakGroup: panicBreak,
+      pullThreat: panicThreat,
       groupPaceMps: 12.6,
     });
-
-    const multiRiders = buildScenarioPelotonAndBreak(650, 16000);
-    const multiGroups = partitionPelotonGroups(multiRiders);
-    const multiBreak = multiGroups[0];
-    const multiPeloton = multiGroups[1];
-    multiBreak.avgSpeed = 12.6;
-    multiPeloton.gapToLeaderSeconds = 52;
-    multiPeloton.gapDelta5s = 0.4;
-    const multiTractor = multiRiders.find((r) => multiPeloton.riderIds.includes(r.id) && r.teamRole === 'domestique' && !r.isUserTeam)!;
-    multiTractor.distance = multiPeloton.leadDistance;
-    multiTractor.speed = 12.6;
-    multiTractor.draftBenefit = 0;
-    const multiThreat = evaluateBreakawayThreatForGroup(multiBreak, multiPeloton, multiRiders, 40);
-    const multiChase = calculateClosedLoopChasePullWatts({
-      rider: multiTractor,
-      myGroup: multiPeloton,
-      leadBreakGroup: multiBreak,
-      pullThreat: multiThreat,
-      groupPaceMps: 12.6,
-    });
-
+    const panicRatio = panicChase.targetWatts / panicTractor.criticalPower;
     assert.ok(
-      soloChase.targetWatts > multiChase.targetWatts,
-      `Solo breakaway should draw boosted peloton chase wattage (${soloChase.targetWatts}W > ${multiChase.targetWatts}W)`
+      panicRatio >= 1.15 && panicRatio <= 1.255 && panicChase.targetWatts > reelPull.targetWatts,
+      `>6 s/km PANIC chase should uncap to 115-125% CP (${(panicRatio * 100).toFixed(1)}%, ${panicChase.targetWatts}W > ${reelPull.targetWatts}W)`
     );
   } finally {
     setActiveRoute(CLASSIC_ROUTE);

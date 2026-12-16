@@ -16,6 +16,8 @@ import {
   UserPowerProfile,
 } from '../game/types.ts';
 import { getEffectivePlayerLaneSide } from '../game/playerLaneSide.ts';
+import { PlayerSprintTrainHudStatus } from '../game/sprintTrain.ts';
+import { getRiderLastName } from '../game/riderNames.ts';
 import { BreakawayCoopSessionState } from '../game/breakawayCoop.ts';
 import { buildGroupGapLadder, formatRaceElapsedTime } from '../game/hudGaps.ts';
 import {
@@ -80,6 +82,9 @@ interface RaceHudOverlaysProps {
   pacelineDebugEnabled?: boolean;
   onTogglePacelineDebug?: () => void;
   onSetPlayerLaneSide?: (side: PlayerLaneSide | null) => void;
+  sprintTrainHud?: PlayerSprintTrainHudStatus | null;
+  onFormSprintTrain?: () => void;
+  onFullGasSprintTrain?: () => void;
   bottomOffsetPx?: number;
 }
 
@@ -149,6 +154,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   pacelineDebugEnabled = false,
   onTogglePacelineDebug,
   onSetPlayerLaneSide,
+  sprintTrainHud = null,
+  onFormSprintTrain,
+  onFullGasSprintTrain,
   bottomOffsetPx = 142,
 }) => {
   const ladder = React.useMemo(
@@ -248,6 +256,13 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       ? Math.max(1, Math.ceil(player.playerLaneSideTimer ?? 45))
       : 0;
   const isRoadSideYielding = Boolean(rawRoadSide !== null && effectiveRoadSide === null);
+  const showSprintTrainControl = Boolean(
+    !isGroupRide &&
+      !resolvedDomestiqueMode &&
+      sprintTrainHud?.unlocked &&
+      onFormSprintTrain &&
+      onFullGasSprintTrain
+  );
 
   const hasUtilityButtons =
     showBreakawayStanceButton ||
@@ -524,12 +539,122 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             </div>
           )}
 
+          {/* Section 1A: Sprint Train Leader Commands (available inside final 10km) */}
+          {showSprintTrainControl && sprintTrainHud && onFormSprintTrain && onFullGasSprintTrain && (
+            <div
+              data-testid="hud-sprint-train-control"
+              className={`flex flex-col gap-1 ${
+                showTeamOrders ? 'border-t border-white/10 pt-1.5' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 leading-none text-[10.5px]">
+                <span className="font-bold uppercase tracking-wider text-emerald-300">
+                  🚂 Sprint Train
+                </span>
+                <span
+                  data-testid="hud-sprint-train-status"
+                  className={`tabular-nums font-bold truncate ${
+                    sprintTrainHud.fullGasActive
+                      ? 'text-amber-300'
+                      : sprintTrainHud.hasActiveTrain
+                      ? 'text-[#00E5FF]'
+                      : 'text-slate-300'
+                  }`}
+                >
+                  {sprintTrainHud.hasActiveTrain
+                    ? `${sprintTrainHud.laneLabel} · ${sprintTrainHud.trainDepth}R${
+                        sprintTrainHud.phase === 'PULLING'
+                          ? sprintTrainHud.lookBackWaiting
+                            ? ' · Wait'
+                            : ' · Pull'
+                          : ' · Align'
+                      }`
+                    : `Ready · ${(sprintTrainHud.distToFinishM / 1000).toFixed(1)}km`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  data-testid="hud-sprint-train-form"
+                  onClick={onFormSprintTrain}
+                  title="Shortcut [5] Form Train (Align): Claim an open virtual lane and align your squad at peloton speed without burning W'"
+                  className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
+                    sprintTrainHud.hasActiveTrain && sprintTrainHud.phase === 'ALIGNING'
+                      ? 'bg-emerald-500 border-emerald-200 text-[#0B0F1A]'
+                      : sprintTrainHud.hasActiveTrain
+                      ? 'bg-emerald-500/25 border-emerald-400/70 text-emerald-200 hover:bg-emerald-500/35'
+                      : 'bg-slate-900/80 border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/20'
+                  }`}
+                >
+                  <span className="truncate">
+                    {sprintTrainHud.hasActiveTrain && sprintTrainHud.phase === 'ALIGNING'
+                      ? 'Aligning'
+                      : 'Form Train'}
+                  </span>
+                  <span
+                    className={`text-[9.5px] font-bold shrink-0 ${
+                      sprintTrainHud.hasActiveTrain && sprintTrainHud.phase === 'ALIGNING'
+                        ? 'text-[#0B0F1A]/80'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    5
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="hud-sprint-train-fullgas"
+                  disabled={!sprintTrainHud.canFullGas}
+                  onClick={onFullGasSprintTrain}
+                  title="Shortcut [6] Full Gas (Pull): Transition your aligned train into distance-budgeted pulling once the train is attached"
+                  className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                    sprintTrainHud.fullGasActive
+                      ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                      : 'bg-slate-900/80 border-amber-400/60 text-amber-300 hover:bg-amber-500/20'
+                  }`}
+                >
+                  <span className="truncate">
+                    {sprintTrainHud.fullGasActive ? '⚡ Pulling' : '⚡ Full Gas'}
+                  </span>
+                  <span
+                    className={`text-[9.5px] font-bold shrink-0 ${
+                      sprintTrainHud.fullGasActive ? 'text-[#121824]/80' : 'text-slate-400'
+                    }`}
+                  >
+                    6
+                  </span>
+                </button>
+              </div>
+
+              {sprintTrainHud.hasActiveTrain && sprintTrainHud.frontPullerName && (
+                <div className="flex items-center justify-between text-[10px] text-slate-300 tabular-nums leading-none">
+                  <span className="truncate">
+                    Lead: <strong className="text-white">{getRiderLastName(sprintTrainHud.frontPullerName)}</strong>
+                  </span>
+                  {sprintTrainHud.frontPullerWPrimePct !== null && (
+                    <span
+                      className={
+                        sprintTrainHud.frontPullerWPrimePct <= 20
+                          ? 'text-rose-400 font-bold'
+                          : 'text-[#00E5FF] font-bold'
+                      }
+                    >
+                      W&apos; {sprintTrainHud.frontPullerWPrimePct}%
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Section 1B: Tactical Road Side Selector (Left / Center / Right + 45s countdown) */}
           {showRoadSideControl && onSetPlayerLaneSide && (
             <div
               data-testid="hud-road-side-control"
               className={`flex flex-col gap-1 ${
-                showTeamOrders ? 'border-t border-white/10 pt-1.5' : ''
+                showTeamOrders || showSprintTrainControl ? 'border-t border-white/10 pt-1.5' : ''
               }`}
             >
               <div className="flex items-center justify-between gap-1.5 leading-none text-[10.5px]">

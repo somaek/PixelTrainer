@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan to fix team order HUD truncation with adaptive single-row scaling, active-only order titles with shortcut+emoji inactive buttons (bike, sleep face, fire, sword), and a 3-second sustained attack duration threshold for player attack radio announcements while keeping immediate AI reactions.",
+  "updatedAt":  "2026-12-01T16:58:41.064475569Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

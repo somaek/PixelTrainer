@@ -12,7 +12,10 @@ import {
   CourseBanner,
   KomCategory,
   NeutralPaceCarState,
+  SprintTrainCoordinatorState,
 } from './types.ts';
+import { evaluateSprintTrainAiDirective } from './sprintTrain.ts';
+import { evaluateChaseCoalitionAiDirective } from './chaseCoalition.ts';
 import { getSectorAtDistance, getActiveRoute } from './track.ts';
 import {
   calculateTacticalWattage,
@@ -179,6 +182,16 @@ export function createInitialRiders(playerRiderId?: string): RiderState[] {
   return createPeloton(playerRiderId || "pro-tadej-pogacar");
 }
 
+export function getRiderActiveBadgeEmoji(rider: RiderState): string | null {
+  const isBrokenHarmony =
+    rider.raceMode === 'team' &&
+    !(rider.isPlayer && rider.isTrainerControlled !== false) &&
+    rider.posture !== 'super-tuck' &&
+    ((rider.harmony !== undefined && rider.harmony < 35) ||
+      (rider.harmony !== undefined && rider.harmony < 50 && rider.targetRole === 'pull'));
+  return rider.statusEmoji || (isBrokenHarmony ? '😠' : null);
+}
+
 function findNextUpcomingBanner(
   banners: readonly CourseBanner[],
   type: 'sprint' | 'kom',
@@ -341,7 +354,9 @@ export function hasLeadOutPhenotype(rider: { phenotype?: string }): boolean {
 export function getLeadOutPriorityScore(rider: RiderState): number {
   const wPrimeRatio = rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
   let score = (rider.rating ?? 50) * 4 + (rider.criticalPower || 300) * 0.1 + wPrimeRatio * 20;
-  if (hasLeadOutPhenotype(rider)) {
+  if (rider.stageJob === 'lead-out') {
+    score += 1200 - Math.min(400, ((rider.leadOutOrder ?? 3) - 1) * 80);
+  } else if (hasLeadOutPhenotype(rider)) {
     score += 1000;
   } else if (
     hasPhenotype(rider, 'rouleur') ||
@@ -1572,7 +1587,8 @@ export function updateAiRiderDecisions(
   upcomingBanners?: CourseBanner[],
   neutralPaceCar?: NeutralPaceCarState,
   aiDrainMultiplier = 1.0,
-  hasExplicitPlayerTeamOrder?: boolean
+  hasExplicitPlayerTeamOrder?: boolean,
+  sprintTrainState?: SprintTrainCoordinatorState
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
   // Decrement role, chase commitment, and chase cooldown timers if active
   if (rider.roleCooldown && rider.roleCooldown > 0) {
@@ -1879,6 +1895,189 @@ export function updateAiRiderDecisions(
   const totalDistanceKm = activeRoute?.totalDistanceKm || 48.5;
   const totalDistMeters = Math.max(1000, totalDistanceKm * 1000);
   const distToGoMeters = Math.max(0, totalDistMeters - rider.distance);
+
+  // WorldTour Sprint Train tactical override (FORMING_TRAIN, IN_TRAIN, PEELING_OFF, LAUNCHING, WHEEL_SURFING)
+  if (!rider.isBonked && rider.sprintTrainStatus && rider.sprintTrainStatus !== 'IDLE') {
+    const trainDirective = evaluateSprintTrainAiDirective(
+      rider,
+      allRiders,
+      sprintTrainState,
+      totalDistMeters
+    );
+    if (trainDirective) {
+      if (trainDirective.followTargetId !== undefined) {
+        rider.followTargetId = trainDirective.followTargetId;
+      }
+      if (rider.sprintTrainStatus === 'PEELING_OFF') {
+        rider.pacelinePhase = 'rotating-off';
+      } else if (rider.sprintTrainStatus === 'LAUNCHING') {
+        rider.pacelinePhase = 'pulling';
+        rider.sprintElapsedSeconds = Math.max(0.1, (rider.sprintElapsedSeconds ?? 0) + dtSeconds);
+        return {
+          targetPower: trainDirective.targetPower,
+          posture: trainDirective.posture,
+          role: trainDirective.role,
+          triggerEmoji: '⚡',
+          speech: 'FULL SPRINT!',
+        };
+      } else if (trainDirective.role === 'pull') {
+        rider.pacelinePhase = 'pulling';
+      } else if (trainDirective.role === 'draft') {
+        rider.pacelinePhase = 'following';
+      }
+      return {
+        targetPower: trainDirective.targetPower,
+        posture: trainDirective.posture,
+        role: trainDirective.role,
+      };
+    }
+  }
+
+  // Multi-Team ChaseCoalition tactical override (subordinate to active Sprint Trains):
+  // Drives dynamic 3km catch-target closing speed, 3-phase above-threshold rotating pulls,
+  // outside filtering from deep in the pack, and lateral peel-offs without legacy fixed-wattage caps.
+  if (
+    !rider.isPlayer &&
+    !rider.isBonked &&
+    rider.chaseStatus &&
+    rider.chaseStatus !== 'IDLE' &&
+    rider.chaseStatus !== 'SPENT'
+  ) {
+    const chaseDirective = evaluateChaseCoalitionAiDirective(rider, myGroup, groups, allRiders);
+    if (chaseDirective) {
+      if (chaseDirective.followTargetId !== undefined) {
+        rider.followTargetId = chaseDirective.followTargetId;
+      }
+      rider.isRecoveringWPrime = false;
+      rider.roleCooldown = 0;
+      if (rider.chaseStatus === 'PEELING_OFF') {
+        rider.pacelinePhase = 'rotating-off';
+      } else if (chaseDirective.role === 'pull') {
+        rider.pacelinePhase = 'pulling';
+      } else {
+        rider.pacelinePhase = 'following';
+      }
+      return {
+        targetPower: chaseDirective.targetPower,
+        posture: chaseDirective.posture,
+        role: chaseDirective.role,
+      };
+    }
+  }
+
+  // Protected Sprinter / Leader Shelter during Active ChaseCoalition:
+  // While our team has active domestiques working in the shared ChaseCoalition paceline,
+  // Protected Sprinters and Leaders stay tucked in the peloton draft rather than solo-bridging
+  // off the front of their own chase train (except inside the final 1.2km sprint or steep summit finale).
+  if (
+    !rider.isPlayer &&
+    !rider.isBonked &&
+    myGroup?.chaseCoalition?.active &&
+    (rider.isProtectedSprinter ||
+      (rider.team && myGroup.chaseCoalition.eligibleTeams.includes(rider.team))) &&
+    distToGoMeters > 1200 &&
+    !((rider.currentGradient || 0) >= 0.055 && distToGoMeters <= 4000) &&
+    (rider.isProtectedSprinter ||
+      rider.teamRole === 'leader' ||
+      rider.teamRole === 'secondary-leader' ||
+      rider.teamRole === 'third-leader')
+  ) {
+    const coalitionHasActiveChasers =
+      myGroup.chaseCoalition.pacelineRiderIds.length > 0 ||
+      myGroup.chaseCoalition.filteringRiderIds.length > 0;
+    if (coalitionHasActiveChasers) {
+      const shelterEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+      const needsLatch = (rider.draftBenefit || 0) < 0.18;
+      const shelterCap = Math.round(
+        rider.criticalPower *
+          ((rider.currentGradient || 0) > 0.03 ? 1.06 : needsLatch ? 1.04 : 0.96)
+      );
+      rider.pacelinePhase = 'following';
+      const shelterPosture: AeroPosture =
+        (rider.currentGradient || 0) < -0.045 && rider.speed > 15.0
+          ? 'super-tuck'
+          : myGroup.chaseCoalition.phase !== 'LEASH' || rider.speed > 12.5
+          ? 'drops'
+          : 'hoods';
+      return {
+        targetPower: Math.min(shelterCap, shelterEval.calculatedWatts),
+        posture: shelterPosture,
+        role: 'draft',
+      };
+    }
+  }
+  // Late-attack pursuit for fresh non-train AI sprint domestiques inside the final 5km:
+  // If a flyer jumps >= 10m off the front on a sprint approach, the freshest non-train domestique
+  // from each rival squad protecting a sprinter/leader ramps to 110-124% CP to reel them back in.
+  if (
+    !rider.isPlayer &&
+    !rider.isBonked &&
+    !rider.isUserTeam &&
+    rider.teamRole === 'domestique' &&
+    rider.team &&
+    myGroup &&
+    myGroupIdx <= 1 &&
+    distToGoMeters <= 5000 &&
+    distToGoMeters > 800 &&
+    sprintTrainState &&
+    (sprintTrainState.lateAttackGapM ?? 0) >= 10 &&
+    rider.team !== sprintTrainState.lateAttackTeam &&
+    !sprintTrainState.activeTrains[rider.team]
+  ) {
+    const riderWPrimeRatio =
+      rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
+    if (riderWPrimeRatio >= 0.25) {
+      const groupIdSet = new Set(myGroup.riderIds);
+      const hasProtectedLeaderInGroup = allRiders.some(
+        (r) =>
+          !r.hasFinished &&
+          !r.isBonked &&
+          r.id !== rider.id &&
+          r.team === rider.team &&
+          groupIdSet.has(r.id) &&
+          (r.isProtectedSprinter || r.teamRole === 'leader' || (r.maxSprintPower || 0) >= 1150)
+      );
+      if (hasProtectedLeaderInGroup) {
+        // Nominate the freshest eligible domestique on this team in the group so only 1 works at a time
+        let bestDomId = rider.id;
+        let bestDomScore = riderWPrimeRatio * 1000 + rider.distance * 0.01;
+        for (const r of allRiders) {
+          if (
+            r.hasFinished ||
+            r.isBonked ||
+            r.isPlayer ||
+            r.team !== rider.team ||
+            r.teamRole !== 'domestique' ||
+            !groupIdSet.has(r.id) ||
+            (r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE')
+          ) {
+            continue;
+          }
+          const rW = r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
+          if (rW < 0.25) continue;
+          const score = rW * 1000 + r.distance * 0.01;
+          if (score > bestDomScore || (score === bestDomScore && r.id < bestDomId)) {
+            bestDomScore = score;
+            bestDomId = r.id;
+          }
+        }
+        if (bestDomId === rider.id) {
+          const gapM = sprintTrainState.lateAttackGapM ?? 10;
+          const cp = Math.max(200, rider.criticalPower || 320);
+          const chaseRatio = gapM >= 40 ? 1.24 : gapM >= 22 ? 1.18 : 1.12;
+          const chasePower = Math.round(cp * chaseRatio);
+          rider.pacelinePhase = 'pulling';
+          rider.followTargetId = null;
+          return {
+            targetPower: chasePower,
+            posture: 'aero-tuck',
+            role: 'pull',
+          };
+        }
+      }
+    }
+  }
+
   const isInsideFinal1500m = distToGoMeters <= 1500;
   const isSolo = myGroup ? myGroup.riderIds.length === 1 : true;
   const lateSoloWindowMeters = Math.min(5000, totalDistMeters * 0.15);

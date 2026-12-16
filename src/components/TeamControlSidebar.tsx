@@ -5,7 +5,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { RiderState } from '../game/types.ts';
-import { getRiderLastName } from '../game/pixelRenderer.ts';
+import { getRiderLastName } from '../game/riderNames.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
 import { DomestiqueDsOrder } from '../game/domestiqueOrders.ts';
 import { STAGE_RACE_JERSEY_META, getStageRaceJerseyTooltip } from '../game/stageRace.ts';
@@ -245,6 +245,31 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
             );
             const gPct = Math.max(0, Math.min(100, Math.round(r.glycogenPercent)));
 
+            const sprintTrainBadge = !isGroupRide
+              ? r.sprintTrainStatus === 'PEELING_OFF'
+                ? 'PEEL'
+                : r.sprintTrainStatus === 'LAUNCHING'
+                ? 'SPRINT'
+                : r.sprintTrainPhase === 'PULLING' && r.sprintTrainSlotIndex === 0
+                ? 'FULL GAS'
+                : (r.sprintTrainStatus === 'IN_TRAIN' || r.sprintTrainStatus === 'FORMING_TRAIN') &&
+                  typeof r.sprintTrainSlotIndex === 'number'
+                ? r.sprintTrainPhase === 'ALIGNING'
+                  ? `ALN #${r.sprintTrainSlotIndex + 1}`
+                  : `TRN #${r.sprintTrainSlotIndex + 1}`
+                : r.sprintTrainStatus === 'WHEEL_SURFING'
+                ? 'SURF'
+                : null
+              : null;
+
+            const sprintRoleBadge = !isGroupRide
+              ? r.isProtectedSprinter
+                ? 'SPR'
+                : r.stageJob === 'lead-out' && r.leadOutOrder
+                ? `LO-${r.leadOutOrder}`
+                : null
+              : null;
+
             const statusText = isGroupRide
               ? isPlayerRider
                 ? r.pacelinePhase === 'pulling'
@@ -255,6 +280,8 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   ? 'NEXT'
                   : 'YOU'
                 : trainingPhaseLabel
+              : sprintTrainBadge
+              ? sprintTrainBadge
               : isPlayerRider
               ? pullMeterState?.visible && pullMeterState.mode === 'pull'
                 ? 'PULL'
@@ -262,11 +289,15 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                 ? 'ROT'
                 : pullMeterState?.visible && pullMeterState.mode === 'up-next'
                 ? 'NEXT'
+                : sprintRoleBadge
+                ? sprintRoleBadge
                 : isTrainerRider
                 ? 'YOU'
                 : jobTag || roleShort
               : r.hasFinished
               ? 'FIN'
+              : sprintRoleBadge
+              ? sprintRoleBadge
               : jobTag
               ? jobTag
               : r.targetRole === 'super-tuck'
@@ -276,7 +307,17 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
               : r.targetRole.toUpperCase();
 
             const statusColorClass =
-              isGroupRide && r.pacelinePhase === 'pulling'
+              sprintTrainBadge === 'FULL GAS' || sprintTrainBadge === 'SPRINT'
+                ? 'text-amber-300 font-bold'
+                : sprintTrainBadge === 'PEEL'
+                ? 'text-rose-300 font-bold'
+                : sprintTrainBadge
+                ? 'text-emerald-300 font-bold'
+                : sprintRoleBadge === 'SPR'
+                ? 'text-emerald-300 font-bold'
+                : sprintRoleBadge?.startsWith('LO-')
+                ? 'text-[#00E5FF] font-bold'
+                : isGroupRide && r.pacelinePhase === 'pulling'
                 ? 'text-emerald-300 font-bold'
                 : isPlayerRider
                 ? 'text-[#FFD700] font-bold'

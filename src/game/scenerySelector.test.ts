@@ -9,8 +9,6 @@ import assert from 'node:assert/strict';
 import {
   COUNTRY_DEFAULT_SCENERY,
   EUROPEAN_ALPINE_COUNTRIES,
-  FAR_LAYER_OPTIONS,
-  MID_LAYER_OPTIONS,
   ROADSIDE_TEXTURE_OPTIONS,
   SCENERY_PRESETS,
   SCENERY_PRESET_LIST,
@@ -42,32 +40,22 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
   };
 }
 
-test('Scenery preset registry contains 10 core biomes + 3 mix-and-match regional presets and supports manual overrides', () => {
-  assert.equal(FAR_LAYER_OPTIONS.length, 10);
-  assert.equal(MID_LAYER_OPTIONS.length, 10);
+test('Scenery preset registry contains 10 core biomes + 3 mix-and-match regional presets and supports roadside override', () => {
   assert.equal(ROADSIDE_TEXTURE_OPTIONS.length, 14);
   assert.equal(SCENERY_PRESET_LIST.length, 13);
 
-  // Verify the new Desert core biome
-  assert.equal(SCENERY_PRESETS.desert.farLayer, '/assets/far-desert.png');
-  assert.equal(SCENERY_PRESETS.desert.midLayer, '/assets/mid-desert.png');
+  // Verify the Desert core biome
   assert.equal(SCENERY_PRESETS.desert.roadsideTexture, 'middleeast');
 
   // Verify Arid keeps its dry grassland & sagebrush roadside texture
   assert.equal(SCENERY_PRESETS.arid.roadsideTexture, 'arid');
 
-  // Verify the 3 regional mix-and-match presets
-  assert.equal(SCENERY_PRESETS['alpine-foothills'].farLayer, '/assets/far-alpine.png');
-  assert.equal(SCENERY_PRESETS['alpine-foothills'].midLayer, '/assets/mid-french-countryside.png');
-
-  assert.equal(SCENERY_PRESETS['front-range'].farLayer, '/assets/far-alpine.png');
-  assert.equal(SCENERY_PRESETS['front-range'].midLayer, '/assets/mid-arid.png');
+  // Verify the regional mix-and-match presets
   assert.equal(SCENERY_PRESETS['front-range'].roadsideTexture, 'arid');
+  assert.equal(SCENERY_PRESETS['alpine-foothills'].roadsideTexture, 'france');
+  assert.equal(SCENERY_PRESETS.ardennes.roadsideTexture, 'ardennes');
 
-  assert.equal(SCENERY_PRESETS.ardennes.farLayer, '/assets/far-northern-classics.png');
-  assert.equal(SCENERY_PRESETS.ardennes.midLayer, '/assets/mid-french-countryside.png');
-
-  // Verify manual overrides via resolveCourseSceneryConfig
+  // Verify resolveCourseSceneryConfig
   const customRoute = {
     id: 'test-route',
     name: 'Test Route',
@@ -77,15 +65,11 @@ test('Scenery preset registry contains 10 core biomes + 3 mix-and-match regional
     maxGradient: 0.08,
     sectors: [],
     theme: 'french-countryside',
-    farLayerOverride: '/assets/far-nordic.png',
-    midLayerOverride: '/assets/mid-tuscany.png',
     roadsideTextureOverride: 'strade',
   } as CourseRoute;
 
   const resolved = resolveCourseSceneryConfig(customRoute);
   assert.equal(resolved.presetId, 'french-countryside');
-  assert.equal(resolved.farLayer, '/assets/far-nordic.png');
-  assert.equal(resolved.midLayer, '/assets/mid-tuscany.png');
   assert.equal(resolved.roadsideTexture, 'strade');
 });
 

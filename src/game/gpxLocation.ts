@@ -16,7 +16,6 @@ import {
 import { GpxParsedTrack, haversineDistanceMeters } from './gpxParser.ts';
 import { StorageLike } from './savedRoutes.ts';
 import { appHeavyStorage } from './appStorage.ts';
-import { triggerBackgroundFarTerrainSampling } from './farTerrainSampler.ts';
 
 export const OSM_PLACE_CACHE_KEY = 'velopixel_osm_place_cache_v1';
 export const OSM_URBAN_ZONES_CACHE_KEY = 'velopixel_osm_urban_zones_cache_v1';
@@ -1193,20 +1192,6 @@ export async function resolveOsmRouteLocations(params: {
 
   if (!fetchFn || !startCoord || !finishCoord) {
     return fallback;
-  }
-
-  // Kick off non-blocking background far-terrain sampling alongside GPX OSM resolution
-  if (trackPoints && trackPoints.length >= 2) {
-    triggerBackgroundFarTerrainSampling(
-      {
-        trackPoints,
-        totalDistanceKm:
-          typeof totalDistanceMeters === 'number' && Number.isFinite(totalDistanceMeters)
-            ? totalDistanceMeters / 1000
-            : undefined,
-      },
-      { storage }
-    );
   }
 
   const now = Date.now();

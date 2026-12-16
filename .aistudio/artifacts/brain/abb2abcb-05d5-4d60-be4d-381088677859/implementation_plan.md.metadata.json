@@ -1,0 +1,6 @@
+{
+  "summary": "Implementation plan to scatter midground trees, rock outcrops, and rural cottage/barn homestead vignettes across the full hillside slope depth in src/game/midTerrainRenderer.ts with fixed per-band floor baselines, vertical-drop perspective scaling, canopy tint variations, low-frequency copse clumping, and back-to-front painter's-order sorting.",
+  "updatedAt": "2026-12-04T17:24:07.450647279Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

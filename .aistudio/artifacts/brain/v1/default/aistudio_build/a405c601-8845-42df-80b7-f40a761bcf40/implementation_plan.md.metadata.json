@@ -1,0 +1,6 @@
+{
+  "summary": "Implementation plan to eliminate roadside scroll stuttering during 1x Smart Trainer racing by removing 1px integer coordinate quantization across roadside props, terrain patterns, verge rims, foreground pass-by, and road surface details, while caching hot-loop per-pixel roadside prop sprites onto DPR-scaled offscreen canvases.",
+  "updatedAt": "2026-12-06T17:55:02.522706410Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

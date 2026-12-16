@@ -86,12 +86,62 @@ export type DomestiqueStageJob =
   | 'protect-leader'
   | 'protect-secondary'
   | 'protect-third'
+  | 'lead-out'
   | 'breakaway'
   | 'mark-gc'
   | 'mark-kom'
   | 'go-for-win';
 
 export type StageJob = LeaderStageJob | DomestiqueStageJob;
+
+export type SprintTrainRiderStatus =
+  | 'IDLE'
+  | 'FORMING_TRAIN'
+  | 'IN_TRAIN'
+  | 'PEELING_OFF'
+  | 'LAUNCHING'
+  | 'WHEEL_SURFING';
+
+export type SprintTrainPhase = 'ALIGNING' | 'PULLING';
+
+export interface TrainAnchor {
+  teamName: string;
+  laneIndex: number;       // 0..3 virtual corridor index (Far Left .. Far Right)
+  laneNormX: number;       // -1..+1 normalized road corridor coordinate (synced across 2D & 3D)
+  laneLabel: string;       // Human-readable corridor label ('Far Left', 'Center-Left', 'Center-Right', 'Far Right')
+  anchorZ: number;         // Longitudinal course distance (m) of the virtual train head
+  targetSpeedMps: number;  // Anchor forward speed (peloton front speed during ALIGNING, active pull pace during PULLING)
+  pelotonFrontSpeedMps: number; // Latest peloton front speed (m/s) for ALIGNING speed hold & Look-Back throttle
+  riderSpacingM: number;   // Slot spacing in meters (front puller at 0, Protected Sprinter at N)
+  riderIds: string[];      // Ordered active train riders [slot 0 puller, ..., slot N Protected Sprinter]
+  protectedSprinterId: string;
+  teamSprintRating: number;
+  triggeredAtMetersToGo: number;
+  isPlayerTeam: boolean;
+  phase: SprintTrainPhase; // Decoupled state: ALIGNING (Form Train) vs PULLING (Full Gas / AI trigger)
+  fullGasActive: boolean;  // True when train is actively PULLING (player clicked Full Gas or AI pull triggered)
+  fullGasRiderId: string | null;
+  lookBackWaiting: boolean; // True when slot 0 is throttling back to wait for slot 1 / Protected Sprinter gap
+  pullGateCleared: boolean; // True once initial Look-Back attachment check passed in PULLING
+  slot1GapM: number;        // Latest wheel-to-wheel gap (m) between slot 0 and slot 1
+  sprinterGapM: number;     // Latest wheel-to-wheel gap (m) between Protected Sprinter and rider directly ahead
+  currentPullerId: string | null;        // Active slot 0 rider ID assigned to the current distance slice
+  currentPullerSliceM: number;           // Assigned target pull length (m) for current slot 0 puller
+  currentPullerHandoffDistM: number;     // Distance-to-finish (m) at which current slot 0 hands off / peels off
+  packFrontGapM?: number;                // Distance (m) from slot 0 front puller to the head of the train's peloton group
+}
+
+export interface SprintTrainCoordinatorState {
+  activeTrains: Record<string, TrainAnchor>;
+  laneOwners: Array<string | null>; // Length 3 or 4 virtual lanes -> owning teamName or null
+  playerFormCommandActive: boolean;
+  playerFullGasRiderId: string | null;
+  playerFullGasTimerSec: number;
+  lastUpdateElapsedSec: number;
+  lateAttackGapM?: number;
+  lateAttackTargetSpeedMps?: number;
+  lateAttackTeam?: string | null;
+}
 
 export interface StageTacticalProfile {
   biggestClimbSectorId: string | null;
@@ -119,6 +169,9 @@ export interface StageRaceTeamSelection {
   leaderTarget: CompetitionTarget;
   secondaryLeaderTarget: CompetitionTarget;
   thirdLeaderTarget?: CompetitionTarget;
+  protectedSprinterId?: string; // Pre-race designated Protected Sprinter canonical/pro ID
+  leadOutOrderIds?: string[]; // Ordered Lead-Out rider IDs: [Lead-Out 1 (final pilot fish), Lead-Out 2 (penultimate), ...]
+  sprintTrainIncludedIds?: string[]; // Pre-race opted-in squad rider IDs eligible to join the Sprint Train when in the sprinter's group
   opponentMode: StageRaceOpponentMode;
   seasonContext?: SeasonSelectionContext;
 }
@@ -176,6 +229,20 @@ export type PacelineRotationState =
   | 'SWINGING_OFF'
   | 'DROPPING_BACK'
   | 'REJOINING';
+
+export type PacelineRotationMode = 'SINGLE_PACELINE' | 'THROUGH_AND_OFF';
+
+export type RiderPacelineState =
+  | 'PULLING'
+  | 'SWINGING_OFF'
+  | 'DRIFTING_BACK'
+  | 'REJOINING'
+  | 'DRAFTING'
+  | 'SITTING_IN'
+  | 'ATTACKING'
+  | 'SOLO';
+
+export type PacelineQueueType = 'working' | 'sit-in' | 'dropping' | null;
 
 export interface RiderState {
   id: string;
@@ -318,8 +385,21 @@ export interface RiderState {
   wheelLockGapM?: number; // Live wheel-to-wheel open gap in meters behind wheelLockLeaderId
   wheelLockBreakoutTimer?: number; // Remaining seconds of breakout release cooldown after surging past threshold
   wheelLockSurgeTimer?: number; // Sustained surge accumulator (seconds) above acceleration-delta breakout threshold
+  desiredPowerWatts?: number; // Unthrottled desired effort (Watts) before Blocked Power Governor clamping
+  isBlockedPowerGoverned?: boolean; // True while boxed in inside a forward blocker cone and throttled down in the draft
+  blockedByRiderId?: string | null; // ID of active forward-cone blocker throttling applied power
+  trafficPushTaxWatts?: number; // Extra aerodynamic/filtering wattage sacrificed while pushing through a tight peloton seam
   pacelineLaneTarget?: number; // Target lateral lane offset (-0.85 to 0.85)
+  pacelineLaneTargetM?: number; // Authoritative still-air lateral lane target in meters from road center
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
+  pacelineState?: RiderPacelineState; // Authoritative 7-state Still-Air Paceline Coordinator state
+  pacelineQueueType?: PacelineQueueType; // Coordinator queue membership ('working' | 'sit-in' | 'dropping' | null)
+  pacelineQueueIndex?: number; // 0-based index inside workingQueue or sitInQueue (-1 when dropping/detached)
+  pacelineFollowRiderId?: string | null; // Explicit wheel-ahead rider ID assigned by Still-Air Paceline Coordinator
+  pacelineTargetSpeedMps?: number; // Authoritative coordinator target longitudinal speed (m/s)
+  pacelineAheadCrackedSec?: number; // Consecutive seconds direct wheel ahead has been cracking (< target speed)
+  pacelinePlayerEaseSec?: number; // Consecutive seconds front player has eased off to trigger smooth handoff
+  pacelinePlayerDeclinedPulls?: number; // Consecutive pulls declined by human player
   pacelineRotationState?: PacelineRotationState; // Explicit 4-state paceline rotation FSM
   pacelineWorkingLane3dM?: number; // Locked 3D working-line lateral anchor (meters from road center)
   rotatingTimer?: number; // Elapsed seconds spent rotating off (emergency stuck failsafe only; completion is position-driven)
@@ -330,6 +410,35 @@ export interface RiderState {
   rotateOffSide?: -1 | 0 | 1; // Latched peel-off side (-1 left, +1 right) away from wind / opposite working line
   playerLaneSide?: PlayerLaneSide | null; // Tactical road-side bias ('left' | 'right' | null = center/normal AI steering)
   playerLaneSideTimer?: number; // Remaining seconds before playerLaneSide defaults back to center (45s max)
+  // WorldTour Sprint Train live tactical state (final 5-10km, synced across 2D & 3D)
+  isProtectedSprinter?: boolean; // Designated team Protected Sprinter for sprint finishes
+  leadOutOrder?: number; // 1 = final pilot fish directly ahead of sprinter, 2 = penultimate, etc.
+  includeInSprintTrain?: boolean; // Pre-race tactical opt-in (false = excluded from sprint train even if in sprinter's group)
+  sprintTrainStatus?: SprintTrainRiderStatus;
+  sprintTrainPhase?: SprintTrainPhase | null;
+  sprintTrainTeam?: string | null;
+  sprintTrainLaneIndex?: number | null;
+  sprintTrainLaneNormX?: number | null; // -1..+1 normalized road lane anchor
+  sprintTrainSlotIndex?: number | null; // 0 = front puller, N = Protected Sprinter, N+1 = wheel-surfer
+  sprintTrainSlotCount?: number;
+  sprintTrainAnchorZ?: number | null;
+  sprintTrainTargetZ?: number | null;
+  sprintTrainPeelSide?: -1 | 0 | 1; // Lateral peel-off direction away from laneX toward nearest road edge
+  sprintTrainPeelTimer?: number; // Remaining seconds of clean peel-off swing
+  sprintTrainFullGas?: boolean; // True when current slot 0 puller is actively pulling in PULLING phase
+  sprintTrainMicroSurgeTimer?: number; // Remaining seconds (1-2s) of automatic 120-130% CP wheel-lock micro-surge
+  sprintTrainSurfTargetTeam?: string | null; // Rival train team name targeted by solo WHEEL_SURFING sprinter
+  sprintTrainFilterSide?: -1 | 0 | 1; // Outside-gutter filtering direction during FORMING_TRAIN when blocked
+  // Multi-Team Peloton Chase Coalition live tactical state (synced across 2D & 3D)
+  chaseStatus?: ChaseRiderStatus;
+  chaseSlotIndex?: number | null; // 0 = active front chaser, 1..N-1 = chase paceline draft rotation
+  chaseLaneNormX?: number | null; // Normalized lateral anchor of active chase paceline
+  chaseFilterSide?: -1 | 0 | 1; // Outside-filtering gutter direction (-1 left, +1 right) when moving up from pack
+  chasePeelSide?: -1 | 0 | 1; // Lateral peel-off direction away from chase paceline after pull ends
+  chasePeelTimer?: number; // Brief peel-off power-drop timer before slotting into paceline rear or pack
+  chasePullElapsedSec?: number; // Seconds spent pulling at slot 0 during current turn
+  chasePullTargetSec?: number; // Target pull duration (30-90s in Phase 2) before rotating off
+  chasePanicSpent?: boolean; // True once chaser burned W' to 10-15% in Phase 3 Panic and dropped back into pack
   breakawayCoopChoice?: BreakawayCoopChoice; // Explicit player cooperation stance ('pull' | 'sit-in') in 2–6 rider breakaways
   playerPullInZoneSeconds?: number; // Seconds spent inside target wattage zone during current pull
   playerPullTotalSeconds?: number; // Total seconds elapsed during current pull for in-zone mini-game score
@@ -747,6 +856,9 @@ export interface MidStageRiderSnapshot {
   contestingBannerDistanceMeters?: number;
   contestingBannerType?: 'sprint' | 'kom';
   postBannerDriftRemainingSec?: number;
+  isProtectedSprinter?: boolean;
+  leadOutOrder?: number;
+  includeInSprintTrain?: boolean;
 }
 
 export interface StageRaceMidStageSnapshot {
@@ -926,9 +1038,59 @@ export interface GroupPacelineState {
   phaseTimer: number;        // Elapsed seconds in current phase
   pullDuration: number;      // 4s (<=4 riders), 6s (5-8 riders), 8s (9+ riders)
   dropDuration: number;      // 2.0s in Z1
+  mode?: PacelineRotationMode;
+  workingQueue?: string[];
+  sitInQueue?: string[];
+  droppingIds?: string[];
+  workingLaneM?: number;
+  dropBackLaneM?: number;
+  dropSide?: -1 | 1;
+  groupTargetSpeedMps?: number;
+  prevLeaderId?: string | null;
+  pullThroughHesitationSec?: number;
+  rejoiningActive?: boolean;
+  urgency?: number;
 }
 
 export type PelotonChaseState = 'CONTROLLED' | 'URGENT' | 'FULL_GAS';
+
+export type ChaseCoalitionPhase = 'INACTIVE' | 'LEASH' | 'STRUCTURED_REEL_IN' | 'PANIC';
+
+export type ChaseRiderStatus =
+  | 'IDLE'
+  | 'FILTERING'
+  | 'PACELINE_PULLING'
+  | 'PACELINE_DRAFTING'
+  | 'PEELING_OFF'
+  | 'SPENT';
+
+export interface ChaseCoalitionPacingSnapshot {
+  distanceToFinishM: number;
+  gapMeters: number;
+  gapSeconds: number;
+  breakawaySpeedMps: number;
+  pelotonSpeedMps: number;
+  catchDistanceM: number;
+  timeToCatchSec: number;
+  requiredClosingSpeedMps: number;
+  targetChaseSpeedMps: number;
+  catchRateSecPerKm: number;
+}
+
+export interface ChaseCoalitionState {
+  active: boolean;
+  phase: ChaseCoalitionPhase;
+  eligibleTeams: string[]; // 2-4 interested teams without a rider in the breakaway
+  pacelineRiderIds: string[]; // Ordered front-to-back active chase paceline (index 0 = front puller)
+  filteringRiderIds: string[]; // Chasers filtering up outside road edge from deep in the peloton
+  peelingRiderIds: string[]; // Chasers currently peeling off laterally at end of pull
+  panicSpentRiderIds: string[]; // Chasers who burned W' to 10-15% in Panic and dropped back into pack
+  laneNormX: number; // Lateral lane anchor of the chase paceline
+  pacing: ChaseCoalitionPacingSnapshot;
+  timeSinceLastPacingSec: number; // Accumulator for 1Hz dynamic closing-speed pacing updates
+  smoothedBreakawaySpeedMps?: number;
+  lastBreakawayGroupId?: string;
+}
 
 export interface PelotonGroup {
   id: string;
@@ -951,6 +1113,7 @@ export interface PelotonGroup {
   chatterCooldown?: number;      // Group-wide silence timer (seconds) after a rider speaks
   chaseState?: PelotonChaseState; // Evaluated peloton chase urgency tier ('CONTROLLED' | 'URGENT' | 'FULL_GAS')
   lastChaseEvalTimeSec?: number;  // Race clock timestamp when chaseState was last evaluated
+  chaseCoalition?: ChaseCoalitionState; // Shared multi-team ChaseCoalition state machine & paceline
 }
 
 export interface RaceCommentary {

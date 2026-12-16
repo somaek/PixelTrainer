@@ -113,6 +113,12 @@ export const DOMESTIQUE_STAGE_JOB_OPTIONS: StageJobOption<DomestiqueStageJob>[] 
     description: 'Shadow L3 in the same group; drop behind front riders if split ahead; pull when ordered to Pace or Lead Out.',
   },
   {
+    id: 'lead-out',
+    label: 'Lead-Out Specialist',
+    shortTag: 'LEAD-OUT',
+    description: 'Dedicated final-5km sprint train pilot fish. Forms in your virtual lane, filters around traffic, ramps anaerobic pace, and peels off cleanly.',
+  },
+  {
     id: 'breakaway',
     label: 'Go in the Breakaway',
     shortTag: 'BREAK',
@@ -514,6 +520,46 @@ export function assignHiddenAiJobsToPeloton(
         }
       }
       r.stageJob = recommended;
+    }
+
+    // Designate Protected Sprinter & ordered Lead-Out specialists for AI squads on non-mountain stages
+    if (!profile.isMountainStage && squad.length >= 2) {
+      const sprinterCandidates = [...squad].sort((a, b) => {
+        const scoreA =
+          (a.maxSprintPower || 0) +
+          (a.teamTarget === 'sprint' ? 180 : 0) +
+          (isLeaderTeamRole(a.teamRole) ? 80 : 0) +
+          ((a.phenotype || '').toLowerCase().includes('sprinter') ? 160 : 0);
+        const scoreB =
+          (b.maxSprintPower || 0) +
+          (b.teamTarget === 'sprint' ? 180 : 0) +
+          (isLeaderTeamRole(b.teamRole) ? 80 : 0) +
+          ((b.phenotype || '').toLowerCase().includes('sprinter') ? 160 : 0);
+        return scoreB - scoreA || a.bib - b.bib;
+      });
+
+      const bestSprinter = sprinterCandidates[0];
+      if (bestSprinter && (bestSprinter.maxSprintPower >= 1150 || bestSprinter.teamTarget === 'sprint')) {
+        for (const m of squad) {
+          m.isProtectedSprinter = m.id === bestSprinter.id;
+          m.leadOutOrder = undefined;
+        }
+        const leadOutPool = squad
+          .filter(
+            (m) =>
+              m.id !== bestSprinter.id &&
+              m.stageJob !== 'breakaway' &&
+              !isLeaderTeamRole(m.teamRole)
+          )
+          .sort((a, b) => (b.maxSprintPower || 0) - (a.maxSprintPower || 0) || (b.criticalPower || 0) - (a.criticalPower || 0));
+
+        const leadOutCount = Math.min(2, leadOutPool.length);
+        for (let i = 0; i < leadOutCount; i++) {
+          const lo = leadOutPool[i];
+          lo.stageJob = 'lead-out';
+          lo.leadOutOrder = i + 1; // 1 = final pilot fish directly ahead of Protected Sprinter
+        }
+      }
     }
     teamSeed += 1;
   }

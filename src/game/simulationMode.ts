@@ -7,9 +7,6 @@ export type SimSpeedMultiplier = 1 | 2 | 4 | 8;
 
 export const SIM_SPEED_OPTIONS: readonly SimSpeedMultiplier[] = [1, 2, 4, 8];
 
-export const TRAINER_SCENERY_SCROLL_MULTIPLIER = 2.0;
-export const SIMULATION_SCENERY_SCROLL_MULTIPLIER = 1.0;
-
 export const POST_FINISH_AUTO_FAST_FORWARD_DELAY_SEC = 10;
 export const POST_FINISH_AUTO_FAST_FORWARD_SPEED: SimSpeedMultiplier = 8;
 
@@ -175,14 +172,4 @@ export function computeSimulationStepPlan(
     subSteps,
     stepDt,
   };
-}
-
-/**
- * Resolves visual road & scenery scroll multiplier.
- * Simulation Mode uses true 1.0x road speed, while Trainer Mode keeps 2.0x kinetic scenery scroll.
- */
-export function resolveSceneryScrollMultiplier(isTrainerConnected: boolean): number {
-  return isTrainerConnected
-    ? TRAINER_SCENERY_SCROLL_MULTIPLIER
-    : SIMULATION_SCENERY_SCROLL_MULTIPLIER;
 }

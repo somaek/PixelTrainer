@@ -33,7 +33,7 @@ import {
   tryClaimRaceComment,
 } from './commentCooldown.ts';
 import { stepPhysics } from './physics.ts';
-import { getGradientAtDistance, CLASSIC_ROUTE } from './track.ts';
+import { getGradientAtDistance, CLASSIC_ROUTE, computeRaceCameraDistance } from './track.ts';
 import {
   isMarkedRivalForJob,
   isLowThreatEarlyGcDomestique,
@@ -47,10 +47,6 @@ import {
   getLeadOutTrainRiders,
   getLeadOutTargetLeader,
 } from './ai.ts';
-import {
-  computeRaceCameraDistance,
-  findClickedUserTeammateAtPoint,
-} from './pixelRenderer.ts';
 import {
   TOUR_DE_FRANCE_FEMMES_2026_PRESET,
   buildMidStageSnapshot,
@@ -975,56 +971,17 @@ test('Early-race GC-distant domestiques are not chased by GC peloton, only joine
   assert.equal(gcChasers.length, 0, 'GC contenders do not chase early GC-distant domestiques');
 });
 
-test('Canvas teammate hit-testing and finish-line camera lock stay accurate', () => {
+test('Finish-line camera distance stays locked at finishMeters past the finish line', () => {
   const { route } = buildMountainStageWithBanners();
   setActiveRoute(route);
   const finishMeters = route.totalDistanceKm * 1000;
 
   const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
   const peloton = createCustomTeamPeloton(selection);
-  const userSquad = peloton.filter((r) => r.isUserTeam);
-  const player = userSquad[0];
-  const mate = userSquad[1];
-  const rival = peloton.find((r) => !r.isUserTeam)!;
+  const player = peloton.filter((r) => r.isUserTeam)[0];
 
-  peloton.forEach((r) => {
-    r.distance = 10000;
-    r.laneOffset = 0;
-  });
   player.distance = 10000;
-  mate.distance = 10006; // 6m ahead of camera rider
-  rival.distance = 10012; // 12m ahead
-
-  const width = 900;
-  const height = 450;
-  const cameraDistance = computeRaceCameraDistance(player, finishMeters);
-  assert.equal(cameraDistance, 10000);
-
-  // Mate screenX = 900*0.38 + (10006 - 10000)*24 = 342 + 144 = 486; roadY = 450*0.62 = 279 (flat gradient)
-  const hitMate = findClickedUserTeammateAtPoint({
-    x: 486,
-    y: 263,
-    width,
-    height,
-    cameraDistance,
-    riders: peloton,
-    zoom: 1.0,
-    userTeamName: player.team,
-  });
-  assert.equal(hitMate?.id, mate.id, 'Clicking teammate sprite returns that teammate');
-
-  // Clicking on opponent rival at x = 342 + 12*24 = 630 must return null (cannot take over opponents)
-  const hitRival = findClickedUserTeammateAtPoint({
-    x: 630,
-    y: 263,
-    width,
-    height,
-    cameraDistance,
-    riders: peloton,
-    zoom: 1.0,
-    userTeamName: player.team,
-  });
-  assert.equal(hitRival, null, 'Clicking non-teammate opponent returns null');
+  assert.equal(computeRaceCameraDistance(player, finishMeters), 10000);
 
   // Finish line camera clamp: stays locked at finishMeters even as rider rolls past the line
   player.hasFinished = true;

@@ -10,12 +10,30 @@ import {
   TeamOrder,
   PelotonChaseState,
   PacelineRotationState,
+  SprintTrainCoordinatorState,
 } from './types.ts';
 export type { PelotonChaseState, PacelineRotationState };
+import {
+  updateChaseCoalitions,
+  isRiderInActiveChasePaceline,
+  isRiderActivelyChasing,
+  computeDynamicChaseTargetSpeed,
+  evaluateChaseCoalitionPhase,
+  getLeashLimitSecondsForTerrain,
+  getPanicPeelWPrimeRatio,
+  CHASE_PHASE1_EXCEEDED_MIN_CP,
+  CHASE_PHASE1_EXCEEDED_MAX_CP,
+  CHASE_PHASE2_MIN_CP,
+  CHASE_PHASE2_MAX_CP,
+  CHASE_PHASE2_W_PRIME_ROTATE_RATIO,
+  CHASE_PHASE3_MIN_CP,
+  CHASE_PHASE3_MAX_CP,
+} from './chaseCoalition.ts';
 import { getActiveRoute } from './track.ts';
 import {
   calculateDraftFollowWattage,
   calculateRequiredPowerForSpeed,
+  calculateInstantaneousAcceleration,
   calculateAeroForce,
   calculateRollingResistanceForce,
   calculateGravityForce,
@@ -76,8 +94,8 @@ export const REALISTIC_3D_WAKE_PEAK = 0.422;
  * 3D soft wheel lock, acceleration-delta breakout blocking & gap-steal thresholds
  * (applies to all riders in 3D mode; 2D mode remains untouched).
  */
-export const WHEEL_LOCK_3D_LATERAL_M = 0.52;
-export const WHEEL_LOCK_3D_LATERAL_RETAIN_M = 0.60;
+export const WHEEL_LOCK_3D_LATERAL_M = 0.50;
+export const WHEEL_LOCK_3D_LATERAL_RETAIN_M = 0.54;
 export const WHEEL_LOCK_3D_HOLD_GAP_M = 0.34;
 export const WHEEL_LOCK_3D_BLOCK_GAP_M = 0.72;
 export const WHEEL_LOCK_3D_SOFT_TETHER_MAX_GAP_M = 1.65;
@@ -88,6 +106,14 @@ export const WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2 = 0.32; // Immediate rele
 export const WHEEL_LOCK_3D_SURGE_HOLD_SEC = 0.16; // Brief debounce so micro-ripples stay locked
 export const WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS = 0.95; // Clear momentum overtaking differential (~3.4 km/h)
 export const WHEEL_LOCK_3D_BREAKOUT_COOLDOWN_SEC = 1.4;
+
+/**
+ * Blocked Power Governor forward cone & lateral hitbox constants:
+ * While a blocker sits within ~1.8m ahead of the front wheel and within +/-0.6m laterally,
+ * applied wattage is capped to min(desiredWatts, wattsToMatchBlockerSpeed) to preserve W'.
+ */
+export const BLOCKED_POWER_CONE_AHEAD_M = 1.80;
+export const BLOCKED_POWER_LATERAL_HITBOX_M = 0.60;
 
 /**
  * Minimum crosswind wake skew (meters of lateral drift per meter of longitudinal gap)
@@ -850,6 +876,304 @@ export function isRiderRotatingOff(
   return getPacelineRotationState(rider) !== 'WORKING_LINE';
 }
 
+export interface BlockedPowerGovernorOptions {
+  /** Optional rolling-resistance coefficient lookup at a given course distance (m). */
+  getCrrAtDistance?: (distanceMeters: number) => number;
+  /** Optional override for forward cone distance ahead of front wheel (defaults to 1.80m). */
+  forwardConeAheadM?: number;
+  /** Optional override for lateral blocker hitbox half-width (defaults to 0.60m). */
+  lateralHitboxM?: number;
+}
+
+/**
+ * Zero-GC Blocked Power Governor (Zero W' in the Wheels):
+ * Decouples desired effort (`desiredPowerWatts` / `targetPower`) from applied wattage (`power`).
+ * If a rider detects any blocker inside a forward cone (~1.8m ahead, ~0.6m laterally) and has not
+ * cleared the blocker's wheel laterally, clamps applied `power` to
+ * `min(desiredWatts, wattsToMatchBlockerSpeed)` until their front wheel clears the lateral hitbox.
+ */
+export function applyBlockedPowerGovernor(
+  riders: RiderState[],
+  options?: BlockedPowerGovernorOptions
+): void {
+  const n = riders.length;
+  if (n === 0) return;
+
+  const forwardConeAheadM = options?.forwardConeAheadM ?? BLOCKED_POWER_CONE_AHEAD_M;
+  const lateralHitboxM = options?.lateralHitboxM ?? BLOCKED_POWER_LATERAL_HITBOX_M;
+
+  ensureDraft3DCapacity(n);
+
+  for (let i = 0; i < n; i++) {
+    const r = riders[i];
+    draft3DSortedIndices[i] = i;
+    draft3DDistScratch[i] = Number.isFinite(r.distance) ? r.distance : 0;
+    draft3DLaneScratch[i] =
+      typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
+        ? r.lane3dM
+        : Math.max(-1.0, Math.min(1.0, r.laneOffset || 0)) * LANE_OFFSET_TO_METERS_2D;
+  }
+
+  sortDraft3DIndicesByDist(n);
+
+  const maxScanCenterM = BIKE_LENGTH + forwardConeAheadM;
+
+  for (let rank = 0; rank < n; rank++) {
+    const selfIdx = draft3DSortedIndices[rank];
+    const self = riders[selfIdx];
+    const desiredWatts = Math.max(
+      0,
+      Number.isFinite(self.desiredPowerWatts)
+        ? self.desiredPowerWatts!
+        : Number.isFinite(self.targetPower)
+        ? self.targetPower
+        : self.power
+    );
+    if (!Number.isFinite(self.desiredPowerWatts)) {
+      self.desiredPowerWatts = desiredWatts;
+    }
+
+    if (
+      self.hasFinished ||
+      self.isCornerCoasting ||
+      (self.isBraking && (self.brakeIntensity ?? 0) > 0.15) ||
+      isRiderRotatingOff(self) ||
+      self.sprintTrainStatus === 'PEELING_OFF' ||
+      self.chaseStatus === 'PEELING_OFF' ||
+      desiredWatts <= 0
+    ) {
+      self.isBlockedPowerGoverned = false;
+      self.blockedByRiderId = null;
+      self.trafficPushTaxWatts = 0;
+      continue;
+    }
+
+    const selfDist = draft3DDistScratch[selfIdx];
+    const selfLane = draft3DLaneScratch[selfIdx];
+    const crr = options?.getCrrAtDistance ? options.getCrrAtDistance(selfDist) : undefined;
+    const totalMassKg = Math.max(45, (self.weightKg || 70) + (self.bikeWeightKg || 7.2));
+
+    const isActiveSprintTrainMember =
+      self.sprintTrainStatus === 'FORMING_TRAIN' || self.sprintTrainStatus === 'IN_TRAIN';
+    const isActiveChaseMember = isRiderActivelyChasing(self);
+    const isActiveTrainFrontOrFiltering =
+      (isActiveSprintTrainMember &&
+        ((self.sprintTrainSlotIndex ?? -1) >= 0 || (self.sprintTrainFilterSide ?? 0) !== 0)) ||
+      (isActiveChaseMember &&
+        (self.chaseStatus === 'PACELINE_PULLING' ||
+          self.chaseStatus === 'FILTERING' ||
+          (self.chaseFilterSide ?? 0) !== 0));
+    const isActivePushIntent =
+      self.sprintTrainStatus === 'FORMING_TRAIN' ||
+      self.sprintTrainStatus === 'IN_TRAIN' ||
+      self.sprintTrainStatus === 'LAUNCHING' ||
+      isActiveChaseMember ||
+      self.targetRole === 'attack' ||
+      self.targetRole === 'bridge' ||
+      self.targetRole === 'follow-attack' ||
+      self.targetRole === 'pull' ||
+      self.pacelinePhase === 'pulling' ||
+      (self.sprintTrainMicroSurgeTimer ?? 0) > 0 ||
+      (self.isPlayer && getEffectivePlayerLaneSide(self) !== null);
+
+    // Direct rear-wheel center cone (<= 0.36m): prevents teleporting straight through a tire.
+    // Tight shoulder-rubbing seam (0.36m .. 0.66m): riders willing to sacrifice extra watts
+    // can push through by paying a realistic Traffic Push-Through Wattage Tax.
+    const directWheelLatM = Math.min(lateralHitboxM, 0.36);
+    const seamScanLatM = Math.max(lateralHitboxM, 0.66);
+
+    let directMinMatchWatts = Infinity;
+    let directBlockerId: string | null = null;
+    let seamMinMatchWatts = Infinity;
+    let seamBlockerId: string | null = null;
+    let seamTightestLatM = Infinity;
+
+    let seamBlockerIsOwnTrainAhead = false;
+
+    for (let j = rank + 1; j < n; j++) {
+      const otherIdx = draft3DSortedIndices[j];
+      const centerGap = draft3DDistScratch[otherIdx] - selfDist;
+      if (centerGap > maxScanCenterM) break;
+      if (centerGap < 0.35) continue;
+
+      const other = riders[otherIdx];
+      if (other.hasFinished || other.id === self.id) continue;
+      if (
+        isRiderRotatingOff(other) ||
+        other.sprintTrainStatus === 'PEELING_OFF' ||
+        other.chaseStatus === 'PEELING_OFF'
+      ) {
+        continue;
+      }
+
+      const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
+      if (latDiff > seamScanLatM) continue;
+
+      const wheelGap = centerGap - BIKE_LENGTH;
+      // Allow trailing sprint train riders in an active micro-surge to close gaps > 0.45m onto their lead-out wheel
+      if (
+        (self.sprintTrainMicroSurgeTimer ?? 0) > 0 &&
+        self.followTargetId === other.id &&
+        wheelGap > 0.45
+      ) {
+        continue;
+      }
+
+      const gapCushionMps = wheelGap < 0.35 ? Math.min(0.45, (0.35 - wheelGap) * 0.8) : 0;
+      const targetSpeedMps = Math.max(1.4, (other.speed || 0) - gapCushionMps);
+
+      const matchWatts = calculateRequiredPowerForSpeed({
+        currentSpeedMps: self.speed,
+        targetSpeedMps,
+        totalMassKg,
+        gradient: self.currentGradient ?? 0,
+        cdaBase: self.cdaBase,
+        draftReduction: self.draftBenefit,
+        posture: self.posture,
+        crr,
+        accelTimeConstantSec: 1.2,
+      });
+
+      const isSameActiveTrainHigherSlot =
+        isActiveSprintTrainMember &&
+        Boolean(self.sprintTrainTeam && other.sprintTrainTeam === self.sprintTrainTeam) &&
+        (other.sprintTrainStatus === 'FORMING_TRAIN' || other.sprintTrainStatus === 'IN_TRAIN') &&
+        typeof self.sprintTrainSlotIndex === 'number' &&
+        typeof other.sprintTrainSlotIndex === 'number' &&
+        self.sprintTrainSlotIndex > 0 &&
+        other.sprintTrainSlotIndex >= 0 &&
+        other.sprintTrainSlotIndex < self.sprintTrainSlotIndex;
+      const isSameActiveChaseHigherSlot =
+        isRiderInActiveChasePaceline(self) &&
+        isRiderInActiveChasePaceline(other) &&
+        typeof self.chaseSlotIndex === 'number' &&
+        typeof other.chaseSlotIndex === 'number' &&
+        self.chaseSlotIndex > 0 &&
+        other.chaseSlotIndex >= 0 &&
+        other.chaseSlotIndex < self.chaseSlotIndex;
+      const isOwnTrainAhead =
+        (isActiveSprintTrainMember && self.followTargetId === other.id) ||
+        isSameActiveTrainHigherSlot ||
+        (isActiveChaseMember && self.followTargetId === other.id) ||
+        isSameActiveChaseHigherSlot;
+      const isFormingPassingOwnTeammate =
+        ((self.sprintTrainStatus === 'FORMING_TRAIN' &&
+          Boolean(self.team && other.team === self.team)) ||
+          self.chaseStatus === 'FILTERING') &&
+        !isOwnTrainAhead &&
+        latDiff > directWheelLatM;
+      if (isFormingPassingOwnTeammate) {
+        continue;
+      }
+
+      const isTrailingTrainVsIntruder =
+        (isActiveSprintTrainMember &&
+          (self.sprintTrainSlotIndex ?? -1) > 0 &&
+          !isOwnTrainAhead &&
+          !(self.team && other.team === self.team)) ||
+        (isRiderInActiveChasePaceline(self) &&
+          (self.chaseSlotIndex ?? -1) > 0 &&
+          !isOwnTrainAhead &&
+          !isRiderInActiveChasePaceline(other));
+      let hasNearbyAheadTrainTeammate = false;
+      if (isTrailingTrainVsIntruder) {
+        for (let k = j + 1; k < n; k++) {
+          const candIdx = draft3DSortedIndices[k];
+          const candGap = draft3DDistScratch[candIdx] - selfDist;
+          if (candGap > BIKE_LENGTH + 3.4) break;
+          const cand = riders[candIdx];
+          if (
+            cand.id === self.followTargetId ||
+            (Boolean(self.sprintTrainTeam && cand.sprintTrainTeam === self.sprintTrainTeam) &&
+              typeof cand.sprintTrainSlotIndex === 'number' &&
+              cand.sprintTrainSlotIndex >= 0 &&
+              cand.sprintTrainSlotIndex < (self.sprintTrainSlotIndex ?? 0)) ||
+            (isRiderInActiveChasePaceline(self) &&
+              isRiderInActiveChasePaceline(cand) &&
+              typeof cand.chaseSlotIndex === 'number' &&
+              cand.chaseSlotIndex >= 0 &&
+              cand.chaseSlotIndex < (self.chaseSlotIndex ?? 0))
+          ) {
+            hasNearbyAheadTrainTeammate = true;
+            break;
+          }
+        }
+      }
+      // If a non-teammate intruder gets bumped directly into the gap between a trailing train/chase rider and their
+      // nearby ahead paceline mate (< 3.4m gap), route through the wattage-sacrifice push-through seam while
+      // PackPositioning3D sidesteps their frame rather than slamming the brakes and snapping the paceline apart.
+      const effectiveDirectLatM = isTrailingTrainVsIntruder
+        ? hasNearbyAheadTrainTeammate && wheelGap > 0.08
+          ? 0.0
+          : Math.min(directWheelLatM, 0.22)
+        : directWheelLatM;
+
+      if (latDiff <= effectiveDirectLatM || (isOwnTrainAhead && latDiff <= lateralHitboxM)) {
+        if (matchWatts < directMinMatchWatts) {
+          directMinMatchWatts = matchWatts;
+          directBlockerId = other.id;
+        }
+      } else if (latDiff <= seamScanLatM) {
+        if (matchWatts < seamMinMatchWatts) {
+          seamMinMatchWatts = matchWatts;
+          seamBlockerId = other.id;
+          seamTightestLatM = Math.max(latDiff, effectiveDirectLatM + 0.04);
+          seamBlockerIsOwnTrainAhead = isOwnTrainAhead;
+        } else if (latDiff < seamTightestLatM && matchWatts < desiredWatts) {
+          seamTightestLatM = Math.max(latDiff, effectiveDirectLatM + 0.04);
+        }
+      }
+    }
+
+    if (directBlockerId !== null && directMinMatchWatts < desiredWatts) {
+      // Directly nose-to-wheel inside direct cone: hold off rear wheel until PackPositioning3D clears laterally
+      const clampedWatts = Math.min(desiredWatts, directMinMatchWatts);
+      self.power = Math.min(self.power, clampedWatts);
+      self.isBlockedPowerGoverned = true;
+      self.blockedByRiderId = directBlockerId;
+      self.trafficPushTaxWatts = 0;
+    } else if (seamBlockerId !== null && seamMinMatchWatts < desiredWatts) {
+      const excessDesiredWatts = desiredWatts - seamMinMatchWatts;
+      const canPushThroughSeam =
+        ((isActiveSprintTrainMember || isActiveChaseMember) &&
+          !seamBlockerIsOwnTrainAhead &&
+          excessDesiredWatts >= 8) ||
+        (isActivePushIntent && !seamBlockerIsOwnTrainAhead && excessDesiredWatts >= 18) ||
+        excessDesiredWatts >= 40;
+      if (canPushThroughSeam) {
+        // Universal Wattage-Sacrifice Push-Through: rider pays full metabolic power and sacrifices
+        // an aerodynamic/jostling wattage tax to slice smoothly through the tight peloton seam.
+        const tightness = Math.max(
+          0,
+          Math.min(1, (seamScanLatM - seamTightestLatM) / Math.max(0.05, seamScanLatM - directWheelLatM))
+        );
+        const liveExcessWatts = Math.max(0, self.power - seamMinMatchWatts);
+        const baseTax = isActiveTrainFrontOrFiltering ? 15 : 22;
+        const rawTax = baseTax * tightness + liveExcessWatts * 0.18 * tightness;
+        const maxTax = Math.min(60, liveExcessWatts * 0.36);
+        self.trafficPushTaxWatts = Math.round(Math.max(0, Math.min(rawTax, maxTax)));
+        self.isBlockedPowerGoverned = false;
+        self.blockedByRiderId = null;
+      } else if (seamTightestLatM <= lateralHitboxM) {
+        // Casual drafting/cruising rider without push-through intent: gently match speed, zero W' waste
+        const clampedWatts = Math.min(desiredWatts, seamMinMatchWatts);
+        self.power = Math.min(self.power, clampedWatts);
+        self.isBlockedPowerGoverned = true;
+        self.blockedByRiderId = seamBlockerId;
+        self.trafficPushTaxWatts = 0;
+      } else {
+        self.isBlockedPowerGoverned = false;
+        self.blockedByRiderId = null;
+        self.trafficPushTaxWatts = 0;
+      }
+    } else {
+      self.isBlockedPowerGoverned = false;
+      self.blockedByRiderId = null;
+      self.trafficPushTaxWatts = 0;
+    }
+  }
+}
+
 /**
  * Zero-GC 3D soft wheel lock & acceleration-delta breakout blocking solver.
  * Applies to ALL riders (player and AI) in 3D mode:
@@ -905,22 +1229,39 @@ export function apply3DSoftWheelLockAndBlocking(
     const isRotatingOff = isRiderRotatingOff(self);
     const isFollowingInPaceline = self.pacelinePhase === 'following';
     const activePlayerSide = self.isPlayer ? getEffectivePlayerLaneSide(self) : null;
-    const desiredSideSign = activePlayerSide === 'left' ? -1 : activePlayerSide === 'right' ? 1 : 0;
-    const isSteppingOutToSide =
-      desiredSideSign !== 0 &&
-      (self.laneOffset * desiredSideSign < 0.42 ||
-        draft3DLaneScratch[selfIdx] * desiredSideSign < 0.85);
+    const isPushingThroughSeam = (self.trafficPushTaxWatts ?? 0) > 0;
+    const isActiveTrainSlot =
+      self.sprintTrainStatus === 'FORMING_TRAIN' || self.sprintTrainStatus === 'IN_TRAIN';
+    const isTrainLeaderOrFormingMoveUp =
+      (isActiveTrainSlot && (self.sprintTrainSlotIndex ?? -1) === 0) ||
+      (self.sprintTrainStatus === 'FORMING_TRAIN' &&
+        typeof self.sprintTrainTargetZ === 'number' &&
+        self.sprintTrainTargetZ > self.distance + 0.6);
+    const isFilteringOutToSide =
+      activePlayerSide !== null ||
+      isPushingThroughSeam ||
+      isTrainLeaderOrFormingMoveUp ||
+      self.chaseStatus === 'FILTERING' ||
+      self.chaseStatus === 'PACELINE_PULLING' ||
+      self.chaseFilterSide === -1 ||
+      self.chaseFilterSide === 1 ||
+      (self.sprintTrainStatus === 'FORMING_TRAIN' &&
+        (self.sprintTrainFilterSide === -1 || self.sprintTrainFilterSide === 1));
     const isExplicitBreakout =
       self.pacelinePhase === 'pulling' ||
       (!isFollowingInPaceline && self.targetRole === 'pull') ||
       self.targetRole === 'attack' ||
       self.targetRole === 'bridge' ||
       self.targetRole === 'follow-attack' ||
+      self.sprintTrainStatus === 'LAUNCHING' ||
+      self.chaseStatus === 'FILTERING' ||
+      self.chaseStatus === 'PACELINE_PULLING' ||
       (self.sprintElapsedSeconds ?? 0) > 0 ||
+      (self.sprintTrainMicroSurgeTimer ?? 0) > 0 ||
       (self.attackCommitTimer ?? 0) > 0 ||
       (self.chaseCommitTimer ?? 0) > 0;
 
-    if (isRotatingOff || isExplicitBreakout || nextBreakoutTimer > 0 || isSteppingOutToSide) {
+    if (isRotatingOff || isExplicitBreakout || nextBreakoutTimer > 0 || isFilteringOutToSide) {
       self.isWheelLocked3D = false;
       self.wheelLockLeaderId = null;
       self.wheelLockGapM = undefined;
@@ -943,8 +1284,35 @@ export function apply3DSoftWheelLockAndBlocking(
 
       const other = riders[otherIdx];
       if (other.hasFinished || other.id === self.id) continue;
-      if (isRiderRotatingOff(other)) {
+      if (isRiderRotatingOff(other) || other.chaseStatus === 'PEELING_OFF') {
         continue;
+      }
+      // Active trailing sprint train / chase paceline riders only ever wheel-lock onto their own ahead paceline mate;
+      // a bumped passive peloton rider drifting into the corridor must never hijack their wheel-lock and brake-clamp them!
+      if (isActiveTrainSlot && (self.sprintTrainSlotIndex ?? -1) > 0) {
+        const isAssignedAhead = self.followTargetId ? other.id === self.followTargetId : false;
+        const isSameTrainAheadSlot =
+          !self.followTargetId &&
+          Boolean(self.sprintTrainTeam && other.sprintTrainTeam === self.sprintTrainTeam) &&
+          (other.sprintTrainStatus === 'FORMING_TRAIN' || other.sprintTrainStatus === 'IN_TRAIN') &&
+          typeof other.sprintTrainSlotIndex === 'number' &&
+          other.sprintTrainSlotIndex >= 0 &&
+          other.sprintTrainSlotIndex < (self.sprintTrainSlotIndex ?? 0);
+        if (!isAssignedAhead && !isSameTrainAheadSlot) {
+          continue;
+        }
+      }
+      if (self.chaseStatus === 'PACELINE_DRAFTING' && (self.chaseSlotIndex ?? -1) > 0) {
+        const isAssignedChaseAhead = self.followTargetId ? other.id === self.followTargetId : false;
+        const isSameChaseAheadSlot =
+          !self.followTargetId &&
+          isRiderInActiveChasePaceline(other) &&
+          typeof other.chaseSlotIndex === 'number' &&
+          other.chaseSlotIndex >= 0 &&
+          other.chaseSlotIndex < (self.chaseSlotIndex ?? 0);
+        if (!isAssignedChaseAhead && !isSameChaseAheadSlot) {
+          continue;
+        }
       }
 
       const wheelGap = centerGap - BIKE_LENGTH;
@@ -976,8 +1344,24 @@ export function apply3DSoftWheelLockAndBlocking(
 
     const wheelGap = bestCenterGap - BIKE_LENGTH;
     const selfAccel = Number.isFinite(self.lastAccelMps2) ? self.lastAccelMps2! : 0;
+    let effectiveSelfAccel = selfAccel;
+    if (self.isBlockedPowerGoverned && Number.isFinite(self.desiredPowerWatts)) {
+      const desiredAccel = calculateInstantaneousAcceleration({
+        speedMps: self.speed,
+        powerWatts: Math.max(0, self.desiredPowerWatts!),
+        totalMassKg: Math.max(45, (self.weightKg || 70) + (self.bikeWeightKg || 7.2)),
+        gradient: self.currentGradient ?? 0,
+        cdaBase: self.cdaBase,
+        draftReduction: self.draftBenefit,
+        posture: self.posture,
+      });
+      if (desiredAccel > effectiveSelfAccel) {
+        effectiveSelfAccel = desiredAccel;
+      }
+    }
     const leaderAccel = Number.isFinite(bestLeader.lastAccelMps2) ? bestLeader.lastAccelMps2! : 0;
-    const accelDelta = selfAccel - leaderAccel;
+    const rawAccelDelta = selfAccel - leaderAccel;
+    const accelDelta = effectiveSelfAccel - leaderAccel;
     const closingSpeed = self.speed - bestLeader.speed;
 
     if (accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2) {
@@ -1036,7 +1420,7 @@ export function apply3DSoftWheelLockAndBlocking(
         !self.isBonked &&
         self.power >= minPedalWatts &&
         speedDeficit <= maxDeficitMps &&
-        accelDelta > minAccelDelta
+        rawAccelDelta > minAccelDelta
       ) {
         const gapFactor = Math.max(0, Math.min(1, 1 - (wheelGap - 0.35) / (maxHoldGapM - 0.35)));
         const assistRate = isFastDescentLock ? 0.55 : 0.38;
@@ -1231,6 +1615,7 @@ function createGroupFromRiders(
   let carriedDrainProtection = 0;
   let carriedChaseState: PelotonChaseState | undefined = undefined;
   let carriedLastChaseEvalTimeSec: number | undefined = undefined;
+  let carriedChaseCoalition: PelotonGroup['chaseCoalition'] = undefined;
   if (previousGroups && previousGroups.length > 0) {
     let bestOverlap = 0;
     let bestPrevGroup: PelotonGroup | undefined;
@@ -1268,6 +1653,17 @@ function createGroupFromRiders(
         if (bestPrevGroup.lastChaseEvalTimeSec !== undefined) {
           carriedLastChaseEvalTimeSec = bestPrevGroup.lastChaseEvalTimeSec;
         }
+        if (bestPrevGroup.chaseCoalition !== undefined) {
+          carriedChaseCoalition = {
+            ...bestPrevGroup.chaseCoalition,
+            eligibleTeams: [...bestPrevGroup.chaseCoalition.eligibleTeams],
+            pacelineRiderIds: [...bestPrevGroup.chaseCoalition.pacelineRiderIds],
+            filteringRiderIds: [...bestPrevGroup.chaseCoalition.filteringRiderIds],
+            peelingRiderIds: [...bestPrevGroup.chaseCoalition.peelingRiderIds],
+            panicSpentRiderIds: [...bestPrevGroup.chaseCoalition.panicSpentRiderIds],
+            pacing: { ...bestPrevGroup.chaseCoalition.pacing },
+          };
+        }
       } else {
         // Significant split or fresh breakaway: reset to 100 harmony!
         carriedHarmony = 100;
@@ -1291,6 +1687,7 @@ function createGroupFromRiders(
     drainProtectionTimer: carriedDrainProtection > 0 ? carriedDrainProtection : undefined,
     chaseState: carriedChaseState,
     lastChaseEvalTimeSec: carriedLastChaseEvalTimeSec,
+    chaseCoalition: carriedChaseCoalition,
   };
 }
 
@@ -2107,7 +2504,12 @@ export function isLowThreatEarlyBreakawayGroup(
     allRiders.some((r) => r.raceMode === 'team');
 
   if (frontProgress < (isFlatOrRolling ? 0.18 : 0.25) && isTeamMode && totalDistMeters > 10000) {
-    return frontRiders.every((r) => !isTopTenRatedInField(r, allRiders));
+    return frontRiders.every(
+      (r) =>
+        !isTeamLeaderRoleLocal(r.teamRole) &&
+        !r.isPlayer &&
+        (!isTopTenRatedInField(r, allRiders) || r.teamRole === 'domestique')
+    );
   }
 
   if (frontGroup.riderIds.length > 5) return false;
@@ -2232,6 +2634,9 @@ export function getControllingTeamsForGroup(
       : allRiders.filter((r) => group.riderIds.includes(r.id));
   if (!(lookup && myGroupIdx >= 0 ? lookup.isTeamPelotonByIdx[myGroupIdx] : isTeamPelotonGroup(groupRiders))) {
     return [];
+  }
+  if (group.chaseCoalition?.active && group.chaseCoalition.eligibleTeams.length > 0) {
+    return [...group.chaseCoalition.eligibleTeams];
   }
 
   let cacheSig = 0;
@@ -2455,6 +2860,17 @@ export function getDesignatedControllingPacerIdsForGroup(
     lookup && myGroupIdx >= 0
       ? lookup.groupRidersByIdx[myGroupIdx]
       : allRiders.filter((r) => group.riderIds.includes(r.id));
+
+  if (
+    group.chaseCoalition?.active &&
+    (group.chaseCoalition.pacelineRiderIds.length > 0 ||
+      group.chaseCoalition.filteringRiderIds.length > 0)
+  ) {
+    return new Set<string>([
+      ...group.chaseCoalition.pacelineRiderIds,
+      ...group.chaseCoalition.filteringRiderIds,
+    ]);
+  }
 
   let cacheSig = 0;
   if (lookup && myGroupIdx >= 0) {
@@ -3464,7 +3880,9 @@ export function updateGroupPacelines(
   groupRidePullDurationSec: number = GROUP_RIDE_PULL_DURATION_SEC,
   isNeutralized: boolean = false,
   hasExplicitPlayerTeamOrder?: boolean,
-  crosswindSkew: number = 0
+  crosswindSkew: number = 0,
+  sprintTrainState?: SprintTrainCoordinatorState | null,
+  sampleLookaheadCurvatureRadPerM?: ((distM: number) => number) | null
 ): void {
   const allowUserTeamAutoCoalition =
     hasExplicitPlayerTeamOrder !== undefined
@@ -3473,6 +3891,14 @@ export function updateGroupPacelines(
   const resolvedGroupRidePullSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   advanceRaceCommentTime(allRiders, dtSeconds);
   updateGroupRideRegroupState(groups, allRiders, dtSeconds);
+  if (!isNeutralized) {
+    updateChaseCoalitions(groups, allRiders, dtSeconds, {
+      allowUserTeamAutoCoalition,
+      crosswindSkew,
+      sprintTrainState,
+      sampleLookaheadCurvatureRadPerM,
+    });
+  }
   const lookup = getPelotonGroupLookup(allRiders, groups);
   const focusedPlayer = allRiders.find((r) => r.isPlayer && !r.hasFinished);
   for (let gIdx = 0; gIdx < groups.length; gIdx++) {
@@ -3573,6 +3999,126 @@ export function updateGroupPacelines(
       } else {
         r.harmony = group.harmony;
       }
+    }
+
+    // Active Multi-Team ChaseCoalition takeover:
+    // When a breakaway is ahead of this team peloton, ChaseCoalition manages the front rotating
+    // chase paceline, outside-filtering move-ups, and peel-offs directly while passive peloton
+    // riders stay tucked in their 2-3 abreast peloton draft rails.
+    const activeChaseCoalition = group.chaseCoalition;
+    if (
+      !isGroupRide &&
+      !isNeutralized &&
+      isLargeTeamPeloton &&
+      activeChaseCoalition &&
+      activeChaseCoalition.active &&
+      (activeChaseCoalition.pacelineRiderIds.length > 0 ||
+        activeChaseCoalition.filteringRiderIds.length > 0)
+    ) {
+      const ccQueue = [
+        ...activeChaseCoalition.pacelineRiderIds,
+        ...activeChaseCoalition.filteringRiderIds,
+      ];
+      const ccFrontId = ccQueue[0] ?? group.leaderId;
+      const ccFrontRider = groupRiders.find((r) => r.id === ccFrontId);
+      group.pacelineState = {
+        queue: ccQueue,
+        activePullerId: ccFrontId,
+        phase: 'pulling',
+        phaseTimer: ccFrontRider?.chasePullElapsedSec ?? 0,
+        pullDuration: ccFrontRider?.chasePullTargetSec ?? 45,
+        dropDuration: 0,
+      };
+
+      const ccFrontSet = new Set<string>(ccQueue);
+      const isFormationPelotonForCc = groupRiders.length >= 6;
+      for (const r of groupRiders) {
+        // Never overwrite active ChaseCoalition or SprintTrain riders
+        if (
+          (r.chaseStatus && r.chaseStatus !== 'IDLE' && r.chaseStatus !== 'SPENT') ||
+          (r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE')
+        ) {
+          continue;
+        }
+        // Step any player or non-coalition rider finishing a manual/legacy rotate-off
+        if (r.pacelinePhase === 'rotating-off' || (r.playerRotateOffTimer ?? 0) > 0) {
+          stepPositionBasedRotateOff(
+            r,
+            groupRiders,
+            allRiders,
+            dtSeconds,
+            null,
+            group.avgSpeed,
+            crosswindSkew
+          );
+          continue;
+        }
+        if (
+          r.targetRole === 'attack' ||
+          r.targetRole === 'bridge' ||
+          r.targetRole === 'follow-attack' ||
+          r.targetRole === 'recover' ||
+          r.isPullOrderRecovering ||
+          (!r.isPlayer && ((r.manualOrderTimer ?? 0) > 0 || r.controlMode === 'manual'))
+        ) {
+          continue;
+        }
+        if (r.isPlayer) {
+          const playerPullingFront = isPlayerFrontRowPulling(
+            r,
+            group,
+            groupRiders,
+            ccFrontId,
+            false,
+            false
+          );
+          r.pacelinePhase = playerPullingFront ? 'pulling' : 'following';
+          r.pacelineRotationState = 'WORKING_LINE';
+          if (getEffectivePlayerLaneSide(r) !== null) {
+            r.pacelineLaneTarget = pickPlayerSideLaneOffset(r, groupRiders, groupRiders);
+          } else if (canSafelyMergeToCenter(r, groupRiders)) {
+            r.pacelineLaneTarget = 0.0;
+          }
+          continue;
+        }
+        // Passive peloton body (including Protected Sprinters, GC Leaders, and SPENT domestiques)
+        r.pacelinePhase = 'following';
+        r.pacelineRotationState = 'WORKING_LINE';
+        if (isFormationPelotonForCc) {
+          const preferredFormationLane = getPelotonFormationLaneOffset(
+            r,
+            groupRiders,
+            ccFrontSet
+          );
+          const curTarget = r.pacelineLaneTarget ?? 0;
+          const isHoldingValidRail =
+            Math.abs(curTarget - preferredFormationLane) < 0.08 ||
+            (groupRiders.length >= 12
+              ? PELOTON_THREE_ABREAST_LANES.some((lane) => Math.abs(curTarget - lane) < 0.08)
+              : PELOTON_TWO_ABREAST_LANES.some((lane) => Math.abs(curTarget - lane) < 0.08));
+          if (!isHoldingValidRail) {
+            const candidateRails =
+              groupRiders.length >= 12
+                ? [
+                    preferredFormationLane,
+                    ...PELOTON_THREE_ABREAST_LANES.filter((l) => l !== preferredFormationLane),
+                  ]
+                : [
+                    preferredFormationLane,
+                    ...PELOTON_TWO_ABREAST_LANES.filter((l) => l !== preferredFormationLane),
+                  ];
+            r.pacelineLaneTarget = pickClearLaneOffset(
+              r,
+              candidateRails,
+              groupRiders,
+              1.5,
+              1.9,
+              0.19
+            );
+          }
+        }
+      }
+      continue;
     }
 
     const totalDistMetersForPaceline = Math.max(1000, (getActiveRoute()?.totalDistanceKm || 48.5) * 1000);
@@ -4904,247 +5450,102 @@ export function calculateClosedLoopChasePullWatts(params: {
   const { rider, myGroup, leadBreakGroup, pullThreat, groupPaceMps } = params;
   const gapSec = Math.max(0, pullThreat.gapSeconds);
   const distToGoMeters = Math.max(0, pullThreat.distToGoMeters);
-  const chaseState = pullThreat.chaseState;
-  const isFullGas = chaseState === 'FULL_GAS';
-  const isUrgent = chaseState === 'URGENT' || isFullGas;
-  const isFlatOrRolling =
-    pullThreat.terrainKind === 'flat' || pullThreat.terrainKind === 'rolling';
-  const breakRiderCount = leadBreakGroup ? leadBreakGroup.riderIds.length : 4;
-  const isSoloBreak = breakRiderCount === 1;
-  const isDuoBreak = breakRiderCount === 2;
+  const cp = Math.max(180, rider.criticalPower || 320);
+  const wRatio =
+    rider.wPrimeMax && rider.wPrimeMax > 0
+      ? Math.max(0, Math.min(1, rider.wPrimeBal / rider.wPrimeMax))
+      : 1.0;
+  const isSteepDescent = (rider.currentGradient || 0) < -0.025;
 
-  // Aim to reel flat/rolling breakaways in around 4.0 km to go (center of 3-5 km target window)
-  let targetCatchDistMeters: number;
-  if (isFlatOrRolling || isUrgent) {
-    if (distToGoMeters > 5500) {
-      targetCatchDistMeters = CLOSED_LOOP_TARGET_CATCH_METERS;
-    } else if (distToGoMeters > 2000) {
-      targetCatchDistMeters = Math.round(
-        800 + ((distToGoMeters - 2000) / 3500) * (CLOSED_LOOP_TARGET_CATCH_METERS - 800)
-      );
-    } else {
-      targetCatchDistMeters = 0;
-    }
-  } else {
-    targetCatchDistMeters = distToGoMeters > 6000 ? 2500 : 500;
-  }
-
-  const chaseDistMeters = Math.max(500, distToGoMeters - targetCatchDistMeters);
-  const rawBreakSpeedMps =
+  const pelotonSpeedMps = Math.max(1, myGroup.avgSpeed || groupPaceMps || rider.speed || 10);
+  const breakawaySpeedMps =
     leadBreakGroup && leadBreakGroup.avgSpeed > 1
       ? leadBreakGroup.avgSpeed
-      : Math.max(10.0, groupPaceMps);
-  const effectiveBreakSpeedMps = Math.max(5.0, rawBreakSpeedMps, groupPaceMps * 0.96);
-  const timeToCatchSec = chaseDistMeters / effectiveBreakSpeedMps;
-
-  const isFlat = pullThreat.terrainKind === 'flat';
-  const isRolling = pullThreat.terrainKind === 'rolling';
-  // Base closing rate required (seconds of gap closed per second of race time)
-  // Solo and duo breakaways on flat/rolling roads draw stronger peloton chase demand without penalizing solo fatigue.
-  const soloCloseBoost = isSoloBreak
-    ? isFlat
-      ? 0.055
-      : isRolling
-      ? 0.04
-      : 0.025
-    : isDuoBreak
-    ? isFlat
-      ? 0.032
-      : isRolling
-      ? 0.022
-      : 0.015
-    : 0;
-  const flatMinRateAdd = isFlat ? (isFullGas ? 0.03 : isUrgent ? 0.022 : gapSec >= 20 ? 0.014 : 0) : isRolling ? (isFullGas ? 0.015 : isUrgent ? 0.01 : 0) : 0;
-  const minActiveCloseRate =
-    (isFullGas ? 0.085 : isUrgent ? 0.06 : 0.036) + flatMinRateAdd + soloCloseBoost;
-  const requiredCloseRate = Math.max(minActiveCloseRate, gapSec / Math.max(25, timeToCatchSec));
-
-  // Asymmetric feedback from 5-second rolling Virtual Timing Mat gap trend:
-  // gapDelta5s < 0 means closing, > 0 means opening. React briskly when opening, trim gently when closing fast.
-  const gapDelta5s =
-    typeof myGroup.gapDelta5s === 'number' && Number.isFinite(myGroup.gapDelta5s)
-      ? myGroup.gapDelta5s
-      : 0;
-  let effectiveCloseRate = requiredCloseRate;
-  let rapidClosingEaseFactor = 0;
-  if (Math.abs(gapDelta5s) > 0.05) {
-    const actualCloseRate = -gapDelta5s / 5.0;
-    const rateError = requiredCloseRate - actualCloseRate;
-    if (rateError > 0) {
-      const openingBoost = gapDelta5s > 0.15 ? Math.min(0.06, gapDelta5s * 0.03) : 0;
-      effectiveCloseRate += 0.65 * rateError + openingBoost;
-    } else if (actualCloseRate > requiredCloseRate * 1.45 && gapDelta5s <= -0.25) {
-      // Closing decisively ahead of catch schedule: trim within band without sacrificing catch momentum.
-      effectiveCloseRate = Math.max(
-        Math.max(minActiveCloseRate * 0.85, requiredCloseRate * 0.82),
-        requiredCloseRate + 0.25 * rateError
-      );
-      rapidClosingEaseFactor = Math.min(
-        1,
-        (actualCloseRate - requiredCloseRate * 1.45) / Math.max(0.05, requiredCloseRate * 1.60)
-      );
-    }
-  }
-  effectiveCloseRate = Math.max(0.03, Math.min(0.32, effectiveCloseRate));
-
-  const flatLeadBase = isFlat
-    ? isFullGas
-      ? 1.15
-      : isUrgent
-      ? 0.85
-      : gapSec >= 20 || isSoloBreak
-      ? 0.55
-      : 0.38
-    : isRolling
-    ? isFullGas
-      ? 1.00
-      : isUrgent
-      ? 0.72
-      : gapSec >= 20 || isSoloBreak
-      ? 0.46
-      : 0.38
-    : isFullGas
-    ? 0.85
-    : isUrgent
-    ? 0.60
-    : 0.38;
-  const soloLeadBonus = isSoloBreak
-    ? isFlat
-      ? 0.45
-      : isRolling
-      ? 0.36
-      : 0.28
-    : isDuoBreak
-    ? isFlat
-      ? 0.26
-      : isRolling
-      ? 0.20
-      : 0.16
-    : 0;
-  const baseLeadMps = flatLeadBase + soloLeadBonus;
-  const minSpeedLeadMps = baseLeadMps * (1 - 0.35 * rapidClosingEaseFactor);
-  const targetSpeedMps = Math.max(
-    effectiveBreakSpeedMps * (1 + effectiveCloseRate),
-    effectiveBreakSpeedMps + minSpeedLeadMps
+      : Math.max(5.0, pelotonSpeedMps);
+  const gapMeters = Math.max(
+    0,
+    pullThreat.gapMeters > 0
+      ? pullThreat.gapMeters
+      : leadBreakGroup
+      ? leadBreakGroup.leadDistance - myGroup.leadDistance
+      : gapSec * pelotonSpeedMps
   );
 
-  // Responsive 6.5s ramp when gap is actively opening; smooth 11.5s ramp when steady/closing
-  const isOpeningTrend = gapDelta5s > 0.15;
+  // Dynamic Closing-Speed Pacing (3km Catch Target):
+  //   catchDistance = Math.max(500, distanceToFinish - 3000)
+  //   timeToCatch = catchDistance / Math.max(pelotonSpeed, 1)
+  //   requiredClosingSpeed = gapMeters / timeToCatch
+  //   targetChaseSpeed = breakawaySpeed + requiredClosingSpeed
+  const pacing = computeDynamicChaseTargetSpeed({
+    distanceToFinishM: distToGoMeters,
+    gapMeters,
+    breakawaySpeedMps,
+    pelotonSpeedMps,
+    gapSeconds: gapSec,
+  });
+
+  const phase =
+    myGroup.chaseCoalition?.active && myGroup.chaseCoalition.phase !== 'INACTIVE'
+      ? myGroup.chaseCoalition.phase
+      : evaluateChaseCoalitionPhase({
+          hasBreakaway: gapMeters > 0 || gapSec > 0,
+          distanceToFinishM: distToGoMeters,
+          gapSeconds: gapSec,
+        });
+
+  const leashLimitSec = getLeashLimitSecondsForTerrain(pullThreat.terrainKind);
+  let targetSpeedMps = pacing.targetChaseSpeedMps;
+  let ceilingRatio = CHASE_PHASE2_MAX_CP;
+  let floorRatio = 0;
+
+  if (phase === 'LEASH') {
+    if (gapSec <= leashLimitSec) {
+      targetSpeedMps = Math.max(breakawaySpeedMps, pelotonSpeedMps * 0.96);
+      ceilingRatio = 0.96;
+      floorRatio = 0;
+    } else {
+      targetSpeedMps = Math.max(pacing.targetChaseSpeedMps, breakawaySpeedMps + 0.35);
+      ceilingRatio = CHASE_PHASE1_EXCEEDED_MAX_CP;
+      floorRatio = isSteepDescent ? 0 : CHASE_PHASE1_EXCEEDED_MIN_CP;
+    }
+  } else if (phase === 'STRUCTURED_REEL_IN') {
+    const freshness = Math.max(
+      0,
+      Math.min(1, (wRatio - CHASE_PHASE2_W_PRIME_ROTATE_RATIO) / 0.45)
+    );
+    ceilingRatio =
+      CHASE_PHASE2_MIN_CP + (CHASE_PHASE2_MAX_CP - CHASE_PHASE2_MIN_CP) * freshness;
+    floorRatio = 0;
+  } else if (phase === 'PANIC') {
+    const panicPeel = getPanicPeelWPrimeRatio(rider);
+    const freshness = Math.max(0, Math.min(1, (wRatio - panicPeel) / 0.55));
+    ceilingRatio =
+      CHASE_PHASE3_MIN_CP + (CHASE_PHASE3_MAX_CP - CHASE_PHASE3_MIN_CP) * freshness;
+    floorRatio = 0;
+  }
+
   const requiredWatts = calculateRequiredPowerForSpeed({
-    currentSpeedMps: rider.speed || groupPaceMps,
+    currentSpeedMps: rider.speed || pelotonSpeedMps,
     targetSpeedMps,
     totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
     gradient: rider.currentGradient || 0,
     cdaBase: rider.cdaBase || 0.30,
     draftReduction: rider.draftBenefit || 0,
     posture: 'drops',
-    accelTimeConstantSec: isOpeningTrend ? 6.5 : 11.5,
-    maxAccelMps2: isOpeningTrend ? 0.70 : 0.50,
+    accelTimeConstantSec: 1.8,
+    maxAccelMps2: 1.05,
   });
 
-  // Explicit CP pull bands per peloton chase urgency state (boosted on flat/rolling stages;
-  // hilly/mountain stages preserve their classic bands):
-  // - CONTROLLED (climbs / small 10s multi breaks): 92%-102% CP; (flat >=20s or solo): 96%-108% CP
-  // - URGENT:     100%-112% CP (climbs), 106%-120% CP (flat)
-  // - FULL_GAS:   108%-120% CP (climbs), 114%-128% CP (flat), + stronger solo chase boost
-  const wRatio = rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
-  const isOpeningFast = gapDelta5s > 0.25;
-  const isDescent = (rider.currentGradient || 0) < -0.02;
-  const soloMinBoost = isDescent
-    ? 0
-    : isSoloBreak
-    ? isFlat
-      ? 0.06
-      : isRolling
-      ? 0.045
-      : 0.03
-    : isDuoBreak
-    ? isFlat
-      ? 0.035
-      : isRolling
-      ? 0.025
-      : 0.015
-    : 0;
-  const soloMaxBoost = isSoloBreak
-    ? isFlat
-      ? 0.08
-      : isRolling
-      ? 0.065
-      : 0.05
-    : isDuoBreak
-    ? isFlat
-      ? 0.045
-      : isRolling
-      ? 0.035
-      : 0.03
-    : 0;
-  const flatMinBase = isFlat
-    ? isFullGas
-      ? 1.14
-      : isUrgent
-      ? 1.06
-      : gapSec >= 20 || isSoloBreak || isDuoBreak
-      ? 0.96
-      : 0.92
-    : isRolling
-    ? isFullGas
-      ? 1.11
-      : isUrgent
-      ? 1.03
-      : gapSec >= 20 || isSoloBreak || isDuoBreak
-      ? 0.94
-      : 0.92
-    : isFullGas
-    ? 1.08
-    : isUrgent
-    ? 1.00
-    : 0.92;
-  const minChaseMult = (isDescent ? 0 : flatMinBase) + soloMinBoost;
-  const baseMaxChaseMult = isFullGas
-    ? wRatio >= 0.25 || isOpeningFast
-      ? isFlat
-        ? 1.28
-        : isRolling
-        ? 1.24
-        : 1.20
-      : isFlat
-      ? 1.22
-      : isRolling
-      ? 1.18
-      : 1.15
-    : isUrgent
-    ? isFlat
-      ? 1.20
-      : isRolling
-      ? 1.16
-      : 1.12
-    : isFlat && (gapSec >= 20 || isSoloBreak || isDuoBreak)
-    ? 1.08
-    : isRolling && (gapSec >= 20 || isSoloBreak || isDuoBreak)
-    ? 1.05
-    : 1.02;
-  const maxChaseMult = baseMaxChaseMult + soloMaxBoost;
-
-  const bandClampedWatts = Math.max(
-    rider.criticalPower * minChaseMult,
-    Math.min(rider.criticalPower * maxChaseMult, requiredWatts)
-  );
-  // Modulate within band when closing substantially faster than needed, without dropping below minChaseMult
-  const maxEaseTrim = gapSec <= 15 && distToGoMeters > 10000 ? 0.65 : 0.55;
-  const targetWatts = Math.round(
-    rapidClosingEaseFactor > 0
-      ? bandClampedWatts -
-          rapidClosingEaseFactor *
-            maxEaseTrim *
-            Math.max(0, bandClampedWatts - rider.criticalPower * minChaseMult)
-      : bandClampedWatts
-  );
+  const ceilingWatts = Math.round(cp * ceilingRatio);
+  const floorWatts = isSteepDescent ? 0 : Math.round(cp * floorRatio);
+  const targetWatts = Math.max(floorWatts, Math.min(ceilingWatts, requiredWatts));
+  const requiredCloseRate = gapSec / Math.max(1, pacing.timeToCatchSec);
 
   return {
     targetWatts,
     targetSpeedMps,
     requiredCloseRate,
-    effectiveCloseRate,
+    effectiveCloseRate: requiredCloseRate,
   };
 }
 
@@ -6742,6 +7143,146 @@ export function updateTacticalLanes(
     const myGroup = myGroupIdx >= 0 ? groups[myGroupIdx] : undefined;
     const myGroupRiders = myGroupIdx >= 0 ? lookup.groupRidersByIdx[myGroupIdx] : [];
 
+    // WorldTour Sprint Train 2D lateral synchronization (mirrors 3D virtual lane corridors & peel-offs)
+    if (rider.sprintTrainStatus && rider.sprintTrainStatus !== 'IDLE') {
+      if (rider.sprintTrainStatus === 'PEELING_OFF') {
+        const peelSide =
+          rider.sprintTrainPeelSide === -1 || rider.sprintTrainPeelSide === 1
+            ? rider.sprintTrainPeelSide
+            : (rider.sprintTrainLaneNormX ?? 0) <= 0
+            ? -1
+            : 1;
+        rider.pacelineLaneTarget = peelSide < 0 ? -0.92 : 0.92;
+        continue;
+      }
+      if (
+        rider.sprintTrainStatus === 'FORMING_TRAIN' &&
+        (rider.sprintTrainFilterSide === -1 || rider.sprintTrainFilterSide === 1)
+      ) {
+        rider.pacelineLaneTarget = rider.sprintTrainFilterSide < 0 ? -0.90 : 0.90;
+        continue;
+      }
+      if (rider.sprintTrainStatus === 'LAUNCHING') {
+        // Clear-air sprint launch: step cleanly out of the slipstream of any rider directly ahead
+        const curX = rider.laneOffset ?? 0;
+        const aheadBlocker = localPeers.find(
+          (o) =>
+            o.distance > rider.distance + 0.4 &&
+            o.distance - rider.distance <= 5.0 &&
+            o.sprintTrainStatus !== 'PEELING_OFF' &&
+            Math.abs((o.laneOffset ?? 0) - curX) <= 0.30
+        );
+        if (aheadBlocker) {
+          const blkX = aheadBlocker.laneOffset ?? curX;
+          const stepSide = blkX <= 0 ? 1 : -1;
+          rider.pacelineLaneTarget = Math.max(-0.90, Math.min(0.90, blkX + stepSide * 0.48));
+        } else {
+          rider.pacelineLaneTarget = Math.max(-0.90, Math.min(0.90, curX));
+        }
+        continue;
+      }
+      if (
+        (rider.sprintTrainStatus === 'FORMING_TRAIN' ||
+          rider.sprintTrainStatus === 'IN_TRAIN' ||
+          rider.sprintTrainStatus === 'WHEEL_SURFING') &&
+        typeof rider.sprintTrainLaneNormX === 'number'
+      ) {
+        let targetNormX = rider.sprintTrainLaneNormX;
+        const slotIdx = rider.sprintTrainSlotIndex ?? 0;
+        if (slotIdx > 0 && rider.followTargetId) {
+          const ahead = allRiders.find((o) => o.id === rider.followTargetId && !o.hasFinished);
+          if (ahead && ahead.sprintTrainStatus !== 'PEELING_OFF') {
+            targetNormX = (ahead.laneOffset ?? targetNormX) * 0.72 + targetNormX * 0.28;
+          }
+        } else if (
+          slotIdx === 0 &&
+          (rider.sprintTrainStatus === 'FORMING_TRAIN' || rider.sprintTrainStatus === 'IN_TRAIN')
+        ) {
+          const aheadBlocker = localPeers.find(
+            (o) =>
+              o.distance > rider.distance + 0.4 &&
+              o.distance - rider.distance <= 4.5 &&
+              o.sprintTrainStatus !== 'PEELING_OFF' &&
+              (!rider.team || o.team !== rider.team || o.sprintTrainStatus === 'IDLE') &&
+              (Math.abs((o.laneOffset ?? 0) - targetNormX) <= 0.24 ||
+                Math.abs((o.laneOffset ?? 0) - (rider.laneOffset ?? 0)) <= 0.24)
+          );
+          if (aheadBlocker) {
+            const blkX = aheadBlocker.laneOffset ?? targetNormX;
+            const preferredEdgeDir = targetNormX < 0 ? -1 : 1;
+            const canGoPreferred =
+              preferredEdgeDir < 0 ? blkX - 0.42 >= -0.90 : blkX + 0.42 <= 0.90;
+            const stepSide = canGoPreferred ? preferredEdgeDir : -preferredEdgeDir;
+            targetNormX = Math.max(-0.90, Math.min(0.90, blkX + stepSide * 0.42));
+          }
+        }
+        rider.pacelineLaneTarget = Math.max(-0.90, Math.min(0.90, targetNormX));
+        continue;
+      }
+    }
+
+    // Multi-Team ChaseCoalition 2D lateral synchronization (outside filtering, paceline wheel lock & peel-offs)
+    if (rider.chaseStatus && rider.chaseStatus !== 'IDLE' && rider.chaseStatus !== 'SPENT') {
+      if (rider.chaseStatus === 'PEELING_OFF') {
+        const peelSide =
+          rider.chasePeelSide === -1 || rider.chasePeelSide === 1
+            ? rider.chasePeelSide
+            : (rider.laneOffset ?? 0) < 0
+            ? -1
+            : 1;
+        rider.pacelineLaneTarget = peelSide < 0 ? -0.86 : 0.86;
+        continue;
+      }
+      const baseChaseNormX = rider.chaseLaneNormX ?? 0.0;
+      if (rider.chaseStatus === 'FILTERING') {
+        if (rider.chaseFilterSide === -1 || rider.chaseFilterSide === 1) {
+          rider.pacelineLaneTarget = rider.chaseFilterSide < 0 ? -0.90 : 0.90;
+        } else {
+          rider.pacelineLaneTarget = baseChaseNormX;
+        }
+        continue;
+      }
+      if (
+        rider.chaseStatus === 'PACELINE_PULLING' ||
+        rider.chaseStatus === 'PACELINE_DRAFTING'
+      ) {
+        if (rider.chaseFilterSide === -1 || rider.chaseFilterSide === 1) {
+          rider.pacelineLaneTarget = rider.chaseFilterSide < 0 ? -0.88 : 0.88;
+          continue;
+        }
+        let targetNormX = baseChaseNormX;
+        const slotIdx = rider.chaseSlotIndex ?? 0;
+        if (slotIdx > 0 && rider.followTargetId) {
+          const ahead = lookup.riderById.get(rider.followTargetId);
+          if (ahead && !ahead.hasFinished && ahead.chaseStatus !== 'PEELING_OFF') {
+            targetNormX = (ahead.laneOffset ?? targetNormX) * 0.75 + targetNormX * 0.25;
+          }
+        } else if (slotIdx === 0) {
+          const aheadBlocker = localPeers.find(
+            (o) =>
+              o.distance > rider.distance + 0.35 &&
+              o.distance - rider.distance <= 4.5 &&
+              !isRiderActivelyChasing(o) &&
+              o.chaseStatus !== 'PEELING_OFF' &&
+              o.sprintTrainStatus !== 'PEELING_OFF' &&
+              !isRiderRotatingOff(o) &&
+              (Math.abs((o.laneOffset ?? 0) - targetNormX) <= 0.24 ||
+                Math.abs((o.laneOffset ?? 0) - (rider.laneOffset ?? 0)) <= 0.24)
+          );
+          if (aheadBlocker) {
+            const blkX = aheadBlocker.laneOffset ?? targetNormX;
+            const preferredDir = (rider.laneOffset ?? 0) <= blkX ? -1 : 1;
+            const canGoPreferred =
+              preferredDir < 0 ? blkX - 0.44 >= -0.90 : blkX + 0.44 <= 0.90;
+            const stepSide = canGoPreferred ? preferredDir : -preferredDir;
+            targetNormX = Math.max(-0.90, Math.min(0.90, blkX + stepSide * 0.44));
+          }
+        }
+        rider.pacelineLaneTarget = Math.max(-0.90, Math.min(0.90, targetNormX));
+        continue;
+      }
+    }
+
     if (rider.targetRole === 'attack' || rider.targetRole === 'bridge' || rider.targetRole === 'follow-attack') {
       let otherLeadDist = -Infinity;
 
@@ -7177,7 +7718,7 @@ export function applyPacelineCollisionAutoBrake(
   // Minimum center distance: 1.75m bike length + 0.42m firm tire clearance = 2.17m
   const MIN_CENTER_DISTANCE = BIKE_LENGTH + 0.42;
 
-  for (let i = 1; i < sorted.length; i++) {
+  for (let i = 0; i < sorted.length; i++) {
     const rider = sorted[i];
     if (rider.hasFinished) continue;
 
@@ -7188,10 +7729,13 @@ export function applyPacelineCollisionAutoBrake(
       activePlayerSide !== null &&
       Math.abs(targetLane - (rider.laneOffset ?? 0)) >= 0.12;
 
-    // Bypassed if pulling, attacking/chasing, rotating-off, actively steering in outer pass/drop channel,
-    // or actively sliding laterally toward a player Left/Right road-side preference
+    // Active ChaseCoalition front pullers, outside-filtering movers, and peeling chasers
+    // hold higher priority than passive peloton traffic and are never auto-braked by passive pack riders.
     if (
       rider.pacelinePhase === 'pulling' ||
+      rider.chaseStatus === 'PACELINE_PULLING' ||
+      rider.chaseStatus === 'FILTERING' ||
+      rider.chaseStatus === 'PEELING_OFF' ||
       isRiderRotatingOff(rider) ||
       rider.targetRole === 'attack' ||
       rider.targetRole === 'bridge' ||
@@ -7203,13 +7747,63 @@ export function applyPacelineCollisionAutoBrake(
       continue;
     }
 
+    const isPassivePelotonRider =
+      !isRiderActivelyChasing(rider) &&
+      (!rider.sprintTrainStatus || rider.sprintTrainStatus === 'IDLE');
+
+    // Lateral collision priority for active ChaseCoalition paceline:
+    // If a passive peloton rider overlaps near an active chase paceline or filtering chaser,
+    // gently deflect the passive rider laterally out of the chase paceline corridor so pack jostling never breaks rotation.
+    if (isPassivePelotonRider) {
+      const startScan = Math.max(0, i - 8);
+      const endScan = Math.min(sorted.length, i + 8);
+      for (let k = startScan; k < endScan; k++) {
+        if (k === i) continue;
+        const peer = sorted[k];
+        if (peer.hasFinished || !isRiderActivelyChasing(peer)) continue;
+        const dLong = Math.abs(peer.distance - rider.distance);
+        if (dLong >= MIN_CENTER_DISTANCE * 1.05) continue;
+        const peerLane = peer.laneOffset ?? peer.chaseLaneNormX ?? 0;
+        const curLane = rider.laneOffset ?? 0;
+        const dLat = curLane - peerLane;
+        if (Math.abs(dLat) < 0.30) {
+          const pushDir =
+            Math.abs(dLat) > 0.02
+              ? dLat >= 0
+                ? 1
+                : -1
+              : peerLane >= 0
+              ? -1
+              : 1;
+          const deflectGoal = Math.max(-0.68, Math.min(0.68, peerLane + pushDir * 0.36));
+          const maxDeflectStep = 2.4 * dt;
+          const step = Math.max(
+            -maxDeflectStep,
+            Math.min(maxDeflectStep, deflectGoal - curLane)
+          );
+          rider.laneOffset = curLane + step;
+          break;
+        }
+      }
+    }
+
+    if (i === 0) continue;
+
     // Find closest rider ahead in the same longitudinal rail (|laneOffset diff| < 0.21)
     let closestLeader: RiderState | null = null;
     let minGap = Infinity;
+    const isChasePacelineFollower = rider.chaseStatus === 'PACELINE_DRAFTING';
 
     for (let j = 0; j < i; j++) {
       const ahead = sorted[j];
-      if (ahead.hasFinished || isRiderRotatingOff(ahead)) continue;
+      if (ahead.hasFinished || isRiderRotatingOff(ahead) || ahead.chaseStatus === 'PEELING_OFF') {
+        continue;
+      }
+      // Active chase paceline drafters only respect spacing against ahead chase paceline members,
+      // never braking or cutting watts for a passive peloton rider.
+      if (isChasePacelineFollower && !isRiderInActiveChasePaceline(ahead)) {
+        continue;
+      }
       const gap = ahead.distance - rider.distance;
       if (gap > 0 && gap < minGap) {
         const laneDiff = Math.abs((rider.laneOffset ?? 0) - (ahead.laneOffset ?? 0));

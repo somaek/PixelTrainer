@@ -1,6 +1,6 @@
 # Chasse Patate: World Tour Racing
 
-Welcome to **Chasse Patate: World Tour Racing** — a WorldTour cycling simulator featuring a **Three.js 3D broadcast engine** (retro **GameCube** and **N64** visual presets, multi-tier real-world DEM mountain vistas, satellite imagery, live daytime weather, and procedural WorldTour cyclists) alongside a toggleable classic **2D 16-bit pixel-art view** (`9`). Pair your Bluetooth smart trainer (or roll out in AI Simulation Mode), choose a Men's or Women's WorldTour squad, and battle across real GPX classics, cobbles, gravel sectors, multi-stage Grand Tours, and full seasons.
+Welcome to **Chasse Patate: World Tour Racing** — a WorldTour cycling simulator powered by a **Three.js 3D broadcast engine** (retro **GameCube** and **N64** visual presets, multi-tier real-world DEM mountain vistas, satellite imagery, live daytime weather, and procedural WorldTour cyclists). Pair your Bluetooth smart trainer (or roll out in AI Simulation Mode), choose a Men's or Women's WorldTour squad, and battle across real GPX classics, cobbles, gravel sectors, multi-stage Grand Tours, and full seasons.
 
 > **Why "Chasse Patate"?** In cycling slang, a *chasse patate* ("potato chase") is the painful purgatory of chasing solo in the wind between the breakaway up the road and the peloton behind. Learn to draft, time your efforts, fuel smartly, and use your teammates so you never get caught in no-man's-land!
 
@@ -105,25 +105,24 @@ You don't need a 450W pro threshold to race wheel-to-wheel with WorldTour pros:
 ### Riding Without a Trainer (AI Simulation Mode)
 If no Bluetooth trainer is connected, you can still play every mode:
 - Use the bottom-right cockpit to switch between **Auto** (AI follows your tactical team orders and auto-fuels) and **Manual** wattage control (slider with CP anchor marker plus 5 quick effort presets: Coast, Easy, CP, Attack, Sprint).
-- Press **`↑`** to raise manual wattage by **25W** (in 2D mode, **`↓`** lowers wattage by **25W**; in 3D mode, **`↓`** looks back so use the HUD slider or effort presets to ease off).
+- Press **`↑`** to raise manual wattage by **25W** (**`↓`** looks back over your shoulder, so use the HUD slider or effort presets to ease off).
 - Adjust simulation playback speed (**`1x`**, **`2x`**, **`4x`**, **`8x`**) inside the **Pause Menu (`P` / `Esc`)** (simulation speed controls are disabled while a live BLE smart trainer is connected).
 
 ---
 
 ## 3D Broadcast View, Cameras, Weather & Graphics
 
-### Default 3D Engine & 2D Classic Toggle
-- **3D Broadcast Renderer (Default)**: Features articulated WorldTour cyclists (ankling, out-of-saddle climbing, aero tucks, sit-up cooling, and spoke blur), smooth centripetal road curves with guardrails and retaining walls, OSM landcover scenery, real DEM mountain vistas, and a live Neutral Pace Car.
-- **Style Presets (`G`)**: In 3D mode, press **`G`** to switch between **GameCube** (smooth shading, up to 2x DPR) and **N64** (retro 1.0x pixel texture look).
-- **Classic 2D View (`9`)**: Press **`9`** anytime to swap between **3D** and the **2D (16-Bit)** side-scrolling pixel renderer.
+### 3D Broadcast Engine & Style Presets
+- **3D Broadcast Renderer**: Features articulated WorldTour cyclists (ankling, out-of-saddle climbing, aero tucks, sit-up cooling, and spoke blur), smooth centripetal road curves with guardrails and retaining walls, OSM landcover scenery, real DEM mountain vistas, and a live Neutral Pace Car.
+- **Style Presets (`G`)**: Press **`G`** anytime to switch between **GameCube** (smooth shading, up to 2x DPR) and **N64** (retro 1.0x pixel texture look).
 
 ### Broadcast Cameras & Look-Back
 - **5 Camera Angles (`C` / `Shift + C`)**: Cycle forward or backward through **Chase**, **First Person**, **Rear Moto**, **Side (2.5D)**, and **Helicopter** views.
-- **Look Back (`Hold ↓`)**: Hold the Down Arrow key in 3D mode to glance back over your shoulder at chasers and gaps behind you.
+- **Look Back (`Hold ↓`)**: Hold the Down Arrow key to glance back over your shoulder at chasers and gaps behind you.
 
 ### Terrain Layer, Live Weather & Overlays
-- **Terrain Color Mode (`T` or `M` in 3D)**: Cycle between **Full Satellite** imagery, **Blended**, and **Vertex Colors**.
-- **Daytime Weather System (`W` in 3D)**: Cycle between **Live** real-time local course weather (via Open-Meteo), **Clear**, **Partly Cloudy**, **Overcast**, **Misty**, **Rain**, and **Snow**. **Rain** wets the tarmac, creating realistic wet-road braking physics in corners.
+- **Terrain Color Mode (`T` or `M`)**: Cycle between **Full Satellite** imagery, **Blended**, and **Vertex Colors**.
+- **Daytime Weather System (`W`)**: Cycle between **Live** real-time local course weather (via Open-Meteo), **Clear**, **Partly Cloudy**, **Overcast**, **Misty**, **Rain**, and **Snow**. **Rain** wets the tarmac, creating realistic wet-road braking physics in corners.
 - **In-Race Visual Overlays**:
   - **`H`**: Toggle all HUD overlays for a clean broadcast view.
   - **`N`**: Toggle projected 3D rider name/bib tags.
@@ -142,8 +141,8 @@ Switch quality live from the Title Screen (top-left) or the **Pause Menu (`P` / 
 ## In-Race Tactics & Physiology
 
 ### Slipstream Drafting, Soft Wheel Lock & Cornering Physics
-- **3D Metric Drafting (Default)**: Evaluates exact 3D longitudinal and lateral coordinates behind every rider ahead. Single-rider wakes stretch up to **20 meters** (tapering smoothly from 15.5m to 20m), skew sideways in strong crosswinds (`>= 18 km/h`) to form echelons, and stack inside the peloton for up to **78% drag reduction** deep inside a sheltered pocket. (In 2D mode, drafting spans 8–18m with up to 32% single-wheel and 44% pack shelter.) On an FTMS trainer, you physically feel resistance lighten in the slipstream.
-- **Soft Wheel Lock & Breakout Blocking (3D)**: Holding a wheel softly cushions minor speed ripples so followers stay locked in line; produce a decisive wattage surge above the breakout threshold or step sideways (`←` / `→`) to move around a wheel cleanly.
+- **3D Metric Drafting**: Evaluates exact 3D longitudinal and lateral coordinates behind every rider ahead. Single-rider wakes stretch up to **20 meters** (tapering smoothly from 15.5m to 20m), skew sideways in strong crosswinds (`>= 18 km/h`) to form echelons, and stack inside the peloton for up to **78% drag reduction** deep inside a sheltered pocket. On an FTMS trainer, you physically feel resistance lighten in the slipstream.
+- **Soft Wheel Lock & Breakout Blocking**: Holding a wheel softly cushions minor speed ripples so followers stay locked in line; produce a decisive wattage surge above the breakout threshold or step sideways (`←` / `→`) to move around a wheel cleanly.
 - **Cornering, Braking & Road Surfaces**: Watch the elevation profile for **Cobbles** and **Sterrato (Gravel)** sectors where rolling resistance spikes. Riders track racing apexes through curves and progressively feather brakes when approaching sharp hairpins, rough surfaces, or wet roads (`Rain` reduces lateral tire grip).
 
 ### Tactical Lane Positioning (`←` / `→`)
@@ -159,7 +158,7 @@ Switch quality live from the Title Screen (top-left) or the **Pause Menu (`P` / 
 - **Energy Gels (Slow Gut Absorption)**:
   - Riders start with **2 gels** (`2/2` pockets). Taking a gel queues **+12% glycogen** in the gut that absorbs gradually over **15 race minutes** (`+0.8%/min`).
   - **Strict 1-Gel Gut Cap**: You cannot stack a second gel until the current one finishes digesting, and any absorption above 100% is wasted.
-  - **Intensity Penalty**: Riding **above Critical Power** slows gut absorption to **0.5x speed**. Click the HUD **Gel** button (or press **`G`** in 2D mode) early before hard climbs.
+  - **Intensity Penalty**: Riding **above Critical Power** slows gut absorption to **0.5x speed**. Click the HUD **Gel** button early before hard climbs.
 - **Feed Stations**: Passing a marked **Feed Station** at or below **125% CP** picks up a musette (**+1 gel**, up to `2/2`). Attacking above **125% CP** through the feed zone misses the pickup!
 
 ### Team Radio Orders, Domestique Duties & Switching Riders
@@ -191,14 +190,13 @@ Switch quality live from the Title Screen (top-left) or the **Pause Menu (`P` / 
 | | `L` | Toggle Live Standings & Classifications modal (races only) |
 | | `F` | Toggle FPS counter |
 | | `Shift + F` | Toggle Performance Profiler overlay |
-| **3D View & Cameras** | `9` | Switch between **3D** and **2D (16-Bit)** renderers |
-| | `C` / `Shift + C` | Cycle 5 camera angles (**Chase**, **First Person**, **Rear Moto**, **Side**, **Helicopter**) |
-| | `Hold ↓` | Look Back over shoulder (**3D mode**) |
-| | `G` | Toggle **GameCube** / **N64** 3D visual style (**3D mode**) |
-| | `T` or `M` | Cycle **Satellite** / **Blended** / **Vertex** terrain colors (**3D mode**) |
-| | `W` | Cycle **Live** and 6 preset sky/weather conditions (**3D mode**) |
-| | `N` | Toggle 3D projected rider name & bib tags (**3D mode**) |
-| | `V` | Toggle 3D aerodynamic draft cone visualizer (**3D mode**) |
+| **3D View & Cameras** | `C` / `Shift + C` | Cycle 5 camera angles (**Chase**, **First Person**, **Rear Moto**, **Side**, **Helicopter**) |
+| | `Hold ↓` | Look Back over shoulder |
+| | `G` | Toggle **GameCube** / **N64** 3D visual style |
+| | `T` or `M` | Cycle **Satellite** / **Blended** / **Vertex** terrain colors |
+| | `W` | Cycle **Live** and 6 preset sky/weather conditions |
+| | `N` | Toggle 3D projected rider name & bib tags |
+| | `V` | Toggle 3D aerodynamic draft cone visualizer |
 | **Lane & Paceline** | `←` / `→` | Step to **Left** / **Right** side of road for 45s (tap opposite to return **Center**) |
 | | `O` | **Rotate Off** the front (press again while dropping back to merge early) |
 | | `Y` | **Yell** at groupmates to share pulls |
@@ -216,10 +214,7 @@ Switch quality live from the Title Screen (top-left) or the **Pause Menu (`P` / 
 | | `-` / `_` / `X` | Zoom out on the course elevation map |
 | | `0` | Reset elevation zoom to full course |
 | **Smart Trainer Only** | `K` | Mark a **Manual Lap** in your `.FIT` recording |
-| **Sim & 2D Mode** | `↑` | Increase manual target power by **25W** (Sim Mode) |
-| | `↓` | Decrease manual power by **25W** in **2D** Sim Mode (use HUD slider/presets in 3D) |
-| | `G` | Take an energy gel in **2D** mode (click HUD **Gel** button in 3D) |
-| | `V` / `M` / `B` / `Shift + B` | **2D only**: toggle V2 sprites (`V`), mid terrain (`M`), far ridges (`B`), re-sample ridges (`Shift + B`) |
+| **Sim Mode** | `↑` | Increase manual target power by **25W** (use HUD slider/presets to decrease or take a gel) |
 
 > **Tip:** Drag the divider bar above the Course Elevation Profile to stretch or shrink the profile vertically, or double-click the divider to reset the split.
 

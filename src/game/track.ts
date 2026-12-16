@@ -1231,4 +1231,20 @@ export function stepSmoothedElevRatio(
   return Math.max(0, Math.min(1, next));
 }
 
+/**
+ * Locks camera distance at the finish line once the active/viewed rider finishes
+ * so the viewport remains stationary to watch the rest of the field cross the line.
+ */
+export function computeRaceCameraDistance(
+  activeRider: { distance: number; hasFinished?: boolean } | undefined,
+  finishLineDistanceMeters: number
+): number {
+  if (!activeRider) return 0;
+  if (activeRider.hasFinished || activeRider.distance >= finishLineDistanceMeters) {
+    return finishLineDistanceMeters;
+  }
+  return activeRider.distance;
+}
+
+
 

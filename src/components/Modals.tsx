@@ -13,7 +13,7 @@ import {
 } from '../game/types.ts';
 import { soundManager } from '../game/audio.ts';
 import { getCountryFlag } from '../game/roster.ts';
-import { getRiderLastName } from '../game/pixelRenderer.ts';
+import { getRiderLastName } from '../game/riderNames.ts';
 import type { FitSummaryStats } from '../game/fitRecorder.ts';
 import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';

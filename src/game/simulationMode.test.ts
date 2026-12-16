@@ -14,10 +14,7 @@ import {
   MAX_SUBSTEPS_PER_FRAME,
   POST_FINISH_AUTO_FAST_FORWARD_DELAY_SEC,
   POST_FINISH_AUTO_FAST_FORWARD_SPEED,
-  resolveSceneryScrollMultiplier,
-  SIMULATION_SCENERY_SCROLL_MULTIPLIER,
   stepPostFinishAutoSpeed,
-  TRAINER_SCENERY_SCROLL_MULTIPLIER,
   SIM_SPEED_OPTIONS,
 } from './simulationMode.ts';
 import {
@@ -33,7 +30,6 @@ import {
   partitionPelotonGroups,
   updateAllRidersDraft,
 } from './drafting.ts';
-import { computeSceneryScrollDistance } from './pixelRenderer.ts';
 import { getActiveRoute } from './track.ts';
 import { RiderState } from './types.ts';
 
@@ -71,19 +67,6 @@ test('Simulation speed options allow 1x/2x/4x/8x only when no BLE trainer is con
     assert.equal(getEffectiveSimSpeed(speed, false), speed);
     assert.equal(getEffectiveSimSpeed(speed, true), 1);
   }
-});
-
-test('Scenery scroll multiplier reverts to 1.0x in Simulation Mode and keeps 2.0x in Trainer Mode', () => {
-  assert.equal(SIMULATION_SCENERY_SCROLL_MULTIPLIER, 1.0);
-  assert.equal(TRAINER_SCENERY_SCROLL_MULTIPLIER, 2.0);
-
-  const simMultiplier = resolveSceneryScrollMultiplier(false);
-  const trainerMultiplier = resolveSceneryScrollMultiplier(true);
-
-  assert.equal(simMultiplier, 1.0);
-  assert.equal(trainerMultiplier, 2.0);
-  assert.equal(computeSceneryScrollDistance(1250, simMultiplier), 1250);
-  assert.equal(computeSceneryScrollDistance(1250, trainerMultiplier), 2500);
 });
 
 test('isHumanControlledRider returns false for chosen rider in Simulation Mode while keeping legacy compatibility', () => {

@@ -1,0 +1,6 @@
+{
+  "summary": "Implementation plan for 3-mode 3D terrain coloring (Blended 500m-1000m default, Full Satellite, and Full Vertex Colors) cycled via the T key.",
+  "updatedAt": "2026-12-10T15:42:18.210715152Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

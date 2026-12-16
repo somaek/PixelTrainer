@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { getElevationAtDistance, getGradientAtDistance, TRACK_TOTAL_DISTANCE_METERS } from './track.ts';
-import { getRiderLastName } from './pixelRenderer.ts';
+import { getRiderLastName } from './riderNames.ts';
 
 test('Undulating Road: Continuous elevation is smooth and valid across entire race course', () => {
   const step = 250; // sample every 250 meters

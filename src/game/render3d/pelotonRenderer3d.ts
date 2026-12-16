@@ -158,6 +158,7 @@ const LEAN_SMOOTH_RATE = 3.4;
 const YAW_SMOOTH_RATE = 14.0;
 const STEER_SMOOTH_RATE = 10.0;
 const SPEED_SMOOTH_RATE = 10.0;
+const LANE_VISUAL_SPRING_OMEGA = 13.5;
 const MAX_WHEEL_SPIN_DT_SEC = 0.05;
 const TURN_CURVATURE_LOOKAHEAD_M = 6.5;
 const GRAVITY_MPS2 = 9.81;
@@ -1825,6 +1826,7 @@ export class PelotonRenderer3D {
       const visualDistM = placement ? placement.visualDistM : rawDistM;
       const state = this.getOrInitRiderState(rider, riderKey, visualDistM, targetLaneM);
 
+      const speed = Math.max(0, rider.speed || 0);
       if (Math.abs(visualDistM - state.smoothDistM) > 8.0) {
         state.currentLean = 0;
         state.cornerTuckActive = false;
@@ -1836,10 +1838,24 @@ export class PelotonRenderer3D {
         state.steerInit = false;
         state.smoothSteerAngleRad = 0;
         state.wheelSpinAngle = (((visualDistM / WHEEL_RADIUS_M) % TWO_PI) + TWO_PI) % TWO_PI;
+        state.smoothLaneM = targetLaneM;
+        state.laneVelMps = 0;
+      } else if (!state.headingInit) {
+        state.smoothLaneM = targetLaneM;
+        state.laneVelMps = placement ? placement.laneVelMps : 0;
+      } else if (safeDt > 0) {
+        // Critically damped lateral visual filter smooths shoulder-rubbing yields and gutter transitions
+        const laneErr = state.smoothLaneM - targetLaneM;
+        const springExp = Math.exp(-LANE_VISUAL_SPRING_OMEGA * safeDt);
+        const springTmp = (state.laneVelMps + LANE_VISUAL_SPRING_OMEGA * laneErr) * safeDt;
+        state.laneVelMps = clamp(
+          (state.laneVelMps - LANE_VISUAL_SPRING_OMEGA * springTmp) * springExp,
+          -2.5,
+          2.5
+        );
+        state.smoothLaneM = targetLaneM + (laneErr + springTmp) * springExp;
       }
       state.smoothDistM = visualDistM;
-      state.smoothLaneM = targetLaneM;
-      state.laneVelMps = placement ? placement.laneVelMps : 0;
       state.prevTargetLaneM = targetLaneM;
 
       spline.sampleRoadFrame(state.smoothDistM, state.smoothLaneM, this.tmpFrame);
@@ -1893,10 +1909,17 @@ export class PelotonRenderer3D {
       this.tmpBasisMat.makeBasis(this.tmpLeftAxis, this.tmpUpAxis, this.tmpFwdAxis);
       this.tmpTargetRootQuat.setFromRotationMatrix(this.tmpBasisMat);
 
-      // Subtle forward-looking steering yaw from PackPositioning3D so lane changes arc naturally
-      const speed = Math.max(0, rider.speed || 0);
+      // Subtle forward-looking steering yaw coupled to smoothed lateral velocity so lane yields & gutter filtering arc fluidly
       const rollingSpeedMps = speed;
-      const steerYaw = placement ? placement.steerYawRad : 0;
+      const speedBlend = clamp(speed / 2.0, 0, 1);
+      const smoothedLaneYaw = clamp(
+        (state.laneVelMps / Math.max(4.5, speed)) * speedBlend,
+        -0.15,
+        0.15
+      );
+      const steerYaw = placement
+        ? 0.60 * smoothedLaneYaw + 0.40 * placement.steerYawRad
+        : smoothedLaneYaw;
       if (Math.abs(steerYaw) > 0.0005) {
         // Positive laneVelMps moves toward road-right (-X), which is negative rotation around +Y
         this.tmpYawQuat.setFromAxisAngle(UP_Y, -steerYaw);
@@ -3063,12 +3086,15 @@ export class PelotonRenderer3D {
       }
     }
 
+    const isGovernedInWheels = Boolean(rider.isBlockedPowerGoverned);
+
     // Priority 1: All-Out Sprinting (instant override — bypasses global dwell lock)
     const isSprinting =
-      (rider.sprintElapsedSeconds ?? 0) > 0 ||
-      (Boolean(rider.contestingBannerId) && speed > 13.0 && rawEffort > 1.25) ||
-      rawEffort > 1.65 ||
-      (curState === 'sprint' && rawEffort > 1.40);
+      !isGovernedInWheels &&
+      ((rider.sprintElapsedSeconds ?? 0) > 0 ||
+        (Boolean(rider.contestingBannerId) && speed > 13.0 && rawEffort > 1.25) ||
+        rawEffort > 1.65 ||
+        (curState === 'sprint' && rawEffort > 1.40));
 
     // Tick global dwell timer down
     state.poseHoldTimerS = Math.max(0, state.poseHoldTimerS - dt);
@@ -3103,14 +3129,15 @@ export class PelotonRenderer3D {
 
     // Priority 4: Hard Pulling / Aero Threshold (evaluated against smoothed power)
     const isPullingOrAttacking =
-      rider.pacelinePhase === 'pulling' ||
-      rider.targetRole === 'pull' ||
-      rider.targetRole === 'attack' ||
-      rider.targetRole === 'bridge' ||
-      rider.targetRole === 'follow-attack' ||
-      (rider.attackCommitTimer ?? 0) > 0 ||
-      (rider.chaseCommitTimer ?? 0) > 0 ||
-      (rider.groupPosition === 1 && smoothEffort >= 0.78 && !isNeutralized);
+      !isGovernedInWheels &&
+      (rider.pacelinePhase === 'pulling' ||
+        rider.targetRole === 'pull' ||
+        rider.targetRole === 'attack' ||
+        rider.targetRole === 'bridge' ||
+        rider.targetRole === 'follow-attack' ||
+        (rider.attackCommitTimer ?? 0) > 0 ||
+        (rider.chaseCommitTimer ?? 0) > 0 ||
+        (rider.groupPosition === 1 && smoothEffort >= 0.78 && !isNeutralized));
     const isHardPull =
       !isSprinting &&
       !isStandingClimb &&
@@ -3134,7 +3161,7 @@ export class PelotonRenderer3D {
       !isSuperTuck &&
       !isHardPull &&
       !isEasy &&
-      ((rider.draftBenefit ?? 0) >= 0.22 || rider.targetRole === 'draft');
+      (isGovernedInWheels || (rider.draftBenefit ?? 0) >= 0.22 || rider.targetRole === 'draft');
 
     let desiredState: RiderPoseStateId = 'steady';
     if (isSprinting) desiredState = 'sprint';

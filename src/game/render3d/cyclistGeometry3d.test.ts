@@ -3217,8 +3217,73 @@ test('casual sit-up right-hand-on-hip swings elbow backward past the back withou
   renderer.dispose();
 });
 
+test('PelotonRenderer3D smoothly interpolates lateral yields and gutter-filtering transitions without 1-frame lateral snap', () => {
+  const course = makeFlatZeroCourse();
+  const spline = new CourseSpline3D(course);
+  const renderer = new PelotonRenderer3D(8);
 
+  const lead = makeProTestRider({
+    id: 'lead-smooth',
+    isPlayer: false,
+    distance: 604.0,
+    speed: 12.2,
+    power: 320,
+    laneOffset: 0.0,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+  });
+  const player = makeProTestRider({
+    id: 'player-smooth',
+    isPlayer: true,
+    distance: 601.8,
+    speed: 12.2,
+    power: 240,
+    laneOffset: 0.0,
+    pacelinePhase: 'following',
+    targetRole: 'draft',
+  });
 
+  const dt = 1 / 60;
+  // Warm up on center line so headingInit = true and smoothLaneM is settled near 0
+  for (let s = 0; s < 15; s++) {
+    lead.distance += lead.speed * dt;
+    player.distance += player.speed * dt;
+    renderer.update([lead, player], spline, player.id, dt, false, null, spline.totalDistanceM, [], undefined, course);
+  }
+  const initialSmoothLane = renderer.getRiderVisualState(player.id)!.smoothLaneM;
 
+  // Trigger a Left tactical filtering command -> target lane moves leftward, visual smoothLaneM must glide smoothly (no snap)
+  player.playerLaneSide = 'left';
+  player.playerLaneSideTimer = 45;
+  const samples: number[] = [];
+  for (let s = 0; s < 60; s++) {
+    lead.distance += lead.speed * dt;
+    player.distance += player.speed * dt;
+    renderer.update([lead, player], spline, player.id, dt, false, null, spline.totalDistanceM, [], undefined, course);
+    samples.push(renderer.getRiderVisualState(player.id)!.smoothLaneM);
+  }
 
+  // First frame delta must be gentle (bounded by critically damped lateral spring, not jumping straight to target)
+  const firstStepDelta = Math.abs(samples[0] - initialSmoothLane);
+  assert.ok(
+    firstStepDelta < 0.08,
+    `first-frame lateral visual transition must glide smoothly without snapping (delta=${firstStepDelta.toFixed(4)}m)`
+  );
 
+  // Check frame-to-frame lateral step smoothness and net convergence toward left gutter
+  let maxFrameStep = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const step = Math.abs(samples[i] - samples[i - 1]);
+    if (step > maxFrameStep) maxFrameStep = step;
+  }
+  assert.ok(
+    maxFrameStep < 0.06,
+    `per-frame rendered lateral steps remain C1-smooth (maxStep=${maxFrameStep.toFixed(4)}m)`
+  );
+  assert.ok(
+    samples[samples.length - 1] < initialSmoothLane - 0.65,
+    `smoothLaneM cleanly converges leftward into open gutter (${samples[samples.length - 1].toFixed(2)}m)`
+  );
+
+  renderer.dispose();
+});

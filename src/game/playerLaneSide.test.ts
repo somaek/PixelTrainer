@@ -158,7 +158,7 @@ test('Road-side preference yields during rotate-off, attack, bridge, and sprint,
   assert.equal(getEffectivePlayerLaneSide(player), null);
 });
 
-test('2D tactical lane solver steers boxed-in player to clear outer lane or side teammate wheel and releases center wheel-lock', () => {
+test('Tactical lane solver steers boxed-in player to clear outer lane or side teammate wheel and releases center wheel-lock', () => {
   const blocker = makeRider({
     id: 'blocker',
     isPlayer: false,
@@ -294,3 +294,137 @@ test('3D PackPositioning3D steers player out to requested Left or Right side, ca
     `Rotate-off should take priority over playerLaneSide (got ${(player.lane3dM ?? 0).toFixed(2)}m)`
   );
 });
+
+test('Human Left/Right filtering breaks draft-lock, grants yield priority, allows power-driven move-up or ease-off drift-back, and re-engages draft on release', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const pack = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const frontPuller = makeRider({
+    id: 'front-puller',
+    team: 'Rival',
+    distance: 1012,
+    speed: 12.0,
+    power: 320,
+    laneOffset: 0.0,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+  });
+  const innerWheel = makeRider({
+    id: 'inner-wheel',
+    team: 'Rival',
+    distance: 1004,
+    speed: 12.0,
+    power: 240,
+    laneOffset: 0.15,
+  });
+  const outerNeighbor = makeRider({
+    id: 'outer-neighbor',
+    team: 'Rival',
+    distance: 1002.0,
+    speed: 12.0,
+    power: 240,
+    laneOffset: 0.55, // sits in outer-right shoulder-rubbing corridor (~1.7m)
+  });
+  const trailingRider = makeRider({
+    id: 'trailer',
+    team: 'Rival',
+    distance: 997.5,
+    speed: 12.0,
+    power: 240,
+    laneOffset: 0.65,
+  });
+  const player = makeRider({
+    id: 'player',
+    isPlayer: true,
+    team: 'Team A',
+    distance: 1001.9,
+    speed: 12.0,
+    power: 240,
+    targetPower: 240,
+    laneOffset: 0.15,
+    lane3dM: 0.45,
+    isWheelLocked3D: true,
+    wheelLockLeaderId: 'inner-wheel',
+  });
+
+  const riders = [frontPuller, innerWheel, outerNeighbor, trailingRider, player];
+  for (let s = 0; s < 15; s++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    pack.update(riders, spline, dt, spline.totalDistanceM, false);
+    apply3DSoftWheelLockAndBlocking(riders, dt);
+  }
+  assert.equal(player.isWheelLocked3D, true, 'Player starts wheel-locked behind inner-wheel');
+
+  // 1) Engage Right filtering command: breaks draft lock even after moving out into the gutter, and yields neighbor sideways
+  applyPlayerLaneSideDirectionStep(player, 'right');
+  const neighborStartLane = outerNeighbor.lane3dM ?? 0;
+
+  // Power-driven move up: high player speed/power moves cleanly past without draft-lock snapping speed back down
+  player.power = 520;
+  player.targetPower = 520;
+  player.speed = 13.8;
+  for (let s = 0; s < 60; s++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    pack.update(riders, spline, dt, spline.totalDistanceM, false);
+    apply3DSoftWheelLockAndBlocking(riders, dt);
+  }
+
+  assert.equal(
+    player.isWheelLocked3D,
+    false,
+    'Active Left/Right filtering command must suspend sticky-wheel lock throughout gutter ride'
+  );
+  assert.equal(player.wheelLockLeaderId, null);
+  assert.ok(
+    (player.lane3dM ?? 0) >= 1.6,
+    `Player steps cleanly out into open right gutter (lane3dM=${(player.lane3dM ?? 0).toFixed(2)}m)`
+  );
+  assert.ok(
+    player.speed >= 13.7,
+    `Player accelerates freely up outside gutter when wattage exceeds pack speed (speed=${player.speed.toFixed(2)} m/s)`
+  );
+  assert.ok(
+    Math.abs((outerNeighbor.lane3dM ?? 0) - neighborStartLane) >= 0.08,
+    'Adjacent AI drafting rider yields sideways for filtering player'
+  );
+
+  // 2) Ease off power while still filtering right -> drifts smoothly backward past trailing bikes without snagging
+  player.power = 90;
+  player.targetPower = 90;
+  player.speed = 10.2;
+  const trailerPreLane = trailingRider.lane3dM ?? 0;
+  for (let s = 0; s < 180; s++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    pack.update(riders, spline, dt, spline.totalDistanceM, false);
+    apply3DSoftWheelLockAndBlocking(riders, dt);
+  }
+  assert.ok(
+    player.distance < trailingRider.distance,
+    `Eased-off player drifts cleanly behind trailing rider (${player.distance.toFixed(2)}m < ${trailingRider.distance.toFixed(2)}m)`
+  );
+  assert.ok(
+    Math.abs(trailingRider.lane3dM ?? 0) <= Math.abs(trailerPreLane) + 1.5,
+    'Drifting backward stays stable without crashing or blocking'
+  );
+
+  // 3) Cancel Left/Right back to Center behind the trailing wheel & hold pack speed -> smoothly glides back and re-engages draft lock
+  applyPlayerLaneSideDirectionStep(player, 'left');
+  assert.equal(player.playerLaneSide, null);
+  const tailDist = Math.min(innerWheel.distance, outerNeighbor.distance, trailingRider.distance);
+  player.distance = tailDist - 2.05;
+  player.speed = 12.05;
+  player.power = 220;
+  player.targetPower = 220;
+  for (let s = 0; s < 150; s++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    pack.update(riders, spline, dt, spline.totalDistanceM, false);
+    apply3DSoftWheelLockAndBlocking(riders, dt);
+  }
+  assert.equal(
+    player.isWheelLocked3D,
+    true,
+    'Releasing Left/Right behind a wheel smoothly re-engages normal draft-matching lock'
+  );
+});
+

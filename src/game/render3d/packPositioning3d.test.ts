@@ -21,11 +21,13 @@ import { CorneringPhysicsSolver } from '../corneringPhysics.ts';
 import { stepPhysics } from '../physics.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import {
+  HARD_CORE_LAT_M,
   MAX_LANE_VEL_MPS,
   MAX_LANE_VEL_SPRINT_OR_EVADE_MPS,
   MIN_LAT_M,
   PackPositioning3D,
   ROAD_USABLE_HALF_WIDTH_M,
+  SOFT_BUFFER_LAT_M,
 } from './packPositioning3d.ts';
 
 function makeTestRider(overrides: Partial<RiderState>): RiderState {
@@ -418,7 +420,7 @@ test('Force D: 60-rider dense peloton maintains road bounds & solid bike clearan
       const dLat = Math.abs(pB.laneM - pA.laneM);
       if (dLong < 1.3) {
         assert.ok(
-          dLat >= MIN_LAT_M * 0.92 - 0.05 || dLong >= 0.4,
+          dLat >= HARD_CORE_LAT_M + 0.15 || dLong >= 0.4,
           `pair (${i},${j}) cleared or offset (dLong=${dLong.toFixed(2)}, dLat=${dLat.toFixed(2)})`
         );
       }
@@ -2088,7 +2090,577 @@ test('PackPositioning3D aligns eligible leader onto furthest-ahead same-group pr
   assert.equal(solver.getRiderSpatialState('alpha-leader')!.protectTargetKey, null);
 });
 
+test('Narrower ~60% pack envelope leaves ~20% open gutters on straights for MOVING_UP and ATTACKING riders', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-60pct-pack',
+    name: 'Straight 60% Pack',
+    description: 'Flat straight road',
+    theme: 'alpine',
+    totalDistanceKm: 5,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: 5, description: 'Straight tarmac', avgGradient: 0, maxGradient: 0 },
+    ],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
 
+  // 28-rider bunch at standard cruising pace (11.5 m/s) so PELOTON archetype is used
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 28; i++) {
+    const row = Math.floor(i / 4);
+    const col = i % 4;
+    riders.push(
+      makeTestRider({
+        id: `b-${i}`,
+        bib: i + 1,
+        distance: 1000 - row * 2.2 - (col % 2) * 0.35,
+        speed: 11.5,
+        power: i < 2 ? 320 : 210,
+        targetPower: i < 2 ? 320 : 210,
+        targetRole: i < 2 ? 'pull' : 'draft',
+        pacelinePhase: i < 2 ? 'pulling' : 'following',
+        laneOffset: ((col - 1.5) / 1.5) * 0.85,
+      })
+    );
+  }
 
+  // Add an actively attacking rider moving up the open ~20% right gutter beside the pack belly
+  const attacker = makeTestRider({
+    id: 'attacker-gutter',
+    bib: 99,
+    isPlayer: false,
+    distance: 982,
+    speed: 12.6,
+    power: 520,
+    targetPower: 520,
+    targetRole: 'attack',
+    pacelinePhase: 'following',
+    laneOffset: 1.0,
+  });
+  riders.push(attacker);
+
+  for (let f = 0; f < 120; f++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  // Measure drafting/cruising lateral span (excluding front pullers and attacker)
+  let minDraftLane = Infinity;
+  let maxDraftLane = -Infinity;
+  for (let i = 2; i < 28; i++) {
+    const p = solver.getPlacement(`b-${i}`)!;
+    if (p.laneM < minDraftLane) minDraftLane = p.laneM;
+    if (p.laneM > maxDraftLane) maxDraftLane = p.laneM;
+  }
+  const usableRoadWidthM = ROAD_USABLE_HALF_WIDTH_M * 2;
+  const draftSpanM = maxDraftLane - minDraftLane;
+  assert.ok(
+    draftSpanM <= usableRoadWidthM * 0.66,
+    `drafting/cruising pack stays within ~60% road width (${draftSpanM.toFixed(2)}m <= ${(usableRoadWidthM * 0.66).toFixed(2)}m)`
+  );
+  assert.ok(
+    Math.abs(minDraftLane) <= ROAD_USABLE_HALF_WIDTH_M * 0.68 && Math.abs(maxDraftLane) <= ROAD_USABLE_HALF_WIDTH_M * 0.68,
+    `both road gutters remain open outside 60% band (min=${minDraftLane.toFixed(2)}m, max=${maxDraftLane.toFixed(2)}m)`
+  );
+
+  // Attacker riding outside in the open ~20% right gutter is not pulled inward into the 60% envelope
+  const attackerLane = solver.getPlacement('attacker-gutter')!.laneM;
+  assert.ok(
+    attackerLane > maxDraftLane + 0.35,
+    `attacking rider freely uses open right gutter (${attackerLane.toFixed(2)}m vs pack edge ${maxDraftLane.toFixed(2)}m)`
+  );
+});
+
+test('Apex clamping sweeps the 60% pack band to inside gutter through corners, opening ~40% outside arc', () => {
+  const course = buildCornerTestCourse();
+  const spline = new CourseSpline3D(course);
+  const frame = createRoadFrame3D();
+
+  // Locate peak positive curvature (right turn -> inside curb is +ROAD_USABLE_HALF_WIDTH_M)
+  let rightApexDist = 0;
+  let rightPeakCurv = 0;
+  for (let d = 50; d < spline.totalDistanceM - 50; d += 5) {
+    spline.sampleRoadFrame(d, 0, frame);
+    if (frame.curvature > rightPeakCurv) {
+      rightPeakCurv = frame.curvature;
+      rightApexDist = d;
+    }
+  }
+  assert.ok(rightPeakCurv > 0.008);
+
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+  const startDist = rightApexDist - 18;
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 24; i++) {
+    const row = Math.floor(i / 4);
+    const col = i % 4;
+    riders.push(
+      makeTestRider({
+        id: `c-${i}`,
+        bib: i + 1,
+        distance: startDist - row * 2.0,
+        speed: 12.2,
+        power: i === 0 ? 330 : 210,
+        targetPower: i === 0 ? 330 : 210,
+        targetRole: i === 0 ? 'pull' : 'draft',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        laneOffset: (col - 1.5) * 0.35,
+      })
+    );
+  }
+
+  for (let f = 0; f < 45; f++) {
+    // Keep belly centered right at the apex bend to verify steady-state apex clamping
+    for (let i = 0; i < riders.length; i++) {
+      const row = Math.floor(i / 4);
+      riders[i].distance = rightApexDist - 6 - row * 2.0;
+    }
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  let minPackLane = Infinity;
+  let maxPackLane = -Infinity;
+  for (let i = 1; i < riders.length; i++) {
+    const lane = solver.getPlacement(`c-${i}`)!.laneM;
+    if (lane < minPackLane) minPackLane = lane;
+    if (lane > maxPackLane) maxPackLane = lane;
+  }
+
+  // Right bend apex: pack shifts right into the inside gutter (+maxLane), opening ~40% clear outside road (left side, negative laneM)
+  const insideGap = ROAD_USABLE_HALF_WIDTH_M - maxPackLane;
+  const clearOutsideWidth = minPackLane - -ROAD_USABLE_HALF_WIDTH_M;
+  const usableWidth = ROAD_USABLE_HALF_WIDTH_M * 2;
+  assert.ok(
+    maxPackLane > 1.8 && insideGap < 1.35,
+    `pack clamps against inside right gutter at apex (maxPackLane=${maxPackLane.toFixed(2)}m, insideGap=${insideGap.toFixed(2)}m)`
+  );
+  assert.ok(
+    clearOutsideWidth >= usableWidth * 0.35,
+    `~40% outside arc stays clear for passing (clearOutside=${clearOutsideWidth.toFixed(2)}m vs usable=${usableWidth.toFixed(2)}m)`
+  );
+});
+
+test('30-50m corner lookahead biases MOVING_UP and FORMING_TRAIN passing side away from closing inside gutter', () => {
+  const course = buildCornerTestCourse();
+  const spline = new CourseSpline3D(course);
+  const frame = createRoadFrame3D();
+
+  // Locate peak positive curvature (right turn -> inside curb will be +laneM, outside arc will be -laneM)
+  let rightApexDist = 0;
+  let rightPeakCurv = 0;
+  for (let d = 50; d < spline.totalDistanceM - 50; d += 5) {
+    spline.sampleRoadFrame(d, 0, frame);
+    if (frame.curvature > rightPeakCurv) {
+      rightPeakCurv = frame.curvature;
+      rightApexDist = d;
+    }
+  }
+  assert.ok(rightPeakCurv > 0.008);
+
+  // Position group ~42m before right apex (within 30-50m lookahead window)
+  const distBeforeCorner = Math.max(20, rightApexDist - 42);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const slowWheel = makeTestRider({
+    id: 'mu-blocker',
+    bib: 1,
+    distance: distBeforeCorner + 1.5,
+    speed: 10.5,
+    power: 220,
+    targetPower: 220,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.08,
+  });
+  // Rider moving up from slightly right of center (+0.35m) where straight-road symmetry would normally tempt right gutter,
+  // but 40m lookahead sees strong right bend ahead -> biases pass side to left outside arc (-1).
+  const movingUpRider = makeTestRider({
+    id: 'mu-passer',
+    bib: 2,
+    distance: distBeforeCorner - 0.1,
+    speed: 12.6,
+    power: 430,
+    targetPower: 430,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+    lastAccelMps2: 0.30,
+    laneOffset: 0.16,
+  });
+  // FORMING_TRAIN rider whose stale 2D filterSide was +1 (right/inside), overridden toward outside (-1) by 30-50m lookahead
+  const trainRider = makeTestRider({
+    id: 'mu-train',
+    bib: 3,
+    distance: distBeforeCorner - 3.5,
+    speed: 12.4,
+    power: 390,
+    targetPower: 390,
+    sprintTrainStatus: 'FORMING_TRAIN',
+    sprintTrainLaneNormX: 0.25,
+    sprintTrainFilterSide: 1,
+    laneOffset: 0.25,
+  });
+
+  for (let f = 0; f < 45; f++) {
+    slowWheel.distance = distBeforeCorner + 1.5;
+    movingUpRider.distance = distBeforeCorner - 0.1;
+    trainRider.distance = distBeforeCorner - 3.5;
+    solver.update([slowWheel, movingUpRider, trainRider], spline, dt, spline.totalDistanceM, false);
+  }
+
+  const stPasser = solver.getRiderSpatialState('mu-passer')!;
+  assert.ok(stPasser.lookaheadCornerCurv > 0.0025, `30-50m lookahead detected approaching right turn (${stPasser.lookaheadCornerCurv.toFixed(4)})`);
+  assert.equal(stPasser.passSide, -1, 'MOVING_UP rider selects outside (-1 left) passing side away from closing right curb');
+
+  const pTrain = solver.getPlacement('mu-train')!;
+  assert.ok(
+    pTrain.laneM < -0.5,
+    `FORMING_TRAIN rider avoids closing inside right edge and filters toward left outside gutter (laneM=${pTrain.laneM.toFixed(2)}m)`
+  );
+});
+
+test('Two-tier shoulder-rubbing enforces Hard Core non-overlap, avoids Soft Buffer braking, and gives priority riders lateral yield', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-two-tier',
+    name: 'Straight Two Tier',
+    description: 'Flat straight road',
+    theme: 'alpine',
+    totalDistanceKm: 5,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: 5, description: 'Straight tarmac', avgGradient: 0, maxGradient: 0 },
+    ],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const dt = 1 / 30;
+
+  // 1) Hard Core (~0.48m): tightly overlapping side-by-side peers cannot remain inside Hard Core frame/bar zone
+  const hardSolver = new PackPositioning3D();
+  const hA = makeTestRider({
+    id: 'hard-a',
+    distance: 1000.0,
+    speed: 12.0,
+    power: 350,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: 0.0,
+  });
+  const hB = makeTestRider({
+    id: 'hard-b',
+    distance: 1000.0,
+    speed: 12.0,
+    power: 350,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: 0.03,
+  });
+  for (let f = 0; f < 30; f++) {
+    hA.distance += 12.0 * dt;
+    hB.distance += 12.0 * dt;
+    hardSolver.update([hA, hB], spline, dt, spline.totalDistanceM, false);
+  }
+  const hardGap = Math.abs((hB.lane3dM ?? 0) - (hA.lane3dM ?? 0));
+  assert.ok(
+    hardGap >= HARD_CORE_LAT_M - 0.02,
+    `Hard Core strictly prevents frame/bar overlap (gap=${hardGap.toFixed(2)}m >= ${HARD_CORE_LAT_M}m)`
+  );
+
+  // 2) Soft Buffer (0.55..0.82m): triggers gentle lateral separation AND zero braking/speed clamp in drafting.ts
+  const softLead = makeTestRider({
+    id: 'soft-lead',
+    distance: 1001.2,
+    speed: 11.4,
+    power: 220,
+    targetPower: 220,
+    laneOffset: 0,
+    lane3dM: 0,
+  });
+  const softRubbingMover = makeTestRider({
+    id: 'soft-mover',
+    distance: 1000.0,
+    speed: 12.8,
+    power: 420,
+    targetPower: 420,
+    laneOffset: 0.2,
+    lane3dM: 0.62, // strictly outside Hard Core (0.50m) but inside Soft Buffer (0.82m)
+  });
+  apply3DSoftWheelLockAndBlocking([softLead, softRubbingMover], dt);
+  assert.equal(
+    Boolean(softRubbingMover.isWheelLocked3D),
+    false,
+    'Soft Buffer lateral proximity (0.62m > 0.50m Hard Core) must NOT trigger wheel-lock blocking/braking'
+  );
+  assert.equal(
+    softRubbingMover.wheelLockLeaderId,
+    null,
+    'Soft Buffer shoulder-rubbing leaves wheelLockLeaderId clear'
+  );
+  assert.equal(
+    softRubbingMover.speed,
+    12.8,
+    'Soft Buffer shoulder-rubbing preserves rider speed without wheel-lock throttling'
+  );
+
+  // 3) Lateral Priority in Soft Buffer (~0.60m apart) inside a peloton:
+  //    MOVING_UP / FORMING_TRAIN / ATTACKING riders cause CRUISING/DRAFTING peers to subtly yield sideways
+  for (const label of ['MOVING_UP', 'FORMING_TRAIN', 'ATTACKING'] as const) {
+    const prioSolver = new PackPositioning3D();
+    const pelotonContext: RiderState[] = [];
+    for (let k = 0; k < 14; k++) {
+      pelotonContext.push(
+        makeTestRider({
+          id: `ctx-${label}-${k}`,
+          distance: k < 7 ? 1507.0 + k * 2.2 : 1493.0 - (k - 7) * 2.2,
+          speed: 11.8,
+          power: k === 6 ? 320 : 220,
+          targetPower: k === 6 ? 320 : 220,
+          targetRole: k === 6 ? 'pull' : 'draft',
+          pacelinePhase: k === 6 ? 'pulling' : 'following',
+          laneOffset: 0.0,
+        })
+      );
+    }
+    const cruiser = makeTestRider({
+      id: `cruiser-${label}`,
+      distance: 1500.0,
+      speed: 11.8,
+      power: 230,
+      targetPower: 230,
+      targetRole: 'draft',
+      pacelinePhase: 'following',
+      laneOffset: 0.25, // ~ +0.55m (inside Soft Buffer & inside 60% envelope)
+    });
+    const priorityRider = makeTestRider({
+      id: `prio-${label}`,
+      distance: 1500.0,
+      speed: label === 'ATTACKING' ? 13.4 : 12.8,
+      power: label === 'ATTACKING' ? 520 : 410,
+      targetPower: label === 'ATTACKING' ? 520 : 410,
+      targetRole: label === 'ATTACKING' ? 'attack' : label === 'MOVING_UP' ? 'auto' : 'draft',
+      pacelinePhase: 'following',
+      lastAccelMps2: 0.35,
+      sprintTrainStatus: label === 'FORMING_TRAIN' ? 'FORMING_TRAIN' : undefined,
+      sprintTrainLaneNormX: label === 'FORMING_TRAIN' ? 0.0 : undefined,
+      laneOffset: 0.0, // center -> ~0.55m initial gap (inside [0.48, 0.82] Soft Buffer, outside Hard Core)
+    });
+    const group = [...pelotonContext, cruiser, priorityRider];
+
+    // Initial pre-collision lanes (laneOffset * 2.2): cruiser at +0.55m, priorityRider at 0.0m
+    const startCruiserLane = 0.25 * 2.2;
+    const startPrioLane = 0.0;
+
+    for (let f = 0; f < 24; f++) {
+      for (const r of group) r.distance += 11.8 * dt;
+      prioSolver.update(group, spline, dt, spline.totalDistanceM, false);
+    }
+
+    const finalGap = Math.abs((priorityRider.lane3dM ?? 0) - (cruiser.lane3dM ?? 0));
+    const cruiserYield = Math.abs((cruiser.lane3dM ?? 0) - startCruiserLane);
+    const prioShift = Math.abs((priorityRider.lane3dM ?? 0) - startPrioLane);
+    assert.ok(
+      finalGap >= SOFT_BUFFER_LAT_M - 0.14,
+      `${label} pair separates smoothly inside/past Soft Buffer (gap=${finalGap.toFixed(2)}m)`
+    );
+    assert.ok(
+      cruiserYield > prioShift * 1.3,
+      `${label} priority causes cruising/drafting rider to yield more laterally (cruiserYield=${cruiserYield.toFixed(3)}m vs prioShift=${prioShift.toFixed(3)}m)`
+    );
+  }
+});
+
+test('Proactive go-around steering scans 3-4m ahead for MOVING_UP riders and picks nearest open edge early', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-go-around',
+    name: 'Straight Go Around',
+    description: 'Flat straight road',
+    theme: 'alpine',
+    totalDistanceKm: 5,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: 5, description: 'Straight tarmac', avgGradient: 0, maxGradient: 0 },
+    ],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const dt = 1 / 30;
+
+  // Scenario A: Blocker sits ~3.8m ahead of a faster MOVING_UP rider starting slightly right (+1.05m).
+  // Both sides clear -> closer open right edge (+3.15m) should be selected EARLY before closing within 2m.
+  const solverA = new PackPositioning3D();
+  const blockerA = makeTestRider({
+    id: 'blocker-a',
+    distance: 1003.8,
+    speed: 11.4,
+    power: 220,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.34, // ~1.07m
+  });
+  const moverA = makeTestRider({
+    id: 'mover-a',
+    distance: 1000.0,
+    speed: 12.7,
+    power: 430,
+    targetPower: 430,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+    lastAccelMps2: 0.30,
+    laneOffset: 0.34, // ~1.07m (closer to right edge +3.15m than left edge -3.15m)
+  });
+
+  // Step 30 frames (1.0s): mover closes from 3.8m -> 2.5m behind blocker (still clear of rear wheel)
+  for (let f = 0; f < 30; f++) {
+    blockerA.distance += 11.4 * dt;
+    moverA.distance += 12.7 * dt;
+    solverA.update([blockerA, moverA], spline, dt, spline.totalDistanceM, false);
+  }
+  const stMoverA = solverA.getRiderSpatialState('mover-a')!;
+  assert.equal(stMoverA.passTargetId, 'blocker-a', 'MOVING_UP rider detects slower blocker ~3.8m ahead early');
+  assert.equal(stMoverA.passSide, 1, 'With both sides open, closer right road edge (+1) is chosen');
+  assert.ok(
+    (moverA.lane3dM ?? 0) > (blockerA.lane3dM ?? 0) + 0.50,
+    `MOVING_UP rider steers laterally early before hitting blocker rear wheel (moverLane=${(moverA.lane3dM ?? 0).toFixed(2)}m, blockerLane=${(blockerA.lane3dM ?? 0).toFixed(2)}m)`
+  );
+
+  // Scenario B: Now place an obstructing rider in that right passing corridor -> should scan and switch to open left (-1)
+  const solverB = new PackPositioning3D();
+  const blockerB = makeTestRider({
+    id: 'blocker-b',
+    distance: 1003.8,
+    speed: 11.4,
+    power: 220,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.43, // ~0.95m
+  });
+  const rightObs = makeTestRider({
+    id: 'right-obs',
+    distance: 1004.5,
+    speed: 11.4,
+    power: 220,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.92, // ~2.02m -> blocks right pass around blockerB (~2.03m)
+  });
+  const moverB = makeTestRider({
+    id: 'mover-b',
+    distance: 1000.0,
+    speed: 12.7,
+    power: 430,
+    targetPower: 430,
+    targetRole: 'pull',
+    pacelinePhase: 'following',
+    lastAccelMps2: 0.30,
+    laneOffset: 0.43,
+  });
+
+  for (let f = 0; f < 30; f++) {
+    blockerB.distance += 11.4 * dt;
+    rightObs.distance += 11.4 * dt;
+    moverB.distance += 12.7 * dt;
+    solverB.update([blockerB, rightObs, moverB], spline, dt, spline.totalDistanceM, false);
+  }
+  const stMoverB = solverB.getRiderSpatialState('mover-b')!;
+  assert.equal(stMoverB.passTargetId, 'blocker-b', 'MOVING_UP rider detects blocker ~3.8m ahead');
+  assert.equal(stMoverB.passSide, -1, 'When closer right corridor is occupied, scans and steers into open left gap (-1)');
+});
+
+test('Active ALIGNING/PULLING Sprint Train holds lateral collision priority and deflects cutting rivals while staying wheel-locked', () => {
+  const spline = new CourseSpline3D({
+    id: 'flat-train-priority',
+    name: 'Flat Train Priority',
+    theme: 'alpine',
+    description: '',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'flat-0',
+        name: 'Flat',
+        startKm: 0,
+        endKm: 10,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  });
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  // Train in Center-Right virtual lane (normX = +0.26 -> ~+0.72m)
+  const trainLead = makeTestRider({
+    id: 'trn-0',
+    team: 'Train Squad',
+    distance: 2002.15,
+    speed: 15.0,
+    power: 430,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    laneOffset: 0.26,
+    sprintTrainTeam: 'Train Squad',
+    sprintTrainPhase: 'PULLING',
+    sprintTrainStatus: 'IN_TRAIN',
+    sprintTrainSlotIndex: 0,
+    sprintTrainLaneNormX: 0.26,
+  });
+  const trainWheel = makeTestRider({
+    id: 'trn-1',
+    team: 'Train Squad',
+    distance: 2000.0,
+    speed: 15.0,
+    power: 350,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    followTargetId: 'trn-0',
+    laneOffset: 0.26,
+    sprintTrainTeam: 'Train Squad',
+    sprintTrainPhase: 'PULLING',
+    sprintTrainStatus: 'IN_TRAIN',
+    sprintTrainSlotIndex: 1,
+    sprintTrainLaneNormX: 0.26,
+  });
+  // Rival tries to cut directly across the train's lane right beside trn-1
+  const cuttingRival = makeTestRider({
+    id: 'rival-cut',
+    team: 'Rival Squad',
+    distance: 2000.05,
+    speed: 15.0,
+    power: 440,
+    targetPower: 440,
+    targetRole: 'attack',
+    attackCommitTimer: 3.0,
+    laneOffset: 0.34, // Initially just 0.2m to the right of trn-1, overlapping the hard/soft lateral core
+  });
+
+  const riders = [trainLead, trainWheel, cuttingRival];
+
+  // Stabilize for 45 frames (1.5s)
+  for (let f = 0; f < 45; f++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const leadLane = trainLead.lane3dM ?? 0;
+  const wheelLane = trainWheel.lane3dM ?? 0;
+  const rivalLane = cuttingRival.lane3dM ?? 0;
+
+  assert.ok(
+    Math.abs(wheelLane - leadLane) < 0.22,
+    `Trailing train rider must remain tightly wheel-locked behind slot 0 (|dLane|=${Math.abs(wheelLane - leadLane).toFixed(3)}m)`
+  );
+  assert.ok(
+    Math.abs(rivalLane - wheelLane) >= 0.50,
+    `Cutting rival must be deflected laterally away from the active train lane (rival=${rivalLane.toFixed(2)}m, train=${wheelLane.toFixed(2)}m)`
+  );
+});
 
 

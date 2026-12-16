@@ -71,7 +71,6 @@ import {
   SHIPPED_STAGE_RACE_PRESETS,
 } from './shippedCourses.ts';
 import { CLASSIC_ROUTE } from './track.ts';
-import { triggerBackgroundFarTerrainSampling } from './farTerrainSampler.ts';
 
 export const STAGE_RACE_SLOT_COUNT = 3;
 export const STAGE_RACE_SLOTS_STORAGE_KEY = 'velopixel_stage_race_slots_v1';
@@ -786,9 +785,6 @@ export async function fetchGpxStageRoute(stage: StageRaceStage): Promise<CourseR
     classificationHint: 'stage-race',
   };
   let built = buildCourseRouteFromGpxXml(xml, stage.name, stage.id, stage.gpxUrl, hint);
-
-  // Trigger non-blocking background far-terrain sampling & IndexedDB caching
-  triggerBackgroundFarTerrainSampling({ course: built });
 
   if (stage.startLocation && stage.finishLocation) {
     built = {
@@ -1899,6 +1895,9 @@ export function serializeMidStageRiders(riders: RiderState[]): MidStageRiderSnap
     contestingBannerDistanceMeters: r.contestingBannerDistanceMeters,
     contestingBannerType: r.contestingBannerType,
     postBannerDriftRemainingSec: r.postBannerDriftRemainingSec,
+    isProtectedSprinter: r.isProtectedSprinter,
+    leadOutOrder: r.leadOutOrder,
+    includeInSprintTrain: r.includeInSprintTrain,
   }));
 }
 
@@ -2048,6 +2047,9 @@ export function restoreMidStageRiders(
       contestingBannerDistanceMeters: snap.contestingBannerDistanceMeters,
       contestingBannerType: snap.contestingBannerType,
       postBannerDriftRemainingSec: snap.postBannerDriftRemainingSec,
+      isProtectedSprinter: snap.isProtectedSprinter,
+      leadOutOrder: snap.leadOutOrder,
+      includeInSprintTrain: snap.includeInSprintTrain,
       statusEmoji: null,
       statusEmojiTimer: 0,
       recentSpeech: null,

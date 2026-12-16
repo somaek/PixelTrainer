@@ -1,0 +1,6 @@
+{
+  "summary": "Implementation plan for upgrading the peloton chase AI with 3-tier catch-rate urgency (CONTROLLED/URGENT/FULL_GAS), multi-team chase coalitions, sacrificial domestique rotations without front bottlenecking, sheltered leaders until <=8 km, and race feed escalation notifications.",
+  "updatedAt": "2026-12-06T14:57:46.820679594Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

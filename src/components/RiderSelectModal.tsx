@@ -19,7 +19,7 @@ import {
   searchProRiders,
 } from '../game/roster.ts';
 import { getNationalTeamDisplayName } from '../game/nationalTeams.ts';
-import { getRiderLastName } from '../game/pixelRenderer.ts';
+import { getRiderLastName } from '../game/riderNames.ts';
 import { getRiderHeightCm } from '../game/riderPhysique.ts';
 import { soundManager } from '../game/audio.ts';
 

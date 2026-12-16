@@ -27,7 +27,7 @@ import {
   getSortedSprintStandings,
   getSortedTeamStandings,
 } from './stageRace.ts';
-import { getRiderLastName } from './pixelRenderer.ts';
+import { getRiderLastName } from './riderNames.ts';
 import { appHeavyStorage, type StorageLike } from './appStorage.ts';
 
 export const TRAINER_RACE_HISTORY_STORAGE_KEY = 'velopixel_trainer_race_history_v1';

@@ -1081,19 +1081,19 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
             {tour.id === 'tour-de-france-femmes-2026' && (
               <div
                 data-testid="tdff-2026-banner"
-                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-sky-700 via-sky-400 to-[#2f6707] h-24 sm:h-28"
+                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-[#1e4e8c] via-[#4a90c8] to-[#2f6707] h-24 sm:h-28"
               >
-                <img
-                  src="/assets/far-french-countryside.png"
-                  alt=""
-                  className="absolute inset-x-0 bottom-4 w-full h-20 object-cover [image-rendering:pixelated]"
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-6 h-12 bg-gradient-to-t from-[#365f3b]/80 via-[#4e7a56]/55 to-transparent"
+                  style={{ clipPath: 'polygon(0 100%, 0 58%, 16% 32%, 34% 55%, 54% 18%, 74% 48%, 90% 28%, 100% 45%, 100% 100%)' }}
                 />
-                <img
-                  src="/assets/mid-french-countryside.png"
-                  alt="Tour de France Femmes 2026 - Mont Ventoux, Vineyards & French Alps"
-                  className="absolute inset-x-0 bottom-0 w-full h-16 object-cover [image-rendering:pixelated]"
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[#1f4d18] to-[#3f7c4c]"
+                  style={{ clipPath: 'polygon(0 100%, 0 42%, 22% 24%, 46% 48%, 68% 22%, 88% 40%, 100% 28%, 100% 100%)' }}
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/30 to-transparent flex flex-col justify-end p-2 text-white">
+                <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/25 to-transparent flex flex-col justify-end p-2 text-white">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-pixel text-[10px] bg-[#FFD700] text-[#121824] border border-[#070B14] px-1.5 py-0.5 font-bold">
                       🇫🇷 TDFF 2026

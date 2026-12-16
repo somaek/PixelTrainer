@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan for upgrading 3D tree geometry, baked volumetric canopy AO, satellite-harmonized color palettes, organic multi-age grove clumping, and zero-CPU foliage wind sway across the 3D scenery and roadside clutter pipelines while preserving 60fps InstancedMesh performance.",
+  "updatedAt":  "2026-12-09T19:10:20.523131029Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

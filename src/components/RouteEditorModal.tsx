@@ -9,7 +9,6 @@ import {
   CourseSector,
   FinishPointsType,
   KomCategory,
-  RoadsideTextureId,
   RouteTheme,
   SceneryPresetId,
 } from '../game/types.ts';
@@ -66,16 +65,11 @@ import {
   formatSummitFinishHighlight,
   resolveOsmRouteLocations,
 } from '../game/gpxLocation.ts';
-import { triggerBackgroundFarTerrainSampling } from '../game/farTerrainSampler.ts';
 import {
-  FAR_LAYER_OPTIONS,
   GpxTerrainStats,
-  MID_LAYER_OPTIONS,
-  ROADSIDE_TEXTURE_OPTIONS,
   SCENERY_PRESET_LIST,
   SceneryGeoData,
   computeGpxTerrainStats,
-  getSceneryPreset,
   normalizeSceneryPresetId,
   selectDefaultScenery,
 } from '../game/scenerySelector.ts';
@@ -143,9 +137,6 @@ export const THEME_OPTIONS: Array<{
   skyTo: string;
   landColor: string;
   accentHex: string;
-  farLayer: string;
-  midLayer: string;
-  roadsideTexture: RoadsideTextureId;
 }> = SCENERY_PRESET_LIST.map((preset) => {
   const visual = PRESET_LAND_COLORS[preset.id];
   return {
@@ -157,9 +148,6 @@ export const THEME_OPTIONS: Array<{
     skyTo: preset.skyBottomColor,
     landColor: visual.landColor,
     accentHex: visual.accentHex,
-    farLayer: preset.farLayer,
-    midLayer: preset.midLayer,
-    roadsideTexture: preset.roadsideTexture,
   };
 });
 
@@ -263,9 +251,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
   const [profileClickMode, setProfileClickMode] = useState<'segment' | 'feed'>('segment');
   const [finishPointsType, setFinishPointsType] = useState<FinishPointsType | undefined>(undefined);
   const [finishKomCategory, setFinishKomCategory] = useState<KomCategory | undefined>(undefined);
-  const [farLayerOverride, setFarLayerOverride] = useState<string>('');
-  const [midLayerOverride, setMidLayerOverride] = useState<string>('');
-  const [roadsideTextureOverride, setRoadsideTextureOverride] = useState<RoadsideTextureId | ''>('');
 
   // GPX Location, Summit Finish & Auto-Naming State
   const [locationMeta, setLocationMeta] = useState<RouteLocationMetadata | null>(null);
@@ -335,9 +320,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(hydrated.finishPointsType);
       setFinishKomCategory(hydrated.finishKomCategory);
-      setFarLayerOverride(hydrated.farLayerOverride || '');
-      setMidLayerOverride(hydrated.midLayerOverride || '');
-      setRoadsideTextureOverride(hydrated.roadsideTextureOverride || '');
       setGpxParsed(null);
       setSelectedSectorIndex(0);
       setViewMode('customize');
@@ -357,9 +339,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(undefined);
       setFinishKomCategory(undefined);
-      setFarLayerOverride('');
-      setMidLayerOverride('');
-      setRoadsideTextureOverride('');
       setEditingSavedId(null);
       setGpxParsed(null);
       setSelectedSectorIndex(0);
@@ -493,20 +472,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
         updateName: !preserveTitle?.trim(),
       });
 
-      // Trigger non-blocking far-terrain prefetch & IndexedDB caching for imported GPX routes
-      triggerBackgroundFarTerrainSampling(
-        { course: built },
-        {
-          onResolved: (profile) => {
-            setWorkingRoute((prevRoute) =>
-              prevRoute && prevRoute.id === built.id
-                ? { ...prevRoute, farTerrain: profile }
-                : prevRoute
-            );
-          },
-        }
-      );
-
       setLocationMeta(resolvedMeta);
       setWorkingRoute(built);
       setStageTitle(built.name);
@@ -516,9 +481,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(undefined);
       setFinishKomCategory(undefined);
-      setFarLayerOverride('');
-      setMidLayerOverride('');
-      setRoadsideTextureOverride('');
       setSelectedSectorIndex(0);
       setEditingSavedId(null);
       setSourceOrigin(origin);
@@ -830,9 +792,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     setProfileClickMode('segment');
     setFinishPointsType(hydrated.finishPointsType);
     setFinishKomCategory(hydrated.finishKomCategory);
-    setFarLayerOverride(hydrated.farLayerOverride || '');
-    setMidLayerOverride(hydrated.midLayerOverride || '');
-    setRoadsideTextureOverride(hydrated.roadsideTextureOverride || '');
     setGpxParsed(null);
     setSelectedSectorIndex(0);
     setSaveNotice(null);
@@ -891,9 +850,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       sourceOrigin,
       finishPointsType,
       finishKomCategory: finishPointsType === 'kom' ? finishKomCategory : undefined,
-      farLayerOverride: farLayerOverride || undefined,
-      midLayerOverride: midLayerOverride || undefined,
-      roadsideTextureOverride: roadsideTextureOverride || undefined,
       ...(locationMeta
         ? {
             startLocation: locationMeta.startLocation,
@@ -916,9 +872,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     sourceOrigin,
     finishPointsType,
     finishKomCategory,
-    farLayerOverride,
-    midLayerOverride,
-    roadsideTextureOverride,
     locationMeta,
   ]);
 
@@ -1067,9 +1020,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       sourceOrigin,
       finishPointsType,
       finishKomCategory: finishPointsType === 'kom' ? finishKomCategory : undefined,
-      farLayerOverride: farLayerOverride || undefined,
-      midLayerOverride: midLayerOverride || undefined,
-      roadsideTextureOverride: roadsideTextureOverride || undefined,
       ...(locationMeta
         ? {
             startLocation: locationMeta.startLocation,
@@ -2640,135 +2590,6 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                           );
                         })}
                       </div>
-
-                      {/* Manual Mix-and-Match Layer & Roadside Overrides */}
-                      {(() => {
-                        const activePreset = getSceneryPreset(
-                          currentSector.theme || dominantTheme
-                        );
-                        const hasOverrides = Boolean(
-                          farLayerOverride || midLayerOverride || roadsideTextureOverride
-                        );
-                        return (
-                          <div className="bg-[#0B0F1A] border border-[#2C3B59] p-3 space-y-2.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div>
-                                <div className="text-xs font-bold text-[#FFD700]">
-                                  Mix-and-Match Layer &amp; Roadside Overrides (Optional)
-                                </div>
-                                <div className="text-[11px] text-slate-400">
-                                  Override individual parallax PNG layers or lock a specific roadside grass/verge texture across the entire course.
-                                </div>
-                              </div>
-                              {hasOverrides && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFarLayerOverride('');
-                                    setMidLayerOverride('');
-                                    setRoadsideTextureOverride('');
-                                    setSaveNotice(null);
-                                  }}
-                                  className="text-xs text-[#00E5FF] hover:underline cursor-pointer whitespace-nowrap"
-                                >
-                                  Reset to Preset Defaults
-                                </button>
-                              )}
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                              {/* Far Layer Override */}
-                              <div>
-                                <label
-                                  htmlFor="route-far-layer-override"
-                                  className="block text-[11px] text-slate-300 font-bold mb-1"
-                                >
-                                  Far Background Layer
-                                </label>
-                                <select
-                                  id="route-far-layer-override"
-                                  value={farLayerOverride}
-                                  onChange={(e) => {
-                                    userEditedSceneryRef.current = true;
-                                    setFarLayerOverride(e.target.value);
-                                    setSaveNotice(null);
-                                  }}
-                                  className="w-full bg-[#121824] border border-[#3A4D73] text-slate-100 text-xs px-2 py-1.5 focus:outline-none focus:border-[#00E5FF]"
-                                >
-                                  <option value="">
-                                    Preset Default ({activePreset.farLayer.replace('/assets/', '')})
-                                  </option>
-                                  {FAR_LAYER_OPTIONS.map((layer) => (
-                                    <option key={layer.path} value={layer.path}>
-                                      {layer.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              {/* Mid Layer Override */}
-                              <div>
-                                <label
-                                  htmlFor="route-mid-layer-override"
-                                  className="block text-[11px] text-slate-300 font-bold mb-1"
-                                >
-                                  Midground Layer
-                                </label>
-                                <select
-                                  id="route-mid-layer-override"
-                                  value={midLayerOverride}
-                                  onChange={(e) => {
-                                    userEditedSceneryRef.current = true;
-                                    setMidLayerOverride(e.target.value);
-                                    setSaveNotice(null);
-                                  }}
-                                  className="w-full bg-[#121824] border border-[#3A4D73] text-slate-100 text-xs px-2 py-1.5 focus:outline-none focus:border-[#00E5FF]"
-                                >
-                                  <option value="">
-                                    Preset Default ({activePreset.midLayer.replace('/assets/', '')})
-                                  </option>
-                                  {MID_LAYER_OPTIONS.map((layer) => (
-                                    <option key={layer.path} value={layer.path}>
-                                      {layer.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              {/* Roadside Texture Override */}
-                              <div>
-                                <label
-                                  htmlFor="route-roadside-texture-override"
-                                  className="block text-[11px] text-slate-300 font-bold mb-1"
-                                >
-                                  Roadside Texture (Locked)
-                                </label>
-                                <select
-                                  id="route-roadside-texture-override"
-                                  value={roadsideTextureOverride}
-                                  onChange={(e) => {
-                                    userEditedSceneryRef.current = true;
-                                    setRoadsideTextureOverride(
-                                      e.target.value as RoadsideTextureId | ''
-                                    );
-                                    setSaveNotice(null);
-                                  }}
-                                  className="w-full bg-[#121824] border border-[#3A4D73] text-slate-100 text-xs px-2 py-1.5 focus:outline-none focus:border-[#00E5FF]"
-                                >
-                                  <option value="">
-                                    Preset Default ({activePreset.roadsideTexture})
-                                  </option>
-                                  {ROADSIDE_TEXTURE_OPTIONS.map((tex) => (
-                                    <option key={tex.id} value={tex.id}>
-                                      {tex.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })()}
                     </div>
                   </div>
                 )}

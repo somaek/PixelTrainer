@@ -1,0 +1,6 @@
+{
+  "summary":  "Revised implementation plan incorporating user feedback on group harmony:\n1. Attack likelihood is suppressed while a group remains harmonious (smoothly working pacelines maintain cooperation).\n2. As group harmony breaks down, the progressive race-distance attack likelihood curve (10% to 90%+) fully activates, prompting attacks from frustrated or aggressive riders.\n3. Retains all previously confirmed features: trailing groups contesting unclaimed Sprint/KOM banner points (Sprint/KOM jobs only), Grand Tour 5-rider squads bringing each team's highest-rated sprinter across AI and default user squads, same-group behind-attacker reaction spotting, and locked 60 FPS 4x/8x simulation via offscreen parallax caching and decoupled AI cadence.",
+  "updatedAt":  "2026-11-24T14:48:13.714868474Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}
