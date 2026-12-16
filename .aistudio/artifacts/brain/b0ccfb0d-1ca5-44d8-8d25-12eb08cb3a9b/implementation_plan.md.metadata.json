@@ -1,6 +1,0 @@
-{
-  "summary": "Implementation plan to switch the Baroudeur breakaway minigame from instantaneous speed delta/watts to a 10-second rolling Virtual Timing Mat time-gap trend, s/min gap change rate, and gap-rate catch ETA.",
-  "updatedAt": "2026-12-02T18:42:10.462112557Z",
-  "requestFeedback": true,
-  "userFacing": true
-}

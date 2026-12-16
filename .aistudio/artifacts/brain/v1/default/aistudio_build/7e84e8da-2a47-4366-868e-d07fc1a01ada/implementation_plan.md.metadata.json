@@ -1,6 +1,0 @@
-{
-  "summary": "Implementation plan for refactoring Season Mode and Stage Race physiology to use a continuous 0-100 fatigue model, cumulative W' burn and ending glycogen strain, overnight glycogen carry-over penalties below 25%, multi-stat physiological penalties (CP, W', Sprint, Starting Glycogen) that map onto the player's pro power curve, calendar recovery rules across the 26-day schedule, and updated Roster Selection and Stage Start UI.",
-  "updatedAt": "2026-12-04T17:52:11.897446693Z",
-  "requestFeedback": true,
-  "userFacing": true
-}

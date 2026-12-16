@@ -1,6 +1,0 @@
-{
-  "summary":  "Root-cause analysis of current paceline/drafting/steering defects and comprehensive implementation plan for the still-air Paceline Coordinator, explicit 7-state rider machine, Through-and-Off vs Single Paceline modes, human player integration, Group Harmony coupling, smooth lateral steering, and toggleable debug overlay.",
-  "updatedAt":  "2026-12-14T11:25:49.262273233Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

@@ -1,6 +1,0 @@
-{
-  "summary":  "Implementation plan to expand 3D mountain view distance out to an 80–90 km alpine horizon, eliminate Tier 3 mesh poke-through and corridor seam gaps, upgrade midground and foreground satellite tile resolution and streaming radius, and smooth out elevation/slope terrain shading.",
-  "updatedAt":  "2026-12-08T22:17:35.493053398Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}

@@ -1,6 +1,0 @@
-{
-  "summary":  "Implementation plan for VeloPixel Sim covering four gameplay and performance upgrades:\n1. Trailing groups contesting unclaimed Sprint and KOM banner points (restricted to Sprint/KOM job riders, preempting distant chase locks near banners).\n2. Grand Tour 5-rider squad selection guaranteeing each AI team and the default user squad brings its highest-rated sprinter even when ranked outside the team's top 5 overall.\n3. Progressive race-long attack probability curve ramping smoothly from very low in the opening 10% (breakaway-only in the first 25% of team/stage races) to very high in the final 10%, paired with same-group behind-attacker visual reaction logic.\n4. Locked 60 FPS rendering at 4x and 8x simulation speeds via offscreen pre-scaled parallax layer caching, per-tick tactical lookup precomputation, decoupled AI decision cadence, and uniform frame pacing.",
-  "updatedAt":  "2026-11-24T14:43:57.307240146Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}
