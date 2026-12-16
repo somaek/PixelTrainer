@@ -1200,8 +1200,8 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                   </div>
                 </div>
 
-                {/* Slope Feel & Power Smoothing Row */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#2C3B59]">
+                {/* FTMS Road Slope Feel Row */}
+                <div className="pt-2 border-t border-[#2C3B59]">
                   <div>
                     <div className="flex items-center justify-between text-xs mb-1">
                       <label htmlFor="trainer-difficulty-slider" className="font-bold text-slate-200">
@@ -1228,34 +1228,6 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     />
                     <div className="text-[11px] text-slate-400">
                       100% sends true GPX gradient to FTMS trainer; 50% halves steepness feel.
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="text-xs font-bold text-slate-200 mb-1">
-                      Power Smoothing Window:
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {([1, 3] as const).map((sec) => (
-                        <button
-                          key={sec}
-                          type="button"
-                          onClick={() => {
-                            soundManager.playClick();
-                            onChangeProfile({ ...profile, powerSmoothingSeconds: sec });
-                          }}
-                          className={`py-1 px-2 text-xs border font-bold cursor-pointer ${
-                            profile.powerSmoothingSeconds === sec
-                              ? 'bg-[#00E5FF] text-[#121824] border-[#070B14]'
-                              : 'bg-[#161E2E] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
-                          }`}
-                        >
-                          {sec === 1 ? '1s Instant' : '3s Smooth'}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="text-[11px] text-slate-400 mt-1">
-                      3s rolling average steadies jumpy pedal-based power meters.
                     </div>
                   </div>
                 </div>

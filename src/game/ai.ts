@@ -1236,11 +1236,14 @@ export function evaluateGroupAttackPasses(
       ? getDesignatedControllingPacerIdsForGroup(group, allRiders, groups)
       : new Set<string>();
 
-    // Only PRIMARY attackers trigger pass evaluations; riders jumping in response or sprinting solely for a banner do NOT trigger breakaway chase chains.
+    // Only PRIMARY attackers trigger pass evaluations; riders jumping in response, moving up inside the pack, chasing, or sprinting solely for a banner do NOT trigger breakaway chase chains.
     const primaryAttackers = groupRiders.filter(
       (a) =>
         a.targetRole === 'attack' &&
+        !a.isMovingUp &&
         !a.attackReactionTargetId &&
+        (!a.chaseStatus || a.chaseStatus === 'IDLE' || a.chaseStatus === 'PEELING_OFF') &&
+        (a.chaseCommitTimer ?? 0) <= 0 &&
         !a.isBonked &&
         !isNonBreakawayBannerContestSprint(a)
     );
@@ -1969,9 +1972,24 @@ export function updateAiRiderDecisions(
   // While our team has active domestiques working in the shared ChaseCoalition paceline,
   // Protected Sprinters and Leaders stay tucked in the peloton draft rather than solo-bridging
   // off the front of their own chase train (except inside the final 1.2km sprint or steep summit finale).
+  const activePullingTrain =
+    sprintTrainState?.pullingTrainTeam
+      ? sprintTrainState.activeTrains[sprintTrainState.pullingTrainTeam]
+      : undefined;
+  const hasRivalPullingTrain = Boolean(
+    activePullingTrain &&
+      activePullingTrain.phase === 'PULLING' &&
+      sprintTrainState?.pullingTrainTeam &&
+      (sprintTrainState.pullingTrainSpeedMps ?? 0) > 0 &&
+      rider.team !== sprintTrainState.pullingTrainTeam &&
+      distToGoMeters <= 8000 &&
+      distToGoMeters > 500 &&
+      (rider.currentGradient || 0) < 0.055
+  );
   if (
     !rider.isPlayer &&
     !rider.isBonked &&
+    !hasRivalPullingTrain &&
     myGroup?.chaseCoalition?.active &&
     (rider.isProtectedSprinter ||
       (rider.team && myGroup.chaseCoalition.eligibleTeams.includes(rider.team))) &&
@@ -2006,6 +2024,7 @@ export function updateAiRiderDecisions(
       };
     }
   }
+
   // Late-attack pursuit for fresh non-train AI sprint domestiques inside the final 5km:
   // If a flyer jumps >= 10m off the front on a sprint approach, the freshest non-train domestique
   // from each rival squad protecting a sprinter/leader ramps to 110-124% CP to reel them back in.
@@ -2074,6 +2093,98 @@ export function updateAiRiderDecisions(
             role: 'pull',
           };
         }
+      }
+    }
+  }
+
+  // Peloton Surge-Matching Response to an active PULLING Sprint Train (inside 8km to 500m):
+  // When any team's sprint train hits the front and pulls hard, other riders in the same group
+  // (or within ~60m behind) actively pay W' above threshold to hold the wheel and close any
+  // opening gap rather than staying passively capped at 90% CP and handing away a free breakaway.
+  if (
+    !rider.isPlayer &&
+    !rider.isBonked &&
+    hasRivalPullingTrain &&
+    sprintTrainState &&
+    (!rider.sprintTrainStatus || rider.sprintTrainStatus === 'IDLE') &&
+    !rider.playerOrderedBreakaway
+  ) {
+    const pullingFrontZ = sprintTrainState.pullingTrainFrontZ ?? rider.distance;
+    const pullingTailZ = sprintTrainState.pullingTrainTailZ ?? pullingFrontZ;
+    const trainSpeedMps = sprintTrainState.pullingTrainSpeedMps ?? 0;
+    const inPullingGroup = Boolean(
+      myGroup &&
+        sprintTrainState.pullingTrainGroupId !== undefined &&
+        myGroup.id === sprintTrainState.pullingTrainGroupId
+    );
+    const behindTrainFrontM = pullingFrontZ - rider.distance;
+    const nearPullingTrain = behindTrainFrontM >= -4 && behindTrainFrontM <= 60;
+    if (inPullingGroup || nearPullingTrain) {
+      const riderWPrimeRatio =
+        rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
+      const gapToTailM = Math.max(0, pullingTailZ - rider.distance);
+      if (
+        riderWPrimeRatio > 0.14 &&
+        (trainSpeedMps > (rider.speed || 0) - 0.35 || gapToTailM > 1.5)
+      ) {
+        const cp = Math.max(200, rider.criticalPower || 320);
+        const pmax = Math.max(cp * 1.6, rider.maxSprintPower || 1100);
+        const closingBoostMps =
+          gapToTailM > 1.2
+            ? Math.min(1.55, Math.max(0.22, gapToTailM * 0.10))
+            : 0.12;
+        const desiredSpeedMps = trainSpeedMps + closingBoostMps;
+        const exposedChaser = gapToTailM >= 5 && (rider.draftBenefit || 0) < 0.18;
+        const surgePosture: AeroPosture = exposedChaser ? 'aero-tuck' : 'drops';
+        const requiredWatts = calculateRequiredPowerForSpeed({
+          currentSpeedMps: rider.speed || trainSpeedMps,
+          targetSpeedMps: desiredSpeedMps,
+          totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+          gradient: rider.currentGradient || 0,
+          cdaBase: rider.cdaBase || 0.31,
+          draftReduction: rider.draftBenefit || 0,
+          posture: surgePosture,
+          accelTimeConstantSec: 1.0,
+          maxAccelMps2: 1.4,
+        });
+        const isHighPriorityResponder = Boolean(
+          rider.isProtectedSprinter ||
+            rider.teamRole === 'leader' ||
+            rider.teamRole === 'secondary-leader' ||
+            (rider.maxSprintPower || 0) >= 1120 ||
+            (rider.teamRole === 'domestique' && gapToTailM <= 20)
+        );
+        const lowReserve = riderWPrimeRatio < 0.25;
+        const cpRatioCap = isHighPriorityResponder
+          ? lowReserve
+            ? 1.18
+            : gapToTailM >= 8
+            ? 1.46
+            : 1.36
+          : lowReserve
+          ? 1.12
+          : gapToTailM >= 8
+          ? 1.34
+          : 1.25;
+        const surgeCap = Math.min(Math.round(pmax * 0.88), Math.round(cp * cpRatioCap));
+        const proactiveFloor =
+          gapToTailM >= 4
+            ? Math.round(cp * 1.08)
+            : gapToTailM >= 1.5 && trainSpeedMps > (rider.speed || 0) + 0.15
+            ? Math.round(cp * 0.98)
+            : 0;
+        const targetPower = Math.max(
+          0,
+          Math.min(surgeCap, Math.max(proactiveFloor, Math.round(requiredWatts)))
+        );
+        rider.isRecoveringWPrime = false;
+        rider.roleCooldown = 0;
+        rider.pacelinePhase = exposedChaser ? 'pulling' : 'following';
+        return {
+          targetPower,
+          posture: surgePosture,
+          role: exposedChaser ? 'pull' : 'draft',
+        };
       }
     }
   }

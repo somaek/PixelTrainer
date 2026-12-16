@@ -11,6 +11,7 @@ import {
   CAMERA_MODES_3D,
   CameraRig3D,
   computeBoostedHorizonFactor,
+  computeSpeedFactor01,
   type CameraRig3DUpdateParams,
 } from './cameraRig3d.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
@@ -26,6 +27,7 @@ function makeParams(spline: CourseSpline3D, distM: number, terrain: Terrain3D | 
     riderLaneM: 0,
     riderEyeHeightM: 1.36,
     riderLeanRad: 0,
+    speedKmh: 0,
     zoom: 1,
     dt: 1 / 60,
     roadSurfaceElevM: 0.12,
@@ -378,5 +380,205 @@ test('Chase camera centers horizontally on the selected rider across lane change
     Math.abs(rightNdc.x) < 0.04,
     `Chase camera must settle centered on rider at +2.4m lane (ndc.x=${rightNdc.x.toFixed(4)})`
   );
+});
+
+test('Default chase camera sits moderately closer (~7.0m behind rider) on flat terrain', () => {
+  const spline = new CourseSpline3D(makeConstantGradeCourse(0));
+  const rig = new CameraRig3D();
+  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 16000);
+  rig.setMode('chase');
+
+  const distM = 700;
+  rig.update(camera, makeParams(spline, distM));
+  const frame = createRoadFrame3D();
+  spline.sampleRoadFrame(distM, 0, frame);
+
+  const horizDist = Math.hypot(
+    camera.position.x - frame.position.x,
+    camera.position.z - frame.position.z
+  );
+  assert.ok(
+    horizDist >= 6.5 && horizDist <= 7.5,
+    `Default chase camera horizontal distance should be ~7.0m (got ${horizDist.toFixed(2)}m)`
+  );
+});
+
+test('computeSpeedFactor01 applies smoothstep between 30 km/h and 75 km/h', () => {
+  assert.equal(computeSpeedFactor01(0), 0);
+  assert.equal(computeSpeedFactor01(30), 0);
+  assert.equal(computeSpeedFactor01(75), 1);
+  assert.equal(computeSpeedFactor01(95), 1);
+
+  const mid = computeSpeedFactor01(52.5);
+  assert.ok(Math.abs(mid - 0.5) < 1e-6, `midpoint 52.5 km/h should equal 0.5 (got ${mid})`);
+  const lowQuarter = computeSpeedFactor01(41.25);
+  assert.ok(lowQuarter > 0.14 && lowQuarter < 0.17, `quarter ramp smoothstep ~0.15625 (got ${lowQuarter})`);
+});
+
+test('Chase and First-Person dynamic FOV and Chase height drop scale smoothly with speed without micro-vibration', () => {
+  const spline = new CourseSpline3D(makeConstantGradeCourse(0));
+  const frame = createRoadFrame3D();
+
+  // Chase mode: base FOV 52 -> 72, height 2.1m -> 1.55m
+  const chaseRig = new CameraRig3D();
+  const chaseCam = new THREE.PerspectiveCamera(52, 16 / 9, 0.5, 16000);
+  chaseRig.setMode('chase');
+
+  let distM = 400;
+  chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 25 });
+  spline.sampleRoadFrame(distM, 0, frame);
+  const slowHeight = chaseCam.position.y - (frame.position.y + 0.12);
+  assert.equal(chaseCam.fov, 52);
+  assert.ok(Math.abs(slowHeight - 2.1) < 0.02, `slow chase height should be 2.1m (got ${slowHeight.toFixed(3)})`);
+
+  // Steady flat speed -> position Y should have zero micro-vibration across frames
+  chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 25 });
+  assert.ok(
+    Math.abs(chaseCam.position.y - (frame.position.y + 0.12 + 2.1)) < 0.01,
+    'road micro-vibration must remain disabled'
+  );
+
+  // Accelerate to 80 km/h over 2.5 seconds -> FOV approaches 72, height drops to 1.55m
+  for (let f = 0; f < 150; f++) {
+    distM += 0.25;
+    chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 80 });
+  }
+  spline.sampleRoadFrame(distM, 0, frame);
+  const fastHeight = chaseCam.position.y - (frame.position.y + 0.12);
+  assert.ok(Math.abs(chaseCam.fov - 72) < 0.05, `high-speed chase FOV should converge to 72 (got ${chaseCam.fov.toFixed(2)})`);
+  assert.ok(Math.abs(fastHeight - 1.55) < 0.02, `high-speed chase height should drop to 1.55m (got ${fastHeight.toFixed(3)})`);
+
+  // First-Person mode: base FOV 68 -> 86
+  const fpRig = new CameraRig3D();
+  const fpCam = new THREE.PerspectiveCamera(68, 16 / 9, 0.45, 16000);
+  fpRig.setMode('first-person');
+
+  distM = 400;
+  fpRig.update(fpCam, { ...makeParams(spline, distM), speedKmh: 20 });
+  assert.equal(fpCam.fov, 68);
+
+  for (let f = 0; f < 150; f++) {
+    distM += 0.25;
+    fpRig.update(fpCam, { ...makeParams(spline, distM), speedKmh: 75 });
+  }
+  assert.ok(Math.abs(fpCam.fov - 86) < 0.05, `high-speed FP FOV should converge to 86 (got ${fpCam.fov.toFixed(2)})`);
+});
+
+test('Corner-lean camera roll clamps to ±7° (FP) and ±3.5° (Chase), composes cleanly after gradient lookAt', () => {
+  const spline = new CourseSpline3D(makeConstantGradeCourse(0.10));
+  const localUp = new THREE.Vector3();
+  const worldFwd = new THREE.Vector3();
+
+  // First-Person on +10% climb with heavy right turn (riderLeanRad = +0.70 rad)
+  const fpRig = new CameraRig3D();
+  const fpCam = new THREE.PerspectiveCamera(68, 16 / 9, 0.45, 16000);
+  fpRig.setMode('first-person');
+
+  let distM = 500;
+  fpRig.update(fpCam, { ...makeParams(spline, distM), speedKmh: 45, riderLeanRad: 0.70 });
+  for (let f = 0; f < 120; f++) {
+    distM += 0.2;
+    fpRig.update(fpCam, { ...makeParams(spline, distM), speedKmh: 45, riderLeanRad: 0.70 });
+  }
+  fpCam.updateMatrixWorld(true);
+  fpCam.getWorldDirection(worldFwd);
+  // Gradient pitch down on +10% climb must remain preserved
+  assert.ok(Math.asin(worldFwd.y) < -0.10, 'gradient climb pitch preserved under corner roll');
+  // Camera local +Y tilts toward camera local +X (leaning right into right turn) with angle clamped to 0.12 rad
+  localUp.set(0, 1, 0).applyQuaternion(fpCam.quaternion);
+  const fpCamRight = new THREE.Vector3(1, 0, 0).applyQuaternion(fpCam.quaternion);
+  const fpBankAngle = Math.asin(
+    localUp.dot(new THREE.Vector3().crossVectors(fpCamRight, new THREE.Vector3(0, 1, 0)).lengthSq() > 0 ? fpCamRight : fpCamRight)
+  );
+  // Project worldUp into camera plane to measure exact roll around camera forward axis
+  const camRightWorld = new THREE.Vector3(1, 0, 0).applyQuaternion(fpCam.quaternion);
+  const rollSin = camRightWorld.y; // negative when right edge dips down (clockwise lean right)
+  assert.ok(rollSin < -0.10 && Math.abs(Math.asin(-rollSin) - 0.12) < 0.01, `FP roll should clamp to ~0.12 rad leaning right (sin=${rollSin.toFixed(4)})`);
+  assert.ok(Number.isFinite(fpBankAngle));
+
+  // Chase on +10% climb with heavy left turn (riderLeanRad = -0.70 rad)
+  const chaseRig = new CameraRig3D();
+  const chaseCam = new THREE.PerspectiveCamera(52, 16 / 9, 0.9, 16000);
+  chaseRig.setMode('chase');
+
+  distM = 500;
+  chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 45, riderLeanRad: -0.70 });
+  for (let f = 0; f < 120; f++) {
+    distM += 0.2;
+    chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 45, riderLeanRad: -0.70 });
+  }
+  chaseCam.updateMatrixWorld(true);
+  chaseCam.getWorldDirection(worldFwd);
+  assert.ok(Math.asin(worldFwd.y) < -0.05, 'chase gradient climb pitch preserved under corner roll');
+  const chaseRightWorld = new THREE.Vector3(1, 0, 0).applyQuaternion(chaseCam.quaternion);
+  // Left turn raises right edge of camera (camRightWorld.y > 0), clamped to 0.06 rad (~3.5 deg)
+  assert.ok(
+    chaseRightWorld.y > 0.05 && Math.abs(Math.asin(chaseRightWorld.y) - 0.06) < 0.008,
+    `Chase roll should clamp to ~0.06 rad leaning left (sin=${chaseRightWorld.y.toFixed(4)})`
+  );
+});
+
+test('Mode switches and look-back cleanly reset FOV and roll, and projection updates skip steady frames', () => {
+  const spline = new CourseSpline3D(makeConstantGradeCourse(0));
+  const rig = new CameraRig3D();
+  const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.9, 16000);
+
+  let projCalls = 0;
+  const origUpdateProj = camera.updateProjectionMatrix.bind(camera);
+  camera.updateProjectionMatrix = () => {
+    projCalls++;
+    origUpdateProj();
+  };
+
+  // Warm up Chase at 75 km/h with heavy corner lean
+  let distM = 500;
+  rig.setMode('chase');
+  rig.update(camera, { ...makeParams(spline, distM), speedKmh: 75, riderLeanRad: 0.6 });
+  for (let f = 0; f < 150; f++) {
+    distM += 0.25;
+    rig.update(camera, { ...makeParams(spline, distM), speedKmh: 75, riderLeanRad: 0.6 });
+  }
+  assert.ok(camera.fov > 71.5);
+
+  // Steady state at 75 km/h should NOT keep calling updateProjectionMatrix
+  const callsBeforeSteady = projCalls;
+  for (let f = 0; f < 20; f++) {
+    distM += 0.25;
+    rig.update(camera, { ...makeParams(spline, distM), speedKmh: 75, riderLeanRad: 0.6 });
+  }
+  assert.equal(projCalls, callsBeforeSteady, 'steady-speed frames must not call updateProjectionMatrix');
+
+  // Switch to First-Person at 75 km/h: resets FOV immediately to base 68 and zeroes roll on cut frame
+  rig.setMode('first-person');
+  rig.update(camera, { ...makeParams(spline, distM), speedKmh: 75, riderLeanRad: 0.6 });
+  assert.equal(camera.fov, 68);
+  assert.ok(projCalls > callsBeforeSteady, 'mode switch must update projection matrix');
+  const rightOnSwitch = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  assert.ok(Math.abs(rightOnSwitch.y) < 1e-4, 'roll must reset to 0 on mode switch');
+
+  // Ramp FP FOV up, then toggle look-back -> resets cleanly to Rear Moto FOV 52 and zero roll
+  for (let f = 0; f < 120; f++) {
+    distM += 0.25;
+    rig.update(camera, { ...makeParams(spline, distM), speedKmh: 75, riderLeanRad: 0.6 });
+  }
+  assert.ok(camera.fov > 85);
+
+  rig.setLookBack(true);
+  rig.update(camera, { ...makeParams(spline, distM), speedKmh: 75, riderLeanRad: 0.6 });
+  assert.equal(camera.fov, 52);
+  const rightOnLookBack = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  assert.ok(Math.abs(rightOnLookBack.y) < 1e-4, 'rear-view look-back must have zero corner roll');
+
+  // Side and Helicopter views keep exact untouched base FOV and zero roll even at 80 km/h + lean
+  rig.setLookBack(false);
+  rig.setMode('side-view');
+  rig.update(camera, { ...makeParams(spline, distM), speedKmh: 80, riderLeanRad: 0.6 });
+  assert.equal(camera.fov, 38);
+  assert.ok(Math.abs(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).y) < 1e-4);
+
+  rig.setMode('helicopter');
+  rig.update(camera, { ...makeParams(spline, distM), speedKmh: 80, riderLeanRad: 0.6 });
+  assert.equal(camera.fov, 48);
+  assert.ok(Math.abs(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).y) < 1e-4);
 });
 

@@ -137,7 +137,7 @@ function getIndividualMakeupLabel(
 ): string {
   switch (makeup) {
     case 'grand-tour':
-      return 'Single Race · Grand Tour';
+      return 'Single Race · Elite';
     case 'rivals':
       return 'Single Race · Phenotype Rivals';
     case 'national-championships':

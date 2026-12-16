@@ -618,7 +618,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     });
   }, [isOpen, previewSquadStates, route, tourSaveData?.riderStats, initialJobs]);
 
-  // Sprint Train Pre-Race Tactics: Protected Sprinter & Ordered Lead-Out Riders
+  // Sprint Train Pre-Race Tactics: Designated Protected Sprinter only (teammates in the sprinter's group auto-order dynamically on Form Train)
   const squadCanonicalIds = useMemo(
     () => squadSlots.map((s) => resolveCanonicalRiderId(s.proId || s.id)),
     [squadSlots]
@@ -632,165 +632,18 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     return undefined;
   }, [teamSelection.protectedSprinterId, squadCanonicalIds]);
 
-  const effectiveLeadOutOrderIds = useMemo(() => {
-    const explicitOrder = (teamSelection.leadOutOrderIds || [])
-      .map((id) => resolveCanonicalRiderId(id))
-      .filter((id, idx, arr) =>
-        squadCanonicalIds.includes(id) &&
-        id !== effectiveProtectedSprinterId &&
-        arr.indexOf(id) === idx
-      );
-    const jobLeadOutIds = squadSlots
-      .filter((s) => jobsByRiderId[s.id] === 'lead-out')
-      .map((s) => resolveCanonicalRiderId(s.proId || s.id))
-      .filter((id) => id !== effectiveProtectedSprinterId && !explicitOrder.includes(id));
-
-    // Auto-sort unordered lead-out riders by maxSprintPower descending (Lead-Out 1 = final pilot fish)
-    jobLeadOutIds.sort((a, b) => {
-      const slotA = squadSlots.find((s) => resolveCanonicalRiderId(s.proId || s.id) === a);
-      const slotB = squadSlots.find((s) => resolveCanonicalRiderId(s.proId || s.id) === b);
-      return (slotB?.maxSprintPower ?? 0) - (slotA?.maxSprintPower ?? 0);
-    });
-
-    return [...explicitOrder, ...jobLeadOutIds];
-  }, [teamSelection.leadOutOrderIds, squadCanonicalIds, squadSlots, jobsByRiderId, effectiveProtectedSprinterId]);
-
-  // Riders opted into joining the Sprint Train if in the sprinter's group.
-  // When teamSelection.sprintTrainIncludedIds is omitted, defaults to Protected Sprinter,
-  // Lead-Out riders, and non-breakaway/non-KOM domestiques so players can uncheck riders
-  // they want to keep out of the train (e.g. for a crisp 1-man lead-out).
-  const effectiveSprintTrainIncludedIds = useMemo(() => {
-    if (Array.isArray(teamSelection.sprintTrainIncludedIds)) {
-      const normalized = teamSelection.sprintTrainIncludedIds
-        .map((id) => resolveCanonicalRiderId(id))
-        .filter((id, idx, arr) => squadCanonicalIds.includes(id) && arr.indexOf(id) === idx);
-      if (effectiveProtectedSprinterId && !normalized.includes(effectiveProtectedSprinterId)) {
-        normalized.push(effectiveProtectedSprinterId);
-      }
-      return normalized;
-    }
-
-    const excludedDefaultJobs = new Set<string>([
-      'breakaway',
-      'mark-kom',
-      'go-for-kom',
-      'protect-kom',
-    ]);
-    const defaults: string[] = [];
-    for (const slot of squadSlots) {
-      const cid = resolveCanonicalRiderId(slot.proId || slot.id);
-      const job = jobsByRiderId[slot.id];
-      const isProtected = cid === effectiveProtectedSprinterId;
-      const isExplicitLo = effectiveLeadOutOrderIds.includes(cid) || job === 'lead-out';
-      if (isProtected || isExplicitLo || !excludedDefaultJobs.has(job || '')) {
-        if (!defaults.includes(cid)) defaults.push(cid);
-      }
-    }
-    return defaults;
-  }, [
-    teamSelection.sprintTrainIncludedIds,
-    squadCanonicalIds,
-    squadSlots,
-    jobsByRiderId,
-    effectiveProtectedSprinterId,
-    effectiveLeadOutOrderIds,
-  ]);
-
   const handleToggleProtectedSprinter = (canonicalId: string, slotId: string) => {
     soundManager.playClick();
     const isAlready = effectiveProtectedSprinterId === canonicalId;
     const nextProtected = isAlready ? undefined : canonicalId;
-    const nextLeadOuts = effectiveLeadOutOrderIds.filter((id) => id !== nextProtected);
-    const nextIncluded =
-      nextProtected && !effectiveSprintTrainIncludedIds.includes(nextProtected)
-        ? [...effectiveSprintTrainIncludedIds, nextProtected]
-        : effectiveSprintTrainIncludedIds;
     if (!isAlready && jobsByRiderId[slotId] === 'lead-out') {
       setJobsByRiderId((prev) => ({ ...prev, [slotId]: 'protect-leader' }));
     }
     onChangeTeamSelection({
       ...teamSelection,
       protectedSprinterId: nextProtected,
-      leadOutOrderIds: nextLeadOuts,
-      sprintTrainIncludedIds: Array.isArray(teamSelection.sprintTrainIncludedIds)
-        ? nextIncluded
-        : teamSelection.sprintTrainIncludedIds,
-    });
-  };
-
-  const handleToggleSprintTrainInclude = (canonicalId: string, slotId: string) => {
-    soundManager.playClick();
-    if (canonicalId === effectiveProtectedSprinterId) return;
-    const isCurrentlyIncluded = effectiveSprintTrainIncludedIds.includes(canonicalId);
-    const nextIncluded = isCurrentlyIncluded
-      ? effectiveSprintTrainIncludedIds.filter((id) => id !== canonicalId)
-      : [...effectiveSprintTrainIncludedIds, canonicalId];
-
-    let nextLeadOuts = effectiveLeadOutOrderIds;
-    if (isCurrentlyIncluded && effectiveLeadOutOrderIds.includes(canonicalId)) {
-      nextLeadOuts = effectiveLeadOutOrderIds.filter((id) => id !== canonicalId);
-      if (jobsByRiderId[slotId] === 'lead-out') {
-        setJobsByRiderId((prev) => ({ ...prev, [slotId]: 'protect-leader' }));
-      }
-    }
-
-    onChangeTeamSelection({
-      ...teamSelection,
-      leadOutOrderIds: nextLeadOuts,
-      sprintTrainIncludedIds: nextIncluded,
-    });
-  };
-
-  const handleToggleLeadOut = (canonicalId: string, slotId: string, isLeaderSlot: boolean) => {
-    soundManager.playClick();
-    if (isLeaderSlot || canonicalId === effectiveProtectedSprinterId) return;
-    const isCurrentlyLeadOut = effectiveLeadOutOrderIds.includes(canonicalId);
-    const nextLeadOuts = isCurrentlyLeadOut
-      ? effectiveLeadOutOrderIds.filter((id) => id !== canonicalId)
-      : [...effectiveLeadOutOrderIds, canonicalId];
-    const nextIncluded =
-      !isCurrentlyLeadOut && !effectiveSprintTrainIncludedIds.includes(canonicalId)
-        ? [...effectiveSprintTrainIncludedIds, canonicalId]
-        : effectiveSprintTrainIncludedIds;
-    setJobsByRiderId((prev) => ({
-      ...prev,
-      [slotId]: isCurrentlyLeadOut ? 'protect-leader' : 'lead-out',
-    }));
-    onChangeTeamSelection({
-      ...teamSelection,
-      leadOutOrderIds: nextLeadOuts,
-      sprintTrainIncludedIds: Array.isArray(teamSelection.sprintTrainIncludedIds)
-        ? nextIncluded
-        : teamSelection.sprintTrainIncludedIds,
-    });
-  };
-
-  const handleMoveLeadOutOrder = (canonicalId: string, direction: -1 | 1) => {
-    soundManager.playClick();
-    const idx = effectiveLeadOutOrderIds.indexOf(canonicalId);
-    const targetIdx = idx + direction;
-    if (idx < 0 || targetIdx < 0 || targetIdx >= effectiveLeadOutOrderIds.length) return;
-    const next = [...effectiveLeadOutOrderIds];
-    const tmp = next[idx];
-    next[idx] = next[targetIdx];
-    next[targetIdx] = tmp;
-    onChangeTeamSelection({
-      ...teamSelection,
-      leadOutOrderIds: next,
-    });
-  };
-
-  const handleAutoSortLeadOutBySprint = () => {
-    soundManager.playClick();
-    if (effectiveLeadOutOrderIds.length < 2) return;
-    const sorted = [...effectiveLeadOutOrderIds].sort((a, b) => {
-      const slotA = squadSlots.find((s) => resolveCanonicalRiderId(s.proId || s.id) === a);
-      const slotB = squadSlots.find((s) => resolveCanonicalRiderId(s.proId || s.id) === b);
-      return (slotB?.maxSprintPower ?? 0) - (slotA?.maxSprintPower ?? 0);
-    });
-    onChangeTeamSelection({
-      ...teamSelection,
-      leadOutOrderIds: sorted,
+      leadOutOrderIds: undefined,
+      sprintTrainIncludedIds: undefined,
     });
   };
 
@@ -1931,7 +1784,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     >
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <span className="font-pixel text-[10px] text-emerald-300 uppercase shrink-0">
-                          🚂 SPRINT TRAIN (FINAL 5KM)
+                          🚂 SPRINT TRAIN (FINAL 10KM)
                         </span>
                         <span className="text-slate-300">
                           Protected Sprinter:{' '}
@@ -1945,56 +1798,13 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                           </strong>
                         </span>
                         <span className="text-slate-400">·</span>
-                        <span className="text-slate-300">
-                          Lead-Out Chain:{' '}
-                          {effectiveLeadOutOrderIds.length > 0 ? (
-                            <strong className="text-[#00E5FF]">
-                              {[...effectiveLeadOutOrderIds]
-                                .reverse()
-                                .map((id) => {
-                                  const orderNum = effectiveLeadOutOrderIds.indexOf(id) + 1;
-                                  const loSlot = squadSlots.find(
-                                    (s) => resolveCanonicalRiderId(s.proId || s.id) === id
-                                  );
-                                  return `LO-${orderNum} ${loSlot ? getRiderLastName(loSlot.name) : ''}`;
-                                })
-                                .join(' → ')}
-                            </strong>
-                          ) : (
-                            <span className="text-slate-400">Auto-sort by Sprint/Pmax</span>
-                          )}
-                        </span>
-                        <span className="text-slate-400">·</span>
                         <span className="text-slate-300" data-testid="briefing-sprint-train-roster">
-                          Train Roster ({effectiveSprintTrainIncludedIds.length}/{squadSlots.length}):{' '}
-                          {effectiveSprintTrainIncludedIds.length >= 2 ? (
-                            <strong className="text-emerald-300">
-                              {effectiveSprintTrainIncludedIds
-                                .map((id) => {
-                                  const s = squadSlots.find(
-                                    (slot) => resolveCanonicalRiderId(slot.proId || slot.id) === id
-                                  );
-                                  return s ? getRiderLastName(s.name) : '';
-                                })
-                                .filter(Boolean)
-                                .join(', ')}
-                            </strong>
-                          ) : (
-                            <span className="text-amber-300">Solo Sprinter (select ≥1 helper)</span>
-                          )}{' '}
-                          <span className="text-slate-500">(same group only)</span>
+                          <strong className="text-emerald-300">Dynamic 3-Rider Train</strong>{' '}
+                          <span className="text-slate-400">
+                            (sprinter + up to 2 groupmates auto-order when you hit Form Train [5])
+                          </span>
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        data-testid="briefing-leadout-autosort-btn"
-                        disabled={effectiveLeadOutOrderIds.length < 2}
-                        onClick={handleAutoSortLeadOutBySprint}
-                        className="px-2 py-0.5 bg-[#0B0F1A] hover:bg-[#243049] disabled:opacity-40 border border-[#00E5FF]/60 text-[#00E5FF] text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                        title="Auto-sort Lead-Out order by Sprint / Pmax rating (LO-1 = final pilot fish)"
-                      >
-                        ⚡ Auto-Sort by Sprint
-                      </button>
                     </div>
                   )}
 
@@ -2281,112 +2091,26 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                         </button>
                                       )}
 
-                                      {/* Sprint Train Designation: Protected Sprinter, Ordered Lead-Out & Opt-In Checkbox */}
+                                      {/* Sprint Train Designation: Protected Sprinter only (dynamic group auto-ordering) */}
                                       {(() => {
                                         const isProtectedSprinter =
                                           effectiveProtectedSprinterId === slotCanonicalId;
-                                        const leadOutIdx =
-                                          effectiveLeadOutOrderIds.indexOf(slotCanonicalId);
-                                        const isLeadOut = leadOutIdx >= 0;
-                                        const isIncludedInTrain =
-                                          isProtectedSprinter ||
-                                          effectiveSprintTrainIncludedIds.includes(slotCanonicalId);
                                         return (
-                                          <>
-                                            <button
-                                              type="button"
-                                              data-testid={`briefing-protected-sprinter-slot-${idx}`}
-                                              onClick={() =>
-                                                handleToggleProtectedSprinter(slotCanonicalId, slot.id)
-                                              }
-                                              className={`px-1.5 py-0.5 border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                                                isProtectedSprinter
-                                                  ? 'bg-emerald-500 text-[#0B0F1A] border-[#070B14]'
-                                                  : 'bg-[#0B0F1A] hover:bg-emerald-950/60 text-emerald-300 border-emerald-500/50'
-                                              }`}
-                                              title="Designate as team Protected Sprinter (sits in final slot of sprint train until launching at 200-250m)"
-                                            >
-                                              {isProtectedSprinter ? '⚡ SPRINTER ★' : '⚡ Protected Sprinter'}
-                                            </button>
-
-                                            {!isLeader && !isProtectedSprinter && (
-                                              <div className="inline-flex items-center gap-0.5">
-                                                <button
-                                                  type="button"
-                                                  data-testid={`briefing-leadout-toggle-slot-${idx}`}
-                                                  onClick={() =>
-                                                    handleToggleLeadOut(slotCanonicalId, slot.id, isLeader)
-                                                  }
-                                                  className={`px-1.5 py-0.5 border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                                                    isLeadOut
-                                                      ? 'bg-[#00E5FF] text-[#0B0F1A] border-[#070B14]'
-                                                      : 'bg-[#0B0F1A] hover:bg-[#1E2E4A] text-cyan-300 border-[#00E5FF]/50'
-                                                  }`}
-                                                  title="Assign as dedicated Lead-Out rider (LO-1 = final pilot fish directly ahead of Protected Sprinter)"
-                                                >
-                                                  {isLeadOut ? `🚂 LO-${leadOutIdx + 1}` : '🚂 Lead-Out'}
-                                                </button>
-                                                {isLeadOut && effectiveLeadOutOrderIds.length >= 2 && (
-                                                  <>
-                                                    <button
-                                                      type="button"
-                                                      data-testid={`briefing-leadout-up-slot-${idx}`}
-                                                      aria-label={`Move ${slot.name} closer to final pilot fish`}
-                                                      disabled={leadOutIdx === 0}
-                                                      onClick={() =>
-                                                        handleMoveLeadOutOrder(slotCanonicalId, -1)
-                                                      }
-                                                      className="px-1 py-0.5 bg-[#161E2E] hover:bg-[#243049] disabled:opacity-35 border border-[#3A4D73] text-cyan-200 text-[10px] font-bold cursor-pointer"
-                                                      title="Move closer to final pilot fish (LO-1)"
-                                                    >
-                                                      ▲
-                                                    </button>
-                                                    <button
-                                                      type="button"
-                                                      data-testid={`briefing-leadout-down-slot-${idx}`}
-                                                      aria-label={`Move ${slot.name} earlier in lead-out train`}
-                                                      disabled={
-                                                        leadOutIdx === effectiveLeadOutOrderIds.length - 1
-                                                      }
-                                                      onClick={() =>
-                                                        handleMoveLeadOutOrder(slotCanonicalId, 1)
-                                                      }
-                                                      className="px-1 py-0.5 bg-[#161E2E] hover:bg-[#243049] disabled:opacity-35 border border-[#3A4D73] text-cyan-200 text-[10px] font-bold cursor-pointer"
-                                                      title="Move earlier in lead-out order"
-                                                    >
-                                                      ▼
-                                                    </button>
-                                                  </>
-                                                )}
-                                              </div>
-                                            )}
-
-                                            <label
-                                              className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 border text-[11px] font-bold select-none whitespace-nowrap ${
-                                                isIncludedInTrain
-                                                  ? 'bg-emerald-950/70 border-emerald-400/70 text-emerald-200'
-                                                  : 'bg-[#0B0F1A] border-[#3A4D73] text-slate-400 hover:text-slate-200 hover:border-slate-400'
-                                              } ${isProtectedSprinter ? 'opacity-85 cursor-default' : 'cursor-pointer'}`}
-                                              title={
-                                                isProtectedSprinter
-                                                  ? 'Protected Sprinter is always included in the Sprint Train'
-                                                  : 'Include this rider in the Sprint Train if they are in the sprinter\'s group'
-                                              }
-                                            >
-                                              <input
-                                                type="checkbox"
-                                                data-testid={`briefing-sprint-train-include-slot-${idx}`}
-                                                aria-label={`Include ${slot.name} in Sprint Train`}
-                                                checked={isIncludedInTrain}
-                                                disabled={isProtectedSprinter}
-                                                onChange={() =>
-                                                  handleToggleSprintTrainInclude(slotCanonicalId, slot.id)
-                                                }
-                                                className="w-3.5 h-3.5 accent-emerald-400 cursor-pointer disabled:cursor-default"
-                                              />
-                                              <span>In Sprint Train</span>
-                                            </label>
-                                          </>
+                                          <button
+                                            type="button"
+                                            data-testid={`briefing-protected-sprinter-slot-${idx}`}
+                                            onClick={() =>
+                                              handleToggleProtectedSprinter(slotCanonicalId, slot.id)
+                                            }
+                                            className={`px-1.5 py-0.5 border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                                              isProtectedSprinter
+                                                ? 'bg-emerald-500 text-[#0B0F1A] border-[#070B14]'
+                                                : 'bg-[#0B0F1A] hover:bg-emerald-950/60 text-emerald-300 border-emerald-500/50'
+                                            }`}
+                                            title="Designate as team Protected Sprinter (teammates in their group auto-order ahead when you hit Form Train)"
+                                          >
+                                            {isProtectedSprinter ? '⚡ SPRINTER ★' : '⚡ Protected Sprinter'}
+                                          </button>
                                         );
                                       })()}
                                     </div>
@@ -2412,25 +2136,6 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                       ...prev,
                                       [slot.id]: nextJob,
                                     }));
-                                    if (!isLeader) {
-                                      if (nextJob === 'lead-out' && !effectiveLeadOutOrderIds.includes(slotCanonicalId)) {
-                                        const nextIncluded = effectiveSprintTrainIncludedIds.includes(slotCanonicalId)
-                                          ? effectiveSprintTrainIncludedIds
-                                          : [...effectiveSprintTrainIncludedIds, slotCanonicalId];
-                                        onChangeTeamSelection({
-                                          ...teamSelection,
-                                          leadOutOrderIds: [...effectiveLeadOutOrderIds, slotCanonicalId],
-                                          sprintTrainIncludedIds: Array.isArray(teamSelection.sprintTrainIncludedIds)
-                                            ? nextIncluded
-                                            : teamSelection.sprintTrainIncludedIds,
-                                        });
-                                      } else if (nextJob !== 'lead-out' && effectiveLeadOutOrderIds.includes(slotCanonicalId)) {
-                                        onChangeTeamSelection({
-                                          ...teamSelection,
-                                          leadOutOrderIds: effectiveLeadOutOrderIds.filter((id) => id !== slotCanonicalId),
-                                        });
-                                      }
-                                    }
                                   }}
                                   className="w-full bg-[#0B0F1A] border-2 border-[#2C3B59] px-2 py-1 text-[13px] font-bold text-slate-100 focus:outline-none focus:border-[#00E5FF] cursor-pointer"
                                 >
@@ -2495,8 +2200,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         teamName: getNationalTeamDisplayName(activeCountryCode),
                         worldChampPelotonSize: effectiveWorldChampPelotonSize,
                         protectedSprinterId: effectiveProtectedSprinterId,
-                        leadOutOrderIds: effectiveLeadOutOrderIds,
-                        sprintTrainIncludedIds: effectiveSprintTrainIncludedIds,
+                        leadOutOrderIds: undefined,
+                        sprintTrainIncludedIds: undefined,
                       },
                       jobsByRiderId
                     );
@@ -2505,8 +2210,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       {
                         ...teamSelection,
                         protectedSprinterId: effectiveProtectedSprinterId,
-                        leadOutOrderIds: effectiveLeadOutOrderIds,
-                        sprintTrainIncludedIds: effectiveSprintTrainIncludedIds,
+                        leadOutOrderIds: undefined,
+                        sprintTrainIncludedIds: undefined,
                       },
                       jobsByRiderId
                     );

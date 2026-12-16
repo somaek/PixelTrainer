@@ -135,12 +135,18 @@ export interface SprintTrainCoordinatorState {
   activeTrains: Record<string, TrainAnchor>;
   laneOwners: Array<string | null>; // Length 3 or 4 virtual lanes -> owning teamName or null
   playerFormCommandActive: boolean;
+  playerManuallyDisbanded?: boolean;
   playerFullGasRiderId: string | null;
   playerFullGasTimerSec: number;
   lastUpdateElapsedSec: number;
   lateAttackGapM?: number;
   lateAttackTargetSpeedMps?: number;
   lateAttackTeam?: string | null;
+  pullingTrainTeam?: string | null;
+  pullingTrainFrontZ?: number;
+  pullingTrainTailZ?: number;
+  pullingTrainSpeedMps?: number;
+  pullingTrainGroupId?: string | null;
 }
 
 export interface StageTacticalProfile {
@@ -239,6 +245,8 @@ export type RiderPacelineState =
   | 'REJOINING'
   | 'DRAFTING'
   | 'SITTING_IN'
+  | 'MOVING_UP'
+  | 'CHASING'
   | 'ATTACKING'
   | 'SOLO';
 
@@ -341,6 +349,7 @@ export interface RiderState {
   sprintElapsedSeconds?: number; // Elapsed seconds in current final-1km sprint effort
   isRecoveringWPrime?: boolean; // True when <20% W' outside final 1.5km until W' recovers to >=30%
   isPullOrderRecovering?: boolean; // True during Team Order 'Lead Out' when <20% W' until >=30% W'
+  isMovingUp?: boolean; // True when player/rider is accelerating inside the group without an off-front attack gap
   wasInGroup1?: boolean; // True once rider has been positioned in Group 1 during the race
   outsideGroup1Seconds?: number; // Accumulated seconds spent outside Group 1
   gcTimeGapSeconds?: number; // Pre-stage GC deficit in seconds relative to race leader
@@ -357,7 +366,9 @@ export interface RiderState {
   manualOrderTimer?: number; // Remaining race-clock seconds holding player order after switch-off (up to 300s)
   manualOrderArmed?: boolean; // True once player issues an explicit role/power/follow order while controlling rider
   isTrainerControlled?: boolean; // True when controlled by real/virtual smart trainer power scaling
-  realTrainerWatts?: number; // Unscaled human watts from BLE trainer or virtual trainer input
+  realTrainerWatts?: number; // Instantaneous unscaled human watts from BLE trainer or virtual trainer input
+  hudRealTrainerWatts3s?: number; // 3-second rolling display-only real watts for HUD readability (does not delay physics)
+  hudProWatts3s?: number; // 3-second rolling display-only scaled Pro watts for HUD readability (does not delay physics)
   aboveCpKjBurned?: number; // Cumulative real kilojoules expended above user CP during ride
 
   // Finish line & live timing mat status

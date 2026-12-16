@@ -397,6 +397,7 @@ export class ThreeSceneRenderer {
     riderLaneM: 0,
     riderEyeHeightM: 1.38,
     riderLeanRad: 0,
+    speedKmh: 0,
     zoom: 1.0,
     dt: 1 / 60,
     roadSurfaceElevM: ROAD_SURFACE_ELEV_M,
@@ -459,7 +460,7 @@ export class ThreeSceneRenderer {
     this.scene.fog = this.fog;
 
     // Expansive 220 km frustum to match doubled view distance & 195 km sky dome while near=0.9 preserves depth precision
-    this.camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.9, 220000);
+    this.camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.9, 220000);
 
     // Bright GameCube / N64 outdoor lighting driven by SkySystem3D
     this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#8ea882', 1.66);
@@ -556,6 +557,7 @@ export class ThreeSceneRenderer {
         antialias: wantAntialias,
         powerPreference: 'high-performance',
         alpha: false,
+        logarithmicDepthBuffer: true,
       });
     } catch {
       this.renderer = new THREE.WebGLRenderer({
@@ -564,6 +566,7 @@ export class ThreeSceneRenderer {
         powerPreference: 'default',
         failIfMajorPerformanceCaveat: false,
         alpha: false,
+        logarithmicDepthBuffer: true,
       });
     }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -2082,6 +2085,9 @@ export class ThreeSceneRenderer {
       ? Math.max(-1.0, Math.min(1.0, activeRider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS
       : 0;
 
+    const riderSpeedMps =
+      activeRider && Number.isFinite(activeRider.speed) ? Math.max(0, activeRider.speed) : 0;
+
     const telemetry = this.pelotonRenderer.getCameraRiderTelemetry();
     const params = this.cameraRigParams;
     params.spline = spline;
@@ -2091,6 +2097,7 @@ export class ThreeSceneRenderer {
     params.riderLaneM = riderLaneM;
     params.riderEyeHeightM = telemetry.eyeHeightM;
     params.riderLeanRad = riderVisual ? riderVisual.currentLean : telemetry.leanRad;
+    params.speedKmh = riderSpeedMps * 3.6;
     params.zoom = frameState.zoom ?? 1.0;
     params.dt = dt;
     params.roadSurfaceElevM = ROAD_SURFACE_ELEV_M;

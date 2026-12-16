@@ -739,4 +739,19 @@ test('Updated Mens roster has 595 riders, 34 teams, ranked top teams keep authen
   }
 });
 
+test('searchProRiders: wkg sort orders riders descending by Threshold CP W/kg', () => {
+  for (const division of ['mens', 'womens'] as const) {
+    const sorted = searchProRiders('', 'all', 'wkg', division);
+    assert.ok(sorted.length > 10, `expected populated ${division} roster`);
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const wkgA = sorted[i].criticalPower / Math.max(30, sorted[i].weightKg);
+      const wkgB = sorted[i + 1].criticalPower / Math.max(30, sorted[i + 1].weightKg);
+      assert.ok(
+        wkgA >= wkgB - 1e-6,
+        `${division}: ${sorted[i].name} (${wkgA.toFixed(3)} W/kg) must sort before ${sorted[i + 1].name} (${wkgB.toFixed(3)} W/kg)`
+      );
+    }
+  }
+});
+
 

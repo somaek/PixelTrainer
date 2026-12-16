@@ -481,7 +481,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {/* Option 1: Grand Tour Stage */}
+              {/* Option 1: Elite */}
               <div
                 onClick={() => {
                   soundManager.playClick();
@@ -495,14 +495,14 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
               >
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className={`font-pixel text-[13px] ${makeup === 'grand-tour' ? 'text-[#FFD700]' : 'text-white'}`}>GRAND TOUR STAGE</span>
+                    <span className={`font-pixel text-[13px] ${makeup === 'grand-tour' ? 'text-[#FFD700]' : 'text-white'}`}>ELITE</span>
                     <span className="text-lg">🏆</span>
                   </div>
                   <span className="inline-block text-[11px] font-pixel bg-[#FFD700] text-[#121824] px-1.5 py-0.5 border border-[#070B14] font-bold mb-2">
-                    TOP PRO FIELD
+                    SOLO · TOP PRO FIELD
                   </span>
                   <p className="font-mono text-[13px] text-slate-300 leading-snug">
-                    Selects the highest-rated WorldTour contenders in the peloton. Maximum horsepower and elite battle for the podium.
+                    Solo race against the highest-rated WorldTour contenders in the peloton. Maximum horsepower and an elite battle for the podium.
                   </p>
                 </div>
                 <div className={`mt-3 pt-2 border-t border-[#2C3B59] text-xs font-pixel font-bold ${makeup === 'grand-tour' ? 'text-[#FFD700]' : 'text-slate-400'}`}>

@@ -46,7 +46,7 @@ test('resolvePendingLaunchSummary produces accurate summary for solo single race
   assert.equal(summary.isResume, false);
   assert.equal(summary.playerRiderId, 'pogacar');
   assert.equal(summary.route.id, SAMPLE_ROUTE.id);
-  assert.match(summary.modeLabel, /Grand Tour/);
+  assert.match(summary.modeLabel, /Elite/);
   assert.match(summary.fieldSummary, /40 riders/);
   assert.match(summary.fieldSummary, /HARD/);
 });

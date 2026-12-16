@@ -198,6 +198,20 @@ test('Pass-based attack reaction: only riders passed by position number react, a
       subGroups = partitionPelotonGroups(responderTestRiders, subGroups);
       const chainEvents = evaluateGroupAttackPasses(responderTestRiders, subGroups, 0.1, CLASSIC_ROUTE.totalDistanceKm);
       assert.equal(chainEvents.length, 0, 'Secondary responder passing riders must NEVER trigger a chain reaction');
+
+      // Moving-up player accelerating inside pack (isMovingUp: true, targetRole: 'pull') stays stealthy with 0 reactions
+      const stealthMover = responderTestRiders[5];
+      stealthMover.isPlayer = true;
+      stealthMover.isMovingUp = true;
+      stealthMover.targetRole = 'pull';
+      stealthMover.attackReactionTargetId = undefined;
+      markAhead.passedAttackCooldowns = undefined;
+      subGroups = partitionPelotonGroups(responderTestRiders, subGroups);
+      evaluateGroupAttackPasses(responderTestRiders, subGroups, 0.1, CLASSIC_ROUTE.totalDistanceKm);
+      stealthMover.distance = markAhead.distance + 1.0;
+      subGroups = partitionPelotonGroups(responderTestRiders, subGroups);
+      const stealthEvents = evaluateGroupAttackPasses(responderTestRiders, subGroups, 0.1, CLASSIC_ROUTE.totalDistanceKm);
+      assert.equal(stealthEvents.length, 0, 'Stealth moving-up surge inside the pack must NOT trigger rival attack reactions');
     }
   } finally {
     Math.random = origRandom;

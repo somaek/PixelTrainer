@@ -954,7 +954,9 @@ export function applyBlockedPowerGovernor(
     const totalMassKg = Math.max(45, (self.weightKg || 70) + (self.bikeWeightKg || 7.2));
 
     const isActiveSprintTrainMember =
-      self.sprintTrainStatus === 'FORMING_TRAIN' || self.sprintTrainStatus === 'IN_TRAIN';
+      self.sprintTrainStatus === 'FORMING_TRAIN' ||
+      self.sprintTrainStatus === 'IN_TRAIN' ||
+      self.sprintTrainStatus === 'WHEEL_SURFING';
     const isActiveChaseMember = isRiderActivelyChasing(self);
     const isActiveTrainFrontOrFiltering =
       (isActiveSprintTrainMember &&
@@ -966,12 +968,14 @@ export function applyBlockedPowerGovernor(
     const isActivePushIntent =
       self.sprintTrainStatus === 'FORMING_TRAIN' ||
       self.sprintTrainStatus === 'IN_TRAIN' ||
+      self.sprintTrainStatus === 'WHEEL_SURFING' ||
       self.sprintTrainStatus === 'LAUNCHING' ||
       isActiveChaseMember ||
       self.targetRole === 'attack' ||
       self.targetRole === 'bridge' ||
       self.targetRole === 'follow-attack' ||
       self.targetRole === 'pull' ||
+      Boolean(self.isMovingUp) ||
       self.pacelinePhase === 'pulling' ||
       (self.sprintTrainMicroSurgeTimer ?? 0) > 0 ||
       (self.isPlayer && getEffectivePlayerLaneSide(self) !== null);
@@ -1068,7 +1072,7 @@ export function applyBlockedPowerGovernor(
 
       const isTrailingTrainVsIntruder =
         (isActiveSprintTrainMember &&
-          (self.sprintTrainSlotIndex ?? -1) > 0 &&
+          ((self.sprintTrainSlotIndex ?? -1) > 0 || self.sprintTrainStatus === 'WHEEL_SURFING') &&
           !isOwnTrainAhead &&
           !(self.team && other.team === self.team)) ||
         (isRiderInActiveChasePaceline(self) &&
@@ -1077,10 +1081,11 @@ export function applyBlockedPowerGovernor(
           !isRiderInActiveChasePaceline(other));
       let hasNearbyAheadTrainTeammate = false;
       if (isTrailingTrainVsIntruder) {
+        const aheadMateScanM = BIKE_LENGTH + 7.5;
         for (let k = j + 1; k < n; k++) {
           const candIdx = draft3DSortedIndices[k];
           const candGap = draft3DDistScratch[candIdx] - selfDist;
-          if (candGap > BIKE_LENGTH + 3.4) break;
+          if (candGap > aheadMateScanM) break;
           const cand = riders[candIdx];
           if (
             cand.id === self.followTargetId ||
@@ -1100,12 +1105,18 @@ export function applyBlockedPowerGovernor(
         }
       }
       // If a non-teammate intruder gets bumped directly into the gap between a trailing train/chase rider and their
-      // nearby ahead paceline mate (< 3.4m gap), route through the wattage-sacrifice push-through seam while
-      // PackPositioning3D sidesteps their frame rather than slamming the brakes and snapping the paceline apart.
+      // nearby ahead paceline mate (< 7.5m gap), OR a FORMING_TRAIN rider is slipping through slower traffic into
+      // formation, route through the lightweight push-through seam rather than slamming brakes.
+      const isFormingPassingRivalTraffic =
+        self.sprintTrainStatus === 'FORMING_TRAIN' &&
+        !isOwnTrainAhead &&
+        !(self.team && other.team === self.team);
       const effectiveDirectLatM = isTrailingTrainVsIntruder
         ? hasNearbyAheadTrainTeammate && wheelGap > 0.08
           ? 0.0
-          : Math.min(directWheelLatM, 0.22)
+          : Math.min(directWheelLatM, 0.18)
+        : isFormingPassingRivalTraffic
+        ? Math.min(directWheelLatM, 0.12)
         : directWheelLatM;
 
       if (latDiff <= effectiveDirectLatM || (isOwnTrainAhead && latDiff <= lateralHitboxM)) {
@@ -1148,9 +1159,11 @@ export function applyBlockedPowerGovernor(
           Math.min(1, (seamScanLatM - seamTightestLatM) / Math.max(0.05, seamScanLatM - directWheelLatM))
         );
         const liveExcessWatts = Math.max(0, self.power - seamMinMatchWatts);
-        const baseTax = isActiveTrainFrontOrFiltering ? 15 : 22;
-        const rawTax = baseTax * tightness + liveExcessWatts * 0.18 * tightness;
-        const maxTax = Math.min(60, liveExcessWatts * 0.36);
+        const isFormingTrain = self.sprintTrainStatus === 'FORMING_TRAIN';
+        const baseTax = isFormingTrain ? 8 : isActiveTrainFrontOrFiltering ? 15 : 22;
+        const rawTax = baseTax * tightness + liveExcessWatts * (isFormingTrain ? 0.12 : 0.18) * tightness;
+        const maxTaxCap = isFormingTrain ? 30 : 60;
+        const maxTax = Math.min(maxTaxCap, liveExcessWatts * (isFormingTrain ? 0.24 : 0.36));
         self.trafficPushTaxWatts = Math.round(Math.max(0, Math.min(rawTax, maxTax)));
         self.isBlockedPowerGoverned = false;
         self.blockedByRiderId = null;
@@ -1231,7 +1244,9 @@ export function apply3DSoftWheelLockAndBlocking(
     const activePlayerSide = self.isPlayer ? getEffectivePlayerLaneSide(self) : null;
     const isPushingThroughSeam = (self.trafficPushTaxWatts ?? 0) > 0;
     const isActiveTrainSlot =
-      self.sprintTrainStatus === 'FORMING_TRAIN' || self.sprintTrainStatus === 'IN_TRAIN';
+      self.sprintTrainStatus === 'FORMING_TRAIN' ||
+      self.sprintTrainStatus === 'IN_TRAIN' ||
+      self.sprintTrainStatus === 'WHEEL_SURFING';
     const isTrainLeaderOrFormingMoveUp =
       (isActiveTrainSlot && (self.sprintTrainSlotIndex ?? -1) === 0) ||
       (self.sprintTrainStatus === 'FORMING_TRAIN' &&
@@ -1250,6 +1265,7 @@ export function apply3DSoftWheelLockAndBlocking(
     const isExplicitBreakout =
       self.pacelinePhase === 'pulling' ||
       (!isFollowingInPaceline && self.targetRole === 'pull') ||
+      Boolean(self.isMovingUp) ||
       self.targetRole === 'attack' ||
       self.targetRole === 'bridge' ||
       self.targetRole === 'follow-attack' ||

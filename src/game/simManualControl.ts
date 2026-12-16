@@ -35,6 +35,7 @@ export interface ResolveManualSimPowerParams {
   gradient: number;
   speedMps: number;
   isGroupRide?: boolean;
+  hasGapOffFront?: boolean;
 }
 
 export interface ResolveManualSimPowerResult {
@@ -44,6 +45,7 @@ export interface ResolveManualSimPowerResult {
   capReason: ManualPowerCapReason;
   posture: AeroPosture;
   targetRole: 'attack' | 'pull' | 'draft';
+  isMovingUp: boolean;
 }
 
 export interface ConsumePlayerGelResult {
@@ -61,6 +63,36 @@ export interface ConsumePlayerGelResult {
 export const MANUAL_WATTS_STEP = 5;
 export const MANUAL_WATTS_KEYBOARD_NUDGE = 25;
 export const MANUAL_BONK_POWER_CP_RATIO = 0.65;
+export const PLAYER_ATTACK_OFF_FRONT_GAP_M = 3.5;
+export const PLAYER_MOVING_UP_CP_RATIO = 1.22;
+
+/**
+ * Returns true only when the player has physically opened clear road off the front
+ * of their active group (or is sprinting / riding solo), preventing normal move-up
+ * accelerations inside the middle or back of the bunch from firing Attack flags.
+ */
+export function hasPlayerOpenedAttackGapOffFront(
+  player: Pick<RiderState, 'id' | 'distance' | 'team' | 'sprintElapsedSeconds'>,
+  groupRiders: ReadonlyArray<Pick<RiderState, 'id' | 'distance' | 'team' | 'hasFinished'>>
+): boolean {
+  if ((player.sprintElapsedSeconds ?? 0) > 0) return true;
+  const otherActive = groupRiders.filter(
+    (r) => !r.hasFinished && r.id !== player.id
+  );
+  if (otherActive.length === 0) return true;
+  const rivals = player.team
+    ? otherActive.filter((r) => r.team !== player.team)
+    : otherActive;
+  const peers = rivals.length > 0 ? rivals : otherActive;
+  let maxPeerDist = -Infinity;
+  for (let i = 0; i < peers.length; i++) {
+    if (peers[i].distance > maxPeerDist) {
+      maxPeerDist = peers[i].distance;
+    }
+  }
+  if (!Number.isFinite(maxPeerDist)) return true;
+  return player.distance - maxPeerDist >= PLAYER_ATTACK_OFF_FRONT_GAP_M;
+}
 
 function roundToStep(value: number, step = MANUAL_WATTS_STEP): number {
   return Math.max(0, Math.round(value / step) * step);
@@ -168,6 +200,7 @@ export function resolveManualSimPower(
     gradient,
     speedMps,
     isGroupRide = false,
+    hasGapOffFront = true,
   } = params;
 
   const cp = Math.max(100, Math.round(criticalPower || 300));
@@ -200,8 +233,12 @@ export function resolveManualSimPower(
   }
 
   let targetRole: 'attack' | 'pull' | 'draft' = 'draft';
-  if (!isGroupRide && effectiveWatts >= cp * 1.28) {
+  let isMovingUp = false;
+  if (!isGroupRide && effectiveWatts >= cp * 1.28 && hasGapOffFront) {
     targetRole = 'attack';
+  } else if (!isGroupRide && effectiveWatts >= cp * PLAYER_MOVING_UP_CP_RATIO) {
+    targetRole = 'pull';
+    isMovingUp = true;
   } else if (effectiveWatts >= cp * 0.88 || isGroupRide) {
     targetRole = 'pull';
   }
@@ -213,6 +250,7 @@ export function resolveManualSimPower(
     capReason,
     posture,
     targetRole,
+    isMovingUp,
   };
 }
 

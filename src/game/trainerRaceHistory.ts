@@ -1274,7 +1274,7 @@ export function formatRaceMakeupLabel(makeup: TrainerRaceMakeup, eventKind: Trai
     case 'team':
       return 'Team Race';
     case 'grand-tour':
-      return 'Grand Tour Field';
+      return 'Elite Field';
     case 'rivals':
       return 'Rivals Match';
     case 'random':

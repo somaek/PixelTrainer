@@ -121,6 +121,8 @@ const ROAD_NO_WATER_RADIUS_M = 30.0;
 const FAR_DEPRESS_INNER_M = 1200;
 const FAR_DEPRESS_OUTER_M = 1850;
 const FAR_DEPRESS_DEPTH_M = -120.0;
+const FAR_TIER1_FOOTPRINT_CLEARANCE_M = 28.0;
+const FAR_TIER1_NEST_BLEND_M = 550.0;
 
 const FAR_CHUNK_GRID_DIM = 25; // 25x25 vertices over 6000m x 6000m -> 250m vertex step
 const FAR_CHUNK_STEP_M = FAR_CHUNK_SIZE_M / (FAR_CHUNK_GRID_DIM - 1);
@@ -2001,8 +2003,8 @@ export class Terrain3D {
       vertexColors: true,
       flatShading: this.stylePreset === 'n64',
       polygonOffset: true,
-      polygonOffsetFactor: 2,
-      polygonOffsetUnits: 2,
+      polygonOffsetFactor: isNearTier1 ? 1 : 3,
+      polygonOffsetUnits: isNearTier1 ? 1 : 4,
       fog: true,
     });
 
@@ -3839,14 +3841,15 @@ export class Terrain3D {
     };
 
     const evalDepressedSceneY = (vx: number, vz: number): { sceneY: number; roadDistM: number } => {
-      let sceneY = sampleCombinedDemElevM(vx, vz) + biasToSceneY;
+      const rawSceneY = sampleCombinedDemElevM(vx, vz) + biasToSceneY;
+      let sceneY = rawSceneY;
       let roadDistM = Infinity;
       const corr = spline.queryCorridorDistance(vx, vz, 5);
       if (corr) {
         roadDistM = corr.distToRoadM;
         if (corr.distToRoadM < FAR_DEPRESS_OUTER_M) {
           const depressedY = Math.min(
-            sceneY + FAR_DEPRESS_DEPTH_M,
+            rawSceneY + FAR_DEPRESS_DEPTH_M,
             corr.roadY + FAR_DEPRESS_DEPTH_M
           );
           if (corr.distToRoadM <= FAR_DEPRESS_INNER_M) {
@@ -3856,10 +3859,56 @@ export class Terrain3D {
               (corr.distToRoadM - FAR_DEPRESS_INNER_M) /
                 (FAR_DEPRESS_OUTER_M - FAR_DEPRESS_INNER_M)
             );
-            sceneY = depressedY + (sceneY - depressedY) * t;
+            sceneY = depressedY + (rawSceneY - depressedY) * t;
           }
         }
       }
+
+      // Guarantee Tier 2 stays strictly beneath the ENTIRE actual Tier 1 square-chunk footprint
+      // (whose outer corners reach ~1.93km from the road) so coarse Tier 2 triangles and z12 textures
+      // can never intersect or z-fight with Tier 1's z15 surface.
+      if (this.nearChunkMap.size > 0) {
+        const baseNearCx = Math.floor(vx / NEAR_CHUNK_SIZE_M);
+        const baseNearCz = Math.floor(vz / NEAR_CHUNK_SIZE_M);
+        let minTier1DistSq = Infinity;
+        let nearestNear: NearChunkRuntime | null = null;
+        let nearestX = vx;
+        let nearestZ = vz;
+        for (let dx = -2; dx <= 2; dx++) {
+          for (let dz = -2; dz <= 2; dz++) {
+            const nc = this.nearChunkMap.get(packChunkKey(baseNearCx + dx, baseNearCz + dz));
+            if (!nc) continue;
+            const nx = Math.max(nc.originX, Math.min(vx, nc.originX + NEAR_CHUNK_SIZE_M));
+            const nz = Math.max(nc.originZ, Math.min(vz, nc.originZ + NEAR_CHUNK_SIZE_M));
+            const dSq = (vx - nx) * (vx - nx) + (vz - nz) * (vz - nz);
+            if (dSq < minTier1DistSq) {
+              minTier1DistSq = dSq;
+              nearestNear = nc;
+              nearestX = nx;
+              nearestZ = nz;
+            }
+          }
+        }
+
+        if (nearestNear && minTier1DistSq < FAR_TIER1_NEST_BLEND_M * FAR_TIER1_NEST_BLEND_M) {
+          const localNearFloorY = Math.min(
+            rawSceneY,
+            this.sampleNearChunkNeighborhoodMinY(nearestNear, nearestX, nearestZ)
+          );
+          const nestedTargetY = localNearFloorY - FAR_TIER1_FOOTPRINT_CLEARANCE_M;
+          let tier1CapY: number;
+          if (minTier1DistSq <= 0) {
+            tier1CapY = nestedTargetY;
+          } else {
+            const nestT = smoothstep01(Math.sqrt(minTier1DistSq) / FAR_TIER1_NEST_BLEND_M);
+            tier1CapY = nestedTargetY + (rawSceneY - nestedTargetY) * nestT;
+          }
+          if (tier1CapY < sceneY) {
+            sceneY = tier1CapY;
+          }
+        }
+      }
+
       return { sceneY, roadDistM };
     };
 
@@ -4042,6 +4091,31 @@ export class Terrain3D {
       this.farChunksList.push(runtime);
       this.farChunkMap.set(packChunkKey(cx, cz), runtime);
     }
+  }
+
+  private sampleNearChunkNeighborhoodMinY(
+    nc: NearChunkRuntime,
+    nearX: number,
+    nearZ: number
+  ): number {
+    const gx = clamp((nearX - nc.originX) / NEAR_VERTEX_STEP_M, 0, NEAR_GRID_DIM - 1);
+    const gz = clamp((nearZ - nc.originZ) / NEAR_VERTEX_STEP_M, 0, NEAR_GRID_DIM - 1);
+    const cCenter = Math.round(gx);
+    const rCenter = Math.round(gz);
+    const cMin = Math.max(0, cCenter - 4);
+    const cMax = Math.min(NEAR_GRID_DIM - 1, cCenter + 4);
+    const rMin = Math.max(0, rCenter - 4);
+    const rMax = Math.min(NEAR_GRID_DIM - 1, rCenter + 4);
+    const h = nc.heightsY;
+    let minH = Infinity;
+    for (let r = rMin; r <= rMax; r++) {
+      const rowOff = r * NEAR_GRID_DIM;
+      for (let c = cMin; c <= cMax; c++) {
+        const val = h[rowOff + c];
+        if (val < minH) minH = val;
+      }
+    }
+    return Number.isFinite(minH) ? minH : 0;
   }
 
   private sampleFarChunkNeighborhoodMinY(
@@ -4281,6 +4355,9 @@ export class Terrain3D {
       color: 0xffffff,
       vertexColors: true,
       flatShading: this.stylePreset === 'n64',
+      polygonOffset: true,
+      polygonOffsetFactor: 5,
+      polygonOffsetUnits: 8,
       fog: true,
     });
 
@@ -4320,6 +4397,9 @@ export class Terrain3D {
     this.waterMaterial = new THREE.MeshLambertMaterial({
       color: new THREE.Color(waterColorHex),
       flatShading: this.stylePreset === 'n64',
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 3,
       fog: true,
     });
 

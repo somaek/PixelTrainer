@@ -10,9 +10,11 @@ import {
   canIssueTeamOrders,
   clampManualSimWatts,
   consumePlayerGel,
+  hasPlayerOpenedAttackGapOffFront,
   isPlayerDomestiqueMode,
   resolveManualSimPower,
 } from './simManualControl.ts';
+import { resolveRiderStatusLabel } from './render3d/overlayHud3d.ts';
 import {
   GEL_GLYCOGEN_FRACTION,
   GEL_GLYCOGEN_RESTORE_PERCENT,
@@ -259,4 +261,63 @@ test('consumePlayerGel queues 0.12 activeGelRemaining in gut, enforces strict 1-
   assert.equal(absorbRes.clearedBonk, true);
   assert.equal(bonkedRider.isBonked, false);
   assert.ok(Math.abs(bonkedRider.glycogenPercent - 6.0) < 1e-5);
+});
+
+test('hasPlayerOpenedAttackGapOffFront & resolveManualSimPower keep mid-pack surges stealth as MOVING UP until clear off the front', () => {
+  const player = makeRider({ id: 'p', team: 'Team A', distance: 10002 });
+  const rivalFront = makeRider({ id: 'r1', team: 'Team B', isPlayer: false, distance: 10010 });
+  const mateAhead = makeRider({ id: 'm1', team: 'Team A', isPlayer: false, distance: 10004 });
+
+  // Inside the pack: player is behind rivalFront -> no gap off the front
+  assert.equal(hasPlayerOpenedAttackGapOffFront(player, [player, rivalFront, mateAhead]), false);
+
+  const packSurge = resolveManualSimPower({
+    requestedWatts: 540, // 135% of 400W CP
+    criticalPower: 400,
+    maxSprintPower: 1150,
+    wPrimeBal: 20000,
+    glycogenPercent: 80,
+    isBonked: false,
+    gradient: 0,
+    speedMps: 12.8,
+    hasGapOffFront: false,
+  });
+  assert.equal(packSurge.targetRole, 'pull');
+  assert.equal(packSurge.isMovingUp, true);
+
+  // Just 1.5m ahead of rivalFront is still tight (< 3.5m threshold) -> not yet an attack
+  player.distance = 10011.5;
+  assert.equal(hasPlayerOpenedAttackGapOffFront(player, [player, rivalFront, mateAhead]), false);
+
+  // Clear >= 3.5m ahead of rivalFront -> Attack state opens cleanly
+  player.distance = 10013.6;
+  assert.equal(hasPlayerOpenedAttackGapOffFront(player, [player, rivalFront, mateAhead]), true);
+
+  const offFrontAttack = resolveManualSimPower({
+    requestedWatts: 540,
+    criticalPower: 400,
+    maxSprintPower: 1150,
+    wPrimeBal: 20000,
+    glycogenPercent: 80,
+    isBonked: false,
+    gradient: 0,
+    speedMps: 13.5,
+    hasGapOffFront: true,
+  });
+  assert.equal(offFrontAttack.targetRole, 'attack');
+  assert.equal(offFrontAttack.isMovingUp, false);
+});
+
+test('resolveRiderStatusLabel displays MOVING UP and CHASE separately from ATTACK', () => {
+  const movingUpRider = makeRider({ targetRole: 'pull', isMovingUp: true, pacelinePhase: 'pulling' });
+  assert.equal(resolveRiderStatusLabel(movingUpRider, true), 'MOVING UP');
+
+  const bridgeRider = makeRider({ targetRole: 'bridge', chaseCommitTimer: 8 });
+  assert.equal(resolveRiderStatusLabel(bridgeRider, false), 'CHASE');
+
+  const coalitionRider = makeRider({ targetRole: 'pull', chaseStatus: 'FILTERING', chaseCommitTimer: 0 });
+  assert.equal(resolveRiderStatusLabel(coalitionRider, false), 'CHASE');
+
+  const trueAttacker = makeRider({ targetRole: 'attack', isMovingUp: false });
+  assert.equal(resolveRiderStatusLabel(trueAttacker, true), 'ATTACK');
 });

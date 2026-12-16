@@ -342,10 +342,12 @@ import {
 } from './game/domestiqueOrders.ts';
 import {
   MANUAL_WATTS_KEYBOARD_NUDGE,
+  PLAYER_MOVING_UP_CP_RATIO,
   SimPowerControlMode,
   canIssueTeamOrders,
   clampManualSimWatts,
   consumePlayerGel,
+  hasPlayerOpenedAttackGapOffFront,
   isPlayerDomestiqueMode,
   resolveManualSimPower,
 } from './game/simManualControl.ts';
@@ -4407,10 +4409,12 @@ export default function App() {
       if (player) {
         simRef.current.commentary = [
           {
-            id: `sprint-train-form-${Math.round(simRef.current.elapsedSeconds * 10)}`,
+            id: `sprint-train-${res.disbanded ? 'disband' : 'form'}-${Math.round(simRef.current.elapsedSeconds * 10)}`,
             timestampSec: simRef.current.elapsedSeconds,
             distanceKm: player.distance / 1000,
-            message: `🚂 ${player.team || 'Your squad'} forms a ${res.trainDepth}-rider Sprint Train in the ${res.laneLabel} lane!`,
+            message: res.disbanded
+              ? `🚂 ${player.team || 'Your squad'} disbands the Sprint Train — riders return to independent racing.`
+              : `🚂 ${player.team || 'Your squad'} forms a ${res.trainDepth}-rider Sprint Train in the ${res.laneLabel} lane!`,
             importance: 'attack' as const,
           },
           ...simRef.current.commentary,
@@ -4419,7 +4423,12 @@ export default function App() {
         setPlayerState({ ...player });
       }
       setAllRidersState([...simRef.current.riders]);
-      showHudActionToast(`Sprint Train: ${res.laneLabel} (${res.trainDepth} riders)`, 2400);
+      showHudActionToast(
+        res.disbanded
+          ? 'Sprint Train disbanded'
+          : `Sprint Train: ${res.laneLabel} (${res.trainDepth} riders)`,
+        2400
+      );
     } else if (res.reason) {
       showHudActionToast(res.reason, 2200);
     }
@@ -4436,6 +4445,10 @@ export default function App() {
     if (res.ok) {
       soundManager.playAttackChime();
       const player = simRef.current.riders.find((r) => r.isPlayer);
+      const releasedNote =
+        res.releasedStragglers && res.releasedStragglers > 0
+          ? ` (${res.releasedStragglers} straggler${res.releasedStragglers === 1 ? '' : 's'} released)`
+          : '';
       if (player) {
         simRef.current.commentary = [
           {
@@ -4443,8 +4456,8 @@ export default function App() {
             timestampSec: simRef.current.elapsedSeconds,
             distanceKm: player.distance / 1000,
             message: res.lookBackWaiting
-              ? `⚡ FULL GAS ORDERED! ${res.pullerName} checks back for the train before ramping the pace!`
-              : `⚡ FULL GAS! ${res.pullerName} takes up the distance-budgeted pull at the front of the Sprint Train!`,
+              ? `⚡ FULL GAS ORDERED! ${res.pullerName} checks back for the ${res.committedDepth}-rider train${releasedNote}!`
+              : `⚡ FULL GAS! ${res.pullerName} drives the ${res.committedDepth}-rider Sprint Train${releasedNote}!`,
             importance: 'attack' as const,
           },
           ...simRef.current.commentary,
@@ -4455,12 +4468,12 @@ export default function App() {
       setAllRidersState([...simRef.current.riders]);
       showHudActionToast(
         res.lookBackWaiting
-          ? `⚡ Full Gas: ${res.pullerName} (waiting for train)`
-          : `⚡ Full Gas: ${res.pullerName}!`,
-        2200
+          ? `⚡ Pull: ${res.pullerName} (${res.committedDepth}R${releasedNote})`
+          : `⚡ Pull: ${res.pullerName} (${res.committedDepth}R${releasedNote})!`,
+        2400
       );
     } else if (res.reason) {
-      showHudActionToast(res.reason, 2000);
+      showHudActionToast(res.reason, 2200);
     }
   }, [showHudActionToast]);
 
@@ -5398,6 +5411,7 @@ export default function App() {
               // Post-finish smooth rollout: coast down calmly from finish speed without re-triggering
               // AI final-km sprint logic or abrupt stop-and-restart spikes.
               rider.sprintElapsedSeconds = 0;
+              rider.isMovingUp = false;
               rider.posture = 'hoods';
               rider.targetRole = 'recover';
               rider.targetPower =
@@ -5413,7 +5427,7 @@ export default function App() {
               const liveBle = bleStateRef.current;
 
               rider.isTrainerControlled = true;
-              const rawInputWatts = liveBle.rawPowerWatts;
+              const rawInputWatts = Math.max(0, Math.round(liveBle.rawPowerWatts));
 
               const sampleNowMs = performance.now();
               powerSamplesRef.current.push({ timestampMs: sampleNowMs, watts: rawInputWatts });
@@ -5424,42 +5438,64 @@ export default function App() {
                 );
               }
 
-              const smoothedRealWatts =
-                trainerProfile.powerSmoothingSeconds === 3
-                  ? computeSmoothedPower(powerSamplesRef.current, sampleNowMs, 3)
-                  : Math.max(0, Math.round(rawInputWatts));
+              // Instantaneous trainer watts drive physics, scaling, drafting & attacks with zero delay
+              rider.realTrainerWatts = rawInputWatts;
 
-              rider.realTrainerWatts = smoothedRealWatts;
-
-              const scaledProWatts = scaleRealWattsToPro(smoothedRealWatts, trainerProfile, {
+              const scaledProWatts = scaleRealWattsToPro(rawInputWatts, trainerProfile, {
                 criticalPower: rider.criticalPower,
                 maxSprintPower: rider.maxSprintPower,
                 wPrimeMax: rider.wPrimeMax,
               });
 
-              const isTrainerAttacking =
+              // Display-only 3s rolling average for HUD readability (never delays physics)
+              const hudDisplayRealWatts3s = computeSmoothedPower(
+                powerSamplesRef.current,
+                sampleNowMs,
+                3
+              );
+              rider.hudRealTrainerWatts3s = hudDisplayRealWatts3s;
+              rider.hudProWatts3s = scaleRealWattsToPro(hudDisplayRealWatts3s, trainerProfile, {
+                criticalPower: rider.criticalPower,
+                maxSprintPower: rider.maxSprintPower,
+                wPrimeMax: rider.wPrimeMax,
+              });
+
+              const trainerGrpIdx = groupLookup.groupIdxByRiderId.get(rider.id);
+              const trainerGrp = trainerGrpIdx !== undefined ? groups[trainerGrpIdx] : undefined;
+              const trainerGrpRiders = trainerGrp
+                ? riders.filter((r) => !r.hasFinished && trainerGrp.riderIds.includes(r.id))
+                : [];
+              const hasTrainerGapOffFront = hasPlayerOpenedAttackGapOffFront(
+                rider,
+                trainerGrpRiders
+              );
+              const isTrainerSurgingBreakRotate =
                 !isGroupRideNow && scaledProWatts >= rider.criticalPower * 1.28;
-              if (isTrainerAttacking && rider.pacelinePhase === 'rotating-off') {
+              const isTrainerAttacking =
+                isTrainerSurgingBreakRotate && hasTrainerGapOffFront;
+              if (isTrainerSurgingBreakRotate && rider.pacelinePhase === 'rotating-off') {
                 clearRotateOffState(rider, 'following');
               }
 
               const isTrainerRotatingOff =
-                rider.pacelinePhase === 'rotating-off' && !isTrainerAttacking;
+                rider.pacelinePhase === 'rotating-off' && !isTrainerSurgingBreakRotate;
+              const isTrainerMovingUp =
+                !isGroupRideNow &&
+                !isTrainerRotatingOff &&
+                !isTrainerAttacking &&
+                scaledProWatts >= rider.criticalPower * PLAYER_MOVING_UP_CP_RATIO;
+              rider.isMovingUp = isTrainerMovingUp;
+
               let effectiveTrainerProWatts = scaledProWatts;
               if (isTrainerRotatingOff) {
-                const rotGrpIdx = groupLookup.groupIdxByRiderId.get(rider.id);
-                const rotGrp = rotGrpIdx !== undefined ? groups[rotGrpIdx] : undefined;
-                const rotGrpRiders = rotGrp
-                  ? riders.filter((r) => !r.hasFinished && rotGrp.riderIds.includes(r.id))
-                  : [];
                 const liveTarget =
                   (rider.rotateOffTargetRiderId
-                    ? rotGrpRiders.find((r) => r.id === rider.rotateOffTargetRiderId)
+                    ? trainerGrpRiders.find((r) => r.id === rider.rotateOffTargetRiderId)
                     : null) ??
-                  findRotateOffSlotTargetRider(rider, rotGrpRiders, isGroupRideNow).targetRider;
+                  findRotateOffSlotTargetRider(rider, trainerGrpRiders, isGroupRideNow).targetRider;
                 const grpRefSpeed =
-                  rotGrpRiders.length > 0
-                    ? rotGrpRiders.reduce((s, r) => s + r.speed, 0) / rotGrpRiders.length
+                  trainerGrpRiders.length > 0
+                    ? trainerGrpRiders.reduce((s, r) => s + r.speed, 0) / trainerGrpRiders.length
                     : rider.speed;
                 const rotPlan = computeRotateOffSpeedPlan(rider, liveTarget, grpRefSpeed);
                 effectiveTrainerProWatts = rotPlan.targetWatts;
@@ -5477,7 +5513,11 @@ export default function App() {
               } else if (isTrainerAttacking) {
                 rider.targetRole = 'attack';
                 rider.attackReactionTargetId = undefined;
-              } else if (scaledProWatts >= rider.criticalPower * 0.88 || isGroupRideNow) {
+              } else if (
+                isTrainerMovingUp ||
+                scaledProWatts >= rider.criticalPower * 0.88 ||
+                isGroupRideNow
+              ) {
                 rider.targetRole = 'pull';
               } else {
                 rider.targetRole = 'draft';
@@ -5499,15 +5539,15 @@ export default function App() {
                   id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                   timestampSec: simRef.current.elapsedSeconds,
                   distanceKm: rider.distance / 1000,
-                  message: `⚡ You surged to ${Math.round(scaledProWatts)}W! Attacking through the group!`,
+                  message: `⚡ You surged to ${Math.round(scaledProWatts)}W! Attacking off the front!`,
                   importance: 'attack',
                 });
               }
 
-              // Posture driven by scaled effort & road gradient
+              // Posture driven by instantaneous scaled effort & road gradient
               if (isTrainerRotatingOff) {
                 rider.posture = 'hoods';
-              } else if (smoothedRealWatts <= 5 && rider.currentGradient < -0.03) {
+              } else if (rawInputWatts <= 5 && rider.currentGradient < -0.03) {
                 rider.posture = 'super-tuck';
               } else if (
                 rider.currentGradient < -0.03 &&
@@ -5526,16 +5566,25 @@ export default function App() {
                 rider.posture = 'hoods';
               }
 
-              const powerStep =
-                (effectiveTrainerProWatts - rider.power) * Math.min(1.0, 10.0 * simDt);
-              rider.power =
-                effectiveTrainerProWatts === 0 && rider.power < 4
-                  ? 0
-                  : Math.max(0, rider.power + powerStep);
+              // Apply instantaneous trainer watts directly to rider power (no ramp delay during normal riding)
+              if (isTrainerRotatingOff) {
+                const powerStep =
+                  (effectiveTrainerProWatts - rider.power) * Math.min(1.0, 10.0 * simDt);
+                rider.power =
+                  effectiveTrainerProWatts === 0 && rider.power < 4
+                    ? 0
+                    : Math.max(0, rider.power + powerStep);
+              } else {
+                rider.power = Math.max(0, effectiveTrainerProWatts);
+              }
 
               simRef.current.tacticalStatusText = isTrainerRotatingOff
                 ? `Smart Trainer: ROTATING OFF · Auto-slotting (${Math.round(rider.power)}W Pro)`
-                : `Smart Trainer: ${smoothedRealWatts}W You → ${Math.round(rider.power)}W Pro`;
+                : isTrainerAttacking
+                ? `Smart Trainer: ATTACKING · ${hudDisplayRealWatts3s}W You → ${Math.round(rider.hudProWatts3s ?? rider.power)}W Pro`
+                : isTrainerMovingUp
+                ? `Smart Trainer: MOVING UP · ${hudDisplayRealWatts3s}W You → ${Math.round(rider.hudProWatts3s ?? rider.power)}W Pro`
+                : `Smart Trainer: ${hudDisplayRealWatts3s}W You → ${Math.round(rider.hudProWatts3s ?? rider.power)}W Pro`;
 
               // Send live Indoor Bike Simulation (FTMS 0x11 SIM Mode) parameters
               const drivetrain = buildDrivetrainScalingSummary(
@@ -5559,12 +5608,24 @@ export default function App() {
             } else if (rider.isPlayer && simPowerModeRef.current === 'manual') {
               rider.isTrainerControlled = false;
               rider.realTrainerWatts = undefined;
+              rider.hudRealTrainerWatts3s = undefined;
+              rider.hudProWatts3s = undefined;
               rider.controlMode = 'manual';
               rider.sprintElapsedSeconds = 0;
 
               if ((rider.attackCooldown ?? 0) > 0) {
                 rider.attackCooldown = Math.max(0, (rider.attackCooldown ?? 0) - simDt);
               }
+
+              const manualGrpIdx = groupLookup.groupIdxByRiderId.get(rider.id);
+              const manualGrp = manualGrpIdx !== undefined ? groups[manualGrpIdx] : undefined;
+              const manualGrpRiders = manualGrp
+                ? riders.filter((r) => !r.hasFinished && manualGrp.riderIds.includes(r.id))
+                : [];
+              const hasManualGapOffFront = hasPlayerOpenedAttackGapOffFront(
+                rider,
+                manualGrpRiders
+              );
 
               const manualEval = resolveManualSimPower({
                 requestedWatts: simTargetWattsRef.current,
@@ -5576,30 +5637,27 @@ export default function App() {
                 gradient: rider.currentGradient,
                 speedMps: rider.speed,
                 isGroupRide: isGroupRideNow,
+                hasGapOffFront: hasManualGapOffFront,
               });
 
-              if (manualEval.targetRole === 'attack' && rider.pacelinePhase === 'rotating-off') {
+              const isManualSurgingBreakRotate =
+                !isGroupRideNow && manualEval.effectiveWatts >= rider.criticalPower * 1.28;
+              if (isManualSurgingBreakRotate && rider.pacelinePhase === 'rotating-off') {
                 clearRotateOffState(rider, 'following');
               }
 
               const isManualRotatingOff =
-                rider.pacelinePhase === 'rotating-off' &&
-                manualEval.targetRole !== 'attack';
+                rider.pacelinePhase === 'rotating-off' && !isManualSurgingBreakRotate;
               let effectiveManualWatts = manualEval.effectiveWatts;
               if (isManualRotatingOff) {
-                const rotGrpIdx = groupLookup.groupIdxByRiderId.get(rider.id);
-                const rotGrp = rotGrpIdx !== undefined ? groups[rotGrpIdx] : undefined;
-                const rotGrpRiders = rotGrp
-                  ? riders.filter((r) => !r.hasFinished && rotGrp.riderIds.includes(r.id))
-                  : [];
                 const liveTarget =
                   (rider.rotateOffTargetRiderId
-                    ? rotGrpRiders.find((r) => r.id === rider.rotateOffTargetRiderId)
+                    ? manualGrpRiders.find((r) => r.id === rider.rotateOffTargetRiderId)
                     : null) ??
-                  findRotateOffSlotTargetRider(rider, rotGrpRiders, isGroupRideNow).targetRider;
+                  findRotateOffSlotTargetRider(rider, manualGrpRiders, isGroupRideNow).targetRider;
                 const grpRefSpeed =
-                  rotGrpRiders.length > 0
-                    ? rotGrpRiders.reduce((s, r) => s + r.speed, 0) / rotGrpRiders.length
+                  manualGrpRiders.length > 0
+                    ? manualGrpRiders.reduce((s, r) => s + r.speed, 0) / manualGrpRiders.length
                     : rider.speed;
                 const rotPlan = computeRotateOffSpeedPlan(rider, liveTarget, grpRefSpeed);
                 effectiveManualWatts = rotPlan.targetWatts;
@@ -5608,14 +5666,15 @@ export default function App() {
               rider.targetPower = effectiveManualWatts;
               rider.posture = isManualRotatingOff ? 'hoods' : manualEval.posture;
 
+              rider.isMovingUp = !isManualRotatingOff && manualEval.isMovingUp;
               rider.targetRole = isManualRotatingOff ? 'draft' : manualEval.targetRole;
-              if (manualEval.targetRole === 'attack') {
+              if (rider.targetRole === 'attack') {
                 rider.attackReactionTargetId = undefined;
               }
               const manualAttackGate = stepPlayerAttackAnnounceGate(
                 playerAttackAnnounceGateRef.current,
                 {
-                  isAttacking: !isGroupRideNow && manualEval.targetRole === 'attack',
+                  isAttacking: !isGroupRideNow && rider.targetRole === 'attack',
                   dtSeconds: simDt,
                   attackCooldownSec: rider.attackCooldown ?? 0,
                 }
@@ -5628,7 +5687,7 @@ export default function App() {
                   id: `attack-${rider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                   timestampSec: simRef.current.elapsedSeconds,
                   distanceKm: rider.distance / 1000,
-                  message: `⚡ You surged to ${Math.round(manualEval.effectiveWatts)}W! Attacking through the group!`,
+                  message: `⚡ You surged to ${Math.round(manualEval.effectiveWatts)}W! Attacking off the front!`,
                   importance: 'attack',
                 });
               }
@@ -5646,10 +5705,17 @@ export default function App() {
                 ? `Manual Sim (${effectiveSimSpeed}x): BONKED · ${Math.round(rider.power)}W`
                 : manualEval.capReason === 'w-prime'
                 ? `Manual Sim (${effectiveSimSpeed}x): W' CAP · ${Math.round(rider.power)}W`
+                : rider.targetRole === 'attack'
+                ? `Manual Sim (${effectiveSimSpeed}x): ATTACKING · ${Math.round(rider.power)}W`
+                : rider.isMovingUp
+                ? `Manual Sim (${effectiveSimSpeed}x): MOVING UP · ${Math.round(rider.power)}W`
                 : `Manual Sim (${effectiveSimSpeed}x): ${Math.round(rider.power)}W (Tgt ${manualEval.requestedWatts}W)`;
             } else {
               rider.isTrainerControlled = false;
               rider.realTrainerWatts = undefined;
+              rider.hudRealTrainerWatts3s = undefined;
+              rider.hudProWatts3s = undefined;
+              rider.isMovingUp = false;
               if (rider.isPlayer) {
                 rider.controlMode = 'tactical';
                 playerAttackAnnounceGateRef.current = createPlayerAttackAnnounceTracker();
@@ -6683,9 +6749,17 @@ export default function App() {
 
               const isBleTrainerLive = bleState.trainerStatus === 'connected';
               const speedKph = Math.round(mpsToKph(playerState.speed));
-              const proWatts = Math.round(playerState.power);
-              const proWkg = (playerState.power / Math.max(40, playerState.weightKg)).toFixed(1);
-              const realWatts = Math.round(playerState.realTrainerWatts ?? 0);
+              const displayProWattsRaw =
+                isBleTrainerLive &&
+                playerState.isTrainerControlled &&
+                typeof playerState.hudProWatts3s === 'number'
+                  ? playerState.hudProWatts3s
+                  : playerState.power;
+              const proWatts = Math.round(displayProWattsRaw);
+              const proWkg = (displayProWattsRaw / Math.max(40, playerState.weightKg)).toFixed(1);
+              const realWatts = Math.round(
+                playerState.hudRealTrainerWatts3s ?? playerState.realTrainerWatts ?? 0
+              );
               const playerWPrimePct = Math.max(
                 0,
                 Math.min(

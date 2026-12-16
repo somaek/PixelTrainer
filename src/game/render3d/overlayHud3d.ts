@@ -48,6 +48,8 @@ const STATUS_ATTACK = 2;
 const STATUS_PULLING = 3;
 const STATUS_ROTATING = 4;
 const STATUS_BONK = 5;
+const STATUS_MOVING_UP = 6;
+const STATUS_CHASE = 7;
 
 const STATUS_LABELS: readonly string[] = [
   '',
@@ -56,6 +58,8 @@ const STATUS_LABELS: readonly string[] = [
   'PULLING',
   'ROTATING',
   'BONK',
+  'MOVING UP',
+  'CHASE',
 ];
 
 const STATUS_BG: readonly string[] = [
@@ -65,6 +69,8 @@ const STATUS_BG: readonly string[] = [
   '#ea580c',
   '#7c2d12',
   '#991b1b',
+  '#0284c7',
+  '#d97706',
 ];
 
 const STATUS_FG: readonly string[] = [
@@ -74,6 +80,8 @@ const STATUS_FG: readonly string[] = [
   '#ffffff',
   '#fef08a',
   '#fecaca',
+  '#ffffff',
+  '#ffffff',
 ];
 
 interface CandidateSlot {
@@ -142,8 +150,29 @@ function resolveRiderStatusKind(rider: RiderState, isPlayerOrMate: boolean): num
   ) {
     return STATUS_SPRINT;
   }
-  if (rider.targetRole === 'attack' || (rider.attackCommitTimer ?? 0) > 0) {
+  if (
+    rider.targetRole === 'bridge' ||
+    rider.targetRole === 'follow-attack' ||
+    (rider.chaseCommitTimer ?? 0) > 0 ||
+    (rider.chaseStatus &&
+      rider.chaseStatus !== 'IDLE' &&
+      rider.chaseStatus !== 'PEELING_OFF')
+  ) {
+    return STATUS_CHASE;
+  }
+  if (
+    (rider.targetRole === 'attack' || (rider.attackCommitTimer ?? 0) > 0) &&
+    !rider.isMovingUp
+  ) {
     return STATUS_ATTACK;
+  }
+  if (
+    rider.isMovingUp ||
+    (rider.sprintTrainStatus === 'FORMING_TRAIN' &&
+      typeof rider.sprintTrainTargetZ === 'number' &&
+      rider.sprintTrainTargetZ > rider.distance + 1.2)
+  ) {
+    return STATUS_MOVING_UP;
   }
   if (rider.pacelinePhase === 'pulling') {
     return STATUS_PULLING;
@@ -152,6 +181,13 @@ function resolveRiderStatusKind(rider: RiderState, isPlayerOrMate: boolean): num
     return STATUS_ROTATING;
   }
   return STATUS_NONE;
+}
+
+export function resolveRiderStatusLabel(
+  rider: RiderState,
+  isPlayerOrMate = false
+): string {
+  return STATUS_LABELS[resolveRiderStatusKind(rider, isPlayerOrMate)] ?? '';
 }
 
 /**
@@ -336,16 +372,19 @@ export class OverlayHud3D {
       if (sx < -60 || sx > w + 60 || sy < 16 || sy > h + 20) continue;
 
       const distM = Math.sqrt(distSq);
-      const isAttacking = statusKind === STATUS_ATTACK || statusKind === STATUS_SPRINT;
+      const isHighSignal =
+        statusKind === STATUS_ATTACK ||
+        statusKind === STATUS_SPRINT ||
+        statusKind === STATUS_CHASE;
 
       let priority = 100;
       if (isPrimary) {
         priority = 1000;
       } else if (isTeammate) {
         priority = 700 + (statusKind !== STATUS_NONE ? 40 : 0);
-      } else if (isLeader || isAttacking) {
-        priority = 500 + (isLeader ? 50 : 0) + (isAttacking ? 30 : 0);
-      } else if (statusKind === STATUS_PULLING) {
+      } else if (isLeader || isHighSignal) {
+        priority = 500 + (isLeader ? 50 : 0) + (isHighSignal ? 30 : 0);
+      } else if (statusKind === STATUS_PULLING || statusKind === STATUS_MOVING_UP) {
         priority = 300;
       }
 
@@ -743,6 +782,14 @@ export class OverlayHud3D {
         label = qIdx >= 0 ? `S${qIdx} SIT` : 'SIT';
         bg = 'rgba(100, 116, 139, 0.9)';
         fg = '#f8fafc';
+      } else if (state === 'MOVING_UP') {
+        label = 'MOVING UP';
+        bg = '#0284c7';
+        fg = '#ffffff';
+      } else if (state === 'CHASING') {
+        label = 'CHASE';
+        bg = '#d97706';
+        fg = '#ffffff';
       } else if (state === 'ATTACKING') {
         label = 'ATTACK';
         bg = '#ef4444';
@@ -1024,6 +1071,8 @@ export class OverlayHud3D {
         ? jerseyMeta.color
         : c.statusKind === STATUS_ATTACK || c.statusKind === STATUS_SPRINT
         ? '#f87171'
+        : c.statusKind === STATUS_CHASE
+        ? '#f59e0b'
         : 'rgba(255, 255, 255, 0.24)';
       ctx.lineWidth = jerseyMeta ? 1.25 : 1;
     }

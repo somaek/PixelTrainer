@@ -104,11 +104,28 @@ export function isCoordinatorDroppingState(state: RiderPacelineState | undefined
   );
 }
 
+export function isCoordinatorChasing(rider: RiderState): boolean {
+  return Boolean(
+    rider.targetRole === 'bridge' ||
+      rider.targetRole === 'follow-attack' ||
+      (rider.chaseCommitTimer ?? 0) > 0 ||
+      (rider.chaseStatus &&
+        rider.chaseStatus !== 'IDLE' &&
+        rider.chaseStatus !== 'PEELING_OFF')
+  );
+}
+
+export function getDetachedPacelineState(rider: RiderState): RiderPacelineState {
+  if (isCoordinatorChasing(rider)) return 'CHASING';
+  if (rider.isMovingUp && rider.targetRole !== 'attack') return 'MOVING_UP';
+  return 'ATTACKING';
+}
+
 export function isCoordinatorAttackingOrDetached(rider: RiderState): boolean {
   return Boolean(
     rider.targetRole === 'attack' ||
-      rider.targetRole === 'bridge' ||
-      rider.targetRole === 'follow-attack' ||
+      isCoordinatorChasing(rider) ||
+      rider.isMovingUp ||
       (rider.attackCommitTimer ?? 0) > 0 ||
       (rider.sprintElapsedSeconds ?? 0) > 0 ||
       rider.contestingBannerId
@@ -117,7 +134,7 @@ export function isCoordinatorAttackingOrDetached(rider: RiderState): boolean {
 
 /**
  * Syncs legacy `pacelinePhase`, `pacelineLaneTarget`, `rotateOffStage`, and `rotateOffTargetRiderId`
- * from the authoritative 7-state coordinator fields so existing HUD components, target meters,
+ * from the authoritative Still-Air Paceline Coordinator state so HUD components, target meters,
  * and legacy tests stay 100% consistent.
  */
 export function syncLegacyPacelineFields(
@@ -133,7 +150,18 @@ export function syncLegacyPacelineFields(
 
   switch (state) {
     case 'PULLING':
+    case 'MOVING_UP':
       rider.pacelinePhase = 'pulling';
+      rider.rotateOffStage = null;
+      rider.rotateOffTargetRiderId = null;
+      rider.rotatingTimer = 0;
+      rider.playerRotateOffTimer = 0;
+      break;
+    case 'CHASING':
+      rider.pacelinePhase =
+        rider.chaseStatus === 'PACELINE_DRAFTING' || rider.targetRole === 'follow-attack'
+          ? 'following'
+          : 'pulling';
       rider.rotateOffStage = null;
       rider.rotateOffTargetRiderId = null;
       rider.rotatingTimer = 0;
@@ -834,7 +862,13 @@ export function stepStillAirPacelineCoordinator(ctx: StillAirPacelineContext): {
         r.pacelineQueueType = null;
         r.pacelineQueueIndex = -1;
         r.pacelineFollowRiderId = null;
-        syncLegacyPacelineFields(r, 'ATTACKING', getRiderLateralM(r), 1, null);
+        syncLegacyPacelineFields(
+          r,
+          getDetachedPacelineState(r),
+          getRiderLateralM(r),
+          1,
+          null
+        );
       } else {
         r.pacelineQueueType = null;
         r.pacelineQueueIndex = -1;
@@ -855,7 +889,7 @@ export function stepStillAirPacelineCoordinator(ctx: StillAirPacelineContext): {
   const avgGradient = sumGradient / groupRiders.length;
   const harmony = clamp(group.harmony ?? 100, 0, 100);
 
-  // 1. Detach ATTACKING / bridging / sprinting riders immediately from coordinator queues
+  // 1. Detach ATTACKING / CHASING / MOVING_UP / sprinting riders immediately from coordinator queues
   const detachedIds = new Set<string>();
   for (const r of groupRiders) {
     if (isCoordinatorAttackingOrDetached(r)) {
@@ -866,11 +900,13 @@ export function stepStillAirPacelineCoordinator(ctx: StillAirPacelineContext): {
       r.pacelineTargetSpeedMps = undefined;
       r.pacelineAheadCrackedSec = 0;
       r.pacelinePlayerEaseSec = 0;
-      r.pacelineState = 'ATTACKING';
-      r.pacelinePhase = 'solo';
-      r.rotateOffStage = null;
-      r.rotateOffTargetRiderId = null;
-      r.rotatingTimer = 0;
+      syncLegacyPacelineFields(
+        r,
+        getDetachedPacelineState(r),
+        getRiderLateralM(r),
+        1,
+        null
+      );
     }
   }
 

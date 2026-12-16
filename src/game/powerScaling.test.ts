@@ -170,7 +170,7 @@ test('sanitizeUserPowerProfile clamps invalid CP, sprint, optional W\', and driv
   assert.equal(s.userMaxSprintWatts, 370);
   assert.equal(s.userWPrimeJoules, 24000);
   assert.equal(s.trainerDifficultyPercent, 100);
-  assert.equal(s.powerSmoothingSeconds, 3);
+  assert.equal(s.powerSmoothingSeconds, 1);
   assert.equal(s.maxChainringTeeth, 60);
   assert.equal(s.minCogTeeth, 9);
 

@@ -38,6 +38,7 @@ export interface CameraRig3DUpdateParams {
   riderLaneM: number;
   riderEyeHeightM: number;
   riderLeanRad: number;
+  speedKmh?: number;
   zoom: number;
   dt: number;
   roadSurfaceElevM: number;
@@ -46,32 +47,46 @@ export interface CameraRig3DUpdateParams {
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 // Mode FOV & clip settings
-const FOV_CHASE = 55;
-const FOV_FIRST_PERSON = 65;
+const FOV_CHASE_BASE = 52;
+const FOV_CHASE_MAX = 72;
+const CHASE_FOV_SMOOTHING = 4.5;
+
+const FOV_FIRST_PERSON_BASE = 68;
+const FOV_FIRST_PERSON_MAX = 86;
+const FP_FOV_SMOOTHING = 5.0;
+
 const FOV_REAR_VIEW = 52;
 const FOV_SIDE_VIEW = 38;
 const FOV_HELICOPTER = 48;
+const FOV_UPDATE_EPSILON = 0.01;
+
+const SPEED_RAMP_MIN_KMH = 30;
+const SPEED_RAMP_MAX_KMH = 75;
 
 const NEAR_DEFAULT = 0.9;
 const NEAR_FIRST_PERSON = 0.45;
 const FAR_DEFAULT = 220000;
 
 // Mode framing constants
-const CHASE_DIST_M = 11.0;
-const CHASE_DESCENT_PULLIN_M = 3.2;
-const CHASE_HEIGHT_FLAT_M = 3.45;
-const CHASE_HEIGHT_CLIMB_BOOST_M = 1.15;
-const CHASE_HEIGHT_DESCENT_DROP_M = 0.80;
+const CHASE_DIST_M = 7.0;
+const CHASE_DESCENT_PULLIN_M = 1.6;
+const CHASE_BASE_HEIGHT_M = 2.1;
+const CHASE_MIN_HEIGHT_M = 1.55;
+const CHASE_SAFE_ROAD_CLEARANCE_M = 1.25;
 const CHASE_LOOKAHEAD_M = 28.0;
 const CHASE_CLIMB_MAX_PITCH_DOWN_RAD = 0.225; // ~12.9 deg down at +20% -> climbing road VP near top (~93%)
 const CHASE_DESCENT_MAX_PITCH_UP_RAD = 0.105; // ~6.0 deg up at -20% -> strictly monotonic across -10%..-20%
 const CHASE_MIN_RIDER_NDC_Y = -0.62;          // Keep active rider cleanly above bottom elevation HUD
 const CHASE_MAX_ROAD_VP_NDC_Y = 0.88;         // Keep climbing road vanishing point just inside top edge
+const CHASE_ROLL_SCALE = 0.14;
+const CHASE_ROLL_MAX_RAD = 0.06;              // ±3.5 deg corner roll
+const CHASE_ROLL_SMOOTHING = 5.0;
 
 const FP_FORWARD_OFFSET_M = 0.58;
 const FP_LOOKAHEAD_M = 30.0;
 const FP_ROLL_SCALE = 0.28;
-const FP_ROLL_MAX_RAD = 0.14;
+const FP_ROLL_MAX_RAD = 0.12;                 // ±7.0 deg corner roll
+const FP_ROLL_SMOOTHING = 6.0;
 const FP_CLIMB_MAX_PITCH_DOWN_RAD = 0.255;    // ~14.6 deg down at +20% -> road VP ~88% up screen
 const FP_DESCENT_MAX_PITCH_UP_RAD = 0.220;    // ~12.6 deg up at -20% -> road VP ~15% from bottom
 const FP_MAX_ROAD_VP_NDC_Y = 0.84;            // Keep steep climbing ramp & lead riders inside top edge
@@ -107,6 +122,34 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /**
+ * Computes normalized 0..1 speed factor with smoothstep between 30 km/h and 75 km/h.
+ */
+export function computeSpeedFactor01(speedKmh: number): number {
+  const safeKmh = Number.isFinite(speedKmh) ? speedKmh : 0;
+  const rawT = clamp(
+    (safeKmh - SPEED_RAMP_MIN_KMH) / (SPEED_RAMP_MAX_KMH - SPEED_RAMP_MIN_KMH),
+    0,
+    1
+  );
+  return rawT * rawT * (3 - 2 * rawT);
+}
+
+export function getBaseFovForMode(mode: CameraMode3D): number {
+  switch (mode) {
+    case 'chase':
+      return FOV_CHASE_BASE;
+    case 'first-person':
+      return FOV_FIRST_PERSON_BASE;
+    case 'rear-view':
+      return FOV_REAR_VIEW;
+    case 'side-view':
+      return FOV_SIDE_VIEW;
+    case 'helicopter':
+      return FOV_HELICOPTER;
+  }
+}
+
+/**
  * Maps a raw road gradient (rise/run, e.g. 0.10 for 10%) onto a symmetric boosted factor in [-1, +1].
  * Returns 0 on flat roads, boosts everyday 6-10% slopes so climbs feel immediately tangible,
  * and saturates cleanly at ±1.0 for ±20% gradients.
@@ -134,11 +177,14 @@ export class CameraRig3D {
   private smoothedDistM = 0;
   private smoothedLaneM = 0;
   private smoothedCamHeightY = 0;
+  private smoothedChaseHeightM = CHASE_BASE_HEIGHT_M;
   private smoothedEyeHeightM = 1.36;
   private smoothedRollRad = 0;
+  private smoothedFov = FOV_CHASE_BASE;
   private smoothedHorizonGrade = 0;
   private smoothedSideOffsetM = SIDE_BASE_LATERAL_M;
   private heliClockSec = 0;
+  private modeSwitchResetPending = true;
   private appliedFov = -1;
   private appliedNear = -1;
   private appliedFar = -1;
@@ -147,7 +193,7 @@ export class CameraRig3D {
   private readonly smoothedHeading = new THREE.Vector3(0, 0, -1);
   private readonly smoothedLookDir = new THREE.Vector3(0, 0, -1);
   private readonly smoothedSideLookDir = new THREE.Vector3(-1, 0, 0);
-  private readonly smoothedCamPos = new THREE.Vector3(0, CHASE_HEIGHT_FLAT_M, CHASE_DIST_M);
+  private readonly smoothedCamPos = new THREE.Vector3(0, CHASE_BASE_HEIGHT_M, CHASE_DIST_M);
   private readonly smoothedLookTarget = new THREE.Vector3(0, 1.1, -CHASE_LOOKAHEAD_M);
 
   private readonly frameA: RoadFrame3D = createRoadFrame3D();
@@ -158,10 +204,6 @@ export class CameraRig3D {
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpTargetCamPos = new THREE.Vector3();
   private readonly tmpTargetLook = new THREE.Vector3();
-  private readonly tmpCamFwd = new THREE.Vector3();
-  private readonly tmpCamRight = new THREE.Vector3();
-  private readonly tmpCamUp = new THREE.Vector3();
-  private readonly tmpQuat = new THREE.Quaternion();
 
   public getMode(): CameraMode3D {
     return this.mode;
@@ -184,8 +226,10 @@ export class CameraRig3D {
     if (this.lookBackActive === next) return;
     const prevEffective = this.getEffectiveMode();
     this.lookBackActive = next;
-    if (this.getEffectiveMode() !== prevEffective) {
+    const nextEffective = this.getEffectiveMode();
+    if (nextEffective !== prevEffective) {
       this.needsCutSnap = true;
+      this.resetModeTransitionState(nextEffective);
     }
   }
 
@@ -206,6 +250,7 @@ export class CameraRig3D {
     this.mode = mode;
     // Broadcast cut: snap camera immediately on the next update instead of lerping through terrain
     this.needsCutSnap = true;
+    this.resetModeTransitionState(this.getEffectiveMode());
   }
 
   public cycleMode(dir: 1 | -1 = 1): CameraMode3D {
@@ -222,11 +267,18 @@ export class CameraRig3D {
     this.hasInit = false;
     this.needsCutSnap = true;
     this.smoothedCamHeightY = 0;
-    this.smoothedRollRad = 0;
     this.smoothedHorizonGrade = 0;
     this.smoothedLookDir.set(0, 0, -1);
     this.smoothedSideOffsetM = SIDE_BASE_LATERAL_M;
     this.heliClockSec = 0;
+    this.resetModeTransitionState(this.getEffectiveMode());
+  }
+
+  private resetModeTransitionState(effectiveMode: CameraMode3D): void {
+    this.modeSwitchResetPending = true;
+    this.smoothedRollRad = 0;
+    this.smoothedChaseHeightM = CHASE_BASE_HEIGHT_M;
+    this.smoothedFov = getBaseFovForMode(effectiveMode);
   }
 
   public update(camera: THREE.PerspectiveCamera, params: CameraRig3DUpdateParams): void {
@@ -240,10 +292,16 @@ export class CameraRig3D {
       1.72
     );
     const riderLeanRad = Number.isFinite(params.riderLeanRad) ? params.riderLeanRad : 0;
+    const speedKmh =
+      typeof params.speedKmh === 'number' && Number.isFinite(params.speedKmh)
+        ? Math.max(0, params.speedKmh)
+        : 0;
+    const speedT = computeSpeedFactor01(speedKmh);
 
     const teleported =
       !this.hasInit || Math.abs(targetDistM - this.lastTargetDistM) > TELEPORT_SNAP_THRESHOLD_M;
     const snap = teleported || this.needsCutSnap;
+    const resetDynamic = !this.hasInit || this.modeSwitchResetPending;
     const rawDtFinite = Number.isFinite(params.dt) ? params.dt : 1 / 60;
     const dt = snap ? 1 / 60 : rawDtFinite <= 0 ? 0 : clamp(rawDtFinite, 0.001, 0.1);
     this.lastTargetDistM = targetDistM;
@@ -255,7 +313,19 @@ export class CameraRig3D {
 
     switch (effectiveMode) {
       case 'chase':
-        this.updateChase(camera, params, zoom, roadElev, targetDistM, riderLaneM, dt, snap);
+        this.updateChase(
+          camera,
+          params,
+          zoom,
+          roadElev,
+          targetDistM,
+          riderLaneM,
+          riderLeanRad,
+          speedT,
+          dt,
+          snap,
+          resetDynamic
+        );
         break;
       case 'first-person':
         this.updateFirstPerson(
@@ -266,35 +336,82 @@ export class CameraRig3D {
           riderLaneM,
           riderEyeHeightM,
           riderLeanRad,
+          speedT,
           dt,
-          snap
+          snap,
+          resetDynamic
         );
         break;
       case 'rear-view':
-        this.updateRearView(camera, params, zoom, roadElev, targetDistM, riderLaneM, dt, snap);
+        this.smoothedRollRad = 0;
+        this.updateRearView(
+          camera,
+          params,
+          zoom,
+          roadElev,
+          targetDistM,
+          riderLaneM,
+          dt,
+          snap,
+          resetDynamic
+        );
         break;
       case 'side-view':
-        this.updateSideView(camera, params, zoom, roadElev, targetDistM, riderLaneM, dt, snap);
+        this.smoothedRollRad = 0;
+        this.updateSideView(
+          camera,
+          params,
+          zoom,
+          roadElev,
+          targetDistM,
+          riderLaneM,
+          dt,
+          snap,
+          resetDynamic
+        );
         break;
       case 'helicopter':
-        this.updateHelicopter(camera, params, zoom, roadElev, targetDistM, riderLaneM, dt, snap);
+        this.smoothedRollRad = 0;
+        this.updateHelicopter(
+          camera,
+          params,
+          zoom,
+          roadElev,
+          targetDistM,
+          riderLaneM,
+          dt,
+          snap,
+          resetDynamic
+        );
         break;
     }
 
     this.hasInit = true;
     this.needsCutSnap = false;
+    this.modeSwitchResetPending = false;
   }
 
   private applyCameraLens(
     camera: THREE.PerspectiveCamera,
-    fov: number,
+    targetFov: number,
     near: number,
-    far = FAR_DEFAULT
+    far = FAR_DEFAULT,
+    forceResetFov = false
   ): void {
     let changed = false;
-    if (Math.abs(this.appliedFov - fov) > 0.01 || Math.abs(camera.fov - fov) > 0.01) {
-      camera.fov = fov;
-      this.appliedFov = fov;
+    if (forceResetFov) {
+      this.smoothedFov = targetFov;
+      if (
+        Math.abs(camera.fov - targetFov) > 1e-4 ||
+        Math.abs(this.appliedFov - targetFov) > 1e-4
+      ) {
+        camera.fov = targetFov;
+        this.appliedFov = targetFov;
+        changed = true;
+      }
+    } else if (Math.abs(camera.fov - targetFov) > FOV_UPDATE_EPSILON) {
+      camera.fov = targetFov;
+      this.appliedFov = targetFov;
       changed = true;
     }
     if (Math.abs(this.appliedNear - near) > 0.001 || Math.abs(camera.near - near) > 0.001) {
@@ -396,15 +513,39 @@ export class CameraRig3D {
     roadElev: number,
     targetDistM: number,
     riderLaneM: number,
+    riderLeanRad: number,
+    speedT: number,
     dt: number,
-    snap: boolean
+    snap: boolean,
+    resetDynamic: boolean
   ): void {
     const spline = params.spline;
     // Center chase camera horizontally on the selected rider's actual lane
     const targetCamLaneM = riderLaneM;
 
+    const targetFov = FOV_CHASE_BASE + (FOV_CHASE_MAX - FOV_CHASE_BASE) * speedT;
+    const targetChaseHeight =
+      CHASE_BASE_HEIGHT_M - (CHASE_BASE_HEIGHT_M - CHASE_MIN_HEIGHT_M) * speedT;
+    const targetRoll = clamp(-riderLeanRad * CHASE_ROLL_SCALE, -CHASE_ROLL_MAX_RAD, CHASE_ROLL_MAX_RAD);
+
     // Zero longitudinal rubber-band lag against riders & pace car; smooth cinematic glide across lane shifts
     this.smoothedDistM = targetDistM;
+    if (resetDynamic) {
+      this.smoothedFov = FOV_CHASE_BASE;
+      this.smoothedChaseHeightM = CHASE_BASE_HEIGHT_M;
+      this.smoothedRollRad = 0;
+    } else if (snap) {
+      this.smoothedFov = targetFov;
+      this.smoothedChaseHeightM = targetChaseHeight;
+      this.smoothedRollRad = targetRoll;
+    } else if (dt > 0) {
+      const alphaFov = 1 - Math.exp(-CHASE_FOV_SMOOTHING * dt);
+      const alphaRoll = 1 - Math.exp(-CHASE_ROLL_SMOOTHING * dt);
+      this.smoothedFov += (targetFov - this.smoothedFov) * alphaFov;
+      this.smoothedChaseHeightM += (targetChaseHeight - this.smoothedChaseHeightM) * alphaFov;
+      this.smoothedRollRad += (targetRoll - this.smoothedRollRad) * alphaRoll;
+    }
+
     if (snap) {
       this.smoothedLaneM = targetCamLaneM;
     } else if (dt > 0) {
@@ -419,18 +560,14 @@ export class CameraRig3D {
     const climbFactor = Math.max(0, horizonShift);
     const descentFactor = Math.max(0, -horizonShift);
 
-    // Subtle vantage adaptation: slightly taller on climbs, tucked slightly closer/lower on steep descents
+    // Speed-scaled height curve (2.1m -> 1.55m) with zoom scaling and descent pull-in
     const chaseDist = (CHASE_DIST_M - CHASE_DESCENT_PULLIN_M * descentFactor) / zoom;
-    const chaseHeight =
-      (CHASE_HEIGHT_FLAT_M +
-        CHASE_HEIGHT_CLIMB_BOOST_M * climbFactor -
-        CHASE_HEIGHT_DESCENT_DROP_M * descentFactor) /
-      Math.sqrt(zoom);
+    const chaseHeight = this.smoothedChaseHeightM / Math.sqrt(zoom);
 
     spline.sampleRoadFrame(this.smoothedDistM - chaseDist, this.smoothedLaneM, this.frameC);
     this.smoothRoadHeading(this.frameA, this.frameB, 3.5, dt, snap);
 
-    const safeRoadClearance = 2.2 - 0.95 * descentFactor;
+    const safeRoadClearance = CHASE_SAFE_ROAD_CLEARANCE_M / Math.sqrt(zoom);
     const minSafeRoadY = this.frameC.position.y + roadElev + safeRoadClearance;
     const targetCamY = Math.max(this.frameA.position.y + roadElev + chaseHeight, minSafeRoadY);
 
@@ -467,7 +604,8 @@ export class CameraRig3D {
     const hx = yawLen > 1e-4 ? yawX / yawLen : this.smoothedHeading.x;
     const hz = yawLen > 1e-4 ? yawZ / yawLen : this.smoothedHeading.z;
 
-    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(FOV_CHASE * 0.5));
+    const activeFov = resetDynamic ? FOV_CHASE_BASE : this.smoothedFov;
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(activeFov * 0.5));
     const roadSlopeAngle = Math.atan(smoothGrade);
 
     let targetPitchRad =
@@ -522,10 +660,21 @@ export class CameraRig3D {
       .copy(this.smoothedCamPos)
       .addScaledVector(this.smoothedLookDir, chaseDist + CHASE_LOOKAHEAD_M);
 
-    this.applyCameraLens(camera, FOV_CHASE, NEAR_DEFAULT);
+    const lensTargetFov = resetDynamic ? FOV_CHASE_BASE : targetFov;
+    const desiredFov = resetDynamic
+      ? FOV_CHASE_BASE
+      : Math.abs(this.smoothedFov - lensTargetFov) <= FOV_UPDATE_EPSILON
+        ? lensTargetFov
+        : this.smoothedFov;
+    this.applyCameraLens(camera, desiredFov, NEAR_DEFAULT, FAR_DEFAULT, resetDynamic);
+
+    // Order of operations: align upright & apply gradient pitch/lookAt first, then roll around forward axis
     camera.up.copy(WORLD_UP);
     camera.position.copy(this.smoothedCamPos);
     camera.lookAt(this.smoothedLookTarget);
+    if (Math.abs(this.smoothedRollRad) > 1e-5) {
+      camera.rotateZ(this.smoothedRollRad);
+    }
   }
 
   private updateFirstPerson(
@@ -536,23 +685,37 @@ export class CameraRig3D {
     riderLaneM: number,
     riderEyeHeightM: number,
     riderLeanRad: number,
+    speedT: number,
     dt: number,
-    snap: boolean
+    snap: boolean,
+    resetDynamic: boolean
   ): void {
     const spline = params.spline;
-    const targetRoll = clamp(riderLeanRad * FP_ROLL_SCALE, -FP_ROLL_MAX_RAD, FP_ROLL_MAX_RAD);
+    const targetFov = FOV_FIRST_PERSON_BASE + (FOV_FIRST_PERSON_MAX - FOV_FIRST_PERSON_BASE) * speedT;
+    const targetRoll = clamp(-riderLeanRad * FP_ROLL_SCALE, -FP_ROLL_MAX_RAD, FP_ROLL_MAX_RAD);
 
     // Zero longitudinal lag: camera position stays phase-locked to the active cyclist
     this.smoothedDistM = targetDistM;
+    if (resetDynamic) {
+      this.smoothedFov = FOV_FIRST_PERSON_BASE;
+      this.smoothedRollRad = 0;
+    } else if (snap) {
+      this.smoothedFov = targetFov;
+      this.smoothedRollRad = targetRoll;
+    } else if (dt > 0) {
+      const alphaFov = 1 - Math.exp(-FP_FOV_SMOOTHING * dt);
+      const alphaRoll = 1 - Math.exp(-FP_ROLL_SMOOTHING * dt);
+      this.smoothedFov += (targetFov - this.smoothedFov) * alphaFov;
+      this.smoothedRollRad += (targetRoll - this.smoothedRollRad) * alphaRoll;
+    }
+
     if (snap) {
       this.smoothedLaneM = riderLaneM;
       this.smoothedEyeHeightM = riderEyeHeightM;
-      this.smoothedRollRad = targetRoll;
     } else if (dt > 0) {
       this.smoothedLaneM += (riderLaneM - this.smoothedLaneM) * (1 - Math.exp(-4.0 * dt));
       this.smoothedEyeHeightM +=
         (riderEyeHeightM - this.smoothedEyeHeightM) * (1 - Math.exp(-2.2 * dt));
-      this.smoothedRollRad += (targetRoll - this.smoothedRollRad) * (1 - Math.exp(-2.4 * dt));
     }
 
     spline.sampleRoadFrame(this.smoothedDistM, this.smoothedLaneM, this.frameA);
@@ -592,7 +755,8 @@ export class CameraRig3D {
         ? this.frameA.tangent.z / fallbackLen
         : -1;
 
-    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(FOV_FIRST_PERSON * 0.5));
+    const activeFov = resetDynamic ? FOV_FIRST_PERSON_BASE : this.smoothedFov;
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(activeFov * 0.5));
     const roadSlopeAngle = Math.atan(smoothGrade);
 
     let targetPitchRad =
@@ -627,32 +791,21 @@ export class CameraRig3D {
       .copy(this.smoothedCamPos)
       .addScaledVector(this.smoothedLookDir, FP_LOOKAHEAD_M);
 
-    // Apply subtle horizon roll matching rider's corner lean via camera.up (zero allocations)
-    this.tmpCamFwd.subVectors(this.smoothedLookTarget, this.smoothedCamPos);
-    if (this.tmpCamFwd.lengthSq() < 1e-6) {
-      this.tmpCamFwd.set(this.frameA.tangent.x, this.frameA.tangent.y, this.frameA.tangent.z);
-    }
-    this.tmpCamFwd.normalize();
+    const lensTargetFov = resetDynamic ? FOV_FIRST_PERSON_BASE : targetFov;
+    const desiredFov = resetDynamic
+      ? FOV_FIRST_PERSON_BASE
+      : Math.abs(this.smoothedFov - lensTargetFov) <= FOV_UPDATE_EPSILON
+        ? lensTargetFov
+        : this.smoothedFov;
+    this.applyCameraLens(camera, desiredFov, NEAR_FIRST_PERSON, FAR_DEFAULT, resetDynamic);
 
-    this.tmpCamRight.crossVectors(this.tmpCamFwd, WORLD_UP);
-    if (this.tmpCamRight.lengthSq() < 1e-6) {
-      this.tmpCamRight.set(1, 0, 0);
-    } else {
-      this.tmpCamRight.normalize();
-    }
-    this.tmpCamUp.crossVectors(this.tmpCamRight, this.tmpCamFwd).normalize();
-
-    if (Math.abs(this.smoothedRollRad) > 0.0005) {
-      // Right-hand rule around +tmpCamFwd rotates tmpCamUp toward +tmpCamRight, matching PelotonRenderer3D corner lean
-      this.tmpQuat.setFromAxisAngle(this.tmpCamFwd, this.smoothedRollRad);
-      camera.up.copy(this.tmpCamUp).applyQuaternion(this.tmpQuat).normalize();
-    } else {
-      camera.up.copy(this.tmpCamUp);
-    }
-
-    this.applyCameraLens(camera, FOV_FIRST_PERSON, NEAR_FIRST_PERSON);
+    // Order of operations: align upright & apply gradient pitch/lookAt first, then roll around forward axis
+    camera.up.copy(WORLD_UP);
     camera.position.copy(this.smoothedCamPos);
     camera.lookAt(this.smoothedLookTarget);
+    if (Math.abs(this.smoothedRollRad) > 1e-5) {
+      camera.rotateZ(this.smoothedRollRad);
+    }
   }
 
   private updateRearView(
@@ -663,7 +816,8 @@ export class CameraRig3D {
     targetDistM: number,
     riderLaneM: number,
     dt: number,
-    snap: boolean
+    snap: boolean,
+    resetDynamic: boolean
   ): void {
     const spline = params.spline;
     const aheadDist = REAR_AHEAD_DIST_M / Math.sqrt(zoom);
@@ -713,7 +867,7 @@ export class CameraRig3D {
       );
     }
 
-    this.applyCameraLens(camera, FOV_REAR_VIEW, NEAR_DEFAULT);
+    this.applyCameraLens(camera, FOV_REAR_VIEW, NEAR_DEFAULT, FAR_DEFAULT, resetDynamic);
     camera.up.copy(WORLD_UP);
     camera.position.copy(this.smoothedCamPos);
     camera.lookAt(this.smoothedLookTarget);
@@ -727,7 +881,8 @@ export class CameraRig3D {
     targetDistM: number,
     riderLaneM: number,
     dt: number,
-    snap: boolean
+    snap: boolean,
+    resetDynamic: boolean
   ): void {
     const spline = params.spline;
     const baseSideDist = clamp(SIDE_BASE_LATERAL_M / Math.sqrt(zoom), 12.0, 20.0);
@@ -842,7 +997,7 @@ export class CameraRig3D {
       );
     }
 
-    this.applyCameraLens(camera, FOV_SIDE_VIEW, NEAR_DEFAULT);
+    this.applyCameraLens(camera, FOV_SIDE_VIEW, NEAR_DEFAULT, FAR_DEFAULT, resetDynamic);
     camera.up.copy(WORLD_UP);
     camera.position.copy(this.smoothedCamPos);
     camera.lookAt(this.smoothedLookTarget);
@@ -856,7 +1011,8 @@ export class CameraRig3D {
     targetDistM: number,
     riderLaneM: number,
     dt: number,
-    snap: boolean
+    snap: boolean,
+    resetDynamic: boolean
   ): void {
     const spline = params.spline;
     const zoomFactor = Math.sqrt(zoom);
@@ -925,7 +1081,7 @@ export class CameraRig3D {
       );
     }
 
-    this.applyCameraLens(camera, FOV_HELICOPTER, NEAR_DEFAULT);
+    this.applyCameraLens(camera, FOV_HELICOPTER, NEAR_DEFAULT, FAR_DEFAULT, resetDynamic);
     camera.up.copy(WORLD_UP);
     camera.position.copy(this.smoothedCamPos);
     camera.lookAt(this.smoothedLookTarget);

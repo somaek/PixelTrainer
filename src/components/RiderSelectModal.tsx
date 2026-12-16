@@ -75,7 +75,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
 
   const [activeTab, setActiveTab] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [sortBy, setSortBy] = useState<'rating' | 'cp' | 'sprint' | 'name'>('rating');
+  const [sortBy, setSortBy] = useState<'rating' | 'cp' | 'wkg' | 'sprint' | 'name'>('rating');
   const [currentSelectedId, setCurrentSelectedId] = useState<string>(
     selectedRiderId || defaultDivisionRiderId
   );
@@ -547,11 +547,12 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 </div>
 
                 {/* Sort Controls */}
-                <div className="flex items-center gap-1.5 pt-1 border-t border-[#2C3B59] font-mono text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#2C3B59] font-mono text-[11px]">
                   <span className="font-pixel text-[10px] text-[#00E5FF]">SORT:</span>
                   {[
                     { id: 'rating', label: '★ Rating' },
                     { id: 'cp', label: '⚡ CP' },
+                    { id: 'wkg', label: '⛰️ W/kg' },
                     { id: 'sprint', label: '🚀 Sprint' },
                     { id: 'name', label: 'Aa Name' },
                   ].map((s) => {
@@ -658,8 +659,12 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
 
                           {/* CP / W/kg (col 2) */}
                           <div className="col-span-2 text-right font-bold pr-1 tabular-nums">
-                            <div className="text-[11px] text-[#00E5FF]">{rider.criticalPower}W</div>
-                            <div className="text-[10px] text-slate-400 font-normal">{wkg} w/kg</div>
+                            <div className={`text-[11px] ${sortBy === 'wkg' ? 'text-slate-300 font-semibold' : 'text-[#00E5FF]'}`}>
+                              {rider.criticalPower}W
+                            </div>
+                            <div className={`text-[10px] ${sortBy === 'wkg' ? 'text-[#00E5FF] font-bold' : 'text-slate-400 font-normal'}`}>
+                              {wkg} w/kg
+                            </div>
                           </div>
 
                           {/* Sprint (col 2) */}

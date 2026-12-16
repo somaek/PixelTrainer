@@ -382,7 +382,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   SINGLE RACE
                 </h2>
                 <p className="font-mono text-[13px] text-[#121824]/90 font-medium leading-snug">
-                  Race any GPX stage or classic course — Team Race, World Champs, Nationals, or Grand Tour field.
+                  Race any GPX stage or classic course — Team Race, World Champs, Nationals, or Elite field.
                 </p>
               </div>
               <div className="mt-4 pt-2.5 border-t border-[#121824]/25 flex items-center justify-between font-pixel text-[11px] text-[#121824] font-bold">

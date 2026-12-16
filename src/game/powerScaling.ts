@@ -94,7 +94,8 @@ export function sanitizeUserPowerProfile(
     ? Math.max(0, Math.min(100, Math.round(diffRaw)))
     : DEFAULT_USER_POWER_PROFILE.trainerDifficultyPercent;
 
-  const powerSmoothingSeconds: 1 | 3 = raw?.powerSmoothingSeconds === 3 ? 3 : 1;
+  // Trainer input always feeds physics instantaneously (HUD applies its own 3s display smoothing)
+  const powerSmoothingSeconds: 1 | 3 = 1;
   const maxChainringTeeth = clampMaxChainringTeeth(raw?.maxChainringTeeth);
   const minCogTeeth = clampMinCogTeeth(raw?.minCogTeeth);
   const heightCm = clampPlayerHeightCm(raw?.heightCm, DEFAULT_PLAYER_HEIGHT_CM);

@@ -562,13 +562,11 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   }`}
                 >
                   {sprintTrainHud.hasActiveTrain
-                    ? `${sprintTrainHud.laneLabel} · ${sprintTrainHud.trainDepth}R${
-                        sprintTrainHud.phase === 'PULLING'
-                          ? sprintTrainHud.lookBackWaiting
-                            ? ' · Wait'
-                            : ' · Pull'
-                          : ' · Align'
-                      }`
+                    ? sprintTrainHud.phase === 'PULLING'
+                      ? `${sprintTrainHud.laneLabel} · ${sprintTrainHud.trainDepth}R${
+                          sprintTrainHud.lookBackWaiting ? ' · Wait' : ' · Pull'
+                        }`
+                      : `${sprintTrainHud.laneLabel} · ${sprintTrainHud.connectedCount}/${sprintTrainHud.trainDepth} Ready`
                     : `Ready · ${(sprintTrainHud.distToFinishM / 1000).toFixed(1)}km`}
                 </span>
               </div>
@@ -578,25 +576,23 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   type="button"
                   data-testid="hud-sprint-train-form"
                   onClick={onFormSprintTrain}
-                  title="Shortcut [5] Form Train (Align): Claim an open virtual lane and align your squad at peloton speed without burning W'"
+                  title={
+                    sprintTrainHud.hasActiveTrain
+                      ? 'Shortcut [5] Disband Train: Release all riders from the Sprint Train back to independent racing'
+                      : "Shortcut [5] Form Train: Rally the sprinter and top 2 healthy groupmates into an auto-ordered 3-rider Sprint Train"
+                  }
                   className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
-                    sprintTrainHud.hasActiveTrain && sprintTrainHud.phase === 'ALIGNING'
-                      ? 'bg-emerald-500 border-emerald-200 text-[#0B0F1A]'
-                      : sprintTrainHud.hasActiveTrain
-                      ? 'bg-emerald-500/25 border-emerald-400/70 text-emerald-200 hover:bg-emerald-500/35'
+                    sprintTrainHud.hasActiveTrain
+                      ? 'bg-rose-950/85 border-rose-400/80 text-rose-200 hover:bg-rose-900/90'
                       : 'bg-slate-900/80 border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/20'
                   }`}
                 >
                   <span className="truncate">
-                    {sprintTrainHud.hasActiveTrain && sprintTrainHud.phase === 'ALIGNING'
-                      ? 'Aligning'
-                      : 'Form Train'}
+                    {sprintTrainHud.hasActiveTrain ? 'Disband' : 'Form Train'}
                   </span>
                   <span
                     className={`text-[9.5px] font-bold shrink-0 ${
-                      sprintTrainHud.hasActiveTrain && sprintTrainHud.phase === 'ALIGNING'
-                        ? 'text-[#0B0F1A]/80'
-                        : 'text-slate-400'
+                      sprintTrainHud.hasActiveTrain ? 'text-rose-300/80' : 'text-slate-400'
                     }`}
                   >
                     5
@@ -608,7 +604,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   data-testid="hud-sprint-train-fullgas"
                   disabled={!sprintTrainHud.canFullGas}
                   onClick={onFullGasSprintTrain}
-                  title="Shortcut [6] Full Gas (Pull): Transition your aligned train into distance-budgeted pulling once the train is attached"
+                  title="Shortcut [6] Pull / Full Gas: Start pulling immediately with teammates connected within 6m (stragglers are released)"
                   className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                     sprintTrainHud.fullGasActive
                       ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
@@ -616,7 +612,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   }`}
                 >
                   <span className="truncate">
-                    {sprintTrainHud.fullGasActive ? '⚡ Pulling' : '⚡ Full Gas'}
+                    {sprintTrainHud.fullGasActive ? '⚡ Pulling' : '⚡ Pull'}
                   </span>
                   <span
                     className={`text-[9.5px] font-bold shrink-0 ${

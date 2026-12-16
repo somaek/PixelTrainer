@@ -139,6 +139,7 @@ export interface PackRiderSpatialState {
   isRotatingOff: boolean;
   effectiveRotatingOff: boolean;
   isAttacking: boolean;
+  isChasing: boolean;
   isSprinting: boolean;
   isNeutralized: boolean;
 
@@ -188,6 +189,7 @@ export interface PackRiderSpatialState {
   idealLineOffsetM: number;
   cornerSeverity: number;
   lookaheadCornerCurv: number;
+  isIntentionalMovingUp: boolean;
   isMovingUp: boolean;
   isPushingThroughTraffic: boolean;
   isDraftingOrCruising: boolean;
@@ -485,14 +487,24 @@ export class PackPositioning3D {
         (Boolean(rider.contestingBannerId) && speedMps > 13.0 && effortRatio > 1.25) ||
         effortRatio > 1.65;
 
+      const hasChaseCoalitionActive =
+        rider.chaseStatus === 'PACELINE_PULLING' ||
+        rider.chaseStatus === 'PACELINE_DRAFTING' ||
+        rider.chaseStatus === 'FILTERING';
+      st.isIntentionalMovingUp = Boolean(rider.isMovingUp);
+      st.isChasing =
+        !st.isGroupRide &&
+        !st.isSprinting &&
+        (hasChaseCoalitionActive ||
+          rider.targetRole === 'bridge' ||
+          rider.targetRole === 'follow-attack' ||
+          (rider.chaseCommitTimer ?? 0) > 0);
       st.isAttacking =
         !st.isGroupRide &&
         !st.isSprinting &&
-        (rider.targetRole === 'attack' ||
-          rider.targetRole === 'bridge' ||
-          rider.targetRole === 'follow-attack' ||
-          (rider.attackCommitTimer ?? 0) > 0 ||
-          (rider.chaseCommitTimer ?? 0) > 0);
+        !st.isChasing &&
+        !st.isIntentionalMovingUp &&
+        (rider.targetRole === 'attack' || (rider.attackCommitTimer ?? 0) > 0);
 
       const explicitRot = rider.pacelineRotationState;
       st.hasExplicitRotState =
@@ -534,6 +546,7 @@ export class PackPositioning3D {
         isChasePeeling ||
         (!st.isSprinting &&
           !st.isAttacking &&
+          !st.isChasing &&
           st.rotState !== 'WORKING_LINE');
       st.rotateOffTargetRiderId =
         isSprintTrainPeeling || isChasePeeling ? null : (rider.rotateOffTargetRiderId ?? null);
@@ -550,6 +563,7 @@ export class PackPositioning3D {
       st.isPulling =
         !st.isSprinting &&
         !st.isAttacking &&
+        !st.isChasing &&
         !st.isRotatingOff &&
         (rider.pacelinePhase === 'pulling' ||
           (!isFollowingInPaceline &&
@@ -605,6 +619,7 @@ export class PackPositioning3D {
         !rider.isPullOrderRecovering;
       st.isProtectWheelEligible =
         !st.isAttacking &&
+        !st.isChasing &&
         !st.isSprinting &&
         !st.isPulling &&
         isLeaderEligibleForProtectWheel(rider);
@@ -738,7 +753,7 @@ export class PackPositioning3D {
           aheadSt.lastSeenFrame === this.frameCounter &&
           !aheadSt.effectiveRotatingOff &&
           aheadSt.smoothBaseDistM - st.smoothBaseDistM >= -0.4 &&
-          aheadSt.smoothBaseDistM - st.smoothBaseDistM <= 5.5
+          aheadSt.smoothBaseDistM - st.smoothBaseDistM <= 8.5
         ) {
           aheadSt.hasTrailingTrainTeammate = true;
         }
@@ -811,6 +826,7 @@ export class PackPositioning3D {
           st.isActivelyChasing ||
           st.isPushingThroughTraffic ||
           st.isAttacking ||
+          st.isChasing ||
           st.isSprinting ||
           st.playerLaneSideDir !== 0
         ) {
@@ -924,6 +940,7 @@ export class PackPositioning3D {
           size >= 3 &&
           !st.isPulling &&
           !st.isAttacking &&
+          !st.isChasing &&
           !st.isSprinting &&
           st.wasPullingRecentlySec > 0 &&
           rankFromFront <= 2 &&
@@ -943,7 +960,9 @@ export class PackPositioning3D {
           !st.effectiveRotatingOff &&
           !st.isSprinting &&
           !st.isAttacking &&
-          (st.passTargetId !== null ||
+          (st.isIntentionalMovingUp ||
+            st.isChasing ||
+            st.passTargetId !== null ||
             st.hasBrokenOut ||
             st.playerLaneSideDir !== 0 ||
             st.sprintTrainStatus === 'FORMING_TRAIN' ||
@@ -954,7 +973,7 @@ export class PackPositioning3D {
         const env = st.offsetEnvelope;
         let maxNeg = 0.45 * env;
         let maxPos = 0.45 * env;
-        if (st.isSprinting || st.isAttacking) {
+        if (st.isSprinting || st.isAttacking || st.isChasing) {
           maxNeg = 0.20 * env;
           maxPos = 0.15 * env;
         } else if (archCode === ARCHETYPE_CODE_PACELINE) {
@@ -1009,7 +1028,7 @@ export class PackPositioning3D {
         for (let r = end - 1; r >= start; r--) {
           const idx = this.sortedIndices[r];
           const st = this.activeStates[idx]!;
-          if (st.effectiveRotatingOff || st.isAttacking || st.isSprinting) {
+          if (st.effectiveRotatingOff || st.isAttacking || st.isChasing || st.isSprinting) {
             st.pacelineCol = 0;
             st.workingAheadIdx = -1;
             st.targetVisualDistOffsetM = 0;
@@ -1021,7 +1040,7 @@ export class PackPositioning3D {
             let hasBunchedFollower = false;
             for (let nr = r - 1; nr >= start; nr--) {
               const nSt = this.activeStates[this.sortedIndices[nr]]!;
-              if (nSt.effectiveRotatingOff || nSt.isAttacking || nSt.isSprinting) continue;
+              if (nSt.effectiveRotatingOff || nSt.isAttacking || nSt.isChasing || nSt.isSprinting) continue;
               if (st.smoothBaseDistM - nSt.smoothBaseDistM < 2.15) {
                 hasBunchedFollower = true;
               }
@@ -1143,7 +1162,7 @@ export class PackPositioning3D {
         for (let r = end - 1; r >= start; r--) {
           const idx = this.sortedIndices[r];
           const st = this.activeStates[idx]!;
-          if (st.effectiveRotatingOff || st.isAttacking || st.isSprinting) {
+          if (st.effectiveRotatingOff || st.isAttacking || st.isChasing || st.isSprinting) {
             st.pacelineCol = 0;
             continue;
           }
@@ -1186,7 +1205,7 @@ export class PackPositioning3D {
           const idx = this.sortedIndices[r];
           const st = this.activeStates[idx]!;
           st.pacelineCol = 0;
-          if (!st.effectiveRotatingOff && !st.isAttacking && !st.isSprinting) {
+          if (!st.effectiveRotatingOff && !st.isAttacking && !st.isChasing && !st.isSprinting) {
             if (st.smoothBaseDistM < backWorkingDist) {
               backWorkingDist = st.smoothBaseDistM;
               backWorkingLane = st.laneM;
@@ -1270,6 +1289,7 @@ export class PackPositioning3D {
         !st.isMovingUp &&
         !st.isPulling &&
         !st.isAttacking &&
+        !st.isChasing &&
         !st.isSprinting &&
         !st.effectiveRotatingOff &&
         st.sprintTrainStatus !== 'FORMING_TRAIN' &&
@@ -1395,21 +1415,27 @@ export class PackPositioning3D {
           );
           desiredLane = clamp(passLaneM, minLane, maxLane);
         } else if (st.sprintTrainSlotIndex > 0 && st.followTargetId) {
-          // Aggressive Wheel-Lock Steering: lock trailing train slots directly onto slotIndex - 1's rear wheel
-          // once slotIndex - 1 is actually nearby (<= 5.5m) so riders never lock onto a far-ahead regrouping rider.
-          // If a slower non-train intruder gets wedged directly between st and aheadSt, slip ~0.62m around their tire.
+          // Firm Wheel-Lock Steering: lock trailing train slots & wheel-surfers directly onto slotIndex - 1's rear wheel
+          // up to ~9.0m so lead-out dodging through pack traffic carries the sprinter cleanly along with them.
+          // If a slower non-train intruder gets wedged directly between st and aheadSt, slip smoothly around their tire.
           const aheadSt = this.stateMap.get(st.followTargetId);
           const dAhead = aheadSt ? aheadSt.visualDistM - st.visualDistM : Infinity;
           if (
             aheadSt &&
             aheadSt.lastSeenFrame === this.frameCounter &&
             !aheadSt.effectiveRotatingOff &&
-            Math.abs(dAhead) <= 5.5
+            dAhead >= -1.2 &&
+            dAhead <= 9.0
           ) {
             st.draftLeaderId = aheadSt.riderKey;
             st.draftLeaderIdx = aheadSt.activeIdx;
-            let baseWheelLane = aheadSt.laneM * 0.84 + trainLaneM * 0.16;
-            if (dAhead > 0.7) {
+            const aheadPredLane = clamp(
+              aheadSt.laneM + aheadSt.laneVelMps * 0.22,
+              edgeSafeMin,
+              edgeSafeMax
+            );
+            let baseWheelLane = aheadPredLane * 0.94 + trainLaneM * 0.06;
+            if (dAhead > 0.6) {
               for (let r2 = rank + 1; r2 < count; r2++) {
                 const otherSt = this.activeStates[this.sortedIndices[r2]]!;
                 const dz = otherSt.smoothBaseDistM - st.smoothBaseDistM;
@@ -1421,16 +1447,17 @@ export class PackPositioning3D {
                   continue;
                 }
                 if (
-                  Math.abs(otherSt.laneM - st.laneM) <= 0.44 &&
-                  Math.abs(otherSt.laneM - baseWheelLane) <= 0.50 &&
-                  otherSt.speedMps <= aheadSt.speedMps + 0.15
+                  dz >= 0.45 &&
+                  Math.abs(otherSt.laneM - st.laneM) <= 0.48 &&
+                  Math.abs(otherSt.laneM - baseWheelLane) <= 0.42 &&
+                  otherSt.speedMps <= aheadSt.speedMps + 0.25
                 ) {
                   const spaceLeft = otherSt.laneM - edgeSafeMin;
                   const spaceRight = edgeSafeMax - otherSt.laneM;
-                  // Always prefer passing a wedged intruder on aheadSt's side so we reconnect directly onto their wheel
+                  // Always prefer passing a wedged intruder on aheadSt's predicted trajectory side so we stay on-wheel
                   const prefSide: -1 | 1 =
-                    Math.abs(aheadSt.laneM - otherSt.laneM) > 0.08
-                      ? aheadSt.laneM >= otherSt.laneM
+                    Math.abs(aheadPredLane - otherSt.laneM) > 0.08
+                      ? aheadPredLane >= otherSt.laneM
                         ? 1
                         : -1
                       : Math.abs(trainLaneM - otherSt.laneM) > 0.15
@@ -1441,12 +1468,12 @@ export class PackPositioning3D {
                       ? -1
                       : 1;
                   const passSide: -1 | 1 =
-                    (prefSide < 0 ? spaceLeft : spaceRight) >= 0.68
+                    (prefSide < 0 ? spaceLeft : spaceRight) >= 0.62
                       ? prefSide
                       : spaceRight >= spaceLeft
                       ? 1
                       : -1;
-                  baseWheelLane = clamp(otherSt.laneM + passSide * 0.62, edgeSafeMin, edgeSafeMax);
+                  baseWheelLane = clamp(otherSt.laneM + passSide * 0.52, edgeSafeMin, edgeSafeMax);
                   break;
                 }
               }
@@ -1744,6 +1771,7 @@ export class PackPositioning3D {
             st.rankFromFront === 0 &&
             (frontPullerIdx < 0 || frontPullerIdx === idx) &&
             !st.isAttacking &&
+            !st.isChasing &&
             !st.isSprinting &&
             !st.isNeutralized))
       ) {
@@ -1758,7 +1786,7 @@ export class PackPositioning3D {
                 minLane,
                 maxLane
               );
-      } else if (st.isAttacking || st.isSprinting) {
+      } else if (st.isAttacking || st.isChasing || st.isSprinting) {
         // Attackers & sprinters break draft-lock and proactively fan out around blockers ahead
         // into open sprint lanes instead of funneling single-file into the same apexLineM.
         st.draftLeaderId = null;
@@ -2231,7 +2259,7 @@ export class PackPositioning3D {
             const isProtectTarget = uIdx === st.protectTargetIdx;
             const isLeaderForSecondWheel =
               (st.rankFromFront <= 2 || st.groupPosition <= 2) &&
-              (uIdx === frontPullerIdx || up.isPulling || up.isAttacking);
+              (uIdx === frontPullerIdx || up.isPulling || up.isAttacking || up.isChasing);
             const candWheelLane =
               st.playerLaneSideDir !== 0 || st.isMovingUp || isWorkAhead || isLeaderForSecondWheel || isProtectTarget
                 ? clamp(optimalWheelLane, edgeSafeMin, edgeSafeMax)
@@ -2426,6 +2454,7 @@ export class PackPositioning3D {
                   const selfHasPriority =
                     st.isMovingUp ||
                     st.isAttacking ||
+                    st.isChasing ||
                     st.isSprinting ||
                     st.playerLaneSideDir !== 0;
                   const softT =
@@ -2496,6 +2525,7 @@ export class PackPositioning3D {
                 const isLeadOutWork =
                   teammateWheelSt.isPulling ||
                   teammateWheelSt.isAttacking ||
+                  teammateWheelSt.isChasing ||
                   teammateWheelSt.isSprinting;
                 bonus += isLeadOutWork ? (st.isTeamLeader ? 0.095 : 0.08) : 0.055;
               }
@@ -2647,6 +2677,7 @@ export class PackPositioning3D {
           const isUrgentOverride =
             st.playerLaneSideDir !== 0 ||
             st.isAttacking ||
+            st.isChasing ||
             st.isSprinting ||
             st.passTargetId !== null ||
             prevLeaderRotatedOff ||
@@ -2726,9 +2757,13 @@ export class PackPositioning3D {
         }
       }
 
-      // Force C: Proactive Go-Around Steering & Step-Out Channels (Moving-Up/Push-Through/Pull/Attack/Sprint)
+      // Force C: Proactive Go-Around Steering & Step-Out Channels (Moving-Up/Push-Through/Pull/Attack/Chase/Sprint)
       const isSteppingIntoWind =
-        st.isPulling || st.isAttacking || st.isSprinting || st.isPushingThroughTraffic;
+        st.isPulling ||
+        st.isAttacking ||
+        st.isChasing ||
+        st.isSprinting ||
+        st.isPushingThroughTraffic;
       const isProactiveGoAround = st.isMovingUp || isSteppingIntoWind;
       const maxRetainBehindM = isProactiveGoAround ? 6.2 : 4.5;
       let passTarget: PackRiderSpatialState | null = null;
@@ -2755,7 +2790,7 @@ export class PackPositioning3D {
           const dLong = other.visualDistM - st.visualDistM;
           if (dLong > scanMaxDist) break;
           if (dLong < 0.4) continue;
-          if (other.effectiveRotatingOff && !st.isAttacking && !st.isSprinting) continue;
+          if (other.effectiveRotatingOff && !st.isAttacking && !st.isChasing && !st.isSprinting) continue;
 
           const lockedBehindOther =
             st.playerLaneSideDir === 0 &&
@@ -2799,6 +2834,7 @@ export class PackPositioning3D {
         const targetHolding =
           !passTarget.isPulling &&
           !passTarget.isAttacking &&
+          !passTarget.isChasing &&
           !passTarget.isSprinting &&
           !passTarget.effectiveRotatingOff &&
           (passTarget.wheelLockLeaderId !== null || passTarget.draftLeaderId !== null);
@@ -2897,6 +2933,7 @@ export class PackPositioning3D {
           const backIsPushing =
             backSt.isPushingThroughTraffic ||
             backSt.isAttacking ||
+            backSt.isChasing ||
             backSt.isSprinting ||
             backSt.playerLaneSideDir !== 0;
           if (dzBehind < 0.2 || dzBehind > 4.8 || !backIsPushing) {
@@ -2951,6 +2988,7 @@ export class PackPositioning3D {
       const isUrgent =
         st.isSprinting ||
         st.isAttacking ||
+        st.isChasing ||
         st.isPushingThroughTraffic ||
         st.effectiveRotatingOff ||
         st.passTargetId !== null ||
@@ -2963,8 +3001,10 @@ export class PackPositioning3D {
       const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.095, 0, 1.45);
       const baseMaxVel = isUrgent ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS : MAX_LANE_VEL_MPS;
       const maxVel = Math.max(baseMaxVel, MAX_LANE_VEL_MPS + cornerLatBoost);
+      const isTrainOrSurfActive =
+        st.isInActiveSprintTrain || st.sprintTrainStatus === 'WHEEL_SURFING';
       const steerGain =
-        st.isInActiveSprintTrain || st.isActivelyChasing
+        isTrainOrSurfActive || st.isActivelyChasing
           ? 5.0
           : st.isSprinting
           ? 3.8
@@ -2972,7 +3012,7 @@ export class PackPositioning3D {
           ? 3.4
           : 2.4 + st.cornerSeverity * 1.4;
       const maxAccel = Math.max(
-        st.isInActiveSprintTrain || st.isActivelyChasing
+        isTrainOrSurfActive || st.isActivelyChasing
           ? 8.6
           : isUrgent
           ? 6.5
@@ -2981,7 +3021,7 @@ export class PackPositioning3D {
       );
 
       const err = st.targetLaneM - st.laneM;
-      if (isOutsideEnv && err * st.laneVelMps < 0) {
+      if ((isOutsideEnv || (isTrainOrSurfActive && st.followTargetId !== null)) && err * st.laneVelMps < 0) {
         st.laneVelMps *= 0.45;
       }
       const desiredVel = clamp(err * steerGain, -maxVel, maxVel);
@@ -3008,6 +3048,7 @@ export class PackPositioning3D {
       if (
         !st.isPulling &&
         !st.isAttacking &&
+        !st.isChasing &&
         !st.isSprinting &&
         !st.effectiveRotatingOff &&
         st.passTargetId === null &&
@@ -3109,6 +3150,7 @@ export class PackPositioning3D {
               a.archetype === 'paceline' &&
               !a.isPulling &&
               !a.isAttacking &&
+              !a.isChasing &&
               !a.isSprinting &&
               !a.effectiveRotatingOff &&
               !b.effectiveRotatingOff &&
@@ -3140,6 +3182,10 @@ export class PackPositioning3D {
               aHoldingWheel && dDist > 0.08 && aOpenGap >= WHEEL_LOCK_3D_GAP_STEAL_M;
             const aInActiveTrain = a.isInActiveSprintTrain && !a.effectiveRotatingOff;
             const bInActiveTrain = b.isInActiveSprintTrain && !b.effectiveRotatingOff;
+            const aWheelSurfing = a.sprintTrainStatus === 'WHEEL_SURFING' && !a.effectiveRotatingOff;
+            const bWheelSurfing = b.sprintTrainStatus === 'WHEEL_SURFING' && !b.effectiveRotatingOff;
+            const aHasSprintTrainPriority = aInActiveTrain || aWheelSurfing;
+            const bHasSprintTrainPriority = bInActiveTrain || bWheelSurfing;
             const aInActiveChase = a.isActivelyChasing && !a.effectiveRotatingOff;
             const bInActiveChase = b.isActivelyChasing && !b.effectiveRotatingOff;
             const aCohesiveTrain =
@@ -3147,36 +3193,42 @@ export class PackPositioning3D {
               (a.sprintTrainStatus === 'IN_TRAIN' ||
                 a.sprintTrainStatus === 'LAUNCHING' ||
                 a.sprintTrainSlotIndex === 0 ||
-                a.hasTrailingTrainTeammate);
+                a.hasTrailingTrainTeammate ||
+                a.followTargetId !== null);
             const bCohesiveTrain =
               bInActiveTrain &&
               (b.sprintTrainStatus === 'IN_TRAIN' ||
                 b.sprintTrainStatus === 'LAUNCHING' ||
                 b.sprintTrainSlotIndex === 0 ||
-                b.hasTrailingTrainTeammate);
+                b.hasTrailingTrainTeammate ||
+                b.followTargetId !== null);
             const aDominatesTrain =
-              (aInActiveTrain && !bInActiveTrain) ||
+              (aHasSprintTrainPriority && !bHasSprintTrainPriority) ||
+              (aInActiveTrain && bWheelSurfing) ||
               (aCohesiveTrain && !bCohesiveTrain && a.teamKey !== b.teamKey);
             const bDominatesTrain =
-              (bInActiveTrain && !aInActiveTrain) ||
+              (bHasSprintTrainPriority && !aHasSprintTrainPriority) ||
+              (bInActiveTrain && aWheelSurfing) ||
               (bCohesiveTrain && !aCohesiveTrain && a.teamKey !== b.teamKey);
-            const aDominatesChase = aInActiveChase && !bInActiveChase && !bInActiveTrain;
-            const bDominatesChase = bInActiveChase && !aInActiveChase && !aInActiveTrain;
+            const aDominatesChase = aInActiveChase && !bInActiveChase && !bHasSprintTrainPriority;
+            const bDominatesChase = bInActiveChase && !aInActiveChase && !aHasSprintTrainPriority;
             const aPriority =
               a.isMovingUp ||
               a.isPushingThroughTraffic ||
               a.isAttacking ||
+              a.isChasing ||
               a.isSprinting ||
               a.playerLaneSideDir !== 0 ||
-              aInActiveTrain ||
+              aHasSprintTrainPriority ||
               aInActiveChase;
             const bPriority =
               b.isMovingUp ||
               b.isPushingThroughTraffic ||
               b.isAttacking ||
+              b.isChasing ||
               b.isSprinting ||
               b.playerLaneSideDir !== 0 ||
-              bInActiveTrain ||
+              bHasSprintTrainPriority ||
               bInActiveChase;
 
             let dir: 1 | -1;
@@ -3189,15 +3241,19 @@ export class PackPositioning3D {
             } else if (b.effectiveRotatingOff && !a.effectiveRotatingOff && absLat < 0.45) {
               const ds = b.dropBackSide !== 0 ? b.dropBackSide : this.groupDropSide[b.groupIndex] || 1;
               dir = ds >= 0 ? 1 : -1;
-            } else if (aDominatesTrain && absLat <= 0.24) {
-              // Deflect cutting rival inward away from outer-gutter trains so they don't wedge on the curb side
-              if (Math.abs(a.sprintTrainLaneNormX) >= 0.45) {
+            } else if (aDominatesTrain && absLat <= 0.34) {
+              // Deflect cutting passive rival away from our wheel-hold direction (or inward away from outer-gutter train)
+              if (a.followTargetId !== null && Math.abs(a.targetLaneM - a.laneM) > 0.14) {
+                dir = a.targetLaneM < a.laneM ? 1 : -1;
+              } else if (Math.abs(a.sprintTrainLaneNormX) >= 0.45) {
                 dir = a.sprintTrainLaneNormX > 0 ? -1 : 1;
               } else {
                 dir = absLat > 0.01 ? (dLane >= 0 ? 1 : -1) : a.laneM >= a.corridorCenterM ? -1 : 1;
               }
-            } else if (bDominatesTrain && absLat <= 0.24) {
-              if (Math.abs(b.sprintTrainLaneNormX) >= 0.45) {
+            } else if (bDominatesTrain && absLat <= 0.34) {
+              if (b.followTargetId !== null && Math.abs(b.targetLaneM - b.laneM) > 0.14) {
+                dir = b.targetLaneM < b.laneM ? -1 : 1;
+              } else if (Math.abs(b.sprintTrainLaneNormX) >= 0.45) {
                 dir = b.sprintTrainLaneNormX > 0 ? 1 : -1;
               } else {
                 dir = absLat > 0.01 ? (dLane >= 0 ? 1 : -1) : b.laneM >= b.corridorCenterM ? 1 : -1;
@@ -3344,12 +3400,16 @@ export class PackPositioning3D {
           }
 
           // Final pass emergency longitudinal bumper ONLY on Hard-Core frame/wheel overlap (never in Soft Buffer),
-          // never shoving an actively filtering rider forward, and never shoving an active sprint train or chase paceline rider
-          // backwards off their mate's wheel when bumped by a passive rider.
+          // never shoving an actively filtering rider forward, and never shoving an active sprint train,
+          // wheel-surfing sprinter, or chase paceline rider backwards off their mate's wheel when bumped by a passive rider.
           if (isLastIter) {
             const absLatAfter = Math.abs(b.laneM - a.laneM);
-            const aProtTrain = (a.isInActiveSprintTrain || a.isActivelyChasing) && !a.effectiveRotatingOff;
-            const bProtTrain = (b.isInActiveSprintTrain || b.isActivelyChasing) && !b.effectiveRotatingOff;
+            const aProtTrain =
+              (a.isInActiveSprintTrain || a.sprintTrainStatus === 'WHEEL_SURFING' || a.isActivelyChasing) &&
+              !a.effectiveRotatingOff;
+            const bProtTrain =
+              (b.isInActiveSprintTrain || b.sprintTrainStatus === 'WHEEL_SURFING' || b.isActivelyChasing) &&
+              !b.effectiveRotatingOff;
             if (
               absLatAfter < hardCoreLat - 0.02 &&
               (a.maxNegOffsetM > 0 || (b.maxPosOffsetM > 0 && b.playerLaneSideDir === 0))
@@ -3431,6 +3491,7 @@ export class PackPositioning3D {
       const isFastLat =
         st.isSprinting ||
         st.isAttacking ||
+        st.isChasing ||
         st.effectiveRotatingOff ||
         st.passTargetId !== null ||
         isNarrowingRender ||
@@ -3716,7 +3777,7 @@ export class PackPositioning3D {
     if (centroidCount > 0) {
       // Favor whichever outside side of the line/peloton is open (for all passers moving up)
       const centroidLane = sumLane / centroidCount;
-      const outsideWeight = st.isAttacking || st.isSprinting ? 0.50 : 0.26;
+      const outsideWeight = st.isAttacking || st.isChasing || st.isSprinting ? 0.50 : 0.26;
       leftScore += Math.abs(candLeft - centroidLane) * outsideWeight;
       rightScore += Math.abs(candRight - centroidLane) * outsideWeight;
     }
@@ -3769,6 +3830,7 @@ export class PackPositioning3D {
     if (
       rider.isPulling ||
       rider.isAttacking ||
+      rider.isChasing ||
       rider.isSprinting ||
       rider.effectiveRotatingOff ||
       rider.passTargetId !== null ||
@@ -3869,6 +3931,7 @@ export class PackPositioning3D {
         isRotatingOff: false,
         effectiveRotatingOff: false,
         isAttacking: false,
+        isChasing: false,
         isSprinting: false,
         isNeutralized: false,
 
@@ -3918,6 +3981,7 @@ export class PackPositioning3D {
         idealLineOffsetM: 0,
         cornerSeverity: 0,
         lookaheadCornerCurv: 0,
+        isIntentionalMovingUp: false,
         isMovingUp: false,
         isPushingThroughTraffic: false,
         isDraftingOrCruising: true,

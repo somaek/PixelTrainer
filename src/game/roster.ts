@@ -1167,7 +1167,7 @@ export const FEATURED_RIDER_IDS = [
 export function searchProRiders(
   query: string,
   phenotypeFilter: string = "all",
-  sortBy: "rating" | "cp" | "sprint" | "name" = "rating",
+  sortBy: "rating" | "cp" | "wkg" | "sprint" | "name" = "rating",
   division: TourDivision = "mens"
 ): ProRiderDefinition[] {
   const roster = getRosterForDivision(division);
@@ -1205,6 +1205,13 @@ export function searchProRiders(
     withRatings.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
   } else if (sortBy === "cp") {
     withRatings.sort((a, b) => b.criticalPower - a.criticalPower);
+  } else if (sortBy === "wkg") {
+    withRatings.sort((a, b) => {
+      const wkgA = a.criticalPower / Math.max(30, a.weightKg);
+      const wkgB = b.criticalPower / Math.max(30, b.weightKg);
+      if (Math.abs(wkgB - wkgA) > 1e-6) return wkgB - wkgA;
+      return (b.rating ?? 0) - (a.rating ?? 0);
+    });
   } else if (sortBy === "sprint") {
     withRatings.sort((a, b) => {
       const sA = getProRiderSprintPower(a);

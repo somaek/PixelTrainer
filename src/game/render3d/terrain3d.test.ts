@@ -496,17 +496,40 @@ test('Terrain3D Tier 1 carves 24m/55m corridor, omits <=13m triangles, clamps <1
   });
   assert.equal(ok2, true);
 
+  const nearMeshes: THREE.Mesh[] = [];
   const farMeshes: THREE.Mesh[] = [];
   let ultraFarMesh: THREE.Mesh | null = null;
   for (const child of flatTerrain.root.children) {
     if (!(child instanceof THREE.Mesh)) continue;
+    if (child.name.startsWith('terrain-near-')) nearMeshes.push(child);
     if (child.name.startsWith('terrain-far-')) farMeshes.push(child);
     if (child.name === 'terrain-ultra-far-vista') ultraFarMesh = child;
   }
+  assert.ok(nearMeshes.length >= 1, 'expected at least 1 Tier 1 near chunk');
   assert.ok(farMeshes.length >= 1, 'expected at least 1 Tier 2 far chunk');
   assert.ok(ultraFarMesh !== null, 'expected Tier 3 ultra-far mesh');
 
+  // Verify strictly monotonic polygonOffset layers (Tier 1 < Tier 2 < Tier 3) to prevent surface Z-fighting
+  const tier1Mat = nearMeshes[0].material as THREE.MeshLambertMaterial;
+  const tier2Mat = farMeshes[0].material as THREE.MeshLambertMaterial;
+  const tier3Mat = ultraFarMesh.material as THREE.MeshLambertMaterial;
+  assert.equal(tier1Mat.polygonOffset, true);
+  assert.equal(tier2Mat.polygonOffset, true);
+  assert.equal(tier3Mat.polygonOffset, true);
+  assert.ok(
+    tier1Mat.polygonOffsetFactor < tier2Mat.polygonOffsetFactor &&
+      tier2Mat.polygonOffsetFactor < tier3Mat.polygonOffsetFactor,
+    `expected strictly increasing polygonOffsetFactor Tier1 (${tier1Mat.polygonOffsetFactor}) < Tier2 (${tier2Mat.polygonOffsetFactor}) < Tier3 (${tier3Mat.polygonOffsetFactor})`
+  );
+
+  // Build Tier 1 chunk bounds list from mesh positions to verify Tier 2 never overlaps Tier 1 coplanarly
+  const nearBoxes = nearMeshes.map((nm) => {
+    nm.geometry.computeBoundingBox();
+    return nm.geometry.boundingBox!;
+  });
+
   let checkedTier2Inner = 0;
+  let checkedTier2UnderNearOuter = 0;
   for (const fm of farMeshes) {
     const pos = fm.geometry.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) {
@@ -520,10 +543,22 @@ test('Terrain3D Tier 1 carves 24m/55m corridor, omits <=13m triangles, clamps <1
           vy <= corr.roadY - 119.5,
           `expected Tier 2 depressed by -120m inside 1200m, got ${vy}`
         );
+      } else if (corr && corr.distToRoadM >= 1200) {
+        const insideNear = nearBoxes.some(
+          (b) => vx >= b.min.x && vx <= b.max.x && vz >= b.min.z && vz <= b.max.z
+        );
+        if (insideNear) {
+          checkedTier2UnderNearOuter++;
+          assert.ok(
+            vy <= -27.5,
+            `expected Tier 2 strictly depressed under Tier 1 outer footprint at dist=${corr.distToRoadM.toFixed(0)}m, got y=${vy}`
+          );
+        }
       }
     }
   }
   assert.ok(checkedTier2Inner > 0, 'expected inner Tier 2 vertices inside 1200m');
+  assert.ok(checkedTier2UnderNearOuter > 0, 'expected Tier 2 vertices under Tier 1 outer chunk footprint');
 
   const tier2Chunks = collectTier2ChunksWithWings(flatSpline);
   const ufPos = ultraFarMesh.geometry.getAttribute('position') as THREE.BufferAttribute;

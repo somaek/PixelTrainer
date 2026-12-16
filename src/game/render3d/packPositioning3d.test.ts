@@ -2663,4 +2663,70 @@ test('Active ALIGNING/PULLING Sprint Train holds lateral collision priority and 
   );
 });
 
+test('Chasers (bridge/follow-attack) and stealth isMovingUp riders bypass slow blockers in 3D without clipping', () => {
+  const spline = new CourseSpline3D(ALPINE_ROUTE);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const blockerA = makeTestRider({
+    id: 'blk-a',
+    team: 'Pack Squad',
+    distance: 2004.0,
+    speed: 11.4,
+    power: 260,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.0,
+  });
+  const blockerB = makeTestRider({
+    id: 'blk-b',
+    team: 'Pack Squad',
+    distance: 2002.0,
+    speed: 11.4,
+    power: 260,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    laneOffset: 0.0,
+  });
+  const chaser = makeTestRider({
+    id: 'chaser',
+    team: 'Chase Squad',
+    distance: 2000.0,
+    speed: 13.4,
+    power: 450,
+    targetPower: 450,
+    targetRole: 'bridge',
+    chaseCommitTimer: 8.0,
+    laneOffset: 0.02,
+  });
+  const stealthMover = makeTestRider({
+    id: 'mover',
+    team: 'Player Squad',
+    isPlayer: true,
+    distance: 2000.4,
+    speed: 13.0,
+    power: 490,
+    targetPower: 490,
+    targetRole: 'pull',
+    isMovingUp: true,
+    pacelinePhase: 'pulling',
+    laneOffset: -0.05,
+  });
+
+  const riders = [blockerA, blockerB, chaser, stealthMover];
+  for (let f = 0; f < 75; f++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    for (let i = 0; i < riders.length; i++) {
+      for (let j = i + 1; j < riders.length; j++) {
+        const dLong = Math.abs((riders[i].dist3dM ?? riders[i].distance) - (riders[j].dist3dM ?? riders[j].distance));
+        const dLat = Math.abs((riders[i].lane3dM ?? 0) - (riders[j].lane3dM ?? 0));
+        assert.ok(dLong >= 1.35 || dLat >= 0.40, `Expected non-overlapping bypass (dLong=${dLong.toFixed(2)}, dLat=${dLat.toFixed(2)})`);
+      }
+    }
+  }
+  assert.ok(chaser.distance > blockerA.distance, 'Chaser cleanly bypassed slower blockers');
+  assert.ok(stealthMover.distance > blockerA.distance, 'Stealth moving-up rider cleanly bypassed slower blockers');
+});
+
 

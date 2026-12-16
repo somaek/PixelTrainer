@@ -594,7 +594,7 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                 </span>
                 <span className="text-xs text-slate-300 tabular-nums">
                   CP {profile.userCpWatts}W · Max {profile.userMaxSprintWatts}W · Slope{' '}
-                  {Math.round(profile.trainerDifficultyPercent)}% · {profile.powerSmoothingSeconds}s ·{' '}
+                  {Math.round(profile.trainerDifficultyPercent)}% ·{' '}
                   {drivetrainSummary.userGearingLabel}
                 </span>
               </div>
@@ -888,8 +888,8 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                   </div>
                 </div>
 
-                {/* W' Reserve + Slope Feel + Smoothing */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                {/* W' Reserve + Slope Feel */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                   {/* W' Reserve */}
                   <div className="p-2.5 bg-[#161E2E] border border-[#2C3B59]">
                     <div className="font-pixel text-[10px] text-[#00E5FF] mb-1.5">
@@ -975,37 +975,6 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                       }}
                       className="w-full accent-[#00E5FF] cursor-pointer"
                     />
-                  </div>
-
-                  {/* Smoothing */}
-                  <div className="p-2.5 bg-[#161E2E] border border-[#2C3B59]">
-                    <div className="font-pixel text-[10px] text-[#00E5FF] mb-1.5">
-                      POWER SMOOTHING
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {([1, 3] as const).map((sec) => (
-                        <button
-                          key={sec}
-                          type="button"
-                          onClick={() => {
-                            soundManager.playClick();
-                            onChangeProfile(
-                              sanitizeUserPowerProfile({
-                                ...profile,
-                                powerSmoothingSeconds: sec,
-                              })
-                            );
-                          }}
-                          className={`py-1 font-pixel text-[10.5px] border cursor-pointer ${
-                            profile.powerSmoothingSeconds === sec
-                              ? 'bg-[#00E5FF] text-[#121824] border-[#070B14] font-bold'
-                              : 'bg-[#121824] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
-                          }`}
-                        >
-                          {sec}s AVG
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 </div>
 

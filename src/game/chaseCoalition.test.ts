@@ -700,9 +700,9 @@ test('Req 4: Outside filtering steers blocked domestiques to open edge and gives
 test('Req 5: Clean Handoff releases riders when breakaway is caught (0m) or when Sprint Train triggers inside 5km', () => {
   setActiveRoute(FLAT_50KM_ROUTE);
 
-  // Case A: Team triggers Sprint Train inside final 5km -> immediately released from ChaseCoalition
+  // Case A: Team triggers Sprint Train inside final 2.5km -> train members immediately released from ChaseCoalition
   const { riders, groups } = buildMultiTeamPelotonScenario({
-    pelotonNoseM: 45500, // 4.5km to go (inside 5km)
+    pelotonNoseM: 47500, // 2.5km to go (inside 3-rider sprint train trigger)
     gapMeters: 180,
     breakawaySpeed: 13.5,
     pelotonSpeed: 13.5,
@@ -718,11 +718,13 @@ test('Req 5: Clean Handoff releases riders when breakaway is caught (0m) or when
   assert.equal(cc.active, true);
   assert.ok(cc.eligibleTeams.includes('Sprint A'));
 
-  // Now trigger Sprint Trains inside 4.5km -> Sprint A (5 riders: leader + 4 doms) launches train
+  // Now trigger Sprint Trains at 2.5km -> Sprint A launches 3-rider train (capped from 5 squad members)
   updateSprintTrains(sprintTrainState, riders, groups, FLAT_50KM_ROUTE, 0.25);
-  assert.ok(sprintTrainState.activeTrains['Sprint A'], 'Sprint A should trigger its 5-rider sprint train at 4.5km');
+  const trainA = sprintTrainState.activeTrains['Sprint A'];
+  assert.ok(trainA, 'Sprint A should trigger its 3-rider sprint train at 2.5km');
+  assert.equal(trainA.riderIds.length, 3, 'AI sprint train respects 3-rider max cap');
 
-  // Re-step ChaseCoalition -> Sprint A riders must be cleanly released from ChaseCoalition
+  // Re-step ChaseCoalition -> Sprint A train riders must be cleanly released from ChaseCoalition
   updateChaseCoalitions(groups, riders, 0.25, {
     totalDistanceKm: 50,
     sprintTrainState,
@@ -733,10 +735,12 @@ test('Req 5: Clean Handoff releases riders when breakaway is caught (0m) or when
     assert.equal(r.chaseStatus ?? 'IDLE', 'IDLE', `Sprint train rider ${r.id} must be released from ChaseCoalition`);
     assert.equal(cc.pacelineRiderIds.includes(r.id), false);
     assert.equal(cc.filteringRiderIds.includes(r.id), false);
-    assert.ok(
-      r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE',
-      `Sprint A rider ${r.id} should be active in Sprint Train`
-    );
+    if (trainA.riderIds.includes(r.id)) {
+      assert.ok(
+        r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE',
+        `Sprint A train member ${r.id} should be active in Sprint Train`
+      );
+    }
   }
 
   // Case B: Breakaway gap drops to 0m (merged into single lead group) -> ChaseCoalition deactivates cleanly

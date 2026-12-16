@@ -417,10 +417,12 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   <div className="flex items-center justify-between gap-1 text-[10px] text-amber-100/90 tabular-nums leading-none">
                     <span>
                       <strong className="text-sky-300">
-                        {Math.round(r.realTrainerWatts ?? fallbackRealWatts)}W
+                        {Math.round(r.hudRealTrainerWatts3s ?? r.realTrainerWatts ?? fallbackRealWatts)}W
                       </strong>
                       <span className="text-slate-500 mx-0.5">→</span>
-                      <strong className="text-amber-300">{Math.round(r.power)}W</strong>
+                      <strong className="text-amber-300">
+                        {Math.round(r.hudProWatts3s ?? r.power)}W
+                      </strong>
                     </span>
                     <span className="text-slate-300">{Math.round(r.speed * 3.6)} km/h</span>
                   </div>

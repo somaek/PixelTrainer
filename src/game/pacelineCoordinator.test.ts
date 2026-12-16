@@ -530,3 +530,30 @@ test('Group Harmony coupling: shorter pulls & pull-through hesitation on low har
   assert.equal(w2.pacelineState, 'ATTACKING');
   assert.equal(group.pacelineState.workingQueue?.includes('w2'), false);
 });
+
+test('Still-air coordinator detaches bridge/chase riders as CHASING and stealth moving-up players as MOVING_UP (never ATTACKING)', () => {
+  const c0 = makeRider({ id: 'c0', distance: 5006, speed: 12.0, targetRole: 'pull' });
+  const c1 = makeRider({ id: 'c1', distance: 5004, speed: 12.0, targetRole: 'pull' });
+  const c2 = makeRider({ id: 'c2', distance: 5002, speed: 12.0, targetRole: 'pull', isPlayer: true });
+  const riders = [c0, c1, c2];
+  const group = makeGroup(riders, { harmony: 85 });
+
+  stepCoord(group, riders, { dtSeconds: 0.1, raceUrgency: 0.35 });
+  assert.equal(c2.pacelineState, 'DRAFTING');
+
+  c2.targetRole = 'bridge';
+  c2.chaseCommitTimer = 8;
+  stepCoord(group, riders, { dtSeconds: 0.1, raceUrgency: 0.35 });
+  assert.equal(c2.pacelineState, 'CHASING');
+
+  c2.targetRole = 'pull';
+  c2.chaseCommitTimer = 0;
+  c2.isMovingUp = true;
+  stepCoord(group, riders, { dtSeconds: 0.1, raceUrgency: 0.35 });
+  assert.equal(c2.pacelineState, 'MOVING_UP');
+
+  c2.isMovingUp = false;
+  c2.targetRole = 'attack';
+  stepCoord(group, riders, { dtSeconds: 0.1, raceUrgency: 0.35 });
+  assert.equal(c2.pacelineState, 'ATTACKING');
+});
