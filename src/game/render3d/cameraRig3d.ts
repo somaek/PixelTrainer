@@ -47,7 +47,7 @@ export interface CameraRig3DUpdateParams {
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 // Mode FOV & clip settings
-const FOV_CHASE_BASE = 52;
+const FOV_CHASE_BASE = 56;
 const FOV_CHASE_MAX = 72;
 const CHASE_FOV_SMOOTHING = 4.5;
 
@@ -68,14 +68,15 @@ const NEAR_FIRST_PERSON = 0.45;
 const FAR_DEFAULT = 220000;
 
 // Mode framing constants
-const CHASE_DIST_M = 7.0;
-const CHASE_DESCENT_PULLIN_M = 1.6;
-const CHASE_BASE_HEIGHT_M = 2.1;
-const CHASE_MIN_HEIGHT_M = 1.55;
+const CHASE_DIST_M = 7.4;
+const CHASE_DESCENT_PULLIN_M = 0.2;
+const CHASE_BASE_HEIGHT_M = 3.45;
+const CHASE_MIN_HEIGHT_M = 3.1;
 const CHASE_SAFE_ROAD_CLEARANCE_M = 1.25;
 const CHASE_LOOKAHEAD_M = 28.0;
-const CHASE_CLIMB_MAX_PITCH_DOWN_RAD = 0.225; // ~12.9 deg down at +20% -> climbing road VP near top (~93%)
-const CHASE_DESCENT_MAX_PITCH_UP_RAD = 0.105; // ~6.0 deg up at -20% -> strictly monotonic across -10%..-20%
+const CHASE_BASE_PITCH_DOWN_RAD = 0.145;      // ~8.3 deg down on flat -> racing-game horizon (~64% up screen)
+const CHASE_CLIMB_MAX_PITCH_DOWN_RAD = 0.235; // ~13.5 deg down at +20% -> climbing road VP near top (~87%)
+const CHASE_DESCENT_MIN_PITCH_DOWN_RAD = 0.045; // ~2.6 deg down at -20% -> lowers horizon smoothly on descents
 const CHASE_MIN_RIDER_NDC_Y = -0.62;          // Keep active rider cleanly above bottom elevation HUD
 const CHASE_MAX_ROAD_VP_NDC_Y = 0.88;         // Keep climbing road vanishing point just inside top edge
 const CHASE_ROLL_SCALE = 0.14;
@@ -560,9 +561,9 @@ export class CameraRig3D {
     const climbFactor = Math.max(0, horizonShift);
     const descentFactor = Math.max(0, -horizonShift);
 
-    // Speed-scaled height curve (2.1m -> 1.55m) with zoom scaling and descent pull-in
+    // Elevated racing-game height curve (3.45m -> 3.10m) with zoom scaling and gentle descent pull-in
     const chaseDist = (CHASE_DIST_M - CHASE_DESCENT_PULLIN_M * descentFactor) / zoom;
-    const chaseHeight = this.smoothedChaseHeightM / Math.sqrt(zoom);
+    const chaseHeight = this.smoothedChaseHeightM / Math.pow(zoom, 0.8);
 
     spline.sampleRoadFrame(this.smoothedDistM - chaseDist, this.smoothedLaneM, this.frameC);
     this.smoothRoadHeading(this.frameA, this.frameB, 3.5, dt, snap);
@@ -595,9 +596,9 @@ export class CameraRig3D {
       this.smoothedCamHeightY = Math.max(this.smoothedCamHeightY, this.smoothedCamPos.y);
     }
 
-    // Horizontal yaw tracks road ahead while vertical pitch drives the gradient-responsive horizon:
-    // 0% -> horizon dead center; climbs -> camera pitches down so road/horizon climbs toward top edge;
-    // descents -> camera pitches up so horizon drops toward bottom edge while keeping rider framed.
+    // Horizontal yaw tracks road ahead while vertical pitch blends around the elevated racing-game baseline:
+    // 0% -> gentle downward tilt (~8.3 deg) framing road ahead above rider & name cards;
+    // climbs -> pitches further down so road climbs toward top edge; descents -> eases tilt toward horizon.
     const yawX = this.frameB.position.x - this.smoothedCamPos.x;
     const yawZ = this.frameB.position.z - this.smoothedCamPos.z;
     const yawLen = Math.hypot(yawX, yawZ);
@@ -610,8 +611,14 @@ export class CameraRig3D {
 
     let targetPitchRad =
       horizonShift >= 0
-        ? -climbFactor * CHASE_CLIMB_MAX_PITCH_DOWN_RAD
-        : descentFactor * CHASE_DESCENT_MAX_PITCH_UP_RAD;
+        ? -(
+            CHASE_BASE_PITCH_DOWN_RAD +
+            climbFactor * (CHASE_CLIMB_MAX_PITCH_DOWN_RAD - CHASE_BASE_PITCH_DOWN_RAD)
+          )
+        : -(
+            CHASE_BASE_PITCH_DOWN_RAD -
+            descentFactor * (CHASE_BASE_PITCH_DOWN_RAD - CHASE_DESCENT_MIN_PITCH_DOWN_RAD)
+          );
 
     // Framing safety guard 1: keep active cyclist torso cleanly visible above bottom elevation HUD
     const riderBodyY = this.frameA.position.y + roadElev + 1.15;

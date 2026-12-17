@@ -213,10 +213,21 @@ test('Chase and First-Person horizon moves monotonically across -20%..+20% while
       roadVps.push(m.roadVpNdcY);
 
       if (g === 0) {
-        assert.ok(
-          Math.abs(m.worldHorizonNdcY) < 0.02 && Math.abs(m.roadVpNdcY) < 0.02,
-          `${mode} at 0% grade must place horizon at screen middle (got ${m.worldHorizonNdcY.toFixed(3)})`
-        );
+        if (mode === 'chase') {
+          assert.ok(
+            m.worldHorizonNdcY > 0.20 && m.worldHorizonNdcY < 0.36,
+            `chase at 0% grade must place elevated horizon around 60-68% up screen (got ${m.worldHorizonNdcY.toFixed(3)})`
+          );
+          assert.ok(
+            m.riderNdcY > -0.55 && m.riderNdcY < -0.15,
+            `chase at 0% grade must frame rider torso cleanly below road ahead (got ${m.riderNdcY.toFixed(3)})`
+          );
+        } else {
+          assert.ok(
+            Math.abs(m.worldHorizonNdcY) < 0.02 && Math.abs(m.roadVpNdcY) < 0.02,
+            `${mode} at 0% grade must place horizon at screen middle (got ${m.worldHorizonNdcY.toFixed(3)})`
+          );
+        }
       }
 
       if (g === 0.20) {
@@ -227,14 +238,19 @@ test('Chase and First-Person horizon moves monotonically across -20%..+20% while
       }
 
       if (g === -0.20) {
-        assert.ok(
-          m.roadVpNdcY < -0.45 && m.roadVpNdcY > -0.78,
-          `${mode} at -20% descent must lower road horizon near bottom while keeping road visible (got ${m.roadVpNdcY.toFixed(3)})`
-        );
         if (mode === 'chase') {
           assert.ok(
-            m.riderNdcY >= -0.68 && m.riderNdcY <= 0.4,
+            m.roadVpNdcY < -0.15 && m.roadVpNdcY > -0.55,
+            `chase at -20% descent must lower road horizon while keeping road & rider visible (got ${m.roadVpNdcY.toFixed(3)})`
+          );
+          assert.ok(
+            m.riderNdcY >= -0.68 && m.riderNdcY <= 0.1,
             `chase at -20% descent must keep active rider framed above bottom HUD (got riderNdcY=${m.riderNdcY.toFixed(3)})`
+          );
+        } else {
+          assert.ok(
+            m.roadVpNdcY < -0.45 && m.roadVpNdcY > -0.78,
+            `${mode} at -20% descent must lower road horizon near bottom while keeping road visible (got ${m.roadVpNdcY.toFixed(3)})`
           );
         }
       }
@@ -352,8 +368,8 @@ test('Chase camera centers horizontally on the selected rider across lane change
   );
   const leftHorizon = measureCameraFraming(camera, leftRiderPos, 0);
   assert.ok(
-    Math.abs(leftHorizon.worldHorizonNdcY) < 0.02,
-    `0% grade horizon stays centered while tracking off-center rider (y=${leftHorizon.worldHorizonNdcY.toFixed(3)})`
+    leftHorizon.worldHorizonNdcY > 0.20 && leftHorizon.worldHorizonNdcY < 0.36,
+    `0% grade racing-game chase horizon stays elevated while tracking off-center rider (y=${leftHorizon.worldHorizonNdcY.toFixed(3)})`
   );
 
   // Shift rider across road to right edge (+2.4m): first frame should glide smoothly (not snap instantaneously)
@@ -419,26 +435,26 @@ test('Chase and First-Person dynamic FOV and Chase height drop scale smoothly wi
   const spline = new CourseSpline3D(makeConstantGradeCourse(0));
   const frame = createRoadFrame3D();
 
-  // Chase mode: base FOV 52 -> 72, height 2.1m -> 1.55m
+  // Chase mode: base FOV 56 -> 72, elevated height 3.45m -> 3.10m
   const chaseRig = new CameraRig3D();
-  const chaseCam = new THREE.PerspectiveCamera(52, 16 / 9, 0.5, 16000);
+  const chaseCam = new THREE.PerspectiveCamera(56, 16 / 9, 0.5, 16000);
   chaseRig.setMode('chase');
 
   let distM = 400;
   chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 25 });
   spline.sampleRoadFrame(distM, 0, frame);
   const slowHeight = chaseCam.position.y - (frame.position.y + 0.12);
-  assert.equal(chaseCam.fov, 52);
-  assert.ok(Math.abs(slowHeight - 2.1) < 0.02, `slow chase height should be 2.1m (got ${slowHeight.toFixed(3)})`);
+  assert.equal(chaseCam.fov, 56);
+  assert.ok(Math.abs(slowHeight - 3.45) < 0.02, `slow chase height should be 3.45m (got ${slowHeight.toFixed(3)})`);
 
   // Steady flat speed -> position Y should have zero micro-vibration across frames
   chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 25 });
   assert.ok(
-    Math.abs(chaseCam.position.y - (frame.position.y + 0.12 + 2.1)) < 0.01,
+    Math.abs(chaseCam.position.y - (frame.position.y + 0.12 + 3.45)) < 0.01,
     'road micro-vibration must remain disabled'
   );
 
-  // Accelerate to 80 km/h over 2.5 seconds -> FOV approaches 72, height drops to 1.55m
+  // Accelerate to 80 km/h over 2.5 seconds -> FOV approaches 72, height drops to 3.10m
   for (let f = 0; f < 150; f++) {
     distM += 0.25;
     chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 80 });
@@ -446,7 +462,7 @@ test('Chase and First-Person dynamic FOV and Chase height drop scale smoothly wi
   spline.sampleRoadFrame(distM, 0, frame);
   const fastHeight = chaseCam.position.y - (frame.position.y + 0.12);
   assert.ok(Math.abs(chaseCam.fov - 72) < 0.05, `high-speed chase FOV should converge to 72 (got ${chaseCam.fov.toFixed(2)})`);
-  assert.ok(Math.abs(fastHeight - 1.55) < 0.02, `high-speed chase height should drop to 1.55m (got ${fastHeight.toFixed(3)})`);
+  assert.ok(Math.abs(fastHeight - 3.10) < 0.02, `high-speed chase height should drop to 3.10m (got ${fastHeight.toFixed(3)})`);
 
   // First-Person mode: base FOV 68 -> 86
   const fpRig = new CameraRig3D();
