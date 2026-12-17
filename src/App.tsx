@@ -53,15 +53,16 @@ import { alignRouteElevationWithDem } from './game/routeDemElevation.ts';
 import {
   ThreeSceneRenderer,
   type CameraMode3D,
-  type GraphicsQualityTier3D,
+  type GraphicsPresetTier,
   type Render3DStylePreset,
   type WeatherMode3D,
 } from './game/render3d/sceneManager.ts';
 import {
-  GRAPHICS_QUALITY_PRESETS_3D,
-  resolveDefaultGraphicsQualityTier,
-  saveGraphicsQualityPreference,
-} from './game/render3d/graphicsQuality3d.ts';
+  GRAPHICS_PRESETS,
+  GRAPHICS_PRESET_TIERS_ORDERED,
+  loadGraphicsPresetPreference,
+  saveGraphicsPresetPreference,
+} from './game/render3d/graphicsPresets.ts';
 import {
   type FitBackupRideMode,
   type FitBackupSummaryRecord,
@@ -477,6 +478,9 @@ const TOUR_DIVISION_STORAGE_KEY = 'velopixel_tour_division_v1';
 const PROFILE_HEIGHT_STORAGE_KEY = 'cp_profile_height_px_v1';
 const PROFILE_HEIGHT_DEFAULT_PX = 124;
 const PROFILE_HEIGHT_MIN_PX = 76;
+const HUD_SYNC_INTERVAL_SEC = 0.09; // ~11.1 Hz (90 ms) React HUD snapshot cadence
+const HUD_SYNC_FAST_FWD_INTERVAL_SEC = 0.12; // ~8.3 Hz (120 ms) at 4x–8x sim speed
+const HUD_SYNC_HIDDEN_INTERVAL_SEC = 0.4; // ~2.5 Hz while HUD is hidden via [H]
 
 function clampProfileHeightPx(rawPx: number): number {
   const maxPx =
@@ -586,34 +590,34 @@ export default function App() {
   const [wizardStep, setWizardStep] = useState<WizardStep>('none');
   const [render3DStylePreset, setRender3DStylePreset] = useState<Render3DStylePreset>('gamecube');
   const render3DStylePresetRef = useRef<Render3DStylePreset>('gamecube');
-  const [graphicsQualityTier, setGraphicsQualityTier] = useState<GraphicsQualityTier3D>(() =>
-    resolveDefaultGraphicsQualityTier()
+  const [graphicsPreset, setGraphicsPreset] = useState<GraphicsPresetTier>(() =>
+    loadGraphicsPresetPreference()
   );
-  const graphicsQualityTierRef = useRef<GraphicsQualityTier3D>(graphicsQualityTier);
+  const graphicsPresetRef = useRef<GraphicsPresetTier>(graphicsPreset);
   const render3DAntialiasEnabled =
     render3DStylePreset === 'gamecube' &&
-    GRAPHICS_QUALITY_PRESETS_3D[graphicsQualityTier].antialias;
-  const handleChangeGraphicsQualityTier = useCallback(
-    (nextTier: GraphicsQualityTier3D) => {
-      const prevTier = graphicsQualityTierRef.current;
-      graphicsQualityTierRef.current = nextTier;
-      setGraphicsQualityTier(nextTier);
-      saveGraphicsQualityPreference(nextTier);
-      const prevAa = GRAPHICS_QUALITY_PRESETS_3D[prevTier].antialias;
-      const nextAa = GRAPHICS_QUALITY_PRESETS_3D[nextTier].antialias;
+    GRAPHICS_PRESETS[graphicsPreset].antialias;
+  const handleChangeGraphicsPreset = useCallback(
+    (nextPreset: GraphicsPresetTier) => {
+      const prevPreset = graphicsPresetRef.current;
+      graphicsPresetRef.current = nextPreset;
+      setGraphicsPreset(nextPreset);
+      saveGraphicsPresetPreference(nextPreset);
+      const prevAa = GRAPHICS_PRESETS[prevPreset].antialias;
+      const nextAa = GRAPHICS_PRESETS[nextPreset].antialias;
       if (prevAa !== nextAa && render3DStylePresetRef.current === 'gamecube') {
         // Antialiasing is a WebGL context attribute: cleanly dispose & recreate renderer on new canvas key
         threeRendererRef.current?.dispose();
         threeRendererRef.current = null;
         setIs3DRendererReady(false);
       } else {
-        threeRendererRef.current?.setGraphicsQualityTier(nextTier);
+        threeRendererRef.current?.setGraphicsPreset(nextPreset);
       }
-      const cfg = GRAPHICS_QUALITY_PRESETS_3D[nextTier];
+      const cfg = GRAPHICS_PRESETS[nextPreset];
       if (hudToastTimerRef.current !== null) {
         window.clearTimeout(hudToastTimerRef.current);
       }
-      setHudToast(`3D Graphics: ${cfg.label}`);
+      setHudToast(`Graphics: ${cfg.label}`);
       hudToastTimerRef.current = window.setTimeout(() => {
         setHudToast(null);
         hudToastTimerRef.current = null;
@@ -720,6 +724,8 @@ export default function App() {
       );
     }
   }, []);
+  const throttledUiTimerRef = useRef<number>(0);
+  const syncHudSnapshotRef = useRef<(() => void) | null>(null);
   const handleSetTeamOrder = useCallback((order: TeamOrder) => {
     const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
     if (activePlayer && !canIssueTeamOrders(activePlayer)) {
@@ -757,6 +763,7 @@ export default function App() {
         true
       );
     }
+    syncHudSnapshotRef.current?.();
   }, []);
 
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -881,6 +888,7 @@ export default function App() {
     const res = consumePlayerGel(activePlayer);
     if (!res.consumed) return;
     soundManager.playClick();
+    throttledUiTimerRef.current = 0;
     setPlayerState({ ...activePlayer });
     pushSimCommentary(
       {
@@ -1685,6 +1693,86 @@ export default function App() {
     }
   }, []);
 
+  const syncHudSnapshotFromSim = useCallback(() => {
+    throttledUiTimerRef.current = 0;
+    const latestRiders = simRef.current.riders;
+    const player = latestRiders.find((r) => r.isPlayer);
+    if (player) setPlayerState({ ...player });
+    setAllRidersState([...latestRiders]);
+    setGroupsState([...simRef.current.groups]);
+    const latestCommentary = simRef.current.commentary;
+    setCommentaryState((prev) =>
+      prev.length === latestCommentary.length &&
+      (prev.length === 0 ||
+        prev[prev.length - 1]?.id === latestCommentary[latestCommentary.length - 1]?.id)
+        ? prev
+        : [...latestCommentary]
+    );
+    setActiveRadioState((prev) =>
+      prev.length === 0 && simRef.current.activeRadioAnnouncements.length === 0
+        ? prev
+        : [...simRef.current.activeRadioAnnouncements]
+    );
+    const latestFinishers = simRef.current.finishers;
+    setFinishersState((prev) =>
+      prev.length === latestFinishers.length ? prev : [...latestFinishers]
+    );
+    setYellCooldownSec((prev) => {
+      const next = simRef.current.yellCooldownSec;
+      return Math.abs(prev - next) < 0.05 && next === 0 && prev === 0 ? prev : next;
+    });
+    setElapsedSecondsState((prev) => {
+      const next = simRef.current.elapsedSeconds;
+      return Math.floor(prev) === Math.floor(next) ? prev : next;
+    });
+    setPaceCarState((prev) => {
+      const cur = simRef.current.paceCar;
+      if (!prev.active && !cur.active) return prev;
+      return { ...cur };
+    });
+    setFitSummary((prev) => {
+      const next = fitRecorderRef.current.getSummary();
+      if (
+        prev.sampleCount === next.sampleCount &&
+        prev.lapCount === next.lapCount &&
+        prev.durationSeconds === next.durationSeconds
+      ) {
+        return prev;
+      }
+      return next;
+    });
+    setBreakawayCoopSession((prev) => {
+      const cur = breakawayCoopSessionRef.current;
+      if (
+        prev.inSmallGroup === cur.inSmallGroup &&
+        prev.bannerVisible === cur.bannerVisible &&
+        prev.activeChoice === cur.activeChoice &&
+        prev.groupSize === cur.groupSize &&
+        prev.groupHarmony === cur.groupHarmony &&
+        prev.hasPullingDomestique === cur.hasPullingDomestique &&
+        Math.ceil(prev.bannerRemainingSec) === Math.ceil(cur.bannerRemainingSec)
+      ) {
+        return prev;
+      }
+      return { ...cur };
+    });
+    setChassePatateSession((prev) => {
+      const cur = chassePatateSessionRef.current;
+      if (!prev.visible && !cur.visible && prev.phase === cur.phase) {
+        return prev;
+      }
+      return { ...cur };
+    });
+    setBaroudeurSession((prev) => {
+      const cur = baroudeurSessionRef.current;
+      if (!prev.visible && !cur.visible && prev.phase === cur.phase) {
+        return prev;
+      }
+      return { ...cur };
+    });
+  }, []);
+  syncHudSnapshotRef.current = syncHudSnapshotFromSim;
+
   const canvas3DRef = useRef<HTMLCanvasElement | null>(null);
   const canvas3DOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const threeRendererRef = useRef<ThreeSceneRenderer | null>(null);
@@ -1829,8 +1917,9 @@ export default function App() {
       }, 1800);
     } else {
       setHudHiddenToast(null);
+      syncHudSnapshotFromSim();
     }
-  }, []);
+  }, [syncHudSnapshotFromSim]);
 
   const hasSecondaryRaceModalOpen =
     isLeaderboardOpen ||
@@ -4369,6 +4458,7 @@ export default function App() {
       importance: result.convertedRiderIds.length > 0 ? 'attack' : 'normal',
     });
 
+    throttledUiTimerRef.current = 0;
     setPlayerState({ ...player });
     setAllRidersState([...simRef.current.riders]);
     setGroupsState([...simRef.current.groups]);
@@ -4400,6 +4490,7 @@ export default function App() {
       true
     );
 
+    throttledUiTimerRef.current = 0;
     setPlayerState({ ...player });
     setAllRidersState([...simRef.current.riders]);
     setGroupsState([...simRef.current.groups]);
@@ -4412,6 +4503,7 @@ export default function App() {
     if (!player || player.hasFinished) return;
     applyPlayerLaneSideDirectionStep(player, direction);
     soundManager.playClick();
+    throttledUiTimerRef.current = 0;
     setPlayerState({ ...player });
     setAllRidersState([...simRef.current.riders]);
   }, []);
@@ -4423,6 +4515,7 @@ export default function App() {
     if (res.changed) {
       soundManager.playClick();
     }
+    throttledUiTimerRef.current = 0;
     setPlayerState({ ...player });
     setAllRidersState([...simRef.current.riders]);
   }, []);
@@ -4473,6 +4566,7 @@ export default function App() {
         setCommentaryState([...simRef.current.commentary]);
         setPlayerState({ ...player });
       }
+      throttledUiTimerRef.current = 0;
       setAllRidersState([...simRef.current.riders]);
       showHudActionToast(
         res.disbanded
@@ -4519,6 +4613,7 @@ export default function App() {
         setCommentaryState([...simRef.current.commentary]);
         setPlayerState({ ...player });
       }
+      throttledUiTimerRef.current = 0;
       setAllRidersState([...simRef.current.riders]);
       showHudActionToast(
         isMountain
@@ -4576,6 +4671,7 @@ export default function App() {
         true
       );
 
+      throttledUiTimerRef.current = 0;
       setPlayerState({ ...player });
       setAllRidersState([...simRef.current.riders]);
       setGroupsState([...simRef.current.groups]);
@@ -4981,7 +5077,7 @@ export default function App() {
   useEffect(() => {
     let animId: number;
     let lastTime = performance.now();
-    let throttledUiTimer = 0;
+    throttledUiTimerRef.current = 0;
 
     const loop = (currentTime: number) => {
       const rawDt = Math.max(0, (currentTime - lastTime) / 1000);
@@ -6523,82 +6619,15 @@ export default function App() {
           }
         }
 
-        // 6. Throttled React state updates (~13.3 Hz at 1x, ~8.3 Hz at 4x-8x) while WebGL & projected HUD stay at 60fps
-        throttledUiTimer += rawDt;
-        const uiSyncInterval = effectiveSimSpeed >= 4 ? 0.12 : 0.075;
-        if (throttledUiTimer >= uiSyncInterval) {
-          throttledUiTimer = 0;
-          const latestRiders = simRef.current.riders;
-          const player = latestRiders.find((r) => r.isPlayer);
-          if (player) setPlayerState({ ...player });
-          setAllRidersState([...latestRiders]);
-          setGroupsState([...simRef.current.groups]);
-          const latestCommentary = simRef.current.commentary;
-          setCommentaryState((prev) =>
-            prev.length === latestCommentary.length &&
-            (prev.length === 0 || prev[prev.length - 1]?.id === latestCommentary[latestCommentary.length - 1]?.id)
-              ? prev
-              : [...latestCommentary]
-          );
-          setActiveRadioState((prev) =>
-            prev.length === 0 && simRef.current.activeRadioAnnouncements.length === 0
-              ? prev
-              : [...simRef.current.activeRadioAnnouncements]
-          );
-          const latestFinishers = simRef.current.finishers;
-          setFinishersState((prev) =>
-            prev.length === latestFinishers.length ? prev : [...latestFinishers]
-          );
-          setYellCooldownSec((prev) => {
-            const next = simRef.current.yellCooldownSec;
-            return Math.abs(prev - next) < 0.05 && next === 0 && prev === 0 ? prev : next;
-          });
-          setElapsedSecondsState(simRef.current.elapsedSeconds);
-          setPaceCarState((prev) => {
-            const cur = simRef.current.paceCar;
-            if (!prev.active && !cur.active) return prev;
-            return { ...cur };
-          });
-          setFitSummary((prev) => {
-            const next = fitRecorderRef.current.getSummary();
-            if (
-              prev.sampleCount === next.sampleCount &&
-              prev.lapCount === next.lapCount &&
-              prev.durationSeconds === next.durationSeconds
-            ) {
-              return prev;
-            }
-            return next;
-          });
-          setBreakawayCoopSession((prev) => {
-            const cur = breakawayCoopSessionRef.current;
-            if (
-              prev.inSmallGroup === cur.inSmallGroup &&
-              prev.bannerVisible === cur.bannerVisible &&
-              prev.activeChoice === cur.activeChoice &&
-              prev.groupSize === cur.groupSize &&
-              prev.groupHarmony === cur.groupHarmony &&
-              prev.hasPullingDomestique === cur.hasPullingDomestique &&
-              Math.ceil(prev.bannerRemainingSec) === Math.ceil(cur.bannerRemainingSec)
-            ) {
-              return prev;
-            }
-            return { ...cur };
-          });
-          setChassePatateSession((prev) => {
-            const cur = chassePatateSessionRef.current;
-            if (!prev.visible && !cur.visible && prev.phase === cur.phase) {
-              return prev;
-            }
-            return { ...cur };
-          });
-          setBaroudeurSession((prev) => {
-            const cur = baroudeurSessionRef.current;
-            if (!prev.visible && !cur.visible && prev.phase === cur.phase) {
-              return prev;
-            }
-            return { ...cur };
-          });
+        // 6. Throttled React HUD state snapshots (~11.1 Hz / 90 ms normal, ~8.3 Hz at 4x–8x, ~2.5 Hz when hidden) while WebGL & projected HUD stay at 60fps
+        throttledUiTimerRef.current += rawDt;
+        const uiSyncInterval = !hudVisibleRef.current
+          ? HUD_SYNC_HIDDEN_INTERVAL_SEC
+          : effectiveSimSpeed >= 4
+          ? HUD_SYNC_FAST_FWD_INTERVAL_SEC
+          : HUD_SYNC_INTERVAL_SEC;
+        if (throttledUiTimerRef.current >= uiSyncInterval) {
+          syncHudSnapshotFromSim();
         }
       }
 
@@ -6676,7 +6705,7 @@ export default function App() {
     render3DStylePreset,
     is3DRendererReady,
     activeRoute,
-    hudVisible,
+    syncHudSnapshotFromSim,
   ]);
 
   // Initialize and synchronize the 3D Three.js renderer
@@ -6687,7 +6716,7 @@ export default function App() {
 
       if (!threeRendererRef.current) {
         const renderer3D = new ThreeSceneRenderer();
-        renderer3D.mount(canvas3D, graphicsQualityTierRef.current);
+        renderer3D.mount(canvas3D, graphicsPresetRef.current);
         threeRendererRef.current = renderer3D;
       }
 
@@ -6699,7 +6728,7 @@ export default function App() {
       if (stage && stage.clientWidth > 0 && stage.clientHeight > 0) {
         renderer3D.resize(stage.clientWidth, stage.clientHeight);
       }
-      renderer3D.setGraphicsQualityTier(graphicsQualityTierRef.current);
+      renderer3D.setGraphicsPreset(graphicsPresetRef.current);
       renderer3D.setStylePreset(render3DStylePresetRef.current);
       renderer3D.setTerrainColorMode(renderer3D.getTerrainColorMode());
       renderer3D.setWeatherMode(weather3DModeRef.current);
@@ -7365,9 +7394,45 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Right: Minimal Speed/Pause Pill + Next Milestone Countdown */}
-                  <div className="flex flex-col items-end gap-1.5 shrink-0 max-w-[310px]">
+                  {/* Right: Compact Graphics Toggle + Speed/Pause Pill + Next Milestone Countdown */}
+                  <div className="flex flex-col items-end gap-1.5 shrink-0 max-w-[360px]">
                     <div className="pointer-events-auto flex items-center gap-1">
+                      <div
+                        role="group"
+                        aria-label="Graphics Preset"
+                        data-testid="hud-graphics-preset-group"
+                        className="bg-slate-950/72 border border-white/15 rounded flex items-center overflow-hidden shadow-sm"
+                      >
+                        <span className="px-1.5 py-0.5 text-[10px] font-mono text-slate-400 border-r border-white/10 select-none">
+                          GFX
+                        </span>
+                        {GRAPHICS_PRESET_TIERS_ORDERED.map((preset) => {
+                          const cfg = GRAPHICS_PRESETS[preset];
+                          const active = graphicsPreset === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              data-testid={`hud-graphics-preset-${preset}`}
+                              aria-pressed={active}
+                              title={`Graphics: ${cfg.label} (${cfg.description})`}
+                              onClick={() => {
+                                if (graphicsPreset !== preset) {
+                                  soundManager.playClick();
+                                  handleChangeGraphicsPreset(preset);
+                                }
+                              }}
+                              className={`px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer transition-colors ${
+                                active
+                                  ? 'bg-[#00E5FF] text-[#121824]'
+                                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                              }`}
+                            >
+                              {cfg.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
                       {!isBleTrainerLive && (
                         <button
                           type="button"
@@ -7752,8 +7817,8 @@ export default function App() {
                 void handleGoogleSignIn();
               }}
               onOpenCloudSync={() => setIsCloudSyncModalOpen(true)}
-              graphicsQualityTier={graphicsQualityTier}
-              onChangeGraphicsQualityTier={handleChangeGraphicsQualityTier}
+              graphicsPreset={graphicsPreset}
+              onChangeGraphicsPreset={handleChangeGraphicsPreset}
             />
           );
         })()}
@@ -8592,8 +8657,8 @@ export default function App() {
               void executePendingRideLaunch(pendingRideLaunch);
             }}
             onBack={handleBackFromStartLinePairing}
-            graphicsQualityTier={graphicsQualityTier}
-            onChangeGraphicsQualityTier={handleChangeGraphicsQualityTier}
+            graphicsPreset={graphicsPreset}
+            onChangeGraphicsPreset={handleChangeGraphicsPreset}
           />
         );
       })()}
@@ -8934,8 +8999,8 @@ export default function App() {
             const muted = soundManager.toggleMute();
             setIsMuted(muted);
           }}
-          graphicsQualityTier={graphicsQualityTier}
-          onChangeGraphicsQualityTier={handleChangeGraphicsQualityTier}
+          graphicsPreset={graphicsPreset}
+          onChangeGraphicsPreset={handleChangeGraphicsPreset}
           onSaveAndExitTour={handleSaveAndExitTour}
           onSaveAndExitRide={
             !activeTourSave && !isGroupRideRider(playerState)

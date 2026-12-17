@@ -97,6 +97,10 @@ const MANUAL_WEATHER_DEFAULTS: Record<WeatherPresetId, DaytimeWeatherState> = {
   },
 };
 
+export function getManualWeatherStateReadonly(preset: WeatherPresetId): Readonly<DaytimeWeatherState> {
+  return MANUAL_WEATHER_DEFAULTS[preset];
+}
+
 export function createManualWeatherState(preset: WeatherPresetId): DaytimeWeatherState {
   return { ...MANUAL_WEATHER_DEFAULTS[preset] };
 }

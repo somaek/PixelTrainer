@@ -812,6 +812,8 @@ export class RoadsideClutter3D {
   private readonly sliceWriteCursors = new Int32Array(LAYER_COUNT);
   private readonly farSlotActiveCounts = new Int32Array(SLICE_RING_COUNT * LAYER_COUNT);
   private readonly nearSlotActiveCounts = new Int32Array(NEAR_SLICE_RING_COUNT * LAYER_COUNT);
+  private readonly layerActiveTotals = new Int32Array(LAYER_COUNT);
+  private readonly tmpConeSphere = new THREE.Sphere();
 
   private readonly farSlotSliceId = new Int32Array(SLICE_RING_COUNT);
   private readonly nearSlotSliceId = new Int32Array(NEAR_SLICE_RING_COUNT);
@@ -933,6 +935,7 @@ export class RoadsideClutter3D {
       const cap = ringCount * PER_SLICE_CAPS[layerIdx];
       const mesh = new THREE.InstancedMesh(geom, mat, cap);
       mesh.name = name;
+      mesh.visible = false;
       mesh.frustumCulled = false;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
@@ -1260,7 +1263,7 @@ export class RoadsideClutter3D {
 
     const mesh = new THREE.InstancedMesh(this.coneGeom, this.coneMat, totalCones);
     mesh.name = 'clutter-safety-cones';
-    mesh.frustumCulled = false;
+    mesh.frustumCulled = true;
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
 
@@ -1278,6 +1281,7 @@ export class RoadsideClutter3D {
       mesh.setMatrixAt(i, this.tmpMat);
     }
     mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
     this.coneMesh = mesh;
     this.root.add(mesh);
   }
@@ -1451,6 +1455,10 @@ export class RoadsideClutter3D {
     }
     this.farSlotDirty.fill(0);
     this.nearSlotDirty.fill(0);
+    this.layerActiveTotals.fill(0);
+    for (let l = 0; l < this.layerMeshes.length; l++) {
+      this.layerMeshes[l].visible = false;
+    }
     this.lastMinFarSlice = 1;
     this.lastMaxFarSlice = 0;
     this.lastMinNearSlice = 1;
@@ -1476,6 +1484,7 @@ export class RoadsideClutter3D {
         mesh.setMatrixAt(base + k, ZERO_MATRIX);
       }
       this.farSlotActiveCounts[activeOff + l] = 0;
+      this.layerActiveTotals[l] = Math.max(0, this.layerActiveTotals[l] - prevCount);
       this.layerNeedsMatrixUpload[l] = 1;
     }
   }
@@ -1496,8 +1505,43 @@ export class RoadsideClutter3D {
         mesh.setMatrixAt(base + k, ZERO_MATRIX);
       }
       this.nearSlotActiveCounts[activeOff + l] = 0;
+      this.layerActiveTotals[l] = Math.max(0, this.layerActiveTotals[l] - prevCount);
       this.layerNeedsMatrixUpload[l] = 1;
     }
+  }
+
+  private updateSafetyConeVisibility(
+    sceneryDrawDistanceM?: number,
+    cameraPos?: THREE.Vector3,
+    cameraFrustum?: THREE.Frustum
+  ): void {
+    const mesh = this.coneMesh;
+    if (!mesh) return;
+    const bs = mesh.boundingSphere;
+    if (!bs) {
+      mesh.visible = true;
+      return;
+    }
+    if (
+      cameraPos &&
+      typeof sceneryDrawDistanceM === 'number' &&
+      Number.isFinite(sceneryDrawDistanceM) &&
+      sceneryDrawDistanceM > 0
+    ) {
+      const lim = sceneryDrawDistanceM + bs.radius;
+      const dx = bs.center.x - cameraPos.x;
+      const dy = bs.center.y - cameraPos.y;
+      const dz = bs.center.z - cameraPos.z;
+      if (dx * dx + dy * dy + dz * dz > lim * lim) {
+        mesh.visible = false;
+        return;
+      }
+    }
+    if (cameraFrustum && !cameraFrustum.intersectsSphere(this.tmpConeSphere.copy(bs))) {
+      mesh.visible = false;
+      return;
+    }
+    mesh.visible = true;
   }
 
   /**
@@ -1505,15 +1549,28 @@ export class RoadsideClutter3D {
    * Tall landmarks cover `-100m..+500m`; dense low grass/wildflowers/shrubs cover `-35m..+185m`.
    * During continuous riding, rebuilds at most 1 newly entered 20m slice per frame to eliminate frame spikes.
    */
-  public update(cameraDistM: number, raceTime?: number): void {
+  public update(
+    cameraDistM: number,
+    raceTime?: number,
+    sceneryDrawDistanceM?: number,
+    cameraPos?: THREE.Vector3,
+    cameraFrustum?: THREE.Frustum
+  ): void {
     if (this.disposed || !this.spline || !this.terrain) return;
     if (typeof raceTime === 'number' && Number.isFinite(raceTime)) {
       this.foliageTimeUniform.value = raceTime;
     }
+    this.updateSafetyConeVisibility(sceneryDrawDistanceM, cameraPos, cameraFrustum);
     if (this.maxValidSlice < this.minValidSlice) return;
 
     const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
-    const drawScale = qualityCfg.drawDistanceScale;
+    const drawDistFactor =
+      typeof sceneryDrawDistanceM === 'number' &&
+      Number.isFinite(sceneryDrawDistanceM) &&
+      sceneryDrawDistanceM > 0
+        ? Math.min(1.0, sceneryDrawDistanceM / 2600)
+        : 1.0;
+    const drawScale = Math.min(qualityCfg.drawDistanceScale, drawDistFactor);
     const farBehind = WINDOW_BEHIND_M * drawScale;
     const farAhead = WINDOW_AHEAD_M * drawScale;
     const nearBehind = NEAR_WINDOW_BEHIND_M * drawScale;
@@ -1656,9 +1713,10 @@ export class RoadsideClutter3D {
       this.hasPendingSliceWork = remainingMissing > 1;
     }
 
-    // 3. Upload dirty GPU instance buffers only for layers actually modified this frame
+    // 3. Upload dirty GPU instance buffers only for layers actually modified this frame & skip empty layers
     for (let l = 0; l < LAYER_COUNT; l++) {
       const mesh = this.layerMeshes[l];
+      mesh.visible = this.layerActiveTotals[l] > 0;
       if (this.layerNeedsMatrixUpload[l]) {
         mesh.instanceMatrix.needsUpdate = true;
       }
@@ -3240,7 +3298,9 @@ export class RoadsideClutter3D {
       const farOff = farSlot * LAYER_COUNT;
       for (let l = 0; l < LAYER_COUNT; l++) {
         if (!LAYER_IS_NEAR[l]) {
-          this.farSlotActiveCounts[farOff + l] = this.sliceWriteCursors[l];
+          const written = this.sliceWriteCursors[l];
+          this.farSlotActiveCounts[farOff + l] = written;
+          this.layerActiveTotals[l] += written;
         }
       }
     }
@@ -3248,7 +3308,9 @@ export class RoadsideClutter3D {
       const nearOff = nearSlot * LAYER_COUNT;
       for (let l = 0; l < LAYER_COUNT; l++) {
         if (LAYER_IS_NEAR[l]) {
-          this.nearSlotActiveCounts[nearOff + l] = this.sliceWriteCursors[l];
+          const written = this.sliceWriteCursors[l];
+          this.nearSlotActiveCounts[nearOff + l] = written;
+          this.layerActiveTotals[l] += written;
         }
       }
     }

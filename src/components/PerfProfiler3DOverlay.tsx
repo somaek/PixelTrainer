@@ -67,7 +67,9 @@ export const PerfProfiler3DOverlay: React.FC<PerfProfiler3DOverlayProps> = ({
       <div className="flex items-center justify-between border-b border-white/10 pb-1 mb-1.5">
         <span className="font-bold tracking-wide text-cyan-300 uppercase">3D Profiler</span>
         <span className="text-[9px] text-slate-400">
-          {snap ? `${snap.stylePreset.toUpperCase()} · ${snap.cameraMode}` : 'Shift+F'}
+          {snap
+            ? `${snap.graphicsPreset.toUpperCase()} · ${snap.pixelRatio.toFixed(2)}x · ${snap.cameraMode}`
+            : 'Shift+F'}
         </span>
       </div>
 

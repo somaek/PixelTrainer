@@ -1053,14 +1053,14 @@ function buildDirectionArrowSign(
   const sign = new THREE.Group();
 
   const frameMesh = new THREE.Mesh(assets.signFrameGeom, assets.propFrameMat);
-  frameMesh.castShadow = true;
+  frameMesh.castShadow = false;
   sign.add(frameMesh);
 
   const board = new THREE.Mesh(
     assets.boardGeom,
     pointRight ? assets.arrowRightMats : assets.arrowLeftMats
   );
-  board.castShadow = true;
+  board.castShadow = false;
   sign.add(board);
 
   return sign;
@@ -1138,8 +1138,8 @@ function buildPassFurnitureGroup(
     );
     frameInst.name = `road-junction-${junc.id}-pass${passIndex}-barrier-frames`;
     panelInst.name = `road-junction-${junc.id}-pass${passIndex}-barrier-panels`;
-    frameInst.castShadow = true;
-    panelInst.castShadow = true;
+    frameInst.castShadow = false;
+    panelInst.castShadow = false;
     frameInst.matrixAutoUpdate = false;
     panelInst.matrixAutoUpdate = false;
 

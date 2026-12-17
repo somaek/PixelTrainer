@@ -304,7 +304,8 @@ export interface BuiltCourseMeshes {
     maxRoadDistM: number,
     activeRiderDistM?: number,
     camFwdX?: number,
-    camFwdZ?: number
+    camFwdZ?: number,
+    sceneryDrawDistanceM?: number
   ) => void;
   applyStylePreset: (preset: Render3DStylePreset, maxAnisotropy: number) => void;
   dispose: () => void;
@@ -5139,12 +5140,19 @@ export function buildCourseRoadMeshes(
     maxRoadDistM: number,
     activeRiderDistM = 0,
     camFwdX?: number,
-    camFwdZ?: number
+    camFwdZ?: number,
+    sceneryDrawDistanceM?: number
   ) => {
     const camX = cameraPos.x;
     const camY = cameraPos.y;
     const camZ = cameraPos.z;
     const safeMax = Math.max(400, Number.isFinite(maxRoadDistM) ? maxRoadDistM : 3500);
+    const propMaxDistM =
+      typeof sceneryDrawDistanceM === 'number' &&
+      Number.isFinite(sceneryDrawDistanceM) &&
+      sceneryDrawDistanceM > 0
+        ? Math.min(safeMax, Math.max(400, sceneryDrawDistanceM))
+        : safeMax;
     const safeRiderDistM = Number.isFinite(activeRiderDistM) ? activeRiderDistM : 0;
     const hasDir =
       typeof camFwdX === 'number' &&
@@ -5181,7 +5189,7 @@ export function buildCourseRoadMeshes(
       const dx = entry.centerX - camX;
       const dy = entry.centerY - camY;
       const dz = entry.centerZ - camZ;
-      const limit = safeMax + entry.radius;
+      const limit = propMaxDistM + entry.radius;
       const inRange = dx * dx + dy * dy + dz * dz <= limit * limit;
       entry.obj.visible =
         inRange && (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(entry.radius + 45));
@@ -5214,9 +5222,11 @@ export function buildCourseRoadMeshes(
       const visible =
         inRange && (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(jEntry.radius + 65));
       jEntry.apronRoot.visible = visible;
+      const propLim = propMaxDistM + jEntry.radius;
+      const propsInRange = visible && dx * dx + dy * dy + dz * dz <= propLim * propLim;
       const onPass2 = safeRiderDistM >= jEntry.passSwitchDistM;
-      jEntry.pass1Props.visible = visible && !onPass2;
-      jEntry.pass2Props.visible = visible && onPass2;
+      jEntry.pass1Props.visible = propsInRange && !onPass2;
+      jEntry.pass2Props.visible = propsInRange && onPass2;
     }
   };
 

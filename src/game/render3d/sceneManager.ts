@@ -44,9 +44,9 @@ import {
   resolveRouteClimateProfile,
 } from '../routeClimate.ts';
 import {
-  createManualWeatherState,
   DEFAULT_DAYTIME_WEATHER,
   fetchTodayDaytimeWeather,
+  getManualWeatherStateReadonly,
   type DaytimeWeatherState,
   type WeatherPresetId,
 } from './weatherService3d.ts';
@@ -81,15 +81,21 @@ import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { PaceCarRenderer3D } from './paceCar3d.ts';
 import { DustPlumeSystem3D } from './dustPlumeSystem3d.ts';
 import {
-  computeEffectivePixelRatio3D,
   getGraphicsQualityPresetConfig,
-  resolveDefaultGraphicsQualityTier,
   type GraphicsQualityTier3D,
 } from './graphicsQuality3d.ts';
+import {
+  computePresetPixelRatio,
+  getGraphicsPresetConfig,
+  loadGraphicsPresetPreference,
+  normalizeGraphicsPresetTier,
+  type GraphicsPresetTier,
+} from './graphicsPresets.ts';
 
 export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { PelotonGraphicsQualityTier } from './pelotonRenderer3d.ts';
 export type { GraphicsQualityTier3D } from './graphicsQuality3d.ts';
+export type { GraphicsPresetTier } from './graphicsPresets.ts';
 export type { TerrainColorMode3D, TerrainCoverKind } from './terrainMeshBuilder.ts';
 export type { DaytimeWeatherState, WeatherPresetId } from './weatherService3d.ts';
 export type { CameraMode3D } from './cameraRig3d.ts';
@@ -177,6 +183,8 @@ export interface Scene3DProfilerSnapshot {
   hud2dMs: number;
   stylePreset: Render3DStylePreset;
   cameraMode: CameraMode3D;
+  graphicsPreset: GraphicsPresetTier;
+  pixelRatio: number;
 }
 
 const N64_RENDER_SCALE = 0.55;
@@ -312,6 +320,7 @@ export class ThreeSceneRenderer {
   private lastRoadCullCamY = Number.NaN;
   private lastRoadCullCamZ = Number.NaN;
   private lastRoadCullDistM = Number.NaN;
+  private lastRoadCullPropDistM = -1;
   private lastRoadCullFinalLap = false;
   private readonly backgroundColor = new THREE.Color('#d9e7f0');
   private readonly hazeUniforms: AtmosphericHazeUniforms3D = createAtmosphericHazeUniforms();
@@ -370,7 +379,9 @@ export class ThreeSceneRenderer {
   private activeThemeKey: string | null = null;
 
   private stylePreset: Render3DStylePreset = 'gamecube';
-  private graphicsQualityTier: GraphicsQualityTier3D = resolveDefaultGraphicsQualityTier();
+  private graphicsPreset: GraphicsPresetTier = loadGraphicsPresetPreference();
+  private graphicsQualityTier: GraphicsQualityTier3D =
+    getGraphicsPresetConfig(this.graphicsPreset).legacyQualityTier;
   private terrainColorMode: TerrainColorMode3D = 'satellite';
   private satelliteOverlayEnabled = true;
   private cssWidth = 960;
@@ -421,8 +432,10 @@ export class ThreeSceneRenderer {
   private readonly tmpDraftBasis = new THREE.Matrix4();
   private readonly tmpDraftMat = new THREE.Matrix4();
 
-  // Zero-GC camera forward scratch + LOD culling struct + optional Shift+F performance profiler
+  // Zero-GC camera forward + frustum scratch + LOD culling struct + optional Shift+F performance profiler
   private readonly tmpCamFwd = new THREE.Vector3(0, 0, -1);
+  private readonly tmpProjScreenMatrix = new THREE.Matrix4();
+  private readonly tmpFrustum = new THREE.Frustum();
   private readonly pelotonCamInfo: PelotonCameraCullingInfo3D = {
     posX: 0,
     posY: 0,
@@ -533,12 +546,18 @@ export class ThreeSceneRenderer {
     this.scene.add(this.draftConeMesh);
   }
 
-  public mount(canvas: HTMLCanvasElement, initialQualityTier?: GraphicsQualityTier3D): void {
+  public mount(
+    canvas: HTMLCanvasElement,
+    initialPreset?: GraphicsPresetTier | GraphicsQualityTier3D
+  ): void {
     if (this.disposed) return;
-    if (initialQualityTier) {
-      this.graphicsQualityTier = initialQualityTier;
-      this.pelotonRenderer.setGraphicsQualityTier(initialQualityTier);
-      this.skySystem.setCloudQuality(getGraphicsQualityPresetConfig(initialQualityTier).cloudQuality);
+    if (initialPreset) {
+      this.graphicsPreset = normalizeGraphicsPresetTier(initialPreset);
+      this.graphicsQualityTier = getGraphicsPresetConfig(this.graphicsPreset).legacyQualityTier;
+      this.pelotonRenderer.setGraphicsQualityTier(this.graphicsQualityTier);
+      this.skySystem.setCloudQuality(
+        getGraphicsQualityPresetConfig(this.graphicsQualityTier).cloudQuality
+      );
     }
     if (this.canvas === canvas && this.renderer) return;
 
@@ -549,8 +568,8 @@ export class ThreeSceneRenderer {
     }
 
     this.canvas = canvas;
-    const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
-    const wantAntialias = this.stylePreset === 'gamecube' && qualityCfg.antialias;
+    const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
+    const wantAntialias = this.stylePreset === 'gamecube' && presetCfg.antialias;
     try {
       this.renderer = new THREE.WebGLRenderer({
         canvas,
@@ -573,7 +592,7 @@ export class ThreeSceneRenderer {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.10 : 1.05;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.lastShadowsEnabled = !qualityCfg.shadowsEnabled; // force initial shadow sync
+    this.lastShadowsEnabled = !presetCfg.shadowsEnabled; // force initial shadow sync
     this.applyShadowQualitySettings();
 
     // Detect CPU software WebGL (SwiftShader / llvmpipe) to keep rendering responsive without starving the browser compositor
@@ -748,6 +767,10 @@ export class ThreeSceneRenderer {
     }
 
     const fps = avgFrameMs > 0.01 ? 1000 / avgFrameMs : 0;
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const pixelRatio = this.renderer
+      ? this.renderer.getPixelRatio()
+      : computePresetPixelRatio(this.graphicsPreset, rawDpr);
     return {
       fps,
       avgFrameMs,
@@ -764,6 +787,8 @@ export class ThreeSceneRenderer {
       hud2dMs: this.profHud2dMs,
       stylePreset: this.stylePreset,
       cameraMode: this.cameraRig.getEffectiveMode(),
+      graphicsPreset: this.graphicsPreset,
+      pixelRatio,
     };
   }
 
@@ -913,16 +938,19 @@ export class ThreeSceneRenderer {
     this.applyPresetSettings();
   }
 
-  public setGraphicsQualityTier(tier: GraphicsQualityTier3D): void {
-    this.graphicsQualityTier = tier;
-    const cfg = getGraphicsQualityPresetConfig(tier);
-    this.pelotonRenderer.setGraphicsQualityTier(tier);
-    this.skySystem.setCloudQuality(cfg.cloudQuality);
-    this.scenery?.setGraphicsQualityTier(tier);
-    this.roadsideClutter?.setGraphicsQualityTier(tier);
-    this.terrain?.setGraphicsQualityTier(tier);
+  public setGraphicsPreset(presetTier: GraphicsPresetTier): void {
+    const presetCfg = getGraphicsPresetConfig(presetTier);
+    const legacyTier = presetCfg.legacyQualityTier;
+    this.graphicsPreset = presetCfg.tier;
+    this.graphicsQualityTier = legacyTier;
+    const qualityCfg = getGraphicsQualityPresetConfig(legacyTier);
+    this.pelotonRenderer.setGraphicsQualityTier(legacyTier);
+    this.skySystem.setCloudQuality(qualityCfg.cloudQuality);
+    this.scenery?.setGraphicsQualityTier(legacyTier);
+    this.roadsideClutter?.setGraphicsQualityTier(legacyTier);
+    this.terrain?.setGraphicsQualityTier(legacyTier);
     if (this.courseMeshes) {
-      this.courseMeshes.setGraphicsQualityTier(tier);
+      this.courseMeshes.setGraphicsQualityTier(legacyTier);
     }
     this.applyShadowQualitySettings();
     this.applyResolvedAtmosphere();
@@ -948,14 +976,26 @@ export class ThreeSceneRenderer {
           this.activeFog92M,
           distM,
           this.tmpCamFwd.x,
-          this.tmpCamFwd.z
+          this.tmpCamFwd.z,
+          presetCfg.sceneryDrawDistanceM
         );
       }
       if (this.roadsideClutter) {
         this.roadsideClutter.update(this.cameraRig.getSmoothedDistM(), this.raceClockSec);
       }
+      if (this.hudVisible && this.showOverlayTags && !this.disposed) {
+        this.renderOverlayHud();
+      }
       this.refreshCameraPreviewIfPaused();
     }
+  }
+
+  public getGraphicsPreset(): GraphicsPresetTier {
+    return this.graphicsPreset;
+  }
+
+  public setGraphicsQualityTier(tier: GraphicsQualityTier3D): void {
+    this.setGraphicsPreset(normalizeGraphicsPresetTier(tier));
   }
 
   public getGraphicsQualityTier(): GraphicsQualityTier3D {
@@ -1022,10 +1062,15 @@ export class ThreeSceneRenderer {
     this.applyResolvedAtmosphere();
     this.courseMeshes.updateVisibility(
       this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos,
-      this.computeRoadCullDistM()
+      this.computeRoadCullDistM(),
+      undefined,
+      undefined,
+      undefined,
+      getGraphicsPresetConfig(this.graphicsPreset).sceneryDrawDistanceM
     );
     this.roadCullFrameCounter = 0;
     this.lastRoadCullCamX = Number.NaN;
+    this.lastRoadCullPropDistM = -1;
 
     const immediateClimate = getImmediateRouteClimateProfile(course, theme ?? course.theme);
 
@@ -1189,7 +1234,15 @@ export class ThreeSceneRenderer {
                 const liveCamDistM = this.cameraRig.isInitialized()
                   ? this.cameraRig.getSmoothedDistM()
                   : 0;
-                this.roadsideClutter.update(liveCamDistM, this.raceClockSec);
+                const livePresetDrawDistM = getGraphicsPresetConfig(
+                  this.graphicsPreset
+                ).sceneryDrawDistanceM;
+                this.roadsideClutter.update(
+                  liveCamDistM,
+                  this.raceClockSec,
+                  livePresetDrawDistM,
+                  this.cameraRig.isInitialized() ? this.camera.position : undefined
+                );
               }
               if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
                 const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -1467,6 +1520,12 @@ export class ThreeSceneRenderer {
     );
     this.updateCamera(frameState, activeRider, simVisualDt);
     this.camera.getWorldDirection(this.tmpCamFwd);
+    this.camera.updateMatrixWorld();
+    this.tmpProjScreenMatrix.multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse
+    );
+    this.tmpFrustum.setFromProjectionMatrix(this.tmpProjScreenMatrix);
     this.updateSunShadowFrustum();
     this.updateDraftVisualizer(riders, hideRiderId);
     const camDistM = this.cameraRig.getSmoothedDistM();
@@ -1486,6 +1545,8 @@ export class ThreeSceneRenderer {
       this.getActiveWeatherState().preset,
       this.sunLight.color
     );
+
+    const presetDrawDistM = getGraphicsPresetConfig(this.graphicsPreset).sceneryDrawDistanceM;
 
     if (profOn) {
       const tTerrain0 = performance.now();
@@ -1508,11 +1569,19 @@ export class ThreeSceneRenderer {
           this.activeFog92M,
           camDistM,
           this.tmpCamFwd.x,
-          this.tmpCamFwd.z
+          this.tmpCamFwd.z,
+          presetDrawDistM,
+          this.tmpFrustum
         );
       }
       if (this.roadsideClutter) {
-        this.roadsideClutter.update(camDistM, this.raceClockSec);
+        this.roadsideClutter.update(
+          camDistM,
+          this.raceClockSec,
+          presetDrawDistM,
+          this.camera.position,
+          this.tmpFrustum
+        );
       }
       const tWebgl0 = performance.now();
       this.renderer.render(this.scene, this.camera);
@@ -1556,11 +1625,19 @@ export class ThreeSceneRenderer {
           this.activeFog92M,
           camDistM,
           this.tmpCamFwd.x,
-          this.tmpCamFwd.z
+          this.tmpCamFwd.z,
+          presetDrawDistM,
+          this.tmpFrustum
         );
       }
       if (this.roadsideClutter) {
-        this.roadsideClutter.update(camDistM, this.raceClockSec);
+        this.roadsideClutter.update(
+          camDistM,
+          this.raceClockSec,
+          presetDrawDistM,
+          this.camera.position,
+          this.tmpFrustum
+        );
       }
 
       if (this.isSoftwareGl) {
@@ -1600,6 +1677,9 @@ export class ThreeSceneRenderer {
     this.overlayOpts.pacelineDebug = this.pacelineDebugEnabled;
     this.overlayOpts.groups = this.lastGroups;
     this.overlayOpts.courseSpline = this.courseSpline;
+    this.overlayOpts.maxVisibleNameTags = getGraphicsPresetConfig(
+      this.graphicsPreset
+    ).maxVisibleNameTags;
     this.overlayHud.render(
       this.camera,
       headView.anchors,
@@ -1675,10 +1755,10 @@ export class ThreeSceneRenderer {
     }
   }
 
-  private getActiveWeatherState(): DaytimeWeatherState {
+  private getActiveWeatherState(): Readonly<DaytimeWeatherState> {
     return this.weatherMode === 'live'
       ? this.liveWeather
-      : createManualWeatherState(this.weatherMode);
+      : getManualWeatherStateReadonly(this.weatherMode);
   }
 
   private abortWeatherFetch(): void {
@@ -1734,13 +1814,24 @@ export class ThreeSceneRenderer {
     this.scene.add(nextScenery.root);
     if (this.cameraRig.isInitialized()) {
       const liveDistM = this.cameraRig.getSmoothedDistM();
+      this.camera.getWorldDirection(this.tmpCamFwd);
+      this.camera.updateMatrixWorld();
+      this.tmpProjScreenMatrix.multiplyMatrices(
+        this.camera.projectionMatrix,
+        this.camera.matrixWorldInverse
+      );
+      this.tmpFrustum.setFromProjectionMatrix(this.tmpProjScreenMatrix);
       nextScenery.update(
         this.camera.position,
         this.raceClockSec,
         0,
         liveDistM,
         this.activeFog92M,
-        liveDistM
+        liveDistM,
+        this.tmpCamFwd.x,
+        this.tmpCamFwd.z,
+        getGraphicsPresetConfig(this.graphicsPreset).sceneryDrawDistanceM,
+        this.tmpFrustum
       );
     }
     console.info('[Scenery3D]', stats);
@@ -1815,7 +1906,7 @@ export class ThreeSceneRenderer {
   }
 
   private computeRoadCullDistM(): number {
-    const drawScale = getGraphicsQualityPresetConfig(this.graphicsQualityTier).drawDistanceScale;
+    const drawScale = getGraphicsPresetConfig(this.graphicsPreset).drawDistanceScale;
     const baseCap = this.cameraRig.getEffectiveMode() === 'helicopter' ? 14000 : 12000;
     const maxCap = baseCap * drawScale;
     const minFloor = 1400 * drawScale;
@@ -1826,6 +1917,7 @@ export class ThreeSceneRenderer {
     if (!this.courseMeshes) return;
     const camPos = this.camera.position;
     const roadCullDistM = this.computeRoadCullDistM();
+    const presetDrawDistM = getGraphicsPresetConfig(this.graphicsPreset).sceneryDrawDistanceM;
     const activeRiderDistM = this.cameraRig.isInitialized()
       ? this.cameraRig.getSmoothedDistM()
       : (this.lastFrameState?.cameraDistanceMeters ?? 0);
@@ -1839,7 +1931,11 @@ export class ThreeSceneRenderer {
       : 0;
     const inFinalLap = Boolean(spline?.hasWrappedLeadOut && activeRiderDistM >= finalLapSwitchM);
 
-    if (!force && inFinalLap === this.lastRoadCullFinalLap) {
+    if (
+      !force &&
+      inFinalLap === this.lastRoadCullFinalLap &&
+      presetDrawDistM === this.lastRoadCullPropDistM
+    ) {
       this.roadCullFrameCounter++;
       const dx = camPos.x - this.lastRoadCullCamX;
       const dy = camPos.y - this.lastRoadCullCamY;
@@ -1862,18 +1958,20 @@ export class ThreeSceneRenderer {
     this.lastRoadCullCamY = camPos.y;
     this.lastRoadCullCamZ = camPos.z;
     this.lastRoadCullDistM = roadCullDistM;
+    this.lastRoadCullPropDistM = presetDrawDistM;
     this.lastRoadCullFinalLap = inFinalLap;
     this.courseMeshes.updateVisibility(
       camPos,
       roadCullDistM,
       activeRiderDistM,
       this.tmpCamFwd.x,
-      this.tmpCamFwd.z
+      this.tmpCamFwd.z,
+      presetDrawDistM
     );
   }
 
   private applyShadowQualitySettings(): void {
-    const cfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const cfg = getGraphicsPresetConfig(this.graphicsPreset);
     const shadowsEnabled = cfg.shadowsEnabled;
     this.sunLight.castShadow = shadowsEnabled;
 
@@ -1922,7 +2020,7 @@ export class ThreeSceneRenderer {
 
   private updateSunShadowFrustum(): void {
     if (!this.sunLight.castShadow) return;
-    const cfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const cfg = getGraphicsPresetConfig(this.graphicsPreset);
     const mapSize = Math.max(256, cfg.shadowMapSize);
     const halfExtent = Math.max(12, cfg.shadowFrustumHalfExtentM);
     const texelWorld = (halfExtent * 2) / mapSize;
@@ -1947,6 +2045,7 @@ export class ThreeSceneRenderer {
   private applyResolvedAtmosphere(): void {
     const atmo = this.skySystem.getAtmosphere();
     const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
     this.backgroundColor.copy(atmo.horizonColor);
     this.fog.color.copy(atmo.horizonColor);
     // Push fog back gently at ~40m helicopter altitude so distant vistas stay expansive,
@@ -1957,7 +2056,7 @@ export class ThreeSceneRenderer {
       (atmo.fogDensity * qualityCfg.fogDensityScale) / fogScale
     );
     this.fog.density = effectiveDensity;
-    this.activeFogFarM = atmo.fogFar * fogScale * qualityCfg.drawDistanceScale;
+    this.activeFogFarM = atmo.fogFar * fogScale * presetCfg.drawDistanceScale;
     this.activeFog92M = FOG_ONSET_DIST_M + FOG_EXP2_92_DIST_FACTOR / effectiveDensity;
     this.skySystem.syncHazeUniforms(
       this.hazeUniforms,
@@ -2047,7 +2146,7 @@ export class ThreeSceneRenderer {
       const internalH = Math.max(1, Math.round(this.cssHeight * N64_RENDER_SCALE));
       this.renderer.setSize(internalW, internalH, false);
     } else {
-      const webglDpr = computeEffectivePixelRatio3D(this.graphicsQualityTier, rawDpr, false);
+      const webglDpr = computePresetPixelRatio(this.graphicsPreset, rawDpr);
       this.renderer.setPixelRatio(webglDpr);
       this.renderer.setSize(this.cssWidth, this.cssHeight, false);
     }

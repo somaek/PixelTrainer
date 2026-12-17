@@ -23,6 +23,8 @@ import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { SkySystem3D } from './skySystem3d.ts';
 import { PelotonRenderer3D } from './pelotonRenderer3d.ts';
 import { PaceCarRenderer3D } from './paceCar3d.ts';
+import { JerseyBackAtlas3D } from './jerseyBackAtlas3d.ts';
+import { getManualWeatherStateReadonly } from './weatherService3d.ts';
 
 function buildStraightTestCourse(id = 'quality-test-course', km = 4.0): CourseRoute {
   const stepM = 200;
@@ -197,12 +199,17 @@ test('Phase 1: road arches, chunks, intersections, and peloton/pace-car use batc
   }
   forkBuilt.dispose();
 
-  // 5. Peloton & PaceCar castShadow configuration
+  // 5. Peloton & PaceCar castShadow configuration (peloton uses instanced blob shadows instead of 11 shadow-map draws)
   const peloton = new PelotonRenderer3D();
   const bikeMesh = peloton.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
   const shadowDisc = peloton.root.getObjectByName('peloton-shadows') as THREE.InstancedMesh;
-  assert.equal(bikeMesh.castShadow, true);
+  assert.equal(bikeMesh.castShadow, false);
   assert.equal(shadowDisc.castShadow, false);
+  peloton.root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) {
+      assert.equal(obj.castShadow, false, `${obj.name} should not cast expensive shadow-map shadows`);
+    }
+  });
   peloton.dispose();
 
   const paceCar = new PaceCarRenderer3D();
@@ -369,5 +376,104 @@ test('Phase 2: SkySystem, SceneryInstancer, RoadsideClutter, Terrain3D, and Pelo
 
   assert.notEqual(focusSpinAfter, focusSpinBefore, 'focus rider wheels still spin on Low');
   assert.equal(distSpinAfter, distSpinBefore, 'distant rider (>40m) skips wheel-spin update on Low');
+  assert.equal(shadowMesh.count, 2, 'peloton-shadows renders instanced blob shadows for visible riders');
   peloton.dispose();
 });
+
+test('Phase 3: Scenery frustum/distance culling, empty clutter hiding, and zero-alloc caches', async () => {
+  const course = buildStraightTestCourse('p3-cull-course', 4.0);
+  const spline = new CourseSpline3D(course);
+  const terrain = new Terrain3D();
+  terrain.setGraphicsQualityTier('full');
+  await terrain.buildForCourse(spline, course, 'french-countryside', 'gamecube');
+
+  const osm = createFallbackOsmSceneryDataset(spline, terrain, course);
+  const scenery = new SceneryInstancer3D();
+  scenery.buildForCourse(spline, terrain, osm, course, 'french-countryside', 'gamecube', 4);
+
+  // Strict sceneryDrawDistanceM clamping (must not render chunks >800m away even for forest meshes)
+  const camFrame = createRoadFrame3D();
+  spline.sampleRoadFrame(400, 0, camFrame);
+  const camPos = new THREE.Vector3(camFrame.position.x, camFrame.position.y + 4, camFrame.position.z);
+  scenery.update(
+    camPos,
+    5,
+    0.016,
+    400,
+    8000,
+    400,
+    camFrame.tangent.x,
+    camFrame.tangent.z,
+    650
+  );
+  const seg3 = scenery.root.getObjectByName('scenery-seg-3'); // 3000..4000m (> 650m away)
+  if (seg3) {
+    assert.equal(seg3.visible, false, 'scenery segment beyond strict sceneryDrawDistanceM must be culled');
+  }
+
+  // Camera frustum culling hides scenery when the camera looks strictly away (180 degrees reversed)
+  const reversedCam = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 5000);
+  reversedCam.position.copy(camPos);
+  reversedCam.lookAt(
+    camPos.x - camFrame.tangent.x * 50,
+    camPos.y,
+    camPos.z - camFrame.tangent.z * 50
+  );
+  reversedCam.updateMatrixWorld();
+  const projScreen = new THREE.Matrix4().multiplyMatrices(
+    reversedCam.projectionMatrix,
+    reversedCam.matrixWorldInverse
+  );
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(projScreen);
+
+  scenery.update(
+    camPos,
+    5,
+    0.016,
+    400,
+    8000,
+    400,
+    camFrame.tangent.x,
+    camFrame.tangent.z,
+    2400,
+    frustum
+  );
+  const seg1 = scenery.root.getObjectByName('scenery-seg-1'); // 1000..2000m (ahead of rider, behind reversed frustum)
+  if (seg1) {
+    assert.equal(seg1.visible, false, 'segment outside camera frustum must be culled');
+  }
+  scenery.dispose();
+
+  // RoadsideClutter hides empty layers so they emit zero draw calls
+  const clutter = new RoadsideClutter3D();
+  clutter.configureForCourse(spline, terrain, osm, course, 'french-countryside', 'gamecube');
+  clutter.setGraphicsQualityTier('low');
+  clutter.update(400, 1.0, 1100, camPos, frustum);
+  const flowersMesh = clutter.root.getObjectByName('clutter-wildflowers') as THREE.InstancedMesh;
+  const desertMesh = clutter.root.getObjectByName('clutter-desert-scrub') as THREE.InstancedMesh;
+  assert.equal(flowersMesh.visible, false, 'suppressed wildflowers layer has visible=false');
+  assert.equal(desertMesh.visible, false, 'unused biome desert-scrub layer has visible=false');
+  clutter.dispose();
+  terrain.dispose();
+
+  // Readonly weather lookup returns identical cached object reference without spread cloning
+  assert.strictEqual(
+    getManualWeatherStateReadonly('clear'),
+    getManualWeatherStateReadonly('clear')
+  );
+
+  // JerseyBackAtlas3D syncRoster handles steady-state & differential roster updates cleanly
+  const atlas = new JerseyBackAtlas3D();
+  const r1 = { id: 'a', bib: 11, name: 'Rider A', team: 'Team A', activeJersey: undefined } as unknown as RiderState;
+  const r2 = { id: 'b', bib: 22, name: 'Rider B', team: 'Team B', activeJersey: 'yellow' } as unknown as RiderState;
+  atlas.syncRoster([r1, r2]);
+  const uv1Before = atlas.getTileOffset('a');
+  const uv2Before = atlas.getTileOffset('b');
+  atlas.syncRoster([r1, r2]);
+  assert.deepEqual(atlas.getTileOffset('a'), uv1Before);
+  assert.deepEqual(atlas.getTileOffset('b'), uv2Before);
+  atlas.syncRoster([r2, r1]);
+  assert.notDeepEqual(atlas.getTileOffset('a'), uv1Before);
+  atlas.dispose();
+});
+

@@ -19,10 +19,10 @@ import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
 import { SIM_SPEED_OPTIONS, SimSpeedMultiplier } from '../game/simulationMode.ts';
 import {
-  GRAPHICS_QUALITY_PRESETS_3D,
-  GRAPHICS_QUALITY_TIERS_ORDERED,
-  type GraphicsQualityTier3D,
-} from '../game/render3d/graphicsQuality3d.ts';
+  GRAPHICS_PRESETS,
+  GRAPHICS_PRESET_TIERS_ORDERED,
+  type GraphicsPresetTier,
+} from '../game/render3d/graphicsPresets.ts';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -67,8 +67,8 @@ interface PauseModalProps {
   isUploadingFitToIntervals?: boolean;
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
-  graphicsQualityTier?: GraphicsQualityTier3D;
-  onChangeGraphicsQualityTier?: (next: GraphicsQualityTier3D) => void;
+  graphicsPreset?: GraphicsPresetTier;
+  onChangeGraphicsPreset?: (next: GraphicsPresetTier) => void;
 }
 
 const DIFFICULTY_OPTIONS: Array<{
@@ -117,8 +117,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   isUploadingFitToIntervals = false,
   onUploadActiveFitToIntervals,
   onConnectIntervals,
-  graphicsQualityTier = 'full',
-  onChangeGraphicsQualityTier,
+  graphicsPreset = 'high',
+  onChangeGraphicsPreset,
 }) => {
   const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
   const hasFitData = (fitSummary?.sampleCount ?? 0) > 0;
@@ -232,23 +232,23 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             )}
           </div>
 
-          {/* Difficulty / Realism, Graphics Quality & Sim Speed Controls */}
-          {(onChangeDifficulty || (showSimSpeedControls && onSetSimSpeed) || onChangeGraphicsQualityTier) && (
+          {/* Difficulty / Realism, Graphics Preset & Sim Speed Controls */}
+          {(onChangeDifficulty || (showSimSpeedControls && onSetSimSpeed) || onChangeGraphicsPreset) && (
             <div className="bg-[#121824]/85 border border-[#2C3B59] rounded p-2.5 space-y-2 text-left">
-              {onChangeGraphicsQualityTier && (
+              {onChangeGraphicsPreset && (
                 <div>
                   <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
                     <span className="uppercase tracking-wider font-bold text-[#00E5FF]">
-                      Graphics Quality
+                      Graphics
                     </span>
                     <span className="text-slate-300">
-                      {GRAPHICS_QUALITY_PRESETS_3D[graphicsQualityTier].label}
+                      {GRAPHICS_PRESETS[graphicsPreset].label} ({GRAPHICS_PRESETS[graphicsPreset].maxPixelRatio}x DPR)
                     </span>
                   </div>
                   <div className="grid grid-cols-3 gap-1" data-testid="pause-graphics-quality-group">
-                    {GRAPHICS_QUALITY_TIERS_ORDERED.map((tier) => {
-                      const cfg = GRAPHICS_QUALITY_PRESETS_3D[tier];
-                      const active = graphicsQualityTier === tier;
+                    {GRAPHICS_PRESET_TIERS_ORDERED.map((tier) => {
+                      const cfg = GRAPHICS_PRESETS[tier];
+                      const active = graphicsPreset === tier;
                       return (
                         <button
                           key={tier}
@@ -257,9 +257,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                           aria-pressed={active}
                           title={cfg.description}
                           onClick={() => {
-                            if (graphicsQualityTier !== tier) {
+                            if (graphicsPreset !== tier) {
                               soundManager.playClick();
-                              onChangeGraphicsQualityTier(tier);
+                              onChangeGraphicsPreset(tier);
                             }
                           }}
                           className={`px-1 py-1 text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
@@ -270,7 +270,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                         >
                           <div>{cfg.label.toUpperCase()}</div>
                           <div className={`text-[9px] ${active ? 'text-[#121824]/80' : 'text-slate-400'}`}>
-                            {tier === 'full' ? '2048px' : tier === 'medium' ? '1024px' : 'Potato'}
+                            {cfg.shadowsEnabled ? `${cfg.shadowMapSize}px` : 'No Shadows'} · {cfg.maxPixelRatio}x
                           </div>
                         </button>
                       );
@@ -280,7 +280,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               )}
 
               {onChangeDifficulty && (
-                <div className={onChangeGraphicsQualityTier ? 'pt-1.5 border-t border-[#2C3B59]' : ''}>
+                <div className={onChangeGraphicsPreset ? 'pt-1.5 border-t border-[#2C3B59]' : ''}>
                   <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
                     <span className="uppercase tracking-wider font-bold text-[#FFD700]">
                       Difficulty / Realism
@@ -319,7 +319,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               )}
 
               {showSimSpeedControls && onSetSimSpeed && (
-                <div className={onChangeDifficulty || onChangeGraphicsQualityTier ? 'pt-1.5 border-t border-[#2C3B59]' : ''}>
+                <div className={onChangeDifficulty || onChangeGraphicsPreset ? 'pt-1.5 border-t border-[#2C3B59]' : ''}>
                   <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
                     <span className="uppercase tracking-wider font-bold text-[#00E5FF]">
                       Sim Speed

@@ -1437,10 +1437,8 @@ export class PelotonRenderer3D {
       mesh.name = name;
       mesh.count = 0;
       mesh.frustumCulled = false;
-      mesh.castShadow =
-        !name.includes('shadow') &&
-        !name.includes('spoke') &&
-        !name.includes('jersey-back');
+      // Riders & bikes use lightweight instanced ground blob shadows instead of 11 shadow-map passes
+      mesh.castShadow = false;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.root.add(mesh);
       return mesh;
@@ -1452,7 +1450,7 @@ export class PelotonRenderer3D {
     const shadowMat = new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -1671,7 +1669,7 @@ export class PelotonRenderer3D {
     const changed = this.graphicsQualityTier !== tier;
     this.graphicsQualityOverride = tier;
     this.graphicsQualityTier = tier;
-    this.shadowMat.opacity = tier === 'low' ? 1.0 : 0.72;
+    this.shadowMat.opacity = tier === 'low' ? 1.0 : 0.78;
     if (changed) {
       this.riderStateMap.forEach((st) => {
         st.ikCacheValid = false;

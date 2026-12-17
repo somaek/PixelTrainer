@@ -20,11 +20,14 @@ export interface OverlayHud3DOptions {
   pacelineDebug?: boolean;
   groups?: readonly PelotonGroup[];
   courseSpline?: CourseSpline3D | null;
+  maxVisibleNameTags?: number;
 }
 
 const MAX_CANDIDATES = 256;
-const MAX_PLACED_RECTS = 32;
-const MAX_VISIBLE_RIDER_TAGS = 6;
+const MAX_PLACED_RECTS = 64;
+const MAX_VISIBLE_RIDER_TAGS = 24;
+const TAG_TEXT_REFRESH_MS = 95; // ~10.5 Hz text/status metadata cadence while positions project at 60fps
+const BEHIND_CAMERA_DOT_MARGIN = 0.05;
 
 const MAX_TAG_DIST_M = 38;
 const MAX_PLAYER_TAG_DIST_M = 75;
@@ -84,8 +87,32 @@ const STATUS_FG: readonly string[] = [
   '#ffffff',
 ];
 
+interface CachedRiderTagMeta {
+  lastUpdatedMs: number;
+  selectedSnapshot: string | null;
+  isPlayer: boolean;
+  isSelected: boolean;
+  isTeammate: boolean;
+  isLeader: boolean;
+  isBreakaway: boolean;
+  statusKind: number;
+  roleTag: string;
+  bibText: string;
+  displayName: string;
+  jerseyKey: string;
+  jerseyMeta: { color: string; strokeColor: string } | null;
+  font: string;
+  bibPillW: number;
+  roleW: number;
+  dotBlockW: number;
+  statusW: number;
+  cardW: number;
+  cardH: number;
+}
+
 interface CandidateSlot {
   rider: RiderState | null;
+  meta: CachedRiderTagMeta | null;
   sx: number;
   sy: number;
   distM: number;
@@ -95,6 +122,7 @@ interface CandidateSlot {
   isSelected: boolean;
   isTeammate: boolean;
   isLeader: boolean;
+  isBreakaway: boolean;
   statusKind: number;
   roleTag: string;
   bibText: string;
@@ -230,25 +258,29 @@ export class OverlayHud3D {
   private dpr = 1;
   private disposed = false;
 
-  // Pre-allocated pools (zero per-frame heap churn)
+  // Pre-allocated pools & scratch Vector3 objects (zero per-frame heap churn)
   private readonly candidates: CandidateSlot[] = [];
   private readonly order = new Int32Array(MAX_CANDIDATES);
   private readonly placed: PlacedRect[] = [];
   private readonly tmpProj = new THREE.Vector3();
+  private readonly tmpCamFwd = new THREE.Vector3();
   private readonly tmpDebugFrame = createRoadFrame3D();
   private readonly tmpDebugProj = new THREE.Vector3();
   private readonly debugGroupMemberSet = new Set<string>();
+  private readonly breakawayRiderSet = new Set<string>();
 
-  // Read-mostly text & width caches (avoids per-frame split/measureText overhead)
+  // Read-mostly text & width caches + throttled per-rider tag metadata (~10 Hz content refresh)
   private readonly lastNameCache = new Map<string, string>();
   private readonly playerNameCache = new Map<string, string>();
   private readonly bibTextCache = new Map<number, string>();
   private readonly widthCache = new Map<string, number>();
+  private readonly tagMetaCache = new Map<string, CachedRiderTagMeta>();
 
   constructor() {
     for (let i = 0; i < MAX_CANDIDATES; i++) {
       this.candidates.push({
         rider: null,
+        meta: null,
         sx: 0,
         sy: 0,
         distM: 0,
@@ -258,6 +290,7 @@ export class OverlayHud3D {
         isSelected: false,
         isTeammate: false,
         isLeader: false,
+        isBreakaway: false,
         statusKind: STATUS_NONE,
         roleTag: '',
         bibText: '',
@@ -321,6 +354,12 @@ export class OverlayHud3D {
     const w = this.cssWidth;
     const h = this.cssHeight;
     const camPos = camera.position;
+    camera.getWorldDirection(this.tmpCamFwd);
+    const fwdX = this.tmpCamFwd.x;
+    const fwdY = this.tmpCamFwd.y;
+    const fwdZ = this.tmpCamFwd.z;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
     const selectedId = options?.selectedRiderId ?? null;
     const cameraMode = options?.cameraMode ?? 'chase';
     const isFirstPerson = cameraMode === 'first-person';
@@ -330,8 +369,34 @@ export class OverlayHud3D {
     const fadeStartDist = isHelicopter ? HELI_FADE_START_DIST_M : FADE_START_DIST_M;
     const fadeEndDist = isHelicopter ? HELI_FADE_END_DIST_M : FADE_END_DIST_M;
 
-    // 1. Project smoothed 3D rider head anchors and score display priority
-    const limit = Math.min(riderCount, riders.length, MAX_CANDIDATES);
+    const maxVisibleTags =
+      typeof options?.maxVisibleNameTags === 'number' &&
+      Number.isFinite(options.maxVisibleNameTags) &&
+      options.maxVisibleNameTags >= 0
+        ? Math.floor(options.maxVisibleNameTags)
+        : MAX_VISIBLE_RIDER_TAGS;
+
+    // Identify Group 1 breakaway riders ahead of a larger chasing pack (zero per-frame alloc)
+    this.breakawayRiderSet.clear();
+    const groups = options?.groups;
+    const leadGroupLeaderId = groups && groups.length > 0 ? groups[0].leaderId : null;
+    if (groups && groups.length > 1) {
+      const g0 = groups[0];
+      let largestGroupSize = g0.riderIds.length;
+      for (let gi = 1; gi < groups.length; gi++) {
+        if (groups[gi].riderIds.length > largestGroupSize) {
+          largestGroupSize = groups[gi].riderIds.length;
+        }
+      }
+      if (g0.riderIds.length < largestGroupSize || g0.riderIds.length <= 16) {
+        for (let ri = 0; ri < g0.riderIds.length; ri++) {
+          this.breakawayRiderSet.add(g0.riderIds[ri]);
+        }
+      }
+    }
+
+    // 1. Distance + behind-camera cull BEFORE Vector3.project, then score display priority
+    const limit = maxVisibleTags > 0 ? Math.min(riderCount, riders.length, MAX_CANDIDATES) : 0;
     let candCount = 0;
 
     for (let i = 0; i < limit; i++) {
@@ -347,15 +412,6 @@ export class OverlayHud3D {
       // In first-person view, suppress the active rider's own tag while keeping key rivals & teammates visible
       if (isFirstPerson && isActiveCameraRider) continue;
 
-      const isTeammate = Boolean(rider.isUserTeam && !isPlayer);
-      const isLeader = Boolean(rider.activeJersey);
-      const statusKind = resolveRiderStatusKind(rider, isPrimary || isTeammate);
-
-      // Minimal HUD policy: regular pack riders are read straight off their 3D jersey back (team, surname, twin UCI bibs)
-      if (!isPrimary && !isTeammate && !isLeader && statusKind === STATUS_NONE) {
-        continue;
-      }
-
       const dx = anchor.x - camPos.x;
       const dy = anchor.y - camPos.y;
       const dz = anchor.z - camPos.z;
@@ -363,8 +419,33 @@ export class OverlayHud3D {
       const maxDist = isPrimary ? primaryMaxDist : baseMaxDist;
       if (distSq > maxDist * maxDist) continue;
 
+      // Reject riders behind the camera before paying 4x4 matrix projection cost
+      if (dx * fwdX + dy * fwdY + dz * fwdZ <= BEHIND_CAMERA_DOT_MARGIN) continue;
+
+      const isTeammate = Boolean(rider.isUserTeam && !isPlayer);
+      const isLeader = Boolean(rider.activeJersey);
+      const isBreakaway = this.breakawayRiderSet.has(rider.id);
+
+      const meta = this.getOrRefreshTagMeta(
+        ctx,
+        rider,
+        selectedId,
+        isPlayer,
+        isSelected,
+        isTeammate,
+        isLeader,
+        isBreakaway,
+        nowMs
+      );
+      const statusKind = meta.statusKind;
+
+      // Minimal HUD policy: regular pack riders are read straight off their 3D jersey back
+      if (!isPrimary && !isTeammate && !isLeader && !isBreakaway && statusKind === STATUS_NONE) {
+        continue;
+      }
+
       this.tmpProj.set(anchor.x, anchor.y, anchor.z).project(camera);
-      // Discard riders behind camera or outside clip depth
+      // Discard riders outside normalized clip depth
       if (this.tmpProj.z > 1 || this.tmpProj.z < -1) continue;
 
       const sx = (this.tmpProj.x * 0.5 + 0.5) * w;
@@ -381,9 +462,22 @@ export class OverlayHud3D {
       if (isPrimary) {
         priority = 1000;
       } else if (isTeammate) {
-        priority = 700 + (statusKind !== STATUS_NONE ? 40 : 0);
-      } else if (isLeader || isHighSignal) {
-        priority = 500 + (isLeader ? 50 : 0) + (isHighSignal ? 30 : 0);
+        priority =
+          700 +
+          (statusKind !== STATUS_NONE ? 40 : 0) +
+          (rider.teamRole === 'leader' ? 10 : 0);
+      } else if (isLeader) {
+        priority =
+          560 +
+          (rider.activeJersey === 'gc' ? 20 : 0) +
+          (isHighSignal ? 30 : 0);
+      } else if (isBreakaway) {
+        priority =
+          540 +
+          (leadGroupLeaderId === rider.id ? 15 : 0) +
+          (isHighSignal ? 25 : 0);
+      } else if (isHighSignal) {
+        priority = 500;
       } else if (statusKind === STATUS_PULLING || statusKind === STATUS_MOVING_UP) {
         priority = 300;
       }
@@ -401,6 +495,7 @@ export class OverlayHud3D {
 
       const slot = this.candidates[candCount];
       slot.rider = rider;
+      slot.meta = meta;
       slot.sx = sx;
       slot.sy = sy;
       slot.distM = distM;
@@ -410,9 +505,10 @@ export class OverlayHud3D {
       slot.isSelected = isSelected;
       slot.isTeammate = isTeammate;
       slot.isLeader = isLeader;
+      slot.isBreakaway = isBreakaway;
       slot.statusKind = statusKind;
-      slot.roleTag = isTeammate ? resolveTeammateRoleTag(rider) : '';
-      slot.bibText = this.getBibText(rider.bib);
+      slot.roleTag = meta.roleTag;
+      slot.bibText = meta.bibText;
       this.order[candCount] = candCount;
       candCount++;
     }
@@ -444,7 +540,10 @@ export class OverlayHud3D {
       const dy = paceCarAnchor.y - camPos.y;
       const dz = paceCarAnchor.z - camPos.z;
       const maxPaceDist = isHelicopter ? 220 : 140;
-      if (dx * dx + dy * dy + dz * dz <= maxPaceDist * maxPaceDist) {
+      if (
+        dx * dx + dy * dy + dz * dz <= maxPaceDist * maxPaceDist &&
+        dx * fwdX + dy * fwdY + dz * fwdZ > BEHIND_CAMERA_DOT_MARGIN
+      ) {
         this.tmpProj.set(paceCarAnchor.x, paceCarAnchor.y, paceCarAnchor.z).project(camera);
         if (this.tmpProj.z <= 1 && this.tmpProj.z >= -1) {
           const sx = (this.tmpProj.x * 0.5 + 0.5) * w;
@@ -497,30 +596,13 @@ export class OverlayHud3D {
       }
     }
 
-    // 3. Place and draw up to MAX_VISIBLE_RIDER_TAGS with strict AABB overlap culling
-    for (let i = 0; i < candCount && drawnRiders < MAX_VISIBLE_RIDER_TAGS; i++) {
+    // 3. Place and draw up to maxVisibleTags with strict AABB overlap culling (positions update every frame; text meta is cached ~10 Hz)
+    for (let i = 0; i < candCount && drawnRiders < maxVisibleTags; i++) {
       const c = this.candidates[this.order[i]];
-      const rider = c.rider!;
+      const meta = c.meta!;
       const isPrimary = c.isPlayer || c.isSelected;
-      const jerseyMeta = rider.activeJersey ? STAGE_RACE_JERSEY_META[rider.activeJersey] : null;
-
-      const displayName = c.isPlayer
-        ? this.getPlayerDisplayName(rider.name)
-        : this.getLastName(rider.name);
-
-      const font = isPrimary ? FONT_PLAYER : FONT_RIDER;
-      const nameW = this.measureCached(ctx, font, displayName);
-      const bibPillW = c.bibText
-        ? Math.ceil(Math.max(16, this.measureCached(ctx, FONT_PILL, c.bibText) + 6))
-        : 0;
-      const roleW = c.roleTag ? this.measureCached(ctx, FONT_PILL, c.roleTag) + 8 : 0;
-      const dotBlockW = jerseyMeta ? 10 : 0;
-
-      const cardH = isPrimary ? 16 : 14;
-      const extraPad = (bibPillW > 0 ? bibPillW + 4 : 0) + (roleW > 0 ? roleW + 4 : 0);
-      const cardW = Math.ceil(
-        Math.max(isPrimary ? 56 : 42, nameW + dotBlockW + extraPad + 10)
-      );
+      const cardH = meta.cardH;
+      const cardW = meta.cardW;
 
       const hasStatus = c.statusKind !== STATUS_NONE;
       const statusH = hasStatus ? 12 : 0;
@@ -568,15 +650,9 @@ export class OverlayHud3D {
       this.drawRiderTag(
         ctx,
         c,
-        displayName,
-        jerseyMeta,
+        meta,
         clampedX,
-        cardY,
-        cardW,
-        cardH,
-        bibPillW,
-        roleW,
-        dotBlockW
+        cardY
       );
       drawnRiders++;
     }
@@ -589,6 +665,11 @@ export class OverlayHud3D {
         if (arch.kind === 'start') continue;
         const aheadM = arch.distM - playerDistM;
         if (aheadM < 55 || aheadM > 240) continue;
+
+        const adx = arch.worldX - camPos.x;
+        const ady = arch.worldY - camPos.y;
+        const adz = arch.worldZ - camPos.z;
+        if (adx * fwdX + ady * fwdY + adz * fwdZ <= BEHIND_CAMERA_DOT_MARGIN) continue;
 
         this.tmpProj.set(arch.worldX, arch.worldY, arch.worldZ).project(camera);
         if (this.tmpProj.z > 1 || this.tmpProj.z < -1) continue;
@@ -733,6 +814,10 @@ export class OverlayHud3D {
     // 2. Per-rider paceline state & queue position pills for riders in the focused group
     const limit = Math.min(riderCount, riders.length, MAX_CANDIDATES);
     const maxDebugDistSq = 120 * 120;
+    camera.getWorldDirection(this.tmpCamFwd);
+    const fwdX = this.tmpCamFwd.x;
+    const fwdY = this.tmpCamFwd.y;
+    const fwdZ = this.tmpCamFwd.z;
     ctx.textBaseline = 'middle';
 
     for (let i = 0; i < limit; i++) {
@@ -744,6 +829,7 @@ export class OverlayHud3D {
       const dy = anchor.y - camPos.y;
       const dz = anchor.z - camPos.z;
       if (dx * dx + dy * dy + dz * dz > maxDebugDistSq) continue;
+      if (dx * fwdX + dy * fwdY + dz * fwdZ <= BEHIND_CAMERA_DOT_MARGIN) continue;
 
       this.tmpDebugProj.set(anchor.x, anchor.y, anchor.z).project(camera);
       if (this.tmpDebugProj.z > 1 || this.tmpDebugProj.z < -1) continue;
@@ -949,11 +1035,15 @@ export class OverlayHud3D {
     this.clear();
     for (let i = 0; i < this.candidates.length; i++) {
       this.candidates[i].rider = null;
+      this.candidates[i].meta = null;
     }
     this.lastNameCache.clear();
     this.playerNameCache.clear();
     this.bibTextCache.clear();
     this.widthCache.clear();
+    this.tagMetaCache.clear();
+    this.breakawayRiderSet.clear();
+    this.debugGroupMemberSet.clear();
     this.ctx = null;
     this.canvas = null;
   }
@@ -1008,6 +1098,115 @@ export class OverlayHud3D {
     return w;
   }
 
+  /**
+   * Throttles per-rider tag text, badge, and pixel-width recomputation (~10.5 Hz / 95 ms)
+   * separately from 60 Hz 3D->2D coordinate projection. Immediately refreshes on camera-target
+   * or leader/breakaway tier transitions so discrete user actions never feel stale.
+   */
+  private getOrRefreshTagMeta(
+    ctx: CanvasRenderingContext2D,
+    rider: RiderState,
+    selectedId: string | null,
+    isPlayer: boolean,
+    isSelected: boolean,
+    isTeammate: boolean,
+    isLeader: boolean,
+    isBreakaway: boolean,
+    nowMs: number
+  ): CachedRiderTagMeta {
+    const jerseyKey = rider.activeJersey ?? '';
+    let meta = this.tagMetaCache.get(rider.id);
+    if (
+      meta &&
+      nowMs - meta.lastUpdatedMs < TAG_TEXT_REFRESH_MS &&
+      meta.selectedSnapshot === selectedId &&
+      meta.isPlayer === isPlayer &&
+      meta.isSelected === isSelected &&
+      meta.isTeammate === isTeammate &&
+      meta.isLeader === isLeader &&
+      meta.isBreakaway === isBreakaway &&
+      meta.jerseyKey === jerseyKey
+    ) {
+      return meta;
+    }
+
+    const isPrimary = isPlayer || isSelected;
+    const statusKind = resolveRiderStatusKind(rider, isPrimary || isTeammate);
+    const roleTag = isTeammate ? resolveTeammateRoleTag(rider) : '';
+    const bibText = this.getBibText(rider.bib);
+    const displayName = isPlayer
+      ? this.getPlayerDisplayName(rider.name)
+      : this.getLastName(rider.name);
+    const jerseyMeta = rider.activeJersey ? STAGE_RACE_JERSEY_META[rider.activeJersey] : null;
+    const font = isPrimary ? FONT_PLAYER : FONT_RIDER;
+
+    const nameW = this.measureCached(ctx, font, displayName);
+    const bibPillW = bibText
+      ? Math.ceil(Math.max(16, this.measureCached(ctx, FONT_PILL, bibText) + 6))
+      : 0;
+    const roleW = roleTag ? this.measureCached(ctx, FONT_PILL, roleTag) + 8 : 0;
+    const dotBlockW = jerseyMeta ? 10 : 0;
+    const statusW =
+      statusKind !== STATUS_NONE
+        ? Math.ceil(this.measureCached(ctx, FONT_PILL, STATUS_LABELS[statusKind]) + 10)
+        : 0;
+
+    const cardH = isPrimary ? 16 : 14;
+    const extraPad = (bibPillW > 0 ? bibPillW + 4 : 0) + (roleW > 0 ? roleW + 4 : 0);
+    const cardW = Math.ceil(
+      Math.max(isPrimary ? 56 : 42, nameW + dotBlockW + extraPad + 10)
+    );
+
+    if (!meta) {
+      meta = {
+        lastUpdatedMs: nowMs,
+        selectedSnapshot: selectedId,
+        isPlayer,
+        isSelected,
+        isTeammate,
+        isLeader,
+        isBreakaway,
+        statusKind,
+        roleTag,
+        bibText,
+        displayName,
+        jerseyKey,
+        jerseyMeta,
+        font,
+        bibPillW,
+        roleW,
+        dotBlockW,
+        statusW,
+        cardW,
+        cardH,
+      };
+      this.tagMetaCache.set(rider.id, meta);
+    } else {
+      meta.lastUpdatedMs = nowMs;
+      meta.selectedSnapshot = selectedId;
+      meta.isPlayer = isPlayer;
+      meta.isSelected = isSelected;
+      meta.isTeammate = isTeammate;
+      meta.isLeader = isLeader;
+      meta.isBreakaway = isBreakaway;
+      meta.statusKind = statusKind;
+      meta.roleTag = roleTag;
+      meta.bibText = bibText;
+      meta.displayName = displayName;
+      meta.jerseyKey = jerseyKey;
+      meta.jerseyMeta = jerseyMeta;
+      meta.font = font;
+      meta.bibPillW = bibPillW;
+      meta.roleW = roleW;
+      meta.dotBlockW = dotBlockW;
+      meta.statusW = statusW;
+      meta.cardW = cardW;
+      meta.cardH = cardH;
+    }
+
+    return meta;
+  }
+
   private overlapsAny(x: number, y: number, w: number, h: number, count: number): boolean {
     const x2 = x + w;
     const y2 = y + h;
@@ -1023,23 +1222,23 @@ export class OverlayHud3D {
   private drawRiderTag(
     ctx: CanvasRenderingContext2D,
     c: CandidateSlot,
-    displayName: string,
-    jerseyMeta: { color: string; strokeColor: string } | null,
+    meta: CachedRiderTagMeta,
     x: number,
-    y: number,
-    cardW: number,
-    cardH: number,
-    bibPillW: number,
-    roleW: number,
-    dotBlockW: number
+    y: number
   ): void {
     const isPrimary = c.isPlayer || c.isSelected;
+    const cardW = meta.cardW;
+    const cardH = meta.cardH;
+    const jerseyMeta = meta.jerseyMeta;
+    const bibPillW = meta.bibPillW;
+    const roleW = meta.roleW;
+    const dotBlockW = meta.dotBlockW;
     ctx.globalAlpha = c.alpha;
 
     // 1. Optional live status pill badge directly above the name card
     if (c.statusKind !== STATUS_NONE) {
       const statusText = STATUS_LABELS[c.statusKind];
-      const stW = Math.ceil(this.measureCached(ctx, FONT_PILL, statusText) + 10);
+      const stW = meta.statusW;
       const stH = 12;
       const stX = Math.round(x + (cardW - stW) * 0.5);
       const stY = y - stH - 2;
@@ -1073,8 +1272,10 @@ export class OverlayHud3D {
         ? '#f87171'
         : c.statusKind === STATUS_CHASE
         ? '#f59e0b'
+        : c.isBreakaway
+        ? '#38bdf8'
         : 'rgba(255, 255, 255, 0.24)';
-      ctx.lineWidth = jerseyMeta ? 1.25 : 1;
+      ctx.lineWidth = jerseyMeta || c.isBreakaway ? 1.25 : 1;
     }
 
     ctx.fillRect(x, y, cardW, cardH);
@@ -1125,10 +1326,10 @@ export class OverlayHud3D {
     }
 
     // Rider last name (or LASTNAME (YOU))
-    ctx.font = isPrimary ? FONT_PLAYER : FONT_RIDER;
+    ctx.font = meta.font;
     ctx.fillStyle = c.isPlayer ? '#fde047' : c.isSelected || c.isTeammate ? '#e0f2fe' : '#f8fafc';
     ctx.textAlign = 'left';
-    ctx.fillText(displayName, cursorX, midY);
+    ctx.fillText(meta.displayName, cursorX, midY);
 
     // 3. Tiny 3px downward pointer tick beneath the active player / selected rider tag
     if (isPrimary) {

@@ -173,7 +173,11 @@ export class JerseyBackAtlas3D {
     skin: new THREE.Color(),
     sock: new THREE.Color(),
   };
-  private lastSignature = '';
+  private cachedRosterCount = -1;
+  private readonly cachedRosterIds: string[] = [];
+  private readonly cachedRosterBibs: number[] = [];
+  private readonly cachedRosterJerseys: Array<string | undefined> = [];
+  private readonly cachedRosterTeams: Array<string | undefined> = [];
   private disposed = false;
 
   constructor() {
@@ -204,19 +208,37 @@ export class JerseyBackAtlas3D {
 
   /**
    * Synchronizes the roster texture atlas whenever the rider list, bibs, or active leader jerseys change.
-   * Zero work when the signature matches the previous frame.
+   * Zero work or heap allocations when the roster matches the previous frame.
    */
   public syncRoster(riders: readonly RiderState[]): void {
     if (this.disposed) return;
 
     const limit = Math.min(riders.length, JERSEY_ATLAS_CAPACITY);
-    let sig = `${limit}:`;
+    let unchanged = limit === this.cachedRosterCount;
+    if (unchanged) {
+      for (let i = 0; i < limit; i++) {
+        const r = riders[i];
+        if (
+          r.id !== this.cachedRosterIds[i] ||
+          r.bib !== this.cachedRosterBibs[i] ||
+          r.activeJersey !== this.cachedRosterJerseys[i] ||
+          r.team !== this.cachedRosterTeams[i]
+        ) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
+    if (unchanged) return;
+
+    this.cachedRosterCount = limit;
     for (let i = 0; i < limit; i++) {
       const r = riders[i];
-      sig += `${r.id}|${r.bib}|${r.activeJersey ?? ''}|${r.team ?? ''};`;
+      this.cachedRosterIds[i] = r.id;
+      this.cachedRosterBibs[i] = r.bib;
+      this.cachedRosterJerseys[i] = r.activeJersey;
+      this.cachedRosterTeams[i] = r.team;
     }
-    if (sig === this.lastSignature) return;
-    this.lastSignature = sig;
 
     this.tileMap.clear();
     const ctx = this.ctx;

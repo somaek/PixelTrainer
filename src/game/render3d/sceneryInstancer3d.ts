@@ -916,6 +916,7 @@ export class SceneryInstancer3D {
   private readonly whiteColor = new THREE.Color(0xffffff);
   private readonly buildMat = new THREE.Matrix4();
   private readonly buildColor = new THREE.Color();
+  private readonly tmpSphere = new THREE.Sphere();
   private readonly tmpSwitchback = createSwitchbackSideSample3D();
 
   private stylePreset: Render3DStylePreset = 'gamecube';
@@ -1390,7 +1391,9 @@ export class SceneryInstancer3D {
     maxFogDistM?: number,
     activeRiderDistM?: number,
     camFwdX?: number,
-    camFwdZ?: number
+    camFwdZ?: number,
+    sceneryDrawDistanceM?: number,
+    cameraFrustum?: THREE.Frustum
   ): void {
     if (this.disposed) return;
     this.spectatorTimeUniform.value = Number.isFinite(raceTime) ? raceTime : 0;
@@ -1400,8 +1403,16 @@ export class SceneryInstancer3D {
     const camX = cameraPos.x;
     const camZ = cameraPos.z;
     const hasFogCap = typeof maxFogDistM === 'number' && Number.isFinite(maxFogDistM);
-    const scaledTownBase = BUILDING_CULL_RADIUS_M * drawScale;
-    const scaledForestBase = FOREST_CULL_RADIUS_M * drawScale;
+    const hasExplicitDrawDist =
+      typeof sceneryDrawDistanceM === 'number' &&
+      Number.isFinite(sceneryDrawDistanceM) &&
+      sceneryDrawDistanceM > 0;
+    const scaledTownBase = hasExplicitDrawDist
+      ? sceneryDrawDistanceM!
+      : BUILDING_CULL_RADIUS_M * drawScale;
+    const scaledForestBase = hasExplicitDrawDist
+      ? sceneryDrawDistanceM!
+      : FOREST_CULL_RADIUS_M * drawScale;
     const effTownDist = hasFogCap
       ? Math.min(scaledTownBase, Math.max(600, maxFogDistM!))
       : scaledTownBase;
@@ -1424,11 +1435,12 @@ export class SceneryInstancer3D {
         effForestDist,
         hasDir,
         camFwdX ?? 0,
-        camFwdZ ?? 0
+        camFwdZ ?? 0,
+        cameraFrustum
       );
     }
 
-    // Toggle dedicated circuit final-lap finish chute based on active rider progress & camera distance
+    // Toggle dedicated circuit final-lap finish chute based on active rider progress, camera distance, & frustum
     if (this.finishChuteGroup) {
       const gateDistM =
         typeof activeRiderDistM === 'number' && Number.isFinite(activeRiderDistM)
@@ -1442,9 +1454,21 @@ export class SceneryInstancer3D {
         const dx = this.finishChuteCenterX - camX;
         const dz = this.finishChuteCenterZ - camZ;
         const lim = effTownDist + this.finishChuteRadius;
-        const inRange = dx * dx + dz * dz <= lim * lim;
-        this.finishChuteGroup.visible =
-          inRange && (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(this.finishChuteRadius + 95));
+        const inRange =
+          dx * dx + dz * dz <= lim * lim &&
+          (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(this.finishChuteRadius + 95));
+        this.finishChuteGroup.visible = inRange
+          ? this.cullGroupChildren(
+              this.finishChuteGroup,
+              camX,
+              camZ,
+              effTownDist,
+              hasDir,
+              camFwdX ?? 0,
+              camFwdZ ?? 0,
+              cameraFrustum
+            )
+          : false;
       }
     }
 
@@ -1523,12 +1547,57 @@ export class SceneryInstancer3D {
             effForestDist,
             hasDir,
             camFwdX ?? 0,
-            camFwdZ ?? 0
+            camFwdZ ?? 0,
+            cameraFrustum
           );
         }
         this.evictFarthestSegmentIfNeeded(camSeg, wanted);
       }
     }
+  }
+
+  private cullGroupChildren(
+    group: THREE.Group,
+    camX: number,
+    camZ: number,
+    maxDistM: number,
+    hasDir: boolean,
+    camFwdX: number,
+    camFwdZ: number,
+    cameraFrustum?: THREE.Frustum
+  ): boolean {
+    const children = group.children;
+    let anyVisible = false;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child instanceof THREE.InstancedMesh && child.count <= 0) {
+        child.visible = false;
+        continue;
+      }
+      const bs = child instanceof THREE.InstancedMesh ? child.boundingSphere : null;
+      if (!bs) {
+        child.visible = true;
+        anyVisible = true;
+        continue;
+      }
+      const dx = bs.center.x - camX;
+      const dz = bs.center.z - camZ;
+      const lim = maxDistM + bs.radius;
+      const inRange =
+        dx * dx + dz * dz <= lim * lim &&
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(bs.radius + 95));
+      if (!inRange) {
+        child.visible = false;
+        continue;
+      }
+      if (cameraFrustum && !cameraFrustum.intersectsSphere(this.tmpSphere.copy(bs))) {
+        child.visible = false;
+        continue;
+      }
+      child.visible = true;
+      anyVisible = true;
+    }
+    return anyVisible;
   }
 
   private applySegmentVisibility(
@@ -1539,16 +1608,29 @@ export class SceneryInstancer3D {
     effForestDist: number,
     hasDir: boolean,
     camFwdX: number,
-    camFwdZ: number
+    camFwdZ: number,
+    cameraFrustum?: THREE.Frustum
   ): void {
     let townVis = false;
     if (seg.hasTown) {
       const dx = seg.townCenterX - camX;
       const dz = seg.townCenterZ - camZ;
       const lim = effTownDist + seg.townRadius;
-      townVis =
+      if (
         dx * dx + dz * dz <= lim * lim &&
-        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.townRadius + 95));
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.townRadius + 95))
+      ) {
+        townVis = this.cullGroupChildren(
+          seg.townGroup,
+          camX,
+          camZ,
+          effTownDist,
+          hasDir,
+          camFwdX,
+          camFwdZ,
+          cameraFrustum
+        );
+      }
     }
     seg.townGroup.visible = townVis;
 
@@ -1557,9 +1639,21 @@ export class SceneryInstancer3D {
       const dx = seg.forestCenterX - camX;
       const dz = seg.forestCenterZ - camZ;
       const lim = effForestDist + seg.forestRadius;
-      forestVis =
+      if (
         dx * dx + dz * dz <= lim * lim &&
-        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.forestRadius + 95));
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.forestRadius + 95))
+      ) {
+        forestVis = this.cullGroupChildren(
+          seg.forestGroup,
+          camX,
+          camZ,
+          effForestDist,
+          hasDir,
+          camFwdX,
+          camFwdZ,
+          cameraFrustum
+        );
+      }
     }
     seg.forestGroup.visible = forestVis;
 
@@ -1568,9 +1662,21 @@ export class SceneryInstancer3D {
       const dx = seg.farmHeroCenterX - camX;
       const dz = seg.farmHeroCenterZ - camZ;
       const lim = effTownDist + seg.farmHeroRadius;
-      farmHeroVis =
+      if (
         dx * dx + dz * dz <= lim * lim &&
-        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.farmHeroRadius + 95));
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.farmHeroRadius + 95))
+      ) {
+        farmHeroVis = this.cullGroupChildren(
+          seg.farmHeroGroup,
+          camX,
+          camZ,
+          effTownDist,
+          hasDir,
+          camFwdX,
+          camFwdZ,
+          cameraFrustum
+        );
+      }
     }
     seg.farmHeroGroup.visible = farmHeroVis;
     seg.group.visible = townVis || forestVis || farmHeroVis;

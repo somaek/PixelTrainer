@@ -33,10 +33,10 @@ import {
   clampMinCogTeeth,
 } from '../game/drivetrain.ts';
 import {
-  GRAPHICS_QUALITY_PRESETS_3D,
-  GRAPHICS_QUALITY_TIERS_ORDERED,
-  type GraphicsQualityTier3D,
-} from '../game/render3d/graphicsQuality3d.ts';
+  GRAPHICS_PRESETS,
+  GRAPHICS_PRESET_TIERS_ORDERED,
+  type GraphicsPresetTier,
+} from '../game/render3d/graphicsPresets.ts';
 import {
   PendingRideLaunch,
   resolvePendingLaunchSummary,
@@ -75,8 +75,8 @@ interface StartLinePairingModalProps {
   onOpenFullTrainerSetup: () => void;
   onStartRide: () => void;
   onBack: () => void;
-  graphicsQualityTier?: GraphicsQualityTier3D;
-  onChangeGraphicsQualityTier?: (tier: GraphicsQualityTier3D) => void;
+  graphicsPreset?: GraphicsPresetTier;
+  onChangeGraphicsPreset?: (tier: GraphicsPresetTier) => void;
 }
 
 const CP_PRESETS = [
@@ -102,8 +102,8 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
   onOpenFullTrainerSetup,
   onStartRide,
   onBack,
-  graphicsQualityTier = 'full',
-  onChangeGraphicsQualityTier,
+  graphicsPreset = 'high',
+  onChangeGraphicsPreset,
 }) => {
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [cpDraft, setCpDraft] = useState<string>(String(profile.userCpWatts));
@@ -978,18 +978,18 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                   </div>
                 </div>
 
-                {onChangeGraphicsQualityTier && (
+                {onChangeGraphicsPreset && (
                   <div className="p-2.5 bg-[#161E2E] border border-[#2C3B59]">
                     <div className="flex items-center justify-between text-[10px] font-mono mb-1.5">
-                      <span className="font-pixel text-[#00E5FF]">3D GRAPHICS QUALITY</span>
+                      <span className="font-pixel text-[#00E5FF]">GRAPHICS</span>
                       <span className="text-slate-300">
-                        {GRAPHICS_QUALITY_PRESETS_3D[graphicsQualityTier].description}
+                        {GRAPHICS_PRESETS[graphicsPreset].description}
                       </span>
                     </div>
                     <div className="grid grid-cols-3 gap-1.5" data-testid="startline-graphics-quality-group">
-                      {GRAPHICS_QUALITY_TIERS_ORDERED.map((tier) => {
-                        const cfg = GRAPHICS_QUALITY_PRESETS_3D[tier];
-                        const active = graphicsQualityTier === tier;
+                      {GRAPHICS_PRESET_TIERS_ORDERED.map((tier) => {
+                        const cfg = GRAPHICS_PRESETS[tier];
+                        const active = graphicsPreset === tier;
                         return (
                           <button
                             key={tier}
@@ -997,9 +997,9 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                             data-testid={`startline-graphics-quality-${tier}`}
                             aria-pressed={active}
                             onClick={() => {
-                              if (graphicsQualityTier !== tier) {
+                              if (graphicsPreset !== tier) {
                                 soundManager.playClick();
-                                onChangeGraphicsQualityTier(tier);
+                                onChangeGraphicsPreset(tier);
                               }
                             }}
                             className={`py-1 font-pixel text-[10.5px] border cursor-pointer ${

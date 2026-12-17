@@ -26,10 +26,10 @@ import {
 } from '../game/roster.ts';
 import { soundManager } from '../game/audio.ts';
 import {
-  GRAPHICS_QUALITY_PRESETS_3D,
-  GRAPHICS_QUALITY_TIERS_ORDERED,
-  type GraphicsQualityTier3D,
-} from '../game/render3d/graphicsQuality3d.ts';
+  GRAPHICS_PRESETS,
+  GRAPHICS_PRESET_TIERS_ORDERED,
+  type GraphicsPresetTier,
+} from '../game/render3d/graphicsPresets.ts';
 import logoImg from '../assets/logo.png';
 
 interface TitleHomeScreenProps {
@@ -62,8 +62,8 @@ interface TitleHomeScreenProps {
   cloudSyncStatus?: CloudSyncStatusState;
   onGoogleSignIn?: () => void;
   onOpenCloudSync?: () => void;
-  graphicsQualityTier?: GraphicsQualityTier3D;
-  onChangeGraphicsQualityTier?: (tier: GraphicsQualityTier3D) => void;
+  graphicsPreset?: GraphicsPresetTier;
+  onChangeGraphicsPreset?: (tier: GraphicsPresetTier) => void;
 }
 
 export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
@@ -96,8 +96,8 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   cloudSyncStatus = 'signed-out',
   onGoogleSignIn,
   onOpenCloudSync,
-  graphicsQualityTier = 'full',
-  onChangeGraphicsQualityTier,
+  graphicsPreset = 'high',
+  onChangeGraphicsPreset,
 }) => {
   const ratingInfo = calculateRiderRating(selectedPlayerRider, tourDivision);
   const proSprintWatts = getProRiderSprintPower(selectedPlayerRider);
@@ -117,21 +117,21 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
         <div className="racing-stripe-bar" />
 
         <div className="p-3.5 sm:p-5 relative">
-          {/* Top-left Graphics Quality selector */}
-          {onChangeGraphicsQualityTier && (
+          {/* Top-left Graphics Preset selector */}
+          {onChangeGraphicsPreset && (
             <div className="flex flex-wrap items-center gap-1.5 mb-2 sm:mb-0 sm:absolute sm:top-4 sm:left-4 z-20">
               <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400 font-bold">
-                3D Quality
+                Graphics
               </span>
               <div
                 role="group"
-                aria-label="3D Graphics Quality"
+                aria-label="Graphics Preset"
                 data-testid="title-graphics-quality-group"
                 className="inline-flex border-2 border-[#2C3B59] bg-[#1A2234] p-0.5 shadow-[2px_2px_0px_#070B14]"
               >
-                {GRAPHICS_QUALITY_TIERS_ORDERED.map((tier) => {
-                  const cfg = GRAPHICS_QUALITY_PRESETS_3D[tier];
-                  const active = graphicsQualityTier === tier;
+                {GRAPHICS_PRESET_TIERS_ORDERED.map((tier) => {
+                  const cfg = GRAPHICS_PRESETS[tier];
+                  const active = graphicsPreset === tier;
                   return (
                     <button
                       key={tier}
@@ -140,9 +140,9 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                       aria-pressed={active}
                       title={`${cfg.label}: ${cfg.description}`}
                       onClick={() => {
-                        if (graphicsQualityTier !== tier) {
+                        if (graphicsPreset !== tier) {
                           soundManager.playClick();
-                          onChangeGraphicsQualityTier(tier);
+                          onChangeGraphicsPreset(tier);
                         }
                       }}
                       className={`px-2 py-0.5 font-mono text-[10px] font-bold cursor-pointer transition-colors ${
