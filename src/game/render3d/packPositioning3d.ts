@@ -40,7 +40,7 @@ export const MIN_LONG_M = 2.00;
 export const HARD_CORE_LAT_M = 0.48;
 export const SOFT_BUFFER_LAT_M = 0.82;
 export const MIN_LAT_M = 0.88;
-export const MIN_LAT_SPRINT_M = 1.05;
+export const MIN_LAT_SPRINT_M = 0.70;
 export const MAX_VISUAL_DIST_OFFSET_M = 2.60;
 export const PACELINE_MAX_NEG_OFFSET_M = 2.60;
 export const PACELINE_MAX_POS_OFFSET_M = 0.60;
@@ -289,6 +289,7 @@ export class PackPositioning3D {
   private groupFrontPullerSpeed = new Float64Array(256);
   private groupFrontPullerIdx = new Int32Array(256);
   private groupRaceTension = new Float64Array(256);
+  private groupEnvRatio = new Float64Array(256);
 
   // Zero-GC scratch return for magnetic slot-finder
   private readonly magneticSlotResult = { found: false, laneM: 0, clearanceM: 0 };
@@ -915,6 +916,7 @@ export class PackPositioning3D {
       let sumSpeed = 0;
       let sumGrade = 0;
       let anyGroupRide = false;
+      let anySprintOrTrain = false;
       let neutralizedCount = 0;
       let frontNonRotIdx = -1;
 
@@ -924,6 +926,7 @@ export class PackPositioning3D {
         sumSpeed += st.speedMps;
         sumGrade += st.grade;
         if (st.isGroupRide) anyGroupRide = true;
+        if (st.isSprinting || st.isInActiveSprintTrain) anySprintOrTrain = true;
         if (st.isNeutralized) neutralizedCount++;
         if (
           st.isInActiveSprintTrain ||
@@ -995,6 +998,7 @@ export class PackPositioning3D {
       this.groupFrontPullerSpeed[g] = frontSt.speedMps;
 
       // Phase-scaled race tension: calm early/mid-race -> strung-out choke points / high speed / final 5km
+      const phaseCfg = PELOTON_POSITIONING_CONFIG.phaseScaling;
       const distToChokeM = findDistanceToNextChokeM(route, frontSt.smoothBaseDistM, bannerDistsM);
       const groupTension = computeRacePhaseTension({
         distanceM: frontSt.smoothBaseDistM,
@@ -1005,15 +1009,79 @@ export class PackPositioning3D {
         currentGradient: avgGrade,
       });
       this.groupRaceTension[g] = groupTension;
-      const dynEnvRatio = getPhasePackEnvelopeRatio(groupTension);
-      const phaseCfg = PELOTON_POSITIONING_CONFIG.phaseScaling;
+
+      // Keep chokeEnvelopeRatio (0.48) strictly for climb, cobble/sterrato, narrow, and technical-corner chokes
+      // (plus mid-race intensity), while widening flat/rolling sprint finales inside the final 5 km toward 0.88.
+      let hasTerrainChoke =
+        avgGrade >= 0.035 ||
+        frontSt.grade >= 0.035 ||
+        frontSt.usableHalfWidthM < 2.2 ||
+        frontSt.twoWayBlend > 0.5;
+      if (!hasTerrainChoke && route && route.sectors) {
+        const sectors = route.sectors;
+        const dNow = frontSt.smoothBaseDistM;
+        const lookaheadM = phaseCfg.chokeLookaheadM;
+        for (let si = 0; si < sectors.length; si++) {
+          const s = sectors[si];
+          const isClimbOrCobbleChoke =
+            s.roadType === 'cobbles' ||
+            s.roadType === 'sterrato' ||
+            s.avgGradient >= 0.035 ||
+            s.maxGradient >= 0.055 ||
+            (s.category !== undefined && s.category !== 'feedzone' && s.category !== 'sprint');
+          if (!isClimbOrCobbleChoke) continue;
+          const startM = s.startKm * 1000;
+          const endM = s.endKm * 1000;
+          if ((dNow >= startM && dNow <= endM) || (startM > dNow && startM - dNow < lookaheadM)) {
+            hasTerrainChoke = true;
+            break;
+          }
+        }
+      }
+      const hasCornerChoke =
+        frontSt.cornerSeverity > 0.15 || Math.abs(frontSt.lookaheadCornerCurv) > 0.008;
+      const isChokeZone = hasTerrainChoke || hasCornerChoke;
+
+      const remainingM =
+        Number.isFinite(totalDistM) && totalDistM > 0
+          ? Math.max(0, totalDistM - frontSt.smoothBaseDistM)
+          : Infinity;
+      const inFinal5Km =
+        !isNeutralizedGroup &&
+        Number.isFinite(totalDistM) &&
+        totalDistM > 0 &&
+        remainingM < phaseCfg.finalKmDistanceM;
+
+      let flatSprintBlend = 0;
+      if (inFinal5Km && !isChokeZone) {
+        const finalKmRamp = clamp(
+          (phaseCfg.finalKmDistanceM - remainingM) / Math.max(1, phaseCfg.finalKmDistanceM - 1500),
+          0,
+          1
+        );
+        const distanceSpreadT = smoothstep01((finalKmRamp - 0.30) / 0.42);
+        const speedSpreadT = clamp((avgSpeed - (phaseCfg.highIntensitySpeedMps - 0.4)) / 1.4, 0, 1);
+        const sprintOrTrainT = anySprintOrTrain ? 1 : 0;
+        flatSprintBlend = Math.max(distanceSpreadT, speedSpreadT, sprintOrTrainT);
+      }
+
+      const normalDynEnvRatio = getPhasePackEnvelopeRatio(groupTension, false);
+      const sprintDynEnvRatio = getPhasePackEnvelopeRatio(
+        Math.max(groupTension, flatSprintBlend),
+        true
+      );
+      const dynEnvRatio =
+        normalDynEnvRatio + (sprintDynEnvRatio - normalDynEnvRatio) * flatSprintBlend;
+      this.groupEnvRatio[g] = dynEnvRatio;
 
       const arch = archetypeFromCode(archCode);
-      const isTightPeloton = avgGrade > 0.05 || avgSpeed > 12.8 || groupTension >= 0.75;
-      const noseW = 0.45;
+      const isTightPeloton =
+        flatSprintBlend < 0.25 && (avgGrade > 0.05 || avgSpeed > 12.8 || groupTension >= 0.75);
+      const noseW = 0.45 + 0.75 * flatSprintBlend;
       const phaseBellyW = ROAD_USABLE_HALF_WIDTH_M * dynEnvRatio;
       const bellyW = isTightPeloton ? Math.min(1.38, phaseBellyW) : phaseBellyW;
-      const tailW = isTightPeloton ? 0.55 : 0.85;
+      const baseTailW = isTightPeloton ? 0.55 : 0.85;
+      const tailW = baseTailW + (phaseBellyW * 0.82 - baseTailW) * flatSprintBlend;
 
       // Per-rider rank, envelope, effective rotating flag, and offset bounds
       for (let r = end - 1; r >= start; r--) {
@@ -1050,9 +1118,15 @@ export class PackPositioning3D {
           }
         }
         envW = Math.min(envW, st.corridorHalfSpanM * dynEnvRatio);
-        // Reserve a predictable open outside passing lane when pace/tension ramps up
-        if (st.corridorHalfSpanM >= 2.2 && st.twoWayBlend <= 0.5 && groupTension >= 0.30) {
-          const reservedOutsideM = phaseCfg.outsideLaneWidthM * (0.45 + 0.55 * groupTension);
+        // Reserve a predictable open outside passing lane when pace/tension ramps up (relaxed in flat/rolling sprint finales)
+        if (
+          flatSprintBlend < 1.0 &&
+          st.corridorHalfSpanM >= 2.2 &&
+          st.twoWayBlend <= 0.5 &&
+          groupTension >= 0.30
+        ) {
+          const reservedOutsideM =
+            phaseCfg.outsideLaneWidthM * (0.45 + 0.55 * groupTension) * (1 - flatSprintBlend);
           envW = Math.min(envW, Math.max(0.85, st.corridorHalfSpanM - reservedOutsideM));
         }
         if (st.twoWayBlend > 0.5) {
@@ -1425,7 +1499,15 @@ export class PackPositioning3D {
       // Phase-scaled soft pack band centered on current racingLineX, cleanly apex-clamped against road boundaries
       const racingLineX = archCode === ARCHETYPE_CODE_PACELINE ? colLane : st.apexLineM;
       const roadSpanHalf = Math.max(0.42, 0.5 * (maxLane - minLane));
-      const riderDynEnvRatio = getPhasePackEnvelopeRatio(st.racePhaseTension);
+      const riderInCornerOrClimbChoke =
+        st.cornerSeverity > 0.15 ||
+        Math.abs(st.lookaheadCornerCurv) > 0.008 ||
+        st.grade >= 0.035;
+      const riderDynEnvRatio = riderInCornerOrClimbChoke
+        ? getPhasePackEnvelopeRatio(st.racePhaseTension, false)
+        : this.groupEnvRatio[g] > 0
+        ? this.groupEnvRatio[g]
+        : getPhasePackEnvelopeRatio(st.racePhaseTension, false);
       const bandHalfW = clamp(
         st.envelopeHalfWidthM,
         0.25,
@@ -4781,6 +4863,7 @@ export class PackPositioning3D {
     this.groupFrontPullerSpeed = new Float64Array(nextCap);
     this.groupFrontPullerIdx = new Int32Array(nextCap);
     this.groupRaceTension = new Float64Array(nextCap);
+    this.groupEnvRatio = new Float64Array(nextCap);
 
     this.localUpIndices = new Int32Array(nextCap);
     this.localUpGap = new Float64Array(nextCap);

@@ -508,6 +508,7 @@ let draft3DCapacity = 256;
 let draft3DSortedIndices = new Int32Array(256);
 let draft3DDistScratch = new Float64Array(256);
 let draft3DLaneScratch = new Float64Array(256);
+let draft3DGroupFrontSpeedScratch = new Float64Array(256);
 
 function ensureDraft3DCapacity(needed: number): void {
   if (needed <= draft3DCapacity) return;
@@ -516,6 +517,7 @@ function ensureDraft3DCapacity(needed: number): void {
   draft3DSortedIndices = new Int32Array(nextCap);
   draft3DDistScratch = new Float64Array(nextCap);
   draft3DLaneScratch = new Float64Array(nextCap);
+  draft3DGroupFrontSpeedScratch = new Float64Array(nextCap);
   draft3DCapacity = nextCap;
 }
 
@@ -531,6 +533,62 @@ function sortDraft3DIndicesByDist(n: number): void {
       j--;
     }
     indices[j + 1] = keyIdx;
+  }
+}
+
+function populateGroupFrontSpeedScratch(riders: RiderState[], n: number): void {
+  let gStart = 0;
+  for (let r = 1; r <= n; r++) {
+    const isSplit =
+      r === n ||
+      draft3DDistScratch[draft3DSortedIndices[r]] -
+        draft3DDistScratch[draft3DSortedIndices[r - 1]] >
+        10.0;
+    if (!isSplit) continue;
+
+    let activeFrontDist = draft3DDistScratch[draft3DSortedIndices[r - 1]];
+    for (let k = r - 1; k >= gStart; k--) {
+      const cand = riders[draft3DSortedIndices[k]];
+      if (
+        cand.hasFinished ||
+        cand.isBonked ||
+        isRiderRotatingOff(cand) ||
+        cand.pacelinePhase === 'rotating-off' ||
+        cand.sprintTrainStatus === 'PEELING_OFF' ||
+        cand.chaseStatus === 'PEELING_OFF'
+      ) {
+        continue;
+      }
+      activeFrontDist = draft3DDistScratch[draft3DSortedIndices[k]];
+      break;
+    }
+
+    let frontSpeed = -1;
+    for (let k = r - 1; k >= gStart; k--) {
+      const idx = draft3DSortedIndices[k];
+      if (activeFrontDist - draft3DDistScratch[idx] > 5.0) break;
+      const cand = riders[idx];
+      if (
+        cand.hasFinished ||
+        cand.isBonked ||
+        isRiderRotatingOff(cand) ||
+        cand.pacelinePhase === 'rotating-off' ||
+        cand.sprintTrainStatus === 'PEELING_OFF' ||
+        cand.chaseStatus === 'PEELING_OFF'
+      ) {
+        continue;
+      }
+      const spd = Number.isFinite(cand.speed) ? cand.speed : 0;
+      if (spd > frontSpeed) frontSpeed = spd;
+    }
+    if (frontSpeed < 0) {
+      const fallback = riders[draft3DSortedIndices[r - 1]];
+      frontSpeed = Number.isFinite(fallback.speed) ? fallback.speed : 0;
+    }
+    for (let k = gStart; k < r; k++) {
+      draft3DGroupFrontSpeedScratch[k] = frontSpeed;
+    }
+    gStart = r;
   }
 }
 
@@ -1362,6 +1420,7 @@ export function applyBlockedPowerGovernor(
   }
 
   sortDraft3DIndicesByDist(n);
+  populateGroupFrontSpeedScratch(riders, n);
 
   const maxScanCenterM = BIKE_LENGTH + forwardConeAheadM;
 
@@ -1511,11 +1570,15 @@ export function applyBlockedPowerGovernor(
     const directWheelLatM = Math.min(lateralHitboxM, 0.36);
     const seamScanLatM = Math.max(lateralHitboxM, 0.66);
 
+    const selfGroupFrontSpeed = draft3DGroupFrontSpeedScratch[rank];
+
     let directMinMatchWatts = Infinity;
     let directBlockerId: string | null = null;
     let seamMinMatchWatts = Infinity;
     let seamBlockerId: string | null = null;
     let seamTightestLatM = Infinity;
+    let avoidMinMatchWatts = Infinity;
+    let avoidBlockerId: string | null = null;
 
     let seamBlockerIsOwnTrainAhead = false;
 
@@ -1527,13 +1590,14 @@ export function applyBlockedPowerGovernor(
 
       const other = riders[otherIdx];
       if (other.hasFinished || other.id === self.id) continue;
-      if (
+      const isPeelingOrRotatingOther =
         isRiderRotatingOff(other) ||
+        other.pacelinePhase === 'rotating-off' ||
         other.sprintTrainStatus === 'PEELING_OFF' ||
-        other.chaseStatus === 'PEELING_OFF'
-      ) {
-        continue;
-      }
+        other.chaseStatus === 'PEELING_OFF';
+      const isFadingOther =
+        (other.speed || 0) < selfGroupFrontSpeed - blockedCfg.fadingBlockerSpeedDeltaMps;
+      const isExemptFromPowerClamp = isPeelingOrRotatingOther || isFadingOther;
 
       const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
       if (latDiff > seamScanLatM) continue;
@@ -1665,18 +1729,33 @@ export function applyBlockedPowerGovernor(
         : directWheelLatM;
 
       if (latDiff <= effectiveDirectLatM || (isOwnTrainAhead && latDiff <= lateralHitboxM)) {
-        if (matchWatts < directMinMatchWatts) {
+        if (!isExemptFromPowerClamp && matchWatts < directMinMatchWatts) {
           directMinMatchWatts = matchWatts;
           directBlockerId = other.id;
         }
+        if (matchWatts < avoidMinMatchWatts) {
+          avoidMinMatchWatts = matchWatts;
+          avoidBlockerId = other.id;
+        }
       } else if (latDiff <= seamScanLatM) {
-        if (matchWatts < seamMinMatchWatts) {
-          seamMinMatchWatts = matchWatts;
-          seamBlockerId = other.id;
-          seamTightestLatM = Math.max(latDiff, effectiveDirectLatM + 0.04);
-          seamBlockerIsOwnTrainAhead = isOwnTrainAhead;
-        } else if (latDiff < seamTightestLatM && matchWatts < desiredWatts) {
-          seamTightestLatM = Math.max(latDiff, effectiveDirectLatM + 0.04);
+        if (!isExemptFromPowerClamp) {
+          if (matchWatts < seamMinMatchWatts) {
+            seamMinMatchWatts = matchWatts;
+            seamBlockerId = other.id;
+            seamTightestLatM = Math.max(latDiff, effectiveDirectLatM + 0.04);
+            seamBlockerIsOwnTrainAhead = isOwnTrainAhead;
+          } else if (latDiff < seamTightestLatM && matchWatts < desiredWatts) {
+            seamTightestLatM = Math.max(latDiff, effectiveDirectLatM + 0.04);
+          }
+        }
+        if (
+          (isFadingOther ||
+            other.sprintTrainStatus === 'PEELING_OFF' ||
+            other.chaseStatus === 'PEELING_OFF') &&
+          matchWatts < avoidMinMatchWatts
+        ) {
+          avoidMinMatchWatts = matchWatts;
+          avoidBlockerId = other.id;
         }
       }
     }
@@ -1689,6 +1768,8 @@ export function applyBlockedPowerGovernor(
     const hasForwardBlock =
       (directBlockerId !== null && directMinMatchWatts < desiredWatts) ||
       (seamBlockerId !== null && seamMinMatchWatts < desiredWatts);
+    const hasAvoidBlock =
+      hasForwardBlock || (avoidBlockerId !== null && avoidMinMatchWatts < desiredWatts);
 
     if (self.isPlayer) {
       const nextSlipTimer = Math.max(0, (self.surgeSlipTimerSec ?? 0) - dt);
@@ -1698,10 +1779,14 @@ export function applyBlockedPowerGovernor(
         self.surgeSlipBlockerId = null;
       }
 
-      if (hasForwardBlock) {
-        const primaryBlockerId = directBlockerId ?? seamBlockerId;
+      if (hasAvoidBlock) {
+        const primaryBlockerId = directBlockerId ?? seamBlockerId ?? avoidBlockerId;
         const primaryMatchWatts =
-          directBlockerId !== null ? directMinMatchWatts : seamMinMatchWatts;
+          directBlockerId !== null
+            ? directMinMatchWatts
+            : seamBlockerId !== null
+            ? seamMinMatchWatts
+            : avoidMinMatchWatts;
         playerBlockedByTetheredMate = Boolean(
           self.tetheredTeammateId && primaryBlockerId === self.tetheredTeammateId
         );
@@ -1800,13 +1885,18 @@ export function applyBlockedPowerGovernor(
 
     // --- Pillar 2: Active-Duty Domestique Blocked Urgency & Anti-Jam Side Selection ---
     if (isActiveDuty) {
+      const activeAvoidBlockerId = directBlockerId ?? seamBlockerId ?? avoidBlockerId;
       const blockedByOwnFollowTarget = Boolean(
-        self.followTargetId && (directBlockerId === self.followTargetId || seamBlockerId === self.followTargetId)
+        self.followTargetId &&
+          (directBlockerId === self.followTargetId ||
+            seamBlockerId === self.followTargetId ||
+            activeAvoidBlockerId === self.followTargetId)
       );
       const activeDutyBlocked =
         !blockedByOwnFollowTarget &&
         ((directBlockerId !== null && directMinMatchWatts < desiredWatts) ||
-          (seamBlockerId !== null && seamMinMatchWatts + 20 < desiredWatts));
+          (seamBlockerId !== null && seamMinMatchWatts + 20 < desiredWatts) ||
+          (avoidBlockerId !== null && avoidMinMatchWatts < desiredWatts));
       if (activeDutyBlocked) {
         self.blockedDurationSec = (self.blockedDurationSec ?? 0) + dt;
         if (
@@ -1877,7 +1967,7 @@ export function applyBlockedPowerGovernor(
           self.activeDutyFilterActive = true;
           self.activeDutyFilterSide = chosenSide;
           self.activeDutyFilterCommitSec = dutyCfg.filterCommitMinSec;
-          self.activeDutyFilterBlockerId = directBlockerId ?? seamBlockerId;
+          self.activeDutyFilterBlockerId = directBlockerId ?? seamBlockerId ?? avoidBlockerId;
           self.activeDutyFilterStaggerIdx = staggerIdx;
         }
       } else {
@@ -2033,6 +2123,7 @@ export function apply3DSoftWheelLockAndBlocking(
   }
 
   sortDraft3DIndicesByDist(n);
+  populateGroupFrontSpeedScratch(riders, n);
 
   const maxScanCenterM = BIKE_LENGTH + WHEEL_LOCK_3D_RETAIN_GAP_M;
 
@@ -2105,6 +2196,7 @@ export function apply3DSoftWheelLockAndBlocking(
 
     const selfDist = draft3DDistScratch[selfIdx];
     const selfLane = draft3DLaneScratch[selfIdx];
+    const selfGroupFrontSpeed = draft3DGroupFrontSpeedScratch[rank];
     const prevLeaderId = self.wheelLockLeaderId ?? null;
 
     let bestLeader: RiderState | null = null;
@@ -2118,7 +2210,14 @@ export function apply3DSoftWheelLockAndBlocking(
 
       const other = riders[otherIdx];
       if (other.hasFinished || other.id === self.id) continue;
-      if (isRiderRotatingOff(other) || other.chaseStatus === 'PEELING_OFF') {
+      if (
+        isRiderRotatingOff(other) ||
+        other.pacelinePhase === 'rotating-off' ||
+        other.sprintTrainStatus === 'PEELING_OFF' ||
+        other.chaseStatus === 'PEELING_OFF' ||
+        (other.speed || 0) <
+          selfGroupFrontSpeed - PELOTON_POSITIONING_CONFIG.blocked.fadingBlockerSpeedDeltaMps
+      ) {
         continue;
       }
       // Active trailing sprint train / chase paceline riders only ever wheel-lock onto their own ahead paceline mate;

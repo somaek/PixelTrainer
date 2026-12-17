@@ -22,7 +22,9 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Lateral offset applied from blocker center toward the clearest passing lane (m) */
     surgeSlipMaxBiasM: 1.15,
     /** Minimum lateral clearance required to treat an adjacent passing lane as open (m) */
-    surgeSlipBoxedLatGapM: 0.92,
+    surgeSlipBoxedLatGapM: 0.62,
+    /** Speed deficit below group front pace at which a fading rider is exempt from straight-road braking & power clamping (m/s) */
+    fadingBlockerSpeedDeltaMps: 1.5,
     /** Hysteresis commitment duration once Surge-to-Slip selects a passing side (s) */
     surgeSlipCommitSec: 1.4,
     /** Braking intensity threshold above which human physio burn matches AI 0W parity */
@@ -137,8 +139,10 @@ export const PELOTON_POSITIONING_CONFIG = {
     highIntensitySpeedMps: 12.6,
     /** Generous early/mid-race pack width fraction of usable road corridor */
     earlyEnvelopeRatio: 0.64,
-    /** Strung-out choke/high-pace/final-5km pack width fraction keeping outside lane open */
+    /** Strung-out climb/cobble/corner choke & mid-race high-pace pack width fraction keeping outside lane open */
     chokeEnvelopeRatio: 0.48,
+    /** Wide flat/rolling sprint finale pack width fraction inside final 5km so trains & sprinters fan out */
+    flatSprintEnvelopeRatio: 0.88,
     /** Target clear outside passing lane width reserved at high tension (m) */
     outsideLaneWidthM: 1.05,
     /** Early/mid-race smart-trainer wheel-hold cushion multiplier */
@@ -263,10 +267,11 @@ export function computeRacePhaseTension(input: RacePhaseTensionInput): number {
   return clamp01(Math.max(finalKmTension, chokeTension, speedTension * 0.85));
 }
 
-export function getPhasePackEnvelopeRatio(tension: number): number {
+export function getPhasePackEnvelopeRatio(tension: number, isFlatSprintFinale = false): number {
   const cfg = PELOTON_POSITIONING_CONFIG.phaseScaling;
   const t = clamp01(tension);
-  return cfg.earlyEnvelopeRatio + (cfg.chokeEnvelopeRatio - cfg.earlyEnvelopeRatio) * t;
+  const targetRatio = isFlatSprintFinale ? cfg.flatSprintEnvelopeRatio : cfg.chokeEnvelopeRatio;
+  return cfg.earlyEnvelopeRatio + (targetRatio - cfg.earlyEnvelopeRatio) * t;
 }
 
 export function getPhaseTrainerAssistScale(tension: number): number {

@@ -7,8 +7,10 @@ import type { RiderState } from './types.ts';
 import { BIKE_LENGTH } from './physics.ts';
 import {
   getPacelineRotationState,
+  isRiderRotatingOff,
   ROTATE_OFF_ADJACENT_IGNORE_DX_M,
 } from './drafting.ts';
+import { PELOTON_POSITIONING_CONFIG } from './pelotonPositioningConfig.ts';
 import {
   CourseSpline3D,
   createRacingLineSample3D,
@@ -241,6 +243,7 @@ export class CorneringPhysicsSolver {
   private riderDist = new Float64Array(64);
   private riderLane = new Float64Array(64);
   private riderSpeed = new Float64Array(64);
+  private groupFrontSpeed = new Float64Array(64);
   private brakeDecelOut = new Float64Array(64);
   private safeLimitOut = new Float64Array(64);
   private cornerLimitOut = new Float64Array(64);
@@ -263,6 +266,7 @@ export class CorneringPhysicsSolver {
     this.riderDist = new Float64Array(next);
     this.riderLane = new Float64Array(next);
     this.riderSpeed = new Float64Array(next);
+    this.groupFrontSpeed = new Float64Array(next);
     this.brakeDecelOut = new Float64Array(next);
     this.safeLimitOut = new Float64Array(next);
     this.cornerLimitOut = new Float64Array(next);
@@ -368,7 +372,60 @@ export class CorneringPhysicsSolver {
       this.sortedIdx[j + 1] = keyIdx;
     }
 
+    // 1B. Compute active front speed per contiguous group (<= 10m split) for straight-road fading exemption
+    let gStart = 0;
+    for (let r = 1; r <= count; r++) {
+      const isSplit =
+        r === count ||
+        this.riderDist[this.sortedIdx[r]] - this.riderDist[this.sortedIdx[r - 1]] > 10.0;
+      if (!isSplit) continue;
+
+      let activeFrontDist = this.riderDist[this.sortedIdx[r - 1]];
+      for (let k = r - 1; k >= gStart; k--) {
+        const cand = riders[this.sortedIdx[k]];
+        if (
+          cand.hasFinished ||
+          cand.isBonked ||
+          isRiderRotatingOff(cand) ||
+          cand.pacelinePhase === 'rotating-off' ||
+          cand.sprintTrainStatus === 'PEELING_OFF' ||
+          cand.chaseStatus === 'PEELING_OFF'
+        ) {
+          continue;
+        }
+        activeFrontDist = this.riderDist[this.sortedIdx[k]];
+        break;
+      }
+
+      let frontSpeed = -1;
+      for (let k = r - 1; k >= gStart; k--) {
+        const cIdx = this.sortedIdx[k];
+        if (activeFrontDist - this.riderDist[cIdx] > 5.0) break;
+        const cand = riders[cIdx];
+        if (
+          cand.hasFinished ||
+          cand.isBonked ||
+          isRiderRotatingOff(cand) ||
+          cand.pacelinePhase === 'rotating-off' ||
+          cand.sprintTrainStatus === 'PEELING_OFF' ||
+          cand.chaseStatus === 'PEELING_OFF'
+        ) {
+          continue;
+        }
+        const spd = this.riderSpeed[cIdx];
+        if (spd > frontSpeed) frontSpeed = spd;
+      }
+      if (frontSpeed < 0) {
+        frontSpeed = this.riderSpeed[this.sortedIdx[r - 1]];
+      }
+      for (let k = gStart; k < r; k++) {
+        this.groupFrontSpeed[k] = frontSpeed;
+      }
+      gStart = r;
+    }
+
     const hasFocus = typeof focusDistM === 'number' && Number.isFinite(focusDistM);
+    const fadingDeltaMps = PELOTON_POSITIONING_CONFIG.blocked.fadingBlockerSpeedDeltaMps;
 
     // 2. Evaluate each rider in sorted rank order (O(k) local neighbor scans)
     for (let rank = 0; rank < count; rank++) {
@@ -386,14 +443,17 @@ export class CorneringPhysicsSolver {
       const dist = this.riderDist[idx];
       const lane = this.riderLane[idx];
       const speed = this.riderSpeed[idx];
+      const selfGroupFrontSpeed = this.groupFrontSpeed[rank];
       const selfInWorkingLine = getPacelineRotationState(rider) === 'WORKING_LINE';
 
       // 2A. Local traffic scan: lateral blocking left/right, pack traffic density, & ahead corridor speed
       let blockedLeft = 0;
       let blockedRight = 0;
       let nearbyTrafficCount = 0;
-      let vFollowLimit = 99.0;
-      let anyAheadBrakingInCorridor = false;
+      let vCornerCorridorFollowLimit = 99.0;
+      let anyCornerAheadBrakingInCorridor = false;
+      let vStraightFollowLimit = 99.0;
+      let anyStraightAheadBrakingInCorridor = false;
 
       // Scan behind within 4.5m for lateral peers & traffic density
       for (let pr = rank - 1; pr >= 0; pr--) {
@@ -467,15 +527,35 @@ export class CorneringPhysicsSolver {
         // Longitudinal Pack Braking (Accordion Effect): same lateral corridor (|dx| < 0.65m, 0 < ds < 14m)
         if (ds > 0.05 && absDx < CORNER_CORRIDOR_LATERAL_M) {
           const vAhead = this.riderSpeed[oIdx];
-          if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
-            anyAheadBrakingInCorridor = true;
-          }
           const availGap = Math.max(0, ds - CORNER_CORRIDOR_MIN_GAP_M);
           const candidateFollowLimit = Math.sqrt(
             Math.max(0, vAhead * vAhead + 2.0 * CORNER_FOLLOW_DECEL_MPS2 * availGap)
           );
-          if (candidateFollowLimit < vFollowLimit) {
-            vFollowLimit = candidateFollowLimit;
+          if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
+            anyCornerAheadBrakingInCorridor = true;
+          }
+          if (candidateFollowLimit < vCornerCorridorFollowLimit) {
+            vCornerCorridorFollowLimit = candidateFollowLimit;
+          }
+
+          // On straight flat roads (no upcoming corner), do not trigger braking cascades behind
+          // peeling-off riders or riders fading sharply below group front pace.
+          const isAheadPeelingOrBonked =
+            isRiderRotatingOff(aheadRider) ||
+            aheadRider.pacelinePhase === 'rotating-off' ||
+            aheadRider.sprintTrainStatus === 'PEELING_OFF' ||
+            aheadRider.chaseStatus === 'PEELING_OFF' ||
+            Boolean(aheadRider.isBonked);
+          const isAheadFading =
+            vAhead < selfGroupFrontSpeed - fadingDeltaMps &&
+            (aheadRider.brakeIntensity ?? 0) <= 0.15;
+          if (!isAheadPeelingOrBonked && !isAheadFading) {
+            if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
+              anyStraightAheadBrakingInCorridor = true;
+            }
+            if (candidateFollowLimit < vStraightFollowLimit) {
+              vStraightFollowLimit = candidateFollowLimit;
+            }
           }
         }
       }
@@ -607,11 +687,17 @@ export class CorneringPhysicsSolver {
       // steady (non-braking) wheel ahead without false braking, while strictly enforcing
       // accordion braking whenever approaching a corner or behind any braking rider.
       const approachingCorner = vCornerLimit < speed + 3.5 || Math.abs(lineNow.roadCurvature) > 0.006;
+      const corridorFollowLimit = approachingCorner
+        ? vCornerCorridorFollowLimit
+        : vStraightFollowLimit;
+      const corridorAheadBraking = approachingCorner
+        ? anyCornerAheadBrakingInCorridor
+        : anyStraightAheadBrakingInCorridor;
       const enforceFollowLimit =
-        anyAheadBrakingInCorridor ||
+        corridorAheadBraking ||
         approachingCorner ||
         rider.targetRole !== 'attack';
-      const activeFollowLimit = enforceFollowLimit ? vFollowLimit : 99.0;
+      const activeFollowLimit = enforceFollowLimit ? corridorFollowLimit : 99.0;
       const vSafeLimit = vCornerLimit < activeFollowLimit ? vCornerLimit : activeFollowLimit;
 
       this.cornerLimitOut[idx] = vCornerLimit;

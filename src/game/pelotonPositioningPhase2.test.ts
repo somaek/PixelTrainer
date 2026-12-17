@@ -15,7 +15,12 @@ import {
   setPlayerLaneSideExplicit,
 } from './playerLaneSide.ts';
 import { CourseSpline3D } from './render3d/courseSpline3d.ts';
-import { PackPositioning3D, ROAD_USABLE_HALF_WIDTH_M } from './render3d/packPositioning3d.ts';
+import {
+  HARD_CORE_LAT_M,
+  MIN_LAT_SPRINT_M,
+  PackPositioning3D,
+  ROAD_USABLE_HALF_WIDTH_M,
+} from './render3d/packPositioning3d.ts';
 
 const LONG_FLAT_AND_COBBLE_ROUTE: CourseRoute = {
   id: 'phase2-mixed-route',
@@ -276,8 +281,13 @@ test('Phase 2.2: Zero dead-stop collisions — smooth blocked speed-matching and
   );
 });
 
-test('Phase 2.3: Dynamic phase-scaled pack tightness strings out at choke points & final 5km, keeping outside passing lane open', () => {
-  // Pure tension curve verification
+test('Phase 2.3: Dynamic phase-scaled pack tightness narrows at climb/cobble chokes while flat sprint finales fan out with tight shoulder seams', () => {
+  assert.equal(PELOTON_POSITIONING_CONFIG.phaseScaling.chokeEnvelopeRatio, 0.48);
+  assert.equal(PELOTON_POSITIONING_CONFIG.phaseScaling.flatSprintEnvelopeRatio, 0.88);
+  assert.equal(PELOTON_POSITIONING_CONFIG.blocked.surgeSlipBoxedLatGapM, 0.62);
+  assert.equal(MIN_LAT_SPRINT_M, 0.70);
+
+  // Pure tension & envelope curve verification
   const calmDistToChoke = findDistanceToNextChokeM(LONG_FLAT_AND_COBBLE_ROUTE, 4000);
   assert.equal(calmDistToChoke, Infinity, 'calm flat 11km before cobbles has no choke in lookahead');
   const calmTension = computeRacePhaseTension({
@@ -310,28 +320,35 @@ test('Phase 2.3: Dynamic phase-scaled pack tightness strings out at choke points
   assert.ok(final3kmTension >= 0.70, `final 2.5km high pace reaches high tension (${final3kmTension.toFixed(2)})`);
   assert.ok(
     getPhasePackEnvelopeRatio(final3kmTension) < getPhasePackEnvelopeRatio(calmTension) - 0.10,
-    'high-tension envelope ratio is meaningfully narrower than early calm race'
+    'choke envelope ratio is meaningfully narrower than early calm race'
+  );
+  assert.ok(
+    getPhasePackEnvelopeRatio(final3kmTension, true) > getPhasePackEnvelopeRatio(calmTension) + 0.12,
+    'flat sprint finale envelope ratio widens well above early calm race'
   );
 
-  // Closed-loop 24-rider peloton comparison: calm early (4km) vs high-stakes finale (27.5km)
+  // Closed-loop 24-rider peloton comparison: calm early (4km) vs cobble choke (15.5km) vs flat sprint finale (27.5km)
   const dt = 1 / 30;
   const spline = new CourseSpline3D(LONG_FLAT_AND_COBBLE_ROUTE);
 
-  const measurePackSpan = (startDistM: number, paceMps: number) => {
+  const measurePackSpan = (startDistM: number, paceMps: number, withSprinters = false) => {
     const solver = new PackPositioning3D();
     const pack: RiderState[] = [];
     for (let i = 0; i < 24; i++) {
       const row = Math.floor(i / 4);
       const col = i % 4;
+      const isSprinter = withSprinters && i >= 2 && i < 10;
       pack.push(
         makeRider({
           id: `p-${i}`,
           bib: i + 1,
           distance: startDistM - row * 2.2 - (col % 2) * 0.3,
           speed: paceMps,
-          power: i < 2 ? 330 : 220,
-          targetPower: i < 2 ? 330 : 220,
-          targetRole: i < 2 ? 'pull' : 'draft',
+          power: i < 2 ? 330 : isSprinter ? 820 : 220,
+          targetPower: i < 2 ? 330 : isSprinter ? 820 : 220,
+          targetRole: i < 2 ? 'pull' : isSprinter ? 'attack' : 'draft',
+          sprintElapsedSeconds: isSprinter ? 2.0 : 0,
+          sprintTrainStatus: isSprinter ? 'LAUNCHING' : 'IDLE',
           pacelinePhase: i < 2 ? 'pulling' : 'following',
           laneOffset: ((col - 1.5) / 1.5) * 0.85,
         })
@@ -343,30 +360,56 @@ test('Phase 2.3: Dynamic phase-scaled pack tightness strings out at choke points
     }
     let minL = Infinity;
     let maxL = -Infinity;
+    let minLatSepSameRow = Infinity;
     for (let i = 2; i < 24; i++) {
-      const lane = solver.getPlacement(`p-${i}`)!.laneM;
-      if (lane < minL) minL = lane;
-      if (lane > maxL) maxL = lane;
+      const pA = solver.getPlacement(`p-${i}`)!;
+      if (pA.laneM < minL) minL = pA.laneM;
+      if (pA.laneM > maxL) maxL = pA.laneM;
+      for (let j = i + 1; j < 24; j++) {
+        const pB = solver.getPlacement(`p-${j}`)!;
+        if (Math.abs(pA.visualDistM - pB.visualDistM) < 0.7) {
+          const latSep = Math.abs(pA.laneM - pB.laneM);
+          if (latSep < minLatSepSameRow) minLatSepSameRow = latSep;
+        }
+      }
     }
     return {
       spanM: maxL - minL,
+      envHalfWidthM: solver.getRiderSpatialState('p-12')!.envelopeHalfWidthM,
       outsideClearanceM: Math.min(ROAD_USABLE_HALF_WIDTH_M - maxL, minL + ROAD_USABLE_HALF_WIDTH_M),
       tension: pack[4].racePhaseTension ?? 0,
+      minLatSepSameRow,
     };
   };
 
   const earlyRes = measurePackSpan(4000, 10.6);
-  const finaleRes = measurePackSpan(27500, 13.4);
+  const cobbleRes = measurePackSpan(15500, 12.0);
+  const finaleRes = measurePackSpan(27500, 15.8, true);
 
   assert.ok(earlyRes.tension < 0.1, `early peloton synced low tension (${earlyRes.tension.toFixed(2)})`);
+  assert.ok(cobbleRes.tension > 0.7, `cobble choke synced high tension (${cobbleRes.tension.toFixed(2)})`);
   assert.ok(finaleRes.tension > 0.7, `finale peloton synced high tension (${finaleRes.tension.toFixed(2)})`);
+
   assert.ok(
-    finaleRes.spanM < earlyRes.spanM - 0.35,
-    `high-stakes finale peloton strings out narrower than calm early bunch (finale=${finaleRes.spanM.toFixed(2)}m < early=${earlyRes.spanM.toFixed(2)}m)`
+    cobbleRes.spanM < earlyRes.spanM - 0.35,
+    `cobble choke strings out narrower than calm early bunch (cobble=${cobbleRes.spanM.toFixed(2)}m < early=${earlyRes.spanM.toFixed(2)}m)`
   );
   assert.ok(
-    finaleRes.outsideClearanceM >= PELOTON_POSITIONING_CONFIG.phaseScaling.outsideLaneWidthM,
-    `finale leaves >= ${PELOTON_POSITIONING_CONFIG.phaseScaling.outsideLaneWidthM}m clear outside passing lane (got ${finaleRes.outsideClearanceM.toFixed(2)}m)`
+    cobbleRes.outsideClearanceM >= PELOTON_POSITIONING_CONFIG.phaseScaling.outsideLaneWidthM,
+    `cobble choke leaves >= ${PELOTON_POSITIONING_CONFIG.phaseScaling.outsideLaneWidthM}m clear outside passing lane (got ${cobbleRes.outsideClearanceM.toFixed(2)}m)`
+  );
+
+  assert.ok(
+    finaleRes.envHalfWidthM > earlyRes.envHalfWidthM + 0.45,
+    `flat sprint finale widens envelope toward flatSprintEnvelopeRatio (finaleEnv=${finaleRes.envHalfWidthM.toFixed(2)}m > earlyEnv=${earlyRes.envHalfWidthM.toFixed(2)}m)`
+  );
+  assert.ok(
+    finaleRes.spanM > earlyRes.spanM + 0.50,
+    `flat sprint finale fans out wider across usable road than calm bunch (finale=${finaleRes.spanM.toFixed(2)}m > early=${earlyRes.spanM.toFixed(2)}m)`
+  );
+  assert.ok(
+    finaleRes.minLatSepSameRow >= HARD_CORE_LAT_M * 0.9,
+    `sprint fanning preserves Hard Core collision protection (minLatSep=${finaleRes.minLatSepSameRow.toFixed(2)}m >= ${(HARD_CORE_LAT_M * 0.9).toFixed(2)}m)`
   );
 });
 
