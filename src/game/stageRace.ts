@@ -28,6 +28,7 @@ import {
   TourStageResult,
 } from './types.ts';
 import { computeOfficialUciGCTimes } from './raceTiming.ts';
+import { TEAM_TACTICS_CONFIG } from './teamTacticsConfig.ts';
 import { appHeavyStorage } from './appStorage.ts';
 import {
   buildDefaultStageRaceTeamSelection,
@@ -2508,6 +2509,7 @@ export function buildMidStageSnapshot(params: {
     feedStationsMeters: [...params.feedStationsMeters],
     announcedFeedStations: Array.from(params.announcedFeedStations),
     playerTeamOrder: params.playerTeamOrder,
+    teamOrderSchemaVersion: TEAM_TACTICS_CONFIG.snapshotTeamOrderSchemaVersion,
     yellCooldownSec: params.yellCooldownSec ? Math.round(params.yellCooldownSec * 10) / 10 : 0,
     finishers: [...params.finishers],
     bannerCrossings: params.bannerCrossings.map((b) => ({

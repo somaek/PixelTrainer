@@ -16,7 +16,19 @@ import {
 } from './types.ts';
 import { evaluateSprintTrainAiDirective } from './sprintTrain.ts';
 import { evaluateChaseCoalitionAiDirective } from './chaseCoalition.ts';
+import { TEAM_TACTICS_CONFIG } from './teamTacticsConfig.ts';
+import {
+  TeamTacticsContextState,
+  evaluateControlThreat,
+  getProtectorNoseSlotIndex,
+  isProtectorSeatedOnLeaderNose,
+  classifyStageThreatProfile,
+  selectUserTeamWorkers,
+} from './teamTactics.ts';
 import { getSectorAtDistance, getActiveRoute } from './track.ts';
+
+const _userTeamWorkerScratch: RiderState[] = [];
+const _rivalGatekeeperWorkerScratch: RiderState[] = [];
 import {
   calculateTacticalWattage,
   calculateRegulatedPullWattage,
@@ -1591,8 +1603,10 @@ export function updateAiRiderDecisions(
   neutralPaceCar?: NeutralPaceCarState,
   aiDrainMultiplier = 1.0,
   hasExplicitPlayerTeamOrder?: boolean,
-  sprintTrainState?: SprintTrainCoordinatorState
+  sprintTrainState?: SprintTrainCoordinatorState,
+  teamTacticsContext?: TeamTacticsContextState
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
+  rider.isHoldingLeaderNose = false;
   // Decrement role, chase commitment, and chase cooldown timers if active
   if (rider.roleCooldown && rider.roleCooldown > 0) {
     rider.roleCooldown = Math.max(0, rider.roleCooldown - dtSeconds);
@@ -2280,7 +2294,8 @@ export function updateAiRiderDecisions(
     playerTeamOrder,
     upcomingBanners,
     aiDrainMultiplier,
-    hasExplicitPlayerTeamOrder
+    hasExplicitPlayerTeamOrder,
+    teamTacticsContext
   );
 
   if (decision.role !== 'attack') {
@@ -2319,9 +2334,27 @@ export function updateAiRiderDecisions(
       (decision.role === 'pull' || rider.targetRole === 'pull')
   );
 
-  if (
+  const isActiveTrainRider = Boolean(
+    rider.sprintTrainStatus && rider.sprintTrainStatus !== 'IDLE'
+  );
+  const isPostDisbandLowWRecovery = Boolean(
+    !isActiveTrainRider &&
+      !rider.isPlayer &&
+      (rider.roleCooldown ?? 0) > 0 &&
+      rider.targetRole === 'draft' &&
+      decision.role === 'pull' &&
+      (rider.isPullOrderRecovering || wPrimeRatio < 0.35)
+  );
+
+  if (isPostDisbandLowWRecovery) {
+    decision.role = 'draft';
+    const evalDraft = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+    decision.targetPower = evalDraft.calculatedWatts;
+    decision.posture = 'hoods';
+  } else if (
     isRecoveringTransition ||
-    isActiveTeamOrderedDom ||
+    (isActiveTeamOrderedDom && !rider.isPullOrderRecovering) ||
+    isActiveTrainRider ||
     useDeepBreakawayThresholds ||
     isPelotonChaseTractor ||
     isDesignatedCoalitionChaseDom ||
@@ -2341,10 +2374,18 @@ export function updateAiRiderDecisions(
 
   // 2. Non-desperate Bonk Avoidance Governor:
   // Riders avoid bonking (< 18% W', or < 10% for motivated small-group breakaways, Command 4 breaks, & active peloton chase tractors)
-  // UNLESS inside the final 1.5km, executing a late solo finish push, OR executing a sacrificial FULL_GAS pull
-  // (where paceline anti-bottlenecking swings them off the instant W' drops below 10%).
+  // UNLESS inside the final 1.5km, executing a late solo finish push, OR executing a sacrificial FULL_GAS / DRILL IT pull
+  // (where paceline anti-bottlenecking / train peel-off swings them off the instant W' drops below 10%).
+  const isSacrificialTrainDrillPuller = Boolean(
+    rider.sprintTrainFullGas &&
+      rider.sprintTrainSlotIndex === 0 &&
+      (rider.sprintTrainStatus === 'IN_TRAIN' || rider.sprintTrainStatus === 'FORMING_TRAIN') &&
+      decision.role === 'pull' &&
+      wPrimeRatio >= TEAM_TACTICS_CONFIG.drillIt.peelOffWPrimeRatio
+  );
   const isSacrificialFullGasPuller = Boolean(
-    isFullGasChaseTop && isDesignatedCoalitionChaseDom && decision.role === 'pull' && wPrimeRatio >= 0.08
+    (isFullGasChaseTop && isDesignatedCoalitionChaseDom && decision.role === 'pull' && wPrimeRatio >= 0.08) ||
+      isSacrificialTrainDrillPuller
   );
   const isDesperate = isInsideFinal1500m || isLateSoloFinishPush || isSacrificialFullGasPuller;
   const isCommittedAfterDecision = Boolean(rider.playerOrderedBreakaway && !rider.isBonked);
@@ -2460,7 +2501,8 @@ function computeAiDecision(
   playerTeamOrder?: TeamOrder,
   upcomingBanners?: CourseBanner[],
   aiDrainMultiplier = 1.0,
-  hasExplicitPlayerTeamOrder?: boolean
+  hasExplicitPlayerTeamOrder?: boolean,
+  teamTacticsContext?: TeamTacticsContextState
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
   const allowUserTeamAutoCoalition =
     hasExplicitPlayerTeamOrder !== undefined
@@ -3697,7 +3739,7 @@ function computeAiDecision(
       if (!isInFinalSprintYieldZone) {
         if (
           isUserSquadDom &&
-          (playerTeamOrder === 'chase' || playerTeamOrder === 'work') &&
+          (playerTeamOrder === 'chase' || playerTeamOrder === 'control' || playerTeamOrder === 'work') &&
           !rider.isBonked &&
           wPrimeRatio >= 0.18
         ) {
@@ -4121,8 +4163,9 @@ function computeAiDecision(
       : new Set<string>();
     const isDesignatedPacer = controllingPacerIds.has(rider.id);
 
-    // Helper for positioning a protecting domestique right alongside their protected leader in-pack
-    // without Z1 braking, shoulder swinging, or surging past the front of the pack.
+    // Helper for positioning a protecting domestique directly on their protected leader's nose
+    // (feeding cleanly into `tetheredTeammateId` for human leaders) while modulating power smoothly
+    // without Z1 braking, shoulder swinging, or chasing down a late-race leader attack.
     const computeProtectorEscortDecision = (targetLeader: RiderState) => {
       const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
       const signedGap = rider.distance - targetLeader.distance;
@@ -4131,7 +4174,136 @@ function computeAiDecision(
       const targetLeaderPulling =
         targetLeader.targetRole === 'pull' ||
         (targetLeader.pacelinePhase === 'pulling' &&
-          (!targetLeader.isPlayer || targetLeader.power >= targetLeader.criticalPower * 0.85));
+          (!targetLeader.isPlayer || targetLeader.power >= targetLeader.criticalPower * 0.92));
+
+      const leaderSurging =
+        targetLeader.targetRole === 'attack' ||
+        targetLeader.power > targetLeader.criticalPower * 1.25 ||
+        (targetLeader.isPlayer &&
+          targetLeader.power > targetLeader.criticalPower * 1.18 &&
+          targetLeader.speed > groupAvgSpeed + 0.45);
+      const releaseLeaderAttackLate = isLateRaceWindow && leaderSurging;
+
+      const protectCfg = TEAM_TACTICS_CONFIG.protect;
+      const noseSlotIdx = getProtectorNoseSlotIndex(rider, targetLeader, myGroupRiders);
+      const isUserNoseProtector = Boolean(
+        rider.isUserTeam && noseSlotIdx >= 0 && !releaseLeaderAttackLate && !targetLeaderPulling
+      );
+
+      if (isUserNoseProtector) {
+        const targetOffsetM =
+          noseSlotIdx === 1 ? protectCfg.secondaryNoseOffsetM : protectCfg.primaryNoseOffsetM;
+        const maxHoldBandM =
+          noseSlotIdx === 1 ? protectCfg.secondaryNoseHoldBandMaxM : protectCfg.noseHoldBandMaxM;
+        const seatedOnNose = isProtectorSeatedOnLeaderNose(rider, targetLeader, noseSlotIdx);
+        rider.isHoldingLeaderNose = seatedOnNose;
+
+        const leaderLane = targetLeader.pacelineLaneTarget ?? targetLeader.laneOffset ?? 0.0;
+        if (seatedOnNose) {
+          if (targetLeader.tetheredTeammateId === rider.id) {
+            // Coupled Lateral Drift Guard: when the human player is actively tethered to this
+            // seated protector, gently anchor the protector toward the pack's optimal draft/racing
+            // line rather than mirroring leaderLane 1:1, preventing slow mutual sideways drift
+            // after minor Pass 3 bumps.
+            let packLaneSum = 0;
+            let packLaneCount = 0;
+            for (let k = 0; k < myGroupRiders.length; k++) {
+              const m = myGroupRiders[k];
+              if (m.id === rider.id || m.id === targetLeader.id || m.hasFinished) continue;
+              const dzM = m.distance - rider.distance;
+              if (dzM >= -1.0 && dzM <= 8.0) {
+                packLaneSum += m.laneOffset ?? 0;
+                packLaneCount++;
+              }
+            }
+            const optimalPackLine = packLaneCount > 0 ? packLaneSum / packLaneCount : 0.0;
+            const currentProtectorLane = rider.laneOffset ?? 0.0;
+            rider.pacelineLaneTarget =
+              optimalPackLine * 0.65 + currentProtectorLane * 0.20 + leaderLane * 0.15;
+          } else {
+            // Seated cleanly inside the nose band: mirror leader lane so player can acquire tether cleanly
+            rider.pacelineLaneTarget = leaderLane;
+          }
+        } else {
+          // Moving up from behind or easing back from too far ahead: use a clear escort lane so we never brake trailing wheels
+          rider.pacelineLaneTarget = pickClearLaneOffset(
+            rider,
+            [-0.25, 0.25, -0.42],
+            myGroupRiders
+          );
+        }
+
+        const targetDist = targetLeader.distance + targetOffsetM;
+        const posErrM = targetDist - rider.distance;
+        const leaderSpeed = targetLeader.speed || groupAvgSpeed;
+        const maxNoseSpeed = isAtPackNose
+          ? groupAvgSpeed + 0.20
+          : seatedOnNose
+          ? groupAvgSpeed + 0.55
+          : groupAvgSpeed + 0.85;
+        const minNoseSpeed = Math.max(
+          4.0,
+          groupAvgSpeed - (seatedOnNose ? 0.22 : 0.35)
+        );
+        const desiredSpeed = Math.max(
+          minNoseSpeed,
+          Math.min(maxNoseSpeed, leaderSpeed + protectCfg.noseSpeedKp * posErrM)
+        );
+        const slotWatts = calculateRequiredPowerForSpeed({
+          currentSpeedMps: rider.speed || desiredSpeed,
+          targetSpeedMps: desiredSpeed,
+          totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+          gradient: rider.currentGradient || 0,
+          cdaBase: rider.cdaBase || 0.31,
+          draftReduction: rider.draftBenefit || 0,
+          posture: 'hoods',
+          accelTimeConstantSec: 2.2,
+          maxAccelMps2: 0.45,
+        });
+        const floorWatts =
+          (rider.currentGradient || 0) < -0.015
+            ? 0
+            : Math.round(rider.criticalPower * protectCfg.minPowerRatio);
+        // Never stall below pack cohesion floor when already at or below group speed
+        const packCohesionFloor =
+          rider.speed <= groupAvgSpeed - 0.15
+            ? Math.min(draftEval.calculatedWatts, Math.round(rider.criticalPower * 0.88))
+            : Math.round(rider.criticalPower * 0.72);
+
+        let noseWatts: number;
+        if (seatedOnNose) {
+          const maxNoseW = Math.round(rider.criticalPower * protectCfg.noseMaxPowerRatio);
+          noseWatts = Math.max(
+            Math.max(floorWatts, Math.min(packCohesionFloor, maxNoseW)),
+            Math.min(maxNoseW, slotWatts)
+          );
+        } else if (signedGap > maxHoldBandM) {
+          // Slightly too far ahead of the leader's nose: ease gently back without braking the pack
+          const softEaseMax = Math.round(rider.criticalPower * 0.88);
+          noseWatts = Math.max(
+            Math.max(floorWatts, Math.min(packCohesionFloor, softEaseMax)),
+            Math.min(softEaseMax, slotWatts)
+          );
+        } else {
+          // Behind the leader's nose: move up smoothly into the +2.35m/+4.50m shield position
+          const capRatio = leaderSurging
+            ? protectCfg.catchupMaxPowerRatio
+            : isAtPackNose
+            ? 0.94
+            : Math.min(protectCfg.catchupMaxPowerRatio, 1.04);
+          noseWatts = Math.max(
+            floorWatts,
+            Math.min(Math.round(rider.criticalPower * capRatio), slotWatts)
+          );
+        }
+
+        return {
+          targetPower: noseWatts,
+          posture: 'hoods' as AeroPosture,
+          role: 'draft' as TacticalRole,
+        };
+      }
+
       const abreastAtNoseIn3D =
         typeof rider.lane3dM === 'number' &&
         Math.abs(signedGap) <= 1.8 &&
@@ -4154,14 +4326,6 @@ function computeAiDecision(
           myGroupRiders
         );
       }
-
-      const leaderSurging =
-        targetLeader.targetRole === 'attack' ||
-        targetLeader.power > targetLeader.criticalPower * 1.25 ||
-        (targetLeader.isPlayer &&
-          targetLeader.power > targetLeader.criticalPower * 1.18 &&
-          targetLeader.speed > groupAvgSpeed + 0.45);
-      const releaseLeaderAttackLate = isLateRaceWindow && leaderSurging;
 
       let escortWatts = draftEval.calculatedWatts;
       if (releaseLeaderAttackLate) {
@@ -4341,6 +4505,8 @@ function computeAiDecision(
     }
 
     if (isUserManagedSquad && sharesGroupWithUserSquadOrder && playerTeamOrder && (focusedUserTeammate || squadOrderLeaderAnchor)) {
+      // [1] SIT IN: Unassigned domestiques draft deep in the pack to recover W';
+      // assigned Protectors hold the leader's nose automatically.
       if (playerTeamOrder === 'sit-in') {
         const isDomestiqueModeStageJob =
           focusedUserTeammate?.teamRole === 'domestique' &&
@@ -4364,199 +4530,232 @@ function computeAiDecision(
           };
         }
       }
+
+      // [3] CHASE (Auto Breakaway Coalition vs. Panic Close):
+      //  - Caught all rivals ahead (gap === 0): settle calmly into low-cost front tempo (protectors hold nose).
+      //  - Breakaway Mode (gap > ~60s): user team joins ChaseCoalition (handled above computeAiDecision);
+      //    non-coalition protectors stay on nose, and small-group fallback pulls steadily at threshold.
+      //  - Panic Close Mode (gap <= ~60s): immediate short, hard turns (108-125% CP for 20-40s).
       if (playerTeamOrder === 'chase') {
-        // 'Lead Out' Team Order: strongest domestique (prioritizing Lead-out phenotype)
-        // forms a short 1-2 rider train ahead of the primary or sprint leader at hard pace
-        // while tightly regulating speed/gap so the leader remains in their draft.
-        if (rider.isBonked || wPrimeRatio < 0.20) {
+        const chaseCfg = TEAM_TACTICS_CONFIG.chase;
+        const hasChaseTarget = teamTacticsContext
+          ? teamTacticsContext.hasActiveChaseTarget
+          : myGroupIdx > 0;
+        const isPanicMode = Boolean(
+          hasChaseTarget &&
+            (teamTacticsContext
+              ? teamTacticsContext.chaseSubMode === 'panic'
+              : myGroupIdx > 0 &&
+                groups[0] &&
+                (groups[0].leadDistance - myGroup.leadDistance) / Math.max(4, myGroup.avgSpeed || 10) <=
+                  chaseCfg.panicEnterGapSec)
+        );
+        const rotateWPrimeFloor =
+          distToGoMeters <= 5000
+            ? chaseCfg.panicFinal5kmWPrimeRatio
+            : chaseCfg.panicRotateWPrimeRatio;
+
+        if (rider.isBonked || wPrimeRatio < rotateWPrimeFloor) {
           rider.isPullOrderRecovering = true;
-        } else if (wPrimeRatio >= 0.30) {
+        } else if (wPrimeRatio >= Math.min(0.32, rotateWPrimeFloor + 0.12)) {
           rider.isPullOrderRecovering = false;
         }
 
-        const leadOutTarget =
-          getLeadOutTargetLeader({
-            teamName: rider.team,
+        if (!hasChaseTarget) {
+          // Catch-completion calm settle: never burn Panic Close watts on open road once break is caught
+          const settleWorkers = selectUserTeamWorkers({
             groupRiders: myGroupRiders,
-            focusedUserTeammate: squadOrderLeaderAnchor,
-            upcomingBanners: routeBanners,
-            totalDistanceKm,
-          }) || squadOrderLeaderAnchor || focusedUserTeammate!;
-
-        const trainRiders = getLeadOutTrainRiders(rider.team, myGroupRiders, 2);
-        const trainIdx = trainRiders.findIndex((m) => m.id === rider.id);
-
-        const computeDraftKeepingLeadOutWatts = (
-          anchor: RiderState,
-          maxDraftGapM: number,
-          hardRatio: number
-        ): number => {
-          const hardWatts = Math.round(rider.criticalPower * hardRatio);
-          const gapAhead = rider.distance - anchor.distance;
-          const speedLead = (rider.speed || 0) - (anchor.speed || 0);
-          const anchorSpeed = anchor.speed || rider.speed || 10.0;
-
-          let cappedTargetSpeed: number | null = null;
-          if (gapAhead > maxDraftGapM + 0.9) {
-            cappedTargetSpeed = Math.max(4.0, anchorSpeed - 0.35);
-          } else if (gapAhead > maxDraftGapM || (gapAhead > maxDraftGapM - 0.55 && speedLead > 0.32)) {
-            cappedTargetSpeed = Math.max(4.0, anchorSpeed + 0.06);
-          } else if (speedLead > 0.55) {
-            cappedTargetSpeed = Math.max(4.0, anchorSpeed + 0.30);
-          }
-
-          if (cappedTargetSpeed === null) {
-            return hardWatts;
-          }
-
-          const speedMatch = calculateDraftFollowWattage({
-            followerSpeedMps: rider.speed || cappedTargetSpeed,
-            leaderSpeedMps: cappedTargetSpeed,
-            gapMeters: BIKE_LENGTH + 0.65,
-            targetGapMeters: BIKE_LENGTH + 0.65,
-            isPackDraftMode: false,
-            totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
-            gradient: rider.currentGradient || 0,
-            cdaBase: rider.cdaBase || 0.31,
-            draftReduction: rider.draftBenefit || 0,
-            posture: 'drops',
-            criticalPower: rider.criticalPower || 300,
-            wPrimeBal: rider.wPrimeBal ?? 15000,
-            isBonked: !!rider.isBonked,
+            teamName: rider.team || '',
+            mode: 'control',
+            maxWorkers: 1,
+            minWPrimeRatio: 0.25,
+            out: _userTeamWorkerScratch,
           });
-          const isDescent = (rider.currentGradient || 0) < -0.015;
-          const floorWatts = isDescent ? 0 : Math.round(rider.criticalPower * 0.52);
-          return Math.min(hardWatts, Math.max(floorWatts, speedMatch.targetWatts));
-        };
-
-        const blockerAheadInCenter = myGroupRiders.some(
-          (m) =>
-            m.id !== rider.id &&
-            !(m.team === rider.team && m.teamRole === 'domestique') &&
-            Math.abs(m.laneOffset ?? 0) < 0.25 &&
-            m.distance > rider.distance + 0.1 &&
-            m.distance - rider.distance <= 2.4
-        );
-        const leadOutHardRatio = distToGoMeters <= 3000 ? 1.16 : 1.14;
-
-        if (trainIdx === 1) {
-          // 2nd train rider breaks wind just ahead of the primary Lead-Out pilot (trainRiders[0])
-          const pilot = trainRiders[0];
-          const gapAheadOfPilot = rider.distance - pilot.distance;
-          const gapAheadOfLeader = rider.distance - leadOutTarget.distance;
-          rider.pacelinePhase = 'pulling';
-
-          if (
-            gapAheadOfLeader < 2.2 ||
-            gapAheadOfPilot < 1.3 ||
-            (rider.distance < myGroup.leadDistance - 1.8 && blockerAheadInCenter)
-          ) {
-            rider.pacelineLaneTarget = pickClearLaneOffset(
+          if (settleWorkers.some((w) => w.id === rider.id)) {
+            if (canSafelyMergeToCenter(rider, myGroupRiders)) {
+              rider.pacelineLaneTarget = 0.0;
+            }
+            rider.pacelinePhase = 'pulling';
+            const [sMin, sMax] = chaseCfg.caughtSettleTempoRange;
+            const settleWatts = Math.round(rider.criticalPower * ((sMin + sMax) * 0.5));
+            const regulatedSettle = calculateRegulatedPullWattage({
               rider,
-              [-0.38, -0.62, -0.82],
-              myGroupRiders
-            );
-          } else if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-            rider.pacelineLaneTarget = 0.0;
-          }
-
-          const wattsForPilot = computeDraftKeepingLeadOutWatts(pilot, 2.8, leadOutHardRatio);
-          const wattsForLeader = computeDraftKeepingLeadOutWatts(leadOutTarget, 5.2, leadOutHardRatio);
-          return {
-            targetPower: Math.min(wattsForPilot, wattsForLeader),
-            posture: 'drops',
-            role: 'pull',
-            triggerEmoji: '🔥',
-          };
-        }
-
-        if (trainIdx === 0) {
-          // Primary Lead-Out specialist / strongest domestique directly ahead of the leader
-          const windbreaker = trainRiders[1];
-          const windbreakerActiveAhead = Boolean(
-            windbreaker &&
-              windbreaker.targetRole === 'pull' &&
-              windbreaker.distance >= rider.distance + 1.1 &&
-              windbreaker.distance - rider.distance <= 5.5
-          );
-          const gapAheadOfLeader = rider.distance - leadOutTarget.distance;
-
-          if (gapAheadOfLeader < 1.8 || (rider.distance < myGroup.leadDistance - 1.8 && blockerAheadInCenter && !windbreakerActiveAhead)) {
-            rider.pacelineLaneTarget = pickClearLaneOffset(
-              rider,
-              [-0.38, -0.62, -0.82],
-              myGroupRiders
-            );
-          } else if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-            rider.pacelineLaneTarget = 0.0;
-          }
-
-          if (windbreakerActiveAhead && windbreaker) {
-            // Tuck directly behind windbreaker while shielding the leader in prime draft
-            rider.pacelinePhase = 'following';
-            const followWindbreaker = calculateDraftFollowWattage({
-              followerSpeedMps: rider.speed || windbreaker.speed,
-              leaderSpeedMps: windbreaker.speed,
-              gapMeters: windbreaker.distance - rider.distance,
-              totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
-              gradient: rider.currentGradient || 0,
-              cdaBase: rider.cdaBase || 0.31,
-              draftReduction: rider.draftBenefit || 0,
-              posture: 'drops',
-              criticalPower: rider.criticalPower || 300,
-              wPrimeBal: rider.wPrimeBal ?? 15000,
-              isBonked: !!rider.isBonked,
-              targetGapMeters: BIKE_LENGTH + 0.45,
+              basePullWatts: settleWatts,
+              myGroup,
+              myGroupRiders,
+              allRiders,
+              minPullFloorRatio: 0.55,
+              isUrgentLast10KmChase: false,
             });
-            const leaderDraftCap = computeDraftKeepingLeadOutWatts(leadOutTarget, 3.0, 1.10);
             return {
-              targetPower: Math.min(followWindbreaker.targetWatts, leaderDraftCap),
-              posture: 'drops',
+              targetPower: regulatedSettle.targetWatts,
+              posture: 'hoods',
               role: 'pull',
-              triggerEmoji: '🔥',
             };
           }
-
-          // Solo pilot in 1-man train (or before windbreaker arrives): hard Lead-Out pace keeping leader in draft
-          rider.pacelinePhase = 'pulling';
+          if (protectedLeader && protectedGroupIdx === myGroupIdx) {
+            return computeProtectorEscortDecision(protectedLeader);
+          }
+          const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
           return {
-            targetPower: computeDraftKeepingLeadOutWatts(leadOutTarget, 3.0, leadOutHardRatio),
+            targetPower: draftEval.calculatedWatts,
+            posture: 'hoods',
+            role: 'draft',
+          };
+        }
+
+        if (!isPanicMode) {
+          // Breakaway Mode: ChaseCoalition handles coalition riders above computeAiDecision.
+          // Reserve protectors on leader's nose; if ChaseCoalition is inactive (small group < 6), fallback to threshold pull.
+          if (myGroup.chaseCoalition?.active) {
+            if (protectedLeader && protectedGroupIdx === myGroupIdx) {
+              return computeProtectorEscortDecision(protectedLeader);
+            }
+            const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+            return {
+              targetPower: draftEval.calculatedWatts,
+              posture: 'hoods',
+              role: 'draft',
+            };
+          }
+          const smallGroupWorkers = selectUserTeamWorkers({
+            groupRiders: myGroupRiders,
+            teamName: rider.team || '',
+            mode: 'control',
+            maxWorkers: 2,
+            minWPrimeRatio: 0.22,
+            out: _userTeamWorkerScratch,
+          });
+          if (!smallGroupWorkers.some((w) => w.id === rider.id)) {
+            if (protectedLeader && protectedGroupIdx === myGroupIdx) {
+              return computeProtectorEscortDecision(protectedLeader);
+            }
+            const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+            return {
+              targetPower: draftEval.calculatedWatts,
+              posture: 'hoods',
+              role: 'draft',
+            };
+          }
+          rider.pacelinePhase = 'pulling';
+          const steadyChaseWatts = Math.round(rider.criticalPower * (wPrimeRatio >= 0.35 ? 1.03 : 0.98));
+          const regulatedBreakChase = calculateRegulatedPullWattage({
+            rider,
+            basePullWatts: steadyChaseWatts,
+            myGroup,
+            myGroupRiders,
+            allRiders,
+            minPullFloorRatio: 0.62,
+            isUrgentLast10KmChase: distToGoMeters <= 10000,
+          });
+          return {
+            targetPower: regulatedBreakChase.targetWatts,
             posture: 'drops',
             role: 'pull',
             triggerEmoji: '🔥',
           };
         }
 
-        // Recovering (< 20% -> >= 30% W') OR reserve domestique outside the 2-rider short train:
-        // Recover along shoulder if ahead of train/leader, otherwise sit calmly in draft.
-        rider.pacelinePhase = 'following';
-        const dropAnchor = trainRiders[0] || leadOutTarget;
-        if (rider.isPullOrderRecovering && rider.distance > dropAnchor.distance - 3.0) {
-          rider.pacelineLaneTarget = pickClearLaneOffset(
-            rider,
-            [0.55, 0.72, 0.38],
-            myGroupRiders
-          );
+        // Panic Close Mode (active threat gap <= ~60s): short hard 108-125% CP turns (20-40s),
+        // recruiting unassigned domestiques first and reserving designated protectors until no other helpers remain.
+        const panicWorkers = selectUserTeamWorkers({
+          groupRiders: myGroupRiders,
+          teamName: rider.team || '',
+          mode: 'panic-chase',
+          maxWorkers: chaseCfg.maxPanicWorkers,
+          minWPrimeRatio: rotateWPrimeFloor,
+          out: _userTeamWorkerScratch,
+        });
+        const panicIdx = panicWorkers.findIndex((w) => w.id === rider.id);
+
+        if (panicIdx === -1 || rider.isPullOrderRecovering) {
+          if (protectedLeader && protectedGroupIdx === myGroupIdx && !rider.isPullOrderRecovering) {
+            return computeProtectorEscortDecision(protectedLeader);
+          }
+          rider.pacelinePhase = 'following';
+          if (canSafelyMergeToCenter(rider, myGroupRiders)) {
+            rider.pacelineLaneTarget = 0.0;
+          }
+          const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
           return {
-            targetPower: Math.round(rider.criticalPower * 0.78),
+            targetPower: Math.min(draftEval.calculatedWatts, Math.round(rider.criticalPower * 0.92)),
             posture: 'hoods',
             role: 'draft',
-            triggerEmoji: '💧',
+            triggerEmoji: rider.isPullOrderRecovering ? '💧' : undefined,
           };
         }
+
+        // Preserve smooth shoulder peel-off when rotating off after a Panic turn
+        if (rider.pacelinePhase === 'rotating-off') {
+          const dropEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
+          return {
+            targetPower: dropEval.calculatedWatts,
+            posture: 'hoods',
+            role: 'pull',
+            triggerEmoji: '↩️',
+          };
+        }
+
+        const [turnMinSec, turnMaxSec] = chaseCfg.panicTurnDurationSec;
+        const targetTurnSec = turnMinSec + (turnMaxSec - turnMinSec) * Math.min(1, Math.max(0, (wPrimeRatio - 0.25) / 0.55));
+        const activeFrontPanic = panicWorkers[0];
+        const isFrontPanicPuller =
+          panicIdx === 0 ||
+          rider.distance >= myGroup.leadDistance - 1.5;
+
+        if (isFrontPanicPuller && panicWorkers.length >= 2 && (rider.pullTimer ?? 0) >= targetTurnSec) {
+          rider.pacelinePhase = 'rotating-off';
+          rider.pullTimer = 0;
+          return {
+            targetPower: Math.round(rider.criticalPower * 0.72),
+            posture: 'hoods',
+            role: 'pull',
+            triggerEmoji: '↩️',
+          };
+        }
+
+        if (!isFrontPanicPuller && activeFrontPanic && activeFrontPanic.id !== rider.id) {
+          // Queued Panic worker #2/#3: slide up onto front puller's wheel ready to roll through
+          const gapBehindFront = activeFrontPanic.distance - rider.distance;
+          if (gapBehindFront > 4.0) {
+            rider.pacelineLaneTarget = pickClearLaneOffset(rider, [-0.42, -0.68, 0.42], myGroupRiders);
+            return {
+              targetPower: Math.round(rider.criticalPower * 1.06),
+              posture: 'drops',
+              role: 'pull',
+            };
+          }
+          rider.pacelinePhase = 'following';
+          const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+          return {
+            targetPower: Math.max(draftEval.calculatedWatts, Math.round(rider.criticalPower * 0.85)),
+            posture: 'drops',
+            role: 'pull',
+          };
+        }
+
+        // Active Front Panic Puller: 108-125% CP scaled by gap tightness & late-race urgency
         if (canSafelyMergeToCenter(rider, myGroupRiders)) {
           rider.pacelineLaneTarget = 0.0;
         }
-        const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
-        const capRatio = rider.isPullOrderRecovering ? 0.92 : 0.98;
+        rider.pacelinePhase = 'pulling';
+        const [pMin, pMax] = chaseCfg.panicPowerRange;
+        const gapSec = teamTacticsContext?.activeThreatGapSec ?? 30;
+        const gapUrgency = Math.max(0, Math.min(1, 1 - gapSec / chaseCfg.panicExitGapSec));
+        const lateUrgency = distToGoMeters <= 8000 ? 0.35 : 0;
+        const panicRatio = Math.min(pMax, pMin + (pMax - pMin) * Math.min(1, gapUrgency * 0.75 + lateUrgency));
+        const panicWatts = Math.round(rider.criticalPower * panicRatio);
         return {
-          targetPower: Math.min(draftEval.calculatedWatts, Math.round(rider.criticalPower * capRatio)),
-          posture: 'hoods',
-          role: 'draft',
-          triggerEmoji: rider.isPullOrderRecovering ? '💧' : undefined,
+          targetPower: panicWatts,
+          posture: 'drops',
+          role: 'pull',
+          triggerEmoji: '🔥',
         };
       }
-      if (playerTeamOrder === 'break' && (!rider.attackCooldown || rider.attackCooldown <= 0)) {
+
+      // [4] ATTACK: Dispatch best eligible non-protecting domestique into breakaway / satellite / climb attack.
+      // Designated protectors stay held back on the leader's nose unless zero other eligible teammates remain.
+      if (playerTeamOrder === 'break') {
         const anyTeammateAttackingOrChasing = allRiders.some(
           (r) =>
             r.id !== rider.id &&
@@ -4564,74 +4763,85 @@ function computeAiDecision(
             r.teamRole === 'domestique' &&
             (r.targetRole === 'attack' || r.targetRole === 'bridge' || r.targetRole === 'follow-attack')
         );
-        const breakPriorityScore = (m: RiderState): number => {
-          if (m.stageJob === 'breakaway') return 1000;
-          if (m.stageJob === 'go-for-win') return 500;
-          if (hasPhenotype(m, 'breakaway') || m.isTeamAttacker) return 350;
-          if (
-            m.stageJob === 'mark-gc' ||
-            m.stageJob === 'mark-kom' ||
-            hasPhenotype(m, 'rouleur') ||
-            hasPhenotype(m, 'puncheur') ||
-            hasPhenotype(m, 'classics')
-          ) {
-            return 200;
-          }
-          return 0;
-        };
-        const teamMatesInGroup = myGroupRiders.filter((r) => {
-          if (r.team !== rider.team || r.teamRole !== 'domestique' || isHumanControlledRider(r) || r.isBonked) return false;
-          if (r.attackCooldown && r.attackCooldown > 0) return false;
-          const rW = r.wPrimeMax && r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
-          return rW >= 0.45;
+        const attackCandidates = selectUserTeamWorkers({
+          groupRiders: myGroupRiders,
+          teamName: rider.team || '',
+          mode: 'attack',
+          maxWorkers: 1,
+          minWPrimeRatio: 0.45,
+          out: _userTeamWorkerScratch,
         });
-        const designatedBreaker = [...teamMatesInGroup].sort(
-          (a, b) =>
-            breakPriorityScore(b) - breakPriorityScore(a) ||
-            b.wPrimeBal - a.wPrimeBal ||
-            a.bib - b.bib
-        )[0];
+        const designatedBreaker = attackCandidates[0];
 
-        if (!anyTeammateAttackingOrChasing && designatedBreaker && designatedBreaker.id === rider.id) {
-          const canBridgeBreakAhead =
-            myGroupIdx > 0 &&
-            groups[0] &&
-            groups[0].riderIds.length <= 6 &&
-            !groupAheadIsTeammateBreak &&
-            groups[0].leadDistance - rider.distance > 18 &&
-            groups[0].leadDistance - rider.distance <= 400;
+        if (
+          !rider.attackCooldown ||
+          rider.attackCooldown <= 0
+        ) {
+          if (!anyTeammateAttackingOrChasing && designatedBreaker && designatedBreaker.id === rider.id) {
+            const canBridgeBreakAhead =
+              myGroupIdx > 0 &&
+              groups[0] &&
+              groups[0].riderIds.length <= 6 &&
+              !groupAheadIsTeammateBreak &&
+              groups[0].leadDistance - rider.distance > 18 &&
+              groups[0].leadDistance - rider.distance <= 400;
 
-          if (canBridgeBreakAhead && wPrimeRatio >= 0.45 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
-            activatePlayerOrderedBreakaway(rider);
-            rider.chaseCommitTimer = 10.0;
-            const bridgeEval = calculateTacticalWattage(rider, 'bridge', allRiders, groups);
-            return {
-              targetPower: bridgeEval.calculatedWatts,
-              posture: 'drops',
-              role: 'bridge',
-              triggerEmoji: '⚡',
-              speech: 'Bridging to the breakaway!',
-            };
-          }
-          if (wPrimeRatio >= 0.60) {
-            activatePlayerOrderedBreakaway(rider);
-            rider.attackCooldown = 45.0;
-            rider.attackCommitTimer = 5.0;
-            return {
-              targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.52)),
-              posture: 'drops',
-              role: 'attack',
-              triggerEmoji: '⚡',
-              speech: 'Launching team breakaway!',
-            };
+            if (canBridgeBreakAhead && wPrimeRatio >= 0.45 && (!rider.chaseCooldown || rider.chaseCooldown <= 0)) {
+              activatePlayerOrderedBreakaway(rider);
+              rider.chaseCommitTimer = 10.0;
+              const bridgeEval = calculateTacticalWattage(rider, 'bridge', allRiders, groups);
+              return {
+                targetPower: bridgeEval.calculatedWatts,
+                posture: 'drops',
+                role: 'bridge',
+                triggerEmoji: '⚡',
+                speech: 'Bridging to the breakaway!',
+              };
+            }
+            if (wPrimeRatio >= 0.60) {
+              activatePlayerOrderedBreakaway(rider);
+              rider.attackCooldown = 45.0;
+              rider.attackCommitTimer = 5.0;
+              return {
+                targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.52)),
+                posture: 'drops',
+                role: 'attack',
+                triggerEmoji: '⚡',
+                speech: 'Launching team breakaway!',
+              };
+            }
           }
         }
+
+        // Non-attacking protectors stay glued on leader's nose while teammate attacks
+        if (protectedLeader && protectedGroupIdx === myGroupIdx) {
+          return computeProtectorEscortDecision(protectedLeader);
+        }
       }
-      // Player commanded 'work' ('Pace'): treated like Rotate & Pull for teams.
-      // Domestiques participate in the group paceline rotation alongside any AI Pace teams,
-      // rotating off after their pull turn behind the active Pace workers and taking turns on the front.
-      if (playerTeamOrder === 'work') {
-        if (wPrimeRatio < 0.15 || rider.isBonked) {
+
+      // [2] CONTROL (Smart Gatekeeper + Steady Front Tempo / Defensive Climb Tempo):
+      //  - Also handles legacy 'work' when invoked in race mode by older callers/tests.
+      //  - Recruits unassigned domestiques first; holds designated protectors on the player's nose.
+      //  - Flat/rolling: 82-90% CP front tempo allowing low-threat breaks up to leash; auto-surges (102-115% CP)
+      //    when a dangerous GC / stage-relevant rival attacks (`gatekeeperActive`).
+      //  - Climbs: steady defensive mountain tempo (88-94% CP) to deter attacks while preserving W'.
+      if (playerTeamOrder === 'control' || playerTeamOrder === 'work') {
+        const ctrlCfg = TEAM_TACTICS_CONFIG.control;
+        const gatekeeperActive = Boolean(teamTacticsContext?.gatekeeperActive);
+        const controlWorkers = selectUserTeamWorkers({
+          groupRiders: myGroupRiders,
+          teamName: rider.team || '',
+          mode: gatekeeperActive ? 'gatekeeper' : 'control',
+          maxWorkers: gatekeeperActive ? ctrlCfg.maxGatekeeperWorkers : ctrlCfg.maxTempoWorkers,
+          minWPrimeRatio: ctrlCfg.workerMinWPrimeRatio,
+          out: _userTeamWorkerScratch,
+        });
+        const isControlWorker = controlWorkers.some((w) => w.id === rider.id);
+
+        if (!isControlWorker || wPrimeRatio < 0.15 || rider.isBonked) {
+          if (protectedLeader && protectedGroupIdx === myGroupIdx && !rider.isBonked && wPrimeRatio >= 0.18) {
+            return computeProtectorEscortDecision(protectedLeader);
+          }
           rider.pacelinePhase = 'following';
           if (canSafelyMergeToCenter(rider, myGroupRiders)) {
             rider.pacelineLaneTarget = 0.0;
@@ -4641,12 +4851,11 @@ function computeAiDecision(
             targetPower: draftEval.calculatedWatts,
             posture: 'hoods',
             role: 'draft',
-            triggerEmoji: '💧',
+            triggerEmoji: wPrimeRatio < 0.15 ? '💧' : undefined,
           };
         }
 
         // Preserve 'rotating-off' phase so updateGroupPacelines drops the rider smoothly along shoulder
-        // behind the last active Pace worker without collapsing into sit-in tail drop.
         if (rider.pacelinePhase === 'rotating-off') {
           const dropEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
           return {
@@ -4664,11 +4873,10 @@ function computeAiDecision(
         const isActivePacePuller =
           !pState ||
           pState.activePullerId === rider.id ||
-          rider.pacelinePhase === 'pulling';
+          rider.pacelinePhase === 'pulling' ||
+          controlWorkers[0]?.id === rider.id;
 
         if (!isActivePacePuller) {
-          // Queued in Pace rotation behind current front puller (teammate or AI Pace team):
-          // slide up around sit-in traffic if far back (> 6m behind active front puller), otherwise draft in queue.
           const gapBehindPaceFront = activeFrontPuller
             ? activeFrontPuller.distance - rider.distance
             : 0;
@@ -4687,9 +4895,9 @@ function computeAiDecision(
               myGroupRiders
             );
             const catchPaceWatts = Math.min(
-              Math.round(rider.criticalPower * 1.00),
+              Math.round(rider.criticalPower * (gatekeeperActive ? 1.06 : 0.98)),
               Math.max(
-                Math.round(rider.criticalPower * 0.90),
+                Math.round(rider.criticalPower * 0.88),
                 Math.round((activeFrontPuller?.power || rider.criticalPower * 0.85) + 15)
               )
             );
@@ -4697,7 +4905,7 @@ function computeAiDecision(
               targetPower: catchPaceWatts,
               posture: 'drops',
               role: 'pull',
-              triggerEmoji: '🚴',
+              triggerEmoji: gatekeeperActive ? '🛡️' : '🚴',
             };
           }
           if (canSafelyMergeToCenter(rider, myGroupRiders)) {
@@ -4713,18 +4921,7 @@ function computeAiDecision(
 
         const workAnchor = squadOrderLeaderAnchor || focusedUserTeammate!;
         const gapAheadOfFocused = rider.distance - workAnchor.distance;
-        const workMatesAhead = myGroupRiders
-          .filter(
-            (m) =>
-              m.team === rider.team &&
-              m.teamRole === 'domestique' &&
-              m.id !== workAnchor.id &&
-              !m.isBonked &&
-              m.distance >= workAnchor.distance + 1.8
-          )
-          .sort((a, b) => a.distance - b.distance);
-        const aheadIdx = Math.max(0, workMatesAhead.findIndex((m) => m.id === rider.id));
-        const desiredMaxGap = 2.4 + Math.min(2, aheadIdx) * 2.2;
+        const desiredMaxGap = 2.4 + Math.min(2, Math.max(0, controlWorkers.findIndex((w) => w.id === rider.id))) * 2.2;
 
         const blockerInCenter = myGroupRiders.some(
           (m) =>
@@ -4743,17 +4940,17 @@ function computeAiDecision(
           );
           rider.pacelinePhase = 'pulling';
           const advanceWatts = Math.min(
-            Math.round(rider.criticalPower * 1.02),
+            Math.round(rider.criticalPower * (gatekeeperActive ? 1.12 : 1.00)),
             Math.max(
-              Math.round(rider.criticalPower * 0.94),
-              Math.round((workAnchor.power || rider.criticalPower * 0.85) + 25)
+              Math.round(rider.criticalPower * 0.92),
+              Math.round((workAnchor.power || rider.criticalPower * 0.85) + 22)
             )
           );
           return {
             targetPower: advanceWatts,
             posture: 'drops',
             role: 'pull',
-            triggerEmoji: '🚴',
+            triggerEmoji: gatekeeperActive ? '🛡️' : '🚴',
           };
         }
 
@@ -4761,70 +4958,96 @@ function computeAiDecision(
           rider.pacelineLaneTarget = 0.0;
         }
         rider.pacelinePhase = 'pulling';
-        const leadBreakAhead = myGroupIdx > 0 ? groups[0] : undefined;
-        const workBreakThreat = evaluateBreakawayThreatForGroup(
-          leadBreakAhead,
-          myGroup,
-          allRiders,
-          totalDistanceKm
-        );
-        const isChasingBreak =
-          myGroupIdx > 0 &&
-          Boolean(leadBreakAhead) &&
-          workBreakThreat.gapMeters > 18;
-        const isUrgentBreakChase =
-          isChasingBreak &&
-          (workBreakThreat.severity === 'urgent' || workBreakThreat.distToGoMeters <= 10000);
-        const isClimbSector = rider.currentGradient > 0.04;
-        const baseTrainRatio = isUrgentBreakChase
-          ? (wPrimeRatio >= 0.35
-              ? workBreakThreat.distToGoMeters <= 5000
-                ? 1.08
-                : 1.05
-              : 0.99)
-          : isChasingBreak
-          ? 0.99
-          : isClimbSector
-          ? 0.98
-          : 0.93;
-        let trainWatts = Math.round(rider.criticalPower * baseTrainRatio);
 
-        if (gapAheadOfFocused > 8.0 || gapAheadOfFocused > desiredMaxGap + 3.2) {
-          const leaderSpeed = workAnchor.speed || rider.speed;
-          const speedPenalty = rider.speed > leaderSpeed + 0.3 ? 0.74 : 0.83;
-          trainWatts = Math.min(trainWatts, Math.round(rider.criticalPower * speedPenalty));
-        } else if (gapAheadOfFocused > desiredMaxGap + 1.2) {
-          trainWatts = Math.round(trainWatts * 0.92);
+        const isClimbControl =
+          teamTacticsContext?.trainContextMode === 'mountain' ||
+          rider.currentGradient >= TEAM_TACTICS_CONFIG.climbContext.enterGradient;
+
+        let baseControlRatio: number;
+        if (gatekeeperActive) {
+          // Automatic Gatekeeper surge: neutralize dangerous GC / stage-relevant rival move
+          const [gMin, gMax] = ctrlCfg.gatekeeperPowerRange;
+          const threatSeverity = Math.max(
+            0,
+            Math.min(
+              1,
+              ((teamTacticsContext?.gatekeeperPeakThreatScore ?? 0.7) - ctrlCfg.gatekeeperThreatThreshold) /
+                Math.max(0.1, 1 - ctrlCfg.gatekeeperThreatThreshold)
+            )
+          );
+          baseControlRatio = gMin + (gMax - gMin) * threatSeverity;
+          if (controlWorkers.length >= 2 && (rider.pullTimer ?? 0) >= ctrlCfg.gatekeeperTurnSec) {
+            rider.pacelinePhase = 'rotating-off';
+            rider.pullTimer = 0;
+            return {
+              targetPower: Math.round(rider.criticalPower * 0.74),
+              posture: 'hoods',
+              role: 'pull',
+              triggerEmoji: '↩️',
+            };
+          }
+        } else if (isClimbControl) {
+          // Defensive mountain tempo: steady 88-94% CP to deter early attacks without draining team W'
+          const [cMin, cMax] = ctrlCfg.climbTempoRange;
+          const gradeFrac = Math.max(0, Math.min(1, ((rider.currentGradient || 0.05) - 0.045) / 0.05));
+          baseControlRatio = cMin + (cMax - cMin) * gradeFrac;
+        } else {
+          // Flat/rolling Control: allow low-threat breaks up to leash at 82-90% CP; cap above leash at 94-100% CP
+          const breakGapSec = teamTacticsContext?.controlBreakGapSec ?? 0;
+          const leashSec = Math.max(30, teamTacticsContext?.controlLeashSec ?? ctrlCfg.defaultLeashSec);
+          if (breakGapSec > leashSec) {
+            const [overMin, overMax] = ctrlCfg.leashOverCapRange;
+            const overFrac = Math.max(0, Math.min(1, (breakGapSec - leashSec) / 60));
+            baseControlRatio = overMin + (overMax - overMin) * overFrac;
+          } else if (breakGapSec > 1.0) {
+            const [fMin, fMax] = ctrlCfg.flatTempoRange;
+            const leashFrac = Math.max(0, Math.min(1, breakGapSec / leashSec));
+            baseControlRatio = fMin + (fMax - fMin) * leashFrac;
+          } else {
+            const [fMin, fMax] = ctrlCfg.flatTempoRange;
+            baseControlRatio = (fMin + fMax) * 0.5;
+          }
         }
 
-        const regulatedWork = calculateRegulatedPullWattage({
+        let controlWatts = Math.round(rider.criticalPower * baseControlRatio);
+        if (!gatekeeperActive) {
+          if (gapAheadOfFocused > 8.0 || gapAheadOfFocused > desiredMaxGap + 3.6) {
+            const leaderSpeed = workAnchor.speed || rider.speed;
+            const speedPenalty = rider.speed > leaderSpeed + 0.3 ? 0.76 : 0.84;
+            controlWatts = Math.min(controlWatts, Math.round(rider.criticalPower * speedPenalty));
+          } else if (gapAheadOfFocused > desiredMaxGap + 2.0) {
+            controlWatts = Math.round(controlWatts * 0.93);
+          }
+        }
+
+        const regulatedControl = calculateRegulatedPullWattage({
           rider,
-          basePullWatts: trainWatts,
+          basePullWatts: controlWatts,
           myGroup,
           myGroupRiders,
           allRiders,
-          minPullFloorRatio: isUrgentBreakChase ? 0.62 : 0.52,
-          isUrgentLast10KmChase: isUrgentBreakChase,
+          minPullFloorRatio: gatekeeperActive ? 0.65 : 0.54,
+          isUrgentLast10KmChase: gatekeeperActive,
         });
 
         return {
-          targetPower: regulatedWork.targetWatts,
-          posture: 'drops',
+          targetPower: regulatedControl.targetWatts,
+          posture: gatekeeperActive ? 'drops' : isClimbControl ? 'hoods' : 'drops',
           role: 'pull',
-          triggerEmoji: '🚴',
+          triggerEmoji: gatekeeperActive ? '🛡️' : '🚴',
         };
       }
     }
 
     // If a domestique accidentally stepped just ahead of focused leader's group (<= 35m)
-    // during Sit-In / Control / Pull orders, wait gently rather than riding off solo.
+    // during Sit-In / Control / Chase orders, wait gently rather than riding off solo.
     if (
       !rider.playerOrderedBreakaway &&
       squadOrderLeaderAnchor &&
       squadOrderLeaderAnchor.team === rider.team &&
       squadAnchorGroupIdx !== -1 &&
       squadAnchorGroupIdx > myGroupIdx &&
-      (playerTeamOrder === 'work' || playerTeamOrder === 'chase' || playerTeamOrder === 'sit-in') &&
+      (playerTeamOrder === 'work' || playerTeamOrder === 'control' || playerTeamOrder === 'chase' || playerTeamOrder === 'sit-in') &&
       rider.distance - squadOrderLeaderAnchor.distance <= 35.0
     ) {
       const targetAnchorSpeed = Math.max(
@@ -4855,6 +5078,83 @@ function computeAiDecision(
         posture: 'hoods',
         role: 'draft',
       };
+    }
+
+    // Rival AI Smart Gatekeeper Parity:
+    // Defending non-user GC/sprint squads evaluate breakaway/attack threats via the shared
+    // zero-GC `evaluateControlThreat` helper so dangerous GC/stage moves trigger a controlled
+    // Gatekeeper surge (102-115% CP) while low-threat moves stay on the leash.
+    if (
+      !isUserManagedSquad &&
+      !rider.isPlayer &&
+      !rider.isBonked &&
+      rider.team &&
+      myLeader &&
+      !myLeader.hasFinished &&
+      leaderGroupIdx === myGroupIdx &&
+      rider.stageJob !== 'breakaway' &&
+      rider.stageJob !== 'mark-gc' &&
+      rider.stageJob !== 'mark-kom' &&
+      wPrimeRatio >= TEAM_TACTICS_CONFIG.control.workerMinWPrimeRatio &&
+      !rider.isPullOrderRecovering
+    ) {
+      const isDefendingGcOrSprintSquad =
+        (myLeader.gcRank ?? 99) <= 3 ||
+        myLeader.teamTarget === 'gc' ||
+        myLeader.teamTarget === 'sprint' ||
+        myLeader.isProtectedSprinter === true;
+      if (isDefendingGcOrSprintSquad) {
+        const ctrlCfg = TEAM_TACTICS_CONFIG.control;
+        const stageKind = classifyStageThreatProfile(getActiveRoute());
+        const threat = evaluateControlThreat({
+          player: myLeader,
+          playerGroup: myGroup,
+          playerGroupIdx: myGroupIdx,
+          groups,
+          allRiders,
+          stageKind,
+          distToFinishKm: distToGoMeters / 1000,
+          userTeamName: rider.team,
+          excludeUserTeam: false,
+        });
+        if (
+          threat.peakThreatScore >= ctrlCfg.gatekeeperThreatThreshold &&
+          threat.peakThreatGapSec <= ctrlCfg.gatekeeperMaxGapSec
+        ) {
+          const gkWorkers = selectUserTeamWorkers({
+            groupRiders: myGroupRiders,
+            teamName: rider.team,
+            mode: 'control',
+            maxWorkers: ctrlCfg.maxGatekeeperWorkers,
+            minWPrimeRatio: ctrlCfg.workerMinWPrimeRatio,
+            out: _rivalGatekeeperWorkerScratch,
+          });
+          if (gkWorkers.some((w) => w.id === rider.id)) {
+            if (canSafelyMergeToCenter(rider, myGroupRiders)) {
+              rider.pacelineLaneTarget = 0.0;
+            }
+            rider.pacelinePhase = 'pulling';
+            const [gMin, gMax] = ctrlCfg.gatekeeperPowerRange;
+            const surgeRatio = gMin + (gMax - gMin) * Math.min(1, Math.max(0, (wPrimeRatio - 0.25) / 0.5));
+            const rawGkWatts = Math.round(rider.criticalPower * surgeRatio);
+            const regulatedGk = calculateRegulatedPullWattage({
+              rider,
+              basePullWatts: rawGkWatts,
+              myGroup,
+              myGroupRiders,
+              allRiders,
+              minPullFloorRatio: 0.65,
+              isUrgentLast10KmChase: distToGoMeters <= 10000,
+            });
+            return {
+              targetPower: regulatedGk.targetWatts,
+              posture: 'drops',
+              role: 'pull',
+              triggerEmoji: '🛡️',
+            };
+          }
+        }
+      }
     }
 
     // --- Stage-Job Specific Domestique Behaviors ---

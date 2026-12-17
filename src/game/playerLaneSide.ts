@@ -1,8 +1,23 @@
 import { RiderState } from './types.ts';
+import { PELOTON_POSITIONING_CONFIG } from './pelotonPositioningConfig.ts';
 
 export type PlayerLaneSide = 'left' | 'right';
 
 export const PLAYER_LANE_SIDE_DURATION_SEC = 45.0;
+
+function releaseTeammateTetherOnManualSteer(rider: RiderState): void {
+  if (rider.tetheredTeammateId) {
+    rider.tetherCooldownTeammateId = rider.tetheredTeammateId;
+    rider.tetherReacquireCooldownSec =
+      PELOTON_POSITIONING_CONFIG.teammateTether.reacquireCooldownSec;
+    rider.tetheredTeammateId = null;
+    rider.tetheredTeammateName = null;
+  }
+  rider.surgeSlipSurplusSec = 0;
+  rider.surgeSlipSide = 0;
+  rider.surgeSlipTimerSec = 0;
+  rider.surgeSlipBlockerId = null;
+}
 
 /**
  * Resolves whether the player's tactical Left/Right road-side preference is currently active,
@@ -57,7 +72,7 @@ export function getEffectivePlayerLaneSide(
 /**
  * Handles directional Left / Right keyboard step:
  * - If already holding the opposite side, tapping the opposite key cancels back to Center ('null').
- * - If at Center, engages the requested side for 45 seconds.
+ * - If at Center, engages the requested side for 45 seconds and cleanly releases any teammate wheel-tether.
  * - If already holding the same side, refreshes the 45-second timer.
  */
 export function applyPlayerLaneSideDirectionStep(
@@ -73,6 +88,7 @@ export function applyPlayerLaneSideDirectionStep(
   const prevTimer = rider.playerLaneSideTimer ?? 0;
   rider.playerLaneSide = direction;
   rider.playerLaneSideTimer = PLAYER_LANE_SIDE_DURATION_SEC;
+  releaseTeammateTetherOnManualSteer(rider);
   return {
     side: direction,
     timerSec: PLAYER_LANE_SIDE_DURATION_SEC,
@@ -97,6 +113,7 @@ export function setPlayerLaneSideExplicit(
   const prevTimer = rider.playerLaneSideTimer ?? 0;
   rider.playerLaneSide = side;
   rider.playerLaneSideTimer = PLAYER_LANE_SIDE_DURATION_SEC;
+  releaseTeammateTetherOnManualSteer(rider);
   return {
     side,
     timerSec: PLAYER_LANE_SIDE_DURATION_SEC,

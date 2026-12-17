@@ -272,11 +272,33 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
   assert.equal(order.showWattMeter, false, 'Following an attack is reactive with no watt meter');
   assert.doesNotMatch(order.message, /\bZ[1-6]\b/);
 
-  // 6. Lead-Out Team Order ('chase') -> Lead-Out Pilot/Windbreaker (watt-based) or Reserve (visual)
+  // 6. Active Sprint/Mountain Train slot -> Train Pilot / Train Slot directive (watt-based)
   topRival.targetRole = 'draft';
   topRival.power = topRival.criticalPower * 0.75;
   player.stageJob = 'protect-leader';
+  player.sprintTrainStatus = 'IN_TRAIN';
+  player.sprintTrainMode = 'sprint';
+  player.sprintTrainPhase = 'PULLING';
+  player.sprintTrainSlotIndex = 0;
   groups = partitionPelotonGroups(peloton);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'control',
+    totalDistanceKm: 40,
+    stageProfile: profile,
+  });
+  assert.ok(order);
+  assert.equal(order.id, 'train-pilot', `Expected train-pilot order, got ${order.id}`);
+  assert.equal(order.showWattMeter, true, 'Train pilot should display watt meter');
+  assert.match(order.message, /\bZ[1-6]\b/, 'Watt-based train pilot directive should retain zone hint');
+
+  // Clear train state and verify unified [3] Chase with no breakaway ahead settles cleanly
+  player.sprintTrainStatus = 'IDLE';
+  player.sprintTrainMode = null;
+  player.sprintTrainPhase = null;
+  player.sprintTrainSlotIndex = null;
   order = evaluatePlayerDomestiqueDsOrder({
     player,
     allRiders: peloton,
@@ -286,34 +308,29 @@ test('evaluatePlayerDomestiqueDsOrder issues identical orders to AI domestique t
     stageProfile: profile,
   });
   assert.ok(order);
-  assert.ok(
-    order.id === 'leadout-pilot' || order.id === 'leadout-windbreaker' || order.id === 'leadout-reserve',
-    `Expected leadout order, got ${order.id}`
-  );
-  if (order.id === 'leadout-pilot' || order.id === 'leadout-windbreaker') {
-    assert.equal(order.showWattMeter, true, 'Lead-Out pilot and windbreaker should display watt meter');
-    assert.match(order.message, /\bZ[1-6]\b/, 'Watt-based lead-out directive should retain zone hint');
-  } else {
-    assert.equal(order.showWattMeter, false, 'Lead-Out reserve sit-in should not display watt meter');
-    assert.doesNotMatch(order.message, /\bZ[1-6]\b/);
-  }
+  assert.equal(order.id, 'chase-caught-settle', `Expected chase-caught-settle when no group ahead, got ${order.id}`);
+  assert.equal(order.showWattMeter, true);
 
-  // 7. Team Pace Order ('work') -> Front pull or pace queue (watt-based)
+  // 7. Unified [2] Control Order ('control' / legacy 'work') -> Front pull or control queue (watt-based)
   order = evaluatePlayerDomestiqueDsOrder({
     player,
     allRiders: peloton,
     groups,
-    playerTeamOrder: 'work',
+    playerTeamOrder: 'control',
     totalDistanceKm: 40,
     stageProfile: profile,
   });
   assert.ok(order);
   assert.ok(
-    order.id === 'pace-pull-front' || order.id === 'pace-queue' || order.id === 'pace-rotating-off',
-    `Expected pace pull order, got ${order.id}`
+    order.id === 'control-pull-front' ||
+      order.id === 'control-mtn-tempo' ||
+      order.id === 'control-gatekeep-pull' ||
+      order.id === 'control-queue' ||
+      order.id === 'control-rotating-off',
+    `Expected unified control pull order, got ${order.id}`
   );
-  assert.equal(order.showWattMeter, true, 'Team Pace pulls should enable the watt target meter');
-  assert.match(order.message, /\bZ[1-6]\b/, 'Watt-based Pace pull should retain zone hint');
+  assert.equal(order.showWattMeter, true, 'Unified Control pulls should enable the watt target meter');
+  assert.match(order.message, /\bZ[1-6]\b/, 'Watt-based Control pull should retain zone hint');
 });
 
 test('evaluateBreakawayThreatForGroup tightens leash smoothly by distance remaining and breakaway threat', () => {
@@ -336,12 +353,12 @@ test('evaluateBreakawayThreatForGroup tightens leash smoothly by distance remain
     return partitionPelotonGroups(peloton, []);
   };
 
-  // Early stage (5km into 50km -> 90% left): low-threat solo domestique has ~85-90s leash
+  // Early stage (5km into 50km -> 90% left): low-threat solo domestique has terrain-aware early leash (~55-92s)
   let groups = setPackAt(5000, 5400, [lowRatedDom]); // ~35s gap
   const earlyCalm = evaluateBreakawayThreatForGroup(groups[0], groups[1], peloton, 50);
   assert.ok(
-    earlyCalm.dynamicLeashSeconds >= 75 && earlyCalm.dynamicLeashSeconds <= 92,
-    `Expected early low-threat leash ~75-92s, got ${earlyCalm.dynamicLeashSeconds}s`
+    earlyCalm.dynamicLeashSeconds >= 55 && earlyCalm.dynamicLeashSeconds <= 92,
+    `Expected early low-threat leash ~55-92s, got ${earlyCalm.dynamicLeashSeconds}s`
   );
   assert.equal(earlyCalm.exceedsLeash, false);
 
@@ -424,7 +441,7 @@ test('Autonomous DS and rival AI teams chase dangerous breakaways when a weaker 
   });
   assert.equal(step.order, 'sit-in', 'Should hold fire while teammate breakaway is calmly inside dynamic leash');
 
-  // Scenario B: Breakaway grows to ~105s (~1200m) at 25km into 50km -> exceeds leash -> DS switches squad to PACE ('work')!
+  // Scenario B: Breakaway grows to ~105s (~1200m) at 25km into 50km -> exceeds leash -> DS switches squad to CHASE ('chase')!
   groups = placeBreakAtGapMeters(25000, 1210);
   step = stepAutonomousDomestiqueDsOrder({
     state: step.nextState,
@@ -435,11 +452,11 @@ test('Autonomous DS and rival AI teams chase dangerous breakaways when a weaker 
     totalDistanceKm: 50,
     stageProfile: profile,
   });
-  assert.equal(step.order, 'work', 'DS must switch squad to PACE when breakaway exceeds leash with weaker teammate up front');
+  assert.equal(step.order, 'chase', 'DS must switch squad to CHASE when breakaway exceeds leash with weaker teammate up front');
   assert.equal(step.changed, true);
-  assert.match(step.radioMessage || '', /PACE/i);
+  assert.match(step.radioMessage || '', /CHASE/i);
 
-  // Verify the player's live DS HUD now commands a watt-metered Pace chase pull!
+  // Verify the player's live DS HUD now commands a watt-metered Chase pull!
   const hudOrder = evaluatePlayerDomestiqueDsOrder({
     player,
     allRiders: peloton,
@@ -450,8 +467,14 @@ test('Autonomous DS and rival AI teams chase dangerous breakaways when a weaker 
   });
   assert.ok(hudOrder);
   assert.equal(hudOrder.showWattMeter, true);
-  assert.ok(hudOrder.id === 'pace-pull-front' || hudOrder.id === 'pace-queue');
-  assert.match(hudOrder.directiveTitle, /CHASE|PACE/i);
+  assert.ok(
+    hudOrder.id === 'chase-coalition-pull' ||
+      hudOrder.id === 'chase-coalition-queue' ||
+      hudOrder.id === 'chase-panic-pull' ||
+      hudOrder.id === 'chase-panic-queue',
+    `Expected unified chase pull order, got ${hudOrder.id}`
+  );
+  assert.match(hudOrder.directiveTitle, /CHASE|CLOSE GAP/i);
 
   // Verify rival AI team with weaker domestique in break & L1 in peloton is ALSO authorized to chase
   const rivalPelotonMembers = peloton.filter(
@@ -479,7 +502,7 @@ test('Autonomous DS and rival AI teams chase dangerous breakaways when a weaker 
     `Expected non-breakaway teams with protected leaders to form the chase coalition, got [${controllingTeams.join(', ')}]`
   );
 
-  // Scenario C: Anti-flapping hysteresis holds PACE even when gap shrinks to 70% of leash
+  // Scenario C: Anti-flapping hysteresis holds CHASE even when gap shrinks to 72% of leash
   groups = placeBreakAtGapMeters(28000, Math.round(threat.dynamicLeashSeconds * 0.72 * 11.5));
   step = stepAutonomousDomestiqueDsOrder({
     state: step.nextState,
@@ -490,7 +513,7 @@ test('Autonomous DS and rival AI teams chase dangerous breakaways when a weaker 
     totalDistanceKm: 50,
     stageProfile: profile,
   });
-  assert.equal(step.order, 'work', 'Hysteresis should keep PACE active until breakaway is pulled safely below ~55% of leash');
+  assert.equal(step.order, 'chase', 'Hysteresis should keep CHASE active until breakaway is pulled safely below ~55% of leash');
 
   // Scenario D: When our L1 leader IS the one in the breakaway, DS holds fire and switches back to SIT IN
   breakIds.clear();
@@ -548,7 +571,7 @@ test('Autonomous DS switches to Lead Out in the finale and respects neutralized 
 
   // 1. Neutralized start -> always Sit In
   let groups = setUnifiedAt(1000);
-  let dsState = createInitialAutonomousDsState('work');
+  let dsState = createInitialAutonomousDsState('control');
   let step = stepAutonomousDomestiqueDsOrder({
     state: dsState,
     player,
@@ -562,7 +585,7 @@ test('Autonomous DS switches to Lead Out in the finale and respects neutralized 
   });
   assert.equal(step.order, 'sit-in');
 
-  // 2. Approaching intermediate sprint banner (1.5 km away) with sprint leader -> Lead Out ('chase')
+  // 2. Approaching intermediate sprint banner (1.5 km away) with sprint leader -> Control + Sprint Train formation
   groups = setUnifiedAt(18500);
   step = stepAutonomousDomestiqueDsOrder({
     state: step.nextState,
@@ -574,10 +597,12 @@ test('Autonomous DS switches to Lead Out in the finale and respects neutralized 
     stageProfile: profile,
     routeBanners: sprintBanners,
   });
-  assert.equal(step.order, 'chase', 'DS should form Lead-Out train approaching intermediate sprint for sprint leader');
-  assert.match(step.radioMessage || '', /LEAD-OUT/i);
+  assert.equal(step.order, 'control', 'DS should switch to unified Control while forming Sprint Train approaching intermediate sprint');
+  assert.equal(step.wantTrainFormation, true, 'DS should signal Sprint Train formation approaching intermediate sprint');
+  assert.equal(step.trainMode, 'sprint');
+  assert.match(step.radioMessage || '', /SPRINT TRAIN/i);
 
-  // 3. Final 3.0 km to finish -> Lead Out ('chase')
+  // 3. Final 3.0 km to finish -> Control + Sprint Train formation
   groups = setUnifiedAt(37000);
   dsState = createInitialAutonomousDsState('sit-in');
   step = stepAutonomousDomestiqueDsOrder({
@@ -589,7 +614,9 @@ test('Autonomous DS switches to Lead Out in the finale and respects neutralized 
     totalDistanceKm: 40,
     stageProfile: profile,
   });
-  assert.equal(step.order, 'chase', 'DS should call Lead Out inside final 3.8 km');
+  assert.equal(step.order, 'control', 'DS should hold unified Control + Sprint Train inside final 3.8 km');
+  assert.equal(step.wantTrainFormation, true);
+  assert.equal(step.trainMode, 'sprint');
 
   // 4. Exhausted domestique workforce -> falls back to Sit In so squad recovers
   for (const r of peloton) {

@@ -25,7 +25,7 @@ export type AeroPosture = 'hoods' | 'drops' | 'super-tuck' | 'aero-tuck' | 'stan
 
 export type DifficultyLevel = 'easy' | 'normal' | 'hard' | 'expert';
 
-export type TeamOrder = 'warmup' | 'work' | 'sit-in' | 'chase' | 'break';
+export type TeamOrder = 'warmup' | 'work' | 'control' | 'sit-in' | 'chase' | 'break';
 
 export type BreakawayCoopChoice = 'pull' | 'sit-in';
 
@@ -103,9 +103,11 @@ export type SprintTrainRiderStatus =
   | 'WHEEL_SURFING';
 
 export type SprintTrainPhase = 'ALIGNING' | 'PULLING';
+export type SprintTrainMode = 'sprint' | 'mountain';
 
 export interface TrainAnchor {
   teamName: string;
+  trainMode?: SprintTrainMode; // 'sprint' (default, <= 3 riders) vs 'mountain' (climbs, <= 5 riders)
   laneIndex: number;       // 0..3 virtual corridor index (Far Left .. Far Right)
   laneNormX: number;       // -1..+1 normalized road corridor coordinate (synced across 2D & 3D)
   laneLabel: string;       // Human-readable corridor label ('Far Left', 'Center-Left', 'Center-Right', 'Far Right')
@@ -113,22 +115,24 @@ export interface TrainAnchor {
   targetSpeedMps: number;  // Anchor forward speed (peloton front speed during ALIGNING, active pull pace during PULLING)
   pelotonFrontSpeedMps: number; // Latest peloton front speed (m/s) for ALIGNING speed hold & Look-Back throttle
   riderSpacingM: number;   // Slot spacing in meters (front puller at 0, Protected Sprinter at N)
-  riderIds: string[];      // Ordered active train riders [slot 0 puller, ..., slot N Protected Sprinter]
+  riderIds: string[];      // Ordered active train riders [slot 0 puller, ..., slot N Protected Sprinter/Leader]
   protectedSprinterId: string;
   teamSprintRating: number;
   triggeredAtMetersToGo: number;
   isPlayerTeam: boolean;
-  phase: SprintTrainPhase; // Decoupled state: ALIGNING (Form Train) vs PULLING (Full Gas / AI trigger)
-  fullGasActive: boolean;  // True when train is actively PULLING (player clicked Full Gas or AI pull triggered)
+  phase: SprintTrainPhase; // Decoupled state: ALIGNING (Form Train) vs PULLING (Full Gas / Drill It / AI trigger)
+  fullGasActive: boolean;  // True when train is actively PULLING (player clicked Full Gas / Drill It or AI pull triggered)
   fullGasRiderId: string | null;
   lookBackWaiting: boolean; // True when slot 0 is throttling back to wait for slot 1 / Protected Sprinter gap
+  lookBackThrottleFactor?: number; // Continuous 0..1 smooth look-back throttle for Mountain Train climbs
   pullGateCleared: boolean; // True once initial Look-Back attachment check passed in PULLING
   slot1GapM: number;        // Latest wheel-to-wheel gap (m) between slot 0 and slot 1
-  sprinterGapM: number;     // Latest wheel-to-wheel gap (m) between Protected Sprinter and rider directly ahead
+  sprinterGapM: number;     // Latest wheel-to-wheel gap (m) between Protected Sprinter/Leader and rider directly ahead
   currentPullerId: string | null;        // Active slot 0 rider ID assigned to the current distance slice
   currentPullerSliceM: number;           // Assigned target pull length (m) for current slot 0 puller
   currentPullerHandoffDistM: number;     // Distance-to-finish (m) at which current slot 0 hands off / peels off
   packFrontGapM?: number;                // Distance (m) from slot 0 front puller to the head of the train's peloton group
+  playerHipSurgeAccumSec?: number;       // Sustained seconds human anchor has surged past immediate wheel ahead (slot N-1)
 }
 
 export interface SprintTrainCoordinatorState {
@@ -383,6 +387,7 @@ export interface RiderState {
   pedalAngle: number;     // 0 to 2*PI for leg animation
   laneOffset: number;     // -1.0 to 1.0 (road lateral lane for visual depth)
   lane3dM?: number;       // Physical 3D lateral position in meters from road center ([-3.15, +3.15]); undefined in 2D mode
+  laneVel3dMps?: number;  // Physical 3D lateral velocity (m/s) written back by PackPositioning3D
   dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM); undefined in 2D mode
   lastAccelMps2?: number; // Instantaneous longitudinal acceleration from last physics step (m/s^2)
   isCornerCoasting?: boolean; // True while 3D tight-cornering animation has parked cranks and paused pedaling (0W cutoff)
@@ -397,9 +402,36 @@ export interface RiderState {
   wheelLockBreakoutTimer?: number; // Remaining seconds of breakout release cooldown after surging past threshold
   wheelLockSurgeTimer?: number; // Sustained surge accumulator (seconds) above acceleration-delta breakout threshold
   desiredPowerWatts?: number; // Unthrottled desired effort (Watts) before Blocked Power Governor clamping
+  physioPowerWatts?: number; // Effective physiological wattage charged to W' / metabolism after blocked/braking/speed-cap parity
   isBlockedPowerGoverned?: boolean; // True while boxed in inside a forward blocker cone and throttled down in the draft
+  isBoxedIn?: boolean; // True while human player is speed-governed/boxed in with no open passing escape
   blockedByRiderId?: string | null; // ID of active forward-cone blocker throttling applied power
   trafficPushTaxWatts?: number; // Extra aerodynamic/filtering wattage sacrificed while pushing through a tight peloton seam
+  wasSpeedCappedByLock?: boolean; // Set by post-physics 3D wheel-lock when speed was clamped (caps physioPowerWatts only, never stepPhysics power)
+  speedCapMatchWatts?: number; // Required watts to match speed-capping wheel-lock leader (used for physioPowerWatts parity)
+  surgeSlipSurplusSec?: number; // Sustained surplus-watts accumulator before Surge-to-Slip engages
+  surgeSlipSide?: -1 | 0 | 1; // Committed lateral escape direction for human Surge-to-Slip
+  surgeSlipTimerSec?: number; // Hysteresis commitment timer for Surge-to-Slip
+  surgeSlipBlockerId?: string | null; // Blocker ID being bypassed by Surge-to-Slip
+  blockedDurationSec?: number; // Continuous simDt seconds an active-duty rider has been stalled behind traffic
+  isActiveDutyDomestique?: boolean; // True when AI rider is executing an active team/pull/chase/protect/lead-out duty
+  isHoldingLeaderNose?: boolean; // True when a `protect-*` rider is cleanly seated on the leader's nose ([1.2m..4.0m] ahead)
+  activeDutyFilterActive?: boolean; // True once blockedDurationSec crosses urgency threshold to override to outside passing lane
+  activeDutyFilterSide?: -1 | 0 | 1; // Committed outside-passing side for active-duty domestique (anti-ping-pong)
+  activeDutyFilterCommitSec?: number; // Minimum commitment timer before active-duty filtering side may release/flip
+  activeDutyFilterBlockerId?: string | null; // Original blocker ID that active-duty rider must clear ahead of
+  activeDutyFilterStaggerIdx?: number; // 0 = outside rail, 1 = staggered inward rail to prevent multi-domestique jamming
+  tetheredTeammateId?: string | null; // Generalized teammate wheel-tether target ID for human player outside Sprint Train
+  tetheredTeammateName?: string | null; // Cached teammate name for compact HUD indicator
+  tetherCooldownTeammateId?: string | null; // Teammate ID on re-acquire cooldown after manual Left/Right release
+  tetherReacquireCooldownSec?: number; // Remaining seconds (0.75s once back on Center) before re-acquiring same teammate
+  racePhaseTension?: number; // Continuous [0..1] race phase tension (0 = calm early race, 1 = choke/high-pace/final-5km)
+  recentCornerBrakeSec?: number; // Remaining corner-exit window (s) after cornering braking to prevent double-penalizing accordion drag
+  recentCornerBrakePeak?: number; // Peak corner brakeIntensity (0..1) during current corner-exit window
+  accordionSurgeDragMultiplier?: number; // Symmetric rear-of-pack surge aero multiplier (1.0 .. 1.06) during accelerations
+  packEnvMinM?: number; // Synced 3D sheltered pack band minimum lateral bound (m)
+  packEnvMaxM?: number; // Synced 3D sheltered pack band maximum lateral bound (m)
+  isInOutsideWind?: boolean; // True when riding outside the sheltered pack band in the exposed passing lane
   pacelineLaneTarget?: number; // Target lateral lane offset (-0.85 to 0.85)
   pacelineLaneTargetM?: number; // Authoritative still-air lateral lane target in meters from road center
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
@@ -427,6 +459,7 @@ export interface RiderState {
   includeInSprintTrain?: boolean; // Pre-race tactical opt-in (false = excluded from sprint train even if in sprinter's group)
   sprintTrainStatus?: SprintTrainRiderStatus;
   sprintTrainPhase?: SprintTrainPhase | null;
+  sprintTrainMode?: SprintTrainMode | null;
   sprintTrainTeam?: string | null;
   sprintTrainLaneIndex?: number | null;
   sprintTrainLaneNormX?: number | null; // -1..+1 normalized road lane anchor
@@ -440,6 +473,8 @@ export interface RiderState {
   sprintTrainMicroSurgeTimer?: number; // Remaining seconds (1-2s) of automatic 120-130% CP wheel-lock micro-surge
   sprintTrainSurfTargetTeam?: string | null; // Rival train team name targeted by solo WHEEL_SURFING sprinter
   sprintTrainFilterSide?: -1 | 0 | 1; // Outside-gutter filtering direction during FORMING_TRAIN when blocked
+  sprintTrainAnchorId?: string | null; // Rider ID of this train's anchor (human / Protected Sprinter / GC leader)
+  sprintTrainPilotAvoiding?: boolean; // True while slot-0 dynamic snake pilot is actively steering around a blocker ahead
   // Multi-Team Peloton Chase Coalition live tactical state (synced across 2D & 3D)
   chaseStatus?: ChaseRiderStatus;
   chaseSlotIndex?: number | null; // 0 = active front chaser, 1..N-1 = chase paceline draft rotation
@@ -885,6 +920,7 @@ export interface StageRaceMidStageSnapshot {
   feedStationsMeters: number[];
   announcedFeedStations: number[];
   playerTeamOrder: TeamOrder;
+  teamOrderSchemaVersion?: number;
   yellCooldownSec?: number;
   finishers: RaceFinisher[];
   bannerCrossings: BannerCrossingRecord[];

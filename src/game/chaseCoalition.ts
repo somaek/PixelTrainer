@@ -22,6 +22,7 @@ import {
 } from './physics.ts';
 import { getActiveRoute, getSectorAtDistance } from './track.ts';
 import { evaluateOutsideFilterSteering } from './sprintTrain.ts';
+import { TEAM_TACTICS_CONFIG } from './teamTacticsConfig.ts';
 
 export const CHASE_LEASH_DISTANCE_M = 25000; // > 25km to go: Phase 1 — Leash
 export const CHASE_PANIC_DISTANCE_M = 8000; // < 8km to go: Phase 3 — Panic / All-In
@@ -53,6 +54,10 @@ export const CHASE_PHASE3_W_PRIME_PEEL_MAX = 0.15;
 
 export interface ChaseCoalitionStepOptions {
   allowUserTeamAutoCoalition?: boolean;
+  /** True when player explicitly commands [3] Chase in Breakaway Mode */
+  forceIncludeUserTeam?: boolean;
+  /** Optional custom catch target distance from finish (meters); defaults to CHASE_CATCH_TARGET_DISTANCE_M */
+  catchTargetDistanceM?: number;
   crosswindSkew?: number;
   totalDistanceKm?: number;
   sprintTrainState?: SprintTrainCoordinatorState | null;
@@ -217,11 +222,13 @@ export function computeDynamicChaseTargetSpeed(params: {
   breakawaySpeedMps: number;
   pelotonSpeedMps: number;
   gapSeconds?: number;
+  catchTargetDistanceM?: number;
 }): ChaseCoalitionPacingSnapshot {
   const distanceToFinishM = Math.max(0, params.distanceToFinishM);
   const gapMeters = Math.max(0, params.gapMeters);
   const pelotonSpeedMps = Math.max(0, params.pelotonSpeedMps);
   const breakawaySpeedMps = Math.max(0, params.breakawaySpeedMps);
+  const catchTargetM = params.catchTargetDistanceM ?? CHASE_CATCH_TARGET_DISTANCE_M;
 
   const refGapSpeed = Math.max(pelotonSpeedMps, breakawaySpeedMps, 1);
   const gapSeconds =
@@ -231,7 +238,7 @@ export function computeDynamicChaseTargetSpeed(params: {
 
   const catchDistanceM = Math.max(
     CHASE_MIN_CATCH_DISTANCE_M,
-    distanceToFinishM - CHASE_CATCH_TARGET_DISTANCE_M
+    distanceToFinishM - catchTargetM
   );
   const timeToCatchSec = catchDistanceM / Math.max(pelotonSpeedMps, 1);
   const requiredClosingSpeedMps = gapMeters / Math.max(1e-3, timeToCatchSec);
@@ -442,6 +449,7 @@ export function selectEligibleChaseCoalitionTeams(params: {
   allRiders: RiderState[];
   phase: ChaseCoalitionPhase;
   allowUserTeamAutoCoalition?: boolean;
+  forceIncludeUserTeam?: boolean;
   sprintTrainState?: SprintTrainCoordinatorState | null;
   previousEligibleTeams?: string[];
 }): string[] {
@@ -452,6 +460,7 @@ export function selectEligibleChaseCoalitionTeams(params: {
     allRiders,
     phase,
     allowUserTeamAutoCoalition = false,
+    forceIncludeUserTeam = false,
     sprintTrainState,
     previousEligibleTeams = [],
   } = params;
@@ -470,7 +479,7 @@ export function selectEligibleChaseCoalitionTeams(params: {
   for (let i = 0; i < groupRiders.length; i++) {
     const r = groupRiders[i];
     if (!r.team) continue;
-    if (r.isUserTeam && !allowUserTeamAutoCoalition) continue;
+    if (r.isUserTeam && !allowUserTeamAutoCoalition && !forceIncludeUserTeam) continue;
     let list = byTeam.get(r.team);
     if (!list) {
       list = [];
@@ -485,13 +494,17 @@ export function selectEligibleChaseCoalitionTeams(params: {
   const scored: Array<{ team: string; score: number }> = [];
 
   for (const [teamName, members] of byTeam.entries()) {
+    const isForcedUserTeam =
+      forceIncludeUserTeam && members.some((m) => m.isUserTeam);
+
     // Clean Sprint Train handoff inside final 5km: if this team has triggered its sprint train, release from ChaseCoalition
     if (distToFinishM <= 5000 && sprintTrainState?.activeTrains[teamName]) {
       continue;
     }
 
-    // Immediate withdrawal if any teammate is in or bridging into the breakaway
+    // Immediate withdrawal if any teammate is in or bridging into the breakaway (unless player explicitly commanded [3] Chase)
     if (
+      !isForcedUserTeam &&
       hasTeamRiderAheadOrBridgingToBreakaway(
         teamName,
         pelotonGroup,
@@ -503,7 +516,9 @@ export function selectEligibleChaseCoalitionTeams(params: {
       continue;
     }
 
-    const interestScore = scoreTeamChaseInterest(members, terrainKind);
+    const interestScore = isForcedUserTeam
+      ? Math.max(95, scoreTeamChaseInterest(members, terrainKind))
+      : scoreTeamChaseInterest(members, terrainKind);
     if (interestScore <= 0) continue;
 
     // Must have at least 1 non-protected domestique available in the peloton
@@ -528,7 +543,7 @@ export function selectEligibleChaseCoalitionTeams(params: {
     const depthBonus = Math.min(10, availableDoms.length * 3);
     scored.push({
       team: teamName,
-      score: interestScore + continuityBonus + depthBonus,
+      score: interestScore + continuityBonus + depthBonus + (isForcedUserTeam ? 120 : 0),
     });
   }
 
@@ -542,7 +557,8 @@ export function selectEligibleChaseCoalitionTeams(params: {
 function scoreDomestiqueForChasePaceline(
   dom: RiderState,
   phase: ChaseCoalitionPhase,
-  pelotonNoseDist: number
+  pelotonNoseDist: number,
+  isReservedPrimaryProtector: boolean = false
 ): number {
   const wR = getRiderWPrimeRatio(dom);
   const cp = dom.criticalPower || 320;
@@ -558,7 +574,9 @@ function scoreDomestiqueForChasePaceline(
   const isLeadOut1 = dom.leadOutOrder === 1;
 
   let jobBias = 0;
-  if (phase !== 'PANIC') {
+  if (isReservedPrimaryProtector) {
+    jobBias += TEAM_TACTICS_CONFIG.chase.lastProtectorPenalty;
+  } else if (phase !== 'PANIC') {
     // In Leash / Structured Reel-In, prefer rouleurs & non-primary-escort/non-pilot-fish domestiques first
     if (isMarker) jobBias -= 140;
     if (isPrimaryProtector) jobBias -= 90;
@@ -741,6 +759,12 @@ export function updateChaseCoalitions(
   const totalDistKm = options?.totalDistanceKm ?? route?.totalDistanceKm ?? 48.5;
   const totalDistMeters = Math.max(1000, totalDistKm * 1000);
   const allowUserTeamAutoCoalition = Boolean(options?.allowUserTeamAutoCoalition);
+  const forceIncludeUserTeam = Boolean(options?.forceIncludeUserTeam);
+  const catchTargetDistanceM =
+    options?.catchTargetDistanceM ??
+    (forceIncludeUserTeam
+      ? TEAM_TACTICS_CONFIG.chase.coalitionCatchTargetM
+      : CHASE_CATCH_TARGET_DISTANCE_M);
   const crosswindSkew = options?.crosswindSkew ?? 0;
   const sprintTrainState = options?.sprintTrainState ?? null;
   const sampleCurv = options?.sampleLookaheadCurvatureRadPerM ?? null;
@@ -832,6 +856,7 @@ export function updateChaseCoalitions(
         breakawaySpeedMps: smoothedBreakSpeed,
         pelotonSpeedMps,
         gapSeconds: liveGapSeconds,
+        catchTargetDistanceM,
       });
       cc.timeSinceLastPacingSec = 0;
     } else {
@@ -854,6 +879,7 @@ export function updateChaseCoalitions(
       allRiders,
       phase: nextPhase,
       allowUserTeamAutoCoalition,
+      forceIncludeUserTeam,
       sprintTrainState,
       previousEligibleTeams: cc.eligibleTeams,
     });
@@ -972,24 +998,51 @@ export function updateChaseCoalitions(
 
     const candidatesByTeam = new Map<string, RiderState[]>();
     for (const teamName of eligibleTeams) {
-      const teamDoms = groupRiders
-        .filter((r) => {
-          if (r.team !== teamName || r.isPlayer || r.isBonked || r.hasFinished) return false;
-          if (r.teamRole !== 'domestique' || isProtectedLeaderOrSprinter(r)) return false;
-          if (r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE') return false;
-          if (nextPhase === 'PANIC' && r.chasePanicSpent) return false;
-          const wR = getRiderWPrimeRatio(r);
-          if (currentlyAssignedSet.has(r.id)) {
-            return nextPhase === 'PANIC' ? wR > 0.08 : wR > 0.18;
-          }
-          return nextPhase === 'PANIC' ? wR > CHASE_PHASE3_W_PRIME_PEEL_MAX + 0.02 : wR >= 0.35;
-        })
-        .sort(
-          (a, b) =>
-            scoreDomestiqueForChasePaceline(b, nextPhase, pelotonNoseDist) -
-              scoreDomestiqueForChasePaceline(a, nextPhase, pelotonNoseDist) ||
-            a.bib - b.bib
-        );
+      const rawTeamDoms = groupRiders.filter((r) => {
+        if (r.team !== teamName || r.isPlayer || r.isBonked || r.hasFinished) return false;
+        if (r.teamRole !== 'domestique' || isProtectedLeaderOrSprinter(r)) return false;
+        if (r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE') return false;
+        if (nextPhase === 'PANIC' && r.chasePanicSpent) return false;
+        const wR = getRiderWPrimeRatio(r);
+        if (currentlyAssignedSet.has(r.id)) {
+          return nextPhase === 'PANIC' ? wR > 0.08 : wR > 0.18;
+        }
+        return nextPhase === 'PANIC' ? wR > CHASE_PHASE3_W_PRIME_PEEL_MAX + 0.02 : wR >= 0.35;
+      });
+      // For user team under [3] Chase, hold back the primary protect-leader rider on the leader's nose
+      // whenever at least one non-protecting domestique is eligible.
+      const isUserTeamInGroup = rawTeamDoms.some((r) => r.isUserTeam);
+      const nonProtectors = isUserTeamInGroup
+        ? rawTeamDoms.filter((r) => r.stageJob !== 'protect-leader')
+        : rawTeamDoms;
+      const protectors = isUserTeamInGroup
+        ? rawTeamDoms
+            .filter((r) => r.stageJob === 'protect-leader')
+            .sort((a, b) => (b.rating ?? 75) - (a.rating ?? 75) || a.bib - b.bib)
+        : [];
+      const reservedPrimaryProtectorId =
+        isUserTeamInGroup && nonProtectors.length > 0 && protectors.length > 0
+          ? protectors[0].id
+          : null;
+      const eligiblePool =
+        reservedPrimaryProtectorId !== null
+          ? rawTeamDoms.filter((r) => r.id !== reservedPrimaryProtectorId)
+          : rawTeamDoms;
+      const teamDoms = eligiblePool.sort(
+        (a, b) =>
+          scoreDomestiqueForChasePaceline(
+            b,
+            nextPhase,
+            pelotonNoseDist,
+            b.id === reservedPrimaryProtectorId
+          ) -
+            scoreDomestiqueForChasePaceline(
+              a,
+              nextPhase,
+              pelotonNoseDist,
+              a.id === reservedPrimaryProtectorId
+            ) || a.bib - b.bib
+      );
       candidatesByTeam.set(teamName, teamDoms);
     }
 

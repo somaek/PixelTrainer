@@ -1,0 +1,533 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { CourseRoute, RiderState } from './types.ts';
+import {
+  applyBlockedPowerGovernor,
+  apply3DSoftWheelLockAndBlocking,
+  isRiderActiveDutyDomestique,
+  updatePlayerTeammateTether,
+  BIKE_LENGTH,
+} from './drafting.ts';
+import { stepPhysics } from './physics.ts';
+import { updateWPrimeBalance } from './physiology.ts';
+import {
+  applyPlayerLaneSideDirectionStep,
+  setPlayerLaneSideExplicit,
+} from './playerLaneSide.ts';
+import { PELOTON_POSITIONING_CONFIG } from './pelotonPositioningConfig.ts';
+import { CourseSpline3D } from './render3d/courseSpline3d.ts';
+import { PackPositioning3D } from './render3d/packPositioning3d.ts';
+
+const FLAT_ROUTE: CourseRoute = {
+  id: 'phase1-flat-test',
+  name: 'Phase 1 Flat Test',
+  description: 'Straight flat road for peloton positioning verification',
+  totalDistanceKm: 20,
+  totalAscentMeters: 0,
+  maxGradient: 0,
+  sectors: [
+    {
+      id: 's1',
+      name: 'Flat Straight',
+      startKm: 0,
+      endKm: 20,
+      description: 'Straight flat road',
+      avgGradient: 0,
+      maxGradient: 0,
+      roadType: 'tarmac',
+    },
+  ],
+};
+
+function makeRider(overrides: Partial<RiderState>): RiderState {
+  return {
+    id: overrides.id ?? 'r-1',
+    name: overrides.name ?? 'Test Rider',
+    bib: overrides.bib ?? 1,
+    isPlayer: overrides.isPlayer ?? false,
+    archetype: 'all-rounder',
+    team: overrides.team ?? 'Team Alpha',
+    isUserTeam: overrides.isUserTeam ?? false,
+    jerseyColor: '#2563eb',
+    accentColor: '#ffffff',
+    helmetColor: '#111827',
+    skinTone: '#f1c27d',
+    weightKg: 70,
+    bikeWeightKg: 7.2,
+    criticalPower: 350,
+    wPrimeMax: 20000,
+    cdaBase: 0.28,
+    maxSprintPower: 1200,
+    distance: 1000,
+    speed: 12.0,
+    power: 280,
+    cadence: 90,
+    wPrimeBal: 20000,
+    glycogenPercent: 100,
+    heartRate: 150,
+    posture: 'hoods',
+    controlMode: 'tactical',
+    targetRole: 'draft',
+    targetPower: 280,
+    draftBenefit: 0.42,
+    currentGradient: 0,
+    isBonked: false,
+    bonkTimer: 0,
+    pullTimer: 0,
+    fatigueIndex: 0,
+    gelsRemaining: 2,
+    gelCooldown: 0,
+    harmony: 80,
+    pedalAngle: 0,
+    laneOffset: 0,
+    lane3dM: 0,
+    statusEmoji: null,
+    statusEmojiTimer: 0,
+    recentSpeech: null,
+    recentSpeechTimer: 0,
+    ...overrides,
+  };
+}
+
+test('Phase 1.1: Boxed-in player gets blocked fatigue parity (matches AI W\' preservation) and braking 0W physio parity', () => {
+  const dt = 1 / 30;
+  const blocker = makeRider({
+    id: 'front-blocker',
+    team: 'Rival A',
+    distance: 1002.45,
+    speed: 11.5,
+    power: 260,
+    targetPower: 260,
+    lane3dM: 0.0,
+  });
+  const leftWall = makeRider({
+    id: 'left-wall',
+    team: 'Rival B',
+    distance: 1000.4,
+    speed: 11.5,
+    power: 240,
+    targetPower: 240,
+    lane3dM: -0.95,
+  });
+  const rightWall = makeRider({
+    id: 'right-wall',
+    team: 'Rival C',
+    distance: 1000.4,
+    speed: 11.5,
+    power: 240,
+    targetPower: 240,
+    lane3dM: 0.95,
+  });
+  const player = makeRider({
+    id: 'player',
+    name: 'Human Player',
+    isPlayer: true,
+    isTrainerControlled: true,
+    team: 'User Squad',
+    isUserTeam: true,
+    distance: 1000.0,
+    speed: 11.5,
+    power: 620,
+    targetPower: 620,
+    realTrainerWatts: 340,
+    lane3dM: 0.42, // in shoulder seam (0.36..0.66m) where previously player burned full 620W!
+    draftBenefit: 0.40,
+    wPrimeBal: 20000,
+  });
+  const aiTwin = makeRider({
+    id: 'ai-twin',
+    team: 'Rival D',
+    distance: 1000.0,
+    speed: 11.5,
+    power: 620,
+    targetPower: 620,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+    wPrimeBal: 20000,
+  });
+
+  // Boxed-in on both sides: player must be governed to blocked speed with zero W' burn
+  for (let i = 0; i < 45; i++) {
+    player.desiredPowerWatts = 620;
+    player.power = 620;
+    aiTwin.desiredPowerWatts = 620;
+    aiTwin.power = 620;
+    applyBlockedPowerGovernor([blocker, leftWall, rightWall, player, aiTwin], { dtSeconds: dt });
+
+    player.wPrimeBal = updateWPrimeBalance({
+      currentWPrime: player.wPrimeBal,
+      wPrimeMax: player.wPrimeMax,
+      criticalPower: player.criticalPower,
+      powerWatts: player.physioPowerWatts ?? player.power,
+      dtSeconds: dt,
+      glycogenPercent: player.glycogenPercent,
+    }).newWPrime;
+    aiTwin.wPrimeBal = updateWPrimeBalance({
+      currentWPrime: aiTwin.wPrimeBal,
+      wPrimeMax: aiTwin.wPrimeMax,
+      criticalPower: aiTwin.criticalPower,
+      powerWatts: aiTwin.physioPowerWatts ?? aiTwin.power,
+      dtSeconds: dt,
+      glycogenPercent: aiTwin.glycogenPercent,
+    }).newWPrime;
+  }
+
+  assert.equal(player.isBoxedIn, true, 'boxed-in player flags isBoxedIn for HUD cue');
+  assert.equal(player.isBlockedPowerGoverned, true, 'boxed-in player is governed even in shoulder seam');
+  assert.equal(player.desiredPowerWatts, 620, 'desiredPowerWatts preserves pre-governed input');
+  assert.ok(
+    (player.physioPowerWatts ?? 999) < player.criticalPower,
+    `physioPowerWatts (${Math.round(player.physioPowerWatts ?? 0)}W) clamped below CP`
+  );
+  assert.equal(player.wPrimeBal, 20000, 'zero W\' wasted while boxed in');
+  assert.equal(player.wPrimeBal, aiTwin.wPrimeBal, 'player W\' parity matches governed AI');
+
+  // Hard corner braking parity: human physioPowerWatts drops to 0W while realTrainerWatts stays untouched
+  player.isBraking = true;
+  player.brakeIntensity = 0.45;
+  player.desiredPowerWatts = 620;
+  player.power = 620;
+  applyBlockedPowerGovernor([player], { dtSeconds: dt });
+  assert.equal(player.physioPowerWatts, 0, 'hard-braking player burns 0W physiologically (AI parity)');
+  assert.equal(player.realTrainerWatts, 340, 'raw realTrainerWatts preserved untouched for FIT export');
+});
+
+test('Phase 1.2: wasSpeedCappedByLock caps ONLY physioPowerWatts and never caps rider.power in stepPhysics (preserves breakout)', () => {
+  const dt = 1 / 30;
+  const leader = makeRider({
+    id: 'lead',
+    team: 'Rival',
+    distance: 1002.10, // wheelGap = 0.35m <= BLOCK_GAP (0.72m)
+    speed: 11.5,
+    power: 240,
+    targetPower: 240,
+    lane3dM: 0.0,
+    lastAccelMps2: 0,
+  });
+  const follower = makeRider({
+    id: 'player',
+    isPlayer: true,
+    team: 'User',
+    distance: 1000.0,
+    speed: 11.9, // slightly faster -> triggers speed cap in apply3DSoftWheelLockAndBlocking
+    power: 390,
+    targetPower: 390,
+    lane3dM: 0.44, // inside 0.50m wheel-lock lateral band, outside 0.36m direct cone
+    lastAccelMps2: 0.05,
+  });
+
+  apply3DSoftWheelLockAndBlocking([leader, follower], dt);
+  assert.equal(follower.isWheelLocked3D, true);
+  assert.equal(follower.wasSpeedCappedByLock, true, 'post-physics lock records speed-cap parity flag');
+
+  // Next tick: player pushes 560W in seam — physioPowerWatts is parity-capped, but rider.power stays high for stepPhysics breakout!
+  follower.desiredPowerWatts = 560;
+  follower.targetPower = 560;
+  follower.power = 560;
+  applyBlockedPowerGovernor([leader, follower], { dtSeconds: dt });
+
+  assert.equal(follower.power, 560, 'rider.power is NOT clamped by wasSpeedCappedByLock');
+  assert.ok(
+    (follower.physioPowerWatts ?? 999) < follower.power - 80,
+    `physioPowerWatts (${Math.round(follower.physioPowerWatts ?? 0)}W) capped below unthrottled power (${follower.power}W)`
+  );
+
+  const phys = stepPhysics({
+    speedMps: follower.speed,
+    powerWatts: Math.max(0, follower.power - (follower.trafficPushTaxWatts ?? 0)),
+    totalMassKg: follower.weightKg + follower.bikeWeightKg,
+    gradient: 0,
+    cdaBase: follower.cdaBase,
+    draftReduction: follower.draftBenefit,
+    posture: follower.posture,
+    dtSeconds: dt,
+  });
+  assert.ok(
+    phys.acceleration >= 0.18,
+    `stepPhysics still achieves breakout acceleration (${phys.acceleration.toFixed(3)} m/s^2)`
+  );
+});
+
+test('Phase 1.3: Surge-to-Slip obeys 0.40s sustain gate, trainer vs manual threshold, and never fires on tetheredTeammateId', () => {
+  const dt = 0.05;
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  const positioning = new PackPositioning3D();
+
+  const rivalBlocker = makeRider({
+    id: 'rival-blk',
+    team: 'Rival',
+    distance: 1002.4,
+    speed: 11.5,
+    power: 240,
+    targetPower: 240,
+    lane3dM: 0.0,
+  });
+  const player = makeRider({
+    id: 'player',
+    isPlayer: true,
+    isTrainerControlled: true,
+    team: 'User Squad',
+    distance: 1000.0,
+    speed: 11.5,
+    power: 460,
+    targetPower: 460,
+    lane3dM: 0.05,
+    draftBenefit: 0.40,
+  });
+
+  // Brief 0.25s trainer blip (< 0.40s sustain gate) must NOT engage Surge-to-Slip
+  for (let i = 0; i < 5; i++) {
+    player.desiredPowerWatts = 460;
+    player.power = 460;
+    applyBlockedPowerGovernor([rivalBlocker, player], { dtSeconds: dt });
+  }
+  assert.equal(player.surgeSlipSide ?? 0, 0, 'brief 0.25s trainer blip does not trigger Surge-to-Slip');
+
+  // Sustained >= 0.40s triggers Surge-to-Slip and PackPositioning3D steers player laterally into clean air
+  for (let i = 0; i < 6; i++) {
+    player.desiredPowerWatts = 460;
+    player.power = 460;
+    applyBlockedPowerGovernor([rivalBlocker, player], { dtSeconds: dt });
+  }
+  assert.notEqual(player.surgeSlipSide ?? 0, 0, 'sustained surplus triggers Surge-to-Slip side');
+  assert.ok((player.surgeSlipTimerSec ?? 0) > 0.5, 'Surge-to-Slip hysteresis timer armed');
+
+  for (let f = 0; f < 30; f++) {
+    positioning.update([rivalBlocker, player], spline, 1 / 30, 20000, false);
+  }
+  assert.ok(
+    Math.abs((player.lane3dM ?? 0) - (rivalBlocker.lane3dM ?? 0)) > 0.55,
+    `PackPositioning3D moves player out into clean air (latDiff=${Math.abs((player.lane3dM ?? 0) - (rivalBlocker.lane3dM ?? 0)).toFixed(2)}m)`
+  );
+
+  // Tethered teammate as direct blocker: Surge-to-Slip MUST NOT fire!
+  const teammate = makeRider({
+    id: 'mate-1',
+    name: 'Leadout Mate',
+    team: 'User Squad',
+    isUserTeam: true,
+    distance: 1002.4,
+    speed: 11.5,
+    power: 240,
+    targetPower: 240,
+    lane3dM: 0.0,
+  });
+  const playerTethered = makeRider({
+    id: 'player',
+    isPlayer: true,
+    isTrainerControlled: false,
+    team: 'User Squad',
+    isUserTeam: true,
+    distance: 1000.0,
+    speed: 11.5,
+    power: 520,
+    targetPower: 520,
+    lane3dM: 0.05,
+    draftBenefit: 0.40,
+  });
+  for (let i = 0; i < 20; i++) {
+    playerTethered.desiredPowerWatts = 520;
+    playerTethered.power = 520;
+    applyBlockedPowerGovernor([teammate, playerTethered], { dtSeconds: dt });
+  }
+  assert.equal(playerTethered.tetheredTeammateId, 'mate-1', 'tether acquired behind teammate');
+  assert.equal(
+    playerTethered.surgeSlipSide ?? 0,
+    0,
+    'Surge-to-Slip does NOT trigger when blocker is tetheredTeammateId'
+  );
+});
+
+test('Phase 1.4: Active-duty domestique clears 3-wide passive wall without ping-ponging and two domestiques avoid jamming', () => {
+  const dt = 1 / 30;
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  const positioning = new PackPositioning3D();
+
+  const wallLeft = makeRider({ id: 'w-l', team: 'Rival 1', distance: 1002.3, speed: 11.2, power: 230, targetPower: 230, lane3dM: -0.95 });
+  const wallMid = makeRider({ id: 'w-m', team: 'Rival 2', distance: 1002.3, speed: 11.2, power: 230, targetPower: 230, lane3dM: 0.0 });
+  const wallRight = makeRider({ id: 'w-r', team: 'Rival 3', distance: 1002.3, speed: 11.2, power: 230, targetPower: 230, lane3dM: 0.95 });
+  const dom = makeRider({
+    id: 'dom-1',
+    name: 'Working Domestique',
+    team: 'User Squad',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    pacelinePhase: 'following', // previously failed isPulling!
+    targetRole: 'pull',
+    distance: 1000.0,
+    speed: 11.2,
+    power: 460,
+    targetPower: 460,
+    lane3dM: 0.0,
+  });
+
+  const all = [wallLeft, wallMid, wallRight, dom];
+  assert.equal(isRiderActiveDutyDomestique(dom, 'work', all), true, 'working domestique classified active-duty');
+
+  let firstSide: -1 | 0 | 1 = 0;
+  let sideFlipped = false;
+
+  for (let tick = 0; tick < 240; tick++) {
+    for (const r of all) {
+      r.desiredPowerWatts = r.targetPower;
+      r.power = r.targetPower;
+    }
+    applyBlockedPowerGovernor(all, { dtSeconds: dt, teamOrder: 'work' });
+    if (dom.activeDutyFilterActive && (dom.activeDutyFilterSide ?? 0) !== 0) {
+      if (firstSide === 0) firstSide = dom.activeDutyFilterSide!;
+      else if (dom.activeDutyFilterSide !== firstSide) sideFlipped = true;
+    }
+
+    for (const r of all) {
+      const step = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: Math.max(0, r.power - (r.trafficPushTaxWatts ?? 0)),
+        totalMassKg: r.weightKg + r.bikeWeightKg,
+        gradient: 0,
+        cdaBase: r.cdaBase,
+        draftReduction: r.draftBenefit,
+        posture: r.posture,
+        dtSeconds: dt,
+      });
+      r.lastAccelMps2 = step.acceleration;
+      r.speed = step.nextSpeedMps;
+      r.distance += step.distanceTraveledMeters;
+    }
+    apply3DSoftWheelLockAndBlocking(all, dt);
+    positioning.update(all, spline, dt, 20000, false);
+  }
+
+  assert.notEqual(firstSide, 0, 'active-duty domestique engaged outside-filtering override after urgency threshold');
+  assert.equal(sideFlipped, false, 'anti-ping-pong hysteresis prevents left/right flipping');
+  assert.ok(
+    dom.distance > wallMid.distance + 1.5,
+    `active-duty domestique passed 3-wide wall cleanly (dom=${dom.distance.toFixed(1)}m vs wall=${wallMid.distance.toFixed(1)}m)`
+  );
+
+  // Multi-domestique anti-jam check: second active-duty domestique chooses opposite rail or stagger
+  const b1 = makeRider({ id: 'b1', team: 'R', distance: 2002.2, speed: 11.0, power: 220, targetPower: 220, lane3dM: 0.0 });
+  const domA = makeRider({
+    id: 'dom-a',
+    team: 'User Squad',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    targetRole: 'pull',
+    distance: 2000.0,
+    speed: 11.0,
+    power: 440,
+    targetPower: 440,
+    lane3dM: 2.6,
+    activeDutyFilterActive: true,
+    activeDutyFilterSide: 1,
+    activeDutyFilterCommitSec: 2.0,
+  });
+  const domB = makeRider({
+    id: 'dom-b',
+    team: 'User Squad',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    targetRole: 'pull',
+    distance: 1999.8,
+    speed: 11.0,
+    power: 440,
+    targetPower: 440,
+    lane3dM: 0.05,
+    blockedDurationSec: PELOTON_POSITIONING_CONFIG.activeDuty.blockedUrgencySec,
+  });
+  applyBlockedPowerGovernor([b1, domA, domB], { dtSeconds: dt, teamOrder: 'work' });
+  assert.equal(domB.activeDutyFilterActive, true);
+  assert.ok(
+    domB.activeDutyFilterSide === -1 || (domB.activeDutyFilterStaggerIdx ?? 0) > 0,
+    `second domestique avoids occupied right rail (side=${domB.activeDutyFilterSide}, stagger=${domB.activeDutyFilterStaggerIdx})`
+  );
+});
+
+test('Phase 1.5: Sticky Teammate Wheel-Tether mirrors lane, blocks AI cut-ins, drops on rotate-off/bonk, and obeys 0.75s manual cooldown', () => {
+  const dt = 1 / 30;
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  const positioning = new PackPositioning3D();
+
+  const mate = makeRider({
+    id: 'mate-lead',
+    name: 'Super Domestique',
+    team: 'User Squad',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    targetRole: 'pull',
+    distance: 1002.8,
+    speed: 12.2,
+    power: 400,
+    targetPower: 400,
+    lane3dM: 0.0,
+    activeDutyFilterActive: true,
+    activeDutyFilterSide: 1,
+    activeDutyFilterCommitSec: 2.2,
+  });
+  const player = makeRider({
+    id: 'player',
+    name: 'Leader Player',
+    isPlayer: true,
+    team: 'User Squad',
+    isUserTeam: true,
+    distance: 1000.0,
+    speed: 12.2,
+    power: 290,
+    targetPower: 290,
+    lane3dM: 0.1,
+  });
+  const rivalCutter = makeRider({
+    id: 'rival-cut',
+    team: 'Rival Squad',
+    distance: 1000.8,
+    speed: 12.2,
+    power: 290,
+    targetPower: 290,
+    lane3dM: -0.95,
+  });
+
+  // Acquire tether & verify player mirrors teammate swinging out to right passing rail while rival does not cut in
+  for (let i = 0; i < 45; i++) {
+    updatePlayerTeammateTether([mate, player, rivalCutter], dt);
+    positioning.update([mate, player, rivalCutter], spline, dt, 20000, false);
+  }
+  assert.equal(player.tetheredTeammateId, 'mate-lead', 'player stays tethered while mirroring teammate');
+  assert.ok(
+    (player.lane3dM ?? 0) > 0.9,
+    `player mirrored teammate swing toward right lane (playerLane=${(player.lane3dM ?? 0).toFixed(2)}m, mateLane=${(mate.lane3dM ?? 0).toFixed(2)}m)`
+  );
+  assert.ok(
+    Math.abs((rivalCutter.lane3dM ?? 0) - (mate.lane3dM ?? 0)) > 0.75,
+    `rival avoided cutting into player-teammate corridor (rivalLane=${(rivalCutter.lane3dM ?? 0).toFixed(2)}m)`
+  );
+
+  // Manual Left/Right immediately releases tether cleanly
+  applyPlayerLaneSideDirectionStep(player, 'left');
+  assert.equal(player.tetheredTeammateId, null, 'tapping Left immediately releases tether');
+  assert.equal(player.tetherCooldownTeammateId, 'mate-lead');
+
+  // Even after returning to Center, 0.75s cooldown prevents instant snap-back onto same teammate
+  player.lane3dM = mate.lane3dM;
+  setPlayerLaneSideExplicit(player, null);
+  updatePlayerTeammateTether([mate, player], 0.30);
+  assert.equal(player.tetheredTeammateId, null, 'still within 0.75s cooldown on same teammate');
+
+  // After remaining cooldown expires (> 0.75s total), auto-reacquires cleanly
+  updatePlayerTeammateTether([mate, player], 0.25);
+  updatePlayerTeammateTether([mate, player], 0.25);
+  assert.equal(player.tetheredTeammateId, 'mate-lead', 'auto-reacquires after 0.75s Center cooldown');
+
+  // Immediately drops when teammate transitions to rotating-off
+  mate.pacelinePhase = 'rotating-off';
+  mate.pacelineRotationState = 'SWINGING_OFF';
+  updatePlayerTeammateTether([mate, player], dt);
+  assert.equal(player.tetheredTeammateId, null, 'drops immediately when teammate starts rotating off');
+
+  // Re-acquire then immediately drop when teammate bonks
+  mate.pacelinePhase = 'pulling';
+  mate.pacelineRotationState = 'WORKING_LINE';
+  updatePlayerTeammateTether([mate, player], dt);
+  assert.equal(player.tetheredTeammateId, 'mate-lead');
+  mate.isBonked = true;
+  updatePlayerTeammateTether([mate, player], dt);
+  assert.equal(player.tetheredTeammateId, null, 'drops immediately when teammate bonks');
+});

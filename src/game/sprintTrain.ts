@@ -15,11 +15,13 @@ import {
   PelotonGroup,
   RiderState,
   SprintTrainCoordinatorState,
+  SprintTrainMode,
   SprintTrainPhase,
   SprintTrainRiderStatus,
   TacticalRole,
   TrainAnchor,
 } from './types.ts';
+import { TEAM_TACTICS_CONFIG } from './teamTacticsConfig.ts';
 
 export interface VirtualLaneCorridor {
   index: number;
@@ -163,14 +165,27 @@ export function getSprintTrainPullTriggerDistanceMeters(trainLength: number): nu
 export function evaluateTrainLookBackCheck(
   train: TrainAnchor,
   ridersById: Map<string, RiderState>
-): { slot1GapM: number; sprinterGapM: number; lookBackWaiting: boolean; pullGateCleared: boolean } {
+): {
+  slot1GapM: number;
+  sprinterGapM: number;
+  lookBackWaiting: boolean;
+  lookBackThrottleFactor: number;
+  pullGateCleared: boolean;
+} {
   const count = train.riderIds.length;
   if (count < 2) {
     train.slot1GapM = 0;
     train.sprinterGapM = 0;
     train.lookBackWaiting = false;
+    train.lookBackThrottleFactor = 0;
     train.pullGateCleared = true;
-    return { slot1GapM: 0, sprinterGapM: 0, lookBackWaiting: false, pullGateCleared: true };
+    return {
+      slot1GapM: 0,
+      sprinterGapM: 0,
+      lookBackWaiting: false,
+      lookBackThrottleFactor: 0,
+      pullGateCleared: true,
+    };
   }
 
   const slot0 = ridersById.get(train.riderIds[0]);
@@ -190,6 +205,43 @@ export function evaluateTrainLookBackCheck(
 
   train.slot1GapM = slot1GapM;
   train.sprinterGapM = sprinterGapM;
+
+  // Mountain Train: smooth climb look-back throttling across 2.2m..5.0m until <= 1.3m,
+  // scaling slot-0 power smoothly down toward 1.00-1.05x CP rather than stalling hard.
+  if (train.trainMode === 'mountain') {
+    const drillCfg = TEAM_TACTICS_CONFIG.drillIt;
+    const leaderGapM = Math.max(slot1GapM, sprinterGapM);
+    const startM = drillCfg.lookBackThrottleStartM;
+    const fullM = drillCfg.lookBackThrottleFullM;
+    const resumeM = drillCfg.lookBackResumeM;
+
+    if (leaderGapM >= startM) {
+      const span = Math.max(0.1, fullM - startM);
+      const rawFactor = clamp((leaderGapM - startM) / span, 0, 1);
+      train.lookBackWaiting = true;
+      train.lookBackThrottleFactor = clamp(0.15 + rawFactor * 0.85, 0.15, 1.0);
+    } else if (train.lookBackWaiting) {
+      if (leaderGapM <= resumeM) {
+        train.lookBackWaiting = false;
+        train.lookBackThrottleFactor = 0;
+        train.pullGateCleared = true;
+      } else {
+        const recoverSpan = Math.max(0.1, startM - resumeM);
+        train.lookBackThrottleFactor = clamp(((leaderGapM - resumeM) / recoverSpan) * 0.15, 0, 0.15);
+      }
+    } else {
+      train.lookBackThrottleFactor = 0;
+      train.pullGateCleared = true;
+    }
+
+    return {
+      slot1GapM,
+      sprinterGapM,
+      lookBackWaiting: train.lookBackWaiting,
+      lookBackThrottleFactor: train.lookBackThrottleFactor ?? 0,
+      pullGateCleared: train.pullGateCleared,
+    };
+  }
 
   if (train.lookBackWaiting) {
     // Wait until both slot 1 and Protected Sprinter close back below 1.2m
@@ -221,10 +273,13 @@ export function evaluateTrainLookBackCheck(
     }
   }
 
+  train.lookBackThrottleFactor = train.lookBackWaiting ? 1 : 0;
+
   return {
     slot1GapM,
     sprinterGapM,
     lookBackWaiting: train.lookBackWaiting,
+    lookBackThrottleFactor: train.lookBackThrottleFactor,
     pullGateCleared: train.pullGateCleared,
   };
 }
@@ -434,14 +489,314 @@ export function resolveTeamSprintTrainLineup(
   };
 }
 
-function clearRiderSprintTrainFields(rider: RiderState): void {
+/**
+ * Weighted climbing capability score used to order Mountain Train helpers ascending
+ * (weakest climber in slot 0 at the front -> strongest pure climber in slot N-1 immediately
+ * ahead of the team's GC leader / human anchor).
+ */
+export function computeRiderClimbScore(
+  rider: Pick<RiderState, 'criticalPower' | 'weightKg' | 'rating' | 'wPrimeBal' | 'wPrimeMax'>
+): number {
+  const weights = TEAM_TACTICS_CONFIG.mountainTrain.climbScoreWeights;
+  const cp = Math.max(120, rider.criticalPower || 320);
+  const weightKg = Math.max(42, rider.weightKg || 68);
+  const wPerKg = cp / weightKg;
+  const wPerKgNorm = clamp((wPerKg - 3.5) / 3.0, 0, 1.5) * 100;
+  const ratingNorm = clamp(rider.rating ?? 75, 30, 100);
+  const wPrimeRatio =
+    rider.wPrimeMax > 0 ? clamp(rider.wPrimeBal / rider.wPrimeMax, 0, 1) : 1.0;
+  const wPrimeNorm = wPrimeRatio * 100;
+  return (
+    wPerKgNorm * weights.wPerKg +
+    ratingNorm * weights.rating +
+    wPrimeNorm * weights.wPrimeRatio
+  );
+}
+
+/**
+ * Builds a team's Mountain Train lineup anchored strictly on `anchorLeader` (player / GC leader),
+ * ignoring pre-race `isProtectedSprinter`. Selects up to `mountainTrain.maxHelpers` (4 helpers +
+ * leader = 5 riders max, including `protect-leader` domestiques while the train is active) and
+ * sorts helpers ascending by `ClimbScore` so weakest climber pulls slot 0 and strongest climber
+ * launches from slot N-1 directly ahead of the leader.
+ */
+export function resolveMountainTrainLineup(
+  teamName: string,
+  eligibleTeamRiders: RiderState[],
+  anchorLeader: RiderState,
+  pelotonFrontDistM: number
+): ResolvedTeamTrainLineup | null {
+  if (!anchorLeader || anchorLeader.hasFinished || anchorLeader.isBonked) return null;
+
+  const minWPrimeRatio = TEAM_TACTICS_CONFIG.drillIt.peelOffWPrimeRatio;
+  const helpers = eligibleTeamRiders.filter((r) => {
+    if (r.id === anchorLeader.id) return false;
+    if (r.hasFinished || r.isBonked || r.sprintTrainStatus === 'PEELING_OFF') return false;
+    const wRatio = r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
+    return wRatio > minWPrimeRatio;
+  });
+
+  if (helpers.length === 0) return null;
+
+  const maxHelpers = TEAM_TACTICS_CONFIG.mountainTrain.maxHelpers;
+  const chosenHelpers = [...helpers]
+    .sort((a, b) => {
+      const diff = computeRiderClimbScore(b) - computeRiderClimbScore(a);
+      if (Math.abs(diff) > 1e-6) return diff;
+      return (a.bib ?? 0) - (b.bib ?? 0);
+    })
+    .slice(0, maxHelpers)
+    .sort((a, b) => {
+      const diff = computeRiderClimbScore(a) - computeRiderClimbScore(b);
+      if (Math.abs(diff) > 1e-6) return diff;
+      return (a.bib ?? 0) - (b.bib ?? 0);
+    });
+
+  const orderedRiders = [...chosenHelpers, anchorLeader];
+  const avgProximity =
+    orderedRiders.reduce((sum, r) => sum + Math.max(0, pelotonFrontDistM - r.distance), 0) /
+    orderedRiders.length;
+  const teamClimbRating =
+    computeRiderClimbScore(anchorLeader) * 10 +
+    chosenHelpers.reduce((sum, r) => sum + computeRiderClimbScore(r) * 2.5, 0) +
+    orderedRiders.length * 45;
+
+  return {
+    teamName,
+    protectedSprinter: anchorLeader,
+    orderedRiders,
+    teamSprintRating: teamClimbRating,
+    frontProximityMeters: avgProximity,
+  };
+}
+
+/**
+ * Computes [6] DRILL IT burn-to-empty launchpad watts for slot 0 of a Mountain Train:
+ * `CP + ((W' - reserve) / horizonSec)` with a 60s horizon on steep climbs (>= 7%) or final 3km,
+ * 88s horizon on steady climbs (4.5-6%), smooth blend between 6-7%, clamped strictly to 115-130% CP.
+ */
+export function computeDrillItWatts(
+  rider: Pick<
+    RiderState,
+    'criticalPower' | 'maxSprintPower' | 'wPrimeBal' | 'wPrimeMax' | 'currentGradient'
+  >,
+  distToFinishM: number
+): { targetPower: number; posture: AeroPosture; horizonSec: number; powerRatio: number } {
+  const cfg = TEAM_TACTICS_CONFIG.drillIt;
+  const cp = Math.max(180, rider.criticalPower || 340);
+  const pmax = Math.max(cp * 2.0, rider.maxSprintPower || 1050);
+  const wMax = Math.max(1000, rider.wPrimeMax || 20000);
+  const wBal = Math.max(0, rider.wPrimeBal ?? 0);
+  const reserveJ = wMax * cfg.reserveWPrimeRatio;
+  const usableWPrimeJ = Math.max(0, wBal - reserveJ);
+
+  const grad = rider.currentGradient ?? 0;
+  let horizonSec: number;
+  if (grad >= 0.07 || distToFinishM <= 3000) {
+    horizonSec = cfg.horizonSteepSec;
+  } else if (grad <= 0.06) {
+    horizonSec = cfg.horizonSteadySec;
+  } else {
+    const t = (grad - 0.06) / 0.01;
+    horizonSec = cfg.horizonSteadySec + (cfg.horizonSteepSec - cfg.horizonSteadySec) * t;
+  }
+
+  const rawWatts = cp + usableWPrimeJ / Math.max(1, horizonSec);
+  const minWatts = cp * cfg.powerRatioMin;
+  const maxWatts = Math.min(pmax * 0.96, cp * cfg.powerRatioMax);
+  const targetPower = Math.round(clamp(rawWatts, Math.min(minWatts, maxWatts), maxWatts));
+  const posture: AeroPosture =
+    grad >= 0.085 && targetPower >= cp * 1.24 ? 'standing' : 'hoods';
+
+  return {
+    targetPower,
+    posture,
+    horizonSec,
+    powerRatio: targetPower / cp,
+  };
+}
+
+/**
+ * Multi-rider hip-surge detector for active Mountain Trains:
+ * Triggers when the human anchor surges past their immediate wheel ahead (slot N-1)
+ * by >= 0.60m (`ahead.distance - player.distance <= -0.60`) at >= 1.25x player CP OR
+ * +0.65 m/s speed delta sustained for >= 0.40s.
+ */
+export function evaluateMountainTrainHipSurge(
+  train: TrainAnchor,
+  ridersById: Map<string, RiderState>,
+  dtSeconds: number
+): { triggered: boolean; accumSec: number; gapToImmediateAheadM: number } {
+  if (train.trainMode !== 'mountain' || train.riderIds.length < 2) {
+    train.playerHipSurgeAccumSec = 0;
+    return { triggered: false, accumSec: 0, gapToImmediateAheadM: 0 };
+  }
+
+  const leaderIdx = train.riderIds.indexOf(train.protectedSprinterId);
+  if (leaderIdx <= 0) {
+    train.playerHipSurgeAccumSec = 0;
+    return { triggered: false, accumSec: 0, gapToImmediateAheadM: 0 };
+  }
+
+  const leader = ridersById.get(train.riderIds[leaderIdx]);
+  const immediateAhead = ridersById.get(train.riderIds[leaderIdx - 1]);
+  if (!leader || !immediateAhead || !leader.isPlayer || leader.hasFinished || immediateAhead.hasFinished) {
+    train.playerHipSurgeAccumSec = 0;
+    return { triggered: false, accumSec: 0, gapToImmediateAheadM: 0 };
+  }
+
+  const cfg = TEAM_TACTICS_CONFIG.drillIt;
+  const gapToImmediateAheadM = immediateAhead.distance - leader.distance;
+  const powerSurging =
+    leader.criticalPower > 0 && leader.power >= leader.criticalPower * cfg.hipSurgePlayerCpRatio;
+  const speedSurging = leader.speed >= immediateAhead.speed + cfg.hipSurgeSpeedDeltaMps;
+
+  if (gapToImmediateAheadM <= cfg.hipSurgeGapM && (powerSurging || speedSurging)) {
+    train.playerHipSurgeAccumSec = (train.playerHipSurgeAccumSec ?? 0) + dtSeconds;
+  } else {
+    train.playerHipSurgeAccumSec = Math.max(0, (train.playerHipSurgeAccumSec ?? 0) - dtSeconds * 2.0);
+  }
+
+  const accumSec = train.playerHipSurgeAccumSec ?? 0;
+  return {
+    triggered: accumSec >= cfg.hipSurgeSustainedSec,
+    accumSec,
+    gapToImmediateAheadM,
+  };
+}
+
+/**
+ * Chooses a smart peel-off direction for a departing front puller:
+ * - Swings opposite `slot 1`'s lateral velocity (or lateral offset) when open road permits
+ *   so `slot 1` inherits pilot steering cleanly without crossing wheels.
+ * - Otherwise swings toward whichever road edge has more open space.
+ */
+export function resolveSmartPeelSide(
+  frontRider: RiderState,
+  nextRider: RiderState | undefined,
+  fallbackLaneNormX = 0
+): -1 | 1 {
+  const has3D = typeof frontRider.lane3dM === 'number' && Number.isFinite(frontRider.lane3dM);
+  const roadHalfW = has3D ? 3.0 : 0.92;
+  const frontLat = has3D ? frontRider.lane3dM! : (frontRider.laneOffset ?? fallbackLaneNormX);
+  const spaceLeft = Math.max(0, frontLat + roadHalfW);
+  const spaceRight = Math.max(0, roadHalfW - frontLat);
+  const minClearM = has3D ? 1.05 : 0.34;
+
+  // Prefer swinging opposite slot 1's lateral velocity or current lateral offset when open road permits
+  if (nextRider) {
+    const slot1Vel =
+      typeof nextRider.laneVel3dMps === 'number' && Number.isFinite(nextRider.laneVel3dMps)
+        ? nextRider.laneVel3dMps
+        : 0;
+    if (Math.abs(slot1Vel) >= 0.15) {
+      const oppositeSide: -1 | 1 = slot1Vel > 0 ? -1 : 1;
+      if ((oppositeSide < 0 ? spaceLeft : spaceRight) >= minClearM) {
+        return oppositeSide;
+      }
+    }
+    const nextLat = has3D
+      ? (typeof nextRider.lane3dM === 'number' && Number.isFinite(nextRider.lane3dM)
+          ? nextRider.lane3dM
+          : frontLat)
+      : (nextRider.laneOffset ?? frontLat);
+    const latDelta = nextLat - frontLat;
+    if (Math.abs(latDelta) >= (has3D ? 0.18 : 0.08)) {
+      const oppositeSide: -1 | 1 = latDelta > 0 ? -1 : 1;
+      if ((oppositeSide < 0 ? spaceLeft : spaceRight) >= minClearM) {
+        return oppositeSide;
+      }
+    }
+  }
+
+  const frontNorm = has3D ? frontLat / 2.75 : frontLat;
+  // When slot 1 is tracking straight on a road flank/gutter, peel cleanly off toward that nearer road edge
+  if (Math.abs(frontNorm) >= 0.35) {
+    return frontNorm < 0 ? -1 : 1;
+  }
+
+  // Otherwise swing toward whichever side has more open road
+  if (Math.abs(spaceRight - spaceLeft) > (has3D ? 0.12 : 0.05)) {
+    return spaceRight >= spaceLeft ? 1 : -1;
+  }
+  return fallbackLaneNormX <= 0 ? -1 : 1;
+}
+
+/**
+ * Peels off front / immediate-ahead helpers with wide lateral clearance and releases
+ * the rest of the Mountain Train cleanly to IDLE when the human leader launches an attack.
+ */
+export function releaseMountainTrainOnHipSurge(
+  train: TrainAnchor,
+  ridersById: Map<string, RiderState>,
+  coordinator: SprintTrainCoordinatorState
+): number {
+  const leaderIdx = train.riderIds.indexOf(train.protectedSprinterId);
+  const immediateAheadIdx = leaderIdx > 0 ? leaderIdx - 1 : -1;
+  const leaderRider = ridersById.get(train.protectedSprinterId);
+  let releasedCount = 0;
+
+  for (let i = 0; i < train.riderIds.length; i++) {
+    const member = ridersById.get(train.riderIds[i]);
+    if (!member) continue;
+    releasedCount += 1;
+
+    if (member.id === train.protectedSprinterId || member.isPlayer) {
+      clearRiderSprintTrainFields(member, false);
+      continue;
+    }
+
+    if (i === 0 || i === immediateAheadIdx) {
+      const peelSide = resolveSmartPeelSide(member, leaderRider, train.laneNormX);
+      member.sprintTrainStatus = 'PEELING_OFF';
+      member.sprintTrainPhase = null;
+      member.sprintTrainMode = null;
+      member.sprintTrainAnchorId = null;
+      member.sprintTrainPilotAvoiding = false;
+      member.sprintTrainPeelSide = peelSide;
+      member.sprintTrainPeelTimer = SPRINT_TRAIN_PEEL_OFF_DURATION_SEC;
+      member.sprintTrainSlotIndex = null;
+      member.sprintTrainFullGas = false;
+      member.sprintTrainMicroSurgeTimer = 0;
+      member.sprintTrainFilterSide = 0;
+      member.followTargetId = null;
+      member.pacelinePhase = 'rotating-off';
+      member.pacelineRotationState = 'SWINGING_OFF';
+      member.rotateOffSide = peelSide;
+      member.targetRole = 'draft';
+      member.roleCooldown = TEAM_TACTICS_CONFIG.dynamicSnakeTrain.disbandRecoveryRoleCooldownSec;
+      const wRatio = member.wPrimeMax > 0 ? member.wPrimeBal / member.wPrimeMax : 1.0;
+      if (wRatio < 0.30) {
+        member.isPullOrderRecovering = true;
+      }
+    } else {
+      clearRiderSprintTrainFields(member, true);
+    }
+  }
+
+  releaseVirtualLane(coordinator, train.teamName);
+  if (train.isPlayerTeam) {
+    coordinator.playerFormCommandActive = false;
+    coordinator.playerFullGasRiderId = null;
+    coordinator.playerFullGasTimerSec = 0;
+  }
+  return releasedCount;
+}
+
+function clearRiderSprintTrainFields(rider: RiderState, applyDisbandRecovery = false): void {
+  const wasActivePuller =
+    !rider.isPlayer &&
+    (rider.sprintTrainSlotIndex === 0 || rider.sprintTrainFullGas === true);
   rider.sprintTrainStatus = 'IDLE';
   rider.sprintTrainPhase = null;
+  rider.sprintTrainMode = null;
   rider.sprintTrainTeam = null;
   rider.sprintTrainLaneIndex = null;
   rider.sprintTrainLaneNormX = null;
   rider.sprintTrainSlotIndex = null;
   rider.sprintTrainSlotCount = 0;
+  rider.sprintTrainAnchorId = null;
+  rider.sprintTrainPilotAvoiding = false;
   rider.sprintTrainAnchorZ = null;
   rider.sprintTrainTargetZ = null;
   rider.sprintTrainPeelSide = 0;
@@ -450,6 +805,22 @@ function clearRiderSprintTrainFields(rider: RiderState): void {
   rider.sprintTrainMicroSurgeTimer = 0;
   rider.sprintTrainSurfTargetTeam = null;
   rider.sprintTrainFilterSide = 0;
+  rider.followTargetId = null;
+
+  if (applyDisbandRecovery && !rider.isPlayer && !rider.hasFinished) {
+    const wRatio = rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
+    if (wasActivePuller || wRatio < 0.35) {
+      rider.targetRole = 'draft';
+      rider.pacelinePhase = 'following';
+      rider.roleCooldown = Math.max(
+        rider.roleCooldown ?? 0,
+        TEAM_TACTICS_CONFIG.dynamicSnakeTrain.disbandRecoveryRoleCooldownSec
+      );
+      if (wRatio < 0.30) {
+        rider.isPullOrderRecovering = true;
+      }
+    }
+  }
 }
 
 function getRiderLateralPosition(rider: RiderState): { val: number; is3D: boolean } {
@@ -593,20 +964,33 @@ export function executeSprintTrainPeelOff(
 
   const frontId = train.riderIds.shift()!;
   const frontRider = ridersById.get(frontId);
+  const nextFrontRider = train.riderIds.length > 0 ? ridersById.get(train.riderIds[0]) : undefined;
 
   if (frontRider) {
-    const peelSide: -1 | 1 = train.laneNormX <= 0 ? -1 : 1;
+    const peelSide = resolveSmartPeelSide(frontRider, nextFrontRider, train.laneNormX);
     frontRider.sprintTrainStatus = 'PEELING_OFF';
     frontRider.sprintTrainPhase = null;
+    frontRider.sprintTrainMode = null;
+    frontRider.sprintTrainAnchorId = null;
+    frontRider.sprintTrainPilotAvoiding = false;
     frontRider.sprintTrainPeelSide = peelSide;
     frontRider.sprintTrainPeelTimer = SPRINT_TRAIN_PEEL_OFF_DURATION_SEC;
     frontRider.sprintTrainSlotIndex = null;
     frontRider.sprintTrainFullGas = false;
     frontRider.sprintTrainMicroSurgeTimer = 0;
     frontRider.sprintTrainFilterSide = 0;
+    frontRider.followTargetId = null;
     frontRider.pacelinePhase = 'rotating-off';
     frontRider.pacelineRotationState = 'SWINGING_OFF';
     frontRider.rotateOffSide = peelSide;
+    if (!frontRider.isPlayer) {
+      frontRider.targetRole = 'draft';
+      frontRider.roleCooldown = TEAM_TACTICS_CONFIG.dynamicSnakeTrain.disbandRecoveryRoleCooldownSec;
+      const wRatio = frontRider.wPrimeMax > 0 ? frontRider.wPrimeBal / frontRider.wPrimeMax : 1.0;
+      if (wRatio < 0.30) {
+        frontRider.isPullOrderRecovering = true;
+      }
+    }
   }
 
   // Clear puller-specific assignment so the incoming slot 0 receives a fresh distance budget
@@ -638,6 +1022,7 @@ export function executeSprintTrainPeelOff(
     member.sprintTrainSlotCount = newCount;
     member.sprintTrainTargetZ = train.anchorZ - i * train.riderSpacingM;
     member.sprintTrainFullGas = Boolean(train.phase === 'PULLING' && i === 0);
+    member.followTargetId = i > 0 ? (train.riderIds[i - 1] ?? null) : null;
   }
 
   return frontRider ?? null;
@@ -721,31 +1106,34 @@ function getFinalFinishAvgGradient(route?: CourseRoute | null): number {
 function getTrueGroupCruisingSpeedMps(
   group: PelotonGroup | undefined,
   groupRiders: RiderState[],
-  excludeTeamName?: string
+  excludeTeamName?: string,
+  minSpeedFloorMps = 10.0
 ): number {
+  const sampleMinSpeed = minSpeedFloorMps < 5.0 ? 2.0 : 4.0;
   let sum = 0;
   let count = 0;
   for (const r of groupRiders) {
     if (r.hasFinished) continue;
     if (excludeTeamName && r.team === excludeTeamName) continue;
-    if (Number.isFinite(r.speed) && r.speed > 4) {
+    if (Number.isFinite(r.speed) && r.speed > sampleMinSpeed) {
       sum += r.speed;
       count += 1;
     }
   }
-  if (count >= 1) return Math.max(10.0, sum / count);
-  if (group && Number.isFinite(group.avgSpeed) && group.avgSpeed > 4) {
-    return Math.max(10.0, group.avgSpeed);
+  if (count >= 1) return Math.max(minSpeedFloorMps, sum / count);
+  if (group && Number.isFinite(group.avgSpeed) && group.avgSpeed > sampleMinSpeed) {
+    return Math.max(minSpeedFloorMps, group.avgSpeed);
   }
   let allSum = 0;
   let allCount = 0;
   for (const r of groupRiders) {
-    if (!r.hasFinished && Number.isFinite(r.speed) && r.speed > 4) {
+    if (!r.hasFinished && Number.isFinite(r.speed) && r.speed > sampleMinSpeed) {
       allSum += r.speed;
       allCount += 1;
     }
   }
-  return allCount > 0 ? Math.max(10.0, allSum / allCount) : 13.5;
+  const fallbackSpeed = minSpeedFloorMps < 5.0 ? 5.5 : 13.5;
+  return allCount > 0 ? Math.max(minSpeedFloorMps, allSum / allCount) : fallbackSpeed;
 }
 
 function computeSprinterAnchoredAlignZ(
@@ -827,7 +1215,13 @@ export function getConnectedSprintTrainRiderIds(
 export function commandPlayerDisbandSprintTrain(
   coordinator: SprintTrainCoordinatorState,
   allRiders: RiderState[]
-): { ok: boolean; disbanded: boolean; releasedCount: number; reason?: string } {
+): {
+  ok: boolean;
+  disbanded: boolean;
+  releasedCount: number;
+  trainMode?: SprintTrainMode;
+  reason?: string;
+} {
   const player = allRiders.find((r) => r.isPlayer);
   if (!player || !player.team) {
     return { ok: false, disbanded: false, releasedCount: 0, reason: 'No active player team.' };
@@ -838,10 +1232,11 @@ export function commandPlayerDisbandSprintTrain(
     return { ok: false, disbanded: false, releasedCount: 0, reason: 'No active Sprint Train to disband.' };
   }
 
+  const disbandedMode: SprintTrainMode = train.trainMode ?? 'sprint';
   let releasedCount = 0;
   for (const r of allRiders) {
     if (r.team === player.team && r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE') {
-      clearRiderSprintTrainFields(r);
+      clearRiderSprintTrainFields(r, true);
       releasedCount += 1;
     }
   }
@@ -856,20 +1251,25 @@ export function commandPlayerDisbandSprintTrain(
     ok: true,
     disbanded: true,
     releasedCount,
+    trainMode: disbandedMode,
   };
 }
 
 /**
- * In-Race Leader Command 1: Form / Disband Train toggle (available inside final 10km).
- * - If a player Sprint Train is already active, clicking again immediately DISBANDS it.
- * - Otherwise, grabs EVERY healthy teammate currently in the Designated Sprinter's group,
- *   auto-orders them front-to-back, claims an open virtual lane, and puts them in ALIGNING.
+ * In-Race Leader Command [5]: Form / Disband Train toggle.
+ * - If a player train is already active, pressing [5] again immediately DISBANDS it.
+ * - In `'sprint'` mode (flat/rolling): unlocks inside final 10km, anchors on Protected Sprinter,
+ *   up to 3 riders total (`SPRINT_TRAIN_MAX_RIDERS`).
+ * - In `'mountain'` mode (sustained >= 4.5% climbs): unlocks anywhere on the course, anchors
+ *   strictly on the player / GC leader (ignoring Protected Sprinter), selects up to 4 helpers
+ *   + leader (5 riders max, including `protect-leader`), sorted ascending by `ClimbScore`.
  */
 export function commandPlayerFormSprintTrain(
   coordinator: SprintTrainCoordinatorState,
   allRiders: RiderState[],
   groups: PelotonGroup[],
-  totalDistanceMeters: number
+  totalDistanceMeters: number,
+  requestedTrainMode: SprintTrainMode = 'sprint'
 ): {
   ok: boolean;
   disbanded?: boolean;
@@ -877,6 +1277,7 @@ export function commandPlayerFormSprintTrain(
   reason?: string;
   laneLabel?: string;
   trainDepth?: number;
+  trainMode?: SprintTrainMode;
 } {
   const player = allRiders.find((r) => r.isPlayer);
   if (!player || !player.team || player.hasFinished) {
@@ -889,56 +1290,62 @@ export function commandPlayerFormSprintTrain(
   }
 
   const distToFinishM = Math.max(0, totalDistanceMeters - player.distance);
-  if (distToFinishM > SPRINT_TRAIN_HUD_UNLOCK_METERS) {
+  const isMountainMode = requestedTrainMode === 'mountain';
+  if (!isMountainMode && distToFinishM > SPRINT_TRAIN_HUD_UNLOCK_METERS) {
     return { ok: false, reason: 'Sprint Train commands unlock inside the final 10 km.' };
   }
 
-  // Resolve Designated Protected Sprinter (fallback: player if healthy, else highest sprint rating on squad)
   const activeUserTeamRiders = allRiders.filter(
     (r) => r.team === player.team && !r.hasFinished
   );
-  const explicitProtected = activeUserTeamRiders.find(
-    (r) => r.isProtectedSprinter && !r.isBonked
-  );
-  const fallbackAutoSprinter = [...activeUserTeamRiders]
-    .filter((r) => !r.isBonked)
-    .sort((a, b) => getRiderSprintRating(b) - getRiderSprintRating(a))[0];
-  const targetSprinter =
-    explicitProtected ||
-    (!player.isBonked ? player : fallbackAutoSprinter) ||
-    player;
-  const sprinterGroup = groups.find((g) => g.riderIds.includes(targetSprinter.id));
-  const sprinterGroupSet = sprinterGroup ? new Set(sprinterGroup.riderIds) : null;
-  const groupMembers = sprinterGroupSet
-    ? allRiders.filter((r) => sprinterGroupSet.has(r.id) && !r.hasFinished)
-    : allRiders.filter((r) => !r.hasFinished && Math.abs(r.distance - targetSprinter.distance) <= 35);
+
+  let targetAnchor: RiderState;
+  if (isMountainMode) {
+    // Mountain Train ALWAYS anchors on the human player / GC leader (ignoring pre-race Protected Sprinter)
+    targetAnchor = player;
+  } else {
+    const explicitProtected = activeUserTeamRiders.find(
+      (r) => r.isProtectedSprinter && !r.isBonked
+    );
+    const fallbackAutoSprinter = [...activeUserTeamRiders]
+      .filter((r) => !r.isBonked)
+      .sort((a, b) => getRiderSprintRating(b) - getRiderSprintRating(a))[0];
+    targetAnchor =
+      explicitProtected ||
+      (!player.isBonked ? player : fallbackAutoSprinter) ||
+      player;
+  }
+
+  const anchorGroup = groups.find((g) => g.riderIds.includes(targetAnchor.id));
+  const anchorGroupSet = anchorGroup ? new Set(anchorGroup.riderIds) : null;
+  const groupMembers = anchorGroupSet
+    ? allRiders.filter((r) => anchorGroupSet.has(r.id) && !r.hasFinished)
+    : allRiders.filter((r) => !r.hasFinished && Math.abs(r.distance - targetAnchor.distance) <= 35);
   const pelotonFrontDistM =
     groupMembers.length > 0
       ? Math.max(...groupMembers.map((r) => r.distance))
-      : targetSprinter.distance;
+      : targetAnchor.distance;
 
-  // Dynamically grab ALL healthy teammates currently in the Designated Sprinter's group
   const eligibleTeammates = allRiders.filter(
     (r) =>
       r.team === player.team &&
       !r.hasFinished &&
       !r.isBonked &&
-      (sprinterGroupSet
-        ? sprinterGroupSet.has(r.id)
-        : Math.abs(r.distance - targetSprinter.distance) <= 35)
+      (anchorGroupSet
+        ? anchorGroupSet.has(r.id)
+        : Math.abs(r.distance - targetAnchor.distance) <= 35)
   );
 
-  const lineup = resolveTeamSprintTrainLineup(
-    player.team,
-    eligibleTeammates,
-    pelotonFrontDistM,
-    true
-  );
+  const lineup = isMountainMode
+    ? resolveMountainTrainLineup(player.team, eligibleTeammates, targetAnchor, pelotonFrontDistM)
+    : resolveTeamSprintTrainLineup(player.team, eligibleTeammates, pelotonFrontDistM, true);
 
   if (!lineup) {
     return {
       ok: false,
-      reason: "Need at least 1 fresh teammate in the sprinter's current group to form a train.",
+      reason: isMountainMode
+        ? 'Need at least 1 fresh teammate in your current group to form a Mountain Train.'
+        : "Need at least 1 fresh teammate in the sprinter's current group to form a train.",
     };
   }
 
@@ -962,9 +1369,13 @@ export function commandPlayerFormSprintTrain(
     return { ok: false, reason: 'No open virtual lane available.' };
   }
 
-  const groupCruisingSpeed = getTrueGroupCruisingSpeedMps(sprinterGroup, groupMembers, player.team);
+  const groupCruisingSpeed = getTrueGroupCruisingSpeedMps(
+    anchorGroup,
+    groupMembers,
+    player.team,
+    isMountainMode ? 3.0 : 10.0
+  );
   const sprIdx = lineup.orderedRiders.findIndex((r) => r.id === lineup.protectedSprinter.id);
-  // Anchor ALIGNING train directly to the Protected Sprinter's position so teammates assemble around them
   const anchorZ = Math.min(
     totalDistanceMeters - 10,
     lineup.protectedSprinter.distance + Math.max(0, sprIdx) * SPRINT_TRAIN_RIDER_SPACING_M
@@ -972,6 +1383,7 @@ export function commandPlayerFormSprintTrain(
 
   const anchor: TrainAnchor = {
     teamName: player.team,
+    trainMode: isMountainMode ? 'mountain' : 'sprint',
     laneIndex: lane.index,
     laneNormX: lane.normX,
     laneLabel: lane.label,
@@ -988,12 +1400,14 @@ export function commandPlayerFormSprintTrain(
     fullGasActive: false,
     fullGasRiderId: null,
     lookBackWaiting: false,
-    pullGateCleared: false,
+    lookBackThrottleFactor: 0,
+    pullGateCleared: isMountainMode,
     slot1GapM: 0,
     sprinterGapM: 0,
     currentPullerId: null,
     currentPullerSliceM: 0,
     currentPullerHandoffDistM: SPRINT_TRAIN_SPRINTER_LAUNCH_METERS,
+    playerHipSurgeAccumSec: 0,
   };
 
   const ridersById = new Map<string, RiderState>(allRiders.map((r) => [r.id, r]));
@@ -1006,14 +1420,21 @@ export function commandPlayerFormSprintTrain(
   coordinator.playerFullGasTimerSec = 0;
 
   const sprinter = lineup.protectedSprinter;
+  const anchorNormX =
+    typeof sprinter.lane3dM === 'number' && Number.isFinite(sprinter.lane3dM)
+      ? clamp(sprinter.lane3dM / 2.75, -0.95, 0.95)
+      : (sprinter.laneOffset ?? lane!.normX);
   lineup.orderedRiders.forEach((rider, slotIdx) => {
     const targetZ = anchor.anchorZ - slotIdx * anchor.riderSpacingM;
     rider.sprintTrainTeam = player.team!;
     rider.sprintTrainPhase = 'ALIGNING';
+    rider.sprintTrainMode = anchor.trainMode ?? 'sprint';
     rider.sprintTrainLaneIndex = lane!.index;
     rider.sprintTrainLaneNormX = lane!.normX;
     rider.sprintTrainSlotIndex = slotIdx;
     rider.sprintTrainSlotCount = lineup.orderedRiders.length;
+    rider.sprintTrainAnchorId = anchor.protectedSprinterId;
+    rider.sprintTrainPilotAvoiding = false;
     rider.sprintTrainAnchorZ = anchor.anchorZ;
     rider.sprintTrainTargetZ = targetZ;
     rider.sprintTrainPeelSide = 0;
@@ -1021,33 +1442,34 @@ export function commandPlayerFormSprintTrain(
     rider.sprintTrainFullGas = false;
     rider.sprintTrainMicroSurgeTimer = 0;
     rider.sprintTrainSurfTargetTeam = null;
+    rider.isHoldingLeaderNose = false;
 
+    const isAnchorSelf = rider.id === anchor.protectedSprinterId || slotIdx === sprIdx;
     const behindSprinterOutOfOrder =
       sprIdx >= 0 &&
       slotIdx < sprIdx &&
       rider.distance < sprinter.distance + (sprIdx - slotIdx) * anchor.riderSpacingM - 0.8;
     const farAhead = rider.distance > targetZ + 1.4;
     const aheadR = slotIdx > 0 ? lineup.orderedRiders[slotIdx - 1] : undefined;
-    const closeBehindLeadoutWheel = Boolean(
-      aheadR &&
-        !behindSprinterOutOfOrder &&
-        aheadR.distance - rider.distance >= -0.4 &&
-        aheadR.distance - rider.distance <= 4.8
-    );
+    const riderNormX =
+      typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)
+        ? clamp(rider.lane3dM / 2.75, -0.95, 0.95)
+        : (rider.laneOffset ?? 0);
     if (
       !behindSprinterOutOfOrder &&
       !farAhead &&
       Math.abs(rider.distance - targetZ) <= 2.0 &&
-      Math.abs((rider.laneOffset ?? 0) - lane!.normX) <= 0.25
+      Math.abs(riderNormX - anchorNormX) <= 0.30
     ) {
       rider.sprintTrainStatus = 'IN_TRAIN';
       rider.sprintTrainFilterSide = 0;
-    } else if (closeBehindLeadoutWheel && (slotIdx === sprIdx || rider.isProtectedSprinter)) {
+    } else if (isAnchorSelf) {
+      // Anchor-relative ALIGNING: anchor holds its natural line without gutter-filtering sideways
       rider.sprintTrainStatus = 'FORMING_TRAIN';
       rider.sprintTrainFilterSide = 0;
     } else {
       rider.sprintTrainStatus = 'FORMING_TRAIN';
-      const filter = evaluateOutsideFilterSteering(rider, targetZ, lane!.normX, groupMembers);
+      const filter = evaluateOutsideFilterSteering(rider, targetZ, anchorNormX, groupMembers);
       rider.sprintTrainFilterSide = filter.filterSide;
     }
     rider.followTargetId =
@@ -1059,11 +1481,12 @@ export function commandPlayerFormSprintTrain(
     disbanded: false,
     laneLabel: lane.label,
     trainDepth: lineup.orderedRiders.length,
+    trainMode: anchor.trainMode,
   };
 }
 
 /**
- * In-Race Leader Command 2: Pull / Full Gas (transitions train from ALIGNING -> PULLING).
+ * In-Race Leader Command [6]: Pull / Full Gas / Drill It (transitions train from ALIGNING -> PULLING).
  * Commits immediately with whoever has connected within ~6m of the train chain and releases
  * any disconnected stragglers back to independent racing (`IDLE`) so they never stall the pull.
  */
@@ -1078,6 +1501,7 @@ export function commandPlayerFullGasSprintTrain(
   lookBackWaiting?: boolean;
   committedDepth?: number;
   releasedStragglers?: number;
+  trainMode?: SprintTrainMode;
 } {
   const player = allRiders.find((r) => r.isPlayer);
   if (!player || !player.team) {
@@ -1086,12 +1510,13 @@ export function commandPlayerFullGasSprintTrain(
 
   const train = coordinator.activeTrains[player.team];
   if (!train || train.riderIds.length === 0) {
-    return { ok: false, reason: 'Form your Sprint Train first.' };
+    return { ok: false, reason: 'Form your Train first.' };
   }
 
+  const isMountainTrain = train.trainMode === 'mountain';
   const ridersById = new Map<string, RiderState>(allRiders.map((r) => [r.id, r]));
 
-  // Commit-on-Pull: retain the Designated Sprinter + every teammate connected within ~6m of the chain;
+  // Commit-on-Pull: retain the anchor rider + every teammate connected within ~6m of the chain;
   // immediately release disconnected stragglers so they resume normal racing on their own.
   let releasedStragglers = 0;
   if (train.phase !== 'PULLING') {
@@ -1118,14 +1543,20 @@ export function commandPlayerFullGasSprintTrain(
 
     const sprinterRider = ridersById.get(train.protectedSprinterId);
     const connectedHelpers = connectedIds.filter((id) => id !== train.protectedSprinterId);
-    // Ensure a helper already ahead of the sprinter leads slot 0 rather than a connected helper still slightly behind
-    const helpersAhead = sprinterRider
-      ? connectedHelpers.filter((id) => (ridersById.get(id)?.distance ?? 0) >= sprinterRider.distance - 1.0)
-      : connectedHelpers;
-    const helpersBehind = sprinterRider
-      ? connectedHelpers.filter((id) => (ridersById.get(id)?.distance ?? 0) < sprinterRider.distance - 1.0)
-      : [];
-    const orderedConnectedIds = [...helpersAhead, ...helpersBehind];
+    let orderedConnectedIds: string[];
+    if (isMountainTrain) {
+      // Preserve ascending ClimbScore order on Mountain Trains
+      orderedConnectedIds = [...connectedHelpers];
+    } else {
+      // Ensure a helper already ahead of the sprinter leads slot 0 rather than a connected helper still slightly behind
+      const helpersAhead = sprinterRider
+        ? connectedHelpers.filter((id) => (ridersById.get(id)?.distance ?? 0) >= sprinterRider.distance - 1.0)
+        : connectedHelpers;
+      const helpersBehind = sprinterRider
+        ? connectedHelpers.filter((id) => (ridersById.get(id)?.distance ?? 0) < sprinterRider.distance - 1.0)
+        : [];
+      orderedConnectedIds = [...helpersAhead, ...helpersBehind];
+    }
     if (connectedIds.includes(train.protectedSprinterId)) {
       orderedConnectedIds.push(train.protectedSprinterId);
     }
@@ -1142,8 +1573,9 @@ export function commandPlayerFullGasSprintTrain(
   train.fullGasActive = true;
   train.fullGasRiderId = frontRider.id;
   train.anchorZ = frontRider.distance + 0.35;
-  train.pullGateCleared = false;
+  train.pullGateCleared = isMountainTrain;
   train.lookBackWaiting = false;
+  train.lookBackThrottleFactor = 0;
   evaluateTrainLookBackCheck(train, ridersById);
 
   const estTotalDistM =
@@ -1154,12 +1586,13 @@ export function commandPlayerFullGasSprintTrain(
   assignPullerDistanceBudget(train, distToFinishM);
 
   coordinator.playerFullGasRiderId = frontRider.id;
-  coordinator.playerFullGasTimerSec = 18;
+  coordinator.playerFullGasTimerSec = isMountainTrain ? 90 : 18;
 
   for (let i = 0; i < train.riderIds.length; i++) {
     const member = ridersById.get(train.riderIds[i]);
     if (!member) continue;
     member.sprintTrainPhase = 'PULLING';
+    member.sprintTrainMode = train.trainMode ?? 'sprint';
     member.sprintTrainSlotIndex = i;
     member.sprintTrainSlotCount = train.riderIds.length;
     member.sprintTrainAnchorZ = train.anchorZ;
@@ -1167,6 +1600,12 @@ export function commandPlayerFullGasSprintTrain(
     member.sprintTrainFullGas = i === 0;
     if (i === 0 && (member.sprintTrainStatus === 'FORMING_TRAIN' || member.sprintTrainStatus === 'IDLE')) {
       member.sprintTrainStatus = 'IN_TRAIN';
+    }
+    if (i > 0) {
+      const aheadM = ridersById.get(train.riderIds[i - 1]);
+      if (aheadM) member.followTargetId = aheadM.id;
+    } else {
+      member.followTargetId = null;
     }
   }
 
@@ -1176,6 +1615,7 @@ export function commandPlayerFullGasSprintTrain(
     lookBackWaiting: train.lookBackWaiting,
     committedDepth: train.riderIds.length,
     releasedStragglers,
+    trainMode: train.trainMode ?? 'sprint',
   };
 }
 
@@ -1289,17 +1729,146 @@ export function updateSprintTrains(
   coordinator.lateAttackTargetSpeedMps = lateAttackTargetSpeedMps;
   coordinator.lateAttackTeam = lateAttackTeam;
 
-  // Outside final 10km (and no player command), keep everything idle
-  if (distToFinishM > SPRINT_TRAIN_HUD_UNLOCK_METERS && !coordinator.playerFormCommandActive) {
+  // Measure front group average gradient for rival AI Mountain Train triggers
+  let frontGradSum = 0;
+  for (let i = 0; i < frontGroupRiders.length; i++) {
+    frontGradSum += frontGroupRiders[i].currentGradient || 0;
+  }
+  const frontGroupAvgGrad = frontGroupRiders.length > 0 ? frontGradSum / frontGroupRiders.length : 0;
+  const aiMtnCfg = TEAM_TACTICS_CONFIG.rivalAiMountainTrain;
+  const isDecisiveClimbForAiMtn =
+    frontGroupAvgGrad >= aiMtnCfg.minClimbGradient && distToFinishM >= 400;
+
+  // Outside final 10km (and no active player command, Mountain Train, or decisive climb), keep everything idle
+  const hasAnyMountainTrain = Object.values(coordinator.activeTrains).some(
+    (t) => t.trainMode === 'mountain'
+  );
+  if (
+    distToFinishM > SPRINT_TRAIN_HUD_UNLOCK_METERS &&
+    !coordinator.playerFormCommandActive &&
+    !hasAnyMountainTrain &&
+    !isDecisiveClimbForAiMtn
+  ) {
     for (const teamName of Object.keys(coordinator.activeTrains)) {
       releaseVirtualLane(coordinator, teamName);
     }
     for (const r of allRiders) {
       if (r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE' && r.sprintTrainStatus !== 'PEELING_OFF') {
-        clearRiderSprintTrainFields(r);
+        clearRiderSprintTrainFields(r, false);
       }
     }
     return;
+  }
+
+  // 1B. Rival AI Mountain Train Auto-Trigger on decisive climbs (>= 5.0% gradient):
+  //     GC-leading rival squads form Mountain Trains using the shared resolveMountainTrainLineup
+  //     + dynamic snake steering, and cleanly disband once cresting below 3.0% gradient.
+  if (isDecisiveClimbForAiMtn) {
+    let activeAiMtnCount = 0;
+    for (const t of Object.values(coordinator.activeTrains)) {
+      if (t.trainMode === 'mountain' && !t.isPlayerTeam) activeAiMtnCount += 1;
+    }
+    if (activeAiMtnCount < aiMtnCfg.maxConcurrentAiTrains) {
+      const mtnByTeam = new Map<string, RiderState[]>();
+      for (const r of frontGroupRiders) {
+        if (!r.team || r.isUserTeam || r.isPlayer) continue;
+        const list = mtnByTeam.get(r.team) || [];
+        list.push(r);
+        mtnByTeam.set(r.team, list);
+      }
+
+      const aiMtnCandidates: Array<{ lineup: ResolvedTeamTrainLineup; priorityScore: number }> = [];
+      for (const [teamName, squad] of mtnByTeam.entries()) {
+        if (coordinator.activeTrains[teamName] || squad.length < 3) continue;
+        // Identify GC-leading rival leader in this climbing group
+        let rivalLeader: RiderState | undefined;
+        for (const r of squad) {
+          if (r.hasFinished || r.isBonked) continue;
+          const isGcContender =
+            (r.gcRank ?? 99) <= 3 ||
+            r.teamTarget === 'gc' ||
+            (r.teamRole === 'leader' && (r.rating ?? 0) >= 82);
+          if (!isGcContender) continue;
+          if (
+            !rivalLeader ||
+            (r.gcRank ?? 99) < (rivalLeader.gcRank ?? 99) ||
+            ((r.gcRank ?? 99) === (rivalLeader.gcRank ?? 99) &&
+              computeRiderClimbScore(r) > computeRiderClimbScore(rivalLeader))
+          ) {
+            rivalLeader = r;
+          }
+        }
+        if (!rivalLeader) continue;
+        const leaderWRatio =
+          rivalLeader.wPrimeMax > 0 ? rivalLeader.wPrimeBal / rivalLeader.wPrimeMax : 1.0;
+        if (leaderWRatio < 0.35) continue;
+
+        const lineup = resolveMountainTrainLineup(teamName, squad, rivalLeader, pelotonFrontDistM);
+        if (!lineup || lineup.orderedRiders.length < 3) continue;
+
+        // Require helpers to carry fresh W' reserves before committing to a climb train
+        let helperWSum = 0;
+        let helperCount = 0;
+        for (const m of lineup.orderedRiders) {
+          if (m.id === rivalLeader.id) continue;
+          helperWSum += m.wPrimeMax > 0 ? m.wPrimeBal / m.wPrimeMax : 1.0;
+          helperCount += 1;
+        }
+        if (helperCount < 2 || helperWSum / helperCount < aiMtnCfg.minHelperAvgWPrimeRatio) continue;
+
+        const gcBonus = Math.max(0, 6 - (rivalLeader.gcRank ?? 10)) * 40;
+        const priorityScore = gcBonus + computeRiderClimbScore(rivalLeader) * 120 + helperCount * 15;
+        aiMtnCandidates.push({ lineup, priorityScore });
+      }
+
+      aiMtnCandidates.sort((a, b) => b.priorityScore - a.priorityScore);
+      for (const cand of aiMtnCandidates) {
+        if (activeAiMtnCount >= aiMtnCfg.maxConcurrentAiTrains) break;
+        const { lineup } = cand;
+        const leaderRef = lineup.protectedSprinter;
+        const avgNormX =
+          typeof leaderRef.lane3dM === 'number' && Number.isFinite(leaderRef.lane3dM)
+            ? clamp(leaderRef.lane3dM / 2.75, -0.95, 0.95)
+            : (leaderRef.laneOffset ?? 0);
+        const lane = claimOpenVirtualLane(coordinator, lineup.teamName, avgNormX);
+        if (!lane) break;
+        const sprIdx = lineup.orderedRiders.findIndex((r) => r.id === leaderRef.id);
+        const anchorZ = Math.min(
+          totalDistanceMeters - 5,
+          leaderRef.distance + Math.max(0, sprIdx) * SPRINT_TRAIN_RIDER_SPACING_M
+        );
+        const mtnSpeed = getTrueGroupCruisingSpeedMps(frontGroup, frontGroupRiders, lineup.teamName, 3.0);
+        coordinator.activeTrains[lineup.teamName] = {
+          teamName: lineup.teamName,
+          trainMode: 'mountain',
+          laneIndex: lane.index,
+          laneNormX: lane.normX,
+          laneLabel: lane.label,
+          anchorZ,
+          targetSpeedMps: mtnSpeed,
+          pelotonFrontSpeedMps: mtnSpeed,
+          riderSpacingM: SPRINT_TRAIN_RIDER_SPACING_M,
+          riderIds: lineup.orderedRiders.map((r) => r.id),
+          protectedSprinterId: leaderRef.id,
+          teamSprintRating: lineup.teamSprintRating,
+          triggeredAtMetersToGo: distToFinishM,
+          isPlayerTeam: false,
+          phase: 'ALIGNING',
+          fullGasActive: false,
+          fullGasRiderId: null,
+          lookBackWaiting: false,
+          lookBackThrottleFactor: 0,
+          pullGateCleared: true,
+          slot1GapM: 0,
+          sprinterGapM: 0,
+          currentPullerId: null,
+          currentPullerSliceM: 0,
+          currentPullerHandoffDistM: SPRINT_TRAIN_SPRINTER_LAUNCH_METERS,
+          playerHipSurgeAccumSec: 0,
+        };
+        activeAiMtnCount += 1;
+      }
+    }
   }
 
   // Check whether any active train is currently PULLING so rival squads react immediately
@@ -1408,6 +1977,8 @@ export function updateSprintTrains(
 
   for (const teamName of Object.keys(coordinator.activeTrains)) {
     const train = coordinator.activeTrains[teamName];
+    const isMountainTrain = train.trainMode === 'mountain';
+    const minTrainSpeedMps = isMountainTrain ? 3.0 : 10.0;
 
     // Prune finished or bonked riders from train
     train.riderIds = train.riderIds.filter((id) => {
@@ -1417,6 +1988,9 @@ export function updateSprintTrains(
 
     if (train.riderIds.length === 0) {
       releaseVirtualLane(coordinator, teamName);
+      if (train.isPlayerTeam) {
+        coordinator.playerFormCommandActive = false;
+      }
       continue;
     }
 
@@ -1425,9 +1999,20 @@ export function updateSprintTrains(
       train.phase = train.fullGasActive ? 'PULLING' : 'ALIGNING';
     }
 
-    // Locate the train's own group (anchored on Protected Sprinter) so a train in Group 2
+    // Mountain Train Multi-Rider Hip-Surge Release:
+    // If the human leader surges past their immediate wheel ahead (slot N-1) at >= 1.25x CP
+    // or +0.65 m/s sustained for >= 0.40s, immediately peel off and release the whole train.
+    if (isMountainTrain) {
+      const hipSurge = evaluateMountainTrainHipSurge(train, ridersById, dt);
+      if (hipSurge.triggered) {
+        releaseMountainTrainOnHipSurge(train, ridersById, coordinator);
+        continue;
+      }
+    }
+
+    // Locate the train's own group (anchored on Protected Sprinter / GC Leader) so a train in Group 2
     // never chases a breakaway group up the road, prune any helper who split out of the
-    // sprinter's group, and exclude this team's own riders from the peloton cruising speed
+    // anchor's group, and exclude this team's own riders from the peloton cruising speed
     // measurement to prevent slot 0 self-acceleration feedback loops.
     const sprinterRider = ridersById.get(train.protectedSprinterId);
     const sprinterActualGroup = sprinterRider
@@ -1439,7 +2024,7 @@ export function updateSprintTrains(
         if (id === train.protectedSprinterId) return true;
         if (sprinterGroupMemberSet.has(id)) return true;
         const member = ridersById.get(id);
-        // Keep only if still physically within 25m of the sprinter across a transient boundary; otherwise prune cleanly
+        // Keep only if still physically within 25m of the anchor across a transient boundary; otherwise prune cleanly
         if (member && Math.abs(member.distance - sprinterRider.distance) <= 25) {
           return true;
         }
@@ -1449,12 +2034,18 @@ export function updateSprintTrains(
         return false;
       });
       const sprDistToFinishM = Math.max(0, totalDistanceMeters - sprinterRider.distance);
-      if (train.riderIds.length === 0 || (train.riderIds.length === 1 && sprDistToFinishM > 800)) {
+      if (
+        train.riderIds.length === 0 ||
+        (train.riderIds.length === 1 && (isMountainTrain || sprDistToFinishM > 800))
+      ) {
         for (const id of train.riderIds) {
           const member = ridersById.get(id);
           if (member) clearRiderSprintTrainFields(member);
         }
         releaseVirtualLane(coordinator, teamName);
+        if (train.isPlayerTeam) {
+          coordinator.playerFormCommandActive = false;
+        }
         continue;
       }
     }
@@ -1480,7 +2071,8 @@ export function updateSprintTrains(
     const trainPelotonSpeedMps = getTrueGroupCruisingSpeedMps(
       trainGroup,
       trainGroupRiders.length > 0 ? trainGroupRiders : frontGroupRiders,
-      train.teamName
+      train.teamName,
+      minTrainSpeedMps
     );
 
     // Keep laneNormX synced to current road width corridor count
@@ -1488,7 +2080,7 @@ export function updateSprintTrains(
     train.laneIndex = clampedLaneIdx;
     train.laneNormX = corridors[clampedLaneIdx].normX;
     train.laneLabel = corridors[clampedLaneIdx].label;
-    train.pelotonFrontSpeedMps = Math.max(10.0, trainPelotonSpeedMps);
+    train.pelotonFrontSpeedMps = Math.max(minTrainSpeedMps, trainPelotonSpeedMps);
 
     let frontRider = ridersById.get(train.riderIds[0]);
     let trainDistToFinishM = frontRider
@@ -1498,10 +2090,43 @@ export function updateSprintTrains(
       ? Math.max(0, trainGroupFrontDistM - frontRider.distance)
       : 0;
 
-    // AI train transition: ALIGNING -> PULLING when AI reaches its distance trigger,
+    // Rival AI Mountain Train lifecycle:
+    // - Cleanly disband after cresting once gradient drops below exitClimbGradient (< 3.0%).
+    // - Escalate ALIGNING -> PULLING (AI DRILL IT) inside aiDrillItDistM (3.5 km) when fresh.
+    if (isMountainTrain && !train.isPlayerTeam) {
+      const mtnGrad = frontRider?.currentGradient ?? frontGroupAvgGrad;
+      if (mtnGrad < aiMtnCfg.exitClimbGradient) {
+        for (const id of train.riderIds) {
+          const member = ridersById.get(id);
+          if (member) clearRiderSprintTrainFields(member, true);
+        }
+        releaseVirtualLane(coordinator, teamName);
+        continue;
+      }
+      if (
+        train.phase === 'ALIGNING' &&
+        frontRider &&
+        trainDistToFinishM <= aiMtnCfg.aiDrillItDistM &&
+        train.slot1GapM <= 2.2 &&
+        train.sprinterGapM <= 2.5
+      ) {
+        const frontW = frontRider.wPrimeMax > 0 ? frontRider.wPrimeBal / frontRider.wPrimeMax : 1.0;
+        if (frontW >= 0.25) {
+          train.phase = 'PULLING';
+          train.fullGasActive = true;
+          train.fullGasRiderId = frontRider.id;
+          train.pullGateCleared = true;
+          train.lookBackWaiting = false;
+          train.lookBackThrottleFactor = 0;
+          assignPullerDistanceBudget(train, trainDistToFinishM);
+        }
+      }
+    }
+
+    // AI sprint train transition: ALIGNING -> PULLING when AI reaches its distance trigger,
     // OR early inside 4.5km if a dangerous rival late attack / rival pulling train is pushing off the front.
-    // Player trains stay in ALIGNING until player explicitly commands Full Gas / Pull.
-    if (train.phase === 'ALIGNING' && !train.isPlayerTeam) {
+    // Player trains stay in ALIGNING until player explicitly commands Full Gas / Drill It.
+    if (train.phase === 'ALIGNING' && !train.isPlayerTeam && !isMountainTrain) {
       const aiPullTriggerDistM = getSprintTrainPullTriggerDistanceMeters(train.riderIds.length);
       const urgentLateAttackChase =
         (coordinator.lateAttackGapM ?? 0) >= 10 &&
@@ -1536,9 +2161,6 @@ export function updateSprintTrains(
 
     // Advance virtual TrainAnchor cleanly based on phase (zero runaway during ALIGNING or Look-Back wait)
     if (train.phase === 'ALIGNING') {
-      // Anchor to Protected Sprinter while assembling so behind teammates pass on the outside and far-ahead
-      // teammates sit up to regroup. Once assembled behind the front of the pack (> 4.0m back), let anchorZ
-      // lead slightly forward so slot 0 actively drives the train up to the front of the peloton.
       const sprinterAnchoredZ = computeSprinterAnchoredAlignZ(
         train,
         ridersById,
@@ -1549,15 +2171,23 @@ export function updateSprintTrains(
         train.slot1GapM <= 2.0 &&
         train.sprinterGapM <= 2.2 &&
         (train.packFrontGapM ?? 0) > 3.0;
-      train.targetSpeedMps = isAssembledBehindFront
-        ? train.pelotonFrontSpeedMps + clamp((train.packFrontGapM ?? 0) * 0.075, 0.65, 1.30)
-        : train.pelotonFrontSpeedMps;
-      train.anchorZ = isAssembledBehindFront
-        ? Math.min(totalDistanceMeters - 5, Math.min(trainGroupFrontDistM + 0.5, sprinterAnchoredZ + 2.2))
-        : sprinterAnchoredZ;
+      if (isMountainTrain && train.slot1GapM <= 2.2 && train.sprinterGapM <= 2.5 && frontRider) {
+        // Aligned Mountain Train immediately drives selection tempo smoothly ahead of anchor
+        const liveMtnSpeed = Math.max(train.pelotonFrontSpeedMps, frontRider.speed || train.pelotonFrontSpeedMps);
+        train.targetSpeedMps = liveMtnSpeed;
+        const refDist = Math.max(sprinterAnchoredZ, frontRider.distance + 0.35);
+        train.anchorZ = Math.min(totalDistanceMeters - 5, refDist);
+      } else {
+        train.targetSpeedMps = isAssembledBehindFront
+          ? train.pelotonFrontSpeedMps + clamp((train.packFrontGapM ?? 0) * 0.075, 0.65, 1.30)
+          : train.pelotonFrontSpeedMps;
+        train.anchorZ = isAssembledBehindFront
+          ? Math.min(totalDistanceMeters - 5, Math.min(trainGroupFrontDistM + 0.5, sprinterAnchoredZ + 2.2))
+          : sprinterAnchoredZ;
+      }
     } else if (train.lookBackWaiting) {
-      // Waiting for slot 1 or Protected Sprinter: throttle anchor back to front rider / peloton speed
-      train.targetSpeedMps = Math.max(10.0, train.pelotonFrontSpeedMps - 0.25);
+      // Waiting for slot 1 or Leader/Protected Sprinter: throttle anchor back to front rider / peloton speed
+      train.targetSpeedMps = Math.max(minTrainSpeedMps, train.pelotonFrontSpeedMps - 0.25);
       const refDist = frontRider ? frontRider.distance + 0.35 : trainGroupFrontDistM + 0.5;
       train.anchorZ = Math.min(totalDistanceMeters, Math.min(train.anchorZ + train.targetSpeedMps * dt, refDist));
     } else {
@@ -1575,32 +2205,54 @@ export function updateSprintTrains(
     // Check peel-off trigger on slotIndex === 0 (when >1 rider remains in train)
     if (frontRider && train.riderIds.length >= 2) {
       const wRatio = frontRider.wPrimeMax > 0 ? frontRider.wPrimeBal / frontRider.wPrimeMax : 1.0;
-      const wPrimeDepleted = wRatio <= SPRINT_TRAIN_PEEL_OFF_WPRIME_RATIO;
-      const remainingPullers = getRemainingTrainPullersCount(train);
-      const finalSprinterLaunchM =
-        sprinterRider && remainingPullers <= 1
-          ? getSprinterDynamicLaunchDistM(sprinterRider, true)
-          : SPRINT_TRAIN_SPRINTER_LAUNCH_METERS;
-      // Reserve ~200m of full-gas final anaerobic lead-out for slot 1 (penultimate -> final handoff at ~450m),
-      // plus ~400m for each earlier puller so every puller drives hard and spends real W' before peeling off.
-      const latestRelayHandoffM =
-        remainingPullers <= 2
-          ? SPRINT_TRAIN_TARGET_LAUNCH_DIST_M + 200
-          : SPRINT_TRAIN_TARGET_LAUNCH_DIST_M + 200 + (remainingPullers - 2) * 400;
-      const reachedBudgetHandoff =
-        train.phase === 'PULLING' &&
-        !frontRider.isPlayer &&
-        (remainingPullers <= 1
-          ? trainDistToFinishM <= Math.max(train.currentPullerHandoffDistM, finalSprinterLaunchM)
-          : !train.lookBackWaiting &&
-            ((trainDistToFinishM <= train.currentPullerHandoffDistM && wRatio <= 0.35) ||
-              trainDistToFinishM <= Math.min(train.currentPullerHandoffDistM, latestRelayHandoffM)));
+      let canPeel = false;
+      if (isMountainTrain) {
+        // Mountain Train:
+        // - ALIGNING ([5] MTN TRAIN steady tempo): rotate cleanly around 20-25% W' (0.22)
+        // - PULLING ([6] DRILL IT): burn down to 10% W' (0.10), then peel off wide
+        const mtnPeelThreshold =
+          train.phase === 'PULLING'
+            ? TEAM_TACTICS_CONFIG.drillIt.peelOffWPrimeRatio
+            : TEAM_TACTICS_CONFIG.mountainTrain.steadyRotateWPrimeRatio;
+        canPeel = !frontRider.isPlayer && wRatio <= mtnPeelThreshold;
+      } else {
+        const wPrimeDepleted = wRatio <= SPRINT_TRAIN_PEEL_OFF_WPRIME_RATIO;
+        const remainingPullers = getRemainingTrainPullersCount(train);
+        const finalSprinterLaunchM =
+          sprinterRider && remainingPullers <= 1
+            ? getSprinterDynamicLaunchDistM(sprinterRider, true)
+            : SPRINT_TRAIN_SPRINTER_LAUNCH_METERS;
+        const latestRelayHandoffM =
+          remainingPullers <= 2
+            ? SPRINT_TRAIN_TARGET_LAUNCH_DIST_M + 200
+            : SPRINT_TRAIN_TARGET_LAUNCH_DIST_M + 200 + (remainingPullers - 2) * 400;
+        const reachedBudgetHandoff =
+          train.phase === 'PULLING' &&
+          !frontRider.isPlayer &&
+          (remainingPullers <= 1
+            ? trainDistToFinishM <= Math.max(train.currentPullerHandoffDistM, finalSprinterLaunchM)
+            : !train.lookBackWaiting &&
+              ((trainDistToFinishM <= train.currentPullerHandoffDistM && wRatio <= 0.35) ||
+                trainDistToFinishM <= Math.min(train.currentPullerHandoffDistM, latestRelayHandoffM)));
 
-      // In ALIGNING, only peel if rider is already depleted; in PULLING, peel on 10-15% W' OR smart relay handoff
-      const canPeel = wPrimeDepleted || reachedBudgetHandoff;
+        canPeel = wPrimeDepleted || reachedBudgetHandoff;
+      }
 
       if (canPeel) {
         executeSprintTrainPeelOff(train, ridersById, coordinator);
+        if (isMountainTrain && train.riderIds.length <= 1) {
+          for (const id of train.riderIds) {
+            const member = ridersById.get(id);
+            if (member) clearRiderSprintTrainFields(member);
+          }
+          releaseVirtualLane(coordinator, teamName);
+          if (train.isPlayerTeam) {
+            coordinator.playerFormCommandActive = false;
+            coordinator.playerFullGasRiderId = null;
+            coordinator.playerFullGasTimerSec = 0;
+          }
+          continue;
+        }
         frontRider = ridersById.get(train.riderIds[0]);
         trainDistToFinishM = frontRider
           ? Math.max(0, totalDistanceMeters - frontRider.distance)
@@ -1621,12 +2273,17 @@ export function updateSprintTrains(
         Math.abs(cand.distance - (sprinterRider?.distance ?? train.anchorZ)) <= 40
     );
 
+    const anchorNormX =
+      sprinterRider && typeof sprinterRider.lane3dM === 'number' && Number.isFinite(sprinterRider.lane3dM)
+        ? clamp(sprinterRider.lane3dM / 2.75, -0.95, 0.95)
+        : (sprinterRider?.laneOffset ?? train.laneNormX);
+
     for (let slotIdx = 0; slotIdx < slotCount; slotIdx++) {
       const r = ridersById.get(train.riderIds[slotIdx]);
       if (!r) continue;
       activeTrainRiderIds.add(r.id);
 
-      // Clean Handoff from ChaseCoalition -> Sprint Train: release any active chase paceline/filtering state immediately
+      // Clean Handoff from ChaseCoalition -> Train: release any active chase paceline/filtering state immediately
       if (r.chaseStatus && r.chaseStatus !== 'IDLE') {
         r.chaseStatus = 'IDLE';
         r.chaseSlotIndex = null;
@@ -1645,25 +2302,27 @@ export function updateSprintTrains(
       }
 
       const aheadRider = slotIdx > 0 ? ridersById.get(train.riderIds[slotIdx - 1]) : undefined;
-      // During ALIGNING, always use sprinter-anchored slot targetZ so behind riders overtake the sprinter
-      // and far-ahead riders sit up to drop into their assigned slot; during PULLING, lock onto slotIndex - 1.
       const targetZ =
-        aheadRider && train.phase === 'PULLING'
+        aheadRider && (train.phase === 'PULLING' || isMountainTrain)
           ? aheadRider.distance - train.riderSpacingM
           : train.anchorZ - slotIdx * train.riderSpacingM;
       const rDistToFinishM = Math.max(0, totalDistanceMeters - r.distance);
       const isProtectedFinalSlot = slotIdx === slotCount - 1 && r.id === train.protectedSprinterId;
+      const isAnchorSelf = isProtectedFinalSlot || r.id === train.protectedSprinterId;
 
       r.sprintTrainTeam = train.teamName;
       r.sprintTrainPhase = train.phase;
+      r.sprintTrainMode = train.trainMode ?? 'sprint';
       r.sprintTrainLaneIndex = train.laneIndex;
       r.sprintTrainLaneNormX = train.laneNormX;
       r.sprintTrainSlotIndex = slotIdx;
       r.sprintTrainSlotCount = slotCount;
+      r.sprintTrainAnchorId = train.protectedSprinterId;
       r.sprintTrainAnchorZ = train.anchorZ;
       r.sprintTrainTargetZ = targetZ;
       r.sprintTrainSurfTargetTeam = null;
       r.sprintTrainFullGas = Boolean(train.phase === 'PULLING' && slotIdx === 0);
+      r.isHoldingLeaderNose = false;
 
       // Update aggressive wheel-lock micro-surge timer for trailing slots (> 0) during PULLING
       let nextSurgeTimer = Math.max(0, (r.sprintTrainMicroSurgeTimer ?? 0) - dt);
@@ -1682,36 +2341,41 @@ export function updateSprintTrains(
       const sprinterLaunchDistM = isProtectedFinalSlot
         ? getSprinterDynamicLaunchDistM(r, slotCount > 1)
         : SPRINT_TRAIN_TARGET_LAUNCH_DIST_M;
+      const allowFlatLaunch = !isMountainTrain || (!r.isPlayer && rDistToFinishM <= 260);
       if (
-        (isProtectedFinalSlot && rDistToFinishM <= sprinterLaunchDistM) ||
-        (slotCount === 1 && rDistToFinishM <= Math.max(SPRINT_TRAIN_TARGET_LAUNCH_DIST_M, getSprinterDynamicLaunchDistM(r, false)))
+        allowFlatLaunch &&
+        ((isProtectedFinalSlot && rDistToFinishM <= sprinterLaunchDistM) ||
+          (slotCount === 1 &&
+            rDistToFinishM <= Math.max(SPRINT_TRAIN_TARGET_LAUNCH_DIST_M, getSprinterDynamicLaunchDistM(r, false))))
       ) {
         r.sprintTrainStatus = 'LAUNCHING';
         r.sprintTrainFilterSide = 0;
       } else {
         const longDiff = Math.abs(targetZ - r.distance);
-        const latDiff = Math.abs((r.laneOffset ?? 0) - train.laneNormX);
-        // Slot-Order Guard: lead-out riders belonging ahead of the Protected Sprinter MUST stay in
-        // FORMING_TRAIN (and filter outside if blocked) until they are actually ahead of the sprinter!
+        const riderNormX =
+          typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
+            ? clamp(r.lane3dM / 2.75, -0.95, 0.95)
+            : (r.laneOffset ?? 0);
+        const refNormX =
+          slotIdx > 0 && aheadRider
+            ? typeof aheadRider.lane3dM === 'number' && Number.isFinite(aheadRider.lane3dM)
+              ? clamp(aheadRider.lane3dM / 2.75, -0.95, 0.95)
+              : (aheadRider.laneOffset ?? anchorNormX)
+            : anchorNormX;
+        const latDiff = Math.abs(riderNormX - refNormX);
         const behindSprinterOutOfOrder = Boolean(
           sprinterRider &&
             sprIdx >= 0 &&
             slotIdx < sprIdx &&
             r.distance < sprinterRider.distance + (sprIdx - slotIdx) * train.riderSpacingM - 0.8
         );
-        const farAheadRegrouping = train.phase === 'ALIGNING' && r.distance > targetZ + 1.4;
-        const closeBehindLeadoutWheel = Boolean(
-          aheadRider &&
-            !behindSprinterOutOfOrder &&
-            aheadRider.distance - r.distance >= -0.4 &&
-            aheadRider.distance - r.distance <= 4.8
-        );
+        const farAheadRegrouping = train.phase === 'ALIGNING' && !isMountainTrain && r.distance > targetZ + 1.4;
 
-        if (!behindSprinterOutOfOrder && !farAheadRegrouping && longDiff <= 2.0 && latDiff <= 0.28) {
+        if (!behindSprinterOutOfOrder && !farAheadRegrouping && longDiff <= 2.0 && (slotIdx === 0 || latDiff <= 0.34)) {
           r.sprintTrainStatus = 'IN_TRAIN';
           r.sprintTrainFilterSide = 0;
-        } else if (closeBehindLeadoutWheel && (isProtectedFinalSlot || r.id === train.protectedSprinterId)) {
-          // Keep trailing Protected Sprinter holding directly behind their lead-out's wheel instead of filtering wide
+        } else if (isAnchorSelf) {
+          // Anchor-relative ALIGNING: anchor holds its natural line and never gutter-filters sideways
           r.sprintTrainStatus = 'FORMING_TRAIN';
           r.sprintTrainFilterSide = 0;
         } else {
@@ -1722,7 +2386,7 @@ export function updateSprintTrains(
           const filter = evaluateOutsideFilterSteering(
             r,
             targetZ,
-            train.laneNormX,
+            refNormX,
             localNearbyRiders.length > 0 ? localNearbyRiders : frontGroupRiders,
             upcomingCurv
           );
@@ -1788,7 +2452,7 @@ export function updateSprintTrains(
   //    - Inside final 6km whenever ANY train is actively PULLING: rival high-sprint AI riders / Protected Sprinters
   //      whose own team is NOT actively pulling immediately fight to surf the rear wheel of the pulling train!
   const activeTrainsSorted = Object.values(coordinator.activeTrains)
-    .filter((t) => t.riderIds.length >= 2)
+    .filter((t) => t.riderIds.length >= 2 && t.trainMode !== 'mountain')
     .sort((a, b) => {
       const pullDiff = (b.phase === 'PULLING' ? 1 : 0) - (a.phase === 'PULLING' ? 1 : 0);
       if (pullDiff !== 0) return pullDiff;
@@ -2078,16 +2742,16 @@ export function evaluateSprintTrainAiDirective(
     const wRatioSurf = rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
     const isTargetPulling = Boolean(train && train.phase === 'PULLING');
     const wheelGapM = aheadRider ? computeSprintTrainWheelGapM(aheadRider, rider) : Math.max(0, zErr);
-    const maxCloseMps = isTargetPulling && wheelGapM > 1.2 ? 1.65 : 0.95;
+    const maxCloseMps = isTargetPulling && wheelGapM > 1.0 ? 1.85 : 1.15;
     const targetSpeed = aheadRider
-      ? aheadRider.speed + clamp((wheelGapM - SPRINT_TRAIN_NOMINAL_WHEEL_GAP_M) * 0.65, -0.45, maxCloseMps)
+      ? aheadRider.speed + clamp((wheelGapM - SPRINT_TRAIN_NOMINAL_WHEEL_GAP_M) * 1.15, -0.45, maxCloseMps)
       : (train?.targetSpeedMps || train?.pelotonFrontSpeedMps || rider.speed || 14.0);
     const surfPushTax = Math.min(60, rider.trafficPushTaxWatts ?? 0);
-    const matchWatts = computeRequiredPowerForRiderSpeed(rider, targetSpeed, 'drops', 0.95) + surfPushTax;
+    const matchWatts = computeRequiredPowerForRiderSpeed(rider, targetSpeed, 'drops', 0.65) + surfPushTax;
     const surfCap =
       isTargetPulling && wRatioSurf > 0.15
-        ? Math.min(pmax * 0.88, cp * (wheelGapM > 1.5 ? 1.48 : 1.36))
-        : cp * 1.32;
+        ? Math.min(pmax * 0.88, cp * (wheelGapM > 1.15 ? 1.56 : 1.42))
+        : cp * 1.38;
     const targetWatts = Math.round(clamp(matchWatts, cp * 0.55, surfCap));
     return {
       targetPower: targetWatts,
@@ -2097,20 +2761,21 @@ export function evaluateSprintTrainAiDirective(
     };
   }
 
+  const isMountainTrain = (train?.trainMode ?? rider.sprintTrainMode) === 'mountain';
+  const minSpeedFloorMps = isMountainTrain ? 3.0 : 10.0;
   const phase: SprintTrainPhase =
     train?.phase ??
     rider.sprintTrainPhase ??
     (train?.fullGasActive || rider.sprintTrainFullGas ? 'PULLING' : 'ALIGNING');
   const pelotonFrontSpeedMps = Math.max(
-    10.0,
-    train?.pelotonFrontSpeedMps || train?.targetSpeedMps || rider.speed || 13.8
+    minSpeedFloorMps,
+    train?.pelotonFrontSpeedMps || train?.targetSpeedMps || rider.speed || (isMountainTrain ? 5.5 : 13.8)
   );
 
   // 4. ALIGNING phase (Form Train):
-  //    - Teammates behind their slot or moving up through pack traffic surge gently up to ~125% CP
-  //      (paying <= ~30W seam tax while W' stays above 30% reserve) so everyone arrives fresh for Pull.
-  //    - Any rider far ahead of their assigned slot (> 1.0m) sits up in hoods to regroup cleanly.
-  //    - Once seated cleanly in-slot at the front, slot 0 holds peloton cruising speed without wasting W'.
+  //    - Sprint Train: teammates behind slot surge up to ~125% CP; slot 0 holds peloton speed.
+  //    - Mountain Train: once aligned on a climb, slot 0 IMMEDIATELY rides hard selection tempo
+  //      (95-102% CP) with smooth look-back throttling and rotates helpers at 20-25% W'.
   if (phase === 'ALIGNING') {
     const sprinterRider = train ? allRiders.find((r) => r.id === train.protectedSprinterId) : undefined;
     const baseAlignSpeedMps = sprinterRider
@@ -2119,6 +2784,84 @@ export function evaluateSprintTrainAiDirective(
     const wRatioAlign = rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
     const canPayFormWattTax = wRatioAlign > SPRINT_TRAIN_FORM_SURGE_MIN_WPRIME_RATIO;
     const formSurgeCapWatts = Math.min(pmax * 0.90, cp * SPRINT_TRAIN_FORM_SURGE_MAX_CP_RATIO);
+
+    // Mountain Train ALIGNING: immediate selection tempo for slot 0 + climb-safe wheel-lock for helpers
+    if (isMountainTrain) {
+      if (train) {
+        const ridersById = new Map<string, RiderState>(allRiders.map((r) => [r.id, r]));
+        evaluateTrainLookBackCheck(train, ridersById);
+      }
+
+      const climbPosture: AeroPosture = (rider.currentGradient ?? 0.05) >= 0.05 ? 'hoods' : 'drops';
+      const isFilteringOutside = rider.sprintTrainFilterSide === -1 || rider.sprintTrainFilterSide === 1;
+
+      if (slotIdx === 0) {
+        // Still moving up behind assigned front position while assembling -> climb-safe catchup
+        if ((zErr > 1.2 || isFilteringOutside) && canPayFormWattTax) {
+          const catchDeltaMps = clamp(zErr * 0.25, 0.35, 1.05);
+          const reqWatts = computeRequiredPowerForRiderSpeed(
+            rider,
+            Math.max(baseAlignSpeedMps, pelotonFrontSpeedMps) + catchDeltaMps,
+            climbPosture,
+            1.1
+          );
+          return {
+            targetPower: Math.round(clamp(reqWatts, cp * 0.95, cp * 1.18)),
+            posture: climbPosture,
+            role: 'pull',
+            followTargetId: null,
+          };
+        }
+
+        // Aligned on climb: immediately ride hard selection tempo (95-102% CP)
+        const [minTempoRatio, maxTempoRatio] = TEAM_TACTICS_CONFIG.mountainTrain.tempoPowerRange;
+        const gradScale = clamp(((rider.currentGradient ?? 0.05) - 0.045) / 0.055, 0, 1);
+        const baseTempoWatts = cp * (minTempoRatio + gradScale * (maxTempoRatio - minTempoRatio));
+        const throttle = clamp(train?.lookBackThrottleFactor ?? 0, 0, 1);
+        // Smooth look-back ease if leader opens > 2.2m gap during steady mountain tempo
+        const easeFloorWatts = cp * 0.88;
+        const targetWatts = Math.round(baseTempoWatts * (1 - throttle) + easeFloorWatts * throttle);
+        return {
+          targetPower: targetWatts,
+          posture: climbPosture,
+          role: 'pull',
+          followTargetId: null,
+        };
+      }
+
+      // Trailing mountain helpers (slotIdx > 0) during ALIGNING: lock onto slotIdx - 1 in draft
+      const aheadIsValidWheel = Boolean(
+        aheadRider &&
+          aheadRider.distance > rider.distance + 0.2 &&
+          aheadRider.distance - rider.distance <= 8.5
+      );
+      const wheelGapM =
+        aheadRider && aheadIsValidWheel
+          ? computeSprintTrainWheelGapM(aheadRider, rider)
+          : Math.max(0, zErr);
+      if (zErr > 0.6 || isFilteringOutside) {
+        const catchDelta = clamp(zErr * 0.25, 0.25, 0.95);
+        const targetSpeed = Math.max(minSpeedFloorMps, (aheadRider?.speed || baseAlignSpeedMps) + catchDelta);
+        const reqWatts = computeRequiredPowerForRiderSpeed(rider, targetSpeed, climbPosture, 1.05);
+        const capW = canPayFormWattTax ? cp * 1.20 : cp * 1.00;
+        return {
+          targetPower: Math.round(clamp(reqWatts, cp * 0.50, capW)),
+          posture: climbPosture,
+          role: 'draft',
+          followTargetId: !isFilteringOutside && aheadIsValidWheel ? aheadRiderId : null,
+        };
+      }
+      const refSpeed = aheadRider && aheadIsValidWheel ? aheadRider.speed : baseAlignSpeedMps;
+      const fineDelta = clamp((wheelGapM - SPRINT_TRAIN_NOMINAL_WHEEL_GAP_M) * 0.50, -0.35, 0.40);
+      const targetSpeed = Math.max(minSpeedFloorMps, refSpeed + fineDelta);
+      const reqWatts = computeRequiredPowerForRiderSpeed(rider, targetSpeed, climbPosture, 1.05);
+      return {
+        targetPower: Math.round(clamp(reqWatts, cp * 0.40, cp * 1.05)),
+        posture: climbPosture,
+        role: 'draft',
+        followTargetId: aheadIsValidWheel ? aheadRiderId : null,
+      };
+    }
 
     // Sit-up / hold rule: any train rider ahead of their assigned slot (> 1.0m) holds peloton pace
     // if near their spot (<= 2.5m ahead), or eases in hoods to let the train regroup if > 2.5m ahead.
@@ -2289,14 +3032,63 @@ export function evaluateSprintTrainAiDirective(
     };
   }
 
-  // 5. PULLING phase (Full Gas / AI Pull Trigger)
+  // 5. PULLING phase (Full Gas / Drill It / AI Pull Trigger)
   // Run defensive idempotent Look-Back check against live rider positions
   if (train) {
     const ridersById = new Map<string, RiderState>(allRiders.map((r) => [r.id, r]));
     evaluateTrainLookBackCheck(train, ridersById);
   }
 
-  // Slot 0: Active front puller with Look-Back spatial gating & Distance-Budgeted Pacing
+  // Mountain Train PULLING ([6] DRILL IT):
+  if (isMountainTrain) {
+    if (slotIdx === 0) {
+      const drill = computeDrillItWatts(rider, distToFinishM);
+      const throttle = clamp(train?.lookBackThrottleFactor ?? 0, 0, 1);
+      // Smoothly scale slot-0 power down toward 1.02x CP (within 1.00-1.05x CP) across 2.2m..5.0m gap
+      const lookBackFloorWatts = Math.round(cp * 1.02);
+      const effectiveWatts = Math.round(
+        drill.targetPower * (1 - throttle) + lookBackFloorWatts * throttle
+      );
+      return {
+        targetPower: effectiveWatts,
+        posture: throttle > 0.35 ? 'hoods' : drill.posture,
+        role: 'pull',
+        followTargetId: null,
+      };
+    }
+
+    // Trailing Mountain Train helpers during DRILL IT: tight wheel-lock on climbs without burning out
+    const climbPosture: AeroPosture = (rider.currentGradient ?? 0.05) >= 0.05 ? 'hoods' : 'drops';
+    const wheelGapM = aheadRider ? computeSprintTrainWheelGapM(aheadRider, rider) : Math.max(0, zErr);
+    const microSurgeActive =
+      (rider.sprintTrainMicroSurgeTimer ?? 0) > 0 || wheelGapM > SPRINT_TRAIN_MICRO_SURGE_GAP_M;
+    if (microSurgeActive && aheadRider) {
+      const closeBoostMps = clamp((wheelGapM - SPRINT_TRAIN_NOMINAL_WHEEL_GAP_M) * 0.85, 0.30, 1.15);
+      const surgeSpeed = Math.max(minSpeedFloorMps, aheadRider.speed + closeBoostMps);
+      const rawSurgeWatts = computeRequiredPowerForRiderSpeed(rider, surgeSpeed, climbPosture, 0.85);
+      return {
+        targetPower: Math.round(clamp(rawSurgeWatts, cp * 1.08, cp * 1.30)),
+        posture: climbPosture,
+        role: 'draft',
+        followTargetId: aheadRiderId,
+      };
+    }
+    const targetSpeed = aheadRider
+      ? Math.max(
+          minSpeedFloorMps,
+          aheadRider.speed + clamp((wheelGapM - SPRINT_TRAIN_NOMINAL_WHEEL_GAP_M) * 0.65, -0.35, 0.55)
+        )
+      : pelotonFrontSpeedMps;
+    const matchWatts = computeRequiredPowerForRiderSpeed(rider, targetSpeed, climbPosture, 0.90);
+    return {
+      targetPower: Math.round(clamp(matchWatts, cp * 0.45, cp * 1.22)),
+      posture: climbPosture,
+      role: 'draft',
+      followTargetId: aheadRiderId,
+    };
+  }
+
+  // Slot 0 (Sprint Train): Active front puller with Look-Back spatial gating & Distance-Budgeted Pacing
   const isFinalLeadOutZone = distToFinishM <= SPRINT_TRAIN_FINAL_LEADOUT_DIST_M;
   if (slotIdx === 0) {
     // Look-Back Gate & Wait on Gaps:
@@ -2387,6 +3179,7 @@ export function evaluateSprintTrainAiDirective(
 
 export interface PlayerSprintTrainHudStatus {
   unlocked: boolean;
+  trainMode: SprintTrainMode;
   distToFinishM: number;
   hasActiveTrain: boolean;
   phase: SprintTrainPhase | null;
@@ -2405,12 +3198,14 @@ export interface PlayerSprintTrainHudStatus {
 export function getPlayerSprintTrainHudStatus(
   coordinator: SprintTrainCoordinatorState | undefined,
   allRiders: RiderState[],
-  totalDistanceMeters: number
+  totalDistanceMeters: number,
+  trainContextMode: SprintTrainMode = 'sprint'
 ): PlayerSprintTrainHudStatus {
   const player = allRiders.find((r) => r.isPlayer);
   if (!player || !player.team || player.hasFinished) {
     return {
       unlocked: false,
+      trainMode: trainContextMode,
       distToFinishM: totalDistanceMeters,
       hasActiveTrain: false,
       phase: null,
@@ -2431,8 +3226,11 @@ export function getPlayerSprintTrainHudStatus(
   const teammatesAlive = allRiders.filter(
     (r) => r.team === player.team && !r.isPlayer && !r.hasFinished && !r.isBonked
   );
-  const unlocked = distToFinishM <= SPRINT_TRAIN_HUD_UNLOCK_METERS && teammatesAlive.length >= 1;
   const train = coordinator?.activeTrains[player.team];
+  const effectiveTrainMode: SprintTrainMode = train?.trainMode ?? trainContextMode;
+  const unlocked =
+    (trainContextMode === 'mountain' || distToFinishM <= SPRINT_TRAIN_HUD_UNLOCK_METERS) &&
+    teammatesAlive.length >= 1;
   const ridersById = new Map<string, RiderState>(allRiders.map((r) => [r.id, r]));
   const connectedCount = train
     ? train.phase === 'PULLING'
@@ -2453,6 +3251,7 @@ export function getPlayerSprintTrainHudStatus(
 
   return {
     unlocked,
+    trainMode: effectiveTrainMode,
     distToFinishM,
     hasActiveTrain,
     phase,
@@ -2465,7 +3264,7 @@ export function getPlayerSprintTrainHudStatus(
     fullGasActive: Boolean(train && (train.phase === 'PULLING' || train.fullGasActive)),
     canFormTrain: unlocked,
     canFullGas: Boolean(
-      unlocked &&
+      (unlocked || hasActiveTrain) &&
         train &&
         (phase === 'PULLING' ? train.riderIds.length >= 1 : connectedCount >= 2)
     ),

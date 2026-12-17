@@ -30,6 +30,8 @@ import {
   CHASE_PHASE3_MAX_CP,
 } from './chaseCoalition.ts';
 import { getActiveRoute } from './track.ts';
+import { TEAM_TACTICS_CONFIG } from './teamTacticsConfig.ts';
+import { TeamTacticsContextState } from './teamTactics.ts';
 import {
   calculateDraftFollowWattage,
   calculateRequiredPowerForSpeed,
@@ -56,6 +58,10 @@ import {
   updateGroupRideRegroupState,
 } from './groupRide.ts';
 import { getEffectivePlayerLaneSide } from './playerLaneSide.ts';
+import {
+  PELOTON_POSITIONING_CONFIG,
+  getPhaseTrainerAssistScale,
+} from './pelotonPositioningConfig.ts';
 
 /**
  * Base distance (in meters) behind lead bike's rear tire to benefit from slipstream aerodynamic draft
@@ -735,12 +741,163 @@ export function computeRealistic3DDraft(
       }
     }
 
+    // 4. Draft vs. Freedom: riding outside the sheltered pack envelope in the open passing lane
+    //    exposes the rider to full wind unless tucked directly behind a wheel (e.g. teammate/lead-out).
+    let inOutsideWind = false;
+    const hasPackEnv =
+      typeof self.packEnvMinM === 'number' &&
+      Number.isFinite(self.packEnvMinM) &&
+      typeof self.packEnvMaxM === 'number' &&
+      Number.isFinite(self.packEnvMaxM);
+    if (
+      hasPackEnv &&
+      (selfLane < self.packEnvMinM! - 0.18 || selfLane > self.packEnvMaxM! + 0.18)
+    ) {
+      if (maxDirectWake < 0.24) {
+        const outsideCap = PELOTON_POSITIONING_CONFIG.accordion.outsideWindDraftFloorCap;
+        if (rawTarget > outsideCap) rawTarget = outsideCap;
+        // Confirm rider is riding alongside a real pack (>= 2 nearby peers within +/-12m)
+        let nearbyPeers = 0;
+        for (let j = rank - 1; j >= 0 && nearbyPeers < 2; j--) {
+          const pIdx = draft3DSortedIndices[j];
+          if (selfDist - draft3DDistScratch[pIdx] > 12.0) break;
+          if (!allRiders[pIdx].hasFinished) nearbyPeers++;
+        }
+        for (let j = rank + 1; j < n && nearbyPeers < 2; j++) {
+          const pIdx = draft3DSortedIndices[j];
+          if (draft3DDistScratch[pIdx] - selfDist > 12.0) break;
+          if (!allRiders[pIdx].hasFinished) nearbyPeers++;
+        }
+        inOutsideWind = nearbyPeers >= 2 && rawTarget <= 0.22;
+      }
+    }
+    self.isInOutsideWind = inOutsideWind;
+
     if (rawTarget > REALISTIC_3D_MAX_DRAFT) rawTarget = REALISTIC_3D_MAX_DRAFT;
     if (rawTarget < 0) rawTarget = 0;
 
     self.draftBenefit = useSmoothing
       ? prevDraft + (rawTarget - prevDraft) * smoothAlpha
       : rawTarget;
+  }
+}
+
+/**
+ * Zero-GC Pillar 5 "Accordion" Tax solver applied symmetrically to BOTH AI and human riders.
+ * - Top `frontSafeRank` (~15-20) riders in a sizable pack (>= 12 riders) enjoy smooth pacing (`1.0`).
+ * - Rear-third riders experience up to `+6%` surge aero drag (`accordion.maxSurgeDragMultiplier`)
+ *   during sharp pack accelerations so moving up early visibly saves W'.
+ * - Double-penalty guard: attenuates the multiplier inversely with recent `CorneringPhysicsSolver`
+ *   corridor braking (`recentCornerBrakeSec` / `recentCornerBrakePeak`) so rear riders aren't
+ *   double-penalized on flat corner exits.
+ */
+export function updatePelotonAccordionTax(
+  riders: RiderState[],
+  dtSeconds: number = 1 / 60
+): void {
+  const n = riders.length;
+  if (n === 0) return;
+
+  const dt = Math.max(1 / 240, Math.min(0.25, Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60));
+  const accCfg = PELOTON_POSITIONING_CONFIG.accordion;
+
+  ensureDraft3DCapacity(n);
+
+  let activeCount = 0;
+  for (let i = 0; i < n; i++) {
+    const r = riders[i];
+    // Update corner-braking memory for double-penalty guard
+    if (r.isBraking && (r.brakeIntensity ?? 0) > 0.08) {
+      r.recentCornerBrakeSec = accCfg.cornerExitWindowSec;
+      const bPeak = Math.min(1, r.brakeIntensity ?? 0);
+      r.recentCornerBrakePeak = Math.max(r.recentCornerBrakePeak ?? 0, bPeak);
+    } else if ((r.recentCornerBrakeSec ?? 0) > 0) {
+      const nextRem = Math.max(0, (r.recentCornerBrakeSec ?? 0) - dt);
+      r.recentCornerBrakeSec = nextRem;
+      if (nextRem <= 0) r.recentCornerBrakePeak = 0;
+    }
+    r.accordionSurgeDragMultiplier = 1.0;
+
+    if (!r.hasFinished) {
+      draft3DSortedIndices[activeCount] = i;
+      draft3DDistScratch[i] = Number.isFinite(r.distance) ? r.distance : 0;
+      activeCount++;
+    }
+  }
+
+  if (activeCount < accCfg.minPackSize) return;
+  sortDraft3DIndicesByDist(activeCount);
+
+  // Partition sorted active riders into contiguous groups (gap <= 10.0m)
+  let start = 0;
+  while (start < activeCount) {
+    let end = start + 1;
+    while (end < activeCount) {
+      const prevIdx = draft3DSortedIndices[end - 1];
+      const curIdx = draft3DSortedIndices[end];
+      if (draft3DDistScratch[curIdx] - draft3DDistScratch[prevIdx] > 10.0) break;
+      end++;
+    }
+
+    const size = end - start;
+    if (size >= accCfg.minPackSize) {
+      // Measure front-of-pack acceleration surge (top 5 riders)
+      let frontAccelSum = 0;
+      let frontSampleCount = 0;
+      const topLimit = Math.min(5, size);
+      for (let k = 0; k < topLimit; k++) {
+        const idx = draft3DSortedIndices[end - 1 - k];
+        const accel = riders[idx].lastAccelMps2 ?? 0;
+        if (Number.isFinite(accel) && accel > 0) {
+          frontAccelSum += accel;
+        }
+        frontSampleCount++;
+      }
+      const frontAccelMps2 = frontSampleCount > 0 ? frontAccelSum / frontSampleCount : 0;
+
+      const safeFrontCount = Math.min(
+        accCfg.frontSafeRank,
+        Math.max(4, Math.floor(size * accCfg.rearStartFrac))
+      );
+      const rearSpan = Math.max(1, size - safeFrontCount);
+      const lowAccel = accCfg.triggerAccelMps2 * 0.5;
+      const accelSpan = Math.max(0.05, accCfg.triggerAccelMps2 * 1.5);
+
+      for (let r = end - 1; r >= start; r--) {
+        const rankFromFront = end - 1 - r;
+        if (rankFromFront < safeFrontCount) continue;
+
+        const rider = riders[draft3DSortedIndices[r]];
+        const selfAccel = Number.isFinite(rider.lastAccelMps2) ? rider.lastAccelMps2! : 0;
+        const effectiveSurgeAccel = Math.max(frontAccelMps2, selfAccel);
+        if (effectiveSurgeAccel <= lowAccel) continue;
+
+        const surgeIntensity = Math.max(
+          0,
+          Math.min(1, (effectiveSurgeAccel - lowAccel) / accelSpan)
+        );
+        const rearDepthFrac = Math.max(
+          0,
+          Math.min(1, (rankFromFront - safeFrontCount + 1) / rearSpan)
+        );
+
+        // Inverse scaling with recent corner braking prevents double-penalizing flat corner exits
+        let brakeAttenuation = 1.0;
+        if ((rider.recentCornerBrakeSec ?? 0) > 0) {
+          const brakeFreshness = Math.max(
+            0,
+            Math.min(1, (rider.recentCornerBrakeSec ?? 0) / Math.max(0.5, accCfg.cornerExitWindowSec))
+          );
+          const brakeSeverity = Math.min(1, (rider.recentCornerBrakePeak ?? 0) * 1.35);
+          brakeAttenuation = Math.max(0.22, 1 - 0.72 * brakeFreshness * brakeSeverity);
+        }
+
+        rider.accordionSurgeDragMultiplier =
+          1 + accCfg.maxSurgeDragMultiplier * rearDepthFrac * surgeIntensity * brakeAttenuation;
+      }
+    }
+
+    start = end;
   }
 }
 
@@ -883,14 +1040,295 @@ export interface BlockedPowerGovernorOptions {
   forwardConeAheadM?: number;
   /** Optional override for lateral blocker hitbox half-width (defaults to 0.60m). */
   lateralHitboxM?: number;
+  /** Simulation substep duration in seconds (for simDt-consistent urgency & hysteresis timers). */
+  dtSeconds?: number;
+  /** Current player team order so working/chasing user domestiques are classified as active-duty. */
+  teamOrder?: TeamOrder;
+  /** Optional road usable half-width callback at a given course distance (m). */
+  getRoadHalfWidthAtDistance?: (distanceMeters: number) => number;
 }
 
 /**
- * Zero-GC Blocked Power Governor (Zero W' in the Wheels):
- * Decouples desired effort (`desiredPowerWatts` / `targetPower`) from applied wattage (`power`).
- * If a rider detects any blocker inside a forward cone (~1.8m ahead, ~0.6m laterally) and has not
- * cleared the blocker's wheel laterally, clamps applied `power` to
- * `min(desiredWatts, wattsToMatchBlockerSpeed)` until their front wheel clears the lateral hitbox.
+ * Classifies whether an AI rider is currently performing an active-duty team/domestique job
+ * (working/pulling, chasing/bridging, sprint train, chase coalition, protecting a leader ahead,
+ * or leading out) rather than passively sheltering in the draft.
+ */
+export function isRiderActiveDutyDomestique(
+  rider: RiderState,
+  teamOrder?: TeamOrder,
+  allRiders?: RiderState[]
+): boolean {
+  if (
+    rider.isPlayer ||
+    rider.hasFinished ||
+    rider.isBonked ||
+    rider.isRecoveringWPrime ||
+    rider.isPullOrderRecovering ||
+    rider.targetRole === 'recover' ||
+    isRiderRotatingOff(rider) ||
+    rider.sprintTrainStatus === 'FORMING_TRAIN' ||
+    rider.sprintTrainStatus === 'IN_TRAIN' ||
+    rider.sprintTrainStatus === 'LAUNCHING' ||
+    rider.sprintTrainStatus === 'WHEEL_SURFING' ||
+    rider.sprintTrainStatus === 'PEELING_OFF' ||
+    isRiderActivelyChasing(rider) ||
+    rider.chaseStatus === 'PEELING_OFF'
+  ) {
+    return false;
+  }
+
+  // If a `protect-*` rider is cleanly seated on the leader's nose ([1.20m..4.00m] ahead),
+  // suppress active-duty gutter filtering so they modulate smoothly for `tetheredTeammateId`
+  // instead of swinging aggressively past the player into the outside gutter.
+  if (rider.isHoldingLeaderNose) {
+    return false;
+  }
+
+  // Protect-leader / lead-out domestiques: check nose-hold band vs filtering back up to leader
+  if (
+    rider.stageJob === 'protect-leader' ||
+    rider.stageJob === 'protect-secondary' ||
+    rider.stageJob === 'protect-third' ||
+    rider.stageJob === 'lead-out'
+  ) {
+    if (allRiders && rider.team) {
+      const targetLeaderRole =
+        rider.stageJob === 'protect-leader'
+          ? 'leader'
+          : rider.stageJob === 'protect-secondary'
+          ? 'secondary-leader'
+          : rider.stageJob === 'protect-third'
+          ? 'third-leader'
+          : null;
+      for (let i = 0; i < allRiders.length; i++) {
+        const mate = allRiders[i];
+        if (mate.id === rider.id || mate.hasFinished || mate.team !== rider.team) continue;
+        const isTargetLeader =
+          targetLeaderRole !== null
+            ? mate.teamRole === targetLeaderRole
+            : Boolean(mate.isProtectedSprinter || mate.teamRole === 'leader');
+        if (isTargetLeader) {
+          const aheadM = rider.distance - mate.distance;
+          if (
+            rider.stageJob !== 'lead-out' &&
+            rider.targetRole !== 'pull' &&
+            rider.targetRole !== 'bridge' &&
+            aheadM >= TEAM_TACTICS_CONFIG.protect.noseHoldBandMinM &&
+            aheadM <= TEAM_TACTICS_CONFIG.protect.noseHoldBandMaxM
+          ) {
+            return false;
+          }
+          // Behind the leader's nose -> allow active-duty filtering back up into the shield pocket
+          if (mate.distance - rider.distance > 1.5 || (rider.stageJob === 'protect-leader' && aheadM < TEAM_TACTICS_CONFIG.protect.filterBackUpThresholdM)) {
+            return true;
+          }
+          break;
+        }
+      }
+    } else if (rider.isMovingUp) {
+      return true;
+    }
+  }
+
+  if (rider.targetRole === 'pull' || rider.targetRole === 'bridge') {
+    return true;
+  }
+
+  // User-team domestiques executing [2] Control (or legacy 'work') or [3] Chase (Panic Close)
+  // stay active-duty while moving up through the pack, except reserved nose-holding protectors above.
+  if (
+    rider.isUserTeam &&
+    rider.teamRole === 'domestique' &&
+    rider.stageJob !== 'protect-leader' &&
+    (teamOrder === 'control' || teamOrder === 'work' || teamOrder === 'chase')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Zero-GC generalized teammate wheel-tether manager for the human player outside Sprint Trains.
+ * - Acquires when tucked behind an eligible same-team rider within [1.65m..4.25m] center-to-center
+ *   and <= 0.62m laterally.
+ * - Holds with wide lateral tolerance (1.15m) so the player mirrors a teammate swinging out past traffic.
+ * - Immediately drops if the teammate transitions to rotating-off or bonked, or if the player taps Left/Right.
+ * - Applies a 0.75s re-acquire cooldown on the manually released teammate once back on Center (null).
+ */
+export function updatePlayerTeammateTether(
+  riders: RiderState[],
+  dtSeconds: number = 1 / 60
+): void {
+  const n = riders.length;
+  if (n === 0) return;
+
+  const dt = Math.max(0, Math.min(0.25, Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60));
+  const cfg = PELOTON_POSITIONING_CONFIG.teammateTether;
+
+  let playerIdx = -1;
+  for (let i = 0; i < n; i++) {
+    if (riders[i].isPlayer) {
+      playerIdx = i;
+      break;
+    }
+  }
+  if (playerIdx < 0) return;
+
+  const player = riders[playerIdx];
+  const activeManualSide = getEffectivePlayerLaneSide(player);
+  const inActiveSprintTrain =
+    player.sprintTrainStatus === 'FORMING_TRAIN' ||
+    player.sprintTrainStatus === 'IN_TRAIN' ||
+    player.sprintTrainStatus === 'LAUNCHING';
+  const playerDisqualified =
+    Boolean(player.hasFinished) ||
+    isRiderRotatingOff(player) ||
+    player.targetRole === 'attack' ||
+    player.targetRole === 'bridge' ||
+    (player.sprintElapsedSeconds ?? 0) > 0 ||
+    inActiveSprintTrain ||
+    activeManualSide !== null;
+
+  if (playerDisqualified) {
+    if (player.tetheredTeammateId) {
+      if (activeManualSide !== null) {
+        player.tetherCooldownTeammateId = player.tetheredTeammateId;
+        player.tetherReacquireCooldownSec = cfg.reacquireCooldownSec;
+      }
+      player.tetheredTeammateId = null;
+      player.tetheredTeammateName = null;
+    } else if (activeManualSide !== null && player.tetherCooldownTeammateId) {
+      // Hold full 0.75s cooldown until the player returns to Center (null)
+      player.tetherReacquireCooldownSec = cfg.reacquireCooldownSec;
+    }
+    return;
+  }
+
+  // Back on Center (null): tick down re-acquire cooldown on manually released teammate
+  if ((player.tetherReacquireCooldownSec ?? 0) > 0) {
+    const nextCd = Math.max(0, (player.tetherReacquireCooldownSec ?? 0) - dt);
+    player.tetherReacquireCooldownSec = nextCd;
+    if (nextCd <= 0) {
+      player.tetherCooldownTeammateId = null;
+    }
+  } else if (player.tetherCooldownTeammateId) {
+    player.tetherCooldownTeammateId = null;
+  }
+
+  if (!player.team) {
+    player.tetheredTeammateId = null;
+    player.tetheredTeammateName = null;
+    return;
+  }
+
+  const playerDist = Number.isFinite(player.distance) ? player.distance : 0;
+  const playerLane =
+    typeof player.lane3dM === 'number' && Number.isFinite(player.lane3dM)
+      ? player.lane3dM
+      : Math.max(-1.0, Math.min(1.0, player.laneOffset || 0)) * LANE_OFFSET_TO_METERS_2D;
+
+  // 1. Validate existing tether hold condition (immediately drop if teammate rotates off or bonks)
+  if (player.tetheredTeammateId) {
+    let currentMate: RiderState | null = null;
+    for (let i = 0; i < n; i++) {
+      if (riders[i].id === player.tetheredTeammateId) {
+        currentMate = riders[i];
+        break;
+      }
+    }
+    const mateInvalid =
+      !currentMate ||
+      currentMate.hasFinished ||
+      currentMate.isBonked ||
+      currentMate.team !== player.team ||
+      isRiderRotatingOff(currentMate) ||
+      currentMate.sprintTrainStatus === 'PEELING_OFF' ||
+      currentMate.chaseStatus === 'PEELING_OFF';
+
+    if (mateInvalid) {
+      player.tetheredTeammateId = null;
+      player.tetheredTeammateName = null;
+    } else {
+      const mateDist = Number.isFinite(currentMate!.distance) ? currentMate!.distance : 0;
+      const mateLane =
+        typeof currentMate!.lane3dM === 'number' && Number.isFinite(currentMate!.lane3dM)
+          ? currentMate!.lane3dM
+          : Math.max(-1.0, Math.min(1.0, currentMate!.laneOffset || 0)) * LANE_OFFSET_TO_METERS_2D;
+      const ds = mateDist - playerDist;
+      const dLat = Math.abs(mateLane - playerLane);
+      if (ds < cfg.holdLongMinM || ds > cfg.holdLongMaxM || dLat > cfg.holdLatMaxM) {
+        player.tetheredTeammateId = null;
+        player.tetheredTeammateName = null;
+      } else {
+        player.tetheredTeammateName = currentMate!.name;
+        return;
+      }
+    }
+  }
+
+  // 2. Acquire nearest eligible teammate directly ahead
+  let bestMate: RiderState | null = null;
+  let bestScore = Infinity;
+  for (let i = 0; i < n; i++) {
+    if (i === playerIdx) continue;
+    const cand = riders[i];
+    if (
+      cand.hasFinished ||
+      cand.isBonked ||
+      cand.team !== player.team ||
+      isRiderRotatingOff(cand) ||
+      cand.sprintTrainStatus === 'PEELING_OFF' ||
+      cand.chaseStatus === 'PEELING_OFF'
+    ) {
+      continue;
+    }
+    if (
+      player.tetherCooldownTeammateId &&
+      cand.id === player.tetherCooldownTeammateId &&
+      (player.tetherReacquireCooldownSec ?? 0) > 0
+    ) {
+      continue;
+    }
+    const candDist = Number.isFinite(cand.distance) ? cand.distance : 0;
+    const ds = candDist - playerDist;
+    if (ds < cfg.acquireLongMinM || ds > cfg.acquireLongMaxM) continue;
+
+    const candLane =
+      typeof cand.lane3dM === 'number' && Number.isFinite(cand.lane3dM)
+        ? cand.lane3dM
+        : Math.max(-1.0, Math.min(1.0, cand.laneOffset || 0)) * LANE_OFFSET_TO_METERS_2D;
+    const dLat = Math.abs(candLane - playerLane);
+    if (dLat > cfg.acquireLatMaxM) continue;
+
+    const score = ds + dLat * 2.5;
+    if (score < bestScore) {
+      bestScore = score;
+      bestMate = cand;
+    }
+  }
+
+  if (bestMate) {
+    player.tetheredTeammateId = bestMate.id;
+    player.tetheredTeammateName = bestMate.name;
+  } else {
+    player.tetheredTeammateId = null;
+    player.tetheredTeammateName = null;
+  }
+}
+
+/**
+ * Zero-GC Blocked Power Governor (Zero W' in the Wheels) + Phase 1 Tactical Positioning:
+ *  - Decouples pre-governed desired effort (`desiredPowerWatts` / `targetPower`) from applied wattage (`power`)
+ *    and effective physiological wattage (`physioPowerWatts`).
+ *  - Braking & speed-cap fatigue parity: braking riders (`brakeIntensity > 0.15`) get `physioPowerWatts = 0`;
+ *    riders speed-capped by post-physics wheel-lock get `physioPowerWatts` capped to match speed without
+ *    mutating `rider.power` (preserving breakout acceleration in `stepPhysics`).
+ *  - Human Surge-to-Slip: sustained surplus (0.40s gate, 48W trainer / 35W manual) biases steering out into an
+ *    open passing lane (never triggering against `tetheredTeammateId`). If truly boxed on both sides, clamps
+ *    `power` & `physioPowerWatts` to blocked speed and flags `isBoxedIn = true`.
+ *  - Active-Duty Domestique Unblocking: tracks simDt `blockedDurationSec`; after 0.70s latches a committed
+ *    outside-filtering override (2.2s anti-ping-pong hysteresis + multi-domestique stagger).
  */
 export function applyBlockedPowerGovernor(
   riders: RiderState[],
@@ -899,8 +1337,17 @@ export function applyBlockedPowerGovernor(
   const n = riders.length;
   if (n === 0) return;
 
+  const dt = Math.max(
+    1 / 240,
+    Math.min(0.25, Number.isFinite(options?.dtSeconds) ? options!.dtSeconds! : 1 / 60)
+  );
   const forwardConeAheadM = options?.forwardConeAheadM ?? BLOCKED_POWER_CONE_AHEAD_M;
   const lateralHitboxM = options?.lateralHitboxM ?? BLOCKED_POWER_LATERAL_HITBOX_M;
+  const blockedCfg = PELOTON_POSITIONING_CONFIG.blocked;
+  const dutyCfg = PELOTON_POSITIONING_CONFIG.activeDuty;
+
+  // Update generalized human teammate tether first so Surge-to-Slip respects tetheredTeammateId
+  updatePlayerTeammateTether(riders, dt);
 
   ensureDraft3DCapacity(n);
 
@@ -933,25 +1380,100 @@ export function applyBlockedPowerGovernor(
       self.desiredPowerWatts = desiredWatts;
     }
 
+    const isActiveDuty = isRiderActiveDutyDomestique(self, options?.teamOrder, riders);
+    self.isActiveDutyDomestique = isActiveDuty;
+
+    const isHardBraking = Boolean(
+      self.isBraking && (self.brakeIntensity ?? 0) > blockedCfg.brakingZeroPhysioThreshold
+    );
+
     if (
       self.hasFinished ||
       self.isCornerCoasting ||
-      (self.isBraking && (self.brakeIntensity ?? 0) > 0.15) ||
+      isHardBraking ||
       isRiderRotatingOff(self) ||
       self.sprintTrainStatus === 'PEELING_OFF' ||
       self.chaseStatus === 'PEELING_OFF' ||
       desiredWatts <= 0
     ) {
       self.isBlockedPowerGoverned = false;
+      self.isBoxedIn = false;
       self.blockedByRiderId = null;
       self.trafficPushTaxWatts = 0;
+      self.physioPowerWatts = isHardBraking || self.isCornerCoasting ? 0 : self.power;
+      self.wasSpeedCappedByLock = false;
+      self.speedCapMatchWatts = undefined;
+      self.surgeSlipSurplusSec = 0;
+      self.surgeSlipSide = 0;
+      self.surgeSlipTimerSec = 0;
+      self.surgeSlipBlockerId = null;
+      self.blockedDurationSec = Math.max(0, (self.blockedDurationSec ?? 0) - dt * dutyCfg.blockedDecayRate);
+      if (!isActiveDuty) {
+        self.activeDutyFilterActive = false;
+        self.activeDutyFilterSide = 0;
+        self.activeDutyFilterCommitSec = 0;
+        self.activeDutyFilterBlockerId = null;
+        self.activeDutyFilterStaggerIdx = 0;
+      }
       continue;
     }
 
     const selfDist = draft3DDistScratch[selfIdx];
     const selfLane = draft3DLaneScratch[selfIdx];
+    const roadHalfW = options?.getRoadHalfWidthAtDistance
+      ? options.getRoadHalfWidthAtDistance(selfDist)
+      : blockedCfg.roadUsableHalfWidthM;
     const crr = options?.getCrrAtDistance ? options.getCrrAtDistance(selfDist) : undefined;
     const totalMassKg = Math.max(45, (self.weightKg || 70) + (self.bikeWeightKg || 7.2));
+
+    // Tick active-duty filtering commitment timer & check release gate
+    if (!isActiveDuty) {
+      self.activeDutyFilterActive = false;
+      self.activeDutyFilterSide = 0;
+      self.activeDutyFilterCommitSec = 0;
+      self.activeDutyFilterBlockerId = null;
+      self.activeDutyFilterStaggerIdx = 0;
+    } else if (self.activeDutyFilterActive) {
+      const nextCommit = Math.max(0, (self.activeDutyFilterCommitSec ?? 0) - dt);
+      self.activeDutyFilterCommitSec = nextCommit;
+      if (nextCommit <= 0) {
+        let blockerCleared = true;
+        let pathClearAhead = true;
+        for (let j = rank - 1; j >= 0; j--) {
+          const prevIdx = draft3DSortedIndices[j];
+          if (selfDist - draft3DDistScratch[prevIdx] > dutyCfg.filterClearanceAheadM + 6.0) break;
+          if (self.activeDutyFilterBlockerId && riders[prevIdx].id === self.activeDutyFilterBlockerId) {
+            if (selfDist - draft3DDistScratch[prevIdx] < dutyCfg.filterClearanceAheadM) {
+              blockerCleared = false;
+            }
+            break;
+          }
+        }
+        for (let j = rank + 1; j < n; j++) {
+          const fwdIdx = draft3DSortedIndices[j];
+          const dz = draft3DDistScratch[fwdIdx] - selfDist;
+          if (dz > dutyCfg.filterUnobstructedDistM) break;
+          const fwd = riders[fwdIdx];
+          if (self.activeDutyFilterBlockerId && fwd.id === self.activeDutyFilterBlockerId) {
+            blockerCleared = false;
+          }
+          if (
+            !fwd.hasFinished &&
+            !isRiderRotatingOff(fwd) &&
+            Math.abs(draft3DLaneScratch[fwdIdx] - selfLane) <= 0.66
+          ) {
+            pathClearAhead = false;
+          }
+        }
+        if (blockerCleared || pathClearAhead) {
+          self.activeDutyFilterActive = false;
+          self.activeDutyFilterSide = 0;
+          self.activeDutyFilterBlockerId = null;
+          self.activeDutyFilterStaggerIdx = 0;
+          self.blockedDurationSec = 0;
+        }
+      }
+    }
 
     const isActiveSprintTrainMember =
       self.sprintTrainStatus === 'FORMING_TRAIN' ||
@@ -960,7 +1482,9 @@ export function applyBlockedPowerGovernor(
     const isActiveChaseMember = isRiderActivelyChasing(self);
     const isActiveTrainFrontOrFiltering =
       (isActiveSprintTrainMember &&
-        ((self.sprintTrainSlotIndex ?? -1) >= 0 || (self.sprintTrainFilterSide ?? 0) !== 0)) ||
+        ((self.sprintTrainSlotIndex ?? -1) >= 0 ||
+          (self.sprintTrainFilterSide ?? 0) !== 0 ||
+          self.sprintTrainStatus === 'WHEEL_SURFING')) ||
       (isActiveChaseMember &&
         (self.chaseStatus === 'PACELINE_PULLING' ||
           self.chaseStatus === 'FILTERING' ||
@@ -971,6 +1495,7 @@ export function applyBlockedPowerGovernor(
       self.sprintTrainStatus === 'WHEEL_SURFING' ||
       self.sprintTrainStatus === 'LAUNCHING' ||
       isActiveChaseMember ||
+      isActiveDuty ||
       self.targetRole === 'attack' ||
       self.targetRole === 'bridge' ||
       self.targetRole === 'follow-attack' ||
@@ -1111,12 +1636,32 @@ export function applyBlockedPowerGovernor(
         self.sprintTrainStatus === 'FORMING_TRAIN' &&
         !isOwnTrainAhead &&
         !(self.team && other.team === self.team);
+      const isTrainSlot0PilotAvoid =
+        isActiveSprintTrainMember &&
+        (self.sprintTrainSlotIndex ?? -1) === 0 &&
+        !isOwnTrainAhead &&
+        !(self.team && other.team === self.team) &&
+        (Boolean(self.sprintTrainPilotAvoiding) || latDiff > 0.14 || wheelGap > 0.45);
+      const isActiveDutySlicingPastTraffic =
+        Boolean(self.activeDutyFilterActive) &&
+        !isOwnTrainAhead &&
+        self.followTargetId !== other.id;
+      const pilotAvoidDirectLatM = Math.min(
+        directWheelLatM,
+        self.sprintTrainPilotAvoiding
+          ? Math.min(0.10, TEAM_TACTICS_CONFIG.dynamicSnakeTrain.pilotActiveAvoidDirectLatM)
+          : TEAM_TACTICS_CONFIG.dynamicSnakeTrain.pilotActiveAvoidDirectLatM
+      );
       const effectiveDirectLatM = isTrailingTrainVsIntruder
         ? hasNearbyAheadTrainTeammate && wheelGap > 0.08
           ? 0.0
           : Math.min(directWheelLatM, 0.18)
+        : isTrainSlot0PilotAvoid
+        ? pilotAvoidDirectLatM
         : isFormingPassingRivalTraffic
         ? Math.min(directWheelLatM, 0.12)
+        : isActiveDutySlicingPastTraffic
+        ? Math.min(directWheelLatM, 0.18)
         : directWheelLatM;
 
       if (latDiff <= effectiveDirectLatM || (isOwnTrainAhead && latDiff <= lateralHitboxM)) {
@@ -1136,11 +1681,243 @@ export function applyBlockedPowerGovernor(
       }
     }
 
-    if (directBlockerId !== null && directMinMatchWatts < desiredWatts) {
+    // --- Pillar 1: Human Lateral Escape Probe & Surge-to-Slip (with Tether Priority & 0.40s Sustain Gate) ---
+    let playerLeftOpen = true;
+    let playerRightOpen = true;
+    let playerHasOpenEscape = true;
+    let playerBlockedByTetheredMate = false;
+    const hasForwardBlock =
+      (directBlockerId !== null && directMinMatchWatts < desiredWatts) ||
+      (seamBlockerId !== null && seamMinMatchWatts < desiredWatts);
+
+    if (self.isPlayer) {
+      const nextSlipTimer = Math.max(0, (self.surgeSlipTimerSec ?? 0) - dt);
+      self.surgeSlipTimerSec = nextSlipTimer;
+      if (nextSlipTimer <= 0) {
+        self.surgeSlipSide = 0;
+        self.surgeSlipBlockerId = null;
+      }
+
+      if (hasForwardBlock) {
+        const primaryBlockerId = directBlockerId ?? seamBlockerId;
+        const primaryMatchWatts =
+          directBlockerId !== null ? directMinMatchWatts : seamMinMatchWatts;
+        playerBlockedByTetheredMate = Boolean(
+          self.tetheredTeammateId && primaryBlockerId === self.tetheredTeammateId
+        );
+
+        const maxEscapeLane = Math.max(0.5, roadHalfW - blockedCfg.escapeEdgeMarginM);
+        const probeLeftLane = selfLane - 0.95;
+        const probeRightLane = selfLane + 0.95;
+        playerLeftOpen = probeLeftLane >= -maxEscapeLane;
+        playerRightOpen = probeRightLane <= maxEscapeLane;
+
+        if (playerLeftOpen || playerRightOpen) {
+          // Scan nearby peers [-2.0m .. +2.4m] for lateral boxing walls
+          for (let j = rank - 1; j >= 0; j--) {
+            const pIdx = draft3DSortedIndices[j];
+            if (selfDist - draft3DDistScratch[pIdx] > 2.0) break;
+            const peer = riders[pIdx];
+            if (peer.hasFinished || isRiderRotatingOff(peer)) continue;
+            const pLane = draft3DLaneScratch[pIdx];
+            if (playerLeftOpen && Math.abs(pLane - probeLeftLane) < blockedCfg.surgeSlipBoxedLatGapM) {
+              playerLeftOpen = false;
+            }
+            if (playerRightOpen && Math.abs(pLane - probeRightLane) < blockedCfg.surgeSlipBoxedLatGapM) {
+              playerRightOpen = false;
+            }
+            if (!playerLeftOpen && !playerRightOpen) break;
+          }
+          if (playerLeftOpen || playerRightOpen) {
+            for (let j = rank + 1; j < n; j++) {
+              const pIdx = draft3DSortedIndices[j];
+              if (draft3DDistScratch[pIdx] - selfDist > 2.4) break;
+              const peer = riders[pIdx];
+              if (peer.hasFinished || isRiderRotatingOff(peer)) continue;
+              const pLane = draft3DLaneScratch[pIdx];
+              if (playerLeftOpen && Math.abs(pLane - probeLeftLane) < blockedCfg.surgeSlipBoxedLatGapM) {
+                playerLeftOpen = false;
+              }
+              if (playerRightOpen && Math.abs(pLane - probeRightLane) < blockedCfg.surgeSlipBoxedLatGapM) {
+                playerRightOpen = false;
+              }
+              if (!playerLeftOpen && !playerRightOpen) break;
+            }
+          }
+        }
+        playerHasOpenEscape = playerLeftOpen || playerRightOpen;
+
+        const surplusW = desiredWatts - primaryMatchWatts;
+        const minSurplusW = self.isTrainerControlled
+          ? blockedCfg.surgeSlipMinSurplusTrainerW
+          : blockedCfg.surgeSlipMinSurplusManualW;
+        const manualSideActive = getEffectivePlayerLaneSide(self) !== null;
+        const inManagedFormation = isActiveSprintTrainMember || isActiveChaseMember;
+
+        if (
+          !playerBlockedByTetheredMate &&
+          !manualSideActive &&
+          !inManagedFormation &&
+          playerHasOpenEscape &&
+          surplusW >= minSurplusW
+        ) {
+          self.surgeSlipSurplusSec = (self.surgeSlipSurplusSec ?? 0) + dt;
+          if (self.surgeSlipSurplusSec >= blockedCfg.surgeSlipSustainSec) {
+            if ((self.surgeSlipTimerSec ?? 0) <= 0 || (self.surgeSlipSide ?? 0) === 0) {
+              let chosenSide: -1 | 1;
+              if (playerLeftOpen && !playerRightOpen) {
+                chosenSide = -1;
+              } else if (playerRightOpen && !playerLeftOpen) {
+                chosenSide = 1;
+              } else {
+                const spaceLeft = selfLane + maxEscapeLane;
+                const spaceRight = maxEscapeLane - selfLane;
+                chosenSide = spaceRight >= spaceLeft ? 1 : -1;
+              }
+              self.surgeSlipSide = chosenSide;
+              self.surgeSlipTimerSec = blockedCfg.surgeSlipCommitSec;
+              self.surgeSlipBlockerId = primaryBlockerId;
+            }
+          }
+        } else {
+          self.surgeSlipSurplusSec = Math.max(
+            0,
+            (self.surgeSlipSurplusSec ?? 0) - dt * blockedCfg.surgeSlipDecayRate
+          );
+          if (playerBlockedByTetheredMate || manualSideActive || inManagedFormation) {
+            self.surgeSlipSide = 0;
+            self.surgeSlipTimerSec = 0;
+            self.surgeSlipBlockerId = null;
+          }
+        }
+      } else {
+        self.surgeSlipSurplusSec = Math.max(
+          0,
+          (self.surgeSlipSurplusSec ?? 0) - dt * blockedCfg.surgeSlipDecayRate
+        );
+      }
+    }
+
+    // --- Pillar 2: Active-Duty Domestique Blocked Urgency & Anti-Jam Side Selection ---
+    if (isActiveDuty) {
+      const blockedByOwnFollowTarget = Boolean(
+        self.followTargetId && (directBlockerId === self.followTargetId || seamBlockerId === self.followTargetId)
+      );
+      const activeDutyBlocked =
+        !blockedByOwnFollowTarget &&
+        ((directBlockerId !== null && directMinMatchWatts < desiredWatts) ||
+          (seamBlockerId !== null && seamMinMatchWatts + 20 < desiredWatts));
+      if (activeDutyBlocked) {
+        self.blockedDurationSec = (self.blockedDurationSec ?? 0) + dt;
+        if (
+          self.blockedDurationSec >= dutyCfg.blockedUrgencySec &&
+          !self.activeDutyFilterActive
+        ) {
+          const leftRailM = -Math.max(0.5, roadHalfW - dutyCfg.outsideLaneMarginM);
+          const rightRailM = Math.max(0.5, roadHalfW - dutyCfg.outsideLaneMarginM);
+          let leftCongestion = 0;
+          let rightCongestion = 0;
+          let leftActiveFilterOccupied = false;
+          let rightActiveFilterOccupied = false;
+
+          for (let j = rank - 1; j >= 0; j--) {
+            const pIdx = draft3DSortedIndices[j];
+            if (selfDist - draft3DDistScratch[pIdx] > 2.0) break;
+            const o = riders[pIdx];
+            if (o.hasFinished || isRiderRotatingOff(o)) continue;
+            const oLane = draft3DLaneScratch[pIdx];
+            if (oLane < selfLane - 0.25) leftCongestion++;
+            else if (oLane > selfLane + 0.25) rightCongestion++;
+            if (o.activeDutyFilterActive && o.activeDutyFilterSide === -1 && Math.abs(oLane - leftRailM) < 1.1) {
+              leftActiveFilterOccupied = true;
+            }
+            if (o.activeDutyFilterActive && o.activeDutyFilterSide === 1 && Math.abs(oLane - rightRailM) < 1.1) {
+              rightActiveFilterOccupied = true;
+            }
+          }
+          for (let j = rank + 1; j < n; j++) {
+            const pIdx = draft3DSortedIndices[j];
+            if (draft3DDistScratch[pIdx] - selfDist > 8.0) break;
+            const o = riders[pIdx];
+            if (o.hasFinished || isRiderRotatingOff(o)) continue;
+            const oLane = draft3DLaneScratch[pIdx];
+            if (oLane < selfLane - 0.25) leftCongestion++;
+            else if (oLane > selfLane + 0.25) rightCongestion++;
+            if (o.activeDutyFilterActive && o.activeDutyFilterSide === -1 && Math.abs(oLane - leftRailM) < 1.1) {
+              leftActiveFilterOccupied = true;
+            }
+            if (o.activeDutyFilterActive && o.activeDutyFilterSide === 1 && Math.abs(oLane - rightRailM) < 1.1) {
+              rightActiveFilterOccupied = true;
+            }
+          }
+
+          // Default preferred outside side: less congested side, breaking ties toward nearer road edge
+          const prefSide: -1 | 1 =
+            leftCongestion !== rightCongestion
+              ? leftCongestion < rightCongestion
+                ? -1
+                : 1
+              : selfLane >= 0
+              ? 1
+              : -1;
+          const prefOccupied = prefSide < 0 ? leftActiveFilterOccupied : rightActiveFilterOccupied;
+          const oppOccupied = prefSide < 0 ? rightActiveFilterOccupied : leftActiveFilterOccupied;
+
+          let chosenSide: -1 | 1 = prefSide;
+          let staggerIdx = 0;
+          if (prefOccupied && !oppOccupied) {
+            // Fall back to the unoccupied opposite road edge so domestiques don't queue behind each other
+            chosenSide = prefSide < 0 ? 1 : -1;
+          } else if (prefOccupied && oppOccupied) {
+            // Both outside rails have active-duty filterers: pick less congested side with slight inward stagger
+            chosenSide = leftCongestion <= rightCongestion ? -1 : 1;
+            staggerIdx = 1;
+          }
+
+          self.activeDutyFilterActive = true;
+          self.activeDutyFilterSide = chosenSide;
+          self.activeDutyFilterCommitSec = dutyCfg.filterCommitMinSec;
+          self.activeDutyFilterBlockerId = directBlockerId ?? seamBlockerId;
+          self.activeDutyFilterStaggerIdx = staggerIdx;
+        }
+      } else {
+        self.blockedDurationSec = Math.max(
+          0,
+          (self.blockedDurationSec ?? 0) - dt * dutyCfg.blockedDecayRate
+        );
+      }
+    } else {
+      self.blockedDurationSec = Math.max(
+        0,
+        (self.blockedDurationSec ?? 0) - dt * dutyCfg.blockedDecayRate
+      );
+    }
+
+    // --- Apply Power Governor & Blocked Fatigue Parity ---
+    if (self.isPlayer && hasForwardBlock && !playerHasOpenEscape) {
+      // Truly boxed in with no lateral escape on either side: cap power & physiological burn to blocked speed
+      const primaryBlockerId = directBlockerId ?? seamBlockerId;
+      const primaryMatchWatts =
+        directBlockerId !== null ? directMinMatchWatts : seamMinMatchWatts;
+      const clampedWatts = Math.min(desiredWatts, primaryMatchWatts);
+      self.power = Math.min(self.power, clampedWatts);
+      self.physioPowerWatts = self.power;
+      self.isBlockedPowerGoverned = true;
+      self.isBoxedIn = !playerBlockedByTetheredMate;
+      self.blockedByRiderId = primaryBlockerId;
+      self.trafficPushTaxWatts = 0;
+    } else if (directBlockerId !== null && directMinMatchWatts < desiredWatts) {
       // Directly nose-to-wheel inside direct cone: hold off rear wheel until PackPositioning3D clears laterally
       const clampedWatts = Math.min(desiredWatts, directMinMatchWatts);
       self.power = Math.min(self.power, clampedWatts);
+      self.physioPowerWatts = self.power;
       self.isBlockedPowerGoverned = true;
+      self.isBoxedIn = Boolean(
+        self.isPlayer &&
+          !playerBlockedByTetheredMate &&
+          (self.surgeSlipTimerSec ?? 0) <= 0 &&
+          desiredWatts - self.power >= 25
+      );
       self.blockedByRiderId = directBlockerId;
       self.trafficPushTaxWatts = 0;
     } else if (seamBlockerId !== null && seamMinMatchWatts < desiredWatts) {
@@ -1164,25 +1941,55 @@ export function applyBlockedPowerGovernor(
         const rawTax = baseTax * tightness + liveExcessWatts * (isFormingTrain ? 0.12 : 0.18) * tightness;
         const maxTaxCap = isFormingTrain ? 30 : 60;
         const maxTax = Math.min(maxTaxCap, liveExcessWatts * (isFormingTrain ? 0.24 : 0.36));
-        self.trafficPushTaxWatts = Math.round(Math.max(0, Math.min(rawTax, maxTax)));
+        const surgeSlipDiscount = self.isPlayer && (self.surgeSlipTimerSec ?? 0) > 0 ? 0.5 : 1.0;
+        self.trafficPushTaxWatts = Math.round(
+          Math.max(0, Math.min(rawTax, maxTax)) * surgeSlipDiscount
+        );
+        self.physioPowerWatts = self.power;
         self.isBlockedPowerGoverned = false;
+        self.isBoxedIn = false;
         self.blockedByRiderId = null;
       } else if (seamTightestLatM <= lateralHitboxM) {
         // Casual drafting/cruising rider without push-through intent: gently match speed, zero W' waste
         const clampedWatts = Math.min(desiredWatts, seamMinMatchWatts);
         self.power = Math.min(self.power, clampedWatts);
+        self.physioPowerWatts = self.power;
         self.isBlockedPowerGoverned = true;
+        self.isBoxedIn = Boolean(
+          self.isPlayer && !playerBlockedByTetheredMate && desiredWatts - self.power >= 25
+        );
         self.blockedByRiderId = seamBlockerId;
         self.trafficPushTaxWatts = 0;
       } else {
+        self.physioPowerWatts = self.power;
         self.isBlockedPowerGoverned = false;
+        self.isBoxedIn = false;
         self.blockedByRiderId = null;
         self.trafficPushTaxWatts = 0;
       }
     } else {
+      self.physioPowerWatts = self.power;
       self.isBlockedPowerGoverned = false;
+      self.isBoxedIn = false;
       self.blockedByRiderId = null;
       self.trafficPushTaxWatts = 0;
+    }
+
+    // Post-physics wheel-lock speed-cap parity: caps ONLY `physioPowerWatts` (for W'/metabolism),
+    // NEVER `self.power` in `stepPhysics`, so the rider can still exceed breakout acceleration.
+    if (self.wasSpeedCappedByLock && Number.isFinite(self.speedCapMatchWatts)) {
+      const capW = Math.max(0, self.speedCapMatchWatts!);
+      self.physioPowerWatts = Math.min(self.physioPowerWatts ?? self.power, capW);
+      if (
+        self.isPlayer &&
+        !playerBlockedByTetheredMate &&
+        (self.surgeSlipTimerSec ?? 0) <= 0 &&
+        desiredWatts - self.physioPowerWatts >= 25
+      ) {
+        self.isBoxedIn = true;
+      }
+      self.wasSpeedCappedByLock = false;
+      self.speedCapMatchWatts = undefined;
     }
   }
 }
@@ -1195,17 +2002,24 @@ export function applyBlockedPowerGovernor(
  *    threshold (or have clear overtaking speed / explicit pull, attack, or sprint intent).
  *  - Provides a gentle draft-pocket cushion against minor wattage ripples while never towing
  *    coasting, bonked, or genuinely dropped riders (allowing open gaps >= 0.90m to form).
- *  - Publishes `isWheelLocked3D`, `wheelLockLeaderId`, `wheelLockGapM`, and
- *    `wheelLockBreakoutTimer` for `PackPositioning3D` outside-pass & wheel-steal protection.
+ *  - Publishes `isWheelLocked3D`, `wheelLockLeaderId`, `wheelLockGapM`, `wheelLockBreakoutTimer`,
+ *    and `wasSpeedCappedByLock` / `speedCapMatchWatts` (for physiological W' parity only).
  */
+export interface SoftWheelLock3DOptions {
+  /** Optional race-phase tension override in [0..1] (0 = forgiving early race, 1 = tight choke/final-5km) */
+  raceTension?: number;
+}
+
 export function apply3DSoftWheelLockAndBlocking(
   riders: RiderState[],
-  dtSeconds: number = 1 / 60
+  dtSeconds: number = 1 / 60,
+  options?: SoftWheelLock3DOptions
 ): void {
   const n = riders.length;
   if (n === 0) return;
 
   const dt = Math.max(1 / 120, Math.min(0.25, Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60));
+  const magneticCfg = PELOTON_POSITIONING_CONFIG.magneticSlot;
   ensureDraft3DCapacity(n);
 
   for (let i = 0; i < n; i++) {
@@ -1226,6 +2040,8 @@ export function apply3DSoftWheelLockAndBlocking(
   for (let rank = n - 1; rank >= 0; rank--) {
     const selfIdx = draft3DSortedIndices[rank];
     const self = riders[selfIdx];
+    self.wasSpeedCappedByLock = false;
+    self.speedCapMatchWatts = undefined;
 
     if (self.hasFinished) {
       self.isWheelLocked3D = false;
@@ -1255,6 +2071,8 @@ export function apply3DSoftWheelLockAndBlocking(
     const isFilteringOutToSide =
       activePlayerSide !== null ||
       isPushingThroughSeam ||
+      Boolean(self.activeDutyFilterActive) ||
+      (self.isPlayer && (self.surgeSlipTimerSec ?? 0) > 0) ||
       isTrainLeaderOrFormingMoveUp ||
       self.chaseStatus === 'FILTERING' ||
       self.chaseStatus === 'PACELINE_PULLING' ||
@@ -1413,25 +2231,53 @@ export function apply3DSoftWheelLockAndBlocking(
       const maxAllowedSpeed = Math.max(0, bestLeader.speed + speedMargin);
 
       if (self.speed > maxAllowedSpeed) {
-        const blockRate = wheelGap < 0.15 ? 16.0 : 9.5;
+        const speedBeforeCap = self.speed;
+        // Zero dead-stop contact: smooth exponential speed-matching bounded by realistic deceleration
+        const baseSmoothRate = 1 / Math.max(0.12, magneticCfg.speedMatchSmoothSec);
+        const tightnessT = Math.max(0, Math.min(1, 1 - wheelGap / WHEEL_LOCK_3D_BLOCK_GAP_M));
+        const blockRate = baseSmoothRate + tightnessT * 6.5;
         const blend = 1 - Math.exp(-blockRate * dt);
-        self.speed += (maxAllowedSpeed - self.speed) * blend;
-        if (wheelGap < 0.08 && self.speed > bestLeader.speed) {
-          self.speed = bestLeader.speed;
-        }
+        const desiredDrop = (self.speed - maxAllowedSpeed) * blend;
+        const maxSmoothDrop =
+          magneticCfg.maxSmoothBlockDecelMps2 * (wheelGap < 0.12 ? 1.35 : 1.0) * dt;
+        const appliedDrop = Math.min(desiredDrop, maxSmoothDrop);
+        const softFloor = Math.max(0, bestLeader.speed - 0.12);
+        self.speed = Math.max(softFloor, self.speed - appliedDrop);
+        self.wasSpeedCappedByLock = true;
+        self.speedCapMatchWatts = calculateRequiredPowerForSpeed({
+          currentSpeedMps: speedBeforeCap,
+          targetSpeedMps: Math.max(1.4, maxAllowedSpeed),
+          totalMassKg: Math.max(45, (self.weightKg || 70) + (self.bikeWeightKg || 7.2)),
+          gradient: self.currentGradient ?? 0,
+          cdaBase: self.cdaBase,
+          draftReduction: self.draftBenefit,
+          posture: self.posture,
+          accelTimeConstantSec: 1.2,
+        });
       }
     }
 
-    // 2. Gentle aft draft-pocket hold to cushion minor wattage ripples without towing dropped riders
+    // 2. Gentle aft draft-pocket hold to cushion minor wattage ripples without towing dropped riders.
+    //    Phase-scaled for smart trainers: forgiving in calm early/mid-race (1.25x), tighter at choke points / final 5km (0.85x).
     const isFastDescentLock = (self.currentGradient ?? 0) < -0.025 && self.speed > 13.0;
-    const maxHoldGapM = isFastDescentLock ? 1.95 : 1.45;
+    const riderTension = Number.isFinite(options?.raceTension)
+      ? options!.raceTension!
+      : Number.isFinite(self.racePhaseTension)
+      ? self.racePhaseTension!
+      : 0.4;
+    const trainerAssistScale = self.isTrainerControlled
+      ? getPhaseTrainerAssistScale(riderTension)
+      : 1.0;
+    const maxHoldGapM =
+      (isFastDescentLock ? 1.95 : 1.45) *
+      (self.isTrainerControlled ? 0.92 + 0.12 * trainerAssistScale : 1.0);
     if (wheelGap >= 0.25 && wheelGap <= maxHoldGapM && self.speed < bestLeader.speed) {
       const speedDeficit = bestLeader.speed - self.speed;
       const minPedalWatts = isFastDescentLock
         ? 0
         : Math.max(80, (self.criticalPower || 300) * 0.32);
-      const maxDeficitMps = isFastDescentLock ? 0.68 : 0.48;
-      const minAccelDelta = isFastDescentLock ? -0.35 : -0.22;
+      const maxDeficitMps = (isFastDescentLock ? 0.68 : 0.48) * trainerAssistScale;
+      const minAccelDelta = (isFastDescentLock ? -0.35 : -0.22) * trainerAssistScale;
       if (
         !self.isBonked &&
         self.power >= minPedalWatts &&
@@ -1439,7 +2285,7 @@ export function apply3DSoftWheelLockAndBlocking(
         rawAccelDelta > minAccelDelta
       ) {
         const gapFactor = Math.max(0, Math.min(1, 1 - (wheelGap - 0.35) / (maxHoldGapM - 0.35)));
-        const assistRate = isFastDescentLock ? 0.55 : 0.38;
+        const assistRate = (isFastDescentLock ? 0.55 : 0.38) * trainerAssistScale;
         const holdAssist = Math.min(speedDeficit, assistRate * dt) * (0.45 + 0.55 * gapFactor);
         self.speed += holdAssist;
       }
@@ -3898,18 +4744,29 @@ export function updateGroupPacelines(
   hasExplicitPlayerTeamOrder?: boolean,
   crosswindSkew: number = 0,
   sprintTrainState?: SprintTrainCoordinatorState | null,
-  sampleLookaheadCurvatureRadPerM?: ((distM: number) => number) | null
+  sampleLookaheadCurvatureRadPerM?: ((distM: number) => number) | null,
+  teamTacticsContext?: TeamTacticsContextState
 ): void {
   const allowUserTeamAutoCoalition =
     hasExplicitPlayerTeamOrder !== undefined
       ? !hasExplicitPlayerTeamOrder
       : playerTeamOrder === undefined;
+  const isUserBreakawayChaseCommand = Boolean(
+    playerTeamOrder === 'chase' &&
+      (!teamTacticsContext ||
+        (teamTacticsContext.hasActiveChaseTarget &&
+          teamTacticsContext.chaseSubMode === 'breakaway'))
+  );
   const resolvedGroupRidePullSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   advanceRaceCommentTime(allRiders, dtSeconds);
   updateGroupRideRegroupState(groups, allRiders, dtSeconds);
   if (!isNeutralized) {
     updateChaseCoalitions(groups, allRiders, dtSeconds, {
       allowUserTeamAutoCoalition,
+      forceIncludeUserTeam: isUserBreakawayChaseCommand,
+      catchTargetDistanceM: isUserBreakawayChaseCommand
+        ? TEAM_TACTICS_CONFIG.chase.coalitionCatchTargetM
+        : undefined,
       crosswindSkew,
       sprintTrainState,
       sampleLookaheadCurvatureRadPerM,
@@ -4075,7 +4932,15 @@ export function updateGroupPacelines(
           r.targetRole === 'follow-attack' ||
           r.targetRole === 'recover' ||
           r.isPullOrderRecovering ||
-          (!r.isPlayer && ((r.manualOrderTimer ?? 0) > 0 || r.controlMode === 'manual'))
+          r.isHoldingLeaderNose ||
+          (!r.isPlayer && ((r.manualOrderTimer ?? 0) > 0 || r.controlMode === 'manual')) ||
+          (r.isUserTeam &&
+            !r.isPlayer &&
+            r.teamRole === 'domestique' &&
+            r.targetRole === 'pull' &&
+            (playerTeamOrder === 'control' ||
+              playerTeamOrder === 'work' ||
+              (playerTeamOrder === 'chase' && teamTacticsContext?.chaseSubMode === 'panic')))
         ) {
           continue;
         }
@@ -4219,7 +5084,9 @@ export function updateGroupPacelines(
       }
       if (
         playerTeamOrder &&
-        (playerTeamOrder === 'chase' || playerTeamOrder === 'sit-in') &&
+        ((playerTeamOrder === 'chase' && teamTacticsContext?.chaseSubMode === 'panic') ||
+          playerTeamOrder === 'sit-in' ||
+          r.isHoldingLeaderNose) &&
         focusedPlayer &&
         focusedPlayer.team &&
         group.riderIds.includes(focusedPlayer.id) &&
@@ -7198,38 +8065,51 @@ export function updateTacticalLanes(
         continue;
       }
       if (
-        (rider.sprintTrainStatus === 'FORMING_TRAIN' ||
-          rider.sprintTrainStatus === 'IN_TRAIN' ||
-          rider.sprintTrainStatus === 'WHEEL_SURFING') &&
-        typeof rider.sprintTrainLaneNormX === 'number'
+        rider.sprintTrainStatus === 'FORMING_TRAIN' ||
+        rider.sprintTrainStatus === 'IN_TRAIN' ||
+        rider.sprintTrainStatus === 'WHEEL_SURFING'
       ) {
-        let targetNormX = rider.sprintTrainLaneNormX;
+        const curNormX = rider.laneOffset ?? 0;
+        const anchorRider = rider.sprintTrainAnchorId
+          ? lookup.riderById.get(rider.sprintTrainAnchorId)
+          : undefined;
+        let targetNormX =
+          rider.sprintTrainAnchorId === rider.id
+            ? curNormX
+            : anchorRider
+            ? anchorRider.laneOffset ?? curNormX
+            : curNormX;
         const slotIdx = rider.sprintTrainSlotIndex ?? 0;
         if (slotIdx > 0 && rider.followTargetId) {
-          const ahead = allRiders.find((o) => o.id === rider.followTargetId && !o.hasFinished);
-          if (ahead && ahead.sprintTrainStatus !== 'PEELING_OFF') {
-            targetNormX = (ahead.laneOffset ?? targetNormX) * 0.72 + targetNormX * 0.28;
+          const ahead = lookup.riderById.get(rider.followTargetId);
+          if (ahead && !ahead.hasFinished && ahead.sprintTrainStatus !== 'PEELING_OFF') {
+            // Pure slot k-1 snake mirroring (no pull toward fixed corridor rail)
+            targetNormX = ahead.laneOffset ?? targetNormX;
           }
         } else if (
           slotIdx === 0 &&
           (rider.sprintTrainStatus === 'FORMING_TRAIN' || rider.sprintTrainStatus === 'IN_TRAIN')
         ) {
+          // Full-road slot-0 pilot avoidance in 2D
+          targetNormX =
+            rider.sprintTrainPhase === 'ALIGNING' && anchorRider
+              ? (anchorRider.laneOffset ?? curNormX) * 0.55 + curNormX * 0.45
+              : curNormX;
           const aheadBlocker = localPeers.find(
             (o) =>
               o.distance > rider.distance + 0.4 &&
-              o.distance - rider.distance <= 4.5 &&
+              o.distance - rider.distance <= 5.5 &&
               o.sprintTrainStatus !== 'PEELING_OFF' &&
               (!rider.team || o.team !== rider.team || o.sprintTrainStatus === 'IDLE') &&
-              (Math.abs((o.laneOffset ?? 0) - targetNormX) <= 0.24 ||
-                Math.abs((o.laneOffset ?? 0) - (rider.laneOffset ?? 0)) <= 0.24)
+              (Math.abs((o.laneOffset ?? 0) - targetNormX) <= 0.26 ||
+                Math.abs((o.laneOffset ?? 0) - curNormX) <= 0.26)
           );
           if (aheadBlocker) {
             const blkX = aheadBlocker.laneOffset ?? targetNormX;
-            const preferredEdgeDir = targetNormX < 0 ? -1 : 1;
-            const canGoPreferred =
-              preferredEdgeDir < 0 ? blkX - 0.42 >= -0.90 : blkX + 0.42 <= 0.90;
-            const stepSide = canGoPreferred ? preferredEdgeDir : -preferredEdgeDir;
-            targetNormX = Math.max(-0.90, Math.min(0.90, blkX + stepSide * 0.42));
+            const spaceLeft = blkX - -0.90;
+            const spaceRight = 0.90 - blkX;
+            const stepSide = spaceRight >= spaceLeft ? 1 : -1;
+            targetNormX = Math.max(-0.90, Math.min(0.90, blkX + stepSide * 0.45));
           }
         }
         rider.pacelineLaneTarget = Math.max(-0.90, Math.min(0.90, targetNormX));

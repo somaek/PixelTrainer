@@ -1764,7 +1764,8 @@ export class PelotonRenderer3D {
       hideRiderId,
       syncedDistancesM,
       this.activeCourse ? this.boundUsableHalfWidthSampler : null,
-      crosswindSkew ?? 0
+      crosswindSkew ?? 0,
+      this.activeCourse
     );
     const tPelotonStart = timingsOut ? performance.now() : 0;
     if (timingsOut) {

@@ -17,6 +17,7 @@ import {
 } from '../game/types.ts';
 import { getEffectivePlayerLaneSide } from '../game/playerLaneSide.ts';
 import { PlayerSprintTrainHudStatus } from '../game/sprintTrain.ts';
+import { TeamTacticsHudSnapshot } from '../game/teamTactics.ts';
 import { getRiderLastName } from '../game/riderNames.ts';
 import { BreakawayCoopSessionState } from '../game/breakawayCoop.ts';
 import { buildGroupGapLadder, formatRaceElapsedTime } from '../game/hudGaps.ts';
@@ -83,12 +84,13 @@ interface RaceHudOverlaysProps {
   onTogglePacelineDebug?: () => void;
   onSetPlayerLaneSide?: (side: PlayerLaneSide | null) => void;
   sprintTrainHud?: PlayerSprintTrainHudStatus | null;
+  teamTacticsHud?: TeamTacticsHudSnapshot | null;
   onFormSprintTrain?: () => void;
   onFullGasSprintTrain?: () => void;
   bottomOffsetPx?: number;
 }
 
-const TEAM_ORDER_OPTIONS: Array<{
+const RACE_BASE_ORDER_OPTIONS: Array<{
   order: TeamOrder;
   shortcut: string;
   emoji: string;
@@ -96,32 +98,32 @@ const TEAM_ORDER_OPTIONS: Array<{
   title: string;
 }> = [
   {
-    order: 'work',
+    order: 'sit-in',
     shortcut: '1',
-    emoji: '🚲',
-    label: 'Pace',
-    title: 'Shortcut [1] Pace: Domestiques rotate & pull at threshold pace',
+    emoji: '🛡️',
+    label: 'Sit In',
+    title: 'Shortcut [1] Sit In: Unassigned domestiques draft deep to recover W’; assigned Protectors hold your nose automatically',
   },
   {
-    order: 'sit-in',
+    order: 'control',
     shortcut: '2',
-    emoji: '😴',
-    label: 'Sit In',
-    title: 'Shortcut [2] Sit In: Domestiques tuck into wheels & conserve W’',
+    emoji: '🚴',
+    label: 'Control',
+    title: 'Shortcut [2] Control (Smart Gatekeeper): Steady front tempo, leash low-threat breaks, and auto-surge on dangerous GC/stage rivals',
   },
   {
     order: 'chase',
     shortcut: '3',
     emoji: '🔥',
-    label: 'Lead Out',
-    title: 'Shortcut [3] Lead Out: High-tempo lead-out / bridge to group ahead',
+    label: 'Chase Break',
+    title: 'Shortcut [3] Chase: Joins Chase Coalition for distant breaks (>60s) or triggers immediate Panic Close turns (<=60s)',
   },
   {
     order: 'break',
     shortcut: '4',
     emoji: '⚔️',
-    label: 'Break',
-    title: 'Shortcut [4] Breakaway: Launch a teammate up the road into the breakaway',
+    label: 'Attack',
+    title: 'Shortcut [4] Attack: Dispatches your best non-protecting domestique into the breakaway or tactical climb move',
   },
 ];
 
@@ -155,6 +157,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onTogglePacelineDebug,
   onSetPlayerLaneSide,
   sprintTrainHud = null,
+  teamTacticsHud = null,
   onFormSprintTrain,
   onFullGasSprintTrain,
   bottomOffsetPx = 142,
@@ -490,155 +493,314 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   })}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-1">
-                  {TEAM_ORDER_OPTIONS.map((opt) => {
-                    const isActive = teamOrder === opt.order;
-                    const enabledLook = hasDomestiques;
-                    return (
+                <div className="flex flex-col gap-1">
+                  {/* Context micro-status bar when an automatic sub-mode is active */}
+                  {teamTacticsHud && (
+                    (teamOrder === 'control' || teamOrder === 'work') && teamTacticsHud.gatekeeperActive ? (
+                      <div
+                        data-testid="hud-tactics-submode"
+                        className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-300 bg-amber-950/55 border border-amber-400/40 rounded px-1.5 py-0.5 leading-none"
+                      >
+                        <span>🛡️ Gatekeeping</span>
+                        <span className="tabular-nums text-amber-200/90">Auto-Surge</span>
+                      </div>
+                    ) : teamOrder === 'chase' && teamTacticsHud.hasActiveChaseTarget ? (
+                      <div
+                        data-testid="hud-tactics-submode"
+                        className={`flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 leading-none border ${
+                          teamTacticsHud.chaseSubMode === 'panic'
+                            ? 'text-rose-200 bg-rose-950/60 border-rose-400/50'
+                            : 'text-sky-200 bg-sky-950/50 border-sky-400/40'
+                        }`}
+                      >
+                        <span>
+                          {teamTacticsHud.chaseSubMode === 'panic' ? '⚡ Panic Close' : '🚂 Coalition Chase'}
+                        </span>
+                        <span className="tabular-nums">{teamTacticsHud.activeThreatGapSec}s</span>
+                      </div>
+                    ) : teamTacticsHud.protectorsOnNoseCount > 0 ? (
+                      <div
+                        data-testid="hud-tactics-submode"
+                        className="flex items-center justify-between gap-1 text-[10px] text-emerald-300/90 leading-none"
+                      >
+                        <span>🛡️ Nose Shield</span>
+                        <span className="tabular-nums font-bold">{teamTacticsHud.protectorsOnNoseCount} on wheel</span>
+                      </div>
+                    ) : null
+                  )}
+
+                  {/* Unified 6-Button Context-Aware Command Bar ([1]-[6]) */}
+                  <div className="grid grid-cols-2 gap-1">
+                    {RACE_BASE_ORDER_OPTIONS.map((opt) => {
+                      const isActive =
+                        teamOrder === opt.order ||
+                        (opt.order === 'control' && teamOrder === 'work');
+                      const enabledLook = hasDomestiques;
+                      let dynamicLabel = opt.label;
+                      if (opt.order === 'control' && teamTacticsHud) {
+                        if (teamTacticsHud.gatekeeperActive) {
+                          dynamicLabel = 'Gatekeep';
+                        } else if (teamTacticsHud.controlSubStatus === 'climb-tempo') {
+                          dynamicLabel = 'Mtn Tempo';
+                        }
+                      } else if (opt.order === 'chase' && teamTacticsHud) {
+                        if (!teamTacticsHud.hasActiveChaseTarget) {
+                          dynamicLabel = 'Chase';
+                        } else if (teamTacticsHud.chaseSubMode === 'panic') {
+                          dynamicLabel = 'Close Gap';
+                        } else {
+                          dynamicLabel = 'Chase Break';
+                        }
+                      }
+                      let microBadgeText: string | null = null;
+                      let microBadgeTestId: string | undefined;
+                      if (
+                        opt.order === 'sit-in' &&
+                        teamTacticsHud &&
+                        teamTacticsHud.protectorsOnNoseCount > 0
+                      ) {
+                        microBadgeText = `🛡️${teamTacticsHud.protectorsOnNoseCount}`;
+                        microBadgeTestId = 'hud-badge-protectors';
+                      } else if (opt.order === 'control' && isActive && teamTacticsHud) {
+                        if (teamTacticsHud.gatekeeperActive) {
+                          microBadgeText = 'GATEKEEP';
+                        } else if (teamTacticsHud.controlSubStatus === 'climb-tempo') {
+                          microBadgeText = 'MTN';
+                        } else if (teamTacticsHud.controlSubStatus === 'leash') {
+                          microBadgeText = 'LEASH';
+                        }
+                        if (microBadgeText) {
+                          microBadgeTestId = 'hud-badge-control-submode';
+                        }
+                      } else if (
+                        opt.order === 'chase' &&
+                        isActive &&
+                        teamTacticsHud &&
+                        teamTacticsHud.hasActiveChaseTarget
+                      ) {
+                        microBadgeText =
+                          teamTacticsHud.chaseSubMode === 'panic' ? 'CLOSE GAP' : 'COALITION';
+                        microBadgeTestId = 'hud-badge-chase-submode';
+                      }
+                      return (
+                        <button
+                          key={opt.order}
+                          type="button"
+                          data-testid={`hud-team-order-${opt.order}`}
+                          aria-pressed={isActive}
+                          aria-label={`${opt.shortcut}: ${dynamicLabel}`}
+                          onClick={() => onSetTeamOrder(opt.order)}
+                          title={opt.title}
+                          className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
+                            isActive
+                              ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                              : enabledLook
+                              ? 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                              : 'bg-slate-900/45 border-white/8 text-slate-500'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1 min-w-0">
+                            <span aria-hidden="true" className="leading-none text-[10.5px] shrink-0">
+                              {opt.emoji}
+                            </span>
+                            <span
+                              data-testid={
+                                isActive ? `hud-team-order-active-label-${opt.order}` : undefined
+                              }
+                              className="truncate"
+                            >
+                              {dynamicLabel}
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            {microBadgeText && (
+                              <span
+                                data-testid={microBadgeTestId}
+                                className={`px-1 py-[1px] rounded text-[8.5px] font-extrabold uppercase tracking-tight leading-none tabular-nums ${
+                                  isActive
+                                    ? 'bg-[#121824]/20 text-[#121824]'
+                                    : opt.order === 'sit-in'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-white/10 text-slate-300'
+                                }`}
+                              >
+                                {microBadgeText}
+                              </span>
+                            )}
+                            <span
+                              className={`text-[10px] font-bold shrink-0 ${
+                                isActive ? 'text-[#121824]/75' : 'text-slate-400'
+                              }`}
+                            >
+                              {opt.shortcut}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    {/* [5] Form Train (Sprint Train vs. Mountain Train) */}
+                    {onFormSprintTrain && (
                       <button
-                        key={opt.order}
                         type="button"
-                        data-testid={`hud-team-order-${opt.order}`}
-                        aria-pressed={isActive}
-                        aria-label={`${opt.shortcut}: ${opt.label}`}
-                        onClick={() => onSetTeamOrder(opt.order)}
-                        title={opt.title}
-                        className={`px-2 py-1 text-[11.5px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
-                          isActive
-                            ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
-                            : enabledLook
-                            ? 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
-                            : 'bg-slate-900/45 border-white/8 text-slate-500'
+                        data-testid="hud-sprint-train-form"
+                        disabled={!sprintTrainHud?.unlocked && !sprintTrainHud?.hasActiveTrain}
+                        onClick={onFormSprintTrain}
+                        title={
+                          sprintTrainHud?.hasActiveTrain
+                            ? 'Shortcut [5] Disband Train: Release all riders from the train back to independent racing'
+                            : sprintTrainHud?.unlocked
+                            ? teamTacticsHud?.trainContextMode === 'mountain'
+                              ? 'Shortcut [5] Mountain Train: Align up to 4 climbers ahead (ascending order) and immediately drive hard climb tempo'
+                              : 'Shortcut [5] Sprint Train: Align lead-out teammates ahead of your Protected Sprinter'
+                            : 'Shortcut [5] Unlocks inside final 10 km (Sprint Train) or anywhere on sustained >= 4.5% climbs (Mountain Train)'
+                        }
+                        className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                          sprintTrainHud?.hasActiveTrain
+                            ? 'bg-rose-950/85 border-rose-400/80 text-rose-200 hover:bg-rose-900/90'
+                            : sprintTrainHud?.unlocked
+                            ? 'bg-slate-900/80 border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/20'
+                            : 'bg-slate-900/50 border-white/10 text-slate-500'
                         }`}
                       >
                         <span className="flex items-center gap-1 min-w-0">
-                          <span aria-hidden="true" className="leading-none text-[11px] shrink-0">
-                            {opt.emoji}
+                          <span aria-hidden="true" className="leading-none text-[10.5px] shrink-0">
+                            {teamTacticsHud?.trainContextMode === 'mountain' ? '⛰️' : '🚂'}
                           </span>
-                          <span
-                            data-testid={
-                              isActive ? `hud-team-order-active-label-${opt.order}` : undefined
-                            }
-                            className="truncate"
-                          >
-                            {opt.label}
+                          <span className="truncate">
+                            {sprintTrainHud?.hasActiveTrain
+                              ? 'Disband'
+                              : teamTacticsHud?.trainContextMode === 'mountain'
+                              ? 'Mtn Train'
+                              : 'Sprint Train'}
                           </span>
                         </span>
-                        <span
-                          className={`text-[10px] font-bold shrink-0 ${
-                            isActive ? 'text-[#121824]/75' : 'text-slate-400'
-                          }`}
-                        >
-                          {opt.shortcut}
+                        <span className="flex items-center gap-1 shrink-0">
+                          {sprintTrainHud?.hasActiveTrain && (
+                            <span
+                              data-testid="hud-badge-train-count"
+                              className="px-1 py-[1px] rounded bg-rose-400/20 text-rose-100 text-[8.5px] font-extrabold leading-none tabular-nums"
+                            >
+                              {sprintTrainHud.connectedCount}/{sprintTrainHud.trainDepth}
+                            </span>
+                          )}
+                          <span
+                            className={`text-[10px] font-bold shrink-0 ${
+                              sprintTrainHud?.hasActiveTrain ? 'text-rose-300/80' : 'text-slate-400'
+                            }`}
+                          >
+                            5
+                          </span>
                         </span>
                       </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+                    )}
 
-          {/* Section 1A: Sprint Train Leader Commands (available inside final 10km) */}
-          {showSprintTrainControl && sprintTrainHud && onFormSprintTrain && onFullGasSprintTrain && (
-            <div
-              data-testid="hud-sprint-train-control"
-              className={`flex flex-col gap-1 ${
-                showTeamOrders ? 'border-t border-white/10 pt-1.5' : ''
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1.5 leading-none text-[10.5px]">
-                <span className="font-bold uppercase tracking-wider text-emerald-300">
-                  🚂 Sprint Train
-                </span>
-                <span
-                  data-testid="hud-sprint-train-status"
-                  className={`tabular-nums font-bold truncate ${
-                    sprintTrainHud.fullGasActive
-                      ? 'text-amber-300'
-                      : sprintTrainHud.hasActiveTrain
-                      ? 'text-[#00E5FF]'
-                      : 'text-slate-300'
-                  }`}
-                >
-                  {sprintTrainHud.hasActiveTrain
-                    ? sprintTrainHud.phase === 'PULLING'
-                      ? `${sprintTrainHud.laneLabel} · ${sprintTrainHud.trainDepth}R${
-                          sprintTrainHud.lookBackWaiting ? ' · Wait' : ' · Pull'
-                        }`
-                      : `${sprintTrainHud.laneLabel} · ${sprintTrainHud.connectedCount}/${sprintTrainHud.trainDepth} Ready`
-                    : `Ready · ${(sprintTrainHud.distToFinishM / 1000).toFixed(1)}km`}
-                </span>
-              </div>
+                    {/* [6] Full Gas (Sprint Launch vs. Mountain Drill It) */}
+                    {onFullGasSprintTrain && (
+                      <button
+                        type="button"
+                        data-testid="hud-sprint-train-fullgas"
+                        disabled={!sprintTrainHud?.canFullGas}
+                        onClick={onFullGasSprintTrain}
+                        title={
+                          (sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain'
+                            ? 'Shortcut [6] Drill It: Burn-to-empty 115–130% CP mountain launchpad pull (auto-releases when you surge past wheel ahead)'
+                            : 'Shortcut [6] Full Gas: Start sequential lead-out pulls immediately with connected teammates'
+                        }
+                        className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                          sprintTrainHud?.fullGasActive
+                            ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                            : sprintTrainHud?.canFullGas
+                            ? 'bg-slate-900/80 border-amber-400/60 text-amber-300 hover:bg-amber-500/20'
+                            : 'bg-slate-900/50 border-white/10 text-slate-500'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1 min-w-0">
+                          <span aria-hidden="true" className="leading-none text-[10.5px] shrink-0">
+                            {(sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain' ? '🔥' : '⚡'}
+                          </span>
+                          <span className="truncate">
+                            {sprintTrainHud?.fullGasActive
+                              ? (sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain'
+                                ? 'Drilling'
+                                : 'Pulling'
+                              : (sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain'
+                              ? 'Drill It'
+                              : 'Full Gas'}
+                          </span>
+                        </span>
+                        <span className="flex items-center gap-1 shrink-0">
+                          {sprintTrainHud?.hasActiveTrain && (
+                            <span
+                              data-testid="hud-badge-train-depth"
+                              className={`px-1 py-[1px] rounded text-[8.5px] font-extrabold leading-none tabular-nums ${
+                                sprintTrainHud.fullGasActive
+                                  ? 'bg-[#121824]/20 text-[#121824]'
+                                  : 'bg-amber-400/20 text-amber-200'
+                              }`}
+                            >
+                              {sprintTrainHud.trainDepth}R
+                            </span>
+                          )}
+                          <span
+                            className={`text-[10px] font-bold shrink-0 ${
+                              sprintTrainHud?.fullGasActive ? 'text-[#121824]/80' : 'text-slate-400'
+                            }`}
+                          >
+                            6
+                          </span>
+                        </span>
+                      </button>
+                    )}
+                  </div>
 
-              <div className="grid grid-cols-2 gap-1">
-                <button
-                  type="button"
-                  data-testid="hud-sprint-train-form"
-                  onClick={onFormSprintTrain}
-                  title={
-                    sprintTrainHud.hasActiveTrain
-                      ? 'Shortcut [5] Disband Train: Release all riders from the Sprint Train back to independent racing'
-                      : "Shortcut [5] Form Train: Rally the sprinter and top 2 healthy groupmates into an auto-ordered 3-rider Sprint Train"
-                  }
-                  className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
-                    sprintTrainHud.hasActiveTrain
-                      ? 'bg-rose-950/85 border-rose-400/80 text-rose-200 hover:bg-rose-900/90'
-                      : 'bg-slate-900/80 border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/20'
-                  }`}
-                >
-                  <span className="truncate">
-                    {sprintTrainHud.hasActiveTrain ? 'Disband' : 'Form Train'}
-                  </span>
-                  <span
-                    className={`text-[9.5px] font-bold shrink-0 ${
-                      sprintTrainHud.hasActiveTrain ? 'text-rose-300/80' : 'text-slate-400'
-                    }`}
-                  >
-                    5
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="hud-sprint-train-fullgas"
-                  disabled={!sprintTrainHud.canFullGas}
-                  onClick={onFullGasSprintTrain}
-                  title="Shortcut [6] Pull / Full Gas: Start pulling immediately with teammates connected within 6m (stragglers are released)"
-                  className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
-                    sprintTrainHud.fullGasActive
-                      ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
-                      : 'bg-slate-900/80 border-amber-400/60 text-amber-300 hover:bg-amber-500/20'
-                  }`}
-                >
-                  <span className="truncate">
-                    {sprintTrainHud.fullGasActive ? '⚡ Pulling' : '⚡ Pull'}
-                  </span>
-                  <span
-                    className={`text-[9.5px] font-bold shrink-0 ${
-                      sprintTrainHud.fullGasActive ? 'text-[#121824]/80' : 'text-slate-400'
-                    }`}
-                  >
-                    6
-                  </span>
-                </button>
-              </div>
-
-              {sprintTrainHud.hasActiveTrain && sprintTrainHud.frontPullerName && (
-                <div className="flex items-center justify-between text-[10px] text-slate-300 tabular-nums leading-none">
-                  <span className="truncate">
-                    Lead: <strong className="text-white">{getRiderLastName(sprintTrainHud.frontPullerName)}</strong>
-                  </span>
-                  {sprintTrainHud.frontPullerWPrimePct !== null && (
-                    <span
-                      className={
-                        sprintTrainHud.frontPullerWPrimePct <= 20
-                          ? 'text-rose-400 font-bold'
-                          : 'text-[#00E5FF] font-bold'
-                      }
+                  {/* Active Train Status Readout */}
+                  {sprintTrainHud && sprintTrainHud.hasActiveTrain && (
+                    <div
+                      data-testid="hud-sprint-train-control"
+                      className="flex flex-col gap-0.5 pt-1 border-t border-white/10"
                     >
-                      W&apos; {sprintTrainHud.frontPullerWPrimePct}%
-                    </span>
+                      <div className="flex items-center justify-between gap-1.5 leading-none text-[10px]">
+                        <span
+                          data-testid="hud-sprint-train-status"
+                          className={`tabular-nums font-bold truncate ${
+                            sprintTrainHud.fullGasActive
+                              ? 'text-amber-300'
+                              : 'text-[#00E5FF]'
+                          }`}
+                        >
+                          {sprintTrainHud.trainMode === 'mountain'
+                            ? sprintTrainHud.phase === 'PULLING'
+                              ? `MTN · ${sprintTrainHud.trainDepth}R${
+                                  sprintTrainHud.lookBackWaiting ? ' · Wait' : ' · Drill It'
+                                }`
+                              : `MTN · ${sprintTrainHud.connectedCount}/${sprintTrainHud.trainDepth}${
+                                  sprintTrainHud.lookBackWaiting ? ' · Wait' : ' · Tempo'
+                                }`
+                            : sprintTrainHud.phase === 'PULLING'
+                            ? `${sprintTrainHud.laneLabel} · ${sprintTrainHud.trainDepth}R${
+                                sprintTrainHud.lookBackWaiting ? ' · Wait' : ' · Pull'
+                              }`
+                            : `${sprintTrainHud.laneLabel} · ${sprintTrainHud.connectedCount}/${sprintTrainHud.trainDepth} Ready`}
+                        </span>
+                        {sprintTrainHud.frontPullerWPrimePct !== null && (
+                          <span
+                            className={`tabular-nums font-bold shrink-0 ${
+                              sprintTrainHud.frontPullerWPrimePct <= 20
+                                ? 'text-rose-400'
+                                : 'text-[#00E5FF]'
+                            }`}
+                          >
+                            W&apos; {sprintTrainHud.frontPullerWPrimePct}%
+                          </span>
+                        )}
+                      </div>
+                      {sprintTrainHud.frontPullerName && (
+                        <div className="text-[10px] text-slate-300 truncate leading-none">
+                          Lead: <strong className="text-white">{getRiderLastName(sprintTrainHud.frontPullerName)}</strong>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -654,9 +816,20 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
               }`}
             >
               <div className="flex items-center justify-between gap-1.5 leading-none text-[10.5px]">
-                <span className="font-bold uppercase tracking-wider text-slate-300">
-                  Road Side
-                </span>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-bold uppercase tracking-wider text-slate-300 shrink-0">
+                    Road Side
+                  </span>
+                  {player.tetheredTeammateId && !player.hasFinished && (
+                    <span
+                      data-testid="hud-teammate-tether-badge"
+                      title={`Holding ${player.tetheredTeammateName || 'teammate'}'s wheel — mirroring lane & protected from rival cut-ins (tap ←/→ to release)`}
+                      className="px-1 py-0.5 text-[9.5px] leading-none font-bold rounded bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 truncate"
+                    >
+                      🔒 {getRiderLastName(player.tetheredTeammateName || 'Mate')}
+                    </span>
+                  )}
+                </div>
                 <span
                   data-testid="hud-road-side-timer"
                   className={`tabular-nums font-bold ${

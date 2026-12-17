@@ -42,6 +42,7 @@ import {
 } from './game/types.ts';
 import {
   applyPreRaceSprintTrainSelectionToSquad,
+  commandPlayerDisbandSprintTrain,
   commandPlayerFormSprintTrain,
   commandPlayerFullGasSprintTrain,
   createSprintTrainCoordinatorState,
@@ -129,12 +130,17 @@ import {
   updateTacticalLanes,
   applyBlockedPowerGovernor,
   apply3DSoftWheelLockAndBlocking,
+  updatePelotonAccordionTax,
   clearRotateOffState,
   computeRotateOffSpeedPlan,
   findRotateOffSlotTargetRider,
   triggerYellToPull,
   YELL_TO_PULL_COOLDOWN_SECONDS,
 } from './game/drafting.ts';
+import {
+  computeRacePhaseTension,
+  findDistanceToNextChokeM,
+} from './game/pelotonPositioningConfig.ts';
 import {
   applyPlayerLaneSideDirectionStep,
   setPlayerLaneSideExplicit,
@@ -190,6 +196,14 @@ import {
   stepPostFinishAutoSpeed,
 } from './game/simulationMode.ts';
 import { soundManager } from './game/audio.ts';
+import {
+  TeamTacticsContextState,
+  createTeamTacticsContextState,
+  extractTeamTacticsHudSnapshot,
+  migrateSnapshotTeamOrder,
+  resetTeamTacticsContextState,
+  stepTeamTacticsContext,
+} from './game/teamTactics.ts';
 import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
 import { RaceHudOverlays } from './components/RaceHudOverlays.tsx';
 import { TargetWattageMeterHud } from './components/TargetWattageMeterHud.tsx';
@@ -676,6 +690,9 @@ export default function App() {
   const [playerTeamOrder, setPlayerTeamOrder] = useState<TeamOrder>('sit-in');
   const playerTeamOrderRef = useRef<TeamOrder>('sit-in');
   const hasExplicitPlayerTeamOrderRef = useRef<boolean>(false);
+  const teamTacticsContextRef = useRef<TeamTacticsContextState>(
+    createTeamTacticsContextState()
+  );
   const autonomousDsStateRef = useRef<AutonomousDsControllerState>(
     createInitialAutonomousDsState('sit-in')
   );
@@ -712,7 +729,17 @@ export default function App() {
     setPlayerTeamOrder(order);
     playerTeamOrderRef.current = order;
     hasExplicitPlayerTeamOrderRef.current = true;
-    if (isGroupRideField(simRef.current.riders)) {
+    const isGroupRide = isGroupRideField(simRef.current.riders);
+    if (!isGroupRide && order === 'sit-in' && activePlayer?.team) {
+      const existingTrain = simRef.current.sprintTrainState.activeTrains[activePlayer.team];
+      if (existingTrain) {
+        commandPlayerDisbandSprintTrain(
+          simRef.current.sprintTrainState,
+          simRef.current.riders
+        );
+      }
+    }
+    if (isGroupRide) {
       const meta = getGroupRideOrderMeta(order);
       const pullLabel = formatGroupRidePullDuration(groupRidePullDurationRef.current);
       const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
@@ -2067,6 +2094,7 @@ export default function App() {
         setPlayerTeamOrder('sit-in');
         playerTeamOrderRef.current = 'sit-in';
         hasExplicitPlayerTeamOrderRef.current = false;
+        resetTeamTacticsContextState(teamTacticsContextRef.current);
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else if (makeup === 'world-championships') {
         const clampedWorldSize = clampWorldChampionshipsPelotonSize(
@@ -2098,6 +2126,7 @@ export default function App() {
         setPlayerTeamOrder('sit-in');
         playerTeamOrderRef.current = 'sit-in';
         hasExplicitPlayerTeamOrderRef.current = false;
+        resetTeamTacticsContextState(teamTacticsContextRef.current);
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else if (makeup === 'group-ride') {
         const resolvedGroupSel =
@@ -2115,8 +2144,10 @@ export default function App() {
         setPlayerTeamOrder(GROUP_RIDE_DEFAULT_ORDER);
         playerTeamOrderRef.current = GROUP_RIDE_DEFAULT_ORDER;
         hasExplicitPlayerTeamOrderRef.current = false;
+        resetTeamTacticsContextState(teamTacticsContextRef.current);
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
       } else {
+        resetTeamTacticsContextState(teamTacticsContextRef.current);
         initial = createConfiguredPeloton({
           playerRiderId: riderId,
           pelotonSize: size,
@@ -2330,9 +2361,15 @@ export default function App() {
         updateTacticalLanes(restoredRiders, restoredGroups);
         const player = restoredRiders.find((r) => r.isPlayer) || restoredRiders[0];
 
-        setPlayerTeamOrder(snap.playerTeamOrder);
-        playerTeamOrderRef.current = snap.playerTeamOrder;
-        autonomousDsStateRef.current = createInitialAutonomousDsState(snap.playerTeamOrder);
+        const migratedSnapOrder = migrateSnapshotTeamOrder(
+          snap.playerTeamOrder,
+          snap.teamOrderSchemaVersion,
+          false
+        );
+        setPlayerTeamOrder(migratedSnapOrder);
+        playerTeamOrderRef.current = migratedSnapOrder;
+        resetTeamTacticsContextState(teamTacticsContextRef.current);
+        autonomousDsStateRef.current = createInitialAutonomousDsState(migratedSnapOrder);
 
         const restoredPaceCar = createNeutralPaceCar(restoredRiders, route.totalDistanceKm);
         const resumeTourAnnouncement: RaceCommentary = {
@@ -2446,6 +2483,7 @@ export default function App() {
       setPlayerTeamOrder('sit-in');
       playerTeamOrderRef.current = 'sit-in';
       hasExplicitPlayerTeamOrderRef.current = false;
+      resetTeamTacticsContextState(teamTacticsContextRef.current);
       autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
 
       const player = initialRiders.find((r) => r.isPlayer) || initialRiders[0];
@@ -3621,21 +3659,27 @@ export default function App() {
         ride.snapshot.winnerFinishTime
       );
       resetRaceCommentCooldowns(restoredRiders, ride.snapshot.elapsedSeconds);
+      const isTraining = ride.kind === 'training-ride' || ride.makeup === 'group-ride';
+      const migratedRideOrder = migrateSnapshotTeamOrder(
+        ride.snapshot.playerTeamOrder,
+        ride.snapshot.teamOrderSchemaVersion,
+        isTraining
+      );
       updateGroupPacelines(
         restoredGroups,
         restoredRiders,
         0,
-        ride.snapshot.playerTeamOrder,
+        migratedRideOrder,
         groupRidePullDurationRef.current
       );
       updateTacticalLanes(restoredRiders, restoredGroups);
       const player = restoredRiders.find((r) => r.isPlayer) || restoredRiders[0];
 
-      setPlayerTeamOrder(ride.snapshot.playerTeamOrder);
-      playerTeamOrderRef.current = ride.snapshot.playerTeamOrder;
-      autonomousDsStateRef.current = createInitialAutonomousDsState(ride.snapshot.playerTeamOrder);
+      setPlayerTeamOrder(migratedRideOrder);
+      playerTeamOrderRef.current = migratedRideOrder;
+      resetTeamTacticsContextState(teamTacticsContextRef.current);
+      autonomousDsStateRef.current = createInitialAutonomousDsState(migratedRideOrder);
 
-      const isTraining = ride.kind === 'training-ride' || ride.makeup === 'group-ride';
       const restoredPaceCar = isTraining
         ? createInactiveNeutralPaceCar()
         : createNeutralPaceCar(restoredRiders, ride.route.totalDistanceKm);
@@ -4397,15 +4441,20 @@ export default function App() {
   const handleFormSprintTrain = useCallback(() => {
     const liveRoute = getActiveRoute();
     const totalMeters = Math.max(1000, (liveRoute?.totalDistanceKm || 48.5) * 1000);
+    const requestedMode = teamTacticsContextRef.current.trainContextMode;
     const res = commandPlayerFormSprintTrain(
       simRef.current.sprintTrainState,
       simRef.current.riders,
       simRef.current.groups,
-      totalMeters
+      totalMeters,
+      requestedMode
     );
     if (res.ok) {
       soundManager.playClick();
       const player = simRef.current.riders.find((r) => r.isPlayer);
+      const isMountain = res.trainMode === 'mountain';
+      const trainName = isMountain ? 'Mountain Train' : 'Sprint Train';
+      const trainEmoji = isMountain ? '⛰️' : '🚂';
       if (player) {
         simRef.current.commentary = [
           {
@@ -4413,8 +4462,10 @@ export default function App() {
             timestampSec: simRef.current.elapsedSeconds,
             distanceKm: player.distance / 1000,
             message: res.disbanded
-              ? `🚂 ${player.team || 'Your squad'} disbands the Sprint Train — riders return to independent racing.`
-              : `🚂 ${player.team || 'Your squad'} forms a ${res.trainDepth}-rider Sprint Train in the ${res.laneLabel} lane!`,
+              ? `${trainEmoji} ${player.team || 'Your squad'} disbands the ${trainName} — riders return to independent racing.`
+              : isMountain
+              ? `${trainEmoji} ${player.team || 'Your squad'} forms a ${res.trainDepth}-rider Mountain Train and drives selection tempo!`
+              : `${trainEmoji} ${player.team || 'Your squad'} forms a ${res.trainDepth}-rider Sprint Train in the ${res.laneLabel} lane!`,
             importance: 'attack' as const,
           },
           ...simRef.current.commentary,
@@ -4425,8 +4476,8 @@ export default function App() {
       setAllRidersState([...simRef.current.riders]);
       showHudActionToast(
         res.disbanded
-          ? 'Sprint Train disbanded'
-          : `Sprint Train: ${res.laneLabel} (${res.trainDepth} riders)`,
+          ? `${trainName} disbanded`
+          : `${trainName}: ${res.laneLabel} (${res.trainDepth} riders)`,
         2400
       );
     } else if (res.reason) {
@@ -4445,6 +4496,7 @@ export default function App() {
     if (res.ok) {
       soundManager.playAttackChime();
       const player = simRef.current.riders.find((r) => r.isPlayer);
+      const isMountain = res.trainMode === 'mountain';
       const releasedNote =
         res.releasedStragglers && res.releasedStragglers > 0
           ? ` (${res.releasedStragglers} straggler${res.releasedStragglers === 1 ? '' : 's'} released)`
@@ -4455,7 +4507,9 @@ export default function App() {
             id: `sprint-train-fullgas-${Math.round(simRef.current.elapsedSeconds * 10)}`,
             timestampSec: simRef.current.elapsedSeconds,
             distanceKm: player.distance / 1000,
-            message: res.lookBackWaiting
+            message: isMountain
+              ? `🔥 DRILL IT! ${res.pullerName} burns to empty on the climb for the ${res.committedDepth}-rider Mountain Train${releasedNote}!`
+              : res.lookBackWaiting
               ? `⚡ FULL GAS ORDERED! ${res.pullerName} checks back for the ${res.committedDepth}-rider train${releasedNote}!`
               : `⚡ FULL GAS! ${res.pullerName} drives the ${res.committedDepth}-rider Sprint Train${releasedNote}!`,
             importance: 'attack' as const,
@@ -4467,8 +4521,8 @@ export default function App() {
       }
       setAllRidersState([...simRef.current.riders]);
       showHudActionToast(
-        res.lookBackWaiting
-          ? `⚡ Pull: ${res.pullerName} (${res.committedDepth}R${releasedNote})`
+        isMountain
+          ? `🔥 Drill It: ${res.pullerName} (${res.committedDepth}R${releasedNote})!`
           : `⚡ Pull: ${res.pullerName} (${res.committedDepth}R${releasedNote})!`,
         2400
       );
@@ -4697,8 +4751,8 @@ export default function App() {
               handleFullGasSprintTrain();
             } else {
               const raceOrderMap: Record<string, TeamOrder | undefined> = {
-                '1': 'work',
-                '2': 'sit-in',
+                '1': 'sit-in',
+                '2': 'control',
                 '3': 'chase',
                 '4': 'break',
               };
@@ -5156,6 +5210,19 @@ export default function App() {
               isNeutralized: isNeutralizedNow,
             });
             autonomousDsStateRef.current = dsOrderStep.nextState;
+            if (
+              dsOrderStep.wantTrainFormation &&
+              simPlayerForCoop.team &&
+              !simRef.current.sprintTrainState.activeTrains[simPlayerForCoop.team]
+            ) {
+              commandPlayerFormSprintTrain(
+                simRef.current.sprintTrainState,
+                riders,
+                groups,
+                liveRoute.totalDistanceKm * 1000,
+                dsOrderStep.trainMode ?? 'sprint'
+              );
+            }
             if (dsOrderStep.changed) {
               playerTeamOrderRef.current = dsOrderStep.order;
               setPlayerTeamOrder(dsOrderStep.order);
@@ -5170,7 +5237,11 @@ export default function App() {
                   },
                   true
                 );
-                if (dsOrderStep.order === 'chase' || dsOrderStep.radioImportance === 'attack') {
+                if (
+                  dsOrderStep.order === 'chase' ||
+                  dsOrderStep.wantTrainFormation ||
+                  dsOrderStep.radioImportance === 'attack'
+                ) {
                   soundManager.playClick();
                 }
               }
@@ -5212,6 +5283,25 @@ export default function App() {
               sampleTrainLookaheadCurvature
             );
           }
+          if (!isGroupRideNow && simPlayerForCoop && !simPlayerForCoop.hasFinished) {
+            const activePlayerTrain = simPlayerForCoop.team
+              ? simRef.current.sprintTrainState.activeTrains[simPlayerForCoop.team]
+              : undefined;
+            const isMountainTrainPullingNow = Boolean(
+              activePlayerTrain &&
+                activePlayerTrain.trainMode === 'mountain' &&
+                activePlayerTrain.phase === 'PULLING'
+            );
+            stepTeamTacticsContext({
+              state: teamTacticsContextRef.current,
+              player: simPlayerForCoop,
+              allRiders: riders,
+              groups,
+              route: liveRoute,
+              dtSeconds: simDt,
+              isMountainTrainPulling: isMountainTrainPullingNow,
+            });
+          }
           const wasGroupRideRegroup =
             isGroupRideNow && Boolean(riders[0]?.groupRideRegroupActive);
           updateGroupPacelines(
@@ -5224,7 +5314,8 @@ export default function App() {
             hasExplicitPlayerTeamOrderRef.current,
             activeCrosswindSkew,
             !isNeutralizedNow && !isGroupRideNow ? simRef.current.sprintTrainState : null,
-            sampleTrainLookaheadCurvature
+            sampleTrainLookaheadCurvature,
+            !isGroupRideNow ? teamTacticsContextRef.current : undefined
           );
           const simPlayerForPull = riders.find((r) => r.isPlayer);
           if (simPlayerForPull && !simPlayerForPull.hasFinished) {
@@ -5235,6 +5326,7 @@ export default function App() {
                     allRiders: riders,
                     groups,
                     playerTeamOrder: playerTeamOrderRef.current,
+                    teamTacticsContext: teamTacticsContextRef.current,
                     totalDistanceKm: liveRoute.totalDistanceKm,
                     stageProfile: analyzeStageProfile(liveRoute),
                     routeBanners,
@@ -5395,6 +5487,9 @@ export default function App() {
           } else {
             corneringSolver.clearRiders(riders);
           }
+
+          // Evaluate symmetric rear-of-pack Accordion Tax (with recent corner-braking double-penalty guard)
+          updatePelotonAccordionTax(riders, simDt);
 
           for (let rIdx = 0; rIdx < riders.length; rIdx++) {
             const rider = riders[rIdx];
@@ -5738,7 +5833,8 @@ export default function App() {
                 simRef.current.paceCar,
                 aiDrainMultiplier,
                 hasExplicitPlayerTeamOrderRef.current,
-                simRef.current.sprintTrainState
+                simRef.current.sprintTrainState,
+                !isGroupRideNow ? teamTacticsContextRef.current : undefined
               );
               rider.targetPower = aiDecision.targetPower;
               rider.posture = aiDecision.posture;
@@ -5826,12 +5922,14 @@ export default function App() {
             }
           }
 
-          // Blocked Power Governor (Zero W' in the Wheels): preserve desiredPowerWatts and clamp
-          // applied power to min(desiredWatts, wattsToMatchBlockerSpeed) until wheel clears laterally.
+          // Blocked Power Governor (Zero W' in the Wheels) + Phase 1 Positioning:
+          // Preserve pre-governed input power in desiredPowerWatts before clamping applied/physiological wattage.
           for (let rIdx = 0; rIdx < riders.length; rIdx++) {
             riders[rIdx].desiredPowerWatts = riders[rIdx].targetPower;
           }
           applyBlockedPowerGovernor(riders, {
+            dtSeconds: simDt,
+            teamOrder: playerTeamOrderRef.current,
             getCrrAtDistance: (dM) => getCrrForRoadType(getSectorAtDistance(dM).roadType),
           });
 
@@ -5844,6 +5942,11 @@ export default function App() {
               rider.isPlayer && !isTrainerConnectedNow && simPowerModeRef.current === 'manual'
             );
 
+            const effectivePhysioWatts =
+              typeof rider.physioPowerWatts === 'number' && Number.isFinite(rider.physioPowerWatts)
+                ? rider.physioPowerWatts
+                : rider.power;
+
             if (isTrainerRiderNow) {
               rider.isBonked = false;
               rider.bonkTimer = 0;
@@ -5854,7 +5957,7 @@ export default function App() {
                   currentWPrime: rider.wPrimeBal,
                   wPrimeMax: rider.wPrimeMax,
                   criticalPower: rider.criticalPower,
-                  powerWatts: rider.power,
+                  powerWatts: effectivePhysioWatts,
                   dtSeconds: simDt,
                   glycogenPercent: rider.glycogenPercent,
                   drainMultiplier: 1.0,
@@ -5866,7 +5969,7 @@ export default function App() {
                 }
 
                 const metab = updateMetabolism({
-                  powerWatts: rider.power,
+                  powerWatts: effectivePhysioWatts,
                   dtSeconds: simDt,
                   currentGlycogenPercent: rider.glycogenPercent,
                   weightKg: rider.weightKg,
@@ -5889,9 +5992,15 @@ export default function App() {
                 });
 
                 const realW = rider.realTrainerWatts ?? 0;
+                const preGovProW = Math.max(0, rider.desiredPowerWatts ?? rider.targetPower ?? 0);
+                const governedScale =
+                  preGovProW > 1 && effectivePhysioWatts < preGovProW
+                    ? Math.max(0, Math.min(1, effectivePhysioWatts / preGovProW))
+                    : 1;
+                const physioRealW = realW * governedScale;
                 const uCp = userPowerProfileRef.current.userCpWatts;
                 rider.aboveCpKjBurned =
-                  (rider.aboveCpKjBurned ?? 0) + (Math.max(0, realW - uCp) * simDt) / 1000;
+                  (rider.aboveCpKjBurned ?? 0) + (Math.max(0, physioRealW - uCp) * simDt) / 1000;
               }
             } else {
               const effectiveDrainMultiplier = isManualSimPlayerNow ? 1.0 : aiDrainMultiplier;
@@ -5911,11 +6020,14 @@ export default function App() {
 
               if (!rider.hasFinished) {
                 const prevWPrime = rider.wPrimeBal;
+                const nonTrainerPhysioWatts = rider.isBonked
+                  ? Math.min(effectivePhysioWatts, rider.power)
+                  : effectivePhysioWatts;
                 const wResult = updateWPrimeBalance({
                   currentWPrime: rider.wPrimeBal,
                   wPrimeMax: rider.wPrimeMax,
                   criticalPower: rider.criticalPower,
-                  powerWatts: rider.power,
+                  powerWatts: nonTrainerPhysioWatts,
                   dtSeconds: simDt,
                   glycogenPercent: rider.glycogenPercent,
                   drainMultiplier: effectiveDrainMultiplier,
@@ -5942,7 +6054,7 @@ export default function App() {
                 }
 
                 const metab = updateMetabolism({
-                  powerWatts: rider.power,
+                  powerWatts: nonTrainerPhysioWatts,
                   dtSeconds: simDt,
                   currentGlycogenPercent: rider.glycogenPercent,
                   weightKg: rider.weightKg,
@@ -6000,7 +6112,7 @@ export default function App() {
               rider.heartRate = liveBleHr;
             } else {
               rider.heartRate = estimateHeartRate({
-                powerWatts: rider.power,
+                powerWatts: effectivePhysioWatts,
                 criticalPower: rider.criticalPower,
                 wPrimePercent: (rider.wPrimeBal / rider.wPrimeMax) * 100,
                 currentHr: rider.heartRate,
@@ -6046,6 +6158,7 @@ export default function App() {
               isHairpinZone: !activeCourseSpline && isHairpin,
               crr: roadCrr,
               brakeDecelMps2: cornerBrakeDecel,
+              accordionDragMultiplier: rider.accordionSurgeDragMultiplier,
             });
 
             rider.lastAccelMps2 = physStep.acceleration;
@@ -6148,7 +6261,21 @@ export default function App() {
           }
 
           // 4b. Smooth compression & wheel-spacing regulation + pace car bumper ceiling during neutralized start
-          apply3DSoftWheelLockAndBlocking(riders, simDt);
+          const livePlayerForTension = riders.find((r) => r.isPlayer);
+          const liveTension = livePlayerForTension
+            ? computeRacePhaseTension({
+                distanceM: livePlayerForTension.distance,
+                courseLengthM: liveRoute.totalDistanceKm * 1000,
+                avgSpeedMps: livePlayerForTension.speed,
+                isNeutralized: isNeutralizedNow,
+                distanceToChokeM: findDistanceToNextChokeM(
+                  liveRoute,
+                  livePlayerForTension.distance
+                ),
+                currentGradient: livePlayerForTension.currentGradient,
+              })
+            : 0;
+          apply3DSoftWheelLockAndBlocking(riders, simDt, { raceTension: liveTension });
           enforceNeutralPaceCarCeiling(riders, simRef.current.paceCar);
 
           // 4c. Record Virtual Timing Mats (10m spatial checkpoints) & update exact live rider time gaps
@@ -6757,6 +6884,19 @@ export default function App() {
                   : playerState.power;
               const proWatts = Math.round(displayProWattsRaw);
               const proWkg = (displayProWattsRaw / Math.max(40, playerState.weightKg)).toFixed(1);
+              const isPlayerBoxedIn = Boolean(playerState.isBoxedIn && !playerState.hasFinished);
+              const isPlayerInOutsideWind = Boolean(
+                playerState.isInOutsideWind &&
+                  !isPlayerBoxedIn &&
+                  !playerState.tetheredTeammateId &&
+                  !playerState.hasFinished
+              );
+              const boxedGovernedWatts = Math.round(
+                typeof playerState.physioPowerWatts === 'number' &&
+                  Number.isFinite(playerState.physioPowerWatts)
+                  ? playerState.physioPowerWatts
+                  : playerState.power
+              );
               const realWatts = Math.round(
                 playerState.hudRealTrainerWatts3s ?? playerState.realTrainerWatts ?? 0
               );
@@ -6907,6 +7047,7 @@ export default function App() {
                               allRiders: allRidersState,
                               groups: groupsState,
                               playerTeamOrder,
+                              teamTacticsContext: teamTacticsContextRef.current,
                               totalDistanceKm: activeRoute.totalDistanceKm,
                               stageProfile: analyzeStageProfile(activeRoute),
                               routeBanners: resolveRouteBanners(activeRoute),
@@ -6964,6 +7105,15 @@ export default function App() {
                           <span className="text-[10px] text-[#FFD700] font-pixel">PRO</span>
                           <span className="text-[13px] font-bold text-[#FFD700]">{proWatts}W</span>
                           <span className="text-[10px] text-slate-400">({proWkg})</span>
+                          {isPlayerBoxedIn && (
+                            <span
+                              data-testid="hud-boxed-in-badge"
+                              title={`Boxed in behind slower traffic — physiological W' burn governed to ${boxedGovernedWatts}W until lane opens`}
+                              className="ml-0.5 px-1 py-0.5 text-[9.5px] leading-none font-bold uppercase tracking-wide rounded bg-amber-500/20 border border-amber-400/70 text-amber-300"
+                            >
+                              BOXED IN · {boxedGovernedWatts}W
+                            </span>
+                          )}
                         </div>
                         <span className="text-white/20">|</span>
                         {isBleTrainerLive ? (
@@ -7013,6 +7163,15 @@ export default function App() {
                           >
                             -{draftPct}%
                           </span>
+                          {isPlayerInOutsideWind && (
+                            <span
+                              data-testid="hud-outside-wind-badge"
+                              title="Riding in the exposed outside passing lane — paying wind drag to filter or move up"
+                              className="ml-0.5 px-1 py-0.5 text-[9.5px] leading-none font-bold uppercase tracking-wide rounded bg-sky-500/20 border border-sky-400/70 text-sky-300"
+                            >
+                              WIND
+                            </span>
+                          )}
                         </div>
                         <span className="text-white/20">|</span>
                         <div className="flex items-baseline gap-1">
@@ -7287,6 +7446,7 @@ export default function App() {
                       allRiders: allRidersState,
                       groups: groupsState,
                       playerTeamOrder,
+                      teamTacticsContext: teamTacticsContextRef.current,
                       totalDistanceKm: activeRoute.totalDistanceKm,
                       stageProfile: analyzeStageProfile(activeRoute),
                       routeBanners: resolveRouteBanners(activeRoute),
@@ -7360,7 +7520,11 @@ export default function App() {
                     sprintTrainHud={getPlayerSprintTrainHudStatus(
                       simRef.current.sprintTrainState,
                       allRidersState,
-                      Math.max(1000, activeRoute.totalDistanceKm * 1000)
+                      Math.max(1000, activeRoute.totalDistanceKm * 1000),
+                      teamTacticsContextRef.current.trainContextMode
+                    )}
+                    teamTacticsHud={extractTeamTacticsHudSnapshot(
+                      teamTacticsContextRef.current
                     )}
                     onFormSprintTrain={handleFormSprintTrain}
                     onFullGasSprintTrain={handleFullGasSprintTrain}

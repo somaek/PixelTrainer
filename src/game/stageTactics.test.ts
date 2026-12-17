@@ -157,8 +157,9 @@ test('Protector job drops back at Z1 when ahead of protected leader regardless o
   const decDropSec = updateAiRiderDecisions(dom2, peloton, splitGroups2, 0.2, 'work', banners);
   assert.equal(decDropSec.role, 'recover');
 
-  // Scenario C: Bring L1 back into dom1's group -> under 'sit-in', dom1 stays in group drafting near L1
+  // Scenario C: Bring L1 & L2 back into group -> under 'sit-in', dom1 stays in group escorting L1
   l1.distance = 10000;
+  l2.distance = 10000;
   dom1.distance = 9998;
   dom1.targetRole = 'draft';
   dom1.roleCooldown = 0;
@@ -170,9 +171,17 @@ test('Protector job drops back at Z1 when ahead of protected leader regardless o
       `Expected clear escort lane offset, got ${dom1.pacelineLaneTarget}`
     );
 
-  // Scenario D: Under explicit 'work' Team Order in same group, protector rotates/pulls on the front
-  const decWork = updateAiRiderDecisions(dom1, peloton, sameGroups, 0.2, 'work', banners);
-  assert.equal(decWork.role, 'pull');
+  // Scenario D: Under explicit 'work' / 'control' Team Order in same group, unassigned/secondary domestique pulls
+  // while primary 'protect-leader' holds the leader's nose until no other domestique remains.
+  const decWorkDom2 = updateAiRiderDecisions(dom2, peloton, sameGroups, 0.2, 'work', banners);
+  assert.equal(decWorkDom2.role, 'pull');
+  const decWorkProt1Reserved = updateAiRiderDecisions(dom1, peloton, sameGroups, 0.2, 'work', banners);
+  assert.equal(decWorkProt1Reserved.role, 'draft');
+  // If dom2 is unavailable (bonked), dom1 steps up as last-resort puller
+  dom2.isBonked = true;
+  const decWorkProt1Fallback = updateAiRiderDecisions(dom1, peloton, sameGroups, 0.2, 'work', banners);
+  assert.equal(decWorkProt1Fallback.role, 'pull');
+  dom2.isBonked = false;
 });
 
 test('Protect GC marks rivals within +/-4 GC ranks and ignores distant unthreatening riders; Gain GC attacks biggest climb', () => {
@@ -380,9 +389,10 @@ test('Domestique drop-back clears front riders of trailing group before pedaling
   assert.equal(decDom2Drop.role, 'recover');
 
   // Once dom1 drops physically behind the front riders of the group (e.g., 9995m behind front at 10000m),
-  // dom1 clears recover mode and resumes pulling; merges to 0.0 once center lane is clear of side-by-side riders.
+  // dom1 clears recover mode and resumes normal duty (pulling as last-resort worker when dom2 is unavailable).
   dom1.distance = 9995;
   dom1.laneOffset = 0.0;
+  dom2.isBonked = true;
   const gInsidePack = partitionPelotonGroups(peloton, []);
   const decInsideWork = updateAiRiderDecisions(dom1, peloton, gInsidePack, 0.2, 'work', banners);
   assert.equal(decInsideWork.role, 'pull');
@@ -509,7 +519,9 @@ test('Player Work command forms a leader-anchored train 2-8m ahead and feathers 
 
   const player = peloton.find((r) => r.isPlayer)!;
   const userDoms = peloton.filter((r) => r.isUserTeam && r.teamRole === 'domestique');
-  const dom1 = userDoms[0];
+  const dom1 =
+    userDoms.find((d) => d.stageJob !== 'protect-leader') ??
+    userDoms[userDoms.length - 1];
 
   peloton.forEach((r, idx) => {
     r.distance = 10000 - idx * 0.4;
@@ -719,72 +731,53 @@ test('Lead Out Team Order forms a max 2-rider short train prioritizing Lead-out 
     assert.equal(sprintTarget?.id, sprintLeader.id, 'Targets sprint leader inside <= 3.5km of sprint banner');
   }
 
-  // Restore pack around 10000m for draft-keeping & recovery checks
+  // Restore pack around 10000m with a rival breakaway 25s ahead (~300m at 12 m/s) for [3] Chase Panic Close & W' recovery checks
   peloton.forEach((r, idx) => {
     r.distance = 10000 - idx * 0.4;
     r.speed = 12.0;
     r.targetRole = 'draft';
   });
-  // Position short train ahead of leader (leader cleanly inside dom2's 3.0m prime draft, dom1 breaking wind 2.2m ahead of dom2)
-  dom1.distance = 10004.6;
-  dom2.distance = 10002.4;
+  const rivalBreak = peloton.find((r) => !r.isUserTeam)!;
+  rivalBreak.distance = 10300; // 25s ahead -> triggers [3] Chase Panic Close mode
+  dom1.distance = 10002.4; // protect-leader stays reserved on player's nose
+  dom2.distance = 10004.2; // unassigned domestique pulls Panic Close
+  dom3.distance = 10003.0;
   player.distance = 10000.0;
   dom1.pacelineLaneTarget = 0;
   dom2.pacelineLaneTarget = 0;
   groups = partitionPelotonGroups(peloton, []);
 
-  // Solo windbreaker (dom1) paces hard (~114% CP) while leader/pilot stay in prime draft; reserve dom3 stays calmly in draft
-  const dec1Pull = updateAiRiderDecisions(dom1, peloton, groups, 0.2, 'chase', banners);
-  dom1.targetRole = dec1Pull.role;
-  const dec2Pilot = updateAiRiderDecisions(dom2, peloton, groups, 0.2, 'chase', banners);
-  dom2.targetRole = dec2Pilot.role;
-  const dec3Reserve = updateAiRiderDecisions(dom3, peloton, groups, 0.2, 'chase', banners);
-  dom3.targetRole = dec3Reserve.role;
+  // Under [3] Chase Panic Close, unassigned domestiques (dom2, dom3) pull hard (108-125% CP) while protect-leader (dom1) holds nose
+  const dec1Prot = updateAiRiderDecisions(dom1, peloton, groups, 0.2, 'chase', banners);
+  const dec2Panic = updateAiRiderDecisions(dom2, peloton, groups, 0.2, 'chase', banners);
+  const dec3Panic = updateAiRiderDecisions(dom3, peloton, groups, 0.2, 'chase', banners);
 
-  assert.equal(dec1Pull.role, 'pull');
-  assert.equal(dec1Pull.targetPower, Math.round(dom1.criticalPower * 1.14), 'Front Lead Out hits 114% CP when leader+pilot sit in draft');
-  assert.equal(dec2Pilot.role, 'pull', 'Pilot forms the 2nd wheel of the short Lead Out train');
-  assert.equal(dec3Reserve.role, 'draft', '3rd reserve domestique stays in draft behind the 2-rider short train');
-
-  // If leader falls out of prime draft (+4.5m behind solo pilot dom2), pilot eases power well below 114% CP so leader stays in draft!
-  dom1.wPrimeBal = dom1.wPrimeMax * 0.10;
-  dom1.isPullOrderRecovering = true;
-  dom2.distance = 10004.5; // +4.5m ahead of player (> 3.0m max prime draft gap)
-  player.distance = 10000.0;
-  dom2.speed = 12.6;
-  player.speed = 12.0;
-  groups = partitionPelotonGroups(peloton, []);
-  const dec2Throttle = updateAiRiderDecisions(dom2, peloton, groups, 0.2, 'chase', banners);
-  assert.equal(dec2Throttle.role, 'pull');
+  assert.equal(dec1Prot.role, 'draft', 'Primary protect-leader stays reserved on nose while unassigned domestiques chase');
+  assert.equal(dec2Panic.role, 'pull', 'Unassigned domestique dom2 pulls hard in Panic Close');
   assert.ok(
-    dec2Throttle.targetPower < Math.round(dom2.criticalPower * 1.05),
-    `Expected Lead Out pilot to throttle below 105% CP when leader gaps out of draft, got ${dec2Throttle.targetPower}W`
+    dec2Panic.targetPower >= Math.round(dom2.criticalPower * 1.07) &&
+      dec2Panic.targetPower <= Math.round(dom2.criticalPower * 1.26),
+    `Expected Panic Close pull in 108-125% CP, got ${dec2Panic.targetPower}W`
   );
+  assert.equal(dec3Panic.role, 'pull', 'Unassigned domestique dom3 supports Panic Close rotation');
 
-  // 2) Active pilot (dom2) hits <20% W': slots back to recover in draft; fresh dom3 steps onto Lead Out front
-  dom2.distance = 10002.4;
-  dom2.speed = 12.0;
+  // 2) Active chaser (dom2) hits <20% W': slots back to recover in draft with hysteresis
   dom2.wPrimeBal = dom2.wPrimeMax * 0.19;
   const dec2Recover = updateAiRiderDecisions(dom2, peloton, groups, 0.2, 'chase', banners);
-  dom2.targetRole = dec2Recover.role;
-  const dec3StepUp = updateAiRiderDecisions(dom3, peloton, groups, 0.2, 'chase', banners);
-  dom3.targetRole = dec3StepUp.role;
-
   assert.equal(dom2.isPullOrderRecovering, true);
   assert.equal(dec2Recover.role, 'draft');
-  assert.equal(dec3StepUp.role, 'pull', 'Fresh reserve domestique promotes into Lead Out train when mate drops <20% W\'');
-  assert.equal(dec3StepUp.targetPower, Math.round(dom3.criticalPower * 1.14));
 
-  // 3) Hysteresis: dom2 recovers to 25% W' -> stays recovering (<30%) and does NOT reclaim Lead Out train
+  // 3) Hysteresis: dom2 recovers to 25% W' -> stays recovering (<32%) and does NOT reclaim front yet
   dom2.wPrimeBal = dom2.wPrimeMax * 0.25;
   const dec2MidRec = updateAiRiderDecisions(dom2, peloton, groups, 0.2, 'chase', banners);
   assert.equal(dom2.isPullOrderRecovering, true);
   assert.equal(dec2MidRec.role, 'draft');
 
-  // Once dom2 recovers >= 30% W', hysteresis clears so dom2 is eligible again
-  dom2.wPrimeBal = dom2.wPrimeMax * 0.32;
+  // Once dom2 recovers >= 32% W', hysteresis clears so dom2 is eligible again
+  dom2.wPrimeBal = dom2.wPrimeMax * 0.34;
   updateAiRiderDecisions(dom2, peloton, groups, 0.2, 'chase', banners);
   assert.equal(dom2.isPullOrderRecovering, false);
+  rivalBreak.distance = 9998;
 
   // 4) 'Break' Team Order sends 'breakaway' domestique (dom2) ahead of higher-W' protector (dom1)
   dom1.wPrimeBal = dom1.wPrimeMax * 0.95;
@@ -812,7 +805,10 @@ test('Pace Team Order integrates user domestiques into group paceline rotation a
   applyStageJobsToPeloton(peloton, {}, route, undefined, banners);
 
   const player = peloton.find((r) => r.isPlayer)!;
-  const userDom = peloton.find((r) => r.isUserTeam && r.teamRole === 'domestique')!;
+  const userDoms = peloton.filter((r) => r.isUserTeam && r.teamRole === 'domestique');
+  const userDom =
+    userDoms.find((r) => r.stageJob !== 'protect-leader') ??
+    userDoms[userDoms.length - 1];
 
   peloton.forEach((r, idx) => {
     r.distance = 10000 - idx * 0.4;

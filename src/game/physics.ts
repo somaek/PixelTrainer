@@ -141,6 +141,7 @@ export function calculateInstantaneousAcceleration(params: {
   headwindMps?: number;
   altitudeMeters?: number;
   crr?: number;
+  accordionDragMultiplier?: number;
 }): number {
   const {
     powerWatts,
@@ -153,6 +154,7 @@ export function calculateInstantaneousAcceleration(params: {
     headwindMps = 0,
     altitudeMeters = 200,
     crr = CRR_DEFAULT,
+    accordionDragMultiplier = 1.0,
   } = params;
 
   // Drivetrain wheel drive force
@@ -160,7 +162,11 @@ export function calculateInstantaneousAcceleration(params: {
   const effectiveSpeedForDrive = Math.max(0.65, speedMps);
   const driveForce = (powerWatts * DRIVETRAIN_EFFICIENCY) / effectiveSpeedForDrive;
 
-  const effCda = calculateEffectiveCda(cdaBase, draftReduction, posture);
+  const safeAccordionMult =
+    Number.isFinite(accordionDragMultiplier) && accordionDragMultiplier > 1.0
+      ? accordionDragMultiplier
+      : 1.0;
+  const effCda = calculateEffectiveCda(cdaBase, draftReduction, posture) * safeAccordionMult;
   const aeroForce = calculateAeroForce(effCda, speedMps, headwindMps, altitudeMeters);
   const rollingForce = calculateRollingResistanceForce(totalMassKg, gradient, crr);
   const gravityForce = calculateGravityForce(totalMassKg, gradient);
@@ -241,6 +247,7 @@ export function stepPhysics(params: {
   isHairpinZone?: boolean;
   crr?: number;
   brakeDecelMps2?: number;
+  accordionDragMultiplier?: number;
 }): { nextSpeedMps: number; acceleration: number; distanceTraveledMeters: number } {
   const { speedMps, dtSeconds, isHairpinZone = false, brakeDecelMps2 = 0 } = params;
 
