@@ -252,12 +252,22 @@ test('FitRecorder encodes a valid Garmin FIT binary with @garmin/fitsdk, manual 
   );
   assert.ok(lastRec.positionLat > firstRec.positionLat, 'Latitude should advance along track');
 
+  // Sport message
+  const sportMesgs = messages.sportMesgs ?? [];
+  assert.equal(sportMesgs.length, 1);
+  assert.equal(sportMesgs[0].sport, 'cycling');
+  assert.equal(sportMesgs[0].subSport, 'virtualActivity');
+
   // 2 laps (1 manual at 20s + 1 final at 40s)
   const lapMesgs = messages.lapMesgs ?? [];
   assert.equal(lapMesgs.length, 2);
+  assert.equal(lapMesgs[0].sport, 'cycling');
+  assert.equal(lapMesgs[0].subSport, 'virtualActivity');
   assert.equal(lapMesgs[0].lapTrigger, 'manual');
   assert.equal(lapMesgs[0].avgPower, 350);
   assert.equal(lapMesgs[0].totalWork, 20 * 350);
+  assert.equal(lapMesgs[1].sport, 'cycling');
+  assert.equal(lapMesgs[1].subSport, 'virtualActivity');
   assert.equal(lapMesgs[1].lapTrigger, 'sessionEnd');
   assert.equal(lapMesgs[1].avgPower, 280);
   assert.equal(lapMesgs[1].totalWork, 20 * 280);
@@ -271,6 +281,7 @@ test('FitRecorder encodes a valid Garmin FIT binary with @garmin/fitsdk, manual 
   assert.equal(sess.sport, 'cycling');
   assert.equal(sess.subSport, 'virtualActivity');
   assert.equal(sess.numLaps, 2);
+  assert.equal(sess.totalElapsedTime, 40);
   assert.equal(sess.totalWork, 20 * 350 + 20 * 280);
   assert.equal(sess.thresholdPower, 320);
   assert.ok((sess.normalizedPower ?? 0) > 0);
@@ -282,7 +293,97 @@ test('FitRecorder encodes a valid Garmin FIT binary with @garmin/fitsdk, manual 
   assert.equal(activityMesgs.length, 1);
   assert.equal(activityMesgs[0].numSessions, 1);
   assert.equal(activityMesgs[0].type, 'manual');
+  assert.ok(activityMesgs[0].timestamp !== undefined);
+  assert.ok(typeof activityMesgs[0].localTimestamp === 'number' && activityMesgs[0].localTimestamp > 0);
+
+  // Raw binary FIT verification: assert session (global mesg 18) literally encodes field 5 (sport=2) and field 6 (sub_sport=58)
+  const rawSessionFields = extractRawFitMessageFields(exported.bytes, 18);
+  assert.ok(rawSessionFields, 'Raw binary FIT must contain a session (mesg 18) record');
+  assert.equal(rawSessionFields.get(5), 2, 'FIT session field 5 (sport) must equal 2 (cycling)');
+  assert.equal(
+    rawSessionFields.get(6),
+    58,
+    'FIT session field 6 (sub_sport) must equal 58 (virtual_activity)'
+  );
 });
+
+/**
+ * Minimal binary FIT record scanner to verify exact numeric enum bytes written for a global message number.
+ */
+function extractRawFitMessageFields(
+  bytes: Uint8Array,
+  targetGlobalMesgNum: number
+): Map<number, number> | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerSize = bytes[0];
+  const dataSize = view.getUint32(4, true);
+  const dataEnd = headerSize + dataSize;
+  const defs = new Map<
+    number,
+    {
+      arch: number;
+      globalMesgNum: number;
+      fields: Array<{ defNum: number; size: number }>;
+    }
+  >();
+
+  let offset = headerSize;
+  while (offset < dataEnd) {
+    const header = bytes[offset++];
+    if ((header & 0x80) !== 0) {
+      // Compressed timestamp header
+      const localMesg = (header >> 5) & 0x03;
+      const def = defs.get(localMesg);
+      if (!def) return null;
+      for (const f of def.fields) offset += f.size;
+      continue;
+    }
+
+    const isDefinition = (header & 0x40) !== 0;
+    const hasDevFields = (header & 0x20) !== 0;
+    const localMesg = header & 0x0f;
+
+    if (isDefinition) {
+      offset += 1; // reserved
+      const arch = bytes[offset++];
+      const littleEndian = arch === 0;
+      const globalMesgNum = view.getUint16(offset, littleEndian);
+      offset += 2;
+      const fieldCount = bytes[offset++];
+      const fields: Array<{ defNum: number; size: number }> = [];
+      for (let i = 0; i < fieldCount; i++) {
+        const defNum = bytes[offset++];
+        const size = bytes[offset++];
+        offset += 1; // baseType
+        fields.push({ defNum, size });
+      }
+      if (hasDevFields) {
+        const devCount = bytes[offset++];
+        offset += devCount * 3;
+      }
+      defs.set(localMesg, { arch, globalMesgNum, fields });
+    } else {
+      const def = defs.get(localMesg);
+      if (!def) return null;
+      const littleEndian = def.arch === 0;
+      const fieldValues = new Map<number, number>();
+      for (const f of def.fields) {
+        if (f.size === 1) {
+          fieldValues.set(f.defNum, bytes[offset]);
+        } else if (f.size === 2) {
+          fieldValues.set(f.defNum, view.getUint16(offset, littleEndian));
+        } else if (f.size === 4) {
+          fieldValues.set(f.defNum, view.getUint32(offset, littleEndian));
+        }
+        offset += f.size;
+      }
+      if (def.globalMesgNum === targetGlobalMesgNum) {
+        return fieldValues;
+      }
+    }
+  }
+  return null;
+}
 
 test('FitRecorder strictly omits heart_rate from FIT records & session when no HRM is connected', () => {
   const recorder = new FitRecorder();

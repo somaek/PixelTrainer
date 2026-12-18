@@ -445,7 +445,12 @@ export class ThreeSceneRenderer {
     fwdZ: -1,
     mode: 'chase',
     active: false,
+    frustum: null,
+    frustumValid: false,
+    camSpeedPadM: 0,
   };
+  private pelotonFrustumInitialized = false;
+  private lastPelotonCamMode: CameraMode3D | null = null;
   private readonly pelotonTimings: PelotonUpdateTimings3D = { packMs: 0, pelotonMs: 0 };
   private profilerEnabled = false;
   private readonly profFrameRing = new Float32Array(60);
@@ -1035,6 +1040,8 @@ export class ThreeSceneRenderer {
     this.cameraRig.reset();
     this.lastFrameState = null;
     this.pelotonRenderer.resetState();
+    this.pelotonFrustumInitialized = false;
+    this.lastPelotonCamMode = null;
     this.dustPlumeSystem.reset();
     this.resetSimClockSync();
 
@@ -1470,7 +1477,7 @@ export class ThreeSceneRenderer {
       this.profLastFrameTimestampMs = frameNowMs;
     }
 
-    // Populate zero-GC camera culling info from active camera state for distance LOD & behind-camera skipping
+    // Populate zero-GC camera culling info (including 6-plane frustum) for dense visible packing & LOD
     const camCull = this.pelotonCamInfo;
     if (this.cameraRig.isInitialized()) {
       this.camera.getWorldDirection(this.tmpCamFwd);
@@ -1480,15 +1487,22 @@ export class ThreeSceneRenderer {
       camCull.fwdX = this.tmpCamFwd.x;
       camCull.fwdY = this.tmpCamFwd.y;
       camCull.fwdZ = this.tmpCamFwd.z;
-      camCull.mode =
-        effectiveCamMode === 'helicopter'
-          ? 'helicopter'
-          : effectiveCamMode === 'first-person'
-          ? 'first-person'
-          : 'chase';
+      camCull.mode = effectiveCamMode;
+      const modeChanged = this.lastPelotonCamMode !== effectiveCamMode;
+      this.lastPelotonCamMode = effectiveCamMode;
+      camCull.frustum = this.tmpFrustum;
+      camCull.frustumValid = this.pelotonFrustumInitialized && !modeChanged;
+      const activeSpeedMps =
+        activeRider && Number.isFinite(activeRider.speed) ? Math.max(0, activeRider.speed) : 0;
+      camCull.camSpeedPadM = Math.min(4.5, activeSpeedMps * Math.max(simVisualDt, 1 / 60) * 1.5);
       camCull.active = true;
     } else {
       camCull.active = false;
+      camCull.frustum = null;
+      camCull.frustumValid = false;
+      camCull.camSpeedPadM = 0;
+      this.pelotonFrustumInitialized = false;
+      this.lastPelotonCamMode = null;
     }
 
     // Still-air racing: no crosswind/echelon lateral offset
@@ -1526,6 +1540,7 @@ export class ThreeSceneRenderer {
       this.camera.matrixWorldInverse
     );
     this.tmpFrustum.setFromProjectionMatrix(this.tmpProjScreenMatrix);
+    this.pelotonFrustumInitialized = true;
     this.updateSunShadowFrustum();
     this.updateDraftVisualizer(riders, hideRiderId);
     const camDistM = this.cameraRig.getSmoothedDistM();

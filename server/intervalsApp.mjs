@@ -530,7 +530,10 @@ export function normalizeVercelRewrittenUrl(rawUrl) {
   const isAllowed =
     targetRoute === '/auth/intervals/callback' ||
     targetRoute === '/auth/intervals/callback/' ||
-    (targetRoute.startsWith('/api/intervals/') && !targetRoute.includes('..'));
+    targetRoute === '/auth/strava/callback' ||
+    targetRoute === '/auth/strava/callback/' ||
+    (targetRoute.startsWith('/api/intervals/') && !targetRoute.includes('..')) ||
+    (targetRoute.startsWith('/api/strava/') && !targetRoute.includes('..'));
 
   if (!isAllowed) {
     return rawUrl;

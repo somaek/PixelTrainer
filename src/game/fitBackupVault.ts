@@ -18,6 +18,7 @@ const FIT_VAULT_DB_VERSION = 1;
 
 export type FitBackupRideMode = 'single_race' | 'stage_race' | 'group_ride' | 'recovered';
 export type IntervalsUploadStatus = 'idle' | 'uploaded' | 'error';
+export type StravaUploadStatus = 'idle' | 'uploaded' | 'processing_timeout' | 'error';
 
 export interface FitBackupSummaryRecord {
   id: string;
@@ -34,6 +35,11 @@ export interface FitBackupSummaryRecord {
   intervalsActivityUrl?: string;
   intervalsUploadedAt?: number;
   intervalsLastError?: string;
+  stravaUploadStatus?: StravaUploadStatus;
+  stravaActivityId?: string;
+  stravaActivityUrl?: string;
+  stravaUploadedAt?: number;
+  stravaLastError?: string;
 }
 
 export interface FitBackupRecord extends FitBackupSummaryRecord {
@@ -314,6 +320,11 @@ export async function saveFitBackupToVault(
     ...(existing?.intervalsActivityUrl ? { intervalsActivityUrl: existing.intervalsActivityUrl } : {}),
     ...(existing?.intervalsUploadedAt ? { intervalsUploadedAt: existing.intervalsUploadedAt } : {}),
     ...(existing?.intervalsLastError ? { intervalsLastError: existing.intervalsLastError } : {}),
+    stravaUploadStatus: existing?.stravaUploadStatus ?? 'idle',
+    ...(existing?.stravaActivityId ? { stravaActivityId: existing.stravaActivityId } : {}),
+    ...(existing?.stravaActivityUrl ? { stravaActivityUrl: existing.stravaActivityUrl } : {}),
+    ...(existing?.stravaUploadedAt ? { stravaUploadedAt: existing.stravaUploadedAt } : {}),
+    ...(existing?.stravaLastError ? { stravaLastError: existing.stravaLastError } : {}),
   };
 
   await adapter.put(record);
@@ -370,6 +381,37 @@ export async function updateFitBackupUploadState(
       patch.intervalsUploadStatus === 'uploaded'
         ? undefined
         : patch.intervalsLastError,
+  };
+
+  await adapter.put(updated);
+  notifyVaultChanged();
+  return toSummaryRecord(updated);
+}
+
+export async function updateFitBackupStravaUploadState(
+  id: string,
+  patch: {
+    stravaUploadStatus: StravaUploadStatus;
+    stravaActivityId?: string;
+    stravaActivityUrl?: string;
+    stravaUploadedAt?: number;
+    stravaLastError?: string;
+  },
+  adapter: FitBackupVaultAdapter = indexedDbAdapter
+): Promise<FitBackupSummaryRecord | null> {
+  const existing = await adapter.getById(id);
+  if (!existing) return null;
+
+  const updated: FitBackupRecord = {
+    ...existing,
+    stravaUploadStatus: patch.stravaUploadStatus,
+    stravaActivityId: patch.stravaActivityId ?? existing.stravaActivityId,
+    stravaActivityUrl: patch.stravaActivityUrl ?? existing.stravaActivityUrl,
+    stravaUploadedAt: patch.stravaUploadedAt ?? existing.stravaUploadedAt,
+    stravaLastError:
+      patch.stravaUploadStatus === 'uploaded'
+        ? undefined
+        : patch.stravaLastError,
   };
 
   await adapter.put(updated);

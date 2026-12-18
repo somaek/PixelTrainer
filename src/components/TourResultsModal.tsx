@@ -27,6 +27,7 @@ import { soundManager } from '../game/audio.ts';
 import type { FitSummaryStats } from '../game/fitRecorder.ts';
 import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import type { StravaStatus, StravaUploadStage } from '../game/stravaService.ts';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -53,6 +54,11 @@ interface TourResultsModalProps {
   isUploadingFitToIntervals?: boolean;
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
+  stravaStatus?: StravaStatus;
+  isUploadingFitToStrava?: boolean;
+  stravaUploadPhase?: StravaUploadStage | null;
+  onUploadActiveFitToStrava?: () => void;
+  onConnectStrava?: () => void;
   seasonResultLog?: SeasonEventResultLog | null;
   onReturnToSeasonHub?: () => void;
 }
@@ -75,6 +81,11 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
   isUploadingFitToIntervals = false,
   onUploadActiveFitToIntervals,
   onConnectIntervals,
+  stravaStatus,
+  isUploadingFitToStrava = false,
+  stravaUploadPhase = null,
+  onUploadActiveFitToStrava,
+  onConnectStrava,
   seasonResultLog = null,
   onReturnToSeasonHub,
 }) => {
@@ -82,6 +93,9 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
   const [downloadedFilename, setDownloadedFilename] = useState<string | null>(null);
   const isIntervalsUploaded = activeFitBackup?.intervalsUploadStatus === 'uploaded';
   const isIntervalsError = activeFitBackup?.intervalsUploadStatus === 'error';
+  const isStravaUploaded = activeFitBackup?.stravaUploadStatus === 'uploaded';
+  const isStravaProcessingTimeout = activeFitBackup?.stravaUploadStatus === 'processing_timeout';
+  const isStravaError = activeFitBackup?.stravaUploadStatus === 'error';
 
   const statsArray = useMemo(
     () => Object.values(saveData.riderStats),
@@ -607,23 +621,63 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           {/* Footer Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-[#2C3B59] flex-shrink-0">
             <div className="text-[13px] font-mono text-emerald-400 font-semibold flex flex-wrap items-center gap-2">
-              {isIntervalsError && activeFitBackup?.intervalsLastError ? (
+              {isStravaError && activeFitBackup?.stravaLastError ? (
+                <span className="inline-flex items-center gap-1 text-rose-300">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{activeFitBackup.stravaLastError}</span>
+                </span>
+              ) : isIntervalsError && activeFitBackup?.intervalsLastError ? (
                 <span className="inline-flex items-center gap-1 text-rose-300">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                   <span>{activeFitBackup.intervalsLastError}</span>
                 </span>
-              ) : isIntervalsUploaded ? (
-                <span className="inline-flex items-center gap-1.5 text-emerald-300">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Uploaded to Intervals.icu</span>
-                  {activeFitBackup?.intervalsActivityUrl && (
+              ) : isStravaUploaded || isIntervalsUploaded ? (
+                <span className="inline-flex flex-wrap items-center gap-2.5 text-emerald-300">
+                  {isIntervalsUploaded && (
+                    <span className="inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Uploaded to Intervals.icu</span>
+                      {activeFitBackup?.intervalsActivityUrl && (
+                        <a
+                          href={activeFitBackup.intervalsActivityUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 text-cyan-300 hover:text-cyan-200 underline"
+                        >
+                          View <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </span>
+                  )}
+                  {isStravaUploaded && (
+                    <span className="inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Uploaded to Strava ✓</span>
+                      {activeFitBackup?.stravaActivityUrl && (
+                        <a
+                          href={activeFitBackup.stravaActivityUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 text-cyan-300 hover:text-cyan-200 underline"
+                        >
+                          View <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </span>
+                  )}
+                </span>
+              ) : isStravaProcessingTimeout ? (
+                <span className="inline-flex items-center gap-1 text-amber-300">
+                  <Loader2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Still processing on Strava</span>
+                  {activeFitBackup?.stravaActivityUrl && (
                     <a
-                      href={activeFitBackup.intervalsActivityUrl}
+                      href={activeFitBackup.stravaActivityUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-0.5 text-cyan-300 hover:text-cyan-200 underline"
                     >
-                      View <ExternalLink className="w-3 h-3" />
+                      Feed <ExternalLink className="w-3 h-3" />
                     </a>
                   )}
                 </span>
@@ -703,6 +757,66 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                     >
                       <Link2 className="w-3.5 h-3.5 shrink-0" />
                       <span>CONNECT INTERVALS.ICU</span>
+                    </button>
+                  )
+                )}
+
+              {(fitSummary?.sampleCount ?? 0) > 0 &&
+                stravaStatus?.available &&
+                (onUploadActiveFitToStrava || onConnectStrava) && (
+                  stravaStatus.connected ? (
+                    <button
+                      type="button"
+                      data-testid="tour-upload-strava-btn"
+                      disabled={isUploadingFitToStrava}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onUploadActiveFitToStrava?.();
+                      }}
+                      className={`pixel-btn text-[13px] py-2 px-4 font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-60 ${
+                        isStravaUploaded
+                          ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                          : isStravaError
+                          ? 'bg-rose-700 hover:bg-rose-600 text-white'
+                          : 'bg-[#FC4C02] hover:bg-[#E04402] text-white'
+                      }`}
+                    >
+                      {isUploadingFitToStrava ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : isStravaUploaded ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : isStravaError ? (
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {isUploadingFitToStrava
+                          ? stravaUploadPhase === 'processing'
+                            ? 'PROCESSING ON STRAVA...'
+                            : 'UPLOADING...'
+                          : isStravaUploaded
+                          ? 'UPLOADED TO STRAVA ✓'
+                          : isStravaError
+                          ? 'RETRY STRAVA'
+                          : 'UPLOAD TO STRAVA'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="tour-connect-strava-btn"
+                      disabled={!stravaStatus.configured}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onConnectStrava?.();
+                      }}
+                      className="pixel-btn text-[13px] py-2 px-4 bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Link2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {stravaStatus.configured ? 'CONNECT STRAVA' : 'STRAVA NOT CONFIGURED'}
+                      </span>
                     </button>
                   )
                 )}

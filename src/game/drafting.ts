@@ -57,6 +57,11 @@ import {
   getGroupRideOrderMeta,
   updateGroupRideRegroupState,
 } from './groupRide.ts';
+import {
+  computeChaingangBottomGraceDraftFloor,
+  isChaingangField,
+  laneMetersToNormOffset,
+} from './chaingang.ts';
 import { getEffectivePlayerLaneSide } from './playerLaneSide.ts';
 import {
   PELOTON_POSITIONING_CONFIG,
@@ -831,6 +836,17 @@ export function computeRealistic3DDraft(
     }
     self.isInOutsideWind = inOutsideWind;
 
+    if (self.raceMode === 'group-ride' && self.chaingangPhase) {
+      if (self.chaingangPhase === 'ADVANCING' && (self.chaingangSlot ?? 0) > 0) {
+        // Rotating two-lane chaingang fast lane: realistic ~36% fast-line cross-wash cap so Advancing effort stays in target Zone
+        rawTarget = Math.min(rawTarget, 0.36);
+      }
+      const bottomGraceFloor = computeChaingangBottomGraceDraftFloor(self, allRiders);
+      if (bottomGraceFloor > rawTarget) {
+        rawTarget = bottomGraceFloor;
+      }
+    }
+
     if (rawTarget > REALISTIC_3D_MAX_DRAFT) rawTarget = REALISTIC_3D_MAX_DRAFT;
     if (rawTarget < 0) rawTarget = 0;
 
@@ -1453,6 +1469,8 @@ export function applyBlockedPowerGovernor(
       self.isCornerCoasting ||
       isHardBraking ||
       isRiderRotatingOff(self) ||
+      (self.raceMode === 'group-ride' &&
+        (self.chaingangPhase === 'CROSSING_TOP' || self.chaingangPhase === 'CROSSING_BOTTOM')) ||
       self.sprintTrainStatus === 'PEELING_OFF' ||
       self.chaseStatus === 'PEELING_OFF' ||
       desiredWatts <= 0
@@ -2324,6 +2342,8 @@ export function apply3DSoftWheelLockAndBlocking(
       self.chaseStatus === 'PACELINE_PULLING' ||
       self.chaseFilterSide === -1 ||
       self.chaseFilterSide === 1 ||
+      (self.raceMode === 'group-ride' &&
+        (self.chaingangPhase === 'CROSSING_TOP' || self.chaingangPhase === 'CROSSING_BOTTOM')) ||
       (self.sprintTrainStatus === 'FORMING_TRAIN' &&
         (self.sprintTrainFilterSide === -1 || self.sprintTrainFilterSide === 1));
     const isExplicitBreakout =
@@ -5013,7 +5033,9 @@ export function updateGroupPacelines(
   );
   const resolvedGroupRidePullSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   advanceRaceCommentTime(allRiders, dtSeconds);
-  updateGroupRideRegroupState(groups, allRiders, dtSeconds);
+  if (!isChaingangField(allRiders)) {
+    updateGroupRideRegroupState(groups, allRiders, dtSeconds);
+  }
   if (!isNeutralized) {
     updateChaseCoalitions(groups, allRiders, dtSeconds, {
       allowUserTeamAutoCoalition,
@@ -5052,6 +5074,10 @@ export function updateGroupPacelines(
     }
 
     const isGroupRide = groupRiders.some((r) => r.raceMode === 'group-ride');
+    if (isGroupRide && groupRiders.some((r) => r.chaingangPhase !== undefined)) {
+      // Chaingang conveyor belt manages its own position-driven rotation & lane targets
+      continue;
+    }
     const isLargeTeamPeloton = !isGroupRide && isTeamPelotonGroup(groupRiders);
     const isSmallBreakawayGroup =
       !isGroupRide &&
@@ -8280,6 +8306,16 @@ export function updateTacticalLanes(
     const myGroup = myGroupIdx >= 0 ? groups[myGroupIdx] : undefined;
     const myGroupRiders = myGroupIdx >= 0 ? lookup.groupRidersByIdx[myGroupIdx] : [];
 
+    // Chaingang Mode ("through-and-off" double paceline) authoritative lateral conveyor lanes
+    if (
+      rider.raceMode === 'group-ride' &&
+      rider.chaingangPhase &&
+      typeof rider.chaingangLaneTargetM === 'number'
+    ) {
+      rider.pacelineLaneTarget = laneMetersToNormOffset(rider.chaingangLaneTargetM);
+      continue;
+    }
+
     // WorldTour Sprint Train 2D lateral synchronization (mirrors 3D virtual lane corridors & peel-offs)
     if (rider.sprintTrainStatus && rider.sprintTrainStatus !== 'IDLE') {
       if (rider.sprintTrainStatus === 'PEELING_OFF') {
@@ -8883,6 +8919,8 @@ export function applyPacelineCollisionAutoBrake(
     // hold higher priority than passive peloton traffic and are never auto-braked by passive pack riders.
     if (
       rider.pacelinePhase === 'pulling' ||
+      rider.chaingangPhase === 'CROSSING_TOP' ||
+      rider.chaingangPhase === 'CROSSING_BOTTOM' ||
       rider.chaseStatus === 'PACELINE_PULLING' ||
       rider.chaseStatus === 'FILTERING' ||
       rider.chaseStatus === 'PEELING_OFF' ||
@@ -8946,7 +8984,13 @@ export function applyPacelineCollisionAutoBrake(
 
     for (let j = 0; j < i; j++) {
       const ahead = sorted[j];
-      if (ahead.hasFinished || isRiderRotatingOff(ahead) || ahead.chaseStatus === 'PEELING_OFF') {
+      if (
+        ahead.hasFinished ||
+        isRiderRotatingOff(ahead) ||
+        ahead.chaseStatus === 'PEELING_OFF' ||
+        ahead.chaingangPhase === 'CROSSING_TOP' ||
+        ahead.chaingangPhase === 'CROSSING_BOTTOM'
+      ) {
         continue;
       }
       // Active chase paceline drafters only respect spacing against ahead chase paceline members,

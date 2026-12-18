@@ -14,6 +14,7 @@ import {
   type LapMesg,
   type RecordMesg,
   type SessionMesg,
+  type SportMesg,
 } from '@garmin/fitsdk';
 import { getInterpolatedGpxPoint } from './gpxParser.ts';
 import { BluetoothTelemetryState, GpxTrackPoint } from './types.ts';
@@ -452,6 +453,14 @@ export function encodeFitSessionToBytes(session: FitRideSession): Uint8Array {
     encoder.onMesg(Profile.MesgNum.DEVICE_INFO, sensorDeviceMesg);
   }
 
+  // 2b. SPORT message (cycling + virtualActivity = sport 2, sub_sport 58)
+  const sportMesg: SportMesg = {
+    sport: 'cycling',
+    subSport: 'virtualActivity',
+    name: 'Virtual Ride',
+  };
+  encoder.onMesg(Profile.MesgNum.SPORT, sportMesg);
+
   // 3. EVENT (Timer Start)
   const startEventMesg: EventMesg = {
     timestamp: startFitTime,
@@ -546,6 +555,7 @@ export function encodeFitSessionToBytes(session: FitRideSession): Uint8Array {
       eventType: 'stop',
       lapTrigger: lap.trigger,
       sport: 'cycling',
+      subSport: 'virtualActivity',
       totalElapsedTime: Math.round(lapElapsedSec * 1000) / 1000,
       totalTimerTime: slice.length,
       totalDistance: Math.round(lapStats.distanceMeters * 100) / 100,

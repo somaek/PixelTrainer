@@ -4,6 +4,7 @@
  */
 
 import { createIntervalsApp } from '../server/intervalsApp.mjs';
+import { registerStravaRoutes } from '../server/stravaApp.mjs';
 
 export const config = {
   api: {
@@ -12,5 +13,6 @@ export const config = {
 };
 
 const app = createIntervalsApp();
+registerStravaRoutes(app);
 
 export default app;

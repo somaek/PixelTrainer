@@ -14,6 +14,7 @@ import {
   GROUP_RIDE_PULL_DURATION_SEC,
   formatGroupRidePullDuration,
 } from '../game/groupRide.ts';
+import { isChaingangField } from '../game/chaingang.ts';
 import { PlayerPullMeterState } from '../game/playerPullRotation.ts';
 
 interface TeamControlSidebarProps {
@@ -85,6 +86,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   const teamTitle = orderedSquad[0]?.team || 'Squad';
   const isGroupRide = orderedSquad.some((r) => r.raceMode === 'group-ride');
+  const isChaingang = isGroupRide && isChaingangField(orderedSquad);
   const slimWidthClass = 'w-[224px] sm:w-[234px] max-w-[calc(46vw-12px)]';
 
   const renderDsOrderBanner = (order: DomestiqueDsOrder) => {
@@ -208,7 +210,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           </div>
           <div className="flex items-center gap-1.5 shrink-0 text-[10px] tabular-nums">
             <span className="text-slate-400">
-              {isGroupRide
+              {isChaingang
+                ? `${orderedSquad.length} · 2-LANE`
+                : isGroupRide
                 ? `${orderedSquad.length} · ${formatGroupRidePullDuration(pullDurationSec)}`
                 : `${orderedSquad.length}`}
             </span>
@@ -231,8 +235,21 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
             const roleShort = formatCompactRole(r);
             const jobTag = getStageJobShortTag(r.stageJob);
 
+            const chaingangShortPhase =
+              isChaingang && r.chaingangPhase
+                ? r.chaingangPhase === 'ADVANCING'
+                  ? 'ADV'
+                  : r.chaingangPhase === 'CROSSING_TOP'
+                  ? 'TOP'
+                  : r.chaingangPhase === 'RECOVERING'
+                  ? 'REC'
+                  : 'BOT'
+                : null;
+
             const trainingPhaseLabel = r.hasFinished
               ? 'DONE'
+              : chaingangShortPhase
+              ? chaingangShortPhase
               : r.pacelinePhase === 'pulling'
               ? 'PULL'
               : r.pacelinePhase === 'rotating-off'
@@ -270,7 +287,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                 : null
               : null;
 
-            const statusText = isGroupRide
+            const statusText = isChaingang
+              ? trainingPhaseLabel
+              : isGroupRide
               ? isPlayerRider
                 ? r.pacelinePhase === 'pulling'
                   ? 'PULL'
@@ -317,6 +336,10 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                 ? 'text-emerald-300 font-bold'
                 : sprintRoleBadge?.startsWith('LO-')
                 ? 'text-[#00E5FF] font-bold'
+                : isChaingang && (r.chaingangPhase === 'CROSSING_TOP' || r.chaingangPhase === 'CROSSING_BOTTOM')
+                ? 'text-[#00E5FF] font-bold'
+                : isChaingang && r.chaingangPhase === 'ADVANCING'
+                ? 'text-emerald-300 font-bold'
                 : isGroupRide && r.pacelinePhase === 'pulling'
                 ? 'text-emerald-300 font-bold'
                 : isPlayerRider
@@ -344,7 +367,8 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                     ? 'bg-[#00E5FF]/15 ring-1 ring-inset ring-[#00E5FF]/60'
                     : isPlayerRider
                     ? 'bg-[#FFD700]/12 ring-1 ring-inset ring-[#FFD700]/55'
-                    : r.pacelinePhase === 'pulling' && isGroupRide
+                    : ((isChaingang && r.chaingangPhase === 'ADVANCING' && r.chaingangSlot === 0) ||
+                        (!isChaingang && r.pacelinePhase === 'pulling' && isGroupRide))
                     ? 'bg-emerald-500/12 hover:bg-emerald-500/20'
                     : 'hover:bg-white/8'
                 }`}

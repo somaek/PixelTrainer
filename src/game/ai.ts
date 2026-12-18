@@ -93,6 +93,14 @@ import {
   getGroupRideOrderMeta,
   getGroupRidePullMultiplier,
 } from './groupRide.ts';
+import {
+  CHAINGANG_ADVANCING_GAP_M,
+  CHAINGANG_HALF_WHEEL_HOLD_SEC,
+  CHAINGANG_REGROUP_CHASE_CP_RATIO,
+  CHAINGANG_REGROUP_WAIT_CP_RATIO,
+  CHAINGANG_SPEED_DELTA_MPS,
+  getChaingangIntensityMeta,
+} from './chaingang.ts';
 
 export interface AiPowerRampParams {
   currentPowerWatts: number;
@@ -1701,6 +1709,186 @@ export function updateAiRiderDecisions(
         targetPower: Math.round(rider.criticalPower * 0.60),
         posture: 'hoods',
         role: 'recover',
+      };
+    }
+
+    // Chaingang Mode ("through-and-off" double paceline) AI controller
+    if (rider.chaingangPhase !== undefined) {
+      const cgState =
+        myGroup?.chaingangState ||
+        groups.find((g) => g.chaingangState)?.chaingangState;
+      const intensity = cgState?.intensity ?? 'endurance';
+      const meta = getChaingangIntensityMeta(intensity);
+      const cruiseSpeedMps =
+        cgState?.cruiseSpeedMps ?? rider.chaingangCruiseSpeedMps ?? 11.2;
+      const halfWheelHold = Boolean(
+        cgState &&
+          cgState.halfWheelActive &&
+          cgState.halfWheelTimerSec <= CHAINGANG_HALF_WHEEL_HOLD_SEC
+      );
+      const phase = rider.chaingangPhase;
+      const totalMassKg = (rider.weightKg || 70) + (rider.bikeWeightKg || 8);
+      const gradient = rider.currentGradient || 0;
+      const cdaBase = rider.cdaBase || 0.31;
+      const draftBenefit = rider.draftBenefit || 0;
+
+      // Gentle regroup if separated >20s
+      if (rider.groupRideRegroupActive) {
+        const activePeers = allRiders.filter((r) => !r.hasFinished);
+        const leadDist = activePeers.reduce(
+          (m, r) => (r.distance > m ? r.distance : m),
+          rider.distance
+        );
+        if (myGroupIdx === 0 || leadDist - rider.distance <= 3.0) {
+          const z1WaitWatts = Math.round(
+            rider.criticalPower * CHAINGANG_REGROUP_WAIT_CP_RATIO
+          );
+          return {
+            targetPower: z1WaitWatts,
+            posture: 'hoods',
+            role: 'recover',
+          };
+        }
+        const z4ChaseWatts = Math.round(
+          rider.criticalPower * CHAINGANG_REGROUP_CHASE_CP_RATIO
+        );
+        return {
+          targetPower: z4ChaseWatts,
+          posture: gradient > 0.04 ? 'hoods' : 'drops',
+          role: 'bridge',
+        };
+      }
+
+      const fastTargetSpeed = cruiseSpeedMps + CHAINGANG_SPEED_DELTA_MPS;
+      const slowTargetSpeed = Math.max(
+        2.5,
+        cruiseSpeedMps - CHAINGANG_SPEED_DELTA_MPS
+      );
+
+      let targetSpeedMps = fastTargetSpeed;
+      let posture: AeroPosture =
+        gradient < -0.045 && rider.speed > 15.0
+          ? 'super-tuck'
+          : gradient > 0.04
+          ? 'hoods'
+          : 'drops';
+      let role: TacticalRole = 'draft';
+
+      if (phase === 'CROSSING_TOP' || phase === 'RECOVERING') {
+        targetSpeedMps = slowTargetSpeed;
+        posture =
+          gradient < -0.045 && rider.speed > 15.0 ? 'super-tuck' : 'hoods';
+        role = 'recover';
+
+        // Avoid overtaking slower recovering wheel directly ahead in the slow lane
+        if (phase === 'RECOVERING') {
+          const recAhead = allRiders
+            .filter(
+              (o) =>
+                !o.hasFinished &&
+                o.id !== rider.id &&
+                o.chaingangPhase === 'RECOVERING' &&
+                o.distance > rider.distance
+            )
+            .sort((a, b) => a.distance - b.distance)[0];
+          if (
+            recAhead &&
+            recAhead.distance - rider.distance < BIKE_LENGTH + 1.2
+          ) {
+            targetSpeedMps = Math.min(targetSpeedMps, recAhead.speed);
+          }
+        }
+      } else if (phase === 'CROSSING_BOTTOM') {
+        // Proactively ramp power early to match fast lane before advancing tail passes
+        const advPeers = allRiders
+          .filter(
+            (o) =>
+              !o.hasFinished &&
+              o.id !== rider.id &&
+              o.chaingangPhase === 'ADVANCING'
+          )
+          .sort((a, b) => a.distance - b.distance);
+        const advTail = advPeers[0];
+        const behindAdvTail =
+          advTail && !halfWheelHold
+            ? Math.max(0, advTail.distance - rider.distance - (BIKE_LENGTH + CHAINGANG_ADVANCING_GAP_M))
+            : 0;
+        const catchBoost = Math.min(0.85, behindAdvTail * 0.45);
+        targetSpeedMps = fastTargetSpeed + catchBoost;
+        role = 'draft';
+      } else {
+        // ADVANCING
+        const slot = rider.chaingangSlot ?? 0;
+        role = slot === 0 ? 'pull' : 'draft';
+        if (slot > 0 && !halfWheelHold) {
+          const advAhead = allRiders
+            .filter(
+              (o) =>
+                !o.hasFinished &&
+                o.id !== rider.id &&
+                o.chaingangPhase === 'ADVANCING' &&
+                o.distance > rider.distance
+            )
+            .sort((a, b) => a.distance - b.distance)[0];
+          if (advAhead) {
+            const gapM = advAhead.distance - rider.distance;
+            const followEval = calculateDraftFollowWattage({
+              followerSpeedMps: rider.speed,
+              leaderSpeedMps: advAhead.speed,
+              leaderAvgSpeedMps: advAhead.speed,
+              groupAvgSpeedMps: fastTargetSpeed,
+              isPackDraftMode: false,
+              gapMeters: gapM,
+              totalMassKg,
+              gradient,
+              cdaBase,
+              draftReduction: draftBenefit,
+              posture,
+              criticalPower: rider.criticalPower,
+              wPrimeBal: rider.wPrimeBal,
+              isBonked: rider.isBonked,
+              targetGapMeters: BIKE_LENGTH + CHAINGANG_ADVANCING_GAP_M,
+            });
+            const minSteady = Math.round(
+              rider.criticalPower * Math.max(0.45, meta.advanceCpRatio * 0.65)
+            );
+            const maxCap = Math.round(
+              rider.criticalPower *
+                (gapM > BIKE_LENGTH + 1.4 ? 1.25 : 1.15)
+            );
+            return {
+              targetPower: Math.max(
+                0,
+                Math.min(maxCap, Math.max(minSteady, followEval.targetWatts))
+              ),
+              posture,
+              role,
+            };
+          }
+        }
+      }
+
+      const reqWatts = calculateRequiredPowerForSpeed({
+        currentSpeedMps: rider.speed,
+        targetSpeedMps,
+        totalMassKg,
+        gradient,
+        cdaBase,
+        draftReduction: draftBenefit,
+        posture,
+      });
+      const effortCapRatio =
+        phase === 'RECOVERING' || phase === 'CROSSING_TOP'
+          ? Math.max(0.85, meta.recoverCpRatio + 0.15)
+          : Math.max(1.18, meta.frontCpRatio + 0.18);
+      const maxWatts = Math.min(
+        rider.maxSprintPower || Infinity,
+        Math.round(rider.criticalPower * effortCapRatio)
+      );
+      return {
+        targetPower: Math.max(0, Math.min(maxWatts, Math.round(reqWatts))),
+        posture,
+        role,
       };
     }
 

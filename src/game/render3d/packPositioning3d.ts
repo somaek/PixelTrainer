@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { CourseRoute, PacelineRotationState, RiderState } from '../types.ts';
+import type { ChaingangPhase, CourseRoute, PacelineRotationState, RiderState } from '../types.ts';
 import { BIKE_LENGTH } from '../physics.ts';
 import {
   CROSSWIND_ECHELON_MIN_SKEW,
@@ -197,6 +197,9 @@ export interface PackRiderSpatialState {
   rotState: PacelineRotationState;
   hasExplicitRotState: boolean;
   pacelineCol: 0 | 1;
+  isChaingang: boolean;
+  chaingangPhase: ChaingangPhase | null;
+  chaingangLaneTargetM: number;
 
   archetype: PackFormationArchetype3D;
   groupIndex: number;
@@ -612,16 +615,24 @@ export class PackPositioning3D {
       st.surgeSlipBlockerId = rider.surgeSlipBlockerId ?? null;
       st.tetheredTeammateId = rider.tetheredTeammateId ?? null;
       st.hasTrailingTetheredPlayer = false;
+      st.isChaingang =
+        rider.raceMode === 'group-ride' && rider.chaingangPhase !== undefined;
+      st.chaingangPhase = rider.chaingangPhase ?? null;
+      st.chaingangLaneTargetM =
+        typeof rider.chaingangLaneTargetM === 'number' && Number.isFinite(rider.chaingangLaneTargetM)
+          ? rider.chaingangLaneTargetM
+          : 0;
 
       const isSprintTrainPeeling = st.sprintTrainStatus === 'PEELING_OFF';
       const isChasePeeling = st.chaseStatus === 'PEELING_OFF';
       st.isRotatingOff =
-        isSprintTrainPeeling ||
-        isChasePeeling ||
-        (!st.isSprinting &&
-          !st.isAttacking &&
-          !st.isChasing &&
-          st.rotState !== 'WORKING_LINE');
+        !st.isChaingang &&
+        (isSprintTrainPeeling ||
+          isChasePeeling ||
+          (!st.isSprinting &&
+            !st.isAttacking &&
+            !st.isChasing &&
+            st.rotState !== 'WORKING_LINE'));
       st.rotateOffTargetRiderId =
         isSprintTrainPeeling || isChasePeeling ? null : (rider.rotateOffTargetRiderId ?? null);
       st.preferredRotateOffSide =
@@ -1954,6 +1965,39 @@ export class PackPositioning3D {
         } else {
           // Fallback (e.g., WHEEL_SURFING without valid follow target): hold current natural lane
           desiredLane = clamp(st.laneM, minLane, maxLane);
+        }
+        st.targetLaneM = desiredLane;
+        continue;
+      }
+
+      if (st.isChaingang) {
+        // Two-lane Chaingang conveyor belt: Right (+0.55m) ADVANCING, Left (-0.55m) RECOVERING
+        const rawCgLane = st.corridorCenterM + st.chaingangLaneTargetM;
+        desiredLane = clamp(rawCgLane, edgeSafeMin, edgeSafeMax);
+        st.passTargetId = null;
+        st.passSide = 0;
+        if (st.chaingangPhase === 'ADVANCING') {
+          let bestAhead: PackRiderSpatialState | null = null;
+          let bestGap = Infinity;
+          for (let rAhead = rank + 1; rAhead < count; rAhead++) {
+            const cand = this.activeStates[this.sortedIndices[rAhead]]!;
+            if (!cand.isChaingang || cand.chaingangPhase !== 'ADVANCING') continue;
+            const gDist = cand.visualDistM - st.visualDistM;
+            if (gDist > 0.25 && gDist < bestGap) {
+              bestGap = gDist;
+              bestAhead = cand;
+            }
+          }
+          if (bestAhead) {
+            st.draftLeaderId = bestAhead.riderKey;
+            st.draftLeaderIdx = bestAhead.activeIdx;
+          } else {
+            st.draftLeaderId = null;
+            st.draftLeaderIdx = -1;
+          }
+        } else {
+          st.draftLeaderId = null;
+          st.draftLeaderIdx = -1;
         }
         st.targetLaneM = desiredLane;
         continue;
@@ -3667,6 +3711,9 @@ export class PackPositioning3D {
           ? 5.0
           : st.isSprinting || st.surgeSlipTimerSec > 0
           ? 3.8
+          : st.isChaingang &&
+            (st.chaingangPhase === 'CROSSING_TOP' || st.chaingangPhase === 'CROSSING_BOTTOM')
+          ? 3.8
           : st.effectiveRotatingOff || st.passTargetId !== null || isNarrowingIn || isOutsideEnv
           ? 3.4
           : 2.4 + st.cornerSeverity * 1.4;
@@ -4965,6 +5012,9 @@ export class PackPositioning3D {
         rotState: 'WORKING_LINE',
         hasExplicitRotState: false,
         pacelineCol: 0,
+        isChaingang: false,
+        chaingangPhase: null,
+        chaingangLaneTargetM: 0,
 
         archetype: 'peloton',
         groupIndex: 0,

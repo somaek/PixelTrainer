@@ -14,6 +14,18 @@
       "destination": "/api/index?__route=/auth/intervals/callback"
     },
     {
+      "source": "/api/strava/:path*",
+      "destination": "/api/index?__route=/api/strava/:path*"
+    },
+    {
+      "source": "/auth/strava/callback",
+      "destination": "/api/index?__route=/auth/strava/callback"
+    },
+    {
+      "source": "/auth/strava/callback/",
+      "destination": "/api/index?__route=/auth/strava/callback"
+    },
+    {
       "source": "/privacy",
       "destination": "/privacy.html"
     }

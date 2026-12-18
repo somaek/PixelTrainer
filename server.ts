@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { registerIntervalsRoutes } from './server/intervalsApp.mjs';
+import { registerStravaRoutes } from './server/stravaApp.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,6 +21,7 @@ async function startServer() {
   app.disable('x-powered-by');
 
   registerIntervalsRoutes(app);
+  registerStravaRoutes(app);
 
   // Standalone Privacy Policy route (for direct linking & OAuth registration)
   app.get(['/privacy', '/privacy/'], (_req, res) => {

@@ -54,6 +54,7 @@ import {
   getCurveWindowLabel,
 } from '../game/intervalsParser.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import type { StravaStatus } from '../game/stravaService.ts';
 import type { IntervalsCurveWindow } from '../game/types.ts';
 import {
   Activity,
@@ -97,6 +98,10 @@ interface TrainerSetupModalProps {
   onConnectIntervals?: () => Promise<boolean>;
   onDisconnectIntervals?: () => Promise<void>;
   onSyncIntervalsEstimates?: (windowRange: IntervalsCurveWindow) => Promise<void>;
+  stravaStatus?: StravaStatus;
+  stravaFeedback?: { error?: string | null };
+  onConnectStrava?: () => Promise<boolean>;
+  onDisconnectStrava?: () => Promise<void>;
 }
 
 export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
@@ -121,6 +126,10 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   onConnectIntervals,
   onDisconnectIntervals,
   onSyncIntervalsEstimates,
+  stravaStatus,
+  stravaFeedback,
+  onConnectStrava,
+  onDisconnectStrava,
 }) => {
   const [cpDraft, setCpDraft] = useState<string>(String(profile.userCpWatts));
   const [sprintDraft, setSprintDraft] = useState<string>(String(profile.userMaxSprintWatts));
@@ -143,6 +152,8 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   );
   const [isConnectingIntervals, setIsConnectingIntervals] = useState<boolean>(false);
   const [copiedCallbackUrl, setCopiedCallbackUrl] = useState<boolean>(false);
+  const [isConnectingStrava, setIsConnectingStrava] = useState<boolean>(false);
+  const [copiedStravaCallbackUrl, setCopiedStravaCallbackUrl] = useState<boolean>(false);
 
   useEffect(() => {
     setCpDraft(String(profile.userCpWatts));
@@ -857,6 +868,136 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                         {intervalsFeedback.warnings.map((w, idx) => (
                           <div key={idx}>• {w}</div>
                         ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Strava VirtualRide OAuth Sync Strip (right alongside Intervals.icu) */}
+                {stravaStatus && (
+                  <div
+                    data-testid="strava-settings-panel"
+                    className="mb-3 p-2.5 bg-[#0B0F1A] border border-[#2C3B59] space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Activity className="w-3.5 h-3.5 text-[#FC4C02] shrink-0" />
+                        <span className="font-pixel text-[11px] text-[#FC4C02]">
+                          STRAVA VIRTUAL RIDE SYNC
+                        </span>
+                        {stravaStatus.connected && stravaStatus.athlete ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-bold truncate">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{stravaStatus.athlete.name}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            Upload rides as VirtualRide with GPS map
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!stravaStatus.available ? (
+                          <span className="text-[10px] text-slate-500">Offline mode</span>
+                        ) : stravaStatus.connected ? (
+                          <button
+                            type="button"
+                            data-testid="strava-disconnect-btn"
+                            onClick={() => {
+                              soundManager.playClick();
+                              void onDisconnectStrava?.();
+                            }}
+                            title="Disconnect Strava"
+                            className="inline-flex items-center gap-1 px-2 py-1 bg-[#1A2234] hover:bg-rose-950/70 text-slate-300 hover:text-rose-200 border border-[#2C3B59] hover:border-rose-600/70 text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Unlink className="w-3 h-3" />
+                            <span>Disconnect</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="strava-connect-btn"
+                            disabled={isConnectingStrava}
+                            onClick={async () => {
+                              if (!onConnectStrava) return;
+                              soundManager.playClick();
+                              setIsConnectingStrava(true);
+                              try {
+                                await onConnectStrava();
+                              } finally {
+                                setIsConnectingStrava(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#FC4C02] hover:bg-[#E34402] disabled:opacity-60 text-white font-pixel text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            {isConnectingStrava ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Link2 className="w-3 h-3" />
+                            )}
+                            <span>
+                              {isConnectingStrava ? 'CONNECTING...' : 'CONNECT STRAVA'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {!stravaStatus.available && stravaStatus.offlineReason && (
+                      <div className="text-[11px] text-slate-400 leading-snug">
+                        {stravaStatus.offlineReason}
+                      </div>
+                    )}
+                    {stravaStatus.available && !stravaStatus.configured && (
+                      <div className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/40 px-2 py-1.5 leading-snug">
+                        Strava OAuth not configured yet. Set{' '}
+                        <code className="text-amber-200">STRAVA_CLIENT_ID</code> and{' '}
+                        <code className="text-amber-200">STRAVA_CLIENT_SECRET</code> in server environment settings.
+                      </div>
+                    )}
+                    {stravaStatus.available &&
+                      !stravaStatus.connected &&
+                      stravaStatus.callbackUrl && (
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 bg-[#0E1420] border border-[#2C3B59]/80 px-2 py-1.5 text-[10px] text-slate-400">
+                          <div className="min-w-0 flex-1 leading-snug">
+                            <span className="text-slate-300 font-bold">Strava Callback URI:</span>{' '}
+                            <code
+                              data-testid="strava-callback-url"
+                              className="text-orange-300 break-all select-all"
+                            >
+                              {stravaStatus.callbackUrl}
+                            </code>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!stravaStatus.callbackUrl) return;
+                              navigator.clipboard?.writeText(stravaStatus.callbackUrl).catch(() => {});
+                              setCopiedStravaCallbackUrl(true);
+                              window.setTimeout(() => setCopiedStravaCallbackUrl(false), 2000);
+                            }}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] text-orange-300 border border-[#FC4C02]/40 font-bold cursor-pointer whitespace-nowrap shrink-0"
+                            title="Copy exact Callback URI (host matches Strava Authorization Callback Domain)"
+                          >
+                            {copiedStravaCallbackUrl ? (
+                              <>
+                                <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                <span className="text-emerald-300">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-2.5 h-2.5" />
+                                <span>Copy URI</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    {stravaFeedback?.error && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-rose-200 bg-rose-950/50 border border-rose-600/60 px-2 py-1.5 leading-snug">
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                        <span>{stravaFeedback.error}</span>
                       </div>
                     )}
                   </div>

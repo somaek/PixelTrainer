@@ -186,11 +186,49 @@ export interface StageRaceTeamSelection {
   seasonContext?: SeasonSelectionContext;
 }
 
+export type TrainingStyle = 'paceline' | 'chaingang';
+
+export type ChaingangIntensity = 'endurance' | 'tempo' | 'smashfest';
+
+export type ChaingangPhase =
+  | 'ADVANCING'
+  | 'CROSSING_TOP'
+  | 'RECOVERING'
+  | 'CROSSING_BOTTOM';
+
+export type ChaingangCueId =
+  | 'roll-through'
+  | 'ease-off'
+  | 'jump-on'
+  | 'half-wheeling'
+  | 'hold-wheel'
+  | 'regrouping';
+
+export interface ChaingangCue {
+  id: ChaingangCueId;
+  text: string;
+  tone: 'neutral' | 'action' | 'warning' | 'urgent';
+}
+
+export interface GroupChaingangState {
+  intensity: ChaingangIntensity;
+  cruiseSpeedMps: number;
+  halfWheelTimerSec: number;
+  halfWheelActive: boolean;
+  playerCue: ChaingangCue;
+  smoothnessScore: number; // 0..100
+  rotationCount: number;
+  regroupActive: boolean;
+  splitTimerSec: number;
+}
+
 export interface GroupRideSelection {
   division?: TourDivision;
   teamName: string;
   playerRiderId: string;
   riderIds: string[]; // 1..N ProRiderDefinition IDs from the chosen squad
+  trainingStyle?: TrainingStyle;
+  chaingangIntensity?: ChaingangIntensity;
 }
 
 export interface DifficultyConfig {
@@ -451,6 +489,13 @@ export interface RiderState {
   rotateOffInitialGapMeters?: number; // Initial meters to drop back when rotate-off started for progress tracking
   rotateOffStage?: 'swing-out' | 'braking' | 'matching' | 'tucking' | null; // Live stage of position-based wide rotate-off
   rotateOffSide?: -1 | 0 | 1; // Latched peel-off side (-1 left, +1 right) away from wind / opposite working line
+  // Chaingang Mode ("through-and-off" double paceline) live conveyor state
+  chaingangPhase?: ChaingangPhase;
+  chaingangSlot?: number;
+  chaingangLaneTargetM?: number; // +0.55m (right advancing) | -0.55m (left recovering)
+  chaingangBottomGraceTimerSec?: number; // 2.0s extended draft-tail grace window at CROSSING_BOTTOM
+  chaingangHalfWheelWarned?: boolean;
+  chaingangCruiseSpeedMps?: number;
   playerLaneSide?: PlayerLaneSide | null; // Tactical road-side bias ('left' | 'right' | null = center/normal AI steering)
   playerLaneSideTimer?: number; // Remaining seconds before playerLaneSide defaults back to center (45s max)
   // WorldTour Sprint Train live tactical state (final 5-10km, synced across 2D & 3D)
@@ -1161,6 +1206,7 @@ export interface PelotonGroup {
   chaseState?: PelotonChaseState; // Evaluated peloton chase urgency tier ('CONTROLLED' | 'URGENT' | 'FULL_GAS')
   lastChaseEvalTimeSec?: number;  // Race clock timestamp when chaseState was last evaluated
   chaseCoalition?: ChaseCoalitionState; // Shared multi-team ChaseCoalition state machine & paceline
+  chaingangState?: GroupChaingangState; // Live Chaingang double-paceline conveyor state
 }
 
 export interface RaceCommentary {

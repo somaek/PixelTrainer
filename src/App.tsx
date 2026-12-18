@@ -37,9 +37,21 @@ import {
   TourStageResult,
   TrainerHistoryReceipt,
   TrainerRaceMakeup,
+  ChaingangIntensity,
+  GroupChaingangState,
   TrainerRaceRecord,
   UserPowerProfile,
 } from './game/types.ts';
+import {
+  CHAINGANG_DEFAULT_INTENSITY,
+  CHAINGANG_MIN_RIDERS,
+  getChaingangIntensityForShortcut,
+  getChaingangIntensityMeta,
+  initChaingangState,
+  isChaingangField,
+  stepChaingangGroup,
+} from './game/chaingang.ts';
+import { ChaingangHudBanner } from './components/ChaingangHudBanner.tsx';
 import {
   applyPreRaceSprintTrainSelectionToSquad,
   commandPlayerDisbandSprintTrain,
@@ -72,6 +84,7 @@ import {
   listFitBackups,
   saveFitBackupToVault,
   subscribeFitBackups,
+  updateFitBackupStravaUploadState,
   updateFitBackupUploadState,
 } from './game/fitBackupVault.ts';
 import {
@@ -82,6 +95,16 @@ import {
   fetchIntervalsStatus,
   uploadFitToIntervals,
 } from './game/intervalsClient.ts';
+import {
+  type StravaStatus,
+  type StravaUploadStage,
+  connectStravaOAuth,
+  disconnectStrava,
+  exchangeStravaRedirectCode,
+  extractStravaAuthCode,
+  fetchStravaStatus,
+  uploadFitToStrava,
+} from './game/stravaService.ts';
 import {
   createInactiveNeutralPaceCar,
   createNeutralPaceCar,
@@ -767,6 +790,47 @@ export default function App() {
     syncHudSnapshotRef.current?.();
   }, []);
 
+  const [chaingangIntensity, setChaingangIntensity] = useState<ChaingangIntensity>(
+    CHAINGANG_DEFAULT_INTENSITY
+  );
+  const chaingangIntensityRef = useRef<ChaingangIntensity>(CHAINGANG_DEFAULT_INTENSITY);
+  const [chaingangHudState, setChaingangHudState] = useState<GroupChaingangState | null>(null);
+  const handleChangeChaingangIntensity = useCallback((nextIntensity: ChaingangIntensity) => {
+    soundManager.playClick();
+    setChaingangIntensity(nextIntensity);
+    chaingangIntensityRef.current = nextIntensity;
+    if (groupRideSelectionRef.current) {
+      const updatedSel = {
+        ...groupRideSelectionRef.current,
+        chaingangIntensity: nextIntensity,
+      };
+      groupRideSelectionRef.current = updatedSel;
+      setGroupRideSelection(updatedSel);
+    }
+    if (simRef.current.chaingangState) {
+      simRef.current.chaingangState = {
+        ...simRef.current.chaingangState,
+        intensity: nextIntensity,
+      };
+      for (const g of simRef.current.groups) {
+        g.chaingangState = simRef.current.chaingangState;
+      }
+      const meta = getChaingangIntensityMeta(nextIntensity);
+      const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+      pushSimCommentary(
+        {
+          id: `cg-intensity-${Date.now()}`,
+          timestampSec: simRef.current.elapsedSeconds,
+          distanceKm: (player?.distance ?? 0) / 1000,
+          message: `🔄 Chaingang Pace -> ${meta.label} (${meta.detailText})`,
+          importance: 'normal',
+        },
+        true
+      );
+    }
+    syncHudSnapshotRef.current?.();
+  }, []);
+
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [selectedRiderId, setSelectedRiderId] = useState<string>('player');
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(false);
@@ -955,6 +1019,18 @@ export default function App() {
     warnings?: string[];
   }>({});
 
+  // Strava VirtualRide OAuth & Upload State
+  const [stravaStatus, setStravaStatus] = useState<StravaStatus>({
+    available: false,
+    configured: false,
+    connected: false,
+    athlete: null,
+    callbackUrl: null,
+  });
+  const [stravaFeedback, setStravaFeedback] = useState<{ error?: string | null }>({});
+  const [uploadingStravaBackupId, setUploadingStravaBackupId] = useState<string | null>(null);
+  const [stravaUploadPhase, setStravaUploadPhase] = useState<StravaUploadStage | null>(null);
+
   const refreshFitBackups = useCallback(async () => {
     try {
       const items = await listFitBackups();
@@ -978,9 +1054,46 @@ export default function App() {
     return status;
   }, []);
 
+  const refreshStravaStatus = useCallback(async () => {
+    const status = await fetchStravaStatus();
+    setStravaStatus(status);
+    return status;
+  }, []);
+
   useEffect(() => {
     void refreshIntervalsStatus();
-  }, [refreshIntervalsStatus]);
+    void (async () => {
+      if (typeof window !== 'undefined' && window.location.search) {
+        const params = new URLSearchParams(window.location.search);
+        const scope = params.get('scope') || '';
+        const hasStravaCode =
+          Boolean(params.get('code')) &&
+          (scope.includes('activity:write') || params.get('provider') === 'strava');
+        if (hasStravaCode) {
+          const code = extractStravaAuthCode(window.location.search);
+          if (code) {
+            try {
+              await exchangeStravaRedirectCode(code);
+              setStravaFeedback({});
+            } catch (err) {
+              const msg =
+                err instanceof Error ? err.message : 'Could not complete Strava sign-in.';
+              setStravaFeedback({ error: msg });
+            } finally {
+              params.delete('code');
+              params.delete('state');
+              params.delete('scope');
+              params.delete('provider');
+              const remaining = params.toString();
+              const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+              window.history.replaceState(null, '', cleanUrl);
+            }
+          }
+        }
+      }
+      await refreshStravaStatus();
+    })();
+  }, [refreshIntervalsStatus, refreshStravaStatus]);
 
   const startFitRecordingForRide = useCallback((route: CourseRoute, riderName: string) => {
     fitRecorderRef.current.start({
@@ -1609,6 +1722,7 @@ export default function App() {
     announcedFeedStations: Set<number>;
     yellCooldownSec: number;
     paceCar: NeutralPaceCarState;
+    chaingangState?: GroupChaingangState;
   }>((() => {
     const bootRiders = createInitialRiders();
     const bootRoute = getActiveRoute();
@@ -1770,6 +1884,11 @@ export default function App() {
       if (!prev.visible && !cur.visible && prev.phase === cur.phase) {
         return prev;
       }
+      return { ...cur };
+    });
+    setChaingangHudState((prev) => {
+      const cur = simRef.current.chaingangState;
+      if (!cur) return prev ? null : prev;
       return { ...cur };
     });
   }, []);
@@ -2259,10 +2378,37 @@ export default function App() {
 
       const player = initial.find((r) => r.isPlayer) || initial[0];
       const isGroupRideStart = makeup === 'group-ride';
+      const resolvedGroupSelStart = isGroupRideStart
+        ? groupSel || groupRideSelectionRef.current
+        : undefined;
+      const isChaingangStart =
+        isGroupRideStart &&
+        (resolvedGroupSelStart?.trainingStyle || 'paceline') === 'chaingang' &&
+        initial.length >= CHAINGANG_MIN_RIDERS;
+      const startChaingangIntensity: ChaingangIntensity =
+        resolvedGroupSelStart?.chaingangIntensity || CHAINGANG_DEFAULT_INTENSITY;
+      let initialChaingangState: GroupChaingangState | undefined;
+      if (isChaingangStart) {
+        setChaingangIntensity(startChaingangIntensity);
+        chaingangIntensityRef.current = startChaingangIntensity;
+        initialChaingangState = initChaingangState(
+          initial,
+          startChaingangIntensity,
+          route.sectors[0]?.avgGradient ?? 0
+        );
+        setChaingangHudState({ ...initialChaingangState });
+      } else {
+        setChaingangHudState(null);
+      }
 
       const initialTimingState = createRaceTimingState();
       seedRaceTimingFromRiders(initialTimingState, initial, 0);
       const initialGroups = clusterGroupsWithHysteresis(initialTimingState, initial, [], 0, null);
+      if (initialChaingangState) {
+        for (const g of initialGroups) {
+          g.chaingangState = initialChaingangState;
+        }
+      }
       resetRaceCommentCooldowns(initial, 0);
       updateGroupPacelines(
         initialGroups,
@@ -2310,7 +2456,9 @@ export default function App() {
         id: `c-start-${Date.now()}`,
         timestampSec: 0,
         distanceKm: 0,
-        message: isGroupRideStart
+        message: isChaingangStart
+          ? `🔄 Chaingang Mode ("through-and-off") rolls out! ${initial.length} ${player.team || 'team'} riders rotating right/left on ${route.name} (${route.totalDistanceKm}km). Intensity: [${getChaingangIntensityMeta(startChaingangIntensity).shortcut}] ${getChaingangIntensityMeta(startChaingangIntensity).label}.`
+          : isGroupRideStart
           ? `🤝 Team Group Ride rolls out! ${initial.length} ${player.team || 'team'} ${initial.length === 1 ? 'rider' : 'riders'} rotating ${groupPullLabel} pulls on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+). Start pace: [1] Warmup / Cooldown (matches your speed).`
           : makeup === 'world-championships'
           ? `🌈 World Championships roll out! ${initial.length} riders across ${uniqueWorldNationCount} national teams — ${player.name} leads ${getCountryFlag(player.nationality || '')} ${player.team} on ${route.name} (${route.totalDistanceKm}km, ${route.totalAscentMeters}m D+) [${diff.toUpperCase()}].${neutralRolloutNote} Nutrition: ${nutritionNote}.`
@@ -2348,6 +2496,7 @@ export default function App() {
         announcedFeedStations: new Set<number>(),
         yellCooldownSec: 0,
         paceCar: initialPaceCar,
+        chaingangState: initialChaingangState,
       };
 
       commitActiveRaceSession({
@@ -3764,6 +3913,28 @@ export default function App() {
         groupRidePullDurationRef.current
       );
       updateTacticalLanes(restoredRiders, restoredGroups);
+      const isResumedChaingang = isTraining && isChaingangField(restoredRiders);
+      let resumedChaingangState: GroupChaingangState | undefined;
+      if (isResumedChaingang) {
+        const resumeIntensity =
+          groupRideSelection.chaingangIntensity ||
+          chaingangIntensityRef.current ||
+          CHAINGANG_DEFAULT_INTENSITY;
+        setChaingangIntensity(resumeIntensity);
+        chaingangIntensityRef.current = resumeIntensity;
+        resumedChaingangState = stepChaingangGroup({
+          riders: restoredRiders,
+          groups: restoredGroups,
+          intensity: resumeIntensity,
+          dtSeconds: 0,
+        }).state;
+        for (const g of restoredGroups) {
+          g.chaingangState = resumedChaingangState;
+        }
+        setChaingangHudState({ ...resumedChaingangState });
+      } else {
+        setChaingangHudState(null);
+      }
       const player = restoredRiders.find((r) => r.isPlayer) || restoredRiders[0];
 
       setPlayerTeamOrder(migratedRideOrder);
@@ -3810,6 +3981,7 @@ export default function App() {
         announcedFeedStations: new Set<number>(ride.snapshot.announcedFeedStations),
         yellCooldownSec: ride.snapshot.yellCooldownSec ?? 0,
         paceCar: restoredPaceCar,
+        chaingangState: resumedChaingangState,
       };
 
       const isTrainerConnectedOnResume = bleStateRef.current.trainerStatus === 'connected';
@@ -4430,6 +4602,85 @@ export default function App() {
     })();
   }, [activeFitBackupId, archiveActiveFitToVault, handleUploadFitBackupById]);
 
+  const handleConnectStrava = useCallback(async (): Promise<boolean> => {
+    setStravaFeedback({});
+    try {
+      await connectStravaOAuth();
+      const status = await refreshStravaStatus();
+      return status.connected;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not connect to Strava.';
+      setStravaFeedback({ error: msg });
+      await refreshStravaStatus();
+      return false;
+    }
+  }, [refreshStravaStatus]);
+
+  const handleDisconnectStrava = useCallback(async (): Promise<void> => {
+    setStravaFeedback({});
+    await disconnectStrava();
+    await refreshStravaStatus();
+  }, [refreshStravaStatus]);
+
+  const handleUploadFitBackupToStravaById = useCallback(
+    async (backupId: string): Promise<void> => {
+      if (uploadingStravaBackupId) return;
+      const record = await getFitBackupById(backupId);
+      if (!record || record.bytes.byteLength < 14) return;
+
+      setUploadingStravaBackupId(backupId);
+      setStravaUploadPhase('uploading');
+      try {
+        const meta = buildIntervalsActivityMetadata(record);
+        const result = await uploadFitToStrava({
+          bytes: record.bytes,
+          filename: record.filename,
+          name: meta.name,
+          description: meta.description,
+          externalId: `${meta.externalId}.fit`,
+          onStageChange: (phase) => {
+            setStravaUploadPhase(phase);
+          },
+        });
+        if (result.status === 'ready') {
+          await updateFitBackupStravaUploadState(backupId, {
+            stravaUploadStatus: 'uploaded',
+            stravaActivityId: result.activityId ?? undefined,
+            stravaActivityUrl: result.activityUrl,
+            stravaUploadedAt: Date.now(),
+            stravaLastError: undefined,
+          });
+        } else {
+          await updateFitBackupStravaUploadState(backupId, {
+            stravaUploadStatus: 'processing_timeout',
+            stravaActivityUrl: result.activityUrl,
+            stravaLastError: undefined,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Upload to Strava failed.';
+        await updateFitBackupStravaUploadState(backupId, {
+          stravaUploadStatus: 'error',
+          stravaLastError: msg,
+        });
+        await refreshStravaStatus();
+      } finally {
+        setUploadingStravaBackupId(null);
+        setStravaUploadPhase(null);
+      }
+    },
+    [refreshStravaStatus, uploadingStravaBackupId]
+  );
+
+  const handleUploadActiveFitToStrava = useCallback(() => {
+    void (async () => {
+      const archived = await archiveActiveFitToVault();
+      const targetId = archived?.id ?? activeFitBackupId;
+      if (!targetId) return;
+      await handleUploadFitBackupToStravaById(targetId);
+    })();
+  }, [activeFitBackupId, archiveActiveFitToVault, handleUploadFitBackupToStravaById]);
+
   const activeFitBackupRecord = activeFitBackupId
     ? fitBackups.find((b) => b.id === activeFitBackupId) ?? null
     : null;
@@ -4835,7 +5086,12 @@ export default function App() {
         gameState === 'playing'
       ) {
         const digit = e.code.slice('Digit'.length);
-        if (isGroupRideField(simRef.current.riders)) {
+        if (isChaingangField(simRef.current.riders)) {
+          const cgIntensity = getChaingangIntensityForShortcut(digit);
+          if (cgIntensity) {
+            handleChangeChaingangIntensity(cgIntensity);
+          }
+        } else if (isGroupRideField(simRef.current.riders)) {
           const groupOrder = getGroupRideOrderForShortcut(digit);
           if (groupOrder) {
             handleSetTeamOrder(groupOrder);
@@ -5454,7 +5710,37 @@ export default function App() {
             });
             stepPlayerPullInZoneStats(simPlayerForPull, simMeter, simDt);
           }
-          if (isGroupRideNow) {
+          const isChaingangNow = isGroupRideNow && isChaingangField(riders);
+          if (isChaingangNow) {
+            const cgStep = stepChaingangGroup({
+              riders,
+              groups,
+              prevState: simRef.current.chaingangState,
+              intensity: chaingangIntensityRef.current,
+              dtSeconds: simDt,
+            });
+            simRef.current.chaingangState = cgStep.state;
+            for (const g of groups) {
+              g.chaingangState = cgStep.state;
+            }
+            if (cgStep.justStartedRegroup) {
+              pushSimCommentary({
+                id: `cg-regroup-start-${Math.round(simRef.current.elapsedSeconds)}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: riders[0].distance / 1000,
+                message: '🔄 Group separated >20s — Gentle Regroup active! Front easing to Z1 until rejoined.',
+                importance: 'climb',
+              });
+            } else if (cgStep.justResolvedRegroup) {
+              pushSimCommentary({
+                id: `cg-regroup-done-${Math.round(simRef.current.elapsedSeconds)}`,
+                timestampSec: simRef.current.elapsedSeconds,
+                distanceKm: riders[0].distance / 1000,
+                message: '✅ Group reunited — Resuming Chaingang rotation!',
+                importance: 'normal',
+              });
+            }
+          } else if (isGroupRideNow) {
             const isGroupRideRegroup = Boolean(riders[0]?.groupRideRegroupActive);
             if (!wasGroupRideRegroup && isGroupRideRegroup) {
               pushSimCommentary({
@@ -7261,7 +7547,11 @@ export default function App() {
                             }`}
                           >
                             {isGroupRideHud
-                              ? playerState.groupRideRegroupActive
+                              ? isChaingangField(allRidersState)
+                                ? chaingangHudState?.regroupActive
+                                  ? 'REGROUP'
+                                  : getChaingangIntensityMeta(chaingangIntensity).shortLabel
+                                : playerState.groupRideRegroupActive
                                 ? `REGROUP · ${
                                     (groupsState.findIndex((g) => g.riderIds.includes(playerState.id)) ?? 0) === 0
                                       ? 'Z1'
@@ -7273,6 +7563,13 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+
+                    {isGroupRideHud && chaingangHudState && isChaingangField(allRidersState) && (
+                      <ChaingangHudBanner
+                        chaingangState={chaingangHudState}
+                        onChangeIntensity={handleChangeChaingangIntensity}
+                      />
+                    )}
 
                     {paceCarState.active && (() => {
                       const metersToKm0 = Math.max(
@@ -7583,6 +7880,8 @@ export default function App() {
                     elapsedSeconds={elapsedSecondsState}
                     groupRidePullDurationSec={groupRidePullDurationSec}
                     onChangeGroupRidePullDuration={handleChangeGroupRidePullDuration}
+                    chaingangState={chaingangHudState}
+                    onChangeChaingangIntensity={handleChangeChaingangIntensity}
                     pullMeterState={pullMeterState}
                     onRotateOff={handleTriggerPlayerRotateOff}
                     onSetPlayerLaneSide={handleSetPlayerLaneSide}
@@ -7945,6 +8244,15 @@ export default function App() {
           void handleConnectIntervals();
         }}
         onDeleteFitBackup={handleDeleteFitBackupById}
+        stravaStatus={stravaStatus}
+        uploadingStravaBackupId={uploadingStravaBackupId}
+        stravaUploadPhase={stravaUploadPhase}
+        onUploadFitBackupToStrava={(id) => {
+          void handleUploadFitBackupToStravaById(id);
+        }}
+        onConnectStrava={() => {
+          void handleConnectStrava();
+        }}
         onClose={() => {
           setIsRaceHistoryOpen(false);
           setRaceHistoryInitialRecordId(null);
@@ -7998,6 +8306,15 @@ export default function App() {
             void handleConnectIntervals();
           }}
           onDeleteFitBackup={handleDeleteFitBackupById}
+          stravaStatus={stravaStatus}
+          uploadingStravaBackupId={uploadingStravaBackupId}
+          stravaUploadPhase={stravaUploadPhase}
+          onUploadFitBackupToStrava={(id) => {
+            void handleUploadFitBackupToStravaById(id);
+          }}
+          onConnectStrava={() => {
+            void handleConnectStrava();
+          }}
           cloudUser={cloudUser}
           cloudSyncStatus={cloudSyncStatus}
           onGoogleSignIn={() => {
@@ -8402,6 +8719,7 @@ export default function App() {
             }
           }}
           groupRideSelection={groupRideSelection}
+          userCpWatts={userPowerProfile.userCpWatts}
           onChangeGroupRideSelection={(nextSel) => {
             const withDiv = { ...nextSel, division: tourDivision };
             setGroupRideSelection(withDiv);
@@ -8890,6 +9208,10 @@ export default function App() {
         onConnectIntervals={handleConnectIntervals}
         onDisconnectIntervals={handleDisconnectIntervals}
         onSyncIntervalsEstimates={handleSyncIntervalsEstimates}
+        stravaStatus={stravaStatus}
+        stravaFeedback={stravaFeedback}
+        onConnectStrava={handleConnectStrava}
+        onDisconnectStrava={handleDisconnectStrava}
       />
 
       {/* Standalone Routes Directory & Preview Modal */}
@@ -9026,6 +9348,15 @@ export default function App() {
           onConnectIntervals={() => {
             void handleConnectIntervals();
           }}
+          stravaStatus={stravaStatus}
+          isUploadingFitToStrava={Boolean(
+            uploadingStravaBackupId && activeFitBackupId && uploadingStravaBackupId === activeFitBackupId
+          )}
+          stravaUploadPhase={stravaUploadPhase}
+          onUploadActiveFitToStrava={handleUploadActiveFitToStrava}
+          onConnectStrava={() => {
+            void handleConnectStrava();
+          }}
           onReturnToTitle={() => {
             flushFitBackupToStorage();
             activeTourSaveRef.current = null;
@@ -9065,6 +9396,15 @@ export default function App() {
           onConnectIntervals={() => {
             void handleConnectIntervals();
           }}
+          stravaStatus={stravaStatus}
+          isUploadingFitToStrava={Boolean(
+            uploadingStravaBackupId && activeFitBackupId && uploadingStravaBackupId === activeFitBackupId
+          )}
+          stravaUploadPhase={stravaUploadPhase}
+          onUploadActiveFitToStrava={handleUploadActiveFitToStrava}
+          onConnectStrava={() => {
+            void handleConnectStrava();
+          }}
           trainerHistoryReceipt={latestHistoryReceipt}
           onOpenRaceHistory={handleOpenRaceHistory}
           onOpenStageRaceEditor={() => {
@@ -9083,6 +9423,14 @@ export default function App() {
           player={playerState}
           allRiders={allRidersState}
           elapsedSeconds={simRef.current.elapsedSeconds}
+          chaingangSmoothnessScore={
+            isChaingangField(allRidersState)
+              ? simRef.current.chaingangState?.smoothnessScore ?? chaingangHudState?.smoothnessScore ?? null
+              : null
+          }
+          chaingangIntensity={
+            isChaingangField(allRidersState) ? chaingangIntensity : undefined
+          }
           seasonResultLog={latestSeasonResultLog}
           onReturnToSeasonHub={
             activeSeasonSlotIndex !== null ? handleReturnToSeasonHub : undefined
@@ -9125,6 +9473,15 @@ export default function App() {
           onUploadActiveFitToIntervals={handleUploadActiveFitToIntervals}
           onConnectIntervals={() => {
             void handleConnectIntervals();
+          }}
+          stravaStatus={stravaStatus}
+          isUploadingFitToStrava={Boolean(
+            uploadingStravaBackupId && activeFitBackupId && uploadingStravaBackupId === activeFitBackupId
+          )}
+          stravaUploadPhase={stravaUploadPhase}
+          onUploadActiveFitToStrava={handleUploadActiveFitToStrava}
+          onConnectStrava={() => {
+            void handleConnectStrava();
           }}
           trainerHistoryReceipt={latestHistoryReceipt}
           onOpenRaceHistory={handleOpenRaceHistory}

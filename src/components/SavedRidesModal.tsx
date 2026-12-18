@@ -34,6 +34,7 @@ import {
 import { RecentFitBackupsList } from './RecentFitBackupsList.tsx';
 import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import type { StravaStatus, StravaUploadStage } from '../game/stravaService.ts';
 
 interface SavedRidesModalProps {
   isOpen: boolean;
@@ -67,6 +68,11 @@ interface SavedRidesModalProps {
   onUploadFitBackup?: (backupId: string) => void;
   onConnectIntervals?: () => void;
   onDeleteFitBackup?: (backupId: string) => void;
+  stravaStatus?: StravaStatus;
+  uploadingStravaBackupId?: string | null;
+  stravaUploadPhase?: StravaUploadStage | null;
+  onUploadFitBackupToStrava?: (backupId: string) => void;
+  onConnectStrava?: () => void;
 }
 
 export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
@@ -96,6 +102,11 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
   onUploadFitBackup,
   onConnectIntervals,
   onDeleteFitBackup,
+  stravaStatus,
+  uploadingStravaBackupId = null,
+  stravaUploadPhase = null,
+  onUploadFitBackupToStrava,
+  onConnectStrava,
 }) => {
   const [recoveredFilename, setRecoveredFilename] = React.useState<string | null>(null);
 
@@ -640,6 +651,11 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                   onUploadBackup={onUploadFitBackup}
                   onConnectIntervals={onConnectIntervals}
                   onDeleteBackup={onDeleteFitBackup}
+                  stravaStatus={stravaStatus}
+                  uploadingStravaBackupId={uploadingStravaBackupId}
+                  stravaUploadPhase={stravaUploadPhase}
+                  onUploadBackupToStrava={onUploadFitBackupToStrava}
+                  onConnectStrava={onConnectStrava}
                   compact
                 />
               </div>

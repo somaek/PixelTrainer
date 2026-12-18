@@ -22,6 +22,7 @@ import {
   formatFitByteSize,
 } from '../game/fitBackupVault';
 import type { IntervalsStatus } from '../game/intervalsClient';
+import type { StravaStatus, StravaUploadStage } from '../game/stravaService';
 
 interface RecentFitBackupsListProps {
   backups: FitBackupSummaryRecord[];
@@ -31,6 +32,11 @@ interface RecentFitBackupsListProps {
   onUploadBackup: (backupId: string) => void;
   onConnectIntervals: () => void;
   onDeleteBackup: (backupId: string) => void;
+  stravaStatus?: StravaStatus;
+  uploadingStravaBackupId?: string | null;
+  stravaUploadPhase?: StravaUploadStage | null;
+  onUploadBackupToStrava?: (backupId: string) => void;
+  onConnectStrava?: () => void;
   compact?: boolean;
 }
 
@@ -73,6 +79,11 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
   onUploadBackup,
   onConnectIntervals,
   onDeleteBackup,
+  stravaStatus,
+  uploadingStravaBackupId = null,
+  stravaUploadPhase = null,
+  onUploadBackupToStrava,
+  onConnectStrava,
   compact = false,
 }) => {
   return (
@@ -95,7 +106,7 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
             No FIT backups stored yet
           </div>
           <p className="font-mono text-[11px] text-slate-500 max-w-md mx-auto">
-            Your 5 most recent completed or exported rides are archived here automatically so you can download them or upload to Intervals.icu anytime.
+            Your 5 most recent completed or exported rides are archived here automatically so you can download them or upload to Intervals.icu and Strava anytime.
           </p>
         </div>
       ) : (
@@ -104,6 +115,12 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
             const isUploading = uploadingBackupId === item.id;
             const isUploaded = item.intervalsUploadStatus === 'uploaded';
             const isError = item.intervalsUploadStatus === 'error';
+
+            const isUploadingStrava = uploadingStravaBackupId === item.id;
+            const isStravaUploaded = item.stravaUploadStatus === 'uploaded';
+            const isStravaProcessingTimeout = item.stravaUploadStatus === 'processing_timeout';
+            const isStravaError = item.stravaUploadStatus === 'error';
+
             const km = (item.summary.distanceMeters / 1000).toFixed(1);
             const cleanRoute = item.routeName.replace(/\.gpx$/i, '');
 
@@ -142,7 +159,7 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
                     <span className="text-slate-500">{formatFitByteSize(item.byteLength)}</span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10px]">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10px]">
                     {isUploading ? (
                       <span className="inline-flex items-center gap-1 text-cyan-300">
                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -166,12 +183,55 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
                     ) : isError ? (
                       <span className="inline-flex items-center gap-1 text-rose-400">
                         <AlertTriangle className="w-3 h-3 shrink-0" />
-                        <span className="truncate max-w-[340px]" title={item.intervalsLastError}>
-                          Upload failed{item.intervalsLastError ? `: ${item.intervalsLastError}` : ''}
+                        <span className="truncate max-w-[280px]" title={item.intervalsLastError}>
+                          Intervals failed{item.intervalsLastError ? `: ${item.intervalsLastError}` : ''}
                         </span>
                       </span>
                     ) : (
-                      <span className="text-slate-500">Not uploaded to Intervals.icu</span>
+                      <span className="text-slate-500">Intervals.icu: ready</span>
+                    )}
+
+                    {stravaStatus?.available && (
+                      <>
+                        <span className="text-slate-700" aria-hidden="true">|</span>
+                        {isUploadingStrava ? (
+                          <span className="inline-flex items-center gap-1 text-orange-300">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            {stravaUploadPhase === 'processing'
+                              ? 'Processing on Strava...'
+                              : 'Uploading to Strava...'}
+                          </span>
+                        ) : isStravaUploaded ? (
+                          <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Uploaded to Strava ✓</span>
+                            {item.stravaActivityUrl && (
+                              <a
+                                href={item.stravaActivityUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 text-orange-300 hover:text-orange-200 underline underline-offset-2"
+                              >
+                                View <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </span>
+                        ) : isStravaProcessingTimeout ? (
+                          <span className="inline-flex items-center gap-1.5 text-amber-300">
+                            <Loader2 className="w-3 h-3 shrink-0" />
+                            <span>Still processing on Strava</span>
+                          </span>
+                        ) : isStravaError ? (
+                          <span className="inline-flex items-center gap-1 text-rose-400">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span className="truncate max-w-[280px]" title={item.stravaLastError}>
+                              Strava failed{item.stravaLastError ? `: ${item.stravaLastError}` : ''}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Strava: ready</span>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
@@ -226,7 +286,53 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
                         title="Connect your Intervals.icu account to upload this ride"
                       >
                         <Link2 className="w-3.5 h-3.5" />
-                        <span>Connect &amp; Upload</span>
+                        <span>Intervals</span>
+                      </button>
+                    )
+                  )}
+
+                  {stravaStatus?.available && (onUploadBackupToStrava || onConnectStrava) && (
+                    stravaStatus.connected ? (
+                      <button
+                        type="button"
+                        onClick={() => onUploadBackupToStrava?.(item.id)}
+                        disabled={isUploadingStrava}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 border font-mono text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
+                          isStravaUploaded
+                            ? 'bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 border-emerald-700/70'
+                            : isStravaError
+                            ? 'bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 border-rose-600/80'
+                            : 'bg-[#FC4C02] hover:bg-[#E34402] text-white border-[#FF6B2B]'
+                        }`}
+                      >
+                        {isUploadingStrava ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isStravaError ? (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        ) : (
+                          <CloudUpload className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isUploadingStrava
+                            ? stravaUploadPhase === 'processing'
+                              ? 'Processing...'
+                              : 'Uploading...'
+                            : isStravaUploaded
+                            ? 'Strava ✓'
+                            : isStravaError
+                            ? 'Retry Strava'
+                            : 'Strava'}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onConnectStrava?.()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#232F46] text-orange-300 border border-[#FC4C02]/60 font-mono text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                        title="Connect your Strava account to upload this VirtualRide"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>Connect Strava</span>
                       </button>
                     )
                   )}
@@ -234,7 +340,7 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
                   <button
                     type="button"
                     onClick={() => onDeleteBackup(item.id)}
-                    disabled={isUploading}
+                    disabled={isUploading || isUploadingStrava}
                     className="p-1.5 bg-[#121824] hover:bg-rose-950/70 text-slate-400 hover:text-rose-300 border border-[#2C3B59] hover:border-rose-700/70 shrink-0 cursor-pointer transition-colors disabled:opacity-40"
                     title="Delete local FIT backup"
                     aria-label={`Delete ${cleanRoute} FIT backup`}
@@ -250,3 +356,4 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
     </div>
   );
 };
+

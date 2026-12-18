@@ -22,6 +22,7 @@ import {
   MAX_FIT_BACKUPS,
 } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import type { StravaStatus, StravaUploadStage } from '../game/stravaService.ts';
 import {
   CheckCircle2,
   CloudUpload,
@@ -54,6 +55,11 @@ interface TrainerRaceHistoryModalProps {
   onUploadFitBackup?: (backupId: string) => void;
   onConnectIntervals?: () => void;
   onDeleteFitBackup?: (backupId: string) => void;
+  stravaStatus?: StravaStatus;
+  uploadingStravaBackupId?: string | null;
+  stravaUploadPhase?: StravaUploadStage | null;
+  onUploadFitBackupToStrava?: (backupId: string) => void;
+  onConnectStrava?: () => void;
 }
 
 type HistoryTab = 'palmares' | 'log' | 'prs' | 'trophies' | 'fit-backups';
@@ -112,6 +118,11 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
   onUploadFitBackup,
   onConnectIntervals,
   onDeleteFitBackup,
+  stravaStatus,
+  uploadingStravaBackupId = null,
+  stravaUploadPhase = null,
+  onUploadFitBackupToStrava,
+  onConnectStrava,
 }) => {
   const [activeTab, setActiveTab] = useState<HistoryTab>('palmares');
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(initialRecordId);
@@ -443,6 +454,11 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                     onUploadBackup={onUploadFitBackup}
                     onConnectIntervals={onConnectIntervals}
                     onDeleteBackup={onDeleteFitBackup}
+                    stravaStatus={stravaStatus}
+                    uploadingStravaBackupId={uploadingStravaBackupId}
+                    stravaUploadPhase={stravaUploadPhase}
+                    onUploadBackupToStrava={onUploadFitBackupToStrava}
+                    onConnectStrava={onConnectStrava}
                   />
                 ) : null}
               </div>
@@ -554,10 +570,14 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                   const isUploading = uploadingBackupId === matchingBackup.id;
                   const isUploaded = matchingBackup.intervalsUploadStatus === 'uploaded';
                   const isError = matchingBackup.intervalsUploadStatus === 'error';
+                  const isStravaUploading = uploadingStravaBackupId === matchingBackup.id;
+                  const isStravaUploaded = matchingBackup.stravaUploadStatus === 'uploaded';
+                  const isStravaTimeout = matchingBackup.stravaUploadStatus === 'processing_timeout';
+                  const isStravaError = matchingBackup.stravaUploadStatus === 'error';
 
                   return (
                     <div className="bg-[#0B0F1A] border border-[#2C3B59] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 font-mono text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <HardDrive className="w-4 h-4 text-cyan-400 shrink-0" />
                         <span className="text-slate-200 font-bold truncate">
                           Local .FIT Backup Ready
@@ -565,7 +585,7 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                         {isUploaded && (
                           <span className="inline-flex items-center gap-1 text-emerald-400 text-[11px]">
                             <CheckCircle2 className="w-3 h-3" />
-                            <span>Uploaded</span>
+                            <span>Intervals ✓</span>
                             {matchingBackup.intervalsActivityUrl && (
                               <a
                                 href={matchingBackup.intervalsActivityUrl}
@@ -578,8 +598,35 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                             )}
                           </span>
                         )}
+                        {isStravaUploaded && (
+                          <span className="inline-flex items-center gap-1 text-emerald-400 text-[11px]">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Strava ✓</span>
+                            {matchingBackup.stravaActivityUrl && (
+                              <a
+                                href={matchingBackup.stravaActivityUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 text-cyan-300 underline"
+                              >
+                                View <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </span>
+                        )}
+                        {isStravaTimeout && (
+                          <span className="inline-flex items-center gap-1 text-amber-300 text-[11px]">
+                            <Loader2 className="w-3 h-3" />
+                            <span>Processing on Strava</span>
+                          </span>
+                        )}
+                        {isStravaError && matchingBackup.stravaLastError && (
+                          <span className="text-rose-300 text-[11px] truncate max-w-[260px]">
+                            {matchingBackup.stravaLastError}
+                          </span>
+                        )}
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => onDownloadFitBackup(matchingBackup.id)}
@@ -607,7 +654,7 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                                 {isUploading
                                   ? 'Uploading...'
                                   : isUploaded
-                                  ? 'Re-upload'
+                                  ? 'Re-upload Intervals'
                                   : isError
                                   ? 'Retry Intervals.icu'
                                   : 'Upload to Intervals.icu'}
@@ -622,6 +669,51 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                               >
                                 <Link2 className="w-3.5 h-3.5" />
                                 <span>Connect Intervals.icu</span>
+                              </button>
+                            )
+                          ))}
+                        {stravaStatus?.available &&
+                          (stravaStatus.connected ? (
+                            onUploadFitBackupToStrava && (
+                              <button
+                                type="button"
+                                data-testid="history-detail-upload-strava-btn"
+                                disabled={isStravaUploading}
+                                onClick={() => onUploadFitBackupToStrava(matchingBackup.id)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#FC4C02]/20 hover:bg-[#FC4C02]/35 text-[#FFA07A] border border-[#FC4C02]/70 font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                              >
+                                {isStravaUploading ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : isStravaError ? (
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                ) : (
+                                  <CloudUpload className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {isStravaUploading
+                                    ? stravaUploadPhase === 'processing'
+                                      ? 'Processing on Strava...'
+                                      : 'Uploading...'
+                                    : isStravaUploaded
+                                    ? 'Re-upload Strava'
+                                    : isStravaError
+                                    ? 'Retry Strava'
+                                    : 'Upload to Strava'}
+                                </span>
+                              </button>
+                            )
+                          ) : (
+                            onConnectStrava && (
+                              <button
+                                type="button"
+                                disabled={!stravaStatus.configured}
+                                onClick={onConnectStrava}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#1A2234] hover:bg-[#232F46] text-[#FF8A5C] border border-[#FC4C02]/50 font-bold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {stravaStatus.configured ? 'Connect Strava' : 'Strava Unset'}
+                                </span>
                               </button>
                             )
                           ))}

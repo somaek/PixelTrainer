@@ -18,6 +18,7 @@ import {
   getFitBackupById,
   listFitBackups,
   saveFitBackupToVault,
+  updateFitBackupStravaUploadState,
   updateFitBackupUploadState,
 } from './fitBackupVault.ts';
 import { sanitizeUserPowerProfile } from './powerScaling.ts';
@@ -184,6 +185,17 @@ test('rolling FIT backup vault caps at 5 newest files, deduplicates by session, 
     adapter
   );
 
+  await updateFitBackupStravaUploadState(
+    list[0].id,
+    {
+      stravaUploadStatus: 'uploaded',
+      stravaActivityId: '987654321',
+      stravaActivityUrl: 'https://www.strava.com/activities/987654321',
+      stravaUploadedAt: 1730009999500,
+    },
+    adapter
+  );
+
   const reSaved = await saveFitBackupToVault(
     {
       session: makeSampleSession(7),
@@ -194,6 +206,9 @@ test('rolling FIT backup vault caps at 5 newest files, deduplicates by session, 
   );
   assert.equal(reSaved?.intervalsUploadStatus, 'uploaded');
   assert.equal(reSaved?.intervalsActivityId, 'i123456');
+  assert.equal(reSaved?.stravaUploadStatus, 'uploaded');
+  assert.equal(reSaved?.stravaActivityId, '987654321');
+  assert.equal(reSaved?.stravaActivityUrl, 'https://www.strava.com/activities/987654321');
 
   const afterDedupe = await listFitBackups(adapter);
   assert.equal(afterDedupe.length, 5);
@@ -258,6 +273,14 @@ test('Intervals serverless helpers: stateless OAuth state, Bearer unseal, Vercel
     assert.equal(
       mod.normalizeVercelRewrittenUrl('/api/index?__route=/auth/intervals/callback&code=abc&state=123'),
       '/auth/intervals/callback?code=abc&state=123'
+    );
+    assert.equal(
+      mod.normalizeVercelRewrittenUrl('/api/index?__route=/auth/strava/callback&code=xyz&state=456'),
+      '/auth/strava/callback?code=xyz&state=456'
+    );
+    assert.equal(
+      mod.normalizeVercelRewrittenUrl('/api/index?__route=/api/strava/uploads/999'),
+      '/api/strava/uploads/999'
     );
     assert.equal(
       mod.normalizeVercelRewrittenUrl('/api/index?__route=/etc/passwd'),

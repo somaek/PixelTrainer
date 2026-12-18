@@ -750,10 +750,10 @@ test('PelotonRenderer3D couples realized effectiveKappa to lean/tuck and brakeIn
   });
   const brakingPose = readPelvisAndHand(brakingRider, 45);
 
-  // Crank pauses immediately under braking (stays pinned at initial 1.1 rad despite pedalAngle advancing)
+  // Sustained straight braking (>= 0.20s debounce) smoothly pedals forward from 1.1 rad to level crank (π/2) and locks
   assert.ok(
-    Math.abs(brakingPose.st.visualCrankAngle - 1.1) < 0.02,
-    `braking (brakeIntensity > 0.15) must pause pedaling (crank=${brakingPose.st.visualCrankAngle.toFixed(3)} rad)`
+    Math.abs(brakingPose.st.visualCrankAngle - Math.PI * 0.5) < 0.02,
+    `sustained braking (brakeIntensity > 0.15) must smoothly capture horizontal level crank π/2 (crank=${brakingPose.st.visualCrankAngle.toFixed(3)} rad)`
   );
   // Subtle rearward weight shift (-Z) compared to normal cruising posture
   assert.ok(

@@ -335,7 +335,7 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
 
   renderer.update(riders, spline, 'r-0', 1 / 60, false, 'r-0', spline.totalDistanceM, [], null, course);
 
-  // Confirm hidden first-person rider has zeroed matrix on consolidated bikeFrameMesh, cranksetMesh, jerseyBackMesh, wheelSpokeBlurMesh, and calfMesh
+  // Confirm hidden first-person rider is omitted cleanly via dense packing (99 visible riders in slots [0..98])
   const bikeFrames = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
   const cranksets = renderer.root.getObjectByName('peloton-cranksets') as THREE.InstancedMesh;
   const jerseyBacks = renderer.root.getObjectByName('peloton-jersey-backs') as THREE.InstancedMesh;
@@ -343,39 +343,28 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
   const torso = renderer.root.getObjectByName('peloton-torso') as THREE.InstancedMesh;
   const heads = renderer.root.getObjectByName('peloton-head') as THREE.InstancedMesh;
   const wheelSpokes = renderer.root.getObjectByName('peloton-wheel-spokes') as THREE.InstancedMesh;
-  assert.ok(bikeFrames && bikeFrames.count === 100);
-  assert.ok(cranksets && cranksets.count === 100);
-  assert.ok(jerseyBacks && jerseyBacks.count === 100);
-  assert.ok(calves && calves.count === 200);
-  assert.ok(wheelSpokes && wheelSpokes.count === 200);
+  assert.ok(bikeFrames && bikeFrames.count === 99, `expected 99 packed bikes (got ${bikeFrames?.count})`);
+  assert.ok(cranksets && cranksets.count === 99);
+  assert.ok(jerseyBacks && jerseyBacks.count === 99);
+  assert.ok(calves && calves.count === 198);
+  assert.ok(wheelSpokes && wheelSpokes.count === 198);
   assert.ok(bikeFrames.geometry.getAttribute('aAltColor'), 'consolidated bike must have instanced aAltColor');
   assert.ok(torso.geometry.getAttribute('aAltColor'), 'consolidated torso must have instanced aAltColor');
   assert.ok(heads.geometry.getAttribute('aAltColor'), 'consolidated head/helmet must have instanced aAltColor');
   assert.ok(calves.geometry.getAttribute('aAltColor'), 'consolidated calf/sock must have instanced aAltColor');
 
-  const m0 = new THREE.Matrix4();
-  bikeFrames.getMatrixAt(0, m0);
-  assert.equal(m0.elements[0], 0, 'hidden first-person rider bikeFrameMesh matrix must be zeroed');
-  cranksets.getMatrixAt(0, m0);
-  assert.equal(m0.elements[0], 0, 'hidden first-person rider cranksetMesh matrix must be zeroed');
-  jerseyBacks.getMatrixAt(0, m0);
-  assert.equal(m0.elements[0], 0, 'hidden first-person rider jerseyBackMesh matrix must be zeroed');
-  calves.getMatrixAt(0, m0);
-  assert.equal(m0.elements[0], 0, 'hidden first-person rider calfMesh matrix must be zeroed');
-  wheelSpokes.getMatrixAt(0, m0);
-  assert.equal(m0.elements[0], 0, 'hidden first-person rider wheelSpokeBlurMesh matrix must be zeroed');
-
   const sockGeom = createSculptedProSockGeometry();
   assertValidFlatGeometry(sockGeom, 'proSock');
   sockGeom.dispose();
 
-  const m1 = new THREE.Matrix4();
-  bikeFrames.getMatrixAt(1, m1);
-  assert.ok(Number.isFinite(m1.elements[12]) && m1.determinant() > 0.01, 'visible rider bikeFrameMesh must be active');
-  cranksets.getMatrixAt(1, m1);
-  assert.ok(Number.isFinite(m1.elements[12]) && m1.determinant() > 0.01, 'visible rider cranksetMesh must be active');
-  jerseyBacks.getMatrixAt(1, m1);
-  assert.ok(Number.isFinite(m1.elements[12]) && m1.determinant() > 0.01, 'visible rider jerseyBackMesh must be active');
+  // Packed slot 0 now corresponds to the first visible rider (r-1) with a valid non-zero matrix
+  const m0 = new THREE.Matrix4();
+  bikeFrames.getMatrixAt(0, m0);
+  assert.ok(Number.isFinite(m0.elements[12]) && m0.determinant() > 0.01, 'first packed visible rider bikeFrameMesh must be active');
+  cranksets.getMatrixAt(0, m0);
+  assert.ok(Number.isFinite(m0.elements[12]) && m0.determinant() > 0.01, 'first packed visible rider cranksetMesh must be active');
+  jerseyBacks.getMatrixAt(0, m0);
+  assert.ok(Number.isFinite(m0.elements[12]) && m0.determinant() > 0.01, 'first packed visible rider jerseyBackMesh must be active');
 
   // Verify static color buffers do NOT re-upload on unchanged steady frames
   const torsoColVerBefore = torso.instanceColor!.version;
@@ -390,7 +379,7 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
   );
   assert.equal(calves.instanceColor!.version, calfColVerBefore, 'calf instanceColor must not re-upload on unchanged frame');
 
-  // Verify camera-distance / behind-camera LOD culling zeroes distant/behind riders in chase view
+  // Verify camera-distance / behind-camera LOD culling omits distant/behind riders via dense packing in chase view
   const farRiders: RiderState[] = [
     { ...riders[1], id: 'near', distance: 650 },
     { ...riders[2], id: 'behind', distance: 600 },
@@ -409,14 +398,9 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
     active: true,
   });
   const mNear = new THREE.Matrix4();
-  const mBehind = new THREE.Matrix4();
-  const mFar = new THREE.Matrix4();
+  assert.equal(bikeFrames.count, 1, 'behind and >180m riders must be culled cleanly from packed count');
   bikeFrames.getMatrixAt(0, mNear);
-  bikeFrames.getMatrixAt(1, mBehind);
-  bikeFrames.getMatrixAt(2, mFar);
-  assert.ok(mNear.determinant() > 0.01, 'near ahead rider must remain visible');
-  assert.equal(mBehind.elements[0], 0, 'rider >12m behind chase camera must be culled');
-  assert.equal(mFar.elements[0], 0, 'rider >180m ahead of chase camera must be culled');
+  assert.ok(mNear.determinant() > 0.01, 'near ahead rider must remain densely packed at slot 0');
 
   // Re-run 100-rider frame so head-anchor assertion below inspects the full bunch
   renderer.update(riders, spline, 'r-0', 1 / 60, false, 'r-0', spline.totalDistanceM, [], null, course);
@@ -2249,23 +2233,30 @@ test('High-speed tight-cornering pure kinematics: physics lean, shortest-path cr
   const leanExtremeLeft = computePhysicsTargetLeanRad(22.0, -1 / 12);
   assert.ok(Math.abs(leanExtremeLeft + MAX_CORNER_LEAN_RAD) < 1e-6);
 
-  // 2. Shortest angular path crank parking with exact 1 - exp(-10 * dt) damping
+  // 2. Forward-pedal capture + <=10 deg backward grace settle
   const dt = 1 / 60;
-  const expectedAlpha = 1 - Math.exp(-10 * dt);
-  // Approaching 0 (right turn) from 1.9π must rotate FORWARD across 0 (not backwards by -1.9π)
+  // Approaching 0 (right turn) from 1.9π must rotate FORWARD toward 0 without overshooting
   const startNearTwoPi = 1.9 * Math.PI;
   const steppedFwd = stepCornerCrankAngle(startNearTwoPi, 0.25, 0.8, 1, dt);
   const deltaFwd = wrapShortestAngleDelta(steppedFwd - startNearTwoPi);
   assert.ok(
-    deltaFwd > 0 && Math.abs(deltaFwd - 0.1 * Math.PI * expectedAlpha) < 1e-6,
-    `right turn from 1.9π must take shortest forward path toward 0 (got delta=${deltaFwd.toFixed(5)})`
+    deltaFwd > 0 && deltaFwd < 0.1 * Math.PI,
+    `right turn from 1.9π must pedal forward smoothly toward 0 (got delta=${deltaFwd.toFixed(5)})`
   );
-  // Approaching 0 (right turn) from 0.1π must rotate BACKWARD toward 0
-  const steppedBack = stepCornerCrankAngle(0.1 * Math.PI, 0.25, 0.8, 1, dt);
-  const deltaBack = wrapShortestAngleDelta(steppedBack - 0.1 * Math.PI);
+  // Just past 0 within <=10° grace window (6°) gently settles BACKWARD toward 0
+  const startInGrace = (6 * Math.PI) / 180;
+  const steppedGraceBack = stepCornerCrankAngle(startInGrace, 0.25, 0.8, 1, dt);
+  const deltaGraceBack = wrapShortestAngleDelta(steppedGraceBack - startInGrace);
   assert.ok(
-    deltaBack < 0 && Math.abs(deltaBack + 0.1 * Math.PI * expectedAlpha) < 1e-6,
-    `right turn from 0.1π must take shortest backward path toward 0 (got delta=${deltaBack.toFixed(5)})`
+    deltaGraceBack < 0 && Math.abs(deltaGraceBack) < startInGrace,
+    `within <=10° past 0 must gently settle backward toward 0 (got delta=${deltaGraceBack.toFixed(5)})`
+  );
+  // Outside the 10° grace window (0.1π = 18° past 0) must pedal FORWARD around the stroke instead of spinning backward
+  const steppedPastGrace = stepCornerCrankAngle(0.1 * Math.PI, 0.25, 0.8, 1, dt);
+  const deltaPastGrace = wrapShortestAngleDelta(steppedPastGrace - 0.1 * Math.PI);
+  assert.ok(
+    deltaPastGrace > 0,
+    `outside 10° grace window (18° past 0) must pedal forward cleanly (got delta=${deltaPastGrace.toFixed(5)})`
   );
   // Left turn parks at π (right/outside 6 o'clock, left/inside 12 o'clock)
   let leftAngle = 0.2;

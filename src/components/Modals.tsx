@@ -5,18 +5,21 @@
 
 import React from 'react';
 import {
+  ChaingangIntensity,
   DifficultyLevel,
   RiderState,
   RaceFinisher,
   SeasonEventResultLog,
   TrainerHistoryReceipt,
 } from '../game/types.ts';
+import { getChaingangIntensityMeta } from '../game/chaingang.ts';
 import { soundManager } from '../game/audio.ts';
 import { getCountryFlag } from '../game/roster.ts';
 import { getRiderLastName } from '../game/riderNames.ts';
 import type { FitSummaryStats } from '../game/fitRecorder.ts';
 import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import type { StravaStatus, StravaUploadStage } from '../game/stravaService.ts';
 import { SIM_SPEED_OPTIONS, SimSpeedMultiplier } from '../game/simulationMode.ts';
 import {
   GRAPHICS_PRESETS,
@@ -67,6 +70,11 @@ interface PauseModalProps {
   isUploadingFitToIntervals?: boolean;
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
+  stravaStatus?: StravaStatus;
+  isUploadingFitToStrava?: boolean;
+  stravaUploadPhase?: StravaUploadStage | null;
+  onUploadActiveFitToStrava?: () => void;
+  onConnectStrava?: () => void;
   graphicsPreset?: GraphicsPresetTier;
   onChangeGraphicsPreset?: (next: GraphicsPresetTier) => void;
 }
@@ -117,6 +125,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   isUploadingFitToIntervals = false,
   onUploadActiveFitToIntervals,
   onConnectIntervals,
+  stravaStatus,
+  isUploadingFitToStrava = false,
+  stravaUploadPhase = null,
+  onUploadActiveFitToStrava,
+  onConnectStrava,
   graphicsPreset = 'high',
   onChangeGraphicsPreset,
 }) => {
@@ -124,6 +137,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   const hasFitData = (fitSummary?.sampleCount ?? 0) > 0;
   const isUploaded = activeFitBackup?.intervalsUploadStatus === 'uploaded';
   const isUploadError = activeFitBackup?.intervalsUploadStatus === 'error';
+  const isStravaUploaded = activeFitBackup?.stravaUploadStatus === 'uploaded';
+  const isStravaProcessingTimeout = activeFitBackup?.stravaUploadStatus === 'processing_timeout';
+  const isStravaError = activeFitBackup?.stravaUploadStatus === 'error';
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-[4px] flex items-center justify-center p-3 sm:p-4">
@@ -500,6 +516,99 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 <span className="truncate">{activeFitBackup.intervalsLastError}</span>
               </div>
             )}
+            {hasFitData && stravaStatus?.available && (onUploadActiveFitToStrava || onConnectStrava) && (
+              stravaStatus.connected ? (
+                <button
+                  type="button"
+                  data-testid="pause-upload-strava-btn"
+                  disabled={isUploadingFitToStrava}
+                  onClick={() => {
+                    soundManager.playClick();
+                    onUploadActiveFitToStrava?.();
+                  }}
+                  className={`pixel-btn w-full py-2 cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60 ${
+                    isStravaUploaded
+                      ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                      : isStravaError
+                      ? 'bg-rose-700 hover:bg-rose-600 text-white'
+                      : 'bg-[#FC4C02] hover:bg-[#E04402] text-white'
+                  }`}
+                >
+                  {isUploadingFitToStrava ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : isStravaUploaded ? (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  ) : isStravaError ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  ) : (
+                    <CloudUpload className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isUploadingFitToStrava
+                      ? stravaUploadPhase === 'processing'
+                        ? 'PROCESSING ON STRAVA...'
+                        : 'UPLOADING TO STRAVA...'
+                      : isStravaUploaded
+                      ? 'UPLOADED TO STRAVA ✓'
+                      : isStravaError
+                      ? 'RETRY STRAVA UPLOAD'
+                      : 'UPLOAD TO STRAVA'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="pause-connect-strava-btn"
+                  disabled={!stravaStatus.configured}
+                  onClick={() => {
+                    soundManager.playClick();
+                    onConnectStrava?.();
+                  }}
+                  className="pixel-btn w-full bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 py-2 cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>
+                    {stravaStatus.configured ? 'CONNECT STRAVA TO UPLOAD' : 'STRAVA NOT CONFIGURED'}
+                  </span>
+                </button>
+              )
+            )}
+            {isStravaUploaded && activeFitBackup?.stravaActivityUrl && (
+              <div className="font-mono text-xs text-emerald-200 bg-emerald-950/75 border border-emerald-500/70 px-2 py-1 flex items-center justify-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Uploaded to Strava</span>
+                <a
+                  href={activeFitBackup.stravaActivityUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 text-cyan-300 underline"
+                >
+                  View <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            )}
+            {isStravaProcessingTimeout && (
+              <div className="font-mono text-xs text-amber-200 bg-amber-950/75 border border-amber-500/70 px-2 py-1 flex items-center justify-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Still processing on Strava</span>
+                {activeFitBackup?.stravaActivityUrl && (
+                  <a
+                    href={activeFitBackup.stravaActivityUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 text-cyan-300 underline"
+                  >
+                    Feed <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            )}
+            {isStravaError && activeFitBackup?.stravaLastError && (
+              <div className="font-mono text-xs text-rose-200 bg-rose-950/75 border border-rose-500/70 px-2 py-1 flex items-center justify-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span className="truncate">{activeFitBackup.stravaLastError}</span>
+              </div>
+            )}
             {isStageRace && onSaveAndExitTour && (
               <button
                 type="button"
@@ -567,8 +676,15 @@ interface VictoryModalProps {
   isUploadingFitToIntervals?: boolean;
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
+  stravaStatus?: StravaStatus;
+  isUploadingFitToStrava?: boolean;
+  stravaUploadPhase?: StravaUploadStage | null;
+  onUploadActiveFitToStrava?: () => void;
+  onConnectStrava?: () => void;
   seasonResultLog?: SeasonEventResultLog | null;
   onReturnToSeasonHub?: () => void;
+  chaingangSmoothnessScore?: number | null;
+  chaingangIntensity?: ChaingangIntensity;
 }
 
 export const VictoryModal: React.FC<VictoryModalProps> = ({
@@ -590,12 +706,22 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   isUploadingFitToIntervals = false,
   onUploadActiveFitToIntervals,
   onConnectIntervals,
+  stravaStatus,
+  isUploadingFitToStrava = false,
+  stravaUploadPhase = null,
+  onUploadActiveFitToStrava,
+  onConnectStrava,
   seasonResultLog,
   onReturnToSeasonHub,
+  chaingangSmoothnessScore = null,
+  chaingangIntensity,
 }) => {
   const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
   const isIntervalsUploaded = activeFitBackup?.intervalsUploadStatus === 'uploaded';
   const isIntervalsError = activeFitBackup?.intervalsUploadStatus === 'error';
+  const isStravaUploaded = activeFitBackup?.stravaUploadStatus === 'uploaded';
+  const isStravaProcessingTimeout = activeFitBackup?.stravaUploadStatus === 'processing_timeout';
+  const isStravaError = activeFitBackup?.stravaUploadStatus === 'error';
   // Sort riders: finishers first ordered by rank/time, then remaining riders by distance
   const sortedRiders = React.useMemo(() => {
     if (finishers && finishers.length > 0) {
@@ -685,6 +811,14 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   };
 
   const isGroupRide = player.raceMode === 'group-ride';
+  const isChaingangSummary =
+    isGroupRide && typeof chaingangSmoothnessScore === 'number' && Number.isFinite(chaingangSmoothnessScore);
+  const chaingangMeta = isChaingangSummary
+    ? getChaingangIntensityMeta(chaingangIntensity)
+    : null;
+  const roundedChaingangSmoothness = isChaingangSummary
+    ? Math.max(0, Math.min(100, Math.round(chaingangSmoothnessScore!)))
+    : null;
   const isPodium = !isGroupRide && playerRank <= 3;
 
   return (
@@ -703,7 +837,9 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
                 : 'bg-[#FFD700] border-[#FF8C00] text-[#121824]'
             }`}
           >
-            {isGroupRide
+            {isChaingangSummary
+              ? '🔄 CHAINGANG RIDE COMPLETE'
+              : isGroupRide
               ? '🤝 TEAM GROUP RIDE COMPLETE'
               : isPodium
               ? '🏆 STAGE PODIUM CELEBRATION 🏆'
@@ -711,7 +847,9 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
           </div>
 
           <h2 className="font-pixel text-[22px] sm:text-[26px] text-[#FFD700] mb-0.5">
-            {isGroupRide
+            {isChaingangSummary
+              ? 'CHAINGANG COMPLETE'
+              : isGroupRide
               ? 'TRAINING RIDE FINISHED'
               : playerRank === 1
               ? '🥇 STAGE VICTORY!'
@@ -867,11 +1005,45 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             </div>
           )}
 
+          {/* Chaingang Final Smoothness Score Card */}
+          {isChaingangSummary && roundedChaingangSmoothness !== null && chaingangMeta && (
+            <div
+              data-testid="victory-chaingang-smoothness"
+              className="p-2.5 bg-[#0F1E2E] border-2 border-[#00E5FF]/60 font-mono text-xs flex items-center justify-between gap-3 mb-3 flex-shrink-0 tabular-nums"
+            >
+              <div className="text-left">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                  Chaingang Smoothness
+                </div>
+                <div className="text-slate-200 font-bold">
+                  {chaingangMeta.label} · {chaingangMeta.detailText}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <span
+                  className={`font-pixel text-[20px] font-bold ${
+                    roundedChaingangSmoothness >= 85
+                      ? 'text-emerald-300'
+                      : roundedChaingangSmoothness >= 65
+                      ? 'text-[#FFD700]'
+                      : 'text-amber-300'
+                  }`}
+                >
+                  {roundedChaingangSmoothness}%
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Non-Competitive Teammates Roster OR Full Stage Classification Results */}
           {isGroupRide ? (
             <div className="text-left border-2 border-emerald-500/70 bg-[#0F2420] mb-3 overflow-hidden">
               <div className="bg-emerald-950 text-emerald-200 font-pixel text-[11px] px-2.5 py-1 flex items-center justify-between border-b border-emerald-500/50">
-                <span>TRAINING SQUAD · 30S PACELINE</span>
+                <span>
+                  {isChaingangSummary
+                    ? 'TRAINING SQUAD · 2-LANE CHAINGANG'
+                    : 'TRAINING SQUAD · 30S PACELINE'}
+                </span>
                 <span className="text-[#00E5FF] font-mono text-[10px]">
                   {allRiders.length} TEAMMATES
                 </span>
@@ -1011,6 +1183,60 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             </div>
           )}
 
+          {isStravaUploaded && (
+            <div
+              data-testid="victory-strava-uploaded-banner"
+              className="font-mono text-xs text-emerald-200 bg-emerald-950/80 border border-emerald-500/70 px-2.5 py-1 mb-2 flex items-center justify-between gap-2 flex-shrink-0"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>Uploaded to Strava ✓</span>
+              </span>
+              {activeFitBackup?.stravaActivityUrl && (
+                <a
+                  href={activeFitBackup.stravaActivityUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 underline font-bold whitespace-nowrap"
+                >
+                  View Activity <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+          )}
+
+          {isStravaProcessingTimeout && (
+            <div
+              data-testid="victory-strava-timeout-banner"
+              className="font-mono text-xs text-amber-200 bg-amber-950/80 border border-amber-500/70 px-2.5 py-1 mb-2 flex items-center justify-between gap-2 flex-shrink-0"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Still processing on Strava</span>
+              </span>
+              {activeFitBackup?.stravaActivityUrl && (
+                <a
+                  href={activeFitBackup.stravaActivityUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 underline font-bold whitespace-nowrap"
+                >
+                  Open Strava <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+          )}
+
+          {isStravaError && activeFitBackup?.stravaLastError && (
+            <div
+              data-testid="victory-strava-error-banner"
+              className="font-mono text-xs text-rose-200 bg-rose-950/80 border border-rose-500/70 px-2.5 py-1 mb-2 flex items-center gap-1.5 text-left flex-shrink-0"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span className="truncate">{activeFitBackup.stravaLastError}</span>
+            </div>
+          )}
+
           {/* Trainer Race History Auto-Save Strip */}
           {!isGroupRide && trainerHistoryReceipt && (
             <div
@@ -1133,6 +1359,63 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
                   >
                     <Link2 className="w-3.5 h-3.5 shrink-0" />
                     <span>CONNECT INTERVALS</span>
+                  </button>
+                )
+              )}
+            {(fitSummary?.sampleCount ?? 0) > 0 &&
+              stravaStatus?.available &&
+              (onUploadActiveFitToStrava || onConnectStrava) && (
+                stravaStatus.connected ? (
+                  <button
+                    type="button"
+                    data-testid="victory-upload-strava-btn"
+                    disabled={isUploadingFitToStrava}
+                    onClick={() => {
+                      soundManager.playClick();
+                      onUploadActiveFitToStrava?.();
+                    }}
+                    className={`pixel-btn flex-1 font-pixel text-[12px] py-2 px-3 uppercase cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5 disabled:opacity-60 ${
+                      isStravaUploaded
+                        ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                        : isStravaError
+                        ? 'bg-rose-700 hover:bg-rose-600 text-white'
+                        : 'bg-[#FC4C02] hover:bg-[#E04402] text-white'
+                    }`}
+                  >
+                    {isUploadingFitToStrava ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : isStravaUploaded ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    ) : isStravaError ? (
+                      <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {isUploadingFitToStrava
+                        ? stravaUploadPhase === 'processing'
+                          ? 'PROCESSING...'
+                          : 'UPLOADING...'
+                        : isStravaUploaded
+                        ? 'STRAVA ✓'
+                        : isStravaError
+                        ? 'RETRY STRAVA'
+                        : 'STRAVA'}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="victory-connect-strava-btn"
+                    disabled={!stravaStatus.configured}
+                    onClick={() => {
+                      soundManager.playClick();
+                      onConnectStrava?.();
+                    }}
+                    className="pixel-btn flex-1 bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 font-pixel text-[12px] py-2 px-3 uppercase cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Link2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{stravaStatus.configured ? 'CONNECT STRAVA' : 'STRAVA UNSET'}</span>
                   </button>
                 )
               )}

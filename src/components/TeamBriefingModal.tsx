@@ -18,7 +18,14 @@ import {
   StageRaceTeamRole,
   StageRaceTeamSelection,
   TourDivision,
+  TrainingStyle,
+  ChaingangIntensity,
 } from '../game/types.ts';
+import {
+  CHAINGANG_DEFAULT_INTENSITY,
+  CHAINGANG_INTENSITY_PRESETS,
+  CHAINGANG_MIN_RIDERS,
+} from '../game/chaingang.ts';
 import {
   buildWorldChampionshipsTeamSelectionForCountry,
   calculateRiderRating,
@@ -110,6 +117,7 @@ interface TeamBriefingModalProps {
   onChangeWorldChampPelotonSize?: (size: number) => void;
   groupRideSelection?: GroupRideSelection;
   onChangeGroupRideSelection?: (next: GroupRideSelection) => void;
+  userCpWatts?: number;
   initialJobs?: Record<string, StageJob>;
   onBack: () => void;
   onLaunch: (
@@ -283,6 +291,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   onChangeWorldChampPelotonSize,
   groupRideSelection,
   onChangeGroupRideSelection,
+  userCpWatts,
   initialJobs,
   onBack,
   onLaunch,
@@ -881,8 +890,15 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     }
   };
 
+  const trainingStyle: TrainingStyle = groupRideSelection?.trainingStyle || 'paceline';
+  const chaingangIntensity: ChaingangIntensity =
+    groupRideSelection?.chaingangIntensity || CHAINGANG_DEFAULT_INTENSITY;
+  const isChaingangMode = isGroupRide && trainingStyle === 'chaingang';
+
   const isSquadReady = isGroupRide
-    ? chosenGroupRiders.length >= 1
+    ? isChaingangMode
+      ? chosenGroupRiders.length >= CHAINGANG_MIN_RIDERS
+      : chosenGroupRiders.length >= 1
     : isWorldChamp
     ? squadSlots.length === maxSquadSize && squadSlots.length >= 1
     : squadSlots.length === maxSquadSize;
@@ -1466,16 +1482,119 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
                 {/* Step 3: Team Count & Opponent Mode OR World Champs Field Preview OR Training Paceline Info */}
                 {isGroupRide ? (
-                  <div className="p-2.5 bg-[#0B0F1A] border-2 border-[#00E5FF]/50 space-y-1">
-                    <div className="font-pixel text-[11px] text-[#00E5FF] uppercase">
-                      3. TRAINING PACELINE SETTINGS
+                  <div className="p-2.5 bg-[#0B0F1A] border-2 border-[#00E5FF]/50 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-pixel text-[11px] text-[#00E5FF] uppercase">
+                        3. TRAINING FORMAT &amp; INTENSITY
+                      </div>
+                      <div className="flex items-center gap-1 font-mono text-[11px]">
+                        <button
+                          type="button"
+                          data-testid="training-style-paceline-btn"
+                          aria-pressed={trainingStyle === 'paceline'}
+                          onClick={() => {
+                            if (!groupRideSelection || !onChangeGroupRideSelection) return;
+                            soundManager.playClick();
+                            onChangeGroupRideSelection({
+                              ...groupRideSelection,
+                              trainingStyle: 'paceline',
+                            });
+                          }}
+                          className={`px-2 py-0.5 border font-bold cursor-pointer transition-colors ${
+                            trainingStyle === 'paceline'
+                              ? 'bg-[#FFD700] text-[#121824] border-[#FFE44D]'
+                              : 'bg-[#121824] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
+                          }`}
+                        >
+                          Paceline
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="training-style-chaingang-btn"
+                          aria-pressed={trainingStyle === 'chaingang'}
+                          onClick={() => {
+                            if (!groupRideSelection || !onChangeGroupRideSelection) return;
+                            soundManager.playClick();
+                            onChangeGroupRideSelection({
+                              ...groupRideSelection,
+                              trainingStyle: 'chaingang',
+                              chaingangIntensity:
+                                groupRideSelection.chaingangIntensity || CHAINGANG_DEFAULT_INTENSITY,
+                            });
+                          }}
+                          className={`px-2 py-0.5 border font-bold cursor-pointer transition-colors ${
+                            trainingStyle === 'chaingang'
+                              ? 'bg-[#00E5FF] text-[#121824] border-[#7DF2FF]'
+                              : 'bg-[#121824] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
+                          }`}
+                        >
+                          Chaingang
+                        </button>
+                      </div>
                     </div>
-                    <p className="font-mono text-xs text-slate-300 leading-snug">
-                      {chosenGroupRiders.length === 1
-                        ? '1 solo rider selected (free training spin).'
-                        : `${chosenGroupRiders.length} riders (${chosenGroupRiders.length - 1} teammates) rotating together.`}{' '}
-                      Adjust pace zone [1]–[4] and pull duration (15s–2m) live in-game.
-                    </p>
+
+                    {isChaingangMode ? (
+                      <div className="space-y-1.5">
+                        <p className="font-mono text-[11px] text-slate-300 leading-snug">
+                          Continuous through-and-off double conveyor: advance right (+0.55m), peel left (-0.55m) at the nose with auto-steering &amp; trainer-lag forgiveness.
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 font-mono">
+                          {CHAINGANG_INTENSITY_PRESETS.map((preset) => {
+                            const selected = chaingangIntensity === preset.id;
+                            const ftp =
+                              typeof userCpWatts === 'number' && userCpWatts > 0 ? userCpWatts : 250;
+                            const lowW = Math.round(ftp * preset.recoverCpRatio);
+                            const highW = Math.round(ftp * preset.frontCpRatio);
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                data-testid={`chaingang-preset-${preset.id}-btn`}
+                                aria-pressed={selected}
+                                onClick={() => {
+                                  if (!groupRideSelection || !onChangeGroupRideSelection) return;
+                                  soundManager.playClick();
+                                  onChangeGroupRideSelection({
+                                    ...groupRideSelection,
+                                    trainingStyle: 'chaingang',
+                                    chaingangIntensity: preset.id,
+                                  });
+                                }}
+                                className={`text-left p-2 border cursor-pointer transition-colors ${
+                                  selected
+                                    ? 'bg-[#1A2438] border-[#FFD700] text-white'
+                                    : 'bg-[#121824] border-[#2C3B59] text-slate-300 hover:border-[#00E5FF]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-bold text-[11px] text-[#FFD700]">
+                                    [{preset.shortcut}] {preset.label}
+                                  </span>
+                                  <span className="text-[10px] text-[#00E5FF] font-bold tabular-nums">
+                                    {lowW}–{highW}W
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-0.5 leading-tight">
+                                  {preset.detailText}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {chosenGroupRiders.length < CHAINGANG_MIN_RIDERS && (
+                          <div className="text-[11px] font-mono text-amber-300 font-bold">
+                            Chaingang requires at least {CHAINGANG_MIN_RIDERS} riders ({CHAINGANG_MIN_RIDERS - chosenGroupRiders.length} more needed).
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="font-mono text-xs text-slate-300 leading-snug">
+                        {chosenGroupRiders.length === 1
+                          ? '1 solo rider selected (free training spin).'
+                          : `${chosenGroupRiders.length} riders (${chosenGroupRiders.length - 1} teammates) rotating together.`}{' '}
+                        Adjust pace zone [1]–[4] and pull duration (15s–2m) live in-game.
+                      </p>
+                    )}
                   </div>
                 ) : isWorldChamp && worldChampFieldPreview ? (
                   <div className="p-2.5 bg-[#121824] border-2 border-[#FFD700]/50 space-y-2">
@@ -2266,7 +2385,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
               {!isSquadReady && (
                 <span className="font-mono text-[13px] text-rose-400 font-bold">
                   {isGroupRide
-                    ? 'Select at least 1 rider to ride'
+                    ? isChaingangMode
+                      ? `Select at least ${CHAINGANG_MIN_RIDERS} riders for Chaingang mode`
+                      : 'Select at least 1 rider to ride'
                     : `Select ${maxSquadSize - squadSlots.length} more rider${maxSquadSize - squadSlots.length === 1 ? '' : 's'}`}
                 </span>
               )}

@@ -7,7 +7,9 @@ import React from 'react';
 import {
   BluetoothTelemetryState,
   BreakawayCoopChoice,
+  ChaingangIntensity,
   CourseRoute,
+  GroupChaingangState,
   PelotonGroup,
   PlayerLaneSide,
   RaceCommentary,
@@ -15,6 +17,11 @@ import {
   TeamOrder,
   UserPowerProfile,
 } from '../game/types.ts';
+import {
+  CHAINGANG_INTENSITY_PRESETS,
+  getChaingangIntensityMeta,
+  isChaingangField,
+} from '../game/chaingang.ts';
 import { getEffectivePlayerLaneSide } from '../game/playerLaneSide.ts';
 import { PlayerSprintTrainHudStatus } from '../game/sprintTrain.ts';
 import { TeamTacticsHudSnapshot } from '../game/teamTactics.ts';
@@ -88,6 +95,8 @@ interface RaceHudOverlaysProps {
   onFormSprintTrain?: () => void;
   onFullGasSprintTrain?: () => void;
   bottomOffsetPx?: number;
+  chaingangState?: GroupChaingangState | null;
+  onChangeChaingangIntensity?: (next: ChaingangIntensity) => void;
 }
 
 const RACE_BASE_ORDER_OPTIONS: Array<{
@@ -161,6 +170,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onFormSprintTrain,
   onFullGasSprintTrain,
   bottomOffsetPx = 142,
+  chaingangState = null,
+  onChangeChaingangIntensity,
 }) => {
   const ladder = React.useMemo(
     () => buildGroupGapLadder(groups, player.id, 5),
@@ -169,6 +180,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
   const isBleTrainerConnected = bleState.trainerStatus === 'connected';
   const isGroupRide = isGroupRideRider(player);
+  const isChaingang = Boolean(isGroupRide && chaingangState && isChaingangField([player]));
+  const chaingangMeta = isChaingang ? getChaingangIntensityMeta(chaingangState?.intensity) : null;
   const resolvedDomestiqueMode =
     isDomestiqueMode !== undefined ? isDomestiqueMode : isPlayerDomestiqueMode(player);
   const showTeamOrders = isGroupRide || (!resolvedDomestiqueMode && canIssueTeamOrders(player));
@@ -178,7 +191,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   const pullDurationLabel = formatGroupRidePullDuration(pullDurationSec);
   const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
   const activePullerSecsLeft =
-    isGroupRide && playerGroup?.pacelineState
+    isGroupRide && !isChaingang && playerGroup?.pacelineState
       ? Math.max(
           0,
           Math.ceil(playerGroup.pacelineState.pullDuration - playerGroup.pacelineState.phaseTimer)
@@ -246,7 +259,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       onSelectBreakawayCoopChoice
   );
 
-  const showRotateOffButton = Boolean(onRotateOff && pullMeterState?.canRotateOffNow);
+  const showRotateOffButton = Boolean(!isChaingang && onRotateOff && pullMeterState?.canRotateOffNow);
   const showLapButton = Boolean(isBleTrainerConnected && onTriggerLap);
   const showYellButton = !isGroupRide;
   const showFocusButton = focusedRiderId !== player.id;
@@ -290,10 +303,16 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         <div className="border-b border-white/10 pb-1.5 mb-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-[#FFD700]">
-              {isGroupRide ? 'Training Paceline' : 'Groups & Gaps'}
+              {isChaingang
+                ? 'Chaingang'
+                : isGroupRide
+                ? 'Training Paceline'
+                : 'Groups & Gaps'}
             </span>
             <span className="text-[11px] text-[#00E5FF] shrink-0 tabular-nums">
-              {isGroupRide
+              {isChaingang
+                ? `${Math.round((chaingangState?.cruiseSpeedMps ?? 11) * 3.6)} km/h`
+                : isGroupRide
                 ? activePullerSecsLeft !== null
                   ? `PULL ${activePullerSecsLeft}s / ${pullDurationLabel}`
                   : `${pullDurationLabel} PULLS`
@@ -416,9 +435,17 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-1.5 leading-none">
                 <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#FFD700]">
-                  {isGroupRide ? 'Pace Zones' : 'Orders'}
+                  {isChaingang
+                    ? 'Chaingang Pace'
+                    : isGroupRide
+                    ? 'Pace Zones'
+                    : 'Orders'}
                 </span>
-                {isGroupRide && onChangeGroupRidePullDuration ? (
+                {isChaingang ? (
+                  <span className="text-[10px] font-bold text-[#00E5FF] tabular-nums">
+                    {chaingangMeta?.zoneSummary || '2-LANE'}
+                  </span>
+                ) : isGroupRide && onChangeGroupRidePullDuration ? (
                   <div
                     data-testid="hud-pull-duration-selector"
                     className="flex items-center gap-1 text-[10.5px] tabular-nums"
@@ -462,7 +489,39 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 )}
               </div>
 
-              {isGroupRide ? (
+              {isChaingang && onChangeChaingangIntensity ? (
+                <div className="grid grid-cols-3 gap-1">
+                  {CHAINGANG_INTENSITY_PRESETS.map((preset) => {
+                    const isActive = chaingangState?.intensity === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`hud-chaingang-dock-preset-${preset.id}`}
+                        aria-pressed={isActive}
+                        onClick={() => onChangeChaingangIntensity(preset.id)}
+                        title={`Shortcut [${preset.shortcut}] ${preset.label}: ${preset.detailText}`}
+                        className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                          isActive
+                            ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                            : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                        }`}
+                      >
+                        <span
+                          className={`text-[9.5px] font-bold ${
+                            isActive ? 'text-[#121824]/80' : 'text-[#FFD700]'
+                          }`}
+                        >
+                          {preset.shortcut}
+                        </span>
+                        <span className="truncate">
+                          {preset.id === 'tempo' ? 'Tempo' : preset.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : isGroupRide ? (
                 <div className="grid grid-cols-3 gap-1">
                   {GROUP_RIDE_ORDER_OPTIONS.map((opt) => {
                     const isActive = teamOrder === opt.order;
