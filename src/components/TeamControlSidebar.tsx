@@ -26,6 +26,7 @@ interface TeamControlSidebarProps {
   domestiqueDsOrder?: DomestiqueDsOrder | null;
   pullMeterState?: PlayerPullMeterState | null;
   bottomOffsetPx?: number;
+  embedded?: boolean;
   onSelectControlRider: (riderId: string) => void;
 }
 
@@ -52,6 +53,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   domestiqueDsOrder = null,
   pullMeterState = null,
   bottomOffsetPx = 142,
+  embedded = false,
   onSelectControlRider,
 }) => {
   const [isHidden, setIsHidden] = useState(false);
@@ -87,7 +89,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   const teamTitle = orderedSquad[0]?.team || 'Squad';
   const isGroupRide = orderedSquad.some((r) => r.raceMode === 'group-ride');
   const isChaingang = isGroupRide && isChaingangField(orderedSquad);
-  const slimWidthClass = 'w-[224px] sm:w-[234px] max-w-[calc(46vw-12px)]';
+  const slimWidthClass = embedded
+    ? 'w-full'
+    : 'w-[224px] sm:w-[234px] max-w-[calc(46vw-12px)]';
 
   const renderDsOrderBanner = (order: DomestiqueDsOrder) => {
     const borderClass =
@@ -153,8 +157,12 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   if (isHidden) {
     return (
       <div
-        className="absolute left-2.5 z-20 flex flex-col items-start gap-1.5 select-none pointer-events-none"
-        style={{ bottom: `${bottomOffsetPx}px` }}
+        className={
+          embedded
+            ? 'mt-auto shrink-0 w-full flex flex-col items-start gap-1.5 select-none pointer-events-none'
+            : 'absolute left-2.5 z-20 flex flex-col items-start gap-1.5 select-none pointer-events-none'
+        }
+        style={embedded ? undefined : { bottom: `${bottomOffsetPx}px` }}
       >
         {domestiqueDsOrder && !isGroupRide && (
           <div className={slimWidthClass}>{renderDsOrderBanner(domestiqueDsOrder)}</div>
@@ -165,7 +173,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           aria-label="Show squad HUD"
           onClick={() => setIsHidden(false)}
           title="Show squad HUD"
-          className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/75 backdrop-blur-sm hover:bg-slate-900/85 border border-white/15 hover:border-[#FFD700] rounded-lg px-2 py-1 text-[#FFD700] font-mono text-[11px] font-bold shadow-lg cursor-pointer whitespace-nowrap select-none transition-colors"
+          className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/78 backdrop-blur-sm hover:bg-slate-900/85 border border-white/15 hover:border-[#FFD700] rounded-lg px-2 py-1 text-[#FFD700] font-mono text-[11px] font-bold shadow-lg cursor-pointer whitespace-nowrap select-none transition-colors"
         >
           <span
             className="w-2 h-2 border border-white/70 shrink-0"
@@ -180,15 +188,19 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   return (
     <div
-      className={`absolute left-2.5 z-20 ${slimWidthClass} flex flex-col gap-1.5 select-none pointer-events-none`}
-      style={{ bottom: `${bottomOffsetPx}px` }}
+      className={
+        embedded
+          ? `mt-auto shrink-0 ${slimWidthClass} flex flex-col gap-1.5 select-none pointer-events-none`
+          : `absolute left-2.5 z-20 ${slimWidthClass} flex flex-col gap-1.5 select-none pointer-events-none`
+      }
+      style={embedded ? undefined : { bottom: `${bottomOffsetPx}px` }}
     >
       {domestiqueDsOrder && !isGroupRide && renderDsOrderBanner(domestiqueDsOrder)}
 
       <div
         data-testid="hud-teammates-grid"
         aria-label="Squad Teammates Panel"
-        className="w-full bg-slate-950/75 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1.5 text-slate-100 font-mono shadow-lg pointer-events-auto"
+        className="w-full bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg px-2 py-1.5 text-slate-100 font-mono shadow-lg pointer-events-auto"
       >
         {/* Slim single-line header */}
         <button
@@ -223,7 +235,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         {/* Single-column vertical rider rows — zero nested card borders, minimal whitespace */}
         <div
           className={`flex flex-col divide-y divide-white/8 ${
-            orderedSquad.length > 7 ? 'max-h-[252px] overflow-y-auto pr-0.5' : ''
+            orderedSquad.length > 5 ? 'max-h-[210px] overflow-y-auto cp-scrollbar pr-0.5' : ''
           }`}
         >
           {orderedSquad.map((r) => {

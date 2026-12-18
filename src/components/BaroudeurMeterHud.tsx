@@ -194,7 +194,7 @@ export const BaroudeurMeterHud: React.FC<BaroudeurMeterHudProps> = ({ session })
         data-testid="hud-baroudeur-meter"
         data-baroudeur-phase="outcome"
         data-baroudeur-outcome={session.outcome ?? 'unknown'}
-        className={`pointer-events-auto w-[310px] sm:w-[345px] border ${borderClass} px-2.5 py-2 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+        className={`pointer-events-auto w-full border ${borderClass} px-2.5 py-2 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
       >
         <div className="flex items-center gap-2.5 mb-1.5">
           <BaroudeurIndicatorEmblem
@@ -275,7 +275,7 @@ export const BaroudeurMeterHud: React.FC<BaroudeurMeterHudProps> = ({ session })
       data-testid="hud-baroudeur-meter"
       data-baroudeur-phase="active"
       data-baroudeur-direction={session.direction}
-      className={`pointer-events-auto w-[310px] sm:w-[345px] border ${outerBorderClass} px-2.5 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+      className={`pointer-events-auto w-full border ${outerBorderClass} px-2.5 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
     >
       {/* Row 1: Title · Breakaway Timer + Explicit Direction Label (zero static pills) */}
       <div className="flex items-center justify-between gap-2 border-b border-[#2C3B59] pb-1 mb-1">

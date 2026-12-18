@@ -247,7 +247,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
   return (
     <div
       data-testid="elevation-profile-container"
-      className="bg-slate-950/58 border border-white/10 rounded-lg p-1 text-slate-100 flex flex-col h-full overflow-hidden shadow-lg"
+      className="group bg-slate-950/64 border border-white/10 rounded-lg p-1 text-slate-100 flex flex-col h-full overflow-hidden shadow-lg"
     >
       {/* Simplified Click-to-Zoom SVG Elevation Chart */}
       <div
@@ -437,7 +437,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
               <g transform={`translate(${getSvgX(totalKm)}, ${finY})`}>
                 <rect x="-42" y="-14" width="42" height="14" fill="#f59e0b" rx="2" stroke="#000000" strokeWidth="1" />
                 <text x="-21" y="-4" fill="#000000" fontSize="9.5" fontWeight="bold" textAnchor="middle" fontFamily="monospace">
-                  🏁 FIN
+                  FIN
                 </text>
               </g>
             );
@@ -704,15 +704,17 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
           </text>
         </svg>
 
-        {/* Compact Zoom / Gradient & Surface Key Corner Overlay */}
+        {/* Compact Zoom / Gradient & Surface Key Corner Overlay (hidden by default, fades in on hover) */}
         <div
           data-testid="elevation-zoom-indicator"
-          className="absolute top-1 left-1 bg-slate-950/72 text-slate-200 text-[10px] font-mono px-1.5 py-0.5 border border-white/15 rounded pointer-events-none flex items-center gap-1.5 tabular-nums"
+          className={`absolute top-1 left-1 bg-slate-950/78 text-slate-200 text-[10px] font-mono px-1.5 py-0.5 border border-white/15 rounded pointer-events-none flex items-center gap-1.5 tabular-nums transition-opacity duration-200 ${
+            isZoomed ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
         >
           {isZoomed ? (
             <>
               <span className="text-[#FFD700] font-bold">
-                🔍 ZOOMED ({viewStartKm.toFixed(1)}–{viewEndKm.toFixed(1)} km · {activeSector.name}) · Click for full
+                ZOOMED ({viewStartKm.toFixed(1)}–{viewEndKm.toFixed(1)} km · {activeSector.name}) · Click for full
               </span>
               {(hasVisibleCobbles || hasVisibleSterrato) && (
                 <>

@@ -262,16 +262,16 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
 
   const pullSecs = Math.max(0, Math.ceil(meter.remainingTurnSec));
   const statusBadgeText = !meter.visible
-    ? `🚴 PACELINE ROTATION · ${pullSecs}s`
+    ? `PACELINE ROTATION · ${pullSecs}s`
     : isRotatingOff
     ? meter.rotateOffRemainingMeters > 0.2
-      ? `↩️ ROTATING OFF · ${meter.rotateOffRemainingMeters.toFixed(1)}m`
-      : '↩️ ROTATING OFF · SLOTTING'
+      ? `← ROTATING OFF · ${meter.rotateOffRemainingMeters.toFixed(1)}m`
+      : '← ROTATING OFF · SLOTTING'
     : isPulling
-    ? `🚴 YOUR TURN TO PULL · ${pullSecs}s`
+    ? `YOUR TURN TO PULL · ${pullSecs}s`
     : isUpNext
-    ? `⏳ UP NEXT (2ND WHEEL) · IN ${pullSecs}s`
-    : `📻 DS TARGET · ${meter.zoneLabel}`;
+    ? `UP NEXT (2ND WHEEL) · IN ${pullSecs}s`
+    : `DS TARGET · ${meter.zoneLabel}`;
 
   const needleColorClass =
     meter.zoneStatus === 'in-zone'
@@ -376,7 +376,7 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
       data-testid="hud-target-wattage-meter"
       data-turn-status={meter.mode}
       data-zone-status={meter.zoneStatus}
-      className={`pointer-events-auto w-[310px] sm:w-[355px] border ${outerBorderClass} px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+      className={`pointer-events-auto w-full shrink-0 border ${outerBorderClass} px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
     >
       {/* Top Row: Turn Status Badge + Queue Position + [O] Rotate Off Button */}
       <div

@@ -38,7 +38,7 @@ export const BreakawayCoopBanner: React.FC<BreakawayCoopBannerProps> = ({
   return (
     <div
       data-testid="breakaway-coop-banner"
-      className="pointer-events-auto w-[310px] sm:w-[345px] bg-slate-950/72 border border-[#FFD700]/80 rounded-lg px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-opacity duration-150"
+      className="pointer-events-auto w-full bg-slate-950/78 border border-[#FFD700]/80 rounded-lg px-2 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-opacity duration-150"
     >
       {/* Header Row: Context + Harmony + Auto-hide timer + Dismiss */}
       <div className="flex items-center justify-between gap-1.5 border-b border-[#2C3B59] pb-1 mb-1 text-[10.5px] tabular-nums">

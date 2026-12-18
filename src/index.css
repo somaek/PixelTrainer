@@ -13,6 +13,35 @@
     --cp-cyan: #00E5FF;
     --cp-red: #E52521;
   }
+
+  html,
+  body,
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0b1220;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: #0b1220;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 3px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: #0b1220;
+  }
 }
 
 @layer components {
@@ -142,7 +171,7 @@
 
   .cp-scrollbar {
     scrollbar-width: thin;
-    scrollbar-color: #2c3b59 #0b0f1a;
+    scrollbar-color: #334155 #0b1220;
   }
 
   .cp-scrollbar::-webkit-scrollbar {
@@ -151,15 +180,15 @@
   }
 
   .cp-scrollbar::-webkit-scrollbar-track {
-    background: #0b0f1a;
+    background: #0b1220;
   }
 
   .cp-scrollbar::-webkit-scrollbar-thumb {
-    background: #2c3b59;
+    background: #334155;
     border-radius: 3px;
   }
 
   .cp-scrollbar::-webkit-scrollbar-thumb:hover {
-    background: #3a4d73;
+    background: #475569;
   }
 }

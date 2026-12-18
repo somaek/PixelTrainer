@@ -95,46 +95,207 @@ interface RaceHudOverlaysProps {
   onFormSprintTrain?: () => void;
   onFullGasSprintTrain?: () => void;
   bottomOffsetPx?: number;
+  embedded?: boolean;
   chaingangState?: GroupChaingangState | null;
   onChangeChaingangIntensity?: (next: ChaingangIntensity) => void;
+}
+
+export interface HudGroupGapsPanelProps {
+  player: RiderState;
+  groups: PelotonGroup[];
+  elapsedSeconds?: number;
+  groupRidePullDurationSec?: number;
+  chaingangState?: GroupChaingangState | null;
+  onSelectRiderCamera: (riderId: string) => void;
 }
 
 const RACE_BASE_ORDER_OPTIONS: Array<{
   order: TeamOrder;
   shortcut: string;
-  emoji: string;
   label: string;
   title: string;
 }> = [
   {
     order: 'sit-in',
     shortcut: '1',
-    emoji: '🛡️',
     label: 'Sit In',
     title: 'Shortcut [1] Sit In: Unassigned domestiques draft deep to recover W’; assigned Protectors hold your nose automatically',
   },
   {
     order: 'control',
     shortcut: '2',
-    emoji: '🚴',
     label: 'Control',
     title: 'Shortcut [2] Control (Smart Gatekeeper): Steady front tempo, leash low-threat breaks, and auto-surge on dangerous GC/stage rivals',
   },
   {
     order: 'chase',
     shortcut: '3',
-    emoji: '🔥',
     label: 'Chase Break',
     title: 'Shortcut [3] Chase: Joins Chase Coalition for distant breaks (>60s) or triggers immediate Panic Close turns (<=60s)',
   },
   {
     order: 'break',
     shortcut: '4',
-    emoji: '⚔️',
     label: 'Attack',
     title: 'Shortcut [4] Attack: Dispatches your best non-protecting domestique into the breakaway or tactical climb move',
   },
 ];
+
+export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
+  player,
+  groups,
+  elapsedSeconds = 0,
+  groupRidePullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
+  chaingangState = null,
+  onSelectRiderCamera,
+}) => {
+  const ladder = React.useMemo(
+    () => buildGroupGapLadder(groups, player.id, 5),
+    [groups, player.id]
+  );
+
+  const isGroupRide = isGroupRideRider(player);
+  const isChaingang = Boolean(isGroupRide && chaingangState && isChaingangField([player]));
+  const pullDurationSec = clampGroupRidePullDuration(groupRidePullDurationSec);
+  const pullDurationLabel = formatGroupRidePullDuration(pullDurationSec);
+  const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
+  const activePullerSecsLeft =
+    isGroupRide && !isChaingang && playerGroup?.pacelineState
+      ? Math.max(
+          0,
+          Math.ceil(playerGroup.pacelineState.pullDuration - playerGroup.pacelineState.phaseTimer)
+        )
+      : null;
+
+  return (
+    <div
+      data-testid="hud-group-gaps"
+      className="pointer-events-auto w-full max-h-[210px] min-h-[76px] shrink flex flex-col overflow-hidden bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 font-mono shadow-lg select-none"
+    >
+      <div className="shrink-0 border-b border-white/10 pb-1 mb-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-bold uppercase tracking-wider text-[#FFD700]">
+            {isChaingang
+              ? 'Chaingang'
+              : isGroupRide
+              ? 'Training Paceline'
+              : 'Groups & Gaps'}
+          </span>
+          <span className="text-[11px] text-[#00E5FF] shrink-0 tabular-nums">
+            {isChaingang
+              ? `${Math.round((chaingangState?.cruiseSpeedMps ?? 11) * 3.6)} km/h`
+              : isGroupRide
+              ? activePullerSecsLeft !== null
+                ? `PULL ${activePullerSecsLeft}s / ${pullDurationLabel}`
+                : `${pullDurationLabel} PULLS`
+              : `${groups.length} ${groups.length === 1 ? 'GRP' : 'GRPS'}`}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] tabular-nums">
+          <span className="text-slate-400 uppercase tracking-wide">
+            {isGroupRide ? 'Ride Time' : 'Race Time'}
+          </span>
+          <span
+            data-testid="hud-race-elapsed-time"
+            className="text-white font-bold tracking-wider"
+          >
+            {formatRaceElapsedTime(elapsedSeconds)}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto cp-scrollbar flex flex-col text-[12px] leading-tight pr-0.5">
+        {ladder.length === 0 ? (
+          <div className="text-slate-400 text-xs py-1">Peloton together</div>
+        ) : (
+          ladder.map((entry) => {
+            if (entry.kind === 'ellipsis') {
+              return (
+                <div
+                  key={entry.key}
+                  data-testid="hud-group-ellipsis"
+                  title={`${entry.hiddenGroupCount} group${entry.hiddenGroupCount > 1 ? 's' : ''} hidden (Groups ${entry.fromGroupNumber}–${entry.toGroupNumber})`}
+                  className="pl-2 py-0.5 text-[12px] font-bold text-slate-500 tracking-widest"
+                >
+                  …
+                </div>
+              );
+            }
+
+            return (
+              <React.Fragment key={entry.groupId}>
+                {entry.intervalClockText && (
+                  <div className="pl-2 py-0 text-[11px] text-slate-400 font-mono tabular-nums">
+                    {entry.intervalClockText}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelectRiderCamera(entry.isPlayerGroup ? player.id : entry.leaderId)
+                  }
+                  title={
+                    entry.isPlayerGroup
+                      ? 'Your current group (click to center camera on you)'
+                      : `Click to watch ${entry.isLeaderGroup ? `Leaders (${entry.riderCount})` : `Group ${entry.groupNumber} ${entry.clockGapText} (${entry.riderCount})`}`
+                  }
+                  data-testid={
+                    entry.isPlayerGroup
+                      ? 'hud-group-row-player'
+                      : `hud-group-row-${entry.groupNumber}`
+                  }
+                  className={`w-full text-left px-1.5 py-0.5 rounded flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
+                    entry.isPlayerGroup
+                      ? 'bg-slate-900/75 border border-[#FFD700] text-[#FFD700] font-bold'
+                      : 'border border-transparent hover:border-white/15 hover:bg-slate-900/60 text-slate-200 font-normal'
+                  }`}
+                >
+                  <span className="truncate">
+                    {entry.isLeaderGroup
+                      ? `Leaders (${entry.riderCount})`
+                      : `Group ${entry.groupNumber} (${entry.riderCount})`}
+                  </span>
+                  <span className="shrink-0 flex items-center gap-1 tabular-nums">
+                    {!entry.isLeaderGroup && (
+                      <>
+                        <span className={entry.isPlayerGroup ? 'text-[#FFD700]' : 'text-[#00E5FF]'}>
+                          {entry.clockGapText}
+                        </span>
+                        {entry.gapTrend === 'closing' && (
+                          <span
+                            className="text-[10px] leading-none text-emerald-400"
+                            title={`Closing (${entry.gapDelta5s.toFixed(1)}s over 5s)`}
+                            aria-label="Gap closing"
+                          >
+                            ▼
+                          </span>
+                        )}
+                        {entry.gapTrend === 'opening' && (
+                          <span
+                            className="text-[10px] leading-none text-rose-400"
+                            title={`Opening (+${entry.gapDelta5s.toFixed(1)}s over 5s)`}
+                            aria-label="Gap opening"
+                          >
+                            ▲
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {entry.isPlayerGroup && (
+                      <span className="text-[9.5px] px-1 py-0.5 bg-[#FFD700] text-[#121824] font-bold uppercase leading-none">
+                        YOU
+                      </span>
+                    )}
+                  </span>
+                </button>
+              </React.Fragment>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};
 
 export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   player,
@@ -149,7 +310,6 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onSetTeamOrder,
   onYellAtGroup,
   fitLapCount = 1,
-  elapsedSeconds = 0,
   onTriggerLap,
   groupRidePullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
   onChangeGroupRidePullDuration,
@@ -162,21 +322,17 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onTakeGel,
   breakawayCoopSession = null,
   onSelectBreakawayCoopChoice,
-  pacelineDebugEnabled = false,
-  onTogglePacelineDebug,
   onSetPlayerLaneSide,
   sprintTrainHud = null,
   teamTacticsHud = null,
   onFormSprintTrain,
   onFullGasSprintTrain,
   bottomOffsetPx = 142,
+  embedded = false,
   chaingangState = null,
   onChangeChaingangIntensity,
 }) => {
-  const ladder = React.useMemo(
-    () => buildGroupGapLadder(groups, player.id, 5),
-    [groups, player.id]
-  );
+  void groups;
 
   const isBleTrainerConnected = bleState.trainerStatus === 'connected';
   const isGroupRide = isGroupRideRider(player);
@@ -189,14 +345,6 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
   const pullDurationSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   const pullDurationLabel = formatGroupRidePullDuration(pullDurationSec);
-  const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
-  const activePullerSecsLeft =
-    isGroupRide && !isChaingang && playerGroup?.pacelineState
-      ? Math.max(
-          0,
-          Math.ceil(playerGroup.pacelineState.pullDuration - playerGroup.pacelineState.phaseTimer)
-        )
-      : null;
 
   // AI Sim Cockpit derived physiology & slider metrics
   const proCp = Math.max(100, Math.round(player.criticalPower || 300));
@@ -259,11 +407,20 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       onSelectBreakawayCoopChoice
   );
 
-  const showRotateOffButton = Boolean(!isChaingang && onRotateOff && pullMeterState?.canRotateOffNow);
+  const isPacelineCardShowingRotate = Boolean(
+    pullMeterState &&
+      (pullMeterState.visible || pullMeterState.pacelineStripVisible) &&
+      pullMeterState.canRotateOffNow
+  );
+  const showRotateOffButton = Boolean(
+    !isChaingang &&
+      onRotateOff &&
+      pullMeterState?.canRotateOffNow &&
+      !isPacelineCardShowingRotate
+  );
   const showLapButton = Boolean(isBleTrainerConnected && onTriggerLap);
   const showYellButton = !isGroupRide;
   const showFocusButton = focusedRiderId !== player.id;
-  const showPacelineDebugButton = Boolean(onTogglePacelineDebug);
   const showRoadSideControl = Boolean(onSetPlayerLaneSide && !player.hasFinished);
   const rawRoadSide: PlayerLaneSide | null = player.playerLaneSide ?? null;
   const effectiveRoadSide = getEffectivePlayerLaneSide(player);
@@ -285,150 +442,25 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
     showRotateOffButton ||
     showLapButton ||
     showYellButton ||
-    showFocusButton ||
-    showPacelineDebugButton;
+    showFocusButton;
 
-  // Compact edge-pinned right dock (~264px wide, leaving center viewport open)
-  const dockWidthClass = isGroupRide
-    ? 'w-[268px] sm:w-[278px] max-w-[calc(52vw-12px)]'
-    : 'w-[254px] sm:w-[266px] max-w-[calc(52vw-12px)]';
+  // Compact edge-pinned right dock (aligns cleanly in right column below Paceline Rotation)
+  const dockWidthClass = embedded
+    ? 'w-full shrink-0'
+    : isGroupRide
+    ? 'w-[276px] sm:w-[292px] max-w-[calc(52vw-12px)]'
+    : 'w-[272px] sm:w-[288px] max-w-[calc(52vw-12px)]';
 
   return (
     <>
-      {/* RIGHT-HAND GROUPS & TIME GAPS LADDER */}
-      <div
-        data-testid="hud-group-gaps"
-        className="pointer-events-auto absolute top-[76px] right-2.5 z-10 w-[224px] sm:w-[244px] bg-slate-950/75 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-2 font-mono shadow-lg select-none"
-      >
-        <div className="border-b border-white/10 pb-1.5 mb-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#FFD700]">
-              {isChaingang
-                ? 'Chaingang'
-                : isGroupRide
-                ? 'Training Paceline'
-                : 'Groups & Gaps'}
-            </span>
-            <span className="text-[11px] text-[#00E5FF] shrink-0 tabular-nums">
-              {isChaingang
-                ? `${Math.round((chaingangState?.cruiseSpeedMps ?? 11) * 3.6)} km/h`
-                : isGroupRide
-                ? activePullerSecsLeft !== null
-                  ? `PULL ${activePullerSecsLeft}s / ${pullDurationLabel}`
-                  : `${pullDurationLabel} PULLS`
-                : `${groups.length} ${groups.length === 1 ? 'GRP' : 'GRPS'}`}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] tabular-nums">
-            <span className="text-slate-400 uppercase tracking-wide">
-              {isGroupRide ? 'Ride Time' : 'Race Time'}
-            </span>
-            <span
-              data-testid="hud-race-elapsed-time"
-              className="text-white font-bold tracking-wider"
-            >
-              {formatRaceElapsedTime(elapsedSeconds)}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-col text-[12.5px] leading-tight">
-          {ladder.length === 0 ? (
-            <div className="text-slate-400 text-xs py-1">Peloton together</div>
-          ) : (
-            ladder.map((entry) => {
-              if (entry.kind === 'ellipsis') {
-                return (
-                  <div
-                    key={entry.key}
-                    data-testid="hud-group-ellipsis"
-                    title={`${entry.hiddenGroupCount} group${entry.hiddenGroupCount > 1 ? 's' : ''} hidden (Groups ${entry.fromGroupNumber}–${entry.toGroupNumber})`}
-                    className="pl-2 py-0.5 text-[13px] font-bold text-slate-500 tracking-widest"
-                  >
-                    …
-                  </div>
-                );
-              }
-
-              return (
-                <React.Fragment key={entry.groupId}>
-                  {entry.intervalClockText && (
-                    <div className="pl-2 py-0.5 text-xs text-slate-400 font-mono tabular-nums">
-                      {entry.intervalClockText}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSelectRiderCamera(entry.isPlayerGroup ? player.id : entry.leaderId)
-                    }
-                    title={
-                      entry.isPlayerGroup
-                        ? 'Your current group (click to center camera on you)'
-                        : `Click to watch ${entry.isLeaderGroup ? `Leaders (${entry.riderCount})` : `Group ${entry.groupNumber} ${entry.clockGapText} (${entry.riderCount})`}`
-                    }
-                    data-testid={
-                      entry.isPlayerGroup
-                        ? 'hud-group-row-player'
-                        : `hud-group-row-${entry.groupNumber}`
-                    }
-                    className={`w-full text-left px-1.5 py-1 rounded flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
-                      entry.isPlayerGroup
-                        ? 'bg-slate-900/75 border border-[#FFD700] text-[#FFD700] font-bold'
-                        : 'border border-transparent hover:border-white/15 hover:bg-slate-900/60 text-slate-200 font-normal'
-                    }`}
-                  >
-                    <span className="truncate">
-                      {entry.isLeaderGroup
-                        ? `Leaders (${entry.riderCount})`
-                        : `Group ${entry.groupNumber} (${entry.riderCount})`}
-                    </span>
-                    <span className="shrink-0 flex items-center gap-1 tabular-nums">
-                      {!entry.isLeaderGroup && (
-                        <>
-                          <span className={entry.isPlayerGroup ? 'text-[#FFD700]' : 'text-[#00E5FF]'}>
-                            {entry.clockGapText}
-                          </span>
-                          {entry.gapTrend === 'closing' && (
-                            <span
-                              className="text-[10px] leading-none text-emerald-400"
-                              title={`Closing (${entry.gapDelta5s.toFixed(1)}s over 5s)`}
-                              aria-label="Gap closing"
-                            >
-                              ▼
-                            </span>
-                          )}
-                          {entry.gapTrend === 'opening' && (
-                            <span
-                              className="text-[10px] leading-none text-rose-400"
-                              title={`Opening (+${entry.gapDelta5s.toFixed(1)}s over 5s)`}
-                              aria-label="Gap opening"
-                            >
-                              ▲
-                            </span>
-                          )}
-                        </>
-                      )}
-                      {entry.isPlayerGroup && (
-                        <span className="text-[10px] px-1 py-0.5 bg-[#FFD700] text-[#121824] font-bold uppercase">
-                          YOU
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                </React.Fragment>
-              );
-            })
-          )}
-        </div>
-      </div>
-
-      {/* BOTTOM-RIGHT EDGE-PINNED COMPACT DOCK: 2x2 ORDERS + ROAD SIDE + ACTIONS + STREAMLINED SIM/FUELING */}
+      {/* RIGHT-COLUMN COMMAND DOCK: ORDERS + ROAD SIDE + ACTIONS + STREAMLINED SIM/FUELING */}
       {(showTeamOrders || showRoadSideControl || hasUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
         <div
           data-testid="hud-trainer-commands"
-          className={`pointer-events-auto absolute right-2.5 z-20 ${dockWidthClass} bg-slate-950/75 backdrop-blur-sm border border-white/15 rounded-lg p-2 font-mono shadow-lg select-none flex flex-col gap-1.5`}
-          style={{ bottom: `${bottomOffsetPx}px` }}
+          className={`pointer-events-auto ${
+            embedded ? '' : 'absolute right-2.5 z-20'
+          } ${dockWidthClass} bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg p-2 font-mono shadow-lg select-none flex flex-col gap-1.5`}
+          style={embedded ? undefined : { bottom: `${bottomOffsetPx}px` }}
         >
           {/* Section 1: Compact Team Orders (2x2 Grid) or Group Ride Pace Grid */}
           {showTeamOrders && (
@@ -560,7 +592,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         data-testid="hud-tactics-submode"
                         className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-300 bg-amber-950/55 border border-amber-400/40 rounded px-1.5 py-0.5 leading-none"
                       >
-                        <span>🛡️ Gatekeeping</span>
+                        <span>Gatekeeping</span>
                         <span className="tabular-nums text-amber-200/90">Auto-Surge</span>
                       </div>
                     ) : teamOrder === 'chase' && teamTacticsHud.hasActiveChaseTarget ? (
@@ -573,7 +605,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         }`}
                       >
                         <span>
-                          {teamTacticsHud.chaseSubMode === 'panic' ? '⚡ Panic Close' : '🚂 Coalition Chase'}
+                          {teamTacticsHud.chaseSubMode === 'panic' ? 'Panic Close' : 'Coalition Chase'}
                         </span>
                         <span className="tabular-nums">{teamTacticsHud.activeThreatGapSec}s</span>
                       </div>
@@ -582,7 +614,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         data-testid="hud-tactics-submode"
                         className="flex items-center justify-between gap-1 text-[10px] text-emerald-300/90 leading-none"
                       >
-                        <span>🛡️ Nose Shield</span>
+                        <span>Nose Shield</span>
                         <span className="tabular-nums font-bold">{teamTacticsHud.protectorsOnNoseCount} on wheel</span>
                       </div>
                     ) : null
@@ -601,6 +633,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                           dynamicLabel = 'Gatekeep';
                         } else if (teamTacticsHud.controlSubStatus === 'climb-tempo') {
                           dynamicLabel = 'Mtn Tempo';
+                        } else {
+                          dynamicLabel = 'Control';
                         }
                       } else if (opt.order === 'chase' && teamTacticsHud) {
                         if (!teamTacticsHud.hasActiveChaseTarget) {
@@ -611,36 +645,6 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                           dynamicLabel = 'Chase Break';
                         }
                       }
-                      let microBadgeText: string | null = null;
-                      let microBadgeTestId: string | undefined;
-                      if (
-                        opt.order === 'sit-in' &&
-                        teamTacticsHud &&
-                        teamTacticsHud.protectorsOnNoseCount > 0
-                      ) {
-                        microBadgeText = `🛡️${teamTacticsHud.protectorsOnNoseCount}`;
-                        microBadgeTestId = 'hud-badge-protectors';
-                      } else if (opt.order === 'control' && isActive && teamTacticsHud) {
-                        if (teamTacticsHud.gatekeeperActive) {
-                          microBadgeText = 'GATEKEEP';
-                        } else if (teamTacticsHud.controlSubStatus === 'climb-tempo') {
-                          microBadgeText = 'MTN';
-                        } else if (teamTacticsHud.controlSubStatus === 'leash') {
-                          microBadgeText = 'LEASH';
-                        }
-                        if (microBadgeText) {
-                          microBadgeTestId = 'hud-badge-control-submode';
-                        }
-                      } else if (
-                        opt.order === 'chase' &&
-                        isActive &&
-                        teamTacticsHud &&
-                        teamTacticsHud.hasActiveChaseTarget
-                      ) {
-                        microBadgeText =
-                          teamTacticsHud.chaseSubMode === 'panic' ? 'CLOSE GAP' : 'COALITION';
-                        microBadgeTestId = 'hud-badge-chase-submode';
-                      }
                       return (
                         <button
                           key={opt.order}
@@ -650,7 +654,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                           aria-label={`${opt.shortcut}: ${dynamicLabel}`}
                           onClick={() => onSetTeamOrder(opt.order)}
                           title={opt.title}
-                          className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
+                          className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap ${
                             isActive
                               ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
                               : enabledLook
@@ -658,41 +662,21 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                               : 'bg-slate-900/45 border-white/8 text-slate-500'
                           }`}
                         >
-                          <span className="flex items-center gap-1 min-w-0">
-                            <span aria-hidden="true" className="leading-none text-[10.5px] shrink-0">
-                              {opt.emoji}
-                            </span>
-                            <span
-                              data-testid={
-                                isActive ? `hud-team-order-active-label-${opt.order}` : undefined
-                              }
-                              className="truncate"
-                            >
-                              {dynamicLabel}
-                            </span>
+                          <span
+                            data-testid={
+                              isActive ? `hud-team-order-active-label-${opt.order}` : undefined
+                            }
+                          >
+                            {dynamicLabel}
                           </span>
-                          <span className="flex items-center gap-1 shrink-0">
-                            {microBadgeText && (
-                              <span
-                                data-testid={microBadgeTestId}
-                                className={`px-1 py-[1px] rounded text-[8.5px] font-extrabold uppercase tracking-tight leading-none tabular-nums ${
-                                  isActive
-                                    ? 'bg-[#121824]/20 text-[#121824]'
-                                    : opt.order === 'sit-in'
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-white/10 text-slate-300'
-                                }`}
-                              >
-                                {microBadgeText}
-                              </span>
-                            )}
-                            <span
-                              className={`text-[10px] font-bold shrink-0 ${
-                                isActive ? 'text-[#121824]/75' : 'text-slate-400'
-                              }`}
-                            >
-                              {opt.shortcut}
-                            </span>
+                          <span
+                            className={`px-1 py-[1px] rounded border text-[9.5px] font-bold leading-none tabular-nums shrink-0 ${
+                              isActive
+                                ? 'bg-[#121824]/15 border-[#121824]/30 text-[#121824]'
+                                : 'bg-black/30 border-white/15 text-slate-400'
+                            }`}
+                          >
+                            {opt.shortcut}
                           </span>
                         </button>
                       );
@@ -714,7 +698,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                               : 'Shortcut [5] Sprint Train: Align lead-out teammates ahead of your Protected Sprinter'
                             : 'Shortcut [5] Unlocks inside final 10 km (Sprint Train) or anywhere on sustained >= 4.5% climbs (Mountain Train)'
                         }
-                        className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                        className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                           sprintTrainHud?.hasActiveTrain
                             ? 'bg-rose-950/85 border-rose-400/80 text-rose-200 hover:bg-rose-900/90'
                             : sprintTrainHud?.unlocked
@@ -722,34 +706,21 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                             : 'bg-slate-900/50 border-white/10 text-slate-500'
                         }`}
                       >
-                        <span className="flex items-center gap-1 min-w-0">
-                          <span aria-hidden="true" className="leading-none text-[10.5px] shrink-0">
-                            {teamTacticsHud?.trainContextMode === 'mountain' ? '⛰️' : '🚂'}
-                          </span>
-                          <span className="truncate">
-                            {sprintTrainHud?.hasActiveTrain
-                              ? 'Disband'
-                              : teamTacticsHud?.trainContextMode === 'mountain'
-                              ? 'Mtn Train'
-                              : 'Sprint Train'}
-                          </span>
+                        <span className="tabular-nums">
+                          {sprintTrainHud?.hasActiveTrain
+                            ? `Disband ${sprintTrainHud.connectedCount}/${sprintTrainHud.trainDepth}`
+                            : teamTacticsHud?.trainContextMode === 'mountain'
+                            ? 'Mtn Train'
+                            : 'Sprint Train'}
                         </span>
-                        <span className="flex items-center gap-1 shrink-0">
-                          {sprintTrainHud?.hasActiveTrain && (
-                            <span
-                              data-testid="hud-badge-train-count"
-                              className="px-1 py-[1px] rounded bg-rose-400/20 text-rose-100 text-[8.5px] font-extrabold leading-none tabular-nums"
-                            >
-                              {sprintTrainHud.connectedCount}/{sprintTrainHud.trainDepth}
-                            </span>
-                          )}
-                          <span
-                            className={`text-[10px] font-bold shrink-0 ${
-                              sprintTrainHud?.hasActiveTrain ? 'text-rose-300/80' : 'text-slate-400'
-                            }`}
-                          >
-                            5
-                          </span>
+                        <span
+                          className={`px-1 py-[1px] rounded border text-[9.5px] font-bold leading-none tabular-nums shrink-0 ${
+                            sprintTrainHud?.hasActiveTrain
+                              ? 'bg-rose-400/15 border-rose-300/40 text-rose-200'
+                              : 'bg-black/30 border-white/15 text-slate-400'
+                          }`}
+                        >
+                          5
                         </span>
                       </button>
                     )}
@@ -766,7 +737,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                             ? 'Shortcut [6] Drill It: Burn-to-empty 115–130% CP mountain launchpad pull (auto-releases when you surge past wheel ahead)'
                             : 'Shortcut [6] Full Gas: Start sequential lead-out pulls immediately with connected teammates'
                         }
-                        className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                        className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                           sprintTrainHud?.fullGasActive
                             ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
                             : sprintTrainHud?.canFullGas
@@ -774,40 +745,23 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                             : 'bg-slate-900/50 border-white/10 text-slate-500'
                         }`}
                       >
-                        <span className="flex items-center gap-1 min-w-0">
-                          <span aria-hidden="true" className="leading-none text-[10.5px] shrink-0">
-                            {(sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain' ? '🔥' : '⚡'}
-                          </span>
-                          <span className="truncate">
-                            {sprintTrainHud?.fullGasActive
-                              ? (sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain'
-                                ? 'Drilling'
-                                : 'Pulling'
-                              : (sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain'
-                              ? 'Drill It'
-                              : 'Full Gas'}
-                          </span>
+                        <span>
+                          {sprintTrainHud?.fullGasActive
+                            ? (sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain'
+                              ? 'Drilling'
+                              : 'Pulling'
+                            : (sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain'
+                            ? 'Drill It'
+                            : 'Full Gas'}
                         </span>
-                        <span className="flex items-center gap-1 shrink-0">
-                          {sprintTrainHud?.hasActiveTrain && (
-                            <span
-                              data-testid="hud-badge-train-depth"
-                              className={`px-1 py-[1px] rounded text-[8.5px] font-extrabold leading-none tabular-nums ${
-                                sprintTrainHud.fullGasActive
-                                  ? 'bg-[#121824]/20 text-[#121824]'
-                                  : 'bg-amber-400/20 text-amber-200'
-                              }`}
-                            >
-                              {sprintTrainHud.trainDepth}R
-                            </span>
-                          )}
-                          <span
-                            className={`text-[10px] font-bold shrink-0 ${
-                              sprintTrainHud?.fullGasActive ? 'text-[#121824]/80' : 'text-slate-400'
-                            }`}
-                          >
-                            6
-                          </span>
+                        <span
+                          className={`px-1 py-[1px] rounded border text-[9.5px] font-bold leading-none tabular-nums shrink-0 ${
+                            sprintTrainHud?.fullGasActive
+                              ? 'bg-[#121824]/15 border-[#121824]/30 text-[#121824]'
+                              : 'bg-black/30 border-white/15 text-slate-400'
+                          }`}
+                        >
+                          6
                         </span>
                       </button>
                     )}
@@ -885,7 +839,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                       title={`Holding ${player.tetheredTeammateName || 'teammate'}'s wheel — mirroring lane & protected from rival cut-ins (tap ←/→ to release)`}
                       className="px-1 py-0.5 text-[9.5px] leading-none font-bold rounded bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 truncate"
                     >
-                      🔒 {getRiderLastName(player.tetheredTeammateName || 'Mate')}
+                      Wheel: {getRiderLastName(player.tetheredTeammateName || 'Mate')}
                     </span>
                   )}
                 </div>
@@ -1049,7 +1003,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                       : 'bg-slate-900/75 hover:bg-[#FF5500]/25 border-white/15 hover:border-[#FFD700] text-[#FFD700]'
                   }`}
                 >
-                  {yellCooldownSec > 0 ? `📣 ${Math.ceil(yellCooldownSec)}s` : '📣 Yell'}
+                  {yellCooldownSec > 0 ? `Yell ${Math.ceil(yellCooldownSec)}s` : 'Yell [Y]'}
                 </button>
               )}
               {showFocusButton && (
@@ -1059,24 +1013,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   title="Return camera to your chosen rider"
                   className="px-2 py-1 text-[11px] font-bold rounded bg-[#00E5FF] hover:bg-[#5CEFFF] border border-white/60 text-[#121824] cursor-pointer whitespace-nowrap"
                 >
-                  🎯 Me
-                </button>
-              )}
-              {showPacelineDebugButton && onTogglePacelineDebug && (
-                <button
-                  type="button"
-                  data-testid="hud-paceline-debug-toggle"
-                  onClick={onTogglePacelineDebug}
-                  aria-pressed={pacelineDebugEnabled}
-                  title="Shortcut [D]: Toggle Paceline Debug overlay (lanes, rotation mode, rider states)"
-                  className={`px-1.5 py-1 text-[10.5px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
-                    pacelineDebugEnabled
-                      ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
-                      : 'bg-slate-900/75 hover:bg-slate-800/80 border-white/15 hover:border-emerald-400/60 text-slate-300'
-                  }`}
-                >
-                  <span>PL</span>
-                  <span className="text-[9.5px] opacity-75">D</span>
+                  Cam: Me
                 </button>
               )}
             </div>
@@ -1169,64 +1106,67 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     </div>
                   </div>
 
-                  {/* Compact Watts Slider with CP Anchor Marker */}
-                  <div className="flex flex-col gap-0.5">
-                    <div className="relative flex items-center">
-                      <div
-                        aria-hidden="true"
-                        style={{ left: `${cpMarkerPct}%` }}
-                        className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#00E5FF]/80 z-0"
-                      />
-                      <input
-                        type="range"
-                        data-testid="sim-watts-slider"
-                        aria-label="Target Watts"
-                        min={0}
-                        max={maxSprintWatts}
-                        step={MANUAL_WATTS_STEP}
-                        value={sliderWatts}
-                        disabled={player.hasFinished}
-                        onChange={(e) => {
-                          const nextWatts = Number(e.target.value);
-                          onSetSimTargetWatts?.(nextWatts);
-                        }}
-                        className="relative z-10 w-full h-3 accent-[#FFD700] bg-transparent cursor-pointer disabled:opacity-40"
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[9.5px] text-slate-400 tabular-nums leading-none">
-                      <span>0W</span>
-                      <span className="text-[#00E5FF]">CP {proCp}W</span>
-                      <span>{maxSprintWatts}W</span>
-                    </div>
-                  </div>
+                  {/* Compact Watts Slider & Presets (expanded only when MANUAL mode is active) */}
+                  {simPowerMode === 'manual' && (
+                    <>
+                      <div className="flex flex-col gap-0.5">
+                        <div className="relative flex items-center">
+                          <div
+                            aria-hidden="true"
+                            style={{ left: `${cpMarkerPct}%` }}
+                            className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#00E5FF]/80 z-0"
+                          />
+                          <input
+                            type="range"
+                            data-testid="sim-watts-slider"
+                            aria-label="Target Watts"
+                            min={0}
+                            max={maxSprintWatts}
+                            step={MANUAL_WATTS_STEP}
+                            value={sliderWatts}
+                            disabled={player.hasFinished}
+                            onChange={(e) => {
+                              const nextWatts = Number(e.target.value);
+                              onSetSimTargetWatts?.(nextWatts);
+                            }}
+                            className="relative z-10 w-full h-3 accent-[#FFD700] bg-transparent cursor-pointer disabled:opacity-40"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[9.5px] text-slate-400 tabular-nums leading-none">
+                          <span>0W</span>
+                          <span className="text-[#00E5FF]">CP {proCp}W</span>
+                          <span>{maxSprintWatts}W</span>
+                        </div>
+                      </div>
 
-                  {/* 5 Compact Effort Presets */}
-                  <div className="grid grid-cols-5 gap-0.5">
-                    {effortPresets.map((preset) => {
-                      const isSelectedPreset =
-                        simPowerMode === 'manual' &&
-                        Math.abs(sliderWatts - preset.watts) <= MANUAL_WATTS_STEP;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          data-testid={`sim-preset-${preset.id}`}
-                          disabled={player.hasFinished}
-                          onClick={() => onSetSimTargetWatts?.(preset.watts)}
-                          title={preset.title}
-                          className={`px-0.5 py-0.5 text-[10px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
-                            isSelectedPreset
-                              ? preset.id === 'sprint' || preset.id === 'attack'
-                                ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
-                                : 'bg-[#00E5FF] border-white text-[#121824]'
-                              : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#FFD700] hover:text-[#FFD700]'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                      {/* 5 Compact Effort Presets */}
+                      <div className="grid grid-cols-5 gap-0.5">
+                        {effortPresets.map((preset) => {
+                          const isSelectedPreset =
+                            Math.abs(sliderWatts - preset.watts) <= MANUAL_WATTS_STEP;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              data-testid={`sim-preset-${preset.id}`}
+                              disabled={player.hasFinished}
+                              onClick={() => onSetSimTargetWatts?.(preset.watts)}
+                              title={preset.title}
+                              className={`px-0.5 py-0.5 text-[10px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 ${
+                                isSelectedPreset
+                                  ? preset.id === 'sprint' || preset.id === 'attack'
+                                    ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                                    : 'bg-[#00E5FF] border-white text-[#121824]'
+                                  : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#FFD700] hover:text-[#FFD700]'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </>
               )}
 

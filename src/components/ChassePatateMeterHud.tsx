@@ -323,7 +323,7 @@ export const ChassePatateMeterHud: React.FC<ChassePatateMeterHudProps> = ({ sess
         data-testid="hud-chasse-patate-meter"
         data-chasse-phase="outcome"
         data-chasse-outcome={session.outcome ?? 'unknown'}
-        className={`pointer-events-auto w-[310px] sm:w-[345px] border ${borderClass} px-2.5 py-2 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+        className={`pointer-events-auto w-full border ${borderClass} px-2.5 py-2 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
       >
         <div className="flex items-center gap-2.5 mb-1.5">
           <div className="shrink-0">
@@ -403,7 +403,7 @@ export const ChassePatateMeterHud: React.FC<ChassePatateMeterHudProps> = ({ sess
       data-testid="hud-chasse-patate-meter"
       data-chasse-phase="active"
       data-chasse-direction={session.direction}
-      className={`pointer-events-auto w-[310px] sm:w-[345px] border ${outerBorderClass} px-2.5 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
+      className={`pointer-events-auto w-full border ${outerBorderClass} px-2.5 py-1.5 font-mono text-slate-100 shadow-xl select-none transition-colors duration-200`}
     >
       {/* Row 1: Clean Title · Solo Timer + Explicit Direction Label (zero pills) */}
       <div className="flex items-center justify-between gap-2 border-b border-[#2C3B59] pb-1 mb-1">
